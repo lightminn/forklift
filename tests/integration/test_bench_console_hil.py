@@ -266,7 +266,7 @@ def test_a_bench_stop_before_the_arm_cancels_with_nothing_armed(rig):
 
 
 @pytest.mark.parametrize("fields,why", [
-    (dict(bypass=["kth_invalid"]), "not_yet_a2"),
+    (dict(bypass=["kth_invalid"]), "M or H"),  # A2-2: open on steering and lift, never on a wheel
     (dict(mode="hold"), "hold: an object"),
     (dict(axis="L", source="kth"), "mt for a wheel"),  # A1c-3: a wheel's measured source is MT, never KTH
     (dict(stop={"turns": 1}, count_sign=1, source="none"), "distance: source mt"),

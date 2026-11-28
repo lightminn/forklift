@@ -515,6 +515,5 @@ export const BENCH_TEXT = {
 export function benchDetailText(detail) {
   const d = String(detail ?? "");
   if (d.startsWith("count_sign")) return "센서 방향(+1 / −1)을 고르세요";
-  if (d.startsWith("not_yet_a2")) return "KTH 무효 우회는 A2 뒤에 열립니다";
   return d;
 }
