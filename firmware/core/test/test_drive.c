@@ -4522,6 +4522,43 @@ static void kinv_never_masks_the_stopping_side(void)
     in.abs_fresh[1] = true;
 }
 
+static void kinv_window_edges(void)
+{
+    /* exactly the third missed frame turns the axis invalid (invalid_limit 3) */
+    boot_with(mod_bench);
+    ticks(5);
+    CHECK(kinv_arm(1, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    send(commission_msg(20, DRIVE_CH_L, 0, 150, echo_now()));
+    send(commission_msg(21, DRIVE_CH_M, 0, 150, echo_now()));
+    in.abs_fresh[0] = false;
+    tick();
+    tick();
+    CHECK(d.steer.valid); /* two misses: still valid */
+    /* the third miss on the very tick the first non-zero is accepted: in the window (Codex A2 impl r1 P2-1) */
+    link_msg nz = commission_msg(22, DRIVE_CH_M, 1000, 150, echo_now());
+    tick_msgs(&nz, 1);
+    CHECK(!d.steer.valid);
+    CHECK_EQ_U(bench_state_now().drive & 3u, DRIVE_BENCH_RUN_DRIVING);
+    in.abs_fresh[0] = true;
+    ticks(3);
+    CHECK(d.steer.valid);
+    send(commission_msg(23, DRIVE_CH_M, 0, 150, echo_now()));
+    CHECK(bench_state_now().run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN);
+    ticks(400);
+
+    /* the current sense conversion invalid before the ARM: the bench arming is refused, the bit or not */
+    boot_with(mod_bench);
+    in.adc_fresh = false;
+    ticks(10);
+    link_bench_set b = bench_defaults(2, DRIVE_CH_M);
+    b.bypass = DRIVE_BENCH_KTH_INVALID;
+    send(bench_set_msg(10, b));
+    send(bench_arm_msg(11, 2, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    CHECK(d.mode != DRIVE_MODE_ARMED);
+    in.adc_fresh = true;
+}
+
 static void bench_kth_invalid_tests(void)
 {
     kinv_pairs();
@@ -4529,6 +4566,7 @@ static void bench_kth_invalid_tests(void)
     kinv_mid_run_and_its_window();
     kinv_range_stays_the_range_bits();
     kinv_never_masks_the_stopping_side();
+    kinv_window_edges();
 }
 
 int main(void)

@@ -93,12 +93,14 @@ def test_a_record_failure_closes_the_send_gate():
 
 def test_the_final_result_reads_the_latch():
     s = SimpleNamespace(run_id=7)
-    m = dict(valid=True, reason=None, measured_sign="pos", duty_e4=1000, duty_sign_in_build=1)
+    m = dict(valid=True, reason=None, measured_sign="pos", duty_e4=1000, duty_sign_in_build=1, measured_delta=0.095,
+             value={"start": 0.0, "end": 0.095, "min": 0.0, "max": 0.095})
     seen = {"confirmed": True, "run_id": 7, "run_flags": int(BenchRunFlag.RES_KTH_INVALID_SEEN)}
     r = {"result": "ok", "metrics": dict(m)}
     bringup._kth_invalid_result(r, seen, s)
     assert r["kth_invalid_seen"] is True and r["result"] == "invalid_measurement"
     assert r["metrics"]["valid"] is False and r["metrics"]["measured_sign"] == "invalid"
+    assert r["metrics"]["measured_delta"] is None and r["metrics"]["value"] is None  # no figure at all (impl r1 P2-2)
     r = {"result": "ok", "metrics": dict(m)}
     bringup._kth_invalid_result(r, {"confirmed": True, "run_id": 7, "run_flags": 0}, s)
     assert r["kth_invalid_seen"] is False and r["result"] == "ok"  # not seen in the window, not proven valid

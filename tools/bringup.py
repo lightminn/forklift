@@ -1063,8 +1063,9 @@ class CommissionSession(Session):
                 b.run_until(lambda: zero_write(seq) is not None, left())
                 last = zero_write(seq)
             else:
+                # this run's own readiness zero on its axis: never the arming's L(0) on another axis (A2 impl r1 P3)
                 last = next((w for w in reversed(b.writes) if w.kind == "COMMISSION" and w.conn == conn0
-                             and not w.duty_e4), None)
+                             and not w.duty_e4 and w.axis == self.axis and w.phase == "pre_zero"), None)
 
             def taken() -> bool:
                 return last is not None and any(
@@ -1490,10 +1491,11 @@ def run_commission(bench: Bench, session: CommissionSession, duty: float, second
     distance_run = getattr(session, "bench_image", False) and session._distance_run()
     kth_run = (getattr(session, "bench_image", False) and session.bench is not None
                and session.bench.source in (bl.KTH_SOURCE, bl.MT_SOURCE))  # a measured run: KTH or MT
+    kinv_run = getattr(session, "bench_image", False) and session._kth_invalid()  # bench9: its pairs are recorded
     rec_pairs: list = []
     rec_idents: list = []
     session.run_pairs = (rec_pairs, rec_idents)  # execute's end reads the same record (its cleanup retry's pairs too)
-    if kth_run:
+    if kth_run or kinv_run:
         session.run_conns = []
         b.host.on_pair, b.host.on_accepted = _run_recorders(b, rec_pairs, rec_idents, session.run_conns)
     if kth_run and session.bench.source == bl.MT_SOURCE:
@@ -1503,8 +1505,6 @@ def run_commission(bench: Bench, session: CommissionSession, duty: float, second
                 "above": bl.HIGH_DUTY_DISTANCE})  # shown and recorded, never refused (lead 2026-11-28)
         print(f"advisory: a distance stop at duty {duty} is unverified above {bl.HIGH_DUTY_DISTANCE} "
               "(the axis speed may near the counting bound)", file=sys.stderr)
-    if not kth_run and getattr(session, "bench_image", False) and session._kth_invalid():
-        _kth_invalid_advisories(b, axis)
     b.phase = "pre_zero"
     session.hold_duty(0, PRE_ZERO_S)
     if getattr(session, "bench_image", False):
@@ -1661,7 +1661,8 @@ def _kth_invalid_result(result: dict, br: dict, session) -> None:
     result["kth_invalid_seen"] = seen
     m = result.get("metrics")
     if seen and isinstance(m, dict):
-        m.update(valid=False, reason="kth_invalid_seen", measured_sign="invalid")
+        # as a NaN seen in STATE: no position figure at all (Codex A2 impl r1 P2-2)
+        m.update(valid=False, reason="kth_invalid_seen", measured_sign="invalid", measured_delta=None, value=None)
         if result.get("result") == "ok":
             result["result"] = "invalid_measurement"
         if isinstance(result.get("verdict"), dict):
@@ -1669,13 +1670,15 @@ def _kth_invalid_result(result: dict, br: dict, session) -> None:
                                              duty_sign_in_build=m["duty_sign_in_build"])
 
 
-def _kth_invalid_advisories(b: Bench, axis: int) -> None:
-    """bench9 (plan 4.6 decision 8): the written physical premises, shown before the run and recorded."""
-    b.emit({"t": "bench_advisory", "advisory": "kth_invalid_bypassed", "text": KTH_INVALID_ADVICE})
-    print(f"advisory: {KTH_INVALID_ADVICE}", file=sys.stderr)
-    if axis == 3:
-        b.emit({"t": "bench_advisory", "advisory": "lift_load_holding_premise", "text": LIFT_HOLD_ADVICE})
-        print(f"advisory: {LIFT_HOLD_ADVICE}", file=sys.stderr)
+def _kth_invalid_advisories(b: Bench, axis: int) -> list:
+    """bench9 (plan 4.6 decision 8): the written physical premises, shown before the operator's confirmation and the
+    ARM, recorded, and carried on the result (its conditions)."""
+    names = ["kth_invalid_bypassed"] + (["lift_load_holding_premise"] if axis == 3 else [])
+    for name in names:
+        text = KTH_INVALID_ADVICE if name == "kth_invalid_bypassed" else LIFT_HOLD_ADVICE
+        b.emit({"t": "bench_advisory", "advisory": name, "text": text})
+        print(f"advisory: {text}", file=sys.stderr)
+    return names
 
 
 def _mt_advisories(b: Bench, ask) -> None:
@@ -1852,7 +1855,9 @@ def _run_recorders(b: Bench, pairs: list, idents: list, conns: list | None = Non
                 "deadband_entries": bs.deadband_entries, "evidence_age_ms": bs.evidence_age_ms,
                 "end_evidence_age_ms": bs.end_evidence_age_ms,
                 # the result's own axis and source (plan 4.5 A1c decision 11): a later SET may change axis/source
-                "result_axis": bs.result_axis, "result_source": bs.result_source})
+                "result_axis": bs.result_axis, "result_source": bs.result_source,
+                # the bypass the board applies now and the result's own (bench9, A2 impl r1 P3)
+                "mcu_bypass": bs.mcu_bypass, "result_bypass": bs.result_bypass})
 
     def accepted_(st, rx):
         b.emit({"t": "state_accepted", "rx_ns": rx, "conn": b.conn, "mcu_time_us": st.mcu_time_us,
@@ -3292,6 +3297,8 @@ def execute(args, bench: Bench) -> dict:
                           "profile_tri": None if profile is None else list(args.profile_tri)}
             bench.emit({"t": "run_conditions", **conditions})
             session.parts_absent = _absent_of(args)
+            if session.bench is not None and "kth_invalid" in session.bench.names and AXES[args.axis] >= 2:
+                conditions["advisories"] = _kth_invalid_advisories(bench, AXES[args.axis])  # before any ARM
             if names or (session.bench is not None and session.bench.names):
                 # a bypassed run arms only with its conditions on disk (plan 4.6 decision 5, A2 plan r3 P2-2: a full
                 # disk shows only at the flush); a record failure while it drives closes the send gate

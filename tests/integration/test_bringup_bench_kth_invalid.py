@@ -36,6 +36,8 @@ def test_an_m_duty_run_drives_with_its_kth_gone_from_the_start(model):  # noqa: 
     adv = [r["advisory"] for r in rows(b) if r["t"] == "bench_advisory"]
     assert "kth_invalid_bypassed" in adv and "lift_load_holding_premise" not in adv
     assert any(r["t"] == "window_skipped" for r in rows(b))  # the NaN at the preflight, recorded
+    assert res["advisories"] == ["kth_invalid_bypassed"]  # on the result too (impl r1 P3)
+    assert any(r["t"] == "bench_pair" and r["mcu_bypass"] == 4 for r in rows(b))  # its pairs recorded
 
 
 def test_without_the_bit_the_same_run_never_drives(model):  # noqa: F811
@@ -103,22 +105,25 @@ def test_the_host_encoder_bypass_reaches_verdict_1(model):  # noqa: F811
 
 def test_duty_disarm_takes_the_readiness_rule_on_the_bench_image(model, monkeypatch):  # noqa: F811
     """Its own entry point (run_duty_disarm) waits for the selected axis's readiness zero too (plan 4.6 decision 8,
-    Codex A2 plan r2 P2-3): an answer that never comes (forced here) ends it with no non-zero."""
+    Codex A2 plan r2 P2-3): R's readiness zero never goes out (its hold is skipped here), so only the arming's L(0)
+    was accepted -- that zero is another axis's and is not taken for R's (impl r1 P3): no non-zero on R."""
     from test_bringup_commission_tool import _typed, dargs
 
-    seen = []
+    real = bringup.CommissionSession.hold_duty
 
-    def unconfirmed(self):
-        seen.append(self.axis)
-        self.aborted = self.aborted or "prep_zero_unconfirmed"
-        return False
+    def no_ready_zero(self, duty_e4, seconds, *a, **k):
+        if duty_e4 == 0 and self.b.phase == "pre_zero":
+            self.b.run_until(lambda: False, seconds)  # the time passes, no R(0) is sent
+            return None
+        return real(self, duty_e4, seconds, *a, **k)
 
-    monkeypatch.setattr(bringup.CommissionSession, "confirm_last_prep_zero", unconfirmed)
+    monkeypatch.setattr(bringup.CommissionSession, "hold_duty", no_ready_zero)
     _typed(monkeypatch)
     b = model("--bench", "1")
     res = bringup.execute(dargs(axis="R", synthetic=False), b)
-    assert seen == [1] and res["result"] == "aborted", res
+    assert res["result"] == "aborted", res
     assert not nonzero_sent(b, 1)
+    assert any(r["t"] == "prep_zero_last" and r["seq"] is None and not r["accepted"] for r in rows(b))
 
 
 class _FullDisk:

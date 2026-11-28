@@ -589,8 +589,11 @@ int main(int argc, char **argv)
     if (kinv != NULL) {
         char ax = 0;
         long at = -1, n = -1;
-        int got = sscanf(kinv, "%c:%ld:%ld", &ax, &at, &n);
-        if (got < 2 || (ax != 'M' && ax != 'H') || at < 0 || (got == 3 && n < 1)) {
+        int used = 0, used3 = 0;
+        int got = sscanf(kinv, "%c:%ld%n:%ld%n", &ax, &at, &used, &n, &used3);
+        size_t len = strlen(kinv);
+        bool whole = (got == 2 && (size_t)used == len) || (got == 3 && (size_t)used3 == len);
+        if (!whole || (ax != 'M' && ax != 'H') || at < 0 || (got == 3 && n < 1)) {
             fprintf(stderr, "--kth-invalid-at-ms AXIS:MS[:N]: AXIS M or H, MS >= 0, N >= 1 ms\n");
             return 2;
         }

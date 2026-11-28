@@ -1671,6 +1671,7 @@ static void handle_commission(drive *d, const link_msg *m)
         }
         if (c->duty_e4 != 0 && d->run_drive == DRIVE_BENCH_RUN_PREP) {
             d->run_drive = DRIVE_BENCH_RUN_DRIVING;
+            bench_note_kth_invalid(d); /* the window opens on this tick: its read was before (Codex A2 impl r1 P2-1) */
             if (d->run_source == DRIVE_BENCH_SOURCE_KTH) {
                 int i = kth_index(d->run_axis);
                 const bench_kth *k = &d->kth[i];
