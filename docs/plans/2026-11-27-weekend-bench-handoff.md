@@ -449,11 +449,10 @@ main 에는 모터 시험을 브라우저에서 하는 **벤치 콘솔**이 있�
 
    ```bash
    C=<1 에서 적어 둔 커밋>   # 구운 이미지의 커밋 그대로(origin/main 을 다시 읽지 않는다)
-   git fetch origin && git cat-file -e "$C^{commit}"   # 이 노트북에 그 커밋이 있는지 먼저(없으면 여기서 멈춤)
-   # 새 폴더에 다 풀린 뒤에만 기존 폴더와 바꾼다: 중간에 실패해도 쓰던 폴더는 그대로
-   ssh zetin@forklift-jetson.local "rm -rf ~/forklift-bench-console.new && mkdir ~/forklift-bench-console.new" &&
-     git archive "$C" | ssh zetin@forklift-jetson.local tar -x -C ~/forklift-bench-console.new &&
-     ssh zetin@forklift-jetson.local "echo $C > ~/forklift-bench-console.new/SYNCED_FROM && rm -rf ~/forklift-bench-console && mv ~/forklift-bench-console.new ~/forklift-bench-console"
+   # 한 줄: 이 노트북에 그 커밋이 있을 때만 보내고, Jetson 에서는 새 폴더에 다 풀린 뒤에만 바꾼다. 원격 명령은
+   # 큰따옴표 안이라 ~ 는 Jetson 의 홈으로 풀린다($C 만 노트북에서 채워짐). 쓰던 폴더는 ~/forklift-bench-console.old 로 남는다
+   git fetch origin && git cat-file -e "$C^{commit}" &&
+     git archive "$C" | ssh zetin@forklift-jetson.local "set -e; rm -rf ~/forklift-bench-console.new; mkdir ~/forklift-bench-console.new; tar -x -C ~/forklift-bench-console.new; echo $C > ~/forklift-bench-console.new/SYNCED_FROM; rm -rf ~/forklift-bench-console.old; if [ -d ~/forklift-bench-console ]; then mv ~/forklift-bench-console ~/forklift-bench-console.old; fi; mv ~/forklift-bench-console.new ~/forklift-bench-console"
    ```
 
    venv 는 4.1 의 `~/forklift/.venv` 를 쓴다. 콘솔 서버는 `websockets>=13` 이 있어야 한다. 처음 한 번 `~/forklift/.venv/bin/python -c 'import websockets'` 로 보고, 없으면 `~/forklift/.venv/bin/pip install 'websockets>=13'` 로 설치한다(인터넷 필요).

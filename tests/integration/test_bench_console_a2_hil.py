@@ -41,7 +41,7 @@ def test_without_the_bit_the_invalid_axis_never_arms(rig):  # noqa: F811
 def test_the_host_encoder_bypass_leaves_its_kind_out_of_the_early_stop(rig):  # noqa: F811
     c, b, run_until = rig(*FROZEN_L)
     b.send("bench_run", **L, bypass=["enc_stuck"])
-    seen_host, samples = [], []
+    seen_host, samples, phases = [], [], []
 
     def watch():
         msg = c.state_message(time.monotonic_ns())
@@ -49,6 +49,7 @@ def test_the_host_encoder_bypass_leaves_its_kind_out_of_the_early_stop(rig):  # 
             # each sample against the run's own state: shown exactly while it drives with a non-zero written
             applied = msg["run"]["phase"] == "drive" and c.run.nonzero_written
             samples.append((tuple(msg["run"]["bypass_host"]), applied))
+            phases.append((msg["run"]["phase"], c.run.nonzero_written))
             if msg["run"]["phase"] == "drive":
                 seen_host.append(tuple(msg["run"]["bypass_host"]))
         return bool(b.results)
@@ -62,7 +63,9 @@ def test_the_host_encoder_bypass_leaves_its_kind_out_of_the_early_stop(rig):  # 
     first = seen_host.index(("enc_stuck",))
     assert all(h == () for h in seen_host[:first]), seen_host
     assert all(h == (("enc_stuck",) if applied else ()) for h, applied in samples), samples
-    assert any(not applied for _h, applied in samples) and any(applied for _h, applied in samples), samples
+    assert any(applied for _h, applied in samples), samples
+    # a drive sample before the first non-zero was written: the case the stream once got wrong (A2-2 r1 P3)
+    assert any(ph == "drive" and not nz for ph, nz in phases), phases
 
 
 def test_without_it_the_frozen_wheel_stops_early_and_fails_verdict_1(rig):  # noqa: F811
