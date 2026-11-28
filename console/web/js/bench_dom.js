@@ -257,7 +257,8 @@ export function renderBench(m, { rejectText }) {
     srcSel.replaceChildren(...fs.sources.map((s) => el("option", { value: s, text: T.source[s] })));
     srcSel.dataset.list = want;
     srcSel.dataset.axis = f.axis;
-    srcSel.value = DEFAULT_SOURCE[f.axis] ?? fs.source; // a new axis starts on its own default (P3)
+    // a new axis starts on its own default (P3); a list without it (the KTH-invalid box: none only) shows its own
+    srcSel.value = fs.sources.includes(DEFAULT_SOURCE[f.axis]) ? DEFAULT_SOURCE[f.axis] : fs.source;
   }
   setText("bn-win-unit", f.axis === "M" ? "rad(조향)" : f.axis === "H" ? "m(승강)" : "");
   for (const [n, open] of Object.entries(fs.bypassOpen)) {
@@ -330,7 +331,7 @@ export function renderBench(m, { rejectText }) {
   const chipEl = document.getElementById("bn-chips");
   chipEl.hidden = chips.mcu.length === 0 && chips.host.length === 0;
   chipEl.textContent = `우회 중: ${T.chipsMcu} ${chips.mcu.map((n) => T.bypass[n] ?? n).join(", ") || "—"} · `
-    + `${T.chipsHost} ${chips.host.join(", ") || "—"}`;
+    + `${T.chipsHost} ${chips.host.map((n) => T.bypass[n] ?? n).join(", ") || "—"}`;
   // the buttons: the start needs the lease and a ready board; DISARM and the clear need the lease
   const lease = m.session.hasLease;
   document.getElementById("bn-start").disabled = !(lease && st?.ready && !run && !m.bench.runPending);
