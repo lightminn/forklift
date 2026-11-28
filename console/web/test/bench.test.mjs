@@ -789,9 +789,13 @@ test("what is sent after the switches: turns <-> counts, L -> R, the source, cou
   r = runFields(f);
   assert.equal(r.fields.stop, undefined);
   assert.equal(r.fields.count_sign, undefined);
-  f = { ...L, duty: "0.1", stop_turns: "1", count_sign: "-1" };
+  f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "-1" };
   f = change(f, "source", "none");
   assert.equal(runKind(f), "duty");
+  assert.equal(runFields(f).fields.count_sign, undefined);
+  f = change(f, "source", "mt"); // back on MT: the old target and sign never come back (Codex A1c-3 r2 P3)
+  assert.equal(runKind(f), "duty");
+  assert.equal(runFields(f).fields.stop, undefined);
   assert.equal(runFields(f).fields.count_sign, undefined);
   f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "1" };
   f = change(f, "mode", "hold");
@@ -806,6 +810,8 @@ test("bench_dom.js wires the stop unit and the counts field into the clearing", 
   const { readFile } = await import("node:fs/promises");
   const src = await readFile(new URL("../js/bench_dom.js", import.meta.url), "utf8");
   assert.match(src, /"bn-stop-unit": "stop_unit"/);
+  assert.match(src, /"bn-source": "source"/);
+  assert.match(src, /if \(changed\) clearFields\(clearedOnChange\(changed\)\)/);
   assert.match(src, /stop_counts: "bn-stop-counts"/);
   assert.match(src, /stop_unit: v\("bn-stop-unit"\)/);
 });

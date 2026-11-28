@@ -86,3 +86,5 @@ def test_the_units_the_screen_showed_must_be_the_runs():
                                       units_seen=other)
     # a plain duty run and a KTH run measure no MT: the field does not matter there
     assert ask(duty=0.1, units_seen=other).kind == "duty"
+    # a stop that the new CPR makes too small is still named as the units change (Codex A1c-3 r2 P3)
+    assert "units_changed" in refused(duty=0.1, stop={"turns": 0.0001}, count_sign=1, units_seen=other)

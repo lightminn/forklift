@@ -374,6 +374,18 @@ def parse_run(msg: dict) -> Ask:
         power_switch_in_hand=_flag(msg, "power_switch_in_hand"), wheels_lifted=_flag(msg, "wheels_lifted"),
         vcc_watched=_flag(msg, "vcc_watched"), synthetic=False, single_axis=False, motor_detached=False,
         sensorless=False, profile_tri=None, scenario=None, limit_s=None, stop_grace_ms=None, disarm_delay_ms=0, **b2)
+    seen = msg.get("units_seen")
+    if seen is not None and kind != "duty" and b2.get("source") == "mt":
+        # the screen derived its wheel turn and its one-count check from the units the console gave it at the start;
+        # the run reads vehicle.yaml again -- never a stop the operator did not see (Codex A1c-3 r1 P2-2). Judged
+        # before the stop is turned into counts, so a changed CPR is named, not read as a too small stop (r2 P3)
+        try:
+            now_units = bringup._mt_units(axis).record()
+        except bringup.Refused as exc:
+            raise Refused(str(exc)) from None
+        if seen != now_units:
+            raise Refused(f"units_changed: vehicle.yaml's {axis_name} units changed since the console started "
+                          f"(screen {seen}, now {now_units}); restart the console so the screen gets them")
     try:
         run, _profile, names = bringup._check_commission_args(ns)
         bench = bringup._bench_ask(ns)
@@ -386,12 +398,6 @@ def parse_run(msg: dict) -> Ask:
     advisories = []
     if kind == "distance" and abs(duty) > bl.HIGH_DUTY_DISTANCE:
         advisories.append("high_duty_distance_unverified")  # shown and recorded, never refused (lead 2026-11-28)
-    seen = msg.get("units_seen")
-    if seen is not None and bench.source == bl.MT_SOURCE and seen != bench.units:
-        # the screen derived its wheel turn and its one-count check from the units it was given at the start; the run
-        # read vehicle.yaml again and got others -- never a stop the operator did not see (Codex A1c-3 r1 P2-2)
-        raise Refused(f"units_changed: vehicle.yaml's {AXES[axis]} units changed since the screen got them "
-                      f"(screen {seen}, now {bench.units}); reload the page or restart the console")
     if bench.source == bl.MT_SOURCE:
         advisories.append("mt_signal_unverified")  # MT not fitted: counts, not a verified wheel motion (plan 4.5 A1c)
         if bench.count_sign == -1:
