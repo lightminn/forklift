@@ -41,7 +41,7 @@ def test_a_steering_run_with_its_range_off_and_its_own_limits(model):
     assert run["confirmed"] and run["stop_reason"] == "end_zero" and run["run_id"] == taken["run_id"]
     assert b.host.bench_state.mcu_bypass == 0  # the run is over: its bypass ended with its arming
     assert res["not_for_gate"] and "bench:steer_range" in res["bypassed"]
-    assert res["bench"] == {"bypass": ["steer_range"], "duty_max": 0.25, "time_max_s": 5.0}
+    assert res["bench"] == {"bypass": ["steer_range"], "duty_max": 0.25, "time_max_s": 5.0, "source": 0, "units": None}
     (bs,) = [r for r in rows(b) if r["t"] == "bench_set"]
     assert bs["seq"] == taken["seq"]
     assert taken["seq"] != 0  # a fresh boot's last_rx_seq is 0: the BENCH_SET never takes that number (P2)
@@ -421,8 +421,8 @@ def test_a_hold_on_a_stuck_count_stops_and_fails(model):
 
 
 @pytest.mark.parametrize(("kw", "why"), [
-    (dict(stop_kth_turns=0.5), "no --stop-kth-turns"),
-    (dict(axis="L", bench_bypass=None), "M or H"),
+    (dict(stop_kth_turns=0.5), "no distance or measuring option"),
+    (dict(axis="L", bench_bypass=None, source="kth"), "M or H"),  # L's default source is MT now (plan 4.5 A1c)
     (dict(hold_kp=0.0), "hold-kp"),
     (dict(hold_deadband=600), "hold-deadband"),
     (dict(duty=0.2), "duty cap"),
