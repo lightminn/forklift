@@ -60,6 +60,19 @@ static const uint8_t BENCH_STATE_0404[] = {
     0x04, 0x70, 0x11, 0x01, 0x02, 0x08, 0x02, 0x01, 0x01, 0x01, 0x02, 0x04, 0x01, 0x01, 0x01, 0x04,
     0x13, 0x0b, 0x40, 0x02, 0x02, 0x01, 0x01, 0x03, 0xaf, 0x52, 0x00};
 
+/* bench9 (plan 4.6 A2): an M source-none duty SET with the KTH-invalid and steering range bits (0x05), and
+   its result: ended by the host's zero, result_bypass KTH_INVALID (0x04), run_flags RES_KTH_INVALID_SEEN */
+static const uint8_t BENCH_SET_0013[] = {
+    0x04, 0x03, 0x06, 0x13, 0x08, 0xef, 0xbe, 0xad, 0xde, 0xef, 0xcd, 0xab, 0x02, 0x01, 0x01, 0x01,
+    0x04, 0xb9, 0xb9, 0xb9, 0x03, 0x01, 0x02, 0x03, 0x01, 0x05, 0x01, 0x01, 0x0b, 0xdc, 0x05, 0xdc,
+    0x05, 0xdc, 0x05, 0xdc, 0x05, 0xd0, 0x07, 0x01, 0x03, 0xd0, 0x07, 0x01, 0x03, 0xd0, 0x07, 0x01,
+    0x03, 0xd0, 0x07, 0x01, 0x01, 0x01, 0x01, 0x01, 0x03, 0x2d, 0xc2, 0x00};
+static const uint8_t BENCH_STATE_0505[] = {
+    0x0a, 0x03, 0x82, 0x05, 0x05, 0x04, 0x05, 0xb9, 0xb9, 0xb9, 0x04, 0xb9, 0xb9, 0xb9, 0x02, 0x02,
+    0x01, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x05, 0xff, 0xff, 0xff, 0xff, 0x05,
+    0x13, 0x0c, 0x80, 0x02, 0x01, 0x01, 0x03, 0x04, 0xd4, 0x01, 0x00};
+
 static link_msg bench8_set(void)
 {
     link_msg m = {.type = LINK_BENCH_SET, .seq = 0x0011};
@@ -121,6 +134,45 @@ static link_msg bench8_state(void)
                                           .run_flags = 0x40,
                                           .result_axis = 0,
                                           .result_source = 2};
+    return m;
+}
+
+static link_msg bench9_set(void)
+{
+    link_msg m = {.type = LINK_BENCH_SET, .seq = 0x0013};
+    m.u.bench_set = (link_bench_set){.boot_id = 0xDEADBEEFu,
+                                      .echo_mcu_time_us = 0x0000000100ABCDEFull,
+                                      .run_id = 0x00B9B9B9u,
+                                      .mode = 1,
+                                      .axis = 2,
+                                      .source = 0,
+                                      .count_sign = 1,
+                                      .bypass = 0x05u,
+                                      .duty_max_e4 = {1500, 1500, 1500, 1500},
+                                      .time_ms = {2000, 2000, 2000, 2000},
+                                      .stop_counts = 0};
+    return m;
+}
+
+static link_msg bench9_state(void)
+{
+    link_msg m = {.type = LINK_BENCH_STATE, .seq = 0x0505};
+    m.u.bench_state = (link_bench_state){.pair_seq = 0x0504,
+                                          .run_id = 0x00B9B9B9u,
+                                          .result_run_id = 0x00B9B9B9u,
+                                          .axis = 2,
+                                          .source = 0,
+                                          .count_state = 0,
+                                          .kth_lost = 1,
+                                          .stop_reason = 1,
+                                          .evidence_age_ms = 0xFFFF,
+                                          .end_evidence_age_ms = 0xFFFF,
+                                          .drive = 0x13,
+                                          .conn_gen = 12,
+                                          .run_flags = 0x80,
+                                          .result_axis = 2,
+                                          .result_source = 0,
+                                          .result_bypass = 0x04};
     return m;
 }
 
@@ -300,6 +352,20 @@ static void golden_vectors(void)
     CHECK(encodes_to(&s8, BENCH_SET_0011, sizeof BENCH_SET_0011));
     CHECK(encodes_to(&h8, BENCH_HOLD_0012, sizeof BENCH_HOLD_0012));
     CHECK(encodes_to(&st8, BENCH_STATE_0404, sizeof BENCH_STATE_0404));
+    link_msg s9 = bench9_set(), st9 = bench9_state();
+    CHECK(encodes_to(&s9, BENCH_SET_0013, sizeof BENCH_SET_0013));
+    CHECK(encodes_to(&st9, BENCH_STATE_0505, sizeof BENCH_STATE_0505));
+    {
+        link_rx rx9;
+        link_rx_init(&rx9);
+        link_msg m9;
+        CHECK_EQ_I(feed_all(&rx9, BENCH_SET_0013, sizeof BENCH_SET_0013, &m9), 1);
+        CHECK_EQ_U(m9.u.bench_set.bypass, 0x05u);
+        CHECK_EQ_I(feed_all(&rx9, BENCH_STATE_0505, sizeof BENCH_STATE_0505, &m9), 1);
+        CHECK_EQ_U(m9.u.bench_state.run_flags, 0x80); /* the two fields kept apart */
+        CHECK_EQ_U(m9.u.bench_state.result_bypass, 0x04);
+        CHECK_EQ_U(m9.u.bench_state.mcu_bypass, 0);
+    }
 
     link_rx rx;
     link_rx_init(&rx);

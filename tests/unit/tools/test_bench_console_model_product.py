@@ -31,7 +31,8 @@ def gone(pid: int) -> bool:
     return False
 
 
-@pytest.mark.parametrize("line", [None, "product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench7"])
+@pytest.mark.parametrize("line", [None, "product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench7",
+                                  "product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench8"])
 def test_an_old_or_other_model_is_refused_and_stopped(tmp_path, line):
     exe, pid_file = fake_model(tmp_path, line)
     t0 = time.monotonic()
@@ -42,11 +43,11 @@ def test_an_old_or_other_model_is_refused_and_stopped(tmp_path, line):
     assert gone(pid)  # the child is stopped and reaped with the refusal
 
 
-def test_a_bench8_model_line_is_its_product(tmp_path):
-    exe, pid_file = fake_model(tmp_path, "product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench8")
+def test_a_bench9_model_line_is_its_product(tmp_path):
+    exe, pid_file = fake_model(tmp_path, "product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench9")
     dev = bench_console.ModelDevice(str(exe), gate=lambda *a, **k: True)
     try:
-        assert dev.product.endswith("lim=lr1 bench8")
+        assert dev.product.endswith("lim=lr1 bench9")
     finally:
         dev.close()
     assert gone(int(pid_file.read_text()))

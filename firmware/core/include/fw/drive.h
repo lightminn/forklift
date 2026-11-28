@@ -66,7 +66,10 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
    cycle overrun) has no bit and never will. */
 #define DRIVE_BENCH_STEER_RANGE (1u << 0) /* M: the steering joint range (KTH validity stays) */
 #define DRIVE_BENCH_LIFT_RANGE (1u << 1)  /* H: the lift joint range (KTH validity stays) */
-#define DRIVE_BENCH_KNOWN (DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_LIFT_RANGE)
+/* bench9 (plan 4.6 A2): M or H, the run axis's KTH validity -- a source-none duty run only (nothing measured by
+   the KTH starts with it); the range stays the range bits' (an invalid axis has no range to judge) */
+#define DRIVE_BENCH_KTH_INVALID (1u << 2)
+#define DRIVE_BENCH_KNOWN (DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_LIFT_RANGE | DRIVE_BENCH_KTH_INVALID)
 #define DRIVE_BENCH_MODE_DUTY 1u
 #define DRIVE_BENCH_MODE_HOLD 2u /* bench7 (plan 4.3 A1b-2): source kth, axis M or H, no stop_counts */
 #define DRIVE_BENCH_SOURCE_NONE 0u
@@ -88,6 +91,9 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_BENCH_FLAG_RES_NO_REF 0x10u    /* the result: no fresh non-zero frame at the drive start */
 #define DRIVE_BENCH_FLAG_RES_HOLD 0x20u      /* bench7: the result run was a hold run */
 #define DRIVE_BENCH_FLAG_RES_DISTANCE 0x40u  /* bench7: the result run was a distance run */
+/* bench9 (plan 4.6 decision 3): the KTH-invalid bypass applied and the run axis's absolute axis was invalid on some
+   tick from the first accepted non-zero to the tick the result was fixed; clear = none seen there, not proven valid */
+#define DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN 0x80u
 #define DRIVE_BENCH_ZERO_RUN_US 4000u     /* driven 0x0000-only time before kth_zero_suspect */
 #define DRIVE_BENCH_WATCH_US 300000u      /* driven time without progress */
 #define DRIVE_BENCH_PROGRESS_COUNTS 2     /* R */
@@ -319,6 +325,7 @@ typedef struct drive {
     uint64_t kth_lo[2];
     bool kth_lo_known[2];
     uint32_t res_bypass;
+    bool run_kinv_seen; /* bench9: the KTH-invalid bypass applied while the run axis was invalid (decision 3) */
     /* the motor output report of this tick, widened (decision 6); without a HAL report the core's own writes */
     int16_t pwm_applied[DRIVE_CH_COUNT];
     bool pwm_any[DRIVE_CH_COUNT];

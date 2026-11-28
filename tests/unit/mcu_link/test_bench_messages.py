@@ -101,10 +101,23 @@ STATE8 = BenchState(pair_seq=0x0403, run_id=0x00B8B8B8, result_run_id=0x00B8B8B8
                     run_flags=int(BenchRunFlag.RES_DISTANCE), result_axis=0, result_source=2, deadband_entries=0,
                     result_bypass=0)
 
+# bench9 meaning (plan 4.6 A2): an M source-none duty run with the KTH-invalid and steering range bits (0x05), and its
+# result: ended by the host's zero, result_bypass KTH_INVALID (0x04) and run_flags RES_KTH_INVALID_SEEN (0x80) apart.
+BENCH_SET_0013 = "0403061308efbeaddeefcdab0201010104b9b9b903010203010501010bdc05dc05dc05dc05d0070103d0070103d0070103d0070101010101032dc200"
+BENCH_STATE_0505 = "0a038205050405b9b9b904b9b9b90202010201010101010101010101010101010101010102010101010105ffffffff05130c800201010304d40100"
+SET9 = BenchSet(boot_id=0xDEADBEEF, echo_mcu_time_us=0x00000001_00ABCDEF, run_id=0x00B9B9B9, mode=1, axis=2, source=0,
+                count_sign=1, bypass=0x05, duty_max_e4=(1500, 1500, 1500, 1500), time_ms=(2000, 2000, 2000, 2000),
+                stop_counts=0)
+STATE9 = BenchState(pair_seq=0x0504, run_id=0x00B9B9B9, result_run_id=0x00B9B9B9, axis=2, source=0, count_state=0,
+                    kth_lost=1, raw_angle=0, cumulative=0, target=0, distance_ref=0, cut_position=0, stop_reason=1,
+                    distance_confirm=0, blocked=0, dropped_pairs=0, evidence_age_ms=0xFFFF, end_evidence_age_ms=0xFFFF,
+                    mcu_bypass=0, drive=0x13, conn_gen=12, run_flags=int(BenchRunFlag.RES_KTH_INVALID_SEEN),
+                    result_axis=2, result_source=0, deadband_entries=0, result_bypass=0x04)
+
 GOLDEN = [(SET, 0x000B, BENCH_SET_000B), (ARM, 0x000C, BENCH_ARM_000C), (STATE, 0x0103, BENCH_STATE_0103),
           (SET6, 0x000D, BENCH_SET_000D), (STATE6, 0x0202, BENCH_STATE_0202), (HOLD7, 0x0010, BENCH_HOLD_0010),
           (STATE7, 0x0303, BENCH_STATE_0303), (SET8, 0x0011, BENCH_SET_0011), (HOLD8, 0x0012, BENCH_HOLD_0012),
-          (STATE8, 0x0404, BENCH_STATE_0404)]
+          (STATE8, 0x0404, BENCH_STATE_0404), (SET9, 0x0013, BENCH_SET_0013), (STATE9, 0x0505, BENCH_STATE_0505)]
 
 
 def body_of(wire_hex: str) -> bytes:

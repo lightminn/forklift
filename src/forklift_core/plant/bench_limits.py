@@ -166,10 +166,10 @@ def confirmation_phrase(ask: RunAsk) -> str:
 # The bench image ends its USB product string with exactly these tokens (gen_build_info.cmake); the generation names the
 # wire contract it speaks (bench6: BENCH_SET / BENCH_ARM / BENCH_STATE). Any other generation is not this one: it is
 # refused for every run and stays out of gates (judgement.diagnostic_image).
-BENCH_SUFFIX = ("lim=lr1", "bench8")  # bench8: the MT source (bench console plan 4.5 A1c), no bench7 fallback
+BENCH_SUFFIX = ("lim=lr1", "bench9")  # bench9: the KTH-invalid bypass bit (plan 4.6 A2), no bench8 fallback
 # The checks a BENCH_SET may turn off for one run (firmware drive.h DRIVE_BENCH_*). The stopping side -- overcurrent,
 # current sense, driver faults, STOP/DISARM, command expiry, IWDG, cycle overrun -- has no name and never will.
-BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1}
+BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2}  # kth_invalid: bench9
 # The bench image's defaults: the open commissioning build's limits (board_config.c, pinned by the unit test) --
 # L, R duty 1.0 and the validator's ms ceiling, M, H 0.15 / 2 s.
 BENCH_DEFAULT_DUTY_E4 = (10000, 10000, 1500, 1500)

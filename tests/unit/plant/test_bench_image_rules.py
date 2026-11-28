@@ -13,15 +13,17 @@ from forklift_core.plant import judgement
 REPO = Path(__file__).resolve().parents[3]
 BOARD = (REPO / "firmware" / "boards" / "weact_h743" / "src" / "board_config.c").read_text()
 DRIVE_H = (REPO / "firmware" / "core" / "include" / "fw" / "drive.h").read_text()
-BENCH5 = "forklift-mcu commission OPEN v0-1-gabcdefabcdef rec=1f4207f4 lim=lr1 bench8"
+BENCH5 = "forklift-mcu commission OPEN v0-1-gabcdefabcdef rec=1f4207f4 lim=lr1 bench9"
 
 
 def test_the_names_are_the_firmware_bits_and_nothing_stops_less():
     assert bl.BENCH_BYPASS_BITS == {"steer_range": int(BenchBypass.STEER_RANGE),
-                                    "lift_range": int(BenchBypass.LIFT_RANGE)}
+                                    "lift_range": int(BenchBypass.LIFT_RANGE),
+                                    "kth_invalid": int(BenchBypass.KTH_INVALID)}
     assert sum(bl.BENCH_BYPASS_BITS.values()) == BENCH_BYPASS_KNOWN
     assert re.search(r"#define DRIVE_BENCH_STEER_RANGE \(1u << 0\)", DRIVE_H)
     assert re.search(r"#define DRIVE_BENCH_LIFT_RANGE \(1u << 1\)", DRIVE_H)
+    assert re.search(r"#define DRIVE_BENCH_KTH_INVALID \(1u << 2\)", DRIVE_H)
     assert bl.parse_bench_bypass("steer_range, steer_range") == ("steer_range",)
     for stopping in ("overcurrent", "current_sense", "estop", "expiry", "iwdg", "cycle_overrun", "driver"):
         with pytest.raises(bl.LimitRefused):
@@ -54,9 +56,10 @@ def test_the_bench_image_is_told_by_its_exact_suffix():
                   "forklift-mcu commission OPEN v rec=1 lim=lr1 bench5",  # A1a's generation (plan 4.2 A1b-1)
                   "forklift-mcu commission OPEN v rec=1 lim=lr1 bench6",  # A1b-1's generation (plan 4.3 A1b-2)
                   "forklift-mcu commission OPEN v rec=1 lim=lr1 bench7",  # A1b-2's: no MT source (plan 4.5 A1c)
+                  "forklift-mcu commission OPEN v rec=1 lim=lr1 bench8",  # A1c's: no KTH-invalid bit (plan 4.6 A2)
                   "forklift-mcu commission OPEN diag-fw-bench-2 rec=1f4207f4 lim=lr1 bench3",
-                  "forklift-mcu commission OPEN v rec=1 lim=lr1 bench8x",
-                  "forklift-mcu normal OPEN v rec=1 lim=lr1 bench8", None):
+                  "forklift-mcu commission OPEN v rec=1 lim=lr1 bench9x",
+                  "forklift-mcu normal OPEN v rec=1 lim=lr1 bench9", None):
         assert not bl.bench_image(other), other
     assert bl.any_bench_image("forklift-mcu commission OPEN v rec=1 lim=lr1 bench4")
 
@@ -83,9 +86,9 @@ def test_the_models_product_line_is_read_under_a_deadline():
 
     r, w = os.pipe()
     try:
-        os.write(w, b"product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench8\n")
+        os.write(w, b"product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench9\n")
         got = bl.read_model_product(r, 0.5)
-        assert got == "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench8" and bl.bench_image(got)
+        assert got == "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench9" and bl.bench_image(got)
     finally:
         os.close(r)
         os.close(w)
