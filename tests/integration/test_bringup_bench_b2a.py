@@ -112,13 +112,32 @@ def test_the_first_answer_is_recomputed_from_the_record_alone(model):  # noqa: F
 
 def test_rows_lost_before_the_verdict_fail_it(model):  # noqa: F811
     class FlushFails(io.StringIO):
+        """The bypassed run's conditions reach the disk (its pre-ARM flush, plan 4.6 decision 5); every flush after
+        it fails."""
+
+        flushes = 0
+
+        def flush(self):
+            self.flushes += 1
+            if self.flushes > 1:
+                raise OSError("disk")
+
+    b = bench(model)
+    b.out = FlushFails()
+    res = bringup.execute(dist_args(seconds=0.8, kth_measure=True), b)
+    assert not res["verdict1"]["ok"] and any(w.startswith("record_errors") for w in res["verdict1"]["why"]), res
+
+
+def test_a_bypassed_run_whose_conditions_cannot_be_written_never_arms(model):  # noqa: F811
+    class FlushFails(io.StringIO):
         def flush(self):
             raise OSError("disk")
 
     b = bench(model)
     b.out = FlushFails()
     res = bringup.execute(dist_args(seconds=0.8, kth_measure=True), b)
-    assert not res["verdict1"]["ok"] and any(w.startswith("record_errors") for w in res["verdict1"]["why"]), res
+    assert res["result"] == "refused" and "record" in res["why"], res  # plan 4.6 decision 5
+    assert "BENCH_ARM" not in [k for k, _t, _m in b.written.values()]
 
 
 def test_a_late_board_record_turns_an_unconfirmed_start_into_a_label(model, monkeypatch):  # noqa: F811
