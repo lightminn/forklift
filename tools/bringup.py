@@ -755,6 +755,7 @@ class CommissionSession(Session):
         # stop leaves out (--bypass), whether the board must carry lim=lr1, and a scenario (locked boards only)
         self.duty_max, self.ignore, self.large, self.scenario = duty_max, ignore, large, scenario
         self.preflight_product: str | None = None
+        self.parts_absent: tuple = ()  # --absent (plan 4.6 decision 5: a bench run never drives a declared-absent axis)
         # the bench image (bench console plan A1a): the run's BENCH_SET ask (None: the image's defaults), whether the
         # board is the bench image, the run id the BENCH_SET and BENCH_ARM carry, and what the board took
         self.bench: bl.BenchAsk | None = None
@@ -819,6 +820,11 @@ class CommissionSession(Session):
             raise Refused(f"bench: {self.preflight_product!r} is not the bench image (no product ending "
                           f"'{' '.join(bl.BENCH_SUFFIX)}')")
         if self.bench_image:
+            # a declared-absent axis is never driven on the bench image, whatever the run's options (plan 4.6
+            # decision 5, Codex A2 plan r2 P2-2, r3 P2-1): judged by the board, before the SET
+            part = ("wheels", "wheels", "steer", "lift")[self.axis]
+            if part in self.parts_absent:
+                raise Refused(f"absent: the run's axis {'LRMH'[self.axis]} is declared absent (--absent {part})")
             self._bench_set()
             state = self.b.state
         if self.axis >= 2 and not self.sensorless and self.window is None and not self._range_off():
@@ -826,7 +832,11 @@ class CommissionSession(Session):
         if self.axis >= 2 and not self.sensorless and self.window is not None:
             v = state.steering_rad if self.axis == 2 else state.lift_m
             lo, hi = self.window
-            if not (v == v and lo < v < hi):
+            if self._kth_invalid() and not (math.isfinite(lo) and math.isfinite(hi)):
+                raise Refused("window: two finite ends with kth_invalid (the window is what judges a valid value)")
+            if v != v and self._kth_invalid():
+                self.b.emit({"t": "window_skipped", "why": "kth_invalid", "phase": "preflight"})  # NaN: not judged
+            elif not (v == v and lo < v < hi):
                 raise Refused(f"window: the axis value {v} is not inside ({lo}, {hi})")
         # every pre-ARM check passed: the board and conditions the ARM is about to be asked on (a refused board has no
         # row; whether the ARM was then taken is the "armed" row)
@@ -835,6 +845,10 @@ class CommissionSession(Session):
                      "axis": "LRMH"[self.axis], "large": self.large, "duty_max": self.duty_max,
                      "single_axis": single_image, "sensorless": self.sensorless,
                      "ignored_bits": [f.name for f in FaultFlag if f in self.ignore], "scenario": self.scenario})
+
+    def _kth_invalid(self) -> bool:
+        """bench9 (plan 4.6): this steering or lift run carries the KTH-invalid bypass."""
+        return self.axis >= 2 and self.bench is not None and "kth_invalid" in self.bench.names
 
     def _range_off(self) -> bool:
         name = {2: "steer_range", 3: "lift_range"}.get(self.axis)
@@ -1049,8 +1063,9 @@ class CommissionSession(Session):
                 b.run_until(lambda: zero_write(seq) is not None, left())
                 last = zero_write(seq)
             else:
+                # this run's own readiness zero on its axis: never the arming's L(0) on another axis (A2 impl r1 P3)
                 last = next((w for w in reversed(b.writes) if w.kind == "COMMISSION" and w.conn == conn0
-                             and not w.duty_e4), None)
+                             and not w.duty_e4 and w.axis == self.axis and w.phase == "pre_zero"), None)
 
             def taken() -> bool:
                 return last is not None and any(
@@ -1387,10 +1402,15 @@ class CommissionSession(Session):
         if self.window is None:
             return None  # the bench run turned the range off: the hold ends by time (the board's own checks stay)
         lo, hi = self.window
-        return None if v == v and lo <= v <= hi else "window"
+        if v != v:
+            return None if self._kth_invalid() else "window"  # an invalid sample: skipped only under the bypass
+        return None if lo <= v <= hi else "window"
 
     def _abort_reason(self) -> str | None:
         b = self.b
+        watch = getattr(self, "record_watch", None)
+        if watch is not None and b.record_errors > watch:
+            return "record_error"  # a bypassed run's record failed (plan 4.6 decision 5): the cleanup path
         if not b.host.ready:
             if self._board_run():
                 # the STATE and its BENCH_STATE may come in two reads: the result pair decides (impl r1 P2-2)
@@ -1471,10 +1491,11 @@ def run_commission(bench: Bench, session: CommissionSession, duty: float, second
     distance_run = getattr(session, "bench_image", False) and session._distance_run()
     kth_run = (getattr(session, "bench_image", False) and session.bench is not None
                and session.bench.source in (bl.KTH_SOURCE, bl.MT_SOURCE))  # a measured run: KTH or MT
+    kinv_run = getattr(session, "bench_image", False) and session._kth_invalid()  # bench9: its pairs are recorded
     rec_pairs: list = []
     rec_idents: list = []
     session.run_pairs = (rec_pairs, rec_idents)  # execute's end reads the same record (its cleanup retry's pairs too)
-    if kth_run:
+    if kth_run or kinv_run:
         session.run_conns = []
         b.host.on_pair, b.host.on_accepted = _run_recorders(b, rec_pairs, rec_idents, session.run_conns)
     if kth_run and session.bench.source == bl.MT_SOURCE:
@@ -1486,7 +1507,8 @@ def run_commission(bench: Bench, session: CommissionSession, duty: float, second
               "(the axis speed may near the counting bound)", file=sys.stderr)
     b.phase = "pre_zero"
     session.hold_duty(0, PRE_ZERO_S)
-    if getattr(session, "bench_image", False) and session._distance_run():
+    if getattr(session, "bench_image", False):
+        # every bench-image run (plan 4.6 decision 8): a refused readiness zero ends the run with no non-zero
         session.confirm_last_prep_zero()
     b.phase = "on"
     if session.aborted is None:
@@ -1620,6 +1642,43 @@ def run_commission(bench: Bench, session: CommissionSession, duty: float, second
                    "build_flags": [f.name for f in StateFlag if f in b.state.flags],
                    "note": "software evidence only: the direction is the operator's, currents against the bench supply"},
                   session)
+
+
+KTH_INVALID_ADVICE = ("kth_invalid: no position protection while the KTH is invalid, even with the range bypass off "
+                      "(no range bit, no window, no distance or progress stop) -- the coupled mechanism can reach its "
+                      "end stop; recommended: detach the motor from the mechanism (plan 0.2); not refused")
+LIFT_HOLD_ADVICE = ("kth_invalid on H: the lift relies on holding its load without motor torque (self-locking or a "
+                    "mechanical brake) through the readiness, the brake and the cut-off -- run with an empty fork; "
+                    "not refused")
+
+
+def _kth_invalid_result(result: dict, br: dict, session) -> None:
+    """bench9 (plan 4.6 decision 3): from the run's final result pair (a cleanup retry's late one included) -- seen,
+    not seen in the window (not proven valid), or unconfirmed; seen makes the position figures no measurement, however
+    finite every received value was."""
+    mine = br.get("confirmed") and br.get("run_id") == session.run_id
+    seen = None if not mine else bool(int(br.get("run_flags") or 0) & int(BenchRunFlag.RES_KTH_INVALID_SEEN))
+    result["kth_invalid_seen"] = seen
+    m = result.get("metrics")
+    if seen and isinstance(m, dict):
+        # as a NaN seen in STATE: no position figure at all (Codex A2 impl r1 P2-2)
+        m.update(valid=False, reason="kth_invalid_seen", measured_sign="invalid", measured_delta=None, value=None)
+        if result.get("result") == "ok":
+            result["result"] = "invalid_measurement"
+        if isinstance(result.get("verdict"), dict):
+            result["verdict"] = sign_verdict(m["duty_e4"], m["measured_sign"], result.get("observed", "unknown"),
+                                             duty_sign_in_build=m["duty_sign_in_build"])
+
+
+def _kth_invalid_advisories(b: Bench, axis: int) -> list:
+    """bench9 (plan 4.6 decision 8): the written physical premises, shown before the operator's confirmation and the
+    ARM, recorded, and carried on the result (its conditions)."""
+    names = ["kth_invalid_bypassed"] + (["lift_load_holding_premise"] if axis == 3 else [])
+    for name in names:
+        text = KTH_INVALID_ADVICE if name == "kth_invalid_bypassed" else LIFT_HOLD_ADVICE
+        b.emit({"t": "bench_advisory", "advisory": name, "text": text})
+        print(f"advisory: {text}", file=sys.stderr)
+    return names
 
 
 def _mt_advisories(b: Bench, ask) -> None:
@@ -1796,7 +1855,9 @@ def _run_recorders(b: Bench, pairs: list, idents: list, conns: list | None = Non
                 "deadband_entries": bs.deadband_entries, "evidence_age_ms": bs.evidence_age_ms,
                 "end_evidence_age_ms": bs.end_evidence_age_ms,
                 # the result's own axis and source (plan 4.5 A1c decision 11): a later SET may change axis/source
-                "result_axis": bs.result_axis, "result_source": bs.result_source})
+                "result_axis": bs.result_axis, "result_source": bs.result_source,
+                # the bypass the board applies now and the result's own (bench9, A2 impl r1 P3)
+                "mcu_bypass": bs.mcu_bypass, "result_bypass": bs.result_bypass})
 
     def accepted_(st, rx):
         b.emit({"t": "state_accepted", "rx_ns": rx, "conn": b.conn, "mcu_time_us": st.mcu_time_us,
@@ -1840,13 +1901,16 @@ def bench_verdict1(b: Bench, session: CommissionSession, br: dict, *, distance: 
         # (a newer STATE whose BENCH_STATE was lost still counts, Codex A1b-2b round 3 P2)
         last_pair = replace(last_pair, mode=latest.mode, duty_e4=tuple(latest.duty_e4), fault_flags=latest.fault_flags)
     names = tuple(session.bench.names) if session.bench is not None else ()
-    faults = () if last_pair is None else bench_session.unexpected_faults(last_pair.fault_flags, session.axis, names)
+    faults = () if last_pair is None else bench_session.unexpected_faults(
+        last_pair.fault_flags, session.axis, names, host_ignore=getattr(session, "ignore", FaultFlag(0)))
     # every row so far -- the ones written just above included -- out of the buffer before the lost ones are counted
     # (Codex B2a-1 impl P2-5, round 3 P2-3)
     b.flush_record()
     v = bench_session.run_verdict(
         closed="ended" if br.get("confirmed") else "no_drive", stop_reason=br.get("stop_reason"),
-        aborted=session.aborted, cleanup_confirmed=bool(session.cleanup_confirmed), last=last_pair,
+        # the tool's own early stop (a window or encoder bit) is no clean end, as the console's (plan 4.6, A2 r2 P2-1)
+        aborted=session.aborted or (session.stop_reason if session.stop_reason in ("window", "encoder_bit") else None),
+        cleanup_confirmed=bool(session.cleanup_confirmed), last=last_pair,
         record_errors=b.record_errors, unexpected_faults=faults, distance=distance)
     return {**v, "labels": labels, "record_errors_at": b.record_errors}
 
@@ -1935,6 +1999,8 @@ def run_duty_disarm(bench: Bench, session: CommissionSession, duty: float, secon
     out = {"kind": "duty_disarm", "event_host_ns": None, "disarm_seq": None}
     b.phase = "pre_zero"
     session.hold_duty(0, PRE_ZERO_S)
+    if getattr(session, "bench_image", False):
+        session.confirm_last_prep_zero()  # the same readiness rule on its own entry point (A2 plan r2 P2-3)
     if session.aborted is not None:
         session.cleanup()
         return _final({**out, "result": "aborted"}, session)
@@ -2451,18 +2517,18 @@ def main(argv=None) -> int:
                     help="bench image (bench7): steering/lift only -- the board cuts the output after this many KTH "
                          "sensor turns in the duty's direction (plan 4.2 A1b-1)")
     cm.add_argument("--stop-turns", type=float,
-                    help="bench image (bench8): the board cuts the output after this many turns of the run source's "
+                    help="bench image (bench9): the board cuts the output after this many turns of the run source's "
                          "shaft in the duty's direction -- KTH sensor turns on steering/lift, MT MOTOR SHAFT turns on "
                          "L/R (vehicle.yaml motor_counts_per_rev; a wheel turn is that x the gear ratio, and the "
                          "model's --hand-turn-revs counts wheel turns) (plan 4.5 A1c)")
     cm.add_argument("--stop-counts", type=int,
-                    help="bench image (bench8): the distance stop in counts of the run's source, a positive whole "
+                    help="bench image (bench9): the distance stop in counts of the run's source, a positive whole "
                          "number (its sign comes from the duty and --count-sign)")
     cm.add_argument("--measure", action="store_true",
-                    help="bench image (bench8): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
+                    help="bench image (bench9): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
                          "distance stop")
     cm.add_argument("--source", choices=("kth", "mt"),
-                    help="bench image (bench8): the measured source of a distance, measuring or hold run; by default "
+                    help="bench image (bench9): the measured source of a distance, measuring or hold run; by default "
                          "M/H kth, L/R mt")
     cm.add_argument("--kth-measure", action="store_true",
                     help="bench image (bench7): steering/lift only -- measure the run by the KTH count without a "
@@ -2772,6 +2838,9 @@ def _cli_gate(holder: dict, f, write) -> bool:
     SET/ARM) passes."""
     host = holder.get("host")
     now = time.monotonic_ns()
+    rec = holder.get("bench")
+    if rec is not None and rec.record_errors > holder.get("record_errors0", 0):
+        holder["cancelled"] = True  # a bypassed run's record failed: no further output (plan 4.6, A2 r3 P2-2)
     if getattr(f, "kind", None) == "BENCH_HOLD" or (getattr(f, "kind", None) == "COMMISSION" and f.nonzero):
         if (holder.get("cancelled") or host is None or f.generation != host.auth_epoch
                 or (f.expires_ns is not None and f.expires_ns <= now)):
@@ -3227,6 +3296,19 @@ def execute(args, bench: Bench) -> dict:
                           "asked": {"duty": ask.duty, "seconds": ask.seconds},
                           "profile_tri": None if profile is None else list(args.profile_tri)}
             bench.emit({"t": "run_conditions", **conditions})
+            session.parts_absent = _absent_of(args)
+            if session.bench is not None and "kth_invalid" in session.bench.names and AXES[args.axis] >= 2:
+                conditions["advisories"] = _kth_invalid_advisories(bench, AXES[args.axis])  # before any ARM
+            if names or (session.bench is not None and session.bench.names):
+                # a bypassed run arms only with its conditions on disk (plan 4.6 decision 5, A2 plan r3 P2-2: a full
+                # disk shows only at the flush); a record failure while it drives closes the send gate
+                if not bench.flush_record() or bench.record_errors:
+                    raise Refused("record: the run's conditions could not be written -- a bypassed run arms only "
+                                  "with its record")
+                if bench.gate_holder is not None:
+                    bench.gate_holder["record_errors0"] = bench.record_errors
+                    bench.gate_holder["bench"] = bench
+                session.record_watch = bench.record_errors
             if session.large:
                 _confirm_large(ask)  # before --yes is looked at (design 2026-11-25 1.2)
             if getattr(args, "motor_detached", False):
@@ -3407,6 +3489,8 @@ def execute(args, bench: Bench) -> dict:
             result.update({k: v for k, v in _final({"result": basis}, session).items() if k != "result_basis"})
         if not again["ok"] and result.get("result") == "ok":
             result["result"] = "aborted"  # the CLI's result never says ok beside a failed verdict 1 (r2 P2-4)
+    if isinstance(result, dict) and getattr(session, "bench_image", False) and session._kth_invalid():
+        _kth_invalid_result(result, session.bench_result() or {}, session)  # last: the final result pair decides
     bench.host.on_pair = bench.host.on_accepted = None
     result["record_errors"] = bench.record_errors
     if args.cmd == "commission":

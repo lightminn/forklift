@@ -4278,6 +4278,321 @@ static void bench_mt_tests(void)
     mt_hold_failed_read_gives_no_output();
 }
 
+/* ---- bench9: the KTH-invalid bypass (bench console plan 4.6 A2) ------------------------------------- */
+static bool kinv_arm(uint32_t run_id, uint8_t axis, uint32_t bypass)
+{
+    return bench_arm_run(run_id, axis, bypass);
+}
+
+static void kinv_invalidate(int i, int n)
+{
+    in.abs_fresh[i] = false;
+    ticks(n);
+}
+
+/* M(0) after the arming's L(0), then a non-zero: true when the drive started */
+static bool kinv_drive(uint8_t axis, int16_t duty)
+{
+    send(commission_msg(20, DRIVE_CH_L, 0, 150, echo_now()));
+    send(commission_msg(21, axis, 0, 150, echo_now()));
+    if (d.reject_reason != DRIVE_REJECT_NONE) {
+        return false;
+    }
+    send(commission_msg(22, axis, duty, 150, echo_now()));
+    return d.reject_reason == DRIVE_REJECT_NONE && (bench_state_now().drive & 3u) == DRIVE_BENCH_RUN_DRIVING;
+}
+
+static void kinv_keep(uint8_t axis, int16_t duty, int n, uint16_t *seq)
+{
+    for (int t = 0; t < n && d.mode == DRIVE_MODE_ARMED; t++) {
+        if (t % 50 == 0) {
+            send(commission_msg((*seq)++, axis, duty, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+}
+
+static void kinv_pairs(void)
+{
+    boot_with(mod_bench);
+    link_bench_set b = bench_defaults(1, DRIVE_CH_L);
+    b.bypass = DRIVE_BENCH_KTH_INVALID; /* the bit has no meaning on a wheel */
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    for (int k = 0; k < 3; k++) {
+        b = bench_defaults(1, DRIVE_CH_M);
+        b.bypass = DRIVE_BENCH_KTH_INVALID;
+        b.source = DRIVE_BENCH_SOURCE_KTH; /* measure */
+        if (k == 1) {
+            b.mode = DRIVE_BENCH_MODE_HOLD;
+        } else if (k == 2) {
+            b.stop_counts = 100;
+        }
+        send(bench_set_msg(10, b));
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE); /* nothing measured by the KTH starts with it */
+    }
+    for (uint8_t axis = DRIVE_CH_M; axis <= DRIVE_CH_H; axis++) {
+        b = bench_defaults(1, axis);
+        b.bypass = DRIVE_BENCH_KTH_INVALID | (axis == DRIVE_CH_M ? DRIVE_BENCH_STEER_RANGE : DRIVE_BENCH_LIFT_RANGE);
+        send(bench_set_msg(10, b));
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE); /* a source-none duty run, with or without the range bit */
+    }
+    b = bench_defaults(1, DRIVE_CH_M);
+    b.bypass = 1u << 3;
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE); /* still no unknown bit */
+}
+
+static void kinv_from_the_start(void)
+{
+    for (uint8_t axis = DRIVE_CH_M; axis <= DRIVE_CH_H; axis++) {
+        int i = axis == DRIVE_CH_M ? 0 : 1;
+        uint32_t inv = axis == DRIVE_CH_M ? DRIVE_FAULT_STEER_SENSOR_INVALID : DRIVE_FAULT_LIFT_SENSOR_INVALID;
+        boot_with(mod_bench);
+        kinv_invalidate(i, 5);
+        CHECK(kinv_arm(1, axis, 0));
+        CHECK(!kinv_drive(axis, 1000)); /* without the bit: the picked axis must be measurable */
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+        send(simple(LINK_DISARM, 30));
+        ticks(400);
+
+        CHECK(kinv_arm(2, axis, DRIVE_BENCH_KTH_INVALID));
+        CHECK_EQ_U(bench_state_now().mcu_bypass, DRIVE_BENCH_KTH_INVALID);
+        CHECK(kinv_drive(axis, 1000)); /* the first M(0) after L(0) is taken: keyed on the command's axis */
+        uint16_t seq = 40;
+        kinv_keep(axis, 1000, 600, &seq);
+        CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED); /* no sensor fault while bypassed */
+        CHECK(d.fault_flags & inv);           /* still reported */
+        CHECK((d.fault_flags & 0xFE000000u) == 0); /* v3 reserved bits 25-31 stay 0 */
+        send(commission_msg(seq++, axis, 0, 150, echo_now())); /* the end */
+        CHECK_EQ_U(d.mode, DRIVE_MODE_STOPPING);
+        ticks(400);
+        CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED); /* the brake and the close: no fault either */
+        link_bench_state s = bench_state_now();
+        CHECK_EQ_U(s.stop_reason, DRIVE_BENCH_STOP_END_ZERO);
+        CHECK_EQ_U(s.result_bypass, DRIVE_BENCH_KTH_INVALID);
+        CHECK(s.run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN);
+        CHECK_EQ_U(s.mcu_bypass, 0);
+
+        CHECK(kinv_arm(3, axis, 0)); /* the next run without the bit: refused as before */
+        CHECK(!kinv_drive(axis, 1000));
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+        CHECK(!(bench_state_now().run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN)); /* cleared by the ARM */
+    }
+}
+
+static void kinv_mid_run_and_its_window(void)
+{
+    /* valid all through: the bit is set, nothing seen */
+    boot_with(mod_bench);
+    ticks(5);
+    CHECK(kinv_arm(1, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    CHECK(kinv_drive(DRIVE_CH_M, 1000));
+    uint16_t seq = 40;
+    kinv_keep(DRIVE_CH_M, 1000, 100, &seq);
+    send(commission_msg(seq++, DRIVE_CH_M, 0, 150, echo_now()));
+    CHECK(!(bench_state_now().run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN));
+    ticks(400);
+
+    /* invalid mid-run for 20 ticks, then back: no fault, seen */
+    CHECK(kinv_arm(2, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    CHECK(kinv_drive(DRIVE_CH_M, 1000));
+    seq = 40;
+    kinv_keep(DRIVE_CH_M, 1000, 30, &seq);
+    in.abs_fresh[0] = false;
+    kinv_keep(DRIVE_CH_M, 1000, 20, &seq);
+    in.abs_fresh[0] = true;
+    kinv_keep(DRIVE_CH_M, 1000, 30, &seq);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    send(commission_msg(seq++, DRIVE_CH_M, 0, 150, echo_now()));
+    CHECK(bench_state_now().run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN);
+    ticks(400);
+
+    /* two missed frames only: never invalid, nothing seen (a good frame restarts the streak) */
+    CHECK(kinv_arm(3, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    CHECK(kinv_drive(DRIVE_CH_M, 1000));
+    seq = 40;
+    for (int k = 0; k < 5; k++) {
+        in.abs_fresh[0] = false;
+        tick();
+        tick();
+        in.abs_fresh[0] = true;
+        tick();
+    }
+    send(commission_msg(seq++, DRIVE_CH_M, 0, 150, echo_now()));
+    CHECK(!(bench_state_now().run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN));
+    ticks(400);
+
+    /* invalid during the preparation only, back before the first non-zero: not in the window */
+    CHECK(kinv_arm(4, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    send(commission_msg(20, DRIVE_CH_L, 0, 150, echo_now()));
+    send(commission_msg(21, DRIVE_CH_M, 0, 150, echo_now()));
+    kinv_invalidate(0, 5);
+    in.abs_fresh[0] = true;
+    ticks(2);
+    send(commission_msg(22, DRIVE_CH_M, 1000, 150, echo_now()));
+    seq = 40;
+    kinv_keep(DRIVE_CH_M, 1000, 30, &seq);
+    send(commission_msg(seq++, DRIVE_CH_M, 0, 150, echo_now()));
+    CHECK(!(bench_state_now().run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN));
+
+    /* invalid only in the brake after the end zero: no fault, the result already fixed */
+    kinv_invalidate(0, 20);
+    ticks(400);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    CHECK(!(bench_state_now().run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN));
+    in.abs_fresh[0] = true;
+}
+
+static void kinv_range_stays_the_range_bits(void)
+{
+    /* a valid value out of range (a MISO stuck at raw 0 reads so on the board): the bit alone does not take it */
+    boot_with(mod_bench);
+    set_steer(0.7);
+    ticks(5);
+    CHECK(kinv_arm(1, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    CHECK(!kinv_drive(DRIVE_CH_M, 1000));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    send(simple(LINK_DISARM, 30));
+    ticks(400);
+    /* the same out-of-range sensor gone invalid: its stale out_of_range is not read, the bit takes it */
+    kinv_invalidate(0, 5);
+    CHECK(kinv_arm(2, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    CHECK(kinv_drive(DRIVE_CH_M, 1000));
+    uint16_t seq = 40;
+    kinv_keep(DRIVE_CH_M, 1000, 30, &seq);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    /* it comes back valid and out of range mid-run: the range fault, the bit does not mask it */
+    in.abs_fresh[0] = true;
+    kinv_keep(DRIVE_CH_M, 1000, 20, &seq);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    set_steer(0.0);
+}
+
+static void kinv_never_masks_the_stopping_side(void)
+{
+    /* the current sense conversion going invalid: a fault whatever the bit */
+    boot_with(mod_bench);
+    kinv_invalidate(0, 5);
+    CHECK(kinv_arm(1, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    CHECK(kinv_drive(DRIVE_CH_M, 1000));
+    uint16_t seq = 40;
+    in.adc_fresh = false;
+    kinv_keep(DRIVE_CH_M, 1000, 20, &seq);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.fault_flags & DRIVE_FAULT_CURRENT_SENSE_INVALID);
+    in.adc_fresh = true;
+
+    /* the board's continuous output limit ends a bypassed run (time_ms 300 here) */
+    boot_with(mod_bench);
+    kinv_invalidate(0, 5);
+    link_bench_set b = bench_defaults(2, DRIVE_CH_M);
+    b.bypass = DRIVE_BENCH_KTH_INVALID;
+    b.time_ms[DRIVE_CH_M] = 300;
+    send(bench_set_msg(10, b));
+    send(bench_arm_msg(11, 2, echo_now()));
+    CHECK(kinv_drive(DRIVE_CH_M, 1000));
+    seq = 40;
+    kinv_keep(DRIVE_CH_M, 1000, 600, &seq);
+    CHECK(d.mode != DRIVE_MODE_ARMED);
+    CHECK_EQ_U(bench_state_now().stop_reason, DRIVE_BENCH_STOP_TIME_LIMIT);
+
+    /* the command validity: updates stop, the run ends by its expiry, no sensor fault */
+    boot_with(mod_bench);
+    kinv_invalidate(0, 5);
+    CHECK(kinv_arm(3, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    CHECK(kinv_drive(DRIVE_CH_M, 1000));
+    ticks(300);
+    CHECK(d.mode != DRIVE_MODE_ARMED);
+    CHECK_EQ_U(bench_state_now().stop_reason, DRIVE_BENCH_STOP_COMMAND_TIMEOUT);
+    CHECK((d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID) == 0 || d.mode != DRIVE_MODE_FAULT);
+
+    /* the other axis invalid during an M run: reported only, as before */
+    boot_with(mod_bench);
+    ticks(5);
+    CHECK(kinv_arm(4, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    CHECK(kinv_drive(DRIVE_CH_M, 1000));
+    seq = 40;
+    in.abs_fresh[1] = false;
+    kinv_keep(DRIVE_CH_M, 1000, 30, &seq);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.fault_flags & DRIVE_FAULT_LIFT_SENSOR_INVALID);
+    in.abs_fresh[1] = true;
+}
+
+static void kinv_window_edges(void)
+{
+    /* exactly the third missed frame turns the axis invalid (invalid_limit 3) */
+    boot_with(mod_bench);
+    ticks(5);
+    CHECK(kinv_arm(1, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    send(commission_msg(20, DRIVE_CH_L, 0, 150, echo_now()));
+    send(commission_msg(21, DRIVE_CH_M, 0, 150, echo_now()));
+    in.abs_fresh[0] = false;
+    tick();
+    tick();
+    CHECK(d.steer.valid); /* two misses: still valid */
+    /* the third miss on the very tick the first non-zero is accepted: in the window (Codex A2 impl r1 P2-1) */
+    link_msg nz = commission_msg(22, DRIVE_CH_M, 1000, 150, echo_now());
+    tick_msgs(&nz, 1);
+    CHECK(!d.steer.valid);
+    CHECK_EQ_U(bench_state_now().drive & 3u, DRIVE_BENCH_RUN_DRIVING);
+    in.abs_fresh[0] = true;
+    ticks(3);
+    CHECK(d.steer.valid);
+    send(commission_msg(23, DRIVE_CH_M, 0, 150, echo_now()));
+    CHECK(bench_state_now().run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN);
+    ticks(400);
+
+    /* a driver SPI answer fixes the result (fault) earlier in the tick of the third KTH miss: the result is already
+       fixed, the latch stays clear -- 'clear' is 'not seen in the window' (Codex A2 impl r2 P3) */
+    boot_with(mod_bench);
+    ticks(5);
+    CHECK(kinv_arm(3, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    CHECK(kinv_drive(DRIVE_CH_M, 1000));
+    spi_mute = true;
+    for (int i = 0; i < 40 && !d.spi_inflight; i++) {
+        tick();
+    }
+    CHECK(d.spi_inflight);
+    in.abs_fresh[0] = false;
+    tick();
+    tick();
+    CHECK(d.steer.valid);
+    drive_spi_result(&d, d.spi_ch, 0u, d.spi_tag); /* an invalid status answer, delivered before the third read */
+    tick();
+    spi_mute = false;
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK_EQ_U(bench_state_now().stop_reason, DRIVE_BENCH_STOP_FAULT);
+    CHECK(!d.steer.valid); /* invalid from this tick on */
+    CHECK(!(bench_state_now().run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN));
+    in.abs_fresh[0] = true;
+
+    /* the current sense conversion invalid before the ARM: the bench arming is refused, the bit or not */
+    boot_with(mod_bench);
+    in.adc_fresh = false;
+    ticks(10);
+    link_bench_set b = bench_defaults(2, DRIVE_CH_M);
+    b.bypass = DRIVE_BENCH_KTH_INVALID;
+    send(bench_set_msg(10, b));
+    send(bench_arm_msg(11, 2, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    CHECK(d.mode != DRIVE_MODE_ARMED);
+    in.adc_fresh = true;
+}
+
+static void bench_kth_invalid_tests(void)
+{
+    kinv_pairs();
+    kinv_from_the_start();
+    kinv_mid_run_and_its_window();
+    kinv_range_stays_the_range_bits();
+    kinv_never_masks_the_stopping_side();
+    kinv_window_edges();
+}
+
 int main(void)
 {
     boot_and_retry();
@@ -4353,5 +4668,6 @@ int main(void)
     bench_review_round1_tests();
     bench_hold_tests();
     bench_mt_tests();
+    bench_kth_invalid_tests();
     return FW_TEST_RESULT();
 }

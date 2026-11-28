@@ -196,6 +196,9 @@ static void bench_end(drive *d, uint8_t reason)
         d->res_cut = 0;
         d->res_end_age = bench_age(d);
         d->res_bypass = d->run_bypass; /* the run's own, fixed at its end (independent review P2-8) */
+        if (d->run_kinv_seen) {
+            d->res_flags |= DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN; /* set after the reset above (plan 4.6) */
+        }
         if (d->run_mode == DRIVE_BENCH_MODE_HOLD) {
             d->res_flags |= DRIVE_BENCH_FLAG_RES_HOLD;
         } else if (d->run_stop != 0) {
@@ -264,6 +267,30 @@ static bool bench_bypassed(const drive *d, uint32_t bit)
 {
     return BENCH(d->cfg) && d->run_active && (d->run_bypass & bit) != 0;
 }
+
+#if defined(FW_CORE_BENCH)
+/* A received command for a steering or lift axis (plan 4.6 decision 3, keyed on the command's axis -- after the
+   arming's L(0) the output axis is still L): an invalid axis is taken under the KTH-invalid bit of this run's axis,
+   its stale out_of_range not read; a valid one out of range under its range bit. */
+static bool bench_axis_takes(const drive *d, uint8_t axis, const abs_axis *a, uint32_t range_bit)
+{
+    if (!a->valid) {
+        return bench_bypassed(d, DRIVE_BENCH_KTH_INVALID) && d->run_axis == axis;
+    }
+    return !a->out_of_range || bench_bypassed(d, range_bit);
+}
+
+/* The result's KTH-invalid latch: the bit applied, the run driving, its axis invalid this tick (decision 3). */
+static void bench_note_kth_invalid(drive *d)
+{
+    if (!bench_bypassed(d, DRIVE_BENCH_KTH_INVALID) || d->run_drive != DRIVE_BENCH_RUN_DRIVING) {
+        return;
+    }
+    if ((d->run_axis == DRIVE_CH_M && !d->steer.valid) || (d->run_axis == DRIVE_CH_H && !d->lift.valid)) {
+        d->run_kinv_seen = true;
+    }
+}
+#endif
 #endif
 
 #if defined(FW_CORE_BENCH)
@@ -710,6 +737,9 @@ static void read_sensors(drive *d, const drive_inputs *in)
     }
     abs_axis_update(&d->steer, &c->steer, in->abs_frame[0], in->abs_fresh[0]);
     abs_axis_update(&d->lift, &c->lift, in->abs_frame[1], in->abs_fresh[1]);
+#if defined(FW_CORE_BENCH)
+    bench_note_kth_invalid(d);
+#endif
     if (in->adc_fresh) {
         d->adc_bad_streak = 0;
         d->adc_valid = true;
@@ -761,13 +791,19 @@ static uint32_t driving_sensor_bits(const drive *d)
         return bits & keep; /* M and H drive without their KTH: the bits stay in STATE only */
     }
 #if defined(FW_CORE_BENCH)
+    /* bench9: the run axis's KTH invalidity under its bit, keyed on the output's axis (plan 4.6 decision 3) */
+    bool kinv = bench_bypassed(d, DRIVE_BENCH_KTH_INVALID) && d->cm_axis == d->run_axis;
     if (d->cm_axis == DRIVE_CH_M) {
-        keep |= DRIVE_FAULT_STEER_SENSOR_INVALID;
+        if (!kinv) {
+            keep |= DRIVE_FAULT_STEER_SENSOR_INVALID;
+        }
         if (!bench_bypassed(d, DRIVE_BENCH_STEER_RANGE)) {
             keep |= DRIVE_FAULT_STEER_OUT_OF_RANGE;
         }
     } else if (d->cm_axis == DRIVE_CH_H) {
-        keep |= DRIVE_FAULT_LIFT_SENSOR_INVALID;
+        if (!kinv) {
+            keep |= DRIVE_FAULT_LIFT_SENSOR_INVALID;
+        }
         if (!bench_bypassed(d, DRIVE_BENCH_LIFT_RANGE)) {
             keep |= DRIVE_FAULT_LIFT_OUT_OF_RANGE;
         }
@@ -1554,11 +1590,9 @@ static uint8_t commission_check(const drive *d, const link_msg *m, uint32_t wind
         }
         return DRIVE_REJECT_NONE; /* M and H need no KTH here */
     }
-#if defined(FW_CORE_BENCH) /* the bench run's range bypass; the other images keep their exact code */
-    if ((c->axis == DRIVE_CH_M && !(d->steer.valid && (!d->steer.out_of_range ||
-                                                       bench_bypassed(d, DRIVE_BENCH_STEER_RANGE)))) ||
-        (c->axis == DRIVE_CH_H && !(d->lift.valid && (!d->lift.out_of_range ||
-                                                      bench_bypassed(d, DRIVE_BENCH_LIFT_RANGE))))) {
+#if defined(FW_CORE_BENCH) /* the bench run's bypasses; the other images keep their exact code */
+    if ((c->axis == DRIVE_CH_M && !bench_axis_takes(d, DRIVE_CH_M, &d->steer, DRIVE_BENCH_STEER_RANGE)) ||
+        (c->axis == DRIVE_CH_H && !bench_axis_takes(d, DRIVE_CH_H, &d->lift, DRIVE_BENCH_LIFT_RANGE))) {
 #else
     if ((c->axis == DRIVE_CH_M && !axis_ok(&d->steer)) ||
         (c->axis == DRIVE_CH_H && !axis_ok(&d->lift))) {
@@ -1637,6 +1671,7 @@ static void handle_commission(drive *d, const link_msg *m)
         }
         if (c->duty_e4 != 0 && d->run_drive == DRIVE_BENCH_RUN_PREP) {
             d->run_drive = DRIVE_BENCH_RUN_DRIVING;
+            bench_note_kth_invalid(d); /* the window opens on this tick: its read was before (Codex A2 impl r1 P2-1) */
             if (d->run_source == DRIVE_BENCH_SOURCE_KTH) {
                 int i = kth_index(d->run_axis);
                 const bench_kth *k = &d->kth[i];
@@ -1807,6 +1842,10 @@ static uint8_t bench_set_check(const drive *d, const link_bench_set *b)
     if (b->mode == DRIVE_BENCH_MODE_HOLD && (b->source == DRIVE_BENCH_SOURCE_NONE || b->stop_counts != 0)) {
         return DRIVE_REJECT_BAD_VALUE; /* hold: a measured source, no distance (plan 4.3 decision 3) */
     }
+    if ((b->bypass & DRIVE_BENCH_KTH_INVALID) != 0 &&
+        ((b->axis != DRIVE_CH_M && b->axis != DRIVE_CH_H) || b->source != DRIVE_BENCH_SOURCE_NONE)) {
+        return DRIVE_REJECT_BAD_VALUE; /* bench9: M or H, a source-none duty run only (plan 4.6 decision 2) */
+    }
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         if (b->duty_max_e4[ch] == 0 || b->duty_max_e4[ch] > 10000u || b->time_ms[ch] == 0 ||
             b->time_ms[ch] > max_ms) {
@@ -1893,6 +1932,7 @@ static void handle_bench_arm(drive *d, const link_msg *m)
     /* the reported wheel gap and jump end with their arming, like the commission build's encoder reports (A1c 4) */
     d->latched &= ~(DRIVE_FAULT_ENCODER_GAP | DRIVE_FAULT_ENCODER_JUMP(0) | DRIVE_FAULT_ENCODER_JUMP(1));
     d->run_unclean = d->run_no_ref = d->run_ev = false;
+    d->run_kinv_seen = false;
     d->run_ev_t = 0;
     d->run_stop = d->bset.stop_counts;
     d->run_sign = d->bset.count_sign;

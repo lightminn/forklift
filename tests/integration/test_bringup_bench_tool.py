@@ -18,7 +18,7 @@ from test_bringup_tool import mcu_model  # noqa: E402,F401
 
 from forklift_core.mcu_link.messages import Mode  # noqa: E402
 
-BENCH5 = "forklift-mcu commission OPEN v0-test rec=00000000 lim=lr1 bench8"
+BENCH5 = "forklift-mcu commission OPEN v0-test rec=00000000 lim=lr1 bench9"
 
 
 def rows(b):
@@ -73,6 +73,7 @@ def test_bench_values_on_another_image_are_refused_before_anything(model):
     "forklift-mcu commission OPEN v0-test rec=00000000 lim=lr1 bench4",
     "forklift-mcu commission OPEN diag-fw-bench-2 rec=1f4207f4 lim=lr1 bench3",
     "forklift-mcu commission OPEN v0-test rec=00000000 lim=lr1 bench7",  # A1b-2's board under a bench8 host
+    "forklift-mcu commission OPEN v0-test rec=00000000 lim=lr1 bench8",  # A1c's board under a bench9 host
 ])
 def test_another_bench_generation_is_refused_for_every_run(model, product):
     b = model("--bench", "1")

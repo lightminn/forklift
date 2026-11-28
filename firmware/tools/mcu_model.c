@@ -25,8 +25,9 @@
    commissioning model with one axis per arming; the product string ends " lim=lr1 sa1".
   --bench 1: the bench image (bench console plan A1, mcu-link contract 8): an open commissioning model that takes
   BENCH_SET/BENCH_ARM (one run per arming) and sends a BENCH_STATE with every STATE; the board's product string ends
-  " lim=lr1 bench8", and says that whole product on its first stdout line ("product: ...", plan 4.5 A1c decision
-  2) so a host never gives an old model binary a product it cannot speak. The model has no connection changes (no link_conn). The model links the bench core even without
+  " lim=lr1 bench9" (bench9: the KTH-invalid bypass bit, plan 4.6 A2), and says that whole product on its first
+  stdout line ("product: ...", plan 4.5 A1c decision 2) so a host never gives an old model binary a product it cannot
+  speak. The model has no connection changes (no link_conn). The model links the bench core even without
   --bench, so there a bench frame (0x06-0x08) reaches the core as wrong_build where a non-bench board drops it as an
   unknown type (rx_errors); the bench types' unknown-ness is held by test_link_nobench, not by this model.
   --kth-start-raw M,H: the KTH raw angles (0..4095) of M and H at their joint zero (each axis's zero offset), so a
@@ -34,6 +35,10 @@
   H): from MS on, that axis's reported KTH frame is 0x0000 (a MISO stuck low) while the plant goes on moving; the
   real position is in --axis-log.
   --encoder-read-fail-armed W:MS:N: the same, MS after the first accepted BENCH_ARM.
+  --kth-invalid-at-ms AXIS:MS[:N] (AXIS M or H; bench9, plan 4.6 decision 7): from MS on, for N ms (every ms after
+  when N is left out), that axis's KTH frames are not fresh -- the core's absolute axis turns invalid after its
+  invalid_limit ticks (a sensor gone, not the stuck-low 0x0000 of --kth-zero-at-ms, which is a valid frame).
+  --kth-invalid-armed AXIS:MS[:N]: the same, MS after the first accepted BENCH_ARM.
   --encoder-read-fail W:MS:N (bench image): wheel W's stable reads fail for N ticks from MS on -- the core sees
   the board's read report with that wheel not fresh and the last good value (bench console plan 4.5 A1c decision 4).
    --encoder-sign-flip W: wheel W's counts run against its motion (a wrong encoder sign for the
@@ -100,6 +105,9 @@ typedef struct {
     long read_fail_at_ms, read_fail_ticks;
     bool read_fail_armed; /* --encoder-read-fail-armed: MS counts from the first bench arming, not the start */
     long armed_at_ms;     /* the first BENCH_ARM accepted, -1 none yet */
+    int kinv_axis;        /* bench9 --kth-invalid-at-ms / -armed: 0 M, 1 H, -1 none */
+    long kinv_at_ms, kinv_ms; /* from, for (-1: on and on) */
+    bool kinv_armed;
     drive_outputs applied; /* what that rule wrote: the plant moves on it */
 } board;
 
@@ -162,6 +170,14 @@ static void hal_read(void *ctx, drive_inputs *in)
     long t = elapsed_ms();
     if (B.kth_zero_axis >= 0 && t >= B.kth_zero_at_ms) {
         in->abs_frame[B.kth_zero_axis] = 0x0000u; /* stuck low: the plant moves on, the frame says 0 */
+    }
+    if (B.kinv_axis >= 0) {
+        /* elapsed times only, never a sum of two user values (Codex A2 impl r2-r3 P3) */
+        long base = B.kinv_armed ? B.armed_at_ms : 0;
+        long since = base < 0 ? -1 : t - base;
+        if (since >= B.kinv_at_ms && (B.kinv_ms < 0 || since - B.kinv_at_ms < B.kinv_ms)) {
+            in->abs_fresh[B.kinv_axis] = false; /* no fresh frame: the sensor gone (plan 4.6 decision 7) */
+        }
     }
     in->estop_active = B.estop_at_ms >= 0 && t >= B.estop_at_ms &&
                        (B.estop_release_ms < 0 || t < B.estop_release_ms);
@@ -566,6 +582,27 @@ int main(int argc, char **argv)
         B.read_fail_at_ms = at;
         B.read_fail_ticks = n;
     }
+    B.kinv_axis = -1;
+    const char *kinv = arg_str(argc, argv, "--kth-invalid-at-ms");
+    if (kinv == NULL && arg_str(argc, argv, "--kth-invalid-armed") != NULL) {
+        kinv = arg_str(argc, argv, "--kth-invalid-armed");
+        B.kinv_armed = true;
+    }
+    if (kinv != NULL) {
+        char ax = 0;
+        long at = -1, n = -1;
+        int used = 0, used3 = 0;
+        int got = sscanf(kinv, "%c:%ld%n:%ld%n", &ax, &at, &used, &n, &used3);
+        size_t len = strlen(kinv);
+        bool whole = (got == 2 && (size_t)used == len) || (got == 3 && (size_t)used3 == len);
+        if (!whole || (ax != 'M' && ax != 'H') || at < 0 || (got == 3 && n < 1)) {
+            fprintf(stderr, "--kth-invalid-at-ms AXIS:MS[:N]: AXIS M or H, MS >= 0, N >= 1 ms\n");
+            return 2;
+        }
+        B.kinv_axis = ax == 'M' ? 0 : 1;
+        B.kinv_at_ms = at;
+        B.kinv_ms = got == 3 ? n : -1;
+    }
     const char *kth_start = arg_str(argc, argv, "--kth-start-raw");
     if (kth_start) {
         unsigned m_raw = 0, h_raw = 0;
@@ -601,8 +638,8 @@ int main(int argc, char **argv)
         return 2;
     }
     if (B.bench) {
-        /* bench8 (plan 4.5 A1c decision 2): the model's own product, on its first stdout line, flushed at once */
-        printf("product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench8\n");
+        /* the model's own product (bench9), on its first stdout line, flushed at once (plan 4.5 decision 2) */
+        printf("product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench9\n");
         fflush(stdout);
     }
     uint64_t next = B.now_ns;

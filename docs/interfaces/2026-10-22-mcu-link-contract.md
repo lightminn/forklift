@@ -203,6 +203,7 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 
 - **벤치 확장(8 절, 2026-11-27, bench console plan A1a)**: 운영 `version` 3 은 그대로이고, 벤치 이미지 전용 메시지 셋(0x06·0x08·0x82)을 더했다. 그 세대는 제품 토큰 `bench5` 로 정한다. 다른 이미지는 이 type 을 모른다.
 - **벤치 확장 `bench6`(8 절, 2026-11-28, bench console plan 4.2 A1b-1)**: `source=kth`(M·H)·`stop_counts` 를 받고, `bench5` 가 비워 두던 `BENCH_STATE` 의 카운트·거리·증거 필드와 정지 사유 8–12 의 뜻을 채웠다. 예약 바이트는 `run_flags` 가 됐다. 메시지 길이와 배치는 같다.
+- **벤치 확장 `bench9`(8 절, 2026-11-29, bench console plan 4.6 A2)**: 바이트 배치는 `bench8` 그대로이고 뜻이 둘 늘었다. `BENCH_SET.bypass` bit2 `kth_invalid`(M·H, 원천 없음의 듀티 실행만 — 8.9)를 받고, `BENCH_STATE.run_flags` bit7 `res_kth_invalid_seen` 을 싣는다. `bench8` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench8`(8 절, 2026-11-28, bench console plan 4.5 A1c)**: 바이트 배치는 `bench7` 그대로이고 뜻만 늘었다. `source` 2 `mt`(L·R 바퀴의 증분 카운트, 상대)를 `BENCH_SET`·`BENCH_HOLD` 에서 받고, MT 실행의 `BENCH_STATE.raw_angle` 은 마지막으로 받아들인 MT 표본의 나이(ms)다. 벤치 이미지에서 바퀴 `gap`·`jump` 는 그 바퀴를 MT 로 측정하는 실행에서만 고장이고 그 밖에는 보고만 한다. `bench7` 호스트·이미지는 서로 거부한다(세대 토큰 정확 일치).
 - **벤치 확장 `bench7`(8 절, 2026-11-28, bench console plan 4.3 A1b-2)**: `BENCH_SET.mode` 2 `hold` 와 `BENCH_HOLD`(0x07, 48 바이트)를 더했다. `BENCH_STATE` 끝에 `deadband_entries`(u16)·`result_bypass`(u8)를 붙여 48 → 51 바이트가 됐고, `target` 을 채우며 `run_flags` bit5·bit6 에 결과 실행의 종류를 싣는다. `bench6` 호스트·이미지는 서로 거부한다.
 
@@ -223,11 +224,11 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
   - 승강 원점 비트는 승강 방식 결정(계획 3.5) 뒤 version 3 으로 미룬다.
   - 2026-11-12 정정(필드·코어 동작 무변경, 펌웨어-H743 권고): 3.2·3.4 의 시간 상한 `STOPPING` 과 `DISARM` 문구를 코어 동작에 맞췄다(래치 유지, 보류 만료 시각 고정, 보류는 구동 재개 금지일 뿐 제동·정지가 아님 — Codex 동의). 이전 문구('`DISARM` 으로 줄일 수 없다')는 재무장 금지만 뜻하는 것으로 읽는다.
 
-## 8. 벤치 확장 (wire 세대 `bench8`)
+## 8. 벤치 확장 (wire 세대 `bench9`)
 
-벤치 이미지 전용 메시지다(계획 `docs/plans/2026-11-27-bench-console.md` 1 절). 운영 `version` 3 의 메시지·필드·고정 벡터(3–6 절)는 바꾸지 않는다. 프레임(1 절)과 `version` 3 은 같다. 벤치 확장의 세대는 USB 제품 문자열 끝 토큰 `bench8` 로 정한다. 이전 세대 `bench5`(A1a)·`bench6`(A1b-1, hold 없음)·`bench7`(A1b-2, MT 원천 없음)는 `bench8` 호스트가 거부한다. 세대 토큰은 payload 에 없다. `bench7` 은 `BENCH_STATE` 길이를 바꿨으므로 그 이전 세대와 바이트가 다르다. `bench8` 은 바이트 배치가 `bench7` 과 같고 뜻(MT 원천, 아래 8.8)이 늘었다 — 기능 판별을 위해 세대를 올렸다(`bench7` 보드는 `source` 2 를 `bad_value` 로 거부한다). MCU 모형(`mcu_model --bench 1`)은 자기 제품 문자열을 첫 stdout 줄(`product: …`)로 말하고, 호스트는 그것을 2 s 마감 안에 읽어 게이트에 넣는다.
+벤치 이미지 전용 메시지다(계획 `docs/plans/2026-11-27-bench-console.md` 1 절). 운영 `version` 3 의 메시지·필드·고정 벡터(3–6 절)는 바꾸지 않는다. 프레임(1 절)과 `version` 3 은 같다. 벤치 확장의 세대는 USB 제품 문자열 끝 토큰 `bench9` 로 정한다. 이전 세대 `bench5`(A1a)·`bench6`(A1b-1, hold 없음)·`bench7`(A1b-2, MT 원천 없음)·`bench8`(A1c, KTH 무효 우회 없음)는 `bench9` 호스트가 거부한다. 세대 토큰은 payload 에 없다. `bench7` 은 `BENCH_STATE` 길이를 바꿨으므로 그 이전 세대와 바이트가 다르다. `bench8` 은 바이트 배치가 `bench7` 과 같고 뜻(MT 원천, 아래 8.8)이 늘었다 — 기능 판별을 위해 세대를 올렸다(`bench7` 보드는 `source` 2 를 `bad_value` 로 거부한다). MCU 모형(`mcu_model --bench 1`)은 자기 제품 문자열을 첫 stdout 줄(`product: …`)로 말하고, 호스트는 그것을 2 s 마감 안에 읽어 게이트에 넣는다.
 
-- **벤치 이미지**: `FW_BUILD=commission`, `FW_MOTOR_OUTPUT=1`, `FW_LINK=usb`, `FW_BENCH=1` 이고 fw-single 이 아니다. 제품 문자열은 `… lim=lr1 bench8` 로 끝난다. 다른 조합은 configure 가 거부한다.
+- **벤치 이미지**: `FW_BUILD=commission`, `FW_MOTOR_OUTPUT=1`, `FW_LINK=usb`, `FW_BENCH=1` 이고 fw-single 이 아니다. 제품 문자열은 `… lim=lr1 bench9` 로 끝난다. 다른 조합은 configure 가 거부한다.
 - **다른 이미지**: 0x06·0x07·0x08·0x82 를 모르는 `type` 으로 버린다(`rx_errors`). 코어를 `FW_CORE_BENCH` 없이 컴파일하기 때문이다. 받아 들이지도, 보내지도 않는다.
 - **벤치 이미지는 운영 `ARM` 을 `wrong_build` 로 거부한다.** 무장은 `BENCH_ARM` 으로만 한다.
 
@@ -251,7 +252,7 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 | `axis` | u8 | 0 L, 1 R, 2 M, 3 H — 이 실행에서 0 이 아닌 출력을 낼 수 있는 유일한 축 |
 | `source` | u8 | 0 없음, 1 `kth`(축 M·H 만: 그 축의 KTH 이동량 카운트, 8.3), 2 `mt`(bench8, 축 L·R 만: 그 바퀴의 증분 카운트, 8.8) |
 | `count_sign` | i8 | ±1, 듀티 부호와 카운트 증가 방향의 관계. 거리 실행의 목표 부호는 `count_sign` × 듀티 부호여야 한다 |
-| `bypass` | u32 | bit0 `steer_range`(M 범위 검사 끔, KTH 유효 검사는 유지), bit1 `lift_range`(H). 나머지 비트는 0. 멈추는 쪽(과전류·전류센서·드라이버 결함·STOP/DISARM·명령 만료·IWDG·사이클 초과)은 비트가 없다 |
+| `bypass` | u32 | bit0 `steer_range`(M 범위 검사 끔, KTH 유효 검사는 유지), bit1 `lift_range`(H), bit2 `kth_invalid`(bench9, 8.9: 실행 축 M·H 의 KTH 유효 검사 끔, `source` 0 일 때만). 나머지 비트는 0. 멈추는 쪽(과전류·전류센서·드라이버 결함·STOP/DISARM·명령 만료·IWDG·사이클 초과)은 비트가 없다 |
 | `duty_max_e4[4]` | u16 ×4 | 축별 듀티 상한, 1…10000 |
 | `time_ms[4]` | u32 ×4 | 축별 연속 출력 시간 상한, 1…2147483 |
 | `stop_counts` | i32 | 거리 정지: 측정 축 카운트의 부호 있는 상대값, 0 = 없음. `source` `kth`·`mt` 일 때만, −2³¹ 은 받지 않음 |
@@ -325,7 +326,7 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 | `mcu_bypass` | u8 | 지금 무장에서 쓰이는 우회 비트(8.1) |
 | `drive` | u8 | bit0–1 실행 상태(0 없음, 1 준비, 2 구동, 3 끝), bit4–5 모드 |
 | `conn_gen` | u8 | 연결 변경 수(mod 256) |
-| `run_flags` | u8 | bit0 이 실행의 측정이 끊김(구동 시작 때 `valid` 아님 또는 ARM 뒤 손실, 다음 ARM 까지 실시간), bit1 결과의 bit0(끝에서 고정), bit2 잠정 확인이 손실로 끝남, bit3 끝에서 마지막으로 센 프레임이 0x0000(`mt`: 끝 위치가 그 틱에 받아들인 표본이 아님 — 읽기 실패이거나 결과 고정이 그 틱 바퀴 처리 전), bit4 구동 시작 틱에 새 비영 프레임이 없었음(`mt`: 그 틱 읽기 실패; 측정 전용), bit5 결과 실행이 hold, bit6 결과 실행이 거리 실행(bit5·6 은 bench7, 끝에서 고정). 나머지 0 |
+| `run_flags` | u8 | bit0 이 실행의 측정이 끊김(구동 시작 때 `valid` 아님 또는 ARM 뒤 손실, 다음 ARM 까지 실시간), bit1 결과의 bit0(끝에서 고정), bit2 잠정 확인이 손실로 끝남, bit3 끝에서 마지막으로 센 프레임이 0x0000(`mt`: 끝 위치가 그 틱에 받아들인 표본이 아님 — 읽기 실패이거나 결과 고정이 그 틱 바퀴 처리 전), bit4 구동 시작 틱에 새 비영 프레임이 없었음(`mt`: 그 틱 읽기 실패; 측정 전용), bit5 결과 실행이 hold, bit6 결과 실행이 거리 실행(bit5·6 은 bench7, 끝에서 고정), bit7 `res_kth_invalid_seen`(bench9, 8.9: KTH 무효 우회가 적용된 실행에서 첫 비영부터 결과 고정까지 실행 축 무효를 봄) |
 | `result_axis`, `result_source` | u8, u8 | 결과의 축·원천 |
 | `deadband_entries` | u16 | bench7: hold 실행에서 신뢰 표본이 데드밴드 밖 → 안으로 들어온 횟수(1 kHz, mod 65536 으로 돎, ARM 때 0, 다음 ARM 까지) |
 | `result_bypass` | u8 | bench7: 결과 실행의 우회 비트(끝 전이에서 고정). 결과가 없으면 0 |
@@ -388,3 +389,11 @@ hold 실행의 명령이다(계획 4.3 결정 2–8, 근거와 반례는 계획�
 - 거리: 첫 비영 명령은 그 틱에 받아들인 표본으로만 기준을 잡는다(없으면 `sensor_invalid`). 진행 감시는 HAL 이 보고한 적용 출력 구간에 귀속하고 구간마다 기준점을 새로 잡는다. 잠정 확인(`distance_provisional`)은 없다.
 - 증거: MT 의 증거 시각은 자격 있는 진행(거리: 기대 방향 R=2, hold: 오차 R=2 개선 또는 움직임으로 데드밴드 진입)의 표본 시각이다. 같은 틱 표본의 나이는 0.
 - 극성: 그 바퀴의 MT 실행에서는 시운전 빌드의 극성 판단도 `count_sign × 듀티` 를 기대 방향으로 쓴다. 읽기 실패 틱은 고착·극성 판단을 멈추고(출력 문턱 아래면 에피소드는 끝남), 걸음을 버린 재기준은 감시도 새로 시작한다.
+
+### 8.9 KTH 무효 우회 (bench9, 계획 4.6)
+
+- `BENCH_SET.bypass` bit2 `kth_invalid` 는 축 M·H 이고 `source` 0 일 때만 받는다. 축 L·R 이거나 `source` ≠ 0(KTH 원천의 hold·거리·측정)이면 `bad_value`. KTH 로 재는 실행은 이 비트와 함께 시작하지 않는다(기능 요건).
+- 효과(벤치 이미지, 이 무장 동안, 실행 축만): 받은 `COMMISSION` 의 축이 실행 축이고 그 절대축이 무효면 받는다(무효일 때 남은 범위 밖 표시는 보지 않음). 유효한데 범위 밖이면 범위 비트(bit0·bit1)로만 받는다. 출력 축이 실행 축일 때 그 축의 `*_sensor_invalid` 는 `FAULT` 를 만들지 않고 `STATE.fault_flags` 에 보고만 된다.
+- 바뀌지 않는 것: 전류센서(변환 표본) 무효, 과전류, 드라이버 결함, 범위 밖(범위 비트 없이), 다른 축의 센서 무효(지금처럼 보고만), 명령 만료, 연속 출력 상한, STOP·DISARM·ESTOP·링크 경계.
+- `run_flags` bit7 `res_kth_invalid_seen`: 이 비트가 적용된 실행에서 첫 비영 수락부터 결과가 고정되는 틱까지 실행 축의 절대축이 한 틱이라도 무효였으면 결과에 세운다. 0 은 '그 구간에 무효를 보지 못함'이지 유효의 증명이 아니다. 다음 `BENCH_ARM` 에서 지운다.
+- 고정 벡터 — `bench_set_0013`(bench9): M, `source` 0, `bypass` 0x05; `bench_state_0505`(bench9): 결과 `result_bypass` 0x04·`run_flags` 0x80 이 서로 독립으로 실림. 바이트는 `firmware/core/test/test_bench_link.c`·`tests/unit/mcu_link/test_bench_messages.py` 에 있고, 비벤치 디코더는 `bench_set_0013` 을 모르는 `type` 으로 버린다(`test_link_nobench`).
