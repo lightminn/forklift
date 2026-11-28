@@ -40,7 +40,8 @@ from forklift_core.live.bench_link import BenchChannels, BenchLink  # noqa: E402
 from forklift_core.live.real_channels import send_boundary  # noqa: E402
 from forklift_core.mcu_link.build_policy import Client  # noqa: E402
 from forklift_core.mcu_link.messages import (  # noqa: E402
-    BenchDriveState, BenchStop, FaultFlag, LinkDecoder, Mode, RejectReason, StateFlag, valid_after_echo_ms)
+    BenchDriveState, BenchRunFlag, BenchStop, FaultFlag, LinkDecoder, Mode, RejectReason, StateFlag,
+    valid_after_echo_ms)
 from forklift_core.plant import bench_limits as bl  # noqa: E402
 from forklift_core.plant import bench_session as bs  # noqa: E402
 from forklift_core.plant.bringup import Sample  # noqa: E402
@@ -68,7 +69,8 @@ AXES = "LRMH"
 RUN_KINDS = ("BENCH_SET", "BENCH_ARM", "COMMISSION", "BENCH_HOLD")
 BRAKE_NOTICE_S = 1.0  # a STOPPING this long: the brake's end not seen yet, said on the screen (plan 4.4)
 STOPPING_LIKE = (Mode.STOPPING, Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
-A1A_BYPASS = ("steer_range", "lift_range")  # the MCU bits this image has (A1a); kth_invalid is A2's
+MCU_BYPASS = ("steer_range", "lift_range", "kth_invalid")  # the bench9 image's BENCH_SET bits (plan 4.6 A2)
+HOST_BYPASS = ("enc_stuck", "enc_polarity")  # the wheel encoder early stop's kinds, the host's own (plan 2, 4.6)
 STOPPED = (Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
 
 
@@ -240,6 +242,8 @@ class Ask:
     source_wire: str = "none"
     advisories: tuple = ()
     range_mark: str | None = None
+    host_bypass: tuple = ()  # enc_stuck / enc_polarity asked for this wheel (plan 4.6 decision 6)
+    ignore: int = 0  # the encoder bits the early stop and verdict 1 leave out (bl.ignored_bits)
 
 
 def _bench_fields(msg: dict, axis: int) -> dict:
@@ -339,11 +343,13 @@ def parse_run(msg: dict) -> Ask:
     bypass = msg.get("bypass", [])
     if not isinstance(bypass, list) or not all(isinstance(n, str) for n in bypass):
         raise Refused("bypass: a list of names")
-    if "kth_invalid" in bypass:
-        raise Refused("not_yet_a2: kth_invalid comes with the second bypass bits (A2)")
-    unknown = [n for n in bypass if n not in A1A_BYPASS]
+    unknown = [n for n in bypass if n not in MCU_BYPASS + HOST_BYPASS]
     if unknown:
-        raise Refused(f"bypass: unknown {unknown}; this image has {list(A1A_BYPASS)}")
+        raise Refused(f"bypass: unknown {unknown}; this image has {list(MCU_BYPASS + HOST_BYPASS)}")
+    # one list, two kinds (plan 4.6 decision 6): the MCU bits go in BENCH_SET, the host names leave the wheel's
+    # encoder kinds out of the early stop -- both through the CLI's own rules (L/R only, never an MT feedback run)
+    mcu_names = [n for n in bypass if n in MCU_BYPASS]
+    host_names = [n for n in bypass if n in HOST_BYPASS]
     absent = msg.get("absent", [])
     if not isinstance(absent, list) or not all(a in tuple(AXES) for a in absent):
         raise Refused("absent: a list of axis letters")
@@ -367,8 +373,8 @@ def parse_run(msg: dict) -> Ask:
         raise Refused("duty: a distance run needs a non-zero duty on the wire (0.0001 or more)")
     ns = argparse.Namespace(
         cmd="commission", axis=axis_name, duty=duty,
-        seconds=_num(msg, "seconds", required=True), window=window, bypass=None,
-        bench_bypass=",".join(bypass),  # never None: every run builds its BenchAsk (the same limits for [] and none)
+        seconds=_num(msg, "seconds", required=True), window=window, bypass=",".join(host_names) or None,
+        bench_bypass=",".join(mcu_names),  # never None: every run builds its BenchAsk (the same limits for [] and none)
         bench_duty_max=_num(msg, "bench_duty_max", required=False),
         bench_time_max=_num(msg, "bench_time_max", required=False),
         power_switch_in_hand=_flag(msg, "power_switch_in_hand"), wheels_lifted=_flag(msg, "wheels_lifted"),
@@ -403,6 +409,11 @@ def parse_run(msg: dict) -> Ask:
         # (Codex A1c-3 r3 P2)
         raise Refused(f"units_changed: vehicle.yaml's {axis_name} units changed since the console started "
                       f"(screen {seen}, now {bench.units}); restart the console so the screen gets them")
+    if "kth_invalid" in bench.names:
+        # the written physical premises (plan 4.6 decision 8): shown before the start and recorded, never refused
+        advisories.append("kth_invalid_bypassed")
+        if axis == 3:
+            advisories.append("lift_load_holding_premise")
     if bench.source == bl.MT_SOURCE:
         advisories.append("mt_signal_unverified")  # MT not fitted: counts, not a verified wheel motion (plan 4.5 A1c)
         if bench.count_sign == -1:
@@ -414,7 +425,8 @@ def parse_run(msg: dict) -> Ask:
                       source="mt" if bench.source == bl.MT_SOURCE else "kth")
     wire = {bl.KTH_SOURCE: "kth", bl.MT_SOURCE: "mt"}.get(bench.source, "none")
     return Ask(axis, run, bench, tuple(names), window, range_off, large, source, setup, tuple(absent), kind=kind,
-               source_wire=wire if kind != "duty" else "none", advisories=tuple(advisories), range_mark=mark)
+               source_wire=wire if kind != "duty" else "none", advisories=tuple(advisories), range_mark=mark,
+               host_bypass=tuple(host_names), ignore=int(bl.ignored_bits(tuple(host_names), axis)))
 
 
 # --- the run engine ---------------------------------------------------------------------------------------------------
@@ -728,7 +740,7 @@ class BenchConsole:
     def _advice(ask: Ask) -> list:
         """Plan 0.2: shown and recorded, never enforced."""
         out = []
-        if ask.range_off:
+        if ask.range_off or "kth_invalid" in ask.bench.names:
             out.append("recommended: detach the motor from the mechanism (partial-parts procedure 3)")
         return out
 
@@ -1015,9 +1027,10 @@ class BenchConsole:
         a = r.ask
         if a.axis < 2 or a.range_off:
             return None
+        kinv = "kth_invalid" in a.bench.names  # plan 4.6 decision 5: NaN skipped, a finite value keeps its bounds
         for st, _rx in states:
             v = st.steering_rad if a.axis == 2 else st.lift_m
-            if bs.window_stop(v, a.window, kth_invalid_bypass=False, range_off=False) is not None:
+            if bs.window_stop(v, a.window, kth_invalid_bypass=kinv, range_off=False) is not None:
                 return v
         return None
 
@@ -1109,7 +1122,8 @@ class BenchConsole:
         a = r.ask
         if a.axis >= 2 and not a.range_off:
             v = st.steering_rad if a.axis == 2 else st.lift_m
-            if bs.window_stop(v, a.window, kth_invalid_bypass=False, range_off=False) is not None:
+            if bs.window_stop(v, a.window, kth_invalid_bypass="kth_invalid" in a.bench.names,
+                              range_off=False) is not None:
                 self._refuse(r, f"window: the axis value {v} is not inside {a.window}", now)
                 return
         r.run_id = secrets.randbits(32) or 1
@@ -1319,7 +1333,7 @@ class BenchConsole:
         elif a.axis < 2:
             # the CLI's early stop (bringup early_stop): a stuck or polarity bit of the driven wheel newly on (the
             # commissioning build only reports it; A2 brings the choice to bypass it -- round 3 P2-4)
-            watched = int(bringup._AXIS_ENCODER_BITS[a.axis])
+            watched = int(bringup._AXIS_ENCODER_BITS[a.axis]) & ~a.ignore  # the host bypass (plan 4.6)
             for st_, _rx in states:
                 if int(st_.fault_flags) & watched & ~r.faults_at_drive:
                     r.window_stop = "encoder_bit"
@@ -1585,7 +1599,8 @@ class BenchConsole:
         if p is not None:
             # the bench's expected status bits left out (plan 4.4 B2, independent review P2-5): a motor-only M's range
             # bit with its bypass, an unfitted H's sensor bit
-            faults = list(bs.unexpected_faults(p.fault_flags, r.ask.axis, r.ask.bench.names))
+            faults = list(bs.unexpected_faults(p.fault_flags, r.ask.axis, r.ask.bench.names,
+                                               host_ignore=FaultFlag(r.ask.ignore)))
         b2 = self._b2_verdicts(r, p, closed, result_seen)
         if b2.get("closed") is not None:
             closed = b2.pop("closed")
@@ -1594,7 +1609,10 @@ class BenchConsole:
                   "seconds": r.ask.run.seconds, "closed": closed, "run_id": r.run_id, "bench_set": r.bench_taken,
                   "stop_reason": stop_reason, "aborted": r.aborted, "cleanup_confirmed": r.cleanup_confirmed,
                   "previous_result": r.previous_result,
-                  "bypass_mcu": list(r.bench_taken["bypass"]) if r.bench_taken else [], "bypass_host": [],
+                  "bypass_mcu": list(r.bench_taken["bypass"]) if r.bench_taken else [],
+                  # the host bypass the run really applied: only when it drove (plan 4.6, A2 plan r4 P3)
+                  "bypass_host": list(r.ask.host_bypass) if r.nonzero_written else [],
+                  "bypass_host_asked": list(r.ask.host_bypass),
                   "not_for_gate": True, "physical_setup": r.ask.physical_setup,
                   "peak_current_ma": list(r.peak_current_ma),  # from the run's own STATEs, not the screen stream
                   "final": None if p is None else {"mode": p.mode.name, "duty_e4": list(p.duty_e4)},
@@ -1640,6 +1658,11 @@ class BenchConsole:
         arming, the board's result as last read, the rest position."""
         a, out = r.ask, {}
         if a.kind == "duty":
+            if "kth_invalid" in a.bench.names:
+                # seen / not seen in the window / the result unconfirmed (plan 4.6 decision 3)
+                res = self._latched_result(r)
+                out["kth_invalid_seen"] = None if res is None else bool(
+                    int(res.run_flags) & int(BenchRunFlag.RES_KTH_INVALID_SEEN))
             return out
         ident = r.arm_ident
         link = (r.conn_gen_at_arm, r.arm_rx_conn)
@@ -1874,8 +1897,11 @@ class BenchConsole:
         r = self.run
         run = None if r is None else {
             "request_id": r.request_id, "name": r.rec.dir.name, "phase": r.phase, "axis": AXES[r.ask.axis],
-            "duty": r.ask.run.duty, "seconds": r.ask.run.seconds, "bypass_asked": list(r.ask.bench.names),
-            "bypass_mcu": list(r.bench_taken["bypass"]) if r.bench_taken else [], "bypass_host": [],
+            "duty": r.ask.run.duty, "seconds": r.ask.run.seconds,
+            "bypass_asked": list(r.ask.bench.names) + list(r.ask.host_bypass),
+            "bypass_mcu": list(r.bench_taken["bypass"]) if r.bench_taken else [],
+            # applied only while the early stop leaves them out: the drive phase (plan 4.6 decision 6)
+            "bypass_host": list(r.ask.host_bypass) if r.phase == "drive" else [],
             "advice": self._advice(r.ask), **self._b2_stream(r, now),
             "notes": [n for n, on in (("brake_end_unseen", r.brake_notice), ("result_pair_absent", r.pair_wait_noted))
                       if on]}
