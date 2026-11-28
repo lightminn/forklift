@@ -172,8 +172,10 @@ static void hal_read(void *ctx, drive_inputs *in)
         in->abs_frame[B.kth_zero_axis] = 0x0000u; /* stuck low: the plant moves on, the frame says 0 */
     }
     if (B.kinv_axis >= 0) {
-        long from = B.kinv_armed ? (B.armed_at_ms < 0 ? -1 : B.armed_at_ms + B.kinv_at_ms) : B.kinv_at_ms;
-        if (from >= 0 && t >= from && (B.kinv_ms < 0 || t - from < B.kinv_ms)) { /* no overflow (A2 r2 P3) */
+        /* elapsed times only, never a sum of two user values (Codex A2 impl r2-r3 P3) */
+        long base = B.kinv_armed ? B.armed_at_ms : 0;
+        long since = base < 0 ? -1 : t - base;
+        if (since >= B.kinv_at_ms && (B.kinv_ms < 0 || since - B.kinv_at_ms < B.kinv_ms)) {
             in->abs_fresh[B.kinv_axis] = false; /* no fresh frame: the sensor gone (plan 4.6 decision 7) */
         }
     }
