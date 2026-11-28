@@ -451,11 +451,12 @@ main 에는 모터 시험을 브라우저에서 하는 **벤치 콘솔**이 있�
    C=<1 에서 적어 둔 커밋>   # 구운 이미지의 커밋 그대로(origin/main 을 다시 읽지 않는다)
    # ① 그 커밋이 이 노트북에 있을 때만 tar 파일을 다 만든다 ② Jetson 의 새 폴더에 푼다 ③ 둘 다 성공해야 바꾼다.
    # 원격 명령은 따옴표 안이라 ~ 는 Jetson 의 홈으로 풀린다. 쓰던 폴더는 ~/forklift-bench-console.old 로 남고,
-   # 지금 폴더가 없을 때(이전 교체가 중간에 멈춘 재시도)는 .old 를 지우지 않는다
+   # 지금 폴더가 없을 때(이전 교체가 중간에 멈춘 재시도)는 .old 를 지우지 않는다. 설치는 한 번에 한 사람만 한다 — 둘이 동시에 하면 같은 .new 를
+   # 서로 덮는다(잠금은 두지 않는다)
    T=$(mktemp) && git fetch origin && git cat-file -e "$C^{commit}" && git archive -o "$T" "$C" &&
      ssh zetin@forklift-jetson.local "rm -rf ~/forklift-bench-console.new && mkdir ~/forklift-bench-console.new && tar -x -C ~/forklift-bench-console.new && echo $C > ~/forklift-bench-console.new/SYNCED_FROM" < "$T" &&
-     ssh zetin@forklift-jetson.local 'set -e; cd ~; if [ -d forklift-bench-console ]; then rm -rf forklift-bench-console.old; mv forklift-bench-console forklift-bench-console.old; fi; mv forklift-bench-console.new forklift-bench-console'
-   rm -f "$T"
+     ssh zetin@forklift-jetson.local 'set -e; cd ~; if [ -d forklift-bench-console ]; then rm -rf forklift-bench-console.old; mv forklift-bench-console forklift-bench-console.old; fi; mv forklift-bench-console.new forklift-bench-console' &&
+     echo "설치됨: $C"   # 이 줄이 나와야 성공(임시 tar 파일 $T 는 /tmp 에 남아도 된다)
    ```
 
    venv 는 4.1 의 `~/forklift/.venv` 를 쓴다. 콘솔 서버는 `websockets>=13` 이 있어야 한다. 처음 한 번 `~/forklift/.venv/bin/python -c 'import websockets'` 로 보고, 없으면 `~/forklift/.venv/bin/pip install 'websockets>=13'` 로 설치한다(인터넷 필요).
