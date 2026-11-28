@@ -173,7 +173,7 @@ static void hal_read(void *ctx, drive_inputs *in)
     }
     if (B.kinv_axis >= 0) {
         long from = B.kinv_armed ? (B.armed_at_ms < 0 ? -1 : B.armed_at_ms + B.kinv_at_ms) : B.kinv_at_ms;
-        if (from >= 0 && t >= from && (B.kinv_ms < 0 || t < from + B.kinv_ms)) {
+        if (from >= 0 && t >= from && (B.kinv_ms < 0 || t - from < B.kinv_ms)) { /* no overflow (A2 r2 P3) */
             in->abs_fresh[B.kinv_axis] = false; /* no fresh frame: the sensor gone (plan 4.6 decision 7) */
         }
     }

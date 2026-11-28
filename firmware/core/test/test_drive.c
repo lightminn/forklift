@@ -4546,6 +4546,30 @@ static void kinv_window_edges(void)
     CHECK(bench_state_now().run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN);
     ticks(400);
 
+    /* a driver SPI answer fixes the result (fault) earlier in the tick of the third KTH miss: the result is already
+       fixed, the latch stays clear -- 'clear' is 'not seen in the window' (Codex A2 impl r2 P3) */
+    boot_with(mod_bench);
+    ticks(5);
+    CHECK(kinv_arm(3, DRIVE_CH_M, DRIVE_BENCH_KTH_INVALID));
+    CHECK(kinv_drive(DRIVE_CH_M, 1000));
+    spi_mute = true;
+    for (int i = 0; i < 40 && !d.spi_inflight; i++) {
+        tick();
+    }
+    CHECK(d.spi_inflight);
+    in.abs_fresh[0] = false;
+    tick();
+    tick();
+    CHECK(d.steer.valid);
+    drive_spi_result(&d, d.spi_ch, 0u, d.spi_tag); /* an invalid status answer, delivered before the third read */
+    tick();
+    spi_mute = false;
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK_EQ_U(bench_state_now().stop_reason, DRIVE_BENCH_STOP_FAULT);
+    CHECK(!d.steer.valid); /* invalid from this tick on */
+    CHECK(!(bench_state_now().run_flags & DRIVE_BENCH_FLAG_RES_KTH_INVALID_SEEN));
+    in.abs_fresh[0] = true;
+
     /* the current sense conversion invalid before the ARM: the bench arming is refused, the bit or not */
     boot_with(mod_bench);
     in.adc_fresh = false;
