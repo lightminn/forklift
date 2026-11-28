@@ -176,7 +176,10 @@ _AXIS_STATUS = {2: FaultFlag.STEER_SENSOR_INVALID | FaultFlag.STEER_OUT_OF_RANGE
 _RANGE_BIT = {2: ("steer_range", FaultFlag.STEER_OUT_OF_RANGE), 3: ("lift_range", FaultFlag.LIFT_OUT_OF_RANGE)}
 
 
-def unexpected_faults(fault_flags, axis: int, bypass=()) -> tuple:
+_SENSOR_BIT = {2: FaultFlag.STEER_SENSOR_INVALID, 3: FaultFlag.LIFT_SENSOR_INVALID}
+
+
+def unexpected_faults(fault_flags, axis: int, bypass=(), host_ignore=FaultFlag(0)) -> tuple:
     """The fault bits verdict ① counts (plan 4.4 B2, independent review P2-5): every bit but the command timeout, the
     steering and lift status bits of an axis that is not the run's, and the run axis's own range bit when its range
     bypass is on. The firmware keeps those status bits in STATE whatever the run (a motor-only M is out of range, an
@@ -190,6 +193,11 @@ def unexpected_faults(fault_flags, axis: int, bypass=()) -> tuple:
             expected |= bits
     if axis in _RANGE_BIT and _RANGE_BIT[axis][0] in tuple(bypass):
         expected |= _RANGE_BIT[axis][1]
+    if axis in _SENSOR_BIT and "kth_invalid" in tuple(bypass):
+        expected |= _SENSOR_BIT[axis]  # bench9: the run axis's invalidity is the bypassed report (plan 4.6)
+    # the host bypasses (enc_stuck, enc_polarity): only the bits the run's own wheel had left out of its early stop
+    # (plan 4.6 decision 5, Codex A2 plan r1 P2-4) -- bringup.ignored_bits picks that wheel's
+    expected |= FaultFlag(int(host_ignore))
     return tuple(f.name for f in FaultFlag if f in flags and f not in expected)
 
 

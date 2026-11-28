@@ -170,6 +170,9 @@ BENCH_SUFFIX = ("lim=lr1", "bench9")  # bench9: the KTH-invalid bypass bit (plan
 # The checks a BENCH_SET may turn off for one run (firmware drive.h DRIVE_BENCH_*). The stopping side -- overcurrent,
 # current sense, driver faults, STOP/DISARM, command expiry, IWDG, cycle overrun -- has no name and never will.
 BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2}  # kth_invalid: bench9
+# a functional requirement, not a safety check (plan 4.6 decision 2, lead 2026-11-29: say what still works)
+KTH_INVALID_FEEDBACK = ("bench-bypass kth_invalid: a run measured by the KTH (hold, distance stop, measure) needs its "
+                        "KTH -- a plain duty run (no stop, hold or measure) can drive with the KTH invalid")
 # The bench image's defaults: the open commissioning build's limits (board_config.c, pinned by the unit test) --
 # L, R duty 1.0 and the validator's ms ceiling, M, H 0.15 / 2 s.
 BENCH_DEFAULT_DUTY_E4 = (10000, 10000, 1500, 1500)
@@ -480,6 +483,12 @@ def bench_refusal(ask: BenchAsk) -> str | None:
         return "bench-bypass steer_range: the steering axis (M) only"
     if "lift_range" in ask.names and ask.axis != 3:
         return "bench-bypass lift_range: the lift axis (H) only"
+    if "kth_invalid" in ask.names:
+        # bench9 (plan 4.6 decision 2): the run axis's KTH validity, for a run that measures nothing by the KTH
+        if ask.axis not in (2, 3):
+            return "bench-bypass kth_invalid: steering or lift (M or H) only"
+        if ask.source != 0 or ask.hold_run or ask.stop_counts != 0:
+            return KTH_INVALID_FEEDBACK
     # the source and axis pairs (bench8, plan 4.5 A1c decision 3): KTH on M or H, MT on L or R
     paired = (ask.source == KTH_SOURCE and ask.axis in (2, 3)) or (ask.source == MT_SOURCE and ask.axis in (0, 1))
     if ask.mode == 2 and not paired:
