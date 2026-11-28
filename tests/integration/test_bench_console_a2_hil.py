@@ -53,7 +53,10 @@ def test_the_host_encoder_bypass_leaves_its_kind_out_of_the_early_stop(rig):  # 
     res = b.results[-1]
     assert res["stop_reason"] == "end_zero" and res["verdict"]["run_cleanup"]["ok"], res
     assert res["bypass_host"] == ["enc_stuck"] and res["bypass_mcu"] == [], res  # never a BENCH_SET bit
-    assert seen_host and all(h == ("enc_stuck",) for h in seen_host)  # shown while applied
+    # shown once applied (from the first non-zero written, A2-2 r1 P3), empty before, never anything else
+    assert ("enc_stuck",) in seen_host and set(seen_host) <= {(), ("enc_stuck",)}, seen_host
+    first = seen_host.index(("enc_stuck",))
+    assert all(h == () for h in seen_host[:first]), seen_host
 
 
 def test_without_it_the_frozen_wheel_stops_early_and_fails_verdict_1(rig):  # noqa: F811
@@ -61,7 +64,7 @@ def test_without_it_the_frozen_wheel_stops_early_and_fails_verdict_1(rig):  # no
     b.send("bench_run", **L)
     assert run_until(lambda: b.results, 8.0), b.replies
     res = b.results[-1]
-    assert not res["verdict"]["run_cleanup"]["ok"], res
+    assert res["aborted"] == "encoder_bit" and not res["verdict"]["run_cleanup"]["ok"], res  # the early stop itself
 
 
 def test_the_bypasses_never_go_with_a_feedback_run(rig):  # noqa: F811

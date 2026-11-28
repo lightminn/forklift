@@ -111,7 +111,8 @@ export function clearedOnChange(changed) {
 // The bypass boxes a change unticks (plan 4.6 decision 6): an axis change all of them (never M's kth_invalid on H,
 // L's enc_stuck on R); a source change the KTH-invalid bit and the host bypasses. The range boxes stay on their axis.
 export function bypassClearedOnChange(changed) {
-  if (changed === "axis") return Object.keys(BYPASS);
+  // 'this run only' (plan 0.2, 4.6): a start that went out takes its bypasses with it, the next run ticks again
+  if (changed === "axis" || changed === "sent") return Object.keys(BYPASS);
   if (changed === "source") return ["kth_invalid", ...HOST_BYPASS];
   return [];
 }
@@ -135,8 +136,10 @@ export function runFields(form) {
   }
   if (seconds === null || Number.isNaN(seconds)) problems.push("seconds");
   // a measured value left behind a KTH-invalid run (the second guard beside the clearing): the page's own problem
+  const holdLeft = ["hold_target", "hold_value", "hold_cap", "hold_kp", "hold_ki", "hold_kd", "hold_deadband",
+    "hold_min_duty"].some((k) => (form[k] ?? "") !== "");
   if (fs.kthInvalid && (num(form.stop_turns) !== null || num(form.stop_counts) !== null || form.measure === true
-      || form.mode === "hold" || (form.hold_target ?? "") !== "")) {
+      || form.mode === "hold" || holdLeft)) {
     problems.push("kth_invalid_feedback");
   }
   const fields = { axis, source: fs.source, mode: kind === "hold" ? "hold" : "duty", seconds,

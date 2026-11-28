@@ -1901,7 +1901,7 @@ class BenchConsole:
             "bypass_asked": list(r.ask.bench.names) + list(r.ask.host_bypass),
             "bypass_mcu": list(r.bench_taken["bypass"]) if r.bench_taken else [],
             # applied only while the early stop leaves them out: the drive phase (plan 4.6 decision 6)
-            "bypass_host": list(r.ask.host_bypass) if r.phase == "drive" else [],
+            "bypass_host": list(r.ask.host_bypass) if r.phase == "drive" and r.nonzero_written else [],
             "advice": self._advice(r.ask), **self._b2_stream(r, now),
             "notes": [n for n, on in (("brake_end_unseen", r.brake_notice), ("result_pair_absent", r.pair_wait_noted))
                       if on]}

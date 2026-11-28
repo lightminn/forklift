@@ -444,11 +444,11 @@ main 에는 모터 시험을 브라우저에서 하는 **벤치 콘솔**이 있�
 
 - **굽기가 필요하다.** 콘솔은 제품 문자열이 `… lim=lr1 bench9` 로 끝나는 이미지에만 붙는다(A2-1 부터; 그 전 main 은 `bench8`·`bench7` 등이며 모두 거부한다). 3 절의 `bench3`·`bench4` 이미지도 거부한다. 3·4 절의 진단 도구 폴더(`~/forklift-fw-bench*`)와 짝이 아니므로 섞지 않는다.
 
-1. **이미지:** 5.1 빌드 블록을 태그 대신 main 으로 돌린다(`git fetch origin && git checkout --detach origin/main`, 나머지 `cmake` 인자는 같다 — 5.1 블록에 `-DFW_BENCH=1` 이 이미 있다). `strings` 줄이 `lim=lr1 bench9` 로 끝나는지 보고 5.3 대로 굽는다.
+1. **이미지:** 5.1 빌드 블록을 태그 대신 main 으로 돌린다(`git fetch origin && git checkout --detach origin/main`, 나머지 `cmake` 인자는 같다 — 5.1 블록에 `-DFW_BENCH=1` 이 이미 있다). `strings` 줄이 `lim=lr1 bench9` 로 끝나는지 보고 5.3 대로 굽는다. **구운 커밋을 적어 둔다**(빌드한 체크아웃에서 `git rev-parse HEAD`). 2 의 도구 폴더는 반드시 그 커밋에서 만든다 — 양쪽이 다 `bench9` 라 다른 커밋의 도구도 붙지만 기능이 어긋난다.
 2. **도구 폴더(노트북에서 한 번):** 굽은 것과 같은 커밋을 Jetson 에 옮긴다. `git archive` 라 git 은 없다.
 
    ```bash
-   C=$(git rev-parse origin/main)   # 1 에서 구운 커밋
+   C=<1 에서 적어 둔 커밋>   # 구운 이미지의 커밋 그대로(origin/main 을 다시 읽지 않는다)
    ssh zetin@forklift-jetson.local "rm -rf ~/forklift-bench-console && mkdir ~/forklift-bench-console && echo $C > ~/forklift-bench-console/SYNCED_FROM"
    git archive "$C" | ssh zetin@forklift-jetson.local tar -x -C ~/forklift-bench-console
    ```
@@ -468,6 +468,6 @@ main 에는 모터 시험을 브라우저에서 하는 **벤치 콘솔**이 있�
    ```
 
    - 터널 대신 LAN 으로 열 수도 있다. 3 의 명령에 `--host 0.0.0.0 --console-lan --console-origin-host forklift-jetson.local` 을 붙이고 `http://forklift-jetson.local:8765/` 를 연다. 인증이 없어 같은 망의 누구나 조종 권한을 가져갈 수 있다.
-- **보드 없이 화면만 볼 때:** 같은 폴더에서 모형으로 띄울 수 있다. 모형은 펌웨어 트리에서 `cmake -S firmware -B <dir> -DFW_MCU_MODEL=ON && cmake --build <dir> --target mcu_model` 으로 만들고 `--model <dir>/mcu_model` 을 `--device` 대신 준다. 모형은 첫 줄로 자기 세대(`bench9`)를 말하고, 콘솔은 그 줄이 2 s 안에 맞게 오지 않으면 거부한다.
+- **보드 없이 화면만 볼 때:** 같은 폴더에서 모형으로 띄울 수 있다. 모형은 도구 폴더에서 `PYTHONPATH=src cmake -S firmware -B <dir> -DFW_MCU_MODEL=ON -DFW_PYTHON=$HOME/forklift/.venv/bin/python && PYTHONPATH=src cmake --build <dir> --target mcu_model` 으로 만들고(`FW_PYTHON` 은 필수) `--model <dir>/mcu_model` 을 `--device` 대신 준다. 모형은 첫 줄로 자기 세대(`bench9`)를 말하고, 콘솔은 그 줄이 2 s 안에 맞게 오지 않으면 거부한다.
 - **기록:** 실행마다 `~/bench_runs/<종류>_<축>_<시각>/`(종류는 `duty`·`hold`·`distance`·`measure`)에 `run.jsonl`·`result.json` 이 생긴다. 고장 해제는 `clear_-_<시각>/` 에 남는다. 8 절대로 묶어 돌려준다.
 - **끝나면** 8 절 마지막 항목대로 정상 이미지로 되돌린다.

@@ -162,8 +162,16 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
         const r = m.bench.run(form(m));
         say(r.problems.length ? `입력 확인: ${r.problems.map((k) => T.problems[k] ?? k).join(" · ")}`
           : r.sent ? "보냄" : "보낼 수 없음");
-        // a large run's retyped confirmation is used once (round 2 P1-1): the next run retypes it
-        if (r.sent) document.getElementById("bn-large").value = "";
+        // a large run's retyped confirmation is used once (round 2 P1-1): the next run retypes it; the bypasses are
+        // this run's only (plan 4.6, Codex A2-2 r1 P2-1)
+        if (r.sent) {
+          document.getElementById("bn-large").value = "";
+          for (const n of bypassClearedOnChange("sent")) {
+            const box = document.getElementById(`bn-bp-${n}`);
+            if (box) box.checked = false;
+          }
+          renderBench(m, { rejectText });
+        }
       } else if (id === "bn-stop") {
         pressStop("bench"); // the shared STOP: the same request the top STOP and Escape send
       } else if (id === "bn-disarm") {

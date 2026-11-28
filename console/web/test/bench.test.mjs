@@ -891,3 +891,12 @@ test("the result: the host bypass applied, and the KTH-invalid latch's three ans
   assert.equal(adviceKey("kth_invalid_bypassed"), "kthInvalid");
   assert.equal(adviceKey("lift_load_holding_premise"), "liftHolding");
 });
+
+test("the bypasses are this run's only, and every hold field left behind is the page's own problem (A2-2 r1)", () => {
+  assert.deepEqual(bypassClearedOnChange("sent"), Object.keys(BYPASS)); // a start that went out takes them with it
+  for (const k of ["hold_value", "hold_cap", "hold_kp", "hold_deadband"]) {
+    assert.ok(runFields({ ...MK, duty: "0.1", bypass: ["kth_invalid"], [k]: "1" }).problems
+      .includes("kth_invalid_feedback"), k);
+  }
+  assert.ok(BENCH_TEXT.advice.liftHolding.includes("자잠김"));
+});
