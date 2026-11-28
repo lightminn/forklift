@@ -3,7 +3,8 @@
 // both (and their handlers) on any other welcome or a disconnect, draws, and sends through the controller. The big
 // STOP is the shared one (pressStop): the bench screen adds only its own requests.
 
-import { AXES, BYPASS, DEFAULT_SOURCE, HOLD_TARGETS, adviceKey, advice, bypassChips, clearView, clearedOnChange,
+import { AXES, BYPASS, DEFAULT_SOURCE, HOLD_TARGETS, adviceKey, advice, bypassChips, bypassClearedOnChange,
+  clearView, clearedOnChange,
   fieldState, largePhrase, rangeMarkBefore, restWords, resultView, runKind, targetsInWindow, units,
   wheelTurns } from "./bench.js";
 import { BENCH_TEXT as T, benchDetailText } from "./profile.js";
@@ -35,9 +36,7 @@ function buildPage() {
     el("span", { text: label }));
   const bypassRow = el("div", { class: "bn-row", id: "bn-bypass", "aria-label": T.bypassSession },
     el("span", { class: "hint", text: T.bypassSession }),
-    ...Object.keys(BYPASS).map((n) => check(`bn-bp-${n}`, T.bypass[n])),
-    el("label", { class: "bn-check", title: T.waitA2 }, el("input", { type: "checkbox", disabled: true }),
-      el("span", { text: `${T.bypass.kth_invalid} · ${T.waitA2}` })));
+    ...Object.keys(BYPASS).map((n) => check(`bn-bp-${n}`, T.bypass[n])));
   const setup = el("select", { id: "bn-setup", "aria-label": T.physicalSetup[""] },
     ...Object.entries(T.physicalSetup).map(([v, t]) => el("option", { value: v, text: t })));
   return el("section", { class: "page bench", id: "v-bench", "data-view-panel": VIEW, hidden: true },
@@ -192,6 +191,13 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
       const changed = { "bn-axis": "axis", "bn-source": "source", "bn-mode": "mode",
         "bn-hold-target": "hold_target", "bn-stop-unit": "stop_unit" }[id];
       if (changed) clearFields(clearedOnChange(changed));
+      // the bypass boxes an axis or source change unticks (plan 4.6 decision 6)
+      for (const n of bypassClearedOnChange(changed)) {
+        const box = document.getElementById(`bn-bp-${n}`);
+        if (box) box.checked = false;
+      }
+      // the KTH-invalid bit turned on: every measured field and the duty emptied (plan 4.6, A2 plan r1 P1)
+      if (id === "bn-bp-kth_invalid" && ev.target.checked) clearFields(clearedOnChange("kth_invalid"));
       renderBench(m, { rejectText });
     }, opt);
     page.addEventListener("input", (ev) => {
@@ -387,6 +393,9 @@ function renderResult(m) {
       + `${restWords(v.rest, T)}`) : null,
     v.holdNotes.length ? row("메모", v.holdNotes.join(" · ")) : null,
     v.resultBypass.length ? row(T.runBypass, v.resultBypass.map((n) => T.bypass[n] ?? n).join(", ")) : null,
+    v.resultBypassHost.length ? row(T.runBypassHost, v.resultBypassHost.map((n) => T.bypass[n] ?? n).join(", "))
+      : null,
+    v.kthInvalidSeen !== undefined ? row(T.kthSeenRow, T.kthSeen[String(v.kthInvalidSeen)]) : null,
     v.previous ? row(T.previousRun, `${v.previous.kind ?? "—"} · ${v.previous.stopReason ?? "—"}`
       + `${v.previous.target !== null ? ` · 목표 ${v.previous.target}` : ""}`
       + `${previousHold(v.previous)}`) : null,

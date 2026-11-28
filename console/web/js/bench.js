@@ -3,14 +3,17 @@
 // the bench requests it sent (dropped on a disconnect, never resent on the next connection) and the last 10 s for the
 // graph. B2: a hold (position kept by the measured count), a stop after N turns or N counts, a measuring run --
 // steering and lift on the KTH source, the wheels on the MT source (A1c-3, plan 4.5 decision 12: motor shaft turns, the
-// wheel turns derived beside them); the second bypass bits (A2) stay closed.
+// wheel turns derived beside them); the second bypasses (A2-2, plan 4.6 decision 6): the KTH-invalid bit on steering
+// and lift (a duty run only), the host's wheel encoder bypasses.
 
 export const AXES = ["L", "R", "M", "H"];
 export const DEFAULT_SOURCE = { L: "mt", R: "mt", M: "kth", H: "kth" };
 export const KTH_CPR = 4096; // the KTH sensor's counts per turn (the back end's fixed value)
 export const COUNTS_MAX = 2 ** 31 - 1; // a distance in counts: 1 .. 2^31-1 (plan 4.5 decision 11)
-// the MCU bypass bits this image has (A1a); kth_invalid comes with A2
-export const BYPASS = { steer_range: "M", lift_range: "H" };
+// every bypass name and the axes it applies to: the bench9 image's BENCH_SET bits, then the host's own
+export const BYPASS = { steer_range: ["M"], lift_range: ["H"], kth_invalid: ["M", "H"], enc_stuck: ["L", "R"],
+  enc_polarity: ["L", "R"] };
+export const HOST_BYPASS = ["enc_stuck", "enc_polarity"]; // never a BENCH_SET bit: the early stop leaves them out
 export const GRAPH_WINDOW_MS = 10000;
 export const HOLD_TARGETS = ["zero", "here", "abs", "rel"];
 export const MT_HOLD_TARGETS = ["here", "rel"]; // an incremental count has no zero or absolute angle (plan 4.5)
@@ -25,10 +28,13 @@ export function isBenchWelcome(welcome) {
 export function fieldState(form) {
   const axis = AXES.includes(form.axis) ? form.axis : "L";
   const measured = axis === "M" || axis === "H" ? "kth" : "mt"; // the axis's measured source (plan 0.1)
-  const sources = [measured, "none"];
+  // the KTH-invalid bit: nothing measured by the KTH starts with it -- the source is none, never back to kth (plan 4.6
+  // decision 6, independent review P3)
+  const kinv = measured === "kth" && (form.bypass ?? []).includes("kth_invalid");
+  const sources = kinv ? ["none"] : [measured, "none"];
   const rangeName = axis === "M" ? "steer_range" : axis === "H" ? "lift_range" : null;
   const rangeOff = rangeName !== null && (form.bypass ?? []).includes(rangeName);
-  const source = sources.includes(form.source) ? form.source : DEFAULT_SOURCE[axis];
+  const source = kinv ? "none" : sources.includes(form.source) ? form.source : DEFAULT_SOURCE[axis];
   const counted = source === measured; // KTH on steering and lift, MT on a wheel
   const mode = counted && form.mode === "hold" ? "hold" : "duty";
   const unit = form.stop_unit === "counts" ? "counts" : "turns"; // the shown stop field; the hidden one is not read
@@ -45,8 +51,8 @@ export function fieldState(form) {
     stopValue,
     measureOpen: counted && mode === "duty" && stopValue === null,
     signNeeded: counted && (mode === "hold" || stopValue !== null || form.measure === true),
-    kthInvalidOpen: false, // A2
-    bypassOpen: Object.fromEntries(Object.entries(BYPASS).map(([name, ax]) => [name, ax === axis])),
+    kthInvalid: kinv,
+    bypassOpen: Object.fromEntries(Object.entries(BYPASS).map(([name, axes]) => [name, axes.includes(axis)])),
     windowOpen: (axis === "M" || axis === "H") && !rangeOff,
     rangeOff,
     wheel: axis === "L" || axis === "R",
@@ -91,8 +97,22 @@ export function clearedOnChange(changed) {
   if (changed === "mode") return ["stop_turns", "stop_counts", "measure", "duty"];
   // a switch between N turns and N counts empties both: the hidden one never goes out (plan 4.5 decision 12)
   if (changed === "stop_unit") return ["stop_turns", "stop_counts"];
+  // turning the KTH-invalid bit on empties every measured field AND the duty: a distance typed before never goes out
+  // as a timed run (plan 4.6 decision 6, Codex A2 plan r1 P1)
+  if (changed === "kth_invalid") {
+    return ["hold_target", "hold_value", "hold_cap", "hold_kp", "hold_ki", "hold_kd", "hold_deadband",
+      "hold_min_duty", "count_sign", "stop_turns", "stop_counts", "measure", "same_setup", "duty"];
+  }
   // a value typed for 'move by N counts' never goes out as an absolute angle, nor the other way (B2b r1 P1-2)
   if (changed === "hold_target") return ["hold_value"];
+  return [];
+}
+
+// The bypass boxes a change unticks (plan 4.6 decision 6): an axis change all of them (never M's kth_invalid on H,
+// L's enc_stuck on R); a source change the KTH-invalid bit and the host bypasses. The range boxes stay on their axis.
+export function bypassClearedOnChange(changed) {
+  if (changed === "axis") return Object.keys(BYPASS);
+  if (changed === "source") return ["kth_invalid", ...HOST_BYPASS];
   return [];
 }
 
@@ -114,6 +134,11 @@ export function runFields(form) {
     problems.push("duty_too_small");
   }
   if (seconds === null || Number.isNaN(seconds)) problems.push("seconds");
+  // a measured value left behind a KTH-invalid run (the second guard beside the clearing): the page's own problem
+  if (fs.kthInvalid && (num(form.stop_turns) !== null || num(form.stop_counts) !== null || form.measure === true
+      || form.mode === "hold" || (form.hold_target ?? "") !== "")) {
+    problems.push("kth_invalid_feedback");
+  }
   const fields = { axis, source: fs.source, mode: kind === "hold" ? "hold" : "duty", seconds,
     bypass: (form.bypass ?? []).filter((n) => fs.bypassOpen[n]),
     power_switch_in_hand: form.power_switch_in_hand === true,
@@ -211,7 +236,8 @@ export function wheelTurns(form) {
 
 // The back end's advisory names on the screen's keys.
 const ADVISORY_KEYS = { high_duty_distance_unverified: "highDutyDistance", mt_signal_unverified: "mtUnverified",
-  count_sign_against_board_encoder_sign: "countSignAgainst" };
+  count_sign_against_board_encoder_sign: "countSignAgainst", kth_invalid_bypassed: "kthInvalid",
+  lift_load_holding_premise: "liftHolding" };
 export function adviceKey(a) {
   return ADVISORY_KEYS[a] ?? a;
 }
@@ -227,6 +253,10 @@ export function advice(form) {
   if (fs.mt && kind !== "duty") {
     out.push("mtUnverified"); // MT is not fitted: counts, not a verified wheel motion (the back end says the same)
     if (num(form.count_sign) === -1) out.push("countSignAgainst");
+  }
+  if (fs.kthInvalid) {
+    out.push("kthInvalid"); // no position protection while invalid (plan 4.6 decision 8)
+    if (form.axis === "H") out.push("liftHolding");
   }
   return out;
 }
@@ -300,6 +330,9 @@ export function resultView(result) {
       cumulative: result.rest?.cumulative ?? null, why: result.rest?.why ?? null,
       note: result.rest_note ?? result.rest?.note ?? null } : null,
     resultBypass: [...(result.bench_result?.result_bypass ?? result.bypass_mcu ?? [])],
+    resultBypassHost: [...(result.bypass_host ?? [])], // the host bypass the run really applied
+    // a KTH-invalid run: true seen, false not seen in the window, null the result unconfirmed; undefined not such a run
+    kthInvalidSeen: result && "kth_invalid_seen" in result ? result.kth_invalid_seen : undefined,
     previous: result.previous_result ? {
       kind: result.previous_result.kind ?? null, stopReason: result.previous_result.stop_reason ?? null,
       target: result.previous_result.target ?? null,
