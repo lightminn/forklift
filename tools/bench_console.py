@@ -398,6 +398,11 @@ def parse_run(msg: dict) -> Ask:
     advisories = []
     if kind == "distance" and abs(duty) > bl.HIGH_DUTY_DISTANCE:
         advisories.append("high_duty_distance_unverified")  # shown and recorded, never refused (lead 2026-11-28)
+    if seen is not None and bench.source == bl.MT_SOURCE and seen != bench.units:
+        # and again against the units the run was actually built with: the file may change between the two reads
+        # (Codex A1c-3 r3 P2)
+        raise Refused(f"units_changed: vehicle.yaml's {axis_name} units changed since the console started "
+                      f"(screen {seen}, now {bench.units}); restart the console so the screen gets them")
     if bench.source == bl.MT_SOURCE:
         advisories.append("mt_signal_unverified")  # MT not fitted: counts, not a verified wheel motion (plan 4.5 A1c)
         if bench.count_sign == -1:

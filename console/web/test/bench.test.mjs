@@ -796,6 +796,8 @@ test("what is sent after the switches: turns <-> counts, L -> R, the source, cou
   f = change(f, "source", "mt"); // back on MT: the old target and sign never come back (Codex A1c-3 r2 P3)
   assert.equal(runKind(f), "duty");
   assert.equal(runFields(f).fields.stop, undefined);
+  f.stop_counts = "500"; // a new target typed: the old -1 is gone, the sign must be picked again (r3 P3)
+  assert.ok(runFields(f).problems.includes("count_sign"));
   assert.equal(runFields(f).fields.count_sign, undefined);
   f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "1" };
   f = change(f, "mode", "hold");

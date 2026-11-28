@@ -86,5 +86,17 @@ def test_the_units_the_screen_showed_must_be_the_runs():
                                       units_seen=other)
     # a plain duty run and a KTH run measure no MT: the field does not matter there
     assert ask(duty=0.1, units_seen=other).kind == "duty"
+    # the file changes between the comparison and the run's own read: the run's units are compared too (r3 P2)
+    reads = iter([shown, other])
+    real = bc.bringup._mt_units
+
+    def flip(axis):
+        u = real(axis)
+        nxt = next(reads, other)
+        return bc.bl.MtUnits(u.side, nxt["motor_cpr"], nxt["gear_ratio"], nxt["counts_per_wheel_rev"], u.measured, u.why)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(bc.bringup, "_mt_units", flip)
+        assert "units_changed" in refused(duty=0.1, stop={"turns": 40}, count_sign=1, units_seen=shown)
     # a stop that the new CPR makes too small is still named as the units change (Codex A1c-3 r2 P3)
     assert "units_changed" in refused(duty=0.1, stop={"turns": 0.0001}, count_sign=1, units_seen=other)
