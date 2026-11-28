@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createSession } from "../js/protocol.js";
 import { BENCH_TEXT } from "../js/profile.js";
 import { HIGH_DUTY_DISTANCE, clearedOnChange, rangeMarkBefore, runKind, restWords, targetsInWindow, Graph, advice, bypassChips, clearView, createBenchController, fieldState, isBenchWelcome, largePhrase,
-  resultView, runFields, wheelDelta, adviceKey, wheelTurns, MT_HOLD_TARGETS, DEFAULT_SOURCE } from "../js/bench.js";
+  resultView, runFields, wheelDelta, adviceKey, wheelTurns, MT_HOLD_TARGETS, DEFAULT_SOURCE, BYPASS, HOST_BYPASS,
+  bypassClearedOnChange } from "../js/bench.js";
 
 // docs/plans/2026-11-27-bench-console.md 4 and 4.1: the bench screen's model on the real console session
 
@@ -128,7 +129,7 @@ test("fields that do not fit the axis or the source are closed; hold and stop op
   // a source the axis does not measure falls back to its own (never KTH on a wheel, never MT on steering)
   assert.equal(fieldState({ axis: "L", source: "kth" }).source, "mt");
   assert.equal(fieldState({ axis: "M", source: "mt" }).source, "kth");
-  for (const f of [l, m]) assert.equal(f.kthInvalidOpen, false);
+  for (const f of [l, m]) assert.equal(f.kthInvalid, false); // A2-2: on only when its box is ticked
 });
 
 test("the run's fields: booleans only from the boxes, the window only with the range on", () => {
@@ -816,4 +817,86 @@ test("bench_dom.js wires the stop unit and the counts field into the clearing", 
   assert.match(src, /if \(changed\) clearFields\(clearedOnChange\(changed\)\)/);
   assert.match(src, /stop_counts: "bn-stop-counts"/);
   assert.match(src, /stop_unit: v\("bn-stop-unit"\)/);
+});
+
+// --- A2-2: the KTH-invalid bit and the host encoder bypasses (docs/plans/2026-11-27-bench-console.md 4.6) -------------
+const MK = { axis: "M", seconds: 1, power_switch_in_hand: true, window_lo: "-0.3", window_hi: "0.3" };
+
+test("the KTH-invalid box closes every KTH-measured field and keeps the source none", () => {
+  const f = fieldState({ ...MK, source: "kth", bypass: ["kth_invalid"] });
+  assert.deepEqual(f.sources, ["none"]);
+  assert.equal(f.source, "none"); // never back to the axis's kth default
+  assert.equal(f.kthInvalid, true);
+  assert.equal(f.holdOpen, false);
+  assert.equal(f.stopOpen, false);
+  assert.equal(f.windowOpen, true); // the window still judges a valid value
+  const r = runFields({ ...MK, duty: "0.1", bypass: ["kth_invalid"] });
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.fields.source, "none");
+  assert.deepEqual(r.fields.bypass, ["kth_invalid"]);
+  assert.deepEqual(BYPASS.kth_invalid, ["M", "H"]);
+  assert.equal(fieldState({ axis: "L", bypass: ["kth_invalid"] }).bypassOpen.kth_invalid, false);
+  assert.deepEqual(runFields({ axis: "L", duty: "0.1", seconds: 0.6, bypass: ["kth_invalid"] }).fields.bypass, []);
+});
+
+test("turning it on empties the measured fields and the duty; a value left behind is the page's own problem", () => {
+  for (const k of ["stop_turns", "stop_counts", "measure", "hold_target", "count_sign", "duty"]) {
+    assert.ok(clearedOnChange("kth_invalid").includes(k), k);
+  }
+  assert.ok(runFields({ ...MK, duty: "0.1", stop_turns: "0.5", bypass: ["kth_invalid"] }).problems
+    .includes("kth_invalid_feedback"));
+  assert.ok(runFields({ ...MK, duty: "0.1", measure: true, bypass: ["kth_invalid"] }).problems
+    .includes("kth_invalid_feedback"));
+  assert.ok(BENCH_TEXT.problems.kth_invalid_feedback.includes("듀티"));
+});
+
+test("what is sent: H with a distance and a duty, the box ticked, a duty typed again (independent review P3)", () => {
+  let f = { axis: "H", seconds: 1, power_switch_in_hand: true, window_lo: "0", window_hi: "0.2", source: "kth",
+    duty: "0.1", stop_unit: "counts", stop_counts: "100", count_sign: "1", bypass: [] };
+  f = { ...f, bypass: ["kth_invalid"] };
+  for (const k of clearedOnChange("kth_invalid")) f[k] = k === "measure" || k === "same_setup" ? false : "";
+  assert.equal(runFields(f).problems.includes("duty"), true); // the old duty never drives a timed run by itself
+  f.duty = "0.1";
+  const r = runFields(f);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.fields.source, "none");
+  assert.deepEqual(r.fields.bypass, ["kth_invalid"]);
+  assert.equal(r.fields.stop, undefined);
+  assert.equal(r.fields.measure, undefined);
+  assert.equal(r.fields.hold, undefined);
+  assert.deepEqual(advice(f), ["kthInvalid", "liftHolding"]);
+});
+
+test("the host encoder bypasses: a wheel's, sent in the same list; the boxes' lifetimes", () => {
+  assert.deepEqual(HOST_BYPASS, ["enc_stuck", "enc_polarity"]);
+  const l = fieldState({ axis: "L" });
+  assert.equal(l.bypassOpen.enc_stuck, true);
+  assert.equal(fieldState({ axis: "M" }).bypassOpen.enc_stuck, false);
+  assert.deepEqual(runFields({ axis: "L", duty: "0.1", seconds: 0.6, power_switch_in_hand: true,
+    bypass: ["enc_stuck"] }).fields.bypass, ["enc_stuck"]);
+  assert.deepEqual(bypassClearedOnChange("axis"), Object.keys(BYPASS)); // never M's bit on H, L's on R
+  assert.deepEqual(bypassClearedOnChange("source"), ["kth_invalid", "enc_stuck", "enc_polarity"]);
+  assert.deepEqual(bypassClearedOnChange("mode"), []);
+});
+
+test("the result: the host bypass applied, and the KTH-invalid latch's three answers", () => {
+  const v = resultView({ kind: "duty", bypass_host: ["enc_stuck"], verdict: { run_cleanup: { ok: true, why: [] } } });
+  assert.deepEqual(v.resultBypassHost, ["enc_stuck"]);
+  assert.equal(v.kthInvalidSeen, undefined); // not a KTH-invalid run
+  for (const seen of [true, false, null]) {
+    const k = resultView({ kind: "duty", kth_invalid_seen: seen, verdict: { run_cleanup: { ok: true, why: [] } } });
+    assert.equal(k.kthInvalidSeen, seen);
+    assert.ok(BENCH_TEXT.kthSeen[String(seen)]);
+  }
+  assert.equal(adviceKey("kth_invalid_bypassed"), "kthInvalid");
+  assert.equal(adviceKey("lift_load_holding_premise"), "liftHolding");
+});
+
+test("the bypasses are this run's only, and every hold field left behind is the page's own problem (A2-2 r1)", () => {
+  assert.deepEqual(bypassClearedOnChange("sent"), Object.keys(BYPASS)); // a start that went out takes them with it
+  for (const k of ["hold_value", "hold_cap", "hold_kp", "hold_deadband"]) {
+    assert.ok(runFields({ ...MK, duty: "0.1", bypass: ["kth_invalid"], [k]: "1" }).problems
+      .includes("kth_invalid_feedback"), k);
+  }
+  assert.ok(BENCH_TEXT.advice.liftHolding.includes("자잠김"));
 });

@@ -429,19 +429,34 @@ sha256sum ~/bench_runs_$(date +%m%d).tar.xz
 - 펌웨어나 도구를 고쳤다면 새 브랜치로 커밋해 push 하고(main 에 직접 push 하지 않음), 어느 커밋을 구웠는지(제품 문자열)를 요약에 적는다.
 - **끝나면 정상 이미지로 되돌린다**: 5.2 의 `fw-open.bin`(시운전 이미지 — 실행마다 L/R/M/H 중 축을 고름) 또는 `fw-single.bin`(한 번 ARM 하는 동안 고른 축 하나로 고정, 한 채널·KTH 하나 구성용)을 5.3 대로 굽고, 상태 읽기로 제품 문자열이 `lim=lr1`(또는 `lim=lr1 sa1`)으로 끝나는지 확인한다. 정상 이미지의 도구는 main 의 것이다(벤치 폴더 도구를 쓰지 않는다).
 
-## 9. 벤치 콘솔(GUI)로 듀티 구동 — main 의 벤치 이미지(`bench7`)
+## 9. 벤치 콘솔(GUI)로 모터 시험 — main 의 벤치 이미지(`bench9`)
 
-main 에는 모터 시험을 브라우저에서 하는 **벤치 콘솔**이 있다([계획](2026-11-27-bench-console.md), #664·#665). 지금은 축 하나를 **듀티·시간**으로 구동하고, STOP·고장 해제를 하고, 10 s 그래프를 본다. hold·거리 정지는 펌웨어(A1b-2a)와 CLI(A1b-1b·A1b-2b)에 있고, 화면 칸은 B2 뒤에 열린다(화면에 비활성으로 보임). 우회 체크와 물리 구성 안내는 막지 않고 기록만 한다.
+main 에는 모터 시험을 브라우저에서 하는 **벤치 콘솔**이 있다([계획](2026-11-27-bench-console.md), #664 부터). 벤치 콘솔 계획의 A1a–A2 가 모두 들어가 있다. 축 하나를 고르고 다음을 한다.
 
-- **굽기가 필요하다.** 콘솔은 제품 문자열이 `… lim=lr1 bench7` 로 끝나는 이미지에만 붙는다(A1b-2a 부터; 그 전 main 은 `bench6`·`bench5`). 3 절의 `bench3`·`bench4` 이미지는 거부한다. 3·4 절의 진단 도구 폴더(`~/forklift-fw-bench*`)와 짝이 아니므로 섞지 않는다.
+- **듀티 구동**(시간 상한), 그리고 STOP·DISARM·고장 해제, 최근 10 s 그래프.
+- **위치 유지(hold)**: 조향·승강은 KTH 카운트로 '영점·지금 자리·정한 각도·±N 카운트', 바퀴는 MT 카운트로 '지금 자리·±N 카운트'.
+- **회전 수·카운트 정지와 이동량 측정**: 조향·승강은 KTH 센서축 회전, 바퀴는 모터축 회전(옆에 바퀴 회전 파생값). 실물 MT 는 아직 미장착이라 MT 결과는 '신호 미검증'으로 표시된다.
+- **이 실행만 우회**:
+  - 조향·승강 범위, KTH 무효(조향·승강의 듀티 실행만, 위치 유지·정지·측정과 함께는 안 됨);
+  - 바퀴의 엔코더 멈춤·극성 검출(호스트 우회, 바퀴 위치 유지·거리 정지와 함께는 안 됨).
+  - 우회와 물리 구성 안내는 막지 않고 화면 표시·기록만 한다. KTH 무효를 켜면 '무효인 동안 위치 보호 없음 — 모터를 기구에서 분리', 승강이면 '빈 포크·자잠김 전제' 안내가 뜬다.
+  - 멈추는 쪽(전류센서·과전류·시간 상한·링크 끊김)은 우회할 수 없다.
 
-1. **이미지:** 5.1 빌드 블록을 태그 대신 main 으로 돌린다(`git fetch origin && git checkout --detach origin/main`, 나머지 `cmake` 인자는 같다). `strings` 줄이 `lim=lr1 bench7` 로 끝나는지 보고 5.3 대로 굽는다.
+- **굽기가 필요하다.** 콘솔은 제품 문자열이 `… lim=lr1 bench9` 로 끝나는 이미지에만 붙는다(A2-1 부터; 그 전 main 은 `bench8`·`bench7` 등이며 모두 거부한다). 3 절의 `bench3`·`bench4` 이미지도 거부한다. 3·4 절의 진단 도구 폴더(`~/forklift-fw-bench*`)와 짝이 아니므로 섞지 않는다.
+
+1. **이미지:** 5.1 빌드 블록을 태그 대신 main 으로 돌린다(`git fetch origin && git checkout --detach origin/main`, 나머지 `cmake` 인자는 같다 — 5.1 블록에 `-DFW_BENCH=1` 이 이미 있다). `strings` 줄이 `lim=lr1 bench9` 로 끝나는지 보고 5.3 대로 굽는다. **구운 커밋을 적어 둔다**(빌드한 체크아웃에서 `git rev-parse HEAD`). 2 의 도구 폴더는 반드시 그 커밋에서 만든다 — 양쪽이 다 `bench9` 라 다른 커밋의 도구도 붙지만 기능이 어긋난다.
 2. **도구 폴더(노트북에서 한 번):** 굽은 것과 같은 커밋을 Jetson 에 옮긴다. `git archive` 라 git 은 없다.
 
    ```bash
-   C=$(git rev-parse origin/main)   # 1 에서 구운 커밋
-   ssh zetin@forklift-jetson.local "rm -rf ~/forklift-bench-console && mkdir ~/forklift-bench-console && echo $C > ~/forklift-bench-console/SYNCED_FROM"
-   git archive "$C" | ssh zetin@forklift-jetson.local tar -x -C ~/forklift-bench-console
+   C=<1 에서 적어 둔 커밋>   # 구운 이미지의 커밋 그대로(origin/main 을 다시 읽지 않는다)
+   # ① 그 커밋이 이 노트북에 있을 때만 tar 파일을 다 만든다 ② Jetson 의 새 폴더에 푼다 ③ 둘 다 성공해야 바꾼다.
+   # 원격 명령은 따옴표 안이라 ~ 는 Jetson 의 홈으로 풀린다. 쓰던 폴더는 ~/forklift-bench-console.old 로 남고,
+   # 지금 폴더가 없을 때(이전 교체가 중간에 멈춘 재시도)는 .old 를 지우지 않는다. 설치는 한 번에 한 사람만 한다 — 둘이 동시에 하면 같은 .new 를
+   # 서로 덮는다(잠금은 두지 않는다)
+   T=$(mktemp) && git fetch origin && git cat-file -e "$C^{commit}" && git archive -o "$T" "$C" &&
+     ssh zetin@forklift-jetson.local "rm -rf ~/forklift-bench-console.new && mkdir ~/forklift-bench-console.new && tar -x -C ~/forklift-bench-console.new && echo $C > ~/forklift-bench-console.new/SYNCED_FROM" < "$T" &&
+     ssh zetin@forklift-jetson.local 'set -e; cd ~; if [ -d forklift-bench-console ]; then rm -rf forklift-bench-console.old; mv forklift-bench-console forklift-bench-console.old; fi; mv forklift-bench-console.new forklift-bench-console' &&
+     echo "설치됨: $C"   # 이 줄이 나와야 성공(임시 tar 파일 $T 는 /tmp 에 남아도 된다)
    ```
 
    venv 는 4.1 의 `~/forklift/.venv` 를 쓴다. 콘솔 서버는 `websockets>=13` 이 있어야 한다. 처음 한 번 `~/forklift/.venv/bin/python -c 'import websockets'` 로 보고, 없으면 `~/forklift/.venv/bin/pip install 'websockets>=13'` 로 설치한다(인터넷 필요).
@@ -459,5 +474,6 @@ main 에는 모터 시험을 브라우저에서 하는 **벤치 콘솔**이 있�
    ```
 
    - 터널 대신 LAN 으로 열 수도 있다. 3 의 명령에 `--host 0.0.0.0 --console-lan --console-origin-host forklift-jetson.local` 을 붙이고 `http://forklift-jetson.local:8765/` 를 연다. 인증이 없어 같은 망의 누구나 조종 권한을 가져갈 수 있다.
-- **기록:** 실행마다 `~/bench_runs/duty_<축>_<시각>/` 에 `run.jsonl`·`result.json` 이 생긴다. 고장 해제는 `clear_-_<시각>/` 에 남는다. 8 절대로 묶어 돌려준다.
+- **보드 없이 화면만 볼 때:** 같은 폴더에서 모형으로 띄울 수 있다. 모형은 도구 폴더에서 `PYTHONPATH=src cmake -S firmware -B <dir> -DFW_MCU_MODEL=ON -DFW_PYTHON=$HOME/forklift/.venv/bin/python && PYTHONPATH=src cmake --build <dir> --target mcu_model` 으로 만들고(`FW_PYTHON` 은 필수) `--model <dir>/mcu_model` 을 `--device` 대신 준다. 모형은 첫 줄로 자기 세대(`bench9`)를 말하고, 콘솔은 그 줄이 2 s 안에 맞게 오지 않으면 거부한다.
+- **기록:** 실행마다 `~/bench_runs/<종류>_<축>_<시각>/`(종류는 `duty`·`hold`·`distance`·`measure`)에 `run.jsonl`·`result.json` 이 생긴다. 고장 해제는 `clear_-_<시각>/` 에 남는다. 8 절대로 묶어 돌려준다.
 - **끝나면** 8 절 마지막 항목대로 정상 이미지로 되돌린다.

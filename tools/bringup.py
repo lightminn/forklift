@@ -1647,9 +1647,9 @@ def run_commission(bench: Bench, session: CommissionSession, duty: float, second
 KTH_INVALID_ADVICE = ("kth_invalid: no position protection while the KTH is invalid, even with the range bypass off "
                       "(no range bit, no window, no distance or progress stop) -- the coupled mechanism can reach its "
                       "end stop; recommended: detach the motor from the mechanism (plan 0.2); not refused")
-LIFT_HOLD_ADVICE = ("kth_invalid on H: the lift relies on holding its load without motor torque (self-locking or a "
-                    "mechanical brake) through the readiness, the brake and the cut-off -- run with an empty fork; "
-                    "not refused")
+LIFT_HOLD_ADVICE = ("kth_invalid on H: the lift relies on holding its load without motor torque through the readiness, "
+                    "the brake and the cut-off -- check it is self-locking (or has a mechanical brake) first; a "
+                    "back-drivable lift can drop its fork then, so run with an empty fork; not refused")
 
 
 def _kth_invalid_result(result: dict, br: dict, session) -> None:

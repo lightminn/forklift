@@ -423,13 +423,15 @@ export const BENCH_TEXT = {
   rangeMark: { unchecked: "실물 확인 범위: 아직 없음(5.1 결과 전)", inside: "실물 확인 범위 안",
     outside: "실물 확인 범위 밖", not_applicable: "실물 확인 범위: 해당 없음(위치 유지는 따로 확인 · MT 는 미장착)" },
   waitA1c: "아직 지원하지 않음(다음 단계)",
-  waitA2: "아직 지원하지 않음(다음 단계)",
-  bypass: { steer_range: "조향 범위", lift_range: "승강 범위", kth_invalid: "KTH 무효" },
+  bypass: { steer_range: "조향 범위", lift_range: "승강 범위", kth_invalid: "KTH 무효",
+    enc_stuck: "엔코더 멈춤 검출(호스트)", enc_polarity: "엔코더 극성 검출(호스트)" },
   bypassSession: "이 실행만 우회",
   advice: { rangeOff: "권장: 기구에서 모터를 분리하세요(부분 구성 절차 3 절) · 막지는 않습니다",
     highDutyDistance: "출력 0.4 를 넘는 회전 수 정지는 실물에서 확인되지 않았습니다 · 막지는 않습니다",
     mtUnverified: "실물 MT 미장착 — MT 결과는 카운트일 뿐 바퀴 움직임은 미검증(단위는 추정값) · 막지는 않습니다",
-    countSignAgainst: "보드 설정의 엔코더 부호와 반대로 선언됨 — 차량 설정 확인 · 막지는 않습니다" },
+    countSignAgainst: "보드 설정의 엔코더 부호와 반대로 선언됨 — 차량 설정 확인 · 막지는 않습니다",
+    kthInvalid: "KTH 무효 우회: 무효인 동안 위치 보호가 없습니다(범위 우회를 꺼도) — 기구가 끝까지 갈 수 있으니 모터를 기구에서 분리하세요 · 듀티 실행만 · 막지는 않습니다",
+    liftHolding: "승강(H): 모터 힘 없이 하중을 버티는 전제입니다 — 먼저 자잠김(또는 기계식 브레이크)을 확인하세요. 역구동되는 승강이면 준비·제동·차단 때 포크가 내려갈 수 있으니 빈 포크로 하세요 · 막지는 않습니다" },
   clearAdvice: "권장: 고장 해제 전에 VM 을 끄세요(주말 인계 6.5 절) · 막지는 않습니다",
   confirm: { power_switch_in_hand: "주 전원 스위치를 손에 쥠", wheels_lifted: "바퀴를 띄우고 고정함",
     vcc_watched: "VCC 를 지켜봄(듀티 0.3 초과)" },
@@ -468,12 +470,16 @@ export const BENCH_TEXT = {
     stop_turns: "회전 수는 0 보다 큰 숫자로", stop_turns_too_small: "회전 수가 한 카운트보다 작습니다",
     stop_counts: "카운트는 1 이상 2³¹−1 이하의 정수로",
     no_motor_cpr: "이 바퀴는 설정에 모터축 CPR 이 없습니다 — 카운트 정지를 쓰세요(위치 유지 불가)",
+    kth_invalid_feedback: "KTH 무효 우회 중에는 거리 정지·위치 유지·측정을 쓸 수 없습니다 — 듀티 실행만 됩니다",
     duty: "출력(듀티)을 숫자로 넣으세요", duty_too_small: "출력이 너무 작습니다(0.0001 이상)", seconds: "시간을 넣으세요",
     hold_kp: "세기(비례)는 숫자로", hold_ki: "누적 보정(적분)은 숫자로", hold_kd: "감쇠는 숫자로",
     hold_min_duty: "최소 출력은 숫자로", bench_duty_max: "보드 출력 한도는 숫자로",
     bench_time_max: "보드 연속 출력 한도는 숫자로",
     window: "창 아래·위를 넣으세요", busy: "실행 중입니다" },
   runBypass: "실행 당시 우회",
+  runBypassHost: "실행 당시 호스트 우회",
+  kthSeenRow: "구동 중 KTH 무효",
+  kthSeen: { true: "있었음(위치 수치 없음)", false: "보지 못함(유효가 증명된 것은 아님)", null: "결과를 받지 못해 확인 못 함" },
   previousRun: "직전 결과(회수)",
   copyError: "결과 사본 저장 실패(판정은 그대로)",
   rest: "멈춘 자리",
@@ -509,6 +515,5 @@ export const BENCH_TEXT = {
 export function benchDetailText(detail) {
   const d = String(detail ?? "");
   if (d.startsWith("count_sign")) return "센서 방향(+1 / −1)을 고르세요";
-  if (d.startsWith("not_yet_a2")) return "KTH 무효 우회는 A2 뒤에 열립니다";
   return d;
 }

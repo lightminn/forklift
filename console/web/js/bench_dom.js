@@ -3,7 +3,8 @@
 // both (and their handlers) on any other welcome or a disconnect, draws, and sends through the controller. The big
 // STOP is the shared one (pressStop): the bench screen adds only its own requests.
 
-import { AXES, BYPASS, DEFAULT_SOURCE, HOLD_TARGETS, adviceKey, advice, bypassChips, clearView, clearedOnChange,
+import { AXES, BYPASS, DEFAULT_SOURCE, HOLD_TARGETS, adviceKey, advice, bypassChips, bypassClearedOnChange,
+  clearView, clearedOnChange,
   fieldState, largePhrase, rangeMarkBefore, restWords, resultView, runKind, targetsInWindow, units,
   wheelTurns } from "./bench.js";
 import { BENCH_TEXT as T, benchDetailText } from "./profile.js";
@@ -35,9 +36,7 @@ function buildPage() {
     el("span", { text: label }));
   const bypassRow = el("div", { class: "bn-row", id: "bn-bypass", "aria-label": T.bypassSession },
     el("span", { class: "hint", text: T.bypassSession }),
-    ...Object.keys(BYPASS).map((n) => check(`bn-bp-${n}`, T.bypass[n])),
-    el("label", { class: "bn-check", title: T.waitA2 }, el("input", { type: "checkbox", disabled: true }),
-      el("span", { text: `${T.bypass.kth_invalid} · ${T.waitA2}` })));
+    ...Object.keys(BYPASS).map((n) => check(`bn-bp-${n}`, T.bypass[n])));
   const setup = el("select", { id: "bn-setup", "aria-label": T.physicalSetup[""] },
     ...Object.entries(T.physicalSetup).map(([v, t]) => el("option", { value: v, text: t })));
   return el("section", { class: "page bench", id: "v-bench", "data-view-panel": VIEW, hidden: true },
@@ -163,8 +162,16 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
         const r = m.bench.run(form(m));
         say(r.problems.length ? `입력 확인: ${r.problems.map((k) => T.problems[k] ?? k).join(" · ")}`
           : r.sent ? "보냄" : "보낼 수 없음");
-        // a large run's retyped confirmation is used once (round 2 P1-1): the next run retypes it
-        if (r.sent) document.getElementById("bn-large").value = "";
+        // a large run's retyped confirmation is used once (round 2 P1-1): the next run retypes it; the bypasses are
+        // this run's only (plan 4.6, Codex A2-2 r1 P2-1)
+        if (r.sent) {
+          document.getElementById("bn-large").value = "";
+          for (const n of bypassClearedOnChange("sent")) {
+            const box = document.getElementById(`bn-bp-${n}`);
+            if (box) box.checked = false;
+          }
+          renderBench(m, { rejectText });
+        }
       } else if (id === "bn-stop") {
         pressStop("bench"); // the shared STOP: the same request the top STOP and Escape send
       } else if (id === "bn-disarm") {
@@ -192,6 +199,13 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
       const changed = { "bn-axis": "axis", "bn-source": "source", "bn-mode": "mode",
         "bn-hold-target": "hold_target", "bn-stop-unit": "stop_unit" }[id];
       if (changed) clearFields(clearedOnChange(changed));
+      // the bypass boxes an axis or source change unticks (plan 4.6 decision 6)
+      for (const n of bypassClearedOnChange(changed)) {
+        const box = document.getElementById(`bn-bp-${n}`);
+        if (box) box.checked = false;
+      }
+      // the KTH-invalid bit turned on: every measured field and the duty emptied (plan 4.6, A2 plan r1 P1)
+      if (id === "bn-bp-kth_invalid" && ev.target.checked) clearFields(clearedOnChange("kth_invalid"));
       renderBench(m, { rejectText });
     }, opt);
     page.addEventListener("input", (ev) => {
@@ -251,7 +265,8 @@ export function renderBench(m, { rejectText }) {
     srcSel.replaceChildren(...fs.sources.map((s) => el("option", { value: s, text: T.source[s] })));
     srcSel.dataset.list = want;
     srcSel.dataset.axis = f.axis;
-    srcSel.value = DEFAULT_SOURCE[f.axis] ?? fs.source; // a new axis starts on its own default (P3)
+    // a new axis starts on its own default (P3); a list without it (the KTH-invalid box: none only) shows its own
+    srcSel.value = fs.sources.includes(DEFAULT_SOURCE[f.axis]) ? DEFAULT_SOURCE[f.axis] : fs.source;
   }
   setText("bn-win-unit", f.axis === "M" ? "rad(조향)" : f.axis === "H" ? "m(승강)" : "");
   for (const [n, open] of Object.entries(fs.bypassOpen)) {
@@ -324,7 +339,7 @@ export function renderBench(m, { rejectText }) {
   const chipEl = document.getElementById("bn-chips");
   chipEl.hidden = chips.mcu.length === 0 && chips.host.length === 0;
   chipEl.textContent = `우회 중: ${T.chipsMcu} ${chips.mcu.map((n) => T.bypass[n] ?? n).join(", ") || "—"} · `
-    + `${T.chipsHost} ${chips.host.join(", ") || "—"}`;
+    + `${T.chipsHost} ${chips.host.map((n) => T.bypass[n] ?? n).join(", ") || "—"}`;
   // the buttons: the start needs the lease and a ready board; DISARM and the clear need the lease
   const lease = m.session.hasLease;
   document.getElementById("bn-start").disabled = !(lease && st?.ready && !run && !m.bench.runPending);
@@ -387,6 +402,9 @@ function renderResult(m) {
       + `${restWords(v.rest, T)}`) : null,
     v.holdNotes.length ? row("메모", v.holdNotes.join(" · ")) : null,
     v.resultBypass.length ? row(T.runBypass, v.resultBypass.map((n) => T.bypass[n] ?? n).join(", ")) : null,
+    v.resultBypassHost.length ? row(T.runBypassHost, v.resultBypassHost.map((n) => T.bypass[n] ?? n).join(", "))
+      : null,
+    v.kthInvalidSeen !== undefined ? row(T.kthSeenRow, T.kthSeen[String(v.kthInvalidSeen)]) : null,
     v.previous ? row(T.previousRun, `${v.previous.kind ?? "—"} · ${v.previous.stopReason ?? "—"}`
       + `${v.previous.target !== null ? ` · 목표 ${v.previous.target}` : ""}`
       + `${previousHold(v.previous)}`) : null,
