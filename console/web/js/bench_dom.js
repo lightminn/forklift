@@ -3,8 +3,9 @@
 // both (and their handlers) on any other welcome or a disconnect, draws, and sends through the controller. The big
 // STOP is the shared one (pressStop): the bench screen adds only its own requests.
 
-import { AXES, BYPASS, DEFAULT_SOURCE, HOLD_TARGETS, advice, bypassChips, clearView, clearedOnChange, fieldState,
-  largePhrase, rangeMarkBefore, restWords, resultView, runKind, targetsInWindow } from "./bench.js";
+import { AXES, BYPASS, DEFAULT_SOURCE, HOLD_TARGETS, adviceKey, advice, bypassChips, clearView, clearedOnChange,
+  fieldState, largePhrase, rangeMarkBefore, restWords, resultView, runKind, targetsInWindow, units,
+  wheelTurns } from "./bench.js";
 import { BENCH_TEXT as T, benchDetailText } from "./profile.js";
 
 const VIEW = "bench";
@@ -64,8 +65,12 @@ function buildPage() {
           num("bn-hold-db", T.hold.deadband, "1"), num("bn-hold-min", T.hold.minDuty, "0.01")),
         el("div", { class: "hint", id: "bn-hold-hint", hidden: true }, el("div", { text: T.hold.defaults }),
           el("div", { class: "warn", text: T.hold.kdNote })),
-        el("div", { class: "bn-row", id: "bn-stop-row", hidden: true }, num("bn-stop-turns", T.stopTurns, "0.01"),
-          check("bn-measure", T.measureOnly), el("span", { class: "hint", text: `MT 카운트 정지 · ${T.waitA1c}` })),
+        el("div", { class: "bn-row", id: "bn-stop-row", hidden: true },
+          el("select", { id: "bn-stop-unit", "aria-label": T.stopUnit.turns },
+            ...["turns", "counts"].map((u) => el("option", { value: u, text: T.stopUnit[u] }))),
+          num("bn-stop-turns", T.stopTurns.kth, "0.01"), num("bn-stop-counts", T.stopCounts, "1"),
+          el("span", { class: "hint", id: "bn-stop-wheel" }),
+          check("bn-measure", T.measureOnly)),
         el("div", { class: "bn-row", id: "bn-sign-row", hidden: true },
           el("select", { id: "bn-count-sign", "aria-label": T.countSign[""] },
             // an explicit order: an object puts integer-like keys ("1") before "" (the required, empty choice)
@@ -112,7 +117,7 @@ function buildRail() {
   return b;
 }
 
-function form() {
+function form(m) {
   // a number field the browser could not read (e.g. '1e') is a typing error, never an empty field (B2b r1 P1-3)
   const v = (id) => {
     const e = document.getElementById(id);
@@ -124,12 +129,14 @@ function form() {
     hold_target: v("bn-hold-target"), hold_value: v("bn-hold-value"), hold_cap: v("bn-hold-cap"),
     hold_kp: v("bn-hold-kp"),
     hold_ki: v("bn-hold-ki"), hold_kd: v("bn-hold-kd"), hold_deadband: v("bn-hold-db"),
-    hold_min_duty: v("bn-hold-min"), stop_turns: v("bn-stop-turns"), measure: c("bn-measure"),
+    hold_min_duty: v("bn-hold-min"), stop_turns: v("bn-stop-turns"), stop_counts: v("bn-stop-counts"),
+    stop_unit: v("bn-stop-unit"), measure: c("bn-measure"),
     count_sign: v("bn-count-sign"), same_setup: c("bn-same-setup"),
     bench_duty_max: v("bn-duty-max"), bench_time_max: v("bn-time-max"), window_lo: v("bn-win-lo"),
     window_hi: v("bn-win-hi"), bypass: Object.keys(BYPASS).filter((n) => c(`bn-bp-${n}`)),
     power_switch_in_hand: c("bn-power"), wheels_lifted: c("bn-lifted"), vcc_watched: c("bn-vcc"),
     large_confirm: v("bn-large"), physical_setup: v("bn-setup"),
+    units: m?.session?.welcome?.bench_units ?? null, // the wheels' MT units (shown only; the back end reads its own)
   };
 }
 
@@ -153,7 +160,7 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
     page.addEventListener("click", (ev) => {
       const id = ev.target.closest("button")?.id;
       if (id === "bn-start") {
-        const r = m.bench.run(form());
+        const r = m.bench.run(form(m));
         say(r.problems.length ? `입력 확인: ${r.problems.map((k) => T.problems[k] ?? k).join(" · ")}`
           : r.sent ? "보냄" : "보낼 수 없음");
         // a large run's retyped confirmation is used once (round 2 P1-1): the next run retypes it
@@ -183,7 +190,7 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
       }
       // a sign, a target, a stop typed for one axis or source never goes out with another (plan 4.4 decision 6)
       const changed = { "bn-axis": "axis", "bn-source": "source", "bn-mode": "mode",
-        "bn-hold-target": "hold_target" }[id];
+        "bn-hold-target": "hold_target", "bn-stop-unit": "stop_unit" }[id];
       if (changed) clearFields(clearedOnChange(changed));
       renderBench(m, { rejectText });
     }, opt);
@@ -213,7 +220,8 @@ function previousHold(p) {
 const FIELD_IDS = { duty: "bn-duty", hold_target: "bn-hold-target", hold_value: "bn-hold-value", hold_cap: "bn-hold-cap",
   hold_kp: "bn-hold-kp",
   hold_ki: "bn-hold-ki", hold_kd: "bn-hold-kd", hold_deadband: "bn-hold-db", hold_min_duty: "bn-hold-min",
-  count_sign: "bn-count-sign", stop_turns: "bn-stop-turns", measure: "bn-measure", same_setup: "bn-same-setup" };
+  count_sign: "bn-count-sign", stop_turns: "bn-stop-turns", stop_counts: "bn-stop-counts", measure: "bn-measure",
+  same_setup: "bn-same-setup" };
 
 function clearFields(keys) {
   for (const k of keys) {
@@ -234,14 +242,13 @@ export function renderBench(m, { rejectText }) {
   if (!mounted || !m.bench?.visible) return;
   const st = m.bench.state;
   const run = st?.run;
-  const f = form();
+  const f = form(m);
   const fs = fieldState(f);
   // the source list follows the axis
   const srcSel = document.getElementById("bn-source");
   const want = fs.sources.join(",");
   if (srcSel.dataset.list !== want || srcSel.dataset.axis !== f.axis) {
-    srcSel.replaceChildren(...fs.sources.map((s) => el("option", { value: s, text: T.source[s] })),
-      el("option", { value: "mt", text: `${T.source.mt} · ${T.waitA1c}`, disabled: true }));
+    srcSel.replaceChildren(...fs.sources.map((s) => el("option", { value: s, text: T.source[s] })));
     srcSel.dataset.list = want;
     srcSel.dataset.axis = f.axis;
     srcSel.value = DEFAULT_SOURCE[f.axis] ?? fs.source; // a new axis starts on its own default (P3)
@@ -262,12 +269,30 @@ export function renderBench(m, { rejectText }) {
     modeSel.value = "duty";
     clearFields(clearedOnChange("mode")); // the automatic return to a duty run drives nothing typed before (r2 P1)
   }
-  const kind = runKind(form());
+  const tgtSel = document.getElementById("bn-hold-target");
+  const words = fs.mt ? T.hold.targetsMt : T.hold.targets;
+  for (const o of tgtSel.options) {
+    const open = o.value === "" || fs.holdTargets.includes(o.value);
+    o.disabled = !open;
+    o.hidden = !open;
+    if (open && o.textContent !== words[o.value]) o.textContent = words[o.value];
+  }
+  if (tgtSel.value && !fs.holdTargets.includes(tgtSel.value)) {
+    tgtSel.value = ""; // a target the source has no meaning for is never left picked
+    clearFields(clearedOnChange("hold_target"));
+  }
+  const kind = runKind(form(m));
   document.getElementById("bn-hold-row").hidden = kind !== "hold";
   document.getElementById("bn-hold-hint").hidden = kind !== "hold";
-  const tgt = document.getElementById("bn-hold-target").value;
+  const tgt = tgtSel.value;
   document.getElementById("bn-hold-value").closest("label").hidden = !(tgt === "abs" || tgt === "rel");
   document.getElementById("bn-stop-row").hidden = !fs.stopOpen;
+  const turnsBox = document.getElementById("bn-stop-turns").closest("label");
+  turnsBox.hidden = fs.stopUnit !== "turns";
+  turnsBox.querySelector("span").textContent = fs.mt ? T.stopTurns.mt : T.stopTurns.kth;
+  document.getElementById("bn-stop-counts").closest("label").hidden = fs.stopUnit !== "counts";
+  const wheel = wheelTurns(f);
+  setText("bn-stop-wheel", wheel === null ? "" : T.wheelTurns(wheel, units(f)?.measured === true));
   const measureBox = document.getElementById("bn-measure");
   measureBox.disabled = !fs.measureOpen;
   if (!fs.measureOpen) measureBox.checked = false; // never left on behind a stop typed (B2b r1 P2)
@@ -279,14 +304,13 @@ export function renderBench(m, { rejectText }) {
   document.getElementById("bn-sign-row").hidden = !signed;
   document.getElementById("bn-sign-hint").hidden = !signed;
   document.getElementById("bn-duty").closest("label").hidden = kind === "hold"; // the hold has its own cap
-  const mark = rangeMarkBefore(form());
+  const mark = rangeMarkBefore(form(m));
   const markEl = document.getElementById("bn-range-mark");
   markEl.hidden = !mark;
   markEl.textContent = mark ? T.rangeMark[mark] : "";
   // the advisories of the run going on (the back end's own) while one goes, the form's otherwise
   // while a run goes: the back end's own advice (the motor-off advice) and advisories (the high-duty stop) together
-  const adv = run ? [...(run.advice ?? []).map(() => "rangeOff"),
-    ...(run.advisories ?? []).map((a) => (a === "high_duty_distance_unverified" ? "highDutyDistance" : a))] : advice(f);
+  const adv = run ? [...(run.advice ?? []).map(() => "rangeOff"), ...(run.advisories ?? []).map(adviceKey)] : advice(f);
   const advEl = document.getElementById("bn-advice");
   advEl.hidden = adv.length === 0;
   advEl.textContent = adv.map((a) => T.advice[a] ?? a).join(" · ");
@@ -347,7 +371,8 @@ function renderResult(m) {
   const holdText = !hv ? T.verdictNone : `${T.holdResult[hv.result] ?? hv.result}`
     + `${hv.endError !== null ? ` · 끝 오차 ${hv.endError} 카운트` : ""}`
     + `${hv.insideShare !== null ? ` · 허용 오차 안 ${Math.round(hv.insideShare * 100)}%` : ""}`
-    + `${hv.why.length ? ` · ${hv.why.join(", ")}` : ""}${hv.entries ? ` · ${hv.entries}` : ""}`;
+    + `${hv.why.length ? ` · ${hv.why.join(", ")}` : ""}${hv.entries ? ` · ${hv.entries}` : ""}`
+    + `${hv.insideS !== null ? ` · ${T.holdInside} ${hv.insideS} s` : ""}${hv.note ? ` · ${hv.note}` : ""}`;
   const measureText = !v.measure ? null : String(v.measure.status ?? "").startsWith("withheld")
     ? T.measureWithheld : `${v.measure.moved} 카운트${v.measure.status === "provisional" ? " (잠정)" : ""}`;
   const distText = dv ? `${T.distanceResult[dv.result] ?? dv.result} · 목표 ${dv.stopCounts ?? "—"} · 차단 때 `
@@ -364,8 +389,8 @@ function renderResult(m) {
     v.previous ? row(T.previousRun, `${v.previous.kind ?? "—"} · ${v.previous.stopReason ?? "—"}`
       + `${v.previous.target !== null ? ` · 목표 ${v.previous.target}` : ""}`
       + `${previousHold(v.previous)}`) : null,
-    v.advisories.length ? row("안내", v.advisories.map((a) => (a === "high_duty_distance_unverified"
-      ? T.advice.highDutyDistance : a)).join(" · ")) : null,
+    v.advisories.length ? row("안내", v.advisories.map((a) => T.advice[adviceKey(a)] ?? a).join(" · ")) : null,
+    v.units ? row(T.units, unitsText(v.units)) : null,
     v.copyError ? row(T.copyError, v.copyError) : null,
     v.labels.length ? row(T.labels, v.labels.join(" · ")) : null,
     v.notes.length ? row("알림", v.notes.map((n) => T.notes[n] ?? n).join(" · ")) : null,
@@ -379,6 +404,13 @@ function renderResult(m) {
     row("최고 전류 mA", v.peakCurrentMa ? v.peakCurrentMa.join(" / ") : "—"),
     v.recordComplete === false ? row(T.recordComplete, "아니오 · 기록 파일의 마지막 줄을 확인하세요") : null,
     row("기록", v.record ?? "—")].filter(Boolean)); // rows that do not apply are left out, never written as "null"
+}
+
+// the MT units a run used (MtUnits.record): the motor shaft CPR and gear, or counts per wheel turn, and their origin
+function unitsText(u) {
+  const per = u.motor_cpr ? `모터축 ${u.motor_cpr} 카운트/회전 × 감속 ${u.gear_ratio}` : "모터축 CPR 없음";
+  const wheel = u.counts_per_wheel_rev ? ` = 바퀴 ${u.counts_per_wheel_rev} 카운트/회전` : "";
+  return `${per}${wheel} · ${u.measured ? "측정값" : "추정값"} · 보드 설정과 일치는 확인 못 함`;
 }
 
 function drawGraph(m, axis) {
@@ -433,7 +465,7 @@ function drawGraph(m, axis) {
       col(k, "#8f8"))); // a board gap stays a gap, never a measured 0 mA (round 4 P2-3)
   ctx.fillStyle = col("muted", "#999");
   ctx.font = "11px sans-serif";
-  const what = axis === "M" ? "조향 rad" : axis === "H" ? "승강 m" : "바퀴 카운트 변화(측정 원천 아님)";
+  const what = axis === "M" ? "조향 rad" : axis === "H" ? "승강 m" : "바퀴(MT) 카운트 변화";
   ctx.fillText(`${what} ${lo.toFixed(3)}…${hi.toFixed(3)} · 듀티 ±1`, 8, 14);
   ctx.fillText(`전류 L R M H · 최대 ${cmax} mA`, 8, half + 16);
 }

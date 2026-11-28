@@ -60,3 +60,11 @@ def test_a_plain_duty_request_on_a_wheel_keeps_its_b1_meaning():
 ])
 def test_mt_refusals(kw, why):
     assert why in refused(**kw)
+
+
+def test_the_welcome_carries_the_wheels_units_for_the_derived_wheel_turn(monkeypatch, tmp_path):
+    w = bc.welcome(3, "p", bc.welcome_units())
+    assert w["bench_units"]["L"]["motor_cpr"] == 4096 and w["bench_units"]["R"]["counts_per_wheel_rev"] == 327680
+    monkeypatch.setattr(bc.bringup, "VEHICLE_YAML", tmp_path / "missing.yaml")
+    assert bc.welcome_units() is None  # unreadable: no derived turn on the screen; each run reads its own units
+    assert bc.welcome(3, "p")["bench_units"] is None

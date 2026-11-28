@@ -1873,7 +1873,8 @@ def recovered_fields(bs) -> dict:
 def _hold_settings(ask: bl.BenchAsk) -> dict:
     h = ask.hold
     return {"target": args_target(h), "kp": h.kp, "ki": h.ki, "kd": h.kd, "deadband": h.deadband,
-            "min_duty": h.min_duty, "cap": h.cap, "count_sign": ask.count_sign}
+            "min_duty": h.min_duty, "cap": h.cap, "count_sign": ask.count_sign,
+            "source": h.source, "cpr": h.cpr}  # the count and its counts per turn the HOLDs carry (A1c)
 
 
 def args_target(h: bl.HoldAsk) -> str:

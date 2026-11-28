@@ -389,7 +389,7 @@ export function escapeRequest(st) {
 export const BENCH_TEXT = {
   menu: "벤치",
   title: "모터 벤치",
-  hint: "벤치 이미지(bench7) 전용 · 한 축 구동·위치 유지·바퀴 수 정지 · 판정은 보드의 기록으로",
+  hint: "벤치 이미지(bench8) 전용 · 한 축 구동·위치 유지·회전 수·카운트 정지 · 판정은 보드의 기록으로",
   axis: { L: "L 왼쪽 바퀴", R: "R 오른쪽 바퀴", M: "M 조향", H: "H 승강" },
   source: { kth: "KTH(절대각)", none: "측정 없음", mt: "MT(모터축)" },
   mode: { duty: "듀티 구동", hold: "위치 유지" },
@@ -399,6 +399,8 @@ export const BENCH_TEXT = {
     target: "목표",
     targets: { "": "목표 선택(필수)", zero: "영점 고정(센서 원시 0)", here: "지금 자리 고정",
       abs: "정한 각도에 고정(원시 0–4095)", rel: "지금 자리에서 옮겨 고정(카운트, 4096 = 한 바퀴)" },
+    // MT (an incremental count, plan 4.5 decision 12): here and here ± N counts only
+    targetsMt: { "": "목표 선택(필수)", here: "지금 자리 고정", rel: "지금 자리에서 ±N 카운트(모터축 카운트)" },
     value: "값",
     cap: "출력 상한",
     kp: "세기(비례)",
@@ -409,10 +411,14 @@ export const BENCH_TEXT = {
     minDuty: "최소 출력",
     defaults: "비워 두면 기본값: 출력 상한 0.15 · 세기 0.5 · 누적 보정 0 · 감쇠 0 · 허용 오차 12 · 최소 출력 0.12",
   },
-  stopTurns: "N 바퀴에서 정지(센서축 회전 수)",
-  measureOnly: "회전 수로 멈추지 않고 정한 시간 동안 이동량만 재기",
+  stopTurns: { kth: "N 회전에서 정지(센서축 회전 수)", mt: "모터축 N 회전에서 정지(호스트 설정 기준)" },
+  stopCounts: "N 카운트에서 정지",
+  stopUnit: { turns: "회전 수로 정지", counts: "카운트로 정지" },
+  // the derived wheel turn beside an MT stop (plan 4.5 decision 11: shown only; the units are the host's estimates)
+  wheelTurns: (w, measured) => `= 바퀴 ${Number(w.toPrecision(4))} 회전${measured ? "" : "(추정값)"}`,
+  measureOnly: "정지 없이 정한 시간 동안 이동량만 재기",
   countSign: { "": "센서 방향(필수)", "1": "+1: 양의 출력에 카운트가 늘어남", "-1": "−1: 양의 출력에 카운트가 줄어듦" },
-  countSignHint: "축이나 원천을 바꾸면 방향·목표·바퀴 수 칸은 비워집니다",
+  countSignHint: "축이나 원천을 바꾸면 방향·목표·정지 칸은 비워집니다",
   sameSetup: "실보드 묶음(5.1)과 같은 구성(모터 단독)",
   rangeMark: { unchecked: "실물 확인 범위: 아직 없음(5.1 결과 전)", inside: "실물 확인 범위 안",
     outside: "실물 확인 범위 밖", not_applicable: "실물 확인 범위: 해당 없음(위치 유지는 따로 확인)" },
@@ -421,7 +427,9 @@ export const BENCH_TEXT = {
   bypass: { steer_range: "조향 범위", lift_range: "승강 범위", kth_invalid: "KTH 무효" },
   bypassSession: "이 실행만 우회",
   advice: { rangeOff: "권장: 기구에서 모터를 분리하세요(부분 구성 절차 3 절) · 막지는 않습니다",
-    highDutyDistance: "출력 0.4 를 넘는 바퀴 수 정지는 실물에서 확인되지 않았습니다 · 막지는 않습니다" },
+    highDutyDistance: "출력 0.4 를 넘는 회전 수 정지는 실물에서 확인되지 않았습니다 · 막지는 않습니다",
+    mtUnverified: "실물 MT 미장착 — MT 결과는 카운트일 뿐 바퀴 움직임은 미검증(단위는 추정값) · 막지는 않습니다",
+    countSignAgainst: "보드 설정의 엔코더 부호와 반대로 선언됨 — 차량 설정 확인 · 막지는 않습니다" },
   clearAdvice: "권장: 고장 해제 전에 VM 을 끄세요(주말 인계 6.5 절) · 막지는 않습니다",
   confirm: { power_switch_in_hand: "주 전원 스위치를 손에 쥠", wheels_lifted: "바퀴를 띄우고 고정함",
     vcc_watched: "VCC 를 지켜봄(듀티 0.3 초과)" },
@@ -442,7 +450,7 @@ export const BENCH_TEXT = {
   result: "결과",
   verdictRun: "실행·정리",
   verdictHold: "위치 유지 판정",
-  verdictDistance: "바퀴 수 정지 판정",
+  verdictDistance: "회전 수·카운트 정지 판정",
   verdictMeasure: "이동량",
   verdictNone: "해당 없음",
   holdResult: { met: "목표에 머묾", unmet: "목표에 머물지 못함", failed: "실패", undecidable: "판정 불가",
@@ -455,7 +463,8 @@ export const BENCH_TEXT = {
     no_drive_confirmed: "구동 안 함" },
   problems: { count_sign: "센서 방향(+1 / −1)을 고르세요", hold_target: "위치 유지 목표를 고르세요",
     hold_value: "목표 값(정수 카운트)을 넣으세요", hold_cap: "출력 상한은 숫자로", hold_deadband: "허용 오차는 정수 카운트로",
-    stop_turns: "바퀴 수는 0 보다 큰 숫자로", stop_turns_too_small: "바퀴 수가 한 카운트(1/4096 바퀴)보다 작습니다",
+    stop_turns: "회전 수는 0 보다 큰 숫자로", stop_turns_too_small: "회전 수가 한 카운트보다 작습니다",
+    stop_counts: "카운트는 1 이상 2³¹−1 이하의 정수로",
     duty: "출력(듀티)을 숫자로 넣으세요", duty_too_small: "출력이 너무 작습니다(0.0001 이상)", seconds: "시간을 넣으세요",
     hold_kp: "세기(비례)는 숫자로", hold_ki: "누적 보정(적분)은 숫자로", hold_kd: "감쇠는 숫자로",
     hold_min_duty: "최소 출력은 숫자로", bench_duty_max: "보드 출력 한도는 숫자로",
@@ -466,6 +475,9 @@ export const BENCH_TEXT = {
   copyError: "결과 사본 저장 실패(판정은 그대로)",
   rest: "멈춘 자리",
   restSettled: "100 Hz 관측에서 0.5 초 동안 움직이지 않음",
+  restUnchanged: "100 Hz 관측에서 0.5 초 동안 카운트 그대로(MT 는 읽기 신선도 확인 못 함)",
+  holdInside: "허용 오차 안 관측",
+  units: "단위",
   restLinkEnd: { reopened: "관측 중 보드 연결을 다시 열어 확인 못 함",
     link_reopened: "관측 중 보드 연결을 다시 열어 확인 못 함", link_lost: "관측 중 보드 연결이 끊겨 확인 못 함",
     rebooted: "관측 중 보드가 다시 시작돼 확인 못 함", changed: "관측 중 보드 연결 상태가 바뀌어 확인 못 함" },
@@ -494,7 +506,6 @@ export const BENCH_TEXT = {
 export function benchDetailText(detail) {
   const d = String(detail ?? "");
   if (d.startsWith("count_sign")) return "센서 방향(+1 / −1)을 고르세요";
-  if (d.startsWith("not_yet_a1c")) return "MT 원천은 A1c 뒤에 열립니다";
   if (d.startsWith("not_yet_a2")) return "KTH 무효 우회는 A2 뒤에 열립니다";
   return d;
 }

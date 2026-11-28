@@ -76,9 +76,20 @@ class Refused(Exception):
     pass
 
 
-def welcome(epoch: int, product: str | None) -> dict:
+def welcome_units() -> dict | None:
+    """The wheels' MT units for the screen (plan 4.5 decision 11: the wheel turn beside a motor shaft stop is derived
+    and shown only; each run reads its own units again). None when vehicle.yaml cannot be read -- the screen then shows
+    no derived turn and the run's own read refuses as it would."""
+    try:
+        left, right = bl.mt_units(bringup.VEHICLE_YAML or (bringup.REPO / "config" / "real" / "vehicle.yaml"))
+    except (OSError, ValueError, KeyError):
+        return None
+    return {"L": left.record(), "R": right.record()}
+
+
+def welcome(epoch: int, product: str | None, units: dict | None = None) -> dict:
     return {"t": "welcome", "api": "console/1", "vehicle_id": "bench", "session_epoch": epoch, "backend": "real",
-            "session": "bench", "product": product, "capabilities": {
+            "session": "bench", "product": product, "bench_units": units, "capabilities": {
                 "control": True, "mission": False, "teleop_direct": False, "teleop_video": False, "lift": False,
                 "recovery_actions": [], "sim_reset": False, "bench": True,
                 "feedback": {"rear_axle_speed": False, "steering": True, "lift_height": True, "load_state": False},
@@ -1569,7 +1580,8 @@ class BenchConsole:
                   "not_for_gate": True, "physical_setup": r.ask.physical_setup,
                   "peak_current_ma": list(r.peak_current_ma),  # from the run's own STATEs, not the screen stream
                   "final": None if p is None else {"mode": p.mode.name, "duty_e4": list(p.duty_e4)},
-                  "kind": r.ask.kind, "board_cause": r.board_cause,
+                  "kind": r.ask.kind, "board_cause": r.board_cause, "source": r.ask.source_wire,
+                  "units": r.ask.bench.units,  # an MT run's units as read (None otherwise)
                   "cleanup": r.cleanup_state or ("confirmed" if r.cleanup_confirmed else "unconfirmed"),
                   "advisories": list(r.ask.advisories), "range_mark": r.ask.range_mark,
                   "notes": [n for n, on in (("brake_end_unseen", r.brake_notice),
@@ -2039,7 +2051,7 @@ def main(argv=None) -> int:
                   file=sys.stderr)
             return 2
         hosts = ("127.0.0.1", "localhost") + ((args.console_origin_host,) if args.console_lan else ())
-        server = LiveServer(console.channels, MediaStore(), welcome(console.epoch, product), host=args.host,
+        server = LiveServer(console.channels, MediaStore(), welcome(console.epoch, product, welcome_units()), host=args.host,
                             port=args.port, web_root=Path(args.web_root), origin_hosts=hosts)
         console.channels.notify = lambda: server.handle.wake() if server.handle is not None else None
         port = server.start()
