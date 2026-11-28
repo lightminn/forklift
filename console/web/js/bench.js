@@ -1,15 +1,19 @@
 // The bench console's screen model (docs/plans/2026-11-27-bench-console.md 4, 4.1, 4.4 B2). Pure module: no DOM, no
 // sockets. The back end (tools/bench_console.py) judges every request; this page shapes what the operator typed, keeps
 // the bench requests it sent (dropped on a disconnect, never resent on the next connection) and the last 10 s for the
-// graph. B2: a hold (position kept by the KTH count), a stop after N turns, a measuring run -- steering and lift on
-// the KTH source only; the MT source (A1c) and the second bypass bits (A2) stay closed.
+// graph. B2: a hold (position kept by the measured count), a stop after N turns or N counts, a measuring run --
+// steering and lift on the KTH source, the wheels on the MT source (A1c-3, plan 4.5 decision 12: motor shaft turns, the
+// wheel turns derived beside them); the second bypass bits (A2) stay closed.
 
 export const AXES = ["L", "R", "M", "H"];
-export const DEFAULT_SOURCE = { L: "none", R: "none", M: "kth", H: "kth" };
+export const DEFAULT_SOURCE = { L: "mt", R: "mt", M: "kth", H: "kth" };
+export const KTH_CPR = 4096; // the KTH sensor's counts per turn (the back end's fixed value)
+export const COUNTS_MAX = 2 ** 31 - 1; // a distance in counts: 1 .. 2^31-1 (plan 4.5 decision 11)
 // the MCU bypass bits this image has (A1a); kth_invalid comes with A2
 export const BYPASS = { steer_range: "M", lift_range: "H" };
 export const GRAPH_WINDOW_MS = 10000;
 export const HOLD_TARGETS = ["zero", "here", "abs", "rel"];
+export const MT_HOLD_TARGETS = ["here", "rel"]; // an incremental count has no zero or absolute angle (plan 4.5)
 export const HIGH_DUTY_DISTANCE = 0.4; // a distance stop above this duty is shown as unverified, never refused
 const BENCH_REQUESTS = new Set(["bench_run", "bench_stop", "bench_disarm", "clear_faults"]);
 
@@ -20,21 +24,27 @@ export function isBenchWelcome(welcome) {
 // Which inputs are open for this form (plan 4: fields that do not fit the source are disabled).
 export function fieldState(form) {
   const axis = AXES.includes(form.axis) ? form.axis : "L";
-  const sources = axis === "M" || axis === "H" ? ["kth", "none"] : ["none"];
+  const measured = axis === "M" || axis === "H" ? "kth" : "mt"; // the axis's measured source (plan 0.1)
+  const sources = [measured, "none"];
   const rangeName = axis === "M" ? "steer_range" : axis === "H" ? "lift_range" : null;
   const rangeOff = rangeName !== null && (form.bypass ?? []).includes(rangeName);
   const source = sources.includes(form.source) ? form.source : DEFAULT_SOURCE[axis];
-  const kth = source === "kth";
-  const mode = kth && form.mode === "hold" ? "hold" : "duty";
+  const counted = source === measured; // KTH on steering and lift, MT on a wheel
+  const mode = counted && form.mode === "hold" ? "hold" : "duty";
+  const unit = form.stop_unit === "counts" ? "counts" : "turns"; // the shown stop field; the hidden one is not read
+  const stopValue = num(unit === "counts" ? form.stop_counts : form.stop_turns);
   return {
     sources,
     source,
     mode,
-    holdOpen: kth, // a hold needs the KTH count (steering, lift)
-    stopOpen: kth && mode === "duty", // a stop after N turns: a duty run on the KTH count
-    measureOpen: kth && mode === "duty" && num(form.stop_turns) === null,
-    signNeeded: kth && (mode === "hold" || num(form.stop_turns) !== null || form.measure === true),
-    mtOpen: false, // A1c
+    mt: counted && source === "mt",
+    holdOpen: counted, // a hold needs the measured count
+    holdTargets: source === "mt" ? MT_HOLD_TARGETS : HOLD_TARGETS,
+    stopOpen: counted && mode === "duty", // a stop after N turns or N counts: a duty run on the measured count
+    stopUnit: unit,
+    stopValue,
+    measureOpen: counted && mode === "duty" && stopValue === null,
+    signNeeded: counted && (mode === "hold" || stopValue !== null || form.measure === true),
     kthInvalidOpen: false, // A2
     bypassOpen: Object.fromEntries(Object.entries(BYPASS).map(([name, ax]) => [name, ax === axis])),
     windowOpen: (axis === "M" || axis === "H") && !rangeOff,
@@ -63,7 +73,7 @@ function num(v) {
 export function runKind(form) {
   const fs = fieldState(form);
   if (fs.mode === "hold") return "hold";
-  if (fs.stopOpen && num(form.stop_turns) !== null) return "distance";
+  if (fs.stopOpen && fs.stopValue !== null) return "distance";
   if (fs.measureOpen && form.measure === true) return "measure";
   return "duty";
 }
@@ -74,10 +84,13 @@ export function runKind(form) {
 export function clearedOnChange(changed) {
   if (changed === "axis" || changed === "source") {
     return ["hold_target", "hold_value", "hold_cap", "hold_kp", "hold_ki", "hold_kd", "hold_deadband",
-      "hold_min_duty", "count_sign", "stop_turns", "measure", "same_setup"];
+      "hold_min_duty", "count_sign", "stop_turns", "stop_counts", "measure", "same_setup"];
   }
-  // a mode change also empties the duty: a value typed for one kind of run never drives another (B2b r2 P1)
-  if (changed === "mode") return ["stop_turns", "measure", "duty"];
+  // a mode change also empties the duty: a value typed for one kind of run never drives another (B2b r2 P1); the
+  // counts go with the turns (plan 4.5 decision 12: a 'counts distance -> hold -> duty' round trip sends no old stop)
+  if (changed === "mode") return ["stop_turns", "stop_counts", "measure", "duty"];
+  // a switch between N turns and N counts empties both: the hidden one never goes out (plan 4.5 decision 12)
+  if (changed === "stop_unit") return ["stop_turns", "stop_counts"];
   // a value typed for 'move by N counts' never goes out as an absolute angle, nor the other way (B2b r1 P1-2)
   if (changed === "hold_target") return ["hold_value"];
   return [];
@@ -107,6 +120,9 @@ export function runFields(form) {
     wheels_lifted: form.wheels_lifted === true,
     vcc_watched: form.vcc_watched === true };
   if (duty !== null) fields.duty = duty;
+  // the units this page derived its wheel turn and one-count check from: the back end refuses a run whose own read
+  // differs (Codex A1c-3 r1 P2-2)
+  if (kind !== "duty" && fs.mt && units(form)) fields.units_seen = units(form);
   if (kind !== "duty") {
     // the sensor's sign is the operator's, never a default (plan 4.4, independent review P1-2)
     const cs = num(form.count_sign);
@@ -118,7 +134,7 @@ export function runFields(form) {
     }
   }
   if (kind === "hold") {
-    const t = HOLD_TARGETS.includes(form.hold_target) ? form.hold_target : null;
+    const t = fs.holdTargets.includes(form.hold_target) ? form.hold_target : null; // MT: here and rel only
     if (!t) problems.push("hold_target");
     const hold = {};
     if (t === "zero" || t === "here") hold.target = t;
@@ -136,10 +152,20 @@ export function runFields(form) {
     if (Number.isNaN(db) || (db !== null && !Number.isInteger(db))) problems.push("hold_deadband");
     else if (db !== null) hold.deadband = db;
     fields.hold = hold;
+    if (fs.mt && units(form) && !units(form).motor_cpr) problems.push("no_motor_cpr"); // an MT hold needs the CPR
+  } else if (kind === "distance" && fs.stopUnit === "counts") {
+    const counts = fs.stopValue;
+    if (Number.isNaN(counts) || !Number.isInteger(counts) || counts < 1 || counts > COUNTS_MAX) {
+      problems.push("stop_counts");
+    } else fields.stop = { counts };
   } else if (kind === "distance") {
-    const turns = num(form.stop_turns);
+    const turns = fs.stopValue;
+    // the counts per turn: the KTH sensor's, or the wheel's motor shaft CPR as the console read it (none known: the
+    // back end judges, and refuses a side without one)
+    const cpr = fs.mt ? units(form)?.motor_cpr ?? null : KTH_CPR;
     if (Number.isNaN(turns) || turns === null || turns <= 0) problems.push("stop_turns");
-    else if (pyRound(turns * 4096) < 1) problems.push("stop_turns_too_small"); // less than one count
+    else if (fs.mt && units(form) && cpr === null) problems.push("no_motor_cpr"); // the side gives counts per wheel only
+    else if (cpr !== null && pyRound(turns * cpr) < 1) problems.push("stop_turns_too_small"); // less than one count
     else fields.stop = { turns };
   } else if (kind === "measure") {
     fields.measure = true;
@@ -166,12 +192,42 @@ export function largePhrase(detail) {
   return m ? m[1] : null;
 }
 
-// Plan 0.2 and 4.4: shown and recorded, never enforced.
+// The wheel's MT units the console read (its welcome's bench_units, MtUnits.record), or null.
+export function units(form) {
+  const u = form?.units?.[form?.axis];
+  return u && typeof u === "object" ? u : null;
+}
+
+// A wheel turn derived from a stop typed in motor shaft turns or counts (plan 4.5 decision 11: shown only, never sent):
+// counts / counts per wheel turn. null when the units are unknown.
+export function wheelTurns(form) {
+  const fs = fieldState(form);
+  const u = units(form);
+  const v = fs.stopValue;
+  if (!fs.mt || !u || v === null || Number.isNaN(v) || !(u.counts_per_wheel_rev > 0)) return null;
+  if (fs.stopUnit === "counts") return v / u.counts_per_wheel_rev;
+  return u.motor_cpr ? (v * u.motor_cpr) / u.counts_per_wheel_rev : null;
+}
+
+// The back end's advisory names on the screen's keys.
+const ADVISORY_KEYS = { high_duty_distance_unverified: "highDutyDistance", mt_signal_unverified: "mtUnverified",
+  count_sign_against_board_encoder_sign: "countSignAgainst" };
+export function adviceKey(a) {
+  return ADVISORY_KEYS[a] ?? a;
+}
+
+// Plan 0.2, 4.4 and 4.5: shown and recorded, never enforced.
 export function advice(form) {
   const out = [];
-  if (fieldState(form).rangeOff) out.push("rangeOff");
-  const duty = num(runKind(form) === "hold" ? form.hold_cap : form.duty);
-  if (runKind(form) === "distance" && duty !== null && Math.abs(duty) > HIGH_DUTY_DISTANCE) out.push("highDutyDistance");
+  const fs = fieldState(form);
+  if (fs.rangeOff) out.push("rangeOff");
+  const kind = runKind(form);
+  const duty = num(kind === "hold" ? form.hold_cap : form.duty);
+  if (kind === "distance" && duty !== null && Math.abs(duty) > HIGH_DUTY_DISTANCE) out.push("highDutyDistance");
+  if (fs.mt && kind !== "duty") {
+    out.push("mtUnverified"); // MT is not fitted: counts, not a verified wheel motion (the back end says the same)
+    if (num(form.count_sign) === -1) out.push("countSignAgainst");
+  }
   return out;
 }
 
@@ -181,6 +237,7 @@ export function advice(form) {
 export function rangeMarkBefore(form) {
   const kind = runKind(form);
   if (kind === "hold") return "not_applicable";
+  if (fieldState(form).mt && (kind === "distance" || kind === "measure")) return "not_applicable"; // MT not fitted
   if (kind === "distance" || kind === "measure") return "unchecked";
   return null;
 }
@@ -215,12 +272,18 @@ export function resultView(result) {
     recordComplete: result.record_complete ?? null,
     rangeMark: result.range_mark ?? null,
     advisories: [...(result.advisories ?? [])],
+    source: result.source ?? null,
+    units: result.units ?? null,
     holdVerdict: result.hold ? {
       result: result.hold.verdict?.result ?? null,
       why: [...(result.hold.verdict?.why ?? [])],
       endError: result.hold.verdict?.end_error ?? null,
       insideShare: result.hold.verdict?.settle?.samples
-        ? result.hold.verdict.settle.inside / result.hold.verdict.settle.samples : null,
+        ? result.hold.verdict.settle.inside / result.hold.verdict.settle.samples
+        : Number.isFinite(result.hold.verdict?.inside_share) ? result.hold.verdict.inside_share : null,
+      // a held MT hold: the time seen inside the deadband and why that cannot settle it (plan 4.5 decision 8)
+      insideS: Number.isFinite(result.hold.verdict?.inside_s) ? result.hold.verdict.inside_s : null,
+      note: result.hold.verdict?.note ?? null,
       entries: result.hold.entries?.label ?? null,
       target: result.hold.settings?.target ?? null,
     } : null,
@@ -276,6 +339,7 @@ const LINK_ENDS = ["reopened", "link_reopened", "link_lost", "rebooted"];
 export function restWords(r, T) {
   const linkEnd = r.result === null && LINK_ENDS.includes(r.note);
   const head = r.result === "settled_at_100hz" ? T.restSettled
+    : r.result === "unchanged_at_100hz" ? T.restUnchanged // MT: the count unchanged, its freshness unknown
     : r.result === null ? (linkEnd ? T.restLinkEnd[r.note] : T.restLinkEnd.changed)
       : `확인 못 함${r.why ? `(${T.restWhy[r.why] ?? r.why})` : ""}`;
   const note = r.note && !linkEnd

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createSession } from "../js/protocol.js";
 import { BENCH_TEXT } from "../js/profile.js";
 import { HIGH_DUTY_DISTANCE, clearedOnChange, rangeMarkBefore, runKind, restWords, targetsInWindow, Graph, advice, bypassChips, clearView, createBenchController, fieldState, isBenchWelcome, largePhrase,
-  resultView, runFields, wheelDelta } from "../js/bench.js";
+  resultView, runFields, wheelDelta, adviceKey, wheelTurns, MT_HOLD_TARGETS, DEFAULT_SOURCE } from "../js/bench.js";
 
 // docs/plans/2026-11-27-bench-console.md 4 and 4.1: the bench screen's model on the real console session
 
@@ -100,10 +100,10 @@ test("replies are kept with their reason and detail", async () => {
   assert.equal(largePhrase("something else"), null);
 });
 
-test("fields that do not fit the axis or the source are closed; hold and stop open on the KTH source only", () => {
+test("fields that do not fit the axis or the source are closed; hold and stop open on the measured source only", () => {
   const l = fieldState({ axis: "L" });
-  assert.deepEqual(l.sources, ["none"]);
-  assert.equal(l.source, "none");
+  assert.deepEqual(l.sources, ["mt", "none"]); // A1c-3: a wheel's measured source is MT, its default
+  assert.equal(l.source, "mt");
   assert.equal(l.windowOpen, false);
   assert.equal(l.bypassOpen.steer_range, false);
   const m = fieldState({ axis: "M" });
@@ -115,17 +115,20 @@ test("fields that do not fit the axis or the source are closed; hold and stop op
   const off = fieldState({ axis: "M", bypass: ["steer_range"] });
   assert.equal(off.windowOpen, false);
   assert.equal(off.rangeOff, true);
-  assert.equal(l.holdOpen, false);
-  assert.equal(l.stopOpen, false);
+  assert.equal(l.holdOpen, true);
+  assert.equal(l.stopOpen, true);
+  assert.equal(l.mt, true);
   assert.equal(m.holdOpen, true);
   assert.equal(m.stopOpen, true);
-  const none = fieldState({ axis: "M", source: "none" });
-  assert.equal(none.holdOpen, false);
-  assert.equal(none.stopOpen, false);
-  for (const f of [l, m]) {
-    assert.equal(f.mtOpen, false);
-    assert.equal(f.kthInvalidOpen, false);
+  assert.equal(m.mt, false);
+  for (const none of [fieldState({ axis: "M", source: "none" }), fieldState({ axis: "R", source: "none" })]) {
+    assert.equal(none.holdOpen, false);
+    assert.equal(none.stopOpen, false);
   }
+  // a source the axis does not measure falls back to its own (never KTH on a wheel, never MT on steering)
+  assert.equal(fieldState({ axis: "L", source: "kth" }).source, "mt");
+  assert.equal(fieldState({ axis: "M", source: "mt" }).source, "kth");
+  for (const f of [l, m]) assert.equal(f.kthInvalidOpen, false);
 });
 
 test("the run's fields: booleans only from the boxes, the window only with the range on", () => {
@@ -477,11 +480,13 @@ test("a hold target needs a whole number for abs and rel", () => {
     .problems.includes("hold_deadband"));
 });
 
-test("the KTH-only fields close on the none source and on L/R, and a mode change drops the stop", () => {
+test("the counted fields close on the none source, and a mode change drops the stop", () => {
   assert.equal(runKind({ ...M, source: "none", mode: "hold", stop_turns: "1" }), "duty");
-  assert.equal(runKind({ axis: "L", mode: "hold" }), "duty");
-  assert.deepEqual(clearedOnChange("mode"), ["stop_turns", "measure", "duty"]);  // a duty never carries over
-  for (const k of ["count_sign", "hold_target", "stop_turns", "same_setup"]) assert.ok(clearedOnChange("axis").includes(k));
+  assert.equal(runKind({ axis: "L", source: "none", mode: "hold" }), "duty");
+  assert.deepEqual(clearedOnChange("mode"), ["stop_turns", "stop_counts", "measure", "duty"]);  // a duty never carries over
+  for (const k of ["count_sign", "hold_target", "stop_turns", "stop_counts", "same_setup"]) {
+    assert.ok(clearedOnChange("axis").includes(k));
+  }
   assert.deepEqual(clearedOnChange("source"), clearedOnChange("axis"));
 });
 
@@ -637,4 +642,178 @@ test("the result view: a withheld measure, a missing distance result, the previo
   assert.equal(resultView({ verdict: { run_cleanup: { ok: true } } }).rest, null);
   assert.equal(v.copyError, "disk");
   assert.equal(resultView({ kind: "distance", verdict: { run_cleanup: { ok: false } } }).distanceMissing, true);
+});
+
+// --- A1c-3: the MT source on the wheels (docs/plans/2026-11-27-bench-console.md 4.5 decision 12) -------------------
+const UNITS = { L: { side: "left", motor_cpr: 4096, gear_ratio: 80, counts_per_wheel_rev: 327680, measured: false },
+  R: { side: "right", motor_cpr: null, gear_ratio: null, counts_per_wheel_rev: 327680, measured: false,
+    no_motor_cpr: "this side gives counts per wheel turn only" } };
+const L = { axis: "L", source: "mt", seconds: 1, power_switch_in_hand: true, units: UNITS };
+
+test("a wheel's distance in motor shaft turns or in counts, signed by the operator", () => {
+  assert.equal(DEFAULT_SOURCE.L, "mt");
+  assert.equal(DEFAULT_SOURCE.R, "mt");
+  const t = runFields({ ...L, duty: "0.1", stop_turns: "0.5", count_sign: "1" });
+  assert.deepEqual(t.problems, []);
+  assert.deepEqual(t.fields.stop, { turns: 0.5 });
+  assert.equal(t.fields.source, "mt");
+  const c = runFields({ ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "-1" });
+  assert.deepEqual(c.problems, []);
+  assert.deepEqual(c.fields.stop, { counts: 2000 });
+  assert.equal(c.fields.count_sign, -1);
+  // the hidden field is never read: counts shown, a turns value left behind does not go out
+  const h = runFields({ ...L, duty: "0.1", stop_unit: "counts", stop_turns: "3", stop_counts: "", count_sign: "1" });
+  assert.equal(runKind({ ...L, duty: "0.1", stop_unit: "counts", stop_turns: "3" }), "duty");
+  assert.equal(h.fields.stop, undefined);
+  // KTH in counts too
+  assert.deepEqual(runFields({ ...M, duty: "0.2", stop_unit: "counts", stop_counts: "100", count_sign: "1" }).fields.stop,
+    { counts: 100 });
+});
+
+test("a count stop is a whole number 1 .. 2^31-1; a turn below one count is the page's own problem", () => {
+  for (const v of ["0", "-5", "12.5", "2147483648", "1e"]) {
+    assert.ok(runFields({ ...L, duty: "0.1", stop_unit: "counts", stop_counts: v, count_sign: "1" }).problems
+      .includes("stop_counts"), v);
+  }
+  assert.deepEqual(runFields({ ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2147483647", count_sign: "1" })
+    .problems, []);
+  // L's CPR is 4096: 0.0001 turn is 0.41 count
+  assert.ok(runFields({ ...L, duty: "0.1", stop_turns: "0.0001", count_sign: "1" }).problems
+    .includes("stop_turns_too_small"));
+  // R has no motor CPR: the page never guesses one -- its own problem, as the back end's no_motor_cpr (r1 P3-1)
+  assert.deepEqual(runFields({ ...L, axis: "R", duty: "0.1", stop_turns: "0.0001", count_sign: "1" }).problems,
+    ["no_motor_cpr"]);
+});
+
+test("the wheel turn beside an MT stop is derived from the console's units, shown only", () => {
+  assert.equal(wheelTurns({ ...L, duty: "0.1", stop_turns: "80" }), 1); // 80 motor turns = 1 wheel turn (4096 x 80)
+  assert.equal(wheelTurns({ ...L, duty: "0.1", stop_unit: "counts", stop_counts: "4096" }), 1 / 80);
+  assert.equal(wheelTurns({ ...L, axis: "R", duty: "0.1", stop_turns: "1" }), null); // no motor CPR on R
+  assert.equal(wheelTurns({ ...L, axis: "R", duty: "0.1", stop_unit: "counts", stop_counts: "327680" }), 1);
+  assert.equal(wheelTurns({ ...M, duty: "0.2", stop_turns: "1", units: UNITS }), null); // KTH: no wheel
+  assert.equal(wheelTurns({ ...L, units: null, duty: "0.1", stop_turns: "1" }), null);
+  assert.equal(BENCH_TEXT.wheelTurns(1 / 80, false), "= 바퀴 0.0125 회전(추정값)");
+});
+
+test("an MT hold takes here and here +- N counts only", () => {
+  assert.deepEqual(fieldState(L).holdTargets, MT_HOLD_TARGETS);
+  assert.deepEqual(MT_HOLD_TARGETS, ["here", "rel"]);
+  const r = runFields({ ...L, mode: "hold", hold_target: "rel", hold_value: "-200", count_sign: "1" });
+  assert.deepEqual(r.problems, []);
+  assert.deepEqual(r.fields.hold, { target: "rel:-200" });
+  for (const t of ["zero", "abs"]) {
+    assert.ok(runFields({ ...L, mode: "hold", hold_target: t, hold_value: "5", count_sign: "1" }).problems
+      .includes("hold_target"), t);
+  }
+  assert.equal(runKind({ ...L, mode: "hold" }), "hold");
+});
+
+test("the turns <-> counts switch empties both stops; an MT measuring run and its marks", () => {
+  assert.deepEqual(clearedOnChange("stop_unit"), ["stop_turns", "stop_counts"]);
+  const m = runFields({ ...L, duty: "0.1", measure: true, count_sign: "1" });
+  assert.equal(m.fields.measure, true);
+  assert.equal(rangeMarkBefore({ ...L, duty: "0.1", measure: true }), "not_applicable"); // MT has no checked range
+  assert.equal(rangeMarkBefore({ ...L, duty: "0.1", stop_turns: "1" }), "not_applicable");
+  assert.equal(rangeMarkBefore({ ...M, duty: "0.2", stop_turns: "1" }), "unchecked");
+  // a plain duty run on a wheel: shown on MT, sent as a duty run (the back end runs no source -- B1's meaning)
+  const d = runFields({ ...L, duty: "0.1" });
+  assert.deepEqual(d.problems, []);
+  assert.equal(runKind({ ...L, duty: "0.1" }), "duty");
+  assert.equal(d.fields.count_sign, undefined);
+});
+
+test("the MT advisories: shown and recorded, never a refusal", () => {
+  assert.deepEqual(advice({ ...L, duty: "0.1", stop_turns: "1", count_sign: "1" }), ["mtUnverified"]);
+  assert.deepEqual(advice({ ...L, mode: "hold", hold_target: "here", count_sign: "-1" }),
+    ["mtUnverified", "countSignAgainst"]);
+  assert.deepEqual(advice({ ...L, duty: "0.1" }), []); // a plain duty run measures nothing
+  assert.deepEqual(advice({ ...M, bypass: [], duty: "0.2", stop_turns: "1", count_sign: "-1" }), []); // KTH: not MT's advice
+  assert.equal(adviceKey("mt_signal_unverified"), "mtUnverified");
+  assert.equal(adviceKey("count_sign_against_board_encoder_sign"), "countSignAgainst");
+  assert.equal(adviceKey("high_duty_distance_unverified"), "highDutyDistance");
+  for (const k of ["mtUnverified", "countSignAgainst"]) assert.ok(BENCH_TEXT.advice[k]);
+});
+
+test("the MT result: the rest unchanged at 100 Hz, a held hold's time inside, the units", () => {
+  const v = resultView({ kind: "hold", source: "mt", units: UNITS.L, closed: "ended",
+    verdict: { run_cleanup: { ok: true, why: [], labels: [] } },
+    hold: { verdict: { result: "held", why: ["mt_evidence_age"], evidence_age_ms: 1400,
+      note: "MT 는 멈춰 있으면 읽기가 살아 있는지 확인할 수 없음", inside_s: 0.84, inside_share: 0.9 } },
+    rest: { result: "unchanged_at_100hz", cumulative: 2048 } });
+  assert.equal(v.source, "mt");
+  assert.deepEqual(v.units, UNITS.L);
+  assert.equal(v.holdVerdict.result, "held");
+  assert.equal(v.holdVerdict.insideS, 0.84);
+  assert.equal(v.holdVerdict.insideShare, 0.9);
+  assert.match(v.holdVerdict.note, /읽기가 살아 있는지/);
+  assert.equal(restWords(v.rest, BENCH_TEXT), BENCH_TEXT.restUnchanged);
+  assert.match(BENCH_TEXT.restUnchanged, /0\.5 초 동안 카운트 그대로/);
+  // a KTH result keeps its settled words and has no units
+  const k = resultView({ kind: "distance", source: "kth", rest: { result: "settled_at_100hz", cumulative: 1 } });
+  assert.equal(k.units, null);
+  assert.equal(restWords(k.rest, BENCH_TEXT), BENCH_TEXT.restSettled);
+});
+
+test("the units the page showed go with an MT run; a side without a motor CPR is the page's own problem", () => {
+  const t = runFields({ ...L, duty: "0.1", stop_turns: "1", count_sign: "1" });
+  assert.deepEqual(t.fields.units_seen, UNITS.L);
+  assert.equal(runFields({ ...L, duty: "0.1" }).fields.units_seen, undefined); // a plain duty run
+  assert.equal(runFields({ ...M, duty: "0.2", stop_turns: "1", count_sign: "1", units: UNITS }).fields.units_seen,
+    undefined); // KTH
+  const r = { ...L, axis: "R" };
+  assert.ok(runFields({ ...r, duty: "0.1", stop_turns: "0.4", count_sign: "1" }).problems.includes("no_motor_cpr"));
+  assert.ok(runFields({ ...r, mode: "hold", hold_target: "here", count_sign: "1" }).problems.includes("no_motor_cpr"));
+  assert.deepEqual(runFields({ ...r, duty: "0.1", stop_unit: "counts", stop_counts: "500", count_sign: "1" }).problems,
+    []);
+  assert.deepEqual(runFields({ ...r, duty: "0.1", measure: true, count_sign: "1" }).problems, []);
+  assert.ok(BENCH_TEXT.problems.no_motor_cpr);
+  assert.equal(BENCH_TEXT.distanceResultMt.reached, "카운트 기준 도달");
+});
+
+// what the screen does on each change (bench_dom.js): empty the keys clearedOnChange names, then read the form
+function change(form, what, value) {
+  const f = { ...form, [what === "stop_unit" ? "stop_unit" : what]: value };
+  for (const k of clearedOnChange(what)) f[k] = k === "measure" || k === "same_setup" ? false : "";
+  return f;
+}
+
+test("what is sent after the switches: turns <-> counts, L -> R, the source, counts distance -> hold -> duty", () => {
+  let f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "1" };
+  f = change(f, "stop_unit", "turns");
+  f = change(f, "stop_unit", "counts");
+  let r = runFields(f);
+  assert.equal(runKind(f), "duty"); // the old 2000 never comes back
+  assert.equal(r.fields.stop, undefined);
+  f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "1" };
+  f = change(f, "axis", "R");
+  r = runFields(f);
+  assert.equal(r.fields.stop, undefined);
+  assert.equal(r.fields.count_sign, undefined);
+  f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "-1" };
+  f = change(f, "source", "none");
+  assert.equal(runKind(f), "duty");
+  assert.equal(runFields(f).fields.count_sign, undefined);
+  f = change(f, "source", "mt"); // back on MT: the old target and sign never come back (Codex A1c-3 r2 P3)
+  assert.equal(runKind(f), "duty");
+  assert.equal(runFields(f).fields.stop, undefined);
+  f.stop_counts = "500"; // a new target typed: the old -1 is gone, the sign must be picked again (r3 P3)
+  assert.ok(runFields(f).problems.includes("count_sign"));
+  assert.equal(runFields(f).fields.count_sign, undefined);
+  f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "1" };
+  f = change(f, "mode", "hold");
+  f = change(f, "mode", "duty");
+  f.duty = "0.1";
+  r = runFields(f);
+  assert.equal(runKind(f), "duty");
+  assert.equal(r.fields.stop, undefined);
+});
+
+test("bench_dom.js wires the stop unit and the counts field into the clearing", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../js/bench_dom.js", import.meta.url), "utf8");
+  assert.match(src, /"bn-stop-unit": "stop_unit"/);
+  assert.match(src, /"bn-source": "source"/);
+  assert.match(src, /if \(changed\) clearFields\(clearedOnChange\(changed\)\)/);
+  assert.match(src, /stop_counts: "bn-stop-counts"/);
+  assert.match(src, /stop_unit: v\("bn-stop-unit"\)/);
 });

@@ -24,6 +24,18 @@ def bench_for(proc_pid: int, slave_path: str, exe: str) -> dict:
             "synthetic": True}
 
 
+def _another_users(pid: int, err: str) -> bool:
+    """A scan failure the churn test does not judge: any read error on a pid that now belongs to another uid (another
+    ws1 user's process, or our pid reused by one -- lead 2026-11-28, user ksw). One on a pid already gone stays judged:
+    a not-found error there is the churn this test is for, and a gone pid's owner is unknown."""
+    if not err.startswith(("PermissionError", "ProcessLookupError", "FileNotFoundError")):
+        return False
+    try:
+        return os.stat(f"/proc/{pid}").st_uid != os.geteuid()
+    except FileNotFoundError:
+        return False
+
+
 @pytest.fixture
 def model_on_master(mcu_model):  # noqa: F811
     master, slave = os.openpty()
@@ -91,8 +103,12 @@ def test_the_check_passes_while_short_lived_processes_churn(model_on_master):
         results = []
         for _ in range(20):
             detail = []
-            results.append((mp.model_peer_refusal(path, bench, detail=detail), detail))
+            why = mp.model_peer_refusal(path, bench, detail=detail)
+            if why == "peer_scan_incomplete" and detail and all(_another_users(pid, err) for pid, err in detail):
+                continue  # another ws1 user's process (or a pid reused by one) mid-scan: not this test's churn
+            results.append((why, detail))
     finally:
         churn.kill()
         churn.wait(timeout=5)
+    assert len(results) >= 10, results  # most scans are judged
     assert all(why is None for why, _ in results), [r for r in results if r[0] is not None][:3]
