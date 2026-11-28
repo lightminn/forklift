@@ -61,7 +61,8 @@ def test_a_distance_request_without_measure_is_never_a_b1_run():
     (dict(duty=0.2, stop={"turns": 0.5}, count_sign=0), "count_sign"),
     (dict(duty=0.2, stop={"turns": 0.5}, count_sign=True), "count_sign"),
     (dict(duty=0.2, stop={"turns": True}, count_sign=1), "stop.turns"),
-    (dict(duty=0.2, stop={"counts": 100}, count_sign=1), "not_yet_a1c"),
+    (dict(duty=0.2, stop={"counts": 100.0}, count_sign=1), "stop.counts"),  # bench8: a whole number only
+    (dict(duty=0.2, stop={"counts": True}, count_sign=1), "stop.counts"),
     (dict(duty=0.2, stop={"turns": 0.5, "x": 1}, count_sign=1), "stop:"),
     (dict(duty=0.2, mode="duty", hold={"target": "here"}), "hold: only with mode hold"),
     (dict(mode="hold", seconds=2.0, count_sign=1, hold={"target": "here"}, stop={"turns": 0.5}), "no stop"),
@@ -69,6 +70,7 @@ def test_a_distance_request_without_measure_is_never_a_b1_run():
     (dict(duty=0.2, measure=True, count_sign=1, stop={"turns": 0.5}), "measure"),
     (dict(duty=0.2, measure="yes", count_sign=1), "measure"),
     (dict(duty=0.2, stop={"turns": 0.5}, count_sign=1, source="none"), "source kth"),
+    (dict(duty=0.2, stop={"turns": 0.5}, count_sign=1, source="mt"), "source kth on axis M"),  # M has no MT
     (dict(mode="hold", seconds=2.0, count_sign=1, hold={"target": "here", "deadband": 12.9}), "deadband"),
     (dict(mode="hold", seconds=2.0, count_sign=1, hold={"target": "here", "kp": 1e-50}), "float32"),
     (dict(mode="hold", seconds=2.0, count_sign=1, hold={"target": "here", "kp": True}), "hold.kp"),

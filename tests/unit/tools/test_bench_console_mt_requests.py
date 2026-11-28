@@ -1,0 +1,62 @@
+"""The bench console's MT requests (bench console plan 4.5 A1c-3, decision 11): a wheel's distance in counts or motor
+shaft turns, its measuring run and its hold, the source pairs, the explicit sign, the B1 compatibility of a plain duty
+request, the MT advisories and the units in the ask."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tools"))
+import bench_console as bc  # noqa: E402
+
+BASE = {"axis": "L", "seconds": 1.0, "power_switch_in_hand": True}
+
+
+def ask(**kw):
+    return bc.parse_run({**BASE, **kw})
+
+
+def refused(**kw) -> str:
+    with pytest.raises(bc.Refused) as exc:
+        ask(**kw)
+    return str(exc.value)
+
+
+def test_an_mt_distance_in_counts_and_in_motor_turns():
+    a = ask(duty=0.1, stop={"counts": 2000}, count_sign=1, source="mt")
+    assert a.kind == "distance" and a.source_wire == "mt" and a.bench.source == 2 and a.bench.stop_counts == 2000
+    assert a.bench.units["motor_cpr"] == 4096 and a.range_mark == "not_applicable"  # no checked range for MT
+    assert "mt_signal_unverified" in a.advisories
+    b = ask(axis="R", duty=-0.1, stop={"turns": 0.5}, count_sign=1)  # the wheel's default source is MT
+    assert b.bench.source == 2 and b.bench.stop_counts == -2048  # half a MOTOR shaft turn, signed by the duty
+
+
+def test_an_mt_measuring_run_and_hold():
+    m = ask(duty=0.1, measure=True, count_sign=-1, source="mt")
+    assert m.kind == "measure" and m.bench.source == 2 and m.bench.count_sign == -1
+    assert "count_sign_against_board_encoder_sign" in m.advisories
+    h = ask(mode="hold", seconds=1.3, count_sign=1, hold={"target": "rel:200"})
+    assert h.kind == "hold" and h.bench.source == 2 and (h.bench.hold.source, h.bench.hold.cpr) == (2, 4096)
+
+
+def test_a_plain_duty_request_on_a_wheel_keeps_its_b1_meaning():
+    """No stop, hold or measure: source mt is shown, the wire runs no source (plan 4.5 A1c decision 11)."""
+    for source in ("mt", None):
+        kw = {} if source is None else {"source": source}
+        a = ask(duty=0.1, **kw)
+        assert a.kind == "duty" and a.source_wire == "none" and a.bench.source == 0
+
+
+@pytest.mark.parametrize(("kw", "why"), [
+    (dict(duty=0.1, stop={"counts": 2000}, source="mt"), "count_sign"),  # never a default sign
+    (dict(duty=0.1, stop={"counts": 2000}, count_sign=1, source="kth"), "source mt on axis L"),
+    (dict(duty=0.1, measure=True, count_sign=1, source="none"), "measure: source mt"),
+    (dict(mode="hold", seconds=1.3, count_sign=1, hold={"target": "zero"}), "relative"),
+    (dict(mode="hold", seconds=1.3, count_sign=1, hold={"target": "abs:100"}), "relative"),
+    (dict(duty=0.1, stop={"counts": 0}, count_sign=1), "1 .. 2^31-1"),
+    (dict(duty=0.1, stop={"counts": 2000, "turns": 1}, count_sign=1), "stop:"),
+])
+def test_mt_refusals(kw, why):
+    assert why in refused(**kw)

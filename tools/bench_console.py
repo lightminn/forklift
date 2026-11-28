@@ -194,11 +194,12 @@ def _f32(v: float) -> float:
 CHECKED_RANGE: dict = {}
 
 
-def range_mark(kind: str, axis: int, duty: float, count_sign: int | None, same_setup: bool) -> str | None:
+def range_mark(kind: str, axis: int, duty: float, count_sign: int | None, same_setup: bool,
+               source: str = "kth") -> str | None:
     """The checked-range mark (plan 4.4 decision 2, shown and recorded, never refused): distance and measuring runs
-    only, per measured direction."""
-    if kind == "hold":
-        return "not_applicable"  # a hold's gains and settling are checked apart
+    only, per measured direction. The MT source has no checked range (MT is not fitted, plan 4.5 A1c decision 11)."""
+    if kind == "hold" or (source == "mt" and kind in ("distance", "measure")):
+        return "not_applicable"  # a hold's gains and settling are checked apart; MT is not fitted
     if kind not in ("distance", "measure"):
         return None
     c = CHECKED_RANGE.get(AXES[axis])
@@ -238,15 +239,20 @@ def _bench_fields(msg: dict, axis: int) -> dict:
     if mode not in ("duty", "hold"):
         raise Refused("mode: duty or hold")
     stop = msg.get("stop")
-    turns = None
+    turns = counts = None
     if stop is not None:
-        if isinstance(stop, dict) and "counts" in stop and "turns" not in stop:
-            raise Refused("not_yet_a1c: a distance in MT counts comes with A1c")
-        if not (isinstance(stop, dict) and set(stop) == {"turns"}):
-            raise Refused("stop: {turns: N}")
-        turns = stop["turns"]
-        if not _finite(turns):
-            raise Refused("stop.turns: a finite number")
+        # one of {turns: N} (KTH sensor turns on M/H, MT motor shaft turns on L/R) or {counts: N} (bench8, plan 4.5
+        # A1c decision 11)
+        if not (isinstance(stop, dict) and set(stop) in ({"turns"}, {"counts"})):
+            raise Refused("stop: {turns: N} or {counts: N}")
+        if "turns" in stop:
+            turns = stop["turns"]
+            if not _finite(turns):
+                raise Refused("stop.turns: a finite number")
+        else:
+            counts = stop["counts"]
+            if isinstance(counts, bool) or not isinstance(counts, int):
+                raise Refused("stop.counts: a whole number of counts")  # never true, a float or text
     measure = msg.get("measure", False)
     if not isinstance(measure, bool):
         raise Refused("measure: true or false")
@@ -255,17 +261,24 @@ def _bench_fields(msg: dict, axis: int) -> dict:
         raise Refused("hold: only with mode hold")
     if mode == "hold" and not isinstance(hold, dict):
         raise Refused("hold: an object {target, kp, ki, kd, deadband, min_duty}")
-    source = msg.get("source", "kth" if axis >= 2 else "none")
+    source = msg.get("source", "kth" if axis >= 2 else "mt")
+    measured = "kth" if axis >= 2 else "mt"  # the axis's measured source (plan 4.5 A1c decision 3)
     if mode == "hold" and stop is not None:
         raise Refused("hold: no stop (a hold ends by time)")
-    if measure and (stop is not None or mode == "hold" or source != "kth"):
-        raise Refused("measure: source kth, a duty run with no stop")
+    if measure and (stop is not None or mode == "hold" or source != measured):
+        raise Refused(f"measure: source {measured}, a duty run with no stop")
     kind = "hold" if mode == "hold" else "distance" if stop is not None else "measure" if measure else "duty"
-    if kind != "duty" and source != "kth":
-        raise Refused(f"{kind}: source kth (the KTH count; never silently)")
-    out = {"kth_measure": kind == "measure", "stop_kth_turns": None if turns is None else float(turns), "hold": None,
-           "hold_kp": None, "hold_ki": None, "hold_kd": None, "hold_deadband": None, "hold_min_duty": None,
-           "count_sign": 1}
+    if kind != "duty" and source != measured:
+        raise Refused(f"{kind}: source {measured} on axis {AXES[axis]} (the measured count; never silently)")
+    mt = kind != "duty" and source == "mt"
+    out = {"kth_measure": kind == "measure" and not mt,
+           "stop_kth_turns": None if turns is None or mt else float(turns),
+           "stop_turns": None if turns is None or not mt else float(turns),
+           "stop_counts": counts, "measure": kind == "measure" and mt, "source": "mt" if mt else None,
+           "hold": None, "hold_kp": None, "hold_ki": None, "hold_kd": None, "hold_deadband": None,
+           "hold_min_duty": None, "count_sign": 1}
+    if counts is not None and not mt:
+        out["source"] = "kth"  # a KTH distance in counts (the CLI's --stop-counts with --source kth)
     cs = msg.get("count_sign")
     if kind != "duty":
         # the sign is the operator's, never a default (plan 4.4, independent review P1-2)
@@ -309,11 +322,9 @@ def parse_run(msg: dict) -> Ask:
     axis = AXES.index(axis_name)
     b2 = _bench_fields(msg, axis)
     kind = b2.pop("kind")
-    source = msg.get("source", "kth" if axis >= 2 else "none")
-    if source == "mt":
-        raise Refused("not_yet_a1c: the MT source comes with A1c")
-    if source not in ("kth", "none") or (source == "kth" and axis < 2):
-        raise Refused("source: kth for steering or lift, none for any axis")
+    source = msg.get("source", "kth" if axis >= 2 else "mt")
+    if source not in ("kth", "mt", "none") or (source == "kth" and axis < 2) or (source == "mt" and axis >= 2):
+        raise Refused("source: kth for steering or lift, mt for a wheel, none for any axis")
     bypass = msg.get("bypass", [])
     if not isinstance(bypass, list) or not all(isinstance(n, str) for n in bypass):
         raise Refused("bypass: a list of names")
@@ -364,12 +375,18 @@ def parse_run(msg: dict) -> Ask:
     advisories = []
     if kind == "distance" and abs(duty) > bl.HIGH_DUTY_DISTANCE:
         advisories.append("high_duty_distance_unverified")  # shown and recorded, never refused (lead 2026-11-28)
+    if bench.source == bl.MT_SOURCE:
+        advisories.append("mt_signal_unverified")  # MT not fitted: counts, not a verified wheel motion (plan 4.5 A1c)
+        if bench.count_sign == -1:
+            advisories.append("count_sign_against_board_encoder_sign")
     same_setup = msg.get("same_setup_as_bundle", False)
     if not isinstance(same_setup, bool):
         raise Refused("same_setup_as_bundle: true or false")
-    mark = range_mark(kind, axis, duty, b2["count_sign"] if kind != "duty" else None, same_setup)
+    mark = range_mark(kind, axis, duty, b2["count_sign"] if kind != "duty" else None, same_setup,
+                      source="mt" if bench.source == bl.MT_SOURCE else "kth")
+    wire = {bl.KTH_SOURCE: "kth", bl.MT_SOURCE: "mt"}.get(bench.source, "none")
     return Ask(axis, run, bench, tuple(names), window, range_off, large, source, setup, tuple(absent), kind=kind,
-               source_wire="kth" if kind != "duty" else "none", advisories=tuple(advisories), range_mark=mark)
+               source_wire=wire if kind != "duty" else "none", advisories=tuple(advisories), range_mark=mark)
 
 
 # --- the run engine ---------------------------------------------------------------------------------------------------
@@ -1498,7 +1515,8 @@ class BenchConsole:
             # the rest position first (0.6 s of DISARMED pairs), the verdicts after it
             self.host.drop_frames(("COMMISSION", "DISARM", "BENCH_SET", "BENCH_ARM", "BENCH_HOLD"), "run resting")
             r.rest_closed = closed
-            r.rest_until_ns = now + int(bringup.REST_OBSERVE_S * 1e9)
+            mt = r.ask.bench.source == bl.MT_SOURCE  # the MT rest observes 1.0 s (plan 4.5 A1c decision 9)
+            r.rest_until_ns = now + int((bs.REST_OBSERVE_MT_S if mt else bringup.REST_OBSERVE_S) * 1e9)
             self._phase(r, "rest", now)
             return
         p = self.pair()
@@ -1611,7 +1629,7 @@ class BenchConsole:
         driving = any(m == Mode.ARMED and (b.drive & 0x3) == int(BenchDriveState.DRIVING) and b.run_id == r.run_id
                       for _t, m, b in mine)
         rest = [(t, b) for t, m, b in mine if m == Mode.DISARMED and b.axis == a.axis and b.source == a.bench.source]
-        out["rest"] = None if r.rest_reopened else bs.rest_position(rest)
+        out["rest"] = None if r.rest_reopened else bs.rest_position(rest, source=a.bench.source)
         if r.rest_abort is not None or r.rest_reopened:
             out["rest_note"] = r.rest_abort or "reopened"
         if (a.kind == "distance" and r.aborted == "bench_start_unconfirmed" and br.get("confirmed")
