@@ -67,4 +67,22 @@ def test_the_welcome_carries_the_wheels_units_for_the_derived_wheel_turn(monkeyp
     assert w["bench_units"]["L"]["motor_cpr"] == 4096 and w["bench_units"]["R"]["counts_per_wheel_rev"] == 327680
     monkeypatch.setattr(bc.bringup, "VEHICLE_YAML", tmp_path / "missing.yaml")
     assert bc.welcome_units() is None  # unreadable: no derived turn on the screen; each run reads its own units
+    for text in ("", "wheel_counts: [", "wheel_counts: 3\n"):  # empty, a YAML error, a wrong shape (r1 P2-1)
+        (tmp_path / "bad.yaml").write_text(text, encoding="utf-8")
+        monkeypatch.setattr(bc.bringup, "VEHICLE_YAML", tmp_path / "bad.yaml")
+        assert bc.welcome_units() is None, text
     assert bc.welcome(3, "p")["bench_units"] is None
+
+
+def test_the_units_the_screen_showed_must_be_the_runs():
+    """The page sends the units it derived its wheel turn from; a run whose own read differs is refused, never a stop
+    the operator did not see (Codex A1c-3 r1 P2-2). Equal after JSON (80 for 80.0) is the same."""
+    shown = bc.welcome_units()["L"]
+    a = ask(duty=0.1, stop={"turns": 40}, count_sign=1, units_seen={**shown, "gear_ratio": 80})
+    assert a.bench.stop_counts == 40 * 4096
+    other = {**shown, "motor_cpr": 8192, "gear_ratio": 40}
+    assert "units_changed" in refused(duty=0.1, stop={"turns": 40}, count_sign=1, units_seen=other)
+    assert "units_changed" in refused(mode="hold", seconds=1.3, count_sign=1, hold={"target": "here"},
+                                      units_seen=other)
+    # a plain duty run and a KTH run measure no MT: the field does not matter there
+    assert ask(duty=0.1, units_seen=other).kind == "duty"

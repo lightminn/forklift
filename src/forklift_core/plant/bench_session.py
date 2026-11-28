@@ -419,6 +419,9 @@ def hold_verdict(pairs, result: dict, *, deadband: int | None, run_id: int, sour
                     "note": "MT 는 멈춰 있으면 읽기가 살아 있는지 확인할 수 없음", **seen}
         return {"result": "held", "why": ["0 프레임만 — 고착과 구별 불가"]}
     if BenchRunFlag.RES_TENTATIVE in flags:
+        if mt:
+            return {"result": "held", "why": ["tentative_end"], "note": "MT 는 멈춰 있으면 읽기가 살아 있는지 확인할 수 없음",
+                    **_settle_seen(pairs, run_id, deadband, source)}
         return {"result": "held", "why": ["tentative_end"]}
     end_error = counts_diff(int(result["target"]), int(result["cut_position"]))
     out = {"end_error": end_error}

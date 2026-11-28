@@ -25,15 +25,15 @@ def bench_for(proc_pid: int, slave_path: str, exe: str) -> dict:
 
 
 def _another_users(pid: int, err: str) -> bool:
-    """A scan failure the churn test does not judge: a PermissionError or a not-found error on a pid that now belongs
-    to another uid, or a PermissionError on one already gone (our own /bin/true never denies its fds). A not-found
-    error on a gone pid stays judged -- that is the churn this test is for (lead 2026-11-28, ws1 user ksw)."""
-    if not err.startswith(("PermissionError", "ProcessLookupError")):
+    """A scan failure the churn test does not judge: any read error on a pid that now belongs to another uid (another
+    ws1 user's process, or our pid reused by one -- lead 2026-11-28, user ksw). One on a pid already gone stays judged:
+    a not-found error there is the churn this test is for, and a gone pid's owner is unknown."""
+    if not err.startswith(("PermissionError", "ProcessLookupError", "FileNotFoundError")):
         return False
     try:
         return os.stat(f"/proc/{pid}").st_uid != os.geteuid()
     except FileNotFoundError:
-        return err.startswith("PermissionError")
+        return False
 
 
 @pytest.fixture

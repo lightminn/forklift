@@ -214,3 +214,16 @@ def json_keys(d) -> set:
         if isinstance(v, dict):
             keys |= json_keys(v)
     return keys
+
+
+def test_a_tentative_mt_hold_end_keeps_the_mt_words_and_what_it_saw():
+    """The end tick's read failed with fresh evidence (350 ms): held by tentative_end, still with the MT note and the
+    time seen inside (Codex A1c-3 r1 P3-3); a KTH tentative end keeps its own words."""
+    pairs = [hold_pair(10_000 * k, 1000) for k in range(100)]
+    result = {"stop_reason": "end_zero", "run_flags": int(BenchRunFlag.RES_HOLD | BenchRunFlag.RES_TENTATIVE),
+              "end_evidence_age_ms": 350, "target": 1000, "cut_position": 1000}
+    v = bs.hold_verdict(pairs, result, deadband=12, run_id=9, source=2)
+    assert v["result"] == "held" and v["why"] == ["tentative_end"] and "확인할 수 없음" in v["note"]
+    assert v["inside_s"] == pytest.approx(0.99)
+    result["end_evidence_age_ms"] = 50
+    assert bs.hold_verdict(pairs, result, deadband=12, run_id=9, source=1) == {"result": "held", "why": ["tentative_end"]}

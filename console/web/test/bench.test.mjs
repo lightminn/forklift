@@ -680,8 +680,9 @@ test("a count stop is a whole number 1 .. 2^31-1; a turn below one count is the 
   // L's CPR is 4096: 0.0001 turn is 0.41 count
   assert.ok(runFields({ ...L, duty: "0.1", stop_turns: "0.0001", count_sign: "1" }).problems
     .includes("stop_turns_too_small"));
-  // R has no motor CPR: the page does not guess one, the back end refuses (no_motor_cpr)
-  assert.deepEqual(runFields({ ...L, axis: "R", duty: "0.1", stop_turns: "0.0001", count_sign: "1" }).problems, []);
+  // R has no motor CPR: the page never guesses one -- its own problem, as the back end's no_motor_cpr (r1 P3-1)
+  assert.deepEqual(runFields({ ...L, axis: "R", duty: "0.1", stop_turns: "0.0001", count_sign: "1" }).problems,
+    ["no_motor_cpr"]);
 });
 
 test("the wheel turn beside an MT stop is derived from the console's units, shown only", () => {
@@ -751,4 +752,60 @@ test("the MT result: the rest unchanged at 100 Hz, a held hold's time inside, th
   const k = resultView({ kind: "distance", source: "kth", rest: { result: "settled_at_100hz", cumulative: 1 } });
   assert.equal(k.units, null);
   assert.equal(restWords(k.rest, BENCH_TEXT), BENCH_TEXT.restSettled);
+});
+
+test("the units the page showed go with an MT run; a side without a motor CPR is the page's own problem", () => {
+  const t = runFields({ ...L, duty: "0.1", stop_turns: "1", count_sign: "1" });
+  assert.deepEqual(t.fields.units_seen, UNITS.L);
+  assert.equal(runFields({ ...L, duty: "0.1" }).fields.units_seen, undefined); // a plain duty run
+  assert.equal(runFields({ ...M, duty: "0.2", stop_turns: "1", count_sign: "1", units: UNITS }).fields.units_seen,
+    undefined); // KTH
+  const r = { ...L, axis: "R" };
+  assert.ok(runFields({ ...r, duty: "0.1", stop_turns: "0.4", count_sign: "1" }).problems.includes("no_motor_cpr"));
+  assert.ok(runFields({ ...r, mode: "hold", hold_target: "here", count_sign: "1" }).problems.includes("no_motor_cpr"));
+  assert.deepEqual(runFields({ ...r, duty: "0.1", stop_unit: "counts", stop_counts: "500", count_sign: "1" }).problems,
+    []);
+  assert.deepEqual(runFields({ ...r, duty: "0.1", measure: true, count_sign: "1" }).problems, []);
+  assert.ok(BENCH_TEXT.problems.no_motor_cpr);
+  assert.equal(BENCH_TEXT.distanceResultMt.reached, "카운트 기준 도달");
+});
+
+// what the screen does on each change (bench_dom.js): empty the keys clearedOnChange names, then read the form
+function change(form, what, value) {
+  const f = { ...form, [what === "stop_unit" ? "stop_unit" : what]: value };
+  for (const k of clearedOnChange(what)) f[k] = k === "measure" || k === "same_setup" ? false : "";
+  return f;
+}
+
+test("what is sent after the switches: turns <-> counts, L -> R, the source, counts distance -> hold -> duty", () => {
+  let f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "1" };
+  f = change(f, "stop_unit", "turns");
+  f = change(f, "stop_unit", "counts");
+  let r = runFields(f);
+  assert.equal(runKind(f), "duty"); // the old 2000 never comes back
+  assert.equal(r.fields.stop, undefined);
+  f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "1" };
+  f = change(f, "axis", "R");
+  r = runFields(f);
+  assert.equal(r.fields.stop, undefined);
+  assert.equal(r.fields.count_sign, undefined);
+  f = { ...L, duty: "0.1", stop_turns: "1", count_sign: "-1" };
+  f = change(f, "source", "none");
+  assert.equal(runKind(f), "duty");
+  assert.equal(runFields(f).fields.count_sign, undefined);
+  f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "1" };
+  f = change(f, "mode", "hold");
+  f = change(f, "mode", "duty");
+  f.duty = "0.1";
+  r = runFields(f);
+  assert.equal(runKind(f), "duty");
+  assert.equal(r.fields.stop, undefined);
+});
+
+test("bench_dom.js wires the stop unit and the counts field into the clearing", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../js/bench_dom.js", import.meta.url), "utf8");
+  assert.match(src, /"bn-stop-unit": "stop_unit"/);
+  assert.match(src, /stop_counts: "bn-stop-counts"/);
+  assert.match(src, /stop_unit: v\("bn-stop-unit"\)/);
 });

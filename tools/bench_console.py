@@ -82,7 +82,7 @@ def welcome_units() -> dict | None:
     no derived turn and the run's own read refuses as it would."""
     try:
         left, right = bl.mt_units(bringup.VEHICLE_YAML or (bringup.REPO / "config" / "real" / "vehicle.yaml"))
-    except (OSError, ValueError, KeyError):
+    except Exception:  # noqa: BLE001 -- any unreadable file (empty, a YAML error): the console still starts (Codex A1c-3 r1 P2-1)
         return None
     return {"L": left.record(), "R": right.record()}
 
@@ -386,6 +386,12 @@ def parse_run(msg: dict) -> Ask:
     advisories = []
     if kind == "distance" and abs(duty) > bl.HIGH_DUTY_DISTANCE:
         advisories.append("high_duty_distance_unverified")  # shown and recorded, never refused (lead 2026-11-28)
+    seen = msg.get("units_seen")
+    if seen is not None and bench.source == bl.MT_SOURCE and seen != bench.units:
+        # the screen derived its wheel turn and its one-count check from the units it was given at the start; the run
+        # read vehicle.yaml again and got others -- never a stop the operator did not see (Codex A1c-3 r1 P2-2)
+        raise Refused(f"units_changed: vehicle.yaml's {AXES[axis]} units changed since the screen got them "
+                      f"(screen {seen}, now {bench.units}); reload the page or restart the console")
     if bench.source == bl.MT_SOURCE:
         advisories.append("mt_signal_unverified")  # MT not fitted: counts, not a verified wheel motion (plan 4.5 A1c)
         if bench.count_sign == -1:
@@ -682,6 +688,7 @@ class BenchConsole:
                            "source_display": ask.source, "source_wire": ask.source_wire, "kind": ask.kind,
                            "advisories": list(ask.advisories), "range_mark": ask.range_mark,
                            "physical_setup": ask.physical_setup,
+                           "units": ask.bench.units,  # from the start: a host lost mid-run still has them (r1 P3-2)
                            "absent": list(ask.absent), "advice": self._advice(ask)})
             if r.cancel is not None:
                 rec.close()

@@ -457,6 +457,8 @@ export const BENCH_TEXT = {
     held: "판정 보류" },
   distanceResult: { reached: "도달", held: "잠정 도달 뒤 확인 못 함", waiting: "확인 대기",
     failed_loss: "확인 중 센서 끊김", missed: "도달 전에 끝남", failed_continuity: "카운트 연속성 깨짐" },
+  // an MT count crossing is no verified motion (plan 4.5 decision 7): the same verdict, its words by source
+  distanceResultMt: { reached: "카운트 기준 도달" },
   measureWithheld: "보류(믿을 기준 없음)",
   resultMissing: "판정 불가(보드 결과를 받지 못함)",
   startWords: { accepted: "받아들임", confirmed_by_result: "보드 결과로 확인", unconfirmed: "확인 못 함",
@@ -465,6 +467,7 @@ export const BENCH_TEXT = {
     hold_value: "목표 값(정수 카운트)을 넣으세요", hold_cap: "출력 상한은 숫자로", hold_deadband: "허용 오차는 정수 카운트로",
     stop_turns: "회전 수는 0 보다 큰 숫자로", stop_turns_too_small: "회전 수가 한 카운트보다 작습니다",
     stop_counts: "카운트는 1 이상 2³¹−1 이하의 정수로",
+    no_motor_cpr: "이 바퀴는 설정에 모터축 CPR 이 없습니다 — 카운트 정지를 쓰세요(위치 유지 불가)",
     duty: "출력(듀티)을 숫자로 넣으세요", duty_too_small: "출력이 너무 작습니다(0.0001 이상)", seconds: "시간을 넣으세요",
     hold_kp: "세기(비례)는 숫자로", hold_ki: "누적 보정(적분)은 숫자로", hold_kd: "감쇠는 숫자로",
     hold_min_duty: "최소 출력은 숫자로", bench_duty_max: "보드 출력 한도는 숫자로",

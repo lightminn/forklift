@@ -120,6 +120,9 @@ export function runFields(form) {
     wheels_lifted: form.wheels_lifted === true,
     vcc_watched: form.vcc_watched === true };
   if (duty !== null) fields.duty = duty;
+  // the units this page derived its wheel turn and one-count check from: the back end refuses a run whose own read
+  // differs (Codex A1c-3 r1 P2-2)
+  if (kind !== "duty" && fs.mt && units(form)) fields.units_seen = units(form);
   if (kind !== "duty") {
     // the sensor's sign is the operator's, never a default (plan 4.4, independent review P1-2)
     const cs = num(form.count_sign);
@@ -149,6 +152,7 @@ export function runFields(form) {
     if (Number.isNaN(db) || (db !== null && !Number.isInteger(db))) problems.push("hold_deadband");
     else if (db !== null) hold.deadband = db;
     fields.hold = hold;
+    if (fs.mt && units(form) && !units(form).motor_cpr) problems.push("no_motor_cpr"); // an MT hold needs the CPR
   } else if (kind === "distance" && fs.stopUnit === "counts") {
     const counts = fs.stopValue;
     if (Number.isNaN(counts) || !Number.isInteger(counts) || counts < 1 || counts > COUNTS_MAX) {
@@ -160,6 +164,7 @@ export function runFields(form) {
     // back end judges, and refuses a side without one)
     const cpr = fs.mt ? units(form)?.motor_cpr ?? null : KTH_CPR;
     if (Number.isNaN(turns) || turns === null || turns <= 0) problems.push("stop_turns");
+    else if (fs.mt && units(form) && cpr === null) problems.push("no_motor_cpr"); // the side gives counts per wheel only
     else if (cpr !== null && pyRound(turns * cpr) < 1) problems.push("stop_turns_too_small"); // less than one count
     else fields.stop = { turns };
   } else if (kind === "measure") {

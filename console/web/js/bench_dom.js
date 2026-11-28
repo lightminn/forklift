@@ -375,7 +375,8 @@ function renderResult(m) {
     + `${hv.insideS !== null ? ` · ${T.holdInside} ${hv.insideS} s` : ""}${hv.note ? ` · ${hv.note}` : ""}`;
   const measureText = !v.measure ? null : String(v.measure.status ?? "").startsWith("withheld")
     ? T.measureWithheld : `${v.measure.moved} 카운트${v.measure.status === "provisional" ? " (잠정)" : ""}`;
-  const distText = dv ? `${T.distanceResult[dv.result] ?? dv.result} · 목표 ${dv.stopCounts ?? "—"} · 차단 때 `
+  const dWords = v.source === "mt" ? { ...T.distanceResult, ...T.distanceResultMt } : T.distanceResult;
+  const distText = dv ? `${dWords[dv.result] ?? dv.result} · 목표 ${dv.stopCounts ?? "—"} · 차단 때 `
     + `${dv.movedAtCut ?? "—"} 카운트` : measureText ?? (v.distanceMissing ? T.resultMissing : T.verdictNone);
   box.replaceChildren(...[
     el("h3", { text: own ? T.result : `${T.result} · 직전 실행(이 탭이 시작한 실행이 아닐 수 있음)` }),
