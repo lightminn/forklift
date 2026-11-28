@@ -421,7 +421,7 @@ export const BENCH_TEXT = {
   countSignHint: "축이나 원천을 바꾸면 방향·목표·정지 칸은 비워집니다",
   sameSetup: "실보드 묶음(5.1)과 같은 구성(모터 단독)",
   rangeMark: { unchecked: "실물 확인 범위: 아직 없음(5.1 결과 전)", inside: "실물 확인 범위 안",
-    outside: "실물 확인 범위 밖", not_applicable: "실물 확인 범위: 해당 없음(위치 유지는 따로 확인)" },
+    outside: "실물 확인 범위 밖", not_applicable: "실물 확인 범위: 해당 없음(위치 유지는 따로 확인 · MT 는 미장착)" },
   waitA1c: "아직 지원하지 않음(다음 단계)",
   waitA2: "아직 지원하지 않음(다음 단계)",
   bypass: { steer_range: "조향 범위", lift_range: "승강 범위", kth_invalid: "KTH 무효" },
