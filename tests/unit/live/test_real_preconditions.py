@@ -333,9 +333,44 @@ def test_record_shape(site, text, why):
     assert f"precondition:record:{why}" in rp.operating_preconditions(site.facts())
 
 
-def test_the_shipped_record_is_well_formed_and_all_unset():
+# the items the lead filled by decision alone (docs/validation/2026-11-29-s10-decision-records.md); every other item
+# waits for its bring-up step
+DECIDED = {"port_review"}
+DECIDED_EXCEPTIONS = [{"file": "budget", "key": "overdue_end", "decision_id": "lead-2026-11-29-overdue-end-until-s8"}]
+
+
+def test_the_shipped_record_is_well_formed_and_unset_but_the_decided():
     rec, why = rp.load_record()
-    assert why is None and set(rec["items"]) == set(rp.ITEMS) and all(v is None for v in rec["items"].values())
+    assert why is None and set(rec["items"]) == set(rp.ITEMS)
+    assert all(v is None for k, v in rec["items"].items() if k not in DECIDED)
+    pr = rec["items"]["port_review"]
+    assert pr["status"] == "approved_limited" and pr["decision_id"] == "lead-2026-11-29-c4-port-review-limited"
+    assert pr["binds"] == {"approved_max_speed_mps": 0.15, "approved_cases": ["A"]}
+    assert rec["config_exceptions"] == DECIDED_EXCEPTIONS  # overdue_end only: latency_budget stays refused
+
+
+def _repo_reasons(record_path) -> list:
+    return rp.operating_preconditions(rp.gather(
+        record_path=record_path, lidar_path=REAL / "lidar.yaml", imu_path=REAL / "imu.yaml",
+        settings_path=REAL / "autonomy.yaml", s10a_path=REAL / "s10a.yaml",
+        layer_path=REAL / "obstacle_layer_real.yaml", budget_path=REAL / "obstacle_layer.yaml",
+        vehicle_path=REAL / "vehicle.yaml", watch_path=REAL / "safety_watch.yaml"))
+
+
+def test_the_two_decisions_remove_exactly_their_two_reasons(tmp_path):
+    """2026-11-29 (lead): the repository's defaults went from 31 reasons to 29 -- exactly C4 port_review unset and C13
+    overdue_end unmeasured gone, nothing new (no C4 bind or C9 over_approved reason from the 0.15 m/s cap)."""
+    rec = yaml.safe_load(rp.RECORD_YAML.read_text())
+    before_rec = {**rec, "items": {**rec["items"], "port_review": None}, "config_exceptions": []}
+    before_path = tmp_path / "s10_preconditions.yaml"
+    before_path.write_text(yaml.safe_dump(before_rec))
+    before, after = _repo_reasons(before_path), _repo_reasons(rp.RECORD_YAML)
+    assert set(before) - set(after) == {"precondition:C4:port_review:unset",
+                                        "precondition:C13:budget:overdue_end:unmeasured"}
+    assert set(after) <= set(before) and len(before) - len(after) == 2 and len(after) == len(set(after))
+    # today's defaults (2026-11-29): 31 -> 29; a later filled item lowers both and updates these two numbers
+    assert (len(before), len(after)) == (31, 29), (len(before), len(after))
+    assert "precondition:C13:budget:latency_budget:unmeasured" in after  # the budget itself still waits for S5
 
 
 @pytest.mark.parametrize("change,reason", [
