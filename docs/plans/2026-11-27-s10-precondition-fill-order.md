@@ -22,7 +22,7 @@
 | 10 | C2 `s5_safety` | 측정, `pass` 만 | 최종 이미지에서 S5 를 한다. Jetson 정지·주 전원 차단·포크 거동은 기존 단계, 링크 단절(**최대 유효시간 DRIVE 직후** 단절 포함)·DISARM 축약 재확인은 날 B 10 분. binds: 보드·제품 문자열·`stop_files` | 날 A. **정지 설정 파일 확정본 위에서**(아래 무효 사슬) |
 | 11 | C2 `iwdg_evidence` | 측정, `pass` 만 | 두 시험을 합친 근거다. 잠금 `fw-stall` 로 제어 주기 정지 → IWDG 리셋을 보고, `fw-open` 받침대에서 외부 리셋 → 출력 차단을 오실로스코프로 본다. **53.8 ms + 1 ms + 실측 리셋→차단 ≤ 100 ms** 여야 `pass`. binds: 최종 커밋·보드 | 최종 커밋 확정, 최종 굽기 **전** |
 | 12 | C3 `fault_detection` | 측정 | 최종 이미지에서 엔코더 고장 주입 1 회와 입력 나이 초과 정지를 본다(날 A 5 분). binds: 보드·제품 문자열 | 1–3 |
-| 13 | C4 `port_review` | 결정 | `approved_limited` 에 `decision_id`·속도 상한·`[A]` 를 쓴다. 실측 해결은 S8 | 없음 |
+| 13 | C4 `port_review` | 결정 | **채움(2026-11-29)**: `approved_limited`·`lead-2026-11-29-c4-port-review-limited`·0.15 m/s·`[A]`([기록](../validation/2026-11-29-s10-decision-records.md)). 0.15 는 지금 설정을 허용하는 최저 상한이지 위험이 작다는 근거가 아니다. 실측 해결은 S8 이고, 남은 항목은 S10 전에 다시 판단한다 | 없음 |
 | 14 | C9 `s10_speed` | 측정 + 결정 | 시험 속도는 **S5 바닥 정지 시험을 통과한 속도**를 사건 직전 STATE 로 확인한 값이다. 텔레옵 속도는 근거가 아니다. 판정식은 `s10a.max_speed_mps ≤ 승인 ≤ 시험`이고, C4 제한 승인이 있으면 `s10a.max_speed_mps` 도 그 상한 이하. `[A]` 필수 | S5(최종 이미지) |
 | 15 | C10 `start_taped` | 측정 | 바닥 시작점을 줄자로 재 `start_rear` 와 맞춘다(PR 7 벤치 7). 팔레트 치수(날 C 5 분)·`check_pallet_pose` 는 S10-A 설정에 따로 쓴다 | 장소 결정 |
 | 16 | C11 `lift` | 측정 + 결정 | 날 C 10 분. 시험 팔레트를 받침 없이 들고 주 전원 차단 60 s 뒤 처짐을 줄자로 잰다(가장 불리한 높이·목표 높이). 바닥·목표 높이에서 줄자 대 STATE 를 잰다. 처짐 한도는 총괄이 정한다(`sag_limit_decision_id`). 목표 높이 `hold` 행은 늘 필요하다. 가장 불리한 높이는 그 행에 `worst: true`·`worst_reason` 을 쓰거나, 저장소 안의 전 구간 자잠김 근거를 `self_locking_evidence` 로 지정한다. binds: 보드·목표 높이·승강률·팔레트 ID·질량·기구(바뀌면 다시 잼) | **결정 항목(실 하드웨어 재개 때)**: 기본값이 이미 어긋난다 — `autonomy.yaml` `lift_rate_mps` 0.06 m/s > 보드 `lift_rate_max` 0.02 m/s. 둘 중 하나를 최종 굽기 전에 정한다. 승강 측정 안(3.5 A/B). 승강 시운전 이미지를 쓰면 최종 굽기 전 |
@@ -34,7 +34,7 @@
 | 23 | C12 `steering_control` | 측정 | S4 조향 PI 의 오차·지연으로 변화율과 허용치 셋을 정한다 | S2 조향 끝점·영점, S3 |
 | 24 | C13 `stop_model` | 설정 | 확정된 정지 설정 해시·lidar 해시로 한 줄(날 D) | 25–30·4–7 확정 |
 | 25 | C13 budget `latency_budget` | 측정 또는 결정 | S5 에서 층 지연을 잰다(29 의 정지 지연과 별개, 실행기가 둘을 더함) | Jetson 운영 스택 + LiDAR |
-| 26 | C13 budget `overdue_end` | 결정 | 정책값 1.0 s. 총괄 예외가 현실적이다(`until: S8`) | 없음 |
+| 26 | C13 budget `overdue_end` | 결정 | **채움(2026-11-29)**: 정책값 1.0 s 의 총괄 예외 `lead-2026-11-29-overdue-end-until-s8`([기록](../validation/2026-11-29-s10-decision-records.md)). 판정 코드는 `until` 을 대조하지 않으므로 **S8 에 이르면(또는 값을 바꾸면) 총괄이 이 예외를 지우거나 다시 승인한다** | 없음 |
 | 27 | C13 watch `current` | 측정 | S3 전류 측정으로 문턱을 정한다 | S3 |
 | 28 | C13 watch `wheel` | 측정 | S8 바퀴 추종 오차로 허용치를 정한다 | S8 |
 | 29–30 | C13 layer `latency_s`·`decel_mps2` | 측정 | S5: 정지 반응 시간, 바닥 정지 거리 → 감속도 | 초기 S5(바닥) |

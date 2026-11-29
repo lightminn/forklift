@@ -15,7 +15,14 @@ items:
   s5_safety: null          # C2: final-image stops (link cut after the longest-valid DRIVE, DISARM, Jetson stop, power)
   iwdg_evidence: null      # C2: the same commit's locked fw-stall watchdog + the stand's reset -> output cut
   fault_detection: null    # C3: encoder fault detection and the input-age stop on the final image
-  port_review: null        # C4: the seven items resolved, or approved_limited with the lead's limits
+  port_review:              # C4: the seven items resolved, or approved_limited with the lead's limits
+    # the lowest cap today's s10a.max_speed_mps (0.15, provisional) allows -- not evidence of low risk; revisit at
+    # S8 or on any of the reversal conditions in the evidence document (a)-(d)
+    status: approved_limited
+    decision_id: lead-2026-11-29-c4-port-review-limited
+    evidence: docs/validation/2026-11-29-s10-decision-records.md
+    date: 2026-11-29
+    binds: {approved_max_speed_mps: 0.15, approved_cases: [A]}
   scan_load: null          # C5: the 7a-3 bound re-checked under the operating load
   scan_coverage: null      # C5: the beam height and the S7 occlusion mask over the S10 corridor
   s10_speed: null          # C9: approved_max_speed_mps (lead), tested_speed_mps
@@ -24,4 +31,7 @@ items:
   firmware_build: null     # C12: product string, the header's calibration id, readback sha256, board lift limit
   stop_model: null         # C13: the S5 stop model the layer uses (obstacle_layer_real.yaml latency/decel)
   jetson_load: null        # C14: one host, 50 Hz tick, STATE 50 ms, the 25 ms gate (>= 500 gate samples, provisional)
-config_exceptions: []
+# until: S8 (obstacle_layer.yaml's provenance and the evidence document): the judgement does not compare "until" or
+# the value -- the lead removes or re-approves this exception at S8 or on any change of overdue_end
+config_exceptions:
+  - {file: budget, key: overdue_end, decision_id: lead-2026-11-29-overdue-end-until-s8}
