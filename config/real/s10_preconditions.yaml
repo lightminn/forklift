@@ -8,8 +8,8 @@
 #   binds: {...}                         (what it was measured on; a later change voids it -- see the plan 2.4)
 # The settings themselves (lidar.yaml bound and mount, provenance in vehicle.yaml / obstacle_layer.yaml /
 # safety_watch.yaml) are read directly and are not copied here. An unmeasured provenance entry passes only with a
-# lead exception in config_exceptions: [{file: vehicle|budget|watch, key: <dotted key>, decision_id: <id>}].
-# While null, the operating REAL assembly is refused (and, until the unlock's last PR, refused anyway).
+# lead exception in config_exceptions: [{file: vehicle|budget|watch|layer, key: <dotted key>, decision_id: <id>}].
+# While any item is null or any reason remains, the operating REAL assembly is refused.
 schema: s10_preconditions/1
 items:
   s5_safety: null          # C2: final-image stops (link cut after the longest-valid DRIVE, DISARM, Jetson stop, power)

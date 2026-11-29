@@ -368,6 +368,8 @@ def test_the_two_decisions_remove_exactly_their_two_reasons(tmp_path):
     assert set(before) - set(after) == {"precondition:C4:port_review:unset",
                                         "precondition:C13:budget:overdue_end:unmeasured"}
     assert set(after) <= set(before) and len(before) - len(after) == 2 and len(after) == len(set(after))
+    # today's defaults (2026-11-29): 31 -> 29; a later filled item lowers both and updates these two numbers
+    assert (len(before), len(after)) == (31, 29), (len(before), len(after))
     assert "precondition:C13:budget:latency_budget:unmeasured" in after  # the budget itself still waits for S5
 
 
