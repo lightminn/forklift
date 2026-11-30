@@ -176,6 +176,32 @@ static const bench_kth *src_view(const drive *d, uint8_t axis, uint8_t source, u
 
 /* The run ends (a run that drove gets its result, kept until the next BENCH_ARM consumes a new SET). Only
    the first cause is recorded. */
+#if defined(FW_CORE_BENCH)
+static void bench_end(drive *d, uint8_t reason);
+static void enter_stopping(drive *d, uint32_t why);
+
+/* bench14: this run's driver holds nFAULT and its status byte names an overheat or overcurrent the run asked to
+   latch -- the chip stays off until a clear, so the run ends with that cause (the time is the record's) */
+static void bench_latched_end(drive *d, uint32_t nfault)
+{
+    if (!BENCH(d->cfg) || !d->run_active || d->mode != DRIVE_MODE_ARMED || d->run_drive != DRIVE_BENCH_RUN_DRIVING ||
+        (nfault & DRIVE_FAULT_DRIVER(d->run_axis)) == 0u) {
+        return;
+    }
+    uint8_t st = d->driver_status[d->run_axis];
+    uint8_t why = DRIVE_BENCH_STOP_NONE;
+    if ((d->run_drv_cfg & DRIVE_BENCH_DRV_TSD_LATCH) != 0u && (st & DRV8244_ST_TSD) != 0u) {
+        why = DRIVE_BENCH_STOP_TSD_LATCHED;
+    } else if ((d->run_drv_cfg & DRIVE_BENCH_DRV_OCP_RETRY) == 0u && (st & DRV8244_ST_OCP) != 0u) {
+        why = DRIVE_BENCH_STOP_OCP_LATCHED;
+    }
+    if (why != DRIVE_BENCH_STOP_NONE) {
+        bench_end(d, why);
+        enter_stopping(d, 0);
+    }
+}
+#endif
+
 static void bench_end(drive *d, uint8_t reason)
 {
 #if defined(FW_CORE_BENCH)
@@ -350,7 +376,7 @@ static void start_driver_init(drive *d, bool after_clear)
     d->spi_pending = false;
     d->spi_inflight = false; /* its late answer carries an old tag and is dropped */
 #if defined(FW_CORE_BENCH)
-    drv8244_set_config1(BENCH(d->cfg) ? DRV8244_CONFIG1_BENCH : 0u); /* bench11: TSD retry on the bench image */
+    drv8244_set_config1(BENCH(d->cfg) ? d->drv_config1_want : 0u); /* bench11 TSD retry; bench14 the run's */
 #endif
     drv8244_init_start(&d->ini, (uint32_t)d->time_us, d->cfg->driver_wake_us);
 }
@@ -360,7 +386,7 @@ static uint8_t driver_config3(const drive *d)
 {
 #if defined(FW_CORE_BENCH)
     if (BENCH(d->cfg)) {
-        return DRV8244_CONFIG3_BENCH;
+        return d->drv_config3_want; /* bench14: the run's slew, DRV8244_CONFIG3_BENCH unless asked */
     }
 #endif
     return d->cfg->drv_config3;
@@ -432,6 +458,10 @@ static void step_driver_init(drive *d, const drive_inputs *in)
     }
     d->drivers_ready = true;
     d->init_after_clear = false;
+#if defined(FW_CORE_BENCH)
+    d->drv_config1_now = d->drv_config1_want; /* bench14: written and read back on all four */
+    d->drv_config3_now = d->drv_config3_want;
+#endif
     d->poll_ch = 0;
     d->next_poll_us = d->time_us + (uint64_t)d->cfg->status_poll_ms * US_PER_MS;
     if (d->mode == DRIVE_MODE_BOOT) {
@@ -560,6 +590,10 @@ bool drive_init(drive *d, const drive_config *c, const drive_inputs *first, uint
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         d->out.drvoff[ch] = true;
     }
+#if defined(FW_CORE_BENCH)
+    d->drv_config1_want = DRV8244_CONFIG1_BENCH; /* bench14: drv_cfg 0 until a BENCH_SET asks otherwise */
+    d->drv_config3_want = DRV8244_CONFIG3_BENCH;
+#endif
     start_driver_init(d, false);
     return true;
 }
@@ -1390,6 +1424,7 @@ void drive_begin(drive *d, const drive_inputs *in)
         /* bench11: from an ARM with the driver-fault bit to the next ARM, nFAULT is reported only -- unless the chip's
            own status says SPI_ERR, a communication fault that still latches (Codex P2-1) */
         d->bench_drv_live = 0;
+        d->nfault_now = bits;
         if (BENCH(d->cfg) && d->bench_drv_report) {
             uint32_t spi_err = 0;
             for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
@@ -1399,6 +1434,11 @@ void drive_begin(drive *d, const drive_inputs *in)
             }
             d->bench_drv_live = bits & ~spi_err;
             bits &= spi_err;
+            if (bits == 0u) {
+                /* bench14: a latch the run asked for ends it -- only on this report path, where nFAULT is not a FAULT
+                   (Codex bench14 P2: without the bit the FAULT path keeps its own stop reason) */
+                bench_latched_end(d, d->bench_drv_live);
+            }
         }
 #endif
         if (bits) {
@@ -1458,6 +1498,11 @@ static uint8_t arm_check(const drive *d, const link_arm *a)
     if (d->cfg->commission_build && d->time_us < d->cm_hold_until_us) {
         return DRIVE_REJECT_STOPPING; /* the commissioning time limit's stop is not over */
     }
+#if defined(FW_CORE_BENCH)
+    if (BENCH(d->cfg) && !d->drivers_ready) {
+        return DRIVE_REJECT_DRIVER_NOT_READY; /* bench14: a BENCH_SET's re-initialisation is still running */
+    }
+#endif
     if (d->estop_now) {
         return DRIVE_REJECT_ESTOP_ACTIVE;
     }
@@ -1862,6 +1907,28 @@ static bool bench_echo_ok(const drive *d, uint64_t echo)
     return echo >= d->boundary_us && echo_fresh(d, echo, d->cfg->command_timeout_ms);
 }
 
+/* bench14: CONFIG1 for a BENCH_SET's drv_cfg -- SSC_DIS (its reset value), TSD_RETRY unless latched, OCP_RETRY if
+   asked; drv_cfg 0 is DRV8244_CONFIG1_BENCH (bench11) */
+static uint8_t bench_config1(uint8_t drv_cfg)
+{
+    uint8_t c = (uint8_t)(DRV8244_CONFIG1_BENCH & ~DRV8244_CONFIG1_TSD_RETRY);
+    if ((drv_cfg & DRIVE_BENCH_DRV_TSD_LATCH) == 0u) {
+        c |= DRV8244_CONFIG1_TSD_RETRY;
+    }
+    if ((drv_cfg & DRIVE_BENCH_DRV_OCP_RETRY) != 0u) {
+        c |= DRV8244_CONFIG1_OCP_RETRY;
+    }
+    return c;
+}
+
+/* bench14: CONFIG3 for a BENCH_SET's slew field -- DRV8244_CONFIG3_BENCH's TOFF and S_MODE with S_SR replaced */
+static uint8_t bench_config3(uint8_t drv_cfg)
+{
+    static const uint8_t s_sr[4] = {4u, 0u, 2u, 3u}; /* 17, 1.2, 6.7, 11.4 V/us */
+    uint8_t pick = (uint8_t)((drv_cfg & DRIVE_BENCH_DRV_SLEW_MASK) >> DRIVE_BENCH_DRV_SLEW_SHIFT);
+    return (uint8_t)((DRV8244_CONFIG3_BENCH & ~0x1Cu) | (uint8_t)(s_sr[pick] << 2));
+}
+
 static uint8_t bench_set_check(const drive *d, const link_bench_set *b)
 {
     const uint32_t max_ms = 0x7FFFFFFFu / US_PER_MS; /* drive_config_valid's ceiling */
@@ -1881,7 +1948,8 @@ static uint8_t bench_set_check(const drive *d, const link_bench_set *b)
        source (A1c) are not yet. */
     if (b->run_id == 0 || (b->mode != DRIVE_BENCH_MODE_DUTY && b->mode != DRIVE_BENCH_MODE_HOLD) ||
         b->axis >= DRIVE_CH_COUNT ||
-        (b->count_sign != 1 && b->count_sign != -1) || (b->bypass & ~DRIVE_BENCH_KNOWN) != 0) {
+        (b->count_sign != 1 && b->count_sign != -1) || (b->bypass & ~DRIVE_BENCH_KNOWN) != 0 ||
+        (b->drv_cfg & ~DRIVE_BENCH_DRV_KNOWN) != 0) {
         return DRIVE_REJECT_BAD_VALUE;
     }
     /* the source and axis pairs (bench8, plan 4.5 decision 3): KTH on M or H, MT on L or R */
@@ -1920,6 +1988,17 @@ static void handle_bench_set(drive *d, const link_msg *m)
     d->bset_at_us = d->time_us;
     d->bset_gen = d->conn_gen;
     d->last_rx_seq = m->seq;
+    /* bench14: the run's CONFIG1 is written and read back by a driver initialisation (CLR_FLT included) before the
+       ARM -- when it differs from the drivers' or a driver holds nFAULT (a latched one is released). DISARMED stays;
+       the ARM is refused as driver_not_ready until it is done */
+    uint8_t want = bench_config1(d->bset.drv_cfg);
+    uint8_t want3 = bench_config3(d->bset.drv_cfg);
+    if (!d->drivers_ready || want != d->drv_config1_now || want3 != d->drv_config3_now || d->nfault_now != 0u) {
+        /* an initialisation already running restarts with the new values */
+        d->drv_config1_want = want;
+        d->drv_config3_want = want3;
+        start_driver_init(d, false);
+    }
 }
 
 static void handle_bench_arm(drive *d, const link_msg *m)
@@ -1968,6 +2047,7 @@ static void handle_bench_arm(drive *d, const link_msg *m)
     d->run_drive = DRIVE_BENCH_RUN_PREP;
     d->run_bypass = d->bset.bypass;
     d->bench_drv_report = (d->bset.bypass & DRIVE_BENCH_DRIVER_FAULT) != 0u; /* bench11: until the next ARM */
+    d->run_drv_cfg = d->bset.drv_cfg; /* bench14 */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         d->run_duty_max_e4[ch] = d->bset.duty_max_e4[ch];
         d->run_time_ms[ch] = d->bset.time_ms[ch];

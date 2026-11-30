@@ -13,7 +13,7 @@
 #define CLEAR_LEN 4u
 #define COMMISSION_LEN 19u
 #define STATE_LEN 84u
-#define BENCH_SET_LEN 52u   /* contract 8 */
+#define BENCH_SET_LEN 53u   /* contract 8; bench14: drv_cfg appended (52) */
 #define BENCH_ARM_LEN 16u
 #define BENCH_HOLD_LEN 50u  /* bench12: slew_e4_per_s appended (bench7: 48) */
 #define BENCH_STATE_LEN 51u /* bench7: + deadband_entries, result_bypass */
@@ -208,6 +208,7 @@ static void put_payload(wr *w, const link_msg *m)
             put_u32(w, b->time_ms[i]);
         }
         put_u32(w, (uint32_t)b->stop_counts);
+        put_u8(w, b->drv_cfg);
         break;
     }
     case LINK_BENCH_HOLD: {
@@ -365,6 +366,7 @@ static void get_payload(rd *r, link_msg *m)
             b->time_ms[i] = get_u32(r);
         }
         b->stop_counts = (int32_t)get_u32(r);
+        b->drv_cfg = get_u8(r);
         break;
     }
     case LINK_BENCH_HOLD: {

@@ -85,6 +85,16 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_BENCH_KNOWN                                                                                \
     (DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_LIFT_RANGE | DRIVE_BENCH_KTH_INVALID | DRIVE_BENCH_PROGRESS_WATCH | \
      DRIVE_BENCH_KTH_ZERO | DRIVE_BENCH_DRIVER_FAULT)
+/* bench14 (user 2026-11-30): BENCH_SET.drv_cfg, the drivers' own fault handling for one run, written to CONFIG1 and
+   read back before the ARM. 0 is bench11-13's: an overheat retries by itself, an overcurrent latches (the chip's
+   reset). A latched driver on the run axis ends the run (DRIVE_BENCH_STOP_TSD_LATCHED / _OCP_LATCHED) */
+#define DRIVE_BENCH_DRV_TSD_LATCH 0x01u /* CONFIG1.TSD_RETRY 0: an overheat cuts the driver until a clear */
+#define DRIVE_BENCH_DRV_OCP_RETRY 0x02u /* CONFIG1.OCP_RETRY 1: an overcurrent retries by itself */
+/* bits 3..2: the output slew rate (CONFIG3.S_SR, written and read back like CONFIG1) -- 0 the bench image's 17 V/us
+   (bench13), 1 the reset 1.2 V/us, 2 6.7 V/us, 3 11.4 V/us (SLVSG24C 7.5.6) */
+#define DRIVE_BENCH_DRV_SLEW_SHIFT 2u
+#define DRIVE_BENCH_DRV_SLEW_MASK 0x0Cu
+#define DRIVE_BENCH_DRV_KNOWN (DRIVE_BENCH_DRV_TSD_LATCH | DRIVE_BENCH_DRV_OCP_RETRY | DRIVE_BENCH_DRV_SLEW_MASK)
 #define DRIVE_BENCH_MODE_DUTY 1u
 #define DRIVE_BENCH_MODE_HOLD 2u /* bench7 (plan 4.3 A1b-2): source kth, axis M or H, no stop_counts */
 #define DRIVE_BENCH_SOURCE_NONE 0u
@@ -132,6 +142,8 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_BENCH_STOP_NO_PROGRESS 10u
 #define DRIVE_BENCH_STOP_KTH_ZERO_SUSPECT 11u
 #define DRIVE_BENCH_STOP_KTH_LOST 12u
+#define DRIVE_BENCH_STOP_TSD_LATCHED 13u /* bench14: the run axis's driver latched an overheat */
+#define DRIVE_BENCH_STOP_OCP_LATCHED 14u /* bench14: the run axis's driver latched an overcurrent */
 #define DRIVE_BENCH_SET_TTL_MS 1000u /* an unconsumed BENCH_SET expires */
 
 /* STATE.flags bits. */
@@ -342,6 +354,12 @@ typedef struct drive {
     uint32_t res_bypass;
     uint32_t bench_drv_live; /* bench11: driver nFAULT bits reported, not latched, under DRIVE_BENCH_DRIVER_FAULT */
     bool bench_drv_report;   /* bench11: the last BENCH_ARM carried DRIVE_BENCH_DRIVER_FAULT (kept until the next) */
+    uint8_t drv_config1_want; /* bench14: the CONFIG1 the next driver initialisation writes */
+    uint8_t drv_config1_now;  /* bench14: the CONFIG1 the drivers were last initialised with (0: none yet) */
+    uint8_t drv_config3_want; /* bench14: the CONFIG3 (slew) the next driver initialisation writes */
+    uint8_t drv_config3_now;  /* bench14: the CONFIG3 the drivers were last initialised with */
+    uint8_t run_drv_cfg;      /* bench14: this run's BENCH_SET.drv_cfg */
+    uint32_t nfault_now;      /* bench14: the drivers' nFAULT bits of the last tick (DRIVE_FAULT_DRIVER) */
     bool run_kinv_seen; /* bench9: the KTH-invalid bypass applied while the run axis was invalid (decision 3) */
     /* the motor output report of this tick, widened (decision 6); without a HAL report the core's own writes */
     int16_t pwm_applied[DRIVE_CH_COUNT];

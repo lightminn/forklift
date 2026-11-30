@@ -166,7 +166,7 @@ def confirmation_phrase(ask: RunAsk) -> str:
 # The bench image ends its USB product string with exactly these tokens (gen_build_info.cmake); the generation names the
 # wire contract it speaks (bench6: BENCH_SET / BENCH_ARM / BENCH_STATE). Any other generation is not this one: it is
 # refused for every run and stays out of gates (judgement.diagnostic_image).
-BENCH_SUFFIX = ("lim=lr1", "bench13")  # bench13: the bench image drives at S_SR 17 V/us (bench12: the hold slew, BENCH_HOLD 50 bytes); no fallback
+BENCH_SUFFIX = ("lim=lr1", "bench14")  # bench14: BENCH_SET.drv_cfg, the drivers' TSD/OCP retry or latch (53 bytes); no fallback
 # The checks a BENCH_SET may turn off for one run (firmware drive.h DRIVE_BENCH_*). The stopping side -- overcurrent,
 # current sense, driver faults, STOP/DISARM, command expiry, IWDG, cycle overrun -- has no name and never will.
 BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2,  # kth_invalid: bench9
@@ -381,6 +381,13 @@ def hold_refusal(h: HoldAsk, axis_duty_max_e4: int) -> str | None:
     return None
 
 
+# bench14 (lead 2026-11-30): the drivers' output slew rate a run asks, V/us -> drv_cfg bits 3..2 (CONFIG3.S_SR).
+# 17 is bench13's image default; 6.7 the bench default -- 1.2 heated the drivers (about 4.8 W of switching loss at
+# 2 A), 17 made the KTH angle jump at 2 A on the bench (hold_M_20261130_231907)
+SLEW_CODES = {17.0: 0, 1.2: 1, 6.7: 2, 11.4: 3}
+SLEW_DEFAULT = 6.7
+
+
 @dataclass(frozen=True)
 class BenchAsk:
     """One run's BENCH_SET: the bypass names, and the run axis's duty and time limits (the other axes at the image's
@@ -396,6 +403,14 @@ class BenchAsk:
     mode: int = 1  # BenchMode: 1 duty, 2 hold (bench7)
     hold: HoldAsk | None = None  # bench7: the hold run's settings
     units: dict | None = None  # bench8: an MT run's units as read (MtUnits.record), fixed for the record
+    tsd: str = "retry"  # bench14: the driver's overheat -- "retry" by itself (bench11's) or "latch" until a clear
+    ocp: str = "latch"  # bench14: the driver's overcurrent -- "latch" (the chip's reset) or "retry" by itself
+    slew: float = SLEW_DEFAULT  # bench14: the drivers' output slew rate, V/us (SLEW_CODES)
+
+    @property
+    def drv_cfg(self) -> int:
+        """bench14: BENCH_SET.drv_cfg -- bit 0 TSD latch, bit 1 OCP retry, bits 3..2 the slew (SLEW_CODES)."""
+        return (1 if self.tsd == "latch" else 0) | (2 if self.ocp == "retry" else 0) | (SLEW_CODES[self.slew] << 2)
 
     @property
     def hold_run(self) -> bool:
@@ -588,3 +603,39 @@ def bench_refusal(ask: BenchAsk) -> str | None:
             return "hold: its source must be the run's"
         return hold_refusal(ask.hold, ask.duty_max_e4()[ask.axis])
     return None
+
+
+DRIVER_OK = 0xC0  # a DRV8244 status byte with no fault bit (SLVSG24C table 8-21)
+DRIVER_TSD = 0x02
+
+
+def heat_summary(samples, axis: int) -> dict | None:
+    """bench14 (user 2026-11-30): the heat test's numbers for one run, from its STATE samples (dicts or objects with
+    mode, mcu_time_us, duty_e4, current_ma, driver_status): the seconds from the first driven sample to the run axis's
+    first driver status other than 0xC0 (None if none; ARMED and STOPPING samples, a latch ends the run), the mean and
+    largest current before it (mA, the run axis, driven samples), and the share of those samples from the first
+    driven one on whose status carried TSD. None without a driven sample."""
+    def get(x, k):
+        return x[k] if isinstance(x, dict) else getattr(x, k)
+
+    rows = []
+    for x in samples:
+        mode = get(x, "mode")
+        mode = getattr(mode, "name", mode)
+        if mode in ("ARMED", "STOPPING"):  # a latched driver's status arrives with the STOPPING it causes
+            rows.append((int(get(x, "mcu_time_us")), int(get(x, "duty_e4")[axis]), int(get(x, "current_ma")[axis]),
+                         int(get(x, "driver_status")[axis])))
+    driven = [r for r in rows if r[1] != 0]
+    if not driven:
+        return None
+    t0 = driven[0][0]
+    first = next((r[0] for r in rows if r[0] >= t0 and r[3] != DRIVER_OK), None)
+    before = [r[2] for r in driven if first is None or r[0] < first]
+    after_t0 = [r for r in rows if r[0] >= t0]
+    tsd = sum(1 for r in after_t0 if r[3] & DRIVER_TSD)
+    return {"first_fault_s": None if first is None else round((first - t0) / 1e6, 3),
+            "first_status": None if first is None else next(r[3] for r in rows if r[0] == first),
+            "mean_ma": round(sum(before) / len(before)) if before else None,
+            "max_ma": max(before) if before else None,
+            "tsd_share": round(tsd / len(after_t0), 3) if after_t0 else 0.0,
+            "driven_s": round((driven[-1][0] - t0) / 1e6, 3)}

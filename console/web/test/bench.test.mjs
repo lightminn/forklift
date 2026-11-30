@@ -987,3 +987,52 @@ test("bench_dom.js: typos survive an axis trip, a release by hand stops the take
   const main = await readFile(new URL("../js/main.js", import.meta.url), "utf8");
   assert.match(main, /noteLeaseButton\(m\.session\.hasLease\);/);
 });
+
+// bench14 (user 2026-11-30): the drivers' handling goes out as chosen, a value not offered is a problem
+test("the overheat, overcurrent and slew choices go out as picked and a stray value is refused", async () => {
+  const { DRV_DEFAULTS, SLEW_CHOICES } = await import("../js/bench.js");
+  const base = { axis: "M", source: "kth", mode: "duty", duty: "0.1", seconds: "2" };
+  const r = runFields({ ...base, tsd: "latch", ocp: "retry", slew: "1.2" });
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.fields.tsd, "latch");
+  assert.equal(r.fields.ocp, "retry");
+  assert.equal(r.fields.slew, 1.2);
+  const d = runFields({ ...base, ...DRV_DEFAULTS });
+  assert.deepEqual([d.fields.tsd, d.fields.ocp, d.fields.slew], ["retry", "latch", 6.7]);
+  assert.deepEqual(SLEW_CHOICES, [1.2, 6.7, 11.4, 17]);
+  const bad = runFields({ ...base, tsd: "off", ocp: "x", slew: "5" });
+  assert.deepEqual(bad.problems, ["tsd", "ocp", "slew"]);
+  const none = runFields(base);
+  assert.equal(none.fields.tsd, undefined); // an absent choice is the back end's default
+});
+
+test("the heat line names the first driver fault, the current before it and the overheat share", async () => {
+  const { heatLine } = await import("../js/bench.js");
+  assert.equal(heatLine(null), null);
+  assert.equal(heatLine({ first_fault_s: 3.15, first_status: 0xe2, mean_ma: 2152, max_ma: 2773, tsd_share: 0.34,
+    driven_s: 19.95 }), "열: 첫 드라이버 이상 3.15 s (0xE2) · 그때까지 평균 2.15 A, 최대 2.77 A · 과열 표본 34 % · 구동 19.95 s");
+  assert.match(heatLine({ first_fault_s: null, first_status: null, mean_ma: 900, max_ma: 1200, tsd_share: 0,
+    driven_s: 5 }), /^열: 드라이버 이상 없음 · /);
+  const v = resultView({ verdict: { run_cleanup: { ok: true, why: [] } }, heat: { first_fault_s: 1 }, tsd: "latch",
+    ocp: "latch", slew: 6.7 });
+  assert.equal(v.heat.first_fault_s, 1);
+  assert.deepEqual(v.drv, { tsd: "latch", ocp: "latch", slew: 6.7 });
+});
+
+test("a hold keeps its own time slot apart from the duty runs and starts at 30 s", async () => {
+  const { timeSlot, HOLD_SECONDS_DEFAULT } = await import("../js/bench.js");
+  assert.equal(timeSlot("hold"), "hold");
+  assert.equal(timeSlot("duty"), "duty");
+  assert.equal(HOLD_SECONDS_DEFAULT, "30");
+  const src = await import("node:fs").then((fs) => fs.readFileSync(new URL("../js/bench_dom.js", import.meta.url),
+    "utf8"));
+  assert.match(src, /slot === "hold" \? HOLD_SECONDS_DEFAULT : RUN_DEFAULTS\.seconds/);
+});
+
+test("the start waits while the drivers re-initialise or a hot one cools (bench14)", () => {
+  const st = { ready: true, board: { mode: "DISARMED", drivers_ready: false } };
+  assert.equal(startBlocked({ lease: true, state: st, runPending: false }), "drivers");
+  assert.equal(startBlocked({ lease: true, state: { ready: true, board: { mode: "DISARMED", drivers_ready: true } },
+    runPending: false }), null);
+  assert.ok(BENCH_TEXT.startWhy.drivers);
+});

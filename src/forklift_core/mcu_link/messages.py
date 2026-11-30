@@ -29,7 +29,7 @@ _COMMISSION = struct.Struct("<BhHHIQ")
 # stop_counts. BENCH_ARM: boot_id, echo, run_id. BENCH_HOLD (bench7): boot_id, arm_gen, echo, valid_after_echo_ms,
 # run_id, axis, source, target_kind, target_value, cpr, kp, ki, kd, deadband_counts, duty_max_e4, min_duty_e4, sign.
 # BENCH_STATE: 51 bytes (bench7), the order of the contract's table.
-_BENCH_SET = struct.Struct("<IQIBBBbI4H4Ii")
+_BENCH_SET = struct.Struct("<IQIBBBbI4H4IiB")  # bench14: drv_cfg appended (52 -> 53 bytes)
 _BENCH_ARM = struct.Struct("<IQI")
 _BENCH_HOLD = struct.Struct("<IHQHIBBBiHfffHHHbH")  # bench12: slew_e4_per_s appended (bench7: 48 bytes)
 _BENCH_STATE = struct.Struct("<HIIBBBBHiiiiBBHHHHBBBBBBHB")
@@ -187,6 +187,8 @@ class BenchStop(IntEnum):
     NO_PROGRESS = 10  # bench6: the progress watch, or the wrong way
     KTH_ZERO_SUSPECT = 11  # bench6: 0x0000 only while driven (MISO stuck low?)
     KTH_LOST = 12  # bench6
+    TSD_LATCHED = 13  # bench14: the run axis's driver latched an overheat (the run asked TSD latch)
+    OCP_LATCHED = 14  # bench14: the run axis's driver latched an overcurrent (OCP latch, the default)
 
 
 class BenchCountState(IntEnum):
@@ -374,6 +376,7 @@ class BenchSet:
     duty_max_e4: tuple
     time_ms: tuple
     stop_counts: int
+    drv_cfg: int = 0  # bench14: bit0 TSD latch, bit1 OCP retry (0: TSD retries, OCP latches)
 
     def __post_init__(self) -> None:
         _check_range("boot_id", self.boot_id, 1, U32_MAX)
@@ -390,6 +393,7 @@ class BenchSet:
             _check_range("duty_max_e4", self.duty_max_e4[i], 0, 0xFFFF)
             _check_range("time_ms", self.time_ms[i], 0, U32_MAX)
         _check_range("stop_counts", self.stop_counts, -(2**31), 2**31 - 1)
+        _check_range("drv_cfg", self.drv_cfg, 0, 0xFF)
 
 
 @dataclass(frozen=True)
@@ -535,7 +539,8 @@ def _payload(message: Message) -> tuple[int, bytes]:
     if isinstance(message, BenchSet):
         return TYPE_BENCH_SET, _BENCH_SET.pack(
             message.boot_id, message.echo_mcu_time_us, message.run_id, message.mode, message.axis, message.source,
-            message.count_sign, message.bypass, *message.duty_max_e4, *message.time_ms, message.stop_counts)
+            message.count_sign, message.bypass, *message.duty_max_e4, *message.time_ms, message.stop_counts,
+            message.drv_cfg)
     if isinstance(message, BenchHold):
         return TYPE_BENCH_HOLD, _BENCH_HOLD.pack(
             message.boot_id, message.arm_gen, message.echo_mcu_time_us, message.valid_after_echo_ms, message.run_id,
@@ -672,7 +677,7 @@ def decode(body: bytes) -> tuple[int, Message]:
         elif type_ == TYPE_COMMISSION:
             message = Commission(*fields)
         elif type_ == TYPE_BENCH_SET:
-            message = BenchSet(*fields[:8], tuple(fields[8:12]), tuple(fields[12:16]), fields[16])
+            message = BenchSet(*fields[:8], tuple(fields[8:12]), tuple(fields[12:16]), fields[16], fields[17])
         elif type_ == TYPE_BENCH_HOLD:
             message = BenchHold(*fields)
         elif type_ == TYPE_BENCH_ARM:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The bench console's back end (docs/plans/2026-11-27-bench-console.md 3, 3.1 B1): the operator console served on
-the Jetson for the bench image (``lim=lr1 bench13``), one board writer, the shared lease, STOP and request ledger, and a
+the Jetson for the bench image (``lim=lr1 bench14``), one board writer, the shared lease, STOP and request ledger, and a
 run engine that drives one axis by duty for a time (A1a). Hold, distance stops and the MT source come with B2.
 
 usage: bench_console.py (--device /dev/forklift-mcu [--baud B] | --model PATH) [--host 127.0.0.1] [--port 8765]
@@ -337,6 +337,26 @@ def _bench_fields(msg: dict, axis: int) -> dict:
     return {**out, "kind": kind}
 
 
+def _choice(msg: dict, key: str, allowed: tuple, default: str) -> str:
+    """bench14: one of ``allowed`` (absent: ``default``)."""
+    v = msg.get(key, default)
+    if v is None:
+        return default
+    if not isinstance(v, str) or v not in allowed:
+        raise Refused(f"{key}: one of {', '.join(allowed)}")
+    return v
+
+
+def _slew(msg: dict) -> float:
+    """bench14: the drivers' slew rate, one of bl.SLEW_CODES (absent: bl.SLEW_DEFAULT)."""
+    v = msg.get("slew")
+    if v is None:
+        return bl.SLEW_DEFAULT
+    if not _finite(v) or float(v) not in bl.SLEW_CODES:
+        raise Refused(f"slew: one of {', '.join(str(x) for x in sorted(bl.SLEW_CODES))} V/us")
+    return float(v)
+
+
 def parse_run(msg: dict) -> Ask:
     """The web request checked as the CLI's arguments are (plan 3.1): types first, then bringup's own limits; the
     confirmations come only from the request's own booleans; ``synthetic`` and the product are never taken from it."""
@@ -395,7 +415,10 @@ def parse_run(msg: dict) -> Ask:
         bench_time_max=_num(msg, "bench_time_max", required=False),
         power_switch_in_hand=_flag(msg, "power_switch_in_hand"), wheels_lifted=_flag(msg, "wheels_lifted"),
         vcc_watched=_flag(msg, "vcc_watched"), synthetic=False, single_axis=False, motor_detached=False,
-        sensorless=False, profile_tri=None, scenario=None, limit_s=None, stop_grace_ms=None, disarm_delay_ms=0, **b2)
+        sensorless=False, profile_tri=None, scenario=None, limit_s=None, stop_grace_ms=None, disarm_delay_ms=0,
+        tsd=_choice(msg, "tsd", ("retry", "latch"), "retry"), ocp=_choice(msg, "ocp", ("latch", "retry"), "latch"),
+        slew=_slew(msg),
+        **b2)
     seen = msg.get("units_seen")
     units_moved = False
     if seen is not None and kind != "duty" and b2.get("source") == "mt":
@@ -501,6 +524,7 @@ class Run:
     faults_at_drive: int = 0
     nonzero_written: bool = False
     peak_current_ma: list = field(default_factory=lambda: [0, 0, 0, 0])
+    heat_rows: list = field(default_factory=list)  # bench14: this arming's STATEs, for the heat summary
     # B2 (plan 4.4 decision 3)
     pairs: list = field(default_factory=list)  # (mcu_time_us, Mode, BenchState) of every pair while the run is on
     idents: list = field(default_factory=list)  # (boot_id, arm_gen) of each
@@ -571,7 +595,7 @@ class BenchConsole:
         self.arbiter.on_disarm = self._on_shared_disarm
         self.channels = BenchChannels()
         self.link = BenchLink(self.arbiter, self.channels)
-        self.host = McuLinkHost(bringup.COMMISSION_HOST_CFG, client=Client.BRINGUP, commission=True,
+        self.host = McuLinkHost(bringup.BENCH_HOST_CFG, client=Client.BRINGUP, commission=True,
                                 log=self._host_log, on_state=self._on_state,
                                 initial_seq=secrets.randbelow(0x10000) if initial_seq is None else initial_seq)
         self.dev = device
@@ -654,6 +678,8 @@ class BenchConsole:
             self._emit(r, {**state_row(Sample(received_ns, st)), "conn": self.rx_conn})
             if r.arm_ident is not None and (st.boot_id, st.arm_gen) == r.arm_ident:
                 r.last_state = st  # this arming's latest accepted STATE, kept across a loss (verdict 1)
+                r.heat_rows.append({"mode": st.mode.name, "mcu_time_us": st.mcu_time_us, "duty_e4": st.duty_e4,
+                                    "current_ma": st.current_ma, "driver_status": st.driver_status})
             if r.first_seq is not None and r.bench_start is None:
                 r.evidence.append(("state", st, None, received_ns, self.rx_conn))
             r.peak_current_ma = [max(a, abs(int(b))) for a, b in zip(r.peak_current_ma, st.current_ma)]
@@ -1178,10 +1204,12 @@ class BenchConsole:
         taken = (w is not None and w[0] == "BENCH_SET" and rx is not None and w[1] <= rx
                  and st.mcu_time_us > r.set_echo_us and st.last_rx_seq == r.set_seq
                  and st.reject_reason == RejectReason.NONE)
-        if not taken:
+        # bench14: a SET that changes the drivers' CONFIG1 (or finds one holding nFAULT) re-initialises them first
+        ready = st is not None and bool(st.flags & StateFlag.DRIVERS_READY)
+        if not (taken and ready):
             if self._over(r, now, SET_WAIT_S):
                 why = st.reject_reason.name if st is not None else None
-                self._refuse(r, f"bench_set_not_taken:{why}", now)
+                self._refuse(r, "drivers_not_ready_after_set" if taken else f"bench_set_not_taken:{why}", now)
             return
         self._emit(r, {"t": "bench_set_sent", "seq": r.set_seq, "run_id": r.run_id,
                        "bypass": list(r.ask.bench.names), "duty_max_e4": list(r.ask.bench.duty_max_e4()),
@@ -1656,6 +1684,9 @@ class BenchConsole:
                   "bypass_host_asked": list(r.ask.host_bypass),
                   "not_for_gate": True, "physical_setup": r.ask.physical_setup,
                   "peak_current_ma": list(r.peak_current_ma),  # from the run's own STATEs, not the screen stream
+                  # bench14 (user 2026-11-30): the heat test's numbers and the drivers' handling asked
+                  "heat": bl.heat_summary(r.heat_rows, r.ask.axis), "tsd": r.ask.bench.tsd, "ocp": r.ask.bench.ocp,
+                  "slew": r.ask.bench.slew,
                   "final": None if p is None else {"mode": p.mode.name, "duty_e4": list(p.duty_e4)},
                   "kind": r.ask.kind, "board_cause": r.board_cause, "source": r.ask.source_wire,
                   "units": r.ask.bench.units,  # an MT run's units as read (None otherwise)
@@ -1929,7 +1960,9 @@ class BenchConsole:
                      "current_ma": list(st.current_ma), "driver_status": [f"{b:02X}" for b in st.driver_status],
                      "fault_flags": [f.name for f in FaultFlag if f in st.fault_flags],
                      "reject_reason": st.reject_reason.name, "steering_rad": steer, "lift_m": lift,
-                     "invalid": invalid, "wheel_count": [st.wheel_count_left, st.wheel_count_right]}
+                     "invalid": invalid, "wheel_count": [st.wheel_count_left, st.wheel_count_right],
+                     # bench14: a SET's re-initialisation, or a hot driver it waits on (Codex bench14 P3)
+                     "drivers_ready": bool(st.flags & StateFlag.DRIVERS_READY)}
         bench = None
         if bst is not None:
             bench = {"run_id": bst.run_id, "drive_state": bst.drive_state.name, "result_run_id": bst.result_run_id,

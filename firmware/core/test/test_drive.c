@@ -96,6 +96,7 @@ static bool spi_refuse = false; /* true: the HAL refuses to start transactions *
 static int clr_flt_seen;        /* CLR_FLT frames sent while every DRVOFF was high */
 static int clr_flt_unsafe;      /* CLR_FLT frames sent with any DRVOFF low */
 static bool nfault_after_clear[DRIVE_CH_COUNT]; /* nFAULT level a CLR_FLT leaves */
+static uint8_t status_extra[DRIVE_CH_COUNT];     /* bench14: fault bits in every response's status byte */
 /* bench7: the board's output rule and report (fw/bench_pwm.h) in place of a HAL, when a test turns it on */
 static bool pwm_sim;
 static int32_t wheel_start_off[2]; /* bench8: a wheel's read starts this long after the tick time */
@@ -141,10 +142,13 @@ static uint16_t respond(uint8_t ch, uint16_t frame)
             }
             all_off ? clr_flt_seen++ : clr_flt_unsafe++;
             in.nfault_low[ch] = nfault_after_clear[ch];
+            if (!nfault_after_clear[ch]) {
+                status_extra[ch] = 0;
+            }
         }
     }
     uint8_t report = (read && addr < sizeof regs[0]) ? regs[ch][addr] : 0;
-    return (uint16_t)(0xC000u | report);
+    return (uint16_t)(0xC000u | ((uint16_t)status_extra[ch] << 8) | report);
 }
 
 /* One control cycle; messages are handled between begin and finish. */
@@ -201,6 +205,7 @@ static void reset_world(uint32_t t0)
         regs[ch][DRV8244_REG_CONFIG3] = 0x40;
         regs[ch][DRV8244_REG_CONFIG4] = 0x04;
         nfault_after_clear[ch] = false;
+        status_extra[ch] = 0;
     }
     vm_ok = true;
     spi_mute = false;
@@ -3560,6 +3565,159 @@ static void mod_config3_44(drive_config *c)
     c->drv_config3 = 0x44;
 }
 
+/* bench14: a BENCH_SET whose drv_cfg needs another CONFIG1 re-initialises the drivers in DISARMED (written, read
+   back, CLR_FLT); the ARM waits for it as driver_not_ready; the same drv_cfg again does not re-initialise */
+static void bench_set_drv_cfg_reinitialises_the_drivers(void)
+{
+    boot_with(mod_bench);
+    kraw(0, 1000);
+    ticks(3);
+    for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
+        CHECK_EQ_U(regs[ch][DRV8244_REG_CONFIG1], 0x14u); /* drv_cfg 0: TSD retry, OCP latch */
+    }
+    link_bench_set b = bench_defaults(181, DRIVE_CH_M);
+    b.bypass = DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_DRIVER_FAULT;
+    b.drv_cfg = 0x10; /* an unknown bit */
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    b.drv_cfg = DRIVE_BENCH_DRV_TSD_LATCH | DRIVE_BENCH_DRV_OCP_RETRY;
+    send(bench_set_msg(11, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(!d.drivers_ready);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    send(bench_arm_msg(12, 181, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_DRIVER_NOT_READY);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    int before = clr_flt_seen;
+    for (int i = 0; i < 200 && !d.drivers_ready; i++) {
+        tick();
+    }
+    CHECK(d.drivers_ready);
+    CHECK(clr_flt_seen > before);
+    for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
+        CHECK_EQ_U(regs[ch][DRV8244_REG_CONFIG1], 0x18u); /* SSC_DIS | OCP_RETRY, TSD_RETRY off */
+    }
+    /* the slew field: 1 the reset 1.2 V/us (CONFIG3 0x40), 2 6.7 V/us (0x48), 3 11.4 V/us (0x4C) */
+    static const uint8_t cfg3[4] = {0x50u, 0x40u, 0x48u, 0x4Cu};
+    for (uint8_t pick = 1; pick < 4; pick++) {
+        b.drv_cfg = (uint8_t)(DRIVE_BENCH_DRV_TSD_LATCH | DRIVE_BENCH_DRV_OCP_RETRY | (uint8_t)(pick << 2));
+        b.echo_mcu_time_us = echo_now();
+        send(bench_set_msg((uint16_t)(30 + pick), b));
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+        for (int i = 0; i < 200 && !d.drivers_ready; i++) {
+            tick();
+        }
+        for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
+            CHECK_EQ_U(regs[ch][DRV8244_REG_CONFIG3], cfg3[pick]);
+        }
+    }
+    b.drv_cfg = DRIVE_BENCH_DRV_TSD_LATCH | DRIVE_BENCH_DRV_OCP_RETRY; /* back to the default 17 V/us */
+    b.echo_mcu_time_us = echo_now();
+    send(bench_set_msg(35, b));
+    for (int i = 0; i < 200 && !d.drivers_ready; i++) {
+        tick();
+    }
+    CHECK_EQ_U(regs[DRIVE_CH_M][DRV8244_REG_CONFIG3], 0x50u);
+    b.echo_mcu_time_us = echo_now();
+    send(bench_set_msg(13, b)); /* the same drv_cfg: no new initialisation */
+    CHECK(d.drivers_ready);
+    send(bench_arm_msg(14, 181, echo_now()));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+}
+
+/* bench14: a run asking TSD latch ends as tsd_latched when its axis's driver holds nFAULT with the TSD status bit;
+   another axis's latch or the default TSD retry does not end it; OCP latch (the default) ends as ocp_latched */
+static void bench_latched_driver_ends_the_run(void)
+{
+    boot_with(mod_bench);
+    kraw(0, 1000);
+    ticks(3);
+    link_bench_set b = bench_defaults(182, DRIVE_CH_M);
+    b.bypass = DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_DRIVER_FAULT;
+    b.drv_cfg = DRIVE_BENCH_DRV_TSD_LATCH;
+    send(bench_set_msg(10, b));
+    for (int i = 0; i < 200 && !d.drivers_ready; i++) {
+        tick();
+    }
+    send(bench_arm_msg(11, 182, echo_now()));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    cm(0);
+    cm(1000);
+    in.nfault_low[DRIVE_CH_L] = true; /* another axis: reported only */
+    status_extra[DRIVE_CH_L] = DRV8244_ST_FAULT | DRV8244_ST_TSD;
+    ticks(30);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    in.nfault_low[DRIVE_CH_L] = false;
+    status_extra[DRIVE_CH_L] = 0;
+    in.nfault_low[DRIVE_CH_M] = true;
+    status_extra[DRIVE_CH_M] = DRV8244_ST_FAULT | DRV8244_ST_TSD;
+    for (int i = 0; i < 40 && d.mode == DRIVE_MODE_ARMED; i++) {
+        tick(); /* the status byte arrives with the next poll of M */
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_STOPPING);
+    CHECK_EQ_U(d.res_stop, DRIVE_BENCH_STOP_TSD_LATCHED);
+    CHECK(d.mode != DRIVE_MODE_FAULT);
+    /* the next SET releases the latched chip (CLR_FLT) */
+    for (int i = 0; i < 3000 && d.mode != DRIVE_MODE_DISARMED; i++) {
+        tick();
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    nfault_after_clear[DRIVE_CH_M] = false;
+    b = bench_defaults(183, DRIVE_CH_M);
+    b.bypass = DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_DRIVER_FAULT;
+    b.drv_cfg = DRIVE_BENCH_DRV_TSD_LATCH;
+    send(bench_set_msg(20, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    for (int i = 0; i < 200 && !d.drivers_ready; i++) {
+        tick();
+    }
+    CHECK(d.drivers_ready);
+    CHECK(!in.nfault_low[DRIVE_CH_M]);
+    /* TSD retry (drv_cfg 0): the same overheat is reported only */
+    boot_with(mod_bench);
+    kraw(0, 1000);
+    ticks(3);
+    CHECK(bench_arm_run(184, DRIVE_CH_M, DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_DRIVER_FAULT));
+    cm(0);
+    cm(1000);
+    in.nfault_low[DRIVE_CH_M] = true;
+    status_extra[DRIVE_CH_M] = DRV8244_ST_FAULT | DRV8244_ST_TSD;
+    ticks(40);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    /* an overcurrent under OCP latch (drv_cfg 0) ends it */
+    status_extra[DRIVE_CH_M] = DRV8244_ST_FAULT | DRV8244_ST_OCP;
+    for (int i = 0; i < 40 && d.mode == DRIVE_MODE_ARMED; i++) {
+        tick();
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_STOPPING);
+    CHECK_EQ_U(d.res_stop, DRIVE_BENCH_STOP_OCP_LATCHED);
+    in.nfault_low[DRIVE_CH_M] = false;
+    status_extra[DRIVE_CH_M] = 0;
+    /* without the driver-fault bit the FAULT path keeps its own stop reason, whatever the status (Codex P2) */
+    boot_with(mod_bench);
+    kraw(0, 1000);
+    ticks(3);
+    link_bench_set c = bench_defaults(185, DRIVE_CH_M);
+    c.bypass = DRIVE_BENCH_STEER_RANGE;
+    c.drv_cfg = DRIVE_BENCH_DRV_TSD_LATCH;
+    send(bench_set_msg(10, c));
+    for (int i = 0; i < 200 && !d.drivers_ready; i++) {
+        tick();
+    }
+    send(bench_arm_msg(11, 185, echo_now()));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    cm(0);
+    cm(1000);
+    status_extra[DRIVE_CH_M] = DRV8244_ST_FAULT | DRV8244_ST_TSD;
+    ticks(25); /* the status byte is read first, then the pin falls */
+    in.nfault_low[DRIVE_CH_M] = true;
+    ticks(2);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK_EQ_U(d.res_stop, DRIVE_BENCH_STOP_FAULT);
+    in.nfault_low[DRIVE_CH_M] = false;
+    status_extra[DRIVE_CH_M] = 0;
+}
+
 /* bench13: the bench image writes CONFIG3 = 0x50 (S_SR 100b, 17 V/us) and reads it back; other images the board's */
 static void bench_driver_config3_has_fast_slew(void)
 {
@@ -3839,6 +3997,8 @@ static void bench_hold_tests(void)
     bench_kth_zero_bit_stays_on_its_axis_and_set();
     bench_driver_config1_has_tsd_retry();
     bench_driver_config3_has_fast_slew();
+    bench_set_drv_cfg_reinitialises_the_drivers();
+    bench_latched_driver_ends_the_run();
     bench_driver_fault_bit_reports_without_latching();
     hold_skipped_read_counts_once();
     hold_time_limit_stops();
