@@ -11,6 +11,9 @@ import { BENCH_TEXT as T, benchDetailText } from "./profile.js";
 
 const VIEW = "bench";
 let mounted = null; // {rail, page, abort}
+// the board output limit a steering or lift run starts with: 0.2 (the M bench motor starts negative between 0.15 and
+// 0.2, 2026-11-30 record); a wheel's stays empty (the image's own). Changed freely, never confirmed (user 2026-11-30)
+export const DUTY_MAX_DEFAULT = { M: "0.2", H: "0.2" };
 
 const el = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -176,8 +179,14 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
         // window (user 2026-11-30), the source follows the axis
         const lo = document.getElementById("bn-win-lo");
         const hi = document.getElementById("bn-win-hi");
-        if (lo.dataset.axis) mounted.windows[lo.dataset.axis] = [lo.value, hi.value];
+        const dmax = document.getElementById("bn-duty-max");
+        if (lo.dataset.axis) {
+          mounted.windows[lo.dataset.axis] = [lo.value, hi.value];
+          mounted.dutyMax[lo.dataset.axis] = dmax.value;
+        }
         [lo.value, hi.value] = mounted.windows[ev.target.value] ?? ["", ""];
+        // the board output limit: each axis's last value, steering and lift starting at 0.2 (user 2026-11-30)
+        dmax.value = mounted.dutyMax[ev.target.value] ?? DUTY_MAX_DEFAULT[ev.target.value] ?? "";
         lo.dataset.axis = ev.target.value;
         const srcSel = document.getElementById("bn-source");
         srcSel.dataset.list = "";
@@ -196,8 +205,11 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
       if (id === "bn-bp-kth_invalid") clearFields(clearedOnChange("kth_invalid"));
       renderBench(m, { rejectText });
     }, opt);
-    mounted = { rail, page, abort, replies: 0, windows: {} }; // windows: each axis's last window, this mount
-    document.getElementById("bn-win-lo").dataset.axis = document.getElementById("bn-axis").value;
+    // windows, dutyMax: each axis's last window and board output limit, this mount
+    mounted = { rail, page, abort, replies: 0, windows: {}, dutyMax: {} };
+    const axis0 = document.getElementById("bn-axis").value;
+    document.getElementById("bn-win-lo").dataset.axis = axis0;
+    document.getElementById("bn-duty-max").value = DUTY_MAX_DEFAULT[axis0] ?? "";
     renderBench(m, { rejectText });
   } else if (!want && mounted) {
     const wasShown = !mounted.page.hidden;
