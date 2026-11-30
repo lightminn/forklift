@@ -904,3 +904,15 @@ test("the bypasses stay after a start, and a hold field left behind a KTH-invali
   assert.ok(BENCH_TEXT.advice.liftHolding.includes("자잠김"));
   assert.equal(/확인하세요/.test(BENCH_TEXT.advice.liftHolding), false); // a note, not a request
 });
+
+test("the board output limit: steering and lift start at 0.2, each axis keeps its last value (user 2026-11-30)", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../js/bench_dom.js", import.meta.url), "utf8");
+  assert.match(src, /export const DUTY_MAX_DEFAULT = \{ M: "0\.2", H: "0\.2" \};/);
+  assert.match(src, /mounted\.dutyMax\[lo\.dataset\.axis\] = dmax\.value;/);
+  assert.match(src, /dmax\.value = mounted\.dutyMax\[ev\.target\.value\] \?\? DUTY_MAX_DEFAULT\[ev\.target\.value\] \?\? "";/);
+  // the field goes out as typed: 0.2 on M is sent, and a steering duty up to it passes the page
+  const r = runFields({ axis: "M", duty: "0.2", seconds: "1", bench_duty_max: "0.2" });
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.fields.bench_duty_max, 0.2);
+});
