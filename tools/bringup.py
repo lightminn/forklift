@@ -610,6 +610,12 @@ def mcu_time_of_acceptance(samples, seqs, start: int = 0):
 
 def _final(result: dict, session: Session) -> dict:
     ok = result.get("result") == "ok" and session.aborted is None and session.cleanup_confirmed
+    ask = getattr(session, "bench", None)
+    if getattr(session, "bench_image", False) and ask is not None and "heat" not in result:
+        # bench14 (user 2026-11-30): the heat test's numbers from this process's STATEs on the run axis
+        b = session.b
+        result = {**result, "heat": bl.heat_summary([s.state for s in b.samples], ask.axis), "tsd": ask.tsd,
+                  "ocp": ask.ocp, "slew": ask.slew}
     return {**result, "aborted": session.aborted, "cleanup_confirmed": session.cleanup_confirmed,
             "result_basis": result.get("result"),  # before the session's own abort and cleanup (B2a-1: made again)
             "result": "ok" if ok else ("aborted" if result.get("result") in ("ok", None) else result["result"])}
@@ -927,18 +933,26 @@ class CommissionSession(Session):
                 return False
             w = next((w for w in reversed(b.writes) if w.kind == "BENCH_SET" and (w.seq & 0xFFFF) == seq
                       and w.conn == conn), None)
+            # bench14: and the drivers ready again -- a SET whose drv_cfg changes CONFIG1, or that finds a driver
+            # holding nFAULT, re-initialises them first (the ARM is refused until then)
             return (w is not None and w.done_ns <= rx and st.last_rx_seq == seq
-                    and st.reject_reason == RejectReason.NONE)
+                    and st.reject_reason == RejectReason.NONE and bool(st.flags & StateFlag.DRIVERS_READY))
 
         if not b.run_until(taken, 1.0):
             self._link_check(same_link, conn0, disc0)
-            why = None if b.state is None else b.state.reject_reason.name
+            st = b.state
+            if (st is not None and st.last_rx_seq == seq and st.reject_reason == RejectReason.NONE
+                    and not st.flags & StateFlag.DRIVERS_READY):
+                raise Refused("bench: the drivers did not come back ready after the BENCH_SET (a driver still hot or "
+                              "faulted? wait and run it again)")
+            why = None if st is None else st.reject_reason.name
             raise Refused(f"bench: the board did not take BENCH_SET seq {seq} (reject {why})")
         # provisional: the seq is the board's answer only once its arming names this run (confirm_bench_arm)
         self._bench_pending = {"seq": seq, "run_id": self.run_id, "bypass": list(ask.names),
                                "duty_max_e4": list(ask.duty_max_e4()), "time_ms": list(ask.time_ms()),
                                "overrides": ask.overrides(), "source": ask.source, "stop_counts": ask.stop_counts,
-                               "count_sign": ask.count_sign, "mode": ask.mode}
+                               "count_sign": ask.count_sign, "mode": ask.mode, "tsd": ask.tsd, "ocp": ask.ocp,
+                               "slew": ask.slew}
         b.emit({"t": "bench_set_sent", **self._bench_pending})
 
     def _link_check(self, same_link, conn0: int, disc0: int) -> None:
@@ -2531,6 +2545,15 @@ def main(argv=None) -> int:
     # the bench image (bench console plan A1a, contract 8): one run's settings, sent before its BENCH_ARM
     cm.add_argument("--bench-bypass", help="bench image: comma names the board turns off for this run "
                                            f"({', '.join(sorted(bl.BENCH_BYPASS_BITS))}); the stopping side never")
+    cm.add_argument("--tsd", choices=("retry", "latch"), default="retry",
+                    help="bench image (bench14): a driver overheat retries by itself (default) or latches until a "
+                         "clear -- latch ends the run as tsd_latched, for timing the first overheat")
+    cm.add_argument("--ocp", choices=("latch", "retry"), default="latch",
+                    help="bench image (bench14): a driver overcurrent latches (default, the chip's reset; the run ends "
+                         "as ocp_latched) or retries by itself")
+    cm.add_argument("--slew", type=float, choices=sorted(bl.SLEW_CODES), default=bl.SLEW_DEFAULT,
+                    help="bench image (bench14): the drivers' output slew rate for this run, V/us (default "
+                         f"{bl.SLEW_DEFAULT}; 1.2 runs the chips hot, 17 disturbed the KTH angle at 2 A)")
     cm.add_argument("--no-ramp", action="store_true",
                     help="bench image: the duty at once and cut at the end (default: a trapezoid, up and down)")
     cm.add_argument("--ramp-s", type=_ramp_seconds, default=None,
@@ -2543,18 +2566,18 @@ def main(argv=None) -> int:
                     help="bench image (bench7): steering/lift only -- the board cuts the output after this many KTH "
                          "sensor turns in the duty's direction (plan 4.2 A1b-1)")
     cm.add_argument("--stop-turns", type=float,
-                    help="bench image (bench13): the board cuts the output after this many turns of the run source's "
+                    help="bench image (bench14): the board cuts the output after this many turns of the run source's "
                          "shaft in the duty's direction -- KTH sensor turns on steering/lift, MT MOTOR SHAFT turns on "
                          "L/R (vehicle.yaml motor_counts_per_rev; a wheel turn is that x the gear ratio, and the "
                          "model's --hand-turn-revs counts wheel turns) (plan 4.5 A1c)")
     cm.add_argument("--stop-counts", type=int,
-                    help="bench image (bench13): the distance stop in counts of the run's source, a positive whole "
+                    help="bench image (bench14): the distance stop in counts of the run's source, a positive whole "
                          "number (its sign comes from the duty and --count-sign)")
     cm.add_argument("--measure", action="store_true",
-                    help="bench image (bench13): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
+                    help="bench image (bench14): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
                          "distance stop")
     cm.add_argument("--source", choices=("kth", "mt"),
-                    help="bench image (bench13): the measured source of a distance, measuring or hold run; by default "
+                    help="bench image (bench14): the measured source of a distance, measuring or hold run; by default "
                          "M/H kth, L/R mt")
     cm.add_argument("--kth-measure", action="store_true",
                     help="bench image (bench7): steering/lift only -- measure the run by the KTH count without a "
@@ -2988,7 +3011,8 @@ def _bench_ask(args) -> bl.BenchAsk | None:
         raise Refused("duty: a distance run's duty rounds to 0 on the wire (at least 0.0001)")  # Codex A1c-2 r1 P2-4
     ask = bl.BenchAsk(axis, names, getattr(args, "bench_duty_max", None),
                       getattr(args, "bench_time_max", None), source=source, stop_counts=stop, count_sign=count_sign,
-                      units=None if units is None else units.record())
+                      units=None if units is None else units.record(), tsd=getattr(args, "tsd", "retry"),
+                      ocp=getattr(args, "ocp", "latch"), slew=float(getattr(args, "slew", bl.SLEW_DEFAULT)))
     if (why := bl.bench_refusal(ask)) is not None:
         raise Refused(why)
     return ask
@@ -3034,7 +3058,8 @@ def _hold_ask(args) -> bl.BenchAsk:
         raise Refused("hold-slew: duty a second, 0 (no limit) or 0.0001 .. 6.5535")
     ask = bl.BenchAsk(axis, names, getattr(args, "bench_duty_max", None),
                       getattr(args, "bench_time_max", None), source=source, count_sign=count_sign, mode=2,
-                      hold=hold, units=None if units is None else units.record())
+                      hold=hold, units=None if units is None else units.record(), tsd=getattr(args, "tsd", "retry"),
+                      ocp=getattr(args, "ocp", "latch"), slew=float(getattr(args, "slew", bl.SLEW_DEFAULT)))
     if (why := bl.bench_refusal(ask)) is not None:
         raise Refused(why)
     return ask

@@ -28,7 +28,7 @@ from forklift_core.mcu_link.messages import (
 
 BENCH_SET_000B = (
     "0403060b08efbeaddeefcdab020101010778563412010203010101010c10271027c409dc059bc420049bc4200330750103d0070101010101"
-    "03e94200"
+    "0103868100"
 )
 BENCH_ARM_000C = "0403080c08efbeaddeefcdab0201010107785634124c7300"
 BENCH_STATE_0103 = (
@@ -49,7 +49,7 @@ STATE = BenchState(pair_seq=0x0102, run_id=0x12345678, result_run_id=0x11223344,
 # bench6 meaning (plan 4.2 A1b-1): an H KTH run stopping at -4096 with count_sign -1, and a provisional cut
 # waiting for its confirmation (stop 9, confirm 0), H lost, run flags UNCLEAN | RES_UNCLEAN | RES_TENTATIVE, the
 # live evidence age saturated (0xFFFE) and the end age 3 ms.
-BENCH_SET_000D = "0403060d08efbeaddeefcdab020101010a0df0ad0b010301ff0201010c10271027dc05d0079bc420049bc42003d00701038813010106f0ffff684b00"
+BENCH_SET_000D = "0403060d08efbeaddeefcdab020101010a0df0ad0b010301ff0201010c10271027dc05d0079bc420049bc42003d00701038813010104f0ffff03af9100"
 BENCH_STATE_0202 = (
     "190382020201020df0ad0b0df0ad0b03010102230178ecffff0101010a78fcffff78ecffff090202010104feff03070213070b030101"
     "01031c7f00"
@@ -85,7 +85,7 @@ STATE7 = BenchState(pair_seq=0x0302, run_id=0x00C0FFEE, result_run_id=0x00C0FFEE
 # bench8 meaning (plan 4.5 A1c): an L MT distance run (count_sign -1, stop -4096), an R MT hold (rel 200, motor shaft
 # CPR 8192), and the L run's result: reached at 70000 from 74096, the MT sample age (raw_angle) 3 ms, H's KTH lost
 # while the L MT run goes on (kth_lost keeps M/H's bits whatever the source), run flags RES_DISTANCE.
-BENCH_SET_0011 = "0403061108efbeaddeefcdab0201010104b8b8b802010302ff0101010bdc051027dc05dc05d00701049bc42003d0070103d007010106f0ffff806c00"
+BENCH_SET_0011 = "0403061108efbeaddeefcdab0201010104b8b8b802010302ff0101010bdc051027dc05dc05d00701049bc42003d0070103d007010104f0ffff032a2d00"
 BENCH_HOLD_0012 = "040307120aefbeadde0302efcdab02010101026404b9b8b805010203c801010102200101023f01010101010101020c06dc05b004010103878d00"
 BENCH_STATE_0404 = "0a038204040304b8b8b804b8b8b801050201020304701101010101010470210104701101020802010101020401010104130b400202010103af5200"
 SET8 = BenchSet(boot_id=0xDEADBEEF, echo_mcu_time_us=0x00000001_00ABCDEF, run_id=0x00B8B8B8, mode=1, axis=0, source=2,
@@ -103,11 +103,11 @@ STATE8 = BenchState(pair_seq=0x0403, run_id=0x00B8B8B8, result_run_id=0x00B8B8B8
 
 # bench9 meaning (plan 4.6 A2): an M source-none duty run with the KTH-invalid and steering range bits (0x05), and its
 # result: ended by the host's zero, result_bypass KTH_INVALID (0x04) and run_flags RES_KTH_INVALID_SEEN (0x80) apart.
-BENCH_SET_0013 = "0403061308efbeaddeefcdab0201010104b9b9b903010203010501010bdc05dc05dc05dc05d0070103d0070103d0070103d0070101010101032dc200"
+BENCH_SET_0013 = "0403061308efbeaddeefcdab0201010104b9b9b903010203010501010bdc05dc05dc05dc05d0070103d0070103d0070103d007010101010104036de400"
 BENCH_STATE_0505 = "0a038205050405b9b9b904b9b9b90202010201010101010101010101010101010101010102010101010105ffffffff05130c800201010304d40100"
 SET9 = BenchSet(boot_id=0xDEADBEEF, echo_mcu_time_us=0x00000001_00ABCDEF, run_id=0x00B9B9B9, mode=1, axis=2, source=0,
                 count_sign=1, bypass=0x05, duty_max_e4=(1500, 1500, 1500, 1500), time_ms=(2000, 2000, 2000, 2000),
-                stop_counts=0)
+                stop_counts=0, drv_cfg=0x03)  # bench14: TSD latch, OCP retry
 STATE9 = BenchState(pair_seq=0x0504, run_id=0x00B9B9B9, result_run_id=0x00B9B9B9, axis=2, source=0, count_state=0,
                     kth_lost=1, raw_angle=0, cumulative=0, target=0, distance_ref=0, cut_position=0, stop_reason=1,
                     distance_confirm=0, blocked=0, dropped_pairs=0, evidence_age_ms=0xFFFF, end_evidence_age_ms=0xFFFF,
@@ -142,8 +142,8 @@ def test_the_bench_vectors_are_the_contract_layouts_with_the_standard_crc():
 
     payload = struct.pack("<IQIBBBbI", 0xDEADBEEF, 0x00000001_00ABCDEF, 0x12345678, 1, 2, 0, 1, 1)
     payload += struct.pack("<4H", 10000, 10000, 2500, 1500) + struct.pack("<4I", 2147483, 2147483, 30000, 2000)
-    payload += struct.pack("<i", 0)
-    assert len(payload) == 52 and wire(TYPE_BENCH_SET, 0x000B, payload) == BENCH_SET_000B
+    payload += struct.pack("<iB", 0, 0)  # bench14: + drv_cfg
+    assert len(payload) == 53 and wire(TYPE_BENCH_SET, 0x000B, payload) == BENCH_SET_000B
     payload = struct.pack("<IQI", 0xDEADBEEF, 0x00000001_00ABCDEF, 0x12345678)
     assert len(payload) == 16 and wire(TYPE_BENCH_ARM, 0x000C, payload) == BENCH_ARM_000C
     payload = struct.pack("<HII", 0x0102, 0x12345678, 0x11223344) + bytes([2, 0, 0, 0])
@@ -164,6 +164,7 @@ def test_the_drive_byte_reads_state_and_mode():
 
 
 @pytest.mark.parametrize("kw", [{"boot_id": 0}, {"run_id": 0}, {"count_sign": 128}, {"stop_counts": 2**31},
+                                {"drv_cfg": 256}, {"drv_cfg": -1},
                                 {"duty_max_e4": (1, 2, 3)}, {"time_ms": (1, 2, 3, 2**32)}])
 def test_bench_set_refuses_what_cannot_be_encoded(kw):
     with pytest.raises(ValueError):
@@ -191,3 +192,14 @@ def test_a_bench_message_of_the_wrong_length_is_refused():
     body = body_of(BENCH_ARM_000C)
     with pytest.raises(LinkError):
         decode(body + b"\x00")
+
+
+def test_bench14_drv_cfg_rides_last_and_round_trips():
+    """bench14: BENCH_SET.drv_cfg is the appended byte (bit 0 TSD latch, bit 1 OCP retry); SET9 carries 0x03."""
+    from forklift_core.mcu_link.messages import decode
+    assert SET.drv_cfg == 0 and SET9.drv_cfg == 0x03
+    assert bytes.fromhex(BENCH_SET_0013)  # the vector decodes back to drv_cfg 3
+    from forklift_core.mcu_link.messages import LinkDecoder
+    dec = LinkDecoder()
+    got = dec.feed(bytes.fromhex(BENCH_SET_0013), 0)
+    assert got and got[-1].message.drv_cfg == 0x03

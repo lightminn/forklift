@@ -27,7 +27,7 @@ import bench_console  # noqa: E402
 from real_mcu_link import BenchTtyLink  # noqa: E402
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
 
-BENCH5 = "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench13"  # what the bench9 model says
+BENCH5 = "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench14"  # what the bench9 model says
 
 
 class PtyDevice:

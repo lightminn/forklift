@@ -101,7 +101,33 @@ export function clearedOnChange(changed) {
 }
 
 // The duty and the time a run starts with on an axis never used on this page (user 2026-11-30): never an empty field.
+// A hold remembers its own time apart from the duty runs' and starts at 30 s (user 2026-11-30: a hold under the duty
+// runs' 1 s ended at once).
 export const RUN_DEFAULTS = { duty: "0.1", seconds: "1" };
+export const HOLD_SECONDS_DEFAULT = "30";
+// The time field's memory slot for a mode: holds apart from every duty-like run (duty, distance, measure).
+export function timeSlot(mode) {
+  return mode === "hold" ? "hold" : "duty";
+}
+// bench14: the drivers' handling a run may ask (the back end's choices), and their defaults.
+export const TSD_CHOICES = ["retry", "latch"];
+export const OCP_CHOICES = ["latch", "retry"];
+export const SLEW_CHOICES = [1.2, 6.7, 11.4, 17];
+export const DRV_DEFAULTS = { tsd: "retry", ocp: "latch", slew: "6.7" };
+
+// The heat test's line for a result (bench14), or null: the first driver fault's time, the current before it and the
+// overheat share.
+export function heatLine(heat) {
+  if (!heat || typeof heat !== "object") return null;
+  const first = heat.first_fault_s === null || heat.first_fault_s === undefined
+    ? "드라이버 이상 없음" : `첫 드라이버 이상 ${heat.first_fault_s.toFixed(2)} s`
+      + (heat.first_status !== null && heat.first_status !== undefined
+        ? ` (0x${heat.first_status.toString(16).toUpperCase().padStart(2, "0")})` : "");
+  const cur = heat.mean_ma === null || heat.mean_ma === undefined ? ""
+    : ` · 그때까지 평균 ${(heat.mean_ma / 1000).toFixed(2)} A, 최대 ${(heat.max_ma / 1000).toFixed(2)} A`;
+  const share = ` · 과열 표본 ${Math.round((heat.tsd_share ?? 0) * 100)} %`;
+  return `열: ${first}${cur}${share} · 구동 ${(heat.driven_s ?? 0).toFixed(2)} s`;
+}
 export const CLEAR_CAUSE_DEFAULT = "벤치 고장 해제";
 
 // Why the start is off, as one short word for beside the button (null: it is on). The lease first: the page takes a
@@ -233,6 +259,18 @@ export function runFields(form) {
     else fields.window = [lo, hi];
   }
   if (typeof form.physical_setup === "string" && form.physical_setup) fields.physical_setup = form.physical_setup;
+  // bench14 (user 2026-11-30): the drivers' handling for this run -- overheat retry or latch, overcurrent latch or
+  // retry, the output slew rate (V/us); a value not offered is a problem, never sent as something else
+  if (form.tsd !== undefined && form.tsd !== "") {
+    if (TSD_CHOICES.includes(form.tsd)) fields.tsd = form.tsd; else problems.push("tsd");
+  }
+  if (form.ocp !== undefined && form.ocp !== "") {
+    if (OCP_CHOICES.includes(form.ocp)) fields.ocp = form.ocp; else problems.push("ocp");
+  }
+  if (form.slew !== undefined && form.slew !== "") {
+    const sv = num(form.slew);
+    if (SLEW_CHOICES.includes(sv)) fields.slew = sv; else problems.push("slew");
+  }
   // the trapezoid's up and down time (고급): empty, the default |duty|/0.5 s; 0, none
   const rampS = num(form.ramp_s);
   if (kind !== "hold") { // a hold has no trapezoid: a value left in the field never blocks it (Codex P3)
@@ -315,6 +353,8 @@ export function resultView(result) {
     stopReason: result.stop_reason ?? null,
     aborted: result.aborted ?? null,
     peakCurrentMa: Array.isArray(result.peak_current_ma) ? [...result.peak_current_ma] : null,
+    heat: result.heat && typeof result.heat === "object" ? { ...result.heat } : null, // bench14
+    drv: result.tsd ? { tsd: result.tsd, ocp: result.ocp ?? null, slew: result.slew ?? null } : null,
     record: result.record ?? null,
     axis: result.axis ?? null,
     kind: result.kind ?? "duty",
