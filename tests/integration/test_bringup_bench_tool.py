@@ -222,6 +222,18 @@ def test_a_wrong_count_sign_stops_without_progress(model):
     assert res["aborted"] == "bench_stop_no_progress"
 
 
+def test_the_progress_watch_bypass_keeps_a_wrong_way_run_to_its_time(model):
+    # bench10 (user 2026-11-30): the same wrong count_sign with progress_watch -- no no_progress end; the run ends by
+    # its own time (the tool's seconds), the board's other stops untouched
+    b = model("--bench", "1", "--kth-start-raw", "1000,1000")
+    res = bringup.execute(args(axis="M", duty=0.2, seconds=1.0, bench_bypass="steer_range,progress_watch",
+                               bench_duty_max=0.25, bench_time_max=5.0, stop_kth_turns=0.5, count_sign=-1,
+                               observed="none"), b)
+    assert "progress_watch" in res["bench_set"]["bypass"], res["bench_set"]
+    assert res.get("aborted") != "bench_stop_no_progress", res
+    assert "no_progress" not in str(res["distance"]["result"]), res["distance"]
+
+
 def test_a_count_stuck_from_the_start_refuses_the_distance_arm(model):
     """The KTH frame 0x0000 from the start: no trusted sample, so the board refuses the distance run's ARM."""
     b = model("--bench", "1", "--kth-zero-at-ms", "M:0")
