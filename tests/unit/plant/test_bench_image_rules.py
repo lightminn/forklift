@@ -20,12 +20,14 @@ def test_the_names_are_the_firmware_bits_and_nothing_stops_less():
     assert bl.BENCH_BYPASS_BITS == {"steer_range": int(BenchBypass.STEER_RANGE),
                                     "lift_range": int(BenchBypass.LIFT_RANGE),
                                     "kth_invalid": int(BenchBypass.KTH_INVALID),
-                                    "progress_watch": int(BenchBypass.PROGRESS_WATCH)}  # bench10
+                                    "progress_watch": int(BenchBypass.PROGRESS_WATCH),  # bench10
+                                    "kth_zero": int(BenchBypass.KTH_ZERO)}  # bench10
     assert sum(bl.BENCH_BYPASS_BITS.values()) == BENCH_BYPASS_KNOWN
     assert re.search(r"#define DRIVE_BENCH_STEER_RANGE \(1u << 0\)", DRIVE_H)
     assert re.search(r"#define DRIVE_BENCH_LIFT_RANGE \(1u << 1\)", DRIVE_H)
     assert re.search(r"#define DRIVE_BENCH_KTH_INVALID \(1u << 2\)", DRIVE_H)
     assert re.search(r"#define DRIVE_BENCH_PROGRESS_WATCH \(1u << 3\)", DRIVE_H)
+    assert re.search(r"#define DRIVE_BENCH_KTH_ZERO \(1u << 4\)", DRIVE_H)
     assert bl.parse_bench_bypass("steer_range, steer_range") == ("steer_range",)
     for stopping in ("overcurrent", "current_sense", "estop", "expiry", "iwdg", "cycle_overrun", "driver"):
         with pytest.raises(bl.LimitRefused):
@@ -110,3 +112,18 @@ def test_the_models_product_line_is_read_under_a_deadline():
         assert bl.read_model_product(r, 0.3) is None  # the model ended
     finally:
         os.close(r)
+
+
+def test_the_bench_defaults_turn_every_soft_check_off_and_limits_follow_the_run():
+    # user 2026-11-30: the operator sets axis, mode, duty or cap, time and target -- the rest is automatic or off
+    assert bl.auto_bench_bypass(2, 0) == ("steer_range", "progress_watch", "kth_zero", "kth_invalid")
+    assert bl.auto_bench_bypass(2, 1) == ("steer_range", "progress_watch", "kth_zero")  # a KTH-measured run
+    assert bl.auto_bench_bypass(3, 1) == ("lift_range", "progress_watch", "kth_zero")
+    assert bl.auto_bench_bypass(0, 2) == ("progress_watch",)
+    assert bl.auto_bench_bypass(2, 1, checks_on=("steer_range",)) == ("progress_watch", "kth_zero")
+    assert bl.auto_limits(0.25, 30.0) == (0.25, 31.0)
+    assert bl.auto_limits(-0.12345, None) == (0.1235, None)
+    assert bl.auto_limits(None, 1e9)[1] == bl.BENCH_TIME_MAX_MS / 1000.0
+    assert bl.parse_checks_on("steer_range, enc_stuck") == ("steer_range", "enc_stuck")
+    with pytest.raises(bl.LimitRefused):
+        bl.parse_checks_on("overcurrent")

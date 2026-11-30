@@ -1004,7 +1004,10 @@ static void bench_kth_update(drive *d, const drive_inputs *in)
             fresh = false; /* acquired after this tick's time: never counted (the board keeps such a frame) */
         }
         uint64_t t = fresh ? d->time_us - back : d->time_us;
-        d->kth_bits[i] = bench_kth_tick(&d->kth[i], fresh, in->abs_frame[i], v[i], t, d->time_us);
+        /* bench10: 0x0000 as a value under the run's bit, or the SET's before its ARM (the ARM's first sample) */
+        uint32_t zbits = d->run_active ? d->run_bypass : (d->bset_valid ? d->bset.bypass : 0u);
+        d->kth_bits[i] = bench_kth_tick(&d->kth[i], fresh, in->abs_frame[i], v[i], t, d->time_us,
+                                        (zbits & DRIVE_BENCH_KTH_ZERO) != 0u);
         /* the frame's acquisition lower bound (its bundle start, plan 4.3 decision 6); without a HAL report the
            acquisition time itself */
         bool known = in->pwm_report ? in->abs_start_known[i] : true;

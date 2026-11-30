@@ -32,7 +32,7 @@ def test_a_hold_request_with_its_defaults():
     a = ask(mode="hold", seconds=2.0, count_sign=1, hold={"target": "here"})
     assert a.kind == "hold" and a.source_wire == "kth" and a.bench.mode == 2
     h = a.bench.hold
-    assert (h.kp, h.ki, h.kd, h.deadband, h.min_duty, h.cap) == (0.5, 0.0, 0.0, 12, 0.12, 0.15)
+    assert (h.kp, h.ki, h.kd, h.deadband, h.min_duty, h.cap) == (0.5, 0.0, 0.0, 12, 0.12, 0.25)  # cap 0.25 (user 2026-11-30)
     assert a.range_mark == "not_applicable"
 
 

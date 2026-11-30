@@ -2123,7 +2123,7 @@ static void bench_set_refusals(void)
         case 2: b.axis = 4; break;
         case 3: b.source = 2; break; /* mt: A1c */
         case 4: b.count_sign = 0; break;
-        case 5: b.bypass = 1u << 4; break;
+        case 5: b.bypass = 1u << 5; break; /* bench10 took bits 3 and 4 */
         case 6: b.stop_counts = 5; break; /* distance stop: A1b */
         case 7: b.duty_max_e4[2] = 0; break;
         case 8: b.duty_max_e4[2] = 10001; break;
@@ -3505,6 +3505,36 @@ static void hold_progress_bypass_keeps_holding(void)
     in.pwm_report = false;
 }
 
+/* bench10: with the KTH-zero bit a run resting on raw 0 is never zero-suspect or lost; it starts there too */
+static void bench_kth_zero_bit_reads_zero_as_a_value(void)
+{
+    boot_with(mod_bench);
+    kraw(0, 0); /* at rest on the sensor's zero from the start */
+    ticks(3);
+    link_bench_set b = bench_defaults(174, DRIVE_CH_M);
+    b.source = DRIVE_BENCH_SOURCE_KTH;
+    b.stop_counts = 2000;
+    b.count_sign = 1;
+    b.bypass = DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_PROGRESS_WATCH | DRIVE_BENCH_KTH_ZERO;
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    ticks(2); /* the SET's bit takes the 0 frames as the first sample before the ARM */
+    send(bench_arm_msg(11, 174, echo_now()));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    cm(0);
+    cm(1000);
+    int n = 0;
+    while (d.mode == DRIVE_MODE_ARMED && n < 300) {
+        if (n % 100 == 50) {
+            cm(1000);
+        } else {
+            tick();
+        }
+        n++;
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED); /* no kth_zero_suspect, no loss */
+}
+
 /* bench10: a stalled KTH distance run and a wrong-way one go on with the bit; the distance still stops the run */
 static void bench_progress_bypass_keeps_a_distance_run(void)
 {
@@ -3706,6 +3736,7 @@ static void bench_hold_tests(void)
     hold_time_is_the_hal_window();
     hold_progress_bypass_keeps_holding();
     bench_progress_bypass_keeps_a_distance_run();
+    bench_kth_zero_bit_reads_zero_as_a_value();
     hold_skipped_read_counts_once();
     hold_time_limit_stops();
     hold_blocked_is_its_axis_only();
@@ -4410,7 +4441,7 @@ static void kinv_pairs(void)
         CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE); /* a source-none duty run, with or without the range bit */
     }
     b = bench_defaults(1, DRIVE_CH_M);
-    b.bypass = 1u << 4; /* bench10 took bit 3 (the progress watch) */
+    b.bypass = 1u << 5; /* bench10 took bits 3 (the progress watch) and 4 (KTH 0x0000 as a value) */
     send(bench_set_msg(10, b));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE); /* still no unknown bit */
 }
