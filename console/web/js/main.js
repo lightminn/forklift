@@ -19,7 +19,7 @@ import { bayCheckKey, candidateAt, pickKey, placeActions, placeFromDrag, placeKe
 import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { bindRealPanel, renderRealPanel } from "./realpanel_dom.js";
 import { createBenchController } from "./bench.js";
-import { renderBench, syncBench } from "./bench_dom.js";
+import { noteLeaseButton, renderBench, syncBench } from "./bench_dom.js";
 
 const TELEOP_MIN_INTERVAL_MS = 33; // ~30 Hz cap: a fast display must not flood ticks
 // R2-3 (b): a teleop is good for 0.30 s from the tick it echoes -- about 0.2 s from this page's send. Past that the MCU
@@ -542,7 +542,10 @@ function readPad() {
 // ------------------------------------------------------------------ buttons
 const req = (type, fields) => m.session.request(type, fields).then(report);
 const missionId = () => m.session.state?.mission?.mission_id;
-$("lease").onclick = () => (m.session.hasLease ? req("lease_release") : req("lease_request"));
+$("lease").onclick = () => {
+  noteLeaseButton(m.session.hasLease); // a release by hand stops the bench page's own take until a take by hand
+  return m.session.hasLease ? req("lease_release") : req("lease_request");
+};
 $("stop").onclick = $("stop2").onclick = () => pressStop("console");
 $("rearm").onclick = () => req("rearm");
 // the wall escape (standing-direction-rule design 4.2): approves exactly the offer the last state showed

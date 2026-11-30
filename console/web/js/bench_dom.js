@@ -4,7 +4,7 @@
 // STOP is the shared one (pressStop): the bench screen adds only its own requests.
 
 import { AXES, BYPASS, DEFAULT_SOURCE, HOLD_TARGETS, RUN_DEFAULTS, adviceKey, advice, bypassChips,
-  bypassClearedOnChange, shouldTakeLease, startBlocked,
+  bypassClearedOnChange, runNote, shouldTakeLease, startBlocked,
   clearView, clearedOnChange,
   fieldState, rangeMarkBefore, restWords, resultView, runKind, targetsInWindow, units,
   wheelTurns } from "./bench.js";
@@ -12,6 +12,11 @@ import { BENCH_TEXT as T, benchDetailText } from "./profile.js";
 
 const VIEW = "bench";
 let mounted = null; // {rail, page, abort}
+// the operator released the lease by hand: the page waits for the operator's own take (Codex auto-lease r1 P2-1)
+let leaseReleased = false;
+export function noteLeaseButton(hadLease) {
+  leaseReleased = hadLease;
+}
 // the board output limit a steering or lift run starts with: 0.2 (the M bench motor starts negative between 0.15 and
 // 0.2, 2026-11-30 record); a wheel's stays empty (the image's own). Changed freely, never confirmed (user 2026-11-30)
 export const DUTY_MAX_DEFAULT = { M: "0.2", H: "0.2" };
@@ -121,7 +126,7 @@ function form(m) {
   // a number field the browser could not read (e.g. '1e') is a typing error, never an empty field (B2b r1 P1-3)
   const v = (id) => {
     const e = document.getElementById(id);
-    return e?.validity?.badInput ? "NaN" : e?.value ?? "";
+    return e?.validity?.badInput || e?.dataset?.bad === "1" ? "NaN" : e?.value ?? "";
   };
   const c = (id) => document.getElementById(id)?.checked === true;
   return {
@@ -184,13 +189,21 @@ export function syncBench(m, { showView, pressStop, rejectText, requestLease }) 
         const dmax = document.getElementById("bn-duty-max");
         const duty = document.getElementById("bn-duty");
         const secs = document.getElementById("bn-seconds");
+        // a typo is kept as a typo, never restored as an empty field that would take the defaults (r1 P2-5)
+        const keep = (e) => (e.validity?.badInput || e.dataset.bad === "1" ? "NaN" : e.value);
+        const put = (e, val) => {
+          e.dataset.bad = val === "NaN" ? "1" : "";
+          e.value = val === "NaN" ? "" : val;
+        };
         if (lo.dataset.axis) {
           mounted.windows[lo.dataset.axis] = [lo.value, hi.value];
           mounted.dutyMax[lo.dataset.axis] = dmax.value;
-          mounted.runs[lo.dataset.axis] = [duty.value, secs.value];
+          mounted.runs[lo.dataset.axis] = [keep(duty), keep(secs)];
         }
         // the duty and the time: each axis's last, RUN_DEFAULTS the first time (user 2026-11-30)
-        [duty.value, secs.value] = mounted.runs[ev.target.value] ?? [RUN_DEFAULTS.duty, RUN_DEFAULTS.seconds];
+        const [d0, s0] = mounted.runs[ev.target.value] ?? [RUN_DEFAULTS.duty, RUN_DEFAULTS.seconds];
+        put(duty, d0);
+        put(secs, s0);
         [lo.value, hi.value] = mounted.windows[ev.target.value] ?? ["", ""];
         // the board output limit: each axis's last value, steering and lift starting at 0.2 (user 2026-11-30)
         dmax.value = mounted.dutyMax[ev.target.value] ?? DUTY_MAX_DEFAULT[ev.target.value] ?? "";
@@ -213,9 +226,19 @@ export function syncBench(m, { showView, pressStop, rejectText, requestLease }) 
       renderBench(m, { rejectText });
     }, opt);
     // windows, dutyMax: each axis's last window and board output limit, this mount
-    mounted = { rail, page, abort, replies: 0, windows: {}, dutyMax: {}, runs: {}, requestLease, leaseAskMs: null };
+    mounted = { rail, page, abort, replies: 0, windows: {}, dutyMax: {}, runs: {}, requestLease, leaseAskMs: null,
+      leaseInFlight: false };
     document.getElementById("bn-duty").value = RUN_DEFAULTS.duty;
     document.getElementById("bn-seconds").value = RUN_DEFAULTS.seconds;
+    // the range bypasses start ticked on the bench (lead 2026-11-30: a motor alone on the bench has no range); unticking
+    // is free, ticked is shown in the chips and recorded with each run
+    for (const n of ["steer_range", "lift_range"]) {
+      const box = document.getElementById(`bn-bp-${n}`);
+      if (box) box.checked = true;
+    }
+    page.addEventListener("input", (ev) => {
+      if (ev.target?.dataset?.bad) ev.target.dataset.bad = ""; // typed again: the browser's own reading counts
+    }, opt);
     const axis0 = document.getElementById("bn-axis").value;
     document.getElementById("bn-win-lo").dataset.axis = axis0;
     document.getElementById("bn-duty-max").value = DUTY_MAX_DEFAULT[axis0] ?? "";
@@ -296,10 +319,8 @@ export function renderBench(m, { rejectText }) {
     o.hidden = !open;
     if (open && o.textContent !== words[o.value]) o.textContent = words[o.value];
   }
-  if (tgtSel.value && !fs.holdTargets.includes(tgtSel.value)) {
-    tgtSel.value = ""; // a target the source has no meaning for is never left picked
-    clearFields(clearedOnChange("hold_target"));
-  }
+  // a target this source has no meaning for stays as picked (never turned into 'here'): runFields names it a problem
+  // (Codex auto-lease r1 P2-4)
   const kind = runKind(form(m));
   document.getElementById("bn-hold-row").hidden = kind !== "hold";
   document.getElementById("bn-hold-hint").hidden = kind !== "hold";
@@ -347,14 +368,21 @@ export function renderBench(m, { rejectText }) {
   // a free lease is taken by the page itself (user 2026-11-30): no button to find before the first run
   const nowMs = Date.now();
   if (mounted.requestLease && shouldTakeLease({ welcome: m.session.welcome, lease, state: st,
-    lastAskMs: mounted.leaseAskMs, nowMs })) {
+    lastAskMs: mounted.leaseAskMs, nowMs, inFlight: mounted.leaseInFlight, released: leaseReleased,
+    shown: !mounted.page.hidden })) {
     mounted.leaseAskMs = nowMs;
-    mounted.requestLease();
+    mounted.leaseInFlight = true;
+    const settle = () => {
+      if (mounted) mounted.leaseInFlight = false;
+    };
+    Promise.resolve(mounted.requestLease()).then(settle, settle);
   }
-  const why = startBlocked({ lease, state: st, runPending: m.bench.runPending });
+  const why = startBlocked({ lease, state: st, runPending: m.bench.runPending, clearPending: m.bench.clearPending });
   document.getElementById("bn-start").disabled = why !== null;
-  setText("bn-start-why", why === null ? "" : why === "not_ready" && st?.not_ready
-    ? `${T.startWhy.not_ready} (${st.not_ready})` : T.startWhy[why] ?? why);
+  const note = why === null ? runNote(f) : null;
+  setText("bn-start-why", why !== null ? (why === "not_ready" && st?.not_ready
+    ? `${T.startWhy.not_ready} (${st.not_ready})` : T.startWhy[why] ?? why)
+    : note ? T.runNote(note) : "");
   document.getElementById("bn-disarm").disabled = !lease;
   const latched = ["FAULT", "ESTOP"].includes(st?.board?.mode);
   // only a latched board is cleared, one attempt at a time (its own result closes it: round 3 P2-2)

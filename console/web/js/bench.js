@@ -102,22 +102,39 @@ export const CLEAR_CAUSE_DEFAULT = "벤치 고장 해제";
 // Why the start is off, as one short word for beside the button (null: it is on). The lease first: the page takes a
 // free one by itself (user 2026-11-30), so 'no_lease' stays only while another console holds it or the take is on
 // its way.
-export function startBlocked({ lease, state, runPending }) {
+export function startBlocked({ lease, state, runPending, clearPending = false }) {
   if (!lease) return state?.lease ? "lease_other" : "no_lease";
   if (!state) return "no_state";
   if (state.run) return "running";
   if (runPending) return "sending";
+  if (clearPending || state.clear) return "clearing"; // the clear's own result first (Codex auto-lease r1 P2-6)
   if (!state.ready) return "not_ready";
   // a latched board drives nothing: the start would only record a no_drive run (2026-11-30 gui_1130c)
   if (["FAULT", "ESTOP"].includes(state.board?.mode)) return "latched";
   return null;
 }
 
-// Whether the page should ask for the lease now: a bench session, nobody holds it, not asked in the last 3 s.
-export function shouldTakeLease({ welcome, lease, state, lastAskMs, nowMs }) {
+// Whether the page should ask for the lease now: a bench session whose own state (this welcome's epoch) says nobody
+// holds it, the page shown, no request of its own in flight, not asked in the last 3 s, and the operator has not
+// released it by hand (then it waits for the operator's own take: Codex auto-lease r1 P2-1/P2-2, P3).
+export function shouldTakeLease({ welcome, lease, state, lastAskMs, nowMs, inFlight = false, released = false,
+  shown = true }) {
   if (welcome?.session !== "bench" || welcome?.capabilities?.control === false) return false;
-  if (lease || !state || state.lease) return false;
+  if (lease || !state || state.lease || inFlight || released || !shown) return false;
+  if (welcome.session_epoch !== undefined && state.session_epoch !== welcome.session_epoch) return false;
   return lastAskMs === null || nowMs - lastAskMs >= 3000;
+}
+
+// What the start will actually send, in words, when a kept field is not part of it (Codex auto-lease r1 P2-3): the
+// KTH-invalid bypass or the none source turns a hold or a stop into a plain timed duty run.
+export function runNote(form) {
+  const fs = fieldState(form);
+  const asked = form.mode === "hold" || num(form.stop_turns) !== null || num(form.stop_counts) !== null
+    || form.measure === true;
+  if (!asked || runKind(form) !== "duty") return null;
+  const duty = num(form.duty === "" || form.duty === undefined ? RUN_DEFAULTS.duty : form.duty);
+  const secs = num(form.seconds === "" || form.seconds === undefined ? RUN_DEFAULTS.seconds : form.seconds);
+  return { why: fs.kthInvalid ? "kth_invalid" : "source_none", duty, seconds: secs };
 }
 
 // The bypass boxes a change unticks: none (user 2026-11-30). A ticked bypass stays for the session, shown in the

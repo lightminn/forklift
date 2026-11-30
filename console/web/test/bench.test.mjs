@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSession } from "../js/protocol.js";
 import { BENCH_TEXT } from "../js/profile.js";
-import { CLEAR_CAUSE_DEFAULT, RUN_DEFAULTS, shouldTakeLease, startBlocked } from "../js/bench.js";
+import { CLEAR_CAUSE_DEFAULT, RUN_DEFAULTS, runNote, shouldTakeLease, startBlocked } from "../js/bench.js";
 import { HIGH_DUTY_DISTANCE, clearedOnChange, rangeMarkBefore, runKind, restWords, targetsInWindow, Graph, advice, bypassChips, clearView, createBenchController, fieldState, isBenchWelcome,
   resultView, runFields, wheelDelta, adviceKey, wheelTurns, MT_HOLD_TARGETS, DEFAULT_SOURCE, BYPASS, HOST_BYPASS,
   bypassClearedOnChange } from "../js/bench.js";
@@ -933,7 +933,9 @@ test("why the start is off: the lease, the state, a run, a send, readiness, a la
   assert.equal(startBlocked({ lease: true, state: ok, runPending: true }), "sending");
   assert.equal(startBlocked({ lease: true, state: { ...ok, ready: false }, runPending: false }), "not_ready");
   assert.equal(startBlocked({ lease: true, state: { ...ok, board: { mode: "FAULT" } }, runPending: false }), "latched");
-  for (const k of ["no_lease", "lease_other", "no_state", "running", "sending", "not_ready", "latched"]) {
+  assert.equal(startBlocked({ lease: true, state: ok, runPending: false, clearPending: true }), "clearing");
+  assert.equal(startBlocked({ lease: true, state: { ...ok, clear: { phase: "sent" } }, runPending: false }), "clearing");
+  for (const k of ["no_lease", "lease_other", "no_state", "running", "sending", "not_ready", "latched", "clearing"]) {
     assert.ok(BENCH_TEXT.startWhy[k], k);
   }
 });
@@ -951,6 +953,14 @@ test("the page takes a free lease by itself, once every 3 s, never one another c
     nowMs: 0 }), false);
   assert.equal(shouldTakeLease({ welcome: { ...w, capabilities: { control: false } }, lease: false, state: free,
     lastAskMs: null, nowMs: 0 }), false);
+  // Codex auto-lease r1: one request in flight, never after a release by hand, the page shown, this epoch's state
+  const base = { welcome: { session: "bench", session_epoch: 7 }, lease: false, state: { lease: null, session_epoch: 7 },
+    lastAskMs: null, nowMs: 0 };
+  assert.equal(shouldTakeLease(base), true);
+  assert.equal(shouldTakeLease({ ...base, inFlight: true }), false);
+  assert.equal(shouldTakeLease({ ...base, released: true }), false);
+  assert.equal(shouldTakeLease({ ...base, shown: false }), false);
+  assert.equal(shouldTakeLease({ ...base, state: { lease: null, session_epoch: 6 } }), false);
   assert.deepEqual(RUN_DEFAULTS, { duty: "0.1", seconds: "1" });
 });
 
@@ -962,4 +972,30 @@ test("an empty clear cause goes out as the default text, never a page refusal (u
   assert.ok(r.sent);
   assert.equal(CLEAR_CAUSE_DEFAULT, "벤치 고장 해제");
   assert.ok(!BENCH_TEXT.cause.includes("필수"));
+});
+
+test("a hold or a stop the source cannot carry is said beside Start as the timed duty run it becomes (Codex r1 P2-3)", () => {
+  const f = { axis: "H", seconds: "1", mode: "hold", hold_cap: "0.13", duty: "-0.18", stop_counts: "100",
+    bypass: ["kth_invalid"] };
+  const n = runNote(f);
+  assert.deepEqual(n, { why: "kth_invalid", duty: -0.18, seconds: 1 });
+  assert.ok(BENCH_TEXT.runNote(n).includes("-0.18"));
+  assert.equal(runNote({ axis: "H", seconds: "1", duty: "0.1" }), null); // a plain duty run: nothing to say
+  assert.equal(runNote({ axis: "M", seconds: "1", mode: "hold", hold_target: "here" }), null); // a real hold
+});
+
+test("a target the source has no meaning for is a problem, never turned into here (Codex r1 P2-4)", () => {
+  const r = runFields({ axis: "L", seconds: "1.3", mode: "hold", hold_target: "abs", hold_value: "120" });
+  assert.ok(r.problems.includes("hold_target"));
+});
+
+test("bench_dom.js: range bypasses start ticked, typos survive an axis trip, a release by hand stops the take", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../js/bench_dom.js", import.meta.url), "utf8");
+  assert.match(src, /for \(const n of \["steer_range", "lift_range"\]\)/);
+  assert.match(src, /e\.dataset\.bad = val === "NaN" \? "1" : "";/);
+  assert.match(src, /released: leaseReleased/);
+  assert.doesNotMatch(src, /tgtSel\.value = ""/);
+  const main = await readFile(new URL("../js/main.js", import.meta.url), "utf8");
+  assert.match(main, /noteLeaseButton\(m\.session\.hasLease\);/);
 });
