@@ -90,3 +90,5 @@ f1dbc2fd51702bec6a95e472b87b2a6d  ./hold_db30_1130_154015/run.jsonl.xz
 e6eec329bcf905229353c673d5360b83  ./hold_db30_1130_154015/stdout.json
 7067119b950ea21d647f0b4de1ba6832  ./status_after_clear_1130_153931/run.jsonl.xz
 96c817ba4e90765a8a6d4463fa9ff274  ./status_after_reboot2_1130_161528/run.jsonl.xz
+687d25808ade9c7a6e9f384faf7f1549  ./gui_1130o/duty_M_20261130_214204/result.json
+f86003d7a629230d65e40ff79a2ab624  ./gui_1130o/duty_M_20261130_214204/run.jsonl.xz
