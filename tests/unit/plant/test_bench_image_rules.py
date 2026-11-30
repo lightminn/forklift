@@ -114,6 +114,17 @@ def test_the_models_product_line_is_read_under_a_deadline():
         os.close(r)
 
 
+def test_the_start_ramp_reaches_the_duty_over_its_time_and_never_sends_zero():
+    assert bl.START_RAMP_S == 0.1
+    assert bl.ramped_e4(2500, 0.0, 0.1) == 1  # the first command is a non-zero one
+    assert bl.ramped_e4(-2500, 0.0, 0.1) == -1
+    assert bl.ramped_e4(2500, 0.05, 0.1) == 1250
+    assert bl.ramped_e4(2500, 0.1, 0.1) == 2500
+    assert bl.ramped_e4(2500, 5.0, 0.1) == 2500
+    assert bl.ramped_e4(2500, 0.03, 0.0) == 2500  # off
+    assert bl.ramped_e4(0, 0.05, 0.1) == 0
+
+
 def test_the_bench_defaults_turn_every_soft_check_off_and_limits_follow_the_run():
     # user 2026-11-30: the operator sets axis, mode, duty or cap, time and target -- the rest is automatic or off
     assert bl.auto_bench_bypass(2, 0) == ("steer_range", "progress_watch", "kth_zero", "kth_invalid")

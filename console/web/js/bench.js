@@ -231,6 +231,7 @@ export function runFields(form) {
     else fields.window = [lo, hi];
   }
   if (typeof form.physical_setup === "string" && form.physical_setup) fields.physical_setup = form.physical_setup;
+  if (form.ramp_off === true) fields.ramp_off = true; // the 0.1 s start ramp off (M, H duty runs; 고급 only)
   return { fields, problems };
 }
 

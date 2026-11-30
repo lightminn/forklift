@@ -36,6 +36,7 @@ usage:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import os
@@ -264,6 +265,14 @@ class Bench:
     def emit(self, row: dict) -> None:
         try:
             self.out.write(json.dumps(row, default=str) + "\n")
+            self.out.flush()
+            now = time.monotonic()
+            if now - getattr(self, "_synced", 0.0) >= 0.2 and hasattr(self.out, "fileno"):
+                try:
+                    os.fsync(self.out.fileno())  # a power cut keeps the rows before it (2026-11-30 Jetson resets)
+                except (OSError, ValueError, io.UnsupportedOperation):
+                    pass  # an in-memory record has no file
+                self._synced = now
         except (OSError, ValueError):
             self.record_errors += 1
 
@@ -759,6 +768,7 @@ class CommissionSession(Session):
         # the bench image (bench console plan A1a): the run's BENCH_SET ask (None: the image's defaults), whether the
         # board is the bench image, the run id the BENCH_SET and BENCH_ARM carry, and what the board took
         self.bench: bl.BenchAsk | None = None
+        self.ramp_s = 0.0  # the start ramp of a steering or lift bench duty run (user 2026-11-30); 0 none
         self.bench_image = False
         self.run_id: int | None = None
         self.bench_taken: dict | None = None
@@ -1139,8 +1149,9 @@ class CommissionSession(Session):
             if (reason := stop()) is not None:
                 self.stop_reason = reason
                 return first
+        t_start = time.monotonic_ns()  # the start ramp's origin (self.ramp_s, steering and lift bench runs)
         if nonzero and self._distance_run():
-            if not self._first_nonzero_answered(duty_e4, bound):
+            if not self._first_nonzero_answered(bl.ramped_e4(duty_e4, 0.0, self.ramp_s), bound):
                 self._late_stop(stop)
                 return None
             if not self.b.host.ready and self.board_ended is None:
@@ -1152,7 +1163,7 @@ class CommissionSession(Session):
                 self.stop_reason = reason  # the samples seen while its answer was awaited (impl r1 P1-2)
                 return None
         while time.monotonic_ns() < stop_ns and self.board_ended is None:
-            seq = self.send_duty(duty_e4, bound)
+            seq = self.send_duty(bl.ramped_e4(duty_e4, (time.monotonic_ns() - t_start) / 1e9, self.ramp_s), bound)
             first = first if first is not None else seq
             self.b.cycle()
             why = self._abort_reason()
@@ -2512,6 +2523,8 @@ def main(argv=None) -> int:
     # the bench image (bench console plan A1a, contract 8): one run's settings, sent before its BENCH_ARM
     cm.add_argument("--bench-bypass", help="bench image: comma names the board turns off for this run "
                                            f"({', '.join(sorted(bl.BENCH_BYPASS_BITS))}); the stopping side never")
+    cm.add_argument("--no-ramp", action="store_true",
+                    help="bench image: steering or lift duty at once (default: reached over 0.1 s)")
     cm.add_argument("--checks-on", help="bench image: comma names of checks to keep on that a bench run turns off by "
                                         "default (the board's and the host's encoder early stop)")
     cm.add_argument("--bench-duty-max", type=float, help="bench image: this axis's duty limit for the run, (0, 1]")
@@ -3324,6 +3337,10 @@ def execute(args, bench: Bench) -> dict:
             session.ignore = bl.ignored_bits(names, AXES[args.axis])
             session.scenario = getattr(args, "scenario", None)
             session.bench = _bench_ask(args)  # the bench image's run settings (plan A1a)
+            if (session.bench is not None and AXES[args.axis] >= 2 and not session.bench.hold_run
+                    and getattr(args, "profile_tri", None) is None and getattr(args, "scenario", None) is None
+                    and not getattr(args, "no_ramp", False)):
+                session.ramp_s = bl.START_RAMP_S  # the duty reached over 0.1 s (the start current, 2026-11-30)
             if session.bench is not None and session.bench.duty_max is not None:
                 session.duty_max = (session.bench.duty_max if AXES[args.axis] >= 2
                                     else min(session.duty_max, session.bench.duty_max))

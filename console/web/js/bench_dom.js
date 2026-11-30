@@ -101,7 +101,7 @@ function buildPage() {
           el("div", { class: "bn-row", id: "bn-window-row" }, num("bn-win-lo", "창 아래", "0.01"),
             num("bn-win-hi", "창 위", "0.01"), el("span", { class: "hint", id: "bn-win-unit" })),
           bypassRow,
-          el("div", { class: "bn-row" }, setup)),
+          el("div", { class: "bn-row" }, check("bn-ramp-off", T.rampOff), setup)),
         el("div", { class: "bn-advice warn", id: "bn-advice", hidden: true }),
         el("div", { class: "bn-row" },
           el("button", { class: "btn primary", id: "bn-start", type: "button", text: T.start }),
@@ -153,7 +153,7 @@ function form(m) {
     count_sign: v("bn-count-sign"), same_setup: c("bn-same-setup"),
     window_lo: v("bn-win-lo"),
     window_hi: v("bn-win-hi"), checks_on: Object.keys(BYPASS).filter((n) => c(`bn-bp-${n}`)),
-    physical_setup: v("bn-setup"),
+    physical_setup: v("bn-setup"), ramp_off: c("bn-ramp-off"),
     units: m?.session?.welcome?.bench_units ?? null, // the wheels' MT units (shown only; the back end reads its own)
   };
 }

@@ -187,6 +187,19 @@ def auto_bench_bypass(axis: int, source: int, checks_on=()) -> tuple[str, ...]:
     return tuple(n for n in names if n not in keep)
 
 
+START_RAMP_S = 0.1  # a steering or lift duty run reaches its duty over this (user 2026-11-30: the start current)
+
+
+def ramped_e4(duty_e4: int, elapsed_s: float, ramp_s: float) -> int:
+    """The duty a run starting ``elapsed_s`` ago sends under a linear start ramp of ``ramp_s`` (0: none): never zero
+    for a non-zero duty (the run's first command stays its first non-zero), the full duty from ``ramp_s`` on."""
+    if ramp_s <= 0 or duty_e4 == 0 or elapsed_s >= ramp_s:
+        return duty_e4
+    frac = max(0.0, elapsed_s) / ramp_s
+    v = int(round(duty_e4 * frac))
+    return v if v != 0 else (1 if duty_e4 > 0 else -1)
+
+
 def auto_limits(duty: float | None, seconds: float | None) -> tuple[float | None, float | None]:
     """The run axis's BENCH_SET limits from the run itself (user 2026-11-30: no limit fields): its duty (a hold's cap)
     rounded up to the wire's 1e-4, and its time plus the tool's margin and half a second, within the board's
