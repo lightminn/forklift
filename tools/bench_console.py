@@ -1018,7 +1018,9 @@ class BenchConsole:
         """The first value of a steering or lift sample outside the user's window (range on), None if none (the CLI's
         inclusive bounds)."""
         a = r.ask
-        if a.axis < 2 or a.range_off or a.window is None:  # no window given: no window stop (user 2026-11-30)
+        # a window given stops the run whether the range is bypassed or not, as the CLI's (Codex r1 P2-3); none, no
+        # window stop (user 2026-11-30)
+        if a.axis < 2 or a.window is None:
             return None
         kinv = "kth_invalid" in a.bench.names  # plan 4.6 decision 5: NaN skipped, a finite value keeps its bounds
         for st, _rx in states:
@@ -1113,7 +1115,7 @@ class BenchConsole:
                 self._refuse(r, "previous_result_not_recorded", now)
                 return
         a = r.ask
-        if a.axis >= 2 and not a.range_off and a.window is not None:
+        if a.axis >= 2 and a.window is not None:
             v = st.steering_rad if a.axis == 2 else st.lift_m
             if bs.window_stop(v, a.window, kth_invalid_bypass="kth_invalid" in a.bench.names,
                               range_off=False) is not None:

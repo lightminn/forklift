@@ -3346,7 +3346,7 @@ def execute(args, bench: Bench) -> dict:
                     # run that was aborted or whose stop was not confirmed (Codex PR-2b P1-3, P2-2)
                     ext = judgement.empty_pass_fields(ext)
                 result["external"] = ext
-                result.update(conditions, cmd="commission", axis=args.axis, power_switch_in_hand=True,
+                result.update(conditions, cmd="commission", axis=args.axis, power_switch_in_hand=bool(getattr(args, "power_switch_in_hand", False)),
                               board_product=session.preflight_product)
             elif getattr(args, "scenario", None) is not None:
                 result = run_commission_scenario(bench, session, args.scenario, args.duty, args.limit_s,
@@ -3355,11 +3355,11 @@ def execute(args, bench: Bench) -> dict:
                 result["external"] = judgement.empty_pass_fields(verdict(args.scenario, {
                     "output_response_ms": args.output_response_ms, "stop_time_ms": args.stop_time_ms,
                     "stop_distance_mm": args.stop_distance_mm}))
-                result.update(conditions, cmd="commission", axis=args.axis, power_switch_in_hand=True,
+                result.update(conditions, cmd="commission", axis=args.axis, power_switch_in_hand=bool(getattr(args, "power_switch_in_hand", False)),
                               board_product=session.preflight_product)
             elif session.bench is not None and session.bench.hold_run:
                 result = run_hold(bench, session, args.seconds)
-                result.update(conditions, cmd="commission", axis=args.axis, power_switch_in_hand=True,
+                result.update(conditions, cmd="commission", axis=args.axis, power_switch_in_hand=bool(getattr(args, "power_switch_in_hand", False)),
                               board_product=session.preflight_product)
                 if session.bench_taken is not None:
                     result["bench_set"] = session.bench_taken
@@ -3397,7 +3397,8 @@ def execute(args, bench: Bench) -> dict:
                     # no sensor: no sign of any kind (partial-parts plan v4)
                     result["verdict"] = {"duty_sign_ok": None, "sensor_sign_ok": None, "suggested_duty_sign": None,
                                          "note": "sensorless"}
-                result.update(cmd="commission", axis=args.axis, power_switch_in_hand=True)
+                result.update(cmd="commission", axis=args.axis,
+                              power_switch_in_hand=bool(getattr(args, "power_switch_in_hand", False)))
         elif args.cmd == "step":
             result = run_step(bench, session, args.wheel, args.target)
         else:

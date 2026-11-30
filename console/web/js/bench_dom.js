@@ -11,7 +11,6 @@ import { BENCH_TEXT as T, benchDetailText } from "./profile.js";
 
 const VIEW = "bench";
 let mounted = null; // {rail, page, abort}
-const windows = {}; // each axis's last window, kept across axis changes (user 2026-11-30)
 
 const el = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -177,8 +176,8 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
         // window (user 2026-11-30), the source follows the axis
         const lo = document.getElementById("bn-win-lo");
         const hi = document.getElementById("bn-win-hi");
-        if (lo.dataset.axis) windows[lo.dataset.axis] = [lo.value, hi.value];
-        [lo.value, hi.value] = windows[ev.target.value] ?? ["", ""];
+        if (lo.dataset.axis) mounted.windows[lo.dataset.axis] = [lo.value, hi.value];
+        [lo.value, hi.value] = mounted.windows[ev.target.value] ?? ["", ""];
         lo.dataset.axis = ev.target.value;
         const srcSel = document.getElementById("bn-source");
         srcSel.dataset.list = "";
@@ -193,11 +192,11 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
         const box = document.getElementById(`bn-bp-${n}`);
         if (box) box.checked = false;
       }
-      // the KTH-invalid bit turned on: every measured field and the duty emptied (plan 4.6, A2 plan r1 P1)
-      if (id === "bn-bp-kth_invalid" && ev.target.checked) clearFields(clearedOnChange("kth_invalid"));
+      // the KTH-invalid bit turned on or off changes the source: the duty is typed again either way (Codex r1 P2-1)
+      if (id === "bn-bp-kth_invalid") clearFields(clearedOnChange("kth_invalid"));
       renderBench(m, { rejectText });
     }, opt);
-    mounted = { rail, page, abort, replies: 0 };
+    mounted = { rail, page, abort, replies: 0, windows: {} }; // windows: each axis's last window, this mount
     document.getElementById("bn-win-lo").dataset.axis = document.getElementById("bn-axis").value;
     renderBench(m, { rejectText });
   } else if (!want && mounted) {
@@ -258,10 +257,7 @@ export function renderBench(m, { rejectText }) {
   setText("bn-win-unit", f.axis === "M" ? "rad(조향)" : f.axis === "H" ? "m(승강)" : "");
   for (const [n, open] of Object.entries(fs.bypassOpen)) {
     const box = document.getElementById(`bn-bp-${n}`);
-    if (box) {
-      box.disabled = !open;
-      if (!open) box.checked = false;
-    }
+    if (box) box.disabled = !open; // kept ticked for the session; runFields sends the picked axis's only (r1 P2-2)
   }
   document.getElementById("bn-window-row").hidden = !fs.windowOpen;
   // B2: the hold, the stop and the sign rows follow the axis, the source and the mode
@@ -296,12 +292,10 @@ export function renderBench(m, { rejectText }) {
   const wheel = wheelTurns(f);
   setText("bn-stop-wheel", wheel === null ? "" : T.wheelTurns(wheel, units(f)?.measured === true));
   const measureBox = document.getElementById("bn-measure");
-  measureBox.disabled = !fs.measureOpen;
-  if (!fs.measureOpen) measureBox.checked = false; // never left on behind a stop typed (B2b r1 P2)
+  measureBox.disabled = !fs.measureOpen; // kept as ticked; runKind reads it only while it is open (user 2026-11-30)
   const sameBox = document.getElementById("bn-same-setup");
   const contradicts = ["coupled", "lifted"].includes(document.getElementById("bn-setup").value);
-  sameBox.disabled = contradicts || kind === "hold";
-  if (sameBox.disabled) sameBox.checked = false;
+  sameBox.disabled = contradicts || kind === "hold"; // kept as ticked; runFields sends it only when it applies
   const signed = kind !== "duty";
   document.getElementById("bn-sign-row").hidden = !signed;
   document.getElementById("bn-sign-hint").hidden = !signed;

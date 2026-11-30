@@ -103,8 +103,21 @@ def test_steering_runs_without_a_window_on_the_bench_path(model):
     # user 2026-11-30: the window is optional on a bench run -- none, the run ends by time and the board's limits
     b = model("--bench", "1")
     res = bringup.execute(args(axis="M", duty=0.12, seconds=1.0, bench_duty_max=0.25, observed="none"), b)
-    assert res["result"] != "refused", res
-    assert "--window" not in (res.get("why") or "")
+    assert res["result"] == "ok" and res["cleanup_confirmed"], res
+
+
+def test_a_bench_run_drives_with_no_prompt_and_no_confirmation_flag(model, monkeypatch):
+    # user 2026-11-30: no --yes, no --power-switch-in-hand -- a bench run never reads the terminal (Codex r1 P3)
+    def no_terminal(*_a, **_k):
+        raise AssertionError("the bench path read the terminal")
+
+    monkeypatch.setattr(bringup.sys.stdin, "readline", no_terminal, raising=False)
+    monkeypatch.setattr(bringup, "_tty_line", no_terminal)
+    b = model("--bench", "1")
+    res = bringup.execute(args(axis="M", duty=0.12, seconds=1.0, bench_duty_max=0.25, observed="none", yes=False,
+                               power_switch_in_hand=False), b)
+    assert res["result"] == "ok" and res["cleanup_confirmed"], res
+    assert res.get("power_switch_in_hand") is False
 
 
 def test_a_plain_arm_is_never_sent_to_the_bench_image(model):
