@@ -203,7 +203,7 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 
 - **벤치 확장(8 절, 2026-11-27, bench console plan A1a)**: 운영 `version` 3 은 그대로이고, 벤치 이미지 전용 메시지 셋(0x06·0x08·0x82)을 더했다. 그 세대는 제품 토큰 `bench5` 로 정한다. 다른 이미지는 이 type 을 모른다.
 - **벤치 확장 `bench6`(8 절, 2026-11-28, bench console plan 4.2 A1b-1)**: `source=kth`(M·H)·`stop_counts` 를 받고, `bench5` 가 비워 두던 `BENCH_STATE` 의 카운트·거리·증거 필드와 정지 사유 8–12 의 뜻을 채웠다. 예약 바이트는 `run_flags` 가 됐다. 메시지 길이와 배치는 같다.
-- **벤치 확장 `bench10`(8 절, 2026-11-30, 사용자 결정)**: 바이트 배치는 `bench9` 그대로이고 뜻이 하나 늘었다. `BENCH_SET.bypass` bit3 `progress_watch`(모든 축·원천 — 8.10)를 받는다. `bench9` 호스트·이미지는 서로 거부한다.
+- **벤치 확장 `bench10`(8 절, 2026-11-30, 사용자 결정)**: 바이트 배치는 `bench9` 그대로이고 뜻이 둘 늘었다. `BENCH_SET.bypass` bit3 `progress_watch`(모든 축·원천)와 bit4 `kth_zero`(KTH 0x0000 을 값 0 으로 읽음)를 받는다(8.10). `bench9` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench9`(8 절, 2026-11-29, bench console plan 4.6 A2)**: 바이트 배치는 `bench8` 그대로이고 뜻이 둘 늘었다. `BENCH_SET.bypass` bit2 `kth_invalid`(M·H, 원천 없음의 듀티 실행만 — 8.9)를 받고, `BENCH_STATE.run_flags` bit7 `res_kth_invalid_seen` 을 싣는다. `bench8` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench8`(8 절, 2026-11-28, bench console plan 4.5 A1c)**: 바이트 배치는 `bench7` 그대로이고 뜻만 늘었다. `source` 2 `mt`(L·R 바퀴의 증분 카운트, 상대)를 `BENCH_SET`·`BENCH_HOLD` 에서 받고, MT 실행의 `BENCH_STATE.raw_angle` 은 마지막으로 받아들인 MT 표본의 나이(ms)다. 벤치 이미지에서 바퀴 `gap`·`jump` 는 그 바퀴를 MT 로 측정하는 실행에서만 고장이고 그 밖에는 보고만 한다. `bench7` 호스트·이미지는 서로 거부한다(세대 토큰 정확 일치).
 - **벤치 확장 `bench7`(8 절, 2026-11-28, bench console plan 4.3 A1b-2)**: `BENCH_SET.mode` 2 `hold` 와 `BENCH_HOLD`(0x07, 48 바이트)를 더했다. `BENCH_STATE` 끝에 `deadband_entries`(u16)·`result_bypass`(u8)를 붙여 48 → 51 바이트가 됐고, `target` 을 채우며 `run_flags` bit5·bit6 에 결과 실행의 종류를 싣는다. `bench6` 호스트·이미지는 서로 거부한다.
@@ -253,7 +253,7 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 | `axis` | u8 | 0 L, 1 R, 2 M, 3 H — 이 실행에서 0 이 아닌 출력을 낼 수 있는 유일한 축 |
 | `source` | u8 | 0 없음, 1 `kth`(축 M·H 만: 그 축의 KTH 이동량 카운트, 8.3), 2 `mt`(bench8, 축 L·R 만: 그 바퀴의 증분 카운트, 8.8) |
 | `count_sign` | i8 | ±1, 듀티 부호와 카운트 증가 방향의 관계. 거리 실행의 목표 부호는 `count_sign` × 듀티 부호여야 한다 |
-| `bypass` | u32 | bit0 `steer_range`(M 범위 검사 끔, KTH 유효 검사는 유지), bit1 `lift_range`(H), bit2 `kth_invalid`(bench9, 8.9: 실행 축 M·H 의 KTH 유효 검사 끔, `source` 0 일 때만), bit3 `progress_watch`(bench10, 8.10: `no_progress` 끝 없음, 모든 축·원천). 나머지 비트는 0. 멈추는 쪽(과전류·전류센서·드라이버 결함·STOP/DISARM·명령 만료·IWDG·사이클 초과)은 비트가 없다 |
+| `bypass` | u32 | bit0 `steer_range`(M 범위 검사 끔, KTH 유효 검사는 유지), bit1 `lift_range`(H), bit2 `kth_invalid`(bench9, 8.9: 실행 축 M·H 의 KTH 유효 검사 끔, `source` 0 일 때만), bit3 `progress_watch`(bench10, 8.10: `no_progress` 끝 없음, 모든 축·원천), bit4 `kth_zero`(bench10, 8.10: KTH 0x0000 을 값 0 으로 읽음). 나머지 비트는 0. 멈추는 쪽(과전류·전류센서·드라이버 결함·STOP/DISARM·명령 만료·IWDG·사이클 초과)은 비트가 없다 |
 | `duty_max_e4[4]` | u16 ×4 | 축별 듀티 상한, 1…10000 |
 | `time_ms[4]` | u32 ×4 | 축별 연속 출력 시간 상한, 1…2147483 |
 | `stop_counts` | i32 | 거리 정지: 측정 축 카운트의 부호 있는 상대값, 0 = 없음. `source` `kth`·`mt` 일 때만, −2³¹ 은 받지 않음 |
@@ -404,4 +404,6 @@ hold 실행의 명령이다(계획 4.3 결정 2–8, 근거와 반례는 계획�
 - `BENCH_SET.bypass` bit3 `progress_watch` 는 모든 축·원천에서 받는다(원천 없음이면 뜻이 없을 뿐 거부하지 않는다).
 - 켜진 실행은 정지 사유 10 `no_progress` 로 끝나지 않는다. 위치 유지의 진행 감시, KTH·MT 거리 실행의 진행 감시와 역방향 정지(`DRIVE_BENCH_REVERSE_COUNTS`)가 모두 빠진다.
 - 그대로인 것: `kth_lost`, `kth_zero_suspect`(신뢰 표본 없이 감시 시간이 지난 경우 포함), 거리 도달·잠정, 시간 상한, 멈추는 쪽 전부(과전류·전류센서·드라이버 결함·STOP/DISARM·명령 만료·IWDG·사이클 초과).
-- `mcu_bypass`·`result_bypass` 에 bit3 이 그대로 실린다. 새 고정 벡터는 없다: 바이트 배치가 바뀌지 않았고, 비트값은 `bypass` u32 의 기존 인코딩을 따른다.
+- `BENCH_SET.bypass` bit4 `kth_zero`: KTH 0x0000 프레임을 다른 값과 똑같이 값 0 으로 읽는다. 잠정 카운트·`kth_zero_suspect`·첫 표본과 복구의 0x0000 예외가 모두 없다. ARM 전에는 그 SET 의 비트를 따른다(무장의 첫 표본). 진짜 손실 — `BENCH_KTH_GAP_US` 동안 셀 수 있는 프레임 없음, 속도 상한을 넘는 걸음 — 은 그대로 카운트를 잃는다.
+- 호스트 기본(벤치 콘솔·`bringup.py` 벤치 경로): 우회 목록을 따로 주지 않은 실행은 그 축의 소프트 감시를 모두 끈다(M·H: 범위·`progress_watch`·`kth_zero`, 원천 없음이면 `kth_invalid` 도 / L·R: `progress_watch` 와 호스트의 엔코더 조기 정지). 다시 켜는 것만 고른다(`--checks-on`, 화면 '고급'). 실행 축의 `duty_max`·`time_ms` 는 그 실행의 듀티(위치 유지면 상한)와 시간으로 채운다.
+- `mcu_bypass`·`result_bypass` 에 bit3·bit4 가 그대로 실린다. 새 고정 벡터는 없다: 바이트 배치가 바뀌지 않았고, 비트값은 `bypass` u32 의 기존 인코딩을 따른다.
