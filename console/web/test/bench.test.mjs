@@ -921,7 +921,9 @@ test("the bypasses stay after a start, and a hold field left behind a KTH-invali
 test("the board output limit: steering and lift start at 0.2, each axis keeps its last value (user 2026-11-30)", async () => {
   const { readFile } = await import("node:fs/promises");
   const src = await readFile(new URL("../js/bench_dom.js", import.meta.url), "utf8");
-  assert.match(src, /export const DUTY_MAX_DEFAULT = \{ M: "0\.2", H: "0\.2" \};/);
+  assert.match(src, /export const DUTY_MAX_DEFAULT = \{ M: "0\.3", H: "0\.3" \};/);
+  assert.match(src, /export const HOLD_CAP_DEFAULT = \{ M: "0\.25", H: "0\.25" \};/); // under the board limit
+  assert.match(src, /mounted\.holdCap\[lo\.dataset\.axis\] = document\.getElementById\("bn-hold-cap"\)\.value;/);
   assert.match(src, /mounted\.dutyMax\[lo\.dataset\.axis\] = dmax\.value;/);
   assert.match(src, /dmax\.value = mounted\.dutyMax\[ev\.target\.value\] \?\? DUTY_MAX_DEFAULT\[ev\.target\.value\] \?\? "";/);
   // the field goes out as typed: 0.2 on M is sent, and a steering duty up to it passes the page

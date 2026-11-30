@@ -26,7 +26,12 @@ export function noteLeaseButton(hadLease, nowMs = Date.now()) {
 }
 // the board output limit a steering or lift run starts with: 0.2 (the M bench motor starts negative between 0.15 and
 // 0.2, 2026-11-30 record); a wheel's stays empty (the image's own). Changed freely, never confirmed (user 2026-11-30)
-export const DUTY_MAX_DEFAULT = { M: "0.2", H: "0.2" };
+export const DUTY_MAX_DEFAULT = { M: "0.3", H: "0.3" };
+// the hold's output cap a steering or lift hold starts with: 0.25, past the M bench motor's cogging at 0.12-0.15
+// (2026-11-30 gui_1130d, 11-27 '0.12 sticks, 0.20 smooth'); the board limit above leaves it room. A wheel's stays empty
+// (the back end's 0.15). No minimum output is set: a 0.2 floor kicks every small correction (the 0.2 oscillation that
+// latched TSD on 2026-11-30)
+export const HOLD_CAP_DEFAULT = { M: "0.25", H: "0.25" };
 
 const el = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -205,6 +210,7 @@ export function syncBench(m, { showView, pressStop, rejectText, requestLease }) 
         if (lo.dataset.axis) {
           mounted.windows[lo.dataset.axis] = [lo.value, hi.value];
           mounted.dutyMax[lo.dataset.axis] = dmax.value;
+          mounted.holdCap[lo.dataset.axis] = document.getElementById("bn-hold-cap").value;
           mounted.runs[lo.dataset.axis] = [keep(duty), keep(secs)];
         }
         // the duty and the time: each axis's last, RUN_DEFAULTS the first time (user 2026-11-30)
@@ -214,6 +220,8 @@ export function syncBench(m, { showView, pressStop, rejectText, requestLease }) 
         [lo.value, hi.value] = mounted.windows[ev.target.value] ?? ["", ""];
         // the board output limit: each axis's last value, steering and lift starting at 0.2 (user 2026-11-30)
         dmax.value = mounted.dutyMax[ev.target.value] ?? DUTY_MAX_DEFAULT[ev.target.value] ?? "";
+        document.getElementById("bn-hold-cap").value =
+          mounted.holdCap[ev.target.value] ?? HOLD_CAP_DEFAULT[ev.target.value] ?? "";
         lo.dataset.axis = ev.target.value;
         const srcSel = document.getElementById("bn-source");
         srcSel.dataset.list = "";
@@ -233,7 +241,8 @@ export function syncBench(m, { showView, pressStop, rejectText, requestLease }) 
       renderBench(m, { rejectText });
     }, opt);
     // windows, dutyMax: each axis's last window and board output limit, this mount
-    mounted = { rail, page, abort, replies: 0, windows: {}, dutyMax: {}, runs: {}, requestLease, leaseAskMs: null,
+    mounted = { rail, page, abort, replies: 0, windows: {}, dutyMax: {}, holdCap: {}, runs: {}, requestLease,
+      leaseAskMs: null,
       leaseInFlight: false };
     document.getElementById("bn-duty").value = RUN_DEFAULTS.duty;
     document.getElementById("bn-seconds").value = RUN_DEFAULTS.seconds;
@@ -249,6 +258,7 @@ export function syncBench(m, { showView, pressStop, rejectText, requestLease }) 
     const axis0 = document.getElementById("bn-axis").value;
     document.getElementById("bn-win-lo").dataset.axis = axis0;
     document.getElementById("bn-duty-max").value = DUTY_MAX_DEFAULT[axis0] ?? "";
+    document.getElementById("bn-hold-cap").value = HOLD_CAP_DEFAULT[axis0] ?? "";
     renderBench(m, { rejectText });
   } else if (!want && mounted) {
     const wasShown = !mounted.page.hidden;
