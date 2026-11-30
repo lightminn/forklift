@@ -2123,7 +2123,7 @@ static void bench_set_refusals(void)
         case 2: b.axis = 4; break;
         case 3: b.source = 2; break; /* mt: A1c */
         case 4: b.count_sign = 0; break;
-        case 5: b.bypass = 1u << 5; break; /* bench10 took bits 3 and 4 */
+        case 5: b.bypass = 1u << 6; break; /* bench10 took bits 3 and 4, bench11 bit 5 */
         case 6: b.stop_counts = 5; break; /* distance stop: A1b */
         case 7: b.duty_max_e4[2] = 0; break;
         case 8: b.duty_max_e4[2] = 10001; break;
@@ -3555,6 +3555,64 @@ static void bench_kth_zero_bit_stays_on_its_axis_and_set(void)
     CHECK((d.kth_bits[1] & BENCH_KTH_TRUSTED) == 0u);
 }
 
+/* bench11: the bench image writes CONFIG1 = TSD_RETRY and reads it back at initialisation */
+static void bench_driver_config1_has_tsd_retry(void)
+{
+    boot_with(mod_bench);
+    for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
+        CHECK_EQ_U(regs[ch][DRV8244_REG_CONFIG1], DRV8244_CONFIG1_BENCH);
+    }
+}
+
+/* bench11: with the driver-fault bit an nFAULT during the run is reported, the run goes on, and nothing is latched
+   after it either; without the bit the same nFAULT latches FAULT */
+static void bench_driver_fault_bit_reports_without_latching(void)
+{
+    boot_with(mod_bench);
+    kraw(0, 1000);
+    ticks(3);
+    link_bench_set b = bench_defaults(176, DRIVE_CH_M);
+    b.bypass = DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_DRIVER_FAULT;
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    send(bench_arm_msg(11, 176, echo_now()));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    cm(0);
+    cm(1000);
+    in.nfault_low[DRIVE_CH_M] = true; /* the chip cuts its outputs on TSD */
+    ticks(5);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK((d.fault_flags & DRIVE_FAULT_DRIVER(DRIVE_CH_M)) != 0u); /* reported */
+    CHECK((d.latched & DRIVE_FAULT_DRIVER(DRIVE_CH_M)) == 0u);     /* never latched */
+    in.nfault_low[DRIVE_CH_M] = false; /* cooled: the chip re-enables itself */
+    ticks(2);
+    CHECK((d.fault_flags & DRIVE_FAULT_DRIVER(DRIVE_CH_M)) == 0u);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    /* the window lasts to the next ARM: a DISARM before any drive keeps it (Codex P2-2) */
+    send(simple(LINK_DISARM, 40));
+    ticks(3);
+    in.nfault_low[DRIVE_CH_M] = true;
+    ticks(3);
+    CHECK(d.mode != DRIVE_MODE_FAULT);
+    CHECK((d.latched & DRIVE_FAULT_DRIVER(DRIVE_CH_M)) == 0u);
+    /* but the chip's own SPI_ERR still latches (Codex P2-1) */
+    d.driver_status[DRIVE_CH_M] = DRV8244_ST_FAULT | DRV8244_ST_SPI_ERR;
+    tick();
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    in.nfault_low[DRIVE_CH_M] = false;
+    /* without the bit: FAULT */
+    boot_with(mod_bench);
+    kraw(0, 1000);
+    ticks(3);
+    CHECK(bench_arm_run(177, DRIVE_CH_M, 0));
+    cm(0);
+    cm(1000);
+    in.nfault_low[DRIVE_CH_M] = true;
+    ticks(2);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    in.nfault_low[DRIVE_CH_M] = false;
+}
+
 /* bench10: a stalled KTH distance run and a wrong-way one go on with the bit; the distance still stops the run */
 static void bench_progress_bypass_keeps_a_distance_run(void)
 {
@@ -3758,6 +3816,8 @@ static void bench_hold_tests(void)
     bench_progress_bypass_keeps_a_distance_run();
     bench_kth_zero_bit_reads_zero_as_a_value();
     bench_kth_zero_bit_stays_on_its_axis_and_set();
+    bench_driver_config1_has_tsd_retry();
+    bench_driver_fault_bit_reports_without_latching();
     hold_skipped_read_counts_once();
     hold_time_limit_stops();
     hold_blocked_is_its_axis_only();
@@ -4462,7 +4522,7 @@ static void kinv_pairs(void)
         CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE); /* a source-none duty run, with or without the range bit */
     }
     b = bench_defaults(1, DRIVE_CH_M);
-    b.bypass = 1u << 5; /* bench10 took bits 3 (the progress watch) and 4 (KTH 0x0000 as a value) */
+    b.bypass = 1u << 6; /* bench10 took bits 3 and 4, bench11 bit 5 (the driver fault reported only) */
     send(bench_set_msg(10, b));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE); /* still no unknown bit */
 }

@@ -13,7 +13,8 @@ export const COUNTS_MAX = 2 ** 31 - 1; // a distance in counts: 1 .. 2^31-1 (pla
 // every check a bench run turns off by default (user 2026-11-30) and the axes it applies to -- the bench10 image's
 // BENCH_SET bits, then the host's own; a box ticked under 고급 keeps that check ON for the run (checks_on)
 export const BYPASS = { steer_range: ["M"], lift_range: ["H"], kth_invalid: ["M", "H"],
-  progress_watch: ["L", "R", "M", "H"], kth_zero: ["M", "H"], enc_stuck: ["L", "R"], enc_polarity: ["L", "R"] };
+  progress_watch: ["L", "R", "M", "H"], kth_zero: ["M", "H"], driver_fault: ["L", "R", "M", "H"],
+  enc_stuck: ["L", "R"], enc_polarity: ["L", "R"] };
 export const HOST_BYPASS = ["enc_stuck", "enc_polarity"]; // never a BENCH_SET bit: the early stop leaves them out
 export const GRAPH_WINDOW_MS = 10000;
 export const HOLD_TARGETS = ["zero", "here", "abs", "rel"];
@@ -231,6 +232,12 @@ export function runFields(form) {
     else fields.window = [lo, hi];
   }
   if (typeof form.physical_setup === "string" && form.physical_setup) fields.physical_setup = form.physical_setup;
+  // the trapezoid's up and down time (고급): empty, the default |duty|/0.5 s; 0, none
+  const rampS = num(form.ramp_s);
+  if (kind !== "hold") { // a hold has no trapezoid: a value left in the field never blocks it (Codex P3)
+    if (Number.isNaN(rampS) || (rampS !== null && rampS < 0)) problems.push("ramp_s");
+    else if (rampS !== null) fields.ramp_s = rampS;
+  }
   return { fields, problems };
 }
 

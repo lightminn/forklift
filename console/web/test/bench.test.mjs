@@ -894,7 +894,7 @@ test("no limit fields; a hold's cap starts at 0.25 on every axis and each axis k
   const { readFile } = await import("node:fs/promises");
   const src = await readFile(new URL("../js/bench_dom.js", import.meta.url), "utf8");
   assert.doesNotMatch(src, /bn-duty-max|bn-time-max/); // the back end fills the limits from the run
-  assert.match(src, /export const HOLD_CAP_DEFAULT = \{ L: "0\.25", R: "0\.25", M: "0\.25", H: "0\.25" \};/);
+  assert.match(src, /export const HOLD_CAP_DEFAULT = \{ L: "0\.15", R: "0\.15", M: "0\.15", H: "0\.15" \};/);
   assert.match(src, /mounted\.holdCap\[lo\.dataset\.axis\] = document\.getElementById\("bn-hold-cap"\)\.value;/);
   assert.match(src, /el\("details", \{ id: "bn-adv" \}/); // gains, window, checks and setup folded under 고급
   assert.doesNotMatch(src, /\.open = true|open: true/); // folded by default
@@ -939,6 +939,16 @@ test("the page takes a free lease by itself, once every 3 s, never one another c
   assert.equal(shouldTakeLease({ ...base, shown: false }), false);
   assert.equal(shouldTakeLease({ ...base, state: { lease: null, session_epoch: 6 } }), false);
   assert.deepEqual(RUN_DEFAULTS, { duty: "0.1", seconds: "1" });
+});
+
+test("the trapezoid's time: empty is the default, a number under 고급 goes out, a bad one is a problem (2026-11-30)", () => {
+  assert.equal("ramp_s" in runFields({ axis: "M", duty: "0.2", seconds: "1" }).fields, false);
+  assert.equal(runFields({ axis: "L", duty: "0.5", seconds: "3", ramp_s: "2" }).fields.ramp_s, 2);
+  assert.equal(runFields({ axis: "M", duty: "0.2", seconds: "1", ramp_s: "0" }).fields.ramp_s, 0); // off
+  assert.ok(runFields({ axis: "M", duty: "0.2", seconds: "1", ramp_s: "-1" }).problems.includes("ramp_s"));
+  assert.deepEqual(runFields({ axis: "M", seconds: "2", mode: "hold", hold_target: "here", ramp_s: "-1" }).problems, []);
+  assert.ok(BENCH_TEXT.rampS.includes("0.5"));
+  assert.ok(BENCH_TEXT.problems.ramp_s);
 });
 
 test("an empty clear cause goes out as the default text, never a page refusal (user 2026-11-30)", async () => {

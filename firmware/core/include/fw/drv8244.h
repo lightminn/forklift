@@ -8,6 +8,7 @@
 #define DRV8244_REG_FAULT_SUMMARY 0x01u
 #define DRV8244_REG_STATUS1 0x02u
 #define DRV8244_REG_COMMAND 0x08u
+#define DRV8244_REG_CONFIG1 0x0Au /* SLVSG24C 8.6.1.7: bit3 OCP_RETRY, bit2 TSD_RETRY, bit1 VMOV_RETRY; reset 10h */
 #define DRV8244_REG_CONFIG3 0x0Cu
 #define DRV8244_REG_CONFIG4 0x0Du
 
@@ -26,6 +27,13 @@ bool drv8244_response_valid(uint16_t sdo);
 uint8_t drv8244_status_byte(uint16_t sdo);
 /* The output mapping assumes PH/EN mode: CONFIG3.S_MODE must be 00b. */
 bool drv8244_config3_valid(uint8_t config3);
+#if defined(FW_CORE_BENCH)
+/* bench11 (user 2026-11-30): a CONFIG1 value the next initialisation writes and reads back after CONFIG4 (0: none,
+   CONFIG1 left at its reset value). The bench image sets TSD_RETRY so a driver that overheats re-enables itself once
+   it has cooled 30 C instead of latching. */
+#define DRV8244_CONFIG1_BENCH 0x14u /* SSC_DIS 1 (its reset value) | TSD_RETRY */
+void drv8244_set_config1(uint8_t config1);
+#endif
 
 typedef struct {
     uint8_t step;

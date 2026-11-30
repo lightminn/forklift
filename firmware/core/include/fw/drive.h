@@ -62,8 +62,9 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_FAULT_COMMISSION_TIME_LIMIT (1u << 24)       /* v2 */
 
 /* Bench extension (contract section 8, bench console plan A1): the checks a BENCH_SET may turn off for one
-   run. The stopping side (overcurrent, current sense, driver faults, STOP/DISARM, command expiry, IWDG,
-   cycle overrun) has no bit and never will. */
+   run. The stopping side (overcurrent, current sense, driver SPI faults, STOP/DISARM, command expiry, IWDG,
+   cycle overrun) has no bit. bench11's driver_fault bit only decides whether a driver's own nFAULT (the chip has
+   already cut its outputs) latches FAULT (user 2026-11-30). */
 #define DRIVE_BENCH_STEER_RANGE (1u << 0) /* M: the steering joint range (KTH validity stays) */
 #define DRIVE_BENCH_LIFT_RANGE (1u << 1)  /* H: the lift joint range (KTH validity stays) */
 /* bench9 (plan 4.6 A2): M or H, the run axis's KTH validity -- a source-none duty run only (nothing measured by
@@ -77,9 +78,13 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
    kth_zero_suspect, no first-sample or recovery exception); a real loss -- no countable frame for BENCH_KTH_GAP_US or a
    step past the speed bound -- still loses the count. Taken from the SET before the ARM too (the ARM's first sample) */
 #define DRIVE_BENCH_KTH_ZERO (1u << 4)
+/* bench11 (user 2026-11-30): a driver's nFAULT is reported, never latched into FAULT, from this run's ARM until the
+   next one -- with CONFIG1.TSD_RETRY the chip cuts its own outputs while it is hot and re-enables them once cooled, so
+   nobody has to clear a fault. A driver's SPI fault (no valid answer) still latches */
+#define DRIVE_BENCH_DRIVER_FAULT (1u << 5)
 #define DRIVE_BENCH_KNOWN                                                                                \
     (DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_LIFT_RANGE | DRIVE_BENCH_KTH_INVALID | DRIVE_BENCH_PROGRESS_WATCH | \
-     DRIVE_BENCH_KTH_ZERO)
+     DRIVE_BENCH_KTH_ZERO | DRIVE_BENCH_DRIVER_FAULT)
 #define DRIVE_BENCH_MODE_DUTY 1u
 #define DRIVE_BENCH_MODE_HOLD 2u /* bench7 (plan 4.3 A1b-2): source kth, axis M or H, no stop_counts */
 #define DRIVE_BENCH_SOURCE_NONE 0u
@@ -335,6 +340,8 @@ typedef struct drive {
     uint64_t kth_lo[2];
     bool kth_lo_known[2];
     uint32_t res_bypass;
+    uint32_t bench_drv_live; /* bench11: driver nFAULT bits reported, not latched, under DRIVE_BENCH_DRIVER_FAULT */
+    bool bench_drv_report;   /* bench11: the last BENCH_ARM carried DRIVE_BENCH_DRIVER_FAULT (kept until the next) */
     bool run_kinv_seen; /* bench9: the KTH-invalid bypass applied while the run axis was invalid (decision 3) */
     /* the motor output report of this tick, widened (decision 6); without a HAL report the core's own writes */
     int16_t pwm_applied[DRIVE_CH_COUNT];

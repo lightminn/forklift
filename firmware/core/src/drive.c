@@ -349,6 +349,9 @@ static void start_driver_init(drive *d, bool after_clear)
     d->init_sdo = 0;
     d->spi_pending = false;
     d->spi_inflight = false; /* its late answer carries an old tag and is dropped */
+#if defined(FW_CORE_BENCH)
+    drv8244_set_config1(BENCH(d->cfg) ? DRV8244_CONFIG1_BENCH : 0u); /* bench11: TSD retry on the bench image */
+#endif
     drv8244_init_start(&d->ini, (uint32_t)d->time_us, d->cfg->driver_wake_us);
 }
 
@@ -406,8 +409,12 @@ static void step_driver_init(drive *d, const drive_inputs *in)
         }
     }
     if (stuck) {
+#if defined(FW_CORE_BENCH)
+        if (d->init_after_clear && !(BENCH(d->cfg) && d->bench_drv_report)) {
+#else
         if (d->init_after_clear) {
-            d->latched |= stuck;
+#endif
+            d->latched |= stuck; /* bench11: a hot driver under the report window just retries until it cools */
         }
         driver_init_failed(d);
         return;
@@ -953,6 +960,9 @@ static void refresh_flags(drive *d)
     if (!d->drivers_ready) {
         live |= DRIVE_FAULT_DRIVER_NOT_READY;
     }
+#if defined(FW_CORE_BENCH)
+    live |= d->bench_drv_live; /* bench11: reported, never latched */
+#endif
     d->fault_flags = d->latched | live;
 }
 
@@ -1365,6 +1375,21 @@ void drive_begin(drive *d, const drive_inputs *in)
                 bits |= DRIVE_FAULT_DRIVER(ch);
             }
         }
+#if defined(FW_CORE_BENCH)
+        /* bench11: from an ARM with the driver-fault bit to the next ARM, nFAULT is reported only -- unless the chip's
+           own status says SPI_ERR, a communication fault that still latches (Codex P2-1) */
+        d->bench_drv_live = 0;
+        if (BENCH(d->cfg) && d->bench_drv_report) {
+            uint32_t spi_err = 0;
+            for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
+                if ((d->driver_status[ch] & DRV8244_ST_SPI_ERR) != 0u) {
+                    spi_err |= DRIVE_FAULT_DRIVER(ch);
+                }
+            }
+            d->bench_drv_live = bits & ~spi_err;
+            bits &= spi_err;
+        }
+#endif
         if (bits) {
             enter_fault(d, bits);
         }
@@ -1931,6 +1956,7 @@ static void handle_bench_arm(drive *d, const link_msg *m)
     d->run_source = d->bset.source;
     d->run_drive = DRIVE_BENCH_RUN_PREP;
     d->run_bypass = d->bset.bypass;
+    d->bench_drv_report = (d->bset.bypass & DRIVE_BENCH_DRIVER_FAULT) != 0u; /* bench11: until the next ARM */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         d->run_duty_max_e4[ch] = d->bset.duty_max_e4[ch];
         d->run_time_ms[ch] = d->bset.time_ms[ch];

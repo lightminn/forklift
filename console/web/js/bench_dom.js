@@ -30,7 +30,7 @@ export function noteLeaseButton(hadLease, nowMs = Date.now()) {
 // (2026-11-30 gui_1130d, 11-27 '0.12 sticks, 0.20 smooth'); the board limit above leaves it room. A wheel's stays empty
 // (the back end's 0.15). No minimum output is set: a 0.2 floor kicks every small correction (the 0.2 oscillation that
 // latched TSD on 2026-11-30)
-export const HOLD_CAP_DEFAULT = { L: "0.25", R: "0.25", M: "0.25", H: "0.25" };
+export const HOLD_CAP_DEFAULT = { L: "0.15", R: "0.15", M: "0.15", H: "0.15" }; // the M bench tune (2026-11-30)
 // a hold's output cap on every axis, 0.25 (user 2026-11-30); the board's limits follow the run (no limit fields)
 
 const el = (tag, attrs = {}, ...kids) => {
@@ -101,7 +101,7 @@ function buildPage() {
           el("div", { class: "bn-row", id: "bn-window-row" }, num("bn-win-lo", "창 아래", "0.01"),
             num("bn-win-hi", "창 위", "0.01"), el("span", { class: "hint", id: "bn-win-unit" })),
           bypassRow,
-          el("div", { class: "bn-row" }, setup)),
+          el("div", { class: "bn-row" }, num("bn-ramp-s", T.rampS, "0.1"), setup)),
         el("div", { class: "bn-advice warn", id: "bn-advice", hidden: true }),
         el("div", { class: "bn-row" },
           el("button", { class: "btn primary", id: "bn-start", type: "button", text: T.start }),
@@ -153,7 +153,7 @@ function form(m) {
     count_sign: v("bn-count-sign"), same_setup: c("bn-same-setup"),
     window_lo: v("bn-win-lo"),
     window_hi: v("bn-win-hi"), checks_on: Object.keys(BYPASS).filter((n) => c(`bn-bp-${n}`)),
-    physical_setup: v("bn-setup"),
+    physical_setup: v("bn-setup"), ramp_s: v("bn-ramp-s"),
     units: m?.session?.welcome?.bench_units ?? null, // the wheels' MT units (shown only; the back end reads its own)
   };
 }

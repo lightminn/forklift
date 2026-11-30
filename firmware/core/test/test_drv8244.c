@@ -23,6 +23,11 @@ static void frames(void)
 }
 
 /* Runs the sequencer with a well-behaved device; returns the frames it sent. */
+#if defined(FW_CORE_BENCH)
+/* bench11: with a CONFIG1 value set the sequence writes it after CONFIG4's check and reads it back before CLR_FLT */
+static void test_config1_written_and_read_back(void);
+#endif
+
 static int run_sequence(uint32_t t0, uint8_t config3, uint8_t config4, uint16_t *sent, int max,
                         int corrupt_at, drv8244_init *ini)
 {
@@ -100,8 +105,31 @@ static void bad_status_fails(void)
     CHECK(!ini.done);
 }
 
+#if defined(FW_CORE_BENCH)
+static void test_config1_written_and_read_back(void)
+{
+    drv8244_init ini;
+    uint16_t sent[16] = {0};
+    drv8244_set_config1(DRV8244_CONFIG1_BENCH);
+    int n = run_sequence(0, 0x40, 0x04, sent, 16, -1, &ini);
+    drv8244_set_config1(0);
+    CHECK(ini.done && !ini.failed);
+    CHECK_EQ_I(n, 10); /* unlock, CONFIG3, CONFIG4, two reads, CONFIG1, its read, CLR_FLT, lock, FAULT_SUMMARY */
+    CHECK_EQ_U(sent[5], drv8244_write_frame(DRV8244_REG_CONFIG1, DRV8244_CONFIG1_BENCH));
+    CHECK_EQ_U(sent[6], drv8244_read_frame(DRV8244_REG_CONFIG1));
+    CHECK_EQ_U(sent[7], drv8244_write_frame(DRV8244_REG_COMMAND, 0x88u)); /* CLR_FLT after it */
+    uint16_t plain[16] = {0};
+    drv8244_init ini2;
+    int m = run_sequence(0, 0x40, 0x04, plain, 16, -1, &ini2); /* no CONFIG1 set: the sequence as before */
+    CHECK(ini2.done && m == n - 2);
+}
+#endif
+
 int main(void)
 {
+#if defined(FW_CORE_BENCH)
+    test_config1_written_and_read_back();
+#endif
     frames();
     sequence(0);
     sequence(0xFFFFFF00u); /* MCU clock wraps during the wake wait */
