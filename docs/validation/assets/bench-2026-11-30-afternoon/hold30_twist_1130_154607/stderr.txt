@@ -1,0 +1,1 @@
+commission: will ARM and drive axis M at duty 0.25 for at most 30.0 s (window None, checks off: ['bench:steer_range']).

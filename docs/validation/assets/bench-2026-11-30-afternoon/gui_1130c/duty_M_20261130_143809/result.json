@@ -1,0 +1,63 @@
+{
+ "t": "bench_result",
+ "request_id": "bench-bench_run-f7191faffb5448-32437",
+ "run": "duty_M_20261130_143809",
+ "record": "/home/zetin/bench_runs/gui_1130c/duty_M_20261130_143809",
+ "axis": "M",
+ "duty": 0.2,
+ "seconds": 30.0,
+ "closed": "no_drive",
+ "run_id": null,
+ "bench_set": null,
+ "stop_reason": null,
+ "aborted": "latched:FAULT",
+ "cleanup_confirmed": false,
+ "previous_result": null,
+ "bypass_mcu": [],
+ "bypass_host": [],
+ "bypass_host_asked": [],
+ "not_for_gate": true,
+ "physical_setup": null,
+ "peak_current_ma": [
+  0,
+  0,
+  0,
+  0
+ ],
+ "final": {
+  "mode": "FAULT",
+  "duty_e4": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "kind": "duty",
+ "board_cause": null,
+ "source": "none",
+ "units": null,
+ "cleanup": "unconfirmed",
+ "advisories": [
+  "kth_invalid_bypassed"
+ ],
+ "range_mark": null,
+ "notes": [],
+ "late_aborts": [],
+ "kth_invalid_seen": null,
+ "verdict": {
+  "run_cleanup": {
+   "ok": false,
+   "why": [
+    "no_drive",
+    "aborted:latched:FAULT",
+    "cleanup_unconfirmed",
+    "last_mode:FAULT",
+    "faults:DRIVER_FAULT_M"
+   ],
+   "labels": []
+  }
+ },
+ "record_errors": 0,
+ "record_complete": true
+}

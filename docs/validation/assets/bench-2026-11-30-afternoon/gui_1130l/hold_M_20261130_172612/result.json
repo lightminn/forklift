@@ -1,0 +1,131 @@
+{
+ "t": "bench_result",
+ "request_id": "bench-bench_run-b1679746b61a08-2086459.6000000238",
+ "run": "hold_M_20261130_172612",
+ "record": "/home/zetin/bench_runs/gui_1130l/hold_M_20261130_172612",
+ "axis": "M",
+ "duty": 0.3,
+ "seconds": 60.0,
+ "closed": "no_drive",
+ "run_id": 2539509743,
+ "bench_set": null,
+ "stop_reason": null,
+ "aborted": "bench_set_not_taken:STALE_ECHO",
+ "cleanup_confirmed": false,
+ "previous_result": {
+  "t": "bench_previous_result",
+  "boot_id": 546572957,
+  "run_id": 289479158,
+  "stop_reason": "command_timeout",
+  "kind": "hold",
+  "axis": "M",
+  "source": 1,
+  "blocked": 0,
+  "distance_confirm": 0,
+  "run_flags": 32,
+  "distance_ref": 66818,
+  "cut_position": 66792,
+  "end_evidence_age_ms": 0,
+  "result_bypass": [
+   "kth_zero",
+   "progress_watch",
+   "steer_range"
+  ],
+  "target": 66818,
+  "deadband_entries": 121,
+  "measure": {
+   "moved": -26,
+   "status": "confirmed"
+  },
+  "hold_verdict": {
+   "result": "undecidable",
+   "why": [
+    "\ud310\uc815 \ubd88\uac00(\uc124\uc815\u00b7\ud45c\ubcf8 \uc5c6\uc74c)"
+   ]
+  }
+ },
+ "bypass_mcu": [],
+ "bypass_host": [],
+ "bypass_host_asked": [],
+ "not_for_gate": true,
+ "physical_setup": null,
+ "peak_current_ma": [
+  262,
+  258,
+  195,
+  143
+ ],
+ "final": {
+  "mode": "DISARMED",
+  "duty_e4": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "kind": "hold",
+ "board_cause": null,
+ "source": "kth",
+ "units": null,
+ "cleanup": "unconfirmed",
+ "advisories": [],
+ "range_mark": "not_applicable",
+ "notes": [],
+ "late_aborts": [],
+ "bench_result": {
+  "confirmed": false
+ },
+ "start": null,
+ "rest": {
+  "result": "unconfirmed",
+  "why": "no_sample"
+ },
+ "hold": {
+  "settings": {
+   "target": "here",
+   "kp": 0.5,
+   "ki": 0.0,
+   "kd": 0.02,
+   "deadband": 30,
+   "min_duty": 0.12,
+   "cap": 0.3,
+   "count_sign": 1,
+   "source": 1,
+   "cpr": 4096
+  },
+  "verdict": {
+   "result": "undecidable",
+   "why": [
+    "no_result"
+   ]
+  },
+  "entries": {
+   "max_lower": 0,
+   "warned": false,
+   "unknown": false,
+   "total": null,
+   "unknown_ranges": [],
+   "label": null
+  },
+  "pairs": 0,
+  "notes": [
+   "\ub4c0\ud2f0\ub294 \ud38c\uc6e8\uc5b4\uac00 \ub0b8 \uba85\ub839\uac12 \u2014 \uc2e4\uc81c PWM\u00b7\ube0c\ub9ac\uc9c0 \ucd9c\ub825\uc740 \ubbf8\ud655\uc778",
+   "\uc815\uc9c0 \ud3ed \ubbf8\uce21\uc815",
+   "\uad6c\uac04 \uc2dc\uc791 \uad00\uc131 \ud63c\uc785 \ubbf8\ud655\uc778"
+  ]
+ },
+ "verdict": {
+  "run_cleanup": {
+   "ok": false,
+   "why": [
+    "no_drive",
+    "aborted:bench_set_not_taken:STALE_ECHO",
+    "cleanup_unconfirmed"
+   ],
+   "labels": []
+  }
+ },
+ "record_errors": 0,
+ "record_complete": true
+}
