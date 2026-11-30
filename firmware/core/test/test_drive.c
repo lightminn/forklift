@@ -3588,6 +3588,18 @@ static void bench_driver_fault_bit_reports_without_latching(void)
     ticks(2);
     CHECK((d.fault_flags & DRIVE_FAULT_DRIVER(DRIVE_CH_M)) == 0u);
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    /* the window lasts to the next ARM: a DISARM before any drive keeps it (Codex P2-2) */
+    send(simple(LINK_DISARM, 40));
+    ticks(3);
+    in.nfault_low[DRIVE_CH_M] = true;
+    ticks(3);
+    CHECK(d.mode != DRIVE_MODE_FAULT);
+    CHECK((d.latched & DRIVE_FAULT_DRIVER(DRIVE_CH_M)) == 0u);
+    /* but the chip's own SPI_ERR still latches (Codex P2-1) */
+    d.driver_status[DRIVE_CH_M] = DRV8244_ST_FAULT | DRV8244_ST_SPI_ERR;
+    tick();
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    in.nfault_low[DRIVE_CH_M] = false;
     /* without the bit: FAULT */
     boot_with(mod_bench);
     kraw(0, 1000);

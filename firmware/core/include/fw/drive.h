@@ -341,6 +341,7 @@ typedef struct drive {
     bool kth_lo_known[2];
     uint32_t res_bypass;
     uint32_t bench_drv_live; /* bench11: driver nFAULT bits reported, not latched, under DRIVE_BENCH_DRIVER_FAULT */
+    bool bench_drv_report;   /* bench11: the last BENCH_ARM carried DRIVE_BENCH_DRIVER_FAULT (kept until the next) */
     bool run_kinv_seen; /* bench9: the KTH-invalid bypass applied while the run axis was invalid (decision 3) */
     /* the motor output report of this tick, widened (decision 6); without a HAL report the core's own writes */
     int16_t pwm_applied[DRIVE_CH_COUNT];

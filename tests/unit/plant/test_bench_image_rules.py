@@ -116,6 +116,16 @@ def test_the_models_product_line_is_read_under_a_deadline():
         os.close(r)
 
 
+def test_a_reported_only_driver_fault_is_no_verdict_failure():
+    from forklift_core.mcu_link.messages import FaultFlag
+    from forklift_core.plant import bench_session as bs
+
+    flags = FaultFlag.DRIVER_FAULT_M | FaultFlag.STEER_OUT_OF_RANGE
+    assert bs.unexpected_faults(flags, 2, ("steer_range", "driver_fault")) == ()  # bench11: reported, not latched
+    assert bs.unexpected_faults(flags, 2, ("steer_range",)) == ("DRIVER_FAULT_M",)  # kept on: counted
+    assert bs.unexpected_faults(FaultFlag.DRIVER_FAULT_L, 2, ("driver_fault",)) == ("DRIVER_FAULT_L",)  # not this axis
+
+
 def test_the_start_ramp_reaches_the_duty_over_its_time_and_never_sends_zero():
     assert bl.START_RAMP_S == 0.1
     assert bl.ramped_e4(2500, 0.0, 0.1) == 1  # the first command is a non-zero one

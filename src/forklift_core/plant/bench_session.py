@@ -195,6 +195,10 @@ def unexpected_faults(fault_flags, axis: int, bypass=(), host_ignore=FaultFlag(0
         expected |= _RANGE_BIT[axis][1]
     if axis in _SENSOR_BIT and "kth_invalid" in tuple(bypass):
         expected |= _SENSOR_BIT[axis]  # bench9: the run axis's invalidity is the bypassed report (plan 4.6)
+    if "driver_fault" in tuple(bypass):
+        # bench11: a driver's nFAULT is reported, never latched -- the chip retries; a latched FAULT still fails the
+        # verdict through the MCU's mode
+        expected |= FaultFlag[f"DRIVER_FAULT_{'LRMH'[axis]}"]
     # the host bypasses (enc_stuck, enc_polarity): only the bits the run's own wheel had left out of its early stop
     # (plan 4.6 decision 5, Codex A2 plan r1 P2-4) -- bringup.ignored_bits picks that wheel's
     expected |= FaultFlag(int(host_ignore))

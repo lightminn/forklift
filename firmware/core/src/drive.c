@@ -409,8 +409,12 @@ static void step_driver_init(drive *d, const drive_inputs *in)
         }
     }
     if (stuck) {
+#if defined(FW_CORE_BENCH)
+        if (d->init_after_clear && !(BENCH(d->cfg) && d->bench_drv_report)) {
+#else
         if (d->init_after_clear) {
-            d->latched |= stuck;
+#endif
+            d->latched |= stuck; /* bench11: a hot driver under the report window just retries until it cools */
         }
         driver_init_failed(d);
         return;
@@ -1372,12 +1376,18 @@ void drive_begin(drive *d, const drive_inputs *in)
             }
         }
 #if defined(FW_CORE_BENCH)
-        /* bench11: under the run's driver-fault bit (or the last run's, until the next ARM) nFAULT is reported only */
+        /* bench11: from an ARM with the driver-fault bit to the next ARM, nFAULT is reported only -- unless the chip's
+           own status says SPI_ERR, a communication fault that still latches (Codex P2-1) */
         d->bench_drv_live = 0;
-        if (BENCH(d->cfg) &&
-            ((d->run_active ? d->run_bypass : d->res_bypass) & DRIVE_BENCH_DRIVER_FAULT) != 0u) {
-            d->bench_drv_live = bits;
-            bits = 0;
+        if (BENCH(d->cfg) && d->bench_drv_report) {
+            uint32_t spi_err = 0;
+            for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
+                if ((d->driver_status[ch] & DRV8244_ST_SPI_ERR) != 0u) {
+                    spi_err |= DRIVE_FAULT_DRIVER(ch);
+                }
+            }
+            d->bench_drv_live = bits & ~spi_err;
+            bits &= spi_err;
         }
 #endif
         if (bits) {
@@ -1946,6 +1956,7 @@ static void handle_bench_arm(drive *d, const link_msg *m)
     d->run_source = d->bset.source;
     d->run_drive = DRIVE_BENCH_RUN_PREP;
     d->run_bypass = d->bset.bypass;
+    d->bench_drv_report = (d->bset.bypass & DRIVE_BENCH_DRIVER_FAULT) != 0u; /* bench11: until the next ARM */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         d->run_duty_max_e4[ch] = d->bset.duty_max_e4[ch];
         d->run_time_ms[ch] = d->bset.time_ms[ch];
