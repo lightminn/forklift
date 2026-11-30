@@ -24,7 +24,10 @@ KTH = ("--kth-start-raw", "1000,1000")
 
 
 def hold(**kw):
-    return {**M, "mode": "hold", "seconds": 1.4, "count_sign": 1, "hold": {"target": "here"}, **kw}
+    # the model tests keep the gains they were written for (deadband 12, kd 0); the defaults moved to 30 / 0.02 for
+    # the real M bench motor on 2026-11-30 and are pinned by the unit tests
+    h = {"kd": 0.0, "deadband": 12, **kw.pop("hold", {"target": "here"})}
+    return {**M, "mode": "hold", "seconds": 1.4, "count_sign": 1, "hold": h, **kw}
 
 
 def test_a_here_hold_settles_and_ends_by_its_zero(rig):  # noqa: F811
@@ -112,7 +115,7 @@ def test_a_hold_on_a_stuck_count_ends_by_the_board_and_fails(rig):  # noqa: F811
     """here at raw 16, then the count reads 0x0000 only: the board stops the run itself (kth_zero_suspect); no zero
     or DISARM after its end; verdict 2 failed and verdict 1 fails on the board's cause."""
     c, b, run_until = rig("--kth-start-raw", "16,16", "--kth-zero-at-ms", "M:1500")
-    b.send("bench_run", **hold(seconds=5.0))
+    b.send("bench_run", **hold(seconds=5.0), checks_on=["kth_zero"])  # the 0x0000 judgement kept on
     assert run_until(lambda: b.results, 10.0), b.replies
     res = b.results[-1]
     assert res["stop_reason"] == "kth_zero_suspect" and res["board_cause"] == "kth_zero_suspect", res
