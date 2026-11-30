@@ -827,7 +827,8 @@ class CommissionSession(Session):
                 raise Refused(f"absent: the run's axis {'LRMH'[self.axis]} is declared absent (--absent {part})")
             self._bench_set()
             state = self.b.state
-        if self.axis >= 2 and not self.sensorless and self.window is None and not self._range_off():
+        if (self.axis >= 2 and not self.sensorless and self.window is None and not self._range_off()
+                and self.bench is None):
             raise Refused("window: steering and lift need --window unless the bench run turns their range off")
         if self.axis >= 2 and not self.sensorless and self.window is not None:
             v = state.steering_rad if self.axis == 2 else state.lift_m
@@ -2799,12 +2800,8 @@ def _run_source(args, axis: int) -> int:
 
 def _count_sign(args, source: int) -> int:
     cs = getattr(args, "count_sign", None)
-    if cs is None:
-        if source == bl.MT_SOURCE:
-            raise Refused("count-sign: required for an MT run (+1 when a positive duty raises the wheel's count, -1 "
-                          "when it lowers it; L/R directions are unconfirmed -- plan 4.5 A1c decision 11)")
-        return 1
-    return int(cs)
+    # +1 unless given, for KTH and MT alike: the bench asks no confirmation before a run (user 2026-11-30)
+    return 1 if cs is None else int(cs)
 
 
 def _link_factory(holder: dict, product_reader=usb_product_of_fd):
@@ -3013,9 +3010,10 @@ def _check_commission_args(args) -> tuple[bl.RunAsk, bl.Profile | None, tuple[st
             raise Refused(str(exc)) from None
         if (why := bl.slope_problem(profile.pieces)) is not None:
             raise Refused(why)
-    if not args.power_switch_in_hand:
+    if not args.power_switch_in_hand and bench is None:
         # the commissioning build arms without an e-stop pin: a person holds the main power switch (firmware design
-        # 2.1, Q3); --yes does not stand in for it (Codex design P2-5)
+        # 2.1, Q3); --yes does not stand in for it (Codex design P2-5). The bench path asks no such confirmation
+        # (user 2026-11-30): only the stopping side stays
         raise Refused("power switch: confirm a person holds the main power switch (--power-switch-in-hand)")
     if getattr(args, "scenario", None) == "duty_disarm":
         # design 2026-11-25 1.3: a wheel driven for --seconds (ramp included) and DISARMed by the tool; the large-run
@@ -3086,21 +3084,19 @@ def _check_commission_args(args) -> tuple[bl.RunAsk, bl.Profile | None, tuple[st
         elif not COMMISSION_HOLD_MIN_S <= seconds <= t_lim:
             raise Refused(f"seconds must be in [{COMMISSION_HOLD_MIN_S}, {t_lim:g}] (the bench run's time limit less "
                           f"{bl.TIME_MARGIN_S} s)")
-        if (abs(ask.duty) > bl.VCC_WATCH_ABOVE + 1e-12 and not getattr(args, "vcc_watched", False)
-                and not getattr(args, "synthetic", False)):
-            raise Refused(f"vcc: above duty {bl.VCC_WATCH_ABOVE} watch VCC (--vcc-watched) -- steering and lift too")
-        range_off = (axis == 2 and "steer_range" in bench.names) or (axis == 3 and "lift_range" in bench.names)
-        if range_off and args.window is not None:
-            raise Refused("window: the range is off for this run -- give no --window (it stops by time)")
-        if not range_off and not sensorless and (args.window is None or not args.window[0] < args.window[1]):
-            raise Refused("window: steering and lift need --window LO HI with LO < HI")
+        # the bench path (user 2026-11-30): no VCC confirmation; the window is optional -- given, it stops the run
+        # (LO < HI); none, the run ends by time and the board's own limits
+        if args.window is not None and not args.window[0] < args.window[1]:
+            raise Refused("window: LO < HI")
         return ask, profile, names + tuple(f"bench:{n}" for n in bench.names)
     if bench is not None and bench.hold_run and not 1.2 <= seconds <= HOLD_SECONDS_MAX:
         # a wheel hold's length (plan 4.5 A1c decision 6), large or not (Codex A1c-2 r1 P2-2)
         raise Refused(f"seconds: a hold runs 1.2 .. {HOLD_SECONDS_MAX:g} s")
     if bl.is_large(ask):
-        why = bl.large_refusal(ask, wheels_lifted=getattr(args, "wheels_lifted", False),
-                               vcc_watched=getattr(args, "vcc_watched", False),
+        # the bench path takes the wheels-lifted and VCC confirmations as given (user 2026-11-30): only the board's
+        # duty and time limits stay
+        why = bl.large_refusal(ask, wheels_lifted=getattr(args, "wheels_lifted", False) or bench is not None,
+                               vcc_watched=getattr(args, "vcc_watched", False) or bench is not None,
                                synthetic=getattr(args, "synthetic", False))
         if why is not None:
             raise Refused(why)
@@ -3309,8 +3305,8 @@ def execute(args, bench: Bench) -> dict:
                     bench.gate_holder["record_errors0"] = bench.record_errors
                     bench.gate_holder["bench"] = bench
                 session.record_watch = bench.record_errors
-            if session.large:
-                _confirm_large(ask)  # before --yes is looked at (design 2026-11-25 1.2)
+            if session.large and session.bench is None:
+                _confirm_large(ask)  # before --yes is looked at (design 2026-11-25 1.2); not on the bench path
             if getattr(args, "motor_detached", False):
                 _confirm_detached(args.axis)  # retyped on a terminal, whatever --yes (partial-parts plan v4)
                 bench.emit({"t": "confirmed", "what": "motor_detached", "axis": args.axis})
@@ -3328,8 +3324,11 @@ def execute(args, bench: Bench) -> dict:
                         f"{'' if profile is None else f', triangle {list(args.profile_tri)}'}"
                         f"{'' if not names else f', checks off: {list(names)}'}"
                         f"{', single-axis image: the other channels stay cut' if getattr(args, 'single_axis', False) else ''}).")
-            _confirm(args, what + " Outputs on only after the IPROPI protection is confirmed (user decision); "
-                                  "the window inside the mechanical limits.")
+            if session.bench is None:  # the bench path asks nothing before the run (user 2026-11-30)
+                _confirm(args, what + " Outputs on only after the IPROPI protection is confirmed (user decision); "
+                                      "the window inside the mechanical limits.")
+            else:
+                print(what, file=sys.stderr, flush=True)
             if getattr(args, "markers", False):
                 # after the confirmation: the reader reads stdin and would take the operator's 'yes' line
                 bench.poll = _marker_reader(bench)

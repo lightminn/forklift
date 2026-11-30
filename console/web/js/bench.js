@@ -84,36 +84,20 @@ export function runKind(form) {
   return "duty";
 }
 
-// What a change of axis, source or mode leaves behind (plan 4.4 decision 6): the hold, the stop, the sign and the
-// measuring box belong to the run they were typed for -- an axis or a source change clears them, so a sign typed for M
-// never goes out with H. Returns the form keys to empty.
+// What a change of axis, source or mode leaves behind: the duty only (user 2026-11-30 -- every other field keeps its
+// last value; a duty typed for one run never drives another). Returns the form keys to empty.
 export function clearedOnChange(changed) {
-  if (changed === "axis" || changed === "source") {
-    return ["hold_target", "hold_value", "hold_cap", "hold_kp", "hold_ki", "hold_kd", "hold_deadband",
-      "hold_min_duty", "count_sign", "stop_turns", "stop_counts", "measure", "same_setup"];
-  }
-  // a mode change also empties the duty: a value typed for one kind of run never drives another (B2b r2 P1); the
-  // counts go with the turns (plan 4.5 decision 12: a 'counts distance -> hold -> duty' round trip sends no old stop)
-  if (changed === "mode") return ["stop_turns", "stop_counts", "measure", "duty"];
+  if (changed === "axis" || changed === "source" || changed === "mode" || changed === "kth_invalid") return ["duty"];
   // a switch between N turns and N counts empties both: the hidden one never goes out (plan 4.5 decision 12)
   if (changed === "stop_unit") return ["stop_turns", "stop_counts"];
-  // turning the KTH-invalid bit on empties every measured field AND the duty: a distance typed before never goes out
-  // as a timed run (plan 4.6 decision 6, Codex A2 plan r1 P1)
-  if (changed === "kth_invalid") {
-    return ["hold_target", "hold_value", "hold_cap", "hold_kp", "hold_ki", "hold_kd", "hold_deadband",
-      "hold_min_duty", "count_sign", "stop_turns", "stop_counts", "measure", "same_setup", "duty"];
-  }
   // a value typed for 'move by N counts' never goes out as an absolute angle, nor the other way (B2b r1 P1-2)
   if (changed === "hold_target") return ["hold_value"];
   return [];
 }
 
-// The bypass boxes a change unticks (plan 4.6 decision 6): an axis change all of them (never M's kth_invalid on H,
-// L's enc_stuck on R); a source change the KTH-invalid bit and the host bypasses. The range boxes stay on their axis.
-export function bypassClearedOnChange(changed) {
-  // 'this run only' (plan 0.2, 4.6): a start that went out takes its bypasses with it, the next run ticks again
-  if (changed === "axis" || changed === "sent") return Object.keys(BYPASS);
-  if (changed === "source") return ["kth_invalid", ...HOST_BYPASS];
+// The bypass boxes a change unticks: none (user 2026-11-30). A ticked bypass stays for the session, shown in the
+// bypass chips and recorded with each run; one that does not belong to the picked axis is not sent (runFields).
+export function bypassClearedOnChange(_changed) {
   return [];
 }
 
@@ -135,27 +119,17 @@ export function runFields(form) {
     problems.push("duty_too_small");
   }
   if (seconds === null || Number.isNaN(seconds)) problems.push("seconds");
-  // a measured value left behind a KTH-invalid run (the second guard beside the clearing): the page's own problem
-  const holdLeft = ["hold_target", "hold_value", "hold_cap", "hold_kp", "hold_ki", "hold_kd", "hold_deadband",
-    "hold_min_duty"].some((k) => (form[k] ?? "") !== "");
-  if (fs.kthInvalid && (num(form.stop_turns) !== null || num(form.stop_counts) !== null || form.measure === true
-      || form.mode === "hold" || holdLeft)) {
-    problems.push("kth_invalid_feedback");
-  }
+  // a KTH-invalid run is a duty run whatever is left in the measured fields: its source is none, so runKind never
+  // reads them and nothing of them is sent (user 2026-11-30: no check stands before the start for it)
   const fields = { axis, source: fs.source, mode: kind === "hold" ? "hold" : "duty", seconds,
-    bypass: (form.bypass ?? []).filter((n) => fs.bypassOpen[n]),
-    power_switch_in_hand: form.power_switch_in_hand === true,
-    wheels_lifted: form.wheels_lifted === true,
-    vcc_watched: form.vcc_watched === true };
+    bypass: (form.bypass ?? []).filter((n) => fs.bypassOpen[n]) };
   if (duty !== null) fields.duty = duty;
   // the units this page derived its wheel turn and one-count check from: the back end refuses a run whose own read
   // differs (Codex A1c-3 r1 P2-2)
   if (kind !== "duty" && fs.mt && units(form)) fields.units_seen = units(form);
   if (kind !== "duty") {
-    // the sensor's sign is the operator's, never a default (plan 4.4, independent review P1-2)
-    const cs = num(form.count_sign);
-    if (cs !== 1 && cs !== -1) problems.push("count_sign");
-    else fields.count_sign = cs;
+    // the sensor's sign: +1 unless -1 is picked (user 2026-11-30; the bench measured S = +1)
+    fields.count_sign = num(form.count_sign) === -1 ? -1 : 1;
     // the bundle's setup mark: a speed check's only, and never beside a setup that contradicts it (B2b r1 P2)
     if (form.same_setup === true && kind !== "hold" && !["coupled", "lifted"].includes(form.physical_setup)) {
       fields.same_setup_as_bundle = true;
@@ -204,20 +178,15 @@ export function runFields(form) {
     else if (v !== null) fields[k] = v;
   }
   if (fs.windowOpen) {
+    // optional (user 2026-11-30): both empty, the run ends by time and the board's limits; one of the two, a typo
     const lo = num(form.window_lo);
     const hi = num(form.window_hi);
-    if (lo === null || hi === null || Number.isNaN(lo) || Number.isNaN(hi)) problems.push("window");
+    if (lo === null && hi === null) { /* no window */ } else if (lo === null || hi === null || Number.isNaN(lo)
+        || Number.isNaN(hi)) problems.push("window");
     else fields.window = [lo, hi];
   }
-  if (typeof form.large_confirm === "string" && form.large_confirm.trim()) fields.large_confirm = form.large_confirm.trim();
   if (typeof form.physical_setup === "string" && form.physical_setup) fields.physical_setup = form.physical_setup;
   return { fields, problems };
-}
-
-// The exact phrase a large run must be retyped with, when the server's refusal names it.
-export function largePhrase(detail) {
-  const m = /large_confirm must be exactly '([^']+)'/.exec(String(detail ?? ""));
-  return m ? m[1] : null;
 }
 
 // The wheel's MT units the console read (its welcome's bench_units, MtUnits.record), or null.
@@ -240,7 +209,7 @@ export function wheelTurns(form) {
 // The back end's advisory names on the screen's keys.
 const ADVISORY_KEYS = { high_duty_distance_unverified: "highDutyDistance", mt_signal_unverified: "mtUnverified",
   count_sign_against_board_encoder_sign: "countSignAgainst", kth_invalid_bypassed: "kthInvalid",
-  lift_load_holding_premise: "liftHolding" };
+  lift_load_holding_premise: "liftHolding", units_changed: "unitsChanged" };
 export function adviceKey(a) {
   return ADVISORY_KEYS[a] ?? a;
 }

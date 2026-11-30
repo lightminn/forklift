@@ -295,13 +295,11 @@ def _bench_fields(msg: dict, axis: int) -> dict:
     if counts is not None and not mt:
         out["source"] = "kth"  # a KTH distance in counts (the CLI's --stop-counts with --source kth)
     cs = msg.get("count_sign")
-    if kind != "duty":
-        # the sign is the operator's, never a default (plan 4.4, independent review P1-2)
-        if isinstance(cs, bool) or not isinstance(cs, int) or cs not in (1, -1):
-            raise Refused(f"count_sign: 1 or -1, required for a {kind} run")
-        out["count_sign"] = int(cs)
-    elif cs is not None and (isinstance(cs, bool) or not isinstance(cs, int) or cs not in (1, -1)):
+    # +1 unless given (user 2026-11-30: no confirmation before a run; the bench measured S = +1 on 2026-11-30)
+    if cs is not None and (isinstance(cs, bool) or not isinstance(cs, int) or cs not in (1, -1)):
         raise Refused("count_sign: 1 or -1")
+    if kind != "duty" and cs is not None:
+        out["count_sign"] = int(cs)
     if kind == "hold":
         target = hold.get("target")
         if not isinstance(target, str):
@@ -381,6 +379,7 @@ def parse_run(msg: dict) -> Ask:
         vcc_watched=_flag(msg, "vcc_watched"), synthetic=False, single_axis=False, motor_detached=False,
         sensorless=False, profile_tri=None, scenario=None, limit_s=None, stop_grace_ms=None, disarm_delay_ms=0, **b2)
     seen = msg.get("units_seen")
+    units_moved = False
     if seen is not None and kind != "duty" and b2.get("source") == "mt":
         # the screen derived its wheel turn and its one-count check from the units the console gave it at the start;
         # the run reads vehicle.yaml again -- never a stop the operator did not see (Codex A1c-3 r1 P2-2). Judged
@@ -389,26 +388,20 @@ def parse_run(msg: dict) -> Ask:
             now_units = bringup._mt_units(axis).record()
         except bringup.Refused as exc:
             raise Refused(str(exc)) from None
-        if seen != now_units:
-            raise Refused(f"units_changed: vehicle.yaml's {axis_name} units changed since the console started "
-                          f"(screen {seen}, now {now_units}); restart the console so the screen gets them")
+        units_moved = seen != now_units  # recorded and shown, never refused (user 2026-11-30)
     try:
         run, _profile, names = bringup._check_commission_args(ns)
         bench = bringup._bench_ask(ns)
     except bringup.Refused as exc:
         raise Refused(str(exc)) from None
-    large = bl.is_large(run)
-    if large and large_confirm != bl.confirmation_phrase(run):
-        raise Refused(f"large run: large_confirm must be exactly {bl.confirmation_phrase(run)!r}")
+    large = bl.is_large(run)  # recorded; no retyped confirmation on the bench (user 2026-11-30)
     range_off = (axis == 2 and "steer_range" in bench.names) or (axis == 3 and "lift_range" in bench.names)
     advisories = []
     if kind == "distance" and abs(duty) > bl.HIGH_DUTY_DISTANCE:
         advisories.append("high_duty_distance_unverified")  # shown and recorded, never refused (lead 2026-11-28)
-    if seen is not None and bench.source == bl.MT_SOURCE and seen != bench.units:
-        # and again against the units the run was actually built with: the file may change between the two reads
-        # (Codex A1c-3 r3 P2)
-        raise Refused(f"units_changed: vehicle.yaml's {axis_name} units changed since the console started "
-                      f"(screen {seen}, now {bench.units}); restart the console so the screen gets them")
+    if units_moved or (seen is not None and bench.source == bl.MT_SOURCE and seen != bench.units):
+        # the screen's derived wheel turn used other units than the run: said and recorded, the run goes on its own
+        advisories.append("units_changed")
     if "kth_invalid" in bench.names:
         # the written physical premises (plan 4.6 decision 8): shown before the start and recorded, never refused
         advisories.append("kth_invalid_bypassed")
@@ -1025,7 +1018,7 @@ class BenchConsole:
         """The first value of a steering or lift sample outside the user's window (range on), None if none (the CLI's
         inclusive bounds)."""
         a = r.ask
-        if a.axis < 2 or a.range_off:
+        if a.axis < 2 or a.range_off or a.window is None:  # no window given: no window stop (user 2026-11-30)
             return None
         kinv = "kth_invalid" in a.bench.names  # plan 4.6 decision 5: NaN skipped, a finite value keeps its bounds
         for st, _rx in states:
@@ -1120,7 +1113,7 @@ class BenchConsole:
                 self._refuse(r, "previous_result_not_recorded", now)
                 return
         a = r.ask
-        if a.axis >= 2 and not a.range_off:
+        if a.axis >= 2 and not a.range_off and a.window is not None:
             v = st.steering_rad if a.axis == 2 else st.lift_m
             if bs.window_stop(v, a.window, kth_invalid_bypass="kth_invalid" in a.bench.names,
                               range_off=False) is not None:

@@ -5,12 +5,13 @@
 
 import { AXES, BYPASS, DEFAULT_SOURCE, HOLD_TARGETS, adviceKey, advice, bypassChips, bypassClearedOnChange,
   clearView, clearedOnChange,
-  fieldState, largePhrase, rangeMarkBefore, restWords, resultView, runKind, targetsInWindow, units,
+  fieldState, rangeMarkBefore, restWords, resultView, runKind, targetsInWindow, units,
   wheelTurns } from "./bench.js";
 import { BENCH_TEXT as T, benchDetailText } from "./profile.js";
 
 const VIEW = "bench";
 let mounted = null; // {rail, page, abort}
+const windows = {}; // each axis's last window, kept across axis changes (user 2026-11-30)
 
 const el = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -51,7 +52,7 @@ function buildPage() {
       el("div", { class: "bn-col" },
         el("div", { class: "bn-row" }, axisSel, sourceSel, modeSel),
         el("div", { class: "bn-row" }, num("bn-duty", "출력(듀티)", "0.01"), num("bn-seconds", "시간 s", "0.1"),
-          num("bn-duty-max", "보드 출력 한도(선택)", "0.01"), num("bn-time-max", "보드 연속 출력 한도 s(선택)", "0.1")),
+          num("bn-duty-max", "보드 출력 한도(선택)", "0.01"), num("bn-time-max", "보드 연속 출력 한도 s(선택, 크게 줄 수 있음)", "0.1")),
         el("div", { class: "bn-row", id: "bn-window-row" }, num("bn-win-lo", "창 아래", "0.01"),
           num("bn-win-hi", "창 위", "0.01"), el("span", { class: "hint", id: "bn-win-unit" })),
         el("div", { class: "bn-row", id: "bn-hold-row", hidden: true },
@@ -71,19 +72,15 @@ function buildPage() {
           el("span", { class: "hint", id: "bn-stop-wheel" }),
           check("bn-measure", T.measureOnly)),
         el("div", { class: "bn-row", id: "bn-sign-row", hidden: true },
-          el("select", { id: "bn-count-sign", "aria-label": T.countSign[""] },
-            // an explicit order: an object puts integer-like keys ("1") before "" (the required, empty choice)
-            ...["", "1", "-1"].map((v) => el("option", { value: v, text: T.countSign[v] }))),
+          el("select", { id: "bn-count-sign", "aria-label": "센서 방향" },
+            // +1 first, the default (user 2026-11-30); an explicit order (an object puts "-1" after "1" anyway)
+            ...["1", "-1"].map((v) => el("option", { value: v, text: T.countSign[v] }))),
           check("bn-same-setup", T.sameSetup),
           el("span", { class: "chip", id: "bn-range-mark", hidden: true })),
         el("div", { class: "hint", id: "bn-sign-hint", hidden: true, text: T.countSignHint }),
         bypassRow,
         el("div", { class: "bn-advice warn", id: "bn-advice", hidden: true }),
-        el("div", { class: "bn-row" }, check("bn-power", T.confirm.power_switch_in_hand),
-          check("bn-lifted", T.confirm.wheels_lifted), check("bn-vcc", T.confirm.vcc_watched)),
-        el("div", { class: "bn-row" }, el("input", { id: "bn-large", type: "text", placeholder: T.largeConfirm,
-          "aria-label": T.largeConfirm }), setup),
-        el("div", { class: "hint", id: "bn-large-hint", hidden: true }),
+        el("div", { class: "bn-row" }, setup),
         el("div", { class: "bn-row" },
           el("button", { class: "btn primary", id: "bn-start", type: "button", text: T.start }),
           el("button", { class: "stop bn-stop", id: "bn-stop", type: "button" }, el("b", { text: T.stop })),
@@ -133,8 +130,7 @@ function form(m) {
     count_sign: v("bn-count-sign"), same_setup: c("bn-same-setup"),
     bench_duty_max: v("bn-duty-max"), bench_time_max: v("bn-time-max"), window_lo: v("bn-win-lo"),
     window_hi: v("bn-win-hi"), bypass: Object.keys(BYPASS).filter((n) => c(`bn-bp-${n}`)),
-    power_switch_in_hand: c("bn-power"), wheels_lifted: c("bn-lifted"), vcc_watched: c("bn-vcc"),
-    large_confirm: v("bn-large"), physical_setup: v("bn-setup"),
+    physical_setup: v("bn-setup"),
     units: m?.session?.welcome?.bench_units ?? null, // the wheels' MT units (shown only; the back end reads its own)
   };
 }
@@ -162,16 +158,8 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
         const r = m.bench.run(form(m));
         say(r.problems.length ? `입력 확인: ${r.problems.map((k) => T.problems[k] ?? k).join(" · ")}`
           : r.sent ? "보냄" : "보낼 수 없음");
-        // a large run's retyped confirmation is used once (round 2 P1-1): the next run retypes it; the bypasses are
-        // this run's only (plan 4.6, Codex A2-2 r1 P2-1)
-        if (r.sent) {
-          document.getElementById("bn-large").value = "";
-          for (const n of bypassClearedOnChange("sent")) {
-            const box = document.getElementById(`bn-bp-${n}`);
-            if (box) box.checked = false;
-          }
-          renderBench(m, { rejectText });
-        }
+        // the bypasses stay for the session (user 2026-11-30): nothing is unticked after a start
+        if (r.sent) renderBench(m, { rejectText });
       } else if (id === "bn-stop") {
         pressStop("bench"); // the shared STOP: the same request the top STOP and Escape send
       } else if (id === "bn-disarm") {
@@ -184,13 +172,14 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
     }, opt);
     page.addEventListener("change", (ev) => {
       const id = ev.target?.id;
-      if (["bn-axis", "bn-duty", "bn-seconds"].includes(id)) {
-        document.getElementById("bn-large").value = ""; // the confirmation was for another run (round 2 P1-1)
-      }
       if (id === "bn-axis") {
-        // the window belongs to its axis (rad for steering, m for lift: round 2 P1-2), the source follows the axis
-        document.getElementById("bn-win-lo").value = "";
-        document.getElementById("bn-win-hi").value = "";
+        // the window belongs to its axis (rad for steering, m for lift: round 2 P1-2): each axis keeps its own last
+        // window (user 2026-11-30), the source follows the axis
+        const lo = document.getElementById("bn-win-lo");
+        const hi = document.getElementById("bn-win-hi");
+        if (lo.dataset.axis) windows[lo.dataset.axis] = [lo.value, hi.value];
+        [lo.value, hi.value] = windows[ev.target.value] ?? ["", ""];
+        lo.dataset.axis = ev.target.value;
         const srcSel = document.getElementById("bn-source");
         srcSel.dataset.list = "";
         srcSel.dataset.axis = "";
@@ -208,10 +197,8 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
       if (id === "bn-bp-kth_invalid" && ev.target.checked) clearFields(clearedOnChange("kth_invalid"));
       renderBench(m, { rejectText });
     }, opt);
-    page.addEventListener("input", (ev) => {
-      if (["bn-duty", "bn-seconds"].includes(ev.target?.id)) document.getElementById("bn-large").value = "";
-    }, opt);
     mounted = { rail, page, abort, replies: 0 };
+    document.getElementById("bn-win-lo").dataset.axis = document.getElementById("bn-axis").value;
     renderBench(m, { rejectText });
   } else if (!want && mounted) {
     const wasShown = !mounted.page.hidden;
@@ -347,13 +334,9 @@ export function renderBench(m, { rejectText }) {
   const latched = ["FAULT", "ESTOP"].includes(st?.board?.mode);
   // only a latched board is cleared, one attempt at a time (its own result closes it: round 3 P2-2)
   document.getElementById("bn-clear").disabled = !(lease && latched && !run && !m.bench.clearPending && !st?.clear);
-  // the last reply, with the large run's exact phrase when the server named it
+  // the last reply
   const replies = m.bench.replies;
   const last = replies.at(-1);
-  const phrase = last ? largePhrase(last.detail) : null;
-  const hint = document.getElementById("bn-large-hint");
-  hint.hidden = !phrase;
-  if (phrase) hint.textContent = `그대로 입력: ${phrase}`;
   if (last && m.bench.replySeq !== mounted.replies) {
     // only a new answer is written over the line (a local input message stays until then; counted, not the list's
     // length, which stops growing at 20: round 3 P2-3)

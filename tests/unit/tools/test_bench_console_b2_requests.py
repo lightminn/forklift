@@ -55,9 +55,6 @@ def test_a_distance_request_without_measure_is_never_a_b1_run():
 
 
 @pytest.mark.parametrize("kw, why", [
-    (dict(duty=0.2, stop={"turns": 0.5}), "count_sign"),
-    (dict(mode="hold", seconds=2.0, hold={"target": "here"}), "count_sign"),
-    (dict(duty=0.2, measure=True, source="kth"), "count_sign"),
     (dict(duty=0.2, stop={"turns": 0.5}, count_sign=0), "count_sign"),
     (dict(duty=0.2, stop={"turns": 0.5}, count_sign=True), "count_sign"),
     (dict(duty=0.2, stop={"turns": True}, count_sign=1), "stop.turns"),

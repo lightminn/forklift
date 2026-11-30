@@ -43,10 +43,11 @@ def test_kth_options_stay_kth():
     assert (ask.source, ask.stop_counts, ask.count_sign) == (1, 1024, 1)  # KTH keeps the +1 default
 
 
-def test_an_mt_run_needs_its_sign():
-    assert "count-sign: required for an MT run" in refused(stop_counts=2000)
-    assert "count-sign: required for an MT run" in refused(measure=True)
-    assert "count-sign: required for an MT run" in refused(hold="here", duty=0.15, seconds=2.0)
+def test_an_mt_run_without_a_sign_takes_plus_one():
+    # user 2026-11-30: +1 unless given (the bench measured S = +1); -1 only when chosen
+    assert bringup._bench_ask(args(stop_counts=2000)).count_sign == 1
+    assert bringup._bench_ask(args(measure=True)).count_sign == 1
+    assert bringup._bench_ask(args(stop_counts=2000, count_sign=-1)).count_sign == -1
 
 
 @pytest.mark.parametrize(("kw", "words"), [
@@ -97,3 +98,16 @@ def test_no_motor_cpr_refuses_turns_and_hold_but_not_counts(tmp_path, monkeypatc
 def test_the_new_options_are_bench_arguments():
     for kw in (dict(stop_turns=1.0), dict(stop_counts=10), dict(measure=True), dict(source="mt")):
         assert bringup._bench_args_given(args(**kw)), kw  # never read as a plain timed duty run (indep r1 P2-7)
+
+
+def test_the_bench_path_asks_no_confirmation():
+    # user 2026-11-30: a run with a bench option needs no --power-switch-in-hand, --wheels-lifted or --vcc-watched,
+    # and steering takes no required --window; the plain commissioning CLI keeps its own
+    ask, _p, _n = bringup._check_commission_args(args(stop_counts=2000, power_switch_in_hand=False))
+    assert ask.axis == 0
+    big, _p, _n = bringup._check_commission_args(args(stop_counts=2000, duty=0.6, seconds=5.0,
+                                                      power_switch_in_hand=False))
+    assert bringup.bl.is_large(big)
+    m, _p, _n = bringup._check_commission_args(args(axis="M", stop_kth_turns=0.5, duty=0.1, seconds=1.0))
+    assert m.axis == 2  # L R M H
+    assert "power switch" in refused(power_switch_in_hand=False)  # no bench option: unchanged
