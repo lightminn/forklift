@@ -42,7 +42,8 @@ from forklift_core.mcu_link.build_policy import Client  # noqa: E402
 from forklift_core.mcu_link.messages import (  # noqa: E402
     BenchDriveState, BenchRunFlag, BenchStop, FaultFlag, LinkDecoder, Mode, RejectReason, StateFlag,
     valid_after_echo_ms)
-from forklift_core.plant import bench_limits as bl  # noqa: E402
+from forklift_core.plant import bench_limits as bl
+from forklift_core.plant.record_sync import PeriodicSync  # noqa: E402
 from forklift_core.plant import bench_session as bs  # noqa: E402
 from forklift_core.plant.bringup import Sample  # noqa: E402
 from forklift_core.plant.mcu_host import McuLinkHost  # noqa: E402
@@ -123,6 +124,7 @@ class RunRecord:
             raise OSError(f"no free record directory under {root}")
         self.dir = d
         self._f = open(d / "run.jsonl", "x", encoding="utf-8")
+        self._sync = PeriodicSync(self._f)  # on its own thread: the send loop never waits on the disk (2026-11-30)
 
     def emit(self, row: dict) -> None:
         try:
@@ -130,6 +132,8 @@ class RunRecord:
             self._f.flush()
         except (OSError, ValueError) as exc:
             raise RecordError(str(exc)) from exc
+        if self._sync.errors:
+            raise RecordError(f"fsync: {self._sync.last_error}")  # the rows may not survive a power cut
 
     def final_row(self, row: dict) -> bool:
         """The run's final result row (plan 4.4 decision 4): the earlier rows flushed, then this one in a single
@@ -162,6 +166,7 @@ class RunRecord:
         os.replace(tmp, self.dir / "result.json")
 
     def close(self) -> None:
+        self._sync.stop()
         try:
             self._f.close()
         except OSError:
