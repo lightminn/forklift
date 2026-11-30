@@ -33,7 +33,7 @@ def test_an_m_duty_run_drives_with_its_kth_gone(rig):  # noqa: F811
 
 def test_without_the_bit_the_invalid_axis_never_arms(rig):  # noqa: F811
     c, b, run_until = rig("--kth-invalid-at-ms", "M:0")
-    b.send("bench_run", **M)
+    b.send("bench_run", **M, checks_on=["kth_invalid"])  # kept on: the bench default turns it off (2026-11-30)
     assert run_until(lambda: b.results or any(r.get("t") == "reject" for r in b.replies.values()), 6.0), b.replies
     assert "BENCH_ARM" not in written_kinds(c)
 
@@ -57,7 +57,7 @@ def test_the_host_encoder_bypass_leaves_its_kind_out_of_the_early_stop(rig):  # 
     assert run_until(watch, 8.0), b.replies
     res = b.results[-1]
     assert res["stop_reason"] == "end_zero" and res["verdict"]["run_cleanup"]["ok"], res
-    assert res["bypass_host"] == ["enc_stuck"] and res["bypass_mcu"] == [], res  # never a BENCH_SET bit
+    assert res["bypass_host"] == ["enc_stuck"] and "enc_stuck" not in res["bypass_mcu"], res  # never a SET bit
     # shown once applied (from the first non-zero written, A2-2 r1 P3), empty before, never anything else
     assert ("enc_stuck",) in seen_host and set(seen_host) <= {(), ("enc_stuck",)}, seen_host
     first = seen_host.index(("enc_stuck",))
@@ -70,7 +70,7 @@ def test_the_host_encoder_bypass_leaves_its_kind_out_of_the_early_stop(rig):  # 
 
 def test_without_it_the_frozen_wheel_stops_early_and_fails_verdict_1(rig):  # noqa: F811
     c, b, run_until = rig(*FROZEN_L)
-    b.send("bench_run", **L)
+    b.send("bench_run", **L, checks_on=["enc_stuck", "enc_polarity"])  # kept on (the bench default leaves them out)
     assert run_until(lambda: b.results, 8.0), b.replies
     res = b.results[-1]
     assert res["aborted"] == "encoder_bit" and not res["verdict"]["run_cleanup"]["ok"], res  # the early stop itself

@@ -2887,7 +2887,9 @@ def _cli_gate(holder: dict, f, write) -> bool:
 
 
 HOLD_ARGS = ("hold_kp", "hold_ki", "hold_kd", "hold_deadband", "hold_min_duty")
-HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadband": 12, "hold_min_duty": 0.12}
+# deadband 30 and kd 0.02 (lead 2026-11-30): at cap 0.25 the M bench motor oscillated across a 12-count deadband with kd 0
+# and latched TSD (hold20_1130_151445: 272 re-entries, 5.4 A); with 30 / 0.02 it made no re-entry at 1.5 A
+HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.02, "hold_deadband": 30, "hold_min_duty": 0.12}
 
 
 def _bench_ask(args) -> bl.BenchAsk | None:

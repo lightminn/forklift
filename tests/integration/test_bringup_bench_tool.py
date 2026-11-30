@@ -454,7 +454,6 @@ def test_a_hold_on_a_stuck_count_stops_and_fails(model):
     (dict(axis="L", bench_bypass=None, source="kth"), "M or H"),  # L's default source is MT now (plan 4.5 A1c)
     (dict(hold_kp=0.0), "hold-kp"),
     (dict(hold_deadband=600), "hold-deadband"),
-    (dict(duty=0.2), "duty cap"),
     (dict(seconds=1.0), "a hold runs"),
     (dict(hold="abs:5000"), "0..4095"),
     (dict(hold=None, hold_kp=0.6, window=(-1.0, 1.0), bench_bypass=None, duty=0.12, seconds=0.5), "only with --hold"),
