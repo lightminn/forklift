@@ -923,6 +923,9 @@ test("the board output limit: steering and lift start at 0.2, each axis keeps it
   const src = await readFile(new URL("../js/bench_dom.js", import.meta.url), "utf8");
   assert.match(src, /export const DUTY_MAX_DEFAULT = \{ M: "0\.3", H: "0\.3" \};/);
   assert.match(src, /export const HOLD_CAP_DEFAULT = \{ M: "0\.25", H: "0\.25" \};/); // under the board limit
+  // bench10: the progress-watch bypass ticked on M and H, not on a wheel, kept per axis (lead 2026-11-30)
+  assert.match(src, /export const PROGRESS_WATCH_DEFAULT = \{ L: false, R: false, M: true, H: true \};/);
+  assert.match(src, /mounted\.progressWatch\[lo\.dataset\.axis\] = pwb\.checked;/);
   assert.match(src, /mounted\.holdCap\[lo\.dataset\.axis\] = document\.getElementById\("bn-hold-cap"\)\.value;/);
   assert.match(src, /mounted\.dutyMax\[lo\.dataset\.axis\] = dmax\.value;/);
   assert.match(src, /dmax\.value = mounted\.dutyMax\[ev\.target\.value\] \?\? DUTY_MAX_DEFAULT\[ev\.target\.value\] \?\? "";/);
