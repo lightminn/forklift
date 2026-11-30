@@ -3555,6 +3555,27 @@ static void bench_kth_zero_bit_stays_on_its_axis_and_set(void)
     CHECK((d.kth_bits[1] & BENCH_KTH_TRUSTED) == 0u);
 }
 
+static void mod_config3_44(drive_config *c)
+{
+    c->drv_config3 = 0x44;
+}
+
+/* bench13: the bench image writes CONFIG3 = 0x50 (S_SR 100b, 17 V/us) and reads it back; other images the board's */
+static void bench_driver_config3_has_fast_slew(void)
+{
+    boot_with(mod_bench);
+    CHECK(d.drivers_ready);
+    for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
+        CHECK_EQ_U(regs[ch][DRV8244_REG_CONFIG3], 0x50u); /* TOFF 01b, S_SR 100b, S_MODE 00b */
+    }
+    /* another image writes the board's value: a valid non-reset one (S_SR 001b) shows the write is the config's */
+    boot_with(mod_config3_44);
+    CHECK(d.drivers_ready);
+    for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
+        CHECK_EQ_U(regs[ch][DRV8244_REG_CONFIG3], 0x44u);
+    }
+}
+
 /* bench11: the bench image writes CONFIG1 = TSD_RETRY and reads it back at initialisation */
 static void bench_driver_config1_has_tsd_retry(void)
 {
@@ -3817,6 +3838,7 @@ static void bench_hold_tests(void)
     bench_kth_zero_bit_reads_zero_as_a_value();
     bench_kth_zero_bit_stays_on_its_axis_and_set();
     bench_driver_config1_has_tsd_retry();
+    bench_driver_config3_has_fast_slew();
     bench_driver_fault_bit_reports_without_latching();
     hold_skipped_read_counts_once();
     hold_time_limit_stops();
