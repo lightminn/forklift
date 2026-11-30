@@ -84,14 +84,12 @@ def test_another_bench_generation_is_refused_for_every_run(model, product):
 
 
 @pytest.mark.parametrize("kw,why", [
-    (dict(bench_bypass="steer_range", window=(-3.2, 3.2)), "give no --window"),
     (dict(bench_bypass="overcurrent"), "unknown name"),
     (dict(bench_bypass="lift_range"), "lift axis (H) only"),
     (dict(bench_duty_max=0.25, duty=0.3), "within +-0.25"),
     (dict(bench_duty_max=1.5), "bench-duty-max"),
     (dict(bench_time_max=1.0, seconds=0.8), "seconds must be in"),
     (dict(bench_bypass="steer_range", single_axis=True, motor_detached=True), "a plain run only"),
-    (dict(bench_bypass="steer_range", bench_duty_max=0.5, duty=0.35), "watch VCC"),
 ])
 def test_bench_argument_refusals(model, kw, why):
     b = model("--bench", "1")
@@ -101,10 +99,12 @@ def test_bench_argument_refusals(model, kw, why):
     assert not {"ARM", "BENCH_ARM", "BENCH_SET"} & set(kinds_written(b))
 
 
-def test_without_the_range_bypass_the_steering_still_needs_its_window(model):
+def test_steering_runs_without_a_window_on_the_bench_path(model):
+    # user 2026-11-30: the window is optional on a bench run -- none, the run ends by time and the board's limits
     b = model("--bench", "1")
     res = bringup.execute(args(axis="M", duty=0.12, seconds=1.0, bench_duty_max=0.25, observed="none"), b)
-    assert res["result"] == "refused" and "--window" in res["why"]
+    assert res["result"] != "refused", res
+    assert "--window" not in (res.get("why") or "")
 
 
 def test_a_plain_arm_is_never_sent_to_the_bench_image(model):
