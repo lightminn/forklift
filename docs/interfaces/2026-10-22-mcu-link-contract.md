@@ -254,7 +254,7 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 | `axis` | u8 | 0 L, 1 R, 2 M, 3 H — 이 실행에서 0 이 아닌 출력을 낼 수 있는 유일한 축 |
 | `source` | u8 | 0 없음, 1 `kth`(축 M·H 만: 그 축의 KTH 이동량 카운트, 8.3), 2 `mt`(bench8, 축 L·R 만: 그 바퀴의 증분 카운트, 8.8) |
 | `count_sign` | i8 | ±1, 듀티 부호와 카운트 증가 방향의 관계. 거리 실행의 목표 부호는 `count_sign` × 듀티 부호여야 한다 |
-| `bypass` | u32 | bit0 `steer_range`(M 범위 검사 끔, KTH 유효 검사는 유지), bit1 `lift_range`(H), bit2 `kth_invalid`(bench9, 8.9: 실행 축 M·H 의 KTH 유효 검사 끔, `source` 0 일 때만), bit3 `progress_watch`(bench10, 8.10: `no_progress` 끝 없음, 모든 축·원천), bit4 `kth_zero`(bench10, 8.10: KTH 0x0000 을 값 0 으로 읽음), bit5 `driver_fault`(bench11, 8.11: 드라이버 nFAULT 를 보고만, FAULT 래치 없음). 나머지 비트는 0. 멈추는 쪽(과전류·전류센서·드라이버 결함·STOP/DISARM·명령 만료·IWDG·사이클 초과)은 비트가 없다 |
+| `bypass` | u32 | bit0 `steer_range`(M 범위 검사 끔, KTH 유효 검사는 유지), bit1 `lift_range`(H), bit2 `kth_invalid`(bench9, 8.9: 실행 축 M·H 의 KTH 유효 검사 끔, `source` 0 일 때만), bit3 `progress_watch`(bench10, 8.10: `no_progress` 끝 없음, 모든 축·원천), bit4 `kth_zero`(bench10, 8.10: KTH 0x0000 을 값 0 으로 읽음), bit5 `driver_fault`(bench11, 8.11: 드라이버 nFAULT 를 보고만, FAULT 래치 없음). 나머지 비트는 0. 멈추는 쪽(과전류·전류센서·드라이버 SPI 결함·STOP/DISARM·명령 만료·IWDG·사이클 초과)은 비트가 없다. 드라이버 칩 자체의 과열·과전류 차단은 칩이 그대로 하고, bit5 는 그 nFAULT 를 FAULT 로 래치할지만 정한다 |
 | `duty_max_e4[4]` | u16 ×4 | 축별 듀티 상한, 1…10000 |
 | `time_ms[4]` | u32 ×4 | 축별 연속 출력 시간 상한, 1…2147483 |
 | `stop_counts` | i32 | 거리 정지: 측정 축 카운트의 부호 있는 상대값, 0 = 없음. `source` `kth`·`mt` 일 때만, −2³¹ 은 받지 않음 |

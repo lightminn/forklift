@@ -62,8 +62,9 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_FAULT_COMMISSION_TIME_LIMIT (1u << 24)       /* v2 */
 
 /* Bench extension (contract section 8, bench console plan A1): the checks a BENCH_SET may turn off for one
-   run. The stopping side (overcurrent, current sense, driver faults, STOP/DISARM, command expiry, IWDG,
-   cycle overrun) has no bit and never will. */
+   run. The stopping side (overcurrent, current sense, driver SPI faults, STOP/DISARM, command expiry, IWDG,
+   cycle overrun) has no bit. bench11's driver_fault bit only decides whether a driver's own nFAULT (the chip has
+   already cut its outputs) latches FAULT (user 2026-11-30). */
 #define DRIVE_BENCH_STEER_RANGE (1u << 0) /* M: the steering joint range (KTH validity stays) */
 #define DRIVE_BENCH_LIFT_RANGE (1u << 1)  /* H: the lift joint range (KTH validity stays) */
 /* bench9 (plan 4.6 A2): M or H, the run axis's KTH validity -- a source-none duty run only (nothing measured by
