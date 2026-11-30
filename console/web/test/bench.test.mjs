@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSession } from "../js/protocol.js";
 import { BENCH_TEXT } from "../js/profile.js";
-import { HIGH_DUTY_DISTANCE, clearedOnChange, rangeMarkBefore, runKind, restWords, targetsInWindow, Graph, advice, bypassChips, clearView, createBenchController, fieldState, isBenchWelcome, largePhrase,
+import { HIGH_DUTY_DISTANCE, clearedOnChange, rangeMarkBefore, runKind, restWords, targetsInWindow, Graph, advice, bypassChips, clearView, createBenchController, fieldState, isBenchWelcome,
   resultView, runFields, wheelDelta, adviceKey, wheelTurns, MT_HOLD_TARGETS, DEFAULT_SOURCE, BYPASS, HOST_BYPASS,
   bypassClearedOnChange } from "../js/bench.js";
 
@@ -93,12 +93,11 @@ test("replies are kept with their reason and detail", async () => {
   welcome(BENCH);
   const id = b.run(FORM).sent;
   s.onMessage({ t: "reject", of: "bench_run", request_id: id, reason: "bench_refused",
-    detail: "large run: large_confirm must be exactly 'duty 0.5, 0.6 s, wheels lifted and fixed'" });
+    detail: "duty must be within +-0.5 (the bench run's limit)" });
   await new Promise((r) => setImmediate(r));
   const r = b.replies.at(-1);
   assert.equal(r.reason, "bench_refused");
-  assert.equal(largePhrase(r.detail), "duty 0.5, 0.6 s, wheels lifted and fixed");
-  assert.equal(largePhrase("something else"), null);
+  assert.equal(r.detail, "duty must be within +-0.5 (the bench run's limit)");
 });
 
 test("fields that do not fit the axis or the source are closed; hold and stop open on the measured source only", () => {
@@ -132,21 +131,25 @@ test("fields that do not fit the axis or the source are closed; hold and stop op
   for (const f of [l, m]) assert.equal(f.kthInvalid, false); // A2-2: on only when its box is ticked
 });
 
-test("the run's fields: booleans only from the boxes, the window only with the range on", () => {
+test("the run's fields: no confirmation flags, the window optional and only with the range on (user 2026-11-30)", () => {
   const { fields, problems } = runFields({ axis: "M", duty: "0.12", seconds: "1", window_lo: "-0.2", window_hi: "0.2",
-    power_switch_in_hand: true, bypass: ["lift_range"], physical_setup: "decoupled" });
+    power_switch_in_hand: true, large_confirm: "x", bypass: ["lift_range"], physical_setup: "decoupled" });
   assert.deepEqual(problems, []);
   assert.deepEqual(fields.window, [-0.2, 0.2]);
   assert.deepEqual(fields.bypass, []); // lift_range does not apply to steering
-  assert.equal(fields.power_switch_in_hand, true);
-  assert.equal(fields.wheels_lifted, false);
+  for (const k of ["power_switch_in_hand", "wheels_lifted", "vcc_watched", "large_confirm"]) {
+    assert.equal(k in fields, false, k); // never sent: the bench asks no confirmation
+  }
   assert.equal(fields.physical_setup, "decoupled");
-  const off = runFields({ axis: "M", duty: "0.2", seconds: "1", bypass: ["steer_range"], power_switch_in_hand: "yes" });
+  const off = runFields({ axis: "M", duty: "0.2", seconds: "1", bypass: ["steer_range"] });
   assert.equal(off.fields.window, undefined);
-  assert.equal(off.fields.power_switch_in_hand, false); // only a real true
   assert.deepEqual(off.fields.bypass, ["steer_range"]);
+  const none = runFields({ axis: "M", duty: "0.2", seconds: "1" }); // no window: sent without one
+  assert.deepEqual(none.problems, []);
+  assert.equal(none.fields.window, undefined);
   assert.deepEqual(runFields({ axis: "M", duty: "x", seconds: "", window_lo: "a" }).problems,
     ["duty", "seconds", "window"]);
+  assert.deepEqual(runFields({ axis: "M", duty: "0.1", seconds: "1", window_lo: "0.1" }).problems, ["window"]);
 });
 
 test("the advice is shown, never a refusal (plan 0.2)", () => {
@@ -452,10 +455,14 @@ test("a hold: the target, its gains and the sign the operator gave; the cap may 
   assert.equal(runKind({ ...M, mode: "hold" }), "hold");
 });
 
-test("a hold or a stop without its sign is the page's own problem, never a default", () => {
-  assert.ok(runFields({ ...M, mode: "hold", hold_target: "here" }).problems.includes("count_sign"));
-  assert.ok(runFields({ ...M, duty: "0.2", stop_turns: "0.5" }).problems.includes("count_sign"));
-  assert.ok(runFields({ ...M, duty: "0.2", measure: true }).problems.includes("count_sign"));
+test("a hold or a stop without a picked sign goes out with +1 (user 2026-11-30)", () => {
+  for (const f of [{ ...M, mode: "hold", hold_target: "here" }, { ...M, duty: "0.2", stop_turns: "0.5" },
+    { ...M, duty: "0.2", measure: true }]) {
+    const r = runFields(f);
+    assert.equal(r.problems.includes("count_sign"), false);
+    assert.equal(r.fields.count_sign, 1);
+  }
+  assert.equal(runFields({ ...M, duty: "0.2", stop_turns: "0.5", count_sign: "-1" }).fields.count_sign, -1);
   assert.deepEqual(runFields({ ...M, duty: "0.2" }).problems, []);  // a plain duty run needs none
 });
 
@@ -484,11 +491,8 @@ test("a hold target needs a whole number for abs and rel", () => {
 test("the counted fields close on the none source, and a mode change drops the stop", () => {
   assert.equal(runKind({ ...M, source: "none", mode: "hold", stop_turns: "1" }), "duty");
   assert.equal(runKind({ axis: "L", source: "none", mode: "hold" }), "duty");
-  assert.deepEqual(clearedOnChange("mode"), ["stop_turns", "stop_counts", "measure", "duty"]);  // a duty never carries over
-  for (const k of ["count_sign", "hold_target", "stop_turns", "stop_counts", "same_setup"]) {
-    assert.ok(clearedOnChange("axis").includes(k));
-  }
-  assert.deepEqual(clearedOnChange("source"), clearedOnChange("axis"));
+  // the duty only: every other field keeps its last value (user 2026-11-30)
+  for (const c of ["mode", "axis", "source", "kth_invalid"]) assert.deepEqual(clearedOnChange(c), ["duty"]);
 });
 
 test("a high duty stop is shown, a negative one too, never refused", () => {
@@ -597,7 +601,7 @@ test("the bundle's setup mark goes with a speed check only, never beside a contr
 test("a hold needs its target picked, and a target change empties the value", () => {
   assert.ok(runFields({ ...M, mode: "hold", hold_target: "", count_sign: "1" }).problems.includes("hold_target"));
   assert.deepEqual(clearedOnChange("hold_target"), ["hold_value"]);
-  assert.ok(clearedOnChange("axis").includes("hold_cap"));
+  assert.equal(clearedOnChange("axis").includes("hold_cap"), false); // kept (user 2026-11-30)
 });
 
 test("the result view: a withheld measure, a missing distance result, the previous hold and the run's bypass", () => {
@@ -785,28 +789,25 @@ test("what is sent after the switches: turns <-> counts, L -> R, the source, cou
   let r = runFields(f);
   assert.equal(runKind(f), "duty"); // the old 2000 never comes back
   assert.equal(r.fields.stop, undefined);
-  f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "1" };
-  f = change(f, "axis", "R");
-  r = runFields(f);
-  assert.equal(r.fields.stop, undefined);
-  assert.equal(r.fields.count_sign, undefined);
+  // user 2026-11-30: an axis, source or mode change empties the duty only -- the stop and the sign keep their values
   f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "-1" };
+  f = change(f, "axis", "R");
+  assert.equal(runFields(f).problems.includes("duty"), true); // the duty is typed again
+  f.duty = "0.1";
+  r = runFields(f);
+  assert.deepEqual(r.fields.stop, { counts: 2000 });
+  assert.equal(r.fields.count_sign, -1);
   f = change(f, "source", "none");
-  assert.equal(runKind(f), "duty");
-  assert.equal(runFields(f).fields.count_sign, undefined);
-  f = change(f, "source", "mt"); // back on MT: the old target and sign never come back (Codex A1c-3 r2 P3)
-  assert.equal(runKind(f), "duty");
+  f.duty = "0.1";
+  assert.equal(runKind(f), "duty"); // the none source reads no stop
   assert.equal(runFields(f).fields.stop, undefined);
-  f.stop_counts = "500"; // a new target typed: the old -1 is gone, the sign must be picked again (r3 P3)
-  assert.ok(runFields(f).problems.includes("count_sign"));
-  assert.equal(runFields(f).fields.count_sign, undefined);
-  f = { ...L, duty: "0.1", stop_unit: "counts", stop_counts: "2000", count_sign: "1" };
+  f = change(f, "source", "mt");
+  f.duty = "0.1";
+  assert.equal(runKind(f), "distance"); // back on MT: the last stop is there again, shown in its field
   f = change(f, "mode", "hold");
   f = change(f, "mode", "duty");
   f.duty = "0.1";
-  r = runFields(f);
-  assert.equal(runKind(f), "duty");
-  assert.equal(r.fields.stop, undefined);
+  assert.deepEqual(runFields(f).fields.stop, { counts: 2000 });
 });
 
 test("bench_dom.js wires the stop unit and the counts field into the clearing", async () => {
@@ -839,15 +840,16 @@ test("the KTH-invalid box closes every KTH-measured field and keeps the source n
   assert.deepEqual(runFields({ axis: "L", duty: "0.1", seconds: 0.6, bypass: ["kth_invalid"] }).fields.bypass, []);
 });
 
-test("turning it on empties the measured fields and the duty; a value left behind is the page's own problem", () => {
-  for (const k of ["stop_turns", "stop_counts", "measure", "hold_target", "count_sign", "duty"]) {
-    assert.ok(clearedOnChange("kth_invalid").includes(k), k);
+test("turning it on empties the duty; a measured value left behind is not sent and stops nothing (user 2026-11-30)", () => {
+  assert.deepEqual(clearedOnChange("kth_invalid"), ["duty"]);
+  for (const left of [{ stop_turns: "0.5" }, { measure: true }, { mode: "hold", hold_target: "here", hold_kp: "1" }]) {
+    const r = runFields({ ...MK, duty: "0.1", bypass: ["kth_invalid"], ...left });
+    assert.deepEqual(r.problems, []);
+    assert.equal(r.fields.mode, "duty");
+    assert.equal(r.fields.stop, undefined);
+    assert.equal(r.fields.measure, undefined);
+    assert.equal(r.fields.hold, undefined);
   }
-  assert.ok(runFields({ ...MK, duty: "0.1", stop_turns: "0.5", bypass: ["kth_invalid"] }).problems
-    .includes("kth_invalid_feedback"));
-  assert.ok(runFields({ ...MK, duty: "0.1", measure: true, bypass: ["kth_invalid"] }).problems
-    .includes("kth_invalid_feedback"));
-  assert.ok(BENCH_TEXT.problems.kth_invalid_feedback.includes("듀티"));
 });
 
 test("what is sent: H with a distance and a duty, the box ticked, a duty typed again (independent review P3)", () => {
@@ -874,9 +876,9 @@ test("the host encoder bypasses: a wheel's, sent in the same list; the boxes' li
   assert.equal(fieldState({ axis: "M" }).bypassOpen.enc_stuck, false);
   assert.deepEqual(runFields({ axis: "L", duty: "0.1", seconds: 0.6, power_switch_in_hand: true,
     bypass: ["enc_stuck"] }).fields.bypass, ["enc_stuck"]);
-  assert.deepEqual(bypassClearedOnChange("axis"), Object.keys(BYPASS)); // never M's bit on H, L's on R
-  assert.deepEqual(bypassClearedOnChange("source"), ["kth_invalid", "enc_stuck", "enc_polarity"]);
-  assert.deepEqual(bypassClearedOnChange("mode"), []);
+  // the boxes stay for the session (user 2026-11-30); a box of another axis is not sent (runFields' bypassOpen)
+  for (const c of ["axis", "source", "mode", "sent"]) assert.deepEqual(bypassClearedOnChange(c), []);
+  assert.deepEqual(runFields({ axis: "R", duty: "0.1", seconds: 0.6, bypass: ["kth_invalid"] }).fields.bypass, []);
 });
 
 test("the result: the host bypass applied, and the KTH-invalid latch's three answers", () => {
@@ -892,11 +894,13 @@ test("the result: the host bypass applied, and the KTH-invalid latch's three ans
   assert.equal(adviceKey("lift_load_holding_premise"), "liftHolding");
 });
 
-test("the bypasses are this run's only, and every hold field left behind is the page's own problem (A2-2 r1)", () => {
-  assert.deepEqual(bypassClearedOnChange("sent"), Object.keys(BYPASS)); // a start that went out takes them with it
+test("the bypasses stay after a start, and a hold field left behind a KTH-invalid run is not sent (user 2026-11-30)", () => {
+  assert.deepEqual(bypassClearedOnChange("sent"), []);
   for (const k of ["hold_value", "hold_cap", "hold_kp", "hold_deadband"]) {
-    assert.ok(runFields({ ...MK, duty: "0.1", bypass: ["kth_invalid"], [k]: "1" }).problems
-      .includes("kth_invalid_feedback"), k);
+    const r = runFields({ ...MK, duty: "0.1", bypass: ["kth_invalid"], [k]: "1" });
+    assert.deepEqual(r.problems, [], k);
+    assert.equal(r.fields.hold, undefined, k);
   }
   assert.ok(BENCH_TEXT.advice.liftHolding.includes("자잠김"));
+  assert.equal(/확인하세요/.test(BENCH_TEXT.advice.liftHolding), false); // a note, not a request
 });

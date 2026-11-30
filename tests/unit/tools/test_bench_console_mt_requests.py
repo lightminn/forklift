@@ -50,7 +50,6 @@ def test_a_plain_duty_request_on_a_wheel_keeps_its_b1_meaning():
 
 
 @pytest.mark.parametrize(("kw", "why"), [
-    (dict(duty=0.1, stop={"counts": 2000}, source="mt"), "count_sign"),  # never a default sign
     (dict(duty=0.1, stop={"counts": 2000}, count_sign=1, source="kth"), "source mt on axis L"),
     (dict(duty=0.1, measure=True, count_sign=1, source="none"), "measure: source mt"),
     (dict(mode="hold", seconds=1.3, count_sign=1, hold={"target": "zero"}), "relative"),
@@ -74,16 +73,17 @@ def test_the_welcome_carries_the_wheels_units_for_the_derived_wheel_turn(monkeyp
     assert bc.welcome(3, "p")["bench_units"] is None
 
 
-def test_the_units_the_screen_showed_must_be_the_runs():
-    """The page sends the units it derived its wheel turn from; a run whose own read differs is refused, never a stop
-    the operator did not see (Codex A1c-3 r1 P2-2). Equal after JSON (80 for 80.0) is the same."""
+def test_units_the_screen_showed_that_differ_from_the_runs_are_recorded_never_refused():
+    """The page sends the units it derived its wheel turn from; a run whose own read differs goes on its own units with
+    the advisory units_changed (user 2026-11-30: no restart asked for). Equal after JSON (80 for 80.0) is the same."""
     shown = bc.welcome_units()["L"]
     a = ask(duty=0.1, stop={"turns": 40}, count_sign=1, units_seen={**shown, "gear_ratio": 80})
     assert a.bench.stop_counts == 40 * 4096
+    assert "units_changed" not in a.advisories
     other = {**shown, "motor_cpr": 8192, "gear_ratio": 40}
-    assert "units_changed" in refused(duty=0.1, stop={"turns": 40}, count_sign=1, units_seen=other)
-    assert "units_changed" in refused(mode="hold", seconds=1.3, count_sign=1, hold={"target": "here"},
-                                      units_seen=other)
+    assert "units_changed" in ask(duty=0.1, stop={"turns": 40}, count_sign=1, units_seen=other).advisories
+    assert "units_changed" in ask(mode="hold", seconds=1.3, count_sign=1, hold={"target": "here"},
+                                  units_seen=other).advisories
     # a plain duty run and a KTH run measure no MT: the field does not matter there
     assert ask(duty=0.1, units_seen=other).kind == "duty"
     # the file changes between the comparison and the run's own read: the run's units are compared too (r3 P2)
@@ -97,6 +97,17 @@ def test_the_units_the_screen_showed_must_be_the_runs():
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(bc.bringup, "_mt_units", flip)
-        assert "units_changed" in refused(duty=0.1, stop={"turns": 40}, count_sign=1, units_seen=shown)
-    # a stop that the new CPR makes too small is still named as the units change (Codex A1c-3 r2 P3)
-    assert "units_changed" in refused(duty=0.1, stop={"turns": 0.0001}, count_sign=1, units_seen=other)
+        assert "units_changed" in ask(duty=0.1, stop={"turns": 40}, count_sign=1, units_seen=shown).advisories
+
+
+def test_no_confirmation_stands_before_a_bench_run():
+    """User 2026-11-30: no power-switch, wheels-lifted or VCC box, no retyped large run, no required sign, no required
+    window -- only the board's own limits and the stopping side stay."""
+    a = ask(duty=0.1, stop={"counts": 100})  # an MT distance without a sign: +1
+    assert a.bench.count_sign == 1
+    assert ask(duty=0.1, power_switch_in_hand=False).kind == "duty"
+    big = ask(duty=0.6, seconds=5.0, power_switch_in_hand=False)  # a large run, nothing ticked, nothing retyped
+    assert big.large
+    m = ask(axis="M", source="kth", duty=0.12, seconds=1.0)  # steering without a window: ends by time
+    assert m.window is None
+    assert ask(axis="M", source="kth", duty=0.4, seconds=1.0, bench_duty_max=0.5).kind == "duty"  # above 0.3, no VCC box
