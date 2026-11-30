@@ -558,8 +558,26 @@ static void watch_moving_entry_evidence(void)
     CHECK(h.progress); /* back in from 14 on the same interval: evidence */
 }
 
+/* bench12: the output changes at most slew_e4_per_s a second; 0 leaves the law's output as it is; a sample the law
+   cannot use still cuts it at once */
+static void slew_limits_the_output_change(void)
+{
+    link_bench_hold c = cfg_default();
+    c.slew_e4_per_s = 10000; /* 1.0 duty a second: 0.01 a 10 ms tick */
+    start_at(c, 1000u, 500u); /* far from the target: the law asks the cap */
+    float u = bench_hold_control(&h, true, true, 1000u, 10000u, 0.01f);
+    CHECK(u > 0.0f && u <= 0.0100001f);
+    float u2 = bench_hold_control(&h, true, true, 1000u, 20000u, 0.01f);
+    CHECK(u2 > u && u2 <= 0.0200002f);
+    CHECK_EQ_I((int)(bench_hold_control(&h, false, false, 1000u, 30000u, 0.01f) * 10000.0f), 0); /* unusable: 0 */
+    c.slew_e4_per_s = 0;
+    start_at(c, 1000u, 500u);
+    CHECK(bench_hold_control(&h, true, true, 1000u, 10000u, 0.01f) > 0.1f); /* no limit: the cap at once */
+}
+
 int main(void)
 {
+    slew_limits_the_output_change();
     targets();
     value_checks();
     watch_moving_entry_evidence();

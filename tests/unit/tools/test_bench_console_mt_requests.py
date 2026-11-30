@@ -137,3 +137,13 @@ def test_the_bench_defaults_turn_every_soft_check_off_and_fill_the_limits():
     assert ask(axis="L", duty=0.5, seconds=10.0, source="none", ramp_s=3).ramp_s == 3.0
     assert abs(ask(axis="M", source="none", duty=0.5, seconds=0.45).ramp_s - 0.2) < 1e-9  # a triangle
     assert "ramp_s" in refused(axis="M", source="none", duty=0.12, ramp_s=-1)  # never read as 0
+
+
+def test_the_hold_output_slew_defaults_to_one_duty_a_second():
+    # bench12 (user 2026-11-30): a step of the hold's output reset the Jetson; 1.0 duty/s unless set (0: no limit)
+    h = ask(axis="M", source="kth", mode="hold", seconds=5.0, hold={"target": "here"}, count_sign=1)
+    assert h.bench.hold.slew == 1.0 and h.bench.hold.slew_e4_per_s == 10000
+    h2 = ask(axis="M", source="kth", mode="hold", seconds=5.0, hold={"target": "here", "slew": 0.5}, count_sign=1)
+    assert h2.bench.hold.slew_e4_per_s == 5000
+    assert "hold-slew" in refused(axis="M", source="kth", mode="hold", seconds=5.0,
+                                  hold={"target": "here", "slew": 9.0}, count_sign=1)

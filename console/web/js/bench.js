@@ -195,7 +195,8 @@ export function runFields(form) {
       if (v === null || Number.isNaN(v) || !Number.isInteger(v)) problems.push("hold_value");
       else hold.target = `${t}:${v}`;
     }
-    for (const [k, key] of [["hold_kp", "kp"], ["hold_ki", "ki"], ["hold_kd", "kd"], ["hold_min_duty", "min_duty"]]) {
+    for (const [k, key] of [["hold_kp", "kp"], ["hold_ki", "ki"], ["hold_kd", "kd"], ["hold_min_duty", "min_duty"],
+      ["hold_slew", "slew"]]) {
       const v = num(form[k]);
       if (Number.isNaN(v)) problems.push(k);
       else if (v !== null) hold[key] = v;

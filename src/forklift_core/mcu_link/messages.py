@@ -31,7 +31,7 @@ _COMMISSION = struct.Struct("<BhHHIQ")
 # BENCH_STATE: 51 bytes (bench7), the order of the contract's table.
 _BENCH_SET = struct.Struct("<IQIBBBbI4H4Ii")
 _BENCH_ARM = struct.Struct("<IQI")
-_BENCH_HOLD = struct.Struct("<IHQHIBBBiHfffHHHb")
+_BENCH_HOLD = struct.Struct("<IHQHIBBBiHfffHHHbH")  # bench12: slew_e4_per_s appended (bench7: 48 bytes)
 _BENCH_STATE = struct.Struct("<HIIBBBBHiiiiBBHHHHBBBBBBHB")
 
 TYPE_DRIVE = 0x01
@@ -415,12 +415,14 @@ class BenchHold:
     duty_max_e4: int
     min_duty_e4: int
     sign: int
+    slew_e4_per_s: int = 0  # bench12: the most the hold's output changes a second, duty e4/s (0: no limit)
 
     def __post_init__(self) -> None:
         _check_range("boot_id", self.boot_id, 1, U32_MAX)
         _check_range("arm_gen", self.arm_gen, 0, 0xFFFF)
         _check_range("echo_mcu_time_us", self.echo_mcu_time_us, 0, U64_MAX)
         _check_range("valid_after_echo_ms", self.valid_after_echo_ms, 0, 0xFFFF)
+        _check_range("slew_e4_per_s", self.slew_e4_per_s, 0, 0xFFFF)
         _check_range("run_id", self.run_id, 1, U32_MAX)
         _check_range("axis", self.axis, 0, 0xFF)
         _check_range("source", self.source, 0, 0xFF)
@@ -538,7 +540,8 @@ def _payload(message: Message) -> tuple[int, bytes]:
         return TYPE_BENCH_HOLD, _BENCH_HOLD.pack(
             message.boot_id, message.arm_gen, message.echo_mcu_time_us, message.valid_after_echo_ms, message.run_id,
             message.axis, message.source, message.target_kind, message.target_value, message.cpr, message.kp,
-            message.ki, message.kd, message.deadband_counts, message.duty_max_e4, message.min_duty_e4, message.sign)
+            message.ki, message.kd, message.deadband_counts, message.duty_max_e4, message.min_duty_e4, message.sign,
+            message.slew_e4_per_s)
     if isinstance(message, BenchArm):
         return TYPE_BENCH_ARM, _BENCH_ARM.pack(message.boot_id, message.echo_mcu_time_us, message.run_id)
     if isinstance(message, BenchState):

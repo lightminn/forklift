@@ -66,7 +66,7 @@ STATE6 = BenchState(pair_seq=0x0201, run_id=0x0BADF00D, result_run_id=0x0BADF00D
 # bench7 meaning (plan 4.3 A1b-2): an H hold run's command (rel -4096, kp 0.5, kd 0.02, deadband 12, cap 0.15,
 # min 0.12, count_sign -1), and its result: ended by the host's zero (stop 1) 4 counts off the target, the deadband
 # entry count about to wrap (0xFFFE), the result's bypass LIFT_RANGE, run flags RES_HOLD.
-BENCH_HOLD_0010 = "040307100aefbeadde0201efcdab02010101026404eeffc00403010304f0ffff02100101023f010101060ad7a33c0c08dc05b004ff7cc200"
+BENCH_HOLD_0010 = "040307100aefbeadde0201efcdab02010101026404eeffc00403010304f0ffff02100101023f010101060ad7a33c0c0adc05b004ff1027db9800"
 BENCH_STATE_0303 = (
     "0a038203030203eeffc004eeffc0040301010bff0fcccfffffc7cfffff01010106cbcfffff010101010102070205010b2309200301feff02"
     "f34400"
@@ -74,7 +74,7 @@ BENCH_STATE_0303 = (
 HOLD7 = BenchHold(boot_id=0xDEADBEEF, arm_gen=0x0102, echo_mcu_time_us=0x00000001_00ABCDEF, valid_after_echo_ms=100,
                   run_id=0x00C0FFEE, axis=3, source=1, target_kind=int(BenchHoldTarget.REL), target_value=-4096,
                   cpr=4096, kp=0.5, ki=0.0, kd=struct.unpack("<f", struct.pack("<f", 0.02))[0], deadband_counts=12,
-                  duty_max_e4=1500, min_duty_e4=1200, sign=-1)
+                  duty_max_e4=1500, min_duty_e4=1200, sign=-1, slew_e4_per_s=10000)  # bench12: 1.0 duty/s
 STATE7 = BenchState(pair_seq=0x0302, run_id=0x00C0FFEE, result_run_id=0x00C0FFEE, axis=3, source=1, count_state=1,
                     kth_lost=0, raw_angle=0x0FFF, cumulative=-12340, target=-12345, distance_ref=0,
                     cut_position=-12341, stop_reason=1, distance_confirm=0, blocked=0, dropped_pairs=0,
@@ -86,7 +86,7 @@ STATE7 = BenchState(pair_seq=0x0302, run_id=0x00C0FFEE, result_run_id=0x00C0FFEE
 # CPR 8192), and the L run's result: reached at 70000 from 74096, the MT sample age (raw_angle) 3 ms, H's KTH lost
 # while the L MT run goes on (kth_lost keeps M/H's bits whatever the source), run flags RES_DISTANCE.
 BENCH_SET_0011 = "0403061108efbeaddeefcdab0201010104b8b8b802010302ff0101010bdc051027dc05dc05d00701049bc42003d0070103d007010106f0ffff806c00"
-BENCH_HOLD_0012 = "040307120aefbeadde0302efcdab02010101026404b9b8b805010203c801010102200101023f01010101010101020c08dc05b004016bdc00"
+BENCH_HOLD_0012 = "040307120aefbeadde0302efcdab02010101026404b9b8b805010203c801010102200101023f01010101010101020c06dc05b004010103878d00"
 BENCH_STATE_0404 = "0a038204040304b8b8b804b8b8b801050201020304701101010101010470210104701101020802010101020401010104130b400202010103af5200"
 SET8 = BenchSet(boot_id=0xDEADBEEF, echo_mcu_time_us=0x00000001_00ABCDEF, run_id=0x00B8B8B8, mode=1, axis=0, source=2,
                 count_sign=-1, bypass=0, duty_max_e4=(1500, 10000, 1500, 1500), time_ms=(2000, 2147483, 2000, 2000),
@@ -151,8 +151,8 @@ def test_the_bench_vectors_are_the_contract_layouts_with_the_standard_crc():
     payload += struct.pack("<HHHH", 3, 4, 0xFFFF, 250) + bytes([1, 0x13, 5, 0, 2, 0]) + struct.pack("<HB", 0, 0)
     assert len(payload) == 51 and wire(TYPE_BENCH_STATE, 0x0103, payload) == BENCH_STATE_0103
     payload = struct.pack("<IHQHI", 0xDEADBEEF, 0x0102, 0x00000001_00ABCDEF, 100, 0x00C0FFEE) + bytes([3, 1, 3])
-    payload += struct.pack("<iHfffHHHb", -4096, 4096, 0.5, 0.0, 0.02, 12, 1500, 1200, -1)
-    assert len(payload) == 48 and wire(TYPE_BENCH_HOLD, 0x0010, payload) == BENCH_HOLD_0010
+    payload += struct.pack("<iHfffHHHbH", -4096, 4096, 0.5, 0.0, 0.02, 12, 1500, 1200, -1, 10000)  # bench12: + slew
+    assert len(payload) == 50 and wire(TYPE_BENCH_HOLD, 0x0010, payload) == BENCH_HOLD_0010
 
 
 def test_every_bench_message_fits_the_v3_body():
