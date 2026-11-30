@@ -126,16 +126,20 @@ def test_a_reported_only_driver_fault_is_no_verdict_failure():
     assert bs.unexpected_faults(FaultFlag.DRIVER_FAULT_L, 2, ("driver_fault",)) == ("DRIVER_FAULT_L",)  # not this axis
 
 
-def test_the_start_ramp_reaches_the_duty_over_its_time_and_never_sends_zero():
-    assert bl.START_RAMP_S == 0.1
-    assert bl.ramped_e4(2500, 0.0, 0.1) == 1  # the first command is a non-zero one
-    assert bl.ramped_e4(-2500, 0.0, 0.1) == -1
-    assert bl.ramped_e4(2500, 0.05, 0.1) == 1250
-    assert bl.ramped_e4(2500, 0.1, 0.1) == 2500
-    assert bl.ramped_e4(2500, 5.0, 0.1) == 2500
-    assert bl.ramped_e4(2500, 0.03, 0.0) == 2500  # off
-    assert bl.ramped_e4(0, 0.05, 0.1) == 0
-    assert bl.start_ramp_s(30.0) == 0.1 and bl.start_ramp_s(0.2) == 0.05  # a short run: a quarter of it
+def test_the_trapezoid_goes_up_holds_and_comes_down_and_never_sends_zero():
+    # user 2026-11-30: duty 0.5 at once reset the Jetson -- up at 0.5 duty a second, held, down to the end
+    assert bl.RAMP_RATE_PER_S == 0.5
+    assert bl.ramp_time_s(0.5, 10.0) == 1.0 and bl.ramp_time_s(-0.2, 10.0) == 0.4
+    assert bl.ramp_time_s(0.5, 1.05) == 0.5  # a short run: a triangle over what is sent (the run less 50 ms)
+    assert bl.ramp_time_s(0.5, 10.0, asked=2.0) == 2.0 and bl.ramp_time_s(0.5, 10.0, asked=0.0) == 0.0
+    assert bl.trapezoid_e4(5000, 0.0, 9.0, 1.0) == 1  # the first command is a non-zero one
+    assert bl.trapezoid_e4(-5000, 0.0, 9.0, 1.0) == -1
+    assert bl.trapezoid_e4(5000, 0.5, 9.0, 1.0) == 2500  # going up
+    assert bl.trapezoid_e4(5000, 5.0, 5.0, 1.0) == 5000  # held
+    assert bl.trapezoid_e4(5000, 9.5, 0.25, 1.0) == 1250  # coming down
+    assert bl.trapezoid_e4(5000, 9.9, 0.0, 1.0) == 1  # its last command: never zero (the board's end makes it)
+    assert bl.trapezoid_e4(5000, 0.0, 9.0, 0.0) == 5000  # off
+    assert bl.trapezoid_e4(0, 0.5, 9.0, 1.0) == 0
 
 
 def test_the_bench_defaults_turn_every_soft_check_off_and_limits_follow_the_run():

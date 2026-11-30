@@ -11,6 +11,22 @@ import threading
 FSYNC_EVERY_S = 0.2
 
 
+def fsync_dir(path) -> None:
+    """Put a directory's entries on disk (a new run directory and its record file survive a power cut in the first
+    seconds -- 2026-11-30: a run whose directory was a few seconds old vanished with the reset). Errors are ignored:
+    the rows' own sync still reports."""
+    try:
+        fd = os.open(os.fspath(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 class PeriodicSync:
     """fsync ``fileobj`` every ``period`` s until it is closed or ``stop()``; a file with no descriptor (an in-memory
     record) is left alone."""

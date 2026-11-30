@@ -43,7 +43,7 @@ from forklift_core.mcu_link.messages import (  # noqa: E402
     BenchDriveState, BenchRunFlag, BenchStop, FaultFlag, LinkDecoder, Mode, RejectReason, StateFlag,
     valid_after_echo_ms)
 from forklift_core.plant import bench_limits as bl
-from forklift_core.plant.record_sync import PeriodicSync  # noqa: E402
+from forklift_core.plant.record_sync import PeriodicSync, fsync_dir  # noqa: E402
 from forklift_core.plant import bench_session as bs  # noqa: E402
 from forklift_core.plant.bringup import Sample  # noqa: E402
 from forklift_core.plant.mcu_host import McuLinkHost  # noqa: E402
@@ -126,6 +126,9 @@ class RunRecord:
         self.dir = d
         self._f = open(d / "run.jsonl", "x", encoding="utf-8")
         self._sync = PeriodicSync(self._f)  # on its own thread: the send loop never waits on the disk (2026-11-30)
+        fsync_dir(d)  # the record file's entry, then the run directory's own (a power cut in the first seconds)
+        fsync_dir(root)
+        fsync_dir(root.parent)  # a runs root made just now
 
     def emit(self, row: dict) -> None:
         try:
@@ -247,7 +250,7 @@ class Ask:
     kind: str = "duty"  # duty | hold | distance | measure (plan 4.4 decision 2)
     source_wire: str = "none"
     advisories: tuple = ()
-    ramp_s: float = 0.0  # the start ramp (steering and lift duty runs, user 2026-11-30); 0 none
+    ramp_s: float = 0.0  # the trapezoid's up and down time (every duty run, user 2026-11-30); 0 none
     range_mark: str | None = None
     host_bypass: tuple = ()  # enc_stuck / enc_polarity asked for this wheel (plan 4.6 decision 6)
     ignore: int = 0  # the encoder bits the early stop and verdict 1 leave out (bl.ignored_bits)
@@ -430,6 +433,9 @@ def parse_run(msg: dict) -> Ask:
     ramp_off = msg.get("ramp_off", False)
     if not isinstance(ramp_off, bool):
         raise Refused("ramp_off: true or false")
+    ramp_asked = msg.get("ramp_s")
+    if ramp_asked is not None and (not _finite(ramp_asked) or ramp_asked < 0):
+        raise Refused("ramp_s: a number, 0 or more")  # never read as 0 (full duty at once: Codex trapezoid r1 P2)
     same_setup = msg.get("same_setup_as_bundle", False)
     if not isinstance(same_setup, bool):
         raise Refused("same_setup_as_bundle: true or false")
@@ -440,7 +446,9 @@ def parse_run(msg: dict) -> Ask:
                source_wire=wire if kind != "duty" else "none", advisories=tuple(advisories), range_mark=mark,
                host_bypass=tuple(host_auto), ignore=int(bl.ignored_bits(tuple(host_auto), axis)),
                # the start ramp on a steering or lift duty run (user 2026-11-30); off only from 고급
-               ramp_s=bl.start_ramp_s(run.seconds) if axis >= 2 and kind != "hold" and not ramp_off else 0.0)
+               # the trapezoid on every duty run, never a hold (the firmware's control); 고급's time or 0
+               ramp_s=0.0 if kind == "hold" or ramp_off else bl.ramp_time_s(
+                   run.duty, run.seconds, None if ramp_asked is None else float(ramp_asked)))
 
 
 # --- the run engine ---------------------------------------------------------------------------------------------------
@@ -1371,16 +1379,19 @@ class BenchConsole:
                 r.last_send_ns = now
 
     def _duty_now(self, r: "Run", now: int) -> int:
-        """The duty this run sends now: its own, reached over the start ramp on steering and lift (user 2026-11-30)."""
+        """The duty this run sends now: its own on a trapezoid -- up, held, down to its last command (2026-11-30)."""
         e4 = int(round(r.ask.run.duty * 10000))
+        until = r.send_until_ns if r.send_until_ns is not None else now
+        # a distance run is cut by the board at its distance: it ramps up only (no ramp-down against its time)
+        remaining = float("inf") if r.ask.kind == "distance" else (until - now) / 1e9
         if r.ramp_t0 is None:
-            # the first command (±1); the ramp's clock starts one send period before the first refresh, so a delayed
-            # first send or a distance run's wait for its first answer never turns into a step (Codex ramp r1 P2-2)
+            # the first command (±1); the clock starts one send period before the first refresh, so a delayed first send
+            # or a distance run's wait for its first answer never turns into a step (Codex ramp r1 P2-2)
             r.ramp_t0 = -1
-            return bl.ramped_e4(e4, 0.0, r.ask.ramp_s)
+            return bl.trapezoid_e4(e4, 0.0, remaining, r.ask.ramp_s)
         if r.ramp_t0 == -1:
             r.ramp_t0 = now - int(SEND_EVERY_S * 1e9)
-        return bl.ramped_e4(e4, (now - r.ramp_t0) / 1e9, r.ask.ramp_s)
+        return bl.trapezoid_e4(e4, (now - r.ramp_t0) / 1e9, remaining, r.ask.ramp_s)
 
     def _end(self, r: Run, now: int) -> None:
         """The run's own end: one zero (the board stops itself, contract 8.3), then the stop rule's wait."""

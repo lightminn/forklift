@@ -129,7 +129,11 @@ def test_the_bench_defaults_turn_every_soft_check_off_and_fill_the_limits():
     assert set(w.host_bypass) == {"enc_stuck", "enc_polarity"}  # the host's encoder early stop off on a duty run
     big = ask(axis="L", duty=0.8, seconds=10.0, source="none")
     assert big.large and big.bench.duty_max == 0.8
-    # the start ramp: steering and lift duty runs, never a hold or a wheel, off on request (user 2026-11-30)
-    assert m.ramp_s == 0.1 and h.ramp_s == 0.0 and w.ramp_s == 0.0
-    assert ask(axis="M", source="none", duty=0.12, seconds=0.2).ramp_s == 0.05
+    # the trapezoid: every duty run, never a hold; |duty|/0.5 s, at most half the run; 고급's time or 0
+    assert m.ramp_s == 0.24 and h.ramp_s == 0.0 and w.ramp_s == 0.2
+    assert big.ramp_s == 1.6
     assert ask(axis="M", source="none", duty=0.12, ramp_off=True).ramp_s == 0.0
+    assert ask(axis="M", source="none", duty=0.12, ramp_s=0).ramp_s == 0.0
+    assert ask(axis="L", duty=0.5, seconds=10.0, source="none", ramp_s=3).ramp_s == 3.0
+    assert abs(ask(axis="M", source="none", duty=0.5, seconds=0.45).ramp_s - 0.2) < 1e-9  # a triangle
+    assert "ramp_s" in refused(axis="M", source="none", duty=0.12, ramp_s=-1)  # never read as 0

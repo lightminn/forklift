@@ -189,21 +189,27 @@ def auto_bench_bypass(axis: int, source: int, checks_on=()) -> tuple[str, ...]:
     return tuple(n for n in names if n not in keep)
 
 
-START_RAMP_S = 0.1  # a steering or lift duty run reaches its duty over this (user 2026-11-30: the start current)
+# A duty run's trapezoid (user 2026-11-30: the Jetson reset when a motor started at duty 0.5): up at RAMP_RATE_PER_S,
+# held, and down again to its end -- never a step to the duty, never a cut from it.
+RAMP_RATE_PER_S = 0.5  # duty a second: 0.5 is reached in 1 s
+RAMP_HANDOVER_S = 0.05  # the tools' last non-zero goes out this long before a run's end (bringup HANDOVER_S)
 
 
-def start_ramp_s(seconds: float) -> float:
-    """The ramp a run of ``seconds`` gets: START_RAMP_S, or a quarter of a shorter run (its last 50 ms send nothing new,
-    so a 0.1 s run would never reach its duty -- Codex ramp r1 P2-1)."""
-    return min(START_RAMP_S, max(0.0, float(seconds)) / 4.0)
+def ramp_time_s(duty: float, seconds: float, asked: float | None = None) -> float:
+    """How long a run of ``duty`` and ``seconds`` takes to reach its duty (and to come down at its end): ``asked``
+    when given (0: no ramp), else |duty| / RAMP_RATE_PER_S; at most half the run, which then is a triangle."""
+    t = abs(float(duty)) / RAMP_RATE_PER_S if asked is None else max(0.0, float(asked))
+    # half of what is actually sent: a short run still reaches its duty before it comes down (Codex trapezoid r1 P2)
+    return min(t, max(0.0, float(seconds) - RAMP_HANDOVER_S) / 2.0)
 
 
-def ramped_e4(duty_e4: int, elapsed_s: float, ramp_s: float) -> int:
-    """The duty a run starting ``elapsed_s`` ago sends under a linear start ramp of ``ramp_s`` (0: none): never zero
-    for a non-zero duty (the run's first command stays its first non-zero), the full duty from ``ramp_s`` on."""
-    if ramp_s <= 0 or duty_e4 == 0 or elapsed_s >= ramp_s:
+def trapezoid_e4(duty_e4: int, elapsed_s: float, remaining_s: float, ramp_s: float) -> int:
+    """The duty a run sends ``elapsed_s`` after its start and ``remaining_s`` before its last command: up over ``ramp_s``,
+    held, down over ``ramp_s`` (0: the duty throughout). Never zero for a non-zero duty, so the run's first command stays
+    its first non-zero and its end is the board's own zero."""
+    if ramp_s <= 0 or duty_e4 == 0:
         return duty_e4
-    frac = max(0.0, elapsed_s) / ramp_s
+    frac = min(1.0, max(0.0, elapsed_s) / ramp_s, max(0.0, remaining_s) / ramp_s)
     v = int(round(duty_e4 * frac))
     return v if v != 0 else (1 if duty_e4 > 0 else -1)
 
