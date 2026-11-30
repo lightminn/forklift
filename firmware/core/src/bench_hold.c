@@ -162,13 +162,13 @@ static float hold_law(bench_hold *h, bool usable, bool trusted_new, uint32_t tru
     float integ = h->integ + c->ki * er * dt_s;
     if (!isfinite(integ) || !isfinite(h->rate)) {
         h->integ = 0.0f; /* checked before the clamp turns an infinity into the cap (Codex A1b-2a round 1) */
-        return 0.0f;
+        return NAN;      /* bench12: the wrapper cuts at once, never slews down (Codex bench12 r1 P2) */
     }
     integ = integ > cap ? cap : (integ < -cap ? -cap : integ);
     float q = c->kp * er + integ - c->kd * h->rate;
     if (!isfinite(q)) {
         h->integ = 0.0f;
-        return 0.0f;
+        return NAN; /* bench12: cut at once */
     }
     h->integ = integ;
     float min = (float)c->min_duty_e4 / 10000.0f;

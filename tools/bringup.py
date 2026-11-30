@@ -3026,8 +3026,9 @@ def _hold_ask(args) -> bl.BenchAsk:
     hold = bl.HoldAsk(kind, value, kp=float(v["hold_kp"]), ki=float(v["hold_ki"]), kd=float(v["hold_kd"]),
                       deadband=int(v["hold_deadband"]), min_duty=float(v["hold_min_duty"]), cap=float(args.duty),
                       source=source, cpr=cpr, slew=float(v["hold_slew"]))
-    if not 0.0 <= hold.slew <= 6.5535:
-        raise Refused("hold-slew: duty a second, 0 .. 6.5535 (0: no limit)")
+    if not 0.0 <= hold.slew <= 6.5535 or (hold.slew > 0 and hold.slew_e4_per_s == 0):
+        # a positive slew that rounds to 0 on the wire would mean 'no limit' (Codex bench12 r1 P2)
+        raise Refused("hold-slew: duty a second, 0 (no limit) or 0.0001 .. 6.5535")
     ask = bl.BenchAsk(axis, names, getattr(args, "bench_duty_max", None),
                       getattr(args, "bench_time_max", None), source=source, count_sign=count_sign, mode=2,
                       hold=hold, units=None if units is None else units.record())

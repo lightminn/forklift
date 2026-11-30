@@ -147,3 +147,5 @@ def test_the_hold_output_slew_defaults_to_one_duty_a_second():
     assert h2.bench.hold.slew_e4_per_s == 5000
     assert "hold-slew" in refused(axis="M", source="kth", mode="hold", seconds=5.0,
                                   hold={"target": "here", "slew": 9.0}, count_sign=1)
+    assert "hold-slew" in refused(axis="M", source="kth", mode="hold", seconds=5.0,
+                                  hold={"target": "here", "slew": 0.00004}, count_sign=1)  # rounds to 0 on the wire

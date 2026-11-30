@@ -350,15 +350,15 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
   `0403060d08efbeaddeefcdab020101010a0df0ad0b010301ff0201010c10271027dc05d0079bc420049bc42003d00701038813010106f0ffff684b00`
 - `bench_state_0202`(bench6 의미) — seq 0x0202, 필드 순서대로 `0x0201, 0x0BADF00D, 0x0BADF00D, 3, 1, 1, 2, 0x0123, −5000, 0, −904, −5000, 9, 0, 2, 0, 0xFFFE, 3, 2, 0x13, 7, 0x0B, 3, 1, 0, 0`:
   `190382020201020df0ad0b0df0ad0b03010102230178ecffff0101010a78fcffff78ecffff090202010104feff03070213070b03010101031c7f00`
-- `bench_hold_0010`(bench7) — seq 0x0010, boot 0xDEADBEEF, arm_gen 0x0102, echo 0x0000000100ABCDEF, valid 100, run 0x00C0FFEE, axis 3, source 1, target_kind 3 (`rel`), target −4096, cpr 4096, kp 0.5, ki 0, kd 0.02(f32), deadband 12, duty_max 1500, min_duty 1200, sign −1:
-  `040307100aefbeadde0201efcdab02010101026404eeffc00403010304f0ffff02100101023f010101060ad7a33c0c08dc05b004ff7cc200`
+- `bench_hold_0010`(bench12 배치; 뜻은 bench7) — seq 0x0010, boot 0xDEADBEEF, arm_gen 0x0102, echo 0x0000000100ABCDEF, valid 100, run 0x00C0FFEE, axis 3, source 1, target_kind 3 (`rel`), target −4096, cpr 4096, kp 0.5, ki 0, kd 0.02(f32), deadband 12, duty_max 1500, min_duty 1200, sign −1:
+  `040307100aefbeadde0201efcdab02010101026404eeffc00403010304f0ffff02100101023f010101060ad7a33c0c0adc05b004ff1027db9800` (끝에 slew_e4_per_s 10000)
 - `bench_state_0303`(bench7) — seq 0x0303, 필드 순서대로 `0x0302, 0x00C0FFEE, 0x00C0FFEE, 3, 1, 1, 0, 0x0FFF, −12340, −12345, 0, −12341, 1, 0, 0, 0, 7, 5, 0, 0x23, 9, 0x20, 3, 1, 0xFFFE, 2`:
   `0a038203030203eeffc004eeffc0040301010bff0fcccfffffc7cfffff01010106cbcfffff010101010102070205010b2309200301feff02f34400`
 
 - `bench_set_0011`(bench8) — seq 0x0011, boot 0xDEADBEEF, echo 0x0000000100ABCDEF, run 0x00B8B8B8, mode 1, axis 0, source 2, count_sign −1, bypass 0, duty (1500, 10000, 1500, 1500), time (2000, 2147483, 2000, 2000), stop −4096:
   `0403061108efbeaddeefcdab0201010104b8b8b802010302ff0101010bdc051027dc05dc05d00701049bc42003d0070103d007010106f0ffff806c00`
-- `bench_hold_0012`(bench8) — seq 0x0012, boot 0xDEADBEEF, arm_gen 0x0203, echo 0x0000000100ABCDEF, valid 100, run 0x00B8B8B9, axis 1, source 2, target_kind 3 (`rel`), target 200, cpr 8192, kp 0.5, ki 0, kd 0, deadband 12, duty_max 1500, min_duty 1200, sign 1:
-  `040307120aefbeadde0302efcdab02010101026404b9b8b805010203c801010102200101023f01010101010101020c08dc05b004016bdc00`
+- `bench_hold_0012`(bench12 배치; 뜻은 bench8) — seq 0x0012, boot 0xDEADBEEF, arm_gen 0x0203, echo 0x0000000100ABCDEF, valid 100, run 0x00B8B8B9, axis 1, source 2, target_kind 3 (`rel`), target 200, cpr 8192, kp 0.5, ki 0, kd 0, deadband 12, duty_max 1500, min_duty 1200, sign 1:
+  `040307120aefbeadde0302efcdab02010101026404b9b8b805010203c801010102200101023f01010101010101020c06dc05b004010103878d00` (끝에 slew_e4_per_s 0)
 - `bench_state_0404`(bench8) — seq 0x0404, 필드 순서대로 `0x0403, 0x00B8B8B8, 0x00B8B8B8, 0, 2, 1, 2, 3, 70000, 0, 74096, 70000, 8, 0, 1, 0, 4, 0, 0, 0x13, 11, 0x40, 0, 2, 0, 0`(H 손실 중 L·MT 결과, MT 표본 나이 3 ms):
   `0a038204040304b8b8b804b8b8b801050201020304701101010101010470210104701101020802010101020401010104130b400202010103af5200`
 
@@ -420,5 +420,5 @@ hold 실행의 명령이다(계획 4.3 결정 2–8, 근거와 반례는 계획�
 ### 8.12 위치 유지 출력 변화 속도 (bench12, 2026-11-30 사용자 결정)
 
 - `BENCH_HOLD.slew_e4_per_s`(u16, 끝에 붙음): 위치 유지 제어의 출력(듀티)이 1 초에 바뀔 수 있는 최대량이다(듀티 e4/s). 매 틱 바뀌는 양은 이 값 × 틱 간격(s)까지로 자른다. 0 이면 제한 없이 제어 법칙 출력을 그대로 쓴다. 같은 실행의 이후 `BENCH_HOLD` 는 이 값까지 같아야 한다(다르면 `bad_value`).
-- 쓸 수 없는 표본(카운트 없음·손실·0x0000 잠정·유한하지 않은 상태)에서는 그대로 즉시 0 이다.
+- 쓸 수 없는 표본(카운트 없음·손실·0x0000 잠정)이나 유한하지 않은 제어 상태에서는 그대로 즉시 0 이다. 데드밴드 안에서 제어 법칙이 요청하는 0 은 이 제한을 따라 내려간다(실제 듀티는 slew 로 0 에 닿는다). 0 으로 반올림되는 작은 양수는 호스트가 거부한다(0 만 '제한 없음').
 - 호스트 기본은 10000(1.0 듀티/s)이다. 근거는 실보드 기록 2026-11-30 오후다: 위치 유지 출력이 한 틱에 0 → 0.136 으로 뛴 순간 Jetson 이 재부팅됐고, 초당 0.5 사다리꼴로는 듀티 0.5 에서도 버텼다.
