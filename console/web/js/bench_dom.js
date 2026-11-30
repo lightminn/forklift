@@ -14,8 +14,15 @@ const VIEW = "bench";
 let mounted = null; // {rail, page, abort}
 // the operator released the lease by hand: the page waits for the operator's own take (Codex auto-lease r1 P2-1)
 let leaseReleased = false;
-export function noteLeaseButton(hadLease) {
+let leaseManualMs = null; // a take by hand counts as the page's own ask: never a second request beside it (r2 P2-2)
+function lastAsk(a, b) {
+  if (a === null) return b;
+  return b === null ? a : Math.max(a, b);
+}
+
+export function noteLeaseButton(hadLease, nowMs = Date.now()) {
   leaseReleased = hadLease;
+  if (!hadLease) leaseManualMs = nowMs;
 }
 // the board output limit a steering or lift run starts with: 0.2 (the M bench motor starts negative between 0.15 and
 // 0.2, 2026-11-30 record); a wheel's stays empty (the image's own). Changed freely, never confirmed (user 2026-11-30)
@@ -307,10 +314,8 @@ export function renderBench(m, { rejectText }) {
   // B2: the hold, the stop and the sign rows follow the axis, the source and the mode
   const modeSel = document.getElementById("bn-mode");
   modeSel.querySelector('option[value="hold"]').disabled = !fs.holdOpen;
-  if (!fs.holdOpen && modeSel.value === "hold") {
-    modeSel.value = "duty";
-    clearFields(clearedOnChange("mode")); // the automatic return to a duty run drives nothing typed before (r2 P1)
-  }
+  // a hold whose source went (KTH-invalid, none) stays picked: runKind sends a duty run and runNote says so beside
+  // Start for as long as it lasts (Codex auto-lease r2 P2-3; user 2026-11-30: nothing rewritten)
   const tgtSel = document.getElementById("bn-hold-target");
   const words = fs.mt ? T.hold.targetsMt : T.hold.targets;
   for (const o of tgtSel.options) {
@@ -368,7 +373,8 @@ export function renderBench(m, { rejectText }) {
   // a free lease is taken by the page itself (user 2026-11-30): no button to find before the first run
   const nowMs = Date.now();
   if (mounted.requestLease && shouldTakeLease({ welcome: m.session.welcome, lease, state: st,
-    lastAskMs: mounted.leaseAskMs, nowMs, inFlight: mounted.leaseInFlight, released: leaseReleased,
+    lastAskMs: lastAsk(mounted.leaseAskMs, leaseManualMs), nowMs, inFlight: mounted.leaseInFlight,
+    released: leaseReleased,
     shown: !mounted.page.hidden })) {
     mounted.leaseAskMs = nowMs;
     mounted.leaseInFlight = true;

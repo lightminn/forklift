@@ -191,7 +191,20 @@ try {
 
 // the bench console (docs/plans/2026-11-27-bench-console.md 4.1): its screen exists only on a bench welcome
 m.bench = createBenchController({ session: m.session, now: () => performance.now() });
-const benchHooks = () => ({ showView, pressStop, rejectText, requestLease: () => req("lease_request") });
+// the bench page's own lease take: one request, resent by the shared loop at most until LEASE_ASK_MS, then dropped
+// (never left pending into a reconnect or after another console took it: Codex auto-lease r2 P2-1)
+const LEASE_ASK_MS = 1500;
+let benchLeaseSeq = 0;
+const benchLease = () => {
+  const id = `bench-lease-${Date.now()}-${++benchLeaseSeq}`;
+  const answered = m.session.request("lease_request", {}, { requestId: id }).then(report);
+  const cut = new Promise((resolve) => setTimeout(() => {
+    m.session.forget(id);
+    resolve();
+  }, LEASE_ASK_MS));
+  return Promise.race([answered, cut]);
+};
+const benchHooks = () => ({ showView, pressStop, rejectText, requestLease: benchLease });
 
 m.session.subscribe((msg) => {
   m.bench.onMessage(msg);

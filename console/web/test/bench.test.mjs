@@ -427,7 +427,10 @@ test("main.js wires the bench screen: welcome, disconnect, render and the shared
   assert.match(close, /m\.bench\.onDisconnect\(\);\s*\/\/[^\n]*\n\s*syncBench\(m, benchHooks\(\)\);/);
   assert.match(src, /m\.session\.subscribe\(\(msg\) => \{\s*m\.bench\.onMessage\(msg\);/);
   assert.match(src, /renderBench\(m, \{ rejectText \}\)/);
-  assert.match(src, /const benchHooks = \(\) => \(\{ showView, pressStop, rejectText, requestLease: \(\) => req\("lease_request"\) \}\);/);
+  assert.match(src, /const benchHooks = \(\) => \(\{ showView, pressStop, rejectText, requestLease: benchLease \}\);/);
+  // the page's own take is dropped from the resend loop after LEASE_ASK_MS (Codex auto-lease r2 P2-1)
+  assert.match(src, /m\.session\.forget\(id\);/);
+  assert.match(src, /const LEASE_ASK_MS = 1500;/);
 });
 
 test("an earlier run's late ACK never clears the next run's result (round 4 P2-1)", async () => {
@@ -996,6 +999,8 @@ test("bench_dom.js: range bypasses start ticked, typos survive an axis trip, a r
   assert.match(src, /e\.dataset\.bad = val === "NaN" \? "1" : "";/);
   assert.match(src, /released: leaseReleased/);
   assert.doesNotMatch(src, /tgtSel\.value = ""/);
+  assert.doesNotMatch(src, /modeSel\.value = "duty";/); // a hold whose source went stays picked (r2 P2-3)
+  assert.match(src, /lastAskMs: lastAsk\(mounted\.leaseAskMs, leaseManualMs\)/); // a take by hand counts (r2 P2-2)
   const main = await readFile(new URL("../js/main.js", import.meta.url), "utf8");
   assert.match(main, /noteLeaseButton\(m\.session\.hasLease\);/);
 });
