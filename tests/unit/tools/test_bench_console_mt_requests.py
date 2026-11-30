@@ -131,4 +131,5 @@ def test_the_bench_defaults_turn_every_soft_check_off_and_fill_the_limits():
     assert big.large and big.bench.duty_max == 0.8
     # the start ramp: steering and lift duty runs, never a hold or a wheel, off on request (user 2026-11-30)
     assert m.ramp_s == 0.1 and h.ramp_s == 0.0 and w.ramp_s == 0.0
+    assert ask(axis="M", source="none", duty=0.12, seconds=0.2).ramp_s == 0.05
     assert ask(axis="M", source="none", duty=0.12, ramp_off=True).ramp_s == 0.0

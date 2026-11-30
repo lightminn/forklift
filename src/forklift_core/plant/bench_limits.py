@@ -190,6 +190,12 @@ def auto_bench_bypass(axis: int, source: int, checks_on=()) -> tuple[str, ...]:
 START_RAMP_S = 0.1  # a steering or lift duty run reaches its duty over this (user 2026-11-30: the start current)
 
 
+def start_ramp_s(seconds: float) -> float:
+    """The ramp a run of ``seconds`` gets: START_RAMP_S, or a quarter of a shorter run (its last 50 ms send nothing new,
+    so a 0.1 s run would never reach its duty -- Codex ramp r1 P2-1)."""
+    return min(START_RAMP_S, max(0.0, float(seconds)) / 4.0)
+
+
 def ramped_e4(duty_e4: int, elapsed_s: float, ramp_s: float) -> int:
     """The duty a run starting ``elapsed_s`` ago sends under a linear start ramp of ``ramp_s`` (0: none): never zero
     for a non-zero duty (the run's first command stays its first non-zero), the full duty from ``ramp_s`` on."""

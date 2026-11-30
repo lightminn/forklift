@@ -123,6 +123,7 @@ def test_the_start_ramp_reaches_the_duty_over_its_time_and_never_sends_zero():
     assert bl.ramped_e4(2500, 5.0, 0.1) == 2500
     assert bl.ramped_e4(2500, 0.03, 0.0) == 2500  # off
     assert bl.ramped_e4(0, 0.05, 0.1) == 0
+    assert bl.start_ramp_s(30.0) == 0.1 and bl.start_ramp_s(0.2) == 0.05  # a short run: a quarter of it
 
 
 def test_the_bench_defaults_turn_every_soft_check_off_and_limits_follow_the_run():

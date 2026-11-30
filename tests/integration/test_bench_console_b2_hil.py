@@ -123,12 +123,13 @@ def test_a_hold_on_a_stuck_count_ends_by_the_board_and_fails(rig):  # noqa: F811
                 and r["host_ns"] > end["host_ns"]]
 
 
-def test_a_request_without_its_sign_arms_nothing(rig):  # noqa: F811
+def test_a_request_without_its_sign_takes_plus_one(rig):  # noqa: F811
+    # user 2026-11-30: the sign is +1 unless -1 is picked (it used to be refused)
     c, b, run_until = rig(*KTH)
     rid = b.send("bench_run", **M, duty=0.2, seconds=1.0, stop={"turns": 0.5})
     assert run_until(lambda: rid in b.replies, 2.0)
-    assert b.replies[rid]["t"] == "reject" and "count_sign" in json.dumps(b.replies[rid]), b.replies[rid]
-    assert "BENCH_ARM" not in written_kinds(c)
+    assert b.replies[rid]["t"] == "ack", b.replies[rid]
+    assert run_until(lambda: "BENCH_ARM" in written_kinds(c), 4.0)
 
 
 def test_a_request_during_the_rest_position_is_busy(rig):  # noqa: F811

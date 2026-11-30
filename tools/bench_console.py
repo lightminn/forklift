@@ -42,7 +42,8 @@ from forklift_core.mcu_link.build_policy import Client  # noqa: E402
 from forklift_core.mcu_link.messages import (  # noqa: E402
     BenchDriveState, BenchRunFlag, BenchStop, FaultFlag, LinkDecoder, Mode, RejectReason, StateFlag,
     valid_after_echo_ms)
-from forklift_core.plant import bench_limits as bl  # noqa: E402
+from forklift_core.plant import bench_limits as bl
+from forklift_core.plant.record_sync import PeriodicSync  # noqa: E402
 from forklift_core.plant import bench_session as bs  # noqa: E402
 from forklift_core.plant.bringup import Sample  # noqa: E402
 from forklift_core.plant.mcu_host import McuLinkHost  # noqa: E402
@@ -52,7 +53,6 @@ from forklift_core.safety.arbiter import Arbiter, ArbiterConfig  # noqa: E402
 CYCLE_S = 0.002
 STREAM_S = 0.05
 SEND_EVERY_S = 0.01  # a non-zero duty is refreshed this often (bringup's hold)
-FSYNC_EVERY_S = 0.2  # a run record is forced to disk at most this often (the Jetson lost power mid-run, 2026-11-30)
 RESEND_ZERO_S = 0.05
 READY_WAIT_S = 3.0  # a run's board must show DISARMED by then (BOOT, a brake running out)
 PAIR_WAIT_S = 1.0
@@ -124,18 +124,16 @@ class RunRecord:
             raise OSError(f"no free record directory under {root}")
         self.dir = d
         self._f = open(d / "run.jsonl", "x", encoding="utf-8")
-        self._synced = 0.0
+        self._sync = PeriodicSync(self._f)  # on its own thread: the send loop never waits on the disk (2026-11-30)
 
     def emit(self, row: dict) -> None:
         try:
             self._f.write(json.dumps(row, default=str) + "\n")
             self._f.flush()
-            now = time.monotonic()
-            if now - self._synced >= FSYNC_EVERY_S:  # a power cut keeps the rows before it (2026-11-30 resets)
-                os.fsync(self._f.fileno())
-                self._synced = now
         except (OSError, ValueError) as exc:
             raise RecordError(str(exc)) from exc
+        if self._sync.errors:
+            raise RecordError(f"fsync: {self._sync.last_error}")  # the rows may not survive a power cut
 
     def final_row(self, row: dict) -> bool:
         """The run's final result row (plan 4.4 decision 4): the earlier rows flushed, then this one in a single
@@ -168,6 +166,7 @@ class RunRecord:
         os.replace(tmp, self.dir / "result.json")
 
     def close(self) -> None:
+        self._sync.stop()
         try:
             self._f.close()
         except OSError:
@@ -440,7 +439,7 @@ def parse_run(msg: dict) -> Ask:
                source_wire=wire if kind != "duty" else "none", advisories=tuple(advisories), range_mark=mark,
                host_bypass=tuple(host_auto), ignore=int(bl.ignored_bits(tuple(host_auto), axis)),
                # the start ramp on a steering or lift duty run (user 2026-11-30); off only from 고급
-               ramp_s=bl.START_RAMP_S if axis >= 2 and kind != "hold" and not ramp_off else 0.0)
+               ramp_s=bl.start_ramp_s(run.seconds) if axis >= 2 and kind != "hold" and not ramp_off else 0.0)
 
 
 # --- the run engine ---------------------------------------------------------------------------------------------------
@@ -469,6 +468,7 @@ class Run:
     bench_taken: dict | None = None
     prep_seq: int | None = None
     drive_start_ns: int | None = None
+    ramp_t0: int | None = None  # the start ramp's clock (None before the first command, -1 until the first refresh)
     drive_end_ns: int | None = None
     last_send_ns: int = 0
     zero_seqs: list = field(default_factory=list)  # every stop zero queued, with the echo time it carried
@@ -1372,8 +1372,14 @@ class BenchConsole:
     def _duty_now(self, r: "Run", now: int) -> int:
         """The duty this run sends now: its own, reached over the start ramp on steering and lift (user 2026-11-30)."""
         e4 = int(round(r.ask.run.duty * 10000))
-        start = r.drive_start_ns if r.drive_start_ns is not None else now
-        return bl.ramped_e4(e4, (now - start) / 1e9, r.ask.ramp_s)
+        if r.ramp_t0 is None:
+            # the first command (±1); the ramp's clock starts one send period before the first refresh, so a delayed
+            # first send or a distance run's wait for its first answer never turns into a step (Codex ramp r1 P2-2)
+            r.ramp_t0 = -1
+            return bl.ramped_e4(e4, 0.0, r.ask.ramp_s)
+        if r.ramp_t0 == -1:
+            r.ramp_t0 = now - int(SEND_EVERY_S * 1e9)
+        return bl.ramped_e4(e4, (now - r.ramp_t0) / 1e9, r.ask.ramp_s)
 
     def _end(self, r: Run, now: int) -> None:
         """The run's own end: one zero (the board stops itself, contract 8.3), then the stop rule's wait."""

@@ -73,6 +73,7 @@ from forklift_core.mcu_link.messages import (
     valid_after_echo_ms,
 )
 from forklift_core.plant import bench_limits as bl
+from forklift_core.plant.record_sync import PeriodicSync  # noqa: E402
 from forklift_core.plant import bench_session
 from forklift_core.plant import duty_disarm as dd
 from forklift_core.plant import judgement
@@ -265,16 +266,16 @@ class Bench:
     def emit(self, row: dict) -> None:
         try:
             self.out.write(json.dumps(row, default=str) + "\n")
-            self.out.flush()
-            now = time.monotonic()
-            if now - getattr(self, "_synced", 0.0) >= 0.2 and hasattr(self.out, "fileno"):
-                try:
-                    os.fsync(self.out.fileno())  # a power cut keeps the rows before it (2026-11-30 Jetson resets)
-                except (OSError, ValueError, io.UnsupportedOperation):
-                    pass  # an in-memory record has no file
-                self._synced = now
+            self.out.flush()  # to the OS per row; the sync thread puts it on disk (2026-11-30 Jetson resets)
         except (OSError, ValueError):
             self.record_errors += 1
+        sync = getattr(self, "_sync", None)
+        if sync is None:
+            self._sync = sync = PeriodicSync(self.out)
+            self._sync_seen = 0
+        if sync.errors > self._sync_seen:  # a real fsync failure is a record error, never hidden
+            self.record_errors += sync.errors - self._sync_seen
+            self._sync_seen = sync.errors
 
     def final_row(self, row: dict) -> bool:
         """The run's final result row (plan 4.4 B2): the earlier rows flushed, then this one in a single unbuffered
@@ -1149,9 +1150,9 @@ class CommissionSession(Session):
             if (reason := stop()) is not None:
                 self.stop_reason = reason
                 return first
-        t_start = time.monotonic_ns()  # the start ramp's origin (self.ramp_s, steering and lift bench runs)
+        ramp_s = self.ramp_s if self.bench_image else 0.0  # a bench image only
         if nonzero and self._distance_run():
-            if not self._first_nonzero_answered(bl.ramped_e4(duty_e4, 0.0, self.ramp_s), bound):
+            if not self._first_nonzero_answered(bl.ramped_e4(duty_e4, 0.0, ramp_s), bound):
                 self._late_stop(stop)
                 return None
             if not self.b.host.ready and self.board_ended is None:
@@ -1162,8 +1163,10 @@ class CommissionSession(Session):
             if stop is not None and (reason := stop()) is not None:
                 self.stop_reason = reason  # the samples seen while its answer was awaited (impl r1 P1-2)
                 return None
+        # the ramp's clock starts here, after a distance run's first answer, one send period back (never a step)
+        t_start = time.monotonic_ns() - 10_000_000
         while time.monotonic_ns() < stop_ns and self.board_ended is None:
-            seq = self.send_duty(bl.ramped_e4(duty_e4, (time.monotonic_ns() - t_start) / 1e9, self.ramp_s), bound)
+            seq = self.send_duty(bl.ramped_e4(duty_e4, (time.monotonic_ns() - t_start) / 1e9, ramp_s), bound)
             first = first if first is not None else seq
             self.b.cycle()
             why = self._abort_reason()
@@ -3337,10 +3340,13 @@ def execute(args, bench: Bench) -> dict:
             session.ignore = bl.ignored_bits(names, AXES[args.axis])
             session.scenario = getattr(args, "scenario", None)
             session.bench = _bench_ask(args)  # the bench image's run settings (plan A1a)
-            if (session.bench is not None and AXES[args.axis] >= 2 and not session.bench.hold_run
+            if (AXES[args.axis] >= 2 and not (session.bench is not None and session.bench.hold_run)
                     and getattr(args, "profile_tri", None) is None and getattr(args, "scenario", None) is None
                     and not getattr(args, "no_ramp", False)):
-                session.ramp_s = bl.START_RAMP_S  # the duty reached over 0.1 s (the start current, 2026-11-30)
+                # the duty reached over 0.1 s on a bench image (the start current, 2026-11-30) -- a plain run with no
+                # bench option too, which the bench image runs with its defaults (Codex ramp r1 P2-3); hold_duty
+                # applies it only once the board is known to be a bench image
+                session.ramp_s = bl.start_ramp_s(ask.seconds)
             if session.bench is not None and session.bench.duty_max is not None:
                 session.duty_max = (session.bench.duty_max if AXES[args.axis] >= 2
                                     else min(session.duty_max, session.bench.duty_max))
