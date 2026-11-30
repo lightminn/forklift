@@ -6,6 +6,15 @@
 #define CMD_CLR_FLT 0x88u
 #define CMD_LOCK 0x0Au
 
+#if defined(FW_CORE_BENCH)
+static uint8_t g_config1; /* bench11: 0 = CONFIG1 untouched */
+
+void drv8244_set_config1(uint8_t config1)
+{
+    g_config1 = config1;
+}
+#endif
+
 uint16_t drv8244_write_frame(uint8_t addr, uint8_t data)
 {
     return (uint16_t)(((addr & 0x3Fu) << 8) | data);
@@ -86,8 +95,27 @@ bool drv8244_init_next(drv8244_init *ini, uint32_t now_us, uint16_t last_sdo, ui
         if (report != config4) {
             return fail(ini);
         }
+#if defined(FW_CORE_BENCH)
+        if (g_config1 != 0u) {
+            ini->step = 50; /* CONFIG1 written and read back, then CLR_FLT (bench11) */
+            *frame_out = drv8244_write_frame(DRV8244_REG_CONFIG1, g_config1);
+            return true;
+        }
+#endif
         *frame_out = drv8244_write_frame(DRV8244_REG_COMMAND, CMD_CLR_FLT);
         return true;
+#if defined(FW_CORE_BENCH)
+    case 50:
+        *frame_out = drv8244_read_frame(DRV8244_REG_CONFIG1);
+        return true;
+    case 51:
+        if (report != g_config1) {
+            return fail(ini);
+        }
+        ini->step = 6;
+        *frame_out = drv8244_write_frame(DRV8244_REG_COMMAND, CMD_CLR_FLT);
+        return true;
+#endif
     case 6:
         *frame_out = drv8244_write_frame(DRV8244_REG_COMMAND, CMD_LOCK);
         return true;

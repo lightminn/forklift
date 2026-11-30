@@ -639,7 +639,7 @@ int main(int argc, char **argv)
     }
     if (B.bench) {
         /* the model's own product (bench9), on its first stdout line, flushed at once (plan 4.5 decision 2) */
-        printf("product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench10\n");
+        printf("product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench11\n");
         fflush(stdout);
     }
     uint64_t next = B.now_ns;

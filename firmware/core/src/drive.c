@@ -349,6 +349,9 @@ static void start_driver_init(drive *d, bool after_clear)
     d->init_sdo = 0;
     d->spi_pending = false;
     d->spi_inflight = false; /* its late answer carries an old tag and is dropped */
+#if defined(FW_CORE_BENCH)
+    drv8244_set_config1(BENCH(d->cfg) ? DRV8244_CONFIG1_BENCH : 0u); /* bench11: TSD retry on the bench image */
+#endif
     drv8244_init_start(&d->ini, (uint32_t)d->time_us, d->cfg->driver_wake_us);
 }
 
@@ -953,6 +956,9 @@ static void refresh_flags(drive *d)
     if (!d->drivers_ready) {
         live |= DRIVE_FAULT_DRIVER_NOT_READY;
     }
+#if defined(FW_CORE_BENCH)
+    live |= d->bench_drv_live; /* bench11: reported, never latched */
+#endif
     d->fault_flags = d->latched | live;
 }
 
@@ -1365,6 +1371,15 @@ void drive_begin(drive *d, const drive_inputs *in)
                 bits |= DRIVE_FAULT_DRIVER(ch);
             }
         }
+#if defined(FW_CORE_BENCH)
+        /* bench11: under the run's driver-fault bit (or the last run's, until the next ARM) nFAULT is reported only */
+        d->bench_drv_live = 0;
+        if (BENCH(d->cfg) &&
+            ((d->run_active ? d->run_bypass : d->res_bypass) & DRIVE_BENCH_DRIVER_FAULT) != 0u) {
+            d->bench_drv_live = bits;
+            bits = 0;
+        }
+#endif
         if (bits) {
             enter_fault(d, bits);
         }
