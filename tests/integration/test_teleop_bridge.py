@@ -27,6 +27,7 @@ import teleop_bridge as tb  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
 from real_mcu_link import TtyLink  # noqa: E402
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
+import rt_evidence  # noqa: E402
 import importlib.util  # noqa: E402
 
 # 7b: the synthetic scan world of the scan permit's unit tests (boxes, the cast, the stand-in mount)
@@ -656,10 +657,14 @@ def test_a_bridge_stall_with_states_queued_keeps_the_arm(run, gap_ms):
     r.to_ready()
     stand = {"speed_ratio": 0.0}
     r.cycles(10, teleop=stand)
+    overshoots = []  # written after the loop: a file write between attempts would add to the next measured gap
     for _attempt in range(3):  # a scheduler overshoot past the band is retried, never judged
         recs, measured = _stall_then(r, gap_ms, teleop=stand)
         if measured <= gap_ms + 12:
             break
+        overshoots.append(round(measured, 3))
+    for n, ms in enumerate(overshoots):
+        rt_evidence.retry("stall_overshoot", final=n == 2, gap_ms=gap_ms, measured_ms=ms)
     assert measured <= gap_ms + 12, measured
     assert "stale" not in _events(recs) and "authorization_revoked" not in _events(recs), (measured, recs[0])
     assert r.b.core.phase == "ready" and r.b.host.ready

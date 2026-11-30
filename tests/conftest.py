@@ -84,6 +84,6 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         return
     lines = [x for x in Path(path).read_text(encoding="utf-8").splitlines() if x.strip()]
     if lines:
-        terminalreporter.section("teleop harness evidence (to_ready)")
+        terminalreporter.section("realtime harness evidence (teleop to_ready; retries, tests/integration/rt_evidence.py)")
         for line in lines:
             terminalreporter.write_line("LOOP_EVIDENCE " + line)

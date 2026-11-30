@@ -53,7 +53,14 @@ class FakeProc:
     def exists(self, pid):
         return pid in self.procs
 
+    def comm(self, pid):
+        if "comm" not in self.procs.get(pid, {}):
+            raise FileNotFoundError(pid)
+        return self._get(pid, "comm")
+
     def tty_index(self, pid, fd):
+        if (pid, "fdinfo") in self.errors:
+            raise OSError(self.errors[(pid, "fdinfo")], "fdinfo")
         return self._get(pid, "fds")[fd][1]
 
     def _get(self, pid, what):
@@ -156,6 +163,57 @@ def test_an_incomplete_scan_names_the_process_and_the_error():
     assert mp.model_peer_refusal("/dev/pts/7", BENCH, proc=proc, detail=detail,
                                  sleep=lambda s: None) == "peer_scan_incomplete"
     assert [pid for pid, _err in detail] == [60] * mp.SCAN_ATTEMPTS and "PermissionError" in detail[0][1]
+
+
+def test_an_incomplete_scan_records_the_failed_read_and_the_process_at_that_moment():
+    """ws1 2026-11-30 (measurement job 22734): the bench refused its own pty on PermissionError for one pid six times,
+    and the record could not tell which read failed or whose process it was. Each entry now says the read, the uid,
+    the comm and the start time read at the failure, after the error, still starting with the error itself."""
+    proc = FakeProc()
+    proc.procs[60].update(fds=None, starttime=20000, comm="sshd-session")
+    detail = []
+    assert mp.model_peer_refusal("/dev/pts/7", BENCH, proc=proc, detail=detail,
+                                 sleep=lambda s: None) == "peer_scan_incomplete"
+    pid, err = detail[0]
+    assert pid == 60 and err.startswith("PermissionError(")
+    assert f"at fds; uid {ME} comm 'sshd-session' start 20000 (model 12345)" in err
+
+
+def test_a_failed_fdinfo_read_is_told_from_a_failed_fd_listing():
+    proc = FakeProc()
+    proc.procs[60].update(starttime=20000, fds={5: ("/dev/ptmx", 9)})
+    proc.errors[(60, "fdinfo")] = errno.EACCES
+    detail = []
+    assert mp.model_peer_refusal("/dev/pts/7", BENCH, proc=proc, detail=detail,
+                                 sleep=lambda s: None) == "peer_scan_incomplete"
+    assert "at fdinfo; uid" in detail[0][1]
+
+
+def test_a_diagnostic_read_that_raises_anything_never_ends_the_repeated_scan():
+    """A comm cut mid-character (not UTF-8) or any other diagnostic failure is ``?``; the scan is still repeated and
+    passes once the transient error is gone (the rehearsal's repeat-then-refuse contract)."""
+
+    class Flaky(FakeProc):
+        def comm(self, pid):
+            raise UnicodeDecodeError("utf-8", b"\xe2", 0, 1, "cut")
+
+    proc = Flaky()
+    proc.procs[60].update(starttime=20000)
+    proc.errors[(60, "fds")] = errno.EACCES
+    detail = []
+    assert mp.model_peer_refusal("/dev/pts/7", BENCH, proc=proc, detail=detail,
+                                 sleep=lambda s: proc.errors.clear()) is None  # the transient error is gone
+    assert "comm ?" in detail[0][1]
+
+
+def test_a_field_unreadable_at_the_failure_is_shown_as_unknown():
+    proc = FakeProc()
+    proc.procs[60].update(starttime=20000)
+    proc.errors[(60, "uid")] = errno.EACCES  # the uid read itself fails; comm missing from this view
+    detail = []
+    assert mp.model_peer_refusal("/dev/pts/7", BENCH, proc=proc, detail=detail,
+                                 sleep=lambda s: None) == "peer_scan_incomplete"
+    assert detail[0][1].startswith("PermissionError(") and "at uid; uid ? comm ? start 20000 (model 12345)" in detail[0][1]
 
 
 def test_a_not_found_error_on_a_pid_that_still_exists_is_rescanned_once():
