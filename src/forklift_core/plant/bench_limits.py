@@ -191,8 +191,9 @@ def auto_limits(duty: float | None, seconds: float | None) -> tuple[float | None
     """The run axis's BENCH_SET limits from the run itself (user 2026-11-30: no limit fields): its duty (a hold's cap)
     rounded up to the wire's 1e-4, and its time plus the tool's margin and half a second, within the board's
     ceiling. None where the run does not say."""
-    dmax = None if duty is None else min(1.0, max(1e-4, math.ceil(abs(float(duty)) * 10000 - 1e-6) / 10000))
-    tmax = None if seconds is None else min(BENCH_TIME_MAX_MS / 1000.0, float(seconds) + TIME_MARGIN_S + 0.5)
+    ok = lambda x: x is not None and isinstance(x, (int, float)) and math.isfinite(x)  # noqa: E731
+    dmax = None if not ok(duty) else min(1.0, max(1e-4, math.ceil(abs(float(duty)) * 10000 - 1e-6) / 10000))
+    tmax = None if not ok(seconds) else min(BENCH_TIME_MAX_MS / 1000.0, float(seconds) + TIME_MARGIN_S + 0.5)
     return dmax, tmax
 # a functional requirement, not a safety check (plan 4.6 decision 2, lead 2026-11-29: say what still works)
 KTH_INVALID_FEEDBACK = ("bench-bypass kth_invalid: a run measured by the KTH (hold, distance stop, measure) needs its "

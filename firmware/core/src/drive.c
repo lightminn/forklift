@@ -1004,10 +1004,18 @@ static void bench_kth_update(drive *d, const drive_inputs *in)
             fresh = false; /* acquired after this tick's time: never counted (the board keeps such a frame) */
         }
         uint64_t t = fresh ? d->time_us - back : d->time_us;
-        /* bench10: 0x0000 as a value under the run's bit, or the SET's before its ARM (the ARM's first sample) */
-        uint32_t zbits = d->run_active ? d->run_bypass : (d->bset_valid ? d->bset.bypass : 0u);
-        d->kth_bits[i] = bench_kth_tick(&d->kth[i], fresh, in->abs_frame[i], v[i], t, d->time_us,
-                                        (zbits & DRIVE_BENCH_KTH_ZERO) != 0u);
+        /* bench10: 0x0000 as a value on the run axis under the run's bit, or on a fresh SET's axis before its ARM
+           (the ARM's first sample); never on the other axis, an expired SET or an earlier run's result (Codex r1 P2) */
+        bool zero_value;
+        if (d->run_active) {
+            zero_value = (d->run_bypass & DRIVE_BENCH_KTH_ZERO) != 0u && d->run_axis < DRIVE_CH_COUNT &&
+                         (d->run_axis == DRIVE_CH_M || d->run_axis == DRIVE_CH_H) && kth_index(d->run_axis) == i;
+        } else {
+            zero_value = d->bset_valid && (d->bset.bypass & DRIVE_BENCH_KTH_ZERO) != 0u &&
+                         (d->bset.axis == DRIVE_CH_M || d->bset.axis == DRIVE_CH_H) && kth_index(d->bset.axis) == i &&
+                         d->time_us - d->bset_at_us <= (uint64_t)DRIVE_BENCH_SET_TTL_MS * US_PER_MS;
+        }
+        d->kth_bits[i] = bench_kth_tick(&d->kth[i], fresh, in->abs_frame[i], v[i], t, d->time_us, zero_value);
         /* the frame's acquisition lower bound (its bundle start, plan 4.3 decision 6); without a HAL report the
            acquisition time itself */
         bool known = in->pwm_report ? in->abs_start_known[i] : true;

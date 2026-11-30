@@ -76,7 +76,9 @@ def test_an_mt_hold_on_a_wheel(monkeypatch):
     ask = bringup._bench_ask(args(hold="rel:200", duty=0.15, seconds=2.0, count_sign=1))
     assert ask.hold_run and ask.source == 2 and (ask.hold.source, ask.hold.cpr) == (2, 4096)
     assert "relative" in refused(hold="zero", duty=0.15, seconds=2.0, count_sign=1)
-    assert "a hold runs 1.2" in refused(hold="here", duty=0.15, seconds=0.6, count_sign=1)
+    short = args(hold="here", duty=0.15, seconds=0.6, count_sign=1)  # lengthened to 1.2 s, not refused (2026-11-30)
+    bringup._check_commission_args(short)
+    assert short.seconds == 1.2
     assert "a hold runs 1.2" in refused(hold="here", duty=0.15, seconds=61.0, count_sign=1, wheels_lifted=True)
     # the hold's length is not its continuous output: a run time limit below it is no refusal (Codex A1c-2 r1 P2-2)
     bringup._check_commission_args(args(hold="here", duty=0.15, seconds=1.4, count_sign=1, bench_time_max=1.0))

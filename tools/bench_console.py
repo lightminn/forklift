@@ -69,7 +69,7 @@ AXES = "LRMH"
 RUN_KINDS = ("BENCH_SET", "BENCH_ARM", "COMMISSION", "BENCH_HOLD")
 BRAKE_NOTICE_S = 1.0  # a STOPPING this long: the brake's end not seen yet, said on the screen (plan 4.4)
 STOPPING_LIKE = (Mode.STOPPING, Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
-MCU_BYPASS = ("steer_range", "lift_range", "kth_invalid", "progress_watch")  # the bench10 image's BENCH_SET bits
+MCU_BYPASS = ("steer_range", "lift_range", "kth_invalid", "progress_watch", "kth_zero")  # bench10's BENCH_SET bits
 HOST_BYPASS = ("enc_stuck", "enc_polarity")  # the wheel encoder early stop's kinds, the host's own (plan 2, 4.6)
 STOPPED = (Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
 

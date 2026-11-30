@@ -3535,6 +3535,26 @@ static void bench_kth_zero_bit_reads_zero_as_a_value(void)
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED); /* no kth_zero_suspect, no loss */
 }
 
+/* bench10 (Codex r1 P2): a SET's zero bit reaches only its own axis, and only until the SET expires */
+static void bench_kth_zero_bit_stays_on_its_axis_and_set(void)
+{
+    boot_with(mod_bench);
+    kraw(0, 100);
+    kraw(1, 100);
+    ticks(3);
+    link_bench_set b = bench_defaults(175, DRIVE_CH_H); /* H's SET with the zero bit, not armed */
+    b.bypass = DRIVE_BENCH_LIFT_RANGE | DRIVE_BENCH_KTH_ZERO;
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    kraw(0, 0); /* M at 0 -- near its last 100: counted as the tentative 0, never trusted */
+    kraw(1, 0); /* H at 0 -- its SET's bit: trusted */
+    tick();
+    CHECK((d.kth_bits[0] & BENCH_KTH_TRUSTED) == 0u);
+    CHECK((d.kth_bits[1] & BENCH_KTH_TRUSTED) != 0u);
+    ticks(DRIVE_BENCH_SET_TTL_MS + 5u); /* the SET expires: H's 0 is the tentative 0 again */
+    CHECK((d.kth_bits[1] & BENCH_KTH_TRUSTED) == 0u);
+}
+
 /* bench10: a stalled KTH distance run and a wrong-way one go on with the bit; the distance still stops the run */
 static void bench_progress_bypass_keeps_a_distance_run(void)
 {
@@ -3737,6 +3757,7 @@ static void bench_hold_tests(void)
     hold_progress_bypass_keeps_holding();
     bench_progress_bypass_keeps_a_distance_run();
     bench_kth_zero_bit_reads_zero_as_a_value();
+    bench_kth_zero_bit_stays_on_its_axis_and_set();
     hold_skipped_read_counts_once();
     hold_time_limit_stops();
     hold_blocked_is_its_axis_only();

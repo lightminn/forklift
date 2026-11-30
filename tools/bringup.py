@@ -2780,6 +2780,10 @@ def _auto_bench(args) -> None:
     if getattr(args, "_bench_auto_done", False):
         return
     args._bench_auto_done = True
+    if getattr(args, "hold", None) is not None and getattr(args, "seconds", None) is not None:
+        sec = args.seconds
+        if isinstance(sec, (int, float)) and math.isfinite(sec) and 0 < sec < 1.2:
+            args.seconds = 1.2  # a hold needs 1.2 s for its settling verdict: lengthened, not refused (user 2026-11-30)
     axis = AXES[args.axis]
     try:
         checks_on = bl.parse_checks_on(getattr(args, "checks_on", None))
@@ -2806,7 +2810,7 @@ def _auto_bench(args) -> None:
 
 def _bench_args_given(args) -> bool:
     given = [getattr(args, k, None) for k in ("bench_bypass", "bench_duty_max", "bench_time_max", "stop_kth_turns",
-                                              "hold", "stop_turns", "stop_counts", "source")]
+                                              "hold", "stop_turns", "stop_counts", "source", "checks_on")]
     return (any(v is not None for v in given) or bool(getattr(args, "kth_measure", False))
             or bool(getattr(args, "measure", False)))
 
@@ -2968,6 +2972,8 @@ def _hold_ask(args) -> bl.BenchAsk:
     if not args.duty > 0:
         raise Refused("hold: --duty is the hold's duty cap, a positive number (the controller picks the sign)")
     v = {k: (HOLD_ARG_DEFAULTS[k] if getattr(args, k, None) is None else getattr(args, k)) for k in HOLD_ARGS}
+    if getattr(args, "hold_min_duty", None) is None:
+        v["hold_min_duty"] = min(v["hold_min_duty"], float(args.duty))  # a cap under 0.12 is no refusal (Codex P3)
     axis = AXES[args.axis]
     source = _run_source(args, axis)
     if source == bl.MT_SOURCE and axis >= 2:
@@ -2994,6 +3000,8 @@ def _check_commission_args(args) -> tuple[bl.RunAsk, bl.Profile | None, tuple[st
     """Design ② 2 and 10 and 2026-11-25 1.2: the tool's own limits, before anything is sent. Returns what the run
     asks, its profile and its bypass names."""
     axis = AXES[args.axis]
+    if _bench_args_given(args):
+        _auto_bench(args)  # the bench defaults first: the host names read below are the run's (Codex r1 P2-4)
     try:
         names = bl.parse_bypass(getattr(args, "bypass", None))
     except bl.LimitRefused as exc:
