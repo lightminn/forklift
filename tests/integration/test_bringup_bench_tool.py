@@ -365,7 +365,9 @@ def test_a_short_distance_run_waits_for_the_boards_result(model):
 
 # ---- bench7 hold runs (plan 4.3 A1b-2b) -----------------------------------------------------------------------------
 
-HOLD_DEFAULTS = dict(hold_kp=None, hold_ki=None, hold_kd=None, hold_deadband=None, hold_min_duty=None, count_sign=1)
+# the model tests keep the gains they were written for (deadband 12, kd 0); the tool's defaults moved to 30 / 0.02 on
+# 2026-11-30 for the real M bench motor and are pinned by the unit tests
+HOLD_DEFAULTS = dict(hold_kp=None, hold_ki=None, hold_kd=0.0, hold_deadband=12, hold_min_duty=None, count_sign=1)
 
 
 def hargs(**kw):
