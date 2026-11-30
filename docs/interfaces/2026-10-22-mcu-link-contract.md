@@ -203,6 +203,8 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 
 - **벤치 확장(8 절, 2026-11-27, bench console plan A1a)**: 운영 `version` 3 은 그대로이고, 벤치 이미지 전용 메시지 셋(0x06·0x08·0x82)을 더했다. 그 세대는 제품 토큰 `bench5` 로 정한다. 다른 이미지는 이 type 을 모른다.
 - **벤치 확장 `bench6`(8 절, 2026-11-28, bench console plan 4.2 A1b-1)**: `source=kth`(M·H)·`stop_counts` 를 받고, `bench5` 가 비워 두던 `BENCH_STATE` 의 카운트·거리·증거 필드와 정지 사유 8–12 의 뜻을 채웠다. 예약 바이트는 `run_flags` 가 됐다. 메시지 길이와 배치는 같다.
+- **벤치 확장 `bench12`(8 절, 2026-11-30, 사용자 결정)**: `BENCH_HOLD` 끝에 `slew_e4_per_s`(u16)를 붙여 48 → 50 바이트가 됐다(8.12). 위치 유지 출력이 1 초에 바뀔 수 있는 양(듀티 e4/s, 0 은 제한 없음)이다. 고정 벡터 `bench_hold_0010`·`0012` 를 다시 만들었다. `bench11` 호스트·이미지는 서로 거부한다.
+- **벤치 확장 `bench13`(8 절, 2026-11-30, 총괄 결정)**: 메시지는 바뀌지 않는다. 벤치 이미지는 드라이버 초기화 때 DRV8244 CONFIG3 에 리셋값 0x40(S_SR 000b, 1.2 V/µs) 대신 0x50(S_SR 100b, 17 V/µs)을 써 넣고 되읽는다. 가장 느린 슬루율에서는 20 kHz 스위칭 손실이 2 A 에 약 4.8 W 로 계산되어, 구속 몇 초 만의 TSD 원인으로 보았다. 다른 이미지는 보드 설정값 그대로다. `bench12` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench11`(8 절, 2026-11-30, 사용자 결정)**: 바이트 배치는 `bench10` 그대로이고 뜻이 하나 늘었다. `BENCH_SET.bypass` bit5 `driver_fault`(모든 축 — 8.11)를 받고, 벤치 이미지는 초기화 때 DRV8244 CONFIG1 에 TSD_RETRY 를 쓴다. `bench10` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench10`(8 절, 2026-11-30, 사용자 결정)**: 바이트 배치는 `bench9` 그대로이고 뜻이 둘 늘었다. `BENCH_SET.bypass` bit3 `progress_watch`(모든 축·원천)와 bit4 `kth_zero`(KTH 0x0000 을 값 0 으로 읽음)를 받는다(8.10). `bench9` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench9`(8 절, 2026-11-29, bench console plan 4.6 A2)**: 바이트 배치는 `bench8` 그대로이고 뜻이 둘 늘었다. `BENCH_SET.bypass` bit2 `kth_invalid`(M·H, 원천 없음의 듀티 실행만 — 8.9)를 받고, `BENCH_STATE.run_flags` bit7 `res_kth_invalid_seen` 을 싣는다. `bench8` 호스트·이미지는 서로 거부한다.
@@ -226,18 +228,18 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
   - 승강 원점 비트는 승강 방식 결정(계획 3.5) 뒤 version 3 으로 미룬다.
   - 2026-11-12 정정(필드·코어 동작 무변경, 펌웨어-H743 권고): 3.2·3.4 의 시간 상한 `STOPPING` 과 `DISARM` 문구를 코어 동작에 맞췄다(래치 유지, 보류 만료 시각 고정, 보류는 구동 재개 금지일 뿐 제동·정지가 아님 — Codex 동의). 이전 문구('`DISARM` 으로 줄일 수 없다')는 재무장 금지만 뜻하는 것으로 읽는다.
 
-## 8. 벤치 확장 (wire 세대 `bench11`)
+## 8. 벤치 확장 (wire 세대 `bench13`)
 
-벤치 이미지 전용 메시지다(계획 `docs/plans/2026-11-27-bench-console.md` 1 절). 운영 `version` 3 의 메시지·필드·고정 벡터(3–6 절)는 바꾸지 않는다. 프레임(1 절)과 `version` 3 은 같다. 벤치 확장의 세대는 USB 제품 문자열 끝 토큰 `bench11` 로 정한다. 이전 세대 `bench5`(A1a)·`bench6`(A1b-1, hold 없음)·`bench7`(A1b-2, MT 원천 없음)·`bench8`(A1c, KTH 무효 우회 없음)·`bench9`(진행 감시 우회 없음)·`bench10`(드라이버 고장 보고만 없음)은 `bench11` 호스트가 거부한다. 세대 토큰은 payload 에 없다. `bench7` 은 `BENCH_STATE` 길이를 바꿨으므로 그 이전 세대와 바이트가 다르다. `bench8` 은 바이트 배치가 `bench7` 과 같고 뜻(MT 원천, 아래 8.8)이 늘었다 — 기능 판별을 위해 세대를 올렸다(`bench7` 보드는 `source` 2 를 `bad_value` 로 거부한다). MCU 모형(`mcu_model --bench 1`)은 자기 제품 문자열을 첫 stdout 줄(`product: …`)로 말하고, 호스트는 그것을 2 s 마감 안에 읽어 게이트에 넣는다.
+벤치 이미지 전용 메시지다(계획 `docs/plans/2026-11-27-bench-console.md` 1 절). 운영 `version` 3 의 메시지·필드·고정 벡터(3–6 절)는 바꾸지 않는다. 프레임(1 절)과 `version` 3 은 같다. 벤치 확장의 세대는 USB 제품 문자열 끝 토큰 `bench13` 으로 정한다. 이전 세대 `bench5`(A1a)·`bench6`(A1b-1, hold 없음)·`bench7`(A1b-2, MT 원천 없음)·`bench8`(A1c, KTH 무효 우회 없음)·`bench9`(진행 감시 우회 없음)·`bench10`(드라이버 고장 보고만 없음)·`bench11`(`BENCH_HOLD` 48 바이트)·`bench12`(드라이버 슬루율 1.2 V/µs)는 `bench13` 호스트가 거부한다. `bench13` 은 바이트 배치가 `bench12` 와 같다. 세대 토큰은 payload 에 없다. `bench7` 은 `BENCH_STATE` 길이를 바꿨으므로 그 이전 세대와 바이트가 다르다. `bench8` 은 바이트 배치가 `bench7` 과 같고 뜻(MT 원천, 아래 8.8)이 늘었다 — 기능 판별을 위해 세대를 올렸다(`bench7` 보드는 `source` 2 를 `bad_value` 로 거부한다). MCU 모형(`mcu_model --bench 1`)은 자기 제품 문자열을 첫 stdout 줄(`product: …`)로 말하고, 호스트는 그것을 2 s 마감 안에 읽어 게이트에 넣는다.
 
-- **벤치 이미지**: `FW_BUILD=commission`, `FW_MOTOR_OUTPUT=1`, `FW_LINK=usb`, `FW_BENCH=1` 이고 fw-single 이 아니다. 제품 문자열은 `… lim=lr1 bench11` 로 끝난다. 다른 조합은 configure 가 거부한다.
+- **벤치 이미지**: `FW_BUILD=commission`, `FW_MOTOR_OUTPUT=1`, `FW_LINK=usb`, `FW_BENCH=1` 이고 fw-single 이 아니다. 제품 문자열은 `… lim=lr1 bench13` 으로 끝난다. 다른 조합은 configure 가 거부한다.
 - **다른 이미지**: 0x06·0x07·0x08·0x82 를 모르는 `type` 으로 버린다(`rx_errors`). 코어를 `FW_CORE_BENCH` 없이 컴파일하기 때문이다. 받아 들이지도, 보내지도 않는다.
 - **벤치 이미지는 운영 `ARM` 을 `wrong_build` 로 거부한다.** 무장은 `BENCH_ARM` 으로만 한다.
 
 | type | 이름 | 방향 | payload |
 |---|---|---|---|
 | 0x06 | `BENCH_SET` | 호스트 → MCU | 52 바이트 `<IQIBBBbI4H4Ii` |
-| 0x07 | `BENCH_HOLD` | 호스트 → MCU | 48 바이트 `<IHQHIBBBiHfffHHHb` (bench7) |
+| 0x07 | `BENCH_HOLD` | 호스트 → MCU | 50 바이트 `<IHQHIBBBiHfffHHHbH` (bench12; bench7–11 은 48 바이트, 끝의 `slew_e4_per_s` 없음) |
 | 0x08 | `BENCH_ARM` | 호스트 → MCU | 16 바이트 `<IQI` |
 | 0x82 | `BENCH_STATE` | MCU → 호스트 | 51 바이트 `<HIIBBBBHiiiiBBHHHHBBBBBBHB` (bench7) |
 
@@ -349,15 +351,15 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
   `0403060d08efbeaddeefcdab020101010a0df0ad0b010301ff0201010c10271027dc05d0079bc420049bc42003d00701038813010106f0ffff684b00`
 - `bench_state_0202`(bench6 의미) — seq 0x0202, 필드 순서대로 `0x0201, 0x0BADF00D, 0x0BADF00D, 3, 1, 1, 2, 0x0123, −5000, 0, −904, −5000, 9, 0, 2, 0, 0xFFFE, 3, 2, 0x13, 7, 0x0B, 3, 1, 0, 0`:
   `190382020201020df0ad0b0df0ad0b03010102230178ecffff0101010a78fcffff78ecffff090202010104feff03070213070b03010101031c7f00`
-- `bench_hold_0010`(bench7) — seq 0x0010, boot 0xDEADBEEF, arm_gen 0x0102, echo 0x0000000100ABCDEF, valid 100, run 0x00C0FFEE, axis 3, source 1, target_kind 3 (`rel`), target −4096, cpr 4096, kp 0.5, ki 0, kd 0.02(f32), deadband 12, duty_max 1500, min_duty 1200, sign −1:
-  `040307100aefbeadde0201efcdab02010101026404eeffc00403010304f0ffff02100101023f010101060ad7a33c0c08dc05b004ff7cc200`
+- `bench_hold_0010`(bench12 배치; 뜻은 bench7) — seq 0x0010, boot 0xDEADBEEF, arm_gen 0x0102, echo 0x0000000100ABCDEF, valid 100, run 0x00C0FFEE, axis 3, source 1, target_kind 3 (`rel`), target −4096, cpr 4096, kp 0.5, ki 0, kd 0.02(f32), deadband 12, duty_max 1500, min_duty 1200, sign −1:
+  `040307100aefbeadde0201efcdab02010101026404eeffc00403010304f0ffff02100101023f010101060ad7a33c0c0adc05b004ff1027db9800` (끝에 slew_e4_per_s 10000)
 - `bench_state_0303`(bench7) — seq 0x0303, 필드 순서대로 `0x0302, 0x00C0FFEE, 0x00C0FFEE, 3, 1, 1, 0, 0x0FFF, −12340, −12345, 0, −12341, 1, 0, 0, 0, 7, 5, 0, 0x23, 9, 0x20, 3, 1, 0xFFFE, 2`:
   `0a038203030203eeffc004eeffc0040301010bff0fcccfffffc7cfffff01010106cbcfffff010101010102070205010b2309200301feff02f34400`
 
 - `bench_set_0011`(bench8) — seq 0x0011, boot 0xDEADBEEF, echo 0x0000000100ABCDEF, run 0x00B8B8B8, mode 1, axis 0, source 2, count_sign −1, bypass 0, duty (1500, 10000, 1500, 1500), time (2000, 2147483, 2000, 2000), stop −4096:
   `0403061108efbeaddeefcdab0201010104b8b8b802010302ff0101010bdc051027dc05dc05d00701049bc42003d0070103d007010106f0ffff806c00`
-- `bench_hold_0012`(bench8) — seq 0x0012, boot 0xDEADBEEF, arm_gen 0x0203, echo 0x0000000100ABCDEF, valid 100, run 0x00B8B8B9, axis 1, source 2, target_kind 3 (`rel`), target 200, cpr 8192, kp 0.5, ki 0, kd 0, deadband 12, duty_max 1500, min_duty 1200, sign 1:
-  `040307120aefbeadde0302efcdab02010101026404b9b8b805010203c801010102200101023f01010101010101020c08dc05b004016bdc00`
+- `bench_hold_0012`(bench12 배치; 뜻은 bench8) — seq 0x0012, boot 0xDEADBEEF, arm_gen 0x0203, echo 0x0000000100ABCDEF, valid 100, run 0x00B8B8B9, axis 1, source 2, target_kind 3 (`rel`), target 200, cpr 8192, kp 0.5, ki 0, kd 0, deadband 12, duty_max 1500, min_duty 1200, sign 1:
+  `040307120aefbeadde0302efcdab02010101026404b9b8b805010203c801010102200101023f01010101010101020c06dc05b004010103878d00` (끝에 slew_e4_per_s 0)
 - `bench_state_0404`(bench8) — seq 0x0404, 필드 순서대로 `0x0403, 0x00B8B8B8, 0x00B8B8B8, 0, 2, 1, 2, 3, 70000, 0, 74096, 70000, 8, 0, 1, 0, 4, 0, 0, 0x13, 11, 0x40, 0, 2, 0, 0`(H 손실 중 L·MT 결과, MT 표본 나이 3 ms):
   `0a038204040304b8b8b804b8b8b801050201020304701101010101010470210104701101020802010101020401010104130b400202010103af5200`
 
@@ -415,3 +417,9 @@ hold 실행의 명령이다(계획 4.3 결정 2–8, 근거와 반례는 계획�
 - 벤치 이미지는 DRV8244 초기화 때 CONFIG3·CONFIG4 다음에 CONFIG1 = `0x14`(SSC_DIS 리셋값 1 + TSD_RETRY)를 쓰고 되읽어 확인한다(TI SLVSG24C 8.6.1.7). 과열 때 칩이 출력을 스스로 끄고, 30 °C 식으면 다시 켠다. 비벤치 이미지는 CONFIG1 을 건드리지 않는다.
 - `BENCH_SET.bypass` bit5 `driver_fault`: 이 실행의 ARM 부터 다음 ARM 까지 드라이버 nFAULT 를 `fault_flags` 의 `DRIVER_FAULT_*` 로 보고만 하고 FAULT 로 래치하지 않는다. 실행은 계속된다. 드라이버 SPI 고장(유효한 응답 없음)은 그대로 래치한다.
 - 호스트 기본은 모든 축에서 이 비트를 켠다(8.10 의 호스트 기본과 같은 방식, 다시 켜기는 `--checks-on driver_fault`).
+
+### 8.12 위치 유지 출력 변화 속도 (bench12, 2026-11-30 사용자 결정)
+
+- `BENCH_HOLD.slew_e4_per_s`(u16, 끝에 붙음): 위치 유지 제어의 출력(듀티)이 1 초에 바뀔 수 있는 최대량이다(듀티 e4/s). 매 틱 바뀌는 양은 이 값 × 틱 간격(s)까지로 자른다. 0 이면 제한 없이 제어 법칙 출력을 그대로 쓴다. 같은 실행의 이후 `BENCH_HOLD` 는 이 값까지 같아야 한다(다르면 `bad_value`).
+- 쓸 수 없는 표본(카운트 없음·손실·0x0000 잠정)이나 유한하지 않은 제어 상태에서는 그대로 즉시 0 이다. 데드밴드 안에서 제어 법칙이 요청하는 0 은 이 제한을 따라 내려간다(실제 듀티는 slew 로 0 에 닿는다). 0 으로 반올림되는 작은 양수는 호스트가 거부한다(0 만 '제한 없음').
+- 호스트 기본은 10000(1.0 듀티/s)이다. 근거는 실보드 기록 2026-11-30 오후다: 위치 유지 출력이 한 틱에 0 → 0.136 으로 뛴 순간 Jetson 이 재부팅됐고, 초당 0.5 사다리꼴로는 듀티 0.5 에서도 버텼다.

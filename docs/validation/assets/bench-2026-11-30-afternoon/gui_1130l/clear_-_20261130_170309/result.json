@@ -1,0 +1,37 @@
+{
+ "t": "clear_result",
+ "request_id": "bench-clear_faults-e47cf9d506c76-702991.8999999762",
+ "clear": "clear_-_20261130_170309",
+ "result": "cleared",
+ "why": null,
+ "cause": "dd",
+ "before": {
+  "mode": "FAULT",
+  "fault_flags": [
+   "DRIVER_FAULT_M",
+   "LIFT_SENSOR_INVALID"
+  ],
+  "driver_status": [
+   "C0",
+   "C0",
+   "E2",
+   "C0"
+  ],
+  "drivers_ready": true,
+  "reject_reason": "NONE"
+ },
+ "after": {
+  "mode": "DISARMED",
+  "fault_flags": [
+   "LIFT_SENSOR_INVALID"
+  ],
+  "driver_status": [
+   "C0",
+   "C0",
+   "C0",
+   "C0"
+  ],
+  "drivers_ready": true,
+  "reject_reason": "NONE"
+ }
+}

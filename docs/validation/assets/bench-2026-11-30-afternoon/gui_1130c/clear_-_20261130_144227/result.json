@@ -1,0 +1,39 @@
+{
+ "t": "clear_result",
+ "request_id": "bench-clear_faults-69ff63776be12-291120.89999997616",
+ "clear": "clear_-_20261130_144227",
+ "result": "cleared",
+ "why": null,
+ "cause": "reboot",
+ "before": {
+  "mode": "FAULT",
+  "fault_flags": [
+   "DRIVER_FAULT_M",
+   "LIFT_SENSOR_INVALID",
+   "STEER_OUT_OF_RANGE"
+  ],
+  "driver_status": [
+   "C0",
+   "C0",
+   "C0",
+   "C0"
+  ],
+  "drivers_ready": true,
+  "reject_reason": "NONE"
+ },
+ "after": {
+  "mode": "DISARMED",
+  "fault_flags": [
+   "LIFT_SENSOR_INVALID",
+   "STEER_OUT_OF_RANGE"
+  ],
+  "driver_status": [
+   "C0",
+   "C0",
+   "C0",
+   "C0"
+  ],
+  "drivers_ready": true,
+  "reject_reason": "NONE"
+ }
+}

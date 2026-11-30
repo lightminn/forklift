@@ -1957,7 +1957,7 @@ def recovered_fields(bs) -> dict:
 def _hold_settings(ask: bl.BenchAsk) -> dict:
     h = ask.hold
     return {"target": args_target(h), "kp": h.kp, "ki": h.ki, "kd": h.kd, "deadband": h.deadband,
-            "min_duty": h.min_duty, "cap": h.cap, "count_sign": ask.count_sign,
+            "min_duty": h.min_duty, "cap": h.cap, "count_sign": ask.count_sign, "slew": h.slew,
             "source": h.source, "cpr": h.cpr}  # the count and its counts per turn the HOLDs carry (A1c)
 
 
@@ -2543,18 +2543,18 @@ def main(argv=None) -> int:
                     help="bench image (bench7): steering/lift only -- the board cuts the output after this many KTH "
                          "sensor turns in the duty's direction (plan 4.2 A1b-1)")
     cm.add_argument("--stop-turns", type=float,
-                    help="bench image (bench11): the board cuts the output after this many turns of the run source's "
+                    help="bench image (bench13): the board cuts the output after this many turns of the run source's "
                          "shaft in the duty's direction -- KTH sensor turns on steering/lift, MT MOTOR SHAFT turns on "
                          "L/R (vehicle.yaml motor_counts_per_rev; a wheel turn is that x the gear ratio, and the "
                          "model's --hand-turn-revs counts wheel turns) (plan 4.5 A1c)")
     cm.add_argument("--stop-counts", type=int,
-                    help="bench image (bench11): the distance stop in counts of the run's source, a positive whole "
+                    help="bench image (bench13): the distance stop in counts of the run's source, a positive whole "
                          "number (its sign comes from the duty and --count-sign)")
     cm.add_argument("--measure", action="store_true",
-                    help="bench image (bench11): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
+                    help="bench image (bench13): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
                          "distance stop")
     cm.add_argument("--source", choices=("kth", "mt"),
-                    help="bench image (bench11): the measured source of a distance, measuring or hold run; by default "
+                    help="bench image (bench13): the measured source of a distance, measuring or hold run; by default "
                          "M/H kth, L/R mt")
     cm.add_argument("--kth-measure", action="store_true",
                     help="bench image (bench7): steering/lift only -- measure the run by the KTH count without a "
@@ -2569,6 +2569,8 @@ def main(argv=None) -> int:
                     help="hold: duty per rad/s (default 0; untested on hardware -- the bench bundle compares 0 and "
                          "0.02 on shaking)")
     cm.add_argument("--hold-deadband", type=int, help="hold: counts, |error| <= this gives output 0 (default 12)")
+    cm.add_argument("--hold-slew", type=float,
+                    help="hold: the most the output changes a second, duty/s (default 1.0; 0 no limit, bench12)")
     cm.add_argument("--hold-min-duty", type=float,
                     help="hold: the least duty toward the error outside the deadband (default 0.12)")
     cm.add_argument("--count-sign", type=int, choices=(1, -1), default=None,
@@ -2918,13 +2920,14 @@ def _cli_gate(holder: dict, f, write) -> bool:
     return True
 
 
-HOLD_ARGS = ("hold_kp", "hold_ki", "hold_kd", "hold_deadband", "hold_min_duty")
+HOLD_ARGS = ("hold_kp", "hold_ki", "hold_kd", "hold_deadband", "hold_min_duty", "hold_slew")
 # kp 0.5, kd 0, min 0.12, deadband 30 at cap 0.15 (user 2026-11-30, from the M bench tune tune_1130_215435): the only
 # pair of +/-300-count steps that settled both ways without chatter (worst 2.7 s, 4 direction changes, 1.52 A); kd 0.03
 # did not settle within the 1 s rule and kd 0.08 chattered into TSD on the -300 step. A 30 s hand-twist hold with these
 # gains (hold30_tuned_1130_215951) brought 13 of 14 twists back into the band. The minimum and deadband stages are still
-# to be swept (after bench12)
-HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadband": 30, "hold_min_duty": 0.12}
+# to be swept (after bench12). The output slew is bench12's (1.0 duty/s)
+HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadband": 30, "hold_min_duty": 0.12,
+                     "hold_slew": bl.HOLD_SLEW_DEFAULT}
 
 
 def _bench_ask(args) -> bl.BenchAsk | None:
@@ -3002,7 +3005,8 @@ def _hold_ask(args) -> bl.BenchAsk:
         kind, value = bl.parse_hold_target(args.hold)
     except bl.LimitRefused as exc:
         raise Refused(str(exc)) from None
-    for k in ("bench_duty_max", "bench_time_max", "hold_kp", "hold_ki", "hold_kd", "hold_min_duty", "duty"):
+    for k in ("bench_duty_max", "bench_time_max", "hold_kp", "hold_ki", "hold_kd", "hold_min_duty", "hold_slew",
+              "duty"):
         v = getattr(args, k, None)
         if v is not None and not math.isfinite(v):
             raise Refused(f"{k.replace('_', '-')}: a finite number")
@@ -3024,7 +3028,10 @@ def _hold_ask(args) -> bl.BenchAsk:
         cpr = units.motor_cpr
     hold = bl.HoldAsk(kind, value, kp=float(v["hold_kp"]), ki=float(v["hold_ki"]), kd=float(v["hold_kd"]),
                       deadband=int(v["hold_deadband"]), min_duty=float(v["hold_min_duty"]), cap=float(args.duty),
-                      source=source, cpr=cpr)
+                      source=source, cpr=cpr, slew=float(v["hold_slew"]))
+    if not 0.0 <= hold.slew <= 6.5535 or (hold.slew > 0 and hold.slew_e4_per_s == 0):
+        # a positive slew that rounds to 0 on the wire would mean 'no limit' (Codex bench12 r1 P2)
+        raise Refused("hold-slew: duty a second, 0 (no limit) or 0.0001 .. 6.5535")
     ask = bl.BenchAsk(axis, names, getattr(args, "bench_duty_max", None),
                       getattr(args, "bench_time_max", None), source=source, count_sign=count_sign, mode=2,
                       hold=hold, units=None if units is None else units.record())

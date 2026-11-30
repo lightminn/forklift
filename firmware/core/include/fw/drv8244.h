@@ -32,6 +32,11 @@ bool drv8244_config3_valid(uint8_t config3);
    CONFIG1 left at its reset value). The bench image sets TSD_RETRY so a driver that overheats re-enables itself once
    it has cooled 30 C instead of latching. */
 #define DRV8244_CONFIG1_BENCH 0x14u /* SSC_DIS 1 (its reset value) | TSD_RETRY */
+/* bench13 (lead 2026-11-30): the bench image's CONFIG3 -- TOFF 01b (its reset value), S_SR 100b = 17 V/us instead of
+   the reset 000b = 1.2 V/us, S_MODE 00b (PH/EN). At 1.2 V/us a 12 V edge takes about 10 us, so at 20 kHz the switching
+   loss V x I x f x V/SR (SLVSG24C table 7-1 note 4) is about 4.8 W at 2 A; at 17 V/us about 0.34 W. The other images
+   keep the board configuration's value. */
+#define DRV8244_CONFIG3_BENCH 0x50u
 void drv8244_set_config1(uint8_t config1);
 #endif
 

@@ -166,7 +166,7 @@ def confirmation_phrase(ask: RunAsk) -> str:
 # The bench image ends its USB product string with exactly these tokens (gen_build_info.cmake); the generation names the
 # wire contract it speaks (bench6: BENCH_SET / BENCH_ARM / BENCH_STATE). Any other generation is not this one: it is
 # refused for every run and stays out of gates (judgement.diagnostic_image).
-BENCH_SUFFIX = ("lim=lr1", "bench11")  # bench11: driver faults reported only + TSD retry (2026-11-30); no fallback
+BENCH_SUFFIX = ("lim=lr1", "bench13")  # bench13: the bench image drives at S_SR 17 V/us (bench12: the hold slew, BENCH_HOLD 50 bytes); no fallback
 # The checks a BENCH_SET may turn off for one run (firmware drive.h DRIVE_BENCH_*). The stopping side -- overcurrent,
 # current sense, driver faults, STOP/DISARM, command expiry, IWDG, cycle overrun -- has no name and never will.
 BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2,  # kth_invalid: bench9
@@ -324,6 +324,9 @@ def parse_hold_target(text: str) -> tuple[int, int]:
     return HOLD_TARGETS[word], value
 
 
+HOLD_SLEW_DEFAULT = 1.0  # duty a second (bench12)
+
+
 @dataclass(frozen=True)
 class HoldAsk:
     """A hold run's settings (one BENCH_HOLD, sent again unchanged to extend it). The defaults are the 11-27 measured
@@ -339,6 +342,13 @@ class HoldAsk:
     cap: float = 0.15
     source: int = 1  # bench8 (plan 4.5 A1c): 1 KTH (cpr 4096), 2 MT (the wheel's motor shaft CPR from vehicle.yaml)
     cpr: int = 4096
+    # bench12 (user 2026-11-30): the most the hold's output changes a second, duty/s (0: no limit). 1.0 by default: a
+    # step of the output reset the Jetson, 0.5/s held at duty 0.5, 5/s did not
+    slew: float = HOLD_SLEW_DEFAULT
+
+    @property
+    def slew_e4_per_s(self) -> int:
+        return min(0xFFFF, max(0, int(round(self.slew * 10000))))
 
     @property
     def duty_max_e4(self) -> int:

@@ -44,10 +44,10 @@ def test_an_old_or_other_model_is_refused_and_stopped(tmp_path, line):
 
 
 def test_a_bench9_model_line_is_its_product(tmp_path):
-    exe, pid_file = fake_model(tmp_path, "product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench11")
+    exe, pid_file = fake_model(tmp_path, "product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench13")
     dev = bench_console.ModelDevice(str(exe), gate=lambda *a, **k: True)
     try:
-        assert dev.product.endswith("lim=lr1 bench11")
+        assert dev.product.endswith("lim=lr1 bench13")
     finally:
         dev.close()
     assert gone(int(pid_file.read_text()))

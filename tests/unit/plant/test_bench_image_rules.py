@@ -13,7 +13,7 @@ from forklift_core.plant import judgement
 REPO = Path(__file__).resolve().parents[3]
 BOARD = (REPO / "firmware" / "boards" / "weact_h743" / "src" / "board_config.c").read_text()
 DRIVE_H = (REPO / "firmware" / "core" / "include" / "fw" / "drive.h").read_text()
-BENCH5 = "forklift-mcu commission OPEN v0-1-gabcdefabcdef rec=1f4207f4 lim=lr1 bench11"
+BENCH5 = "forklift-mcu commission OPEN v0-1-gabcdefabcdef rec=1f4207f4 lim=lr1 bench13"
 
 
 def test_the_names_are_the_firmware_bits_and_nothing_stops_less():
@@ -64,8 +64,9 @@ def test_the_bench_image_is_told_by_its_exact_suffix():
                   "forklift-mcu commission OPEN v rec=1 lim=lr1 bench7",  # A1b-2's: no MT source (plan 4.5 A1c)
                   "forklift-mcu commission OPEN v rec=1 lim=lr1 bench8",  # A1c's: no KTH-invalid bit (plan 4.6 A2)
                   "forklift-mcu commission OPEN diag-fw-bench-2 rec=1f4207f4 lim=lr1 bench3",
-                  "forklift-mcu commission OPEN v rec=1 lim=lr1 bench11x",
-                  "forklift-mcu normal OPEN v rec=1 lim=lr1 bench11", None):
+                  "forklift-mcu commission OPEN v rec=1 lim=lr1 bench12",  # bench12's: the slow 1.2 V/us slew
+                  "forklift-mcu commission OPEN v rec=1 lim=lr1 bench13x",
+                  "forklift-mcu normal OPEN v rec=1 lim=lr1 bench13", None):
         assert not bl.bench_image(other), other
     assert bl.any_bench_image("forklift-mcu commission OPEN v rec=1 lim=lr1 bench4")
 
@@ -92,9 +93,9 @@ def test_the_models_product_line_is_read_under_a_deadline():
 
     r, w = os.pipe()
     try:
-        os.write(w, b"product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench11\n")
+        os.write(w, b"product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench13\n")
         got = bl.read_model_product(r, 0.5)
-        assert got == "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench11" and bl.bench_image(got)
+        assert got == "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench13" and bl.bench_image(got)
     finally:
         os.close(r)
         os.close(w)

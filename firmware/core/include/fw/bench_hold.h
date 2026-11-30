@@ -27,6 +27,7 @@ typedef struct {
     uint32_t target;
     /* control */
     float integ; /* duty */
+    float last_u; /* bench12: the output last given, the slew limit's base */
     float rate;  /* rad/s of the count, low-passed */
     bool rate_have;
     uint32_t rate_cum;

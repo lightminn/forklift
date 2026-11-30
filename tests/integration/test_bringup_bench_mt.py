@@ -89,7 +89,7 @@ def test_a_moving_mt_hold_that_settles_is_held_after_1_s(model):
     before the end: held by the MT evidence age, with the time it was seen inside (plan 4.5 decision 8)."""
     b = model("--bench", "1")
     res = bringup.execute(args(axis="L", duty=0.15, seconds=1.45, hold="rel:600", count_sign=1, observed="none",
-                               wheels_lifted=True), b)
+                               wheels_lifted=True, hold_slew=0.0), b)  # the model's timing: no bench12 slew
     v2, br = res["hold"]["verdict"], res["bench_result"]
     # the model's settling time varies with the host's timing: held when the last qualified progress is more than 1 s
     # before the end (the usual case), met when it lands within it -- each checked by its own evidence age
@@ -142,7 +142,8 @@ def test_an_mt_hold_disturbed_and_returned_is_met(model, monkeypatch):
     b = model("--bench", "1", "--hand-turn-wheel", "0", "--hand-turn-revs", "1", "--hand-turn-ms", "15000",
               "--hand-turn-duration-ms", "5000")
     res = bringup.execute(args(axis="L", duty=0.25, seconds=20.2, hold="here", count_sign=1, hold_min_duty=0.18,
-                               hold_kp=0.45, hold_deadband=256, observed="none", wheels_lifted=True), b)
+                               hold_kp=0.45, hold_deadband=256, observed="none", wheels_lifted=True,
+                               hold_slew=0.0), b)  # written before bench12's slew
     v2, br = res["hold"]["verdict"], res["bench_result"]
     assert br["end_evidence_age_ms"] <= 1000, (v2, br)  # the disturbance's returns left fresh MT evidence
     # the evidence opens the settling judgement (never held); its outcome is the model's control quality, which a

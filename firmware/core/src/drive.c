@@ -355,6 +355,17 @@ static void start_driver_init(drive *d, bool after_clear)
     drv8244_init_start(&d->ini, (uint32_t)d->time_us, d->cfg->driver_wake_us);
 }
 
+/* The CONFIG3 written and read back at initialisation: the bench image's faster slew (bench13), else the board's. */
+static uint8_t driver_config3(const drive *d)
+{
+#if defined(FW_CORE_BENCH)
+    if (BENCH(d->cfg)) {
+        return DRV8244_CONFIG3_BENCH;
+    }
+#endif
+    return d->cfg->drv_config3;
+}
+
 static void driver_init_failed(drive *d)
 {
     if (d->init_after_clear) {
@@ -381,7 +392,7 @@ static void step_driver_init(drive *d, const drive_inputs *in)
             start_driver_init(d, false);
         }
         uint16_t frame;
-        if (drv8244_init_next(&d->ini, (uint32_t)d->time_us, d->init_sdo, d->cfg->drv_config3,
+        if (drv8244_init_next(&d->ini, (uint32_t)d->time_us, d->init_sdo, driver_config3(d),
                               d->cfg->drv_config4, &frame)) {
             queue_frame(d, d->init_ch, frame);
             return;

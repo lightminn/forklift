@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The bench console's back end (docs/plans/2026-11-27-bench-console.md 3, 3.1 B1): the operator console served on
-the Jetson for the bench image (``lim=lr1 bench11``), one board writer, the shared lease, STOP and request ledger, and a
+the Jetson for the bench image (``lim=lr1 bench13``), one board writer, the shared lease, STOP and request ledger, and a
 run engine that drives one axis by duty for a time (A1a). Hold, distance stops and the MT source come with B2.
 
 usage: bench_console.py (--device /dev/forklift-mcu [--baud B] | --model PATH) [--host 127.0.0.1] [--port 8765]
@@ -301,7 +301,7 @@ def _bench_fields(msg: dict, axis: int) -> dict:
            "stop_turns": None if turns is None or not mt else float(turns),
            "stop_counts": counts, "measure": kind == "measure" and mt, "source": "mt" if mt else None,
            "hold": None, "hold_kp": None, "hold_ki": None, "hold_kd": None, "hold_deadband": None,
-           "hold_min_duty": None, "count_sign": 1}
+           "hold_min_duty": None, "hold_slew": None, "count_sign": 1}
     if counts is not None and not mt:
         out["source"] = "kth"  # a KTH distance in counts (the CLI's --stop-counts with --source kth)
     cs = msg.get("count_sign")
@@ -315,7 +315,8 @@ def _bench_fields(msg: dict, axis: int) -> dict:
         if not isinstance(target, str):
             raise Refused("hold.target: zero, here, abs:N or rel:N")
         out["hold"] = target
-        for key, name in (("kp", "hold_kp"), ("ki", "hold_ki"), ("kd", "hold_kd"), ("min_duty", "hold_min_duty")):
+        for key, name in (("kp", "hold_kp"), ("ki", "hold_ki"), ("kd", "hold_kd"), ("min_duty", "hold_min_duty"),
+                          ("slew", "hold_slew")):
             v = hold.get(key)
             if v is None:
                 continue
@@ -330,7 +331,7 @@ def _bench_fields(msg: dict, axis: int) -> dict:
             if isinstance(db, bool) or not isinstance(db, int):
                 raise Refused("hold.deadband: an integer count")
             out["hold_deadband"] = db
-        unknown = set(hold) - {"target", "kp", "ki", "kd", "deadband", "min_duty"}
+        unknown = set(hold) - {"target", "kp", "ki", "kd", "deadband", "min_duty", "slew"}
         if unknown:
             raise Refused(f"hold: unknown {sorted(unknown)}")
     return {**out, "kind": kind}
