@@ -1,0 +1,1 @@
+commission: will ARM and drive axis L at duty 0.15 for at most 20.0 s (window None, checks off: ['enc_stuck', 'enc_polarity', 'bench:progress_watch', 'bench:driver_fault']).

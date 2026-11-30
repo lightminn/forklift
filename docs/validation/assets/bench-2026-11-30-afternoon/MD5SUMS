@@ -140,3 +140,8 @@ c426c6dfd35f4802860c6a3afec54d19  ./tune_1130_215435/kp0.5_kd0.0_mn0.12_db30_n09
 19f3cdba95b81b51dd94f36ee7003fee  ./tune_1130_215435/summary.json
 94ccaa1d860898ea13bf888dccd42deb  ./tune_1130_215435/tune.jsonl.xz
 998c23df0c00cfaac99a2f5b30d16911  ./tune_1130_215435/tune.log.xz
+a49f7d162bf3e7b74daa24a1cb65d2fb  ./gui_1130s/hold_M_20261130_220744/result.json
+320a4b1a9b256378efe187b30fe93aab  ./gui_1130s/hold_M_20261130_220744/run.jsonl.xz
+88685d8db4275b1a8a038467ab117a2e  ./Lheat_1130_221405/run.jsonl.xz
+08a5ec7047a74316302a486d8aaf6212  ./Lheat_1130_221405/stderr.txt
+285580d6c64c79bd70fbc58f30e4d67b  ./Lheat_1130_221405/stdout.json
