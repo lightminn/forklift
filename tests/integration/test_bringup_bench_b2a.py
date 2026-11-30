@@ -112,18 +112,19 @@ def test_the_first_answer_is_recomputed_from_the_record_alone(model):  # noqa: F
 
 def test_rows_lost_before_the_verdict_fail_it(model):  # noqa: F811
     class FlushFails(io.StringIO):
-        """The bypassed run's conditions reach the disk (its pre-ARM flush, plan 4.6 decision 5); every flush after
-        it fails."""
+        """The bypassed run's conditions reach the disk (its pre-ARM flush, plan 4.6 decision 5); every flush once
+        the BENCH_ARM is out fails (rows are flushed per row since 2026-11-30, so the failure is keyed on the ARM,
+        not on a count of flushes)."""
 
-        flushes = 0
+        board = None
 
         def flush(self):
-            self.flushes += 1
-            if self.flushes > 1:
+            if self.board is not None and any(k == "BENCH_ARM" for k, _t, _m in self.board.written.values()):
                 raise OSError("disk")
 
     b = bench(model)
     b.out = FlushFails()
+    b.out.board = b
     res = bringup.execute(dist_args(seconds=0.8, kth_measure=True), b)
     assert not res["verdict1"]["ok"] and any(w.startswith("record_errors") for w in res["verdict1"]["why"]), res
 
