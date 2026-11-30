@@ -195,15 +195,22 @@ m.bench = createBenchController({ session: m.session, now: () => performance.now
 // (never left pending into a reconnect or after another console took it: Codex auto-lease r2 P2-1)
 const LEASE_ASK_MS = 1500;
 let benchLeaseSeq = 0;
-const benchLease = () => {
-  const id = `bench-lease-${Date.now()}-${++benchLeaseSeq}`;
-  const answered = m.session.request("lease_request", {}, { requestId: id }).then(report);
-  const cut = new Promise((resolve) => setTimeout(() => {
-    m.session.forget(id);
-    resolve();
-  }, LEASE_ASK_MS));
-  return Promise.race([answered, cut]);
+let leaseAskId = null; // the one lease request out, the page's own or the button's (Codex auto-lease r3 P2-2)
+const forgetLeaseAsk = () => {
+  if (leaseAskId !== null) m.session.forget(leaseAskId); // never resent into a new connection (r3 P2-1)
+  leaseAskId = null;
 };
+const askLease = () => {
+  if (leaseAskId !== null) return Promise.resolve(); // one at a time: the other path's request is the ask
+  const id = `lease-${Date.now()}-${++benchLeaseSeq}`;
+  leaseAskId = id;
+  const answered = m.session.request("lease_request", {}, { requestId: id }).then(report);
+  const cut = new Promise((resolve) => setTimeout(resolve, LEASE_ASK_MS));
+  return Promise.race([answered, cut]).then(() => {
+    if (leaseAskId === id) forgetLeaseAsk();
+  });
+};
+const benchLease = askLease;
 const benchHooks = () => ({ showView, pressStop, rejectText, requestLease: benchLease });
 
 m.session.subscribe((msg) => {
@@ -357,6 +364,7 @@ function connectControl() {
   ws.addEventListener("close", () => {
     m.link.up = false;
     m.confirm.cancel(); // plan D13: a confirm belongs to the connection it was armed on
+    forgetLeaseAsk(); // first: an unanswered lease ask is neither resent nor reclaimed on the next welcome (r3 P2-1)
     m.session.onDisconnect(); // the old lease is not used again; the next welcome reclaims it
     m.bench.onDisconnect(); // its requests in flight are dropped, never resent; its screen goes until a bench welcome
     syncBench(m, benchHooks());
@@ -557,7 +565,7 @@ const req = (type, fields) => m.session.request(type, fields).then(report);
 const missionId = () => m.session.state?.mission?.mission_id;
 $("lease").onclick = () => {
   noteLeaseButton(m.session.hasLease); // a release by hand stops the bench page's own take until a take by hand
-  return m.session.hasLease ? req("lease_release") : req("lease_request");
+  return m.session.hasLease ? req("lease_release") : askLease();
 };
 $("stop").onclick = $("stop2").onclick = () => pressStop("console");
 $("rearm").onclick = () => req("rearm");

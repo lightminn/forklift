@@ -385,7 +385,7 @@ export function renderBench(m, { rejectText }) {
   }
   const why = startBlocked({ lease, state: st, runPending: m.bench.runPending, clearPending: m.bench.clearPending });
   document.getElementById("bn-start").disabled = why !== null;
-  const note = why === null ? runNote(f) : null;
+  const note = why === null ? runNote(form(m)) : null; // the form as it is now, after the source list moved (r3 P2-3)
   setText("bn-start-why", why !== null ? (why === "not_ready" && st?.not_ready
     ? `${T.startWhy.not_ready} (${st.not_ready})` : T.startWhy[why] ?? why)
     : note ? T.runNote(note) : "");

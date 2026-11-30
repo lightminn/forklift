@@ -429,7 +429,11 @@ test("main.js wires the bench screen: welcome, disconnect, render and the shared
   assert.match(src, /renderBench\(m, \{ rejectText \}\)/);
   assert.match(src, /const benchHooks = \(\) => \(\{ showView, pressStop, rejectText, requestLease: benchLease \}\);/);
   // the page's own take is dropped from the resend loop after LEASE_ASK_MS (Codex auto-lease r2 P2-1)
-  assert.match(src, /m\.session\.forget\(id\);/);
+  assert.match(src, /m\.session\.forget\(leaseAskId\);/);
+  // one ask at a time for the button and the page; forgotten before the protocol's own disconnect (r3 P2-1/P2-2)
+  assert.match(src, /if \(leaseAskId !== null\) return Promise\.resolve\(\);/);
+  assert.match(close, /forgetLeaseAsk\(\);[^\n]*\n\s*m\.session\.onDisconnect\(\);/);
+  assert.match(src, /m\.session\.hasLease \? req\("lease_release"\) : askLease\(\)/);
   assert.match(src, /const LEASE_ASK_MS = 1500;/);
 });
 
