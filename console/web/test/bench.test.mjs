@@ -941,10 +941,13 @@ test("the page takes a free lease by itself, once every 3 s, never one another c
   assert.deepEqual(RUN_DEFAULTS, { duty: "0.1", seconds: "1" });
 });
 
-test("the start ramp is on unless turned off under 고급 (user 2026-11-30)", () => {
-  assert.equal("ramp_off" in runFields({ axis: "M", duty: "0.2", seconds: "1" }).fields, false);
-  assert.equal(runFields({ axis: "M", duty: "0.2", seconds: "1", ramp_off: true }).fields.ramp_off, true);
-  assert.ok(BENCH_TEXT.rampOff.includes("0.1 s"));
+test("the trapezoid's time: empty is the default, a number under 고급 goes out, a bad one is a problem (2026-11-30)", () => {
+  assert.equal("ramp_s" in runFields({ axis: "M", duty: "0.2", seconds: "1" }).fields, false);
+  assert.equal(runFields({ axis: "L", duty: "0.5", seconds: "3", ramp_s: "2" }).fields.ramp_s, 2);
+  assert.equal(runFields({ axis: "M", duty: "0.2", seconds: "1", ramp_s: "0" }).fields.ramp_s, 0); // off
+  assert.ok(runFields({ axis: "M", duty: "0.2", seconds: "1", ramp_s: "-1" }).problems.includes("ramp_s"));
+  assert.ok(BENCH_TEXT.rampS.includes("0.5"));
+  assert.ok(BENCH_TEXT.problems.ramp_s);
 });
 
 test("an empty clear cause goes out as the default text, never a page refusal (user 2026-11-30)", async () => {
