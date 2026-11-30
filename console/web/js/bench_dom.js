@@ -30,7 +30,7 @@ export function noteLeaseButton(hadLease, nowMs = Date.now()) {
 // (2026-11-30 gui_1130d, 11-27 '0.12 sticks, 0.20 smooth'); the board limit above leaves it room. A wheel's stays empty
 // (the back end's 0.15). No minimum output is set: a 0.2 floor kicks every small correction (the 0.2 oscillation that
 // latched TSD on 2026-11-30)
-export const HOLD_CAP_DEFAULT = { L: "0.25", R: "0.25", M: "0.25", H: "0.25" };
+export const HOLD_CAP_DEFAULT = { L: "0.15", R: "0.15", M: "0.15", H: "0.15" }; // the M bench tune (2026-11-30)
 // a hold's output cap on every axis, 0.25 (user 2026-11-30); the board's limits follow the run (no limit fields)
 
 const el = (tag, attrs = {}, ...kids) => {

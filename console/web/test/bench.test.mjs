@@ -894,7 +894,7 @@ test("no limit fields; a hold's cap starts at 0.25 on every axis and each axis k
   const { readFile } = await import("node:fs/promises");
   const src = await readFile(new URL("../js/bench_dom.js", import.meta.url), "utf8");
   assert.doesNotMatch(src, /bn-duty-max|bn-time-max/); // the back end fills the limits from the run
-  assert.match(src, /export const HOLD_CAP_DEFAULT = \{ L: "0\.25", R: "0\.25", M: "0\.25", H: "0\.25" \};/);
+  assert.match(src, /export const HOLD_CAP_DEFAULT = \{ L: "0\.15", R: "0\.15", M: "0\.15", H: "0\.15" \};/);
   assert.match(src, /mounted\.holdCap\[lo\.dataset\.axis\] = document\.getElementById\("bn-hold-cap"\)\.value;/);
   assert.match(src, /el\("details", \{ id: "bn-adv" \}/); // gains, window, checks and setup folded under 고급
   assert.doesNotMatch(src, /\.open = true|open: true/); // folded by default
