@@ -69,7 +69,12 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 /* bench9 (plan 4.6 A2): M or H, the run axis's KTH validity -- a source-none duty run only (nothing measured by
    the KTH starts with it); the range stays the range bits' (an invalid axis has no range to judge) */
 #define DRIVE_BENCH_KTH_INVALID (1u << 2)
-#define DRIVE_BENCH_KNOWN (DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_LIFT_RANGE | DRIVE_BENCH_KTH_INVALID)
+/* bench10 (user 2026-11-30): the progress watch -- a hold or a distance run never ends no_progress (the stall watch
+   and the wrong-way stop); any axis, any source. What stays: kth_lost, kth_zero_suspect, the distance, the time limit
+   and the whole stopping side */
+#define DRIVE_BENCH_PROGRESS_WATCH (1u << 3)
+#define DRIVE_BENCH_KNOWN \
+    (DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_LIFT_RANGE | DRIVE_BENCH_KTH_INVALID | DRIVE_BENCH_PROGRESS_WATCH)
 #define DRIVE_BENCH_MODE_DUTY 1u
 #define DRIVE_BENCH_MODE_HOLD 2u /* bench7 (plan 4.3 A1b-2): source kth, axis M or H, no stop_counts */
 #define DRIVE_BENCH_SOURCE_NONE 0u

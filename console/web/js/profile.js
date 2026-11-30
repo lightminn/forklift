@@ -389,7 +389,7 @@ export function escapeRequest(st) {
 export const BENCH_TEXT = {
   menu: "벤치",
   title: "모터 벤치",
-  hint: "벤치 이미지(bench9) 전용 · 한 축 구동·위치 유지·회전 수·카운트 정지 · 판정은 보드의 기록으로",
+  hint: "벤치 이미지(bench10) 전용 · 한 축 구동·위치 유지·회전 수·카운트 정지 · 판정은 보드의 기록으로",
   axis: { L: "L 왼쪽 바퀴", R: "R 오른쪽 바퀴", M: "M 조향", H: "H 승강" },
   source: { kth: "KTH(절대각)", none: "측정 없음", mt: "MT(모터축)" },
   mode: { duty: "듀티 구동", hold: "위치 유지" },
@@ -424,6 +424,7 @@ export const BENCH_TEXT = {
     outside: "실물 확인 범위 밖", not_applicable: "실물 확인 범위: 해당 없음(위치 유지는 따로 확인 · MT 는 미장착)" },
   waitA1c: "아직 지원하지 않음(다음 단계)",
   bypass: { steer_range: "조향 범위", lift_range: "승강 범위", kth_invalid: "KTH 무효",
+    progress_watch: "진행 감시(멈춤·역방향 정지)",
     enc_stuck: "엔코더 멈춤 검출(호스트)", enc_polarity: "엔코더 극성 검출(호스트)" },
   bypassSession: "우회(세션 동안 유지)",
   advice: { rangeOff: "권장: 기구에서 모터를 분리하세요(부분 구성 절차 3 절) · 막지는 않습니다",

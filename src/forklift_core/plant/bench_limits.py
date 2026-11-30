@@ -166,10 +166,11 @@ def confirmation_phrase(ask: RunAsk) -> str:
 # The bench image ends its USB product string with exactly these tokens (gen_build_info.cmake); the generation names the
 # wire contract it speaks (bench6: BENCH_SET / BENCH_ARM / BENCH_STATE). Any other generation is not this one: it is
 # refused for every run and stays out of gates (judgement.diagnostic_image).
-BENCH_SUFFIX = ("lim=lr1", "bench9")  # bench9: the KTH-invalid bypass bit (plan 4.6 A2), no bench8 fallback
+BENCH_SUFFIX = ("lim=lr1", "bench10")  # bench10: the progress-watch bypass bit (user 2026-11-30), no bench9 fallback
 # The checks a BENCH_SET may turn off for one run (firmware drive.h DRIVE_BENCH_*). The stopping side -- overcurrent,
 # current sense, driver faults, STOP/DISARM, command expiry, IWDG, cycle overrun -- has no name and never will.
-BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2}  # kth_invalid: bench9
+BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2,  # kth_invalid: bench9
+                     "progress_watch": 1 << 3}  # bench10: no no_progress end (the stall watch, the wrong way), any axis
 # a functional requirement, not a safety check (plan 4.6 decision 2, lead 2026-11-29: say what still works)
 KTH_INVALID_FEEDBACK = ("bench-bypass kth_invalid: a run measured by the KTH (hold, distance stop, measure) needs its "
                         "KTH -- a plain duty run (no stop, hold or measure) can drive with the KTH invalid")

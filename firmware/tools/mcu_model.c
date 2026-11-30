@@ -25,7 +25,7 @@
    commissioning model with one axis per arming; the product string ends " lim=lr1 sa1".
   --bench 1: the bench image (bench console plan A1, mcu-link contract 8): an open commissioning model that takes
   BENCH_SET/BENCH_ARM (one run per arming) and sends a BENCH_STATE with every STATE; the board's product string ends
-  " lim=lr1 bench9" (bench9: the KTH-invalid bypass bit, plan 4.6 A2), and says that whole product on its first
+  " lim=lr1 bench10" (bench10: the progress-watch bypass bit, user 2026-11-30; bench9: the KTH-invalid bit), and says that whole product on its first
   stdout line ("product: ...", plan 4.5 A1c decision 2) so a host never gives an old model binary a product it cannot
   speak. The model has no connection changes (no link_conn). The model links the bench core even without
   --bench, so there a bench frame (0x06-0x08) reaches the core as wrong_build where a non-bench board drops it as an
@@ -639,7 +639,7 @@ int main(int argc, char **argv)
     }
     if (B.bench) {
         /* the model's own product (bench9), on its first stdout line, flushed at once (plan 4.5 decision 2) */
-        printf("product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench9\n");
+        printf("product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench10\n");
         fflush(stdout);
     }
     uint64_t next = B.now_ns;

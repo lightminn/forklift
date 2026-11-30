@@ -1155,6 +1155,9 @@ static uint8_t bench_mt_distance_step(drive *d, uint64_t dt)
     if (sgn * bench_kth_diff(k->cum, d->run_ref) >= mag) {
         return DRIVE_BENCH_STOP_DISTANCE_REACHED;
     }
+    if (bench_bypassed(d, DRIVE_BENCH_PROGRESS_WATCH)) {
+        return DRIVE_BENCH_STOP_NONE; /* bench10: no wrong-way stop, no watch */
+    }
     if ((d->mt_bits[w] & BENCH_KTH_TRUSTED) &&
         e * bench_kth_diff(k->trust_cum, d->run_ref) <= -(int64_t)DRIVE_BENCH_REVERSE_COUNTS) {
         return DRIVE_BENCH_STOP_NO_PROGRESS;
@@ -1214,7 +1217,7 @@ static void bench_run_step(drive *d)
             why = DRIVE_BENCH_STOP_KTH_LOST;
         } else if (sgn * bench_kth_diff(k->cum, d->run_ref) >= mag) {
             why = k->last_zero ? DRIVE_BENCH_STOP_DISTANCE_PROVISIONAL : DRIVE_BENCH_STOP_DISTANCE_REACHED;
-        } else if ((bits & BENCH_KTH_TRUSTED) &&
+        } else if ((bits & BENCH_KTH_TRUSTED) && !bench_bypassed(d, DRIVE_BENCH_PROGRESS_WATCH) &&
                    e * bench_kth_diff(k->trust_cum, d->run_ref) <= -(int64_t)DRIVE_BENCH_REVERSE_COUNTS) {
             why = DRIVE_BENCH_STOP_NO_PROGRESS; /* the wrong way at once (a wrong count_sign) */
         } else {
@@ -1236,7 +1239,8 @@ static void bench_run_step(drive *d)
             }
             if (d->zr_us > DRIVE_BENCH_ZERO_RUN_US) {
                 why = DRIVE_BENCH_STOP_KTH_ZERO_SUSPECT;
-            } else if (d->w_timer_us >= DRIVE_BENCH_WATCH_US) {
+            } else if (d->w_timer_us >= DRIVE_BENCH_WATCH_US &&
+                       !(d->w_trusted && bench_bypassed(d, DRIVE_BENCH_PROGRESS_WATCH))) {
                 why = d->w_trusted ? DRIVE_BENCH_STOP_NO_PROGRESS : DRIVE_BENCH_STOP_KTH_ZERO_SUSPECT;
             }
         }
@@ -1250,6 +1254,9 @@ static void bench_run_step(drive *d)
     } else if (d->run_active && d->run_mode == DRIVE_BENCH_MODE_HOLD && d->mode == DRIVE_MODE_ARMED &&
                d->run_drive == DRIVE_BENCH_RUN_DRIVING) {
         uint8_t why = bench_hold_step(d);
+        if (why == DRIVE_BENCH_STOP_NO_PROGRESS && bench_bypassed(d, DRIVE_BENCH_PROGRESS_WATCH)) {
+            why = DRIVE_BENCH_STOP_NONE; /* bench10: the hold goes on to its time limit or a stop */
+        }
         if (why != DRIVE_BENCH_STOP_NONE) {
             if (why == DRIVE_BENCH_STOP_KTH_ZERO_SUSPECT && d->run_source == DRIVE_BENCH_SOURCE_KTH) {
                 d->kth_zs_wait[kth_index(d->run_axis)] = true;

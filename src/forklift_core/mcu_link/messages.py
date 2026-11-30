@@ -153,9 +153,11 @@ class BenchBypass(IntFlag):
     STEER_RANGE = 1 << 0  # M: the steering joint range (KTH validity stays)
     LIFT_RANGE = 1 << 1  # H: the lift joint range (KTH validity stays)
     KTH_INVALID = 1 << 2  # bench9: M or H, the run axis's KTH validity -- a source-none duty run only (plan 4.6 A2)
+    PROGRESS_WATCH = 1 << 3  # bench10: a hold or distance run never ends no_progress, any axis (user 2026-11-30)
 
 
-BENCH_BYPASS_KNOWN = int(BenchBypass.STEER_RANGE | BenchBypass.LIFT_RANGE | BenchBypass.KTH_INVALID)
+BENCH_BYPASS_KNOWN = int(BenchBypass.STEER_RANGE | BenchBypass.LIFT_RANGE | BenchBypass.KTH_INVALID
+                         | BenchBypass.PROGRESS_WATCH)
 
 
 class BenchDriveState(IntEnum):
