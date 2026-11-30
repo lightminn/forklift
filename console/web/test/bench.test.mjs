@@ -946,6 +946,7 @@ test("the trapezoid's time: empty is the default, a number under 고급 goes out
   assert.equal(runFields({ axis: "L", duty: "0.5", seconds: "3", ramp_s: "2" }).fields.ramp_s, 2);
   assert.equal(runFields({ axis: "M", duty: "0.2", seconds: "1", ramp_s: "0" }).fields.ramp_s, 0); // off
   assert.ok(runFields({ axis: "M", duty: "0.2", seconds: "1", ramp_s: "-1" }).problems.includes("ramp_s"));
+  assert.deepEqual(runFields({ axis: "M", seconds: "2", mode: "hold", hold_target: "here", ramp_s: "-1" }).problems, []);
   assert.ok(BENCH_TEXT.rampS.includes("0.5"));
   assert.ok(BENCH_TEXT.problems.ramp_s);
 });

@@ -1151,9 +1151,11 @@ class CommissionSession(Session):
                 self.stop_reason = reason
                 return first
         ramp_s = self.ramp_s if self.bench_image else 0.0  # a bench image only
+        down = not self._distance_run()  # a distance run is cut by the board at its distance: up only
         if nonzero and self._distance_run():
             if not self._first_nonzero_answered(
-                    bl.trapezoid_e4(duty_e4, 0.0, (stop_ns - time.monotonic_ns()) / 1e9, ramp_s), bound):
+                    bl.trapezoid_e4(duty_e4, 0.0, (stop_ns - time.monotonic_ns()) / 1e9 if down else float("inf"),
+                                    ramp_s), bound):
                 self._late_stop(stop)
                 return None
             if not self.b.host.ready and self.board_ended is None:
@@ -1164,12 +1166,12 @@ class CommissionSession(Session):
             if stop is not None and (reason := stop()) is not None:
                 self.stop_reason = reason  # the samples seen while its answer was awaited (impl r1 P1-2)
                 return None
-        # the ramp's clock starts here, after a distance run's first answer, one send period back (never a step)
-        t_start = time.monotonic_ns() - 10_000_000
+        # the ramp's clock starts here, after a distance run's first answer: its first command is the ramp's first
+        t_start = time.monotonic_ns()
         while time.monotonic_ns() < stop_ns and self.board_ended is None:
             now_ns = time.monotonic_ns()
-            seq = self.send_duty(bl.trapezoid_e4(duty_e4, (now_ns - t_start) / 1e9, (stop_ns - now_ns) / 1e9, ramp_s),
-                                 bound)
+            rem = (stop_ns - now_ns) / 1e9 if down else float("inf")
+            seq = self.send_duty(bl.trapezoid_e4(duty_e4, (now_ns - t_start) / 1e9, rem, ramp_s), bound)
             first = first if first is not None else seq
             self.b.cycle()
             why = self._abort_reason()
@@ -2531,7 +2533,7 @@ def main(argv=None) -> int:
                                            f"({', '.join(sorted(bl.BENCH_BYPASS_BITS))}); the stopping side never")
     cm.add_argument("--no-ramp", action="store_true",
                     help="bench image: the duty at once and cut at the end (default: a trapezoid, up and down)")
-    cm.add_argument("--ramp-s", type=float, default=None,
+    cm.add_argument("--ramp-s", type=_ramp_seconds, default=None,
                     help="bench image: seconds to reach the duty and to come down (default |duty|/0.5; 0 none)")
     cm.add_argument("--checks-on", help="bench image: comma names of checks to keep on that a bench run turns off by "
                                         "default (the board's and the host's encoder early stop)")
@@ -2830,9 +2832,17 @@ def _auto_bench(args) -> None:
         args.bench_time_max = tmax
 
 
+def _ramp_seconds(text: str) -> float:
+    """--ramp-s: a finite number, 0 or more (never a bad value read as 0, full duty at once -- Codex trapezoid r1 P2)."""
+    v = float(text)
+    if not math.isfinite(v) or v < 0:
+        raise argparse.ArgumentTypeError("a number, 0 or more")
+    return v
+
+
 def _bench_args_given(args) -> bool:
     given = [getattr(args, k, None) for k in ("bench_bypass", "bench_duty_max", "bench_time_max", "stop_kth_turns",
-                                              "hold", "stop_turns", "stop_counts", "source", "checks_on")]
+                                              "hold", "stop_turns", "stop_counts", "source", "checks_on", "ramp_s")]
     return (any(v is not None for v in given) or bool(getattr(args, "kth_measure", False))
             or bool(getattr(args, "measure", False)))
 

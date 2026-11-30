@@ -192,13 +192,15 @@ def auto_bench_bypass(axis: int, source: int, checks_on=()) -> tuple[str, ...]:
 # A duty run's trapezoid (user 2026-11-30: the Jetson reset when a motor started at duty 0.5): up at RAMP_RATE_PER_S,
 # held, and down again to its end -- never a step to the duty, never a cut from it.
 RAMP_RATE_PER_S = 0.5  # duty a second: 0.5 is reached in 1 s
+RAMP_HANDOVER_S = 0.05  # the tools' last non-zero goes out this long before a run's end (bringup HANDOVER_S)
 
 
 def ramp_time_s(duty: float, seconds: float, asked: float | None = None) -> float:
     """How long a run of ``duty`` and ``seconds`` takes to reach its duty (and to come down at its end): ``asked``
     when given (0: no ramp), else |duty| / RAMP_RATE_PER_S; at most half the run, which then is a triangle."""
     t = abs(float(duty)) / RAMP_RATE_PER_S if asked is None else max(0.0, float(asked))
-    return min(t, max(0.0, float(seconds)) / 2.0)
+    # half of what is actually sent: a short run still reaches its duty before it comes down (Codex trapezoid r1 P2)
+    return min(t, max(0.0, float(seconds) - RAMP_HANDOVER_S) / 2.0)
 
 
 def trapezoid_e4(duty_e4: int, elapsed_s: float, remaining_s: float, ramp_s: float) -> int:

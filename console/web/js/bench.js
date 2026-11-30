@@ -234,8 +234,10 @@ export function runFields(form) {
   if (typeof form.physical_setup === "string" && form.physical_setup) fields.physical_setup = form.physical_setup;
   // the trapezoid's up and down time (고급): empty, the default |duty|/0.5 s; 0, none
   const rampS = num(form.ramp_s);
-  if (Number.isNaN(rampS) || (rampS !== null && rampS < 0)) problems.push("ramp_s");
-  else if (rampS !== null) fields.ramp_s = rampS;
+  if (kind !== "hold") { // a hold has no trapezoid: a value left in the field never blocks it (Codex P3)
+    if (Number.isNaN(rampS) || (rampS !== null && rampS < 0)) problems.push("ramp_s");
+    else if (rampS !== null) fields.ramp_s = rampS;
+  }
   return { fields, problems };
 }
 

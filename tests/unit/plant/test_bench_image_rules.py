@@ -130,7 +130,7 @@ def test_the_trapezoid_goes_up_holds_and_comes_down_and_never_sends_zero():
     # user 2026-11-30: duty 0.5 at once reset the Jetson -- up at 0.5 duty a second, held, down to the end
     assert bl.RAMP_RATE_PER_S == 0.5
     assert bl.ramp_time_s(0.5, 10.0) == 1.0 and bl.ramp_time_s(-0.2, 10.0) == 0.4
-    assert bl.ramp_time_s(0.5, 1.0) == 0.5  # a short run: a triangle
+    assert bl.ramp_time_s(0.5, 1.05) == 0.5  # a short run: a triangle over what is sent (the run less 50 ms)
     assert bl.ramp_time_s(0.5, 10.0, asked=2.0) == 2.0 and bl.ramp_time_s(0.5, 10.0, asked=0.0) == 0.0
     assert bl.trapezoid_e4(5000, 0.0, 9.0, 1.0) == 1  # the first command is a non-zero one
     assert bl.trapezoid_e4(-5000, 0.0, 9.0, 1.0) == -1

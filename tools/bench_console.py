@@ -128,6 +128,7 @@ class RunRecord:
         self._sync = PeriodicSync(self._f)  # on its own thread: the send loop never waits on the disk (2026-11-30)
         fsync_dir(d)  # the record file's entry, then the run directory's own (a power cut in the first seconds)
         fsync_dir(root)
+        fsync_dir(root.parent)  # a runs root made just now
 
     def emit(self, row: dict) -> None:
         try:
@@ -433,8 +434,8 @@ def parse_run(msg: dict) -> Ask:
     if not isinstance(ramp_off, bool):
         raise Refused("ramp_off: true or false")
     ramp_asked = msg.get("ramp_s")
-    if ramp_asked is not None and not _finite(ramp_asked):
-        raise Refused("ramp_s: a number")
+    if ramp_asked is not None and (not _finite(ramp_asked) or ramp_asked < 0):
+        raise Refused("ramp_s: a number, 0 or more")  # never read as 0 (full duty at once: Codex trapezoid r1 P2)
     same_setup = msg.get("same_setup_as_bundle", False)
     if not isinstance(same_setup, bool):
         raise Refused("same_setup_as_bundle: true or false")
@@ -1381,7 +1382,8 @@ class BenchConsole:
         """The duty this run sends now: its own on a trapezoid -- up, held, down to its last command (2026-11-30)."""
         e4 = int(round(r.ask.run.duty * 10000))
         until = r.send_until_ns if r.send_until_ns is not None else now
-        remaining = (until - now) / 1e9
+        # a distance run is cut by the board at its distance: it ramps up only (no ramp-down against its time)
+        remaining = float("inf") if r.ask.kind == "distance" else (until - now) / 1e9
         if r.ramp_t0 is None:
             # the first command (±1); the clock starts one send period before the first refresh, so a delayed first send
             # or a distance run's wait for its first answer never turns into a step (Codex ramp r1 P2-2)
