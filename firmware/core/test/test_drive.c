@@ -3555,19 +3555,24 @@ static void bench_kth_zero_bit_stays_on_its_axis_and_set(void)
     CHECK((d.kth_bits[1] & BENCH_KTH_TRUSTED) == 0u);
 }
 
+static void mod_config3_44(drive_config *c)
+{
+    c->drv_config3 = 0x44;
+}
+
 /* bench13: the bench image writes CONFIG3 = 0x50 (S_SR 100b, 17 V/us) and reads it back; other images the board's */
 static void bench_driver_config3_has_fast_slew(void)
 {
     boot_with(mod_bench);
     CHECK(d.drivers_ready);
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
-        CHECK_EQ_U(regs[ch][DRV8244_REG_CONFIG3], DRV8244_CONFIG3_BENCH);
+        CHECK_EQ_U(regs[ch][DRV8244_REG_CONFIG3], 0x50u); /* TOFF 01b, S_SR 100b, S_MODE 00b */
     }
-    CHECK_EQ_U((DRV8244_CONFIG3_BENCH >> 2) & 0x7u, 4u); /* S_SR 100b */
-    CHECK(drv8244_config3_valid(DRV8244_CONFIG3_BENCH));
-    boot_with(NULL);
+    /* another image writes the board's value: a valid non-reset one (S_SR 001b) shows the write is the config's */
+    boot_with(mod_config3_44);
+    CHECK(d.drivers_ready);
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
-        CHECK_EQ_U(regs[ch][DRV8244_REG_CONFIG3], cfg.drv_config3);
+        CHECK_EQ_U(regs[ch][DRV8244_REG_CONFIG3], 0x44u);
     }
 }
 
