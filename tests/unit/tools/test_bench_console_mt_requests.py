@@ -111,3 +111,21 @@ def test_no_confirmation_stands_before_a_bench_run():
     m = ask(axis="M", source="kth", duty=0.12, seconds=1.0)  # steering without a window: ends by time
     assert m.window is None
     assert ask(axis="M", source="kth", duty=0.4, seconds=1.0, bench_duty_max=0.5).kind == "duty"  # above 0.3, no VCC box
+
+
+def test_the_bench_defaults_turn_every_soft_check_off_and_fill_the_limits():
+    """User 2026-11-30: axis, mode, duty or cap, time and target -- every soft check of the run axis is off unless kept
+    on (checks_on), and the run axis's BENCH_SET limits follow the run."""
+    m = ask(axis="M", source="none", duty=0.12, seconds=2.0)
+    assert set(m.bench.names) == {"steer_range", "progress_watch", "kth_zero", "kth_invalid"}
+    assert (m.bench.duty_max, m.bench.time_max_s) == (0.12, 3.0)
+    h = ask(axis="M", source="kth", mode="hold", seconds=20.0, hold={"target": "here"}, count_sign=1)
+    assert set(h.bench.names) == {"steer_range", "progress_watch", "kth_zero"}  # a KTH-measured run: no kth_invalid
+    assert (h.bench.duty_max, h.bench.time_max_s) == (0.25, 21.0)  # the hold's cap 0.25 by default
+    kept = ask(axis="M", source="none", duty=0.1, checks_on=["steer_range", "kth_invalid"], window=[-0.5, 0.5])
+    assert set(kept.bench.names) == {"progress_watch", "kth_zero"}
+    w = ask(axis="L", duty=0.1, source="none")
+    assert set(w.bench.names) == {"progress_watch"}
+    assert set(w.host_bypass) == {"enc_stuck", "enc_polarity"}  # the host's encoder early stop off on a duty run
+    big = ask(axis="L", duty=0.8, seconds=10.0, source="none")
+    assert big.large and big.bench.duty_max == 0.8

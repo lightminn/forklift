@@ -2512,24 +2512,26 @@ def main(argv=None) -> int:
     # the bench image (bench console plan A1a, contract 8): one run's settings, sent before its BENCH_ARM
     cm.add_argument("--bench-bypass", help="bench image: comma names the board turns off for this run "
                                            f"({', '.join(sorted(bl.BENCH_BYPASS_BITS))}); the stopping side never")
+    cm.add_argument("--checks-on", help="bench image: comma names of checks to keep on that a bench run turns off by "
+                                        "default (the board's and the host's encoder early stop)")
     cm.add_argument("--bench-duty-max", type=float, help="bench image: this axis's duty limit for the run, (0, 1]")
     cm.add_argument("--bench-time-max", type=float, help="bench image: this axis's continuous output limit for the run, s")
     cm.add_argument("--stop-kth-turns", type=float,
                     help="bench image (bench7): steering/lift only -- the board cuts the output after this many KTH "
                          "sensor turns in the duty's direction (plan 4.2 A1b-1)")
     cm.add_argument("--stop-turns", type=float,
-                    help="bench image (bench9): the board cuts the output after this many turns of the run source's "
+                    help="bench image (bench10): the board cuts the output after this many turns of the run source's "
                          "shaft in the duty's direction -- KTH sensor turns on steering/lift, MT MOTOR SHAFT turns on "
                          "L/R (vehicle.yaml motor_counts_per_rev; a wheel turn is that x the gear ratio, and the "
                          "model's --hand-turn-revs counts wheel turns) (plan 4.5 A1c)")
     cm.add_argument("--stop-counts", type=int,
-                    help="bench image (bench9): the distance stop in counts of the run's source, a positive whole "
+                    help="bench image (bench10): the distance stop in counts of the run's source, a positive whole "
                          "number (its sign comes from the duty and --count-sign)")
     cm.add_argument("--measure", action="store_true",
-                    help="bench image (bench9): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
+                    help="bench image (bench10): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
                          "distance stop")
     cm.add_argument("--source", choices=("kth", "mt"),
-                    help="bench image (bench9): the measured source of a distance, measuring or hold run; by default "
+                    help="bench image (bench10): the measured source of a distance, measuring or hold run; by default "
                          "M/H kth, L/R mt")
     cm.add_argument("--kth-measure", action="store_true",
                     help="bench image (bench7): steering/lift only -- measure the run by the KTH count without a "
@@ -2767,13 +2769,48 @@ def _end_torn_line(path: str) -> None:
             f.write(b"\n")
 
 
-HOLD_DUTY_DEFAULT = 0.15  # the hold's cap without --duty (11-27 measured start, lead 2026-11-28)
+HOLD_DUTY_DEFAULT = 0.25  # the hold's cap without --duty: past the M bench motor's cogging at 0.12-0.15 (user 2026-11-30)
 HOLD_SECONDS_MAX = 60.0  # a hold run's length (its continuous output stays under the run's time limit on the board)
+
+
+def _auto_bench(args) -> None:
+    """The bench's defaults (user 2026-11-30), filled into the arguments once: with no explicit --bench-bypass every
+    soft board check of the run axis is off (less --checks-on), a wheel run not fed back by its MT also leaves the host's
+    encoder early stop out, and the run axis's BENCH_SET limits come from the run's own duty (a hold's cap) and time."""
+    if getattr(args, "_bench_auto_done", False):
+        return
+    args._bench_auto_done = True
+    if getattr(args, "hold", None) is not None and getattr(args, "seconds", None) is not None:
+        sec = args.seconds
+        if isinstance(sec, (int, float)) and math.isfinite(sec) and 0 < sec < 1.2:
+            args.seconds = 1.2  # a hold needs 1.2 s for its settling verdict: lengthened, not refused (user 2026-11-30)
+    axis = AXES[args.axis]
+    try:
+        checks_on = bl.parse_checks_on(getattr(args, "checks_on", None))
+    except bl.LimitRefused as exc:
+        raise Refused(str(exc)) from None
+    measured = (getattr(args, "hold", None) is not None or getattr(args, "kth_measure", False)
+                or getattr(args, "measure", False)
+                or any(getattr(args, k, None) is not None for k in ("stop_kth_turns", "stop_turns", "stop_counts")))
+    if getattr(args, "bench_bypass", None) in (None, "", "auto"):
+        args.bench_bypass = ",".join(bl.auto_bench_bypass(axis, 1 if measured else 0, checks_on))
+        args.bench_auto = True
+        if axis < 2 and not measured and getattr(args, "bypass", None) is None:
+            host = [n for n in bl.AUTO_HOST_BYPASS if n not in checks_on]
+            args.bypass = ",".join(host) or None
+    duty = getattr(args, "duty", None)
+    if getattr(args, "hold", None) is not None and duty is None:
+        duty = HOLD_DUTY_DEFAULT
+    dmax, tmax = bl.auto_limits(duty, getattr(args, "seconds", None))
+    if getattr(args, "bench_duty_max", None) is None:
+        args.bench_duty_max = dmax
+    if getattr(args, "bench_time_max", None) is None:
+        args.bench_time_max = tmax
 
 
 def _bench_args_given(args) -> bool:
     given = [getattr(args, k, None) for k in ("bench_bypass", "bench_duty_max", "bench_time_max", "stop_kth_turns",
-                                              "hold", "stop_turns", "stop_counts", "source")]
+                                              "hold", "stop_turns", "stop_counts", "source", "checks_on")]
     return (any(v is not None for v in given) or bool(getattr(args, "kth_measure", False))
             or bool(getattr(args, "measure", False)))
 
@@ -2850,7 +2887,9 @@ def _cli_gate(holder: dict, f, write) -> bool:
 
 
 HOLD_ARGS = ("hold_kp", "hold_ki", "hold_kd", "hold_deadband", "hold_min_duty")
-HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadband": 12, "hold_min_duty": 0.12}
+# deadband 30 and kd 0.02 (lead 2026-11-30): at cap 0.25 the M bench motor oscillated across a 12-count deadband with kd 0
+# and latched TSD (hold20_1130_151445: 272 re-entries, 5.4 A); with 30 / 0.02 it made no re-entry at 1.5 A
+HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.02, "hold_deadband": 30, "hold_min_duty": 0.12}
 
 
 def _bench_ask(args) -> bl.BenchAsk | None:
@@ -2860,6 +2899,7 @@ def _bench_ask(args) -> bl.BenchAsk | None:
         raise Refused("--hold-*: only with --hold (an open-loop run takes no hold settings)")
     if not _bench_args_given(args):
         return None
+    _auto_bench(args)
     if getattr(args, "hold", None) is not None:
         return _hold_ask(args)
     try:
@@ -2934,6 +2974,8 @@ def _hold_ask(args) -> bl.BenchAsk:
     if not args.duty > 0:
         raise Refused("hold: --duty is the hold's duty cap, a positive number (the controller picks the sign)")
     v = {k: (HOLD_ARG_DEFAULTS[k] if getattr(args, k, None) is None else getattr(args, k)) for k in HOLD_ARGS}
+    if getattr(args, "hold_min_duty", None) is None:
+        v["hold_min_duty"] = min(v["hold_min_duty"], float(args.duty))  # a cap under 0.12 is no refusal (Codex P3)
     axis = AXES[args.axis]
     source = _run_source(args, axis)
     if source == bl.MT_SOURCE and axis >= 2:
@@ -2960,6 +3002,8 @@ def _check_commission_args(args) -> tuple[bl.RunAsk, bl.Profile | None, tuple[st
     """Design ② 2 and 10 and 2026-11-25 1.2: the tool's own limits, before anything is sent. Returns what the run
     asks, its profile and its bypass names."""
     axis = AXES[args.axis]
+    if _bench_args_given(args):
+        _auto_bench(args)  # the bench defaults first: the host names read below are the run's (Codex r1 P2-4)
     try:
         names = bl.parse_bypass(getattr(args, "bypass", None))
     except bl.LimitRefused as exc:

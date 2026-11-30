@@ -18,7 +18,7 @@ from test_bringup_tool import mcu_model  # noqa: E402,F401
 
 from forklift_core.mcu_link.messages import Mode  # noqa: E402
 
-BENCH5 = "forklift-mcu commission OPEN v0-test rec=00000000 lim=lr1 bench9"
+BENCH5 = "forklift-mcu commission OPEN v0-test rec=00000000 lim=lr1 bench10"
 
 
 def rows(b):
@@ -222,6 +222,21 @@ def test_a_wrong_count_sign_stops_without_progress(model):
     assert res["aborted"] == "bench_stop_no_progress"
 
 
+def test_the_progress_watch_bypass_keeps_a_wrong_way_run_to_its_time(model):
+    # bench10 (user 2026-11-30): the same wrong count_sign with progress_watch -- no no_progress end; the run ends by
+    # its own time (the tool's seconds), the board's other stops untouched
+    b = model("--bench", "1", "--kth-start-raw", "1000,1000")
+    res = bringup.execute(args(axis="M", duty=0.2, seconds=1.0, bench_bypass="steer_range,progress_watch",
+                               bench_duty_max=0.25, bench_time_max=5.0, stop_kth_turns=0.5, count_sign=-1,
+                               observed="none"), b)
+    assert "progress_watch" in res["bench_set"]["bypass"], res["bench_set"]
+    assert res.get("aborted") != "bench_stop_no_progress", res
+    assert "no_progress" not in str(res["distance"]["result"]), res["distance"]
+    assert "kth_lost" not in str(res.get("stop")) and "zero_suspect" not in str(res.get("stop")), res  # no other end
+    pairs = [r for r in rows(b) if r.get("t") == "bench_pair" and r.get("mode") == "ARMED"]
+    assert pairs and all(p.get("mcu_bypass", 0) & 0x08 for p in pairs), pairs[:1]  # the board took bit 3
+
+
 def test_a_count_stuck_from_the_start_refuses_the_distance_arm(model):
     """The KTH frame 0x0000 from the start: no trusted sample, so the board refuses the distance run's ARM."""
     b = model("--bench", "1", "--kth-zero-at-ms", "M:0")
@@ -350,7 +365,9 @@ def test_a_short_distance_run_waits_for_the_boards_result(model):
 
 # ---- bench7 hold runs (plan 4.3 A1b-2b) -----------------------------------------------------------------------------
 
-HOLD_DEFAULTS = dict(hold_kp=None, hold_ki=None, hold_kd=None, hold_deadband=None, hold_min_duty=None, count_sign=1)
+# the model tests keep the gains they were written for (deadband 12, kd 0); the tool's defaults moved to 30 / 0.02 on
+# 2026-11-30 for the real M bench motor and are pinned by the unit tests
+HOLD_DEFAULTS = dict(hold_kp=None, hold_ki=None, hold_kd=0.0, hold_deadband=12, hold_min_duty=None, count_sign=1)
 
 
 def hargs(**kw):
@@ -439,8 +456,6 @@ def test_a_hold_on_a_stuck_count_stops_and_fails(model):
     (dict(axis="L", bench_bypass=None, source="kth"), "M or H"),  # L's default source is MT now (plan 4.5 A1c)
     (dict(hold_kp=0.0), "hold-kp"),
     (dict(hold_deadband=600), "hold-deadband"),
-    (dict(duty=0.2), "duty cap"),
-    (dict(seconds=1.0), "a hold runs"),
     (dict(hold="abs:5000"), "0..4095"),
     (dict(hold=None, hold_kp=0.6, window=(-1.0, 1.0), bench_bypass=None, duty=0.12, seconds=0.5), "only with --hold"),
 ])

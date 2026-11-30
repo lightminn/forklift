@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The bench console's back end (docs/plans/2026-11-27-bench-console.md 3, 3.1 B1): the operator console served on
-the Jetson for the bench image (``lim=lr1 bench9``), one board writer, the shared lease, STOP and request ledger, and a
+the Jetson for the bench image (``lim=lr1 bench10``), one board writer, the shared lease, STOP and request ledger, and a
 run engine that drives one axis by duty for a time (A1a). Hold, distance stops and the MT source come with B2.
 
 usage: bench_console.py (--device /dev/forklift-mcu [--baud B] | --model PATH) [--host 127.0.0.1] [--port 8765]
@@ -69,7 +69,7 @@ AXES = "LRMH"
 RUN_KINDS = ("BENCH_SET", "BENCH_ARM", "COMMISSION", "BENCH_HOLD")
 BRAKE_NOTICE_S = 1.0  # a STOPPING this long: the brake's end not seen yet, said on the screen (plan 4.4)
 STOPPING_LIKE = (Mode.STOPPING, Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
-MCU_BYPASS = ("steer_range", "lift_range", "kth_invalid")  # the bench9 image's BENCH_SET bits (plan 4.6 A2)
+MCU_BYPASS = ("steer_range", "lift_range", "kth_invalid", "progress_watch", "kth_zero")  # bench10's BENCH_SET bits
 HOST_BYPASS = ("enc_stuck", "enc_polarity")  # the wheel encoder early stop's kinds, the host's own (plan 2, 4.6)
 STOPPED = (Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
 
@@ -348,6 +348,12 @@ def parse_run(msg: dict) -> Ask:
     # encoder kinds out of the early stop -- both through the CLI's own rules (L/R only, never an MT feedback run)
     mcu_names = [n for n in bypass if n in MCU_BYPASS]
     host_names = [n for n in bypass if n in HOST_BYPASS]
+    # user 2026-11-30: with no explicit bypass list every soft check of the run axis is off (the CLI's own defaults);
+    # checks_on names those the operator keeps on
+    try:
+        checks_on = bl.parse_checks_on(msg.get("checks_on"))
+    except bl.LimitRefused as exc:
+        raise Refused(str(exc)) from None
     absent = msg.get("absent", [])
     if not isinstance(absent, list) or not all(a in tuple(AXES) for a in absent):
         raise Refused("absent: a list of axis letters")
@@ -372,7 +378,8 @@ def parse_run(msg: dict) -> Ask:
     ns = argparse.Namespace(
         cmd="commission", axis=axis_name, duty=duty,
         seconds=_num(msg, "seconds", required=True), window=window, bypass=",".join(host_names) or None,
-        bench_bypass=",".join(mcu_names),  # never None: every run builds its BenchAsk (the same limits for [] and none)
+        bench_bypass=",".join(mcu_names),  # "" = the bench defaults (every soft check off); never None: a BenchAsk
+        checks_on=",".join(checks_on) or None,
         bench_duty_max=_num(msg, "bench_duty_max", required=False),
         bench_time_max=_num(msg, "bench_time_max", required=False),
         power_switch_in_hand=_flag(msg, "power_switch_in_hand"), wheels_lifted=_flag(msg, "wheels_lifted"),
@@ -395,6 +402,8 @@ def parse_run(msg: dict) -> Ask:
     except bringup.Refused as exc:
         raise Refused(str(exc)) from None
     large = bl.is_large(run)  # recorded; no retyped confirmation on the bench (user 2026-11-30)
+    # the host's encoder early-stop kinds the run leaves out: as asked, or the bench defaults the CLI filled in
+    host_auto = [n for n in (ns.bypass or "").split(",") if n] if ns.bypass else list(host_names)
     range_off = (axis == 2 and "steer_range" in bench.names) or (axis == 3 and "lift_range" in bench.names)
     advisories = []
     if kind == "distance" and abs(duty) > bl.HIGH_DUTY_DISTANCE:
@@ -419,7 +428,7 @@ def parse_run(msg: dict) -> Ask:
     wire = {bl.KTH_SOURCE: "kth", bl.MT_SOURCE: "mt"}.get(bench.source, "none")
     return Ask(axis, run, bench, tuple(names), window, range_off, large, source, setup, tuple(absent), kind=kind,
                source_wire=wire if kind != "duty" else "none", advisories=tuple(advisories), range_mark=mark,
-               host_bypass=tuple(host_names), ignore=int(bl.ignored_bits(tuple(host_names), axis)))
+               host_bypass=tuple(host_auto), ignore=int(bl.ignored_bits(tuple(host_auto), axis)))
 
 
 # --- the run engine ---------------------------------------------------------------------------------------------------

@@ -45,7 +45,9 @@ void bench_kth_reset(bench_kth *k);
 
 /* One control tick. fresh: a frame was consumed this tick, acquired at t_acq (64-bit, never after now). Returns
    BENCH_KTH_* bits. */
-uint8_t bench_kth_tick(bench_kth *k, bool fresh, uint16_t frame, kth_crc_variant v, uint64_t t_acq, uint64_t now);
+/* zero_value (bench10 DRIVE_BENCH_KTH_ZERO): a decoded 0x0000 is the value 0 like any other frame */
+uint8_t bench_kth_tick(bench_kth *k, bool fresh, uint16_t frame, kth_crc_variant v, uint64_t t_acq, uint64_t now,
+                       bool zero_value);
 
 /* a - b as a signed difference of two modular counts (both converted to unsigned before the subtraction). */
 int32_t bench_kth_diff(uint32_t a, uint32_t b);

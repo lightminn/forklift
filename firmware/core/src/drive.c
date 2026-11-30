@@ -1004,7 +1004,18 @@ static void bench_kth_update(drive *d, const drive_inputs *in)
             fresh = false; /* acquired after this tick's time: never counted (the board keeps such a frame) */
         }
         uint64_t t = fresh ? d->time_us - back : d->time_us;
-        d->kth_bits[i] = bench_kth_tick(&d->kth[i], fresh, in->abs_frame[i], v[i], t, d->time_us);
+        /* bench10: 0x0000 as a value on the run axis under the run's bit, or on a fresh SET's axis before its ARM
+           (the ARM's first sample); never on the other axis, an expired SET or an earlier run's result (Codex r1 P2) */
+        bool zero_value;
+        if (d->run_active) {
+            zero_value = (d->run_bypass & DRIVE_BENCH_KTH_ZERO) != 0u && d->run_axis < DRIVE_CH_COUNT &&
+                         (d->run_axis == DRIVE_CH_M || d->run_axis == DRIVE_CH_H) && kth_index(d->run_axis) == i;
+        } else {
+            zero_value = d->bset_valid && (d->bset.bypass & DRIVE_BENCH_KTH_ZERO) != 0u &&
+                         (d->bset.axis == DRIVE_CH_M || d->bset.axis == DRIVE_CH_H) && kth_index(d->bset.axis) == i &&
+                         d->time_us - d->bset_at_us <= (uint64_t)DRIVE_BENCH_SET_TTL_MS * US_PER_MS;
+        }
+        d->kth_bits[i] = bench_kth_tick(&d->kth[i], fresh, in->abs_frame[i], v[i], t, d->time_us, zero_value);
         /* the frame's acquisition lower bound (its bundle start, plan 4.3 decision 6); without a HAL report the
            acquisition time itself */
         bool known = in->pwm_report ? in->abs_start_known[i] : true;
@@ -1155,6 +1166,9 @@ static uint8_t bench_mt_distance_step(drive *d, uint64_t dt)
     if (sgn * bench_kth_diff(k->cum, d->run_ref) >= mag) {
         return DRIVE_BENCH_STOP_DISTANCE_REACHED;
     }
+    if (bench_bypassed(d, DRIVE_BENCH_PROGRESS_WATCH)) {
+        return DRIVE_BENCH_STOP_NONE; /* bench10: no wrong-way stop, no watch */
+    }
     if ((d->mt_bits[w] & BENCH_KTH_TRUSTED) &&
         e * bench_kth_diff(k->trust_cum, d->run_ref) <= -(int64_t)DRIVE_BENCH_REVERSE_COUNTS) {
         return DRIVE_BENCH_STOP_NO_PROGRESS;
@@ -1214,7 +1228,7 @@ static void bench_run_step(drive *d)
             why = DRIVE_BENCH_STOP_KTH_LOST;
         } else if (sgn * bench_kth_diff(k->cum, d->run_ref) >= mag) {
             why = k->last_zero ? DRIVE_BENCH_STOP_DISTANCE_PROVISIONAL : DRIVE_BENCH_STOP_DISTANCE_REACHED;
-        } else if ((bits & BENCH_KTH_TRUSTED) &&
+        } else if ((bits & BENCH_KTH_TRUSTED) && !bench_bypassed(d, DRIVE_BENCH_PROGRESS_WATCH) &&
                    e * bench_kth_diff(k->trust_cum, d->run_ref) <= -(int64_t)DRIVE_BENCH_REVERSE_COUNTS) {
             why = DRIVE_BENCH_STOP_NO_PROGRESS; /* the wrong way at once (a wrong count_sign) */
         } else {
@@ -1236,7 +1250,8 @@ static void bench_run_step(drive *d)
             }
             if (d->zr_us > DRIVE_BENCH_ZERO_RUN_US) {
                 why = DRIVE_BENCH_STOP_KTH_ZERO_SUSPECT;
-            } else if (d->w_timer_us >= DRIVE_BENCH_WATCH_US) {
+            } else if (d->w_timer_us >= DRIVE_BENCH_WATCH_US &&
+                       !(d->w_trusted && bench_bypassed(d, DRIVE_BENCH_PROGRESS_WATCH))) {
                 why = d->w_trusted ? DRIVE_BENCH_STOP_NO_PROGRESS : DRIVE_BENCH_STOP_KTH_ZERO_SUSPECT;
             }
         }
@@ -1250,6 +1265,9 @@ static void bench_run_step(drive *d)
     } else if (d->run_active && d->run_mode == DRIVE_BENCH_MODE_HOLD && d->mode == DRIVE_MODE_ARMED &&
                d->run_drive == DRIVE_BENCH_RUN_DRIVING) {
         uint8_t why = bench_hold_step(d);
+        if (why == DRIVE_BENCH_STOP_NO_PROGRESS && bench_bypassed(d, DRIVE_BENCH_PROGRESS_WATCH)) {
+            why = DRIVE_BENCH_STOP_NONE; /* bench10: the hold goes on to its time limit or a stop */
+        }
         if (why != DRIVE_BENCH_STOP_NONE) {
             if (why == DRIVE_BENCH_STOP_KTH_ZERO_SUSPECT && d->run_source == DRIVE_BENCH_SOURCE_KTH) {
                 d->kth_zs_wait[kth_index(d->run_axis)] = true;

@@ -110,12 +110,13 @@ test("fields that do not fit the axis or the source are closed; hold and stop op
   const m = fieldState({ axis: "M" });
   assert.deepEqual(m.sources, ["kth", "none"]);
   assert.equal(m.source, "kth");
-  assert.equal(m.windowOpen, true);
+  assert.equal(m.windowOpen, false); // user 2026-11-30: the range check is off by default, so no window
+  assert.equal(m.rangeOff, true);
   assert.equal(m.bypassOpen.steer_range, true);
   assert.equal(m.bypassOpen.lift_range, false);
-  const off = fieldState({ axis: "M", bypass: ["steer_range"] });
-  assert.equal(off.windowOpen, false);
-  assert.equal(off.rangeOff, true);
+  const on = fieldState({ axis: "M", checks_on: ["steer_range"] }); // kept on under 고급: the window opens
+  assert.equal(on.windowOpen, true);
+  assert.equal(on.rangeOff, false);
   assert.equal(l.holdOpen, true);
   assert.equal(l.stopOpen, true);
   assert.equal(l.mt, true);
@@ -129,32 +130,33 @@ test("fields that do not fit the axis or the source are closed; hold and stop op
   // a source the axis does not measure falls back to its own (never KTH on a wheel, never MT on steering)
   assert.equal(fieldState({ axis: "L", source: "kth" }).source, "mt");
   assert.equal(fieldState({ axis: "M", source: "mt" }).source, "kth");
-  for (const f of [l, m]) assert.equal(f.kthInvalid, false); // A2-2: on only when its box is ticked
+  for (const f of [l, m]) assert.equal(f.kthInvalid, false); // a measured run never carries it
+  assert.equal(fieldState({ axis: "M", source: "none" }).kthInvalid, true); // the back end's own for source none
+  assert.equal(fieldState({ axis: "M", source: "none", checks_on: ["kth_invalid"] }).kthInvalid, false);
 });
 
-test("the run's fields: no confirmation flags, the window optional and only with the range on (user 2026-11-30)", () => {
+test("the run's fields: no confirmation flags, no limit fields, checks kept on only under 고급 (user 2026-11-30)", () => {
   const { fields, problems } = runFields({ axis: "M", duty: "0.12", seconds: "1", window_lo: "-0.2", window_hi: "0.2",
-    power_switch_in_hand: true, large_confirm: "x", bypass: ["lift_range"], physical_setup: "decoupled" });
+    power_switch_in_hand: true, large_confirm: "x", checks_on: ["steer_range", "lift_range"],
+    physical_setup: "decoupled", bench_duty_max: "0.5", bench_time_max: "9" });
   assert.deepEqual(problems, []);
-  assert.deepEqual(fields.window, [-0.2, 0.2]);
-  assert.deepEqual(fields.bypass, []); // lift_range does not apply to steering
-  for (const k of ["power_switch_in_hand", "wheels_lifted", "vcc_watched", "large_confirm"]) {
-    assert.equal(k in fields, false, k); // never sent: the bench asks no confirmation
+  assert.deepEqual(fields.window, [-0.2, 0.2]); // the range kept on: its window goes out
+  assert.deepEqual(fields.checks_on, ["steer_range"]); // lift_range does not apply to steering
+  for (const k of ["power_switch_in_hand", "wheels_lifted", "vcc_watched", "large_confirm", "bypass", "bench_duty_max",
+    "bench_time_max"]) {
+    assert.equal(k in fields, false, k); // never sent: the back end fills the limits, the bypasses are its defaults
   }
   assert.equal(fields.physical_setup, "decoupled");
-  const off = runFields({ axis: "M", duty: "0.2", seconds: "1", bypass: ["steer_range"] });
-  assert.equal(off.fields.window, undefined);
-  assert.deepEqual(off.fields.bypass, ["steer_range"]);
-  const none = runFields({ axis: "M", duty: "0.2", seconds: "1" }); // no window: sent without one
-  assert.deepEqual(none.problems, []);
-  assert.equal(none.fields.window, undefined);
-  assert.deepEqual(runFields({ axis: "M", duty: "x", seconds: "", window_lo: "a" }).problems,
-    ["duty", "window"]); // an empty time takes RUN_DEFAULTS (user 2026-11-30); a typo stays a problem
+  const off = runFields({ axis: "M", duty: "0.2", seconds: "1", window_lo: "-0.2", window_hi: "0.2" });
+  assert.equal(off.fields.window, undefined); // the range off by default: no window
+  assert.deepEqual(off.fields.checks_on, []);
+  assert.deepEqual(off.problems, []);
+  assert.deepEqual(runFields({ axis: "M", duty: "x", seconds: "", window_lo: "a", checks_on: ["steer_range"] }).problems,
+    ["duty", "window"]); // an empty time takes RUN_DEFAULTS; a typo stays a problem
   const empty = runFields({ axis: "M", duty: "", seconds: "" });
   assert.deepEqual(empty.problems, []);
   assert.equal(empty.fields.duty, 0.1);
   assert.equal(empty.fields.seconds, 1);
-  assert.deepEqual(runFields({ axis: "M", duty: "0.1", seconds: "1", window_lo: "0.1" }).problems, ["window"]);
 });
 
 test("the advice is shown, never a refusal (plan 0.2)", () => {
@@ -745,7 +747,7 @@ test("the MT advisories: shown and recorded, never a refusal", () => {
   assert.deepEqual(advice({ ...L, mode: "hold", hold_target: "here", count_sign: "-1" }),
     ["mtUnverified", "countSignAgainst"]);
   assert.deepEqual(advice({ ...L, duty: "0.1" }), []); // a plain duty run measures nothing
-  assert.deepEqual(advice({ ...M, bypass: [], duty: "0.2", stop_turns: "1", count_sign: "-1" }), []); // KTH: not MT's advice
+  assert.deepEqual(advice({ ...M, duty: "0.2", stop_turns: "1", count_sign: "-1" }), ["rangeOff"]); // KTH: no MT advice
   assert.equal(adviceKey("mt_signal_unverified"), "mtUnverified");
   assert.equal(adviceKey("count_sign_against_board_encoder_sign"), "countSignAgainst");
   assert.equal(adviceKey("high_duty_distance_unverified"), "highDutyDistance");
@@ -836,62 +838,32 @@ test("bench_dom.js wires the stop unit and the counts field into the clearing", 
 // --- A2-2: the KTH-invalid bit and the host encoder bypasses (docs/plans/2026-11-27-bench-console.md 4.6) -------------
 const MK = { axis: "M", seconds: 1, power_switch_in_hand: true, window_lo: "-0.3", window_hi: "0.3" };
 
-test("the KTH-invalid box closes every KTH-measured field and keeps the source none", () => {
-  const f = fieldState({ ...MK, source: "kth", bypass: ["kth_invalid"] });
-  assert.deepEqual(f.sources, ["none"]);
-  assert.equal(f.source, "none"); // never back to the axis's kth default
+test("every soft check is off by default; a box under 고급 keeps one on (user 2026-11-30)", () => {
+  // the KTH-invalid bypass is the back end's own for a source-none run on M or H: the source list stays the axis's two
+  const f = fieldState({ ...MK, source: "none" });
+  assert.deepEqual(f.sources, ["kth", "none"]);
   assert.equal(f.kthInvalid, true);
   assert.equal(f.holdOpen, false);
-  assert.equal(f.stopOpen, false);
-  assert.equal(f.windowOpen, true); // the window still judges a valid value
-  const r = runFields({ ...MK, duty: "0.1", bypass: ["kth_invalid"] });
-  assert.deepEqual(r.problems, []);
-  assert.equal(r.fields.source, "none");
-  assert.deepEqual(r.fields.bypass, ["kth_invalid"]);
-  assert.deepEqual(BYPASS.kth_invalid, ["M", "H"]);
-  assert.equal(fieldState({ axis: "L", bypass: ["kth_invalid"] }).bypassOpen.kth_invalid, false);
-  assert.deepEqual(runFields({ axis: "L", duty: "0.1", seconds: 0.6, bypass: ["kth_invalid"] }).fields.bypass, []);
-});
-
-test("turning it on empties the duty; a measured value left behind is not sent and stops nothing (user 2026-11-30)", () => {
-  assert.deepEqual(clearedOnChange("kth_invalid"), []);
+  assert.equal(fieldState({ ...MK, source: "kth" }).kthInvalid, false); // a measured run: never
+  assert.equal(fieldState({ ...MK, source: "none", checks_on: ["kth_invalid"] }).kthInvalid, false);
+  // a source-none run with a hold or a stop left: a duty run, the note says so, nothing of them is sent
   for (const left of [{ stop_turns: "0.5" }, { measure: true }, { mode: "hold", hold_target: "here", hold_kp: "1" }]) {
-    const r = runFields({ ...MK, duty: "0.1", bypass: ["kth_invalid"], ...left });
+    const r = runFields({ ...MK, duty: "0.1", source: "none", ...left });
     assert.deepEqual(r.problems, []);
     assert.equal(r.fields.mode, "duty");
     assert.equal(r.fields.stop, undefined);
-    assert.equal(r.fields.measure, undefined);
     assert.equal(r.fields.hold, undefined);
   }
-});
-
-test("what is sent: H with a distance and a duty, the box ticked, a duty typed again (independent review P3)", () => {
-  let f = { axis: "H", seconds: 1, power_switch_in_hand: true, window_lo: "0", window_hi: "0.2", source: "kth",
-    duty: "0.1", stop_unit: "counts", stop_counts: "100", count_sign: "1", bypass: [] };
-  f = { ...f, bypass: ["kth_invalid"] };
-  for (const k of clearedOnChange("kth_invalid")) f[k] = k === "measure" || k === "same_setup" ? false : "";
-  assert.equal(runFields(f).fields.duty, 0.1); // kept as typed (user 2026-11-30)
-  f.duty = "0.1";
-  const r = runFields(f);
-  assert.deepEqual(r.problems, []);
-  assert.equal(r.fields.source, "none");
-  assert.deepEqual(r.fields.bypass, ["kth_invalid"]);
-  assert.equal(r.fields.stop, undefined);
-  assert.equal(r.fields.measure, undefined);
-  assert.equal(r.fields.hold, undefined);
-  assert.deepEqual(advice(f), ["kthInvalid", "liftHolding"]);
-});
-
-test("the host encoder bypasses: a wheel's, sent in the same list; the boxes' lifetimes", () => {
+  // the boxes: one per check, open on the axes it applies to, sent as checks_on only there
+  assert.deepEqual(BYPASS.kth_zero, ["M", "H"]);
+  assert.deepEqual(BYPASS.progress_watch, ["L", "R", "M", "H"]);
   assert.deepEqual(HOST_BYPASS, ["enc_stuck", "enc_polarity"]);
-  const l = fieldState({ axis: "L" });
-  assert.equal(l.bypassOpen.enc_stuck, true);
+  assert.equal(fieldState({ axis: "L" }).bypassOpen.enc_stuck, true);
   assert.equal(fieldState({ axis: "M" }).bypassOpen.enc_stuck, false);
-  assert.deepEqual(runFields({ axis: "L", duty: "0.1", seconds: 0.6, power_switch_in_hand: true,
-    bypass: ["enc_stuck"] }).fields.bypass, ["enc_stuck"]);
-  // the boxes stay for the session (user 2026-11-30); a box of another axis is not sent (runFields' bypassOpen)
+  assert.deepEqual(runFields({ axis: "L", duty: "0.1", seconds: 0.6, checks_on: ["enc_stuck", "kth_zero"] })
+    .fields.checks_on, ["enc_stuck"]);
   for (const c of ["axis", "source", "mode", "sent"]) assert.deepEqual(bypassClearedOnChange(c), []);
-  assert.deepEqual(runFields({ axis: "R", duty: "0.1", seconds: 0.6, bypass: ["kth_invalid"] }).fields.bypass, []);
+  assert.deepEqual(clearedOnChange("kth_invalid"), []);
 });
 
 test("the result: the host bypass applied, and the KTH-invalid latch's three answers", () => {
@@ -918,16 +890,14 @@ test("the bypasses stay after a start, and a hold field left behind a KTH-invali
   assert.equal(/확인하세요/.test(BENCH_TEXT.advice.liftHolding), false); // a note, not a request
 });
 
-test("the board output limit: steering and lift start at 0.2, each axis keeps its last value (user 2026-11-30)", async () => {
+test("no limit fields; a hold's cap starts at 0.25 on every axis and each axis keeps its own (user 2026-11-30)", async () => {
   const { readFile } = await import("node:fs/promises");
   const src = await readFile(new URL("../js/bench_dom.js", import.meta.url), "utf8");
-  assert.match(src, /export const DUTY_MAX_DEFAULT = \{ M: "0\.2", H: "0\.2" \};/);
-  assert.match(src, /mounted\.dutyMax\[lo\.dataset\.axis\] = dmax\.value;/);
-  assert.match(src, /dmax\.value = mounted\.dutyMax\[ev\.target\.value\] \?\? DUTY_MAX_DEFAULT\[ev\.target\.value\] \?\? "";/);
-  // the field goes out as typed: 0.2 on M is sent, and a steering duty up to it passes the page
-  const r = runFields({ axis: "M", duty: "0.2", seconds: "1", bench_duty_max: "0.2" });
-  assert.deepEqual(r.problems, []);
-  assert.equal(r.fields.bench_duty_max, 0.2);
+  assert.doesNotMatch(src, /bn-duty-max|bn-time-max/); // the back end fills the limits from the run
+  assert.match(src, /export const HOLD_CAP_DEFAULT = \{ L: "0\.25", R: "0\.25", M: "0\.25", H: "0\.25" \};/);
+  assert.match(src, /mounted\.holdCap\[lo\.dataset\.axis\] = document\.getElementById\("bn-hold-cap"\)\.value;/);
+  assert.match(src, /el\("details", \{ id: "bn-adv" \}/); // gains, window, checks and setup folded under 고급
+  assert.doesNotMatch(src, /\.open = true|open: true/); // folded by default
 });
 
 test("why the start is off: the lease, the state, a run, a send, readiness, a latch (user 2026-11-30)", () => {
@@ -983,7 +953,7 @@ test("an empty clear cause goes out as the default text, never a page refusal (u
 
 test("a hold or a stop the source cannot carry is said beside Start as the timed duty run it becomes (Codex r1 P2-3)", () => {
   const f = { axis: "H", seconds: "1", mode: "hold", hold_cap: "0.13", duty: "-0.18", stop_counts: "100",
-    bypass: ["kth_invalid"] };
+    source: "none" }; // source none: the KTH-invalid bypass is the back end's own
   const n = runNote(f);
   assert.deepEqual(n, { why: "kth_invalid", duty: -0.18, seconds: 1 });
   assert.ok(BENCH_TEXT.runNote(n).includes("-0.18"));
@@ -996,10 +966,9 @@ test("a target the source has no meaning for is a problem, never turned into her
   assert.ok(r.problems.includes("hold_target"));
 });
 
-test("bench_dom.js: range bypasses start ticked, typos survive an axis trip, a release by hand stops the take", async () => {
+test("bench_dom.js: typos survive an axis trip, a release by hand stops the take", async () => {
   const { readFile } = await import("node:fs/promises");
   const src = await readFile(new URL("../js/bench_dom.js", import.meta.url), "utf8");
-  assert.match(src, /for \(const n of \["steer_range", "lift_range"\]\)/);
   assert.match(src, /e\.dataset\.bad = val === "NaN" \? "1" : "";/);
   assert.match(src, /released: leaseReleased/);
   assert.doesNotMatch(src, /tgtSel\.value = ""/);

@@ -39,7 +39,7 @@ def test_the_wrong_way_and_a_frozen_encoder_are_stopped_by_the_board(model):
     for extra in (("--encoder-sign-flip", "0"), ("--encoder-frozen", "0")):
         b = model("--bench", "1", *extra)
         res = bringup.execute(args(axis="L", duty=0.1, seconds=1.0, stop_counts=50000, count_sign=1,
-                                   observed="none", wheels_lifted=True), b)
+                                   observed="none", wheels_lifted=True, checks_on="progress_watch"), b)  # kept on
         run = res["bench_run"]
         assert run["confirmed"] and run["stop_reason"] == "no_progress", (extra, res)
         assert res["distance"]["result"] == "stopped:no_progress", (extra, res)

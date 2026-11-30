@@ -2123,7 +2123,7 @@ static void bench_set_refusals(void)
         case 2: b.axis = 4; break;
         case 3: b.source = 2; break; /* mt: A1c */
         case 4: b.count_sign = 0; break;
-        case 5: b.bypass = 1u << 4; break;
+        case 5: b.bypass = 1u << 5; break; /* bench10 took bits 3 and 4 */
         case 6: b.stop_counts = 5; break; /* distance stop: A1b */
         case 7: b.duty_max_e4[2] = 0; break;
         case 8: b.duty_max_e4[2] = 10001; break;
@@ -3088,12 +3088,12 @@ static void hold(void)
 }
 
 /* SET + ARM + M(0) + the first HOLD at raw; true when driving */
-static bool hold_start(uint32_t run_id, uint16_t raw, uint8_t kind, int32_t value)
+static bool hold_start_bp(uint32_t run_id, uint16_t raw, uint8_t kind, int32_t value, uint32_t bypass)
 {
     kraw(0, raw);
     pwm_sim = true; /* the board's report: progress needs it (Codex A1b-2a round 1 P1-2) */
     ticks(3);
-    if (!hold_arm(run_id, 1, DRIVE_BENCH_STEER_RANGE)) {
+    if (!hold_arm(run_id, 1, bypass)) {
         return false;
     }
     cm(0);
@@ -3101,6 +3101,11 @@ static bool hold_start(uint32_t run_id, uint16_t raw, uint8_t kind, int32_t valu
     hcfg.target_value = value;
     hold();
     return d.reject_reason == DRIVE_REJECT_NONE && (bench_state_now().drive & 3u) == DRIVE_BENCH_RUN_DRIVING;
+}
+
+static bool hold_start(uint32_t run_id, uint16_t raw, uint8_t kind, int32_t value)
+{
+    return hold_start_bp(run_id, raw, kind, value, DRIVE_BENCH_STEER_RANGE);
 }
 
 static void hold_set_rules(void)
@@ -3476,6 +3481,120 @@ static void hold_skipped_read_counts_once(void)
     in.pwm_report = false;
 }
 
+/* bench10 (user 2026-11-30): with the progress-watch bit a stalled hold keeps holding past the watch */
+static void hold_progress_bypass_keeps_holding(void)
+{
+    boot_with(mod_bench);
+    CHECK(hold_start_bp(172, 1000, BENCH_HOLD_TARGET_REL, 100, DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_PROGRESS_WATCH));
+    pwm_sim = false;
+    in.pwm_report = true;
+    in.applied_window_us = 1000u;
+    in.applied_e4[DRIVE_CH_M] = 1200;
+    in.applied_any[DRIVE_CH_M] = true;
+    in.abs_start_known[0] = true;
+    for (int n = 0; n < 600; n++) {
+        in.abs_start_us[0] = in.now_us + cfg.period_us - 50u;
+        if (n % 50 == 0) {
+            hold();
+        } else {
+            tick();
+        }
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED); /* twice the watch, still holding */
+    CHECK_EQ_U(bench_state_now().mcu_bypass & DRIVE_BENCH_PROGRESS_WATCH, DRIVE_BENCH_PROGRESS_WATCH);
+    in.pwm_report = false;
+}
+
+/* bench10: with the KTH-zero bit a run resting on raw 0 is never zero-suspect or lost; it starts there too */
+static void bench_kth_zero_bit_reads_zero_as_a_value(void)
+{
+    boot_with(mod_bench);
+    kraw(0, 0); /* at rest on the sensor's zero from the start */
+    ticks(3);
+    link_bench_set b = bench_defaults(174, DRIVE_CH_M);
+    b.source = DRIVE_BENCH_SOURCE_KTH;
+    b.stop_counts = 2000;
+    b.count_sign = 1;
+    b.bypass = DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_PROGRESS_WATCH | DRIVE_BENCH_KTH_ZERO;
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    ticks(2); /* the SET's bit takes the 0 frames as the first sample before the ARM */
+    send(bench_arm_msg(11, 174, echo_now()));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    cm(0);
+    cm(1000);
+    int n = 0;
+    while (d.mode == DRIVE_MODE_ARMED && n < 300) {
+        if (n % 100 == 50) {
+            cm(1000);
+        } else {
+            tick();
+        }
+        n++;
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED); /* no kth_zero_suspect, no loss */
+}
+
+/* bench10 (Codex r1 P2): a SET's zero bit reaches only its own axis, and only until the SET expires */
+static void bench_kth_zero_bit_stays_on_its_axis_and_set(void)
+{
+    boot_with(mod_bench);
+    kraw(0, 100);
+    kraw(1, 100);
+    ticks(3);
+    link_bench_set b = bench_defaults(175, DRIVE_CH_H); /* H's SET with the zero bit, not armed */
+    b.bypass = DRIVE_BENCH_LIFT_RANGE | DRIVE_BENCH_KTH_ZERO;
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    kraw(0, 0); /* M at 0 -- near its last 100: counted as the tentative 0, never trusted */
+    kraw(1, 0); /* H at 0 -- its SET's bit: trusted */
+    tick();
+    CHECK((d.kth_bits[0] & BENCH_KTH_TRUSTED) == 0u);
+    CHECK((d.kth_bits[1] & BENCH_KTH_TRUSTED) != 0u);
+    ticks(DRIVE_BENCH_SET_TTL_MS + 5u); /* the SET expires: H's 0 is the tentative 0 again */
+    CHECK((d.kth_bits[1] & BENCH_KTH_TRUSTED) == 0u);
+}
+
+/* bench10: a stalled KTH distance run and a wrong-way one go on with the bit; the distance still stops the run */
+static void bench_progress_bypass_keeps_a_distance_run(void)
+{
+    boot_with(mod_bench);
+    kraw(0, 1000);
+    ticks(3);
+    link_bench_set b = bench_defaults(173, DRIVE_CH_M);
+    b.source = DRIVE_BENCH_SOURCE_KTH;
+    b.stop_counts = 500;
+    b.count_sign = 1;
+    b.bypass = DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_PROGRESS_WATCH;
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    send(bench_arm_msg(11, 173, echo_now()));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    cm(0);
+    cm(1000);
+    uint16_t raw = 1000;
+    int n = 0;
+    while (d.mode == DRIVE_MODE_ARMED && n < 600) {
+        if (n >= 400 && n < 420) {
+            raw = (uint16_t)(raw - 10); /* the wrong way: -200 counts, past the 128 a plain run stops at */
+            kraw(0, raw);
+        }
+        if (n % 100 == 50) {
+            cm(1000);
+        } else {
+            tick();
+        }
+        n++;
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED); /* no watch, no wrong-way stop */
+    for (int i = 0; i < 80 && d.mode == DRIVE_MODE_ARMED; i++) {
+        raw = (uint16_t)(raw + 10); /* back and past the distance, a sensor-plausible step a tick */
+        kraw(0, raw);
+        tick();
+    }
+    CHECK_EQ_U(bench_state_now().stop_reason, DRIVE_BENCH_STOP_DISTANCE_REACHED);
+}
+
 /* the run's time limit stops a hold whose output never reached a whole zero window: 2 ms on M, a 0 requested
    after it, the HAL still reporting the old 1200 (no update), then a request out of the deadband again -> STOPPING
    as 3 with commission_time_limit, before the new request (Codex round 3) */
@@ -3635,6 +3754,10 @@ static void bench_hold_tests(void)
     hold_interval_closes_on_the_report();
     hold_progress_needs_the_report();
     hold_time_is_the_hal_window();
+    hold_progress_bypass_keeps_holding();
+    bench_progress_bypass_keeps_a_distance_run();
+    bench_kth_zero_bit_reads_zero_as_a_value();
+    bench_kth_zero_bit_stays_on_its_axis_and_set();
     hold_skipped_read_counts_once();
     hold_time_limit_stops();
     hold_blocked_is_its_axis_only();
@@ -4339,7 +4462,7 @@ static void kinv_pairs(void)
         CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE); /* a source-none duty run, with or without the range bit */
     }
     b = bench_defaults(1, DRIVE_CH_M);
-    b.bypass = 1u << 3;
+    b.bypass = 1u << 5; /* bench10 took bits 3 (the progress watch) and 4 (KTH 0x0000 as a value) */
     send(bench_set_msg(10, b));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE); /* still no unknown bit */
 }

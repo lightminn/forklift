@@ -10,9 +10,10 @@ export const AXES = ["L", "R", "M", "H"];
 export const DEFAULT_SOURCE = { L: "mt", R: "mt", M: "kth", H: "kth" };
 export const KTH_CPR = 4096; // the KTH sensor's counts per turn (the back end's fixed value)
 export const COUNTS_MAX = 2 ** 31 - 1; // a distance in counts: 1 .. 2^31-1 (plan 4.5 decision 11)
-// every bypass name and the axes it applies to: the bench9 image's BENCH_SET bits, then the host's own
-export const BYPASS = { steer_range: ["M"], lift_range: ["H"], kth_invalid: ["M", "H"], enc_stuck: ["L", "R"],
-  enc_polarity: ["L", "R"] };
+// every check a bench run turns off by default (user 2026-11-30) and the axes it applies to -- the bench10 image's
+// BENCH_SET bits, then the host's own; a box ticked under 고급 keeps that check ON for the run (checks_on)
+export const BYPASS = { steer_range: ["M"], lift_range: ["H"], kth_invalid: ["M", "H"],
+  progress_watch: ["L", "R", "M", "H"], kth_zero: ["M", "H"], enc_stuck: ["L", "R"], enc_polarity: ["L", "R"] };
 export const HOST_BYPASS = ["enc_stuck", "enc_polarity"]; // never a BENCH_SET bit: the early stop leaves them out
 export const GRAPH_WINDOW_MS = 10000;
 export const HOLD_TARGETS = ["zero", "here", "abs", "rel"];
@@ -30,11 +31,14 @@ export function fieldState(form) {
   const measured = axis === "M" || axis === "H" ? "kth" : "mt"; // the axis's measured source (plan 0.1)
   // the KTH-invalid bit: nothing measured by the KTH starts with it -- the source is none, never back to kth (plan 4.6
   // decision 6, independent review P3)
-  const kinv = measured === "kth" && (form.bypass ?? []).includes("kth_invalid");
-  const sources = kinv ? ["none"] : [measured, "none"];
+  // every soft check is off by default; checks_on names those kept on (user 2026-11-30). The KTH-invalid bypass is
+  // the back end's own for a source-none run on M or H, so the source list is always the axis's two
+  const on = form.checks_on ?? [];
+  const sources = [measured, "none"];
   const rangeName = axis === "M" ? "steer_range" : axis === "H" ? "lift_range" : null;
-  const rangeOff = rangeName !== null && (form.bypass ?? []).includes(rangeName);
-  const source = kinv ? "none" : sources.includes(form.source) ? form.source : DEFAULT_SOURCE[axis];
+  const rangeOff = rangeName !== null && !on.includes(rangeName);
+  const source = sources.includes(form.source) ? form.source : DEFAULT_SOURCE[axis];
+  const kinv = measured === "kth" && source === "none" && !on.includes("kth_invalid");
   const counted = source === measured; // KTH on steering and lift, MT on a wheel
   const mode = counted && form.mode === "hold" ? "hold" : "duty";
   const unit = form.stop_unit === "counts" ? "counts" : "turns"; // the shown stop field; the hidden one is not read
@@ -166,7 +170,7 @@ export function runFields(form) {
   // a KTH-invalid run is a duty run whatever is left in the measured fields: its source is none, so runKind never
   // reads them and nothing of them is sent (user 2026-11-30: no check stands before the start for it)
   const fields = { axis, source: fs.source, mode: kind === "hold" ? "hold" : "duty", seconds,
-    bypass: (form.bypass ?? []).filter((n) => fs.bypassOpen[n]) };
+    checks_on: (form.checks_on ?? []).filter((n) => fs.bypassOpen[n]) };
   if (duty !== null) fields.duty = duty;
   // the units this page derived its wheel turn and one-count check from: the back end refuses a run whose own read
   // differs (Codex A1c-3 r1 P2-2)
@@ -217,11 +221,7 @@ export function runFields(form) {
   } else if (kind === "measure") {
     fields.measure = true;
   }
-  for (const k of ["bench_duty_max", "bench_time_max"]) {
-    const v = num(form[k]);
-    if (Number.isNaN(v)) problems.push(k);
-    else if (v !== null) fields[k] = v;
-  }
+  // no limit fields: the back end fills the run axis's BENCH_SET limits from the duty (a hold's cap) and the time
   if (fs.windowOpen) {
     // optional (user 2026-11-30): both empty, the run ends by time and the board's limits; one of the two, a typo
     const lo = num(form.window_lo);

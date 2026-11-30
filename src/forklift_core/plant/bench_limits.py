@@ -166,10 +166,35 @@ def confirmation_phrase(ask: RunAsk) -> str:
 # The bench image ends its USB product string with exactly these tokens (gen_build_info.cmake); the generation names the
 # wire contract it speaks (bench6: BENCH_SET / BENCH_ARM / BENCH_STATE). Any other generation is not this one: it is
 # refused for every run and stays out of gates (judgement.diagnostic_image).
-BENCH_SUFFIX = ("lim=lr1", "bench9")  # bench9: the KTH-invalid bypass bit (plan 4.6 A2), no bench8 fallback
+BENCH_SUFFIX = ("lim=lr1", "bench10")  # bench10: the progress-watch bypass bit (user 2026-11-30), no bench9 fallback
 # The checks a BENCH_SET may turn off for one run (firmware drive.h DRIVE_BENCH_*). The stopping side -- overcurrent,
 # current sense, driver faults, STOP/DISARM, command expiry, IWDG, cycle overrun -- has no name and never will.
-BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2}  # kth_invalid: bench9
+BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2,  # kth_invalid: bench9
+                     "progress_watch": 1 << 3,  # bench10: no no_progress end (the stall watch, the wrong way), any axis
+                     "kth_zero": 1 << 4}  # bench10: a KTH 0x0000 frame is the value 0 (M, H)
+# The bench's defaults (user 2026-11-30: the operator sets axis, mode, duty or cap, time and target; every soft check
+# is off unless asked back on): what a run with no explicit --bench-bypass turns off on each axis. kth_invalid is added
+# for a source-none run on M or H only (a run measured by the KTH needs it: the firmware refuses the pair).
+AUTO_BYPASS = {0: ("progress_watch",), 1: ("progress_watch",),
+               2: ("steer_range", "progress_watch", "kth_zero"), 3: ("lift_range", "progress_watch", "kth_zero")}
+AUTO_HOST_BYPASS = ("enc_stuck", "enc_polarity")  # a wheel's host early stop kinds, on a run not fed back by its MT
+
+
+def auto_bench_bypass(axis: int, source: int, checks_on=()) -> tuple[str, ...]:
+    """The board checks a bench run turns off by default, less those asked back on (``checks_on``)."""
+    names = list(AUTO_BYPASS[axis]) + (["kth_invalid"] if axis >= 2 and source == 0 else [])
+    keep = set(checks_on)
+    return tuple(n for n in names if n not in keep)
+
+
+def auto_limits(duty: float | None, seconds: float | None) -> tuple[float | None, float | None]:
+    """The run axis's BENCH_SET limits from the run itself (user 2026-11-30: no limit fields): its duty (a hold's cap)
+    rounded up to the wire's 1e-4, and its time plus the tool's margin and half a second, within the board's
+    ceiling. None where the run does not say."""
+    ok = lambda x: x is not None and isinstance(x, (int, float)) and math.isfinite(x)  # noqa: E731
+    dmax = None if not ok(duty) else min(1.0, max(1e-4, math.ceil(abs(float(duty)) * 10000 - 1e-6) / 10000))
+    tmax = None if not ok(seconds) else min(BENCH_TIME_MAX_MS / 1000.0, float(seconds) + TIME_MARGIN_S + 0.5)
+    return dmax, tmax
 # a functional requirement, not a safety check (plan 4.6 decision 2, lead 2026-11-29: say what still works)
 KTH_INVALID_FEEDBACK = ("bench-bypass kth_invalid: a run measured by the KTH (hold, distance stop, measure) needs its "
                         "KTH -- a plain duty run (no stop, hold or measure) can drive with the KTH invalid")
@@ -223,6 +248,18 @@ def any_bench_image(product: str | None) -> bool:
     toks = str(product).split() if product else []
     return (product is not None and product.startswith(OPEN_COMMISSION_PREFIX) and len(toks) >= 2
             and toks[-2] == LIMITS_TOKEN and toks[-1].startswith("bench"))
+
+
+def parse_checks_on(text) -> tuple[str, ...]:
+    """Names of default-off checks the operator keeps on (the board's bits and the host's encoder kinds)."""
+    if not text:
+        return ()
+    items = text if isinstance(text, (list, tuple)) else str(text).split(",")
+    names = tuple(dict.fromkeys(str(n).strip() for n in items if str(n).strip()))
+    unknown = [n for n in names if n not in BENCH_BYPASS_BITS and n not in AUTO_HOST_BYPASS]
+    if unknown:
+        raise LimitRefused(f"checks-on: unknown name(s) {unknown}")
+    return names
 
 
 def parse_bench_bypass(text: str | None) -> tuple[str, ...]:
