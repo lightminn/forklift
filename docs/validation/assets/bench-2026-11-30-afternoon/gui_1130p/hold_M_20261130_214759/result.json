@@ -1,0 +1,196 @@
+{
+ "t": "bench_result",
+ "request_id": "bench-bench_run-353736bf9b3e5-69212.30000007153",
+ "run": "hold_M_20261130_214759",
+ "record": "/home/zetin/bench_runs/gui_1130p/hold_M_20261130_214759",
+ "axis": "M",
+ "duty": 0.18,
+ "seconds": 30.0,
+ "closed": "ended",
+ "run_id": 2314965570,
+ "bench_set": {
+  "seq": 24680,
+  "run_id": 2314965570,
+  "bypass": [
+   "steer_range",
+   "progress_watch",
+   "kth_zero",
+   "driver_fault"
+  ],
+  "duty_max_e4": [
+   10000,
+   10000,
+   1800,
+   1500
+  ],
+  "time_ms": [
+   2147483,
+   2147483,
+   31000,
+   2000
+  ],
+  "overrides": true,
+  "mode": 2,
+  "source": 1,
+  "count_sign": 1,
+  "stop_counts": 0
+ },
+ "stop_reason": "end_zero",
+ "aborted": null,
+ "cleanup_confirmed": true,
+ "previous_result": {
+  "t": "bench_previous_result_final",
+  "boot_id": 678333017,
+  "run_id": 1790157930,
+  "stop_reason": "end_zero",
+  "kind": "hold",
+  "axis": "M",
+  "source": 1,
+  "blocked": 0,
+  "distance_confirm": 0,
+  "run_flags": 32,
+  "distance_ref": 6042262,
+  "cut_position": 6040832,
+  "end_evidence_age_ms": 0,
+  "result_bypass": [
+   "driver_fault",
+   "kth_zero",
+   "progress_watch",
+   "steer_range"
+  ],
+  "target": 6042262,
+  "deadband_entries": 59,
+  "measure": {
+   "moved": -1430,
+   "status": "confirmed"
+  },
+  "hold_verdict": {
+   "result": "undecidable",
+   "why": [
+    "\ud310\uc815 \ubd88\uac00(\uc124\uc815\u00b7\ud45c\ubcf8 \uc5c6\uc74c)"
+   ]
+  }
+ },
+ "bypass_mcu": [
+  "steer_range",
+  "progress_watch",
+  "kth_zero",
+  "driver_fault"
+ ],
+ "bypass_host": [],
+ "bypass_host_asked": [],
+ "not_for_gate": true,
+ "physical_setup": null,
+ "peak_current_ma": [
+  426,
+  1316,
+  5236,
+  352
+ ],
+ "final": {
+  "mode": "DISARMED",
+  "duty_e4": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "kind": "hold",
+ "board_cause": "end_zero",
+ "source": "kth",
+ "units": null,
+ "cleanup": "confirmed",
+ "advisories": [],
+ "range_mark": "not_applicable",
+ "notes": [],
+ "late_aborts": [],
+ "bench_result": {
+  "confirmed": true,
+  "run_id": 2314965570,
+  "stop_reason": "end_zero",
+  "kind": "hold",
+  "axis": "M",
+  "source": 1,
+  "blocked": 0,
+  "distance_confirm": 0,
+  "run_flags": 32,
+  "distance_ref": 6043614,
+  "cut_position": 6043593,
+  "end_evidence_age_ms": 0,
+  "result_bypass": [
+   "driver_fault",
+   "kth_zero",
+   "progress_watch",
+   "steer_range"
+  ],
+  "target": 6043614,
+  "deadband_entries": 69,
+  "measure": {
+   "moved": -21,
+   "status": "confirmed"
+  }
+ },
+ "start": "accepted",
+ "rest": {
+  "result": "unconfirmed",
+  "cumulative": 6046099,
+  "why": "not_settled"
+ },
+ "hold": {
+  "settings": {
+   "target": "here",
+   "kp": 0.5,
+   "ki": 0.0,
+   "kd": 0.02,
+   "deadband": 30,
+   "min_duty": 0.12,
+   "cap": 0.18,
+   "count_sign": 1,
+   "source": 1,
+   "cpr": 4096
+  },
+  "verdict": {
+   "end_error": 21,
+   "settle": {
+    "from_us": 619600025,
+    "to_us": 649540025,
+    "samples": 2995,
+    "inside": 734
+   },
+   "result": "unmet",
+   "why": [
+    "settle_ratio",
+    "tail_outside"
+   ]
+  },
+  "entries": {
+   "max_lower": 16,
+   "warned": true,
+   "unknown": true,
+   "total": 69,
+   "unknown_ranges": [
+    [
+     9,
+     10
+    ]
+   ],
+   "label": "\ub370\ub4dc\ubc34\ub4dc \ubc18\ubcf5 \uc9c4\uc785(\ucd5c\uadfc 1 s \ucd5c\uc18c 16 \ud68c)"
+  },
+  "pairs": 3089,
+  "notes": [
+   "\ub4c0\ud2f0\ub294 \ud38c\uc6e8\uc5b4\uac00 \ub0b8 \uba85\ub839\uac12 \u2014 \uc2e4\uc81c PWM\u00b7\ube0c\ub9ac\uc9c0 \ucd9c\ub825\uc740 \ubbf8\ud655\uc778",
+   "\uc815\uc9c0 \ud3ed \ubbf8\uce21\uc815",
+   "\uad6c\uac04 \uc2dc\uc791 \uad00\uc131 \ud63c\uc785 \ubbf8\ud655\uc778"
+  ]
+ },
+ "verdict": {
+  "run_cleanup": {
+   "ok": true,
+   "why": [],
+   "labels": []
+  }
+ },
+ "record_errors": 0,
+ "record_complete": true
+}
