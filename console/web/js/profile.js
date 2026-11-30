@@ -424,7 +424,7 @@ export const BENCH_TEXT = {
     outside: "실물 확인 범위 밖", not_applicable: "실물 확인 범위: 해당 없음(위치 유지는 따로 확인 · MT 는 미장착)" },
   waitA1c: "아직 지원하지 않음(다음 단계)",
   bypass: { steer_range: "조향 범위", lift_range: "승강 범위", kth_invalid: "KTH 무효",
-    progress_watch: "진행 감시(멈춤·역방향 정지)",
+    progress_watch: "진행 감시(보드의 멈춤·역방향 정지 — 호스트의 엔코더 검사는 별도)",
     enc_stuck: "엔코더 멈춤 검출(호스트)", enc_polarity: "엔코더 극성 검출(호스트)" },
   bypassSession: "우회(세션 동안 유지)",
   startWhy: { no_lease: "조종 권한 받는 중", lease_other: "다른 화면이 조종 권한을 가짐", no_state: "보드 상태 기다리는 중",

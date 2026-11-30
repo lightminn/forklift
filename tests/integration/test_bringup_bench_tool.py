@@ -232,6 +232,9 @@ def test_the_progress_watch_bypass_keeps_a_wrong_way_run_to_its_time(model):
     assert "progress_watch" in res["bench_set"]["bypass"], res["bench_set"]
     assert res.get("aborted") != "bench_stop_no_progress", res
     assert "no_progress" not in str(res["distance"]["result"]), res["distance"]
+    assert "kth_lost" not in str(res.get("stop")) and "zero_suspect" not in str(res.get("stop")), res  # no other end
+    pairs = [r for r in rows(b) if r.get("t") == "bench_pair" and r.get("mode") == "ARMED"]
+    assert pairs and all(p.get("mcu_bypass", 0) & 0x08 for p in pairs), pairs[:1]  # the board took bit 3
 
 
 def test_a_count_stuck_from_the_start_refuses_the_distance_arm(model):
