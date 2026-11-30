@@ -1,0 +1,84 @@
+{
+ "stop_reason": "fault:kp0.5_kd0.08_mn0.12_db30_n11",
+ "runs": 12,
+ "best": {
+  "kp": 0.5,
+  "kd": 0.0,
+  "min": 0.12,
+  "db": 30,
+  "settled_both": true,
+  "worst_settle_s": 2.7,
+  "dir_changes": 4,
+  "entries": 38,
+  "overshoot": 121,
+  "end_err": 30,
+  "peak_ma": 1519
+ },
+ "top": [
+  {
+   "kp": 0.5,
+   "kd": 0.0,
+   "min": 0.12,
+   "db": 30,
+   "settled_both": true,
+   "worst_settle_s": 2.7,
+   "dir_changes": 4,
+   "entries": 38,
+   "overshoot": 121,
+   "end_err": 30,
+   "peak_ma": 1519
+  },
+  {
+   "kp": 0.5,
+   "kd": 0.03,
+   "min": 0.12,
+   "db": 30,
+   "settled_both": false,
+   "worst_settle_s": null,
+   "dir_changes": 18,
+   "entries": 74,
+   "overshoot": 0,
+   "end_err": 30,
+   "peak_ma": 1903
+  },
+  {
+   "kp": 0.2,
+   "kd": 0.03,
+   "min": 0.12,
+   "db": 30,
+   "settled_both": false,
+   "worst_settle_s": null,
+   "dir_changes": 36,
+   "entries": 136,
+   "overshoot": 0,
+   "end_err": 30,
+   "peak_ma": 1182
+  },
+  {
+   "kp": 0.1,
+   "kd": 0.03,
+   "min": 0.12,
+   "db": 30,
+   "settled_both": false,
+   "worst_settle_s": null,
+   "dir_changes": 560,
+   "entries": 151,
+   "overshoot": 0,
+   "end_err": 66,
+   "peak_ma": 1878
+  },
+  {
+   "kp": 0.35,
+   "kd": 0.03,
+   "min": 0.12,
+   "db": 30,
+   "settled_both": false,
+   "worst_settle_s": null,
+   "dir_changes": 25,
+   "entries": 163,
+   "overshoot": 0,
+   "end_err": 29,
+   "peak_ma": 1945
+  }
+ ]
+}
