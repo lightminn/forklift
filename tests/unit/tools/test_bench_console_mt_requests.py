@@ -121,7 +121,7 @@ def test_the_bench_defaults_turn_every_soft_check_off_and_fill_the_limits():
     assert (m.bench.duty_max, m.bench.time_max_s) == (0.12, 3.0)
     h = ask(axis="M", source="kth", mode="hold", seconds=20.0, hold={"target": "here"}, count_sign=1)
     assert set(h.bench.names) == {"steer_range", "progress_watch", "kth_zero", "driver_fault"}  # no kth_invalid
-    assert (h.bench.duty_max, h.bench.time_max_s) == (0.25, 21.0)  # the hold's cap 0.25 by default
+    assert (h.bench.duty_max, h.bench.time_max_s) == (0.15, 21.0)  # the hold's cap 0.15 by default (the tune)
     kept = ask(axis="M", source="none", duty=0.1, checks_on=["steer_range", "kth_invalid"], window=[-0.5, 0.5])
     assert set(kept.bench.names) == {"progress_watch", "kth_zero", "driver_fault"}
     w = ask(axis="L", duty=0.1, source="none")

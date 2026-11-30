@@ -2793,7 +2793,7 @@ def _end_torn_line(path: str) -> None:
             f.write(b"\n")
 
 
-HOLD_DUTY_DEFAULT = 0.25  # the hold's cap without --duty: past the M bench motor's cogging at 0.12-0.15 (user 2026-11-30)
+HOLD_DUTY_DEFAULT = 0.15  # the hold's cap without --duty (user 2026-11-30, the M bench tune tune_1130_215435)
 HOLD_SECONDS_MAX = 60.0  # a hold run's length (its continuous output stays under the run's time limit on the board)
 
 
@@ -2919,9 +2919,12 @@ def _cli_gate(holder: dict, f, write) -> bool:
 
 
 HOLD_ARGS = ("hold_kp", "hold_ki", "hold_kd", "hold_deadband", "hold_min_duty")
-# deadband 30 and kd 0.02 (lead 2026-11-30): at cap 0.25 the M bench motor oscillated across a 12-count deadband with kd 0
-# and latched TSD (hold20_1130_151445: 272 re-entries, 5.4 A); with 30 / 0.02 it made no re-entry at 1.5 A
-HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.02, "hold_deadband": 30, "hold_min_duty": 0.12}
+# kp 0.5, kd 0, min 0.12, deadband 30 at cap 0.15 (user 2026-11-30, from the M bench tune tune_1130_215435): the only
+# pair of +/-300-count steps that settled both ways without chatter (worst 2.7 s, 4 direction changes, 1.52 A); kd 0.03
+# did not settle within the 1 s rule and kd 0.08 chattered into TSD on the -300 step. A 30 s hand-twist hold with these
+# gains (hold30_tuned_1130_215951) brought 13 of 14 twists back into the band. The minimum and deadband stages are still
+# to be swept (after bench12)
+HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadband": 30, "hold_min_duty": 0.12}
 
 
 def _bench_ask(args) -> bl.BenchAsk | None:
