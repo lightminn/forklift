@@ -941,6 +941,12 @@ test("the page takes a free lease by itself, once every 3 s, never one another c
   assert.deepEqual(RUN_DEFAULTS, { duty: "0.1", seconds: "1" });
 });
 
+test("the start ramp is on unless turned off under 고급 (user 2026-11-30)", () => {
+  assert.equal("ramp_off" in runFields({ axis: "M", duty: "0.2", seconds: "1" }).fields, false);
+  assert.equal(runFields({ axis: "M", duty: "0.2", seconds: "1", ramp_off: true }).fields.ramp_off, true);
+  assert.ok(BENCH_TEXT.rampOff.includes("0.1 s"));
+});
+
 test("an empty clear cause goes out as the default text, never a page refusal (user 2026-11-30)", async () => {
   const { b, welcome } = rig();
   welcome(BENCH);

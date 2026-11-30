@@ -246,6 +246,7 @@ class Ask:
     kind: str = "duty"  # duty | hold | distance | measure (plan 4.4 decision 2)
     source_wire: str = "none"
     advisories: tuple = ()
+    ramp_s: float = 0.0  # the start ramp (steering and lift duty runs, user 2026-11-30); 0 none
     range_mark: str | None = None
     host_bypass: tuple = ()  # enc_stuck / enc_polarity asked for this wheel (plan 4.6 decision 6)
     ignore: int = 0  # the encoder bits the early stop and verdict 1 leave out (bl.ignored_bits)
@@ -425,6 +426,9 @@ def parse_run(msg: dict) -> Ask:
         advisories.append("mt_signal_unverified")  # MT not fitted: counts, not a verified wheel motion (plan 4.5 A1c)
         if bench.count_sign == -1:
             advisories.append("count_sign_against_board_encoder_sign")
+    ramp_off = msg.get("ramp_off", False)
+    if not isinstance(ramp_off, bool):
+        raise Refused("ramp_off: true or false")
     same_setup = msg.get("same_setup_as_bundle", False)
     if not isinstance(same_setup, bool):
         raise Refused("same_setup_as_bundle: true or false")
@@ -433,7 +437,9 @@ def parse_run(msg: dict) -> Ask:
     wire = {bl.KTH_SOURCE: "kth", bl.MT_SOURCE: "mt"}.get(bench.source, "none")
     return Ask(axis, run, bench, tuple(names), window, range_off, large, source, setup, tuple(absent), kind=kind,
                source_wire=wire if kind != "duty" else "none", advisories=tuple(advisories), range_mark=mark,
-               host_bypass=tuple(host_auto), ignore=int(bl.ignored_bits(tuple(host_auto), axis)))
+               host_bypass=tuple(host_auto), ignore=int(bl.ignored_bits(tuple(host_auto), axis)),
+               # the start ramp on a steering or lift duty run (user 2026-11-30); off only from 고급
+               ramp_s=bl.start_ramp_s(run.seconds) if axis >= 2 and kind != "hold" and not ramp_off else 0.0)
 
 
 # --- the run engine ---------------------------------------------------------------------------------------------------
@@ -462,6 +468,7 @@ class Run:
     bench_taken: dict | None = None
     prep_seq: int | None = None
     drive_start_ns: int | None = None
+    ramp_t0: int | None = None  # the start ramp's clock (None before the first command, -1 until the first refresh)
     drive_end_ns: int | None = None
     last_send_ns: int = 0
     zero_seqs: list = field(default_factory=list)  # every stop zero queued, with the echo time it carried
@@ -1257,7 +1264,7 @@ class BenchConsole:
             blocked = self.host.request_bench_hold(r.run_id, a.axis, a.bench.hold, a.bench.count_sign, expires, now)
             kind = "BENCH_HOLD"
         else:
-            blocked = self.host.commission(a.axis, int(round(a.run.duty * 10000)), expires, now)
+            blocked = self.host.commission(a.axis, self._duty_now(r, now), expires, now)
             kind = "COMMISSION"
         if blocked is not None:
             r.aborted = r.aborted or "bench_start_not_queued"
@@ -1358,9 +1365,21 @@ class BenchConsole:
                 queued = self.host.request_bench_hold(r.run_id, a.axis, a.bench.hold, a.bench.count_sign, expires,
                                                       now)
             else:
-                queued = self.host.commission(a.axis, int(round(a.run.duty * 10000)), expires, now)
+                queued = self.host.commission(a.axis, self._duty_now(r, now), expires, now)
             if queued is None:
                 r.last_send_ns = now
+
+    def _duty_now(self, r: "Run", now: int) -> int:
+        """The duty this run sends now: its own, reached over the start ramp on steering and lift (user 2026-11-30)."""
+        e4 = int(round(r.ask.run.duty * 10000))
+        if r.ramp_t0 is None:
+            # the first command (±1); the ramp's clock starts one send period before the first refresh, so a delayed
+            # first send or a distance run's wait for its first answer never turns into a step (Codex ramp r1 P2-2)
+            r.ramp_t0 = -1
+            return bl.ramped_e4(e4, 0.0, r.ask.ramp_s)
+        if r.ramp_t0 == -1:
+            r.ramp_t0 = now - int(SEND_EVERY_S * 1e9)
+        return bl.ramped_e4(e4, (now - r.ramp_t0) / 1e9, r.ask.ramp_s)
 
     def _end(self, r: Run, now: int) -> None:
         """The run's own end: one zero (the board stops itself, contract 8.3), then the stop rule's wait."""
