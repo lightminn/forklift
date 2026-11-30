@@ -438,7 +438,7 @@ export const BENCH_TEXT = {
   drvRow: "드라이버 설정",
   startWhy: { no_lease: "조종 권한 받는 중", lease_other: "다른 화면이 조종 권한을 가짐", no_state: "보드 상태 기다리는 중",
     running: "실행 중", sending: "보내는 중", not_ready: "보드 준비 안 됨", latched: "고장 래치 — 고장 해제 먼저",
-    clearing: "고장 해제 진행 중" },
+    clearing: "고장 해제 진행 중", drivers: "드라이버 다시 설정 중(뜨거우면 식을 때까지)" },
   runNote: (n) => `이번 실행: 듀티 ${n.duty} 로 ${n.seconds} s (${n.why === "kth_invalid" ? "KTH 무효 우회 중" : "원천 없음"}이라 위치 유지·거리 정지·측정은 적용 안 됨)`,
   advice: { rangeOff: "권장: 기구에서 모터를 분리하세요(부분 구성 절차 3 절) · 막지는 않습니다",
     highDutyDistance: "출력 0.4 를 넘는 회전 수 정지는 실물에서 확인되지 않았습니다 · 막지는 않습니다",

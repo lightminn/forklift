@@ -595,7 +595,7 @@ class BenchConsole:
         self.arbiter.on_disarm = self._on_shared_disarm
         self.channels = BenchChannels()
         self.link = BenchLink(self.arbiter, self.channels)
-        self.host = McuLinkHost(bringup.COMMISSION_HOST_CFG, client=Client.BRINGUP, commission=True,
+        self.host = McuLinkHost(bringup.BENCH_HOST_CFG, client=Client.BRINGUP, commission=True,
                                 log=self._host_log, on_state=self._on_state,
                                 initial_seq=secrets.randbelow(0x10000) if initial_seq is None else initial_seq)
         self.dev = device
@@ -1960,7 +1960,9 @@ class BenchConsole:
                      "current_ma": list(st.current_ma), "driver_status": [f"{b:02X}" for b in st.driver_status],
                      "fault_flags": [f.name for f in FaultFlag if f in st.fault_flags],
                      "reject_reason": st.reject_reason.name, "steering_rad": steer, "lift_m": lift,
-                     "invalid": invalid, "wheel_count": [st.wheel_count_left, st.wheel_count_right]}
+                     "invalid": invalid, "wheel_count": [st.wheel_count_left, st.wheel_count_right],
+                     # bench14: a SET's re-initialisation, or a hot driver it waits on (Codex bench14 P3)
+                     "drivers_ready": bool(st.flags & StateFlag.DRIVERS_READY)}
         bench = None
         if bst is not None:
             bench = {"run_id": bst.run_id, "drive_state": bst.drive_state.name, "result_run_id": bst.result_run_id,

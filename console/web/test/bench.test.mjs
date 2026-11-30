@@ -1028,3 +1028,11 @@ test("a hold keeps its own time slot apart from the duty runs and starts at 30 s
     "utf8"));
   assert.match(src, /slot === "hold" \? HOLD_SECONDS_DEFAULT : RUN_DEFAULTS\.seconds/);
 });
+
+test("the start waits while the drivers re-initialise or a hot one cools (bench14)", () => {
+  const st = { ready: true, board: { mode: "DISARMED", drivers_ready: false } };
+  assert.equal(startBlocked({ lease: true, state: st, runPending: false }), "drivers");
+  assert.equal(startBlocked({ lease: true, state: { ready: true, board: { mode: "DISARMED", drivers_ready: true } },
+    runPending: false }), null);
+  assert.ok(BENCH_TEXT.startWhy.drivers);
+});

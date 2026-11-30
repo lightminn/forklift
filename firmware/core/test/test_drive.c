@@ -3693,6 +3693,29 @@ static void bench_latched_driver_ends_the_run(void)
     CHECK_EQ_U(d.res_stop, DRIVE_BENCH_STOP_OCP_LATCHED);
     in.nfault_low[DRIVE_CH_M] = false;
     status_extra[DRIVE_CH_M] = 0;
+    /* without the driver-fault bit the FAULT path keeps its own stop reason, whatever the status (Codex P2) */
+    boot_with(mod_bench);
+    kraw(0, 1000);
+    ticks(3);
+    link_bench_set c = bench_defaults(185, DRIVE_CH_M);
+    c.bypass = DRIVE_BENCH_STEER_RANGE;
+    c.drv_cfg = DRIVE_BENCH_DRV_TSD_LATCH;
+    send(bench_set_msg(10, c));
+    for (int i = 0; i < 200 && !d.drivers_ready; i++) {
+        tick();
+    }
+    send(bench_arm_msg(11, 185, echo_now()));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    cm(0);
+    cm(1000);
+    status_extra[DRIVE_CH_M] = DRV8244_ST_FAULT | DRV8244_ST_TSD;
+    ticks(25); /* the status byte is read first, then the pin falls */
+    in.nfault_low[DRIVE_CH_M] = true;
+    ticks(2);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK_EQ_U(d.res_stop, DRIVE_BENCH_STOP_FAULT);
+    in.nfault_low[DRIVE_CH_M] = false;
+    status_extra[DRIVE_CH_M] = 0;
 }
 
 /* bench13: the bench image writes CONFIG3 = 0x50 (S_SR 100b, 17 V/us) and reads it back; other images the board's */

@@ -236,13 +236,14 @@ export function syncBench(m, { showView, pressStop, rejectText, requestLease }) 
         srcSel.dataset.list = "";
         srcSel.dataset.axis = "";
       }
-      if (id === "bn-axis" || id === "bn-mode") {
+      if (id === "bn-axis" || id === "bn-mode" || id === "bn-source" || id === "bn-bp-kth_invalid") {
         // the time is kept per axis and per mode slot (user 2026-11-30: a hold under the duty runs' 1 s ended at
         // once) -- a hold's 30 s the first time, a duty run's RUN_DEFAULTS
         const secs = document.getElementById("bn-seconds");
         const keepS = (e) => (e.validity?.badInput || e.dataset.bad === "1" ? "NaN" : e.value);
         if (mounted.timeKey) mounted.times[mounted.timeKey] = keepS(secs);
-        const slot = timeSlot(document.getElementById("bn-mode").value);
+        // the run's own kind (a hold on source none goes out as a duty run: Codex bench14 P2)
+        const slot = timeSlot(runKind(form(m)));
         mounted.timeKey = `${document.getElementById("bn-axis").value}:${slot}`;
         const val = mounted.times[mounted.timeKey] ?? (slot === "hold" ? HOLD_SECONDS_DEFAULT : RUN_DEFAULTS.seconds);
         secs.dataset.bad = val === "NaN" ? "1" : "";
@@ -274,7 +275,7 @@ export function syncBench(m, { showView, pressStop, rejectText, requestLease }) 
     }, opt);
     const axis0 = document.getElementById("bn-axis").value;
     document.getElementById("bn-win-lo").dataset.axis = axis0;
-    mounted.timeKey = `${axis0}:${timeSlot(document.getElementById("bn-mode").value)}`;
+    mounted.timeKey = `${axis0}:${timeSlot(runKind(form(m)))}`;
     document.getElementById("bn-tsd").value = DRV_DEFAULTS.tsd;
     document.getElementById("bn-ocp").value = DRV_DEFAULTS.ocp;
     document.getElementById("bn-slew").value = DRV_DEFAULTS.slew;

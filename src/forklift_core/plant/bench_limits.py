@@ -612,8 +612,9 @@ DRIVER_TSD = 0x02
 def heat_summary(samples, axis: int) -> dict | None:
     """bench14 (user 2026-11-30): the heat test's numbers for one run, from its STATE samples (dicts or objects with
     mode, mcu_time_us, duty_e4, current_ma, driver_status): the seconds from the first driven sample to the run axis's
-    first driver status other than 0xC0 (None if none), the mean and largest current before it (mA, the run axis),
-    and the share of ARMED samples whose status carried TSD. None without a driven sample."""
+    first driver status other than 0xC0 (None if none; ARMED and STOPPING samples, a latch ends the run), the mean and
+    largest current before it (mA, the run axis, driven samples), and the share of those samples from the first
+    driven one on whose status carried TSD. None without a driven sample."""
     def get(x, k):
         return x[k] if isinstance(x, dict) else getattr(x, k)
 
@@ -621,7 +622,7 @@ def heat_summary(samples, axis: int) -> dict | None:
     for x in samples:
         mode = get(x, "mode")
         mode = getattr(mode, "name", mode)
-        if mode == "ARMED":
+        if mode in ("ARMED", "STOPPING"):  # a latched driver's status arrives with the STOPPING it causes
             rows.append((int(get(x, "mcu_time_us")), int(get(x, "duty_e4")[axis]), int(get(x, "current_ma")[axis]),
                          int(get(x, "driver_status")[axis])))
     driven = [r for r in rows if r[1] != 0]
@@ -638,4 +639,3 @@ def heat_summary(samples, axis: int) -> dict | None:
             "max_ma": max(before) if before else None,
             "tsd_share": round(tsd / len(after_t0), 3) if after_t0 else 0.0,
             "driven_s": round((driven[-1][0] - t0) / 1e6, 3)}
-

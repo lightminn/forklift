@@ -142,6 +142,9 @@ export function startBlocked({ lease, state, runPending, clearPending = false })
   if (!state.ready) return "not_ready";
   // a latched board drives nothing: the start would only record a no_drive run (2026-11-30 gui_1130c)
   if (["FAULT", "ESTOP"].includes(state.board?.mode)) return "latched";
+  // bench14: the drivers are re-initialising (a SET's new handling) or a hot one is still cooling: the board retries
+  // by itself, and an ARM now would be refused (Codex bench14 P3)
+  if (state.board?.mode === "DISARMED" && state.board?.drivers_ready === false) return "drivers";
   return null;
 }
 

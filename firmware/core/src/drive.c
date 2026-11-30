@@ -1425,7 +1425,6 @@ void drive_begin(drive *d, const drive_inputs *in)
            own status says SPI_ERR, a communication fault that still latches (Codex P2-1) */
         d->bench_drv_live = 0;
         d->nfault_now = bits;
-        bench_latched_end(d, bits);
         if (BENCH(d->cfg) && d->bench_drv_report) {
             uint32_t spi_err = 0;
             for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
@@ -1435,6 +1434,11 @@ void drive_begin(drive *d, const drive_inputs *in)
             }
             d->bench_drv_live = bits & ~spi_err;
             bits &= spi_err;
+            if (bits == 0u) {
+                /* bench14: a latch the run asked for ends it -- only on this report path, where nFAULT is not a FAULT
+                   (Codex bench14 P2: without the bit the FAULT path keeps its own stop reason) */
+                bench_latched_end(d, d->bench_drv_live);
+            }
         }
 #endif
         if (bits) {

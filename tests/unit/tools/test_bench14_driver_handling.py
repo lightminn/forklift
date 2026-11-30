@@ -71,7 +71,34 @@ def test_the_heat_summary_times_the_first_fault_and_averages_before_it():
     h = bl.heat_summary(rows, 2)
     assert h["first_fault_s"] == 0.1 and h["first_status"] == 0xE2  # 120 - 20 ms
     assert h["mean_ma"] == 2050 and h["max_ma"] == 2100
-    assert h["tsd_share"] == round(5 / 15, 3) and h["driven_s"] == 0.14
+    assert h["tsd_share"] == round(6 / 16, 3) and h["driven_s"] == 0.14  # ARMED and STOPPING from the first drive
     calm = bl.heat_summary(rows[:12], 2)
     assert calm["first_fault_s"] is None and calm["tsd_share"] == 0.0 and calm["max_ma"] == 2100
     assert bl.heat_summary([_row(0, "ARMED", 0, 0, 0xC0)], 2) is None  # never driven
+
+
+def test_a_latch_status_arriving_with_the_stopping_still_counts_as_the_first_fault():
+    """Codex bench14 P2: the MCU stops the run in the tick the latched status arrives, so the 0xE2 is first seen on a
+    STOPPING sample."""
+    rows = [_row(10 * i, "ARMED", 1500, 2000, 0xC0) for i in range(1, 11)] + [_row(110, "STOPPING", 0, 50, 0xE2)]
+    h = bl.heat_summary(rows, 2)
+    assert h["first_fault_s"] == 0.1 and h["first_status"] == 0xE2 and h["mean_ma"] == 2000
+
+
+def test_an_explicit_driver_choice_makes_a_bench_ask_and_the_defaults_fill_the_rest():
+    """Codex bench14 P1: --tsd/--ocp/--slew alone are bench arguments (never silently dropped)."""
+    import argparse
+    ns = argparse.Namespace(tsd="latch", ocp=None, slew=None)
+    assert bringup._bench_args_given(ns)
+    assert bringup._drv_choices(ns) == {"tsd": "latch", "ocp": "latch", "slew": 6.7}
+    assert not bringup._bench_args_given(argparse.Namespace(tsd=None, ocp=None, slew=None))
+    assert bringup._drv_choices(argparse.Namespace(tsd=None, ocp="retry", slew=17.0))["slew"] == 17.0
+
+
+def test_the_bench_host_rides_through_a_short_pause_and_the_others_keep_theirs():
+    """gui_1130y/hold_M_20261130_233558: a 67 ms pause of the Jetson's process ended a hold (60 ms validity, 50 ms
+    stale). The bench host: 140 ms validity under the board's 150 ms timeout, 120 ms stale; the rest unchanged."""
+    assert (bringup.BENCH_HOST_CFG.cap_ms, bringup.BENCH_HOST_CFG.state_max_age_s) == (140, 0.12)
+    assert bringup.BENCH_HOST_CFG.cap_ms < 150 and bringup.BENCH_HOST_CFG.zero_valid_ms <= 150
+    assert (bringup.COMMISSION_HOST_CFG.cap_ms, bringup.COMMISSION_HOST_CFG.state_max_age_s) == (60, 0.05)
+    assert (bringup.HOST_CFG.cap_ms, bringup.HOST_CFG.state_max_age_s) == (150, 0.05)

@@ -142,6 +142,11 @@ HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_
 # ② the commissioning host: a shorter validity bounds how long a COMMISSION runs on after the window stop
 COMMISSION_HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=COMMISSION_CAP_MS, arm_timeout_s=0.3,
                                  zero_valid_ms=COMMISSION_CAP_MS, outbox_max=16)
+# bench14 (lead 2026-11-30): the bench image's host -- a command valid 140 ms after its echo and a STATE stale after
+# 120 ms, so a pause of the Jetson's process of a few tens of ms (67 ms at gui_1130y/hold_M_20261130_233558) no longer
+# ends a run; the board's own command timeout (150 ms, board_config.c) still stops it when the host is gone. The
+# operating, HIL and non-bench commissioning paths keep their 50 ms / 60 ms
+BENCH_HOST_CFG = HostConfig(state_max_age_s=0.12, cap_ms=140, arm_timeout_s=0.3, zero_valid_ms=140, outbox_max=16)
 STOPPING_WAIT_S = 1.0  # ② the cleanup lets a commissioning STOPPING (four-axis brake) run out before its DISARM
 
 
@@ -611,6 +616,8 @@ def mcu_time_of_acceptance(samples, seqs, start: int = 0):
 def _final(result: dict, session: Session) -> dict:
     ok = result.get("result") == "ok" and session.aborted is None and session.cleanup_confirmed
     ask = getattr(session, "bench", None)
+    if getattr(session, "bench_image", False) and ask is None and getattr(session, "axis", None) is not None:
+        ask = bl.BenchAsk(session.axis, (), None, None)  # the defaults the run's BENCH_SET carried (Codex bench14 P1)
     if getattr(session, "bench_image", False) and ask is not None and "heat" not in result:
         # bench14 (user 2026-11-30): the heat test's numbers from this process's STATEs on the run axis
         b = session.b
@@ -830,6 +837,8 @@ class CommissionSession(Session):
         # for every run, bench values on another image too. On it every run sends its BENCH_SET (the defaults when
         # none was asked) and arms with BENCH_ARM, so no run inherits another's overrides
         self.bench_image = bl.bench_image(self.preflight_product)
+        if self.bench_image:
+            self.b.host.cfg = BENCH_HOST_CFG  # bench14: known only from the product; set before any ARM
         if bl.any_bench_image(self.preflight_product) and not self.bench_image:
             raise Refused(f"bench: {self.preflight_product!r} is another bench generation than "
                           f"'{' '.join(bl.BENCH_SUFFIX)}': refused for every run")
@@ -2545,13 +2554,13 @@ def main(argv=None) -> int:
     # the bench image (bench console plan A1a, contract 8): one run's settings, sent before its BENCH_ARM
     cm.add_argument("--bench-bypass", help="bench image: comma names the board turns off for this run "
                                            f"({', '.join(sorted(bl.BENCH_BYPASS_BITS))}); the stopping side never")
-    cm.add_argument("--tsd", choices=("retry", "latch"), default="retry",
+    cm.add_argument("--tsd", choices=("retry", "latch"), default=None,
                     help="bench image (bench14): a driver overheat retries by itself (default) or latches until a "
                          "clear -- latch ends the run as tsd_latched, for timing the first overheat")
-    cm.add_argument("--ocp", choices=("latch", "retry"), default="latch",
+    cm.add_argument("--ocp", choices=("latch", "retry"), default=None,
                     help="bench image (bench14): a driver overcurrent latches (default, the chip's reset; the run ends "
                          "as ocp_latched) or retries by itself")
-    cm.add_argument("--slew", type=float, choices=sorted(bl.SLEW_CODES), default=bl.SLEW_DEFAULT,
+    cm.add_argument("--slew", type=float, choices=sorted(bl.SLEW_CODES), default=None,
                     help="bench image (bench14): the drivers' output slew rate for this run, V/us (default "
                          f"{bl.SLEW_DEFAULT}; 1.2 runs the chips hot, 17 disturbed the KTH angle at 2 A)")
     cm.add_argument("--no-ramp", action="store_true",
@@ -2865,9 +2874,17 @@ def _ramp_seconds(text: str) -> float:
     return v
 
 
+def _drv_choices(args) -> dict:
+    """bench14: the run's driver handling as asked, the defaults where not (retry, latch, bl.SLEW_DEFAULT)."""
+    slew = getattr(args, "slew", None)
+    return {"tsd": getattr(args, "tsd", None) or "retry", "ocp": getattr(args, "ocp", None) or "latch",
+            "slew": bl.SLEW_DEFAULT if slew is None else float(slew)}
+
+
 def _bench_args_given(args) -> bool:
     given = [getattr(args, k, None) for k in ("bench_bypass", "bench_duty_max", "bench_time_max", "stop_kth_turns",
-                                              "hold", "stop_turns", "stop_counts", "source", "checks_on", "ramp_s")]
+                                              "hold", "stop_turns", "stop_counts", "source", "checks_on", "ramp_s",
+                                              "tsd", "ocp", "slew")]  # bench14: an explicit driver choice too
     return (any(v is not None for v in given) or bool(getattr(args, "kth_measure", False))
             or bool(getattr(args, "measure", False)))
 
@@ -3011,8 +3028,7 @@ def _bench_ask(args) -> bl.BenchAsk | None:
         raise Refused("duty: a distance run's duty rounds to 0 on the wire (at least 0.0001)")  # Codex A1c-2 r1 P2-4
     ask = bl.BenchAsk(axis, names, getattr(args, "bench_duty_max", None),
                       getattr(args, "bench_time_max", None), source=source, stop_counts=stop, count_sign=count_sign,
-                      units=None if units is None else units.record(), tsd=getattr(args, "tsd", "retry"),
-                      ocp=getattr(args, "ocp", "latch"), slew=float(getattr(args, "slew", bl.SLEW_DEFAULT)))
+                      units=None if units is None else units.record(), **_drv_choices(args))
     if (why := bl.bench_refusal(ask)) is not None:
         raise Refused(why)
     return ask
@@ -3058,8 +3074,7 @@ def _hold_ask(args) -> bl.BenchAsk:
         raise Refused("hold-slew: duty a second, 0 (no limit) or 0.0001 .. 6.5535")
     ask = bl.BenchAsk(axis, names, getattr(args, "bench_duty_max", None),
                       getattr(args, "bench_time_max", None), source=source, count_sign=count_sign, mode=2,
-                      hold=hold, units=None if units is None else units.record(), tsd=getattr(args, "tsd", "retry"),
-                      ocp=getattr(args, "ocp", "latch"), slew=float(getattr(args, "slew", bl.SLEW_DEFAULT)))
+                      hold=hold, units=None if units is None else units.record(), **_drv_choices(args))
     if (why := bl.bench_refusal(ask)) is not None:
         raise Refused(why)
     return ask
