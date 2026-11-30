@@ -166,17 +166,19 @@ def confirmation_phrase(ask: RunAsk) -> str:
 # The bench image ends its USB product string with exactly these tokens (gen_build_info.cmake); the generation names the
 # wire contract it speaks (bench6: BENCH_SET / BENCH_ARM / BENCH_STATE). Any other generation is not this one: it is
 # refused for every run and stays out of gates (judgement.diagnostic_image).
-BENCH_SUFFIX = ("lim=lr1", "bench10")  # bench10: the progress-watch bypass bit (user 2026-11-30), no bench9 fallback
+BENCH_SUFFIX = ("lim=lr1", "bench11")  # bench11: driver faults reported only + TSD retry (2026-11-30); no fallback
 # The checks a BENCH_SET may turn off for one run (firmware drive.h DRIVE_BENCH_*). The stopping side -- overcurrent,
 # current sense, driver faults, STOP/DISARM, command expiry, IWDG, cycle overrun -- has no name and never will.
 BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2,  # kth_invalid: bench9
                      "progress_watch": 1 << 3,  # bench10: no no_progress end (the stall watch, the wrong way), any axis
-                     "kth_zero": 1 << 4}  # bench10: a KTH 0x0000 frame is the value 0 (M, H)
+                     "kth_zero": 1 << 4,  # bench10: a KTH 0x0000 frame is the value 0 (M, H)
+                     "driver_fault": 1 << 5}  # bench11: a driver's nFAULT reported, never latched, any axis
 # The bench's defaults (user 2026-11-30: the operator sets axis, mode, duty or cap, time and target; every soft check
 # is off unless asked back on): what a run with no explicit --bench-bypass turns off on each axis. kth_invalid is added
 # for a source-none run on M or H only (a run measured by the KTH needs it: the firmware refuses the pair).
-AUTO_BYPASS = {0: ("progress_watch",), 1: ("progress_watch",),
-               2: ("steer_range", "progress_watch", "kth_zero"), 3: ("lift_range", "progress_watch", "kth_zero")}
+AUTO_BYPASS = {0: ("progress_watch", "driver_fault"), 1: ("progress_watch", "driver_fault"),
+               2: ("steer_range", "progress_watch", "kth_zero", "driver_fault"),
+               3: ("lift_range", "progress_watch", "kth_zero", "driver_fault")}
 AUTO_HOST_BYPASS = ("enc_stuck", "enc_polarity")  # a wheel's host early stop kinds, on a run not fed back by its MT
 
 

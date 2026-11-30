@@ -389,7 +389,7 @@ export function escapeRequest(st) {
 export const BENCH_TEXT = {
   menu: "벤치",
   title: "모터 벤치",
-  hint: "벤치 이미지(bench10) 전용 · 한 축 구동·위치 유지·회전 수·카운트 정지 · 판정은 보드의 기록으로",
+  hint: "벤치 이미지(bench11) 전용 · 한 축 구동·위치 유지·회전 수·카운트 정지 · 판정은 보드의 기록으로",
   axis: { L: "L 왼쪽 바퀴", R: "R 오른쪽 바퀴", M: "M 조향", H: "H 승강" },
   source: { kth: "KTH(절대각)", none: "측정 없음", mt: "MT(모터축)" },
   mode: { duty: "듀티 구동", hold: "위치 유지" },
@@ -425,6 +425,7 @@ export const BENCH_TEXT = {
   waitA1c: "아직 지원하지 않음(다음 단계)",
   bypass: { steer_range: "조향 범위", lift_range: "승강 범위", kth_invalid: "KTH 무효",
     progress_watch: "진행 감시(보드의 멈춤·역방향 정지)", kth_zero: "KTH 0x0000 판정",
+    driver_fault: "드라이버 고장 래치(꺼 두면 과열 뒤 식으면 저절로 다시 붙음)",
     enc_stuck: "엔코더 멈춤 검출(호스트)", enc_polarity: "엔코더 극성 검출(호스트)" },
   bypassSession: "감시 다시 켜기(기본은 모두 꺼짐 · 고르면 그 감시를 켬)",
   advanced: "고급(이득·창·감시 켜기·출발 경사·구성)",
