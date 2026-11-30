@@ -84,15 +84,40 @@ export function runKind(form) {
   return "duty";
 }
 
-// What a change of axis, source or mode leaves behind: the duty only (user 2026-11-30 -- every other field keeps its
-// last value; a duty typed for one run never drives another). Returns the form keys to empty.
+// What a change of axis, source or mode leaves behind: nothing (user 2026-11-30 -- every field keeps its last value;
+// the duty and the time are kept per axis, starting at RUN_DEFAULTS). Returns the form keys to empty.
 export function clearedOnChange(changed) {
-  if (changed === "axis" || changed === "source" || changed === "mode" || changed === "kth_invalid") return ["duty"];
+  if (changed === "axis" || changed === "source" || changed === "mode" || changed === "kth_invalid") return [];
   // a switch between N turns and N counts empties both: the hidden one never goes out (plan 4.5 decision 12)
   if (changed === "stop_unit") return ["stop_turns", "stop_counts"];
   // a value typed for 'move by N counts' never goes out as an absolute angle, nor the other way (B2b r1 P1-2)
   if (changed === "hold_target") return ["hold_value"];
   return [];
+}
+
+// The duty and the time a run starts with on an axis never used on this page (user 2026-11-30): never an empty field.
+export const RUN_DEFAULTS = { duty: "0.1", seconds: "1" };
+export const CLEAR_CAUSE_DEFAULT = "벤치 고장 해제";
+
+// Why the start is off, as one short word for beside the button (null: it is on). The lease first: the page takes a
+// free one by itself (user 2026-11-30), so 'no_lease' stays only while another console holds it or the take is on
+// its way.
+export function startBlocked({ lease, state, runPending }) {
+  if (!lease) return state?.lease ? "lease_other" : "no_lease";
+  if (!state) return "no_state";
+  if (state.run) return "running";
+  if (runPending) return "sending";
+  if (!state.ready) return "not_ready";
+  // a latched board drives nothing: the start would only record a no_drive run (2026-11-30 gui_1130c)
+  if (["FAULT", "ESTOP"].includes(state.board?.mode)) return "latched";
+  return null;
+}
+
+// Whether the page should ask for the lease now: a bench session, nobody holds it, not asked in the last 3 s.
+export function shouldTakeLease({ welcome, lease, state, lastAskMs, nowMs }) {
+  if (welcome?.session !== "bench" || welcome?.capabilities?.control === false) return false;
+  if (lease || !state || state.lease) return false;
+  return lastAskMs === null || nowMs - lastAskMs >= 3000;
 }
 
 // The bypass boxes a change unticks: none (user 2026-11-30). A ticked bypass stays for the session, shown in the
@@ -110,8 +135,10 @@ export function runFields(form) {
   const kind = runKind(form);
   // a hold's duty is its own cap field and may be left out (the back end then takes 0.15, as the CLI does); a duty
   // run's is the duty field -- one never stands in for the other (B2b r1 P1-1)
-  const duty = num(kind === "hold" ? form.hold_cap : form.duty);
-  const seconds = num(form.seconds);
+  // an emptied duty or time field takes RUN_DEFAULTS (user 2026-11-30: no field to fill); a typo stays a problem
+  const duty = num(kind === "hold" ? form.hold_cap : (form.duty === "" || form.duty === undefined
+    ? RUN_DEFAULTS.duty : form.duty));
+  const seconds = num(form.seconds === "" || form.seconds === undefined ? RUN_DEFAULTS.seconds : form.seconds);
   if ((duty === null && kind !== "hold") || Number.isNaN(duty)) problems.push(kind === "hold" ? "hold_cap" : "duty");
   // the back end's own quantization check, the same kind and rounding: a distance run's duty must stay non-zero on the
   // wire (B2b r2 P2-1); the other kinds' small duties are the back end's to judge
@@ -136,7 +163,8 @@ export function runFields(form) {
     }
   }
   if (kind === "hold") {
-    const t = fs.holdTargets.includes(form.hold_target) ? form.hold_target : null; // MT: here and rel only
+    // MT: here and rel only; none picked holds here (user 2026-11-30: no field to fill before the start)
+    const t = fs.holdTargets.includes(form.hold_target) ? form.hold_target : (form.hold_target ? null : "here");
     if (!t) problems.push("hold_target");
     const hold = {};
     if (t === "zero" || t === "here") hold.target = t;
@@ -553,8 +581,8 @@ export function createBenchController({ session, now = () => Date.now() }) {
     benchStop: () => send("bench_stop", {}),
     disarm: () => send("bench_disarm", {}),
     clearFaults(cause) {
-      const c = String(cause ?? "").trim();
-      if (!c) return { sent: null, problems: ["cause"] };
+      // an empty cause goes out as CLEAR_CAUSE_DEFAULT: no field to fill before the clear (user 2026-11-30)
+      const c = String(cause ?? "").trim() || CLEAR_CAUSE_DEFAULT;
       if (clearOpen || state?.clear) return { sent: null, problems: ["busy"] }; // one clear at a time (P2-2)
       return { sent: send("clear_faults", { cause: c }), problems: [] };
     },

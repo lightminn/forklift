@@ -191,7 +191,7 @@ try {
 
 // the bench console (docs/plans/2026-11-27-bench-console.md 4.1): its screen exists only on a bench welcome
 m.bench = createBenchController({ session: m.session, now: () => performance.now() });
-const benchHooks = () => ({ showView, pressStop, rejectText });
+const benchHooks = () => ({ showView, pressStop, rejectText, requestLease: () => req("lease_request") });
 
 m.session.subscribe((msg) => {
   m.bench.onMessage(msg);

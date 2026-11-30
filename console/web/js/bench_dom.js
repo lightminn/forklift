@@ -3,7 +3,8 @@
 // both (and their handlers) on any other welcome or a disconnect, draws, and sends through the controller. The big
 // STOP is the shared one (pressStop): the bench screen adds only its own requests.
 
-import { AXES, BYPASS, DEFAULT_SOURCE, HOLD_TARGETS, adviceKey, advice, bypassChips, bypassClearedOnChange,
+import { AXES, BYPASS, DEFAULT_SOURCE, HOLD_TARGETS, RUN_DEFAULTS, adviceKey, advice, bypassChips,
+  bypassClearedOnChange, shouldTakeLease, startBlocked,
   clearView, clearedOnChange,
   fieldState, rangeMarkBefore, restWords, resultView, runKind, targetsInWindow, units,
   wheelTurns } from "./bench.js";
@@ -86,7 +87,8 @@ function buildPage() {
         el("div", { class: "bn-row" },
           el("button", { class: "btn primary", id: "bn-start", type: "button", text: T.start }),
           el("button", { class: "stop bn-stop", id: "bn-stop", type: "button" }, el("b", { text: T.stop })),
-          el("button", { class: "btn", id: "bn-disarm", type: "button", text: T.disarm })),
+          el("button", { class: "btn", id: "bn-disarm", type: "button", text: T.disarm }),
+          el("span", { class: "hint", id: "bn-start-why", role: "status" })),
         el("div", { class: "bn-row" },
           el("input", { id: "bn-cause", type: "text", placeholder: T.cause, "aria-label": T.cause }),
           el("button", { class: "btn", id: "bn-clear", type: "button", text: T.clear })),
@@ -138,7 +140,7 @@ function form(m) {
 }
 
 // Make or remove the bench menu and page so they exist exactly while the controller is visible.
-export function syncBench(m, { showView, pressStop, rejectText }) {
+export function syncBench(m, { showView, pressStop, rejectText, requestLease }) {
   const want = Boolean(m.bench?.visible);
   if (want && !mounted) {
     const abort = new AbortController();
@@ -169,7 +171,7 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
       } else if (id === "bn-clear") {
         const r = m.bench.clearFaults(document.getElementById("bn-cause")?.value);
         say(r.problems.includes("busy") ? "진행 중인 고장 해제가 있습니다"
-          : r.problems.length ? "원인을 적으세요" : r.sent ? "보냄" : "보낼 수 없음");
+          : r.sent ? "보냄" : "보낼 수 없음");
       }
     }, opt);
     page.addEventListener("change", (ev) => {
@@ -180,10 +182,15 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
         const lo = document.getElementById("bn-win-lo");
         const hi = document.getElementById("bn-win-hi");
         const dmax = document.getElementById("bn-duty-max");
+        const duty = document.getElementById("bn-duty");
+        const secs = document.getElementById("bn-seconds");
         if (lo.dataset.axis) {
           mounted.windows[lo.dataset.axis] = [lo.value, hi.value];
           mounted.dutyMax[lo.dataset.axis] = dmax.value;
+          mounted.runs[lo.dataset.axis] = [duty.value, secs.value];
         }
+        // the duty and the time: each axis's last, RUN_DEFAULTS the first time (user 2026-11-30)
+        [duty.value, secs.value] = mounted.runs[ev.target.value] ?? [RUN_DEFAULTS.duty, RUN_DEFAULTS.seconds];
         [lo.value, hi.value] = mounted.windows[ev.target.value] ?? ["", ""];
         // the board output limit: each axis's last value, steering and lift starting at 0.2 (user 2026-11-30)
         dmax.value = mounted.dutyMax[ev.target.value] ?? DUTY_MAX_DEFAULT[ev.target.value] ?? "";
@@ -206,7 +213,9 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
       renderBench(m, { rejectText });
     }, opt);
     // windows, dutyMax: each axis's last window and board output limit, this mount
-    mounted = { rail, page, abort, replies: 0, windows: {}, dutyMax: {} };
+    mounted = { rail, page, abort, replies: 0, windows: {}, dutyMax: {}, runs: {}, requestLease, leaseAskMs: null };
+    document.getElementById("bn-duty").value = RUN_DEFAULTS.duty;
+    document.getElementById("bn-seconds").value = RUN_DEFAULTS.seconds;
     const axis0 = document.getElementById("bn-axis").value;
     document.getElementById("bn-win-lo").dataset.axis = axis0;
     document.getElementById("bn-duty-max").value = DUTY_MAX_DEFAULT[axis0] ?? "";
@@ -335,7 +344,17 @@ export function renderBench(m, { rejectText }) {
     + `${T.chipsHost} ${chips.host.map((n) => T.bypass[n] ?? n).join(", ") || "—"}`;
   // the buttons: the start needs the lease and a ready board; DISARM and the clear need the lease
   const lease = m.session.hasLease;
-  document.getElementById("bn-start").disabled = !(lease && st?.ready && !run && !m.bench.runPending);
+  // a free lease is taken by the page itself (user 2026-11-30): no button to find before the first run
+  const nowMs = Date.now();
+  if (mounted.requestLease && shouldTakeLease({ welcome: m.session.welcome, lease, state: st,
+    lastAskMs: mounted.leaseAskMs, nowMs })) {
+    mounted.leaseAskMs = nowMs;
+    mounted.requestLease();
+  }
+  const why = startBlocked({ lease, state: st, runPending: m.bench.runPending });
+  document.getElementById("bn-start").disabled = why !== null;
+  setText("bn-start-why", why === null ? "" : why === "not_ready" && st?.not_ready
+    ? `${T.startWhy.not_ready} (${st.not_ready})` : T.startWhy[why] ?? why);
   document.getElementById("bn-disarm").disabled = !lease;
   const latched = ["FAULT", "ESTOP"].includes(st?.board?.mode);
   // only a latched board is cleared, one attempt at a time (its own result closes it: round 3 P2-2)
