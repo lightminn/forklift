@@ -337,9 +337,11 @@ def pair_delta(n: dict, o: dict, exposure) -> dict:
     return {"comparable": True, "k": k, "p90_n_m": pn, "p90_o_m": po, "delta_m": po - pn, "exposure": exposure}
 
 
-def change_reading(pairs: list, n_by_scene: dict) -> dict:
+def change_reading(pairs: list, n_by_scene: dict, o_sessions=None, pending: int = 0) -> dict:
     """Reading 4.2 over the pairs [{"scene", "seed", "n", "o", "exposure"}]; ``n_by_scene``: the N sessions' metrics
-    of each scene (the threshold floor: their whole-session p90 range)."""
+    of each scene (the threshold floor: their whole-session p90 range); ``o_sessions``: every O session's metrics,
+    paired or not (the 'all within' condition is over all valid O, Codex round 3); ``pending``: runs not yet run
+    (``time_left``) -- no reading until they are."""
     delta = {}
     for scene, ms in n_by_scene.items():
         p90 = [m["applied"]["position_p90_m"] for m in ms if (m.get("applied") or {}).get("n")]
@@ -358,8 +360,11 @@ def change_reading(pairs: list, n_by_scene: dict) -> dict:
     c, over = len(comparable), sum(r["over"] for r in comparable)
     # every valid O session (invalid = an infrastructure failure before localization started, plan 4.4): a record
     # that did not load counts as outside (its end may be a SLAM end), never as within
-    o_within = all(p["o"].get("within") for p in pairs if not p.get("o_invalid"))
-    if c < CHANGE_MIN_PAIRS:
+    every_o = o_sessions if o_sessions is not None else [p["o"] for p in pairs]
+    o_within = all(m.get("within") for m in every_o if not m.get("invalid"))
+    if pending:
+        reading = "pending_runs"
+    elif c < CHANGE_MIN_PAIRS:
         reading = "undecidable"
     elif over >= math.ceil(0.75 * c):
         reading = "seen"
@@ -368,22 +373,26 @@ def change_reading(pairs: list, n_by_scene: dict) -> dict:
     else:
         reading = "split"
     return {"pairs": rows, "comparable": c, "over": int(over), "o_all_within": o_within, "thresholds_m": delta,
-            "reading": reading}
+            "pending": int(pending), "reading": reading}
 
 
-def _result(run: Path) -> dict:
+def _result(run: Path) -> dict | None:
+    """The run's result.json as a dict, or None when it is missing or not a JSON object (its end is unknown)."""
     path = Path(run) / "result.json"
-    if not path.exists():
-        return {}
     try:
-        return json.loads(path.read_text())
-    except ValueError:
-        return {"failure_reason": "result.json unreadable"}
+        result = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return result if isinstance(result, dict) else None
 
 
 def load_session(run: Path, loader=cmp.load) -> dict:
-    """The session's metrics, or its end and the loading error when the record does not load (never a pass)."""
+    """The session's metrics, or its end and the loading error when the record does not load (never a pass); a run
+    whose end record is missing or malformed is missing too (Codex round 3)."""
     result = _result(run)
+    if result is None:
+        return {"failure": None, "load_error": "result.json missing or not an object: the session's end is unknown",
+                "within": False}
     try:
         return session_metrics(loader(run), transitions=result.get("transitions") or ())
     except Exception as exc:  # noqa: BLE001 -- recorded, not swallowed: the reading counts it as missing
@@ -402,8 +411,9 @@ def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
     file), whose exposure is counted over the pair's common span."""
     sessions = []
     for s in spec["sessions"]:
-        if s.get("invalid"):
-            m = {"invalid": True, "status": s.get("status"), "within": False}
+        if s.get("invalid") or s.get("status") == "time_left":
+            m = {"invalid": bool(s.get("invalid")), "not_run": s.get("status") == "time_left",
+                 "status": s.get("status"), "within": False}
         else:
             m = load_session(Path(s["run"]), loader)
         sessions.append({**{k: s[k] for k in ("arm", "scene", "seed")}, "run": str(s["run"]),
@@ -412,8 +422,8 @@ def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
     for s in sessions:
         a = arms.setdefault(s["arm"], {"planned": 0, "valid": 0, "within": 0, "missing": 0})
         a["planned"] += 1
-        if s["metrics"].get("invalid"):
-            continue
+        if s["metrics"].get("invalid") or s.get("status") == "time_left":
+            continue  # time_left: not run yet -- planned, resubmitted, never valid-and-missing
         a["valid"] += 1
         a["within"] += bool(s["metrics"]["within"])
         a["missing"] += bool(s["metrics"].get("load_error") or s["metrics"].get("empty_record"))
@@ -439,7 +449,9 @@ def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
         pairs.append({"scene": sc, "seed": sd, "n": n, "o": o,
                       "exposure": None if exp is None else exp.get("moving_fraction")})
     out = {"sessions": sessions, "arms": arms}
-    if pairs:
+    pending = sum(s.get("status") == "time_left" for s in sessions)
+    o_sessions = [s["metrics"] for s in sessions if s["arm"] == "O"]
+    if pairs or o_sessions:
         n_by_scene = {}
         for s in sessions:
             m = s["metrics"]
@@ -447,7 +459,7 @@ def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
                 n_by_scene.setdefault(s["scene"], []).append(m)
         for p in pairs:
             n_by_scene.setdefault(p["scene"], [])
-        out["change"] = change_reading(pairs, n_by_scene)
+        out["change"] = change_reading(pairs, n_by_scene, o_sessions=o_sessions, pending=pending)
     return out
 
 
@@ -493,8 +505,13 @@ def markdown(result: dict) -> str:
              "오도메트리 최대 m | 경로 m | 4.1 |", "|---|---|---|---|---|---|---|---|---|---|"]
     for s in result["sessions"]:
         m = s["metrics"]
-        if m.get("load_error"):
-            lines.append(f"| {s['arm']} | {s['scene']} | {s['seed']} | 기록 없음({m.get('failure')}) | | | | | | 밖 |")
+        if m.get("invalid") or m.get("not_run"):
+            what = "무효" if m.get("invalid") else "미실행"
+            lines.append(f"| {s['arm']} | {s['scene']} | {s['seed']} | {what}({m.get('status')}) | | | | | | – |")
+            continue
+        if m.get("load_error") or m.get("empty_record"):
+            why = m.get("failure") or ("빈 기록" if m.get("empty_record") else m.get("load_error"))
+            lines.append(f"| {s['arm']} | {s['scene']} | {s['seed']} | 기록 없음({why}) | | | | | | 밖 |")
             continue
         a, r1 = m["applied"], m["rpe"]["1m"]
         lines.append(f"| {s['arm']} | {s['scene']} | {s['seed']} | {f(a.get('position_mean_m'))}·"
