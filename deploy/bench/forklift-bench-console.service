@@ -3,6 +3,10 @@
 [Unit]
 Description=forklift bench console (real board, 127.0.0.1:8765)
 After=network.target
+# a start that keeps failing (no tools folder, the port taken, another image) stops after 10 tries in 2 minutes
+# instead of retrying every 3 s for ever; `systemctl --user reset-failed forklift-bench-console` lets it try again
+StartLimitIntervalSec=120
+StartLimitBurst=10
 
 [Service]
 Type=simple

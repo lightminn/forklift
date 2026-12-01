@@ -15,7 +15,10 @@ ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/forklift-bench/env"
 if [ -r "$ENV_FILE" ]; then
   set -a
   # shellcheck disable=SC1090
-  . "$ENV_FILE"
+  if ! . "$ENV_FILE"; then
+    printf 'bench_console_run: %s did not load\n' "$ENV_FILE"
+    exit 2
+  fi
   set +a
 fi
 BENCH_TOOLS="${BENCH_TOOLS:-$HOME/forklift-bench-console}"
@@ -45,8 +48,15 @@ while [ ! -e "$BENCH_DEVICE" ]; do
   waited=$((waited + 1))
 done
 
+case "$BENCH_RUNS" in
+  /*) ;;
+  *) log "BENCH_RUNS must be an absolute path ($BENCH_RUNS)"; exit 2 ;;
+esac
 runs="$BENCH_RUNS/gui_auto_$(date '+%Y%m%d_%H%M%S')"
-mkdir -p "$runs"
+if ! mkdir -p "$runs"; then
+  log "cannot make $runs"
+  exit 2
+fi
 log "tools $(cat "$BENCH_TOOLS/SYNCED_FROM" 2>/dev/null || echo '?'), device $BENCH_DEVICE, runs $runs, port $BENCH_PORT"
 cd "$BENCH_TOOLS" || exit 2
 PYTHONPATH="$BENCH_TOOLS/src" exec "$BENCH_PY" tools/bench_console.py --device "$BENCH_DEVICE" \
