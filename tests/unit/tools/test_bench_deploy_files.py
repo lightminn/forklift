@@ -82,7 +82,7 @@ def test_a_console_left_running_keeps_only_the_newest_messages():
     from types import SimpleNamespace
     sys.path.insert(0, str(REPO / "tools"))
     import bench_console as bc
-    holder = SimpleNamespace(messages=[])
+    holder = SimpleNamespace(messages=[], channels=SimpleNamespace(put=lambda _to, _msg: None))
     for i in range(bc.MESSAGES_KEEP * 2 + 5):
         bc.BenchConsole._put(holder, {"i": i})
     assert len(holder.messages) <= bc.MESSAGES_KEEP * 2 and holder.messages[-1] == {"i": bc.MESSAGES_KEEP * 2 + 4}
