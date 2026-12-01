@@ -495,7 +495,7 @@ export const BENCH_TEXT = {
   previousRun: "직전 결과(회수)",
   copyError: "결과 사본 저장 실패(판정은 그대로)",
   rest: "멈춘 자리",
-  restSettled: "100 Hz 관측에서 0.5 초 동안 움직이지 않음",
+  restSettled: "100 Hz 관측에서 0.5 초 동안 마지막 값 ±2 카운트 안(정지 뒤 깜빡임 허용)",
   restUnchanged: "100 Hz 관측에서 0.5 초 동안 카운트 그대로(MT 는 읽기 신선도 확인 못 함)",
   holdInside: "허용 오차 안 관측",
   units: "단위",
