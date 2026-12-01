@@ -176,12 +176,14 @@ def test_a_session_without_an_end_record_is_missing_not_within(tmp_path):
     (tmp_path / "result.json").write_text("[1, 2]")
     m = acc.load_session(tmp_path, loader=good)
     assert m["load_error"] and m["within"] is False
-    (tmp_path / "result.json").write_text("{}")
+    (tmp_path / "result.json").write_text("{}")  # no success field: the end is unknown (Codex round 4)
+    assert acc.load_session(tmp_path, loader=good)["load_error"]
+    (tmp_path / "result.json").write_text('{"success": true}')
     assert acc.load_session(tmp_path, loader=good)["within"] is True
 
 
 def test_a_session_that_does_not_load_is_missing_with_its_end(tmp_path):
-    (tmp_path / "result.json").write_text('{"failure_reason": "slam_map_mismatch: scene_file"}')
+    (tmp_path / "result.json").write_text('{"success": false, "failure_reason": "slam_map_mismatch: scene_file"}')
 
     def broken(_):
         raise FileNotFoundError("no spool")
@@ -248,18 +250,20 @@ def test_reading_42_boundaries_and_the_n_spread_threshold():
     r = acc.change_reading(paired, n_scene, o_sessions=[p["o"] for p in paired] + [lone])
     assert not r["o_all_within"] and r["reading"] == "split"
     assert acc.change_reading(paired, n_scene, pending=1)["reading"] == "pending_runs"
+    assert acc.NOT_RUN == ("time_left", "time_left_retry")
 
 
 def test_summary_markdown_and_counts_with_invalid_empty_and_unrun_rows(tmp_path):
-    (tmp_path / "result.json").write_text("{}")
+    (tmp_path / "result.json").write_text('{"success": true}')
     sessions = [{"arm": "N", "scene": "line_m", "seed": 0, "run": str(tmp_path)},
                 {"arm": "O", "scene": "line_m", "seed": 0, "run": str(tmp_path), "invalid": True, "status": "startup"},
                 {"arm": "O", "scene": "line_m", "seed": 1, "run": str(tmp_path), "status": "time_left"},
-                {"arm": "N", "scene": "line_m", "seed": 1, "run": str(tmp_path)}]
+                {"arm": "N", "scene": "line_m", "seed": 1, "run": str(tmp_path), "status": "time_left_retry"}]
     empty = lambda run: cmp.RunData(records=[], control=[], missions=[])  # noqa: E731
     out = acc.summary({"sessions": sessions}, loader=empty)
     assert out["arms"]["O"] == {"planned": 2, "valid": 0, "within": 0, "missing": 0}
-    assert out["arms"]["N"]["missing"] == 2 and out["change"]["reading"] == "pending_runs"
+    assert out["arms"]["N"] == {"planned": 2, "valid": 1, "within": 0, "missing": 1}
+    assert out["change"]["reading"] == "pending_runs" and out["change"]["pending"] == 2
     text = acc.markdown(out)
     assert "무효(startup)" in text and "미실행(time_left)" in text and "빈 기록" in text
 
@@ -269,7 +273,7 @@ def test_summary_counts_exposure_over_the_common_span(tmp_path):
     boxes.write_text('{"boxes": [{"x_m": 3.0, "y_m": 0.0, "length_m": 0.6, "width_m": 0.6}]}')
     for arm in ("n", "o"):
         (tmp_path / arm).mkdir()
-        (tmp_path / arm / "result.json").write_text("{}")
+        (tmp_path / arm / "result.json").write_text('{"success": true}')
     centre = int(round((0.0 - acc.ANG0) / acc.DANG))
     ranges, poses, stamps = [], [], []
     for k in range(40):  # 0.02 m per scan; the box is seen only after 2.0 s (scans 20..39)

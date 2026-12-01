@@ -55,6 +55,7 @@ RPE_SEGMENTS_M = (1.0, 5.0)
 TIME_BIN_S, PATH_BIN_M, CELL_M = 60.0, 5.0, 0.5
 CHANGE_DELTA_FLOOR_M = 0.01  # reading 4.2
 CHANGE_MIN_PAIRS = 6
+NOT_RUN = ("time_left", "time_left_retry")  # tools/isaac_bundle.py: a first try or a retry not started in time
 PREFIX_GAP_S = 1.0  # the last applied tick at most this far before a prefix's mission end
 EXPOSURE_MIN = 0.30  # plan 5.1: moving scans with >= EXPOSURE_BEAMS box beams
 EXPOSURE_BEAMS, EXPOSURE_MARGIN_M = 10, 0.05
@@ -383,7 +384,8 @@ def _result(run: Path) -> dict | None:
         result = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
-    return result if isinstance(result, dict) else None
+    # the runner writes a boolean "success" into every final result; without it the end is unknown (Codex round 4)
+    return result if isinstance(result, dict) and isinstance(result.get("success"), bool) else None
 
 
 def load_session(run: Path, loader=cmp.load) -> dict:
@@ -391,7 +393,7 @@ def load_session(run: Path, loader=cmp.load) -> dict:
     whose end record is missing or malformed is missing too (Codex round 3)."""
     result = _result(run)
     if result is None:
-        return {"failure": None, "load_error": "result.json missing or not an object: the session's end is unknown",
+        return {"failure": None, "load_error": "result.json missing, not an object or without its success: the session's end is unknown",
                 "within": False}
     try:
         return session_metrics(loader(run), transitions=result.get("transitions") or ())
@@ -411,8 +413,8 @@ def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
     file), whose exposure is counted over the pair's common span."""
     sessions = []
     for s in spec["sessions"]:
-        if s.get("invalid") or s.get("status") == "time_left":
-            m = {"invalid": bool(s.get("invalid")), "not_run": s.get("status") == "time_left",
+        if s.get("invalid") or s.get("status") in NOT_RUN:
+            m = {"invalid": bool(s.get("invalid")), "not_run": s.get("status") in NOT_RUN,
                  "status": s.get("status"), "within": False}
         else:
             m = load_session(Path(s["run"]), loader)
@@ -422,7 +424,7 @@ def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
     for s in sessions:
         a = arms.setdefault(s["arm"], {"planned": 0, "valid": 0, "within": 0, "missing": 0})
         a["planned"] += 1
-        if s["metrics"].get("invalid") or s.get("status") == "time_left":
+        if s["metrics"].get("invalid") or s.get("status") in NOT_RUN:
             continue  # time_left: not run yet -- planned, resubmitted, never valid-and-missing
         a["valid"] += 1
         a["within"] += bool(s["metrics"]["within"])
@@ -449,7 +451,7 @@ def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
         pairs.append({"scene": sc, "seed": sd, "n": n, "o": o,
                       "exposure": None if exp is None else exp.get("moving_fraction")})
     out = {"sessions": sessions, "arms": arms}
-    pending = sum(s.get("status") == "time_left" for s in sessions)
+    pending = sum(s.get("status") in NOT_RUN for s in sessions)
     o_sessions = [s["metrics"] for s in sessions if s["arm"] == "O"]
     if pairs or o_sessions:
         n_by_scene = {}
