@@ -48,3 +48,52 @@ def test_all_channels_together_is_flagged():
 def test_the_defaults_are_bench14s():
     assert tu.BASE == {"kp": 0.5, "kd": 0.0, "min": 0.05, "db": 30} and tu.MARGIN == 5
     assert [f for f, _ in tu.PLAN] == ["min", "db", "kd", "kp"]
+
+
+def test_the_stop_rules_read_the_whole_result():
+    ok = {"result": "ok", "stop": "time", "aborted": None, "cleanup_confirmed": True,
+          "bench_result": {"confirmed": True, "stop_reason": "end_zero"}}
+    assert tu.stop_cause(0, ok) is None
+    assert tu.stop_cause(0, None) == "no_result"
+    assert tu.stop_cause(2, {"result": "refused", "why": "device_locked"}).startswith("refused")
+    assert tu.stop_cause(0, {**ok, "bench_result": {"confirmed": False}}) == "board_result_unconfirmed"
+    assert tu.stop_cause(0, {**ok, "cleanup_confirmed": False}) == "cleanup_unconfirmed"
+    assert tu.stop_cause(0, {**ok, "aborted": "mode_fault"}).startswith("fault")
+    assert tu.stop_cause(0, {**ok, "bench_result": {"confirmed": True, "stop_reason": "fault"}}).startswith("fault")
+    for latched in ("tsd_latched", "ocp_latched"):  # a latch the run asked for: only an overheat mark
+        assert tu.stop_cause(0, {**ok, "bench_result": {"confirmed": True, "stop_reason": latched}}) is None
+
+
+def test_a_latched_run_is_marked_and_the_sweep_stops_on_an_unconfirmed_one(tmp_path, monkeypatch):
+    t = tu.Tuner(tmp_path, tmp_path, "python", cap=0.1, step=300, seconds=6.0, max_runs=30)
+    monkeypatch.setattr(tu.time, "sleep", lambda s: None)
+    ok = {"result": "ok", "stop": "time", "cleanup_confirmed": True,
+          "bench_result": {"confirmed": True, "stop_reason": "end_zero"}}
+    results = iter([ok, {**ok, "bench_result": {"confirmed": True, "stop_reason": "tsd_latched"}},
+                    {**ok, "bench_result": {"confirmed": False}}])
+
+    def fake_run(cfg, sign):
+        d = tmp_path / f"r{len(t.runs)}"
+        d.mkdir()
+        (d / "run.jsonl").write_text("")
+        return d.name, d, 0, next(results)
+
+    monkeypatch.setattr(t, "run_one", fake_run)
+    cfg = dict(tu.BASE)
+    s = t.trial(cfg)
+    assert s is not None and s["overheat"]  # the latched run marks the pair
+    assert t.trial(dict(cfg, min=0.07)) is None and t.stop_reason.startswith("board_result_unconfirmed")
+    assert len(t.runs) == 3  # no run after the unconfirmed one
+
+
+def test_a_minimum_above_the_cap_is_never_tried(tmp_path, monkeypatch):
+    t = tu.Tuner(tmp_path, tmp_path, "python", cap=0.05, step=300, seconds=6.0, max_runs=30)
+    tried = []
+    def fake_trial(cfg):
+        tried.append(cfg["min"])
+        return {**cfg, "settled_both": True, "worst_settle_s": 1.0, "overheat": False, "dir_changes": 0,
+                "entries": 0, "overshoot": 0}
+
+    monkeypatch.setattr(t, "trial", fake_trial)
+    summary = t.sweep()
+    assert 0.03 in tried and 0.05 in tried and max(tried) <= 0.05 and summary["best"] is not None
