@@ -4,11 +4,74 @@ file every ``period`` s, so the send loop never waits on the disk. Errors are co
 
 from __future__ import annotations
 
+import collections
+import gc
 import io
 import os
 import threading
+import time
 
 FSYNC_EVERY_S = 0.2
+# what counts as a pause worth a row (2026-12-01: a 67 ms stop of the Jetson's console process ended a hold, and the
+# record could not tell a slow fsync, a garbage collection or the scheduler apart)
+SLOW_FSYNC_MS = 20.0
+SLOW_WRITE_MS = 20.0
+SLOW_GC_MS = 5.0
+LOOP_GAP_MS = 30.0
+
+
+class PauseProbe:
+    """Pauses of this process, kept as (kind, host_ns at the start, ms, detail) until a record drains them: fsyncs
+    and record writes past their thresholds (reported by PeriodicSync and the writers), garbage collections past
+    SLOW_GC_MS (gc.callbacks, installed once) and gaps of a main loop past LOOP_GAP_MS (``loop_tick``). Thread safe;
+    a bounded queue, so an undrained probe never grows."""
+
+    def __init__(self, maxlen: int = 512) -> None:
+        self._q: collections.deque = collections.deque(maxlen=maxlen)
+        self._lock = threading.Lock()
+        self._gc_start: int | None = None
+        self._gc_installed = False
+        self._loop_last: int | None = None
+
+    def install_gc(self) -> None:
+        if not self._gc_installed:
+            gc.callbacks.append(self._on_gc)
+            self._gc_installed = True
+
+    def _on_gc(self, phase: str, info: dict) -> None:
+        now = time.monotonic_ns()
+        if phase == "start":
+            self._gc_start = now
+        elif self._gc_start is not None:
+            ms = (now - self._gc_start) / 1e6
+            if ms >= SLOW_GC_MS:
+                self.note("gc", self._gc_start, ms, {"generation": info.get("generation"),
+                                                     "collected": info.get("collected")})
+            self._gc_start = None
+
+    def note(self, kind: str, start_ns: int, ms: float, detail: dict | None = None) -> None:
+        with self._lock:
+            self._q.append((kind, int(start_ns), round(float(ms), 2), detail or {}))
+
+    def loop_start(self, now_ns: int | None = None) -> None:
+        """A loop begins: the time before it is no gap (bringup's waits are separate loops)."""
+        self._loop_last = time.monotonic_ns() if now_ns is None else int(now_ns)
+
+    def loop_tick(self, now_ns: int | None = None) -> None:
+        """Called once per main-loop cycle: a gap past LOOP_GAP_MS since the last call is a pause."""
+        now = time.monotonic_ns() if now_ns is None else int(now_ns)
+        last, self._loop_last = self._loop_last, now
+        if last is not None and (now - last) / 1e6 >= LOOP_GAP_MS:
+            self.note("loop_gap", last, (now - last) / 1e6)
+
+    def drain(self) -> list[dict]:
+        """The pauses noted since the last drain, as record rows."""
+        with self._lock:
+            items, self._q = list(self._q), collections.deque(maxlen=self._q.maxlen)
+        return [{"t": "pause", "kind": k, "host_ns": t, "ms": ms, **d} for k, t, ms, d in items]
+
+
+PROBE = PauseProbe()  # one per process: the console and bringup install its gc callback and drain it into the record
 
 
 def fsync_dir(path) -> None:
@@ -31,8 +94,9 @@ class PeriodicSync:
     """fsync ``fileobj`` every ``period`` s until it is closed or ``stop()``; a file with no descriptor (an in-memory
     record) is left alone."""
 
-    def __init__(self, fileobj, period: float = FSYNC_EVERY_S) -> None:
+    def __init__(self, fileobj, period: float = FSYNC_EVERY_S, probe: PauseProbe | None = PROBE) -> None:
         self.errors = 0
+        self._probe = probe
         self.last_error: str | None = None
         self._f = fileobj
         self._period = period
@@ -50,8 +114,12 @@ class PeriodicSync:
         while not self._stop.wait(self._period):
             if getattr(self._f, "closed", False):
                 return
+            t0 = time.monotonic_ns()
             try:
                 os.fsync(self._fd)
+                ms = (time.monotonic_ns() - t0) / 1e6
+                if self._probe is not None and ms >= SLOW_FSYNC_MS:
+                    self._probe.note("fsync", t0, ms)
             except OSError as exc:
                 if getattr(self._f, "closed", False):
                     return  # closed between the look and the call: nothing more to keep

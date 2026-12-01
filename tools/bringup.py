@@ -73,7 +73,7 @@ from forklift_core.mcu_link.messages import (
     valid_after_echo_ms,
 )
 from forklift_core.plant import bench_limits as bl
-from forklift_core.plant.record_sync import PeriodicSync, fsync_dir  # noqa: E402
+from forklift_core.plant.record_sync import PROBE, SLOW_WRITE_MS, PeriodicSync, fsync_dir  # noqa: E402
 from forklift_core.plant import bench_session
 from forklift_core.plant import duty_disarm as dd
 from forklift_core.plant import judgement
@@ -269,13 +269,22 @@ class Bench:
                 for s, c in zip(samples, conns, strict=True)]
 
     def emit(self, row: dict) -> None:
+        t0 = time.monotonic_ns()
         try:
             self.out.write(json.dumps(row, default=str) + "\n")
             self.out.flush()  # to the OS per row; the sync thread puts it on disk (2026-11-30 Jetson resets)
+            ms = (time.monotonic_ns() - t0) / 1e6
+            if ms >= SLOW_WRITE_MS:
+                PROBE.note("write", t0, ms)
+            for p in PROBE.drain():  # the process's pauses since the last row (2026-12-01 diagnosis)
+                self.out.write(json.dumps(p, default=str) + "\n")
+            self.out.flush()
         except (OSError, ValueError):
             self.record_errors += 1
         sync = getattr(self, "_sync", None)
         if sync is None:
+            PROBE.install_gc()
+            PROBE.drain()  # nothing from before this record
             self._sync = sync = PeriodicSync(self.out)
             self._sync_seen = 0
         if sync.errors > self._sync_seen:  # a real fsync failure is a record error, never hidden
@@ -333,7 +342,9 @@ class Bench:
 
     def run_until(self, pred, timeout_s: float, *, every=None, period_s: float = 0.002) -> bool:
         end = time.monotonic() + timeout_s
+        PROBE.loop_start()
         while time.monotonic() < end:
+            PROBE.loop_tick()  # a gap past 30 ms inside one wait is a pause of this process (2026-12-01)
             self.cycle()
             if every is not None:
                 every()
