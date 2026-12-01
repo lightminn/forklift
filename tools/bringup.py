@@ -73,7 +73,7 @@ from forklift_core.mcu_link.messages import (
     valid_after_echo_ms,
 )
 from forklift_core.plant import bench_limits as bl
-from forklift_core.plant.record_sync import PeriodicSync, fsync_dir  # noqa: E402
+from forklift_core.plant.record_sync import PROBE, SLOW_WRITE_MS, PeriodicSync, fsync_dir  # noqa: E402
 from forklift_core.plant import bench_session
 from forklift_core.plant import duty_disarm as dd
 from forklift_core.plant import judgement
@@ -269,18 +269,31 @@ class Bench:
                 for s, c in zip(samples, conns, strict=True)]
 
     def emit(self, row: dict) -> None:
-        try:
-            self.out.write(json.dumps(row, default=str) + "\n")
-            self.out.flush()  # to the OS per row; the sync thread puts it on disk (2026-11-30 Jetson resets)
-        except (OSError, ValueError):
-            self.record_errors += 1
         sync = getattr(self, "_sync", None)
         if sync is None:
+            PROBE.install_gc()
+            PROBE.drain()  # nothing from before this record (Codex pause-probe r1 P2: before its first row)
+            PROBE.loop_start()
             self._sync = sync = PeriodicSync(self.out)
             self._sync_seen = 0
+        t0 = time.monotonic_ns()
+        try:
+            self._write_pauses()  # the process's pauses before this row (2026-12-01 diagnosis)
+            self.out.write(json.dumps(row, default=str) + "\n")
+            self.out.flush()  # to the OS per row; the sync thread puts it on disk (2026-11-30 Jetson resets)
+            ms = (time.monotonic_ns() - t0) / 1e6
+            if ms >= SLOW_WRITE_MS:
+                PROBE.note("write", t0, ms)
+        except (OSError, ValueError):
+            self.record_errors += 1
         if sync.errors > self._sync_seen:  # a real fsync failure is a record error, never hidden
             self.record_errors += sync.errors - self._sync_seen
             self._sync_seen = sync.errors
+
+    def _write_pauses(self) -> None:
+        if PROBE.pending():
+            for p in PROBE.drain():
+                self.out.write(json.dumps(p, default=str) + "\n")
 
     def final_row(self, row: dict) -> bool:
         """The run's final result row (plan 4.4 B2): the earlier rows flushed, then this one in a single unbuffered
@@ -288,6 +301,7 @@ class Bench:
         only when the row is on disk: the caller reports it as ``record_complete``, apart from the verdict, which the
         rows before it decide. Nothing is cut back on a failure (see below)."""
         try:
+            self._write_pauses()  # before the final row, which stays the last one (Codex pause-probe r1 P2)
             self.out.flush()
         except (OSError, ValueError):
             return False
@@ -326,6 +340,7 @@ class Bench:
 
     def cycle(self) -> None:
         now = time.monotonic_ns()
+        PROBE.loop_tick(now)  # every loop that services the link, the drive and hold loops too (Codex P2)
         for e in self.link.service(self.host, now):
             self.emit({"t": "event", "kind": e.kind, "host_ns": now, **{k: str(v) for k, v in e.detail.items()}})
         if self.poll is not None:
