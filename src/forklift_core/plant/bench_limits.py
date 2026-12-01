@@ -166,10 +166,62 @@ def confirmation_phrase(ask: RunAsk) -> str:
 # The bench image ends its USB product string with exactly these tokens (gen_build_info.cmake); the generation names the
 # wire contract it speaks (bench6: BENCH_SET / BENCH_ARM / BENCH_STATE). Any other generation is not this one: it is
 # refused for every run and stays out of gates (judgement.diagnostic_image).
-BENCH_SUFFIX = ("lim=lr1", "bench9")  # bench9: the KTH-invalid bypass bit (plan 4.6 A2), no bench8 fallback
+BENCH_SUFFIX = ("lim=lr1", "bench14")  # bench14: BENCH_SET.drv_cfg, the drivers' TSD/OCP retry or latch (53 bytes); no fallback
 # The checks a BENCH_SET may turn off for one run (firmware drive.h DRIVE_BENCH_*). The stopping side -- overcurrent,
 # current sense, driver faults, STOP/DISARM, command expiry, IWDG, cycle overrun -- has no name and never will.
-BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2}  # kth_invalid: bench9
+BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2,  # kth_invalid: bench9
+                     "progress_watch": 1 << 3,  # bench10: no no_progress end (the stall watch, the wrong way), any axis
+                     "kth_zero": 1 << 4,  # bench10: a KTH 0x0000 frame is the value 0 (M, H)
+                     "driver_fault": 1 << 5}  # bench11: a driver's nFAULT reported, never latched, any axis
+# The bench's defaults (user 2026-11-30: the operator sets axis, mode, duty or cap, time and target; every soft check
+# is off unless asked back on): what a run with no explicit --bench-bypass turns off on each axis. kth_invalid is added
+# for a source-none run on M or H only (a run measured by the KTH needs it: the firmware refuses the pair).
+AUTO_BYPASS = {0: ("progress_watch", "driver_fault"), 1: ("progress_watch", "driver_fault"),
+               2: ("steer_range", "progress_watch", "kth_zero", "driver_fault"),
+               3: ("lift_range", "progress_watch", "kth_zero", "driver_fault")}
+AUTO_HOST_BYPASS = ("enc_stuck", "enc_polarity")  # a wheel's host early stop kinds, on a run not fed back by its MT
+
+
+def auto_bench_bypass(axis: int, source: int, checks_on=()) -> tuple[str, ...]:
+    """The board checks a bench run turns off by default, less those asked back on (``checks_on``)."""
+    names = list(AUTO_BYPASS[axis]) + (["kth_invalid"] if axis >= 2 and source == 0 else [])
+    keep = set(checks_on)
+    return tuple(n for n in names if n not in keep)
+
+
+# A duty run's trapezoid (user 2026-11-30: the Jetson reset when a motor started at duty 0.5): up at RAMP_RATE_PER_S,
+# held, and down again to its end -- never a step to the duty, never a cut from it.
+RAMP_RATE_PER_S = 0.5  # duty a second: 0.5 is reached in 1 s
+RAMP_HANDOVER_S = 0.05  # the tools' last non-zero goes out this long before a run's end (bringup HANDOVER_S)
+
+
+def ramp_time_s(duty: float, seconds: float, asked: float | None = None) -> float:
+    """How long a run of ``duty`` and ``seconds`` takes to reach its duty (and to come down at its end): ``asked``
+    when given (0: no ramp), else |duty| / RAMP_RATE_PER_S; at most half the run, which then is a triangle."""
+    t = abs(float(duty)) / RAMP_RATE_PER_S if asked is None else max(0.0, float(asked))
+    # half of what is actually sent: a short run still reaches its duty before it comes down (Codex trapezoid r1 P2)
+    return min(t, max(0.0, float(seconds) - RAMP_HANDOVER_S) / 2.0)
+
+
+def trapezoid_e4(duty_e4: int, elapsed_s: float, remaining_s: float, ramp_s: float) -> int:
+    """The duty a run sends ``elapsed_s`` after its start and ``remaining_s`` before its last command: up over ``ramp_s``,
+    held, down over ``ramp_s`` (0: the duty throughout). Never zero for a non-zero duty, so the run's first command stays
+    its first non-zero and its end is the board's own zero."""
+    if ramp_s <= 0 or duty_e4 == 0:
+        return duty_e4
+    frac = min(1.0, max(0.0, elapsed_s) / ramp_s, max(0.0, remaining_s) / ramp_s)
+    v = int(round(duty_e4 * frac))
+    return v if v != 0 else (1 if duty_e4 > 0 else -1)
+
+
+def auto_limits(duty: float | None, seconds: float | None) -> tuple[float | None, float | None]:
+    """The run axis's BENCH_SET limits from the run itself (user 2026-11-30: no limit fields): its duty (a hold's cap)
+    rounded up to the wire's 1e-4, and its time plus the tool's margin and half a second, within the board's
+    ceiling. None where the run does not say."""
+    ok = lambda x: x is not None and isinstance(x, (int, float)) and math.isfinite(x)  # noqa: E731
+    dmax = None if not ok(duty) else min(1.0, max(1e-4, math.ceil(abs(float(duty)) * 10000 - 1e-6) / 10000))
+    tmax = None if not ok(seconds) else min(BENCH_TIME_MAX_MS / 1000.0, float(seconds) + TIME_MARGIN_S + 0.5)
+    return dmax, tmax
 # a functional requirement, not a safety check (plan 4.6 decision 2, lead 2026-11-29: say what still works)
 KTH_INVALID_FEEDBACK = ("bench-bypass kth_invalid: a run measured by the KTH (hold, distance stop, measure) needs its "
                         "KTH -- a plain duty run (no stop, hold or measure) can drive with the KTH invalid")
@@ -225,6 +277,18 @@ def any_bench_image(product: str | None) -> bool:
             and toks[-2] == LIMITS_TOKEN and toks[-1].startswith("bench"))
 
 
+def parse_checks_on(text) -> tuple[str, ...]:
+    """Names of default-off checks the operator keeps on (the board's bits and the host's encoder kinds)."""
+    if not text:
+        return ()
+    items = text if isinstance(text, (list, tuple)) else str(text).split(",")
+    names = tuple(dict.fromkeys(str(n).strip() for n in items if str(n).strip()))
+    unknown = [n for n in names if n not in BENCH_BYPASS_BITS and n not in AUTO_HOST_BYPASS]
+    if unknown:
+        raise LimitRefused(f"checks-on: unknown name(s) {unknown}")
+    return names
+
+
 def parse_bench_bypass(text: str | None) -> tuple[str, ...]:
     if not text:
         return ()
@@ -260,6 +324,9 @@ def parse_hold_target(text: str) -> tuple[int, int]:
     return HOLD_TARGETS[word], value
 
 
+HOLD_SLEW_DEFAULT = 1.0  # duty a second (bench12)
+
+
 @dataclass(frozen=True)
 class HoldAsk:
     """A hold run's settings (one BENCH_HOLD, sent again unchanged to extend it). The defaults are the 11-27 measured
@@ -275,6 +342,13 @@ class HoldAsk:
     cap: float = 0.15
     source: int = 1  # bench8 (plan 4.5 A1c): 1 KTH (cpr 4096), 2 MT (the wheel's motor shaft CPR from vehicle.yaml)
     cpr: int = 4096
+    # bench12 (user 2026-11-30): the most the hold's output changes a second, duty/s (0: no limit). 1.0 by default: a
+    # step of the output reset the Jetson, 0.5/s held at duty 0.5, 5/s did not
+    slew: float = HOLD_SLEW_DEFAULT
+
+    @property
+    def slew_e4_per_s(self) -> int:
+        return min(0xFFFF, max(0, int(round(self.slew * 10000))))
 
     @property
     def duty_max_e4(self) -> int:
@@ -307,6 +381,13 @@ def hold_refusal(h: HoldAsk, axis_duty_max_e4: int) -> str | None:
     return None
 
 
+# bench14 (lead 2026-11-30): the drivers' output slew rate a run asks, V/us -> drv_cfg bits 3..2 (CONFIG3.S_SR).
+# 17 is bench13's image default; 6.7 the bench default -- 1.2 heated the drivers (about 4.8 W of switching loss at
+# 2 A), 17 made the KTH angle jump at 2 A on the bench (hold_M_20261130_231907)
+SLEW_CODES = {17.0: 0, 1.2: 1, 6.7: 2, 11.4: 3}
+SLEW_DEFAULT = 6.7
+
+
 @dataclass(frozen=True)
 class BenchAsk:
     """One run's BENCH_SET: the bypass names, and the run axis's duty and time limits (the other axes at the image's
@@ -322,6 +403,14 @@ class BenchAsk:
     mode: int = 1  # BenchMode: 1 duty, 2 hold (bench7)
     hold: HoldAsk | None = None  # bench7: the hold run's settings
     units: dict | None = None  # bench8: an MT run's units as read (MtUnits.record), fixed for the record
+    tsd: str = "retry"  # bench14: the driver's overheat -- "retry" by itself (bench11's) or "latch" until a clear
+    ocp: str = "latch"  # bench14: the driver's overcurrent -- "latch" (the chip's reset) or "retry" by itself
+    slew: float = SLEW_DEFAULT  # bench14: the drivers' output slew rate, V/us (SLEW_CODES)
+
+    @property
+    def drv_cfg(self) -> int:
+        """bench14: BENCH_SET.drv_cfg -- bit 0 TSD latch, bit 1 OCP retry, bits 3..2 the slew (SLEW_CODES)."""
+        return (1 if self.tsd == "latch" else 0) | (2 if self.ocp == "retry" else 0) | (SLEW_CODES[self.slew] << 2)
 
     @property
     def hold_run(self) -> bool:
@@ -514,3 +603,39 @@ def bench_refusal(ask: BenchAsk) -> str | None:
             return "hold: its source must be the run's"
         return hold_refusal(ask.hold, ask.duty_max_e4()[ask.axis])
     return None
+
+
+DRIVER_OK = 0xC0  # a DRV8244 status byte with no fault bit (SLVSG24C table 8-21)
+DRIVER_TSD = 0x02
+
+
+def heat_summary(samples, axis: int) -> dict | None:
+    """bench14 (user 2026-11-30): the heat test's numbers for one run, from its STATE samples (dicts or objects with
+    mode, mcu_time_us, duty_e4, current_ma, driver_status): the seconds from the first driven sample to the run axis's
+    first driver status other than 0xC0 (None if none; ARMED and STOPPING samples, a latch ends the run), the mean and
+    largest current before it (mA, the run axis, driven samples), and the share of those samples from the first
+    driven one on whose status carried TSD. None without a driven sample."""
+    def get(x, k):
+        return x[k] if isinstance(x, dict) else getattr(x, k)
+
+    rows = []
+    for x in samples:
+        mode = get(x, "mode")
+        mode = getattr(mode, "name", mode)
+        if mode in ("ARMED", "STOPPING"):  # a latched driver's status arrives with the STOPPING it causes
+            rows.append((int(get(x, "mcu_time_us")), int(get(x, "duty_e4")[axis]), int(get(x, "current_ma")[axis]),
+                         int(get(x, "driver_status")[axis])))
+    driven = [r for r in rows if r[1] != 0]
+    if not driven:
+        return None
+    t0 = driven[0][0]
+    first = next((r[0] for r in rows if r[0] >= t0 and r[3] != DRIVER_OK), None)
+    before = [r[2] for r in driven if first is None or r[0] < first]
+    after_t0 = [r for r in rows if r[0] >= t0]
+    tsd = sum(1 for r in after_t0 if r[3] & DRIVER_TSD)
+    return {"first_fault_s": None if first is None else round((first - t0) / 1e6, 3),
+            "first_status": None if first is None else next(r[3] for r in rows if r[0] == first),
+            "mean_ma": round(sum(before) / len(before)) if before else None,
+            "max_ma": max(before) if before else None,
+            "tsd_share": round(tsd / len(after_t0), 3) if after_t0 else 0.0,
+            "driven_s": round((driven[-1][0] - t0) / 1e6, 3)}

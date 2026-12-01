@@ -24,7 +24,10 @@ KTH = ("--kth-start-raw", "1000,1000")
 
 
 def hold(**kw):
-    return {**M, "mode": "hold", "seconds": 1.4, "count_sign": 1, "hold": {"target": "here"}, **kw}
+    # the model tests keep the gains they were written for (deadband 12, kd 0); the defaults moved to 30 / 0.02 for
+    # the real M bench motor on 2026-11-30 and are pinned by the unit tests
+    h = {"kd": 0.0, "deadband": 12, **kw.pop("hold", {"target": "here"})}
+    return {**M, "mode": "hold", "seconds": 1.4, "count_sign": 1, "hold": h, **kw}
 
 
 def test_a_here_hold_settles_and_ends_by_its_zero(rig):  # noqa: F811
@@ -112,7 +115,7 @@ def test_a_hold_on_a_stuck_count_ends_by_the_board_and_fails(rig):  # noqa: F811
     """here at raw 16, then the count reads 0x0000 only: the board stops the run itself (kth_zero_suspect); no zero
     or DISARM after its end; verdict 2 failed and verdict 1 fails on the board's cause."""
     c, b, run_until = rig("--kth-start-raw", "16,16", "--kth-zero-at-ms", "M:1500")
-    b.send("bench_run", **hold(seconds=5.0))
+    b.send("bench_run", **hold(seconds=5.0), checks_on=["kth_zero"])  # the 0x0000 judgement kept on
     assert run_until(lambda: b.results, 10.0), b.replies
     res = b.results[-1]
     assert res["stop_reason"] == "kth_zero_suspect" and res["board_cause"] == "kth_zero_suspect", res
@@ -123,12 +126,13 @@ def test_a_hold_on_a_stuck_count_ends_by_the_board_and_fails(rig):  # noqa: F811
                 and r["host_ns"] > end["host_ns"]]
 
 
-def test_a_request_without_its_sign_arms_nothing(rig):  # noqa: F811
+def test_a_request_without_its_sign_takes_plus_one(rig):  # noqa: F811
+    # user 2026-11-30: the sign is +1 unless -1 is picked (it used to be refused)
     c, b, run_until = rig(*KTH)
     rid = b.send("bench_run", **M, duty=0.2, seconds=1.0, stop={"turns": 0.5})
     assert run_until(lambda: rid in b.replies, 2.0)
-    assert b.replies[rid]["t"] == "reject" and "count_sign" in json.dumps(b.replies[rid]), b.replies[rid]
-    assert "BENCH_ARM" not in written_kinds(c)
+    assert b.replies[rid]["t"] == "ack", b.replies[rid]
+    assert run_until(lambda: "BENCH_ARM" in written_kinds(c), 4.0)
 
 
 def test_a_request_during_the_rest_position_is_busy(rig):  # noqa: F811

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The bench console's back end (docs/plans/2026-11-27-bench-console.md 3, 3.1 B1): the operator console served on
-the Jetson for the bench image (``lim=lr1 bench9``), one board writer, the shared lease, STOP and request ledger, and a
+the Jetson for the bench image (``lim=lr1 bench14``), one board writer, the shared lease, STOP and request ledger, and a
 run engine that drives one axis by duty for a time (A1a). Hold, distance stops and the MT source come with B2.
 
 usage: bench_console.py (--device /dev/forklift-mcu [--baud B] | --model PATH) [--host 127.0.0.1] [--port 8765]
@@ -42,7 +42,8 @@ from forklift_core.mcu_link.build_policy import Client  # noqa: E402
 from forklift_core.mcu_link.messages import (  # noqa: E402
     BenchDriveState, BenchRunFlag, BenchStop, FaultFlag, LinkDecoder, Mode, RejectReason, StateFlag,
     valid_after_echo_ms)
-from forklift_core.plant import bench_limits as bl  # noqa: E402
+from forklift_core.plant import bench_limits as bl
+from forklift_core.plant.record_sync import PROBE, SLOW_WRITE_MS, PeriodicSync, fsync_dir  # noqa: E402
 from forklift_core.plant import bench_session as bs  # noqa: E402
 from forklift_core.plant.bringup import Sample  # noqa: E402
 from forklift_core.plant.mcu_host import McuLinkHost  # noqa: E402
@@ -69,7 +70,8 @@ AXES = "LRMH"
 RUN_KINDS = ("BENCH_SET", "BENCH_ARM", "COMMISSION", "BENCH_HOLD")
 BRAKE_NOTICE_S = 1.0  # a STOPPING this long: the brake's end not seen yet, said on the screen (plan 4.4)
 STOPPING_LIKE = (Mode.STOPPING, Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
-MCU_BYPASS = ("steer_range", "lift_range", "kth_invalid")  # the bench9 image's BENCH_SET bits (plan 4.6 A2)
+MCU_BYPASS = ("steer_range", "lift_range", "kth_invalid", "progress_watch", "kth_zero",
+              "driver_fault")  # the bench11 image's BENCH_SET bits
 HOST_BYPASS = ("enc_stuck", "enc_polarity")  # the wheel encoder early stop's kinds, the host's own (plan 2, 4.6)
 STOPPED = (Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
 
@@ -98,6 +100,9 @@ def welcome(epoch: int, product: str | None, units: dict | None = None) -> dict:
                 "media": {}, "provisional_limits": True}}
 
 
+MESSAGES_KEEP = 2000  # bench messages kept in memory (tests read the list; the screen gets them as they go)
+
+
 # --- the run record --------------------------------------------------------------------------------------------------
 class RecordError(Exception):
     pass
@@ -123,19 +128,37 @@ class RunRecord:
             raise OSError(f"no free record directory under {root}")
         self.dir = d
         self._f = open(d / "run.jsonl", "x", encoding="utf-8")
+        self._sync = PeriodicSync(self._f)  # on its own thread: the send loop never waits on the disk (2026-11-30)
+        PROBE.drain()  # pauses from before this run belong to no record
+        fsync_dir(d)  # the record file's entry, then the run directory's own (a power cut in the first seconds)
+        fsync_dir(root)
+        fsync_dir(root.parent)  # a runs root made just now
 
     def emit(self, row: dict) -> None:
+        t0 = time.monotonic_ns()
         try:
+            self._write_pauses()  # the process's pauses before this row (2026-12-01 diagnosis): their own rows
             self._f.write(json.dumps(row, default=str) + "\n")
             self._f.flush()
+            ms = (time.monotonic_ns() - t0) / 1e6
+            if ms >= SLOW_WRITE_MS:
+                PROBE.note("write", t0, ms)
         except (OSError, ValueError) as exc:
             raise RecordError(str(exc)) from exc
+        if self._sync.errors:
+            raise RecordError(f"fsync: {self._sync.last_error}")  # the rows may not survive a power cut
+
+    def _write_pauses(self) -> None:
+        if PROBE.pending():
+            for p in PROBE.drain():
+                self._f.write(json.dumps(p, default=str) + "\n")
 
     def final_row(self, row: dict) -> bool:
         """The run's final result row (plan 4.4 decision 4): the earlier rows flushed, then this one in a single
         unbuffered write and an fsync, never cut back; a torn row is closed with a line end. True only when it is on
         disk (``record_complete``); the verdict in it is the rows before it."""
         try:
+            self._write_pauses()  # before the final row, which stays the last one
             self._f.flush()
             fd = self._f.fileno()
         except (OSError, ValueError):
@@ -162,6 +185,7 @@ class RunRecord:
         os.replace(tmp, self.dir / "result.json")
 
     def close(self) -> None:
+        self._sync.stop()
         try:
             self._f.close()
         except OSError:
@@ -241,6 +265,7 @@ class Ask:
     kind: str = "duty"  # duty | hold | distance | measure (plan 4.4 decision 2)
     source_wire: str = "none"
     advisories: tuple = ()
+    ramp_s: float = 0.0  # the trapezoid's up and down time (every duty run, user 2026-11-30); 0 none
     range_mark: str | None = None
     host_bypass: tuple = ()  # enc_stuck / enc_polarity asked for this wheel (plan 4.6 decision 6)
     ignore: int = 0  # the encoder bits the early stop and verdict 1 leave out (bl.ignored_bits)
@@ -291,23 +316,22 @@ def _bench_fields(msg: dict, axis: int) -> dict:
            "stop_turns": None if turns is None or not mt else float(turns),
            "stop_counts": counts, "measure": kind == "measure" and mt, "source": "mt" if mt else None,
            "hold": None, "hold_kp": None, "hold_ki": None, "hold_kd": None, "hold_deadband": None,
-           "hold_min_duty": None, "count_sign": 1}
+           "hold_min_duty": None, "hold_slew": None, "count_sign": 1}
     if counts is not None and not mt:
         out["source"] = "kth"  # a KTH distance in counts (the CLI's --stop-counts with --source kth)
     cs = msg.get("count_sign")
-    if kind != "duty":
-        # the sign is the operator's, never a default (plan 4.4, independent review P1-2)
-        if isinstance(cs, bool) or not isinstance(cs, int) or cs not in (1, -1):
-            raise Refused(f"count_sign: 1 or -1, required for a {kind} run")
-        out["count_sign"] = int(cs)
-    elif cs is not None and (isinstance(cs, bool) or not isinstance(cs, int) or cs not in (1, -1)):
+    # +1 unless given (user 2026-11-30: no confirmation before a run; the bench measured S = +1 on 2026-11-30)
+    if cs is not None and (isinstance(cs, bool) or not isinstance(cs, int) or cs not in (1, -1)):
         raise Refused("count_sign: 1 or -1")
+    if kind != "duty" and cs is not None:
+        out["count_sign"] = int(cs)
     if kind == "hold":
         target = hold.get("target")
         if not isinstance(target, str):
             raise Refused("hold.target: zero, here, abs:N or rel:N")
         out["hold"] = target
-        for key, name in (("kp", "hold_kp"), ("ki", "hold_ki"), ("kd", "hold_kd"), ("min_duty", "hold_min_duty")):
+        for key, name in (("kp", "hold_kp"), ("ki", "hold_ki"), ("kd", "hold_kd"), ("min_duty", "hold_min_duty"),
+                          ("slew", "hold_slew")):
             v = hold.get(key)
             if v is None:
                 continue
@@ -322,10 +346,30 @@ def _bench_fields(msg: dict, axis: int) -> dict:
             if isinstance(db, bool) or not isinstance(db, int):
                 raise Refused("hold.deadband: an integer count")
             out["hold_deadband"] = db
-        unknown = set(hold) - {"target", "kp", "ki", "kd", "deadband", "min_duty"}
+        unknown = set(hold) - {"target", "kp", "ki", "kd", "deadband", "min_duty", "slew"}
         if unknown:
             raise Refused(f"hold: unknown {sorted(unknown)}")
     return {**out, "kind": kind}
+
+
+def _choice(msg: dict, key: str, allowed: tuple, default: str) -> str:
+    """bench14: one of ``allowed`` (absent: ``default``)."""
+    v = msg.get(key, default)
+    if v is None:
+        return default
+    if not isinstance(v, str) or v not in allowed:
+        raise Refused(f"{key}: one of {', '.join(allowed)}")
+    return v
+
+
+def _slew(msg: dict) -> float:
+    """bench14: the drivers' slew rate, one of bl.SLEW_CODES (absent: bl.SLEW_DEFAULT)."""
+    v = msg.get("slew")
+    if v is None:
+        return bl.SLEW_DEFAULT
+    if not _finite(v) or float(v) not in bl.SLEW_CODES:
+        raise Refused(f"slew: one of {', '.join(str(x) for x in sorted(bl.SLEW_CODES))} V/us")
+    return float(v)
 
 
 def parse_run(msg: dict) -> Ask:
@@ -350,6 +394,12 @@ def parse_run(msg: dict) -> Ask:
     # encoder kinds out of the early stop -- both through the CLI's own rules (L/R only, never an MT feedback run)
     mcu_names = [n for n in bypass if n in MCU_BYPASS]
     host_names = [n for n in bypass if n in HOST_BYPASS]
+    # user 2026-11-30: with no explicit bypass list every soft check of the run axis is off (the CLI's own defaults);
+    # checks_on names those the operator keeps on
+    try:
+        checks_on = bl.parse_checks_on(msg.get("checks_on"))
+    except bl.LimitRefused as exc:
+        raise Refused(str(exc)) from None
     absent = msg.get("absent", [])
     if not isinstance(absent, list) or not all(a in tuple(AXES) for a in absent):
         raise Refused("absent: a list of axis letters")
@@ -374,13 +424,18 @@ def parse_run(msg: dict) -> Ask:
     ns = argparse.Namespace(
         cmd="commission", axis=axis_name, duty=duty,
         seconds=_num(msg, "seconds", required=True), window=window, bypass=",".join(host_names) or None,
-        bench_bypass=",".join(mcu_names),  # never None: every run builds its BenchAsk (the same limits for [] and none)
+        bench_bypass=",".join(mcu_names),  # "" = the bench defaults (every soft check off); never None: a BenchAsk
+        checks_on=",".join(checks_on) or None,
         bench_duty_max=_num(msg, "bench_duty_max", required=False),
         bench_time_max=_num(msg, "bench_time_max", required=False),
         power_switch_in_hand=_flag(msg, "power_switch_in_hand"), wheels_lifted=_flag(msg, "wheels_lifted"),
         vcc_watched=_flag(msg, "vcc_watched"), synthetic=False, single_axis=False, motor_detached=False,
-        sensorless=False, profile_tri=None, scenario=None, limit_s=None, stop_grace_ms=None, disarm_delay_ms=0, **b2)
+        sensorless=False, profile_tri=None, scenario=None, limit_s=None, stop_grace_ms=None, disarm_delay_ms=0,
+        tsd=_choice(msg, "tsd", ("retry", "latch"), "retry"), ocp=_choice(msg, "ocp", ("latch", "retry"), "latch"),
+        slew=_slew(msg),
+        **b2)
     seen = msg.get("units_seen")
+    units_moved = False
     if seen is not None and kind != "duty" and b2.get("source") == "mt":
         # the screen derived its wheel turn and its one-count check from the units the console gave it at the start;
         # the run reads vehicle.yaml again -- never a stop the operator did not see (Codex A1c-3 r1 P2-2). Judged
@@ -389,26 +444,22 @@ def parse_run(msg: dict) -> Ask:
             now_units = bringup._mt_units(axis).record()
         except bringup.Refused as exc:
             raise Refused(str(exc)) from None
-        if seen != now_units:
-            raise Refused(f"units_changed: vehicle.yaml's {axis_name} units changed since the console started "
-                          f"(screen {seen}, now {now_units}); restart the console so the screen gets them")
+        units_moved = seen != now_units  # recorded and shown, never refused (user 2026-11-30)
     try:
         run, _profile, names = bringup._check_commission_args(ns)
         bench = bringup._bench_ask(ns)
     except bringup.Refused as exc:
         raise Refused(str(exc)) from None
-    large = bl.is_large(run)
-    if large and large_confirm != bl.confirmation_phrase(run):
-        raise Refused(f"large run: large_confirm must be exactly {bl.confirmation_phrase(run)!r}")
+    large = bl.is_large(run)  # recorded; no retyped confirmation on the bench (user 2026-11-30)
+    # the host's encoder early-stop kinds the run leaves out: as asked, or the bench defaults the CLI filled in
+    host_auto = [n for n in (ns.bypass or "").split(",") if n] if ns.bypass else list(host_names)
     range_off = (axis == 2 and "steer_range" in bench.names) or (axis == 3 and "lift_range" in bench.names)
     advisories = []
     if kind == "distance" and abs(duty) > bl.HIGH_DUTY_DISTANCE:
         advisories.append("high_duty_distance_unverified")  # shown and recorded, never refused (lead 2026-11-28)
-    if seen is not None and bench.source == bl.MT_SOURCE and seen != bench.units:
-        # and again against the units the run was actually built with: the file may change between the two reads
-        # (Codex A1c-3 r3 P2)
-        raise Refused(f"units_changed: vehicle.yaml's {axis_name} units changed since the console started "
-                      f"(screen {seen}, now {bench.units}); restart the console so the screen gets them")
+    if units_moved or (seen is not None and bench.source == bl.MT_SOURCE and seen != bench.units):
+        # the screen's derived wheel turn used other units than the run: said and recorded, the run goes on its own
+        advisories.append("units_changed")
     if "kth_invalid" in bench.names:
         # the written physical premises (plan 4.6 decision 8): shown before the start and recorded, never refused
         advisories.append("kth_invalid_bypassed")
@@ -418,6 +469,12 @@ def parse_run(msg: dict) -> Ask:
         advisories.append("mt_signal_unverified")  # MT not fitted: counts, not a verified wheel motion (plan 4.5 A1c)
         if bench.count_sign == -1:
             advisories.append("count_sign_against_board_encoder_sign")
+    ramp_off = msg.get("ramp_off", False)
+    if not isinstance(ramp_off, bool):
+        raise Refused("ramp_off: true or false")
+    ramp_asked = msg.get("ramp_s")
+    if ramp_asked is not None and (not _finite(ramp_asked) or ramp_asked < 0):
+        raise Refused("ramp_s: a number, 0 or more")  # never read as 0 (full duty at once: Codex trapezoid r1 P2)
     same_setup = msg.get("same_setup_as_bundle", False)
     if not isinstance(same_setup, bool):
         raise Refused("same_setup_as_bundle: true or false")
@@ -426,7 +483,11 @@ def parse_run(msg: dict) -> Ask:
     wire = {bl.KTH_SOURCE: "kth", bl.MT_SOURCE: "mt"}.get(bench.source, "none")
     return Ask(axis, run, bench, tuple(names), window, range_off, large, source, setup, tuple(absent), kind=kind,
                source_wire=wire if kind != "duty" else "none", advisories=tuple(advisories), range_mark=mark,
-               host_bypass=tuple(host_names), ignore=int(bl.ignored_bits(tuple(host_names), axis)))
+               host_bypass=tuple(host_auto), ignore=int(bl.ignored_bits(tuple(host_auto), axis)),
+               # the start ramp on a steering or lift duty run (user 2026-11-30); off only from 고급
+               # the trapezoid on every duty run, never a hold (the firmware's control); 고급's time or 0
+               ramp_s=0.0 if kind == "hold" or ramp_off else bl.ramp_time_s(
+                   run.duty, run.seconds, None if ramp_asked is None else float(ramp_asked)))
 
 
 # --- the run engine ---------------------------------------------------------------------------------------------------
@@ -455,6 +516,7 @@ class Run:
     bench_taken: dict | None = None
     prep_seq: int | None = None
     drive_start_ns: int | None = None
+    ramp_t0: int | None = None  # the start ramp's clock (None before the first command, -1 until the first refresh)
     drive_end_ns: int | None = None
     last_send_ns: int = 0
     zero_seqs: list = field(default_factory=list)  # every stop zero queued, with the echo time it carried
@@ -477,6 +539,7 @@ class Run:
     faults_at_drive: int = 0
     nonzero_written: bool = False
     peak_current_ma: list = field(default_factory=lambda: [0, 0, 0, 0])
+    heat_rows: list = field(default_factory=list)  # bench14: this arming's STATEs, for the heat summary
     # B2 (plan 4.4 decision 3)
     pairs: list = field(default_factory=list)  # (mcu_time_us, Mode, BenchState) of every pair while the run is on
     idents: list = field(default_factory=list)  # (boot_id, arm_gen) of each
@@ -547,7 +610,7 @@ class BenchConsole:
         self.arbiter.on_disarm = self._on_shared_disarm
         self.channels = BenchChannels()
         self.link = BenchLink(self.arbiter, self.channels)
-        self.host = McuLinkHost(bringup.COMMISSION_HOST_CFG, client=Client.BRINGUP, commission=True,
+        self.host = McuLinkHost(bringup.BENCH_HOST_CFG, client=Client.BRINGUP, commission=True,
                                 log=self._host_log, on_state=self._on_state,
                                 initial_seq=secrets.randbelow(0x10000) if initial_seq is None else initial_seq)
         self.dev = device
@@ -630,6 +693,8 @@ class BenchConsole:
             self._emit(r, {**state_row(Sample(received_ns, st)), "conn": self.rx_conn})
             if r.arm_ident is not None and (st.boot_id, st.arm_gen) == r.arm_ident:
                 r.last_state = st  # this arming's latest accepted STATE, kept across a loss (verdict 1)
+                r.heat_rows.append({"mode": st.mode.name, "mcu_time_us": st.mcu_time_us, "duty_e4": st.duty_e4,
+                                    "current_ma": st.current_ma, "driver_status": st.driver_status})
             if r.first_seq is not None and r.bench_start is None:
                 r.evidence.append(("state", st, None, received_ns, self.rx_conn))
             r.peak_current_ma = [max(a, abs(int(b))) for a, b in zip(r.peak_current_ma, st.current_ma)]
@@ -920,6 +985,10 @@ class BenchConsole:
             # the cycle start's longer validity
             now = int(self.clock())
         self._observe(now)
+        if self.run is None:
+            # the engine reads new STATEs only while a run is on: idle ones are dropped, so a console left running
+            # (the Jetson service, 2026-12-01) neither grows nor hands a run's first check samples from before it
+            self.new_states.clear()
         if self.run is not None:
             self._step(self.run, now)
         if self.clear is not None:
@@ -938,6 +1007,8 @@ class BenchConsole:
 
     def _put(self, msg: dict) -> None:
         self.messages.append(msg)
+        if len(self.messages) > MESSAGES_KEEP * 2:
+            del self.messages[:-MESSAGES_KEEP]  # the newest kept: a console left running never grows (2026-12-01)
         self.channels.put(None, msg)
 
     def _device_event(self, e, now: int) -> None:
@@ -1025,7 +1096,9 @@ class BenchConsole:
         """The first value of a steering or lift sample outside the user's window (range on), None if none (the CLI's
         inclusive bounds)."""
         a = r.ask
-        if a.axis < 2 or a.range_off:
+        # a window given stops the run whether the range is bypassed or not, as the CLI's (Codex r1 P2-3); none, no
+        # window stop (user 2026-11-30)
+        if a.axis < 2 or a.window is None:
             return None
         kinv = "kth_invalid" in a.bench.names  # plan 4.6 decision 5: NaN skipped, a finite value keeps its bounds
         for st, _rx in states:
@@ -1120,7 +1193,7 @@ class BenchConsole:
                 self._refuse(r, "previous_result_not_recorded", now)
                 return
         a = r.ask
-        if a.axis >= 2 and not a.range_off:
+        if a.axis >= 2 and a.window is not None:
             v = st.steering_rad if a.axis == 2 else st.lift_m
             if bs.window_stop(v, a.window, kth_invalid_bypass="kth_invalid" in a.bench.names,
                               range_off=False) is not None:
@@ -1152,10 +1225,12 @@ class BenchConsole:
         taken = (w is not None and w[0] == "BENCH_SET" and rx is not None and w[1] <= rx
                  and st.mcu_time_us > r.set_echo_us and st.last_rx_seq == r.set_seq
                  and st.reject_reason == RejectReason.NONE)
-        if not taken:
+        # bench14: a SET that changes the drivers' CONFIG1 (or finds one holding nFAULT) re-initialises them first
+        ready = st is not None and bool(st.flags & StateFlag.DRIVERS_READY)
+        if not (taken and ready):
             if self._over(r, now, SET_WAIT_S):
                 why = st.reject_reason.name if st is not None else None
-                self._refuse(r, f"bench_set_not_taken:{why}", now)
+                self._refuse(r, "drivers_not_ready_after_set" if taken else f"bench_set_not_taken:{why}", now)
             return
         self._emit(r, {"t": "bench_set_sent", "seq": r.set_seq, "run_id": r.run_id,
                        "bypass": list(r.ask.bench.names), "duty_max_e4": list(r.ask.bench.duty_max_e4()),
@@ -1248,7 +1323,7 @@ class BenchConsole:
             blocked = self.host.request_bench_hold(r.run_id, a.axis, a.bench.hold, a.bench.count_sign, expires, now)
             kind = "BENCH_HOLD"
         else:
-            blocked = self.host.commission(a.axis, int(round(a.run.duty * 10000)), expires, now)
+            blocked = self.host.commission(a.axis, self._duty_now(r, now), expires, now)
             kind = "COMMISSION"
         if blocked is not None:
             r.aborted = r.aborted or "bench_start_not_queued"
@@ -1349,9 +1424,24 @@ class BenchConsole:
                 queued = self.host.request_bench_hold(r.run_id, a.axis, a.bench.hold, a.bench.count_sign, expires,
                                                       now)
             else:
-                queued = self.host.commission(a.axis, int(round(a.run.duty * 10000)), expires, now)
+                queued = self.host.commission(a.axis, self._duty_now(r, now), expires, now)
             if queued is None:
                 r.last_send_ns = now
+
+    def _duty_now(self, r: "Run", now: int) -> int:
+        """The duty this run sends now: its own on a trapezoid -- up, held, down to its last command (2026-11-30)."""
+        e4 = int(round(r.ask.run.duty * 10000))
+        until = r.send_until_ns if r.send_until_ns is not None else now
+        # a distance run is cut by the board at its distance: it ramps up only (no ramp-down against its time)
+        remaining = float("inf") if r.ask.kind == "distance" else (until - now) / 1e9
+        if r.ramp_t0 is None:
+            # the first command (±1); the clock starts one send period before the first refresh, so a delayed first send
+            # or a distance run's wait for its first answer never turns into a step (Codex ramp r1 P2-2)
+            r.ramp_t0 = -1
+            return bl.trapezoid_e4(e4, 0.0, remaining, r.ask.ramp_s)
+        if r.ramp_t0 == -1:
+            r.ramp_t0 = now - int(SEND_EVERY_S * 1e9)
+        return bl.trapezoid_e4(e4, (now - r.ramp_t0) / 1e9, remaining, r.ask.ramp_s)
 
     def _end(self, r: Run, now: int) -> None:
         """The run's own end: one zero (the board stops itself, contract 8.3), then the stop rule's wait."""
@@ -1615,6 +1705,9 @@ class BenchConsole:
                   "bypass_host_asked": list(r.ask.host_bypass),
                   "not_for_gate": True, "physical_setup": r.ask.physical_setup,
                   "peak_current_ma": list(r.peak_current_ma),  # from the run's own STATEs, not the screen stream
+                  # bench14 (user 2026-11-30): the heat test's numbers and the drivers' handling asked
+                  "heat": bl.heat_summary(r.heat_rows, r.ask.axis), "tsd": r.ask.bench.tsd, "ocp": r.ask.bench.ocp,
+                  "slew": r.ask.bench.slew,
                   "final": None if p is None else {"mode": p.mode.name, "duty_e4": list(p.duty_e4)},
                   "kind": r.ask.kind, "board_cause": r.board_cause, "source": r.ask.source_wire,
                   "units": r.ask.bench.units,  # an MT run's units as read (None otherwise)
@@ -1888,7 +1981,9 @@ class BenchConsole:
                      "current_ma": list(st.current_ma), "driver_status": [f"{b:02X}" for b in st.driver_status],
                      "fault_flags": [f.name for f in FaultFlag if f in st.fault_flags],
                      "reject_reason": st.reject_reason.name, "steering_rad": steer, "lift_m": lift,
-                     "invalid": invalid, "wheel_count": [st.wheel_count_left, st.wheel_count_right]}
+                     "invalid": invalid, "wheel_count": [st.wheel_count_left, st.wheel_count_right],
+                     # bench14: a SET's re-initialisation, or a hot driver it waits on (Codex bench14 P3)
+                     "drivers_ready": bool(st.flags & StateFlag.DRIVERS_READY)}
         bench = None
         if bst is not None:
             bench = {"run_id": bst.run_id, "drive_state": bst.drive_state.name, "result_run_id": bst.result_run_id,
@@ -2102,8 +2197,11 @@ def main(argv=None) -> int:
         print(json.dumps({"t": "started", "port": port, "product": product, "runs_root": str(console.runs_root),
                           "console_lan": bool(args.console_lan)}), flush=True)
         end = None if args.duration_s is None else time.monotonic() + args.duration_s
+        PROBE.install_gc()  # 2026-12-01: garbage collections past 5 ms go into the run's record as pauses
+        PROBE.loop_start()
         try:
             while (end is None or time.monotonic() < end) and not stop_asked["v"]:
+                PROBE.loop_tick()
                 console.cycle()
                 time.sleep(CYCLE_S)
         except KeyboardInterrupt:

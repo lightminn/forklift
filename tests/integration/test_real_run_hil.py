@@ -30,6 +30,9 @@ pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tests" / "integration"))
+import rt_evidence  # noqa: E402
+
 HIL_YAML = REPO / "config/real/s10a_hil.yaml"
 ARMED, STOPPING, DISARMED = 2, 3, 1
 WHEEL_TAU_S, MODEL_GAP_S, STOP_GRACE_S = 0.05, 0.005, 0.100  # plant.h, design 2, mcu_model --stop-grace-ms default
@@ -240,6 +243,7 @@ def again(fn, base: Path, attempts=3):
             seen.append(str(err))
             (base / f"run{k}" / "observed.txt").write_text(str(err) + "\n")
             print(f"observed_only run{k}: {err}")
+            rt_evidence.retry("observed_only", final=k == attempts - 1, run=k, why=str(err)[:300])
     pytest.fail(f"observed_only on every run: {seen}")
 
 

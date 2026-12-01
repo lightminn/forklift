@@ -14,6 +14,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 from test_bringup_tool import mcu_model  # noqa: E402,F401,I001 -- the module-scoped model build
 from test_teleop_bridge import Run  # noqa: E402
+import rt_evidence  # noqa: E402
 
 PROFILE = {"schema": "drive_profile/1", "name": "straight", "load": "empty", "segments": [
     {"label": "presteer", "presteer_kappa_inv_m": 0.0},
@@ -59,7 +60,8 @@ def trial(r, *, teleop, until, expect, stall_once=False):
     retried. Returns (result, the gate voids retried). ``stall_once`` stops cycling for 0.6 s in the first drive
     to make a gate fire (the recovery's own test)."""
     retried = []
-    for _ in range(ATTEMPTS):
+    for attempt in range(ATTEMPTS):
+        injected = False
         if r.b.profile.state != "idle":
             r.cycles(50, teleop={"speed_ratio": 0.0, "deadman": False}, until=lambda rec: r.b.profile.state == "idle")
         if r.b.arbiter.mode == "STOPPED":
@@ -71,12 +73,17 @@ def trial(r, *, teleop, until, expect, stall_once=False):
         assert start(r) is None
         if stall_once and not retried:
             r.cycles(400, teleop=teleop, until=lambda rec: r.b.profile.moving and r.b.profile.s_m > 0.02)
+            # the trial still running, nothing ended yet, when the stall starts: a void now is the injection's (the
+            # stall itself is applied as before, whatever the distance reached)
+            injected = r.b.profile.state == "running" and r.b.profile.result is None
             time.sleep(0.6)  # nothing cycles: the STATE, the command and the lease age past their gates
         r.cycles(500, teleop=teleop, until=lambda rec: until(rec) or r.b.profile.state == "zeroing")
         result = r.b.profile.result
         if result is None or result.startswith(expect) or not result.startswith(GATE_VOIDS):
             return result, retried
         retried.append(result)
+        if not injected:  # a void by the stall this test injected is its own, not the load's
+            rt_evidence.retry("gate_void", final=attempt == ATTEMPTS - 1, result=result, expected=expect)
     return r.b.profile.result, retried
 
 

@@ -27,7 +27,7 @@ import bench_console  # noqa: E402
 from real_mcu_link import BenchTtyLink  # noqa: E402
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
 
-BENCH5 = "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench9"  # what the bench9 model says
+BENCH5 = "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench14"  # what the bench9 model says
 
 
 class PtyDevice:
@@ -270,12 +270,8 @@ def test_a_bench_stop_before_the_arm_cancels_with_nothing_armed(rig):
     (dict(mode="hold"), "hold: an object"),
     (dict(axis="L", source="kth"), "mt for a wheel"),  # A1c-3: a wheel's measured source is MT, never KTH
     (dict(stop={"turns": 1}, count_sign=1, source="none"), "distance: source mt"),
-    (dict(stop={"counts": 100}), "count_sign"),  # an MT distance never takes a default sign
     (dict(power_switch_in_hand="true"), "power_switch_in_hand: true or false"),
-    (dict(power_switch_in_hand=False), "power switch"),
     (dict(absent=["L"]), "absent"),
-    (dict(duty=0.5, seconds=0.6), "large run"),
-    (dict(axis="M", duty=0.12, seconds=1.0), "--window"),
 ])
 def test_refusals_before_anything_is_sent(rig, fields, why):
     c, b, run_until = rig()

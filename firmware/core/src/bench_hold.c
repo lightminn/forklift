@@ -106,11 +106,35 @@ bool bench_hold_same(const bench_hold *h, const link_bench_hold *c)
            a->target_kind == c->target_kind && a->target_value == c->target_value && a->cpr == c->cpr &&
            memcmp(&a->kp, &c->kp, sizeof a->kp) == 0 && memcmp(&a->ki, &c->ki, sizeof a->ki) == 0 &&
            memcmp(&a->kd, &c->kd, sizeof a->kd) == 0 && a->deadband_counts == c->deadband_counts &&
-           a->duty_max_e4 == c->duty_max_e4 && a->min_duty_e4 == c->min_duty_e4 && a->sign == c->sign;
+           a->duty_max_e4 == c->duty_max_e4 && a->min_duty_e4 == c->min_duty_e4 && a->sign == c->sign &&
+           a->slew_e4_per_s == c->slew_e4_per_s;
 }
 
+static float hold_law(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t, float dt_s);
+
+/* bench12: the controller's output changes at most slew_e4_per_s a second (0: as the law gives it); a sample the law
+   cannot use (no count, a loss, a non-finite state) still cuts the output at once */
 float bench_hold_control(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t,
                          float dt_s)
+{
+    float u = hold_law(h, usable, trusted_new, trust_cum, trust_t, dt_s);
+    if (!usable || !isfinite(u)) {
+        h->last_u = 0.0f;
+        return 0.0f;
+    }
+    if (h->cfg.slew_e4_per_s != 0u && dt_s > 0.0f) {
+        float step = (float)h->cfg.slew_e4_per_s / 10000.0f * dt_s;
+        if (u > h->last_u + step) {
+            u = h->last_u + step;
+        } else if (u < h->last_u - step) {
+            u = h->last_u - step;
+        }
+    }
+    h->last_u = u;
+    return u;
+}
+
+static float hold_law(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t, float dt_s)
 {
     if (!usable) {
         return 0.0f; /* a tentative 0x0000, no count or a loss: no output and no state update (decision 5) */
@@ -138,13 +162,13 @@ float bench_hold_control(bench_hold *h, bool usable, bool trusted_new, uint32_t 
     float integ = h->integ + c->ki * er * dt_s;
     if (!isfinite(integ) || !isfinite(h->rate)) {
         h->integ = 0.0f; /* checked before the clamp turns an infinity into the cap (Codex A1b-2a round 1) */
-        return 0.0f;
+        return NAN;      /* bench12: the wrapper cuts at once, never slews down (Codex bench12 r1 P2) */
     }
     integ = integ > cap ? cap : (integ < -cap ? -cap : integ);
     float q = c->kp * er + integ - c->kd * h->rate;
     if (!isfinite(q)) {
         h->integ = 0.0f;
-        return 0.0f;
+        return NAN; /* bench12: cut at once */
     }
     h->integ = integ;
     float min = (float)c->min_duty_e4 / 10000.0f;

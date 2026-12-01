@@ -85,6 +85,7 @@ typedef struct {
     uint16_t duty_max_e4[4];
     uint32_t time_ms[4];
     int32_t stop_counts;
+    uint8_t drv_cfg; /* bench14: the drivers' fault handling for this run (DRIVE_BENCH_DRV_*), appended */
 } link_bench_set;
 
 typedef struct {
@@ -107,6 +108,9 @@ typedef struct {
     float kp, ki, kd;
     uint16_t deadband_counts, duty_max_e4, min_duty_e4;
     int8_t sign;
+    /* bench12 (user 2026-11-30): the most the hold's output may change in a second, duty e4/s (0: no limit) -- a step
+       of the controller's output reset the Jetson through the mainboard's 19 V */
+    uint16_t slew_e4_per_s;
 } link_bench_hold;
 
 /* Sent right after its STATE (header seq pair_seq), as one write. Ages in ms, 0xFFFF = none yet. */

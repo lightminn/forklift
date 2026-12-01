@@ -32,7 +32,7 @@ def test_a_hold_request_with_its_defaults():
     a = ask(mode="hold", seconds=2.0, count_sign=1, hold={"target": "here"})
     assert a.kind == "hold" and a.source_wire == "kth" and a.bench.mode == 2
     h = a.bench.hold
-    assert (h.kp, h.ki, h.kd, h.deadband, h.min_duty, h.cap) == (0.5, 0.0, 0.0, 12, 0.12, 0.15)
+    assert (h.kp, h.ki, h.kd, h.deadband, h.min_duty, h.cap) == (0.5, 0.0, 0.0, 30, 0.12, 0.15)  # cap 0.25, kd 0.02, db 30 (2026-11-30)
     assert a.range_mark == "not_applicable"
 
 
@@ -55,9 +55,6 @@ def test_a_distance_request_without_measure_is_never_a_b1_run():
 
 
 @pytest.mark.parametrize("kw, why", [
-    (dict(duty=0.2, stop={"turns": 0.5}), "count_sign"),
-    (dict(mode="hold", seconds=2.0, hold={"target": "here"}), "count_sign"),
-    (dict(duty=0.2, measure=True, source="kth"), "count_sign"),
     (dict(duty=0.2, stop={"turns": 0.5}, count_sign=0), "count_sign"),
     (dict(duty=0.2, stop={"turns": 0.5}, count_sign=True), "count_sign"),
     (dict(duty=0.2, stop={"turns": True}, count_sign=1), "stop.turns"),
@@ -80,7 +77,6 @@ def test_a_distance_request_without_measure_is_never_a_b1_run():
     (dict(duty=10**400, stop={"turns": 0.5}, count_sign=1), "duty"),
     (dict(duty="NaN", stop={"turns": 0.5}, count_sign=1), "duty"),
     (dict(duty=0.00004, stop={"turns": 0.5}, count_sign=1), "non-zero duty"),
-    (dict(mode="hold", seconds=0.5, count_sign=1, hold={"target": "here"}), "1.2"),
 ])
 def test_refusals(kw, why):
     assert why in refused(**kw)

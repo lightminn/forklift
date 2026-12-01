@@ -3,14 +3,36 @@
 // both (and their handlers) on any other welcome or a disconnect, draws, and sends through the controller. The big
 // STOP is the shared one (pressStop): the bench screen adds only its own requests.
 
-import { AXES, BYPASS, DEFAULT_SOURCE, HOLD_TARGETS, adviceKey, advice, bypassChips, bypassClearedOnChange,
+import { AXES, BYPASS, DEFAULT_SOURCE, DRV_DEFAULTS, HOLD_SECONDS_DEFAULT, HOLD_TARGETS, OCP_CHOICES, RUN_DEFAULTS,
+  SLEW_CHOICES, TSD_CHOICES, adviceKey, advice, bypassChips, heatLine, timeSlot,
+  bypassClearedOnChange, runNote, shouldTakeLease, startBlocked,
   clearView, clearedOnChange,
-  fieldState, largePhrase, rangeMarkBefore, restWords, resultView, runKind, targetsInWindow, units,
+  fieldState, rangeMarkBefore, restWords, resultView, runKind, targetsInWindow, units,
   wheelTurns } from "./bench.js";
 import { BENCH_TEXT as T, benchDetailText } from "./profile.js";
 
 const VIEW = "bench";
 let mounted = null; // {rail, page, abort}
+// the operator released the lease by hand: the page waits for the operator's own take (Codex auto-lease r1 P2-1)
+let leaseReleased = false;
+let leaseManualMs = null; // a take by hand counts as the page's own ask: never a second request beside it (r2 P2-2)
+function lastAsk(a, b) {
+  if (a === null) return b;
+  return b === null ? a : Math.max(a, b);
+}
+
+export function noteLeaseButton(hadLease, nowMs = Date.now()) {
+  leaseReleased = hadLease;
+  if (!hadLease) leaseManualMs = nowMs;
+}
+// the board output limit a steering or lift run starts with: 0.2 (the M bench motor starts negative between 0.15 and
+// 0.2, 2026-11-30 record); a wheel's stays empty (the image's own). Changed freely, never confirmed (user 2026-11-30)
+// the hold's output cap a steering or lift hold starts with: 0.25, past the M bench motor's cogging at 0.12-0.15
+// (2026-11-30 gui_1130d, 11-27 '0.12 sticks, 0.20 smooth'); the board limit above leaves it room. A wheel's stays empty
+// (the back end's 0.15). No minimum output is set: a 0.2 floor kicks every small correction (the 0.2 oscillation that
+// latched TSD on 2026-11-30)
+export const HOLD_CAP_DEFAULT = { L: "0.15", R: "0.15", M: "0.15", H: "0.15" }; // the M bench tune (2026-11-30)
+// a hold's output cap on every axis, 0.25 (user 2026-11-30); the board's limits follow the run (no limit fields)
 
 const el = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -37,6 +59,7 @@ function buildPage() {
   const bypassRow = el("div", { class: "bn-row", id: "bn-bypass", "aria-label": T.bypassSession },
     el("span", { class: "hint", text: T.bypassSession }),
     ...Object.keys(BYPASS).map((n) => check(`bn-bp-${n}`, T.bypass[n])));
+  // what the operator does not need to touch (user 2026-11-30): folded by default
   const setup = el("select", { id: "bn-setup", "aria-label": T.physicalSetup[""] },
     ...Object.entries(T.physicalSetup).map(([v, t]) => el("option", { value: v, text: t })));
   return el("section", { class: "page bench", id: "v-bench", "data-view-panel": VIEW, hidden: true },
@@ -50,18 +73,20 @@ function buildPage() {
     el("div", { class: "bn-grid" },
       el("div", { class: "bn-col" },
         el("div", { class: "bn-row" }, axisSel, sourceSel, modeSel),
-        el("div", { class: "bn-row" }, num("bn-duty", "출력(듀티)", "0.01"), num("bn-seconds", "시간 s", "0.1"),
-          num("bn-duty-max", "보드 출력 한도(선택)", "0.01"), num("bn-time-max", "보드 연속 출력 한도 s(선택)", "0.1")),
-        el("div", { class: "bn-row", id: "bn-window-row" }, num("bn-win-lo", "창 아래", "0.01"),
-          num("bn-win-hi", "창 위", "0.01"), el("span", { class: "hint", id: "bn-win-unit" })),
+        el("div", { class: "bn-row" }, num("bn-duty", "출력(듀티)", "0.01"), num("bn-seconds", "시간 s", "0.1")),
+        // bench14 (user 2026-11-30): the overheat's handling and the slew rate, in sight; the overcurrent's under 고급
+        el("div", { class: "bn-row" },
+          el("label", { class: "bn-field" }, el("span", { text: T.tsd.label }),
+            el("select", { id: "bn-tsd", "aria-label": T.tsd.label },
+              ...TSD_CHOICES.map((v) => el("option", { value: v, text: T.tsd[v] })))),
+          el("label", { class: "bn-field" }, el("span", { text: T.slew.label }),
+            el("select", { id: "bn-slew", "aria-label": T.slew.label },
+              ...SLEW_CHOICES.map((v) => el("option", { value: String(v), text: T.slew[String(v)] }))))),
         el("div", { class: "bn-row", id: "bn-hold-row", hidden: true },
           el("label", { class: "bn-field" }, el("span", { text: T.hold.target }),
             el("select", { id: "bn-hold-target", "aria-label": T.hold.target },
               ...["", ...HOLD_TARGETS].map((t) => el("option", { value: t, text: T.hold.targets[t] })))),
-          num("bn-hold-value", T.hold.value, "1"), num("bn-hold-cap", `${T.hold.cap}(선택)`, "0.01"),
-          num("bn-hold-kp", T.hold.kp, "0.1"),
-          num("bn-hold-ki", T.hold.ki, "0.1"), num("bn-hold-kd", T.hold.kd, "0.01"),
-          num("bn-hold-db", T.hold.deadband, "1"), num("bn-hold-min", T.hold.minDuty, "0.01")),
+          num("bn-hold-value", T.hold.value, "1"), num("bn-hold-cap", T.hold.cap, "0.01")),
         el("div", { class: "hint", id: "bn-hold-hint", hidden: true }, el("div", { text: T.hold.defaults }),
           el("div", { class: "warn", text: T.hold.kdNote })),
         el("div", { class: "bn-row", id: "bn-stop-row", hidden: true },
@@ -71,23 +96,30 @@ function buildPage() {
           el("span", { class: "hint", id: "bn-stop-wheel" }),
           check("bn-measure", T.measureOnly)),
         el("div", { class: "bn-row", id: "bn-sign-row", hidden: true },
-          el("select", { id: "bn-count-sign", "aria-label": T.countSign[""] },
-            // an explicit order: an object puts integer-like keys ("1") before "" (the required, empty choice)
-            ...["", "1", "-1"].map((v) => el("option", { value: v, text: T.countSign[v] }))),
+          el("select", { id: "bn-count-sign", "aria-label": "센서 방향" },
+            // +1 first, the default (user 2026-11-30); an explicit order (an object puts "-1" after "1" anyway)
+            ...["1", "-1"].map((v) => el("option", { value: v, text: T.countSign[v] }))),
           check("bn-same-setup", T.sameSetup),
           el("span", { class: "chip", id: "bn-range-mark", hidden: true })),
         el("div", { class: "hint", id: "bn-sign-hint", hidden: true, text: T.countSignHint }),
-        bypassRow,
+        el("details", { id: "bn-adv" }, el("summary", { text: T.advanced }),
+          el("div", { class: "bn-row", id: "bn-hold-gains", hidden: true },
+            num("bn-hold-kp", T.hold.kp, "0.1"), num("bn-hold-ki", T.hold.ki, "0.1"),
+            num("bn-hold-kd", T.hold.kd, "0.01"), num("bn-hold-db", T.hold.deadband, "1"),
+            num("bn-hold-min", T.hold.minDuty, "0.01"), num("bn-hold-slew", T.hold.slew, "0.1")),
+          el("div", { class: "bn-row", id: "bn-window-row" }, num("bn-win-lo", "창 아래", "0.01"),
+            num("bn-win-hi", "창 위", "0.01"), el("span", { class: "hint", id: "bn-win-unit" })),
+          bypassRow,
+          el("div", { class: "bn-row" }, num("bn-ramp-s", T.rampS, "0.1"), setup),
+          el("div", { class: "bn-row" }, el("label", { class: "bn-field" }, el("span", { text: T.ocp.label }),
+            el("select", { id: "bn-ocp", "aria-label": T.ocp.label },
+              ...OCP_CHOICES.map((v) => el("option", { value: v, text: T.ocp[v] })))))),
         el("div", { class: "bn-advice warn", id: "bn-advice", hidden: true }),
-        el("div", { class: "bn-row" }, check("bn-power", T.confirm.power_switch_in_hand),
-          check("bn-lifted", T.confirm.wheels_lifted), check("bn-vcc", T.confirm.vcc_watched)),
-        el("div", { class: "bn-row" }, el("input", { id: "bn-large", type: "text", placeholder: T.largeConfirm,
-          "aria-label": T.largeConfirm }), setup),
-        el("div", { class: "hint", id: "bn-large-hint", hidden: true }),
         el("div", { class: "bn-row" },
           el("button", { class: "btn primary", id: "bn-start", type: "button", text: T.start }),
           el("button", { class: "stop bn-stop", id: "bn-stop", type: "button" }, el("b", { text: T.stop })),
-          el("button", { class: "btn", id: "bn-disarm", type: "button", text: T.disarm })),
+          el("button", { class: "btn", id: "bn-disarm", type: "button", text: T.disarm }),
+          el("span", { class: "hint", id: "bn-start-why", role: "status" })),
         el("div", { class: "bn-row" },
           el("input", { id: "bn-cause", type: "text", placeholder: T.cause, "aria-label": T.cause }),
           el("button", { class: "btn", id: "bn-clear", type: "button", text: T.clear })),
@@ -120,7 +152,7 @@ function form(m) {
   // a number field the browser could not read (e.g. '1e') is a typing error, never an empty field (B2b r1 P1-3)
   const v = (id) => {
     const e = document.getElementById(id);
-    return e?.validity?.badInput ? "NaN" : e?.value ?? "";
+    return e?.validity?.badInput || e?.dataset?.bad === "1" ? "NaN" : e?.value ?? "";
   };
   const c = (id) => document.getElementById(id)?.checked === true;
   return {
@@ -128,19 +160,19 @@ function form(m) {
     hold_target: v("bn-hold-target"), hold_value: v("bn-hold-value"), hold_cap: v("bn-hold-cap"),
     hold_kp: v("bn-hold-kp"),
     hold_ki: v("bn-hold-ki"), hold_kd: v("bn-hold-kd"), hold_deadband: v("bn-hold-db"),
-    hold_min_duty: v("bn-hold-min"), stop_turns: v("bn-stop-turns"), stop_counts: v("bn-stop-counts"),
+    hold_min_duty: v("bn-hold-min"), hold_slew: v("bn-hold-slew"), stop_turns: v("bn-stop-turns"), stop_counts: v("bn-stop-counts"),
     stop_unit: v("bn-stop-unit"), measure: c("bn-measure"),
     count_sign: v("bn-count-sign"), same_setup: c("bn-same-setup"),
-    bench_duty_max: v("bn-duty-max"), bench_time_max: v("bn-time-max"), window_lo: v("bn-win-lo"),
-    window_hi: v("bn-win-hi"), bypass: Object.keys(BYPASS).filter((n) => c(`bn-bp-${n}`)),
-    power_switch_in_hand: c("bn-power"), wheels_lifted: c("bn-lifted"), vcc_watched: c("bn-vcc"),
-    large_confirm: v("bn-large"), physical_setup: v("bn-setup"),
+    window_lo: v("bn-win-lo"),
+    window_hi: v("bn-win-hi"), checks_on: Object.keys(BYPASS).filter((n) => c(`bn-bp-${n}`)),
+    physical_setup: v("bn-setup"), ramp_s: v("bn-ramp-s"),
+    tsd: v("bn-tsd"), ocp: v("bn-ocp"), slew: v("bn-slew"),
     units: m?.session?.welcome?.bench_units ?? null, // the wheels' MT units (shown only; the back end reads its own)
   };
 }
 
 // Make or remove the bench menu and page so they exist exactly while the controller is visible.
-export function syncBench(m, { showView, pressStop, rejectText }) {
+export function syncBench(m, { showView, pressStop, rejectText, requestLease }) {
   const want = Boolean(m.bench?.visible);
   if (want && !mounted) {
     const abort = new AbortController();
@@ -162,16 +194,8 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
         const r = m.bench.run(form(m));
         say(r.problems.length ? `입력 확인: ${r.problems.map((k) => T.problems[k] ?? k).join(" · ")}`
           : r.sent ? "보냄" : "보낼 수 없음");
-        // a large run's retyped confirmation is used once (round 2 P1-1): the next run retypes it; the bypasses are
-        // this run's only (plan 4.6, Codex A2-2 r1 P2-1)
-        if (r.sent) {
-          document.getElementById("bn-large").value = "";
-          for (const n of bypassClearedOnChange("sent")) {
-            const box = document.getElementById(`bn-bp-${n}`);
-            if (box) box.checked = false;
-          }
-          renderBench(m, { rejectText });
-        }
+        // the bypasses stay for the session (user 2026-11-30): nothing is unticked after a start
+        if (r.sent) renderBench(m, { rejectText });
       } else if (id === "bn-stop") {
         pressStop("bench"); // the shared STOP: the same request the top STOP and Escape send
       } else if (id === "bn-disarm") {
@@ -179,21 +203,51 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
       } else if (id === "bn-clear") {
         const r = m.bench.clearFaults(document.getElementById("bn-cause")?.value);
         say(r.problems.includes("busy") ? "진행 중인 고장 해제가 있습니다"
-          : r.problems.length ? "원인을 적으세요" : r.sent ? "보냄" : "보낼 수 없음");
+          : r.sent ? "보냄" : "보낼 수 없음");
       }
     }, opt);
     page.addEventListener("change", (ev) => {
       const id = ev.target?.id;
-      if (["bn-axis", "bn-duty", "bn-seconds"].includes(id)) {
-        document.getElementById("bn-large").value = ""; // the confirmation was for another run (round 2 P1-1)
-      }
       if (id === "bn-axis") {
-        // the window belongs to its axis (rad for steering, m for lift: round 2 P1-2), the source follows the axis
-        document.getElementById("bn-win-lo").value = "";
-        document.getElementById("bn-win-hi").value = "";
+        // the window belongs to its axis (rad for steering, m for lift: round 2 P1-2): each axis keeps its own last
+        // window (user 2026-11-30), the source follows the axis
+        const lo = document.getElementById("bn-win-lo");
+        const hi = document.getElementById("bn-win-hi");
+        const duty = document.getElementById("bn-duty");
+        const secs = document.getElementById("bn-seconds");
+        // a typo is kept as a typo, never restored as an empty field that would take the defaults (r1 P2-5)
+        const keep = (e) => (e.validity?.badInput || e.dataset.bad === "1" ? "NaN" : e.value);
+        const put = (e, val) => {
+          e.dataset.bad = val === "NaN" ? "1" : "";
+          e.value = val === "NaN" ? "" : val;
+        };
+        if (lo.dataset.axis) {
+          mounted.windows[lo.dataset.axis] = [lo.value, hi.value];
+          mounted.holdCap[lo.dataset.axis] = document.getElementById("bn-hold-cap").value;
+          mounted.runs[lo.dataset.axis] = keep(duty);
+        }
+        // the duty: each axis's last, RUN_DEFAULTS the first time (user 2026-11-30); the time follows timeSlots below
+        put(duty, mounted.runs[ev.target.value] ?? RUN_DEFAULTS.duty);
+        [lo.value, hi.value] = mounted.windows[ev.target.value] ?? ["", ""];
+        document.getElementById("bn-hold-cap").value =
+          mounted.holdCap[ev.target.value] ?? HOLD_CAP_DEFAULT[ev.target.value] ?? "";
+        lo.dataset.axis = ev.target.value;
         const srcSel = document.getElementById("bn-source");
         srcSel.dataset.list = "";
         srcSel.dataset.axis = "";
+      }
+      if (id === "bn-axis" || id === "bn-mode" || id === "bn-source" || id === "bn-bp-kth_invalid") {
+        // the time is kept per axis and per mode slot (user 2026-11-30: a hold under the duty runs' 1 s ended at
+        // once) -- a hold's 30 s the first time, a duty run's RUN_DEFAULTS
+        const secs = document.getElementById("bn-seconds");
+        const keepS = (e) => (e.validity?.badInput || e.dataset.bad === "1" ? "NaN" : e.value);
+        if (mounted.timeKey) mounted.times[mounted.timeKey] = keepS(secs);
+        // the run's own kind (a hold on source none goes out as a duty run: Codex bench14 P2)
+        const slot = timeSlot(runKind(form(m)));
+        mounted.timeKey = `${document.getElementById("bn-axis").value}:${slot}`;
+        const val = mounted.times[mounted.timeKey] ?? (slot === "hold" ? HOLD_SECONDS_DEFAULT : RUN_DEFAULTS.seconds);
+        secs.dataset.bad = val === "NaN" ? "1" : "";
+        secs.value = val === "NaN" ? "" : val;
       }
       // a sign, a target, a stop typed for one axis or source never goes out with another (plan 4.4 decision 6)
       const changed = { "bn-axis": "axis", "bn-source": "source", "bn-mode": "mode",
@@ -204,14 +258,28 @@ export function syncBench(m, { showView, pressStop, rejectText }) {
         const box = document.getElementById(`bn-bp-${n}`);
         if (box) box.checked = false;
       }
-      // the KTH-invalid bit turned on: every measured field and the duty emptied (plan 4.6, A2 plan r1 P1)
-      if (id === "bn-bp-kth_invalid" && ev.target.checked) clearFields(clearedOnChange("kth_invalid"));
+      // the KTH-invalid bit turned on or off changes the source: the duty is typed again either way (Codex r1 P2-1)
+      if (id === "bn-bp-kth_invalid") clearFields(clearedOnChange("kth_invalid"));
       renderBench(m, { rejectText });
     }, opt);
+    // windows, holdCap: each axis's last window and hold cap, this mount
+    mounted = { rail, page, abort, replies: 0, windows: {}, holdCap: {}, runs: {}, times: {}, timeKey: null,
+      requestLease,
+      leaseAskMs: null,
+      leaseInFlight: false };
+    document.getElementById("bn-duty").value = RUN_DEFAULTS.duty;
+    document.getElementById("bn-seconds").value = RUN_DEFAULTS.seconds;
+    // every check starts off (user 2026-11-30): the boxes under 고급 keep one on, unticked by default
     page.addEventListener("input", (ev) => {
-      if (["bn-duty", "bn-seconds"].includes(ev.target?.id)) document.getElementById("bn-large").value = "";
+      if (ev.target?.dataset?.bad) ev.target.dataset.bad = ""; // typed again: the browser's own reading counts
     }, opt);
-    mounted = { rail, page, abort, replies: 0 };
+    const axis0 = document.getElementById("bn-axis").value;
+    document.getElementById("bn-win-lo").dataset.axis = axis0;
+    mounted.timeKey = `${axis0}:${timeSlot(runKind(form(m)))}`;
+    document.getElementById("bn-tsd").value = DRV_DEFAULTS.tsd;
+    document.getElementById("bn-ocp").value = DRV_DEFAULTS.ocp;
+    document.getElementById("bn-slew").value = DRV_DEFAULTS.slew;
+    document.getElementById("bn-hold-cap").value = HOLD_CAP_DEFAULT[axis0] ?? "";
     renderBench(m, { rejectText });
   } else if (!want && mounted) {
     const wasShown = !mounted.page.hidden;
@@ -271,19 +339,14 @@ export function renderBench(m, { rejectText }) {
   setText("bn-win-unit", f.axis === "M" ? "rad(조향)" : f.axis === "H" ? "m(승강)" : "");
   for (const [n, open] of Object.entries(fs.bypassOpen)) {
     const box = document.getElementById(`bn-bp-${n}`);
-    if (box) {
-      box.disabled = !open;
-      if (!open) box.checked = false;
-    }
+    if (box) box.disabled = !open; // kept ticked for the session; runFields sends the picked axis's only (r1 P2-2)
   }
   document.getElementById("bn-window-row").hidden = !fs.windowOpen;
   // B2: the hold, the stop and the sign rows follow the axis, the source and the mode
   const modeSel = document.getElementById("bn-mode");
   modeSel.querySelector('option[value="hold"]').disabled = !fs.holdOpen;
-  if (!fs.holdOpen && modeSel.value === "hold") {
-    modeSel.value = "duty";
-    clearFields(clearedOnChange("mode")); // the automatic return to a duty run drives nothing typed before (r2 P1)
-  }
+  // a hold whose source went (KTH-invalid, none) stays picked: runKind sends a duty run and runNote says so beside
+  // Start for as long as it lasts (Codex auto-lease r2 P2-3; user 2026-11-30: nothing rewritten)
   const tgtSel = document.getElementById("bn-hold-target");
   const words = fs.mt ? T.hold.targetsMt : T.hold.targets;
   for (const o of tgtSel.options) {
@@ -292,12 +355,11 @@ export function renderBench(m, { rejectText }) {
     o.hidden = !open;
     if (open && o.textContent !== words[o.value]) o.textContent = words[o.value];
   }
-  if (tgtSel.value && !fs.holdTargets.includes(tgtSel.value)) {
-    tgtSel.value = ""; // a target the source has no meaning for is never left picked
-    clearFields(clearedOnChange("hold_target"));
-  }
+  // a target this source has no meaning for stays as picked (never turned into 'here'): runFields names it a problem
+  // (Codex auto-lease r1 P2-4)
   const kind = runKind(form(m));
   document.getElementById("bn-hold-row").hidden = kind !== "hold";
+  document.getElementById("bn-hold-gains").hidden = kind !== "hold";
   document.getElementById("bn-hold-hint").hidden = kind !== "hold";
   const tgt = tgtSel.value;
   document.getElementById("bn-hold-value").closest("label").hidden = !(tgt === "abs" || tgt === "rel");
@@ -309,12 +371,10 @@ export function renderBench(m, { rejectText }) {
   const wheel = wheelTurns(f);
   setText("bn-stop-wheel", wheel === null ? "" : T.wheelTurns(wheel, units(f)?.measured === true));
   const measureBox = document.getElementById("bn-measure");
-  measureBox.disabled = !fs.measureOpen;
-  if (!fs.measureOpen) measureBox.checked = false; // never left on behind a stop typed (B2b r1 P2)
+  measureBox.disabled = !fs.measureOpen; // kept as ticked; runKind reads it only while it is open (user 2026-11-30)
   const sameBox = document.getElementById("bn-same-setup");
   const contradicts = ["coupled", "lifted"].includes(document.getElementById("bn-setup").value);
-  sameBox.disabled = contradicts || kind === "hold";
-  if (sameBox.disabled) sameBox.checked = false;
+  sameBox.disabled = contradicts || kind === "hold"; // kept as ticked; runFields sends it only when it applies
   const signed = kind !== "duty";
   document.getElementById("bn-sign-row").hidden = !signed;
   document.getElementById("bn-sign-hint").hidden = !signed;
@@ -342,18 +402,32 @@ export function renderBench(m, { rejectText }) {
     + `${T.chipsHost} ${chips.host.map((n) => T.bypass[n] ?? n).join(", ") || "—"}`;
   // the buttons: the start needs the lease and a ready board; DISARM and the clear need the lease
   const lease = m.session.hasLease;
-  document.getElementById("bn-start").disabled = !(lease && st?.ready && !run && !m.bench.runPending);
+  // a free lease is taken by the page itself (user 2026-11-30): no button to find before the first run
+  const nowMs = Date.now();
+  if (mounted.requestLease && shouldTakeLease({ welcome: m.session.welcome, lease, state: st,
+    lastAskMs: lastAsk(mounted.leaseAskMs, leaseManualMs), nowMs, inFlight: mounted.leaseInFlight,
+    released: leaseReleased,
+    shown: !mounted.page.hidden })) {
+    mounted.leaseAskMs = nowMs;
+    mounted.leaseInFlight = true;
+    const settle = () => {
+      if (mounted) mounted.leaseInFlight = false;
+    };
+    Promise.resolve(mounted.requestLease()).then(settle, settle);
+  }
+  const why = startBlocked({ lease, state: st, runPending: m.bench.runPending, clearPending: m.bench.clearPending });
+  document.getElementById("bn-start").disabled = why !== null;
+  const note = why === null ? runNote(form(m)) : null; // the form as it is now, after the source list moved (r3 P2-3)
+  setText("bn-start-why", why !== null ? (why === "not_ready" && st?.not_ready
+    ? `${T.startWhy.not_ready} (${st.not_ready})` : T.startWhy[why] ?? why)
+    : note ? T.runNote(note) : "");
   document.getElementById("bn-disarm").disabled = !lease;
   const latched = ["FAULT", "ESTOP"].includes(st?.board?.mode);
   // only a latched board is cleared, one attempt at a time (its own result closes it: round 3 P2-2)
   document.getElementById("bn-clear").disabled = !(lease && latched && !run && !m.bench.clearPending && !st?.clear);
-  // the last reply, with the large run's exact phrase when the server named it
+  // the last reply
   const replies = m.bench.replies;
   const last = replies.at(-1);
-  const phrase = last ? largePhrase(last.detail) : null;
-  const hint = document.getElementById("bn-large-hint");
-  hint.hidden = !phrase;
-  if (phrase) hint.textContent = `그대로 입력: ${phrase}`;
   if (last && m.bench.replySeq !== mounted.replies) {
     // only a new answer is written over the line (a local input message stays until then; counted, not the list's
     // length, which stops growing at 20: round 3 P2-3)
@@ -421,6 +495,9 @@ function renderResult(m) {
     v.start ? row(T.firstCommand, T.startWords[v.start] ?? v.start) : null,
     row("축", v.axis ?? "—"),
     row("최고 전류 mA", v.peakCurrentMa ? v.peakCurrentMa.join(" / ") : "—"),
+    v.heat ? row(T.heatRow, heatLine(v.heat)) : null,
+    v.drv ? row(T.drvRow, `${T.tsd.label} ${T.tsd[v.drv.tsd] ?? v.drv.tsd} · ${T.ocp.label} `
+      + `${T.ocp[v.drv.ocp] ?? v.drv.ocp ?? "—"} · ${v.drv.slew ?? "—"} V/µs`) : null,
     v.recordComplete === false ? row(T.recordComplete, "아니오 · 기록 파일의 마지막 줄을 확인하세요") : null,
     row("기록", v.record ?? "—")].filter(Boolean)); // rows that do not apply are left out, never written as "null"
 }

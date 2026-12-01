@@ -57,17 +57,19 @@ static void trust(bench_kth *k, uint16_t raw, uint64_t t)
     k->last_zero = false;
 }
 
-uint8_t bench_kth_tick(bench_kth *k, bool fresh, uint16_t frame, kth_crc_variant v, uint64_t t_acq, uint64_t now)
+uint8_t bench_kth_tick(bench_kth *k, bool fresh, uint16_t frame, kth_crc_variant v, uint64_t t_acq, uint64_t now,
+                       bool zero_value)
 {
     uint16_t raw = 0;
     bool decoded = fresh && kth7801_decode(frame, v, &raw);
+    bool zero = raw == 0u && !zero_value; /* the 0x0000 exceptions below, unless 0 is read as a value (bench10) */
     if (decoded && now - t_acq > BENCH_KTH_GAP_US) {
         /* consumed too late: never counted, never a base (plan 4.2, independent review round 8) */
         return k->have && !k->lost ? lose(k, false, 0, 0) : 0u;
     }
     if (decoded) {
         if (!k->have) {
-            if (raw == 0u) {
+            if (zero) {
                 return 0u; /* a 0x0000 is never the first sample */
             }
             k->have = true;
@@ -75,7 +77,7 @@ uint8_t bench_kth_tick(bench_kth *k, bool fresh, uint16_t frame, kth_crc_variant
             return BENCH_KTH_TRUSTED;
         }
         if (k->lost) {
-            if (raw == 0u) {
+            if (zero) {
                 return 0u; /* no 0x0000 while lost: it can neither recover nor be a base */
             }
             if (k->base_valid) {
@@ -93,7 +95,7 @@ uint8_t bench_kth_tick(bench_kth *k, bool fresh, uint16_t frame, kth_crc_variant
             k->base_t = t_acq;
             return 0u;
         }
-        if (raw == 0u) {
+        if (zero) {
             if (k->last_raw > BENCH_KTH_ZERO_NEAR && k->last_raw < 4096u - BENCH_KTH_ZERO_NEAR) {
                 decoded = false; /* not countable: as if no frame came (the gap judges it) */
             } else {

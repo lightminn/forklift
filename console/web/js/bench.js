@@ -10,9 +10,11 @@ export const AXES = ["L", "R", "M", "H"];
 export const DEFAULT_SOURCE = { L: "mt", R: "mt", M: "kth", H: "kth" };
 export const KTH_CPR = 4096; // the KTH sensor's counts per turn (the back end's fixed value)
 export const COUNTS_MAX = 2 ** 31 - 1; // a distance in counts: 1 .. 2^31-1 (plan 4.5 decision 11)
-// every bypass name and the axes it applies to: the bench9 image's BENCH_SET bits, then the host's own
-export const BYPASS = { steer_range: ["M"], lift_range: ["H"], kth_invalid: ["M", "H"], enc_stuck: ["L", "R"],
-  enc_polarity: ["L", "R"] };
+// every check a bench run turns off by default (user 2026-11-30) and the axes it applies to -- the bench10 image's
+// BENCH_SET bits, then the host's own; a box ticked under 고급 keeps that check ON for the run (checks_on)
+export const BYPASS = { steer_range: ["M"], lift_range: ["H"], kth_invalid: ["M", "H"],
+  progress_watch: ["L", "R", "M", "H"], kth_zero: ["M", "H"], driver_fault: ["L", "R", "M", "H"],
+  enc_stuck: ["L", "R"], enc_polarity: ["L", "R"] };
 export const HOST_BYPASS = ["enc_stuck", "enc_polarity"]; // never a BENCH_SET bit: the early stop leaves them out
 export const GRAPH_WINDOW_MS = 10000;
 export const HOLD_TARGETS = ["zero", "here", "abs", "rel"];
@@ -30,11 +32,14 @@ export function fieldState(form) {
   const measured = axis === "M" || axis === "H" ? "kth" : "mt"; // the axis's measured source (plan 0.1)
   // the KTH-invalid bit: nothing measured by the KTH starts with it -- the source is none, never back to kth (plan 4.6
   // decision 6, independent review P3)
-  const kinv = measured === "kth" && (form.bypass ?? []).includes("kth_invalid");
-  const sources = kinv ? ["none"] : [measured, "none"];
+  // every soft check is off by default; checks_on names those kept on (user 2026-11-30). The KTH-invalid bypass is
+  // the back end's own for a source-none run on M or H, so the source list is always the axis's two
+  const on = form.checks_on ?? [];
+  const sources = [measured, "none"];
   const rangeName = axis === "M" ? "steer_range" : axis === "H" ? "lift_range" : null;
-  const rangeOff = rangeName !== null && (form.bypass ?? []).includes(rangeName);
-  const source = kinv ? "none" : sources.includes(form.source) ? form.source : DEFAULT_SOURCE[axis];
+  const rangeOff = rangeName !== null && !on.includes(rangeName);
+  const source = sources.includes(form.source) ? form.source : DEFAULT_SOURCE[axis];
+  const kinv = measured === "kth" && source === "none" && !on.includes("kth_invalid");
   const counted = source === measured; // KTH on steering and lift, MT on a wheel
   const mode = counted && form.mode === "hold" ? "hold" : "duty";
   const unit = form.stop_unit === "counts" ? "counts" : "turns"; // the shown stop field; the hidden one is not read
@@ -84,36 +89,91 @@ export function runKind(form) {
   return "duty";
 }
 
-// What a change of axis, source or mode leaves behind (plan 4.4 decision 6): the hold, the stop, the sign and the
-// measuring box belong to the run they were typed for -- an axis or a source change clears them, so a sign typed for M
-// never goes out with H. Returns the form keys to empty.
+// What a change of axis, source or mode leaves behind: nothing (user 2026-11-30 -- every field keeps its last value;
+// the duty and the time are kept per axis, starting at RUN_DEFAULTS). Returns the form keys to empty.
 export function clearedOnChange(changed) {
-  if (changed === "axis" || changed === "source") {
-    return ["hold_target", "hold_value", "hold_cap", "hold_kp", "hold_ki", "hold_kd", "hold_deadband",
-      "hold_min_duty", "count_sign", "stop_turns", "stop_counts", "measure", "same_setup"];
-  }
-  // a mode change also empties the duty: a value typed for one kind of run never drives another (B2b r2 P1); the
-  // counts go with the turns (plan 4.5 decision 12: a 'counts distance -> hold -> duty' round trip sends no old stop)
-  if (changed === "mode") return ["stop_turns", "stop_counts", "measure", "duty"];
+  if (changed === "axis" || changed === "source" || changed === "mode" || changed === "kth_invalid") return [];
   // a switch between N turns and N counts empties both: the hidden one never goes out (plan 4.5 decision 12)
   if (changed === "stop_unit") return ["stop_turns", "stop_counts"];
-  // turning the KTH-invalid bit on empties every measured field AND the duty: a distance typed before never goes out
-  // as a timed run (plan 4.6 decision 6, Codex A2 plan r1 P1)
-  if (changed === "kth_invalid") {
-    return ["hold_target", "hold_value", "hold_cap", "hold_kp", "hold_ki", "hold_kd", "hold_deadband",
-      "hold_min_duty", "count_sign", "stop_turns", "stop_counts", "measure", "same_setup", "duty"];
-  }
   // a value typed for 'move by N counts' never goes out as an absolute angle, nor the other way (B2b r1 P1-2)
   if (changed === "hold_target") return ["hold_value"];
   return [];
 }
 
-// The bypass boxes a change unticks (plan 4.6 decision 6): an axis change all of them (never M's kth_invalid on H,
-// L's enc_stuck on R); a source change the KTH-invalid bit and the host bypasses. The range boxes stay on their axis.
-export function bypassClearedOnChange(changed) {
-  // 'this run only' (plan 0.2, 4.6): a start that went out takes its bypasses with it, the next run ticks again
-  if (changed === "axis" || changed === "sent") return Object.keys(BYPASS);
-  if (changed === "source") return ["kth_invalid", ...HOST_BYPASS];
+// The duty and the time a run starts with on an axis never used on this page (user 2026-11-30): never an empty field.
+// A hold remembers its own time apart from the duty runs' and starts at 30 s (user 2026-11-30: a hold under the duty
+// runs' 1 s ended at once).
+export const RUN_DEFAULTS = { duty: "0.1", seconds: "1" };
+export const HOLD_SECONDS_DEFAULT = "30";
+// The time field's memory slot for a mode: holds apart from every duty-like run (duty, distance, measure).
+export function timeSlot(mode) {
+  return mode === "hold" ? "hold" : "duty";
+}
+// bench14: the drivers' handling a run may ask (the back end's choices), and their defaults.
+export const TSD_CHOICES = ["retry", "latch"];
+export const OCP_CHOICES = ["latch", "retry"];
+export const SLEW_CHOICES = [1.2, 6.7, 11.4, 17];
+export const DRV_DEFAULTS = { tsd: "retry", ocp: "latch", slew: "6.7" };
+
+// The heat test's line for a result (bench14), or null: the first driver fault's time, the current before it and the
+// overheat share.
+export function heatLine(heat) {
+  if (!heat || typeof heat !== "object") return null;
+  const first = heat.first_fault_s === null || heat.first_fault_s === undefined
+    ? "드라이버 이상 없음" : `첫 드라이버 이상 ${heat.first_fault_s.toFixed(2)} s`
+      + (heat.first_status !== null && heat.first_status !== undefined
+        ? ` (0x${heat.first_status.toString(16).toUpperCase().padStart(2, "0")})` : "");
+  const cur = heat.mean_ma === null || heat.mean_ma === undefined ? ""
+    : ` · 그때까지 평균 ${(heat.mean_ma / 1000).toFixed(2)} A, 최대 ${(heat.max_ma / 1000).toFixed(2)} A`;
+  const share = ` · 과열 표본 ${Math.round((heat.tsd_share ?? 0) * 100)} %`;
+  return `열: ${first}${cur}${share} · 구동 ${(heat.driven_s ?? 0).toFixed(2)} s`;
+}
+export const CLEAR_CAUSE_DEFAULT = "벤치 고장 해제";
+
+// Why the start is off, as one short word for beside the button (null: it is on). The lease first: the page takes a
+// free one by itself (user 2026-11-30), so 'no_lease' stays only while another console holds it or the take is on
+// its way.
+export function startBlocked({ lease, state, runPending, clearPending = false }) {
+  if (!lease) return state?.lease ? "lease_other" : "no_lease";
+  if (!state) return "no_state";
+  if (state.run) return "running";
+  if (runPending) return "sending";
+  if (clearPending || state.clear) return "clearing"; // the clear's own result first (Codex auto-lease r1 P2-6)
+  if (!state.ready) return "not_ready";
+  // a latched board drives nothing: the start would only record a no_drive run (2026-11-30 gui_1130c)
+  if (["FAULT", "ESTOP"].includes(state.board?.mode)) return "latched";
+  // bench14: the drivers are re-initialising (a SET's new handling) or a hot one is still cooling: the board retries
+  // by itself, and an ARM now would be refused (Codex bench14 P3)
+  if (state.board?.mode === "DISARMED" && state.board?.drivers_ready === false) return "drivers";
+  return null;
+}
+
+// Whether the page should ask for the lease now: a bench session whose own state (this welcome's epoch) says nobody
+// holds it, the page shown, no request of its own in flight, not asked in the last 3 s, and the operator has not
+// released it by hand (then it waits for the operator's own take: Codex auto-lease r1 P2-1/P2-2, P3).
+export function shouldTakeLease({ welcome, lease, state, lastAskMs, nowMs, inFlight = false, released = false,
+  shown = true }) {
+  if (welcome?.session !== "bench" || welcome?.capabilities?.control === false) return false;
+  if (lease || !state || state.lease || inFlight || released || !shown) return false;
+  if (welcome.session_epoch !== undefined && state.session_epoch !== welcome.session_epoch) return false;
+  return lastAskMs === null || nowMs - lastAskMs >= 3000;
+}
+
+// What the start will actually send, in words, when a kept field is not part of it (Codex auto-lease r1 P2-3): the
+// KTH-invalid bypass or the none source turns a hold or a stop into a plain timed duty run.
+export function runNote(form) {
+  const fs = fieldState(form);
+  const asked = form.mode === "hold" || num(form.stop_turns) !== null || num(form.stop_counts) !== null
+    || form.measure === true;
+  if (!asked || runKind(form) !== "duty") return null;
+  const duty = num(form.duty === "" || form.duty === undefined ? RUN_DEFAULTS.duty : form.duty);
+  const secs = num(form.seconds === "" || form.seconds === undefined ? RUN_DEFAULTS.seconds : form.seconds);
+  return { why: fs.kthInvalid ? "kth_invalid" : "source_none", duty, seconds: secs };
+}
+
+// The bypass boxes a change unticks: none (user 2026-11-30). A ticked bypass stays for the session, shown in the
+// bypass chips and recorded with each run; one that does not belong to the picked axis is not sent (runFields).
+export function bypassClearedOnChange(_changed) {
   return [];
 }
 
@@ -126,8 +186,10 @@ export function runFields(form) {
   const kind = runKind(form);
   // a hold's duty is its own cap field and may be left out (the back end then takes 0.15, as the CLI does); a duty
   // run's is the duty field -- one never stands in for the other (B2b r1 P1-1)
-  const duty = num(kind === "hold" ? form.hold_cap : form.duty);
-  const seconds = num(form.seconds);
+  // an emptied duty or time field takes RUN_DEFAULTS (user 2026-11-30: no field to fill); a typo stays a problem
+  const duty = num(kind === "hold" ? form.hold_cap : (form.duty === "" || form.duty === undefined
+    ? RUN_DEFAULTS.duty : form.duty));
+  const seconds = num(form.seconds === "" || form.seconds === undefined ? RUN_DEFAULTS.seconds : form.seconds);
   if ((duty === null && kind !== "hold") || Number.isNaN(duty)) problems.push(kind === "hold" ? "hold_cap" : "duty");
   // the back end's own quantization check, the same kind and rounding: a distance run's duty must stay non-zero on the
   // wire (B2b r2 P2-1); the other kinds' small duties are the back end's to judge
@@ -135,34 +197,25 @@ export function runFields(form) {
     problems.push("duty_too_small");
   }
   if (seconds === null || Number.isNaN(seconds)) problems.push("seconds");
-  // a measured value left behind a KTH-invalid run (the second guard beside the clearing): the page's own problem
-  const holdLeft = ["hold_target", "hold_value", "hold_cap", "hold_kp", "hold_ki", "hold_kd", "hold_deadband",
-    "hold_min_duty"].some((k) => (form[k] ?? "") !== "");
-  if (fs.kthInvalid && (num(form.stop_turns) !== null || num(form.stop_counts) !== null || form.measure === true
-      || form.mode === "hold" || holdLeft)) {
-    problems.push("kth_invalid_feedback");
-  }
+  // a KTH-invalid run is a duty run whatever is left in the measured fields: its source is none, so runKind never
+  // reads them and nothing of them is sent (user 2026-11-30: no check stands before the start for it)
   const fields = { axis, source: fs.source, mode: kind === "hold" ? "hold" : "duty", seconds,
-    bypass: (form.bypass ?? []).filter((n) => fs.bypassOpen[n]),
-    power_switch_in_hand: form.power_switch_in_hand === true,
-    wheels_lifted: form.wheels_lifted === true,
-    vcc_watched: form.vcc_watched === true };
+    checks_on: (form.checks_on ?? []).filter((n) => fs.bypassOpen[n]) };
   if (duty !== null) fields.duty = duty;
   // the units this page derived its wheel turn and one-count check from: the back end refuses a run whose own read
   // differs (Codex A1c-3 r1 P2-2)
   if (kind !== "duty" && fs.mt && units(form)) fields.units_seen = units(form);
   if (kind !== "duty") {
-    // the sensor's sign is the operator's, never a default (plan 4.4, independent review P1-2)
-    const cs = num(form.count_sign);
-    if (cs !== 1 && cs !== -1) problems.push("count_sign");
-    else fields.count_sign = cs;
+    // the sensor's sign: +1 unless -1 is picked (user 2026-11-30; the bench measured S = +1)
+    fields.count_sign = num(form.count_sign) === -1 ? -1 : 1;
     // the bundle's setup mark: a speed check's only, and never beside a setup that contradicts it (B2b r1 P2)
     if (form.same_setup === true && kind !== "hold" && !["coupled", "lifted"].includes(form.physical_setup)) {
       fields.same_setup_as_bundle = true;
     }
   }
   if (kind === "hold") {
-    const t = fs.holdTargets.includes(form.hold_target) ? form.hold_target : null; // MT: here and rel only
+    // MT: here and rel only; none picked holds here (user 2026-11-30: no field to fill before the start)
+    const t = fs.holdTargets.includes(form.hold_target) ? form.hold_target : (form.hold_target ? null : "here");
     if (!t) problems.push("hold_target");
     const hold = {};
     if (t === "zero" || t === "here") hold.target = t;
@@ -171,7 +224,8 @@ export function runFields(form) {
       if (v === null || Number.isNaN(v) || !Number.isInteger(v)) problems.push("hold_value");
       else hold.target = `${t}:${v}`;
     }
-    for (const [k, key] of [["hold_kp", "kp"], ["hold_ki", "ki"], ["hold_kd", "kd"], ["hold_min_duty", "min_duty"]]) {
+    for (const [k, key] of [["hold_kp", "kp"], ["hold_ki", "ki"], ["hold_kd", "kd"], ["hold_min_duty", "min_duty"],
+      ["hold_slew", "slew"]]) {
       const v = num(form[k]);
       if (Number.isNaN(v)) problems.push(k);
       else if (v !== null) hold[key] = v;
@@ -198,26 +252,35 @@ export function runFields(form) {
   } else if (kind === "measure") {
     fields.measure = true;
   }
-  for (const k of ["bench_duty_max", "bench_time_max"]) {
-    const v = num(form[k]);
-    if (Number.isNaN(v)) problems.push(k);
-    else if (v !== null) fields[k] = v;
-  }
+  // no limit fields: the back end fills the run axis's BENCH_SET limits from the duty (a hold's cap) and the time
   if (fs.windowOpen) {
+    // optional (user 2026-11-30): both empty, the run ends by time and the board's limits; one of the two, a typo
     const lo = num(form.window_lo);
     const hi = num(form.window_hi);
-    if (lo === null || hi === null || Number.isNaN(lo) || Number.isNaN(hi)) problems.push("window");
+    if (lo === null && hi === null) { /* no window */ } else if (lo === null || hi === null || Number.isNaN(lo)
+        || Number.isNaN(hi)) problems.push("window");
     else fields.window = [lo, hi];
   }
-  if (typeof form.large_confirm === "string" && form.large_confirm.trim()) fields.large_confirm = form.large_confirm.trim();
   if (typeof form.physical_setup === "string" && form.physical_setup) fields.physical_setup = form.physical_setup;
+  // bench14 (user 2026-11-30): the drivers' handling for this run -- overheat retry or latch, overcurrent latch or
+  // retry, the output slew rate (V/us); a value not offered is a problem, never sent as something else
+  if (form.tsd !== undefined && form.tsd !== "") {
+    if (TSD_CHOICES.includes(form.tsd)) fields.tsd = form.tsd; else problems.push("tsd");
+  }
+  if (form.ocp !== undefined && form.ocp !== "") {
+    if (OCP_CHOICES.includes(form.ocp)) fields.ocp = form.ocp; else problems.push("ocp");
+  }
+  if (form.slew !== undefined && form.slew !== "") {
+    const sv = num(form.slew);
+    if (SLEW_CHOICES.includes(sv)) fields.slew = sv; else problems.push("slew");
+  }
+  // the trapezoid's up and down time (고급): empty, the default |duty|/0.5 s; 0, none
+  const rampS = num(form.ramp_s);
+  if (kind !== "hold") { // a hold has no trapezoid: a value left in the field never blocks it (Codex P3)
+    if (Number.isNaN(rampS) || (rampS !== null && rampS < 0)) problems.push("ramp_s");
+    else if (rampS !== null) fields.ramp_s = rampS;
+  }
   return { fields, problems };
-}
-
-// The exact phrase a large run must be retyped with, when the server's refusal names it.
-export function largePhrase(detail) {
-  const m = /large_confirm must be exactly '([^']+)'/.exec(String(detail ?? ""));
-  return m ? m[1] : null;
 }
 
 // The wheel's MT units the console read (its welcome's bench_units, MtUnits.record), or null.
@@ -240,7 +303,7 @@ export function wheelTurns(form) {
 // The back end's advisory names on the screen's keys.
 const ADVISORY_KEYS = { high_duty_distance_unverified: "highDutyDistance", mt_signal_unverified: "mtUnverified",
   count_sign_against_board_encoder_sign: "countSignAgainst", kth_invalid_bypassed: "kthInvalid",
-  lift_load_holding_premise: "liftHolding" };
+  lift_load_holding_premise: "liftHolding", units_changed: "unitsChanged" };
 export function adviceKey(a) {
   return ADVISORY_KEYS[a] ?? a;
 }
@@ -293,6 +356,8 @@ export function resultView(result) {
     stopReason: result.stop_reason ?? null,
     aborted: result.aborted ?? null,
     peakCurrentMa: Array.isArray(result.peak_current_ma) ? [...result.peak_current_ma] : null,
+    heat: result.heat && typeof result.heat === "object" ? { ...result.heat } : null, // bench14
+    drv: result.tsd ? { tsd: result.tsd, ocp: result.ocp ?? null, slew: result.slew ?? null } : null,
     record: result.record ?? null,
     axis: result.axis ?? null,
     kind: result.kind ?? "duty",
@@ -584,8 +649,8 @@ export function createBenchController({ session, now = () => Date.now() }) {
     benchStop: () => send("bench_stop", {}),
     disarm: () => send("bench_disarm", {}),
     clearFaults(cause) {
-      const c = String(cause ?? "").trim();
-      if (!c) return { sent: null, problems: ["cause"] };
+      // an empty cause goes out as CLEAR_CAUSE_DEFAULT: no field to fill before the clear (user 2026-11-30)
+      const c = String(cause ?? "").trim() || CLEAR_CAUSE_DEFAULT;
       if (clearOpen || state?.clear) return { sent: null, problems: ["busy"] }; // one clear at a time (P2-2)
       return { sent: send("clear_faults", { cause: c }), problems: [] };
     },

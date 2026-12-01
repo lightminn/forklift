@@ -56,6 +56,9 @@ class SystemProc:
     def exists(self, pid):
         return os.path.exists(f"/proc/{pid}")
 
+    def comm(self, pid):
+        return Path(f"/proc/{pid}/comm").read_text(errors="replace").strip()
+
     def fds(self, pid):
         """{fd: target}; an fd closed between the listing and its read is left out (it holds nothing now -- the
         listing's own directory fd in this process is one). The process gone raises, as the scan rule wants."""
@@ -80,11 +83,32 @@ class _Incomplete(Exception):
     pass
 
 
-def _masters(proc, pid) -> dict[int, int | None]:
-    """{fd: tty index} of the pty masters ``pid`` holds."""
+def _at_failure(proc, pid, step: str, model_start) -> str:
+    """What the record needs to name an incomplete scan's process (ws1 2026-11-30, measurement job 22734: six
+    PermissionErrors on one pid and no way to tell which read failed or whose process it was): the read that failed
+    and the process's uid, comm and start time, read right after the failure; a field that cannot be read is ``?``.
+    Diagnostics only: nothing here may raise, or a scan that would have been repeated would end on it."""
+
+    def read(what):
+        try:
+            return getattr(proc, what)(pid)
+        except Exception:  # noqa: BLE001 -- any failure of a diagnostic read leaves that field unknown
+            return None
+
+    uid, comm, start = read("uid"), read("comm"), read("starttime")
+    return (f"at {step}; uid {'?' if uid is None else uid} comm {'?' if comm is None else repr(comm)} "
+            f"start {'?' if start is None else start} (model {model_start})")
+
+
+def _masters(proc, pid, at: list | None = None) -> dict[int, int | None]:
+    """{fd: tty index} of the pty masters ``pid`` holds; ``at``, if given, holds the read in progress (fds, fdinfo)."""
     out = {}
+    if at is not None:
+        at[0] = "fds"
     for fd, target in proc.fds(pid).items():
         if target == "/dev/ptmx" or target.startswith("/dev/pts/ptmx"):
+            if at is not None:
+                at[0] = "fdinfo"
             out[fd] = proc.tty_index(pid, fd)
     return out
 
@@ -108,15 +132,18 @@ def _other_holders(proc, index: int, model_pid: int, model_start: int, skipped: 
     for pid in proc.pids():
         if pid == model_pid:
             continue
+        at = ["uid"]
         try:
             if proc.uid(pid) != proc.euid:
                 continue  # another uid: not readable (the module's stated limit)
             try:
-                masters = _masters(proc, pid)
+                masters = _masters(proc, pid, at)
             except PermissionError:
+                read, at[0] = at[0], "starttime"
                 if proc.starttime(pid) < model_start:
                     skipped.append(pid)
                     continue
+                at[0] = read
                 raise
             if index in masters.values():
                 holders.append(pid)
@@ -126,7 +153,7 @@ def _other_holders(proc, index: int, model_pid: int, model_start: int, skipped: 
             if not_found and _gone(proc, pid):
                 continue
             if not_found or isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):
-                raise _Incomplete(pid, exc) from exc
+                raise _Incomplete(pid, exc, _at_failure(proc, pid, at[0], model_start)) from exc
             raise
     return holders
 
@@ -167,7 +194,8 @@ SCAN_RETRY_S = 0.25  # ... this far apart: a short-lived non-dumpable same-uid p
 
 def model_peer_refusal(device: str, bench: dict, *, proc=None, detail: list | None = None,
                        attempts: int = SCAN_ATTEMPTS, sleep=time.sleep) -> str | None:
-    """``detail``, if given, receives ``(pid, error)`` for each process that left a scan incomplete."""
+    """``detail``, if given, receives ``(pid, error)`` for each process that left a scan incomplete; ``error`` is the
+    exception's repr followed by the failed read and the process's uid, comm and start time at that moment."""
     proc = SystemProc() if proc is None else proc
     if not isinstance(bench, dict) or bench.get("schema") != BENCH_SCHEMA or bench.get("synthetic") is not True:
         return "bad_bench"
@@ -202,7 +230,8 @@ def model_peer_refusal(device: str, bench: dict, *, proc=None, detail: list | No
             return None
         except _Incomplete as inc:
             if detail is not None:
-                detail.append((inc.args[0], repr(inc.args[1]) if len(inc.args) > 1 else None))
+                detail.append((inc.args[0], " ".join([repr(inc.args[1]), *inc.args[2:]]) if len(inc.args) > 1
+                               else None))
             if attempt == attempts - 1:
                 return "peer_scan_incomplete"
             if attempt:
