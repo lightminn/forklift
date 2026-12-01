@@ -410,20 +410,12 @@ def _load_log(run: Path):
     return load_slam_log(run)
 
 
-def _epoch_of(run: Path):
-    """The epoch number of ``<out>/epoch_N/run`` (None when the folder is not named so)."""
-    name = run.parent.name
-    try:
-        return int(name.split("_", 1)[1]) if name.startswith("epoch_") else None
-    except (IndexError, ValueError):
-        return None
-
-
 def _live_started(run: Path) -> bool:
     """The live runtime's start (after the SLAM warm-up, before the first control tick): ``{"event": "start"}`` in the
-    run's live log, or the launcher's port file (``<out>/live_port.json``, deploy/console/isaac_live.sbatch) for this
-    epoch (``session_epoch``) that is ``running`` or keeps the start's ``started`` after the end (ended, stop_failed:
-    sim/isaac/live_runtime.py) -- Codex rounds 8-9."""
+    run's live log, or the launcher's port file (``<out>/live_port.json``, deploy/console/isaac_live.sbatch) that is
+    ``running`` or keeps the start's ``started`` after the end (ended, stop_failed: sim/isaac/live_runtime.py) -- read
+    as this run's only when ``<out>`` holds this one epoch folder: the port file names no epoch number (its
+    ``session_epoch`` is the console's random id, Codex round 10), and every session of this test has one epoch."""
     for log in sorted(run.glob("live_log.jsonl*")):
         try:
             with log.open(errors="replace") as f:
@@ -432,17 +424,15 @@ def _live_started(run: Path) -> bool:
                         return True
         except OSError:
             continue
-    epoch = _epoch_of(run)
-    for port in (run / "live_port.json", run.parent / "live_port.json", run.parent.parent / "live_port.json"):
-        try:
-            info = json.loads(port.read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(info, dict) or (epoch is not None and info.get("session_epoch") != epoch):
-            continue
-        if info.get("state") == "running" or info.get("started") is not None:
-            return True
-    return False
+    out = run.parent.parent
+    only_epoch = run.parent.name.startswith("epoch_") and [p.name for p in out.glob("epoch_*")] == [run.parent.name]
+    if not only_epoch:
+        return False
+    try:
+        info = json.loads((out / "live_port.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(info, dict) and (info.get("state") == "running" or info.get("started") is not None)
 
 
 def ran(run: Path) -> bool:

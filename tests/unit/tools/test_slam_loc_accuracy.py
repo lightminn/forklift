@@ -296,19 +296,25 @@ def test_summary_classifies_by_the_sessions_own_record_then_the_bundle_status(tm
     # the live start recorded, nothing else: ran (an end record missing), whatever the bundle says (Codex round 8)
     # the launcher's layout: <out>/epoch_1/run, the port file at <out>/live_port.json for its session_epoch
     cases = (("logged", lambda out: (out / "epoch_1" / "run" / "live_log.jsonl").write_text('{"event": "start"}\n')),
-             ("running", lambda out: (out / "live_port.json").write_text('{"state": "running", "session_epoch": 1}')),
+             ("running", lambda out: (out / "live_port.json").write_text(
+                 '{"state": "running", "session_epoch": 187441503299218}')),  # the console's random id
              ("ended", lambda out: (out / "live_port.json").write_text(
-                 '{"state": "ended", "session_epoch": 1, "started": 1.0}')))
+                 '{"state": "ended", "session_epoch": 52511, "started": 1.0}')))
     for name, write in cases:
         out = tmp_path / f"out_{name}"
         (out / "epoch_1" / "run").mkdir(parents=True)
         write(out)
         for status in ("aborted", "missing"):
             assert acc.classify({"run": str(out / "epoch_1" / "run"), "status": status}) == "ran", name
-    other = tmp_path / "out_other"
+    other = tmp_path / "out_other"  # two epochs: the root port file cannot say whose start it is
     (other / "epoch_1" / "run").mkdir(parents=True)
-    (other / "live_port.json").write_text('{"state": "running", "session_epoch": 2}')  # another epoch's start
+    (other / "epoch_2" / "run").mkdir(parents=True)
+    (other / "live_port.json").write_text('{"state": "running", "session_epoch": 9}')
     assert acc.classify({"run": str(other / "epoch_1" / "run"), "status": "aborted"}) == "not_run"
+    standby = tmp_path / "out_standby"  # the supervisor's own standby port file: no start
+    (standby / "epoch_1" / "run").mkdir(parents=True)
+    (standby / "live_port.json").write_text('{"state": "standby"}')
+    assert acc.classify({"run": str(standby / "epoch_1" / "run"), "status": "aborted"}) == "not_run"
     bare = tmp_path / "out_bare" / "epoch_1" / "run"
     bare.mkdir(parents=True)
     assert acc.classify({"run": str(bare), "status": "missing"}) == "not_run"
