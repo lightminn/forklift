@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""SLAM localization accuracy by condition (docs/plans/2026-11-30-slam-localization-accuracy.md 3-5), from live
+epochs' run folders (``tools/slam_live_compare.load``: the spooled ``slam.records`` / ``slam.control``, the live log's
+mission ends, ``result.json``'s failure).
+
+Per session (``session``):
+- the applied pose (``slam.control`` rows [t, est rear x, y, yaw, truth rear x, y, yaw], what control used each tick)
+  against the same tick's truth, unaligned -- the map is the world by construction: mean, RMSE (the ATE), median, p90,
+  max of position; median, p90, max of heading; beside it the RMSE after a least-squares SE(2) alignment (no scale);
+- the response pose (each processed keyframe's map <- odom composed with its odometry, base_link, at the scan's stamp)
+  and the odometry alone (``odom_base``, which starts at the world start) against ``truth_base``;
+- the RPE on 1 m and 5 m segments of the truth's path length (end = the first tick reaching the length, no
+  interpolation, the last short segment dropped): the relative motion in the start's frame, estimate against truth,
+  position (m and % of the segment) and heading; the correction jumps beside it;
+- the same applied statistics per motion class (the truth over a centred 0.5 s window: stationary, forward straight,
+  forward curve by curvature, reverse, other), loaded (phases lift / extract / transport / lower) or empty, per
+  mission (``started_s``-``ended_s``), and the prefix p90 up to the end of each leading done mission (reading 4.2);
+- drift: medians in 60 s sim bins and 5 m path bins, and the least-squares slope (m/min) of the applied and the
+  odometry-only position error; the applied error in 0.5 m cells (``cells``, pooled by ``summary`` for the map plot);
+- docking moments: the applied error at each mission's first ``lift`` keyframe (insertion done) and first ``lower``
+  keyframe (at the drop), the delivery error beside it (not joined causally).
+
+Readings (``summary``): 4.1 within the V5 operating bounds; 4.2 the change arm O against the base N on the common
+leading missions of each (scene, seed) pair. ``exposure``: the change arm's box hits per scan (plan 5.1).
+
+    python tools/slam_loc_accuracy.py session RUN_DIR [--json OUT]
+    python tools/slam_loc_accuracy.py summary SPEC.json [--json OUT] [--markdown OUT]
+      SPEC: {"sessions": [{"arm": "N"|"O", "scene": .., "seed": .., "run": <epoch run folder>,
+                           "exposure": <the exposure JSON's moving_fraction, O only>}, ...]}
+    python tools/slam_loc_accuracy.py exposure RUN_DIR BOXES.json [--json OUT]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from tools import slam_live_compare as cmp  # noqa: E402
+
+POSITION_MAX_M, YAW_MAX_RAD = cmp.POSITION_MAX_M, cmp.YAW_MAX_RAD  # V5 (PR #62)
+BAD_ENDS = cmp.BAD_ENDS  # slam_not_localized covers a bridge that refuses to start localizing
+LOADED_PHASES = ("lift", "extract", "transport", "lower")  # run_transport's loaded phases
+MOTION_WINDOW_S = 0.5
+STATIONARY_V, STATIONARY_W, MOVING_V, CURVE_K = 0.02, 0.02, 0.02, 0.3
+MOTIONS = ("stationary", "forward_straight", "forward_curve", "reverse", "other")
+RPE_SEGMENTS_M = (1.0, 5.0)
+TIME_BIN_S, PATH_BIN_M, CELL_M = 60.0, 5.0, 0.5
+CHANGE_DELTA_FLOOR_M = 0.01  # reading 4.2
+CHANGE_MIN_PAIRS = 6
+EXPOSURE_MIN = 0.30  # plan 5.1: moving scans with >= EXPOSURE_BEAMS box beams
+EXPOSURE_BEAMS, EXPOSURE_MARGIN_M = 10, 0.05
+BOOTSTRAP_SCANS = 7
+ANG0, DANG, RMIN, RMAX = -math.pi, 2 * math.pi / 1600, 0.2, 12.0  # config/isaac_slam_lidar.yaml
+
+
+def _wrap(a):
+    return np.angle(np.exp(1j * np.asarray(a, float)))
+
+
+def _pos_stats(position, yaw=None) -> dict:
+    p = np.asarray(position, float)
+    if not len(p):
+        return {"n": 0}
+    out = {"n": int(len(p)), "position_mean_m": float(p.mean()), "position_rmse_m": float(np.sqrt((p ** 2).mean())),
+           "position_median_m": float(np.median(p)), "position_p90_m": float(np.percentile(p, 90)),
+           "position_max_m": float(p.max())}
+    if yaw is not None:
+        y = np.asarray(yaw, float)
+        out.update(yaw_median_rad=float(np.median(y)), yaw_p90_rad=float(np.percentile(y, 90)),
+                   yaw_max_rad=float(y.max()))
+    return out
+
+
+def aligned_rmse(est_xy, truth_xy) -> float:
+    """RMSE after the least-squares rotation + translation (Umeyama, no scale) of the estimate onto the truth."""
+    e, t = np.asarray(est_xy, float), np.asarray(truth_xy, float)
+    me, mt = e.mean(axis=0), t.mean(axis=0)
+    u, _, vt = np.linalg.svd((e - me).T @ (t - mt))
+    d = np.sign(np.linalg.det(vt.T @ u.T))
+    r = vt.T @ np.diag([1.0, d]) @ u.T
+    moved = (e - me) @ r.T + mt
+    return float(np.sqrt((np.sum((moved - t) ** 2, axis=1)).mean()))
+
+
+def _relative(a, b):
+    """Pose b in pose a's frame, for arrays of (x, y, yaw)."""
+    dx, dy = b[..., 0] - a[..., 0], b[..., 1] - a[..., 1]
+    c, s = np.cos(a[..., 2]), np.sin(a[..., 2])
+    return np.stack([c * dx + s * dy, -s * dx + c * dy, _wrap(b[..., 2] - a[..., 2])], axis=-1)
+
+
+def path_length(truth_xy) -> np.ndarray:
+    xy = np.asarray(truth_xy, float)
+    step = np.hypot(*np.diff(xy, axis=0).T) if len(xy) > 1 else np.zeros(0)
+    return np.concatenate([[0.0], np.cumsum(step)])
+
+
+def rpe(rows, segment_m: float) -> dict:
+    rows = np.asarray(rows, float).reshape(-1, 7)
+    s = path_length(rows[:, 4:6])
+    pos, yaw, i = [], [], 0
+    while len(s):
+        j = int(np.searchsorted(s, s[i] + segment_m - 1e-9))
+        if j >= len(s):
+            break
+        d = _relative(rows[i, 4:7], rows[j, 4:7])
+        e = _relative(rows[i, 1:4], rows[j, 1:4])
+        pos.append(math.hypot(e[0] - d[0], e[1] - d[1]))
+        yaw.append(abs(float(_wrap(e[2] - d[2]))))
+        i = j
+    out = {"segment_m": segment_m, **_pos_stats(pos, yaw)}
+    if pos:
+        out["position_median_pct"] = 100.0 * out["position_median_m"] / segment_m
+        out["position_p90_pct"] = 100.0 * out["position_p90_m"] / segment_m
+    return out
+
+
+def motion_classes(truth) -> list:
+    """Per sample of the truth [t, x, y, yaw]: the class from the forward speed, the turn rate and the curvature over a
+    centred ``MOTION_WINDOW_S`` window (its two ends' poses)."""
+    tr = np.asarray(truth, float).reshape(-1, 4)
+    t = tr[:, 0]
+    half = MOTION_WINDOW_S / 2
+    lo = np.searchsorted(t, t - half, side="left")
+    hi = np.minimum(np.searchsorted(t, t + half, side="right") - 1, len(t) - 1)
+    out = []
+    for k in range(len(t)):
+        a, b = lo[k], hi[k]
+        dt = t[b] - t[a]
+        if dt <= 0:
+            out.append("other")
+            continue
+        mid = tr[k, 3]
+        v = ((tr[b, 1] - tr[a, 1]) * math.cos(mid) + (tr[b, 2] - tr[a, 2]) * math.sin(mid)) / dt
+        w = float(_wrap(tr[b, 3] - tr[a, 3])) / dt
+        if abs(v) < STATIONARY_V and abs(w) < STATIONARY_W:
+            out.append("stationary")
+        elif v <= -MOVING_V:
+            out.append("reverse")
+        elif v >= MOVING_V:
+            out.append("forward_curve" if abs(w) >= CURVE_K * v else "forward_straight")
+        else:
+            out.append("other")
+    return out
+
+
+def time_bins(t, err, width: float) -> list:
+    t, err = np.asarray(t, float), np.asarray(err, float)
+    if not len(t):
+        return []
+    k = np.floor((t - t[0]) / width).astype(int)
+    return [{"start_s": float(b * width), "n": int((k == b).sum()), "median_m": float(np.median(err[k == b]))}
+            for b in range(int(k.max()) + 1) if (k == b).any()]
+
+
+def distance_bins(s, err, width: float) -> list:
+    s, err = np.asarray(s, float), np.asarray(err, float)
+    if not len(s):
+        return []
+    k = np.floor(s / width).astype(int)
+    return [{"start_m": float(b * width), "n": int((k == b).sum()), "median_m": float(np.median(err[k == b]))}
+            for b in range(int(k.max()) + 1) if (k == b).any()]
+
+
+def slope_per_min(t, err) -> float | None:
+    t, err = np.asarray(t, float), np.asarray(err, float)
+    if len(t) < 2 or np.ptp(t) <= 0:
+        return None
+    return float(np.polyfit(t, err, 1)[0] * 60.0)
+
+
+def loaded_mask(t, records) -> np.ndarray:
+    """Whether each tick falls in a loaded phase: the phase of the last keyframe record at or before it (empty before
+    the first)."""
+    rec = sorted((float(r["stamp_s"]), r.get("phase")) for r in records if r.get("stamp_s") is not None)
+    stamps = np.array([s for s, _ in rec], float)
+    phases = [p for _, p in rec]
+    idx = np.searchsorted(stamps, np.asarray(t, float), side="right") - 1
+    return np.array([i >= 0 and phases[i] in LOADED_PHASES for i in idx], bool)
+
+
+def _at(t, values, when):
+    """The value at the last tick at or before ``when`` (None before the first)."""
+    i = int(np.searchsorted(t, when, side="right")) - 1
+    return None if i < 0 else float(values[i])
+
+
+def _cells(x, y, err) -> dict:
+    keys = np.stack([np.floor(np.asarray(x) / CELL_M), np.floor(np.asarray(y) / CELL_M)], axis=1).astype(int)
+    out = {}
+    for (cx, cy), e in zip(map(tuple, keys), err):
+        out.setdefault(f"{cx},{cy}", []).append(float(e))
+    return out
+
+
+def session_metrics(run) -> dict:
+    rows = np.asarray(run.control, float).reshape(-1, 7)
+    rows = rows[np.argsort(rows[:, 0], kind="stable")]
+    t = rows[:, 0]
+    pos = np.hypot(rows[:, 1] - rows[:, 4], rows[:, 2] - rows[:, 5])
+    yaw = np.abs(_wrap(rows[:, 3] - rows[:, 6]))
+    applied = _pos_stats(pos, yaw)
+    out = {"failure": run.failure, "ticks": int(len(t)), "applied": applied}
+    if len(t) > 1:
+        dt = np.diff(t)
+        out["tick_s"] = {"median": float(np.median(dt)), "p99": float(np.percentile(dt, 99)), "max": float(dt.max())}
+    out["ate_rmse_m"] = applied.get("position_rmse_m")
+    out["ate_aligned_rmse_m"] = aligned_rmse(rows[:, 1:3], rows[:, 4:6]) if len(rows) >= 3 else None
+    s = path_length(rows[:, 4:6])
+    out["path_m"] = float(s[-1]) if len(s) else 0.0
+    out["rpe"] = {f"{seg:g}m": rpe(rows, seg) for seg in RPE_SEGMENTS_M}
+    labels = np.array(motion_classes(rows[:, [0, 4, 5, 6]])) if len(rows) else np.array([])
+    out["motion"] = {c: _pos_stats(pos[labels == c], yaw[labels == c]) for c in MOTIONS}
+    processed = [r for r in run.records if r.get("status") == "processed" and r.get("stamp_s") is not None]
+    out["correction_jumps"] = cmp.correction_jumps(processed)
+    loaded = loaded_mask(t, run.records) if run.records else np.zeros(len(t), bool)
+    out["loaded"] = _pos_stats(pos[loaded], yaw[loaded])
+    out["empty"] = _pos_stats(pos[~loaded], yaw[~loaded])
+    out["drift"] = {"time_bins": time_bins(t, pos, TIME_BIN_S), "path_bins": distance_bins(s, pos, PATH_BIN_M),
+                    "applied_slope_m_per_min": slope_per_min(t, pos)}
+    out["cells"] = _cells(rows[:, 4], rows[:, 5], pos)
+    rp, ry, op, oy, rt = [], [], [], [], []
+    for r in processed:
+        if r.get("truth_base") is None or r.get("odom_base") is None:
+            continue
+        truth = r["truth_base"]
+        if r.get("map_from_odom") is not None:
+            est = cmp._compose(r["map_from_odom"], r["odom_base"])
+            rp.append(math.hypot(est[0] - truth[0], est[1] - truth[1]))
+            ry.append(cmp._yaw_err(est[2], truth[2]))
+        o = r["odom_base"]
+        op.append(math.hypot(o[0] - truth[0], o[1] - truth[1]))
+        oy.append(cmp._yaw_err(o[2], truth[2]))
+        rt.append(float(r["stamp_s"]))
+    out["response"] = _pos_stats(rp, ry)
+    out["odometry"] = _pos_stats(op, oy)
+    out["drift"]["odometry_slope_m_per_min"] = slope_per_min(rt, op)
+    missions, stops, prefix, previous, leading = [], [], [], -math.inf, True
+    for m in sorted(run.missions, key=lambda m: m["ended_s"]):
+        end = float(m["ended_s"])
+        start = float(m["started_s"]) if m.get("started_s") is not None else previous
+        inside = (t > start) & (t <= end)
+        missions.append({"mission_id": m.get("mission_id"), "outcome": m.get("outcome"),
+                         **_pos_stats(pos[inside], yaw[inside])})
+        within = [r for r in processed if start < float(r["stamp_s"]) <= end]
+        lift = [float(r["stamp_s"]) for r in within if r.get("phase") == "lift"]
+        lower = [float(r["stamp_s"]) for r in within if r.get("phase") == "lower"]
+        stops.append({"mission_id": m.get("mission_id"), "outcome": m.get("outcome"),
+                      "insert_position_m": _at(t, pos, lift[0]) if lift else None,
+                      "insert_yaw_rad": _at(t, yaw, lift[0]) if lift else None,
+                      "unload_position_m": _at(t, pos, lower[0]) if lower else None,
+                      "unload_yaw_rad": _at(t, yaw, lower[0]) if lower else None,
+                      "delivery_error_m": m.get("delivery_error_m")})
+        leading = leading and m.get("outcome") == "done"
+        if leading:
+            upto = t <= end
+            prefix.append({"end_s": end, "position_p90_m": float(np.percentile(pos[upto], 90)) if upto.any() else None})
+        previous = end
+    out["missions"], out["docking"], out["prefix"] = missions, stops, prefix
+    out["within"] = within_operating(out)
+    return out
+
+
+def localization_ended(m: dict) -> bool:
+    return bool(m.get("failure")) and any(str(m["failure"]).startswith(b) for b in BAD_ENDS)
+
+
+def within_operating(m: dict) -> bool:
+    """Reading 4.1: the applied pose within V5 and no SLAM end; an empty or missing record is never within."""
+    if m.get("load_error") or localization_ended(m):
+        return False
+    a = m.get("applied") or {}
+    return bool(a.get("n")) and a["position_max_m"] <= POSITION_MAX_M and a["yaw_max_rad"] <= YAW_MAX_RAD
+
+
+def pair_delta(n: dict, o: dict, exposure) -> dict:
+    """One (scene, seed) pair of reading 4.2: comparable or why not, and the delta on the common leading missions."""
+    why = None
+    if n.get("load_error") or o.get("load_error"):
+        why = "record_missing"
+    elif localization_ended(o):
+        why = "o_localization_ended"
+    elif exposure is None or exposure < EXPOSURE_MIN:
+        why = "o_exposure_low" if exposure is not None else "o_exposure_unknown"
+    k = min(len(n.get("prefix") or []), len(o.get("prefix") or []))
+    if why is None and k == 0:
+        why = "no_common_mission"
+    if why is not None:
+        return {"comparable": False, "why": why, "k": k}
+    pn, po = n["prefix"][k - 1]["position_p90_m"], o["prefix"][k - 1]["position_p90_m"]
+    return {"comparable": True, "k": k, "p90_n_m": pn, "p90_o_m": po, "delta_m": po - pn}
+
+
+def change_reading(pairs: list, n_by_scene: dict) -> dict:
+    """Reading 4.2 over the pairs [{"scene", "seed", "n", "o", "exposure"}]; ``n_by_scene``: the N sessions' metrics
+    of each scene (the threshold floor: their whole-session p90 range)."""
+    delta = {}
+    for scene, ms in n_by_scene.items():
+        p90 = [m["applied"]["position_p90_m"] for m in ms if (m.get("applied") or {}).get("n")]
+        delta[scene] = max(CHANGE_DELTA_FLOOR_M, (max(p90) - min(p90)) if p90 else 0.0)
+    rows = []
+    for p in pairs:
+        d = pair_delta(p["n"], p["o"], p.get("exposure"))
+        if d["comparable"]:
+            d["threshold_m"] = delta[p["scene"]]
+            d["over"] = d["delta_m"] > d["threshold_m"] + 1e-12
+        rows.append({"scene": p["scene"], "seed": p["seed"], **d})
+    comparable = [r for r in rows if r["comparable"]]
+    c, over = len(comparable), sum(r["over"] for r in comparable)
+    o_within = all(p["o"].get("within") for p in pairs if not p["o"].get("load_error"))
+    if c < CHANGE_MIN_PAIRS:
+        reading = "undecidable"
+    elif over >= math.ceil(0.75 * c):
+        reading = "seen"
+    elif over <= math.floor(0.25 * c) and o_within:
+        reading = "not_seen"
+    else:
+        reading = "split"
+    return {"pairs": rows, "comparable": c, "over": int(over), "o_all_within": o_within, "thresholds_m": delta,
+            "reading": reading}
+
+
+def load_session(run: Path, loader=cmp.load) -> dict:
+    """The session's metrics, or its end and the loading error when the record does not load (never a pass)."""
+    try:
+        return session_metrics(loader(run))
+    except Exception as exc:  # noqa: BLE001 -- recorded, not swallowed: the reading counts it as missing
+        failure = None
+        result = Path(run) / "result.json"
+        if result.exists():
+            try:
+                failure = json.loads(result.read_text()).get("failure_reason")
+            except ValueError:
+                failure = "result.json unreadable"
+        return {"failure": failure, "load_error": f"{type(exc).__name__}: {exc}", "within": False}
+
+
+def summary(spec: dict, loader=cmp.load) -> dict:
+    sessions = []
+    for s in spec["sessions"]:
+        m = load_session(Path(s["run"]), loader)
+        sessions.append({**{k: s[k] for k in ("arm", "scene", "seed")}, "run": str(s["run"]),
+                         "exposure": s.get("exposure"), "metrics": m})
+    arms = {}
+    for s in sessions:
+        a = arms.setdefault(s["arm"], {"sessions": 0, "within": 0, "missing": 0})
+        a["sessions"] += 1
+        a["within"] += bool(s["metrics"]["within"])
+        a["missing"] += bool(s["metrics"].get("load_error"))
+    index = {(s["arm"], s["scene"], s["seed"]): s for s in sessions}
+    pairs = [{"scene": sc, "seed": sd, "n": index[("N", sc, sd)]["metrics"], "o": s["metrics"],
+              "exposure": s.get("exposure")}
+             for (arm, sc, sd), s in sorted(index.items(), key=lambda kv: (str(kv[0][1]), str(kv[0][2])))
+             if arm == "O" and ("N", sc, sd) in index]
+    out = {"sessions": sessions, "arms": arms}
+    if pairs:
+        n_by_scene = {}
+        for s in sessions:
+            if s["arm"] == "N" and not s["metrics"].get("load_error"):
+                n_by_scene.setdefault(s["scene"], []).append(s["metrics"])
+        for p in pairs:
+            n_by_scene.setdefault(p["scene"], [])
+        out["change"] = change_reading(pairs, n_by_scene)
+    return out
+
+
+def exposure(log: dict, boxes: list) -> dict:
+    """Plan 5.1: per scan, the beams whose clean range endpoint (from the scan's true laser pose) falls within
+    ``EXPOSURE_MARGIN_M`` of a box; the fraction of moving scans (the laser moved since the previous scan) with at
+    least ``EXPOSURE_BEAMS`` such beams, the bootstrap scans (the first ``BOOTSTRAP_SCANS``) counted apart."""
+    ranges = np.asarray(log["scan_ranges_m"], float)
+    poses = np.asarray(log["laser_pose_world"], float).reshape(-1, 3)
+    hits = []
+    for r, (lx, ly, lyaw) in zip(ranges, poses):
+        ok = np.isfinite(r) & (r >= RMIN) & (r < RMAX)
+        a = lyaw + ANG0 + DANG * np.arange(len(r))
+        x, y = lx + r * np.cos(a), ly + r * np.sin(a)
+        on = np.zeros(len(r), bool)
+        for b in boxes:
+            hx, hy = b["length_m"] / 2 + EXPOSURE_MARGIN_M, b["width_m"] / 2 + EXPOSURE_MARGIN_M
+            on |= ok & (np.abs(x - b["x_m"]) <= hx) & (np.abs(y - b["y_m"]) <= hy)
+        hits.append(int(on.sum()))
+    hits = np.asarray(hits)
+    step = np.r_[np.inf, np.hypot(*np.diff(poses[:, :2], axis=0).T)] if len(poses) else np.zeros(0)
+    turn = np.r_[np.inf, np.abs(_wrap(np.diff(poses[:, 2])))] if len(poses) else np.zeros(0)
+    moving = (step > 0.01) | (turn > 0.01)
+    moving[:BOOTSTRAP_SCANS] = False
+    boot = hits[:BOOTSTRAP_SCANS]
+    seen = hits[moving] >= EXPOSURE_BEAMS
+    return {"scans": int(len(hits)), "moving_scans": int(moving.sum()),
+            "moving_fraction": float(seen.mean()) if seen.size else 0.0,
+            "moving_hits_median": float(np.median(hits[moving])) if moving.any() else 0.0,
+            "bootstrap_hits": boot.tolist(), "passes": bool(seen.size and seen.mean() >= EXPOSURE_MIN)}
+
+
+def markdown(result: dict) -> str:
+    def f(v, d=3):
+        return "–" if v is None else f"{v:.{d}f}"
+
+    lines = ["| 팔 | 장면 | seed | 적용 위치 평균·p90·최대 m | ATE 정렬 m | 방향 p90·최대 rad | RPE 1 m p90 m | "
+             "오도메트리 최대 m | 경로 m | 4.1 |", "|---|---|---|---|---|---|---|---|---|---|"]
+    for s in result["sessions"]:
+        m = s["metrics"]
+        if m.get("load_error"):
+            lines.append(f"| {s['arm']} | {s['scene']} | {s['seed']} | 기록 없음({m.get('failure')}) | | | | | | 밖 |")
+            continue
+        a, r1 = m["applied"], m["rpe"]["1m"]
+        lines.append(f"| {s['arm']} | {s['scene']} | {s['seed']} | {f(a.get('position_mean_m'))}·"
+                     f"{f(a.get('position_p90_m'))}·{f(a.get('position_max_m'))} | {f(m['ate_aligned_rmse_m'])} | "
+                     f"{f(a.get('yaw_p90_rad'), 4)}·{f(a.get('yaw_max_rad'), 4)} | {f(r1.get('position_p90_m'))} | "
+                     f"{f(m['odometry'].get('position_max_m'))} | {m['path_m']:.1f} | {'안' if m['within'] else '밖'} |")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    one = sub.add_parser("session")
+    one.add_argument("run", type=Path)
+    one.add_argument("--json", type=Path)
+    many = sub.add_parser("summary")
+    many.add_argument("spec", type=Path)
+    many.add_argument("--json", type=Path)
+    many.add_argument("--markdown", type=Path)
+    ex = sub.add_parser("exposure")
+    ex.add_argument("run", type=Path)
+    ex.add_argument("boxes", type=Path)
+    ex.add_argument("--json", type=Path)
+    a = ap.parse_args(argv)
+    if a.cmd == "session":
+        result = load_session(a.run)
+    elif a.cmd == "exposure":
+        from forklift_core.live.spool import load_slam_log  # noqa: PLC0415
+
+        result = exposure(load_slam_log(a.run), json.loads(a.boxes.read_text())["boxes"])
+    else:
+        result = summary(json.loads(a.spec.read_text()))
+        if a.markdown:
+            a.markdown.write_text(markdown(result))
+    text = json.dumps(result, indent=1, ensure_ascii=False)
+    if a.json:
+        a.json.write_text(text + "\n")
+    else:
+        print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

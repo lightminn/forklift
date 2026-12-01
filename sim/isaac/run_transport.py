@@ -1271,6 +1271,15 @@ def arguments() -> argparse.Namespace:
         "bundle's files and the bridge's reply must both be this map.",
     )
     parser.add_argument(
+        "--slam-map-scene-change",
+        default=None,
+        metavar="REASON",
+        help="Experiment (docs/plans/2026-11-30-slam-localization-accuracy.md 6.2): with --slam-map-bundle, a scene "
+        "that differs from the survey's -- its scene file and the scene's USD files only -- is localized on all the "
+        "same; the accepted mismatches and this reason go into the result's slam_map. Every other mismatch (seed, "
+        "shared inputs, LiDAR arguments) still refuses. Unset: any mismatch refuses, as before.",
+    )
+    parser.add_argument(
         "--slam-choice",
         default=None,
         help="Live-default plan 5d: the launcher's SLAM choice and why (deploy/console/slam_choice.sh), shown on the "
@@ -1858,6 +1867,8 @@ def arguments() -> argparse.Namespace:
         parser.error("--slam-map-bundle requires --slam-feedback and --expected-map-id")
     if args.expected_map_id is not None and args.slam_map_bundle is None:
         parser.error("--expected-map-id requires --slam-map-bundle")
+    if args.slam_map_scene_change is not None and (args.slam_map_bundle is None or not args.slam_map_scene_change.strip()):
+        parser.error("--slam-map-scene-change requires --slam-map-bundle and a reason")
     if args.scan_capture_poses is not None:
         if args.scan_capture_out is None or args.scan_capture_bundle is None:
             parser.error("--scan-capture-poses needs --scan-capture-out and --scan-capture-bundle")
@@ -5088,10 +5099,17 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
                                   if getattr(args, name_, None) is not None and Path(getattr(args, name_)).is_file()
                                   else None)
                           for name_ in slam_map_module.SHARED_INPUTS + (slam_map_module.SCENE_INPUT,)})
+        accepted_ = []
+        if getattr(args, "slam_map_scene_change", None) is not None:
+            # plan 2026-11-30-slam-localization-accuracy 6.2: a scene changed after the survey (boxes the map never saw)
+            accepted_ = [m_ for m_ in mismatches_ if m_ in slam_map_module.SCENE_CHANGE_MISMATCHES]
+            mismatches_ = [m_ for m_ in mismatches_ if m_ not in slam_map_module.SCENE_CHANGE_MISMATCHES]
         if mismatches_:
             raise SessionFailure(f"{slam_map_module.MISMATCH}: " + "; ".join(mismatches_))
         state["slam_map"] = {"mode": "localization", "map_id": slam_bundle_.map_id,
                              "bundle": str(args.slam_map_bundle), "confirmed_by_bridge": False}
+        if getattr(args, "slam_map_scene_change", None) is not None:
+            state["slam_map"]["scene_change"] = {"reason": args.slam_map_scene_change, "accepted_mismatches": accepted_}
     import latency_injection as latency_module
 
     # The latency test (docs/plans/2026-11-11-latency-tolerance.md): None unless its options are given.
@@ -12052,7 +12070,7 @@ def recorded_arguments(args: argparse.Namespace) -> dict:
         # M-a3 (plan E9): not recorded at its default, so a run without commands records what it always did
         and (k != "mission_commands" or v is not None) and k not in ("mission_schedule", "mission_stop_kinds")
         # SLAM localization plan L7: not recorded unset, so a mapping run records what it always did
-        and (k not in ("slam_map_bundle", "expected_map_id") or v is not None)
+        and (k not in ("slam_map_bundle", "expected_map_id", "slam_map_scene_change") or v is not None)
         # P1c (plan 2026-10-23): not recorded off, so a run without the keepout records what it always did
         and (k != "lidar_keepout_m" or v != 0.0)
         # line2 robustness plan (2026-11-04): not recorded at their defaults, so a run without them records what it did

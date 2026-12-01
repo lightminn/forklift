@@ -37,6 +37,11 @@ SHARED_ARGUMENTS = ("layout", "prism_colliders", "min_obstacle_height_m", "slam_
 # that layout the seed drives only the noise, so the seed and the noise seed need not be the survey's
 SCENE_INPUT = "scene_file"
 SEED_ONLY_NOISE = ("slam_noise_seed",)
+# run_mismatches' own texts for a changed scene; the runner's --slam-map-scene-change accepts the scene file's alone
+# (plan 2026-11-30-slam-localization-accuracy 6.2): nothing else is accepted
+SCENE_USD_MISMATCH = "the scene's USD files differ from the survey's"
+SCENE_FILE_MISMATCH = f"{SCENE_INPUT} differs from the survey's"
+SCENE_CHANGE_MISMATCHES = (SCENE_FILE_MISMATCH,)  # the boxes are made from the scene JSON at run time: the USD files stay
 MAP_LOADED_MIN = 0.95  # plan L4: the /map after the first processed scan covers >= 95 % of the survey's occupied cells
 READY_MIN = 0.80  # plan L4: bootstrap scans 5-7 each put >= 80 % of their endpoints on the survey's walls
 START_POSITION_M, START_YAW_RAD = 0.10, 0.05
@@ -156,7 +161,7 @@ def run_mismatches(manifest: dict, *, seed, input_sha256: dict, scene_sha256: di
         out.append(f"seed {seed} is not the survey's {manifest.get('seed')}")
     run = manifest.get("run") if isinstance(manifest.get("run"), dict) else {}
     if scene_sha256 is not None and run.get("scene_sha256") != scene_sha256:
-        out.append("the scene's USD files differ from the survey's")
+        out.append(SCENE_USD_MISMATCH)
     survey_arguments = run.get("arguments") if isinstance(run.get("arguments"), dict) else {}
     for name in SHARED_ARGUMENTS:
         if scene_run and name in SEED_ONLY_NOISE:
@@ -233,5 +238,6 @@ def localized(fractions: list, poses: list, start) -> bool:
 
 
 __all__ = ["BUNDLE_FILES", "FORMAT", "Grid", "MAP_LOADED_MIN", "MISMATCH", "MapBundle", "MapBundleError", "NOT_LOADED",
-           "NOT_LOCALIZED", "READY_MIN", "REASONS", "SCENE_INPUT", "SHARED_INPUTS", "dilated", "endpoint_fraction", "file_sha256",
+           "NOT_LOCALIZED", "READY_MIN", "REASONS", "SCENE_CHANGE_MISMATCHES", "SCENE_FILE_MISMATCH", "SCENE_INPUT",
+           "SCENE_USD_MISMATCH", "SHARED_INPUTS", "dilated", "endpoint_fraction", "file_sha256",
            "load_bundle", "localized", "map_coverage", "map_id_of", "run_mismatches", "start_pose_error"]
