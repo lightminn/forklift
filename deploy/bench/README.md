@@ -9,8 +9,8 @@ start by itself on the Jetson, on the real board, and come back after it exits:
 - `forklift-bench-console.service` is a systemd `--user` unit. It runs the script with `Restart=always` (3 s apart),
   and SIGTERM is the console's own stop and cleanup.
 
-The console listens on `127.0.0.1:8765` as before. Reach it from the laptop through the SSH tunnel
-(`deploy/bench/bench_tunnel.sh` once that lands, or `ssh -N -L 8765:127.0.0.1:8765 <the Jetson's ssh host>`).
+The console listens on `127.0.0.1:8765` as before. Reach it from the laptop through the SSH tunnel kept up by
+`bench_tunnel.sh` (below).
 
 ## Install (once, on the Jetson)
 
@@ -84,3 +84,20 @@ holds the board's lock without being able to command it, and keeps other tools o
 
 A start that keeps failing (no tools folder, the port taken, an image the tools refuse) gives up after 10 tries in
 2 minutes. `systemctl --user reset-failed forklift-bench-console` then `start` tries again.
+
+## The laptop's tunnel (`bench_tunnel.sh`)
+
+The script keeps `127.0.0.1:8765` on the laptop forwarded to the console on the Jetson. When the Jetson reboots or the
+Wi-Fi drops, ssh exits and the loop opens it again every 3 s, so the page comes back with a reload.
+
+```bash
+BENCH_HOST=<the Jetson's ssh host> setsid deploy/bench/bench_tunnel.sh &   # detached, survives the terminal
+deploy/bench/bench_tunnel.sh --stop                                       # stop the loop and its ssh
+```
+
+- **Login.** With a password login, export `SSHPASS` in the environment. The script then runs `sshpass -e`, so the
+  password is never on a command line. Without `SSHPASS` it uses plain ssh (keys or an agent).
+- **One loop at a time.** A lock under `~/.cache/forklift-bench/` refuses a second loop. A tunnel opened by hand on
+  port 8765 makes every attempt fail with a forward failure, which shows in the log; close it first.
+- **Log.** `~/.cache/forklift-bench/tunnel.log` gets a line when each ssh starts and ends, plus ssh's own errors.
+- **Settings.** `BENCH_LOCAL_PORT`, `BENCH_REMOTE_PORT` (8765), `BENCH_RETRY_S` (3), `BENCH_TUNNEL_LOG`.
