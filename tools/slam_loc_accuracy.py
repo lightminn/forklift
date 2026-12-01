@@ -29,6 +29,7 @@ leading missions of each (scene, seed) pair. ``exposure``: the change arm's box 
                            "boxes": <O only: its boxes file>, "invalid": <true for a pre-localization
                            infrastructure failure>, "status": <the bundle's>}, ...]}
     python tools/slam_loc_accuracy.py exposure RUN_DIR BOXES.json [--until-s T] [--json OUT]
+    python tools/slam_loc_accuracy.py reloc JUDGED.json [--sessions S_ROOT] [--json OUT]   # the start arm, plan 4.3
 """
 
 from __future__ import annotations
@@ -550,6 +551,80 @@ def exposure(log: dict, boxes: list, until_s: float | None = None) -> dict:
             "bootstrap_hits": boot.tolist(), "passes": bool(seen.size and seen.mean() >= EXPOSURE_MIN)}
 
 
+def _binom_cdf(k: int, n: int, p: float) -> float:
+    return sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k + 1))
+
+
+def _bisect(f, lo=0.0, hi=1.0) -> float:
+    for _ in range(80):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if f(mid) else (lo, mid)
+    return (lo + hi) / 2
+
+
+def cp_interval(k: int, n: int, confidence: float = 0.95) -> tuple:
+    """Two-sided Clopper-Pearson interval for k of n (plan 4.3); (None, None) for n = 0."""
+    if n == 0:
+        return None, None
+    a = (1 - confidence) / 2
+    lower = 0.0 if k == 0 else _bisect(lambda p: 1 - _binom_cdf(k - 1, n, p) < a)
+    upper = 1.0 if k == n else _bisect(lambda p: _binom_cdf(k, n, p) > a)
+    return lower, upper
+
+
+def cp_upper_one_sided(k: int, n: int, confidence: float = 0.95):
+    """One-sided Clopper-Pearson upper bound (0 of 12: 1 - 0.05^(1/12) = 22.1 %)."""
+    if n == 0:
+        return None
+    return 1.0 if k == n else _bisect(lambda p: _binom_cdf(k, n, p) > 1 - confidence)
+
+
+def _estimate_error(session: Path):
+    """The matcher's chosen estimate against the truth at the running tick (or at the bridge's start check when the
+    session never ran): plan 3.2, the matcher's own error beside the scored SLAM pose."""
+    result = _result(session / "epoch_1" / "run") or {}
+    rec = result.get("start_reloc") or {}
+    est = rec.get("estimate")
+    truth = (rec.get("verdict") or {}).get("truth_base") or (rec.get("bootstrap_check") or {}).get("truth_base")
+    if est is None or truth is None:
+        return None
+    return {"position_m": math.hypot(est[0] - truth[0], est[1] - truth[1]), "yaw_rad": cmp._yaw_err(est[2], truth[2])}
+
+
+DOCKING_TIER_M, DOCKING_TIER_RAD = 0.05, 0.05  # plan 3.2: the docking grade, recorded only
+
+
+def reloc_summary(judged: dict, sessions: Path | None = None) -> dict:
+    """Plan 3.2 / 4.3 from tools/reloc_judge.py's output rows (its own summary gives a one-sided success bound and a
+    wrong-or-imprecise bound): planned, valid, started; success k/valid with the two-sided CP interval; wrong alone
+    with its one-sided upper bound (none while a started session's pose is unjudged); imprecise apart; the start-tick
+    errors of the successes, the docking grade count and the matcher estimate's own error."""
+    rows = judged["rows"]
+    valid = [r for r in rows if r["class"] == "valid"]
+    started = [r for r in valid if r.get("started")]
+    success = [r for r in valid if r.get("outcome") == "success"]
+    wrong = sum(r.get("pose_class") == "wrong" for r in started)
+    unjudged = sum(r.get("pose_class") is None for r in started)
+    lo, hi = cp_interval(len(success), len(valid))
+    errs = [r["error_m"] for r in success if r.get("error_m") is not None]
+    yaws = [r["error_rad"] for r in success if r.get("error_rad") is not None]
+    out = {"planned": len(rows), "valid": len(valid), "invalid": sum(r["class"] == "invalid" for r in rows),
+           "not_run": sum(r["class"] == "not_run" for r in rows), "started": len(started),
+           "success": len(success), "success_cp95": [lo, hi], "wrong": wrong,
+           "imprecise": sum(r.get("pose_class") == "imprecise" for r in started), "unjudged_starts": unjudged,
+           "wrong_upper95_valid": None if unjudged else cp_upper_one_sided(wrong, len(valid)),
+           "outcomes": {o: sum(r.get("outcome") == o for r in rows) for o in sorted({str(r.get("outcome")) for r in rows})},
+           "success_error_m": {"median": float(np.median(errs)), "max": max(errs)} if errs else None,
+           "success_error_rad": {"median": float(np.median(yaws)), "max": max(yaws)} if yaws else None,
+           "docking_grade": sum((r.get("error_m") or 1.0) <= DOCKING_TIER_M and (r.get("error_rad") or 1.0) <= DOCKING_TIER_RAD
+                                for r in success),
+           "matcher_stage_s": {"median": float(np.median(t)), "max": max(t)}
+           if (t := [r["matcher_stage_max_s"] for r in valid if r.get("matcher_stage_max_s") is not None]) else None}
+    if sessions is not None:
+        out["estimate_errors"] = {r["id"]: _estimate_error(Path(sessions) / r["id"]) for r in valid}
+    return out
+
+
 def markdown(result: dict) -> str:
     def f(v, d=3):
         return "–" if v is None else f"{v:.{d}f}"
@@ -588,10 +663,16 @@ def main(argv=None) -> int:
     ex.add_argument("run", type=Path)
     ex.add_argument("boxes", type=Path)
     ex.add_argument("--until-s", type=float, default=None)
+    rl = sub.add_parser("reloc")
+    rl.add_argument("judged", type=Path, help="tools/reloc_judge.py --out")
+    rl.add_argument("--sessions", type=Path, default=None)
+    rl.add_argument("--json", type=Path)
     ex.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     if a.cmd == "session":
         result = load_session(a.run)
+    elif a.cmd == "reloc":
+        result = reloc_summary(json.loads(a.judged.read_text()), a.sessions)
     elif a.cmd == "exposure":
         from forklift_core.live.spool import load_slam_log  # noqa: PLC0415
 

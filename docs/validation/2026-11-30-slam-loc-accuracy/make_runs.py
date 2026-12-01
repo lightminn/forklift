@@ -105,7 +105,8 @@ def main() -> None:
     lists["NO"] = [live(a.snap, r, f"{arm}_{sc}_s{s}", sc, s, arm, a.o_dir, rows)
                    for s in range(4) for sc in ("line_m", "random_m") for arm in ("N", "O")]
     r = f"{root}/S_{a.snap}"
-    lists["S"] = [reloc(a.snap, r, f"S_{sc}_{p['id']}", sc, p) for sc in ("line_m", "random_m")
+    # the folder is the start's id: tools/reloc_judge.py reads one session folder per start id (val0_*, val1_*)
+    lists["S"] = [reloc(a.snap, r, p["id"], sc, p) for sc in ("line_m", "random_m")
                   for p in starts(a.starts_dir, sc)[:12]]
     want = {"pilot": 5, "NO": 16, "S": 24}
     for tag, rows_ in lists.items():

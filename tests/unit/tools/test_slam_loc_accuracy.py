@@ -3,6 +3,7 @@ applied-pose error, the SE(2)-aligned ATE beside it, the distance-segment RPE, t
 drift bins and slope, the loaded / empty split, the per-mission, prefix and docking-moment errors, the readings 4.1 and
 4.2 (common leading missions, comparability, the N-spread threshold) and the change arm's exposure count."""
 
+import json
 import math
 
 import numpy as np
@@ -350,6 +351,36 @@ def test_summary_counts_exposure_over_the_common_span(tmp_path):
         o = [x for x in out["sessions"] if x["arm"] == "O"][0]
         assert o["exposure_common"]["moving_fraction"] == pytest.approx(frac, abs=1e-9)
     assert out["arms"]["O"] == {"planned": 1, "valid": 1, "within": 1, "missing": 0}
+
+
+def test_clopper_pearson_bounds():
+    assert acc.cp_upper_one_sided(0, 12) == pytest.approx(1 - 0.05 ** (1 / 12), abs=1e-6)  # 22.1 %
+    assert acc.cp_upper_one_sided(0, 6) == pytest.approx(0.393, abs=1e-3)
+    lo, hi = acc.cp_interval(10, 12)
+    assert lo == pytest.approx(0.5159, abs=1e-3) and hi == pytest.approx(0.9791, abs=1e-3)
+    assert acc.cp_interval(12, 12)[1] == 1.0 and acc.cp_interval(0, 12)[0] == 0.0
+    assert acc.cp_interval(0, 0) == (None, None)
+
+
+def test_reloc_summary_counts_wrong_alone_and_the_docking_grade(tmp_path):
+    def row(i, cls="valid", started=True, outcome="success", pose="success", m=0.02, r=0.01):
+        return {"id": f"val0_{i:03d}", "class": cls, "started": started, "outcome": outcome, "pose_class": pose,
+                "error_m": m, "error_rad": r, "matcher_stage_max_s": 3.0 + i}
+    rows = [row(0), row(1, m=0.07), row(2, outcome="wrong", pose="wrong", m=0.5),
+            row(3, outcome="imprecise", pose="imprecise", m=0.2), row(4, started=False, outcome="needs_operator", pose=None),
+            row(5, cls="invalid", started=False, outcome="invalid", pose=None),
+            row(6, cls="not_run", started=False, outcome="not_run", pose=None)]
+    run = tmp_path / "val0_000" / "epoch_1" / "run"
+    run.mkdir(parents=True)
+    (run / "result.json").write_text(json.dumps({"success": True, "start_reloc": {
+        "estimate": [1.0, 0.0, 0.0], "verdict": {"truth_base": [1.03, 0.04, 0.02]}}}))
+    s = acc.reloc_summary({"rows": rows}, tmp_path)
+    assert (s["planned"], s["valid"], s["invalid"], s["not_run"], s["started"]) == (7, 5, 1, 1, 4)
+    assert s["success"] == 2 and s["wrong"] == 1 and s["imprecise"] == 1 and s["docking_grade"] == 1
+    assert s["wrong_upper95_valid"] == pytest.approx(acc.cp_upper_one_sided(1, 5))
+    assert s["success_error_m"]["max"] == pytest.approx(0.07)
+    assert s["estimate_errors"]["val0_000"]["position_m"] == pytest.approx(0.05)
+    assert s["estimate_errors"]["val0_001"] is None
 
 
 def test_exposure_counts_box_beams_on_moving_scans():
