@@ -54,7 +54,7 @@ def test_a_slow_fsync_is_noted_by_the_sync_thread(tmp_path, monkeypatch):
     assert rs.PeriodicSync(io.StringIO(), probe=p)._thread is None  # no descriptor: no thread
 
 
-def test_the_console_record_writes_the_pauses_after_the_row_that_found_them(tmp_path):
+def test_the_console_record_writes_the_pauses_before_the_next_row(tmp_path):
     import json
     import sys
     from pathlib import Path
@@ -69,6 +69,48 @@ def test_the_console_record_writes_the_pauses_after_the_row_that_found_them(tmp_
     finally:
         rec.close()
     rows = [json.loads(line) for line in (rec.dir / "run.jsonl").read_text().splitlines()]
-    assert rows[0] == {"t": "state", "host_ns": 200}
-    assert rows[1] == {"t": "pause", "kind": "loop_gap", "host_ns": 123, "ms": 67.0}
+    assert rows[0] == {"t": "pause", "kind": "loop_gap", "host_ns": 123, "ms": 67.0}
+    assert rows[1] == {"t": "state", "host_ns": 200}
     assert rows[2] == {"t": "state", "host_ns": 210}
+
+
+def test_a_collection_during_a_drain_never_deadlocks():
+    """Codex pause-probe r1 P1: the gc callback notes into the queue while the same thread drains it."""
+    import collections
+
+    p = rs.PauseProbe()
+    calls = {"n": 0}
+
+    class GcInDrain(collections.deque):
+        def popleft(self):
+            calls["n"] += 1
+            if calls["n"] == 2:  # a 10 ms collection, inside the drain, on this thread
+                p._on_gc("start", {})
+                p._gc_start -= 10_000_000
+                p._on_gc("stop", {"generation": 0, "collected": 1})
+            return super().popleft()
+
+    p._q = GcInDrain(maxlen=512)
+    for i in range(5):
+        p.note("write", i, 30.0)
+    rows = p.drain()  # returns: there is no lock to wait on
+    assert len(rows) == 6 and rows[-1]["kind"] == "gc" and not hasattr(p, "_lock")
+
+
+def test_final_rows_stay_last_with_pauses_pending(tmp_path):
+    """Codex pause-probe r1 P2: the pauses go before the row, so a final row is still the last one."""
+    import json
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    import bench_console as bc
+
+    rec = bc.RunRecord(tmp_path, "duty", "L")
+    try:
+        rec.emit({"t": "state"})
+        rs.PROBE.note("fsync", 5, 25.0)
+        assert rec.final_row({"t": "result"})
+    finally:
+        rec.close()
+    kinds = [json.loads(line)["t"] for line in (rec.dir / "run.jsonl").read_text().splitlines()]
+    assert kinds == ["state", "pause", "result"]

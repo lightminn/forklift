@@ -23,12 +23,13 @@ LOOP_GAP_MS = 30.0
 class PauseProbe:
     """Pauses of this process, kept as (kind, host_ns at the start, ms, detail) until a record drains them: fsyncs
     and record writes past their thresholds (reported by PeriodicSync and the writers), garbage collections past
-    SLOW_GC_MS (gc.callbacks, installed once) and gaps of a main loop past LOOP_GAP_MS (``loop_tick``). Thread safe;
-    a bounded queue, so an undrained probe never grows."""
+    SLOW_GC_MS (gc.callbacks, installed once) and gaps of a main loop past LOOP_GAP_MS (``loop_tick``). No lock: a
+    deque's append and popleft are atomic, and a collection may run its callback in the middle of a drain on the same
+    thread (Codex pause-probe r1 P1: a lock there deadlocks the control loop). A bounded queue: an undrained probe
+    never grows."""
 
     def __init__(self, maxlen: int = 512) -> None:
         self._q: collections.deque = collections.deque(maxlen=maxlen)
-        self._lock = threading.Lock()
         self._gc_start: int | None = None
         self._gc_installed = False
         self._loop_last: int | None = None
@@ -50,8 +51,7 @@ class PauseProbe:
             self._gc_start = None
 
     def note(self, kind: str, start_ns: int, ms: float, detail: dict | None = None) -> None:
-        with self._lock:
-            self._q.append((kind, int(start_ns), round(float(ms), 2), detail or {}))
+        self._q.append((kind, int(start_ns), round(float(ms), 2), detail or {}))
 
     def loop_start(self, now_ns: int | None = None) -> None:
         """A loop begins: the time before it is no gap (bringup's waits are separate loops)."""
@@ -64,11 +64,18 @@ class PauseProbe:
         if last is not None and (now - last) / 1e6 >= LOOP_GAP_MS:
             self.note("loop_gap", last, (now - last) / 1e6)
 
+    def pending(self) -> bool:
+        return bool(self._q)
+
     def drain(self) -> list[dict]:
-        """The pauses noted since the last drain, as record rows."""
-        with self._lock:
-            items, self._q = list(self._q), collections.deque(maxlen=self._q.maxlen)
-        return [{"t": "pause", "kind": k, "host_ns": t, "ms": ms, **d} for k, t, ms, d in items]
+        """The pauses noted since the last drain, as record rows (the row's own keys win over a detail's)."""
+        out = []
+        while True:
+            try:
+                k, t, ms, d = self._q.popleft()
+            except IndexError:
+                return out
+            out.append({**d, "t": "pause", "kind": k, "host_ns": t, "ms": ms})
 
 
 PROBE = PauseProbe()  # one per process: the console and bringup install its gc callback and drain it into the record

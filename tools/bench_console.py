@@ -134,25 +134,28 @@ class RunRecord:
     def emit(self, row: dict) -> None:
         t0 = time.monotonic_ns()
         try:
+            self._write_pauses()  # the process's pauses before this row (2026-12-01 diagnosis): their own rows
             self._f.write(json.dumps(row, default=str) + "\n")
             self._f.flush()
             ms = (time.monotonic_ns() - t0) / 1e6
             if ms >= SLOW_WRITE_MS:
                 PROBE.note("write", t0, ms)
-            # the process's pauses since the last row (2026-12-01 diagnosis): their own rows, right after
-            for p in PROBE.drain():
-                self._f.write(json.dumps(p, default=str) + "\n")
-            self._f.flush()
         except (OSError, ValueError) as exc:
             raise RecordError(str(exc)) from exc
         if self._sync.errors:
             raise RecordError(f"fsync: {self._sync.last_error}")  # the rows may not survive a power cut
+
+    def _write_pauses(self) -> None:
+        if PROBE.pending():
+            for p in PROBE.drain():
+                self._f.write(json.dumps(p, default=str) + "\n")
 
     def final_row(self, row: dict) -> bool:
         """The run's final result row (plan 4.4 decision 4): the earlier rows flushed, then this one in a single
         unbuffered write and an fsync, never cut back; a torn row is closed with a line end. True only when it is on
         disk (``record_complete``); the verdict in it is the rows before it."""
         try:
+            self._write_pauses()  # before the final row, which stays the last one
             self._f.flush()
             fd = self._f.fileno()
         except (OSError, ValueError):
