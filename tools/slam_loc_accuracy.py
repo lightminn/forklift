@@ -17,8 +17,8 @@ Per session (``session``):
   mission (``started_s``-``ended_s``), and the prefix p90 up to the end of each leading done mission (reading 4.2);
 - drift: medians in 60 s sim bins and 5 m path bins, and the least-squares slope (m/min) of the applied and the
   odometry-only position error; the applied error in 0.5 m cells (``cells``, pooled by ``summary`` for the map plot);
-- docking moments: the applied error at each mission's first ``lift`` keyframe (insertion done) and first ``lower``
-  keyframe (at the drop), the delivery error beside it (not joined causally).
+- docking moments: the applied error at each mission's transition into ``lift`` (insertion done) and into ``lower``
+  (at the drop), from ``result.json``'s ``transitions``, the delivery error beside it (not joined causally).
 
 Readings (``summary``): 4.1 within the V5 operating bounds; 4.2 the change arm O against the base N on the common
 leading missions of each (scene, seed) pair. ``exposure``: the change arm's box hits per scan (plan 5.1).
@@ -26,8 +26,9 @@ leading missions of each (scene, seed) pair. ``exposure``: the change arm's box 
     python tools/slam_loc_accuracy.py session RUN_DIR [--json OUT]
     python tools/slam_loc_accuracy.py summary SPEC.json [--json OUT] [--markdown OUT]
       SPEC: {"sessions": [{"arm": "N"|"O", "scene": .., "seed": .., "run": <epoch run folder>,
-                           "exposure": <the exposure JSON's moving_fraction, O only>}, ...]}
-    python tools/slam_loc_accuracy.py exposure RUN_DIR BOXES.json [--json OUT]
+                           "boxes": <O only: its boxes file>, "invalid": <true for a pre-localization
+                           infrastructure failure>, "status": <the bundle's>}, ...]}
+    python tools/slam_loc_accuracy.py exposure RUN_DIR BOXES.json [--until-s T] [--json OUT]
 """
 
 from __future__ import annotations
@@ -54,9 +55,11 @@ RPE_SEGMENTS_M = (1.0, 5.0)
 TIME_BIN_S, PATH_BIN_M, CELL_M = 60.0, 5.0, 0.5
 CHANGE_DELTA_FLOOR_M = 0.01  # reading 4.2
 CHANGE_MIN_PAIRS = 6
+PREFIX_GAP_S = 1.0  # the last applied tick at most this far before a prefix's mission end
 EXPOSURE_MIN = 0.30  # plan 5.1: moving scans with >= EXPOSURE_BEAMS box beams
 EXPOSURE_BEAMS, EXPOSURE_MARGIN_M = 10, 0.05
 BOOTSTRAP_SCANS = 7
+MOVING_STEP_M, MOVING_TURN_RAD = 0.002, 0.002  # per 10 Hz scan: 0.02 m/s, 0.02 rad/s
 ANG0, DANG, RMIN, RMAX = -math.pi, 2 * math.pi / 1600, 0.2, 12.0  # config/isaac_slam_lidar.yaml
 
 
@@ -200,8 +203,12 @@ def _cells(x, y, err) -> dict:
     return out
 
 
-def session_metrics(run) -> dict:
+def session_metrics(run, transitions=()) -> dict:
+    """``transitions``: the run's ``result.json`` phase transitions [{"from", "to", "time_s"}] (the docking moments)."""
     rows = np.asarray(run.control, float).reshape(-1, 7)
+    if not len(rows):
+        return {"failure": run.failure, "ticks": 0, "applied": {"n": 0}, "missions": [], "docking": [], "prefix": [],
+                "within": False, "empty_record": True}
     rows = rows[np.argsort(rows[:, 0], kind="stable")]
     t = rows[:, 0]
     pos = np.hypot(rows[:, 1] - rows[:, 4], rows[:, 2] - rows[:, 5])
@@ -249,9 +256,11 @@ def session_metrics(run) -> dict:
         inside = (t > start) & (t <= end)
         missions.append({"mission_id": m.get("mission_id"), "outcome": m.get("outcome"),
                          **_pos_stats(pos[inside], yaw[inside])})
-        within = [r for r in processed if start < float(r["stamp_s"]) <= end]
-        lift = [float(r["stamp_s"]) for r in within if r.get("phase") == "lift"]
-        lower = [float(r["stamp_s"]) for r in within if r.get("phase") == "lower"]
+        # the docking moments: the runner's own transition into lift / lower inside the mission (a stationary phase
+        # may have no processed keyframe at all -- the live gate wants motion first)
+        moves = [tr for tr in transitions if tr.get("time_s") is not None and start < float(tr["time_s"]) <= end]
+        lift = [float(tr["time_s"]) for tr in moves if tr.get("to") == "lift"]
+        lower = [float(tr["time_s"]) for tr in moves if tr.get("to") == "lower"]
         stops.append({"mission_id": m.get("mission_id"), "outcome": m.get("outcome"),
                       "insert_position_m": _at(t, pos, lift[0]) if lift else None,
                       "insert_yaw_rad": _at(t, yaw, lift[0]) if lift else None,
@@ -260,11 +269,30 @@ def session_metrics(run) -> dict:
                       "delivery_error_m": m.get("delivery_error_m")})
         leading = leading and m.get("outcome") == "done"
         if leading:
+            # a prefix counts only when the record runs up to its end (a tick within PREFIX_GAP_S of it)
             upto = t <= end
-            prefix.append({"end_s": end, "position_p90_m": float(np.percentile(pos[upto], 90)) if upto.any() else None})
+            covered = upto.any() and end - float(t[upto][-1]) <= PREFIX_GAP_S
+            prefix.append({"end_s": end, "position_p90_m": float(np.percentile(pos[upto], 90)) if covered else None})
         previous = end
     out["missions"], out["docking"], out["prefix"] = missions, stops, prefix
+    # the observation capture overwrites a tick's estimate with the capture's own pose (run_transport, Codex round 2):
+    # the same statistics without the observe phase's ticks, beside the whole (plan 4.1)
+    observe = phase_mask(t, transitions, "observe")
+    out["applied_no_observe"] = _pos_stats(pos[~observe], yaw[~observe])
+    out["observe_ticks"] = int(observe.sum())
     out["within"] = within_operating(out)
+    out["within_no_observe"] = within_operating({**out, "applied": out["applied_no_observe"]})
+    return out
+
+
+def phase_mask(t, transitions, phase: str) -> np.ndarray:
+    """Ticks inside ``phase``: from a transition into it to the next transition."""
+    moves = sorted((float(tr["time_s"]), tr.get("to")) for tr in transitions if tr.get("time_s") is not None)
+    out = np.zeros(len(t), bool)
+    for i, (start, to) in enumerate(moves):
+        if to == phase:
+            end = moves[i + 1][0] if i + 1 < len(moves) else math.inf
+            out |= (t >= start) & (t < end)
     return out
 
 
@@ -280,22 +308,33 @@ def within_operating(m: dict) -> bool:
     return bool(a.get("n")) and a["position_max_m"] <= POSITION_MAX_M and a["yaw_max_rad"] <= YAW_MAX_RAD
 
 
+def common_k(n: dict, o: dict) -> int:
+    return min(len(n.get("prefix") or []), len(o.get("prefix") or []))
+
+
+def _finite(v) -> bool:
+    return v is not None and isinstance(v, (int, float)) and math.isfinite(v)
+
+
 def pair_delta(n: dict, o: dict, exposure) -> dict:
-    """One (scene, seed) pair of reading 4.2: comparable or why not, and the delta on the common leading missions."""
+    """One (scene, seed) pair of reading 4.2: comparable or why not, and the delta on the common leading missions.
+    ``exposure``: O's exposure over that same span (the fraction of its moving scans up to the k-th mission end)."""
     why = None
-    if n.get("load_error") or o.get("load_error"):
+    k = common_k(n, o)
+    if n.get("load_error") or o.get("load_error") or n.get("empty_record") or o.get("empty_record"):
         why = "record_missing"
     elif localization_ended(o):
         why = "o_localization_ended"
-    elif exposure is None or exposure < EXPOSURE_MIN:
-        why = "o_exposure_low" if exposure is not None else "o_exposure_unknown"
-    k = min(len(n.get("prefix") or []), len(o.get("prefix") or []))
-    if why is None and k == 0:
+    elif k == 0:
         why = "no_common_mission"
+    elif not _finite(exposure) or exposure < EXPOSURE_MIN:
+        why = "o_exposure_low" if _finite(exposure) else "o_exposure_unknown"
+    elif not (_finite(n["prefix"][k - 1]["position_p90_m"]) and _finite(o["prefix"][k - 1]["position_p90_m"])):
+        why = "span_not_recorded"
     if why is not None:
         return {"comparable": False, "why": why, "k": k}
     pn, po = n["prefix"][k - 1]["position_p90_m"], o["prefix"][k - 1]["position_p90_m"]
-    return {"comparable": True, "k": k, "p90_n_m": pn, "p90_o_m": po, "delta_m": po - pn}
+    return {"comparable": True, "k": k, "p90_n_m": pn, "p90_o_m": po, "delta_m": po - pn, "exposure": exposure}
 
 
 def change_reading(pairs: list, n_by_scene: dict) -> dict:
@@ -307,6 +346,9 @@ def change_reading(pairs: list, n_by_scene: dict) -> dict:
         delta[scene] = max(CHANGE_DELTA_FLOOR_M, (max(p90) - min(p90)) if p90 else 0.0)
     rows = []
     for p in pairs:
+        if p.get("invalid_pair"):
+            rows.append({"scene": p["scene"], "seed": p["seed"], "comparable": False, "why": "invalid_session", "k": 0})
+            continue
         d = pair_delta(p["n"], p["o"], p.get("exposure"))
         if d["comparable"]:
             d["threshold_m"] = delta[p["scene"]]
@@ -314,7 +356,9 @@ def change_reading(pairs: list, n_by_scene: dict) -> dict:
         rows.append({"scene": p["scene"], "seed": p["seed"], **d})
     comparable = [r for r in rows if r["comparable"]]
     c, over = len(comparable), sum(r["over"] for r in comparable)
-    o_within = all(p["o"].get("within") for p in pairs if not p["o"].get("load_error"))
+    # every valid O session (invalid = an infrastructure failure before localization started, plan 4.4): a record
+    # that did not load counts as outside (its end may be a SLAM end), never as within
+    o_within = all(p["o"].get("within") for p in pairs if not p.get("o_invalid"))
     if c < CHANGE_MIN_PAIRS:
         reading = "undecidable"
     elif over >= math.ceil(0.75 * c):
@@ -327,56 +371,97 @@ def change_reading(pairs: list, n_by_scene: dict) -> dict:
             "reading": reading}
 
 
+def _result(run: Path) -> dict:
+    path = Path(run) / "result.json"
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text())
+    except ValueError:
+        return {"failure_reason": "result.json unreadable"}
+
+
 def load_session(run: Path, loader=cmp.load) -> dict:
     """The session's metrics, or its end and the loading error when the record does not load (never a pass)."""
+    result = _result(run)
     try:
-        return session_metrics(loader(run))
+        return session_metrics(loader(run), transitions=result.get("transitions") or ())
     except Exception as exc:  # noqa: BLE001 -- recorded, not swallowed: the reading counts it as missing
-        failure = None
-        result = Path(run) / "result.json"
-        if result.exists():
-            try:
-                failure = json.loads(result.read_text()).get("failure_reason")
-            except ValueError:
-                failure = "result.json unreadable"
-        return {"failure": failure, "load_error": f"{type(exc).__name__}: {exc}", "within": False}
+        return {"failure": result.get("failure_reason"), "load_error": f"{type(exc).__name__}: {exc}", "within": False}
 
 
-def summary(spec: dict, loader=cmp.load) -> dict:
+def _load_log(run: Path):
+    from forklift_core.live.spool import load_slam_log  # noqa: PLC0415
+
+    return load_slam_log(run)
+
+
+def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
+    """SPEC sessions: arm, scene, seed, run; ``invalid`` (with ``status``, from the bundle's results: an infrastructure
+    failure before localization started -- out of every denominator, plan 4.4); an O session's ``boxes`` (its boxes
+    file), whose exposure is counted over the pair's common span."""
     sessions = []
     for s in spec["sessions"]:
-        m = load_session(Path(s["run"]), loader)
+        if s.get("invalid"):
+            m = {"invalid": True, "status": s.get("status"), "within": False}
+        else:
+            m = load_session(Path(s["run"]), loader)
         sessions.append({**{k: s[k] for k in ("arm", "scene", "seed")}, "run": str(s["run"]),
-                         "exposure": s.get("exposure"), "metrics": m})
+                         "status": s.get("status"), "boxes": s.get("boxes"), "metrics": m})
     arms = {}
     for s in sessions:
-        a = arms.setdefault(s["arm"], {"sessions": 0, "within": 0, "missing": 0})
-        a["sessions"] += 1
+        a = arms.setdefault(s["arm"], {"planned": 0, "valid": 0, "within": 0, "missing": 0})
+        a["planned"] += 1
+        if s["metrics"].get("invalid"):
+            continue
+        a["valid"] += 1
         a["within"] += bool(s["metrics"]["within"])
-        a["missing"] += bool(s["metrics"].get("load_error"))
+        a["missing"] += bool(s["metrics"].get("load_error") or s["metrics"].get("empty_record"))
     index = {(s["arm"], s["scene"], s["seed"]): s for s in sessions}
-    pairs = [{"scene": sc, "seed": sd, "n": index[("N", sc, sd)]["metrics"], "o": s["metrics"],
-              "exposure": s.get("exposure")}
-             for (arm, sc, sd), s in sorted(index.items(), key=lambda kv: (str(kv[0][1]), str(kv[0][2])))
-             if arm == "O" and ("N", sc, sd) in index]
+    pairs = []
+    for (arm, sc, sd), s in sorted(index.items(), key=lambda kv: (str(kv[0][1]), str(kv[0][2]))):
+        if arm != "O" or ("N", sc, sd) not in index:
+            continue
+        n, o = index[("N", sc, sd)]["metrics"], s["metrics"]
+        if n.get("invalid") or o.get("invalid"):
+            pairs.append({"scene": sc, "seed": sd, "n": n, "o": o, "o_invalid": bool(o.get("invalid")),
+                          "exposure": None, "invalid_pair": True})
+            continue
+        exp = None
+        k = common_k(n, o)
+        if s.get("boxes") and k and not o.get("load_error"):
+            try:
+                boxes = json.loads(Path(s["boxes"]).read_text())["boxes"]
+                exp = exposure(log_loader(Path(s["run"])), boxes, until_s=o["prefix"][k - 1]["end_s"])
+            except Exception as exc:  # noqa: BLE001 -- an unreadable scan log is an unknown exposure
+                exp = {"error": f"{type(exc).__name__}: {exc}"}
+        s["exposure_common"] = exp
+        pairs.append({"scene": sc, "seed": sd, "n": n, "o": o,
+                      "exposure": None if exp is None else exp.get("moving_fraction")})
     out = {"sessions": sessions, "arms": arms}
     if pairs:
         n_by_scene = {}
         for s in sessions:
-            if s["arm"] == "N" and not s["metrics"].get("load_error"):
-                n_by_scene.setdefault(s["scene"], []).append(s["metrics"])
+            m = s["metrics"]
+            if s["arm"] == "N" and not (m.get("invalid") or m.get("load_error") or m.get("empty_record")):
+                n_by_scene.setdefault(s["scene"], []).append(m)
         for p in pairs:
             n_by_scene.setdefault(p["scene"], [])
         out["change"] = change_reading(pairs, n_by_scene)
     return out
 
 
-def exposure(log: dict, boxes: list) -> dict:
+def exposure(log: dict, boxes: list, until_s: float | None = None) -> dict:
     """Plan 5.1: per scan, the beams whose clean range endpoint (from the scan's true laser pose) falls within
-    ``EXPOSURE_MARGIN_M`` of a box; the fraction of moving scans (the laser moved since the previous scan) with at
-    least ``EXPOSURE_BEAMS`` such beams, the bootstrap scans (the first ``BOOTSTRAP_SCANS``) counted apart."""
+    ``EXPOSURE_MARGIN_M`` of a box; the fraction of moving scans (the laser moved more than ``MOVING_STEP_M`` or turned
+    more than ``MOVING_TURN_RAD`` since the previous scan: 0.02 m/s or rad/s at 10 Hz, the motion classes' floor) with at
+    least ``EXPOSURE_BEAMS`` such beams, the bootstrap scans (the first ``BOOTSTRAP_SCANS``) counted apart. ``until_s``:
+    only the scans stamped up to it (reading 4.2's common span)."""
     ranges = np.asarray(log["scan_ranges_m"], float)
     poses = np.asarray(log["laser_pose_world"], float).reshape(-1, 3)
+    if until_s is not None:
+        keep = np.asarray(log["scan_stamps_s"], float) <= until_s
+        ranges, poses = ranges[keep], poses[keep]
     hits = []
     for r, (lx, ly, lyaw) in zip(ranges, poses):
         ok = np.isfinite(r) & (r >= RMIN) & (r < RMAX)
@@ -390,12 +475,12 @@ def exposure(log: dict, boxes: list) -> dict:
     hits = np.asarray(hits)
     step = np.r_[np.inf, np.hypot(*np.diff(poses[:, :2], axis=0).T)] if len(poses) else np.zeros(0)
     turn = np.r_[np.inf, np.abs(_wrap(np.diff(poses[:, 2])))] if len(poses) else np.zeros(0)
-    moving = (step > 0.01) | (turn > 0.01)
+    moving = (step > MOVING_STEP_M) | (turn > MOVING_TURN_RAD)
     moving[:BOOTSTRAP_SCANS] = False
     boot = hits[:BOOTSTRAP_SCANS]
     seen = hits[moving] >= EXPOSURE_BEAMS
     return {"scans": int(len(hits)), "moving_scans": int(moving.sum()),
-            "moving_fraction": float(seen.mean()) if seen.size else 0.0,
+            "until_s": until_s, "moving_fraction": float(seen.mean()) if seen.size else 0.0,
             "moving_hits_median": float(np.median(hits[moving])) if moving.any() else 0.0,
             "bootstrap_hits": boot.tolist(), "passes": bool(seen.size and seen.mean() >= EXPOSURE_MIN)}
 
@@ -432,6 +517,7 @@ def main(argv=None) -> int:
     ex = sub.add_parser("exposure")
     ex.add_argument("run", type=Path)
     ex.add_argument("boxes", type=Path)
+    ex.add_argument("--until-s", type=float, default=None)
     ex.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     if a.cmd == "session":
@@ -439,7 +525,7 @@ def main(argv=None) -> int:
     elif a.cmd == "exposure":
         from forklift_core.live.spool import load_slam_log  # noqa: PLC0415
 
-        result = exposure(load_slam_log(a.run), json.loads(a.boxes.read_text())["boxes"])
+        result = exposure(load_slam_log(a.run), json.loads(a.boxes.read_text())["boxes"], until_s=a.until_s)
     else:
         result = summary(json.loads(a.spec.read_text()))
         if a.markdown:

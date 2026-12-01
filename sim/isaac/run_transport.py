@@ -1275,9 +1275,10 @@ def arguments() -> argparse.Namespace:
         default=None,
         metavar="REASON",
         help="Experiment (docs/plans/2026-11-30-slam-localization-accuracy.md 6.2): with --slam-map-bundle, a scene "
-        "that differs from the survey's -- its scene file and the scene's USD files only -- is localized on all the "
-        "same; the accepted mismatches and this reason go into the result's slam_map. Every other mismatch (seed, "
-        "shared inputs, LiDAR arguments) still refuses. Unset: any mismatch refuses, as before.",
+        "file that differs from the survey's (boxes added after it, made at run time from the scene JSON) is "
+        "localized on all the same; the accepted mismatch and this reason go into the result's slam_map. Every other "
+        "mismatch (the scene's USD files, seed, shared inputs, LiDAR arguments) still refuses. Unset: any mismatch "
+        "refuses, as before.",
     )
     parser.add_argument(
         "--slam-choice",

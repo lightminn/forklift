@@ -109,12 +109,15 @@ def _two_missions():
     missions = [{"mission_id": "m1", "outcome": "done", "started_s": 0.0, "ended_s": 10.0, "delivery_error_m": 0.02},
                 {"mission_id": "m2", "outcome": "done", "started_s": 11.0, "ended_s": 30.0, "delivery_error_m": 0.03},
                 {"mission_id": "m3", "outcome": "failed", "started_s": 31.0, "ended_s": 40.0}]
-    return rows, rec, missions
+    # the runner's transitions (result.json): the docking moments, whether or not a keyframe was processed there
+    transitions = [{"from": "insert", "to": "lift", "time_s": 4.0}, {"from": "transport", "to": "lower", "time_s": 7.0},
+                   {"from": "insert", "to": "lift", "time_s": 20.0}, {"from": "transport", "to": "lower", "time_s": 25.0}]
+    return rows, rec, missions, transitions
 
 
 def test_per_mission_prefix_and_docking_moments():
-    rows, rec, missions = _two_missions()
-    m = acc.session_metrics(_run(rows, rec, missions))
+    rows, rec, missions, transitions = _two_missions()
+    m = acc.session_metrics(_run(rows, [r for r in rec if r["phase"] == "approach"], missions), transitions)
     assert [x["position_p90_m"] for x in m["missions"]] == pytest.approx([0.01, 0.03, 0.03])
     assert m["missions"][1]["n"] == 190  # 11 s < t <= 30 s: its own started_s, not the previous end
     d = m["docking"]
@@ -123,6 +126,30 @@ def test_per_mission_prefix_and_docking_moments():
     assert d[2]["insert_position_m"] is None
     assert [p["end_s"] for p in m["prefix"]] == [10.0, 30.0]  # the failed third is not a leading done mission
     assert m["prefix"][0]["position_p90_m"] == pytest.approx(0.01)
+
+
+def test_a_prefix_whose_record_stops_short_of_the_mission_end_has_no_p90():
+    rows = _straight(n=101, dt=0.1)  # ticks to 10 s
+    missions = [{"mission_id": "m1", "outcome": "done", "started_s": 0.0, "ended_s": 12.0}]
+    m = acc.session_metrics(_run(rows, [], missions))
+    assert m["prefix"] == [{"end_s": 12.0, "position_p90_m": None}]
+    assert not acc.pair_delta(m, m, 0.5)["comparable"] and acc.pair_delta(m, m, 0.5)["why"] == "span_not_recorded"
+
+
+def test_the_observe_phase_is_also_judged_without_its_ticks():
+    rows = _straight(n=101, dt=0.1, est_dx=0.01)
+    for r in rows:
+        if 2.0 <= r[0] < 3.0:
+            r[1] += 0.2  # a capture-overwritten estimate inside observe
+    transitions = [{"from": "approach", "to": "observe", "time_s": 2.0}, {"from": "observe", "to": "plan", "time_s": 3.0}]
+    m = acc.session_metrics(_run(rows), transitions)
+    assert m["observe_ticks"] == 10 and not m["within"] and m["within_no_observe"]
+    assert m["applied_no_observe"]["position_max_m"] == pytest.approx(0.01)
+
+
+def test_an_empty_control_record_is_missing_not_a_crash():
+    m = acc.session_metrics(_run([], [], [{"mission_id": "m1", "outcome": "done", "ended_s": 1.0}]))
+    assert m["empty_record"] and not m["within"] and m["prefix"] == []
 
 
 def test_odometry_only_and_response_use_the_keyframes():
@@ -172,6 +199,7 @@ def test_reading_42_uses_the_common_leading_missions():
 @pytest.mark.parametrize("o,exposure,why", [(_m(0.03, prefix=()), 0.5, "no_common_mission"),
                                             (_m(0.03), 0.2, "o_exposure_low"),
                                             (_m(0.03), None, "o_exposure_unknown"),
+                                            (_m(0.03), float("nan"), "o_exposure_unknown"),
                                             (_m(0.03, failure="slam_link_failed: x"), 0.5, "o_localization_ended")])
 def test_reading_42_not_comparable_pairs(o, exposure, why):
     d = acc.pair_delta(_m(0.03), o, exposure)
@@ -193,6 +221,46 @@ def test_reading_42_boundaries_and_the_n_spread_threshold():
     outside = _pairs([(0.03,)] * 8)
     outside[0]["o"]["within"] = False
     assert acc.change_reading(outside, n_scene)["reading"] == "split"
+    # an O whose record did not load but whose end is a refused localization: outside, so never "not seen"
+    refused = _pairs([(0.03,)] * 8)
+    refused.append({"scene": "line_m", "seed": 9, "n": _m(0.03), "exposure": None,
+                    "o": {"failure": "slam_not_localized: x", "load_error": "no spool", "within": False}})
+    r = acc.change_reading(refused, n_scene)
+    assert r["comparable"] == 8 and not r["o_all_within"] and r["reading"] == "split"
+    # an invalid O (infrastructure, before localization) is out of the denominator
+    invalid = _pairs([(0.03,)] * 8)
+    invalid.append({"scene": "line_m", "seed": 9, "n": _m(0.03), "o": {"invalid": True, "within": False},
+                    "o_invalid": True, "invalid_pair": True, "exposure": None})
+    assert acc.change_reading(invalid, n_scene)["reading"] == "not_seen"
+
+
+def test_summary_counts_exposure_over_the_common_span(tmp_path):
+    boxes = tmp_path / "boxes.json"
+    boxes.write_text('{"boxes": [{"x_m": 3.0, "y_m": 0.0, "length_m": 0.6, "width_m": 0.6}]}')
+    centre = int(round((0.0 - acc.ANG0) / acc.DANG))
+    ranges, poses, stamps = [], [], []
+    for k in range(40):  # 0.02 m per scan; the box is seen only after 2.0 s (scans 20..39)
+        r = np.full(1600, np.inf)
+        if k >= 20:
+            r[centre - 20:centre + 20] = 3.0 - 0.02 * k
+        ranges.append(r)
+        poses.append([0.02 * k, 0.0, 0.0])
+        stamps.append(0.1 * k)
+    log = {"scan_ranges_m": ranges, "laser_pose_world": poses, "scan_stamps_s": stamps}
+    early = {"m": [{"mission_id": "m1", "outcome": "done", "started_s": 0.0, "ended_s": 1.5}]}
+    late = {"m": [{"mission_id": "m1", "outcome": "done", "started_s": 0.0, "ended_s": 4.0}]}
+
+    def loader_for(missions):
+        return lambda run: cmp.RunData(records=[], control=_straight(n=40, dt=0.1), missions=missions)
+
+    def spec(arm, run):
+        return {"arm": arm, "scene": "line_m", "seed": 0, "run": str(run), **({"boxes": str(boxes)} if arm == "O" else {})}
+    for missions, frac in ((early["m"], 0.0), (late["m"], 20 / 33)):  # moving scans 7..39, box on 20..39
+        out = acc.summary({"sessions": [spec("N", tmp_path / "n"), spec("O", tmp_path / "o")]},
+                          loader=loader_for(missions), log_loader=lambda run: log)
+        o = [x for x in out["sessions"] if x["arm"] == "O"][0]
+        assert o["exposure_common"]["moving_fraction"] == pytest.approx(frac, abs=1e-9)
+    assert out["arms"]["O"] == {"planned": 1, "valid": 1, "within": 1, "missing": 0}
 
 
 def test_exposure_counts_box_beams_on_moving_scans():
