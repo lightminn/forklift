@@ -55,7 +55,9 @@ RPE_SEGMENTS_M = (1.0, 5.0)
 TIME_BIN_S, PATH_BIN_M, CELL_M = 60.0, 5.0, 0.5
 CHANGE_DELTA_FLOOR_M = 0.01  # reading 4.2
 CHANGE_MIN_PAIRS = 6
-NOT_RUN = ("time_left", "time_left_retry")  # tools/isaac_bundle.py: a first try or a retry not started in time
+# tools/isaac_bundle.py's own "not started" set (its summary's not_started count) and "missing" (no result line):
+# not run yet -- planned, resubmitted, and the reading waits for them (Codex rounds 4-5)
+NOT_RUN = ("not_started", "start_failed", "aborted", "time_left", "time_left_retry", "gpu_full", "missing")
 PREFIX_GAP_S = 1.0  # the last applied tick at most this far before a prefix's mission end
 EXPOSURE_MIN = 0.30  # plan 5.1: moving scans with >= EXPOSURE_BEAMS box beams
 EXPOSURE_BEAMS, EXPOSURE_MARGIN_M = 10, 0.05

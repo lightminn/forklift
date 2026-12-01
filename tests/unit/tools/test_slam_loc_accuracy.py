@@ -250,7 +250,8 @@ def test_reading_42_boundaries_and_the_n_spread_threshold():
     r = acc.change_reading(paired, n_scene, o_sessions=[p["o"] for p in paired] + [lone])
     assert not r["o_all_within"] and r["reading"] == "split"
     assert acc.change_reading(paired, n_scene, pending=1)["reading"] == "pending_runs"
-    assert acc.NOT_RUN == ("time_left", "time_left_retry")
+    assert set(acc.NOT_RUN) == {"not_started", "start_failed", "aborted", "time_left", "time_left_retry", "gpu_full",
+                                "missing"}
 
 
 def test_summary_markdown_and_counts_with_invalid_empty_and_unrun_rows(tmp_path):
