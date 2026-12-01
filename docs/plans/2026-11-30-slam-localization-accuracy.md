@@ -279,10 +279,17 @@ agy(Claude Opus 5.5 High) 웹 조사(2026-11-30). 서지는 DOI·arXiv·공식 �
 - **S 출발 목록**(2.2): 시범 전에 ws1 스냅숏 뿌리에서 만든다(묶음·장면 경로가 ws1 경로로 기록되게):
   `python3 tools/global_match_capture.py poses --bundle $SLAM_BUNDLE_ROOT/<등록 폴더> --keep-out <장면 파일> --split val --map-index {0: line_m, 1: random_m} --seed {20261130, 20261131} --sep-m 1.5 --count 12 --taken <그 장면의 개발 목록: dev0_line_m.json 또는 dev1_random_m.json> --out docs/validation/2026-11-30-slam-loc-accuracy/starts_<장면>.json`
   (`--taken` 은 그 장면의 개발 목록만 준다. 두 장면이 같은 홀 구역에 있어 다른 장면 목록까지 주면 후보가 줄어든다 — 2.2 의 22·18 곳도 자기 장면 목록만 뺀 수다.) 시범의 S 두 세션은 각 목록 밖의 별도 출발(seed 9 로 1 곳씩)을 쓴다.
-- 실행 목록·스냅숏·도구 해시는 본 배치 제출 직전 이 부록에 더한다.
+- **사전 등록(2026-12-01, 본 배치 제출 직전, 결과 보기 전).** 본 배치는 스냅숏 `slac_9793c15b`(커밋 `9793c15b`)에서 돈다. 이 커밋은 그 뒤의 문서 변경(이 부록)만 더한다. sha256:
+  - 실행 목록 `test_runs/slac/lists_slac_9793c15b/RUNS_slac_NO_slac_9793c15b.jsonl` `41c8e218…71eb`(16), `RUNS_slac_S_slac_9793c15b.jsonl` `069e9e86…4949`(24). 둘 다 `isaac_bundle.py check` 문제 0.
+  - O 장면 사본 `test_runs/slac/inputs/scenes_o_slac_9793c15b/line_m_session.json` `8a0fbed9…d94`, `random_m_session.json` `6a3863df…08a`.
+  - 도구 `tools/slam_loc_accuracy.py` `61e30a27…f550`, `tools/slam_scene_variant.py` `0d4eb841…be75`, `tools/reloc_judge.py` `bbe8db9c…bee7`, `sim/isaac/run_transport.py` `361cafa1…f28f`, `make_runs.py` `e1e59a50…19ce`.
+  - 입력 `boxes_line_m.json` `36ab9fc5…e966`, `boxes_random_m.json` `ed51f78c…4f65`, `starts/starts_line_m.json` `c9b2f5eb…2354`, `starts/starts_random_m.json` `279b765c…8ce0`.
+  - 제출: N+O 두 잡(같은 `--claim-dir`, live 3 슬롯 shard 4, `--retries 2 --pace-floor 0.335 --pace-gap-p99-s 0.12 --run-est-min 30`), S 한 잡(`--run-est-min 6`).
 
 ## 부록 B. 시범 기록
 
 - **시범 1**(스냅숏 `slac_1362ef68`, ws1 묶음 23015, 22 분 44 초): N random_m 정상 종료(21 분, 252 MB, VRAM 최대 3,913 MiB). S 두 세션 정상 종료(각 약 1.5 분, 5.3 MB; 운행 시작 틱 SLAM 자세 대 참값 1–3 cm). O 두 세션은 약 6 분에 브리지 기동 거부(`slam_not_localized: endpoint fractions [0.64, 0.64, 0.64]`)로 끝났다 → 상자 둘째 안(부록 A), O 두 세션만 시범 2.
 - **시범 2**(스냅숏 `slac_ca4f7cde`, 잡 23057, 21 분): O line_m 정상(세 임무 완주, 141 MB, 기동 오차 6 mm, 노출: 주행 스캔 3,837 가운데 100 % 가 상자 빔 ≥ 10, 중앙값 86, 적용 위치 평균 2.3·p90 4.6·최대 6.4 cm). O random_m 은 기동은 됐으나(기동 오차 13 mm) 첫 임무 `transport:invalid_goal`(관측 단계 16 s) → 셋째 안, random_m 만 시범 3.
+- **시범 3**(스냅숏 `slac_9793c15b`, 잡 23065, 12 분 38 초): O random_m(상자 2 개) 기동 오차 14 mm, 노출: 주행 스캔 2,182 가운데 100 % 가 상자 빔 ≥ 10(중앙값 76). 첫 임무 완주, 둘째 임무는 운반 중 D-2 진입 직전(1.9, −8.7)에서 `scene_replan_failed:permit_stop:straight_collision` — 그때 두 상자에서 4.5 m·9.7 m 떨어져 있어 상자 탓으로 보지 않는다(이 장면의 하역 근처 재계획 실패). 계획대로 임무 실패는 결과로 두고 4.2 는 공통 앞쪽 임무로 비교한다. 세션 195 MB.
+- 시범 결과는 표에 넣지 않는다(seed 9).
 - **재생 게이트**(같은 스냅숏, ws1 배열 23014): 29/29 `REPLAY_EXIT 0`(`SETUP_INPUTS=recorded`, 덮어쓴 파일은 `config/isaac_transport_measured.yaml` 하나).
