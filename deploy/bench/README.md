@@ -99,5 +99,5 @@ deploy/bench/bench_tunnel.sh --stop                                       # stop
   password is never on a command line. Without `SSHPASS` it uses plain ssh (keys or an agent).
 - **One loop at a time.** A lock under `~/.cache/forklift-bench/` refuses a second loop. A tunnel opened by hand on
   port 8765 makes every attempt fail with a forward failure, which shows in the log; close it first.
-- **Log.** `~/.cache/forklift-bench/tunnel.log` gets one line per ssh start and end, plus ssh's own errors.
+- **Log.** `~/.cache/forklift-bench/tunnel.log` gets a line when each ssh starts and ends, plus ssh's own errors.
 - **Settings.** `BENCH_LOCAL_PORT`, `BENCH_REMOTE_PORT` (8765), `BENCH_RETRY_S` (3), `BENCH_TUNNEL_LOG`.

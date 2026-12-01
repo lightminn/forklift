@@ -36,17 +36,18 @@ def test_the_unit_restarts_the_script_and_starts_at_boot():
 
 def test_the_tunnel_loop_reopens_ssh_runs_once_and_stops(tmp_path):
     """deploy/bench/bench_tunnel.sh with a fake ssh that drops at once: the loop opens it again, a second loop is
-    refused by the lock, --stop ends it; a password comes from SSHPASS through sshpass -e, never argv."""
+    refused by the lock, --stop ends it; the password comes from SSHPASS through sshpass -e, never argv or the log."""
     import time
     fake = tmp_path / "bin"
     fake.mkdir()
     calls = tmp_path / "calls"
+    (fake / "ssh").write_text(f"#!/usr/bin/env bash\necho ssh \"$@\" >> {calls}\nsleep 0.2\nexit 255\n")
+    (fake / "sshpass").write_text(f"#!/usr/bin/env bash\necho sshpass \"$1\" >> {calls}\nshift\nexec \"$@\"\n")
     for name in ("ssh", "sshpass"):
-        p = fake / name
-        p.write_text(f"#!/usr/bin/env bash\necho {name} \"$@\" >> {calls}\nsleep 0.2\nexit 255\n")
-        p.chmod(0o755)
+        (fake / name).chmod(0o755)
+    secret = "pw-SECRET-123"
     env = {"PATH": f"{fake}:{os.environ['PATH']}", "HOME": str(tmp_path), "XDG_CACHE_HOME": str(tmp_path / "cache"),
-           "BENCH_HOST": "bench-host", "BENCH_RETRY_S": "0.3", "SSHPASS": "x"}
+           "BENCH_HOST": "bench-host", "BENCH_RETRY_S": "0.3", "SSHPASS": secret}
     script = str(BENCH / "bench_tunnel.sh")
     loop = subprocess.Popen(["bash", script], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -56,13 +57,36 @@ def test_the_tunnel_loop_reopens_ssh_runs_once_and_stops(tmp_path):
     finally:
         stop = subprocess.run(["bash", script, "--stop"], env=env, capture_output=True, text=True, timeout=5)
         loop.wait(timeout=5)
-    assert "stopped the tunnel loop" in stop.stdout
+    assert "stopped the tunnel loop" in stop.stdout and loop.returncode == 0
     lines = calls.read_text().splitlines()
-    assert len(lines) >= 2 and all(line.startswith("sshpass -e ssh -N") for line in lines)
-    assert all("x" not in line.split() for line in lines)  # the password never on a command line
-    assert "-L 127.0.0.1:8765:127.0.0.1:8765 bench-host" in lines[0]
+    assert lines[0] == "sshpass -e" and any(line.startswith("ssh -N") for line in lines)
+    ssh_line = next(line for line in lines if line.startswith("ssh -N"))
+    assert "-L 127.0.0.1:8765:127.0.0.1:8765" in ssh_line and ssh_line.endswith("bench-host")
+    assert "ControlPath=none" in ssh_line and "ForkAfterAuthentication=no" in ssh_line
     log = (tmp_path / "cache" / "forklift-bench" / "tunnel.log").read_text()
-    assert log.count("ssh ended") >= 2 and "stopping" in log
+    assert log.count("ssh start") >= 2 and log.count("ssh ended") >= 2 and "stopping" in log
+    assert secret not in calls.read_text() and secret not in log
+
+
+def test_stop_never_signals_a_process_that_is_not_the_loop(tmp_path):
+    """Codex tunnel r1 P1: a pid file left by a crash may name another process now."""
+    other = subprocess.Popen(["sleep", "30"])
+    try:
+        state = tmp_path / "cache" / "forklift-bench"
+        state.mkdir(parents=True)
+        (state / "tunnel.pid").write_text(f"{other.pid}\n")
+        env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "XDG_CACHE_HOME": str(tmp_path / "cache")}
+        r = subprocess.run(["bash", str(BENCH / "bench_tunnel.sh"), "--stop"], env=env, capture_output=True,
+                           text=True, timeout=5)
+        assert "no tunnel loop running" in r.stdout and other.poll() is None
+        (state / "tunnel.pid").write_text("not-a-pid\n")
+        r = subprocess.run(["bash", str(BENCH / "bench_tunnel.sh"), "--stop"], env=env, capture_output=True,
+                           text=True, timeout=5)
+        assert "no tunnel loop running" in r.stdout
+    finally:
+        other.kill()
+        other.wait()
+
 def test_the_start_script_waits_for_the_port_then_runs_the_console_with_the_settings(tmp_path):
     """The success path with a fake Python: the env file's settings reach the console's arguments, the runs folder is
     made, and a relative runs path or a broken env file is refused."""

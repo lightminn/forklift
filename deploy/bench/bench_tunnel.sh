@@ -18,14 +18,18 @@ LOG="${BENCH_TUNNEL_LOG:-$STATE_DIR/tunnel.log}"
 mkdir -p "$STATE_DIR"
 
 if [ "${1:-}" = "--stop" ]; then
-  if [ -s "$PIDFILE" ]; then
-    pid=$(cat "$PIDFILE")
-    if kill -0 "$pid" 2>/dev/null; then
-      kill -TERM "$pid" && echo "stopped the tunnel loop ($pid)"
-      exit 0
-    fi
+  pid=$(cat "$PIDFILE" 2>/dev/null || true)
+  # only this script's own loop: a number, alive, and its command line naming this script (a pid left by a crash
+  # may belong to another process now -- Codex tunnel r1 P1)
+  case "$pid" in
+    ''|*[!0-9]*) echo "no tunnel loop running"; exit 0 ;;
+  esac
+  if tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "bench_tunnel.sh"; then
+    kill -TERM "$pid" && echo "stopped the tunnel loop ($pid)"
+  else
+    echo "no tunnel loop running"
+    rm -f "$PIDFILE"
   fi
-  echo "no tunnel loop running"
   exit 0
 fi
 
@@ -44,28 +48,38 @@ echo $$ > "$PIDFILE"
 log() { printf '%s bench_tunnel: %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; }
 
 child=""
+stopping=0
 stop() {
+  stopping=1
   log "stopping"
-  [ -n "$child" ] && kill -TERM "$child" 2>/dev/null
+  if [ -n "$child" ]; then
+    kill -TERM "$child" 2>/dev/null
+    wait "$child" 2>/dev/null
+  fi
   rm -f "$PIDFILE"
   exit 0
 }
 trap stop TERM INT HUP
 
+# no connection sharing and no backgrounding from the user's ssh config: the loop watches the ssh that owns the
+# forward (Codex tunnel r1 P2)
 ssh_cmd=(ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=3
-         -o ConnectTimeout=8 -L "127.0.0.1:$LPORT:127.0.0.1:$RPORT" "$BENCH_HOST")
+         -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none -o ForkAfterAuthentication=no
+         -L "127.0.0.1:$LPORT:127.0.0.1:$RPORT" "$BENCH_HOST")
 if [ -n "${SSHPASS:-}" ]; then
   ssh_cmd=(sshpass -e "${ssh_cmd[@]}")
 fi
 
 log "start: 127.0.0.1:$LPORT -> $BENCH_HOST:127.0.0.1:$RPORT"
-while :; do
+while [ "$stopping" -eq 0 ]; do
   start=$(date +%s)
-  "${ssh_cmd[@]}" </dev/null >>"$LOG" 2>&1 &
+  log "ssh start"
+  "${ssh_cmd[@]}" </dev/null >>"$LOG" 2>&1 9>&- &  # the lock stays with the loop, never with ssh
   child=$!
   wait "$child"
   rc=$?
   child=""
   log "ssh ended (exit $rc after $(( $(date +%s) - start )) s); again in $RETRY s"
-  sleep "$RETRY"
+  sleep "$RETRY" &
+  wait $!  # a TERM now is taken at once, not after the sleep
 done
