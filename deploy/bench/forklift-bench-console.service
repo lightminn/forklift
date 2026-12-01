@@ -1,0 +1,17 @@
+# The bench console on the real board, started at boot (deploy/bench/README.md). A systemd --user unit: it needs
+# lingering for the account (`loginctl enable-linger`) to start without a login.
+[Unit]
+Description=forklift bench console (real board, 127.0.0.1:8765)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.config/forklift-bench/bench_console_run.sh
+Restart=always
+RestartSec=3
+# SIGTERM runs the console's own stop and cleanup (bench_console.main); give it time before SIGKILL
+TimeoutStopSec=15
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

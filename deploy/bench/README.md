@@ -1,0 +1,63 @@
+# Bench console as a service (Jetson)
+
+The bench console (`tools/bench_console.py`) is started by hand after every boot today. These two files make it
+start by itself on the Jetson, on the real board, and come back after it exits:
+
+- `bench_console_run.sh` waits for `/dev/forklift-mcu` (the board may come up after the Jetson, or be in DFU while it
+  is flashed). It then runs the console from the tools folder in the foreground, writing to a fresh
+  `~/bench_runs/gui_auto_YYYYMMDD_HHMMSS`.
+- `forklift-bench-console.service` is a systemd `--user` unit. It runs the script with `Restart=always` (3 s apart),
+  and SIGTERM is the console's own stop and cleanup.
+
+The console listens on `127.0.0.1:8765` as before. Reach it from the laptop through the SSH tunnel
+(`deploy/bench/bench_tunnel.sh` once that lands, or `ssh -L 8765:127.0.0.1:8765`).
+
+## Install (once, on the Jetson)
+
+From a tools folder on the Jetson (`~/forklift-bench-console`, a `git archive` of the commit flashed):
+
+```bash
+mkdir -p ~/.config/forklift-bench ~/.config/systemd/user
+install -m 755 deploy/bench/bench_console_run.sh ~/.config/forklift-bench/
+install -m 644 deploy/bench/forklift-bench-console.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now forklift-bench-console
+```
+
+So that it starts at boot without anyone logging in, the account needs lingering. This is the one step that takes
+sudo, and it is done once:
+
+```bash
+sudo loginctl enable-linger "$USER"
+```
+
+Before the first start, stop a console started by hand: two on the same port or the same board refuse each other.
+
+## Settings
+
+The defaults are the ones used on the bench so far. To change them, put `KEY=value` lines in
+`~/.config/forklift-bench/env`:
+
+| key | default |
+|---|---|
+| `BENCH_TOOLS` | `~/forklift-bench-console` |
+| `BENCH_PY` | `~/forklift/.venv/bin/python` |
+| `BENCH_DEVICE` | `/dev/forklift-mcu` |
+| `BENCH_RUNS` | `~/bench_runs` |
+| `BENCH_PORT` | `8765` |
+
+## Day to day
+
+| task | command |
+|---|---|
+| state and the last lines | `systemctl --user status forklift-bench-console` |
+| the log | `journalctl --user -u forklift-bench-console -n 50` |
+| after swapping the tools folder | `systemctl --user restart forklift-bench-console` |
+| a run by `bringup.py` on the same board | `systemctl --user stop forklift-bench-console` first, `start` after |
+| back to starting it by hand | `systemctl --user disable --now forklift-bench-console` |
+
+The CLI and the console both take an exclusive lock on the board, so the CLI refuses while the service holds it.
+
+Flashing (DFU) needs no stop. The board's port goes away and the script waits for it to come back. The tools folder
+for the new image is swapped and the service restarted after the flash, as before. A bench image and the tools of
+another generation refuse each other.
