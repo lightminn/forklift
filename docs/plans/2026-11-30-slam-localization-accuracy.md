@@ -26,7 +26,7 @@
 
 | 팔 | 장면 | 무엇이 다른가 | 세션 | 실행 형태 |
 |---|---|---|---|---|
-| N 기준 | line_m, random_m | 운영 기본값 그대로, 알려진 출발(등록 출발) | 장면당 seed 0–3, 4 세션 → 8 | `test_runs/live/ct1_queue.sbatch` SCENARIO=queue, 장면별 CYCLE(아래), `MAP_BUNDLE=registry`. 세션당 임무 3 개 |
+| N 기준 | line_m, random_m | 운영 기본값 그대로, 알려진 출발(등록 출발) | 장면당 seed 0–3, 4 세션 → 8 | `test_runs/live/ct1_queue.sbatch` SCENARIO=queue, 장면별 CYCLE(아래), `MAP_BUNDLE=registry`, `MAX_EPOCHS=1`. 세션당 임무 3 개 |
 | O 환경 변화 | line_m, random_m | N 과 같고, 장면에 지도에 없는 키 큰 기둥 6 개를 더함(2.1) | 장면당 seed 0–3 → 8 | N 과 같은 런처. 지도는 같은 등록 묶음 폴더를 손으로 지정. 러너 새 옵션 하나 필요(6.2) |
 | S 출발 위치 | line_m, random_m | 새로 뽑은 출발 12 곳에서 무인 재위치, 확정 뒤 정지 | 장면당 12 → 24 | `deploy/console/reloc_session.sh`(B-P2d 와 같은 형태), `SCENE_FILE`, `MAP_BUNDLE=registry`, `START_POSE`, `RELOC_UNATTENDED=1`, `MAX_EPOCHS=1`, `FACTOR=0.3`(B-P2d 와 같음), `HOLD_SIM_S=15` |
 
@@ -263,6 +263,8 @@ agy(Claude Opus 5.5 High) 웹 조사(2026-11-30). 서지는 DOI·arXiv·공식 �
 - Codex 8 회차(`912b8499`): 7 회차 처리 확인, **새 P1 없음.** P2 라이브 시작 기록만 남은 `aborted`·`missing` 이 미실행으로 분류됨 → 시작 기록도 '실행됨'의 증거로(`_live_started`, 시험).
 - Codex 9 회차(`c5adfb39`): 새 P1 없음. P2 포트 파일은 세션 뿌리에 있음 → 런처 배치(`<out>/epoch_N/run`, `<out>/live_port.json`)대로 읽고 `session_epoch` 를 대조, 끝난 뒤의 `started` 도 인정(시험은 실제 배치로).
 - Codex 10 회차(`0fb19e13`): 새 P1 없음. P2 `session_epoch` 는 에폭 순번이 아니라 콘솔의 난수 식별자(9 회차의 대조 제안이 두 값을 혼동) → 대조를 없애고, 에폭 폴더가 하나뿐일 때만 뿌리의 포트 파일을 그 에폭의 시작 기록으로 읽는다(러너는 고치지 않음).
+- **Codex 11 회차(`2961b3d4`): 새 P1/P2 없음 — 수렴.** 덧붙인 확인: N/O 실행 목록에도 `MAX_EPOCHS=1` 을 적을 것(2 절 표에 반영, 지난 기준선 목록도 그렇게 했다).
+- 의견이 끝내 갈린 지점은 없다. agy 의 '시각 지연' P1 은 받아들이지 않았고 Codex 도 그 판단에 동의했다.
 
 ## 부록 A. 사전 등록 입력
 
