@@ -10,7 +10,8 @@ from forklift_core.localization.slam_map import Grid
 W = sys.argv[1] if len(sys.argv) > 1 else '.'  # a folder holding the ws1 paths test_runs/riibotics/... and artifacts/slam_bundles/...
 W = W.rstrip('/') + '/'
 B = {'line_m': 'line_m_team_spec_quantized_0ff9e3bdff13', 'random_m': 'random_m_team_spec_quantized_0facac3eea66'}
-START_MIN, MAX_BOXES, MIN_BOXES = 0.90, 6, 3
+START_MIN, MAX_BOXES, MIN_BOXES = 0.90, 6, 2
+APPROACH_M = 3.5
 ANG = -math.pi + 2 * math.pi / 1600 * np.arange(1600)
 LASER_X = -0.12  # base_link -> laser; the start pose is the rear axle 0.34 m behind base_link
 
@@ -73,6 +74,13 @@ for scene, bd in B.items():
     segs = []
     for pid, did in sc['sequence']:
         segs += [(start, pal[pid]), (pal[pid], dst[did]), (dst[did], start)]
+    # the approach corridors (pilot 2: a box beside D-1's approach made the transport goal invalid): from each pallet
+    # and destination back along its heading APPROACH_M (the forks enter along the slot's heading)
+    heads = {p['pallet_id']: p['nominal']['yaw_rad'] for p in sc['pallets']}
+    heads.update({p['destination_id']: p['yaw_rad'] for p in sc['destinations']})
+    for key, (x0, y0) in list(pal.items()) + list(dst.items()):
+        h = heads[key]
+        segs.append(((x0, y0), (x0 - APPROACH_M * math.cos(h), y0 - APPROACH_M * math.sin(h))))
     pts = [start] + list(pal.values()) + list(dst.values())
     wp = [tuple(w[:2]) for p in sc['pallets'] for w in p['observation_waypoints']]
 
@@ -113,5 +121,5 @@ for scene, bd in B.items():
     assert len(pick) >= MIN_BOXES, scene
     out[scene] = {"boxes": [{"x_m": c[0], "y_m": c[1], "length_m": 0.6, "width_m": 0.6, "height_m": 1.5, "yaw_rad": 0.0}
                             for c in pick], "start_fraction_cast": round(float(f), 3),
-                  "plan": "docs/plans/2026-11-30-slam-localization-accuracy.md 2.1 (second draft after pilot 1)"}
+                  "plan": "docs/plans/2026-11-30-slam-localization-accuracy.md 2.1 (third draft after pilot 2)"}
 json.dump(out, open(sys.argv[2] if len(sys.argv) > 2 else 'boxes_draft.json', 'w'), indent=1)
