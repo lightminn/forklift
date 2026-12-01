@@ -14,29 +14,42 @@ The console listens on `127.0.0.1:8765` as before. Reach it from the laptop thro
 
 ## Install (once, on the Jetson)
 
-From a tools folder on the Jetson (`~/forklift-bench-console`, a `git archive` of the commit flashed):
+Prerequisites, already in place on the bench Jetson: the udev rule (`deploy/udev/README.md`), the account in the
+serial group (`dialout`), and the console's Python environment (`~/forklift/.venv` by default, `BENCH_PY` otherwise).
+
+The two files come from any checkout that has `deploy/bench/`. They need not match the tools folder: older tools
+archives do not carry them. Copy them to the Jetson, and on the Jetson:
 
 ```bash
 mkdir -p ~/.config/forklift-bench ~/.config/systemd/user
-install -m 755 deploy/bench/bench_console_run.sh ~/.config/forklift-bench/
-install -m 644 deploy/bench/forklift-bench-console.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now forklift-bench-console
+install -m 755 bench_console_run.sh ~/.config/forklift-bench/
+install -m 644 forklift-bench-console.service ~/.config/systemd/user/
 ```
 
-So that it starts at boot without anyone logging in, the account needs lingering. This is the one step that takes
-sudo, and it is done once:
+Then, in this order:
 
-```bash
-sudo loginctl enable-linger "$USER"
-```
+1. Stop a console started by hand: two on the same port or the same board refuse each other.
+2. Enable lingering, so it starts at boot without anyone logging in. This is the one step that takes sudo, and it is
+   done once:
 
-Before the first start, stop a console started by hand: two on the same port or the same board refuse each other.
+   ```bash
+   sudo loginctl enable-linger "$USER"
+   ```
+
+3. Enable the service and start it now:
+
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user enable --now forklift-bench-console
+   ```
+
+4. Check it: `journalctl --user -u forklift-bench-console -n 20` shows the console's `{"t": "started", ...}` line.
 
 ## Settings
 
 The defaults are the ones used on the bench so far. To change them, put `KEY=value` lines in
-`~/.config/forklift-bench/env`:
+`~/.config/forklift-bench/env`. The file is read by bash, so keep it to plain assignments, and give paths in full
+(`BENCH_RUNS` must be absolute):
 
 | key | default |
 |---|---|
@@ -58,10 +71,19 @@ The defaults are the ones used on the bench so far. To change them, put `KEY=val
 
 The CLI and the console both take an exclusive lock on the board, so the CLI refuses while the service holds it.
 
-Flashing (DFU) needs no stop. The board's port goes away and the script waits for it to come back. The tools folder
-for the new image is swapped and the service restarted after the flash, as before. A bench image and the tools of
-another generation refuse each other.
+**Flashing.** Stop the service before flashing, swap the tools folder after, then start it:
 
+```bash
+systemctl --user stop forklift-bench-console
+# flash, then swap ~/forklift-bench-console for the new commit's tools
+systemctl --user start forklift-bench-console
+```
+
+A running console does reopen the board after a DFU flash. But when the new image is another bench generation, it
+holds the board's lock without being able to command it, and keeps other tools out until it is stopped.
+
+A start that keeps failing (no tools folder, the port taken, an image the tools refuse) gives up after 10 tries in
+2 minutes. `systemctl --user reset-failed forklift-bench-console` then `start` tries again.
 
 ## The laptop's tunnel (`bench_tunnel.sh`)
 
