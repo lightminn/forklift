@@ -85,6 +85,13 @@ def test_the_rest_position():
     flicker[20] = (flicker[20][0], replace(BASE, cumulative=1002))
     r = bs.rest_position(flicker)
     assert r["result"] == "settled_at_100hz" and r["cumulative"] == 1000 and "±2" in r["wording"]
+    # the rule is "within 2 of the last sample": a 998 -> 1000 creep over the segment is still settled (Codex r1)
+    creep = [(i * 10_000, replace(BASE, cumulative=998 + (2 * i) // 50)) for i in range(51)]
+    assert bs.rest_position(creep)["result"] == "settled_at_100hz"
+    # across the 32-bit wrap a 1-count step is 1 count (contract 8.5)
+    wrap = series(51, cumulative=2**31 - 1)
+    wrap[10] = (wrap[10][0], replace(BASE, cumulative=-(2**31)))
+    assert bs.rest_position(wrap)["result"] == "settled_at_100hz"
     assert bs.rest_position(series(51, run_flags=int(F.UNCLEAN)))["why"] == "continuity"
     assert bs.rest_position(series(51, count_state=2))["why"] == "continuity"
     assert bs.rest_position(series(51, evidence_age_ms=150))["why"] == "evidence_age"

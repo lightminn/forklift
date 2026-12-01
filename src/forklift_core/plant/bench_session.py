@@ -381,7 +381,7 @@ def rest_position(samples, source: int = 1) -> dict:
         if b.run_id != last.run_id or b.raw_angle == 0 or b.evidence_age_ms > REST_EVIDENCE_MS:
             why = "not_reanchored"
             break
-        if abs(b.cumulative - last.cumulative) > REST_TOLERANCE_COUNTS:
+        if abs(counts_diff(b.cumulative, last.cumulative)) > REST_TOLERANCE_COUNTS:  # the count wraps (8.5)
             why = "not_settled"
             break
         if i + 1 < len(samples) and samples[i + 1][0] - t > REST_GAP_US:
