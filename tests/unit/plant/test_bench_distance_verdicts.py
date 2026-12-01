@@ -77,8 +77,14 @@ def test_the_rest_position():
     assert bs.rest_position(series(51))["result"] == "settled_at_100hz"
     assert bs.rest_position(series(40))["result"] == "unconfirmed"  # 0.39 s only
     moved = series(51)
-    moved[30] = (moved[30][0], replace(BASE, cumulative=1001))
+    moved[30] = (moved[30][0], replace(BASE, cumulative=1003))  # 3 counts off the last: not within +/-2
     assert bs.rest_position(moved)["why"] == "not_settled"
+    flicker = series(51)  # a stopped shaft's +/-1 flicker, and a 2-count step, still settle (lead 2026-12-01)
+    for i in range(0, 51, 3):
+        flicker[i] = (flicker[i][0], replace(BASE, cumulative=1000 + (1 if i % 2 else -1)))
+    flicker[20] = (flicker[20][0], replace(BASE, cumulative=1002))
+    r = bs.rest_position(flicker)
+    assert r["result"] == "settled_at_100hz" and r["cumulative"] == 1000 and "±2" in r["wording"]
     assert bs.rest_position(series(51, run_flags=int(F.UNCLEAN)))["why"] == "continuity"
     assert bs.rest_position(series(51, count_state=2))["why"] == "continuity"
     assert bs.rest_position(series(51, evidence_age_ms=150))["why"] == "evidence_age"

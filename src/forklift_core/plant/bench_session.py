@@ -316,6 +316,9 @@ def measure_verdict(*, run_flags: int, distance_ref: int, cut_position: int) -> 
 
 
 REST_SETTLE_US = 500_000  # 0.5 s with no change at 100 Hz
+# the KTH count a stopped shaft flickers by (lead 2026-12-01: a +/-1 count flicker after the stop left every rest
+# position unconfirmed on the bench); MT keeps its exact count
+REST_TOLERANCE_COUNTS = 2
 REST_EVIDENCE_MS = 100
 REST_GAP_US = 15_000  # 1.5 x the 10 ms STATE period (plan 3): a 100 Hz observation, never 50 Hz
 
@@ -357,7 +360,8 @@ def _rest_mt(samples) -> dict:
 def rest_position(samples, source: int = 1) -> dict:
     """The position after DISARMED (plan 4.2 A1b-1 decision 4): ``samples`` are (mcu_time_us, BenchState) of the
     run axis after DISARMED, oldest first. Settled only when the live count stayed whole (bit0 clear, VALID), the
-    count did not change for 0.5 s of the 100 Hz samples and the evidence is fresh; worded as a 100 Hz observation.
+    count stayed within REST_TOLERANCE_COUNTS of the last one for 0.5 s of the 100 Hz samples and the evidence is
+    fresh; worded as a 100 Hz observation.
     Otherwise the last value is recorded as unconfirmed. The MT source has its own rule (``_rest_mt``)."""
     if not samples:
         return {"result": "unconfirmed", "why": "no_sample"}
@@ -377,7 +381,7 @@ def rest_position(samples, source: int = 1) -> dict:
         if b.run_id != last.run_id or b.raw_angle == 0 or b.evidence_age_ms > REST_EVIDENCE_MS:
             why = "not_reanchored"
             break
-        if b.cumulative != last.cumulative:
+        if abs(b.cumulative - last.cumulative) > REST_TOLERANCE_COUNTS:
             why = "not_settled"
             break
         if i + 1 < len(samples) and samples[i + 1][0] - t > REST_GAP_US:
@@ -387,7 +391,7 @@ def rest_position(samples, source: int = 1) -> dict:
     if t_last - start < REST_SETTLE_US:
         return {"result": "unconfirmed", "cumulative": last.cumulative, "why": why or "too_short"}
     return {"result": "settled_at_100hz", "cumulative": last.cumulative,
-            "wording": "100 Hz 관측에서 0.5 s 동안 위치 변화 없음"}
+            "wording": f"100 Hz 관측에서 0.5 s 동안 위치 변화 ±{REST_TOLERANCE_COUNTS} 카운트 안"}
 
 
 # ---- bench7 hold (plan 4.3 A1b-2 decisions 7 and 9) ------------------------------------------------------------------
