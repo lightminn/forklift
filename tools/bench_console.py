@@ -100,6 +100,9 @@ def welcome(epoch: int, product: str | None, units: dict | None = None) -> dict:
                 "media": {}, "provisional_limits": True}}
 
 
+MESSAGES_KEEP = 2000  # bench messages kept in memory (tests read the list; the screen gets them as they go)
+
+
 # --- the run record --------------------------------------------------------------------------------------------------
 class RecordError(Exception):
     pass
@@ -970,6 +973,10 @@ class BenchConsole:
             # the cycle start's longer validity
             now = int(self.clock())
         self._observe(now)
+        if self.run is None:
+            # the engine reads new STATEs only while a run is on: idle ones are dropped, so a console left running
+            # (the Jetson service, 2026-12-01) neither grows nor hands a run's first check samples from before it
+            self.new_states.clear()
         if self.run is not None:
             self._step(self.run, now)
         if self.clear is not None:
@@ -988,6 +995,8 @@ class BenchConsole:
 
     def _put(self, msg: dict) -> None:
         self.messages.append(msg)
+        if len(self.messages) > MESSAGES_KEEP * 2:
+            del self.messages[:-MESSAGES_KEEP]  # the newest kept: a console left running never grows (2026-12-01)
         self.channels.put(None, msg)
 
     def _device_event(self, e, now: int) -> None:
