@@ -81,6 +81,25 @@ def test_a_scene_file_run_reuses_the_survey_on_another_seed_but_not_on_another_s
         "scene_file differs from the survey's"]
 
 
+def test_the_scene_change_accepts_exactly_the_scene_files_own_mismatch_text(tmp_path):
+    # plan 2026-11-30-slam-localization-accuracy 6.2: the runner's --slam-map-scene-change filters run_mismatches' texts
+    # by these constants, so they must be the texts it emits; the USD mismatch is not accepted
+    _, base = _bundle(tmp_path, _grid())
+    manifest = _scene_manifest(base)
+    manifest["run"]["scene_sha256"] = {"a.usda": "h"}
+    same = {name: "h_" + name for name in sm.SHARED_INPUTS}
+    args = {"layout": "scene", "prism_colliders": False, "slam_noise_seed": 0, "slam_noise_spec": "a2"}
+    changed = {**same, sm.SCENE_INPUT: "h_other"}
+    got = sm.run_mismatches(manifest, seed=0, input_sha256=changed, arguments=args, scene_sha256={"a.usda": "x"})
+    assert got == [sm.SCENE_USD_MISMATCH, sm.SCENE_FILE_MISMATCH]
+    assert sm.SCENE_CHANGE_MISMATCHES == (sm.SCENE_FILE_MISMATCH,)
+    rest = [m for m in got if m not in sm.SCENE_CHANGE_MISMATCHES]
+    assert rest == [sm.SCENE_USD_MISMATCH]
+    lidar = sm.run_mismatches(manifest, seed=0, input_sha256={**changed, "lidar": "x"}, arguments=args,
+                              scene_sha256={"a.usda": "h"})
+    assert [m for m in lidar if m not in sm.SCENE_CHANGE_MISMATCHES] == ["lidar differs from the survey's"]
+
+
 def test_a_factory_run_still_needs_the_surveys_seed_and_no_scene_file(tmp_path):
     _, base = _bundle(tmp_path, _grid())
     factory = _scene_manifest(base, scene_hash=None, layout="factory")

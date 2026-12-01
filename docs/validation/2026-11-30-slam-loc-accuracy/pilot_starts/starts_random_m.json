@@ -1,0 +1,57 @@
+{
+ "format": "scan_capture_poses/1",
+ "split": 1,
+ "map_index": 1,
+ "map_id": "0facac3eea66c40cb86c8c41f03f4dd40b1558fab1051cea34d9e6bfba9e1d97",
+ "map_from_world": [
+  0.0,
+  0.0,
+  0.0
+ ],
+ "bundle": "/home/projects/forklift/artifacts/slam_bundles/random_m_team_spec_quantized_0facac3eea66",
+ "keep_out": {
+  "path": "/home/projects/forklift/test_runs/riibotics/scenes_ct1_a770031/random_m_session.json",
+  "sha256": "8b8fe55499148528e3daec138937b406efaeec46459e520c6429014309858cfa"
+ },
+ "taken": [
+  {
+   "path": "docs/validation/assets/b-p1/dev1_random_m.json",
+   "sha256": "fb514dd2ccd7bb0f4a10bb6d6c683820ea2331d6fb095e8f35dab43fa3f4c8e5"
+  },
+  {
+   "path": "/home/projects/forklift/test_runs/slac/inputs/starts/starts_random_m.json",
+   "sha256": "279b765cbfce70759b727ba87c5bdd1ad6f7f35e86dd8a9b24df880e29c79634"
+  }
+ ],
+ "seed": 9,
+ "sep_m": 1.5,
+ "fill": false,
+ "draw": {
+  "stop_reason": "count",
+  "attempts": 1940,
+  "exhausted": [],
+  "strata": {
+   "A": 1,
+   "B": 0,
+   "C": 0
+  }
+ },
+ "exclude_xy_world": [],
+ "exclude_m": 0.0,
+ "poses": [
+  {
+   "id": "val1_000",
+   "stratum": "A",
+   "base": [
+    -2.0466321126361127,
+    -5.403002053783762,
+    4.735543715194906
+   ],
+   "base_world": [
+    -2.0466321126361127,
+    -5.403002053783762,
+    4.735543715194906
+   ]
+  }
+ ]
+}

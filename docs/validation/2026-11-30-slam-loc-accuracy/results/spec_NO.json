@@ -1,0 +1,124 @@
+{
+ "sessions": [
+  {
+   "arm": "N",
+   "scene": "line_m",
+   "seed": 0,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/N_line_m_s0/live/epoch_1/run",
+   "status": "ended"
+  },
+  {
+   "arm": "O",
+   "scene": "line_m",
+   "seed": 0,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/O_line_m_s0/live/epoch_1/run",
+   "status": "ended",
+   "boxes": "docs/validation/2026-11-30-slam-loc-accuracy/boxes_line_m.json"
+  },
+  {
+   "arm": "N",
+   "scene": "random_m",
+   "seed": 0,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/N_random_m_s0/live/epoch_1/run",
+   "status": "ended"
+  },
+  {
+   "arm": "O",
+   "scene": "random_m",
+   "seed": 0,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/O_random_m_s0/live/epoch_1/run",
+   "status": "ended",
+   "boxes": "docs/validation/2026-11-30-slam-loc-accuracy/boxes_random_m.json"
+  },
+  {
+   "arm": "N",
+   "scene": "line_m",
+   "seed": 1,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/N_line_m_s1/live/epoch_1/run",
+   "status": "ended"
+  },
+  {
+   "arm": "O",
+   "scene": "line_m",
+   "seed": 1,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/O_line_m_s1/live/epoch_1/run",
+   "status": "ended",
+   "boxes": "docs/validation/2026-11-30-slam-loc-accuracy/boxes_line_m.json"
+  },
+  {
+   "arm": "N",
+   "scene": "random_m",
+   "seed": 1,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/N_random_m_s1/live/epoch_1/run",
+   "status": "ended"
+  },
+  {
+   "arm": "O",
+   "scene": "random_m",
+   "seed": 1,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/O_random_m_s1/live/epoch_1/run",
+   "status": "ended",
+   "boxes": "docs/validation/2026-11-30-slam-loc-accuracy/boxes_random_m.json"
+  },
+  {
+   "arm": "N",
+   "scene": "line_m",
+   "seed": 2,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/N_line_m_s2/live/epoch_1/run",
+   "status": "ended"
+  },
+  {
+   "arm": "O",
+   "scene": "line_m",
+   "seed": 2,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/O_line_m_s2/live/epoch_1/run",
+   "status": "ended",
+   "boxes": "docs/validation/2026-11-30-slam-loc-accuracy/boxes_line_m.json"
+  },
+  {
+   "arm": "N",
+   "scene": "random_m",
+   "seed": 2,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/N_random_m_s2/live/epoch_1/run",
+   "status": "ended"
+  },
+  {
+   "arm": "O",
+   "scene": "random_m",
+   "seed": 2,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/O_random_m_s2/live/epoch_1/run",
+   "status": "ended",
+   "boxes": "docs/validation/2026-11-30-slam-loc-accuracy/boxes_random_m.json"
+  },
+  {
+   "arm": "N",
+   "scene": "line_m",
+   "seed": 3,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/N_line_m_s3/live/epoch_1/run",
+   "status": "ended"
+  },
+  {
+   "arm": "O",
+   "scene": "line_m",
+   "seed": 3,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/O_line_m_s3/live/epoch_1/run",
+   "status": "ended",
+   "boxes": "docs/validation/2026-11-30-slam-loc-accuracy/boxes_line_m.json"
+  },
+  {
+   "arm": "N",
+   "scene": "random_m",
+   "seed": 3,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/N_random_m_s3/live/epoch_1/run",
+   "status": "ended"
+  },
+  {
+   "arm": "O",
+   "scene": "random_m",
+   "seed": 3,
+   "run": "/home/projects/forklift/test_runs/slac/NO_slac_9793c15b/O_random_m_s3/live/epoch_1/run",
+   "status": "ended",
+   "boxes": "docs/validation/2026-11-30-slam-loc-accuracy/boxes_random_m.json"
+  }
+ ]
+}
