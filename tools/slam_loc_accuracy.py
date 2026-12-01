@@ -410,11 +410,32 @@ def _load_log(run: Path):
     return load_slam_log(run)
 
 
+def _live_started(run: Path) -> bool:
+    """The live runtime's start (after the SLAM warm-up, before the first control tick): ``{"event": "start"}`` in the
+    run's live log, or a port file in the run or its epoch folder saying ``running`` (sim/isaac/live_runtime.py)."""
+    for log in sorted(run.glob("live_log.jsonl*")):
+        try:
+            with log.open(errors="replace") as f:
+                for line in f:
+                    if '"event": "start"' in line or '"event":"start"' in line:
+                        return True
+        except OSError:
+            continue
+    for port in (run / "live_port.json", run.parent / "live_port.json"):
+        try:
+            if json.loads(port.read_text()).get("state") == "running":
+                return True
+        except (OSError, ValueError, AttributeError):
+            continue
+    return False
+
+
 def ran(run: Path) -> bool:
-    """Whether the session left a record of its own: its end record or any spooled SLAM reply (a session that started
-    localizing has replies on disk, its spool written as it goes)."""
+    """Whether the session left a record of its own: its end record, any spooled SLAM reply (written as it goes) or
+    the live runtime's start record (Codex round 8)."""
     run = Path(run)
-    return (run / "result.json").exists() or any((run / "spool" / "slam.records").glob("*.jsonl"))
+    return ((run / "result.json").exists() or any((run / "spool" / "slam.records").glob("*.jsonl"))
+            or _live_started(run))
 
 
 def classify(s: dict) -> str:
