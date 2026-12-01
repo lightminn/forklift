@@ -294,14 +294,22 @@ def test_summary_classifies_by_the_sessions_own_record_then_the_bundle_status(tm
                                               '"failure_reason": "slam_not_localized: x"}')
     assert acc.classify({"run": str(slam_startup)}) == "ran"  # a SLAM refusal stays a result
     # the live start recorded, nothing else: ran (an end record missing), whatever the bundle says (Codex round 8)
-    for name, write in (("logged", lambda d: (d / "live_log.jsonl").write_text('{"event": "start", "port": 1}\n')),
-                        ("ported", lambda d: (d.parent / "live_port.json").write_text('{"state": "running"}'))):
-        epoch = tmp_path / f"epoch_{name}"
-        (epoch / "run").mkdir(parents=True)
-        write(epoch / "run")
+    # the launcher's layout: <out>/epoch_1/run, the port file at <out>/live_port.json for its session_epoch
+    cases = (("logged", lambda out: (out / "epoch_1" / "run" / "live_log.jsonl").write_text('{"event": "start"}\n')),
+             ("running", lambda out: (out / "live_port.json").write_text('{"state": "running", "session_epoch": 1}')),
+             ("ended", lambda out: (out / "live_port.json").write_text(
+                 '{"state": "ended", "session_epoch": 1, "started": 1.0}')))
+    for name, write in cases:
+        out = tmp_path / f"out_{name}"
+        (out / "epoch_1" / "run").mkdir(parents=True)
+        write(out)
         for status in ("aborted", "missing"):
-            assert acc.classify({"run": str(epoch / "run"), "status": status}) == "ran"
-    bare = tmp_path / "epoch_bare" / "run"
+            assert acc.classify({"run": str(out / "epoch_1" / "run"), "status": status}) == "ran", name
+    other = tmp_path / "out_other"
+    (other / "epoch_1" / "run").mkdir(parents=True)
+    (other / "live_port.json").write_text('{"state": "running", "session_epoch": 2}')  # another epoch's start
+    assert acc.classify({"run": str(other / "epoch_1" / "run"), "status": "aborted"}) == "not_run"
+    bare = tmp_path / "out_bare" / "epoch_1" / "run"
     bare.mkdir(parents=True)
     assert acc.classify({"run": str(bare), "status": "missing"}) == "not_run"
 

@@ -410,9 +410,20 @@ def _load_log(run: Path):
     return load_slam_log(run)
 
 
+def _epoch_of(run: Path):
+    """The epoch number of ``<out>/epoch_N/run`` (None when the folder is not named so)."""
+    name = run.parent.name
+    try:
+        return int(name.split("_", 1)[1]) if name.startswith("epoch_") else None
+    except (IndexError, ValueError):
+        return None
+
+
 def _live_started(run: Path) -> bool:
     """The live runtime's start (after the SLAM warm-up, before the first control tick): ``{"event": "start"}`` in the
-    run's live log, or a port file in the run or its epoch folder saying ``running`` (sim/isaac/live_runtime.py)."""
+    run's live log, or the launcher's port file (``<out>/live_port.json``, deploy/console/isaac_live.sbatch) for this
+    epoch (``session_epoch``) that is ``running`` or keeps the start's ``started`` after the end (ended, stop_failed:
+    sim/isaac/live_runtime.py) -- Codex rounds 8-9."""
     for log in sorted(run.glob("live_log.jsonl*")):
         try:
             with log.open(errors="replace") as f:
@@ -421,12 +432,16 @@ def _live_started(run: Path) -> bool:
                         return True
         except OSError:
             continue
-    for port in (run / "live_port.json", run.parent / "live_port.json"):
+    epoch = _epoch_of(run)
+    for port in (run / "live_port.json", run.parent / "live_port.json", run.parent.parent / "live_port.json"):
         try:
-            if json.loads(port.read_text()).get("state") == "running":
-                return True
-        except (OSError, ValueError, AttributeError):
+            info = json.loads(port.read_text())
+        except (OSError, ValueError):
             continue
+        if not isinstance(info, dict) or (epoch is not None and info.get("session_epoch") != epoch):
+            continue
+        if info.get("state") == "running" or info.get("started") is not None:
+            return True
     return False
 
 

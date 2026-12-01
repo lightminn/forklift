@@ -116,7 +116,7 @@
 
 ### 4.4 무효와 재실행
 
-- **분류는 세션 자신의 기록이 먼저다.** 에폭 run 폴더에 `result.json`, 스풀된 SLAM 응답(`spool/slam.records/*.jsonl`, 진행하며 쓴다), 라이브 시작 기록(`live_log.jsonl` 의 `event: start` 또는 포트 파일의 `running` — SLAM 워밍업 뒤 첫 제어 틱 전에 쓴다) 가운데 하나라도 있으면 실행된 세션으로 보고 지표를 읽는다 — 묶음 상태가 `stalled`·`aborted`·`infra_failed` 여도 마찬가지다(묶음은 주행 중 실패에도 `infra_failed`·`aborted` 를 붙일 수 있다). 둘 다 없을 때만 묶음 상태를 본다.
+- **분류는 세션 자신의 기록이 먼저다.** 에폭 run 폴더에 `result.json`, 스풀된 SLAM 응답(`spool/slam.records/*.jsonl`, 진행하며 쓴다), 라이브 시작 기록(`live_log.jsonl` 의 `event: start`, 또는 세션 뿌리 `<out>/live_port.json` 이 그 에폭(`session_epoch`)에 대해 `running` 이거나 끝난 뒤에도 남기는 `started` — SLAM 워밍업 뒤 첫 제어 틱 전에 쓴다) 가운데 하나라도 있으면 실행된 세션으로 보고 지표를 읽는다 — 묶음 상태가 `stalled`·`aborted`·`infra_failed` 여도 마찬가지다(묶음은 주행 중 실패에도 `infra_failed`·`aborted` 를 붙일 수 있다). 둘 다 없을 때만 묶음 상태를 본다.
 - 무효(분모에서 뺌)는 하나뿐이다: `result.json` 의 `phase` 가 러너의 첫 값 `startup` 에 머문 채 SLAM 사유가 아닌 실패로 끝난 세션 — 러너가 스스로 '환경 실패'라 표시하는 상태(Isaac 이 장면을 만들기 전). 묶음의 `--retries 2` 가 다시 돈 결과를 쓴다(재시도 출력은 `.attemptN` 으로 남는다).
 - 자기 기록이 없고 묶음 상태가 '시작 안 함' 집합 밖인 세션(예: 쓰기 전에 강제 종료된 멈춤)은 위치 추정 전에 끝났다는 증거가 없으므로 무효가 아니라 결측(기준 밖)으로 센다 — 보수적인 쪽이다.
 - 러너가 돈 뒤 멈춤 감시로 끝난 세션(`stalled`)은 결과다 — 묶음이 다시 돌리지 않고(`tools/isaac_bundle.py`), 그때까지의 기록을 쓰며 멈춤을 표에 적는다. O 에서 기둥 때문에 생긴 교착이 무효로 숨지 않게 하려는 것이다.
@@ -261,6 +261,7 @@ agy(Claude Opus 5.5 High) 웹 조사(2026-11-30). 서지는 DOI·arXiv·공식 �
 - Codex 6 회차(`a3d718b8`): 5 회차 처리 확인. P1 `infra_failed` 는 주행 중 실패에도 붙어 무효로 넘기면 결과가 숨음, P2 `aborted` 도 이미 시작한 실행에 붙음 → 묶음 상태 대신 세션 자신의 기록(`result.json`·SLAM 응답 스풀)으로 먼저 '실행됨'을 가리고, 기록이 없을 때만 상태로 미실행·무효를 가른다(4.4, `classify`, 시험).
 - Codex 7 회차(`af963543`): 6 회차 처리 확인. P1 쓰기 전에 강제 종료된 주행 중 멈춤이 무효로 빠짐, P2 Isaac 기동 실패도 `result.json` 을 남김 → 무효는 `phase` 가 `startup` 에 머문 비 SLAM 실패로만 좁히고, 기록 없는 그 밖의 세션은 결측(기준 밖)으로.
 - Codex 8 회차(`912b8499`): 7 회차 처리 확인, **새 P1 없음.** P2 라이브 시작 기록만 남은 `aborted`·`missing` 이 미실행으로 분류됨 → 시작 기록도 '실행됨'의 증거로(`_live_started`, 시험).
+- Codex 9 회차(`c5adfb39`): 새 P1 없음. P2 포트 파일은 세션 뿌리에 있음 → 런처 배치(`<out>/epoch_N/run`, `<out>/live_port.json`)대로 읽고 `session_epoch` 를 대조, 끝난 뒤의 `started` 도 인정(시험은 실제 배치로).
 
 ## 부록 A. 사전 등록 입력
 
