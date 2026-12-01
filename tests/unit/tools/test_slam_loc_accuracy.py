@@ -255,11 +255,13 @@ def test_reading_42_boundaries_and_the_n_spread_threshold():
 
 
 def test_summary_classifies_by_the_sessions_own_record_then_the_bundle_status(tmp_path):
-    def folder(name, result=False, spool=False):
+    def folder(name, result=False, spool=False, startup=False):
         d = tmp_path / name
         d.mkdir()
         if result:
             (d / "result.json").write_text('{"success": true}')
+        if startup:
+            (d / "result.json").write_text('{"success": false, "phase": "startup", "failure_reason": "SimulationApp"}')
         if spool:
             (d / "spool" / "slam.records").mkdir(parents=True)
             (d / "spool" / "slam.records" / "0.jsonl").write_text("{}\n")
@@ -269,8 +271,10 @@ def test_summary_classifies_by_the_sessions_own_record_then_the_bundle_status(tm
         # aborted / infra_failed by the bundle, but it ran (its records are there): judged, never hidden (Codex round 6)
         {"arm": "O", "scene": "line_m", "seed": 0, "run": folder("o0", result=True), "status": "aborted"},
         {"arm": "O", "scene": "line_m", "seed": 2, "run": folder("o2", spool=True), "status": "infra_failed"},
-        # nothing of its own: the bundle's status decides -- infra before localization, or not run yet
-        {"arm": "O", "scene": "line_m", "seed": 3, "run": folder("o3"), "status": "infra_failed"},
+        # a result still at phase startup: the runner's own environment-failure mark -> invalid
+        {"arm": "O", "scene": "line_m", "seed": 3, "run": folder("o3", startup=True), "status": "infra_failed"},
+        # nothing of its own and not a not-started status (a stalled run killed before any write): judged as missing
+        {"arm": "O", "scene": "line_m", "seed": 4, "run": folder("o4"), "status": "stalled"},
         {"arm": "O", "scene": "line_m", "seed": 1, "run": folder("o1"), "status": "time_left"},
         {"arm": "N", "scene": "line_m", "seed": 1, "run": folder("n1"), "status": "missing"}]
     empty = lambda run: cmp.RunData(records=[], control=[], missions=[])  # noqa: E731
@@ -278,11 +282,17 @@ def test_summary_classifies_by_the_sessions_own_record_then_the_bundle_status(tm
     by = {(x["arm"], x["seed"]): x["metrics"] for x in out["sessions"]}
     assert by[("O", 0)].get("empty_record") and by[("O", 2)].get("load_error")  # loaded (o2: no result.json -> missing)
     assert by[("O", 3)]["invalid"] and by[("O", 1)]["not_run"] and by[("N", 1)]["not_run"]
-    assert out["arms"]["O"] == {"planned": 4, "valid": 2, "within": 0, "missing": 2}
+    assert by[("O", 4)]["load_error"] and by[("O", 4)]["within"] is False
+    assert out["arms"]["O"] == {"planned": 5, "valid": 3, "within": 0, "missing": 3}
     assert out["arms"]["N"] == {"planned": 2, "valid": 1, "within": 0, "missing": 1}
     assert out["change"]["reading"] == "pending_runs" and out["change"]["pending"] == 2
     text = acc.markdown(out)
     assert "무효(infra_failed)" in text and "미실행(time_left)" in text and "빈 기록" in text
+    slam_startup = tmp_path / "s"
+    slam_startup.mkdir()
+    (slam_startup / "result.json").write_text('{"success": false, "phase": "startup", '
+                                              '"failure_reason": "slam_not_localized: x"}')
+    assert acc.classify({"run": str(slam_startup)}) == "ran"  # a SLAM refusal stays a result
 
 
 def test_summary_counts_exposure_over_the_common_span(tmp_path):

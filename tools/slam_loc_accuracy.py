@@ -418,13 +418,19 @@ def ran(run: Path) -> bool:
 
 
 def classify(s: dict) -> str:
-    """Plan 4.4, from the session's own record first: ``ran`` (judged, whatever the bundle's status: stalled, aborted
-    and infra_failed sessions that ran are results), else ``not_run`` (a status the bundle counts as not started,
-    resubmitted) or ``invalid`` (it started, never localized and left nothing: an infrastructure failure before
-    localization, out of every denominator)."""
-    if ran(Path(s["run"])):
+    """Plan 4.4, conservative (Codex round 7): ``invalid`` only for a result still at the runner's ``phase``
+    "startup" (its own mark of an environment failure: Isaac never built the scene) that is not a SLAM end; ``ran``
+    for any other session with a record of its own (judged, whatever the bundle's status); ``not_run`` for a
+    recordless session the bundle counts as not started (resubmitted); any other recordless session is judged too --
+    as missing, outside the operating bounds -- since nothing shows it ended before localizing."""
+    run = Path(s["run"])
+    result = _result(run)
+    if result is not None and result.get("phase") == "startup" and not localization_ended(
+            {"failure": result.get("failure_reason")}):
+        return "invalid"
+    if ran(run):
         return "ran"
-    return "not_run" if s.get("status") in NOT_RUN or s.get("status") is None else "invalid"
+    return "not_run" if s.get("status") in NOT_RUN or s.get("status") is None else "ran"
 
 
 def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
