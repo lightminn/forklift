@@ -56,7 +56,8 @@ TIME_BIN_S, PATH_BIN_M, CELL_M = 60.0, 5.0, 0.5
 CHANGE_DELTA_FLOOR_M = 0.01  # reading 4.2
 CHANGE_MIN_PAIRS = 6
 # tools/isaac_bundle.py's own "not started" set (its summary's not_started count) and "missing" (no result line):
-# not run yet -- planned, resubmitted, and the reading waits for them (Codex rounds 4-5)
+# not run yet -- planned, resubmitted, and the reading waits for them (Codex rounds 4-5). Read only for a session
+# that left no record of its own (``ran``): a status never hides a session that did run (Codex round 6)
 NOT_RUN = ("not_started", "start_failed", "aborted", "time_left", "time_left_retry", "gpu_full", "missing")
 PREFIX_GAP_S = 1.0  # the last applied tick at most this far before a prefix's mission end
 EXPOSURE_MIN = 0.30  # plan 5.1: moving scans with >= EXPOSURE_BEAMS box beams
@@ -409,15 +410,31 @@ def _load_log(run: Path):
     return load_slam_log(run)
 
 
+def ran(run: Path) -> bool:
+    """Whether the session left a record of its own: its end record or any spooled SLAM reply (a session that started
+    localizing has replies on disk, its spool written as it goes)."""
+    run = Path(run)
+    return (run / "result.json").exists() or any((run / "spool" / "slam.records").glob("*.jsonl"))
+
+
+def classify(s: dict) -> str:
+    """Plan 4.4, from the session's own record first: ``ran`` (judged, whatever the bundle's status: stalled, aborted
+    and infra_failed sessions that ran are results), else ``not_run`` (a status the bundle counts as not started,
+    resubmitted) or ``invalid`` (it started, never localized and left nothing: an infrastructure failure before
+    localization, out of every denominator)."""
+    if ran(Path(s["run"])):
+        return "ran"
+    return "not_run" if s.get("status") in NOT_RUN or s.get("status") is None else "invalid"
+
+
 def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
-    """SPEC sessions: arm, scene, seed, run; ``invalid`` (with ``status``, from the bundle's results: an infrastructure
-    failure before localization started -- out of every denominator, plan 4.4); an O session's ``boxes`` (its boxes
-    file), whose exposure is counted over the pair's common span."""
+    """SPEC sessions: arm, scene, seed, run (the epoch's run folder), ``status`` (the bundle's result for the run, if
+    any); an O session's ``boxes`` (its boxes file), whose exposure is counted over the pair's common span."""
     sessions = []
     for s in spec["sessions"]:
-        if s.get("invalid") or s.get("status") in NOT_RUN:
-            m = {"invalid": bool(s.get("invalid")), "not_run": s.get("status") in NOT_RUN,
-                 "status": s.get("status"), "within": False}
+        kind = classify(s)
+        if kind != "ran":
+            m = {"invalid": kind == "invalid", "not_run": kind == "not_run", "status": s.get("status"), "within": False}
         else:
             m = load_session(Path(s["run"]), loader)
         sessions.append({**{k: s[k] for k in ("arm", "scene", "seed")}, "run": str(s["run"]),
@@ -426,7 +443,7 @@ def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
     for s in sessions:
         a = arms.setdefault(s["arm"], {"planned": 0, "valid": 0, "within": 0, "missing": 0})
         a["planned"] += 1
-        if s["metrics"].get("invalid") or s.get("status") in NOT_RUN:
+        if s["metrics"].get("invalid") or s["metrics"].get("not_run"):
             continue  # time_left: not run yet -- planned, resubmitted, never valid-and-missing
         a["valid"] += 1
         a["within"] += bool(s["metrics"]["within"])
@@ -453,7 +470,7 @@ def summary(spec: dict, loader=cmp.load, log_loader=_load_log) -> dict:
         pairs.append({"scene": sc, "seed": sd, "n": n, "o": o,
                       "exposure": None if exp is None else exp.get("moving_fraction")})
     out = {"sessions": sessions, "arms": arms}
-    pending = sum(s.get("status") in NOT_RUN for s in sessions)
+    pending = sum(bool(s["metrics"].get("not_run")) for s in sessions)
     o_sessions = [s["metrics"] for s in sessions if s["arm"] == "O"]
     if pairs or o_sessions:
         n_by_scene = {}
