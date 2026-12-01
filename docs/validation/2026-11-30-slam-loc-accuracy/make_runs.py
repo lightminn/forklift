@@ -28,6 +28,8 @@ REGISTRY = {
     "random_m": {"folder": "random_m_team_spec_quantized_0facac3eea66",
                  "map_id": "0facac3eea66c40cb86c8c41f03f4dd40b1558fab1051cea34d9e6bfba9e1d97"},
 }
+NEAR = ("--near-capture-redraw always --near-capture-redraw-lateral-m 0.10 --near-capture-expected on "
+        "--near-capture-lower waive_far_confirmed")  # test_runs/live/ct1_queue.sbatch's NEAR, word for word
 SCENE_CHANGE_REASON = "plan-2026-11-30-O"  # one word: the launcher splits EXTRA_ARGS on spaces
 
 
@@ -47,7 +49,10 @@ def registry_rows(snap: str) -> dict:
 def live(snap, root, name, scene, seed, arm, o_dir, rows):
     out = f"{root}/{name}"
     env = {"SCENE_FILE": f"{SCENES}/{scene}_session.json", "SCENARIO": "queue", "CYCLE": CYCLES[scene],
-           "SEED": str(seed), "MAP_BUNDLE": "registry", "SLAM_BUNDLE_ROOT": BUNDLES, "MAX_EPOCHS": "1"}
+           "SEED": str(seed), "MAP_BUNDLE": "registry", "SLAM_BUNDLE_ROOT": BUNDLES, "MAX_EPOCHS": "1",
+           # the known start for both arms (plan 2): random_m's registry row is relocalizable at its start, and only
+           # a bundle's token would turn that off -- named here so N and O never differ in it
+           "START_RELOC": "off"}
     if arm == "O":
         row = rows[scene]
         env.update({"SCENE_FILE": f"{o_dir}/{scene}_session.json", "MAP_BUNDLE": f"{BUNDLES}/{row['folder']}",
@@ -66,7 +71,10 @@ def reloc(snap, root, name, scene, pose):
     env = {"BASE_SCENE": f"{A}/base_scene/scene.usda", "FORKLIFT_URDF": f"{A}/dd_cfg/old/dls08_measured/forklift.urdf",
            "VENV_PY": f"{P}/.venv/bin/python", "SCENE_FILE": f"{SCENES}/{scene}_session.json",
            "SLAM_BUNDLE_ROOT": BUNDLES, "MAP_BUNDLE": "registry", "SEED": "0", "FACTOR": "0.3",
-           "START_POSE": f"{x!r},{y!r},{yaw!r}", "RELOC_UNATTENDED": "1", "MAX_EPOCHS": "1", "HOLD_SIM_S": "15"}
+           "START_POSE": f"{x!r},{y!r},{yaw!r}", "RELOC_UNATTENDED": "1", "MAX_EPOCHS": "1", "HOLD_SIM_S": "15",
+           # the runner refuses a session scene file without the near capture's redraw (ct1_queue.sbatch's NEAR
+           # words); no mission runs in these sessions, so they change nothing measured here
+           "EXTRA_ARGS": NEAR}
     return {"name": name, "cwd": f"{P}/snapshots/{snap}", "argv": ["bash", "deploy/console/reloc_session.sh", out],
             "env": env, "retry_move": [out], "pace_log": f"{out}/epoch_*/run/live_log.jsonl"}
 
