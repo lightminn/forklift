@@ -872,6 +872,14 @@ class BenchConsole:
                 self._home_ctl(r).sample(st.mcu_time_us, bst.cumulative if ok else None,
                                          abs(int(st.current_ma[r.ask.axis])) / 1000.0, received_ns / 1e9,
                                          raw_zero=bst.raw_angle == 0)
+            elif (r.ask.kind == "home" and r.home_ctl is not None and r.home_ctl.bottom_count is not None
+                  and bst.axis == r.ask.axis and bst.source == r.ask.bench.source):
+                # after the bottom, every other pair of this arming on the lift's KTH (the end's braking, the rest)
+                # keeps the origin's continuity watch: an unusable or 0x0000 count there may hide a turn the board
+                # re-anchored across (Codex home r3 P1)
+                if (bst.count_state != int(BenchCountState.VALID) or int(bst.run_flags) & int(BenchRunFlag.UNCLEAN)
+                        or bst.raw_angle == 0):
+                    r.home_ctl.continuity_lost = True
         if r.arm_written_ns is None and st.mode == Mode.DISARMED:
             r.pre_run_pair_t = st.mcu_time_us  # the last pair before the ARM (the entry window's zero base)
         if r.first_seq is not None and r.bench_start is None:
@@ -1585,7 +1593,11 @@ class BenchConsole:
                 self._enter_stop(r, why, now)
                 return
             if c.finished:
-                c.host_finished = True  # the origin's clean end is this path only (Codex home r2 P1-2)
+                v = self._window_out(r, self._driving(r, states))
+                if v is not None:
+                    r.window_stop = f"window:{v}"  # the same cycle's window out first: no clean end (r3 P2-3)
+                else:
+                    c.host_finished = True  # the origin's clean end is this path only (Codex home r2 P1-2)
                 self._end(r, now)  # backed off and ramped down: the end zero
                 return
         v = self._window_out(r, self._driving(r, states))

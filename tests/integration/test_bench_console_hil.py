@@ -990,3 +990,49 @@ def test_a_homing_the_host_ends_by_its_time_gives_no_origin(rig, monkeypatch):
     assert h["bottom_found"] and h["backoff_end_count"] is not None, h
     assert not h["host_finished"] and not h["clean_end"] and h["origin_count"] is None, h
     assert h["outcome"] == "ended_early", h
+
+
+def test_a_0x0000_while_the_homing_rests_gives_no_origin(rig, monkeypatch):
+    """Codex home r3 P1: after the host's finish, one 0x0000 pair of this arming (the braking or the rest) may hide a
+    turn the board re-anchored across: the origin's continuity watch runs on to the rest's end -- no origin."""
+    _homing_by_time(monkeypatch)
+    orig = bench_console.BenchConsole._on_pair
+    hit = []
+
+    def on_pair(self, st, bst, received_ns):
+        r = self.run
+        if r is not None and r.home_ctl is not None and r.home_ctl.host_finished and not hit:
+            hit.append(True)
+            bst = dataclasses.replace(bst, raw_angle=0)
+        return orig(self, st, bst, received_ns)
+
+    monkeypatch.setattr(bench_console.BenchConsole, "_on_pair", on_pair)
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    res = b.results[-1]
+    h = res["home"]
+    assert hit and h["host_finished"] and h["continuity_lost"], h
+    assert h["origin_count"] is None and h["outcome"] == "count_lost", h
+
+
+def test_a_window_out_in_the_homings_finishing_cycle_gives_no_clean_end(rig, monkeypatch):
+    """Codex home r3 P2: the window's way out read in the same cycle as the finish goes first -- a window stop, not
+    the host's finish."""
+    _homing_by_time(monkeypatch)
+    orig = bench_console.BenchConsole._window_out
+
+    def window_out(r, states):
+        if r.ask.kind == "home" and r.home_ctl is not None and r.home_ctl.finished:
+            return 0.21
+        return orig(r, states)
+
+    monkeypatch.setattr(bench_console.BenchConsole, "_window_out", staticmethod(window_out))
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    res = b.results[-1]
+    h = res["home"]
+    assert not h["host_finished"] and not h["clean_end"] and h["origin_count"] is None, h

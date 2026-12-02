@@ -292,3 +292,19 @@ def test_a_stop_after_the_back_off_or_a_sink_gives_no_origin():
     assert h.summary(rest_count=rest, clean_end=False)["origin_count"] is None
     s = h.summary(rest_count=h.bottom_count + 100)  # settled back near the bottom
     assert s["outcome"] == "sank_back" and s["origin_count"] is None, s
+
+
+def test_the_new_sides_first_step_waits_for_a_usable_count():
+    # Codex home r3 P2: allowed to turn on a usable count, then a 0x0000 before the new side's first step -- the old
+    # side's -1 held (``dir`` still -1), the new side only on the next usable count
+    h = bh.HomeController(bh.HomeSettings())
+    h.phase, h.bottom_count, h.count = "turn", 0, 0
+    h.ctl._u = 0.0
+    h.board_duty_e4 = -1
+    h.step(0.0, 5.0, feedback_ok=True)
+    assert h.phase == "backoff" and h.dir == -1
+    h.sample(10_000, 0, 1.0, rx_s=0.01, raw_zero=True)
+    assert h.step(0.01, 5.0, feedback_ok=not h.stale(0.01)) == 0.0 and h.dir == -1
+    h.sample(20_000, 1, 1.0, rx_s=0.02)
+    h.step(0.02, 5.0, feedback_ok=True)
+    assert h.dir == 1

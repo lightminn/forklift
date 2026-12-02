@@ -104,6 +104,8 @@ class HomeController:
     peak_current_a: float | None = None  # over the valid driving samples fed in
     continuity_lost: bool = False  # a pair without a usable count after the bottom: no origin from this run
     host_finished: bool = False  # the caller ended the run on ``finished`` (not by its time or a stop: r2 P1-2)
+    # the turn-round allowed but the new side not sent yet: its first step needs a usable count too (Codex home r3 P2)
+    _side_pending: bool = False
     count: int | None = None
     start_count: int | None = None  # the first valid count of the run
     start_t: float | None = None  # its board time
@@ -221,7 +223,12 @@ class HomeController:
                     # new side's smallest, held until its own speed is known
                     self.phase = "backoff"
                     self.ctl = self._speed(-self.s.down_sign)
+                    self._side_pending = True
             return d
+        if self._side_pending:
+            if not feedback_ok:
+                return 0.0  # the old side's smallest step held (``dir`` still the old side): no new side yet
+            self._side_pending = False
         if self.phase == "backoff" and self.count is not None and self.bottom_count is not None:
             up = -self.s.down_sign * self.s.count_sign  # the count's sign going up
             if up * bsp.counts_diff(self.count, self.bottom_count) >= self.s.backoff_counts:
