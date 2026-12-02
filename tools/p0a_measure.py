@@ -340,11 +340,11 @@ def gyro_rear_odometry(stamps, increments, steering, base_pose, command_zero, ge
             G.heading_step(state, model, stamp_s=g_stamp, seq=g_seq, raw_rate=G.vertical_rate(sampler.known, w_imu),
                            wheels_still=True, command_zero=True, dt=1 / 120, w_imu=w_imu, steering=steering[0])
             if G.first_bias_late(state, stamps[0] + n / 120):  # the tick's stamp, as the runner asks
+                if info is not None:
+                    info.update(preroll_s=(n + 1) / 120, first_bias_s=None)
                 raise FirstBiasMissing(f"no standstill bias in {G.FIRST_BIAS_LIMIT_S:.0f} s standing at the start")
             n += 1
         offset = n / 120
-    if info is not None:
-        info.update(preroll_s=offset, first_bias_s=state.get("first_bias_s"))
     for i in range(len(stamps)):
         g_stamp, w_imu, g_seq = sampler.sample(stamps[i] + offset, (0.0, 0.0, rates[i]), base_pose[i, 3:7])
         still = increments[i][0] == 0 and increments[i][1] == 0
@@ -363,6 +363,8 @@ def gyro_rear_odometry(stamps, increments, steering, base_pose, command_zero, ge
             out[i] = odometry.update_increments(stamps[i], increments[i], steering[i])
     if state["updates"] == 0:
         raise RuntimeError("no standstill bias update in the whole record")
+    if info is not None:
+        info.update(preroll_s=offset, first_bias_s=state.get("first_bias_s"))
     return out, state["updates"]
 
 

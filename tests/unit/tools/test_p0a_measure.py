@@ -401,3 +401,24 @@ def test_the_gyro_age_odometry_preroll_stands_for_the_first_bias_as_the_runner_d
     odom, updates = MODULE.gyro_rear_odometry(*args, seed=0, preroll=True, info=info)
     assert updates >= 1 and info["preroll_s"] > 0 and info["first_bias_s"] is not None
     assert abs(odom[-1, 2] - (yaw[-1] - yaw[np.argmax(~still) - 1])) < 1e-4
+
+
+def test_the_gyro_age_odometry_preroll_without_a_first_bias_in_60_s_is_first_bias_missing_with_its_wait(monkeypatch):
+    from dataclasses import replace
+
+    from forklift_core.localization import gyro as G
+    from forklift_core.localization.wheel_odometry import AckermannOdometryGeometry
+
+    model, _ = G.GyroModel.load(ROOT / "config/gyro_model_spec_typical.yaml")
+    model = replace(model, rate_source="pose_delta", bias_estimator="E1")
+    monkeypatch.setattr(G, "heading_step", lambda state, *a, **k: None)  # an estimator that never accepts a block
+    n = 12
+    stamps = np.arange(1, n + 1) / 120
+    pose = np.zeros((n, 7))
+    pose[:, 3] = 1.0
+    info = {}
+    with pytest.raises(MODULE.FirstBiasMissing, match="standing at the start"):
+        MODULE.gyro_rear_odometry(stamps, np.zeros((n, 2)), np.zeros((n, 2)), pose, np.ones(n, bool),
+                                  AckermannOdometryGeometry(0.66, 0.53, 0.125), (0.0, 0.0, 0.0), model, np.eye(3),
+                                  seed=0, preroll=True, info=info)
+    assert info["first_bias_s"] is None and info["preroll_s"] > G.FIRST_BIAS_LIMIT_S - 1

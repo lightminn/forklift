@@ -116,11 +116,31 @@ def test_replays_without_the_standing_warm_up_or_with_mislabelled_settings_are_r
     with pytest.raises(ValueError, match="model's estimator"):
         S.select(altered(lambda r: r["screen_model"].update(bias_estimator="E0")
                          if r["estimator"] == "E2" else None))
-    with pytest.raises(ValueError, match="walk_zero"):
+    with pytest.raises(ValueError, match="one model"):  # the main replays on different walks under one model hash
         S.select(altered(lambda r: r["screen_model"].update(random_walk_dps_rts=0.0)
                          if r["estimator"] == "E1" else None))
+    # a model whose own walk is 0: its main replays are valid
+    assert S.select(altered(lambda r: r["screen_model"].update(random_walk_dps_rts=0.0)))["choice"] == "E0"
+    wz = results({e: const(0.2) for e in S.ORDER}, walk_zero=True, steering=False)
+    wz[0]["screen_model"]["random_walk_dps_rts"] = 0.004
+    with pytest.raises(ValueError, match="walk-zero replay with a random walk"):
+        S.select(results({e: const(0.3) for e in S.ORDER}) + wz)
     with pytest.raises(ValueError, match="ok and the score"):  # a failed replay may not carry a finite score
         S.select(altered(lambda r: r["replays"][0].update(ok=False) if r["estimator"] == "E3" else None))
+
+
+def test_the_record_hash_covers_the_arrays_the_nodes_and_the_geometry():
+    n = 4
+    arrays = (np.arange(1, n + 1) / 120, {"increments": np.zeros((n, 2)), "steering": np.zeros((n, 2))},
+              np.zeros((n, 7)), np.ones(n, bool))
+    geometry = {"wheelbase_m": 0.66, "track_m": 0.53, "wheel_radius_m": 0.125, "rear_axle_x_in_base_m": -0.2}
+    base = S.record_digest(*arrays, b"stamp_s\n1.0\n", geometry)
+    assert S.record_digest(*arrays, b"stamp_s\n1.0\n", dict(geometry)) == base
+    assert S.record_digest(*arrays, b"stamp_s\n1.5\n", geometry) != base
+    for k in S.GEOMETRY_KEYS:
+        assert S.record_digest(*arrays, b"stamp_s\n1.0\n", dict(geometry, **{k: geometry[k] + 0.01})) != base
+    turned = (arrays[0], {**arrays[1], "steering": np.full((n, 2), 0.1)}, arrays[2], arrays[3])
+    assert S.record_digest(*turned, b"stamp_s\n1.0\n", geometry) != base
 
 
 def test_one_grid_name_must_be_one_record():
