@@ -51,6 +51,9 @@ bool bench_hold_values_ok(const link_bench_hold *c, uint16_t axis_duty_max_e4)
         c->target_value != 0) {
         return false;
     }
+    if (c->current_limit_ma > 20000u) {
+        return false; /* bench15: at most 20 A, past any channel's latch */
+    }
     return true;
 }
 
@@ -107,7 +110,7 @@ bool bench_hold_same(const bench_hold *h, const link_bench_hold *c)
            memcmp(&a->kp, &c->kp, sizeof a->kp) == 0 && memcmp(&a->ki, &c->ki, sizeof a->ki) == 0 &&
            memcmp(&a->kd, &c->kd, sizeof a->kd) == 0 && a->deadband_counts == c->deadband_counts &&
            a->duty_max_e4 == c->duty_max_e4 && a->min_duty_e4 == c->min_duty_e4 && a->sign == c->sign &&
-           a->slew_e4_per_s == c->slew_e4_per_s;
+           a->slew_e4_per_s == c->slew_e4_per_s && a->current_limit_ma == c->current_limit_ma;
 }
 
 static float hold_law(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t, float dt_s);
@@ -117,9 +120,54 @@ static float hold_law(bench_hold *h, bool usable, bool trusted_new, uint32_t tru
 float bench_hold_control(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t,
                          float dt_s)
 {
+    return bench_hold_control_i(h, usable, trusted_new, trust_cum, trust_t, dt_s, 0.0f);
+}
+
+float bench_ilim_cap(bench_ilim *s, float applied, float current_a, float limit_a, float cap_max, float dt_s)
+{
+    if (!s->init) {
+        s->cap = cap_max;
+        s->filt = isfinite(current_a) ? fabsf(current_a) : 0.0f;
+        s->init = true;
+    }
+    if (dt_s <= 0.0f || !isfinite(current_a)) {
+        return s->cap;
+    }
+    s->filt += dt_s / (BENCH_HOLD_ILIM_TAU_S + dt_s) * (fabsf(current_a) - s->filt);
+    if (!s->on && s->filt > limit_a) {
+        s->on = true;
+        float scaled = fabsf(applied) * limit_a / s->filt;
+        s->cap = scaled < s->cap ? scaled : s->cap;
+    } else if (s->on && s->filt < BENCH_HOLD_ILIM_RELEASE * limit_a) {
+        s->on = false;
+    }
+    if (s->on) {
+        /* down with the excess; back up (a current below the limit) at most the recovery rate, so the output never
+           rises past 0.5 duty/s after a cut (Codex bench16 r1 P2: 5 x (4 - 3) A rose at 5/s) */
+        float delta = -BENCH_HOLD_ILIM_GAIN * (s->filt - limit_a) * dt_s;
+        float up = BENCH_HOLD_ILIM_RECOVER * dt_s;
+        s->cap += delta > up ? up : delta;
+    } else {
+        s->cap += BENCH_HOLD_ILIM_RECOVER * dt_s;
+    }
+    s->cap = s->cap < 0.0f ? 0.0f : (s->cap > cap_max ? cap_max : s->cap);
+    return s->cap;
+}
+
+void bench_hold_note_applied(bench_hold *h, float applied)
+{
+    if (h->cfg.slew_e4_per_s == 0u && isfinite(applied)) {
+        h->last_u = applied;
+    }
+}
+
+float bench_hold_control_i(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t,
+                           float dt_s, float current_a)
+{
     float u = hold_law(h, usable, trusted_new, trust_cum, trust_t, dt_s);
     if (!usable || !isfinite(u)) {
         h->last_u = 0.0f;
+        h->ilim_clamped = false; /* the output is 0, not held by the limit (Codex bench16 r2 P2) */
         return 0.0f;
     }
     if (h->cfg.slew_e4_per_s != 0u && dt_s > 0.0f) {
@@ -129,6 +177,40 @@ float bench_hold_control(bench_hold *h, bool usable, bool trusted_new, uint32_t 
         } else if (u < h->last_u - step) {
             u = h->last_u - step;
         }
+    }
+    if (h->cfg.current_limit_ma != 0u && dt_s > 0.0f && isfinite(current_a)) {
+        /* bench15: the hold's own current limit, below the 5 A overcurrent latch (which stays) */
+        float cap = (float)h->cfg.duty_max_e4 / 10000.0f;
+        if (!h->ilim_init) {
+            h->ilim_cap = cap;
+            h->i_filt = fabsf(current_a);
+            h->ilim_init = true;
+        }
+        h->i_filt += dt_s / (BENCH_HOLD_ILIM_TAU_S + dt_s) * (fabsf(current_a) - h->i_filt);
+        float lim = (float)h->cfg.current_limit_ma / 1000.0f;
+        if (!h->ilim_on && h->i_filt > lim) {
+            /* the limit met: one cut in proportion (limit / current) of the output applied last, then the cap tracks
+               the current below */
+            h->ilim_on = true;
+            float scaled = fabsf(h->last_u) * lim / h->i_filt;
+            h->ilim_cap = scaled < h->ilim_cap ? scaled : h->ilim_cap;
+        } else if (h->ilim_on && h->i_filt < BENCH_HOLD_ILIM_RELEASE * lim) {
+            h->ilim_on = false; /* well below: back up at the recovery rate */
+        }
+        if (h->ilim_on) {
+            /* the cap moves with the excess (an integral on current - limit), so the current settles at the limit
+               and a ripple about it only wobbles the cap; the per-tick proportional re-cut compounded on ripple
+               (Codex bench15 r3 P2) */
+            h->ilim_cap -= BENCH_HOLD_ILIM_GAIN * (h->i_filt - lim) * dt_s;
+            h->ilim_cap = h->ilim_cap < 0.0f ? 0.0f : (h->ilim_cap > cap ? cap : h->ilim_cap);
+        } else {
+            h->ilim_cap += BENCH_HOLD_ILIM_RECOVER * dt_s;
+            h->ilim_cap = h->ilim_cap > cap ? cap : h->ilim_cap;
+        }
+        h->ilim_clamped = fabsf(u) > h->ilim_cap;
+        u = u > h->ilim_cap ? h->ilim_cap : (u < -h->ilim_cap ? -h->ilim_cap : u);
+    } else {
+        h->ilim_clamped = false;
     }
     h->last_u = u;
     return u;
@@ -155,11 +237,17 @@ static float hold_law(bench_hold *h, bool usable, bool trusted_new, uint32_t tru
     int32_t e = bench_kth_diff(h->target, trust_cum);
     uint32_t ae = e < 0 ? (uint32_t)(-(int64_t)e) : (uint32_t)e;
     if (ae <= c->deadband_counts) {
-        return 0.0f; /* inside the deadband: no minimum duty, no D, the integral kept as it is */
+        /* inside the deadband: no minimum duty, no D. bench15 (lead 2026-12-02): the integral -- the push that grew
+           while the shaft stuck -- goes back to 0, so it cannot carry a stale push out the other side (Codex
+           stiction review P2); in the stiction model it removed the cycles the neighbouring gains still had */
+        h->integ = 0.0f;
+        return 0.0f;
     }
     float cap = (float)c->duty_max_e4 / 10000.0f;
     float er = (float)e * rad_per_count(h);
-    float integ = h->integ + c->ki * er * dt_s;
+    /* bench15 (lead 2026-12-02, hold_L_20261202_220833): at the current limit the integral stops growing -- a
+       held shaft no longer winds it up to the latch, nor flings the shaft when let go */
+    float integ = h->ilim_on ? h->integ : h->integ + c->ki * er * dt_s;
     if (!isfinite(integ) || !isfinite(h->rate)) {
         h->integ = 0.0f; /* checked before the clamp turns an infinity into the cap (Codex A1b-2a round 1) */
         return NAN;      /* bench12: the wrapper cuts at once, never slews down (Codex bench12 r1 P2) */

@@ -2128,7 +2128,7 @@ static void bench_set_refusals(void)
         case 2: b.axis = 4; break;
         case 3: b.source = 2; break; /* mt: A1c */
         case 4: b.count_sign = 0; break;
-        case 5: b.bypass = 1u << 6; break; /* bench10 took bits 3 and 4, bench11 bit 5 */
+        case 5: b.bypass = 1u << 7; break; /* bench10 took bits 3 and 4, bench11 bit 5, bench15 bit 6 */
         case 6: b.stop_counts = 5; break; /* distance stop: A1b */
         case 7: b.duty_max_e4[2] = 0; break;
         case 8: b.duty_max_e4[2] = 10001; break;
@@ -4481,8 +4481,205 @@ static void mt_hold_failed_read_gives_no_output(void)
     CHECK(out.duty[DRIVE_CH_L] > 0.1f);
 }
 
+static void mod_bench_wheel_slew2(drive_config *c)
+{
+    mod_bench(c);
+    c->wheel_duty_slew_per_s = 2.0f; /* the board's (board_config.c) */
+}
+
+/* bench15: a wheel hold with its own slew owns the duty's rate -- the wheels' 2.0/s no longer slows it on top (the
+   stiction model cycled at 2/s; Codex bench15 r3 P2: it also slowed the current limit's cut); slew 0 keeps it */
+static void mt_hold_own_slew_passes_the_wheel_slew(void)
+{
+    for (int own = 1; own >= 0; own--) {
+        boot_with(mod_bench_wheel_slew2);
+        pwm_sim = true;
+        in.wheel_report = true;
+        in.wheel_fresh[0] = in.wheel_fresh[1] = true;
+        ticks(3);
+        uint32_t run = 190u + (uint32_t)own;
+        link_bench_set b = bench_defaults(run, DRIVE_CH_L);
+        b.mode = DRIVE_BENCH_MODE_HOLD;
+        b.source = DRIVE_BENCH_SOURCE_MT;
+        send(bench_set_msg(10, b));
+        send(bench_arm_msg(11, run, echo_now()));
+        hcfg = (link_bench_hold){.boot_id = d.boot_id,
+                                 .valid_after_echo_ms = 100,
+                                 .run_id = run,
+                                 .axis = DRIVE_CH_L,
+                                 .source = DRIVE_BENCH_SOURCE_MT,
+                                 .target_kind = BENCH_HOLD_TARGET_REL,
+                                 .target_value = 2000,
+                                 .cpr = 4096,
+                                 .kp = 0.5f,
+                                 .deadband_counts = 12,
+                                 .duty_max_e4 = 1500,
+                                 .min_duty_e4 = 500,
+                                 .sign = 1,
+                                 .slew_e4_per_s = own ? 60000u : 0u};
+        cml(DRIVE_CH_L, 0);
+        hold();
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+        ticks(10);
+        float u = out.duty[DRIVE_CH_L];
+        if (own) {
+            CHECK(u > 0.05f); /* 6/s over 10 ms */
+            in.wheel_fresh[0] = false;
+            tick();
+            CHECK(out.duty[DRIVE_CH_L] == 0.0f); /* a failed read still cuts at once */
+        } else {
+            CHECK(u > 0.0f && u < 0.0225f); /* the wheels' 2/s on the way up */
+            in.wheel_fresh[0] = false;
+            tick();
+            CHECK(out.duty[DRIVE_CH_L] == 0.0f); /* a cut goes through at once (Codex bench15 r4 P2) */
+        }
+    }
+}
+
+/* bench16: a duty run's own current limit (BENCH_SET.current_limit_ma) holds the run axis near it under a held shaft
+   (lead 2026-12-02: speed_L_231708 ended at OVERCURRENT_L as the host's PI raised the duty); 0 leaves the duty as
+   asked; a hold's limit stays BENCH_HOLD's, so a hold's BENCH_SET with one is refused */
+static void duty_run_current_limit(void)
+{
+    for (int on = 1; on >= 0; on--) {
+        boot_with(mod_bench_wheel_slew2);
+        ticks(3);
+        uint32_t run = 200u + (uint32_t)on;
+        link_bench_set b = bench_defaults(run, DRIVE_CH_L);
+        b.duty_max_e4[DRIVE_CH_L] = 5000;
+        b.current_limit_ma = on ? 4000u : 0u;
+        send(bench_set_msg(10, b));
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+        send(bench_arm_msg(11, run, echo_now()));
+        CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+        cml(DRIVE_CH_L, 0); /* a run's first command is its zero */
+        double peak = 0.0;
+        float u = 0.0f;
+        for (int k = 0; k < 600; k++) { /* a held shaft: 30 A per duty */
+            if (k % 50 == 0) {
+                cml(DRIVE_CH_L, 3000);
+            }
+            double amps = 30.0 * fabs((double)out.duty[DRIVE_CH_L]);
+            in.adc_raw[DRIVE_CH_L] = adc_for(amps);
+            peak = amps > peak ? amps : peak;
+            tick();
+            u = fabsf(out.duty[DRIVE_CH_L]);
+        }
+        if (on) {
+            CHECK(peak < 4.6);
+            CHECK(u > 0.12f && u < 0.145f); /* about 4 A / 30 A per duty */
+            CHECK(!(d.fault_flags & DRIVE_FAULT_OVERCURRENT(DRIVE_CH_L)));
+            CHECK(bench_state_now().drive & DRIVE_BENCH_DRIVE_ILIM); /* the host's loop is told */
+            /* let go (24 A per duty: 3.2 A at 0.133, inside the limit's 75-100 % band): the output comes back at
+               0.5 duty/s at most (Codex bench16 r1 P2) */
+            float prev = u;
+            uint64_t t_prev = d.time_us;
+            for (int k = 0; k < 400; k++) {
+                if (k % 50 == 0) {
+                    cml(DRIVE_CH_L, 3000); /* a message runs its own tick */
+                }
+                in.adc_raw[DRIVE_CH_L] = adc_for(24.0 * fabs((double)out.duty[DRIVE_CH_L]));
+                tick();
+                float now = fabsf(out.duty[DRIVE_CH_L]);
+                double dt_s = (double)(d.time_us - t_prev) * 1e-6;
+                CHECK((double)(now - prev) <= 0.5 * dt_s + 1e-6);
+                prev = now;
+                t_prev = d.time_us;
+            }
+            CHECK(prev > u); /* it does come back */
+        } else {
+            CHECK(u > 0.29f || (d.fault_flags & DRIVE_FAULT_OVERCURRENT(DRIVE_CH_L)) || d.mode != DRIVE_MODE_ARMED);
+        }
+    }
+    boot_with(mod_bench);
+    ticks(3);
+    link_bench_set b = bench_defaults(210, DRIVE_CH_L);
+    b.current_limit_ma = 20001u;
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    b = bench_defaults(211, DRIVE_CH_L);
+    b.mode = DRIVE_BENCH_MODE_HOLD;
+    b.source = DRIVE_BENCH_SOURCE_MT;
+    b.current_limit_ma = 4000u;
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    b.current_limit_ma = 0u;
+    send(bench_set_msg(10, b));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+}
+
 /* A jump on the tick of an MT ARM: the wheel stays lost until the next success, so that ARM is refused (Codex A1c-1 r1
    P2-1); the next tick's success re-bases it. */
+/* bench15: with the wheel-jump bit a fast step of the run wheel is counted, not dropped as a jump; without it the
+   bound holds (the count froze at duty 0.74 on 2026-12-02); the other wheel keeps its bound either way */
+static void bench_wheel_jump_bit_counts_fast_steps(void)
+{
+    boot_with(mod_bench);
+    ticks(3);
+    CHECK(bench_arm_run(186, DRIVE_CH_L, DRIVE_BENCH_WHEEL_JUMP));
+    cml(DRIVE_CH_L, 0);
+    uint32_t c0 = d.wheel[0].count;
+    wstep(0, 3000); /* about 733 motor rev/s for one ms: far past the 12 rad/s wheel bound */
+    tick();
+    CHECK_EQ_U(d.wheel[0].count, c0 + 3000u);
+    CHECK(!(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0)));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    wstep(1, 3000); /* the other wheel: still a jump */
+    tick();
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(1));
+    /* the run wheel's reads must come within 8 ms with the bit: a later one is a gap, never a folded step */
+    tick();
+    in.now_us += 9000;
+    wstep(0, 40000);
+    tick();
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP);
+    /* failed reads under the bit: a gap at 8 ms too, not at 20 */
+    boot_with(mod_bench);
+    in.wheel_report = true;
+    in.wheel_fresh[0] = in.wheel_fresh[1] = true;
+    ticks(3);
+    CHECK(bench_arm_run(190, DRIVE_CH_L, DRIVE_BENCH_WHEEL_JUMP));
+    cml(DRIVE_CH_L, 0);
+    tick();
+    in.wheel_fresh[0] = false;
+    for (int k = 0; k < 10; k++) {
+        tick();
+    }
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP); /* 10 ms of failed reads: past 8 ms */
+    in.wheel_fresh[0] = true;
+    in.wheel_report = false;
+    /* R with the bit: R counts fast, L keeps its bound */
+    boot_with(mod_bench);
+    ticks(3);
+    CHECK(bench_arm_run(188, DRIVE_CH_R, DRIVE_BENCH_WHEEL_JUMP));
+    cml(DRIVE_CH_R, 0);
+    uint32_t r0 = d.wheel[1].count;
+    wstep(1, 3000);
+    tick();
+    CHECK_EQ_U(d.wheel[1].count, r0 + 3000u);
+    CHECK(!(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(1)));
+    wstep(0, 3000);
+    tick();
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0));
+    /* M or H with the bit: refused */
+    boot_with(mod_bench);
+    ticks(3);
+    link_bench_set m = bench_defaults(189, DRIVE_CH_M);
+    m.bypass = DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_WHEEL_JUMP;
+    send(bench_set_msg(10, m));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    /* without the bit: dropped and reported */
+    boot_with(mod_bench);
+    ticks(3);
+    CHECK(bench_arm_run(187, DRIVE_CH_L, 0));
+    cml(DRIVE_CH_L, 0);
+    c0 = d.wheel[0].count;
+    wstep(0, 3000);
+    tick();
+    CHECK_EQ_U(d.wheel[0].count, c0);
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0));
+}
+
 static void mt_arm_on_a_jump_tick_is_refused(void)
 {
     boot_with(mod_bench);
@@ -4626,6 +4823,7 @@ static void mt_hold_on_the_board_slew(void)
 static void bench_mt_tests(void)
 {
     mt_arm_on_a_jump_tick_is_refused();
+    bench_wheel_jump_bit_counts_fast_steps();
     mt_gap_on_the_read_time();
     mt_loss_at_and_after_the_brake();
     mt_hold_on_the_board_slew();
@@ -4641,6 +4839,8 @@ static void bench_mt_tests(void)
     mt_late_first_success_is_lost();
     mt_spi_end_is_tentative_and_takes_its_wheels_loss();
     mt_hold_failed_read_gives_no_output();
+    mt_hold_own_slew_passes_the_wheel_slew();
+    duty_run_current_limit();
 }
 
 /* ---- bench9: the KTH-invalid bypass (bench console plan 4.6 A2) ------------------------------------- */
@@ -4704,7 +4904,7 @@ static void kinv_pairs(void)
         CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE); /* a source-none duty run, with or without the range bit */
     }
     b = bench_defaults(1, DRIVE_CH_M);
-    b.bypass = 1u << 6; /* bench10 took bits 3 and 4, bench11 bit 5 (the driver fault reported only) */
+    b.bypass = 1u << 7; /* bench10 took bits 3 and 4, bench11 bit 5, bench15 bit 6 (the wheel jump) */
     send(bench_set_msg(10, b));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE); /* still no unknown bit */
 }

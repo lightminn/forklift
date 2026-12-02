@@ -82,9 +82,16 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
    next one -- with CONFIG1.TSD_RETRY the chip cuts its own outputs while it is hot and re-enables them once cooled, so
    nobody has to clear a fault. A driver's SPI fault (no valid answer) still latches */
 #define DRIVE_BENCH_DRIVER_FAULT (1u << 5)
+/* bench15 (lead 2026-12-02): the run wheel's MT step is never judged a jump -- the plausibility bound
+   (enc_jump_rad_s, 12 rad/s at the wheel = about 153 motor rev/s) dropped every step past it and froze the count at
+   duty 0.74 and up; the MT6701 is rated to 30,000 rpm and the 16-bit step unwraps to 32767 counts a tick. A gap still
+   counts, and the other images keep the bound */
+#define DRIVE_BENCH_WHEEL_JUMP (1u << 6)
+/* with it, a read later than this is a gap: 32767 counts fold in 16 ms at the MT6701's rated 500 rev/s (4096/rev) */
+#define DRIVE_BENCH_WHEEL_FOLD_US 8000u
 #define DRIVE_BENCH_KNOWN                                                                                \
     (DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_LIFT_RANGE | DRIVE_BENCH_KTH_INVALID | DRIVE_BENCH_PROGRESS_WATCH | \
-     DRIVE_BENCH_KTH_ZERO | DRIVE_BENCH_DRIVER_FAULT)
+     DRIVE_BENCH_KTH_ZERO | DRIVE_BENCH_DRIVER_FAULT | DRIVE_BENCH_WHEEL_JUMP)
 /* bench14 (user 2026-11-30): BENCH_SET.drv_cfg, the drivers' own fault handling for one run, written to CONFIG1 and
    read back before the ARM. 0 is bench11-13's: an overheat retries by itself, an overcurrent latches (the chip's
    reset). A latched driver on the run axis ends the run (DRIVE_BENCH_STOP_TSD_LATCHED / _OCP_LATCHED) */
@@ -108,6 +115,9 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_BENCH_CONFIRM_NONE 0u /* none, or waiting (with distance_provisional) */
 #define DRIVE_BENCH_CONFIRM_REACHED 1u
 #define DRIVE_BENCH_CONFIRM_HELD 2u
+/* bench16: BENCH_STATE.drive bit 6 -- the run's current limit (a hold's or a duty run's) held the run axis's output
+   below what was asked on the last tick (the host's speed loop stops its integral on it) */
+#define DRIVE_BENCH_DRIVE_ILIM 0x40u
 /* BENCH_STATE.run_flags (bench6, plan 4.2 A1b-1 decision 5) */
 #define DRIVE_BENCH_FLAG_UNCLEAN 0x01u    /* this run: not valid at its drive start, or lost since the ARM */
 #define DRIVE_BENCH_FLAG_RES_UNCLEAN 0x02u /* the result: the above, fixed at the end */
@@ -359,6 +369,10 @@ typedef struct drive {
     uint8_t drv_config3_want; /* bench14: the CONFIG3 (slew) the next driver initialisation writes */
     uint8_t drv_config3_now;  /* bench14: the CONFIG3 the drivers were last initialised with */
     uint8_t run_drv_cfg;      /* bench14: this run's BENCH_SET.drv_cfg */
+    uint16_t run_ilim_ma;     /* bench16: this duty run's current limit (0: none) */
+    bench_ilim run_ilim;      /* bench16: its state, zeroed at the ARM */
+    float run_ilim_applied;   /* bench16: the run axis's output last applied (the first cut's base) */
+    bool run_ilim_clamped;    /* bench16: the last tick's output was held below the request by the limit */
     uint32_t nfault_now;      /* bench14: the drivers' nFAULT bits of the last tick (DRIVE_FAULT_DRIVER) */
     bool run_kinv_seen; /* bench9: the KTH-invalid bypass applied while the run axis was invalid (decision 3) */
     /* the motor output report of this tick, widened (decision 6); without a HAL report the core's own writes */
