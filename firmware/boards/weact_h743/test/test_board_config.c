@@ -32,13 +32,9 @@ int main(void)
     const drive_config *c = board_drive_config();
     CHECK(drive_config_valid(c));
     CHECK(board_config_valid(c));
-    /* The encoder bound is vehicle.yaml's measured one (2026-12-02 bench), above the L motor's no-load top
-       (199.9 motor rev/s at 12 V x 4096 counts, judged in counts so a gear-ratio change keeps the test true) and the
-       command limit; the gap keeps it unfolded. */
+    /* The encoder bound is vehicle.yaml's (2026-12-02 bench; its measured basis is checked on the yaml side,
+       tests/unit/plant/test_real_vehicle.py), above the command limit; the gap keeps it unfolded. */
     CHECK(c->enc_jump_rad_s == FW_ENC_JUMP_RAD_S && c->enc_phys_max_rad_s == FW_ENC_JUMP_RAD_S);
-    for (int i = 0; i < 2; i++) {
-        CHECK(c->enc_jump_rad_s * (float)c->wheel[i].counts_per_rev / 6.2831853f > 199.9f * 4096.0f);
-    }
     CHECK(c->enc_jump_rad_s > FW_MAX_WHEEL_RAD_S);
     CHECK(c->enc_gap_max_us == FW_ENC_GAP_MAX_US && c->enc_gap_max_us >= 2u * c->period_us);
     /* IPROPI on the ADC pins is unprotected on schematic V1.0: outputs stay locked by default

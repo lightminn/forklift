@@ -354,17 +354,19 @@ def test_the_encoder_jump_limit_is_the_bench_measurement_with_l_measured_and_r_t
 
 
 def test_the_encoder_bound_stays_on_the_motor_shaft_rate_whatever_the_counts_say():
-    """The bound is a motor-shaft rate (about 271 rev/s x 4096 counts): a wheel_counts change at S2 must recompute
-    encoder_jump_limit from it (Codex encoder-limit r1 P2-2), so the repository's pair is pinned in counts/s."""
+    """The bound is a motor-shaft speed (216.6 rev/s at 13 V x 1.25, about 271 rev/s): a wheel_counts change at S2
+    must recompute encoder_jump_limit from it (Codex encoder-limit r1 P2-2, r5), so each side's figure is pinned as a
+    motor speed through its own gear ratio -- and the firmware's common bound (the larger side) covers both."""
     import yaml
 
     data = yaml.safe_load(VEHICLE_YAML.read_text())
     c = load_real_vehicle(VEHICLE_YAML)
-    for i, side in enumerate(("left", "right")):  # each side's own figure on its own counts
+    motor_rev_s = 216.6 * 1.25
+    for i, side in enumerate(("left", "right")):
         rad_s = data["encoder_jump_limit"][side]["rad_s"]
-        assert rad_s * c.counts_per_wheel_rev[i] / (2 * math.pi) == pytest.approx(216.6 * 1.25 * 4096, rel=0.002)
-    # the firmware's common bound (the larger side) is at least each side's own
-    assert all(c.enc_jump_rad_s * cpr >= 216.6 * 1.25 * 4096 * 2 * math.pi * 0.998 for cpr in c.counts_per_wheel_rev)
+        gear = data["wheel_counts"][side]["gear_ratio"]  # the repository states it (a counts-only form fails here)
+        assert rad_s * gear / (2 * math.pi) == pytest.approx(motor_rev_s, rel=0.002)
+        assert c.enc_jump_rad_s * gear / (2 * math.pi) >= motor_rev_s * 0.998
 
 
 def test_the_larger_side_is_the_firmware_bound():
