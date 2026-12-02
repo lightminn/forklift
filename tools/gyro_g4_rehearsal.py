@@ -88,7 +88,9 @@ def main(argv=None) -> int:
         fit.main([str(rec), "--out-json", str(out / f"first_{int(first)}.json"),
                   "--out-model", str(out / f"first_{int(first)}.yaml"), "--detrend-warmup", "--settled-from-s", "0"])
         sel = t_all < first
-        direct = fit.analyse(t_all[sel], rates_all[sel], settled_from_s=0.0, detrend=True)
+        up = np.asarray(json.loads((out / f"first_{int(first)}.json").read_text())["up_axis"]["up"])
+        cols = np.column_stack((rates_all[sel], rates_all[sel] @ up))  # the file fit's columns: x, y, z and up
+        direct = fit.analyse(t_all[sel], cols, settled_from_s=0.0, detrend=True, names=(*fit.AXES, "up"))
         dv, _ = fit.model_from(direct, "direct")
         fv = model_values(out / f"first_{int(first)}.yaml")
         summary[f"first_{int(first)}"] = {"gyro_rows": rows, "model": fv,
