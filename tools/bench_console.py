@@ -458,7 +458,8 @@ def parse_run(msg: dict) -> Ask:
     if unknown:
         raise Refused(f"bypass: unknown {unknown}; this image has {list(MCU_BYPASS + HOST_BYPASS)}")
     # one list, two kinds (plan 4.6 decision 6): the MCU bits go in BENCH_SET, the host names leave the wheel's
-    # encoder kinds out of the early stop -- both through the CLI's own rules (L/R only, never an MT feedback run)
+    # encoder kinds out of the early stop -- both through the CLI's own rules (L/R only; an MT hold or distance never
+    # without its polarity watch, its stuck watch off by default since 2026-12-02)
     mcu_names = [n for n in bypass if n in MCU_BYPASS]
     host_names = [n for n in bypass if n in HOST_BYPASS]
     # user 2026-11-30: with no explicit bypass list every soft check of the run axis is off (the CLI's own defaults);
