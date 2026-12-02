@@ -181,6 +181,11 @@ AUTO_BYPASS = {0: ("progress_watch", "driver_fault", "wheel_jump"), 1: ("progres
                2: ("steer_range", "progress_watch", "kth_zero", "driver_fault"),
                3: ("lift_range", "progress_watch", "kth_zero", "driver_fault")}
 AUTO_HOST_BYPASS = ("enc_stuck", "enc_polarity")  # a wheel's host early stop kinds, on a run not fed back by its MT
+# On a run the MT feeds back (hold, distance, measuring) only the stuck watch is off by default (lead 2026-12-02,
+# hold_L_20261202_221015: a hand-held shaft ended the hold as ENCODER_STUCK_L; the user's bench keeps STOP, link,
+# overcurrent, the driver's own protection and time). The polarity watch stays on there: the count sign is the
+# feedback's, a wrong one drives away from the target.
+AUTO_HOST_BYPASS_FEEDBACK = ("enc_stuck",)
 
 
 def auto_bench_bypass(axis: int, source: int, checks_on=()) -> tuple[str, ...]:

@@ -2872,8 +2872,9 @@ def _auto_bench(args) -> None:
     if getattr(args, "bench_bypass", None) in (None, "", "auto"):
         args.bench_bypass = ",".join(bl.auto_bench_bypass(axis, 1 if measured else 0, checks_on))
         args.bench_auto = True
-        if axis < 2 and not measured and getattr(args, "bypass", None) is None:
-            host = [n for n in bl.AUTO_HOST_BYPASS if n not in checks_on]
+        if axis < 2 and getattr(args, "bypass", None) is None:
+            auto = bl.AUTO_HOST_BYPASS_FEEDBACK if measured else bl.AUTO_HOST_BYPASS
+            host = [n for n in auto if n not in checks_on]
             args.bypass = ",".join(host) or None
     duty = getattr(args, "duty", None)
     if getattr(args, "hold", None) is not None and duty is None:
@@ -3145,9 +3146,10 @@ def _check_commission_args(args) -> tuple[bl.RunAsk, bl.Profile | None, tuple[st
     if names and axis >= 2:
         raise Refused("bypass: the encoder early stop is a wheel's (L or R)")
     if (bench is not None and bench.source == bl.MT_SOURCE and (bench.hold_run or bench.distance)
-            and {"enc_stuck", "enc_polarity"} & set(names)):
-        # a feedback run does not start with its source's detection bypassed (plan 2, 4.5 A1c decision 11)
-        raise Refused("bypass: an MT hold or distance run needs its encoder checks (no enc_stuck/enc_polarity)")
+            and "enc_polarity" in names):
+        # a feedback run keeps its source's polarity detection (plan 2, 4.5 A1c decision 11); the stuck watch may go
+        # (lead 2026-12-02: a hand-held hold ended as ENCODER_STUCK_L, hold_L_20261202_221015)
+        raise Refused("bypass: an MT hold or distance run needs its polarity check (no enc_polarity)")
     # fw-single (partial-parts plan 2026-11-25 PR-B): steering and lift only with the motor off the mechanism, with
     # a hand-checked KTH window or none (--sensorless); both are bypasses of the firmware's sensor checks
     single = getattr(args, "single_axis", False)

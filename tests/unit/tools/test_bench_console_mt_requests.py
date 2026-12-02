@@ -151,6 +151,17 @@ def test_the_hold_output_slew_defaults_to_one_duty_a_second():
                                   hold={"target": "here", "slew": 0.00004}, count_sign=1)  # rounds to 0 on the wire
 
 
+def test_a_feedback_run_leaves_only_the_stuck_watch_out_by_default():
+    """lead 2026-12-02 (hold_L_20261202_221015: a hand-held hold ended as ENCODER_STUCK_L): an MT hold, distance or
+    measuring run turns the host's stuck watch off by default and keeps the polarity watch; checks_on keeps it on."""
+    h = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here"})
+    assert h.host_bypass == ("enc_stuck",)
+    dist = ask(duty=0.1, seconds=2.0, count_sign=1, stop={"counts": 500})
+    assert dist.host_bypass == ("enc_stuck",)
+    kept = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here"}, checks_on=["enc_stuck"])
+    assert kept.host_bypass == ()
+
+
 def test_hold_defaults_follow_the_axis_shaft():
     """2026-12-02: the motor-shaft axes (L/R MT, H KTH) get gains sized for a motor turn; M (output-shaft KTH) keeps
     its tuned ones -- the M gains ran the L motor into a +/-14,000-count cycle (hold_L_212527)."""
