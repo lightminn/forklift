@@ -515,3 +515,49 @@ def test_a_failed_stop_after_an_interrupted_start_is_not_taken_as_never_started(
     src.stop()
     assert not motion.streaming and motion.events[-2:] == [("stop",), ("close",)]
 
+
+class FakeDepthInner(FakeSource):
+    """A ``RealSenseDepthSource`` stand-in: its start also takes ``on_depth`` and sends depth frames."""
+
+    def start(self, on_sample, on_depth=None, on_lost=None):
+        for i in range(5):
+            on_depth(i, 0.0, "hardware_clock", {}, 0.001, {}, None)
+        super().start(on_sample)
+
+    def depth_profile_info(self):
+        return {"actual": {"width": 848, "height": 480, "fps": 30}}
+
+
+def test_depth_streams_beside_the_imu_and_is_counted_not_kept(tmp_path):
+    """Gyro plan v5 G4: --depth runs the depth stream as in operation (the camera warms, temperatures read); the
+    record names the depth profile and counts its frames in the footer."""
+    out = tmp_path / "g4.jsonl"
+    seen = {}
+
+    def depth_factory(**kw):
+        seen.update(kw)
+        return tool.DepthWarmSource(FakeDepthInner())
+
+    assert tool.main(["--out", str(out), "--seconds", "0.3", "--depth", "config/real/depth.yaml"],
+                     source_factory=lambda **kw: pytest.fail("the plain source was built"),
+                     depth_factory=depth_factory) == 0
+    rows = read_rows(out.read_text())
+    prof = next(r for r in rows if r["t"] == "profile")
+    assert prof["depth"]["actual"]["fps"] == 30
+    assert rows[-1]["depth_frames"] == 5 and seen["depth_yaml"] == Path("config/real/depth.yaml")
+    assert any(r["t"] == "temp" for r in rows)
+
+
+def test_the_header_names_the_imu_part_where_the_device_reports_it():
+    """Gyro plan G4: BMI055 or BMI085 -- read from the device where the SDK has the field, never guessed."""
+    motion = motion_with([200, 400], [100, 200])
+    rs = fake_rs(motion)
+    src = tool.RealSenseSource(gyro_hz=400, accel_hz=200, global_time=False, rs=rs)
+    assert "imu_type" not in src.info()  # this SDK has no such field: left out
+    rs.camera_info = _Enum("camera_info", ["name", "serial_number", "firmware_version", "usb_type_descriptor",
+                                           "imu_type", "product_id"])
+    src.dev.supports = lambda field: field == "camera_info.imu_type"
+    src.dev.get_info = lambda k: {"camera_info.imu_type": "BMI085"}.get(k, "x")
+    info = src.info()
+    assert info["imu_type"] == "BMI085" and "product_id" not in info  # the device does not report it
+
