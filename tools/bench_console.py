@@ -863,7 +863,8 @@ class BenchConsole:
                 # the origin's continuity watch on every pair of this arming on the lift's KTH -- driving, braking and
                 # resting -- with the gaps between them (Codex home r3 P1, r4 P1)
                 r.home_ctl.watch(st.mcu_time_us, bst.count_state == int(BenchCountState.VALID)
-                                 and not int(bst.run_flags) & int(BenchRunFlag.UNCLEAN) and bst.raw_angle != 0)
+                                 and not int(bst.run_flags) & int(BenchRunFlag.UNCLEAN) and bst.raw_angle != 0,
+                                 received_ns / 1e9)
             if r.ask.kind == "home" and st.mode == Mode.ARMED:
                 # the board's output on the lift, this arming's: the turn-round and the end wait for it -- none while
                 # this run's current limit holds it (the output is then not the request: Codex home r2 P2-1)
@@ -1116,19 +1117,7 @@ class BenchConsole:
                 return seq == r.first_seq and f.kind == r.first_kind
             if r.phase != "drive":
                 return False
-        if f.kind == "COMMISSION" and f.nonzero and r.ask.kind == "home" and r.home_ctl is not None:
-            c = r.home_ctl
-            if c.side_pending and c.count_invalid and self._duty_sign(f) == c.ctl.dir:
-                return False  # the new side's first frames not out on an unusable count, a retry too (Codex home r4 P2)
         return True
-
-    @staticmethod
-    def _duty_sign(f) -> int:
-        """The sign of a queued COMMISSION's duty, from its own bytes (0 if unreadable)."""
-        for rec in LinkDecoder().feed(bytes(f.data), 0):
-            d = getattr(rec.message, "duty_e4", 0) or 0
-            return (d > 0) - (d < 0)
-        return 0
 
     def _final_before_arm(self, r: Run) -> bool:
         """Right before the BENCH_ARM's first byte (under the send boundary): the last result the host holds of the
@@ -1974,6 +1963,8 @@ class BenchConsole:
             r.rest_until_ns = now + int((bs.REST_OBSERVE_MT_S if mt else bringup.REST_OBSERVE_S) * 1e9)
             self._phase(r, "rest", now)
             return
+        if r.home_ctl is not None and rest_done:
+            r.home_ctl.watch_end(now / 1e9)  # the rest's last pairs seen too (Codex home r5 P1)
         p = self.pair()
         if r.last_pair is not None and (p is None or r.arm_ident is None or (p.boot_id, p.arm_gen) != r.arm_ident):
             # the host's kept pair gone (a reopening) or of another arming: this arming's own last pair decides

@@ -1063,3 +1063,28 @@ def test_pairs_lost_while_the_homing_rests_give_no_origin(rig, monkeypatch):
     h = res["home"]
     assert gap.get("dropped", 0) >= 5 and h["host_finished"] and h["continuity_lost"], (gap, h)
     assert h["origin_count"] is None and h["outcome"] == "count_lost", h
+
+
+def test_the_rests_last_pairs_lost_give_no_origin(rig, monkeypatch):
+    """Codex home r5 P1: the rest's last 100 ms of pairs lost on the link -- the lift may have sunk in them: the
+    close is more than the watch's gap after the last pair received, no origin."""
+    _homing_by_time(monkeypatch)
+    orig = bench_console.BenchConsole._on_pair
+    dropped = []
+
+    def on_pair(self, st, bst, received_ns):
+        r = self.run
+        if (r is not None and r.ask.kind == "home" and r.phase == "rest" and r.rest_until_ns is not None
+                and received_ns >= r.rest_until_ns - 100_000_000):
+            dropped.append(received_ns)
+            return None  # lost on the link
+        return orig(self, st, bst, received_ns)
+
+    monkeypatch.setattr(bench_console.BenchConsole, "_on_pair", on_pair)
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    h = b.results[-1]["home"]
+    assert len(dropped) >= 5 and h["host_finished"] and h["continuity_lost"], (len(dropped), h)
+    assert h["origin_count"] is None and h["outcome"] == "count_lost", h

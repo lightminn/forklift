@@ -294,22 +294,6 @@ def test_a_stop_after_the_back_off_or_a_sink_gives_no_origin():
     assert s["outcome"] == "sank_back" and s["origin_count"] is None, s
 
 
-def test_the_new_sides_first_step_waits_for_a_usable_count():
-    # Codex home r3 P2: allowed to turn on a usable count, then a 0x0000 before the new side's first step -- the old
-    # side's -1 held (``dir`` still -1), the new side only on the next usable count
-    h = bh.HomeController(bh.HomeSettings())
-    h.phase, h.bottom_count, h.count = "turn", 0, 0
-    h.ctl._u = 0.0
-    h.board_duty_e4 = -1
-    h.step(0.0, 5.0, feedback_ok=True)
-    assert h.phase == "backoff" and h.dir == -1
-    h.sample(10_000, 0, 1.0, rx_s=0.01, raw_zero=True)
-    assert h.step(0.01, 5.0, feedback_ok=not h.stale(0.01)) == 0.0 and h.dir == -1
-    h.sample(20_000, 1, 1.0, rx_s=0.02)
-    h.step(0.02, 5.0, feedback_ok=True)
-    assert h.dir == 1
-
-
 def test_the_continuity_watch_takes_gaps_and_unusable_pairs_after_the_bottom_only():
     # Codex home r4 P1: pairs lost on the link after the bottom (a board-time gap) give no origin
     h = bh.HomeController(bh.HomeSettings())
@@ -329,19 +313,33 @@ def test_the_continuity_watch_takes_gaps_and_unusable_pairs_after_the_bottom_onl
     assert g.continuity_lost
 
 
-def test_the_new_side_stays_pending_until_the_board_shows_it():
-    # Codex home r4 P2: the new side's first +1 computed but not shown by the board; an unusable count then holds
-    # the old side's -1 again (the send gate holds back the queued +1), and the board's +1 ends the pending
+def test_the_new_side_holds_its_smallest_step_until_the_board_shows_it():
+    # Codex home r3-r5 P2: once decided, the new side's smallest step only -- never larger and never back to the old
+    # side -- until the board shows it with a usable count
     h = bh.HomeController(bh.HomeSettings())
     h.phase, h.bottom_count, h.count = "turn", 0, 0
     h.ctl._u = 0.0
     h.board_duty_e4 = -1
     h.step(0.0, 5.0, feedback_ok=True)
-    h.step(0.01, 5.0, feedback_ok=True)
-    assert h.side_pending and h.dir == 1
-    h.sample(20_000, 0, 1.0, rx_s=0.02, raw_zero=True)
-    assert h.step(0.02, 5.0, feedback_ok=not h.stale(0.02)) == 0.0 and h.dir == -1 and h.side_pending
+    assert h.phase == "backoff" and h.side_pending
+    for i in range(1, 30):  # usable counts, the board still at -1: +1 held
+        h.sample(i * 10_000, -i, 1.0, rx_s=i * 0.01)
+        assert h.step(i * 0.01, 5.0, feedback_ok=True) == 0.0 and h.dir == 1 and h.side_pending
+    h.sample(300_000, -30, 1.0, rx_s=0.30, raw_zero=True)  # an unusable count: +1 still, not -1
+    assert h.step(0.30, 5.0, feedback_ok=not h.stale(0.30)) == 0.0 and h.dir == 1
     h.board_duty_e4 = 1
-    h.sample(30_000, 1, 1.0, rx_s=0.03)
-    h.step(0.03, 5.0, feedback_ok=True)
+    assert h.step(0.31, 5.0, feedback_ok=not h.stale(0.31)) == 0.0 and h.side_pending  # still no usable count
+    h.sample(320_000, -30, 1.0, rx_s=0.32)
+    h.step(0.32, 5.0, feedback_ok=True)
     assert not h.side_pending and h.dir == 1
+
+
+def test_the_watch_end_takes_the_rests_last_pairs():
+    # Codex home r5 P1: the rest's last pairs lost -- the close is more than WATCH_GAP_S after the last one received
+    h = bh.HomeController(bh.HomeSettings())
+    h.bottom_count = 0
+    h.watch(0, True, rx_s=1.0)
+    h.watch_end(1.0 + bh.WATCH_GAP_S - 0.001)
+    assert not h.continuity_lost
+    h.watch_end(1.0 + bh.WATCH_GAP_S + 0.01)
+    assert h.continuity_lost

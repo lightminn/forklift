@@ -105,9 +105,11 @@ class HomeController:
     peak_current_a: float | None = None  # over the valid driving samples fed in
     continuity_lost: bool = False  # a pair without a usable count after the bottom: no origin from this run
     host_finished: bool = False  # the caller ended the run on ``finished`` (not by its time or a stop: r2 P1-2)
-    # the turn-round allowed but the new side not sent yet: its first step needs a usable count too (Codex home r3 P2)
+    # the turn-round decided, the board not yet showing the new side's smallest step: the output stays that step
+    # (Codex home r3-r5 P2)
     _side_pending: bool = False
     _watch_t: int | None = None  # the board time of the newest pair the origin's continuity watch saw (us)
+    _watch_rx: float | None = None  # its host receipt time (s)
     count: int | None = None
     start_count: int | None = None  # the first valid count of the run
     start_t: float | None = None  # its board time
@@ -166,15 +168,23 @@ class HomeController:
         while len(self._window) > 2 and self._window[-1][0] - self._window[1][0] >= self.s.still_s:
             self._window.pop(0)  # keep the shortest stretch at least still_s long
 
-    def watch(self, t_us: int, usable: bool) -> None:
+    def watch(self, t_us: int, usable: bool, rx_s: float | None = None) -> None:
         """The origin's continuity watch, on every pair of the arming on the lift's KTH (driving, braking, resting):
         after the bottom, a pair without a usable count (not VALID, unclean or 0x0000) or a board-time gap of more
         than WATCH_GAP_S between two pairs (pairs lost on the link: a 0x0000 stretch in them may have hidden a turn
-        the board re-anchored across -- Codex home r3 P1, r4 P1) gives no origin from this run."""
+        the board re-anchored across -- Codex home r3 P1, r4 P1) gives no origin from this run. ``rx_s`` the host's
+        receipt time, for ``watch_end``."""
         if self.bottom_count is not None and (
                 not usable or (self._watch_t is not None and t_us - self._watch_t > WATCH_GAP_S * 1e6)):
             self.continuity_lost = True
         self._watch_t = int(t_us)
+        self._watch_rx = rx_s
+
+    def watch_end(self, now_s: float) -> None:
+        """The rest's observation closes: its last pairs lost (none received within WATCH_GAP_S of the close) leave
+        the rest's end unwatched -- no origin (Codex home r5 P1)."""
+        if self.bottom_count is not None and (self._watch_rx is None or now_s - self._watch_rx > WATCH_GAP_S):
+            self.continuity_lost = True
 
     @property
     def side_pending(self) -> bool:
@@ -243,13 +253,14 @@ class HomeController:
                     self._side_pending = True
             return d
         if self._side_pending:
-            if self.board_duty_e4 == self.ctl.dir:
-                self._side_pending = False  # the board shows the new side: it took it (Codex home r4 P2)
-            elif not feedback_ok and self.ctl._u <= 0.0:
-                # the new side's first step not to go out on an unusable count (r3 P2): the old side's smallest held
-                # (the caller's send gate also holds back a new-side frame queued before this -- r4 P2)
-                self._out_dir = -self.ctl.dir
+            # decided on a usable count with the board at the old side's smallest step (r2 P2-2): from here the
+            # new side's smallest step only (1e-4, as near no output as the old side's), never back to the old side
+            # and never larger, until the board shows it and the count is usable -- then the new side's PI (Codex
+            # home r3-r5 P2: no send gate on the count, a step this small needs none)
+            self._out_dir = self.ctl.dir
+            if not (self.board_duty_e4 == self.ctl.dir and feedback_ok):
                 return 0.0
+            self._side_pending = False
         if self.phase == "backoff" and self.count is not None and self.bottom_count is not None:
             up = -self.s.down_sign * self.s.count_sign  # the count's sign going up
             if up * bsp.counts_diff(self.count, self.bottom_count) >= self.s.backoff_counts:
