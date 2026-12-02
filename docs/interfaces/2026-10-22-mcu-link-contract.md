@@ -205,7 +205,7 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 - **벤치 확장 `bench6`(8 절, 2026-11-28, bench console plan 4.2 A1b-1)**: `source=kth`(M·H)·`stop_counts` 를 받고, `bench5` 가 비워 두던 `BENCH_STATE` 의 카운트·거리·증거 필드와 정지 사유 8–12 의 뜻을 채웠다. 예약 바이트는 `run_flags` 가 됐다. 메시지 길이와 배치는 같다.
 - **벤치 확장 `bench12`(8 절, 2026-11-30, 사용자 결정)**: `BENCH_HOLD` 끝에 `slew_e4_per_s`(u16)를 붙여 48 → 50 바이트가 됐다(8.12). 위치 유지 출력이 1 초에 바뀔 수 있는 양(듀티 e4/s, 0 은 제한 없음)이다. 고정 벡터 `bench_hold_0010`·`0012` 를 다시 만들었다. `bench11` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench13`(8 절, 2026-11-30, 총괄 결정)**: 메시지는 바뀌지 않는다. 벤치 이미지는 드라이버 초기화 때 DRV8244 CONFIG3 에 리셋값 0x40(S_SR 000b, 1.2 V/µs) 대신 0x50(S_SR 100b, 17 V/µs)을 써 넣고 되읽는다. 가장 느린 슬루율에서는 20 kHz 스위칭 손실이 2 A 에 약 4.8 W 로 계산되어, 구속 몇 초 만의 TSD 원인으로 보았다. 다른 이미지는 보드 설정값 그대로다. `bench12` 호스트·이미지는 서로 거부한다.
-- **벤치 확장 `bench15`(8 절, 2026-12-02, 총괄 요청)**: 바이트 배치는 `bench14` 그대로이고 `BENCH_SET.bypass` bit6 `wheel_jump` 가 생겼다(8.14). 호스트 기본은 L·R 실행에서 이 비트를 켠다. `bench14` 호스트·이미지는 서로 거부한다.
+- **벤치 확장 `bench15`(8 절, 2026-12-02, 총괄 요청)**: 바이트 배치는 `bench14` 그대로이고 `BENCH_SET.bypass` bit6 `wheel_jump` 가 생겼다(8.14). 호스트 기본은 L·R 실행에서 이 비트를 켠다. `bench14` 호스트·이미지는 서로 거부한다. 같은 세대에 `BENCH_HOLD` 끝 `current_limit_ma`(u16, mA, 0 없음)가 붙어 50 → 52 바이트가 됐다(8.15). 고정 벡터 `bench_hold_0010`(4000 mA)·`0012` 를 다시 만들었다.
 - **벤치 확장 `bench14`(8 절, 2026-11-30, 사용자 요청·총괄 결정)**: `BENCH_SET` 끝에 `drv_cfg`(u8)를 붙여 52 → 53 바이트가 됐다(8.13). 실행마다 드라이버의 과열(TSD) 자동 재시도/래치, 과전류(OCP) 래치/자동 재시도, 출력 슬루율(17·1.2·6.7·11.4 V/µs)을 고른다. 정지 사유 13 `tsd_latched`·14 `ocp_latched` 가 생겼다. 고정 벡터 `bench_set_000b`·`000d`·`0011`·`0013` 을 다시 만들었다. `bench13` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench11`(8 절, 2026-11-30, 사용자 결정)**: 바이트 배치는 `bench10` 그대로이고 뜻이 하나 늘었다. `BENCH_SET.bypass` bit5 `driver_fault`(모든 축 — 8.11)를 받고, 벤치 이미지는 초기화 때 DRV8244 CONFIG1 에 TSD_RETRY 를 쓴다. `bench10` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench10`(8 절, 2026-11-30, 사용자 결정)**: 바이트 배치는 `bench9` 그대로이고 뜻이 둘 늘었다. `BENCH_SET.bypass` bit3 `progress_watch`(모든 축·원천)와 bit4 `kth_zero`(KTH 0x0000 을 값 0 으로 읽음)를 받는다(8.10). `bench9` 호스트·이미지는 서로 거부한다.
@@ -241,7 +241,7 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 | type | 이름 | 방향 | payload |
 |---|---|---|---|
 | 0x06 | `BENCH_SET` | 호스트 → MCU | 53 바이트 `<IQIBBBbI4H4IiB` (bench14; bench5–13 은 52 바이트, 끝의 `drv_cfg` 없음) |
-| 0x07 | `BENCH_HOLD` | 호스트 → MCU | 50 바이트 `<IHQHIBBBiHfffHHHbH` (bench12; bench7–11 은 48 바이트, 끝의 `slew_e4_per_s` 없음) |
+| 0x07 | `BENCH_HOLD` | 호스트 → MCU | 52 바이트 `<IHQHIBBBiHfffHHHbHH` (bench15: 끝에 `current_limit_ma`; bench12–14 는 50 바이트; bench7–11 은 48 바이트, 끝의 `slew_e4_per_s` 없음) |
 | 0x08 | `BENCH_ARM` | 호스트 → MCU | 16 바이트 `<IQI` |
 | 0x82 | `BENCH_STATE` | MCU → 호스트 | 51 바이트 `<HIIBBBBHiiiiBBHHHHBBBBBBHB` (bench7) |
 
@@ -355,15 +355,15 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
   `0403060d08efbeaddeefcdab020101010a0df0ad0b010301ff0201010c10271027dc05d0079bc420049bc42003d00701038813010104f0ffff03af9100`
 - `bench_state_0202`(bench6 의미) — seq 0x0202, 필드 순서대로 `0x0201, 0x0BADF00D, 0x0BADF00D, 3, 1, 1, 2, 0x0123, −5000, 0, −904, −5000, 9, 0, 2, 0, 0xFFFE, 3, 2, 0x13, 7, 0x0B, 3, 1, 0, 0`:
   `190382020201020df0ad0b0df0ad0b03010102230178ecffff0101010a78fcffff78ecffff090202010104feff03070213070b03010101031c7f00`
-- `bench_hold_0010`(bench12 배치; 뜻은 bench7) — seq 0x0010, boot 0xDEADBEEF, arm_gen 0x0102, echo 0x0000000100ABCDEF, valid 100, run 0x00C0FFEE, axis 3, source 1, target_kind 3 (`rel`), target −4096, cpr 4096, kp 0.5, ki 0, kd 0.02(f32), deadband 12, duty_max 1500, min_duty 1200, sign −1:
-  `040307100aefbeadde0201efcdab02010101026404eeffc00403010304f0ffff02100101023f010101060ad7a33c0c0adc05b004ff1027db9800` (끝에 slew_e4_per_s 10000)
+- `bench_hold_0010`(bench15 배치; 뜻은 bench7) — seq 0x0010, boot 0xDEADBEEF, arm_gen 0x0102, echo 0x0000000100ABCDEF, valid 100, run 0x00C0FFEE, axis 3, source 1, target_kind 3 (`rel`), target −4096, cpr 4096, kp 0.5, ki 0, kd 0.02(f32), deadband 12, duty_max 1500, min_duty 1200, sign −1:
+  `040307100aefbeadde0201efcdab02010101026404eeffc00403010304f0ffff02100101023f010101060ad7a33c0c0cdc05b004ff1027a00fc50700` (끝에 slew_e4_per_s · current_limit_ma 10000 · 4000)
 - `bench_state_0303`(bench7) — seq 0x0303, 필드 순서대로 `0x0302, 0x00C0FFEE, 0x00C0FFEE, 3, 1, 1, 0, 0x0FFF, −12340, −12345, 0, −12341, 1, 0, 0, 0, 7, 5, 0, 0x23, 9, 0x20, 3, 1, 0xFFFE, 2`:
   `0a038203030203eeffc004eeffc0040301010bff0fcccfffffc7cfffff01010106cbcfffff010101010102070205010b2309200301feff02f34400`
 
 - `bench_set_0011`(bench8, bench14 배치·drv_cfg 0) — seq 0x0011, boot 0xDEADBEEF, echo 0x0000000100ABCDEF, run 0x00B8B8B8, mode 1, axis 0, source 2, count_sign −1, bypass 0, duty (1500, 10000, 1500, 1500), time (2000, 2147483, 2000, 2000), stop −4096:
   `0403061108efbeaddeefcdab0201010104b8b8b802010302ff0101010bdc051027dc05dc05d00701049bc42003d0070103d007010104f0ffff032a2d00`
-- `bench_hold_0012`(bench12 배치; 뜻은 bench8) — seq 0x0012, boot 0xDEADBEEF, arm_gen 0x0203, echo 0x0000000100ABCDEF, valid 100, run 0x00B8B8B9, axis 1, source 2, target_kind 3 (`rel`), target 200, cpr 8192, kp 0.5, ki 0, kd 0, deadband 12, duty_max 1500, min_duty 1200, sign 1:
-  `040307120aefbeadde0302efcdab02010101026404b9b8b805010203c801010102200101023f01010101010101020c06dc05b004010103878d00` (끝에 slew_e4_per_s 0)
+- `bench_hold_0012`(bench15 배치; 뜻은 bench8) — seq 0x0012, boot 0xDEADBEEF, arm_gen 0x0203, echo 0x0000000100ABCDEF, valid 100, run 0x00B8B8B9, axis 1, source 2, target_kind 3 (`rel`), target 200, cpr 8192, kp 0.5, ki 0, kd 0, deadband 12, duty_max 1500, min_duty 1200, sign 1:
+  `040307120aefbeadde0302efcdab02010101026404b9b8b805010203c801010102200101023f01010101010101020c06dc05b0040101010103ab8c00` (끝에 slew_e4_per_s · current_limit_ma 0 · 0)
 - `bench_state_0404`(bench8) — seq 0x0404, 필드 순서대로 `0x0403, 0x00B8B8B8, 0x00B8B8B8, 0, 2, 1, 2, 3, 70000, 0, 74096, 70000, 8, 0, 1, 0, 4, 0, 0, 0x13, 11, 0x40, 0, 2, 0, 0`(H 손실 중 L·MT 결과, MT 표본 나이 3 ms):
   `0a038204040304b8b8b804b8b8b801050201020304701101010101010470210104701101020802010101020401010104130b400202010103af5200`
 
@@ -450,3 +450,8 @@ hold 실행의 명령이다(계획 4.3 결정 2–8, 근거와 반례는 계획�
 - `BENCH_SET.bypass` bit6 `wheel_jump`: 이 실행이 살아 있는 동안 실행 바퀴(L 이면 0, R 이면 1)의 걸음을 점프로 판정하지 않는다. 다른 바퀴는 그대로 판정한다. 16 비트 차이로 펴는 한 틱 걸음은 32767 카운트까지 맞다(1 ms 에 8 바퀴). 이 비트가 있는 동안 실행 바퀴의 읽기 간격 한도는 20 ms 대신 8 ms(`DRIVE_BENCH_WHEEL_FOLD_US`)다 — 정격 500 rev/s 에서 16 비트가 접히는 16 ms 의 절반. 늦은 성공과 이어지는 읽기 실패 모두 그 한도를 넘으면 간격(gap)이다. M·H 실행에 이 비트를 주면 `bad_value` 다. 운영 이미지와 다른 빌드는 바뀌지 않는다.
 - MT6701 데이터시트(MagnTek Rev 0.1, 2020-03)의 최대 회전 속도는 30,000 rpm(500 rev/s)이고 ABZ 는 1024 PPR(4096 스텝)까지다. 보드는 LPTIM 4 배 모드, 디지털 필터 8 커널 클럭(80 ns)으로 읽고, 두 번 연속 같은 값이 나와야 받는다(`lptim_stable_read`, 4 번 시도). 200 rev/s 에서 한 스텝은 약 1.2 µs 다.
 - 속도 유지(호스트, 2026-12-02)는 이 비트를 켠 평범한 듀티 실행이다(원천 없음). 듀티는 호스트의 PI 가 정하고, 속도는 `STATE.wheel_count_*` 의 기울기로 잰다.
+
+### 8.15 위치 유지 전류 제한 (bench15, 2026-12-02 사용자 요청)
+
+- `BENCH_HOLD.current_limit_ma`(u16, mA, 0 이면 없음, 20000 넘으면 `bad_value`): 벤치 이미지는 실행 축의 IPROPI 전류(1 kHz)를 5 ms 로 거른 값이 한도를 넘으면 위치 유지 출력의 크기를 (한도 / 전류) 비율로 줄이고, 한도 아래에서는 0.5 duty/s 로 되돌린다. 출력 기울기 제한(`slew_e4_per_s`) 뒤에 적용한다. 손으로 붙잡은 축이 5 A 과전류 래치(채널별 `overcurrent_a`)까지 가지 않게 하는 것이고, 과전류 래치 자체는 그대로다.
+- 호스트 기본은 4 A(`--hold-current-limit`, 콘솔 `hold.ilim`)이고 0 이면 끈다. 결과의 `current_limited_s` 는 실행 STATE 에서 실행 축 전류가 한도의 90 % 이상이던 시간의 합이다(호스트 계산).

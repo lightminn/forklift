@@ -272,7 +272,7 @@ export function runFields(form) {
       else hold.target = `${t}:${v}`;
     }
     for (const [k, key] of [["hold_kp", "kp"], ["hold_ki", "ki"], ["hold_kd", "kd"], ["hold_min_duty", "min_duty"],
-      ["hold_slew", "slew"]]) {
+      ["hold_slew", "slew"], ["hold_ilim", "ilim"]]) {
       const v = num(form[k]);
       if (Number.isNaN(v)) problems.push(k);
       else if (v !== null) hold[key] = v;
@@ -408,6 +408,7 @@ export function resultView(result) {
     heat: result.heat && typeof result.heat === "object" ? { ...result.heat } : null, // bench14
     speed: result.speed && typeof result.speed === "object" ? { ...result.speed } : null, // 2026-12-02
     memo: typeof result.memo === "string" ? result.memo : null,
+    currentLimitedS: typeof result.current_limited_s === "number" ? result.current_limited_s : null, // bench15
     drv: result.tsd ? { tsd: result.tsd, ocp: result.ocp ?? null, slew: result.slew ?? null } : null,
     record: result.record ?? null,
     axis: result.axis ?? null,

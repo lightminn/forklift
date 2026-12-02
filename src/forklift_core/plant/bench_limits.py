@@ -326,6 +326,8 @@ def parse_hold_target(text: str) -> tuple[int, int]:
 
 
 HOLD_SLEW_DEFAULT = 1.0  # duty a second (bench12)
+HOLD_ILIM_DEFAULT = 4.0  # A: bench15, the hold's own current limit below the 5 A overcurrent latch (0: none)
+HOLD_ILIM_MAX = 20.0
 
 
 @dataclass(frozen=True)
@@ -346,6 +348,11 @@ class HoldAsk:
     # bench12 (user 2026-11-30): the most the hold's output changes a second, duty/s (0: no limit). 1.0 by default: a
     # step of the output reset the Jetson, 0.5/s held at duty 0.5, 5/s did not
     slew: float = HOLD_SLEW_DEFAULT
+    ilim: float = HOLD_ILIM_DEFAULT  # bench15: A, the board cuts the hold's output above it (0: none)
+
+    @property
+    def current_limit_ma(self) -> int:
+        return min(0xFFFF, max(0, int(round(self.ilim * 1000))))
 
     @property
     def slew_e4_per_s(self) -> int:

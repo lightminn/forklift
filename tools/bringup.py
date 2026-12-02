@@ -2618,6 +2618,8 @@ def main(argv=None) -> int:
                          "0.02 on shaking)")
     cm.add_argument("--hold-deadband", type=int,
                     help="hold: counts, |error| <= this gives output 0 (default by axis: M 30; L/R/H 250)")
+    cm.add_argument("--hold-current-limit", dest="hold_ilim", type=float,
+                    help="hold: amperes; above it the board cuts the hold's output (default 4; 0 none; bench15)")
     cm.add_argument("--hold-slew", type=float,
                     help="hold: the most the output changes a second, duty/s (default by axis: M 1.0, L/R/H 2.0; 0 no limit)")
     cm.add_argument("--hold-min-duty", type=float,
@@ -2977,14 +2979,14 @@ def _cli_gate(holder: dict, f, write) -> bool:
     return True
 
 
-HOLD_ARGS = ("hold_kp", "hold_ki", "hold_kd", "hold_deadband", "hold_min_duty", "hold_slew")
+HOLD_ARGS = ("hold_kp", "hold_ki", "hold_kd", "hold_deadband", "hold_min_duty", "hold_slew", "hold_ilim")
 # kp 0.5, kd 0, min 0.12, deadband 30 at cap 0.15 (user 2026-11-30, from the M bench tune tune_1130_215435): the only
 # pair of +/-300-count steps that settled both ways without chatter (worst 2.7 s, 4 direction changes, 1.52 A); kd 0.03
 # did not settle within the 1 s rule and kd 0.08 chattered into TSD on the -300 step. A 30 s hand-twist hold with these
 # gains (hold30_tuned_1130_215951) brought 13 of 14 twists back into the band. The minimum and deadband stages are still
 # to be swept (after bench12). The output slew is bench12's (1.0 duty/s)
 HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadband": 30, "hold_min_duty": 0.12,
-                     "hold_slew": bl.HOLD_SLEW_DEFAULT}
+                     "hold_slew": bl.HOLD_SLEW_DEFAULT, "hold_ilim": bl.HOLD_ILIM_DEFAULT}
 # The motor-shaft axes (lead 2026-12-02: MT on the L/R drive motors, KTH on the lift motor; only M's KTH sits on the
 # output shaft): the same count error is the motor's own turn, tens of times the output's, and the gains above ran
 # the L motor into a +/-14,000-count limit cycle (gui_auto_20261202_210432/hold_L_212527). Sized on the L motor fitted
@@ -2994,7 +2996,7 @@ HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadb
 # and tau 0.05-0.2 s it never cycles (it can stop outside the band when the breakaway is above 0.04: raise min then).
 # The same model reproduced the measured cycle with the gains above. To be checked on the board
 HOLD_ARG_DEFAULTS_MOTOR = {"hold_kp": 0.004, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadband": 250,
-                           "hold_min_duty": 0.04, "hold_slew": 2.0}
+                           "hold_min_duty": 0.04, "hold_slew": 2.0, "hold_ilim": bl.HOLD_ILIM_DEFAULT}
 HOLD_DEFAULTS_BY_AXIS = {0: HOLD_ARG_DEFAULTS_MOTOR, 1: HOLD_ARG_DEFAULTS_MOTOR, 2: HOLD_ARG_DEFAULTS,
                          3: HOLD_ARG_DEFAULTS_MOTOR}
 
@@ -3075,6 +3077,7 @@ def _hold_ask(args) -> bl.BenchAsk:
     except bl.LimitRefused as exc:
         raise Refused(str(exc)) from None
     for k in ("bench_duty_max", "bench_time_max", "hold_kp", "hold_ki", "hold_kd", "hold_min_duty", "hold_slew",
+              "hold_ilim",
               "duty"):
         v = getattr(args, k, None)
         if v is not None and not math.isfinite(v):
@@ -3098,7 +3101,9 @@ def _hold_ask(args) -> bl.BenchAsk:
         cpr = units.motor_cpr
     hold = bl.HoldAsk(kind, value, kp=float(v["hold_kp"]), ki=float(v["hold_ki"]), kd=float(v["hold_kd"]),
                       deadband=int(v["hold_deadband"]), min_duty=float(v["hold_min_duty"]), cap=float(args.duty),
-                      source=source, cpr=cpr, slew=float(v["hold_slew"]))
+                      source=source, cpr=cpr, slew=float(v["hold_slew"]), ilim=float(v["hold_ilim"]))
+    if not 0.0 <= hold.ilim <= bl.HOLD_ILIM_MAX:
+        raise Refused(f"hold-current-limit: amperes, 0 (none) or up to {bl.HOLD_ILIM_MAX:g}")
     if not 0.0 <= hold.slew <= 6.5535 or (hold.slew > 0 and hold.slew_e4_per_s == 0):
         # a positive slew that rounds to 0 on the wire would mean 'no limit' (Codex bench12 r1 P2)
         raise Refused("hold-slew: duty a second, 0 (no limit) or 0.0001 .. 6.5535")

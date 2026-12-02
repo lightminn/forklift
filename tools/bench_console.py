@@ -324,7 +324,7 @@ def _bench_fields(msg: dict, axis: int) -> dict:
            "stop_turns": None if turns is None or not mt else float(turns),
            "stop_counts": counts, "measure": kind == "measure" and mt, "source": "mt" if mt else None,
            "hold": None, "hold_kp": None, "hold_ki": None, "hold_kd": None, "hold_deadband": None,
-           "hold_min_duty": None, "hold_slew": None, "count_sign": 1}
+           "hold_min_duty": None, "hold_slew": None, "hold_ilim": None, "count_sign": 1}
     if counts is not None and not mt:
         out["source"] = "kth"  # a KTH distance in counts (the CLI's --stop-counts with --source kth)
     cs = msg.get("count_sign")
@@ -339,7 +339,7 @@ def _bench_fields(msg: dict, axis: int) -> dict:
             raise Refused("hold.target: zero, here, abs:N or rel:N")
         out["hold"] = target
         for key, name in (("kp", "hold_kp"), ("ki", "hold_ki"), ("kd", "hold_kd"), ("min_duty", "hold_min_duty"),
-                          ("slew", "hold_slew")):
+                          ("slew", "hold_slew"), ("ilim", "hold_ilim")):
             v = hold.get(key)
             if v is None:
                 continue
@@ -354,7 +354,7 @@ def _bench_fields(msg: dict, axis: int) -> dict:
             if isinstance(db, bool) or not isinstance(db, int):
                 raise Refused("hold.deadband: an integer count")
             out["hold_deadband"] = db
-        unknown = set(hold) - {"target", "kp", "ki", "kd", "deadband", "min_duty", "slew"}
+        unknown = set(hold) - {"target", "kp", "ki", "kd", "deadband", "min_duty", "slew", "ilim"}
         if unknown:
             raise Refused(f"hold: unknown {sorted(unknown)}")
     return {**out, "kind": kind}
@@ -1508,6 +1508,18 @@ class BenchConsole:
                 r.last_send_ns = now
 
     @staticmethod
+    def _limited_s(r: "Run") -> float | None:
+        h = r.ask.bench.hold if r.ask.kind == "hold" else None
+        if h is None or not h.ilim:
+            return None
+        near = 0.9 * h.ilim * 1000
+        rows = [x for x in r.heat_rows if x["mode"] == "ARMED"]
+        hits = sum(1 for a, b in zip(rows, rows[1:]) if abs(a["current_ma"][r.ask.axis]) >= near)
+        span = [(b["mcu_time_us"] - a["mcu_time_us"]) / 1e6 for a, b in zip(rows, rows[1:])]
+        return round(sum(dt for dt, (a, _b) in zip(span, zip(rows, rows[1:]))
+                         if abs(a["current_ma"][r.ask.axis]) >= near), 3) if hits else 0.0
+
+    @staticmethod
     def _speed_ctl(r: "Run"):
         if r.speed_ctl is None:
             s = r.ask.speed
@@ -1825,6 +1837,8 @@ class BenchConsole:
                   # bench14 (user 2026-11-30): the heat test's numbers and the drivers' handling asked
                   "heat": bl.heat_summary(r.heat_rows, r.ask.axis), "tsd": r.ask.bench.tsd, "ocp": r.ask.bench.ocp,
                   "memo": r.ask.memo,
+                  # bench15: a hold's time at its current limit (within 10 % of it, from the run's STATEs)
+                  "current_limited_s": self._limited_s(r),
                   # a speed run's figures (2026-12-02): settle time, steady mean/std/error, and its settings
                   "speed": None if r.speed_ctl is None else {**(bsp.summary_of(r.speed_ctl) or {}),
                                                              **{k: r.ask.speed[k] for k in ("kp", "ki", "cap")}},

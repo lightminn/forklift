@@ -162,3 +162,14 @@ def test_hold_defaults_follow_the_axis_shaft():
     assert (hh.kp, hh.deadband, hh.min_duty, hh.slew) == (0.004, 250, 0.04, 2.0)
     typed = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here", "kp": 0.01, "deadband": 100}).bench.hold
     assert (typed.kp, typed.deadband, typed.min_duty) == (0.01, 100, 0.04)  # a typed gain wins, the rest the axis's
+
+
+def test_a_hold_carries_its_current_limit_and_0_turns_it_off():
+    """bench15 (user 2026-12-02): the board cuts a held shaft's output above the limit, 4 A unless typed."""
+    h = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here"}).bench.hold
+    assert (h.ilim, h.current_limit_ma) == (4.0, 4000)
+    off = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here", "ilim": 0}).bench.hold
+    assert off.current_limit_ma == 0
+    typed = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here", "ilim": 2.5}).bench.hold
+    assert typed.current_limit_ma == 2500
+    assert "current-limit" in refused(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here", "ilim": 25})
