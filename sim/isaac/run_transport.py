@@ -8652,6 +8652,10 @@ def drive(S, isaac) -> None:
             else:
                 slam_deliver(reply, m_)
             slam["scan_id"] += 1
+            if slam.get("gyro") is not None and slam["gyro_module"].mark_prewarm(
+                    slam["gyro"], stamp_now, tracker_ready=slam["tracker"].mode != "warming_up"):
+                # gyro plan v5 A3: the reply that ends the tracker's warm-up, on the tick it is applied (Codex round 4)
+                state["gyro_heading"] = slam["gyro_module"].heading_summary(slam["gyro"])
             if obstacle is not None and not scan_silenced(stamp_now):
                 # After this scan's reply: the correction control applies now.
                 obstacle_scan(stamp_now, now_base, now_q, shared_raw)
@@ -9405,11 +9409,15 @@ def drive(S, isaac) -> None:
                 # live-default plan 5d: an online-mapping session the launcher named says so on the console (and why:
                 # "mapping (fallback: ...)" when no accepted survey map was there), never by the field's absence alone
                 live.slam_info = {"mode": "mapping", "choice": args.slam_choice}
-            state["slam_async"] = {"prewarm_steps": prewarm_steps_,
-                                   "prewarm_sim_s": float(world.current_time - initial_time),
-                                   "prewarm_wall_s": time.monotonic() - prewarm_wall_,
-                                   "reply_deadline_s": SLAM_LIVE_REPLY_DEADLINE_S, "queue_max": SLAM_LIVE_QUEUE_MAX,
-                                   "tracker_max_age_s": slam["tracker"].max_age_s, "max_depth": 0}
+            # a gyro run on the sync link warms up here too, but carries no async record -- its warm-up is in
+            # gyro_heading's prewarm (gyro plan v5 A3, Codex round 4)
+            if os.environ.get("FORKLIFT_LIVE_ASYNC_SLAM", "1") != "0" or slam.get("bundle") is not None:
+                state["slam_async"] = {"prewarm_steps": prewarm_steps_,
+                                       "prewarm_sim_s": float(world.current_time - initial_time),
+                                       "prewarm_wall_s": time.monotonic() - prewarm_wall_,
+                                       "reply_deadline_s": SLAM_LIVE_REPLY_DEADLINE_S,
+                                       "queue_max": SLAM_LIVE_QUEUE_MAX,
+                                       "tracker_max_age_s": slam["tracker"].max_age_s, "max_depth": 0}
             if start_reloc is not None:
                 # B-P2 plan 1.2 step 11: the verdict's record at the tick the session is ready (every warm-up done,
                 # no step before the server opens) -- the SLAM pose against the same tick's truth and the estimate;
