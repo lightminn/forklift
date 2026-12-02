@@ -28,6 +28,10 @@ typedef struct {
     /* control */
     float integ; /* duty */
     float last_u; /* bench12: the output last given, the slew limit's base */
+    float i_filt;    /* bench15: the run axis's current, A, low-passed (BENCH_HOLD_ILIM_TAU_S) */
+    float ilim_cap;  /* bench15: the output magnitude the current limit allows now (duty) */
+    bool ilim_init;  /* bench15: ilim_cap set from the first control step */
+    bool ilim_on;    /* bench15: at the current limit: the cap tracks the current, the integral stops */
     float rate;  /* rad/s of the count, low-passed */
     bool rate_have;
     uint32_t rate_cum;
@@ -82,6 +86,19 @@ bool bench_hold_same(const bench_hold *h, const link_bench_hold *c);
 
 /* This tick's duty in request space (decision 5). usable: a valid count, no loss, the last counted frame non-zero.
    trusted_new/trust_cum/trust_t: this tick's trusted sample. dt_s: the integrator step. */
+/* bench15: the same with the run axis's measured current (A): above the run's current_limit_ma the output's
+   magnitude is cut once in proportion (limit / current), then tracks the current at the limit
+   (BENCH_HOLD_ILIM_GAIN) until it falls below BENCH_HOLD_ILIM_RELEASE of it, and recovers at
+   BENCH_HOLD_ILIM_RECOVER duty/s; the integral does not grow meanwhile. */
+/* bench15b: the output the board applied last (after the wheels' own slew), the base of the current limit's first
+   cut; a hold with its own slew applies what it gave, so only a slew-0 hold takes it (Codex bench15 r5 P2) */
+void bench_hold_note_applied(bench_hold *h, float applied);
+float bench_hold_control_i(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t,
+                           float dt_s, float current_a);
+#define BENCH_HOLD_ILIM_TAU_S 0.005f
+#define BENCH_HOLD_ILIM_RECOVER 0.5f
+#define BENCH_HOLD_ILIM_RELEASE 0.75f /* off the limit only below 75 % of it: ripple at the limit holds the cut */
+#define BENCH_HOLD_ILIM_GAIN 5.0f     /* duty per (A*s) while at the limit: about 5 ms on a held shaft at 40 A/duty */
 float bench_hold_control(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t,
                          float dt_s);
 

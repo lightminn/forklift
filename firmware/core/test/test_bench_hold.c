@@ -580,8 +580,106 @@ static void slew_limits_the_output_change(void)
     CHECK(bench_hold_control(&h, true, true, 1000u, 10000u, 0.01f) > 0.1f); /* no limit: the cap at once */
 }
 
+/* bench15: above the current limit the output's magnitude is cut in proportion, the overcurrent latch never needed;
+   below it the output recovers at BENCH_HOLD_ILIM_RECOVER; 0 means no limit */
+static void current_limit_cuts_the_output(void)
+{
+    link_bench_hold c = cfg_default();
+    c.slew_e4_per_s = 0;
+    c.current_limit_ma = 4000;
+    start_at(c, 1000u, 500u); /* far from the target: the law asks the cap */
+    float u0 = bench_hold_control_i(&h, true, true, 1000u, 10000u, 0.001f, 1.0f);
+    CHECK(u0 > 0.1f); /* 1 A: the cap */
+    float u = u0;
+    for (int k = 0; k < 50; k++) { /* a held shaft at 40 A per duty: 6 A at the cap, settled at the 4 A limit */
+        u = bench_hold_control_i(&h, true, true, 1000u, 11000u + (uint64_t)k * 1000u, 0.001f, 40.0f * u);
+    }
+    CHECK(fabsf(u - 0.1f) < 0.005f);
+    for (int k = 0; k < 400; k++) { /* released to 1 A: back up at 0.5 duty/s */
+        u = bench_hold_control_i(&h, true, true, 1000u, 70000u + (uint64_t)k * 1000u, 0.001f, 1.0f);
+    }
+    CHECK(u > u0 - 0.0001f);
+    c.current_limit_ma = 0; /* no limit: 6 A leaves the output alone */
+    start_at(c, 1000u, 500u);
+    float v = 0.0f;
+    for (int k = 0; k < 50; k++) {
+        v = bench_hold_control_i(&h, true, true, 1000u, 10000u + (uint64_t)k * 1000u, 0.001f, 6.0f);
+    }
+    CHECK(v > 0.1f);
+}
+
+/* bench15: the integral goes back to 0 inside the deadband (lead 2026-12-02) */
+static void integral_resets_in_band(void)
+{
+    link_bench_hold c = cfg_default();
+    c.ki = 5.0f;
+    c.slew_e4_per_s = 0;
+    start_at(c, 0, 100); /* outside: the integral grows */
+    for (int k = 0; k < 20; k++) {
+        (void)bench_hold_control(&h, true, true, 0u, 1000u + (uint64_t)k * 1000u, 0.001f);
+    }
+    CHECK(h.integ != 0.0f);
+    CHECK(bench_hold_control(&h, true, true, 100u, 30000u, 0.001f) == 0.0f); /* at the target */
+    CHECK(h.integ == 0.0f);
+}
+
+/* bench15: a current rippling above the limit holds the cut near limit/current of the output the limit first met,
+   it does not compound tick after tick (Codex bench15 r3 P2); the integral stops while limited (lead 2026-12-02) */
+static void current_limit_ripple_and_windup(void)
+{
+    link_bench_hold c = cfg_default();
+    c.slew_e4_per_s = 0;
+    c.ki = 0.05f;
+    c.current_limit_ma = 4000;
+    start_at(c, 1000u, 500u);
+    float u = 0.0f, lo = 1.0f, hi = 0.0f;
+    float integ_at_limit = 0.0f;
+    for (int k = 0; k < 1000; k++) { /* a held shaft: 40 A per duty, +/-0.7 A at 50 Hz */
+        float i = 40.0f * fabsf(u) + 0.7f * sinf(6.2831853f * 50.0f * (float)k * 0.001f);
+        u = bench_hold_control_i(&h, true, true, 1000u, 10000u + (uint64_t)k * 1000u, 0.001f, i);
+        if (k == 300) {
+            integ_at_limit = h.integ;
+        }
+        if (k >= 500) {
+            lo = u < lo ? u : lo;
+            hi = u > hi ? u : hi;
+        }
+    }
+    CHECK(h.ilim_on);
+    CHECK(hi < 0.11f && lo > 0.09f);       /* about 0.1 = 4 A / 40 A per duty, not falling away */
+    CHECK(h.integ == integ_at_limit);      /* no windup while limited */
+}
+
+/* bench15b: a slew-0 wheel hold's output rises at the wheels' 2/s after it; the limit's first cut scales that applied
+   output, not the law's request at the cap, so the current stays under the 5 A latch (Codex bench15 r5 P2) */
+static void current_limit_first_cut_on_the_applied_output(void)
+{
+    link_bench_hold c = cfg_default();
+    c.slew_e4_per_s = 0;
+    c.kp = 50.0f;
+    c.duty_max_e4 = 5000;
+    c.current_limit_ma = 4000;
+    start_at(c, 1000u, 500u);
+    float applied = 0.0f, peak = 0.0f;
+    for (int k = 0; k < 300; k++) { /* a held shaft: 40 A per duty */
+        float i = 40.0f * fabsf(applied);
+        bench_hold_note_applied(&h, applied);
+        float u = bench_hold_control_i(&h, true, true, 1000u, 10000u + (uint64_t)k * 1000u, 0.001f, i);
+        float up = applied + 0.002f; /* the wheels' 2/s rise; a cut passes at once */
+        applied = fabsf(u) <= fabsf(applied) ? u : (u > up ? up : u);
+        peak = 40.0f * fabsf(applied) > peak ? 40.0f * fabsf(applied) : peak;
+    }
+    CHECK(h.ilim_on);
+    CHECK(peak < 5.0f);
+    CHECK(applied > 0.08f && applied < 0.11f);
+}
+
 int main(void)
 {
+    integral_resets_in_band();
+    current_limit_ripple_and_windup();
+    current_limit_first_cut_on_the_applied_output();
+    current_limit_cuts_the_output();
     slew_limits_the_output_change();
     targets();
     value_checks();

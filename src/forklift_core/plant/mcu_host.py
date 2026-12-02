@@ -573,7 +573,7 @@ class McuLinkHost:
     # ---------------------------------------------------------------- operator requests
     def bench_refusal(self, s: McuState | None = None) -> str | None:
         """Why this host must not send a bench command (plan A1a 1, contract 8): only a commission-mode (bring-up)
-        host, on the opened tty whose USB product string is exactly this tool's bench image (``lim=lr1 bench14``), whose
+        host, on the opened tty whose USB product string is exactly this tool's bench image (``lim=lr1 bench15``), whose
         STATE says a commissioning build with open outputs and no HIL plant."""
         s = self._state if s is None else s
         if not self.commission_mode:
@@ -746,7 +746,8 @@ class McuLinkHost:
             msg = BenchHold(s.boot_id, s.arm_gen, s.mcu_time_us, valid, int(run_id), int(axis), int(hold.source),
                             int(hold.kind), int(hold.value), int(hold.cpr), float(hold.kp), float(hold.ki), float(hold.kd),
                             int(hold.deadband), hold.duty_max_e4, hold.min_duty_e4, int(sign),
-                            int(getattr(hold, "slew_e4_per_s", 0)))  # bench12
+                            int(getattr(hold, "slew_e4_per_s", 0)),  # bench12
+                            int(getattr(hold, "current_limit_ma", 0)))  # bench15
         except ValueError as exc:
             return Blocked(f"bad_value: {exc}")
         self._enqueue("BENCH_HOLD", msg, now_ns, expires_ns=expires_ns, nonzero=True)

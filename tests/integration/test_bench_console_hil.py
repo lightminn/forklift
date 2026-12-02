@@ -27,7 +27,7 @@ import bench_console  # noqa: E402
 from real_mcu_link import BenchTtyLink  # noqa: E402
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
 
-BENCH5 = "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench14"  # what the bench9 model says
+BENCH5 = "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench15"  # what the bench9 model says
 
 
 class PtyDevice:
@@ -855,3 +855,42 @@ def test_the_next_run_records_the_previous_result_whole_and_again_before_its_arm
     i_final = rows.index(final[0])
     i_arm = next(i for i, r in enumerate(rows) if r.get("t") == "written" and r.get("kind") == "BENCH_ARM")
     assert i_final < i_arm
+
+
+def test_a_speed_run_drives_the_wheel_on_its_count_at_the_slope_and_reports_its_figures(rig):
+    """2026-12-02: a speed run on the model -- an MT measuring duty run on the wire, the duty set by the host's PI
+    on the wheel count, never 0 before the end zero and never faster than 0.5 duty a second; the result carries the
+    speed figures and the live stream the target, the measured speed and the duty."""
+    c, b, run_until = rig()
+    seen = []
+    rid = b.send("bench_run", axis="L", mode="speed", speed={"rps": 2.0}, duty=0.2, seconds=2.0,
+                 power_switch_in_hand=True)
+
+    def watch():
+        r = (c.state_message(time.monotonic_ns()).get("run") or {})
+        if r.get("speed"):
+            seen.append(r["speed"])
+        return b.results
+
+    assert run_until(watch, 8.0), b.replies
+    assert b.replies[rid]["t"] == "ack"
+    res = b.results[-1]
+    assert res["kind"] == "speed" and res["closed"] == "ended" and res["cleanup_confirmed"], res
+    assert res["speed"] is not None and res["speed"]["target_rps"] == 2.0 and res["speed"]["cap"] == 0.2, res
+    assert seen and seen[-1]["target_rps"] == 2.0
+    assert res["stop_reason"] == "end_zero" and res["start"] == "accepted", res  # the first frame classified
+    rows = record_rows(res)
+    pairs = [r for r in rows if r.get("t") == "bench_pair" and r.get("run_id") == res["run_id"]]
+    assert pairs and all(p_["source"] == 2 for p_ in pairs)  # an MT measuring run: the board checks the count (r3 P1)
+    cmds = [r for r in rows if r.get("t") == "written" and r.get("kind") == "COMMISSION"]
+    first = next(i for i, r in enumerate(cmds) if r.get("duty_e4"))  # after the arming's readiness zeros
+    first_zero = next(i for i in range(first, len(cmds)) if not cmds[i].get("duty_e4"))
+    assert all(not r.get("duty_e4") for r in cmds[first_zero:])  # no zero before the end zero, none after it
+    nonzero = cmds[first:first_zero]
+    assert nonzero and all(abs(r["duty_e4"]) <= 2000 for r in nonzero)
+    for a, b_ in zip(nonzero, nonzero[1:]):
+        dt = (b_["host_ns"] - a["host_ns"]) / 1e9
+        assert abs(b_["duty_e4"] - a["duty_e4"]) <= 0.5 * max(dt, 0.02) * 10000 + 2, (a, b_)
+    assert abs(nonzero[-1]["duty_e4"]) <= 100  # ramped down before the end zero (0.01 at most left)
+    span = (cmds[first_zero]["host_ns"] - nonzero[0]["host_ns"]) / 1e9
+    assert span >= 2.0 - 0.3, span  # the end zero at the run's end, not early

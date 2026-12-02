@@ -1996,7 +1996,8 @@ def _hold_settings(ask: bl.BenchAsk) -> dict:
     h = ask.hold
     return {"target": args_target(h), "kp": h.kp, "ki": h.ki, "kd": h.kd, "deadband": h.deadband,
             "min_duty": h.min_duty, "cap": h.cap, "count_sign": ask.count_sign, "slew": h.slew,
-            "source": h.source, "cpr": h.cpr}  # the count and its counts per turn the HOLDs carry (A1c)
+            "source": h.source, "cpr": h.cpr,  # the count and its counts per turn the HOLDs carry (A1c)
+            "current_limit_a": h.current_limit_ma / 1000.0}  # bench15: the limit as the board got it (0: none)
 
 
 def args_target(h: bl.HoldAsk) -> str:
@@ -2570,13 +2571,13 @@ def main(argv=None) -> int:
     cm.add_argument("--bench-bypass", help="bench image: comma names the board turns off for this run "
                                            f"({', '.join(sorted(bl.BENCH_BYPASS_BITS))}); the stopping side never")
     cm.add_argument("--tsd", choices=("retry", "latch"), default=None,
-                    help="bench image (bench14): a driver overheat retries by itself (default) or latches until a "
+                    help="bench image (bench15): a driver overheat retries by itself (default) or latches until a "
                          "clear -- latch ends the run as tsd_latched, for timing the first overheat")
     cm.add_argument("--ocp", choices=("latch", "retry"), default=None,
-                    help="bench image (bench14): a driver overcurrent latches (default, the chip's reset; the run ends "
+                    help="bench image (bench15): a driver overcurrent latches (default, the chip's reset; the run ends "
                          "as ocp_latched) or retries by itself")
     cm.add_argument("--slew", type=float, choices=sorted(bl.SLEW_CODES), default=None,
-                    help="bench image (bench14): the drivers' output slew rate for this run, V/us (default "
+                    help="bench image (bench15): the drivers' output slew rate for this run, V/us (default "
                          f"{bl.SLEW_DEFAULT}; 1.2 runs the chips hot, 17 disturbed the KTH angle at 2 A)")
     cm.add_argument("--no-ramp", action="store_true",
                     help="bench image: the duty at once and cut at the end (default: a trapezoid, up and down)")
@@ -2590,18 +2591,18 @@ def main(argv=None) -> int:
                     help="bench image (bench7): steering/lift only -- the board cuts the output after this many KTH "
                          "sensor turns in the duty's direction (plan 4.2 A1b-1)")
     cm.add_argument("--stop-turns", type=float,
-                    help="bench image (bench14): the board cuts the output after this many turns of the run source's "
+                    help="bench image (bench15): the board cuts the output after this many turns of the run source's "
                          "shaft in the duty's direction -- KTH sensor turns on steering/lift, MT MOTOR SHAFT turns on "
                          "L/R (vehicle.yaml motor_counts_per_rev; a wheel turn is that x the gear ratio, and the "
                          "model's --hand-turn-revs counts wheel turns) (plan 4.5 A1c)")
     cm.add_argument("--stop-counts", type=int,
-                    help="bench image (bench14): the distance stop in counts of the run's source, a positive whole "
+                    help="bench image (bench15): the distance stop in counts of the run's source, a positive whole "
                          "number (its sign comes from the duty and --count-sign)")
     cm.add_argument("--measure", action="store_true",
-                    help="bench image (bench14): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
+                    help="bench image (bench15): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
                          "distance stop")
     cm.add_argument("--source", choices=("kth", "mt"),
-                    help="bench image (bench14): the measured source of a distance, measuring or hold run; by default "
+                    help="bench image (bench15): the measured source of a distance, measuring or hold run; by default "
                          "M/H kth, L/R mt")
     cm.add_argument("--kth-measure", action="store_true",
                     help="bench image (bench7): steering/lift only -- measure the run by the KTH count without a "
@@ -2617,9 +2618,11 @@ def main(argv=None) -> int:
                     help="hold: duty per rad/s (default 0; untested on hardware -- the bench bundle compares 0 and "
                          "0.02 on shaking)")
     cm.add_argument("--hold-deadband", type=int,
-                    help="hold: counts, |error| <= this gives output 0 (default by axis: M 30; L/R/H 450)")
+                    help="hold: counts, |error| <= this gives output 0 (default by axis: M 30; L/R/H 250)")
+    cm.add_argument("--hold-current-limit", dest="hold_ilim", type=float,
+                    help="hold: amperes; above it the board cuts the hold's output (default 4; 0 none; bench15)")
     cm.add_argument("--hold-slew", type=float,
-                    help="hold: the most the output changes a second, duty/s (default by axis: M 1.0, L/R/H 2.0; 0 no limit)")
+                    help="hold: the most the output changes a second, duty/s (default by axis: M 1.0, L/R/H 6.0; 0 no limit -- on L/R the wheels' 2.0/s then)")
     cm.add_argument("--hold-min-duty", type=float,
                     help="hold: the least duty toward the error outside the deadband (default by axis: M 0.12, L/R/H 0.05)")
     cm.add_argument("--count-sign", type=int, choices=(1, -1), default=None,
@@ -2979,14 +2982,14 @@ def _cli_gate(holder: dict, f, write) -> bool:
     return True
 
 
-HOLD_ARGS = ("hold_kp", "hold_ki", "hold_kd", "hold_deadband", "hold_min_duty", "hold_slew")
+HOLD_ARGS = ("hold_kp", "hold_ki", "hold_kd", "hold_deadband", "hold_min_duty", "hold_slew", "hold_ilim")
 # kp 0.5, kd 0, min 0.12, deadband 30 at cap 0.15 (user 2026-11-30, from the M bench tune tune_1130_215435): the only
 # pair of +/-300-count steps that settled both ways without chatter (worst 2.7 s, 4 direction changes, 1.52 A); kd 0.03
 # did not settle within the 1 s rule and kd 0.08 chattered into TSD on the -300 step. A 30 s hand-twist hold with these
 # gains (hold30_tuned_1130_215951) brought 13 of 14 twists back into the band. The minimum and deadband stages are still
 # to be swept (after bench12). The output slew is bench12's (1.0 duty/s)
 HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadband": 30, "hold_min_duty": 0.12,
-                     "hold_slew": bl.HOLD_SLEW_DEFAULT}
+                     "hold_slew": bl.HOLD_SLEW_DEFAULT, "hold_ilim": bl.HOLD_ILIM_DEFAULT}
 # The motor-shaft axes (lead 2026-12-02: MT on the L/R drive motors, KTH on the lift motor; only M's KTH sits on the
 # output shaft): the same count error is the motor's own turn, tens of times the output's, and the gains above ran
 # the L motor into a +/-14,000-count limit cycle (gui_auto_20261202_210432/hold_L_212527). Sized on the L motor fitted
@@ -3008,8 +3011,12 @@ HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadb
 # kp 0.006-0.008, ki 0.04-0.05, min 0.045-0.055 (108 cases each). Hence deadband 450 counts (about 40 degrees of the
 # motor shaft, 0.5 degree of the wheel at 80:1), slew 2.0. The 250-in/400-out hysteresis and the integral reset in
 # the band the lead asked for need the firmware (bench15). To be checked on the board
-HOLD_ARG_DEFAULTS_MOTOR = {"hold_kp": 0.006, "hold_ki": 0.05, "hold_kd": 0.0, "hold_deadband": 450,
-                           "hold_min_duty": 0.05, "hold_slew": 2.0}
+# bench15: the hold owns the wheel's slew (drive.c hold_owns_slew), the integral goes to 0 in the deadband and stops
+# at the current limit. In the stiction model at the hold's own 6/s, deadband 250 with the integral reset was clean
+# (0 cycle, 0 stall in 108 cases) for kp 0.004-0.008, ki 0.02-0.05; a 250-in/400-out hysteresis was worse (the freed
+# motor coasts through the band and is driven back only past 400). The slew is 6.0 (the wire holds up to 6.5535).
+HOLD_ARG_DEFAULTS_MOTOR = {"hold_kp": 0.006, "hold_ki": 0.05, "hold_kd": 0.0, "hold_deadband": 250,
+                           "hold_min_duty": 0.05, "hold_slew": 6.0, "hold_ilim": bl.HOLD_ILIM_DEFAULT}
 HOLD_DEFAULTS_BY_AXIS = {0: HOLD_ARG_DEFAULTS_MOTOR, 1: HOLD_ARG_DEFAULTS_MOTOR, 2: HOLD_ARG_DEFAULTS,
                          3: HOLD_ARG_DEFAULTS_MOTOR}
 
@@ -3090,6 +3097,7 @@ def _hold_ask(args) -> bl.BenchAsk:
     except bl.LimitRefused as exc:
         raise Refused(str(exc)) from None
     for k in ("bench_duty_max", "bench_time_max", "hold_kp", "hold_ki", "hold_kd", "hold_min_duty", "hold_slew",
+              "hold_ilim",
               "duty"):
         v = getattr(args, k, None)
         if v is not None and not math.isfinite(v):
@@ -3113,7 +3121,12 @@ def _hold_ask(args) -> bl.BenchAsk:
         cpr = units.motor_cpr
     hold = bl.HoldAsk(kind, value, kp=float(v["hold_kp"]), ki=float(v["hold_ki"]), kd=float(v["hold_kd"]),
                       deadband=int(v["hold_deadband"]), min_duty=float(v["hold_min_duty"]), cap=float(args.duty),
-                      source=source, cpr=cpr, slew=float(v["hold_slew"]))
+                      source=source, cpr=cpr, slew=float(v["hold_slew"]), ilim=float(v["hold_ilim"]))
+    if not 0.0 <= hold.ilim <= bl.HOLD_ILIM_MAX:
+        raise Refused(f"hold-current-limit: amperes, 0 (none) or up to {bl.HOLD_ILIM_MAX:g}")
+    if hold.ilim > 0 and hold.current_limit_ma == 0:
+        # it would go out as 0 = no limit (Codex bench15 r3 P2): never a limit the operator did not ask for
+        raise Refused("hold-current-limit: rounds to 0 mA on the wire (0 means none); 0.001 A or more")
     if not 0.0 <= hold.slew <= 6.5535 or (hold.slew > 0 and hold.slew_e4_per_s == 0):
         # a positive slew that rounds to 0 on the wire would mean 'no limit' (Codex bench12 r1 P2)
         raise Refused("hold-slew: duty a second, 0 (no limit) or 0.0001 .. 6.5535")

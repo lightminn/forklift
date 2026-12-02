@@ -13,7 +13,7 @@ from forklift_core.plant import judgement
 REPO = Path(__file__).resolve().parents[3]
 BOARD = (REPO / "firmware" / "boards" / "weact_h743" / "src" / "board_config.c").read_text()
 DRIVE_H = (REPO / "firmware" / "core" / "include" / "fw" / "drive.h").read_text()
-BENCH5 = "forklift-mcu commission OPEN v0-1-gabcdefabcdef rec=1f4207f4 lim=lr1 bench14"
+BENCH5 = "forklift-mcu commission OPEN v0-1-gabcdefabcdef rec=1f4207f4 lim=lr1 bench15"
 
 
 def test_the_names_are_the_firmware_bits_and_nothing_stops_less():
@@ -22,7 +22,8 @@ def test_the_names_are_the_firmware_bits_and_nothing_stops_less():
                                     "kth_invalid": int(BenchBypass.KTH_INVALID),
                                     "progress_watch": int(BenchBypass.PROGRESS_WATCH),  # bench10
                                     "kth_zero": int(BenchBypass.KTH_ZERO),  # bench10
-                                    "driver_fault": int(BenchBypass.DRIVER_FAULT)}  # bench11
+                                    "driver_fault": int(BenchBypass.DRIVER_FAULT),  # bench11
+                                    "wheel_jump": int(BenchBypass.WHEEL_JUMP)}  # bench15
     assert sum(bl.BENCH_BYPASS_BITS.values()) == BENCH_BYPASS_KNOWN
     assert re.search(r"#define DRIVE_BENCH_STEER_RANGE \(1u << 0\)", DRIVE_H)
     assert re.search(r"#define DRIVE_BENCH_LIFT_RANGE \(1u << 1\)", DRIVE_H)
@@ -30,6 +31,7 @@ def test_the_names_are_the_firmware_bits_and_nothing_stops_less():
     assert re.search(r"#define DRIVE_BENCH_PROGRESS_WATCH \(1u << 3\)", DRIVE_H)
     assert re.search(r"#define DRIVE_BENCH_KTH_ZERO \(1u << 4\)", DRIVE_H)
     assert re.search(r"#define DRIVE_BENCH_DRIVER_FAULT \(1u << 5\)", DRIVE_H)
+    assert re.search(r"#define DRIVE_BENCH_WHEEL_JUMP \(1u << 6\)", DRIVE_H)  # bench15
     assert bl.parse_bench_bypass("steer_range, steer_range") == ("steer_range",)
     for stopping in ("overcurrent", "current_sense", "estop", "expiry", "iwdg", "cycle_overrun", "driver"):
         with pytest.raises(bl.LimitRefused):
@@ -67,7 +69,7 @@ def test_the_bench_image_is_told_by_its_exact_suffix():
                   "forklift-mcu commission OPEN v rec=1 lim=lr1 bench12",  # bench12's: the slow 1.2 V/us slew
                   "forklift-mcu commission OPEN v rec=1 lim=lr1 bench13",  # bench13's: no drv_cfg (BENCH_SET 52 bytes)
                   "forklift-mcu commission OPEN v rec=1 lim=lr1 bench14x",
-                  "forklift-mcu normal OPEN v rec=1 lim=lr1 bench14", None):
+                  "forklift-mcu normal OPEN v rec=1 lim=lr1 bench15", None):
         assert not bl.bench_image(other), other
     assert bl.any_bench_image("forklift-mcu commission OPEN v rec=1 lim=lr1 bench4")
 
@@ -94,9 +96,9 @@ def test_the_models_product_line_is_read_under_a_deadline():
 
     r, w = os.pipe()
     try:
-        os.write(w, b"product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench14\n")
+        os.write(w, b"product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench15\n")
         got = bl.read_model_product(r, 0.5)
-        assert got == "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench14" and bl.bench_image(got)
+        assert got == "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench15" and bl.bench_image(got)
     finally:
         os.close(r)
         os.close(w)
@@ -149,7 +151,7 @@ def test_the_bench_defaults_turn_every_soft_check_off_and_limits_follow_the_run(
     assert bl.auto_bench_bypass(2, 0) == ("steer_range", "progress_watch", "kth_zero", "driver_fault", "kth_invalid")
     assert bl.auto_bench_bypass(2, 1) == ("steer_range", "progress_watch", "kth_zero", "driver_fault")  # KTH-measured
     assert bl.auto_bench_bypass(3, 1) == ("lift_range", "progress_watch", "kth_zero", "driver_fault")
-    assert bl.auto_bench_bypass(0, 2) == ("progress_watch", "driver_fault")
+    assert bl.auto_bench_bypass(0, 2) == ("progress_watch", "driver_fault", "wheel_jump")  # bench15
     assert bl.auto_bench_bypass(2, 1, checks_on=("steer_range",)) == ("progress_watch", "kth_zero", "driver_fault")
     assert bl.auto_limits(0.25, 30.0) == (0.25, 31.0)
     assert bl.auto_limits(-0.12345, None) == (0.1235, None)

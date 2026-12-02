@@ -82,9 +82,16 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
    next one -- with CONFIG1.TSD_RETRY the chip cuts its own outputs while it is hot and re-enables them once cooled, so
    nobody has to clear a fault. A driver's SPI fault (no valid answer) still latches */
 #define DRIVE_BENCH_DRIVER_FAULT (1u << 5)
+/* bench15 (lead 2026-12-02): the run wheel's MT step is never judged a jump -- the plausibility bound
+   (enc_jump_rad_s, 12 rad/s at the wheel = about 153 motor rev/s) dropped every step past it and froze the count at
+   duty 0.74 and up; the MT6701 is rated to 30,000 rpm and the 16-bit step unwraps to 32767 counts a tick. A gap still
+   counts, and the other images keep the bound */
+#define DRIVE_BENCH_WHEEL_JUMP (1u << 6)
+/* with it, a read later than this is a gap: 32767 counts fold in 16 ms at the MT6701's rated 500 rev/s (4096/rev) */
+#define DRIVE_BENCH_WHEEL_FOLD_US 8000u
 #define DRIVE_BENCH_KNOWN                                                                                \
     (DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_LIFT_RANGE | DRIVE_BENCH_KTH_INVALID | DRIVE_BENCH_PROGRESS_WATCH | \
-     DRIVE_BENCH_KTH_ZERO | DRIVE_BENCH_DRIVER_FAULT)
+     DRIVE_BENCH_KTH_ZERO | DRIVE_BENCH_DRIVER_FAULT | DRIVE_BENCH_WHEEL_JUMP)
 /* bench14 (user 2026-11-30): BENCH_SET.drv_cfg, the drivers' own fault handling for one run, written to CONFIG1 and
    read back before the ARM. 0 is bench11-13's: an overheat retries by itself, an overcurrent latches (the chip's
    reset). A latched driver on the run axis ends the run (DRIVE_BENCH_STOP_TSD_LATCHED / _OCP_LATCHED) */
