@@ -227,6 +227,18 @@ def heading_summary(state: dict) -> dict:
             "prewarm": state.get("prewarm"), "history": [list(h) for h in state["history"]]}
 
 
+def first_bias_late(state: dict, stamp_s: float) -> bool:
+    """Design D2 / gyro plan v5 A3: past ``FIRST_BIAS_LIMIT_S`` with no bias, or with a first bias taken after it, the
+    session ends (gyro_first_bias_timeout); the runner, batch and live, and the age table tool all ask this after
+    the tick's heading_step."""
+    if stamp_s <= FIRST_BIAS_LIMIT_S:
+        return False
+    first = state.get("first_bias_s")
+    if state["bias"] is None:
+        return True
+    return first is not None and first > FIRST_BIAS_LIMIT_S
+
+
 def vertical_rate(known_mount_rotation, w_imu) -> float:
     """The body-vertical rate of an IMU sample, through the mount (vehicle <- IMU, 3x3) the algorithm knows."""
     return float((np.asarray(known_mount_rotation, float).reshape(3, 3) @ np.asarray(w_imu, float))[2])
@@ -293,20 +305,22 @@ def heading_step(state: dict, model: GyroModel, *, stamp_s: float, seq: int, raw
             state["blocks_tried"] = state.get("blocks_tried", 0) + 1
             settled = (not steer_rule
                        or state["steer_since"] <= state["block_start"] - STEER_SETTLE_S + 1e-9)
-            # + a float floor: a constant block's variance rounds to ~1e-36, not 0 (a noiseless model's limit is 0)
-            if float(np.var(window)) <= model.zupt_k * white_var + 1e-30 and settled:
+            # about the first sample: a constant block is exactly 0 whatever its size (a noiseless model's limit is 0)
+            if float(np.var(window - window[0])) <= model.zupt_k * white_var and settled:
                 _accept_block(state, model, float(window.mean()), start_s=state["block_start"], end_s=stamp_s)
             state["block"] = []  # non-overlapping: the next block starts afresh
     else:
         state["block"] = []
-        if state["bias"] is not None and state.get("prewarm") is None and not wheels_still:
+        if state["bias"] is not None and state.get("prewarm") is None and not command_zero:
+            # the first drive command after the first bias ends the warm-up (the truck is held until then; a wheel
+            # count changing under a zero command does not end it)
             state["prewarm"] = {"blocks_tried": state.get("blocks_tried", 0), "blocks_accepted": state["updates"],
-                                "first_bias_s": state.get("first_bias_s"), "first_move_s": float(stamp_s)}
+                                "first_bias_s": state.get("first_bias_s"), "first_command_s": float(stamp_s)}
     if state["bias"] is None:
         return None
     return (raw_rate - state["bias"]) * dt
 
 
-__all__ = ["ESTIMATORS", "FIRST_BIAS_LIMIT_S", "FORMAT", "GyroFault", "GyroModel", "GyroSampler", "OPTIONAL",
+__all__ = ["ESTIMATORS", "FIRST_BIAS_LIMIT_S", "FORMAT", "first_bias_late", "GyroFault", "GyroModel", "GyroSampler", "OPTIONAL",
            "RATE_SOURCES", "STEER_SETTLE_S", "WARM_UPS", "heading_step", "heading_summary", "new_heading_state",
            "quat_matrix", "quat_rate", "rot_y", "vertical_rate"]

@@ -8454,7 +8454,7 @@ def drive(S, isaac) -> None:
                             wheels_still=increments_[0] == 0 and increments_[1] == 0,
                             command_zero=command_zero_, dt=1 / 120, w_imu=w_imu_, steering=steering_measured_)
                         reason_ = None
-                        if slam["gyro"]["bias"] is None and stamp_now > gm_.FIRST_BIAS_LIMIT_S:
+                        if gm_.first_bias_late(slam["gyro"], stamp_now):
                             # design D2, on every path, batch included; its own reason since gyro plan v5 A3 (the
                             # tracker's warm-up keeps slam_prewarm_timeout)
                             reason_ = "gyro_first_bias_timeout"
@@ -9381,7 +9381,8 @@ def drive(S, isaac) -> None:
                         reloc_console.service("prewarm")
                     # the tracker's own limit; a gyro still without its first bias ends on the tick's
                     # FIRST_BIAS_LIMIT_S check (gyro_first_bias_timeout), the rule the batch path and the age tool use
-                    if prewarm_steps_ > 120 * 60 and slam["tracker"].mode == "warming_up":
+                    if prewarm_steps_ > 120 * 60 and (slam.get("gyro") is None
+                                                       or slam["tracker"].mode == "warming_up"):
                         raise SessionFailure("slam_prewarm_timeout")
             finally:
                 if reloc_console is not None:

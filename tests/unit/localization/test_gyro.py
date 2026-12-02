@@ -300,8 +300,8 @@ def test_a_noiseless_constant_block_is_accepted():
     model = replace(QUIET, bias_estimator="E2")
     state = G.new_heading_state()
     for i in range(1, 61):
-        _step_s(state, model, stamp=i / 120, seq=i, rate=0.01)
-    assert state["bias"] == pytest.approx(0.01)
+        _step_s(state, model, stamp=i / 120, seq=i, rate=5.9)  # a large constant: its variance must be 0, not ~1e-29
+    assert state["bias"] == pytest.approx(5.9)
 
 
 def test_the_prewarm_record_is_taken_at_the_first_move_after_the_bias():
@@ -314,9 +314,30 @@ def test_the_prewarm_record_is_taken_at_the_first_move_after_the_bias():
     i += 1
     G.heading_step(state, MODEL, stamp_s=i / 120, seq=i, raw_rate=0.01, wheels_still=False, command_zero=False,
                    dt=1 / 120)
-    want = {"blocks_tried": 2, "blocks_accepted": 2, "first_bias_s": 60 / 120, "first_move_s": i / 120}
+    want = {"blocks_tried": 2, "blocks_accepted": 2, "first_bias_s": 60 / 120, "first_command_s": i / 120}
     assert state["prewarm"] == pytest.approx(want)
     for k in range(70):  # a stop later in the mission: the prewarm record stays
         i += 1
         _step_s(state, MODEL, stamp=i / 120, seq=i, rate=0.01)
     assert state["updates"] == 3 and G.heading_summary(state)["prewarm"] == pytest.approx(want)
+
+
+def test_a_wheel_count_under_a_zero_command_does_not_end_the_prewarm():
+    state = G.new_heading_state()
+    i = 0
+    for k in range(61):
+        i += 1
+        _step_s(state, MODEL, stamp=i / 120, seq=i, rate=0.01)
+    G.heading_step(state, MODEL, stamp_s=(i + 1) / 120, seq=i + 1, raw_rate=0.01, wheels_still=False,
+                   command_zero=True, dt=1 / 120)  # a count step while held
+    assert state["prewarm"] is None
+
+
+def test_a_first_bias_after_the_limit_is_late_as_none_is():
+    state = G.new_heading_state()
+    assert not G.first_bias_late(state, 60.0)
+    assert G.first_bias_late(state, 60.0 + 1 / 120)
+    state.update(bias=0.01, first_bias_s=60.0 + 1 / 120)
+    assert G.first_bias_late(state, 60.0 + 1 / 120)  # taken on the tick past the limit
+    state.update(first_bias_s=60.0)
+    assert not G.first_bias_late(state, 75.0)
