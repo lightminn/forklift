@@ -41,7 +41,7 @@ def mapping(**over):
         "steering_control": {"steering_rate_rad_s": 1.0, "creep_threshold_rad": 0.05, "presteer_threshold_rad": 0.02,
                              "straight_threshold_rad": 0.01, "provenance": PROV},
         "teleop_speed_limit": {"mps": 0.2, "provenance": PROV},
-        "encoder_jump_limit": {"rad_s": 21.3, "provenance": PROV},
+        "encoder_jump_limit": {side: {"rad_s": 21.3, "provenance": PROV} for side in ("left", "right")},
     }
     data.update(over)
     return data
@@ -99,11 +99,14 @@ def test_effective_radius_per_side_overrides_the_nominal():
     {"steering_map": {"kind": "table", "points": [[0.0, 0.0]], "provenance": PROV}},
     {"steering_map": {"kind": "spline", "provenance": PROV}},
     {"extra": 1},
-    {"encoder_jump_limit": {"rad_s": 8.0, "provenance": PROV}},  # not above the operating limit
-    {"encoder_jump_limit": {"rad_s": float("inf"), "provenance": PROV}},
-    {"encoder_jump_limit": {"rad_s": 21.3}},
-    {"encoder_jump_limit": {"rad_s": 21.3, "provenance": PROV, "extra": 1}},
-    {"encoder_jump_limit": {"rad_s": 200.0, "provenance": PROV}},  # its gap limit would be under 2 ms
+    {"encoder_jump_limit": {"left": {"rad_s": 21.3, "provenance": PROV},
+                            "right": {"rad_s": 8.0, "provenance": PROV}}},  # not above the operating limit
+    {"encoder_jump_limit": {"left": {"rad_s": float("inf"), "provenance": PROV},
+                            "right": {"rad_s": 21.3, "provenance": PROV}}},
+    {"encoder_jump_limit": {"left": {"rad_s": 21.3}, "right": {"rad_s": 21.3, "provenance": PROV}}},
+    {"encoder_jump_limit": {"left": {"rad_s": 21.3, "provenance": PROV}}},
+    {"encoder_jump_limit": {"rad_s": 21.3, "provenance": PROV}},  # one value for both: each side states its own
+    {"encoder_jump_limit": {side: {"rad_s": 200.0, "provenance": PROV} for side in ("left", "right")}},  # gap < 2 ms
 ])
 def test_malformed_configs_are_refused(bad):
     with pytest.raises(ValueError):
@@ -342,9 +345,24 @@ def test_the_encoder_jump_limit_is_the_bench_measurement_with_l_measured_and_r_t
     c = load_real_vehicle(VEHICLE_YAML)
     assert c.enc_jump_rad_s == 21.3
     assert c.enc_jump_rad_s == pytest.approx(199.9 * 13.0 / 12.0 * 2 * math.pi / 80.0 * 1.25, abs=0.05)
-    prov = c.provenance["encoder_jump_limit"]
-    assert prov["measured"] is True and "R_takes_L" in prov["source"]
+    assert c.provenance["encoder_jump_limit.left"]["measured"] is True
+    right = c.provenance["encoder_jump_limit.right"]  # R is not measured: C12 asks for a lead exception
+    assert right["measured"] is False and "left_applied" in right["source"]
     assert c.wheel_rate_limit_rad_s == 8.0  # the operating speed limit is apart from it
+
+
+def test_the_encoder_bound_stays_on_the_motor_shaft_rate_whatever_the_counts_say():
+    """The bound is a motor-shaft rate (about 271 rev/s x 4096 counts): a wheel_counts change at S2 must recompute
+    encoder_jump_limit from it (Codex encoder-limit r1 P2-2), so the repository's pair is pinned in counts/s."""
+    c = load_real_vehicle(VEHICLE_YAML)
+    for cpr in c.counts_per_wheel_rev:
+        counts_per_s = c.enc_jump_rad_s * cpr / (2 * math.pi)
+        assert counts_per_s == pytest.approx(216.6 * 1.25 * 4096, rel=0.002)
+
+
+def test_the_larger_side_is_the_firmware_bound():
+    lr = {"left": {"rad_s": 21.3, "provenance": PROV}, "right": {"rad_s": 22.0, "provenance": PROV}}
+    assert real_vehicle_from_mapping(mapping(encoder_jump_limit=lr), CHASSIS).enc_jump_rad_s == 22.0
 
 
 def test_the_read_gap_limit_keeps_the_largest_step_unfolded():
@@ -352,14 +370,17 @@ def test_the_read_gap_limit_keeps_the_largest_step_unfolded():
     c = load_real_vehicle(VEHICLE_YAML)
     assert c.enc_gap_max_us == 14000
     for jump in (9.0, 15.0, 21.3, 40.0, 70.0):
-        g = real_vehicle_from_mapping(mapping(encoder_jump_limit={"rad_s": jump, "provenance": PROV}), CHASSIS)
+        both = {side: {"rad_s": jump, "provenance": PROV} for side in ("left", "right")}
+        g = real_vehicle_from_mapping(mapping(encoder_jump_limit=both), CHASSIS)
         steps = g.enc_gap_max_us * 1e-6 * jump * 327680.0 / (2 * math.pi)
         assert steps <= 16000.0 and g.enc_gap_max_us % 1000 == 0 and 2000 <= g.enc_gap_max_us <= 20000
-    slow = real_vehicle_from_mapping(mapping(encoder_jump_limit={"rad_s": 9.0, "provenance": PROV}), CHASSIS)
+    nine = {side: {"rad_s": 9.0, "provenance": PROV} for side in ("left", "right")}
+    slow = real_vehicle_from_mapping(mapping(encoder_jump_limit=nine), CHASSIS)
     assert slow.enc_gap_max_us == 20000  # never above the earlier limit
 
 
 def test_the_encoder_jump_limit_is_in_the_calibration_id():
     a = real_vehicle_from_mapping(mapping(), CHASSIS)
-    b = real_vehicle_from_mapping(mapping(encoder_jump_limit={"rad_s": 21.4, "provenance": PROV}), CHASSIS)
+    up = {side: {"rad_s": 21.4, "provenance": PROV} for side in ("left", "right")}
+    b = real_vehicle_from_mapping(mapping(encoder_jump_limit=up), CHASSIS)
     assert a.calibration_id != b.calibration_id

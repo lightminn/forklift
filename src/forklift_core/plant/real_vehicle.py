@@ -221,12 +221,18 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
     teleop = _positive(tl["mps"], "teleop_speed_limit.mps")
     prov["teleop_speed_limit"] = _provenance(tl, "teleop_speed_limit")
     ej = data["encoder_jump_limit"]
-    if not isinstance(ej, dict) or set(ej) != {"rad_s", "provenance"}:
-        raise ValueError("encoder_jump_limit must hold rad_s and provenance")
-    jump = _positive(ej["rad_s"], "encoder_jump_limit.rad_s")
-    if jump <= rate:
-        raise ValueError("encoder_jump_limit.rad_s must be above wheel_rate_limit.rad_s (a commanded speed is no jump)")
-    prov["encoder_jump_limit"] = _provenance(ej, "encoder_jump_limit")
+    if not isinstance(ej, dict) or set(ej) != {"left", "right"}:
+        raise ValueError("encoder_jump_limit must hold left and right")
+    sides = []
+    for side in ("left", "right"):
+        e = ej[side]
+        if not isinstance(e, dict) or set(e) != {"rad_s", "provenance"}:
+            raise ValueError(f"encoder_jump_limit.{side} must hold rad_s and provenance")
+        sides.append(_positive(e["rad_s"], f"encoder_jump_limit.{side}.rad_s"))
+        prov[f"encoder_jump_limit.{side}"] = _provenance(e, f"encoder_jump_limit.{side}")
+    jump = max(sides)  # the firmware holds one bound for both wheels: the larger side
+    if min(sides) <= rate:
+        raise ValueError("encoder_jump_limit must be above wheel_rate_limit.rad_s (a commanded speed is no jump)")
     partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop,
                                 jump)
     if partial.enc_gap_max_us < 2000:
