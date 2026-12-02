@@ -154,6 +154,26 @@ def test_the_up_axis_from_gravity_against_the_nominal_mount():
     assert np.allclose(fit.nominal_up(pitch), [0.0, -math.cos(pitch), -math.sin(pitch)])
 
 
+def test_the_mount_needs_the_accelerometer_sign_settled_and_a_plausible_angle():
+    pitch = 0.10
+    t = np.arange(4000) / 200.0
+    rng = np.random.default_rng(9)
+    reading_down = fit.up_axis(t, -9.80665 * fit.nominal_up(pitch) + rng.normal(0, 0.02, (4000, 3)))
+    assert reading_down["angle_to_nominal_deg"] > 179.0  # like the 10-23 desk record's 177 deg
+    with pytest.raises(ValueError, match="give the table turns"):
+        fit.resolve_mount(reading_down, None)
+    settled = fit.resolve_mount(reading_down, {"accel_reversed": True})
+    assert settled["angle_to_nominal_deg"] < 1.0 and settled["accel_reversed"] is True
+    assert settled["sign_from"] == "the table turns"
+    plain = fit.up_axis(t, 9.80665 * fit.nominal_up(pitch) + rng.normal(0, 0.02, (4000, 3)))
+    assert fit.resolve_mount(plain, None)["sign_from"].startswith("assumed")
+    with pytest.raises(ValueError, match="more than 20"):
+        fit.resolve_mount(plain, {"accel_reversed": True})  # the turns say reversed: this one is then upside down
+    tilted = fit.up_axis(t, 9.80665 * fit.nominal_up(pitch + math.radians(30)) + rng.normal(0, 0.02, (4000, 3)))
+    with pytest.raises(ValueError, match="more than 20"):
+        fit.resolve_mount(tilted, {"accel_reversed": False})
+
+
 def test_the_nominal_up_is_the_runners_vertical_rate_axis():
     """gyro.vertical_rate(R, w) = (R w)_z with R = vehicle <- IMU: the IMU-frame axis it reads is R^T e_z, and for the
     camera pitched down by p (optical x right, y down, z forward) that is (0, -cos p, -sin p)."""
@@ -174,6 +194,7 @@ def test_a_recorder_file_runs_end_to_end_into_a_loadable_model(tmp_path):
     t = np.arange(n) / fs
     up = fit.nominal_up(0.10)
     gyro = np.radians(np.round((np.array([-0.19, -0.25, 0.09]) + 0.02 * np.exp(-t / 300.0)[:, None]
+                                + np.outer(0.03 * np.exp(-t / 40.0), [1.0, 0.0, 0.0])  # a fast x transient
                                 + rng.normal(0, 0.012 * math.sqrt(fs), (n, 3))) / 0.1) * 0.1)  # 0.1 deg/s LSB
     accel = 9.80665 * up + rng.normal(0, 0.02, (n, 3))
     rec = _record(tmp_path / "s.jsonl", t, gyro, accel=accel, temps=[(s, 30.0 + s / 120.0) for s in range(0, 1200, 60)],
@@ -189,6 +210,9 @@ def test_a_recorder_file_runs_end_to_end_into_a_loadable_model(tmp_path):
     assert model.noise_dps_rthz == pytest.approx(0.012, rel=0.15)
     assert model.initial_bias_dps == pytest.approx(0.25, abs=0.01)
     assert model.mount_error_deg < 0.2  # recorded on the nominal mount
+    # the ramp is the vehicle-yaw axis' warm-up (x is level here), not the steeper x transient
+    assert 150.0 < model.temperature_s < 600.0
+    assert model.temperature_dps == pytest.approx(0.02 * (math.cos(0.1) + math.sin(0.1)), rel=0.3)
     text = out_model.read_text()
     assert "turns.jsonl" in text and "S1" in text and "ts_ms:hardware_clock" in text
     import json

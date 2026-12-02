@@ -95,6 +95,13 @@ def main(argv=None) -> int:
                                           "file_path_equals_arrays": {k: fv[k] == dv[k] for k in KEYS},
                                           "up_axis": json.loads((out / f"first_{int(first)}.json").read_text())["up_axis"]}
         rec.unlink()  # the file was the path under test; the run directory stays the raw data
+    # the file fits take the warm-up from the vehicle-yaw ("up") axis; the whole run's npz has no accelerometer path,
+    # so its up-axis warm-up is fitted here with the up of the longest file fit, for a like-with-like comparison
+    longest = f"first_{int(max(args.first_s))}"
+    up = np.asarray(summary[longest]["up_axis"]["up"])
+    summary["full_up_warm_up"] = fit.warm_up_exponential(t_all, rates_all @ up)
+    summary["file_up_warm_up"] = {f"first_{int(f)}": json.loads((out / f"first_{int(f)}.json").read_text())
+                                  ["axes"]["up"]["warm_up_exponential"] for f in args.first_s}
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary, indent=1))
     return 0

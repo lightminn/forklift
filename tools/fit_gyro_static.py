@@ -196,11 +196,39 @@ def up_axis(accel_t: np.ndarray, accel: np.ndarray, *, nominal_pitch_rad: float 
     idx = np.floor((accel_t - accel_t[0]) / bin_s).astype(int)
     means = np.array([accel[idx == k].mean(axis=0) for k in np.unique(idx)])
     up = up_from_gravity(means)
+    return {**_up_angles(up, nominal_pitch_rad), "bins": int(len(means))}
+
+
+def _up_angles(up: np.ndarray, nominal_pitch_rad: float) -> dict:
     nom = nominal_up(nominal_pitch_rad)
     angle = math.degrees(math.acos(float(np.clip(up @ nom, -1.0, 1.0))))
     return {"up": up.tolist(), "pitch_down_deg": math.degrees(math.atan2(-up[2], -up[1])),
             "roll_deg": math.degrees(math.asin(float(np.clip(up[0], -1.0, 1.0)))),
-            "nominal_pitch_rad": nominal_pitch_rad, "angle_to_nominal_deg": angle, "bins": int(len(means))}
+            "nominal_pitch_rad": nominal_pitch_rad, "angle_to_nominal_deg": angle}
+
+
+MOUNT_MAX_DEG = 20.0  # a measured mount further from the nominal than this is a mistake, not a mount error
+
+
+def resolve_mount(up: dict, turns: dict | None, *, max_deg: float = MOUNT_MAX_DEG) -> dict:
+    """The on-truck mount measurement for the model, with the accelerometer's sign settled. ``up_axis`` takes the mean
+    reading as up (specific force); a device reporting the gravity vector reads the opposite way -- the 2026-10-23 desk
+    record (camera orientation not written down) is 177 deg from the nominal. The table turns
+    (``fit_gyro_turns.py``'s ``accel_reversed``, camera upright on a level table) settle it; without them, an up more
+    than 90 deg from the nominal cannot be told from an upside-down mount and is refused. A settled up still more than
+    ``max_deg`` from the nominal is refused too."""
+    reversed_ = None if turns is None else turns.get("accel_reversed")
+    if reversed_ is None and up["angle_to_nominal_deg"] > 90.0:
+        raise ValueError(f"the record's gravity up is {up['angle_to_nominal_deg']:.1f} deg from the nominal mount: the "
+                         f"accelerometer may report the gravity vector -- give the table turns (--turns) to settle it")
+    out = {**up, **_up_angles(-np.asarray(up["up"]), up["nominal_pitch_rad"])} if reversed_ else dict(up)
+    out["accel_reversed"] = bool(reversed_)
+    out["sign_from"] = "the table turns" if reversed_ is not None else "assumed specific force (within 90 deg)"
+    if out["angle_to_nominal_deg"] > max_deg:
+        raise ValueError(f"the mount is {out['angle_to_nominal_deg']:.1f} deg from the nominal (pitch down "
+                         f"{out['pitch_down_deg']:.1f} deg, roll {out['roll_deg']:.1f} deg): more than {max_deg} deg "
+                         f"-- check the camera and --nominal-pitch-rad")
+    return out
 
 
 def model_text(values: dict, provenance: dict, *, header: str) -> str:
@@ -294,8 +322,10 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
     axes = analysis["axes"]
     worst = lambda key: max(axes[a][key] for a in AXES)  # noqa: E731 -- the model is one value for all axes
     worst_axis = lambda key: max(AXES, key=lambda a: axes[a][key])  # noqa: E731
-    warm = {a: axes[a]["warm_up_exponential"] for a in AXES}
-    warm_axis = max(AXES, key=lambda a: warm[a]["initial_slope_dps_per_s"])
+    warm = {a: axes[a]["warm_up_exponential"] for a in axes}
+    # with an accelerometer the vehicle-yaw axis ("up") sets the ramp: the steepest of x, y, z picked a 3-minute z
+    # transient (tau 38 s, 4x the slope) in the 10-23 run's first 30 minutes (G4 rehearsal); without one, as on 10-27
+    warm_axis = "up" if "up" in axes else max(AXES, key=lambda a: warm[a]["initial_slope_dps_per_s"])
     detr = bool(analysis.get("detrend_warmup"))
     part = "the whole record less its fitted warm-up" if detr else "settled part"
     settled = "the fitted warm-up's asymptote" if detr else "settled mean"
@@ -319,7 +349,9 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
                        f"1 sigma {turns.get('scale_sigma')}); the yaw-relevant axis' scale, signed (measured - 1)"),
         "initial_bias_dps": f"measured: the largest |{settled}| over the axes ({record}); each run draws U(-x, x)",
         "temperature_dps": (f"measured: |A| of the warm-up fit b(t) = settled + A exp(-t/tau) on the minute means, "
-                            f"the axis with the steepest cold-start slope |A|/tau ({warm_axis}); the time ramp stands "
+                            + ("the vehicle-yaw axis (rates projected on the record's gravity up)" if warm_axis == "up"
+                               else f"the axis with the steepest cold-start slope |A|/tau ({warm_axis})")
+                            + "; the time ramp stands "
                             "in for temperature (a bias-per-kelvin slope, when the record has temperatures, is in the "
                             "fit's json, not in the model)"),
         "temperature_s": (f"measured: tau of that fit (axis {warm_axis}). The model's ramp temperature_dps x t / "
@@ -336,7 +368,9 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
         "mount_error_deg": ("assumption kept from gyro_model_spec_typical (no mount measurement)" if mount is None
                             else f"measured: the angle between the record's gravity up {mount['up']} and the nominal "
                                  f"mount's (camera pitched {mount['nominal_pitch_rad']} rad down), recorded on the "
-                                 "truck; the sim injects it about the vehicle's y axis whatever its true direction"),
+                                 f"truck (accelerometer sign: {mount.get('sign_from', 'not settled')}, reversed "
+                                 f"{mount.get('accel_reversed')}); the sim injects it about the vehicle's y axis "
+                                 "whatever its true direction"),
         "zupt_s": "algorithm setting kept from gyro_model_spec_typical",
         "zupt_k": "algorithm setting kept from gyro_model_spec_typical",
         "gap_s": "algorithm setting kept from gyro_model_spec_typical",
@@ -401,8 +435,14 @@ def main(argv=None) -> int:
     turns = json.loads(args.turns.read_text()) if args.turns else None
     if turns is not None:
         analysis["turns"] = turns
-    values, provenance = model_from(analysis, str(args.run), turns=turns,
-                                    mount=up if args.mount_from_record else None)
+    mount = None
+    if args.mount_from_record:
+        try:
+            mount = resolve_mount(up, turns)
+        except ValueError as e:
+            ap.error(str(e))
+        analysis["mount"] = mount
+    values, provenance = model_from(analysis, str(args.run), turns=turns, mount=mount)
     if extras is None:
         header = HEADER.format(serial=meta.get("serial_number"), firmware=meta.get("firmware_version"), path=args.run)
     else:

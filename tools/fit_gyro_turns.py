@@ -11,8 +11,14 @@ signed in the turn's direction) gives its scale. Turning both ways makes a resid
 ``consistent`` flag compares the two directions against their alignment uncertainty. A standstill is ``min_still_s`` of
 the smoothed bias-free rate under ``still_dps``; a shorter pause inside a turn (a re-grip) stays in the turn.
 
-With an accelerometer the standstills give gravity's up: the turns' axis is compared with it and each turn's sign is
-checked against it (``imu_mount.spin_check``, independent of the turns' own axis).
+With an accelerometer the standstills give gravity's up. Two sign conventions are not known in advance and are
+settled here against the table's nominal up (``--table-up``, IMU = optical frame: camera upright on a level table,
+looking level -> (0, -1, 0)): whether the accelerometer reports specific force (``imu_mount.up_from_gravity``'s
+assumption: at rest it reads up) or the gravity vector (it reads down; the 2026-10-23 desk record, camera orientation
+not written down, reads 177 deg from the nominal), and whether the turns' axis -- gyro handedness times the operator's
+directions -- points up. ``accel_reversed`` says which; the up used for each turn's sign check
+(``imu_mount.spin_check``, independent of the turns' own axis) is gravity's up with that sign. ``fit_gyro_static.py
+--turns`` takes ``accel_reversed`` for the on-truck mount angle.
 
     python tools/fit_gyro_turns.py record.jsonl --turns ccw:3,cw:3 [--residual-deg 0.4,-0.2] --out turns.json
 """
@@ -35,6 +41,25 @@ BIAS_WINDOW_S = 20.0
 ALIGN_SIGMA_DEG = 0.5  # the start and end headings set by hand against a mark: 1 sigma each
 GAP_S = 0.05
 RANGE_DPS = 1000.0
+TABLE_UP = (0.0, -1.0, 0.0)  # the IMU (optical) frame's up with the camera upright and level: y points down
+CONVENTION_MAX_DEG = 30.0  # an up within this of the table's nominal (or of its opposite) settles a sign
+
+
+def _angle_deg(u, v) -> float:
+    return math.degrees(math.acos(float(np.clip(np.asarray(u) @ np.asarray(v), -1.0, 1.0))))
+
+
+def _sign_against(up: np.ndarray, nominal: np.ndarray, what: str) -> bool:
+    """True when ``up`` points opposite to the table's nominal up, False when along it; neither within
+    ``CONVENTION_MAX_DEG`` refuses (the camera was not upright and level, or ``--table-up`` is wrong)."""
+    angle = _angle_deg(up, nominal)
+    if angle <= CONVENTION_MAX_DEG:
+        return False
+    if angle >= 180.0 - CONVENTION_MAX_DEG:
+        return True
+    raise ValueError(f"{what} is {angle:.1f} deg from the table's nominal up {nominal.tolist()}: neither along it nor "
+                     f"opposite (within {CONVENTION_MAX_DEG} deg) -- was the camera upright and level, is --table-up "
+                     f"right?")
 
 
 def _integral(y: np.ndarray, t: np.ndarray) -> np.ndarray:
@@ -93,7 +118,7 @@ def _window(t, a, b, *, side: str, trim_s: float, window_s: float) -> np.ndarray
 
 def fit_turns(path, turns: list[tuple[bool, int]], *, residual_deg=None, align_sigma_deg: float = ALIGN_SIGMA_DEG,
               still_dps: float = STILL_DPS, min_still_s: float = MIN_STILL_S, trim_s: float = TRIM_S,
-              bias_window_s: float = BIAS_WINDOW_S, gap_s: float = GAP_S) -> dict:
+              bias_window_s: float = BIAS_WINDOW_S, gap_s: float = GAP_S, table_up=TABLE_UP) -> dict:
     from forklift_core.sensors.imu_mount import off_axis_rate, spin_check, up_from_gravity
     from forklift_core.sensors.imu_record import load_imu_arrays
 
@@ -115,6 +140,12 @@ def fit_turns(path, turns: list[tuple[bool, int]], *, residual_deg=None, align_s
         idx = np.floor(a.accel_t_s[sel]).astype(int)
         means = np.array([a.accel[sel][idx == k].mean(axis=0) for k in np.unique(idx)])
         up_g = up_from_gravity(means)
+    nominal = np.asarray(table_up, float) / np.linalg.norm(table_up)
+    accel_reversed = None
+    if up_g is not None:
+        accel_reversed = _sign_against(up_g, nominal, "the standstills' gravity up")
+        if accel_reversed:
+            up_g = -up_g
     per, vectors = [], []
     for i, ((ccw, laps), (s, e)) in enumerate(zip(turns, spans, strict=True)):
         wb = _window(t, *stills[i], side="before", trim_s=trim_s, window_s=bias_window_s)
@@ -139,6 +170,7 @@ def fit_turns(path, turns: list[tuple[bool, int]], *, residual_deg=None, align_s
         per.append(rec)
     axis = np.sum(vectors, axis=0)
     axis /= np.linalg.norm(axis)
+    turns_reversed = _sign_against(axis, nominal, "the turns' axis")
     sig_align = math.radians(align_sigma_deg)
     for rec in per:
         angle = float(_integral(rec["_w"] @ axis, rec["_t"]))
@@ -168,8 +200,10 @@ def fit_turns(path, turns: list[tuple[bool, int]], *, residual_deg=None, align_s
             "consistent": consistent,
             "align_sigma_deg": align_sigma_deg, "up_turns": axis.tolist(),
             "up_gravity": None if up_g is None else up_g.tolist(),
-            "angle_turns_gravity_deg": None if up_g is None else math.degrees(
-                math.acos(float(np.clip(axis @ up_g, -1.0, 1.0)))),
+            "angle_turns_gravity_deg": None if up_g is None else _angle_deg(axis, up_g),
+            "table_up": nominal.tolist(), "angle_turns_table_deg": _angle_deg(axis, nominal),
+            "angle_gravity_table_deg": None if up_g is None else _angle_deg(up_g, nominal),
+            "accel_reversed": accel_reversed, "turns_axis_reversed": turns_reversed,
             "per_turn": per, "standstills_s": [[float(t[s]), float(t[e - 1])] for s, e in stills],
             "time_source": a.time_source, "header": a.header,
             "settings": {"still_dps": still_dps, "min_still_s": min_still_s, "trim_s": trim_s,
@@ -185,12 +219,15 @@ def main(argv=None) -> int:
     ap.add_argument("--align-sigma-deg", type=float, default=ALIGN_SIGMA_DEG)
     ap.add_argument("--min-still-s", type=float, default=MIN_STILL_S)
     ap.add_argument("--still-dps", type=float, default=STILL_DPS)
+    ap.add_argument("--table-up", default="0,-1,0",
+                    help="the IMU frame's up during the record (default: camera upright and level on the table)")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
     residual = None if not args.residual_deg else [float(v) for v in args.residual_deg.split(",")]
     try:
         out = fit_turns(args.record, parse_turns(args.turns), residual_deg=residual,
-                        align_sigma_deg=args.align_sigma_deg, min_still_s=args.min_still_s, still_dps=args.still_dps)
+                        align_sigma_deg=args.align_sigma_deg, min_still_s=args.min_still_s, still_dps=args.still_dps,
+                        table_up=[float(v) for v in args.table_up.split(",")])
     except ValueError as e:
         print(f"fit_gyro_turns: {e}", file=sys.stderr)
         return 1
@@ -199,7 +236,8 @@ def main(argv=None) -> int:
         print(f"{'ccw' if p['ccw'] else 'cw '} {p['laps']} laps: {p['angle_deg']:+.2f} deg, scale {p['scale']:+.5f} "
               f"(1 sigma {p['scale_sigma']:.5f}), sign ok {p.get('sign_matches_operator')}", file=sys.stderr)
     print(f"scale {out['scale']:+.5f} +- {out['scale_sigma']:.5f}, consistent {out['consistent']}, axis vs gravity "
-          f"{out['angle_turns_gravity_deg']} deg", file=sys.stderr)
+          f"{out['angle_turns_gravity_deg']} deg, accelerometer reversed {out['accel_reversed']}, turns' axis "
+          f"reversed {out['turns_axis_reversed']}", file=sys.stderr)
     return 0
 
 

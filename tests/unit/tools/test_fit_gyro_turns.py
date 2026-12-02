@@ -31,7 +31,7 @@ def _profile(laps, *, peak_dps=60.0, ramp_s=2.0, pause_at=None, pause_s=0.0):
 
 
 def make_record(path, *, scale=0.012, laps=(3, 3), ccw=(True, False), still_s=25.0, extra_deg=(0.0, 0.0), seed=0,
-                up=(0.0, -1.0, 0.0), pause=True):
+                up=(0.0, -1.0, 0.0), pause=True, accel_sign=1.0):
     rng = np.random.default_rng(seed)
     up = np.asarray(up, float) / np.linalg.norm(up)
     rates = [np.zeros(int(still_s * FS))]
@@ -45,7 +45,7 @@ def make_record(path, *, scale=0.012, laps=(3, 3), ccw=(True, False), still_s=25
     meas = (1 + scale) * yaw[:, None] * up + bias + rng.normal(0, 0.012 * math.sqrt(FS), (n, 3))
     meas = np.round(meas / 0.1) * 0.1  # the D435i's 0.1 deg/s LSB
     gyro = np.radians(meas)
-    accel = G * up + rng.normal(0, 0.03, (n, 3))
+    accel = accel_sign * G * up + rng.normal(0, 0.03, (n, 3))  # +1: specific force (reads up at rest)
     lines = [{"t": "header", "schema": "imu_record/1", "host_clock": "monotonic", "host_boot_id": "b", "serial": "S1"}]
     for k in range(n):
         us = int(round(t[k] * 1e6))
@@ -95,6 +95,24 @@ def test_the_operator_direction_against_gravity_is_checked(tmp_path):
     rec = make_record(tmp_path / "r.jsonl", laps=(2,), ccw=(True,))
     out = ft.fit_turns(rec, ft.parse_turns("cw:2"))  # the operator wrote the wrong way
     assert out["per_turn"][0]["sign_matches_operator"] is False
+
+
+def test_an_accelerometer_reporting_the_gravity_vector_is_found_against_the_table_up(tmp_path):
+    plain = ft.fit_turns(make_record(tmp_path / "a.jsonl", laps=(2, 2)), ft.parse_turns("ccw:2,cw:2"))
+    assert plain["accel_reversed"] is False and plain["turns_axis_reversed"] is False
+    rev = ft.fit_turns(make_record(tmp_path / "b.jsonl", laps=(2, 2), accel_sign=-1.0), ft.parse_turns("ccw:2,cw:2"))
+    assert rev["accel_reversed"] is True and rev["turns_axis_reversed"] is False
+    assert all(p["sign_matches_operator"] for p in rev["per_turn"])  # checked against the corrected up
+    assert rev["angle_turns_gravity_deg"] < 1.0 and rev["angle_gravity_table_deg"] < 1.0
+
+
+def test_a_camera_neither_upright_nor_upside_down_is_refused(tmp_path):
+    tilted = (0.0, -math.cos(math.radians(60)), -math.sin(math.radians(60)))  # lens 60 deg towards the ceiling
+    rec = make_record(tmp_path / "r.jsonl", laps=(2,), ccw=(True,), up=tilted)
+    with pytest.raises(ValueError, match="neither along it nor opposite"):
+        ft.fit_turns(rec, ft.parse_turns("ccw:2"))
+    out = ft.fit_turns(rec, ft.parse_turns("ccw:2"), table_up=tilted)  # told how it stood
+    assert out["accel_reversed"] is False
 
 
 def test_turn_strings_are_parsed_and_bad_ones_refused():
