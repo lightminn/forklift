@@ -652,6 +652,18 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
         bool accepted = false;
         d->mt_bits[i] = 0;
         d->mt_fresh[i] = fresh;
+        bool jump_bypassed = false;
+        uint32_t gap_us = c->enc_gap_max_us;
+#if defined(FW_CORE_BENCH)
+        /* bench15: the run wheel (L or R) is not bounded by the plausibility check (DRIVE_BENCH_WHEEL_JUMP); its
+           reads must then come within DRIVE_BENCH_WHEEL_FOLD_US, or a 16-bit step could fold back unseen at the
+           sensor's rated speed -- a late success and a run of failed reads alike (Codex bench15 r1-r2 P2) */
+        jump_bypassed = bench_bypassed(d, DRIVE_BENCH_WHEEL_JUMP) &&
+                        (d->run_axis == DRIVE_CH_L || d->run_axis == DRIVE_CH_R) && mt_wheel(d->run_axis) == i;
+        if (jump_bypassed && gap_us > DRIVE_BENCH_WHEEL_FOLD_US) {
+            gap_us = DRIVE_BENCH_WHEEL_FOLD_US;
+        }
+#endif
         /* the read's own time on the 64-bit clock: its signed difference from the tick (decision 8) */
         int32_t off = (int32_t)(t32 - in->now_us);
         uint64_t t64 = off >= 0 ? d->time_us + (uint64_t)off
@@ -672,7 +684,7 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
                 d->wheel_grace[i] = false;
             }
         } else if (!fresh) {
-            if (!d->mt[i].lost && (uint32_t)(t32 - wheel_enc_last_us(e)) > c->enc_gap_max_us) {
+            if (!d->mt[i].lost && (uint32_t)(t32 - wheel_enc_last_us(e)) > gap_us) {
                 loss = DRIVE_FAULT_ENCODER_GAP; /* at the first tick past the limit, without a new sample */
                 d->mt[i].lost = true;
             }
@@ -684,7 +696,7 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
         } else {
             uint32_t dt_us = t32 - wheel_enc_last_us(e);
             bool drop = false;
-            if (dt_us > c->enc_gap_max_us) {
+            if (dt_us > gap_us) {
                 if (!d->wheel_grace[i]) {
                     loss |= DRIVE_FAULT_ENCODER_GAP;
                 }
@@ -696,7 +708,7 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
                               (float)c->wheel[i].counts_per_rev / TWO_PI_F +
                           1.0f;
             int32_t step = wheel_enc_step(e, &c->wheel[i], hw);
-            if (!drop && fabsf((float)step) > limit) {
+            if (!drop && !jump_bypassed && fabsf((float)step) > limit) {
                 loss |= DRIVE_FAULT_ENCODER_JUMP(i);
                 drop = true;
             }
@@ -1949,7 +1961,8 @@ static uint8_t bench_set_check(const drive *d, const link_bench_set *b)
     if (b->run_id == 0 || (b->mode != DRIVE_BENCH_MODE_DUTY && b->mode != DRIVE_BENCH_MODE_HOLD) ||
         b->axis >= DRIVE_CH_COUNT ||
         (b->count_sign != 1 && b->count_sign != -1) || (b->bypass & ~DRIVE_BENCH_KNOWN) != 0 ||
-        (b->drv_cfg & ~DRIVE_BENCH_DRV_KNOWN) != 0) {
+        (b->drv_cfg & ~DRIVE_BENCH_DRV_KNOWN) != 0 ||
+        ((b->bypass & DRIVE_BENCH_WHEEL_JUMP) != 0u && b->axis != DRIVE_CH_L && b->axis != DRIVE_CH_R)) {
         return DRIVE_REJECT_BAD_VALUE;
     }
     /* the source and axis pairs (bench8, plan 4.5 decision 3): KTH on M or H, MT on L or R */
@@ -1960,6 +1973,9 @@ static uint8_t bench_set_check(const drive *d, const link_bench_set *b)
     }
     if (b->stop_counts != 0 && (b->source == DRIVE_BENCH_SOURCE_NONE || b->stop_counts == INT32_MIN)) {
         return DRIVE_REJECT_BAD_VALUE;
+    }
+    if (b->current_limit_ma > 20000u || (b->mode == DRIVE_BENCH_MODE_HOLD && b->current_limit_ma != 0u)) {
+        return DRIVE_REJECT_BAD_VALUE; /* bench16: a duty run's limit; a hold has its own in BENCH_HOLD (8.15) */
     }
     if (b->mode == DRIVE_BENCH_MODE_HOLD && (b->source == DRIVE_BENCH_SOURCE_NONE || b->stop_counts != 0)) {
         return DRIVE_REJECT_BAD_VALUE; /* hold: a measured source, no distance (plan 4.3 decision 3) */
@@ -2048,6 +2064,10 @@ static void handle_bench_arm(drive *d, const link_msg *m)
     d->run_bypass = d->bset.bypass;
     d->bench_drv_report = (d->bset.bypass & DRIVE_BENCH_DRIVER_FAULT) != 0u; /* bench11: until the next ARM */
     d->run_drv_cfg = d->bset.drv_cfg; /* bench14 */
+    d->run_ilim_ma = d->bset.current_limit_ma; /* bench16 */
+    d->run_ilim = (bench_ilim){0};
+    d->run_ilim_applied = 0.0f;
+    d->run_ilim_clamped = false;
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         d->run_duty_max_e4[ch] = d->bset.duty_max_e4[ch];
         d->run_time_ms[ch] = d->bset.time_ms[ch];
@@ -2238,6 +2258,10 @@ void drive_fill_bench_state(const drive *d, link_bench_state *s)
     s->run_flags |= d->res_flags;
     s->mcu_bypass = (uint8_t)(d->run_active ? d->run_bypass : 0u);
     s->drive = (uint8_t)((d->run_drive & 0x03u) | ((d->run_mode & 0x03u) << 4));
+    bool clamped = d->run_mode == DRIVE_BENCH_MODE_HOLD ? d->hold_started && d->hold.ilim_clamped : d->run_ilim_clamped;
+    if (d->run_active && d->mode == DRIVE_MODE_ARMED && d->run_drive == DRIVE_BENCH_RUN_DRIVING && clamped) {
+        s->drive |= DRIVE_BENCH_DRIVE_ILIM; /* bench16 */
+    }
     s->conn_gen = d->conn_gen;
     s->result_axis = d->res_axis;
     s->result_source = d->res_source;
@@ -2332,6 +2356,49 @@ static bool channel_safe_drvoff(const drive *d, int ch)
 /* Commission build (design 3): the picked axis gets the open-loop duty (wheels through the
    slew), the others sit at their safe output; STOPPING holds every duty at 0 with the outputs
    on. The time limit runs while any applied duty is non-zero. */
+/* bench15: a wheel's started hold with its own slew owns the duty's rate. The hold already slews its output
+   (bench_hold_control_i) and cuts it at once on a lost count or its current limit; the wheels' 2.0 duty/s here on
+   top held a freed shaft driven past the target (the stiction model cycled at 2/s, Codex bench15 r3 P2) and slowed
+   the current limit's cut. A hold with slew 0 keeps the wheels' limit on the way up only: its cuts (the current
+   limit, a lost count, the deadband) still go through at once (Codex bench15 r4 P2). 0: not a started wheel hold;
+   1: its own slew; 2: slew 0. */
+static int hold_owns_slew(const drive *d, int ch)
+{
+#if defined(FW_CORE_BENCH)
+    if (!(BENCH(d->cfg) && d->run_active && d->run_mode == DRIVE_BENCH_MODE_HOLD && d->mode == DRIVE_MODE_ARMED &&
+          d->run_drive == DRIVE_BENCH_RUN_DRIVING && d->hold_started && ch == (int)d->run_axis)) {
+        return 0;
+    }
+    return d->hold.cfg.slew_e4_per_s != 0u ? 1 : 2;
+#else
+    (void)d;
+    (void)ch;
+    return 0;
+#endif
+}
+
+/* bench16: a duty run's own current limit (BENCH_SET.current_limit_ma) on its axis -- the output magnitude allowed
+   this tick, or a negative value with none (a hold has its own, 8.15; the commission build has none) */
+static float run_ilim_cap(drive *d, int ch, float dt)
+{
+#if defined(FW_CORE_BENCH)
+    if (BENCH(d->cfg) && d->run_active && d->run_mode == DRIVE_BENCH_MODE_DUTY && d->mode == DRIVE_MODE_ARMED &&
+        d->run_ilim_ma != 0u && ch == (int)d->run_axis) {
+        float cap_max = (float)d->run_duty_max_e4[ch] / 10000.0f;
+        /* the first cut's base: the output the HAL reports active (a reversal's brake reads 0), else the core's last
+           (Codex bench16 r1 P2) */
+        float base = d->pwm_reported ? fabsf((float)d->pwm_applied[ch] / 10000.0f) : d->run_ilim_applied;
+        return bench_ilim_cap(&d->run_ilim, base, d->adc_valid ? d->current_a[ch] : 0.0f,
+                              (float)d->run_ilim_ma / 1000.0f, cap_max, dt);
+    }
+#else
+    (void)d;
+    (void)ch;
+    (void)dt;
+#endif
+    return -1.0f;
+}
+
 static void commission_outputs(drive *d, drive_outputs *o, float dt)
 {
     const drive_config *c = d->cfg;
@@ -2365,12 +2432,28 @@ static void commission_outputs(drive *d, drive_outputs *o, float dt)
             hold_commission(d); /* past the limit by whatever path: zero and hold */
         }
         float u = d->mode == DRIVE_MODE_ARMED && !over ? d->cm_duty : 0.0f;
+        float icap = over ? -1.0f : run_ilim_cap(d, ch, dt);
+        bool limited = icap >= 0.0f && fabsf(u) > icap;
+        if (limited) {
+            u = u > 0.0f ? icap : -icap; /* bench16: the duty run's current limit */
+        }
         if (ch < 2) {
-            float lo, hi;
-            slew_range(d->wheel_duty[ch], c->wheel_duty_slew_per_s * dt, 1.0f, &lo, &hi);
-            u = clamp_to(u, lo, hi);
+            int own = over || d->mode != DRIVE_MODE_ARMED ? 0 : hold_owns_slew(d, ch);
+            /* a cut by a slew-0 hold or by the duty run's current limit goes through at once (Codex bench15 r4 P2) */
+            bool cut = (own == 2 || limited) && fabsf(u) <= fabsf(d->wheel_duty[ch]) && u * d->wheel_duty[ch] >= 0.0f;
+            if (own != 1 && !cut) {
+                float lo, hi;
+                slew_range(d->wheel_duty[ch], c->wheel_duty_slew_per_s * dt, 1.0f, &lo, &hi);
+                u = clamp_to(u, lo, hi);
+            }
             d->wheel_duty[ch] = u;
         }
+#if defined(FW_CORE_BENCH)
+        if (icap >= 0.0f) {
+            d->run_ilim_applied = u;
+            d->run_ilim_clamped = limited;
+        }
+#endif
         o->duty[ch] = (float)c->duty_sign[ch] * u;
         any = any || u != 0.0f;
     }
@@ -2430,8 +2513,11 @@ void drive_finish(drive *d, drive_outputs *out)
                 /* a failed read gives no output and no state update (plan 4.5 decision 6) */
                 usable = usable && d->wheel_based[mt_wheel(d->run_axis)] && (bits & BENCH_KTH_TRUSTED);
             }
-            d->cm_duty = bench_hold_control(&d->hold, usable, (bits & BENCH_KTH_TRUSTED) != 0, k->trust_cum,
-                                            k->trust_t, dt);
+            if (d->run_axis < 2) {
+                bench_hold_note_applied(&d->hold, d->wheel_duty[d->run_axis]); /* a slew-0 hold: the wheels' slew */
+            }
+            d->cm_duty = bench_hold_control_i(&d->hold, usable, (bits & BENCH_KTH_TRUSTED) != 0, k->trust_cum,
+                                              k->trust_t, dt, d->adc_valid ? d->current_a[d->run_axis] : 0.0f);
         }
 #endif
         commission_outputs(d, &o, dt);

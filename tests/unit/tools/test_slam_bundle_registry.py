@@ -454,3 +454,13 @@ def test_a_scene_row_without_its_scene_hash_stays_an_error():
     book = {"bundles": [{"name": "line_m", "scen_sha256": "s" * 64, "encoder_model": "team_spec_quantized"}]}
     with pytest.raises(KeyError):
         reg.lookup(book, "s" * 64, "team_spec_quantized")
+
+
+def test_a_gyro_heading_survey_is_not_an_operating_bundle():
+    """Gyro plan v5 A5 (Codex P2): rows are keyed by scene and encoder model, and the console runs the steering heading;
+    a gyro survey (the C-a comparison) would replace its scene's steering row."""
+    for extra in ({"odometry_heading": "gyro"}, {"gyro_model": "config/gyro_model_d435i_static_20261023.yaml"}):
+        m = _manifest()
+        m["run"]["arguments"].update(extra)
+        with pytest.raises(ValueError, match="gyro"):
+            reg.entry(m, _report(), folder="f", start=[0, 0, 0], name="line_m")

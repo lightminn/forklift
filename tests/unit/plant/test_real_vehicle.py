@@ -41,6 +41,7 @@ def mapping(**over):
         "steering_control": {"steering_rate_rad_s": 1.0, "creep_threshold_rad": 0.05, "presteer_threshold_rad": 0.02,
                              "straight_threshold_rad": 0.01, "provenance": PROV},
         "teleop_speed_limit": {"mps": 0.2, "provenance": PROV},
+        "encoder_jump_limit": {side: {"rad_s": 21.3, "provenance": PROV} for side in ("left", "right")},
     }
     data.update(over)
     return data
@@ -98,6 +99,16 @@ def test_effective_radius_per_side_overrides_the_nominal():
     {"steering_map": {"kind": "table", "points": [[0.0, 0.0]], "provenance": PROV}},
     {"steering_map": {"kind": "spline", "provenance": PROV}},
     {"extra": 1},
+    {"encoder_jump_limit": {"left": {"rad_s": 21.3, "provenance": PROV},
+                            "right": {"rad_s": 8.0, "provenance": PROV}}},  # not above the operating limit
+    {"encoder_jump_limit": {"left": {"rad_s": float("inf"), "provenance": PROV},
+                            "right": {"rad_s": 21.3, "provenance": PROV}}},
+    {"encoder_jump_limit": {"left": {"rad_s": 21.3}, "right": {"rad_s": 21.3, "provenance": PROV}}},
+    {"encoder_jump_limit": {"left": {"rad_s": 21.3, "provenance": PROV}}},
+    {"encoder_jump_limit": {"rad_s": 21.3, "provenance": PROV}},  # one value for both: each side states its own
+    {"encoder_jump_limit": {side: {"rad_s": 200.0, "provenance": PROV} for side in ("left", "right")}},  # gap < 2 ms
+    {"encoder_jump_limit": {"left": {"rad_s": 21.3, "provenance": {**PROV, "measured": True}},
+                            "right": {"rad_s": 30.0, "provenance": PROV}}},  # unmeasured R not L's rate
 ])
 def test_malformed_configs_are_refused(bad):
     with pytest.raises(ValueError):
@@ -329,3 +340,83 @@ def test_an_encoder_continuity_cut_breaks_the_odometry_and_the_next_sample_reref
     re = odo.update(30_000, 1, 901_000, 901_000, 0.0)
     assert not re.integrated and re.reason == "rereference" and odo.pose == pose
     assert odo.update(40_000, 1, 902_000, 902_000, 0.0).integrated
+
+
+def test_the_encoder_jump_limit_is_the_bench_measurement_with_l_measured_and_r_taking_l():
+    """2026-12-02 bench (user via the lead): L duty 1.0 unloaded at 12 V, 199.9 motor rev/s at most; 13 V x 1.25."""
+    c = load_real_vehicle(VEHICLE_YAML)
+    assert c.enc_jump_rad_s == 21.3
+    assert c.enc_jump_rad_s == pytest.approx(199.9 * 13.0 / 12.0 * 2 * math.pi / 80.0 * 1.25, abs=0.05)
+    assert c.provenance["encoder_jump_limit.left"]["measured"] is True
+    right = c.provenance["encoder_jump_limit.right"]  # R is not measured: C12 asks for a lead exception
+    assert right["measured"] is False and "left_applied" in right["source"]
+    assert c.wheel_rate_limit_rad_s == 8.0  # the operating speed limit is apart from it
+
+
+def test_the_encoder_bound_stays_on_the_motor_shaft_rate_whatever_the_counts_say():
+    """The bound is a motor-shaft speed (216.6 rev/s at 13 V x 1.25, about 271 rev/s): a wheel_counts change at S2
+    must recompute encoder_jump_limit from it (Codex encoder-limit r1 P2-2, r5), so each side's figure is pinned as a
+    motor speed through its own gear ratio -- and the firmware's common bound (the larger side) covers both."""
+    import yaml
+
+    data = yaml.safe_load(VEHICLE_YAML.read_text())
+    c = load_real_vehicle(VEHICLE_YAML)
+    motor_rev_s = 216.6 * 1.25
+    for i, side in enumerate(("left", "right")):
+        rad_s = data["encoder_jump_limit"][side]["rad_s"]
+        gear = data["wheel_counts"][side]["gear_ratio"]  # the repository states it (a counts-only form fails here)
+        assert rad_s * gear / (2 * math.pi) == pytest.approx(motor_rev_s, rel=0.002)
+        assert c.enc_jump_rad_s * gear / (2 * math.pi) >= motor_rev_s * 0.998
+
+
+def test_the_larger_side_is_the_firmware_bound():
+    lr = {"left": {"rad_s": 21.3, "provenance": PROV}, "right": {"rad_s": 22.0, "provenance": PROV}}
+    assert real_vehicle_from_mapping(mapping(encoder_jump_limit=lr), CHASSIS).enc_jump_rad_s == 22.0
+
+
+def test_the_read_gap_limit_keeps_the_largest_step_unfolded():
+    """The firmware's fold check (drive_config_valid): gap x bound x counts/rev / 2pi <= 16383."""
+    c = load_real_vehicle(VEHICLE_YAML)
+    assert c.enc_gap_max_us == 14000
+    for jump in (9.0, 15.0, 21.3, 40.0, 70.0):
+        both = {side: {"rad_s": jump, "provenance": PROV} for side in ("left", "right")}
+        g = real_vehicle_from_mapping(mapping(encoder_jump_limit=both), CHASSIS)
+        steps = g.enc_gap_max_us * 1e-6 * jump * 327680.0 / (2 * math.pi)
+        assert steps <= 16000.0 and g.enc_gap_max_us % 1000 == 0 and 2000 <= g.enc_gap_max_us <= 20000
+    nine = {side: {"rad_s": 9.0, "provenance": PROV} for side in ("left", "right")}
+    slow = real_vehicle_from_mapping(mapping(encoder_jump_limit=nine), CHASSIS)
+    assert slow.enc_gap_max_us == 20000  # never above the earlier limit
+
+
+def test_the_encoder_jump_limit_is_in_the_calibration_id():
+    a = real_vehicle_from_mapping(mapping(), CHASSIS)
+    up = {side: {"rad_s": 21.4, "provenance": PROV} for side in ("left", "right")}
+    b = real_vehicle_from_mapping(mapping(encoder_jump_limit=up), CHASSIS)
+    assert a.calibration_id != b.calibration_id
+
+
+def test_an_unmeasured_side_takes_the_measured_sides_motor_shaft_rate_on_its_own_counts():
+    """Codex encoder-limit r3: R unmeasured with a gear ratio of its own (60 against L's 80) copies L's motor-shaft
+    rate, so its wheel figure is larger; L's wheel figure on R's counts is refused (it would bound R at 203 rev/s)."""
+    counts = {"left": {"motor_counts_per_rev": 4096, "gear_ratio": 80.0, "provenance": PROV},
+              "right": {"motor_counts_per_rev": 4096, "gear_ratio": 60.0, "provenance": PROV}}
+    left = {"rad_s": 21.3, "provenance": {**PROV, "measured": True}}
+    ok = real_vehicle_from_mapping(mapping(wheel_counts=counts, encoder_jump_limit={
+        "left": left, "right": {"rad_s": 28.4, "provenance": PROV}}), CHASSIS)
+    assert ok.enc_jump_rad_s == 28.4  # the larger side: the firmware's common bound covers both
+    with pytest.raises(ValueError, match="motor-shaft rate"):
+        real_vehicle_from_mapping(mapping(wheel_counts=counts, encoder_jump_limit={
+            "left": left, "right": {"rad_s": 21.3, "provenance": PROV}}), CHASSIS)
+
+
+def test_the_motor_shaft_speed_is_copied_whatever_each_sides_encoder_resolution():
+    """Codex encoder-limit r4: L 2048 counts x 80, R 4096 x 60 -- the same motor speed is rad_s x gear ratio."""
+    counts = {"left": {"motor_counts_per_rev": 2048, "gear_ratio": 80.0, "provenance": PROV},
+              "right": {"motor_counts_per_rev": 4096, "gear_ratio": 60.0, "provenance": PROV}}
+    left = {"rad_s": 42.6, "provenance": {**PROV, "measured": True}}
+    ok = real_vehicle_from_mapping(mapping(wheel_counts=counts, encoder_jump_limit={
+        "left": left, "right": {"rad_s": 56.8, "provenance": PROV}}), CHASSIS)
+    assert ok.enc_jump_rad_s == 56.8
+    with pytest.raises(ValueError, match="motor-shaft rate"):
+        real_vehicle_from_mapping(mapping(wheel_counts=counts, encoder_jump_limit={
+            "left": left, "right": {"rad_s": 28.4, "provenance": PROV}}), CHASSIS)
