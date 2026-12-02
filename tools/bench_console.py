@@ -859,8 +859,10 @@ class BenchConsole:
         if r.arm_ident is not None and (st.boot_id, st.arm_gen) == r.arm_ident:
             r.last_pair = bs.pair_of(st, bst)  # this arming's last pair, kept across a reopening (verdict 1)
             if r.ask.kind == "home" and st.mode == Mode.ARMED:
-                # the board's taken command on the lift, this arming's: the turn-round and the end wait for it
-                self._home_ctl(r).board_duty_e4 = int(st.duty_e4[r.ask.axis])
+                # the board's output on the lift, this arming's: the turn-round and the end wait for it -- none while
+                # this run's current limit holds it (the output is then not the request: Codex home r2 P2-1)
+                held = bst.run_id == r.run_id and bst.current_limited
+                self._home_ctl(r).board_duty_e4 = None if held else int(st.duty_e4[r.ask.axis])
             if (r.ask.kind == "home" and st.mode == Mode.ARMED and bst.run_id == r.run_id and bst.axis == r.ask.axis
                     and (bst.drive & 0x3) == int(BenchDriveState.DRIVING)):
                 # the homing reads this run's driving pairs only: the KTH count while VALID and whole, the lift's
@@ -1583,6 +1585,7 @@ class BenchConsole:
                 self._enter_stop(r, why, now)
                 return
             if c.finished:
+                c.host_finished = True  # the origin's clean end is this path only (Codex home r2 P1-2)
                 self._end(r, now)  # backed off and ramped down: the end zero
                 return
         v = self._window_out(r, self._driving(r, states))
@@ -2031,6 +2034,8 @@ class BenchConsole:
                                  cleanup_confirmed=r.cleanup_confirmed, last=p, record_errors=r.record_errors,
                                  unexpected_faults=tuple(faults), distance=r.ask.kind == "distance")
         result["verdict"] = {"run_cleanup": {**verdict, "labels": list(r.labels)}}
+        if r.ask.kind == "home":
+            result["home"] = self._home_result(r, result, verdict)
         result["record_errors"] = r.record_errors
         # the final row after the verdict, in one write; its own fate apart (plan 4.4 decision 4)
         complete = r.rec.final_row({**result, "t": "result"})
@@ -2050,6 +2055,24 @@ class BenchConsole:
         st = self.host.state
         if st is not None and st.mode in STOPPED and self.arbiter.mode == "STOPPED":
             self.arbiter.release_stop(now / 1e9, "bench_stop_confirmed")
+
+    @staticmethod
+    def _home_result(r: Run, result: dict, verdict: dict) -> dict:
+        """The homing's figures and origin (contract 8.18). The origin is the count the lift rests at after the run,
+        never the pressed bottom (Codex home design P2), and only after a clean end: the host ended the run itself on
+        ``finished`` (not its time, a STOP or an expiry -- r1 P1-2, r2 P1-2), the board's end zero confirmed, nothing
+        aborting or cutting it, the run's cleanup verdict passing (DISARMED at the last pair: an ESTOP while it
+        settles gives none) and nothing noted while it rested."""
+        rest = result.get("rest")
+        settled = rest is not None and rest.get("result") == "settled_at_100hz"
+        br = result.get("bench_result") or {}
+        c = r.home_ctl
+        clean = bool(c is not None and c.host_finished and result.get("closed") == "ended" and br.get("confirmed")
+                     and br.get("stop_reason") == "end_zero" and r.aborted is None and r.window_stop is None
+                     and not r.late_failures and verdict.get("ok") and r.rest_abort is None)
+        return {**(bh.HomeController(r.ask.home) if c is None else c).summary(
+            rest["cumulative"] if settled else None, clean_end=clean), "clean_end": clean,
+            "host_finished": bool(c is not None and c.host_finished), "settings": r.ask.home.record()}
 
     def _b2_verdicts(self, r: Run, p, closed: str, result_seen: bool) -> dict:
         """Verdicts 2 and 3 and the B2 labels from this run's own record (plan 4.4 decision 4): the pairs of this
@@ -2099,18 +2122,6 @@ class BenchConsole:
                 stop_reason=br.get("stop_reason"), confirm=br.get("distance_confirm", 0),
                 run_flags=br.get("run_flags", 0), stop_counts=a.bench.stop_counts,
                 distance_ref=br.get("distance_ref", 0), cut_position=br.get("cut_position", 0))
-        if a.kind == "home":
-            # the origin is the count the lift rests at after the run, never the pressed bottom (Codex home design P2)
-            rest = out["rest"]
-            settled = rest is not None and rest.get("result") == "settled_at_100hz"
-            # the origin needs the run's own clean end too: the board's end zero, nothing aborting or cutting it
-            # (Codex home r1 P1-2: a STOP or an expiry after the back-off settles somewhere, but not as homed)
-            clean = (closed == "ended" and br.get("confirmed") and br.get("stop_reason") == "end_zero"
-                     and r.aborted is None and r.window_stop is None and not r.late_failures)
-            c = r.home_ctl
-            out["home"] = {**(bh.HomeController(a.home) if c is None else c).summary(
-                rest["cumulative"] if settled else None, clean_end=bool(clean)), "clean_end": bool(clean),
-                "settings": a.home.record()}
         if a.kind == "measure" and br.get("confirmed"):
             out["measure"] = bs.measure_verdict(run_flags=br.get("run_flags", 0), distance_ref=br.get("distance_ref", 0),
                                                 cut_position=br.get("cut_position", 0))

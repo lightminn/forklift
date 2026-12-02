@@ -102,7 +102,8 @@ class HomeController:
     bottom_count: int | None = None
     backoff_end_count: int | None = None
     peak_current_a: float | None = None  # over the valid driving samples fed in
-    continuity_lost: bool = False  # a sample without a valid count after the bottom: no origin from this run
+    continuity_lost: bool = False  # a pair without a usable count after the bottom: no origin from this run
+    host_finished: bool = False  # the caller ended the run on ``finished`` (not by its time or a stop: r2 P1-2)
     count: int | None = None
     start_count: int | None = None  # the first valid count of the run
     start_t: float | None = None  # its board time
@@ -133,17 +134,18 @@ class HomeController:
         the lift's current, and whether the pair's raw frame was 0x0000. A 0x0000 frame is counted by the board
         under the bench's default kth_zero bypass, and a MISO stuck low reads as a count standing still (Codex home
         r1 P1-1): such a pair is no evidence -- the output is held, the bottom's window starts again, the back-off is
-        not judged on it -- but it does not break the count's continuity (the next non-zero frame re-anchors it). A
-        stuck 0x0000 therefore ends the run as lost feedback. A real stand-still exactly at raw angle 0 (1 in 4096)
-        reads the same and is reported as no bottom."""
+        not judged on it. On the way down it does not break the count's continuity (the bottom and the back-off are
+        counted after it); after the bottom it does: a stretch of 0x0000 the board re-anchors on may have hidden whole
+        turns of the back-off (Codex home r2 P1-1), so that run gives no origin. A stuck 0x0000 ends the run as lost
+        feedback. A real stand-still exactly at raw angle 0 (1 in 4096) reads the same and is reported as no bottom."""
         t = t_us / 1e6
         a = abs(float(current_a))  # every driving pair's current counts, a usable count or not (r1 P2-4)
         self.peak_current_a = a if self.peak_current_a is None else max(self.peak_current_a, a)
         if count is None or raw_zero:
             self._window = []
             self.count_invalid = True
-            if count is None and self.phase != "down":
-                self.continuity_lost = True
+            if self.phase != "down":
+                self.continuity_lost = True  # an unusable or 0x0000 pair after the bottom (r2 P1-1)
             return
         self.count_invalid = False
         self.ctl.sample(t_us, count, rx_s)
@@ -177,9 +179,11 @@ class HomeController:
         return self.count_invalid or self.ctl.stale(host_now_s)
 
     def _board_at_smallest(self) -> bool:
-        """The board shows the smallest step (or 0) on the side the output stood on: it took the ramp's end."""
+        """The board shows exactly the smallest step on the side the output stood on: it took the ramp's end. A 0 is
+        no evidence (the board's current limit may hold a larger request at 0 -- Codex home r2 P2-1), nor is a pair
+        with the current limit on (the caller leaves ``board_duty_e4`` None then)."""
         b = self.board_duty_e4
-        return b is not None and abs(b) <= 1 and b * self._out_dir >= 0
+        return b is not None and b == self._out_dir
 
     @property
     def dir(self) -> int:
@@ -211,7 +215,7 @@ class HomeController:
             if self.ctl._u <= 0.0:
                 if remaining_s <= bsp.END_MARGIN_S + 0.5:
                     self.phase = "stop"
-                elif self._board_at_smallest():
+                elif feedback_ok and self._board_at_smallest():  # never onto the new side on a stale count (r2 P2-2)
                     # the board took the old side's smallest step: now the other side, with a fresh PI, speed window
                     # and wrong-way watch (no speed from before the turn: Codex home r1 P2-2); its first step is the
                     # new side's smallest, held until its own speed is known
@@ -237,7 +241,7 @@ class HomeController:
         backed = self.backoff_end_count is not None
         up = -self.s.down_sign * self.s.count_sign  # the count's sign going up
         sank = (found and rest_count is not None
-                and up * bsp.counts_diff(rest_count, self.bottom_count) < self.s.backoff_counts // 2)
+                and 2 * up * bsp.counts_diff(rest_count, self.bottom_count) < self.s.backoff_counts)  # r2 P2-3
         origin = (rest_count if found and backed and clean_end and not self.continuity_lost and not sank
                   and not self.wrong_direction else None)
         if self.wrong_direction:

@@ -225,9 +225,52 @@ def test_a_stuck_0x0000_is_no_bottom_and_holds_the_output():
     assert max(d_at) <= max(abs(d) for t, d in duties if t < 0.5) + 1e-9  # held, never raised
 
 
-def test_a_single_0x0000_on_the_way_keeps_the_continuity():
-    h, _, pos = run(start=3000, zero=(1.30, 1.31))
+def test_a_single_0x0000_on_the_way_down_keeps_the_continuity():
+    h, _, pos = run(start=20_000, zero=(1.30, 1.31))
+    assert h.bottom_s is not None and h.bottom_s > 1.31
     assert h.summary(rest_count=int(round(pos)))["outcome"] == "homed"
+
+
+def test_a_0x0000_after_the_bottom_gives_no_origin():
+    # Codex home r2 P1-1: a stretch of 0x0000 the board re-anchors on may hide whole turns of the back-off
+    h, _, pos = run(start=3000, zero=(1.30, 1.31))
+    assert h.bottom_s is not None and h.bottom_s < 1.30
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "count_lost" and s["origin_count"] is None, s
+
+
+def test_a_board_at_0_or_on_its_current_limit_is_no_turn_round_evidence():
+    # Codex home r2 P2-1: the board's current limit may hold a larger request at 0
+    h = bh.HomeController(bh.HomeSettings())
+    h.phase, h.bottom_count, h.count = "turn", 0, 0
+    h.ctl._u = 0.0
+    for e4 in (0, None, -2, 1):
+        h.board_duty_e4 = e4
+        h.step(0.0, 5.0)
+        assert h.phase == "turn", e4
+    h.board_duty_e4 = -1
+    h.step(0.01, 5.0)
+    assert h.phase == "backoff"
+
+
+def test_the_turn_round_waits_for_a_usable_count():
+    # Codex home r2 P2-2: the newest pair 0x0000 -- the old side's -1 held, never the new side's +1
+    h = bh.HomeController(bh.HomeSettings())
+    h.phase, h.bottom_count, h.count = "turn", 0, 0
+    h.ctl._u = 0.0
+    h.board_duty_e4 = -1
+    h.sample(10_000, 0, 1.0, rx_s=0.01, raw_zero=True)
+    for i in range(3):
+        h.step(0.01 * i, 5.0, feedback_ok=not h.stale(0.01 * i))
+        assert h.phase == "turn" and h.dir == -1
+
+
+def test_a_one_count_back_off_that_settles_on_the_bottom_sank_back():
+    # Codex home r2 P2-3: half of a 1-count back-off is not 0
+    h = bh.HomeController(bh.HomeSettings(backoff_turns=1 / 4096))
+    h.bottom_count, h.backoff_end_count = 100, 101
+    assert h.summary(rest_count=100)["outcome"] == "sank_back"
+    assert h.summary(rest_count=101)["outcome"] == "homed"
 
 
 def test_an_invalid_pair_holds_the_output_at_once():

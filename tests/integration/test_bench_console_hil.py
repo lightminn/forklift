@@ -973,3 +973,20 @@ def test_a_homing_turns_round_on_the_board_without_a_zero_and_reports_its_figure
     # the board took every command: no refusal echoed while driving
     refusals = [r for r in rows if r.get("t") == "state" and r.get("reject_reason") not in (None, "NONE")]
     assert not refusals, refusals[:3]
+
+
+def test_a_homing_the_host_ends_by_its_time_gives_no_origin(rig, monkeypatch):
+    """Codex home r2 P1-2: backed off but the host never saw its finish (the last smallest step's pair lost, here
+    ``finished`` held false) -- the host's own time ends it with a clean-looking end zero on the board; still no
+    origin, because the host did not end it on its finish."""
+    bh = _homing_by_time(monkeypatch)
+    monkeypatch.setattr(bh.HomeController, "finished", property(lambda self: False))
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=3.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    res = b.results[-1]
+    h = res["home"]
+    assert h["bottom_found"] and h["backoff_end_count"] is not None, h
+    assert not h["host_finished"] and not h["clean_end"] and h["origin_count"] is None, h
+    assert h["outcome"] == "ended_early", h
