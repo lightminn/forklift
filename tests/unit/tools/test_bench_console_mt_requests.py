@@ -155,10 +155,10 @@ def test_hold_defaults_follow_the_axis_shaft():
     """2026-12-02: the motor-shaft axes (L/R MT, H KTH) get gains sized for a motor turn; M (output-shaft KTH) keeps
     its tuned ones -- the M gains ran the L motor into a +/-14,000-count cycle (hold_L_212527)."""
     lh = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here"}).bench.hold
-    assert (lh.kp, lh.ki, lh.kd, lh.deadband, lh.min_duty, lh.slew) == (0.004, 0.0, 0.0, 250, 0.04, 2.0)
+    assert (lh.kp, lh.ki, lh.kd, lh.deadband, lh.min_duty, lh.slew) == (0.006, 0.05, 0.0, 250, 0.05, 6.0)
     mh = ask(axis="M", source="kth", mode="hold", seconds=5.0, hold={"target": "here"}).bench.hold
     assert (mh.kp, mh.deadband, mh.min_duty, mh.slew) == (0.5, 30, 0.12, 1.0)
     hh = ask(axis="H", source="kth", mode="hold", seconds=5.0, hold={"target": "here"}).bench.hold
-    assert (hh.kp, hh.deadband, hh.min_duty, hh.slew) == (0.004, 250, 0.04, 2.0)
+    assert (hh.kp, hh.deadband, hh.min_duty, hh.slew) == (0.006, 250, 0.05, 6.0)
     typed = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here", "kp": 0.01, "deadband": 100}).bench.hold
-    assert (typed.kp, typed.deadband, typed.min_duty) == (0.01, 100, 0.04)  # a typed gain wins, the rest the axis's
+    assert (typed.kp, typed.deadband, typed.min_duty) == (0.01, 100, 0.05)  # a typed gain wins, the rest the axis's
