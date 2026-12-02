@@ -66,8 +66,11 @@ def test_the_options_exclude_each_other(kw, words):
 
 
 def test_the_encoder_bypass_with_a_feedback_run():
-    assert "needs its encoder checks" in refused(stop_counts=2000, count_sign=1, bypass="enc_stuck")
-    assert "needs its encoder checks" in refused(hold="here", duty=0.15, seconds=2.0, count_sign=1, bypass="enc_polarity")
+    assert "needs its polarity check" in refused(stop_counts=2000, count_sign=1, bypass="enc_polarity")
+    assert "needs its polarity check" in refused(hold="here", duty=0.15, seconds=2.0, count_sign=1, bypass="enc_polarity")
+    # the stuck watch may go on a feedback run (lead 2026-12-02: a hand-held hold ended as ENCODER_STUCK_L)
+    bringup._check_commission_args(args(stop_counts=2000, count_sign=1, bypass="enc_stuck"))
+    bringup._check_commission_args(args(hold="here", duty=0.15, seconds=2.0, count_sign=1, bypass="enc_stuck"))
     # a measuring run may bypass them, as a duty run does (plan 2: only the feedback runs need the detection)
     bringup._check_commission_args(args(measure=True, count_sign=1, bypass="enc_stuck"))
 

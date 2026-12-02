@@ -86,6 +86,7 @@ typedef struct {
     uint32_t time_ms[4];
     int32_t stop_counts;
     uint8_t drv_cfg; /* bench14: the drivers' fault handling for this run (DRIVE_BENCH_DRV_*), appended */
+    uint16_t current_limit_ma; /* bench16: a duty run's own current limit, mA (0: none; a hold's is BENCH_HOLD's) */
 } link_bench_set;
 
 typedef struct {
@@ -111,6 +112,9 @@ typedef struct {
     /* bench12 (user 2026-11-30): the most the hold's output may change in a second, duty e4/s (0: no limit) -- a step
        of the controller's output reset the Jetson through the mainboard's 19 V */
     uint16_t slew_e4_per_s;
+    /* bench15 (user 2026-12-02): the hold's own current limit, mA (0: none) -- a held shaft at cap 0.15 and slew 6.7
+       V/us passed the 5 A overcurrent latch in 0.37 s (hold_L_20261202_212607); the output is cut below this first */
+    uint16_t current_limit_ma;
 } link_bench_hold;
 
 /* Sent right after its STATE (header seq pair_seq), as one write. Ages in ms, 0xFFFF = none yet. */

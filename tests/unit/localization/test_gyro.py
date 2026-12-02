@@ -345,3 +345,26 @@ def test_a_first_bias_after_the_limit_is_late_as_none_is():
     assert G.first_bias_late(state, 60.0 + 1 / 120)  # taken on the tick past the limit
     state.update(first_bias_s=60.0)
     assert not G.first_bias_late(state, 75.0)
+
+
+def test_the_launcher_record_hashes_the_model_as_the_runner_does_and_reads_the_layer_as_yaml(tmp_path):
+    """Gyro plan v5 A5 (Codex P2/P3): a CRLF model file keeps the runner's hash; a quoted age path still reads."""
+    import hashlib
+    from pathlib import Path as P
+
+    root = P(__file__).resolve().parents[3]
+    model = (root / "config/gyro_model_d435i_static_20261023.yaml").read_text()
+    (tmp_path / "m.yaml").write_bytes(model.replace("\n", "\r\n").encode())
+    (tmp_path / "age.json").write_text("{}")
+    (tmp_path / "layer.yaml").write_text('grid: {}\nodometry_age : "age.json"\n')
+    rec = G.launcher_record(tmp_path, "m.yaml", "layer.yaml")
+    assert rec["GYRO_MODEL_SHA256"] == G.GyroModel.load(tmp_path / "m.yaml")[1]
+    assert rec["GYRO_MODEL_SHA256"] != hashlib.sha256((tmp_path / "m.yaml").read_bytes()).hexdigest()
+    assert rec["GYRO_AGE"] == "age.json"
+    assert rec["GYRO_AGE_SHA256"] == hashlib.sha256(b"{}").hexdigest()
+    assert rec["GYRO_LAYER_SHA256"] == hashlib.sha256((tmp_path / "layer.yaml").read_bytes()).hexdigest()
+    (tmp_path / "bare.yaml").write_text("grid: {}\n")
+    (tmp_path / "gone.yaml").write_text("odometry_age: nowhere.json\n")
+    for bad in ("bare.yaml", "gone.yaml"):
+        with pytest.raises(ValueError, match="odometry_age"):
+            G.launcher_record(tmp_path, "m.yaml", bad)

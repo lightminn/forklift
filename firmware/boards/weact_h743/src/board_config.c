@@ -123,11 +123,13 @@ static drive_config make(void)
     c.bench_build = false;
 #endif
     c.wheel_duty_slew_per_s = 2.0f; /* S1/S3 실측 대기 */
-    /* Encoder fault detection (plan 3.3), all S3/S4 실측 대기. The gap limit keeps the largest
-       real step unambiguous: 0.02 s x 15 rad/s x 327680 / 2pi = 15645 <= 16383. */
-    c.enc_gap_max_us = 20000;
-    c.enc_phys_max_rad_s = 15.0f;
-    c.enc_jump_rad_s = FW_MAX_WHEEL_RAD_S * 1.5f;
+    /* Encoder fault detection (plan 3.3). The jump bound and the physical maximum are vehicle.yaml's
+       encoder_jump_limit (2026-12-02 bench: L duty 1.0 unloaded, 13 V equivalent x 1.25); the gap limit
+       is derived so the largest real step inside it stays unambiguous: 0.014 s x 21.3 rad/s x 327680 / 2pi
+       = 15551 <= 16383 (the 15 rad/s / 20 ms pair was under the measured 15.7 rad/s). */
+    c.enc_gap_max_us = FW_ENC_GAP_MAX_US;
+    c.enc_phys_max_rad_s = FW_ENC_JUMP_RAD_S;
+    c.enc_jump_rad_s = FW_ENC_JUMP_RAD_S;
     c.enc_stuck_duty = 0.1f;
     c.enc_stuck_ms = 200;
     c.enc_stuck_counts = 50;
