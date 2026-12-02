@@ -212,6 +212,7 @@ def fit_turns(path, turns: list[tuple[bool, int]], *, residual_deg=None, align_s
             "accel_reversed": accel_reversed, "turns_axis_reversed": turns_reversed,
             "per_turn": per, "standstills_s": [[float(t[s]), float(t[e - 1])] for s, e in stills],
             "time_source": a.time_source, "header": a.header,
+            "closed": bool(a.footer is not None and not a.rows_after_footer),
             "settings": {"still_dps": still_dps, "min_still_s": min_still_s, "trim_s": trim_s,
                          "bias_window_s": bias_window_s, "gap_s": gap_s}}
 
@@ -239,12 +240,21 @@ def main(argv=None) -> int:
         print(f"fit_gyro_turns: {e}", file=sys.stderr)
         return 1
     args.out.write_text(json.dumps(out, indent=1, allow_nan=False))
+    try:  # the same acceptance the model fit applies (gyro plan 9.2), here at the table so a refusal can be re-taken
+        from tools.fit_gyro_static import check_turns
+    except ImportError:  # run as a script: tools/ is the path
+        from fit_gyro_static import check_turns
+    refused = check_turns(out, None)
     for p in out["per_turn"]:
         print(f"{'ccw' if p['ccw'] else 'cw '} {p['laps']} laps: {p['angle_deg']:+.2f} deg, scale {p['scale']:+.5f} "
               f"(1 sigma {p['scale_sigma']:.5f}), sign ok {p.get('sign_matches_operator')}", file=sys.stderr)
     print(f"scale {out['scale']:+.5f} +- {out['scale_sigma']:.5f}, consistent {out['consistent']}, axis vs gravity "
           f"{out['angle_turns_gravity_deg']} deg, accelerometer reversed {out['accel_reversed']}, turns' axis "
           f"reversed {out['turns_axis_reversed']}", file=sys.stderr)
+    if refused:
+        print("REFUSED (take the turns again, once): " + "; ".join(refused), file=sys.stderr)
+        return 1
+    print("ACCEPTED", file=sys.stderr)
     return 0
 
 

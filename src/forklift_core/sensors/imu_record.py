@@ -153,6 +153,7 @@ class ImuArrays:
     repeats: dict  # stream -> samples dropped as a repeated device time
     segments: dict = field(default_factory=dict)  # stream -> continuous device/host ranges (1 = one clean clock)
     max_gap_s: dict = field(default_factory=dict)  # stream -> the longest step between device times after sorting
+    rows_after_footer: int = 0  # imu or temp rows after the footer (two records in one file, or an append)
 
 
 def _device_us(dev: list, ts_ms: list, doms: list, stream: str) -> tuple[np.ndarray, str]:
@@ -193,12 +194,15 @@ def load_imu_arrays(path) -> ImuArrays:
     boots: set = set()
     cols = {s: {"dev": [], "ts": [], "dom": [], "host": [], "xyz": []} for s in STREAMS}
     temp_rows = []
+    after_footer = 0
     with open(path, encoding="utf-8") as fh:
         for line in fh:
             if not line.strip():
                 continue
             r = json.loads(line)
             t = r.get("t")
+            if footer is not None and t in ("imu", "temp"):
+                after_footer += 1
             if t == "imu":
                 c = cols.get(r.get("s"))
                 if c is None:
@@ -252,4 +256,4 @@ def load_imu_arrays(path) -> ImuArrays:
     temp_t = np.asarray([(int(r["host_ns"]) * 1e-3 - host_minus_dev - t0) * 1e-6 for r in temp_rows], float)
     temps = {n: np.asarray([float(r[n]) if r.get(n) is not None else np.nan for r in temp_rows], float) for n in names}
     return ImuArrays(head or {}, profile, footer, (out["g"][0] - t0) * 1e-6, out["g"][1], (out["a"][0] - t0) * 1e-6,
-                     out["a"][1], temp_t, temps, source, repeats, segments, gaps)
+                     out["a"][1], temp_t, temps, source, repeats, segments, gaps, after_footer)

@@ -38,7 +38,7 @@ case "${1:-}" in
     [[ "$secs" =~ ^[0-9]+$ ]] || { echo "SECONDS must be a whole number >= 1830"; exit 2; }
     secs=$((10#$secs))
     (( secs >= 1830 )) || { echo "SECONDS must be a whole number >= 1830"; exit 2; }
-    jsync
+    # no jsync here: prep synced the code while the camera cooled, and the cold start waits on nothing
     jssh "cd ~/forklift && test ! -e $REMOTE/static.jsonl" || { echo "$REMOTE/static.jsonl exists on the Jetson: not overwritten"; exit 2; }
     # setsid + nohup: the record keeps going if the Wi-Fi ssh drops; stdin from /dev/null. Only the recorder goes to the
     # background; the pid is kept and the start is confirmed 8 s later (alive, the file growing).

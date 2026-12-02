@@ -126,37 +126,67 @@ def warm_up(t: np.ndarray, rate: np.ndarray, *, settled_from_s: float = SETTLED_
             "minute_means_dps": [[e, m] for e, m in means]}
 
 
-def warm_up_exponential(t: np.ndarray, rate: np.ndarray, *, minute_s: float = 60.0) -> dict:
-    """The warm-up as b(t) = settled + A exp(-t / tau), least squares on the minute means: a grid over tau (30 s to
-    the record length), the linear pair (settled, A) solved at each tau. The steepest change of the bias is at the
-    cold start, |A| / tau deg/s per s."""
-    t = np.asarray(t, float) - float(t[0])
-    rate = np.asarray(rate, float)
-    edges = np.arange(0.0, t[-1] + minute_s, minute_s)
+def _bin_means(t: np.ndarray, rate: np.ndarray, bin_s: float) -> tuple[np.ndarray, np.ndarray]:
+    edges = np.arange(0.0, t[-1] + bin_s, bin_s)
     mids, means = [], []
     for a, b in zip(edges[:-1], edges[1:], strict=False):
         sel = (t >= a) & (t < b)
         if sel.any():
             mids.append(float(np.mean(t[sel])))
             means.append(float(np.mean(rate[sel])))
-    mids, means = np.asarray(mids), np.asarray(means)
+    return np.asarray(mids), np.asarray(means)
+
+
+def _exp_grid(mids: np.ndarray, means: np.ndarray, tau_lo: float, tau_hi: float) -> tuple[float, float, float, float]:
     best = None
-    for tau in np.geomspace(30.0, max(float(t[-1]), 60.0), 400):
+    for tau in np.geomspace(tau_lo, tau_hi, 400):
         design = np.column_stack((np.ones_like(mids), np.exp(-mids / tau)))
         coef, *_ = np.linalg.lstsq(design, means, rcond=None)
         sse = float(np.sum((design @ coef - means) ** 2))
         if best is None or sse < best[0]:
             best = (sse, float(tau), float(coef[0]), float(coef[1]))
-    sse, tau, settled, amplitude = best
+    return best
+
+
+FINE_BIN_S = 5.0  # a warm-up faster than the minute means is fitted again on 5-s means, tau from 5 s
+
+
+def warm_up_exponential(t: np.ndarray, rate: np.ndarray, *, minute_s: float = 60.0) -> dict:
+    """The warm-up as b(t) = settled + A exp(-t / tau), least squares on the minute means: a grid over tau (30 s to
+    the record length), the linear pair (settled, A) solved at each tau. The steepest change of the bias is at the
+    cold start, |A| / tau deg/s per s.
+
+    The two ends of the grid are no fitted time constant and are handled apart (``kind``): tau on the lower end (a
+    transient faster than the minute means) is fitted again on ``FINE_BIN_S`` means from 5 s (``exponential_fine``;
+    still on its lower end, ``tau_at_edge``); tau on the upper end (a drift straight through the record) gives
+    ``linear``: the minute means' straight line, its slope and intercept, the trend the residual and the model use."""
+    t = np.asarray(t, float) - float(t[0])
+    rate = np.asarray(rate, float)
+    mids, means = _bin_means(t, rate, minute_s)
     grid_max = max(float(t[-1]), 60.0)
-    # a tau on the grid's edge is no fitted time constant: a drift straight through the record pins it at the record
-    # length (A then grows to match the slope), a step faster than the minute means pins it at 30 s. The record's
-    # straight-line slope over the minute means is kept beside it for the model's fallback.
-    slope = float(np.polyfit(mids, means, 1)[0]) if len(mids) >= 2 else 0.0
+    sse, tau, settled, amplitude = _exp_grid(mids, means, 30.0, grid_max)
+    kind, bins, edge = "exponential", minute_s, False
+    slope, intercept = (np.polyfit(mids, means, 1) if len(mids) >= 2 else (0.0, float(np.mean(means))))
+    if tau <= 31.0:
+        fm, fv = _bin_means(t, rate, FINE_BIN_S)
+        sse, tau, settled, amplitude = _exp_grid(fm, fv, FINE_BIN_S, grid_max)
+        kind, bins, edge, means = "exponential_fine", FINE_BIN_S, tau <= 1.03 * FINE_BIN_S, fv
+    elif tau >= 0.97 * grid_max:
+        kind, edge = "linear", True
+        sse = float(np.sum((means - (slope * mids + intercept)) ** 2))
     return {"settled_dps": settled, "amplitude_dps": amplitude, "tau_s": tau,
             "initial_slope_dps_per_s": abs(amplitude) / tau, "rms_residual_dps": math.sqrt(sse / len(means)),
-            "tau_at_edge": bool(tau >= 0.97 * grid_max or tau <= 31.0), "linear_slope_dps_per_s": slope,
-            "minutes": int(len(means))}
+            "kind": kind, "bin_s": bins, "tau_at_edge": bool(edge), "linear_slope_dps_per_s": float(slope),
+            "linear_intercept_dps": float(intercept), "minutes": int(len(mids))}
+
+
+def warm_up_trend(exp: dict, tt: np.ndarray) -> tuple[np.ndarray, float]:
+    """(the adopted warm-up's trend to take out of the rate, the settled bias) -- the same assumption the model uses:
+    the exponential's A exp(-t/tau) and its asymptote, or the straight line and its value at the record's end."""
+    if exp.get("kind") == "linear":
+        line = exp["linear_slope_dps_per_s"] * tt
+        return line, exp["linear_intercept_dps"] + exp["linear_slope_dps_per_s"] * float(tt[-1])
+    return exp["amplitude_dps"] * np.exp(-tt / exp["tau_s"]), exp["settled_dps"]
 
 
 def temperature_fit(t: np.ndarray, rate: np.ndarray, temp_t: np.ndarray, temp: np.ndarray, *,
@@ -242,12 +272,18 @@ def resolve_mount(up: dict, turns: dict | None, *, max_deg: float = MOUNT_MAX_DE
 REMOUNT_MAX_DEG = 1.0  # the camera back on its marks reads the same gravity within this, or the mount is refused
 
 
-def check_remount(up: dict, remount_path: Path, mount: dict, *, max_deg: float = REMOUNT_MAX_DEG) -> dict:
-    """The mount still holds after the camera came off for the table turns and went back: the remount record's gravity
-    up (same accelerometer, same sign convention) against the static record's. More than ``max_deg`` apart refuses."""
+def check_remount(up: dict, remount_path: Path, mount: dict, *, serial: str | None = None,
+                  max_deg: float = REMOUNT_MAX_DEG) -> dict:
+    """The mount still holds after the camera came off for the table turns and went back: the remount record (closed,
+    the same camera) and its gravity up (same accelerometer, same sign convention) against the static record's. More
+    than ``max_deg`` apart refuses."""
     from forklift_core.sensors.imu_record import load_imu_arrays
 
     a = load_imu_arrays(remount_path)
+    if a.footer is None or a.rows_after_footer:
+        raise ValueError(f"{remount_path}: the remount record did not close cleanly")
+    if serial and a.header.get("serial") != serial:
+        raise ValueError(f"{remount_path}: camera {a.header.get('serial')}, the static record's {serial}")
     if not len(a.accel):
         raise ValueError(f"{remount_path}: no accelerometer samples to compare the remount with")
     again = up_axis(a.accel_t_s, a.accel, nominal_pitch_rad=up["nominal_pitch_rad"])
@@ -259,6 +295,7 @@ def check_remount(up: dict, remount_path: Path, mount: dict, *, max_deg: float =
 
 
 G4_MIN_SECONDS = 1800.0  # the procedure's minimum static record (docs/plans/2026-12-02-gyro-g4-measurement.md)
+MIN_KEPT = 0.98  # the share of the gyro's samples a G4 record keeps (median-spacing rate x length)
 MAX_GAP_S = 0.1  # a longer hole in the gyro's device time breaks the Allan deviation's even spacing
 TURNS_MAX_SCALE = 0.05  # the plan's acceptance band (gyro plan 9.2): a scale error past it is a miscount, not a gyro
 
@@ -287,6 +324,13 @@ def check_record(meta: dict, extras, *, min_seconds: float = G4_MIN_SECONDS, nee
     for stream, n in (extras.segments or {}).items():
         if n and n != 1:
             bad.append(f"stream {stream!r}: {n} clock segments (a device restart or a host delay jump)")
+    if getattr(extras, "rows_after_footer", 0):
+        bad.append(f"{extras.rows_after_footer} rows after the footer (two records in one file?)")
+    if len(extras.gyro_t_s) > 1 and duration > 0:
+        fs = 1.0 / float(np.median(np.diff(extras.gyro_t_s)))
+        kept = len(extras.gyro_t_s) / (duration * fs + 1.0)
+        if kept < MIN_KEPT:  # the Allan deviation takes the median spacing: lost samples squeeze the time axis
+            bad.append(f"{kept:.1%} of the gyro samples at {fs:.0f} Hz (under {MIN_KEPT:.0%})")
     gap = (extras.max_gap_s or {}).get("g")
     if gap is not None and gap > MAX_GAP_S:
         bad.append(f"a {gap:.3f} s hole in the gyro's device time (over {MAX_GAP_S} s)")
@@ -300,11 +344,19 @@ def check_turns(turns: dict, static_serial: str | None, *, max_scale: float = TU
     directions disagree, a turn's sign against gravity is not the operator's, a turn's scale is past ``max_scale`` (a
     miscounted lap reads 1/N off), or it is another camera than the static record's."""
     bad = []
+    if not turns.get("per_turn"):
+        bad.append("no turns")
+    if turns.get("accel_reversed") is None:
+        bad.append("no accelerometer: the sign is not settled")
+    if not (turns.get("header") or {}).get("serial"):
+        bad.append("no camera serial in the turns record")
+    if turns.get("closed") is False:
+        bad.append("the turns record did not close cleanly")
     if not turns.get("consistent", True):
         bad.append("the two directions' scales disagree (consistent false)")
     for i, p in enumerate(turns.get("per_turn", []), 1):
-        if p.get("sign_matches_operator") is False:
-            bad.append(f"turn {i}: its sign against gravity is not the operator's")
+        if p.get("sign_matches_operator") is not True:
+            bad.append(f"turn {i}: its sign against gravity is not the operator's (or not checked)")
         if abs(p.get("scale", 0.0)) > max_scale:
             bad.append(f"turn {i}: scale {p['scale']:+.4f} past {max_scale} (a lap miscounted?)")
     if abs(turns.get("scale", 0.0)) > max_scale:
@@ -360,8 +412,8 @@ def _axis(t: np.ndarray, r: np.ndarray, fs: float, *, settled_from_s: float, det
     exp = warm_up_exponential(t, r)
     tt = t - float(t[0])
     if detrend:
-        resid = r - exp["amplitude_dps"] * np.exp(-tt / exp["tau_s"])
-        allan_in, settled_bias = resid[tt >= settled_from_s], exp["settled_dps"]
+        trend, settled_bias = warm_up_trend(exp, tt)
+        allan_in = (r - trend)[tt >= settled_from_s]
         reference = max(float(tt[-1]) - DETREND_REFERENCE_S, 0.0)
     else:
         allan_in = r[tt >= settled_from_s]
@@ -421,7 +473,7 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
     pick = (lambda key: axes["up"][key]) if yaw else worst  # noqa: E731
     pick_axis = (lambda key: "up") if yaw else worst_axis  # noqa: E731
     ramp = warm[warm_axis]
-    if ramp.get("tau_at_edge"):  # the record's straight slope as the ramp, over the record's length
+    if ramp.get("kind") == "linear":  # the record's straight slope as the ramp, over the record's length
         ramp_s = float(analysis["duration_s"])
         ramp = {"amplitude_dps": ramp["linear_slope_dps_per_s"] * ramp_s, "tau_s": ramp_s, "edge": ramp["tau_s"]}
     values = {
@@ -554,10 +606,13 @@ def main(argv=None) -> int:
         analysis["temperature"] = {
             name: {axis: temperature_fit(t, cols[:, k], extras.temp_t_s, v) for k, axis in enumerate(names)}
             for name, v in extras.temps.items() if np.isfinite(v).sum() >= 3}
-    turns = json.loads(args.turns.read_text()) if args.turns else None
+    turns = None
+    if args.turns is not None:
+        turns = json.loads(args.turns.read_text()) if args.turns.exists() else {"missing": str(args.turns)}
     if turns is not None:
         analysis["turns"] = turns
-        bad = check_turns(turns, (meta.get("header") or {}).get("serial"))
+        bad = (["no turns result (" + turns["missing"] + ")"] if "missing" in turns
+               else check_turns(turns, (meta.get("header") or {}).get("serial")))
         analysis["turns_check"] = bad
         if bad:  # the scale and the sign fall back alone; the static fit stands
             print("turns refused, the scale stays the typical model's: " + "; ".join(bad), file=sys.stderr)
@@ -567,8 +622,9 @@ def main(argv=None) -> int:
         try:
             mount = resolve_mount(up, turns)
             if args.remount is not None:
-                mount = check_remount(up, args.remount, mount)
-        except ValueError as e:  # the mount alone falls back
+                mount = check_remount(up, args.remount, mount, serial=(meta.get("header") or {}).get("serial"))
+        except (ValueError, OSError) as e:  # the mount alone falls back, whatever was settled before the refusal
+            mount = None
             analysis["mount_refused"] = str(e)
             print(f"mount refused, the mount error stays the typical model's: {e}", file=sys.stderr)
         analysis["mount"] = mount

@@ -207,7 +207,8 @@ def test_a_recorder_file_runs_end_to_end_into_a_loadable_model(tmp_path):
                   dev_us=False)
     turns = tmp_path / "turns.json"
     turns.write_text('{"scale": 0.0123, "scale_sigma": 0.0004, "record": "turns.jsonl", "turns": 6, '
-                     '"consistent": true, "accel_reversed": false, "header": {"serial": "S1"}}')
+                     '"consistent": true, "accel_reversed": false, "header": {"serial": "S1"}, "closed": true, '
+                     '"per_turn": [{"scale": 0.0123, "sign_matches_operator": true}]}')
     out_json, out_model = tmp_path / "fit.json", tmp_path / "m.yaml"
     assert fit.main([str(rec), "--out-json", str(out_json), "--out-model", str(out_model), "--detrend-warmup",
                      "--settled-from-s", "0", "--turns", str(turns), "--mount-from-record",
@@ -258,7 +259,7 @@ def test_a_record_that_is_not_a_g4_static_record_is_named_and_refused(tmp_path):
 
 def test_turns_that_disagree_miscount_or_come_from_another_camera_fall_back_alone():
     good = {"scale": 0.011, "consistent": True, "per_turn": [{"scale": 0.011, "sign_matches_operator": True}],
-            "header": {"serial": "S1"}}
+            "header": {"serial": "S1"}, "accel_reversed": False, "closed": True}
     assert fit.check_turns(good, "S1") == []
     bad = {"scale": -0.333, "consistent": False,
            "per_turn": [{"scale": -0.333, "sign_matches_operator": False}], "header": {"serial": "S2"}}
@@ -293,3 +294,69 @@ def test_a_camera_remounted_off_its_marks_refuses_the_mount_alone(tmp_path):
                     accel=9.80665 * fit.nominal_up(0.10 + math.radians(2.0)) + rng.normal(0, 0.02, (len(t), 3)))
     with pytest.raises(ValueError, match="remounted camera"):
         fit.check_remount(up, moved, mount)
+
+
+
+def _cli_case(tmp_path, *, remount_tilt_deg=None, turns=True):
+    rng = np.random.default_rng(14)
+    t = np.arange(0, 400, 0.01)
+    up = fit.nominal_up(0.10 + math.radians(6.0))  # a 6 deg mount
+    gyro = np.radians(0.2 + rng.normal(0, 0.1, (len(t), 3)))
+    rec = _record(tmp_path / "s.jsonl", t, gyro, accel=9.80665 * up + rng.normal(0, 0.02, (len(t), 3)))
+    args = [str(rec), "--out-json", str(tmp_path / "f.json"), "--out-model", str(tmp_path / "m.yaml"),
+            "--detrend-warmup", "--settled-from-s", "0", "--min-seconds", "300", "--mount-from-record",
+            "--turns", str(tmp_path / "turns.json")]
+    if turns:
+        (tmp_path / "turns.json").write_text(
+            '{"scale": 0.0123, "consistent": true, "accel_reversed": false, "header": {"serial": "S1"}, '
+            '"closed": true, "per_turn": [{"scale": 0.0123, "sign_matches_operator": true}]}')
+    if remount_tilt_deg is not None:
+        rt = np.arange(0, 60, 0.01)
+        _record(tmp_path / "re.jsonl", rt, np.radians(0.2 + rng.normal(0, 0.1, (len(rt), 3))),
+                accel=9.80665 * fit.nominal_up(0.10 + math.radians(remount_tilt_deg)) + rng.normal(0, 0.02, (len(rt), 3)))
+    args += ["--remount", str(tmp_path / "re.jsonl")]
+    return args
+
+
+def test_a_refused_remount_falls_back_the_mount_alone_and_keeps_the_scale(tmp_path):
+    from forklift_core.localization.gyro import GyroModel
+
+    assert fit.main(_cli_case(tmp_path, remount_tilt_deg=8.0)) == 0
+    model, _ = GyroModel.load(tmp_path / "m.yaml")
+    assert model.mount_error_deg == 1.0 and model.scale == pytest.approx(0.0123)
+    assert "remounted camera" in (tmp_path / "m.yaml").read_text()
+    (tmp_path / "b").mkdir()
+    assert fit.main(_cli_case(tmp_path / "b", remount_tilt_deg=6.0)) == 0  # back on its marks: the mount counts
+    assert GyroModel.load(tmp_path / "b" / "m.yaml")[0].mount_error_deg == pytest.approx(6.0, abs=0.3)
+
+
+def test_a_missing_remount_or_turns_result_falls_back_instead_of_stopping(tmp_path):
+    from forklift_core.localization.gyro import GyroModel
+
+    assert fit.main(_cli_case(tmp_path, remount_tilt_deg=None, turns=False)) == 0
+    model, _ = GyroModel.load(tmp_path / "m.yaml")
+    assert model.scale == 0.01 and model.mount_error_deg == 1.0
+    assert "no turns result" in (tmp_path / "m.yaml").read_text()
+
+
+def test_a_fast_warm_up_on_the_grids_lower_end_is_fitted_again_on_finer_means():
+    rng = np.random.default_rng(15)
+    t = np.arange(0, 3600, 0.05)
+    rate = 0.1 + 0.15 * np.exp(-t / 30.0) + rng.normal(0, 0.05, len(t))
+    exp = fit.warm_up_exponential(t, rate)
+    assert exp["kind"] == "exponential_fine" and not exp["tau_at_edge"]
+    assert exp["tau_s"] == pytest.approx(30.0, rel=0.2) and exp["amplitude_dps"] == pytest.approx(0.15, rel=0.2)
+
+
+def test_a_record_that_lost_samples_evenly_or_carries_rows_after_its_footer_is_refused(tmp_path):
+    rng = np.random.default_rng(16)
+    t = np.arange(0, 200, 0.0025)
+    t = t[(np.arange(len(t)) % 50) >= 20]  # 20 of every 50 lost: holes of 52.5 ms, about 240 Hz left
+    gyro = np.radians(0.2 + rng.normal(0, 0.1, (len(t), 3)))
+    _, _, meta, extras = fit.load_record(_record(tmp_path / "a.jsonl", t, gyro))
+    assert any("of the gyro samples" in r for r in fit.check_record(meta, extras, min_seconds=100.0))
+    rec = _short(tmp_path, "b.jsonl")
+    with open(rec, "a") as fh:
+        fh.write('{"t": "temp", "host_ns": 1, "asic_temperature": 30.0}\n')
+    _, _, meta, extras = fit.load_record(rec)
+    assert any("after the footer" in r for r in fit.check_record(meta, extras, min_seconds=100.0))

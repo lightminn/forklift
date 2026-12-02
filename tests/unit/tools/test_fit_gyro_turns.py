@@ -54,6 +54,7 @@ def make_record(path, *, scale=0.012, laps=(3, 3), ccw=(True, False), still_s=25
         if k % 2 == 0:
             lines.append({"t": "imu", "s": "a", "dev_us": us + 50, "ts_ms": (us + 50) / 1e3, "dom": "hardware_clock",
                           "host_ns": us * 1000 + 9, "x": accel[k, 0], "y": accel[k, 1], "z": accel[k, 2]})
+    lines.append({"t": "footer", "stop": "interrupt", "dropped": 0, "write_errors": 0})
     path.write_text("".join(json.dumps(r) + "\n" for r in lines))
     return path
 
@@ -134,3 +135,11 @@ def test_the_cli_writes_the_result_the_model_fit_reads(tmp_path):
     assert ft.main([str(rec), "--turns", "ccw:2,cw:2", "--out", str(out)]) == 0
     data = json.loads(out.read_text())
     assert {"scale", "scale_sigma", "record", "turns"} <= set(data) and data["turns"] == 2
+
+
+def test_the_cli_refuses_at_the_table_what_the_model_fit_would_refuse(tmp_path):
+    rec = make_record(tmp_path / "r.jsonl", laps=(2,), ccw=(True,))
+    out = tmp_path / "turns.json"
+    assert ft.main([str(rec), "--turns", "cw:2", "--out", str(out)]) == 1  # the operator wrote the wrong way
+    data = json.loads(out.read_text())  # still written, for the record
+    assert data["closed"] is True and data["per_turn"][0]["sign_matches_operator"] is False
