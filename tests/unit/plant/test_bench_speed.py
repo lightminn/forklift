@@ -101,10 +101,49 @@ def test_lost_feedback_holds_the_duty_and_never_integrates():
 def test_no_motion_and_the_wrong_way_end_the_run():
     c, _ = simulate(30.0, k=0.0, seconds=4.0)  # a stalled wheel: duty, no count
     assert c.fault == "speed_no_motion"
-    c, _ = simulate(30.0, count_sign=-1, seconds=4.0)  # the count runs the other way: a wrong sign
-    c2 = sp.SpeedController(30.0, 4096, count_sign=1)
-    assert c.fault is None or c.fault in ("speed_wrong_way", "speed_no_motion")
-    del c2
+    # the plant counts the other way from what the controller was told (a wrong count sign): it ends, never runs on
+    c = sp.SpeedController(30.0, 4096, count_sign=1)
+    rps, pos = 0.0, 0.0
+    for i in range(1, 400):
+        rps += (300.0 * c._u - rps) * 0.01 / 0.15
+        pos -= rps * 0.01 * 4096  # counts down for a positive duty
+        c.sample(i * 10_000, int(pos))
+        c.step(i * 0.01, 10.0)
+        if c.fault:
+            break
+    assert c.fault == "speed_wrong_way"
+    c, _ = simulate(-20.0, count_sign=-1)  # told right: no fault
+    assert c.fault is None
+
+
+def test_repeated_host_delays_still_ramp_down_before_the_end():
+    """Codex r2 P1: steps every 67 ms near the end -- the decrease follows the time that passed."""
+    c, duties = simulate(60.0, seconds=2.0)
+    c2 = sp.SpeedController(60.0, 4096)
+    c2._u = 0.2
+    t = 0.0
+    last = None
+    while t < 2.0:
+        last = c2.step(t, 2.0 - t)
+        t += 0.067
+    assert abs(last) == 0.0  # at 0 before the end zero
+    del c, duties
+
+
+def test_the_integral_never_holds_more_than_the_step_allows():
+    """Codex r2 P2: kp 0, ki 1, a 30 rev/s error at 10 ms -- the integral is back-calculated to the allowed output."""
+    c = sp.SpeedController(30.0, 4096, kp=0.0, ki=1.0)
+    c.sample(0, 0, 0.0)
+    c.sample(100_000, 0, 0.1)
+    c.step(0.0, 10.0)
+    d = c.step(0.01, 10.0)
+    assert abs(d) <= sp.SLEW * 0.01 + 1e-12 and c.ki * c._integral <= abs(d) + 1e-12
+
+
+def test_a_target_past_the_sensor_is_refused():
+    import pytest as _pt
+    with _pt.raises(ValueError):
+        sp.SpeedController(1e308, 4096, kp=0.0, ki=0.0)
 
 
 def test_the_count_wraps_at_32_bits():

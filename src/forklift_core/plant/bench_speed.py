@@ -28,7 +28,8 @@ SETTLE_MIN_RPS = 0.5
 SETTLE_HOLD_S = 0.5  # ... for this long, and to the end of the steady part: settled
 STEP_DT_MAX = 0.02  # a step after a host pause moves the duty by at most two send periods' slope (Codex r1 P1)
 END_MARGIN_S = 0.15  # the ramp down reaches 0 this long before the end (a pause there must not cut from a duty)
-STALE_S = 0.1  # no new count sample for this long (board time): the speed is not known
+STALE_S = 0.1  # no new STATE received for this long (host time): the speed is not known
+TARGET_MAX_RPS = 1000.0  # past the MT6701's rated 500 rev/s: a typing error
 # the feedback checks that end a speed run (Codex r1 P1: a lost or wrong count must never raise the duty)
 NO_MOTION_DUTY = 0.08  # at or above this duty ...
 NO_MOTION_RPS = 0.5  # ... a speed below this ...
@@ -59,40 +60,45 @@ class SpeedController:
     log: list = field(default_factory=list)  # (t_s, rps, duty) at each duty step
     ramp_from_s: float | None = None  # when the end's ramp down began (the steady part ends there)
     _sample_t: float | None = None  # board time of the newest sample
+    _rx_s: float | None = None  # host time the newest sample was received
     _no_motion_s: float = 0.0
     _wrong_way_s: float = 0.0
     fault: str | None = None  # why the run must end: no_motion / wrong_way (the caller ends it)
 
     def __post_init__(self) -> None:
-        if not (math.isfinite(self.target_rps) and self.target_rps != 0):
-            raise ValueError("target_rps: a non-zero finite number")
+        if not (math.isfinite(self.target_rps) and 0 < abs(self.target_rps) <= TARGET_MAX_RPS):
+            raise ValueError(f"target_rps: a non-zero number, at most {TARGET_MAX_RPS:g} rev/s")
         if not (0 < self.cap <= CAP_MAX):
             raise ValueError(f"cap: 0 < cap <= {CAP_MAX}")
-        if self.cpr < 1 or self.count_sign not in (1, -1) or self.kp < 0 or self.ki < 0:
+        if (self.cpr < 1 or self.count_sign not in (1, -1) or not (math.isfinite(self.kp) and self.kp >= 0)
+                or not (math.isfinite(self.ki) and self.ki >= 0)):
             raise ValueError("cpr >= 1, count_sign +/-1, kp and ki >= 0")
 
     @property
     def dir(self) -> int:
         return 1 if self.target_rps > 0 else -1
 
-    def sample(self, t_us: int, count: int) -> None:
-        """One STATE's board time and accumulated count (the same arming; a repeat time is ignored)."""
+    def sample(self, t_us: int, count: int, rx_s: float | None = None) -> None:
+        """One STATE's board time and accumulated count (the same arming; a repeat time is ignored), received at
+        host time ``rx_s``."""
         t = t_us / 1e6
         if self._samples and t <= self._samples[-1][0]:
             return
         self._samples.append((t, int(count)))
         self._sample_t = t
+        self._rx_s = rx_s
         while len(self._samples) > 2 and t - self._samples[1][0] >= self.window_s:
             self._samples.pop(0)
         t0, c0 = self._samples[0]
         if t - t0 >= self.window_s * 0.5:
             self.rps = self.count_sign * counts_diff(count, c0) / self.cpr / (t - t0)
 
-    def stale(self, board_now_s: float | None) -> bool:
-        """No speed, or no new sample for STALE_S of board time (``board_now_s``: the newest STATE's time)."""
-        if self.rps is None or self._sample_t is None:
+    def stale(self, host_now_s: float | None) -> bool:
+        """No speed yet, or no new STATE received for STALE_S of host time (Codex speed r2 P1: the board time of the
+        newest STATE stands still with it)."""
+        if self.rps is None or self._rx_s is None:
             return True
-        return board_now_s is not None and board_now_s - self._sample_t > STALE_S
+        return host_now_s is not None and host_now_s - self._rx_s > STALE_S
 
     def step(self, now_s: float, remaining_s: float, feedback_ok: bool = True) -> float:
         """The duty to send now (signed), ``remaining_s`` before the run's end: PI with anti-windup against the
@@ -101,7 +107,9 @@ class SpeedController:
         dt = 0.0 if self._last_s is None else max(0.0, now_s - self._last_s)
         self._last_s = now_s
         dt_c = min(dt, STEP_DT_MAX)
-        lo = max(0.0, self._u - SLEW * dt_c)
+        # up by at most STEP_DT_MAX of slope after a pause; down by the time that really passed, so repeated host
+        # delays can never keep the end ramp from reaching 0 (Codex speed r2 P1)
+        lo = max(0.0, self._u - SLEW * dt)
         end_cap = max(0.0, remaining_s - END_MARGIN_S) * SLEW
         hi = max(lo, min(self.cap, self._u + SLEW * dt_c, end_cap))
         if end_cap < self._u and self.ramp_from_s is None:
@@ -114,16 +122,22 @@ class SpeedController:
             e = self.target_rps - self.rps
             ed = e * self.dir  # positive: too slow
             p = self.kp * ed
-            held = p + self.ki * self._integral  # the output before this step's integral
-            if not ((held >= hi and ed > 0) or (held <= lo and ed < 0)):
-                self._integral += ed * dt_c  # never integrate further into an output already at its limit
             if self.ki > 0:
+                self._integral += ed * dt_c
+                # back-calculation: the integral never holds more than the output this step allows (Codex r2 P2)
+                if p + self.ki * self._integral > hi:
+                    self._integral = max(0.0, (hi - p) / self.ki)
+                elif p + self.ki * self._integral < lo:
+                    self._integral = max(0.0, (lo - p) / self.ki)
                 self._integral = min(max(self._integral, 0.0), self.cap / self.ki)
             mag = min(max(p + self.ki * self._integral, lo), hi)
+            if not math.isfinite(mag):
+                mag = 0.0
             self._watch(dt, ed)
         self._u = mag
         duty = self.dir * mag
-        self.log.append((now_s, self.rps, duty))
+        # the summary reads only the steps with a valid speed (Codex r2 P2)
+        self.log.append((now_s, self.rps if feedback_ok else None, duty))
         return duty
 
     def _watch(self, dt: float, ed: float) -> None:

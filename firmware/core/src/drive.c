@@ -652,6 +652,18 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
         bool accepted = false;
         d->mt_bits[i] = 0;
         d->mt_fresh[i] = fresh;
+        bool jump_bypassed = false;
+        uint32_t gap_us = c->enc_gap_max_us;
+#if defined(FW_CORE_BENCH)
+        /* bench15: the run wheel (L or R) is not bounded by the plausibility check (DRIVE_BENCH_WHEEL_JUMP); its
+           reads must then come within DRIVE_BENCH_WHEEL_FOLD_US, or a 16-bit step could fold back unseen at the
+           sensor's rated speed -- a late success and a run of failed reads alike (Codex bench15 r1-r2 P2) */
+        jump_bypassed = bench_bypassed(d, DRIVE_BENCH_WHEEL_JUMP) &&
+                        (d->run_axis == DRIVE_CH_L || d->run_axis == DRIVE_CH_R) && mt_wheel(d->run_axis) == i;
+        if (jump_bypassed && gap_us > DRIVE_BENCH_WHEEL_FOLD_US) {
+            gap_us = DRIVE_BENCH_WHEEL_FOLD_US;
+        }
+#endif
         /* the read's own time on the 64-bit clock: its signed difference from the tick (decision 8) */
         int32_t off = (int32_t)(t32 - in->now_us);
         uint64_t t64 = off >= 0 ? d->time_us + (uint64_t)off
@@ -672,7 +684,7 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
                 d->wheel_grace[i] = false;
             }
         } else if (!fresh) {
-            if (!d->mt[i].lost && (uint32_t)(t32 - wheel_enc_last_us(e)) > c->enc_gap_max_us) {
+            if (!d->mt[i].lost && (uint32_t)(t32 - wheel_enc_last_us(e)) > gap_us) {
                 loss = DRIVE_FAULT_ENCODER_GAP; /* at the first tick past the limit, without a new sample */
                 d->mt[i].lost = true;
             }
@@ -684,18 +696,6 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
         } else {
             uint32_t dt_us = t32 - wheel_enc_last_us(e);
             bool drop = false;
-            bool jump_bypassed = false;
-            uint32_t gap_us = c->enc_gap_max_us;
-#if defined(FW_CORE_BENCH)
-            /* bench15: the run wheel (L or R) is not bounded by the plausibility check (DRIVE_BENCH_WHEEL_JUMP); its
-               reads must then come within DRIVE_BENCH_WHEEL_FOLD_US, or a 16-bit step could fold back unseen at the
-               sensor's rated speed (Codex bench15 r1 P2) */
-            jump_bypassed = bench_bypassed(d, DRIVE_BENCH_WHEEL_JUMP) &&
-                            (d->run_axis == DRIVE_CH_L || d->run_axis == DRIVE_CH_R) && mt_wheel(d->run_axis) == i;
-            if (jump_bypassed && gap_us > DRIVE_BENCH_WHEEL_FOLD_US) {
-                gap_us = DRIVE_BENCH_WHEEL_FOLD_US;
-            }
-#endif
             if (dt_us > gap_us) {
                 if (!d->wheel_grace[i]) {
                     loss |= DRIVE_FAULT_ENCODER_GAP;

@@ -130,6 +130,7 @@ export function speedLine(sp) {
 // The speed run's result line, or null: settle time, steady mean ± std, error to the target.
 export function speedResultLine(sp) {
   if (!sp || typeof sp !== "object" || sp.mean_rps === undefined) return null;
+  if (sp.mean_rps === null) return `측정 구간 없음(너무 짧거나 속도를 읽지 못함) · 최고 듀티 ${sp.peak_duty ?? "—"}`;
   const settle = sp.settled ? `정착 ${sp.settle_s.toFixed(2)} s` : "정착 안 됨(뒤쪽 절반으로 계산)";
   return `${settle} · 안정 구간 평균 ${sp.mean_rps.toFixed(2)} ± ${sp.std_rps.toFixed(2)} rev/s`
     + ` · 목표 ${sp.target_rps} 대비 ${sp.error_rps >= 0 ? "+" : ""}${sp.error_rps.toFixed(2)} rev/s`

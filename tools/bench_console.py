@@ -391,12 +391,13 @@ def _memo(msg: dict) -> str | None:
 
 
 def _speed_fields(msg: dict, axis: int, cap) -> dict:
-    """A speed run's settings (2026-12-02): ``speed`` {rps (signed: the direction), kp, ki}, ``duty`` its cap (at most
-    the bench image's wheel limit 0.2), ``count_sign`` the count's sign for a positive duty (+1 unless given), the
+    """A speed run's settings (2026-12-02): ``speed`` {rps (signed: the direction), kp, ki}, ``duty`` its cap (0.2 by
+    default, at most the bench image's wheel limit 1.0), ``count_sign`` the count's sign for a positive duty (+1 unless given), the
     motor shaft's counts per turn from vehicle.yaml."""
     sp = msg.get("speed")
-    if not isinstance(sp, dict) or not _finite(sp.get("rps")) or float(sp["rps"]) == 0:
-        raise Refused("speed: {rps: a non-zero number (its sign the direction), kp, ki}")
+    if (not isinstance(sp, dict) or not _finite(sp.get("rps")) or float(sp["rps"]) == 0
+            or abs(float(sp["rps"])) > bsp.TARGET_MAX_RPS):
+        raise Refused(f"speed: {{rps: a non-zero number up to {bsp.TARGET_MAX_RPS:g} (its sign the direction), kp, ki}}")
     unknown = set(sp) - {"rps", "kp", "ki"}
     if unknown:
         raise Refused(f"speed: unknown {sorted(unknown)}")
@@ -410,7 +411,7 @@ def _speed_fields(msg: dict, axis: int, cap) -> dict:
         else:
             gains[key] = float(v)
     cap = bsp.CAP_DEFAULT if cap is None else abs(float(cap))
-    if not 0 < cap <= bsp.CAP_MAX or round(cap * 10000) < 1:  # at least 0.0001 on the wire (Codex speed r1 P2)
+    if not 0 < cap <= bsp.CAP_MAX or int(cap * 10000 + 1e-9) < 1:  # at least 0.0001 on the wire, never rounded up
         raise Refused(f"duty: a speed run's cap, more than 0 and at most {bsp.CAP_MAX}")
     try:
         cpr = bringup._mt_units(axis).motor_cpr
@@ -1461,9 +1462,8 @@ class BenchConsole:
         if a.kind == "speed":
             self._speed_samples(r, states)
             c = r.speed_ctl
-            st0 = self.host.state
-            lost = c is not None and c.rps is not None and (
-                self._speed_count_fault(r) or c.stale(None if st0 is None else st0.mcu_time_us / 1e6))
+            # lost from the start too: no speed yet counts (Codex r2 P1)
+            lost = c is not None and (self._speed_count_fault(r) or c.stale(now / 1e9))
             if lost:
                 r.speed_lost_ns = r.speed_lost_ns or now
             else:
@@ -1520,15 +1520,15 @@ class BenchConsole:
         st = self.host.state
         if st is None:
             return True
+        # the reported gap and jump end with their arming (contract): any shown now is this run's (Codex r2 P1)
         jump = FaultFlag.ENCODER_JUMP_L if r.ask.axis == 0 else FaultFlag.ENCODER_JUMP_R
-        bits = int(FaultFlag.ENCODER_GAP | jump) & ~r.faults_at_drive
-        return bool(int(st.fault_flags) & bits)
+        return bool(int(st.fault_flags) & int(FaultFlag.ENCODER_GAP | jump))
 
     def _speed_samples(self, r: "Run", states: list) -> None:
         """This arming's STATEs to the speed loop: the board's time and the run wheel's accumulated count."""
         c = self._speed_ctl(r)
-        for st, _rx in self._driving(r, states):
-            c.sample(st.mcu_time_us, st.wheel_count_left if r.ask.axis == 0 else st.wheel_count_right)
+        for st, rx in self._driving(r, states):
+            c.sample(st.mcu_time_us, st.wheel_count_left if r.ask.axis == 0 else st.wheel_count_right, rx / 1e9)
 
     def _duty_now(self, r: "Run", now: int) -> int:
         """The duty this run sends now: its own on a trapezoid -- up, held, down to its last command (2026-11-30)."""
@@ -1536,8 +1536,7 @@ class BenchConsole:
             # the speed loop's duty (2026-12-02), never 0 before the run's end zero: a zero COMMISSION ends the run
             until = r.send_until_ns if r.send_until_ns is not None else now
             c = self._speed_ctl(r)
-            st = self.host.state
-            ok = not c.stale(None if st is None else st.mcu_time_us / 1e6) and not self._speed_count_fault(r)
+            ok = not c.stale(now / 1e9) and not self._speed_count_fault(r)
             duty = c.step(now / 1e9, (until - now) / 1e9, feedback_ok=ok)
             try:  # every loop step in the record, for the fit (tools/bench_speed_fit.py) and the result
                 self._emit(r, {"t": "speed", "host_ns": now, "target_rps": c.target_rps,
@@ -1545,7 +1544,8 @@ class BenchConsole:
                                "duty_e4": int(round(duty * 10000)) or c.dir, "feedback_ok": ok})
             except RecordError:
                 pass  # the row is lost; the run's own record error is judged where every row is
-            e4 = int(round(duty * 10000))
+            cap_e4 = int(r.ask.speed["cap"] * 10000 + 1e-9)  # never past the asked cap on the wire (Codex r2 P2)
+            e4 = max(-cap_e4, min(cap_e4, int(round(duty * 10000))))
             return e4 if e4 != 0 else c.dir
         e4 = int(round(r.ask.run.duty * 10000))
         until = r.send_until_ns if r.send_until_ns is not None else now

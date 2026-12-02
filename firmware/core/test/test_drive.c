@@ -4506,6 +4506,21 @@ static void bench_wheel_jump_bit_counts_fast_steps(void)
     wstep(0, 40000);
     tick();
     CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP);
+    /* failed reads under the bit: a gap at 8 ms too, not at 20 */
+    boot_with(mod_bench);
+    in.wheel_report = true;
+    in.wheel_fresh[0] = in.wheel_fresh[1] = true;
+    ticks(3);
+    CHECK(bench_arm_run(190, DRIVE_CH_L, DRIVE_BENCH_WHEEL_JUMP));
+    cml(DRIVE_CH_L, 0);
+    tick();
+    in.wheel_fresh[0] = false;
+    for (int k = 0; k < 10; k++) {
+        tick();
+    }
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP); /* 10 ms of failed reads: past 8 ms */
+    in.wheel_fresh[0] = true;
+    in.wheel_report = false;
     /* R with the bit: R counts fast, L keeps its bound */
     boot_with(mod_bench);
     ticks(3);
