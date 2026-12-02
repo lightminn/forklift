@@ -91,7 +91,10 @@ def test_the_model_file_is_a_gyro_model_with_provenance():
 
 # --- gyro plan v5 (G4): a recorder file, a short record, temperature, the up axis, the turns' scale ----------------------
 
-def _record(path, t, gyro_rad_s, *, accel=None, temps=(), dev_us=True):
+FOOTER = {"t": "footer", "stop": "seconds", "dropped": 0, "write_errors": 0, "unwritten": 0, "depth_frames": 9000}
+
+
+def _record(path, t, gyro_rad_s, *, accel=None, temps=(), dev_us=True, footer=FOOTER):
     """An imu_record/1 file: gyro rows at times ``t`` (s), optional accel rows at the same times, temperature rows
     [(t_s, value)]; host time = device time + 7 s."""
     import json
@@ -111,7 +114,8 @@ def _record(path, t, gyro_rad_s, *, accel=None, temps=(), dev_us=True):
                           "x": a[0], "y": a[1], "z": a[2]})
     for ti, v in temps:
         lines.append({"t": "temp", "host_ns": int(round((ti + 7.0) * 1e9)), "asic_temperature": v})
-    lines.append({"t": "footer", "stop": "seconds"})
+    if footer is not None:
+        lines.append(footer)
     path.write_text("".join(json.dumps(r) + "\n" for r in lines))
     return path
 
@@ -162,11 +166,13 @@ def test_the_mount_needs_the_accelerometer_sign_settled_and_a_plausible_angle():
     assert reading_down["angle_to_nominal_deg"] > 179.0  # like the 10-23 desk record's 177 deg
     with pytest.raises(ValueError, match="give the table turns"):
         fit.resolve_mount(reading_down, None)
+    plain = fit.up_axis(t, 9.80665 * fit.nominal_up(pitch) + rng.normal(0, 0.02, (4000, 3)))
+    with pytest.raises(ValueError, match="not settled"):  # near the nominal is no proof of the sign either
+        fit.resolve_mount(plain, None)
     settled = fit.resolve_mount(reading_down, {"accel_reversed": True})
     assert settled["angle_to_nominal_deg"] < 1.0 and settled["accel_reversed"] is True
     assert settled["sign_from"] == "the table turns"
-    plain = fit.up_axis(t, 9.80665 * fit.nominal_up(pitch) + rng.normal(0, 0.02, (4000, 3)))
-    assert fit.resolve_mount(plain, None)["sign_from"].startswith("assumed")
+    assert fit.resolve_mount(plain, {"accel_reversed": False})["angle_to_nominal_deg"] < 1.0
     with pytest.raises(ValueError, match="more than 20"):
         fit.resolve_mount(plain, {"accel_reversed": True})  # the turns say reversed: this one is then upside down
     tilted = fit.up_axis(t, 9.80665 * fit.nominal_up(pitch + math.radians(30)) + rng.normal(0, 0.02, (4000, 3)))
@@ -200,11 +206,12 @@ def test_a_recorder_file_runs_end_to_end_into_a_loadable_model(tmp_path):
     rec = _record(tmp_path / "s.jsonl", t, gyro, accel=accel, temps=[(s, 30.0 + s / 120.0) for s in range(0, 1200, 60)],
                   dev_us=False)
     turns = tmp_path / "turns.json"
-    turns.write_text('{"scale": 0.0123, "scale_sigma": 0.0004, "record": "turns.jsonl", "turns": 6}')
+    turns.write_text('{"scale": 0.0123, "scale_sigma": 0.0004, "record": "turns.jsonl", "turns": 6, '
+                     '"consistent": true, "accel_reversed": false, "header": {"serial": "S1"}}')
     out_json, out_model = tmp_path / "fit.json", tmp_path / "m.yaml"
     assert fit.main([str(rec), "--out-json", str(out_json), "--out-model", str(out_model), "--detrend-warmup",
                      "--settled-from-s", "0", "--turns", str(turns), "--mount-from-record",
-                     "--nominal-pitch-rad", "0.10"]) == 0
+                     "--nominal-pitch-rad", "0.10", "--min-seconds", "1000"]) == 0
     model, _ = GyroModel.load(out_model)
     assert model.scale == pytest.approx(0.0123)
     assert model.noise_dps_rthz == pytest.approx(0.012, rel=0.15)
@@ -221,3 +228,68 @@ def test_a_recorder_file_runs_end_to_end_into_a_loadable_model(tmp_path):
     a = json.loads(out_json.read_text())
     assert a["axes"]["up"]["noise_density_dps_rthz"] > 0  # the vehicle-yaw axis reported beside x, y, z
     assert "asic_temperature" in a["temperature"]
+
+
+def _short(tmp_path, name, *, seconds=120.0, footer=FOOTER):
+    rng = np.random.default_rng(11)
+    t = np.arange(0, seconds, 0.01)
+    gyro = np.radians(0.2 + rng.normal(0, 0.1, (len(t), 3)))
+    accel = 9.80665 * fit.nominal_up(0.10) + rng.normal(0, 0.02, (len(t), 3))
+    return _record(tmp_path / name, t, gyro, accel=accel, footer=footer)
+
+
+def test_a_record_that_is_not_a_g4_static_record_is_named_and_refused(tmp_path):
+    _, _, meta, extras = fit.load_record(_short(tmp_path, "ok.jsonl"))
+    assert fit.check_record(meta, extras, min_seconds=100.0) == []
+    _, _, meta, extras = fit.load_record(_short(tmp_path, "open.jsonl", footer=None))
+    assert any("no footer" in r for r in fit.check_record(meta, extras, min_seconds=100.0))
+    bad = {**FOOTER, "stop": "stalled", "dropped": 3, "depth_frames": 0}
+    _, _, meta, extras = fit.load_record(_short(tmp_path, "bad.jsonl", footer=bad))
+    reasons = " | ".join(fit.check_record(meta, extras))
+    for word in ("stalled", "dropped 3", "depth frames 0", "under 1800 s"):
+        assert word in reasons
+    out = [str(tmp_path / "bad.jsonl"), "--out-json", str(tmp_path / "f.json"), "--out-model", str(tmp_path / "m.yaml"),
+           "--detrend-warmup", "--settled-from-s", "0"]
+    with pytest.raises(SystemExit):
+        fit.main(out)
+    assert fit.main([*out, "--waive"]) == 0
+    assert "RECORD CHECK WAIVED" in (tmp_path / "m.yaml").read_text()
+
+
+def test_turns_that_disagree_miscount_or_come_from_another_camera_fall_back_alone():
+    good = {"scale": 0.011, "consistent": True, "per_turn": [{"scale": 0.011, "sign_matches_operator": True}],
+            "header": {"serial": "S1"}}
+    assert fit.check_turns(good, "S1") == []
+    bad = {"scale": -0.333, "consistent": False,
+           "per_turn": [{"scale": -0.333, "sign_matches_operator": False}], "header": {"serial": "S2"}}
+    reasons = " | ".join(fit.check_turns(bad, "S1"))
+    for word in ("consistent false", "not the operator's", "miscounted", "camera S2"):
+        assert word in reasons
+
+
+def test_a_warm_up_with_no_time_constant_in_the_record_falls_back_to_its_straight_slope():
+    rng = np.random.default_rng(12)
+    t = np.arange(0, 1800, 0.05)
+    rate = 0.1 + 1.0e-4 * t + rng.normal(0, 0.05, len(t))  # a drift straight through: tau pins at the record length
+    exp = fit.warm_up_exponential(t, rate)
+    assert exp["tau_at_edge"] and exp["linear_slope_dps_per_s"] == pytest.approx(1.0e-4, rel=0.05)
+    analysis = fit.analyse(t, np.column_stack([rate] * 3), settled_from_s=0.0, detrend=True)
+    values, prov = fit.model_from(analysis, "r")
+    assert values["temperature_s"] == pytest.approx(analysis["duration_s"], abs=0.1)
+    assert values["temperature_dps"] / values["temperature_s"] == pytest.approx(1.0e-4, rel=0.05)
+    assert "grid's edge" in prov["temperature_dps"]
+
+
+def test_a_camera_remounted_off_its_marks_refuses_the_mount_alone(tmp_path):
+    rng = np.random.default_rng(13)
+    t = np.arange(0, 60, 0.01)
+    still = np.radians(0.2 + rng.normal(0, 0.1, (len(t), 3)))
+    up = fit.up_axis(t, 9.80665 * fit.nominal_up(0.10) + rng.normal(0, 0.02, (len(t), 3)))
+    mount = fit.resolve_mount(up, {"accel_reversed": False})
+    same = _record(tmp_path / "same.jsonl", t, still,
+                   accel=9.80665 * fit.nominal_up(0.10) + rng.normal(0, 0.02, (len(t), 3)))
+    assert fit.check_remount(up, same, mount)["remount_angle_deg"] < 0.2
+    moved = _record(tmp_path / "moved.jsonl", t, still,
+                    accel=9.80665 * fit.nominal_up(0.10 + math.radians(2.0)) + rng.normal(0, 0.02, (len(t), 3)))
+    with pytest.raises(ValueError, match="remounted camera"):
+        fit.check_remount(up, moved, mount)

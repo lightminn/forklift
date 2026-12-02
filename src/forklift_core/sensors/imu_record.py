@@ -9,7 +9,7 @@ host monotonic time at the callback. ``imu_clock_fits`` maps one stream's unwrap
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -151,6 +151,8 @@ class ImuArrays:
     temps: dict  # name -> array aligned with temp_t_s (NaN where a row lacks it)
     time_source: dict  # stream -> "dev_us" | "ts_ms:hardware_clock" | None (no samples)
     repeats: dict  # stream -> samples dropped as a repeated device time
+    segments: dict = field(default_factory=dict)  # stream -> continuous device/host ranges (1 = one clean clock)
+    max_gap_s: dict = field(default_factory=dict)  # stream -> the longest step between device times after sorting
 
 
 def _device_us(dev: list, ts_ms: list, doms: list, stream: str) -> tuple[np.ndarray, str]:
@@ -181,8 +183,10 @@ def _sorted_unique(us: np.ndarray, xyz: np.ndarray, stream: str) -> tuple[np.nda
 
 def load_imu_arrays(path) -> ImuArrays:
     """Read an ``imu_record/1`` file line by line into arrays. A file naming two host boots, or without gyro samples,
-    is refused. Temperature rows (host time only) go onto the device axis through the median host - device offset of
-    the gyro samples (a minute-scale temperature needs no better)."""
+    is refused, as is an accel stream whose host - device offset is not the gyro's (after aligning its wrap turn).
+    Temperature rows (host time only) go onto the device axis through the median host - device offset of the gyro
+    samples (a minute-scale temperature needs no better). ``segments`` and ``max_gap_s`` are reported, not refused:
+    the fit's record check (``fit_gyro_static.check_record``) decides what a G4 record may carry."""
     import json
 
     head = profile = footer = None
@@ -218,16 +222,28 @@ def load_imu_arrays(path) -> ImuArrays:
         raise ValueError(f"more than one host boot in one record: {sorted(map(str, boots))}")
     if not cols["g"]["dev"]:
         raise ValueError(f"{path}: no gyro samples")
-    out, source, repeats, host_minus_dev = {}, {}, {}, 0.0
+    out, source, repeats, segments, gaps, host_minus_dev = {}, {}, {}, {}, {}, 0.0
     for s in STREAMS:
         c = cols[s]
         if not c["dev"]:
-            out[s], source[s], repeats[s] = (np.zeros(0, np.int64), np.zeros((0, 3))), None, 0
+            out[s], source[s], repeats[s], segments[s], gaps[s] = (np.zeros(0, np.int64), np.zeros((0, 3))), None, 0, 0, None
             continue
         us, source[s] = _device_us(c["dev"], c["ts"], c["dom"], s)
+        host = np.asarray(c["host"], np.int64)
+        offset = float(np.median(host * 1e-3 - us))  # µs
         if s == "g":
-            host_minus_dev = float(np.median(np.asarray(c["host"], np.int64) * 1e-3 - us))  # µs
+            host_minus_dev = offset
+        else:
+            # each stream is unwrapped on its own: an accel sample just before a wrap starts that stream one turn
+            # (4,295 s) away from the gyro. The host clock says which turn: same clock, offsets within a second.
+            k = round((offset - host_minus_dev) / WRAP_US)
+            us = us + k * WRAP_US
+            if abs(offset - k * WRAP_US - host_minus_dev) > 1e6:
+                raise ValueError(f"stream {s!r}: its host - device offset is "
+                                 f"{(offset - k * WRAP_US - host_minus_dev) * 1e-6:.3f} s from the gyro's: not one clock")
+        segments[s] = len(continuous_segments(us, host))  # in record order, before late samples are sorted back
         us, xyz, repeats[s] = _sorted_unique(us, np.asarray(c["xyz"], float), s)
+        gaps[s] = float(np.max(np.diff(us)) * 1e-6) if len(us) > 1 else 0.0
         out[s] = (us, xyz)
     if source["a"] is not None and source["a"] != source["g"]:
         raise ValueError(f"gyro time from {source['g']}, accel from {source['a']}: not one clock")
@@ -236,4 +252,4 @@ def load_imu_arrays(path) -> ImuArrays:
     temp_t = np.asarray([(int(r["host_ns"]) * 1e-3 - host_minus_dev - t0) * 1e-6 for r in temp_rows], float)
     temps = {n: np.asarray([float(r[n]) if r.get(n) is not None else np.nan for r in temp_rows], float) for n in names}
     return ImuArrays(head or {}, profile, footer, (out["g"][0] - t0) * 1e-6, out["g"][1], (out["a"][0] - t0) * 1e-6,
-                     out["a"][1], temp_t, temps, source, repeats)
+                     out["a"][1], temp_t, temps, source, repeats, segments, gaps)

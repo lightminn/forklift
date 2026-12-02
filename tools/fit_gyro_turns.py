@@ -41,6 +41,7 @@ BIAS_WINDOW_S = 20.0
 ALIGN_SIGMA_DEG = 0.5  # the start and end headings set by hand against a mark: 1 sigma each
 GAP_S = 0.05
 RANGE_DPS = 1000.0
+MAX_SCALE = 0.05  # gyro plan 9.2's acceptance band; one lap miscounted in 3 reads 0.25-0.33 off
 TABLE_UP = (0.0, -1.0, 0.0)  # the IMU (optical) frame's up with the camera upright and level: y points down
 CONVENTION_MAX_DEG = 30.0  # an up within this of the table's nominal (or of its opposite) settles a sign
 
@@ -118,7 +119,8 @@ def _window(t, a, b, *, side: str, trim_s: float, window_s: float) -> np.ndarray
 
 def fit_turns(path, turns: list[tuple[bool, int]], *, residual_deg=None, align_sigma_deg: float = ALIGN_SIGMA_DEG,
               still_dps: float = STILL_DPS, min_still_s: float = MIN_STILL_S, trim_s: float = TRIM_S,
-              bias_window_s: float = BIAS_WINDOW_S, gap_s: float = GAP_S, table_up=TABLE_UP) -> dict:
+              bias_window_s: float = BIAS_WINDOW_S, gap_s: float = GAP_S, table_up=TABLE_UP,
+              max_scale: float = MAX_SCALE) -> dict:
     from forklift_core.sensors.imu_mount import off_axis_rate, spin_check, up_from_gravity
     from forklift_core.sensors.imu_record import load_imu_arrays
 
@@ -172,11 +174,15 @@ def fit_turns(path, turns: list[tuple[bool, int]], *, residual_deg=None, align_s
     axis /= np.linalg.norm(axis)
     turns_reversed = _sign_against(axis, nominal, "the turns' axis")
     sig_align = math.radians(align_sigma_deg)
-    for rec in per:
+    for i, rec in enumerate(per, 1):
         angle = float(_integral(rec["_w"] @ axis, rec["_t"]))
         true = 2 * math.pi * rec["laps"] + math.radians(rec["residual_deg"])
         rec["angle_deg"] = math.degrees(angle)
         rec["scale"] = abs(angle) / true - 1.0
+        if abs(rec["scale"]) > max_scale:  # a lap miscounted (declared N, turned N +- 1) reads 1/N off on every turn
+            raise ValueError(f"turn {i}: {abs(math.degrees(angle)) / 360.0:.2f} laps "
+                             f"measured, {rec['laps']} declared (+ {rec['residual_deg']} deg): scale {rec['scale']:+.3f} "
+                             f"past {max_scale} -- check the lap count")
         rec["scale_sigma"] = math.sqrt(2) * sig_align / (2 * math.pi * rec["laps"])
         rec["off_axis_rad_s"] = off_axis_rate(rec["_w"] + rec["_bias"], axis, bias=rec["_bias"])
         for k in ("_w", "_t", "_vec", "_bias"):
@@ -214,8 +220,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("record", type=Path)
     ap.add_argument("--turns", required=True, help="the turns in order, e.g. ccw:3,cw:3 (seen from above)")
-    ap.add_argument("--residual-deg", help="each turn's end heading past the start mark (deg, in the turn's direction, "
-                                           "comma-separated; default 0)")
+    ap.add_argument("--residual-deg", help="each turn's (end offset - start offset) from the mark, in deg, positive in "
+                                           "the turn's direction, comma-separated, e.g. --residual-deg=-0.2,0.4 "
+                                           "(default 0)")
     ap.add_argument("--align-sigma-deg", type=float, default=ALIGN_SIGMA_DEG)
     ap.add_argument("--min-still-s", type=float, default=MIN_STILL_S)
     ap.add_argument("--still-dps", type=float, default=STILL_DPS)

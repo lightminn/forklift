@@ -86,7 +86,8 @@ def main(argv=None) -> int:
             rec.unlink()
         rows = write_first(args.run, rec, first)
         fit.main([str(rec), "--out-json", str(out / f"first_{int(first)}.json"),
-                  "--out-model", str(out / f"first_{int(first)}.yaml"), "--detrend-warmup", "--settled-from-s", "0"])
+                  "--out-model", str(out / f"first_{int(first)}.yaml"), "--detrend-warmup", "--settled-from-s", "0",
+                  "--no-depth", "--waive"])  # a converted desk file: no depth, no serial -- the check's reasons kept
         sel = t_all < first
         up = np.asarray(json.loads((out / f"first_{int(first)}.json").read_text())["up_axis"]["up"])
         cols = np.column_stack((rates_all[sel], rates_all[sel] @ up))  # the file fit's columns: x, y, z and up
@@ -95,7 +96,9 @@ def main(argv=None) -> int:
         fv = model_values(out / f"first_{int(first)}.yaml")
         summary[f"first_{int(first)}"] = {"gyro_rows": rows, "model": fv,
                                           "file_path_equals_arrays": {k: fv[k] == dv[k] for k in KEYS},
-                                          "up_axis": json.loads((out / f"first_{int(first)}.json").read_text())["up_axis"]}
+                                          "up_axis": json.loads((out / f"first_{int(first)}.json").read_text())["up_axis"],
+                                          "record_check": json.loads((out / f"first_{int(first)}.json").read_text())
+                                          ["meta"].get("record_check")}
         rec.unlink()  # the file was the path under test; the run directory stays the raw data
     # the file fits take the warm-up from the vehicle-yaw ("up") axis; the whole run's npz has no accelerometer path,
     # so its up-axis warm-up is fitted here with the up of the longest file fit, for a like-with-like comparison

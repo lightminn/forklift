@@ -92,3 +92,29 @@ def test_a_file_without_gyro_samples_or_with_two_boots_is_refused(tmp_path):
     rows = [header(), header(host_boot_id="c"), sample("g", 1, 0.0, 1, (0, 0, 0))]
     with pytest.raises(ValueError, match="host boot"):
         ir.load_imu_arrays(write(tmp_path / "b.jsonl", rows))
+
+
+def test_an_accel_stream_unwrapped_a_turn_away_from_the_gyro_is_put_back_on_its_clock(tmp_path):
+    wrap = 1 << 32
+    rows = [header()]
+    for i in range(10):  # true times: gyro from just after the wrap, accel from 500 us before it
+        tg, ta = wrap + 1000 + 2500 * i, wrap - 500 + 5000 * i
+        rows.append(sample("g", tg % wrap, 0.0, (tg - wrap + 10**7) * 1000, (0, 0, 0)))
+        rows.append(sample("a", ta % wrap, 0.0, (ta - wrap + 10**7) * 1000, (0, -9.8, 0)))
+    a = ir.load_imu_arrays(write(tmp_path / "r.jsonl", rows))
+    assert a.accel_t_s[0] == pytest.approx(-0.0015) and a.accel_t_s[1] == pytest.approx(0.0035)
+    assert a.segments == {"g": 1, "a": 1}
+
+
+def test_a_host_delay_jump_splits_the_clock_and_a_hole_is_measured(tmp_path):
+    rows = [header()]
+    for i in range(20):
+        host = 10**9 + 2_500_000 * i + (2 * 10**9 if i >= 10 else 0)  # the host jumps 2 s, the device does not
+        rows.append(sample("g", 2500 * i, 0.0, host, (0, 0, 0)))
+    assert ir.load_imu_arrays(write(tmp_path / "a.jsonl", rows)).segments["g"] == 2
+    rows = [header()]
+    for i in range(20):
+        dev = 2500 * i + (300_000 if i >= 10 else 0)  # both clocks skip 0.3 s: one segment, one hole
+        rows.append(sample("g", dev, 0.0, 10**9 + dev * 1000, (0, 0, 0)))
+    a = ir.load_imu_arrays(write(tmp_path / "b.jsonl", rows))
+    assert a.segments["g"] == 1 and a.max_gap_s["g"] == pytest.approx(0.3025)

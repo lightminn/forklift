@@ -83,6 +83,12 @@ def test_a_wrong_turn_count_is_refused_with_the_segments_found(tmp_path):
         ft.fit_turns(rec, ft.parse_turns("ccw:2,cw:2"))
 
 
+def test_a_lap_miscounted_on_every_turn_is_refused_by_the_scale_band(tmp_path):
+    rec = make_record(tmp_path / "r.jsonl", laps=(2, 2))  # turned 2 + 2, written 3 + 3: consistent, scale -0.333
+    with pytest.raises(ValueError, match="2.0. laps measured, 3 declared"):
+        ft.fit_turns(rec, ft.parse_turns("ccw:3,cw:3"))
+
+
 def test_a_pause_shorter_than_a_standstill_stays_inside_the_turn(tmp_path):
     rec = make_record(tmp_path / "r.jsonl", laps=(2,), ccw=(True,), pause=True)
     out = ft.fit_turns(rec, ft.parse_turns("ccw:2"), min_still_s=10.0)

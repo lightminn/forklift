@@ -148,8 +148,15 @@ def warm_up_exponential(t: np.ndarray, rate: np.ndarray, *, minute_s: float = 60
         if best is None or sse < best[0]:
             best = (sse, float(tau), float(coef[0]), float(coef[1]))
     sse, tau, settled, amplitude = best
+    grid_max = max(float(t[-1]), 60.0)
+    # a tau on the grid's edge is no fitted time constant: a drift straight through the record pins it at the record
+    # length (A then grows to match the slope), a step faster than the minute means pins it at 30 s. The record's
+    # straight-line slope over the minute means is kept beside it for the model's fallback.
+    slope = float(np.polyfit(mids, means, 1)[0]) if len(mids) >= 2 else 0.0
     return {"settled_dps": settled, "amplitude_dps": amplitude, "tau_s": tau,
-            "initial_slope_dps_per_s": abs(amplitude) / tau, "rms_residual_dps": math.sqrt(sse / len(means))}
+            "initial_slope_dps_per_s": abs(amplitude) / tau, "rms_residual_dps": math.sqrt(sse / len(means)),
+            "tau_at_edge": bool(tau >= 0.97 * grid_max or tau <= 31.0), "linear_slope_dps_per_s": slope,
+            "minutes": int(len(means))}
 
 
 def temperature_fit(t: np.ndarray, rate: np.ndarray, temp_t: np.ndarray, temp: np.ndarray, *,
@@ -213,22 +220,99 @@ MOUNT_MAX_DEG = 20.0  # a measured mount further from the nominal than this is a
 def resolve_mount(up: dict, turns: dict | None, *, max_deg: float = MOUNT_MAX_DEG) -> dict:
     """The on-truck mount measurement for the model, with the accelerometer's sign settled. ``up_axis`` takes the mean
     reading as up (specific force); a device reporting the gravity vector reads the opposite way -- the 2026-10-23 desk
-    record (camera orientation not written down) is 177 deg from the nominal. The table turns
-    (``fit_gyro_turns.py``'s ``accel_reversed``, camera upright on a level table) settle it; without them, an up more
-    than 90 deg from the nominal cannot be told from an upside-down mount and is refused. A settled up still more than
-    ``max_deg`` from the nominal is refused too."""
+    record (camera orientation not written down) is 177 deg from the nominal. Only the table turns
+    (``fit_gyro_turns.py``'s ``accel_reversed``, camera upright on a level table) settle it: without them the mount is
+    refused, whatever its angle (an up near the nominal could be a gravity-vector device mounted upside down). A
+    settled up more than ``max_deg`` from the nominal is refused too. A refusal is the mount's alone: ``main`` then
+    keeps the typical model's mount error and says why."""
     reversed_ = None if turns is None else turns.get("accel_reversed")
-    if reversed_ is None and up["angle_to_nominal_deg"] > 90.0:
-        raise ValueError(f"the record's gravity up is {up['angle_to_nominal_deg']:.1f} deg from the nominal mount: the "
-                         f"accelerometer may report the gravity vector -- give the table turns (--turns) to settle it")
+    if reversed_ is None:
+        raise ValueError(f"the record's gravity up is {up['angle_to_nominal_deg']:.1f} deg from the nominal mount, but "
+                         "the accelerometer's sign is not settled -- give the table turns (--turns) to settle it")
     out = {**up, **_up_angles(-np.asarray(up["up"]), up["nominal_pitch_rad"])} if reversed_ else dict(up)
     out["accel_reversed"] = bool(reversed_)
-    out["sign_from"] = "the table turns" if reversed_ is not None else "assumed specific force (within 90 deg)"
+    out["sign_from"] = "the table turns"
     if out["angle_to_nominal_deg"] > max_deg:
         raise ValueError(f"the mount is {out['angle_to_nominal_deg']:.1f} deg from the nominal (pitch down "
                          f"{out['pitch_down_deg']:.1f} deg, roll {out['roll_deg']:.1f} deg): more than {max_deg} deg "
                          f"-- check the camera and --nominal-pitch-rad")
     return out
+
+
+REMOUNT_MAX_DEG = 1.0  # the camera back on its marks reads the same gravity within this, or the mount is refused
+
+
+def check_remount(up: dict, remount_path: Path, mount: dict, *, max_deg: float = REMOUNT_MAX_DEG) -> dict:
+    """The mount still holds after the camera came off for the table turns and went back: the remount record's gravity
+    up (same accelerometer, same sign convention) against the static record's. More than ``max_deg`` apart refuses."""
+    from forklift_core.sensors.imu_record import load_imu_arrays
+
+    a = load_imu_arrays(remount_path)
+    if not len(a.accel):
+        raise ValueError(f"{remount_path}: no accelerometer samples to compare the remount with")
+    again = up_axis(a.accel_t_s, a.accel, nominal_pitch_rad=up["nominal_pitch_rad"])
+    angle = math.degrees(math.acos(float(np.clip(np.asarray(up["up"]) @ np.asarray(again["up"]), -1.0, 1.0))))
+    if angle > max_deg:
+        raise ValueError(f"the remounted camera's gravity is {angle:.2f} deg from the static record's (over {max_deg}): "
+                         "the mount measured is not the camera's mount now")
+    return {**mount, "remount_angle_deg": angle, "remount_record": str(remount_path)}
+
+
+G4_MIN_SECONDS = 1800.0  # the procedure's minimum static record (docs/plans/2026-12-02-gyro-g4-measurement.md)
+MAX_GAP_S = 0.1  # a longer hole in the gyro's device time breaks the Allan deviation's even spacing
+TURNS_MAX_SCALE = 0.05  # the plan's acceptance band (gyro plan 9.2): a scale error past it is a miscount, not a gyro
+
+
+def check_record(meta: dict, extras, *, min_seconds: float = G4_MIN_SECONDS, need_depth: bool = True) -> list[str]:
+    """What keeps a recorder file from being a G4 static record (gyro plan 9.2), as a list of reasons (empty: it is
+    one): a closed record (footer, stop by time or Ctrl-C, nothing dropped or unwritten, no error), its length, depth
+    streamed beside it, one continuous clock per stream and no hole over ``MAX_GAP_S``."""
+    bad = []
+    footer = meta.get("footer")
+    if footer is None:
+        bad.append("no footer: the record did not close (copied while recording, or the recorder died)")
+    else:
+        if footer.get("stop") not in ("seconds", "interrupt"):
+            bad.append(f"stopped by {footer.get('stop')!r}")
+        for key in ("dropped", "write_errors", "unwritten"):
+            if footer.get(key):
+                bad.append(f"{key} {footer[key]}")
+        if footer.get("error"):
+            bad.append(f"error: {footer['error']}")
+        if need_depth and not footer.get("depth_frames"):
+            bad.append(f"depth frames {footer.get('depth_frames')}: the depth stream did not run beside the IMU")
+    duration = float(extras.gyro_t_s[-1] - extras.gyro_t_s[0]) if len(extras.gyro_t_s) else 0.0
+    if duration < min_seconds:
+        bad.append(f"{duration:.0f} s of gyro, under {min_seconds:.0f} s")
+    for stream, n in (extras.segments or {}).items():
+        if n and n != 1:
+            bad.append(f"stream {stream!r}: {n} clock segments (a device restart or a host delay jump)")
+    gap = (extras.max_gap_s or {}).get("g")
+    if gap is not None and gap > MAX_GAP_S:
+        bad.append(f"a {gap:.3f} s hole in the gyro's device time (over {MAX_GAP_S} s)")
+    if not (meta.get("header") or {}).get("serial"):
+        bad.append("no camera serial in the header")
+    return bad
+
+
+def check_turns(turns: dict, static_serial: str | None, *, max_scale: float = TURNS_MAX_SCALE) -> list[str]:
+    """What keeps a ``fit_gyro_turns.py`` result from setting the model's scale and the accelerometer's sign: the two
+    directions disagree, a turn's sign against gravity is not the operator's, a turn's scale is past ``max_scale`` (a
+    miscounted lap reads 1/N off), or it is another camera than the static record's."""
+    bad = []
+    if not turns.get("consistent", True):
+        bad.append("the two directions' scales disagree (consistent false)")
+    for i, p in enumerate(turns.get("per_turn", []), 1):
+        if p.get("sign_matches_operator") is False:
+            bad.append(f"turn {i}: its sign against gravity is not the operator's")
+        if abs(p.get("scale", 0.0)) > max_scale:
+            bad.append(f"turn {i}: scale {p['scale']:+.4f} past {max_scale} (a lap miscounted?)")
+    if abs(turns.get("scale", 0.0)) > max_scale:
+        bad.append(f"scale {turns['scale']:+.4f} past {max_scale}")
+    serial = (turns.get("header") or {}).get("serial")
+    if static_serial and serial and serial != static_serial:
+        bad.append(f"camera {serial}, the static record's {static_serial}")
+    return bad
 
 
 def model_text(values: dict, provenance: dict, *, header: str) -> str:
@@ -336,12 +420,16 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
     yaw = "up" in axes
     pick = (lambda key: axes["up"][key]) if yaw else worst  # noqa: E731
     pick_axis = (lambda key: "up") if yaw else worst_axis  # noqa: E731
+    ramp = warm[warm_axis]
+    if ramp.get("tau_at_edge"):  # the record's straight slope as the ramp, over the record's length
+        ramp_s = float(analysis["duration_s"])
+        ramp = {"amplitude_dps": ramp["linear_slope_dps_per_s"] * ramp_s, "tau_s": ramp_s, "edge": ramp["tau_s"]}
     values = {
         "scale": 0.01 if turns is None else round(float(turns["scale"]), 5),
         "initial_bias_dps": round(abs(axes["up"]["settled_bias_dps"]) if yaw
                                   else max(abs(axes[a]["settled_bias_dps"]) for a in AXES), 4),
-        "temperature_dps": round(abs(warm[warm_axis]["amplitude_dps"]), 4),
-        "temperature_s": round(warm[warm_axis]["tau_s"], 1),
+        "temperature_dps": round(abs(ramp["amplitude_dps"]), 4),
+        "temperature_s": round(ramp["tau_s"], 1),
         "random_walk_dps_rts": float(f"{pick('random_walk_bound_dps_rts'):.3g}"),
         "noise_dps_rthz": round(pick("noise_density_dps_rthz"), 5),
         "lsb_dps": float(f"{min(axes[a]['lsb_dps'] for a in AXES):.4g}"),
@@ -352,7 +440,9 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
         "gap_s": 0.05,
     }
     provenance = {
-        "scale": ("not measured (a static record has no rotation); kept from gyro_model_spec_typical" if turns is None
+        "scale": (("not measured (a static record has no rotation)" if not analysis.get("turns_check")
+                   else "turns refused (" + "; ".join(analysis["turns_check"]) + ")")
+                  + "; kept from gyro_model_spec_typical" if turns is None
                   else f"measured: tools/fit_gyro_turns.py on {turns.get('record')} ({turns.get('turns')} turns, "
                        f"1 sigma {turns.get('scale_sigma')}); the yaw-relevant axis' scale, signed (measured - 1)"),
         "initial_bias_dps": (f"measured: |{settled}| of the vehicle-yaw axis ({record}; the largest over x, y, z "
@@ -362,6 +452,9 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
         "temperature_dps": (f"measured: |A| of the warm-up fit b(t) = settled + A exp(-t/tau) on the minute means, "
                             + ("the vehicle-yaw axis (rates projected on the record's gravity up)" if warm_axis == "up"
                                else f"the axis with the steepest cold-start slope |A|/tau ({warm_axis})")
+                            + (f"; tau {ramp['edge']:.0f} s sat on the fit grid's edge, so the minute means' "
+                               "straight-line slope over the record stands in (A = slope x record length, tau = the "
+                               "record length)" if "edge" in ramp else "")
                             + "; the time ramp stands "
                             "in for temperature (a bias-per-kelvin slope, when the record has temperatures, is in the "
                             "fit's json, not in the model)"),
@@ -378,7 +471,9 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
                            + (f" (worst of x, y, z {worst('noise_density_dps_rthz'):.5f})" if yaw else "")),
         "lsb_dps": "measured: the smallest step between sample values (motion_xyz32f output)",
         "range_dps": "datasheet (D400 series 337029-017 4.11), not measured",
-        "mount_error_deg": ("assumption kept from gyro_model_spec_typical (no mount measurement)" if mount is None
+        "mount_error_deg": ("assumption kept from gyro_model_spec_typical ("
+                            + (f"mount refused: {analysis['mount_refused']}" if analysis.get("mount_refused")
+                               else "no mount measurement") + ")" if mount is None
                             else f"measured: the angle between the record's gravity up {mount['up']} and the nominal "
                                  f"mount's (camera pitched {mount['nominal_pitch_rad']} rad down), recorded on the "
                                  f"truck (accelerometer sign: {mount.get('sign_from', 'not settled')}, reversed "
@@ -430,8 +525,22 @@ def main(argv=None) -> int:
     ap.add_argument("--mount-from-record", action="store_true",
                     help="the record was taken on the truck on a level floor: the model's mount error is measured")
     ap.add_argument("--nominal-pitch-rad", type=float, default=NOMINAL_PITCH_RAD)
+    ap.add_argument("--remount", type=Path, help="a still record after the camera went back on the truck: its gravity "
+                                                 "must agree with the static record's within 1 deg for the mount to count")
+    ap.add_argument("--min-seconds", type=float, default=G4_MIN_SECONDS,
+                    help="a recorder file shorter than this is not a G4 record (default 1800)")
+    ap.add_argument("--no-depth", action="store_true", help="the record was taken without --depth (not a G4 record)")
+    ap.add_argument("--waive", action="store_true",
+                    help="fit despite the record check's failures (each written into the model's header)")
     args = ap.parse_args(argv)
     t, rates, meta, extras = load_record(args.run)
+    waived: list[str] = []
+    if extras is not None:
+        bad = check_record(meta, extras, min_seconds=args.min_seconds, need_depth=not args.no_depth)
+        meta["record_check"] = bad
+        if bad and not args.waive:
+            ap.error("not a G4 record: " + "; ".join(bad) + " (--waive fits it anyway, written into the model)")
+        waived = bad
     names, cols, up = AXES, rates, None
     if extras is not None and len(extras.accel):
         up = up_axis(extras.accel_t_s, extras.accel, nominal_pitch_rad=args.nominal_pitch_rad)
@@ -448,18 +557,28 @@ def main(argv=None) -> int:
     turns = json.loads(args.turns.read_text()) if args.turns else None
     if turns is not None:
         analysis["turns"] = turns
+        bad = check_turns(turns, (meta.get("header") or {}).get("serial"))
+        analysis["turns_check"] = bad
+        if bad:  # the scale and the sign fall back alone; the static fit stands
+            print("turns refused, the scale stays the typical model's: " + "; ".join(bad), file=sys.stderr)
+            turns = None
     mount = None
     if args.mount_from_record:
         try:
             mount = resolve_mount(up, turns)
-        except ValueError as e:
-            ap.error(str(e))
+            if args.remount is not None:
+                mount = check_remount(up, args.remount, mount)
+        except ValueError as e:  # the mount alone falls back
+            analysis["mount_refused"] = str(e)
+            print(f"mount refused, the mount error stays the typical model's: {e}", file=sys.stderr)
         analysis["mount"] = mount
     values, provenance = model_from(analysis, str(args.run), turns=turns, mount=mount)
     if extras is None:
         header = HEADER.format(serial=meta.get("serial_number"), firmware=meta.get("firmware_version"), path=args.run)
     else:
         header = record_header(meta, analysis, args.run, on_truck=args.mount_from_record)
+        if waived:
+            header += "\nRECORD CHECK WAIVED (not a G4 record): " + "; ".join(waived)
     args.out_model.write_text(model_text(values, provenance, header=header))
     analysis["model"] = values
     args.out_json.write_text(json.dumps(analysis, indent=1, allow_nan=False, default=_jsonable))
