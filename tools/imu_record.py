@@ -88,9 +88,15 @@ class RealSenseSource:
         """The device, before the streams start (the header)."""
         rs = self.rs
         ci = rs.camera_info
-        return {"device": self.dev.get_info(ci.name), "serial": self.dev.get_info(ci.serial_number),
+        info = {"device": self.dev.get_info(ci.name), "serial": self.dev.get_info(ci.serial_number),
                 "firmware": self.dev.get_info(ci.firmware_version), "usb": self.dev.get_info(ci.usb_type_descriptor),
                 "sdk": getattr(rs, "__version__", None)}
+        # the IMU part (BMI055 or BMI085, gyro plan G4) and the product id, where this SDK and device report them
+        for key, name in (("imu_type", "imu_type"), ("product_id", "product_id")):
+            field = getattr(ci, name, None)
+            if field is not None and self.dev.supports(field):
+                info[key] = self.dev.get_info(field)
+        return info
 
     def profile_info(self) -> dict:
         """The streams as started: actual rates, built-in IMU calibration, a rate fallback, the options read back on

@@ -547,3 +547,17 @@ def test_depth_streams_beside_the_imu_and_is_counted_not_kept(tmp_path):
     assert rows[-1]["depth_frames"] == 5 and seen["depth_yaml"] == Path("config/real/depth.yaml")
     assert any(r["t"] == "temp" for r in rows)
 
+
+def test_the_header_names_the_imu_part_where_the_device_reports_it():
+    """Gyro plan G4: BMI055 or BMI085 -- read from the device where the SDK has the field, never guessed."""
+    motion = motion_with([200, 400], [100, 200])
+    rs = fake_rs(motion)
+    src = tool.RealSenseSource(gyro_hz=400, accel_hz=200, global_time=False, rs=rs)
+    assert "imu_type" not in src.info()  # this SDK has no such field: left out
+    rs.camera_info = _Enum("camera_info", ["name", "serial_number", "firmware_version", "usb_type_descriptor",
+                                           "imu_type", "product_id"])
+    src.dev.supports = lambda field: field == "camera_info.imu_type"
+    src.dev.get_info = lambda k: {"camera_info.imu_type": "BMI085"}.get(k, "x")
+    info = src.info()
+    assert info["imu_type"] == "BMI085" and "product_id" not in info  # the device does not report it
+

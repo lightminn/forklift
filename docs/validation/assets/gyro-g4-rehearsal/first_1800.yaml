@@ -1,0 +1,30 @@
+# The D435i gyro fitted by tools/fit_gyro_static.py to the imu_record/1 file /home/projects/forklift/test_runs/gyro_g4_rehearsal/d20a9052/out/first_1800.jsonl
+# (None, serial None, firmware None, SDK None; started ? UTC, 1800 s, gyro 401 Hz,
+# device time dev_us, no temperature rows). Not recorded on the truck: no mount measurement.
+# Gyro plan v5 (docs/plans/2026-10-21-gyro-heading-odometry.md 9) -- a measured model for the simulated comparison, not an
+# adoption of gyro heading (the user's decision).
+format: gyro_model/1
+# scale: not measured (a static record has no rotation); kept from gyro_model_spec_typical
+scale: 0.01
+# initial_bias_dps: measured: the largest |the fitted warm-up's asymptote| over the axes (/home/projects/forklift/test_runs/gyro_g4_rehearsal/d20a9052/out/first_1800.jsonl); each run draws U(-x, x)
+initial_bias_dps: 0.2537
+# temperature_dps: measured: |A| of the warm-up fit b(t) = settled + A exp(-t/tau) on the minute means, the vehicle-yaw axis (rates projected on the record's gravity up); the time ramp stands in for temperature (a bias-per-kelvin slope, when the record has temperatures, is in the fit's json, not in the model)
+temperature_dps: 0.0354
+# temperature_s: measured: tau of that fit (axis up). The model's ramp temperature_dps x t / temperature_s starts at 0 and grows without bound at |A|/tau, the measured cold start's steepest slope: over a mission of minutes it bounds the measured change, past tau it overstates it; the shape (a ramp, not a settling step) is the model's, not the record's
+temperature_s: 776.0
+# random_walk_dps_rts: measured conservative bound: max over tau >= the Allan minimum of sigma sqrt(3/tau), the worst axis (z), the whole record less its fitted warm-up; it also stands in for the bias instability (no flicker field)
+random_walk_dps_rts: 0.000213
+# noise_dps_rthz: measured: sigma(tau) sqrt(tau) on tau 0.5-5 s, the worst axis (y), the whole record less its fitted warm-up
+noise_dps_rthz: 0.01182
+# lsb_dps: measured: the smallest step between sample values (motion_xyz32f output)
+lsb_dps: 0.1
+# range_dps: datasheet (D400 series 337029-017 4.11), not measured
+range_dps: 1000.0
+# mount_error_deg: assumption kept from gyro_model_spec_typical (no mount measurement)
+mount_error_deg: 1.0
+# zupt_s: algorithm setting kept from gyro_model_spec_typical
+zupt_s: 0.5
+# zupt_k: algorithm setting kept from gyro_model_spec_typical
+zupt_k: 4.0
+# gap_s: algorithm setting kept from gyro_model_spec_typical
+gap_s: 0.05
