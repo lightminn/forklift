@@ -235,6 +235,43 @@ def test_the_gyro_heading_is_off_unless_asked_and_measured_turns_it_on_with_its_
     assert (ROOT / GYRO_MODEL).is_file() and (ROOT / GYRO_LAYER).is_file()
 
 
+def test_the_gyro_model_and_layer_are_named_and_recorded_by_hash(tmp_path):
+    """Gyro plan v5 A5: GYRO_MODEL / GYRO_LAYER pick the model and its age table's layer; the record names both, and the
+    layer's age table, by SHA-256 -- only on a gyro run (an off record reads as before)."""
+    import hashlib
+
+    def sha(rel):
+        return hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
+
+    plain = dry_run(tmp_path)
+    assert "GYRO_MODEL" not in (tmp_path / "out/riib_defaults.txt").read_text()
+    out = dry_run(tmp_path, out=tmp_path / "g", GYRO="measured", GYRO_MODEL="config/gyro_model_spec_typical.yaml",
+                  GYRO_LAYER=GYRO_LAYER)
+    assert plain.returncode == 0 and out.returncode == 0, out.stderr
+    args = args_of(out)
+    assert contains(args, ["--gyro-model", "config/gyro_model_spec_typical.yaml"])
+    assert contains(args, ["--obstacle-layer", GYRO_LAYER])
+    record = dict(w.split("=", 1) for line in (tmp_path / "g/riib_defaults.txt").read_text().splitlines()
+                  for w in line.split() if "=" in w)  # (the SLAM line's note has bare words)
+    age = "config/obstacle_odometry_age_team_spec_gyro_d435i_static.json"
+    assert record["GYRO_MODEL"] == "config/gyro_model_spec_typical.yaml"
+    assert record["GYRO_MODEL_SHA256"] == sha("config/gyro_model_spec_typical.yaml")
+    assert record["GYRO_LAYER"] == GYRO_LAYER and record["GYRO_LAYER_SHA256"] == sha(GYRO_LAYER)
+    assert record["GYRO_AGE"] == age and record["GYRO_AGE_SHA256"] == sha(age)
+    default = dry_run(tmp_path, out=tmp_path / "d", GYRO="measured")
+    assert contains(args_of(default), ["--gyro-model", GYRO_MODEL])
+    assert f"GYRO_MODEL={GYRO_MODEL} " in (tmp_path / "d/riib_defaults.txt").read_text()
+
+
+@pytest.mark.parametrize("env", [{"GYRO_MODEL": GYRO_MODEL}, {"GYRO_LAYER": GYRO_LAYER},
+                                 {"GYRO": "measured", "GYRO_MODEL": "config/no_such_model.yaml"},
+                                 {"GYRO": "measured", "GYRO_MODEL": str(ROOT / GYRO_MODEL)},
+                                 {"GYRO": "measured", "GYRO_LAYER": "../forklift/" + GYRO_LAYER}])
+def test_a_gyro_model_or_layer_is_refused_off_a_gyro_run_or_outside_the_snapshot(tmp_path, env):
+    out = dry_run(tmp_path, **env)
+    assert out.returncode != 0 and "GYRO" in out.stdout + out.stderr
+
+
 @pytest.mark.parametrize("env", [{"GYRO": "maybe"}, {"GYRO": "measured", "MODE": "truth"},
                                  {"GYRO": "measured", "ENCODER_MODEL": "reported"}, {"GYRO": "measured", "NOISE": "a2"}])
 def test_the_gyro_heading_is_refused_where_it_is_not_defined(tmp_path, env):
