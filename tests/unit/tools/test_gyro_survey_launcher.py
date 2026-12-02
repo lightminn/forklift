@@ -132,3 +132,23 @@ def test_the_survey_refuses_a_gyro_or_a_gyro_layer_in_extra_args(tmp_path, env):
     out = subprocess.run(["bash", str(SURVEY), str(tmp_path / "out")], cwd=ROOT, env={**_fake_python(tmp_path), **env},
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 2 and "GYRO" in out.stdout + out.stderr
+
+
+def test_the_console_ignores_a_gyro_left_in_its_environment_when_it_checks_extra_args(tmp_path):
+    """Codex A5 round 2: the console pins GYRO=off, so a steering run's own layer in EXTRA_ARGS still runs."""
+    layer = "config/obstacle_layer_single_team_spec.yaml"
+    out = _live_dry_run(tmp_path, GYRO="measured", EXTRA_ARGS=f"--obstacle-layer={layer}")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "--odometry-heading" not in _args(tmp_path)
+
+
+@pytest.mark.parametrize("word", ["--odom*", "--gyro-mo?el", "--od[o]metry-heading"])
+def test_an_option_with_glob_characters_is_refused_by_both(tmp_path, word):
+    """Codex A5 round 2 P3: the shared runner expands EXTRA_ARGS with globbing on; an option that could expand is
+    refused rather than checked as written."""
+    live = _live_dry_run(tmp_path, EXTRA_ARGS=f"{word} gyro")
+    survey = subprocess.run(["bash", str(SURVEY), str(tmp_path / "s")], cwd=ROOT,
+                            env={**_fake_python(tmp_path), "EXTRA_ARGS": f"{word} gyro"}, capture_output=True,
+                            text=True, timeout=60)
+    for out in (live, survey):
+        assert out.returncode == 2 and "glob" in out.stdout + out.stderr

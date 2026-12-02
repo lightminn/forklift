@@ -74,6 +74,7 @@ case "$GYRO" in
 for g_w in $(IFS=$' \t\n'; set -f; printf '%s\n' ${EXTRA_ARGS:-}); do
   g_o=${g_w%%=*}
   [ ${#g_o} -ge 4 ] && [[ "$g_o" == --* ]] || continue
+  [[ "$g_o" == *[*?[]* ]] && { echo "EXTRA_ARGS $g_o: no glob characters in an option (the runner gets the words as they expand)"; exit 2; }
   for g_full in --odometry-heading --gyro-model $([ "${GYRO:-off}" = measured ] && echo --obstacle-layer); do
     [[ "$g_full" == "$g_o"* ]] && { echo "EXTRA_ARGS $g_o: the gyro heading and its layer are set by GYRO, not EXTRA_ARGS"; exit 2; }
   done
