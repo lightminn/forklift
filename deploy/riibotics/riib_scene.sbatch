@@ -151,7 +151,7 @@
 # Usage (paths of this machine come from the caller, nothing host-specific is kept here):
 #   SNAP=<code checkout> SCENE_DIR=<scene files> SCENE=<name> BASE_SCENE=<scene.usda> FORKLIFT_URDF=<urdf> \
 #   VENV_PY=<python> [ONNX=<proposal weights> LEARNED_PY=<python with onnxruntime> BRIDGE_IMAGE=<ros2 image>] \
-#   [MODE=slam|truth] [NEAR=on|off] [NEAR_REDRAW_LATERAL=0.10] [VIDEO=on|off] [VIEWS=quarter,chase|none|...] [MARKERS=on|off] [RACK=on|off] [KEEPOUT=0] [NOISE=const|a2] [START_BAND=off|on] [START_BAND_M=0.03] [ESCAPE_PRESTEER=off|on] [ESCAPE_START=off|on] [D7_HOLD=on|off] [EXIT_EXEMPT=on|off] [RETURN_START=on|boxed|off] [NEAR_END_STAND=on|shadow|off] [NEAR_OBSERVE_ARRIVAL=0.05,0.05|off] [RETURN_CUSP_REPLANS=2] [DOCKING_DEGENERATE_CONTINUE=on|off] [SHORT_CUSP_ARC=0.6,1.0|off] [TYRE_CONTACT=f2|off] [GOAL_CREEP_BAND=on|off] [GYRO=off|measured] [SEED=0] [MAX_SIM=1500] [EXTRA_ARGS=...] \
+#   [MODE=slam|truth] [NEAR=on|off] [NEAR_REDRAW_LATERAL=0.10] [VIDEO=on|off] [VIEWS=quarter,chase|none|...] [MARKERS=on|off] [RACK=on|off] [KEEPOUT=0] [NOISE=const|a2] [START_BAND=off|on] [START_BAND_M=0.03] [ESCAPE_PRESTEER=off|on] [ESCAPE_START=off|on] [D7_HOLD=on|off] [EXIT_EXEMPT=on|off] [RETURN_START=on|boxed|off] [NEAR_END_STAND=on|shadow|off] [NEAR_OBSERVE_ARRIVAL=0.05,0.05|off] [RETURN_CUSP_REPLANS=2] [DOCKING_DEGENERATE_CONTINUE=on|off] [SHORT_CUSP_ARC=0.6,1.0|off] [TYRE_CONTACT=f2|off] [GOAL_CREEP_BAND=on|off] [GYRO=off|measured] [GYRO_MODEL=<repo yaml>] [GYRO_LAYER=<repo yaml>] [SEED=0] [MAX_SIM=1500] [EXTRA_ARGS=...] \
 #   sbatch --output=<dir>/riib-%j.log deploy/riibotics/riib_scene.sbatch OUT
 set -u
 OUT=${1:?the run directory}
@@ -197,14 +197,22 @@ case "$NOISE" in a2) LAYER=config/obstacle_layer_single_a2$AGE.yaml;; const) LAY
 # team-spec encoders and the constant noise (no a2 gyro table).
 GYRO=${GYRO:-off}
 GYRO_ARGS=()
+# gyro plan v5 A5: GYRO_MODEL / GYRO_LAYER name the model and the obstacle layer carrying the age table made for it
+# (repository paths); unset, T2's 10-23 pair. They need GYRO=measured.
 case "$GYRO" in
-  off) ;;
+  off) [ -z "${GYRO_MODEL:-}${GYRO_LAYER:-}" ] || { echo "GYRO_MODEL / GYRO_LAYER need GYRO=measured"; exit 2; } ;;
   measured)
     [ "$MODE" = slam ] || { echo "GYRO=measured needs MODE=slam (the runner's gyro heading needs --use-perception)"; exit 2; }
     [ "$ENCODER_MODEL" = team_spec_quantized ] || { echo "GYRO=measured needs ENCODER_MODEL=team_spec_quantized"; exit 2; }
     [ "$NOISE" = const ] || { echo "GYRO=measured has no NOISE=$NOISE age table"; exit 2; }
-    LAYER=config/obstacle_layer_single_team_spec_gyro_d435i_static.yaml
-    GYRO_ARGS=(--odometry-heading gyro --gyro-model config/gyro_model_d435i_static_20261023.yaml) ;;
+    GYRO_MODEL=${GYRO_MODEL:-config/gyro_model_d435i_static_20261023.yaml}
+    GYRO_LAYER=${GYRO_LAYER:-config/obstacle_layer_single_team_spec_gyro_d435i_static.yaml}
+    for f in "$GYRO_MODEL" "$GYRO_LAYER"; do
+      case "$f" in /*|*..*) echo "GYRO_MODEL / GYRO_LAYER are repository paths: $f"; exit 2;; esac
+      [ -f "$SNAP/$f" ] || { echo "GYRO_MODEL / GYRO_LAYER: no $f in $SNAP"; exit 2; }
+    done
+    LAYER=$GYRO_LAYER
+    GYRO_ARGS=(--odometry-heading gyro --gyro-model "$GYRO_MODEL") ;;
   *) echo "GYRO must be off or measured"; exit 2;; esac
 # the layer latency budget (docs/plans/2026-11-11-layer-latency-budget.md, the lead's decision 2026-11-11): a file kept
 # apart from the obstacle-layer one (a survey bundle's shared input); LAYER_BUDGET=off runs without it
@@ -383,6 +391,10 @@ for w in ${EXTRA[@]+"${EXTRA[@]}"}; do
   # (an exact name, else a unique prefix), and the --repeat-captures value applied (the last one)
   opt=$(runner_opt "$w")
   case "$opt" in
+    --odometry-heading|--gyro-model)  # gyro plan v5 A5: riib_defaults.txt records what GYRO set (Codex A5 P2)
+      echo "GYRO=off|measured with GYRO_MODEL sets the gyro heading, not EXTRA_ARGS's $opt"; exit 2 ;;
+    --obstacle-layer)
+      [ "$GYRO" = measured ] && { echo "GYRO_LAYER sets a gyro run's obstacle layer, not EXTRA_ARGS"; exit 2; } ;;
     --bottom-deck-check)
       echo "BOTTOM_DECK=auto|structure|on|off sets the bottom-deck check, not EXTRA_ARGS (riib_defaults.txt records it)"; exit 2 ;;
     --pocket-check) EXTRA_POCKET=1 ;;
@@ -506,6 +518,14 @@ printf 'SHORT_CUSP_ARC=%s SHORT_CUSP_ARC_FROM=%s\n' "$SHORT_CUSP_ARC" "$SHORT_CU
 printf 'TYRE_CONTACT=%s TYRE_CONTACT_FROM=%s\n' "$TYRE_CONTACT" "$TYRE_CONTACT_FROM" >> "$OUT/riib_defaults.txt"
 printf 'GOAL_CREEP_BAND=%s GOAL_CREEP_BAND_FROM=%s\n' "$GOAL_CREEP_BAND" "$GOAL_CREEP_BAND_FROM" >> "$OUT/riib_defaults.txt"
 printf 'SIDE=%s\n' "$SIDE" >> "$OUT/riib_defaults.txt"
+# gyro plan v5 A5: the gyro arm's model, layer and age table, by hash (only with GYRO=measured: an off record as before)
+if [ "$GYRO" = measured ]; then  # the model by the runner's own hash (GyroModel.load), the layer and age table by bytes
+  GYRO_REC=$("$VENV_PY" -c 'import shlex, sys
+from forklift_core.localization.gyro import launcher_record
+for k, v in launcher_record(*sys.argv[1:]).items(): print(f"{k}={shlex.quote(v)}")' "$SNAP" "$GYRO_MODEL" "$GYRO_LAYER") \
+    || { echo "GYRO: the model or its layer's age table does not read"; exit 2; }
+  printf '%s\n' "$(printf '%s' "$GYRO_REC" | tr '\n' ' ')" >> "$OUT/riib_defaults.txt"
+fi
 printf 'BOTTOM_DECK=%s BOTTOM_DECK_FROM=launcher BOTTOM_DECK_REASON=%s\n' "$BOTTOM_DECK" "$BOTTOM_DECK_REASON" \
   >> "$OUT/riib_defaults.txt"
 [ -n "$NEAR_REDRAW_LATERAL" ] && printf 'NEAR_REDRAW_LATERAL=%s\n' "$NEAR_REDRAW_LATERAL" >> "$OUT/riib_defaults.txt"

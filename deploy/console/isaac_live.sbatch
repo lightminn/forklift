@@ -106,6 +106,16 @@ if [ -n "${FORKLIFT_PATH_DISPLAY_DIAGNOSTIC:-}" ]; then
 fi
 : "${BASE_SCENE:?the base scene (.usda)}" "${FORKLIFT_URDF:?the forklift URDF the scene was built from}"
 : "${VENV_PY:?the Isaac Python}"
+# gyro plan v5 A5 (Codex A5 P2): the gyro heading comes from GYRO only, never from EXTRA_ARGS (a unique prefix too, as
+# the runner's parser reads it), so the env file records what ran; a gyro run's layer comes from GYRO_LAYER
+for g_w in $(IFS=$' \t\n'; set -f; printf '%s\n' ${EXTRA_ARGS:-}); do
+  g_o=${g_w%%=*}
+  [ ${#g_o} -ge 4 ] && [[ "$g_o" == --* ]] || continue
+  [[ "$g_o" == *[*?[]* ]] && { echo "EXTRA_ARGS $g_o: no glob characters in an option (the runner gets the words as they expand)"; exit 2; }
+  for g_full in --odometry-heading --gyro-model; do  # the console runs the steering heading (GYRO=off)
+    [[ "$g_full" == "$g_o"* ]] && { echo "EXTRA_ARGS $g_o: the gyro heading and its layer are set by GYRO, not EXTRA_ARGS"; exit 2; }
+  done
+done
 # In a bundle (deploy/slurm/isaac_bundle.sbatch) several sessions share one Slurm job: SESSION_ID names this one's
 # bridge containers and BRIDGE_CPU pins its bridge to a CPU of its own; alone, the job ID and the job's first CPU.
 # The SLAM odometry's encoders (plan 2026-10-25-team-spec-default, lead decision): the joint-angle model by default,
@@ -363,6 +373,7 @@ echo "cpus: bridge $CPU0, session ${SESSION_CPUS:-unpinned}"
   printf 'MAP_BUNDLE=%q\nMAP_START_POSE=%q\n' "${MAP_BUNDLE:-}" "${MAP_START_POSE:-}"
   printf 'SCENE_FILE=%q\n' "$([ -n "${SCENE_FILE:-}" ] && realpath "$SCENE_FILE")"
   printf 'ENCODER_MODEL=%q\n' "$ENCODER_MODEL"
+  printf 'GYRO=off\nGYRO_MODEL=\nGYRO_LAYER=\n'  # the console runs the steering heading (gyro plan v5 A5: surveys only)
   printf 'D7_HOLD=%q\n' "$D7_HOLD"
   printf 'FAR_EXPECTED=%q\n' "$FAR_EXPECTED"
   printf 'TYRE_CONTACT=%q\nTYRE_CONTACT_APPLIED=%q\nTYRE_CONTACT_FROM=%q\n' "$TYRE_CONTACT" "$TYRE_CONTACT_APPLIED" \
@@ -430,6 +441,11 @@ LAYOUT=(--min-obstacle-height-m 1.15 --prism-colliders --layout factory --grid-p
 # reported table for a team-spec model; PR #108's team-spec table)
 LAYER=config/obstacle_layer_single.yaml
 [ "$ENCODER_MODEL" = reported ] || LAYER=config/obstacle_layer_single_team_spec.yaml
+GYRO_ARGS=()  # gyro plan v5 A5: a survey's gyro arm, on the layer with that model's age table (the console: GYRO=off)
+if [ "${GYRO:-off}" = measured ]; then
+  LAYER=$GYRO_LAYER
+  GYRO_ARGS=(--odometry-heading gyro --gyro-model "$GYRO_MODEL")
+fi
 # the layer latency budget (docs/plans/2026-11-11-layer-latency-budget.md, the lead's decision 2026-11-11): a file kept
 # apart from the obstacle-layer one (a survey bundle's shared input); LAYER_BUDGET=off runs without it
 LAYER_BUDGET=${LAYER_BUDGET:-config/layer_latency_budget.yaml}
@@ -463,7 +479,8 @@ ARGS=(
   "${LAYOUT[@]}" --fps 60 \
   --use-perception --pallet-prior config/pallet_prior_epal6.yaml --planning-target perception \
   --perception-mount carriage_low_measured --depth-quantize-mm 1 --record-slam --return-home \
-  --obstacle-layer "$LAYER" ${BUDGET[@]+"${BUDGET[@]}"} --encoder-model "$ENCODER_MODEL" --obstacle-act --seed "$SEED" \
+  --obstacle-layer "$LAYER" ${BUDGET[@]+"${BUDGET[@]}"} --encoder-model "$ENCODER_MODEL" ${GYRO_ARGS[@]+"${GYRO_ARGS[@]}"} \
+  --obstacle-act --seed "$SEED" \
   --slam-feedback "$2/sock/slam.sock" --slam-map-dir "$2/bridge" --slam-noise-seed "$SEED" \
   --d7-planner --d7-docking --d7-reapproach-hold "$D7_HOLD" --far-capture-expected "$FAR_EXPECTED" \
   --tyre-contact "${TYRE_CONTACT:-off}" \

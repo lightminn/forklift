@@ -329,6 +329,27 @@ def heading_step(state: dict, model: GyroModel, *, stamp_s: float, seq: int, raw
     return (raw_rate - state["bias"]) * dt
 
 
-__all__ = ["ESTIMATORS", "FIRST_BIAS_LIMIT_S", "FORMAT", "first_bias_late", "mark_prewarm", "GyroFault", "GyroModel", "GyroSampler", "OPTIONAL",
+def launcher_record(root, model, layer) -> dict:
+    """A launcher's record of a gyro run's inputs (gyro plan v5 A5), paths relative to the run's working directory
+    ``root``: the model by the hash the runner records (``GyroModel.load``), the obstacle layer and the age table it
+    names (read as the runner reads it) by their bytes. ValueError when the model does not load or the layer names no
+    age table file."""
+    import yaml
+
+    root = Path(root)
+    _, model_sha = GyroModel.load(root / model)
+    layer_path = root / layer
+    age = (yaml.safe_load(layer_path.read_text()) or {}).get("odometry_age")
+    if not age or not (root / str(age)).is_file():
+        raise ValueError(f"{layer}: no odometry_age table file ({age})")
+
+    def digest(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    return {"GYRO_MODEL": str(model), "GYRO_MODEL_SHA256": model_sha, "GYRO_LAYER": str(layer),
+            "GYRO_LAYER_SHA256": digest(layer_path), "GYRO_AGE": str(age), "GYRO_AGE_SHA256": digest(root / str(age))}
+
+
+__all__ = ["ESTIMATORS", "FIRST_BIAS_LIMIT_S", "FORMAT", "first_bias_late", "launcher_record", "mark_prewarm", "GyroFault", "GyroModel", "GyroSampler", "OPTIONAL",
            "RATE_SOURCES", "STEER_SETTLE_S", "WARM_UPS", "heading_step", "heading_summary", "new_heading_state",
            "quat_matrix", "quat_rate", "rot_y", "vertical_rate"]

@@ -24,7 +24,9 @@
 #   RIGID_RUN (a run of this scene whose scene.usda the moving check lists when the epoch exported none -- a tour
 #   plans no mission, and the runner exports its stage when a mission plans; its stage provenance must match),
 #   MAP_PARAMS (repository path of the mapping params; ros2/src/forklift_bringup/config/slam_toolbox_isaac_survey.yaml),
-#   SCENE_FILE (a tools/riibotics_isaac_scenes.py scene, as isaac_live.sbatch takes it; unset: the factory hall)
+#   SCENE_FILE (a tools/riibotics_isaac_scenes.py scene, as isaac_live.sbatch takes it; unset: the factory hall),
+#   GYRO (off; measured: the gyro heading, gyro plan v5 A5) with GYRO_MODEL / GYRO_LAYER (repository paths: the model
+#   and the obstacle layer with its age table; unset, the 10-23 pair) -- env.sh records them and their SHA-256
 #
 # Run from the repository root.
 set -u
@@ -52,6 +54,31 @@ fi
 # reported on request (its own baselines; never mixed with the default's), nothing else (no other age table).
 ENCODER_MODEL=${ENCODER_MODEL:-team_spec_quantized}
 case "$ENCODER_MODEL" in reported|team_spec_quantized) ;; *) echo "ENCODER_MODEL must be reported or team_spec_quantized"; exit 2;; esac
+GYRO=${GYRO:-off}
+# gyro plan v5 A5: GYRO_MODEL / GYRO_LAYER name the model and the obstacle layer carrying the age table made for it
+# (repository paths); unset, T2's 10-23 pair. They need GYRO=measured.
+case "$GYRO" in
+  off) [ -z "${GYRO_MODEL:-}${GYRO_LAYER:-}" ] || { echo "GYRO_MODEL / GYRO_LAYER need GYRO=measured"; exit 2; }
+    GYRO_MODEL= GYRO_LAYER= ;;
+  measured)
+    [ "$ENCODER_MODEL" = team_spec_quantized ] || { echo "GYRO=measured needs ENCODER_MODEL=team_spec_quantized"; exit 2; }
+    GYRO_MODEL=${GYRO_MODEL:-config/gyro_model_d435i_static_20261023.yaml}
+    GYRO_LAYER=${GYRO_LAYER:-config/obstacle_layer_single_team_spec_gyro_d435i_static.yaml}
+    for f in "$GYRO_MODEL" "$GYRO_LAYER"; do
+      case "$f" in /*|*..*) echo "GYRO_MODEL / GYRO_LAYER are repository paths: $f"; exit 2;; esac
+      [ -f "$ROOT/$f" ] || { echo "GYRO_MODEL / GYRO_LAYER: no $f in $ROOT"; exit 2; }
+    done ;;
+  *) echo "GYRO must be off or measured"; exit 2;; esac
+# gyro plan v5 A5 (Codex A5 P2): the gyro heading comes from GYRO only, never from EXTRA_ARGS (a unique prefix too, as
+# the runner's parser reads it), so the env file records what ran; a gyro run's layer comes from GYRO_LAYER
+for g_w in $(IFS=$' \t\n'; set -f; printf '%s\n' ${EXTRA_ARGS:-}); do
+  g_o=${g_w%%=*}
+  [ ${#g_o} -ge 4 ] && [[ "$g_o" == --* ]] || continue
+  [[ "$g_o" == *[*?[]* ]] && { echo "EXTRA_ARGS $g_o: no glob characters in an option (the runner gets the words as they expand)"; exit 2; }
+  for g_full in --odometry-heading --gyro-model $([ "${GYRO:-off}" = measured ] && echo --obstacle-layer); do
+    [[ "$g_full" == "$g_o"* ]] && { echo "EXTRA_ARGS $g_o: the gyro heading and its layer are set by GYRO, not EXTRA_ARGS"; exit 2; }
+  done
+done
 D7_HOLD=${D7_HOLD:-on}  # the console's runner reads it: a TOUR has no D7 docking, a CYCLE survey holds as the console does
 case "$D7_HOLD" in on|off) ;; *) echo "D7_HOLD must be on or off"; exit 2;; esac
 FAR_EXPECTED=${FAR_EXPECTED:-on}  # the console's runner reads it: a TOUR has no far capture, a CYCLE binds it as the console does
@@ -63,6 +90,13 @@ MAP_PARAMS=${MAP_PARAMS:-ros2/src/forklift_bringup/config/slam_toolbox_isaac_sur
 mkdir -p "$OUT"
 export OMNI_KIT_ACCEPT_EULA=YES OMP_NUM_THREADS=2 PYTHONPATH=$ROOT/src
 CPU0=$(taskset -cp $$ | awk -F': ' '{print $2}' | cut -d, -f1 | cut -d- -f1)
+GYRO_REC=""  # the model by the runner's own hash (GyroModel.load), the layer and its age table by bytes
+if [ "$GYRO" = measured ]; then
+  GYRO_REC=$("$VENV_PY" -c 'import shlex, sys
+from forklift_core.localization.gyro import launcher_record
+for k, v in launcher_record(*sys.argv[1:]).items(): print(f"{k}={shlex.quote(v)}")' "$ROOT" "$GYRO_MODEL" "$GYRO_LAYER") \
+    || { echo "GYRO: the model or its layer's age table does not read"; exit 2; }
+fi
 {
   printf 'ROOT=%q\nBASE_SCENE=%q\nFORKLIFT_URDF=%q\nVENV_PY=%q\nJOB=%q\nCPU0=%q\n' \
     "$ROOT" "$BASE_SCENE" "$FORKLIFT_URDF" "$VENV_PY" "$JOB" "$CPU0"
@@ -75,6 +109,8 @@ CPU0=$(taskset -cp $$ | awk -F': ' '{print $2}' | cut -d, -f1 | cut -d- -f1)
   # the scene as the console runs it: SCENE_FILE (a scene file, e.g. a CT-2 session) or, unset, the factory hall
   printf 'SCENE_FILE=%q\n' "$([ -n "${SCENE_FILE:-}" ] && realpath "$SCENE_FILE")"
   printf 'ENCODER_MODEL=%q\n' "$ENCODER_MODEL"  # the console's runner reads it
+  printf 'GYRO=%q\nGYRO_MODEL=%q\nGYRO_LAYER=%q\n' "$GYRO" "$GYRO_MODEL" "$GYRO_LAYER"  # gyro plan v5 A5
+  [ -z "$GYRO_REC" ] || printf '%s\n' "$GYRO_REC" | grep -v -e '^GYRO_MODEL=' -e '^GYRO_LAYER='  # + the hashes
   printf 'D7_HOLD=%q\n' "$D7_HOLD"
   printf 'FAR_EXPECTED=%q\n' "$FAR_EXPECTED"
   # the G3 scan-step switches stay off in a survey (real-time plan 5.26-5.27): its maps are compared across runs
@@ -119,6 +155,11 @@ LAYOUT=(--min-obstacle-height-m 1.15 --prism-colliders --layout factory --grid-p
 # reported table for a team-spec model; PR #108's team-spec table)
 LAYER=config/obstacle_layer_single.yaml
 [ "$ENCODER_MODEL" = reported ] || LAYER=config/obstacle_layer_single_team_spec.yaml
+GYRO_ARGS=()  # gyro plan v5 A5: a survey's gyro arm, on the layer with that model's age table (the console: GYRO=off)
+if [ "${GYRO:-off}" = measured ]; then
+  LAYER=$GYRO_LAYER
+  GYRO_ARGS=(--odometry-heading gyro --gyro-model "$GYRO_MODEL")
+fi
 # the layer latency budget (docs/plans/2026-11-11-layer-latency-budget.md, the lead's decision 2026-11-11): a file kept
 # apart from the obstacle-layer one (a survey bundle's shared input); LAYER_BUDGET=off runs without it
 LAYER_BUDGET=${LAYER_BUDGET:-config/layer_latency_budget.yaml}
@@ -152,7 +193,8 @@ ARGS=(
   "${LAYOUT[@]}" --fps 60 \
   --use-perception --pallet-prior config/pallet_prior_epal6.yaml --planning-target perception \
   --perception-mount carriage_low_measured --depth-quantize-mm 1 --record-slam --return-home \
-  --obstacle-layer "$LAYER" ${BUDGET[@]+"${BUDGET[@]}"} --encoder-model "$ENCODER_MODEL" --obstacle-act --seed "$SEED" \
+  --obstacle-layer "$LAYER" ${BUDGET[@]+"${BUDGET[@]}"} --encoder-model "$ENCODER_MODEL" ${GYRO_ARGS[@]+"${GYRO_ARGS[@]}"} \
+  --obstacle-act --seed "$SEED" \
   --slam-feedback "$2/sock/slam.sock" --slam-map-dir "$2/bridge" --slam-noise-seed "$SEED" \
   --d7-planner --d7-docking --d7-reapproach-hold "$D7_HOLD" --far-capture-expected "$FAR_EXPECTED" \
   --tyre-contact "${TYRE_CONTACT:-off}" \

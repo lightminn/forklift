@@ -91,7 +91,12 @@ def entry(manifest: dict, report: dict, *, folder: str, start, name: str) -> dic
     scene = (manifest.get("inputs") or {}).get(SCENE_INPUT) or {}
     if not scene.get("sha256"):
         raise ValueError(f"{name}: the bundle names no scene file (a factory survey is not registered here)")
-    model = ((manifest.get("run") or {}).get("arguments") or {}).get("encoder_model")
+    arguments = (manifest.get("run") or {}).get("arguments") or {}
+    if arguments.get("odometry_heading", "steering") != "steering" or arguments.get("gyro_model") is not None:
+        # gyro plan v5 A5 (Codex P2): the registry keys rows by scene and encoder model only, and the console runs the
+        # steering heading; a gyro survey's bundle would replace the steering row of its scene
+        raise ValueError(f"{name}: a gyro-heading survey (C-a comparison) is not an operating bundle")
+    model = arguments.get("encoder_model")
     return {"name": name, "scene_sha256": scene["sha256"], "scene": Path(scene.get("path", "")).name,
             "encoder_model": model, "folder": folder, "map_id": manifest["map_id"],
             "start_pose": [float(v) for v in start],
