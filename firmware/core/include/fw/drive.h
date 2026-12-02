@@ -83,9 +83,10 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
    nobody has to clear a fault. A driver's SPI fault (no valid answer) still latches */
 #define DRIVE_BENCH_DRIVER_FAULT (1u << 5)
 /* bench15 (lead 2026-12-02): the run wheel's MT step is never judged a jump -- the plausibility bound
-   (enc_jump_rad_s, then 12 rad/s at the wheel = about 153 motor rev/s; vehicle.yaml's measured 21.3 since)
-   dropped every step past it and froze the count at duty 0.74 and up; the MT6701 is rated to 30,000 rpm and the
-   16-bit step unwraps to 32767 counts a tick. A gap still counts, and the other images keep the bound */
+   (enc_jump_rad_s, then 12 rad/s at the wheel = about 153 motor rev/s; vehicle.yaml's measured 21.3 since) drops
+   every step past it -- the count was seen to freeze from duty 0.74, read as this bound (no per-tick record); the
+   MT6701 is rated to 30,000 rpm and the 16-bit step unwraps to 32767 counts a tick. A gap still counts, and the
+   other images keep the bound */
 #define DRIVE_BENCH_WHEEL_JUMP (1u << 6)
 /* with it, a read later than this is a gap: 32767 counts fold in 16 ms at the MT6701's rated 500 rev/s (4096/rev) */
 #define DRIVE_BENCH_WHEEL_FOLD_US 8000u
