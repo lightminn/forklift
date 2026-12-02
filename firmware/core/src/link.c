@@ -15,7 +15,7 @@
 #define STATE_LEN 84u
 #define BENCH_SET_LEN 53u   /* contract 8; bench14: drv_cfg appended (52) */
 #define BENCH_ARM_LEN 16u
-#define BENCH_HOLD_LEN 50u  /* bench12: slew_e4_per_s appended (bench7: 48) */
+#define BENCH_HOLD_LEN 52u  /* bench15: current_limit_ma appended (bench12: 50 with slew_e4_per_s; bench7: 48) */
 #define BENCH_STATE_LEN 51u /* bench7: + deadband_entries, result_bypass */
 
 /* Little-endian writer/reader over a byte buffer; no struct copies (padding, endianness). */
@@ -231,6 +231,7 @@ static void put_payload(wr *w, const link_msg *m)
         put_u16(w, h->min_duty_e4);
         put_u8(w, (uint8_t)h->sign);
         put_u16(w, h->slew_e4_per_s);
+        put_u16(w, h->current_limit_ma);
         break;
     }
     case LINK_BENCH_ARM: {
@@ -389,6 +390,7 @@ static void get_payload(rd *r, link_msg *m)
         h->min_duty_e4 = get_u16(r);
         h->sign = (int8_t)get_u8(r);
         h->slew_e4_per_s = get_u16(r);
+        h->current_limit_ma = get_u16(r);
         break;
     }
     case LINK_BENCH_ARM: {

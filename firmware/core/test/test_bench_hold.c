@@ -580,8 +580,37 @@ static void slew_limits_the_output_change(void)
     CHECK(bench_hold_control(&h, true, true, 1000u, 10000u, 0.01f) > 0.1f); /* no limit: the cap at once */
 }
 
+/* bench15: above the current limit the output's magnitude is cut in proportion, the overcurrent latch never needed;
+   below it the output recovers at BENCH_HOLD_ILIM_RECOVER; 0 means no limit */
+static void current_limit_cuts_the_output(void)
+{
+    link_bench_hold c = cfg_default();
+    c.slew_e4_per_s = 0;
+    c.current_limit_ma = 4000;
+    start_at(c, 1000u, 500u); /* far from the target: the law asks the cap */
+    float u0 = bench_hold_control_i(&h, true, true, 1000u, 10000u, 0.001f, 1.0f);
+    CHECK(u0 > 0.1f); /* 1 A: the cap */
+    float u = u0;
+    for (int k = 0; k < 50; k++) { /* held at 6 A: the filter catches up within a few ms */
+        u = bench_hold_control_i(&h, true, true, 1000u, 11000u + (uint64_t)k * 1000u, 0.001f, 6.0f);
+    }
+    CHECK(u < u0 * 0.7f && u > 0.0f);
+    for (int k = 0; k < 400; k++) { /* released to 1 A: back up at 0.5 duty/s */
+        u = bench_hold_control_i(&h, true, true, 1000u, 70000u + (uint64_t)k * 1000u, 0.001f, 1.0f);
+    }
+    CHECK(u > u0 - 0.0001f);
+    c.current_limit_ma = 0; /* no limit: 6 A leaves the output alone */
+    start_at(c, 1000u, 500u);
+    float v = 0.0f;
+    for (int k = 0; k < 50; k++) {
+        v = bench_hold_control_i(&h, true, true, 1000u, 10000u + (uint64_t)k * 1000u, 0.001f, 6.0f);
+    }
+    CHECK(v > 0.1f);
+}
+
 int main(void)
 {
+    current_limit_cuts_the_output();
     slew_limits_the_output_change();
     targets();
     value_checks();

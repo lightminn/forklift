@@ -2443,8 +2443,8 @@ void drive_finish(drive *d, drive_outputs *out)
                 /* a failed read gives no output and no state update (plan 4.5 decision 6) */
                 usable = usable && d->wheel_based[mt_wheel(d->run_axis)] && (bits & BENCH_KTH_TRUSTED);
             }
-            d->cm_duty = bench_hold_control(&d->hold, usable, (bits & BENCH_KTH_TRUSTED) != 0, k->trust_cum,
-                                            k->trust_t, dt);
+            d->cm_duty = bench_hold_control_i(&d->hold, usable, (bits & BENCH_KTH_TRUSTED) != 0, k->trust_cum,
+                                              k->trust_t, dt, d->adc_valid ? d->current_a[d->run_axis] : 0.0f);
         }
 #endif
         commission_outputs(d, &o, dt);

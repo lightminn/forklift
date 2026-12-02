@@ -51,6 +51,9 @@ bool bench_hold_values_ok(const link_bench_hold *c, uint16_t axis_duty_max_e4)
         c->target_value != 0) {
         return false;
     }
+    if (c->current_limit_ma > 20000u) {
+        return false; /* bench15: at most 20 A, past any channel's latch */
+    }
     return true;
 }
 
@@ -107,7 +110,7 @@ bool bench_hold_same(const bench_hold *h, const link_bench_hold *c)
            memcmp(&a->kp, &c->kp, sizeof a->kp) == 0 && memcmp(&a->ki, &c->ki, sizeof a->ki) == 0 &&
            memcmp(&a->kd, &c->kd, sizeof a->kd) == 0 && a->deadband_counts == c->deadband_counts &&
            a->duty_max_e4 == c->duty_max_e4 && a->min_duty_e4 == c->min_duty_e4 && a->sign == c->sign &&
-           a->slew_e4_per_s == c->slew_e4_per_s;
+           a->slew_e4_per_s == c->slew_e4_per_s && a->current_limit_ma == c->current_limit_ma;
 }
 
 static float hold_law(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t, float dt_s);
@@ -116,6 +119,12 @@ static float hold_law(bench_hold *h, bool usable, bool trusted_new, uint32_t tru
    cannot use (no count, a loss, a non-finite state) still cuts the output at once */
 float bench_hold_control(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t,
                          float dt_s)
+{
+    return bench_hold_control_i(h, usable, trusted_new, trust_cum, trust_t, dt_s, 0.0f);
+}
+
+float bench_hold_control_i(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t,
+                           float dt_s, float current_a)
 {
     float u = hold_law(h, usable, trusted_new, trust_cum, trust_t, dt_s);
     if (!usable || !isfinite(u)) {
@@ -129,6 +138,25 @@ float bench_hold_control(bench_hold *h, bool usable, bool trusted_new, uint32_t 
         } else if (u < h->last_u - step) {
             u = h->last_u - step;
         }
+    }
+    if (h->cfg.current_limit_ma != 0u && dt_s > 0.0f && isfinite(current_a)) {
+        /* bench15: the hold's own current limit, below the 5 A overcurrent latch (which stays) */
+        float cap = (float)h->cfg.duty_max_e4 / 10000.0f;
+        if (!h->ilim_init) {
+            h->ilim_cap = cap;
+            h->i_filt = fabsf(current_a);
+            h->ilim_init = true;
+        }
+        h->i_filt += dt_s / (BENCH_HOLD_ILIM_TAU_S + dt_s) * (fabsf(current_a) - h->i_filt);
+        float lim = (float)h->cfg.current_limit_ma / 1000.0f;
+        if (h->i_filt > lim) {
+            float scaled = fabsf(h->last_u) * lim / h->i_filt;
+            h->ilim_cap = scaled < h->ilim_cap ? scaled : h->ilim_cap;
+        } else {
+            h->ilim_cap += BENCH_HOLD_ILIM_RECOVER * dt_s;
+            h->ilim_cap = h->ilim_cap > cap ? cap : h->ilim_cap;
+        }
+        u = u > h->ilim_cap ? h->ilim_cap : (u < -h->ilim_cap ? -h->ilim_cap : u);
     }
     h->last_u = u;
     return u;

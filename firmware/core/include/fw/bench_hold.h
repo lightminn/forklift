@@ -28,6 +28,9 @@ typedef struct {
     /* control */
     float integ; /* duty */
     float last_u; /* bench12: the output last given, the slew limit's base */
+    float i_filt;    /* bench15: the run axis's current, A, low-passed (BENCH_HOLD_ILIM_TAU_S) */
+    float ilim_cap;  /* bench15: the output magnitude the current limit allows now (duty) */
+    bool ilim_init;  /* bench15: ilim_cap set from the first control step */
     float rate;  /* rad/s of the count, low-passed */
     bool rate_have;
     uint32_t rate_cum;
@@ -82,6 +85,12 @@ bool bench_hold_same(const bench_hold *h, const link_bench_hold *c);
 
 /* This tick's duty in request space (decision 5). usable: a valid count, no loss, the last counted frame non-zero.
    trusted_new/trust_cum/trust_t: this tick's trusted sample. dt_s: the integrator step. */
+/* bench15: the same with the run axis's measured current (A): above the run's current_limit_ma the output's
+   magnitude is cut in proportion (limit / current) and recovers at BENCH_HOLD_ILIM_RECOVER duty/s below it. */
+float bench_hold_control_i(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t,
+                           float dt_s, float current_a);
+#define BENCH_HOLD_ILIM_TAU_S 0.005f
+#define BENCH_HOLD_ILIM_RECOVER 0.5f
 float bench_hold_control(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t,
                          float dt_s);
 
