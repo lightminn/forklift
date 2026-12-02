@@ -133,6 +133,11 @@ class SpeedController:
         end_cap = max(0.0, remaining_s - END_MARGIN_S) * SLEW
         top = self.cap if self.limit is None else min(self.cap, max(0.0, self.limit))
         hi = max(lo, min(top, self._u + SLEW * dt_c, end_cap))
+        if self.limited and self.limit is not None:
+            # the board's limit wins over this loop's own fall slope: the board already cut its output, so the
+            # command follows it down (Codex bench16 r1 P2: lo lifted the ceiling back to the old command)
+            hi = min(self.cap, max(0.0, self.limit), self._u + SLEW * dt_c, end_cap)
+            lo = min(lo, hi)
         if end_cap < self._u and self.ramp_from_s is None:
             self.ramp_from_s = now_s
         if not feedback_ok or self.rps is None:
@@ -150,6 +155,7 @@ class SpeedController:
                 self.log.append((now_s, None, self.dir * self._u))
                 return self.dir * self._u
             if self.ki > 0:
+                before = self._integral
                 if not self.limited:
                     self._integral += ed * dt_c
                 # back-calculation: the integral never holds more than the output this step allows (Codex r2 P2)
@@ -158,6 +164,8 @@ class SpeedController:
                 elif p + self.ki * self._integral < lo:
                     self._integral = max(0.0, (lo - p) / self.ki)
                 self._integral = min(max(self._integral, 0.0), self.cap / self.ki)
+                if self.limited:
+                    self._integral = min(self._integral, before)  # never grows at the limit (r1 P2)
             mag = min(max(p + self.ki * self._integral, lo), hi)
             if not math.isfinite(mag):
                 mag = 0.0

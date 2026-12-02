@@ -4569,6 +4569,24 @@ static void duty_run_current_limit(void)
             CHECK(peak < 4.6);
             CHECK(u > 0.12f && u < 0.145f); /* about 4 A / 30 A per duty */
             CHECK(!(d.fault_flags & DRIVE_FAULT_OVERCURRENT(DRIVE_CH_L)));
+            CHECK(bench_state_now().drive & DRIVE_BENCH_DRIVE_ILIM); /* the host's loop is told */
+            /* let go (24 A per duty: 3.2 A at 0.133, inside the limit's 75-100 % band): the output comes back at
+               0.5 duty/s at most (Codex bench16 r1 P2) */
+            float prev = u;
+            uint64_t t_prev = d.time_us;
+            for (int k = 0; k < 400; k++) {
+                if (k % 50 == 0) {
+                    cml(DRIVE_CH_L, 3000); /* a message runs its own tick */
+                }
+                in.adc_raw[DRIVE_CH_L] = adc_for(24.0 * fabs((double)out.duty[DRIVE_CH_L]));
+                tick();
+                float now = fabsf(out.duty[DRIVE_CH_L]);
+                double dt_s = (double)(d.time_us - t_prev) * 1e-6;
+                CHECK((double)(now - prev) <= 0.5 * dt_s + 1e-6);
+                prev = now;
+                t_prev = d.time_us;
+            }
+            CHECK(prev > u); /* it does come back */
         } else {
             CHECK(u > 0.29f || (d.fault_flags & DRIVE_FAULT_OVERCURRENT(DRIVE_CH_L)) || d.mode != DRIVE_MODE_ARMED);
         }

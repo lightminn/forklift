@@ -142,7 +142,11 @@ float bench_ilim_cap(bench_ilim *s, float applied, float current_a, float limit_
         s->on = false;
     }
     if (s->on) {
-        s->cap -= BENCH_HOLD_ILIM_GAIN * (s->filt - limit_a) * dt_s;
+        /* down with the excess; back up (a current below the limit) at most the recovery rate, so the output never
+           rises past 0.5 duty/s after a cut (Codex bench16 r1 P2: 5 x (4 - 3) A rose at 5/s) */
+        float delta = -BENCH_HOLD_ILIM_GAIN * (s->filt - limit_a) * dt_s;
+        float up = BENCH_HOLD_ILIM_RECOVER * dt_s;
+        s->cap += delta > up ? up : delta;
     } else {
         s->cap += BENCH_HOLD_ILIM_RECOVER * dt_s;
     }
@@ -202,7 +206,10 @@ float bench_hold_control_i(bench_hold *h, bool usable, bool trusted_new, uint32_
             h->ilim_cap += BENCH_HOLD_ILIM_RECOVER * dt_s;
             h->ilim_cap = h->ilim_cap > cap ? cap : h->ilim_cap;
         }
+        h->ilim_clamped = fabsf(u) > h->ilim_cap;
         u = u > h->ilim_cap ? h->ilim_cap : (u < -h->ilim_cap ? -h->ilim_cap : u);
+    } else {
+        h->ilim_clamped = false;
     }
     h->last_u = u;
     return u;

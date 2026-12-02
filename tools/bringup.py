@@ -636,8 +636,12 @@ def _final(result: dict, session: Session) -> dict:
     if getattr(session, "bench_image", False) and ask is not None and "heat" not in result:
         # bench14 (user 2026-11-30): the heat test's numbers from this process's STATEs on the run axis
         b = session.b
-        result = {**result, "heat": bl.heat_summary([s.state for s in b.samples], ask.axis), "tsd": ask.tsd,
-                  "ocp": ask.ocp, "slew": ask.slew}
+        rows = [s.state for s in b.samples]
+        ilim = bl.run_ilim_a(ask)
+        result = {**result, "heat": bl.heat_summary(rows, ask.axis), "tsd": ask.tsd,
+                  "ocp": ask.ocp, "slew": ask.slew,
+                  # bench16 (Codex bench16 r1 P2): the run's board current limit and its time there, as the console
+                  "current_limit_a": ilim or None, "current_limited_s": bl.limited_seconds(rows, ask.axis, ilim)}
     return {**result, "aborted": session.aborted, "cleanup_confirmed": session.cleanup_confirmed,
             "result_basis": result.get("result"),  # before the session's own abort and cleanup (B2a-1: made again)
             "result": "ok" if ok else ("aborted" if result.get("result") in ("ok", None) else result["result"])}
@@ -976,7 +980,7 @@ class CommissionSession(Session):
                                "duty_max_e4": list(ask.duty_max_e4()), "time_ms": list(ask.time_ms()),
                                "overrides": ask.overrides(), "source": ask.source, "stop_counts": ask.stop_counts,
                                "count_sign": ask.count_sign, "mode": ask.mode, "tsd": ask.tsd, "ocp": ask.ocp,
-                               "slew": ask.slew}
+                               "slew": ask.slew, "current_limit_ma": ask.run_current_limit_ma}  # bench16
         b.emit({"t": "bench_set_sent", **self._bench_pending})
 
     def _link_check(self, same_link, conn0: int, disc0: int) -> None:

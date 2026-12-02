@@ -1540,22 +1540,11 @@ class BenchConsole:
     @staticmethod
     def _ilim_a(r: "Run") -> float:
         """The run's board current limit, A (0: none): a hold's own, or a duty run's (bench16)."""
-        b = r.ask.bench
-        if b is None:
-            return 0.0
-        return float(b.hold.ilim) if b.hold_run and b.hold is not None else float(getattr(b, "run_ilim", 0.0))
+        return bl.run_ilim_a(r.ask.bench)
 
     @classmethod
     def _limited_s(cls, r: "Run") -> float | None:
-        ilim = cls._ilim_a(r)
-        if not ilim:
-            return None
-        near = 0.9 * ilim * 1000
-        rows = [x for x in r.heat_rows if x["mode"] == "ARMED"]
-        hits = sum(1 for a, b in zip(rows, rows[1:]) if abs(a["current_ma"][r.ask.axis]) >= near)
-        span = [(b["mcu_time_us"] - a["mcu_time_us"]) / 1e6 for a, b in zip(rows, rows[1:])]
-        return round(sum(dt for dt, (a, _b) in zip(span, zip(rows, rows[1:]))
-                         if abs(a["current_ma"][r.ask.axis]) >= near), 3) if hits else 0.0
+        return bl.limited_seconds(r.heat_rows, r.ask.axis, cls._ilim_a(r))
 
     @staticmethod
     def _held_s(r: "Run") -> float | None:
@@ -1584,12 +1573,14 @@ class BenchConsole:
         return r.speed_ctl
 
     def _speed_limit(self, r: "Run", c) -> None:
-        """bench16 (lead 2026-12-02): while the run axis's current is at the board's limit (90 % of it or more, the
-        result's current_limited_s rule) the PI's integral stops and its output stays at the duty the board applied."""
-        st, ilim = self.host.state, self._ilim_a(r)
+        """bench16 (lead 2026-12-02): while the board says its current limit holds the run axis's output below the
+        request (BENCH_STATE.drive bit 6, this run's) the PI's integral stops and its output follows the duty the
+        board gave (STATE duty_e4). The flag, not a current threshold: the board's limit acts at 100 % and holds
+        while the current sits under it (Codex bench16 r1 P2)."""
         if c is None:
             return
-        at = st is not None and ilim > 0 and abs(st.current_ma[r.ask.axis]) >= 0.9 * ilim * 1000
+        st, bst = self.host.state, self.host.bench_state
+        at = (st is not None and bst is not None and bst.run_id == r.run_id and bst.current_limited)
         c.limited = at
         c.limit = abs(st.duty_e4[r.ask.axis]) / 10000 if at else None
 

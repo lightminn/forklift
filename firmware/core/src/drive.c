@@ -2067,6 +2067,7 @@ static void handle_bench_arm(drive *d, const link_msg *m)
     d->run_ilim_ma = d->bset.current_limit_ma; /* bench16 */
     d->run_ilim = (bench_ilim){0};
     d->run_ilim_applied = 0.0f;
+    d->run_ilim_clamped = false;
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         d->run_duty_max_e4[ch] = d->bset.duty_max_e4[ch];
         d->run_time_ms[ch] = d->bset.time_ms[ch];
@@ -2257,6 +2258,10 @@ void drive_fill_bench_state(const drive *d, link_bench_state *s)
     s->run_flags |= d->res_flags;
     s->mcu_bypass = (uint8_t)(d->run_active ? d->run_bypass : 0u);
     s->drive = (uint8_t)((d->run_drive & 0x03u) | ((d->run_mode & 0x03u) << 4));
+    bool clamped = d->run_mode == DRIVE_BENCH_MODE_HOLD ? d->hold_started && d->hold.ilim_clamped : d->run_ilim_clamped;
+    if (d->run_active && d->mode == DRIVE_MODE_ARMED && d->run_drive == DRIVE_BENCH_RUN_DRIVING && clamped) {
+        s->drive |= DRIVE_BENCH_DRIVE_ILIM; /* bench16 */
+    }
     s->conn_gen = d->conn_gen;
     s->result_axis = d->res_axis;
     s->result_source = d->res_source;
@@ -2380,7 +2385,10 @@ static float run_ilim_cap(drive *d, int ch, float dt)
     if (BENCH(d->cfg) && d->run_active && d->run_mode == DRIVE_BENCH_MODE_DUTY && d->mode == DRIVE_MODE_ARMED &&
         d->run_ilim_ma != 0u && ch == (int)d->run_axis) {
         float cap_max = (float)d->run_duty_max_e4[ch] / 10000.0f;
-        return bench_ilim_cap(&d->run_ilim, d->run_ilim_applied, d->adc_valid ? d->current_a[ch] : 0.0f,
+        /* the first cut's base: the output the HAL reports active (a reversal's brake reads 0), else the core's last
+           (Codex bench16 r1 P2) */
+        float base = d->pwm_reported ? fabsf((float)d->pwm_applied[ch] / 10000.0f) : d->run_ilim_applied;
+        return bench_ilim_cap(&d->run_ilim, base, d->adc_valid ? d->current_a[ch] : 0.0f,
                               (float)d->run_ilim_ma / 1000.0f, cap_max, dt);
     }
 #else
@@ -2443,6 +2451,7 @@ static void commission_outputs(drive *d, drive_outputs *o, float dt)
 #if defined(FW_CORE_BENCH)
         if (icap >= 0.0f) {
             d->run_ilim_applied = u;
+            d->run_ilim_clamped = limited;
         }
 #endif
         o->duty[ch] = (float)c->duty_sign[ch] * u;

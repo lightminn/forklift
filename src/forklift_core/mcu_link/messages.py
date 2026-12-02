@@ -487,7 +487,7 @@ class BenchState:
     evidence_age_ms: int
     end_evidence_age_ms: int
     mcu_bypass: int
-    drive: int  # bits 0-1 BenchDriveState, bits 4-5 BenchMode
+    drive: int  # bits 0-1 BenchDriveState, bits 4-5 BenchMode, bit 6 the current limit holding the output (bench16)
     conn_gen: int
     run_flags: int  # BenchRunFlag (bench6)
     result_axis: int
@@ -502,6 +502,11 @@ class BenchState:
     @property
     def mode(self) -> int:
         return (self.drive >> 4) & 0x03
+
+    @property
+    def current_limited(self) -> bool:
+        """bench16: the run's current limit held the run axis's output below what was asked on the last tick."""
+        return bool(self.drive & 0x40)
 
 
 Message = Drive | Commission | Arm | Disarm | ClearFaults | McuState | BenchSet | BenchHold | BenchArm | BenchState

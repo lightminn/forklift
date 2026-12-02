@@ -32,6 +32,7 @@ typedef struct {
     float ilim_cap;  /* bench15: the output magnitude the current limit allows now (duty) */
     bool ilim_init;  /* bench15: ilim_cap set from the first control step */
     bool ilim_on;    /* bench15: at the current limit: the cap tracks the current, the integral stops */
+    bool ilim_clamped; /* bench16: the last output was held below the law's by the current limit */
     float rate;  /* rad/s of the count, low-passed */
     bool rate_have;
     uint32_t rate_cum;

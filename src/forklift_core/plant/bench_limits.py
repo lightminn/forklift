@@ -583,6 +583,35 @@ def mt_units(path) -> tuple[MtUnits, MtUnits]:
     return mt_units_from_mapping(yaml.safe_load(Path(path).read_text(encoding="utf-8")))
 
 
+def run_ilim_a(ask: "BenchAsk | None") -> float:
+    """bench16: the run's board current limit, A (0 none) -- a hold's own (hold.ilim) or a duty run's (run_ilim)."""
+    if ask is None:
+        return 0.0
+    if ask.hold_run:
+        return float(ask.hold.ilim) if ask.hold is not None else 0.0
+    return float(ask.run_ilim)
+
+
+def limited_seconds(rows, axis: int, ilim_a: float) -> float | None:
+    """bench15/16: the time the run axis's current stood at 90 % of the limit or more while ARMED, from STATE rows
+    (dicts with mode/mcu_time_us/current_ma, or McuState objects); None without a limit."""
+    if not ilim_a:
+        return None
+
+    def get(x, k):
+        return x[k] if isinstance(x, dict) else getattr(x, k)
+
+    def armed(x):
+        m = get(x, "mode")
+        return (m == "ARMED") if isinstance(m, str) else getattr(m, "name", str(m)) == "ARMED"
+
+    near = 0.9 * ilim_a * 1000
+    sel = [x for x in rows if armed(x)]
+    total = sum((get(b, "mcu_time_us") - get(a, "mcu_time_us")) / 1e6 for a, b in zip(sel, sel[1:])
+                if abs(get(a, "current_ma")[axis]) >= near)
+    return round(total, 3)
+
+
 def bench_refusal(ask: BenchAsk) -> str | None:
     if ask.duty_max is not None and not 0 < ask.duty_max <= 1.0:
         return "bench-duty-max: in (0, 1]"

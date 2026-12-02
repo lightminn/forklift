@@ -674,11 +674,32 @@ static void current_limit_first_cut_on_the_applied_output(void)
     CHECK(applied > 0.08f && applied < 0.11f);
 }
 
+/* bench16: the duty run's limiter (the hold's rule) -- the first cut on the applied output, then back up at most
+   BENCH_HOLD_ILIM_RECOVER a second also while still on (a current between 75 % and 100 % of the limit) */
+static void run_limiter_recovers_at_the_recovery_rate(void)
+{
+    bench_ilim s = {0};
+    float cap = bench_ilim_cap(&s, 0.2f, 0.0f, 4.0f, 0.5f, 0.001f);
+    CHECK(cap == 0.5f && !s.on);
+    for (int k = 0; k < 50; k++) {
+        cap = bench_ilim_cap(&s, 0.2f, 6.0f, 4.0f, 0.5f, 0.001f);
+    }
+    CHECK(s.on && cap < 0.14f);
+    float prev = cap;
+    for (int k = 0; k < 500; k++) {
+        cap = bench_ilim_cap(&s, cap, 3.2f, 4.0f, 0.5f, 0.001f);
+        CHECK(cap - prev <= BENCH_HOLD_ILIM_RECOVER * 0.001f + 1e-7f);
+        prev = cap;
+    }
+    CHECK(s.on && cap > 0.14f);
+}
+
 int main(void)
 {
     integral_resets_in_band();
     current_limit_ripple_and_windup();
     current_limit_first_cut_on_the_applied_output();
+    run_limiter_recovers_at_the_recovery_rate();
     current_limit_cuts_the_output();
     slew_limits_the_output_change();
     targets();

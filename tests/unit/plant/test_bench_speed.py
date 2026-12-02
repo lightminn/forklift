@@ -257,3 +257,17 @@ def test_at_the_board_current_limit_the_integral_stops_and_the_output_follows_th
     c.sample(int(t * 1e6), int(t * 2 * 4096), rx_s=t)
     c.step(t, 10.0)
     assert c._integral > 0.0
+
+
+@pytest.mark.parametrize("target", [30.0, -30.0])
+def test_the_board_limit_wins_over_the_loops_own_fall_slope(target):
+    """bench16 (Codex bench16 r1 P2): the last command 0.195, the board's limit 0.13, 10 ms later -- the command
+    follows the board down at once and the integral does not grow, either direction."""
+    c = sp.SpeedController(target, 4096, kp=0.002, ki=0.02, cap=1.0)
+    c._u, c._last_s, c._integral = 0.195, 0.0, 0.0
+    c.sample(0, 0, rx_s=0.0)
+    c.sample(100_000, int(2 * 4096 * 0.1 * c.dir), rx_s=0.1)  # 2 rev/s the target's way: too slow
+    c.limited, c.limit = True, 0.13
+    u = c.step(0.01, 10.0)
+    assert abs(abs(u) - 0.13) < 1e-9 and (u > 0) == (target > 0)
+    assert c._integral == 0.0
