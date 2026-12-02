@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from decimal import Decimal
 
 import pytest
 
@@ -32,7 +33,7 @@ def _scene_file(scene):
 def _args(arm, out, scene, seed, **over):
     a = {"seed": seed, "layout": "scene", "scene_file": _scene_file(scene), "bottom_deck_check": "structure",
          "layer_latency_budget": "config/b.yaml", "obstacle_layer": f"config/layer_{arm}.yaml",
-         "output": str(out / "run"), "live_port": ARM_PORT[arm]}
+         "output": str(out / "run"), "live_port": ARM_PORT[arm], "slam_noise_seed": seed}
     if arm == "gyro":
         a.update(odometry_heading="gyro", gyro_model="config/g.yaml")
     a.update(over)
@@ -143,16 +144,24 @@ def test_the_external_list_is_t2s_replaceable_list():
 
 
 def test_infinities_compare_without_nan():
-    assert J.diff_um(math.inf, math.inf) == math.inf and J.diff_um(0.001, math.inf) == -math.inf
-    assert J.median([math.inf, math.inf]) == math.inf and J.median([1.0, math.inf]) == math.inf
-    s = J.paired_sign([math.inf, math.inf, -2000.0])
+    assert J.diff_m(J.INF, J.INF) == J.INF and J.diff_m(J.dec(0.001), J.INF) == -J.INF
+    assert J.median([J.INF, J.INF]) == J.INF and J.median([J.dec(1.0), J.INF]) == J.INF
+    s = J.paired_sign([J.INF, J.INF, Decimal("-0.002")])
     assert (s["gyro_larger"], s["gyro_smaller"], s["ties"]) == (2, 1, 0)
 
 
 def test_one_mm_counts_and_under_it_is_a_tie():
-    assert J.diff_um(0.081, 0.080) == 1000.0 and J.diff_um(0.0809, 0.080) == 900.0
-    s = J.paired_sign([J.diff_um(0.081, 0.080), J.diff_um(0.0809, 0.080), J.diff_um(0.079, 0.080)])
-    assert (s["gyro_larger"], s["ties"], s["gyro_smaller"]) == (1, 1, 1)
+    d = J.dec
+    assert J.diff_m(d(0.009), d(0.008)) == Decimal("0.001")  # 0.009 - 0.008 in floats is 0.000999...
+    s = J.paired_sign([J.diff_m(d(0.081), d(0.080)), J.diff_m(d(0.0809), d(0.080)), J.diff_m(d(0.079), d(0.080)),
+                       J.diff_m(d(0.00800049), d(0.00899951))])  # 0.99902 mm: a tie, though each rounds to a whole um
+    assert (s["gyro_larger"], s["ties"], s["gyro_smaller"]) == (1, 2, 1)
+
+
+def test_the_insertion_loss_is_exact_at_the_3_mm_bound():
+    steer = {"lateral_clearance_min_m": {"insert": {"left": 0.05002, "right": 0.06}}}
+    gyro = {"lateral_clearance_min_m": {"insert": {"left": 0.04702, "right": 0.06}}}
+    assert J.loss_dec(gyro) - J.loss_dec(steer) == Decimal("3")
 
 
 # ---------------------------------------------------------------- verdicts
@@ -181,7 +190,7 @@ def test_eleven_of_fifteen_pairs_9_mm_worse_fails_the_insertion_item(tmp_path, r
 
     r = J.judge(build(tmp_path, cb=cb, ca=ca_better), repo)
     cb3 = r["cb"]["items"]["Cb3"]["drop"]
-    assert cb3["median_diff_mm"] == pytest.approx(9.0) and cb3["gyro_max_mm"] <= cb3["steer_max_mm"] + 10
+    assert float(cb3["median_diff_mm"]) == pytest.approx(9.0) and cb3["gyro_max_mm"] <= cb3["steer_max_mm"] + 10
     assert r["items"]["Cb3"] is False and r["items"]["Cb1"] is True
     assert r["verdict"] == "나음이 보이지 않음" and r["failed"] == ["Cb3"]
 
@@ -255,6 +264,7 @@ def test_an_unregistered_pair_is_refused(tmp_path, repo):
 @pytest.mark.parametrize("kind,arm_kwargs,match", [
     ("cb", {"args": {"seed": 31}}, "ran seed 31"),
     ("cb", {"defaults": {"SCENE_FILE": "/snap/scenes/line_2_m_side.json"}}, "ran scene line_2_m"),
+    ("cb", {"args": {"slam_noise_seed": 0}}, "ran slam_noise_seed 0"),
     ("ca", {"env": {"SEED": "21"}}, "ran seed 21"),
     ("ca", {"layout": "hall"}, "mapped scene hall"),
 ])
@@ -285,6 +295,10 @@ def test_a_pair_set_up_differently_is_re_run_while_re_runs_are_left(tmp_path, re
     rerun(tmp_path, runs, "cb", "line_1_m", 31, *better(None))
     r = J.judge(runs, repo)
     assert r["verdict"] == "자이로가 낫다" and r["cb"]["reruns_left"] == 4 and r["cb"]["excluded"] == []
+    rerun(tmp_path, runs, "cb", "line_1_m", 32, {"position": 0.08}, {"reason": "slam_gyro_fault"})
+    r = J.judge(runs, repo)  # a same-seed re-run of a valid pair is not one 9.5 asks for: not counted
+    assert any("line_1_m_s32: attempt 2 and after not counted" in n for n in r["cb"]["notes"])
+    assert r["cb"]["items"]["Cb4"]["drop"]["slam_gyro"] == 0 and r["cb"]["reruns_left"] == 4
 
 
 @pytest.mark.parametrize("arm_kwargs,why", [
@@ -299,7 +313,7 @@ def test_a0s_fixed_conditions_are_checked(tmp_path, repo, arm_kwargs, why):
         rerun(tmp_path, runs, "cb", "line_1_m", 30, {}, arm_kwargs)
     r = J.judge(runs, repo)
     (label, reason), = r["cb"]["excluded"]
-    assert label == "line_1_m_s30" and why in reason and "no re-run left" in reason
+    assert label == "line_1_m_s30" and why in reason and "re-run owed past the cap (setup_error)" in reason
 
 
 def test_a_layer_differing_beyond_its_age_table_is_a_set_up_error(tmp_path, repo):
@@ -401,7 +415,7 @@ def test_reruns_past_the_cap_are_cut_in_registration_order(tmp_path, repo):
         rerun(tmp_path, runs, "cb", "line_1_m", seed, *better(None))
     r = J.judge(runs, repo)
     assert [x[0] for x in r["cb"]["excluded"]] == ["line_1_m_s33"] and r["cb"]["reruns_left"] == 0
-    assert any("line_1_m_s33: 2 re-run(s) past the cap" in n for n in r["cb"]["notes"])
+    assert any("line_1_m_s33: attempt 2 and after past the re-run cap" in n for n in r["cb"]["notes"])
 
 
 def test_a_spare_swap_is_charged_at_its_main_pairs_place(tmp_path, repo):
@@ -480,7 +494,7 @@ def test_cb3_fills_a_missing_steering_loss_as_an_infinite_difference(tmp_path, r
     r = J.judge(runs, repo)
     drop, fill = r["cb"]["items"]["Cb3"]["drop"], r["cb"]["items"]["Cb3"]["fill"]
     assert drop["pairs"] == 14 and fill["pairs"] == 15  # joint in (나) though the gyro did not insert
-    assert fill["steer_max_mm"] == pytest.approx(20.0)  # the missing steering value stays out of its max
+    assert float(fill["steer_max_mm"]) == pytest.approx(20.0)  # the missing steering value stays out of its max
     assert fill["not_inserted_gyro"] == 1 and fill["not_inserted_steer"] == 0 and fill["forbidden_gyro"] == 0
 
 
@@ -490,7 +504,7 @@ def test_cb3_fills_a_missing_gyro_loss_as_infinite_and_a_contact(tmp_path, repo)
     rerun(tmp_path, runs, "cb", "line_1_m", 30, {"position": 0.08}, {"position": 0.04, "loss": None})
     r = J.judge(runs, repo)
     fill = r["cb"]["items"]["Cb3"]["fill"]
-    assert fill["gyro_max_mm"] == math.inf and fill["forbidden_gyro"] == 1 and fill["pass"] is False
+    assert fill["gyro_max_mm"] == J.INF and fill["forbidden_gyro"] == 1 and fill["pass"] is False
     assert r["cb"]["items"]["Cb3"]["drop"]["pass"] is True and r["items"]["Cb3"] is None
 
 
@@ -499,8 +513,8 @@ def test_a_missing_gyro_survey_is_worst_in_ca2_and_a_missing_steering_one_best(t
     rerun(tmp_path, runs, "ca", "factory", 20, {"position": 0.08}, {"write": False})
     r = J.judge(runs, repo)
     ca2 = r["ca"]["items"]["Ca2"]
-    assert ca2["fill"]["gyro_position_median_m"] == pytest.approx(0.04) and ca2["drop"]["pass"] is True
-    assert ca2["fill"]["gyro_yaw_median_rad"] == pytest.approx(0.02)
+    assert float(ca2["fill"]["gyro_position_median_m"]) == pytest.approx(0.04) and ca2["drop"]["pass"] is True
+    assert float(ca2["fill"]["gyro_yaw_median_rad"]) == pytest.approx(0.02)
     assert r["ca"]["items"]["Ca3"]["fill"]["comparable_gyro"] == 7
     assert r["ca"]["excluded"][0][0] == "factory_s20"
 
@@ -512,7 +526,7 @@ def test_a_missing_steering_survey_position_does_not_touch_ca2(tmp_path, repo):
     r = J.judge(runs, repo)
     ca = r["ca"]["items"]
     assert ca["Ca1"]["drop"]["pairs"] == 7 and ca["Ca1"]["fill"]["gyro_larger"] == 1
-    assert ca["Ca2"]["pass"] is True and ca["Ca2"]["drop"]["gyro_position_median_m"] == pytest.approx(0.04)
+    assert ca["Ca2"]["pass"] is True and float(ca["Ca2"]["drop"]["gyro_position_median_m"]) == pytest.approx(0.04)
     assert ca["Ca3"]["pass"] is True
 
 
@@ -522,3 +536,88 @@ def test_a_survey_without_a_report_but_its_own_recorded_failure_is_that_arms_fai
     r = J.judge(runs, repo)
     assert r["ca"]["pending"] == [] and r["ca"]["excluded"] == []
     assert r["ca"]["items"]["Ca3"]["drop"]["comparable_gyro"] == 7
+
+
+def test_a_bundle_infra_failure_with_a_result_is_external(tmp_path, repo):
+    # the runner wrote CUDA out of memory as its failure; the bundle launcher re-ran it on its infra signs
+    oom = {"reason": "RuntimeError: CUDA out of memory", "external": "bundle_infra"}
+    runs = build(tmp_path, cb=lambda s, n: (oom, {"position": 0.04}) if n == 30
+                 else ({"position": 0.08}, {"reason": "slam_gyro_fault"}) if n == 45 else better(s, n),
+                 ca=ca_better, cb_spares=(45,))
+    r = J.judge(runs, repo)
+    assert any("line_1_m_s30: external ({'steer': 'bundle_infra'})" in n for n in r["cb"]["notes"])
+    assert r["items"]["Cb4"] is False  # the spare's gyro fault counts
+    # the flag does not turn a gyro failure or a completed run into an external one
+    runs2 = build(tmp_path / "b", cb=lambda s, n: ({"position": 0.08}, {"reason": "slam_gyro_fault",
+                                                                        "external": "bundle_infra"}) if n == 30
+                  else better(s, n), ca=ca_better)
+    r2 = J.judge(runs2, repo)
+    assert r2["cb"]["pending"] == [] and r2["cb"]["items"]["Cb4"]["drop"]["slam_gyro"] == 1
+
+
+def test_a_sacct_flag_does_not_override_a_survey_epochs_own_result(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=lambda n: ({"position": 0.08}, {"write": False, "reason": "transport_departure",
+                                                                         "external": "CANCELLED"}) if n == 20
+                 else ca_better(n))
+    r = J.judge(runs, repo)
+    assert r["ca"]["pending"] == [] and r["ca"]["items"]["Ca3"]["drop"]["comparable_gyro"] == 7
+    runs2 = build(tmp_path / "b", cb=better, ca=lambda n: ({"position": 0.08}, {"write_result": False, "external":
+                                                                                 "CANCELLED"}) if n == 20
+                  else ca_better(n))
+    r2 = J.judge(runs2, repo)  # a report written after a cancelled epoch: the epoch left no result, the flag counts
+    assert r2["ca"]["pending"] == ["factory_s20: external -- run spare seed 28 for it"]
+
+
+def test_a_pair_the_cap_leaves_without_its_re_run_is_out_of_every_item(tmp_path, repo):
+    def cb(scene, seed):
+        if seed in (30, 31, 32):
+            return {}, {"write_defaults": False}
+        if seed == 36:  # steering ends on a SLAM failure, the gyro's position is missing: a re-run is owed
+            return {"reason": "slam_link_failed"}, {"position": None}
+        if seed == 37:
+            return {"position": 0.08}, {"reason": "slam_gyro_fault"}
+        return better(scene, seed)
+
+    runs = build(tmp_path, cb=cb, ca=ca_better)
+    for seed in (30, 31, 32):  # two re-runs each use up the six
+        rerun(tmp_path, runs, "cb", "line_1_m", seed, {}, {"write_defaults": False})
+        rerun(tmp_path, runs, "cb", "line_1_m", seed, *better(None))
+    rerun(tmp_path, runs, "cb", "line_2_m", 36, *better(None))  # run, but past the cap
+    r = J.judge(runs, repo)
+    assert ["line_2_m_s36", "re-run owed past the cap (missing)"] in r["cb"]["excluded"]
+    cb4 = r["cb"]["items"]["Cb4"]
+    assert (cb4["drop"]["slam_steer"], cb4["drop"]["slam_gyro"]) == (0, 1) and r["items"]["Cb4"] is False
+
+
+def test_one_spare_is_not_reserved_for_two_external_pairs(tmp_path, repo):
+    runs = build(tmp_path, cb=lambda s, n: ({"reason": "plan_worker_dead"}, {}) if n in (30, 31) else better(s, n),
+                 ca=lambda n: ({"reason": "plan_worker_dead", "write": False}, {}) if n in (20, 21) else ca_better(n))
+    r = J.judge(runs, repo)
+    assert r["cb"]["pending"] == ["line_1_m_s30: external -- run spare seed 45 for it"]
+    assert r["cb"]["excluded"] == [["line_1_m_s31", "external, no spare left"]] and r["cb"]["reruns_left"] == 5
+    assert r["ca"]["pending"] == ["factory_s20: external -- run spare seed 28 for it",
+                                  "factory_s21: external -- run spare seed 29 for it"]
+
+
+def test_ca2_keeps_an_observed_position_when_only_the_heading_is_missing(tmp_path, repo):
+    # gyro positions 0.09 x 6 and 0.15 x 2; one 0.15 map without its heading: the position median uses it both ways
+    def ca(n):
+        if n in (20, 21):
+            return {"position": 0.2}, {"position": 0.15, "yaw": None if n == 20 else 0.02}
+        return {"position": 0.2}, {"position": 0.09}
+
+    runs = build(tmp_path, cb=better, ca=ca)
+    rerun(tmp_path, runs, "ca", "factory", 20, {"position": 0.2}, {"position": 0.15, "yaw": None})
+    r = J.judge(runs, repo)
+    ca2 = r["ca"]["items"]["Ca2"]
+    assert float(ca2["drop"]["gyro_position_median_m"]) == pytest.approx(0.09)
+    assert ca2["drop"]["gyro_position_median_m"] == ca2["fill"]["gyro_position_median_m"]
+    assert ca2["fill"]["gyro_yaw_median_rad"] == Decimal("0.02") and ca2["pass"] is True
+
+
+def test_the_failure_ranking_counts_a_missing_run_at_infinity(tmp_path, repo):
+    runs = build(tmp_path, cb=lambda s, n: ({}, {"write": False}) if n == 30 else better(s, n), ca=ca_better)
+    rerun(tmp_path, runs, "cb", "line_1_m", 30, {}, {"write": False})
+    r = J.judge(runs, repo)
+    assert r["cb"]["items"]["Cb1_failures_inf"]["drop"]["pairs"] == 15
+    assert r["cb"]["items"]["Cb1_failures_inf"]["drop"]["gyro_larger"] == 1

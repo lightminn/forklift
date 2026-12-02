@@ -10,9 +10,12 @@ whichever spares ran, each with its pair attempts in order (the first, then each
      "ca": [{"scene": "factory", "seed": 20, "attempts": [...]}, ...]}
 
 The last attempt of a pair counts (a bundle's inner retries are inside one attempt: its OUT is the last try).
-``external`` names an external cause the run's own files cannot show -- the Slurm state from sacct (``CANCELLED``,
-``NODE_FAIL``) or ``bundle_infra`` (the bundle launcher re-ran it on its infra signs and it still ended so) -- and is
-read only for a run that left no result of its own: a run that recorded how it ended is judged by that record.
+``external`` names an external cause the run's own files cannot show: ``bundle_infra`` (the bundle launcher re-ran it
+on its infra signs and its last try still ended so -- read even when the runner wrote its exception as the failure,
+but never over a completed run or a gyro failure), or the Slurm state from sacct (``CANCELLED``, ``NODE_FAIL``), read
+only for a run that left no result of its own (a survey's: its epoch's ``result.json``).
+A same-seed re-run counts only where 9.5 / A0 ask for one (after a set-up error, or after the first unknown missing);
+a pair whose owed re-run falls past the cap is out of every item and counted as excluded.
 
 A C-b OUT holds ``run/result.json`` and ``riib_defaults.txt``; a C-a OUT holds ``survey_report.json``,
 ``bundle/manifest.json``, ``env.sh``, ``probe.json`` and ``epoch_1/run/result.json``.
@@ -41,11 +44,12 @@ import json
 import math
 import shlex
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import yaml
 
-from tools.t2_drift_judge import EXPECTED_REFUSAL, cycle_s, forbidden, loss_mm
+from tools.t2_drift_judge import EXPECTED_REFUSAL, NOMINAL_GAP_MM, cycle_s, forbidden
 
 FORMAT = "gyro_v5_runs/1"
 ARMS = ("steer", "gyro")
@@ -55,14 +59,20 @@ REGISTRATION = {"cb": (("line_1_m", tuple(range(30, 35)), (45,)), ("line_2_m", t
                 "ca": (("factory", tuple(range(20, 28)), (28, 29)),)}
 # 9.5 "확인된 외부 실패" (prefixes of failure_reason); a gyro failure (gyro_first_bias_timeout, slam_gyro_fault) is not one
 EXTERNAL_REASONS = ("Camera did not produce RGB", "plan_worker_dead", "slam_map_", "slam_prewarm_timeout")
+# 9.5 "자이로의 실패": the gyro arm's own mission failure, whatever else the run's log shows
+GYRO_FAILURES = ("gyro_first_bias_timeout", "slam_gyro_fault")
+# the run list's external flag for a run the bundle launcher re-ran on its infra signs and that still ended so: read
+# even when the run wrote a result (the runner records the exception, e.g. CUDA out of memory, as its failure)
+BUNDLE_INFRA = "bundle_infra"
 RERUN_CAP = {"cb": 6, "ca": 4}
 EXCLUDED_CAP = {"cb": 3, "ca": 2}
 MIN_PAIRS = {"Ca1": 7, "Cb1": 10, "Cb3": 10}
-TIE_UM = 1000  # Ca1 / Cb1: a difference under 1 mm (1000 um) is a tie
+# values are compared as the decimals recorded (Decimal of the shortest repr), so the bounds hold exactly
+TIE_M = Decimal("0.001")  # Ca1 / Cb1: a difference under 1 mm is a tie
 ALPHA = 0.05
-CA2_POSITION_M = 0.10
-CB3_MEDIAN_MM, CB3_MAX_MM = 3.0, 10.0
-INF = math.inf
+CA2_POSITION_M = Decimal("0.10")
+CB3_MEDIAN_MM, CB3_MAX_MM = Decimal("3"), Decimal("10")
+INF = Decimal("Infinity")
 MISSING = "missing"  # an unknown-missing value (a required metric null / not finite)
 # recorded arguments a pair's arms may differ in: the gyro's own, the obstacle layer (its YAML compared apart) and a
 # survey's console port (9.4: concurrent sessions take their own PORT)
@@ -87,6 +97,23 @@ def _json(path: Path):
 
 def _finite(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def dec(v):
+    """A recorded number as the decimal it was written as; MISSING when null / not finite."""
+    return Decimal(repr(float(v))) if _finite(v) else MISSING
+
+
+def loss_dec(result: dict):
+    """T2's insertion loss (86.25 - 1000 min gap, mm) in decimals; None when no gap was recorded, MISSING when one is
+    not finite."""
+    lat = ((result or {}).get("lateral_clearance_min_m") or {}).get("insert") or {}
+    gaps = [lat.get(k) for k in ("left", "right") if lat.get(k) is not None]
+    if not gaps:
+        return None
+    if not all(_finite(g) for g in gaps):
+        return MISSING
+    return Decimal(repr(NOMINAL_GAP_MM)) - 1000 * min(Decimal(repr(float(g))) for g in gaps)
 
 
 def riib_defaults(out: Path) -> dict | None:
@@ -119,16 +146,22 @@ def read_run(kind: str, out: Path) -> dict:
             "env": survey_env(out)}
 
 
-def _own_end(kind: str, run: dict) -> bool:
-    """The run recorded how it ended (its result, or a survey's report)."""
-    return run["result"] is not None or (kind == "ca" and run["report"] is not None)
-
-
 def _external(kind: str, run: dict, flag) -> str | None:
-    reason = str((run["result"] or {}).get("failure_reason") or "")
+    """The confirmed external cause of a run's end, if any. Its recorded reason first; then the run list's flag: the
+    bundle launcher's infra verdict unless the run completed or ended on a gyro failure, a Slurm state only for a run
+    that left no result of its own (the runner's result.json; a survey's report is written after the epoch either
+    way, so a survey ends by its epoch's result)."""
+    result = run["result"]
+    reason = str((result or {}).get("failure_reason") or "")
     if reason and any(reason.startswith(p) for p in EXTERNAL_REASONS):
         return reason
-    return None if _own_end(kind, run) else (flag or None)
+    if not flag:
+        return None
+    if reason.startswith(GYRO_FAILURES) or (result is not None and result.get("success")):
+        return None
+    if flag == BUNDLE_INFRA:
+        return flag
+    return None if result is not None else flag
 
 
 # ---------------------------------------------------------------- per-run metrics
@@ -149,16 +182,16 @@ def cb_metrics(run: dict) -> dict:
     else:
         outcome = "mission_failure"
     position = (r.get("slam_summary") or {}).get("raw_position_max_m")
-    loss = loss_mm(r)
+    loss = loss_dec(r)
     inserted = any(t.get("to") == "insert" for t in r.get("transitions") or [])
-    if loss is not None and _finite(loss):
+    if loss is not None and loss != MISSING:
         loss_state = "value"
     elif inserted or loss is not None:
         loss_state, loss = MISSING, None  # inserted, no (finite) clearance recorded
     else:
         loss_state = "not_inserted"
     return {"file": True, "outcome": outcome,
-            "position_m": (position if _finite(position) else MISSING) if outcome == "complete" else None,
+            "position_m": dec(position) if outcome == "complete" else None,
             "loss_state": loss_state, "loss_mm": loss, "forbidden": forbidden(r),
             "slam_failure": int(reason.startswith("slam_")), "failure_reason": reason or None,
             "cycle_s": cycle_s(r) if outcome == "complete" else None,
@@ -183,15 +216,17 @@ def ca_metrics(run: dict, scene: str) -> dict:
                       and (rep.get("coverage") or {}).get("ok") and manifest_scene == scene)
     pos, yaw = world.get("position_max_m"), world.get("yaw_max_rad")
     return {"file": True, "comparable": comparable,
-            "position_m": (pos if _finite(pos) else MISSING) if comparable else None,
-            "yaw_rad": (yaw if _finite(yaw) else MISSING) if comparable else None,
+            "position_m": dec(pos) if comparable else None,
+            "yaw_rad": dec(yaw) if comparable else None,
             "failure_reason": reason}
 
 
 def missing_in(kind: str, m: dict, arm: str) -> set:
-    """The items an arm's unknown-missing values touch (Ca2 reads the gyro arm's position and both arms' heading)."""
+    """The metrics an arm's unknown-missing values touch: Ca2pos is the gyro arm's position (Ca2's position median),
+    Ca2yaw either arm's heading (Ca2's heading medians)."""
+    gyro_pos = {"Ca2pos"} if arm == "gyro" else set()
     if not m["file"]:
-        return {"Cb1", "Cb2", "Cb3", "Cb4"} if kind == "cb" else {"Ca1", "Ca2", "Ca3"}
+        return {"Cb1", "Cb2", "Cb3", "Cb4"} if kind == "cb" else {"Ca1", "Ca2yaw", "Ca3"} | gyro_pos
     out = set()
     if kind == "cb":
         if m["position_m"] == MISSING:
@@ -200,9 +235,9 @@ def missing_in(kind: str, m: dict, arm: str) -> set:
             out.add("Cb3")
     else:
         if m["position_m"] == MISSING:
-            out |= {"Ca1", "Ca2"} if arm == "gyro" else {"Ca1"}
+            out |= {"Ca1"} | gyro_pos
         if m["yaw_rad"] == MISSING:
-            out.add("Ca2")
+            out.add("Ca2yaw")
     return out
 
 
@@ -219,8 +254,9 @@ def _scene_of_file(path) -> str | None:
 def check_identity(kind: str, run: dict, scene: str, seed: int, label: str) -> None:
     """A run whose own record names another scene or seed than its registration row (RunListError)."""
     args = (run["result"] or {}).get("arguments") or {}
-    if "seed" in args and int(args["seed"]) != seed:
-        raise RunListError(f"{label}: {run['out']} ran seed {args['seed']}")
+    for key in ("seed", "slam_noise_seed"):  # the scene / spawn seed and the sensor (gyro) noise seed: both registered
+        if key in args and (args[key] is None or int(args[key]) != seed):
+            raise RunListError(f"{label}: {run['out']} ran {key} {args[key]}")
     if kind == "cb":
         named = _scene_of_file((run["defaults"] or {}).get("SCENE_FILE")) or _scene_of_file(args.get("scene_file"))
         if named is not None and named != scene:
@@ -357,23 +393,33 @@ def select_pairs(kind: str, entries: list[dict], repo: Path) -> dict:
         nonlocal budget
         label = f"{scene}_s{seed}"
         attempts = rows[(scene, seed)]["attempts"]
-        usable = attempts[:budget + 1]  # a re-run past the cap does not count, whenever it ran
-        if len(usable) < len(attempts):
-            notes.append(f"{label}: {len(attempts) - len(usable)} re-run(s) past the cap not counted")
-        budget -= len(usable) - 1
-        states = [attempt_state(kind, a, scene, seed, label, repo) for a in usable]
+
+        def owed(states):  # A0: a set-up error is re-run with the same seed; 9.5: an unknown missing pair once
+            last = states[-1]["state"]
+            return last == "setup_error" or (last == "missing" and all(x["state"] != "missing" for x in states[:-1]))
+
+        states, capped = [attempt_state(kind, attempts[0], scene, seed, label, repo)], False
+        for n, a in enumerate(attempts[1:], 2):
+            if not owed(states):  # a same-seed re-run the rules do not ask for does not replace a result
+                notes.append(f"{label}: attempt {n} and after not counted -- 9.5 asks for no same-seed re-run after "
+                             f"a {states[-1]['state']} attempt")
+                break
+            if budget < 1:
+                notes.append(f"{label}: attempt {n} and after past the re-run cap, not counted")
+                capped = True
+                break
+            budget -= 1
+            states.append(attempt_state(kind, a, scene, seed, label, repo))
         st = states[-1]
         st["label"] = label + role
         if st["state"] == "external":
             return "external", st
-        # A0: a set-up error is re-run with the same seed; 9.5: an unknown missing pair once
-        rerun = st["state"] == "setup_error" or (
-            st["state"] == "missing" and not any(x["state"] == "missing" for x in states[:-1]))
-        if rerun and budget >= 1:
+        if owed(states):
+            if capped or budget < 1:  # 9.5: a pair the cap leaves without its re-run is out of the comparison
+                why = f"re-run owed past the cap ({st['state']})"
+                return "excluded", (st["label"], why + (": " + "; ".join(st["diffs"]) if "diffs" in st else ""))
             budget -= 1  # reserved in registration order
             return "pending", f"{label}: re-run the pair with the same seed ({st['state']})"
-        if st["state"] == "setup_error":
-            return "excluded", (st["label"], "set-up error, no re-run left: " + "; ".join(st["diffs"]))
         return "judged", st
 
     for scene, mains, spares in REGISTRATION[kind]:
@@ -389,6 +435,7 @@ def select_pairs(kind: str, entries: list[dict], repo: Path) -> dict:
                     kind_, detail = "excluded", (f"{scene}_s{seed}", "external, the spare swap beyond the cap")
                     break
                 if not (rows.get((scene, spare)) or {}).get("attempts"):
+                    used_spares.add(spare)  # reserved for this pair: the next external pair takes the next spare
                     budget -= 1
                     kind_, detail = "pending", f"{scene}_s{seed}: external -- run spare seed {spare} for it"
                     break
@@ -419,7 +466,7 @@ def sign_p(wins: int, losses: int) -> float:
     return sum(math.comb(n, i) for i in range(wins, n + 1)) / 2 ** n if n else 1.0
 
 
-def median(values: list[float]) -> float:
+def median(values: list):
     v = sorted(values)
     n = len(v)
     if not n:
@@ -430,18 +477,18 @@ def median(values: list[float]) -> float:
     return a if a == b else (a + b) / 2  # inf + inf stays inf; never inf - inf
 
 
-def diff_um(g: float, s: float) -> float:
-    """gyro - steering in whole micrometres (metres in), so the 1 mm tie bound is exact on recorded values."""
+def diff_m(g, s) -> Decimal:
+    """gyro - steering (Decimal metres in), exact; +inf when the gyro's is +inf, -inf when only the steering's is."""
     if g == INF:
         return INF
     if s == INF:
         return -INF
-    return float(round(g * 1e6) - round(s * 1e6))
+    return g - s
 
 
-def paired_sign(diffs: list[float]) -> dict:
-    wins = sum(d <= -TIE_UM for d in diffs)
-    losses = sum(d >= TIE_UM for d in diffs)
+def paired_sign(diffs: list) -> dict:
+    wins = sum(d <= -TIE_M for d in diffs)
+    losses = sum(d >= TIE_M for d in diffs)
     return {"pairs": len(diffs), "gyro_smaller": wins, "gyro_larger": losses, "ties": len(diffs) - wins - losses,
             "p_gyro_smaller": sign_p(wins, losses), "p_gyro_larger": sign_p(losses, wins)}
 
@@ -469,11 +516,11 @@ def cb_items(pairs: list[dict], variant: str) -> dict:
             if fill:
                 cb1.append(INF)
         elif ms["outcome"] == mg["outcome"] == "complete":
-            cb1.append(diff_um(mg["position_m"], ms["position_m"]))
-        if ms["file"] and mg["file"]:  # recorded only: failures at +inf, as V-G0 ranked them
-            fs = ms["position_m"] if ms["outcome"] == "complete" and ms["position_m"] != MISSING else INF
-            fg = mg["position_m"] if mg["outcome"] == "complete" and mg["position_m"] != MISSING else INF
-            ranking.append(0.0 if fs == fg == INF else diff_um(fg, fs))
+            cb1.append(diff_m(mg["position_m"], ms["position_m"]))
+        # recorded only: failures and missing runs at +inf, as V-G0 ranked them
+        fs, fg = (m["position_m"] if m["file"] and m["outcome"] == "complete" and m["position_m"] != MISSING else INF
+                  for m in (ms, mg))
+        ranking.append(Decimal(0) if fs == fg == INF else diff_m(fg, fs))
         # Cb2 / Cb4: outcome counts (a missing gyro run worst, a missing steering run best)
         for item, key in (("Cb2", "complete"), ("Cb4", "slam")):
             if item in miss["steer"] | miss["gyro"] and not fill:
@@ -547,21 +594,22 @@ def ca_items(pairs: list[dict], variant: str) -> dict:
             if fill:
                 ca1.append(INF)  # either side missing -> the gyro loses the pair
         elif m["steer"]["comparable"] and m["gyro"]["comparable"]:
-            ca1.append(diff_um(m["gyro"]["position_m"], m["steer"]["position_m"]))
-        if m["steer"]["file"] and m["gyro"]["file"]:  # recorded only: a map that is not comparable at +inf
-            fs = m["steer"]["position_m"] if m["steer"]["comparable"] and m["steer"]["position_m"] != MISSING else INF
-            fg = m["gyro"]["position_m"] if m["gyro"]["comparable"] and m["gyro"]["position_m"] != MISSING else INF
-            ranking.append(0.0 if fs == fg == INF else diff_um(fg, fs))
-        # Ca2: the gyro's position median (its arm alone) and both arms' heading medians; (나) a missing gyro value
-        # +inf, a missing steering one 0
-        if "Ca2" not in both or fill:
+            ca1.append(diff_m(m["gyro"]["position_m"], m["steer"]["position_m"]))
+        # recorded only: a missing run or a map that is not comparable at +inf
+        fs, fg = (m[a]["position_m"] if m[a]["file"] and m[a]["comparable"] and m[a]["position_m"] != MISSING else INF
+                  for a in ARMS)
+        ranking.append(Decimal(0) if fs == fg == INF else diff_m(fg, fs))
+        # Ca2, each metric apart: the gyro's position median (its arm alone) and both arms' heading medians; (나) a
+        # missing gyro value +inf, a missing steering one 0
+        if "Ca2pos" not in both or fill:
             p = value("gyro", "position_m")
             if p is not None:
                 pos_g.append(INF if p == MISSING else p)
+        if "Ca2yaw" not in both or fill:
             for arm in ARMS:
                 y = value(arm, "yaw_rad")
                 if y is not None:
-                    yaw[arm].append((INF if arm == "gyro" else 0.0) if y == MISSING else y)
+                    yaw[arm].append((INF if arm == "gyro" else Decimal(0)) if y == MISSING else y)
         # Ca3: a missing gyro run is no comparable map, a missing steering one is
         if "Ca3" in both and not fill:
             continue
@@ -611,7 +659,7 @@ def per_scene(pairs: list[dict]) -> dict:
         row["complete_gyro"] += bool(mg["file"] and mg["outcome"] == "complete")
         if (ms["file"] and mg["file"] and ms["outcome"] == mg["outcome"] == "complete"
                 and MISSING not in (ms["position_m"], mg["position_m"])):
-            row["cb1"].append(diff_um(mg["position_m"], ms["position_m"]))
+            row["cb1"].append(diff_m(mg["position_m"], ms["position_m"]))
     return {s: {**{k: v for k, v in r.items() if k != "cb1"}, "cb1": paired_sign(r["cb1"])} for s, r in out.items()}
 
 
@@ -667,6 +715,8 @@ def judge(runs: dict, repo: Path) -> dict:
 
 
 def _jsonable(x):
+    if isinstance(x, Decimal):
+        x = float(x)
     if isinstance(x, float) and not math.isfinite(x):
         return "inf" if x > 0 else "-inf"
     if isinstance(x, dict):
