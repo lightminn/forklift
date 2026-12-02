@@ -334,12 +334,20 @@ def test_the_new_side_holds_its_smallest_step_until_the_board_shows_it():
     assert not h.side_pending and h.dir == 1
 
 
-def test_the_watch_end_takes_the_rests_last_pairs():
-    # Codex home r5 P1: the rest's last pairs lost -- the close is more than WATCH_GAP_S after the last one received
-    h = bh.HomeController(bh.HomeSettings())
-    h.bottom_count = 0
-    h.watch(0, True, rx_s=1.0)
-    h.watch_end(1.0 + bh.WATCH_GAP_S - 0.001)
-    assert not h.continuity_lost
-    h.watch_end(1.0 + bh.WATCH_GAP_S + 0.01)
-    assert h.continuity_lost
+def test_the_watch_end_needs_the_rest_spanned_in_board_time():
+    # Codex home r5-r7 P1: the pairs seen span the rest's observation in board time to within WATCH_GAP_S
+    def rest(last_ms, start_ms=0):
+        h = bh.HomeController(bh.HomeSettings())
+        h.bottom_count = 0
+        for ms in range(start_ms, last_ms + 1, 10):
+            h.watch(ms * 1000, True, disarmed=True)
+        h.watch_end(0.6)
+        return h.continuity_lost
+    assert not rest(560) and not rest(590)
+    assert rest(540)  # the last 60 ms not seen (lost, or delivered after the close)
+    assert not rest(1150, start_ms=600)  # a latency that stays the same: the same span later on passes
+    g = bh.HomeController(bh.HomeSettings())
+    g.bottom_count = 0
+    g.watch(0, True)  # no DISARMED pair at all
+    g.watch_end(0.6)
+    assert g.continuity_lost

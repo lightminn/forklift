@@ -1090,26 +1090,27 @@ def test_the_rests_last_pairs_lost_give_no_origin(rig, monkeypatch):
     assert h["origin_count"] is None and h["outcome"] == "count_lost", h
 
 
-def test_a_late_bench_state_does_not_make_the_rests_last_state_new(rig, monkeypatch):
-    """Codex home r6 P1: the rest's last STATEs received 100 ms before their pairs complete (the BENCH_STATE late):
-    the watch counts from the STATE's receipt, so the close finds the observation old -- no origin."""
+def test_the_rests_last_pairs_late_on_the_link_give_no_origin(rig, monkeypatch):
+    """Codex home r6-r7 P1: the rest's last 100 ms of pairs delivered only after the close (here: held back and never
+    passed on) -- the pairs seen do not span the observation in board time: no origin."""
     _homing_by_time(monkeypatch)
-    orig = bench_console.BenchConsole._on_state
-    shifted = []
+    orig = bench_console.BenchConsole._on_pair
+    held = []
 
-    def on_state(self, st, received_ns):
-        orig(self, st, received_ns)
+    def on_pair(self, st, bst, received_ns):
         r = self.run
-        if (r is not None and r.ask.kind == "home" and r.phase == "rest" and r.rest_until_ns is not None
-                and received_ns >= r.rest_until_ns - 100_000_000):
-            shifted.append(received_ns)
-            self.state_rx = (id(st), received_ns - 100_000_000)  # as if this STATE came 100 ms before its pair
+        if r is not None and r.ask.kind == "home" and r.phase == "rest" and r.home_ctl is not None:
+            t0 = r.home_ctl._rest_t0
+            if t0 is not None and st.mcu_time_us - t0 > 480_000:
+                held.append(st.mcu_time_us)
+                return None
+        return orig(self, st, bst, received_ns)
 
-    monkeypatch.setattr(bench_console.BenchConsole, "_on_state", on_state)
+    monkeypatch.setattr(bench_console.BenchConsole, "_on_pair", on_pair)
     c, b, run_until = rig(*HOME_KTH)
     b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
            power_switch_in_hand=True)
     assert run_until(lambda: b.results, 10.0), b.replies
     h = b.results[-1]["home"]
-    assert shifted and h["host_finished"] and h["continuity_lost"], (len(shifted), h)
+    assert held and h["host_finished"] and h["continuity_lost"], (len(held), h)
     assert h["origin_count"] is None, h

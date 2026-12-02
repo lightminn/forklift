@@ -109,7 +109,7 @@ class HomeController:
     # (Codex home r3-r5 P2)
     _side_pending: bool = False
     _watch_t: int | None = None  # the board time of the newest pair the origin's continuity watch saw (us)
-    _watch_rx: float | None = None  # its host receipt time (s)
+    _rest_t0: int | None = None  # the board time of the first DISARMED pair after the bottom (us)
     count: int | None = None
     start_count: int | None = None  # the first valid count of the run
     start_t: float | None = None  # its board time
@@ -168,22 +168,27 @@ class HomeController:
         while len(self._window) > 2 and self._window[-1][0] - self._window[1][0] >= self.s.still_s:
             self._window.pop(0)  # keep the shortest stretch at least still_s long
 
-    def watch(self, t_us: int, usable: bool, rx_s: float | None = None) -> None:
+    def watch(self, t_us: int, usable: bool, disarmed: bool = False) -> None:
         """The origin's continuity watch, on every pair of the arming on the lift's KTH (driving, braking, resting):
         after the bottom, a pair without a usable count (not VALID, unclean or 0x0000) or a board-time gap of more
         than WATCH_GAP_S between two pairs (pairs lost on the link: a 0x0000 stretch in them may have hidden a turn
-        the board re-anchored across -- Codex home r3 P1, r4 P1) gives no origin from this run. ``rx_s`` the host's
-        receipt time of the pair's STATE (the observation's, not the pair's completion: r6 P1), for ``watch_end``."""
+        the board re-anchored across -- Codex home r3 P1, r4 P1) gives no origin from this run. ``disarmed``: the
+        pair's mode is DISARMED (the rest), for ``watch_end``."""
         if self.bottom_count is not None and (
                 not usable or (self._watch_t is not None and t_us - self._watch_t > WATCH_GAP_S * 1e6)):
             self.continuity_lost = True
+        if self.bottom_count is not None and disarmed and self._rest_t0 is None:
+            self._rest_t0 = int(t_us)
         self._watch_t = int(t_us)
-        self._watch_rx = rx_s
 
-    def watch_end(self, now_s: float) -> None:
-        """The rest's observation closes: its last pairs lost (none received within WATCH_GAP_S of the close) leave
-        the rest's end unwatched -- no origin (Codex home r5 P1)."""
-        if self.bottom_count is not None and (self._watch_rx is None or now_s - self._watch_rx > WATCH_GAP_S):
+    def watch_end(self, observe_s: float) -> None:
+        """The rest's observation (``observe_s`` of host time) closes: the pairs seen must span it in board time, from
+        the first DISARMED pair after the bottom, to within WATCH_GAP_S -- its last pairs lost, or late on the link
+        (a whole pair or its BENCH_STATE alone), leave the rest's end unwatched: no origin (Codex home r5-r7 P1). A
+        latency that stays the same moves the start and the end alike and passes."""
+        if self.bottom_count is not None and (
+                self._rest_t0 is None or self._watch_t is None
+                or self._watch_t - self._rest_t0 < (observe_s - WATCH_GAP_S) * 1e6):
             self.continuity_lost = True
 
     @property
