@@ -105,6 +105,8 @@ function buildPage() {
           el("select", { id: "bn-count-sign", "aria-label": "센서 방향" },
             // +1 first, the default (user 2026-11-30); an explicit order (an object puts "-1" after "1" anyway)
             ...["1", "-1"].map((v) => el("option", { value: v, text: T.countSign[v] }))),
+          el("span", { class: "chip warn", id: "bn-sign-warn", hidden: true, text: T.advice.signAgainstStrong,
+            style: "white-space: normal" }), // the whole warning inside the narrow column (Codex P3)
           check("bn-same-setup", T.sameSetup),
           el("span", { class: "chip", id: "bn-range-mark", hidden: true })),
         el("div", { class: "hint", id: "bn-sign-hint", hidden: true, text: T.countSignHint }),
@@ -396,6 +398,9 @@ export function renderBench(m, { rejectText }) {
   sameBox.disabled = contradicts || kind === "hold"; // kept as ticked; runFields sends it only when it applies
   const signed = kind !== "duty";
   document.getElementById("bn-sign-row").hidden = !signed;
+  // the MT count declared against the board's encoder sign: in plain sight beside the choice (2026-12-02
+  // hold_L_212628 drove into a positive feedback), never a confirmation or a block
+  document.getElementById("bn-sign-warn").hidden = !(signed && fs.mt && f.count_sign === "-1");
   document.getElementById("bn-sign-hint").hidden = !signed;
   document.getElementById("bn-duty").closest("label").hidden = kind === "hold" || kind === "speed"; // their own cap
   const mark = rangeMarkBefore(form(m));

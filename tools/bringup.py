@@ -2610,16 +2610,18 @@ def main(argv=None) -> int:
                     help="bench image: hold steering/lift at zero | here | abs:V (raw 0..4095) | rel:N (counts) on "
                          "the KTH count, or a wheel L/R at here | rel:N on its MT motor shaft count (bench8, needs "
                          "--count-sign) for --seconds; --duty is the cap (plan 4.3 A1b-2, 4.5 A1c)")
-    cm.add_argument("--hold-kp", type=float, help="hold: duty per rad (default 0.5, the 11-27 measured start)")
+    cm.add_argument("--hold-kp", type=float,
+                    help="hold: duty per rad of the source shaft (default by axis: M 0.5; L/R/H motor shafts 0.004)")
     cm.add_argument("--hold-ki", type=float, help="hold: duty per rad*s (default 0)")
     cm.add_argument("--hold-kd", type=float,
                     help="hold: duty per rad/s (default 0; untested on hardware -- the bench bundle compares 0 and "
                          "0.02 on shaking)")
-    cm.add_argument("--hold-deadband", type=int, help="hold: counts, |error| <= this gives output 0 (default 12)")
+    cm.add_argument("--hold-deadband", type=int,
+                    help="hold: counts, |error| <= this gives output 0 (default by axis: M 30; L/R/H 250)")
     cm.add_argument("--hold-slew", type=float,
-                    help="hold: the most the output changes a second, duty/s (default 1.0; 0 no limit, bench12)")
+                    help="hold: the most the output changes a second, duty/s (default by axis: M 1.0, L/R/H 2.0; 0 no limit)")
     cm.add_argument("--hold-min-duty", type=float,
-                    help="hold: the least duty toward the error outside the deadband (default 0.12)")
+                    help="hold: the least duty toward the error outside the deadband (default by axis: M 0.12, L/R/H 0.04)")
     cm.add_argument("--count-sign", type=int, choices=(1, -1), default=None,
                     help="bench image: +1 when a positive duty raises the source's count, -1 when it lowers it; "
                          "default +1 for KTH, REQUIRED for an MT run (L/R signs are unconfirmed, plan 4.5 A1c)")
@@ -2983,6 +2985,18 @@ HOLD_ARGS = ("hold_kp", "hold_ki", "hold_kd", "hold_deadband", "hold_min_duty", 
 # to be swept (after bench12). The output slew is bench12's (1.0 duty/s)
 HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadband": 30, "hold_min_duty": 0.12,
                      "hold_slew": bl.HOLD_SLEW_DEFAULT}
+# The motor-shaft axes (lead 2026-12-02: MT on the L/R drive motors, KTH on the lift motor; only M's KTH sits on the
+# output shaft): the same count error is the motor's own turn, tens of times the output's, and the gains above ran
+# the L motor into a +/-14,000-count limit cycle (gui_auto_20261202_210432/hold_L_212527). Sized on the L motor fitted
+# from duty_L_20261202_210918 (about 205 rev/s per duty unloaded, breakaway near 0.03) and the hold law simulated at
+# 1 kHz: kp 0.004 duty/rad (loop crossover about 5 rad/s), deadband 250 counts (about 22 degrees of the motor shaft,
+# 0.27 degrees of the wheel at 80:1), minimum 0.04 just past the breakaway, the slew 2.0/s. Across K 100-300 rev/s/duty, breakaway 0.02-0.05
+# and tau 0.05-0.2 s it never cycles (it can stop outside the band when the breakaway is above 0.04: raise min then).
+# The same model reproduced the measured cycle with the gains above. To be checked on the board
+HOLD_ARG_DEFAULTS_MOTOR = {"hold_kp": 0.004, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadband": 250,
+                           "hold_min_duty": 0.04, "hold_slew": 2.0}
+HOLD_DEFAULTS_BY_AXIS = {0: HOLD_ARG_DEFAULTS_MOTOR, 1: HOLD_ARG_DEFAULTS_MOTOR, 2: HOLD_ARG_DEFAULTS,
+                         3: HOLD_ARG_DEFAULTS_MOTOR}
 
 
 def _bench_ask(args) -> bl.BenchAsk | None:
@@ -3067,10 +3081,11 @@ def _hold_ask(args) -> bl.BenchAsk:
             raise Refused(f"{k.replace('_', '-')}: a finite number")
     if not args.duty > 0:
         raise Refused("hold: --duty is the hold's duty cap, a positive number (the controller picks the sign)")
-    v = {k: (HOLD_ARG_DEFAULTS[k] if getattr(args, k, None) is None else getattr(args, k)) for k in HOLD_ARGS}
+    axis = AXES[args.axis]
+    defaults = HOLD_DEFAULTS_BY_AXIS[axis]  # per axis: M's output-shaft KTH, the motor shafts' MT and KTH (2026-12-02)
+    v = {k: (defaults[k] if getattr(args, k, None) is None else getattr(args, k)) for k in HOLD_ARGS}
     if getattr(args, "hold_min_duty", None) is None:
         v["hold_min_duty"] = min(v["hold_min_duty"], float(args.duty))  # a cap under 0.12 is no refusal (Codex P3)
-    axis = AXES[args.axis]
     source = _run_source(args, axis)
     if source == bl.MT_SOURCE and axis >= 2:
         raise Refused("source mt: the MT count is L's or R's")

@@ -1071,4 +1071,10 @@ test("a speed run goes out with its target, cap and gains and refuses what the l
   /^정착 1\.50 s · 안정 구간 평균 30\.02 ± 0\.41 rev\/s · 목표 30 대비 \+0\.02 rev\/s/);
   const v = resultView({ verdict: { run_cleanup: { ok: true, why: [] } }, speed: { mean_rps: 1 } });
   assert.deepEqual(v.speed, { mean_rps: 1 });
+test("the count sign against the board's shows beside the choice, never as a check (2026-12-02)", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../js/bench_dom.js", import.meta.url), "utf8");
+  assert.match(src, /id: "bn-sign-warn", hidden: true, text: T\.advice\.signAgainstStrong/);
+  assert.match(src, /getElementById\("bn-sign-warn"\)\.hidden = !\(signed && fs\.mt && f\.count_sign === "-1"\)/);
+  assert.ok(BENCH_TEXT.advice.signAgainstStrong.includes("막지는 않음"));
 });
