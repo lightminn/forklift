@@ -214,17 +214,28 @@ def new_heading_state() -> dict:
     """The heading's plain state (watched by the boundary replay)."""
     return {"bias": None, "bias_end_s": None, "updates": 0, "block": [], "last_stamp": None, "last_seq": None,
             "history": [], "block_start": None, "steer": None, "steer_since": None, "p": None, "blocks_tried": 0,
-            "first_bias_s": None, "prewarm": None}
+            "first_bias_s": None, "first_command_s": None, "prewarm": None}
 
 
 def heading_summary(state: dict) -> dict:
     """The run's heading record (design D7): the updates, the last bias and every [block end s, bias rad/s]; the
-    blocks tried (full blocks, accepted or not), the first bias' stamp and ``prewarm`` -- the blocks tried and accepted
-    up to the truck's first move after the first bias, and that move's stamp (gyro plan v5 A3), the same on the batch
-    and the live path."""
+    blocks tried (full blocks, accepted or not), the first bias' stamp, the first drive command's stamp after it, and
+    ``prewarm`` -- the blocks tried and accepted on the tick the warm-up ended (the tracker out of warming up and a
+    first bias, ``mark_prewarm``), the same on the batch and the live path (gyro plan v5 A3)."""
     return {"updates": state["updates"], "bias_rad_s": state["bias"], "bias_end_s": state["bias_end_s"],
             "blocks_tried": state.get("blocks_tried", 0), "first_bias_s": state.get("first_bias_s"),
-            "prewarm": state.get("prewarm"), "history": [list(h) for h in state["history"]]}
+            "first_command_s": state.get("first_command_s"), "prewarm": state.get("prewarm"),
+            "history": [list(h) for h in state["history"]]}
+
+
+def mark_prewarm(state: dict, stamp_s: float, *, tracker_ready: bool) -> bool:
+    """On the first tick with both the tracker out of its warm-up and a first bias, keep the blocks tried and accepted
+    so far and that stamp in ``state["prewarm"]``; True on that tick."""
+    if state.get("prewarm") is not None or state["bias"] is None or not tracker_ready:
+        return False
+    state["prewarm"] = {"blocks_tried": state.get("blocks_tried", 0), "blocks_accepted": state["updates"],
+                        "first_bias_s": state.get("first_bias_s"), "ready_s": float(stamp_s)}
+    return True
 
 
 def first_bias_late(state: dict, stamp_s: float) -> bool:
@@ -311,16 +322,13 @@ def heading_step(state: dict, model: GyroModel, *, stamp_s: float, seq: int, raw
             state["block"] = []  # non-overlapping: the next block starts afresh
     else:
         state["block"] = []
-        if state["bias"] is not None and state.get("prewarm") is None and not command_zero:
-            # the first drive command after the first bias ends the warm-up (the truck is held until then; a wheel
-            # count changing under a zero command does not end it)
-            state["prewarm"] = {"blocks_tried": state.get("blocks_tried", 0), "blocks_accepted": state["updates"],
-                                "first_bias_s": state.get("first_bias_s"), "first_command_s": float(stamp_s)}
+        if state["bias"] is not None and state.get("first_command_s") is None and not command_zero:
+            state["first_command_s"] = float(stamp_s)  # the first drive command after the first bias
     if state["bias"] is None:
         return None
     return (raw_rate - state["bias"]) * dt
 
 
-__all__ = ["ESTIMATORS", "FIRST_BIAS_LIMIT_S", "FORMAT", "first_bias_late", "GyroFault", "GyroModel", "GyroSampler", "OPTIONAL",
+__all__ = ["ESTIMATORS", "FIRST_BIAS_LIMIT_S", "FORMAT", "first_bias_late", "mark_prewarm", "GyroFault", "GyroModel", "GyroSampler", "OPTIONAL",
            "RATE_SOURCES", "STEER_SETTLE_S", "WARM_UPS", "heading_step", "heading_summary", "new_heading_state",
            "quat_matrix", "quat_rate", "rot_y", "vertical_rate"]

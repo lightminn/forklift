@@ -304,33 +304,37 @@ def test_a_noiseless_constant_block_is_accepted():
     assert state["bias"] == pytest.approx(5.9)
 
 
-def test_the_prewarm_record_is_taken_at_the_first_move_after_the_bias():
+def test_the_prewarm_record_is_taken_when_the_tracker_and_the_first_bias_are_both_ready():
     state = G.new_heading_state()
     i = 0
-    for k in range(150):  # two blocks accepted, 30 ticks of a third
+    for k in range(150):  # two blocks accepted, 30 ticks of a third; the tracker still warming up
         i += 1
         _step_s(state, MODEL, stamp=i / 120, seq=i, rate=0.01)
+        assert not G.mark_prewarm(state, i / 120, tracker_ready=False)
     assert state["prewarm"] is None and state["updates"] == 2
+    assert G.mark_prewarm(state, i / 120, tracker_ready=True)
+    want = {"blocks_tried": 2, "blocks_accepted": 2, "first_bias_s": 60 / 120, "ready_s": i / 120}
+    assert state["prewarm"] == pytest.approx(want)
+    for k in range(600):  # waiting for a mission, still: more blocks, the record stays
+        i += 1
+        _step_s(state, MODEL, stamp=i / 120, seq=i, rate=0.01)
+        assert not G.mark_prewarm(state, i / 120, tracker_ready=True)
     i += 1
     G.heading_step(state, MODEL, stamp_s=i / 120, seq=i, raw_rate=0.01, wheels_still=False, command_zero=False,
                    dt=1 / 120)
-    want = {"blocks_tried": 2, "blocks_accepted": 2, "first_bias_s": 60 / 120, "first_command_s": i / 120}
-    assert state["prewarm"] == pytest.approx(want)
-    for k in range(70):  # a stop later in the mission: the prewarm record stays
-        i += 1
-        _step_s(state, MODEL, stamp=i / 120, seq=i, rate=0.01)
-    assert state["updates"] == 3 and G.heading_summary(state)["prewarm"] == pytest.approx(want)
+    summary = G.heading_summary(state)
+    assert summary["prewarm"] == pytest.approx(want) and summary["first_command_s"] == pytest.approx(i / 120)
+    assert summary["updates"] > 2 and summary["blocks_tried"] == summary["updates"]
 
 
-def test_a_wheel_count_under_a_zero_command_does_not_end_the_prewarm():
+def test_no_prewarm_record_before_a_first_bias_and_a_count_step_is_not_a_command():
     state = G.new_heading_state()
-    i = 0
-    for k in range(61):
-        i += 1
+    assert not G.mark_prewarm(state, 0.1, tracker_ready=True)  # no bias yet
+    for i in range(1, 62):
         _step_s(state, MODEL, stamp=i / 120, seq=i, rate=0.01)
-    G.heading_step(state, MODEL, stamp_s=(i + 1) / 120, seq=i + 1, raw_rate=0.01, wheels_still=False,
-                   command_zero=True, dt=1 / 120)  # a count step while held
-    assert state["prewarm"] is None
+    G.heading_step(state, MODEL, stamp_s=62 / 120, seq=62, raw_rate=0.01, wheels_still=False, command_zero=True,
+                   dt=1 / 120)  # a count step while held
+    assert state["first_command_s"] is None
 
 
 def test_a_first_bias_after_the_limit_is_late_as_none_is():
