@@ -2345,6 +2345,23 @@ static bool channel_safe_drvoff(const drive *d, int ch)
 /* Commission build (design 3): the picked axis gets the open-loop duty (wheels through the
    slew), the others sit at their safe output; STOPPING holds every duty at 0 with the outputs
    on. The time limit runs while any applied duty is non-zero. */
+/* bench15: a wheel's started hold with its own slew owns the duty's rate. The hold already slews its output
+   (bench_hold_control_i) and cuts it at once on a lost count or its current limit; the wheels' 2.0 duty/s here on
+   top held a freed shaft driven past the target (the stiction model cycled at 2/s, Codex bench15 r3 P2) and slowed
+   the current limit's cut. A hold with slew 0 keeps the wheels' limit. */
+static bool hold_owns_slew(const drive *d, int ch)
+{
+#if defined(FW_CORE_BENCH)
+    return BENCH(d->cfg) && d->run_active && d->run_mode == DRIVE_BENCH_MODE_HOLD && d->mode == DRIVE_MODE_ARMED &&
+           d->run_drive == DRIVE_BENCH_RUN_DRIVING && d->hold_started && d->hold.cfg.slew_e4_per_s != 0u &&
+           ch == (int)d->run_axis;
+#else
+    (void)d;
+    (void)ch;
+    return false;
+#endif
+}
+
 static void commission_outputs(drive *d, drive_outputs *o, float dt)
 {
     const drive_config *c = d->cfg;
@@ -2379,9 +2396,11 @@ static void commission_outputs(drive *d, drive_outputs *o, float dt)
         }
         float u = d->mode == DRIVE_MODE_ARMED && !over ? d->cm_duty : 0.0f;
         if (ch < 2) {
-            float lo, hi;
-            slew_range(d->wheel_duty[ch], c->wheel_duty_slew_per_s * dt, 1.0f, &lo, &hi);
-            u = clamp_to(u, lo, hi);
+            if (!hold_owns_slew(d, ch) || over || d->mode != DRIVE_MODE_ARMED) {
+                float lo, hi;
+                slew_range(d->wheel_duty[ch], c->wheel_duty_slew_per_s * dt, 1.0f, &lo, &hi);
+                u = clamp_to(u, lo, hi);
+            }
             d->wheel_duty[ch] = u;
         }
         o->duty[ch] = (float)c->duty_sign[ch] * u;

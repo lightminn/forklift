@@ -4481,6 +4481,58 @@ static void mt_hold_failed_read_gives_no_output(void)
     CHECK(out.duty[DRIVE_CH_L] > 0.1f);
 }
 
+static void mod_bench_wheel_slew2(drive_config *c)
+{
+    mod_bench(c);
+    c->wheel_duty_slew_per_s = 2.0f; /* the board's (board_config.c) */
+}
+
+/* bench15: a wheel hold with its own slew owns the duty's rate -- the wheels' 2.0/s no longer slows it on top (the
+   stiction model cycled at 2/s; Codex bench15 r3 P2: it also slowed the current limit's cut); slew 0 keeps it */
+static void mt_hold_own_slew_passes_the_wheel_slew(void)
+{
+    for (int own = 1; own >= 0; own--) {
+        boot_with(mod_bench_wheel_slew2);
+        pwm_sim = true;
+        in.wheel_report = true;
+        in.wheel_fresh[0] = in.wheel_fresh[1] = true;
+        ticks(3);
+        uint32_t run = 190u + (uint32_t)own;
+        link_bench_set b = bench_defaults(run, DRIVE_CH_L);
+        b.mode = DRIVE_BENCH_MODE_HOLD;
+        b.source = DRIVE_BENCH_SOURCE_MT;
+        send(bench_set_msg(10, b));
+        send(bench_arm_msg(11, run, echo_now()));
+        hcfg = (link_bench_hold){.boot_id = d.boot_id,
+                                 .valid_after_echo_ms = 100,
+                                 .run_id = run,
+                                 .axis = DRIVE_CH_L,
+                                 .source = DRIVE_BENCH_SOURCE_MT,
+                                 .target_kind = BENCH_HOLD_TARGET_REL,
+                                 .target_value = 2000,
+                                 .cpr = 4096,
+                                 .kp = 0.5f,
+                                 .deadband_counts = 12,
+                                 .duty_max_e4 = 1500,
+                                 .min_duty_e4 = 500,
+                                 .sign = 1,
+                                 .slew_e4_per_s = own ? 60000u : 0u};
+        cml(DRIVE_CH_L, 0);
+        hold();
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+        ticks(10);
+        float u = out.duty[DRIVE_CH_L];
+        if (own) {
+            CHECK(u > 0.05f); /* 6/s over 10 ms */
+            in.wheel_fresh[0] = false;
+            tick();
+            CHECK(out.duty[DRIVE_CH_L] == 0.0f); /* a failed read still cuts at once */
+        } else {
+            CHECK(u > 0.0f && u < 0.0225f); /* the wheels' 2/s */
+        }
+    }
+}
+
 /* A jump on the tick of an MT ARM: the wheel stays lost until the next success, so that ARM is refused (Codex A1c-1 r1
    P2-1); the next tick's success re-bases it. */
 /* bench15: with the wheel-jump bit a fast step of the run wheel is counted, not dropped as a jump; without it the
@@ -4712,6 +4764,7 @@ static void bench_mt_tests(void)
     mt_late_first_success_is_lost();
     mt_spi_end_is_tentative_and_takes_its_wheels_loss();
     mt_hold_failed_read_gives_no_output();
+    mt_hold_own_slew_passes_the_wheel_slew();
 }
 
 /* ---- bench9: the KTH-invalid bypass (bench console plan 4.6 A2) ------------------------------------- */
