@@ -139,7 +139,8 @@ export function homeLine(hm) {
 export function homeResultLine(hm) {
   if (!hm || typeof hm !== "object" || hm.outcome === undefined) return null;
   const words = { homed: "원점 잡음", bottom_not_found: "바닥 못 찾음", backoff_incomplete: "바닥 찾음 · 올리기 못 마침",
-    count_lost: "바닥 찾음 · 카운트 끊김(원점 없음)", origin_unconfirmed: "바닥 찾음 · 정지 위치 미확인(원점 없음)" };
+    count_lost: "바닥 찾음 · 카운트 끊김(원점 없음)", origin_unconfirmed: "바닥 찾음 · 정지 위치 미확인(원점 없음)",
+    wrong_direction: "방향 반대로 멈춤(시작 0.3 s 안에 카운트가 내림 반대로 움직임 — 센서 방향 확인)" };
   const parts = [words[hm.outcome] ?? hm.outcome];
   if (hm.bottom_found) {
     parts.push(`바닥 ${hm.bottom_s} s · 카운트 ${hm.bottom_count} · 바닥 구간 평균 ${hm.bottom_window_a} A`);

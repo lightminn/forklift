@@ -17,7 +17,12 @@ stall current at the cap is not measured yet, so ``bottom_a`` starts low) and a 
 
 Directions: ``down_sign`` is the duty sign that lowers the lift (not yet measured on H: a field, kept visible);
 ``count_sign`` the count's sign for a positive duty. The protections stay the bench's own: STOP, link, overcurrent,
-the driver's, time; a homing that finds no bottom by its time ends as such.
+the driver's, time; a homing that finds no bottom by its time ends as such. One watch while running (lead
+2026-12-03): in the first ``DIRECTION_S`` from the first valid count, a count that moves more than
+``DIRECTION_COUNTS`` against the declared way down (``down_sign`` x ``count_sign``) ends the run at once as
+``home_wrong_direction``. It reads the count only: it catches a count that answers the duty the other way round, not
+a ``down_sign`` that is wrong while ``count_sign`` is right (then the count moves the declared way while the lift
+rises); the lift's height has no measured origin or sign yet (s10_preconditions C11).
 """
 
 from __future__ import annotations
@@ -40,6 +45,8 @@ CAP_MAX = 0.3
 ILIM_MAX_A = 5.0  # the overcurrent latch
 BACKOFF_TURNS_MAX = 10.0
 SECONDS_MAX = 60.0
+DIRECTION_S = 0.3  # the start's direction watch (lead 2026-12-03)
+DIRECTION_COUNTS = 16  # counts against the way down in it: past a sensor's +-1 and a gear's backlash
 
 
 @dataclass
@@ -98,6 +105,8 @@ class HomeController:
     continuity_lost: bool = False  # a sample without a valid count after the bottom: no origin from this run
     count: int | None = None
     start_count: int | None = None  # the first valid count of the run
+    start_t: float | None = None  # its board time
+    wrong_direction: bool = False  # the start's direction watch fired
     bottom_window_a: float | None = None  # the still window's mean current at the judgement
     limited: bool = False  # the board's current limit held the output on the newest pair (BENCH_STATE bit 6)
     limit: float | None = None  # the duty the board gave then
@@ -125,7 +134,11 @@ class HomeController:
         self.ctl.sample(t_us, count, rx_s)
         self.count = int(count)
         if self.start_count is None:
-            self.start_count = self.count
+            self.start_count, self.start_t = self.count, t
+        down = self.s.down_sign * self.s.count_sign  # the count's sign going down
+        if (self.phase == "down" and t - self.start_t <= DIRECTION_S
+                and down * bsp.counts_diff(self.count, self.start_count) < -DIRECTION_COUNTS):
+            self.wrong_direction = True
         a = abs(float(current_a))
         self.peak_current_a = a if self.peak_current_a is None else max(self.peak_current_a, a)
         if self._window and t - self._window[-1][0] > GAP_S:
@@ -156,7 +169,7 @@ class HomeController:
 
     @property
     def fault(self) -> str | None:
-        return self.ctl.fault
+        return "home_wrong_direction" if self.wrong_direction else self.ctl.fault
 
     @property
     def finished(self) -> bool:
@@ -200,7 +213,9 @@ class HomeController:
         found = self.bottom_count is not None
         backed = self.backoff_end_count is not None
         origin = rest_count if found and backed and not self.continuity_lost else None
-        if not found:
+        if self.wrong_direction:
+            outcome = "wrong_direction"
+        elif not found:
             outcome = "bottom_not_found"
         elif not backed:
             outcome = "backoff_incomplete"
@@ -220,4 +235,5 @@ class HomeController:
                 "peak_current_a": None if self.peak_current_a is None else round(self.peak_current_a, 3),
                 "backoff_end_count": self.backoff_end_count, "origin_count": origin,
                 "backoff_counts": None if origin is None else abs(bsp.counts_diff(origin, self.bottom_count)),
-                "phase": self.phase, "continuity_lost": self.continuity_lost}
+                "phase": self.phase, "continuity_lost": self.continuity_lost,
+                "wrong_direction": self.wrong_direction}

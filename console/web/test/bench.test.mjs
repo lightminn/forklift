@@ -1136,6 +1136,7 @@ test("a homing goes out with only the settings typed and never as a duty run", a
   /움직이지 않음/);
   assert.match(homeResultLine({ outcome: "bottom_not_found", bottom_found: false, peak_current_a: 0.1 }),
     /^바닥 못 찾음 · 최고 전류 0\.1 A$/);
+  assert.match(homeResultLine({ outcome: "wrong_direction", bottom_found: false, peak_current_a: 0.2 }), /^방향 반대로 멈춤/);
   const v = resultView({ verdict: { run_cleanup: { ok: true, why: [] } }, home: { outcome: "homed" } });
   assert.deepEqual(v.home, { outcome: "homed" });
   for (const k of ["home_not_open", "home_down_sign", "home_cap", "home_ilim", "home_rps", "home_backoff_turns",

@@ -7,7 +7,7 @@ from forklift_core.plant import bench_speed as bsp
 
 
 def run(start=20_000, floor=0, seconds=10.0, k=100.0, stall_a_per_duty=40.0, run_a_per_duty=3.0, down_sign=-1,
-        count_sign=1, invalid=None, creep_rps=0.0, base=0, **kw):
+        count_sign=1, invalid=None, creep_rps=0.0, base=0, flip=False, **kw):
     """Motor shaft rev/s = k x duty (time constant 0.05 s), the count = count_sign x the shaft; down is ``down_sign``.
     The lift's travel (in count units on the down side) ends at ``floor``: there it stands (or creeps on at
     ``creep_rps``) and the current is stall_a_per_duty x |duty|. ``invalid``: (from_s, to_s) of samples without a
@@ -18,7 +18,7 @@ def run(start=20_000, floor=0, seconds=10.0, k=100.0, stall_a_per_duty=40.0, run
     pos, rps, duty, t = float(start), 0.0, 0.0, 0.0
     dt = 0.001
     duties = []
-    while t < seconds and not h.finished:
+    while t < seconds and not h.finished and h.fault is None:
         rps += (k * duty - rps) * dt / 0.05
         pos += rps * dt * bh.CPR * count_sign
         at_floor = down * (pos - floor) >= 0
@@ -32,7 +32,8 @@ def run(start=20_000, floor=0, seconds=10.0, k=100.0, stall_a_per_duty=40.0, run
         t += dt
         if round(t * 1000) % 10 == 0:
             ok = invalid is None or not (invalid[0] <= t < invalid[1])
-            count = (int(round(pos)) + base) & 0xFFFFFFFF if ok else None
+            seen = -pos if flip else pos  # flip: the count answers the duty the other way round
+            count = (int(round(seen)) + base) & 0xFFFFFFFF if ok else None
             h.sample(int(round(t * 1e6)), count, i_a, rx_s=t)
             duty = h.step(t, seconds - t, feedback_ok=ok and not h.stale(t))
             duties.append((t, duty))
@@ -173,3 +174,17 @@ def test_the_settings_are_recorded():
     r = bh.HomeSettings().record()
     assert r["cap"] == 0.06 and r["ilim_a"] == 1.5 and r["rps"] == 2.0 and r["still_s"] == 0.3
     assert r["backoff_counts"] == 2048 and r["down_sign"] == -1 and r["bottom_a"] == bh.BOTTOM_A_DEFAULT
+
+
+def test_a_count_against_the_way_down_at_the_start_ends_the_run():
+    # the count answers the duty the other way round (count_sign declared +1, really -1): within 0.3 s it moves up
+    h, duties, _ = run(start=20_000, count_sign=1, flip=True, seconds=6.0)
+    assert h.wrong_direction and h.fault == "home_wrong_direction"
+    s = h.summary(rest_count=1)
+    assert s["outcome"] == "wrong_direction" and s["origin_count"] is None and not s["bottom_found"], s
+    assert duties[-1][0] < 0.35  # the caller ends the run at the fault (the model loop stops at it)
+
+
+def test_the_way_down_at_the_start_raises_no_watch():
+    h, _, _ = run(start=20_000, seconds=1.0)
+    assert not h.wrong_direction and h.fault is None
