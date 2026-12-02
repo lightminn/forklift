@@ -396,6 +396,21 @@ def test_a_warm_up_faster_than_the_refit_resolves_falls_back_to_the_desk_models(
     rate = 0.1 + 0.2 * np.exp(-t / 1.5) + rng.normal(0, 0.05, len(t))
     analysis = fit.analyse(t, np.column_stack([rate] * 3), settled_from_s=0.0, detrend=True)
     assert analysis["axes"]["x"]["warm_up_exponential"]["tau_at_edge"]
+    assert analysis["axes"]["x"]["warm_up_exponential"]["residual_from_s"] == 60.0
+    assert abs(analysis["axes"]["x"]["settled_bias_dps"] - 0.1) < 0.002  # the record after the transient, as is
     values, prov = fit.model_from(analysis, "r")
     assert (values["temperature_dps"], values["temperature_s"]) == (0.0318, 451.4)
     assert "2026-10-27 desk model" in prov["temperature_dps"]
+
+
+
+def test_a_profile_row_after_the_footer_counts_as_a_row_after_it(tmp_path):
+    rng = np.random.default_rng(19)
+    t = np.arange(0, 200, 0.005)
+    rec = _record(tmp_path / "a.jsonl", t, np.radians(0.2 + rng.normal(0, 0.1, (len(t), 3))))
+    lines = rec.read_text().splitlines()
+    lines.insert(1, '{"t": "profile", "actual": {"gyro_hz": 400, "accel_hz": 200}}')
+    lines.append('{"t": "profile", "actual": {"gyro_hz": 200, "accel_hz": 200}}')
+    rec.write_text("\n".join(lines) + "\n")
+    _, _, meta, extras = fit.load_record(rec)
+    assert any("rows after the footer" in r for r in fit.check_record(meta, extras, min_seconds=100.0))

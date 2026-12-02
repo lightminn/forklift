@@ -153,3 +153,13 @@ def test_a_turns_record_that_did_not_close_cleanly_is_refused_at_the_table(tmp_p
     out = tmp_path / "turns.json"
     assert ft.main([str(rec), "--turns", "ccw:2,cw:2", "--out", str(out)]) == 1
     assert json.loads(out.read_text())["closed"] is False
+
+
+
+def test_a_mistyped_residual_or_a_missing_record_ends_refused(tmp_path, capsys):
+    rec = make_record(tmp_path / "r.jsonl", laps=(2, 2))
+    out = tmp_path / "turns.json"
+    assert ft.main([str(rec), "--turns", "ccw:2,cw:2", "--residual-deg=a,b", "--out", str(out)]) == 1
+    assert "REFUSED" in capsys.readouterr().err
+    assert ft.main([str(tmp_path / "none.jsonl"), "--turns", "ccw:2,cw:2", "--out", str(out)]) == 1
+    assert "REFUSED" in capsys.readouterr().err

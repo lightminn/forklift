@@ -150,6 +150,7 @@ def _exp_grid(mids: np.ndarray, means: np.ndarray, tau_lo: float, tau_hi: float)
 
 FALLBACK_WARM_UP = {"amplitude_dps": 0.0318, "tau_s": 451.4}  # config/gyro_model_d435i_static_20261023.yaml
 FINE_BIN_S = 5.0  # a warm-up faster than the minute means is fitted again on 5-s means, tau from 5 s
+FAST_SKIP_S = 60.0  # a warm-up on the 5-s refit's lower edge (tau <= 5.15 s) is gone after this: e^-11
 
 
 def warm_up_exponential(t: np.ndarray, rate: np.ndarray, *, minute_s: float = 60.0) -> dict:
@@ -424,7 +425,14 @@ def load_record(path: Path):
 def _axis(t: np.ndarray, r: np.ndarray, fs: float, *, settled_from_s: float, detrend: bool) -> dict:
     exp = warm_up_exponential(t, r)
     tt = t - float(t[0])
-    if detrend:
+    if detrend and exp.get("kind") == "exponential_fine" and exp.get("tau_at_edge"):
+        # faster than the record resolves: no fitted trend is taken out (the model's ramp is the desk model's, for the
+        # sim only); the noise, walk and bias come from the record after the transient, FAST_SKIP_S on
+        start = max(settled_from_s, FAST_SKIP_S)
+        allan_in = r[tt >= start]
+        settled_bias, reference = segment_bias(allan_in), max(float(tt[-1]) - DETREND_REFERENCE_S, 0.0)
+        exp = {**exp, "residual_from_s": start}
+    elif detrend:
         trend, settled_bias = warm_up_trend(exp, tt)
         allan_in = (r - trend)[tt >= settled_from_s]
         reference = max(float(tt[-1]) - DETREND_REFERENCE_S, 0.0)
@@ -520,7 +528,9 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
                             + ("the vehicle-yaw axis (rates projected on the record's gravity up)" if warm_axis == "up"
                                else f"the axis with the steepest cold-start slope |A|/tau ({warm_axis})")
                             + (f"; tau {ramp['fallback']:.1f} s sat on the 5-s refit's lower edge (a warm-up faster "
-                               "than the record resolves), so the 2026-10-27 desk model's A and tau stand in"
+                               "than the record resolves), so the 2026-10-27 desk model's A and tau stand in for the "
+                               f"sim's warm-up; the noise, walk and bias are the record's from {FAST_SKIP_S:.0f} s on, "
+                               "nothing taken out"
                                if "fallback" in ramp else "")
                             + (f"; tau {ramp['edge']:.0f} s sat on the fit grid's edge, so the minute means' "
                                "straight-line slope over the record stands in (A = slope x record length, tau = the "

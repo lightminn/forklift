@@ -153,7 +153,7 @@ class ImuArrays:
     repeats: dict  # stream -> samples dropped as a repeated device time
     segments: dict = field(default_factory=dict)  # stream -> continuous device/host ranges (1 = one clean clock)
     max_gap_s: dict = field(default_factory=dict)  # stream -> the longest step between device times after sorting
-    rows_after_footer: int = 0  # imu or temp rows after the footer (two records in one file, or an append)
+    rows_after_footer: int = 0  # rows of any kind after the footer (two records in one file, or an append)
 
 
 def _device_us(dev: list, ts_ms: list, doms: list, stream: str) -> tuple[np.ndarray, str]:
@@ -201,7 +201,7 @@ def load_imu_arrays(path) -> ImuArrays:
                 continue
             r = json.loads(line)
             t = r.get("t")
-            if footer is not None and t in ("imu", "temp"):
+            if footer is not None:  # any row after the footer (an append, or a profile overwriting the started one)
                 after_footer += 1
             if t == "imu":
                 c = cols.get(r.get("s"))

@@ -236,12 +236,12 @@ def main(argv=None) -> int:
                     help="the IMU frame's up during the record (default: camera upright and level on the table)")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
-    residual = None if not args.residual_deg else [float(v) for v in args.residual_deg.split(",")]
-    try:
+    try:  # every failure, a mistyped argument or an unreadable record too, ends in the one word the procedure reads
+        residual = None if not args.residual_deg else [float(v) for v in args.residual_deg.split(",")]
         out = fit_turns(args.record, parse_turns(args.turns), residual_deg=residual,
                         align_sigma_deg=args.align_sigma_deg, min_still_s=args.min_still_s, still_dps=args.still_dps,
                         table_up=[float(v) for v in args.table_up.split(",")])
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         print(f"fit_gyro_turns: {e}", file=sys.stderr)
         print("REFUSED (take the turns again, once)", file=sys.stderr)
         return 1
