@@ -405,3 +405,16 @@ def test_an_unmeasured_side_takes_the_measured_sides_motor_shaft_rate_on_its_own
     with pytest.raises(ValueError, match="motor-shaft rate"):
         real_vehicle_from_mapping(mapping(wheel_counts=counts, encoder_jump_limit={
             "left": left, "right": {"rad_s": 21.3, "provenance": PROV}}), CHASSIS)
+
+
+def test_the_motor_shaft_speed_is_copied_whatever_each_sides_encoder_resolution():
+    """Codex encoder-limit r4: L 2048 counts x 80, R 4096 x 60 -- the same motor speed is rad_s x gear ratio."""
+    counts = {"left": {"motor_counts_per_rev": 2048, "gear_ratio": 80.0, "provenance": PROV},
+              "right": {"motor_counts_per_rev": 4096, "gear_ratio": 60.0, "provenance": PROV}}
+    left = {"rad_s": 42.6, "provenance": {**PROV, "measured": True}}
+    ok = real_vehicle_from_mapping(mapping(wheel_counts=counts, encoder_jump_limit={
+        "left": left, "right": {"rad_s": 56.8, "provenance": PROV}}), CHASSIS)
+    assert ok.enc_jump_rad_s == 56.8
+    with pytest.raises(ValueError, match="motor-shaft rate"):
+        real_vehicle_from_mapping(mapping(wheel_counts=counts, encoder_jump_limit={
+            "left": left, "right": {"rad_s": 28.4, "provenance": PROV}}), CHASSIS)
