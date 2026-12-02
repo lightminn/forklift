@@ -98,9 +98,16 @@ def test_lost_feedback_holds_the_duty_and_never_integrates():
     assert c._integral == integral and c.stale(1.0)
 
 
-def test_no_motion_and_the_wrong_way_end_the_run():
-    c, _ = simulate(30.0, k=0.0, seconds=4.0)  # a stalled wheel: duty, no count
-    assert c.fault == "speed_no_motion"
+def test_no_motion_is_reported_and_the_wrong_way_ends_the_run():
+    # a held wheel: duty, no count -- reported, not ended (lead 2026-12-02: the bench keeps STOP, link, overcurrent,
+    # driver protection and time; the board faults a lost count itself on this MT measuring run)
+    c, _ = simulate(30.0, k=0.0, seconds=4.0)
+    assert c.fault is None and sp.summary_of(c)["no_motion_s"] >= sp.NO_MOTION_S
+    c = sp.SpeedController(30.0, 4096, watch_no_motion=True)
+    for i in range(1, 300):
+        c.sample(i * 10_000, 0)
+        c.step(i * 0.01, 10.0)
+    assert c.fault == "speed_no_motion"  # still there when asked for
     # the plant counts the other way from what the controller was told (a wrong count sign): it ends, never runs on
     c = sp.SpeedController(30.0, 4096, count_sign=1)
     rps, pos = 0.0, 0.0
@@ -153,3 +160,37 @@ def test_the_count_wraps_at_32_bits():
         raw = start + i * 1229  # 30 rev/s at 10 ms, crossing +2^31
         c.sample(i * 10_000, ((raw + 2**31) % 2**32) - 2**31)
     assert abs(c.rps - 30.0) < 0.1
+
+
+def test_gains_past_their_bounds_are_refused_and_never_become_a_duty():
+    """Codex bench15 r3 P2: a finite kp of 1e308 made the P term infinite and the clamp turned it into a duty."""
+    for kw in ({"kp": 1e308}, {"ki": 1e308}, {"kp": sp.KP_MAX * 1.01}):
+        try:
+            sp.SpeedController(20.0, 4096, **kw)
+        except ValueError:
+            continue
+        raise AssertionError(kw)
+    c = sp.SpeedController(20.0, 4096)
+    c.sample(0, 0)
+    c.sample(100_000, 0)
+    c.step(0.0, 5.0)
+    c.kp = float("inf")  # past the checks: held and ended, never raised
+    held = c._u
+    d = c.step(0.01, 5.0)
+    assert abs(d) <= held + 1e-12 and c.fault == "speed_not_finite"
+
+
+def test_the_settle_check_does_not_bridge_steps_without_a_speed():
+    """Codex bench15 r3 P3: a stretch broken by steps with no valid speed is not a settled stretch."""
+    log = []
+    for i in range(100):
+        t = i * 0.01
+        log.append((t, None if 20 <= i < 26 else 10.0, 0.05))
+    s = sp.speed_summary(log, 10.0)
+    assert s["settled"] and s["settle_s"] >= 0.26 - 1e-9
+    broken = [(t, None if i % 20 == 10 else 10.0, d) for i, (t, _r, d) in enumerate(log)]
+    assert not sp.speed_summary(broken, 10.0)["settled"]
+
+
+def test_the_cap_on_the_wire_never_rounds_up():
+    assert sp.cap_e4(0.2) == 2000 and sp.cap_e4(0.19999) == 1999 and sp.cap_e4(sp.CAP_MIN) == 1

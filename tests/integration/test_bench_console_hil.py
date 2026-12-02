@@ -858,7 +858,7 @@ def test_the_next_run_records_the_previous_result_whole_and_again_before_its_arm
 
 
 def test_a_speed_run_drives_the_wheel_on_its_count_at_the_slope_and_reports_its_figures(rig):
-    """2026-12-02: a speed run on the model -- a plain duty run on the wire (no source), the duty set by the host's PI
+    """2026-12-02: a speed run on the model -- an MT measuring duty run on the wire, the duty set by the host's PI
     on the wheel count, never 0 before the end zero and never faster than 0.5 duty a second; the result carries the
     speed figures and the live stream the target, the measured speed and the duty."""
     c, b, run_until = rig()
@@ -881,7 +881,7 @@ def test_a_speed_run_drives_the_wheel_on_its_count_at_the_slope_and_reports_its_
     assert res["stop_reason"] == "end_zero" and res["start"] == "accepted", res  # the first frame classified
     rows = record_rows(res)
     pairs = [r for r in rows if r.get("t") == "bench_pair" and r.get("run_id") == res["run_id"]]
-    assert pairs and all(p_["source"] == 0 for p_ in pairs)  # the board's own word: never an MT measuring run
+    assert pairs and all(p_["source"] == 2 for p_ in pairs)  # an MT measuring run: the board checks the count (r3 P1)
     cmds = [r for r in rows if r.get("t") == "written" and r.get("kind") == "COMMISSION"]
     first = next(i for i, r in enumerate(cmds) if r.get("duty_e4"))  # after the arming's readiness zeros
     first_zero = next(i for i in range(first, len(cmds)) if not cmds[i].get("duty_e4"))

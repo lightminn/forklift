@@ -1996,7 +1996,8 @@ def _hold_settings(ask: bl.BenchAsk) -> dict:
     h = ask.hold
     return {"target": args_target(h), "kp": h.kp, "ki": h.ki, "kd": h.kd, "deadband": h.deadband,
             "min_duty": h.min_duty, "cap": h.cap, "count_sign": ask.count_sign, "slew": h.slew,
-            "source": h.source, "cpr": h.cpr}  # the count and its counts per turn the HOLDs carry (A1c)
+            "source": h.source, "cpr": h.cpr,  # the count and its counts per turn the HOLDs carry (A1c)
+            "current_limit_a": h.current_limit_ma / 1000.0}  # bench15: the limit as the board got it (0: none)
 
 
 def args_target(h: bl.HoldAsk) -> str:
@@ -2617,11 +2618,11 @@ def main(argv=None) -> int:
                     help="hold: duty per rad/s (default 0; untested on hardware -- the bench bundle compares 0 and "
                          "0.02 on shaking)")
     cm.add_argument("--hold-deadband", type=int,
-                    help="hold: counts, |error| <= this gives output 0 (default by axis: M 30; L/R/H 450)")
+                    help="hold: counts, |error| <= this gives output 0 (default by axis: M 30; L/R/H 250)")
     cm.add_argument("--hold-current-limit", dest="hold_ilim", type=float,
                     help="hold: amperes; above it the board cuts the hold's output (default 4; 0 none; bench15)")
     cm.add_argument("--hold-slew", type=float,
-                    help="hold: the most the output changes a second, duty/s (default by axis: M 1.0, L/R/H 2.0; 0 no limit)")
+                    help="hold: the most the output changes a second, duty/s (default by axis: M 1.0, L/R/H 6.0; 0 no limit -- on L/R the wheels' 2.0/s then)")
     cm.add_argument("--hold-min-duty", type=float,
                     help="hold: the least duty toward the error outside the deadband (default by axis: M 0.12, L/R/H 0.05)")
     cm.add_argument("--count-sign", type=int, choices=(1, -1), default=None,
@@ -3009,8 +3010,12 @@ HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadb
 # kp 0.006-0.008, ki 0.04-0.05, min 0.045-0.055 (108 cases each). Hence deadband 450 counts (about 40 degrees of the
 # motor shaft, 0.5 degree of the wheel at 80:1), slew 2.0. The 250-in/400-out hysteresis and the integral reset in
 # the band the lead asked for need the firmware (bench15). To be checked on the board
-HOLD_ARG_DEFAULTS_MOTOR = {"hold_kp": 0.006, "hold_ki": 0.05, "hold_kd": 0.0, "hold_deadband": 450,
-                           "hold_min_duty": 0.05, "hold_slew": 2.0, "hold_ilim": bl.HOLD_ILIM_DEFAULT}
+# bench15: the hold owns the wheel's slew (drive.c hold_owns_slew), the integral goes to 0 in the deadband and stops
+# at the current limit. In the stiction model at the hold's own 6/s, deadband 250 with the integral reset was clean
+# (0 cycle, 0 stall in 108 cases) for kp 0.004-0.008, ki 0.02-0.05; a 250-in/400-out hysteresis was worse (the freed
+# motor coasts through the band and is driven back only past 400). The slew is 6.0 (the wire holds up to 6.5535).
+HOLD_ARG_DEFAULTS_MOTOR = {"hold_kp": 0.006, "hold_ki": 0.05, "hold_kd": 0.0, "hold_deadband": 250,
+                           "hold_min_duty": 0.05, "hold_slew": 6.0, "hold_ilim": bl.HOLD_ILIM_DEFAULT}
 HOLD_DEFAULTS_BY_AXIS = {0: HOLD_ARG_DEFAULTS_MOTOR, 1: HOLD_ARG_DEFAULTS_MOTOR, 2: HOLD_ARG_DEFAULTS,
                          3: HOLD_ARG_DEFAULTS_MOTOR}
 
@@ -3118,6 +3123,9 @@ def _hold_ask(args) -> bl.BenchAsk:
                       source=source, cpr=cpr, slew=float(v["hold_slew"]), ilim=float(v["hold_ilim"]))
     if not 0.0 <= hold.ilim <= bl.HOLD_ILIM_MAX:
         raise Refused(f"hold-current-limit: amperes, 0 (none) or up to {bl.HOLD_ILIM_MAX:g}")
+    if hold.ilim > 0 and hold.current_limit_ma == 0:
+        # it would go out as 0 = no limit (Codex bench15 r3 P2): never a limit the operator did not ask for
+        raise Refused("hold-current-limit: rounds to 0 mA on the wire (0 means none); 0.001 A or more")
     if not 0.0 <= hold.slew <= 6.5535 or (hold.slew > 0 and hold.slew_e4_per_s == 0):
         # a positive slew that rounds to 0 on the wire would mean 'no limit' (Codex bench12 r1 P2)
         raise Refused("hold-slew: duty a second, 0 (no limit) or 0.0001 .. 6.5535")

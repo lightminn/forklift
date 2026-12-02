@@ -166,11 +166,11 @@ def test_hold_defaults_follow_the_axis_shaft():
     """2026-12-02: the motor-shaft axes (L/R MT, H KTH) get gains sized for a motor turn; M (output-shaft KTH) keeps
     its tuned ones -- the M gains ran the L motor into a +/-14,000-count cycle (hold_L_212527)."""
     lh = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here"}).bench.hold
-    assert (lh.kp, lh.ki, lh.kd, lh.deadband, lh.min_duty, lh.slew) == (0.006, 0.05, 0.0, 450, 0.05, 2.0)
+    assert (lh.kp, lh.ki, lh.kd, lh.deadband, lh.min_duty, lh.slew) == (0.006, 0.05, 0.0, 250, 0.05, 6.0)
     mh = ask(axis="M", source="kth", mode="hold", seconds=5.0, hold={"target": "here"}).bench.hold
     assert (mh.kp, mh.deadband, mh.min_duty, mh.slew) == (0.5, 30, 0.12, 1.0)
     hh = ask(axis="H", source="kth", mode="hold", seconds=5.0, hold={"target": "here"}).bench.hold
-    assert (hh.kp, hh.deadband, hh.min_duty, hh.slew) == (0.006, 450, 0.05, 2.0)
+    assert (hh.kp, hh.deadband, hh.min_duty, hh.slew) == (0.006, 250, 0.05, 6.0)
     typed = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here", "kp": 0.01, "deadband": 100}).bench.hold
     assert (typed.kp, typed.deadband, typed.min_duty) == (0.01, 100, 0.05)  # a typed gain wins, the rest the axis's
 
@@ -184,3 +184,18 @@ def test_a_hold_carries_its_current_limit_and_0_turns_it_off():
     typed = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here", "ilim": 2.5}).bench.hold
     assert typed.current_limit_ma == 2500
     assert "current-limit" in refused(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here", "ilim": 25})
+
+
+def test_a_current_limit_that_rounds_to_0_ma_is_refused():
+    """Codex bench15 r3 P2: 0.0004 A went out as 0 mA, which the board reads as no limit."""
+    assert "rounds to 0 mA" in refused(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here", "ilim": 0.0004})
+    assert ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here", "ilim": 0.001}).bench.hold.current_limit_ma == 1
+
+
+def test_a_speed_run_is_an_mt_measuring_run_on_the_wire():
+    """Codex bench15 r3 P1: the board checks the run wheel's count at ARM only on an MT run."""
+    a = ask(mode="speed", speed={"rps": 5.0}, seconds=2.0)
+    assert a.kind == "speed" and a.bench.source == 2 and a.source_wire == "mt"
+    assert "enc_polarity" not in a.host_bypass  # a feedback run keeps the polarity watch
+    assert "cap" in refused(mode="speed", speed={"rps": 5.0}, duty=0.00009, seconds=2.0)
+    assert "speed.kp" in refused(mode="speed", speed={"rps": 5.0, "kp": 1e308}, seconds=2.0)

@@ -41,7 +41,7 @@ from forklift_core.live.real_channels import send_boundary  # noqa: E402
 from forklift_core.mcu_link.build_policy import Client  # noqa: E402
 from forklift_core.mcu_link.messages import (  # noqa: E402
     BenchDriveState, BenchRunFlag, BenchStop, FaultFlag, LinkDecoder, Mode, RejectReason, StateFlag,
-    valid_after_echo_ms)
+    valid_after_echo_ms, wheel_count_delta)
 from forklift_core.plant import bench_limits as bl
 from forklift_core.plant import bench_speed as bsp
 from forklift_core.plant.record_sync import PROBE, SLOW_WRITE_MS, PeriodicSync, fsync_dir  # noqa: E402
@@ -73,6 +73,18 @@ BRAKE_NOTICE_S = 1.0  # a STOPPING this long: the brake's end not seen yet, said
 STOPPING_LIKE = (Mode.STOPPING, Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
 MCU_BYPASS = ("steer_range", "lift_range", "kth_invalid", "progress_watch", "kth_zero",
               "driver_fault")  # the bench11 image's BENCH_SET bits
+HELD_CURRENT_A = 3.0  # bench15 result: a still shaft at this current or more counts as held (lead 2026-12-02)
+HELD_STILL_COUNTS = 2  # a wheel's count step between two STATEs (10 ms) that still reads as standing
+
+
+def _axis_position(st, axis: int):
+    """The run axis's position in STATE: a wheel's accumulated count, the steering angle, the lift height."""
+    if axis < 2:
+        return st.wheel_count_left if axis == 0 else st.wheel_count_right
+    v = st.steering_rad if axis == 2 else st.lift_m
+    return v if v == v else None  # NaN: no position
+
+
 HOST_BYPASS = ("enc_stuck", "enc_polarity")  # the wheel encoder early stop's kinds, the host's own (plan 2, 4.6)
 STOPPED = (Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
 
@@ -316,13 +328,14 @@ def _bench_fields(msg: dict, axis: int) -> dict:
             else "measure" if measure else "duty")
     if kind != "duty" and source != measured:
         raise Refused(f"{kind}: source {measured} on axis {AXES[axis]} (the measured count; never silently)")
-    # a speed run reads the board's wheel count in STATE: its BENCH_SET carries no source (never an MT measuring run
-    # with its jump fault, 2026-12-02)
-    mt = kind not in ("duty", "speed") and source == "mt"
+    # a speed run reads the board's wheel count in STATE and goes out as an MT measuring run: the board checks the
+    # wheel's count at ARM and faults its loss (Codex bench15 r3 P1: a source-none ARM let a count lost before it read
+    # as 0 rev/s); its fast steps are counted under the bench15 wheel_jump bit
+    mt = kind != "duty" and source == "mt"
     out = {"kth_measure": kind == "measure" and not mt,
            "stop_kth_turns": None if turns is None or mt else float(turns),
            "stop_turns": None if turns is None or not mt else float(turns),
-           "stop_counts": counts, "measure": kind == "measure" and mt, "source": "mt" if mt else None,
+           "stop_counts": counts, "measure": kind in ("measure", "speed") and mt, "source": "mt" if mt else None,
            "hold": None, "hold_kp": None, "hold_ki": None, "hold_kd": None, "hold_deadband": None,
            "hold_min_duty": None, "hold_slew": None, "hold_ilim": None, "count_sign": 1}
     if counts is not None and not mt:
@@ -402,17 +415,17 @@ def _speed_fields(msg: dict, axis: int, cap) -> dict:
     if unknown:
         raise Refused(f"speed: unknown {sorted(unknown)}")
     gains = {}
-    for key, default in (("kp", bsp.KP_DEFAULT), ("ki", bsp.KI_DEFAULT)):
+    for key, default, top in (("kp", bsp.KP_DEFAULT, bsp.KP_MAX), ("ki", bsp.KI_DEFAULT, bsp.KI_MAX)):
         v = sp.get(key)
         if v is None:
             gains[key] = default
-        elif not _finite(v) or float(v) < 0:
-            raise Refused(f"speed.{key}: a number, 0 or more")
+        elif not _finite(v) or not 0 <= float(v) <= top:
+            raise Refused(f"speed.{key}: a number from 0 to {top:g}")
         else:
             gains[key] = float(v)
     cap = bsp.CAP_DEFAULT if cap is None else abs(float(cap))
-    if not 0 < cap <= bsp.CAP_MAX or int(cap * 10000 + 1e-9) < 1:  # at least 0.0001 on the wire, never rounded up
-        raise Refused(f"duty: a speed run's cap, more than 0 and at most {bsp.CAP_MAX}")
+    if not (bsp.CAP_MIN <= cap <= bsp.CAP_MAX):  # at least 0.0001 on the wire, never rounded up (r3 P3: one rule)
+        raise Refused(f"duty: a speed run's cap, from {bsp.CAP_MIN:g} to {bsp.CAP_MAX:g}")
     try:
         cpr = bringup._mt_units(axis).motor_cpr
     except bringup.Refused as exc:
@@ -755,7 +768,8 @@ class BenchConsole:
             if r.arm_ident is not None and (st.boot_id, st.arm_gen) == r.arm_ident:
                 r.last_state = st  # this arming's latest accepted STATE, kept across a loss (verdict 1)
                 r.heat_rows.append({"mode": st.mode.name, "mcu_time_us": st.mcu_time_us, "duty_e4": st.duty_e4,
-                                    "current_ma": st.current_ma, "driver_status": st.driver_status})
+                                    "current_ma": st.current_ma, "driver_status": st.driver_status,
+                                    "pos": _axis_position(st, r.ask.axis)})
             if r.first_seq is not None and r.bench_start is None:
                 r.evidence.append(("state", st, None, received_ns, self.rx_conn))
             r.peak_current_ma = [max(a, abs(int(b))) for a, b in zip(r.peak_current_ma, st.current_ma)]
@@ -1520,6 +1534,22 @@ class BenchConsole:
                          if abs(a["current_ma"][r.ask.axis]) >= near), 3) if hits else 0.0
 
     @staticmethod
+    def _held_s(r: "Run") -> float | None:
+        """bench15 (lead 2026-12-02): how long the run axis stood still at HELD_CURRENT_A or more while ARMED -- a
+        shaft held (by hand or a stop) against the output. Between two STATEs: no count step (a wheel: at most
+        HELD_STILL_COUNTS; steering and lift: the same value) and the current at or past the mark at the first."""
+        if r.ask.kind not in ("hold", "speed"):
+            return None
+        rows = [x for x in r.heat_rows if x["mode"] == "ARMED" and x.get("pos") is not None]
+        still = HELD_STILL_COUNTS if r.ask.axis < 2 else 0
+        total = 0.0
+        for a, b in zip(rows, rows[1:]):
+            moved = abs(wheel_count_delta(b["pos"], a["pos"])) if r.ask.axis < 2 else abs(b["pos"] - a["pos"])
+            if abs(a["current_ma"][r.ask.axis]) >= HELD_CURRENT_A * 1000 and moved <= still:
+                total += (b["mcu_time_us"] - a["mcu_time_us"]) / 1e6
+        return round(total, 3)
+
+    @staticmethod
     def _speed_ctl(r: "Run"):
         if r.speed_ctl is None:
             s = r.ask.speed
@@ -1550,15 +1580,16 @@ class BenchConsole:
             c = self._speed_ctl(r)
             ok = not c.stale(now / 1e9) and not self._speed_count_fault(r)
             duty = c.step(now / 1e9, (until - now) / 1e9, feedback_ok=ok)
+            cap_e4 = bsp.cap_e4(r.ask.speed["cap"])  # never past the asked cap on the wire (Codex r2 P2)
+            e4 = max(-cap_e4, min(cap_e4, int(round(duty * 10000))))
+            e4 = e4 if e4 != 0 else c.dir
             try:  # every loop step in the record, for the fit (tools/bench_speed_fit.py) and the result
                 self._emit(r, {"t": "speed", "host_ns": now, "target_rps": c.target_rps,
                                "rps": None if c.rps is None else round(c.rps, 3), "duty": round(duty, 5),
-                               "duty_e4": int(round(duty * 10000)) or c.dir, "feedback_ok": ok})
+                               "duty_e4": e4, "feedback_ok": ok})  # the frame's own value (Codex r3 P3)
             except RecordError:
                 pass  # the row is lost; the run's own record error is judged where every row is
-            cap_e4 = int(r.ask.speed["cap"] * 10000 + 1e-9)  # never past the asked cap on the wire (Codex r2 P2)
-            e4 = max(-cap_e4, min(cap_e4, int(round(duty * 10000))))
-            return e4 if e4 != 0 else c.dir
+            return e4
         e4 = int(round(r.ask.run.duty * 10000))
         until = r.send_until_ns if r.send_until_ns is not None else now
         # a distance run is cut by the board at its distance: it ramps up only (no ramp-down against its time)
@@ -1839,6 +1870,7 @@ class BenchConsole:
                   "memo": r.ask.memo,
                   # bench15: a hold's time at its current limit (within 10 % of it, from the run's STATEs)
                   "current_limited_s": self._limited_s(r),
+                  "held_s": self._held_s(r),
                   # a speed run's figures (2026-12-02): settle time, steady mean/std/error, and its settings
                   "speed": None if r.speed_ctl is None else {**(bsp.summary_of(r.speed_ctl) or {}),
                                                              **{k: r.ask.speed[k] for k in ("kp", "ki", "cap")}},

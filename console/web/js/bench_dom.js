@@ -524,6 +524,7 @@ function renderResult(m) {
     v.speed ? row(T.speed.result, speedResultLine(v.speed) ?? "—") : null,
     v.memo ? row(T.memoRow, v.memo) : null,
     v.currentLimitedS !== null ? row(T.hold.ilimRow, `${v.currentLimitedS.toFixed(2)} s`) : null,
+    v.heldS !== null ? row(T.hold.heldRow, `${v.heldS.toFixed(2)} s`) : null,
     v.drv ? row(T.drvRow, `${T.tsd.label} ${T.tsd[v.drv.tsd] ?? v.drv.tsd} · ${T.ocp.label} `
       + `${T.ocp[v.drv.ocp] ?? v.drv.ocp ?? "—"} · ${v.drv.slew ?? "—"} V/µs`) : null,
     v.recordComplete === false ? row(T.recordComplete, "아니오 · 기록 파일의 마지막 줄을 확인하세요") : null,

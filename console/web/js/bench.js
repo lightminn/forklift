@@ -222,8 +222,8 @@ export function runFields(form) {
   const seconds = num(form.seconds === "" || form.seconds === undefined ? RUN_DEFAULTS.seconds : form.seconds);
   if (form.mode === "speed" && kind !== "speed") problems.push("speed_not_open"); // never a duty run instead
   if (kind === "speed") {
-    if (duty === null || Number.isNaN(duty) || duty <= 0 || duty > SPEED_CAP_MAX
-      || pyRound(duty * 10000) < 1) problems.push("speed_cap");
+    // the server's one rule: from 0.0001 (the wire's step) to the cap's maximum (Codex bench15 r3 P3)
+    if (duty === null || Number.isNaN(duty) || duty < 0.0001 || duty > SPEED_CAP_MAX) problems.push("speed_cap");
   } else if ((duty === null && kind !== "hold") || Number.isNaN(duty)) {
     problems.push(kind === "hold" ? "hold_cap" : "duty");
   }
@@ -409,6 +409,7 @@ export function resultView(result) {
     speed: result.speed && typeof result.speed === "object" ? { ...result.speed } : null, // 2026-12-02
     memo: typeof result.memo === "string" ? result.memo : null,
     currentLimitedS: typeof result.current_limited_s === "number" ? result.current_limited_s : null, // bench15
+    heldS: typeof result.held_s === "number" ? result.held_s : null, // bench15: still at 3 A or more
     drv: result.tsd ? { tsd: result.tsd, ocp: result.ocp ?? null, slew: result.slew ?? null } : null,
     record: result.record ?? null,
     axis: result.axis ?? null,

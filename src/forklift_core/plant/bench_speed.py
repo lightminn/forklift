@@ -8,8 +8,8 @@ its bandwidth is far below the 100 Hz STATE rate, and a pause shorter than the c
 host) leaves the last duty on.
 
 The control: a PI on the speed error, the output kept on the target's side (0 .. cap, never a reverse brake), the
-integral clamped to the cap and frozen while the output is held at the cap or the slew (anti-windup), the change per
-step limited to SLEW x dt, and a ramp down at SLEW before the run's end.
+integral back-calculated so it never holds more than the output each step allows (cap, slope, end ramp), the change
+per step limited to SLEW x dt, and a ramp down at SLEW before the run's end.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 SLEW = 0.5  # duty a second: the trapezoid's slope (2026-11-30)
 CAP_MAX = 1.0  # the bench image's wheel limit (lim=lr1: L and R up to duty 1.0, run on 2026-12-02)
 CAP_DEFAULT = 0.2
+CAP_MIN = 0.0001  # the wire's step: a smaller cap would go out as 0 (the screen uses the same bound)
 KP_DEFAULT = 0.002  # duty per rev/s
 KI_DEFAULT = 0.02  # duty per rev (rev/s x s)
 WINDOW_S = 0.1  # the speed's slope window (10 STATEs)
@@ -30,11 +31,21 @@ STEP_DT_MAX = 0.02  # a step after a host pause moves the duty by at most two se
 END_MARGIN_S = 0.15  # the ramp down reaches 0 this long before the end (a pause there must not cut from a duty)
 STALE_S = 0.1  # no new STATE received for this long (host time): the speed is not known
 TARGET_MAX_RPS = 1000.0  # past the MT6701's rated 500 rev/s: a typing error
-# the feedback checks that end a speed run (Codex r1 P1: a lost or wrong count must never raise the duty)
+# the feedback checks (Codex r1 P1). The board checks the run wheel's count (an MT measuring run: refused at ARM when
+# lost, its loss faulted), so a lost count ends the run there. The no-motion watch is off by default (lead
+# 2026-12-02: the bench keeps STOP, link, overcurrent, driver protection and time -- a held wheel is a test, not a
+# fault); its time is still reported. A wrong-way speed (a wrong count sign) still ends the run.
+KP_MAX = 1.0  # duty per rev/s: past it a typing error (and the P term stays finite)
+KI_MAX = 10.0  # duty per rev
 NO_MOTION_DUTY = 0.08  # at or above this duty ...
 NO_MOTION_RPS = 0.5  # ... a speed below this ...
 NO_MOTION_S = 1.0  # ... for this long: the wheel is not turning (stalled, or no count)
 WRONG_WAY_S = 0.3  # the speed against the target's sign, past max(2 rev/s, 20 % of the target), this long
+
+
+def cap_e4(cap: float) -> int:
+    """The cap on the wire (e4), rounded down: never past the asked cap."""
+    return int(math.floor(cap * 10000 + 1e-9))
 
 
 def counts_diff(a: int, b: int) -> int:
@@ -63,16 +74,18 @@ class SpeedController:
     _rx_s: float | None = None  # host time the newest sample was received
     _no_motion_s: float = 0.0
     _wrong_way_s: float = 0.0
-    fault: str | None = None  # why the run must end: no_motion / wrong_way (the caller ends it)
+    fault: str | None = None  # why the run must end: wrong_way, no_motion when watched, gain (the caller ends it)
+    watch_no_motion: bool = False
+    no_motion_max_s: float = 0.0  # the longest stretch at or above NO_MOTION_DUTY with no motion (reported)
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.target_rps) and 0 < abs(self.target_rps) <= TARGET_MAX_RPS):
             raise ValueError(f"target_rps: a non-zero number, at most {TARGET_MAX_RPS:g} rev/s")
         if not (0 < self.cap <= CAP_MAX):
             raise ValueError(f"cap: 0 < cap <= {CAP_MAX}")
-        if (self.cpr < 1 or self.count_sign not in (1, -1) or not (math.isfinite(self.kp) and self.kp >= 0)
-                or not (math.isfinite(self.ki) and self.ki >= 0)):
-            raise ValueError("cpr >= 1, count_sign +/-1, kp and ki >= 0")
+        if (self.cpr < 1 or self.count_sign not in (1, -1) or not (math.isfinite(self.kp) and 0 <= self.kp <= KP_MAX)
+                or not (math.isfinite(self.ki) and 0 <= self.ki <= KI_MAX)):
+            raise ValueError(f"cpr >= 1, count_sign +/-1, 0 <= kp <= {KP_MAX:g}, 0 <= ki <= {KI_MAX:g}")
 
     @property
     def dir(self) -> int:
@@ -122,6 +135,12 @@ class SpeedController:
             e = self.target_rps - self.rps
             ed = e * self.dir  # positive: too slow
             p = self.kp * ed
+            if not (math.isfinite(p) and math.isfinite(self._integral + ed * dt_c)):
+                # judged before any clamp turns an infinity into a finite duty (Codex bench15 r3 P2): held, the run ends
+                self.fault = self.fault or "speed_not_finite"
+                self._u = min(self._u, hi)
+                self.log.append((now_s, None, self.dir * self._u))
+                return self.dir * self._u
             if self.ki > 0:
                 self._integral += ed * dt_c
                 # back-calculation: the integral never holds more than the output this step allows (Codex r2 P2)
@@ -144,9 +163,10 @@ class SpeedController:
         """The feedback checks: a duty with no motion, or motion against the target (a wrong count sign)."""
         moving = abs(self.rps) >= NO_MOTION_RPS
         self._no_motion_s = self._no_motion_s + dt if self._u >= NO_MOTION_DUTY and not moving else 0.0
+        self.no_motion_max_s = max(self.no_motion_max_s, self._no_motion_s)
         against = self.rps * self.dir < -max(2.0, 0.2 * abs(self.target_rps))
         self._wrong_way_s = self._wrong_way_s + dt if against else 0.0
-        if self._no_motion_s >= NO_MOTION_S:
+        if self.watch_no_motion and self._no_motion_s >= NO_MOTION_S:
             self.fault = self.fault or "speed_no_motion"
         if self._wrong_way_s >= WRONG_WAY_S:
             self.fault = self.fault or "speed_wrong_way"
@@ -154,7 +174,10 @@ class SpeedController:
 
 def summary_of(c: SpeedController) -> dict | None:
     """A controller's run summary, its steady part ending where its final ramp down began."""
-    return speed_summary(c.log, c.target_rps, steady_end_s=c.ramp_from_s)
+    out = speed_summary(c.log, c.target_rps, steady_end_s=c.ramp_from_s)
+    if out is not None:
+        out["no_motion_s"] = round(c.no_motion_max_s, 3)
+    return out
 
 
 def speed_summary(log: list, target_rps: float, steady_end_s: float | None = None) -> dict | None:
@@ -167,12 +190,15 @@ def speed_summary(log: list, target_rps: float, steady_end_s: float | None = Non
         return None
     t0 = log[0][0]
     t_end = rows[-1][0] if steady_end_s is None else steady_end_s
-    steady = [(t, r) for t, r, _ in rows if t <= t_end]
     band = max(abs(target_rps) * SETTLE_BAND, SETTLE_MIN_RPS)
+    # the settle check walks every step, a step without a valid speed breaking the stretch (Codex bench15 r3 P3)
+    every = [(t, r) for t, r, _ in log if t <= t_end]
+    steady = [(t, r) for t, r in every if r is not None]
     settle = None
-    for i, (t, _r) in enumerate(steady):
-        tail = steady[i:]
-        if tail[-1][0] - t >= SETTLE_HOLD_S and all(abs(r - target_rps) <= band for _, r in tail):
+    for i, (t, r) in enumerate(every):
+        tail = every[i:]
+        if r is not None and tail[-1][0] - t >= SETTLE_HOLD_S and all(
+                x is not None and abs(x - target_rps) <= band for _, x in tail):
             settle = t
             break
     after = [r for t, r in steady if settle is not None and t >= settle]
