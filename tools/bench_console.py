@@ -271,6 +271,7 @@ class Ask:
     host_bypass: tuple = ()  # enc_stuck / enc_polarity asked for this wheel (plan 4.6 decision 6)
     ignore: int = 0  # the encoder bits the early stop and verdict 1 leave out (bl.ignored_bits)
     speed: dict | None = None  # a speed run (2026-12-02): target_rps, kp, ki, cap, cpr, count_sign
+    memo: str | None = None  # a free note kept with the run (2026-12-02: the supply voltage read on a multimeter)
 
 
 def _bench_fields(msg: dict, axis: int) -> dict:
@@ -377,6 +378,16 @@ def _slew(msg: dict) -> float:
     if not _finite(v) or float(v) not in bl.SLEW_CODES:
         raise Refused(f"slew: one of {', '.join(str(x) for x in sorted(bl.SLEW_CODES))} V/us")
     return float(v)
+
+
+def _memo(msg: dict) -> str | None:
+    """A free note for the run (2026-12-02), never required: text, at most 200 characters."""
+    v = msg.get("memo")
+    if v is None or v == "":
+        return None
+    if not isinstance(v, str) or len(v) > 200:
+        raise Refused("memo: text, at most 200 characters")
+    return v
 
 
 def _speed_fields(msg: dict, axis: int, cap) -> dict:
@@ -532,7 +543,7 @@ def parse_run(msg: dict) -> Ask:
                host_bypass=tuple(host_auto), ignore=int(bl.ignored_bits(tuple(host_auto), axis)),
                # the start ramp on a steering or lift duty run (user 2026-11-30); off only from 고급
                # the trapezoid on every duty run, never a hold (the firmware's control); 고급's time or 0
-               speed=speed,
+               speed=speed, memo=_memo(msg),
                ramp_s=0.0 if kind in ("hold", "speed") or ramp_off else bl.ramp_time_s(
                    run.duty, run.seconds, None if ramp_asked is None else float(ramp_asked)))
 
@@ -1785,6 +1796,7 @@ class BenchConsole:
                   "peak_current_ma": list(r.peak_current_ma),  # from the run's own STATEs, not the screen stream
                   # bench14 (user 2026-11-30): the heat test's numbers and the drivers' handling asked
                   "heat": bl.heat_summary(r.heat_rows, r.ask.axis), "tsd": r.ask.bench.tsd, "ocp": r.ask.bench.ocp,
+                  "memo": r.ask.memo,
                   # a speed run's figures (2026-12-02): settle time, steady mean/std/error, and its settings
                   "speed": None if r.speed_ctl is None else {**(bsp.summary_of(r.speed_ctl) or {}),
                                                              **{k: r.ask.speed[k] for k in ("kp", "ki", "cap")}},

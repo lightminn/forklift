@@ -57,6 +57,6 @@ def test_a_host_pause_keeps_the_count_and_the_loop():
 
 
 def test_bad_settings_are_refused():
-    for kw in ({"target_rps": 0.0}, {"cap": 0.3}, {"cap": 0.0}, {"count_sign": 2}, {"kp": -1.0}):
+    for kw in ({"target_rps": 0.0}, {"cap": 1.5}, {"cap": 0.0}, {"count_sign": 2}, {"kp": -1.0}):
         with pytest.raises(ValueError):
             sp.SpeedController(**{"target_rps": 10.0, "cpr": 4096, **kw})

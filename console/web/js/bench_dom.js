@@ -129,6 +129,8 @@ function buildPage() {
           el("button", { class: "btn", id: "bn-disarm", type: "button", text: T.disarm }),
           el("span", { class: "hint", id: "bn-start-why", role: "status" })),
         el("div", { class: "bn-row" },
+          el("input", { id: "bn-memo", type: "text", maxlength: "200", placeholder: T.memo, "aria-label": T.memo })),
+        el("div", { class: "bn-row" },
           el("input", { id: "bn-cause", type: "text", placeholder: T.cause, "aria-label": T.cause }),
           el("button", { class: "btn", id: "bn-clear", type: "button", text: T.clear })),
         el("div", { class: "hint", text: T.clearAdvice }),
@@ -174,7 +176,7 @@ function form(m) {
     window_lo: v("bn-win-lo"),
     window_hi: v("bn-win-hi"), checks_on: Object.keys(BYPASS).filter((n) => c(`bn-bp-${n}`)),
     physical_setup: v("bn-setup"), ramp_s: v("bn-ramp-s"),
-    tsd: v("bn-tsd"), ocp: v("bn-ocp"), slew: v("bn-slew"),
+    tsd: v("bn-tsd"), ocp: v("bn-ocp"), slew: v("bn-slew"), memo: v("bn-memo"),
     speed_rps: v("bn-speed-rps"), speed_cap: v("bn-speed-cap"), speed_kp: v("bn-speed-kp"), speed_ki: v("bn-speed-ki"),
     units: m?.session?.welcome?.bench_units ?? null, // the wheels' MT units (shown only; the back end reads its own)
   };
@@ -514,6 +516,7 @@ function renderResult(m) {
     row("최고 전류 mA", v.peakCurrentMa ? v.peakCurrentMa.join(" / ") : "—"),
     v.heat ? row(T.heatRow, heatLine(v.heat)) : null,
     v.speed ? row(T.speed.result, speedResultLine(v.speed) ?? "—") : null,
+    v.memo ? row(T.memoRow, v.memo) : null,
     v.drv ? row(T.drvRow, `${T.tsd.label} ${T.tsd[v.drv.tsd] ?? v.drv.tsd} · ${T.ocp.label} `
       + `${T.ocp[v.drv.ocp] ?? v.drv.ocp ?? "—"} · ${v.drv.slew ?? "—"} V/µs`) : null,
     v.recordComplete === false ? row(T.recordComplete, "아니오 · 기록 파일의 마지막 줄을 확인하세요") : null,

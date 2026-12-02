@@ -1050,7 +1050,10 @@ test("a speed run goes out with its target, cap and gains and refuses what the l
   assert.equal(r.fields.count_sign, -1);
   assert.equal(runFields(base).fields.duty, Number(SPEED_DEFAULTS.cap)); // an empty cap: the default 0.2
   assert.deepEqual(runFields({ ...base, speed_rps: "0" }).problems, ["speed_rps"]);
-  assert.deepEqual(runFields({ ...base, speed_cap: "0.3" }).problems, ["speed_cap"]);
+  assert.deepEqual(runFields({ ...base, speed_cap: "1.5" }).problems, ["speed_cap"]);
+  assert.deepEqual(runFields({ ...base, speed_cap: "1.0" }).problems, []); // the wheel's bench limit 1.0
+  assert.equal(runFields({ ...base, memo: "  VM 12.4 V  " }).fields.memo, "VM 12.4 V");
+  assert.equal(runFields(base).fields.memo, undefined);
   assert.deepEqual(runFields({ ...base, speed_kp: "-1" }).problems, ["speed_kp"]);
   // KTH axes and a wheel on source none stay duty runs
   assert.equal(runKind({ ...base, axis: "M", source: "kth" }), "duty");

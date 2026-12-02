@@ -18,7 +18,7 @@ import math
 from dataclasses import dataclass, field
 
 SLEW = 0.5  # duty a second: the trapezoid's slope (2026-11-30)
-CAP_MAX = 0.2  # the bench image's wheel limit (lim=lr1)
+CAP_MAX = 1.0  # the bench image's wheel limit (lim=lr1: L and R up to duty 1.0, run on 2026-12-02)
 CAP_DEFAULT = 0.2
 KP_DEFAULT = 0.002  # duty per rev/s
 KI_DEFAULT = 0.02  # duty per rev (rev/s x s)

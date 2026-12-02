@@ -118,7 +118,7 @@ export function timeSlot(mode) {
 export const SPEED_SECONDS_DEFAULT = "10";
 // A speed run's defaults (the back end's bench_speed): the cap at the bench image's wheel limit, the PI gains.
 export const SPEED_DEFAULTS = { cap: "0.2", kp: "0.002", ki: "0.02" };
-export const SPEED_CAP_MAX = 0.2;
+export const SPEED_CAP_MAX = 1.0; // the bench image's wheel limit (lim=lr1)
 
 // The speed run's live line, or null: the target, the measured speed and the duty the loop sends.
 export function speedLine(sp) {
@@ -306,6 +306,8 @@ export function runFields(form) {
     else fields.window = [lo, hi];
   }
   if (typeof form.physical_setup === "string" && form.physical_setup) fields.physical_setup = form.physical_setup;
+  // a free note kept with the run (2026-12-02: the supply voltage read on a multimeter); never required
+  if (typeof form.memo === "string" && form.memo.trim()) fields.memo = form.memo.trim().slice(0, 200);
   // bench14 (user 2026-11-30): the drivers' handling for this run -- overheat retry or latch, overcurrent latch or
   // retry, the output slew rate (V/us); a value not offered is a problem, never sent as something else
   if (form.tsd !== undefined && form.tsd !== "") {
@@ -402,6 +404,7 @@ export function resultView(result) {
     peakCurrentMa: Array.isArray(result.peak_current_ma) ? [...result.peak_current_ma] : null,
     heat: result.heat && typeof result.heat === "object" ? { ...result.heat } : null, // bench14
     speed: result.speed && typeof result.speed === "object" ? { ...result.speed } : null, // 2026-12-02
+    memo: typeof result.memo === "string" ? result.memo : null,
     drv: result.tsd ? { tsd: result.tsd, ocp: result.ocp ?? null, slew: result.slew ?? null } : null,
     record: result.record ?? null,
     axis: result.axis ?? null,
