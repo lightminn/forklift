@@ -77,6 +77,8 @@ MISSING = "missing"  # an unknown-missing value (a required metric null / not fi
 # recorded arguments a pair's arms may differ in: the gyro's own, the obstacle layer (its YAML compared apart) and a
 # survey's console port (9.4: concurrent sessions take their own PORT)
 ARM_ARGUMENTS = ("odometry_heading", "gyro_model", "obstacle_layer", "live_port")
+# result.json records both arms must share (9.4: the same snapshot)
+RUN_HASHES = ("script_sha256", "pallet_urdf_sha256", "forklift_urdf_sha256", "python")
 # env.sh lines a survey pair may differ in: the job, its CPU and its console port (the gyro's own: GYRO*)
 SURVEY_ENV_OWN = ("JOB", "CPU0", "PORT")
 
@@ -155,13 +157,17 @@ def _external(kind: str, run: dict, flag) -> str | None:
     reason = str((result or {}).get("failure_reason") or "")
     if reason and any(reason.startswith(p) for p in EXTERNAL_REASONS):
         return reason
-    if not flag:
+    if not flag or reason.startswith(GYRO_FAILURES):
         return None
-    if reason.startswith(GYRO_FAILURES) or (result is not None and result.get("success")):
+    if kind == "cb":
+        completed = result is not None and bool(result.get("success"))
+    else:  # a survey is done when its products are: the report after the epoch, with the bundle written
+        completed = run["report"] is not None and bool(run["report"].get("bundle_written"))
+    if completed:
         return None
     if flag == BUNDLE_INFRA:
         return flag
-    return None if result is not None else flag
+    return None if reason else flag  # a Slurm state does not override the run's own recorded failure
 
 
 # ---------------------------------------------------------------- per-run metrics
@@ -254,9 +260,11 @@ def _scene_of_file(path) -> str | None:
 def check_identity(kind: str, run: dict, scene: str, seed: int, label: str) -> None:
     """A run whose own record names another scene or seed than its registration row (RunListError)."""
     args = (run["result"] or {}).get("arguments") or {}
-    for key in ("seed", "slam_noise_seed"):  # the scene / spawn seed and the sensor (gyro) noise seed: both registered
-        if key in args and (args[key] is None or int(args[key]) != seed):
-            raise RunListError(f"{label}: {run['out']} ran {key} {args[key]}")
+    if run["result"] is not None:  # the scene / spawn seed and the sensor (gyro) noise seed: both recorded, both the row's
+        for key in ("seed", "slam_noise_seed"):
+            v = args.get(key)
+            if not (isinstance(v, int) and not isinstance(v, bool) and v == seed):
+                raise RunListError(f"{label}: {run['out']} ran {key} {v!r}")
     if kind == "cb":
         named = _scene_of_file((run["defaults"] or {}).get("SCENE_FILE")) or _scene_of_file(args.get("scene_file"))
         if named is not None and named != scene:
@@ -335,6 +343,9 @@ def setup_mismatch(kind: str, steer: dict, gyro: dict, repo: Path) -> list[str]:
             diffs.append("the steering arm ran a gyro heading")
         if _layer(rs, repo) != _layer(rg, repo):
             diffs.append("obstacle layer differs apart from its age table")
+        for k in RUN_HASHES:  # 9.4: one snapshot -- what the runner records of its code, assets and interpreter
+            if rs.get(k) != rg.get(k):
+                diffs.append(f"{k}: {rs.get(k)!r} != {rg.get(k)!r}")
     return diffs
 
 

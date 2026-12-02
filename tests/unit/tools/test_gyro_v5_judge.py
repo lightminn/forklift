@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -54,7 +55,7 @@ def cb_run(base, name, arm, scene, seed, *, position=0.05, loss=20.0, complete=T
     if not write:
         return out
     r = {"success": complete and reason is None, "phase": "complete" if complete and reason is None else "transport",
-         "failure_reason": reason, "slam_summary": {"raw_position_max_m": position},
+         "failure_reason": reason, "slam_summary": {"raw_position_max_m": position}, "script_sha256": "s" * 64,
          "forbidden_pocket_contacts": [{"t": 1}] if contact else [],
          "transitions": ([{"to": "insert", "time_s": 50.0}] if inserted else [])
          + ([{"to": "home_settle", "time_s": 240.0}] if complete and reason is None else []),
@@ -67,7 +68,8 @@ def cb_run(base, name, arm, scene, seed, *, position=0.05, loss=20.0, complete=T
 
 
 def ca_run(base, name, arm, scene, seed, *, position=0.05, yaw=0.02, paired=None, write=True, layout="factory",
-           env=None, tour="config/tour_factory.yaml", reason=None, write_result=True):
+           env=None, tour="config/tour_factory.yaml", reason=None, write_result=True, bundle_written=True,
+           success=None):
     out = base / name
     (out / "bundle").mkdir(parents=True)
     (out / "epoch_1" / "run").mkdir(parents=True)
@@ -78,12 +80,13 @@ def ca_run(base, name, arm, scene, seed, *, position=0.05, yaw=0.02, paired=None
     (out / "probe.json").write_text(json.dumps({"tour": {"path": tour}}))
     if write_result:
         (out / "epoch_1" / "run" / "result.json").write_text(json.dumps(
-            {"failure_reason": reason, "arguments": _args(arm, out / "epoch_1", scene, seed, layout="factory",
-                                                          scene_file=None)}))
+            {"failure_reason": reason, "success": reason is None if success is None else success,
+             "script_sha256": "s" * 64, "arguments": _args(arm, out / "epoch_1", scene, seed, layout="factory",
+                                                           scene_file=None)}))
     (out / "bundle" / "manifest.json").write_text(json.dumps({"run": {"arguments": {"layout": layout}}}))
     if write:
         (out / "survey_report.json").write_text(json.dumps({
-            "tour": {"ok": True, "path": tour}, "bundle_written": True, "coverage": {"ok": True, "tour_sha256": "t" * 64},
+            "tour": {"ok": True, "path": tour}, "bundle_written": bundle_written, "coverage": {"ok": True, "tour_sha256": "t" * 64},
             "world": {"nodes": 10, "paired": 10 if paired is None else paired, "position_max_m": position,
                       "yaw_max_rad": yaw}}))
     return out
@@ -265,6 +268,8 @@ def test_an_unregistered_pair_is_refused(tmp_path, repo):
     ("cb", {"args": {"seed": 31}}, "ran seed 31"),
     ("cb", {"defaults": {"SCENE_FILE": "/snap/scenes/line_2_m_side.json"}}, "ran scene line_2_m"),
     ("cb", {"args": {"slam_noise_seed": 0}}, "ran slam_noise_seed 0"),
+    ("cb", {"args": {"seed": 30.9}}, "ran seed 30.9"),
+    ("cb", {"args": {"slam_noise_seed": None}}, "ran slam_noise_seed None"),
     ("ca", {"env": {"SEED": "21"}}, "ran seed 21"),
     ("ca", {"layout": "hall"}, "mapped scene hall"),
 ])
@@ -561,11 +566,21 @@ def test_a_sacct_flag_does_not_override_a_survey_epochs_own_result(tmp_path, rep
                  else ca_better(n))
     r = J.judge(runs, repo)
     assert r["ca"]["pending"] == [] and r["ca"]["items"]["Ca3"]["drop"]["comparable_gyro"] == 7
-    runs2 = build(tmp_path / "b", cb=better, ca=lambda n: ({"position": 0.08}, {"write_result": False, "external":
-                                                                                 "CANCELLED"}) if n == 20
-                  else ca_better(n))
-    r2 = J.judge(runs2, repo)  # a report written after a cancelled epoch: the epoch left no result, the flag counts
+    runs2 = build(tmp_path / "b", cb=better, ca=lambda n: ({"position": 0.08}, {
+        "write_result": False, "bundle_written": False, "external": "CANCELLED"}) if n == 20 else ca_better(n))
+    r2 = J.judge(runs2, repo)  # cancelled before the survey's products were done: the flag counts
     assert r2["ca"]["pending"] == ["factory_s20: external -- run spare seed 28 for it"]
+    runs3 = build(tmp_path / "c", cb=better, ca=lambda n: ({"position": 0.08}, {"write": False, "external": "CANCELLED"})
+                  if n == 20 else ca_better(n))
+    r3 = J.judge(runs3, repo)  # the epoch ended well, the job was cancelled before the report: external
+    assert r3["ca"]["pending"] == ["factory_s20: external -- run spare seed 28 for it"]
+
+
+def test_a_survey_epoch_that_ended_well_does_not_hide_an_infra_failure_after_it(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=lambda n: ({"bundle_written": False, "external": "bundle_infra"},
+                                                    {"position": 0.04}) if n == 20 else ca_better(n))
+    r = J.judge(runs, repo)
+    assert r["ca"]["pending"] == ["factory_s20: external -- run spare seed 28 for it"]
 
 
 def test_a_pair_the_cap_leaves_without_its_re_run_is_out_of_every_item(tmp_path, repo):
@@ -600,19 +615,19 @@ def test_one_spare_is_not_reserved_for_two_external_pairs(tmp_path, repo):
 
 
 def test_ca2_keeps_an_observed_position_when_only_the_heading_is_missing(tmp_path, repo):
-    # gyro positions 0.09 x 6 and 0.15 x 2; one 0.15 map without its heading: the position median uses it both ways
+    # gyro positions 0.14 x 4 and 0.09 x 4; one 0.14 map without its heading: dropping its position would move the
+    # median to 0.09 m (a pass), keeping it gives 0.115 m (a fail) both ways
     def ca(n):
-        if n in (20, 21):
-            return {"position": 0.2}, {"position": 0.15, "yaw": None if n == 20 else 0.02}
+        if n < 24:
+            return {"position": 0.2}, {"position": 0.14, "yaw": None if n == 20 else 0.02}
         return {"position": 0.2}, {"position": 0.09}
 
     runs = build(tmp_path, cb=better, ca=ca)
-    rerun(tmp_path, runs, "ca", "factory", 20, {"position": 0.2}, {"position": 0.15, "yaw": None})
+    rerun(tmp_path, runs, "ca", "factory", 20, {"position": 0.2}, {"position": 0.14, "yaw": None})
     r = J.judge(runs, repo)
     ca2 = r["ca"]["items"]["Ca2"]
-    assert float(ca2["drop"]["gyro_position_median_m"]) == pytest.approx(0.09)
-    assert ca2["drop"]["gyro_position_median_m"] == ca2["fill"]["gyro_position_median_m"]
-    assert ca2["fill"]["gyro_yaw_median_rad"] == Decimal("0.02") and ca2["pass"] is True
+    assert ca2["drop"]["gyro_position_median_m"] == ca2["fill"]["gyro_position_median_m"] == Decimal("0.115")
+    assert ca2["fill"]["gyro_yaw_median_rad"] == Decimal("0.02") and ca2["pass"] is False
 
 
 def test_the_failure_ranking_counts_a_missing_run_at_infinity(tmp_path, repo):
@@ -621,3 +636,23 @@ def test_the_failure_ranking_counts_a_missing_run_at_infinity(tmp_path, repo):
     r = J.judge(runs, repo)
     assert r["cb"]["items"]["Cb1_failures_inf"]["drop"]["pairs"] == 15
     assert r["cb"]["items"]["Cb1_failures_inf"]["drop"]["gyro_larger"] == 1
+
+
+def test_a_run_without_its_seeds_recorded_is_refused(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=ca_better)
+    path = Path(runs["cb"][0]["attempts"][0]["gyro"]) / "run" / "result.json"
+    r = json.loads(path.read_text())
+    del r["arguments"]["seed"]
+    path.write_text(json.dumps(r))
+    with pytest.raises(J.RunListError, match="ran seed None"):
+        J.judge(runs, repo)
+
+
+def test_arms_on_different_code_are_a_set_up_error(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=ca_better)
+    path = Path(runs["cb"][0]["attempts"][0]["gyro"]) / "run" / "result.json"
+    r = json.loads(path.read_text())
+    r["script_sha256"] = "x" * 64
+    path.write_text(json.dumps(r))
+    res = J.judge(runs, repo)
+    assert res["cb"]["pending"] == ["line_1_m_s30: re-run the pair with the same seed (setup_error)"]
