@@ -1080,3 +1080,18 @@ test("the count sign against the board's shows beside the choice, never as a che
   assert.match(src, /getElementById\("bn-sign-warn"\)\.hidden = !\(signed && fs\.mt && f\.count_sign === "-1"\)/);
   assert.ok(BENCH_TEXT.advice.signAgainstStrong.includes("막지는 않음"));
 });
+
+// bench16 (lead 2026-12-02): the board's current limit on a duty or speed run, empty for the back end's default; a
+// hold sends its own (hold.ilim), never run_ilim
+test("a duty or speed run carries its current limit, a hold does not", () => {
+  const speed = { axis: "L", source: "mt", mode: "speed", seconds: "10", speed_rps: "30" };
+  assert.equal(runFields(speed).fields.run_ilim, undefined); // the back end's default (4 A on a speed run)
+  assert.equal(runFields({ ...speed, run_ilim: "3.5" }).fields.run_ilim, 3.5);
+  assert.deepEqual(runFields({ ...speed, run_ilim: "-1" }).problems, ["run_ilim"]);
+  assert.deepEqual(runFields({ ...speed, run_ilim: "NaN" }).problems, ["run_ilim"]);
+  const duty = { axis: "L", source: "", mode: "duty", seconds: "5", duty: "1.0", run_ilim: "0" };
+  assert.equal(runFields(duty).fields.run_ilim, 0);
+  const hold = { axis: "M", source: "kth", mode: "hold", seconds: "5", run_ilim: "3" };
+  assert.equal(runFields(hold).fields.run_ilim, undefined);
+  assert.ok(BENCH_TEXT.problems.run_ilim && BENCH_TEXT.runIlim);
+});

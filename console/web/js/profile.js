@@ -418,6 +418,7 @@ export const BENCH_TEXT = {
     defaults: "비워 두면 기본값(축마다): 조향 M — 세기 0.5 · 허용 오차 30 · 최소 출력 0.12 · 출력 변화 1.0/s / 바퀴 L·R·승강 H(모터축) — 세기 0.006 · 누적 보정 0.05 · 허용 오차 250 · 최소 출력 0.05 · 출력 변화 6.0/s · 공통: 출력 상한 0.15 · 감쇠 0 · M 의 누적 보정 0 · 최소 출력은 상한보다 크면 상한 · 시간 1.2 s 미만은 1.2 s",
   },
   stopTurns: { kth: "N 회전에서 정지(센서축 회전 수)", mt: "모터축 N 회전에서 정지(호스트 설정 기준)" },
+  runIlim: "전류 제한 A(속도 기본 4, 듀티 기본 끔, 0 이면 끔)",
   stopCounts: "N 카운트에서 정지",
   stopUnit: { turns: "회전 수로 정지", counts: "카운트로 정지" },
   // the derived wheel turn beside an MT stop (plan 4.5 decision 11: shown only; the units are the host's estimates)
@@ -487,7 +488,7 @@ export const BENCH_TEXT = {
     no_drive_confirmed: "구동 안 함" },
   problems: { speed_rps: "목표 rev/s 를 0 이 아닌 숫자로(부호가 방향)", speed_cap: "듀티 상한은 0 보다 크고 1.0 이하로",
     speed_not_open: "속도 유지는 바퀴(L·R)의 MT 원천에서만 됩니다 — 축·원천을 바꾸거나 모드를 바꾸세요",
-    speed_kp: "속도 kp 는 0 이상의 숫자로", speed_ki: "속도 ki 는 0 이상의 숫자로",
+    speed_kp: "속도 kp 는 0 이상의 숫자로", speed_ki: "속도 ki 는 0 이상의 숫자로", run_ilim: "전류 제한은 0 이상의 숫자(A)로",
     ramp_s: "올림·내림 시간은 0 이상의 숫자로", count_sign: "센서 방향(+1 / −1)을 고르세요", hold_target: "위치 유지 목표를 고르세요",
     hold_value: "목표 값(정수 카운트)을 넣으세요", hold_cap: "출력 상한은 숫자로", hold_deadband: "허용 오차는 정수 카운트로",
     stop_turns: "회전 수는 0 보다 큰 숫자로", stop_turns_too_small: "회전 수가 한 카운트보다 작습니다",

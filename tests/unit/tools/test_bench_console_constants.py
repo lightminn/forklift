@@ -23,7 +23,7 @@ def test_an_ended_model_is_a_lost_device(tmp_path):
 
     # a model that says its product (bench9; plan 4.5 A1c decision 2) and then ends at once
     exe = tmp_path / "ending_model"
-    exe.write_text("#!/bin/sh\necho 'product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench15'\n")
+    exe.write_text("#!/bin/sh\necho 'product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench16'\n")
     exe.chmod(0o755)
     dev = bench_console.ModelDevice(str(exe), gate=lambda f, w: (w(), True)[1])
     console = bench_console.BenchConsole(dev, runs_root=tmp_path)

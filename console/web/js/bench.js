@@ -299,6 +299,12 @@ export function runFields(form) {
   } else if (kind === "measure") {
     fields.measure = true;
   }
+  if (kind !== "hold") {
+    // bench16 (lead 2026-12-02): the board's current limit, A; empty: the back end's default (speed 4, others none)
+    const v = num(form.run_ilim);
+    if (Number.isNaN(v) || (v !== null && v < 0)) problems.push("run_ilim");
+    else if (v !== null) fields.run_ilim = v;
+  }
   // no limit fields: the back end fills the run axis's BENCH_SET limits from the duty (a hold's cap) and the time
   if (fs.windowOpen) {
     // optional (user 2026-11-30): both empty, the run ends by time and the board's limits; one of the two, a typo

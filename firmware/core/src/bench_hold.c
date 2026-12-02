@@ -123,6 +123,37 @@ float bench_hold_control(bench_hold *h, bool usable, bool trusted_new, uint32_t 
     return bench_hold_control_i(h, usable, trusted_new, trust_cum, trust_t, dt_s, 0.0f);
 }
 
+float bench_ilim_cap(bench_ilim *s, float applied, float current_a, float limit_a, float cap_max, float dt_s)
+{
+    if (!s->init) {
+        s->cap = cap_max;
+        s->filt = isfinite(current_a) ? fabsf(current_a) : 0.0f;
+        s->init = true;
+    }
+    if (dt_s <= 0.0f || !isfinite(current_a)) {
+        return s->cap;
+    }
+    s->filt += dt_s / (BENCH_HOLD_ILIM_TAU_S + dt_s) * (fabsf(current_a) - s->filt);
+    if (!s->on && s->filt > limit_a) {
+        s->on = true;
+        float scaled = fabsf(applied) * limit_a / s->filt;
+        s->cap = scaled < s->cap ? scaled : s->cap;
+    } else if (s->on && s->filt < BENCH_HOLD_ILIM_RELEASE * limit_a) {
+        s->on = false;
+    }
+    if (s->on) {
+        /* down with the excess; back up (a current below the limit) at most the recovery rate, so the output never
+           rises past 0.5 duty/s after a cut (Codex bench16 r1 P2: 5 x (4 - 3) A rose at 5/s) */
+        float delta = -BENCH_HOLD_ILIM_GAIN * (s->filt - limit_a) * dt_s;
+        float up = BENCH_HOLD_ILIM_RECOVER * dt_s;
+        s->cap += delta > up ? up : delta;
+    } else {
+        s->cap += BENCH_HOLD_ILIM_RECOVER * dt_s;
+    }
+    s->cap = s->cap < 0.0f ? 0.0f : (s->cap > cap_max ? cap_max : s->cap);
+    return s->cap;
+}
+
 void bench_hold_note_applied(bench_hold *h, float applied)
 {
     if (h->cfg.slew_e4_per_s == 0u && isfinite(applied)) {
@@ -136,6 +167,7 @@ float bench_hold_control_i(bench_hold *h, bool usable, bool trusted_new, uint32_
     float u = hold_law(h, usable, trusted_new, trust_cum, trust_t, dt_s);
     if (!usable || !isfinite(u)) {
         h->last_u = 0.0f;
+        h->ilim_clamped = false; /* the output is 0, not held by the limit (Codex bench16 r2 P2) */
         return 0.0f;
     }
     if (h->cfg.slew_e4_per_s != 0u && dt_s > 0.0f) {
@@ -175,7 +207,10 @@ float bench_hold_control_i(bench_hold *h, bool usable, bool trusted_new, uint32_
             h->ilim_cap += BENCH_HOLD_ILIM_RECOVER * dt_s;
             h->ilim_cap = h->ilim_cap > cap ? cap : h->ilim_cap;
         }
+        h->ilim_clamped = fabsf(u) > h->ilim_cap;
         u = u > h->ilim_cap ? h->ilim_cap : (u < -h->ilim_cap ? -h->ilim_cap : u);
+    } else {
+        h->ilim_clamped = false;
     }
     h->last_u = u;
     return u;

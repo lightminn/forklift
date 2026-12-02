@@ -75,7 +75,9 @@ function buildPage() {
     el("div", { class: "bn-grid" },
       el("div", { class: "bn-col" },
         el("div", { class: "bn-row" }, axisSel, sourceSel, modeSel),
-        el("div", { class: "bn-row" }, num("bn-duty", "출력(듀티)", "0.01"), num("bn-seconds", "시간 s", "0.1")),
+        el("div", { class: "bn-row" }, num("bn-duty", "출력(듀티)", "0.01"), num("bn-seconds", "시간 s", "0.1"),
+          // bench16 (lead 2026-12-02): the board's current limit on a duty or speed run; a hold has its own below
+          num("bn-run-ilim", T.runIlim, "0.1")),
         // bench14 (user 2026-11-30): the overheat's handling and the slew rate, in sight; the overcurrent's under 고급
         el("div", { class: "bn-row" },
           el("label", { class: "bn-field" }, el("span", { text: T.tsd.label }),
@@ -173,7 +175,7 @@ function form(m) {
     hold_target: v("bn-hold-target"), hold_value: v("bn-hold-value"), hold_cap: v("bn-hold-cap"),
     hold_kp: v("bn-hold-kp"),
     hold_ki: v("bn-hold-ki"), hold_kd: v("bn-hold-kd"), hold_deadband: v("bn-hold-db"),
-    hold_min_duty: v("bn-hold-min"), hold_slew: v("bn-hold-slew"), hold_ilim: v("bn-hold-ilim"), stop_turns: v("bn-stop-turns"), stop_counts: v("bn-stop-counts"),
+    hold_min_duty: v("bn-hold-min"), hold_slew: v("bn-hold-slew"), hold_ilim: v("bn-hold-ilim"), run_ilim: v("bn-run-ilim"), stop_turns: v("bn-stop-turns"), stop_counts: v("bn-stop-counts"),
     stop_unit: v("bn-stop-unit"), measure: c("bn-measure"),
     count_sign: v("bn-count-sign"), same_setup: c("bn-same-setup"),
     window_lo: v("bn-win-lo"),
@@ -378,6 +380,8 @@ export function renderBench(m, { rejectText }) {
   // (Codex auto-lease r1 P2-4)
   const kind = runKind(form(m));
   document.getElementById("bn-hold-row").hidden = kind !== "hold";
+  const runIlim = document.getElementById("bn-run-ilim");
+  if (runIlim?.closest("label")) runIlim.closest("label").hidden = kind === "hold";
   document.getElementById("bn-speed-row").hidden = kind !== "speed";
   document.getElementById("bn-speed-gains").hidden = kind !== "speed";
   setText("bn-speed-live", kind === "speed" ? speedLine(run?.speed) ?? "" : "");

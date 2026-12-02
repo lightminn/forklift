@@ -235,3 +235,50 @@ def test_a_slow_run_turning_the_other_way_is_not_settled():
     assert not s["settled"] and s["settle_s"] is None
     s = sp.speed_summary([(k * 0.01, 0.12, 0.001) for k in range(300)], 0.1)
     assert s["settled"]
+
+
+def test_at_the_board_current_limit_the_integral_stops_and_the_output_follows_the_board():
+    """bench16 (lead 2026-12-02): a held wheel at the limit -- no windup, the output never above the applied duty."""
+    c = sp.SpeedController(30.0, 4096, kp=0.002, ki=0.02, cap=1.0)
+    t = 0.0
+    for k in range(200):  # spinning up, too slow
+        c.sample(int(t * 1e6), int(t * 10 * 4096), rx_s=t)
+        c.step(t, 10.0)
+        t += 0.02
+    integ = c._integral
+    c.limited, c.limit = True, 0.13
+    for k in range(100):  # held: the speed falls to 2 rev/s
+        c.sample(int(t * 1e6), int(t * 2 * 4096), rx_s=t)
+        u = c.step(t, 10.0)
+        t += 0.02
+    assert c._integral <= integ + 1e-12
+    assert abs(u) <= 0.13 + 1e-9
+    c.limited, c.limit = False, None
+    c.sample(int(t * 1e6), int(t * 2 * 4096), rx_s=t)
+    c.step(t, 10.0)
+    assert c._integral > 0.0
+
+
+@pytest.mark.parametrize("target", [30.0, -30.0])
+def test_the_board_limit_wins_over_the_loops_own_fall_slope(target):
+    """bench16 (Codex bench16 r1 P2): the last command 0.195, the board's limit 0.13, 10 ms later -- the command
+    follows the board down at once and the integral does not grow, either direction."""
+    c = sp.SpeedController(target, 4096, kp=0.002, ki=0.02, cap=1.0)
+    c._u, c._last_s, c._integral = 0.195, 0.0, 0.0
+    c.sample(0, 0, rx_s=0.0)
+    c.sample(100_000, int(2 * 4096 * 0.1 * c.dir), rx_s=0.1)  # 2 rev/s the target's way: too slow
+    c.limited, c.limit = True, 0.13
+    u = c.step(0.01, 10.0)
+    assert abs(abs(u) - 0.13) < 1e-9 and (u > 0) == (target > 0)
+    assert c._integral == 0.0
+
+
+@pytest.mark.parametrize("target", [30.0, -30.0])
+def test_the_board_limit_wins_on_the_end_ramp_without_feedback(target):
+    """bench16 (Codex bench16 r2 P2): no feedback, the end ramp at 0.18, the board's limit 0.13: 0.13."""
+    c = sp.SpeedController(target, 4096, kp=0.002, ki=0.02, cap=1.0)
+    c._u, c._last_s = 0.195, 0.0
+    c.limited, c.limit = True, 0.13
+    remaining = sp.END_MARGIN_S + 0.18 / sp.SLEW
+    u = c.step(0.01, remaining, feedback_ok=False)
+    assert abs(abs(u) - 0.13) < 1e-9 and (u > 0) == (target > 0)
