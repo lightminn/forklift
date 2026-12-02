@@ -1026,7 +1026,7 @@ test("a hold keeps its own time slot apart from the duty runs and starts at 30 s
   assert.equal(HOLD_SECONDS_DEFAULT, "30");
   const src = await import("node:fs").then((fs) => fs.readFileSync(new URL("../js/bench_dom.js", import.meta.url),
     "utf8"));
-  assert.match(src, /slot === "hold" \? HOLD_SECONDS_DEFAULT\s*: slot === "speed" \? SPEED_SECONDS_DEFAULT : RUN_DEFAULTS\.seconds/);
+  assert.match(src, /slot === "hold" \? HOLD_SECONDS_DEFAULT\s*: slot === "speed" \? SPEED_SECONDS_DEFAULT : slot === "home" \? HOME_SECONDS_DEFAULT\s*: RUN_DEFAULTS\.seconds/);
 });
 
 test("the start waits while the drivers re-initialise or a hot one cools (bench14)", () => {
@@ -1094,4 +1094,58 @@ test("a duty or speed run carries its current limit, a hold does not", () => {
   const hold = { axis: "M", source: "kth", mode: "hold", seconds: "5", run_ilim: "3" };
   assert.equal(runFields(hold).fields.run_ilim, undefined);
   assert.ok(BENCH_TEXT.problems.run_ilim && BENCH_TEXT.runIlim);
+});
+
+// 2026-12-03: a homing -- the lift on its KTH count, every setting optional, no duty, run_ilim or ramp beside it
+test("a homing goes out with only the settings typed and never as a duty run", async () => {
+  const { HOME_DEFAULTS, HOME_SECONDS_DEFAULT, homeLine, homeResultLine, timeSlot } = await import("../js/bench.js");
+  const base = { axis: "H", source: "kth", mode: "home", seconds: "", duty: "0.8", run_ilim: "4", ramp_s: "1" };
+  assert.equal(runKind(base), "home");
+  const r = runFields(base);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.fields.mode, "home");
+  assert.deepEqual(r.fields.home, {});
+  assert.equal(r.fields.duty, undefined); // its cap is home.cap
+  assert.equal(r.fields.run_ilim, undefined); // its limit is home.ilim
+  assert.equal(r.fields.ramp_s, undefined);
+  assert.equal(r.fields.count_sign, 1);
+  assert.equal(r.fields.seconds, 10); // an emptied time: the homing's own 10 s, never the duty runs' 1 s
+  const typed = runFields({ ...base, home_down_sign: "1", home_cap: "0.08", home_ilim: "2", home_rps: "1.5",
+    home_backoff_turns: "1", home_still_s: "0.5", home_still_counts: "0", home_bottom_a: "0.6" });
+  assert.deepEqual(typed.fields.home, { down_sign: 1, cap: 0.08, ilim: 2, rps: 1.5, backoff_turns: 1, still_s: 0.5,
+    still_counts: 0, bottom_a: 0.6 });
+  assert.deepEqual(runFields({ ...base, home_down_sign: "0" }).problems, ["home_down_sign"]);
+  assert.deepEqual(runFields({ ...base, home_cap: "-0.1" }).problems, ["home_cap"]);
+  assert.deepEqual(runFields({ ...base, home_still_counts: "1.5" }).problems, ["home_still_counts"]);
+  assert.deepEqual(runFields({ ...base, home_bottom_a: "x" }).problems, ["home_bottom_a"]);
+  // a homing picked where it cannot run never goes out as a duty run with an old duty (Codex home design P2)
+  assert.ok(runFields({ ...base, axis: "M" }).problems.includes("home_not_open"));
+  assert.ok(runFields({ ...base, source: "none" }).problems.includes("home_not_open"));
+  assert.ok(runFields({ ...base, axis: "L", source: "mt" }).problems.includes("home_not_open"));
+  assert.equal(timeSlot("home"), "home");
+  assert.equal(HOME_SECONDS_DEFAULT, "10");
+  assert.equal(HOME_DEFAULTS.cap, "0.06");
+  assert.equal(HOME_DEFAULTS.ilim, "1.5");
+  assert.equal(homeLine({ phase: "down", count: 120, duty: -0.0512, limited: true }),
+    "내리는 중 · 카운트 120 · 듀티 -0.051 · 전류 제한 중");
+  assert.equal(homeLine(null), null);
+  assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 2.31, bottom_count: -15,
+    bottom_window_a: 0.82, travel_counts: 9000, origin_count: 2040, backoff_counts: 2055, peak_current_a: 1.21 }),
+  /^원점 잡음 · 바닥 2\.31 s · 카운트 -15 · 바닥 구간 평균 0\.82 A · 바닥까지 9000 카운트 · 원점 카운트 2040\(바닥에서 2055\) · 최고 전류 1\.21 A$/);
+  assert.match(homeResultLine({ outcome: "origin_unconfirmed", bottom_found: true, bottom_s: 1, bottom_count: 0,
+    bottom_window_a: 0.5, travel_counts: 900, backoff_end_count: 2050, origin_count: null, peak_current_a: 0.6 }),
+  /올림 도달 카운트 2050/);
+  assert.match(homeResultLine({ outcome: "ended_early", bottom_found: false, peak_current_a: 0.1 }), /정상 끝이 아님/);
+  assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 0.4, bottom_count: 3,
+    bottom_window_a: 0.5, travel_counts: 2, origin_count: 2051, backoff_counts: 2048, peak_current_a: 0.6 }),
+  /움직이지 않음/);
+  assert.match(homeResultLine({ outcome: "bottom_not_found", bottom_found: false, peak_current_a: 0.1 }),
+    /^바닥 못 찾음 · 최고 전류 0\.1 A$/);
+  assert.match(homeResultLine({ outcome: "wrong_direction", bottom_found: false, peak_current_a: 0.2 }), /^방향 반대로 멈춤/);
+  const v = resultView({ verdict: { run_cleanup: { ok: true, why: [] } }, home: { outcome: "homed" } });
+  assert.deepEqual(v.home, { outcome: "homed" });
+  for (const k of ["home_not_open", "home_down_sign", "home_cap", "home_ilim", "home_rps", "home_backoff_turns",
+    "home_still_s", "home_still_counts", "home_bottom_a"]) {
+    assert.ok(BENCH_TEXT.problems[k], k);
+  }
 });

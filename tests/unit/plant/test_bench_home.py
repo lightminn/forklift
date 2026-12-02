@@ -1,0 +1,358 @@
+"""The lift homing's host loop (src/forklift_core/plant/bench_home.py) on a model lift: a motor with a floor."""
+
+import pytest
+
+from forklift_core.plant import bench_home as bh
+from forklift_core.plant import bench_speed as bsp
+
+WIRE: list = []  # the last run's wire commands (e4)
+
+
+def run(start=20_000, floor=0, seconds=10.0, k=100.0, stall_a_per_duty=40.0, run_a_per_duty=3.0, down_sign=-1,
+        count_sign=1, invalid=None, creep_rps=0.0, base=0, flip=False, zero=None, board_lag=0, **kw):
+    """Motor shaft rev/s = k x duty (time constant 0.05 s), the count = count_sign x the shaft; down is ``down_sign``.
+    The lift's travel (in count units on the down side) ends at ``floor``: there it stands (or creeps on at
+    ``creep_rps``) and the current is stall_a_per_duty x |duty|. ``invalid``: (from_s, to_s) of samples without a
+    valid count. ``base`` is added to every count (a wrap test). STATEs and steps every 10 ms."""
+    s = bh.HomeSettings(down_sign=down_sign, count_sign=count_sign, **kw)
+    frozen = {}
+    WIRE.clear()
+    h = bh.HomeController(s)
+    down = down_sign * count_sign  # the count's sign going down
+    pos, rps, duty, t = float(start), 0.0, 0.0, 0.0
+    dt = 0.001
+    duties = []
+    while t < seconds and not h.finished and h.fault is None:
+        rps += (k * duty - rps) * dt / 0.05
+        pos += rps * dt * bh.CPR * count_sign
+        at_floor = down * (pos - floor) >= 0
+        pushing = at_floor and duty * down_sign > 0
+        if pushing:
+            floor += down * creep_rps * dt * bh.CPR  # a creep moves the floor on with it
+        if at_floor:
+            pos = float(floor)
+            rps = 0.0 if pushing else rps
+        i_a = abs(duty) * (stall_a_per_duty if pushing else run_a_per_duty)
+        t += dt
+        if round(t * 1000) % 10 == 0:
+            ok = invalid is None or not (invalid[0] <= t < invalid[1])
+            seen = -pos if flip else pos  # flip: the count answers the duty the other way round
+            count = (int(round(seen)) + base) & 0xFFFFFFFF if ok else None
+            raw_zero = zero is not None and zero[0] <= t < zero[1]
+            if raw_zero and count is not None:
+                count = frozen.setdefault("c", count)  # a MISO stuck low: the board's count stands still
+            h.sample(int(round(t * 1e6)), count, i_a, rx_s=t, raw_zero=raw_zero)
+            duty = h.step(t, seconds - t, feedback_ok=not h.stale(t))
+            duties.append((t, duty))
+            e4 = int(round(duty * 10000))
+            WIRE.append(e4 if e4 != 0 else h.dir)  # the console's never-0 command
+            # the board shows each command in its next STATE (``board_lag`` STATEs later)
+            h.board_duty_e4 = WIRE[-1 - board_lag] if len(WIRE) > board_lag else None
+    return h, duties, pos
+
+
+
+def check_shape(duties, cap=bh.CAP_DEFAULT):
+    for (t0, a), (t1, b) in zip(duties, duties[1:]):
+        assert abs(b - a) <= bsp.SLEW * (t1 - t0) + 1e-9  # never a step, also across the turn-round
+        if a * b < 0:
+            pytest.fail("the duty jumped across 0 without reaching it")
+    assert all(abs(d) <= cap + 1e-12 for _, d in duties)
+
+
+def test_it_finds_the_floor_backs_off_and_ends_at_0():
+    h, duties, pos = run()
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["bottom_found"] and abs(s["bottom_count"]) <= bh.STILL_COUNTS_DEFAULT, s
+    assert h.finished and s["outcome"] == "homed", s
+    assert s["backoff_end_count"] >= bh.CPR // 2 and s["origin_count"] == int(round(pos)), s
+    assert s["backoff_counts"] >= bh.CPR // 2 and s["travel_counts"] >= 19_990, s
+    assert s["bottom_window_a"] >= bh.BOTTOM_A_DEFAULT and s["peak_current_a"] >= s["bottom_window_a"], s
+    assert 0 < s["bottom_s"] < 10.0
+    check_shape(duties)
+    assert duties[-1][1] == 0.0
+    # down first, then up: the signs of the duties in order are -, then + (zeros between)
+    signs = [d > 0 for _, d in duties if d != 0]
+    assert signs[0] is False and signs[-1] is True and signs == sorted(signs)
+
+def test_the_wire_crosses_0_only_through_the_smallest_steps():
+    run(start=3000)
+    crossings = [(a, b) for a, b in zip(WIRE, WIRE[1:]) if a * b < 0]
+    assert crossings == [(-1, 1)], crossings  # the old side's -1 on the step the output reached 0, then +1
+
+
+@pytest.mark.parametrize("down_sign, count_sign, start", [(1, 1, -20_000), (-1, -1, -20_000), (1, -1, 20_000)])
+def test_the_other_signs_mirror_it(down_sign, count_sign, start):
+    h, duties, pos = run(start=start, down_sign=down_sign, count_sign=count_sign)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and s["backoff_counts"] >= bh.CPR // 2, s
+    assert s["travel_counts"] >= 19_990
+    check_shape(duties)
+    assert ([d > 0 for _, d in duties if d != 0][0] is True) == (down_sign > 0)
+
+
+def test_already_at_the_floor_reads_no_travel():
+    h, duties, pos = run(start=0)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and s["travel_counts"] <= bh.STILL_COUNTS_DEFAULT, s
+
+
+def test_the_32_bit_count_wraps():
+    h, duties, pos = run(start=3000, base=(1 << 32) - 1000)
+    s = h.summary()
+    assert s["bottom_found"] and s["backoff_end_count"] is not None, s
+    assert bsp.counts_diff(s["backoff_end_count"], s["bottom_count"]) >= bh.CPR // 2
+
+
+def test_a_creep_is_no_bottom():
+    # 0.1 rev/s on: 123 counts in 0.3 s, past the 8 counts of standing still
+    h, duties, _ = run(start=2000, creep_rps=0.1, seconds=6.0)
+    s = h.summary()
+    assert not s["bottom_found"] and s["outcome"] == "bottom_not_found" and s["origin_count"] is None, s
+    check_shape(duties)
+    assert duties[-1][1] == 0.0  # ramped down by the run's end
+
+
+def test_a_stand_without_current_is_no_bottom():
+    h, _, _ = run(start=2000, stall_a_per_duty=1.0, seconds=6.0)  # at most 0.06 A at the cap
+    assert h.summary()["outcome"] == "bottom_not_found"
+    h, _, _ = run(start=2000, stall_a_per_duty=1.0, seconds=6.0, bottom_a=0.05)  # the field lowered: found
+    assert h.summary()["bottom_found"]
+
+
+def test_no_floor_in_time_reports_no_bottom_and_ramps_down():
+    h, duties, _ = run(start=10_000_000, seconds=3.0)
+    s = h.summary(rest_count=123)
+    assert s["outcome"] == "bottom_not_found" and s["origin_count"] is None and s["phase"] == "down", s
+    assert duties[-1][1] == 0.0
+
+
+def test_too_little_time_left_to_back_off():
+    # the floor reached just before the end: no turn-round, the run ramps down at the floor
+    h, duties, pos = run(start=3000, seconds=1.2)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["bottom_found"] and s["outcome"] == "backoff_incomplete" and s["origin_count"] is None, s
+    assert all(d <= 0 for _, d in duties)
+
+
+def test_a_lost_count_after_the_bottom_gives_no_origin():
+    # the floor judged at about 1.06 s, the back-off from about 1.2 s; the count invalid from 1.3 to 1.36 s
+    h, duties, pos = run(start=3000, invalid=(1.3, 1.36))
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["bottom_found"] and s["continuity_lost"], s
+    assert s["peak_current_a"] is not None
+    assert s["origin_count"] is None and s["outcome"] in ("count_lost", "backoff_incomplete"), s
+    check_shape(duties)
+
+
+def test_a_lost_count_before_the_bottom_only_restarts_the_window():
+    h, duties, pos = run(start=3000, invalid=(0.5, 0.6))
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and not s["continuity_lost"], s
+
+
+def test_origin_unconfirmed_without_a_settled_rest():
+    h, _, _ = run()
+    assert h.summary(rest_count=None)["outcome"] == "origin_unconfirmed"
+
+
+def test_the_board_limit_caps_the_output():
+    s = bh.HomeSettings()
+    h = bh.HomeController(s)
+    h.limited, h.limit = True, 0.02
+    t = 0.0
+    for i in range(100):
+        t = i * 0.01
+        h.sample(int(t * 1e6), 5000, 0.5, rx_s=t)
+        d = h.step(t, 10.0 - t)
+        assert abs(d) <= 0.02 + 1e-12
+
+
+@pytest.mark.parametrize("kw", [{"down_sign": 0}, {"count_sign": 2}, {"cap": 0.5}, {"cap": 0.0}, {"ilim_a": 6.0},
+                                {"rps": 0.0}, {"still_s": 0.0}, {"still_counts": -1}, {"backoff_turns": 0.0},
+                                {"backoff_turns": 11.0}, {"bottom_a": 0.0}, {"bottom_a": 2.0},
+                                {"cap": float("nan")}, {"kp": -1.0}, {"ki": 11.0}])
+def test_the_values_are_checked(kw):
+    with pytest.raises(ValueError):
+        bh.HomeSettings(**kw)
+
+
+def test_the_settings_are_recorded():
+    r = bh.HomeSettings().record()
+    assert r["cap"] == 0.06 and r["ilim_a"] == 1.5 and r["rps"] == 2.0 and r["still_s"] == 0.3
+    assert r["backoff_counts"] == 2048 and r["down_sign"] == -1 and r["bottom_a"] == bh.BOTTOM_A_DEFAULT
+
+
+def test_a_count_against_the_way_down_at_the_start_ends_the_run():
+    # the count answers the duty the other way round (count_sign declared +1, really -1): within 0.3 s it moves up
+    h, duties, _ = run(start=20_000, count_sign=1, flip=True, seconds=6.0)
+    assert h.wrong_direction and h.fault == "home_wrong_direction"
+    s = h.summary(rest_count=1)
+    assert s["outcome"] == "wrong_direction" and s["origin_count"] is None and not s["bottom_found"], s
+    assert duties[-1][0] < 0.35  # the caller ends the run at the fault (the model loop stops at it)
+
+
+def test_the_way_down_at_the_start_raises_no_watch():
+    h, _, _ = run(start=20_000, seconds=1.0)
+    assert not h.wrong_direction and h.fault is None
+
+
+def test_the_turn_round_waits_for_the_board_to_show_the_smallest_step():
+    # the board shows each command 5 STATEs late: the new side starts only once it shows -1 (or 0)
+    h, duties, pos = run(start=3000, board_lag=5)
+    assert h.summary(rest_count=int(round(pos)))["outcome"] == "homed"
+    i = next(k for k, (a, b) in enumerate(zip(WIRE, WIRE[1:])) if a * b < 0)
+    assert WIRE[i - 5:i + 1] == [-1] * 6, WIRE[i - 8:i + 2]  # held at -1 until the board showed it
+    assert WIRE[-1] in (1, 0) or abs(WIRE[-1]) <= 1
+
+
+def test_no_board_echo_never_turns_round_nor_finishes():
+    h = bh.HomeController(bh.HomeSettings())
+    h.phase, h.bottom_count, h.count = "turn", 0, 0
+    for i in range(50):
+        h.step(i * 0.01, 5.0)
+    assert h.phase == "turn" and h.dir == -1  # the board never showed the smallest step
+    h.phase, h.backoff_end_count = "stop", 2048
+    assert not h.finished
+
+
+def test_a_stuck_0x0000_is_no_bottom_and_holds_the_output():
+    # MISO stuck low from 0.5 s: the board's count stands still with the current up -- never a bottom
+    h, duties, _ = run(start=20_000, zero=(0.5, 99.0), seconds=2.0)
+    s = h.summary()
+    assert not s["bottom_found"] and h.stale(1.9), s
+    d_at = [abs(d) for t, d in duties if 0.6 <= t <= 1.9]
+    assert max(d_at) <= max(abs(d) for t, d in duties if t < 0.5) + 1e-9  # held, never raised
+
+
+def test_a_single_0x0000_on_the_way_down_keeps_the_continuity():
+    h, _, pos = run(start=20_000, zero=(1.30, 1.31))
+    assert h.bottom_s is not None and h.bottom_s > 1.31
+    assert h.summary(rest_count=int(round(pos)))["outcome"] == "homed"
+
+
+def test_a_0x0000_after_the_bottom_gives_no_origin():
+    # Codex home r2 P1-1: a stretch of 0x0000 the board re-anchors on may hide whole turns of the back-off
+    h, _, pos = run(start=3000, zero=(1.30, 1.31))
+    assert h.bottom_s is not None and h.bottom_s < 1.30
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "count_lost" and s["origin_count"] is None, s
+
+
+def test_a_board_at_0_or_on_its_current_limit_is_no_turn_round_evidence():
+    # Codex home r2 P2-1: the board's current limit may hold a larger request at 0
+    h = bh.HomeController(bh.HomeSettings())
+    h.phase, h.bottom_count, h.count = "turn", 0, 0
+    h.ctl._u = 0.0
+    for e4 in (0, None, -2, 1):
+        h.board_duty_e4 = e4
+        h.step(0.0, 5.0)
+        assert h.phase == "turn", e4
+    h.board_duty_e4 = -1
+    h.step(0.01, 5.0)
+    assert h.phase == "backoff"
+
+
+def test_the_turn_round_waits_for_a_usable_count():
+    # Codex home r2 P2-2: the newest pair 0x0000 -- the old side's -1 held, never the new side's +1
+    h = bh.HomeController(bh.HomeSettings())
+    h.phase, h.bottom_count, h.count = "turn", 0, 0
+    h.ctl._u = 0.0
+    h.board_duty_e4 = -1
+    h.sample(10_000, 0, 1.0, rx_s=0.01, raw_zero=True)
+    for i in range(3):
+        h.step(0.01 * i, 5.0, feedback_ok=not h.stale(0.01 * i))
+        assert h.phase == "turn" and h.dir == -1
+
+
+def test_a_one_count_back_off_that_settles_on_the_bottom_sank_back():
+    # Codex home r2 P2-3: half of a 1-count back-off is not 0
+    h = bh.HomeController(bh.HomeSettings(backoff_turns=1 / 4096))
+    h.bottom_count, h.backoff_end_count = 100, 101
+    assert h.summary(rest_count=100)["outcome"] == "sank_back"
+    assert h.summary(rest_count=101)["outcome"] == "homed"
+
+
+def test_an_invalid_pair_holds_the_output_at_once():
+    h = bh.HomeController(bh.HomeSettings())
+    for i in range(30):
+        t = i * 0.01
+        h.sample(int(t * 1e6), 20_000 - i * 80, 0.1, rx_s=t)
+        h.step(t, 10.0, feedback_ok=not h.stale(t))
+    u = h.ctl._u
+    h.sample(int(0.31e6), None, 2.4, rx_s=0.31)
+    assert h.stale(0.31) and h.peak_current_a == 2.4  # the current counts, the count does not
+    assert abs(h.step(0.31, 10.0, feedback_ok=not h.stale(0.31))) <= u + 1e-12
+
+
+def test_a_stop_after_the_back_off_or_a_sink_gives_no_origin():
+    h, _, pos = run()
+    rest = int(round(pos))
+    assert h.summary(rest_count=rest, clean_end=False)["outcome"] == "ended_early"
+    assert h.summary(rest_count=rest, clean_end=False)["origin_count"] is None
+    s = h.summary(rest_count=h.bottom_count + 100)  # settled back near the bottom
+    assert s["outcome"] == "sank_back" and s["origin_count"] is None, s
+
+
+def test_the_continuity_watch_takes_gaps_and_unusable_pairs_after_the_bottom_only():
+    # Codex home r4 P1: pairs lost on the link after the bottom (a board-time gap) give no origin
+    h = bh.HomeController(bh.HomeSettings())
+    h.watch(0, False)
+    h.watch(200_000, True)  # before the bottom: neither counts
+    assert not h.continuity_lost
+    h.bottom_count = 0
+    h.watch(210_000, True)
+    h.watch(210_000 + int(bh.WATCH_GAP_S * 1e6), True)
+    assert not h.continuity_lost
+    h.watch(210_000 + int(bh.WATCH_GAP_S * 1e6) + int(bh.WATCH_GAP_S * 1e6) + 1, True)
+    assert h.continuity_lost
+    g = bh.HomeController(bh.HomeSettings())
+    g.bottom_count = 0
+    g.watch(0, True)
+    g.watch(10_000, False)  # a 0x0000 or unusable pair while braking or resting
+    assert g.continuity_lost
+
+
+def test_the_new_side_holds_its_smallest_step_until_the_board_shows_it():
+    # Codex home r3-r5 P2: once decided, the new side's smallest step only -- never larger and never back to the old
+    # side -- until the board shows it with a usable count
+    h = bh.HomeController(bh.HomeSettings())
+    h.phase, h.bottom_count, h.count = "turn", 0, 0
+    h.ctl._u = 0.0
+    h.board_duty_e4 = -1
+    h.step(0.0, 5.0, feedback_ok=True)
+    assert h.phase == "backoff" and h.side_pending
+    for i in range(1, 30):  # usable counts, the board still at -1: +1 held
+        h.sample(i * 10_000, -i, 1.0, rx_s=i * 0.01)
+        assert h.step(i * 0.01, 5.0, feedback_ok=True) == 0.0 and h.dir == 1 and h.side_pending
+    h.sample(300_000, -30, 1.0, rx_s=0.30, raw_zero=True)  # an unusable count: +1 still, not -1
+    assert h.step(0.30, 5.0, feedback_ok=not h.stale(0.30)) == 0.0 and h.dir == 1
+    h.board_duty_e4 = 1
+    assert h.step(0.31, 5.0, feedback_ok=not h.stale(0.31)) == 0.0 and h.side_pending  # still no usable count
+    h.sample(320_000, -30, 1.0, rx_s=0.32)
+    h.step(0.32, 5.0, feedback_ok=True)
+    assert not h.side_pending and h.dir == 1
+
+
+def test_the_watch_end_needs_the_board_time_to_keep_up_with_the_rest():
+    # Codex home r5-r8 P1: from the rest's start (the newest pair then), the board time seen keeps up with the host
+    # time gone to within WATCH_GAP_S at the close
+    def rest(last_ms, close_s=0.6, burst_ms=0):
+        h = bh.HomeController(bh.HomeSettings())
+        h.bottom_count = 0
+        for ms in range(0, burst_ms + 1, 10):  # a burst read at once before the rest begins
+            h.watch(ms * 1000, True)
+        h.rest_begin(10.0)
+        for ms in range(burst_ms + 10, last_ms + 1, 10):
+            h.watch(ms * 1000, True)
+        h.watch_end(10.0 + close_s)
+        return h.continuity_lost
+    assert not rest(560) and not rest(590)
+    assert rest(540)  # the last 60 ms not seen (lost, or delivered after the close)
+    assert rest(560, burst_ms=30)  # a 30 ms burst before the start: its newest pair is the start, 530 ms seen
+    assert not rest(620, burst_ms=30)
+    assert rest(590, close_s=0.70)  # the close itself late: the last pair 110 ms old
+    g = bh.HomeController(bh.HomeSettings())
+    g.bottom_count = 0
+    g.watch_end(1.0)  # no rest begun
+    assert g.continuity_lost

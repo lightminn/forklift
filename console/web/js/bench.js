@@ -43,8 +43,10 @@ export function fieldState(form) {
   const kinv = measured === "kth" && source === "none" && !on.includes("kth_invalid");
   const counted = source === measured; // KTH on steering and lift, MT on a wheel
   // a speed run (2026-12-02): a wheel on its MT count, the duty set by the host's speed loop
+  // a homing (2026-12-03): the lift on its KTH count, the duty set by the host's homing loop
   const mode = counted && form.mode === "hold" ? "hold"
-    : counted && source === "mt" && form.mode === "speed" ? "speed" : "duty";
+    : counted && source === "mt" && form.mode === "speed" ? "speed"
+      : counted && axis === "H" && form.mode === "home" ? "home" : "duty";
   const unit = form.stop_unit === "counts" ? "counts" : "turns"; // the shown stop field; the hidden one is not read
   const stopValue = num(unit === "counts" ? form.stop_counts : form.stop_turns);
   return {
@@ -54,6 +56,7 @@ export function fieldState(form) {
     mt: counted && source === "mt",
     holdOpen: counted, // a hold needs the measured count
     speedOpen: counted && source === "mt", // a wheel's MT count
+    homeOpen: counted && axis === "H", // the lift's KTH count
     holdTargets: source === "mt" ? MT_HOLD_TARGETS : HOLD_TARGETS,
     stopOpen: counted && mode === "duty", // a stop after N turns or N counts: a duty run on the measured count
     stopUnit: unit,
@@ -89,6 +92,7 @@ export function runKind(form) {
   const fs = fieldState(form);
   if (fs.mode === "hold") return "hold";
   if (fs.mode === "speed") return "speed";
+  if (fs.mode === "home") return "home";
   if (fs.stopOpen && fs.stopValue !== null) return "distance";
   if (fs.measureOpen && form.measure === true) return "measure";
   return "duty";
@@ -112,7 +116,48 @@ export const RUN_DEFAULTS = { duty: "0.1", seconds: "1" };
 export const HOLD_SECONDS_DEFAULT = "30";
 // The time field's memory slot for a mode: holds apart from every duty-like run (duty, distance, measure).
 export function timeSlot(mode) {
-  return mode === "hold" || mode === "speed" ? mode : "duty";
+  return mode === "hold" || mode === "speed" || mode === "home" ? mode : "duty";
+}
+// A homing's defaults (the back end's bench_home, 2026-12-03): every field may be left empty for these.
+export const HOME_SECONDS_DEFAULT = "10";
+export const HOME_DEFAULTS = { down_sign: "-1", cap: "0.06", ilim: "1.5", rps: "2", backoff_turns: "0.5",
+  still_s: "0.3", still_counts: "8", bottom_a: "0.3" };
+const HOME_FIELDS = [["home_down_sign", "down_sign"], ["home_cap", "cap"], ["home_ilim", "ilim"], ["home_rps", "rps"],
+  ["home_backoff_turns", "backoff_turns"], ["home_still_s", "still_s"], ["home_still_counts", "still_counts"],
+  ["home_bottom_a", "bottom_a"]];
+
+// The homing's live line, or null: the phase, the count and the duty the loop sends.
+export function homeLine(hm) {
+  if (!hm || typeof hm !== "object") return null;
+  const phase = { down: "내리는 중", turn: "바닥 — 방향 전환", backoff: "올리는 중", stop: "멈추는 중" }[hm.phase]
+    ?? hm.phase ?? "—";
+  const f = (v, d) => (v === null || v === undefined || !Number.isFinite(v) ? "—" : v.toFixed(d));
+  return `${phase} · 카운트 ${hm.count ?? "—"} · 듀티 ${f(hm.duty, 3)}${hm.limited ? " · 전류 제한 중" : ""}`;
+}
+
+// The homing's result line, or null: the outcome, the bottom's time and current, the origin.
+export function homeResultLine(hm) {
+  if (!hm || typeof hm !== "object" || hm.outcome === undefined) return null;
+  const words = { homed: "원점 잡음", bottom_not_found: "바닥 못 찾음", backoff_incomplete: "바닥 찾음 · 올리기 못 마침",
+    count_lost: "바닥 찾음 · 카운트 끊김(원점 없음)", origin_unconfirmed: "바닥 찾음 · 정지 위치 미확인(원점 없음)",
+    wrong_direction: "방향 반대로 멈춤(시작 0.3 s 안에 카운트가 내림 반대로 움직임 — 센서 방향 확인)",
+    ended_early: "바닥 찾음 · 정상 끝이 아님(STOP·만료 등, 원점 없음)",
+    sank_back: "바닥 찾음 · 멈춘 뒤 바닥 쪽으로 되밀림(원점 없음)" };
+  const parts = [words[hm.outcome] ?? hm.outcome];
+  if (hm.bottom_found) {
+    parts.push(`바닥 ${hm.bottom_s} s · 카운트 ${hm.bottom_count} · 바닥 구간 평균 ${hm.bottom_window_a} A`);
+    if (hm.travel_counts !== null && hm.travel_counts !== undefined) {
+      parts.push(`바닥까지 ${hm.travel_counts} 카운트${hm.travel_counts <= 8 ? "(움직이지 않음 — 이미 바닥이거나 듀티 부족)" : ""}`);
+    }
+  }
+  if (hm.backoff_end_count !== null && hm.backoff_end_count !== undefined) {
+    parts.push(`올림 도달 카운트 ${hm.backoff_end_count}`);
+  }
+  if (hm.origin_count !== null && hm.origin_count !== undefined) {
+    parts.push(`원점 카운트 ${hm.origin_count}(바닥에서 ${hm.backoff_counts})`);
+  }
+  parts.push(`최고 전류 ${hm.peak_current_a ?? "—"} A`);
+  return parts.join(" · ");
 }
 // A speed run's first time on an axis (2026-12-02): long enough to settle and measure.
 export const SPEED_SECONDS_DEFAULT = "10";
@@ -215,13 +260,18 @@ export function runFields(form) {
   // a hold's duty is its own cap field and may be left out (the back end then takes 0.15, as the CLI does); a duty
   // run's is the duty field -- one never stands in for the other (B2b r1 P1-1)
   // an emptied duty or time field takes RUN_DEFAULTS (user 2026-11-30: no field to fill); a typo stays a problem
-  const duty = kind === "speed"
+  const duty = kind === "home" ? null : kind === "speed"
     ? num(form.speed_cap === "" || form.speed_cap === undefined ? SPEED_DEFAULTS.cap : form.speed_cap)
     : num(kind === "hold" ? form.hold_cap : (form.duty === "" || form.duty === undefined
       ? RUN_DEFAULTS.duty : form.duty));
-  const seconds = num(form.seconds === "" || form.seconds === undefined ? RUN_DEFAULTS.seconds : form.seconds);
+  // an emptied time takes the kind's own start value (a homing 10 s: Codex home r1 P2-5)
+  const seconds = num(form.seconds === "" || form.seconds === undefined
+    ? (kind === "home" ? HOME_SECONDS_DEFAULT : RUN_DEFAULTS.seconds) : form.seconds);
   if (form.mode === "speed" && kind !== "speed") problems.push("speed_not_open"); // never a duty run instead
-  if (kind === "speed") {
+  if (form.mode === "home" && kind !== "home") problems.push("home_not_open"); // never a duty run instead (Codex P2)
+  if (kind === "home") {
+    // its cap is home.cap: no duty goes out (the back end refuses one beside it)
+  } else if (kind === "speed") {
     // the server's one rule: from 0.0001 (the wire's step) to the cap's maximum (Codex bench15 r3 P3)
     if (duty === null || Number.isNaN(duty) || duty < 0.0001 || duty > SPEED_CAP_MAX) problems.push("speed_cap");
   } else if ((duty === null && kind !== "hold") || Number.isNaN(duty)) {
@@ -235,7 +285,7 @@ export function runFields(form) {
   if (seconds === null || Number.isNaN(seconds)) problems.push("seconds");
   // a KTH-invalid run is a duty run whatever is left in the measured fields: its source is none, so runKind never
   // reads them and nothing of them is sent (user 2026-11-30: no check stands before the start for it)
-  const fields = { axis, source: fs.source, mode: kind === "hold" || kind === "speed" ? kind : "duty", seconds,
+  const fields = { axis, source: fs.source, mode: ["hold", "speed", "home"].includes(kind) ? kind : "duty", seconds,
     checks_on: (form.checks_on ?? []).filter((n) => fs.bypassOpen[n]) };
   if (duty !== null) fields.duty = duty;
   // the units this page derived its wheel turn and one-count check from: the back end refuses a run whose own read
@@ -245,7 +295,8 @@ export function runFields(form) {
     // the sensor's sign: +1 unless -1 is picked (user 2026-11-30; the bench measured S = +1)
     fields.count_sign = num(form.count_sign) === -1 ? -1 : 1;
     // the bundle's setup mark: a speed check's only, and never beside a setup that contradicts it (B2b r1 P2)
-    if (form.same_setup === true && kind !== "hold" && !["coupled", "lifted"].includes(form.physical_setup)) {
+    if (form.same_setup === true && kind !== "hold" && kind !== "home"
+        && !["coupled", "lifted"].includes(form.physical_setup)) {
       fields.same_setup_as_bundle = true;
     }
   }
@@ -259,6 +310,18 @@ export function runFields(form) {
       else if (v !== null) speed[key] = v;
     }
     fields.speed = speed;
+  }
+  if (kind === "home") {
+    // every setting optional: an empty field takes the back end's default; a typo is a problem, never sent
+    const home = {};
+    for (const [k, key] of HOME_FIELDS) {
+      const v = num(form[k]);
+      if (v === null) continue;
+      const ok = key === "down_sign" ? v === 1 || v === -1
+        : key === "still_counts" ? Number.isInteger(v) && v >= 0 : Number.isFinite(v) && v > 0;
+      if (ok) home[key] = v; else problems.push(k);
+    }
+    fields.home = home;
   }
   if (kind === "hold") {
     // MT: here and rel only; none picked holds here (user 2026-11-30: no field to fill before the start)
@@ -299,7 +362,7 @@ export function runFields(form) {
   } else if (kind === "measure") {
     fields.measure = true;
   }
-  if (kind !== "hold") {
+  if (kind !== "hold" && kind !== "home") { // a homing's limit is home.ilim
     // bench16 (lead 2026-12-02): the board's current limit, A; empty: the back end's default (speed 4, others none)
     const v = num(form.run_ilim);
     if (Number.isNaN(v) || (v !== null && v < 0)) problems.push("run_ilim");
@@ -331,7 +394,7 @@ export function runFields(form) {
   }
   // the trapezoid's up and down time (고급): empty, the default |duty|/0.5 s; 0, none
   const rampS = num(form.ramp_s);
-  if (kind !== "hold") { // a hold has no trapezoid: a value left in the field never blocks it (Codex P3)
+  if (kind !== "hold" && kind !== "home") { // no trapezoid on either: a value left in the field never blocks it
     if (Number.isNaN(rampS) || (rampS !== null && rampS < 0)) problems.push("ramp_s");
     else if (rampS !== null) fields.ramp_s = rampS;
   }
@@ -413,6 +476,7 @@ export function resultView(result) {
     peakCurrentMa: Array.isArray(result.peak_current_ma) ? [...result.peak_current_ma] : null,
     heat: result.heat && typeof result.heat === "object" ? { ...result.heat } : null, // bench14
     speed: result.speed && typeof result.speed === "object" ? { ...result.speed } : null, // 2026-12-02
+    home: result.home && typeof result.home === "object" ? { ...result.home } : null, // 2026-12-03
     memo: typeof result.memo === "string" ? result.memo : null,
     currentLimitedS: typeof result.current_limited_s === "number" ? result.current_limited_s : null, // bench15
     heldS: typeof result.held_s === "number" ? result.held_s : null, // bench15: still at 3 A or more

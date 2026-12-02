@@ -894,3 +894,223 @@ def test_a_speed_run_drives_the_wheel_on_its_count_at_the_slope_and_reports_its_
     assert abs(nonzero[-1]["duty_e4"]) <= 100  # ramped down before the end zero (0.01 at most left)
     span = (cmds[first_zero]["host_ns"] - nonzero[0]["host_ns"]) / 1e9
     assert span >= 2.0 - 0.3, span  # the end zero at the run's end, not early
+
+
+# the homing reads a raw 0x0000 frame as no evidence (Codex home r1 P1-1): start the model's H off the zero angle
+HOME_KTH = ("--kth-start-raw", "1000,1000")
+
+
+def _homing_by_time(monkeypatch):
+    """The model's lift draws no current and has no floor: the bottom judged by time alone (0.5 s after the first
+    count), a stand-in for the count standing still with the current up."""
+    from forklift_core.plant import bench_home as bh
+
+    def at_bottom(self):
+        w = self._window
+        if w and self.start_t is not None and w[-1][0] - self.start_t >= 0.5:
+            self.bottom_window_a = 0.0
+            return True
+        return False
+
+    monkeypatch.setattr(bh.HomeController, "_at_bottom", at_bottom)
+    return bh
+
+
+def test_a_stop_after_the_homings_back_off_gives_no_origin(rig, monkeypatch):
+    """Codex home r1 P1-2: a STOP pressed while the homing ramps down after its back-off ends the run with the stop's
+    zero and the lift settles -- that is no origin (ended_early), whatever the board's end reason."""
+    _homing_by_time(monkeypatch)
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: c.run is not None and c.run.home_ctl is not None and c.run.home_ctl.phase == "stop",
+                     8.0)
+    b.send("bench_stop")
+    assert run_until(lambda: b.results, 8.0), b.replies
+    res = b.results[-1]
+    h = res["home"]
+    assert h["bottom_found"] and h["origin_count"] is None and not h["clean_end"], h
+    assert h["outcome"] == "ended_early" and res["aborted"] is not None, (h, res["aborted"])
+
+
+def test_a_homing_turns_round_on_the_board_without_a_zero_and_reports_its_figures(rig, monkeypatch):
+    """2026-12-03: the lift homing on the model -- a KTH measuring duty run on H, the duty from the host's loop: down,
+    round through the smallest step to the other sign (the board takes either sign on a run with no stop), up, and the
+    end zero; never a zero in between. The model's lift draws no current and has no floor, so the bottom is judged
+    here by time alone (a stand-in for the count standing still with the current up)."""
+    bh = _homing_by_time(monkeypatch)
+    c, b, run_until = rig(*HOME_KTH)
+    rid = b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+                 power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    assert b.replies[rid]["t"] == "ack"
+    res = b.results[-1]
+    assert res["kind"] == "home" and res["closed"] == "ended" and res["cleanup_confirmed"], res
+    assert res["stop_reason"] == "end_zero" and res["start"] == "accepted", res
+    h = res["home"]
+    assert h["bottom_found"] and h["backoff_end_count"] is not None and h["phase"] == "stop", h
+    # the model's lift stays where it stops: the rest settles, the origin is that count (Codex home r1)
+    assert res["rest"]["result"] == "settled_at_100hz", res["rest"]
+    assert h["outcome"] == "homed" and h["clean_end"] and h["origin_count"] == res["rest"]["cumulative"], h
+    assert h["settings"]["cap"] == bh.CAP_DEFAULT
+    assert res["current_limit_a"] == bh.ILIM_DEFAULT_A
+    rows = record_rows(res)
+    pairs = [r for r in rows if r.get("t") == "bench_pair" and r.get("run_id") == res["run_id"]]
+    assert pairs and all(p_["source"] == 1 for p_ in pairs)  # a KTH measuring run
+    assert any(r.get("t") == "home_settings" for r in rows) and any(r.get("t") == "home" for r in rows)
+    cmds = [r for r in rows if r.get("t") == "written" and r.get("kind") == "COMMISSION"]
+    first = next(i for i, r in enumerate(cmds) if r.get("duty_e4"))
+    first_zero = next(i for i in range(first, len(cmds)) if not cmds[i].get("duty_e4"))
+    assert all(not r.get("duty_e4") for r in cmds[first_zero:])  # no zero before the end zero, none after it
+    nonzero = cmds[first:first_zero]
+    assert all(abs(r["duty_e4"]) <= 600 for r in nonzero)
+    assert nonzero[0]["duty_e4"] < 0 and nonzero[-1]["duty_e4"] > 0  # down first, up at the end
+    for a, b_ in zip(nonzero, nonzero[1:]):
+        dt = (b_["host_ns"] - a["host_ns"]) / 1e9
+        assert abs(b_["duty_e4"] - a["duty_e4"]) <= 0.5 * max(dt, 0.02) * 10000 + 2, (a, b_)
+        if a["duty_e4"] * b_["duty_e4"] < 0:
+            assert abs(a["duty_e4"]) == 1 and abs(b_["duty_e4"]) == 1, (a, b_)  # round through the smallest step
+    # the board took every command: no refusal echoed while driving
+    refusals = [r for r in rows if r.get("t") == "state" and r.get("reject_reason") not in (None, "NONE")]
+    assert not refusals, refusals[:3]
+
+
+def test_a_homing_the_host_ends_by_its_time_gives_no_origin(rig, monkeypatch):
+    """Codex home r2 P1-2: backed off but the host never saw its finish (the last smallest step's pair lost, here
+    ``finished`` held false) -- the host's own time ends it with a clean-looking end zero on the board; still no
+    origin, because the host did not end it on its finish."""
+    bh = _homing_by_time(monkeypatch)
+    monkeypatch.setattr(bh.HomeController, "finished", property(lambda self: False))
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=3.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    res = b.results[-1]
+    h = res["home"]
+    assert h["bottom_found"] and h["backoff_end_count"] is not None, h
+    assert not h["host_finished"] and not h["clean_end"] and h["origin_count"] is None, h
+    assert h["outcome"] == "ended_early", h
+
+
+def test_a_0x0000_while_the_homing_rests_gives_no_origin(rig, monkeypatch):
+    """Codex home r3 P1: after the host's finish, one 0x0000 pair of this arming (the braking or the rest) may hide a
+    turn the board re-anchored across: the origin's continuity watch runs on to the rest's end -- no origin."""
+    _homing_by_time(monkeypatch)
+    orig = bench_console.BenchConsole._on_pair
+    hit = []
+
+    def on_pair(self, st, bst, received_ns):
+        r = self.run
+        if r is not None and r.home_ctl is not None and r.home_ctl.host_finished and not hit:
+            hit.append(True)
+            bst = dataclasses.replace(bst, raw_angle=0)
+        return orig(self, st, bst, received_ns)
+
+    monkeypatch.setattr(bench_console.BenchConsole, "_on_pair", on_pair)
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    res = b.results[-1]
+    h = res["home"]
+    assert hit and h["host_finished"] and h["continuity_lost"], h
+    assert h["origin_count"] is None and h["outcome"] == "count_lost", h
+
+
+def test_a_window_out_in_the_homings_finishing_cycle_gives_no_clean_end(rig, monkeypatch):
+    """Codex home r3 P2: the window's way out read in the same cycle as the finish goes first -- a window stop, not
+    the host's finish."""
+    _homing_by_time(monkeypatch)
+    orig = bench_console.BenchConsole._window_out
+
+    def window_out(r, states):
+        if r.ask.kind == "home" and r.home_ctl is not None and r.home_ctl.finished:
+            return 0.21
+        return orig(r, states)
+
+    monkeypatch.setattr(bench_console.BenchConsole, "_window_out", staticmethod(window_out))
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    res = b.results[-1]
+    h = res["home"]
+    assert not h["host_finished"] and not h["clean_end"] and h["origin_count"] is None, h
+
+
+def test_pairs_lost_while_the_homing_rests_give_no_origin(rig, monkeypatch):
+    """Codex home r4 P1: pairs lost on the link after the finish (100 ms of them here) may have carried a 0x0000
+    stretch the board re-anchored across: the board-time gap gives no origin, whatever the rest shows later."""
+    _homing_by_time(monkeypatch)
+    orig = bench_console.BenchConsole._on_pair
+    gap = {}
+
+    def on_pair(self, st, bst, received_ns):
+        r = self.run
+        if r is not None and r.home_ctl is not None and r.home_ctl.host_finished:
+            t0 = gap.setdefault("t0", st.mcu_time_us)
+            if t0 < st.mcu_time_us <= t0 + 100_000:
+                gap["dropped"] = gap.get("dropped", 0) + 1
+                return None  # lost on the link
+        return orig(self, st, bst, received_ns)
+
+    monkeypatch.setattr(bench_console.BenchConsole, "_on_pair", on_pair)
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    res = b.results[-1]
+    h = res["home"]
+    assert gap.get("dropped", 0) >= 5 and h["host_finished"] and h["continuity_lost"], (gap, h)
+    assert h["origin_count"] is None and h["outcome"] == "count_lost", h
+
+
+def test_the_rests_last_pairs_lost_give_no_origin(rig, monkeypatch):
+    """Codex home r5 P1: the rest's last 100 ms of pairs lost on the link -- the lift may have sunk in them: the
+    close is more than the watch's gap after the last pair received, no origin."""
+    _homing_by_time(monkeypatch)
+    orig = bench_console.BenchConsole._on_pair
+    dropped = []
+
+    def on_pair(self, st, bst, received_ns):
+        r = self.run
+        if (r is not None and r.ask.kind == "home" and r.phase == "rest" and r.rest_until_ns is not None
+                and received_ns >= r.rest_until_ns - 100_000_000):
+            dropped.append(received_ns)
+            return None  # lost on the link
+        return orig(self, st, bst, received_ns)
+
+    monkeypatch.setattr(bench_console.BenchConsole, "_on_pair", on_pair)
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    h = b.results[-1]["home"]
+    assert len(dropped) >= 5 and h["host_finished"] and h["continuity_lost"], (len(dropped), h)
+    assert h["origin_count"] is None and h["outcome"] == "count_lost", h
+
+
+def test_the_rests_last_pairs_late_on_the_link_give_no_origin(rig, monkeypatch):
+    """Codex home r6-r7 P1: the rest's last 100 ms of pairs delivered only after the close (here: held back and never
+    passed on) -- the pairs seen do not span the observation in board time: no origin."""
+    _homing_by_time(monkeypatch)
+    orig = bench_console.BenchConsole._on_pair
+    held = []
+
+    def on_pair(self, st, bst, received_ns):
+        r = self.run
+        if r is not None and r.ask.kind == "home" and r.phase == "rest" and r.home_ctl is not None:
+            t0 = r.home_ctl._rest_t0
+            if t0 is not None and st.mcu_time_us - t0 > 480_000:
+                held.append(st.mcu_time_us)
+                return None
+        return orig(self, st, bst, received_ns)
+
+    monkeypatch.setattr(bench_console.BenchConsole, "_on_pair", on_pair)
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    h = b.results[-1]["home"]
+    assert held and h["host_finished"] and h["continuity_lost"], (len(held), h)
+    assert h["origin_count"] is None, h
