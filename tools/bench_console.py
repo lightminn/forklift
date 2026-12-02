@@ -410,7 +410,7 @@ def _speed_fields(msg: dict, axis: int, cap) -> dict:
         else:
             gains[key] = float(v)
     cap = bsp.CAP_DEFAULT if cap is None else abs(float(cap))
-    if not 0 < cap <= bsp.CAP_MAX:
+    if not 0 < cap <= bsp.CAP_MAX or round(cap * 10000) < 1:  # at least 0.0001 on the wire (Codex speed r1 P2)
         raise Refused(f"duty: a speed run's cap, more than 0 and at most {bsp.CAP_MAX}")
     try:
         cpr = bringup._mt_units(axis).motor_cpr
@@ -599,6 +599,7 @@ class Run:
     peak_current_ma: list = field(default_factory=lambda: [0, 0, 0, 0])
     heat_rows: list = field(default_factory=list)  # bench14: this arming's STATEs, for the heat summary
     speed_ctl: object = None  # a speed run's controller (bench_speed.SpeedController), from its first command
+    speed_lost_ns: int | None = None  # since when the run wheel's count has been lost or stale
     # B2 (plan 4.4 decision 3)
     pairs: list = field(default_factory=list)  # (mcu_time_us, Mode, BenchState) of every pair while the run is on
     idents: list = field(default_factory=list)  # (boot_id, arm_gen) of each
@@ -1002,7 +1003,8 @@ class BenchConsole:
             return False
         if f.kind in ("COMMISSION", "BENCH_HOLD") and f.generation != self.host.auth_epoch:
             return False
-        if f.kind == "BENCH_HOLD" or (f.kind == "COMMISSION" and f.nonzero and r.ask.kind in ("hold", "distance")):
+        if f.kind == "BENCH_HOLD" or (f.kind == "COMMISSION" and f.nonzero
+                                      and r.ask.kind in ("hold", "distance", "speed")):
             # the one-shot first frame alone in 'first', the renewals in 'drive', none from T - HANDOVER on
             # (plan 4.4 decision 3; the CLI's gate, round 1 P1-1)
             if r.send_until_ns is not None and now >= r.send_until_ns:
@@ -1291,7 +1293,7 @@ class BenchConsole:
                 why = st.reject_reason.name if st is not None else None
                 self._refuse(r, "drivers_not_ready_after_set" if taken else f"bench_set_not_taken:{why}", now)
             return
-        self._emit(r, {"t": "bench_set_sent", "seq": r.set_seq, "run_id": r.run_id,
+        self._emit(r, {"t": "bench_set_sent", "seq": r.set_seq, "run_id": r.run_id, "source": r.ask.bench.source,
                        "bypass": list(r.ask.bench.names), "duty_max_e4": list(r.ask.bench.duty_max_e4()),
                        "time_ms": list(r.ask.bench.time_ms()), "overrides": r.ask.bench.overrides()})
         if r.ask.kind == "hold":
@@ -1361,8 +1363,8 @@ class BenchConsole:
         r.drive_end_ns = now + int(r.ask.run.seconds * 1e9)  # T, fixed once (plan 4.4)
         r.send_until_ns = r.drive_end_ns - int(bringup.HANDOVER_S * 1e9)
         r.faults_at_drive = int(st.fault_flags)
-        if r.ask.kind in ("hold", "distance"):
-            self._send_first(r, now)
+        if r.ask.kind in ("hold", "distance", "speed"):
+            self._send_first(r, now)  # a speed run's first command is classified too (Codex speed r1 P2)
         else:
             self._phase(r, "drive", now)
 
@@ -1458,6 +1460,20 @@ class BenchConsole:
         a = r.ask
         if a.kind == "speed":
             self._speed_samples(r, states)
+            c = r.speed_ctl
+            st0 = self.host.state
+            lost = c is not None and c.rps is not None and (
+                self._speed_count_fault(r) or c.stale(None if st0 is None else st0.mcu_time_us / 1e6))
+            if lost:
+                r.speed_lost_ns = r.speed_lost_ns or now
+            else:
+                r.speed_lost_ns = None
+            why = c.fault if c is not None else None
+            if why is None and r.speed_lost_ns is not None and now - r.speed_lost_ns >= int(0.3 * 1e9):
+                why = "speed_feedback_lost"  # the count gone for 0.3 s: the duty was held, now the run ends
+            if why is not None:
+                self._enter_stop(r, why, now)
+                return
         v = self._window_out(r, self._driving(r, states))
         if a.kind in ("hold", "distance") and self._ended_by_board(r):
             if v is not None:
@@ -1499,6 +1515,15 @@ class BenchConsole:
                                               count_sign=s["count_sign"])
         return r.speed_ctl
 
+    def _speed_count_fault(self, r: "Run") -> bool:
+        """The run wheel's count is not to be trusted: a gap or a jump newly reported on it since the drive began."""
+        st = self.host.state
+        if st is None:
+            return True
+        jump = FaultFlag.ENCODER_JUMP_L if r.ask.axis == 0 else FaultFlag.ENCODER_JUMP_R
+        bits = int(FaultFlag.ENCODER_GAP | jump) & ~r.faults_at_drive
+        return bool(int(st.fault_flags) & bits)
+
     def _speed_samples(self, r: "Run", states: list) -> None:
         """This arming's STATEs to the speed loop: the board's time and the run wheel's accumulated count."""
         c = self._speed_ctl(r)
@@ -1511,10 +1536,13 @@ class BenchConsole:
             # the speed loop's duty (2026-12-02), never 0 before the run's end zero: a zero COMMISSION ends the run
             until = r.send_until_ns if r.send_until_ns is not None else now
             c = self._speed_ctl(r)
-            duty = c.step(now / 1e9, (until - now) / 1e9)
+            st = self.host.state
+            ok = not c.stale(None if st is None else st.mcu_time_us / 1e6) and not self._speed_count_fault(r)
+            duty = c.step(now / 1e9, (until - now) / 1e9, feedback_ok=ok)
             try:  # every loop step in the record, for the fit (tools/bench_speed_fit.py) and the result
                 self._emit(r, {"t": "speed", "host_ns": now, "target_rps": c.target_rps,
-                               "rps": None if c.rps is None else round(c.rps, 3), "duty": round(duty, 5)})
+                               "rps": None if c.rps is None else round(c.rps, 3), "duty": round(duty, 5),
+                               "duty_e4": int(round(duty * 10000)) or c.dir, "feedback_ok": ok})
             except RecordError:
                 pass  # the row is lost; the run's own record error is judged where every row is
             e4 = int(round(duty * 10000))

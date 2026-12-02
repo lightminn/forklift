@@ -219,8 +219,10 @@ export function runFields(form) {
     : num(kind === "hold" ? form.hold_cap : (form.duty === "" || form.duty === undefined
       ? RUN_DEFAULTS.duty : form.duty));
   const seconds = num(form.seconds === "" || form.seconds === undefined ? RUN_DEFAULTS.seconds : form.seconds);
+  if (form.mode === "speed" && kind !== "speed") problems.push("speed_not_open"); // never a duty run instead
   if (kind === "speed") {
-    if (duty === null || Number.isNaN(duty) || duty <= 0 || duty > SPEED_CAP_MAX) problems.push("speed_cap");
+    if (duty === null || Number.isNaN(duty) || duty <= 0 || duty > SPEED_CAP_MAX
+      || pyRound(duty * 10000) < 1) problems.push("speed_cap");
   } else if ((duty === null && kind !== "hold") || Number.isNaN(duty)) {
     problems.push(kind === "hold" ? "hold_cap" : "duty");
   }

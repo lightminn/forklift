@@ -26,6 +26,20 @@ WINDOW_S = 0.1  # the speed's slope window (10 STATEs)
 SETTLE_BAND = 0.05  # within 5 % of the target (at least SETTLE_MIN_RPS) ...
 SETTLE_MIN_RPS = 0.5
 SETTLE_HOLD_S = 0.5  # ... for this long, and to the end of the steady part: settled
+STEP_DT_MAX = 0.02  # a step after a host pause moves the duty by at most two send periods' slope (Codex r1 P1)
+END_MARGIN_S = 0.15  # the ramp down reaches 0 this long before the end (a pause there must not cut from a duty)
+STALE_S = 0.1  # no new count sample for this long (board time): the speed is not known
+# the feedback checks that end a speed run (Codex r1 P1: a lost or wrong count must never raise the duty)
+NO_MOTION_DUTY = 0.08  # at or above this duty ...
+NO_MOTION_RPS = 0.5  # ... a speed below this ...
+NO_MOTION_S = 1.0  # ... for this long: the wheel is not turning (stalled, or no count)
+WRONG_WAY_S = 0.3  # the speed against the target's sign, past max(2 rev/s, 20 % of the target), this long
+
+
+def counts_diff(a: int, b: int) -> int:
+    """a - b of two 32-bit wheel counts as a signed difference (the count wraps)."""
+    d = (int(a) - int(b)) & 0xFFFFFFFF
+    return d - (1 << 32) if d >= 1 << 31 else d
 
 
 @dataclass
@@ -44,6 +58,10 @@ class SpeedController:
     rps: float | None = None
     log: list = field(default_factory=list)  # (t_s, rps, duty) at each duty step
     ramp_from_s: float | None = None  # when the end's ramp down began (the steady part ends there)
+    _sample_t: float | None = None  # board time of the newest sample
+    _no_motion_s: float = 0.0
+    _wrong_way_s: float = 0.0
+    fault: str | None = None  # why the run must end: no_motion / wrong_way (the caller ends it)
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.target_rps) and self.target_rps != 0):
@@ -63,36 +81,61 @@ class SpeedController:
         if self._samples and t <= self._samples[-1][0]:
             return
         self._samples.append((t, int(count)))
+        self._sample_t = t
         while len(self._samples) > 2 and t - self._samples[1][0] >= self.window_s:
             self._samples.pop(0)
         t0, c0 = self._samples[0]
         if t - t0 >= self.window_s * 0.5:
-            self.rps = self.count_sign * (count - c0) / self.cpr / (t - t0)
+            self.rps = self.count_sign * counts_diff(count, c0) / self.cpr / (t - t0)
 
-    def step(self, now_s: float, remaining_s: float) -> float:
-        """The duty to send now (signed), ``remaining_s`` before the run's end: PI, anti-windup, slew, ramp-down."""
+    def stale(self, board_now_s: float | None) -> bool:
+        """No speed, or no new sample for STALE_S of board time (``board_now_s``: the newest STATE's time)."""
+        if self.rps is None or self._sample_t is None:
+            return True
+        return board_now_s is not None and board_now_s - self._sample_t > STALE_S
+
+    def step(self, now_s: float, remaining_s: float, feedback_ok: bool = True) -> float:
+        """The duty to send now (signed), ``remaining_s`` before the run's end: PI with anti-windup against the
+        output actually allowed (cap, slope, end ramp), at most STEP_DT_MAX of slope after a pause, down to 0
+        END_MARGIN_S before the end. Without valid feedback the output is held (never raised) and nothing integrates."""
         dt = 0.0 if self._last_s is None else max(0.0, now_s - self._last_s)
         self._last_s = now_s
-        e = self.target_rps - (self.rps if self.rps is not None else 0.0)
-        p = self.kp * e * self.dir  # on the target's side
-        trial_i = self._integral + e * dt * self.dir
-        want = p + self.ki * trial_i
-        held = want > self.cap or want < 0.0
-        if not held or (want > self.cap and e * self.dir < 0) or (want < 0 and e * self.dir > 0):
-            self._integral = trial_i  # integrate unless that drives further into a held output
-        if self.ki > 0:
-            self._integral = min(max(self._integral, 0.0), self.cap / self.ki)
-        want = min(max(p + self.ki * self._integral, 0.0), self.cap)
-        end_cap = max(0.0, remaining_s) * SLEW  # down to 0 at the end, at the slope
-        if end_cap < max(want, self._u) and self.ramp_from_s is None:
+        dt_c = min(dt, STEP_DT_MAX)
+        lo = max(0.0, self._u - SLEW * dt_c)
+        end_cap = max(0.0, remaining_s - END_MARGIN_S) * SLEW
+        hi = max(lo, min(self.cap, self._u + SLEW * dt_c, end_cap))
+        if end_cap < self._u and self.ramp_from_s is None:
             self.ramp_from_s = now_s
-        want = min(want, end_cap)
-        step = SLEW * dt
-        mag = min(max(want, self._u - step), self._u + step)
+        if not feedback_ok or self.rps is None:
+            mag = min(self._u, hi)  # held, or brought down by the end ramp
+            if end_cap < self._u:
+                mag = max(lo, min(self._u, end_cap))
+        else:
+            e = self.target_rps - self.rps
+            ed = e * self.dir  # positive: too slow
+            p = self.kp * ed
+            held = p + self.ki * self._integral  # the output before this step's integral
+            if not ((held >= hi and ed > 0) or (held <= lo and ed < 0)):
+                self._integral += ed * dt_c  # never integrate further into an output already at its limit
+            if self.ki > 0:
+                self._integral = min(max(self._integral, 0.0), self.cap / self.ki)
+            mag = min(max(p + self.ki * self._integral, lo), hi)
+            self._watch(dt, ed)
         self._u = mag
         duty = self.dir * mag
         self.log.append((now_s, self.rps, duty))
         return duty
+
+    def _watch(self, dt: float, ed: float) -> None:
+        """The feedback checks: a duty with no motion, or motion against the target (a wrong count sign)."""
+        moving = abs(self.rps) >= NO_MOTION_RPS
+        self._no_motion_s = self._no_motion_s + dt if self._u >= NO_MOTION_DUTY and not moving else 0.0
+        against = self.rps * self.dir < -max(2.0, 0.2 * abs(self.target_rps))
+        self._wrong_way_s = self._wrong_way_s + dt if against else 0.0
+        if self._no_motion_s >= NO_MOTION_S:
+            self.fault = self.fault or "speed_no_motion"
+        if self._wrong_way_s >= WRONG_WAY_S:
+            self.fault = self.fault or "speed_wrong_way"
 
 
 def summary_of(c: SpeedController) -> dict | None:
@@ -121,6 +164,10 @@ def speed_summary(log: list, target_rps: float, steady_end_s: float | None = Non
     after = [r for t, r in steady if settle is not None and t >= settle]
     if not after:
         after = [r for t, r in steady[len(steady) // 2:]]  # not settled: the second half, for what it is
+    if not after:
+        return {"target_rps": target_rps, "settled": False, "settle_s": None, "band_rps": round(band, 3),
+                "mean_rps": None, "std_rps": None, "error_rps": None, "error_pct": None, "samples": 0,
+                "peak_duty": round(max(abs(d) for _, _, d in log), 4)}
     mean = sum(after) / len(after)
     std = math.sqrt(sum((r - mean) ** 2 for r in after) / len(after)) if after else None
     return {"target_rps": target_rps, "settled": settle is not None,

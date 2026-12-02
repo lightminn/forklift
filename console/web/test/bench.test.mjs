@@ -1058,6 +1058,10 @@ test("a speed run goes out with its target, cap and gains and refuses what the l
   // KTH axes and a wheel on source none stay duty runs
   assert.equal(runKind({ ...base, axis: "M", source: "kth" }), "duty");
   assert.equal(runKind({ ...base, source: "none" }), "duty");
+  // a speed run picked where it cannot run never goes out as a duty run with an old duty (Codex speed r1 P1)
+  assert.ok(runFields({ ...base, axis: "M", source: "kth", duty: "0.8" }).problems.includes("speed_not_open"));
+  assert.ok(runFields({ ...base, source: "none", duty: "0.8" }).problems.includes("speed_not_open"));
+  assert.ok(runFields({ ...base, speed_cap: "0.00001" }).problems.includes("speed_cap"));
   assert.equal(timeSlot("speed"), "speed");
   assert.equal(SPEED_SECONDS_DEFAULT, "10");
   assert.equal(speedLine({ target_rps: 30, rps: 29.46, duty: 0.1234 }), "목표 30.0 rev/s · 측정 29.5 rev/s · 듀티 0.123");

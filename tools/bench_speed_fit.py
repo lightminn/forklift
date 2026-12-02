@@ -48,7 +48,9 @@ def fit(rows: list[tuple[float, float, int]], cpr: int) -> dict | None:
         if t1 - t0 > 0.05:  # a hole: no speed across it
             v.append(None)
             continue
-        v.append(((c1 - c0) / cpr / (t1 - t0), u0, t1 - t0))
+        d = (c1 - c0) & 0xFFFFFFFF  # the 32-bit wheel count wraps
+        d = d - (1 << 32) if d >= 1 << 31 else d
+        v.append((d / cpr / (t1 - t0), u0, t1 - t0))
     pts = [(v[k][0], v[k][1], v[k + 1][0], v[k][2]) for k in range(len(v) - 1)
            if v[k] is not None and v[k + 1] is not None and v[k][1] != 0.0]
     if len(pts) < 20:
@@ -89,6 +91,10 @@ def main(argv=None) -> int:
     ap.add_argument("--cpr", type=int, default=4096, help="MT counts per motor shaft turn (vehicle.yaml: 4096)")
     ap.add_argument("--lam", type=float, default=None, help="closed-loop time constant, s")
     a = ap.parse_args(argv)
+    if a.cpr < 1:
+        ap.error("--cpr: a positive whole number")
+    if a.lam is not None and not (math.isfinite(a.lam) and a.lam > 0):
+        ap.error("--lam: a positive number of seconds")
     axis_name = a.axis
     if axis_name is None:
         f = a.run / "run.jsonl" if a.run.is_dir() else a.run

@@ -684,7 +684,19 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
         } else {
             uint32_t dt_us = t32 - wheel_enc_last_us(e);
             bool drop = false;
-            if (dt_us > c->enc_gap_max_us) {
+            bool jump_bypassed = false;
+            uint32_t gap_us = c->enc_gap_max_us;
+#if defined(FW_CORE_BENCH)
+            /* bench15: the run wheel (L or R) is not bounded by the plausibility check (DRIVE_BENCH_WHEEL_JUMP); its
+               reads must then come within DRIVE_BENCH_WHEEL_FOLD_US, or a 16-bit step could fold back unseen at the
+               sensor's rated speed (Codex bench15 r1 P2) */
+            jump_bypassed = bench_bypassed(d, DRIVE_BENCH_WHEEL_JUMP) &&
+                            (d->run_axis == DRIVE_CH_L || d->run_axis == DRIVE_CH_R) && mt_wheel(d->run_axis) == i;
+            if (jump_bypassed && gap_us > DRIVE_BENCH_WHEEL_FOLD_US) {
+                gap_us = DRIVE_BENCH_WHEEL_FOLD_US;
+            }
+#endif
+            if (dt_us > gap_us) {
                 if (!d->wheel_grace[i]) {
                     loss |= DRIVE_FAULT_ENCODER_GAP;
                 }
@@ -696,11 +708,6 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
                               (float)c->wheel[i].counts_per_rev / TWO_PI_F +
                           1.0f;
             int32_t step = wheel_enc_step(e, &c->wheel[i], hw);
-            bool jump_bypassed = false;
-#if defined(FW_CORE_BENCH)
-            /* bench15: the run wheel's speed is not bounded by the plausibility check (DRIVE_BENCH_WHEEL_JUMP) */
-            jump_bypassed = bench_bypassed(d, DRIVE_BENCH_WHEEL_JUMP) && mt_wheel(d->run_axis) == i;
-#endif
             if (!drop && !jump_bypassed && fabsf((float)step) > limit) {
                 loss |= DRIVE_FAULT_ENCODER_JUMP(i);
                 drop = true;
@@ -1954,7 +1961,8 @@ static uint8_t bench_set_check(const drive *d, const link_bench_set *b)
     if (b->run_id == 0 || (b->mode != DRIVE_BENCH_MODE_DUTY && b->mode != DRIVE_BENCH_MODE_HOLD) ||
         b->axis >= DRIVE_CH_COUNT ||
         (b->count_sign != 1 && b->count_sign != -1) || (b->bypass & ~DRIVE_BENCH_KNOWN) != 0 ||
-        (b->drv_cfg & ~DRIVE_BENCH_DRV_KNOWN) != 0) {
+        (b->drv_cfg & ~DRIVE_BENCH_DRV_KNOWN) != 0 ||
+        ((b->bypass & DRIVE_BENCH_WHEEL_JUMP) != 0u && b->axis != DRIVE_CH_L && b->axis != DRIVE_CH_R)) {
         return DRIVE_REJECT_BAD_VALUE;
     }
     /* the source and axis pairs (bench8, plan 4.5 decision 3): KTH on M or H, MT on L or R */

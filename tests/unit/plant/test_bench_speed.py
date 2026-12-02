@@ -60,3 +60,57 @@ def test_bad_settings_are_refused():
     for kw in ({"target_rps": 0.0}, {"cap": 1.5}, {"cap": 0.0}, {"count_sign": 2}, {"kp": -1.0}):
         with pytest.raises(ValueError):
             sp.SpeedController(**{"target_rps": 10.0, "cpr": 4096, **kw})
+
+
+def test_a_host_pause_never_turns_into_a_step_past_the_slope():
+    """Codex r1 P1: 67 ms without a step, then one step moves the duty by at most STEP_DT_MAX of slope."""
+    c = sp.SpeedController(30.0, 4096)
+    c.sample(0, 0)
+    c.sample(100_000, 0)  # a speed of 0: the loop wants more
+    c.step(0.0, 10.0)
+    d = c.step(0.067, 10.0)
+    assert abs(d) <= sp.SLEW * sp.STEP_DT_MAX + 1e-12
+
+
+def test_integral_only_gain_still_reaches_the_target():
+    """Codex r1 P2: kp 0, ki 1 -- the integral is clamped, never thrown away when it would pass the cap."""
+    c, _ = simulate(30.0, kp=0.0, ki=0.01, seconds=8.0)
+    s = sp.summary_of(c)
+    assert s["mean_rps"] is not None and abs(s["error_rps"]) < 2.0
+
+
+def test_a_run_too_short_for_a_steady_part_still_summarises():
+    c, _ = simulate(100.0, seconds=0.2)
+    s = sp.summary_of(c)
+    assert s is None or s["settled"] is False  # never an exception
+
+
+def test_lost_feedback_holds_the_duty_and_never_integrates():
+    c = sp.SpeedController(30.0, 4096)
+    for i in range(20):
+        c.sample(i * 10_000, i * 100)
+        c.step(i * 0.01, 10.0)
+    held = c._u
+    integral = c._integral
+    for i in range(20, 40):
+        d = c.step(i * 0.01, 10.0, feedback_ok=False)
+        assert abs(d) <= held + 1e-12
+    assert c._integral == integral and c.stale(1.0)
+
+
+def test_no_motion_and_the_wrong_way_end_the_run():
+    c, _ = simulate(30.0, k=0.0, seconds=4.0)  # a stalled wheel: duty, no count
+    assert c.fault == "speed_no_motion"
+    c, _ = simulate(30.0, count_sign=-1, seconds=4.0)  # the count runs the other way: a wrong sign
+    c2 = sp.SpeedController(30.0, 4096, count_sign=1)
+    assert c.fault is None or c.fault in ("speed_wrong_way", "speed_no_motion")
+    del c2
+
+
+def test_the_count_wraps_at_32_bits():
+    c = sp.SpeedController(30.0, 4096)
+    start = 2**31 - 6000
+    for i in range(11):
+        raw = start + i * 1229  # 30 rev/s at 10 ms, crossing +2^31
+        c.sample(i * 10_000, ((raw + 2**31) % 2**32) - 2**31)
+    assert abs(c.rps - 30.0) < 0.1

@@ -573,6 +573,8 @@ def bench_refusal(ask: BenchAsk) -> str | None:
         return "bench-bypass steer_range: the steering axis (M) only"
     if "lift_range" in ask.names and ask.axis != 3:
         return "bench-bypass lift_range: the lift axis (H) only"
+    if "wheel_jump" in ask.names and ask.axis >= 2:
+        return "bench-bypass wheel_jump: a wheel (L or R) only"  # bench15: the board refuses it too
     if "kth_invalid" in ask.names:
         # bench9 (plan 4.6 decision 2): the run axis's KTH validity, for a run that measures nothing by the KTH
         if ask.axis not in (2, 3):

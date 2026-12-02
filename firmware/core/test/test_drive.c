@@ -4500,6 +4500,32 @@ static void bench_wheel_jump_bit_counts_fast_steps(void)
     wstep(1, 3000); /* the other wheel: still a jump */
     tick();
     CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(1));
+    /* the run wheel's reads must come within 8 ms with the bit: a later one is a gap, never a folded step */
+    tick();
+    in.now_us += 9000;
+    wstep(0, 40000);
+    tick();
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP);
+    /* R with the bit: R counts fast, L keeps its bound */
+    boot_with(mod_bench);
+    ticks(3);
+    CHECK(bench_arm_run(188, DRIVE_CH_R, DRIVE_BENCH_WHEEL_JUMP));
+    cml(DRIVE_CH_R, 0);
+    uint32_t r0 = d.wheel[1].count;
+    wstep(1, 3000);
+    tick();
+    CHECK_EQ_U(d.wheel[1].count, r0 + 3000u);
+    CHECK(!(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(1)));
+    wstep(0, 3000);
+    tick();
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0));
+    /* M or H with the bit: refused */
+    boot_with(mod_bench);
+    ticks(3);
+    link_bench_set m = bench_defaults(189, DRIVE_CH_M);
+    m.bypass = DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_WHEEL_JUMP;
+    send(bench_set_msg(10, m));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
     /* without the bit: dropped and reported */
     boot_with(mod_bench);
     ticks(3);

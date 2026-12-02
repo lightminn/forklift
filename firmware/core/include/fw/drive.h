@@ -87,6 +87,8 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
    duty 0.74 and up; the MT6701 is rated to 30,000 rpm and the 16-bit step unwraps to 32767 counts a tick. A gap still
    counts, and the other images keep the bound */
 #define DRIVE_BENCH_WHEEL_JUMP (1u << 6)
+/* with it, a read later than this is a gap: 32767 counts fold in 16 ms at the MT6701's rated 500 rev/s (4096/rev) */
+#define DRIVE_BENCH_WHEEL_FOLD_US 8000u
 #define DRIVE_BENCH_KNOWN                                                                                \
     (DRIVE_BENCH_STEER_RANGE | DRIVE_BENCH_LIFT_RANGE | DRIVE_BENCH_KTH_INVALID | DRIVE_BENCH_PROGRESS_WATCH | \
      DRIVE_BENCH_KTH_ZERO | DRIVE_BENCH_DRIVER_FAULT | DRIVE_BENCH_WHEEL_JUMP)

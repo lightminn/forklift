@@ -483,6 +483,7 @@ export const BENCH_TEXT = {
   startWords: { accepted: "받아들임", confirmed_by_result: "보드 결과로 확인", unconfirmed: "확인 못 함",
     no_drive_confirmed: "구동 안 함" },
   problems: { speed_rps: "목표 rev/s 를 0 이 아닌 숫자로(부호가 방향)", speed_cap: "듀티 상한은 0 보다 크고 1.0 이하로",
+    speed_not_open: "속도 유지는 바퀴(L·R)의 MT 원천에서만 됩니다 — 축·원천을 바꾸거나 모드를 바꾸세요",
     speed_kp: "속도 kp 는 0 이상의 숫자로", speed_ki: "속도 ki 는 0 이상의 숫자로",
     ramp_s: "올림·내림 시간은 0 이상의 숫자로", count_sign: "센서 방향(+1 / −1)을 고르세요", hold_target: "위치 유지 목표를 고르세요",
     hold_value: "목표 값(정수 카운트)을 넣으세요", hold_cap: "출력 상한은 숫자로", hold_deadband: "허용 오차는 정수 카운트로",
