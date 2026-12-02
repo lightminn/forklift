@@ -110,6 +110,10 @@ class HomeController:
     bottom_window_a: float | None = None  # the still window's mean current at the judgement
     limited: bool = False  # the board's current limit held the output on the newest pair (BENCH_STATE bit 6)
     limit: float | None = None  # the duty the board gave then
+    # the run axis's duty in this arming's newest STATE (e4; the core's taken command): the turn-round and the end wait
+    # until the board shows the smallest step on the old side, not only until it was queued (Codex home r1 P2-1)
+    board_duty_e4: int | None = None
+    count_invalid: bool = False  # the newest pair carried no usable count: the output is held (Codex home r1 P2-3)
     _window: list = field(default_factory=list)  # (t_s, count, current_a) of consecutive valid samples
     _t0: float | None = None
     ctl: bsp.SpeedController = field(init=False)
@@ -123,14 +127,25 @@ class HomeController:
         return bsp.SpeedController(sign * self.s.rps, CPR, kp=self.s.kp, ki=self.s.ki, cap=self.s.cap,
                                    count_sign=self.s.count_sign)
 
-    def sample(self, t_us: int, count: int | None, current_a: float, rx_s: float | None = None) -> None:
-        """One pair of this run: the board time, the KTH cumulative count (None when not VALID), the lift's current."""
+    def sample(self, t_us: int, count: int | None, current_a: float, rx_s: float | None = None,
+               raw_zero: bool = False) -> None:
+        """One driving pair of this run: the board time, the KTH cumulative count (None when not VALID or unclean),
+        the lift's current, and whether the pair's raw frame was 0x0000. A 0x0000 frame is counted by the board
+        under the bench's default kth_zero bypass, and a MISO stuck low reads as a count standing still (Codex home
+        r1 P1-1): such a pair is no evidence -- the output is held, the bottom's window starts again, the back-off is
+        not judged on it -- but it does not break the count's continuity (the next non-zero frame re-anchors it). A
+        stuck 0x0000 therefore ends the run as lost feedback. A real stand-still exactly at raw angle 0 (1 in 4096)
+        reads the same and is reported as no bottom."""
         t = t_us / 1e6
-        if count is None:
+        a = abs(float(current_a))  # every driving pair's current counts, a usable count or not (r1 P2-4)
+        self.peak_current_a = a if self.peak_current_a is None else max(self.peak_current_a, a)
+        if count is None or raw_zero:
             self._window = []
-            if self.phase != "down":
+            self.count_invalid = True
+            if count is None and self.phase != "down":
                 self.continuity_lost = True
             return
+        self.count_invalid = False
         self.ctl.sample(t_us, count, rx_s)
         self.count = int(count)
         if self.start_count is None:
@@ -139,8 +154,6 @@ class HomeController:
         if (self.phase == "down" and t - self.start_t <= DIRECTION_S
                 and down * bsp.counts_diff(self.count, self.start_count) < -DIRECTION_COUNTS):
             self.wrong_direction = True
-        a = abs(float(current_a))
-        self.peak_current_a = a if self.peak_current_a is None else max(self.peak_current_a, a)
         if self._window and t - self._window[-1][0] > GAP_S:
             self._window = []
         self._window.append((t, int(count), a))
@@ -159,7 +172,14 @@ class HomeController:
         return False
 
     def stale(self, host_now_s: float) -> bool:
-        return self.ctl.stale(host_now_s)
+        """No usable speed now: none yet (the start holds its first smallest step), the newest pair's count unusable,
+        or no new pair for the speed loop's STALE_S."""
+        return self.count_invalid or self.ctl.stale(host_now_s)
+
+    def _board_at_smallest(self) -> bool:
+        """The board shows the smallest step (or 0) on the side the output stood on: it took the ramp's end."""
+        b = self.board_duty_e4
+        return b is not None and abs(b) <= 1 and b * self._out_dir >= 0
 
     @property
     def dir(self) -> int:
@@ -173,8 +193,8 @@ class HomeController:
 
     @property
     def finished(self) -> bool:
-        """Backed off and ramped down: the caller ends the run (its end zero)."""
-        return self.phase == "stop" and self.ctl._u <= 0.0
+        """Backed off, ramped down and the board showing the smallest step: the caller ends the run (its end zero)."""
+        return self.phase == "stop" and self.ctl._u <= 0.0 and self._board_at_smallest()
 
     def step(self, now_s: float, remaining_s: float, feedback_ok: bool = True) -> float:
         """The duty now (signed, its magnitude 0 .. cap; the caller never sends a 0 before the end)."""
@@ -189,14 +209,14 @@ class HomeController:
             d = self.ctl.step(now_s, 0.0, feedback_ok=feedback_ok)  # the end ramp: down to the smallest step
             self._out_dir = self.ctl.dir
             if self.ctl._u <= 0.0:
-                if remaining_s > bsp.END_MARGIN_S + 0.5:
-                    self.phase = "backoff"
-                    old, self.ctl = self.ctl, self._speed(-self.s.down_sign)  # a fresh PI and wrong-way watch
-                    # the speed window carried over: the new side's loop knows the speed from its first step
-                    self.ctl._samples, self.ctl.rps = list(old._samples), old.rps
-                    self.ctl._sample_t, self.ctl._rx_s = old._sample_t, old._rx_s
-                else:
+                if remaining_s <= bsp.END_MARGIN_S + 0.5:
                     self.phase = "stop"
+                elif self._board_at_smallest():
+                    # the board took the old side's smallest step: now the other side, with a fresh PI, speed window
+                    # and wrong-way watch (no speed from before the turn: Codex home r1 P2-2); its first step is the
+                    # new side's smallest, held until its own speed is known
+                    self.phase = "backoff"
+                    self.ctl = self._speed(-self.s.down_sign)
             return d
         if self.phase == "backoff" and self.count is not None and self.bottom_count is not None:
             up = -self.s.down_sign * self.s.count_sign  # the count's sign going up
@@ -208,11 +228,18 @@ class HomeController:
         self._out_dir = self.ctl.dir
         return self.ctl.step(now_s, remaining_s, feedback_ok=feedback_ok)
 
-    def summary(self, rest_count: int | None = None) -> dict:
-        """The run's homing figures; ``rest_count`` the count the lift settled at after the run (None unconfirmed)."""
+    def summary(self, rest_count: int | None = None, clean_end: bool = True) -> dict:
+        """The run's homing figures; ``rest_count`` the count the lift settled at after the run (None unconfirmed),
+        ``clean_end`` whether the run ended by its own end zero with nothing aborting it (Codex home r1 P1-2: a STOP
+        or an expiry after the back-off gives no origin). A rest less than half the back-off above the bottom (the
+        lift sank back) gives none either."""
         found = self.bottom_count is not None
         backed = self.backoff_end_count is not None
-        origin = rest_count if found and backed and not self.continuity_lost else None
+        up = -self.s.down_sign * self.s.count_sign  # the count's sign going up
+        sank = (found and rest_count is not None
+                and up * bsp.counts_diff(rest_count, self.bottom_count) < self.s.backoff_counts // 2)
+        origin = (rest_count if found and backed and clean_end and not self.continuity_lost and not sank
+                  and not self.wrong_direction else None)
         if self.wrong_direction:
             outcome = "wrong_direction"
         elif not found:
@@ -221,6 +248,10 @@ class HomeController:
             outcome = "backoff_incomplete"
         elif self.continuity_lost:
             outcome = "count_lost"
+        elif not clean_end:
+            outcome = "ended_early"
+        elif sank:
+            outcome = "sank_back"
         elif origin is None:
             outcome = "origin_unconfirmed"
         else:

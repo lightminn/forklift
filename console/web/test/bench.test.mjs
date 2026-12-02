@@ -1109,6 +1109,7 @@ test("a homing goes out with only the settings typed and never as a duty run", a
   assert.equal(r.fields.run_ilim, undefined); // its limit is home.ilim
   assert.equal(r.fields.ramp_s, undefined);
   assert.equal(r.fields.count_sign, 1);
+  assert.equal(r.fields.seconds, 10); // an emptied time: the homing's own 10 s, never the duty runs' 1 s
   const typed = runFields({ ...base, home_down_sign: "1", home_cap: "0.08", home_ilim: "2", home_rps: "1.5",
     home_backoff_turns: "1", home_still_s: "0.5", home_still_counts: "0", home_bottom_a: "0.6" });
   assert.deepEqual(typed.fields.home, { down_sign: 1, cap: 0.08, ilim: 2, rps: 1.5, backoff_turns: 1, still_s: 0.5,
@@ -1131,6 +1132,10 @@ test("a homing goes out with only the settings typed and never as a duty run", a
   assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 2.31, bottom_count: -15,
     bottom_window_a: 0.82, travel_counts: 9000, origin_count: 2040, backoff_counts: 2055, peak_current_a: 1.21 }),
   /^원점 잡음 · 바닥 2\.31 s · 카운트 -15 · 바닥 구간 평균 0\.82 A · 바닥까지 9000 카운트 · 원점 카운트 2040\(바닥에서 2055\) · 최고 전류 1\.21 A$/);
+  assert.match(homeResultLine({ outcome: "origin_unconfirmed", bottom_found: true, bottom_s: 1, bottom_count: 0,
+    bottom_window_a: 0.5, travel_counts: 900, backoff_end_count: 2050, origin_count: null, peak_current_a: 0.6 }),
+  /올림 도달 카운트 2050/);
+  assert.match(homeResultLine({ outcome: "ended_early", bottom_found: false, peak_current_a: 0.1 }), /정상 끝이 아님/);
   assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 0.4, bottom_count: 3,
     bottom_window_a: 0.5, travel_counts: 2, origin_count: 2051, backoff_counts: 2048, peak_current_a: 0.6 }),
   /움직이지 않음/);

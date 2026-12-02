@@ -858,14 +858,18 @@ class BenchConsole:
         r.idents.append((st.boot_id, st.arm_gen, bst.conn_gen, self.rx_conn))
         if r.arm_ident is not None and (st.boot_id, st.arm_gen) == r.arm_ident:
             r.last_pair = bs.pair_of(st, bst)  # this arming's last pair, kept across a reopening (verdict 1)
+            if r.ask.kind == "home" and st.mode == Mode.ARMED:
+                # the board's taken command on the lift, this arming's: the turn-round and the end wait for it
+                self._home_ctl(r).board_duty_e4 = int(st.duty_e4[r.ask.axis])
             if (r.ask.kind == "home" and st.mode == Mode.ARMED and bst.run_id == r.run_id and bst.axis == r.ask.axis
                     and (bst.drive & 0x3) == int(BenchDriveState.DRIVING)):
                 # the homing reads this run's driving pairs only: the KTH count while VALID and whole, the lift's
-                # current from the same pair's STATE (Codex home design P2)
+                # current from the same pair's STATE (Codex home design P2); a 0x0000 frame is no evidence (r1 P1-1)
                 ok = (bst.count_state == int(BenchCountState.VALID)
                       and not int(bst.run_flags) & int(BenchRunFlag.UNCLEAN))
                 self._home_ctl(r).sample(st.mcu_time_us, bst.cumulative if ok else None,
-                                         abs(int(st.current_ma[r.ask.axis])) / 1000.0, received_ns / 1e9)
+                                         abs(int(st.current_ma[r.ask.axis])) / 1000.0, received_ns / 1e9,
+                                         raw_zero=bst.raw_angle == 0)
         if r.arm_written_ns is None and st.mode == Mode.DISARMED:
             r.pre_run_pair_t = st.mcu_time_us  # the last pair before the ARM (the entry window's zero base)
         if r.first_seq is not None and r.bench_start is None:
@@ -2099,9 +2103,14 @@ class BenchConsole:
             # the origin is the count the lift rests at after the run, never the pressed bottom (Codex home design P2)
             rest = out["rest"]
             settled = rest is not None and rest.get("result") == "settled_at_100hz"
+            # the origin needs the run's own clean end too: the board's end zero, nothing aborting or cutting it
+            # (Codex home r1 P1-2: a STOP or an expiry after the back-off settles somewhere, but not as homed)
+            clean = (closed == "ended" and br.get("confirmed") and br.get("stop_reason") == "end_zero"
+                     and r.aborted is None and r.window_stop is None and not r.late_failures)
             c = r.home_ctl
             out["home"] = {**(bh.HomeController(a.home) if c is None else c).summary(
-                rest["cumulative"] if settled else None), "settings": a.home.record()}
+                rest["cumulative"] if settled else None, clean_end=bool(clean)), "clean_end": bool(clean),
+                "settings": a.home.record()}
         if a.kind == "measure" and br.get("confirmed"):
             out["measure"] = bs.measure_verdict(run_flags=br.get("run_flags", 0), distance_ref=br.get("distance_ref", 0),
                                                 cut_position=br.get("cut_position", 0))

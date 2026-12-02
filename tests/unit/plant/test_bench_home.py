@@ -5,14 +5,18 @@ import pytest
 from forklift_core.plant import bench_home as bh
 from forklift_core.plant import bench_speed as bsp
 
+WIRE: list = []  # the last run's wire commands (e4)
+
 
 def run(start=20_000, floor=0, seconds=10.0, k=100.0, stall_a_per_duty=40.0, run_a_per_duty=3.0, down_sign=-1,
-        count_sign=1, invalid=None, creep_rps=0.0, base=0, flip=False, **kw):
+        count_sign=1, invalid=None, creep_rps=0.0, base=0, flip=False, zero=None, board_lag=0, **kw):
     """Motor shaft rev/s = k x duty (time constant 0.05 s), the count = count_sign x the shaft; down is ``down_sign``.
     The lift's travel (in count units on the down side) ends at ``floor``: there it stands (or creeps on at
     ``creep_rps``) and the current is stall_a_per_duty x |duty|. ``invalid``: (from_s, to_s) of samples without a
     valid count. ``base`` is added to every count (a wrap test). STATEs and steps every 10 ms."""
     s = bh.HomeSettings(down_sign=down_sign, count_sign=count_sign, **kw)
+    frozen = {}
+    WIRE.clear()
     h = bh.HomeController(s)
     down = down_sign * count_sign  # the count's sign going down
     pos, rps, duty, t = float(start), 0.0, 0.0, 0.0
@@ -34,15 +38,18 @@ def run(start=20_000, floor=0, seconds=10.0, k=100.0, stall_a_per_duty=40.0, run
             ok = invalid is None or not (invalid[0] <= t < invalid[1])
             seen = -pos if flip else pos  # flip: the count answers the duty the other way round
             count = (int(round(seen)) + base) & 0xFFFFFFFF if ok else None
-            h.sample(int(round(t * 1e6)), count, i_a, rx_s=t)
-            duty = h.step(t, seconds - t, feedback_ok=ok and not h.stale(t))
+            raw_zero = zero is not None and zero[0] <= t < zero[1]
+            if raw_zero and count is not None:
+                count = frozen.setdefault("c", count)  # a MISO stuck low: the board's count stands still
+            h.sample(int(round(t * 1e6)), count, i_a, rx_s=t, raw_zero=raw_zero)
+            duty = h.step(t, seconds - t, feedback_ok=not h.stale(t))
             duties.append((t, duty))
             e4 = int(round(duty * 10000))
             WIRE.append(e4 if e4 != 0 else h.dir)  # the console's never-0 command
+            # the board shows each command in its next STATE (``board_lag`` STATEs later)
+            h.board_duty_e4 = WIRE[-1 - board_lag] if len(WIRE) > board_lag else None
     return h, duties, pos
 
-
-WIRE: list = []
 
 
 def check_shape(duties, cap=bh.CAP_DEFAULT):
@@ -69,7 +76,6 @@ def test_it_finds_the_floor_backs_off_and_ends_at_0():
     assert signs[0] is False and signs[-1] is True and signs == sorted(signs)
 
 def test_the_wire_crosses_0_only_through_the_smallest_steps():
-    WIRE.clear()
     run(start=3000)
     crossings = [(a, b) for a, b in zip(WIRE, WIRE[1:]) if a * b < 0]
     assert crossings == [(-1, 1)], crossings  # the old side's -1 on the step the output reached 0, then +1
@@ -134,6 +140,7 @@ def test_a_lost_count_after_the_bottom_gives_no_origin():
     h, duties, pos = run(start=3000, invalid=(1.3, 1.36))
     s = h.summary(rest_count=int(round(pos)))
     assert s["bottom_found"] and s["continuity_lost"], s
+    assert s["peak_current_a"] is not None
     assert s["origin_count"] is None and s["outcome"] in ("count_lost", "backoff_incomplete"), s
     check_shape(duties)
 
@@ -188,3 +195,57 @@ def test_a_count_against_the_way_down_at_the_start_ends_the_run():
 def test_the_way_down_at_the_start_raises_no_watch():
     h, _, _ = run(start=20_000, seconds=1.0)
     assert not h.wrong_direction and h.fault is None
+
+
+def test_the_turn_round_waits_for_the_board_to_show_the_smallest_step():
+    # the board shows each command 5 STATEs late: the new side starts only once it shows -1 (or 0)
+    h, duties, pos = run(start=3000, board_lag=5)
+    assert h.summary(rest_count=int(round(pos)))["outcome"] == "homed"
+    i = next(k for k, (a, b) in enumerate(zip(WIRE, WIRE[1:])) if a * b < 0)
+    assert WIRE[i - 5:i + 1] == [-1] * 6, WIRE[i - 8:i + 2]  # held at -1 until the board showed it
+    assert WIRE[-1] in (1, 0) or abs(WIRE[-1]) <= 1
+
+
+def test_no_board_echo_never_turns_round_nor_finishes():
+    h = bh.HomeController(bh.HomeSettings())
+    h.phase, h.bottom_count, h.count = "turn", 0, 0
+    for i in range(50):
+        h.step(i * 0.01, 5.0)
+    assert h.phase == "turn" and h.dir == -1  # the board never showed the smallest step
+    h.phase, h.backoff_end_count = "stop", 2048
+    assert not h.finished
+
+
+def test_a_stuck_0x0000_is_no_bottom_and_holds_the_output():
+    # MISO stuck low from 0.5 s: the board's count stands still with the current up -- never a bottom
+    h, duties, _ = run(start=20_000, zero=(0.5, 99.0), seconds=2.0)
+    s = h.summary()
+    assert not s["bottom_found"] and h.stale(1.9), s
+    d_at = [abs(d) for t, d in duties if 0.6 <= t <= 1.9]
+    assert max(d_at) <= max(abs(d) for t, d in duties if t < 0.5) + 1e-9  # held, never raised
+
+
+def test_a_single_0x0000_on_the_way_keeps_the_continuity():
+    h, _, pos = run(start=3000, zero=(1.30, 1.31))
+    assert h.summary(rest_count=int(round(pos)))["outcome"] == "homed"
+
+
+def test_an_invalid_pair_holds_the_output_at_once():
+    h = bh.HomeController(bh.HomeSettings())
+    for i in range(30):
+        t = i * 0.01
+        h.sample(int(t * 1e6), 20_000 - i * 80, 0.1, rx_s=t)
+        h.step(t, 10.0, feedback_ok=not h.stale(t))
+    u = h.ctl._u
+    h.sample(int(0.31e6), None, 2.4, rx_s=0.31)
+    assert h.stale(0.31) and h.peak_current_a == 2.4  # the current counts, the count does not
+    assert abs(h.step(0.31, 10.0, feedback_ok=not h.stale(0.31))) <= u + 1e-12
+
+
+def test_a_stop_after_the_back_off_or_a_sink_gives_no_origin():
+    h, _, pos = run()
+    rest = int(round(pos))
+    assert h.summary(rest_count=rest, clean_end=False)["outcome"] == "ended_early"
+    assert h.summary(rest_count=rest, clean_end=False)["origin_count"] is None
+    s = h.summary(rest_count=h.bottom_count + 100)  # settled back near the bottom
+    assert s["outcome"] == "sank_back" and s["origin_count"] is None, s

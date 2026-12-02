@@ -896,30 +896,50 @@ def test_a_speed_run_drives_the_wheel_on_its_count_at_the_slope_and_reports_its_
     assert span >= 2.0 - 0.3, span  # the end zero at the run's end, not early
 
 
+# the homing reads a raw 0x0000 frame as no evidence (Codex home r1 P1-1): start the model's H off the zero angle
+HOME_KTH = ("--kth-start-raw", "1000,1000")
+
+
+def _homing_by_time(monkeypatch):
+    """The model's lift draws no current and has no floor: the bottom judged by time alone (0.5 s after the first
+    count), a stand-in for the count standing still with the current up."""
+    from forklift_core.plant import bench_home as bh
+
+    def at_bottom(self):
+        w = self._window
+        if w and self.start_t is not None and w[-1][0] - self.start_t >= 0.5:
+            self.bottom_window_a = 0.0
+            return True
+        return False
+
+    monkeypatch.setattr(bh.HomeController, "_at_bottom", at_bottom)
+    return bh
+
+
+def test_a_stop_after_the_homings_back_off_gives_no_origin(rig, monkeypatch):
+    """Codex home r1 P1-2: a STOP pressed while the homing ramps down after its back-off ends the run with the stop's
+    zero and the lift settles -- that is no origin (ended_early), whatever the board's end reason."""
+    _homing_by_time(monkeypatch)
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: c.run is not None and c.run.home_ctl is not None and c.run.home_ctl.phase == "stop",
+                     8.0)
+    b.send("bench_stop")
+    assert run_until(lambda: b.results, 8.0), b.replies
+    res = b.results[-1]
+    h = res["home"]
+    assert h["bottom_found"] and h["origin_count"] is None and not h["clean_end"], h
+    assert h["outcome"] == "ended_early" and res["aborted"] is not None, (h, res["aborted"])
+
+
 def test_a_homing_turns_round_on_the_board_without_a_zero_and_reports_its_figures(rig, monkeypatch):
     """2026-12-03: the lift homing on the model -- a KTH measuring duty run on H, the duty from the host's loop: down,
     round through the smallest step to the other sign (the board takes either sign on a run with no stop), up, and the
     end zero; never a zero in between. The model's lift draws no current and has no floor, so the bottom is judged
     here by time alone (a stand-in for the count standing still with the current up)."""
-    from forklift_core.plant import bench_home as bh
-
-    def at_bottom(self):
-        w = self._window
-        if w and self.start_count is not None and w[-1][0] - self._t_first >= 0.5:
-            self.bottom_window_a = 0.0
-            return True
-        return False
-
-    real_sample = bh.HomeController.sample
-
-    def sample(self, t_us, count, current_a, rx_s=None):
-        if not hasattr(self, "_t_first"):
-            self._t_first = t_us / 1e6
-        real_sample(self, t_us, count, current_a, rx_s)
-
-    monkeypatch.setattr(bh.HomeController, "_at_bottom", at_bottom)
-    monkeypatch.setattr(bh.HomeController, "sample", sample)
-    c, b, run_until = rig()
+    bh = _homing_by_time(monkeypatch)
+    c, b, run_until = rig(*HOME_KTH)
     rid = b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
                  power_switch_in_hand=True)
     assert run_until(lambda: b.results, 10.0), b.replies
@@ -929,7 +949,10 @@ def test_a_homing_turns_round_on_the_board_without_a_zero_and_reports_its_figure
     assert res["stop_reason"] == "end_zero" and res["start"] == "accepted", res
     h = res["home"]
     assert h["bottom_found"] and h["backoff_end_count"] is not None and h["phase"] == "stop", h
-    assert h["outcome"] in ("homed", "origin_unconfirmed") and h["settings"]["cap"] == bh.CAP_DEFAULT, h
+    # the model's lift stays where it stops: the rest settles, the origin is that count (Codex home r1)
+    assert res["rest"]["result"] == "settled_at_100hz", res["rest"]
+    assert h["outcome"] == "homed" and h["clean_end"] and h["origin_count"] == res["rest"]["cumulative"], h
+    assert h["settings"]["cap"] == bh.CAP_DEFAULT
     assert res["current_limit_a"] == bh.ILIM_DEFAULT_A
     rows = record_rows(res)
     pairs = [r for r in rows if r.get("t") == "bench_pair" and r.get("run_id") == res["run_id"]]

@@ -140,13 +140,18 @@ export function homeResultLine(hm) {
   if (!hm || typeof hm !== "object" || hm.outcome === undefined) return null;
   const words = { homed: "원점 잡음", bottom_not_found: "바닥 못 찾음", backoff_incomplete: "바닥 찾음 · 올리기 못 마침",
     count_lost: "바닥 찾음 · 카운트 끊김(원점 없음)", origin_unconfirmed: "바닥 찾음 · 정지 위치 미확인(원점 없음)",
-    wrong_direction: "방향 반대로 멈춤(시작 0.3 s 안에 카운트가 내림 반대로 움직임 — 센서 방향 확인)" };
+    wrong_direction: "방향 반대로 멈춤(시작 0.3 s 안에 카운트가 내림 반대로 움직임 — 센서 방향 확인)",
+    ended_early: "바닥 찾음 · 정상 끝이 아님(STOP·만료 등, 원점 없음)",
+    sank_back: "바닥 찾음 · 멈춘 뒤 바닥 쪽으로 되밀림(원점 없음)" };
   const parts = [words[hm.outcome] ?? hm.outcome];
   if (hm.bottom_found) {
     parts.push(`바닥 ${hm.bottom_s} s · 카운트 ${hm.bottom_count} · 바닥 구간 평균 ${hm.bottom_window_a} A`);
     if (hm.travel_counts !== null && hm.travel_counts !== undefined) {
       parts.push(`바닥까지 ${hm.travel_counts} 카운트${hm.travel_counts <= 8 ? "(움직이지 않음 — 이미 바닥이거나 듀티 부족)" : ""}`);
     }
+  }
+  if (hm.backoff_end_count !== null && hm.backoff_end_count !== undefined) {
+    parts.push(`올림 도달 카운트 ${hm.backoff_end_count}`);
   }
   if (hm.origin_count !== null && hm.origin_count !== undefined) {
     parts.push(`원점 카운트 ${hm.origin_count}(바닥에서 ${hm.backoff_counts})`);
@@ -259,7 +264,9 @@ export function runFields(form) {
     ? num(form.speed_cap === "" || form.speed_cap === undefined ? SPEED_DEFAULTS.cap : form.speed_cap)
     : num(kind === "hold" ? form.hold_cap : (form.duty === "" || form.duty === undefined
       ? RUN_DEFAULTS.duty : form.duty));
-  const seconds = num(form.seconds === "" || form.seconds === undefined ? RUN_DEFAULTS.seconds : form.seconds);
+  // an emptied time takes the kind's own start value (a homing 10 s: Codex home r1 P2-5)
+  const seconds = num(form.seconds === "" || form.seconds === undefined
+    ? (kind === "home" ? HOME_SECONDS_DEFAULT : RUN_DEFAULTS.seconds) : form.seconds);
   if (form.mode === "speed" && kind !== "speed") problems.push("speed_not_open"); // never a duty run instead
   if (form.mode === "home" && kind !== "home") problems.push("home_not_open"); // never a duty run instead (Codex P2)
   if (kind === "home") {
