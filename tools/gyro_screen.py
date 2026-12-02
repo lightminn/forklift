@@ -264,6 +264,8 @@ def select(results: list[dict]) -> dict:
             raise ValueError(f"{e} walk-zero: the replays are not exactly the six records x seeds 2000-2009")
     if cells.get(("steering", False), set()) != {(s, None) for s in SURVEYS}:
         raise ValueError("steering: not exactly one replay of each of the six records")
+    if len({records[n][0] for n in SURVEYS}) != len(SURVEYS):
+        raise ValueError("the six grid names are not six different records")
     # recorded only: whether the walk-zero sensitivity covers the whole grid for all four (9.6's 486 replays)
     out["walk_zero_complete"] = all(cells.get((e, True)) == grid for e in ORDER)
     if all(medians[e] == math.inf for e in ORDER):

@@ -148,6 +148,9 @@ def test_one_grid_name_must_be_one_record():
     moved = [dict(r, survey="/elsewhere/" + "/".join(Path(r["survey"]).parts[-2:])) if r["estimator"] == "E3" else r
              for r in rs]
     assert S.select(moved)["choice"] == "E0"  # the same record restored elsewhere is the same cell
+    one = [dict(r, record_sha256="c" * 64) for r in rs]  # one record copied under all six names
+    with pytest.raises(ValueError, match="six different records"):
+        S.select(one)
     for key, value in (("record_sha256", "f" * 64), ("nodes", 701), ("mount", "other")):
         other = [dict(r, **{key: value}) if r["estimator"] == "E3" and r["survey"].endswith(SURVEYS[3]) else r
                  for r in rs]
