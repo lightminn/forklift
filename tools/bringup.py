@@ -2870,10 +2870,11 @@ def _auto_bench(args) -> None:
     if getattr(args, "bench_bypass", None) in (None, "", "auto"):
         args.bench_bypass = ",".join(bl.auto_bench_bypass(axis, 1 if measured else 0, checks_on))
         args.bench_auto = True
-        if axis < 2 and getattr(args, "bypass", None) is None:
-            auto = bl.AUTO_HOST_BYPASS_FEEDBACK if measured else bl.AUTO_HOST_BYPASS
-            host = [n for n in auto if n not in checks_on]
-            args.bypass = ",".join(host) or None
+    if axis < 2 and getattr(args, "bypass", None) is None:
+        # the host's own defaults whatever the board list (Codex stuck r1 P2: an explicit board list left them on)
+        auto = bl.AUTO_HOST_BYPASS_FEEDBACK if measured else bl.AUTO_HOST_BYPASS
+        host = [n for n in auto if n not in checks_on]
+        args.bypass = ",".join(host) or None
     duty = getattr(args, "duty", None)
     if getattr(args, "hold", None) is not None and duty is None:
         duty = HOLD_DUTY_DEFAULT

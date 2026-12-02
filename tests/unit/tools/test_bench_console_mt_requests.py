@@ -160,6 +160,11 @@ def test_a_feedback_run_leaves_only_the_stuck_watch_out_by_default():
     assert dist.host_bypass == ("enc_stuck",)
     kept = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here"}, checks_on=["enc_stuck"])
     assert kept.host_bypass == ()
+    # a board list given explicitly leaves the host's defaults as they are (Codex stuck r1 P2)
+    board = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here"}, bypass=["progress_watch"])
+    assert board.host_bypass == ("enc_stuck",)
+    duty = ask(duty=0.1, bypass=["progress_watch"])
+    assert set(duty.host_bypass) == {"enc_stuck", "enc_polarity"}
 
 
 def test_hold_defaults_follow_the_axis_shaft():
