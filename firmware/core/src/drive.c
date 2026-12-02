@@ -1974,6 +1974,9 @@ static uint8_t bench_set_check(const drive *d, const link_bench_set *b)
     if (b->stop_counts != 0 && (b->source == DRIVE_BENCH_SOURCE_NONE || b->stop_counts == INT32_MIN)) {
         return DRIVE_REJECT_BAD_VALUE;
     }
+    if (b->current_limit_ma > 20000u || (b->mode == DRIVE_BENCH_MODE_HOLD && b->current_limit_ma != 0u)) {
+        return DRIVE_REJECT_BAD_VALUE; /* bench16: a duty run's limit; a hold has its own in BENCH_HOLD (8.15) */
+    }
     if (b->mode == DRIVE_BENCH_MODE_HOLD && (b->source == DRIVE_BENCH_SOURCE_NONE || b->stop_counts != 0)) {
         return DRIVE_REJECT_BAD_VALUE; /* hold: a measured source, no distance (plan 4.3 decision 3) */
     }
@@ -2061,6 +2064,9 @@ static void handle_bench_arm(drive *d, const link_msg *m)
     d->run_bypass = d->bset.bypass;
     d->bench_drv_report = (d->bset.bypass & DRIVE_BENCH_DRIVER_FAULT) != 0u; /* bench11: until the next ARM */
     d->run_drv_cfg = d->bset.drv_cfg; /* bench14 */
+    d->run_ilim_ma = d->bset.current_limit_ma; /* bench16 */
+    d->run_ilim = (bench_ilim){0};
+    d->run_ilim_applied = 0.0f;
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         d->run_duty_max_e4[ch] = d->bset.duty_max_e4[ch];
         d->run_time_ms[ch] = d->bset.time_ms[ch];
@@ -2366,6 +2372,25 @@ static int hold_owns_slew(const drive *d, int ch)
 #endif
 }
 
+/* bench16: a duty run's own current limit (BENCH_SET.current_limit_ma) on its axis -- the output magnitude allowed
+   this tick, or a negative value with none (a hold has its own, 8.15; the commission build has none) */
+static float run_ilim_cap(drive *d, int ch, float dt)
+{
+#if defined(FW_CORE_BENCH)
+    if (BENCH(d->cfg) && d->run_active && d->run_mode == DRIVE_BENCH_MODE_DUTY && d->mode == DRIVE_MODE_ARMED &&
+        d->run_ilim_ma != 0u && ch == (int)d->run_axis) {
+        float cap_max = (float)d->run_duty_max_e4[ch] / 10000.0f;
+        return bench_ilim_cap(&d->run_ilim, d->run_ilim_applied, d->adc_valid ? d->current_a[ch] : 0.0f,
+                              (float)d->run_ilim_ma / 1000.0f, cap_max, dt);
+    }
+#else
+    (void)d;
+    (void)ch;
+    (void)dt;
+#endif
+    return -1.0f;
+}
+
 static void commission_outputs(drive *d, drive_outputs *o, float dt)
 {
     const drive_config *c = d->cfg;
@@ -2399,9 +2424,15 @@ static void commission_outputs(drive *d, drive_outputs *o, float dt)
             hold_commission(d); /* past the limit by whatever path: zero and hold */
         }
         float u = d->mode == DRIVE_MODE_ARMED && !over ? d->cm_duty : 0.0f;
+        float icap = over ? -1.0f : run_ilim_cap(d, ch, dt);
+        bool limited = icap >= 0.0f && fabsf(u) > icap;
+        if (limited) {
+            u = u > 0.0f ? icap : -icap; /* bench16: the duty run's current limit */
+        }
         if (ch < 2) {
             int own = over || d->mode != DRIVE_MODE_ARMED ? 0 : hold_owns_slew(d, ch);
-            bool cut = own == 2 && fabsf(u) <= fabsf(d->wheel_duty[ch]) && u * d->wheel_duty[ch] >= 0.0f;
+            /* a cut by a slew-0 hold or by the duty run's current limit goes through at once (Codex bench15 r4 P2) */
+            bool cut = (own == 2 || limited) && fabsf(u) <= fabsf(d->wheel_duty[ch]) && u * d->wheel_duty[ch] >= 0.0f;
             if (own != 1 && !cut) {
                 float lo, hi;
                 slew_range(d->wheel_duty[ch], c->wheel_duty_slew_per_s * dt, 1.0f, &lo, &hi);
@@ -2409,6 +2440,11 @@ static void commission_outputs(drive *d, drive_outputs *o, float dt)
             }
             d->wheel_duty[ch] = u;
         }
+#if defined(FW_CORE_BENCH)
+        if (icap >= 0.0f) {
+            d->run_ilim_applied = u;
+        }
+#endif
         o->duty[ch] = (float)c->duty_sign[ch] * u;
         any = any || u != 0.0f;
     }

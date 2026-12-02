@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The bench console's back end (docs/plans/2026-11-27-bench-console.md 3, 3.1 B1): the operator console served on
-the Jetson for the bench image (``lim=lr1 bench15``), one board writer, the shared lease, STOP and request ledger, and a
+the Jetson for the bench image (``lim=lr1 bench16``), one board writer, the shared lease, STOP and request ledger, and a
 run engine that drives one axis by duty for a time (A1a). Hold, distance stops and the MT source come with B2.
 
 usage: bench_console.py (--device /dev/forklift-mcu [--baud B] | --model PATH) [--host 127.0.0.1] [--port 8765]
@@ -500,6 +500,13 @@ def parse_run(msg: dict) -> Ask:
         duty = speed["cap"] * (1 if speed["target_rps"] > 0 else -1)  # the run's limit, on the target's side
     if kind == "distance" and round(abs(duty) * 10000) < 1:
         raise Refused("duty: a distance run needs a non-zero duty on the wire (0.0001 or more)")
+    # bench16 (lead 2026-12-02): the board's current limit on a duty run -- 4 A by default on a speed run, none on the
+    # others (a duty 1.0 measurement); a hold has its own (hold.ilim)
+    run_ilim = _num(msg, "run_ilim", required=False)
+    if kind == "hold" and run_ilim is not None:
+        raise Refused("run_ilim: a hold's current limit is hold.ilim")
+    if kind != "hold" and run_ilim is None:
+        run_ilim = bl.RUN_ILIM_SPEED_DEFAULT if kind == "speed" else 0.0
     ns = argparse.Namespace(
         cmd="commission", axis=axis_name, duty=duty,
         seconds=_num(msg, "seconds", required=True), window=window, bypass=",".join(host_names) or None,
@@ -511,7 +518,7 @@ def parse_run(msg: dict) -> Ask:
         vcc_watched=_flag(msg, "vcc_watched"), synthetic=False, single_axis=False, motor_detached=False,
         sensorless=False, profile_tri=None, scenario=None, limit_s=None, stop_grace_ms=None, disarm_delay_ms=0,
         tsd=_choice(msg, "tsd", ("retry", "latch"), "retry"), ocp=_choice(msg, "ocp", ("latch", "retry"), "latch"),
-        slew=_slew(msg),
+        slew=_slew(msg), run_ilim=run_ilim,
         **b2)
     seen = msg.get("units_seen")
     units_moved = False
@@ -1484,6 +1491,7 @@ class BenchConsole:
         if a.kind == "speed":
             self._speed_samples(r, states)
             c = r.speed_ctl
+            self._speed_limit(r, c)
             # lost from the start too: no speed yet counts (Codex r2 P1)
             lost = c is not None and (self._speed_count_fault(r) or c.stale(now / 1e9))
             if lost:
@@ -1530,11 +1538,19 @@ class BenchConsole:
                 r.last_send_ns = now
 
     @staticmethod
-    def _limited_s(r: "Run") -> float | None:
-        h = r.ask.bench.hold if r.ask.kind == "hold" else None
-        if h is None or not h.ilim:
+    def _ilim_a(r: "Run") -> float:
+        """The run's board current limit, A (0: none): a hold's own, or a duty run's (bench16)."""
+        b = r.ask.bench
+        if b is None:
+            return 0.0
+        return float(b.hold.ilim) if b.hold_run and b.hold is not None else float(getattr(b, "run_ilim", 0.0))
+
+    @classmethod
+    def _limited_s(cls, r: "Run") -> float | None:
+        ilim = cls._ilim_a(r)
+        if not ilim:
             return None
-        near = 0.9 * h.ilim * 1000
+        near = 0.9 * ilim * 1000
         rows = [x for x in r.heat_rows if x["mode"] == "ARMED"]
         hits = sum(1 for a, b in zip(rows, rows[1:]) if abs(a["current_ma"][r.ask.axis]) >= near)
         span = [(b["mcu_time_us"] - a["mcu_time_us"]) / 1e6 for a, b in zip(rows, rows[1:])]
@@ -1566,6 +1582,16 @@ class BenchConsole:
             r.speed_ctl = bsp.SpeedController(s["target_rps"], s["cpr"], kp=s["kp"], ki=s["ki"], cap=s["cap"],
                                               count_sign=s["count_sign"])
         return r.speed_ctl
+
+    def _speed_limit(self, r: "Run", c) -> None:
+        """bench16 (lead 2026-12-02): while the run axis's current is at the board's limit (90 % of it or more, the
+        result's current_limited_s rule) the PI's integral stops and its output stays at the duty the board applied."""
+        st, ilim = self.host.state, self._ilim_a(r)
+        if c is None:
+            return
+        at = st is not None and ilim > 0 and abs(st.current_ma[r.ask.axis]) >= 0.9 * ilim * 1000
+        c.limited = at
+        c.limit = abs(st.duty_e4[r.ask.axis]) / 10000 if at else None
 
     def _speed_count_fault(self, r: "Run") -> bool:
         """The run wheel's count is not to be trusted: a jump reported on it. Its loss the board faults itself (an MT
@@ -1881,6 +1907,7 @@ class BenchConsole:
                   "memo": r.ask.memo,
                   # bench15: a hold's time at its current limit (within 10 % of it, from the run's STATEs)
                   "current_limited_s": self._limited_s(r),
+                  "current_limit_a": self._ilim_a(r) or None,  # bench16: the run's board limit (a hold's or a run's)
                   "held_s": self._held_s(r),
                   # a speed run's figures (2026-12-02): settle time, steady mean/std/error, and its settings
                   "speed": None if r.speed_ctl is None else {**(bsp.summary_of(r.speed_ctl) or {}),

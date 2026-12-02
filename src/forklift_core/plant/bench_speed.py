@@ -78,6 +78,10 @@ class SpeedController:
     _no_motion_s: float = 0.0
     _wrong_way_s: float = 0.0
     fault: str | None = None  # why the run must end: wrong_way, no_motion when watched, gain (the caller ends it)
+    # bench16 (lead 2026-12-02): the board's current limit holds the output -- set by the caller each step: no
+    # integral growth while ``limited``, and the output never above ``limit`` (the duty the board applied)
+    limited: bool = False
+    limit: float | None = None
     watch_no_motion: bool = False
     no_motion_max_s: float = 0.0  # the longest stretch at or above NO_MOTION_DUTY with no motion (reported)
 
@@ -127,7 +131,8 @@ class SpeedController:
         # delays can never keep the end ramp from reaching 0 (Codex speed r2 P1)
         lo = max(0.0, self._u - SLEW * dt)
         end_cap = max(0.0, remaining_s - END_MARGIN_S) * SLEW
-        hi = max(lo, min(self.cap, self._u + SLEW * dt_c, end_cap))
+        top = self.cap if self.limit is None else min(self.cap, max(0.0, self.limit))
+        hi = max(lo, min(top, self._u + SLEW * dt_c, end_cap))
         if end_cap < self._u and self.ramp_from_s is None:
             self.ramp_from_s = now_s
         if not feedback_ok or self.rps is None:
@@ -145,7 +150,8 @@ class SpeedController:
                 self.log.append((now_s, None, self.dir * self._u))
                 return self.dir * self._u
             if self.ki > 0:
-                self._integral += ed * dt_c
+                if not self.limited:
+                    self._integral += ed * dt_c
                 # back-calculation: the integral never holds more than the output this step allows (Codex r2 P2)
                 if p + self.ki * self._integral > hi:
                     self._integral = max(0.0, (hi - p) / self.ki)

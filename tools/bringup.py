@@ -2621,6 +2621,9 @@ def main(argv=None) -> int:
                     help="hold: counts, |error| <= this gives output 0 (default by axis: M 30; L/R/H 250)")
     cm.add_argument("--hold-current-limit", dest="hold_ilim", type=float,
                     help="hold: amperes; above it the board cuts the hold's output (default 4; 0 none; bench15)")
+    cm.add_argument("--run-current-limit", dest="run_ilim", type=float,
+                    help="bench image, a duty run: amperes; above it the board cuts the run axis's output (default 0, "
+                         "none; the console's speed run 4; a hold takes --hold-current-limit; bench16)")
     cm.add_argument("--hold-slew", type=float,
                     help="hold: the most the output changes a second, duty/s (default by axis: M 1.0, L/R/H 6.0; 0 no limit -- on L/R the wheels' 2.0/s then)")
     cm.add_argument("--hold-min-duty", type=float,
@@ -2906,7 +2909,7 @@ def _drv_choices(args) -> dict:
 def _bench_args_given(args) -> bool:
     given = [getattr(args, k, None) for k in ("bench_bypass", "bench_duty_max", "bench_time_max", "stop_kth_turns",
                                               "hold", "stop_turns", "stop_counts", "source", "checks_on", "ramp_s",
-                                              "tsd", "ocp", "slew")]  # bench14: an explicit driver choice too
+                                              "tsd", "ocp", "slew", "run_ilim")]  # bench14: driver choice; bench16
     return (any(v is not None for v in given) or bool(getattr(args, "kth_measure", False))
             or bool(getattr(args, "measure", False)))
 
@@ -3029,8 +3032,16 @@ def _bench_ask(args) -> bl.BenchAsk | None:
     if not _bench_args_given(args):
         return None
     _auto_bench(args)
+    run_ilim = getattr(args, "run_ilim", None)
     if getattr(args, "hold", None) is not None:
+        if run_ilim is not None:
+            raise Refused("run-current-limit: a duty run's; a hold takes --hold-current-limit")
         return _hold_ask(args)
+    run_ilim = 0.0 if run_ilim is None else float(run_ilim)
+    if not (math.isfinite(run_ilim) and 0.0 <= run_ilim <= bl.HOLD_ILIM_MAX):
+        raise Refused(f"run-current-limit: amperes, 0 (none) or up to {bl.HOLD_ILIM_MAX:g}")
+    if run_ilim > 0 and round(run_ilim * 1000) == 0:
+        raise Refused("run-current-limit: rounds to 0 mA on the wire (0 means none); 0.001 A or more")
     try:
         names = bl.parse_bench_bypass(getattr(args, "bench_bypass", None))
     except bl.LimitRefused as exc:
@@ -3079,7 +3090,7 @@ def _bench_ask(args) -> bl.BenchAsk | None:
         raise Refused("duty: a distance run's duty rounds to 0 on the wire (at least 0.0001)")  # Codex A1c-2 r1 P2-4
     ask = bl.BenchAsk(axis, names, getattr(args, "bench_duty_max", None),
                       getattr(args, "bench_time_max", None), source=source, stop_counts=stop, count_sign=count_sign,
-                      units=None if units is None else units.record(), **_drv_choices(args))
+                      units=None if units is None else units.record(), run_ilim=run_ilim, **_drv_choices(args))
     if (why := bl.bench_refusal(ask)) is not None:
         raise Refused(why)
     return ask

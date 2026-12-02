@@ -86,6 +86,7 @@ typedef struct {
     uint32_t time_ms[4];
     int32_t stop_counts;
     uint8_t drv_cfg; /* bench14: the drivers' fault handling for this run (DRIVE_BENCH_DRV_*), appended */
+    uint16_t current_limit_ma; /* bench16: a duty run's own current limit, mA (0: none; a hold's is BENCH_HOLD's) */
 } link_bench_set;
 
 typedef struct {

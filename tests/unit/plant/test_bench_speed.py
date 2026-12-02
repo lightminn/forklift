@@ -235,3 +235,25 @@ def test_a_slow_run_turning_the_other_way_is_not_settled():
     assert not s["settled"] and s["settle_s"] is None
     s = sp.speed_summary([(k * 0.01, 0.12, 0.001) for k in range(300)], 0.1)
     assert s["settled"]
+
+
+def test_at_the_board_current_limit_the_integral_stops_and_the_output_follows_the_board():
+    """bench16 (lead 2026-12-02): a held wheel at the limit -- no windup, the output never above the applied duty."""
+    c = sp.SpeedController(30.0, 4096, kp=0.002, ki=0.02, cap=1.0)
+    t = 0.0
+    for k in range(200):  # spinning up, too slow
+        c.sample(int(t * 1e6), int(t * 10 * 4096), rx_s=t)
+        c.step(t, 10.0)
+        t += 0.02
+    integ = c._integral
+    c.limited, c.limit = True, 0.13
+    for k in range(100):  # held: the speed falls to 2 rev/s
+        c.sample(int(t * 1e6), int(t * 2 * 4096), rx_s=t)
+        u = c.step(t, 10.0)
+        t += 0.02
+    assert c._integral <= integ + 1e-12
+    assert abs(u) <= 0.13 + 1e-9
+    c.limited, c.limit = False, None
+    c.sample(int(t * 1e6), int(t * 2 * 4096), rx_s=t)
+    c.step(t, 10.0)
+    assert c._integral > 0.0

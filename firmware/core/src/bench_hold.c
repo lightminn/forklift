@@ -123,6 +123,33 @@ float bench_hold_control(bench_hold *h, bool usable, bool trusted_new, uint32_t 
     return bench_hold_control_i(h, usable, trusted_new, trust_cum, trust_t, dt_s, 0.0f);
 }
 
+float bench_ilim_cap(bench_ilim *s, float applied, float current_a, float limit_a, float cap_max, float dt_s)
+{
+    if (!s->init) {
+        s->cap = cap_max;
+        s->filt = isfinite(current_a) ? fabsf(current_a) : 0.0f;
+        s->init = true;
+    }
+    if (dt_s <= 0.0f || !isfinite(current_a)) {
+        return s->cap;
+    }
+    s->filt += dt_s / (BENCH_HOLD_ILIM_TAU_S + dt_s) * (fabsf(current_a) - s->filt);
+    if (!s->on && s->filt > limit_a) {
+        s->on = true;
+        float scaled = fabsf(applied) * limit_a / s->filt;
+        s->cap = scaled < s->cap ? scaled : s->cap;
+    } else if (s->on && s->filt < BENCH_HOLD_ILIM_RELEASE * limit_a) {
+        s->on = false;
+    }
+    if (s->on) {
+        s->cap -= BENCH_HOLD_ILIM_GAIN * (s->filt - limit_a) * dt_s;
+    } else {
+        s->cap += BENCH_HOLD_ILIM_RECOVER * dt_s;
+    }
+    s->cap = s->cap < 0.0f ? 0.0f : (s->cap > cap_max ? cap_max : s->cap);
+    return s->cap;
+}
+
 void bench_hold_note_applied(bench_hold *h, float applied)
 {
     if (h->cfg.slew_e4_per_s == 0u && isfinite(applied)) {

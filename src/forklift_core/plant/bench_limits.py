@@ -166,7 +166,7 @@ def confirmation_phrase(ask: RunAsk) -> str:
 # The bench image ends its USB product string with exactly these tokens (gen_build_info.cmake); the generation names the
 # wire contract it speaks (bench6: BENCH_SET / BENCH_ARM / BENCH_STATE). Any other generation is not this one: it is
 # refused for every run and stays out of gates (judgement.diagnostic_image).
-BENCH_SUFFIX = ("lim=lr1", "bench15")  # bench15: the wheel-jump bypass bit (bench14: drv_cfg, 53 bytes); no fallback
+BENCH_SUFFIX = ("lim=lr1", "bench16")  # bench16: BENCH_SET.current_limit_ma (55 bytes; bench15: the wheel-jump bit); no fallback
 # The checks a BENCH_SET may turn off for one run (firmware drive.h DRIVE_BENCH_*). The stopping side -- overcurrent,
 # current sense, driver faults, STOP/DISARM, command expiry, IWDG, cycle overrun -- has no name and never will.
 BENCH_BYPASS_BITS = {"steer_range": 1 << 0, "lift_range": 1 << 1, "kth_invalid": 1 << 2,  # kth_invalid: bench9
@@ -333,6 +333,7 @@ def parse_hold_target(text: str) -> tuple[int, int]:
 HOLD_SLEW_DEFAULT = 1.0  # duty a second (bench12)
 HOLD_ILIM_DEFAULT = 4.0  # A: bench15, the hold's own current limit below the 5 A overcurrent latch (0: none)
 HOLD_ILIM_MAX = 20.0
+RUN_ILIM_SPEED_DEFAULT = 4.0  # A: bench16, a speed run's board current limit by default (a duty run's: 0, none)
 
 
 @dataclass(frozen=True)
@@ -419,6 +420,12 @@ class BenchAsk:
     tsd: str = "retry"  # bench14: the driver's overheat -- "retry" by itself (bench11's) or "latch" until a clear
     ocp: str = "latch"  # bench14: the driver's overcurrent -- "latch" (the chip's reset) or "retry" by itself
     slew: float = SLEW_DEFAULT  # bench14: the drivers' output slew rate, V/us (SLEW_CODES)
+    run_ilim: float = 0.0  # bench16: A, a duty run's own current limit on the board (0 none; a hold's is hold.ilim)
+
+    @property
+    def run_current_limit_ma(self) -> int:
+        """bench16: BENCH_SET.current_limit_ma -- 0 on a hold (its limit is BENCH_HOLD's)."""
+        return 0 if self.hold_run else min(0xFFFF, max(0, int(round(self.run_ilim * 1000))))
 
     @property
     def drv_cfg(self) -> int:

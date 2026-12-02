@@ -366,6 +366,9 @@ typedef struct drive {
     uint8_t drv_config3_want; /* bench14: the CONFIG3 (slew) the next driver initialisation writes */
     uint8_t drv_config3_now;  /* bench14: the CONFIG3 the drivers were last initialised with */
     uint8_t run_drv_cfg;      /* bench14: this run's BENCH_SET.drv_cfg */
+    uint16_t run_ilim_ma;     /* bench16: this duty run's current limit (0: none) */
+    bench_ilim run_ilim;      /* bench16: its state, zeroed at the ARM */
+    float run_ilim_applied;   /* bench16: the run axis's output last applied (the first cut's base) */
     uint32_t nfault_now;      /* bench14: the drivers' nFAULT bits of the last tick (DRIVE_FAULT_DRIVER) */
     bool run_kinv_seen; /* bench9: the KTH-invalid bypass applied while the run axis was invalid (decision 3) */
     /* the motor output report of this tick, widened (decision 6); without a HAL report the core's own writes */

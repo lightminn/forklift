@@ -92,6 +92,15 @@ bool bench_hold_same(const bench_hold *h, const link_bench_hold *c);
    BENCH_HOLD_ILIM_RECOVER duty/s; the integral does not grow meanwhile. */
 /* bench15b: the output the board applied last (after the wheels' own slew), the base of the current limit's first
    cut; a hold with its own slew applies what it gave, so only a slew-0 hold takes it (Codex bench15 r5 P2) */
+/* bench16: the same current limit for a duty run (BENCH_SET.current_limit_ma): the output magnitude allowed now. The
+   first time the low-passed current passes the limit it cuts to applied x limit / current, then the cap moves with the
+   excess (BENCH_HOLD_ILIM_GAIN), off below BENCH_HOLD_ILIM_RELEASE of the limit, back up at BENCH_HOLD_ILIM_RECOVER;
+   ``applied`` is the run axis's output last applied. A zeroed struct starts it. */
+typedef struct {
+    float cap, filt;
+    bool init, on;
+} bench_ilim;
+float bench_ilim_cap(bench_ilim *s, float applied, float current_a, float limit_a, float cap_max, float dt_s);
 void bench_hold_note_applied(bench_hold *h, float applied);
 float bench_hold_control_i(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t,
                            float dt_s, float current_a);

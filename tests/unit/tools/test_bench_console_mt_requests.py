@@ -211,3 +211,38 @@ def test_a_speed_run_keeps_its_polarity_check_and_takes_no_negative_cap():
     assert "polarity" in refused(mode="speed", speed={"rps": 5.0}, seconds=2.0, bypass=["enc_polarity"])
     assert "magnitude" in refused(mode="speed", speed={"rps": 5.0}, duty=-0.1, seconds=2.0)
     assert "wheel_jump" in ask(mode="speed", speed={"rps": 5.0}, seconds=2.0, bypass=["wheel_jump"]).bench.names
+
+
+def test_a_speed_run_carries_the_board_current_limit_and_a_duty_run_none_by_default():
+    """bench16 (lead 2026-12-02: speed_L_231708 ended at OVERCURRENT_L): a speed run 4 A by default, a duty run none
+    (the duty 1.0 measurement) unless typed; a hold keeps its own and refuses run_ilim."""
+    s = ask(mode="speed", speed={"rps": 5.0}, seconds=2.0).bench
+    assert (s.run_ilim, s.run_current_limit_ma) == (4.0, 4000)
+    assert ask(mode="speed", speed={"rps": 5.0}, seconds=2.0, run_ilim=0).bench.run_current_limit_ma == 0
+    d = ask(duty=1.0, seconds=2.0).bench
+    assert d is None or d.run_current_limit_ma == 0
+    assert ask(duty=0.3, seconds=2.0, run_ilim=3.0).bench.run_current_limit_ma == 3000
+    assert "hold.ilim" in refused(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here"}, run_ilim=3.0)
+    assert "rounds to 0 mA" in refused(duty=0.3, seconds=2.0, run_ilim=0.0004)
+    assert "run-current-limit" in refused(duty=0.3, seconds=2.0, run_ilim=25)
+    h = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here"}).bench
+    assert h.run_current_limit_ma == 0 and h.hold.current_limit_ma == 4000
+
+
+def test_the_speed_loop_stops_its_integral_and_follows_the_board_at_the_limit():
+    """bench16: at 90 % of the run limit or more (STATE current) the PI's integral stops and its output stays at the
+    duty the board applied; below it both come back."""
+    from types import SimpleNamespace
+
+    from forklift_core.plant import bench_speed as bsp
+
+    a = ask(mode="speed", speed={"rps": 5.0}, seconds=2.0)
+    r = SimpleNamespace(ask=a)
+    c = bsp.SpeedController(5.0, 4096, kp=0.002, ki=0.02, cap=1.0)
+    con = bc.BenchConsole.__new__(bc.BenchConsole)
+    con.host = SimpleNamespace(state=SimpleNamespace(current_ma=[3700, 0, 0, 0], duty_e4=[1330, 0, 0, 0]))
+    con._speed_limit(r, c)
+    assert c.limited and abs(c.limit - 0.133) < 1e-9
+    con.host.state.current_ma[0] = 3500
+    con._speed_limit(r, c)
+    assert not c.limited and c.limit is None
