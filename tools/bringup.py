@@ -2611,17 +2611,17 @@ def main(argv=None) -> int:
                          "the KTH count, or a wheel L/R at here | rel:N on its MT motor shaft count (bench8, needs "
                          "--count-sign) for --seconds; --duty is the cap (plan 4.3 A1b-2, 4.5 A1c)")
     cm.add_argument("--hold-kp", type=float,
-                    help="hold: duty per rad of the source shaft (default by axis: M 0.5; L/R/H motor shafts 0.004)")
-    cm.add_argument("--hold-ki", type=float, help="hold: duty per rad*s (default 0)")
+                    help="hold: duty per rad of the source shaft (default by axis: M 0.5; L/R/H motor shafts 0.006)")
+    cm.add_argument("--hold-ki", type=float, help="hold: duty per rad*s (default by axis: M 0; L/R/H 0.05)")
     cm.add_argument("--hold-kd", type=float,
                     help="hold: duty per rad/s (default 0; untested on hardware -- the bench bundle compares 0 and "
                          "0.02 on shaking)")
     cm.add_argument("--hold-deadband", type=int,
-                    help="hold: counts, |error| <= this gives output 0 (default by axis: M 30; L/R/H 250)")
+                    help="hold: counts, |error| <= this gives output 0 (default by axis: M 30; L/R/H 450)")
     cm.add_argument("--hold-slew", type=float,
                     help="hold: the most the output changes a second, duty/s (default by axis: M 1.0, L/R/H 2.0; 0 no limit)")
     cm.add_argument("--hold-min-duty", type=float,
-                    help="hold: the least duty toward the error outside the deadband (default by axis: M 0.12, L/R/H 0.04)")
+                    help="hold: the least duty toward the error outside the deadband (default by axis: M 0.12, L/R/H 0.05)")
     cm.add_argument("--count-sign", type=int, choices=(1, -1), default=None,
                     help="bench image: +1 when a positive duty raises the source's count, -1 when it lowers it; "
                          "default +1 for KTH, REQUIRED for an MT run (L/R signs are unconfirmed, plan 4.5 A1c)")
@@ -2992,9 +2992,22 @@ HOLD_ARG_DEFAULTS = {"hold_kp": 0.5, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadb
 # 1 kHz: kp 0.004 duty/rad (loop crossover about 5 rad/s), deadband 250 counts (about 22 degrees of the motor shaft,
 # 0.27 degrees of the wheel at 80:1), minimum 0.04 just past the breakaway, the slew 2.0/s. Across K 100-300 rev/s/duty, breakaway 0.02-0.05
 # and tau 0.05-0.2 s it never cycles (it can stop outside the band when the breakaway is above 0.04: raise min then).
-# The same model reproduced the measured cycle with the gains above. To be checked on the board
-HOLD_ARG_DEFAULTS_MOTOR = {"hold_kp": 0.004, "hold_ki": 0.0, "hold_kd": 0.0, "hold_deadband": 250,
-                           "hold_min_duty": 0.04, "hold_slew": 2.0}
+# The same model reproduced the measured cycle with the gains above.
+# Revised the same evening (user's board runs, 2026-12-02): kp 0.004 / min 0.04 stalled 1,250-1,880 counts out
+# (hold_L_20261202_215007: duty held at the minimum, no motion for seconds); min 0.06 jittered at zero, 0.05 sometimes
+# stalled. The L motor breaks away at 0.039-0.045 from rest (duty_L_210705/210718/210758/210849) and loses almost
+# nothing once turning: stiction. The model with stiction (static 0.04-0.065, kinetic 0-0.02) reproduces both; a slow
+# slew (2/s) cannot take the output off before the freed motor overshoots. The firmware's integral is the 'push harder
+# while stuck' term: kp 0.006, ki 0.05 (duty per rad*s), min 0.05, slew 5-8/s gave no cycle and no stall in all 108
+# cases (static 0.04-0.065, kinetic 0-0.02, starts 300 counts to 3 turns either way); its neighbours do a little
+# worse (the ridge is ki/kp 8-10). But the board's commission_outputs() slews L/R duty at 2.0/s
+# (board_config.c wheel_duty_slew_per_s) after the hold, so a hold slew above 2 does nothing on L/R; at the real
+# 2/s the deadband sets it: 250 and 350 cycled in the model, 400 was clean only up to min 0.05, 450 clean across
+# kp 0.006-0.008, ki 0.04-0.05, min 0.045-0.055 (108 cases each). Hence deadband 450 counts (about 40 degrees of the
+# motor shaft, 0.5 degree of the wheel at 80:1), slew 2.0. The 250-in/400-out hysteresis and the integral reset in
+# the band the lead asked for need the firmware (bench15). To be checked on the board
+HOLD_ARG_DEFAULTS_MOTOR = {"hold_kp": 0.006, "hold_ki": 0.05, "hold_kd": 0.0, "hold_deadband": 450,
+                           "hold_min_duty": 0.05, "hold_slew": 2.0}
 HOLD_DEFAULTS_BY_AXIS = {0: HOLD_ARG_DEFAULTS_MOTOR, 1: HOLD_ARG_DEFAULTS_MOTOR, 2: HOLD_ARG_DEFAULTS,
                          3: HOLD_ARG_DEFAULTS_MOTOR}
 
