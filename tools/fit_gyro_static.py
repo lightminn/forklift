@@ -148,6 +148,7 @@ def _exp_grid(mids: np.ndarray, means: np.ndarray, tau_lo: float, tau_hi: float)
     return best
 
 
+FALLBACK_WARM_UP = {"amplitude_dps": 0.0318, "tau_s": 451.4}  # config/gyro_model_d435i_static_20261023.yaml
 FINE_BIN_S = 5.0  # a warm-up faster than the minute means is fitted again on 5-s means, tau from 5 s
 
 
@@ -280,8 +281,9 @@ def check_remount(up: dict, remount_path: Path, mount: dict, *, serial: str | No
     from forklift_core.sensors.imu_record import load_imu_arrays
 
     a = load_imu_arrays(remount_path)
-    if a.footer is None or a.rows_after_footer:
-        raise ValueError(f"{remount_path}: the remount record did not close cleanly")
+    closure = closure_problems(a.footer, a.rows_after_footer)
+    if closure:
+        raise ValueError(f"{remount_path}: the remount record did not close cleanly: " + "; ".join(closure))
     if serial and a.header.get("serial") != serial:
         raise ValueError(f"{remount_path}: camera {a.header.get('serial')}, the static record's {serial}")
     if not len(a.accel):
@@ -300,22 +302,32 @@ MAX_GAP_S = 0.1  # a longer hole in the gyro's device time breaks the Allan devi
 TURNS_MAX_SCALE = 0.05  # the plan's acceptance band (gyro plan 9.2): a scale error past it is a miscount, not a gyro
 
 
+def closure_problems(footer: dict | None, rows_after_footer: int = 0) -> list[str]:
+    """What keeps a recorder file from having closed cleanly: no footer, a stop other than by time or Ctrl-C,
+    anything dropped, unwritten or failed to write, an error, rows after the footer. The static, turns and remount
+    records all pass this."""
+    if footer is None:
+        return ["no footer: the record did not close (copied while recording, or the recorder died)"]
+    bad = []
+    if footer.get("stop") not in ("seconds", "interrupt"):
+        bad.append(f"stopped by {footer.get('stop')!r}")
+    for key in ("dropped", "write_errors", "unwritten"):
+        if footer.get(key):
+            bad.append(f"{key} {footer[key]}")
+    if footer.get("error"):
+        bad.append(f"error: {footer['error']}")
+    if rows_after_footer:
+        bad.append(f"{rows_after_footer} rows after the footer (two records in one file?)")
+    return bad
+
+
 def check_record(meta: dict, extras, *, min_seconds: float = G4_MIN_SECONDS, need_depth: bool = True) -> list[str]:
     """What keeps a recorder file from being a G4 static record (gyro plan 9.2), as a list of reasons (empty: it is
     one): a closed record (footer, stop by time or Ctrl-C, nothing dropped or unwritten, no error), its length, depth
     streamed beside it, one continuous clock per stream and no hole over ``MAX_GAP_S``."""
-    bad = []
     footer = meta.get("footer")
-    if footer is None:
-        bad.append("no footer: the record did not close (copied while recording, or the recorder died)")
-    else:
-        if footer.get("stop") not in ("seconds", "interrupt"):
-            bad.append(f"stopped by {footer.get('stop')!r}")
-        for key in ("dropped", "write_errors", "unwritten"):
-            if footer.get(key):
-                bad.append(f"{key} {footer[key]}")
-        if footer.get("error"):
-            bad.append(f"error: {footer['error']}")
+    bad = closure_problems(footer, getattr(extras, "rows_after_footer", 0))
+    if footer is not None:
         if need_depth and not footer.get("depth_frames"):
             bad.append(f"depth frames {footer.get('depth_frames')}: the depth stream did not run beside the IMU")
     duration = float(extras.gyro_t_s[-1] - extras.gyro_t_s[0]) if len(extras.gyro_t_s) else 0.0
@@ -324,10 +336,11 @@ def check_record(meta: dict, extras, *, min_seconds: float = G4_MIN_SECONDS, nee
     for stream, n in (extras.segments or {}).items():
         if n and n != 1:
             bad.append(f"stream {stream!r}: {n} clock segments (a device restart or a host delay jump)")
-    if getattr(extras, "rows_after_footer", 0):
-        bad.append(f"{extras.rows_after_footer} rows after the footer (two records in one file?)")
     if len(extras.gyro_t_s) > 1 and duration > 0:
-        fs = 1.0 / float(np.median(np.diff(extras.gyro_t_s)))
+        # the rate the device was asked and started at (the profile row), else the median spacing's -- a stream that
+        # kept every second sample has a median spacing of twice the period and would pass against itself
+        started = ((meta.get("profile") or {}).get("actual") or {}).get("gyro_hz")
+        fs = float(started) if started else 1.0 / float(np.median(np.diff(extras.gyro_t_s)))
         kept = len(extras.gyro_t_s) / (duration * fs + 1.0)
         if kept < MIN_KEPT:  # the Allan deviation takes the median spacing: lost samples squeeze the time axis
             bad.append(f"{kept:.1%} of the gyro samples at {fs:.0f} Hz (under {MIN_KEPT:.0%})")
@@ -350,8 +363,8 @@ def check_turns(turns: dict, static_serial: str | None, *, max_scale: float = TU
         bad.append("no accelerometer: the sign is not settled")
     if not (turns.get("header") or {}).get("serial"):
         bad.append("no camera serial in the turns record")
-    if turns.get("closed") is False:
-        bad.append("the turns record did not close cleanly")
+    if turns.get("closed") is not True:
+        bad.append("the turns record did not close cleanly: " + "; ".join(turns.get("closure_problems") or ["unknown"]))
     if not turns.get("consistent", True):
         bad.append("the two directions' scales disagree (consistent false)")
     for i, p in enumerate(turns.get("per_turn", []), 1):
@@ -473,7 +486,9 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
     pick = (lambda key: axes["up"][key]) if yaw else worst  # noqa: E731
     pick_axis = (lambda key: "up") if yaw else worst_axis  # noqa: E731
     ramp = warm[warm_axis]
-    if ramp.get("kind") == "linear":  # the record's straight slope as the ramp, over the record's length
+    if ramp.get("kind") == "exponential_fine" and ramp.get("tau_at_edge"):  # faster than the record resolves
+        ramp = {**FALLBACK_WARM_UP, "fallback": ramp["tau_s"]}
+    elif ramp.get("kind") == "linear":  # the record's straight slope as the ramp, over the record's length
         ramp_s = float(analysis["duration_s"])
         ramp = {"amplitude_dps": ramp["linear_slope_dps_per_s"] * ramp_s, "tau_s": ramp_s, "edge": ramp["tau_s"]}
     values = {
@@ -504,13 +519,18 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
         "temperature_dps": (f"measured: |A| of the warm-up fit b(t) = settled + A exp(-t/tau) on the minute means, "
                             + ("the vehicle-yaw axis (rates projected on the record's gravity up)" if warm_axis == "up"
                                else f"the axis with the steepest cold-start slope |A|/tau ({warm_axis})")
+                            + (f"; tau {ramp['fallback']:.1f} s sat on the 5-s refit's lower edge (a warm-up faster "
+                               "than the record resolves), so the 2026-10-27 desk model's A and tau stand in"
+                               if "fallback" in ramp else "")
                             + (f"; tau {ramp['edge']:.0f} s sat on the fit grid's edge, so the minute means' "
                                "straight-line slope over the record stands in (A = slope x record length, tau = the "
                                "record length)" if "edge" in ramp else "")
                             + "; the time ramp stands "
                             "in for temperature (a bias-per-kelvin slope, when the record has temperatures, is in the "
                             "fit's json, not in the model)"),
-        "temperature_s": (f"measured: tau of that fit (axis {warm_axis}). The model's ramp temperature_dps x t / "
+        "temperature_s": (f"measured: tau of that fit (axis {warm_axis}, warm-up kind {warm[warm_axis].get('kind')}: "
+                          "the simulated warm-up takes this shape -- exponential and exponential_fine saturate, linear "
+                          "is the straight ramp the fit took out, gyro plan 9.3 A2). The model's ramp temperature_dps x t / "
                           "temperature_s starts at 0 and grows without bound at |A|/tau, the measured cold start's "
                           "steepest slope: over a mission of minutes it bounds the measured change, past tau it "
                           "overstates it; the shape (a ramp, not a settling step) is the model's, not the record's"),
@@ -621,8 +641,9 @@ def main(argv=None) -> int:
     if args.mount_from_record:
         try:
             mount = resolve_mount(up, turns)
-            if args.remount is not None:
-                mount = check_remount(up, args.remount, mount, serial=(meta.get("header") or {}).get("serial"))
+            if args.remount is None:
+                raise ValueError("no remount record (--remount): the mount after the table turns is not checked")
+            mount = check_remount(up, args.remount, mount, serial=(meta.get("header") or {}).get("serial"))
         except (ValueError, OSError) as e:  # the mount alone falls back, whatever was settled before the refusal
             mount = None
             analysis["mount_refused"] = str(e)

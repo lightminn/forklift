@@ -143,3 +143,13 @@ def test_the_cli_refuses_at_the_table_what_the_model_fit_would_refuse(tmp_path):
     assert ft.main([str(rec), "--turns", "cw:2", "--out", str(out)]) == 1  # the operator wrote the wrong way
     data = json.loads(out.read_text())  # still written, for the record
     assert data["closed"] is True and data["per_turn"][0]["sign_matches_operator"] is False
+
+
+
+def test_a_turns_record_that_did_not_close_cleanly_is_refused_at_the_table(tmp_path):
+    rec = make_record(tmp_path / "r.jsonl", laps=(2, 2))
+    lines = rec.read_text().splitlines()
+    rec.write_text("\n".join(lines[:-1] + ['{"t": "footer", "stop": "stalled", "dropped": 3}']) + "\n")
+    out = tmp_path / "turns.json"
+    assert ft.main([str(rec), "--turns", "ccw:2,cw:2", "--out", str(out)]) == 1
+    assert json.loads(out.read_text())["closed"] is False

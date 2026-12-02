@@ -205,6 +205,9 @@ def test_a_recorder_file_runs_end_to_end_into_a_loadable_model(tmp_path):
     accel = 9.80665 * up + rng.normal(0, 0.02, (n, 3))
     rec = _record(tmp_path / "s.jsonl", t, gyro, accel=accel, temps=[(s, 30.0 + s / 120.0) for s in range(0, 1200, 60)],
                   dev_us=False)
+    rt = np.arange(0, 60, 0.01)
+    remount = _record(tmp_path / "re.jsonl", rt, np.radians(0.2 + rng.normal(0, 0.1, (len(rt), 3))),
+                      accel=9.80665 * up + rng.normal(0, 0.02, (len(rt), 3)))
     turns = tmp_path / "turns.json"
     turns.write_text('{"scale": 0.0123, "scale_sigma": 0.0004, "record": "turns.jsonl", "turns": 6, '
                      '"consistent": true, "accel_reversed": false, "header": {"serial": "S1"}, "closed": true, '
@@ -212,7 +215,7 @@ def test_a_recorder_file_runs_end_to_end_into_a_loadable_model(tmp_path):
     out_json, out_model = tmp_path / "fit.json", tmp_path / "m.yaml"
     assert fit.main([str(rec), "--out-json", str(out_json), "--out-model", str(out_model), "--detrend-warmup",
                      "--settled-from-s", "0", "--turns", str(turns), "--mount-from-record",
-                     "--nominal-pitch-rad", "0.10", "--min-seconds", "1000"]) == 0
+                     "--nominal-pitch-rad", "0.10", "--min-seconds", "1000", "--remount", str(remount)]) == 0
     model, _ = GyroModel.load(out_model)
     assert model.scale == pytest.approx(0.0123)
     assert model.noise_dps_rthz == pytest.approx(0.012, rel=0.15)
@@ -360,3 +363,39 @@ def test_a_record_that_lost_samples_evenly_or_carries_rows_after_its_footer_is_r
         fh.write('{"t": "temp", "host_ns": 1, "asic_temperature": 30.0}\n')
     _, _, meta, extras = fit.load_record(rec)
     assert any("after the footer" in r for r in fit.check_record(meta, extras, min_seconds=100.0))
+
+
+
+def test_the_mount_needs_a_cleanly_closed_remount_record(tmp_path):
+    from forklift_core.localization.gyro import GyroModel
+
+    args = _cli_case(tmp_path, remount_tilt_deg=6.0)
+    assert fit.main([a for a in args if a not in ("--remount", str(tmp_path / "re.jsonl"))]) == 0
+    assert GyroModel.load(tmp_path / "m.yaml")[0].mount_error_deg == 1.0  # no remount record: not checked
+    lines = (tmp_path / "re.jsonl").read_text().splitlines()
+    (tmp_path / "re.jsonl").write_text("\n".join(lines[:-1] + ['{"t": "footer", "stop": "stalled", "dropped": 3}']) + "\n")
+    assert fit.main(args) == 0
+    assert GyroModel.load(tmp_path / "m.yaml")[0].mount_error_deg == 1.0
+    assert "stalled" in (tmp_path / "m.yaml").read_text()
+
+
+def test_a_stream_kept_at_half_its_started_rate_is_refused_against_the_profile(tmp_path):
+    rng = np.random.default_rng(17)
+    t = np.arange(0, 200, 0.005)  # every second sample of a 400 Hz stream
+    rec = _record(tmp_path / "a.jsonl", t, np.radians(0.2 + rng.normal(0, 0.1, (len(t), 3))))
+    lines = rec.read_text().splitlines()
+    lines.insert(1, '{"t": "profile", "actual": {"gyro_hz": 400, "accel_hz": 200}}')
+    rec.write_text("\n".join(lines) + "\n")
+    _, _, meta, extras = fit.load_record(rec)
+    assert any("of the gyro samples at 400 Hz" in r for r in fit.check_record(meta, extras, min_seconds=100.0))
+
+
+def test_a_warm_up_faster_than_the_refit_resolves_falls_back_to_the_desk_models():
+    rng = np.random.default_rng(18)
+    t = np.arange(0, 1800, 0.05)
+    rate = 0.1 + 0.2 * np.exp(-t / 1.5) + rng.normal(0, 0.05, len(t))
+    analysis = fit.analyse(t, np.column_stack([rate] * 3), settled_from_s=0.0, detrend=True)
+    assert analysis["axes"]["x"]["warm_up_exponential"]["tau_at_edge"]
+    values, prov = fit.model_from(analysis, "r")
+    assert (values["temperature_dps"], values["temperature_s"]) == (0.0318, 451.4)
+    assert "2026-10-27 desk model" in prov["temperature_dps"]

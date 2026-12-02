@@ -125,6 +125,11 @@ def fit_turns(path, turns: list[tuple[bool, int]], *, residual_deg=None, align_s
     from forklift_core.sensors.imu_record import load_imu_arrays
 
     a = load_imu_arrays(path)
+    try:
+        from tools.fit_gyro_static import closure_problems
+    except ImportError:  # run as a script: tools/ is the path
+        from fit_gyro_static import closure_problems
+    closure = closure_problems(a.footer, a.rows_after_footer)
     t, g = a.gyro_t_s, a.gyro
     residual = [0.0] * len(turns) if residual_deg is None else [float(r) for r in residual_deg]
     if len(residual) != len(turns):
@@ -212,7 +217,7 @@ def fit_turns(path, turns: list[tuple[bool, int]], *, residual_deg=None, align_s
             "accel_reversed": accel_reversed, "turns_axis_reversed": turns_reversed,
             "per_turn": per, "standstills_s": [[float(t[s]), float(t[e - 1])] for s, e in stills],
             "time_source": a.time_source, "header": a.header,
-            "closed": bool(a.footer is not None and not a.rows_after_footer),
+            "closure_problems": closure, "closed": not closure,
             "settings": {"still_dps": still_dps, "min_still_s": min_still_s, "trim_s": trim_s,
                          "bias_window_s": bias_window_s, "gap_s": gap_s}}
 
@@ -238,6 +243,7 @@ def main(argv=None) -> int:
                         table_up=[float(v) for v in args.table_up.split(",")])
     except ValueError as e:
         print(f"fit_gyro_turns: {e}", file=sys.stderr)
+        print("REFUSED (take the turns again, once)", file=sys.stderr)
         return 1
     args.out.write_text(json.dumps(out, indent=1, allow_nan=False))
     try:  # the same acceptance the model fit applies (gyro plan 9.2), here at the table so a refusal can be re-taken
