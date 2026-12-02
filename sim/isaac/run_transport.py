@@ -8446,16 +8446,19 @@ def drive(S, isaac) -> None:
                                                                           now_q)
                     if slam_log is not None:
                         slam_log["gyro_samples"].append([g_stamp_, *w_imu_])
-                    updates_before_ = slam["gyro"]["updates"]
+                    g_ = slam["gyro"]
+                    updates_before_ = (g_["updates"], g_["blocks_tried"], g_["first_command_s"], g_["prewarm"] is None)
                     try:
                         dyaw_ = gm_.heading_step(
                             slam["gyro"], slam["gyro_model"], stamp_s=g_stamp_, seq=g_seq_,
                             raw_rate=gm_.vertical_rate(slam["gyro_sampler"].known, w_imu_),
                             wheels_still=increments_[0] == 0 and increments_[1] == 0,
-                            command_zero=command_zero_, dt=1 / 120, w_imu=w_imu_)
+                            command_zero=command_zero_, dt=1 / 120, w_imu=w_imu_, steering=steering_measured_)
                         reason_ = None
-                        if slam["gyro"]["bias"] is None and stamp_now > gm_.FIRST_BIAS_LIMIT_S:
-                            reason_ = "slam_prewarm_timeout"  # design D2: on every path, batch included
+                        if gm_.first_bias_late(slam["gyro"], stamp_now):
+                            # design D2, on every path, batch included; its own reason since gyro plan v5 A3 (the
+                            # tracker's warm-up keeps slam_prewarm_timeout)
+                            reason_ = "gyro_first_bias_timeout"
                     except gm_.GyroFault as exc_:
                         reason_ = str(exc_)
                     if reason_ is not None:
@@ -8468,8 +8471,10 @@ def drive(S, isaac) -> None:
                         slam["applied_speed"] = 0.0
                         state["gyro_heading"] = gm_.heading_summary(slam["gyro"])
                         raise SessionFailure(reason_)
-                    if slam["gyro"]["updates"] != updates_before_:
-                        state["gyro_heading"] = gm_.heading_summary(slam["gyro"])
+                    # gyro plan v5 A3: the warm-up's record on the tick the tracker and the first bias are both ready
+                    gm_.mark_prewarm(g_, stamp_now, tracker_ready=slam["tracker"].mode != "warming_up")
+                    if (g_["updates"], g_["blocks_tried"], g_["first_command_s"], g_["prewarm"] is None) != updates_before_:
+                        state["gyro_heading"] = gm_.heading_summary(g_)
                 if dyaw_ is not None:
                     slam["odom_rear"] = slam["odometry"].update_increments_heading(stamp_now, increments_, dyaw_)
                 else:
@@ -8647,6 +8652,10 @@ def drive(S, isaac) -> None:
             else:
                 slam_deliver(reply, m_)
             slam["scan_id"] += 1
+            if slam.get("gyro") is not None and slam["gyro_module"].mark_prewarm(
+                    slam["gyro"], stamp_now, tracker_ready=slam["tracker"].mode != "warming_up"):
+                # gyro plan v5 A3: the reply that ends the tracker's warm-up, on the tick it is applied (Codex round 4)
+                state["gyro_heading"] = slam["gyro_module"].heading_summary(slam["gyro"])
             if obstacle is not None and not scan_silenced(stamp_now):
                 # After this scan's reply: the correction control applies now.
                 obstacle_scan(stamp_now, now_base, now_q, shared_raw)
@@ -9356,7 +9365,9 @@ def drive(S, isaac) -> None:
         from forklift_core.perf import CONTEXT as perf_context
 
         if live is not None and slam is not None and (os.environ.get("FORKLIFT_LIVE_ASYNC_SLAM", "1") != "0"
-                                                      or slam.get("bundle") is not None):
+                                                      or slam.get("bundle") is not None or slam.get("gyro") is not None):
+            # (a gyro run warms up here on every live path, so no control tick -- teleop included -- comes before its
+            # first bias: gyro plan v5 A3, Codex round 3)
             # Real-time plan D9a: SLAM warms up before the first control tick, in lockstep (the bridge waits a second
             # for each start-up scan slam_toolbox drops), the truck standing; then the link stops waiting and the
             # tracker's age limit only backs up the reply deadline (Codex D9 1st P2-2, P2-3).
@@ -9377,7 +9388,10 @@ def drive(S, isaac) -> None:
                     prewarm_steps_ += 1
                     if reloc_console is not None:
                         reloc_console.service("prewarm")
-                    if prewarm_steps_ > 120 * 60:
+                    # the tracker's own limit; a gyro still without its first bias ends on the tick's
+                    # FIRST_BIAS_LIMIT_S check (gyro_first_bias_timeout), the rule the batch path and the age tool use
+                    if prewarm_steps_ > 120 * 60 and (slam.get("gyro") is None
+                                                       or slam["tracker"].mode == "warming_up"):
                         raise SessionFailure("slam_prewarm_timeout")
             finally:
                 if reloc_console is not None:
@@ -9395,11 +9409,15 @@ def drive(S, isaac) -> None:
                 # live-default plan 5d: an online-mapping session the launcher named says so on the console (and why:
                 # "mapping (fallback: ...)" when no accepted survey map was there), never by the field's absence alone
                 live.slam_info = {"mode": "mapping", "choice": args.slam_choice}
-            state["slam_async"] = {"prewarm_steps": prewarm_steps_,
-                                   "prewarm_sim_s": float(world.current_time - initial_time),
-                                   "prewarm_wall_s": time.monotonic() - prewarm_wall_,
-                                   "reply_deadline_s": SLAM_LIVE_REPLY_DEADLINE_S, "queue_max": SLAM_LIVE_QUEUE_MAX,
-                                   "tracker_max_age_s": slam["tracker"].max_age_s, "max_depth": 0}
+            # a gyro run on the sync link warms up here too, but carries no async record -- its warm-up is in
+            # gyro_heading's prewarm (gyro plan v5 A3, Codex round 4)
+            if os.environ.get("FORKLIFT_LIVE_ASYNC_SLAM", "1") != "0" or slam.get("bundle") is not None:
+                state["slam_async"] = {"prewarm_steps": prewarm_steps_,
+                                       "prewarm_sim_s": float(world.current_time - initial_time),
+                                       "prewarm_wall_s": time.monotonic() - prewarm_wall_,
+                                       "reply_deadline_s": SLAM_LIVE_REPLY_DEADLINE_S,
+                                       "queue_max": SLAM_LIVE_QUEUE_MAX,
+                                       "tracker_max_age_s": slam["tracker"].max_age_s, "max_depth": 0}
             if start_reloc is not None:
                 # B-P2 plan 1.2 step 11: the verdict's record at the tick the session is ready (every warm-up done,
                 # no step before the server opens) -- the SLAM pose against the same tick's truth and the estimate;

@@ -310,7 +310,9 @@ def gyro_mount_of(runs, mount: str) -> str:
 
 def gyro_rear_odometry(stamps, increments, steering, base_pose, command_zero, geometry, initial_pose, model, mount,
                        seed: int):
-    """Rear-axle odometry (N, 3) on the gyro heading, through the runner's sampler and heading_step, tick for tick."""
+    """Rear-axle odometry (N, 3) on the gyro heading, through the runner's sampler and heading_step, tick for tick.
+    The sampler gets the logged body attitude every tick: a ``pose_delta`` model (gyro plan v5 A1) takes its rate from
+    the attitude steps as the runner's does; an older model gets the Euler-yaw rate on the world z, as before."""
     from forklift_core.localization import gyro as G
     from forklift_core.localization.slam_pose import IncrementalWheelOdometry
 
@@ -325,10 +327,11 @@ def gyro_rear_odometry(stamps, increments, steering, base_pose, command_zero, ge
         g_stamp, w_imu, g_seq = sampler.sample(stamps[i], (0.0, 0.0, rates[i]), base_pose[i, 3:7])
         still = increments[i][0] == 0 and increments[i][1] == 0
         dyaw = G.heading_step(state, model, stamp_s=g_stamp, seq=g_seq, raw_rate=G.vertical_rate(sampler.known, w_imu),
-                              wheels_still=still, command_zero=bool(command_zero[i]), dt=1 / 120, w_imu=w_imu)
+                              wheels_still=still, command_zero=bool(command_zero[i]), dt=1 / 120, w_imu=w_imu,
+                              steering=steering[i])
         if state["bias"] is None and i > 0 and not still:
             raise RuntimeError(f"the truck moved at {stamps[i]:.3f} s before the first standstill bias (the runner holds it)")
-        if state["bias"] is None and g_stamp > G.FIRST_BIAS_LIMIT_S:
+        if G.first_bias_late(state, g_stamp):
             raise RuntimeError(f"no standstill bias by {G.FIRST_BIAS_LIMIT_S:.0f} s (the runner ends the session there)")
         if dyaw is not None:
             out[i] = odometry.update_increments_heading(stamps[i], increments[i], dyaw)

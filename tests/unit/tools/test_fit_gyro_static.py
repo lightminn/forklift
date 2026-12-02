@@ -282,6 +282,7 @@ def test_a_warm_up_with_no_time_constant_in_the_record_falls_back_to_its_straigh
     assert values["temperature_s"] == pytest.approx(analysis["duration_s"], abs=0.1)
     assert values["temperature_dps"] / values["temperature_s"] == pytest.approx(1.0e-4, rel=0.05)
     assert "grid's edge" in prov["temperature_dps"]
+    assert values["warm_up"] == "linear" and values["rate_source"] == "pose_delta"  # gyro plan v5 A1, A2
 
 
 def test_a_camera_remounted_off_its_marks_refuses_the_mount_alone(tmp_path):
@@ -401,6 +402,7 @@ def test_a_warm_up_faster_than_the_refit_resolves_falls_back_to_the_desk_models(
     values, prov = fit.model_from(analysis, "r")
     assert (values["temperature_dps"], values["temperature_s"]) == (0.0318, 451.4)
     assert "2026-10-27 desk model" in prov["temperature_dps"]
+    assert values["warm_up"] == "exponential" and values["bias_estimator"] == "E0"  # the desk A, tau saturate
 
 
 

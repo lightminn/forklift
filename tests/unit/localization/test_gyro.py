@@ -145,3 +145,203 @@ def test_no_drive_before_the_first_bias():
     assert slam_may_drive({"tracker": tracker})  # steering: as before
     assert not slam_may_drive({"tracker": tracker, "gyro": G.new_heading_state()})
     assert slam_may_drive({"tracker": tracker, "gyro": {**G.new_heading_state(), "bias": 0.001}})
+
+
+# --- gyro plan v5 9.3 A1-A3 -----------------------------------------------------------------------------------------
+
+D1027, _ = G.GyroModel.load(ROOT / "config" / "gyro_model_d435i_static_20261023.yaml")
+POSE = replace(QUIET, rate_source="pose_delta")
+
+
+def _yaw_q(yaw, roll=0.0):
+    """world <- body: yaw about z, then roll about the body's x."""
+    cz, sz, cx, sx = math.cos(yaw / 2), math.sin(yaw / 2), math.cos(roll / 2), math.sin(roll / 2)
+    return [cz * cx, cz * sx, sz * sx, sz * cx]
+
+
+def test_an_old_model_file_samples_as_before_and_records_no_new_field():
+    # the digest of main's gyro.py (b460aed6) on this input, the samples on the LSB grid: an old file is the old model
+    import hashlib
+
+    assert D1027.rate_source == "reported" and D1027.warm_up is None and D1027.bias_estimator == "E0"
+    assert set(D1027.record()) == {"format", *[k for k in G.GyroModel.__dataclass_fields__ if k not in G.OPTIONAL]}
+    sampler = G.GyroSampler(D1027, MOUNT, seed=7)
+    h = hashlib.sha256()
+    for i in range(1, 2401):
+        t = i / 120
+        yaw = 0.3 * math.sin(0.5 * t)
+        _, w, _ = sampler.sample(t, [0.01, -0.02, 0.15 * math.cos(0.5 * t)], [math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)])
+        h.update(np.round(np.asarray(w, float) / (D1027.lsb_dps * math.pi / 180)).astype(np.int64).tobytes())
+    assert h.hexdigest() == "d134f6d69ae78799c7a69854960b19f2ecc36137718df2e137830c32aced20b3"
+    assert "warm_up_sign" not in sampler.record()
+
+
+def test_a_bad_optional_field_is_refused(tmp_path):
+    text = (ROOT / "config" / "gyro_model_d435i_static_20261023.yaml").read_text()
+    for extra, match in (("rate_source: imu\n", "rate_source"), ("warm_up: step\n", "warm_up"),
+                         ("bias_estimator: E9\n", "bias_estimator"), ("warm_up_powered_s: -1\n", "negative"),
+                         ("warm_up_powered_s: .nan\n", "not finite")):
+        (tmp_path / "m.yaml").write_text(text + extra)
+        with pytest.raises(ValueError, match=match):
+            G.GyroModel.load(tmp_path / "m.yaml")
+    (tmp_path / "m.yaml").write_text(text + "rate_source: pose_delta\nwarm_up: exponential\nbias_estimator: E2\n")
+    model, _ = G.GyroModel.load(tmp_path / "m.yaml")
+    assert model.record()["rate_source"] == "pose_delta" and model.record()["bias_estimator"] == "E2"
+    assert "warm_up_powered_s" not in model.record()  # at its default
+
+
+def test_pose_delta_integrates_to_the_attitude_s_yaw_across_the_wrap():
+    sampler = G.GyroSampler(POSE, MOUNT, seed=0)
+    total, yaw = 0.0, 3.0
+    for i in range(1, 1201):
+        yaw_next = yaw + 0.004 * (1 + math.sin(i / 50))  # crosses +pi and keeps going
+        _, w, _ = sampler.sample(i / 120, [9.0, 9.0, 9.0], _yaw_q(yaw_next))  # the reported rate is not read
+        if i > 1:
+            total += G.vertical_rate(MOUNT, w) / 120
+        yaw = yaw_next
+    first_yaw = 3.0 + 0.004 * (1 + math.sin(1 / 50))
+    assert abs(total - (yaw - first_yaw)) < 1e-9
+    assert sampler.first_pose_ticks == 1
+
+
+def test_pose_delta_reads_no_rotation_on_the_first_tick_and_ignores_the_quaternion_sign():
+    sampler = G.GyroSampler(POSE, MOUNT, seed=0)
+    assert sampler.sample(1 / 120, [0, 0, 1.0], _yaw_q(0.5))[1] == [0.0, 0.0, 0.0]
+    q = [-v for v in _yaw_q(0.51)]  # the same attitude, the other sign
+    _, w, _ = sampler.sample(2 / 120, [0, 0, 0], q)
+    assert abs(G.vertical_rate(MOUNT, w) - 0.01 * 120) < 1e-9
+
+
+def test_pose_delta_on_a_rolled_body_is_the_body_vertical_not_the_euler_yaw_step():
+    roll = 0.3
+    a, b = _yaw_q(0.0, roll), _yaw_q(0.02, roll)  # a yaw step about the world z with the body rolled
+    body = G.quat_rate(a, b, 1.0)
+    assert abs(np.linalg.norm(body) - 0.02) < 1e-9  # the rotation's size
+    assert abs(body[2] - 0.02 * math.cos(roll)) < 1e-6  # its body-vertical part, not the Euler yaw step 0.02
+    assert abs(body[2] - 0.02) > 5e-4  # 0.02 (1 - cos 0.3) = 0.9 mrad
+
+
+@pytest.mark.parametrize("kind", ["exponential", "linear"])
+def test_the_warm_up_is_on_the_vertical_with_one_sign_and_the_fit_s_shape(kind):
+    model = replace(QUIET, warm_up=kind, temperature_dps=0.04, temperature_s=300.0, warm_up_powered_s=60.0)
+    sampler = G.GyroSampler(model, MOUNT, seed=3)
+    s = sampler.record()["warm_up_sign"]
+    t = 300.0
+    _, w, _ = sampler.sample(t, [0, 0, 0], [1, 0, 0, 0])
+    a = 0.04 * math.pi / 180
+    want = a * (math.exp(-60 / 300) - math.exp(-(t + 60) / 300)) if kind == "exponential" else a * t / 300
+    assert abs(G.vertical_rate(MOUNT, w) - s * want) < 1e-10  # QUIET quantises on a 1e-9 deg/s grid
+    horizontal = (MOUNT @ np.asarray(w))[:2]
+    assert np.allclose(horizontal, 0.0, atol=1e-10)  # nothing on the vehicle's x, y
+
+
+def test_e1_takes_a_block_only_after_the_steering_settled():
+    model = replace(MODEL, bias_estimator="E1")
+    state = G.new_heading_state()
+    i = 0
+    for k in range(60):  # 0.5 s still, the steering moving one count at 0.3 s
+        i += 1
+        _step_s(state, model, stamp=i / 120, seq=i, rate=0.01, steering=0.0 if i < 36 else 0.0015)
+    assert state["bias"] is None and state["blocks_tried"] == 1  # the block saw the change
+    for k in range(60):  # next block: steering held since 0.3 s, but not 0.5 s before the block's start (0.508 s)
+        i += 1
+        _step_s(state, model, stamp=i / 120, seq=i, rate=0.01, steering=0.0015)
+    assert state["bias"] is None
+    for k in range(60):  # held 0.5 s before this block
+        i += 1
+        _step_s(state, model, stamp=i / 120, seq=i, rate=0.01, steering=0.0015)
+    assert state["bias"] == pytest.approx(0.01) and state["first_bias_s"] == pytest.approx(180 / 120)
+    assert G.heading_summary(state)["blocks_tried"] == 3
+    with pytest.raises(ValueError, match="needs the measured steering"):
+        _step_s(G.new_heading_state(), model, stamp=1.0, seq=1, rate=0.0, steering=None)
+
+
+def test_e2_weighs_each_block_mean_by_the_variance_grown_since_the_last():
+    quiet = replace(MODEL, bias_estimator="E2", random_walk_dps_rts=0.0, temperature_dps=0.0)
+    state = G.new_heading_state()
+    i = 0
+    for mean in (0.01, 0.02):
+        for k in range(60):
+            i += 1
+            _step_s(state, quiet, stamp=i / 120, seq=i, rate=mean)
+    assert state["bias"] == pytest.approx(0.015)  # no growth between: two equal measurements, K = 1/2
+    grown = replace(quiet, random_walk_dps_rts=1.0)  # a large walk: the second block takes over
+    state = G.new_heading_state()
+    i = 0
+    for mean in (0.01, 0.02):
+        for k in range(60):
+            i += 1
+            _step_s(state, grown, stamp=i / 120, seq=i, rate=mean)
+    assert abs(state["bias"] - 0.02) < 1e-4 and state["updates"] == 2
+
+
+def _step_s(state, model, *, stamp, seq, rate, steering=0.0):
+    return G.heading_step(state, model, stamp_s=stamp, seq=seq, raw_rate=rate, wheels_still=True, command_zero=True,
+                          dt=1 / 120, steering=steering)
+
+
+def test_the_first_bias_timeout_has_its_own_session_reason():
+    from forklift_core.mission.failures import SESSION, classify
+
+    assert classify("gyro_first_bias_timeout", strict=True) == SESSION
+
+
+def test_a_zero_time_constant_or_a_non_finite_value_is_refused(tmp_path):
+    text = (ROOT / "config" / "gyro_model_d435i_static_20261023.yaml").read_text()
+    (tmp_path / "m.yaml").write_text(text.replace("temperature_s: 451.4", "temperature_s: 0"))
+    with pytest.raises(ValueError, match="temperature_s must be positive"):
+        G.GyroModel.load(tmp_path / "m.yaml")
+    (tmp_path / "m.yaml").write_text(text.replace("noise_dps_rthz: 0.01177", "noise_dps_rthz: .inf"))
+    with pytest.raises(ValueError, match="not finite: noise_dps_rthz"):
+        G.GyroModel.load(tmp_path / "m.yaml")
+
+
+def test_a_noiseless_constant_block_is_accepted():
+    model = replace(QUIET, bias_estimator="E2")
+    state = G.new_heading_state()
+    for i in range(1, 61):
+        _step_s(state, model, stamp=i / 120, seq=i, rate=5.9)  # a large constant: its variance must be 0, not ~1e-29
+    assert state["bias"] == pytest.approx(5.9)
+
+
+def test_the_prewarm_record_is_taken_when_the_tracker_and_the_first_bias_are_both_ready():
+    state = G.new_heading_state()
+    i = 0
+    for k in range(150):  # two blocks accepted, 30 ticks of a third; the tracker still warming up
+        i += 1
+        _step_s(state, MODEL, stamp=i / 120, seq=i, rate=0.01)
+        assert not G.mark_prewarm(state, i / 120, tracker_ready=False)
+    assert state["prewarm"] is None and state["updates"] == 2
+    assert G.mark_prewarm(state, i / 120, tracker_ready=True)
+    want = {"blocks_tried": 2, "blocks_accepted": 2, "first_bias_s": 60 / 120, "ready_s": i / 120}
+    assert state["prewarm"] == pytest.approx(want)
+    for k in range(600):  # waiting for a mission, still: more blocks, the record stays
+        i += 1
+        _step_s(state, MODEL, stamp=i / 120, seq=i, rate=0.01)
+        assert not G.mark_prewarm(state, i / 120, tracker_ready=True)
+    i += 1
+    G.heading_step(state, MODEL, stamp_s=i / 120, seq=i, raw_rate=0.01, wheels_still=False, command_zero=False,
+                   dt=1 / 120)
+    summary = G.heading_summary(state)
+    assert summary["prewarm"] == pytest.approx(want) and summary["first_command_s"] == pytest.approx(i / 120)
+    assert summary["updates"] > 2 and summary["blocks_tried"] == summary["updates"]
+
+
+def test_no_prewarm_record_before_a_first_bias_and_a_count_step_is_not_a_command():
+    state = G.new_heading_state()
+    assert not G.mark_prewarm(state, 0.1, tracker_ready=True)  # no bias yet
+    for i in range(1, 62):
+        _step_s(state, MODEL, stamp=i / 120, seq=i, rate=0.01)
+    G.heading_step(state, MODEL, stamp_s=62 / 120, seq=62, raw_rate=0.01, wheels_still=False, command_zero=True,
+                   dt=1 / 120)  # a count step while held
+    assert state["first_command_s"] is None
+
+
+def test_a_first_bias_after_the_limit_is_late_as_none_is():
+    state = G.new_heading_state()
+    assert not G.first_bias_late(state, 60.0)
+    assert G.first_bias_late(state, 60.0 + 1 / 120)
+    state.update(bias=0.01, first_bias_s=60.0 + 1 / 120)
+    assert G.first_bias_late(state, 60.0 + 1 / 120)  # taken on the tick past the limit
+    state.update(first_bias_s=60.0)
+    assert not G.first_bias_late(state, 75.0)
