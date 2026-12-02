@@ -208,7 +208,8 @@ def test_a_recorder_file_runs_end_to_end_into_a_loadable_model(tmp_path):
     model, _ = GyroModel.load(out_model)
     assert model.scale == pytest.approx(0.0123)
     assert model.noise_dps_rthz == pytest.approx(0.012, rel=0.15)
-    assert model.initial_bias_dps == pytest.approx(0.25, abs=0.01)
+    # the vehicle-yaw axis' bias (the projection on the up), not the largest axis' 0.25
+    assert model.initial_bias_dps == pytest.approx(abs(float(up @ [-0.19, -0.25, 0.09])), abs=0.003)
     assert model.mount_error_deg < 0.2  # recorded on the nominal mount
     # the ramp is the vehicle-yaw axis' warm-up (x is level here), not the steeper x transient
     assert 150.0 < model.temperature_s < 600.0

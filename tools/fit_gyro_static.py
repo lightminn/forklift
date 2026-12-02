@@ -329,13 +329,21 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
     detr = bool(analysis.get("detrend_warmup"))
     part = "the whole record less its fitted warm-up" if detr else "settled part"
     settled = "the fitted warm-up's asymptote" if detr else "settled mean"
+    # with an accelerometer the noise, walk and bias are the vehicle-yaw axis' too: the sim gives every axis the same
+    # value and the algorithm reads their projection on the vertical, so the worst of x, y, z would put another axis'
+    # noise into the yaw (the Jetson 2026-11-22 check: x 0.0163, vertical 0.0085 deg/s/rtHz); the worst stays in the
+    # provenance. Without one (the 10-23 desk run), the worst axis as on 10-27.
+    yaw = "up" in axes
+    pick = (lambda key: axes["up"][key]) if yaw else worst  # noqa: E731
+    pick_axis = (lambda key: "up") if yaw else worst_axis  # noqa: E731
     values = {
         "scale": 0.01 if turns is None else round(float(turns["scale"]), 5),
-        "initial_bias_dps": round(max(abs(axes[a]["settled_bias_dps"]) for a in AXES), 4),
+        "initial_bias_dps": round(abs(axes["up"]["settled_bias_dps"]) if yaw
+                                  else max(abs(axes[a]["settled_bias_dps"]) for a in AXES), 4),
         "temperature_dps": round(abs(warm[warm_axis]["amplitude_dps"]), 4),
         "temperature_s": round(warm[warm_axis]["tau_s"], 1),
-        "random_walk_dps_rts": float(f"{worst('random_walk_bound_dps_rts'):.3g}"),
-        "noise_dps_rthz": round(worst("noise_density_dps_rthz"), 5),
+        "random_walk_dps_rts": float(f"{pick('random_walk_bound_dps_rts'):.3g}"),
+        "noise_dps_rthz": round(pick("noise_density_dps_rthz"), 5),
         "lsb_dps": float(f"{min(axes[a]['lsb_dps'] for a in AXES):.4g}"),
         "range_dps": 1000.0,
         "mount_error_deg": 1.0 if mount is None else round(float(mount["angle_to_nominal_deg"]), 2),
@@ -347,7 +355,10 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
         "scale": ("not measured (a static record has no rotation); kept from gyro_model_spec_typical" if turns is None
                   else f"measured: tools/fit_gyro_turns.py on {turns.get('record')} ({turns.get('turns')} turns, "
                        f"1 sigma {turns.get('scale_sigma')}); the yaw-relevant axis' scale, signed (measured - 1)"),
-        "initial_bias_dps": f"measured: the largest |{settled}| over the axes ({record}); each run draws U(-x, x)",
+        "initial_bias_dps": (f"measured: |{settled}| of the vehicle-yaw axis ({record}; the largest over x, y, z "
+                             f"{max(abs(axes[a]['settled_bias_dps']) for a in AXES):.4f}); each run draws U(-x, x)"
+                             if yaw else
+                             f"measured: the largest |{settled}| over the axes ({record}); each run draws U(-x, x)"),
         "temperature_dps": (f"measured: |A| of the warm-up fit b(t) = settled + A exp(-t/tau) on the minute means, "
                             + ("the vehicle-yaw axis (rates projected on the record's gravity up)" if warm_axis == "up"
                                else f"the axis with the steepest cold-start slope |A|/tau ({warm_axis})")
@@ -359,10 +370,12 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
                           "steepest slope: over a mission of minutes it bounds the measured change, past tau it "
                           "overstates it; the shape (a ramp, not a settling step) is the model's, not the record's"),
         "random_walk_dps_rts": (f"measured conservative bound: max over tau >= the Allan minimum of sigma sqrt(3/tau), the "
-                                f"worst axis ({worst_axis('random_walk_bound_dps_rts')}), {part}; it also stands in"
-                                " for the bias instability (no flicker field)"),
-        "noise_dps_rthz": (f"measured: sigma(tau) sqrt(tau) on tau 0.5-5 s, the worst axis "
-                           f"({worst_axis('noise_density_dps_rthz')}), {part}"),
+                                f"{'axis' if yaw else 'worst axis'} ({pick_axis('random_walk_bound_dps_rts')}), {part}"
+                                + (f" (worst of x, y, z {worst('random_walk_bound_dps_rts'):.3g})" if yaw else "")
+                                + "; it also stands in for the bias instability (no flicker field)"),
+        "noise_dps_rthz": (f"measured: sigma(tau) sqrt(tau) on tau 0.5-5 s, the {'axis' if yaw else 'worst axis'} "
+                           f"({pick_axis('noise_density_dps_rthz')}), {part}"
+                           + (f" (worst of x, y, z {worst('noise_density_dps_rthz'):.5f})" if yaw else "")),
         "lsb_dps": "measured: the smallest step between sample values (motion_xyz32f output)",
         "range_dps": "datasheet (D400 series 337029-017 4.11), not measured",
         "mount_error_deg": ("assumption kept from gyro_model_spec_typical (no mount measurement)" if mount is None
