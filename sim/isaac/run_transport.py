@@ -8446,7 +8446,7 @@ def drive(S, isaac) -> None:
                                                                           now_q)
                     if slam_log is not None:
                         slam_log["gyro_samples"].append([g_stamp_, *w_imu_])
-                    updates_before_ = slam["gyro"]["updates"]
+                    updates_before_ = (slam["gyro"]["updates"], slam["gyro"].get("prewarm") is None)
                     try:
                         dyaw_ = gm_.heading_step(
                             slam["gyro"], slam["gyro_model"], stamp_s=g_stamp_, seq=g_seq_,
@@ -8470,7 +8470,7 @@ def drive(S, isaac) -> None:
                         slam["applied_speed"] = 0.0
                         state["gyro_heading"] = gm_.heading_summary(slam["gyro"])
                         raise SessionFailure(reason_)
-                    if slam["gyro"]["updates"] != updates_before_:
+                    if (slam["gyro"]["updates"], slam["gyro"].get("prewarm") is None) != updates_before_:
                         state["gyro_heading"] = gm_.heading_summary(slam["gyro"])
                 if dyaw_ is not None:
                     slam["odom_rear"] = slam["odometry"].update_increments_heading(stamp_now, increments_, dyaw_)
@@ -9379,16 +9379,13 @@ def drive(S, isaac) -> None:
                     prewarm_steps_ += 1
                     if reloc_console is not None:
                         reloc_console.service("prewarm")
-                    if prewarm_steps_ > 120 * 60:
+                    # the tracker's own limit; a gyro still without its first bias ends on the tick's
+                    # FIRST_BIAS_LIMIT_S check (gyro_first_bias_timeout), the rule the batch path and the age tool use
+                    if prewarm_steps_ > 120 * 60 and slam["tracker"].mode == "warming_up":
                         raise SessionFailure("slam_prewarm_timeout")
             finally:
                 if reloc_console is not None:
                     slam["link"] = slam_lockstep_
-            if slam.get("gyro") is not None:
-                # gyro plan v5 A3: the blocks tried and accepted while warming up, and the first bias' stamp
-                state["gyro_prewarm"] = {"blocks_tried": slam["gyro"]["blocks_tried"],
-                                         "blocks_accepted": slam["gyro"]["updates"],
-                                         "first_bias_s": slam["gyro"]["first_bias_s"]}
             if os.environ.get("FORKLIFT_LIVE_ASYNC_SLAM", "1") != "0":
                 # (a localization run warms up -- its map checks -- before the server opens either way, plan L4)
                 slam["async_link"] = slam["module"].AsyncSlamLink(

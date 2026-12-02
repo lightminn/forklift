@@ -95,14 +95,20 @@ class GyroModel:
         return model, hashlib.sha256(text.encode()).hexdigest()
 
     def check(self) -> None:
+        numbers = {k: v for k, v in asdict(self).items() if isinstance(v, float)}
+        bad = [k for k, v in numbers.items() if not math.isfinite(v)]
+        if bad:
+            raise ValueError(f"not finite: {', '.join(bad)}")
+        if self.temperature_s <= 0:  # the old ramp divides by it as the new shapes do
+            raise ValueError("temperature_s must be positive")
         if self.rate_source not in RATE_SOURCES:
             raise ValueError(f"rate_source {self.rate_source!r} is not one of {RATE_SOURCES}")
         if self.warm_up not in WARM_UPS:
             raise ValueError(f"warm_up {self.warm_up!r} is not one of {WARM_UPS}")
         if self.bias_estimator not in ESTIMATORS:
             raise ValueError(f"bias_estimator {self.bias_estimator!r} is not one of {ESTIMATORS}")
-        if self.warm_up_powered_s < 0 or (self.warm_up is not None and self.temperature_s <= 0):
-            raise ValueError("a negative warm_up_powered_s, or a warm-up without a positive temperature_s")
+        if self.warm_up_powered_s < 0:
+            raise ValueError("a negative warm_up_powered_s")
 
     def record(self) -> dict:
         """The model as run; an optional field at its default is left out (an old model records what it always did)."""
@@ -208,15 +214,17 @@ def new_heading_state() -> dict:
     """The heading's plain state (watched by the boundary replay)."""
     return {"bias": None, "bias_end_s": None, "updates": 0, "block": [], "last_stamp": None, "last_seq": None,
             "history": [], "block_start": None, "steer": None, "steer_since": None, "p": None, "blocks_tried": 0,
-            "first_bias_s": None}
+            "first_bias_s": None, "prewarm": None}
 
 
 def heading_summary(state: dict) -> dict:
     """The run's heading record (design D7): the updates, the last bias and every [block end s, bias rad/s]; the
-    blocks tried (full blocks, accepted or not) and the first bias' stamp (gyro plan v5 A3)."""
+    blocks tried (full blocks, accepted or not), the first bias' stamp and ``prewarm`` -- the blocks tried and accepted
+    up to the truck's first move after the first bias, and that move's stamp (gyro plan v5 A3), the same on the batch
+    and the live path."""
     return {"updates": state["updates"], "bias_rad_s": state["bias"], "bias_end_s": state["bias_end_s"],
             "blocks_tried": state.get("blocks_tried", 0), "first_bias_s": state.get("first_bias_s"),
-            "history": [list(h) for h in state["history"]]}
+            "prewarm": state.get("prewarm"), "history": [list(h) for h in state["history"]]}
 
 
 def vertical_rate(known_mount_rotation, w_imu) -> float:
@@ -285,11 +293,15 @@ def heading_step(state: dict, model: GyroModel, *, stamp_s: float, seq: int, raw
             state["blocks_tried"] = state.get("blocks_tried", 0) + 1
             settled = (not steer_rule
                        or state["steer_since"] <= state["block_start"] - STEER_SETTLE_S + 1e-9)
-            if float(np.var(window)) <= model.zupt_k * white_var and settled:
+            # + a float floor: a constant block's variance rounds to ~1e-36, not 0 (a noiseless model's limit is 0)
+            if float(np.var(window)) <= model.zupt_k * white_var + 1e-30 and settled:
                 _accept_block(state, model, float(window.mean()), start_s=state["block_start"], end_s=stamp_s)
             state["block"] = []  # non-overlapping: the next block starts afresh
     else:
         state["block"] = []
+        if state["bias"] is not None and state.get("prewarm") is None and not wheels_still:
+            state["prewarm"] = {"blocks_tried": state.get("blocks_tried", 0), "blocks_accepted": state["updates"],
+                                "first_bias_s": state.get("first_bias_s"), "first_move_s": float(stamp_s)}
     if state["bias"] is None:
         return None
     return (raw_rate - state["bias"]) * dt

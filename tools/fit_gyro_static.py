@@ -546,10 +546,9 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
                             "fit's json, not in the model)"),
         "temperature_s": (f"measured: tau of that fit (axis {warm_axis}, warm-up kind {warm[warm_axis].get('kind')}: "
                           "the simulated warm-up takes this shape -- exponential and exponential_fine saturate, linear "
-                          "is the straight ramp the fit took out, gyro plan 9.3 A2). The model's ramp temperature_dps x t / "
-                          "temperature_s starts at 0 and grows without bound at |A|/tau, the measured cold start's "
-                          "steepest slope: over a mission of minutes it bounds the measured change, past tau it "
-                          "overstates it; the shape (a ramp, not a settling step) is the model's, not the record's"),
+                          "is the straight ramp the fit took out, gyro plan 9.3 A2; the model's warm_up field names "
+                          "it). An older sim without that field reads a ramp temperature_dps x t / temperature_s from 0 "
+                          "growing without bound at |A|/tau, the cold start's steepest slope"),
         "random_walk_dps_rts": (f"measured conservative bound: max over tau >= the Allan minimum of sigma sqrt(3/tau), the "
                                 f"{'axis' if yaw else 'worst axis'} ({pick_axis('random_walk_bound_dps_rts')}), {part}"
                                 + (f" (worst of x, y, z {worst('random_walk_bound_dps_rts'):.3g})" if yaw else "")

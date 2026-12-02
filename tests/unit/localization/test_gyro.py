@@ -179,7 +179,8 @@ def test_an_old_model_file_samples_as_before_and_records_no_new_field():
 def test_a_bad_optional_field_is_refused(tmp_path):
     text = (ROOT / "config" / "gyro_model_d435i_static_20261023.yaml").read_text()
     for extra, match in (("rate_source: imu\n", "rate_source"), ("warm_up: step\n", "warm_up"),
-                         ("bias_estimator: E9\n", "bias_estimator"), ("warm_up_powered_s: -1\n", "negative")):
+                         ("bias_estimator: E9\n", "bias_estimator"), ("warm_up_powered_s: -1\n", "negative"),
+                         ("warm_up_powered_s: .nan\n", "not finite")):
         (tmp_path / "m.yaml").write_text(text + extra)
         with pytest.raises(ValueError, match=match):
             G.GyroModel.load(tmp_path / "m.yaml")
@@ -283,3 +284,39 @@ def test_the_first_bias_timeout_has_its_own_session_reason():
     from forklift_core.mission.failures import SESSION, classify
 
     assert classify("gyro_first_bias_timeout", strict=True) == SESSION
+
+
+def test_a_zero_time_constant_or_a_non_finite_value_is_refused(tmp_path):
+    text = (ROOT / "config" / "gyro_model_d435i_static_20261023.yaml").read_text()
+    (tmp_path / "m.yaml").write_text(text.replace("temperature_s: 451.4", "temperature_s: 0"))
+    with pytest.raises(ValueError, match="temperature_s must be positive"):
+        G.GyroModel.load(tmp_path / "m.yaml")
+    (tmp_path / "m.yaml").write_text(text.replace("noise_dps_rthz: 0.01177", "noise_dps_rthz: .inf"))
+    with pytest.raises(ValueError, match="not finite: noise_dps_rthz"):
+        G.GyroModel.load(tmp_path / "m.yaml")
+
+
+def test_a_noiseless_constant_block_is_accepted():
+    model = replace(QUIET, bias_estimator="E2")
+    state = G.new_heading_state()
+    for i in range(1, 61):
+        _step_s(state, model, stamp=i / 120, seq=i, rate=0.01)
+    assert state["bias"] == pytest.approx(0.01)
+
+
+def test_the_prewarm_record_is_taken_at_the_first_move_after_the_bias():
+    state = G.new_heading_state()
+    i = 0
+    for k in range(150):  # two blocks accepted, 30 ticks of a third
+        i += 1
+        _step_s(state, MODEL, stamp=i / 120, seq=i, rate=0.01)
+    assert state["prewarm"] is None and state["updates"] == 2
+    i += 1
+    G.heading_step(state, MODEL, stamp_s=i / 120, seq=i, raw_rate=0.01, wheels_still=False, command_zero=False,
+                   dt=1 / 120)
+    want = {"blocks_tried": 2, "blocks_accepted": 2, "first_bias_s": 60 / 120, "first_move_s": i / 120}
+    assert state["prewarm"] == pytest.approx(want)
+    for k in range(70):  # a stop later in the mission: the prewarm record stays
+        i += 1
+        _step_s(state, MODEL, stamp=i / 120, seq=i, rate=0.01)
+    assert state["updates"] == 3 and G.heading_summary(state)["prewarm"] == pytest.approx(want)
