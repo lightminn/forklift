@@ -561,7 +561,10 @@
     "amplitude_dps": -0.031226891239029744,
     "tau_s": 960.2013232027462,
     "initial_slope_dps_per_s": 3.252119163393008e-05,
-    "rms_residual_dps": 0.0014209712866039283
+    "rms_residual_dps": 0.0014209712866039283,
+    "tau_at_edge": false,
+    "linear_slope_dps_per_s": 2.109468038528371e-06,
+    "minutes": 133
    },
    "allan": [
     [
@@ -1345,7 +1348,10 @@
     "amplitude_dps": 0.031782315638895144,
     "tau_s": 451.44848665297445,
     "initial_slope_dps_per_s": 7.040075795696709e-05,
-    "rms_residual_dps": 0.002750390114257383
+    "rms_residual_dps": 0.002750390114257383,
+    "tau_at_edge": false,
+    "linear_slope_dps_per_s": -7.256586063789298e-07,
+    "minutes": 133
    },
    "allan": [
     [
@@ -2129,7 +2135,10 @@
     "amplitude_dps": 0.0030762444345726735,
     "tau_s": 882.9684343228316,
     "initial_slope_dps_per_s": 3.4839800778743744e-06,
-    "rms_residual_dps": 0.0035284349811405724
+    "rms_residual_dps": 0.0035284349811405724,
+    "tau_at_edge": false,
+    "linear_slope_dps_per_s": 1.7227786631196392e-07,
+    "minutes": 133
    },
    "allan": [
     [

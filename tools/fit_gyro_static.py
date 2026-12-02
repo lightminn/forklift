@@ -283,7 +283,7 @@ def check_record(meta: dict, extras, *, min_seconds: float = G4_MIN_SECONDS, nee
             bad.append(f"depth frames {footer.get('depth_frames')}: the depth stream did not run beside the IMU")
     duration = float(extras.gyro_t_s[-1] - extras.gyro_t_s[0]) if len(extras.gyro_t_s) else 0.0
     if duration < min_seconds:
-        bad.append(f"{duration:.0f} s of gyro, under {min_seconds:.0f} s")
+        bad.append(f"{duration:.1f} s of gyro, under {min_seconds:.0f} s")
     for stream, n in (extras.segments or {}).items():
         if n and n != 1:
             bad.append(f"stream {stream!r}: {n} clock segments (a device restart or a host delay jump)")

@@ -20,11 +20,11 @@
  "first_1800": {
   "gyro_rows": 721629,
   "model": {
-   "initial_bias_dps": 0.2537,
+   "initial_bias_dps": 0.2432,
    "temperature_dps": 0.0354,
    "temperature_s": 776.0,
-   "random_walk_dps_rts": 0.000213,
-   "noise_dps_rthz": 0.01182,
+   "random_walk_dps_rts": 0.000207,
+   "noise_dps_rthz": 0.01177,
    "lsb_dps": 0.1
   },
   "file_path_equals_arrays": {
@@ -46,16 +46,20 @@
    "nominal_pitch_rad": 0.1,
    "angle_to_nominal_deg": 177.2658298962553,
    "bins": 1801
-  }
+  },
+  "record_check": [
+   "1800 s of gyro, under 1800 s",
+   "no camera serial in the header"
+  ]
  },
  "first_3600": {
   "gyro_rows": 1443212,
   "model": {
-   "initial_bias_dps": 0.2488,
+   "initial_bias_dps": 0.239,
    "temperature_dps": 0.033,
    "temperature_s": 527.9,
    "random_walk_dps_rts": 0.000231,
-   "noise_dps_rthz": 0.01171,
+   "noise_dps_rthz": 0.01167,
    "lsb_dps": 0.1
   },
   "file_path_equals_arrays": {
@@ -77,14 +81,20 @@
    "nominal_pitch_rad": 0.1,
    "angle_to_nominal_deg": 177.04386380289796,
    "bins": 3601
-  }
+  },
+  "record_check": [
+   "no camera serial in the header"
+  ]
  },
  "full_up_warm_up": {
   "settled_dps": -0.23766857106429823,
   "amplitude_dps": 0.03240238578607549,
   "tau_s": 464.2450076940857,
   "initial_slope_dps_per_s": 6.979587340533566e-05,
-  "rms_residual_dps": 0.0027703350440143972
+  "rms_residual_dps": 0.0027703350440143972,
+  "tau_at_edge": false,
+  "linear_slope_dps_per_s": -7.632736735179771e-07,
+  "minutes": 133
  },
  "file_up_warm_up": {
   "first_1800": {
@@ -92,14 +102,20 @@
    "amplitude_dps": 0.03542791951329346,
    "tau_s": 775.9572971636048,
    "initial_slope_dps_per_s": 4.565704793652291e-05,
-   "rms_residual_dps": 0.0018626985463127445
+   "rms_residual_dps": 0.0018626985463127445,
+   "tau_at_edge": false,
+   "linear_slope_dps_per_s": -1.6292849588016115e-05,
+   "minutes": 30
   },
   "first_3600": {
    "settled_dps": -0.23903629130072743,
    "amplitude_dps": 0.03302969630234772,
    "tau_s": 527.8926104047605,
    "initial_slope_dps_per_s": 6.25689688609626e-05,
-   "rms_residual_dps": 0.002293160662544799
+   "rms_residual_dps": 0.002293160662544799,
+   "tau_at_edge": false,
+   "linear_slope_dps_per_s": -5.2648568321534894e-06,
+   "minutes": 60
   }
  }
 }

@@ -149,7 +149,10 @@
     "amplitude_dps": -0.03137175565842032,
     "tau_s": 962.5531587188651,
     "initial_slope_dps_per_s": 3.2592231789229556e-05,
-    "rms_residual_dps": 0.0011017369758771546
+    "rms_residual_dps": 0.0011017369758771546,
+    "tau_at_edge": false,
+    "linear_slope_dps_per_s": 1.3978197718762353e-05,
+    "minutes": 30
    },
    "allan": [
     [
@@ -517,7 +520,10 @@
     "amplitude_dps": 0.034916316848576545,
     "tau_s": 775.9572971636048,
     "initial_slope_dps_per_s": 4.499772987019761e-05,
-    "rms_residual_dps": 0.0018314212555046797
+    "rms_residual_dps": 0.0018314212555046797,
+    "tau_at_edge": false,
+    "linear_slope_dps_per_s": -1.6059295933187826e-05,
+    "minutes": 30
    },
    "allan": [
     [
@@ -885,7 +891,10 @@
     "amplitude_dps": -0.010736302609752125,
     "tau_s": 37.59799413242814,
     "initial_slope_dps_per_s": 0.0002855551966931156,
-    "rms_residual_dps": 0.002560848341867261
+    "rms_residual_dps": 0.002560848341867261,
+    "tau_at_edge": false,
+    "linear_slope_dps_per_s": 9.125187126738043e-07,
+    "minutes": 30
    },
    "allan": [
     [
@@ -1253,7 +1262,10 @@
     "amplitude_dps": 0.03542791951329346,
     "tau_s": 775.9572971636048,
     "initial_slope_dps_per_s": 4.565704793652291e-05,
-    "rms_residual_dps": 0.0018626985463127445
+    "rms_residual_dps": 0.0018626985463127445,
+    "tau_at_edge": false,
+    "linear_slope_dps_per_s": -1.6292849588016115e-05,
+    "minutes": 30
    },
    "allan": [
     [
@@ -1501,7 +1513,11 @@
   "repeats": {
    "g": 0,
    "a": 0
-  }
+  },
+  "record_check": [
+   "1800 s of gyro, under 1800 s",
+   "no camera serial in the header"
+  ]
  },
  "up_axis": {
   "up": [
@@ -1518,11 +1534,11 @@
  "temperature": {},
  "model": {
   "scale": 0.01,
-  "initial_bias_dps": 0.2537,
+  "initial_bias_dps": 0.2432,
   "temperature_dps": 0.0354,
   "temperature_s": 776.0,
-  "random_walk_dps_rts": 0.000213,
-  "noise_dps_rthz": 0.01182,
+  "random_walk_dps_rts": 0.000207,
+  "noise_dps_rthz": 0.01177,
   "lsb_dps": 0.1,
   "range_dps": 1000.0,
   "mount_error_deg": 1.0,

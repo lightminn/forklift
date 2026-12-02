@@ -269,7 +269,10 @@
     "amplitude_dps": -0.03141797321450231,
     "tau_s": 997.0743558305819,
     "initial_slope_dps_per_s": 3.151016073252685e-05,
-    "rms_residual_dps": 0.0011113236383774158
+    "rms_residual_dps": 0.0011113236383774158,
+    "tau_at_edge": false,
+    "linear_slope_dps_per_s": 7.0898534066549295e-06,
+    "minutes": 60
    },
    "allan": [
     [
@@ -761,7 +764,10 @@
     "amplitude_dps": 0.03226857991684129,
     "tau_s": 515.3753250946205,
     "initial_slope_dps_per_s": 6.261180608698511e-05,
-    "rms_residual_dps": 0.002364342893168686
+    "rms_residual_dps": 0.002364342893168686,
+    "tau_at_edge": false,
+    "linear_slope_dps_per_s": -4.990008543955341e-06,
+    "minutes": 60
    },
    "allan": [
     [
@@ -1253,7 +1259,10 @@
     "amplitude_dps": 0.012047128817412564,
     "tau_s": 3599.99962,
     "initial_slope_dps_per_s": 3.3464250247372426e-06,
-    "rms_residual_dps": 0.0030451356822156603
+    "rms_residual_dps": 0.0030451356822156603,
+    "tau_at_edge": true,
+    "linear_slope_dps_per_s": -2.267164911672153e-06,
+    "minutes": 60
    },
    "allan": [
     [
@@ -1745,7 +1754,10 @@
     "amplitude_dps": 0.03302969630234772,
     "tau_s": 527.8926104047605,
     "initial_slope_dps_per_s": 6.25689688609626e-05,
-    "rms_residual_dps": 0.002293160662544799
+    "rms_residual_dps": 0.002293160662544799,
+    "tau_at_edge": false,
+    "linear_slope_dps_per_s": -5.2648568321534894e-06,
+    "minutes": 60
    },
    "allan": [
     [
@@ -1997,7 +2009,10 @@
   "repeats": {
    "g": 0,
    "a": 0
-  }
+  },
+  "record_check": [
+   "no camera serial in the header"
+  ]
  },
  "up_axis": {
   "up": [
@@ -2014,11 +2029,11 @@
  "temperature": {},
  "model": {
   "scale": 0.01,
-  "initial_bias_dps": 0.2488,
+  "initial_bias_dps": 0.239,
   "temperature_dps": 0.033,
   "temperature_s": 527.9,
   "random_walk_dps_rts": 0.000231,
-  "noise_dps_rthz": 0.01171,
+  "noise_dps_rthz": 0.01167,
   "lsb_dps": 0.1,
   "range_dps": 1000.0,
   "mount_error_deg": 1.0,

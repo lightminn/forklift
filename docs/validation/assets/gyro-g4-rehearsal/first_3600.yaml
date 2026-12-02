@@ -1,21 +1,22 @@
-# The D435i gyro fitted by tools/fit_gyro_static.py to the imu_record/1 file /home/projects/forklift/test_runs/gyro_g4_rehearsal/d20a9052/out/first_3600.jsonl
+# The D435i gyro fitted by tools/fit_gyro_static.py to the imu_record/1 file /home/projects/forklift/test_runs/gyro_g4_rehearsal/1bfa5b7a/out/first_3600.jsonl
 # (None, serial None, firmware None, SDK None; started ? UTC, 3600 s, gyro 401 Hz,
 # device time dev_us, no temperature rows). Not recorded on the truck: no mount measurement.
 # Gyro plan v5 (docs/plans/2026-10-21-gyro-heading-odometry.md 9) -- a measured model for the simulated comparison, not an
 # adoption of gyro heading (the user's decision).
+# RECORD CHECK WAIVED (not a G4 record): no camera serial in the header
 format: gyro_model/1
 # scale: not measured (a static record has no rotation); kept from gyro_model_spec_typical
 scale: 0.01
-# initial_bias_dps: measured: the largest |the fitted warm-up's asymptote| over the axes (/home/projects/forklift/test_runs/gyro_g4_rehearsal/d20a9052/out/first_3600.jsonl); each run draws U(-x, x)
-initial_bias_dps: 0.2488
+# initial_bias_dps: measured: |the fitted warm-up's asymptote| of the vehicle-yaw axis (/home/projects/forklift/test_runs/gyro_g4_rehearsal/1bfa5b7a/out/first_3600.jsonl; the largest over x, y, z 0.2488); each run draws U(-x, x)
+initial_bias_dps: 0.239
 # temperature_dps: measured: |A| of the warm-up fit b(t) = settled + A exp(-t/tau) on the minute means, the vehicle-yaw axis (rates projected on the record's gravity up); the time ramp stands in for temperature (a bias-per-kelvin slope, when the record has temperatures, is in the fit's json, not in the model)
 temperature_dps: 0.033
 # temperature_s: measured: tau of that fit (axis up). The model's ramp temperature_dps x t / temperature_s starts at 0 and grows without bound at |A|/tau, the measured cold start's steepest slope: over a mission of minutes it bounds the measured change, past tau it overstates it; the shape (a ramp, not a settling step) is the model's, not the record's
 temperature_s: 527.9
-# random_walk_dps_rts: measured conservative bound: max over tau >= the Allan minimum of sigma sqrt(3/tau), the worst axis (y), the whole record less its fitted warm-up; it also stands in for the bias instability (no flicker field)
+# random_walk_dps_rts: measured conservative bound: max over tau >= the Allan minimum of sigma sqrt(3/tau), the axis (up), the whole record less its fitted warm-up (worst of x, y, z 0.000231); it also stands in for the bias instability (no flicker field)
 random_walk_dps_rts: 0.000231
-# noise_dps_rthz: measured: sigma(tau) sqrt(tau) on tau 0.5-5 s, the worst axis (y), the whole record less its fitted warm-up
-noise_dps_rthz: 0.01171
+# noise_dps_rthz: measured: sigma(tau) sqrt(tau) on tau 0.5-5 s, the axis (up), the whole record less its fitted warm-up (worst of x, y, z 0.01171)
+noise_dps_rthz: 0.01167
 # lsb_dps: measured: the smallest step between sample values (motion_xyz32f output)
 lsb_dps: 0.1
 # range_dps: datasheet (D400 series 337029-017 4.11), not measured
