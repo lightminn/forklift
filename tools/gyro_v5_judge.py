@@ -78,7 +78,7 @@ MISSING = "missing"  # an unknown-missing value (a required metric null / not fi
 # survey's console port (9.4: concurrent sessions take their own PORT)
 ARM_ARGUMENTS = ("odometry_heading", "gyro_model", "obstacle_layer", "live_port")
 # result.json records both arms must share (9.4: the same snapshot)
-RUN_HASHES = ("script_sha256", "pallet_urdf_sha256", "forklift_urdf_sha256", "python")
+RUN_HASHES = ("script_sha256", "source_sha256", "scene_sha256", "pallet_urdf_sha256", "forklift_urdf_sha256", "python")
 # env.sh lines a survey pair may differ in: the job, its CPU and its console port (the gyro's own: GYRO*)
 SURVEY_ENV_OWN = ("JOB", "CPU0", "PORT")
 
@@ -148,11 +148,26 @@ def read_run(kind: str, out: Path) -> dict:
             "env": survey_env(out)}
 
 
-def _external(kind: str, run: dict, flag) -> str | None:
-    """The confirmed external cause of a run's end, if any. Its recorded reason first; then the run list's flag: the
-    bundle launcher's infra verdict unless the run completed or ended on a gyro failure, a Slurm state only for a run
-    that left no result of its own (the runner's result.json; a survey's report is written after the epoch either
-    way, so a survey ends by its epoch's result)."""
+def comparable_map(run: dict, scene: str) -> bool:
+    """9.5's survey map fit for comparison: tour arrived, bundle written, every node paired, coverage, the
+    registered scene in the manifest."""
+    rep = run["report"]
+    if rep is None:
+        return False
+    world = rep.get("world") or {}
+    args = ((run["manifest"] or {}).get("run") or {}).get("arguments") or {}
+    manifest_scene = Path(args["scene_file"]).stem if args.get("layout") == "scene" and args.get("scene_file") \
+        else args.get("layout")
+    return bool((rep.get("tour") or {}).get("ok") and rep.get("bundle_written")
+                and world.get("nodes") and world.get("paired") == world.get("nodes")
+                and (rep.get("coverage") or {}).get("ok") and manifest_scene == scene)
+
+
+def _external(kind: str, run: dict, flag, scene: str) -> str | None:
+    """The confirmed external cause of a run's end, if any. Its recorded reason first; then the run list's flag, unless
+    the run ended on a gyro failure or reached what it is judged on (a complete transport; a survey's comparable map):
+    the bundle launcher's infra verdict over anything else, a Slurm state only where the run recorded no failure of
+    its own."""
     result = run["result"]
     reason = str((result or {}).get("failure_reason") or "")
     if reason and any(reason.startswith(p) for p in EXTERNAL_REASONS):
@@ -161,8 +176,8 @@ def _external(kind: str, run: dict, flag) -> str | None:
         return None
     if kind == "cb":
         completed = result is not None and bool(result.get("success"))
-    else:  # a survey is done when its products are: the report after the epoch, with the bundle written
-        completed = run["report"] is not None and bool(run["report"].get("bundle_written"))
+    else:
+        completed = comparable_map(run, scene)
     if completed:
         return None
     if flag == BUNDLE_INFRA:
@@ -214,12 +229,7 @@ def ca_metrics(run: dict, scene: str) -> dict:
             return {"file": True, "comparable": False, "position_m": None, "yaw_rad": None, "failure_reason": reason}
         return {"file": False}
     world = rep.get("world") or {}
-    args = ((run["manifest"] or {}).get("run") or {}).get("arguments") or {}
-    manifest_scene = Path(args["scene_file"]).stem if args.get("layout") == "scene" and args.get("scene_file") \
-        else args.get("layout")
-    comparable = bool((rep.get("tour") or {}).get("ok") and rep.get("bundle_written")
-                      and world.get("nodes") and world.get("paired") == world.get("nodes")
-                      and (rep.get("coverage") or {}).get("ok") and manifest_scene == scene)
+    comparable = comparable_map(run, scene)
     pos, yaw = world.get("position_max_m"), world.get("yaw_max_rad")
     return {"file": True, "comparable": comparable,
             "position_m": dec(pos) if comparable else None,
@@ -332,6 +342,10 @@ def setup_mismatch(kind: str, steer: dict, gyro: dict, repo: Path) -> list[str]:
     for arm, r in (("steer", rs), ("gyro", rg)):
         if r is not None and (r.get("arguments") or {}).get("near_tracking"):
             diffs.append(f"{arm}: continuous near tracking on (A0: off in both arms)")
+        if kind == "cb" and r is not None and (r.get("arguments") or {}).get("near_capture_redraw") != "always":
+            # A0: NEAR=on is the re-observation, riib's --near-capture-redraw always (an EXTRA_ARGS could change it)
+            diffs.append(f"{arm}: near_capture_redraw {(r.get('arguments') or {}).get('near_capture_redraw')!r} "
+                         "(A0: always)")
     if rs is not None and rg is not None:
         a_s, a_g = _arguments(rs, steer["out"]), _arguments(rg, gyro["out"])
         for k in sorted(set(a_s) | set(a_g)):
@@ -355,7 +369,7 @@ def attempt_state(kind: str, attempt: dict, scene: str, seed: int, label: str, r
     for arm in ARMS:
         check_identity(kind, runs[arm], scene, seed, label)
     flags = attempt.get("external") or {}
-    external = {arm: _external(kind, runs[arm], flags.get(arm)) for arm in ARMS}
+    external = {arm: _external(kind, runs[arm], flags.get(arm), scene) for arm in ARMS}
     if any(external.values()):
         return {"state": "external", "external": {a: v for a, v in external.items() if v}}
     diffs = setup_mismatch(kind, runs["steer"], runs["gyro"], repo)

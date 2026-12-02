@@ -34,7 +34,8 @@ def _scene_file(scene):
 def _args(arm, out, scene, seed, **over):
     a = {"seed": seed, "layout": "scene", "scene_file": _scene_file(scene), "bottom_deck_check": "structure",
          "layer_latency_budget": "config/b.yaml", "obstacle_layer": f"config/layer_{arm}.yaml",
-         "output": str(out / "run"), "live_port": ARM_PORT[arm], "slam_noise_seed": seed}
+         "output": str(out / "run"), "live_port": ARM_PORT[arm], "slam_noise_seed": seed,
+         "near_capture_redraw": "always"}
     if arm == "gyro":
         a.update(odometry_heading="gyro", gyro_model="config/g.yaml")
     a.update(over)
@@ -311,6 +312,7 @@ def test_a_pair_set_up_differently_is_re_run_while_re_runs_are_left(tmp_path, re
     ({"args": {"near_tracking": True}}, "continuous near tracking"),
     ({"write_defaults": False}, "riib_defaults.txt missing"),
     ({"defaults": {"MODE": "truth"}}, "MODE=truth"),
+    ({"args": {"near_capture_redraw": "on"}}, "near_capture_redraw 'on'"),
 ])
 def test_a0s_fixed_conditions_are_checked(tmp_path, repo, arm_kwargs, why):
     runs = build(tmp_path, cb=lambda s, n: ({}, arm_kwargs) if n == 30 else better(s, n), ca=ca_better)
@@ -656,3 +658,23 @@ def test_arms_on_different_code_are_a_set_up_error(tmp_path, repo):
     path.write_text(json.dumps(r))
     res = J.judge(runs, repo)
     assert res["cb"]["pending"] == ["line_1_m_s30: re-run the pair with the same seed (setup_error)"]
+
+
+@pytest.mark.parametrize("key,value", [("source_sha256", {"forklift_core/mission/core.py": "x" * 64}),
+                                       ("scene_sha256", {"base.usda": "x" * 64})])
+def test_arms_on_different_core_or_scene_files_are_a_set_up_error(tmp_path, repo, key, value):
+    runs = build(tmp_path, cb=better, ca=ca_better)
+    for arm, v in (("steer", {k: "a" * 64 for k in value}), ("gyro", value)):
+        path = Path(runs["cb"][0]["attempts"][0][arm]) / "run" / "result.json"
+        r = json.loads(path.read_text())
+        r[key] = v
+        path.write_text(json.dumps(r))
+    res = J.judge(runs, repo)
+    assert res["cb"]["pending"] == ["line_1_m_s30: re-run the pair with the same seed (setup_error)"]
+
+
+def test_a_survey_with_its_bundle_but_no_comparable_map_keeps_its_infra_flag(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=lambda n: ({"paired": 9, "external": "bundle_infra"}, {"position": 0.04})
+                 if n == 20 else ca_better(n))
+    r = J.judge(runs, repo)
+    assert r["ca"]["pending"] == ["factory_s20: external -- run spare seed 28 for it"]
