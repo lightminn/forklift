@@ -17,13 +17,22 @@ MODEL = ROOT / "config/gyro_model_d435i_static_20261023.yaml"
 SURVEYS = [f"vg2b/gyro_s{i}" for i in range(3)] + [f"vg2c/gyro_s{i}" for i in range(3, 6)]
 
 
-def results(yaw_by_estimator: dict, *, seeds=range(2000, 2010), walk_zero=False):
-    """One replay file per (survey, estimator); yaw_by_estimator[e](survey index, seed) -> heading max."""
+SCREEN = {"rate_source": "pose_delta", "warm_up": "exponential", "warm_up_powered_s": 0.0}
+
+
+def results(yaw_by_estimator: dict, *, seeds=range(2000, 2010), walk_zero=False, sha="a" * 64, steering=True):
+    """One replay file per (survey, estimator), plus the steering replays; yaw_by_estimator[e](survey index, seed)."""
     out = []
     for e, f in yaw_by_estimator.items():
         for i, s in enumerate(SURVEYS):
-            out.append({"format": S.FORMAT, "survey": s, "estimator": e, "walk_zero": walk_zero,
+            out.append({"format": S.FORMAT, "survey": f"/home/x/test_runs/{s}", "estimator": e, "walk_zero": walk_zero,
+                        "model_sha256": sha, "preroll": True,
+                        "screen_model": {**SCREEN, "bias_estimator": e,
+                                         "random_walk_dps_rts": 0.0 if walk_zero else 0.004},
                         "replays": [{"seed": n, "yaw_max_rad": f(i, n)} for n in seeds]})
+    if steering:
+        out += [{"format": S.FORMAT, "survey": f"/home/x/test_runs/{s}", "estimator": "steering",
+                 "replays": [{"seed": None, "yaw_max_rad": 0.05}]} for s in SURVEYS]
     return out
 
 
@@ -57,19 +66,46 @@ def test_all_four_medians_infinite_stops():
     assert r["choice"] is None and "stop" in r["reason"]
 
 
-def test_estimators_on_different_records_or_seeds_are_not_compared():
-    rs = results({e: const(0.3) for e in S.ORDER})
-    rs = [r for r in rs if not (r["estimator"] == "E2" and r["survey"] == SURVEYS[0])]
-    assert S.select(rs)["choice"] is None
+def test_only_the_fixed_six_records_and_ten_seeds_are_selected_on():
+    full = results({e: const(0.3) for e in S.ORDER})
+    assert S.select(full)["choice"] == "E0"
+    # one estimator missing a record
+    with pytest.raises(ValueError, match="E2: the replays are not exactly"):
+        S.select([r for r in full if not (r["estimator"] == "E2" and r["survey"].endswith(SURVEYS[0]))])
+    # the same record removed from all four: equal cells, still refused
+    with pytest.raises(ValueError, match="not exactly the six records"):
+        S.select([r for r in full if not r["survey"].endswith(SURVEYS[5])])
+    # a seed short, or a seed outside 2000-2009
+    with pytest.raises(ValueError, match="not exactly"):
+        S.select(results({e: const(0.3) for e in S.ORDER}, seeds=range(2000, 2009)))
+    with pytest.raises(ValueError, match="not exactly"):
+        S.select(results({e: const(0.3) for e in S.ORDER}, seeds=range(2001, 2011)))
     with pytest.raises(ValueError, match="given twice"):
-        S.select(results({e: const(0.3) for e in S.ORDER}) + results({"E0": const(0.3)}))
+        S.select(full + results({"E0": const(0.3)}, steering=False))
+    with pytest.raises(ValueError, match="steering"):
+        S.select(results({e: const(0.3) for e in S.ORDER}, steering=False))
+
+
+def test_replays_on_different_models_or_settings_are_not_compared():
+    a = results({e: const(0.3) for e in ("E0", "E1", "E2")})
+    b = results({"E3": const(0.2)}, sha="b" * 64, steering=False)
+    with pytest.raises(ValueError, match="one model"):
+        S.select(a + b)
+    c = results({"E3": const(0.2)}, steering=False)
+    for r in c:
+        r["preroll"] = False
+    with pytest.raises(ValueError, match="one model"):
+        S.select(a + c)
+    d = results({"E3": const(0.2)}, steering=False)
+    for r in d:
+        r["screen_model"]["warm_up"] = "linear"
+    with pytest.raises(ValueError, match="one model"):
+        S.select(a + d)
 
 
 def test_the_walk_zero_sensitivity_and_steering_are_recorded_not_selected():
     rs = results({e: const(0.3 + 0.01 * k) for k, e in enumerate(S.ORDER)})
-    rs += results({"E3": const(0.01)}, walk_zero=True)
-    rs += [{"format": S.FORMAT, "survey": s, "estimator": "steering", "replays": [{"seed": None, "yaw_max_rad": 0.05}]}
-           for s in SURVEYS]
+    rs += results({"E3": const(0.01)}, walk_zero=True, steering=False)
     r = S.select(rs)
     assert r["choice"] == "E0" and r["walk_zero_medians_rad"] == {"E3": pytest.approx(0.01)}
     assert r["steering_median_rad"] == pytest.approx(0.05)
@@ -81,6 +117,11 @@ def test_the_screen_model_is_a1_a2_and_the_estimator():
     assert (m.rate_source, m.warm_up, m.warm_up_powered_s, m.bias_estimator) == ("pose_delta", "exponential", 0.0, "E2")
     assert m.temperature_dps == base.temperature_dps and m.random_walk_dps_rts == base.random_walk_dps_rts
     assert S.screen_model(base, "E0", walk_zero=True).random_walk_dps_rts == 0.0
+    # a G4 model's fitted warm-up shape is kept, its powered time reset to t_on 0
+    import dataclasses
+    g4 = dataclasses.replace(base, warm_up="linear", warm_up_powered_s=120.0)
+    m = S.screen_model(g4, "E1")
+    assert (m.warm_up, m.warm_up_powered_s) == ("linear", 0.0)
 
 
 def test_node_rows_pair_within_half_a_step_and_refuse_otherwise():
@@ -88,6 +129,23 @@ def test_node_rows_pair_within_half_a_step_and_refuse_otherwise():
     assert list(S.node_rows(np.array([0.0, 1.0 + 1e-4, 5.0]), stamps)) == [0, 120, 600]
     with pytest.raises(ValueError, match="half a physics step"):
         S.node_rows(np.array([20.0]), stamps)
+    with pytest.raises(ValueError, match="not finite"):
+        S.node_rows(np.array([1.0, np.nan]), stamps)
+
+
+def test_a_record_with_a_gap_or_a_bad_value_is_refused_before_replay():
+    n = 240
+    stamps = np.arange(n) / 120
+    inputs = {"increments": np.zeros((n, 2)), "steering": np.zeros(n)}
+    pose = np.zeros((n, 7))
+    S.check_record(stamps, inputs, pose, np.ones(n, bool), "x")
+    with pytest.raises(ValueError, match="1/120"):
+        S.check_record(np.delete(np.arange(n + 1) / 120, 100), inputs, pose, np.ones(n, bool), "x")
+    bad = dict(inputs, steering=np.where(np.arange(n) == 5, np.nan, 0.0))
+    with pytest.raises(ValueError, match="steering is not finite"):
+        S.check_record(stamps, bad, pose, np.ones(n, bool), "x")
+    with pytest.raises(ValueError, match="rows for"):
+        S.check_record(stamps, inputs, pose[:-1], np.ones(n, bool), "x")
 
 
 def test_errors_at_nodes_and_over_windows():
@@ -96,7 +154,7 @@ def test_errors_at_nodes_and_over_windows():
     odom = truth.copy()
     odom[:, 2] = 0.001 * stamps  # a heading drifting 1 mrad/s
     odom[:, 1] = 0.02
-    e = S.errors(stamps, truth, odom, np.array([10, 50, 99]))
+    e = S.errors(truth, odom, np.array([10, 50, 99]), tick_s=1.0)
     assert e["position_max_m"] == pytest.approx(0.02) and e["yaw_max_rad"] == pytest.approx(0.099)
     assert e["relative_yaw_max_10s_rad"] == pytest.approx(0.010)
     assert e["relative_yaw_max_60s_rad"] == pytest.approx(0.060)  # only node 99 has a full 60 s window

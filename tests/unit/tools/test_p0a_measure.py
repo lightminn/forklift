@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("p0a_measure", ROOT / "tools/p0a_measure.py")
@@ -371,3 +372,31 @@ def test_the_gyro_age_odometry_reads_a_pose_delta_model_through_the_attitude_ste
     assert updates >= 1
     turned = yaw[-1] - yaw[np.argmax(~still) - 1]
     assert abs(odom[-1, 2] - turned * math.cos(roll)) < 1e-4  # the body-vertical part of the turn
+
+
+def test_the_gyro_age_odometry_preroll_stands_for_the_first_bias_as_the_runner_does():
+    # gyro plan v5 A4: a record that moves before a stricter estimator's first bias is replayed after a standing
+    # warm-up at its first pose (the runner holds its first control tick); without it the replay has no bias
+    from dataclasses import replace
+
+    from forklift_core.localization import gyro as G
+    from forklift_core.localization.wheel_odometry import AckermannOdometryGeometry
+
+    model, _ = G.GyroModel.load(ROOT / "config/gyro_model_spec_typical.yaml")
+    model = replace(model, scale=0.0, initial_bias_dps=0.0, temperature_dps=0.0, random_walk_dps_rts=0.0,
+                    noise_dps_rthz=1e-6, lsb_dps=1e-9, mount_error_deg=0.0, rate_source="pose_delta",
+                    bias_estimator="E1")
+    n = 240
+    stamps = np.arange(1, n + 1) / 120
+    yaw = np.where(stamps <= 0.1, 0.0, 0.3 * (stamps - 0.1))
+    pose = np.zeros((n, 7))
+    pose[:, 3], pose[:, 6] = np.cos(yaw / 2), np.sin(yaw / 2)
+    still = stamps <= 0.1
+    increments = np.where(still[:, None], 0.0, 0.01) * np.ones((n, 2))
+    args = (stamps, increments, np.zeros((n, 2)), pose, still, AckermannOdometryGeometry(0.66, 0.53, 0.125),
+            (0.0, 0.0, 0.0), model, np.eye(3))
+    with pytest.raises(MODULE.FirstBiasMissing, match="moved"):
+        MODULE.gyro_rear_odometry(*args, seed=0)
+    odom, updates = MODULE.gyro_rear_odometry(*args, seed=0, preroll=True)
+    assert updates >= 1
+    assert abs(odom[-1, 2] - (yaw[-1] - yaw[np.argmax(~still) - 1])) < 1e-4
