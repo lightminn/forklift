@@ -14,6 +14,21 @@ Two parts:
   A sample gap past the model's deadline, a NaN or a rate beyond the range on any of the three sensor axes, or a stamp
   that does not advance is a fault (``GyroFault``): the run ends its session (design D5). Each bias update is kept in
   ``history`` as [block end s, bias rad/s] (design D7's heading record).
+
+Gyro plan v5 (section 9.3, A1-A3) adds four optional model fields; a file without them gives the samples and the heading
+it always did:
+
+- ``rate_source``: ``reported`` (the body's angular velocity the simulator reports, rotated from the world frame) or
+  ``pose_delta`` (the body-frame rotation between consecutive attitudes, q_rel = q_prev^-1 q_k, as a rotation vector over
+  the stamp step; the first sample has no previous attitude and reads 0, counted in ``first_pose_ticks``).
+- ``warm_up``: absent (each axis its own linear ramp, the old model), ``exponential`` (s A (e^(-t_on/tau) -
+  e^(-(t+t_on)/tau))) or ``linear`` (s A t / tau), on the vertical only: the IMU-frame vector s A f(t) u, u the known
+  mount's up in the IMU axes, so the vertical projection the algorithm reads carries the A the fit measured on the
+  vertical; s = +-1 drawn once per run. ``warm_up_powered_s`` is t_on, the camera's powered time before the run.
+- ``bias_estimator``: E0 (each accepted block's mean replaces the bias, as before), E1 (E0, a block accepted only when
+  the measured steering did not change over it and the ``STEER_SETTLE_S`` before it), E2 (an approximate 1-D Kalman
+  mean: each block mean a measurement of variance N^2 / zupt_s at the block's middle, the bias' variance growing by
+  sigma_rw^2 dt + (A/tau dt)^2 between them), E3 (E2 with E1's steering condition).
 """
 
 from __future__ import annotations
@@ -26,8 +41,14 @@ from pathlib import Path
 import numpy as np
 
 FORMAT = "gyro_model/1"
-FIRST_BIAS_LIMIT_S = 60.0  # design D2: no first bias by this sim second ends the session as slam_prewarm_timeout does
+FIRST_BIAS_LIMIT_S = 60.0  # design D2: no first bias by this sim second ends the session (gyro_first_bias_timeout)
 D2R = math.pi / 180.0
+STEER_SETTLE_S = 0.5  # E1/E3: the measured steering unchanged this long before the block (gyro plan v5 9.3 A3)
+RATE_SOURCES = ("reported", "pose_delta")
+WARM_UPS = (None, "exponential", "linear")
+ESTIMATORS = ("E0", "E1", "E2", "E3")
+# the optional fields and their defaults: a file without them is the old model, and its record() is the old one
+OPTIONAL = {"rate_source": "reported", "warm_up": None, "warm_up_powered_s": 0.0, "bias_estimator": "E0"}
 
 
 class GyroFault(RuntimeError):
@@ -50,6 +71,10 @@ class GyroModel:
     zupt_s: float
     zupt_k: float
     gap_s: float  # a sample later than this after the last is a fault
+    rate_source: str = "reported"
+    warm_up: str | None = None
+    warm_up_powered_s: float = 0.0
+    bias_estimator: str = "E0"
 
     @classmethod
     def load(cls, path: Path) -> tuple["GyroModel", str]:
@@ -59,14 +84,29 @@ class GyroModel:
         data = yaml.safe_load(text)
         if not isinstance(data, dict) or data.get("format") != FORMAT:
             raise ValueError(f"{path}: not a {FORMAT} file")
-        fields = {k: float(data[k]) for k in cls.__dataclass_fields__}
+        fields = {k: float(data[k]) for k in cls.__dataclass_fields__ if k not in OPTIONAL}
+        for k, default in OPTIONAL.items():
+            v = data.get(k, default)
+            fields[k] = float(v) if k == "warm_up_powered_s" else v
         model = cls(**fields)
         if model.zupt_s <= 0 or model.gap_s <= 0 or model.noise_dps_rthz < 0 or model.lsb_dps <= 0 or model.range_dps <= 0:
             raise ValueError(f"{path}: non-positive zupt_s, gap_s, lsb_dps or range_dps, or negative noise")
+        model.check()
         return model, hashlib.sha256(text.encode()).hexdigest()
 
+    def check(self) -> None:
+        if self.rate_source not in RATE_SOURCES:
+            raise ValueError(f"rate_source {self.rate_source!r} is not one of {RATE_SOURCES}")
+        if self.warm_up not in WARM_UPS:
+            raise ValueError(f"warm_up {self.warm_up!r} is not one of {WARM_UPS}")
+        if self.bias_estimator not in ESTIMATORS:
+            raise ValueError(f"bias_estimator {self.bias_estimator!r} is not one of {ESTIMATORS}")
+        if self.warm_up_powered_s < 0 or (self.warm_up is not None and self.temperature_s <= 0):
+            raise ValueError("a negative warm_up_powered_s, or a warm-up without a positive temperature_s")
+
     def record(self) -> dict:
-        return {"format": FORMAT, **asdict(self)}
+        """The model as run; an optional field at its default is left out (an old model records what it always did)."""
+        return {"format": FORMAT, **{k: v for k, v in asdict(self).items() if k not in OPTIONAL or v != OPTIONAL[k]}}
 
 
 def quat_matrix(wxyz) -> np.ndarray:
@@ -74,6 +114,23 @@ def quat_matrix(wxyz) -> np.ndarray:
     return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
                      [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
                      [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
+def quat_rate(prev_wxyz, wxyz, dt: float) -> np.ndarray:
+    """The body-frame angular velocity between two attitudes (world <- body, w x y z): the rotation vector of
+    q_rel = q_prev^-1 q over ``dt``, the sign taken so that w >= 0 (q and -q are one attitude)."""
+    a = np.asarray(prev_wxyz, float)
+    b = np.asarray(wxyz, float)
+    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
+    aw, av = a[0], -a[1:]  # the conjugate of a
+    bw, bv = b[0], b[1:]
+    w = aw * bw - float(av @ bv)
+    v = aw * bv + bw * av + np.cross(av, bv)
+    if w < 0:
+        w, v = -w, -v
+    n = float(np.linalg.norm(v))
+    vec = 2.0 * v / w if n < 1e-12 else 2.0 * math.atan2(n, w) * v / n
+    return vec / dt
 
 
 def rot_y(angle: float) -> np.ndarray:
@@ -93,6 +150,11 @@ class GyroSampler:
         self.rng = rng
         self.b0 = rng.uniform(-model.initial_bias_dps, model.initial_bias_dps, 3) * D2R
         self.temperature_sign = rng.choice((-1.0, 1.0), 3)
+        # v5's vertical warm-up: one sign per run, drawn after the old draws so an old model's stream is unchanged
+        self.warm_sign = float(rng.choice((-1.0, 1.0))) if model.warm_up is not None else None
+        self.up_imu = self.known.T @ np.array([0.0, 0.0, 1.0])
+        self.prev_q = None
+        self.first_pose_ticks = 0
         self.walk = np.zeros(3)
         self.seq = 0
         self.last_stamp: float | None = None
@@ -103,10 +165,28 @@ class GyroSampler:
         stamp = float(stamp_s)
         dt = 1.0 / 120.0 if self.last_stamp is None else max(stamp - self.last_stamp, 1e-9)
         self.last_stamp = stamp
-        w_body = quat_matrix(body_wxyz).T @ np.asarray(w_world, float)
+        if m.rate_source == "pose_delta":
+            q = np.asarray(body_wxyz, float)
+            if self.prev_q is None:  # no previous attitude: the first sample reads no rotation
+                w_body = np.zeros(3)
+                self.first_pose_ticks += 1
+            else:
+                w_body = quat_rate(self.prev_q, q, dt)
+            self.prev_q = q
+        else:
+            w_body = quat_matrix(body_wxyz).T @ np.asarray(w_world, float)
         w_imu = self.true.T @ w_body
         self.walk = self.walk + self.rng.normal(0, m.random_walk_dps_rts * D2R, 3) * math.sqrt(dt)
-        temperature = self.temperature_sign * m.temperature_dps * D2R * max(stamp, 0.0) / m.temperature_s  # as V-G0: linear
+        t = max(stamp, 0.0)
+        if m.warm_up is None:
+            temperature = self.temperature_sign * m.temperature_dps * D2R * t / m.temperature_s  # as V-G0: linear
+        else:
+            if m.warm_up == "exponential":
+                shape = math.exp(-m.warm_up_powered_s / m.temperature_s) - math.exp(
+                    -(t + m.warm_up_powered_s) / m.temperature_s)
+            else:  # linear: the straight line the fit took out (A / tau a second)
+                shape = t / m.temperature_s
+            temperature = self.warm_sign * m.temperature_dps * D2R * shape * self.up_imu
         white = self.rng.normal(0, 1, 3) * (m.noise_dps_rthz * D2R / math.sqrt(dt))
         measured = (1 + m.scale) * w_imu + self.b0 + temperature + self.walk + white
         lsb = m.lsb_dps * D2R
@@ -117,19 +197,25 @@ class GyroSampler:
         return stamp, [float(v) for v in measured], self.seq
 
     def record(self) -> dict:
-        return {"b0_rad_s": self.b0.tolist(), "temperature_sign": self.temperature_sign.tolist(),
-                "mount_error_deg": self.model.mount_error_deg, "fault_at_s": self.fault_at_s}
+        out = {"b0_rad_s": self.b0.tolist(), "temperature_sign": self.temperature_sign.tolist(),
+               "mount_error_deg": self.model.mount_error_deg, "fault_at_s": self.fault_at_s}
+        if self.warm_sign is not None:
+            out["warm_up_sign"] = self.warm_sign
+        return out
 
 
 def new_heading_state() -> dict:
     """The heading's plain state (watched by the boundary replay)."""
     return {"bias": None, "bias_end_s": None, "updates": 0, "block": [], "last_stamp": None, "last_seq": None,
-            "history": []}
+            "history": [], "block_start": None, "steer": None, "steer_since": None, "p": None, "blocks_tried": 0,
+            "first_bias_s": None}
 
 
 def heading_summary(state: dict) -> dict:
-    """The run's heading record (design D7): the updates, the last bias and every [block end s, bias rad/s]."""
+    """The run's heading record (design D7): the updates, the last bias and every [block end s, bias rad/s]; the
+    blocks tried (full blocks, accepted or not) and the first bias' stamp (gyro plan v5 A3)."""
     return {"updates": state["updates"], "bias_rad_s": state["bias"], "bias_end_s": state["bias_end_s"],
+            "blocks_tried": state.get("blocks_tried", 0), "first_bias_s": state.get("first_bias_s"),
             "history": [list(h) for h in state["history"]]}
 
 
@@ -138,10 +224,36 @@ def vertical_rate(known_mount_rotation, w_imu) -> float:
     return float((np.asarray(known_mount_rotation, float).reshape(3, 3) @ np.asarray(w_imu, float))[2])
 
 
+def _accept_block(state: dict, model: GyroModel, mean: float, *, start_s: float, end_s: float) -> None:
+    """A block that passed its checks updates the bias: E0/E1 replace it, E2/E3 take the approximate Kalman mean."""
+    if model.bias_estimator in ("E2", "E3"):
+        r = (model.noise_dps_rthz * D2R) ** 2 / model.zupt_s  # the block mean's white-noise variance
+        middle = 0.5 * (start_s + end_s)
+        if state["bias"] is None:
+            state["bias"], state["p"] = mean, r
+        else:
+            gap = max(middle - state["p_s"], 0.0)
+            slope = model.temperature_dps * D2R / model.temperature_s if model.temperature_s > 0 else 0.0
+            p = state["p"] + (model.random_walk_dps_rts * D2R) ** 2 * gap + (slope * gap) ** 2
+            k = 1.0 if p + r == 0.0 else p / (p + r)
+            state["bias"] = state["bias"] + k * (mean - state["bias"])
+            state["p"] = (1.0 - k) * p
+        state["p_s"] = middle
+    else:
+        state["bias"] = mean
+    state["bias_end_s"] = float(end_s)
+    state["updates"] += 1
+    if state.get("first_bias_s") is None:
+        state["first_bias_s"] = float(end_s)
+    state["history"].append([float(end_s), state["bias"]])
+
+
 def heading_step(state: dict, model: GyroModel, *, stamp_s: float, seq: int, raw_rate: float, wheels_still: bool,
-                 command_zero: bool, dt: float, w_imu=None) -> float | None:
+                 command_zero: bool, dt: float, w_imu=None, steering: float | None = None) -> float | None:
     """One physics tick: fault checks, the standstill block, and the heading increment (None while no bias exists).
-    ``w_imu``: the sample's three sensor axes, each range-checked before the projection hides one (Codex G2 (A) P2)."""
+    ``w_imu``: the sample's three sensor axes, each range-checked before the projection hides one (Codex G2 (A) P2).
+    ``steering``: the tick's measured steering, one angle or the logged pair (E1/E3 need it; any change restarts the
+    settle)."""
     max_rate = model.range_dps * D2R
     if w_imu is not None:
         axes = np.asarray(w_imu, float)
@@ -155,16 +267,26 @@ def heading_step(state: dict, model: GyroModel, *, stamp_s: float, seq: int, raw
         if stamp_s - state["last_stamp"] > model.gap_s:
             raise GyroFault(f"slam_gyro_fault: {stamp_s - state['last_stamp']:.3f} s without a sample")
     state["last_stamp"], state["last_seq"] = float(stamp_s), int(seq)
+    steer_rule = model.bias_estimator in ("E1", "E3")
+    if steer_rule:
+        if steering is None:
+            raise ValueError(f"bias_estimator {model.bias_estimator} needs the measured steering")
+        steer = [float(v) for v in np.atleast_1d(np.asarray(steering, float))]  # one angle or the wheel pair
+        if state.get("steer") is None or steer != state["steer"]:
+            state["steer"], state["steer_since"] = steer, float(stamp_s)
     if wheels_still and command_zero:
+        if not state["block"]:
+            state["block_start"] = float(stamp_s)
         state["block"].append(float(raw_rate))
         block = max(1, int(round(model.zupt_s / dt)))
         if len(state["block"]) >= block:
             window = np.asarray(state["block"][:block])
             white_var = (model.noise_dps_rthz * D2R) ** 2 / dt
-            if float(np.var(window)) <= model.zupt_k * white_var:
-                state["bias"], state["bias_end_s"] = float(window.mean()), float(stamp_s)
-                state["updates"] += 1
-                state["history"].append([float(stamp_s), state["bias"]])
+            state["blocks_tried"] = state.get("blocks_tried", 0) + 1
+            settled = (not steer_rule
+                       or state["steer_since"] <= state["block_start"] - STEER_SETTLE_S + 1e-9)
+            if float(np.var(window)) <= model.zupt_k * white_var and settled:
+                _accept_block(state, model, float(window.mean()), start_s=state["block_start"], end_s=stamp_s)
             state["block"] = []  # non-overlapping: the next block starts afresh
     else:
         state["block"] = []
@@ -173,5 +295,6 @@ def heading_step(state: dict, model: GyroModel, *, stamp_s: float, seq: int, raw
     return (raw_rate - state["bias"]) * dt
 
 
-__all__ = ["FIRST_BIAS_LIMIT_S", "FORMAT", "GyroFault", "GyroModel", "GyroSampler", "heading_step", "heading_summary",
-           "new_heading_state", "quat_matrix", "rot_y", "vertical_rate"]
+__all__ = ["ESTIMATORS", "FIRST_BIAS_LIMIT_S", "FORMAT", "GyroFault", "GyroModel", "GyroSampler", "OPTIONAL",
+           "RATE_SOURCES", "STEER_SETTLE_S", "WARM_UPS", "heading_step", "heading_summary", "new_heading_state",
+           "quat_matrix", "quat_rate", "rot_y", "vertical_rate"]

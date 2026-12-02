@@ -26,6 +26,7 @@ PREFIXES = {
     # SLAM localization plan L4: the survey map bundle at session start (slam_map_mismatch stops the supervisor at once)
     "slam_map_mismatch": SESSION, "slam_map_not_loaded": SESSION, "slam_not_localized": SESSION,
     "slam_gyro_fault": SESSION,  # gyro-heading plan G2 (A) D5: the gyro cannot be read; the session ends
+    "gyro_first_bias_timeout": SESSION,  # gyro plan v5 A3: no standstill bias in the first 60 s (was slam_prewarm_timeout)
     # B-P2 start relocalization (plan 1.2): the start could not be found or confirmed; the session ends
     "reloc_invalid_input": SESSION, "reloc_needs_operator": SESSION, "reloc_failed": SESSION,
     "reloc_bridge_timeout": SESSION, "reloc_operator_timeout": SESSION, "reloc_cancelled": SESSION,

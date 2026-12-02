@@ -37,6 +37,7 @@ export const REASONS = {
   "slam_map_not_loaded": "조사 지도를 불러오지 못했습니다",
   "slam_not_localized": "지도에서 위치를 잡지 못했습니다",
   "slam_gyro_fault": "자이로 값을 읽지 못했습니다",
+  "gyro_first_bias_timeout": "자이로 정지 편향을 시간 안에 잡지 못했습니다",
   // B-P2 start relocalization (docs/plans/2026-10-29-start-relocalization.md 1.2)
   "reloc_invalid_input": "출발 자리에 차가 제대로 서지 않았습니다(위치 찾기 전 검사)",
   "reloc_needs_operator": "출발 위치를 확정하지 못했고 고를 사람이 없습니다",

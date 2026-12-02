@@ -341,3 +341,33 @@ def test_a_reported_run_s_wheel_angles_make_a_team_spec_table_and_a_team_spec_ru
     assert table["noise"]["encoder_model"] == "team_spec_quantized" and table["noise"]["regenerated_from"] == "reported"
     assert odometry_table_problem(table, encoder_model="team_spec_quantized", wheel_radius_m=0.125,
                                   geometric_radius=True) is None
+
+
+def test_the_gyro_age_odometry_reads_a_pose_delta_model_through_the_attitude_steps_with_the_steering():
+    # gyro plan v5 A1: the age tool feeds the sampler the logged attitude each tick; a pose_delta model takes the
+    # body-vertical rotation from it (a rolled body: not the Euler yaw step); E1 reads the logged steering
+    from dataclasses import replace
+
+    from forklift_core.localization import gyro as G
+    from forklift_core.localization.wheel_odometry import AckermannOdometryGeometry
+
+    model, _ = G.GyroModel.load(ROOT / "config/gyro_model_spec_typical.yaml")
+    model = replace(model, scale=0.0, initial_bias_dps=0.0, temperature_dps=0.0, random_walk_dps_rts=0.0,
+                    noise_dps_rthz=1e-6, lsb_dps=1e-9, mount_error_deg=0.0, rate_source="pose_delta",
+                    bias_estimator="E1")
+    roll = 0.2
+    n = 360
+    stamps = np.arange(1, n + 1) / 120
+    yaw = np.where(stamps <= 1.6, 0.0, 0.3 * (stamps - 1.6))
+    cz, sz, cx, sx = np.cos(yaw / 2), np.sin(yaw / 2), math.cos(roll / 2), math.sin(roll / 2)
+    pose = np.zeros((n, 7))
+    pose[:, 3:7] = np.column_stack([cz * cx, cz * sx, sz * sx, sz * cx])
+    still = stamps <= 1.6
+    increments = np.where(still[:, None], 0.0, 0.01) * np.ones((n, 2))
+    steering = np.zeros((n, 2))
+    mount = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])
+    odom, updates = MODULE.gyro_rear_odometry(stamps, increments, steering, pose, still, AckermannOdometryGeometry(
+        0.66, 0.53, 0.125), (0.0, 0.0, 0.0), model, mount, seed=0)
+    assert updates >= 1
+    turned = yaw[-1] - yaw[np.argmax(~still) - 1]
+    assert abs(odom[-1, 2] - turned * math.cos(roll)) < 1e-4  # the body-vertical part of the turn

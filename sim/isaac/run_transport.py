@@ -8452,10 +8452,12 @@ def drive(S, isaac) -> None:
                             slam["gyro"], slam["gyro_model"], stamp_s=g_stamp_, seq=g_seq_,
                             raw_rate=gm_.vertical_rate(slam["gyro_sampler"].known, w_imu_),
                             wheels_still=increments_[0] == 0 and increments_[1] == 0,
-                            command_zero=command_zero_, dt=1 / 120, w_imu=w_imu_)
+                            command_zero=command_zero_, dt=1 / 120, w_imu=w_imu_, steering=steering_measured_)
                         reason_ = None
                         if slam["gyro"]["bias"] is None and stamp_now > gm_.FIRST_BIAS_LIMIT_S:
-                            reason_ = "slam_prewarm_timeout"  # design D2: on every path, batch included
+                            # design D2, on every path, batch included; its own reason since gyro plan v5 A3 (the
+                            # tracker's warm-up keeps slam_prewarm_timeout)
+                            reason_ = "gyro_first_bias_timeout"
                     except gm_.GyroFault as exc_:
                         reason_ = str(exc_)
                     if reason_ is not None:
@@ -9382,6 +9384,11 @@ def drive(S, isaac) -> None:
             finally:
                 if reloc_console is not None:
                     slam["link"] = slam_lockstep_
+            if slam.get("gyro") is not None:
+                # gyro plan v5 A3: the blocks tried and accepted while warming up, and the first bias' stamp
+                state["gyro_prewarm"] = {"blocks_tried": slam["gyro"]["blocks_tried"],
+                                         "blocks_accepted": slam["gyro"]["updates"],
+                                         "first_bias_s": slam["gyro"]["first_bias_s"]}
             if os.environ.get("FORKLIFT_LIVE_ASYNC_SLAM", "1") != "0":
                 # (a localization run warms up -- its map checks -- before the server opens either way, plan L4)
                 slam["async_link"] = slam["module"].AsyncSlamLink(

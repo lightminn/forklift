@@ -475,7 +475,8 @@ def analyse(t: np.ndarray, rates: np.ndarray, *, settled_from_s: float = SETTLED
     return out
 
 
-def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount: dict | None = None) -> tuple[dict, dict]:
+def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount: dict | None = None,
+               bias_estimator: str = "E0") -> tuple[dict, dict]:
     axes = analysis["axes"]
     worst = lambda key: max(axes[a][key] for a in AXES)  # noqa: E731 -- the model is one value for all axes
     worst_axis = lambda key: max(AXES, key=lambda a: axes[a][key])  # noqa: E731
@@ -513,6 +514,11 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
         "zupt_s": 0.5,
         "zupt_k": 4.0,
         "gap_s": 0.05,
+        # gyro plan v5 9.3 A1-A3: the sim reads these (a file without them is the old model)
+        "rate_source": "pose_delta",
+        "warm_up": "linear" if ramp.get("edge") is not None else "exponential",
+        "warm_up_powered_s": 0.0,
+        "bias_estimator": bias_estimator,
     }
     provenance = {
         "scale": (("not measured (a static record has no rotation)" if not analysis.get("turns_check")
@@ -564,6 +570,13 @@ def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount:
         "zupt_s": "algorithm setting kept from gyro_model_spec_typical",
         "zupt_k": "algorithm setting kept from gyro_model_spec_typical",
         "gap_s": "algorithm setting kept from gyro_model_spec_typical",
+        "rate_source": "sim setting (gyro plan v5 A1): the body rate from the attitude steps, as the age table tool reads it",
+        "warm_up": ("the fitted warm-up's shape (gyro plan v5 A2): linear when tau sat on the record length's edge (the "
+                    "straight line the fit took out), else the saturating exponential (the 2026-10-27 desk model's A "
+                    "and tau, when they stand in, are an exponential's)"),
+        "warm_up_powered_s": "the cold start, gyro plan v5 9.3 A2 (C's main condition: the camera powered at the run's start)",
+        "bias_estimator": ("the standstill-bias estimator (gyro plan v5 A3); E0 until A4's screen picks one "
+                           "(--bias-estimator)"),
     }
     return values, provenance
 
@@ -609,6 +622,8 @@ def main(argv=None) -> int:
     ap.add_argument("--nominal-pitch-rad", type=float, default=NOMINAL_PITCH_RAD)
     ap.add_argument("--remount", type=Path, help="a still record after the camera went back on the truck: its gravity "
                                                  "must agree with the static record's within 1 deg for the mount to count")
+    ap.add_argument("--bias-estimator", choices=("E0", "E1", "E2", "E3"), default="E0",
+                    help="the standstill-bias estimator the model names (gyro plan v5 A3; A4's screen picks it)")
     ap.add_argument("--min-seconds", type=float, default=G4_MIN_SECONDS,
                     help="a recorder file shorter than this is not a G4 record (default 1800)")
     ap.add_argument("--no-depth", action="store_true", help="the record was taken without --depth (not a G4 record)")
@@ -659,7 +674,8 @@ def main(argv=None) -> int:
             analysis["mount_refused"] = str(e)
             print(f"mount refused, the mount error stays the typical model's: {e}", file=sys.stderr)
         analysis["mount"] = mount
-    values, provenance = model_from(analysis, str(args.run), turns=turns, mount=mount)
+    values, provenance = model_from(analysis, str(args.run), turns=turns, mount=mount,
+                                    bias_estimator=args.bias_estimator)
     if extras is None:
         header = HEADER.format(serial=meta.get("serial_number"), firmware=meta.get("firmware_version"), path=args.run)
     else:
