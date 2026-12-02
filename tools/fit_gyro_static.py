@@ -1,20 +1,34 @@
-"""Fit a ``gyro_model/1`` from a static D435i IMU record (T2's C1 arm, docs/plans/2026-10-27-insertion-lateral-drift.md).
+"""Fit a ``gyro_model/1`` from a static D435i IMU record (T2's C1 arm, docs/plans/2026-10-27-insertion-lateral-drift.md;
+gyro plan v5's G4, docs/plans/2026-10-21-gyro-heading-odometry.md 9).
 
-The record is the 2026-10-23 desk run (``record_imu.py``: gyro 400 Hz raw, motion correction off, one npz per minute,
-columns host ms, device frame_timestamp us, unix s, x, y, z rad/s; no temperature reading). Following the desk review
-(docs/design/2026-10-22-d435i-imu-desk-review.md 5.2): the cold warm-up gives the temperature response, the settled
-part gives the Allan deviation (angle random walk -> noise density, bias instability, an upper bound on the bias walk).
+Two record forms:
+- the 2026-10-23 desk run directory (``record_imu.py``: gyro 400 Hz raw, motion correction off, one npz per minute,
+  columns host ms, device frame_timestamp us, unix s, x, y, z rad/s; no temperature, no accelerometer);
+- a ``tools/imu_record.py`` file (``imu_record/1`` JSON lines: gyro and accelerometer, temperature rows when the device
+  gives them; device time from ``dev_us`` or, on the Jetson's librealsense without frame metadata, ``ts_ms`` in the
+  hardware clock domain -- ``forklift_core.sensors.imu_record.load_imu_arrays``).
+
+Following the desk review (docs/design/2026-10-22-d435i-imu-desk-review.md 5.2): the cold warm-up gives the temperature
+response, the settled part gives the Allan deviation (angle random walk -> noise density, bias instability, an upper
+bound on the bias walk). A record too short to have a settled part (G4's 30 minutes) takes ``--detrend-warmup``: the
+fitted warm-up b(t) = settled + A exp(-t/tau) is removed and the Allan deviation is read on the rest, the settled bias
+being the fit's asymptote. With an accelerometer the static record also gives the up axis (gravity), the axis the
+vehicle yaw is read on -- its Allan figures are reported as axis ``up`` beside x, y, z -- and, recorded on the truck,
+the mount's angle to the nominal one. ``--turns`` takes ``tools/fit_gyro_turns.py``'s result for the scale.
 
 What ``gyro_model/1`` can hold (src/forklift_core/localization/gyro.py): a uniform initial bias, a linear temperature
 ramp (unbounded), a bias random walk, white noise, an LSB, a range, a scale error, a mount error and the standstill-
 update settings. A flicker (bias instability) term has no field: the walk's upper bound stands in for it at long tau.
+Bias against temperature (deg/s/K) has no field either: it is reported, the time ramp stays the model's term.
 
-    python -m tools.fit_gyro_static <run dir> --out-json fit.json --out-model config/gyro_model_x.yaml
+    python -m tools.fit_gyro_static <run dir | record.jsonl> --out-json fit.json --out-model config/gyro_model_x.yaml
+        [--settled-from-s 1800] [--detrend-warmup] [--turns turns.json] [--mount-from-record] [--nominal-pitch-rad 0.10]
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import glob
 import json
 import math
@@ -27,6 +41,8 @@ R2D = 180.0 / math.pi
 AXES = ("x", "y", "z")
 SETTLED_FROM_S = 1800.0  # the desk review's "first 30 minutes": warm-up before, Allan after
 BI_FACTOR = 0.664  # flicker floor of the Allan deviation = 0.664 x bias instability (IEEE 952)
+NOMINAL_PITCH_RAD = 0.10  # carriage_low_measured: the camera pitched 0.10 rad down (sim/isaac/perception_adapter.py)
+DETREND_REFERENCE_S = 300.0  # a detrended record's warm-up table is read against its last 5 minutes
 
 
 def allan_deviation(rate: np.ndarray, fs: float, points: int = 60) -> tuple[np.ndarray, np.ndarray]:
@@ -136,6 +152,57 @@ def warm_up_exponential(t: np.ndarray, rate: np.ndarray, *, minute_s: float = 60
             "initial_slope_dps_per_s": abs(amplitude) / tau, "rms_residual_dps": math.sqrt(sse / len(means))}
 
 
+def temperature_fit(t: np.ndarray, rate: np.ndarray, temp_t: np.ndarray, temp: np.ndarray, *,
+                    minute_s: float = 60.0) -> dict | None:
+    """The bias against temperature: the minute means of the rate against the temperature at the minute's middle
+    (interpolated between the temperature rows, never extrapolated), least squares. None without three rows."""
+    t = np.asarray(t, float)
+    ok = np.isfinite(temp)
+    temp_t, temp = np.asarray(temp_t, float)[ok], np.asarray(temp, float)[ok]
+    if len(temp) < 3:
+        return None
+    edges = np.arange(float(t[0]), float(t[-1]) + minute_s, minute_s)
+    x, y = [], []
+    for a, b in zip(edges[:-1], edges[1:], strict=False):
+        sel = (t >= a) & (t < b)
+        mid = float(np.mean(t[sel])) if sel.any() else None
+        if mid is None or mid < temp_t[0] or mid > temp_t[-1]:
+            continue
+        x.append(float(np.interp(mid, temp_t, temp)))
+        y.append(float(np.mean(np.asarray(rate)[sel])))
+    if len(x) < 3 or np.ptp(x) == 0.0:
+        return {"slope_dps_per_k": None, "minutes": len(x), "span_k": float(np.ptp(temp))}
+    x, y = np.asarray(x), np.asarray(y)
+    slope, intercept = np.polyfit(x, y, 1)
+    resid = y - (slope * x + intercept)
+    r2 = 1.0 - float(np.sum(resid ** 2)) / max(float(np.sum((y - y.mean()) ** 2)), 1e-300)
+    return {"slope_dps_per_k": float(slope), "intercept_dps": float(intercept), "r2": r2, "minutes": len(x),
+            "span_k": float(np.ptp(temp)), "range_k": [float(temp.min()), float(temp.max())]}
+
+
+def nominal_up(pitch_rad: float = NOMINAL_PITCH_RAD) -> np.ndarray:
+    """The body-up axis in the IMU (= optical: x right, y down, z forward) frame of a camera looking ahead and pitched
+    ``pitch_rad`` down -- the axis the runner's ``gyro.vertical_rate`` reads through the camera mount."""
+    return np.array([0.0, -math.cos(pitch_rad), -math.sin(pitch_rad)])
+
+
+def up_axis(accel_t: np.ndarray, accel: np.ndarray, *, nominal_pitch_rad: float = NOMINAL_PITCH_RAD,
+            bin_s: float = 1.0) -> dict:
+    """The up axis from a static record's accelerometer (``imu_mount.up_from_gravity`` on 1-s means, so a bump or a
+    long record does not refuse it by its sample spread) and its angle to the nominal mount's up."""
+    from forklift_core.sensors.imu_mount import up_from_gravity
+
+    accel_t, accel = np.asarray(accel_t, float), np.asarray(accel, float)
+    idx = np.floor((accel_t - accel_t[0]) / bin_s).astype(int)
+    means = np.array([accel[idx == k].mean(axis=0) for k in np.unique(idx)])
+    up = up_from_gravity(means)
+    nom = nominal_up(nominal_pitch_rad)
+    angle = math.degrees(math.acos(float(np.clip(up @ nom, -1.0, 1.0))))
+    return {"up": up.tolist(), "pitch_down_deg": math.degrees(math.atan2(-up[2], -up[1])),
+            "roll_deg": math.degrees(math.asin(float(np.clip(up[0], -1.0, 1.0)))),
+            "nominal_pitch_rad": nominal_pitch_rad, "angle_to_nominal_deg": angle, "bins": int(len(means))}
+
+
 def model_text(values: dict, provenance: dict, *, header: str) -> str:
     """A gyro_model/1 file with a provenance comment above every value."""
     lines = [f"# {line}" if line else "#" for line in header.splitlines()]
@@ -161,71 +228,115 @@ def load_run(run_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     return device_seconds(g[:, 1]), g[:, 3:6] * R2D
 
 
-def analyse(t: np.ndarray, rates: np.ndarray) -> dict:
-    dt = np.diff(t)
-    fs = 1.0 / float(np.median(dt))
+def load_record(path: Path):
+    """``(t s, rates deg/s [n, 3], meta, extras)`` for either record form; ``extras`` is None for the desk run, else
+    the recorder file's ``ImuArrays``."""
+    path = Path(path)
+    if path.is_dir():
+        t, rates = load_run(path)
+        meta = json.loads((path / "meta.json").read_text())
+        return t, rates, {k: v for k, v in meta.items() if not k.startswith("intrinsics")}, None
+    from forklift_core.sensors.imu_record import load_imu_arrays
+
+    a = load_imu_arrays(path)
+    meta = {"header": a.header, "profile": a.profile, "footer": a.footer, "time_source": a.time_source,
+            "repeats": a.repeats}
+    return a.gyro_t_s, a.gyro * R2D, meta, a
+
+
+def _axis(t: np.ndarray, r: np.ndarray, fs: float, *, settled_from_s: float, detrend: bool) -> dict:
+    exp = warm_up_exponential(t, r)
+    tt = t - float(t[0])
+    if detrend:
+        resid = r - exp["amplitude_dps"] * np.exp(-tt / exp["tau_s"])
+        allan_in, settled_bias = resid[tt >= settled_from_s], exp["settled_dps"]
+        reference = max(float(tt[-1]) - DETREND_REFERENCE_S, 0.0)
+    else:
+        allan_in = r[tt >= settled_from_s]
+        settled_bias, reference = segment_bias(allan_in), settled_from_s
+    if len(allan_in) < 60 * fs:
+        raise ValueError(f"{len(allan_in) / fs:.0f} s of record from {settled_from_s} s on: too short for the Allan "
+                         "deviation (a short record takes --detrend-warmup --settled-from-s 0)")
+    taus, adev = allan_deviation(allan_in, fs)
+    bi, tau_min = bias_instability(taus, adev)
+    density = noise_density(taus, adev)
+    # A settled minute mean still scatters by the white noise over 60 s and the flicker floor: 3 x their sum
+    # in quadrature is the warm-up's "settled" tolerance (at least 0.002 deg/s).
+    tolerance = max(0.002, 3.0 * math.hypot(density / math.sqrt(60.0), BI_FACTOR * bi))
+    return {
+        "allan_on": "detrended" if detrend else "settled",
+        "settled_bias_dps": settled_bias,
+        "noise_density_dps_rthz": density,
+        "bias_instability_dps": bi, "bias_instability_dph": bi * 3600.0, "allan_min_tau_s": tau_min,
+        "random_walk_bound_dps_rts": random_walk_bound(taus, adev),
+        "lsb_dps": lsb(r),
+        "warm_up": warm_up(t, r, settled_from_s=reference, tolerance_dps=tolerance),
+        "warm_up_exponential": exp,
+        "allan": [[float(a), float(b)] for a, b in zip(taus, adev, strict=True)],
+    }
+
+
+def analyse(t: np.ndarray, rates: np.ndarray, *, settled_from_s: float = SETTLED_FROM_S, detrend: bool = False,
+            names=AXES) -> dict:
+    """Per column of ``rates`` (deg/s; ``names`` its axes): bias, Allan figures and warm-up. ``detrend``: the Allan
+    deviation of the rate less its fitted warm-up from ``settled_from_s`` on, the settled bias the fit's asymptote."""
+    dt_ = np.diff(t)
+    fs = 1.0 / float(np.median(dt_))
     out = {"samples": int(len(t)), "duration_s": float(t[-1] - t[0]), "fs_hz": fs,
-           "gaps_over_10ms": int(np.sum(dt > 0.01)), "settled_from_s": SETTLED_FROM_S, "axes": {}}
-    for k, axis in enumerate(AXES):
-        r = rates[:, k]
-        settled = r[t >= SETTLED_FROM_S]
-        taus, adev = allan_deviation(settled, fs)
-        bi, tau_min = bias_instability(taus, adev)
-        density = noise_density(taus, adev)
-        # A settled minute mean still scatters by the white noise over 60 s and the flicker floor: 3 x their sum
-        # in quadrature is the warm-up's "settled" tolerance (at least 0.002 deg/s).
-        tolerance = max(0.002, 3.0 * math.hypot(density / math.sqrt(60.0), BI_FACTOR * bi))
-        out["axes"][axis] = {
-            "settled_bias_dps": segment_bias(settled),
-            "noise_density_dps_rthz": density,
-            "bias_instability_dps": bi, "bias_instability_dph": bi * 3600.0, "allan_min_tau_s": tau_min,
-            "random_walk_bound_dps_rts": random_walk_bound(taus, adev),
-            "lsb_dps": lsb(r),
-            "warm_up": warm_up(t, r, tolerance_dps=tolerance),
-            "warm_up_exponential": warm_up_exponential(t, r),
-            "allan": [[float(a), float(b)] for a, b in zip(taus, adev, strict=True)],
-        }
+           "gaps_over_10ms": int(np.sum(dt_ > 0.01)), "settled_from_s": settled_from_s, "detrend_warmup": detrend,
+           "axes": {}}
+    for k, axis in enumerate(names):
+        out["axes"][axis] = _axis(t, rates[:, k], fs, settled_from_s=settled_from_s, detrend=detrend)
     return out
 
 
-def model_from(analysis: dict, record: str) -> tuple[dict, dict]:
+def model_from(analysis: dict, record: str, *, turns: dict | None = None, mount: dict | None = None) -> tuple[dict, dict]:
     axes = analysis["axes"]
     worst = lambda key: max(axes[a][key] for a in AXES)  # noqa: E731 -- the model is one value for all axes
     worst_axis = lambda key: max(AXES, key=lambda a: axes[a][key])  # noqa: E731
     warm = {a: axes[a]["warm_up_exponential"] for a in AXES}
     warm_axis = max(AXES, key=lambda a: warm[a]["initial_slope_dps_per_s"])
+    detr = bool(analysis.get("detrend_warmup"))
+    part = "the whole record less its fitted warm-up" if detr else "settled part"
+    settled = "the fitted warm-up's asymptote" if detr else "settled mean"
     values = {
-        "scale": 0.01,
+        "scale": 0.01 if turns is None else round(float(turns["scale"]), 5),
         "initial_bias_dps": round(max(abs(axes[a]["settled_bias_dps"]) for a in AXES), 4),
         "temperature_dps": round(abs(warm[warm_axis]["amplitude_dps"]), 4),
         "temperature_s": round(warm[warm_axis]["tau_s"], 1),
         "random_walk_dps_rts": float(f"{worst('random_walk_bound_dps_rts'):.3g}"),
         "noise_dps_rthz": round(worst("noise_density_dps_rthz"), 5),
-        "lsb_dps": round(min(axes[a]["lsb_dps"] for a in AXES), 4),
+        "lsb_dps": float(f"{min(axes[a]['lsb_dps'] for a in AXES):.4g}"),
         "range_dps": 1000.0,
-        "mount_error_deg": 1.0,
+        "mount_error_deg": 1.0 if mount is None else round(float(mount["angle_to_nominal_deg"]), 2),
         "zupt_s": 0.5,
         "zupt_k": 4.0,
         "gap_s": 0.05,
     }
     provenance = {
-        "scale": "not measured (a static record has no rotation); kept from gyro_model_spec_typical",
-        "initial_bias_dps": f"measured: the largest |settled mean| over the axes ({record}); each run draws U(-x, x)",
+        "scale": ("not measured (a static record has no rotation); kept from gyro_model_spec_typical" if turns is None
+                  else f"measured: tools/fit_gyro_turns.py on {turns.get('record')} ({turns.get('turns')} turns, "
+                       f"1 sigma {turns.get('scale_sigma')}); the yaw-relevant axis' scale, signed (measured - 1)"),
+        "initial_bias_dps": f"measured: the largest |{settled}| over the axes ({record}); each run draws U(-x, x)",
         "temperature_dps": (f"measured: |A| of the warm-up fit b(t) = settled + A exp(-t/tau) on the minute means, "
-                            f"the axis with the steepest cold-start slope |A|/tau ({warm_axis}); the record has no "
-                            "temperature, so the warm-up stands in for it"),
+                            f"the axis with the steepest cold-start slope |A|/tau ({warm_axis}); the time ramp stands "
+                            "in for temperature (a bias-per-kelvin slope, when the record has temperatures, is in the "
+                            "fit's json, not in the model)"),
         "temperature_s": (f"measured: tau of that fit (axis {warm_axis}). The model's ramp temperature_dps x t / "
                           "temperature_s starts at 0 and grows without bound at |A|/tau, the measured cold start's "
                           "steepest slope: over a mission of minutes it bounds the measured change, past tau it "
                           "overstates it; the shape (a ramp, not a settling step) is the model's, not the record's"),
         "random_walk_dps_rts": (f"measured conservative bound: max over tau >= the Allan minimum of sigma sqrt(3/tau), the "
-                                f"worst axis ({worst_axis('random_walk_bound_dps_rts')}), settled part; it also stands in"
+                                f"worst axis ({worst_axis('random_walk_bound_dps_rts')}), {part}; it also stands in"
                                 " for the bias instability (no flicker field)"),
         "noise_dps_rthz": (f"measured: sigma(tau) sqrt(tau) on tau 0.5-5 s, the worst axis "
-                           f"({worst_axis('noise_density_dps_rthz')}), settled part"),
+                           f"({worst_axis('noise_density_dps_rthz')}), {part}"),
         "lsb_dps": "measured: the smallest step between sample values (motion_xyz32f output)",
         "range_dps": "datasheet (D400 series 337029-017 4.11), not measured",
-        "mount_error_deg": "assumption kept from gyro_model_spec_typical (no mount measurement)",
+        "mount_error_deg": ("assumption kept from gyro_model_spec_typical (no mount measurement)" if mount is None
+                            else f"measured: the angle between the record's gravity up {mount['up']} and the nominal "
+                                 f"mount's (camera pitched {mount['nominal_pitch_rad']} rad down), recorded on the "
+                                 "truck; the sim injects it about the vehicle's y axis whatever its true direction"),
         "zupt_s": "algorithm setting kept from gyro_model_spec_typical",
         "zupt_k": "algorithm setting kept from gyro_model_spec_typical",
         "gap_s": "algorithm setting kept from gyro_model_spec_typical",
@@ -239,28 +350,82 @@ A static desk measurement: no driving vibration, mast lift or temperature readin
 plan's G4 list (docs/design/2026-10-22-d435i-imu-desk-review.md 5). For T2's exploratory C1 comparison only
 (docs/plans/2026-10-27-insertion-lateral-drift.md) -- not an adoption of gyro heading."""
 
+RECORD_HEADER = """The D435i gyro fitted by tools/fit_gyro_static.py to the imu_record/1 file {path}
+({device}, serial {serial}, firmware {firmware}, SDK {sdk}; started {start} UTC, {duration:.0f} s, gyro {fs:.0f} Hz,
+device time {time_source}{temps}). {where}
+Gyro plan v5 (docs/plans/2026-10-21-gyro-heading-odometry.md 9) -- a measured model for the simulated comparison, not an
+adoption of gyro heading (the user's decision)."""
+
+
+def record_header(meta: dict, analysis: dict, path: Path, *, on_truck: bool) -> str:
+    h = meta.get("header") or {}
+    start = h.get("start_wall")
+    temps = ", temperatures recorded" if analysis.get("temperature") else ", no temperature rows"
+    where = ("Recorded on the truck (mount measured from gravity)." if on_truck else
+             "Not recorded on the truck: no mount measurement.")
+    return RECORD_HEADER.format(
+        path=path, device=h.get("device"), serial=h.get("serial"), firmware=h.get("firmware"), sdk=h.get("sdk"),
+        start=dt.datetime.fromtimestamp(start, dt.timezone.utc).strftime("%Y-%m-%d %H:%M") if start else "?",
+        duration=analysis["duration_s"], fs=analysis["fs_hz"], time_source=(meta.get("time_source") or {}).get("g"),
+        temps=temps, where=where)
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("run", type=Path)
+    ap.add_argument("run", type=Path, help="the 2026-10-23 run directory or an imu_record/1 file")
     ap.add_argument("--out-json", type=Path, required=True)
     ap.add_argument("--out-model", type=Path, required=True)
+    ap.add_argument("--settled-from-s", type=float, default=SETTLED_FROM_S,
+                    help="the Allan deviation from this second on (default 1800; 0 with --detrend-warmup)")
+    ap.add_argument("--detrend-warmup", action="store_true",
+                    help="a short record: remove the fitted warm-up before the Allan deviation")
+    ap.add_argument("--turns", type=Path, help="tools/fit_gyro_turns.py's result: the model's scale")
+    ap.add_argument("--mount-from-record", action="store_true",
+                    help="the record was taken on the truck on a level floor: the model's mount error is measured")
+    ap.add_argument("--nominal-pitch-rad", type=float, default=NOMINAL_PITCH_RAD)
     args = ap.parse_args(argv)
-    meta = json.loads((args.run / "meta.json").read_text())
-    t, rates = load_run(args.run)
-    analysis = analyse(t, rates)
-    analysis["meta"] = {k: v for k, v in meta.items() if not k.startswith("intrinsics")}
-    values, provenance = model_from(analysis, str(args.run))
-    header = HEADER.format(serial=meta.get("serial_number"), firmware=meta.get("firmware_version"), path=args.run)
+    t, rates, meta, extras = load_record(args.run)
+    names, cols, up = AXES, rates, None
+    if extras is not None and len(extras.accel):
+        up = up_axis(extras.accel_t_s, extras.accel, nominal_pitch_rad=args.nominal_pitch_rad)
+        names, cols = (*AXES, "up"), np.column_stack((rates, rates @ np.asarray(up["up"])))
+    elif args.mount_from_record:
+        ap.error("--mount-from-record needs an accelerometer (an imu_record/1 file)")
+    analysis = analyse(t, cols, settled_from_s=args.settled_from_s, detrend=args.detrend_warmup, names=names)
+    analysis["meta"] = meta
+    analysis["up_axis"] = up
+    if extras is not None:
+        analysis["temperature"] = {
+            name: {axis: temperature_fit(t, cols[:, k], extras.temp_t_s, v) for k, axis in enumerate(names)}
+            for name, v in extras.temps.items() if np.isfinite(v).sum() >= 3}
+    turns = json.loads(args.turns.read_text()) if args.turns else None
+    if turns is not None:
+        analysis["turns"] = turns
+    values, provenance = model_from(analysis, str(args.run), turns=turns,
+                                    mount=up if args.mount_from_record else None)
+    if extras is None:
+        header = HEADER.format(serial=meta.get("serial_number"), firmware=meta.get("firmware_version"), path=args.run)
+    else:
+        header = record_header(meta, analysis, args.run, on_truck=args.mount_from_record)
     args.out_model.write_text(model_text(values, provenance, header=header))
     analysis["model"] = values
-    args.out_json.write_text(json.dumps(analysis, indent=1, allow_nan=False))
-    for axis in AXES:
+    args.out_json.write_text(json.dumps(analysis, indent=1, allow_nan=False, default=_jsonable))
+    for axis in names:
         a = analysis["axes"][axis]
         print(axis, {k: a[k] for k in a if k not in ("allan", "warm_up")},
               {k: a["warm_up"][k] for k in ("change_dps", "settle_s", "settled_mean_dps")})
+    if up is not None:
+        print("up", up)
     print("model", values)
     return 0
+
+
+def _jsonable(o):
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, np.generic):
+        return o.item()
+    raise TypeError(f"not JSON serialisable: {type(o)}")
 
 
 if __name__ == "__main__":

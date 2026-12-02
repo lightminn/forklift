@@ -201,6 +201,52 @@ class RealSenseSource:
             self._on_lost = None  # stopped: a later removal notice reports to no one (Codex U2a round 2 P3)
 
 
+class DepthWarmSource:
+    """The motion module with the depth stream running beside it, as in operation (gyro plan v5's G4 static record): the
+    camera's ASIC warms as it does on the truck and its temperature options read while depth streams. Wraps
+    ``depth_device.RealSenseDepthSource`` (one device object for both sensors); depth frames are counted, never kept."""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.depth_frames = 0
+
+    def _frame(self, *_args) -> None:
+        self.depth_frames += 1
+
+    def info(self) -> dict:
+        return self.inner.info()
+
+    def start(self, on_sample) -> None:
+        self.inner.start(on_sample, on_depth=self._frame)
+
+    def profile_info(self) -> dict:
+        prof = self.inner.profile_info()
+        try:
+            prof["depth"] = self.inner.depth_profile_info()
+        except Exception as e:  # noqa: BLE001 -- the profile row still goes out
+            prof["depth"] = {"error": repr(e)}
+        return prof
+
+    def temperature(self) -> dict | None:
+        return self.inner.temperature()
+
+    def stop(self) -> None:
+        self.inner.stop()
+
+    def footer_extra(self) -> dict:
+        return {"depth_frames": self.depth_frames}
+
+
+def depth_warm_factory(*, depth_yaml: Path, gyro_hz: int, accel_hz: int, global_time: bool) -> DepthWarmSource:
+    from depth_device import RealSenseDepthSource  # here: it imports this module (tools/ on the path, as a script)
+
+    from forklift_core.sensors.depth_cfg import load_depth_config
+
+    inner = RealSenseDepthSource(depth=load_depth_config(depth_yaml), motion=True, gyro_hz=gyro_hz, accel_hz=accel_hz,
+                                 global_time=global_time)
+    return DepthWarmSource(inner)
+
+
 class StreamStats:
     """Per-stream counts kept in the callback (a few comparisons per sample): samples, missing device times, NaNs,
     repeated and backward device times, the largest forward step, the time domains seen."""
@@ -325,13 +371,16 @@ def record(source, sink, *, seconds: float | None, gyro_hz: int, accel_hz: int, 
         footer = {"stop": stop_reason or "interrupt", "seconds": elapsed, "samples": dict(counts),
                   "observed_hz": {k: (v / elapsed if elapsed > 0 else None) for k, v in counts.items()},
                   "streams": {k: v.summary() for k, v in on_sample.stats.items()}}
+        extra = getattr(source, "footer_extra", None)
+        if extra is not None:
+            footer.update(extra())
         if errors:
             footer["error"] = "; ".join(errors)
         result = writer.close(footer, timeout_s=10.0)
     return {**footer, **result}
 
 
-def main(argv=None, *, source_factory=RealSenseSource) -> int:
+def main(argv=None, *, source_factory=RealSenseSource, depth_factory=depth_warm_factory) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--out", required=True, type=Path, help="new JSONL file (an existing one is refused)")
     p.add_argument("--seconds", type=float, default=None, help="stop after this long (default: Ctrl-C)")
@@ -339,12 +388,18 @@ def main(argv=None, *, source_factory=RealSenseSource) -> int:
     p.add_argument("--accel-hz", type=int, default=200)
     p.add_argument("--global-time", choices=("off", "on"), default="off",
                    help="off (default): get_timestamp stays in the device clock domain; G7 does the mapping")
+    p.add_argument("--depth", type=Path, default=None, metavar="DEPTH_YAML",
+                   help="also stream depth with these settings (e.g. config/real/depth.yaml), frames not kept: the "
+                        "camera warms as in operation and its temperatures read (gyro plan v5 G4)")
     args = p.parse_args(argv)
     if args.out.exists():
         p.error(f"{args.out} exists; a record is never overwritten")
     gt = args.global_time == "on"
     try:
-        source = source_factory(gyro_hz=args.gyro_hz, accel_hz=args.accel_hz, global_time=gt)
+        if args.depth is not None:
+            source = depth_factory(depth_yaml=args.depth, gyro_hz=args.gyro_hz, accel_hz=args.accel_hz, global_time=gt)
+        else:
+            source = source_factory(gyro_hz=args.gyro_hz, accel_hz=args.accel_hz, global_time=gt)
     except (RuntimeError, ImportError) as e:  # no device, no SDK: nothing recorded, no file made
         print(f"imu_record: cannot open the IMU: {e}", file=sys.stderr)
         return 1
@@ -358,7 +413,9 @@ def main(argv=None, *, source_factory=RealSenseSource) -> int:
     hz = {k: round(v, 1) for k, v in footer["observed_hz"].items() if v}
     print(f"{args.out}: stop {footer['stop']}, {footer['samples']} in {footer['seconds']:.1f} s, observed {hz} Hz, "
           f"dropped {footer['dropped']}, write errors {footer['write_errors']}, writer finished {footer['finished']} "
-          f"(unwritten {footer['unwritten']})" + (f", error: {footer['error']}" if "error" in footer else ""),
+          f"(unwritten {footer['unwritten']})"
+          + (f", depth frames {footer['depth_frames']}" if "depth_frames" in footer else "")
+          + (f", error: {footer['error']}" if "error" in footer else ""),
           file=sys.stderr)
     ok = (footer["stop"] in ("seconds", "interrupt") and footer["finished"] and not footer["write_errors"]
           and "error" not in footer)

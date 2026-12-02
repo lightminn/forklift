@@ -87,3 +87,112 @@ def test_the_model_file_is_a_gyro_model_with_provenance():
     assert data["format"] == "gyro_model/1"
     assert {k: data[k] for k in values} == values
     assert text.startswith("# a header")
+
+
+# --- gyro plan v5 (G4): a recorder file, a short record, temperature, the up axis, the turns' scale ----------------------
+
+def _record(path, t, gyro_rad_s, *, accel=None, temps=(), dev_us=True):
+    """An imu_record/1 file: gyro rows at times ``t`` (s), optional accel rows at the same times, temperature rows
+    [(t_s, value)]; host time = device time + 7 s."""
+    import json
+
+    lines = [{"t": "header", "schema": "imu_record/1", "host_clock": "monotonic", "host_boot_id": "b",
+              "device": "RealSense D435I", "serial": "S1", "firmware": "5.15.1.55", "sdk": "2.59.2",
+              "start_wall": 1795346867.5}]
+    for k, (ti, g) in enumerate(zip(t, gyro_rad_s, strict=True)):
+        us = int(round(ti * 1e6))
+        host = (us + 7_000_000) * 1000
+        lines.append({"t": "imu", "s": "g", "dev_us": us % (1 << 32) if dev_us else None, "ts_ms": us / 1000.0,
+                      "dom": "hardware_clock", "host_ns": host, "x": g[0], "y": g[1], "z": g[2]})
+        if accel is not None:
+            a = accel[k]
+            lines.append({"t": "imu", "s": "a", "dev_us": (us + 100) % (1 << 32) if dev_us else None,
+                          "ts_ms": (us + 100) / 1000.0, "dom": "hardware_clock", "host_ns": host + 100_000,
+                          "x": a[0], "y": a[1], "z": a[2]})
+    for ti, v in temps:
+        lines.append({"t": "temp", "host_ns": int(round((ti + 7.0) * 1e9)), "asic_temperature": v})
+    lines.append({"t": "footer", "stop": "seconds"})
+    path.write_text("".join(json.dumps(r) + "\n" for r in lines))
+    return path
+
+
+def test_the_detrended_allan_of_a_short_record_does_not_read_the_warm_up_as_a_walk():
+    rng = np.random.default_rng(5)
+    fs, density = 100.0, 0.012
+    t = np.arange(0, 1800, 1 / fs)
+    rate = 0.2 + 0.03 * np.exp(-t / 450.0) + rng.normal(0, density * math.sqrt(fs), len(t))
+    plain = fit.analyse(t, np.column_stack([rate] * 3), settled_from_s=0.0)["axes"]["x"]
+    detr = fit.analyse(t, np.column_stack([rate] * 3), settled_from_s=0.0, detrend=True)["axes"]["x"]
+    assert detr["noise_density_dps_rthz"] == pytest.approx(density, rel=0.1)
+    # white noise alone leaves a bound near density x sqrt(3) / tau_max (tau_max = 200 s here, 1.0e-4): a 30-minute
+    # record cannot resolve a walk below about that; the warm-up left in more than doubles it
+    assert detr["random_walk_bound_dps_rts"] < 2.0e-4
+    assert detr["random_walk_bound_dps_rts"] < plain["random_walk_bound_dps_rts"] / 2
+    assert detr["settled_bias_dps"] == pytest.approx(0.2, abs=0.003)  # the fitted asymptote, not the record mean
+    assert detr["allan_on"] == "detrended" and plain["allan_on"] == "settled"
+
+
+def test_the_bias_against_temperature_is_a_slope_per_kelvin():
+    rng = np.random.default_rng(6)
+    t = np.arange(0, 1800, 0.05)
+    temp_t = np.arange(0, 1800, 60.0)
+    temp = 30.0 + 8.0 * (1 - np.exp(-temp_t / 500.0))
+    rate = 0.2 + 0.015 * (np.interp(t, temp_t, temp) - 30.0) + rng.normal(0, 0.05, len(t))
+    out = fit.temperature_fit(t, rate, temp_t, temp)
+    assert out["slope_dps_per_k"] == pytest.approx(0.015, rel=0.1)
+    assert out["span_k"] == pytest.approx(temp.max() - temp.min())
+
+
+def test_the_up_axis_from_gravity_against_the_nominal_mount():
+    pitch = 0.10
+    up = np.array([math.sin(math.radians(0.5)), -math.cos(pitch), -math.sin(pitch)])
+    up /= np.linalg.norm(up)
+    rng = np.random.default_rng(7)
+    accel = 9.80665 * up + rng.normal(0, 0.02, (2000, 3))
+    out = fit.up_axis(np.arange(2000) / 200.0, accel, nominal_pitch_rad=pitch)
+    assert out["angle_to_nominal_deg"] == pytest.approx(0.5, abs=0.05)
+    assert np.allclose(fit.nominal_up(pitch), [0.0, -math.cos(pitch), -math.sin(pitch)])
+
+
+def test_the_nominal_up_is_the_runners_vertical_rate_axis():
+    """gyro.vertical_rate(R, w) = (R w)_z with R = vehicle <- IMU: the IMU-frame axis it reads is R^T e_z, and for the
+    camera pitched down by p (optical x right, y down, z forward) that is (0, -cos p, -sin p)."""
+    from forklift_core.localization.gyro import rot_y, vertical_rate
+
+    p = 0.10
+    level = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])  # vehicle <- optical, looking ahead
+    r = rot_y(p) @ level
+    for w in np.eye(3):
+        assert vertical_rate(r, w) == pytest.approx(float(fit.nominal_up(p) @ w), abs=1e-12)
+
+
+def test_a_recorder_file_runs_end_to_end_into_a_loadable_model(tmp_path):
+    from forklift_core.localization.gyro import GyroModel
+
+    rng = np.random.default_rng(8)
+    fs, n = 100.0, 100 * 1200
+    t = np.arange(n) / fs
+    up = fit.nominal_up(0.10)
+    gyro = np.radians(np.round((np.array([-0.19, -0.25, 0.09]) + 0.02 * np.exp(-t / 300.0)[:, None]
+                                + rng.normal(0, 0.012 * math.sqrt(fs), (n, 3))) / 0.1) * 0.1)  # 0.1 deg/s LSB
+    accel = 9.80665 * up + rng.normal(0, 0.02, (n, 3))
+    rec = _record(tmp_path / "s.jsonl", t, gyro, accel=accel, temps=[(s, 30.0 + s / 120.0) for s in range(0, 1200, 60)],
+                  dev_us=False)
+    turns = tmp_path / "turns.json"
+    turns.write_text('{"scale": 0.0123, "scale_sigma": 0.0004, "record": "turns.jsonl", "turns": 6}')
+    out_json, out_model = tmp_path / "fit.json", tmp_path / "m.yaml"
+    assert fit.main([str(rec), "--out-json", str(out_json), "--out-model", str(out_model), "--detrend-warmup",
+                     "--settled-from-s", "0", "--turns", str(turns), "--mount-from-record",
+                     "--nominal-pitch-rad", "0.10"]) == 0
+    model, _ = GyroModel.load(out_model)
+    assert model.scale == pytest.approx(0.0123)
+    assert model.noise_dps_rthz == pytest.approx(0.012, rel=0.15)
+    assert model.initial_bias_dps == pytest.approx(0.25, abs=0.01)
+    assert model.mount_error_deg < 0.2  # recorded on the nominal mount
+    text = out_model.read_text()
+    assert "turns.jsonl" in text and "S1" in text and "ts_ms:hardware_clock" in text
+    import json
+
+    a = json.loads(out_json.read_text())
+    assert a["axes"]["up"]["noise_density_dps_rthz"] > 0  # the vehicle-yaw axis reported beside x, y, z
+    assert "asic_temperature" in a["temperature"]

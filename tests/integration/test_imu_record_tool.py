@@ -515,3 +515,35 @@ def test_a_failed_stop_after_an_interrupted_start_is_not_taken_as_never_started(
     src.stop()
     assert not motion.streaming and motion.events[-2:] == [("stop",), ("close",)]
 
+
+class FakeDepthInner(FakeSource):
+    """A ``RealSenseDepthSource`` stand-in: its start also takes ``on_depth`` and sends depth frames."""
+
+    def start(self, on_sample, on_depth=None, on_lost=None):
+        for i in range(5):
+            on_depth(i, 0.0, "hardware_clock", {}, 0.001, {}, None)
+        super().start(on_sample)
+
+    def depth_profile_info(self):
+        return {"actual": {"width": 848, "height": 480, "fps": 30}}
+
+
+def test_depth_streams_beside_the_imu_and_is_counted_not_kept(tmp_path):
+    """Gyro plan v5 G4: --depth runs the depth stream as in operation (the camera warms, temperatures read); the
+    record names the depth profile and counts its frames in the footer."""
+    out = tmp_path / "g4.jsonl"
+    seen = {}
+
+    def depth_factory(**kw):
+        seen.update(kw)
+        return tool.DepthWarmSource(FakeDepthInner())
+
+    assert tool.main(["--out", str(out), "--seconds", "0.3", "--depth", "config/real/depth.yaml"],
+                     source_factory=lambda **kw: pytest.fail("the plain source was built"),
+                     depth_factory=depth_factory) == 0
+    rows = read_rows(out.read_text())
+    prof = next(r for r in rows if r["t"] == "profile")
+    assert prof["depth"]["actual"]["fps"] == 30
+    assert rows[-1]["depth_frames"] == 5 and seen["depth_yaml"] == Path("config/real/depth.yaml")
+    assert any(r["t"] == "temp" for r in rows)
+
