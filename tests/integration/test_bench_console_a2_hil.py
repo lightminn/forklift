@@ -78,8 +78,8 @@ def test_without_it_the_frozen_wheel_stops_early_and_fails_verdict_1(rig):  # no
 
 def test_the_bypasses_never_go_with_a_feedback_run(rig):  # noqa: F811
     c, b, run_until = rig()
+    # enc_stuck by hand on an MT feedback run is allowed since 5a624c86 (lead 2026-12-02); the board's bypasses stay out
     for kw in (dict(**M, bypass=["kth_invalid"], stop={"counts": 100}, count_sign=1),
-               dict(**L, bypass=["enc_stuck"], stop={"counts": 500}, count_sign=1),
                dict(**L, bypass=["kth_invalid"])):
         rid = b.send("bench_run", **kw)
         assert run_until(lambda: rid in b.replies, 2.0)

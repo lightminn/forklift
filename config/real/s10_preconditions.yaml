@@ -35,3 +35,6 @@ items:
 # the value -- the lead removes or re-approves this exception at S8 or on any change of overdue_end
 config_exceptions:
   - {file: budget, key: overdue_end, decision_id: lead-2026-11-29-overdue-end-until-s8}
+  # the user's decision (2026-12-02, via the lead): R is not measured, L's encoder bound applies to both (the same motor
+  # and driver); removed when R is measured (docs/validation/2026-12-02-encoder-jump-limit-bench.md)
+  - {file: vehicle, key: encoder_jump_limit.right, decision_id: user-2026-12-02-encoder-limit-right-takes-left}

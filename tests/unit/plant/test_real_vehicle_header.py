@@ -33,6 +33,8 @@ def test_header_carries_the_rounded_counts_limits_and_calibration_id():
     assert define(text, "FW_WHEEL_COUNTS_PER_REV_L") == "327680u"
     assert define(text, "FW_WHEEL_COUNTS_PER_REV_R") == "327680u"
     assert define(text, "FW_MAX_WHEEL_RAD_S") == "8.0f"
+    assert define(text, "FW_ENC_JUMP_RAD_S") == "21.3f"  # the 2026-12-02 bench bound, apart from the speed limit
+    assert define(text, "FW_ENC_GAP_MAX_US") == "14000u"
     assert float(define(text, "FW_STEER_MAX_RAD").rstrip("f")) == pytest.approx(cfg.steering.angle_range[1], abs=1e-9)
     assert float(define(text, "FW_STEER_MIN_RAD").rstrip("f")) == pytest.approx(cfg.steering.angle_range[0], abs=1e-9)
     assert define(text, "FW_VEHICLE_CALIBRATION_ID") == f'"{cfg.calibration_id}"'
