@@ -30,6 +30,7 @@ SETTLE_HOLD_S = 0.5  # ... for this long, and to the end of the steady part: set
 STEP_DT_MAX = 0.02  # a step after a host pause moves the duty by at most two send periods' slope (Codex r1 P1)
 END_MARGIN_S = 0.15  # the ramp down reaches 0 this long before the end (a pause there must not cut from a duty)
 STALE_S = 0.1  # no new STATE received for this long (host time): the speed is not known
+TARGET_MIN_RPS = 0.01  # below it a typing error (and the error % stays finite)
 TARGET_MAX_RPS = 1000.0  # past the MT6701's rated 500 rev/s: a typing error
 # the feedback checks (Codex r1 P1). The board checks the run wheel's count (an MT measuring run: refused at ARM when
 # lost, its loss faulted), so a lost count ends the run there. The no-motion watch is off by default (lead
@@ -40,7 +41,9 @@ KI_MAX = 10.0  # duty per rev
 NO_MOTION_DUTY = 0.08  # at or above this duty ...
 NO_MOTION_RPS = 0.5  # ... a speed below this ...
 NO_MOTION_S = 1.0  # ... for this long: the wheel is not turning (stalled, or no count)
-WRONG_WAY_S = 0.3  # the speed against the target's sign, past max(2 rev/s, 20 % of the target), this long
+WRONG_WAY_S = 0.3  # the speed against the target's sign, past WRONG_WAY_RPS, this long
+WRONG_WAY_RPS = 1.0  # against the target by this much: never noise at 4096 counts a turn (Codex bench15 r4 P2: a low
+                     # cap kept a wrong-signed wheel under the old 20 % mark)
 
 
 def cap_e4(cap: float) -> int:
@@ -79,8 +82,8 @@ class SpeedController:
     no_motion_max_s: float = 0.0  # the longest stretch at or above NO_MOTION_DUTY with no motion (reported)
 
     def __post_init__(self) -> None:
-        if not (math.isfinite(self.target_rps) and 0 < abs(self.target_rps) <= TARGET_MAX_RPS):
-            raise ValueError(f"target_rps: a non-zero number, at most {TARGET_MAX_RPS:g} rev/s")
+        if not (math.isfinite(self.target_rps) and TARGET_MIN_RPS <= abs(self.target_rps) <= TARGET_MAX_RPS):
+            raise ValueError(f"target_rps: {TARGET_MIN_RPS:g} to {TARGET_MAX_RPS:g} rev/s either way")
         if not (0 < self.cap <= CAP_MAX):
             raise ValueError(f"cap: 0 < cap <= {CAP_MAX}")
         if (self.cpr < 1 or self.count_sign not in (1, -1) or not (math.isfinite(self.kp) and 0 <= self.kp <= KP_MAX)
@@ -164,7 +167,7 @@ class SpeedController:
         moving = abs(self.rps) >= NO_MOTION_RPS
         self._no_motion_s = self._no_motion_s + dt if self._u >= NO_MOTION_DUTY and not moving else 0.0
         self.no_motion_max_s = max(self.no_motion_max_s, self._no_motion_s)
-        against = self.rps * self.dir < -max(2.0, 0.2 * abs(self.target_rps))
+        against = self.rps * self.dir < -WRONG_WAY_RPS
         self._wrong_way_s = self._wrong_way_s + dt if against else 0.0
         if self.watch_no_motion and self._no_motion_s >= NO_MOTION_S:
             self.fault = self.fault or "speed_no_motion"
@@ -189,18 +192,19 @@ def speed_summary(log: list, target_rps: float, steady_end_s: float | None = Non
     if len(rows) < 2:
         return None
     t0 = log[0][0]
-    t_end = rows[-1][0] if steady_end_s is None else steady_end_s
+    t_end = log[-1][0] if steady_end_s is None else steady_end_s  # the last step, valid or not (r4 P3)
     band = max(abs(target_rps) * SETTLE_BAND, SETTLE_MIN_RPS)
-    # the settle check walks every step, a step without a valid speed breaking the stretch (Codex bench15 r3 P3)
+    # settled: the steady part's last stretch of steps all with a valid speed inside the band, SETTLE_HOLD_S or longer
+    # and reaching its end -- a step without a speed breaks it, also at the end (Codex bench15 r3 P3, r4 P3); one
+    # pass from the end (r4 P2: the per-step tail copy took 17 s on 90,000 steps)
     every = [(t, r) for t, r, _ in log if t <= t_end]
     steady = [(t, r) for t, r in every if r is not None]
-    settle = None
-    for i, (t, r) in enumerate(every):
-        tail = every[i:]
-        if r is not None and tail[-1][0] - t >= SETTLE_HOLD_S and all(
-                x is not None and abs(x - target_rps) <= band for _, x in tail):
-            settle = t
+    start = None
+    for t, r in reversed(every):
+        if r is None or abs(r - target_rps) > band:
             break
+        start = t
+    settle = start if start is not None and every and every[-1][0] - start >= SETTLE_HOLD_S else None
     after = [r for t, r in steady if settle is not None and t >= settle]
     if not after:
         after = [r for t, r in steady[len(steady) // 2:]]  # not settled: the second half, for what it is

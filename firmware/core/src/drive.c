@@ -2348,17 +2348,21 @@ static bool channel_safe_drvoff(const drive *d, int ch)
 /* bench15: a wheel's started hold with its own slew owns the duty's rate. The hold already slews its output
    (bench_hold_control_i) and cuts it at once on a lost count or its current limit; the wheels' 2.0 duty/s here on
    top held a freed shaft driven past the target (the stiction model cycled at 2/s, Codex bench15 r3 P2) and slowed
-   the current limit's cut. A hold with slew 0 keeps the wheels' limit. */
-static bool hold_owns_slew(const drive *d, int ch)
+   the current limit's cut. A hold with slew 0 keeps the wheels' limit on the way up only: its cuts (the current
+   limit, a lost count, the deadband) still go through at once (Codex bench15 r4 P2). 0: not a started wheel hold;
+   1: its own slew; 2: slew 0. */
+static int hold_owns_slew(const drive *d, int ch)
 {
 #if defined(FW_CORE_BENCH)
-    return BENCH(d->cfg) && d->run_active && d->run_mode == DRIVE_BENCH_MODE_HOLD && d->mode == DRIVE_MODE_ARMED &&
-           d->run_drive == DRIVE_BENCH_RUN_DRIVING && d->hold_started && d->hold.cfg.slew_e4_per_s != 0u &&
-           ch == (int)d->run_axis;
+    if (!(BENCH(d->cfg) && d->run_active && d->run_mode == DRIVE_BENCH_MODE_HOLD && d->mode == DRIVE_MODE_ARMED &&
+          d->run_drive == DRIVE_BENCH_RUN_DRIVING && d->hold_started && ch == (int)d->run_axis)) {
+        return 0;
+    }
+    return d->hold.cfg.slew_e4_per_s != 0u ? 1 : 2;
 #else
     (void)d;
     (void)ch;
-    return false;
+    return 0;
 #endif
 }
 
@@ -2396,7 +2400,9 @@ static void commission_outputs(drive *d, drive_outputs *o, float dt)
         }
         float u = d->mode == DRIVE_MODE_ARMED && !over ? d->cm_duty : 0.0f;
         if (ch < 2) {
-            if (!hold_owns_slew(d, ch) || over || d->mode != DRIVE_MODE_ARMED) {
+            int own = over || d->mode != DRIVE_MODE_ARMED ? 0 : hold_owns_slew(d, ch);
+            bool cut = own == 2 && fabsf(u) <= fabsf(d->wheel_duty[ch]) && u * d->wheel_duty[ch] >= 0.0f;
+            if (own != 1 && !cut) {
                 float lo, hi;
                 slew_range(d->wheel_duty[ch], c->wheel_duty_slew_per_s * dt, 1.0f, &lo, &hi);
                 u = clamp_to(u, lo, hi);

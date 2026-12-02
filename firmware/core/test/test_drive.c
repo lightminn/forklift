@@ -4528,7 +4528,10 @@ static void mt_hold_own_slew_passes_the_wheel_slew(void)
             tick();
             CHECK(out.duty[DRIVE_CH_L] == 0.0f); /* a failed read still cuts at once */
         } else {
-            CHECK(u > 0.0f && u < 0.0225f); /* the wheels' 2/s */
+            CHECK(u > 0.0f && u < 0.0225f); /* the wheels' 2/s on the way up */
+            in.wheel_fresh[0] = false;
+            tick();
+            CHECK(out.duty[DRIVE_CH_L] == 0.0f); /* a cut goes through at once (Codex bench15 r4 P2) */
         }
     }
 }

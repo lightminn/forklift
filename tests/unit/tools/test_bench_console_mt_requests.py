@@ -204,3 +204,10 @@ def test_a_speed_run_is_an_mt_measuring_run_on_the_wire():
     assert "enc_polarity" not in a.host_bypass  # a feedback run keeps the polarity watch
     assert "cap" in refused(mode="speed", speed={"rps": 5.0}, duty=0.00009, seconds=2.0)
     assert "speed.kp" in refused(mode="speed", speed={"rps": 5.0, "kp": 1e308}, seconds=2.0)
+
+
+def test_a_speed_run_keeps_its_polarity_check_and_takes_no_negative_cap():
+    """Codex bench15 r4: an explicit enc_polarity bypass and a negative cap are refused; wheel_jump is a known name."""
+    assert "polarity" in refused(mode="speed", speed={"rps": 5.0}, seconds=2.0, bypass=["enc_polarity"])
+    assert "magnitude" in refused(mode="speed", speed={"rps": 5.0}, duty=-0.1, seconds=2.0)
+    assert "wheel_jump" in ask(mode="speed", speed={"rps": 5.0}, seconds=2.0, bypass=["wheel_jump"]).bench.names

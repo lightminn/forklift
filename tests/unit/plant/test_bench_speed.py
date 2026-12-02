@@ -194,3 +194,34 @@ def test_the_settle_check_does_not_bridge_steps_without_a_speed():
 
 def test_the_cap_on_the_wire_never_rounds_up():
     assert sp.cap_e4(0.2) == 2000 and sp.cap_e4(0.19999) == 1999 and sp.cap_e4(sp.CAP_MIN) == 1
+
+
+def test_a_low_cap_wrong_sign_still_ends():
+    """Codex bench15 r4 P2: target 100 rev/s, cap 0.09, the count told the wrong way -- about -18 rev/s held at the cap
+    stayed under the old 20 %-of-target mark."""
+    c = sp.SpeedController(100.0, 4096, cap=0.09, count_sign=1)
+    rps, pos = 0.0, 0.0
+    for i in range(1, 600):
+        rps += (205.0 * c._u - rps) * 0.01 / 0.15
+        pos -= rps * 0.01 * 4096
+        c.sample(i * 10_000, int(pos))
+        c.step(i * 0.01, 10.0)
+        if c.fault:
+            break
+    assert c.fault == "speed_wrong_way"
+
+
+def test_the_summary_is_linear_and_a_trailing_gap_is_not_settled():
+    import time
+    log = [(i * 0.01, 9.0, 0.05) for i in range(90_000)]  # never settled (target 10, band 0.5)
+    t0 = time.monotonic()
+    assert not sp.speed_summary(log, 10.0)["settled"]
+    assert time.monotonic() - t0 < 2.0
+    tail = [(i * 0.01, 10.0, 0.05) for i in range(80)] + [(0.8 + i * 0.01, None, 0.05) for i in range(40)]
+    assert not sp.speed_summary(tail, 10.0)["settled"]  # the feedback lost before the end (r4 P3)
+    for bad in (5e-324, 0.001):
+        try:
+            sp.SpeedController(bad, 4096)
+        except ValueError:
+            continue
+        raise AssertionError(bad)

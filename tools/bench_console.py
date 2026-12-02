@@ -72,9 +72,10 @@ RUN_KINDS = ("BENCH_SET", "BENCH_ARM", "COMMISSION", "BENCH_HOLD")
 BRAKE_NOTICE_S = 1.0  # a STOPPING this long: the brake's end not seen yet, said on the screen (plan 4.4)
 STOPPING_LIKE = (Mode.STOPPING, Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
 MCU_BYPASS = ("steer_range", "lift_range", "kth_invalid", "progress_watch", "kth_zero",
-              "driver_fault")  # the bench11 image's BENCH_SET bits
+              "driver_fault", "wheel_jump")  # the bench15 image's BENCH_SET bits
 HELD_CURRENT_A = 3.0  # bench15 result: a still shaft at this current or more counts as held (lead 2026-12-02)
 HELD_STILL_COUNTS = 2  # a wheel's count step between two STATEs (10 ms) that still reads as standing
+HELD_GAP_MAX_US = 50_000  # two STATEs further apart than this add nothing
 
 
 def _axis_position(st, axis: int):
@@ -408,9 +409,10 @@ def _speed_fields(msg: dict, axis: int, cap) -> dict:
     default, at most the bench image's wheel limit 1.0), ``count_sign`` the count's sign for a positive duty (+1 unless given), the
     motor shaft's counts per turn from vehicle.yaml."""
     sp = msg.get("speed")
-    if (not isinstance(sp, dict) or not _finite(sp.get("rps")) or float(sp["rps"]) == 0
+    if (not isinstance(sp, dict) or not _finite(sp.get("rps")) or abs(float(sp["rps"])) < bsp.TARGET_MIN_RPS
             or abs(float(sp["rps"])) > bsp.TARGET_MAX_RPS):
-        raise Refused(f"speed: {{rps: a non-zero number up to {bsp.TARGET_MAX_RPS:g} (its sign the direction), kp, ki}}")
+        raise Refused(f"speed: {{rps: {bsp.TARGET_MIN_RPS:g} to {bsp.TARGET_MAX_RPS:g} rev/s either way (its sign the "
+                      "direction), kp, ki}")
     unknown = set(sp) - {"rps", "kp", "ki"}
     if unknown:
         raise Refused(f"speed: unknown {sorted(unknown)}")
@@ -423,7 +425,9 @@ def _speed_fields(msg: dict, axis: int, cap) -> dict:
             raise Refused(f"speed.{key}: a number from 0 to {top:g}")
         else:
             gains[key] = float(v)
-    cap = bsp.CAP_DEFAULT if cap is None else abs(float(cap))
+    if cap is not None and float(cap) < 0:
+        raise Refused("duty: a speed run's cap is a magnitude (the target's sign is the direction)")
+    cap = bsp.CAP_DEFAULT if cap is None else float(cap)
     if not (bsp.CAP_MIN <= cap <= bsp.CAP_MAX):  # at least 0.0001 on the wire, never rounded up (r3 P3: one rule)
         raise Refused(f"duty: a speed run's cap, from {bsp.CAP_MIN:g} to {bsp.CAP_MAX:g}")
     try:
@@ -462,6 +466,9 @@ def parse_run(msg: dict) -> Ask:
     # without its polarity watch, its stuck watch off by default since 2026-12-02)
     mcu_names = [n for n in bypass if n in MCU_BYPASS]
     host_names = [n for n in bypass if n in HOST_BYPASS]
+    if kind == "speed" and "enc_polarity" in host_names:
+        # the speed loop is fed back by its count: a wrong count sign must still end it (Codex bench15 r4 P2)
+        raise Refused("bypass: a speed run keeps its polarity check (no enc_polarity)")
     # user 2026-11-30: with no explicit bypass list every soft check of the run axis is off (the CLI's own defaults);
     # checks_on names those the operator keeps on
     try:
@@ -1545,6 +1552,8 @@ class BenchConsole:
         still = HELD_STILL_COUNTS if r.ask.axis < 2 else 0
         total = 0.0
         for a, b in zip(rows, rows[1:]):
+            if b["mcu_time_us"] - a["mcu_time_us"] > HELD_GAP_MAX_US:
+                continue  # a gap in the STATEs is not time seen standing (Codex bench15 r4 P3)
             moved = abs(wheel_count_delta(b["pos"], a["pos"])) if r.ask.axis < 2 else abs(b["pos"] - a["pos"])
             if abs(a["current_ma"][r.ask.axis]) >= HELD_CURRENT_A * 1000 and moved <= still:
                 total += (b["mcu_time_us"] - a["mcu_time_us"]) / 1e6
@@ -1559,13 +1568,14 @@ class BenchConsole:
         return r.speed_ctl
 
     def _speed_count_fault(self, r: "Run") -> bool:
-        """The run wheel's count is not to be trusted: a gap or a jump newly reported on it since the drive began."""
+        """The run wheel's count is not to be trusted: a jump reported on it. Its loss the board faults itself (an MT
+        measuring run); the shared ENCODER_GAP bit is never read here, the other wheel's loss would end a sound run
+        (Codex bench15 r4 P2)."""
         st = self.host.state
         if st is None:
             return True
-        # the reported gap and jump end with their arming (contract): any shown now is this run's (Codex r2 P1)
         jump = FaultFlag.ENCODER_JUMP_L if r.ask.axis == 0 else FaultFlag.ENCODER_JUMP_R
-        return bool(int(st.fault_flags) & int(FaultFlag.ENCODER_GAP | jump))
+        return bool(int(st.fault_flags) & int(jump))
 
     def _speed_samples(self, r: "Run", states: list) -> None:
         """This arming's STATEs to the speed loop: the board's time and the run wheel's accumulated count."""
