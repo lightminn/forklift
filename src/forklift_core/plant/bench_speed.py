@@ -143,7 +143,7 @@ class SpeedController:
         if not feedback_ok or self.rps is None:
             mag = min(self._u, hi)  # held, or brought down by the end ramp
             if end_cap < self._u:
-                mag = max(lo, min(self._u, end_cap))
+                mag = min(max(lo, min(self._u, end_cap)), hi)  # the board's limit still wins (Codex bench16 r2 P2)
         else:
             e = self.target_rps - self.rps
             ed = e * self.dir  # positive: too slow

@@ -638,10 +638,14 @@ def _final(result: dict, session: Session) -> dict:
         b = session.b
         rows = [s.state for s in b.samples]
         ilim = bl.run_ilim_a(ask)
+        # the limited time on this run's arming only, as the console (Codex bench16 r2 P2: an older arming's
+        # samples counted)
+        ident = getattr(session, "run_ident", None)
+        own = [x for x in rows if ident is not None and (x.boot_id, x.arm_gen) == ident]
         result = {**result, "heat": bl.heat_summary(rows, ask.axis), "tsd": ask.tsd,
                   "ocp": ask.ocp, "slew": ask.slew,
                   # bench16 (Codex bench16 r1 P2): the run's board current limit and its time there, as the console
-                  "current_limit_a": ilim or None, "current_limited_s": bl.limited_seconds(rows, ask.axis, ilim)}
+                  "current_limit_a": ilim or None, "current_limited_s": bl.limited_seconds(own, ask.axis, ilim)}
     return {**result, "aborted": session.aborted, "cleanup_confirmed": session.cleanup_confirmed,
             "result_basis": result.get("result"),  # before the session's own abort and cleanup (B2a-1: made again)
             "result": "ok" if ok else ("aborted" if result.get("result") in ("ok", None) else result["result"])}

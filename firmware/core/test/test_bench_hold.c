@@ -672,6 +672,9 @@ static void current_limit_first_cut_on_the_applied_output(void)
     CHECK(h.ilim_on);
     CHECK(peak < 5.0f);
     CHECK(applied > 0.08f && applied < 0.11f);
+    CHECK(h.ilim_clamped); /* bench16: the law asks more than the limit gives */
+    float u0 = bench_hold_control_i(&h, false, false, 1000u, 10000u + 300u * 1000u, 0.001f, 4.0f);
+    CHECK(u0 == 0.0f && !h.ilim_clamped); /* a failed read: 0, not held by the limit (Codex bench16 r2 P2) */
 }
 
 /* bench16: the duty run's limiter (the hold's rule) -- the first cut on the applied output, then back up at most

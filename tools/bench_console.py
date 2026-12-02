@@ -1579,8 +1579,11 @@ class BenchConsole:
         while the current sits under it (Codex bench16 r1 P2)."""
         if c is None:
             return
-        st, bst = self.host.state, self.host.bench_state
-        at = (st is not None and bst is not None and bst.run_id == r.run_id and bst.current_limited)
+        # the flag and the duty from one pair: the BENCH_STATE and the STATE it came with, of this run's arming (Codex
+        # bench16 r2 P2: a newer STATE's duty beside an older flag)
+        st, bst = self.host.bench_state_of, self.host.bench_state
+        at = (st is not None and bst is not None and bst.run_id == r.run_id and bst.current_limited
+              and (getattr(r, "arm_ident", None) is None or (st.boot_id, st.arm_gen) == r.arm_ident))
         c.limited = at
         c.limit = abs(st.duty_e4[r.ask.axis]) / 10000 if at else None
 

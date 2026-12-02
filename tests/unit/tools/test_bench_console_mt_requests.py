@@ -238,11 +238,14 @@ def test_the_speed_loop_stops_its_integral_and_follows_the_board_at_the_limit():
     from forklift_core.plant import bench_speed as bsp
 
     a = ask(mode="speed", speed={"rps": 5.0}, seconds=2.0)
-    r = SimpleNamespace(ask=a, run_id=7)
+    r = SimpleNamespace(ask=a, run_id=7, arm_ident=(1, 2))
     c = bsp.SpeedController(5.0, 4096, kp=0.002, ki=0.02, cap=1.0)
     con = bc.BenchConsole.__new__(bc.BenchConsole)
-    st = SimpleNamespace(current_ma=[3900, 0, 0, 0], duty_e4=[-1330, 0, 0, 0])
-    con.host = SimpleNamespace(state=st, bench_state=SimpleNamespace(run_id=7, current_limited=True))
+    st = SimpleNamespace(boot_id=1, arm_gen=2, current_ma=[3900, 0, 0, 0], duty_e4=[-1330, 0, 0, 0])
+    newer = SimpleNamespace(boot_id=1, arm_gen=2, current_ma=[3900, 0, 0, 0], duty_e4=[-1600, 0, 0, 0])
+    # the duty is the flag's own pair's, never a newer STATE's (Codex bench16 r2 P2)
+    con.host = SimpleNamespace(state=newer, bench_state_of=st,
+                               bench_state=SimpleNamespace(run_id=7, current_limited=True))
     con._speed_limit(r, c)
     assert c.limited and abs(c.limit - 0.133) < 1e-9  # a magnitude whatever the wire sign
     con.host.bench_state = SimpleNamespace(run_id=7, current_limited=False)
@@ -251,6 +254,10 @@ def test_the_speed_loop_stops_its_integral_and_follows_the_board_at_the_limit():
     con.host.bench_state = SimpleNamespace(run_id=8, current_limited=True)
     con._speed_limit(r, c)
     assert not c.limited
+    con.host.bench_state = SimpleNamespace(run_id=7, current_limited=True)
+    con.host.bench_state_of = SimpleNamespace(boot_id=1, arm_gen=3, current_ma=[0] * 4, duty_e4=[0] * 4)
+    con._speed_limit(r, c)
+    assert not c.limited  # another arming's pair
 
 
 def test_the_limited_time_is_one_rule_for_the_console_and_the_cli():
@@ -268,3 +275,23 @@ def test_the_limited_time_is_one_rule_for_the_console_and_the_cli():
     s = ask(mode="speed", speed={"rps": 5.0}, seconds=2.0).bench
     h = ask(mode="hold", seconds=5.0, count_sign=1, hold={"target": "here", "ilim": 2.5}).bench
     assert (bl.run_ilim_a(s), bl.run_ilim_a(h), bl.run_ilim_a(None)) == (4.0, 2.5, 0.0)
+
+
+def test_the_cli_limited_time_counts_this_runs_arming_only():
+    """bench16 (Codex bench16 r2 P2): an older arming's high-current STATE never counts in this run's time."""
+    from types import SimpleNamespace
+
+    import bringup
+
+    from forklift_core.mcu_link.messages import Mode
+
+    def st(gen, t, ma):
+        return SimpleNamespace(state=SimpleNamespace(mode=Mode.ARMED, boot_id=1, arm_gen=gen, mcu_time_us=t,
+                                                     current_ma=[ma, 0, 0, 0], duty_e4=[0] * 4,
+                                                     driver_status=[0] * 4))
+
+    samples = [st(4, 0, 4000), st(5, 1_000_000, 100), st(5, 1_020_000, 100)]
+    session = SimpleNamespace(aborted=None, cleanup_confirmed=True, bench_image=True, run_ident=(1, 5),
+                              bench=ask(duty=0.3, seconds=2.0, run_ilim=4.0).bench, b=SimpleNamespace(samples=samples))
+    out = bringup._final({"result": "ok"}, session)
+    assert out["current_limit_a"] == 4.0 and out["current_limited_s"] == 0.0

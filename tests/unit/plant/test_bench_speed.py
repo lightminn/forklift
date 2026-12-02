@@ -271,3 +271,14 @@ def test_the_board_limit_wins_over_the_loops_own_fall_slope(target):
     u = c.step(0.01, 10.0)
     assert abs(abs(u) - 0.13) < 1e-9 and (u > 0) == (target > 0)
     assert c._integral == 0.0
+
+
+@pytest.mark.parametrize("target", [30.0, -30.0])
+def test_the_board_limit_wins_on_the_end_ramp_without_feedback(target):
+    """bench16 (Codex bench16 r2 P2): no feedback, the end ramp at 0.18, the board's limit 0.13: 0.13."""
+    c = sp.SpeedController(target, 4096, kp=0.002, ki=0.02, cap=1.0)
+    c._u, c._last_s = 0.195, 0.0
+    c.limited, c.limit = True, 0.13
+    remaining = sp.END_MARGIN_S + 0.18 / sp.SLEW
+    u = c.step(0.01, remaining, feedback_ok=False)
+    assert abs(abs(u) - 0.13) < 1e-9 and (u > 0) == (target > 0)

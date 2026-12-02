@@ -167,6 +167,7 @@ float bench_hold_control_i(bench_hold *h, bool usable, bool trusted_new, uint32_
     float u = hold_law(h, usable, trusted_new, trust_cum, trust_t, dt_s);
     if (!usable || !isfinite(u)) {
         h->last_u = 0.0f;
+        h->ilim_clamped = false; /* the output is 0, not held by the limit (Codex bench16 r2 P2) */
         return 0.0f;
     }
     if (h->cfg.slew_e4_per_s != 0u && dt_s > 0.0f) {
