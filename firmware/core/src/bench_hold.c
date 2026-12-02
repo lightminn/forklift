@@ -123,6 +123,13 @@ float bench_hold_control(bench_hold *h, bool usable, bool trusted_new, uint32_t 
     return bench_hold_control_i(h, usable, trusted_new, trust_cum, trust_t, dt_s, 0.0f);
 }
 
+void bench_hold_note_applied(bench_hold *h, float applied)
+{
+    if (h->cfg.slew_e4_per_s == 0u && isfinite(applied)) {
+        h->last_u = applied;
+    }
+}
+
 float bench_hold_control_i(bench_hold *h, bool usable, bool trusted_new, uint32_t trust_cum, uint64_t trust_t,
                            float dt_s, float current_a)
 {
@@ -150,7 +157,8 @@ float bench_hold_control_i(bench_hold *h, bool usable, bool trusted_new, uint32_
         h->i_filt += dt_s / (BENCH_HOLD_ILIM_TAU_S + dt_s) * (fabsf(current_a) - h->i_filt);
         float lim = (float)h->cfg.current_limit_ma / 1000.0f;
         if (!h->ilim_on && h->i_filt > lim) {
-            /* the limit met: one cut in proportion (limit / current), then the cap tracks the current below */
+            /* the limit met: one cut in proportion (limit / current) of the output applied last, then the cap tracks
+               the current below */
             h->ilim_on = true;
             float scaled = fabsf(h->last_u) * lim / h->i_filt;
             h->ilim_cap = scaled < h->ilim_cap ? scaled : h->ilim_cap;

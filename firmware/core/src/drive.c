@@ -2468,6 +2468,9 @@ void drive_finish(drive *d, drive_outputs *out)
                 /* a failed read gives no output and no state update (plan 4.5 decision 6) */
                 usable = usable && d->wheel_based[mt_wheel(d->run_axis)] && (bits & BENCH_KTH_TRUSTED);
             }
+            if (d->run_axis < 2) {
+                bench_hold_note_applied(&d->hold, d->wheel_duty[d->run_axis]); /* a slew-0 hold: the wheels' slew */
+            }
             d->cm_duty = bench_hold_control_i(&d->hold, usable, (bits & BENCH_KTH_TRUSTED) != 0, k->trust_cum,
                                               k->trust_t, dt, d->adc_valid ? d->current_a[d->run_axis] : 0.0f);
         }

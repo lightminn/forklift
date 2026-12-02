@@ -225,3 +225,13 @@ def test_the_summary_is_linear_and_a_trailing_gap_is_not_settled():
         except ValueError:
             continue
         raise AssertionError(bad)
+
+
+def test_a_slow_run_turning_the_other_way_is_not_settled():
+    """Target +0.1 rev/s inside a 0.5 rev/s band floor: -0.17 rev/s is within the band but the wrong way (Codex
+    bench15 r5 P2)."""
+    log = [(k * 0.01, -0.17, 0.001) for k in range(300)]
+    s = sp.speed_summary(log, 0.1)
+    assert not s["settled"] and s["settle_s"] is None
+    s = sp.speed_summary([(k * 0.01, 0.12, 0.001) for k in range(300)], 0.1)
+    assert s["settled"]

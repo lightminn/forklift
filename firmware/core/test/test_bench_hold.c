@@ -650,10 +650,35 @@ static void current_limit_ripple_and_windup(void)
     CHECK(h.integ == integ_at_limit);      /* no windup while limited */
 }
 
+/* bench15b: a slew-0 wheel hold's output rises at the wheels' 2/s after it; the limit's first cut scales that applied
+   output, not the law's request at the cap, so the current stays under the 5 A latch (Codex bench15 r5 P2) */
+static void current_limit_first_cut_on_the_applied_output(void)
+{
+    link_bench_hold c = cfg_default();
+    c.slew_e4_per_s = 0;
+    c.kp = 50.0f;
+    c.duty_max_e4 = 5000;
+    c.current_limit_ma = 4000;
+    start_at(c, 1000u, 500u);
+    float applied = 0.0f, peak = 0.0f;
+    for (int k = 0; k < 300; k++) { /* a held shaft: 40 A per duty */
+        float i = 40.0f * fabsf(applied);
+        bench_hold_note_applied(&h, applied);
+        float u = bench_hold_control_i(&h, true, true, 1000u, 10000u + (uint64_t)k * 1000u, 0.001f, i);
+        float up = applied + 0.002f; /* the wheels' 2/s rise; a cut passes at once */
+        applied = fabsf(u) <= fabsf(applied) ? u : (u > up ? up : u);
+        peak = 40.0f * fabsf(applied) > peak ? 40.0f * fabsf(applied) : peak;
+    }
+    CHECK(h.ilim_on);
+    CHECK(peak < 5.0f);
+    CHECK(applied > 0.08f && applied < 0.11f);
+}
+
 int main(void)
 {
     integral_resets_in_band();
     current_limit_ripple_and_windup();
+    current_limit_first_cut_on_the_applied_output();
     current_limit_cuts_the_output();
     slew_limits_the_output_change();
     targets();

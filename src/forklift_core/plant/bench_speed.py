@@ -185,7 +185,7 @@ def summary_of(c: SpeedController) -> dict | None:
 
 def speed_summary(log: list, target_rps: float, steady_end_s: float | None = None) -> dict | None:
     """The run's speed figures from its log of (t_s, rps, duty): the settle time (the first time from which the speed
-    stays within SETTLE_BAND of the target, at least SETTLE_MIN_RPS, for SETTLE_HOLD_S and on to the end of the steady
+    stays within SETTLE_BAND of the target, at least SETTLE_MIN_RPS, turning the target's way, for SETTLE_HOLD_S and on to the end of the steady
     part), and over the steady part after it the mean, the standard deviation and the error against the target. The
     steady part ends at ``steady_end_s`` (where the duty started its final ramp down), else at the last step."""
     rows = [(t, r, d) for t, r, d in log if r is not None]
@@ -201,8 +201,8 @@ def speed_summary(log: list, target_rps: float, steady_end_s: float | None = Non
     steady = [(t, r) for t, r in every if r is not None]
     start = None
     for t, r in reversed(every):
-        if r is None or abs(r - target_rps) > band:
-            break
+        if r is None or abs(r - target_rps) > band or r * target_rps <= 0.0:
+            break  # also a step not turning the target's way: the band's floor reaches past 0 (Codex bench15 r5 P2)
         start = t
     settle = start if start is not None and every and every[-1][0] - start >= SETTLE_HOLD_S else None
     after = [r for t, r in steady if settle is not None and t >= settle]
