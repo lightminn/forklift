@@ -768,6 +768,7 @@ class BenchConsole:
         self.last_seen: tuple | None = None
         self.written: dict = {}  # seq -> (kind, ns after the last byte)
         self.fate: dict = {}  # seq -> "written" | "dropped" | "abandoned" (a frame queued and not here: pending)
+        self.state_rx: tuple | None = None  # (id, receipt ns) of the newest STATE the host accepted
         # this session's own stop zeros and DISARMs while queued: written whatever the run's state; a seq leaves the
         # set once written, dropped or abandoned, and the set is emptied at every opening and run end (round 3 P1-1)
         self.cleanup_seqs: set = set()
@@ -828,6 +829,7 @@ class BenchConsole:
             self._emit(r, {"t": what, "host_ns": int(self.clock()), **dict(info), **fields, **extra})
 
     def _on_state(self, st, received_ns: int) -> None:
+        self.state_rx = (id(st), received_ns)  # the STATE's own receipt: its observation time (Codex home r6 P1)
         self.new_states.append((st, received_ns))
         self.recent_rx.append((st.boot_id, st.last_rx_seq & 0xFFFF))
         r = self.run
@@ -862,9 +864,12 @@ class BenchConsole:
                     and bst.source == r.ask.bench.source):
                 # the origin's continuity watch on every pair of this arming on the lift's KTH -- driving, braking and
                 # resting -- with the gaps between them (Codex home r3 P1, r4 P1)
+                # the time it counts from is the STATE's receipt, not the pair's completion: a late BENCH_STATE does
+                # not make an old observation new (Codex home r6 P1); a STATE not seen here counts as none
+                srx = self.state_rx[1] if self.state_rx is not None and self.state_rx[0] == id(st) else None
                 r.home_ctl.watch(st.mcu_time_us, bst.count_state == int(BenchCountState.VALID)
                                  and not int(bst.run_flags) & int(BenchRunFlag.UNCLEAN) and bst.raw_angle != 0,
-                                 received_ns / 1e9)
+                                 None if srx is None else srx / 1e9)
             if r.ask.kind == "home" and st.mode == Mode.ARMED:
                 # the board's output on the lift, this arming's: the turn-round and the end wait for it -- none while
                 # this run's current limit holds it (the output is then not the request: Codex home r2 P2-1)

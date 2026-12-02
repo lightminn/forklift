@@ -173,7 +173,7 @@ class HomeController:
         after the bottom, a pair without a usable count (not VALID, unclean or 0x0000) or a board-time gap of more
         than WATCH_GAP_S between two pairs (pairs lost on the link: a 0x0000 stretch in them may have hidden a turn
         the board re-anchored across -- Codex home r3 P1, r4 P1) gives no origin from this run. ``rx_s`` the host's
-        receipt time, for ``watch_end``."""
+        receipt time of the pair's STATE (the observation's, not the pair's completion: r6 P1), for ``watch_end``."""
         if self.bottom_count is not None and (
                 not usable or (self._watch_t is not None and t_us - self._watch_t > WATCH_GAP_S * 1e6)):
             self.continuity_lost = True

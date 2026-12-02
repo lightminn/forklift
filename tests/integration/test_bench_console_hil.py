@@ -1088,3 +1088,28 @@ def test_the_rests_last_pairs_lost_give_no_origin(rig, monkeypatch):
     h = b.results[-1]["home"]
     assert len(dropped) >= 5 and h["host_finished"] and h["continuity_lost"], (len(dropped), h)
     assert h["origin_count"] is None and h["outcome"] == "count_lost", h
+
+
+def test_a_late_bench_state_does_not_make_the_rests_last_state_new(rig, monkeypatch):
+    """Codex home r6 P1: the rest's last STATEs received 100 ms before their pairs complete (the BENCH_STATE late):
+    the watch counts from the STATE's receipt, so the close finds the observation old -- no origin."""
+    _homing_by_time(monkeypatch)
+    orig = bench_console.BenchConsole._on_state
+    shifted = []
+
+    def on_state(self, st, received_ns):
+        orig(self, st, received_ns)
+        r = self.run
+        if (r is not None and r.ask.kind == "home" and r.phase == "rest" and r.rest_until_ns is not None
+                and received_ns >= r.rest_until_ns - 100_000_000):
+            shifted.append(received_ns)
+            self.state_rx = (id(st), received_ns - 100_000_000)  # as if this STATE came 100 ms before its pair
+
+    monkeypatch.setattr(bench_console.BenchConsole, "_on_state", on_state)
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    h = b.results[-1]["home"]
+    assert shifted and h["host_finished"] and h["continuity_lost"], (len(shifted), h)
+    assert h["origin_count"] is None, h
