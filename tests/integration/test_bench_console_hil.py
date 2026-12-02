@@ -27,7 +27,7 @@ import bench_console  # noqa: E402
 from real_mcu_link import BenchTtyLink  # noqa: E402
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
 
-BENCH5 = "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench14"  # what the bench9 model says
+BENCH5 = "forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench15"  # what the bench9 model says
 
 
 class PtyDevice:
@@ -855,3 +855,35 @@ def test_the_next_run_records_the_previous_result_whole_and_again_before_its_arm
     i_final = rows.index(final[0])
     i_arm = next(i for i, r in enumerate(rows) if r.get("t") == "written" and r.get("kind") == "BENCH_ARM")
     assert i_final < i_arm
+
+
+def test_a_speed_run_drives_the_wheel_on_its_count_at_the_slope_and_reports_its_figures(rig):
+    """2026-12-02: a speed run on the model -- a plain duty run on the wire (no source), the duty set by the host's PI
+    on the wheel count, never 0 before the end zero and never faster than 0.5 duty a second; the result carries the
+    speed figures and the live stream the target, the measured speed and the duty."""
+    c, b, run_until = rig()
+    seen = []
+    rid = b.send("bench_run", axis="L", mode="speed", speed={"rps": 2.0}, duty=0.2, seconds=2.0,
+                 power_switch_in_hand=True)
+
+    def watch():
+        r = (c.state_message(time.monotonic_ns()).get("run") or {})
+        if r.get("speed"):
+            seen.append(r["speed"])
+        return b.results
+
+    assert run_until(watch, 8.0), b.replies
+    assert b.replies[rid]["t"] == "ack"
+    res = b.results[-1]
+    assert res["kind"] == "speed" and res["closed"] == "ended" and res["cleanup_confirmed"], res
+    assert res["speed"] is not None and res["speed"]["target_rps"] == 2.0 and res["speed"]["cap"] == 0.2, res
+    assert seen and seen[-1]["target_rps"] == 2.0
+    rows = record_rows(res)
+    sets = [r for r in rows if r.get("t") == "bench_set_sent"]
+    assert sets and sets[-1].get("source") in (0, None)  # never an MT measuring run on the wire
+    cmds = [r for r in rows if r.get("t") == "written" and r.get("kind") == "COMMISSION"]
+    nonzero = [r for r in cmds if r.get("duty_e4")]
+    assert nonzero and all(abs(r["duty_e4"]) <= 2000 for r in nonzero)
+    for a, b_ in zip(nonzero, nonzero[1:]):
+        dt = (b_["host_ns"] - a["host_ns"]) / 1e9
+        assert abs(b_["duty_e4"] - a["duty_e4"]) <= 0.5 * dt * 10000 + 2, (a, b_)

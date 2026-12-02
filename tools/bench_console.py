@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The bench console's back end (docs/plans/2026-11-27-bench-console.md 3, 3.1 B1): the operator console served on
-the Jetson for the bench image (``lim=lr1 bench14``), one board writer, the shared lease, STOP and request ledger, and a
+the Jetson for the bench image (``lim=lr1 bench15``), one board writer, the shared lease, STOP and request ledger, and a
 run engine that drives one axis by duty for a time (A1a). Hold, distance stops and the MT source come with B2.
 
 usage: bench_console.py (--device /dev/forklift-mcu [--baud B] | --model PATH) [--host 127.0.0.1] [--port 8765]
@@ -43,6 +43,7 @@ from forklift_core.mcu_link.messages import (  # noqa: E402
     BenchDriveState, BenchRunFlag, BenchStop, FaultFlag, LinkDecoder, Mode, RejectReason, StateFlag,
     valid_after_echo_ms)
 from forklift_core.plant import bench_limits as bl
+from forklift_core.plant import bench_speed as bsp
 from forklift_core.plant.record_sync import PROBE, SLOW_WRITE_MS, PeriodicSync, fsync_dir  # noqa: E402
 from forklift_core.plant import bench_session as bs  # noqa: E402
 from forklift_core.plant.bringup import Sample  # noqa: E402
@@ -262,13 +263,14 @@ class Ask:
     source: str
     physical_setup: str | None
     absent: tuple
-    kind: str = "duty"  # duty | hold | distance | measure (plan 4.4 decision 2)
+    kind: str = "duty"  # duty | hold | distance | measure (plan 4.4 decision 2) | speed (2026-12-02)
     source_wire: str = "none"
     advisories: tuple = ()
     ramp_s: float = 0.0  # the trapezoid's up and down time (every duty run, user 2026-11-30); 0 none
     range_mark: str | None = None
     host_bypass: tuple = ()  # enc_stuck / enc_polarity asked for this wheel (plan 4.6 decision 6)
     ignore: int = 0  # the encoder bits the early stop and verdict 1 leave out (bl.ignored_bits)
+    speed: dict | None = None  # a speed run (2026-12-02): target_rps, kp, ki, cap, cpr, count_sign
 
 
 def _bench_fields(msg: dict, axis: int) -> dict:
@@ -276,8 +278,10 @@ def _bench_fields(msg: dict, axis: int) -> dict:
     CLI -- types, choices, the one shape of ``stop`` and ``hold`` -- and the exclusions, before the CLI's own checks.
     Returns the Namespace fields and the run's kind."""
     mode = msg.get("mode", "duty")
-    if mode not in ("duty", "hold"):
-        raise Refused("mode: duty or hold")
+    if mode not in ("duty", "hold", "speed"):
+        raise Refused("mode: duty, hold or speed")
+    if mode == "speed" and (axis >= 2 or msg.get("stop") is not None or msg.get("measure") or msg.get("hold")):
+        raise Refused("speed: a wheel (L or R) on its MT count, no stop, measure or hold")
     stop = msg.get("stop")
     turns = counts = None
     if stop is not None:
@@ -307,10 +311,13 @@ def _bench_fields(msg: dict, axis: int) -> dict:
         raise Refused("hold: no stop (a hold ends by time)")
     if measure and (stop is not None or mode == "hold" or source != measured):
         raise Refused(f"measure: source {measured}, a duty run with no stop")
-    kind = "hold" if mode == "hold" else "distance" if stop is not None else "measure" if measure else "duty"
+    kind = ("hold" if mode == "hold" else "speed" if mode == "speed" else "distance" if stop is not None
+            else "measure" if measure else "duty")
     if kind != "duty" and source != measured:
         raise Refused(f"{kind}: source {measured} on axis {AXES[axis]} (the measured count; never silently)")
-    mt = kind != "duty" and source == "mt"
+    # a speed run reads the board's wheel count in STATE: its BENCH_SET carries no source (never an MT measuring run
+    # with its jump fault, 2026-12-02)
+    mt = kind not in ("duty", "speed") and source == "mt"
     out = {"kth_measure": kind == "measure" and not mt,
            "stop_kth_turns": None if turns is None or mt else float(turns),
            "stop_turns": None if turns is None or not mt else float(turns),
@@ -372,6 +379,41 @@ def _slew(msg: dict) -> float:
     return float(v)
 
 
+def _speed_fields(msg: dict, axis: int, cap) -> dict:
+    """A speed run's settings (2026-12-02): ``speed`` {rps (signed: the direction), kp, ki}, ``duty`` its cap (at most
+    the bench image's wheel limit 0.2), ``count_sign`` the count's sign for a positive duty (+1 unless given), the
+    motor shaft's counts per turn from vehicle.yaml."""
+    sp = msg.get("speed")
+    if not isinstance(sp, dict) or not _finite(sp.get("rps")) or float(sp["rps"]) == 0:
+        raise Refused("speed: {rps: a non-zero number (its sign the direction), kp, ki}")
+    unknown = set(sp) - {"rps", "kp", "ki"}
+    if unknown:
+        raise Refused(f"speed: unknown {sorted(unknown)}")
+    gains = {}
+    for key, default in (("kp", bsp.KP_DEFAULT), ("ki", bsp.KI_DEFAULT)):
+        v = sp.get(key)
+        if v is None:
+            gains[key] = default
+        elif not _finite(v) or float(v) < 0:
+            raise Refused(f"speed.{key}: a number, 0 or more")
+        else:
+            gains[key] = float(v)
+    cap = bsp.CAP_DEFAULT if cap is None else abs(float(cap))
+    if not 0 < cap <= bsp.CAP_MAX:
+        raise Refused(f"duty: a speed run's cap, more than 0 and at most {bsp.CAP_MAX}")
+    try:
+        cpr = bringup._mt_units(axis).motor_cpr
+    except bringup.Refused as exc:
+        raise Refused(str(exc)) from None
+    if not cpr:
+        raise Refused("speed: no motor shaft CPR in vehicle.yaml for this wheel")
+    cs = msg.get("count_sign", 1)
+    if cs not in (1, -1) or isinstance(cs, bool):
+        raise Refused("count_sign: 1 or -1")
+    return {"target_rps": float(sp["rps"]), "kp": gains["kp"], "ki": gains["ki"], "cap": cap, "cpr": int(cpr),
+            "count_sign": int(cs)}
+
+
 def parse_run(msg: dict) -> Ask:
     """The web request checked as the CLI's arguments are (plan 3.1): types first, then bringup's own limits; the
     confirmations come only from the request's own booleans; ``synthetic`` and the product are never taken from it."""
@@ -416,9 +458,13 @@ def parse_run(msg: dict) -> Ask:
     large_confirm = msg.get("large_confirm")
     if large_confirm is not None and not isinstance(large_confirm, str):
         raise Refused("large_confirm: text")
-    duty = _num(msg, "duty", required=kind != "hold")
+    duty = _num(msg, "duty", required=kind not in ("hold", "speed"))
     if kind == "hold" and duty is None:
         duty = bringup.HOLD_DUTY_DEFAULT  # the hold's cap, as the CLI's main() fills it
+    speed = None
+    if kind == "speed":
+        speed = _speed_fields(msg, axis, duty)
+        duty = speed["cap"] * (1 if speed["target_rps"] > 0 else -1)  # the run's limit, on the target's side
     if kind == "distance" and round(abs(duty) * 10000) < 1:
         raise Refused("duty: a distance run needs a non-zero duty on the wire (0.0001 or more)")
     ns = argparse.Namespace(
@@ -486,7 +532,8 @@ def parse_run(msg: dict) -> Ask:
                host_bypass=tuple(host_auto), ignore=int(bl.ignored_bits(tuple(host_auto), axis)),
                # the start ramp on a steering or lift duty run (user 2026-11-30); off only from 고급
                # the trapezoid on every duty run, never a hold (the firmware's control); 고급's time or 0
-               ramp_s=0.0 if kind == "hold" or ramp_off else bl.ramp_time_s(
+               speed=speed,
+               ramp_s=0.0 if kind in ("hold", "speed") or ramp_off else bl.ramp_time_s(
                    run.duty, run.seconds, None if ramp_asked is None else float(ramp_asked)))
 
 
@@ -540,6 +587,7 @@ class Run:
     nonzero_written: bool = False
     peak_current_ma: list = field(default_factory=lambda: [0, 0, 0, 0])
     heat_rows: list = field(default_factory=list)  # bench14: this arming's STATEs, for the heat summary
+    speed_ctl: object = None  # a speed run's controller (bench_speed.SpeedController), from its first command
     # B2 (plan 4.4 decision 3)
     pairs: list = field(default_factory=list)  # (mcu_time_us, Mode, BenchState) of every pair while the run is on
     idents: list = field(default_factory=list)  # (boot_id, arm_gen) of each
@@ -1365,7 +1413,9 @@ class BenchConsole:
             r.aborted = r.aborted or "bench_start_unconfirmed"
         return v
 
-    def _first(self, r: Run, now: int, states: list) -> None:  # noqa: ARG002 -- the window is judged in _step
+    def _first(self, r: Run, now: int, states: list) -> None:
+        if r.ask.kind == "speed":
+            self._speed_samples(r, states)  # the window is judged in _step; the speed loop sees every STATE
         ans = self._classify_first(r, now)
         if ans is None:
             if r.send_until_ns is not None and now >= r.send_until_ns:
@@ -1395,6 +1445,8 @@ class BenchConsole:
 
     def _drive(self, r: Run, now: int, states: list) -> None:
         a = r.ask
+        if a.kind == "speed":
+            self._speed_samples(r, states)
         v = self._window_out(r, self._driving(r, states))
         if a.kind in ("hold", "distance") and self._ended_by_board(r):
             if v is not None:
@@ -1428,8 +1480,34 @@ class BenchConsole:
             if queued is None:
                 r.last_send_ns = now
 
+    @staticmethod
+    def _speed_ctl(r: "Run"):
+        if r.speed_ctl is None:
+            s = r.ask.speed
+            r.speed_ctl = bsp.SpeedController(s["target_rps"], s["cpr"], kp=s["kp"], ki=s["ki"], cap=s["cap"],
+                                              count_sign=s["count_sign"])
+        return r.speed_ctl
+
+    def _speed_samples(self, r: "Run", states: list) -> None:
+        """This arming's STATEs to the speed loop: the board's time and the run wheel's accumulated count."""
+        c = self._speed_ctl(r)
+        for st, _rx in self._driving(r, states):
+            c.sample(st.mcu_time_us, st.wheel_count_left if r.ask.axis == 0 else st.wheel_count_right)
+
     def _duty_now(self, r: "Run", now: int) -> int:
         """The duty this run sends now: its own on a trapezoid -- up, held, down to its last command (2026-11-30)."""
+        if r.ask.kind == "speed":
+            # the speed loop's duty (2026-12-02), never 0 before the run's end zero: a zero COMMISSION ends the run
+            until = r.send_until_ns if r.send_until_ns is not None else now
+            c = self._speed_ctl(r)
+            duty = c.step(now / 1e9, (until - now) / 1e9)
+            try:  # every loop step in the record, for the fit (tools/bench_speed_fit.py) and the result
+                self._emit(r, {"t": "speed", "host_ns": now, "target_rps": c.target_rps,
+                               "rps": None if c.rps is None else round(c.rps, 3), "duty": round(duty, 5)})
+            except RecordError:
+                pass  # the row is lost; the run's own record error is judged where every row is
+            e4 = int(round(duty * 10000))
+            return e4 if e4 != 0 else c.dir
         e4 = int(round(r.ask.run.duty * 10000))
         until = r.send_until_ns if r.send_until_ns is not None else now
         # a distance run is cut by the board at its distance: it ramps up only (no ramp-down against its time)
@@ -1707,6 +1785,9 @@ class BenchConsole:
                   "peak_current_ma": list(r.peak_current_ma),  # from the run's own STATEs, not the screen stream
                   # bench14 (user 2026-11-30): the heat test's numbers and the drivers' handling asked
                   "heat": bl.heat_summary(r.heat_rows, r.ask.axis), "tsd": r.ask.bench.tsd, "ocp": r.ask.bench.ocp,
+                  # a speed run's figures (2026-12-02): settle time, steady mean/std/error, and its settings
+                  "speed": None if r.speed_ctl is None else {**(bsp.summary_of(r.speed_ctl) or {}),
+                                                             **{k: r.ask.speed[k] for k in ("kp", "ki", "cap")}},
                   "slew": r.ask.bench.slew,
                   "final": None if p is None else {"mode": p.mode.name, "duty_e4": list(p.duty_e4)},
                   "kind": r.ask.kind, "board_cause": r.board_cause, "source": r.ask.source_wire,
@@ -1945,6 +2026,11 @@ class BenchConsole:
                "deadband_entries": None, "arming": None, "pair_valid": False}
         if a.kind == "hold":
             out["deadband"] = a.bench.hold.deadband
+        if a.kind == "speed":
+            c = r.speed_ctl
+            out["speed"] = {"target_rps": a.speed["target_rps"],
+                            "rps": None if c is None or c.rps is None else round(c.rps, 2),
+                            "duty": None if c is None or not c.log else round(c.log[-1][2], 4)}
         p, bst = self.pair(), self.host.bench_state
         started = a.kind == "measure" or r.bench_start in ("accepted", "confirmed_by_result")
         own = (p is not None and bst is not None and r.arm_ident is not None and (p.boot_id, p.arm_gen) == r.arm_ident

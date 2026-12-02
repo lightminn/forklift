@@ -205,6 +205,7 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 - **벤치 확장 `bench6`(8 절, 2026-11-28, bench console plan 4.2 A1b-1)**: `source=kth`(M·H)·`stop_counts` 를 받고, `bench5` 가 비워 두던 `BENCH_STATE` 의 카운트·거리·증거 필드와 정지 사유 8–12 의 뜻을 채웠다. 예약 바이트는 `run_flags` 가 됐다. 메시지 길이와 배치는 같다.
 - **벤치 확장 `bench12`(8 절, 2026-11-30, 사용자 결정)**: `BENCH_HOLD` 끝에 `slew_e4_per_s`(u16)를 붙여 48 → 50 바이트가 됐다(8.12). 위치 유지 출력이 1 초에 바뀔 수 있는 양(듀티 e4/s, 0 은 제한 없음)이다. 고정 벡터 `bench_hold_0010`·`0012` 를 다시 만들었다. `bench11` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench13`(8 절, 2026-11-30, 총괄 결정)**: 메시지는 바뀌지 않는다. 벤치 이미지는 드라이버 초기화 때 DRV8244 CONFIG3 에 리셋값 0x40(S_SR 000b, 1.2 V/µs) 대신 0x50(S_SR 100b, 17 V/µs)을 써 넣고 되읽는다. 가장 느린 슬루율에서는 20 kHz 스위칭 손실이 2 A 에 약 4.8 W 로 계산되어, 구속 몇 초 만의 TSD 원인으로 보았다. 다른 이미지는 보드 설정값 그대로다. `bench12` 호스트·이미지는 서로 거부한다.
+- **벤치 확장 `bench15`(8 절, 2026-12-02, 총괄 요청)**: 바이트 배치는 `bench14` 그대로이고 `BENCH_SET.bypass` bit6 `wheel_jump` 가 생겼다(8.14). 호스트 기본은 L·R 실행에서 이 비트를 켠다. `bench14` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench14`(8 절, 2026-11-30, 사용자 요청·총괄 결정)**: `BENCH_SET` 끝에 `drv_cfg`(u8)를 붙여 52 → 53 바이트가 됐다(8.13). 실행마다 드라이버의 과열(TSD) 자동 재시도/래치, 과전류(OCP) 래치/자동 재시도, 출력 슬루율(17·1.2·6.7·11.4 V/µs)을 고른다. 정지 사유 13 `tsd_latched`·14 `ocp_latched` 가 생겼다. 고정 벡터 `bench_set_000b`·`000d`·`0011`·`0013` 을 다시 만들었다. `bench13` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench11`(8 절, 2026-11-30, 사용자 결정)**: 바이트 배치는 `bench10` 그대로이고 뜻이 하나 늘었다. `BENCH_SET.bypass` bit5 `driver_fault`(모든 축 — 8.11)를 받고, 벤치 이미지는 초기화 때 DRV8244 CONFIG1 에 TSD_RETRY 를 쓴다. `bench10` 호스트·이미지는 서로 거부한다.
 - **벤치 확장 `bench10`(8 절, 2026-11-30, 사용자 결정)**: 바이트 배치는 `bench9` 그대로이고 뜻이 둘 늘었다. `BENCH_SET.bypass` bit3 `progress_watch`(모든 축·원천)와 bit4 `kth_zero`(KTH 0x0000 을 값 0 으로 읽음)를 받는다(8.10). `bench9` 호스트·이미지는 서로 거부한다.
@@ -229,9 +230,9 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
   - 승강 원점 비트는 승강 방식 결정(계획 3.5) 뒤 version 3 으로 미룬다.
   - 2026-11-12 정정(필드·코어 동작 무변경, 펌웨어-H743 권고): 3.2·3.4 의 시간 상한 `STOPPING` 과 `DISARM` 문구를 코어 동작에 맞췄다(래치 유지, 보류 만료 시각 고정, 보류는 구동 재개 금지일 뿐 제동·정지가 아님 — Codex 동의). 이전 문구('`DISARM` 으로 줄일 수 없다')는 재무장 금지만 뜻하는 것으로 읽는다.
 
-## 8. 벤치 확장 (wire 세대 `bench14`)
+## 8. 벤치 확장 (wire 세대 `bench15`)
 
-벤치 이미지 전용 메시지다(계획 `docs/plans/2026-11-27-bench-console.md` 1 절). 운영 `version` 3 의 메시지·필드·고정 벡터(3–6 절)는 바꾸지 않는다. 프레임(1 절)과 `version` 3 은 같다. 벤치 확장의 세대는 USB 제품 문자열 끝 토큰 `bench14` 로 정한다. 이전 세대 `bench5`(A1a)·`bench6`(A1b-1, hold 없음)·`bench7`(A1b-2, MT 원천 없음)·`bench8`(A1c, KTH 무효 우회 없음)·`bench9`(진행 감시 우회 없음)·`bench10`(드라이버 고장 보고만 없음)·`bench11`(`BENCH_HOLD` 48 바이트)·`bench12`(드라이버 슬루율 1.2 V/µs)·`bench13`(`BENCH_SET` 52 바이트, `drv_cfg` 없음)은 `bench14` 호스트가 거부한다. `bench13` 은 바이트 배치가 `bench12` 와 같다. 세대 토큰은 payload 에 없다. `bench7` 은 `BENCH_STATE` 길이를 바꿨으므로 그 이전 세대와 바이트가 다르다. `bench8` 은 바이트 배치가 `bench7` 과 같고 뜻(MT 원천, 아래 8.8)이 늘었다 — 기능 판별을 위해 세대를 올렸다(`bench7` 보드는 `source` 2 를 `bad_value` 로 거부한다). MCU 모형(`mcu_model --bench 1`)은 자기 제품 문자열을 첫 stdout 줄(`product: …`)로 말하고, 호스트는 그것을 2 s 마감 안에 읽어 게이트에 넣는다.
+벤치 이미지 전용 메시지다(계획 `docs/plans/2026-11-27-bench-console.md` 1 절). 운영 `version` 3 의 메시지·필드·고정 벡터(3–6 절)는 바꾸지 않는다. 프레임(1 절)과 `version` 3 은 같다. 벤치 확장의 세대는 USB 제품 문자열 끝 토큰 `bench15` 로 정한다. 이전 세대 `bench5`(A1a)·`bench6`(A1b-1, hold 없음)·`bench7`(A1b-2, MT 원천 없음)·`bench8`(A1c, KTH 무효 우회 없음)·`bench9`(진행 감시 우회 없음)·`bench10`(드라이버 고장 보고만 없음)·`bench11`(`BENCH_HOLD` 48 바이트)·`bench12`(드라이버 슬루율 1.2 V/µs)·`bench13`(`BENCH_SET` 52 바이트, `drv_cfg` 없음)·`bench14`(바퀴 점프 비트 없음)는 `bench15` 호스트가 거부한다. `bench13` 은 바이트 배치가 `bench12` 와 같다. 세대 토큰은 payload 에 없다. `bench7` 은 `BENCH_STATE` 길이를 바꿨으므로 그 이전 세대와 바이트가 다르다. `bench8` 은 바이트 배치가 `bench7` 과 같고 뜻(MT 원천, 아래 8.8)이 늘었다 — 기능 판별을 위해 세대를 올렸다(`bench7` 보드는 `source` 2 를 `bad_value` 로 거부한다). MCU 모형(`mcu_model --bench 1`)은 자기 제품 문자열을 첫 stdout 줄(`product: …`)로 말하고, 호스트는 그것을 2 s 마감 안에 읽어 게이트에 넣는다.
 
 - **벤치 이미지**: `FW_BUILD=commission`, `FW_MOTOR_OUTPUT=1`, `FW_LINK=usb`, `FW_BENCH=1` 이고 fw-single 이 아니다. 제품 문자열은 `… lim=lr1 bench13` 으로 끝난다. 다른 조합은 configure 가 거부한다.
 - **다른 이미지**: 0x06·0x07·0x08·0x82 를 모르는 `type` 으로 버린다(`rx_errors`). 코어를 `FW_CORE_BENCH` 없이 컴파일하기 때문이다. 받아 들이지도, 보내지도 않는다.
@@ -257,7 +258,7 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 | `axis` | u8 | 0 L, 1 R, 2 M, 3 H — 이 실행에서 0 이 아닌 출력을 낼 수 있는 유일한 축 |
 | `source` | u8 | 0 없음, 1 `kth`(축 M·H 만: 그 축의 KTH 이동량 카운트, 8.3), 2 `mt`(bench8, 축 L·R 만: 그 바퀴의 증분 카운트, 8.8) |
 | `count_sign` | i8 | ±1, 듀티 부호와 카운트 증가 방향의 관계. 거리 실행의 목표 부호는 `count_sign` × 듀티 부호여야 한다 |
-| `bypass` | u32 | bit0 `steer_range`(M 범위 검사 끔, KTH 유효 검사는 유지), bit1 `lift_range`(H), bit2 `kth_invalid`(bench9, 8.9: 실행 축 M·H 의 KTH 유효 검사 끔, `source` 0 일 때만), bit3 `progress_watch`(bench10, 8.10: `no_progress` 끝 없음, 모든 축·원천), bit4 `kth_zero`(bench10, 8.10: KTH 0x0000 을 값 0 으로 읽음), bit5 `driver_fault`(bench11, 8.11: 드라이버 nFAULT 를 보고만, FAULT 래치 없음). 나머지 비트는 0. 멈추는 쪽(과전류·전류센서·드라이버 SPI 결함·STOP/DISARM·명령 만료·IWDG·사이클 초과)은 비트가 없다. 드라이버 칩 자체의 과열·과전류 차단은 칩이 그대로 하고, bit5 는 그 nFAULT 를 FAULT 로 래치할지만 정한다 |
+| `bypass` | u32 | bit0 `steer_range`(M 범위 검사 끔, KTH 유효 검사는 유지), bit1 `lift_range`(H), bit2 `kth_invalid`(bench9, 8.9: 실행 축 M·H 의 KTH 유효 검사 끔, `source` 0 일 때만), bit3 `progress_watch`(bench10, 8.10: `no_progress` 끝 없음, 모든 축·원천), bit4 `kth_zero`(bench10, 8.10: KTH 0x0000 을 값 0 으로 읽음), bit5 `driver_fault`(bench11, 8.11: 드라이버 nFAULT 를 보고만, FAULT 래치 없음), bit6 `wheel_jump`(bench15, 8.14: 실행 바퀴의 MT 한 걸음을 점프로 판정하지 않음). 나머지 비트는 0. 멈추는 쪽(과전류·전류센서·드라이버 SPI 결함·STOP/DISARM·명령 만료·IWDG·사이클 초과)은 비트가 없다. 드라이버 칩 자체의 과열·과전류 차단은 칩이 그대로 하고, bit5 는 그 nFAULT 를 FAULT 로 래치할지만 정한다 |
 | `duty_max_e4[4]` | u16 ×4 | 축별 듀티 상한, 1…10000 |
 | `time_ms[4]` | u32 ×4 | 축별 연속 출력 시간 상한, 1…2147483 |
 | `stop_counts` | i32 | 거리 정지: 측정 축 카운트의 부호 있는 상대값, 0 = 없음. `source` `kth`·`mt` 일 때만, −2³¹ 은 받지 않음 |
@@ -442,3 +443,10 @@ hold 실행의 명령이다(계획 4.3 결정 2–8, 근거와 반례는 계획�
 - 받아들인 SET 의 CONFIG1·CONFIG3 이 드라이버의 지금 값과 다르거나, 어느 드라이버가 nFAULT 중이거나, 초기화가 진행 중이면 MCU 는 드라이버를 다시 초기화한다. 이 초기화는 잠금 해제 → CONFIG3·CONFIG4 쓰기와 되읽기 → CONFIG1 쓰기와 되읽기 → CLR_FLT → 잠금 순서이고, 모드는 DISARMED 그대로다. 그동안 `STATE.flags` 의 DRIVERS_READY 가 꺼지고, `BENCH_ARM` 은 `driver_not_ready` 로 거부된다. 호스트는 SET 을 받아들였다는 STATE 와 DRIVERS_READY 를 함께 본 뒤에 ARM 한다. 아직 뜨거운 칩은 CLR_FLT 뒤에도 nFAULT 를 내므로, 식을 때까지 초기화가 재시도되고 ARM 도 계속 거부된다.
 - 구동 중 실행 축 드라이버가 nFAULT 이고 상태 바이트(20 ms 마다 읽음)가 TSD(그 실행이 TSD 래치일 때) 또는 OCP(그 실행이 OCP 래치일 때)를 말하면, MCU 는 실행을 `tsd_latched`·`ocp_latched` 로 끝내고 STOPPING 으로 간다. 래치된 칩은 고장 해제나 다음 SET 의 재초기화로 풀린다. 다른 축의 nFAULT 와 자동 재시도 중의 과열은 bench11 대로 보고만 한다(드라이버 고장 우회 비트가 있을 때).
 - 열 요약(호스트 계산, 기록·결과의 `heat`): 첫 구동 표본부터 실행 축 상태 바이트가 0xC0 이 아니게 된 첫 표본까지의 시간(ARMED 와 STOPPING 표본 — 래치는 그 상태를 받은 틱에 실행을 끝낸다), 그때까지 구동 표본의 실행 축 평균·최대 전류, 첫 구동 이후 표본 중 TSD 비트가 선 비율, 구동 시간. 시각의 해상도는 STATE 주기(10 ms)이고, 상태 바이트는 20 ms 마다 갱신된다.
+
+### 8.14 바퀴 MT 점프 우회 (bench15, 2026-12-02)
+
+- 펌웨어의 바퀴 그럴듯함 검사는 한 틱의 MT 걸음이 `enc_jump_rad_s`(= `max_wheel_rad_s` × 1.5 = 12 rad/s, 바퀴 기준) × dt × 바퀴 한 바퀴 카운트(4096 × 80)를 넘으면 그 걸음을 버리고 `ENCODER_JUMP` 를 낸다. 모터축으로는 약 153 rev/s 다. 2026-12-02 L 축 duty 0.74(약 134 rev/s 부근)부터 걸음마다 버려져 `wheel_count` 가 멈췄다.
+- `BENCH_SET.bypass` bit6 `wheel_jump`: 이 실행이 살아 있는 동안 실행 바퀴(L 이면 0, R 이면 1)의 걸음을 점프로 판정하지 않는다. 다른 바퀴는 그대로 판정한다. 16 비트 차이로 펴는 한 틱 걸음은 32767 카운트까지 맞다(1 ms 에 8 바퀴). 간격(`enc_gap_max_us`) 판정은 그대로다. 운영 이미지와 다른 빌드는 바뀌지 않는다.
+- MT6701 데이터시트(MagnTek Rev 0.1, 2020-03)의 최대 회전 속도는 30,000 rpm(500 rev/s)이고 ABZ 는 1024 PPR(4096 스텝)까지다. 보드는 LPTIM 4 배 모드, 디지털 필터 8 커널 클럭(80 ns)으로 읽고, 두 번 연속 같은 값이 나와야 받는다(`lptim_stable_read`, 4 번 시도). 200 rev/s 에서 한 스텝은 약 1.2 µs 다.
+- 속도 유지(호스트, 2026-12-02)는 이 비트를 켠 평범한 듀티 실행이다(원천 없음). 듀티는 호스트의 PI 가 정하고, 속도는 `STATE.wheel_count_*` 의 기울기로 잰다.

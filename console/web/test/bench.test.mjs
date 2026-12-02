@@ -1026,7 +1026,7 @@ test("a hold keeps its own time slot apart from the duty runs and starts at 30 s
   assert.equal(HOLD_SECONDS_DEFAULT, "30");
   const src = await import("node:fs").then((fs) => fs.readFileSync(new URL("../js/bench_dom.js", import.meta.url),
     "utf8"));
-  assert.match(src, /slot === "hold" \? HOLD_SECONDS_DEFAULT : RUN_DEFAULTS\.seconds/);
+  assert.match(src, /slot === "hold" \? HOLD_SECONDS_DEFAULT\s*: slot === "speed" \? SPEED_SECONDS_DEFAULT : RUN_DEFAULTS\.seconds/);
 });
 
 test("the start waits while the drivers re-initialise or a hot one cools (bench14)", () => {
@@ -1035,4 +1035,33 @@ test("the start waits while the drivers re-initialise or a hot one cools (bench1
   assert.equal(startBlocked({ lease: true, state: { ready: true, board: { mode: "DISARMED", drivers_ready: true } },
     runPending: false }), null);
   assert.ok(BENCH_TEXT.startWhy.drivers);
+});
+
+// 2026-12-02: a speed run -- a wheel on its MT count, the target rev/s, the cap at most 0.2, the gains optional
+test("a speed run goes out with its target, cap and gains and refuses what the loop cannot use", async () => {
+  const { SPEED_DEFAULTS, speedLine, speedResultLine, timeSlot, SPEED_SECONDS_DEFAULT } = await import("../js/bench.js");
+  const base = { axis: "L", source: "mt", mode: "speed", seconds: "10", speed_rps: "30" };
+  assert.equal(runKind(base), "speed");
+  const r = runFields({ ...base, speed_cap: "0.15", speed_kp: "0.003", speed_ki: "0.05", count_sign: "-1" });
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.fields.mode, "speed");
+  assert.equal(r.fields.duty, 0.15);
+  assert.deepEqual(r.fields.speed, { rps: 30, kp: 0.003, ki: 0.05 });
+  assert.equal(r.fields.count_sign, -1);
+  assert.equal(runFields(base).fields.duty, Number(SPEED_DEFAULTS.cap)); // an empty cap: the default 0.2
+  assert.deepEqual(runFields({ ...base, speed_rps: "0" }).problems, ["speed_rps"]);
+  assert.deepEqual(runFields({ ...base, speed_cap: "0.3" }).problems, ["speed_cap"]);
+  assert.deepEqual(runFields({ ...base, speed_kp: "-1" }).problems, ["speed_kp"]);
+  // KTH axes and a wheel on source none stay duty runs
+  assert.equal(runKind({ ...base, axis: "M", source: "kth" }), "duty");
+  assert.equal(runKind({ ...base, source: "none" }), "duty");
+  assert.equal(timeSlot("speed"), "speed");
+  assert.equal(SPEED_SECONDS_DEFAULT, "10");
+  assert.equal(speedLine({ target_rps: 30, rps: 29.46, duty: 0.1234 }), "목표 30.0 rev/s · 측정 29.5 rev/s · 듀티 0.123");
+  assert.equal(speedLine(null), null);
+  assert.match(speedResultLine({ settled: true, settle_s: 1.5, mean_rps: 30.02, std_rps: 0.41, target_rps: 30,
+    error_rps: 0.02, error_pct: 0.07, peak_duty: 0.11, kp: 0.002, ki: 0.02, cap: 0.2 }),
+  /^정착 1\.50 s · 안정 구간 평균 30\.02 ± 0\.41 rev\/s · 목표 30 대비 \+0\.02 rev\/s/);
+  const v = resultView({ verdict: { run_cleanup: { ok: true, why: [] } }, speed: { mean_rps: 1 } });
+  assert.deepEqual(v.speed, { mean_rps: 1 });
 });

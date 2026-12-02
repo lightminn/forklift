@@ -696,7 +696,12 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
                               (float)c->wheel[i].counts_per_rev / TWO_PI_F +
                           1.0f;
             int32_t step = wheel_enc_step(e, &c->wheel[i], hw);
-            if (!drop && fabsf((float)step) > limit) {
+            bool jump_bypassed = false;
+#if defined(FW_CORE_BENCH)
+            /* bench15: the run wheel's speed is not bounded by the plausibility check (DRIVE_BENCH_WHEEL_JUMP) */
+            jump_bypassed = bench_bypassed(d, DRIVE_BENCH_WHEEL_JUMP) && mt_wheel(d->run_axis) == i;
+#endif
+            if (!drop && !jump_bypassed && fabsf((float)step) > limit) {
                 loss |= DRIVE_FAULT_ENCODER_JUMP(i);
                 drop = true;
             }

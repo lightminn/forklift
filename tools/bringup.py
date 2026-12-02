@@ -2570,13 +2570,13 @@ def main(argv=None) -> int:
     cm.add_argument("--bench-bypass", help="bench image: comma names the board turns off for this run "
                                            f"({', '.join(sorted(bl.BENCH_BYPASS_BITS))}); the stopping side never")
     cm.add_argument("--tsd", choices=("retry", "latch"), default=None,
-                    help="bench image (bench14): a driver overheat retries by itself (default) or latches until a "
+                    help="bench image (bench15): a driver overheat retries by itself (default) or latches until a "
                          "clear -- latch ends the run as tsd_latched, for timing the first overheat")
     cm.add_argument("--ocp", choices=("latch", "retry"), default=None,
-                    help="bench image (bench14): a driver overcurrent latches (default, the chip's reset; the run ends "
+                    help="bench image (bench15): a driver overcurrent latches (default, the chip's reset; the run ends "
                          "as ocp_latched) or retries by itself")
     cm.add_argument("--slew", type=float, choices=sorted(bl.SLEW_CODES), default=None,
-                    help="bench image (bench14): the drivers' output slew rate for this run, V/us (default "
+                    help="bench image (bench15): the drivers' output slew rate for this run, V/us (default "
                          f"{bl.SLEW_DEFAULT}; 1.2 runs the chips hot, 17 disturbed the KTH angle at 2 A)")
     cm.add_argument("--no-ramp", action="store_true",
                     help="bench image: the duty at once and cut at the end (default: a trapezoid, up and down)")
@@ -2590,18 +2590,18 @@ def main(argv=None) -> int:
                     help="bench image (bench7): steering/lift only -- the board cuts the output after this many KTH "
                          "sensor turns in the duty's direction (plan 4.2 A1b-1)")
     cm.add_argument("--stop-turns", type=float,
-                    help="bench image (bench14): the board cuts the output after this many turns of the run source's "
+                    help="bench image (bench15): the board cuts the output after this many turns of the run source's "
                          "shaft in the duty's direction -- KTH sensor turns on steering/lift, MT MOTOR SHAFT turns on "
                          "L/R (vehicle.yaml motor_counts_per_rev; a wheel turn is that x the gear ratio, and the "
                          "model's --hand-turn-revs counts wheel turns) (plan 4.5 A1c)")
     cm.add_argument("--stop-counts", type=int,
-                    help="bench image (bench14): the distance stop in counts of the run's source, a positive whole "
+                    help="bench image (bench15): the distance stop in counts of the run's source, a positive whole "
                          "number (its sign comes from the duty and --count-sign)")
     cm.add_argument("--measure", action="store_true",
-                    help="bench image (bench14): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
+                    help="bench image (bench15): measure the run by its axis's source (KTH on M/H, MT on L/R) without a "
                          "distance stop")
     cm.add_argument("--source", choices=("kth", "mt"),
-                    help="bench image (bench14): the measured source of a distance, measuring or hold run; by default "
+                    help="bench image (bench15): the measured source of a distance, measuring or hold run; by default "
                          "M/H kth, L/R mt")
     cm.add_argument("--kth-measure", action="store_true",
                     help="bench image (bench7): steering/lift only -- measure the run by the KTH count without a "

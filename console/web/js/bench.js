@@ -14,6 +14,7 @@ export const COUNTS_MAX = 2 ** 31 - 1; // a distance in counts: 1 .. 2^31-1 (pla
 // BENCH_SET bits, then the host's own; a box ticked under 고급 keeps that check ON for the run (checks_on)
 export const BYPASS = { steer_range: ["M"], lift_range: ["H"], kth_invalid: ["M", "H"],
   progress_watch: ["L", "R", "M", "H"], kth_zero: ["M", "H"], driver_fault: ["L", "R", "M", "H"],
+  wheel_jump: ["L", "R"],
   enc_stuck: ["L", "R"], enc_polarity: ["L", "R"] };
 export const HOST_BYPASS = ["enc_stuck", "enc_polarity"]; // never a BENCH_SET bit: the early stop leaves them out
 export const GRAPH_WINDOW_MS = 10000;
@@ -41,7 +42,9 @@ export function fieldState(form) {
   const source = sources.includes(form.source) ? form.source : DEFAULT_SOURCE[axis];
   const kinv = measured === "kth" && source === "none" && !on.includes("kth_invalid");
   const counted = source === measured; // KTH on steering and lift, MT on a wheel
-  const mode = counted && form.mode === "hold" ? "hold" : "duty";
+  // a speed run (2026-12-02): a wheel on its MT count, the duty set by the host's speed loop
+  const mode = counted && form.mode === "hold" ? "hold"
+    : counted && source === "mt" && form.mode === "speed" ? "speed" : "duty";
   const unit = form.stop_unit === "counts" ? "counts" : "turns"; // the shown stop field; the hidden one is not read
   const stopValue = num(unit === "counts" ? form.stop_counts : form.stop_turns);
   return {
@@ -50,6 +53,7 @@ export function fieldState(form) {
     mode,
     mt: counted && source === "mt",
     holdOpen: counted, // a hold needs the measured count
+    speedOpen: counted && source === "mt", // a wheel's MT count
     holdTargets: source === "mt" ? MT_HOLD_TARGETS : HOLD_TARGETS,
     stopOpen: counted && mode === "duty", // a stop after N turns or N counts: a duty run on the measured count
     stopUnit: unit,
@@ -84,6 +88,7 @@ function num(v) {
 export function runKind(form) {
   const fs = fieldState(form);
   if (fs.mode === "hold") return "hold";
+  if (fs.mode === "speed") return "speed";
   if (fs.stopOpen && fs.stopValue !== null) return "distance";
   if (fs.measureOpen && form.measure === true) return "measure";
   return "duty";
@@ -107,7 +112,29 @@ export const RUN_DEFAULTS = { duty: "0.1", seconds: "1" };
 export const HOLD_SECONDS_DEFAULT = "30";
 // The time field's memory slot for a mode: holds apart from every duty-like run (duty, distance, measure).
 export function timeSlot(mode) {
-  return mode === "hold" ? "hold" : "duty";
+  return mode === "hold" || mode === "speed" ? mode : "duty";
+}
+// A speed run's first time on an axis (2026-12-02): long enough to settle and measure.
+export const SPEED_SECONDS_DEFAULT = "10";
+// A speed run's defaults (the back end's bench_speed): the cap at the bench image's wheel limit, the PI gains.
+export const SPEED_DEFAULTS = { cap: "0.2", kp: "0.002", ki: "0.02" };
+export const SPEED_CAP_MAX = 0.2;
+
+// The speed run's live line, or null: the target, the measured speed and the duty the loop sends.
+export function speedLine(sp) {
+  if (!sp || typeof sp !== "object") return null;
+  const f = (v, d) => (v === null || v === undefined || !Number.isFinite(v) ? "—" : v.toFixed(d));
+  return `목표 ${f(sp.target_rps, 1)} rev/s · 측정 ${f(sp.rps, 1)} rev/s · 듀티 ${f(sp.duty, 3)}`;
+}
+
+// The speed run's result line, or null: settle time, steady mean ± std, error to the target.
+export function speedResultLine(sp) {
+  if (!sp || typeof sp !== "object" || sp.mean_rps === undefined) return null;
+  const settle = sp.settled ? `정착 ${sp.settle_s.toFixed(2)} s` : "정착 안 됨(뒤쪽 절반으로 계산)";
+  return `${settle} · 안정 구간 평균 ${sp.mean_rps.toFixed(2)} ± ${sp.std_rps.toFixed(2)} rev/s`
+    + ` · 목표 ${sp.target_rps} 대비 ${sp.error_rps >= 0 ? "+" : ""}${sp.error_rps.toFixed(2)} rev/s`
+    + ` (${sp.error_pct >= 0 ? "+" : ""}${sp.error_pct.toFixed(1)} %) · 최고 듀티 ${sp.peak_duty}`
+    + (sp.kp !== undefined ? ` · kp ${sp.kp} · ki ${sp.ki} · 상한 ${sp.cap}` : "");
 }
 // bench14: the drivers' handling a run may ask (the back end's choices), and their defaults.
 export const TSD_CHOICES = ["retry", "latch"];
@@ -187,10 +214,16 @@ export function runFields(form) {
   // a hold's duty is its own cap field and may be left out (the back end then takes 0.15, as the CLI does); a duty
   // run's is the duty field -- one never stands in for the other (B2b r1 P1-1)
   // an emptied duty or time field takes RUN_DEFAULTS (user 2026-11-30: no field to fill); a typo stays a problem
-  const duty = num(kind === "hold" ? form.hold_cap : (form.duty === "" || form.duty === undefined
-    ? RUN_DEFAULTS.duty : form.duty));
+  const duty = kind === "speed"
+    ? num(form.speed_cap === "" || form.speed_cap === undefined ? SPEED_DEFAULTS.cap : form.speed_cap)
+    : num(kind === "hold" ? form.hold_cap : (form.duty === "" || form.duty === undefined
+      ? RUN_DEFAULTS.duty : form.duty));
   const seconds = num(form.seconds === "" || form.seconds === undefined ? RUN_DEFAULTS.seconds : form.seconds);
-  if ((duty === null && kind !== "hold") || Number.isNaN(duty)) problems.push(kind === "hold" ? "hold_cap" : "duty");
+  if (kind === "speed") {
+    if (duty === null || Number.isNaN(duty) || duty <= 0 || duty > SPEED_CAP_MAX) problems.push("speed_cap");
+  } else if ((duty === null && kind !== "hold") || Number.isNaN(duty)) {
+    problems.push(kind === "hold" ? "hold_cap" : "duty");
+  }
   // the back end's own quantization check, the same kind and rounding: a distance run's duty must stay non-zero on the
   // wire (B2b r2 P2-1); the other kinds' small duties are the back end's to judge
   if (kind === "distance" && duty !== null && !Number.isNaN(duty) && pyRound(Math.abs(duty) * 10000) < 1) {
@@ -199,7 +232,7 @@ export function runFields(form) {
   if (seconds === null || Number.isNaN(seconds)) problems.push("seconds");
   // a KTH-invalid run is a duty run whatever is left in the measured fields: its source is none, so runKind never
   // reads them and nothing of them is sent (user 2026-11-30: no check stands before the start for it)
-  const fields = { axis, source: fs.source, mode: kind === "hold" ? "hold" : "duty", seconds,
+  const fields = { axis, source: fs.source, mode: kind === "hold" || kind === "speed" ? kind : "duty", seconds,
     checks_on: (form.checks_on ?? []).filter((n) => fs.bypassOpen[n]) };
   if (duty !== null) fields.duty = duty;
   // the units this page derived its wheel turn and one-count check from: the back end refuses a run whose own read
@@ -212,6 +245,17 @@ export function runFields(form) {
     if (form.same_setup === true && kind !== "hold" && !["coupled", "lifted"].includes(form.physical_setup)) {
       fields.same_setup_as_bundle = true;
     }
+  }
+  if (kind === "speed") {
+    const rps = num(form.speed_rps);
+    if (rps === null || Number.isNaN(rps) || rps === 0) problems.push("speed_rps");
+    const speed = { rps };
+    for (const [k, key] of [["speed_kp", "kp"], ["speed_ki", "ki"]]) {
+      const v = num(form[k]);
+      if (Number.isNaN(v) || (v !== null && v < 0)) problems.push(k);
+      else if (v !== null) speed[key] = v;
+    }
+    fields.speed = speed;
   }
   if (kind === "hold") {
     // MT: here and rel only; none picked holds here (user 2026-11-30: no field to fill before the start)
@@ -357,6 +401,7 @@ export function resultView(result) {
     aborted: result.aborted ?? null,
     peakCurrentMa: Array.isArray(result.peak_current_ma) ? [...result.peak_current_ma] : null,
     heat: result.heat && typeof result.heat === "object" ? { ...result.heat } : null, // bench14
+    speed: result.speed && typeof result.speed === "object" ? { ...result.speed } : null, // 2026-12-02
     drv: result.tsd ? { tsd: result.tsd, ocp: result.ocp ?? null, slew: result.slew ?? null } : null,
     record: result.record ?? null,
     axis: result.axis ?? null,

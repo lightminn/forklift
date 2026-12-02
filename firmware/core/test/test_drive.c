@@ -2128,7 +2128,7 @@ static void bench_set_refusals(void)
         case 2: b.axis = 4; break;
         case 3: b.source = 2; break; /* mt: A1c */
         case 4: b.count_sign = 0; break;
-        case 5: b.bypass = 1u << 6; break; /* bench10 took bits 3 and 4, bench11 bit 5 */
+        case 5: b.bypass = 1u << 7; break; /* bench10 took bits 3 and 4, bench11 bit 5, bench15 bit 6 */
         case 6: b.stop_counts = 5; break; /* distance stop: A1b */
         case 7: b.duty_max_e4[2] = 0; break;
         case 8: b.duty_max_e4[2] = 10001; break;
@@ -4483,6 +4483,35 @@ static void mt_hold_failed_read_gives_no_output(void)
 
 /* A jump on the tick of an MT ARM: the wheel stays lost until the next success, so that ARM is refused (Codex A1c-1 r1
    P2-1); the next tick's success re-bases it. */
+/* bench15: with the wheel-jump bit a fast step of the run wheel is counted, not dropped as a jump; without it the
+   bound holds (the count froze at duty 0.74 on 2026-12-02); the other wheel keeps its bound either way */
+static void bench_wheel_jump_bit_counts_fast_steps(void)
+{
+    boot_with(mod_bench);
+    ticks(3);
+    CHECK(bench_arm_run(186, DRIVE_CH_L, DRIVE_BENCH_WHEEL_JUMP));
+    cml(DRIVE_CH_L, 0);
+    uint32_t c0 = d.wheel[0].count;
+    wstep(0, 3000); /* about 733 motor rev/s for one ms: far past the 12 rad/s wheel bound */
+    tick();
+    CHECK_EQ_U(d.wheel[0].count, c0 + 3000u);
+    CHECK(!(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0)));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    wstep(1, 3000); /* the other wheel: still a jump */
+    tick();
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(1));
+    /* without the bit: dropped and reported */
+    boot_with(mod_bench);
+    ticks(3);
+    CHECK(bench_arm_run(187, DRIVE_CH_L, 0));
+    cml(DRIVE_CH_L, 0);
+    c0 = d.wheel[0].count;
+    wstep(0, 3000);
+    tick();
+    CHECK_EQ_U(d.wheel[0].count, c0);
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0));
+}
+
 static void mt_arm_on_a_jump_tick_is_refused(void)
 {
     boot_with(mod_bench);
@@ -4626,6 +4655,7 @@ static void mt_hold_on_the_board_slew(void)
 static void bench_mt_tests(void)
 {
     mt_arm_on_a_jump_tick_is_refused();
+    bench_wheel_jump_bit_counts_fast_steps();
     mt_gap_on_the_read_time();
     mt_loss_at_and_after_the_brake();
     mt_hold_on_the_board_slew();
@@ -4704,7 +4734,7 @@ static void kinv_pairs(void)
         CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE); /* a source-none duty run, with or without the range bit */
     }
     b = bench_defaults(1, DRIVE_CH_M);
-    b.bypass = 1u << 6; /* bench10 took bits 3 and 4, bench11 bit 5 (the driver fault reported only) */
+    b.bypass = 1u << 7; /* bench10 took bits 3 and 4, bench11 bit 5, bench15 bit 6 (the wheel jump) */
     send(bench_set_msg(10, b));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE); /* still no unknown bit */
 }

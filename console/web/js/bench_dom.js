@@ -4,7 +4,8 @@
 // STOP is the shared one (pressStop): the bench screen adds only its own requests.
 
 import { AXES, BYPASS, DEFAULT_SOURCE, DRV_DEFAULTS, HOLD_SECONDS_DEFAULT, HOLD_TARGETS, OCP_CHOICES, RUN_DEFAULTS,
-  SLEW_CHOICES, TSD_CHOICES, adviceKey, advice, bypassChips, heatLine, timeSlot,
+  SLEW_CHOICES, SPEED_DEFAULTS, SPEED_SECONDS_DEFAULT, TSD_CHOICES, adviceKey, advice, bypassChips, heatLine,
+  speedLine, speedResultLine, timeSlot,
   bypassClearedOnChange, runNote, shouldTakeLease, startBlocked,
   clearView, clearedOnChange,
   fieldState, rangeMarkBefore, restWords, resultView, runKind, targetsInWindow, units,
@@ -51,7 +52,8 @@ function buildPage() {
   const sourceSel = el("select", { id: "bn-source", "aria-label": "원천" });
   const modeSel = el("select", { id: "bn-mode", "aria-label": "모드" },
     el("option", { value: "duty", text: T.mode.duty }),
-    el("option", { value: "hold", text: T.mode.hold }));
+    el("option", { value: "hold", text: T.mode.hold }),
+    el("option", { value: "speed", text: T.mode.speed }));
   const num = (id, label, step) => el("label", { class: "bn-field" }, el("span", { text: label }),
     el("input", { id, type: "number", step, "aria-label": label }));
   const check = (id, label) => el("label", { class: "bn-check" }, el("input", { id, type: "checkbox" }),
@@ -82,6 +84,10 @@ function buildPage() {
           el("label", { class: "bn-field" }, el("span", { text: T.slew.label }),
             el("select", { id: "bn-slew", "aria-label": T.slew.label },
               ...SLEW_CHOICES.map((v) => el("option", { value: String(v), text: T.slew[String(v)] }))))),
+        // a speed run (2026-12-02): the target speed and the duty cap; the gains under 고급
+        el("div", { class: "bn-row", id: "bn-speed-row", hidden: true },
+          num("bn-speed-rps", T.speed.rps, "0.1"), num("bn-speed-cap", T.speed.cap, "0.01"),
+          el("span", { class: "mono", id: "bn-speed-live" })),
         el("div", { class: "bn-row", id: "bn-hold-row", hidden: true },
           el("label", { class: "bn-field" }, el("span", { text: T.hold.target }),
             el("select", { id: "bn-hold-target", "aria-label": T.hold.target },
@@ -103,6 +109,8 @@ function buildPage() {
           el("span", { class: "chip", id: "bn-range-mark", hidden: true })),
         el("div", { class: "hint", id: "bn-sign-hint", hidden: true, text: T.countSignHint }),
         el("details", { id: "bn-adv" }, el("summary", { text: T.advanced }),
+          el("div", { class: "bn-row", id: "bn-speed-gains", hidden: true },
+            num("bn-speed-kp", T.speed.kp, "0.001"), num("bn-speed-ki", T.speed.ki, "0.001")),
           el("div", { class: "bn-row", id: "bn-hold-gains", hidden: true },
             num("bn-hold-kp", T.hold.kp, "0.1"), num("bn-hold-ki", T.hold.ki, "0.1"),
             num("bn-hold-kd", T.hold.kd, "0.01"), num("bn-hold-db", T.hold.deadband, "1"),
@@ -167,6 +175,7 @@ function form(m) {
     window_hi: v("bn-win-hi"), checks_on: Object.keys(BYPASS).filter((n) => c(`bn-bp-${n}`)),
     physical_setup: v("bn-setup"), ramp_s: v("bn-ramp-s"),
     tsd: v("bn-tsd"), ocp: v("bn-ocp"), slew: v("bn-slew"),
+    speed_rps: v("bn-speed-rps"), speed_cap: v("bn-speed-cap"), speed_kp: v("bn-speed-kp"), speed_ki: v("bn-speed-ki"),
     units: m?.session?.welcome?.bench_units ?? null, // the wheels' MT units (shown only; the back end reads its own)
   };
 }
@@ -245,7 +254,8 @@ export function syncBench(m, { showView, pressStop, rejectText, requestLease }) 
         // the run's own kind (a hold on source none goes out as a duty run: Codex bench14 P2)
         const slot = timeSlot(runKind(form(m)));
         mounted.timeKey = `${document.getElementById("bn-axis").value}:${slot}`;
-        const val = mounted.times[mounted.timeKey] ?? (slot === "hold" ? HOLD_SECONDS_DEFAULT : RUN_DEFAULTS.seconds);
+        const val = mounted.times[mounted.timeKey] ?? (slot === "hold" ? HOLD_SECONDS_DEFAULT
+          : slot === "speed" ? SPEED_SECONDS_DEFAULT : RUN_DEFAULTS.seconds);
         secs.dataset.bad = val === "NaN" ? "1" : "";
         secs.value = val === "NaN" ? "" : val;
       }
@@ -276,6 +286,9 @@ export function syncBench(m, { showView, pressStop, rejectText, requestLease }) 
     const axis0 = document.getElementById("bn-axis").value;
     document.getElementById("bn-win-lo").dataset.axis = axis0;
     mounted.timeKey = `${axis0}:${timeSlot(runKind(form(m)))}`;
+    document.getElementById("bn-speed-cap").value = SPEED_DEFAULTS.cap;
+    document.getElementById("bn-speed-kp").value = SPEED_DEFAULTS.kp;
+    document.getElementById("bn-speed-ki").value = SPEED_DEFAULTS.ki;
     document.getElementById("bn-tsd").value = DRV_DEFAULTS.tsd;
     document.getElementById("bn-ocp").value = DRV_DEFAULTS.ocp;
     document.getElementById("bn-slew").value = DRV_DEFAULTS.slew;
@@ -345,6 +358,7 @@ export function renderBench(m, { rejectText }) {
   // B2: the hold, the stop and the sign rows follow the axis, the source and the mode
   const modeSel = document.getElementById("bn-mode");
   modeSel.querySelector('option[value="hold"]').disabled = !fs.holdOpen;
+  modeSel.querySelector('option[value="speed"]').disabled = !fs.speedOpen;
   // a hold whose source went (KTH-invalid, none) stays picked: runKind sends a duty run and runNote says so beside
   // Start for as long as it lasts (Codex auto-lease r2 P2-3; user 2026-11-30: nothing rewritten)
   const tgtSel = document.getElementById("bn-hold-target");
@@ -359,6 +373,9 @@ export function renderBench(m, { rejectText }) {
   // (Codex auto-lease r1 P2-4)
   const kind = runKind(form(m));
   document.getElementById("bn-hold-row").hidden = kind !== "hold";
+  document.getElementById("bn-speed-row").hidden = kind !== "speed";
+  document.getElementById("bn-speed-gains").hidden = kind !== "speed";
+  setText("bn-speed-live", kind === "speed" ? speedLine(run?.speed) ?? "" : "");
   document.getElementById("bn-hold-gains").hidden = kind !== "hold";
   document.getElementById("bn-hold-hint").hidden = kind !== "hold";
   const tgt = tgtSel.value;
@@ -378,7 +395,7 @@ export function renderBench(m, { rejectText }) {
   const signed = kind !== "duty";
   document.getElementById("bn-sign-row").hidden = !signed;
   document.getElementById("bn-sign-hint").hidden = !signed;
-  document.getElementById("bn-duty").closest("label").hidden = kind === "hold"; // the hold has its own cap
+  document.getElementById("bn-duty").closest("label").hidden = kind === "hold" || kind === "speed"; // their own cap
   const mark = rangeMarkBefore(form(m));
   const markEl = document.getElementById("bn-range-mark");
   markEl.hidden = !mark;
@@ -496,6 +513,7 @@ function renderResult(m) {
     row("축", v.axis ?? "—"),
     row("최고 전류 mA", v.peakCurrentMa ? v.peakCurrentMa.join(" / ") : "—"),
     v.heat ? row(T.heatRow, heatLine(v.heat)) : null,
+    v.speed ? row(T.speed.result, speedResultLine(v.speed) ?? "—") : null,
     v.drv ? row(T.drvRow, `${T.tsd.label} ${T.tsd[v.drv.tsd] ?? v.drv.tsd} · ${T.ocp.label} `
       + `${T.ocp[v.drv.ocp] ?? v.drv.ocp ?? "—"} · ${v.drv.slew ?? "—"} V/µs`) : null,
     v.recordComplete === false ? row(T.recordComplete, "아니오 · 기록 파일의 마지막 줄을 확인하세요") : null,

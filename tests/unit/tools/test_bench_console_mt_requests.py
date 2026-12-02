@@ -125,7 +125,7 @@ def test_the_bench_defaults_turn_every_soft_check_off_and_fill_the_limits():
     kept = ask(axis="M", source="none", duty=0.1, checks_on=["steer_range", "kth_invalid"], window=[-0.5, 0.5])
     assert set(kept.bench.names) == {"progress_watch", "kth_zero", "driver_fault"}
     w = ask(axis="L", duty=0.1, source="none")
-    assert set(w.bench.names) == {"progress_watch", "driver_fault"}
+    assert set(w.bench.names) == {"progress_watch", "driver_fault", "wheel_jump"}  # bench15
     assert set(w.host_bypass) == {"enc_stuck", "enc_polarity"}  # the host's encoder early stop off on a duty run
     big = ask(axis="L", duty=0.8, seconds=10.0, source="none")
     assert big.large and big.bench.duty_max == 0.8

@@ -156,10 +156,12 @@ class BenchBypass(IntFlag):
     PROGRESS_WATCH = 1 << 3  # bench10: a hold or distance run never ends no_progress, any axis (user 2026-11-30)
     KTH_ZERO = 1 << 4  # bench10: a KTH 0x0000 frame is read as the value 0 (no tentative count, no zero-suspect)
     DRIVER_FAULT = 1 << 5  # bench11: a driver's nFAULT reported, never latched (the chip retries after TSD)
+    WHEEL_JUMP = 1 << 6  # bench15: the run wheel's MT step never judged a jump (fast motor runs)
 
 
 BENCH_BYPASS_KNOWN = int(BenchBypass.STEER_RANGE | BenchBypass.LIFT_RANGE | BenchBypass.KTH_INVALID
-                         | BenchBypass.PROGRESS_WATCH | BenchBypass.KTH_ZERO | BenchBypass.DRIVER_FAULT)
+                         | BenchBypass.PROGRESS_WATCH | BenchBypass.KTH_ZERO | BenchBypass.DRIVER_FAULT
+                         | BenchBypass.WHEEL_JUMP)
 
 
 class BenchDriveState(IntEnum):
