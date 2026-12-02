@@ -69,6 +69,15 @@ case "$GYRO" in
       [ -f "$ROOT/$f" ] || { echo "GYRO_MODEL / GYRO_LAYER: no $f in $ROOT"; exit 2; }
     done ;;
   *) echo "GYRO must be off or measured"; exit 2;; esac
+# gyro plan v5 A5 (Codex A5 P2): the gyro heading comes from GYRO only, never from EXTRA_ARGS (a unique prefix too, as
+# the runner's parser reads it), so the env file records what ran; a gyro run's layer comes from GYRO_LAYER
+for g_w in $(IFS=$' \t\n'; set -f; printf '%s\n' ${EXTRA_ARGS:-}); do
+  g_o=${g_w%%=*}
+  [ ${#g_o} -ge 4 ] && [[ "$g_o" == --* ]] || continue
+  for g_full in --odometry-heading --gyro-model $([ "${GYRO:-off}" = measured ] && echo --obstacle-layer); do
+    [[ "$g_full" == "$g_o"* ]] && { echo "EXTRA_ARGS $g_o: the gyro heading and its layer are set by GYRO, not EXTRA_ARGS"; exit 2; }
+  done
+done
 D7_HOLD=${D7_HOLD:-on}  # the console's runner reads it: a TOUR has no D7 docking, a CYCLE survey holds as the console does
 case "$D7_HOLD" in on|off) ;; *) echo "D7_HOLD must be on or off"; exit 2;; esac
 FAR_EXPECTED=${FAR_EXPECTED:-on}  # the console's runner reads it: a TOUR has no far capture, a CYCLE binds it as the console does
@@ -80,6 +89,13 @@ MAP_PARAMS=${MAP_PARAMS:-ros2/src/forklift_bringup/config/slam_toolbox_isaac_sur
 mkdir -p "$OUT"
 export OMNI_KIT_ACCEPT_EULA=YES OMP_NUM_THREADS=2 PYTHONPATH=$ROOT/src
 CPU0=$(taskset -cp $$ | awk -F': ' '{print $2}' | cut -d, -f1 | cut -d- -f1)
+GYRO_REC=""  # the model by the runner's own hash (GyroModel.load), the layer and its age table by bytes
+if [ "$GYRO" = measured ]; then
+  GYRO_REC=$("$VENV_PY" -c 'import shlex, sys
+from forklift_core.localization.gyro import launcher_record
+for k, v in launcher_record(*sys.argv[1:]).items(): print(f"{k}={shlex.quote(v)}")' "$ROOT" "$GYRO_MODEL" "$GYRO_LAYER") \
+    || { echo "GYRO: the model or its layer's age table does not read"; exit 2; }
+fi
 {
   printf 'ROOT=%q\nBASE_SCENE=%q\nFORKLIFT_URDF=%q\nVENV_PY=%q\nJOB=%q\nCPU0=%q\n' \
     "$ROOT" "$BASE_SCENE" "$FORKLIFT_URDF" "$VENV_PY" "$JOB" "$CPU0"
@@ -93,12 +109,7 @@ CPU0=$(taskset -cp $$ | awk -F': ' '{print $2}' | cut -d, -f1 | cut -d- -f1)
   printf 'SCENE_FILE=%q\n' "$([ -n "${SCENE_FILE:-}" ] && realpath "$SCENE_FILE")"
   printf 'ENCODER_MODEL=%q\n' "$ENCODER_MODEL"  # the console's runner reads it
   printf 'GYRO=%q\nGYRO_MODEL=%q\nGYRO_LAYER=%q\n' "$GYRO" "$GYRO_MODEL" "$GYRO_LAYER"  # gyro plan v5 A5
-  if [ "$GYRO" = measured ]; then  # by hash: the model, its layer and the layer's age table
-    GYRO_AGE=$(awk '/^odometry_age:/ {print $2}' "$ROOT/$GYRO_LAYER")
-    printf 'GYRO_MODEL_SHA256=%q\nGYRO_LAYER_SHA256=%q\nGYRO_AGE=%q\nGYRO_AGE_SHA256=%q\n' \
-      "$(sha256sum "$ROOT/$GYRO_MODEL" | cut -d' ' -f1)" "$(sha256sum "$ROOT/$GYRO_LAYER" | cut -d' ' -f1)" "$GYRO_AGE" \
-      "$( [ -f "$ROOT/$GYRO_AGE" ] && sha256sum "$ROOT/$GYRO_AGE" | cut -d' ' -f1)"
-  fi
+  [ -z "$GYRO_REC" ] || printf '%s\n' "$GYRO_REC" | grep -v -e '^GYRO_MODEL=' -e '^GYRO_LAYER='  # + the hashes
   printf 'D7_HOLD=%q\n' "$D7_HOLD"
   printf 'FAR_EXPECTED=%q\n' "$FAR_EXPECTED"
   # the G3 scan-step switches stay off in a survey (real-time plan 5.26-5.27): its maps are compared across runs

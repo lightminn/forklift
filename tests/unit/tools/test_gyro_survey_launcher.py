@@ -81,11 +81,31 @@ def test_the_shared_runner_runs_the_gyro_heading_on_the_named_layer(tmp_path):
     assert _value(args, "--encoder-model") == ["team_spec_quantized"]
 
 
-def test_the_survey_writes_the_gyro_and_its_hashes_to_its_env_file():
-    text = SURVEY.read_text()
-    assert """printf 'GYRO=%q\\nGYRO_MODEL=%q\\nGYRO_LAYER=%q\\n' "$GYRO" "$GYRO_MODEL" "$GYRO_LAYER\"""" in text
-    for key in ("GYRO_MODEL_SHA256", "GYRO_LAYER_SHA256", "GYRO_AGE_SHA256"):
-        assert key in text
+def test_a_gyro_survey_records_its_model_layer_and_age_table_and_its_runner_runs_them(tmp_path):
+    """The whole launcher with a stand-in docker and Python (the supervisor, probe and bundle tools only answer): the
+    env file it writes names the gyro and its inputs by the runner's hash, and the runner.sh it writes runs them."""
+    import hashlib
+
+    from forklift_core.localization.gyro import GyroModel
+
+    out = subprocess.run(["bash", str(SURVEY), str(tmp_path / "out")], cwd=ROOT,
+                         env={**_fake_python(tmp_path), "GYRO": "measured"}, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    env = dict(line.split("=", 1) for line in (tmp_path / "out/env.sh").read_text().splitlines()
+               if line.startswith("GYRO"))
+    age = "config/obstacle_odometry_age_team_spec_gyro_d435i_static.json"
+    assert env == {"GYRO": "measured", "GYRO_MODEL": GYRO_MODEL, "GYRO_LAYER": GYRO_LAYER,
+                   "GYRO_MODEL_SHA256": GyroModel.load(ROOT / GYRO_MODEL)[1],
+                   "GYRO_LAYER_SHA256": hashlib.sha256((ROOT / GYRO_LAYER).read_bytes()).hexdigest(),
+                   "GYRO_AGE": age, "GYRO_AGE_SHA256": hashlib.sha256((ROOT / age).read_bytes()).hexdigest()}
+    (tmp_path / "out/again").mkdir()
+    run = subprocess.run(["bash", str(tmp_path / "out/runner.sh"), "1", str(tmp_path / "out/again"),
+                          str(tmp_path / "out/again/port.json"), "", ""], cwd=ROOT,
+                         env={**_fake_python(tmp_path), "RUNNER_CHECK": "1"}, capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stdout + run.stderr
+    args = _args(tmp_path)
+    assert _value(args, "--odometry-heading") == ["gyro"] and _value(args, "--gyro-model") == [GYRO_MODEL]
+    assert _value(args, "--obstacle-layer") == [GYRO_LAYER]
 
 
 @pytest.mark.parametrize("env", [{"GYRO": "maybe"}, {"GYRO_MODEL": GYRO_MODEL}, {"GYRO_LAYER": GYRO_LAYER},
@@ -98,3 +118,17 @@ def test_the_survey_refuses_a_gyro_it_cannot_run_before_anything_starts(tmp_path
                          text=True, timeout=60)
     assert out.returncode == 2 and "GYRO" in out.stdout + out.stderr
     assert not (tmp_path / "out").exists() and not (tmp_path / "started").exists()
+
+
+@pytest.mark.parametrize("extra", ["--odometry-heading gyro", "--odometry-h=gyro", "--gyro-mod " + GYRO_MODEL])
+def test_the_console_refuses_a_gyro_in_extra_args(tmp_path, extra):
+    out = _live_dry_run(tmp_path, EXTRA_ARGS=extra)
+    assert out.returncode == 2 and "GYRO" in out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("env", [{"EXTRA_ARGS": "--odometry-heading gyro"},
+                                 {"GYRO": "measured", "EXTRA_ARGS": "--obstacle-l config/obstacle_layer_single.yaml"}])
+def test_the_survey_refuses_a_gyro_or_a_gyro_layer_in_extra_args(tmp_path, env):
+    out = subprocess.run(["bash", str(SURVEY), str(tmp_path / "out")], cwd=ROOT, env={**_fake_python(tmp_path), **env},
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 2 and "GYRO" in out.stdout + out.stderr

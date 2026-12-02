@@ -883,3 +883,18 @@ def test_goal_creep_band_from_extra_args_meets_the_near_check(tmp_path, env, ext
         assert gcb_record(tmp_path) == ["GOAL_CREEP_BAND=off GOAL_CREEP_BAND_FROM=EXTRA_ARGS"]
     else:
         assert out.returncode == 2 and "needs GOAL_CREEP_BAND=off" in out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("env", [{"EXTRA_ARGS": "--odometry-heading gyro"},
+                                 {"EXTRA_ARGS": "--gyro-m config/gyro_model_spec_typical.yaml", "GYRO": "measured"},
+                                 {"EXTRA_ARGS": "--obstacle-layer=config/obstacle_layer_single_team_spec.yaml",
+                                  "GYRO": "measured"}])
+def test_extra_args_cannot_set_the_gyro_or_a_gyro_runs_layer(tmp_path, env):
+    """Gyro plan v5 A5 (Codex P2): riib_defaults.txt records what GYRO set, so EXTRA_ARGS cannot change it."""
+    out = dry_run(tmp_path, **env)
+    assert out.returncode != 0 and "GYRO" in out.stdout + out.stderr
+
+
+def test_a_steering_run_may_still_name_its_layer_in_extra_args(tmp_path):
+    out = dry_run(tmp_path, EXTRA_ARGS="--obstacle-layer config/obstacle_layer_single_team_spec.yaml")
+    assert out.returncode == 0, out.stdout + out.stderr

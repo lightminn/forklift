@@ -391,6 +391,10 @@ for w in ${EXTRA[@]+"${EXTRA[@]}"}; do
   # (an exact name, else a unique prefix), and the --repeat-captures value applied (the last one)
   opt=$(runner_opt "$w")
   case "$opt" in
+    --odometry-heading|--gyro-model)  # gyro plan v5 A5: riib_defaults.txt records what GYRO set (Codex A5 P2)
+      echo "GYRO=off|measured with GYRO_MODEL sets the gyro heading, not EXTRA_ARGS's $opt"; exit 2 ;;
+    --obstacle-layer)
+      [ "$GYRO" = measured ] && { echo "GYRO_LAYER sets a gyro run's obstacle layer, not EXTRA_ARGS"; exit 2; } ;;
     --bottom-deck-check)
       echo "BOTTOM_DECK=auto|structure|on|off sets the bottom-deck check, not EXTRA_ARGS (riib_defaults.txt records it)"; exit 2 ;;
     --pocket-check) EXTRA_POCKET=1 ;;
@@ -515,11 +519,12 @@ printf 'TYRE_CONTACT=%s TYRE_CONTACT_FROM=%s\n' "$TYRE_CONTACT" "$TYRE_CONTACT_F
 printf 'GOAL_CREEP_BAND=%s GOAL_CREEP_BAND_FROM=%s\n' "$GOAL_CREEP_BAND" "$GOAL_CREEP_BAND_FROM" >> "$OUT/riib_defaults.txt"
 printf 'SIDE=%s\n' "$SIDE" >> "$OUT/riib_defaults.txt"
 # gyro plan v5 A5: the gyro arm's model, layer and age table, by hash (only with GYRO=measured: an off record as before)
-if [ "$GYRO" = measured ]; then
-  GYRO_AGE=$(awk '/^odometry_age:/ {print $2}' "$GYRO_LAYER")
-  printf 'GYRO_MODEL=%s GYRO_MODEL_SHA256=%s GYRO_LAYER=%s GYRO_LAYER_SHA256=%s GYRO_AGE=%s GYRO_AGE_SHA256=%s\n' \
-    "$GYRO_MODEL" "$(sha256sum "$GYRO_MODEL" | cut -d' ' -f1)" "$GYRO_LAYER" "$(sha256sum "$GYRO_LAYER" | cut -d' ' -f1)" \
-    "$GYRO_AGE" "$( [ -f "$GYRO_AGE" ] && sha256sum "$GYRO_AGE" | cut -d' ' -f1)" >> "$OUT/riib_defaults.txt"
+if [ "$GYRO" = measured ]; then  # the model by the runner's own hash (GyroModel.load), the layer and age table by bytes
+  GYRO_REC=$("$VENV_PY" -c 'import shlex, sys
+from forklift_core.localization.gyro import launcher_record
+for k, v in launcher_record(*sys.argv[1:]).items(): print(f"{k}={shlex.quote(v)}")' "$SNAP" "$GYRO_MODEL" "$GYRO_LAYER") \
+    || { echo "GYRO: the model or its layer's age table does not read"; exit 2; }
+  printf '%s\n' "$(printf '%s' "$GYRO_REC" | tr '\n' ' ')" >> "$OUT/riib_defaults.txt"
 fi
 printf 'BOTTOM_DECK=%s BOTTOM_DECK_FROM=launcher BOTTOM_DECK_REASON=%s\n' "$BOTTOM_DECK" "$BOTTOM_DECK_REASON" \
   >> "$OUT/riib_defaults.txt"
