@@ -858,6 +858,12 @@ class BenchConsole:
         r.idents.append((st.boot_id, st.arm_gen, bst.conn_gen, self.rx_conn))
         if r.arm_ident is not None and (st.boot_id, st.arm_gen) == r.arm_ident:
             r.last_pair = bs.pair_of(st, bst)  # this arming's last pair, kept across a reopening (verdict 1)
+            if (r.ask.kind == "home" and r.home_ctl is not None and bst.axis == r.ask.axis
+                    and bst.source == r.ask.bench.source):
+                # the origin's continuity watch on every pair of this arming on the lift's KTH -- driving, braking and
+                # resting -- with the gaps between them (Codex home r3 P1, r4 P1)
+                r.home_ctl.watch(st.mcu_time_us, bst.count_state == int(BenchCountState.VALID)
+                                 and not int(bst.run_flags) & int(BenchRunFlag.UNCLEAN) and bst.raw_angle != 0)
             if r.ask.kind == "home" and st.mode == Mode.ARMED:
                 # the board's output on the lift, this arming's: the turn-round and the end wait for it -- none while
                 # this run's current limit holds it (the output is then not the request: Codex home r2 P2-1)
@@ -872,14 +878,6 @@ class BenchConsole:
                 self._home_ctl(r).sample(st.mcu_time_us, bst.cumulative if ok else None,
                                          abs(int(st.current_ma[r.ask.axis])) / 1000.0, received_ns / 1e9,
                                          raw_zero=bst.raw_angle == 0)
-            elif (r.ask.kind == "home" and r.home_ctl is not None and r.home_ctl.bottom_count is not None
-                  and bst.axis == r.ask.axis and bst.source == r.ask.bench.source):
-                # after the bottom, every other pair of this arming on the lift's KTH (the end's braking, the rest)
-                # keeps the origin's continuity watch: an unusable or 0x0000 count there may hide a turn the board
-                # re-anchored across (Codex home r3 P1)
-                if (bst.count_state != int(BenchCountState.VALID) or int(bst.run_flags) & int(BenchRunFlag.UNCLEAN)
-                        or bst.raw_angle == 0):
-                    r.home_ctl.continuity_lost = True
         if r.arm_written_ns is None and st.mode == Mode.DISARMED:
             r.pre_run_pair_t = st.mcu_time_us  # the last pair before the ARM (the entry window's zero base)
         if r.first_seq is not None and r.bench_start is None:
@@ -1118,7 +1116,19 @@ class BenchConsole:
                 return seq == r.first_seq and f.kind == r.first_kind
             if r.phase != "drive":
                 return False
+        if f.kind == "COMMISSION" and f.nonzero and r.ask.kind == "home" and r.home_ctl is not None:
+            c = r.home_ctl
+            if c.side_pending and c.count_invalid and self._duty_sign(f) == c.ctl.dir:
+                return False  # the new side's first frames not out on an unusable count, a retry too (Codex home r4 P2)
         return True
+
+    @staticmethod
+    def _duty_sign(f) -> int:
+        """The sign of a queued COMMISSION's duty, from its own bytes (0 if unreadable)."""
+        for rec in LinkDecoder().feed(bytes(f.data), 0):
+            d = getattr(rec.message, "duty_e4", 0) or 0
+            return (d > 0) - (d < 0)
+        return 0
 
     def _final_before_arm(self, r: Run) -> bool:
         """Right before the BENCH_ARM's first byte (under the send boundary): the last result the host holds of the

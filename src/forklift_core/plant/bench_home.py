@@ -47,6 +47,7 @@ BACKOFF_TURNS_MAX = 10.0
 SECONDS_MAX = 60.0
 DIRECTION_S = 0.3  # the start's direction watch (lead 2026-12-03)
 DIRECTION_COUNTS = 16  # counts against the way down in it: past a sensor's +-1 and a gear's backlash
+WATCH_GAP_S = 0.05  # the origin's continuity watch: the longest board-time gap between two pairs after the bottom
 
 
 @dataclass
@@ -106,6 +107,7 @@ class HomeController:
     host_finished: bool = False  # the caller ended the run on ``finished`` (not by its time or a stop: r2 P1-2)
     # the turn-round allowed but the new side not sent yet: its first step needs a usable count too (Codex home r3 P2)
     _side_pending: bool = False
+    _watch_t: int | None = None  # the board time of the newest pair the origin's continuity watch saw (us)
     count: int | None = None
     start_count: int | None = None  # the first valid count of the run
     start_t: float | None = None  # its board time
@@ -163,6 +165,21 @@ class HomeController:
         self._window.append((t, int(count), a))
         while len(self._window) > 2 and self._window[-1][0] - self._window[1][0] >= self.s.still_s:
             self._window.pop(0)  # keep the shortest stretch at least still_s long
+
+    def watch(self, t_us: int, usable: bool) -> None:
+        """The origin's continuity watch, on every pair of the arming on the lift's KTH (driving, braking, resting):
+        after the bottom, a pair without a usable count (not VALID, unclean or 0x0000) or a board-time gap of more
+        than WATCH_GAP_S between two pairs (pairs lost on the link: a 0x0000 stretch in them may have hidden a turn
+        the board re-anchored across -- Codex home r3 P1, r4 P1) gives no origin from this run."""
+        if self.bottom_count is not None and (
+                not usable or (self._watch_t is not None and t_us - self._watch_t > WATCH_GAP_S * 1e6)):
+            self.continuity_lost = True
+        self._watch_t = int(t_us)
+
+    @property
+    def side_pending(self) -> bool:
+        """The turn-round allowed and the board not yet showing the new side's smallest step."""
+        return self._side_pending
 
     def _at_bottom(self) -> bool:
         w = self._window
@@ -226,9 +243,13 @@ class HomeController:
                     self._side_pending = True
             return d
         if self._side_pending:
-            if not feedback_ok:
-                return 0.0  # the old side's smallest step held (``dir`` still the old side): no new side yet
-            self._side_pending = False
+            if self.board_duty_e4 == self.ctl.dir:
+                self._side_pending = False  # the board shows the new side: it took it (Codex home r4 P2)
+            elif not feedback_ok and self.ctl._u <= 0.0:
+                # the new side's first step not to go out on an unusable count (r3 P2): the old side's smallest held
+                # (the caller's send gate also holds back a new-side frame queued before this -- r4 P2)
+                self._out_dir = -self.ctl.dir
+                return 0.0
         if self.phase == "backoff" and self.count is not None and self.bottom_count is not None:
             up = -self.s.down_sign * self.s.count_sign  # the count's sign going up
             if up * bsp.counts_diff(self.count, self.bottom_count) >= self.s.backoff_counts:

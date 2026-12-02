@@ -1036,3 +1036,30 @@ def test_a_window_out_in_the_homings_finishing_cycle_gives_no_clean_end(rig, mon
     res = b.results[-1]
     h = res["home"]
     assert not h["host_finished"] and not h["clean_end"] and h["origin_count"] is None, h
+
+
+def test_pairs_lost_while_the_homing_rests_give_no_origin(rig, monkeypatch):
+    """Codex home r4 P1: pairs lost on the link after the finish (100 ms of them here) may have carried a 0x0000
+    stretch the board re-anchored across: the board-time gap gives no origin, whatever the rest shows later."""
+    _homing_by_time(monkeypatch)
+    orig = bench_console.BenchConsole._on_pair
+    gap = {}
+
+    def on_pair(self, st, bst, received_ns):
+        r = self.run
+        if r is not None and r.home_ctl is not None and r.home_ctl.host_finished:
+            t0 = gap.setdefault("t0", st.mcu_time_us)
+            if t0 < st.mcu_time_us <= t0 + 100_000:
+                gap["dropped"] = gap.get("dropped", 0) + 1
+                return None  # lost on the link
+        return orig(self, st, bst, received_ns)
+
+    monkeypatch.setattr(bench_console.BenchConsole, "_on_pair", on_pair)
+    c, b, run_until = rig(*HOME_KTH)
+    b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+           power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    res = b.results[-1]
+    h = res["home"]
+    assert gap.get("dropped", 0) >= 5 and h["host_finished"] and h["continuity_lost"], (gap, h)
+    assert h["origin_count"] is None and h["outcome"] == "count_lost", h

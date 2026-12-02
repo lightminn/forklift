@@ -308,3 +308,40 @@ def test_the_new_sides_first_step_waits_for_a_usable_count():
     h.sample(20_000, 1, 1.0, rx_s=0.02)
     h.step(0.02, 5.0, feedback_ok=True)
     assert h.dir == 1
+
+
+def test_the_continuity_watch_takes_gaps_and_unusable_pairs_after_the_bottom_only():
+    # Codex home r4 P1: pairs lost on the link after the bottom (a board-time gap) give no origin
+    h = bh.HomeController(bh.HomeSettings())
+    h.watch(0, False)
+    h.watch(200_000, True)  # before the bottom: neither counts
+    assert not h.continuity_lost
+    h.bottom_count = 0
+    h.watch(210_000, True)
+    h.watch(210_000 + int(bh.WATCH_GAP_S * 1e6), True)
+    assert not h.continuity_lost
+    h.watch(210_000 + int(bh.WATCH_GAP_S * 1e6) + int(bh.WATCH_GAP_S * 1e6) + 1, True)
+    assert h.continuity_lost
+    g = bh.HomeController(bh.HomeSettings())
+    g.bottom_count = 0
+    g.watch(0, True)
+    g.watch(10_000, False)  # a 0x0000 or unusable pair while braking or resting
+    assert g.continuity_lost
+
+
+def test_the_new_side_stays_pending_until_the_board_shows_it():
+    # Codex home r4 P2: the new side's first +1 computed but not shown by the board; an unusable count then holds
+    # the old side's -1 again (the send gate holds back the queued +1), and the board's +1 ends the pending
+    h = bh.HomeController(bh.HomeSettings())
+    h.phase, h.bottom_count, h.count = "turn", 0, 0
+    h.ctl._u = 0.0
+    h.board_duty_e4 = -1
+    h.step(0.0, 5.0, feedback_ok=True)
+    h.step(0.01, 5.0, feedback_ok=True)
+    assert h.side_pending and h.dir == 1
+    h.sample(20_000, 0, 1.0, rx_s=0.02, raw_zero=True)
+    assert h.step(0.02, 5.0, feedback_ok=not h.stale(0.02)) == 0.0 and h.dir == -1 and h.side_pending
+    h.board_duty_e4 = 1
+    h.sample(30_000, 1, 1.0, rx_s=0.03)
+    h.step(0.03, 5.0, feedback_ok=True)
+    assert not h.side_pending and h.dir == 1

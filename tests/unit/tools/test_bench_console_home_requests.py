@@ -55,3 +55,13 @@ def test_the_home_settings_are_read():
 ])
 def test_what_a_homing_refuses(kw, word):
     assert word in refused(**kw)
+
+
+def test_the_send_gate_reads_a_commissions_sign_from_its_bytes():
+    from forklift_core.mcu_link.messages import Commission, encode
+    from forklift_core.plant.mcu_host import Outgoing
+
+    def out(e4):
+        return Outgoing("COMMISSION", 7, encode(Commission(3, e4, 100, 1, 1, 0), 7), None, 0, e4 != 0)
+
+    assert [bc.BenchConsole._duty_sign(out(e4)) for e4 in (1, -1, 600, 0)] == [1, -1, 1, 0]
