@@ -6,6 +6,11 @@
 
 #include "board/board_config.h"
 #include "fw/link.h"
+#ifdef FW_VEHICLE_HEADER_PATH
+#include FW_VEHICLE_HEADER_PATH
+#else
+#include "vehicle_config.h"
+#endif
 #include "fw_test.h"
 
 /* STATE.flags the core reports for this configuration (printed for the host-side policy test,
@@ -27,6 +32,11 @@ int main(void)
     const drive_config *c = board_drive_config();
     CHECK(drive_config_valid(c));
     CHECK(board_config_valid(c));
+    /* The encoder bound is vehicle.yaml's measured one (2026-12-02 bench), above the L motor's no-load top
+       (199.9 motor rev/s at 12 V = 15.7 rad/s at the wheel) and the command limit; the gap keeps it unfolded. */
+    CHECK(c->enc_jump_rad_s == FW_ENC_JUMP_RAD_S && c->enc_phys_max_rad_s == FW_ENC_JUMP_RAD_S);
+    CHECK(c->enc_jump_rad_s > 15.7f && c->enc_jump_rad_s > FW_MAX_WHEEL_RAD_S);
+    CHECK(c->enc_gap_max_us == FW_ENC_GAP_MAX_US && c->enc_gap_max_us >= 2u * c->period_us);
     /* IPROPI on the ADC pins is unprotected on schematic V1.0: outputs stay locked by default
        (plan 5 precondition, lead decision Q6); only the gated commissioning build opens them
        (motor output design 2). */

@@ -45,6 +45,18 @@ wheel_rate_limit:
   rad_s: 8.0
   provenance: {source: simulation_assumption_wheel_speed_limit_radps, measured: false, until: S3}
 
+encoder_jump_limit:
+  # The firmware's wheel-encoder bounds (rad/s at the wheel): a tick's MT step implying a faster wheel is dropped as a
+  # jump (enc_jump_rad_s), and the same figure is the physical maximum the 16-bit fold check and the read-gap limit
+  # are derived from (enc_phys_max_rad_s, enc_gap_max_us). Apart from wheel_rate_limit (the operating speed, 8.0).
+  # Bench 2026-12-02, L only (duty_L_20261202_231002): duty 1.0 unloaded at 12 V (the user's word) gave 199.9 rev/s
+  # on the motor shaft at most (steady 198-199); scaled to 13.0 V (a lead-acid battery full at rest) 216.6 rev/s =
+  # 17.0 rad/s at the wheel (gear ratio 80); x 1.25 margin -> 21.3 rad/s (14.4 V charging stays inside it). R is not
+  # measured: L's value applied (the same motor and driver, the user's judgement 2026-12-02). The firmware compares
+  # counts, so the motor-shaft bound (about 271 rev/s) holds whatever the true gear ratio is.
+  rad_s: 21.3
+  provenance: {source: bench_duty1_unloaded_L_12V_to_13V_x1.25_R_takes_L_user, measured: true, until: R_unmeasured}
+
 steering_control:
   # Host-side steering limits on the mechanism angle q (sim-to-real 4a' design D1): the rate the core slews q
   # at, the creep / presteer / straight-ahead tolerances. Provisional copies of the simulation's settings on the

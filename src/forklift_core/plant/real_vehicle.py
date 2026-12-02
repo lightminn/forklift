@@ -32,7 +32,9 @@ SCHEMA = "real_vehicle/1"
 CURVATURE_EDGE_TOL = 1e-9  # numerical noise at the reachable edge is normalised onto it, nothing more
 FLOAT32_EDGE_ULPS = 2  # float32 steps at each end -- an edge angle sent or read as an mcu-link f32
 _TOP = {"schema", "chassis_model", "wheel_counts", "wheel_radius", "steering_map", "wheel_rate_limit",
-        "steering_control", "teleop_speed_limit"}
+        "steering_control", "teleop_speed_limit", "encoder_jump_limit"}
+FOLD_MARGIN_COUNTS = 16000  # the firmware's fold check takes 16383 (drive_config_valid); the gap is set under it
+ENC_GAP_MAX_US_CEIL = 20000  # the read-gap limit before the measured bound (plan 3.3), never raised by the derivation
 _STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad")
 _PROV_KEYS = {"source", "measured", "until"}
 
@@ -136,6 +138,14 @@ class RealVehicleConfig:
     calibration_id: str  # 16 hex digits of the resolved values; the firmware header carries the same
     steering_control: dict  # host-side q limits (4a' D1): not in the calibration id (the firmware does not read them)
     teleop_speed_limit_mps: float = 0.0  # teleop cap without SLAM, judged on encoder speed (truth audit 3a)
+    enc_jump_rad_s: float = 0.0  # the firmware's wheel-encoder bound: jump, physical maximum (2026-12-02 bench)
+
+    @property
+    def enc_gap_max_us(self) -> int:
+        """The longest wheel-read gap the firmware allows: the largest step at the encoder bound inside it stays
+        within the fold check's margin (FOLD_MARGIN_COUNTS), in whole ms, at most ENC_GAP_MAX_US_CEIL."""
+        per_s = self.enc_jump_rad_s * max(self.counts_per_wheel_rev) / (2 * math.pi)
+        return min(ENC_GAP_MAX_US_CEIL, int(FOLD_MARGIN_COUNTS / per_s * 1000) * 1000)
 
     def resolved_values(self) -> dict:
         return {
@@ -145,6 +155,7 @@ class RealVehicleConfig:
             "wheel_radius_m": list(self.wheel_radius_m),
             "counts_per_wheel_rev": list(self.counts_per_wheel_rev),
             "wheel_rate_limit_rad_s": self.wheel_rate_limit_rad_s,
+            "enc_jump_rad_s": self.enc_jump_rad_s,
             "steering": {"kind": self.steering.kind, "angles_rad": list(self.steering.angles_rad),
                          "curvatures_inv_m": list(self.steering.curvatures_inv_m)},
         }
@@ -209,9 +220,19 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
         raise ValueError("teleop_speed_limit must hold mps and provenance")
     teleop = _positive(tl["mps"], "teleop_speed_limit.mps")
     prov["teleop_speed_limit"] = _provenance(tl, "teleop_speed_limit")
-    partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop)
+    ej = data["encoder_jump_limit"]
+    if not isinstance(ej, dict) or set(ej) != {"rad_s", "provenance"}:
+        raise ValueError("encoder_jump_limit must hold rad_s and provenance")
+    jump = _positive(ej["rad_s"], "encoder_jump_limit.rad_s")
+    if jump <= rate:
+        raise ValueError("encoder_jump_limit.rad_s must be above wheel_rate_limit.rad_s (a commanded speed is no jump)")
+    prov["encoder_jump_limit"] = _provenance(ej, "encoder_jump_limit")
+    partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop,
+                                jump)
+    if partial.enc_gap_max_us < 2000:
+        raise ValueError("encoder_jump_limit.rad_s: the read-gap limit it gives is under 2 ms")
     return RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov,
-                             _calibration_id(partial.resolved_values()), control, teleop)
+                             _calibration_id(partial.resolved_values()), control, teleop, jump)
 
 
 def chassis_path_from(path: str | Path, data) -> Path:

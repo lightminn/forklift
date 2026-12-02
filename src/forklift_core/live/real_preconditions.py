@@ -70,7 +70,7 @@ NOT_C12_C13 = {("vehicle", "teleop_speed_limit"), ("watch", "tilt"), ("watch", "
 # entries that must carry a provenance at all (a deleted or null provenance is not a pass)
 REQUIRED_PROVENANCE = {
     "vehicle": ("wheel_counts.left", "wheel_counts.right", "wheel_radius", "steering_map", "wheel_rate_limit",
-                "steering_control"),
+                "steering_control", "encoder_jump_limit"),
     "budget": ("latency_budget", "overdue_end"),
     "watch": ("current", "wheel"),
     "layer": ("permission.stop_model.latency_s", "permission.stop_model.decel_mps2"),

@@ -41,6 +41,7 @@ def mapping(**over):
         "steering_control": {"steering_rate_rad_s": 1.0, "creep_threshold_rad": 0.05, "presteer_threshold_rad": 0.02,
                              "straight_threshold_rad": 0.01, "provenance": PROV},
         "teleop_speed_limit": {"mps": 0.2, "provenance": PROV},
+        "encoder_jump_limit": {"rad_s": 21.3, "provenance": PROV},
     }
     data.update(over)
     return data
@@ -98,6 +99,11 @@ def test_effective_radius_per_side_overrides_the_nominal():
     {"steering_map": {"kind": "table", "points": [[0.0, 0.0]], "provenance": PROV}},
     {"steering_map": {"kind": "spline", "provenance": PROV}},
     {"extra": 1},
+    {"encoder_jump_limit": {"rad_s": 8.0, "provenance": PROV}},  # not above the operating limit
+    {"encoder_jump_limit": {"rad_s": float("inf"), "provenance": PROV}},
+    {"encoder_jump_limit": {"rad_s": 21.3}},
+    {"encoder_jump_limit": {"rad_s": 21.3, "provenance": PROV, "extra": 1}},
+    {"encoder_jump_limit": {"rad_s": 200.0, "provenance": PROV}},  # its gap limit would be under 2 ms
 ])
 def test_malformed_configs_are_refused(bad):
     with pytest.raises(ValueError):
@@ -329,3 +335,31 @@ def test_an_encoder_continuity_cut_breaks_the_odometry_and_the_next_sample_reref
     re = odo.update(30_000, 1, 901_000, 901_000, 0.0)
     assert not re.integrated and re.reason == "rereference" and odo.pose == pose
     assert odo.update(40_000, 1, 902_000, 902_000, 0.0).integrated
+
+
+def test_the_encoder_jump_limit_is_the_bench_measurement_with_l_measured_and_r_taking_l():
+    """2026-12-02 bench (user via the lead): L duty 1.0 unloaded at 12 V, 199.9 motor rev/s at most; 13 V x 1.25."""
+    c = load_real_vehicle(VEHICLE_YAML)
+    assert c.enc_jump_rad_s == 21.3
+    assert c.enc_jump_rad_s == pytest.approx(199.9 * 13.0 / 12.0 * 2 * math.pi / 80.0 * 1.25, abs=0.05)
+    prov = c.provenance["encoder_jump_limit"]
+    assert prov["measured"] is True and "R_takes_L" in prov["source"]
+    assert c.wheel_rate_limit_rad_s == 8.0  # the operating speed limit is apart from it
+
+
+def test_the_read_gap_limit_keeps_the_largest_step_unfolded():
+    """The firmware's fold check (drive_config_valid): gap x bound x counts/rev / 2pi <= 16383."""
+    c = load_real_vehicle(VEHICLE_YAML)
+    assert c.enc_gap_max_us == 14000
+    for jump in (9.0, 15.0, 21.3, 40.0, 70.0):
+        g = real_vehicle_from_mapping(mapping(encoder_jump_limit={"rad_s": jump, "provenance": PROV}), CHASSIS)
+        steps = g.enc_gap_max_us * 1e-6 * jump * 327680.0 / (2 * math.pi)
+        assert steps <= 16000.0 and g.enc_gap_max_us % 1000 == 0 and 2000 <= g.enc_gap_max_us <= 20000
+    slow = real_vehicle_from_mapping(mapping(encoder_jump_limit={"rad_s": 9.0, "provenance": PROV}), CHASSIS)
+    assert slow.enc_gap_max_us == 20000  # never above the earlier limit
+
+
+def test_the_encoder_jump_limit_is_in_the_calibration_id():
+    a = real_vehicle_from_mapping(mapping(), CHASSIS)
+    b = real_vehicle_from_mapping(mapping(encoder_jump_limit={"rad_s": 21.4, "provenance": PROV}), CHASSIS)
+    assert a.calibration_id != b.calibration_id
