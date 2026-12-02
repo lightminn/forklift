@@ -894,3 +894,59 @@ def test_a_speed_run_drives_the_wheel_on_its_count_at_the_slope_and_reports_its_
     assert abs(nonzero[-1]["duty_e4"]) <= 100  # ramped down before the end zero (0.01 at most left)
     span = (cmds[first_zero]["host_ns"] - nonzero[0]["host_ns"]) / 1e9
     assert span >= 2.0 - 0.3, span  # the end zero at the run's end, not early
+
+
+def test_a_homing_turns_round_on_the_board_without_a_zero_and_reports_its_figures(rig, monkeypatch):
+    """2026-12-03: the lift homing on the model -- a KTH measuring duty run on H, the duty from the host's loop: down,
+    round through the smallest step to the other sign (the board takes either sign on a run with no stop), up, and the
+    end zero; never a zero in between. The model's lift draws no current and has no floor, so the bottom is judged
+    here by time alone (a stand-in for the count standing still with the current up)."""
+    from forklift_core.plant import bench_home as bh
+
+    def at_bottom(self):
+        w = self._window
+        if w and self.start_count is not None and w[-1][0] - self._t_first >= 0.5:
+            self.bottom_window_a = 0.0
+            return True
+        return False
+
+    real_sample = bh.HomeController.sample
+
+    def sample(self, t_us, count, current_a, rx_s=None):
+        if not hasattr(self, "_t_first"):
+            self._t_first = t_us / 1e6
+        real_sample(self, t_us, count, current_a, rx_s)
+
+    monkeypatch.setattr(bh.HomeController, "_at_bottom", at_bottom)
+    monkeypatch.setattr(bh.HomeController, "sample", sample)
+    c, b, run_until = rig()
+    rid = b.send("bench_run", axis="H", mode="home", seconds=4.0, home={"backoff_turns": 2 / 4096},
+                 power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 10.0), b.replies
+    assert b.replies[rid]["t"] == "ack"
+    res = b.results[-1]
+    assert res["kind"] == "home" and res["closed"] == "ended" and res["cleanup_confirmed"], res
+    assert res["stop_reason"] == "end_zero" and res["start"] == "accepted", res
+    h = res["home"]
+    assert h["bottom_found"] and h["backoff_end_count"] is not None and h["phase"] == "stop", h
+    assert h["outcome"] in ("homed", "origin_unconfirmed") and h["settings"]["cap"] == bh.CAP_DEFAULT, h
+    assert res["current_limit_a"] == bh.ILIM_DEFAULT_A
+    rows = record_rows(res)
+    pairs = [r for r in rows if r.get("t") == "bench_pair" and r.get("run_id") == res["run_id"]]
+    assert pairs and all(p_["source"] == 1 for p_ in pairs)  # a KTH measuring run
+    assert any(r.get("t") == "home_settings" for r in rows) and any(r.get("t") == "home" for r in rows)
+    cmds = [r for r in rows if r.get("t") == "written" and r.get("kind") == "COMMISSION"]
+    first = next(i for i, r in enumerate(cmds) if r.get("duty_e4"))
+    first_zero = next(i for i in range(first, len(cmds)) if not cmds[i].get("duty_e4"))
+    assert all(not r.get("duty_e4") for r in cmds[first_zero:])  # no zero before the end zero, none after it
+    nonzero = cmds[first:first_zero]
+    assert all(abs(r["duty_e4"]) <= 600 for r in nonzero)
+    assert nonzero[0]["duty_e4"] < 0 and nonzero[-1]["duty_e4"] > 0  # down first, up at the end
+    for a, b_ in zip(nonzero, nonzero[1:]):
+        dt = (b_["host_ns"] - a["host_ns"]) / 1e9
+        assert abs(b_["duty_e4"] - a["duty_e4"]) <= 0.5 * max(dt, 0.02) * 10000 + 2, (a, b_)
+        if a["duty_e4"] * b_["duty_e4"] < 0:
+            assert abs(a["duty_e4"]) == 1 and abs(b_["duty_e4"]) == 1, (a, b_)  # round through the smallest step
+    # the board took every command: no refusal echoed while driving
+    refusals = [r for r in rows if r.get("t") == "state" and r.get("reject_reason") not in (None, "NONE")]
+    assert not refusals, refusals[:3]

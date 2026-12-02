@@ -1,0 +1,175 @@
+"""The lift homing's host loop (src/forklift_core/plant/bench_home.py) on a model lift: a motor with a floor."""
+
+import pytest
+
+from forklift_core.plant import bench_home as bh
+from forklift_core.plant import bench_speed as bsp
+
+
+def run(start=20_000, floor=0, seconds=10.0, k=100.0, stall_a_per_duty=40.0, run_a_per_duty=3.0, down_sign=-1,
+        count_sign=1, invalid=None, creep_rps=0.0, base=0, **kw):
+    """Motor shaft rev/s = k x duty (time constant 0.05 s), the count = count_sign x the shaft; down is ``down_sign``.
+    The lift's travel (in count units on the down side) ends at ``floor``: there it stands (or creeps on at
+    ``creep_rps``) and the current is stall_a_per_duty x |duty|. ``invalid``: (from_s, to_s) of samples without a
+    valid count. ``base`` is added to every count (a wrap test). STATEs and steps every 10 ms."""
+    s = bh.HomeSettings(down_sign=down_sign, count_sign=count_sign, **kw)
+    h = bh.HomeController(s)
+    down = down_sign * count_sign  # the count's sign going down
+    pos, rps, duty, t = float(start), 0.0, 0.0, 0.0
+    dt = 0.001
+    duties = []
+    while t < seconds and not h.finished:
+        rps += (k * duty - rps) * dt / 0.05
+        pos += rps * dt * bh.CPR * count_sign
+        at_floor = down * (pos - floor) >= 0
+        pushing = at_floor and duty * down_sign > 0
+        if pushing:
+            floor += down * creep_rps * dt * bh.CPR  # a creep moves the floor on with it
+        if at_floor:
+            pos = float(floor)
+            rps = 0.0 if pushing else rps
+        i_a = abs(duty) * (stall_a_per_duty if pushing else run_a_per_duty)
+        t += dt
+        if round(t * 1000) % 10 == 0:
+            ok = invalid is None or not (invalid[0] <= t < invalid[1])
+            count = (int(round(pos)) + base) & 0xFFFFFFFF if ok else None
+            h.sample(int(round(t * 1e6)), count, i_a, rx_s=t)
+            duty = h.step(t, seconds - t, feedback_ok=ok and not h.stale(t))
+            duties.append((t, duty))
+            e4 = int(round(duty * 10000))
+            WIRE.append(e4 if e4 != 0 else h.dir)  # the console's never-0 command
+    return h, duties, pos
+
+
+WIRE: list = []
+
+
+def check_shape(duties, cap=bh.CAP_DEFAULT):
+    for (t0, a), (t1, b) in zip(duties, duties[1:]):
+        assert abs(b - a) <= bsp.SLEW * (t1 - t0) + 1e-9  # never a step, also across the turn-round
+        if a * b < 0:
+            pytest.fail("the duty jumped across 0 without reaching it")
+    assert all(abs(d) <= cap + 1e-12 for _, d in duties)
+
+
+def test_it_finds_the_floor_backs_off_and_ends_at_0():
+    h, duties, pos = run()
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["bottom_found"] and abs(s["bottom_count"]) <= bh.STILL_COUNTS_DEFAULT, s
+    assert h.finished and s["outcome"] == "homed", s
+    assert s["backoff_end_count"] >= bh.CPR // 2 and s["origin_count"] == int(round(pos)), s
+    assert s["backoff_counts"] >= bh.CPR // 2 and s["travel_counts"] >= 19_990, s
+    assert s["bottom_window_a"] >= bh.BOTTOM_A_DEFAULT and s["peak_current_a"] >= s["bottom_window_a"], s
+    assert 0 < s["bottom_s"] < 10.0
+    check_shape(duties)
+    assert duties[-1][1] == 0.0
+    # down first, then up: the signs of the duties in order are -, then + (zeros between)
+    signs = [d > 0 for _, d in duties if d != 0]
+    assert signs[0] is False and signs[-1] is True and signs == sorted(signs)
+
+def test_the_wire_crosses_0_only_through_the_smallest_steps():
+    WIRE.clear()
+    run(start=3000)
+    crossings = [(a, b) for a, b in zip(WIRE, WIRE[1:]) if a * b < 0]
+    assert crossings == [(-1, 1)], crossings  # the old side's -1 on the step the output reached 0, then +1
+
+
+@pytest.mark.parametrize("down_sign, count_sign, start", [(1, 1, -20_000), (-1, -1, -20_000), (1, -1, 20_000)])
+def test_the_other_signs_mirror_it(down_sign, count_sign, start):
+    h, duties, pos = run(start=start, down_sign=down_sign, count_sign=count_sign)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and s["backoff_counts"] >= bh.CPR // 2, s
+    assert s["travel_counts"] >= 19_990
+    check_shape(duties)
+    assert ([d > 0 for _, d in duties if d != 0][0] is True) == (down_sign > 0)
+
+
+def test_already_at_the_floor_reads_no_travel():
+    h, duties, pos = run(start=0)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and s["travel_counts"] <= bh.STILL_COUNTS_DEFAULT, s
+
+
+def test_the_32_bit_count_wraps():
+    h, duties, pos = run(start=3000, base=(1 << 32) - 1000)
+    s = h.summary()
+    assert s["bottom_found"] and s["backoff_end_count"] is not None, s
+    assert bsp.counts_diff(s["backoff_end_count"], s["bottom_count"]) >= bh.CPR // 2
+
+
+def test_a_creep_is_no_bottom():
+    # 0.1 rev/s on: 123 counts in 0.3 s, past the 8 counts of standing still
+    h, duties, _ = run(start=2000, creep_rps=0.1, seconds=6.0)
+    s = h.summary()
+    assert not s["bottom_found"] and s["outcome"] == "bottom_not_found" and s["origin_count"] is None, s
+    check_shape(duties)
+    assert duties[-1][1] == 0.0  # ramped down by the run's end
+
+
+def test_a_stand_without_current_is_no_bottom():
+    h, _, _ = run(start=2000, stall_a_per_duty=1.0, seconds=6.0)  # at most 0.06 A at the cap
+    assert h.summary()["outcome"] == "bottom_not_found"
+    h, _, _ = run(start=2000, stall_a_per_duty=1.0, seconds=6.0, bottom_a=0.05)  # the field lowered: found
+    assert h.summary()["bottom_found"]
+
+
+def test_no_floor_in_time_reports_no_bottom_and_ramps_down():
+    h, duties, _ = run(start=10_000_000, seconds=3.0)
+    s = h.summary(rest_count=123)
+    assert s["outcome"] == "bottom_not_found" and s["origin_count"] is None and s["phase"] == "down", s
+    assert duties[-1][1] == 0.0
+
+
+def test_too_little_time_left_to_back_off():
+    # the floor reached just before the end: no turn-round, the run ramps down at the floor
+    h, duties, pos = run(start=3000, seconds=1.2)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["bottom_found"] and s["outcome"] == "backoff_incomplete" and s["origin_count"] is None, s
+    assert all(d <= 0 for _, d in duties)
+
+
+def test_a_lost_count_after_the_bottom_gives_no_origin():
+    # the floor judged at about 1.06 s, the back-off from about 1.2 s; the count invalid from 1.3 to 1.36 s
+    h, duties, pos = run(start=3000, invalid=(1.3, 1.36))
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["bottom_found"] and s["continuity_lost"], s
+    assert s["origin_count"] is None and s["outcome"] in ("count_lost", "backoff_incomplete"), s
+    check_shape(duties)
+
+
+def test_a_lost_count_before_the_bottom_only_restarts_the_window():
+    h, duties, pos = run(start=3000, invalid=(0.5, 0.6))
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and not s["continuity_lost"], s
+
+
+def test_origin_unconfirmed_without_a_settled_rest():
+    h, _, _ = run()
+    assert h.summary(rest_count=None)["outcome"] == "origin_unconfirmed"
+
+
+def test_the_board_limit_caps_the_output():
+    s = bh.HomeSettings()
+    h = bh.HomeController(s)
+    h.limited, h.limit = True, 0.02
+    t = 0.0
+    for i in range(100):
+        t = i * 0.01
+        h.sample(int(t * 1e6), 5000, 0.5, rx_s=t)
+        d = h.step(t, 10.0 - t)
+        assert abs(d) <= 0.02 + 1e-12
+
+
+@pytest.mark.parametrize("kw", [{"down_sign": 0}, {"count_sign": 2}, {"cap": 0.5}, {"cap": 0.0}, {"ilim_a": 6.0},
+                                {"rps": 0.0}, {"still_s": 0.0}, {"still_counts": -1}, {"backoff_turns": 0.0},
+                                {"backoff_turns": 11.0}, {"bottom_a": 0.0}, {"bottom_a": 2.0},
+                                {"cap": float("nan")}, {"kp": -1.0}, {"ki": 11.0}])
+def test_the_values_are_checked(kw):
+    with pytest.raises(ValueError):
+        bh.HomeSettings(**kw)
+
+
+def test_the_settings_are_recorded():
+    r = bh.HomeSettings().record()
+    assert r["cap"] == 0.06 and r["ilim_a"] == 1.5 and r["rps"] == 2.0 and r["still_s"] == 0.3
+    assert r["backoff_counts"] == 2048 and r["down_sign"] == -1 and r["bottom_a"] == bh.BOTTOM_A_DEFAULT

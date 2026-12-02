@@ -40,9 +40,10 @@ from forklift_core.live.bench_link import BenchChannels, BenchLink  # noqa: E402
 from forklift_core.live.real_channels import send_boundary  # noqa: E402
 from forklift_core.mcu_link.build_policy import Client  # noqa: E402
 from forklift_core.mcu_link.messages import (  # noqa: E402
-    BenchDriveState, BenchRunFlag, BenchStop, FaultFlag, LinkDecoder, Mode, RejectReason, StateFlag,
+    BenchCountState, BenchDriveState, BenchRunFlag, BenchStop, FaultFlag, LinkDecoder, Mode, RejectReason, StateFlag,
     valid_after_echo_ms, wheel_count_delta)
 from forklift_core.plant import bench_limits as bl
+from forklift_core.plant import bench_home as bh
 from forklift_core.plant import bench_speed as bsp
 from forklift_core.plant.record_sync import PROBE, SLOW_WRITE_MS, PeriodicSync, fsync_dir  # noqa: E402
 from forklift_core.plant import bench_session as bs  # noqa: E402
@@ -276,7 +277,7 @@ class Ask:
     source: str
     physical_setup: str | None
     absent: tuple
-    kind: str = "duty"  # duty | hold | distance | measure (plan 4.4 decision 2) | speed (2026-12-02)
+    kind: str = "duty"  # duty | hold | distance | measure (plan 4.4 decision 2) | speed (2026-12-02) | home (12-03)
     source_wire: str = "none"
     advisories: tuple = ()
     ramp_s: float = 0.0  # the trapezoid's up and down time (every duty run, user 2026-11-30); 0 none
@@ -285,6 +286,7 @@ class Ask:
     ignore: int = 0  # the encoder bits the early stop and verdict 1 leave out (bl.ignored_bits)
     speed: dict | None = None  # a speed run (2026-12-02): target_rps, kp, ki, cap, cpr, count_sign
     memo: str | None = None  # a free note kept with the run (2026-12-02: the supply voltage read on a multimeter)
+    home: object = None  # a lift homing (2026-12-03): bench_home.HomeSettings
 
 
 def _bench_fields(msg: dict, axis: int) -> dict:
@@ -292,10 +294,13 @@ def _bench_fields(msg: dict, axis: int) -> dict:
     CLI -- types, choices, the one shape of ``stop`` and ``hold`` -- and the exclusions, before the CLI's own checks.
     Returns the Namespace fields and the run's kind."""
     mode = msg.get("mode", "duty")
-    if mode not in ("duty", "hold", "speed"):
-        raise Refused("mode: duty, hold or speed")
+    if mode not in ("duty", "hold", "speed", "home"):
+        raise Refused("mode: duty, hold, speed or home")
     if mode == "speed" and (axis >= 2 or msg.get("stop") is not None or msg.get("measure") or msg.get("hold")):
         raise Refused("speed: a wheel (L or R) on its MT count, no stop, measure or hold")
+    if mode == "home" and (axis != 3 or msg.get("stop") is not None or msg.get("measure") or msg.get("hold")
+                           or msg.get("speed") is not None):
+        raise Refused("home: the lift (H) on its KTH count, no stop, measure, hold or speed")
     stop = msg.get("stop")
     turns = counts = None
     if stop is not None:
@@ -325,15 +330,17 @@ def _bench_fields(msg: dict, axis: int) -> dict:
         raise Refused("hold: no stop (a hold ends by time)")
     if measure and (stop is not None or mode == "hold" or source != measured):
         raise Refused(f"measure: source {measured}, a duty run with no stop")
-    kind = ("hold" if mode == "hold" else "speed" if mode == "speed" else "distance" if stop is not None
-            else "measure" if measure else "duty")
+    kind = ("hold" if mode == "hold" else "speed" if mode == "speed" else "home" if mode == "home"
+            else "distance" if stop is not None else "measure" if measure else "duty")
     if kind != "duty" and source != measured:
         raise Refused(f"{kind}: source {measured} on axis {AXES[axis]} (the measured count; never silently)")
     # a speed run reads the board's wheel count in STATE and goes out as an MT measuring run: the board checks the
     # wheel's count at ARM and faults its loss (Codex bench15 r3 P1: a source-none ARM let a count lost before it read
     # as 0 rev/s); its fast steps are counted under the bench15 wheel_jump bit
     mt = kind != "duty" and source == "mt"
-    out = {"kth_measure": kind == "measure" and not mt,
+    # a homing goes out as a KTH measuring duty run on H (stop 0): the board takes either duty sign, its output from the
+    # host's loop (2026-12-03)
+    out = {"kth_measure": kind in ("measure", "home") and not mt,
            "stop_kth_turns": None if turns is None or mt else float(turns),
            "stop_turns": None if turns is None or not mt else float(turns),
            "stop_counts": counts, "measure": kind in ("measure", "speed") and mt, "source": "mt" if mt else None,
@@ -443,6 +450,45 @@ def _speed_fields(msg: dict, axis: int, cap) -> dict:
             "count_sign": int(cs)}
 
 
+def _home_fields(msg: dict) -> "bh.HomeSettings":
+    """A lift homing's settings (2026-12-03): ``home`` {down_sign, cap, ilim, rps, still_s, still_counts,
+    backoff_turns, bottom_a, kp, ki}, every one optional (the defaults in bench_home); ``count_sign`` the KTH count's
+    sign for a positive duty (+1 unless given). The cap and the current limit are the home's own: no duty or run_ilim
+    beside them (one source each; Codex home design P2)."""
+    hm = msg.get("home", {})
+    if hm is None:
+        hm = {}
+    if not isinstance(hm, dict):
+        raise Refused("home: an object {down_sign, cap, ilim, rps, still_s, still_counts, backoff_turns, bottom_a, "
+                      "kp, ki}")
+    names = {"down_sign": "down_sign", "cap": "cap", "ilim": "ilim_a", "rps": "rps", "still_s": "still_s",
+             "still_counts": "still_counts", "backoff_turns": "backoff_turns", "bottom_a": "bottom_a", "kp": "kp",
+             "ki": "ki"}
+    unknown = set(hm) - set(names)
+    if unknown:
+        raise Refused(f"home: unknown {sorted(unknown)}")
+    if msg.get("duty") is not None or msg.get("run_ilim") is not None:
+        raise Refused("home: its cap is home.cap and its current limit home.ilim (no duty or run_ilim)")
+    kw = {}
+    for key, name in names.items():
+        v = hm.get(key)
+        if v is None:
+            continue
+        if key in ("down_sign", "still_counts"):
+            if isinstance(v, bool) or not isinstance(v, int):
+                raise Refused(f"home.{key}: a whole number")
+        elif not _finite(v):
+            raise Refused(f"home.{key}: a finite number")
+        kw[name] = v if key in ("down_sign", "still_counts") else float(v)
+    cs = msg.get("count_sign", 1)
+    if isinstance(cs, bool) or cs not in (1, -1):
+        raise Refused("count_sign: 1 or -1")
+    try:
+        return bh.HomeSettings(count_sign=int(cs), **kw)
+    except ValueError as exc:
+        raise Refused(f"home: {exc}") from None
+
+
 def parse_run(msg: dict) -> Ask:
     """The web request checked as the CLI's arguments are (plan 3.1): types first, then bringup's own limits; the
     confirmations come only from the request's own booleans; ``synthetic`` and the product are never taken from it."""
@@ -491,7 +537,10 @@ def parse_run(msg: dict) -> Ask:
     large_confirm = msg.get("large_confirm")
     if large_confirm is not None and not isinstance(large_confirm, str):
         raise Refused("large_confirm: text")
-    duty = _num(msg, "duty", required=kind not in ("hold", "speed"))
+    home = _home_fields(msg) if kind == "home" else None
+    duty = _num(msg, "duty", required=kind not in ("hold", "speed", "home"))
+    if kind == "home":
+        duty = home.cap * home.down_sign  # the run's limit, on the way down (BENCH_SET's duty is a magnitude)
     if kind == "hold" and duty is None:
         duty = bringup.HOLD_DUTY_DEFAULT  # the hold's cap, as the CLI's main() fills it
     speed = None
@@ -505,11 +554,14 @@ def parse_run(msg: dict) -> Ask:
     run_ilim = _num(msg, "run_ilim", required=False)
     if kind == "hold" and run_ilim is not None:
         raise Refused("run_ilim: a hold's current limit is hold.ilim")
+    if kind == "home":
+        run_ilim = home.ilim_a
     if kind != "hold" and run_ilim is None:
         run_ilim = bl.RUN_ILIM_SPEED_DEFAULT if kind == "speed" else 0.0
     ns = argparse.Namespace(
         cmd="commission", axis=axis_name, duty=duty,
-        seconds=_num(msg, "seconds", required=True), window=window, bypass=",".join(host_names) or None,
+        seconds=(bh.SECONDS_DEFAULT if kind == "home" and msg.get("seconds") is None
+                 else _num(msg, "seconds", required=True)), window=window, bypass=",".join(host_names) or None,
         bench_bypass=",".join(mcu_names),  # "" = the bench defaults (every soft check off); never None: a BenchAsk
         checks_on=",".join(checks_on) or None,
         bench_duty_max=_num(msg, "bench_duty_max", required=False),
@@ -572,8 +624,8 @@ def parse_run(msg: dict) -> Ask:
                host_bypass=tuple(host_auto), ignore=int(bl.ignored_bits(tuple(host_auto), axis)),
                # the start ramp on a steering or lift duty run (user 2026-11-30); off only from 고급
                # the trapezoid on every duty run, never a hold (the firmware's control); 고급's time or 0
-               speed=speed, memo=_memo(msg),
-               ramp_s=0.0 if kind in ("hold", "speed") or ramp_off else bl.ramp_time_s(
+               speed=speed, memo=_memo(msg), home=home,
+               ramp_s=0.0 if kind in ("hold", "speed", "home") or ramp_off else bl.ramp_time_s(
                    run.duty, run.seconds, None if ramp_asked is None else float(ramp_asked)))
 
 
@@ -629,6 +681,7 @@ class Run:
     heat_rows: list = field(default_factory=list)  # bench14: this arming's STATEs, for the heat summary
     speed_ctl: object = None  # a speed run's controller (bench_speed.SpeedController), from its first command
     speed_lost_ns: int | None = None  # since when the run wheel's count has been lost or stale
+    home_ctl: object = None  # a homing's loop (bench_home.HomeController), from its first command
     # B2 (plan 4.4 decision 3)
     pairs: list = field(default_factory=list)  # (mcu_time_us, Mode, BenchState) of every pair while the run is on
     idents: list = field(default_factory=list)  # (boot_id, arm_gen) of each
@@ -805,6 +858,14 @@ class BenchConsole:
         r.idents.append((st.boot_id, st.arm_gen, bst.conn_gen, self.rx_conn))
         if r.arm_ident is not None and (st.boot_id, st.arm_gen) == r.arm_ident:
             r.last_pair = bs.pair_of(st, bst)  # this arming's last pair, kept across a reopening (verdict 1)
+            if (r.ask.kind == "home" and st.mode == Mode.ARMED and bst.run_id == r.run_id and bst.axis == r.ask.axis
+                    and (bst.drive & 0x3) == int(BenchDriveState.DRIVING)):
+                # the homing reads this run's driving pairs only: the KTH count while VALID and whole, the lift's
+                # current from the same pair's STATE (Codex home design P2)
+                ok = (bst.count_state == int(BenchCountState.VALID)
+                      and not int(bst.run_flags) & int(BenchRunFlag.UNCLEAN))
+                self._home_ctl(r).sample(st.mcu_time_us, bst.cumulative if ok else None,
+                                         abs(int(st.current_ma[r.ask.axis])) / 1000.0, received_ns / 1e9)
         if r.arm_written_ns is None and st.mode == Mode.DISARMED:
             r.pre_run_pair_t = st.mcu_time_us  # the last pair before the ARM (the entry window's zero base)
         if r.first_seq is not None and r.bench_start is None:
@@ -1034,7 +1095,7 @@ class BenchConsole:
         if f.kind in ("COMMISSION", "BENCH_HOLD") and f.generation != self.host.auth_epoch:
             return False
         if f.kind == "BENCH_HOLD" or (f.kind == "COMMISSION" and f.nonzero
-                                      and r.ask.kind in ("hold", "distance", "speed")):
+                                      and r.ask.kind in ("hold", "distance", "speed", "home")):
             # the one-shot first frame alone in 'first', the renewals in 'drive', none from T - HANDOVER on
             # (plan 4.4 decision 3; the CLI's gate, round 1 P1-1)
             if r.send_until_ns is not None and now >= r.send_until_ns:
@@ -1393,7 +1454,7 @@ class BenchConsole:
         r.drive_end_ns = now + int(r.ask.run.seconds * 1e9)  # T, fixed once (plan 4.4)
         r.send_until_ns = r.drive_end_ns - int(bringup.HANDOVER_S * 1e9)
         r.faults_at_drive = int(st.fault_flags)
-        if r.ask.kind in ("hold", "distance", "speed"):
+        if r.ask.kind in ("hold", "distance", "speed", "home"):
             self._send_first(r, now)  # a speed run's first command is classified too (Codex speed r1 P2)
         else:
             self._phase(r, "drive", now)
@@ -1408,6 +1469,8 @@ class BenchConsole:
             if r.record_errors != errors0:
                 self._enter_stop(r, "hold_settings_not_recorded", now)  # verdict 2 needs them: no HOLD without
                 return
+        if a.kind == "home":
+            self._emit(r, {"t": "home_settings", "run_id": r.run_id, **a.home.record()})
         echo_rx = self.host.state_rx_ns
         expires = min(now + self.host.cfg.cap_ms * 1_000_000, r.drive_end_ns)
         if a.kind == "hold":
@@ -1503,6 +1566,20 @@ class BenchConsole:
                 why = "speed_feedback_lost"  # the count gone for 0.3 s: the duty was held, now the run ends
             if why is not None:
                 self._enter_stop(r, why, now)
+                return
+        if a.kind == "home":
+            c = self._home_ctl(r)
+            self._speed_limit(r, c)
+            lost = c.stale(now / 1e9)
+            r.speed_lost_ns = (r.speed_lost_ns or now) if lost else None
+            why = c.fault
+            if why is None and r.speed_lost_ns is not None and now - r.speed_lost_ns >= int(0.3 * 1e9):
+                why = "home_feedback_lost"  # the lift's count gone for 0.3 s: the duty was held, now the run ends
+            if why is not None:
+                self._enter_stop(r, why, now)
+                return
+            if c.finished:
+                self._end(r, now)  # backed off and ramped down: the end zero
                 return
         v = self._window_out(r, self._driving(r, states))
         if a.kind in ("hold", "distance") and self._ended_by_board(r):
@@ -1603,8 +1680,33 @@ class BenchConsole:
         for st, rx in self._driving(r, states):
             c.sample(st.mcu_time_us, st.wheel_count_left if r.ask.axis == 0 else st.wheel_count_right, rx / 1e9)
 
+    @staticmethod
+    def _home_ctl(r: "Run"):
+        if r.home_ctl is None:
+            r.home_ctl = bh.HomeController(r.ask.home)
+        return r.home_ctl
+
     def _duty_now(self, r: "Run", now: int) -> int:
         """The duty this run sends now: its own on a trapezoid -- up, held, down to its last command (2026-11-30)."""
+        if r.ask.kind == "home":
+            # the homing's loop (2026-12-03): down, round through the smallest step, up, down to the end zero -- never
+            # 0 before it (a zero COMMISSION ends the run)
+            until = r.send_until_ns if r.send_until_ns is not None else now
+            c = self._home_ctl(r)
+            ok = not c.stale(now / 1e9)
+            duty = c.step(now / 1e9, (until - now) / 1e9, feedback_ok=ok)
+            cap_e4 = bsp.cap_e4(r.ask.home.cap)
+            e4 = max(-cap_e4, min(cap_e4, int(round(duty * 10000))))
+            e4 = e4 if e4 != 0 else c.dir
+            bst = self.host.bench_state
+            try:
+                self._emit(r, {"t": "home", "host_ns": now, "phase": c.phase, "count": c.count,
+                               "rps": None if c.ctl.rps is None else round(c.ctl.rps, 3), "duty": round(duty, 5),
+                               "duty_e4": e4, "feedback_ok": ok, "limited": c.limited,
+                               "evidence_age_ms": None if bst is None else bst.evidence_age_ms})
+            except RecordError:
+                pass  # the row is lost; the run's own record error is judged where every row is
+            return e4
         if r.ask.kind == "speed":
             # the speed loop's duty (2026-12-02), never 0 before the run's end zero: a zero COMMISSION ends the run
             until = r.send_until_ns if r.send_until_ns is not None else now
@@ -1993,6 +2095,13 @@ class BenchConsole:
                 stop_reason=br.get("stop_reason"), confirm=br.get("distance_confirm", 0),
                 run_flags=br.get("run_flags", 0), stop_counts=a.bench.stop_counts,
                 distance_ref=br.get("distance_ref", 0), cut_position=br.get("cut_position", 0))
+        if a.kind == "home":
+            # the origin is the count the lift rests at after the run, never the pressed bottom (Codex home design P2)
+            rest = out["rest"]
+            settled = rest is not None and rest.get("result") == "settled_at_100hz"
+            c = r.home_ctl
+            out["home"] = {**(bh.HomeController(a.home) if c is None else c).summary(
+                rest["cumulative"] if settled else None), "settings": a.home.record()}
         if a.kind == "measure" and br.get("confirmed"):
             out["measure"] = bs.measure_verdict(run_flags=br.get("run_flags", 0), distance_ref=br.get("distance_ref", 0),
                                                 cut_position=br.get("cut_position", 0))
@@ -2149,6 +2258,11 @@ class BenchConsole:
             out["speed"] = {"target_rps": a.speed["target_rps"],
                             "rps": None if c is None or c.rps is None else round(c.rps, 2),
                             "duty": None if c is None or not c.log else round(c.log[-1][2], 4)}
+        if a.kind == "home":
+            c = r.home_ctl
+            out["home"] = {"phase": None if c is None else c.phase, "count": None if c is None else c.count,
+                           "duty": None if c is None or not c.ctl.log else round(c.ctl.log[-1][2], 4),
+                           "limited": False if c is None else c.limited}
         p, bst = self.pair(), self.host.bench_state
         started = a.kind == "measure" or r.bench_start in ("accepted", "confirmed_by_result")
         own = (p is not None and bst is not None and r.arm_ident is not None and (p.boot_id, p.arm_gen) == r.arm_ident
