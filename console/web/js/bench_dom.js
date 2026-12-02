@@ -99,7 +99,8 @@ function buildPage() {
           el("select", { id: "bn-count-sign", "aria-label": "센서 방향" },
             // +1 first, the default (user 2026-11-30); an explicit order (an object puts "-1" after "1" anyway)
             ...["1", "-1"].map((v) => el("option", { value: v, text: T.countSign[v] }))),
-          el("span", { class: "chip warn", id: "bn-sign-warn", hidden: true, text: T.advice.signAgainstStrong }),
+          el("span", { class: "chip warn", id: "bn-sign-warn", hidden: true, text: T.advice.signAgainstStrong,
+            style: "white-space: normal" }), // the whole warning inside the narrow column (Codex P3)
           check("bn-same-setup", T.sameSetup),
           el("span", { class: "chip", id: "bn-range-mark", hidden: true })),
         el("div", { class: "hint", id: "bn-sign-hint", hidden: true, text: T.countSignHint }),
