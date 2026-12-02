@@ -334,20 +334,25 @@ def test_the_new_side_holds_its_smallest_step_until_the_board_shows_it():
     assert not h.side_pending and h.dir == 1
 
 
-def test_the_watch_end_needs_the_rest_spanned_in_board_time():
-    # Codex home r5-r7 P1: the pairs seen span the rest's observation in board time to within WATCH_GAP_S
-    def rest(last_ms, start_ms=0):
+def test_the_watch_end_needs_the_board_time_to_keep_up_with_the_rest():
+    # Codex home r5-r8 P1: from the rest's start (the newest pair then), the board time seen keeps up with the host
+    # time gone to within WATCH_GAP_S at the close
+    def rest(last_ms, close_s=0.6, burst_ms=0):
         h = bh.HomeController(bh.HomeSettings())
         h.bottom_count = 0
-        for ms in range(start_ms, last_ms + 1, 10):
-            h.watch(ms * 1000, True, disarmed=True)
-        h.watch_end(0.6)
+        for ms in range(0, burst_ms + 1, 10):  # a burst read at once before the rest begins
+            h.watch(ms * 1000, True)
+        h.rest_begin(10.0)
+        for ms in range(burst_ms + 10, last_ms + 1, 10):
+            h.watch(ms * 1000, True)
+        h.watch_end(10.0 + close_s)
         return h.continuity_lost
     assert not rest(560) and not rest(590)
     assert rest(540)  # the last 60 ms not seen (lost, or delivered after the close)
-    assert not rest(1150, start_ms=600)  # a latency that stays the same: the same span later on passes
+    assert rest(560, burst_ms=30)  # a 30 ms burst before the start: its newest pair is the start, 530 ms seen
+    assert not rest(620, burst_ms=30)
+    assert rest(590, close_s=0.70)  # the close itself late: the last pair 110 ms old
     g = bh.HomeController(bh.HomeSettings())
     g.bottom_count = 0
-    g.watch(0, True)  # no DISARMED pair at all
-    g.watch_end(0.6)
+    g.watch_end(1.0)  # no rest begun
     assert g.continuity_lost

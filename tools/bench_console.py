@@ -863,8 +863,7 @@ class BenchConsole:
                 # the origin's continuity watch on every pair of this arming on the lift's KTH -- driving, braking and
                 # resting -- with the gaps between them (Codex home r3 P1, r4 P1)
                 r.home_ctl.watch(st.mcu_time_us, bst.count_state == int(BenchCountState.VALID)
-                                 and not int(bst.run_flags) & int(BenchRunFlag.UNCLEAN) and bst.raw_angle != 0,
-                                 disarmed=st.mode == Mode.DISARMED)
+                                 and not int(bst.run_flags) & int(BenchRunFlag.UNCLEAN) and bst.raw_angle != 0)
             if r.ask.kind == "home" and st.mode == Mode.ARMED:
                 # the board's output on the lift, this arming's: the turn-round and the end wait for it -- none while
                 # this run's current limit holds it (the output is then not the request: Codex home r2 P2-1)
@@ -1961,10 +1960,12 @@ class BenchConsole:
             r.rest_closed = closed
             mt = r.ask.bench.source == bl.MT_SOURCE  # the MT rest observes 1.0 s (plan 4.5 A1c decision 9)
             r.rest_until_ns = now + int((bs.REST_OBSERVE_MT_S if mt else bringup.REST_OBSERVE_S) * 1e9)
+            if r.home_ctl is not None:
+                r.home_ctl.rest_begin(now / 1e9)  # the board-time start of the rest's watch (Codex home r8 P1)
             self._phase(r, "rest", now)
             return
         if r.home_ctl is not None and rest_done:
-            r.home_ctl.watch_end(bringup.REST_OBSERVE_S)  # the rest's end seen in board time (Codex home r5-r7 P1)
+            r.home_ctl.watch_end(now / 1e9)  # the rest's end kept up with in board time (Codex home r5-r8 P1)
         p = self.pair()
         if r.last_pair is not None and (p is None or r.arm_ident is None or (p.boot_id, p.arm_gen) != r.arm_ident):
             # the host's kept pair gone (a reopening) or of another arming: this arming's own last pair decides
