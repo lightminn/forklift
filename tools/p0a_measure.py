@@ -313,14 +313,15 @@ class FirstBiasMissing(RuntimeError):
 
 
 def gyro_rear_odometry(stamps, increments, steering, base_pose, command_zero, geometry, initial_pose, model, mount,
-                       seed: int, *, preroll: bool = False):
+                       seed: int, *, preroll: bool = False, info: dict | None = None):
     """Rear-axle odometry (N, 3) on the gyro heading, through the runner's sampler and heading_step, tick for tick.
     The sampler gets the logged body attitude every tick: a ``pose_delta`` model (gyro plan v5 A1) takes its rate from
     the attitude steps as the runner's does; an older model gets the Euler-yaw rate on the world z, as before.
 
     ``preroll`` replays the runner's warm-up (a gyro run holds its first control tick until the first standstill bias):
     standing at the record's first pose (wheels still, no command, its first measured steering) tick by tick until the
-    first bias, then the record, its stamps shifted by that wait. Without it the record must catch the bias itself."""
+    first bias, then the record, its stamps shifted by that wait. Without it the record must catch the bias itself.
+    ``info`` (a dict, optional) gets the standing wait and the first bias's stamp."""
     from forklift_core.localization import gyro as G
     from forklift_core.localization.slam_pose import IncrementalWheelOdometry
 
@@ -338,10 +339,12 @@ def gyro_rear_odometry(stamps, increments, steering, base_pose, command_zero, ge
             g_stamp, w_imu, g_seq = sampler.sample(stamps[0] + n / 120, (0.0, 0.0, 0.0), base_pose[0, 3:7])
             G.heading_step(state, model, stamp_s=g_stamp, seq=g_seq, raw_rate=G.vertical_rate(sampler.known, w_imu),
                            wheels_still=True, command_zero=True, dt=1 / 120, w_imu=w_imu, steering=steering[0])
-            if G.first_bias_late(state, g_stamp):
+            if G.first_bias_late(state, stamps[0] + n / 120):  # the tick's stamp, as the runner asks
                 raise FirstBiasMissing(f"no standstill bias in {G.FIRST_BIAS_LIMIT_S:.0f} s standing at the start")
             n += 1
         offset = n / 120
+    if info is not None:
+        info.update(preroll_s=offset, first_bias_s=state.get("first_bias_s"))
     for i in range(len(stamps)):
         g_stamp, w_imu, g_seq = sampler.sample(stamps[i] + offset, (0.0, 0.0, rates[i]), base_pose[i, 3:7])
         still = increments[i][0] == 0 and increments[i][1] == 0
@@ -351,7 +354,7 @@ def gyro_rear_odometry(stamps, increments, steering, base_pose, command_zero, ge
         if state["bias"] is None and i > 0 and not still:
             raise FirstBiasMissing(f"the truck moved at {stamps[i]:.3f} s before the first standstill bias "
                                    "(the runner holds it)")
-        if G.first_bias_late(state, g_stamp):
+        if G.first_bias_late(state, stamps[i] + offset):  # the tick's stamp, as the runner asks
             raise FirstBiasMissing(f"no standstill bias by {G.FIRST_BIAS_LIMIT_S:.0f} s "
                                    "(the runner ends the session there)")
         if dyaw is not None:

@@ -17,6 +17,10 @@ MODEL = ROOT / "config/gyro_model_d435i_static_20261023.yaml"
 SURVEYS = [f"vg2b/gyro_s{i}" for i in range(3)] + [f"vg2c/gyro_s{i}" for i in range(3, 6)]
 
 
+def ident(survey):
+    return {"record_sha256": survey.replace("/", "_").ljust(64, "0"), "nodes": 700, "mount": "carriage_low_measured"}
+
+
 SCREEN = {"rate_source": "pose_delta", "warm_up": "exponential", "warm_up_powered_s": 0.0}
 
 
@@ -26,13 +30,14 @@ def results(yaw_by_estimator: dict, *, seeds=range(2000, 2010), walk_zero=False,
     for e, f in yaw_by_estimator.items():
         for i, s in enumerate(SURVEYS):
             out.append({"format": S.FORMAT, "survey": f"/home/x/test_runs/{s}", "estimator": e, "walk_zero": walk_zero,
-                        "model_sha256": sha, "preroll": True,
+                        "model_sha256": sha, "preroll": True, **ident(s),
                         "screen_model": {**SCREEN, "bias_estimator": e,
                                          "random_walk_dps_rts": 0.0 if walk_zero else 0.004},
-                        "replays": [{"seed": n, "yaw_max_rad": f(i, n)} for n in seeds]})
+                        "replays": [{"seed": n, "ok": math.isfinite(f(i, n)), "yaw_max_rad": f(i, n)}
+                                    for n in seeds]})
     if steering:
-        out += [{"format": S.FORMAT, "survey": f"/home/x/test_runs/{s}", "estimator": "steering",
-                 "replays": [{"seed": None, "yaw_max_rad": 0.05}]} for s in SURVEYS]
+        out += [{"format": S.FORMAT, "survey": f"/home/x/test_runs/{s}", "estimator": "steering", **ident(s),
+                 "replays": [{"seed": None, "ok": True, "yaw_max_rad": 0.05}]} for s in SURVEYS]
     return out
 
 
@@ -91,11 +96,6 @@ def test_replays_on_different_models_or_settings_are_not_compared():
     b = results({"E3": const(0.2)}, sha="b" * 64, steering=False)
     with pytest.raises(ValueError, match="one model"):
         S.select(a + b)
-    c = results({"E3": const(0.2)}, steering=False)
-    for r in c:
-        r["preroll"] = False
-    with pytest.raises(ValueError, match="one model"):
-        S.select(a + c)
     d = results({"E3": const(0.2)}, steering=False)
     for r in d:
         r["screen_model"]["warm_up"] = "linear"
@@ -103,11 +103,47 @@ def test_replays_on_different_models_or_settings_are_not_compared():
         S.select(a + d)
 
 
+def test_replays_without_the_standing_warm_up_or_with_mislabelled_settings_are_refused():
+    def altered(fn):
+        rs = results({e: const(0.3) for e in S.ORDER})
+        for r in rs:
+            if r["estimator"] != "steering":
+                fn(r)
+        return rs
+
+    with pytest.raises(ValueError, match="preroll"):  # all four from the round-1 tool: equal, but not the A4 rule
+        S.select(altered(lambda r: r.pop("preroll")))
+    with pytest.raises(ValueError, match="model's estimator"):
+        S.select(altered(lambda r: r["screen_model"].update(bias_estimator="E0")
+                         if r["estimator"] == "E2" else None))
+    with pytest.raises(ValueError, match="walk_zero"):
+        S.select(altered(lambda r: r["screen_model"].update(random_walk_dps_rts=0.0)
+                         if r["estimator"] == "E1" else None))
+    with pytest.raises(ValueError, match="ok and the score"):  # a failed replay may not carry a finite score
+        S.select(altered(lambda r: r["replays"][0].update(ok=False) if r["estimator"] == "E3" else None))
+
+
+def test_one_grid_name_must_be_one_record():
+    rs = results({e: const(0.3) for e in S.ORDER})
+    moved = [dict(r, survey="/elsewhere/" + "/".join(Path(r["survey"]).parts[-2:])) if r["estimator"] == "E3" else r
+             for r in rs]
+    assert S.select(moved)["choice"] == "E0"  # the same record restored elsewhere is the same cell
+    for key, value in (("record_sha256", "f" * 64), ("nodes", 701), ("mount", "other")):
+        other = [dict(r, **{key: value}) if r["estimator"] == "E3" and r["survey"].endswith(SURVEYS[3]) else r
+                 for r in rs]
+        with pytest.raises(ValueError, match="different records"):
+            S.select(other)
+
+
 def test_the_walk_zero_sensitivity_and_steering_are_recorded_not_selected():
     rs = results({e: const(0.3 + 0.01 * k) for k, e in enumerate(S.ORDER)})
     rs += results({"E3": const(0.01)}, walk_zero=True, steering=False)
     r = S.select(rs)
     assert r["choice"] == "E0" and r["walk_zero_medians_rad"] == {"E3": pytest.approx(0.01)}
+    assert r["walk_zero_complete"] is False
+    full = results({e: const(0.3) for e in S.ORDER}) + results({e: const(0.2) for e in S.ORDER}, walk_zero=True,
+                                                                 steering=False)
+    assert S.select(full)["walk_zero_complete"] is True
     assert r["steering_median_rad"] == pytest.approx(0.05)
 
 
@@ -135,12 +171,16 @@ def test_node_rows_pair_within_half_a_step_and_refuse_otherwise():
 
 def test_a_record_with_a_gap_or_a_bad_value_is_refused_before_replay():
     n = 240
-    stamps = np.arange(n) / 120
+    stamps = np.arange(1, n + 1) / 120
     inputs = {"increments": np.zeros((n, 2)), "steering": np.zeros(n)}
     pose = np.zeros((n, 7))
     S.check_record(stamps, inputs, pose, np.ones(n, bool), "x")
     with pytest.raises(ValueError, match="1/120"):
-        S.check_record(np.delete(np.arange(n + 1) / 120, 100), inputs, pose, np.ones(n, bool), "x")
+        S.check_record(np.delete(np.arange(1, n + 2) / 120, 100), inputs, pose, np.ones(n, bool), "x")
+    with pytest.raises(ValueError, match="first tick"):  # a record cut after the start: the 60 s limit would be wrong
+        S.check_record(stamps + 61.0, inputs, pose, np.ones(n, bool), "x")
+    with pytest.raises(ValueError, match="not boolean"):
+        S.check_record(stamps, inputs, pose, np.array(["False"] * n), "x")
     bad = dict(inputs, steering=np.where(np.arange(n) == 5, np.nan, 0.0))
     with pytest.raises(ValueError, match="steering is not finite"):
         S.check_record(stamps, bad, pose, np.ones(n, bool), "x")

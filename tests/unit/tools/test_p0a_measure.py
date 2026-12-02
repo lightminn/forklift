@@ -397,6 +397,7 @@ def test_the_gyro_age_odometry_preroll_stands_for_the_first_bias_as_the_runner_d
             (0.0, 0.0, 0.0), model, np.eye(3))
     with pytest.raises(MODULE.FirstBiasMissing, match="moved"):
         MODULE.gyro_rear_odometry(*args, seed=0)
-    odom, updates = MODULE.gyro_rear_odometry(*args, seed=0, preroll=True)
-    assert updates >= 1
+    info = {}
+    odom, updates = MODULE.gyro_rear_odometry(*args, seed=0, preroll=True, info=info)
+    assert updates >= 1 and info["preroll_s"] > 0 and info["first_bias_s"] is not None
     assert abs(odom[-1, 2] - (yaw[-1] - yaw[np.argmax(~still) - 1])) < 1e-4

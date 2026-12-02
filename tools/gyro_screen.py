@@ -110,9 +110,14 @@ def errors(truth, odom, rows, tick_s: float = TICK_S) -> dict:
 
 
 def check_record(stamps, inputs, base_pose, command_zero, where) -> None:
-    """A record the replay can take tick for tick: every array one row per tick and finite, the ticks 1/120 s apart
-    (the replay's heading step integrates a fixed 1/120 s; a missing tick would halve a turn)."""
+    """A record the replay can take tick for tick: every array one row per tick and finite, the command flags booleans,
+    the first row the session's first tick (the 60 s first-bias limit counts from the session's start) and the ticks
+    1/120 s apart (the replay's heading step integrates a fixed 1/120 s; a missing tick would halve a turn)."""
     n = len(stamps)
+    if np.asarray(command_zero).dtype != bool:
+        raise ValueError(f"{where}: drive_command_zero is not boolean ({np.asarray(command_zero).dtype})")
+    if n < 1 or abs(float(stamps[0]) - TICK_S) > 1e-6:
+        raise ValueError(f"{where}: the first row is not the session's first tick ({stamps[0] if n else None} s)")
     arrays = {"increments": inputs["increments"], "steering": inputs["steering"], "base_pose_world": base_pose,
               "drive_command_zero": command_zero}
     for name, a in arrays.items():
@@ -139,18 +144,27 @@ def load_survey(survey: Path) -> dict:
     if "drive_command_zero" not in log:
         raise SystemExit(f"{survey}: no drive_command_zero (recorded before the gyro build)")
     base_pose = np.asarray(log["base_pose_world"], float)
-    check_record(stamps, inputs, base_pose, np.asarray(log["drive_command_zero"]), survey)
-    return {"stamps": stamps, "inputs": inputs, "base_pose": base_pose, "command_zero": log["drive_command_zero"],
+    command_zero = np.asarray(log["drive_command_zero"])
+    check_record(stamps, inputs, base_pose, command_zero, survey)
+    nodes_csv = survey / "readback" / "dump" / "nodes.csv"
+    digest = hashlib.sha256()  # what this replay read: the arrays and the node stamps
+    for a in (stamps, np.asarray(inputs["increments"], float), np.asarray(inputs["steering"], float), base_pose,
+              command_zero):
+        digest.update(np.ascontiguousarray(a).tobytes())
+    digest.update(nodes_csv.read_bytes())
+    return {"stamps": stamps, "inputs": inputs, "base_pose": base_pose, "command_zero": command_zero,
+            "record_sha256": digest.hexdigest(),
             "geometry": AckermannOdometryGeometry(g["wheelbase_m"], g["track_m"], g["wheel_radius_m"]),
             "truth": rear_truth(base_pose, float(g["rear_axle_x_in_base_m"])),
-            "rows": node_rows(read_nodes(survey / "readback" / "dump" / "nodes.csv"), stamps),
+            "rows": node_rows(read_nodes(nodes_csv), stamps),
             "mount": result["arguments"]["perception_mount"]}
 
 
 def replay(survey: Path, model_path: Path | None, estimator: str, seeds: list[int], walk_zero: bool) -> dict:
     data = load_survey(survey)
     rows, stamps, truth = data["rows"], data["stamps"], data["truth"]
-    head = {"format": FORMAT, "survey": str(survey), "estimator": estimator, "nodes": int(len(rows))}
+    head = {"format": FORMAT, "survey": str(survey), "estimator": estimator, "nodes": int(len(rows)),
+            "record_sha256": data["record_sha256"], "mount": data["mount"]}
     if estimator == "steering":
         odom = integrate_wheel_odometry_increments(stamps, data["inputs"]["increments"], data["inputs"]["steering"],
                                                    data["geometry"], initial_pose=tuple(truth[0]))
@@ -160,19 +174,20 @@ def replay(survey: Path, model_path: Path | None, estimator: str, seeds: list[in
     mount = gyro_mount_rotation(data["mount"])
     out = []
     for seed in seeds:
+        info = {}
         try:
             odom, updates = gyro_rear_odometry(stamps, data["inputs"]["increments"], data["inputs"]["steering"],
                                                data["base_pose"], data["command_zero"], data["geometry"], truth[0],
-                                               model, mount, seed, preroll=True)
+                                               model, mount, seed, preroll=True, info=info)
         except FirstBiasMissing as exc:  # 9.3 A4: no first bias -> +inf; anything else is an error, not a score
             out.append({"seed": seed, "ok": False, "reason": str(exc),
                         "position_max_m": math.inf, "yaw_max_rad": math.inf})
             continue
-        out.append({"seed": seed, "ok": True, "accepted_blocks": int(updates), **errors(truth, odom, rows)})
+        out.append({"seed": seed, "ok": True, "accepted_blocks": int(updates), **info, **errors(truth, odom, rows)})
     return {**head, "model": str(model_path), "model_sha256": sha, "walk_zero": walk_zero, "preroll": True,
             "screen_model": {k: getattr(model, k) for k in ("rate_source", "warm_up", "warm_up_powered_s",
                                                             "bias_estimator", "random_walk_dps_rts")},
-            "mount": data["mount"], "replays": out}
+            "replays": out}
 
 
 def median(values: list[float]) -> float:
@@ -188,10 +203,26 @@ def median(values: list[float]) -> float:
 
 def select(results: list[dict]) -> dict:
     """The 9.3 A4 rule over the main replays (random walk as modelled)."""
-    by, cells, models = {}, {}, set()
+    by, cells, models, records = {}, {}, set(), {}
     for r in results:
         if r.get("format") != FORMAT:
             raise ValueError(f"not a {FORMAT} replay")
+        name = survey_name(r["survey"])
+        ident = (r.get("record_sha256"), r.get("nodes"), r.get("mount"))
+        if ident[0] is None or records.setdefault(name, ident) != ident:
+            raise ValueError(f"{name}: replays of different records (or one without its record hash)")
+        if r["estimator"] != "steering":
+            sm = r["screen_model"]
+            if r.get("preroll") is not True:
+                raise ValueError(f"{r['estimator']} {name}: not replayed with the standing warm-up (preroll)")
+            if sm.get("bias_estimator") != r["estimator"]:
+                raise ValueError(f"{r['estimator']} {name}: the model's estimator is {sm.get('bias_estimator')}")
+            if bool(r.get("walk_zero")) != (sm.get("random_walk_dps_rts") == 0.0):
+                raise ValueError(f"{r['estimator']} {name}: walk_zero and the model's random walk disagree")
+        for x in r["replays"]:
+            finite = math.isfinite(x["yaw_max_rad"])
+            if x.get("ok") is not finite or (not finite and x["yaw_max_rad"] != math.inf):
+                raise ValueError(f"{r['estimator']} {name} seed {x['seed']}: ok and the score disagree")
         if r["estimator"] != "steering":
             models.add((r.get("model_sha256"), json.dumps({k: v for k, v in r["screen_model"].items()
                                                            if k not in ("bias_estimator", "random_walk_dps_rts")},
@@ -208,7 +239,8 @@ def select(results: list[dict]) -> dict:
     out = {"format": FORMAT, "medians_rad": medians, "replays": counts,
            "failed_first_bias": {e: sum(v == math.inf for v in by.get((e, False), [])) for e in ORDER},
            "steering_median_rad": median(by.get(("steering", False), [])),
-           "walk_zero_medians_rad": {e: median(by[(e, True)]) for e in ORDER if (e, True) in by}}
+           "walk_zero_medians_rad": {e: median(by[(e, True)]) for e in ORDER if (e, True) in by},
+           "records": {k: v[0] for k, v in sorted(records.items())}}
     grid = {(s, n) for s in SURVEYS for n in SEEDS}
     if len(models) != 1:
         raise ValueError(f"the gyro replays are not all on one model and screen setting: {sorted(map(str, models))}")
@@ -220,6 +252,8 @@ def select(results: list[dict]) -> dict:
             raise ValueError(f"{e} walk-zero: the replays are not exactly the six records x seeds 2000-2009")
     if cells.get(("steering", False), set()) != {(s, None) for s in SURVEYS}:
         raise ValueError("steering: not exactly one replay of each of the six records")
+    # recorded only: whether the walk-zero sensitivity covers the whole grid for all four (9.6's 486 replays)
+    out["walk_zero_complete"] = all(cells.get((e, True)) == grid for e in ORDER)
     if all(medians[e] == math.inf for e in ORDER):
         out.update(choice=None, reason="all four medians +inf: stop and report (no C registration)")
         return out
