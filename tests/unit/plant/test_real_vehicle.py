@@ -108,7 +108,7 @@ def test_effective_radius_per_side_overrides_the_nominal():
     {"encoder_jump_limit": {"rad_s": 21.3, "provenance": PROV}},  # one value for both: each side states its own
     {"encoder_jump_limit": {side: {"rad_s": 200.0, "provenance": PROV} for side in ("left", "right")}},  # gap < 2 ms
     {"encoder_jump_limit": {"left": {"rad_s": 21.3, "provenance": {**PROV, "measured": True}},
-                            "right": {"rad_s": 30.0, "provenance": PROV}}},  # unmeasured R not L's value
+                            "right": {"rad_s": 30.0, "provenance": PROV}}},  # unmeasured R not L's rate
 ])
 def test_malformed_configs_are_refused(bad):
     with pytest.raises(ValueError):
@@ -391,3 +391,17 @@ def test_the_encoder_jump_limit_is_in_the_calibration_id():
     up = {side: {"rad_s": 21.4, "provenance": PROV} for side in ("left", "right")}
     b = real_vehicle_from_mapping(mapping(encoder_jump_limit=up), CHASSIS)
     assert a.calibration_id != b.calibration_id
+
+
+def test_an_unmeasured_side_takes_the_measured_sides_motor_shaft_rate_on_its_own_counts():
+    """Codex encoder-limit r3: R unmeasured with a gear ratio of its own (60 against L's 80) copies L's motor-shaft
+    rate, so its wheel figure is larger; L's wheel figure on R's counts is refused (it would bound R at 203 rev/s)."""
+    counts = {"left": {"motor_counts_per_rev": 4096, "gear_ratio": 80.0, "provenance": PROV},
+              "right": {"motor_counts_per_rev": 4096, "gear_ratio": 60.0, "provenance": PROV}}
+    left = {"rad_s": 21.3, "provenance": {**PROV, "measured": True}}
+    ok = real_vehicle_from_mapping(mapping(wheel_counts=counts, encoder_jump_limit={
+        "left": left, "right": {"rad_s": 28.4, "provenance": PROV}}), CHASSIS)
+    assert ok.enc_jump_rad_s == 28.4  # the larger side: the firmware's common bound covers both
+    with pytest.raises(ValueError, match="motor-shaft rate"):
+        real_vehicle_from_mapping(mapping(wheel_counts=counts, encoder_jump_limit={
+            "left": left, "right": {"rad_s": 21.3, "provenance": PROV}}), CHASSIS)

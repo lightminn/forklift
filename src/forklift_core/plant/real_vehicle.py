@@ -232,10 +232,12 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
         prov[f"encoder_jump_limit.{side}"] = _provenance(e, f"encoder_jump_limit.{side}")
     jump = max(sides)  # the firmware holds one bound for both wheels: the larger side
     measured = [prov[f"encoder_jump_limit.{s}"]["measured"] for s in ("left", "right")]
-    if measured[0] != measured[1] and sides[0] != sides[1]:
-        # an unmeasured side takes the measured side's value (the user's decision 2026-12-02: R takes L's), so its
-        # S10 exception covers that copy and nothing else (Codex encoder-limit r2 P2-1)
-        raise ValueError("encoder_jump_limit: an unmeasured side must take the measured side's rad_s")
+    rates = [r * cpr for r, cpr in zip(sides, counts)]  # counts per wheel radian: the motor-shaft rate compared
+    if measured[0] != measured[1] and not math.isclose(rates[0], rates[1], rel_tol=0.005):
+        # an unmeasured side takes the measured side's motor-shaft rate (the user's decision 2026-12-02: R takes L's;
+        # its rad_s differs only by its own counts per wheel revolution), so its S10 exception covers that copy and
+        # nothing else (Codex encoder-limit r2 P2-1, r3); 0.5 % allows rad_s rounded to 0.1
+        raise ValueError("encoder_jump_limit: an unmeasured side must take the measured side's motor-shaft rate")
     if min(sides) <= rate:
         raise ValueError("encoder_jump_limit must be above wheel_rate_limit.rad_s (a commanded speed is no jump)")
     partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop,

@@ -24,7 +24,7 @@
 ## 반영
 
 - `config/real/vehicle.yaml` 의 `encoder_jump_limit.left`·`.right`(둘 다 21.3, 펌웨어는 큰 쪽 하나를 두 바퀴에 쓴다). L 은 `measured: true`, R 은 `measured: false`(L 값 적용, 사용자 판단). 운전 속도 상한 `wheel_rate_limit`(8 rad/s)은 그대로다.
-- S10 사전조건(C12)의 필수 provenance 에 두 항목을 넣었다. R 의 미측정은 `config/real/s10_preconditions.yaml` 의 `config_exceptions` 에 사용자 결정(`user-2026-12-02-encoder-limit-right-takes-left`)으로 적었다. R 을 재면 그 줄을 지운다. 측정하지 않은 쪽은 측정한 쪽의 값과 같아야 한다(로더가 거부): 이 예외는 L 값을 R 에 옮긴 경우만 덮는다.
+- S10 사전조건(C12)의 필수 provenance 에 두 항목을 넣었다. R 의 미측정은 `config/real/s10_preconditions.yaml` 의 `config_exceptions` 에 사용자 결정(`user-2026-12-02-encoder-limit-right-takes-left`)으로 적었다. R 을 재면 그 줄을 지운다. 측정하지 않은 쪽은 측정한 쪽의 모터축 카운트율(rad_s × 그쪽 바퀴 한 바퀴 카운트, 0.5 % 안)을 그대로 가져야 한다(로더가 거부): 이 예외는 L 값을 R 에 옮긴 경우만 덮고, 좌우 감속비가 달라지면 R 의 rad_s 는 그 비만큼 달라진다.
 - `tools/real_vehicle_header.py` 가 `FW_ENC_JUMP_RAD_S`·`FW_ENC_GAP_MAX_US` 를 만들고 `board_config.c` 가 쓴다(벤치 이미지 포함 모든 H743 이미지). 호스트 HIL 모델(`firmware/tools/mcu_model.c`)은 자기 설정(최대 10 rad/s 플랜트, 점프 15, 간격 약 31 ms)을 그대로 쓰므로 HIL 통과는 보드의 새 문턱을 검증하지 않는다.
 
 ## 보정 ID 전환
