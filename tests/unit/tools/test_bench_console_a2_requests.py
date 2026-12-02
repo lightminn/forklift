@@ -52,10 +52,11 @@ def test_the_host_encoder_bypass_on_a_wheel():
     assert FaultFlag(a.ignore) == FaultFlag.ENCODER_STUCK_L
     r = ask(**{**L, "axis": "R"}, bypass=["enc_stuck", "enc_polarity"])
     assert FaultFlag(r.ignore) == FaultFlag.ENCODER_STUCK_R | FaultFlag.ENCODER_POLARITY_R
-    # an MT measuring run takes it (the MT loss still faults); an MT hold or distance does not
+    # an MT measuring run takes it (the MT loss still faults); an MT hold or distance takes the stuck one only
     assert ask(**L, bypass=["enc_stuck"], measure=True, count_sign=1, source="mt").kind == "measure"
-    assert "encoder checks" in refused(**L, bypass=["enc_stuck"], stop={"counts": 500}, count_sign=1)
-    assert "encoder checks" in refused(**{**L, "seconds": 1.3, "duty": 0.15}, bypass=["enc_polarity"], mode="hold",
+    assert "polarity check" in refused(**L, bypass=["enc_polarity"], stop={"counts": 500}, count_sign=1)
+    assert ask(**L, bypass=["enc_stuck"], stop={"counts": 500}, count_sign=1).host_bypass == ("enc_stuck",)
+    assert "polarity check" in refused(**{**L, "seconds": 1.3, "duty": 0.15}, bypass=["enc_polarity"], mode="hold",
                                        count_sign=1,
                                        hold={"target": "here"})
 
