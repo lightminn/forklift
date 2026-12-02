@@ -13,6 +13,7 @@ from tools import t2_drift_judge as T2
 CB_SCENES = (("line_1_m", range(30, 35), 45), ("line_2_m", range(35, 40), 46), ("aisle_rack", range(40, 45), 47))
 CA_SEEDS, CA_SPARES = range(20, 28), (28, 29)
 LAYER = {"grid": {"cell_m": 0.05}, "permission": {"sensor_timeout_s": 0.5}}
+ARM_PORT = {"steer": 8800, "gyro": 8801}
 
 
 @pytest.fixture
@@ -24,29 +25,39 @@ def repo(tmp_path):
     return root
 
 
-def _args(arm, out, **over):
-    a = {"seed": 30, "layout": "scene", "bottom_deck_check": "structure", "layer_latency_budget": "config/b.yaml",
-         "obstacle_layer": f"config/layer_{arm}.yaml", "output": str(out / "run")}
+def _scene_file(scene):
+    return f"/snap/scenes/{scene}{'_side' if scene.startswith('line') else ''}.json"
+
+
+def _args(arm, out, scene, seed, **over):
+    a = {"seed": seed, "layout": "scene", "scene_file": _scene_file(scene), "bottom_deck_check": "structure",
+         "layer_latency_budget": "config/b.yaml", "obstacle_layer": f"config/layer_{arm}.yaml",
+         "output": str(out / "run"), "live_port": ARM_PORT[arm]}
     if arm == "gyro":
         a.update(odometry_heading="gyro", gyro_model="config/g.yaml")
     a.update(over)
     return a
 
 
-def cb_run(base, name, arm, *, position=0.05, loss=20.0, complete=True, reason=None, contact=False, inserted=True,
-           defaults=None, args=None, write=True):
+def cb_run(base, name, arm, scene, seed, *, position=0.05, loss=20.0, complete=True, reason=None, contact=False,
+           inserted=True, defaults=None, args=None, write=True, write_defaults=True):
     out = base / name
     (out / "run").mkdir(parents=True)
-    d = {"MODE": "slam", "SIDE": "on", "BOTTOM_DECK": "structure", "LAYER_BUDGET": "config/b.yaml",
-         "GYRO": "measured" if arm == "gyro" else "off", **(defaults or {})}
-    (out / "riib_defaults.txt").write_text(" ".join(f"{k}={v}" for k, v in d.items()) + "\n")
+    d = {"MODE": "slam", "NEAR": "on", "SIDE": "on", "BOTTOM_DECK": "structure", "LAYER_BUDGET": "config/b.yaml",
+         "SCENE_FILE": _scene_file(scene), "GYRO": "measured" if arm == "gyro" else "off", **(defaults or {})}
+    if arm == "gyro":
+        d.update(GYRO_MODEL="config/g.yaml", GYRO_MODEL_SHA256="a" * 64, GYRO_LAYER="config/layer_gyro.yaml")
+    if write_defaults:
+        (out / "riib_defaults.txt").write_text(" ".join(f"{k}={v}" for k, v in d.items())
+                                               + "\nSLAM=mapping (no bundle)\n")
     if not write:
         return out
     r = {"success": complete and reason is None, "phase": "complete" if complete and reason is None else "transport",
          "failure_reason": reason, "slam_summary": {"raw_position_max_m": position},
          "forbidden_pocket_contacts": [{"t": 1}] if contact else [],
-         "transitions": [{"to": "insert", "time_s": 50.0}] if inserted else [],
-         "arguments": {**_args(arm, out), **(args or {})}}
+         "transitions": ([{"to": "insert", "time_s": 50.0}] if inserted else [])
+         + ([{"to": "home_settle", "time_s": 240.0}] if complete and reason is None else []),
+         "arguments": {**_args(arm, out, scene, seed), **(args or {})}}
     if inserted and loss is not None:
         gap = (T2.NOMINAL_GAP_MM - loss) / 1000
         r["lateral_clearance_min_m"] = {"insert": {"left": gap, "right": gap + 0.01}}
@@ -54,48 +65,69 @@ def cb_run(base, name, arm, *, position=0.05, loss=20.0, complete=True, reason=N
     return out
 
 
-def ca_run(base, name, arm, *, position=0.05, yaw=0.02, paired=None, write=True, scene="factory", env=None,
-           tour="t" * 64):
+def ca_run(base, name, arm, scene, seed, *, position=0.05, yaw=0.02, paired=None, write=True, layout="factory",
+           env=None, tour="config/tour_factory.yaml", reason=None, write_result=True):
     out = base / name
     (out / "bundle").mkdir(parents=True)
     (out / "epoch_1" / "run").mkdir(parents=True)
-    e = {"ROOT": "/snap", "JOB": name, "PORT": "8800", "SEED": "20", "ENCODER_MODEL": "team_spec_quantized",
-         "GYRO": "measured" if arm == "gyro" else "off", **(env or {})}
+    e = {"ROOT": "/snap", "JOB": name, "CPU0": str(ARM_PORT[arm] - 8800), "PORT": str(ARM_PORT[arm]),
+         "SEED": str(seed), "ENCODER_MODEL": "team_spec_quantized", "GYRO": "measured" if arm == "gyro" else "off",
+         **(env or {})}
     (out / "env.sh").write_text("".join(f"{k}={v}\n" for k, v in e.items()))
-    (out / "epoch_1" / "run" / "result.json").write_text(json.dumps({"arguments": _args(arm, out / "epoch_1")}))
-    (out / "bundle" / "manifest.json").write_text(json.dumps({"run": {"arguments": {"layout": scene}}}))
+    (out / "probe.json").write_text(json.dumps({"tour": {"path": tour}}))
+    if write_result:
+        (out / "epoch_1" / "run" / "result.json").write_text(json.dumps(
+            {"failure_reason": reason, "arguments": _args(arm, out / "epoch_1", scene, seed, layout="factory",
+                                                          scene_file=None)}))
+    (out / "bundle" / "manifest.json").write_text(json.dumps({"run": {"arguments": {"layout": layout}}}))
     if write:
         (out / "survey_report.json").write_text(json.dumps({
-            "tour": {"ok": True}, "bundle_written": True, "coverage": {"ok": True, "tour_sha256": tour},
+            "tour": {"ok": True, "path": tour}, "bundle_written": True, "coverage": {"ok": True, "tour_sha256": "t" * 64},
             "world": {"nodes": 10, "paired": 10 if paired is None else paired, "position_max_m": position,
                       "yaw_max_rad": yaw}}))
     return out
 
 
-def _entry(scene, seed, spare, steer, gyro, external=None):
-    return {"scene": scene, "seed": seed, "spare": spare,
-            "attempts": [{"steer": str(steer), "gyro": str(gyro), "external": external or {}}]}
+def _attempt(kind, base, scene, seed, ks, kg, tag=""):
+    make = cb_run if kind == "cb" else ca_run
+    ext = {"steer": ks.pop("external", None), "gyro": kg.pop("external", None)}
+    name = f"{scene}_s{seed}{tag}"
+    return {"steer": str(make(base, f"st_{name}", "steer", scene, seed, **ks)),
+            "gyro": str(make(base, f"gy_{name}", "gyro", scene, seed, **kg)), "external": ext}
 
 
-def build(tmp_path, cb=None, ca=None, cb_spares=False, ca_spares=False):
-    """cb(scene, seed) / ca(seed) -> (steer kwargs, gyro kwargs); a None return leaves the pair's entry out."""
+def build(tmp_path, cb=None, ca=None, cb_spares=(), ca_spares=()):
+    """cb(scene, seed) / ca(seed) -> (steer kwargs, gyro kwargs); the spares listed are run too."""
     base = tmp_path / "runs"
     runs = {"format": J.FORMAT, "cb": [], "ca": []}
     for scene, seeds, spare in CB_SCENES:
-        for seed in [*seeds, *([spare] if cb_spares else [])]:
+        for seed in [*seeds, *([spare] if spare in cb_spares else [])]:
             ks, kg = (cb or (lambda s, n: ({}, {})))(scene, seed)
-            name = f"{scene}_s{seed}"
-            runs["cb"].append(_entry(scene, seed, seed == spare, cb_run(base, f"st_{name}", "steer", **ks),
-                                     cb_run(base, f"gy_{name}", "gyro", **kg)))
-    for seed in [*CA_SEEDS, *(CA_SPARES if ca_spares else ())]:
+            runs["cb"].append({"scene": scene, "seed": seed,
+                               "attempts": [_attempt("cb", base, scene, seed, dict(ks), dict(kg))]})
+    for seed in [*CA_SEEDS, *(n for n in CA_SPARES if n in ca_spares)]:
         ks, kg = (ca or (lambda n: ({}, {})))(seed)
-        runs["ca"].append(_entry("factory", seed, seed in CA_SPARES, ca_run(base, f"st_{seed}", "steer", **ks),
-                                 ca_run(base, f"gy_{seed}", "gyro", **kg)))
+        runs["ca"].append({"scene": "factory", "seed": seed,
+                           "attempts": [_attempt("ca", base, "factory", seed, dict(ks), dict(kg))]})
     return runs
+
+
+def rerun(tmp_path, runs, kind, scene, seed, ks=None, kg=None):
+    """A pair re-run (_r1, _r2 ...) appended to the row."""
+    row = next(e for e in runs[kind] if (e["scene"], e["seed"]) == (scene, seed))
+    tag = f"_r{len(row['attempts'])}"
+    row["attempts"].append(_attempt(kind, tmp_path / "runs", scene, seed, dict(ks or {}), dict(kg or {}), tag))
 
 
 def better(scene_or_seed, seed=None):
     return {"position": 0.08}, {"position": 0.04}
+
+
+def ca_better(seed):
+    return {"position": 0.08}, {"position": 0.04}
+
+
+# ---------------------------------------------------------------- the rules' arithmetic
 
 
 def test_the_sign_test_thresholds_are_9_5s():
@@ -110,26 +142,35 @@ def test_the_external_list_is_t2s_replaceable_list():
     assert set(J.EXTERNAL_REASONS) == set(T2.REPLACEABLE)
 
 
+def test_infinities_compare_without_nan():
+    assert J.diff_um(math.inf, math.inf) == math.inf and J.diff_um(0.001, math.inf) == -math.inf
+    assert J.median([math.inf, math.inf]) == math.inf and J.median([1.0, math.inf]) == math.inf
+    s = J.paired_sign([math.inf, math.inf, -2000.0])
+    assert (s["gyro_larger"], s["gyro_smaller"], s["ties"]) == (2, 1, 0)
+
+
+def test_one_mm_counts_and_under_it_is_a_tie():
+    assert J.diff_um(0.081, 0.080) == 1000.0 and J.diff_um(0.0809, 0.080) == 900.0
+    s = J.paired_sign([J.diff_um(0.081, 0.080), J.diff_um(0.0809, 0.080), J.diff_um(0.079, 0.080)])
+    assert (s["gyro_larger"], s["ties"], s["gyro_smaller"]) == (1, 1, 1)
+
+
+# ---------------------------------------------------------------- verdicts
+
+
 def test_a_gyro_that_is_better_everywhere_passes(tmp_path, repo):
-    r = J.judge(build(tmp_path, cb=better, ca=lambda n: ({"position": 0.08}, {"position": 0.04})), repo)
+    r = J.judge(build(tmp_path, cb=better, ca=ca_better), repo)
     assert r["items"] == {k: True for k in ("Ca1", "Ca2", "Ca3", "Cb1", "Cb2", "Cb3", "Cb4")}
     assert r["verdict"] == "자이로가 낫다"
+    assert r["cb"]["per_scene"]["aisle_rack"]["cb1"]["gyro_smaller"] == 5
+    assert {row["cycle_s"] for row in r["cb"]["runs"]} == {240.0}
 
 
 def test_no_joint_completion_is_undecidable_not_a_pass(tmp_path, repo):
-    # every steering run fails its mission: Cb2-Cb4 would pass on counts, Cb1 has no joint pair
-    runs = build(tmp_path, cb=lambda s, n: ({"reason": "transport_departure"}, {"position": 0.04}),
-                 ca=lambda n: ({"position": 0.08}, {"position": 0.04}))
+    runs = build(tmp_path, cb=lambda s, n: ({"reason": "transport_departure"}, {"position": 0.04}), ca=ca_better)
     r = J.judge(runs, repo)
     assert r["cb"]["items"]["Cb1"]["drop"]["pairs"] == 0 and r["items"]["Cb1"] is None
     assert r["items"]["Cb2"] and r["items"]["Cb4"] and r["verdict"] == "판정 불가"
-
-
-def test_infinities_compare_without_nan():
-    assert J._diff(math.inf, math.inf) == math.inf and J._diff(1.0, math.inf) == -math.inf
-    assert J.median([math.inf, math.inf]) == math.inf and J.median([1.0, math.inf]) == math.inf
-    s = J.paired_sign([math.inf, math.inf, -0.01], J.TIE_M)
-    assert (s["gyro_larger"], s["gyro_smaller"], s["ties"]) == (2, 1, 0)
 
 
 def test_eleven_of_fifteen_pairs_9_mm_worse_fails_the_insertion_item(tmp_path, repo):
@@ -138,7 +179,7 @@ def test_eleven_of_fifteen_pairs_9_mm_worse_fails_the_insertion_item(tmp_path, r
     def cb(scene, seed):
         return ({"position": 0.08, "loss": 20.0}, {"position": 0.04, "loss": 29.0 if next(k) < 11 else 15.0})
 
-    r = J.judge(build(tmp_path, cb=cb, ca=lambda n: ({"position": 0.08}, {"position": 0.04})), repo)
+    r = J.judge(build(tmp_path, cb=cb, ca=ca_better), repo)
     cb3 = r["cb"]["items"]["Cb3"]["drop"]
     assert cb3["median_diff_mm"] == pytest.approx(9.0) and cb3["gyro_max_mm"] <= cb3["steer_max_mm"] + 10
     assert r["items"]["Cb3"] is False and r["items"]["Cb1"] is True
@@ -153,7 +194,81 @@ def test_a_map_with_unpaired_nodes_is_not_comparable(tmp_path, repo):
     assert r["items"]["Ca3"] is False and ca["Ca1"]["drop"]["pairs"] == 5 and r["items"]["Ca1"] is None
 
 
-def test_a_pair_set_up_differently_is_a_set_up_error_not_judged(tmp_path, repo):
+def test_maps_better_transport_not_worse_is_survey_only(tmp_path, repo):
+    k = iter(range(15))
+
+    def cb(scene, seed):  # 8 gyro smaller, 7 larger: Cb1 fails, its reverse test does not show worse
+        return ({"position": 0.08}, {"position": 0.04}) if next(k) < 8 else ({"position": 0.04}, {"position": 0.08})
+
+    r = J.judge(build(tmp_path, cb=cb, ca=ca_better), repo)
+    assert r["items"]["Cb1"] is False and r["verdict"] == "조사 지도만 낫다"
+    k2 = iter(range(15))
+    r2 = J.judge(build(tmp_path / "w", cb=lambda s, n: ({"position": 0.08}, {"position": 0.04}) if next(k2) < 2
+                       else ({"position": 0.04}, {"position": 0.08}), ca=ca_better), repo)
+    assert r2["verdict"] == "나음이 보이지 않음(운반 위치 악화)"
+
+
+def test_a_both_arms_expected_refusal_is_a_tie_out_of_every_item(tmp_path, repo):
+    def cb(scene, seed):
+        if seed == 30:
+            return ({"reason": "not_pickable: shelf", "inserted": False},
+                    {"reason": "not_pickable: shelf", "inserted": False})
+        return better(scene, seed)
+
+    r = J.judge(build(tmp_path, cb=cb, ca=ca_better), repo)
+    assert r["cb"]["items"]["Cb3"]["drop"]["pairs"] == 14 and r["cb"]["items"]["Cb3"]["drop"]["not_inserted_gyro"] == 0
+    assert r["cb"]["items"]["expected_refusals"]["drop"] == {"steer": 1, "gyro": 1}
+
+
+def test_the_report_is_strict_json(tmp_path, repo):
+    runs = build(tmp_path, cb=lambda s, n: ({}, {"write": False}) if n == 30 else better(s, n), ca=ca_better)
+    rerun(tmp_path, runs, "cb", "line_1_m", 30, {}, {"write": False})
+    (tmp_path / "runs.json").write_text(json.dumps(runs))
+    assert J.main([str(tmp_path / "runs.json"), "--repo", str(repo), "--out", str(tmp_path / "j.json")]) == 0
+    json.loads((tmp_path / "j.json").read_text())
+
+
+# ---------------------------------------------------------------- the run list
+
+
+def test_a_run_list_short_of_a_main_pair_is_refused(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=ca_better)
+    runs["cb"] = [e for e in runs["cb"] if e["seed"] != 37]
+    with pytest.raises(J.RunListError, match="line_2_m seed 37"):
+        J.judge(runs, repo)
+
+
+def test_a_run_directory_used_twice_is_refused(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=ca_better)
+    runs["cb"][1]["attempts"][0]["gyro"] = runs["cb"][0]["attempts"][0]["gyro"]
+    with pytest.raises(J.RunListError, match="used twice"):
+        J.judge(runs, repo)
+
+
+def test_an_unregistered_pair_is_refused(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=ca_better)
+    runs["cb"].append({**runs["cb"][0], "seed": 48})
+    with pytest.raises(J.RunListError, match="not a registered pair"):
+        J.judge(runs, repo)
+
+
+@pytest.mark.parametrize("kind,arm_kwargs,match", [
+    ("cb", {"args": {"seed": 31}}, "ran seed 31"),
+    ("cb", {"defaults": {"SCENE_FILE": "/snap/scenes/line_2_m_side.json"}}, "ran scene line_2_m"),
+    ("ca", {"env": {"SEED": "21"}}, "ran seed 21"),
+    ("ca", {"layout": "hall"}, "mapped scene hall"),
+])
+def test_a_run_whose_own_record_names_another_pair_is_refused(tmp_path, repo, kind, arm_kwargs, match):
+    runs = build(tmp_path, cb=lambda s, n: ({}, arm_kwargs) if kind == "cb" and n == 30 else better(s, n),
+                 ca=lambda n: ({}, arm_kwargs) if kind == "ca" and n == 20 else ca_better(n))
+    with pytest.raises(J.RunListError, match=match):
+        J.judge(runs, repo)
+
+
+# ---------------------------------------------------------------- A0 set-up
+
+
+def test_a_pair_set_up_differently_is_re_run_while_re_runs_are_left(tmp_path, repo):
     def cb(scene, seed):
         if seed == 30:
             return {"defaults": {"BOTTOM_DECK": "off"}}, {}
@@ -161,19 +276,62 @@ def test_a_pair_set_up_differently_is_a_set_up_error_not_judged(tmp_path, repo):
             return {}, {"args": {"layer_latency_budget": "off"}}
         return better(scene, seed)
 
-    r = J.judge(build(tmp_path, cb=cb, ca=lambda n: ({"position": 0.08}, {"position": 0.04})), repo)
-    reasons = dict(r["cb"]["excluded"])
-    assert "riib_defaults BOTTOM_DECK" in reasons["line_1_m_s30"]
-    assert "argument layer_latency_budget" in reasons["line_1_m_s31"]
-    assert r["cb"]["judged_pairs"] == 13
+    runs = build(tmp_path, cb=cb, ca=ca_better)
+    r = J.judge(runs, repo)
+    assert r["verdict"] == "재실행 대기" and set(r["items"].values()) == {None}
+    assert r["cb"]["pending"] == ["line_1_m_s30: re-run the pair with the same seed (setup_error)",
+                                  "line_1_m_s31: re-run the pair with the same seed (setup_error)"]
+    rerun(tmp_path, runs, "cb", "line_1_m", 30, *better(None))
+    rerun(tmp_path, runs, "cb", "line_1_m", 31, *better(None))
+    r = J.judge(runs, repo)
+    assert r["verdict"] == "자이로가 낫다" and r["cb"]["reruns_left"] == 4 and r["cb"]["excluded"] == []
+
+
+@pytest.mark.parametrize("arm_kwargs,why", [
+    ({"defaults": {"NEAR": "off"}}, "NEAR=off"),
+    ({"args": {"near_tracking": True}}, "continuous near tracking"),
+    ({"write_defaults": False}, "riib_defaults.txt missing"),
+    ({"defaults": {"MODE": "truth"}}, "MODE=truth"),
+])
+def test_a0s_fixed_conditions_are_checked(tmp_path, repo, arm_kwargs, why):
+    runs = build(tmp_path, cb=lambda s, n: ({}, arm_kwargs) if n == 30 else better(s, n), ca=ca_better)
+    for _ in range(6):  # use up the cap on the same pair
+        rerun(tmp_path, runs, "cb", "line_1_m", 30, {}, arm_kwargs)
+    r = J.judge(runs, repo)
+    (label, reason), = r["cb"]["excluded"]
+    assert label == "line_1_m_s30" and why in reason and "no re-run left" in reason
 
 
 def test_a_layer_differing_beyond_its_age_table_is_a_set_up_error(tmp_path, repo):
     (repo / "config/layer_gyro.yaml").write_text(json.dumps({**LAYER, "grid": {"cell_m": 0.1},
                                                               "odometry_age": "config/age_gyro.json"}))
-    r = J.judge(build(tmp_path, cb=better, ca=lambda n: ({"position": 0.08}, {"position": 0.04})), repo)
-    assert all("obstacle layer" in why for _, why in r["cb"]["excluded"]) and r["cb"]["judged_pairs"] == 0
-    assert r["cb"]["excluded_over_cap"] and r["verdict"] == "판정 불가"
+    r = J.judge(build(tmp_path, cb=better, ca=ca_better), repo)
+    assert len(r["cb"]["pending"]) == 6 and r["verdict"] == "재실행 대기"  # the cap's six re-runs, in order
+    assert r["cb"]["pending"][0].startswith("line_1_m_s30") and r["cb"]["pending"][5].startswith("line_2_m_s35")
+    assert all("obstacle layer" in why for _, why in r["cb"]["excluded"]) and len(r["cb"]["excluded"]) == 9
+
+
+def test_a_survey_pair_on_different_tours_is_a_set_up_error(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=lambda n: ({"position": 0.08}, {"position": 0.04, "tour": "config/other.yaml"
+                                                                          if n == 20 else "config/tour_factory.yaml"}))
+    r = J.judge(runs, repo)
+    assert r["ca"]["pending"] == ["factory_s20: re-run the pair with the same seed (setup_error)"]
+
+
+def test_a_survey_pair_on_different_tours_without_a_map_is_still_a_set_up_error(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=lambda n: ({"write": False}, {"write": False, "tour": "config/other.yaml"})
+                 if n == 20 else ca_better(n))
+    r = J.judge(runs, repo)
+    assert r["ca"]["pending"] == ["factory_s20: re-run the pair with the same seed (setup_error)"]
+
+
+def test_the_arms_console_ports_may_differ(tmp_path, repo):
+    # the fixtures give each arm its own PORT / live_port / CPU0 / JOB: not a set-up difference
+    r = J.judge(build(tmp_path, cb=better, ca=ca_better), repo)
+    assert r["ca"]["excluded"] == [] and r["ca"]["pending"] == [] and r["ca"]["judged_pairs"] == 8
+
+
+# ---------------------------------------------------------------- external, spares, re-run cap
 
 
 def test_an_external_failure_is_replaced_by_the_scenes_spare(tmp_path, repo):
@@ -182,10 +340,30 @@ def test_an_external_failure_is_replaced_by_the_scenes_spare(tmp_path, repo):
             return {"reason": "plan_worker_dead"}, {}
         return better(scene, seed)
 
-    r = J.judge(build(tmp_path, cb=cb, ca=lambda n: ({"position": 0.08}, {"position": 0.04}), cb_spares=True), repo)
+    r = J.judge(build(tmp_path, cb=cb, ca=ca_better, cb_spares=(45, 46)), repo)
     assert r["cb"]["excluded"] == [] and r["cb"]["judged_pairs"] == 15 and r["cb"]["reruns_left"] == 5
-    assert any("spare run with no external main" in n for n in r["cb"]["notes"])  # line_2_m's and aisle's spares
+    assert any("line_2_m_s46: a spare run with no external main" in n for n in r["cb"]["notes"])
     assert r["verdict"] == "자이로가 낫다"
+
+
+def test_an_external_failure_whose_spare_has_not_run_waits_for_it(tmp_path, repo):
+    r = J.judge(build(tmp_path, cb=lambda s, n: ({"reason": "plan_worker_dead"}, {}) if n == 31 else better(s, n),
+                      ca=ca_better), repo)
+    assert r["verdict"] == "재실행 대기"
+    assert r["cb"]["pending"] == ["line_1_m_s31: external -- run spare seed 45 for it"]
+
+
+def test_an_external_flag_is_read_only_for_a_run_without_its_own_result(tmp_path, repo):
+    def cb(scene, seed):
+        if seed == 30:  # its own record says it failed the mission: that, not the flag, counts
+            return {"position": 0.08}, {"reason": "transport_departure", "external": "CANCELLED"}
+        if seed == 31:  # no result of its own: the flag counts
+            return {"position": 0.08}, {"write": False, "external": "NODE_FAIL"}
+        return better(scene, seed)
+
+    r = J.judge(build(tmp_path, cb=cb, ca=ca_better, cb_spares=(45,)), repo)
+    assert r["cb"]["items"]["Cb2"]["drop"]["complete_gyro"] == 14
+    assert any("line_1_m_s31: external ({'gyro': 'NODE_FAIL'})" in n for n in r["cb"]["notes"])
 
 
 def test_a_gyro_first_bias_timeout_is_the_gyros_failure_not_external(tmp_path, repo):
@@ -193,33 +371,59 @@ def test_a_gyro_first_bias_timeout_is_the_gyros_failure_not_external(tmp_path, r
         return ({"position": 0.08}, {"reason": "gyro_first_bias_timeout", "inserted": False} if seed < 33
                 else {"position": 0.04})
 
-    r = J.judge(build(tmp_path, cb=cb, ca=lambda n: ({"position": 0.08}, {"position": 0.04})), repo)
+    r = J.judge(build(tmp_path, cb=cb, ca=ca_better), repo)
     assert r["cb"]["excluded"] == [] and r["cb"]["items"]["Cb2"]["drop"]["complete_gyro"] == 12
     assert r["items"]["Cb2"] is False
 
 
-def test_more_external_pairs_than_spares_and_the_cap_is_undecidable(tmp_path, repo):
+def test_more_external_pairs_than_spares_are_excluded_and_past_the_cap_undecidable(tmp_path, repo):
     def cb(scene, seed):
         return ({}, {"reason": "Camera did not produce RGB"}) if seed in (30, 31, 35, 36) else better(scene, seed)
 
-    r = J.judge(build(tmp_path, cb=cb, ca=lambda n: ({"position": 0.08}, {"position": 0.04}), cb_spares=True), repo)
-    assert len(r["cb"]["excluded"]) == 2  # line_1_m and line_2_m each had one spare for two
-    cb_ext = r["cb"]["excluded"]
-    assert all(why == "external, no spare left" for _, why in cb_ext)
-    # a fourth unreplaced pair would exceed C-b's 3
-    runs = build(tmp_path / "b", cb=lambda s, n: ({}, {"reason": "Camera did not produce RGB"}) if n in (30, 31, 32, 33)
-                 else better(s, n), ca=lambda n: ({"position": 0.08}, {"position": 0.04}))
+    r = J.judge(build(tmp_path, cb=cb, ca=ca_better, cb_spares=(45, 46)), repo)
+    assert [x[1] for x in r["cb"]["excluded"]] == ["external, no spare left"] * 2  # one spare per scene for two
+    assert r["verdict"] == "자이로가 낫다"  # two excluded is within C-b's 3
+    runs = build(tmp_path / "b", cb=lambda s, n: ({}, {"reason": "Camera did not produce RGB"})
+                 if n in (30, 31, 32, 33) else better(s, n), ca=ca_better, cb_spares=(45,))
     r2 = J.judge(runs, repo)
-    assert r2["cb"]["excluded_over_cap"] and r2["verdict"] == "판정 불가"
+    assert len(r2["cb"]["excluded"]) == 3 and not r2["cb"]["excluded_over_cap"]
+    runs3 = build(tmp_path / "c", cb=lambda s, n: ({}, {"reason": "Camera did not produce RGB"})
+                  if n in (30, 31, 32, 33, 34) else better(s, n), ca=ca_better, cb_spares=(45,))
+    r3 = J.judge(runs3, repo)
+    assert r3["cb"]["excluded_over_cap"] and r3["verdict"] == "판정 불가"
 
 
-def test_reruns_beyond_the_cap_are_cut_in_registration_order(tmp_path, repo):
-    runs = build(tmp_path, cb=better, ca=lambda n: ({"position": 0.08}, {"position": 0.04}))
-    for e in runs["cb"][:4]:  # two re-runs each on the first four pairs: 8 > 6
-        e["attempts"] = e["attempts"] * 3
+def test_reruns_past_the_cap_are_cut_in_registration_order(tmp_path, repo):
+    runs = build(tmp_path, cb=lambda s, n: ({}, {"write_defaults": False}) if n in (30, 31, 32, 33) else better(s, n),
+                 ca=ca_better)
+    for seed in (30, 31, 32, 33):  # two re-runs each: 8 > 6; the fourth pair's are past the cap
+        rerun(tmp_path, runs, "cb", "line_1_m", seed, {}, {"write_defaults": False})
+        rerun(tmp_path, runs, "cb", "line_1_m", seed, *better(None))
     r = J.judge(runs, repo)
-    assert [x[0] for x in r["cb"]["excluded"]] == ["line_1_m_s33"]  # the first three use 6; the fourth is cut
-    assert r["cb"]["reruns_left"] == 0
+    assert [x[0] for x in r["cb"]["excluded"]] == ["line_1_m_s33"] and r["cb"]["reruns_left"] == 0
+    assert any("line_1_m_s33: 2 re-run(s) past the cap" in n for n in r["cb"]["notes"])
+
+
+def test_a_spare_swap_is_charged_at_its_main_pairs_place(tmp_path, repo):
+    # line_1_m_s30's spare swap comes before line_1_m_s31's re-runs, whichever ran first
+    runs = build(tmp_path, cb=lambda s, n: ({"reason": "plan_worker_dead"}, {}) if n == 30
+                 else ({}, {"write_defaults": False}) if n == 31 else better(s, n), ca=ca_better, cb_spares=(45,))
+    for _ in range(6):
+        rerun(tmp_path, runs, "cb", "line_1_m", 31, {}, {"write_defaults": False})
+    r = J.judge(runs, repo)
+    assert r["cb"]["excluded"][0][0] == "line_1_m_s31" and any("replaced by seed 45" in n for n in r["cb"]["notes"])
+
+
+# ---------------------------------------------------------------- unknown missing: (가) / (나)
+
+
+def test_an_unknown_missing_pair_is_re_run_once_first(tmp_path, repo):
+    runs = build(tmp_path, cb=lambda s, n: ({}, {"write": False}) if n == 37 else better(s, n), ca=ca_better)
+    r = J.judge(runs, repo)
+    assert r["cb"]["pending"] == ["line_2_m_s37: re-run the pair with the same seed (missing)"]
+    rerun(tmp_path, runs, "cb", "line_2_m", 37, {}, {"write": False})
+    r = J.judge(runs, repo)
+    assert r["cb"]["pending"] == [] and r["cb"]["excluded"][0][0] == "line_2_m_s37"
 
 
 def test_an_unknown_missing_run_gives_two_verdicts_and_their_difference_is_undecidable(tmp_path, repo):
@@ -234,7 +438,10 @@ def test_an_unknown_missing_run_gives_two_verdicts_and_their_difference_is_undec
             return {"position": 0.08}, {"write": False}
         return better(scene, seed)
 
-    r = J.judge(build(tmp_path, cb=cb, ca=lambda n: ({"position": 0.08}, {"position": 0.04})), repo)
+    runs = build(tmp_path, cb=cb, ca=ca_better)
+    for seed in (37, 38):
+        rerun(tmp_path, runs, "cb", "line_2_m", seed, {"position": 0.08}, {"write": False})
+    r = J.judge(runs, repo)
     cb1 = r["cb"]["items"]["Cb1"]
     assert cb1["drop"]["pairs"] == 8 and cb1["drop"]["pass"] is None  # (가): 8 joint pairs < 10
     assert cb1["fill"]["pairs"] == 10 and cb1["fill"]["gyro_larger"] == 3 and cb1["fill"]["pass"] is False
@@ -242,51 +449,76 @@ def test_an_unknown_missing_run_gives_two_verdicts_and_their_difference_is_undec
     assert sorted(x[0] for x in r["cb"]["excluded"]) == ["line_2_m_s37", "line_2_m_s38"]
 
 
-def test_maps_better_transport_not_worse_is_survey_only(tmp_path, repo):
+def test_a_missing_steering_position_is_a_gyro_loss_in_cb1(tmp_path, repo):
+    # 11 gyro wins of 15; one complete steering run without a position: (가) 10 of 14 (p > .05), (나) 10 of 15
     k = iter(range(15))
 
-    def cb(scene, seed):  # 8 gyro smaller, 7 larger: Cb1 fails, its reverse test does not show worse
-        return ({"position": 0.08}, {"position": 0.04}) if next(k) < 8 else ({"position": 0.04}, {"position": 0.08})
+    def cb(scene, seed):
+        i = next(k)
+        if i == 0:
+            return {"position": None}, {"position": 0.04}
+        return ({"position": 0.08}, {"position": 0.04}) if i <= 10 else ({"position": 0.04}, {"position": 0.08})
 
-    r = J.judge(build(tmp_path, cb=cb, ca=lambda n: ({"position": 0.08}, {"position": 0.04})), repo)
-    assert r["items"]["Cb1"] is False and r["verdict"] == "조사 지도만 낫다"
-    k2 = iter(range(15))
-    r2 = J.judge(build(tmp_path / "w", cb=lambda s, n: ({"position": 0.08}, {"position": 0.04}) if next(k2) < 2
-                       else ({"position": 0.04}, {"position": 0.08}),
-                       ca=lambda n: ({"position": 0.08}, {"position": 0.04})), repo)
-    assert r2["verdict"] == "나음이 보이지 않음(운반 위치 악화)"
+    runs = build(tmp_path, cb=cb, ca=ca_better)
+    rerun(tmp_path, runs, "cb", "line_1_m", 30, {"position": None}, {"position": 0.04})
+    r = J.judge(runs, repo)
+    cb1 = r["cb"]["items"]["Cb1"]
+    assert cb1["drop"]["pairs"] == 14 and cb1["fill"]["pairs"] == 15
+    assert cb1["fill"]["gyro_larger"] == 5 and cb1["fill"]["gyro_smaller"] == 10
+
+
+def test_cb3_fills_a_missing_steering_loss_as_an_infinite_difference(tmp_path, repo):
+    # one pair: steering inserted without a clearance record, the gyro did not insert at all
+    def cb(scene, seed):
+        if seed == 30:
+            return {"position": 0.08, "loss": None}, {"position": 0.04, "inserted": False, "reason": "dock_fail"}
+        return {"position": 0.08, "loss": 20.0}, {"position": 0.04, "loss": 21.0}
+
+    runs = build(tmp_path, cb=cb, ca=ca_better)
+    rerun(tmp_path, runs, "cb", "line_1_m", 30, {"position": 0.08, "loss": None},
+          {"position": 0.04, "inserted": False, "reason": "dock_fail"})
+    r = J.judge(runs, repo)
+    drop, fill = r["cb"]["items"]["Cb3"]["drop"], r["cb"]["items"]["Cb3"]["fill"]
+    assert drop["pairs"] == 14 and fill["pairs"] == 15  # joint in (나) though the gyro did not insert
+    assert fill["steer_max_mm"] == pytest.approx(20.0)  # the missing steering value stays out of its max
+    assert fill["not_inserted_gyro"] == 1 and fill["not_inserted_steer"] == 0 and fill["forbidden_gyro"] == 0
+
+
+def test_cb3_fills_a_missing_gyro_loss_as_infinite_and_a_contact(tmp_path, repo):
+    runs = build(tmp_path, cb=lambda s, n: ({"position": 0.08}, {"position": 0.04, "loss": None}) if n == 30
+                 else better(s, n), ca=ca_better)
+    rerun(tmp_path, runs, "cb", "line_1_m", 30, {"position": 0.08}, {"position": 0.04, "loss": None})
+    r = J.judge(runs, repo)
+    fill = r["cb"]["items"]["Cb3"]["fill"]
+    assert fill["gyro_max_mm"] == math.inf and fill["forbidden_gyro"] == 1 and fill["pass"] is False
+    assert r["cb"]["items"]["Cb3"]["drop"]["pass"] is True and r["items"]["Cb3"] is None
 
 
 def test_a_missing_gyro_survey_is_worst_in_ca2_and_a_missing_steering_one_best(tmp_path, repo):
     runs = build(tmp_path, cb=better, ca=lambda n: ({"position": 0.08}, {"position": 0.04, "write": n != 20}))
+    rerun(tmp_path, runs, "ca", "factory", 20, {"position": 0.08}, {"write": False})
     r = J.judge(runs, repo)
     ca2 = r["ca"]["items"]["Ca2"]
     assert ca2["fill"]["gyro_position_median_m"] == pytest.approx(0.04) and ca2["drop"]["pass"] is True
+    assert ca2["fill"]["gyro_yaw_median_rad"] == pytest.approx(0.02)
     assert r["ca"]["items"]["Ca3"]["fill"]["comparable_gyro"] == 7
-    assert r["ca"]["excluded"] == [["factory_s20", "unknown missing: gyro"]]
+    assert r["ca"]["excluded"][0][0] == "factory_s20"
 
 
-def test_a_both_arms_expected_refusal_is_a_tie_out_of_every_item(tmp_path, repo):
-    def cb(scene, seed):
-        if seed == 30:
-            return ({"reason": "not_pickable: shelf", "inserted": False},
-                    {"reason": "not_pickable: shelf", "inserted": False})
-        return better(scene, seed)
-
-    r = J.judge(build(tmp_path, cb=cb, ca=lambda n: ({"position": 0.08}, {"position": 0.04})), repo)
-    assert r["cb"]["items"]["Cb3"]["drop"]["pairs"] == 14 and r["cb"]["items"]["Cb3"]["drop"]["not_inserted_gyro"] == 0
-
-
-def test_the_report_is_strict_json(tmp_path, repo):
-    runs = build(tmp_path, cb=lambda s, n: ({}, {"write": False}) if n == 30 else better(s, n),
-                 ca=lambda n: ({"position": 0.08}, {"position": 0.04}))
-    (tmp_path / "runs.json").write_text(json.dumps(runs))
-    assert J.main([str(tmp_path / "runs.json"), "--repo", str(repo), "--out", str(tmp_path / "j.json")]) == 0
-    json.loads((tmp_path / "j.json").read_text())
-
-
-def test_a_survey_pair_on_different_tours_is_a_set_up_error(tmp_path, repo):
-    runs = build(tmp_path, cb=better, ca=lambda n: ({"position": 0.08}, {"position": 0.04, "tour": "u" * 64 if n == 20
-                                                                          else "t" * 64}))
+def test_a_missing_steering_survey_position_does_not_touch_ca2(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=lambda n: ({"position": None}, {"position": 0.04}) if n == 20
+                 else ca_better(n))
+    rerun(tmp_path, runs, "ca", "factory", 20, {"position": None}, {"position": 0.04})
     r = J.judge(runs, repo)
-    assert r["ca"]["excluded"] == [["factory_s20", "set-up error: tour file steer=" + "t" * 64 + " gyro=" + "u" * 64]]
+    ca = r["ca"]["items"]
+    assert ca["Ca1"]["drop"]["pairs"] == 7 and ca["Ca1"]["fill"]["gyro_larger"] == 1
+    assert ca["Ca2"]["pass"] is True and ca["Ca2"]["drop"]["gyro_position_median_m"] == pytest.approx(0.04)
+    assert ca["Ca3"]["pass"] is True
+
+
+def test_a_survey_without_a_report_but_its_own_recorded_failure_is_that_arms_failure(tmp_path, repo):
+    runs = build(tmp_path, cb=better, ca=lambda n: ({"position": 0.08}, {"write": False, "reason": "slam_gyro_fault"})
+                 if n == 20 else ca_better(n))
+    r = J.judge(runs, repo)
+    assert r["ca"]["pending"] == [] and r["ca"]["excluded"] == []
+    assert r["ca"]["items"]["Ca3"]["drop"]["comparable_gyro"] == 7
