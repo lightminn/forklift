@@ -406,7 +406,7 @@ export const BENCH_TEXT = {
     // MT (an incremental count, plan 4.5 decision 12): here and here ± N counts only
     targetsMt: { "": "목표(기본: 지금 자리)", here: "지금 자리 고정", rel: "지금 자리에서 ±N 카운트(모터축 카운트)" },
     value: "값",
-    cap: "출력 상한(손으로 잡는 시험은 0.08 이하: 이 보드는 위치 유지 전류 제한 전)",
+    cap: "출력 상한(손으로 잡으면 전류 제한 칸의 값에서 보드가 출력을 줄입니다)",
     kp: "세기(비례)",
     ki: "누적 보정(적분)",
     kd: "감쇠",
