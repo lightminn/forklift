@@ -148,7 +148,11 @@ export function homeResultLine(hm) {
     parts.push(`바닥 ${hm.bottom_s} s · 카운트 ${hm.bottom_count} · 바닥 구간 평균 ${hm.bottom_window_a} A`);
     // the soft bottom's judgement (lead 2026-12-03): the free speed it compared with and the share left then
     if (hm.bottom_rule === "slowed") {
-      parts.push(`자유 하강 ${hm.free_rps ?? "—"} rev/s · 판정 때 움직임 ${Math.round((hm.bottom_speed_ratio ?? 0) * 100)} %`);
+      const ref = hm.bottom_ref_rps !== undefined && hm.bottom_ref_rps !== null && hm.bottom_ref_rps !== hm.free_rps
+        ? `(기준 ${hm.bottom_ref_rps} rev/s)` : "";
+      parts.push(`자유 하강 ${hm.free_rps ?? "—"} rev/s · 판정 때 움직임 ${Math.round((hm.bottom_speed_ratio ?? 0) * 100)} %${ref}`
+        + (hm.bottom_window_counts !== undefined && hm.bottom_window_counts !== null
+          ? ` · 판정 창 카운트 폭 ${hm.bottom_window_counts}` : ""));
     }
     if (hm.travel_counts !== null && hm.travel_counts !== undefined) {
       // no free descent measured (judged by the standing rule), or an old record's count that never moved: already

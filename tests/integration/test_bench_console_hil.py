@@ -907,7 +907,7 @@ def _homing_by_time(monkeypatch):
 
     def at_bottom(self):
         w = self._window
-        if w and self.start_t is not None and w[-1][0] - self.start_t >= 0.5:
+        if w and self.start_t is not None and w[-1][0] / 1e6 - self.start_t >= 0.5:
             self.bottom_window_a = 0.0
             return True
         return False
@@ -934,9 +934,8 @@ def test_a_homing_finds_a_plastic_bottom_that_slows_the_lift_without_stopping_it
     h = res["home"]
     assert res["stop_reason"] == "end_zero" and h["outcome"] == "homed", (h, res.get("aborted"))
     assert h["bottom_rule"] == "slowed" and h["bottom_speed_ratio"] < 0.2 and h["bottom_window_a"] >= 1.0, h
-    # the count still moving at the bottom: past the old rule's 8 counts over the window (the ratio counts each
-    # step's motion past +-1 only, so the count moved at least this much)
-    assert h["bottom_speed_ratio"] * h["free_rps"] * 4096 * 0.6 > 8, h
+    # the count still moving at the bottom: past the old rule's 8 counts over the judgement's window
+    assert h["bottom_window_counts"] > 8, h
     assert h["travel_counts"] >= 350 and h["origin_count"] == res["rest"]["cumulative"], (h, res["rest"])
     assert h["backoff_counts"] >= 40, h
 

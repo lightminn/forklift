@@ -13,13 +13,15 @@ resistance, and the count goes on moving a little at the bottom): over at least 
 samples, the lift's mean current is at ``bottom_a`` or more or the board's current limit held at least half the
 window's pairs, and
 
-- "slowed", once a free descent is measured: the window's motion (every step's movement either way past the sensor's
-  +-1, so a reversal or a to-and-fro counts as motion) is under ``slow_ratio`` of the free speed. The free speed is
-  this run's own: the second fastest of the non-overlapping ``still_s`` blocks on the way down, each capped at
-  FREE_CAP of the asked speed (no single count or window sets it), and it counts once at FREE_FLOOR of the asked
-  speed or more;
-- "standing", without one (a start at the bottom, or a lift too slow at this cap): after the start's ``2 x still_s``
-  the count stays within STILL_COUNTS -- the old rule, so a slow start with its breakaway current is no bottom.
+- "slowed": the window's motion (the count's path through a +-1 backlash: the sensor's dither is no motion, a
+  reversal or a to-and-fro is) is under ``slow_ratio`` of the reference. The reference is this run's free descent:
+  the second fastest of the non-overlapping ``still_s`` blocks on the way down (each block's least-squares slope,
+  capped at FREE_CAP of the asked speed; no single count or block sets it), counted once at FREE_FLOOR of the asked
+  speed or more. If the cap never held that descent (the PI had room: the lift was still speeding up), the asked
+  speed if higher. Without two such blocks (pairs lost, a short approach), the asked speed once some window went
+  down at FREE_FLOOR of it and the cap has not yet held the output;
+- "standing", without a reference (a start at the bottom, a slow breakaway, a lift too slow at this cap): after
+  ``2 x still_s`` of board time from the first count, the count stays within STILL_COUNTS -- the old rule.
 
 A creep slower than the ratio with the current up is a bottom; a duty too low to draw current is not; a hand slowing
 the lift to under the ratio with the current up is read as a bottom too (the rule cannot tell a hand from the
@@ -30,7 +32,7 @@ current at the cap is not measured yet, so ``bottom_a`` starts low) and a field 
 The back-off's target is ``backoff`` counts up from the count at the judgement, whatever the lift pressed on after it
 in the turn-round; the origin is the measured rest after that back-off, its ramp and settling. How far the plastic was
 pressed at the judgement moves the origin by as much; with a very soft bottom the origin can sit below the first
-contact (model: softness 1,200 counts, the origin about 1,000 counts under it). Judging at the first slowing rather
+contact (model: softness 1,200 counts, the origin about 980 counts under it). Judging at the first slowing rather
 than at a full stall keeps that press small.
 
 Directions: ``down_sign`` is the duty sign that lowers the lift (not yet measured on H: a field, kept visible);
@@ -61,9 +63,11 @@ FREE_FLOOR = 0.25  # a free descent counts once it reaches this share of the ask
 FREE_CAP = 1.5  # no block counts faster than this share of the asked speed (a count's outlier: Codex soft r1 P2-2)
 LIMITED_SHARE = 0.5  # the board's current limit on at least this share of the window's pairs stands for the current
 STILL_COUNTS = 8  # without a free descent: at most this many counts over still_s (the old standing rule)
-STEP_NOISE = 1  # counts per step the motion measure lets pass (the sensor's +-1)
+COUNT_NOISE = 1  # counts the window's motion lets pass (the sensor's +-1)
+CAPPED_SHARE = 0.98  # a duty at this share of the cap or more, or the board's limit, is the cap holding the descent
 BOTTOM_A_DEFAULT = 0.3  # A: the lift's mean current over the still window at the bottom, at least (not measured)
 GAP_S = 0.05  # two samples further apart than this (board time) break the stand-still window
+GAP_US = 50_000  # the same in board microseconds (whole numbers: Codex soft r2 P3)
 CAP_MAX = 0.3
 ILIM_MAX_A = 5.0  # the overcurrent latch
 BACKOFF_TURNS_MAX = 10.0
@@ -71,6 +75,31 @@ SECONDS_MAX = 60.0
 DIRECTION_S = 0.3  # the start's direction watch (lead 2026-12-03)
 DIRECTION_COUNTS = 16  # counts against the way down in it: past a sensor's +-1 and a gear's backlash
 WATCH_GAP_S = 0.05  # the origin's continuity watch: the longest board-time gap between two pairs after the bottom
+
+
+def _backlash_path(xs: list, band: int) -> int:
+    """The path length of ``xs`` seen through a backlash of +-``band``: a follower moves only when a value leaves
+    the band about it, and then just to the band's edge."""
+    y, path = xs[0], 0
+    for x in xs[1:]:
+        if x > y + band:
+            path += x - band - y
+            y = x - band
+        elif x < y - band:
+            path += y - (x + band)
+            y = x + band
+    return path
+
+
+def _slope(samples: list) -> float:
+    """The least-squares slope of (t_us, count) samples, counts per second (the counts unwrapped from the first)."""
+    t0, c0 = samples[0]
+    xs = [(t - t0) / 1e6 for t, _c in samples]
+    ys = [bsp.counts_diff(c, c0) for _t, c in samples]
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    return 0.0 if sxx <= 0 else sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
 
 
 @dataclass
@@ -140,10 +169,18 @@ class HomeController:
     wrong_direction: bool = False  # the start's direction watch fired
     bottom_window_a: float | None = None  # the window's mean current at the judgement
     free_cps: float | None = None  # the free descent: the second fastest still_s block before the bottom (counts/s)
+    free_capped: bool = False  # that block's descent was held by the cap (or the board's limit), not by the PI
     bottom_rule: str | None = None  # "slowed" (under the ratio of the free descent) or "standing" (none measured)
-    bottom_ratio: float | None = None  # the window's motion over the free speed at the judgement ("slowed")
-    _blk: tuple | None = None  # the open block's (t_s, count): non-overlapping still_s stretches on the way down
-    _blocks: list = field(default_factory=list)  # their down speeds, each at most FREE_CAP of the asked (counts/s)
+    bottom_ref_cps: float | None = None  # the speed the "slowed" judgement compared with (counts/s)
+    bottom_ratio: float | None = None  # the window's motion over that speed at the judgement ("slowed")
+    bottom_window_counts: int | None = None  # the window's count range (largest minus smallest) at the judgement
+    _blk: list | None = None  # the open block's (t_us, count) samples: non-overlapping still_s stretches going down
+    _blk_capped: bool = False  # the cap held the output in the open block
+    _blocks: list = field(default_factory=list)  # (down speed, capped) per block, the speed at most FREE_CAP x asked
+    _duty_mag: float = 0.0  # the last step's output magnitude
+    _ever_capped: bool = False  # the cap (or the board's limit) held the output at some sample on the way down
+    _went_down: bool = False  # some still_s window on the way down went at FREE_FLOOR of the asked speed or more
+    _start_us: int | None = None  # the board time of the first valid count
     limited: bool = False  # the board's current limit held the output on the newest pair (BENCH_STATE bit 6)
     limit: float | None = None  # the duty the board gave then
     # the run axis's duty in this arming's newest STATE (e4; the core's taken command): the turn-round and the end wait
@@ -178,7 +215,7 @@ class HomeController:
         a = abs(float(current_a))  # every driving pair's current counts, a usable count or not (r1 P2-4)
         self.peak_current_a = a if self.peak_current_a is None else max(self.peak_current_a, a)
         if count is None or raw_zero:
-            self._window, self._blk = [], None
+            self._window, self._blk, self._blk_capped = [], None, False
             self.count_invalid = True
             if self.phase != "down":
                 self.continuity_lost = True  # an unusable or 0x0000 pair after the bottom (r2 P1-1)
@@ -187,27 +224,39 @@ class HomeController:
         self.ctl.sample(t_us, count, rx_s)
         self.count = int(count)
         if self.start_count is None:
-            self.start_count, self.start_t = self.count, t
+            self.start_count, self.start_t, self._start_us = self.count, t, int(t_us)
         down = self.s.down_sign * self.s.count_sign  # the count's sign going down
         if (self.phase == "down" and t - self.start_t <= DIRECTION_S
                 and down * bsp.counts_diff(self.count, self.start_count) < -DIRECTION_COUNTS):
             self.wrong_direction = True
-        if self._window and t - self._window[-1][0] > GAP_S:
-            self._window, self._blk = [], None
-        self._window.append((t, int(count), a, bool(limited)))
-        while len(self._window) > 2 and self._window[-1][0] - self._window[1][0] >= self.s.still_s:
+        tu = int(t_us)
+        if self._window and tu - self._window[-1][0] > GAP_US:
+            self._window, self._blk, self._blk_capped = [], None, False
+        self._window.append((tu, int(count), a, bool(limited)))
+        still_us = self._still_us
+        while len(self._window) > 2 and self._window[-1][0] - self._window[1][0] >= still_us:
             self._window.pop(0)  # keep the shortest stretch at least still_s long
         if self.phase == "down":
-            # the free descent from non-overlapping blocks, each capped, the second fastest taken: no one window
-            # and no one count sets it (Codex soft r1 P2-2)
+            # the free descent from non-overlapping blocks, each block's speed the least-squares slope of its samples
+            # (an outlier at its end moves it little: Codex soft r2 P2-3), capped at FREE_CAP of the asked speed,
+            # the second fastest taken (no one block sets it: r1 P2-2)
+            w = self._window
+            if (len(w) >= 2 and w[-1][0] - w[0][0] >= still_us and down * bsp.counts_diff(w[-1][1], w[0][1])
+                    >= FREE_FLOOR * self.s.rps * CPR * (w[-1][0] - w[0][0]) / 1e6):
+                self._went_down = True
+            capped = bool(limited) or self._duty_mag >= CAPPED_SHARE * self.s.cap
+            self._blk_capped = self._blk_capped or capped
+            self._ever_capped = self._ever_capped or capped
             if self._blk is None:
-                self._blk = (t, self.count)
-            elif t - self._blk[0] >= self.s.still_s:
-                v = down * bsp.counts_diff(self.count, self._blk[1]) / (t - self._blk[0])
-                self._blocks.append(min(v, FREE_CAP * self.s.rps * CPR))
-                self._blk = (t, self.count)
-                if len(self._blocks) >= 2:
-                    self.free_cps = sorted(self._blocks)[-2]
+                self._blk = [(tu, self.count)]
+            else:
+                self._blk.append((tu, self.count))
+                if tu - self._blk[0][0] >= still_us:
+                    v = down * _slope(self._blk)
+                    self._blocks.append((min(v, FREE_CAP * self.s.rps * CPR), self._blk_capped))
+                    self._blk, self._blk_capped = [(tu, self.count)], False
+                    if len(self._blocks) >= 2:
+                        self.free_cps, self.free_capped = sorted(self._blocks)[-2]
 
     def watch(self, t_us: int, usable: bool) -> None:
         """The origin's continuity watch, on every pair of the arming on the lift's KTH (driving, braking, resting):
@@ -240,35 +289,59 @@ class HomeController:
         return self._side_pending
 
     @property
+    def _still_us(self) -> int:
+        return int(round(self.s.still_s * 1e6))
+
+    @property
     def free_seen(self) -> bool:
         """A free descent measured: two blocks at FREE_FLOOR of the asked speed or more."""
         return self.free_cps is not None and self.free_cps >= FREE_FLOOR * self.s.rps * CPR
 
+    @property
+    def ref_cps(self) -> float | None:
+        """The speed a slowing is measured against: the free descent; when the cap did not hold it (the PI had room
+        and was still on its way up: a short approach), at least the asked speed -- the lift would have gone at it
+        (Codex soft r2 P2-2). Without a measured free descent, the asked speed if the cap has never held the output
+        on the way down and the lift has gone down at FREE_FLOOR of it over some window (a short approach, or pairs
+        lost before two blocks formed: r2 P2-2; a start against the bottom or a slow breakaway never went that fast:
+        r1 P2-1). Else None: the standing rule."""
+        if self.free_seen:
+            return self.free_cps if self.free_capped else max(self.free_cps, self.s.rps * CPR)
+        if self._went_down and not self._ever_capped:
+            return self.s.rps * CPR
+        return None
+
     def _at_bottom(self) -> bool:
         w = self._window
-        if len(w) < 2 or w[-1][0] - w[0][0] < self.s.still_s:
+        if len(w) < 2 or w[-1][0] - w[0][0] < self._still_us:
             return False
-        span = w[-1][0] - w[0][0]
+        span = (w[-1][0] - w[0][0]) / 1e6
         mean_a = sum(x[2] for x in w) / len(w)
         held = sum(1 for x in w if x[3]) >= LIMITED_SHARE * len(w)
         if not (mean_a >= self.s.bottom_a or held):
             return False
-        if self.free_seen:
-            # slowed: the window's motion -- every step's movement either way past the sensor's +-1, so a reversal or
-            # a to-and-fro is motion, not a slowing (Codex soft r1 P2-3) -- under the ratio of the free descent
-            path = sum(max(0, abs(bsp.counts_diff(b[1], a_[1])) - STEP_NOISE) for a_, b in zip(w, w[1:]))
-            ratio = path / span / self.free_cps
+        c0 = w[0][1]
+        rel = [bsp.counts_diff(x[1], c0) for x in w]
+        rng = max(rel) - min(rel)  # the window's count range (reported)
+        ref = self.ref_cps
+        if ref is not None:
+            # slowed: the window's motion -- the path of the count through a +-COUNT_NOISE backlash, so the sensor's
+            # dither is no motion, a slow steady descent keeps all but one count of its own (not a count off every
+            # step: Codex soft r2 P2-1), and a reversal or a to-and-fro adds its whole travel (r1 P2-3) -- under the
+            # ratio of the free descent
+            ratio = _backlash_path(rel, COUNT_NOISE) / span / ref
             if ratio < self.s.slow_ratio:
                 self.bottom_window_a, self.bottom_rule, self.bottom_ratio = mean_a, "slowed", ratio
+                self.bottom_ref_cps, self.bottom_window_counts = ref, rng
                 return True
             return False
-        # no free descent measured (a start at the bottom, or a lift too slow at this cap): the standing rule, after
-        # the start's acceleration (Codex soft r1 P2-1: a slow start with its breakaway current is no bottom)
-        if self.start_t is None or w[-1][0] - self.start_t < 2 * self.s.still_s:
+        # no free descent measured (a start at the bottom, or a lift too slow at this cap): the standing rule, 2 x
+        # still_s of board time after the first valid count (Codex soft r1 P2-1: a slow start with its breakaway
+        # current is no bottom; r2 P3: elapsed time, not time observed)
+        if self._start_us is None or w[-1][0] - self._start_us < 2 * self._still_us:
             return False
-        moved = max(abs(bsp.counts_diff(x[1], w[0][1])) for x in w)
-        if moved <= STILL_COUNTS:
-            self.bottom_window_a, self.bottom_rule = mean_a, "standing"
+        if max(abs(r) for r in rel) <= STILL_COUNTS:
+            self.bottom_window_a, self.bottom_rule, self.bottom_window_counts = mean_a, "standing", rng
             return True
         return False
 
@@ -340,7 +413,9 @@ class HomeController:
         if self.phase == "stop":
             remaining_s = 0.0
         self._out_dir = self.ctl.dir
-        return self.ctl.step(now_s, remaining_s, feedback_ok=feedback_ok)
+        d = self.ctl.step(now_s, remaining_s, feedback_ok=feedback_ok)
+        self._duty_mag = abs(d)
+        return d
 
     def summary(self, rest_count: int | None = None, clean_end: bool = True) -> dict:
         """The run's homing figures; ``rest_count`` the count the lift settled at after the run (None unconfirmed),
@@ -377,7 +452,11 @@ class HomeController:
                 # the free descent before the bottom (motor rev/s; None until two blocks), which rule judged the
                 # bottom, and the window's motion over the free speed then (lead 2026-12-03)
                 "free_rps": None if self.free_cps is None else round(self.free_cps / CPR, 3),
+                "free_capped": self.free_capped if self.free_cps is not None else None,
+                "free_seen": self.free_seen,
                 "bottom_rule": self.bottom_rule,
+                "bottom_ref_rps": None if self.bottom_ref_cps is None else round(self.bottom_ref_cps / CPR, 3),
+                "bottom_window_counts": self.bottom_window_counts,
                 "bottom_speed_ratio": None if self.bottom_ratio is None else round(self.bottom_ratio, 3),
                 "bottom_window_a": None if self.bottom_window_a is None else round(self.bottom_window_a, 3),
                 "bottom_s": None if self.bottom_s is None else round(self.bottom_s, 3),

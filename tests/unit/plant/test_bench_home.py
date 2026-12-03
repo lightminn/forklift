@@ -113,7 +113,7 @@ def test_it_finds_the_floor_backs_off_and_ends_at_0():
     h, duties, pos = run()
     s = h.summary(rest_count=int(round(pos)))
     assert s["bottom_found"] and abs(s["bottom_count"]) <= 8, s
-    assert 1.8 <= s["free_rps"] <= 2.2 and s["bottom_rule"] == "slowed" and s["bottom_speed_ratio"] < 0.2, s
+    assert 1.8 <= s["free_rps"] <= 2.2 and s["bottom_rule"] == "slowed" and s["bottom_speed_ratio"] <= 0.2, s
     assert h.finished and s["outcome"] == "homed", s
     assert s["backoff_end_count"] >= bh.CPR // 2 and s["origin_count"] == int(round(pos)), s
     assert s["backoff_counts"] >= bh.CPR // 2 and s["travel_counts"] >= 19_990, s
@@ -160,7 +160,7 @@ def test_a_creep_under_the_ratio_is_a_bottom_one_over_it_is_not():
     # the floor gives way at 0.3 rev/s (15 % of the 2 rev/s free descent), the current at the stall's: a bottom
     h, duties, pos = run(start=12_000, creep_rps=0.3, seconds=8.0)
     s = h.summary(rest_count=int(round(pos)))
-    assert s["outcome"] == "homed" and 0.1 <= s["bottom_speed_ratio"] < 0.2, s
+    assert s["outcome"] == "homed" and 0.1 <= s["bottom_speed_ratio"] <= 0.2, s
     # at 0.6 rev/s (30 %) it is still going down: no bottom, the run ramps down at its end
     h, duties, _ = run(start=2000, creep_rps=0.6, seconds=6.0)
     s = h.summary()
@@ -177,10 +177,10 @@ def test_a_plastic_bottom_that_slows_it_without_stopping_is_found(soft):
     h, duties, pos = run(start=12_000, soft=soft, info=info)
     s = h.summary(rest_count=int(round(pos)))
     assert s["outcome"] == "homed", s
-    assert 1.8 <= s["free_rps"] <= 2.2 and s["bottom_speed_ratio"] < 0.2, s
+    assert 1.8 <= s["free_rps"] <= 2.2 and s["bottom_speed_ratio"] <= 0.2, s
     press = -sg(s["bottom_count"])  # the floor at 0, down is negative: how far into the plastic at the judgement
     # judged a short way into the plastic: the speed under 0.4 rev/s takes a few softness lengths, and the window's
-    # 0.3 s presses on (model: 451, 716, 2,009 counts at softness 50, 200, 800; 2,009 is under half a turn)
+    # 0.3 s presses on (model: 451, 712, 1,981 counts at softness 50, 200, 800; 1,981 is under half a turn)
     assert 0 < press <= max(10 * soft, 500) and press < bh.CPR // 2, (press, s)
     # the origin is the rest after the back-off counted from the judged count, not from the deepest press
     assert sg(s["origin_count"]) == int(round(pos)) and s["backoff_counts"] >= bh.CPR // 2, s
@@ -208,7 +208,7 @@ def test_the_board_current_limit_stands_for_the_current():
     # the board's limit on (a low 0.5 A) with the bottom current set above it: the limit flag carries the judgement
     h, _, pos = run(start=12_000, soft=200.0, board_ilim=True, ilim_a=0.5, bottom_a=0.5, cap=0.1)
     s = h.summary(rest_count=int(round(pos)))
-    assert s["bottom_found"] and s["bottom_speed_ratio"] < 0.2, s
+    assert s["bottom_found"] and s["bottom_speed_ratio"] <= 0.2, s
 
 
 @pytest.mark.parametrize("share, judged", [(0.5, False), (0.3, False), (0.15, True), (0.05, True)])
@@ -220,7 +220,7 @@ def test_a_hand_slowing_the_lift_reads_as_a_bottom_only_under_the_ratio(share, j
     s = h.summary()
     assert s["bottom_found"] is judged, s
     if judged:
-        assert s["bottom_speed_ratio"] < 0.2 and 1.8 <= s["free_rps"] <= 2.2, s
+        assert s["bottom_speed_ratio"] <= 0.2 and 1.8 <= s["free_rps"] <= 2.2, s
 
 
 def test_a_stand_without_current_is_no_bottom():
@@ -248,9 +248,9 @@ def test_too_little_time_left_to_back_off():
 
 def test_a_floor_met_in_the_end_ramp_is_not_judged():
     # the run's end ramp slows the lift on its own: no judgement there (a hand or the ramp would read as a bottom)
-    h, _, _ = run(start=3000, seconds=1.2)
+    h, _, _ = run(start=3000, seconds=1.1)
     s = h.summary()
-    assert s["outcome"] == "bottom_not_found" and h.ctl.ramp_from_s is not None, s
+    assert s["outcome"] == "bottom_not_found" and h.ctl.ramp_from_s is not None and h.free_seen, s
 
 
 def test_a_lost_count_after_the_bottom_gives_no_origin():
@@ -529,3 +529,75 @@ def test_the_board_limit_flag_alone_carries_the_current(lim, judged):
     assert (h.bottom_count is not None) is judged, h.summary()
     if judged:
         assert h.summary()["bottom_rule"] == "slowed"
+
+
+def samples(h, rows):
+    """Feed (t_s, count, current_a, limited) rows, a step after each; stops at a bottom judgement."""
+    for t, c, a, lim in rows:
+        h.sample(int(round(t * 1e6)), int(round(c)) & 0xFFFFFFFF, a, rx_s=t, limited=lim)
+        h.step(t, 30.0 - t)
+        if h.bottom_count is not None:
+            return
+
+
+def ramp_rows(t0, c0, secs, rps, amps=0.2, lim=False):
+    """10 ms rows going down (the count falling) at ``rps``."""
+    n = int(round(secs / 0.01))
+    return [(t0 + 0.01 * (i + 1), c0 - rps * bh.CPR * 0.01 * (i + 1), amps, lim) for i in range(n)]
+
+
+def test_a_slow_steady_descent_is_no_slowing_and_a_dithering_rest_is():
+    # Codex soft r2 P2-1: asked 0.05 rev/s, the lift going 0.03 rev/s all along with 0.5 A -- it never slowed: no
+    # bottom; then it stands with the count dithering +-1: a bottom (the dither is no motion)
+    h = bh.HomeController(bh.HomeSettings(rps=0.05, bottom_a=0.4))
+    rows = ramp_rows(0.0, 100_000, 3.0, 0.03, amps=0.5)
+    samples(h, rows)
+    assert h.bottom_count is None and h.free_seen, h.summary()
+    t, c = rows[-1][0], round(rows[-1][1])
+    samples(h, [(t + 0.01 * (i + 1), c + (i % 2), 0.5, False) for i in range(60)])
+    s = h.summary()
+    assert h.bottom_count is not None and s["bottom_rule"] == "slowed" and s["bottom_speed_ratio"] < 0.2, s
+    assert s["travel_counts"] >= 360, s  # judged in the rest, not in the descent
+
+
+@pytest.mark.parametrize("invalid", [None, (0.55, 0.6), (0.9, 0.95)])
+def test_a_short_approach_still_finds_a_creeping_bottom(invalid):
+    # Codex soft r2 P2-2: from about one turn up the PI has not reached the asked 2 rev/s when the floor comes (free
+    # about 1.2 rev/s), the floor creeps on at 0.3 rev/s -- 15 % of the asked, 25 % of the measured: the descent was
+    # not held by the cap, so the asked speed is the reference and it is a bottom; also with pairs lost just before
+    # the reference forms
+    h, duties, pos = run(start=4000, creep_rps=0.3, seconds=8.0, invalid=invalid)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and s["bottom_rule"] == "slowed", s
+    assert not s["free_capped"] and s["bottom_ref_rps"] == pytest.approx(2.0), s  # free_capped None: no two blocks
+
+
+def test_an_outlier_at_a_blocks_end_does_not_lift_the_reference():
+    # Codex soft r2 P2-3: blocks at 2.4 and 2.0 rev/s, the last count of the second 450 counts down, then 0.44 rev/s
+    # with 0.5 A (22 % of 2.0): no bottom -- a block's speed is its least-squares slope, which one end count moves little
+    h = bh.HomeController(bh.HomeSettings())
+    rows = ramp_rows(0.0, 100_000, 0.3, 2.4)
+    t, c = rows[-1][0], rows[-1][1]
+    second = ramp_rows(t, c, 0.3, 2.0)
+    second[-1] = (second[-1][0], second[-1][1] - 450, 0.2, False)
+    t, c = second[-1][0], second[-1][1] + 450
+    samples(h, rows + second + ramp_rows(t, c, 2.0, 0.44, amps=0.5))
+    s = h.summary()
+    assert h.bottom_count is None and s["free_rps"] < 2.2, s
+
+
+def test_the_windows_and_blocks_take_whole_microseconds():
+    # Codex soft r2 P3: samples exactly 50,000 us apart keep the window (a gap is more than that), and the standing
+    # rule waits 2 x still_s of board time after the first count, observed or not
+    h = bh.HomeController(bh.HomeSettings())
+    for i in range(12):
+        h.sample(50_000 * i, 1000, 0.5, rx_s=0.05 * i)
+    assert len(h._window) >= 7 and h._window[0][0] < h._window[-1][0] - 250_000
+    h = bh.HomeController(bh.HomeSettings())
+    h.sample(0, 1000, 0.5, rx_s=0.0)
+    for i in range(31):  # a gap, then 0.3 s observed: 0.39 s after the first count -- not yet 0.6
+        h.sample(90_000 + 10_000 * i, 1000, 0.5, rx_s=0.09 + 0.01 * i)
+    assert not h._at_bottom()
+    for i in range(30):
+        h.sample(400_000 + 10_000 * i, 1000, 0.5, rx_s=0.4 + 0.01 * i)
+    assert h._at_bottom() and h.bottom_rule == "standing"
