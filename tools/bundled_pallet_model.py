@@ -265,6 +265,8 @@ def axle_to_tip_m(urdf: Path = CHASSIS_URDF) -> float:
 # position_tolerance_m 0.008 (mission/core.py, the tracker settings) and inserts from the pose it counts as arrived,
 # so the insertion may start that much short of the approach pose (Codex P8a-2b round 9 P2)
 APPROACH_ARRIVE_M = 0.008
+# and its yaw tolerance for the approach (0.03 rad is the return home's, 0.05 the observe's)
+APPROACH_ARRIVE_YAW_RAD = 0.02
 
 
 def approach_gap_m() -> float:
@@ -570,8 +572,9 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         # far way: tips stopped past the target, an axle stopped short of it (round 7 P2-1)
         # and over the whole gated insertion (round 8 P2): the gate holds on every send from the approach pose,
         # the tips the approach gap in front of the face and the axle that much farther behind it
-        to_face_d = (max(insertion + face_err, gap0) if error_reference == "fork_tip"
-                     else max(axle_l - insertion + face_err, axle_l + gap0))
+        # the along error moves the start with the face as it moves the stop (round 10 P2-2): a face farther than
+        # registered is farther from the approach pose too
+        to_face_d = (max(insertion, gap0) if error_reference == "fork_tip" else axle_l + gap0) + face_err
         terms = {**{k: errors[k] for k in lateral_keys},
                  "to_face_m": to_face_d * math.tan(math.radians(yaw_meas)),
                  "yaw_m": lever * math.tan(math.radians(yaw_meas))}
@@ -582,6 +585,21 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
             budget.update(place_lateral_tol_m=left, feasible=True)
         else:
             budget.update(place_lateral_tol_m=None, feasible=False, shortfall_m=-left)
+        # the insertion's start (round 10 P2-1): the tracker counts a pose within its tolerances as arrived and P5b's
+        # first insertion send judges that actual pose with lateral_fits; report the arrival yaw the budget leaves
+        # there -- the rear axle, SLAM lateral plus the tracker's position tolerance, axle + start gap + along error
+        # from the face -- so a tolerance that alone would not pass shows before the run (information, not ready)
+        d_start = axle_l + gap0 + face_err
+        start = {"distance_m": round(d_start, 6), "tracker_position_tol_m": APPROACH_ARRIVE_M,
+                 "tracker_yaw_tol_rad": APPROACH_ARRIVE_YAW_RAD}
+        if errors.get("slam_lateral_m") is None:
+            start["missing"] = ["slam_lateral_m"]
+        else:
+            room = (clearance - errors["slam_lateral_m"] - APPROACH_ARRIVE_M - max(left, 0.0))
+            yaw_room = math.atan(room / (d_start + lever)) - math.radians(place_yaw_deg) if room > 0 else None
+            start.update(arrival_yaw_room_rad=None if yaw_room is None else round(yaw_room, 6),
+                         tracker_tolerance_fits=yaw_room is not None and yaw_room >= APPROACH_ARRIVE_YAW_RAD)
+        budget["start_check"] = start
     structure = structure_precheck(spec, m["side_faces"]["value"], entry_face)
     not_ready = [f"{k} {spec[k]['provenance']}" for k in ("entry_height_m", "deck_outline_m")
                  if spec[k]["provenance"] != "measured"]

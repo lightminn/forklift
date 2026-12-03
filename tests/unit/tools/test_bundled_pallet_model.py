@@ -702,7 +702,8 @@ def test_the_distance_to_the_front_face_takes_the_error_along_the_insertion():
                    axle_to_tip=1.29, error_reference="rear_axle", **OP)["budget"]
     # the axle starts the insertion 1.29 + 0.10 m (the approach gap) behind the face and the gate holds on every
     # insertion send from there (round 8 P2): the farther of that and the stop's 1.13 m
-    assert axle["terms_m"]["to_face_m"] == pytest.approx((1.29 + 0.10 + 0.008) * math.tan(math.radians(3.0)),
+    # ... and the 20 mm along error on the start too: a face that far off moves the start with it (round 10 P2-2)
+    assert axle["terms_m"]["to_face_m"] == pytest.approx((1.29 + 0.10 + 0.008 + 0.02) * math.tan(math.radians(3.0)),
                                                           abs=1e-6)
 
 
@@ -748,3 +749,45 @@ def test_the_arrival_tolerance_is_the_mission_cores_tracker_tolerance():
     with open(core.__file__, encoding="utf-8") as f:
         src = f.read()
     assert f'0.03 if name == "observe" else {B.APPROACH_ARRIVE_M}' in " ".join(src.split())
+
+
+def test_the_insertion_start_moves_with_the_placement_along_the_insertion():
+    """Codex P8a-2b round 10 P2-2: a face 20 mm farther than registered puts the start 20 mm farther from it too.
+    At 0.5 deg an m_eff of 14.2 mm holds the 1.398 m start (14.15 mm) but not the 1.418 m one (14.32 mm)."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.5, "stop_m": 0.0,
+              "slam_along_m": 0.0}
+    kw = dict(errors=errors, place_yaw_deg=0.0, axle_to_tip=1.29, error_reference="rear_axle", **OP)
+    far = B.build(measured(fork_trial=_trial_with_m(16.2)), place_along_m=0.02, **kw)["budget"]
+    assert far["to_face_distance_m"] == pytest.approx(1.418) and far["feasible"] is False
+    assert B.build(measured(fork_trial=_trial_with_m(16.2)), place_along_m=0.0, **kw)["budget"]["feasible"] is True
+
+
+def test_the_start_check_reports_whether_the_trackers_arrival_tolerance_fits():
+    """Codex P8a-2b round 10 P2-1: the approach tracker counts a pose within 8 mm and 0.02 rad as arrived; P5b's
+    first insertion send judges that actual pose with lateral_fits. The tool reports the arrival yaw the budget leaves
+    there, so the team sees before the run whether the tracker's tolerance alone would pass."""
+    errors = {"slam_lateral_m": 0.002, "tracking_lateral_m": 0.0, "heading_deg": 0.5, "stop_m": 0.0,
+              "slam_along_m": 0.0}
+    out = B.build(measured(fork_trial=_trial_with_m(54.0, depth_line_mm=221.0)), errors=errors, place_yaw_deg=0.0,
+                  place_along_m=0.0, axle_to_tip=1.29, error_reference="rear_axle", **OP)
+    b = out["budget"]
+    sc = b["start_check"]
+    assert sc["tracker_position_tol_m"] == 0.008 and sc["tracker_yaw_tol_rad"] == 0.02
+    d = 1.29 + 0.10 + 0.008
+    room = 0.052 - 0.002 - 0.008 - b["place_lateral_tol_m"]
+    lever = b["lever_m"]
+    assert sc["distance_m"] == pytest.approx(d)
+    assert sc["arrival_yaw_room_rad"] == pytest.approx(math.atan(room / (d + lever)), abs=1e-6)
+    assert sc["tracker_tolerance_fits"] is (sc["arrival_yaw_room_rad"] >= 0.02)
+    no_slam = B.build(measured(fork_trial=_trial_with_m(54.0, depth_line_mm=221.0)),
+                      errors={k: v for k, v in errors.items() if k != "slam_lateral_m"}, place_yaw_deg=0.0,
+                      place_along_m=0.0, **OP)["budget"]
+    assert no_slam["start_check"]["missing"] == ["slam_lateral_m"]
+
+
+def test_the_arrival_yaw_tolerance_is_the_mission_cores_approach_tracker_tolerance():
+    import forklift_core.mission.core as core
+
+    with open(core.__file__, encoding="utf-8") as f:
+        src = " ".join(f.read().split())
+    assert f'else 0.03 if name == "return_home" else {B.APPROACH_ARRIVE_YAW_RAD}' in src
