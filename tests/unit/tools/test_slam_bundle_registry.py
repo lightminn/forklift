@@ -702,3 +702,26 @@ def test_the_header_checked_is_the_header_of_the_bytes_hashed(tmp_path, adapter_
     monkeypatch.setattr(reg, "_header", lambda path: good if path.name == "survey.jsonl" else {})
     with pytest.raises(ValueError, match="another chassis URDF"):
         reg.main(argv)
+
+
+def test_the_marker_and_the_urdf_are_each_judged_on_one_read(tmp_path, adapter_frames, monkeypatch):
+    """Codex code re-review 3 P2: the .ok's hash and what it names, and the URDF's rear offset and its hash, each come
+    from one read -- a file replaced between two reads cannot pair one version's hash with another's content."""
+    import forklift_core.live.real_run as rr
+
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    real_sha, real_ref = reg.sha256, rr.chassis_reference
+    seen = []
+
+    def sha(path):
+        assert not str(path).endswith((".ok", ".urdf")), path  # hashed from the bytes already read
+        return real_sha(path)
+
+    def ref(urdf):
+        seen.append(urdf)
+        return real_ref(urdf)
+
+    monkeypatch.setattr(reg, "sha256", sha)
+    monkeypatch.setattr(rr, "chassis_reference", ref)
+    assert reg.main(argv) == 0
+    assert seen and all(isinstance(u, bytes) for u in seen)

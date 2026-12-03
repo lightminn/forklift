@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 from collections import Counter
+from itertools import pairwise
 from pathlib import Path
 
 SUMMARY = "survey_scan_summary/1"
@@ -40,6 +41,16 @@ def _canon(d) -> str:
     return json.dumps(d, sort_keys=True, separators=(",", ":"))
 
 
+def window_gaps(start, end, recvs, gap_ns: int) -> int:
+    """The stretches longer than ``gap_ns`` with no receipt inside ``[start, end]`` (an open end: to the last receipt),
+    on the sorted times; none without a start."""
+    if start is None:
+        return 0
+    hi = end if end is not None else max([start, *recvs])
+    times = [start, *sorted(r for r in recvs if start <= r <= hi), hi]
+    return sum(1 for a, b in pairwise(times) if b - a > gap_ns)
+
+
 def _ns(v):
     return int(v) if isinstance(v, int) and not isinstance(v, bool) else None
 
@@ -54,8 +65,10 @@ def scan_summary(records, lidar_cfg) -> dict:
 
     ``recv_gaps`` counts each stretch past ``SCAN_GAP_NS`` without a scan inside a record's survey window -- from its
     ``survey_start`` to the first scan, between scans, and from the last scan to its ``survey_end`` (a lidar that went
-    quiet before the end opens no generation, no frame follows it; Codex code re-review P2). The generation opens on the
-    receipt gap alone, as the operating source opens it, and so also between a main record and its supplement."""
+    quiet before the end opens no generation, no frame follows it; Codex code re-review P2) -- on the times sorted, not
+    on the rows' order: the bridge reads the button's time and a scan's receipt each before the record's lock, so a
+    scan received just after the button can be written before its row (Codex code re-review 3 P2). The generation opens
+    on the receipt gap alone, as the operating source opens it, and so also between a main record and its supplement."""
     from forklift_core.live.real_sources import SCAN_GAP_NS
     from forklift_core.localization.slam_real_scan import from_feed
     from forklift_core.sensors.lidar_cfg import frame_bound
@@ -68,30 +81,25 @@ def scan_summary(records, lidar_cfg) -> dict:
     sources: dict = {}
     last_rx = last_src = None
     for rec in records:  # a path, or rows already being read (the registration hashes them as it reads)
-        window = None  # the last receipt (or the start) inside this record's survey window; None outside it
+        start = end = None
+        recvs: list = []
         for row in (iter_rows(rec) if isinstance(rec, (str, Path)) else rec):
             t = row.get("t")
-            if t in ("survey_start", "survey_end"):
-                ns = _ns(row.get("host_ns"))
-                if t == "survey_start":
-                    window = ns
-                else:
-                    if window is not None and ns is not None and ns - window > SCAN_GAP_NS:
-                        recv_gaps += 1  # quiet from the last scan to the end
-                    window = None
+            if t == "survey_start":
+                start = _ns(row.get("host_ns"))
+                continue
+            if t == "survey_end":
+                end = _ns(row.get("host_ns"))
                 continue
             if t != "survey_scan":
                 continue
             frames += 1
             recv = _ns(row.get("host_recv_ns"))
             if recv is not None:
-                if window is not None and recv - window > SCAN_GAP_NS:
-                    recv_gaps += 1
+                recvs.append(recv)
                 if last_rx is not None and recv - last_rx > SCAN_GAP_NS:
                     feed.new_generation("receive_gap")
                 last_rx = recv
-                if window is not None:
-                    window = recv
             try:
                 data = base64.b64decode(row["frame"], validate=True)
             except (KeyError, TypeError, ValueError):
@@ -111,6 +119,7 @@ def scan_summary(records, lidar_cfg) -> dict:
             last_src = key
             if key is not None:
                 sources.setdefault(key, src)
+        recv_gaps += window_gaps(start, end, recvs, SCAN_GAP_NS)
     return {"kind": SUMMARY, "frames": frames, "accepted": feed.accepted, "refused": dict(sorted(feed.refused.items())),
             "generations": feed.generation, "generation_why": list(feed.generation_why), "id_gaps": feed.id_gaps,
             "recv_gaps": recv_gaps, "synthetic_frames": feed.synthetic_frames,

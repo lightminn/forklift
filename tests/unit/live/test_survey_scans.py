@@ -115,3 +115,22 @@ def test_a_quiet_lidar_at_either_end_of_the_survey_is_a_receipt_gap(tmp_path, fr
     rows += [{"t": "survey_scan", "host_recv_ns": ns, "frame": f} for ns, f in frames] + [end]
     early.write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert ss.scan_summary([early], CFG)["recv_gaps"] == 1
+
+
+def test_the_window_gaps_are_judged_on_the_times_not_the_rows_order(tmp_path, frames):
+    """Codex code re-review 3 P2: a scan received 10 ms after the button but written before its row, the next one
+    355 ms after the button -- the longest quiet stretch is 345 ms, not a gap."""
+    from forklift_core.live.real_sources import SCAN_GAP_NS
+
+    assert SCAN_GAP_NS == 350_000_000
+    ms = 1_000_000
+    start = frames[0][0] - 10 * ms
+    rows = [{"t": "header"}, {"t": "survey_scan", "host_recv_ns": frames[0][0], "frame": frames[0][1]},
+            {"t": "survey_start", "host_ns": start},
+            {"t": "survey_scan", "host_recv_ns": start + 355 * ms, "frame": frames[1][1]},
+            {"t": "survey_end", "host_ns": start + 356 * ms}]
+    path = tmp_path / "o.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert ss.scan_summary([path], CFG)["recv_gaps"] == 0
+    assert ss.window_gaps(0, 6, [3, 1], 4) == 0 and ss.window_gaps(0, 10, [5], 4) == 2
+    assert ss.window_gaps(None, 10, [5], 1) == 0

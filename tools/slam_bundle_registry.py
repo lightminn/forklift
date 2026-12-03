@@ -418,11 +418,11 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
         name = p.path.name
         if digest != seen[p.path][1]:
             raise ValueError(f"the survey record {name} differs from the report's hash")
-        if seen[Path(str(p.path) + ".ok")][1] != sha256(Path(str(p.path) + ".ok")):
+        ok = Path(str(p.path) + ".ok").read_bytes()  # one read: its hash and what it names (Codex re-review 3 P2)
+        if seen[Path(str(p.path) + ".ok")][1] != hashlib.sha256(ok).hexdigest():
             raise ValueError(f"the marker {name}.ok differs from the report's hash")
         # judged on this one read (the record is not read again whole, Codex code review P2)
-        if Path(str(p.path) + ".ok").read_text().strip() != digest or not footer_clean(p.last,
-                                                                                       bool(p.kinds.get("survey_end"))):
+        if ok.decode("utf-8", "replace").strip() != digest or not footer_clean(p.last, bool(p.kinds.get("survey_end"))):
             raise ValueError(f"the survey record {name} did not end cleanly (its .ok, survey_end, a clean footer)")
         if p.kinds.get("refused"):
             raise ValueError(f"the survey record {name} was refused (no survey drive in it)")
@@ -557,13 +557,14 @@ def _s10a_start(s10a: Path, vehicle: Path) -> dict:
 
     cfg = load_s10a(s10a)
     urdf = chassis_model_path(vehicle).parent / "forklift.urdf"
-    _tip, rear_offset, _carriage = chassis_reference(urdf)
+    urdf_bytes = urdf.read_bytes()  # one read: the rear offset and the hash are the same model (Codex re-review 3 P2)
+    _tip, rear_offset, _carriage = chassis_reference(urdf_bytes)
     rear = tuple(float(v) for v in cfg.start_rear)
     if len(rear) != 3 or not all(math.isfinite(v) for v in rear):
         raise ValueError(f"{s10a}: start_rear is not three finite numbers")
     return {"s10a_map_id": cfg.map_id, "s10a_start_rear": rear, "s10a_bounds": tuple(cfg.bounds),
             "rear_offset_m": float(rear_offset),
-            "tol_m": START_TOL_M, "tol_rad": START_TOL_RAD, "chassis_sha256": sha256(urdf),
+            "tol_m": START_TOL_M, "tol_rad": START_TOL_RAD, "chassis_sha256": hashlib.sha256(urdf_bytes).hexdigest(),
             "calibration_id": load_real_vehicle(vehicle).calibration_id}
 
 
