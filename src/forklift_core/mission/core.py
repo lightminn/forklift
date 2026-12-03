@@ -815,9 +815,10 @@ class MissionCore:
 
     def _raised_load(self, plan_, measured: float) -> str:
         """What the forks carry now (plan 2.5): ``empty``, ``loaded`` or ``unknown`` (a load transfer, or no finite
-        reading). The forks are empty outside the pocket and after the drop; in the lift and the lowering they are
-        loaded only with the pallet off its support and the blades at the pocket ceiling, empty only with the pallet on
-        it and the blades below the ceiling."""
+        reading). Outside the pocket and after the drop the forks are empty by the phase; inside it (lift, extract,
+        transport, lower) the answer is the runner's contact evidence (``hooks.fork_load_state()``: the pallet touching
+        the blades and no support is loaded, touching its support and not the blades is empty) -- a height match alone
+        does not show who bears the pallet. Anything else is unknown."""
         phase_ = self.ms.phase
         if not math.isfinite(float(measured)):
             return "unknown"
@@ -825,24 +826,8 @@ class MissionCore:
             return "empty"
         if phase_ not in ("lift", "lower", "extract", "transport"):
             return "unknown"
-        pallet_z_ = float(self.hooks.pallet_z())
-        if not math.isfinite(pallet_z_):
-            return "unknown"
-        offset_ = float(plan_.contact_offset_m)
-        # riding: the pallet's own pocket ceiling sits on the blade tops (measured + t0 = pallet bottom + c)
-        riding_ = abs(float(measured) - (pallet_z_ + offset_)) <= self.RIDING_TOL_M
-        if phase_ in ("extract", "transport"):
-            return "loaded" if riding_ else "unknown"  # a dropped or caught pallet: not known what the forks hold
-        surface_ = plan_.pick_m if phase_ == "lift" else plan_.drop_m
-        off_ = pallet_z_ - surface_ > self.SEATED_TOL_M
-        on_ = abs(pallet_z_ - surface_) < self.SEATED_TOL_M
-        if off_ and riding_:
-            return "loaded"
-        if on_ and float(measured) < surface_ + offset_ - self.POCKET_CLEAR_M:
-            return "empty"
-        return "unknown"
-
-    RIDING_TOL_M = 0.004  # the blade tops within this of the pallet's pocket ceiling: the pallet rides on them
+        state_ = self.hooks.fork_load_state()
+        return state_ if state_ in ("empty", "loaded") else "unknown"
 
     def _raised_hold(self, plan_, measured: float):
         """(load, hold command or None): measured + the sag of what the forks carry; None when that is unknown."""
@@ -887,6 +872,8 @@ class MissionCore:
         st_["open"] = bool(win_.update(hooks.stand_sample(t), now_s=t))
         st_["moved_out"] = int(win_.moved_out)
         measured_ = float(hooks.lift_position())
+        if not math.isfinite(measured_):
+            self._raised_fail(t, "lift_reading_invalid", measured_)  # before the window may move the lift
         self._stand_window_edges(t, plan_, st_, was_open_, measured_)
         arrived_ = self._lift_arrived(t, measured_, plan_.pick_m, plan_.pick_command_m)
         if arrived_ and st_["open"]:
@@ -935,6 +922,16 @@ class MissionCore:
         dyaw_ = math.atan2(math.sin(float(rear[2]) - stop_[2]), math.cos(float(rear[2]) - stop_[2]))
         return not (math.hypot(float(rear[0]) - stop_[0], float(rear[1]) - stop_[1]) <= self.RAISED_RESUME_MOVE_M
                     and abs(dyaw_) <= self.RAISED_RESUME_YAW_RAD)
+
+    def _restart_raised_evidence(self) -> None:
+        """A stop breaks the timed evidence: the measured arrival's and the withdraw permission's 0.2 s count again
+        from the first sample after it (plan 2.2, 2.4)."""
+        surface_ = self.state.get("lift_surface")
+        if isinstance(surface_, dict):
+            surface_["last"], surface_["since"] = None, None
+        permit_ = self.state.get("withdraw_permit")
+        if isinstance(permit_, dict):
+            permit_["since"] = None
 
     def _reset_stand_windows(self) -> None:
         """A resumed raised stand builds its stand window anew (plan 2.3)."""
@@ -990,6 +987,8 @@ class MissionCore:
         st_["open"] = bool(win_.update(hooks.stand_sample(t), now_s=t))
         st_["moved_out"] = int(win_.moved_out)
         measured_ = float(hooks.lift_position())
+        if not math.isfinite(measured_):
+            self._raised_fail(t, "lift_reading_invalid", measured_)
         if st_["down_s"] is None:
             self._stand_window_edges(t, plan_, st_, was_open_, measured_)
             if not st_["lowering"] and st_["open"]:
@@ -1053,6 +1052,8 @@ class MissionCore:
             command_, measured_target_ = plan_.drop_command_m, plan_.drop_m
         timing_ = LIFT_PLAN.stage_timing(delta_, float(self.settings["lift_rate_mps"]))
         measured_ = float(hooks.lift_position())
+        if not math.isfinite(measured_):
+            self._raised_fail(t, "lift_reading_invalid", measured_)
         arrived_ = self._lift_arrived(t, measured_, measured_target_, command_)
         elapsed_ = self.commands.work_elapsed(ms.phase_started, t)
         if elapsed_ < timing_.verdict_start_s:
@@ -6379,6 +6380,7 @@ class MissionCore:
                 ms.lift_command = measured_ if hold_ is None else hold_
                 self.state["raised_pause"] = {"phase": ms.phase, "time_s": float(t), "measured_lift_m": measured_,
                                               "load": load_, "hold_command_m": float(ms.lift_command)}
+                self._restart_raised_evidence()
             elif ms.phase in ("lift", "lower", "recover_lower"):
                 # E3/R7: a lift on its way stops where it is -- the target is set to the measured lift once, at the
                 # stop's first tick, and held. Synchronising every tick ratcheted a loaded lift down by its sag
@@ -6800,6 +6802,11 @@ class MissionCore:
                 self.end_release(t, deferred=True)
                 rear = slam_rear(t)
         releasing = slam is not None and slam.get("pending_release") is not None
+        if releasing and self.ms.phase == "settle" and self._raised_settle_on():
+            # plan 2.4: the raised settle released its hold once down; the lift must still be down when it fires
+            measured_ = float(hooks.lift_position())
+            if not abs(measured_) <= self.SETTLE_DOWN_M:
+                self._raised_fail(t, "settle_lift_rose", measured_)
         if releasing:
             waited = self.commands.work_elapsed(slam["release_wait_from"], t)
             require(waited < 10.0, f"slam_release_no_stop after {waited:.1f} s")
