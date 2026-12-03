@@ -143,7 +143,7 @@ class Site:
                   "map_id": self.map_id, "encoder_model": REAL_ENCODER_MODEL, "start_pose": start_base,
                   "config_sha256": {"lidar": _sha(cfg / "lidar.yaml"), "chassis": _sha(urdf)},
                   "vehicle_calibration_id": load_real_vehicle(vehicle).calibration_id, "raw": [],
-                  "site_check": {"points": 5}}
+                  "site_check": {"points": 5}, "zone": list(s10a["bounds"])}  # the surveyed zone = S10-A bounds
         rpath = folder / "site_survey_report.json"
         rpath.write_text(json.dumps(report))
         row = {"name": "e2e", "site": "e2e hall", "site_record_sha256": _sha(self.site_record),

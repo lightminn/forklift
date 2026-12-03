@@ -168,6 +168,20 @@ def test_the_repository_template_and_example_pass():
         assert "FILL" in text
 
 
+def test_the_fixed_objects_hash_follows_only_the_fixed_objects(tmp_path):
+    """Plan 2.6: the build's person check is bound to the fixed objects (``fixed_objects_sha256``); pallets, drop slots
+    and photos may change without a new build, the order the objects are written in does not matter."""
+    base = sr.fixed_objects_sha256(sr.load_site_layout(_layout(tmp_path)))
+    moved_pallet = [{**LAYOUT["pallets"][0], "xy": [4.0, 1.5]}]
+    assert sr.fixed_objects_sha256(sr.load_site_layout(_layout(tmp_path, pallets=moved_pallet, photos=[]))) == base
+    two = [{"id": "F2", "xy": [1.0, 2.0], "size_m": 0.2}, LAYOUT["fixed_objects"][0]]
+    a = sr.fixed_objects_sha256(sr.load_site_layout(_layout(tmp_path, fixed_objects=two)))
+    b = sr.fixed_objects_sha256(sr.load_site_layout(_layout(tmp_path, fixed_objects=two[::-1])))
+    assert a == b != base
+    bigger = [{**LAYOUT["fixed_objects"][0], "size_m": 0.35}]
+    assert sr.fixed_objects_sha256(sr.load_site_layout(_layout(tmp_path, fixed_objects=bigger))) != base
+
+
 def test_a_file_that_is_not_yaml_is_a_structured_refusal(tmp_path):
     """Codex code review P3: a half-typed line is a refusal naming the file, not a traceback."""
     p = tmp_path / "site_record.yaml"

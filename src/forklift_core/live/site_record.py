@@ -16,6 +16,7 @@ says is the survey build's site check, not this. Every refusal is ``SiteFileRefu
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -92,6 +93,15 @@ def sha256_of(path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def fixed_objects_sha256(layout: SiteLayout) -> str:
+    """The hash of the fixed objects the build judged ``person_suspected`` against (plan 2.6): their ids, positions and
+    sizes as canonical JSON, ordered by id -- a layout edit that leaves them alone (pallets, drop slots, photos) keeps
+    it; any change to them needs a new build."""
+    items = sorted(({"id": o.id, "xy": [float(v) for v in o.xy], "size_m": float(o.size_m)}
+                    for o in layout.fixed_objects), key=lambda d: d["id"])
+    return hashlib.sha256(json.dumps(items, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def _num(v) -> float | None:
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
         return None
@@ -116,9 +126,9 @@ def _name(v) -> bool:
     return isinstance(v, str) and NAME.fullmatch(v) is not None
 
 
-def _mapping(path, keys: set) -> dict:
+def _mapping(path, keys: set, data: bytes | None = None) -> dict:
     try:
-        body = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        body = yaml.safe_load((Path(path).read_bytes() if data is None else data).decode("utf-8"))
     except (UnicodeDecodeError, yaml.YAMLError) as err:
         raise SiteFileRefused("unreadable", f"{path}: {type(err).__name__}") from err
     if not isinstance(body, dict):
@@ -136,8 +146,9 @@ def inside(zone: tuple, xy) -> bool:
     return zone[0] <= x <= zone[1] and zone[2] <= y <= zone[3]
 
 
-def load_site_record(path) -> SiteRecord:
-    b = _mapping(path, RECORD_KEYS)
+def load_site_record(path, data: bytes | None = None) -> SiteRecord:
+    """``data``: the file's bytes already read (a caller that hashed them parses the same bytes)."""
+    b = _mapping(path, RECORD_KEYS, data)
     if b["kind"] != RECORD_KIND:
         raise SiteFileRefused("kind", repr(b["kind"]))
     if not _name(b["site"]):
@@ -174,7 +185,10 @@ def load_site_record(path) -> SiteRecord:
         for c, pc in points[i + 1:]:
             if math.dist(pa, pc) < MARK_SPACING_M:
                 raise SiteFileRefused("mark_spacing", f"{a}-{c} {math.dist(pa, pc):.2f} m")
-    return SiteRecord(b["site"], date, (0.0, 0.0, 0.0), tuple(out), zone, tol / 100.0, sha256_of(path))
+    # the hash of the bytes parsed: a caller's ``data`` is not read again from a file that may have changed since
+    # (Codex code re-review P2)
+    digest = sha256_of(path) if data is None else hashlib.sha256(data).hexdigest()
+    return SiteRecord(b["site"], date, (0.0, 0.0, 0.0), tuple(out), zone, tol / 100.0, digest)
 
 
 def load_site_layout(path) -> SiteLayout:
