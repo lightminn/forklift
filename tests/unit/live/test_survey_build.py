@@ -333,3 +333,40 @@ def test_a_mark_still_ends_at_its_last_states_earliest_measurement():
     assert s is not None and s.lo_ns == int(10e9) and s.hi_ns == pytest.approx(12.032e9, abs=1e3)
     unbounded = _track(xs, start_s=0.5, bound=lambda hi: None if hi > 10.5 else 0.048)
     assert sb.mark_still(unbounded, int(11e9)) is None  # 0.452 s measured still: short of 1 s
+
+
+def test_an_encoder_cut_just_before_the_button_is_no_start_reference(tmp_path, env):
+    """Codex C2a re-review 5 P2: the last STATE before the button carries a cut, the next only re-references -- the
+    18 mm driven between them is not measured: no start still, and the step inside the window is a break."""
+    from forklift_core.mcu_link.messages import FaultFlag
+
+    def cut(k, t, row):
+        if abs(t - 0.48) < 1e-9:
+            row["fault_flags"] = [FaultFlag.ENCODER_GAP.name]
+        return row
+
+    rec = ms.write_survey(tmp_path / "survey.jsonl", legs=[(0.48, 0.0), (0.02, 0.9), (2.5, 0.0), *ms.LEGS[1:]],
+                          buttons={"survey_start": 0.49}, state_edit=cut)
+    inp = _inputs(env, [rec["path"]])
+    assert (0, "start_moved") in inp.problems and (0, "odometry_break") in inp.problems
+    assert inp.tracks[0].breaks[0][1] == "odometry_rereference"
+
+
+def test_a_forced_node_lies_in_its_still_over_its_first_beams_whole_interval(tmp_path, env):
+    """Codex C2a re-review 5 P2: the still ends at the scan's nominal stamp; its first beam may be up to the frame
+    bound later -- not a mark node."""
+    import dataclasses
+
+    rec = ms.write_survey(tmp_path / "survey.jsonl", scan_lead_s=1.5)
+    inp = _inputs(env, [rec["path"]])
+    (m,) = _roles(list(inp.sends()), "mark_1")
+    c = m.candidate
+    assert c.flo_ns < c.stamp_ns < c.fhi_ns  # a measured scan's first-beam interval
+    for s in inp.sends():
+        for r in s.roles:
+            w = {"start": inp.plans[0].start, "end": inp.plans[0].end}.get(r) or inp.plans[0].marks.get(
+                int(r[5:]) if r.startswith("mark_") else None)
+            assert w is None or w.lo_ns <= s.candidate.flo_ns and s.candidate.fhi_ns <= w.hi_ns
+    narrow = sb.Still(c.stamp_ns - 1, c.stamp_ns, inp.plans[0].marks[1].pose)
+    inp.plans[0] = dataclasses.replace(inp.plans[0], marks={**inp.plans[0].marks, 1: narrow})
+    assert not _roles(list(inp.sends()), "mark_1") and (0, "mark_1_no_scan") in inp.problems

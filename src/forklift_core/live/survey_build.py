@@ -9,7 +9,8 @@ Each record is read twice, one line at a time (a ten-minute survey is about 150 
   ``pick_odom`` never waits. The STATEs after ``survey_end`` (``after_end``) are kept apart: they judge the end still
   only (2.1), never place a scan.
 - **Breaks**: a step that lost continuity (a new boot, an encoder cut, an MCU-clock gap, a steering reading off the
-  map) or a STATE on another connection or boot, inside the survey window, is ``odometry_break`` (2.2-3: the map is
+  map), one that only re-references after such a step, or a STATE on another connection or boot, inside the survey
+  window, is ``odometry_break`` (2.2-3: the map is
   not stitched across it).
 - **Frame**: the main record's odometry is placed so that its pose at ``survey_start`` is ``origin`` (the site start,
   rear axle); a supplement's on the main record's end still: ``O_main_end o O_sup_start^-1 o O_sup(t)`` (2.3-6). A
@@ -105,11 +106,13 @@ def read_track(rows, *, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_
                 ref = host
             k = (row.get("conn"), int(sample.state.boot_id))
             step = odometry_step(odo, sample.state)
-            continuous = not step.continuity_broken
+            # a step that only re-references (after a cut or a steering reading off the map) did not measure the
+            # motion since the STATE before it: not continuous either (Codex C2a re-review 5 P2)
+            continuous = not step.continuity_broken and step.reason != "rereference"
             if key is not None and k != key:
                 continuous = False
                 events.append((host, "new_connection" if k[0] != key[0] else "boot_changed"))
-            elif step.continuity_broken:
+            elif not continuous:
                 events.append((host, f"odometry_{step.reason}"))
             key = k
             d = row.get("delay_bound_s")
@@ -163,6 +166,10 @@ class Still:
     def holds(self, ns: int) -> bool:
         return self.lo_ns <= ns <= self.hi_ns
 
+    def covers(self, lo_ns: int, hi_ns: int) -> bool:
+        """The whole of ``[lo_ns, hi_ns]`` -- a scan's first-beam interval -- lies in the still."""
+        return self.lo_ns <= lo_ns and hi_ns <= self.hi_ns
+
 
 def _points(track: Track, lo_s: float, hi_s: float) -> list:
     """``(receipt s, pose, continuous, earliest measurement s)`` of the entries received in ``[lo_s, hi_s]`` -- the
@@ -176,9 +183,12 @@ def start_still(track: Track) -> tuple[Still | None, str | None]:
     button to their end: the points run from the last STATE at or before the button (at most ``ODOM_MAX_GAP_S``
     before it; received before the button, so measured before it) through the first measured at or after the 2 s
     (its earliest measurement time, not its receipt; Codex C2a re-review 3 P2), inside the survey window, with no
-    receipt gap past
-    ``ODOM_MAX_GAP_S`` between (``None, start_unmeasured`` without those ends -- a record that ended sooner, or whose
-    STATEs began after the button, has no start still; Codex C2a review P2, re-review 2 P2)."""
+    receipt gap past ``ODOM_MAX_GAP_S`` between (``None, start_unmeasured`` without those ends -- a record that ended
+    sooner, or whose STATEs began after the button, has no start still; Codex C2a review P2, re-review 2 P2).
+
+    The window a forced node falls in (``Still.covers`` a scan's whole first-beam interval, re-review 5 P2) begins
+    where the truck is known still before the button -- back over the STATEs at the reference pose, each step measured,
+    at most ``STILL_MIN_S`` -- so a scan stamped at the button, whose first beam may be a little earlier, is in it."""
     t0, t1 = track.sec(track.start_ns), track.sec(track.start_ns) + START_STILL_S
     if track.end_ns is not None and track.sec(track.end_ns) < t1:
         return None, "start_unmeasured"
@@ -188,9 +198,16 @@ def start_still(track: Track) -> tuple[Still | None, str | None]:
         return None, "start_unmeasured"
     pts = _points(track, before[-1], last)
     i0, i1 = still_runs(pts)[0]
+    ref = pts[0][1]
+    es, j = track.entries, len(before) - 1  # entries[j] is the reference (received at or before the button)
+    while (j > 0 and es[j][3] and _near(es[j - 1][2], ref) and es[j][1] - es[j - 1][1] <= ODOM_MAX_GAP_S
+           and t0 - es[j - 1][1] <= STILL_MIN_S):
+        j -= 1
+    lo = track.ns(es[j][1])
     if i1 == len(pts) - 1:
-        return Still(track.start_ns, track.ns(t1), pts[0][1]), None
-    return Still(track.start_ns, track.ns(pts[i1][0]), pts[0][1]), "start_moved"
+        return Still(lo, track.ns(t1), ref), None
+    hi = max(p[3] for p in pts[:i1 + 1])  # the latest earliest-measurement before it moved (re-review 4)
+    return Still(lo, track.ns(hi) if math.isfinite(hi) else lo, ref), "start_moved"
 
 
 def mark_still(track: Track, button_ns: int) -> Still | None:
@@ -252,6 +269,8 @@ class Candidate:
     rear: tuple  # the odometry pose (rear axle) at the first beam, in the build frame
     base: tuple  # odom <- base_link sent to the bridge
     scan: object  # slam_link.Scan (scan_id 0 until sent)
+    flo_ns: int  # the first beam's interval (= stamp_ns when not measured)
+    fhi_ns: int
 
 
 @dataclass(frozen=True)
@@ -353,7 +372,8 @@ class SurveyInputs:
                 self.counts[f"scan_{why}"] += 1
                 continue
             self.counts["measured" if s.measured else "diagnostic"] += 1
-            yield Candidate(n, int(s.stamp_ns), bool(s.measured), tuple(s.key), tuple(pose), tuple(base), b)
+            yield Candidate(n, int(s.stamp_ns), bool(s.measured), tuple(s.key), tuple(pose), tuple(base), b,
+                            int(s.flo_ns), int(s.fhi_ns))
 
     def _index(self, n: int, t_s: float) -> int:
         his = getattr(self, "_his", None)
@@ -397,18 +417,19 @@ class SurveyInputs:
             expect = verdict != "startup_drop"
             if startup < STARTUP_SCANS:
                 roles.append("startup")
-                if plan.start is None or not plan.start.holds(c.stamp_ns):
+                if plan.start is None or not plan.start.covers(c.flo_ns, c.fhi_ns):
                     self.problems.append((c.n, "startup_not_still"))
             # a forced node is a scan slam_toolbox processes, never one of its start-up drops (Codex C2a re-review 2
-            # P2): the next scan in the still takes it
-            if expect and "start" not in seen and plan.start is not None and plan.start.holds(c.stamp_ns):
+            # P2): the next scan in the still takes it; its whole first-beam interval lies in the still (re-review 5)
+            if expect and "start" not in seen and plan.start is not None and plan.start.covers(c.flo_ns, c.fhi_ns):
                 roles.append("start")
             for k, w in plan.marks.items():
-                if expect and f"mark_{k}" not in seen and w.holds(c.stamp_ns):
+                if expect and f"mark_{k}" not in seen and w.covers(c.flo_ns, c.fhi_ns):
                     roles.append(f"mark_{k}")
             # the end node closes its record: never before the session's start-up five, which are all the main
             # record's (plan 2.2-4; Codex C2a re-review 3 P2)
-            if expect and plan.end is not None and plan.end.holds(c.stamp_ns) and startup + 1 >= STARTUP_SCANS:
+            if (expect and plan.end is not None and plan.end.covers(c.flo_ns, c.fhi_ns)
+                    and startup + 1 >= STARTUP_SCANS):
                 roles.append("end")
             if verdict == "expect_pose" and startup >= STARTUP_SCANS:
                 roles.append("keyframe")
