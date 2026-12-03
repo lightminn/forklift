@@ -266,6 +266,44 @@ def blades_outside_rect_m(base_xy, base_yaw: float, blades: Iterable, rect) -> f
     return float(min(out))
 
 
+def _hull(points: list) -> list:
+    """The convex hull (counter-clockwise) of 2D points (Andrew's monotone chain)."""
+    pts = sorted(set((float(x), float(y)) for x, y in points))
+    if len(pts) <= 2:
+        return pts
+
+    def half(seq):
+        out = []
+        for p in seq:
+            while len(out) >= 2 and ((out[-1][0] - out[-2][0]) * (p[1] - out[-2][1])
+                                     - (out[-1][1] - out[-2][1]) * (p[0] - out[-2][0])) <= 0.0:
+                out.pop()
+            out.append(p)
+        return out
+
+    lower, upper = half(pts), half(reversed(pts))
+    return lower[:-1] + upper[:-1]
+
+
+def blade_sweep_gap_m(base_xyz, q_wxyz, blades: Iterable, rect, top_m: float) -> float:
+    """Plan 2.3-2.4 with the body's tilt (Codex A2a r4 P2): how far both blades keep off a support while the lift moves
+    standing -- each blade's box from base-frame height 0 up to the support's top (a blade above the top cannot meet
+    it), through the body's full pose, projected onto the floor; the nearer blade's gap to the support's rectangle,
+    negative when one overlaps it. A 5 degree roll moves a blade about 12 mm sideways over a 0.14 m support."""
+    r = _rotation_wxyz(q_wxyz)
+    support = _corners(rect.x_m, rect.y_m, rect.length_m, rect.width_m, rect.yaw_rad)
+    out = []
+    for x0, x1, y0, y1 in blades:
+        pts = []
+        for x in (x0, x1):
+            for y in (y0, y1):
+                for z in (0.0, float(top_m)):
+                    w = r @ np.array([x, y, z])
+                    pts.append((float(base_xyz[0]) + w[0], float(base_xyz[1]) + w[1]))
+        out.append(polygon_gap_m(_hull(pts), support))
+    return float(min(out))
+
+
 def stand_tips_m(face_m: float, support_gaps_m: Iterable) -> float:
     """The core's ``tips_outside_face_m`` with the supports judged on their own (Codex A2a r3 P2): the pallet face's
     distance, unless a blade comes within ``SUPPORT_SWEEP_CLEAR_M`` of a support, then that gap -- below the core's

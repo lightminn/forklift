@@ -410,6 +410,27 @@ def test_the_stand_judges_the_face_and_the_supports_each_on_its_own():
     assert RJ.stand_tips_m(0.10, []) == pytest.approx(0.10)
 
 
+def test_the_blade_sweep_gap_follows_the_bodys_tilt():
+    # Codex A2a r4 P2: level, the sweep is the 2D footprint; a roll towards the support takes the blade's part below
+    # the support's top sideways by sin(roll) x top
+    measured = read_fork_blades_m(URDF)
+    x0, x1, y0, y1 = measured[1] if measured[1][2] > 0 else measured[0]  # the +y blade
+    beside = Rectangle((x0 + x1) / 2, y1 + 0.0155 + 0.15, x1 - x0, 0.30, 0.0)  # 15.5 mm off its side
+    level = RJ.blade_sweep_gap_m((0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), measured, beside, 0.14)
+    assert level == pytest.approx(RJ.blades_outside_rect_m((0.0, 0.0), 0.0, measured, beside))
+    assert level == pytest.approx(0.0155)
+    half = math.radians(5) / 2
+    rolled = (math.cos(half), -math.sin(half), 0.0, 0.0)  # a roll that tips the base-frame z towards +y
+    gap = RJ.blade_sweep_gap_m((0.0, 0.0, 0.0), rolled, measured, beside, 0.14)
+    # the side edge's corner at the support's top: y1 cos(roll) + top sin(roll) against y1 + 0.0155
+    roll = math.radians(5)
+    assert gap == pytest.approx(y1 + 0.0155 - (y1 * math.cos(roll) + 0.14 * math.sin(roll)), abs=1e-6)
+    assert RJ.stand_tips_m(0.10, [gap]) < 0.05  # the stand refuses it
+    # and a yaw turns the footprint as the 2D one does
+    assert RJ.blade_sweep_gap_m((0.3, 0.1, 0.0), RJ.yaw_quaternion(0.2), measured, beside, 0.14) == pytest.approx(
+        RJ.blades_outside_rect_m((0.3, 0.1), 0.2, measured, beside))
+
+
 def test_polygon_gap():
     sq = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
     assert RJ.polygon_gap_m(sq, [(x + 1.5, y) for x, y in sq]) == pytest.approx(0.5)

@@ -7532,6 +7532,7 @@ def drive(S, isaac) -> None:
                                                       s_["yaw_rad"])
                          for s_ in args.lift_plan_record["supports"]}
         raised_pick_rect_ = raised_rects_.get(args.lift_plan_record["pick_support"])
+        raised_tops_ = {s_["name"]: float(s_["top_m"]) for s_ in args.lift_plan_record["supports"]}
         state["raised_carry"] = {"truck_tilt_max_rad": 0.0, "pallet_tilt_max_rad": 0.0}
         state.setdefault("support_contacts", {"pairs": [], "unreadable_steps": 0})  # from run()'s settle steps
         raised_bearing_ns_ = raised_job_.min_bearing_impulse_ns(args.lift_plan_record["load_kg"],
@@ -7555,9 +7556,9 @@ def drive(S, isaac) -> None:
         b_, q_ = robot.get_world_pose()
         p_, pq_ = pallet.get_world_pose()
         yaw_ = yaw_and_tilt(q_)[0]
-        gaps_ = {n_: raised_job_.blades_outside_rect_m(b_[:2], yaw_, raised_blades_, r_)
-                 for n_, r_ in raised_rects_.items()}
-        state["raised_support_gaps_m"] = {"phase": ms.phase, **gaps_}
+        gaps_ = {n_: raised_job_.blade_sweep_gap_m(b_, q_, raised_blades_, r_, raised_tops_[n_])
+                 for n_, r_ in raised_rects_.items()}  # the body's tilt included (Codex A2a r4 P2)
+        state["raised_support_gaps_m"] = {"phase": ms.phase, "gaps_m": gaps_}
         return raised_job_.stand_tips_m(
             raised_job_.tips_outside_face_m(b_[:2], yaw_, raised_blades_, p_[:2], yaw_and_tilt(pq_)[0],
                                             geometry.pallet_depth_m), gaps_.values())
