@@ -550,6 +550,26 @@ def test_the_real_trailer_and_rack_scenes_pass_the_runner_s_check_with_the_defau
     assert out.returncode == 2 and "scene trailer needs one of" in out.stderr
 
 
+
+def test_the_raised_scenes_pass_the_runner_s_check_in_truth_and_are_refused_in_slam(tmp_path):
+    # docs/plans/2026-12-03-lift-height-surfaces.md 4, 7 (stage 1, A2a): the smoke's launcher arguments on the
+    # generated --surfaces scenes -- truth passes the runner's own preflight (the lift plan frozen there), the slam
+    # mode's perception pose is refused before Isaac until the support evidence (A2b) lands
+    from tools import riibotics_isaac_scenes as tool
+
+    scenes = tmp_path / "raised"
+    scenes.mkdir()
+    for name, built in tool.surface_scenes().items():
+        (scenes / f"{name}.json").write_text(json.dumps(tool.scene_record(name, built)))
+    for scene, env in (("conveyor_raised", {}), ("aisle_rack_level", {"KEEPOUT": "0.15"})):
+        out = dry_run(tmp_path, scene=scene, out=tmp_path / f"o_{scene}", SCENE_DIR=str(scenes), MODE="truth",
+                      DRY_RUN_CHECK="1", PYTHONPATH=str(ROOT / "src"), **env)
+        assert out.returncode == 0 and out.stdout.splitlines()[-1] == "ARGS_OK", out.stdout[-800:] + out.stderr
+        out = dry_run(tmp_path, scene=scene, out=tmp_path / f"s_{scene}", SCENE_DIR=str(scenes), MODE="slam",
+                      DRY_RUN_CHECK="1", PYTHONPATH=str(ROOT / "src"), **env)
+        assert out.returncode == 2 and "surface_unsupported:perception" in out.stderr, out.stderr[-800:]
+
+
 def test_c2_is_on_in_the_slam_mode_and_off_in_truth_unless_switched(tmp_path):
     # lead decision 2026-11-03: the riib default turns C2 on (docs/validation/2026-11-03-near-end-stand-c2-injection-results.md)
     args = args_of(dry_run(tmp_path))
