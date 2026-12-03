@@ -203,3 +203,38 @@ def test_the_frozen_decision_is_a_copy():
     assert fz.decision["b_vote_share"] == 0.5
     with pytest.raises(TypeError):
         fz.decision["b_vote_share"] = 0.1
+
+
+# --- Codex 10a round 2 ----------------------------------------------------------------------------------------------
+def test_two_stored_candidates_on_one_new_cluster_do_not_pass():
+    fz = _frozen()
+    reads = [bd.FrameRead((_e(1.75, 0.106), _e(1.75, 0.050)))] * 3
+    res = rw.compute(fz, read=lambda *a: reads)
+    assert res.status == "several" and len(res.candidates) == 2
+    # the stored two at 106 and 101 mm: both match the 106 mm cluster, the 50 mm one is left unmatched
+    hi = next(c for c in res.candidates if c.face_odom[1] > 1.1)
+    moved = rw.Candidate(**{**hi.__dict__, "face_odom": (hi.face_odom[0], 1.101, hi.face_odom[2])})
+    res2 = rw.Result(**{**res.__dict__, "candidates": (hi, moved)})
+    assert not rw.same_conclusion(res2, rw.rerun_range(res2, (0.0, 0.0, 0.0), fz.range_map, DEC), (0.0, 0.0, 0.0))
+
+
+def test_the_deck_depth_comes_from_the_spec_or_is_refused():
+    class Spec:
+        deck_depth_m = 0.30
+
+    fz = _frozen()
+    with pytest.raises(ValueError):
+        rw.Frozen(**{**fz.__dict__, "deck_depth_m": None, "spec": None})
+    assert rw.Frozen(**{**fz.__dict__, "deck_depth_m": None, "spec": Spec()}).deck_depth_m == 0.30
+
+
+def test_the_start_reference_is_in_the_drift_check():
+    hand = rw.Handoff(b_face_base=(0.80, 0.0, 0.0), b_openings_through=True, parent_serial=7)
+    fz = _frozen("C", odom_rear=(0.0, 0.0, 0.0), handoff=hand, rng=bd.Range(0.34 + 0.80, 0.0, 0.0, 0.15, 15.0))
+    fz = rw.Frozen(**{**fz.__dict__, "deck_depth_m": 0.001})  # keep the pallet centre out of it
+    res = rw.compute(fz, read=_reads([_e(0.80)], [_e(0.80)], [_e(0.80)]))
+    turn = (0.0, 0.0, math.radians(0.45))  # the face (1.14 m) moves 9.0 mm
+    ok = dict(covers=True, reloc_key=(1, 0), mount_record="m1", correction=turn)
+    assert rw.commit_check(res, **ok) is None
+    far = rw.Frozen(**{**fz.__dict__, "start_ref_odom": (1.30, 0.0, 0.0)})  # 1.30 m out: 10.2 mm
+    assert rw.commit_check(rw.Result(**{**res.__dict__, "frozen": far}), **ok) == "correction_moved"

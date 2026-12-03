@@ -98,11 +98,16 @@ class Frozen:
     decision: dict
     params: object
     handoff: Handoff | None = None
-    deck_depth_m: float = 0.0    # the spec's deck depth: the registered pallet centre's projected drift (4.3-2)
+    deck_depth_m: float | None = None  # the pallet centre's projected drift (4.3-2); None = the spec's
+    start_ref_odom: tuple | None = None  # the mission's start reference in odom (B: the observe tape; C: the handover)
 
     def __post_init__(self):
         # frozen means frozen: a later change to the caller's decision dict must not reach a queued job (Codex P3)
         object.__setattr__(self, "decision", MappingProxyType(dict(self.decision)))
+        depth = self.deck_depth_m if self.deck_depth_m is not None else getattr(self.spec, "deck_depth_m", None)
+        if depth is None or not float(depth) > 0:
+            raise ValueError("deck_depth_m: the spec's deck depth is needed for the pallet centre's drift check")
+        object.__setattr__(self, "deck_depth_m", float(depth))
 
 
 @dataclass(frozen=True)
@@ -174,18 +179,25 @@ def rerun_range(res: Result, correction, range_map: bd.Range, decision: dict) ->
     return bd.range_stage([bd.moved(r, correction) for r in res.proposals_odom], range_map, decision)
 
 
-def _holds(face_odom, dec: bd.BDecision, correction) -> bool:
+def _near(face_odom, cluster, correction) -> bool:
     mx, my, myaw = compose(correction, face_odom)
-    return any(math.hypot(c.x - mx, c.y - my) <= D5_STILL_M + 1e-12 and abs(_wrap(c.yaw - myaw)) <= D5_STILL_RAD
-               for c in dec.clusters)
+    return (math.hypot(cluster.x - mx, cluster.y - my) <= D5_STILL_M + 1e-12
+            and abs(_wrap(cluster.yaw - myaw)) <= D5_STILL_RAD)
 
 
 def same_conclusion(res: Result, dec: bd.BDecision, correction) -> bool:
-    """The re-run gives the whole same conclusion: the same status, as many clusters, each stored candidate among them
-    within the still tolerance -- a second cluster appearing (candidate -> several) is a change the operator must see
-    (Codex 10a round 1 P2-1)."""
-    return (dec.status == res.status and len(dec.clusters) == len(res.candidates)
-            and all(_holds(c.face_odom, dec, correction) for c in res.candidates))
+    """The re-run gives the whole same conclusion: the same status, as many clusters, and the stored candidates matched
+    one to one within the still tolerance -- a second cluster appearing (candidate -> several), or two stored ones
+    landing on one new cluster while another appears, is a change the operator must see (Codex 10a rounds 1-2)."""
+    if dec.status != res.status or len(dec.clusters) != len(res.candidates):
+        return False
+    free = list(dec.clusters)
+    for c in res.candidates:
+        hit = next((k for k, cl in enumerate(free) if _near(c.face_odom, cl, correction)), None)
+        if hit is None:
+            return False
+        free.pop(hit)
+    return True
 
 
 def recheck(cand: Candidate, res: Result, correction) -> str | None:
@@ -211,6 +223,8 @@ def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correcti
     points = [c.face_odom for c in res.candidates]
     points += [bd.pallet_centre(c.face_odom, fz.deck_depth_m) for c in res.candidates]
     points += [base_pose(fz.odom_rear, fz.rear_offset_m), tuple(fz.odom_rear)]
+    if fz.start_ref_odom is not None:
+        points.append(tuple(fz.start_ref_odom))
     pos, yaw = projection_drift(points, fz.correction, correction)
     if pos > D5_STILL_M + 1e-12 or yaw > D5_STILL_RAD + 1e-12:
         return "correction_moved"

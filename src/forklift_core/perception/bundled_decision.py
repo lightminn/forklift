@@ -37,9 +37,13 @@ class Entry:
 
 @dataclass(frozen=True)
 class Oversize:
+    """An object too wide to be a pallet: its centre, its largest distance from it and -- when known -- its observed
+    outline as 2 cm cells (x, y). The range check uses the outline; a circle of ``extent_m`` would swell a long wall
+    toward the camera too (Codex 10a round 2 P2-1)."""
     x: float
     y: float
     extent_m: float
+    cells: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -100,8 +104,20 @@ def moved(read: FrameRead, pose) -> FrameRead:
     for e in read.entries:
         x, y = _apply(pose, e.x, e.y)
         ents.append(replace(e, x=x, y=y, yaw=_wrap(e.yaw + pyaw)))
-    over = [replace(o, x=_apply(pose, o.x, o.y)[0], y=_apply(pose, o.x, o.y)[1]) for o in read.oversize]
+    over = []
+    for o in read.oversize:
+        x, y = _apply(pose, o.x, o.y)
+        over.append(replace(o, x=x, y=y, cells=tuple(_apply(pose, cx, cy) for cx, cy in o.cells)))
     return FrameRead(tuple(ents), tuple(over))
+
+
+def _oversize_hits(rng: Range, o: Oversize) -> bool:
+    if o.cells:
+        return any(_in_box(rng, cx, cy, CELL_M / 2 * math.sqrt(2)) for cx, cy in o.cells)
+    return _in_box(rng, o.x, o.y, o.extent_m)
+
+
+CELL_M = 0.02
 
 
 def pallet_centre(face, deck_depth_m: float):
@@ -178,7 +194,7 @@ def range_stage(reads, rng: Range, decision: dict) -> BDecision:
     lo, hi = float(decision["b_distance_min_m"]), float(decision["b_distance_max_m"])
     dropped = {"unconfirmed": 0, "outside_range": 0, "face_direction": 0, "distance": 0}
     # an oversize object reaching into the range (its extent, not only its centre; P8b design 3.5)
-    if any(_in_box(rng, o.x, o.y, o.extent_m) for r in reads for o in r.oversize):
+    if any(_oversize_hits(rng, o) for r in reads for o in r.oversize):
         return BDecision("b_unresolved", (), dropped)
     votes = []
     for k, r in enumerate(reads):
@@ -256,9 +272,33 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
         along = (fx - cam[0]) * math.cos(f.yaw_rad) + (fy - cam[1]) * math.sin(f.yaw_rad)
         ents.append(Entry(fx, fy, float(f.yaw_rad), c.identity, tuple(c.reasons), bool(c.openings_through),
                           float(along)))
-    over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m))
+    over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m),
+                          _outline(scene, o.centre_xy))
                  for o in found.failures if o.reason == "oversize" and o.centre_xy is not None)
     return FrameRead(tuple(ents), over)
+
+
+def _outline(scene, centre_xy) -> tuple:
+    """The oversize component's observed cells: the proposer's components labelled again the same way (its private
+    labelling, read only -- the proposer itself is not changed) and the one whose median is this failure's centre."""
+    from forklift_core.perception import geometric_proposals as G
+    from forklift_core.perception.instance_fit import camera_xyz, pixel_rays
+
+    gp = G.GeometricParams()
+    depth = np.asarray(scene.depth_m, dtype=float)
+    valid = np.isfinite(depth) & (depth > 0)
+    cam = camera_xyz(scene)
+    points = cam + np.where(valid, depth, 0.0)[..., None] * pixel_rays(scene)
+    r = np.hypot(points[..., 0] - cam[0], points[..., 1] - cam[1])
+    keep = valid & (r <= gp.range_max_m) & (points[..., 2] > gp.floor_a_m + gp.floor_b_per_m * r * r)
+    labels = G._components(keep, depth, gp)  # noqa: SLF001
+    want = np.asarray(centre_xy, float)
+    for lab in np.unique(labels[labels >= 0]):
+        xy = points[labels == lab][:, :2]
+        if len(xy) >= gp.min_pixels and np.allclose(np.median(xy, axis=0), want, atol=1e-9):
+            cells = np.unique(np.floor(xy / CELL_M).astype(int), axis=0)
+            return tuple((float((i + 0.5) * CELL_M), float((j + 0.5) * CELL_M)) for i, j in cells)
+    return ()
 
 
 def judge_b(frames, spec: BundledPalletSpec, range_base: Range, decision: dict,

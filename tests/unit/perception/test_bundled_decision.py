@@ -151,15 +151,27 @@ def test_an_oversize_reaching_into_the_range_blocks_b():
 
 
 def test_the_b_median_does_not_depend_on_the_map_axes():
-    pts = [(1.75 + 0.02 * k, 0.03 * ((k * 7) % 5 - 2), math.radians(k - 2)) for k in range(4)]
-    reads = [_f(_e(x, y, math.degrees(t))) for x, y, t in pts]
+    # three asymmetric votes in one cluster: a per-axis median in rotated axes would mix different votes
+    pts = [(1.75, 0.0, 0.0), (1.79, 0.012, 2.0), (1.76, 0.040, -1.0)]
+    reads = [_f(_e(x, y, t)) for x, y, t in pts] + [_f()]
     a = bd.range_stage(reads, RNG, DEC).clusters[0]
+    assert a.votes == 3
     pose = (3.0, -1.0, math.radians(45.0))
     rr = bd.moved(_f(_e(RNG.x, RNG.y)), pose).entries[0]
     rng2 = bd.Range(rr.x, rr.y, rr.yaw, RNG.half_m, RNG.half_deg)
     b = bd.range_stage([bd.moved(r, pose) for r in reads], rng2, DEC).clusters[0]
     back = bd.moved(_f(_e(a.x, a.y, math.degrees(a.yaw))), pose).entries[0]
-    assert math.hypot(back.x - b.x, back.y - b.y) < 1e-9 and abs(back.yaw - b.yaw) < 1e-9
+    assert b.votes == 3 and math.hypot(back.x - b.x, back.y - b.y) < 1e-9 and abs(back.yaw - b.yaw) < 1e-9
+
+
+def test_a_wall_beyond_the_range_does_not_block_b_by_its_extent():
+    # a 3 m wall 1.3 m behind the pallet: its circle would reach the range, its cells do not
+    wall = tuple((3.07, -1.5 + 0.02 * k) for k in range(151))
+    reads = [_f(_e(1.75), oversize=[bd.Oversize(3.07, 0.0, 1.5, wall)])] + [_f(_e(1.75))] * 3
+    assert bd.range_stage(reads, RNG, DEC).status == "candidate"
+    near = tuple((1.88, -1.5 + 0.02 * k) for k in range(151))  # inside the range's far edge (1.90)
+    reads = [_f(_e(1.75), oversize=[bd.Oversize(1.88, 0.0, 1.5, near)])] + [_f(_e(1.75))] * 3
+    assert bd.range_stage(reads, RNG, DEC).status == "b_unresolved"
 
 
 def test_the_vote_counts_against_the_configured_frame_count():
@@ -178,3 +190,21 @@ def test_c_vote_boundaries_are_exact_thirds():
     assert bd.c_decide(five, B_FACE, WIN, dec).status == "c_result"        # exactly 1/3 ambiguous is not over
     six = [two] * 6 + [_f(_e(0.80, -0.06))] * 9
     assert bd.c_decide(six, B_FACE, WIN, dec).status == "c_ambiguous"
+
+
+def test_a_rendered_wall_behind_the_pallet_leaves_b_its_candidate():
+    from test_bundled_layered_front import CAM, NOISE_K, _spec
+
+    from forklift_core.perception import bundled_pallet as bp
+    from tools import scene_rig as R
+
+    spec = _spec()
+    pallet = R.place([R.Box(b.centre_m, b.size_m) for b in bp.bundled_boxes(spec)],
+                     x_m=1.75 + spec.deck_depth_m / 2, y_m=0.0, yaw_rad=0.0)
+    wall = [R.Box((3.12, 0.0, 0.40), (0.10, 3.0, 0.80))]  # its front at 3.07 m
+    scenes = [R.render(pallet + wall, camera=CAM, noise_k=NOISE_K, noise_seed=s, min_range_m=0.28) for s in range(2)]
+    reads = [bd.read_frame(s, spec, stage="B") for s in scenes]
+    assert any(r.oversize for r in reads)  # the wall is an oversize object ...
+    assert all(o.cells for r in reads for o in r.oversize)  # ... with its observed cells
+    got = bd.range_stage(reads, RNG, dict(DEC, n_b_frames=2))
+    assert got.status == "candidate", got
