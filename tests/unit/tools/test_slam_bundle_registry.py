@@ -725,3 +725,51 @@ def test_the_marker_and_the_urdf_are_each_judged_on_one_read(tmp_path, adapter_f
     monkeypatch.setattr(rr, "chassis_reference", ref)
     assert reg.main(argv) == 0
     assert seen and all(isinstance(u, bytes) for u in seen)
+
+
+def test_the_window_must_hold_the_survey(tmp_path, adapter_frames):
+    """Codex code re-review 4 P2: an end before the start, or SDK scans only outside the window, is no survey."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    rows = _survey_rows(_survey_head(p), p["frames"])
+    for r in rows:
+        if r.get("t") == "survey_start":
+            r["host_ns"], start = p["frames"][-1][0] + 5_000_000, r["host_ns"]
+    for r in rows:
+        if r.get("t") == "survey_end":
+            r["host_ns"] = start
+    _rewrite(p, rows)
+    with pytest.raises(ValueError, match="not after its survey_start"):
+        reg.main(argv)
+    rows = _survey_rows(_survey_head(p), p["frames"])
+    last = p["frames"][-1][0]
+    for r in rows:  # the window after every scan: the scans were all recorded before the button
+        if r.get("t") == "survey_start":
+            r["host_ns"] = last + 1_000_000
+        elif r.get("t") == "survey_end":
+            r["host_ns"] = last + 2_000_000
+    _rewrite(p, rows)
+    with pytest.raises(ValueError, match="between survey_start and survey_end"):
+        reg.main(argv)
+
+
+def test_the_vehicle_settings_are_read_once(tmp_path, adapter_frames, monkeypatch):
+    """Codex code re-review 4 P2: the URDF and the calibration id come from one read of vehicle.yaml."""
+    from pathlib import Path as P
+
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    real_bytes, real_text = P.read_bytes, P.read_text
+    reads = []
+
+    def counting(self):
+        if self.name == "vehicle.yaml":
+            reads.append(self)
+        return real_bytes(self)
+
+    def text(self, *a, **k):
+        assert self.name != "vehicle.yaml", "read again as text"
+        return real_text(self, *a, **k)
+
+    monkeypatch.setattr(P, "read_bytes", counting)
+    monkeypatch.setattr(P, "read_text", text)
+    assert reg.main(argv) == 0
+    assert len(reads) == 1

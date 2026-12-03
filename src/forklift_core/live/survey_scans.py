@@ -108,11 +108,11 @@ def scan_summary(records, lidar_cfg) -> dict:
     bound: Counter = Counter()
     slam: Counter = Counter()
     sources: dict = {}
-    windows: dict = {}  # record number -> [survey_start, survey_end, receipts]
+    windows: dict = {}  # record number -> [survey_start, survey_end, receipts, receipts of the scans SLAM takes]
     last_src = None
     # a path, or rows already being read (the registration hashes them as it reads)
     for n, row, recv, scan in walk(records, feed):
-        w = windows.setdefault(n, [None, None, []])
+        w = windows.setdefault(n, [None, None, [], []])
         t = row.get("t")
         if t == "survey_start":
             w[0] = _ns(row.get("host_ns"))
@@ -129,6 +129,8 @@ def scan_summary(records, lidar_cfg) -> dict:
         bound["ok" if fwhy is None else fwhy] += 1
         s, swhy = from_feed(scan, lidar_cfg)
         slam["ok" if s is not None else swhy] += 1
+        if s is not None and recv is not None:
+            w[3].append(recv)
         src = scan.meta.get("source")
         key = _canon(src) if isinstance(src, dict) else None
         if last_src is not None and key != last_src:
@@ -136,11 +138,16 @@ def scan_summary(records, lidar_cfg) -> dict:
         last_src = key
         if key is not None:
             sources.setdefault(key, src)
-    recv_gaps = sum(window_gaps(s, e, r, SCAN_GAP_NS) for s, e, r in windows.values())
+    recv_gaps = sum(window_gaps(s, e, r, SCAN_GAP_NS) for s, e, r, _ in windows.values())
+    # the scans SLAM takes inside their record's window (the bridge records from its start: frames before the button
+    # are no survey -- Codex code re-review 4 P2)
+    in_window = sum(sum(1 for r in ok if s is not None and e is not None and s <= r <= e)
+                    for s, e, _, ok in windows.values())
     return {"kind": SUMMARY, "frames": frames, "accepted": feed.accepted, "refused": dict(sorted(feed.refused.items())),
             "generations": feed.generation, "generation_why": list(feed.generation_why), "id_gaps": feed.id_gaps,
             "recv_gaps": recv_gaps, "synthetic_frames": feed.synthetic_frames,
             "frame_bound": dict(sorted(bound.items())), "slam_input": dict(sorted(slam.items())),
+            "slam_input_in_window": in_window,
             "sources": [sources[k] for k in sorted(sources)], "source_changes": source_changes}
 
 

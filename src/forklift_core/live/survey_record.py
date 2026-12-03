@@ -72,15 +72,21 @@ def survey_complete(path) -> dict | None:
     """The footer of a survey record that ended cleanly by its ``.ok`` (the record's current sha256) -- else None. The
     marker's rename is the record's completion (the record and the marker's bytes were synced before it), so what this
     reads and the recorder's ``complete`` agree (Codex plan rounds 15-17)."""
+    r = _clean_record(path)
+    return None if r is None else r[1]
+
+
+def _clean_record(path) -> tuple | None:
+    """``(header, footer)`` of a record that ended cleanly by its ``.ok``, from one read of the record: the hash the
+    marker names, the header and the footer are the same bytes (a record replaced between two reads cannot pass with
+    another's header -- Codex code re-review 4 P2); else None."""
     p = Path(path)
     try:
         want = Path(str(p) + ".ok").read_text(encoding="ascii").strip()
-        if sha256(p) != want:
-            return None
-        _, last, ended = _main_record(p)
-    except OSError:
+        head, last, ended, digest = _main_record(p)
+    except (OSError, UnicodeDecodeError):
         return None
-    return last if footer_clean(last, ended) else None
+    return (head, last) if digest == want and footer_clean(last, ended) else None
 
 
 def _write_ok(path: Path) -> None:
@@ -257,14 +263,14 @@ class SurveyRecorder:
             # does not use the one supplement up (Codex code review P2)
             Path(str(sup) + ".ok").unlink(missing_ok=True)
             sup.unlink()
-        main_foot = survey_complete(folder / "survey.jsonl")
-        if main_foot is None:
+        main = _clean_record(folder / "survey.jsonl")  # one read: what the .ok names is what is checked below
+        if main is None:
             raise ValueError(f"{folder.name}'s main record did not end cleanly (survey_end, a footer with no drop or "
                              "failed write, its .ok): survey again from the start")
+        main_head, main_foot = main
         if main_foot.get("measured_after_end") is not True:
             raise ValueError(f"{folder.name}'s main record has no STATE measured after [survey end]: its end still "
                              "cannot be judged, so no supplement can join it -- survey again from the start")
-        main_head, _, _ = _main_record(folder / "survey.jsonl")
         if (main_head.get("survey") or {}).get("site_record_sha256") != hashlib.sha256(site_bytes).hexdigest():
             # the folder's copy edited after the main drive: compared with what the main record was made with, not
             # with itself (Codex code re-review P2)
@@ -483,18 +489,25 @@ class SurveyRecorder:
 
 
 def _main_record(path: Path) -> tuple:
-    """``(header, last row, survey_end seen)`` of a main survey record (for the supplement's checks)."""
-    head, last, ended = {}, {}, False
-    with open(path, encoding="utf-8") as f:
-        for i, line in enumerate(f):
-            if not line.strip():
+    """``(header, last row, survey_end seen, sha256)`` of a survey record, all from one read (in lines: a survey is
+    about 150 MB). A torn line leaves the hash whole and the record not clean (no last row, no end)."""
+    head, last, ended, torn = {}, {}, False, False
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for i, raw in enumerate(f):
+            h.update(raw)
+            if torn or not raw.strip():
                 continue
             try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                return head, {}, False  # a torn line: not a clean record
+                row = json.loads(raw)
+            except ValueError:
+                torn = True
+                continue
+            if not isinstance(row, dict):
+                torn = True
+                continue
             if i == 0:
                 head = row
             ended = ended or row.get("t") == "survey_end"
             last = row
-    return head, last, ended
+    return (head, {}, False, h.hexdigest()) if torn else (head, last, ended, h.hexdigest())

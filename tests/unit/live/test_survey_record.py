@@ -456,3 +456,24 @@ def test_a_supplement_is_refused_on_settings_the_main_record_was_not_made_with(t
     assert not (main.folder / "survey_sup1.jsonl").exists()
     sup = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header={**same, **BOOT}, state_row=dict)
     sup.close(9)
+
+
+def test_the_main_record_is_checked_on_one_read(tmp_path, site, monkeypatch):
+    """Codex code re-review 4 P2: the .ok's hash, the footer and the header the supplement is compared with come from
+    one read of the main record -- it is never opened again after the hash."""
+    main = _open(tmp_path, site)
+    _finish(main)
+    real_open = open
+    reads = []
+
+    def counting(path, *a, **k):
+        if str(path).endswith("survey.jsonl"):
+            reads.append(str(path))
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", counting)
+    monkeypatch.setattr(sv, "sha256", lambda p: (_ for _ in ()).throw(AssertionError("hashed apart")))
+    sup = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT), state_row=dict)
+    assert reads == [str(main.folder / "survey.jsonl")]
+    monkeypatch.undo()
+    sup.close(9)
