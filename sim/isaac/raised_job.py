@@ -30,13 +30,15 @@ LIFT_DRIVE_STIFFNESS_N_PER_M = 4000.0
 # above -- empty forks 9.45 mm (job 24087, command 0.143924 -> 0.13448) and EPAL 6 4.93 kg 22.05 mm (job 24088,
 # 0.268515 -> 0.24647; the floor run gyro_v5_c_prelim cb_aisle_s40_steer, 0.20 -> 0.17795, within 0.01 mm) -- give an
 # effective mass and stiffness. The URDF carriage alone (1.6 kg over 4000 N/m: 3.9 / 16.0 mm) misses the arrival's
-# 2 mm. The engine carries 3.6 kg there (the importer gives each fork tip 1.0 kg; the URDF says 0.0001), and mass alone
+# 2 mm. The engine carries 3.6 kg there (the importer gives each massless fork tip 1.0 kg), and mass alone
 # still leaves 0.6-1.1 mm, so the fit is empirical: it holds for that build only (Codex A2a sag P2-2), checked before
 # Isaac (the URDF's bodies below fork_lift) and after the load (the engine's masses of those bodies and its drive,
 # sag_calibration_mismatch) -- the bodies the joint carries, not names that hold "fork" (Codex A2a sag r2 P2).
 SAG_EFFECTIVE_KG = 3.70
 SAG_EFFECTIVE_N_PER_M = 3838.0
-SAG_CALIBRATED_URDF_LIFT_BODIES_KG = {"fork_carriage": 1.6, "left_fork_tip": 0.0001, "right_fork_tip": 0.0001}
+# The URDF the calibrated base scene was built from (its manifest: sha256 517e8260..., the fork tips without an
+# inertial -- the importer's 1.0 kg each; the repository URDF's 0.0001 kg tips would be another build). None = no mass.
+SAG_CALIBRATED_URDF_LIFT_BODIES_KG = {"fork_carriage": 1.6, "left_fork_tip": None, "right_fork_tip": None}
 SAG_CALIBRATED_ENGINE = {"lift_bodies_kg": 3.6, "stiffness_n_per_m": LIFT_DRIVE_STIFFNESS_N_PER_M,
                          "damping": 400.0, "max_effort_n": 180.0}
 LIFT_END_MARGIN_M = 0.01  # plan 2.1 e: an automatic target keeps this far off the stroke's end
@@ -97,7 +99,7 @@ def read_lift_geometry(forklift_urdf: Path) -> tuple[LP.LiftGeometry, float]:
 
 def lift_body_masses_kg(forklift_urdf: Path) -> dict[str, float]:
     """The URDF's links below the fork_lift joint (its child and everything attached to it, any joint) and their
-    inertial masses (NaN where none) -- what the lift drive carries."""
+    inertial masses (None where the link has none) -- what the lift drive carries."""
     import xml.etree.ElementTree as ET
 
     truck = ET.parse(forklift_urdf).getroot()
@@ -114,7 +116,7 @@ def lift_body_masses_kg(forklift_urdf: Path) -> dict[str, float]:
         if name in masses:
             continue
         mass = truck.find(f"link[@name='{name}']/inertial/mass")
-        masses[name] = float("nan") if mass is None else float(mass.get("value", "nan"))
+        masses[name] = None if mass is None else float(mass.get("value", "nan"))
         todo.extend(children.get(name, []))
     return masses
 
@@ -164,7 +166,9 @@ def freeze(args, settings: dict, scene, *, site_loads: Path, load_mass: Callable
     geometry, _carriage_kg = read_lift_geometry(args.forklift_urdf)
     lift_bodies = lift_body_masses_kg(args.forklift_urdf)
     calibrated = SAG_CALIBRATED_URDF_LIFT_BODIES_KG
-    if set(lift_bodies) != set(calibrated) or not all(abs(lift_bodies[n] - m) <= 1e-6 for n, m in calibrated.items()):
+    if set(lift_bodies) != set(calibrated) or not all(
+            lift_bodies[n] is None if m is None else (lift_bodies[n] is not None and abs(lift_bodies[n] - m) <= 1e-6)
+            for n, m in calibrated.items()):
         # the sag below was calibrated on these bodies only (Codex A2a sag P2-2, r2 P2)
         raise RaisedJobRefused("surface_unsupported:sag_calibration",
                                {"urdf_lift_bodies_kg": lift_bodies, "calibrated_kg": dict(calibrated)})

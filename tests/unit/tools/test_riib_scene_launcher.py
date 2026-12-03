@@ -557,17 +557,26 @@ def test_the_raised_scenes_pass_the_runner_s_check_in_truth_and_are_refused_in_s
     # mode's perception pose is refused before Isaac until the support evidence (A2b) lands
     from tools import riibotics_isaac_scenes as tool
 
+    import re
+
     scenes = tmp_path / "raised"
     scenes.mkdir()
+    # the URDF the calibrated base scene was built from, the fork tips without an inertial (the sag calibration
+    # refuses another, raised_job.SAG_CALIBRATED_URDF_LIFT_BODIES_KG)
+    urdf = tmp_path / "dls08_measured" / "forklift.urdf"  # the model's directory names it (the mount checks)
+    urdf.parent.mkdir()
+    urdf.write_text(re.sub(r'<link name="(left|right)_fork_tip">.*?</link>', r'<link name="\1_fork_tip" />',
+                           (ROOT / "sim/models/dls08_measured/forklift.urdf").read_text(), flags=re.S))
+    env_urdf = {"FORKLIFT_URDF": str(urdf)}
     for name, built in tool.surface_scenes().items():
         (scenes / f"{name}.json").write_text(json.dumps(tool.scene_record(name, built)))
     for i, (scene, env) in enumerate((("conveyor_raised", {}), ("aisle_rack_level", {"KEEPOUT": "0.15"}))):
         out = dry_run(tmp_path, scene=scene, out=tmp_path / f"o_{scene}", SCENE_DIR=str(scenes), MODE="truth",
-                      DRY_RUN_CHECK="1", PYTHONPATH=str(ROOT / "src"), **env)
+                      DRY_RUN_CHECK="1", PYTHONPATH=str(ROOT / "src"), **env, **env_urdf)
         assert out.returncode == 0 and out.stdout.splitlines()[-1] == "ARGS_OK", out.stdout[-800:] + out.stderr
         # a short out: the slam socket path under it must fit AF_UNIX on a deep tmp_path
         out = dry_run(tmp_path, scene=scene, out=tmp_path / f"s{i}", SCENE_DIR=str(scenes), MODE="slam",
-                      DRY_RUN_CHECK="1", PYTHONPATH=str(ROOT / "src"), **env)
+                      DRY_RUN_CHECK="1", PYTHONPATH=str(ROOT / "src"), **env, **env_urdf)
         assert out.returncode == 2 and "surface_unsupported:perception" in out.stderr, out.stderr[-800:]
 
 

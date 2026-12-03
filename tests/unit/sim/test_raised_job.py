@@ -23,6 +23,25 @@ from forklift_core.perception.pallet_geometry import load_pallet_geometry  # noq
 from tools import riibotics_isaac_scenes as tool  # noqa: E402
 
 URDF = ROOT / "sim/models/dls08_measured/forklift.urdf"
+CALIBRATED_URDF = {}  # the module fixture's copy of URDF as the calibrated base scene was built (tips without mass)
+
+
+def massless_tip_urdf(src: Path, dst: Path) -> Path:
+    """The repository URDF with the fork tips' inertials removed: the URDF the Isaac base scene the sag was calibrated
+    on was built from (its manifest sha256 517e8260...)."""
+    import re
+
+    text = re.sub(r'<link name="(left|right)_fork_tip">.*?</link>', r'<link name="\1_fork_tip" />', src.read_text(),
+                  flags=re.S)
+    dst.write_text(text)
+    return dst
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _calibrated_urdf(tmp_path_factory):
+    model = tmp_path_factory.mktemp("urdf") / "dls08_measured"  # the model's directory names it, as the runner reads
+    model.mkdir()
+    CALIBRATED_URDF["path"] = massless_tip_urdf(URDF, model / "forklift.urdf")
 EPAL_GEOMETRY = ROOT / "config/pallet_geometry_epal6.yaml"
 SETTINGS = {"pallet_mass_kg": 4.93, "lift_target_m": 0.20}
 BEARING = 0.02  # N s: about 5 % of the EPAL 6's weight over a 1/120 s step
@@ -34,7 +53,7 @@ def _load_mass(site, shape, *, setting_kg, engine_kg):
 
 
 def _args(**kw):
-    base = dict(forklift_urdf=URDF, pallet_geometry=EPAL_GEOMETRY,
+    base = dict(forklift_urdf=CALIBRATED_URDF["path"], pallet_geometry=EPAL_GEOMETRY,
                 pallet_geometry_loaded=load_pallet_geometry(EPAL_GEOMETRY), live=False, session=False,
                 near_tracking=False, pocket_check=False, bottom_deck_check="off", mission_commands=None,
                 estop_probe=None, use_perception=False, recognition="off", slam_feedback=None,
@@ -185,6 +204,7 @@ def test_a_disabled_joint_joins_nothing():
 
 def test_the_lift_bodies_are_the_urdf_s_links_below_fork_lift(tmp_path):
     assert RJ.lift_body_masses_kg(URDF) == {"fork_carriage": 1.6, "left_fork_tip": 0.0001, "right_fork_tip": 0.0001}
+    assert RJ.lift_body_masses_kg(CALIBRATED_URDF["path"]) == RJ.SAG_CALIBRATED_URDF_LIFT_BODIES_KG
     # a ballast fixed to the carriage under another name is the lift's too
     text = URDF.read_text().replace("</robot>", """  <link name="lift_ballast"><inertial><mass value="2.0"/>
     <inertia ixx="1e-4" iyy="1e-4" izz="1e-4" ixy="0" ixz="0" iyz="0"/></inertial></link>
@@ -694,3 +714,10 @@ def test_a_joint_with_several_body_targets_voids_the_read():
     lock.CreateBody0Rel().SetTargets(["/World/F/base_link"])
     lock.CreateBody1Rel().SetTargets(["/World/F/fork_carriage", "/World/F/base_link"])
     assert RJ.stage_lift_bodies(stage, "/World/F") is None
+
+
+def test_the_repository_urdf_with_its_0_1_g_tips_is_another_build(scenes):
+    # the engine would carry 1.6002 kg, not the calibrated 3.6: refused before Isaac
+    with pytest.raises(RJ.RaisedJobRefused) as info:
+        _freeze(scenes["conveyor_raised"], _args(forklift_urdf=URDF))
+    assert info.value.reason == "surface_unsupported:sag_calibration"
