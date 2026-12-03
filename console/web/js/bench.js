@@ -121,9 +121,9 @@ export function timeSlot(mode) {
 // A homing's defaults (the back end's bench_home, 2026-12-03): every field may be left empty for these.
 export const HOME_SECONDS_DEFAULT = "10";
 export const HOME_DEFAULTS = { down_sign: "-1", cap: "0.06", ilim: "1.5", rps: "2", backoff_turns: "0.5",
-  still_s: "0.3", still_counts: "8", bottom_a: "0.3" };
+  still_s: "0.3", slow_ratio: "0.2", bottom_a: "0.3" };
 const HOME_FIELDS = [["home_down_sign", "down_sign"], ["home_cap", "cap"], ["home_ilim", "ilim"], ["home_rps", "rps"],
-  ["home_backoff_turns", "backoff_turns"], ["home_still_s", "still_s"], ["home_still_counts", "still_counts"],
+  ["home_backoff_turns", "backoff_turns"], ["home_still_s", "still_s"], ["home_slow_ratio", "slow_ratio"],
   ["home_bottom_a", "bottom_a"]];
 
 // The homing's live line, or null: the phase, the count and the duty the loop sends.
@@ -146,8 +146,17 @@ export function homeResultLine(hm) {
   const parts = [words[hm.outcome] ?? hm.outcome];
   if (hm.bottom_found) {
     parts.push(`바닥 ${hm.bottom_s} s · 카운트 ${hm.bottom_count} · 바닥 구간 평균 ${hm.bottom_window_a} A`);
+    // the soft bottom's judgement (lead 2026-12-03): the free speed it compared with and the share left then
+    if (hm.bottom_rule === "slowed") {
+      parts.push(`자유 하강 ${hm.free_rps ?? "—"} rev/s · 판정 때 움직임 ${Math.round((hm.bottom_speed_ratio ?? 0) * 100)} %`
+        + (hm.bottom_window_counts !== undefined && hm.bottom_window_counts !== null
+          ? ` · 판정 창 카운트 폭 ${hm.bottom_window_counts}` : ""));
+    }
     if (hm.travel_counts !== null && hm.travel_counts !== undefined) {
-      parts.push(`바닥까지 ${hm.travel_counts} 카운트${hm.travel_counts <= 8 ? "(움직이지 않음 — 이미 바닥이거나 듀티 부족)" : ""}`);
+      // no free descent measured (judged by the standing rule), or an old record's count that never moved: already
+      // at the bottom or too little duty
+      const still = hm.bottom_rule !== undefined ? hm.bottom_rule === "standing" : hm.travel_counts <= 8;
+      parts.push(`바닥까지 ${hm.travel_counts} 카운트${still ? "(자유 하강 없음 — 이미 바닥이거나 듀티 부족)" : ""}`);
     }
   }
   if (hm.backoff_end_count !== null && hm.backoff_end_count !== undefined) {
@@ -318,7 +327,7 @@ export function runFields(form) {
       const v = num(form[k]);
       if (v === null) continue;
       const ok = key === "down_sign" ? v === 1 || v === -1
-        : key === "still_counts" ? Number.isInteger(v) && v >= 0 : Number.isFinite(v) && v > 0;
+        : key === "slow_ratio" ? Number.isFinite(v) && v > 0 && v < 1 : Number.isFinite(v) && v > 0;
       if (ok) home[key] = v; else problems.push(k);
     }
     fields.home = home;
