@@ -610,7 +610,7 @@ def input_block(inputs_dir: Path, image: str | None) -> dict:
             "sha256"):
         changed.append("site_layout.yaml")
     return {"files": files, "changed": changed, "kinds": kinds, "bridge_image": image,
-            "site_layout_sha256": layout.get("sha256")}
+            "site_layout_sha256": layout.get("sha256"), "dir": str(base.resolve())}
 
 
 def _same_map(block: dict, map_id) -> bool:
@@ -618,7 +618,8 @@ def _same_map(block: dict, map_id) -> bool:
 
 
 def site_survey_report(*, survey: Path, final_raw: bytes, fit_raw: bytes, site_check: dict, l4: dict,
-                       erase: dict | None, inputs: dict, settings: Settings, layout_path: Path) -> dict:
+                       erase: dict | None, inputs: dict, settings: Settings, layout_path: Path,
+                       l4_container=None) -> dict:
     """Plan 2.2-9 / 2.7-5: the ``site_survey/1`` report of one build -- the final (site-fitted) build's report, its fit,
     the site check, the L4 start check and the erase check on the final bundle, bound to the survey folder's records
     (``raw``, their hashes now; the build's copies must be those), the settings and the site layout the build used.
@@ -632,9 +633,11 @@ def site_survey_report(*, survey: Path, final_raw: bytes, fit_raw: bytes, site_c
     with tempfile.TemporaryDirectory(prefix="site_survey_") as snap:
         # every reading below is of one copy of the records: the hashes published in ``raw`` are of the bytes checked
         staged = stage_records(survey_paths(survey), Path(snap) / "raw")
+        layout_copy = Path(snap) / "site_layout.yaml"  # the layout parsed is the layout hashed (round 5 P2)
+        shutil.copyfile(layout_path, layout_copy)
         out = _site_survey_report(survey=survey, staged=staged, final_raw=final_raw, fit_raw=fit_raw,
                                   site_check=site_check, l4=l4, erase=erase, inputs=inputs, settings=settings,
-                                  layout_path=layout_path)
+                                  layout_path=layout_copy, l4_container=l4_container)
         if _snapshot(survey_paths(survey)) != _snapshot(staged):
             out["reasons"].insert(0, "records_changed")  # replaced while the report was written
             out["ok"] = False
@@ -652,6 +655,26 @@ def _snapshot(paths) -> list:
     return out
 
 
+L4_TOKEN_LABEL = "forklift.l4_token"
+
+
+def _container_bound(l4: dict, container, inputs: dict) -> bool:
+    """The L4 pass came from the bridge container the build's runner started (Codex C3a round 5 P1: the client cannot
+    see what the bridge read): ``container`` is that container's ``docker inspect`` record, its label the token the
+    l4 command was given, its image the build's, its SLAM parameters the build's copy and its bundle the one L4 read."""
+    if isinstance(container, list) and len(container) == 1:
+        container = container[0]
+    if not isinstance(container, dict) or not l4.get("bridge_token"):
+        return False
+    labels = (container.get("Config") or {}).get("Labels") or {}
+    mounts = {m.get("Destination"): m.get("Source") for m in container.get("Mounts") or [] if isinstance(m, dict)}
+    kinds, base = inputs.get("kinds") or {}, inputs.get("dir")
+    params = None if base is None or kinds.get("slam_params") is None else str(Path(base) / kinds["slam_params"])
+    return (labels.get(L4_TOKEN_LABEL) == l4["bridge_token"] and container.get("Image") == inputs.get("bridge_image")
+            and params is not None and mounts.get("/params/slam.yaml") == params
+            and l4.get("bundle") is not None and mounts.get("/bundle") == str(Path(l4["bundle"]).resolve()))
+
+
 def _l4_bound(l4: dict, *, record_sha: str, inputs: dict, settings: Settings) -> bool:
     """The L4 block was run on this build's main record, its layer and SLAM parameter copies, its bridge image and its
     laser, its lidar file, chassis and vehicle calibration (Codex C3a rounds 3-4 P1: ``verdict`` and ``map_id``
@@ -665,7 +688,8 @@ def _l4_bound(l4: dict, *, record_sha: str, inputs: dict, settings: Settings) ->
 
 
 def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw: bytes, site_check: dict, l4: dict,
-                        erase: dict | None, inputs: dict, settings: Settings, layout_path: Path) -> dict:
+                        erase: dict | None, inputs: dict, settings: Settings, layout_path: Path,
+                        l4_container=None) -> dict:
     from forklift_core.live import site_record as sr
     from forklift_core.live.real_site import REAL_ENCODER_MODEL, SITE_REPORT_KIND
     from forklift_core.live.survey_scans import iter_rows, scan_summary
@@ -692,6 +716,8 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     record = sr.load_site_record(survey / "site_record.yaml")
     layout = sr.load_site_layout(layout_path)
     sr.check_pair(record, layout)
+    if _sha(layout_path) != inputs.get("site_layout_sha256"):
+        reasons.append("site_layout_changed")  # not the layout the build copied
     head = _head(paths[0])
     if (head.get("survey") or {}).get("site_record_sha256") != record.sha256 \
             or fit.get("site_record_sha256") != record.sha256:
@@ -720,7 +746,8 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     l4_ok, erase_ok = l4.get("verdict") == "pass", erase.get("verdict") == "pass"
     if not l4_ok:
         reasons.append("l4_not_passed")
-    elif not _l4_bound(l4, record_sha=_sha(paths[0]), inputs=inputs, settings=settings):
+    elif not (_l4_bound(l4, record_sha=_sha(paths[0]), inputs=inputs, settings=settings)
+              and _container_bound(l4, l4_container, inputs)):
         reasons.append("l4_inputs_mismatch")
     if not erase_ok:
         reasons.append("erase_not_passed")
@@ -751,7 +778,8 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
 
 
 def l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, settings: Settings, socket_path=None,
-             wait_s: float = 120.0, image: str | None = None, slam_params: Path | None = None) -> dict:
+             wait_s: float = 120.0, image: str | None = None, slam_params: Path | None = None,
+             bridge_token: str | None = None) -> dict:
     """Plan 2.7-4: the offline L4 start check of one survey record on the final bundle. Without ``socket_path`` only
     the pre-check (before any bridge): its verdict block, or None to go on. With it, the pre-check again and then the
     run against the real-mode bridge listening there (``forklift_ros.real_slam_bridge`` on ``bundle`` with this
@@ -759,8 +787,11 @@ def l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, sett
     with tempfile.TemporaryDirectory(prefix="l4_") as snap:
         copy = Path(snap) / Path(record).name
         shutil.copyfile(record, copy)  # one read: the hash below is of the bytes replayed (Codex C3a round 4 P1)
-        return _l4_check(record=copy, site_record=site_record, bundle=bundle, layer=layer, settings=settings,
-                         socket_path=socket_path, wait_s=wait_s, image=image, slam_params=slam_params)
+        out = _l4_check(record=copy, site_record=site_record, bundle=bundle, layer=layer, settings=settings,
+                        socket_path=socket_path, wait_s=wait_s, image=image, slam_params=slam_params)
+    if out is not None:
+        out["bridge_token"] = bridge_token  # the label of the bridge container the runner started
+    return out
 
 
 def _l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, settings: Settings, socket_path,
@@ -775,7 +806,7 @@ def _l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, set
     manifest = json.loads((Path(bundle) / "manifest.json").read_text())
     rec = load_site_record(site_record)
     lcfg = real_layer_cfg(yaml.safe_load(Path(layer).read_text()), settings.lidar_cfg)
-    extra = {"map_id": manifest.get("map_id"), "bundle": str(bundle), "record_sha256": _sha(record),
+    extra = {"map_id": manifest.get("map_id"), "bundle": str(Path(bundle).resolve()), "record_sha256": _sha(record),
              "lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
              "calibration_id": settings.calibration_id,
              "layer_sha256": _sha(layer), "slam_params_sha256": None if slam_params is None else _sha(slam_params),
@@ -832,8 +863,9 @@ def copy_inputs(build: Path, *, vehicle: Path, lidar: Path, layer: Path, slam_pa
     ``build/site_layout.yaml``. Every step reads the copies. ValueError for a settings file outside the repository."""
     inputs = Path(build) / "inputs"
     vpath = Path(vehicle).resolve()
-    ref = yaml.safe_load(vpath.read_text())["chassis_model"]
-    if Path(ref).is_absolute():  # Codex C3a round 4 P2: the copied yaml would still read the original
+    vbytes = vpath.read_bytes()  # read once: these bytes are checked and copied (Codex C3a round 5 P2)
+    ref = yaml.safe_load(vbytes.decode("utf-8"))["chassis_model"]
+    if not isinstance(ref, str) or Path(ref).is_absolute():  # round 4 P2: the copy would still read the original
         raise ValueError(f"input_chassis_absolute: {ref}")
     chassis = (vpath.parent / ref).resolve()
     out = {}
@@ -844,7 +876,10 @@ def copy_inputs(build: Path, *, vehicle: Path, lidar: Path, layer: Path, slam_pa
             raise ValueError(f"input_outside_repo: {key} {src}")
         dest = inputs / src.relative_to(ROOT)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, dest)
+        if key == "vehicle":
+            dest.write_bytes(vbytes)
+        else:
+            shutil.copyfile(src, dest)
         out[key] = dest
     if (out["vehicle"].parent / ref).resolve() != out["chassis"].resolve():
         raise ValueError(f"input_chassis_outside_copy: {ref}")
@@ -873,7 +908,11 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
     if not (folder / "survey.jsonl").is_file() or not (folder / "site_record.yaml").is_file():
         return 2, {"ok": False, "reason": f"input_refused: not a survey folder {folder}", "report": None,
                    "build": None}
-    k, build = reserve_build(folder)
+    try:
+        k, build = reserve_build(folder)
+    except OSError as exc:  # Codex C3a round 5 P2: the folder reads but takes no b<k>/
+        return 3, {"ok": False, "reason": f"environment: cannot reserve a build: {type(exc).__name__}: {exc}",
+                   "report": None, "build": None}
     line = {"ok": False, "reason": None, "report": None, "build": str(build)}
     try:
         copies = copy_inputs(build, vehicle=vehicle, lidar=lidar, layer=layer, slam_params=slam_params,
@@ -904,11 +943,13 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
         line["reason"] = f"build_incomplete: {','.join(missing)}"
         return 1, line
     image = (build / "image_id").read_text().strip() if (build / "image_id").exists() else None
+    cpath = build / "l4_container.json"
+    container = json.loads(cpath.read_text()) if cpath.exists() else None  # none when L4 stopped at its pre-check
     report = site_survey_report(
         survey=folder, final_raw=parts["final"].read_bytes(), fit_raw=parts["fit"].read_bytes(),
         site_check=json.loads(parts["site_check"].read_text()), l4=json.loads(parts["l4"].read_text()),
         erase=None, inputs=input_block(build / "inputs", image), settings=settings,
-        layout_path=copies["site_layout"])
+        layout_path=copies["site_layout"], l4_container=container)
     out = folder / f"site_survey_b{k}.json"
     tmp = _write_new(out, json.dumps(report, indent=1))
     try:
@@ -919,7 +960,8 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
     return report_exit(report), line
 
 
-INPUT_REASONS = ("input_changed", "records_changed", "settings_changed", "site_record_changed")
+INPUT_REASONS = ("input_changed", "records_changed", "settings_changed", "site_record_changed",
+                 "site_layout_changed")
 
 
 def report_exit(report: dict) -> int:
@@ -1081,6 +1123,8 @@ def main(argv=None) -> int:
             p.add_argument("--survey", type=Path, required=True)
             for key in ("final-report", "fit", "site-check", "l4", "inputs", "site-layout", "out"):
                 p.add_argument(f"--{key}", type=Path, required=True)
+            p.add_argument("--l4-container", type=Path, default=None,
+                           help="docker inspect of the L4 bridge container (none: the L4 pass is not bound)")
             p.add_argument("--erase", type=Path, default=None, help="the erase check (C3c); none: not_run")
             p.add_argument("--image", default=None, help="the bridge image id the build ran on")
         if name == "all":
@@ -1096,6 +1140,7 @@ def main(argv=None) -> int:
             p.add_argument("--wait-s", type=float, default=120.0, help="how long to wait for the bridge's socket")
             p.add_argument("--image", default=None, help="the bridge image id")
             p.add_argument("--slam-params", type=Path, default=None, help="the bridge's mapping_params file")
+            p.add_argument("--bridge-token", default=None, help="the label of the bridge container the runner started")
     a = ap.parse_args(argv)
     if a.cmd == "drive" and (a.fit is None) != (a.first_report is None):
         ap.error("--fit and --first-report go together")
@@ -1135,7 +1180,7 @@ def main(argv=None) -> int:
         try:
             block = l4_check(record=a.record, site_record=a.site_record, bundle=a.bundle, layer=a.layer,
                              settings=settings, socket_path=a.socket, wait_s=a.wait_s, image=a.image,
-                             slam_params=a.slam_params)
+                             slam_params=a.slam_params, bridge_token=a.bridge_token)
         except (FileNotFoundError, ConnectionRefusedError) as exc:
             print(json.dumps({"ok": False, "reason": "no_bridge", "error": f"{type(exc).__name__}: {exc}"}))
             return 3
@@ -1161,7 +1206,8 @@ def main(argv=None) -> int:
             survey=a.survey, final_raw=a.final_report.read_bytes(), fit_raw=a.fit.read_bytes(),
             site_check=json.loads(a.site_check.read_text()), l4=json.loads(a.l4.read_text()),
             erase=None if a.erase is None else json.loads(a.erase.read_text()), inputs=inputs, settings=settings,
-            layout_path=a.site_layout)
+            layout_path=a.site_layout,
+            l4_container=None if a.l4_container is None else json.loads(a.l4_container.read_text()))
         tmp = _write_new(a.out, json.dumps(result, indent=1))
         try:
             os.link(tmp, a.out)  # never over a report that appeared meanwhile
