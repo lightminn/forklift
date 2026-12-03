@@ -43,9 +43,13 @@ REPO = Path(__file__).resolve().parents[1]
 from forklift_core.plant.real_vehicle import load_real_vehicle  # noqa: E402
 from forklift_core.safety.real_watch import (  # noqa: E402
     imu_config_from,
+    imu_level_ref_for,
     load_watch_config,
 )
-from forklift_core.sensors.depth_cfg import load_depth_config  # noqa: E402
+from forklift_core.sensors.depth_cfg import (  # noqa: E402
+    load_depth_config,
+    mount_record,
+)
 from forklift_core.sensors.lidar_cfg import lidar_config_from  # noqa: E402
 from forklift_core.station import calibration as cal  # noqa: E402
 from forklift_core.station.calibration import CalibrationRefused  # noqa: E402
@@ -206,11 +210,11 @@ def run_camera_mount(paths: Paths, *, frames, intr: dict, depth_scale: float, se
 
 
 def _mount_record(paths: Paths) -> dict:
-    mount = _read(paths.depth).get("mount") or {}
-    record = mount.get("record") or {}
-    if mount.get("measured") is not True or not record.get("serial") or not record.get("sha12"):
+    raw = _read(paths.depth)
+    record = mount_record(raw)
+    if (raw.get("mount") or {}).get("measured") is not True or record is None:
         raise CalibrationRefused("mount_not_measured", "run camera-mount first (depth.yaml mount.record)")
-    return record
+    return {"serial": record[0], "sha12": record[1]}
 
 
 def run_imu_level(paths: Paths, *, samples, serial: str, deck_level_deg: float) -> Outcome:
@@ -344,14 +348,19 @@ def _angles_of(up) -> tuple[float, float]:
 def run_check(paths: Paths, *, samples, frames, intr: dict, depth_scale: float, serial: str) -> CheckOutcome:
     """A short stand against the recorded calibration: 0 matches, 1 differs, 3 unknown (missing calibration, another
     device or mount record, a floor the check cannot read). Writes nothing."""
-    mount = _read(paths.depth).get("mount") or {}
-    imu = _read(paths.watch).get("imu") or {}
-    record, level_for = mount.get("record") or {}, imu.get("level_ref_for") or {}
-    if mount.get("measured") is not True or mount.get("base_from_optical") is None or not record.get("sha12"):
+    depth_raw, watch_raw = _read(paths.depth), _read(paths.watch)
+    mount, imu = depth_raw.get("mount") or {}, watch_raw.get("imu") or {}
+    try:
+        record, level_for = mount_record(depth_raw), imu_level_ref_for(watch_raw)
+    except ValueError as e:
+        return CheckOutcome(3, [str(e)])
+    if mount.get("measured") is not True or mount.get("base_from_optical") is None or record is None:
         return CheckOutcome(3, ["camera mount not measured"])
-    if record.get("serial") != serial or level_for.get("serial") != serial:
-        return CheckOutcome(3, [f"opened {serial}; mount on {record.get('serial')}, level on {level_for.get('serial')}"])
-    if level_for.get("mount_record") != record["sha12"]:
+    if level_for is None:
+        return CheckOutcome(3, ["IMU level reference not taken on this mount: run imu-level"])
+    if record[0] != serial or level_for[0] != serial:
+        return CheckOutcome(3, [f"opened {serial}; mount on {record[0]}, level on {level_for[0]}"])
+    if level_for[1] != record[1]:
         return CheckOutcome(3, ["the IMU level reference was taken on another mount record: run imu-level"])
     lines, code = [], 0
     a = np.asarray(samples, float)
