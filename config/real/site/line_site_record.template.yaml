@@ -1,0 +1,16 @@
+# The short form of a real survey's site record (docs/plans/2026-12-03-real-survey-field-sheet.md): the three check
+# marks are taped at preset distances on the reference line (the start T's long line carried forward with a taut tape),
+# every mark facing +x like the start -- nothing is measured. Copy it beside the survey, fill the site and date, never
+# edit it after the survey: the registration finds its map by this file's sha256. If the room is smaller than the zone,
+# change the zone (and only then measure it); the marks must stay inside it.
+# Site frame: the start mark's rear-axle centre is the origin, the start heading +x, left +y; metres and degrees.
+kind: site_record/1
+site: FILL                   # letters, digits, _ . - (no spaces)
+date: "FILL"                 # YYYY-MM-DD
+start_rear: [0.0, 0.0, 0.0]  # always the origin, by definition
+marks:                       # on the reference line, 1.5 m apart, the rear wheels' contact centre on the short line
+  - {id: M1, xy: [1.0, 0.0], yaw_deg: 0.0}
+  - {id: M2, xy: [2.5, 0.0], yaw_deg: 0.0}
+  - {id: M3, xy: [4.0, 0.0], yaw_deg: 0.0}
+zone: [-1.0, 5.5, -2.0, 2.0]  # the surveyed area, x_min, x_max, y_min, y_max (m); also S10-A's bounds
+tape_tolerance_cm: 2.0       # a T laid against a taut tape
