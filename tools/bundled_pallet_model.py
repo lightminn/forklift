@@ -205,6 +205,19 @@ def carriage_limit_m(urdf: Path = CHASSIS_URDF) -> float:
     return float(module.read_carriage_limit_m(urdf))
 
 
+def make_spec(raw: dict) -> dict:
+    """The pallet in metres, each value with its provenance (measured / estimate / unmeasured)."""
+    m = validate(raw)
+    spec = {"face_42": _face_metres(m, "face_42"), "face_30": _face_metres(m, "face_30")}
+    for k in ("entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm"):
+        spec[k.replace("_cm", "_m")] = _metres(m, k)
+    spec["mass_kg"] = ({"value": m["mass_kg"]["value"], "provenance": "measured"} if m["mass_kg"]["value"]
+                       is not None else {"value": None, "provenance": "unmeasured"})
+    spec["skirt"] = {"value": m["skirt"]["value"],
+                     "provenance": "measured" if m["skirt"]["value"] is not None else "unmeasured"}
+    return spec
+
+
 def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
           place_yaw_deg: float = CURRENT["place_tol_deg"], blades: list | None = None,
           carriage_limit: float | None = None) -> dict:
@@ -215,13 +228,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     if entry_face not in ("42", "30"):
         raise ValueError("entry_face must be '42' or '30'")
     m = validate(raw)
-    spec = {"face_42": _face_metres(m, "face_42"), "face_30": _face_metres(m, "face_30")}
-    for k in ("entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm"):
-        spec[k.replace("_cm", "_m")] = _metres(m, k)
-    spec["mass_kg"] = ({"value": m["mass_kg"]["value"], "provenance": "measured"} if m["mass_kg"]["value"]
-                       is not None else {"value": None, "provenance": "unmeasured"})
-    spec["skirt"] = {"value": m["skirt"]["value"],
-                     "provenance": "measured" if m["skirt"]["value"] is not None else "unmeasured"}
+    spec = make_spec(raw)
     measured_complete = all(v["provenance"] == "measured" for k, v in spec.items() if not k.startswith("face_")) and all(
         v["provenance"] == "measured" for f in FACES for v in spec[f].values())
 

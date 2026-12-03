@@ -113,6 +113,70 @@ def test_mount_with_bad_shape_is_refused():
         R.scene_input(_meta("body mounted", {"xyz_m": [0.0, 0.27], "rpy_rad": [0.0, 0.0, 0.0]}), z16)
 
 
+# black-pallet depth dropout (plan 3.12, lead 2026-12-03): the zero-depth share on the pallet's front face
+LEVEL = {"xyz_m": [0.0, 0.0, 0.2], "rpy_rad": [0.0, 0.0, 0.0]}  # lens 0.2 m up, looking along x
+
+
+def _dropout_capture(root, name, truth, zero_cols=None, frames=2):
+    from PIL import Image
+
+    cap = root / name
+    cap.mkdir(parents=True)
+    rows = []
+    for i in range(frames):
+        z = np.full((480, 640), 1000, np.uint16)
+        if zero_cols is not None:
+            z[:, zero_cols[0]:zero_cols[1]] = 0
+        Image.fromarray(z).save(cap / f"z16_{i:06d}.png")
+        rows.append({"file": f"z16_{i:06d}.png"})
+    setup = {"label": name, "distance_m": 1.0, "surface": "pallet_front", "mount": LEVEL}
+    if truth is not None:
+        setup["truth"] = truth
+    meta = {"device": {"depth_scale_m": 0.001, "intrinsics": {"fx": 400.0, "fy": 400.0, "ppx": 320.0, "ppy": 240.0,
+                                                               "coeffs": [0, 0, 0, 0, 0]},
+                       "stream": {"width": 640, "height": 480}}, "setup": setup, "frames": rows}
+    (cap / "capture.json").write_text(json.dumps(meta))
+
+
+SPEC = {"deck_outline_m": {"value": [0.42, 0.30]}, "overall_height_m": {"value": 0.085},
+        "deck_thickness_m": {"value": 0.02}}
+
+
+def test_the_face_mask_is_the_taped_front_face_inset_by_a_centimetre():
+    meta = {"device": {"intrinsics": {"fx": 400.0, "fy": 400.0, "ppx": 320.0, "ppy": 240.0},
+                       "stream": {"width": 640, "height": 480}},
+            "setup": {"mount": LEVEL, "truth": {"x_m": 1.0, "y_m": 0.0, "yaw_deg": 0.0}}}
+    mask = R.face_mask(meta, width_m=0.42, z_lo_m=0.0, z_hi_m=0.085, inset_m=0.01)
+    cols, rows = np.flatnonzero(mask.any(axis=0)), np.flatnonzero(mask.any(axis=1))
+    # y in [-0.20, 0.20] -> u 240..400; z in [0.01, 0.075] -> v 290..316 (lens 0.2 m up, 1 m away)
+    assert abs(cols[0] - 240) <= 1 and abs(cols[-1] - 400) <= 1
+    assert abs(rows[0] - 290) <= 1 and abs(rows[-1] - 316) <= 1
+
+
+def test_dropout_counts_the_zero_depth_share_on_the_face_per_capture(tmp_path):
+    truth = {"x_m": 1.0, "y_m": 0.0, "yaw_deg": 0.0}
+    _dropout_capture(tmp_path, "toy_1p00m_a_640", truth, zero_cols=(240, 320))  # the left half of the face lost
+    _dropout_capture(tmp_path, "toy_1p00m_b_640", truth)
+    _dropout_capture(tmp_path, "toy_1p50m_a_640", None)
+    _dropout_capture(tmp_path, "wall_empty_1p00m_a_640", None)
+    rows = {r["capture"]: r for r in R.dropout_table(tmp_path, SPEC)}
+    lost = rows["toy_1p00m_a_640"]
+    assert lost["face"] == "42" and lost["frames"] == 2 and lost["face_px"] > 3000
+    assert abs(lost["face_zero"]["median"] - 0.5) < 0.03 and abs(lost["deck_zero"]["median"] - 0.5) < 0.05
+    assert rows["toy_1p00m_b_640"]["face_zero"]["max"] == 0.0
+    assert rows["toy_1p50m_a_640"]["skipped"] == "no_truth"  # the face cannot be placed without the tape pose
+    assert "wall_empty_1p00m_a_640" not in rows  # negatives have no pallet face
+
+
+def test_dropout_cli_prints_and_writes(tmp_path):
+    _dropout_capture(tmp_path / "d", "toy30_1p00m_a_640", {"x_m": 1.0, "y_m": 0.0, "yaw_deg": 0.0})
+    out = tmp_path / "dropout.json"
+    assert R.main(["dropout", str(tmp_path / "d"), "--json", str(out)]) == 0
+    row = json.loads(out.read_text())["rows"][0]
+    assert row["face"] == "30" and row["face_zero"]["median"] == 0.0
+    assert json.loads(out.read_text())["face_size_provenance"]["deck_outline_m"] == "estimate"  # nothing measured
+
+
 def test_score_cli_writes_the_three_tables(tmp_path):
     out = tmp_path / "score.json"
     assert R.main(["score", str(FAR), "--near", str(NEAR), "--json", str(out)]) == 0

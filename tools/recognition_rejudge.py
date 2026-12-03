@@ -26,6 +26,13 @@ it the level stand of the note (``lens height <h> m``, ``level``) is used as bef
   python tools/recognition_rejudge.py run DATA --out far.json.xz [--arm geometric/level ...] [--only NAMES] [--jobs N]
   python tools/recognition_rejudge.py run-near DATA --out near.json [--only NAMES] [--jobs N]
   python tools/recognition_rejudge.py score far.json[.xz] [--near near.json] [--arm geometric/level] [--json OUT]
+  python tools/recognition_rejudge.py dropout DATA [--measurements YAML] [--json OUT]
+
+``dropout`` is the black pallet's depth loss (lead, 2026-12-03): on each pallet capture with a stated mount and tape
+truth, the share of zero-depth pixels (Z16 0 = no depth) on the pallet's front face, projected from the truth, the
+mount and the intrinsics and inset 1 cm on every side for the tape error, per frame (median and max) -- the whole face
+and the deck band. The face size is the measured deck outline and height when the measurement file has them, else
+the labelled estimates. Nothing is judged; the table is read against distance, angle and resolution.
 """
 
 from __future__ import annotations
@@ -188,6 +195,78 @@ def scene_input(meta: dict, z16: np.ndarray):
     return SceneInput(np.zeros((h, w, 3), np.uint8), depth, k, base_from_optical, 0, "device", "replay"), None
 
 
+INSET_M = 0.01  # the tape pose's error: the face is shrunk this much on every side before counting
+
+
+def face_mask(meta: dict, *, width_m: float, z_lo_m: float, z_hi_m: float, inset_m: float = INSET_M) -> np.ndarray:
+    """The pixels of a vertical face ``width_m`` wide from height ``z_lo_m`` to ``z_hi_m`` above the floor, centred
+    on the capture's tape truth (front-face centre in base_link, yaw of the face), inset ``inset_m`` on every side."""
+    setup, device = meta["setup"], meta["device"]
+    i, stream = device["intrinsics"], device["stream"]
+    mount, truth = setup["mount"], setup["truth"]
+    rotation = _rotation_rpy(*_three("rpy_rad", mount["rpy_rad"])) @ OPTICAL_TO_BODY  # base <- optical
+    origin = np.array(_three("xyz_m", mount["xyz_m"]))
+    yaw = math.radians(float(truth["yaw_deg"]))
+    along = np.array((-math.sin(yaw), math.cos(yaw), 0.0))
+    centre = np.array((float(truth["x_m"]), float(truth["y_m"]), 0.0))
+    half = width_m / 2 - inset_m
+    lo, hi = z_lo_m + inset_m, z_hi_m - inset_m
+    if half <= 0 or hi <= lo:
+        raise ValueError("the face is smaller than the inset")
+    corners = [centre + s * half * along + np.array((0.0, 0.0, z)) for s, z in ((-1, lo), (1, lo), (1, hi), (-1, hi))]
+    optical = [rotation.T @ (c - origin) for c in corners]
+    if any(c[2] <= 0 for c in optical):
+        raise ValueError("the face is not in front of the camera")
+    uv = np.array([(i["fx"] * c[0] / c[2] + i["ppx"], i["fy"] * c[1] / c[2] + i["ppy"]) for c in optical])
+    w, h = int(stream["width"]), int(stream["height"])
+    vv, uu = np.mgrid[0:h, 0:w]
+    inside = np.ones((h, w), bool)
+    sign = None
+    for k in range(4):  # a convex quad: every edge's cross product has the same sign
+        (u0, v0), (u1, v1) = uv[k], uv[(k + 1) % 4]
+        cross = (u1 - u0) * (vv - v0) - (v1 - v0) * (uu - u0)
+        if sign is None:
+            sign = 1.0 if ((u1 - u0) * (uv[(k + 2) % 4][1] - v0) - (v1 - v0) * (uv[(k + 2) % 4][0] - u0)) > 0 else -1.0
+        inside &= sign * cross >= 0
+    return inside
+
+
+def _zero_share(frames, mask) -> dict:
+    shares = [float(np.count_nonzero(f[mask] == 0)) / float(np.count_nonzero(mask)) for f in frames]
+    return {"median": round(float(np.median(shares)), 4), "max": round(max(shares), 4)}
+
+
+def dropout_table(data: Path, spec: dict) -> list[dict]:
+    """One row per pallet capture (kind toy / toy30): the zero-depth share on the face and on its deck band."""
+    from PIL import Image
+
+    data = Path(data)
+    outline = spec["deck_outline_m"]["value"]
+    height, deck = spec["overall_height_m"]["value"], spec["deck_thickness_m"]["value"]
+    rows = []
+    for name in _captures(data, None):
+        kind = name.split("_")[0]
+        if kind not in FACE:
+            continue
+        meta = json.loads((data / name / "capture.json").read_text())
+        row = {"capture": name, "face": FACE[kind], "distance_m": meta["setup"]["distance_m"],
+               "width": meta["device"]["stream"]["width"]}
+        if meta["setup"].get("mount") is None:
+            rows.append({**row, "skipped": "no_mount"})
+            continue
+        if meta["setup"].get("truth") is None:
+            rows.append({**row, "skipped": "no_truth"})
+            continue
+        width = outline[0] if FACE[kind] == "42" else outline[1]
+        face = face_mask(meta, width_m=width, z_lo_m=0.0, z_hi_m=height)
+        band = face_mask(meta, width_m=width, z_lo_m=height - deck - INSET_M, z_hi_m=height)
+        frames = [np.asarray(Image.open(p)) for p in sorted((data / name).glob("z16_*.png"))]
+        rows.append({**row, "yaw_deg": meta["setup"]["truth"]["yaw_deg"], "frames": len(frames),
+                     "face_px": int(np.count_nonzero(face)), "face_zero": _zero_share(frames, face),
+                     "deck_zero": _zero_share(frames, band)})
+    return rows
+
+
 def _load_script(path: Path, name: str):
     """A frozen validation script as a module (it puts the repository and its own folder on sys.path itself)."""
     if name in sys.modules:
@@ -265,12 +344,35 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--near", type=Path)
     s.add_argument("--arm", default=DEFAULT_ARM)
     s.add_argument("--json", type=Path)
+    d = sub.add_parser("dropout")
+    d.add_argument("data", type=Path)
+    d.add_argument("--measurements", type=Path, default=None, help="default config/real/bundled_pallet_measurements.yaml")
+    d.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     if a.cmd == "run":
         run_far(a.data, a.out, a.arms or [DEFAULT_ARM], a.only, a.jobs)
         return 0
     if a.cmd == "run-near":
         run_near(a.data, a.out, a.only, a.jobs)
+        return 0
+    if a.cmd == "dropout":
+        import yaml
+
+        from tools import bundled_pallet_model as model
+
+        spec = model.make_spec(yaml.safe_load((a.measurements or model.DEFAULT_MEASUREMENTS).read_text()))
+        rows = dropout_table(a.data, spec)
+        for row in rows:
+            if "skipped" in row:
+                print(f"{row['capture']:<28} skipped ({row['skipped']})")
+            else:
+                print(f"{row['capture']:<28} face {row['face']} {row['distance_m']:.2f} m yaw {row['yaw_deg']:+.0f}  "
+                      f"zero depth: face {row['face_zero']['median']:.1%} (max {row['face_zero']['max']:.1%}), "
+                      f"deck {row['deck_zero']['median']:.1%}  [{row['face_px']} px]")
+        if a.json:
+            prov = {k: spec[k]["provenance"] for k in ("deck_outline_m", "overall_height_m", "deck_thickness_m")}
+            a.json.write_text(json.dumps({"face_size_provenance": prov, "inset_m": INSET_M, "rows": rows},
+                                         indent=1) + "\n")
         return 0
     data = load(a.result)
     report = {"arm": a.arm, "far": far_table(data, a.arm), "walls": wall_table(data),
