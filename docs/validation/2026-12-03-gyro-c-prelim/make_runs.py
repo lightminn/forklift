@@ -2,7 +2,7 @@
 """Run lists of the preliminary (pre-G4) gyro C (docs/plans/2026-12-03-gyro-c-prelim.md; plan v5 9.4 / 9.6).
 
     python make_runs.py SNAP_NAME riib c0|cb1..cb5|rerunN:<scene>:<seed>[,...]  > RUNS.jsonl
-    python make_runs.py SNAP_NAME survey c0|c0b|ca1..ca8|rerunN:<seed>[,...]        > submit.sh
+    python make_runs.py SNAP_NAME survey c0|c0b|ca1..ca8|rerunN:<seed>               > submit.sh
 
 riib: isaac_bundle run lines (riib kind), both arms of every pair, the pair adjacent; run `tools/isaac_bundle.py check`
 on every list before its bundle (the bundle refuses a list without the check's .preflight.json). survey: one sbatch
@@ -83,7 +83,8 @@ def main(snap, kind, which):
         seeds = ([98] if which in ("c0", "c0b") else CA_BATCHES[which] if items is None
                  else [int(s) for s in items.split(",")])
         # one pair at a time (registration 6, Codex): a survey re-run takes one seed per call
-        assert len(seeds) == 1, "a survey list holds one pair: one seed per call"
+        if len(seeds) != 1:
+            raise SystemExit("a survey list holds one pair: one seed per call")
         tag = which if which in ("c0", "c0b") else "ca"
         print(f"set -e\nmkdir -p {W}/ca")  # Slurm does not make the --output folder
         for seed in seeds:
