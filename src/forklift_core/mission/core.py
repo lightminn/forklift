@@ -503,6 +503,9 @@ class MissionCore:
 
     def transition(self, next_phase: str, t: float) -> None:
         ms, state, obstacle, pocket, slam, hooks = self.ms, self.state, self.obstacle, self.pocket, self.slam, self.hooks
+        if next_phase in ("recover_lower", "recover_withdraw") and self._raised_plan() is not None:
+            # Lift height plan 2.5: a raised job never lowers into a raised pocket -- it holds and ends instead
+            self._raised_fail(t, f"recovery_from_{ms.phase}", float(hooks.lift_position()))
         state["transitions"].append({"from": ms.phase, "to": next_phase, "time_s": t})
         mission_ = self.commands.mission
         self.cargo.on_transition(ms.phase, next_phase, None if mission_ is None else mission_.pallet_id)
@@ -652,6 +655,7 @@ class MissionCore:
                 if raised_.pick_m > 0.0:
                     transition("raise_pick", t)  # plan 2.3: stand at the approach end and lift to the pick surface
                     return SimpleNamespace(stop=False, rear=rear)
+                self._insert_clearance_or_fail(t, float(hooks.lift_position()))
             transition("insert", t)
         elif ms.phase == "insert":
             if self._real_vehicle():
@@ -835,6 +839,7 @@ class MissionCore:
             st_["end"] = {"time_s": float(t), "measured_lift_m": measured_, "tips_outside_face_m": tips_}
             if tips_ < self.RAISE_TIPS_OUTSIDE_M:
                 self._raised_fail(t, "tips_inside_face", measured_)
+            self._insert_clearance_or_fail(t, measured_)
             if self.adoption_check_on():
                 self.adoption_check("insert", self.pocket["planning_pickup"])
             self.transition("insert", t)
@@ -918,6 +923,24 @@ class MissionCore:
         self.transition("complete", t)
         return True
 
+    POCKET_CLEAR_M = 0.002  # plan 2.1 / 2.4: the blades clear the pocket by this before the insertion and the withdrawal
+    POCKET_CLEAR_S = 0.2  # ... held this long before the withdrawal
+
+    def _insert_clearance_or_fail(self, t: float, measured: float) -> None:
+        """Plan 2.1: before a raised mission's insertion, the blades' sweep along the insertion at this height clears
+        the pocket band (at the pallet's 3D pose) by 2 mm."""
+        clear_ = float(self.hooks.insert_sweep_clearance_m())
+        self.state["insert_clearance"] = {"time_s": float(t), "clearance_m": clear_, "measured_lift_m": float(measured)}
+        if clear_ < self.POCKET_CLEAR_M:
+            self._raised_fail(t, "insert_not_clear", measured)
+
+    def _raised_withdraw_watch(self, plan_, t: float) -> None:
+        """Plan 2.4: during a raised withdrawal, the same box check each tick; a contact stops it holding."""
+        clear_ = float(self.hooks.fork_pocket_clearance_m())
+        if clear_ < self.POCKET_CLEAR_M:
+            self.state.setdefault("withdraw_permit", {})["contact_clearance_m"] = clear_
+            self._raised_fail(t, "withdraw_contact", float(self.hooks.lift_position()))
+
     def _raised_lift_stage(self, plan_, t: float) -> bool:
         """The raised lift and lower stages: the verdict opens |delta| / rate + 1.17 s into the stage and needs the
         arrival; no arrival by the limit is a timeout. Lifted = pallet more than 0.06 above the pick surface; seated =
@@ -949,6 +972,26 @@ class MissionCore:
             self._raised_fail(t, "pallet_not_seated", measured_)
         if not abs(float(hooks.pallet_tilt_rad())) < self.SEATED_TILT_RAD:
             self._raised_fail(t, "pallet_tilted", measured_)
+        if plan_.drop_m > 0.0:
+            # Plan 2.4 withdraw permission: seated, and the 3D fork-pallet box check at the measured lift and the
+            # pallet's 3D pose leaves both blades at least 2 mm clear, for 0.2 s.
+            permit_ = self.state.setdefault("withdraw_permit", {})
+            if permit_.get("phase_started") != float(ms.phase_started):
+                permit_.clear()
+                permit_.update(phase_started=float(ms.phase_started), since=None)
+            clear_ = float(hooks.fork_pocket_clearance_m())
+            permit_["clearance_m"] = clear_
+            if clear_ < self.POCKET_CLEAR_M:
+                permit_["since"] = None
+                if elapsed_ > timing_.verdict_limit_s:
+                    self._raised_fail(t, "withdraw_not_clear", measured_)
+                return False
+            if permit_["since"] is None:
+                permit_["since"] = float(t)
+            if t - permit_["since"] < self.POCKET_CLEAR_S - 1e-9:
+                if elapsed_ > timing_.verdict_limit_s:
+                    self._raised_fail(t, "withdraw_not_clear", measured_)
+                return False
         self.transition("withdraw", t)
         return False
 
@@ -988,6 +1031,8 @@ class MissionCore:
             )
         if raised_ is not None and ms.phase in ("lift", "lower"):
             return self._raised_lift_stage(raised_, t)
+        if raised_ is not None and ms.phase == "withdraw" and raised_.drop_m > 0.0:
+            self._raised_withdraw_watch(raised_, t)
         if (ms.phase == "lift" and getattr(self.options, "s10_stop_at_lift", False)
                 and self.commands.status != "running"):
             return False  # S10 ended (or no mission runs): no new confirmation request (Codex 4a P3)

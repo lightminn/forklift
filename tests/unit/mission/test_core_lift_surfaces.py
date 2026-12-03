@@ -35,7 +35,7 @@ class Log(list):
 def make(phase, *, plan=None, truth=None):
     log = Log()
     truth = {"pallet_z": 0.0, "lift": 0.0, "tilt": 0.0, "speed": 0.0, "wheels_zero": True, "pose": (0.0, 0.0, 0.0),
-             "tips_out": 0.10, "evidence": None, **(truth or {})}
+             "tips_out": 0.10, "evidence": None, "insert_clear": 0.0055, "pocket_clear": 0.004, **(truth or {})}
 
     def require(ok, reason):
         log.append(("require", (bool(ok), reason), {}))
@@ -52,6 +52,8 @@ def make(phase, *, plan=None, truth=None):
                                            wheels_zero=truth["wheels_zero"], pose=truth["pose"]),
         tips_outside_face_m=log.hook("tips_outside_face_m", lambda: truth["tips_out"]),
         surface_evidence=log.hook("surface_evidence", lambda: truth["evidence"]),
+        insert_sweep_clearance_m=log.hook("insert_sweep_clearance_m", lambda: truth["insert_clear"]),
+        fork_pocket_clearance_m=log.hook("fork_pocket_clearance_m", lambda: truth["pocket_clear"]),
     )
     ms = MissionState(phase=phase, phase_started=10.0)
     state = {"transitions": [], "near_tracking": {}}
@@ -284,6 +286,89 @@ def test_outside_the_stand_phase_it_does_not_stand():
     assert core.raise_pick_wait(10.0) is False
     core, ms, _, _, _ = make("raise_pick", plan=None)
     assert core.raise_pick_wait(10.0) is False
+
+
+# --- clearance before the insertion and the withdrawal (plan 2.1, 2.4) ----------------------------------------------
+
+def test_the_blades_must_clear_the_pocket_by_2_mm_before_the_insertion():
+    plan = raised()
+    core, ms, state, _, truth = make("raise_pick", plan=plan, truth={"insert_clear": 0.0015})
+    t = 10.0
+    with pytest.raises(RuntimeError, match="recovery_required:insert_not_clear"):
+        while t < 20.0:
+            t += 0.01
+            stand_tick(core, ms, truth, plan, t)
+    core, ms, _, _, _ = make("approach", plan=raised(pick=0.0, drop=0.14), truth={"insert_clear": 0.001})
+    with pytest.raises(RuntimeError, match="recovery_required:insert_not_clear"):
+        core.arrive(20.0, track())  # floor -> rack: the same check at the common entry, before the floor insertion
+    core, ms, _, log, _ = make("approach", plan=None)
+    core.arrive(20.0, track())
+    assert not any(n == "insert_sweep_clearance_m" for n, *_ in log)  # floor only: no new call
+
+
+def seated_lower(plan, **truth):
+    core, ms, state, log, tr = make("lower", plan=plan, truth=truth)
+    ms.lift_command = plan.drop_command_m
+    tr["lift"] = plan.drop_m
+    tr["pallet_z"] = plan.drop_m + 0.002
+    return core, ms, state, log, tr
+
+
+def test_the_withdrawal_waits_for_2_mm_of_pocket_clearance_held_for_0_2_s():
+    plan = raised()
+    core, ms, state, _, truth = seated_lower(plan, pocket_clear=0.001)
+    start = stage_timing(plan.carry_command_m - plan.drop_command_m, RATE).verdict_start_s
+    t = ramp(core, ms, 10.0, start + 0.5)
+    assert ms.phase == "lower"  # seated, but a blade still touches the pocket
+    truth["pocket_clear"] = 0.003
+    t = ramp(core, ms, t, 0.15)
+    assert ms.phase == "lower"
+    ramp(core, ms, t, 0.1)
+    assert ms.phase == "withdraw"
+
+
+def test_no_withdrawal_clearance_by_the_limit_ends_holding():
+    plan = raised()
+    core, ms, state, _, truth = seated_lower(plan, pocket_clear=0.0)
+    limit = stage_timing(plan.carry_command_m - plan.drop_command_m, RATE).verdict_limit_s
+    with pytest.raises(RuntimeError, match="recovery_required:withdraw_not_clear"):
+        ramp(core, ms, 10.0, limit + 0.2)
+    assert state["raised_end"]["hold_command_m"] == pytest.approx(plan.drop_m + plan.sag_loaded_m)
+
+
+def test_contact_during_the_withdrawal_stops_it_holding():
+    plan = raised()
+    core, ms, state, _, truth = make("withdraw", plan=plan, truth={"pocket_clear": 0.004})
+    ms.lift_command = plan.drop_command_m
+    truth["lift"] = plan.drop_m
+    t = ramp(core, ms, 10.0, 0.5)
+    assert ms.phase == "withdraw"
+    truth["pocket_clear"] = 0.0015
+    with pytest.raises(RuntimeError, match="recovery_required:withdraw_contact"):
+        ramp(core, ms, t, 0.02)
+    assert state["raised_end"]["phase"] == "withdraw"
+
+
+def test_a_floor_drop_has_no_withdrawal_permission():
+    plan = raised(pick=0.14, drop=0.0)
+    core, ms, _, log, truth = seated_lower(plan, pocket_clear=0.0)
+    truth.update(lift=0.0, pallet_z=0.002)
+    ms.lift_command = 0.0
+    ramp(core, ms, 10.0, stage_timing(plan.carry_command_m, RATE).verdict_start_s + 0.5)
+    assert ms.phase == "withdraw" and not any(n == "fork_pocket_clearance_m" for n, *_ in log)
+
+
+@pytest.mark.parametrize("to", ["recover_lower", "recover_withdraw"])
+def test_a_raised_job_never_enters_the_lowering_recovery(to):
+    plan = raised()
+    core, ms, state, _, truth = make("lift", plan=plan)
+    truth["lift"] = 0.15
+    with pytest.raises(RuntimeError, match="recovery_required:recovery_from_lift"):
+        core.transition(to, 12.0)
+    assert ms.phase == "lift" and state["raised_end"]["hold_command_m"] == pytest.approx(0.15 + plan.sag_loaded_m)
+    core, ms, _, _, _ = make("lift", plan=None)
+    core.transition(to, 12.0)
+    assert ms.phase == to  # a floor job keeps its recovery
 
 
 # --- the raised settle after a raised drop (plan 2.4) ---------------------------------------------------------------
