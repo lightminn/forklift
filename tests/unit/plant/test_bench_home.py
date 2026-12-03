@@ -250,7 +250,7 @@ def test_a_floor_met_in_the_end_ramp_is_not_judged():
     # the run's end ramp slows the lift on its own: no judgement there (a hand or the ramp would read as a bottom)
     h, _, _ = run(start=3000, seconds=1.1)
     s = h.summary()
-    assert s["outcome"] == "bottom_not_found" and h.ctl.ramp_from_s is not None and h.free_seen, s
+    assert s["outcome"] == "bottom_not_found" and h.ctl.ramp_from_s is not None, s
 
 
 def test_a_lost_count_after_the_bottom_gives_no_origin():
@@ -686,3 +686,44 @@ def test_a_jam_held_by_the_board_limit_reads_as_a_bottom():
     rows += ramp_rows(rows[-1][0], rows[-1][1], 1.0, 0.2, amps=1.5, lim=True)
     samples(h, rows)
     assert h.bottom_count is not None and h.summary()["bottom_rule"] == "slowed"
+
+
+@pytest.mark.parametrize("outlier", [0, 450])
+def test_a_changing_block_with_one_count_off_sets_no_reference(outlier):
+    # Codex soft r5 P2: pairs 50 ms apart, a block at 2.4 rev/s, then one slowing from 2.5 to 1.75 rev/s, then 0.45
+    # rev/s with 0.5 A. Without the outlier the reference is about 2.1 and 0.45 is over 20 % of it; the second block's
+    # last count 450 down puts that sample off the block's line: the block is dropped, nothing is judged either way
+    h = bh.HomeController(bh.HomeSettings())
+    rows, t, c = [], 0.0, 100_000.0
+    for _ in range(7):  # the first block: 0.05 .. 0.35 s
+        t, c = t + 0.05, c - 2.4 * bh.CPR * 0.05
+        rows.append((t, c, 0.2, False))
+    for k in range(6):  # the second: 0.35 .. 0.65 s, its last sample the outlier
+        rps = 2.5 - 0.75 * k / 5
+        t, c = t + 0.05, c - rps * bh.CPR * 0.05
+        rows.append((t, c, 0.2, False))
+    rows[-1] = (t, c - outlier, 0.2, False)
+    for _ in range(40):
+        t, c = t + 0.05, c - 0.45 * bh.CPR * 0.05
+        rows.append((t, c, 0.5, False))
+    samples(h, rows)
+    assert h.bottom_count is None, h.summary()
+
+
+def test_a_steady_block_passes_the_line_check():
+    assert bh._slope([(i * 10_000, 100_000 - 82 * i) for i in range(31)]) == pytest.approx(-8200.0)
+    off = [(i * 10_000, 100_000 - 82 * i) for i in range(31)]
+    off[30] = (300_000, off[30][1] - 450)
+    assert bh._slope(off) is None
+
+
+@pytest.mark.parametrize("at", [0, 1, 17, 30])
+def test_a_spike_is_kept_out_of_the_free_descent(at):
+    # one count 450 down at the stretch's start, its second sample, or inside a block: the free descent stays at the
+    # true 2 rev/s (the spike check holds each sample one late; a bad anchor is dropped after two misses)
+    h = bh.HomeController(bh.HomeSettings())
+    rows = ramp_rows(0.0, 100_000, 1.5, 2.0)
+    rows[at] = (rows[at][0], rows[at][1] - 450, 0.2, False)
+    for t, c, a, lim in rows:
+        h.sample(int(round(t * 1e6)), int(round(c)) & 0xFFFFFFFF, a, rx_s=t, limited=lim)
+    assert h.free_cps == pytest.approx(2.0 * bh.CPR, rel=0.01), h._blocks

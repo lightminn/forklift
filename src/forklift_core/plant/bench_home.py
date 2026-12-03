@@ -71,6 +71,10 @@ LIMITED_SHARE = 0.5  # the board's current limit on at least this share of the w
 STILL_COUNTS = 8  # without a free descent: at most this many counts over still_s (the old standing rule)
 COUNT_NOISE = 1  # counts the window's motion lets pass (the sensor's +-1)
 BLOCK_MIN_SAMPLES = 5  # a block with fewer samples at distinct times sets no free descent (Codex soft r4 P2-1)
+BLOCK_FIT = 0.1  # ... nor one with a sample off its line by more than this share of its travel (r5 P2)
+BLOCK_FIT_MIN = 16  # ... or than this many counts, whichever is more
+BLOCK_STEADY = 0.2  # ... nor one whose two halves' speeds differ by more than this share (not a steady descent)
+SPIKE_COUNTS = 64  # a sample off the line between its neighbours by more than this is a spike, kept out of blocks
 BOTTOM_A_DEFAULT = 0.3  # A: the lift's mean current over the still window at the bottom, at least (not measured)
 GAP_S = 0.05  # two samples further apart than this (board time) break the stand-still window
 GAP_US = 50_000  # the same in board microseconds (whole numbers: Codex soft r2 P3)
@@ -97,16 +101,38 @@ def _backlash_path(xs: list, band: int) -> int:
     return path
 
 
-def _slope(samples: list) -> float:
-    """The Theil-Sen slope of (t_us, count) samples, counts per second: the median of every pair's slope (the counts
-    unwrapped from the first), so one count off moves it little however few the samples."""
+def _theil_sen(pts: list) -> float | None:
+    slopes = [(y2 - y1) / (x2 - x1) for i, (x1, y1) in enumerate(pts) for x2, y2 in pts[i + 1:] if x2 > x1]
+    return _median(slopes) if slopes else None
+
+
+def _slope(samples: list) -> float | None:
+    """A block's speed for the free descent, counts per second: the Theil-Sen slope of its (t_us, count) samples (the
+    median of every pair's slope, the counts unwrapped from the first). None -- no free descent from this block --
+    when the block is not a steady descent: its two halves' slopes differ by more than BLOCK_STEADY of the larger, or
+    a sample sits off the whole line by more than BLOCK_FIT of the block's travel (or BLOCK_FIT_MIN counts). Where
+    the speed changes in a block one count off could still move the median (Codex soft r5 P2); a steady block with a
+    bad count under these bounds moves the speed by about BLOCK_FIT at most."""
     t0, c0 = samples[0]
     pts = [((t - t0) / 1e6, bsp.counts_diff(c, c0)) for t, c in samples]
-    slopes = sorted((y2 - y1) / (x2 - x1) for i, (x1, y1) in enumerate(pts) for x2, y2 in pts[i + 1:] if x2 > x1)
-    if not slopes:
-        return 0.0
-    n = len(slopes)
-    return slopes[n // 2] if n % 2 else 0.5 * (slopes[n // 2 - 1] + slopes[n // 2])
+    m = _theil_sen(pts)
+    if m is None:
+        return None
+    mid = 0.5 * pts[-1][0]
+    halves = [_theil_sen([p for p in pts if p[0] <= mid]), _theil_sen([p for p in pts if p[0] >= mid])]
+    if None in halves or abs(halves[0] - halves[1]) > BLOCK_STEADY * max(abs(halves[0]), abs(halves[1])):
+        return None
+    b = _median([y - m * x for x, y in pts])
+    travel = abs(m) * pts[-1][0]
+    if max(abs(y - (m * x + b)) for x, y in pts) > max(BLOCK_FIT_MIN, BLOCK_FIT * travel):
+        return None
+    return m
+
+
+def _median(xs: list) -> float:
+    xs = sorted(xs)
+    n = len(xs)
+    return xs[n // 2] if n % 2 else 0.5 * (xs[n // 2 - 1] + xs[n // 2])
 
 
 @dataclass
@@ -180,6 +206,7 @@ class HomeController:
     bottom_ratio: float | None = None  # the window's motion over that speed at the judgement ("slowed")
     bottom_window_counts: int | None = None  # the window's count range (largest minus smallest) at the judgement
     _blk: list | None = None  # the open block's (t_us, count) samples: non-overlapping still_s stretches going down
+    _spk: list = field(default_factory=list)  # the spike check: [anchor, its accepted, held sample, misses]
     _blocks: list = field(default_factory=list)  # the blocks' down speeds, each at most FREE_CAP x the asked
     _start_us: int | None = None  # the board time of the first valid count
     limited: bool = False  # the board's current limit held the output on the newest pair (BENCH_STATE bit 6)
@@ -216,7 +243,7 @@ class HomeController:
         a = abs(float(current_a))  # every driving pair's current counts, a usable count or not (r1 P2-4)
         self.peak_current_a = a if self.peak_current_a is None else max(self.peak_current_a, a)
         if count is None or raw_zero:
-            self._window, self._blk = [], None
+            self._window, self._blk, self._spk = [], None, []
             self.count_invalid = True
             if self.phase != "down":
                 self.continuity_lost = True  # an unusable or 0x0000 pair after the bottom (r2 P1-1)
@@ -232,25 +259,56 @@ class HomeController:
             self.wrong_direction = True
         tu = int(t_us)
         if self._window and tu - self._window[-1][0] > GAP_US:
-            self._window, self._blk = [], None
+            self._window, self._blk, self._spk = [], None, []
         self._window.append((tu, int(count), a, bool(limited)))
         still_us = self._still_us
         while len(self._window) > 2 and self._window[-1][0] - self._window[1][0] >= still_us:
             self._window.pop(0)  # keep the shortest stretch at least still_s long
         if self.phase == "down":
-            # the free descent from non-overlapping blocks, each block's speed the median of its pairwise slopes (an
-            # outlier, at an end too and among sparse pairs, moves it little: Codex soft r2 P2-3, r3 P2-1), capped at
-            # FREE_CAP of the asked speed, the second fastest taken (no one block sets it: r1 P2-2)
-            if self._blk is None:
-                self._blk = [(tu, self.count)]
+            self._block_sample(tu, self.count, down, still_us)
+
+    def _block_sample(self, tu: int, count: int, down: int, still_us: int) -> None:
+        """The free descent from non-overlapping blocks of consecutive valid samples. Each sample goes in one sample
+        late, checked against the line from the last accepted sample to the next: off it by more than SPIKE_COUNTS it
+        is a spike and left out (one bad count would otherwise move a block's speed: Codex soft r2 P2-3 .. r5 P2); two
+        misses in a row drop the anchor instead (it was the bad one). Each block's speed is the Theil-Sen slope of a
+        steady block (``_slope``), capped at FREE_CAP of the asked speed; the second fastest is taken (no one block
+        sets it: r1 P2-2)."""
+        n = (tu, count)
+        st = self._spk  # [anchor, anchor accepted?, held, misses]
+        if not st:
+            self._spk = [n, False, None, 0]
+            return
+        if st[2] is None:
+            st[2] = n
+            return
+        (t0, c0), (t1, c1) = st[0], st[2]
+        line = bsp.counts_diff(count, c0) * (t1 - t0) / (tu - t0)
+        if abs(bsp.counts_diff(c1, c0) - line) > SPIKE_COUNTS:
+            st[3] += 1
+            if st[3] >= 2:  # the anchor itself was off: start again from the newest
+                self._spk = [n, False, None, 0]
             else:
-                self._blk.append((tu, self.count))
-                if tu - self._blk[0][0] >= still_us:
-                    if len({t for t, _c in self._blk}) >= BLOCK_MIN_SAMPLES:  # too few: one count rules the median
-                        self._blocks.append(min(down * _slope(self._blk), FREE_CAP * self.s.rps * CPR))
-                    self._blk = [(tu, self.count)]
-                    if len(self._blocks) >= 2:
-                        self.free_cps = sorted(self._blocks)[-2]
+                st[2] = n  # the held sample is a spike: not in the block
+            return
+        if not st[1]:
+            self._block_add(st[0], down, still_us)
+        self._block_add(st[2], down, still_us)
+        self._spk = [st[2], True, n, 0]
+
+    def _block_add(self, smp: tuple, down: int, still_us: int) -> None:
+        tu = smp[0]
+        if self._blk is None:
+            self._blk = [smp]
+            return
+        self._blk.append(smp)
+        if tu - self._blk[0][0] >= still_us:
+            m = _slope(self._blk) if len({t for t, _c in self._blk}) >= BLOCK_MIN_SAMPLES else None
+            if m is not None:  # too few samples, or not a steady line: no free descent from this block
+                self._blocks.append(min(down * m, FREE_CAP * self.s.rps * CPR))
+            self._blk = [smp]
+            if len(self._blocks) >= 2:
+                self.free_cps = sorted(self._blocks)[-2]
 
     def watch(self, t_us: int, usable: bool) -> None:
         """The origin's continuity watch, on every pair of the arming on the lift's KTH (driving, braking, resting):
