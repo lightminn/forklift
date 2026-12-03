@@ -372,6 +372,15 @@ def test_a_report_that_cannot_be_written_publishes_no_bundle(tmp_path, settings,
     assert json.loads((tmp_path / "report.json").read_text())["ok"]
 
 
+def test_a_report_inside_the_bundle_is_refused(tmp_path, settings):
+    """Codex C2b review 6 P3: the report beside the bundle, never in it (the bundle's folder must not exist)."""
+    folder, _ = _epoch(tmp_path, settings)
+    args = _bundle_args(tmp_path, folder)
+    args[args.index("--report") + 1] = str(tmp_path / "bundle" / "report.json")
+    assert rsb.main(args) == 2
+    assert not (tmp_path / "bundle").exists()
+
+
 def test_a_drive_that_cannot_copy_its_records_refuses_before_connecting(tmp_path, settings):
     """Codex C2b review 3 P3: a record gone (or a full disk) between the check and the drive is a refusal (exit 2,
     no connection), so the batch does not wait on the bridge."""

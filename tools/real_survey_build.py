@@ -474,6 +474,9 @@ def main(argv=None) -> int:
     if a.report.exists():
         print(f"report {a.report} exists: not replaced")
         return 2
+    if a.report.resolve().is_relative_to(a.out.resolve()):
+        print(f"report {a.report} must not be inside the bundle {a.out}")
+        return 2
     report = bundle(survey=a.survey, drive_dir=a.drive, bridge_dir=a.bridge, container_exit=a.container_exit,
                     readback=a.readback, slam_params=a.slam_params, image=a.image, settings=settings, out=a.out,
                     report_out=a.report)
