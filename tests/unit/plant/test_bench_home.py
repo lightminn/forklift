@@ -815,17 +815,18 @@ def test_a_lift_that_settles_under_its_start_overshoot_takes_the_settled_speed()
     assert not s["bottom_found"] and s["free_rps"] < 1.4, s
 
 
-def test_a_count_the_screen_keeps_refusing_is_no_feedback(monkeypatch):
-    # Codex soft r8 P2-1: past 600 counts of the back-off, valid pairs alternate 140 counts off either way: the screen
-    # accepts none of them, so the count is not known -- stale within SCREEN_STALE_US (the console holds the duty and
-    # ends the run as lost feedback after 0.3 s), never a back-off driven on for its whole time
+@pytest.mark.parametrize("from_counts", [600, 1800])
+def test_a_count_the_screen_keeps_refusing_is_no_feedback(monkeypatch, from_counts):
+    # Codex soft r8 P2-1, r9 P2-2: from some way into the back-off, valid pairs alternate 140 counts off either way:
+    # the screen accepts none of them, so the count is not known -- stale within SCREEN_STALE_US, and the back-off
+    # ramps down at once with no origin (held for the console's 0.3 s it went on to over twice its target)
     class Jittery(bh.HomeController):
         n = 0
         stale_at = None
 
         def sample(self, t_us, count, current_a, rx_s=None, raw_zero=False, limited=False):
-            if (count is not None and self.phase == "backoff" and self.bottom_count is not None
-                    and (self.n or bsp.counts_diff(count, self.bottom_count) >= 600)):
+            if (count is not None and self.phase in ("backoff", "stop") and self.bottom_count is not None
+                    and (self.n or bsp.counts_diff(count, self.bottom_count) >= from_counts)):
                 self.n += 1
                 count = (count + (140 if self.n % 2 else -140)) & 0xFFFFFFFF
             super().sample(t_us, count, current_a, rx_s=rx_s, raw_zero=raw_zero, limited=limited)
@@ -833,5 +834,16 @@ def test_a_count_the_screen_keeps_refusing_is_no_feedback(monkeypatch):
                 self.stale_at = self.n
 
     monkeypatch.setattr(bh, "HomeController", Jittery)
-    h, _, _ = run(start=8192, seconds=4.0)
-    assert h.n > 20 and h.stale_at is not None and h.stale_at <= 20, (h.n, h.stale_at)
+    h, _, pos = run(start=8192, seconds=4.0)
+    s = h.summary(rest_count=int(round(pos)))
+    assert h.stale_at is not None and h.stale_at <= 20, (h.n, h.stale_at)
+    assert s["origin_count"] is None and h.continuity_lost, s
+    assert sg(round(pos)) - sg(h.bottom_count) < 3200, (sg(round(pos)) - sg(h.bottom_count), s)
+
+
+def test_a_bottom_whose_current_rises_late_keeps_the_free_descent():
+    # Codex soft r9 P2-1: 3 turns up, a floor creeping on at 0.3 rev/s whose current reaches bottom_a only later
+    # (5.4 A per duty at the stall): the slow blocks freeze the free descent at what it was, the bottom is found
+    h, _, pos = run(start=3 * bh.CPR, creep_rps=0.3, stall_a_per_duty=5.4, seconds=8.0)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and s["bottom_rule"] == "slowed" and s["free_rps"] > 1.8, s
