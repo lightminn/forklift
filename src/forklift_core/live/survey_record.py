@@ -139,6 +139,12 @@ def _lock_folder(folder: Path) -> int:
     return fd
 
 
+def _field(d: dict, key: tuple):
+    for k in key:
+        d = d.get(k) if isinstance(d, dict) else None
+    return d
+
+
 def _never_started(path: Path) -> bool:
     """A record the operator never started (no ``survey_start`` row): it holds no survey and may be replaced."""
     try:
@@ -265,6 +271,13 @@ class SurveyRecorder:
             raise ValueError(f"the site record is not the one {folder.name}'s main record was made with")
         if main_head.get("host_boot_id") is None or main_head.get("host_boot_id") != header.get("host_boot_id"):
             raise ValueError(f"{folder.name} was surveyed on another boot of this host: its stamps do not continue")
+        for what, key in (("lidar file", ("lidar", "sha256")), ("chassis URDF", ("chassis_urdf", "sha256")),
+                          ("vehicle calibration", ("config", "vehicle", "calibration_id"))):
+            # the registration takes both records only with the same settings: a supplement on changed ones would use
+            # the one supplement up on records that can never be registered together (Codex code re-review 3 P2)
+            if _field(main_head, key) != _field(header, key):
+                raise ValueError(f"the {what} is not the one {folder.name}'s main record was made with: put it back, "
+                                 "or survey again from the start")
         k = 1
         survey = {"name": m.group(1), "drive": int(m.group(2)), "supplement": k,
                   "site_record_sha256": hashlib.sha256(site_bytes).hexdigest()}

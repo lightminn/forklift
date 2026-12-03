@@ -436,3 +436,23 @@ def test_a_supplement_is_refused_when_the_folders_site_record_was_edited(tmp_pat
     edited.write_bytes(SITE + b"# edited\n")
     with pytest.raises(ValueError, match="main record was made with"):
         sv.SurveyRecorder.open_supplement(main.folder, site_record=edited, header=dict(BOOT), state_row=dict)
+
+
+@pytest.mark.parametrize("key, value", [("lidar", {"sha256": "b" * 64}), ("chassis_urdf", {"sha256": "c" * 64}),
+                                        ("config", {"vehicle": {"calibration_id": "other"}})])
+def test_a_supplement_is_refused_on_settings_the_main_record_was_not_made_with(tmp_path, site, key, value):
+    """Codex code re-review 3 P2: the registration needs both records on the same lidar file, URDF and calibration --
+    a supplement on changed ones would use the one supplement up on records that cannot be registered together."""
+    same = {"lidar": {"sha256": "a" * 64}, "chassis_urdf": {"sha256": "d" * 64},
+            "config": {"vehicle": {"calibration_id": "cal"}}}
+    root = tmp_path / "bundles"
+    root.mkdir()
+    main = sv.SurveyRecorder.open(root, "hall-a", site_record=site, header={**same, **BOOT},
+                                  state_row=lambda sample: {"t": "state", "host_ns": sample.host_ns})
+    _finish(main)
+    with pytest.raises(ValueError, match="main record was made with"):
+        sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header={**same, key: value, **BOOT},
+                                          state_row=dict)
+    assert not (main.folder / "survey_sup1.jsonl").exists()
+    sup = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header={**same, **BOOT}, state_row=dict)
+    sup.close(9)
