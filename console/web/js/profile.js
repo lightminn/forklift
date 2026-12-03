@@ -328,6 +328,8 @@ export const REJECT = {
   survey_not_started: "조사를 먼저 시작하세요",
   survey_no_marks: "보충 주행에는 확인 표시가 없습니다",
   survey_marks_full: "확인 표시 셋을 이미 다 찍었습니다",
+  survey_mark_unknown: "현장 기록에 없는 표시입니다 · 도착한 표시(M1·M2·M3)를 골라 누르세요",
+  survey_mark_repeated: "이미 찍은 표시입니다 · 아직 찍지 않은 표시로 가세요",
   board_not_ready: "보드가 아직 준비되지 않았습니다(연결 직후·초기화 중이거나 벤치 이미지가 아님)",
   busy_running: "이미 벤치 실행 중입니다 · 끝난 뒤 다시 보내세요",
   busy_clearing: "고장 해제 중입니다 · 끝난 뒤 다시 보내세요",

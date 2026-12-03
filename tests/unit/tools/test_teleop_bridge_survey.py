@@ -61,10 +61,10 @@ class Console:
                 self.replies.append(msg)
                 self.lease = msg.get("lease_id") or self.lease
 
-    def request(self, kind):
+    def request(self, kind, **extra):
         n = next(self.seq)
         msg = {"t": kind, "request_id": f"r{n}", "session_epoch": self.b.epoch, "request_token": self.token,
-               "request_seq": n, "control_gen": self.b.arbiter.control_gen}
+               "request_seq": n, "control_gen": self.b.arbiter.control_gen, **extra}
         if self.lease is not None:
             msg["lease_id"] = self.lease
         self.ch.message("c1", "op", msg)
@@ -73,7 +73,7 @@ class Console:
 @pytest.fixture
 def rig(tmp_path):
     site = tmp_path / "site_record.yaml"
-    site.write_text("kind: site_record/1\n")
+    site.write_bytes((REPO / "config" / "real" / "site" / "example_site_record.yaml").read_bytes())
     rec = sv.SurveyRecorder.open(tmp_path, "hall-a", site_record=site, header={"tool": "teleop_bridge.py"},
                                  state_row=tb.state_row)
     b = tb.Bridge(NoDevice(), confirmed=set(), survey=rec, safety_watch=False)
@@ -103,10 +103,14 @@ def test_the_survey_requests_reach_the_recorder_only_with_the_lease(rig):
     c.request("survey_start")
     cycles(2)
     assert c.replies[-1]["t"] == "ack" and c.replies[-1]["survey"]["state"] == "started"
-    for _ in range(3):
-        c.request("survey_mark")
+    c.request("survey_mark")  # no mark named (Codex C2c review 1 P2)
+    cycles(1)
+    assert c.replies[-1]["reason"] == "survey_mark_unknown"
+    for mark in ("M3", "M1", "M2"):
+        c.request("survey_mark", mark=mark)
         cycles(1)
-    c.request("survey_mark")
+    assert c.replies[-1]["t"] == "ack" and c.replies[-1]["survey"]["marked"] == ["M3", "M1", "M2"]
+    c.request("survey_mark", mark="M1")
     cycles(1)
     assert c.replies[-1]["reason"] == "survey_marks_full"
     c.request("survey_end")

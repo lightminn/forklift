@@ -42,12 +42,16 @@ def _survey(tmp_path, settings, **kw):
     return folder
 
 
-def _drive(tmp_path, settings, folder, bridge=None, name="drive"):
+def _drive(tmp_path, settings, folder, bridge=None, name="drive", fit=None):
     paths = rsb.survey_paths(folder)
     problems, records = rsb.check_records(paths, settings)
     assert problems == []
-    return rsb.drive(rsb.make_inputs(paths, settings), bridge or FakeBridge(), tmp_path / name, records=records,
-                     settings=settings)
+    if fit is not None:
+        fit, why = rsb.read_fit(fit, records=records, settings=settings)
+        assert why is None
+    origin = fit["origin_rear"] if fit else (0.0, 0.0, 0.0)
+    return rsb.drive(rsb.make_inputs(paths, settings, origin_rear=origin), bridge or FakeBridge(), tmp_path / name,
+                     records=records, settings=settings, fit=fit)
 
 
 class FakeBridge:
@@ -176,10 +180,10 @@ def test_an_end_that_is_not_still_fails_only_a_supplement(tmp_path, settings):
 
 
 # --- the bundle -------------------------------------------------------------------------------------------------------
-def _epoch(tmp_path, settings, *, drop_node=None, serialize="result=0\nserialize exit 0\n"):
+def _epoch(tmp_path, settings, *, drop_node=None, serialize="result=0\nserialize exit 0\n", folder=None, fit=None):
     """A finished drive with a fake bridge's outputs and read-back: the graph's nodes are the processed scans."""
-    folder = _survey(tmp_path, settings)
-    _drive(tmp_path, settings, folder)
+    folder = folder or _survey(tmp_path, settings)
+    _drive(tmp_path, settings, folder, fit=fit)
     rows = [json.loads(x) for x in (tmp_path / "drive" / "sends.jsonl").read_text().splitlines()]
     bridge, rb = tmp_path / "bridge", tmp_path / "readback"
     (bridge / "bundle").mkdir(parents=True)
@@ -227,7 +231,19 @@ def test_a_clean_run_is_bundled_with_its_forced_nodes(tmp_path, settings):
     assert set(forced) == {"start", "mark_1", "mark_2", "mark_3", "end"}
     end = next(r for r in rows if "end" in r["roles"])
     assert forced["end"]["stamp_s"] == end["stamp_s"] and forced["end"]["graph_pose"] == pytest.approx(end["odom"])
-    assert report["frame"] == "odometry_from_site_start_unfitted"  # the site fit is the next PR's (plan 2.2-6)
+    assert report["frame"] == "odometry_from_site_start_unfitted" and report["fit"] is None  # a first mapping
+    assert report["records"] == man["survey"]["records"] and report["settings"] == rsb.settings_view(settings)
+
+
+def test_a_second_mapping_is_bundled_as_site_fitted_with_its_fit(tmp_path, settings):
+    """Codex C2c review 1 P2: the final report and manifest name the fit the drive placed the start with."""
+    folder, _ = _epoch(tmp_path, settings)
+    d = json.loads((tmp_path / "drive" / "drive.json").read_text())
+    d["fit"] = {"origin_rear": [0.03, 0.0, 0.01], "sha256": "f" * 64}
+    (tmp_path / "drive" / "drive.json").write_text(json.dumps(d))
+    report = _bundle(tmp_path, folder, settings)
+    assert report["ok"] and report["frame"] == "site_fitted" and report["fit"] == d["fit"]
+    assert json.loads((tmp_path / "bundle" / "manifest.json").read_text())["frame"] == "site_fitted"
 
 
 @pytest.mark.parametrize("case", ["missing_forced_node", "not_serialized", "drive_incomplete", "records_changed",
@@ -379,6 +395,267 @@ def test_a_report_inside_the_bundle_is_refused(tmp_path, settings):
     args[args.index("--report") + 1] = str(tmp_path / "bundle" / "report.json")
     assert rsb.main(args) == 2
     assert not (tmp_path / "bundle").exists()
+
+
+SITE_RECORD = REPO / "config" / "real" / "site" / "example_site_record.yaml"
+
+
+def _site_survey(tmp_path, settings, mark_ids=("M1", "M2", "M3")):
+    """A survey folder as the recorder leaves it: the site record copied beside the record, its hash in the header,
+    each press naming its mark."""
+    head = {**_header(settings), "survey": {"name": "hall-a", "drive": 1,
+                                            "site_record_sha256": hashlib.sha256(SITE_RECORD.read_bytes()).hexdigest()}}
+    folder = _survey(tmp_path, settings, header=head, mark_ids=mark_ids)
+    (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes())
+    return folder
+
+
+def _forced_from(tape: dict, placement, rear_offset):
+    """Forced nodes as a first build reports them: the odometry placed on the taped start, the truck set down at
+    ``placement`` off it -- the graph's start is the tape's, each mark (reached exactly) is the tape's moved by the
+    placement's inverse; poses are base_link."""
+    from forklift_core.live import survey_site as ss
+
+    inv = ss.invert(placement)
+    out = {}
+    for k, rear in tape.items():
+        g = rear if k == "start" else ss.compose(inv, rear)
+        base = [g[0] + rear_offset * np.cos(g[2]), g[1] + rear_offset * np.sin(g[2]), g[2]]
+        out[k] = {"node": len(out), "graph_pose": base, "odom": base}
+    return out
+
+
+def _first_report(folder, settings, placement, **over):
+    from forklift_core.live import site_record as sr
+
+    record = sr.load_site_record(folder / "site_record.yaml")
+    try:
+        tape = rsb.tape_points(record, rsb.record_mark_ids(folder / "survey.jsonl"))
+    except ValueError:  # a record whose presses do not name the marks: its nodes as if they had
+        tape = rsb.tape_points(record, {f"mark_{k}": m.id for k, m in enumerate(record.marks, start=1)})
+    records = rsb.check_records(rsb.survey_paths(folder), settings)[1]
+    report = {"ok": True, "bundle_written": True, "frame": "odometry_from_site_start_unfitted", "fit": None,
+              "records": records, "settings": rsb.settings_view(settings),
+              "forced": {"ok": True, "nodes": _forced_from(tape, placement, settings.rear_offset_m), "missing": []}}
+    return {**report, **over}
+
+
+def _fit(tmp_path, folder, settings, report, name="fit.json"):
+    (tmp_path / f"{name}.report").write_text(json.dumps(report))
+    rc = rsb.main(["fit", str(tmp_path / f"{name}.report"), "--survey", str(folder), "--out", str(tmp_path / name),
+                   "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)])
+    return rc, json.loads((tmp_path / name).read_text())
+
+
+def test_each_mark_is_matched_by_the_id_its_press_named(tmp_path, settings):
+    """Codex C2c review 1 P2: the operator names the mark at the press -- the tape side of ``mark_<k>`` is the site
+    record's mark of that id, in whatever order they were visited; the graph side is the forced node at the rear
+    axle (``O_mark = O_node``: the node's scan lies in the mark's still)."""
+    from forklift_core.live import site_record as sr
+
+    folder = _site_survey(tmp_path, settings, mark_ids=("M3", "M1", "M2"))
+    ids = rsb.record_mark_ids(folder / "survey.jsonl")
+    assert ids == {"mark_1": "M3", "mark_2": "M1", "mark_3": "M2"}
+    record = sr.load_site_record(SITE_RECORD)
+    tape = rsb.tape_points(record, ids)
+    by_id = {m.id: m.pose for m in record.marks}
+    assert list(tape) == ["start", "mark_1", "mark_2", "mark_3"] and tape["mark_1"] == by_id["M3"]
+    forced = _forced_from(tape, (0.0, 0.0, 0.0), settings.rear_offset_m)
+    graph = rsb.graph_points(forced, settings.rear_offset_m, keys=tuple(tape))
+    for k in tape:
+        assert graph[k] == pytest.approx(tape[k], abs=1e-9)
+    with pytest.raises(ValueError, match="mark_3"):
+        rsb.graph_points({k: v for k, v in forced.items() if k != "mark_3"}, settings.rear_offset_m, keys=tuple(tape))
+
+
+def test_the_fit_gives_the_start_for_the_second_mapping(tmp_path, settings):
+    """Plan 2.2-6: a start set down 2 deg and 3 cm off -- the fit on the three marks returns that placement, ok within
+    the operating start tolerance, and it is the rear-axle origin the second mapping starts the odometry from. The fit
+    names what it was made from (Codex C2c review 1 P2): the records, the settings, the site record, the report."""
+    import math
+
+    folder = _site_survey(tmp_path, settings)
+    placement = (0.03, 0.0, math.radians(2.0))
+    report = _first_report(folder, settings, placement)
+    rc, fit = _fit(tmp_path, folder, settings, report)
+    assert rc == 0 and fit["ok"] and fit["problems"] == []
+    assert fit["origin_rear"] == pytest.approx(list(placement), abs=1e-9)
+    assert fit["transform"] == pytest.approx(list(placement), abs=1e-9)
+    assert fit["site_record_sha256"] == hashlib.sha256(SITE_RECORD.read_bytes()).hexdigest()
+    assert fit["records"] == report["records"] and fit["settings"] == rsb.settings_view(settings)
+    assert fit["marks"] == {"mark_1": "M1", "mark_2": "M2", "mark_3": "M3"}
+    assert fit["report_sha256"] == hashlib.sha256((tmp_path / "fit.json.report").read_bytes()).hexdigest()
+    rc, fit = _fit(tmp_path, folder, settings, _first_report(folder, settings, (0.12, 0.0, 0.0)), name="fit2.json")
+    assert rc == 1 and not fit["ok"] and fit["problems"] == [] and fit["transform"][0] == pytest.approx(0.12)
+    assert rsb.main(["fit", str(tmp_path / "fit.json.report"), "--survey", str(folder), "--out",
+                     str(tmp_path / "fit.json"), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 2  # exists
+
+
+@pytest.mark.parametrize("what", ["first_build_not_ok", "not_a_first_build", "records_changed", "settings_changed",
+                                  "site_record_changed", "mark_ids", "forced_nodes"])
+def test_a_fit_is_made_only_from_a_good_first_build_of_this_survey(tmp_path, settings, what):
+    folder = _site_survey(tmp_path, settings, mark_ids=("M1", "M1", "M3") if what == "mark_ids" else ("M1", "M2", "M3"))
+    report = _first_report(folder, settings, (0.0, 0.0, 0.0))
+    if what == "first_build_not_ok":
+        report["ok"] = False
+    elif what == "not_a_first_build":
+        report["fit"] = {"origin_rear": [0, 0, 0], "sha256": "0" * 64}
+    elif what == "records_changed":
+        report["records"] = [{"name": "survey.jsonl", "sha256": "0" * 64}]
+    elif what == "settings_changed":
+        report["settings"] = {**report["settings"], "lidar_sha256": "0" * 64}
+    elif what == "site_record_changed":
+        (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes() + b"# edited\n")
+    elif what == "forced_nodes":
+        del report["forced"]["nodes"]["mark_2"]
+    rc, fit = _fit(tmp_path, folder, settings, report)
+    assert rc == 2 and not fit["ok"] and what in [p[0] for p in fit["problems"]]
+    assert "origin_rear" not in fit
+
+
+def _final_report(folder, settings, fit_path, graph_moves=None, **over):
+    """A second build's report: placed on the fit's start, its marks where the tape says unless ``graph_moves``
+    (``{key: (dx, dy, dyaw)}``) moves them."""
+    from forklift_core.live import site_record as sr
+
+    fit = json.loads(fit_path.read_text())
+    record = sr.load_site_record(folder / "site_record.yaml")
+    tape = rsb.tape_points(record, rsb.record_mark_ids(folder / "survey.jsonl"))
+    tape = dict(tape, start=tuple(fit["origin_rear"]))  # the final start is the fitted one
+    for k, (dx, dy, dyaw) in (graph_moves or {}).items():
+        tape[k] = (tape[k][0] + dx, tape[k][1] + dy, tape[k][2] + dyaw)
+    nodes = _forced_from(tape, (0.0, 0.0, 0.0), settings.rear_offset_m)
+    report = {"ok": True, "bundle_written": True, "frame": "site_fitted",
+              "fit": {"origin_rear": fit["origin_rear"], "sha256": hashlib.sha256(fit_path.read_bytes()).hexdigest()},
+              "records": fit["records"], "settings": fit["settings"],
+              "forced": {"ok": True, "nodes": nodes, "missing": []}, "map_id": "m" * 16}
+    return {**report, **over}
+
+
+def _site_check(tmp_path, folder, report, fit_path, name="check.json"):
+    (tmp_path / f"{name}.report").write_text(json.dumps(report))
+    rc = rsb.main(["site-check", str(tmp_path / f"{name}.report"), "--survey", str(folder), "--fit", str(fit_path),
+                   "--out", str(tmp_path / name), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)])
+    return rc, json.loads((tmp_path / name).read_text())
+
+
+def _fitted(tmp_path, settings, placement):
+    folder = _site_survey(tmp_path, settings)
+    rc, _ = _fit(tmp_path, folder, settings, _first_report(folder, settings, placement))
+    assert rc == 0
+    return folder, tmp_path / "fit.json"
+
+
+def test_the_final_map_is_checked_on_its_marks_and_its_start(tmp_path, settings):
+    """Plan 2.2-7 with Codex C2c review 1: the second build's marks leave-one-out and directly (0.10 m / 3 deg), its
+    start against the site record's at the operating start tolerance; the report names the map, the fit and how."""
+    import math
+
+    folder, fit = _fitted(tmp_path, settings, (0.05, 0.05, math.radians(4.0)))
+    report = _final_report(folder, settings, fit)
+    rc, check = _site_check(tmp_path, folder, report, fit)
+    assert rc == 0 and check["ok"] and check["problems"] == []
+    assert check["loo"]["method"] == "graph_pose_loo" and check["loo"]["ok"] and check["loo"]["points"] == 3
+    assert check["direct"]["method"] == "graph_pose_direct" and check["direct"]["ok"]
+    assert check["start"]["ok"] and check["start"]["position_m"] == pytest.approx(math.hypot(0.05, 0.05))
+    assert check["map_id"] == "m" * 16 and check["marks"] == {"mark_1": "M1", "mark_2": "M2", "mark_3": "M3"}
+    for k in ("mark_1", "mark_2", "mark_3"):
+        for how in ("loo", "direct"):
+            assert check[how]["marks"][k]["node"] == report["forced"]["nodes"][k]["node"]
+            assert check[how]["marks"][k]["id"] == check["marks"][k]
+
+
+@pytest.mark.parametrize("move, failing", [({"mark_2": (0.12, 0.0, 0.0)}, "loo"),
+                                           ({"mark_1": (0.0, 0.0, 0.06)}, "direct")])
+def test_a_final_map_off_the_tape_fails_its_site_check(tmp_path, settings, move, failing):
+    folder, fit = _fitted(tmp_path, settings, (0.0, 0.0, 0.0))
+    rc, check = _site_check(tmp_path, folder, _final_report(folder, settings, fit, graph_moves=move), fit)
+    assert rc == 1 and not check["ok"] and not check[failing]["ok"] and check["problems"] == []
+
+
+@pytest.mark.parametrize("what", ["final_build_not_ok", "not_this_fit", "records_changed", "settings_changed",
+                                  "forced_nodes"])
+def test_a_site_check_is_made_only_on_a_good_second_build_with_this_fit(tmp_path, settings, what):
+    folder, fit = _fitted(tmp_path, settings, (0.0, 0.0, 0.0))
+    report = _final_report(folder, settings, fit)
+    if what == "final_build_not_ok":
+        report["ok"] = False
+    elif what == "not_this_fit":
+        report["fit"] = {**report["fit"], "sha256": "0" * 64}
+    elif what == "records_changed":
+        report["records"] = [{"name": "survey.jsonl", "sha256": "0" * 64}]
+    elif what == "settings_changed":
+        report["settings"] = {**report["settings"], "laser_xyz_yaw": [0.0, 0.0, 0.0, 0.0]}
+    elif what == "forced_nodes":
+        del report["forced"]["nodes"]["start"]
+    rc, check = _site_check(tmp_path, folder, report, fit)
+    assert rc == 2 and not check["ok"] and what in [p[0] for p in check["problems"]]
+
+
+def test_the_room_survey_goes_through_both_mappings_and_its_site_check(tmp_path, settings):
+    """The sbatch's order with the fake bridge (the graph is the odometry sent): the room survey ws1 runs on the real
+    stack, mapped on the taped start, fitted, mapped again on the fitted start, checked -- every step ok."""
+    room = ms.write_room_survey(tmp_path / "synth-room_s1", beams=90)
+    out = {}
+    for name, fit in (("first", None), ("final", tmp_path / "fit.json")):
+        (tmp_path / name).mkdir()
+        _epoch(tmp_path / name, settings, folder=room, fit=fit)
+        out[name] = _bundle(tmp_path / name, room, settings)
+        assert out[name]["ok"], out[name]
+        (tmp_path / name / "report.json").write_text(json.dumps(out[name]))
+        if name == "first":
+            assert rsb.main(["fit", str(tmp_path / "first" / "report.json"), "--survey", str(room), "--out",
+                             str(tmp_path / "fit.json"), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 0
+    assert out["final"]["frame"] == "site_fitted"
+    assert rsb.main(["site-check", str(tmp_path / "final" / "report.json"), "--survey", str(room), "--fit",
+                     str(tmp_path / "fit.json"), "--out", str(tmp_path / "check.json"), "--vehicle", str(VEHICLE),
+                     "--lidar", str(LIDAR)]) == 0
+    check = json.loads((tmp_path / "check.json").read_text())
+    assert check["loo"]["position_max_m"] < 0.02 and check["direct"]["position_max_m"] < 0.02
+
+
+def test_the_second_mapping_starts_the_odometry_on_the_fitted_start(tmp_path, settings, monkeypatch):
+    """Plan 2.2-6: ``drive --fit FIT`` places the main record's start on the fit's ``origin_rear`` and names the fit
+    (its hash and origin) in drive.json; a fit that is not ok, or not of these records and settings, is refused
+    before connecting (exit 2)."""
+    import math
+
+    from forklift_core.localization import slam_link
+    from forklift_core.localization.start_reloc import base_from_rear
+
+    folder = _site_survey(tmp_path, settings)
+
+    class Client:
+        def __init__(self, path, timeout_s):
+            self.bridge = FakeBridge()
+
+        def exchange(self, scan):
+            return self.bridge(scan)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(slam_link, "SlamLinkClient", Client)
+    sock = tmp_path / "slam.sock"
+    sock.touch()
+    origin = [0.03, -0.01, math.radians(2.0)]
+    records = rsb.check_records(rsb.survey_paths(folder), settings)[1]
+    good = {"ok": True, "origin_rear": origin, "records": records, "settings": rsb.settings_view(settings)}
+    fit = tmp_path / "fit.json"
+    fit.write_text(json.dumps(good))
+    args = ["--laser=" + rsb.laser_arg(settings), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--fit", str(fit)]
+    assert rsb.main(["drive", str(sock), str(folder), str(tmp_path / "d"), *args]) == 0
+    d = json.loads((tmp_path / "d" / "drive.json").read_text())
+    assert d["ok"] and d["fit"] == {"origin_rear": origin, "sha256": hashlib.sha256(fit.read_bytes()).hexdigest()}
+    rows = [json.loads(r) for r in (tmp_path / "d" / "sends.jsonl").read_text().splitlines()]
+    start = next(r for r in rows if "start" in r["roles"])
+    assert start["odom"] == pytest.approx(list(base_from_rear(origin, settings.rear_offset_m)), abs=1e-6)
+    for n, (bad, why) in enumerate([({**good, "ok": False}, "fit_not_ok"),
+                                    ({**good, "records": []}, "fit_not_this_survey"),
+                                    ({**good, "settings": {}}, "fit_not_this_survey")]):
+        fit.write_text(json.dumps(bad))
+        assert rsb.main(["drive", str(sock), str(folder), str(tmp_path / f"d{n}"), *args]) == 2
+        assert json.loads((tmp_path / f"d{n}" / "drive.json").read_text())["problems"] == [[0, why]]
 
 
 def test_a_drive_that_cannot_copy_its_records_refuses_before_connecting(tmp_path, settings):

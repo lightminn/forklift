@@ -3,15 +3,17 @@
 #SBATCH --partition=compute
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=4G
-#SBATCH --time=00:20:00
-# The real survey build's mapping run without a mask (docs/plans/2026-12-03-real-survey-map.md 2.2 steps 4-5,
-# PR-C2b) on the real SLAM stack: slam_toolbox (slam_toolbox_real_survey.yaml) + forklift_ros.isaac_slam_bridge
+#SBATCH --time=00:35:00
+# The real survey build without a mask (docs/plans/2026-12-03-real-survey-map.md 2.2 steps 4-7, PR-C2b/C2c) on the
+# real SLAM stack, mapped twice: slam_toolbox (slam_toolbox_real_survey.yaml) + forklift_ros.isaac_slam_bridge
 # (keyframe_gate every, persistent, the settings' laser) in one container; tools/real_survey_build.py drive sends
 # the survey's chosen scans over the bridge's socket; slam_toolbox writes its pose graph when the drive closes the
 # socket; a fresh container reads it back (tools/slam_bundle_container.sh, its slam_graph_dump kept in
 # GRAPH_DUMP_CACHE by source and image, so it is not compiled on every build); tools/real_survey_build.py bundle
-# writes OUT/bundle and OUT/build_report.json. A record that did not close cleanly, or was made under other settings,
-# is refused (real_survey_build.py check) before any container starts.
+# writes the pass's bundle and build_report.json. OUT/first: the odometry on the taped start; OUT/fit.json: the
+# marks' fit (its transform the start's placement); OUT/final: the odometry on the fitted start -- OUT/final/bundle
+# is the candidate; OUT/site_check.json: its marks and start against the tape. A record that did not close cleanly,
+# or was made under other settings, is refused (real_survey_build.py check) before any container starts.
 #   [VEHICLE=<yaml>] [LIDAR=<yaml>] [VENV_PY=<python>] [GRAPH_DUMP_CACHE=<dir>] \
 #     sbatch deploy/slurm/real_survey_build.sbatch OUT SURVEY_DIR
 # Run from the repository root (a snapshot); docker image forklift/ros2-dev:jazzy. VEHICLE / LIDAR: relative to the
@@ -29,7 +31,6 @@ PARAMS=ros2/src/forklift_bringup/config/slam_toolbox_real_survey.yaml
 SETTINGS=(--vehicle "$VEHICLE" --lidar "$LIDAR")
 mkdir -p "$(dirname "$OUT")"
 mkdir "$OUT" 2>/dev/null || { echo "output $OUT exists: a new folder per build"; exit 2; }  # taken by this job alone
-mkdir "$OUT/bridge" "$OUT/sock" "$OUT/readback"
 JOB=${SLURM_JOB_ID:-local$$}
 CPUS=$(taskset -cp $$ | awk -F': ' '{print $2}')
 NAME=real_survey_${JOB}
@@ -46,44 +47,67 @@ IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$IMAGE") || { echo "no image $IMAG
 KEY=$(cat "$ROOT/tools/slam_graph_dump.cpp" <(printf '%s' "$IMAGE_ID") | sha256sum | cut -c1-16)
 DUMPDIR=${GRAPH_DUMP_CACHE:-/home/projects/forklift/cache/slam_graph_dump}/$KEY
 mkdir -p "$DUMPDIR"
-docker run -d --name "$NAME" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
-  -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_SERIALIZE=/out/bundle/map \
-  -e SLAM_PARAMS="/workspace/$PARAMS" -e SLAM_KEYFRAME_GATE=every \
-  -v "$ROOT:/workspace:ro" -v "$OUT/bridge:/out" -v "$OUT/sock:/run/slam" \
-  "$IMAGE_ID" bash /workspace/tools/slam_bridge_container.sh /run/slam/slam.sock /out "$LASER" persistent \
-  >/dev/null || { echo "cannot start the bridge container"; exit 4; }
-"$VENV_PY" "$ROOT/tools/real_survey_build.py" drive "$OUT/sock/slam.sock" "$SURVEY" "$OUT/drive" --laser="$LASER" \
-  "${SETTINGS[@]}" > "$OUT/drive.log" 2>&1
-DRC=$?
-echo "drive exit $DRC $(date -Is)"
-if [ ! -e "$OUT/drive/sends.jsonl" ]; then
-  # the drive ended before it was connected (refused: exit 2, or failed): the bridge still waits on its socket
-  docker logs "$NAME" > "$OUT/bridge_container.log" 2>&1
-  echo "drive ended before connecting: $(tail -1 "$OUT/drive.log")"
-  RC=$([ "$DRC" = 2 ] && echo 2 || echo 5)
-  echo "BUILD_EXIT $RC drive $DRC $(date -Is)"
-  exit "$RC"
-fi
-# the bridge ends once the drive closed its socket; then slam_toolbox writes the graph (serialize_map up to 300 s)
-timeout 360 docker wait "$NAME" > "$OUT/bridge_container_exit" 2>/dev/null
-docker logs "$NAME" > "$OUT/bridge_container.log" 2>&1
-docker rm -f "$NAME" >/dev/null 2>&1
-echo "bridge exit $(cat "$OUT/bridge_container_exit") $(date -Is)"
-# read the saved graph back in a fresh container: no scan, the /map it makes from the graph alone is the grid
-LOC=$OUT/readback/localization.yaml
-cp "$ROOT/$PARAMS" "$LOC"
-sed -i "s/^    mode: .*/    mode: localization\n    map_file_name: \/bundle\/map\n    map_start_pose: [0.0, 0.0, 0.0]/" "$LOC"
-if [ -f "$OUT/bridge/bundle/map.posegraph" ]; then
-  docker run --rm --name "$RB" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
-    -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_GRAPH_DUMP=/dumper/slam_graph_dump \
-    -v "$ROOT:/workspace:ro" -v "$DUMPDIR:/dumper" \
-    -v "$OUT/bridge/bundle:/bundle:ro" -v "$LOC:/params.yaml:ro" -v "$OUT/readback:/out" \
-    "$IMAGE_ID" bash /workspace/tools/slam_bundle_container.sh /bundle/map /out /params.yaml
-  echo "readback exit $? ($(cat "$OUT/readback/dump_build.log" 2>/dev/null | head -1)) $(date -Is)"
-fi
-"$VENV_PY" "$ROOT/tools/real_survey_build.py" bundle "$SURVEY" --drive "$OUT/drive" --bridge "$OUT/bridge" \
-  --container-exit "$OUT/bridge_container_exit" --readback "$OUT/readback" --slam-params "$ROOT/$PARAMS" \
-  --image "$IMAGE_ID" "${SETTINGS[@]}" --out "$OUT/bundle" --report "$OUT/build_report.json"
-BRC=$?
-echo "BUILD_EXIT $BRC drive $DRC $(date -Is)"
-exit $BRC
+
+# one mapping of the survey into $OUT/$1 (bridge, drive, read-back, bundle, build_report.json); $2...: drive arguments
+# (the second mapping's --fit). Sets PASS_RC: the bundle step's exit, or the drive's refusal / failure (2 / 5)
+map_pass() {
+  local D=$OUT/$1; shift
+  mkdir "$D" "$D/bridge" "$D/sock" "$D/readback"
+  docker run -d --name "$NAME" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
+    -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_SERIALIZE=/out/bundle/map \
+    -e SLAM_PARAMS="/workspace/$PARAMS" -e SLAM_KEYFRAME_GATE=every \
+    -v "$ROOT:/workspace:ro" -v "$D/bridge:/out" -v "$D/sock:/run/slam" \
+    "$IMAGE_ID" bash /workspace/tools/slam_bridge_container.sh /run/slam/slam.sock /out "$LASER" persistent \
+    >/dev/null || { echo "cannot start the bridge container"; PASS_RC=4; return; }
+  "$VENV_PY" "$ROOT/tools/real_survey_build.py" drive "$D/sock/slam.sock" "$SURVEY" "$D/drive" --laser="$LASER" \
+    "${SETTINGS[@]}" "$@" > "$D/drive.log" 2>&1
+  local DRC=$?
+  echo "$(basename "$D") drive exit $DRC $(date -Is)"
+  if [ ! -e "$D/drive/sends.jsonl" ]; then
+    # the drive ended before it was connected (refused: exit 2, or failed): the bridge still waits on its socket
+    docker logs "$NAME" > "$D/bridge_container.log" 2>&1
+    docker rm -f "$NAME" >/dev/null 2>&1
+    echo "drive ended before connecting: $(tail -1 "$D/drive.log")"
+    PASS_RC=$([ "$DRC" = 2 ] && echo 2 || echo 5)
+    return
+  fi
+  # the bridge ends once the drive closed its socket; then slam_toolbox writes the graph (serialize_map up to 300 s)
+  timeout 360 docker wait "$NAME" > "$D/bridge_container_exit" 2>/dev/null
+  docker logs "$NAME" > "$D/bridge_container.log" 2>&1
+  docker rm -f "$NAME" >/dev/null 2>&1
+  echo "$(basename "$D") bridge exit $(cat "$D/bridge_container_exit") $(date -Is)"
+  # read the saved graph back in a fresh container: no scan, the /map it makes from the graph alone is the grid
+  local LOC=$D/readback/localization.yaml
+  cp "$ROOT/$PARAMS" "$LOC"
+  sed -i "s/^    mode: .*/    mode: localization\n    map_file_name: \/bundle\/map\n    map_start_pose: [0.0, 0.0, 0.0]/" "$LOC"
+  if [ -f "$D/bridge/bundle/map.posegraph" ]; then
+    docker run --rm --name "$RB" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
+      -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_GRAPH_DUMP=/dumper/slam_graph_dump \
+      -v "$ROOT:/workspace:ro" -v "$DUMPDIR:/dumper" \
+      -v "$D/bridge/bundle:/bundle:ro" -v "$LOC:/params.yaml:ro" -v "$D/readback:/out" \
+      "$IMAGE_ID" bash /workspace/tools/slam_bundle_container.sh /bundle/map /out /params.yaml
+    echo "$(basename "$D") readback exit $? ($(head -1 "$D/readback/dump_build.log" 2>/dev/null)) $(date -Is)"
+  fi
+  "$VENV_PY" "$ROOT/tools/real_survey_build.py" bundle "$SURVEY" --drive "$D/drive" --bridge "$D/bridge" \
+    --container-exit "$D/bridge_container_exit" --readback "$D/readback" --slam-params "$ROOT/$PARAMS" \
+    --image "$IMAGE_ID" "${SETTINGS[@]}" --out "$D/bundle" --report "$D/build_report.json"
+  PASS_RC=$?
+}
+
+# plan 2.2-6: the first mapping on the taped start, the fit of its marks, the second mapping on the fitted start
+map_pass first
+echo "first BUILD $PASS_RC $(date -Is)"
+[ "$PASS_RC" = 0 ] || { echo "BUILD_EXIT $PASS_RC first $(date -Is)"; exit "$PASS_RC"; }
+"$VENV_PY" "$ROOT/tools/real_survey_build.py" fit "$OUT/first/build_report.json" --survey "$SURVEY" \
+  --out "$OUT/fit.json" "${SETTINGS[@]}"
+FRC=$?
+[ "$FRC" = 0 ] || { echo "BUILD_EXIT $FRC fit $(date -Is)"; exit "$FRC"; }
+map_pass final --fit "$OUT/fit.json"
+echo "final BUILD $PASS_RC $(date -Is)"
+[ "$PASS_RC" = 0 ] || { echo "BUILD_EXIT $PASS_RC final $(date -Is)"; exit "$PASS_RC"; }
+# plan 2.2-7: the final map's marks (leave-one-out, direct) and its start
+"$VENV_PY" "$ROOT/tools/real_survey_build.py" site-check "$OUT/final/build_report.json" --survey "$SURVEY" \
+  --fit "$OUT/fit.json" --out "$OUT/site_check.json" "${SETTINGS[@]}"
+SRC=$?
+echo "BUILD_EXIT $SRC site-check $(date -Is)"
+exit $SRC
