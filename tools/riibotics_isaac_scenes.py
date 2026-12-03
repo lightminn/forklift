@@ -413,7 +413,7 @@ def conveyor_scene():
 # ---- lift-height surfaces (docs/plans/2026-12-03-lift-height-surfaces.md 3.1, 4) ----
 # A support is a box Isaac collides with and the planner does not see (below the LiDAR plane, kept out of the props:
 # the planner keeps the cell clear as before). Its top is the job's surface height -- the only source of it.
-SUPPORT_TOP_M = 0.14  # 2.2's simulated limit for EPAL 6 (0.1415) rounded down to the cm
+SUPPORT_TOP_M = 0.13  # 2.2's simulated limit for EPAL 6 (0.1355 with Isaac's calibrated sag) rounded down to the cm
 SUPPORT_SETBACK_M = 0.10  # the support's near edge this far inside the pallet's entry face (the mast stops short)
 SUPPORT_COLOUR = (0.30, 0.55, 0.35)  # not the pallet's colour (mask bleed, plan 8)
 SURFACE_BASE = {"conveyor_raised": "conveyor", "aisle_rack_level": "aisle"}  # the scene each one copies

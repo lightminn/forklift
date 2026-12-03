@@ -76,6 +76,38 @@ def test_the_sag_spring_is_the_isaac_lift_drives_one():
     assert RJ.LIFT_DRIVE_STIFFNESS_N_PER_M == 4000.0
 
 
+BUILT = {"body_names": ["base_link", "fork_carriage", "left_fork_tip", "right_fork_tip", "front_left_wheel"],
+         "masses_kg": [20.1, 1.6, 1.0, 1.0, 0.55], "dof_names": ["fork_lift", "left_steer"],
+         "drive_stiffness": [4000.0, 57295.8], "drive_damping": [400.0, 5729.6], "max_efforts": [180.0, 20.0]}
+
+
+def test_the_sag_calibration_holds_for_the_engine_it_was_measured_on():
+    # jobs 24087/24088's plant_backend: the carriage 1.6 kg and the importer's 1.0 kg per fork tip
+    assert RJ.sag_calibration_mismatch(BUILT) is None
+    assert RJ.sag_calibration_mismatch({**BUILT, "masses_kg": [20.1, 1.6, 0.0001, 0.0001, 0.55]}) == {
+        "lift_bodies_kg": pytest.approx(1.6002)}  # tips as the URDF says: a 4000 N/m spring would sit 2 mm off
+    assert set(RJ.sag_calibration_mismatch({**BUILT, "drive_stiffness": [3000.0, 57295.8]})) == {"stiffness_n_per_m"}
+    assert set(RJ.sag_calibration_mismatch({**BUILT, "max_efforts": [90.0, 20.0]})) == {"max_effort_n"}
+    assert RJ.sag_calibration_mismatch({"error": "no view"}) == {"unreadable": True}
+    assert RJ.sag_calibration_mismatch({**BUILT, "dof_names": ["left_steer", "x"]}) == {"unreadable": True}
+
+
+def test_a_carriage_other_than_the_calibrated_one_is_refused_before_isaac(scenes, monkeypatch):
+    geometry, _ = RJ.read_lift_geometry(URDF)
+    monkeypatch.setattr(RJ, "read_lift_geometry", lambda urdf: (geometry, 2.0))
+    with pytest.raises(RJ.RaisedJobRefused) as info:
+        _freeze(scenes["conveyor_raised"])
+    assert info.value.reason == "surface_unsupported:sag_calibration"
+    assert info.value.detail == {"urdf_carriage_kg": 2.0, "calibrated_kg": 1.6}
+
+
+def test_the_runner_checks_the_engine_against_the_calibration_on_a_raised_job_only():
+    source = (ROOT / "sim/isaac/run_transport.py").read_text()
+    block = source[source.index('state["plant_backend"] = {"error": repr(exc_)}'):][:600]
+    assert 'if getattr(args, "lift_plan", None) is not None:' in block
+    assert 'require(state["sag_calibration_mismatch"] is None, "surface:sag_calibration")' in block
+
+
 def test_a_floor_job_freezes_nothing(scenes):
     assert _freeze(None) == (None, None)
     assert _freeze(scenes["conveyor"]) == (None, None)
@@ -85,11 +117,12 @@ def test_a_floor_job_freezes_nothing(scenes):
 
 def test_conveyor_raised_carries_at_0_27(scenes):
     plan, record = _freeze(scenes["conveyor_raised"])
-    assert not plan.floor and plan.pick_m == pytest.approx(0.14) and plan.drop_m == pytest.approx(0.14)
+    assert not plan.floor and plan.pick_m == pytest.approx(0.13) and plan.drop_m == pytest.approx(0.13)
     assert plan.carry_command_m == pytest.approx(0.27)  # the stroke's end less the margin (plan 4.1)
-    assert plan.sag_empty_m == pytest.approx(1.6 * 9.81 / 4000)
-    assert plan.sag_loaded_m == pytest.approx((1.6 + 4.93) * 9.81 / 4000)
-    assert plan.rise_pick_m == pytest.approx(0.27 - plan.sag_loaded_m - (0.14 + 0.0475))  # 0.0665 (plan 2.2)
+    # Isaac's calibrated sag (A2a smoke): 9.46 mm empty, 22.06 mm with EPAL 6
+    assert plan.sag_empty_m == pytest.approx(3.70 * 9.81 / 3838) == pytest.approx(0.00945, abs=2e-4)
+    assert plan.sag_loaded_m == pytest.approx((3.70 + 4.93) * 9.81 / 3838) == pytest.approx(0.02205, abs=2e-4)
+    assert plan.rise_pick_m == pytest.approx(0.27 - plan.sag_loaded_m - (0.13 + 0.0475))  # 0.0704 (plan 2.2)
     assert plan.contact_offset_m == pytest.approx(0.0475)
     assert record["pick_source"] == "scene_support:conveyor_a" and record["drop_source"] == "scene_support:conveyor_b"
     assert record["shape"] == "epal6" and record["load_kg"] == pytest.approx(4.93)
@@ -98,8 +131,8 @@ def test_conveyor_raised_carries_at_0_27(scenes):
 
 def test_aisle_rack_level_picks_off_the_floor_and_carries_for_the_deck(scenes):
     plan, record = _freeze(scenes["aisle_rack_level"])
-    assert plan.pick_m == 0.0 and plan.drop_m == pytest.approx(0.14) and plan.pick_command_m == 0.0
-    assert plan.carry_command_m == pytest.approx(0.14 + 0.0475 + plan.sag_loaded_m + 0.065)  # 0.2685
+    assert plan.pick_m == 0.0 and plan.drop_m == pytest.approx(0.13) and plan.pick_command_m == 0.0
+    assert plan.carry_command_m == pytest.approx(0.13 + 0.0475 + plan.sag_loaded_m + 0.065)  # 0.2646
     assert record["pick_source"] == "floor" and record["drop_source"] == "scene_support:rack_deck"
 
 
@@ -112,7 +145,7 @@ def test_a_support_too_high_for_the_load_is_refused_before_isaac(scenes, tmp_pat
     with pytest.raises(RJ.RaisedJobRefused) as info:
         _freeze(load_scene(path))
     assert info.value.reason == "surface_too_high"
-    assert info.value.detail["max_surface_m"] == pytest.approx(0.27 - (1.6 + 4.93) * 9.81 / 4000 - 0.0475 - 0.065)
+    assert info.value.detail["max_surface_m"] == pytest.approx(0.27 - (3.70 + 4.93) * 9.81 / 3838 - 0.0475 - 0.065)  # 0.1355
 
 
 @pytest.mark.parametrize("change, reason", [

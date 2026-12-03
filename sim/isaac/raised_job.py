@@ -26,6 +26,18 @@ from forklift_core.mission import lift_plan as LP
 
 # scene.configure_drives: the Isaac lift drive's stiffness (N/m) -- the sag model's spring. One constant, read there.
 LIFT_DRIVE_STIFFNESS_N_PER_M = 4000.0
+# The sag the lift settles at in Isaac, calibrated on one build (A2a smoke, 2026-12-04): two equilibria under the drive
+# above -- empty forks 9.45 mm (job 24087, command 0.143924 -> 0.13448) and EPAL 6 4.93 kg 22.05 mm (job 24088,
+# 0.268515 -> 0.24647; the floor run gyro_v5_c_prelim cb_aisle_s40_steer, 0.20 -> 0.17795, within 0.01 mm) -- give an
+# effective mass and stiffness. The URDF carriage alone (1.6 kg over 4000 N/m: 3.9 / 16.0 mm) misses the arrival's
+# 2 mm. The engine carries 3.6 kg there (the importer gives each fork tip 1.0 kg; the URDF says 0.0001), and mass alone
+# still leaves 0.6-1.1 mm, so the fit is empirical: it holds for that build only (Codex A2a sag P2-2), checked before
+# Isaac (the URDF carriage) and after the load (the engine's own bodies and drive, sag_calibration_mismatch).
+SAG_EFFECTIVE_KG = 3.70
+SAG_EFFECTIVE_N_PER_M = 3838.0
+SAG_CALIBRATED_URDF_CARRIAGE_KG = 1.6
+SAG_CALIBRATED_ENGINE = {"lift_bodies_kg": 3.6, "stiffness_n_per_m": LIFT_DRIVE_STIFFNESS_N_PER_M,
+                         "damping": 400.0, "max_effort_n": 180.0}
 LIFT_END_MARGIN_M = 0.01  # plan 2.1 e: an automatic target keeps this far off the stroke's end
 SUPPORT_ROOT = "/World/Supports"  # the Isaac prims of the scene's supports
 PALLET_ROOT = "/World/Pallet"
@@ -125,10 +137,14 @@ def freeze(args, settings: dict, scene, *, site_loads: Path, load_mass: Callable
     if why is not None:
         raise RaisedJobRefused(why)
     geometry, carriage_kg = read_lift_geometry(args.forklift_urdf)
+    if not abs(carriage_kg - SAG_CALIBRATED_URDF_CARRIAGE_KG) <= 1e-6:
+        # the sag below was calibrated on this carriage only (Codex A2a sag P2-2)
+        raise RaisedJobRefused("surface_unsupported:sag_calibration",
+                               {"urdf_carriage_kg": carriage_kg, "calibrated_kg": SAG_CALIBRATED_URDF_CARRIAGE_KG})
     pallet = args.pallet_geometry_loaded
     band = LP.PocketBand(floor_m=float(pallet.deck_bottom_m),
                          ceiling_m=float(pallet.deck_bottom_m + pallet.block_height_m))
-    sag = LP.SagModel(carriage_kg=carriage_kg, stiffness_n_per_m=LIFT_DRIVE_STIFFNESS_N_PER_M)
+    sag = LP.SagModel(carriage_kg=SAG_EFFECTIVE_KG, stiffness_n_per_m=SAG_EFFECTIVE_N_PER_M)
     shape = Path(args.pallet_geometry).stem.replace("pallet_geometry_", "")
     load_kg, load_why = load_mass(site_loads, shape, setting_kg=float(settings["pallet_mass_kg"]), engine_kg=None)
     if not abs(float(load_kg) - float(settings["pallet_mass_kg"])) <= 1e-9:
@@ -151,6 +167,21 @@ def freeze(args, settings: dict, scene, *, site_loads: Path, load_mass: Callable
               "geometry": asdict(geometry), "band": asdict(band), "sag": asdict(sag), "plan": asdict(plan),
               **scene_supports(scene)}
     return plan, record
+
+
+def sag_calibration_mismatch(plant_backend: dict) -> dict | None:
+    """The engine as loaded against the build the sag was calibrated on (Codex A2a sag P2-2): the bodies the lift
+    carries (their names hold "fork", as plant_lift_sag_m reads them) and the fork_lift drive. None when it matches,
+    else what differs (an unreadable record differs)."""
+    try:
+        mass = sum(float(m) for n, m in zip(plant_backend["body_names"], plant_backend["masses_kg"]) if "fork" in n)
+        i = list(plant_backend["dof_names"]).index("fork_lift")
+        seen = {"lift_bodies_kg": mass, "stiffness_n_per_m": float(plant_backend["drive_stiffness"][i]),
+                "damping": float(plant_backend["drive_damping"][i]), "max_effort_n": float(plant_backend["max_efforts"][i])}
+    except (KeyError, TypeError, ValueError, IndexError):
+        return {"unreadable": True}
+    off = {k: v for k, v in seen.items() if not abs(v - SAG_CALIBRATED_ENGINE[k]) <= 1e-3 * max(1.0, SAG_CALIBRATED_ENGINE[k])}
+    return off or None
 
 
 def scene_supports(scene) -> dict:

@@ -1,5 +1,5 @@
 """The lift-height test scenes (docs/plans/2026-12-03-lift-height-surfaces.md 3.1, 4): conveyor_raised (Riibotics
-scenario 2 with both conveyors' cells at 0.14 m) and aisle_rack_level (floor pick, a 0.14 m rack deck for the drop).
+scenario 2 with both conveyors' cells at 0.13 m) and aisle_rack_level (floor pick, a 0.13 m rack deck for the drop).
 A support is an Isaac box the planner does not see; the job's surfaces name supports, and the height comes from the
 support's top only. Scenes without supports keep their records exactly."""
 
@@ -68,8 +68,8 @@ def test_scenes_without_supports_keep_their_records():
 
 def test_the_surfaces_name_supports_and_take_their_heights_from_them(written):
     records, scenes = written
-    assert scenes["conveyor_raised"].surface_heights() == (pytest.approx(0.14), pytest.approx(0.14))
-    assert scenes["aisle_rack_level"].surface_heights() == (0.0, pytest.approx(0.14))
+    assert scenes["conveyor_raised"].surface_heights() == (pytest.approx(0.13), pytest.approx(0.13))
+    assert scenes["aisle_rack_level"].surface_heights() == (0.0, pytest.approx(0.13))
     assert records["conveyor_raised"]["surfaces"] == {"pick_support": "conveyor_a", "drop_support": "conveyor_b"}
     assert records["aisle_rack_level"]["surfaces"] == {"drop_support": "rack_deck"}
     for record in records.values():

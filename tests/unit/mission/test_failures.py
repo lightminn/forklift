@@ -95,7 +95,7 @@ KNOWN = {
         "--layer-worker-k ", "sensor_timeout_s ", "layer_latency_exceeded",
         # lift-height plan 4.1, 3.2: a raised job's body over a support; Isaac's read of the scene against the
         # frozen one
-        "Truck body over support ", "surface:scene_changed", "support_sweep_close",
+        "Truck body over support ", "surface:scene_changed", "surface:sag_calibration", "support_sweep_close",
         "",
     },
     "src/forklift_core/mission/core.py": {
