@@ -12,24 +12,28 @@ Reads the team's measurement file (``config/real/bundled_pallet_measurements.yam
 - ``entry``: fork spacing (the leg spacing of the entry face) and the insertion depth rule
   ``min(depth x 0.6, carriage limit - 16 mm)`` with the carriage limit read from the measured chassis model.
 - ``vertical``: whether the blades pass under the lowest ceiling they reach (the entry height, or a lower
-  ``ceiling_cm`` of a pocket section within reach) with 5 mm to spare (``fork_fit.VERTICAL_MARGIN_M``); the blade top
+  ``ceiling_cm`` of a pocket section the tips pass) with 5 mm to spare (``fork_fit.VERTICAL_MARGIN_M``); a section
+  past the face without its ceiling leaves the fit unknown (``fits`` None); the blade top
   is the measured one (``--blade-top-m``, the fork configuration) or the model's 52.5 mm, labelled. The floor is the
   pallet's bottom, so lifting does not help.
 - ``lateral``: each blade's clearance on both sides inside its pocket, from its measured position and width (the
   fork configuration; assumed symmetric at the leg spacing until measured). With the caliper sections of the pockets
   (``pocket_sections``: depth from the face, lateral bounds per pocket) the smallest over every section the blade
-  tip reaches (insertion + stop error, the whole pallet depth while the stop error is unknown); without them the
-  face gap (spacing - widest leg), labelled ``face_only``. Also whether the recognition's ``fork_fit`` (66 mm
+  tips pass, up to and including the first at or past the reach (insertion + the error along the insertion + the
+  placement along it, the whole pallet depth while those are unknown). The bounds are taken as straight between
+  sections, so the sections must start at the face, reach past the tips and lie at most 10 cm apart, or the
+  clearance is unknown; without sections the face gap (spacing - widest leg), labelled ``face_only``. Also whether the recognition's ``fork_fit`` (66 mm
   required) would refuse it -- reported, never changed.
 - ``budget``: the placement tolerance left for the operator's tape placement once the measured errors are taken
   out: clearance - SLAM lateral - tracking lateral - reach tan(heading) - reach tan(placement yaw). The errors come
   from the hardware day (row 12b, the empty test line); without them the budget names what is missing. This is the
   input to decision D7 (the lead reports it to the user before anything is set); ``real_case_a.PLACE_TOL_M`` is not
   touched here.
-- ``longitudinal``: the insertion target against the stop error: the target less the stop error must still reach
-  the lift minimum (depth / 2, the longitudinal proxy of a centred load -- provisional until M6's support tests),
-  and the target plus the stop error must stay inside the forward limit (the carriage limit, and the blade tips
-  inside the pallet's depth).
+- ``longitudinal``: the insertion target against the error along the insertion (stop + SLAM along + the tape
+  placement along the insertion): the target less it must still reach the lift minimum (depth / 2, the
+  longitudinal proxy of a centred load -- provisional until M6's support tests), and the target plus it must stay
+  inside the forward limit (the carriage limit, and the blade tips inside the pallet's depth). Without a placement
+  figure (``--place-along-m``) it gives the placement tolerance along the insertion that is left, a D7 input.
 - ``structure``: whether the bottom-deck ``structure`` check could read the two side faces (each not closed along
   its depth; every leg row three whole 1 cm bins at the worst offset). A conservative bin-count precheck only
   (``scope: bins_only``): the real reading also needs open gaps, a unique arrangement and height marks. The check
@@ -39,7 +43,8 @@ Reads the team's measurement file (``config/real/bundled_pallet_measurements.yam
   (plan 3.12 P5b refuses otherwise).
 
   python tools/bundled_pallet_model.py [--measurements FILE] [--entry-face 42|30]
-      [--slam-lateral-m M --tracking-lateral-m M --heading-deg D --stop-error-m M] [--place-yaw-deg D]
+      [--slam-lateral-m M --tracking-lateral-m M --heading-deg D --stop-error-m M --slam-along-m M]
+      [--place-yaw-deg D] [--place-along-m M]
       [--blade-y-m LEFT RIGHT --blade-width-m LEFT RIGHT] [--blade-top-m M]
       [--write-spec OUT.yaml] [--json OUT.json]
 """
@@ -76,6 +81,7 @@ STRUCTURE_MIN_ROW_BINS = 3
 SETBACK_COUNT = {"face_42": 3, "face_30": 1}
 ERROR_KEYS = ("slam_lateral_m", "tracking_lateral_m", "heading_deg")  # the lateral budget's terms
 STOP_KEY = "stop_m"  # the stop error along the insertion (row 12b)
+ALONG_KEYS = (STOP_KEY, "slam_along_m")  # the errors along the insertion, the placement's own apart
 
 # fork_fit.ForkSetup defaults (the measured chassis' blades) and its vertical margin / provisional lateral need
 BLADE_WIDTH_M = 0.055
@@ -85,6 +91,7 @@ VERTICAL_MARGIN_M = 0.005
 FORK_FIT_M_REQ_M = 0.066
 SECTION_FACE_M = 0.01  # a section this close to the face stands for the entry
 SECTION_BACK_M = 0.02  # a section this close to the pallet's back stands for the back (the caliper cannot sit on it)
+SECTION_GAP_MAX_M = 0.10  # sections farther apart than this leave the stretch between them unmeasured
 INSERTION_RESERVE_M = 0.016
 INSERTION_DEPTH_FRACTION = 0.6
 # real_case_a's current case-A tolerances, for comparison only
@@ -272,11 +279,24 @@ def _angle(name: str, value) -> float:
     return float(value)
 
 
+def _span(sections, reach: float, depth_m: float) -> list:
+    """The measured sections the blade tips pass, in depth order: every one up to and including the first at or
+    past ``reach`` (a section within SECTION_BACK_M of the back stands for the back). The pocket bounds and ceiling
+    are taken as straight between two sections, so their worst over the stretch is at one of its ends."""
+    span = []
+    for sec in sorted(sections, key=lambda x: x["depth_cm"]):
+        span.append(sec)
+        d = sec["depth_cm"] / 100.0
+        if d >= reach - 1e-9 or d >= depth_m - SECTION_BACK_M - 1e-9:
+            break
+    return span
+
+
 def _lateral(face: dict, sections, blades, reach: float, depth_m: float) -> dict:
-    """Each blade's clearance on both sides in its pocket: over the sections within ``reach`` when measured, else
-    at the face (spacing - widest leg). Measured sections must span the reach -- one at the entry (within
-    SECTION_FACE_M) and one at or past the reach (within SECTION_BACK_M of the back counts as the back) -- or the
-    clearance is unknown (``covered`` false): what lies between the last section and the tip is not measured."""
+    """Each blade's clearance on both sides in its pocket: over the sections the tips pass (``_span``) when
+    measured, else at the face (spacing - widest leg). Measured sections must span the reach -- one at the entry
+    (within SECTION_FACE_M), one at or past the reach, none more than SECTION_GAP_MAX_M apart -- or the clearance is
+    unknown (``covered`` false): what lies between is not measured."""
     spacing = face["leg_spacing_m"]["value"]
     if sections is None:
         widest = max(face[k]["value"] for k in ("leg_width_top_m", "leg_width_bottom_m", "leg_width_mid_m")
@@ -286,16 +306,20 @@ def _lateral(face: dict, sections, blades, reach: float, depth_m: float) -> dict
                     "right": (-spacing / 2 - gap / 2, -spacing / 2 + gap / 2)}]
         mode = "face_only"
     else:
+        span = _span(sections, reach, depth_m)
         pockets = [{"depth_m": sec["depth_cm"] / 100.0,
                     "left": tuple(v / 100.0 for v in sec["left_cm"]), "right": tuple(v / 100.0 for v in sec["right_cm"])}
-                   for sec in sections if sec["depth_cm"] / 100.0 <= reach + 1e-9]
+                   for sec in span]
         mode = "measured"
-        depths = [sec["depth_cm"] / 100.0 for sec in sections]
-        deepest = max(depths)
-        cover = {"entry": min(depths) <= SECTION_FACE_M + 1e-9,
+        depths = [sec["depth_cm"] / 100.0 for sec in span]
+        deepest = depths[-1]
+        gaps = [b - a for a, b in zip(depths[:-1], depths[1:], strict=True)]
+        cover = {"entry": depths[0] <= SECTION_FACE_M + 1e-9,
                  "deepest_m": round(deepest, 6),
+                 "max_gap_m": round(max(gaps, default=0.0), 6),
                  "past_reach": deepest >= reach - 1e-9 or deepest >= depth_m - SECTION_BACK_M - 1e-9}
-        cover["covered"] = cover["entry"] and cover["past_reach"]
+        cover["covered"] = (cover["entry"] and cover["past_reach"]
+                            and cover["max_gap_m"] <= SECTION_GAP_MAX_M + 1e-9)
         if not cover["covered"]:
             return {"sections": mode, "reach_m": round(reach, 6), "coverage": cover, "per_blade_m": None,
                     "clearance_per_side_m": None, "limiting": None}
@@ -322,7 +346,8 @@ def _lateral(face: dict, sections, blades, reach: float, depth_m: float) -> dict
 
 def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
           place_yaw_deg: float = CURRENT["place_tol_deg"], blades: list | None = None,
-          carriage_limit: float | None = None, blade_top_m: float | None = None) -> dict:
+          carriage_limit: float | None = None, blade_top_m: float | None = None,
+          place_along_m: float | None = None) -> dict:
     """Everything the module docstring lists, from the raw measurement mapping. Pure apart from reading the chassis
     model when ``carriage_limit`` is not given. ``blades``: the measured [(left y_m, width_m), (right y_m, width_m)]
     in base_link (y left, the truck centre line on the pallet's), from the fork configuration; without them the
@@ -352,40 +377,53 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
              "insertion_depth_m": round(insertion, 6)}
 
     errors = dict(errors or {})
-    unknown = sorted(set(errors) - {*ERROR_KEYS, STOP_KEY})
+    unknown = sorted(set(errors) - {*ERROR_KEYS, *ALONG_KEYS})
     if unknown:
         raise ValueError(f"errors: unknown keys {unknown}")
     place_yaw_deg = _angle("place_yaw_deg", place_yaw_deg)
     if errors.get("heading_deg") is not None:
         _angle("heading_deg", errors["heading_deg"])
-    for k in ("slam_lateral_m", "tracking_lateral_m", STOP_KEY):
+    for k in ("slam_lateral_m", "tracking_lateral_m", *ALONG_KEYS):
         v = errors.get(k)
         if v is not None and (isinstance(v, bool) or not math.isfinite(v) or v < 0):
             raise ValueError(f"errors.{k}: expected a non-negative number")
+    if place_along_m is not None and (isinstance(place_along_m, bool) or not math.isfinite(place_along_m)
+                                      or place_along_m < 0):
+        raise ValueError("place_along_m: expected a non-negative number")
     stop = errors.get(STOP_KEY)
+    along_missing = [k for k in ALONG_KEYS if errors.get(k) is None]
 
     max_forward = min(limit, depth_m)  # the carriage against the face, the blade tips inside the pallet
     min_lift = depth_m / 2  # the longitudinal proxy of a centred load (provisional until M6's support tests)
     longitudinal = {"target_m": round(insertion, 6), "min_before_lift_m": round(min_lift, 6),
                     "min_before_lift_basis": "depth/2 proxy, provisional", "max_forward_m": round(max_forward, 6),
-                    "stop_m": stop}
-    if stop is None:
-        longitudinal.update(feasible=None, missing=[STOP_KEY])
+                    "stop_m": stop, "slam_along_m": errors.get("slam_along_m"), "place_along_m": place_along_m}
+    reach = max_forward
+    if along_missing:
+        longitudinal.update(feasible=None, missing=along_missing)
     else:
-        short, past = (insertion - stop) - min_lift, max_forward - (insertion + stop)
-        longitudinal["stop_margin_m"] = round(min(short, past), 6)
+        # the tips' error along the insertion: stop + SLAM + the tape placement (given, or the tolerance left for it)
+        err = sum(errors[k] for k in ALONG_KEYS) + (place_along_m or 0.0)
+        short, past = (insertion - err) - min_lift, max_forward - (insertion + err)
+        margin = min(short, past)
+        longitudinal.update(error_m=round(err, 6), stop_margin_m=round(margin, 6))
         if short < -1e-9:
             longitudinal.update(feasible=False, reason="short_of_lift_minimum")
         elif past < -1e-9:
             longitudinal.update(feasible=False, reason="past_forward_limit")
         else:
             longitudinal["feasible"] = True
-    reach = insertion + stop if stop is not None else max_forward
+            if place_along_m is None:
+                longitudinal["place_along_tol_m"] = round(max(margin, 0.0), 6)
+            reach = insertion + err + (max(margin, 0.0) if place_along_m is None else 0.0)
 
     sections = (m["pocket_sections"]["value"] or {}).get(f"face_{entry_face}")
     entry_h = spec["entry_height_m"]
-    ceilings = [sec["ceiling_cm"] / 100.0 for sec in (sections or [])
-                if "ceiling_cm" in sec and sec["depth_cm"] / 100.0 <= reach + 1e-9]
+    span = _span(sections, reach, depth_m) if sections else []
+    ceilings = [sec["ceiling_cm"] / 100.0 for sec in span if "ceiling_cm" in sec]
+    # a section past the face without its ceiling leaves the stretch around it unknown (Codex plan r12 5)
+    no_ceiling = [round(sec["depth_cm"] / 100.0, 6) for sec in span
+                  if "ceiling_cm" not in sec and sec["depth_cm"] / 100.0 > SECTION_FACE_M + 1e-9]
     ceiling = min([entry_h["value"], *ceilings])
     if blade_top_m is None:
         blade_top, top_prov = BLADE_LOWEST_CENTRE_M + BLADE_THICKNESS_M / 2, "model"
@@ -396,7 +434,9 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
                 "blade_top_m": blade_top, "blade_top_provenance": top_prov,
                 "ceiling_clearance_m": round(clearance_v, 6), "margin_m": VERTICAL_MARGIN_M,
                 "fits": clearance_v >= VERTICAL_MARGIN_M - 1e-12}
-    if not vertical["fits"]:
+    if no_ceiling:
+        vertical.update(fits=None, ceiling_unmeasured_at_m=no_ceiling)
+    elif not vertical["fits"]:
         vertical["reason"] = "entry_too_low"
 
     spacing = face["leg_spacing_m"]["value"]
@@ -423,7 +463,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     if missing:
         budget.update(place_lateral_tol_m=None, missing=missing, feasible=None)
     else:
-        lever = insertion if stop is None else reach
+        lever = insertion if along_missing else reach
         terms = {"slam_lateral_m": errors["slam_lateral_m"], "tracking_lateral_m": errors["tracking_lateral_m"],
                  "heading_m": lever * math.tan(math.radians(abs(errors["heading_deg"]))),
                  "place_yaw_m": lever * math.tan(math.radians(abs(place_yaw_deg)))}
@@ -444,14 +484,16 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         not_ready.append("blades assumed")
     if top_prov != "measured":
         not_ready.append("blade_top model")
-    if not vertical["fits"]:
+    if vertical["fits"] is None:
+        not_ready.append("vertical ceiling unmeasured")
+    elif not vertical["fits"]:
         not_ready.append("vertical entry_too_low")
     if budget["feasible"] is None:
         not_ready.append("budget missing " + ", ".join(budget["missing"]))
     elif budget["feasible"] is False:
         not_ready.append("budget infeasible")
     if longitudinal["feasible"] is None:
-        not_ready.append("longitudinal missing stop_m")
+        not_ready.append("longitudinal missing " + ", ".join(longitudinal["missing"]))
     elif longitudinal["feasible"] is False:
         not_ready.append("longitudinal " + longitudinal["reason"])
     return {"spec": spec, "measured_complete": measured_complete, "s10a_pallet": s10a, "entry": entry,
@@ -476,6 +518,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tracking-lateral-m", type=float)
     ap.add_argument("--heading-deg", type=float)
     ap.add_argument("--stop-error-m", type=float, help="the stop error along the insertion (row 12b)")
+    ap.add_argument("--slam-along-m", type=float, help="the SLAM error along the insertion (row 12b)")
+    ap.add_argument("--place-along-m", type=float, help="the tape placement tolerance along the insertion")
     ap.add_argument("--blade-top-m", type=float, help="the measured blade top above the floor (fork configuration)")
     ap.add_argument("--place-yaw-deg", type=float, default=CURRENT["place_tol_deg"])
     ap.add_argument("--blade-y-m", type=float, nargs=2, metavar=("LEFT", "RIGHT"))
@@ -484,13 +528,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     errors = {"slam_lateral_m": a.slam_lateral_m, "tracking_lateral_m": a.tracking_lateral_m,
-              "heading_deg": a.heading_deg, STOP_KEY: a.stop_error_m}
+              "heading_deg": a.heading_deg, STOP_KEY: a.stop_error_m, "slam_along_m": a.slam_along_m}
     if (a.blade_y_m is None) != (a.blade_width_m is None):
         ap.error("--blade-y-m and --blade-width-m go together")
     blades = None if a.blade_y_m is None else list(zip(a.blade_y_m, a.blade_width_m, strict=True))
     result = build(yaml.safe_load(a.measurements.read_text()), entry_face=a.entry_face,
                    errors={k: v for k, v in errors.items() if v is not None}, place_yaw_deg=a.place_yaw_deg,
-                   blades=blades, blade_top_m=a.blade_top_m)
+                   blades=blades, blade_top_m=a.blade_top_m, place_along_m=a.place_along_m)
     text = json.dumps(result, indent=1, ensure_ascii=False)
     print(text)
     if a.json:

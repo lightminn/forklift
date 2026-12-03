@@ -31,5 +31,7 @@ pocket_sections: {value: null, source: null}        # item 11 (Codex plan round 
                                                     # [...]} (a face null if not measured); a section is {depth_cm (from
                                                     # the face), left_cm: [low, high], right_cm: [low, high] (lateral
                                                     # bounds from the face's centre line, + left), ceiling_cm (optional:
-                                                    # deck underside or rib above the pocket there)}; at least the face,
-                                                    # the middle and the far end, more where the pocket narrows
+                                                    # deck underside or rib above the pocket there; needed on every
+                                                    # section past the face)}; from the face to the far end, at most
+                                                    # 10 cm apart and at each leg row, more where the pocket narrows
+                                                    # (straight lines are assumed between sections)
