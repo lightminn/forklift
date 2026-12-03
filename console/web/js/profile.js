@@ -322,6 +322,12 @@ export const REJECT = {
   operator_placed_start: "운전자가 놓은 출발 위치입니다 · 자동 운행과 미션은 받지 않습니다(수동 운전만)",
   // the bench console (docs/plans/2026-11-27-bench-console.md 3.1, B1): bench_run / clear_faults refusals
   bench_refused: "벤치 실행 요청이 거부됐습니다 · 함께 온 사유를 보세요",
+  // the real survey (docs/plans/2026-12-03-real-survey-map.md 2.1): the teleop bridge's recorder refusals
+  survey_ended: "조사가 이미 끝났습니다 · 새 조사는 다리를 다시 띄워 시작하세요",
+  survey_started: "조사가 이미 시작됐습니다",
+  survey_not_started: "조사를 먼저 시작하세요",
+  survey_no_marks: "보충 주행에는 확인 표시가 없습니다",
+  survey_marks_full: "확인 표시 셋을 이미 다 찍었습니다",
   board_not_ready: "보드가 아직 준비되지 않았습니다(연결 직후·초기화 중이거나 벤치 이미지가 아님)",
   busy_running: "이미 벤치 실행 중입니다 · 끝난 뒤 다시 보내세요",
   busy_clearing: "고장 해제 중입니다 · 끝난 뒤 다시 보내세요",

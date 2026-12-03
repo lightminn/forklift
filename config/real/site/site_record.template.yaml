@@ -1,0 +1,15 @@
+# Template of a real survey's site record (docs/plans/2026-12-03-real-survey-map.md 2.5; worked example:
+# example_site_record.yaml). Copy it beside the survey, replace every FILL on the field, and never edit it after the
+# survey: the registration finds its map by this file's sha256. Site frame: the start mark's rear-axle centre is the
+# origin, the start heading +x, left +y; metres and degrees.
+# A T mark: the long line along the truck's side, the short line at the rear wheels' contact centre (the rear axle).
+kind: site_record/1
+site: FILL                   # letters, digits, _ . - (no spaces)
+date: "FILL"                 # YYYY-MM-DD
+start_rear: [0.0, 0.0, 0.0]  # always the origin, by definition
+marks:                       # three check marks, each >= 1 m from the start and from each other, inside the zone
+  - {id: M1, xy: [FILL, FILL], yaw_deg: FILL}
+  - {id: M2, xy: [FILL, FILL], yaw_deg: FILL}
+  - {id: M3, xy: [FILL, FILL], yaw_deg: FILL}
+zone: [FILL, FILL, FILL, FILL]  # the surveyed area, x_min, x_max, y_min, y_max (m); also S10-A's bounds
+tape_tolerance_cm: FILL      # how well the tape measure was read; at most 5

@@ -109,16 +109,33 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
         exit 2
     fi
     adapter+=" --source ${source}"
+    # the source facts every v2 frame carries (the host compares them with lidar.yaml timing.applies_to)
+    sdk_facts=" --run-id ${run_id} --image-id $(printf '%q' "${image_id}") --host $(printf '%q' "${host_name}")"
+    if [[ -n "${usb_id}" ]]; then
+        sdk_facts+=" --usb-id $(printf '%q' "${usb_id}")"
+    fi
     if [[ "${source}" == "sdk" ]]; then
-        # the source facts every v2 frame carries (the host compares them with lidar.yaml timing.applies_to)
-        adapter+=" --run-id ${run_id} --image-id $(printf '%q' "${image_id}") --host $(printf '%q' "${host_name}")"
-        if [[ -n "${usb_id}" ]]; then
-            adapter+=" --usb-id $(printf '%q' "${usb_id}")"
+        adapter+="${sdk_facts}"
+    fi
+    # FORKLIFT_SURVEY_SOCKET=<name> (real survey plan 2.1): a second adapter on the same driver, always the SDK topic
+    # with this run's own facts (another run id would drop every v2 frame), sending to <socket folder>/<name> -- the
+    # teleop bridge's --survey-socket records its frames raw. The first adapter (the floor permission's) is unchanged.
+    survey_adapter=""
+    if [[ -n "${FORKLIFT_SURVEY_SOCKET:-}" ]]; then
+        if ! [[ "${FORKLIFT_SURVEY_SOCKET}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]] \
+                || [[ "${FORKLIFT_SURVEY_SOCKET}" == "scan.sock" ]]; then
+            echo "FORKLIFT_SURVEY_SOCKET must be a plain file name other than scan.sock, not '${FORKLIFT_SURVEY_SOCKET}'" >&2
+            exit 2
         fi
+        survey_adapter="python3 ros2/src/forklift_ros/forklift_ros/real_scan_adapter.py"
+        survey_adapter+=" --socket /run/forklift-scan/${FORKLIFT_SURVEY_SOCKET} --source sdk${sdk_facts}"
+        survey_adapter+=" --ros-args -r __node:=real_scan_adapter_survey"
+        survey_adapter+=" & "
+        echo "survey: a second adapter (sdk) to ${sock_dir}/${FORKLIFT_SURVEY_SOCKET}" >&2
     fi
     # the driver in the background of this shell (sourced here first), the adapter in front; on exit the whole
     # process group goes (ros2 run's node is its child)
-    set -- bash -c "source /opt/sllidar_ws/install/setup.bash || exit 1; trap 'kill 0' EXIT; ${driver} & ${adapter}"
+    set -- bash -c "source /opt/sllidar_ws/install/setup.bash || exit 1; trap 'kill 0' EXIT; ${driver} & ${survey_adapter}${adapter}"
 fi
 
 if [[ -n "${FORKLIFT_DOCKER_NAME:-}" ]]; then
