@@ -46,10 +46,14 @@ class RecordSocket:
 
 class RecordClock:
     """The record clock (ns on the record's host clock). ``held``: at ``lo`` and waiting for ``release``;
-    ``held_ns``: how long it held -- the hold only, not the record host's clock against this host's (another boot)."""
+    ``held_ns``: how long it held -- the hold only, not the record host's clock against this host's (another boot).
+    ``end_ns`` (``survey_end``): the clock never reads past it, so the source's own receipt clock and the last call's
+    time are both the end point (Codex C3 round 9 P2: a later read sees a gap that opened only after the record ended);
+    ``ended``: it has reached it."""
 
-    def __init__(self, *, lo_ns: int, host=time.monotonic_ns) -> None:
+    def __init__(self, *, lo_ns: int, end_ns: int | None = None, host=time.monotonic_ns) -> None:
         self.lo_ns, self.host = int(lo_ns), host
+        self.end_ns = None if end_ns is None else int(end_ns)
         self._t0 = int(host())
         self._released_at: int | None = None  # the host time of the release
         self._base = self.lo_ns - PREROLL_NS  # record time at host _t0
@@ -60,9 +64,12 @@ class RecordClock:
 
     def __call__(self) -> int:
         h = int(self.host())
-        if self._released_at is None:
-            return min(self._free(h), self.lo_ns)
-        return self._free(h) - self.held_ns
+        t = min(self._free(h), self.lo_ns) if self._released_at is None else self._free(h) - self.held_ns
+        return t if self.end_ns is None else min(t, self.end_ns)
+
+    @property
+    def ended(self) -> bool:
+        return self.end_ns is not None and self() >= self.end_ns
 
     @property
     def held(self) -> bool:

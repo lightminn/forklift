@@ -52,6 +52,19 @@ def test_a_release_before_lo_lets_the_clock_run_through_without_holding():
     assert clk() == 11 * S and clk.held_ns == 0
 
 
+def test_the_record_clock_stops_at_survey_end():
+    """Codex C3 round 9 P2: the source's receipt clock and the last call's time are both the end point."""
+    host = [0]
+    clk = RecordClock(lo_ns=10 * S, end_ns=12 * S, host=lambda: host[0])
+    clk.release()
+    host[0] += 2 * S + 900_000_000
+    assert clk() == 11 * S + 900_000_000 and not clk.ended
+    host[0] += 360_000_000
+    assert clk() == 12 * S and clk.ended
+    host[0] += 5 * S
+    assert clk() == 12 * S
+
+
 def _track(xs, *, start_s, end_s=None, bound=0.004):
     """TEST ONLY: a Track with a STATE every 20 ms over [0, 30] s, x = xs(receipt)."""
     from forklift_core.live import survey_build as sb
