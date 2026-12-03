@@ -51,15 +51,17 @@ LAUNCHER_ENV = ("CYCLE D7_HOLD ENCODER_MODEL EXTRA_ARGS F1_AUTONOMY FACTOR FAR_E
                 "SCENE_REQUIREMENTS_OVERRIDE SESSION_CPUS START_POSE START_POSE_KNOWN TOUR_CONFIG TYRE_CONTACT").split()
 
 
-def survey(snap, name, seed, port, arm):
+def survey(snap, name, seed, port, arm, original_c0=False):
     out = f"{W}/ca/{name}"
     # FACTOR 0.3 and 5 h (registration 6, after C0: the 0.4 steering session spent most of its time refused by the
-    # pacing gate and hit 3 h at 209 of 330 m); both arms, every pair, spares and re-runs alike (A0)
+    # pacing gate and hit 3 h at 209 of 330 m); both arms, every pair, spares and re-runs alike (A0). The original C0
+    # (kind c0) ran the launcher's default FACTOR 0.4 with 3 h: kept as it ran, for the record.
     env = {**COMMON, "SEED": str(seed), "PORT": str(port), "TOUR": f"{W}/tours/tour_s{seed}.npz", "REFERENCE_RUN": U16,
-           "FACTOR": SURVEY_FACTOR, **(GYRO if arm == "gyro" else {})}
+           **({} if original_c0 else {"FACTOR": SURVEY_FACTOR}), **(GYRO if arm == "gyro" else {})}
     words = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
     unset = " ".join(f"-u {k}" for k in LAUNCHER_ENV)
-    return (f"(cd {P}/snapshots/{snap} && env {unset} {words} sbatch --parsable --time={SURVEY_TIME} --job-name=gv5c_{name} "
+    time = "03:00:00" if original_c0 else SURVEY_TIME
+    return (f"(cd {P}/snapshots/{snap} && env {unset} {words} sbatch --parsable --time={time} --job-name=gv5c_{name} "
             f"--output={out}.slurm-%j.out deploy/console/slam_survey.sbatch {out})")
 
 
@@ -80,11 +82,13 @@ def main(snap, kind, which):
         # c0b: C0's survey pair again on the changed conditions (registration 6), in folders of its own
         seeds = ([98] if which in ("c0", "c0b") else CA_BATCHES[which] if items is None
                  else [int(s) for s in items.split(",")])
+        # one pair at a time (registration 6, Codex): a survey re-run takes one seed per call
+        assert len(seeds) == 1, "a survey list holds one pair: one seed per call"
         tag = which if which in ("c0", "c0b") else "ca"
         print(f"set -e\nmkdir -p {W}/ca")  # Slurm does not make the --output folder
         for seed in seeds:
             for arm, base in (("steer", 8800), ("gyro", 8850)):
-                print(survey(snap, f"{tag}_s{seed}_{arm}{suffix}", seed, base + seed % 50, arm))
+                print(survey(snap, f"{tag}_s{seed}_{arm}{suffix}", seed, base + seed % 50, arm, original_c0=which == "c0"))
     else:
         raise SystemExit("kind: riib or survey")
 
