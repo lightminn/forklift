@@ -40,7 +40,7 @@ from forklift_core.perception.obstacle_grid import (
 from forklift_core.planning.geometry import Footprint
 
 __all__ = ["LayerKey", "ManualWorker", "RealLayer", "RealScan", "ThreadWorker", "real_layer_configs",
-           "exempt_region"]
+           "exempt_region", "intake_refusal"]
 
 
 @dataclass(frozen=True)
@@ -351,14 +351,7 @@ class RealLayer:
         self._deadlines[sid] = (last_lo + self.budget_s, False)
         self._expected_s = last_lo + self.scan_period_s + self.budget_s
         self._initial = (tuple(float(v) for v in initial_correction), int(initial_version))
-        valid = _beam_valid(scan)
-        why = None
-        if scan.sensor not in self.sensors:
-            why = "unknown_sensor"
-        elif self.sensors[scan.sensor][1] and (scan.limit_m is None or len(scan.limit_m) != len(valid)):
-            why = "no_beam_limit"  # a sensor that may clear needs its per-beam height limit (design 1.1)
-        elif valid.size == 0 or float(np.mean(valid)) < self.valid_fraction_min:
-            why = "too_few_valid_beams"
+        why = intake_refusal(scan, self.sensors, self.valid_fraction_min)
         if why is not None:
             self._drop(sid)
             return why
@@ -609,6 +602,20 @@ def _compute(job: dict) -> dict:
     check = DrivePermission(job["permission_config"]).check_path(
         snapshot, path, job["footprint"], job["own"], current_pose=job["current_pose"], direction=job["direction"])
     return {"snapshot": snapshot, "path_ahead": path, "planning": planning, "check": check}
+
+
+def intake_refusal(scan: RealScan, sensors: dict, valid_fraction_min: float) -> str | None:
+    """Why the layer refuses a scan at once (``RealLayer.add_scan``), or None. ``sensors``: the layer's checked
+    sensors (name -> (mount, may_clear, provenance)). Shared with the offline L4 start check (real survey plan 2.7-4):
+    a scan the layer refuses goes to neither the layer nor SLAM (``real_run.deliver_scans``)."""
+    valid = _beam_valid(scan)
+    if scan.sensor not in sensors:
+        return "unknown_sensor"
+    if sensors[scan.sensor][1] and (scan.limit_m is None or len(scan.limit_m) != len(valid)):
+        return "no_beam_limit"  # a sensor that may clear needs its per-beam height limit (design 1.1)
+    if valid.size == 0 or float(np.mean(valid)) < valid_fraction_min:
+        return "too_few_valid_beams"
+    return None
 
 
 def _beam_valid(scan: RealScan) -> np.ndarray:

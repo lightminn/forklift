@@ -22,7 +22,7 @@
 
 1. 바닥 테이프(시작 표시 1 + 확인 표시 3). 기본은 확인 표시를 기준선 위 1.0·2.5·4.0 m 에 붙이고 틀 `config/real/site/line_site_record.template.yaml` 의 site·date 만 채운다(재는 값 없음, 손작업 약 13 분). 손작업 한 장: [`2026-12-03-real-survey-field-sheet.md`](2026-12-03-real-survey-field-sheet.md). 유리·거울 면은 LiDAR 높이에 종이를 붙인다. 팔레트는 바닥에서 치운다(정적 지도에 찍히면 삽입 경로를 막음).
 2. 텔레옵 다리를 `--survey <이름>` 으로 띄운다(2.1). 차를 시작 표시에 맞춰 세운다.
-3. **[조사 시작]** → 콘솔이 3 초를 센 뒤 '출발' → 구역을 천천히(0.15 m/s 이하, 회전은 더 천천히) 돌고 출발점 근처로 돌아온다. 최소 회전 반경이 약 2.7 m(조향 한계 15°)라 작은 방에서는 전진·후진을 섞는다. 확인 표시 세 곳에서 멈추고 **[M1 도착]·[M2 도착]·[M3 도착]** 중 그 표시의 단추를 누른다(Codex C2c 1 회차 P2: 기록이 표시 ID 를 남겨, 방문 순서가 자유롭고 순서 착오가 지도 오차로 읽히지 않는다 — 현장 기록에 없는 ID 와 이미 찍은 ID 는 거부). 조종자는 구역 밖 한 자리에 선다.
+3. **[조사 시작]** → 콘솔이 5 초를 센 뒤 '출발' → 구역을 천천히(0.15 m/s 이하, 회전은 더 천천히) 돌고 출발점 근처로 돌아온다. 최소 회전 반경이 약 2.7 m(조향 한계 15°)라 작은 방에서는 전진·후진을 섞는다. 확인 표시 세 곳에서 멈추고 **[M1 도착]·[M2 도착]·[M3 도착]** 중 그 표시의 단추를 누른다(Codex C2c 1 회차 P2: 기록이 표시 ID 를 남겨, 방문 순서가 자유롭고 순서 착오가 지도 오차로 읽히지 않는다 — 현장 기록에 없는 ID 와 이미 찍은 ID 는 거부). 조종자는 구역 밖 한 자리에 선다.
 4. **[조사 끝]** → 기록을 닫고(footer, `fsync`) 뒤에서 지도를 만든다(2.2). 콘솔에 지도 그림, 자동으로 지운 칸(주황), 표시 오차가 나온다. 남은 덩어리는 사각형으로 지우고 **[다시 만들기]**.
 5. **[등록]** → 사이트 S10-A 파일 쓰기(2.6) → `add-site` → 같은 파일로 운영 조립의 C6 대조(`real_site.lookup_site` + 보고서 대조)를 바로 돌려 결과를 보인다.
 
@@ -40,7 +40,7 @@
   - **끝 뒤 STATE**(Codex 13 회차 P2: 버튼 직후 받은 STATE 도 버튼 전에 측정됐을 수 있어 끝 정지가 버튼까지 이어졌는지 기록만으로 알 수 없다): `survey_end` 뒤에도 STATE 를 `after_end: true` 로 적다가, **받은 시각 − 지연 상한 > 버튼 시각**인 STATE 하나가 오면(최대 0.5 s) 닫는다. footer 에 `after_end_states`·`measured_after_end`. 이 행은 끝 정지 검사에만 쓰고 지도·오도메트리 입력에는 넣지 않는다. `measured_after_end` 가 거짓이면 끝 정지를 판정할 수 없어 `end_not_still` 과 같이 다룬다(보충만 막힘 — 보충 기록기도 녹화 전에 이것을 보고 거부하고 콘솔에 '처음부터 다시 조사'를 보인다, Codex 14 회차 P2). 정지 판정은 끝 정지 구간의 마지막 STATE 부터 이 증거 STATE 까지 **오도메트리가 끊기지 않아야** 한다(Codex 14 회차 P2: `ENCODER_GAP` 이 실린 STATE 는 자세를 적분하지 않아 움직였어도 그대로 보임) — 끊겼으면 `end_not_still`.
   - 끝: 깨끗한 footer(`dropped`·`write_errors` 0). 그리고 **기록이 깨끗하게 닫히고 디스크 동기화까지 성공한 뒤에만 `survey.jsonl.ok`**(기록의 sha256, 관측 기록의 `.ok` 와 같은 방식)를 만든다(Codex 14 회차 P2: `fsync` 실패는 footer 를 쓴 뒤 세므로 파일의 footer 만으로는 알 수 없음). **`.ok` 의 이름 바꾸기가 완료 시점**이다(기록·기록의 폴더 항목·표식 내용은 그 전에 동기화됨). 그 뒤 표식의 폴더 동기화가 실패하면 지우지 않고 `ok_durable: false` 로 따로 보인다(Codex 15–17 회차: 철회는 읽는 쪽과 어긋나고, 철회마저 실패하면 기록기는 미완·읽는 쪽은 완료로 갈림 — 이제 기록기의 `complete` 와 `survey_complete` 가 늘 같다). 콘솔은 `ok_durable: false` 면 '재부팅 전에 다시 확인' 안내. 보충·빌드·`add-site` 는 `.ok` 가 기록의 지금 해시와 맞을 때만 받는다(`survey_complete`). 콘솔은 주행 중 드롭·쓰기 오류 수를 바로 보인다(0 이 아니면 그 자리에서 다시 조사 — 등록 때 알게 되지 않게).
 - 크기(검토 재계산): 스캔 약 18 KB(base64) × 10 Hz × 10 분 ≈ 110 MB + STATE 행 → 약 150 MB. Jetson SSD 에 충분. 등록 도구는 기록을 한 줄씩 읽는다(지금은 파일 전체를 읽음 — PR-C 에서 고침).
-- 요청 셋(`survey_start`·`survey_mark`·`survey_end`)은 lease 보유자만. 시작 조건은 두지 않는다. 대신 빌드가 기록으로 본다: 시작 후 2 s 동안 오도메트리가 움직이지 않았는지(어긋나면 보고서에 `start_moved`, 콘솔 안내 '시작 표시에서 3 초 기다린 뒤 출발').
+- 요청 셋(`survey_start`·`survey_mark`·`survey_end`)은 lease 보유자만. 시작 조건은 두지 않는다. 대신 빌드가 기록으로 본다: 시작 후 2 s 동안 오도메트리가 움직이지 않았는지(어긋나면 보고서에 `start_moved`, 콘솔 안내 '시작 표시에서 5 초 기다린 뒤 출발').
 - 연결 지점(전체 파이프라인 세션에 넘김): 다리 인자 `--survey <이름>`, 버튼 넷, 결과 파일 위치(2.6).
 
 ### 2.2 지도 만들기 — 기록을 다시 넣는 오프라인 매핑
@@ -113,14 +113,159 @@ agy 지적: 등록 행은 현장 기록의 sha256 으로 찾으므로, 나중에
 - `add-site` 규칙 변경(총괄 결정 2026-12-03): **'스캔을 담은 텔레옵 조사 기록 하나'** 로 충분하다. 이유: 관측 실행과 텔레옵 다리는 같은 장치를 잠가 함께 돌 수 없어 두 기록 요구는 실행할 수 없다. 검사: `survey: true`, 깨끗한 footer, SDK 스캔이 실제로 디코딩됨(하나 이상), 조사 시작·끝 행, 머리말의 현장·설정 해시 = 보고서 = 지금 파일, 그리고 보고서가 적은 스캔 출처(7a-3: 어댑터 `run_id`·이미지 ID·USB·호스트, 프레임마다 `frame_bound` 판정과 수신 공백·출처 변경 수 — Codex 2 회차 P2)가 기록 안의 프레임과 같음. 관측 기록을 함께 내면 지금의 `.ok` 검사를 그대로 한다. 옛 두 기록 형식(조사 표식 없는 텔레옵 기록 + 관측 기록)은 **받지 않는다**: 실제로 그렇게 만든 행이 없고(등록부에 실차 행 없음), 스캔이 없는 텔레옵 기록으로는 지도를 다시 만들 수 없다.
 - 확인 표시는 3 곳(총괄: 줄일 수 있으면 줄임). `SITE_CHECK_POINTS` 5 → 3, 그 이유(자유도 셋 맞춤 + 셋 검사, 손작업)를 PR 7 설계 6.1-5 에 남긴다.
 
+### 2.7 PR-C3 — 보고서·등록의 인계 계약과 C3a (2026-12-04)
+
+두 세션과 맞춘 계약이다(실차-전체-파이프라인 계획 3.11, 실차-인식 설계 `docs/design/2026-12-04-real-recognition-bc.md` 1 절, 총괄 결정 2026-12-04). 세 조각으로 나눈다.
+- **C3a**: L4 오프라인 시작 검사(2.2-8) + `site_survey/1` 보고서(2.2-9) + `all` 명령 + 등록 규칙의 판정 강제(아래 5).
+- **C3b**: 등록 흐름(아래 2–3).
+- **C3c**: 지우기·사람 의심·보충 주행(2.3).
+
+C3c 전에는 보고서의 `erase.verdict` 가 `not_run` 이라 등록할 수 없다. **운영 등록은 C3c 뒤에 열린다.** 이 규칙은 보고서 작성기만이 아니라 `add-site` 와 운영 C6 이 함께 쓰는 검증에서 강제한다(Codex C3 1 회차 P1: 두 칸이 없는 예전 형식의 `ok: true` 보고서도 지금은 등록된다).
+
+R1 리허설(실차-전체-파이프라인)은 합성 조사 기록과 `tests/` 아래 시험 고정물이 판정 칸을 채워서 한다. 운영 코드에는 우회 인자를 두지 않는다.
+
+1. **파일**(모두 `$SLAM_BUNDLE_ROOT` 아래, 한 번 쓰면 덮지 않음).
+   - 조사 폴더 `<이름>_s<n>/`:
+     - 기록: `survey.jsonl`(+`.ok`), `site_record.yaml`, [`survey_sup1.jsonl`(+`.ok`)]
+     - 빌드 k: 작업 폴더 `b<k>/` 를 쓰고, 보고서 `site_survey_b<k>.json` 을 조사 폴더에 낸다. k 는 `mkdir` 로 예약한다(있으면 다음 k).
+     - 등록 j: `s10a_b<k>_r<j>.yaml`, `register_b<k>_r<j>.json`(등록 일지, 아래 2). 레이아웃만 바꿔 다시 등록하면 j+1 이다. 2.6 의 `s10a_b<k>.yaml` 에 `_r<j>` 를 붙여, 다시 등록해도 파일을 덮지 않게 했다.
+       - j 는 일지를 `O_CREAT|O_EXCL` 로 만들어 예약한다(`state: reserved`). 그 j 의 S10-A 는 예약한 등록만 쓴다(Codex C3 4 회차 P2: 잠금 전에 두 등록이 같은 j 를 고르면 검증한 S10-A 를 다른 등록이 바꿀 수 있음).
+   - 최종 묶음: `<이름>_s<n>b<k>/`(뿌리 바로 아래).
+   - **실차 운영 등록부: `$SLAM_BUNDLE_ROOT/site_registry.yaml`**(+`.lock`, 총괄 결정 2026-12-04). Jetson 이 저장소 체크아웃을 더럽히지 않게 하기 위해서다. 시뮬 라이브 콘솔의 `config/slam_map_bundles.yaml` 과 그 동작, 시뮬 행, 재생 게이트는 그대로 둔다. `real_autonomy --registry` 의 기본값은 지금처럼 저장소 파일이다. 그래서 순서판이 포인터의 등록부 경로를 반드시 명시해서 넘긴다.
+   - `$SLAM_BUNDLE_ROOT/current_site.json`(포인터): 마지막으로 성공한 등록을 가리킨다.
+     - 내용: `site_record`·`s10a`·`registry`·`bundle_root` 경로, `map_id`, `registration_id`, 등록 일지 경로, S10-A·현장 기록의 sha256.
+     - 쓰는 방법: **등록부 잠금 안에서**, 같은 폴더 임시 파일 → `fsync` → `rename` → 폴더 `fsync`.
+     - 읽는 쪽: 순서판이 자율 시작 때 이 해시·`registration_id` 와 등록부 조회 행을 다시 대조하고, 다르면 `current_site_stale` 로 거부한다.
+2. **명령.** 모두 마지막 줄에 한 줄 JSON 을 낸다.
+   - **빌드**: `python tools/real_survey_build.py all <조사 폴더> --site-layout <YAML>`. 마지막 줄은 `{ok, reason, report, build}` 다.
+     - 시작 때 기록·설정·레이아웃을 `b<k>/` 에 한 번 복사한다(C2 의 기록 복사와 같은 방식). 모든 단계는 그 복사본만 읽는다. 순서는 첫 지도 → 맞춤 → 지우기 판정과 마스크(2.3) → **최종 지도**(맞춘 시작 + 마스크로 다시 매핑, 보충 기록 포함) → 그 최종 묶음에 대해 현장 검사·지우기 검증·L4 다(Codex C3 2 회차 P1: 마스크 재매핑은 그래프와 격자를 바꾸므로, 그 전의 L4 통과는 등록할 묶음의 증거가 아님). 세 검사는 각자 읽은 `map_id` 를 보고서에 남긴다.
+     - 보고서의 해시는 그 복사본의 것이다(Codex C3 1 회차 P2: 발행 때 지금 파일을 다시 읽으면 판정에 쓴 입력과 달라질 수 있음). 단계 사이에 원본이 바뀌었으면 거부한다(`input_changed`).
+   - **등록**: `python tools/real_survey_register.py <조사 폴더> --build <k> --site-layout <YAML> --registry <등록부> --vehicle <YAML> --lidar <YAML>`. 마지막 줄은 `{ok, state, reason, s10a, site_record, registry, map_id, registration_id, bundle, journal}` 다. 레이아웃은 한 번 읽어, 그 바이트로 S10-A 와 `add-site` 의 고정물 검사를 함께 한다.
+     1. 보고서의 판정을 확인한다(아래 5 의 공유 검증).
+     2. 일지로 j 를 예약하고 S10-A 를 만든다. 틀은 `config/real/s10a.yaml` 이다. 넣는 값:
+        - `map_id`
+        - `start_rear` = 현장 기록
+        - `bounds` = `zone`
+        - `wait_pose` = `start_rear`
+        - `pallet` = `{id: pallets[0].id, kind: pallets[0].type, depth_m, width_m}`
+        - `check_pallet_pose` = `[x, y, radians(yaw_deg)]` of `pallets[0]`
+        - `destination` = `{id: drop_slots[0].id, pose: [x, y, radians(yaw_deg)]}`
+        - 빈 목록이면 거부한다(`layout_no_pallet`, `layout_no_drop_slot`).
+        - **yaw 의 뜻**: 레이아웃의 `yaw_deg` 는 플래너와 같다. 차가 포켓 안으로 **전진해 들어가는 방향**이고, 포켓 입구의 바깥 법선이 아니다(Codex C3 1 회차 P2: 반대로 읽으면 접근점이 팔레트 반대편에 생김). 레이아웃 틀의 주석도 이렇게 고친다. 실차-인식 조건: 인식 범위 중심을 기준 팔레트 자세로 쓰려면 그 중심이 `pallets[0]` 의 테이프 자세와 같은 점이어야 한다.
+        - S10-A 를 내구성 있게 쓴다(임시 파일 → `fsync` → `rename` → 폴더 `fsync`). 일지에 S10-A·보고서·현장 기록·레이아웃의 경로와 해시를 적는다(Codex C3 4 회차 P2).
+     3. 운영 등록부 사본에 후보 행을 넣고 REAL `prepare_run` 을 돌린다. 후보 행은 지금 `add-site` 가 행을 만들기 전에 하는 검증 **전체**(원자료·`.ok` 해시와 footer, 합성 출처 거부, `scan_source` 재계산 — `check_site_sources`, 고정물·구역·시작 대조 — `site_entry`)를 공용 함수 하나로 꺼내 거친다. 일반 등록과 되돌리기가 같은 함수를 쓴다(Codex C3 5 회차 P1: `site_entry`·`put` 만 쓰면 원자료 검증이 빠짐). `RunPaths(hil=False, site_record, registry=사본, bundle_root, lidar_config, s10a)` 로 조립만 하고, 만든 `PlanWorker` 는 닫는다(P3). 행에는 이번 등록의 **고유 ID**(`registration_id` = 무작위 128 비트)와 `s10a_sha256` 을 넣는다. 이렇게 하면 레이아웃만 바꾼 재등록도 등록부에서 구별된다(Codex C3 2 회차 P1).
+     4. `.lock` 을 잡고 먼저 '중단 복구'를 한다. 운영 등록부 해시가 사본을 뜰 때와 다르면 잠금을 풀고 3 부터 다시 한다(자기 S10-A 를 그대로 씀, 최대 3 회).
+     5. 같으면, 잠금 안에서 다음을 이 순서로 한다.
+        1. 일지를 `state: committing` 으로 바꾸고 후보 행을 담는다.
+        2. 등록부 옆 표시 `site_registry.pending` 에 그 일지 경로를 쓴다.
+        3. 등록부를 교체한다.
+        4. 포인터를 쓴다.
+        5. 일지를 `state: committed` 로 바꾼다.
+        6. 표시를 지운다(폴더 `fsync`).
+     - 일지·표시·등록부·포인터는 모두 임시 파일 → `fsync` → `rename` → 폴더 `fsync` 로 쓴다(지금의 `write()` 에 폴더 `fsync` 를 더함, Codex C3 3 회차 P2).
+   - **되돌리기 = 옛 등록을 다시 등록**: `python tools/real_survey_register.py --restore <일지> --site-layout <YAML> --registry … --vehicle … --lidar …`.
+     - `committed` 인 옛 일지만 받는다. 그 일지의 S10-A·보고서·현장 기록·묶음이 일지의 해시와 같아야 한다.
+     - 그 S10-A 바이트를 새 j 의 S10-A 로 옮겨 쓰고 위 3–5 를 그대로 거친다. 새 `registration_id`, 새 일지(`restores: <옛 일지>`)를 쓰고, 지금의 차량·LiDAR 설정으로 `prepare_run` 을 다시 통과해야 한다.
+     - `--site-layout` 은 그 현장의 **지금** 레이아웃이다. 고정물 해시가 보고서와 다르면 `add-site` 처럼 거부한다(2.6: 고정물이 바뀌면 새 빌드).
+     - 이전 행·이전 포인터를 따로 기억하지 않는다. 그래서 같은 키의 행이 교체로 사라져도 되돌릴 수 있고, 되돌리기 자체에 따로 중단 상태가 없다(Codex C3 3 회차 P1·P2).
+     - 다른 현장의 뒤 등록이 있어도, 되돌리기는 사람이 고른 명시적 등록이므로 포인터를 옮긴다.
+   - **운영 등록부는 이 도구만 쓴다**(Codex C3 4 회차 P2: 직접 `add-site` 는 후보 검증·포인터 없이 행을 바꿈). 등록부 머리에 `operating: true` 를 둔다. `slam_bundle_registry` 의 `add`·`add-site`·`mark` 는 그런 등록부에 쓰기를 거부한다(`operating_registry`). 등록 도구는 같은 모듈의 함수(`site_entry`·`put`)를 사본에 쓴다.
+   - **중단 복구**: 등록·되돌리기는 잠금을 잡자마자 `site_registry.pending` 을 본다.
+     - 표시가 가리키는 일지가 `committing` 이면:
+       - 등록부의 그 키 행의 `registration_id` 가 그 일지의 것이면 교체된 것이다. 포인터를 마저 쓰고 `committed` 로 바꾼다.
+       - 아니면 교체 전에 멈춘 것이다. `aborted` 로 바꾼다.
+     - 일지가 이미 `committed`·`aborted` 면 포인터는 건드리지 않는다(Codex C3 4 회차 P2: 상태를 바꾼 직후 표시를 지우기 전에 멈춘 경우).
+     - 끝나면 표시를 지운다(폴더 `fsync`).
+     - 표시가 가리키지 않는 `reserved`·`committing` 일지는 교체를 시작하지 않은 시도다. 표시는 교체 전에 쓰고 `committed`·`aborted` 뒤에만 지우기 때문이다.
+   - **다시 실행과 새 활성화를 구분한다**(Codex C3 3 회차 P2, 4 회차 P1). 같은 명령을 다시 실행했을 때 새로 등록하지 않고 앞의 결과(`ok`, 코드 0)를 내는 경우는 하나뿐이다. 같은 빌드·같은 S10-A 해시(되돌리기면 같은 옛 일지)의 `committed` 일지가 있고, 그 행이 지금 등록부에 살아 있고, **지금 포인터가 그 일지를 가리킬 때**다. 이 조건은 복구가 방금 마친 일지에도 똑같이 적용된다. 앞의 결과를 낼 때도 위 3 의 검증(지금 레이아웃의 고정물 포함)을 다시 거치고, 떨어지면 그 이유로 거부한다(P1: 고정물이 바뀐 뒤 성공을 돌려주지 않음). 그 밖에는 새 등록이다. 그래서 다른 현장이 뒤에 활성화되었으면, 같은 되돌리기를 다시 하면 포인터가 옮겨진다.
+   - **운영 준비가 고른 행 대조**(Codex C3 3 회차 P2): C6 은 실제로 읽은 S10-A 바이트의 해시를 행의 `s10a_sha256` 과 대조한다(다르면 `s10a_mismatch`). 포인터에는 `registration_id` 를 넣는다. 순서판은 포인터의 `registration_id` 를 등록부 조회 행과 대조하고, 다르면 `current_site_stale` 로 거부한다.
+   - 시험:
+     - 등록과 되돌리기에서 일지·표시·등록부·포인터 쓰기마다 그 직후에 멈춘 경우
+     - 같은 현장 A→B→A 되돌리기, A 복원 → B 등록 → A 다시 복원(포인터가 A 로 옮겨짐)
+     - 코드 7 뒤 다시 실행
+     - 두 등록이 같은 j 를 고르려는 경우
+     - 운영 등록부에 직접 `add-site` 거부
+   - 현장 목록(실차-전체-파이프라인 ⑧, `config/real/site.yaml`)은 등록이 읽지 않는다. ⑧ 이 `map_id` + S10-A sha256 에 묶어 j+1 재등록 때 다시 저장한다.
+3. **종료 코드**(빌드·등록·sbatch 공통). 하위 도구의 코드를 그대로 넘기지 않고 이 표로 옮긴다.
+
+   | 코드 | 뜻 | 사람이 할 일 |
+   |---|---|---|
+   | 0 | 성공 | 다음 단계 |
+   | 1 | 판정 실패. `reason` 이 무엇인지 말함 | 대개 처음부터 조사. `l4_unjudged`·`erase_not_run` 은 연습 조사(등록 안 됨) |
+   | 2 | 입력 거부(인자·파일·해시·`input_changed`) | 입력을 고침 |
+   | 3 | 환경 실패(설정·이미지·컨테이너·연결 전 실패) | 환경 확인 |
+   | 5 | 보충 필요. 빌드만, 실패 이유가 `person_suspected` 하나뿐이고 `supplement_possible` 일 때 | 보충 주행 뒤 다시 빌드 |
+   | 6 | 등록 거부. 등록만, **교체 전**에 거부, 운영 등록부·포인터는 그대로 | `reason` 을 보고 고침 |
+   | 7 | 등록됨, 포인터 미완. 교체는 됐고 포인터·일지 갱신이 실패함 | 같은 명령을 다시(복구가 마저 쓰고 그 결과를 냄) |
+
+   - 신호로 멈추면 128+n 이다. 교체 여부는 `committing` 일지만으로는 알 수 없다(교체 전후 모두 그 상태). 같은 명령을 다시 실행하면 복구가 판정하고 그 결과를 낸다(Codex C3 3 회차 P3).
+   - sbatch 의 지금 코드 4(이미지 없음 등 환경)는 3 으로, 5(연결 전 실패)는 3 으로 옮긴다.
+   - 벽시계는 쓰지 않는다.
+4. **L4 오프라인 시작 검사(C3a)**. 2.2-8 을 구체화한다. **운영 코드를 기록된 입력으로 돌린다**(규칙을 따로 옮겨 적지 않음; Codex C3 1–3 회차에서 옮겨 적은 규칙이 운영과 어긋난 곳이 거듭 나왔음).
+   - **판정 범위**: 브리지 기동 시간을 실제로 쓴 뒤, 기록의 지정 정지 장면으로 운영 시작 검사를 한다. 운영에서는 기동 중에도 스캔이 대기 칸에 들어가 `ready_for_scans` 때의 최신 스캔이 첫 장이 된다. 재생은 그 자리를 정지 장면의 시작으로 둔다(차가 서 있으므로 같은 장면, Codex C3 5 회차 P2).
+   - **돌리는 운영 코드**: `real_run` 의 운영 조립과 같은 셋을 그대로 쓴다.
+     - `RealScanSource`(`real_sources.py`): 기록의 원 datagram 을 기록된 수신 시각대로 돌려주는 가짜 소켓을 읽는다. 피드 판정, 세대 감시, 수신 공백, `to_layer_scan` 자격, 한 호출 한 세대, `SCANS_PER_CALL` 이 운영 그대로다.
+     - 층의 즉시 수락: `real_layer.intake_refusal`(운영 `RealLayer.add_scan` 이 부르는 함수). 층 설정은 운영과 같은 `RunPaths.layer`(기본 `config/real/obstacle_layer_real.yaml`)를 `real_layer_cfg(…, lidar)` 로 읽은 것이다(Codex C3 8 회차 P1: `obstacle_layer.yaml` 은 지연 예산 파일). 거부된 스캔은 SLAM 에 가지 않는다(`deliver_scans` 와 같음).
+     - `RealSlamSource(mode="operating")`: 실제 소켓으로 브리지에 붙는다. hello(`base_from_rear(S10-A start_rear)`, `map_id`, `base_from_laser`), 송신 칸 하나·대기 칸 하나, 획득 stamp 순서, `pick_odom`, 세대 경계(첫 송신 뒤면 `start_check_generation_changed`), 20 s 마감, `laser_checked` 가 운영 그대로다.
+     - 오도메트리: `survey_build.read_track` 이 만드는 기록의 `odom_entry` 열(운영 루프와 같은 함수).
+   - **시간축은 하나다**(Codex C3 5 회차 P1: 원 datagram 의 첫·마지막 빔 시각과 어댑터 수신 시각은 헤더에서 읽히므로, 수신 시각만 옮기면 오도메트리 조회가 어긋남).
+     - 스캔 원천·오도메트리·`RealSlamSource.start_ns` 는 모두 **기록 호스트의 ns 그대로**다(이동 없음). `start_ns` = `Track.ref_ns` 다.
+     - `RealSlamSource` 의 시계(마감·재시도)만 이 호스트의 단조 시계다. 20 s 마감은 운영처럼 hello 를 보낸 때부터 센다(기동 포함).
+     - 브리지로 가는 stamp 도 기록 시간축이다. 브리지와 slam_toolbox 는 스캔과 TF 에 같은 stamp 를 쓰고 `/clock` 은 호스트대로 흐른다. 기록 호스트와 실행 호스트는 부팅이 달라 그 차이가 기동 지연보다 훨씬 크거나 부호가 반대일 수 있다. 실 스택 시험에서 큰 기동 지연과 양쪽 부호의 시계 차이를 넣어 확인한다(Codex C3 6 회차 P3). 문제가 나오면 브리지 송신 stamp 만 상수만큼 옮기는 연결 층을 따로 정한다.
+     - 장면 비교는 모두 기록 ns 로 한다: `flo_ns ≥ lo_ns`, 마지막 빔 상한 `track.ns(last_s) ≤ hi_ns`(상대 초를 정수 ns 로 먼저 반올림한 뒤 `ref_ns` 를 더함, Codex C3 7 회차 P3)(`to_layer_scan` 의 `last_s` 는 `start_ns` = `Track.ref_ns` 기준 초, Codex C3 6 회차 P1).
+   - **기록 시계**: 정지 장면 시작 `lo` 1 s 전부터 실시간으로 흐른다(피드가 시계를 세울 시간). `lo` 에서 멈추고 `ready_for_scans` 를 받을 때까지 기다린 뒤 다시 흐른다.
+     - 첫 빔 하한(`flo`)이 `lo` 전인 스캔은 층까지만 가고 SLAM 에는 주지 않는다.
+     - 기록은 장면 뒤에도 계속 흐른다(공급을 끊으면 수신 공백이 세대 경계가 되어 운영에 없는 실패가 생김). 7 장 뒤 스캔은 운영처럼 최종 상태 전에는 가지 않는다.
+     - **입력 구간은 `[lo − 1 s, survey_end.host_ns]` 다**(사전 판정과 본 실행이 같음). 가짜 소켓에는 수신 시각이 이 구간 안인 datagram 만 넣는다(Codex C3 7 회차 P2: 전체 기록을 넣으면 오래된 프레임이 첫 틱부터 쌓여 운영의 틱당 수신 상한과 수신 공백이 재현되지 않음).
+     - 기록 시계가 `survey_end.host_ns` 에 닿으면 마지막 원천 호출을 **그 시각으로** 하고(틱 시각이 넘어가도 원천에 주는 시각은 종료점으로 자름, Codex C3 8 회차 P2: 넘긴 시각으로 부르면 종료 뒤에 처음 성립한 공백을 봄) 스캔 원천 호출을 멈추고, 호스트 마감까지 SLAM 의 최종 상태만 기다린다(기록기는 버튼에서 스캔 기록을 멈추고, 그 뒤에도 끝 정지 확인용 STATE 를 0.5 s 까지 적으므로 마지막 행이 아니라 버튼 시각이 끝이다, Codex C3 7 회차 P2). 녹화가 끝난 것은 LiDAR 수신 공백이 아니다(Codex C3 6 회차 P2: 계속 부르면 350 ms 뒤 세대 경계가 열림). 기록이 끝나기 전의 공백은 운영대로 판단한다.
+   - **틱 순서는 운영 루프와 같다**(20 ms, `real_loop` 의 순서, Codex C3 5 회차 P2): 그 틱까지 받은 STATE 를 오도메트리 이력에 먼저 공개하고, 스캔을 읽어 층 수락 → SLAM 제안을 한 뒤, `replies()` 를 부른다.
+   - **장면**: `survey_start` 부터 처음 움직일 때까지 연속 정지가 입증된 구간 `[lo, hi]` 다(`survey_l4.scene_still`). 하한은 버튼이다(매핑용 `start_still` 은 버튼 전 1 s 까지 거슬러 가지만 장면은 그러지 않음, Codex C3 6 회차 P2). 2 s 시작 정지가 없으면 장면도 없다. 스캔이 장면 안이라는 것은 위의 기록 ns 비교를 둘 다 만족한다는 뜻이다.
+     - 현장 한 장은 [조사 시작] 뒤 **5 초** 서 있게 한다. 7 장은 약 2.5 s 걸린다(2–4 번은 각 0.5 s 대기).
+   - **판정 순서**(Codex C3 5·6 회차 P2):
+     1. **사전 판정**(브리지를 띄우기 전, 실행 중단과 무관): 같은 `RealScanSource` 와 층 수락을 가짜 시계로 같은 입력 구간 위에 한 번 돌린다. 원천이 `fatal` 로 멈추면 그 이유로 `fail` 이다(Codex C3 7 회차 P2: 합성 표식에서 멈춰 0 장이 되면 `unjudged` 가 오류를 가림). 끝까지 읽었으면 장면 안의 적격 스캔(층 수락, 그리고 운영 SLAM 쪽과 같은 `from_feed(…).measured` — 측정 상한과 측정된 장착이 둘 다 있어야 함, Codex C3 8 회차 P2)을 세고, 7 장 미만이면 `unjudged` 이고 브리지를 띄우지 않는다. 측정 상한이 없는 기록(7a-3 전)도 여기서 `unjudged` 다(입력 부족을 실패로 읽지 않음, 2.2-8 의 연습 조사).
+     2. 실제 실행에서 틱마다 스캔 원천의 `fatal`(합성 표식, 소켓 오류)을 먼저 본다. 있으면 그 이유로 `fail` 이다(운영 `real_run` 이 먼저 보는 순서). 사전 판정이 이 오류를 가리지 않는다.
+     3. `SlamSourceFatal`(브리지 `fault`, 마감 초과, `slam_laser_unchecked`, `start_check_generation_changed` 등)은 그 이유로 `fail` 이다.
+     4. 시작 대상이 `ready` 나 `not_localized` 로 끝나면, 먼저 보낸 시작 스캔 7 장이 모두 장면 안인지 본다. 하나라도 밖이면 `unjudged` 다(지정 장면을 평가하지 못함). 모두 안이면 `ready` 는 `pass`, `not_localized` 는 `fail` 이다.
+     - 7 장은 `scan_sent` 사건 중 `target` 이 시작 대상이고 `phase == "scans"` 인 것이다(`ready` 를 처리한 호출에서 바로 보낸 8 번째는 넣지 않음).
+     - 첫 시작의 결과가 판정이다. 다시 시작하지 않는다(브리지는 같은 연결의 두 번째 hello 를 거부함).
+   - **보고서**: 판정, 이유, 보낸 7 장의 키·원 stamp·`flo`/`fhi`·`last_s`, 응답 상태, `map ← base_link`(마지막 응답의 `map_from_odom` ∘ 그 스캔의 `odom_from_base`), 원천·SLAM 의 `counts`, 기록 시계가 멈춘 시간, 읽은 `map_id`.
+   - **브리지**: 운영과 같은 `forklift_ros.real_slam_bridge` 를 새 컨테이너로 띄운다. 파라미터는 셋이다.
+     - `localization_bundle` = 최종 묶음
+     - `laser_xyz_yaw` = `base_from_laser(lidar.yaml 장착)`
+     - `mapping_params` = `slam_toolbox_real_survey.yaml`
+     브리지가 localization 키를 덮어쓰므로 Isaac 쪽 파일과 실효 값은 같다(Codex 확인). 보고서에 YAML·이미지 ID 의 해시를 남기고, 순서판이 운영 기동과 대조한다.
+   - **시험**(ROS 없이, `BridgeCore` 를 소켓 뒤에 둔 가짜 브리지):
+     - 통과, `not_localized`, 마감
+     - 7 장 중 하나가 장면 밖(`unjudged`), 측정 상한 없음(`unjudged`)
+     - 첫 송신 뒤 생산자 세대 변경(`fail`), 첫 송신 전 세대 변경(다음 세대로 통과)
+     - `too_few_valid_beams` 한 장(그 장만 버리고 통과)
+     - 스캔 원천 `fatal` 뒤 늦게 온 `ready`(`fail`)
+5. **보고서와 공유 검증(C3a)**. `site_survey_b<k>.json` 은 `slam_bundle_registry` 머리말의 형식에 다음 칸을 더한다.
+   - 새 칸:
+     - `l4: {verdict: pass|fail|unjudged, …}`
+     - `erase: {verdict: pass|fail|not_run, …}`
+     - `fit`
+     - `inputs`(`b<k>/` 복사본의 해시: 기록·설정·레이아웃·브리지 YAML·이미지)
+     - `supplement_possible`
+   - 나머지 칸:
+     - `start_pose`: 최종 그래프의 시작 정지 강제 노드의 `map ← base_link`
+     - `zone`: 현장 기록
+     - `fixed_objects_sha256`: 복사본 레이아웃
+     - `config_sha256`·`vehicle_calibration_id`: 복사본 설정
+     - `raw`
+     - `scan_source`
+     - `site_check`: 한 점 빼고 검사와 직접 검사 중 큰 값, 한도
+   - `ok` 는 2.2-9 의 조건 그대로다.
+   - **공유 검증**: `site_entry`(`add-site`)와 운영 C6(`real_site.check_site`)이 같은 검사를 한다. `ok: true`, `l4.verdict == "pass"`, `erase.verdict == "pass"` 를 **명시적으로** 요구한다. 칸이 없으면 거부한다(`l4_not_passed`, `erase_not_passed`). 현장 검사·지우기 검증·L4 가 남긴 `map_id` 가 등록할 묶음의 `map_id` 와 모두 같아야 한다(`check_map_mismatch`). 지금 시험의 성공 보고서는 이 칸들을 넣도록 고친다.
+
 ## 3. PR 나눔 (시험 먼저)
 
 | PR | 내용 | 건드리는 곳 | 검증(하드웨어 없이) |
 |---|---|---|---|
 | A | 같은 스캔 대조(2.4) | `real_run`(`scan_feed` 를 모듈 함수로, 동작 그대로), 시험 | 합성 기록 → 운영 분기 → 키 대조 |
 | B | 조사 기록 + 현장 기록 | `ros2_dev.sh`(조사 소켓 어댑터), `teleop_bridge.py`(`--survey`, 요청 셋, 원 데이터그램 큐), 기록 행, `live/site_record.py`, 틀·예시 | 다리 단위 시험(가짜 소켓·MCU): 행 형식, STATE 지연 상한·`conn`, 큐가 틱을 막지 않음, 드롭 표시, footer·`fsync` |
-| C | 빌드 + 보고서 + 등록 | `tools/real_survey_build.py`, `slam_toolbox_real_survey.yaml`, 사이트 S10-A 쓰기, `slam_bundle_registry`(규칙·줄 단위 읽기·표시 3) | 합성 조사 기록(아래) + 가짜 매핑 브리지: 변환·단절·시작 이동·자동 지우기·마스크 NaN·맞춤·표시 검사·보고서 → `add-site` → C6. **실 slam_toolbox 로 마스크 없는 한 바퀴(매핑 → 직렬화 → 되읽기 → 등록 → C6 → 오프라인 L4)를 C 초기에 먼저 묶고**, 마스크·맞춤을 얹는다 — 실 slam_toolbox 실행은 ws1 도커, 총괄이 시점을 정함 |
-| D | 콘솔 | 다리 콘솔(조사 카드: 버튼 넷, 3 초 안내, 드롭 수, 진행, 지도 그림, 사각형, 다시 만들기, 등록 결과). **등록이 막히면 한 화면에**(총괄 조건 1): 지도 위에 문제 자리를 동그라미로(`person_suspected`·`zone_occupancy_lost`·`mask_inside_zone`·`supplement_cleared_other` 마다 그 칸 — 마지막은 '보충이 다른 점유를 지웠음: 처음부터 다시 조사' 안내), 이유 한 줄, 고치는 길 — 사람 의심이면 ① '실제 물체면 `site_layout.yaml` 의 `fixed_objects` 에 이 위치·크기를 적고 [다시 만들기]'(현장 좌표 값을 화면에 적어 줌) ② '사람이었으면 [보충 주행]으로 이 자리만 다시 돌기'(2.3-6). **[보충 주행]은 본 빌드 보고서가 `supplement_possible: true`(끝 정지 판정 통과·보충 기록 없음·`.ok` 있음)일 때만** 보이고, 아니면 그 이유(`end_not_still` 등)와 '처음부터 다시 조사'를 보인다(Codex 15 회차 P2: 기록기는 엔코더 끊김을 모르므로 녹화 전 검사만으로는 막지 못함). 로그를 열지 않아도 되게 한다 | 웹소켓 요청 시험, 빌드 자식 프로세스는 가짜 |
+| C | 빌드 + 보고서 + 등록 | `tools/real_survey_build.py`, `slam_toolbox_real_survey.yaml`, 사이트 S10-A 쓰기, `slam_bundle_registry`(규칙·줄 단위 읽기·표시 3) | 합성 조사 기록(아래) + 가짜 매핑 브리지: 변환·단절·시작 이동·자동 지우기·마스크 NaN·맞춤·표시 검사·보고서 → `add-site` → C6. **실 slam_toolbox 로 마스크 없는 한 바퀴(매핑 → 직렬화 → 되읽기 → 오프라인 L4 → 등록 → C6)를 C 초기에 먼저 묶고**, 마스크·맞춤을 얹는다 — 실 slam_toolbox 실행은 ws1 도커, 총괄이 시점을 정함 |
+| D | 콘솔 | 다리 콘솔(조사 카드: 버튼 넷, 5 초 안내, 드롭 수, 진행, 지도 그림, 사각형, 다시 만들기, 등록 결과). **등록이 막히면 한 화면에**(총괄 조건 1): 지도 위에 문제 자리를 동그라미로(`person_suspected`·`zone_occupancy_lost`·`mask_inside_zone`·`supplement_cleared_other` 마다 그 칸 — 마지막은 '보충이 다른 점유를 지웠음: 처음부터 다시 조사' 안내), 이유 한 줄, 고치는 길 — 사람 의심이면 ① '실제 물체면 `site_layout.yaml` 의 `fixed_objects` 에 이 위치·크기를 적고 [다시 만들기]'(현장 좌표 값을 화면에 적어 줌) ② '사람이었으면 [보충 주행]으로 이 자리만 다시 돌기'(2.3-6). **[보충 주행]은 본 빌드 보고서가 `supplement_possible: true`(끝 정지 판정 통과·보충 기록 없음·`.ok` 있음)일 때만** 보이고, 아니면 그 이유(`end_not_still` 등)와 '처음부터 다시 조사'를 보인다(Codex 15 회차 P2: 기록기는 엔코더 끊김을 모르므로 녹화 전 검사만으로는 막지 못함). 로그를 열지 않아도 되게 한다 | 웹소켓 요청 시험, 빌드 자식 프로세스는 가짜 |
 
 - 러너(`run_transport`)·미션 코어·Isaac 장애물 층은 건드리지 않는다 → 재생 게이트 대상이 아니다. `real_run` 의 `deliver_scans` 꺼내기는 HIL·재생·운영 공통 조립에 그대로 쓰이고(동작 같음), PR-A 의 새 시험 범위는 운영 REAL 스캔 분기다. 기존 운영·HIL·재생 시험이 공통 조립을 덮는다.
 - **합성 조사 기록**(시험 전용, `tests/fixtures/survey/`, 머리말 `synthetic` — 등록은 시험에서만 출처 경계를 바꿔 통과시킴): 사각 방(벽) + 기둥·얇은 다리 몇 개의 2D 장면, 전진·후진을 섞은 경로(회전 반경 2.7 m), 차 자세 → STATE(바퀴 수·조향을 `RealOdometry` 역으로, 미끄러짐 약간) → 광선 투영 → 어댑터 `SdkStream` v2 프레임. 사람: 구역 안 경로를 걷는 원통(지름 0.4 m), 구역 밖에 선 원통(조종자), 구역 안에 서 있는 원통. 판정: 걷는 원통은 slam_toolbox 자체로 빈칸이 되거나 '의심'으로 보임, 구역 밖 선 원통은 자동·손 지우기로 지워지고 얇은 다리·벽은 남음(벽 칸 보존 ≥ 99 %), 구역 안 선 원통은 지워지지 않고 `person_suspected`, 구역 안 사각형은 거부, 시작 2° 틀어 세운 기록에서 맞춤이 표시 검사를 통과시킴.
@@ -133,7 +278,7 @@ agy 지적: 등록 행은 현장 기록의 sha256 으로 찾으므로, 나중에
 | 바닥 테이프: 시작 1 + 확인 3(T, 옆면·뒷바퀴 기준), 줄자 → `site_record.yaml` | 15 |
 | 유리 면 종이, 팔레트 치우기, 팔레트·하역 칸 줄자 → `site_layout.yaml` | 5 |
 | 다리 띄우기, 시작 표시에 차 맞추기 | 3 |
-| 조사 주행(3 초 대기 → 천천히 한 바퀴, 표시 셋 멈춤), 조종자는 구역 밖 | 10 |
+| 조사 주행(5 초 대기 → 천천히 한 바퀴, 표시 셋 멈춤), 조종자는 구역 밖 | 10 |
 | 지도 확인·지우기·다시 만들기·등록 | 5 |
 
 합 약 40 분. 순서: `lidar.yaml`(7a-3 상한·S7 장착·`self_mask_deg`)과 `vehicle.yaml`(S2·S8) 확정 뒤 조사해야 등록 행이 운영 C6 을 통과한다. 그 전 조사는 연습용이다(등록 안 됨). 조사 뒤 `lidar.yaml` 을 한 글자라도 고치면 기록 머리말의 해시와 달라져 다시 조사한다(예외 없음 — Codex 2 회차 P2).
