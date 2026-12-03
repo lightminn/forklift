@@ -1,0 +1,199 @@
+"""The real survey build's mapping run without a mask (docs/plans/2026-12-03-real-survey-map.md 2.2 steps 4-5, PR-C2b):
+the settings read once, the record checked against them, the choice sent to the mapping bridge one scan at a time with
+each reply recorded, and the bundle written only when the run finished clean and every forced node is in the read-back
+graph. The bridge and slam_toolbox are fakes here; the real stack runs on ws1 (deploy/slurm/real_survey_build.sbatch)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tools import real_survey_build as rsb
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tests" / "fixtures" / "survey"))
+import make_survey as ms  # noqa: E402
+
+VEHICLE = REPO / "config" / "real" / "vehicle.yaml"
+LIDAR = ms.mr.LIDAR_YAML  # TEST ONLY: its mount is the fixture's
+
+
+@pytest.fixture(scope="module")
+def settings():
+    return rsb.load_settings(VEHICLE, LIDAR)
+
+
+def _header(settings):
+    return {"lidar": {"sha256": settings.lidar_sha256}, "chassis_urdf": {"sha256": settings.chassis_sha256},
+            "config": {"vehicle": {"calibration_id": settings.calibration_id}}}
+
+
+def _survey(tmp_path, settings, **kw):
+    folder = tmp_path / "hall-a_s1"
+    folder.mkdir(parents=True, exist_ok=True)
+    kw.setdefault("header", _header(settings))
+    ms.write_survey(folder / "survey.jsonl", scan_lead_s=1.5, room=ms.ROOM, beams=90, **kw)
+    return folder
+
+
+class FakeBridge:
+    """slam_toolbox's answers as the bridge gives them: start-up scans 2-4 skipped, every other processed (its pose the
+    odometry sent), or ``failed`` / ``skipped`` where told."""
+
+    def __init__(self, fail_at=None, skip=()):
+        self.n = 0
+        self.fail_at, self.skip = fail_at, set(skip)
+        self.got = []
+
+    def __call__(self, scan):
+        from forklift_core.localization import slam_link
+
+        self.n += 1
+        self.got.append(scan)
+        if self.n == self.fail_at:
+            raise slam_link.SlamLinkFailure(f"scan {scan.scan_id}: slam_toolbox_stalled", "slam_toolbox_stalled")
+        status = "skipped" if self.n in (2, 3, 4) or self.n in self.skip else "processed"
+        return slam_link.Reply(scan.scan_id, scan.stamp_s, status, (0.0, 0.0, 0.0), self.n, 0.01)
+
+
+def test_the_settings_are_read_once_and_give_the_bridges_laser(settings):
+    from forklift_core.live.real_run import bridge_laser_xyz_yaw
+
+    assert settings.lidar_sha256 == hashlib.sha256(LIDAR.read_bytes()).hexdigest()
+    assert settings.laser_xyz_yaw == bridge_laser_xyz_yaw(settings.lidar_cfg, settings.rear_offset_m)
+    assert settings.rear_offset_m > 0 and len(settings.calibration_id) == 16
+    assert rsb.laser_arg(settings) == ",".join(repr(float(v)) for v in settings.laser_xyz_yaw)
+
+
+def test_a_record_made_under_other_settings_is_not_built(tmp_path, settings):
+    """The record's header names the lidar file, chassis URDF and calibration it was made with: the build uses those
+    (a mount or gear changed since would place every scan wrongly)."""
+    ok = _survey(tmp_path, settings)
+    assert rsb.settings_problems(rsb.survey_paths(ok), settings) == []
+    other = _survey(tmp_path / "o", settings, header={"lidar": {"sha256": "0" * 64}})
+    assert rsb.settings_problems(rsb.survey_paths(other), settings) == [
+        (0, "settings_lidar_file"), (0, "settings_chassis_urdf"), (0, "settings_vehicle_calibration")]
+
+
+def test_the_supplement_is_the_folders_second_record(tmp_path, settings):
+    folder = _survey(tmp_path, settings)
+    assert rsb.survey_paths(folder) == [folder / "survey.jsonl"]
+    ms.write_survey(folder / "survey_sup1.jsonl", supplement=True, t0_ns=ms.T0 + 60 * 10**9, header=_header(settings))
+    assert rsb.survey_paths(folder) == [folder / "survey.jsonl", folder / "survey_sup1.jsonl"]
+
+
+def test_the_drive_sends_the_choice_and_records_every_reply(tmp_path, settings):
+    folder = _survey(tmp_path, settings)
+    inputs = rsb.make_inputs(rsb.survey_paths(folder), settings)
+    bridge = FakeBridge()
+    out = rsb.drive(inputs, bridge, tmp_path / "drive")
+    rows = [json.loads(x) for x in (tmp_path / "drive" / "sends.jsonl").read_text().splitlines()]
+    assert out["ok"] and out["complete"] and out["sent"] == len(rows) == bridge.n
+    assert [r["status"] for r in rows[:5]] == ["processed", "skipped", "skipped", "skipped", "processed"]
+    assert [r["scan_id"] for r in rows] == list(range(1, len(rows) + 1))
+    forced = {f["role"]: f for f in out["forced"]}
+    assert set(forced) == {"start", "mark_1", "mark_2", "mark_3", "end"}
+    assert all(f["status"] == "processed" for f in forced.values())
+    assert rows[-1]["roles"] == ["end"] and json.loads((tmp_path / "drive" / "drive.json").read_text()) == out
+    # what went out is the scan the choice made: its odometry, stamp and ranges
+    assert bridge.got[0].stamp_s == rows[0]["stamp_s"] and len(bridge.got[0].ranges_m) == 90
+
+
+def test_a_failed_reply_ends_the_drive(tmp_path, settings):
+    folder = _survey(tmp_path, settings)
+    out = rsb.drive(rsb.make_inputs(rsb.survey_paths(folder), settings), FakeBridge(fail_at=7), tmp_path / "drive")
+    assert not out["ok"] and not out["complete"] and out["sent"] == 7
+    assert out["failed"] == {"scan_id": 7, "reason": "slam_toolbox_stalled"}
+
+
+def test_a_forced_node_slam_toolbox_did_not_process_fails_the_drive(tmp_path, settings):
+    folder = _survey(tmp_path, settings)
+    first = FakeBridge()
+    rsb.drive(rsb.make_inputs(rsb.survey_paths(folder), settings), first, tmp_path / "d1")
+    rows = [json.loads(x) for x in (tmp_path / "d1" / "sends.jsonl").read_text().splitlines()]
+    k = next(i for i, r in enumerate(rows) if "mark_2" in r["roles"]) + 1
+    out = rsb.drive(rsb.make_inputs(rsb.survey_paths(folder), settings), FakeBridge(skip={k}), tmp_path / "d2")
+    assert not out["ok"] and out["complete"] and (0, "mark_2_not_processed") in map(tuple, out["problems"])
+
+
+def test_the_choices_problems_fail_the_drive_but_it_still_runs(tmp_path, settings):
+    """A survey with a broken window still maps (the operator sees the map), but is not ok."""
+    folder = _survey(tmp_path, settings, buttons={"mark_2": 10.0})  # two marks in one still
+    out = rsb.drive(rsb.make_inputs(rsb.survey_paths(folder), settings), FakeBridge(), tmp_path / "drive")
+    assert out["complete"] and not out["ok"] and [0, "marks_share_a_still"] in out["problems"]
+
+
+# --- the bundle -------------------------------------------------------------------------------------------------------
+def _epoch(tmp_path, settings, *, drop_node=None, serialize="result=0\nserialize exit 0\n"):
+    """A finished drive with a fake bridge's outputs and read-back: the graph's nodes are the processed scans."""
+    folder = _survey(tmp_path, settings)
+    rsb.drive(rsb.make_inputs(rsb.survey_paths(folder), settings), FakeBridge(), tmp_path / "drive")
+    rows = [json.loads(x) for x in (tmp_path / "drive" / "sends.jsonl").read_text().splitlines()]
+    bridge, rb = tmp_path / "bridge", tmp_path / "readback"
+    (bridge / "bundle").mkdir(parents=True)
+    (bridge / "bundle" / "map.posegraph").write_bytes(b"graph")
+    (bridge / "bundle" / "map.data").write_bytes(b"data")
+    (bridge / "bridge_status.json").write_text(json.dumps({"ok": True, "pending": 0}))
+    (bridge / "serialize.log").write_text(serialize)
+    (tmp_path / "bridge_container_exit").write_text("0\n")
+    (rb / "dump").mkdir(parents=True)
+    cells = np.zeros((4, 5), np.uint8)
+    (rb / "dump" / "grid.u8").write_bytes(cells.tobytes())
+    (rb / "dump" / "graph.json").write_text(json.dumps({"width": 5, "height": 4, "origin": [-1.0, -2.0],
+                                                        "resolution_m": 0.05, "scans": 3, "vertices": 3, "edges": 2}))
+    np.savez(rb / "map.npz", data=rsb.ssb.karto_to_map(cells), origin=np.array([-1.0, -2.0, 0.0]), resolution_m=0.05)
+    (rb / "map_grab.json").write_text(json.dumps({"settled": True}))
+    (rb / "slam_toolbox_version.txt").write_text("2.8.5\n")
+    done = [r for r in rows if r["status"] == "processed" and r["scan_id"] != drop_node]
+    lines = ["unique_id,state_id,stamp_s,x,y,yaw,odom_x,odom_y,odom_yaw"]
+    lines += [f"{i},{i},{r['stamp_s']!r},{r['odom'][0]},{r['odom'][1]},{r['odom'][2]},{r['odom'][0]},{r['odom'][1]},"
+              f"{r['odom'][2]}" for i, r in enumerate(done)]
+    (rb / "dump" / "nodes.csv").write_text("\n".join(lines) + "\n")
+    return folder, rows
+
+
+def _bundle(tmp_path, folder, settings):
+    params = REPO / "ros2" / "src" / "forklift_bringup" / "config" / "slam_toolbox_real_survey.yaml"
+    return rsb.bundle(survey=folder, drive_dir=tmp_path / "drive", bridge_dir=tmp_path / "bridge",
+                      container_exit=tmp_path / "bridge_container_exit", readback=tmp_path / "readback",
+                      slam_params=params, image="sha256:" + "b" * 64, settings=settings, out=tmp_path / "bundle")
+
+
+def test_a_clean_run_is_bundled_with_its_forced_nodes(tmp_path, settings):
+    folder, rows = _epoch(tmp_path, settings)
+    report = _bundle(tmp_path, folder, settings)
+    assert report["ok"] and report["bundle_written"]
+    man = json.loads((tmp_path / "bundle" / "manifest.json").read_text())
+    assert man["format"] == "slam_map_bundle/1" and man["map_id"] == report["map_id"]
+    assert set(man["files"]) == {"map.posegraph", "map.data", "grid.npz"}
+    assert man["survey"]["records"][0]["sha256"] == hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest()
+    assert man["settings"] == {"lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
+                               "calibration_id": settings.calibration_id,
+                               "laser_xyz_yaw": list(settings.laser_xyz_yaw)}
+    forced = report["forced"]["nodes"]
+    assert set(forced) == {"start", "mark_1", "mark_2", "mark_3", "end"}
+    end = next(r for r in rows if "end" in r["roles"])
+    assert forced["end"]["stamp_s"] == end["stamp_s"] and forced["end"]["graph_pose"] == pytest.approx(end["odom"])
+    assert report["frame"] == "odometry_from_site_start_unfitted"  # the site fit is the next PR's (plan 2.2-6)
+
+
+@pytest.mark.parametrize("case", ["missing_forced_node", "not_serialized", "drive_incomplete"])
+def test_no_bundle_unless_the_run_and_its_graph_are_whole(tmp_path, settings, case):
+    if case == "missing_forced_node":
+        folder, rows = _epoch(tmp_path, settings, drop_node=None)
+        mark = next(r for r in rows if "mark_1" in r["roles"])
+        nodes = tmp_path / "readback" / "dump" / "nodes.csv"
+        nodes.write_text("\n".join(x for x in nodes.read_text().splitlines() if repr(mark["stamp_s"]) not in x) + "\n")
+    elif case == "not_serialized":
+        folder, _ = _epoch(tmp_path, settings, serialize="result=1\nserialize exit 0\n")
+    else:
+        folder, _ = _epoch(tmp_path, settings)
+        d = json.loads((tmp_path / "drive" / "drive.json").read_text())
+        (tmp_path / "drive" / "drive.json").write_text(json.dumps({**d, "complete": False, "ok": False}))
+    report = _bundle(tmp_path, folder, settings)
+    assert not report["ok"] and not report["bundle_written"] and not (tmp_path / "bundle").exists()
