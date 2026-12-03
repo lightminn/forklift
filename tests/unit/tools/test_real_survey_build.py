@@ -860,10 +860,8 @@ def _container(build, l4, *, params_edit=None, pose=None, graph="/bundle/map", c
     params = (build / "inputs" / kinds["slam_params"]).resolve()
     out = bridge_params(params, out_dir or build / "l4_bridge", _l4_start(l4) if pose is None else pose,
                         edit=params_edit, graph=graph)
-    args = " ".join("-p " + a for a in rsb.L4_BRIDGE_ARGS) if cmd is None else cmd
     c = {"Image": "sha256:img", "Config": {"Labels": {"forklift.l4_token": l4.get("bridge_token")},
-                                           "Cmd": ["bash", "-c", "exec python3 -m forklift_ros.real_slam_bridge "
-                                                   "--ros-args " + args]},
+                                           "Cmd": ["bash", "-c", rsb.L4_BRIDGE_SCRIPT if cmd is None else cmd]},
          "Mounts": [{"Destination": "/params/slam.yaml", "Source": str(params)},
                     {"Destination": "/bundle", "Source": l4.get("bundle")},
                     {"Destination": "/run/slam", "Source": str(Path(l4.get("socket") or "/none/s").parent)},
@@ -952,6 +950,7 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("bridge_second_value", "l4_inputs_mismatch"),
                                           ("bridge_nan_pose", "l4_inputs_mismatch"),
                                           ("bridge_stray_file", "l4_inputs_mismatch"),
+                                          ("bridge_huge_pose", "l4_inputs_mismatch"),
                                           ("vehicle_copy_broken", "input_changed")])
 def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, settings, case, reason):
     """Before C3c the erase check has not run: no report is registrable (plan 2.7). An L4 that could not judge, a check
@@ -1009,10 +1008,11 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
                                                     cmd="-p mapping_params:=/workspace/other.yaml -p output_dir:=/o"),
             # Codex C3a round 8: a path that only starts with the mounted one, a second value after the right one,
             # a start pose of NaN, a stray file beside the instance files
-            "bridge_longer_path": lambda: _container(tmp_path / "b1", l4, cmd=" ".join(
-                "-p " + a.replace("/out", "/out-archive") for a in rsb.L4_BRIDGE_ARGS)),
-            "bridge_second_value": lambda: _container(tmp_path / "b1", l4, cmd=" ".join(
-                "-p " + a for a in rsb.L4_BRIDGE_ARGS) + " -p mapping_params:=/params/other.yaml"),
+            "bridge_longer_path": lambda: _container(tmp_path / "b1", l4, cmd=rsb.L4_BRIDGE_SCRIPT.replace(
+                "output_dir:=/out", "output_dir:=/out-archive")),
+            "bridge_second_value": lambda: _container(tmp_path / "b1", l4, cmd=rsb.L4_BRIDGE_SCRIPT.replace(
+                "-p output_dir:=/out", "-p output_dir:=/o --param output_dir:=/elsewhere # -p output_dir:=/out")),
+            "bridge_huge_pose": lambda: _container(tmp_path / "b1", l4, params_edit={"map_start_pose": [10 ** 400] * 3}),
             "bridge_nan_pose": lambda: _container(tmp_path / "b1", l4, pose=(float("nan"),) * 3),
             "bridge_stray_file": lambda: _stray(_container(tmp_path / "b1", l4), tmp_path / "b1" / "l4_bridge"),
         }[case]()
@@ -1134,7 +1134,7 @@ def _all(tmp_path, folder, fit, final, *, l4=True, rc=None):
         f"'chassis_sha256': {st.chassis_sha256!r}, 'calibration_id': {st.calibration_id!r}}}))\n"
         "(build / 'l4_container.json').write_text(json.dumps([{'Image': 'sha256:fake', "
         "'Config': {'Labels': {'forklift.l4_token': 'tok'}, 'Cmd': ['bash', '-c', "
-        f"{' '.join('-p ' + a for a in rsb.L4_BRIDGE_ARGS)!r}]}}, 'Mounts': ["
+        f"{rsb.L4_BRIDGE_SCRIPT!r}]}}, 'Mounts': ["
         "{'Destination': '/params/slam.yaml', 'Source': str((build / 'inputs' / k['slam_params']).resolve())}, "
         "{'Destination': '/bundle', 'Source': str(Path(sys.argv[3]).resolve())}, "
         "{'Destination': '/run/slam', 'Source': str((build / 'l4_sock').resolve())}, "
@@ -1250,11 +1250,15 @@ def test_a_report_judged_with_settings_other_than_the_copies_is_refused(tmp_path
     assert "settings_not_the_copies" in rep["reasons"] and rsb.report_exit(rep) == 2
 
 
-def test_the_runner_starts_the_l4_bridge_with_the_arguments_the_report_checks():
-    """The L4 bridge command in deploy/survey/real_survey_build.sh sets each checked parameter once, as the report
-    reads a container's command (the runner and the check cannot drift apart)."""
-    import re
+def test_the_runner_starts_the_l4_bridge_with_the_command_the_report_checks(tmp_path):
+    """Codex C3a round 9 P1: the runner passes the tool's script unchanged (command substitution keeps its final
+    newline through the x guard) and the report accepts only that exact command."""
+    import subprocess
 
     src = (REPO / "deploy/survey/real_survey_build.sh").read_text()
-    script = re.search(r"\"\$IMAGE_ID\" bash -c '(.*?)' > /dev/null", src, re.S).group(1)
-    assert rsb._bridge_args_exact(["bash", "-c", script])
+    assert '"$IMAGE_ID" bash -c "$L4SCRIPT"' in src
+    got = subprocess.run(["bash", "-c", 'L4SCRIPT=$("$@"; printf x); L4SCRIPT=${L4SCRIPT%x}; printf %s "$L4SCRIPT"',
+                          "_", sys.executable, str(REPO / "tools/real_survey_build.py"), "l4-script"],
+                         capture_output=True, text=True, check=True).stdout
+    assert got == rsb.L4_BRIDGE_SCRIPT and rsb._bridge_command_is_the_runner_s(["bash", "-c", got])
+    assert not rsb._bridge_command_is_the_runner_s(["bash", "-c", got + "# -p output_dir:=/out\n"])

@@ -659,26 +659,23 @@ def _snapshot(paths) -> list:
 L4_TOKEN_LABEL = "forklift.l4_token"
 
 
-# the bridge arguments the runner gives (deploy/survey/real_survey_build.sh): each path is one of the mounts checked
-L4_BRIDGE_ARGS = ("socket_path:=/run/slam/slam.sock", "localization_bundle:=/bundle",
-                  "mapping_params:=/params/slam.yaml", "output_dir:=/out")
+# The L4 bridge container's whole command (Codex C3a round 9 P1: parsing parts of a shell script misses comments and
+# --param): the runner takes it from `real_survey_build.py l4-script` and the report requires the container's
+# Config.Cmd to be ["bash", "-c", L4_BRIDGE_SCRIPT] byte for byte. Each path is one of the mounts checked; the laser
+# comes from the container's LASER variable and the bridge compares it with the client's hello.
+L4_BRIDGE_SCRIPT = (
+    "source /opt/ros/jazzy/setup.bash\n"
+    "export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=79\n"
+    "export PYTHONPATH=/workspace/ros2/src/forklift_ros:/workspace/src:${PYTHONPATH:-}\n"
+    "exec python3 -m forklift_ros.real_slam_bridge --ros-args -p socket_path:=/run/slam/slam.sock "
+    "-p localization_bundle:=/bundle -p \"laser_xyz_yaw:=$LASER\" -p mapping_params:=/params/slam.yaml "
+    "-p output_dir:=/out\n")
 
 
-def _bridge_args_exact(cmd) -> bool:
-    """Codex C3a round 8 P1: the container's command sets each of the four bridge parameters exactly once, to the
-    mounted path (``-p name:=value`` tokens of the shell script it runs; a longer path or a second value fails)."""
-    import shlex
+def _bridge_command_is_the_runner_s(cmd) -> bool:
+    return list(cmd or []) == ["bash", "-c", L4_BRIDGE_SCRIPT]
 
-    try:
-        tokens = [t for c in cmd or [] for t in shlex.split(str(c))]
-    except ValueError:
-        return False
-    given: dict = {}
-    for a, b in zip(tokens, tokens[1:], strict=False):
-        if a == "-p" and ":=" in b:
-            name, value = b.split(":=", 1)
-            given.setdefault(name, []).append(value)
-    return all(given.get(n) == [v] for n, v in (a.split(":=", 1) for a in L4_BRIDGE_ARGS))
+
 L4_GRAPH = "/bundle/map"  # slam_map.MapBundle.graph_prefix of the bundle mounted at /bundle
 
 
@@ -703,7 +700,7 @@ def _container_bound(l4: dict, container, inputs: dict, start_pose) -> bool:
             and l4.get("bundle") is not None and mounts.get("/bundle") == str(Path(l4["bundle"]).resolve())
             and l4.get("socket") == str(build / "l4_sock" / "slam.sock")
             and mounts.get("/run/slam") == str(build / "l4_sock") and mounts.get("/out") == str(build / "l4_bridge")
-            and _bridge_args_exact((container.get("Config") or {}).get("Cmd"))
+            and _bridge_command_is_the_runner_s((container.get("Config") or {}).get("Cmd"))
             and _bridge_read(build / "l4_bridge", Path(params), start_pose))
 
 
@@ -740,7 +737,7 @@ def _bridge_read(out_dir: Path, params_copy: Path, start_pose) -> bool:
             if {k: v for k, v in got.items() if k not in INSTANCE_KEYS} != \
                     {k: v for k, v in want.items() if k not in INSTANCE_KEYS}:
                 return False
-    except (OSError, ValueError, KeyError, TypeError, IndexError, yaml.YAMLError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError, yaml.YAMLError):
         return False
     return True
 
@@ -1182,7 +1179,7 @@ def _write_bundle(out: Path, *, bridge_dir: Path, readback: Path, grid: dict, re
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("laser", "check", "drive", "bundle", "fit", "site-check", "report", "l4", "all"):
+    for name in ("laser", "check", "drive", "bundle", "fit", "site-check", "report", "l4", "all", "l4-script"):
         p = sub.add_parser(name)
         p.add_argument("--vehicle", type=Path, default=ROOT / "config" / "real" / "vehicle.yaml")
         p.add_argument("--lidar", type=Path, default=ROOT / "config" / "real" / "lidar.yaml")
@@ -1233,6 +1230,9 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "drive" and (a.fit is None) != (a.first_report is None):
         ap.error("--fit and --first-report go together")
+    if a.cmd == "l4-script":  # the L4 bridge container's command, as the report checks it
+        sys.stdout.write(L4_BRIDGE_SCRIPT)
+        return 0
     if a.cmd == "all":  # the settings are read from the build's copies, not from here
         rc, line = build_all(a.survey, site_layout=a.site_layout, vehicle=a.vehicle, lidar=a.lidar, layer=a.layer,
                              slam_params=a.slam_params, runner=a.runner)

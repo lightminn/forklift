@@ -128,17 +128,14 @@ esac
 mkdir "$BUILD/l4_sock" "$BUILD/l4_bridge" || stop 3 "cannot_make l4"
 # the container's label and its docker inspect bind the L4 verdict to this bridge's image, parameters and bundle
 L4TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+# the bridge command is the tool's, byte for byte (the report compares the container's command with it)
+L4SCRIPT=$("${TOOL[@]}" l4-script; printf x) || stop 3 "l4_script_unreadable"
+L4SCRIPT=${L4SCRIPT%x}
 docker run -d --name "$L4N" --label "forklift.l4_token=$L4TOKEN" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
   -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e LASER="[${LASER//,/, }]" \
   -v "$ROOT:/workspace:ro" -v "$FINAL:/bundle:ro" -v "$PARAMS:/params/slam.yaml:ro" \
   -v "$BUILD/l4_sock:/run/slam" -v "$BUILD/l4_bridge:/out" \
-  "$IMAGE_ID" bash -c '
-    source /opt/ros/jazzy/setup.bash
-    export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=79
-    export PYTHONPATH=/workspace/ros2/src/forklift_ros:/workspace/src:${PYTHONPATH:-}
-    exec python3 -m forklift_ros.real_slam_bridge --ros-args -p socket_path:=/run/slam/slam.sock \
-      -p localization_bundle:=/bundle -p "laser_xyz_yaw:=$LASER" -p mapping_params:=/params/slam.yaml \
-      -p output_dir:=/out' > /dev/null || stop 3 "l4_bridge_not_started"
+  "$IMAGE_ID" bash -c "$L4SCRIPT" > /dev/null || stop 3 "l4_bridge_not_started"
 "${TOOL[@]}" "${L4ARGS[@]}" --socket "$BUILD/l4_sock/slam.sock" --wait-s 120 --bridge-token "$L4TOKEN"
 L4RC=$?
 docker inspect "$L4N" > "$BUILD/l4_container.json" 2>/dev/null || { rm -f "$BUILD/l4_container.json"; }
