@@ -12,11 +12,13 @@ placed on the site start (``frame: odometry_from_site_start_unfitted``) and it i
         the records closed cleanly (``.ok`` and footer) under the settings, the bridge's laser is the settings', and
         the folder's site record is the record's with each of its marks named once (``check_site``);
         exit 0 when so, 2 otherwise -- run before the bridge's container is started
-    real_survey_build.py drive SOCKET SURVEY_DIR OUT --laser X,Y,Z,YAW --vehicle V --lidar L
+    real_survey_build.py drive SOCKET SURVEY_DIR OUT --laser X,Y,Z,YAW --pass-id TOKEN --vehicle V --lidar L
         [--fit FIT --first-report REPORT]
-        the records copied to ``OUT/records`` and the same check on the copies, then the choice (``live.survey_build.SurveyInputs``) to the bridge one scan at a time, each
-        reply in ``OUT/sends.jsonl``, the verdict in ``OUT/drive.json`` (with the records' hashes and the settings it
-        was made with); exit 0 when ok. With ``--fit`` (a second mapping) the start is the fit's ``origin_rear``; a fit
+        the records copied to ``OUT/records`` and the same check on the copies, then the choice
+        (``live.survey_build.SurveyInputs``) to the bridge one scan at a time, each reply in ``OUT/sends.jsonl``, the
+        verdict in ``OUT/drive.json`` (with the records' hashes, the settings it was made with and the pass token);
+        exit 0 when ok. TOKEN: the pass's, the same value given as ``SLAM_PASS_ID`` to that pass's bridge and read-back
+        containers -- ``bundle`` refuses a pass whose three do not agree. With ``--fit`` (a second mapping) the start is the fit's ``origin_rear``; a fit
         that is not ok, or not made from these records and settings and that first report, is refused (exit 2)
     real_survey_build.py fit REPORT --survey SURVEY_DIR --out FIT --vehicle V --lidar L
         plan 2.2-6 on a good first build's report of this survey: the rigid fit of the forced marks (rear axle) on the
