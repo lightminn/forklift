@@ -13,7 +13,8 @@ bytes, copied once) and ``survey.jsonl``:
   into JSON on the writer's thread: nothing here runs on the 50 Hz loop beyond a queue put;
 - the operator's ``survey_start``, three ``survey_mark`` and ``survey_end``;
 - a supplement drive (plan 2.3-6: around a suspected spot, from and back to the start mark) goes into the same folder
-  as ``survey_sup<k>.jsonl``, only with the folder's site record, and takes no marks;
+  as ``survey_sup1.jsonl`` -- one only, only with the folder's site record, only on the main drive's boot (its
+  monotonic stamps continue the main record's) -- and takes no marks;
 - a footer (``ended``, scans, marks, the writer's dropped and failed writes), flushed to the disk.
 
 The end closes the record on a thread (the flush of a large record never stalls the control loop); the console reads
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 import select
@@ -98,8 +100,9 @@ class SurveyRecorder:
     @classmethod
     def open_supplement(cls, folder, *, site_record, header: dict, state_row, scan_socket=None,
                         clock=time.monotonic_ns) -> SurveyRecorder:
-        """A supplement drive's record in an existing survey folder (plan 2.3-6): the next free
-        ``survey_sup<k>.jsonl``, refused unless the site record's bytes are the folder's own copy."""
+        """A supplement drive's record in an existing survey folder (plan 2.3-6): ``survey_sup1.jsonl``, refused when
+        one exists already, unless the site record's bytes are the folder's own copy, and unless ``header``'s
+        ``host_boot_id`` is the main record's."""
         folder = Path(folder)
         m = re.fullmatch(r"(.+)_s([1-9][0-9]*)", folder.name)
         if m is None or not (folder / "survey.jsonl").is_file() or not (folder / "site_record.yaml").is_file():
@@ -107,9 +110,13 @@ class SurveyRecorder:
         site_bytes = Path(site_record).read_bytes()
         if site_bytes != (folder / "site_record.yaml").read_bytes():
             raise ValueError(f"the site record {site_record} is not the one {folder.name} was surveyed with")
+        if (folder / "survey_sup1.jsonl").exists():
+            raise ValueError(f"{folder.name} has its supplement already: one only, else survey again from the start")
+        with open(folder / "survey.jsonl", encoding="utf-8") as f:
+            main_head = json.loads(f.readline() or "{}")
+        if main_head.get("host_boot_id") is None or main_head.get("host_boot_id") != header.get("host_boot_id"):
+            raise ValueError(f"{folder.name} was surveyed on another boot of this host: its stamps do not continue")
         k = 1
-        while (folder / f"survey_sup{k}.jsonl").exists():
-            k += 1
         survey = {"name": m.group(1), "drive": int(m.group(2)), "supplement": k,
                   "site_record_sha256": hashlib.sha256(site_bytes).hexdigest()}
         return cls._start(folder / f"survey_sup{k}.jsonl", survey, header, state_row, scan_socket, clock, 0)

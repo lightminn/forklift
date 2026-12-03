@@ -30,10 +30,13 @@ def site(tmp_path):
     return p
 
 
+BOOT = {"host_boot_id": "boot-1"}
+
+
 def _open(tmp_path, site, **kw):
     root = tmp_path / "bundles"
     root.mkdir(exist_ok=True)
-    return sv.SurveyRecorder.open(root, "hall-a", site_record=site, header={"config": {"lidar": "x"}},
+    return sv.SurveyRecorder.open(root, "hall-a", site_record=site, header={"config": {"lidar": "x"}, **BOOT},
                                   state_row=lambda sample: {"t": "state", "host_ns": sample.host_ns},
                                   **kw)
 
@@ -143,23 +146,32 @@ def test_a_bridge_ending_mid_survey_leaves_a_footer_without_an_end(tmp_path, sit
 
 def test_a_supplement_goes_into_the_same_folder_with_the_same_site_record(tmp_path, site):
     """Plan 2.3-6: a supplement drive (start and end only, no marks) is written beside the main record as
-    survey_sup<k>.jsonl, only with the site record the folder was surveyed with."""
+    survey_sup1.jsonl -- one only, with the folder's own site record, on the main drive's boot."""
     main = _open(tmp_path, site)
     main.close(1)
-    sup = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header={},
+    sup = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT),
                                             state_row=lambda sample: {"t": "state"})
-    sup2 = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header={}, state_row=dict)
-    assert (sup.path.name, sup2.path.name) == ("survey_sup1.jsonl", "survey_sup2.jsonl")
+    assert sup.path.name == "survey_sup1.jsonl"
     sup.request("survey_start", 2)
     assert sup.request("survey_mark", 3)[0] == "survey_no_marks"
     sup.request("survey_end", 4)
     sup.wait_closed(5.0)
-    sup2.close(5)
     head = _rows(sup.path)[0]
     assert head["survey"]["supplement"] == 1 and head["survey"]["drive"] == 1 and head["survey"]["name"] == "hall-a"
+    with pytest.raises(ValueError, match="one only"):
+        sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT), state_row=dict)
+
+
+def test_a_supplement_is_refused_for_another_site_record_another_boot_or_no_survey_folder(tmp_path, site):
+    main = _open(tmp_path, site)
+    main.close(1)
     other = tmp_path / "other.yaml"
     other.write_bytes(SITE + b"# changed\n")
     with pytest.raises(ValueError, match="site record"):
-        sv.SurveyRecorder.open_supplement(main.folder, site_record=other, header={}, state_row=dict)
+        sv.SurveyRecorder.open_supplement(main.folder, site_record=other, header=dict(BOOT), state_row=dict)
+    with pytest.raises(ValueError, match="another boot"):
+        sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header={"host_boot_id": "boot-2"},
+                                          state_row=dict)
     with pytest.raises(ValueError, match="survey folder"):
-        sv.SurveyRecorder.open_supplement(tmp_path / "nope_s1", site_record=site, header={}, state_row=dict)
+        sv.SurveyRecorder.open_supplement(tmp_path / "nope_s1", site_record=site, header=dict(BOOT), state_row=dict)
+    assert not (main.folder / "survey_sup1.jsonl").exists()
