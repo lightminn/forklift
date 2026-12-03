@@ -1,0 +1,162 @@
+"""Design docs/design/2026-12-04-real-recognition-bc.md 3: the still-observation candidate worker (pure parts and the
+thread). Reads are made by hand (``read`` injected), so nothing renders here."""
+import math
+
+import pytest
+
+from forklift_core.live import recognition_worker as rw
+from forklift_core.live.stop_window import StopId
+from forklift_core.perception import bundled_decision as bd
+
+DEC = {"n_b_frames": 3, "b_cluster_m": 0.05, "b_cluster_deg": 5.0, "b_vote_share": 0.5, "n_c_frames": 3,
+       "c_cluster_m": 0.03, "c_cluster_deg": 3.0, "c_vote_share": 0.6667, "c_spread_lateral_m": 0.010,
+       "c_spread_along_m": 0.015, "c_spread_deg": 1.5, "c_ambiguous_share": 0.3333, "c_search_half_m": 0.10,
+       "c_search_half_deg": 10.0, "range_half_m": 0.15, "range_half_deg": 15.0, "b_distance_min_m": 1.5,
+       "b_distance_max_m": 2.0}
+SID = StopId("s", 3, (1, 0))
+REAR_OFFSET = 0.34
+
+
+def _e(x, y=0.0, yaw=0.0, dist=None):
+    return bd.Entry(x, y, yaw, "confirmed_shape", (), True, x - 0.0 if dist is None else dist)
+
+
+def _frozen(stage="B", *, odom_rear=(2.0, 1.0, 0.0), corr=(0.0, 0.0, 0.0), rng=None, handoff=None, frames=3):
+    base = rw.base_pose(odom_rear, REAR_OFFSET)
+    if rng is None:  # the range 1.75 m ahead of the base in the map
+        mx, my = rw.compose(corr, base)[:2]
+        rng = bd.Range(mx + 1.75, my, 0.0, 0.15, 15.0)
+    return rw.Frozen(stage=stage, pallet_id="P1", stop_id=SID, frames=tuple(range(frames)), t_first_ns=10,
+                     t_last_ns=20, token=("cam", 5), odom_rear=odom_rear, rear_offset_m=REAR_OFFSET, correction=corr,
+                     reloc_key=(1, 0), mount_record="m1", spec=None, spec_hash="sh", config_hash="ch",
+                     range_map=rng, range_revision=4, decision=DEC, params=None, handoff=handoff)
+
+
+def _reads(*entries_per_frame):
+    return lambda frames, spec, stage, params, through: [bd.FrameRead(tuple(e)) for e in entries_per_frame]
+
+
+def test_b_candidate_is_stored_in_odom_with_the_base_origin_not_the_rear_axle():
+    fz = _frozen()
+    res = rw.compute(fz, read=_reads([_e(1.75)], [_e(1.75)], [_e(1.75)]))
+    assert res.status == "candidate"
+    (c,) = res.candidates
+    # base = rear + 0.34 m: the face is 1.75 m ahead of the base, so 2.0 + 0.34 + 1.75 in odom
+    assert c.face_odom == pytest.approx((2.0 + 0.34 + 1.75, 1.0, 0.0))
+    assert len(res.proposals_odom) == 3 and res.proposals_odom[0].entries[0].x == pytest.approx(4.09)
+
+
+def test_mixing_the_rear_axle_in_would_put_the_face_0_34_m_off():
+    fz = _frozen()
+    res = rw.compute(fz, read=_reads([_e(1.75)], [_e(1.75)], [_e(1.75)]))
+    assert abs(res.candidates[0].face_odom[0] - (2.0 + 1.75)) > 0.3
+
+
+def test_the_range_stage_reruns_under_a_new_correction():
+    fz = _frozen()
+    res = rw.compute(fz, read=_reads([_e(1.75)], [_e(1.75)], [_e(1.75)]))
+    same = rw.rerun_range(res, (0.0, 0.0, 0.0), fz.range_map, DEC)
+    assert rw.same_conclusion(res.candidates[0], same, (0.0, 0.0, 0.0))
+    # a correction 0.2 m sideways puts the face outside the range: the conclusion changed
+    off = rw.rerun_range(res, (0.0, 0.2, 0.0), fz.range_map, DEC)
+    assert not rw.same_conclusion(res.candidates[0], off, (0.0, 0.2, 0.0))
+
+
+def test_projection_drift_sees_a_rotation_far_from_the_origin():
+    pts = [(3.0, 0.0, 0.0)]
+    pos, yaw = rw.projection_drift(pts, (0.0, 0.0, 0.0), (0.0, 0.0, math.radians(0.4)))
+    assert pos == pytest.approx(3.0 * math.radians(0.4), rel=1e-3) and pos > 0.02  # 21 mm (design 4.3-2)
+
+
+@pytest.mark.parametrize("change, why", [
+    (dict(covers=False), "stop_changed"),
+    (dict(reloc_key=(2, 0)), "relocalized"),
+    (dict(mount_record="m2"), "mount_changed"),
+    (dict(correction=(0.0, 0.0, math.radians(0.4))), "correction_moved"),
+    (dict(correction=(0.0, 0.009, 0.0)), None),
+])
+def test_commit_checks(change, why):
+    fz = _frozen()
+    res = rw.compute(fz, read=_reads([_e(1.75)], [_e(1.75)], [_e(1.75)]))
+    now = dict(covers=True, reloc_key=(1, 0), mount_record="m1", correction=(0.0, 0.0, 0.0))
+    now.update(change)
+    assert rw.commit_check(res, **now) == why
+
+
+def test_commit_refuses_when_the_range_conclusion_flips_within_the_drift_tolerance():
+    fz = _frozen()
+    edge = bd.Oversize(4.09 + 0.148, 1.0, 0.3)  # odom: just inside the range's far edge
+    res = rw.compute(fz, read=lambda *a: [bd.FrameRead((_e(1.75),), ())] * 3)
+    res = rw.Result(**{**res.__dict__, "proposals_odom": tuple(
+        bd.FrameRead(r.entries, (edge,)) for r in res.proposals_odom)})
+    assert rw.commit_check(res, covers=True, reloc_key=(1, 0), mount_record="m1",
+                           correction=(0.0, 0.0, 0.0)) == "range_changed"
+
+
+def test_c_uses_the_handed_over_b_face_and_stores_in_odom():
+    hand = rw.Handoff(b_face_base=(0.80, 0.0, 0.0), b_openings_through=True, parent_serial=7)
+    fz = _frozen("C", handoff=hand, rng=bd.Range(2.34 + 0.80, 1.0, 0.0, 0.15, 15.0))  # the pallet did not move
+    res = rw.compute(fz, read=_reads([_e(0.80)], [_e(0.801)], [_e(0.802)]))
+    assert res.status == "c_result"
+    assert res.candidates[0].face_odom == pytest.approx((2.0 + 0.34 + 0.801, 1.0, 0.0))
+    assert res.candidates[0].parent_serial == 7
+
+
+def test_c_face_outside_the_range_now_is_refused():
+    hand = rw.Handoff(b_face_base=(0.80, 0.0, 0.0), b_openings_through=True, parent_serial=7)
+    fz = _frozen("C", handoff=hand, rng=bd.Range(2.34 + 0.80, 1.0 + 0.2, 0.0, 0.15, 15.0))
+    res = rw.compute(fz, read=_reads([_e(0.80)], [_e(0.80)], [_e(0.80)]))
+    assert res.status == "outside_recognition_range" and not res.candidates
+
+
+def test_wrong_direction_reads_never_become_candidates():
+    fz = _frozen()
+    res = rw.compute(fz, read=_reads(*[[_e(1.75, yaw=math.pi)]] * 3))
+    assert res.status == "none" and res.dropped["face_direction"] == 3
+
+
+def test_collector_freezes_when_n_frames_are_in_and_waits_otherwise():
+    got = []
+
+    def ring(t0, t1, n):
+        got.append((t0, t1, n))
+        return list(range(min(n, (t1 - t0) // 10)))
+
+    col = rw.Collector(stage="B", stop_id=SID, t_start_ns=100, n=3, timeout_ns=1_000)
+    assert col.tick(now_ns=115, covers=lambda *a: True, frames_in=ring) is None
+    out = col.tick(now_ns=140, covers=lambda *a: True, frames_in=ring)
+    assert out == ("frames", [0, 1, 2]) and got[-1] == (100, 140, 3)  # the upper bound follows now
+
+
+@pytest.mark.parametrize("covers, now, want", [(False, 120, "stop_ended"), (True, 1_200, "frames_short")])
+def test_collector_gives_up(covers, now, want):
+    col = rw.Collector(stage="B", stop_id=SID, t_start_ns=100, n=3, timeout_ns=1_000)
+    assert col.tick(now_ns=now, covers=lambda *a: covers, frames_in=lambda *a: []) == ("failed", want)
+
+
+def test_candidate_table_expires_and_clears():
+    t = rw.CandidateTable(ttl_ns=100)
+    c = rw.Candidate("c1", "B", "P1", (1.0, 0.0, 0.0), SID, ("cam", 5), (1, 0), (0.0, 0.0, 0.0), "m1", None, 0)
+    t.add(c, now_ns=10)
+    assert t.get("c1", now_ns=50) is c
+    assert t.get("c1", now_ns=111) == "candidate_expired"
+    assert t.get("nope", now_ns=50) == "candidate_unknown"
+    t.add(c, now_ns=10)
+    t.clear()
+    assert t.get("c1", now_ns=20) == "candidate_unknown"
+
+
+def test_the_worker_thread_returns_results_in_order():
+    w = rw.Worker(read=_reads([_e(1.75)], [_e(1.75)], [_e(1.75)]))
+    try:
+        w.submit(_frozen())
+        res = w.wait(timeout_s=5.0)
+        assert res is not None and res.status == "candidate"
+    finally:
+        w.close()
+
+
+def test_still_tolerances_match_the_loop():
+    from forklift_core.live import real_loop
+
+    assert rw.D5_STILL_M == real_loop.D5_STILL_M and rw.D5_STILL_RAD == real_loop.D5_STILL_RAD

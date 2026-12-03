@@ -1,0 +1,295 @@
+# src/forklift_core/live/recognition_worker.py
+"""The still-observation candidate worker (design docs/design/2026-12-04-real-recognition-bc.md 3).
+
+A ``recognize`` request opens a ``Collector`` on the current stop window; each tick it asks the camera ring for N
+consecutive frames whose whole acquisition lies in the window (the upper bound follows now) and, once N are in, the
+loop freezes every input (``Frozen``) and hands it to the ``Worker`` thread. ``compute`` runs the shared judges
+(``perception.bundled_decision``) -- the same functions the rejudge tool calls -- and stores the faces in odom:
+
+* origins: the judges answer in ``base_link``; ``loop.odom_pose`` is the rear axle. Every observation transform uses
+  the base pose ``base_from_rear(odom_rear, rear_offset)`` (``slam_odom_base``), never the rear axle (0.34 m apart);
+* B: the frame reads go to odom with that base pose (``proposals_odom``) and the range stage runs on them under the
+  frozen correction; the loop re-runs it under the current one at commit, registration and every gate;
+* C: the window is the handed-over B face in the body frame (the truck has not moved since), the chosen C face is
+  re-checked against the pick range under the correction.
+
+``commit_check`` is what the loop asks inside the ring's ``commit_if_valid`` (3.4). Nothing here reads a clock.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import queue
+import threading
+from dataclasses import dataclass, field
+
+from forklift_core.perception import bundled_decision as bd
+
+D5_STILL_M = 0.01  # real_loop's still tolerances (the projection drift allowed, design 4.3-2)
+D5_STILL_RAD = math.radians(0.5)
+B_STATUSES = ("candidate", "several")
+
+
+# --- SE(2) -----------------------------------------------------------------------------------------------------------
+def _wrap(a: float) -> float:
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def compose(a, b) -> tuple:
+    ax, ay, ayaw = (float(v) for v in a)
+    bx, by, byaw = (float(v) for v in b)
+    c, s = math.cos(ayaw), math.sin(ayaw)
+    return (ax + c * bx - s * by, ay + s * bx + c * by, _wrap(ayaw + byaw))
+
+
+def inverse(a) -> tuple:
+    x, y, yaw = (float(v) for v in a)
+    c, s = math.cos(yaw), math.sin(yaw)
+    return (-(c * x + s * y), -(-s * x + c * y), _wrap(-yaw))
+
+
+def base_pose(odom_rear, rear_offset_m: float) -> tuple:
+    """The base_link pose in odom from the rear-axle odometry pose (``start_reloc.base_from_rear``)."""
+    x, y, yaw = (float(v) for v in odom_rear)
+    return (x + rear_offset_m * math.cos(yaw), y + rear_offset_m * math.sin(yaw), yaw)
+
+
+def projection_drift(points_odom, corr_a, corr_b) -> tuple:
+    """Largest map position difference of ``points_odom`` under two corrections, and the yaw difference (4.3-2: the
+    projected points, not the transform -- a 0.4 deg turn moves a pallet 3 m out by 21 mm)."""
+    pos = 0.0
+    for p in points_odom:
+        a, b = compose(corr_a, p), compose(corr_b, p)
+        pos = max(pos, math.hypot(a[0] - b[0], a[1] - b[1]))
+    return pos, abs(_wrap(float(corr_a[2]) - float(corr_b[2])))
+
+
+# --- records ---------------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Handoff:
+    """What C reads from the durable B handover (4.5): the B face in the body frame, B's opening evidence, its serial."""
+    b_face_base: tuple
+    b_openings_through: bool
+    parent_serial: int
+
+
+@dataclass(frozen=True)
+class Frozen:
+    """Every input of one observation, frozen on the tick N frames were in (3.2)."""
+    stage: str
+    pallet_id: str
+    stop_id: object
+    frames: tuple
+    t_first_ns: int
+    t_last_ns: int
+    token: tuple                 # (camera_generation, frame_gen) of the window
+    odom_rear: tuple             # the tick's odometry pose (rear axle; one pose in a still window)
+    rear_offset_m: float
+    correction: tuple            # map <- odom applied at the freeze
+    reloc_key: tuple
+    mount_record: object
+    spec: object
+    spec_hash: str
+    config_hash: str
+    range_map: bd.Range
+    range_revision: int
+    decision: dict
+    params: object
+    handoff: Handoff | None = None
+
+
+@dataclass(frozen=True)
+class Candidate:
+    candidate_id: str
+    stage: str
+    pallet_id: str
+    face_odom: tuple
+    stop_id: object
+    token: tuple
+    reloc_key: tuple
+    correction_at_observation: tuple
+    mount_record: object
+    parent_serial: int | None
+    votes: int
+    openings_through: bool = False
+
+
+@dataclass(frozen=True)
+class Result:
+    frozen: Frozen
+    status: str                  # B: candidate | several | none | b_unresolved | b_distance_out; C: c_result | ...
+    candidates: tuple
+    proposals_odom: tuple        # B: the frame reads in odom (the range stage's input); C: ()
+    dropped: dict = field(default_factory=dict)
+
+
+# --- the computation (off the tick) ----------------------------------------------------------------------------------
+def _default_read(frames, spec, stage, params, through):
+    kw = {} if params is None else {"params": params}
+    return [bd.read_frame(f, spec, stage=stage, b_openings_through=through, **kw) for f in frames]
+
+
+_ids = itertools.count(1)
+
+
+def compute(fz: Frozen, *, read=_default_read) -> Result:
+    if fz.stage not in ("B", "C"):
+        raise ValueError(f"stage: 'B' or 'C', got {fz.stage!r}")
+    base = base_pose(fz.odom_rear, fz.rear_offset_m)
+    through = None if fz.handoff is None else fz.handoff.b_openings_through
+    reads = read(fz.frames, fz.spec, fz.stage, fz.params, through)
+    if fz.stage == "B":
+        odom = tuple(bd.moved(r, base) for r in reads)
+        dec = bd.range_stage([bd.moved(r, fz.correction) for r in odom], fz.range_map, fz.decision)
+        back = inverse(fz.correction)
+        cands = tuple(
+            Candidate(f"B{next(_ids)}", "B", fz.pallet_id, compose(back, (c.x, c.y, c.yaw)), fz.stop_id, fz.token,
+                      fz.reloc_key, fz.correction, fz.mount_record, None, c.votes, c.openings_through)
+            for c in (dec.clusters if dec.status in B_STATUSES else ()))
+        return Result(fz, dec.status, cands, odom, dict(dec.dropped))
+    if fz.handoff is None:
+        raise ValueError("C needs the handover record")
+    window = (float(fz.decision["c_search_half_m"]), float(fz.decision["c_search_half_deg"]))
+    dec = bd.c_decide(reads, fz.handoff.b_face_base, window, fz.decision)
+    if dec.status != "c_result":
+        return Result(fz, dec.status, (), ())
+    face_odom = compose(base, dec.face)
+    why = bd.range_check_c(compose(fz.correction, face_odom), fz.range_map)
+    if why is not None:
+        return Result(fz, why, (), ())
+    cand = Candidate(f"C{next(_ids)}", "C", fz.pallet_id, face_odom, fz.stop_id, fz.token, fz.reloc_key,
+                     fz.correction, fz.mount_record, fz.handoff.parent_serial, dec.votes, True)
+    return Result(fz, "c_result", (cand,), ())
+
+
+def rerun_range(res: Result, correction, range_map: bd.Range, decision: dict) -> bd.BDecision:
+    """B's range stage on the stored odom reads under ``correction`` (design 3.3)."""
+    return bd.range_stage([bd.moved(r, correction) for r in res.proposals_odom], range_map, decision)
+
+
+def same_conclusion(cand: Candidate, dec: bd.BDecision, correction) -> bool:
+    """The re-run still holds the candidate: a B decision with a cluster within the still tolerance of its face."""
+    if dec.status not in B_STATUSES:
+        return False
+    mx, my, myaw = compose(correction, cand.face_odom)
+    return any(math.hypot(c.x - mx, c.y - my) <= D5_STILL_M + 1e-12 and abs(_wrap(c.yaw - myaw)) <= D5_STILL_RAD
+               for c in dec.clusters)
+
+
+def recheck(cand: Candidate, res: Result, correction) -> str | None:
+    """The range re-check of one candidate under ``correction`` (B: re-vote, C: the chosen face only)."""
+    fz = res.frozen
+    if cand.stage == "B":
+        return None if same_conclusion(cand, rerun_range(res, correction, fz.range_map, fz.decision),
+                                       correction) else "range_changed"
+    return None if bd.range_check_c(compose(correction, cand.face_odom), fz.range_map) is None else "range_changed"
+
+
+def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correction) -> str | None:
+    """Inside ``ring.commit_if_valid`` (3.4): the window still open, the same relocalization and mount, the correction
+    within the projected drift, and the range conclusion unchanged under it."""
+    fz = res.frozen
+    if not covers:
+        return "stop_changed"
+    if tuple(reloc_key) != tuple(fz.reloc_key):
+        return "relocalized"
+    if mount_record != fz.mount_record:
+        return "mount_changed"
+    points = [c.face_odom for c in res.candidates] + [base_pose(fz.odom_rear, fz.rear_offset_m)]
+    pos, yaw = projection_drift(points, fz.correction, correction)
+    if pos > D5_STILL_M + 1e-12 or yaw > D5_STILL_RAD + 1e-12:
+        return "correction_moved"
+    for c in res.candidates:
+        why = recheck(c, res, correction)
+        if why is not None:
+            return why
+    return None
+
+
+# --- the tick side -----------------------------------------------------------------------------------------------------
+class Collector:
+    """N consecutive frames inside the open window, the upper bound following now (3.2)."""
+
+    def __init__(self, *, stage: str, stop_id, t_start_ns: int, n: int, timeout_ns: int):
+        self.stage, self.stop_id = stage, stop_id
+        self.t_start, self.n, self.timeout = int(t_start_ns), int(n), int(timeout_ns)
+
+    def tick(self, *, now_ns: int, covers, frames_in):
+        now = int(now_ns)
+        if not covers(self.stop_id, self.t_start, now):
+            return ("failed", "stop_ended")
+        frames = list(frames_in(self.t_start, now, self.n))
+        if len(frames) >= self.n:
+            return ("frames", frames[: self.n])
+        if now - self.t_start > self.timeout:
+            return ("failed", "frames_short")
+        return None
+
+
+class CandidateTable:
+    def __init__(self, *, ttl_ns: int):
+        self.ttl = int(ttl_ns)
+        self._rows: dict[str, tuple] = {}
+
+    def add(self, cand: Candidate, *, now_ns: int) -> None:
+        self._rows[cand.candidate_id] = (cand, int(now_ns) + self.ttl)
+
+    def get(self, candidate_id: str, *, now_ns: int):
+        row = self._rows.get(candidate_id)
+        if row is None:
+            return "candidate_unknown"
+        return "candidate_expired" if int(now_ns) > row[1] else row[0]
+
+    def clear(self) -> None:
+        self._rows.clear()
+
+    def __iter__(self):
+        return iter(c for c, _ in self._rows.values())
+
+
+class Worker:
+    """One daemon thread running ``compute`` on submitted ``Frozen`` inputs; results come back in order."""
+
+    def __init__(self, *, read=_default_read):
+        self._read = read
+        self._in: queue.Queue = queue.Queue()
+        self._out: queue.Queue = queue.Queue()
+        self._thread = threading.Thread(target=self._run, name="recognition-worker", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while True:
+            fz = self._in.get()
+            if fz is None:
+                return
+            try:
+                self._out.put(compute(fz, read=self._read))
+            except Exception as exc:  # noqa: BLE001 -- the loop shows it; the worker stays up
+                self._out.put(Result(fz, f"error:{type(exc).__name__}", (), ()))
+
+    def submit(self, fz: Frozen) -> None:
+        self._in.put(fz)
+
+    def poll(self) -> list:
+        out = []
+        while True:
+            try:
+                out.append(self._out.get_nowait())
+            except queue.Empty:
+                return out
+
+    def wait(self, *, timeout_s: float):
+        try:
+            return self._out.get(timeout=timeout_s)
+        except queue.Empty:
+            return None
+
+    def close(self) -> None:
+        self._in.put(None)
+        self._thread.join(timeout=5.0)
+
+
+__all__ = ["Candidate", "CandidateTable", "Collector", "D5_STILL_M", "D5_STILL_RAD", "Frozen", "Handoff", "Result",
+           "Worker", "base_pose", "commit_check", "compose", "compute", "inverse", "projection_drift", "recheck",
+           "rerun_range", "same_conclusion"]

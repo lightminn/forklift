@@ -1,0 +1,141 @@
+"""Design docs/design/2026-12-04-real-recognition-bc.md 3.3 (and the P8b design 5): the operating path's B and C
+decisions over a still window's frames. The per-frame reads are made by hand here (fast); one test renders."""
+import inspect
+import math
+
+import pytest
+
+from forklift_core.perception import bundled_decision as bd
+
+DEC = {"n_b_frames": 4, "b_cluster_m": 0.05, "b_cluster_deg": 5.0, "b_vote_share": 0.5, "n_c_frames": 6,
+       "c_cluster_m": 0.03, "c_cluster_deg": 3.0, "c_vote_share": 0.6667, "c_spread_lateral_m": 0.010,
+       "c_spread_along_m": 0.015, "c_spread_deg": 1.5, "c_ambiguous_share": 0.3333, "c_search_half_m": 0.10,
+       "c_search_half_deg": 10.0, "range_half_m": 0.15, "range_half_deg": 15.0, "b_distance_min_m": 1.5,
+       "b_distance_max_m": 2.0}
+RNG = bd.Range(1.75, 0.0, 0.0, 0.15, 15.0)  # base frame: the range centre 1.75 m ahead, insertion along +x
+
+
+def _e(x, y=0.0, yaw_deg=0.0, *, ok=True, dist=None, through=True):
+    return bd.Entry(x, y, math.radians(yaw_deg), "confirmed_shape" if ok else "unconfirmed",
+                    () if ok else ("opening_blocked",), through, x if dist is None else dist)
+
+
+def _f(*entries, oversize=()):
+    return bd.FrameRead(tuple(entries), tuple(oversize))
+
+
+# --- B -------------------------------------------------------------------------------------------------------------
+def test_b_one_cluster_with_half_the_votes_is_the_candidate_at_its_median():
+    reads = [_f(_e(1.75)), _f(_e(1.76, 0.01)), _f(_e(1.74, -0.01)), _f()]
+    got = bd.range_stage(reads, RNG, DEC)
+    assert got.status == "candidate" and len(got.clusters) == 1
+    c = got.clusters[0]
+    assert c.votes == 3 and abs(c.x - 1.75) < 1e-9 and abs(c.y) < 1e-9 and c.openings_through
+
+
+def test_b_one_frame_gives_one_cluster_one_vote():
+    reads = [_f(_e(1.75), _e(1.76)), _f(), _f(), _f()]
+    assert bd.range_stage(reads, RNG, DEC).status == "none"
+
+
+def test_b_two_clusters_are_both_shown():
+    reads = [_f(_e(1.75, -0.10), _e(1.75, 0.10))] * 2 + [_f(), _f()]
+    got = bd.range_stage(reads, RNG, DEC)
+    assert got.status == "several" and len(got.clusters) == 2
+
+
+def test_b_out_of_range_unconfirmed_and_wrong_direction_do_not_vote():
+    reads = [_f(_e(1.75, 0.20), _e(1.75, ok=False), _e(1.75, yaw_deg=180.0))] * 4
+    got = bd.range_stage(reads, RNG, DEC)
+    assert got.status == "none"
+    assert got.dropped["outside_range"] == 4 and got.dropped["unconfirmed"] == 4 and got.dropped["face_direction"] == 4
+
+
+def test_b_oversize_inside_the_range_is_unresolved():
+    reads = [_f(_e(1.75), oversize=[bd.Oversize(1.80, 0.05, 0.4)])] + [_f(_e(1.75))] * 3
+    assert bd.range_stage(reads, RNG, DEC).status == "b_unresolved"
+    far = [_f(_e(1.75), oversize=[bd.Oversize(3.0, 1.0, 0.4)])] + [_f(_e(1.75))] * 3
+    assert bd.range_stage(far, RNG, DEC).status == "candidate"
+
+
+def test_b_distance_outside_the_b_cells_gives_no_candidate():
+    reads = [_f(_e(1.62, dist=1.45))] * 4
+    got = bd.range_stage(reads, RNG, DEC)
+    assert got.status == "b_distance_out" and not got.clusters
+
+
+def test_the_range_stage_moves_with_the_correction_not_the_proposals():
+    # the same odom reads, two corrections 5 mm apart: an oversize at the range's edge flips (design 3.3, P2-2)
+    reads = [_f(_e(1.75), oversize=[bd.Oversize(1.75 + 0.148, 0.0, 0.3)])] + [_f(_e(1.75))] * 3
+    assert bd.range_stage(reads, RNG, DEC).status == "b_unresolved"
+    moved = [bd.moved(r, (0.005, 0.0, 0.0)) for r in reads]
+    assert bd.range_stage(moved, RNG, DEC).status == "candidate"
+
+
+# --- C -------------------------------------------------------------------------------------------------------------
+B_FACE = (0.80, 0.0, 0.0)
+WIN = (0.10, 10.0)
+
+
+def test_c_two_thirds_in_one_tight_cluster_is_the_result():
+    reads = [_f(_e(0.80 + 0.002 * k, 0.001 * k)) for k in range(5)] + [_f()]
+    got = bd.c_decide(reads, B_FACE, WIN, DEC)
+    assert got.status == "c_result" and got.votes == 5 and abs(got.face[0] - 0.804) < 1e-9
+
+
+def test_c_outside_the_window_is_ignored():
+    reads = [_f(_e(0.80 + 0.15))] * 6
+    assert bd.c_decide(reads, B_FACE, WIN, DEC).status == "c_unresolved"
+
+
+def test_c_two_in_the_window_in_a_third_of_the_frames_is_ambiguous():
+    two = _f(_e(0.80, -0.06), _e(0.80, 0.06))
+    reads = [two, two, two] + [_f(_e(0.80, -0.06))] * 3
+    assert bd.c_decide(reads, B_FACE, WIN, DEC).status == "c_ambiguous"
+
+
+def test_c_spread_beyond_the_limits_is_unresolved():
+    reads = [_f(_e(0.80, 0.0)), _f(_e(0.80, 0.012)), _f(_e(0.80, 0.024)), _f(_e(0.80, 0.0)), _f(_e(0.80, 0.0)), _f()]
+    assert bd.c_decide(reads, B_FACE, WIN, DEC).status == "c_unresolved"
+
+
+def test_c_range_check_is_the_chosen_face_only():
+    rng = bd.Range(0.85, 0.0, 0.0, 0.15, 15.0)
+    assert bd.range_check_c((0.85, 0.10, 0.0), rng) is None
+    assert bd.range_check_c((0.85, 0.16, 0.0), rng) == "outside_recognition_range"
+    assert bd.range_check_c((0.85, 0.0, math.pi), rng) == "face_direction"
+
+
+# --- frames, centre, signatures -------------------------------------------------------------------------------------
+def test_moved_applies_a_pose_to_faces_and_oversize():
+    r = bd.moved(_f(_e(1.0, 0.0, 0.0), oversize=[bd.Oversize(2.0, 0.0, 0.3)]), (1.0, 2.0, math.pi / 2))
+    e, o = r.entries[0], r.oversize[0]
+    assert (round(e.x, 9), round(e.y, 9), round(e.yaw, 9)) == (1.0, 3.0, round(math.pi / 2, 9))
+    assert (round(o.x, 9), round(o.y, 9)) == (1.0, 4.0)
+    assert e.lens_to_face_m == 1.0  # frame independent
+
+
+def test_pallet_centre_is_half_the_deck_depth_along_the_insertion():
+    assert bd.pallet_centre((1.0, 1.0, math.pi / 2), 0.30) == pytest.approx((1.0, 1.15, math.pi / 2))
+
+
+def test_the_judges_take_no_truth():
+    for fn in (bd.judge_b, bd.judge_c, bd.read_frame, bd.range_stage, bd.c_decide):
+        names = set(inspect.signature(fn).parameters)
+        assert not names & {"truth", "roi", "setup", "placement"}, (fn.__name__, names)
+
+
+def test_judge_b_on_rendered_frames_finds_the_pallet_at_the_nominal_b_distance():
+    from test_bundled_layered_front import _scene, _spec
+
+    spec = _spec()
+    scenes = [_scene(spec, face_x=1.75, y=0.03, yaw_deg=4.0, seed=s) for s in range(3)]
+    dec = dict(DEC, n_b_frames=3)
+    got = bd.judge_b(scenes, spec, RNG, dec)
+    assert got.status == "candidate", got
+    c = got.clusters[0]
+    assert abs(c.x - 1.75) < 0.02 and abs(c.y - 0.03) < 0.02 and abs(math.degrees(c.yaw) - 4.0) < 2.0
+    assert c.openings_through
+    res = bd.judge_c([_scene(spec, face_x=0.80, y=0.01, seed=s) for s in range(3)], spec, (0.80, 0.0, 0.0), WIN,
+                     dict(DEC, n_c_frames=3), b_openings_through=True)
+    assert res.status == "c_result" and abs(res.face[0] - 0.80) < 0.01
