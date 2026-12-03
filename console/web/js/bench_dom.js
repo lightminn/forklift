@@ -555,6 +555,7 @@ function renderResult(m) {
     v.heat ? row(T.heatRow, heatLine(v.heat)) : null,
     v.speed ? row(T.speed.result, speedResultLine(v.speed) ?? "—") : null,
     v.home ? row(T.home.result, homeResultLine(v.home) ?? "—") : null,
+    v.home ? row(T.home.resultHelpRow, T.home.resultHelp) : null, // the judgement's limit (lead 2026-12-03)
     v.memo ? row(T.memoRow, v.memo) : null,
     v.currentLimitedS !== null ? row(T.hold.ilimRow, `${v.currentLimitedS.toFixed(2)} s`) : null,
     v.heldS !== null ? row(T.hold.heldRow, `${v.heldS.toFixed(2)} s`) : null,

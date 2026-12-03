@@ -1119,6 +1119,8 @@ test("a homing goes out with only the settings typed and never as a duty run", a
   assert.deepEqual(runFields({ ...base, home_slow_ratio: "1" }).problems, ["home_slow_ratio"]);
   assert.deepEqual(runFields({ ...base, home_slow_ratio: "0" }).problems, ["home_slow_ratio"]);
   assert.equal(HOME_DEFAULTS.slow_ratio, "0.2");
+  // the result's help says a hand slowing the lift reads as a bottom (lead 2026-12-03)
+  assert.match(BENCH_TEXT.home.resultHelp, /손으로 잡아.*바닥으로 읽음/);
   assert.deepEqual(runFields({ ...base, home_bottom_a: "x" }).problems, ["home_bottom_a"]);
   // a homing picked where it cannot run never goes out as a duty run with an old duty (Codex home design P2)
   assert.ok(runFields({ ...base, axis: "M" }).problems.includes("home_not_open"));
