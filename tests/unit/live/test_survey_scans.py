@@ -49,7 +49,9 @@ def test_the_supplement_continues_the_same_feed(tmp_path, frames):
     whole = ss.scan_summary([_survey(tmp_path / "a.jsonl", frames)], CFG)
     split = ss.scan_summary([_survey(tmp_path / "m.jsonl", frames[:10]), _survey(tmp_path / "s.jsonl", frames[10:])],
                             CFG)
-    assert split == whole  # one feed: the supplement's frames are not a new stream's first frames
+    # one feed: the supplement's frames are not a new stream's first frames (the window counts are per record)
+    assert {**split, "slam_input_in_window": None} == {**whole, "slam_input_in_window": None}
+    assert len(split["slam_input_in_window"]) == 2
 
 
 def test_a_broken_frame_is_counted_not_fatal(tmp_path, frames):

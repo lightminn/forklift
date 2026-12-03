@@ -141,8 +141,9 @@ def scan_summary(records, lidar_cfg) -> dict:
     recv_gaps = sum(window_gaps(s, e, r, SCAN_GAP_NS) for s, e, r, _ in windows.values())
     # the scans SLAM takes inside their record's window (the bridge records from its start: frames before the button
     # are no survey -- Codex code re-review 4 P2)
-    in_window = sum(sum(1 for r in ok if s is not None and e is not None and s <= r <= e)
-                    for s, e, _, ok in windows.values())
+    # per record (the main drive's start fit and marks never rest on the supplement's scans -- re-review 5 P2)
+    in_window = [sum(1 for r in ok if s is not None and e is not None and s <= r <= e)
+                 for s, e, _, ok in (windows[n] for n in sorted(windows))]
     return {"kind": SUMMARY, "frames": frames, "accepted": feed.accepted, "refused": dict(sorted(feed.refused.items())),
             "generations": feed.generation, "generation_why": list(feed.generation_why), "id_gaps": feed.id_gaps,
             "recv_gaps": recv_gaps, "synthetic_frames": feed.synthetic_frames,
