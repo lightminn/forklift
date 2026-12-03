@@ -116,12 +116,18 @@ def _floor_depth(height, pitch_deg, *, noise=0.0, seed=0, scale=0.001):
     return out
 
 
+FRAME = {"rear_axle_offset_m": 0.34, "base_z_m": 0.06}  # base_link: 0.34 m ahead of the rear axle, 0.06 m up
+
+
 def test_camera_mount_from_a_floor():
     frames = [_floor_depth(0.30, 20.0, seed=i) for i in range(15)]
-    res = cal.camera_mount(frames, INTR, depth_scale=0.001, xy=(0.10, 0.0), yaw_deg=0.0, nominal_pitch_deg=15.0)
+    res = cal.camera_mount(frames, INTR, depth_scale=0.001, xy=(0.10, 0.0), yaw_deg=0.0, nominal_pitch_deg=15.0,
+                           **FRAME)
     m = np.array(res.base_from_optical).reshape(4, 4)
-    assert m[2, 3] == pytest.approx(0.30, abs=0.003)
-    assert (m[0, 3], m[1, 3]) == (0.10, 0.0)
+    assert res.height_m == pytest.approx(0.30, abs=0.003)  # above the floor
+    # base_link <- optical: the taped rear-axle x moved to base_link, the floor height less base_link's own
+    assert m[2, 3] == pytest.approx(0.30 - 0.06, abs=0.003)
+    assert (m[0, 3], m[1, 3]) == pytest.approx((0.10 - 0.34, 0.0))
     # the optical axis points forward and 20 deg down in the base frame
     z_opt_in_base = m[:3, :3] @ np.array([0.0, 0.0, 1.0])
     assert z_opt_in_base[2] == pytest.approx(-math.sin(math.radians(20.0)), abs=0.005)
@@ -132,7 +138,7 @@ def test_camera_mount_from_a_floor():
 
 
 def test_camera_mount_refusals():
-    kw = {"depth_scale": 0.001, "xy": (0.1, 0.0), "yaw_deg": 0.0, "nominal_pitch_deg": 20.0}
+    kw = {"depth_scale": 0.001, "xy": (0.1, 0.0), "yaw_deg": 0.0, "nominal_pitch_deg": 20.0, **FRAME}
     with pytest.raises(CalibrationRefused) as e:
         cal.camera_mount([_floor_depth(0.30, 20.0, noise=0.03, seed=i) for i in range(15)], INTR, **kw)
     assert e.value.code == "floor_not_flat"
@@ -146,3 +152,24 @@ def test_camera_mount_refusals():
     with pytest.raises(CalibrationRefused) as e:  # looking at a wall, not a floor: normal far from up
         cal.camera_mount([_floor_depth(0.30, 80.0)] * 15, INTR, **kw)
     assert e.value.code in ("floor_normal_off", "floor_too_few_pixels")
+
+
+def test_camera_mount_at_the_shipped_resolution_fits_in_little_memory():
+    """640 x 480 Z16 (config/real/depth.yaml): the plane fit must not build an N x N matrix (78 GiB at this size)."""
+    import tracemalloc
+
+    h, w = 480, 640
+    intr = {"width": w, "height": h, "fx": 380.0, "fy": 380.0, "ppx": 320.0, "ppy": 240.0, "coeffs": [0.0] * 5}
+    n = _rot_x(math.radians(20.0)) @ np.array([0.0, -1.0, 0.0])
+    vv, uu = np.mgrid[0:h, 0:w]
+    rays = np.stack([(uu - 320.0) / 380.0, (vv - 240.0) / 380.0, np.ones((h, w))], axis=-1)
+    denom = -(rays @ n)
+    z = np.where(denom > 1e-6, 0.30 / np.maximum(denom, 1e-6), 0.0)
+    depth = np.clip(np.round(z / 0.001), 0, 65535).astype(np.uint16)
+    tracemalloc.start()
+    res = cal.camera_mount([depth] * 2, intr, depth_scale=0.001, xy=(0.0, 0.0), yaw_deg=0.0, nominal_pitch_deg=20.0,
+                           **FRAME)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert res.height_m == pytest.approx(0.30, abs=0.002)
+    assert peak < 200 * 2**20

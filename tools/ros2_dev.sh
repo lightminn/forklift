@@ -142,6 +142,24 @@ if [[ -n "${FORKLIFT_DOCKER_NAME:-}" ]]; then
     docker_args+=(--name "${FORKLIFT_DOCKER_NAME}")  # so a caller can stop the container by name (tools/hwday)
 fi
 
+# The D435i device lock (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.1): the host's lock folder at the path
+# sensors/device_lock.py reads, with its .host marker (machine id / boot id, written here when absent, as the host's
+# first entry point would) passed as FORKLIFT_HOST_ID -- a container process then locks the host's own file, and one
+# given another folder or id is refused (camera_lock_dir_unbound). FORKLIFT_LOCK_RUN_ROOT only moves /run/user in tests.
+lock_run_root="${FORKLIFT_LOCK_RUN_ROOT:-/run/user}"
+if [[ -d "${lock_run_root}/${host_uid}" ]]; then
+    lock_dir="${lock_run_root}/${host_uid}/forklift-locks"
+    mkdir -p -m 700 "${lock_dir}"
+    this_host="$(cat /etc/machine-id 2>/dev/null || echo unknown)/$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown)"
+    if [[ ! -e "${lock_dir}/.host" ]]; then
+        (umask 077 && set -o noclobber && printf '%s' "${this_host}" > "${lock_dir}/.host") 2>/dev/null || true
+    fi
+    docker_args+=(
+        --mount "type=bind,src=${lock_dir},dst=/run/user/${host_uid}/forklift-locks"
+        --env "FORKLIFT_HOST_ID=$(cat "${lock_dir}/.host")"
+    )
+fi
+
 if [[ -t 0 && -t 1 ]]; then
     docker_args+=(--tty)
 fi

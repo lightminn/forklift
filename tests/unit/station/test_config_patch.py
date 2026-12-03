@@ -196,3 +196,28 @@ def test_the_file_mode_is_kept(vehicle):
     os.chmod(vehicle, 0o640)
     patch_config(vehicle, {("wheel_radius", "left"): 0.0635})
     assert (vehicle.stat().st_mode & 0o777) == 0o640
+
+
+def test_mapping_keys_are_compared_with_their_types():
+    """Codex round 1 P3: ``False`` and ``0`` hash alike, so a dict lookup alone took one for the other."""
+    assert not cp.strict_equal({False: "x"}, {0: "x"})
+    assert not cp.strict_equal({1: "x"}, {1.0: "x"})
+    assert cp.strict_equal({"a": 1}, {"a": 1})
+
+
+@pytest.mark.parametrize("value", [1e-6, 1e-12, 2.5e20, -3e-7, 0.1, 1.0])
+def test_small_and_large_floats_stay_floats(tmp_path, value):
+    f = tmp_path / "c.yaml"
+    f.write_text("a: 0.0\nb: [0.0, 0.0]\n", encoding="utf-8")
+    patch_config(f, {("a",): value, ("b",): [value, 0.5]})
+    assert _load(f) == {"a": value, "b": [value, 0.5]}
+
+
+def test_the_result_carries_the_bytes_it_replaced(vehicle):
+    import hashlib
+
+    before = vehicle.read_bytes()
+    res = patch_config(vehicle, {("wheel_radius", "left"): 0.0635})
+    assert res.before == before and res.after == vehicle.read_bytes()
+    assert res.before_sha256 == hashlib.sha256(before).hexdigest()
+    assert res.after_sha256 == hashlib.sha256(res.after).hexdigest()

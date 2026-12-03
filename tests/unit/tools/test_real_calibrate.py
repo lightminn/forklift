@@ -107,12 +107,14 @@ def test_lidar_mount_writes_scan_yaw(cfg):
     assert mount["yaw_deg"] == pytest.approx(5.0, abs=1e-6)
 
 
-def _write_record(path, trial, *, synthetic=None, vehicle_sha="v" * 64, marks=True):
-    rows = [{"t": "header", "synthetic": synthetic, "config": {"vehicle": {"sha256": vehicle_sha}}}]
+def _write_record(path, trial, *, synthetic=None, vehicle_sha="v" * 64, marks=True, footer=None, tag=0):
+    rows = [{"t": "header", "synthetic": synthetic, "config": {"vehicle": {"sha256": vehicle_sha}}, "tag": tag}]
     rows += [{"t": "state", **s} for s in trial.states]
     if marks:
         rows += [{"t": "marker", "host_ns": trial.start_ns, "index": 1, "label": ""},
                  {"t": "marker", "host_ns": trial.end_ns, "index": 2, "label": ""}]
+    if footer is not False:
+        rows.append({"t": "footer", "dropped": 0, "write_errors": 0, **(footer or {})})
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
     return path
 
@@ -132,7 +134,7 @@ def _measure_cpr(vehicle: Path, form: str):
 def test_wheel_radius_from_record_files(cfg, tmp_path, form):
     _measure_cpr(cfg.vehicle, form)
     vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
-    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha=vsha) for i in range(3)]
+    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha=vsha, tag=i) for i in range(3)]
     old_id = rc.load_real_vehicle(cfg.vehicle).calibration_id
     out = rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs],
                               vehicle_at_record=cfg.vehicle)
@@ -144,7 +146,7 @@ def test_wheel_radius_from_record_files(cfg, tmp_path, form):
 
 def test_wheel_radius_needs_measured_counts(cfg, tmp_path):
     vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()  # shipped: counts estimated (until S2)
-    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha=vsha) for i in range(3)]
+    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha=vsha, tag=i) for i in range(3)]
     with pytest.raises(CalibrationRefused) as e:
         rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=cfg.vehicle)
     assert e.value.code == "cpr_not_measured"
@@ -154,8 +156,8 @@ def test_wheel_radius_needs_measured_counts(cfg, tmp_path):
 def test_wheel_radius_refuses_a_record_that_is_not_plainly_real(cfg, tmp_path, synthetic):
     _measure_cpr(cfg.vehicle, "direct")
     vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
-    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha=vsha, synthetic=synthetic if i == 0 else None)
-            for i in range(3)]
+    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha=vsha, synthetic=synthetic if i == 0 else None,
+                          tag=i) for i in range(3)]
     with pytest.raises(CalibrationRefused) as e:
         rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=cfg.vehicle)
     assert e.value.code == "record_not_real"
@@ -163,7 +165,7 @@ def test_wheel_radius_refuses_a_record_that_is_not_plainly_real(cfg, tmp_path, s
 
 def test_wheel_radius_refuses_another_vehicle_file(cfg, tmp_path):
     _measure_cpr(cfg.vehicle, "direct")
-    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha="0" * 64) for i in range(3)]
+    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha="0" * 64, tag=i) for i in range(3)]
     with pytest.raises(CalibrationRefused) as e:
         rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=cfg.vehicle)
     assert e.value.code == "vehicle_not_the_recorded_one"
@@ -192,3 +194,111 @@ def test_check_exit_codes(cfg):
     other = rc.run_check(cfg, samples=_accel(g, n=300), frames=[_floor_depth(0.30, 20.0)] * 3, intr=INTR,
                          depth_scale=0.001, serial="OTHER")
     assert other.code == 3
+
+
+def _wheel_ready(cfg, tmp_path, **kw):
+    _measure_cpr(cfg.vehicle, "direct")
+    vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
+    return [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha=vsha, tag=i, **(kw if i == 0 else {}))
+            for i in range(3)]
+
+
+@pytest.mark.parametrize(("footer", "code"), [(False, "record_unclosed"), ({"dropped": 1}, "record_lossy"),
+                                              ({"write_errors": 2}, "record_lossy")])
+def test_wheel_radius_needs_a_clean_footer(cfg, tmp_path, footer, code):
+    recs = _wheel_ready(cfg, tmp_path, footer=footer)
+    with pytest.raises(CalibrationRefused) as e:
+        rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=cfg.vehicle)
+    assert e.value.code == code
+
+
+def test_the_same_record_under_three_names_is_one_run(cfg, tmp_path):
+    [r0, _r1, _r2] = _wheel_ready(cfg, tmp_path)
+    copies = [r0] + [shutil.copyfile(r0, tmp_path / f"copy{i}.jsonl") for i in range(2)]
+    with pytest.raises(CalibrationRefused) as e:
+        rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in copies],
+                            vehicle_at_record=cfg.vehicle)
+    assert e.value.code == "duplicate_segment"
+
+
+def _frame_of(cfg):
+    from forklift_core.live.real_depth import base_z_from_urdf
+    from forklift_core.live.real_run import chassis_reference
+    from forklift_core.plant.real_vehicle import chassis_model_path
+
+    urdf = chassis_model_path(cfg.vehicle).parent / "forklift.urdf"
+    return chassis_reference(urdf)[1], base_z_from_urdf(urdf)
+
+
+def test_camera_mount_stores_base_link_from_the_taped_rear_axle_position(cfg):
+    out = rc.run_camera_mount(cfg, frames=[_floor_depth(0.30, 20.0, seed=i) for i in range(15)], intr=INTR,
+                              depth_scale=0.001, serial="SN9", xy=(0.10, 0.02), yaw_deg=0.0, nominal_pitch_deg=20.0,
+                              rides_lift=False, lift_at_bottom=False)
+    offset, base_z = _frame_of(cfg)
+    assert offset > 0.2 and 0.0 <= base_z < 0.3  # the shipped chassis model: base_link ahead of the rear axle
+    m = np.array(_load(cfg.depth)["mount"]["base_from_optical"]).reshape(4, 4)
+    assert m[0, 3] == pytest.approx(0.10 - offset, abs=1e-6) and m[1, 3] == pytest.approx(0.02, abs=1e-6)
+    assert m[2, 3] == pytest.approx(0.30 - base_z, abs=0.003)
+    rec = _record_of(cfg, {"source": f"real_calibrate:camera-mount:{out.sha12}"})
+    assert rec["frame"]["rear_axle_offset_m"] == pytest.approx(offset)
+    assert rec["frame"]["base_z_m"] == pytest.approx(base_z) and len(rec["frame"]["urdf_sha256"]) == 64
+
+
+def _mounted_and_level(cfg):
+    rc.run_camera_mount(cfg, frames=[_floor_depth(0.30, 20.0, seed=i) for i in range(15)], intr=INTR,
+                        depth_scale=0.001, serial="SN9", xy=(0.1, 0.0), yaw_deg=0.0, nominal_pitch_deg=20.0,
+                        rides_lift=False, lift_at_bottom=False)
+    g = np.array([0.0, -math.cos(math.radians(20)), -math.sin(math.radians(20))])
+    rc.run_imu_level(cfg, samples=_accel(g), serial="SN9", deck_level_deg=0.1)
+    return g
+
+
+@pytest.mark.parametrize("bad", ["zero", "nan", "half"])
+def test_check_with_a_broken_accel_sample_is_unknown(cfg, bad):
+    g = _mounted_and_level(cfg)
+    a = np.array(_accel(g, n=300))
+    a[17] = {"zero": [0.0, 0.0, 0.0], "nan": [np.nan, 0.0, 0.0], "half": a[17] * 0.5}[bad]
+    out = rc.run_check(cfg, samples=a, frames=[_floor_depth(0.30, 20.0)] * 3, intr=INTR, depth_scale=0.001,
+                       serial="SN9")
+    assert out.code == 3
+
+
+def test_invalidate_mount_refuses_another_camera_than_the_mount_record(cfg):
+    _mounted_and_level(cfg)
+    before = cfg.depth.read_bytes()
+    with pytest.raises(CalibrationRefused) as e:
+        rc.run_invalidate_mount(cfg, serial="OTHER")
+    assert e.value.code == "mount_other_device"
+    assert cfg.depth.read_bytes() == before
+    rc.run_invalidate_mount(cfg, serial="SN9")
+    assert _load(cfg.depth)["mount"]["record"] == {"serial": None, "sha12": None}
+
+
+def test_a_report_failure_after_the_write_is_told_apart(cfg, monkeypatch, capsys):
+    def boom(*a, **k):
+        raise OSError("s10 unreadable")
+
+    monkeypatch.setattr(rc, "invalidated_by", boom)
+    out = rc.run_camera_mount(cfg, frames=[_floor_depth(0.30, 20.0, seed=i) for i in range(15)], intr=INTR,
+                              depth_scale=0.001, serial="SN9", xy=(0.1, 0.0), yaw_deg=0.0, nominal_pitch_deg=20.0,
+                              rides_lift=False, lift_at_bottom=False)
+    assert out.status == "written" and "s10 unreadable" in out.report_error
+    assert _load(cfg.depth)["mount"]["record"]["sha12"] == out.sha12
+    assert rc._print_outcome(out) == 5
+    assert "written" in capsys.readouterr().out
+
+
+def test_voids_are_computed_from_the_bytes_replaced(cfg, monkeypatch):
+    """The S10 lines name items bound to the hash of the bytes the write replaced, read under the file lock."""
+    seen = {}
+
+    def spy(kind, *, old_sha, new_sha, **kw):
+        seen.update(kind=kind, old=old_sha, new=new_sha)
+        return []
+
+    before = hashlib.sha256(cfg.lidar.read_bytes()).hexdigest()
+    monkeypatch.setattr(rc, "invalidated_by", spy)
+    rc.run_lidar_mount(cfg, scans=[_wall_scan(-5.0, 1.5, seed=i) for i in range(3)], xyz=(0.2, 0.0, 0.25),
+                       tape_yaw_deg=4.0, wall_side="front", wall_dist_m=(1.0, 1.0), corner_span_m=0.4,
+                       wall_sector_deg=(-35.0, 25.0))
+    assert seen == {"kind": "lidar", "old": before, "new": hashlib.sha256(cfg.lidar.read_bytes()).hexdigest()}

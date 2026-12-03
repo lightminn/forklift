@@ -202,3 +202,46 @@ def test_a_survey_socket_that_is_not_a_plain_new_name_is_refused(tmp_path, bad):
 def test_without_a_survey_socket_one_adapter_only(tmp_path):
     cmd = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s")).stdout.splitlines()[-1]
     assert cmd.count("real_scan_adapter.py") == 1
+
+
+# --- the D435i lock folder shared with the host (P3 design 2.1; Codex 5a round 1 P2-3) --------------------------------
+def test_the_launcher_binds_the_hosts_lock_folder_and_passes_its_marker(tmp_path, monkeypatch):
+    run_root = tmp_path / "run-user"
+    uid = os.getuid()
+    (run_root / str(uid)).mkdir(parents=True)
+    res = run_launcher(tmp_path, "true", env={"FORKLIFT_LOCK_RUN_ROOT": str(run_root)})
+    assert res.returncode == 0, res.stderr
+    argv = res.stdout.splitlines()
+    lock_dir = run_root / str(uid) / "forklift-locks"
+    marker = (lock_dir / ".host").read_text()
+    # the container sees the folder at the path its lock function reads, and the marker's value to check it against
+    assert f"type=bind,src={lock_dir},dst=/run/user/{uid}/forklift-locks" in argv
+    assert f"FORKLIFT_HOST_ID={marker}" in argv
+
+    # the python side: a container process given that folder and that id locks the host's file
+    from forklift_core.sensors import device_lock as dl
+
+    monkeypatch.setattr(dl, "RUN_USER_ROOT", str(run_root))
+    monkeypatch.setattr(dl, "host_id", lambda: marker)  # this host wrote it
+    host = dl.DeviceLock("SN5").acquire()
+    try:
+        monkeypatch.setattr(dl, "in_container", lambda: True)
+        monkeypatch.setenv("FORKLIFT_HOST_ID", marker)
+        with pytest.raises(dl.CameraBusy):
+            dl.DeviceLock("SN5").acquire()
+        monkeypatch.setenv("FORKLIFT_HOST_ID", "another/host")
+        with pytest.raises(dl.CameraLockRefused) as e:
+            dl.DeviceLock("SN6").acquire()
+        assert e.value.code == "camera_lock_dir_unbound"
+    finally:
+        host.release()
+
+
+def test_an_existing_marker_from_this_host_is_kept(tmp_path):
+    run_root = tmp_path / "run-user"
+    lock_dir = run_root / str(os.getuid()) / "forklift-locks"
+    lock_dir.mkdir(parents=True)
+    run_launcher(tmp_path, "true", env={"FORKLIFT_LOCK_RUN_ROOT": str(run_root)})
+    first = (lock_dir / ".host").read_text()
+    argv = run_launcher(tmp_path, "true", env={"FORKLIFT_LOCK_RUN_ROOT": str(run_root)}).stdout.splitlines()
+    assert (lock_dir / ".host").read_text() == first and f"FORKLIFT_HOST_ID={first}" in argv

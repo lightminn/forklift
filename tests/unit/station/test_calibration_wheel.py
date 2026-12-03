@@ -104,3 +104,39 @@ def test_spread_over_one_percent_is_refused():
     with pytest.raises(CalibrationRefused) as e:
         cal.wheel_radius(runs, **KW)
     assert e.value.code == "spread"
+
+
+def test_a_gap_in_mcu_time_inside_the_run_is_refused():
+    t = _trial()
+    del t.states[200:230]  # 0.6 s of STATE missing in the middle of the move
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([t, _trial(record="r2"), _trial(record="r3")], **KW)
+    assert e.value.code == "mcu_gap"
+
+
+def test_four_state_rows_round_the_markers_are_not_a_run():
+    """Codex round 1 P2-8: two rows at each marker and nothing between passed as a still, straight run."""
+    t = _trial()
+    near = [s for s in t.states if abs(s["host_ns"] - t.start_ns) <= 0.02e9 or abs(s["host_ns"] - t.end_ns) <= 0.02e9]
+    thin = cal.WheelTrial(record="thin", states=near, start_ns=t.start_ns, end_ns=t.end_ns, distance_m=2.0)
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([thin, _trial(record="r2"), _trial(record="r3")], **KW)
+    assert e.value.code == "marker_not_stopped"
+
+
+def test_a_marker_needs_still_rows_on_both_sides():
+    t = _trial()
+    kept = [s for s in t.states if not (t.start_ns < s["host_ns"] <= t.start_ns + 0.5e9)]
+    one_side = cal.WheelTrial(record="one", states=kept, start_ns=t.start_ns, end_ns=t.end_ns, distance_m=2.0)
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([one_side, _trial(record="r2"), _trial(record="r3")], **KW)
+    assert e.value.code == "marker_not_stopped"
+
+
+def test_left_right_ratio_far_from_one_is_refused_even_when_every_run_agrees():
+    """A slip repeated on one side in every run is not caught by the runs' median: the same tyre on both sides
+    rolls within 3 %, so more points at slip or a wrong tyre."""
+    radii = (0.0635, 0.0635 * 1.05)
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([_trial(record=f"r{i}", radii=radii) for i in range(3)], **KW)
+    assert e.value.code == "left_right_ratio"

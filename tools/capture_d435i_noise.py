@@ -90,26 +90,20 @@ def capture(args, rs=None) -> None:
         raise RuntimeError("no RealSense device found")
     serial = str(devices[0].get_info(rs.camera_info.serial_number))
     lock = DeviceLock(serial).acquire()
-    started = False
+    quiet = True  # nothing streams: released exactly then, a stop that raised keeps it until the process ends
     try:
         pipeline, config = rs.pipeline(), rs.config()
         config.enable_device(serial)
         config.enable_stream(rs.stream.depth, args.width, args.height, rs.format.z16, args.fps)
+        quiet = False
         try:
-            profile = pipeline.start(config)
-        except BaseException:
-            try:
-                pipeline.stop()  # a start that raised may have begun streaming
-            except RuntimeError:
-                pass
-            raise
-        started = True
-        frames, device = _capture_on(rs, pipeline, profile, args)
-    except BaseException:
-        if not started:
+            frames, device = _capture_on(rs, pipeline.start(config), pipeline, args)
+        finally:
+            pipeline.stop()  # also after a start that raised: it may have begun streaming
+            quiet = True
+    finally:
+        if quiet:
             lock.release()
-        raise
-    lock.release()
     roi = None if args.roi is None else [int(v) for v in args.roi.split(",")]
     setup = {"label": args.label, "distance_m": args.distance_m, "distance_method": args.distance_method,
              "surface": args.surface, "reference_flat": args.reference_flat, "roi": roi, "notes": args.notes}
@@ -117,40 +111,36 @@ def capture(args, rs=None) -> None:
     print(json.dumps({"saved": str(args.out / args.label), **frame_report(frames)}))
 
 
-def _capture_on(rs, pipeline, profile, args):
-    """The frames and the device record from a started pipeline; the pipeline is stopped on the way out (a stop that
-    fails raises, and the caller keeps the device lock)."""
-    try:
-        dev = profile.get_device()
-        sensor = dev.first_depth_sensor()
-        for name, value in (("visual_preset", args.preset), ("enable_auto_exposure", args.auto_exposure),
-                            ("exposure", args.exposure), ("emitter_enabled", args.emitter),
-                            ("laser_power", args.laser_power)):
-            if value is not None:
-                sensor.set_option(getattr(rs.option, name), value)
-        end = time.monotonic() + args.warmup_s
-        while time.monotonic() < end:
-            pipeline.wait_for_frames()
-        frames = []
-        for _ in range(args.frames):
-            depth = pipeline.wait_for_frames().get_depth_frame()
-            frames.append(Frame(np.asanyarray(depth.get_data()).copy(), int(depth.get_frame_number()),
-                                float(depth.get_timestamp()), str(depth.get_frame_timestamp_domain())))
-        intr = profile.get_stream(rs.stream.depth).as_video_stream_profile().get_intrinsics()
-        options = {name: float(sensor.get_option(getattr(rs.option, name))) for name in OPTIONS
-                   if sensor.supports(getattr(rs.option, name))}
-        device = {
-            "name": dev.get_info(rs.camera_info.name),
-            "serial_sha256": hashlib.sha256(dev.get_info(rs.camera_info.serial_number).encode()).hexdigest(),
-            "firmware": dev.get_info(rs.camera_info.firmware_version), "sdk": rs.__version__,
-            "depth_scale_m": float(sensor.get_depth_scale()),
-            "stream": {"width": args.width, "height": args.height, "fps": args.fps, "format": "z16"},
-            "intrinsics": {"fx": intr.fx, "fy": intr.fy, "ppx": intr.ppx, "ppy": intr.ppy, "model": str(intr.model),
-                           "coeffs": list(intr.coeffs)},
-            "options": options, "aligned_to_color": False, "post_processing": [],
-        }
-    finally:
-        pipeline.stop()
+def _capture_on(rs, profile, pipeline, args):
+    """The frames and the device record from a started pipeline (the caller stops it)."""
+    dev = profile.get_device()
+    sensor = dev.first_depth_sensor()
+    for name, value in (("visual_preset", args.preset), ("enable_auto_exposure", args.auto_exposure),
+                        ("exposure", args.exposure), ("emitter_enabled", args.emitter),
+                        ("laser_power", args.laser_power)):
+        if value is not None:
+            sensor.set_option(getattr(rs.option, name), value)
+    end = time.monotonic() + args.warmup_s
+    while time.monotonic() < end:
+        pipeline.wait_for_frames()
+    frames = []
+    for _ in range(args.frames):
+        depth = pipeline.wait_for_frames().get_depth_frame()
+        frames.append(Frame(np.asanyarray(depth.get_data()).copy(), int(depth.get_frame_number()),
+                            float(depth.get_timestamp()), str(depth.get_frame_timestamp_domain())))
+    intr = profile.get_stream(rs.stream.depth).as_video_stream_profile().get_intrinsics()
+    options = {name: float(sensor.get_option(getattr(rs.option, name))) for name in OPTIONS
+               if sensor.supports(getattr(rs.option, name))}
+    device = {
+        "name": dev.get_info(rs.camera_info.name),
+        "serial_sha256": hashlib.sha256(dev.get_info(rs.camera_info.serial_number).encode()).hexdigest(),
+        "firmware": dev.get_info(rs.camera_info.firmware_version), "sdk": rs.__version__,
+        "depth_scale_m": float(sensor.get_depth_scale()),
+        "stream": {"width": args.width, "height": args.height, "fps": args.fps, "format": "z16"},
+        "intrinsics": {"fx": intr.fx, "fy": intr.fy, "ppx": intr.ppx, "ppy": intr.ppy, "model": str(intr.model),
+                       "coeffs": list(intr.coeffs)},
+        "options": options, "aligned_to_color": False, "post_processing": [],
+    }
     return frames, device
 
 

@@ -57,3 +57,18 @@ def test_watch_and_depth_changes_name_their_consumers():
     assert any(line.startswith("C14 jetson_load") for line in lines)
     lines = invalidated_by("depth", old_sha=OLD, new_sha=NEW, s10=rec)
     assert any("imu-level" in line for line in lines)
+
+
+def test_an_item_without_a_judgement_is_not_voided():
+    rec = _record(scan_load={"status": None, "binds": {"lidar_sha256": OLD}})
+    lines = invalidated_by("lidar", old_sha=OLD, new_sha=NEW, s10=rec)
+    assert not any("scan_load" in line for line in lines)
+
+
+def test_the_map_line_names_the_old_binding():
+    """Every survey map whose report names the old lidar hash fails check_site:lidar; the line says which binding."""
+    lines = invalidated_by("lidar", old_sha=OLD, new_sha=NEW, s10=_record())
+    assert any("survey map" in line and OLD[:12] in line for line in lines)
+    lines = invalidated_by("vehicle", old_sha=OLD, new_sha=NEW, s10=_record(), old_calibration_id="cal1",
+                           new_calibration_id="cal2")
+    assert any("survey map" in line and "cal1" in line for line in lines)

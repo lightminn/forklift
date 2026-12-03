@@ -137,8 +137,8 @@ def lidar_mount_yaw(scans, *, wall_side: str, wall_dist_m, corner_span_m: float,
 # --- camera-mount ---------------------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class CameraMountResult:
-    base_from_optical: tuple[float, ...]  # 4 x 4 row-major
-    height_m: float
+    base_from_optical: tuple[float, ...]  # 4 x 4 row-major, base_link <- optical
+    height_m: float                       # the optical centre above the floor
     pitch_deg: float
     roll_deg: float
     rms_m: float
@@ -174,18 +174,21 @@ def _floor_plane(depth, intr, depth_scale):
     x, y = _undistort(x, y, intr.get("coeffs") or [])
     p = np.stack([x * z, y * z, z], axis=1)
     c = p.mean(axis=0)
-    _u, _s, vt = np.linalg.svd(p - c)
-    n = vt[2]
+    q = p - c
+    _w, vecs = np.linalg.eigh(q.T @ q)  # 3 x 3 scatter: the smallest eigenvector is the normal (no N x N matrix)
+    n = vecs[:, 0]
     if n @ c > 0:
         n = -n  # the floor's up normal points back towards the camera
     rms = float(np.sqrt(np.mean(((p - c) @ n) ** 2)))
     return n, float(-(n @ c)), rms, frac
 
 
-def camera_mount(frames, intr, *, depth_scale: float, xy, yaw_deg: float,
+def camera_mount(frames, intr, *, depth_scale: float, xy, yaw_deg: float, rear_axle_offset_m: float, base_z_m: float,
                  nominal_pitch_deg: float = 0.0) -> CameraMountResult:
     """``frames``: Z16 arrays of the empty floor in front of the truck; ``nominal_pitch_deg``: the mount's expected
-    downward pitch (the floor normal must lie within 15 deg of the up direction it implies)."""
+    downward pitch (the floor normal must lie within 15 deg of the up direction it implies). ``xy`` is taped in the
+    rear-axle frame; the stored transform is base_link <- optical, so x moves by ``rear_axle_offset_m`` (base_link
+    that far ahead of the rear axle) and z is the floor height less ``base_z_m`` (floor to base_link's origin)."""
     if len(frames) == 0:
         raise CalibrationRefused("no_frames")
     p0 = math.radians(nominal_pitch_deg)
@@ -221,7 +224,7 @@ def camera_mount(frames, intr, *, depth_scale: float, xy, yaw_deg: float,
     rot = np.stack([xb, yb, n])  # base <- optical: rows are the base axes in optical coordinates
     m = np.eye(4)
     m[:3, :3] = rot
-    m[:3, 3] = (float(xy[0]), float(xy[1]), height)
+    m[:3, 3] = (float(xy[0]) - abs(float(rear_axle_offset_m)), float(xy[1]), height - float(base_z_m))
     return CameraMountResult(tuple(float(x) for x in m.reshape(-1)), height, float(np.mean(pitches)),
                              float(np.mean(rolls)), float(max(rmss)), float(min(fracs)))
 
@@ -242,6 +245,9 @@ WHEEL_MIN_DISTANCE_M = 2.0
 WHEEL_STILL_S = 0.5           # both wheels unchanged this long either side of a marker
 WHEEL_STEER_MAX_DEG = 1.0
 WHEEL_SLIP_MAX = 0.01         # a run's left/right revolution ratio against the runs' median
+WHEEL_LR_MAX = 0.03           # the two radii: the same tyre on both sides rolls within this (more: slip, wrong tyre)
+WHEEL_MCU_GAP_MAX_S = 0.25    # consecutive STATE rows further apart in MCU time: the run is not continuous
+WHEEL_STILL_ROWS = 3          # STATE rows needed on each side of a marker inside WHEEL_STILL_S
 WHEEL_SPREAD_MAX = 0.01
 WHEEL_TRIALS = 3
 
@@ -269,9 +275,11 @@ def _count_delta(newer: int, older: int) -> int:
 
 
 def _stopped_counts(states, t_ns):
-    """Both wheels' counts at a marker taken at a stop: every STATE within WHEEL_STILL_S of it unchanged."""
+    """Both wheels' counts at a marker taken at a stop: every STATE within WHEEL_STILL_S of it unchanged, with at
+    least WHEEL_STILL_ROWS rows on each side of it."""
     near = [s for s in states if abs(s["host_ns"] - t_ns) <= WHEEL_STILL_S * 1e9]
-    if len(near) < 2 or any((s["wheel_count_left"], s["wheel_count_right"])
+    before = sum(1 for s in near if s["host_ns"] <= t_ns)
+    if min(before, len(near) - before) < WHEEL_STILL_ROWS or any((s["wheel_count_left"], s["wheel_count_right"])
                             != (near[0]["wheel_count_left"], near[0]["wheel_count_right"]) for s in near):
         raise CalibrationRefused("marker_not_stopped", f"t {t_ns}")
     return near[0]["wheel_count_left"], near[0]["wheel_count_right"]
@@ -299,6 +307,10 @@ def _run(trial: WheelTrial, cpr, jump_counts_per_s):
     total = (_count_delta(l1, l0), _count_delta(r1, r0))
     if 0 in total or (total[0] > 0) != (total[1] > 0):
         raise CalibrationRefused("not_straight_travel", trial.record)
+    for a, b in zip(seg, seg[1:], strict=False):
+        dt = (b["mcu_time_us"] - a["mcu_time_us"]) / 1e6
+        if not 0 < dt <= WHEEL_MCU_GAP_MAX_S:
+            raise CalibrationRefused("mcu_gap", f"{trial.record}: {dt:.3f} s between STATE rows")
     reason = None
     for a, b in zip(seg, seg[1:], strict=False):
         dt = (b["mcu_time_us"] - a["mcu_time_us"]) / 1e6
@@ -315,7 +327,10 @@ def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius
     """Each side's rolling radius from straight runs between tape marks: radius = distance / (2 pi revolutions).
     Runs with a reverse count step, a count jump (a step more than twice the most the top speed could turn in that
     MCU interval) or slip (left/right revolution ratio more than 1 % from the runs' median) are left out before the
-    spread; then exactly the needed three must remain and agree within 1 % per side."""
+    spread; then exactly the needed three must remain and agree within 1 % per side, and the two sides' radii within
+    3 % of each other (a slip repeated on one side in every run moves the median with it). ``nominal_radius_m`` sets
+    the jump limit: the larger radius gives the tighter limit, and the factor 2 still covers a radius down to half
+    of it."""
     keys = {}
     for t in trials:
         for (rec, a, b) in keys:
@@ -342,7 +357,10 @@ def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius
     spread = tuple((max(v) - min(v)) / (sum(v) / len(v)) for v in (left, right))
     if max(spread) > WHEEL_SPREAD_MAX:
         raise CalibrationRefused("spread", f"left {spread[0]:.4f}, right {spread[1]:.4f}")
-    return WheelRadiusResult(sum(left) / len(left), sum(right) / len(right), spread, len(used), tuple(excluded))
+    rl_, rr_ = sum(left) / len(left), sum(right) / len(right)
+    if abs(rl_ / rr_ - 1.0) > WHEEL_LR_MAX:
+        raise CalibrationRefused("left_right_ratio", f"left {rl_:.5f} m, right {rr_:.5f} m")
+    return WheelRadiusResult(rl_, rr_, spread, len(used), tuple(excluded))
 
 
 __all__ = ["CalibrationRefused", "WheelRadiusResult", "WheelTrial", "camera_mount", "level_reference",

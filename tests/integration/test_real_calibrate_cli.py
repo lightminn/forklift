@@ -17,6 +17,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "tests" / "integration"))
+sys.path.insert(0, str(REPO / "tests" / "unit" / "station"))
 import real_calibrate as rc  # noqa: E402
 from test_calibration import _floor_depth  # noqa: E402
 from test_d435i_owner import (  # noqa: E402
@@ -42,14 +43,16 @@ def _paths(tmp_path):
     text = (d / "depth.yaml").read_text()
     text = text.replace("  width: 640\n  height: 480\n", "  width: 64\n  height: 48\n")  # the fake floor's profile
     (d / "depth.yaml").write_text(text)
+    # vehicle.yaml names its chassis model relative to itself (camera-mount reads base_link's offset from it)
+    (d / "vehicle.yaml").write_text((d / "vehicle.yaml").read_text().replace("../../sim/", str(REPO / "sim") + "/"))
     return rc.Paths(depth=d / "depth.yaml", watch=d / "safety_watch.yaml", lidar=d / "lidar.yaml",
                     vehicle=d / "vehicle.yaml", s10=d / "s10_preconditions.yaml", records=tmp_path / "records")
 
 
-def _rs(height=0.30):
+def _rs(height=0.30, depth_kw=None):
     floor = _floor_depth(height, 20.0)
     stereo = StreamingStereo([FloorProfile("stream.depth", w=64, h=48, fps=15)],
-                             _Streamer(lambda n: DepthFrame(n, floor), 0.01))
+                             _Streamer(lambda n: DepthFrame(n, floor), 0.01, **(depth_kw or {})))
     motion = StreamingMotion([Profile("stream.gyro", "format.motion_xyz32f", fps=200),
                               Profile("stream.accel", "format.motion_xyz32f", fps=200)],
                              _Streamer(MotionFrame, 0.002))
@@ -140,3 +143,51 @@ def pytest_approx(v):
     import pytest
 
     return pytest.approx(v, abs=0.05)
+
+
+# --- Codex round 1 P2-1: the lock follows whether the device really stopped ----------------------------------------------
+def test_a_failed_take_with_a_clean_close_releases_the_lock(tmp_path, capsys):
+    paths = _paths(tmp_path)
+    before = paths.depth.read_bytes()
+    assert rc.main(CAMERA, paths=paths, rs=_rs(depth_kw={"pause_at": 3, "pause_s": 0.6})) == 2
+    assert "receive_gap" in capsys.readouterr().err
+    assert not _busy() and paths.depth.read_bytes() == before
+
+
+def test_a_close_that_fails_keeps_the_lock(tmp_path, monkeypatch):
+    import d435i_owner
+
+    paths = _paths(tmp_path)
+    real_close = d435i_owner.D435iOwner.close
+
+    def failing_close(self):
+        real_close(self)
+        raise RuntimeError("stop failed")
+
+    monkeypatch.setattr(d435i_owner.D435iOwner, "close", failing_close)
+    before = paths.depth.read_bytes()
+    assert rc.main(CAMERA, paths=paths, rs=_rs()) == 2
+    assert _busy() and paths.depth.read_bytes() == before  # something may still stream: kept until the process ends
+
+
+def test_an_owner_that_cannot_be_made_releases_the_lock(tmp_path, monkeypatch):
+    import d435i_owner
+
+    def broken(self, **kw):
+        raise RuntimeError("no motion module")
+
+    monkeypatch.setattr(d435i_owner.D435iOwner, "__init__", broken)
+    assert rc.main(CAMERA, paths=_paths(tmp_path), rs=_rs()) == 2
+    assert not _busy()
+
+
+# --- Codex round 1 P2-5: imu-level takes an unbroken span of device time ----------------------------------------------
+def test_imu_level_records_the_span_and_the_opened_rate(tmp_path, monkeypatch):
+    monkeypatch.setattr(rc, "IMU_LEVEL_S", 0.5)
+    paths = _paths(tmp_path)
+    assert rc.main(CAMERA, paths=paths, rs=_rs()) == 0
+    assert rc.main(["imu-level", "--deck-level-deg", "0.1"], paths=paths, rs=_rs()) == 0
+    sha12 = _load(paths.watch)["imu"]["provenance"]["source"].split(":")[2]
+    [rec] = [json.loads(f.read_text()) for f in paths.records.glob("calib_imu-level_*.json")]
+    assert rec["window"]["accel_hz"] == 200 and rec["window"]["span_s"] >= 0.5
+    assert rec["window"]["samples"] >= 0.9 * 0.5 * 200 and sha12

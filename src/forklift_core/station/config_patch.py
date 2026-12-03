@@ -11,6 +11,7 @@ reported apart (``written_durability_unknown``).
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import math
 import os
 import re
@@ -36,6 +37,16 @@ class ConfigPatchRefused(Exception):
 class PatchResult:
     status: str  # "written" | "written_durability_unknown"
     path: str
+    before: bytes = b""  # the bytes replaced and the bytes written, as read and made under the file lock
+    after: bytes = b""
+
+    @property
+    def before_sha256(self) -> str:
+        return hashlib.sha256(self.before).hexdigest()
+
+    @property
+    def after_sha256(self) -> str:
+        return hashlib.sha256(self.after).hexdigest()
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -67,8 +78,9 @@ def strict_equal(a, b) -> bool:
     """Equal values of equal types all the way down (``False`` is not ``0``, ``1`` is not ``1.0``)."""
     if type(a) is not type(b):
         return False
-    if isinstance(a, dict):
-        return list(a) == list(b) and all(strict_equal(a[k], b[k]) for k in a)
+    if isinstance(a, dict):  # keys with their types too: False and 0 hash and compare alike
+        return (len(a) == len(b) and all(strict_equal(ka, kb) for ka, kb in zip(a, b, strict=True))
+                and all(strict_equal(a[k], b[k]) for k in a))
     if isinstance(a, list):
         return len(a) == len(b) and all(strict_equal(x, y) for x, y in zip(a, b, strict=True))
     if isinstance(a, float) and math.isnan(a):
@@ -86,7 +98,11 @@ def _scalar_token(value, flow: bool = False) -> str:
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ConfigPatchRefused("bad_value", repr(value))
-        return repr(value)
+        out = repr(value)
+        mant, e, exp = out.partition("e")
+        if e and "." not in mant:  # YAML 1.1 reads 1e-06 as a string: it needs the dot
+            out = f"{mant}.0e{exp}"
+        return out
     if isinstance(value, str):
         if flow and not _PLAIN_IN_FLOW.fullmatch(value):
             return "'" + value.replace("'", "''") + "'"  # anything beyond plain word characters is quoted
@@ -261,8 +277,8 @@ def patch_config(path, edits: Mapping[tuple[str, ...], object], *,
         try:
             _fsync_dir(str(path.parent))
         except OSError:
-            return PatchResult("written_durability_unknown", str(path))
-        return PatchResult("written", str(path))
+            return PatchResult("written_durability_unknown", str(path), raw, new_raw)
+        return PatchResult("written", str(path), raw, new_raw)
 
 
 def _alias_target(root, target) -> bool:
