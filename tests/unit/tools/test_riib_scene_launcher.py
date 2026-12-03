@@ -561,11 +561,12 @@ def test_the_raised_scenes_pass_the_runner_s_check_in_truth_and_are_refused_in_s
     scenes.mkdir()
     for name, built in tool.surface_scenes().items():
         (scenes / f"{name}.json").write_text(json.dumps(tool.scene_record(name, built)))
-    for scene, env in (("conveyor_raised", {}), ("aisle_rack_level", {"KEEPOUT": "0.15"})):
+    for i, (scene, env) in enumerate((("conveyor_raised", {}), ("aisle_rack_level", {"KEEPOUT": "0.15"}))):
         out = dry_run(tmp_path, scene=scene, out=tmp_path / f"o_{scene}", SCENE_DIR=str(scenes), MODE="truth",
                       DRY_RUN_CHECK="1", PYTHONPATH=str(ROOT / "src"), **env)
         assert out.returncode == 0 and out.stdout.splitlines()[-1] == "ARGS_OK", out.stdout[-800:] + out.stderr
-        out = dry_run(tmp_path, scene=scene, out=tmp_path / f"s_{scene}", SCENE_DIR=str(scenes), MODE="slam",
+        # a short out: the slam socket path under it must fit AF_UNIX on a deep tmp_path
+        out = dry_run(tmp_path, scene=scene, out=tmp_path / f"s{i}", SCENE_DIR=str(scenes), MODE="slam",
                       DRY_RUN_CHECK="1", PYTHONPATH=str(ROOT / "src"), **env)
         assert out.returncode == 2 and "surface_unsupported:perception" in out.stderr, out.stderr[-800:]
 

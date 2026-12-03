@@ -7543,6 +7543,14 @@ def drive(S, isaac) -> None:
         raised_bearing_ns_ = raised_job_.min_bearing_impulse_ns(args.lift_plan_record["load_kg"],
                                                                 world.get_physics_dt())
 
+    def pallet_held_(z_) -> bool:
+        """The drop check's condition: over 4 cm on a floor job; on a raised job where the blade tops hold it -- a
+        pallet left on a 0.14 m support is over 4 cm (lift-height plan 2.4)."""
+        if raised_plan_ is None:
+            return bool(z_ > 0.04)
+        return bool(raised_job_.loaded_on_forks(z_, float(robot.get_joint_positions()[lift_index[0]]),
+                                                raised_plan_.contact_offset_m))
+
     def raised_stand_sample(t_):
         """The stand window's sample (plan 2.3, a truth run): this physics state's speed and yaw rate as one pair,
         and whether the wheel output the last physics step ran on was zero."""
@@ -8493,12 +8501,6 @@ def drive(S, isaac) -> None:
                 and not core.bottom_deck_side_leg()))  # plan 2026-10-19 task 4: no far frames on a side leg
             world.step(render=render or frame_due or far_due)
             path_overlay.note_moving()  # the moving video cameras' poses, non-deterministic runs only (plan 2026-11-14)
-            if raised_plan_ is not None:
-                # lift-height plan 2.5, 4.1: this step's contact report -- the forks' load (bearing contacts, the
-                # event and impulse kept), and any support the truck meets, a row per contiguous run of steps
-                raised_io_["pairs"] = raised_job_.read_contacts()
-                raised_job_.note_support_contacts(state["support_contacts"], raised_io_["pairs"], tick=tick,
-                                                  t=float(world.current_time - initial_time), phase=ms.phase)
             if near_end_detour_ is not None:
                 # C2 injection plan 4 0 and 4: every physics step's pallet shift, a capture's steps included (Codex
                 # implementation review 1 P2-1), kept as the largest since the last control tick; the tick gives it
@@ -8509,6 +8511,12 @@ def drive(S, isaac) -> None:
                 phase_key_ = "observe" if ms.phase == "observe" else "other"
                 steps_shift_[phase_key_] = max(steps_shift_.get(phase_key_, 0.0), float(np.linalg.norm(
                     np.asarray(pallet.get_world_pose()[0])[:2] - initial_pallet[:2])))
+            if raised_plan_ is not None:
+                # lift-height plan 2.5, 4.1: this step's contact report -- the forks' load (bearing contacts, the
+                # event and impulse kept), and any support the truck meets, a row per contiguous run of steps
+                raised_io_["pairs"] = raised_job_.read_contacts()
+                raised_job_.note_support_contacts(state["support_contacts"], raised_io_["pairs"], tick=tick,
+                                                  t=float(world.current_time - initial_time), phase=ms.phase)
             if near_loose_watch_ is not None and near_loose_watch_.active:
                 # K1 2.2 (docs/plans/2026-11-13-k1-near-loose-arrival.md): every physics step of an open window, a
                 # capture's steps included -- the pallet's move since the intervention and the fork/body-to-pallet
@@ -10711,10 +10719,7 @@ def drive(S, isaac) -> None:
                 running_ = live is None or core.commands.adopted_id is not None
                 if (running_ and ms.phase in ["extract", "transport"]) or (
                         live is not None and not running_ and core.cargo.relation == "carrying"):
-                    scene_require(t, ppos[2] > 0.04 if raised_plan_ is None else raised_job_.loaded_on_forks(
-                        # lift-height plan 2.4: where the blade tops hold it (a pallet left on a 0.14 support is > 0.04)
-                        ppos[2], float(robot.get_joint_positions()[lift_index[0]]), raised_plan_.contact_offset_m),
-                        "Pallet dropped during transport", cargo=True)
+                    scene_require(t, pallet_held_(ppos[2]), "Pallet dropped during transport", cargo=True)
                 if raised_plan_ is not None and running_ and ms.phase in ("extract", "transport"):
                     # lift-height plan 2.2, 7: the high carry's truck and pallet tilt (simulation only, recorded)
                     carry_ = state["raised_carry"]
