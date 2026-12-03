@@ -17,9 +17,10 @@ window's pairs, and
   reversal or a to-and-fro is) is under ``slow_ratio`` of this run's free descent -- measured, never borrowed from
   the asked speed: the fastest of two or more non-overlapping ``still_s`` blocks on the way down, each block's speed
   the median of its samples' pairwise slopes (one count off moves it little, also with sparse pairs), capped at
-  FREE_CAP of the asked speed, counted once at FREE_FLOOR of the asked speed or more. Samples going down enter the
-  window and the blocks one sample late, a spike off the line between its neighbours left out of both, so one bad
-  count neither passes the ratio nor becomes the judged count;
+  the asked speed (a start's overshoot is no free descent), counted once at FREE_FLOOR of the asked speed or more.
+  Every sample passes a spike screen a sample or two late: a spike off the line between its neighbours is left out
+  of the window, the blocks and the back-off's end, so one bad count neither passes the ratio nor becomes the judged
+  count nor ends the back-off; a window or block with more than one sample left out is no evidence;
 - "standing", without a measured free descent (a start at the bottom, a slow breakaway, a short approach, a lift
   too slow at this cap): after ``2 x still_s`` of board time from the first count, the count stays within
   STILL_COUNTS -- the old rule.
@@ -40,7 +41,7 @@ current at the cap is not measured yet, so ``bottom_a`` starts low) and a field 
 The back-off's target is ``backoff`` counts up from the count at the judgement, whatever the lift pressed on after it
 in the turn-round; the origin is the measured rest after that back-off, its ramp and settling. How far the plastic was
 pressed at the judgement moves the origin by as much; with a very soft bottom the origin can sit below the first
-contact (model: softness 1,200 counts, the origin about 990 counts under it). Judging at the first slowing rather
+contact (model: softness 1,200 counts, the origin about 890 counts under it). Judging at the first slowing rather
 than at a full stall keeps that press small.
 
 Directions: ``down_sign`` is the duty sign that lowers the lift (not yet measured on H: a field, kept visible);
@@ -68,7 +69,9 @@ STILL_S_DEFAULT = 0.3
 BACKOFF_TURNS_DEFAULT = 0.5  # 2048 counts
 SLOW_RATIO_DEFAULT = 0.2  # the motion over still_s below this share of the free speed: slowed by the bottom
 FREE_FLOOR = 0.25  # a free descent counts once it reaches this share of the asked speed
-FREE_CAP = 1.5  # no block counts faster than this share of the asked speed (a count's outlier: Codex soft r1 P2-2)
+FREE_CAP = 1.0  # no block counts faster than the asked speed: a start's overshoot above it is no free descent (Codex
+# soft r1 P2-2, r7 P2-1)
+DROPPED_MAX = 1  # a window or block with more samples left out by the spike screen is no evidence (r7 P2-2)
 LIMITED_SHARE = 0.5  # the board's current limit on at least this share of the window's pairs stands for the current
 STILL_COUNTS = 8  # without a free descent: at most this many counts over still_s (the old standing rule)
 COUNT_NOISE = 1  # counts the window's motion lets pass (the sensor's +-1)
@@ -210,6 +213,8 @@ class HomeController:
     _blk: list | None = None  # the open block's (t_us, count) samples: non-overlapping still_s stretches going down
     _spk: list = field(default_factory=list)  # the spike screen: [anchor, its accepted, held samples]
     _last_us: int | None = None  # the last valid sample's board time (the gap check)
+    _dropped: list = field(default_factory=list)  # board times of samples the screen left out (recent ones)
+    screened_count: int | None = None  # the last count the spike screen accepted
     _blocks: list = field(default_factory=list)  # the blocks' down speeds, each at most FREE_CAP x the asked
     _start_us: int | None = None  # the board time of the first valid count
     limited: bool = False  # the board's current limit held the output on the newest pair (BENCH_STATE bit 6)
@@ -264,8 +269,7 @@ class HomeController:
         if self._last_us is not None and tu - self._last_us > GAP_US:
             self._window, self._blk, self._spk = [], None, []
         self._last_us = tu
-        if self.phase == "down":
-            self._screen((tu, int(count), a, bool(limited)), down)
+        self._screen((tu, int(count), a, bool(limited)), down)
 
     def _screen(self, n: tuple, down: int) -> None:
         """Every sample on the way down goes into the bottom's window and the free descent's blocks a sample or two
@@ -294,29 +298,40 @@ class HomeController:
             if not on_line(h, anchor, n):
                 return  # undecided: h or the newest is off; wait for one more
             take = [h]
+            left = []
         else:  # [h1, h2, newest] after a miss
             h1, h2 = held[0], held[1]
             if on_line(h1, anchor, n):
-                take = [h1] + ([h2] if on_line(h2, h1, n) else [])  # h2 was the spike if off
+                h2_ok = on_line(h2, h1, n)
+                take, left = [h1] + ([h2] if h2_ok else []), ([] if h2_ok else [h2])  # h2 was the spike if off
             elif on_line(h2, anchor, n):
-                take = [h2]  # h1 was the spike
+                take, left = [h2], [h1]  # h1 was the spike
             else:  # a jump (or the anchor itself was off): start again from the newest
                 self._window, self._blk = [], None
                 self._spk = [n, False, []]
                 return
+        for x in left:
+            self._dropped.append(x[0])
         if not st[1]:
             self._accept(anchor, down)
         for x in take:
             self._accept(x, down)
         self._spk = [take[-1], True, [n]]
 
+    def _dropped_in(self, t0: int, t1: int) -> int:
+        return sum(1 for t in self._dropped if t0 <= t <= t1)
+
     def _accept(self, smp: tuple, down: int) -> None:
-        """An accepted sample: into the bottom's window (the shortest stretch at least still_s long) and the free
-        descent's blocks. Each block's speed is the Theil-Sen slope of a steady block (``_slope``), capped at FREE_CAP
+        """An accepted sample: the screened count (the back-off's end is judged on it: Codex soft r7 P2-3) and, going
+        down, the bottom's window (the shortest stretch at least still_s long) and the free descent's blocks. Each block's speed is the Theil-Sen slope of a steady block (``_slope``), capped at FREE_CAP
         of the asked speed; with two blocks or more the fastest is the free descent (the spike screen and the block's
         line checks keep a bad count out of it; the second fastest read a slowly accelerating lift low: Codex soft r6
         P2-2)."""
+        self.screened_count = smp[1]
+        if self.phase != "down":
+            return
         still_us = self._still_us
+        self._dropped = [t for t in self._dropped if t >= smp[0] - 2 * still_us]
         self._window.append(smp)
         while len(self._window) > 2 and self._window[-1][0] - self._window[1][0] >= still_us:
             self._window.pop(0)
@@ -326,7 +341,8 @@ class HomeController:
             return
         self._blk.append(tc)
         if tc[0] - self._blk[0][0] >= still_us:
-            m = _slope(self._blk) if len({t for t, _c in self._blk}) >= BLOCK_MIN_SAMPLES else None
+            m = (_slope(self._blk) if len({t for t, _c in self._blk}) >= BLOCK_MIN_SAMPLES
+                 and self._dropped_in(self._blk[0][0], tc[0]) <= DROPPED_MAX else None)
             if m is not None:  # too few samples, or not a steady line: no free descent from this block
                 self._blocks.append(min(down * m, FREE_CAP * self.s.rps * CPR))
             self._blk = [tc]
@@ -376,6 +392,8 @@ class HomeController:
         w = self._window
         if len(w) < 2 or w[-1][0] - w[0][0] < self._still_us:
             return False
+        if self._dropped_in(w[0][0], w[-1][0]) > DROPPED_MAX:
+            return False  # the screen kept leaving samples out: a to-and-fro it cut, not a stand (Codex soft r7 P2-2)
         span = (w[-1][0] - w[0][0]) / 1e6
         mean_a = sum(x[2] for x in w) / len(w)
         held = sum(1 for x in w if x[3]) >= LIMITED_SHARE * len(w)
@@ -468,9 +486,10 @@ class HomeController:
             self._side_pending = False
         if self.phase == "backoff" and self.count is not None and self.bottom_count is not None:
             up = -self.s.down_sign * self.s.count_sign  # the count's sign going up
-            if up * bsp.counts_diff(self.count, self.bottom_count) >= self.s.backoff_counts:
+            c = self.screened_count  # never a spike (Codex soft r7 P2-3)
+            if c is not None and up * bsp.counts_diff(c, self.bottom_count) >= self.s.backoff_counts:
                 self.phase = "stop"
-                self.backoff_end_count = self.count
+                self.backoff_end_count = c
         if self.phase == "stop":
             remaining_s = 0.0
         self._out_dir = self.ctl.dir

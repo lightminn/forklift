@@ -763,3 +763,44 @@ def test_a_spike_is_kept_out_of_the_free_descent(at):
     for t, c, a, lim in rows:
         h.sample(int(round(t * 1e6)), int(round(c)) & 0xFFFFFFFF, a, rx_s=t, limited=lim)
     assert h.free_cps == pytest.approx(2.0 * bh.CPR, rel=0.01), h._blocks
+
+
+def test_a_start_overshoot_over_the_asked_speed_is_no_reference():
+    # Codex soft r7 P2-1: kp 0.001, ki 0.15 overshoot to about 2.2 rev/s at the start, then settle at 2.0; a hand
+    # holding the lift to 0.43 rev/s (21.5 % of 2.0) is no bottom -- no block counts over the asked speed
+    h, _, _ = run(start=10_000_000, hand=(3.0, 0.215), seconds=6.0, kp=0.001, ki=0.15)
+    s = h.summary()
+    assert max(h._blocks) <= 2.0 * bh.CPR + 1e-9 and not s["bottom_found"], s
+
+
+def test_a_repeated_to_and_fro_the_screen_cuts_is_no_bottom():
+    # Codex soft r7 P2-2: after 2 rev/s down, a 100-count to-and-fro every 40 ms with 0.5 A (its path about
+    # 1.22 rev/s): the screen leaves each peak out, so the window is no evidence -- no bottom
+    h = bh.HomeController(bh.HomeSettings())
+    rows = ramp_rows(0.0, 100_000, 1.5, 2.0)
+    t, c = rows[-1][0], round(rows[-1][1])
+    rows += [(t + 0.01 * (i + 1), c + (100 if i % 4 == 2 else 0), 0.5, False) for i in range(100)]
+    samples(h, rows)
+    assert h.bottom_count is None, h.summary()
+
+
+def test_a_spike_up_in_the_back_off_does_not_end_it(monkeypatch):
+    # Codex soft r7 P2-3: 1,637 counts up, one count 450 further up -- the back-off (2,048) is not taken as done on
+    # it; the lift settles as far up as without the spike
+    class Spiky(bh.HomeController):
+        spiked = False
+
+        def sample(self, t_us, count, current_a, rx_s=None, raw_zero=False, limited=False):
+            if (count is not None and self.phase == "backoff" and not self.spiked and self.bottom_count is not None
+                    and bsp.counts_diff(count, self.bottom_count) >= 1637):
+                self.spiked = True
+                count = (count + 450) & 0xFFFFFFFF
+            super().sample(t_us, count, current_a, rx_s=rx_s, raw_zero=raw_zero, limited=limited)
+
+    h0, _, pos0 = run(start=8192)
+    clean = sg(round(pos0)) - sg(h0.bottom_count)
+    monkeypatch.setattr(bh, "HomeController", Spiky)
+    h, _, pos = run(start=8192)
+    assert h.spiked and h.summary(rest_count=int(round(pos)))["outcome"] == "homed"
+    assert sg(h.backoff_end_count) - sg(h.bottom_count) < 2048 + 200, h.summary()
+    assert abs((sg(round(pos)) - sg(h.bottom_count)) - clean) <= 100, (clean, h.summary())
