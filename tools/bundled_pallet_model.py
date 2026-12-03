@@ -261,6 +261,15 @@ def axle_to_tip_m(urdf: Path = CHASSIS_URDF) -> float:
     return float(_insertion_geometry().read_chassis_reference_m(urdf)[0])
 
 
+def approach_gap_m() -> float:
+    """The tip's standoff before the face where the insertion straight starts (the mission geometry's default,
+    ``SyntheticMissionGeometry.approach_gap_m``)."""
+    import dataclasses
+
+    from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
+    return float(next(f.default for f in dataclasses.fields(SyntheticMissionGeometry) if f.name == "approach_gap_m"))
+
+
 def make_spec(raw: dict) -> dict:
     """The pallet in metres, each value with its provenance (measured / estimate / unmeasured)."""
     m = validate(raw)
@@ -320,14 +329,16 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
           carriage_limit: float | None = None, blade_top_m: float | None = None,
           place_along_m: float | None = None, lift_height_m: float | None = None, lift_tol_m: float | None = None,
           along_prior_m: float | None = None, yaw_prior_deg: float | None = None,
-          axle_to_tip: float | None = None, error_reference: str = "fork_tip") -> dict:
+          axle_to_tip: float | None = None, error_reference: str = "fork_tip",
+          approach_gap: float | None = None) -> dict:
     """Everything the module docstring lists, from the raw measurement mapping. Pure apart from reading the chassis
     model when ``carriage_limit`` is not given. ``blades``: the measured [(left y_m, width_m), (right y_m, width_m)]
     in base_link (y left, the truck centre line on the pallet's), from the fork configuration; without them the
     entry face's leg spacing is assumed, symmetric, and labelled so. ``lift_height_m`` / ``lift_tol_m``: the
     operating entry lift and its tolerance the trial's lift height is held against; ``along_prior_m`` /
     ``yaw_prior_deg``: the prior bounds the depth line is drawn from; ``axle_to_tip``: the rear axle to blade tip
-    distance (read from the chassis model when not given); ``error_reference``: where ``stop_m`` and
+    distance (read from the chassis model when not given); ``approach_gap``: the tips' standoff before the face where
+    the insertion straight starts (the mission geometry's default when not given); ``error_reference``: where ``stop_m`` and
     ``tracking_lateral_m`` were measured -- ``fork_tip`` (row 12b's external reference at the truck centre line's
     point on the tip plane, on the real SLAM: the yaw's pull-back and the SLAM's own errors already in them, so
     ``slam_along_m`` / ``slam_lateral_m`` are not added again) or ``rear_axle`` (residuals: the SLAM errors are
@@ -413,6 +424,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     lat_bound = (max(face_gap["clearance_per_side_m"], 0.0) if pre_fit is None or pre_fit.m_eff_m is None
                  else max(pre_fit.m_eff_m, 0.0))
     axle_l = axle_to_tip_m() if axle_to_tip is None else _nonneg("axle_to_tip", axle_to_tip)
+    gap0 = approach_gap_m() if approach_gap is None else _nonneg("approach_gap", approach_gap)
     longitudinal = {"target_m": round(insertion, 6), "min_before_lift_m": round(min_lift, 6),
                     "min_before_lift_basis": "depth/2 proxy, provisional", "max_forward_m": round(max_forward, 6),
                     "stop_m": stop, "slam_along_m": errors.get("slam_along_m"), "place_along_m": place_along_m}
@@ -547,13 +559,16 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         # at the insertion depth inside it (fork_tip) or the rear axle behind it; carried there by the yaw (round 6
         # P1, as offset_at_face_m does for P5b's own pose). The distance takes the error along the insertion the
         # far way: tips stopped past the target, an axle stopped short of it (round 7 P2-1)
-        to_face_d = (insertion + face_err if error_reference == "fork_tip"
-                     else max(axle_l - insertion + face_err, 0.0))
+        # and over the whole gated insertion (round 8 P2): the gate holds on every send from the approach pose,
+        # the tips the approach gap in front of the face and the axle that much farther behind it
+        to_face_d = (max(insertion + face_err, gap0) if error_reference == "fork_tip"
+                     else max(axle_l - insertion + face_err, axle_l + gap0))
         terms = {**{k: errors[k] for k in lateral_keys},
                  "to_face_m": to_face_d * math.tan(math.radians(yaw_meas)),
                  "yaw_m": lever * math.tan(math.radians(yaw_meas))}
         left = clearance - sum(terms.values())
         budget["terms_m"] = {k: round(v, 6) for k, v in terms.items()}
+        budget["to_face_distance_m"] = round(to_face_d, 6)
         if left > 0:
             budget.update(place_lateral_tol_m=left, feasible=True)
         else:
