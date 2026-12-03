@@ -81,6 +81,7 @@ class RealSenseDepthSource(RealSenseSource):
     # --- start / stop ---------------------------------------------------------------------------------------------------
     def start(self, on_sample=None, on_depth=None, on_lost=None) -> None:
         rs = self.rs
+        self._take_lock()  # before any option of either sensor (P3 design 2.1)
         self._on_lost = on_lost
         try:
             self.ctx.set_devices_changed_callback(self._devices_changed)
@@ -211,8 +212,9 @@ class RealSenseDepthSource(RealSenseSource):
             except RuntimeError as e:
                 errors.append(str(e))
         if errors:
-            raise RuntimeError("; ".join(errors))
+            raise RuntimeError("; ".join(errors))  # the lock stays: something may still stream
         self._on_lost = None  # everything stopped: a later removal notice reports to no one (Codex U2a round 4 P3)
+        self._release_lock_if_idle()
 
 
 __all__ = ["DepthSettingsMismatch", "META_KEYS", "RealSenseDepthSource"]

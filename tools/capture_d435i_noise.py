@@ -77,12 +77,49 @@ def write_capture(out, frames, device: dict, setup: dict, *, warmup_s: float) ->
     (out / "capture.json").write_text(json.dumps(record, indent=1))
 
 
-def capture(args) -> None:
-    import pyrealsense2 as rs
+def capture(args, rs=None) -> None:
+    if rs is None:
+        import pyrealsense2 as rs
 
-    pipeline, config = rs.pipeline(), rs.config()
-    config.enable_stream(rs.stream.depth, args.width, args.height, rs.format.z16, args.fps)
-    profile = pipeline.start(config)
+    from forklift_core.sensors.device_lock import DeviceLock
+
+    # the device chosen and its per-serial lock taken before anything is written or started, and the pipeline started
+    # on that serial (P3 design 2.1: pipeline.start() alone would pick a device after the fact)
+    devices = rs.context().query_devices()
+    if len(devices) == 0:
+        raise RuntimeError("no RealSense device found")
+    serial = str(devices[0].get_info(rs.camera_info.serial_number))
+    lock = DeviceLock(serial).acquire()
+    started = False
+    try:
+        pipeline, config = rs.pipeline(), rs.config()
+        config.enable_device(serial)
+        config.enable_stream(rs.stream.depth, args.width, args.height, rs.format.z16, args.fps)
+        try:
+            profile = pipeline.start(config)
+        except BaseException:
+            try:
+                pipeline.stop()  # a start that raised may have begun streaming
+            except RuntimeError:
+                pass
+            raise
+        started = True
+        frames, device = _capture_on(rs, pipeline, profile, args)
+    except BaseException:
+        if not started:
+            lock.release()
+        raise
+    lock.release()
+    roi = None if args.roi is None else [int(v) for v in args.roi.split(",")]
+    setup = {"label": args.label, "distance_m": args.distance_m, "distance_method": args.distance_method,
+             "surface": args.surface, "reference_flat": args.reference_flat, "roi": roi, "notes": args.notes}
+    write_capture(args.out / args.label, frames, device, setup, warmup_s=args.warmup_s)
+    print(json.dumps({"saved": str(args.out / args.label), **frame_report(frames)}))
+
+
+def _capture_on(rs, pipeline, profile, args):
+    """The frames and the device record from a started pipeline; the pipeline is stopped on the way out (a stop that
+    fails raises, and the caller keeps the device lock)."""
     try:
         dev = profile.get_device()
         sensor = dev.first_depth_sensor()
@@ -114,11 +151,7 @@ def capture(args) -> None:
         }
     finally:
         pipeline.stop()
-    roi = None if args.roi is None else [int(v) for v in args.roi.split(",")]
-    setup = {"label": args.label, "distance_m": args.distance_m, "distance_method": args.distance_method,
-             "surface": args.surface, "reference_flat": args.reference_flat, "roi": roi, "notes": args.notes}
-    write_capture(args.out / args.label, frames, device, setup, warmup_s=args.warmup_s)
-    print(json.dumps({"saved": str(args.out / args.label), **frame_report(frames)}))
+    return frames, device
 
 
 def main(argv=None):

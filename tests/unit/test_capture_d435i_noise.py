@@ -49,3 +49,72 @@ def test_the_setup_must_say_what_was_measured(change):
 def test_post_processing_must_be_off():
     with pytest.raises(ValueError, match="post-processing"):
         cap.write_capture("unused", _frames(), {**DEVICE, "post_processing": ["spatial"]}, SETUP, warmup_s=300.0)
+
+
+# --- the device lock before the start (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.1) -------------------------
+class _FakeRs:
+    """Just enough of pyrealsense2 to see the order: the device chosen, then the pipeline started on that serial."""
+
+    def __init__(self, serial="SN7"):
+        self.serial, self.events = serial, []
+        rs = self
+
+        class Dev:
+            def get_info(self, key):
+                return rs.serial if key == "serial" else "x"
+
+        class Ctx:
+            def query_devices(self):
+                return [Dev()]
+
+        class Config:
+            def enable_stream(self, *a):
+                rs.events.append(("enable_stream",))
+
+            def enable_device(self, serial):
+                rs.events.append(("enable_device", serial))
+
+        class Pipeline:
+            def start(self, config):
+                from forklift_core.sensors.device_lock import CameraBusy, DeviceLock
+
+                try:
+                    DeviceLock(rs.serial).acquire().release()
+                    held = False
+                except CameraBusy:
+                    held = True
+                rs.events.append(("start", held))
+                raise RuntimeError("stop here")  # the rest of the capture needs a camera
+
+            def stop(self):
+                rs.events.append(("stop",))
+
+        self.context, self.config, self.pipeline = Ctx, Config, Pipeline
+        self.camera_info = type("ci", (), {"serial_number": "serial"})
+        self.stream = type("st", (), {"depth": "depth"})
+        self.format = type("fm", (), {"z16": "z16"})
+
+
+def _args():
+    import argparse
+
+    return argparse.Namespace(width=640, height=480, fps=30)
+
+
+def test_the_capture_locks_the_serial_before_it_starts_that_device():
+    from forklift_core.sensors.device_lock import CameraBusy, DeviceLock
+
+    rs = _FakeRs()
+    with pytest.raises(RuntimeError, match="stop here"):
+        cap.capture(_args(), rs=rs)
+    assert ("enable_device", "SN7") in rs.events
+    assert ("start", True) in rs.events  # started under the lock, on the serial it locked
+    DeviceLock("SN7").acquire().release()  # released once the pipeline is stopped
+    held = DeviceLock("SN7").acquire()
+    try:
+        rs2 = _FakeRs()
+        with pytest.raises(CameraBusy):
+            cap.capture(_args(), rs=rs2)
+        assert not any(e[0] == "start" for e in rs2.events)  # never started while another holds it
+    finally:
+        held.release()
