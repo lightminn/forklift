@@ -50,7 +50,9 @@ class Frame:
     timestamp_ms: float
     domain: str
     rgb: np.ndarray | None = None  # uint8 [H, W, 3] aligned to the depth grid, or None
-    rgb_timestamp_ms: float | None = None  # the colour frame's own timestamp (same domain as the depth one)
+    rgb_timestamp_ms: float | None = None  # the colour frame's own timestamp, in ``rgb_domain``
+    rgb_domain: str | None = None  # the colour frame's own time domain (the SDK may pair frames of two domains)
+    rgb_raw: np.ndarray | None = None  # uint8 [h, w, 3] colour as the sensor gave it (not aligned: no depth holes)
 
 
 def _finite_list(name: str, value, keys=None, count=None) -> None:
@@ -96,8 +98,16 @@ def frame_report(frames) -> dict:
     return {"frames": len(frames), "repeated": repeated, "gaps": gaps}
 
 
-def write_capture(out, frames, device: dict, setup: dict, *, warmup_s: float) -> None:
+def _save_png(img: np.ndarray, path: Path) -> None:
     from PIL import Image
+
+    Image.fromarray(img).save(path)
+
+
+def write_capture(out, frames, device: dict, setup: dict, *, warmup_s: float) -> None:
+    """Write into ``.<name>.partial`` beside ``out`` and rename it at the end: a folder named ``out`` is always
+    complete, and a stale partial folder of an interrupted write is replaced."""
+    import shutil
 
     if device.get("post_processing"):
         raise ValueError(f"post-processing must be off, found {device['post_processing']}")
@@ -112,22 +122,33 @@ def write_capture(out, frames, device: dict, setup: dict, *, warmup_s: float) ->
             raise ValueError("frames must be uint16 at the stream resolution")
         if f.rgb is not None and (f.rgb.dtype != np.uint8 or f.rgb.shape != (*shape, 3)):
             raise ValueError("rgb must be uint8 on the depth grid (aligned to depth)")
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=False)
+    final = Path(out)
+    if final.exists():
+        raise FileExistsError(f"{final} exists")
+    out = final.parent / f".{final.name}.partial"
+    if out.exists():
+        shutil.rmtree(out)  # this tool's own interrupted write
+    out.mkdir(parents=True)
     rows = []
     for i, f in enumerate(frames):
-        Image.fromarray(f.z16).save(out / f"z16_{i:06d}.png")
+        _save_png(f.z16, out / f"z16_{i:06d}.png")
         row = {"file": f"z16_{i:06d}.png", "number": f.number, "timestamp_ms": f.timestamp_ms, "domain": f.domain}
         if f.rgb is not None:
-            Image.fromarray(f.rgb).save(out / f"rgb_{i:06d}.png")
+            _save_png(f.rgb, out / f"rgb_{i:06d}.png")
             row["rgb_file"] = f"rgb_{i:06d}.png"
             if f.rgb_timestamp_ms is not None:
                 row["rgb_timestamp_ms"] = f.rgb_timestamp_ms
+            if f.rgb_domain is not None:
+                row["rgb_domain"] = f.rgb_domain
+        if f.rgb_raw is not None:
+            _save_png(f.rgb_raw, out / f"rgb_raw_{i:06d}.png")
+            row["rgb_raw_file"] = f"rgb_raw_{i:06d}.png"
         rows.append(row)
     record = {"device": device, "setup": setup, "warmup_s": warmup_s, "report": frame_report(frames),
               "frames": rows,
               "captured": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     (out / "capture.json").write_text(json.dumps(record, indent=1))
+    out.rename(final)
 
 
 CELL_KEYS = {"label", "distance_m", "surface", "truth", "roi", "notes"}
@@ -161,17 +182,48 @@ def _cell_setup(cell: dict, distance_method: str, mount) -> dict:
     return setup
 
 
+def pending_cells(cells, out_root, width: int) -> list[dict]:
+    """The cells not yet saved at this width (a finished cell is a folder with its capture.json)."""
+    return [c for c in cells if not (Path(out_root) / f"{c['label']}_{width}" / "capture.json").exists()]
+
+
+def _typed_truth(answer) -> dict | None:
+    """'' -> None (keep the cell's own truth); 'x y yaw' -> the truth; anything else raises ValueError."""
+    text = (answer or "").strip()
+    if not text:
+        return None
+    parts = text.replace(",", " ").split()
+    if len(parts) != 3:
+        raise ValueError("three numbers: x y yaw")
+    truth = dict(zip(("x_m", "y_m", "yaw_deg"), (float(v) for v in parts), strict=True))
+    _finite_list("truth", truth, keys=("x_m", "y_m", "yaw_deg"))
+    return truth
+
+
 def run_cells(cells, grab, out_root, device: dict, *, frames: int, distance_method: str, mount, warmup_s: float,
               prompt) -> list[Path]:
-    """Take each cell on one open, warmed-up camera: ``prompt`` waits (Enter) and ``grab(n)`` returns n Frames."""
+    """Take each cell not yet saved on one open, warmed-up camera: ``prompt`` waits and returns what was typed --
+    Enter alone keeps the cell's truth, ``x y yaw`` (m, m, deg; the pallet front centre in base_link) is the pose
+    measured for this capture. ``grab(n)`` returns n Frames."""
     stream = device["stream"]
     check_cells(cells, width=stream["width"], height=stream["height"], distance_method=distance_method, mount=mount)
     out_root = Path(out_root)
+    todo = pending_cells(cells, out_root, stream["width"])
     saved = []
-    for i, cell in enumerate(cells, 1):
-        prompt(f"[{i}/{len(cells)}] {cell['label']}: {cell['surface']} at {cell['distance_m']} m -- Enter to capture")
+    for i, cell in enumerate(todo, 1):
+        msg = (f"[{i}/{len(todo)}] {cell['label']}: {cell['surface']} at {cell['distance_m']} m -- "
+               "type the measured pose 'x y yaw' (m m deg) or Enter for the listed one, then capture")
+        while True:
+            try:
+                truth = _typed_truth(prompt(msg))
+                break
+            except ValueError as e:
+                msg = f"  {e}; again: 'x y yaw' or Enter"
+        setup = _cell_setup(cell, distance_method, mount)
+        if truth is not None:
+            setup["truth"] = truth
         out = out_root / f"{cell['label']}_{stream['width']}"
-        write_capture(out, grab(frames), device, _cell_setup(cell, distance_method, mount), warmup_s=warmup_s)
+        write_capture(out, grab(frames), device, setup, warmup_s=warmup_s)
         saved.append(out)
     return saved
 
@@ -211,15 +263,17 @@ def open_camera(args, width: int, height: int):
             out = []
             for _ in range(n):
                 got = pipeline.wait_for_frames()
-                if align is not None:
-                    got = align.process(got)
-                depth = got.get_depth_frame()
-                rgb = rgb_ts = None
+                raw = rgb = rgb_ts = rgb_domain = None
                 if align is not None:
                     color = got.get_color_frame()
-                    rgb, rgb_ts = np.asanyarray(color.get_data()).copy(), float(color.get_timestamp())
+                    raw = np.asanyarray(color.get_data()).copy()  # before alignment: no holes where depth is 0
+                    rgb_ts, rgb_domain = float(color.get_timestamp()), str(color.get_frame_timestamp_domain())
+                    got = align.process(got)
+                    rgb = np.asanyarray(got.get_color_frame().get_data()).copy()
+                depth = got.get_depth_frame()
                 out.append(Frame(np.asanyarray(depth.get_data()).copy(), int(depth.get_frame_number()),
-                                 float(depth.get_timestamp()), str(depth.get_frame_timestamp_domain()), rgb, rgb_ts))
+                                 float(depth.get_timestamp()), str(depth.get_frame_timestamp_domain()), rgb, rgb_ts,
+                                 rgb_domain, raw))
             return out
 
         depth_profile = profile.get_stream(rs.stream.depth)
@@ -276,6 +330,9 @@ def capture_cells(args) -> None:
     for w, h in profiles:  # every cell list is checked before the camera opens
         check_cells(cells, width=w, height=h, distance_method=args.distance_method, mount=_mount(args))
     for w, h in profiles:
+        if not pending_cells(cells, args.out, w):
+            print(f"profile {w}x{h}: every cell already saved", flush=True)
+            continue
         print(f"profile {w}x{h}: warming up {args.warmup_s:.0f} s", flush=True)
         with open_camera(args, w, h) as (grab, device):
             saved = run_cells(cells, grab, args.out, device, frames=args.frames,

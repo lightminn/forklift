@@ -122,6 +122,79 @@ def test_the_cell_list_is_checked_before_any_frame(tmp_path):
                       mount=None, warmup_s=0.0, prompt=lambda _: None)
 
 
+def test_the_pose_typed_at_the_prompt_is_the_cells_truth(tmp_path):
+    # the pallet is placed again for each resolution pass: the operator types the pose measured this time
+    answers = iter(["1.012 -0.004 1.5", ""])
+    saved = cap.run_cells(CELLS, _rgb_frames, tmp_path, {**DEVICE, "color_aligned_to_depth": True}, frames=1,
+                          distance_method="tape", mount=MOUNT, warmup_s=0.0, prompt=lambda _: next(answers))
+    meta = json.loads((saved[0] / "capture.json").read_text())
+    assert meta["setup"]["truth"] == {"x_m": 1.012, "y_m": -0.004, "yaw_deg": 1.5}
+
+
+def test_a_typo_in_the_typed_pose_asks_again(tmp_path):
+    answers = iter(["1.0 0.0", "1.0 0.0 nan", "1.0 0.0 0.0", ""])
+    msgs = []
+
+    def prompt(m):
+        msgs.append(m)
+        return next(answers)
+
+    cap.run_cells(CELLS, _rgb_frames, tmp_path, DEVICE, frames=1, distance_method="tape", mount=MOUNT, warmup_s=0.0,
+                  prompt=prompt)
+    assert sum("x y yaw" in m for m in msgs) >= 2  # asked again after each bad answer
+
+
+def test_a_rerun_skips_finished_cells_and_never_leaves_a_half_written_one(tmp_path):
+    calls = []
+
+    def grab(n):
+        calls.append(n)
+        if len(calls) == 2:
+            raise RuntimeError("camera unplugged")
+        return _rgb_frames(n)
+
+    with pytest.raises(RuntimeError):
+        cap.run_cells(CELLS, grab, tmp_path, DEVICE, frames=1, distance_method="tape", mount=MOUNT, warmup_s=0.0,
+                      prompt=lambda _: "")
+    assert (tmp_path / "toy_1p00m_640" / "capture.json").exists()
+    assert not (tmp_path / "neg_empty_1p00m_640").exists()
+    assert cap.pending_cells(CELLS, tmp_path, 640) == [CELLS[1]]
+    calls.clear()
+    cap.run_cells(CELLS, lambda n: calls.append(n) or _rgb_frames(n), tmp_path, DEVICE, frames=1,
+                  distance_method="tape", mount=MOUNT, warmup_s=0.0, prompt=lambda _: "")
+    assert calls == [1]  # only the missing cell
+    assert (tmp_path / "neg_empty_1p00m_640" / "capture.json").exists()
+
+
+def test_a_write_that_fails_halfway_leaves_no_final_folder(tmp_path, monkeypatch):
+    frames = _rgb_frames(2)
+    real = cap._save_png
+    seen = []
+
+    def failing(img, path):
+        seen.append(path)
+        if len(seen) == 3:
+            raise OSError("disk full")
+        real(img, path)
+
+    monkeypatch.setattr(cap, "_save_png", failing)
+    with pytest.raises(OSError):
+        cap.write_capture(tmp_path / "c", frames, DEVICE, SETUP, warmup_s=0.0)
+    assert not (tmp_path / "c").exists()
+    monkeypatch.setattr(cap, "_save_png", real)
+    cap.write_capture(tmp_path / "c", frames, DEVICE, SETUP, warmup_s=0.0)  # the stale partial is replaced
+    assert (tmp_path / "c" / "capture.json").exists()
+
+
+def test_raw_colour_and_its_time_domain_are_saved_beside_the_aligned_one(tmp_path):
+    f = cap.Frame(np.full((480, 640), 1500, np.uint16), 1, 10.0, "global_time", rgb=np.zeros((480, 640, 3), np.uint8),
+                  rgb_timestamp_ms=12.5, rgb_domain="hardware_clock", rgb_raw=np.full((480, 640, 3), 7, np.uint8))
+    cap.write_capture(tmp_path / "c", [f], {**DEVICE, "color_aligned_to_depth": True}, SETUP, warmup_s=0.0)
+    row = json.loads((tmp_path / "c" / "capture.json").read_text())["frames"][0]
+    assert row["rgb_domain"] == "hardware_clock" and row["rgb_raw_file"] == "rgb_raw_000000.png"
+    assert np.asarray(Image.open(tmp_path / "c" / "rgb_raw_000000.png"))[0, 0, 0] == 7
+
+
 def test_the_shipped_cell_list_is_the_plans_twenty_cells():
     import yaml
 
