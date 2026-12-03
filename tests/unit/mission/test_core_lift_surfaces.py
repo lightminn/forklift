@@ -284,3 +284,169 @@ def test_outside_the_stand_phase_it_does_not_stand():
     assert core.raise_pick_wait(10.0) is False
     core, ms, _, _, _ = make("raise_pick", plan=None)
     assert core.raise_pick_wait(10.0) is False
+
+
+# --- the raised settle after a raised drop (plan 2.4) ---------------------------------------------------------------
+
+def settle_core(*, slam=False, home=True, plan=None, **truth):
+    plan = raised() if plan is None else plan
+    core, ms, state, log, tr = make("withdraw", plan=plan, truth=truth)
+    if slam:
+        core.slam = {"tracker": SimpleNamespace(mode="holding"), "holds": [], "pending_release": None}
+    if home:
+        core.trackers["return_home"] = object()
+    ms.lift_command = plan.drop_command_m
+    tr["lift"] = plan.drop_m
+    core.transition("settle", 10.0)
+    return core, ms, state, tr, plan
+
+
+def settle_tick(core, ms, truth, plan, t, dt=0.01, follow=True):
+    done = core.lift_and_timers(t, dt)
+    if follow:
+        truth["lift"] = max(0.0, ms.lift_command - plan.sag_empty_m)
+    return done
+
+
+def run_settle(core, ms, truth, plan, t, until, **kw):
+    while ms.phase == "settle" and t < until:
+        t += 0.01
+        settle_tick(core, ms, truth, plan, t, **kw)
+    return t
+
+
+def test_a_raised_settle_holds_the_drop_height_until_the_stand_window_opens():
+    core, ms, state, truth, plan = settle_core(speed=0.05)  # still rolling at the end of the withdrawal
+    t = run_settle(core, ms, truth, plan, 10.0, 12.0)
+    assert ms.phase == "settle"  # not the floor's one second
+    assert ms.lift_command == pytest.approx(plan.drop_command_m)
+    truth["speed"] = 0.0
+    run_settle(core, ms, truth, plan, t, 30.0)
+    assert ms.phase == "return_home"
+    assert ms.lift_command == pytest.approx(0.0)
+    assert truth["lift"] <= 0.001
+    assert state["raised_settle"]["tips_outside_face_m"] == pytest.approx(0.10)
+
+
+def test_a_raised_settle_without_a_return_completes_once_lowered():
+    core, ms, _, truth, plan = settle_core(home=False)
+    done, t = False, 10.0
+    while not done and t < 30.0:
+        t += 0.01
+        done = settle_tick(core, ms, truth, plan, t)
+    assert done and ms.phase == "complete" and truth["lift"] <= 0.001
+
+
+def test_a_raised_settle_does_not_end_before_the_measured_lift_is_down():
+    core, ms, _, truth, plan = settle_core()
+    t = 10.0
+    while t < 10.0 + stage_timing(plan.drop_command_m, RATE).motion_limit_s - 0.1:
+        t += 0.01
+        settle_tick(core, ms, truth, plan, t, follow=False)
+        truth["lift"] = max(0.003, ms.lift_command)  # stops 3 mm up
+    assert ms.phase == "settle"
+
+
+def test_tips_inside_the_face_at_a_raised_settle_hold_the_drop_height():
+    core, ms, state, truth, plan = settle_core(tips_out=0.02)
+    with pytest.raises(RuntimeError, match="recovery_required:tips_inside_face"):
+        run_settle(core, ms, truth, plan, 10.0, 20.0)
+    assert state["raised_end"]["hold_command_m"] == pytest.approx(plan.drop_m + plan.sag_empty_m, abs=1e-9)
+    assert ms.phase == "settle"
+
+
+def test_a_raised_settle_that_never_lowers_times_out_holding():
+    core, ms, state, truth, plan = settle_core()
+    limit = stage_timing(plan.drop_command_m, RATE).motion_limit_s
+    t = 10.0
+    with pytest.raises(RuntimeError, match="recovery_required:settle_timeout"):
+        while t < 10.0 + limit + 1.0:
+            t += 0.01
+            settle_tick(core, ms, truth, plan, t, follow=False)
+            truth["lift"] = 0.05
+    assert state["raised_end"]["cause"] == "settle_timeout"
+
+
+def test_a_raised_settle_releases_the_slam_hold_only_after_lowering_and_waits_for_it():
+    core, ms, state, truth, plan = settle_core(slam=True)
+    assert core.slam["pending_release"] is None  # not at the entry, as the floor settle does
+    t = 10.0
+    while core.slam["pending_release"] is None and t < 30.0:
+        t += 0.01
+        settle_tick(core, ms, truth, plan, t)
+    assert core.slam["pending_release"] == "settle" and truth["lift"] <= 0.001
+    t = run_settle(core, ms, truth, plan, t, t + 2.0)
+    assert ms.phase == "settle"  # the release has not run
+    core.slam["pending_release"] = None  # the runner's release gate released it and asked for a return replan
+    core.pending = SimpleNamespace(site="release")
+    t = run_settle(core, ms, truth, plan, t, t + 1.0)
+    assert ms.phase == "settle"  # that replan is not yet taken
+    core.pending = None
+    run_settle(core, ms, truth, plan, t, t + 1.0)
+    assert ms.phase == "return_home"
+
+
+def test_a_rack_to_floor_settle_is_the_floor_settle():
+    plan = raised(pick=0.14, drop=0.0)
+    core, ms, _, truth, _ = settle_core(slam=True, plan=plan)
+    assert core.slam["pending_release"] == "settle"  # scheduled at the entry, as today
+    ms.lift_command = 0.0
+    truth["lift"] = 0.0
+    ramp(core, ms, 10.0, 1.1)
+    assert ms.phase == "return_home"
+
+
+# --- a stop during a raised lift stage (plan 2.3: STOP / pause, unit-tested in stage 1) -------------------------------
+
+def paused(core):
+    core.slam = {"tracker": SimpleNamespace(mode="holding"), "holds": [], "pending_release": None, "stop_now": True}
+    core.commands.status = "paused"
+    core.commands.paused_since = 20.0
+    core.paused_tick(20.0, np.array([4.0, 5.0, 0.2]), 0.0, False)
+
+
+@pytest.mark.parametrize("phase, sag", [("raise_pick", "sag_empty_m"), ("lift", "sag_loaded_m"),
+                                        ("lower", "sag_loaded_m")])
+def test_a_stop_in_a_raised_stage_holds_the_measured_height_plus_the_sag(phase, sag):
+    plan = raised()
+    core, ms, state, _, truth = make(phase, plan=plan)
+    ms.lift_command = 0.12
+    truth["lift"] = 0.10
+    paused(core)
+    assert ms.lift_command == pytest.approx(0.10 + getattr(plan, sag))
+    assert state["raised_pause"]["measured_lift_m"] == pytest.approx(0.10)
+    truth["lift"] = 0.10 + 0.004  # within the resume tolerance of the height the stop held
+    assert not core._lift_resume_mismatch()
+    truth["lift"] = 0.10 - 0.012
+    assert core._lift_resume_mismatch()
+
+
+def test_a_stop_while_a_raised_settle_lowers_holds_too():
+    core, ms, state, truth, plan = settle_core()
+    t = 10.0
+    while not state.get("raised_settle", {}).get("lowering") and t < 12.0:
+        t += 0.01
+        settle_tick(core, ms, truth, plan, t)
+    t = run_settle(core, ms, truth, plan, t, t + 0.5)
+    measured = truth["lift"]
+    assert 0.01 < measured < plan.drop_m
+    paused(core)
+    assert ms.lift_command == pytest.approx(measured + plan.sag_empty_m)
+
+
+def test_a_floor_stop_keeps_todays_measured_hold():
+    core, ms, state, _, truth = make("lift", plan=None)
+    ms.lift_command = 0.12
+    truth["lift"] = 0.10
+    paused(core)
+    assert ms.lift_command == pytest.approx(0.10) and "raised_pause" not in state
+
+
+def test_a_floor_settle_keeps_its_entry_release_and_one_second():
+    core, ms, _, _, _ = make("withdraw", plan=None)
+    core.slam = {"tracker": SimpleNamespace(mode="holding"), "holds": [], "pending_release": None}
+    core.trackers["return_home"] = object()
+    core.transition("settle", 10.0)
+    assert core.slam["pending_release"] == "settle"
+    ramp(core, ms, 10.0, 1.1)
+    assert ms.phase == "return_home"
