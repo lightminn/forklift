@@ -892,6 +892,29 @@ def test_gaps_between_refused_pairs_do_not_keep_the_back_off_going(monkeypatch):
     assert sg(round(pos)) - sg(h.bottom_count) < 3200, (sg(round(pos)) - sg(h.bottom_count), s)
 
 
+@pytest.mark.parametrize("how", ["lost", "invalid"])
+def test_a_back_off_that_loses_its_pairs_or_its_count_ramps_down_at_once(monkeypatch, how):
+    # Codex soft r11 P2: past 1,800 counts of the back-off the pairs stop coming, or come without a usable count: the
+    # back-off ramps down at once with no origin (held for the console's 0.3 s it went on to 3,586-4,353 counts)
+    class Cut(bh.HomeController):
+        cut = False
+
+        def sample(self, t_us, count, current_a, rx_s=None, raw_zero=False, limited=False):
+            if (count is not None and self.phase in ("backoff", "stop") and self.bottom_count is not None
+                    and (self.cut or bsp.counts_diff(count, self.bottom_count) >= 1800)):
+                self.cut = True
+                if how == "lost":
+                    return
+                count = None
+            super().sample(t_us, count, current_a, rx_s=rx_s, raw_zero=raw_zero, limited=limited)
+
+    monkeypatch.setattr(bh, "HomeController", Cut)
+    h, duties, pos = run(start=8192, seconds=4.0)
+    s = h.summary(rest_count=int(round(pos)))
+    assert h.cut and h.phase == "stop" and s["origin_count"] is None and h.continuity_lost, s
+    assert sg(round(pos)) - sg(h.bottom_count) < 2600, (sg(round(pos)) - sg(h.bottom_count), s)
+
+
 def test_a_bottom_whose_current_rises_late_keeps_the_free_descent():
     # Codex soft r9 P2-1: 3 turns up, a floor creeping on at 0.3 rev/s whose current reaches bottom_a only later
     # (5.4 A per duty at the stall): the slow blocks freeze the free descent at what it was, the bottom is found

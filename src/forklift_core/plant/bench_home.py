@@ -499,10 +499,13 @@ class HomeController:
             if not (self.board_duty_e4 == self.ctl.dir and feedback_ok):
                 return 0.0
             self._side_pending = False
-        if self.phase == "backoff" and self._screened_out:
-            # the back-off no longer knows its count: down to the end at once, no origin (Codex soft r9 P2-2 -- held
-            # for the console's 0.3 s it went on to twice its target; r10 P2-1: only an accepted sample resets the
-            # clock, so gaps between bad pairs do not keep it going)
+        if self.phase == "backoff" and (
+                self._screened_out or self.count_invalid or self.continuity_lost
+                or (self.ctl.rps is not None and self.ctl.stale(now_s))):
+            # the back-off no longer knows its count -- pairs the screen refuses, an unusable count, pairs lost (no new
+            # one for STALE_S, or a gap the watch saw): down to the end at once, no origin (Codex soft r9 P2-2, r11
+            # P2 -- held for the console's 0.3 s it went on to twice its target; r10 P2-1: only an accepted sample
+            # resets the screen's clock). Before the new side's first speed there is no speed to lose
             self.continuity_lost = True
             self.phase = "stop"
         if self.phase == "backoff" and self.count is not None and self.bottom_count is not None:
@@ -532,10 +535,10 @@ class HomeController:
             outcome = "wrong_direction"
         elif not found:
             outcome = "bottom_not_found"
+        elif self.continuity_lost:
+            outcome = "count_lost"  # also a back-off cut short by it (r11)
         elif not backed:
             outcome = "backoff_incomplete"
-        elif self.continuity_lost:
-            outcome = "count_lost"
         elif not clean_end:
             outcome = "ended_early"
         elif sank:
