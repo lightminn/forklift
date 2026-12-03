@@ -30,7 +30,6 @@ The end closes the record on a thread (the flush of a large record never stalls 
 from __future__ import annotations
 
 import base64
-import fcntl
 import hashlib
 import json
 import os
@@ -57,18 +56,15 @@ def sha256(path) -> str:
 
 
 def survey_complete(path) -> dict | None:
-    """The footer of a survey record that ended cleanly by its ``.ok`` (the record's current sha256) -- else None.
-    Read under a shared lock on the record: the recorder holds it exclusively from the marker's rename until its
-    folder sync (or the marker's withdrawal) is done, so a marker that may yet be taken back is never read (Codex plan
-    round 16)."""
+    """The footer of a survey record that ended cleanly by its ``.ok`` (the record's current sha256) -- else None. The
+    marker's rename is the record's completion (the record and the marker's bytes were synced before it), so what this
+    reads and the recorder's ``complete`` agree (Codex plan rounds 15-17)."""
     p = Path(path)
     try:
-        with open(p, "rb") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
-            want = Path(str(p) + ".ok").read_text(encoding="ascii").strip()
-            if sha256(p) != want:
-                return None
-            _, last, ended = _main_record(p)
+        want = Path(str(p) + ".ok").read_text(encoding="ascii").strip()
+        if sha256(p) != want:
+            return None
+        _, last, ended = _main_record(p)
     except OSError:
         return None
     if ended and last.get("t") == "footer" and last.get("ended") is True and last.get("dropped") == 0 \
@@ -326,30 +322,23 @@ class SurveyRecorder:
         complete = (ended and r["finished"] and r["unwritten"] == 0 and r["dropped"] == 0 and r["write_errors"] == 0)
         try:
             _fsync_dir(self.folder)
-            if complete:
-                self._publish_ok()
         except OSError:
             complete = False
             self.close_result = {**self.close_result, "dir_fsync": False}
+        if complete:
+            try:
+                _write_ok(self.path)  # the completion: the record and its folder entry reached the disk before it
+            except OSError:
+                complete = False
+                self.close_result = {**self.close_result, "ok_written": False}
+            else:
+                try:  # the marker's own folder entry: a failure here is reported, not a withdrawal (round 17)
+                    _fsync_dir(self.folder)
+                except OSError:
+                    self.close_result = {**self.close_result, "ok_durable": False}
         self.close_result = {**self.close_result, "complete": complete}
         self.state = "ended"
         self._closed.set()
-
-    def _publish_ok(self) -> None:
-        """The marker, under the record's exclusive lock (``survey_complete`` reads under the shared one): renamed into
-        place, the folder synced -- or, when that sync fails, taken back (Codex plan rounds 15-16)."""
-        with open(self.path, "rb") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            _write_ok(self.path)  # published only after the record (and its folder entry) reached the disk
-            try:
-                _fsync_dir(self.folder)
-            except OSError:
-                Path(str(self.path) + ".ok").unlink(missing_ok=True)
-                try:
-                    _fsync_dir(self.folder)
-                except OSError:
-                    pass
-                raise
 
     def wait_closed(self, timeout_s: float) -> dict:
         self._closed.wait(timeout_s)

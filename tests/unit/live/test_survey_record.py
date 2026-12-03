@@ -9,7 +9,6 @@ import base64
 import json
 import os
 import socket
-import threading
 import time
 
 import pytest
@@ -296,29 +295,29 @@ def test_a_supplement_socket_that_cannot_be_bound_does_not_use_the_supplement(tm
     assert sup.path.name == "survey_sup1.jsonl" and not (tmp_path / "sup.sock").exists()
 
 
-def test_a_failed_folder_sync_after_the_ok_takes_the_ok_back(tmp_path, site, monkeypatch):
-    """Codex rounds 15-16: the marker is taken back when the folder sync after its rename fails, and a reader that
-    comes in between waits for that outcome instead of taking the marker."""
+def test_the_ok_rename_is_the_completion(tmp_path, site, monkeypatch):
+    """Codex rounds 15-17: the recorder's ``complete`` and what another process reads agree. A failed folder sync
+    before the marker: no marker, not complete. A failed sync of the marker's own folder entry after its rename:
+    complete (the marker is there for every reader), reported as ``ok_durable`` false."""
     real = sv._fsync_dir
-    calls = []
-    reader: dict = {}
-    rec = _open(tmp_path, site)
 
-    def fsync_dir(path):
-        calls.append(path)
-        if len(calls) == 2:  # the sync after the .ok's rename: a reader arrives now
-            assert (rec.folder / "survey.jsonl.ok").exists()
-            t = threading.Thread(target=lambda: reader.update(got=sv.survey_complete(rec.path)))
-            t.start()
-            t.join(0.3)
-            reader["blocked"] = t.is_alive()
-            reader["thread"] = t
-            raise OSError("disk")
-        return real(path)
+    def failing(n):
+        calls = []
 
-    monkeypatch.setattr(sv, "_fsync_dir", fsync_dir)
-    view = _finish(rec)
-    reader["thread"].join(5.0)
-    assert reader["blocked"] is True and reader["got"] is None
+        def fsync_dir(path):
+            calls.append(path)
+            if len(calls) == n:
+                raise OSError("disk")
+            return real(path)
+        return fsync_dir
+
+    monkeypatch.setattr(sv, "_fsync_dir", failing(1))  # the record's folder entry
+    before = _open(tmp_path, site)
+    view = _finish(before)
     assert view["record"]["complete"] is False and view["record"]["dir_fsync"] is False
-    assert not (rec.folder / "survey.jsonl.ok").exists() and sv.survey_complete(rec.path) is None
+    assert not (before.folder / "survey.jsonl.ok").exists() and sv.survey_complete(before.path) is None
+    monkeypatch.setattr(sv, "_fsync_dir", failing(2))  # the marker's folder entry, after its rename
+    after = _open(tmp_path, site)
+    view = _finish(after)
+    assert view["record"]["complete"] is True and view["record"]["ok_durable"] is False
+    assert sv.survey_complete(after.path) is not None
