@@ -256,6 +256,29 @@ def test_sections_beyond_the_reach_do_not_count():
     assert lat["clearance_per_side_m"] == pytest.approx(0.0425)
 
 
+def test_sections_that_do_not_span_the_reach_leave_the_clearance_unknown():
+    # only one section, deeper than the face: nothing is known about the entry (Codex P8a r2 P2-1)
+    m = measured()
+    m["pocket_sections"]["value"]["face_42"] = [{"depth_cm": 25.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]}]
+    out = B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.01, "slam_lateral_m": 0.0,
+                                                     "tracking_lateral_m": 0.0, "heading_deg": 0.0})
+    lat = out["lateral"]
+    assert lat["clearance_per_side_m"] is None and lat["coverage"]["entry"] is False
+    assert lat["fork_fit_refuses"] is None
+    assert out["budget"]["feasible"] is None and out["ready"] is False
+    assert "pocket_sections do not span the reach" in out["not_ready"]
+    # an entry section but the deepest one short of the reach (stop unknown: the whole depth) is not enough either
+    m["pocket_sections"]["value"]["face_42"] = [
+        {"depth_cm": 0.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]},
+        {"depth_cm": 15.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]}]
+    lat = B.build(m, blades=SECTIONS_BLADES)["lateral"]
+    assert lat["coverage"] == {"entry": True, "deepest_m": 0.15, "past_reach": False, "covered": False}
+    # with the stop error known the reach is 0.18 + 0.01 = 0.19, still past the 15 cm section
+    assert B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.01})["lateral"]["clearance_per_side_m"] is None
+    # a section 2 cm from the back stands for the back
+    assert B.build(measured(), blades=SECTIONS_BLADES)["lateral"]["coverage"]["covered"] is True
+
+
 def test_without_measured_blades_the_symmetric_spacing_is_assumed_and_labelled():
     lat = B.build(measured())["lateral"]
     assert lat["blades_provenance"] == "assumed"

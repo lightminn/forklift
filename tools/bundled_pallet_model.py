@@ -83,6 +83,8 @@ BLADE_THICKNESS_M = 0.025
 BLADE_LOWEST_CENTRE_M = 0.040
 VERTICAL_MARGIN_M = 0.005
 FORK_FIT_M_REQ_M = 0.066
+SECTION_FACE_M = 0.01  # a section this close to the face stands for the entry
+SECTION_BACK_M = 0.02  # a section this close to the pallet's back stands for the back (the caliper cannot sit on it)
 INSERTION_RESERVE_M = 0.016
 INSERTION_DEPTH_FRACTION = 0.6
 # real_case_a's current case-A tolerances, for comparison only
@@ -270,9 +272,11 @@ def _angle(name: str, value) -> float:
     return float(value)
 
 
-def _lateral(face: dict, sections, blades, reach: float) -> dict:
+def _lateral(face: dict, sections, blades, reach: float, depth_m: float) -> dict:
     """Each blade's clearance on both sides in its pocket: over the sections within ``reach`` when measured, else
-    at the face (spacing - widest leg)."""
+    at the face (spacing - widest leg). Measured sections must span the reach -- one at the entry (within
+    SECTION_FACE_M) and one at or past the reach (within SECTION_BACK_M of the back counts as the back) -- or the
+    clearance is unknown (``covered`` false): what lies between the last section and the tip is not measured."""
     spacing = face["leg_spacing_m"]["value"]
     if sections is None:
         widest = max(face[k]["value"] for k in ("leg_width_top_m", "leg_width_bottom_m", "leg_width_mid_m")
@@ -286,6 +290,15 @@ def _lateral(face: dict, sections, blades, reach: float) -> dict:
                     "left": tuple(v / 100.0 for v in sec["left_cm"]), "right": tuple(v / 100.0 for v in sec["right_cm"])}
                    for sec in sections if sec["depth_cm"] / 100.0 <= reach + 1e-9]
         mode = "measured"
+        depths = [sec["depth_cm"] / 100.0 for sec in sections]
+        deepest = max(depths)
+        cover = {"entry": min(depths) <= SECTION_FACE_M + 1e-9,
+                 "deepest_m": round(deepest, 6),
+                 "past_reach": deepest >= reach - 1e-9 or deepest >= depth_m - SECTION_BACK_M - 1e-9}
+        cover["covered"] = cover["entry"] and cover["past_reach"]
+        if not cover["covered"]:
+            return {"sections": mode, "reach_m": round(reach, 6), "coverage": cover, "per_blade_m": None,
+                    "clearance_per_side_m": None, "limiting": None}
     per_blade = [[math.inf, math.inf], [math.inf, math.inf]]
     limiting, worst = None, math.inf
     for pocket in pockets:
@@ -298,6 +311,8 @@ def _lateral(face: dict, sections, blades, reach: float) -> dict:
     out = {"sections": mode, "reach_m": round(reach, 6),
            "per_blade_m": [[round(v, 6) for v in p] for p in per_blade],
            "clearance_per_side_m": round(worst, 6), "limiting": limiting}
+    if mode == "measured":
+        out["coverage"] = cover
     if mode == "face_only":
         out["opening_gap_m"] = round(spacing - max(face[k]["value"] for k in ("leg_width_top_m", "leg_width_bottom_m",
                                                                             "leg_width_mid_m")
@@ -395,12 +410,15 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         blades = [(float(y), _positive("blade width_m", w)) for y, w in blades]
         if not blades[0][0] > blades[1][0]:
             raise ValueError("blades: the left blade (+y) comes first")
-    lateral = _lateral(face, sections, blades, reach)
+    lateral = _lateral(face, sections, blades, reach, depth_m)
     clearance = lateral["clearance_per_side_m"]
     lateral.update(blades_m=[list(b) for b in blades], blades_provenance=blades_prov,
-                   fork_fit_m_req_m=FORK_FIT_M_REQ_M, fork_fit_refuses=clearance < FORK_FIT_M_REQ_M)
+                   fork_fit_m_req_m=FORK_FIT_M_REQ_M,
+                   fork_fit_refuses=None if clearance is None else clearance < FORK_FIT_M_REQ_M)
 
     missing = [k for k in ERROR_KEYS if errors.get(k) is None]
+    if clearance is None:
+        missing.append("clearance (pocket_sections do not span the reach)")
     budget = {"place_yaw_tol_deg": place_yaw_deg, "current": dict(CURRENT), "errors": errors}
     if missing:
         budget.update(place_lateral_tol_m=None, missing=missing, feasible=None)
@@ -420,6 +438,8 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
                  if spec[k]["provenance"] != "measured"]
     if sections is None:
         not_ready.append("pocket_sections unmeasured")
+    elif lateral["clearance_per_side_m"] is None:
+        not_ready.append("pocket_sections do not span the reach")
     if blades_prov != "measured":
         not_ready.append("blades assumed")
     if top_prov != "measured":
