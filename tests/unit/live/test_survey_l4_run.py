@@ -512,10 +512,16 @@ def test_the_l4_check_records_the_code_hash_only_when_the_bridge_and_client_agre
     import real_survey_build as rsb
 
     args, out = _cli_parts(tmp_path, settings)
-    monkeypatch.setattr(rsb, "_l4_check", lambda **kw: {"verdict": "pass"})
+    now = rsb.code_sha256()
+    monkeypatch.setattr(rsb, "_l4_check", lambda **kw: {"verdict": "pass", "code_sha256": now})
     block = rsb.l4_check(record=Path(args[args.index("--record") + 1]), site_record=None, bundle=None, layer=None,
                          settings=settings, socket_path=tmp_path / "s", code_before=rsb.code_sha256())
     assert block["code_sha256"] == rsb.code_sha256()
     block = rsb.l4_check(record=Path(args[args.index("--record") + 1]), site_record=None, bundle=None, layer=None,
                          settings=settings, socket_path=tmp_path / "s", code_before="0" * 64)
+    assert block["code_sha256"] is None
+    # Codex C3a round 15: a different hash in the middle of the run (changed and changed back) records none either
+    monkeypatch.setattr(rsb, "_l4_check", lambda **kw: {"verdict": "pass", "code_sha256": "1" * 64})
+    block = rsb.l4_check(record=Path(args[args.index("--record") + 1]), site_record=None, bundle=None, layer=None,
+                         settings=settings, socket_path=tmp_path / "s", code_before=rsb.code_sha256())
     assert block["code_sha256"] is None

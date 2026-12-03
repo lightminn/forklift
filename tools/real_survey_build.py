@@ -932,7 +932,7 @@ def l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, sett
         # round 14 P1: the code hash the runner took before starting the bridge, this check's at its start and at its
         # end must agree, so the bridge (loaded first) and the client ran one version; otherwise none is recorded
         if socket_path is not None:
-            seen = {code_before, code_start, code_sha256()}
+            seen = {code_before, code_start, out.get("code_sha256"), code_sha256()}  # round 15: the middle one too
             out["code_sha256"] = code_start if len(seen) == 1 else None
     return out
 
