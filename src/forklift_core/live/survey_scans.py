@@ -80,7 +80,7 @@ def scan_summary(records, lidar_cfg) -> dict:
     slam: Counter = Counter()
     sources: dict = {}
     last_rx = last_src = None
-    in_window = 0  # the scans SLAM takes inside their record's window
+    in_window: list = []  # per record: the scans SLAM takes inside its window
     for rec in records:  # a path, or rows already being read (the registration hashes them as it reads)
         start = end = None
         recvs: list = []
@@ -125,8 +125,9 @@ def scan_summary(records, lidar_cfg) -> dict:
                 sources.setdefault(key, src)
         recv_gaps += window_gaps(start, end, recvs, SCAN_GAP_NS)
         # the bridge records from its start: frames before the button are no survey (Codex code re-review 4 P2)
-        if start is not None and end is not None:
-            in_window += sum(1 for r in oks if start <= r <= end)
+        # per record: the main drive's start fit and marks rest on its own scans, never on the supplement's (Codex code
+        # re-review 5 P2)
+        in_window.append(sum(1 for r in oks if start <= r <= end) if start is not None and end is not None else 0)
     return {"kind": SUMMARY, "frames": frames, "accepted": feed.accepted, "refused": dict(sorted(feed.refused.items())),
             "generations": feed.generation, "generation_why": list(feed.generation_why), "id_gaps": feed.id_gaps,
             "recv_gaps": recv_gaps, "synthetic_frames": feed.synthetic_frames,

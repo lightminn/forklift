@@ -748,7 +748,7 @@ def test_the_window_must_hold_the_survey(tmp_path, adapter_frames):
         elif r.get("t") == "survey_end":
             r["host_ns"] = last + 2_000_000
     _rewrite(p, rows)
-    with pytest.raises(ValueError, match="between survey_start and survey_end"):
+    with pytest.raises(ValueError, match="between its survey_start and survey_end"):
         reg.main(argv)
 
 
@@ -773,3 +773,31 @@ def test_the_vehicle_settings_are_read_once(tmp_path, adapter_frames, monkeypatc
     monkeypatch.setattr(P, "read_text", text)
     assert reg.main(argv) == 0
     assert len(reads) == 1
+
+
+def test_each_record_needs_its_own_scans_and_the_supplement_follows_the_survey(tmp_path, adapter_frames):
+    """Codex code re-review 5 P2: the main drive's scans cannot come from the supplement alone, and a supplement made
+    before its survey is not one."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    frames = p["frames"]
+    head = _survey_head(p)
+    main = _survey_rows(head, frames)
+    last = frames[-1][0]
+    for r in main:  # every main scan before its button
+        if r.get("t") == "survey_start":
+            r["host_ns"] = last + 1_000_000
+        elif r.get("t") == "survey_end":
+            r["host_ns"] = last + 2_000_000
+    _write_survey(p["survey"] / "survey.jsonl", main)
+    later = [(ns + 10**10, f) for ns, f in frames]
+    sup_head = {**head, "survey": {**head["survey"], "supplement": 1}}
+    _write_survey(p["survey"] / "survey_sup1.jsonl", _survey_rows(sup_head, later, supplement=True))
+    raw = ("survey.jsonl", "survey.jsonl.ok", "survey_sup1.jsonl", "survey_sup1.jsonl.ok")
+    p["report"].write_text(json.dumps(_report_for(p, list(raw))))
+    with pytest.raises(ValueError, match="each survey record needs"):
+        reg.main(argv)
+    _write_survey(p["survey"] / "survey.jsonl", _survey_rows(head, later))  # the main drive after its supplement
+    _write_survey(p["survey"] / "survey_sup1.jsonl", _survey_rows(sup_head, frames, supplement=True))
+    p["report"].write_text(json.dumps(_report_for(p, list(raw))))
+    with pytest.raises(ValueError, match="not after its survey's survey_end"):
+        reg.main(argv)

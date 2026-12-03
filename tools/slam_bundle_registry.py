@@ -448,9 +448,15 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
     if summary.get("synthetic_frames"):
         raise ValueError(f"the survey records hold {summary['synthetic_frames']} frames a rehearsal sender marked "
                          "synthetic")
-    if summary.get("slam_input_in_window", 0) < 1:
-        # the receiver records from the bridge's start: frames before [survey start] are no survey (Codex re-review 4)
-        raise ValueError("the survey records hold no scan SLAM takes between survey_start and survey_end")
+    if len(passes) == 2 and not passes[1].start_ns > passes[0].end_ns:
+        # the supplement follows its survey on the same boot: the build feeds them in that order (Codex re-review 5)
+        raise ValueError("the supplement's survey_start is not after its survey's survey_end")
+    in_window = summary.get("slam_input_in_window") or []
+    if len(in_window) != len(passes) or min(in_window) < 1:
+        # the receiver records from the bridge's start: frames before [survey start] are no survey (Codex re-review 4);
+        # each record on its own scans (re-review 5)
+        raise ValueError(f"each survey record needs a scan SLAM takes between its survey_start and survey_end "
+                         f"(per record: {in_window})")
     if (summary.get("slam_input") or {}).get("ok", 0) < 1:
         # a raw-socket stream: the feed accepts it, SLAM takes none (no SDK acquisition time; Codex code review P2)
         raise ValueError(f"the survey records hold no scan SLAM takes (slam_input {summary.get('slam_input')}): the "
