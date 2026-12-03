@@ -280,6 +280,10 @@ def _header(path: Path) -> dict:
     return row if isinstance(row, dict) and row.get("t") == "header" else {}
 
 
+def _int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def _kind_of(path: Path) -> str | None:
     """A survey file's kind by its own content (never by the report's tag, Codex 7c-2a round 3): ``survey`` (a teleop
     survey record), ``survey_sup`` (its supplement), ``teleop`` (a teleop record without a survey: the old form),
@@ -305,6 +309,7 @@ class _Pass:
         self.kinds: dict = {}
         self.marks: list = []
         self.head: dict = {}  # the header of the bytes hashed (Codex code re-review P2)
+        self.start_ns = self.end_ns = None  # the survey_start / survey_end buttons
         self.last = None
 
     def rows(self):
@@ -326,6 +331,10 @@ class _Pass:
                 self.kinds[t] = self.kinds.get(t, 0) + 1
                 if t == "survey_mark":
                     self.marks.append(row.get("index"))
+                elif t == "survey_start":
+                    self.start_ns = row.get("host_ns")
+                elif t == "survey_end":
+                    self.end_ns = row.get("host_ns")
                 self.last = row
                 yield row
 
@@ -428,6 +437,9 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
             raise ValueError(f"the survey record {name} was refused (no survey drive in it)")
         if p.kinds.get("survey_start") != 1 or p.kinds.get("survey_end") != 1:
             raise ValueError(f"the survey record {name} needs one survey_start and one survey_end")
+        if not (_int(p.start_ns) and _int(p.end_ns) and p.start_ns < p.end_ns):
+            # a window the wrong way round holds no survey (Codex code re-review 4 P2)
+            raise ValueError(f"the survey record {name}'s survey_end is not after its survey_start")
         want = list(range(1, MARKS + 1)) if p.path == main else []
         if p.marks != want:
             raise ValueError(f"the survey record {name} has marks {p.marks}, not {want}")
@@ -436,6 +448,9 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
     if summary.get("synthetic_frames"):
         raise ValueError(f"the survey records hold {summary['synthetic_frames']} frames a rehearsal sender marked "
                          "synthetic")
+    if summary.get("slam_input_in_window", 0) < 1:
+        # the receiver records from the bridge's start: frames before [survey start] are no survey (Codex re-review 4)
+        raise ValueError("the survey records hold no scan SLAM takes between survey_start and survey_end")
     if (summary.get("slam_input") or {}).get("ok", 0) < 1:
         # a raw-socket stream: the feed accepts it, SLAM takes none (no SDK acquisition time; Codex code review P2)
         raise ValueError(f"the survey records hold no scan SLAM takes (slam_input {summary.get('slam_input')}): the "
@@ -550,14 +565,21 @@ def _s10a_start(s10a: Path, vehicle: Path) -> dict:
     from forklift_core.live.real_autonomy import load_s10a  # noqa: PLC0415
     from forklift_core.live.real_loop import START_TOL_M, START_TOL_RAD  # noqa: PLC0415
     from forklift_core.live.real_run import chassis_reference  # noqa: PLC0415
-    from forklift_core.plant.real_vehicle import (  # noqa: PLC0415
-        chassis_model_path,
-        load_real_vehicle,
+    from forklift_core.plant.real_vehicle import (
+        real_vehicle_from_mapping,  # noqa: PLC0415
     )
 
     cfg = load_s10a(s10a)
-    urdf = chassis_model_path(vehicle).parent / "forklift.urdf"
-    urdf_bytes = urdf.read_bytes()  # one read: the rear offset and the hash are the same model (Codex re-review 3 P2)
+    # each file read once: the vehicle settings name the chassis model whose URDF is hashed and whose parameters the
+    # calibration id is made from -- never one version's model with another's gears (Codex code re-review 3-4 P2)
+    vpath = Path(vehicle).resolve()
+    vdata = yaml.safe_load(vpath.read_bytes().decode("utf-8"))
+    if not isinstance(vdata, dict) or not isinstance(vdata.get("chassis_model"), str):
+        raise ValueError(f"{vehicle}: the vehicle settings must name their chassis_model file")
+    chassis_path = (vpath.parent / vdata["chassis_model"]).resolve()
+    chassis = yaml.safe_load(chassis_path.read_bytes().decode("utf-8"))
+    calibration_id = real_vehicle_from_mapping(vdata, chassis).calibration_id
+    urdf_bytes = (chassis_path.parent / "forklift.urdf").read_bytes()
     _tip, rear_offset, _carriage = chassis_reference(urdf_bytes)
     rear = tuple(float(v) for v in cfg.start_rear)
     if len(rear) != 3 or not all(math.isfinite(v) for v in rear):
@@ -565,7 +587,7 @@ def _s10a_start(s10a: Path, vehicle: Path) -> dict:
     return {"s10a_map_id": cfg.map_id, "s10a_start_rear": rear, "s10a_bounds": tuple(cfg.bounds),
             "rear_offset_m": float(rear_offset),
             "tol_m": START_TOL_M, "tol_rad": START_TOL_RAD, "chassis_sha256": hashlib.sha256(urdf_bytes).hexdigest(),
-            "calibration_id": load_real_vehicle(vehicle).calibration_id}
+            "calibration_id": calibration_id}
 
 
 def _lidar_cfg(data: bytes):
