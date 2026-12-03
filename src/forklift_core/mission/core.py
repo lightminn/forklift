@@ -83,6 +83,7 @@ from forklift_core.mission.scene_replan import SceneReplan, SceneReplanConfig
 from forklift_core.mission import bottom_deck_legs
 from forklift_core.mission import second_near as SECOND_NEAR
 from forklift_core.mission import adoption_zone as ADOPTION
+from forklift_core.mission import lift_plan as LIFT_PLAN
 from forklift_core.perception import bottom_deck_evidence, bottom_deck_permit
 from forklift_core.perception.bottom_deck_evidence import BottomDeckTarget
 from forklift_core.perception.pocket_detector import DetectorParams, ExpectedSite
@@ -742,15 +743,108 @@ class MissionCore:
                 return f"pocket:{why_}"
         return None
 
+    # --- raised surfaces (docs/plans/2026-12-03-lift-height-surfaces.md 2.2, 2.4, 2.5) -----------------------------
+    LIFT_ARRIVAL_TOL_M = 0.002  # measured lift within this of its measured target ...
+    LIFT_STILL_MPS = 0.002  # ... moving slower than this ...
+    LIFT_STILL_S = 0.2  # ... for this long
+    LIFTED_ABOVE_SURFACE_M = 0.06  # the lifted verdict, relative to the pick surface (the floor's is pallet_z > 0.06)
+    SEATED_TOL_M = 0.008  # the seated verdict, relative to the drop surface (the floor's is |pallet_z| < 0.008)
+    SEATED_TILT_RAD = math.radians(2.0)
+    LOADED_SAG_PHASES = ("lift", "extract", "transport", "lower")
+
+    def _raised_plan(self):
+        """The job's lift plan when a surface is above the floor; None for a floor job or no plan (today's branch)."""
+        plan_ = getattr(self.options, "lift_plan", None)
+        return None if plan_ is None or plan_.floor else plan_
+
+    @staticmethod
+    def _raised_lift_target(plan_, phase: str) -> float:
+        if phase in ("insert", "raise_pick"):
+            return plan_.pick_command_m
+        if phase in ("lift", "extract", "transport"):
+            return plan_.carry_command_m
+        if phase in ("lower", "withdraw"):
+            return plan_.drop_command_m
+        return 0.0
+
+    def _lift_arrived(self, t: float, measured: float, measured_target: float, command_target: float) -> bool:
+        """Both halves of a raised arrival: the command ramp has reached its final target, and the measured lift has
+        stayed within LIFT_ARRIVAL_TOL_M of its measured target, slower than LIFT_STILL_MPS, for LIFT_STILL_S."""
+        ms = self.ms
+        key_ = [ms.phase, float(ms.phase_started)]
+        st_ = self.state.get("lift_surface")
+        if st_ is None or st_.get("key") != key_:
+            st_ = self.state["lift_surface"] = {"key": key_, "last": None, "since": None}
+        last_, st_["last"] = st_["last"], [float(t), float(measured)]
+        still_ = (last_ is not None and t > last_[0]
+                  and abs(measured - last_[1]) / (t - last_[0]) < self.LIFT_STILL_MPS)
+        ok_ = (abs(float(ms.lift_command) - command_target) <= 1e-9
+               and abs(measured - measured_target) <= self.LIFT_ARRIVAL_TOL_M and still_)
+        if not ok_:
+            st_["since"] = None
+            return False
+        if st_["since"] is None:
+            st_["since"] = float(t)
+        return t - st_["since"] >= self.LIFT_STILL_S - 1e-9
+
+    def _raised_fail(self, t: float, cause: str, measured: float) -> None:
+        """A raised job's failure (plan 2.5): no recover_lower into the pocket -- record the cause and the hold command
+        (measured + the sag the forks carry now), hold it, and end the run as recovery_required:<cause>."""
+        plan_ = self._raised_plan()
+        sag_ = plan_.sag_loaded_m if self.ms.phase in self.LOADED_SAG_PHASES else plan_.sag_empty_m
+        hold_ = float(measured) + float(sag_)
+        self.state["raised_end"] = {"cause": cause, "phase": self.ms.phase, "time_s": float(t),
+                                    "measured_lift_m": float(measured), "hold_command_m": hold_}
+        self.ms.lift_command = hold_
+        self.hooks.require(False, f"recovery_required:{cause}")
+
+    def _raised_lift_stage(self, plan_, t: float) -> bool:
+        """The raised lift and lower stages: the verdict opens |delta| / rate + 1.17 s into the stage and needs the
+        arrival; no arrival by the limit is a timeout. Lifted = pallet more than 0.06 above the pick surface; seated =
+        within 0.008 of the drop surface and tilted less than 2 deg."""
+        ms, hooks = self.ms, self.hooks
+        lifting_ = ms.phase == "lift"
+        if lifting_:
+            delta_ = plan_.carry_command_m - plan_.pick_command_m
+            command_, measured_target_ = plan_.carry_command_m, plan_.carry_joint_m
+        else:
+            delta_ = plan_.carry_command_m - plan_.drop_command_m
+            command_, measured_target_ = plan_.drop_command_m, plan_.drop_m
+        timing_ = LIFT_PLAN.stage_timing(delta_, float(self.settings["lift_rate_mps"]))
+        measured_ = float(hooks.lift_position())
+        arrived_ = self._lift_arrived(t, measured_, measured_target_, command_)
+        elapsed_ = self.commands.work_elapsed(ms.phase_started, t)
+        if elapsed_ < timing_.verdict_start_s:
+            return False
+        if not arrived_:
+            if elapsed_ > timing_.verdict_limit_s:
+                self._raised_fail(t, "lift_timeout" if lifting_ else "lower_timeout", measured_)
+            return False
+        if lifting_:
+            if not float(hooks.pallet_z()) - plan_.pick_m > self.LIFTED_ABOVE_SURFACE_M:
+                self._raised_fail(t, "pallet_not_lifted", measured_)
+            self.transition("extract", t)
+            return False
+        if not abs(float(hooks.pallet_z()) - plan_.drop_m) < self.SEATED_TOL_M:
+            self._raised_fail(t, "pallet_not_seated", measured_)
+        if not abs(float(hooks.pallet_tilt_rad())) < self.SEATED_TILT_RAD:
+            self._raised_fail(t, "pallet_tilted", measured_)
+        self.transition("withdraw", t)
+        return False
+
     def lift_and_timers(self, t: float, dt: float) -> bool:
         """The lift target's ramp and the timed transitions (lift, lower, settle, home settle). True ends the
         mission loop."""
         ms, state, settings, hooks, transition = self.ms, self.state, self.settings, self.hooks, self.transition
-        desired_lift = (
-            settings["lift_target_m"]
-            if ms.phase in ["lift", "extract", "transport"]
-            else 0.0
-        )
+        raised_ = self._raised_plan()
+        if raised_ is None:
+            desired_lift = (
+                settings["lift_target_m"]
+                if ms.phase in ["lift", "extract", "transport"]
+                else 0.0
+            )
+        else:
+            desired_lift = self._raised_lift_target(raised_, ms.phase)
         if self.baseline is None or self.commands.adopted_id is not None:
             # Plan D14: live, with no mission adopted, the core does not own the lift -- the ended mission's phase
             # ramped a lift lowered by hand back up (the manual lift and the hold own it then).
@@ -761,6 +855,8 @@ class MissionCore:
                     settings["lift_rate_mps"] * dt,
                 )
             )
+        if raised_ is not None and ms.phase in ("lift", "lower"):
+            return self._raised_lift_stage(raised_, t)
         if (ms.phase == "lift" and getattr(self.options, "s10_stop_at_lift", False)
                 and self.commands.status != "running"):
             return False  # S10 ended (or no mission runs): no new confirmation request (Codex 4a P3)
