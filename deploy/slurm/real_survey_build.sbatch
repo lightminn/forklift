@@ -19,6 +19,7 @@
 # relative to the root or absolute; the settings must be files of the repository (they are copied by their path).
 # A synthetic survey (TEST ONLY):
 #   $VENV_PY tests/fixtures/survey/make_survey.py <dir>/survey_synth  with  LIDAR=tests/fixtures/replay/lidar_test.yaml
+#   and SITE_LAYOUT=tests/fixtures/survey/synth_room_layout.yaml
 set -u
 ROOT=$(pwd)
 export VENV_PY=${VENV_PY:-/home/projects/forklift/.venv/bin/python}
