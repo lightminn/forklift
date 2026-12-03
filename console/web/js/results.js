@@ -169,6 +169,7 @@ export const REASONS = {
   "surface_too_high": "집는 면이나 놓는 면이 승강 상한보다 높아 시작하지 않았습니다",
   "surface_invalid": "집는 면이나 놓는 면의 높이가 올바르지 않아 시작하지 않았습니다",
   "lift_target_exceeds_stroke": "운반 높이가 승강 행정을 넘어 시작하지 않았습니다",
+  "surface_unsupported:sag_calibration": "승강 처짐 보정이 이 차체 모델과 맞지 않아 시작하지 않았습니다",
   "surface_unsupported:": "이 실행 경로에서는 높은 면 작업을 아직 하지 않습니다",
   "surface:sag_calibration": "승강 처짐 보정이 이 차체 구성과 맞지 않아 시작하지 않았습니다",
   "surface:": "팔레트가 놓인 받침 면을 확인하지 못해 멈췄습니다",

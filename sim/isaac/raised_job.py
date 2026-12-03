@@ -32,10 +32,11 @@ LIFT_DRIVE_STIFFNESS_N_PER_M = 4000.0
 # effective mass and stiffness. The URDF carriage alone (1.6 kg over 4000 N/m: 3.9 / 16.0 mm) misses the arrival's
 # 2 mm. The engine carries 3.6 kg there (the importer gives each fork tip 1.0 kg; the URDF says 0.0001), and mass alone
 # still leaves 0.6-1.1 mm, so the fit is empirical: it holds for that build only (Codex A2a sag P2-2), checked before
-# Isaac (the URDF carriage) and after the load (the engine's own bodies and drive, sag_calibration_mismatch).
+# Isaac (the URDF's bodies below fork_lift) and after the load (the engine's masses of those bodies and its drive,
+# sag_calibration_mismatch) -- the bodies the joint carries, not names that hold "fork" (Codex A2a sag r2 P2).
 SAG_EFFECTIVE_KG = 3.70
 SAG_EFFECTIVE_N_PER_M = 3838.0
-SAG_CALIBRATED_URDF_CARRIAGE_KG = 1.6
+SAG_CALIBRATED_URDF_LIFT_BODIES_KG = {"fork_carriage": 1.6, "left_fork_tip": 0.0001, "right_fork_tip": 0.0001}
 SAG_CALIBRATED_ENGINE = {"lift_bodies_kg": 3.6, "stiffness_n_per_m": LIFT_DRIVE_STIFFNESS_N_PER_M,
                          "damping": 400.0, "max_effort_n": 180.0}
 LIFT_END_MARGIN_M = 0.01  # plan 2.1 e: an automatic target keeps this far off the stroke's end
@@ -94,6 +95,30 @@ def read_lift_geometry(forklift_urdf: Path) -> tuple[LP.LiftGeometry, float]:
                            end_margin_m=LIFT_END_MARGIN_M), carriage_kg
 
 
+def lift_body_masses_kg(forklift_urdf: Path) -> dict[str, float]:
+    """The URDF's links below the fork_lift joint (its child and everything attached to it, any joint) and their
+    inertial masses (NaN where none) -- what the lift drive carries."""
+    import xml.etree.ElementTree as ET
+
+    truck = ET.parse(forklift_urdf).getroot()
+    lift = truck.find("joint[@name='fork_lift']")
+    if lift is None:
+        raise ValueError("the chassis URDF has no fork_lift joint")
+    children: dict[str, list[str]] = {}
+    for joint in truck.findall("joint"):
+        children.setdefault(joint.find("parent").get("link"), []).append(joint.find("child").get("link"))
+    masses: dict[str, float] = {}
+    todo = [lift.find("child").get("link")]
+    while todo:
+        name = todo.pop()
+        if name in masses:
+            continue
+        mass = truck.find(f"link[@name='{name}']/inertial/mass")
+        masses[name] = float("nan") if mass is None else float(mass.get("value", "nan"))
+        todo.extend(children.get(name, []))
+    return masses
+
+
 def combination_refusal(args) -> str | None:
     """Plan 7: the first stage-1 combination a raised job refuses before Isaac, else None. A perception pose waits for
     A2b's support evidence (``surface_unsupported:perception``) -- stage 1 runs it only after that lands."""
@@ -136,11 +161,13 @@ def freeze(args, settings: dict, scene, *, site_loads: Path, load_mass: Callable
     why = combination_refusal(args)
     if why is not None:
         raise RaisedJobRefused(why)
-    geometry, carriage_kg = read_lift_geometry(args.forklift_urdf)
-    if not abs(carriage_kg - SAG_CALIBRATED_URDF_CARRIAGE_KG) <= 1e-6:
-        # the sag below was calibrated on this carriage only (Codex A2a sag P2-2)
+    geometry, _carriage_kg = read_lift_geometry(args.forklift_urdf)
+    lift_bodies = lift_body_masses_kg(args.forklift_urdf)
+    calibrated = SAG_CALIBRATED_URDF_LIFT_BODIES_KG
+    if set(lift_bodies) != set(calibrated) or not all(abs(lift_bodies[n] - m) <= 1e-6 for n, m in calibrated.items()):
+        # the sag below was calibrated on these bodies only (Codex A2a sag P2-2, r2 P2)
         raise RaisedJobRefused("surface_unsupported:sag_calibration",
-                               {"urdf_carriage_kg": carriage_kg, "calibrated_kg": SAG_CALIBRATED_URDF_CARRIAGE_KG})
+                               {"urdf_lift_bodies_kg": lift_bodies, "calibrated_kg": dict(calibrated)})
     pallet = args.pallet_geometry_loaded
     band = LP.PocketBand(floor_m=float(pallet.deck_bottom_m),
                          ceiling_m=float(pallet.deck_bottom_m + pallet.block_height_m))
@@ -165,16 +192,18 @@ def freeze(args, settings: dict, scene, *, site_loads: Path, load_mass: Callable
     record = {"pick_surface_m": pick_m, "pick_source": source("pick"), "drop_surface_m": drop_m,
               "drop_source": source("drop"), "shape": shape, "load_kg": float(load_kg), "load": load_why,
               "geometry": asdict(geometry), "band": asdict(band), "sag": asdict(sag), "plan": asdict(plan),
+              "lift_bodies": sorted(lift_bodies),
               **scene_supports(scene)}
     return plan, record
 
 
-def sag_calibration_mismatch(plant_backend: dict) -> dict | None:
-    """The engine as loaded against the build the sag was calibrated on (Codex A2a sag P2-2): the bodies the lift
-    carries (their names hold "fork", as plant_lift_sag_m reads them) and the fork_lift drive. None when it matches,
-    else what differs (an unreadable record differs)."""
+def sag_calibration_mismatch(plant_backend: dict, lift_bodies) -> dict | None:
+    """The engine as loaded against the build the sag was calibrated on (Codex A2a sag P2-2): the engine's masses of
+    the bodies below fork_lift (the frozen record's ``lift_bodies``, from the URDF -- r2 P2) and the fork_lift drive.
+    None when it matches, else what differs (an unreadable record or a missing body differs)."""
     try:
-        mass = sum(float(m) for n, m in zip(plant_backend["body_names"], plant_backend["masses_kg"]) if "fork" in n)
+        engine = dict(zip(plant_backend["body_names"], plant_backend["masses_kg"], strict=True))
+        mass = sum(float(engine[n]) for n in lift_bodies)
         i = list(plant_backend["dof_names"]).index("fork_lift")
         seen = {"lift_bodies_kg": mass, "stiffness_n_per_m": float(plant_backend["drive_stiffness"][i]),
                 "damping": float(plant_backend["drive_damping"][i]), "max_effort_n": float(plant_backend["max_efforts"][i])}
