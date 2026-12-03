@@ -2,7 +2,7 @@
 """Run lists of the preliminary (pre-G4) gyro C (docs/plans/2026-12-03-gyro-c-prelim.md; plan v5 9.4 / 9.6).
 
     python make_runs.py SNAP_NAME riib c0|cb1..cb5|rerunN:<scene>:<seed>[,...]  > RUNS.jsonl
-    python make_runs.py SNAP_NAME survey c0|c0b|ca1..ca8|rerunN:<seed>               > submit.sh
+    python make_runs.py SNAP_NAME survey c0|c0b|ca1..ca4|rerunN:<seed>               > submit.sh
 
 riib: isaac_bundle run lines (riib kind), both arms of every pair, the pair adjacent; run `tools/isaac_bundle.py check`
 on every list before its bundle (the bundle refuses a list without the check's .preflight.json). survey: one sbatch
@@ -29,7 +29,9 @@ RIIB = {**COMMON, "SCENE_DIR": f"{P}/test_runs/riibotics/scenes_gv5c_5c65191c",
 # 9.4 C-b in registration order (the launcher's SCENE; line_* run their marker and side-room copies by default)
 CB = [("line_1", s) for s in range(30, 35)] + [("line_2", s) for s in range(35, 40)] + [("aisle", s) for s in range(40, 45)]
 CB_BATCHES = {f"cb{i + 1}": CB[3 * i:3 * i + 3] for i in range(5)}  # 6 runs (3 pairs) each, scene order
-CA_BATCHES = {f"ca{i + 1}": [s] for i, s in enumerate(range(20, 28))}  # one pair (2 sessions) each (registration 6)
+# one pair (2 sessions) each (registration 6). C-a reduced (user decision 2026-12-03): seeds 20-22, seed 23 only
+# under the registration's time rule; 24-27 are not run (trend only, no Ca1-Ca3 verdict)
+CA_BATCHES = {f"ca{i + 1}": [s] for i, s in enumerate(range(20, 24))}
 SURVEY_FACTOR, SURVEY_TIME = "0.3", "05:00:00"
 U16 = f"{W}/restore/test_runs/live/pc_uc_u16_pc11_14a7db6/run"
 
