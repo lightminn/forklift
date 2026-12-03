@@ -104,7 +104,7 @@ class _FakeRs:
 def _args():
     import argparse
 
-    return argparse.Namespace(width=640, height=480, fps=30)
+    return argparse.Namespace(width=640, height=480, fps=30, color=False)
 
 
 def test_the_capture_locks_the_serial_before_it_starts_that_device():
@@ -155,3 +155,206 @@ def test_a_capture_that_fails_and_a_stop_that_fails_keep_the_lock():
     with pytest.raises(RuntimeError):
         cap.capture(_args(), rs=_FakeRs(start_ok=True, stop_ok=False))
     assert _locked()
+
+
+# body-mounted recognition captures (plan 2026-12-03-real-full-pipeline 3.12 P8a 2b)
+MOUNT = {"xyz_m": [0.619, 0.0, 0.27], "rpy_rad": [0.0, 0.10, 0.0]}
+TRUTH = {"x_m": 1.512, "y_m": -0.004, "yaw_deg": 1.5}
+
+
+def _rgb_frames(n=2, shape=(480, 640, 3)):
+    return [cap.Frame(np.full((480, 640), 1500, np.uint16), 10 + i, 500.0 + 33.3 * i, "global_time",
+                      rgb=np.full(shape, 40 + i, np.uint8)) for i in range(n)]
+
+
+def test_aligned_colour_mount_and_tape_truth_are_saved_with_the_depth(tmp_path):
+    setup = {**SETUP, "label": "toy_1p50m", "surface": "pallet_front", "mount": MOUNT, "truth": TRUTH}
+    cap.write_capture(tmp_path / "toy_1p50m", _rgb_frames(), {**DEVICE, "color_aligned_to_depth": True}, setup,
+                      warmup_s=60.0)
+    meta = json.loads((tmp_path / "toy_1p50m" / "capture.json").read_text())
+    assert meta["setup"]["mount"] == MOUNT and meta["setup"]["truth"] == TRUTH
+    assert [f["rgb_file"] for f in meta["frames"]] == ["rgb_000000.png", "rgb_000001.png"]
+    rgb = np.asarray(Image.open(tmp_path / "toy_1p50m" / "rgb_000001.png"))
+    assert rgb.shape == (480, 640, 3) and rgb[0, 0, 0] == 41
+
+
+def test_colour_must_sit_on_the_depth_grid(tmp_path):
+    with pytest.raises(ValueError, match="rgb"):
+        cap.write_capture(tmp_path / "x", _rgb_frames(shape=(720, 1280, 3)), {**DEVICE, "color_aligned_to_depth": True},
+                          SETUP, warmup_s=60.0)
+
+
+def test_colour_on_some_frames_only_is_refused(tmp_path):
+    frames = _rgb_frames() + _frames(1)
+    with pytest.raises(ValueError, match="rgb"):
+        cap.write_capture(tmp_path / "x", frames, {**DEVICE, "color_aligned_to_depth": True}, SETUP, warmup_s=60.0)
+
+
+CELLS = [
+    {"label": "toy_1p00m", "distance_m": 1.0, "surface": "pallet_front", "truth": {"x_m": 1.0, "y_m": 0.0,
+                                                                                  "yaw_deg": 0.0}},
+    {"label": "neg_empty_1p00m", "distance_m": 1.0, "surface": "floor"},
+]
+
+
+def test_cells_are_captured_on_one_open_camera_in_order(tmp_path):
+    grabbed, prompts = [], []
+
+    def grab(n):
+        grabbed.append(n)
+        return _rgb_frames(n)
+
+    saved = cap.run_cells(CELLS, grab, tmp_path, {**DEVICE, "color_aligned_to_depth": True}, frames=2,
+                          distance_method="tape", mount=MOUNT, warmup_s=60.0, prompt=prompts.append)
+    assert grabbed == [2, 2]
+    assert [p.name for p in saved] == ["toy_1p00m_640", "neg_empty_1p00m_640"]  # resolution suffix
+    meta = json.loads((tmp_path / "toy_1p00m_640" / "capture.json").read_text())
+    assert meta["setup"]["mount"] == MOUNT and meta["setup"]["truth"]["x_m"] == 1.0
+    assert meta["setup"]["distance_method"] == "tape"
+    assert "truth" not in json.loads((tmp_path / "neg_empty_1p00m_640" / "capture.json").read_text())["setup"]
+    assert len(prompts) == 2 and "toy_1p00m" in prompts[0]
+
+
+def test_the_cell_list_is_checked_before_any_frame(tmp_path):
+    def grab(n):
+        raise AssertionError("must not capture")
+
+    bad = [{**CELLS[0]}, {"label": "toy_1p00m", "distance_m": 1.0, "surface": "pallet_front"}]
+    with pytest.raises(ValueError, match="duplicate"):
+        cap.run_cells(bad, grab, tmp_path, DEVICE, frames=2, distance_method="tape", mount=None, warmup_s=0.0,
+                      prompt=lambda _: None)
+    with pytest.raises(ValueError, match="unknown"):
+        cap.run_cells([{**CELLS[1], "colour": "x"}], grab, tmp_path, DEVICE, frames=2, distance_method="tape",
+                      mount=None, warmup_s=0.0, prompt=lambda _: None)
+
+
+def test_the_pose_typed_at_the_prompt_is_the_cells_truth(tmp_path):
+    # the pallet is placed again for each resolution pass: the operator types the pose measured this time
+    answers = iter(["1.012 -0.004 1.5", ""])
+    saved = cap.run_cells(CELLS, _rgb_frames, tmp_path, {**DEVICE, "color_aligned_to_depth": True}, frames=1,
+                          distance_method="tape", mount=MOUNT, warmup_s=0.0, prompt=lambda _: next(answers))
+    meta = json.loads((saved[0] / "capture.json").read_text())
+    assert meta["setup"]["truth"] == {"x_m": 1.012, "y_m": -0.004, "yaw_deg": 1.5}
+
+
+def test_a_typo_in_the_typed_pose_asks_again(tmp_path):
+    answers = iter(["1.0 0.0", "1.0 0.0 nan", "1.0 0.0 0.0", ""])
+    msgs = []
+
+    def prompt(m):
+        msgs.append(m)
+        return next(answers)
+
+    cap.run_cells(CELLS, _rgb_frames, tmp_path, DEVICE, frames=1, distance_method="tape", mount=MOUNT, warmup_s=0.0,
+                  prompt=prompt)
+    assert sum("x y yaw" in m for m in msgs) >= 2  # asked again after each bad answer
+
+
+def test_a_rerun_skips_finished_cells_and_never_leaves_a_half_written_one(tmp_path):
+    calls = []
+
+    def grab(n):
+        calls.append(n)
+        if len(calls) == 2:
+            raise RuntimeError("camera unplugged")
+        return _rgb_frames(n)
+
+    with pytest.raises(RuntimeError):
+        cap.run_cells(CELLS, grab, tmp_path, DEVICE, frames=1, distance_method="tape", mount=MOUNT, warmup_s=0.0,
+                      prompt=lambda _: "")
+    assert (tmp_path / "toy_1p00m_640" / "capture.json").exists()
+    assert not (tmp_path / "neg_empty_1p00m_640").exists()
+    assert cap.pending_cells(CELLS, tmp_path, 640) == [CELLS[1]]
+    calls.clear()
+    cap.run_cells(CELLS, lambda n: calls.append(n) or _rgb_frames(n), tmp_path, DEVICE, frames=1,
+                  distance_method="tape", mount=MOUNT, warmup_s=0.0, prompt=lambda _: "")
+    assert calls == [1]  # only the missing cell
+    assert (tmp_path / "neg_empty_1p00m_640" / "capture.json").exists()
+
+
+def test_a_rerun_with_other_settings_is_refused_not_skipped(tmp_path):
+    cap.run_cells(CELLS[:1], _rgb_frames, tmp_path, DEVICE, frames=1, distance_method="tape", mount=MOUNT,
+                  warmup_s=0.0, prompt=lambda _: "")
+    with pytest.raises(ValueError, match=r"toy_1p00m_640 \(frames\)"):
+        cap.run_cells(CELLS, _rgb_frames, tmp_path, DEVICE, frames=2, distance_method="tape", mount=MOUNT,
+                      warmup_s=0.0, prompt=lambda _: "")
+    other = {"xyz_m": [0.5, 0.0, 0.3], "rpy_rad": [0.0, 0.1, 0.0]}
+    with pytest.raises(ValueError, match="mount"):
+        cap.pending_cells(CELLS, tmp_path, 640, frames=1, mount=other)
+    assert cap.pending_cells(CELLS, tmp_path, 640, height=480, frames=1, mount=MOUNT,
+                             distance_method="tape") == [CELLS[1]]
+
+
+def test_zero_frames_is_refused(tmp_path):
+    with pytest.raises(SystemExit):
+        cap.main(["--out", str(tmp_path), "--distance-method", "tape", "--cells", str(tmp_path / "c.yaml"),
+                  "--frames", "0"])
+
+
+def test_a_write_that_fails_halfway_leaves_no_final_folder(tmp_path, monkeypatch):
+    frames = _rgb_frames(2)
+    real = cap._save_png
+    seen = []
+
+    def failing(img, path):
+        seen.append(path)
+        if len(seen) == 3:
+            raise OSError("disk full")
+        real(img, path)
+
+    monkeypatch.setattr(cap, "_save_png", failing)
+    with pytest.raises(OSError):
+        cap.write_capture(tmp_path / "c", frames, DEVICE, SETUP, warmup_s=0.0)
+    assert not (tmp_path / "c").exists()
+    monkeypatch.setattr(cap, "_save_png", real)
+    cap.write_capture(tmp_path / "c", frames, DEVICE, SETUP, warmup_s=0.0)  # the stale partial is replaced
+    assert (tmp_path / "c" / "capture.json").exists()
+
+
+def test_raw_colour_and_its_time_domain_are_saved_beside_the_aligned_one(tmp_path):
+    f = cap.Frame(np.full((480, 640), 1500, np.uint16), 1, 10.0, "global_time", rgb=np.zeros((480, 640, 3), np.uint8),
+                  rgb_timestamp_ms=12.5, rgb_domain="hardware_clock", rgb_raw=np.full((480, 640, 3), 7, np.uint8))
+    cap.write_capture(tmp_path / "c", [f], {**DEVICE, "color_aligned_to_depth": True}, SETUP, warmup_s=0.0)
+    row = json.loads((tmp_path / "c" / "capture.json").read_text())["frames"][0]
+    assert row["rgb_domain"] == "hardware_clock" and row["rgb_raw_file"] == "rgb_raw_000000.png"
+    assert np.asarray(Image.open(tmp_path / "c" / "rgb_raw_000000.png"))[0, 0, 0] == 7
+
+
+def test_the_shipped_cell_list_is_the_plans_twenty_cells():
+    import yaml
+
+    from tools.recognition_rejudge import FACE
+
+    cells = yaml.safe_load((cap.Path(cap.__file__).parents[1] / "config/real/bundled_pallet_capture_cells.yaml")
+                           .read_text())
+    for w, h in ((848, 480), (1280, 720)):
+        cap.check_cells(cells, width=w, height=h, distance_method="tape", mount=MOUNT)
+    assert len(cells) == 20
+    kinds = [c["label"].split("_")[0] for c in cells]
+    assert set(kinds) <= set(FACE) | {"wall"}  # the kinds the reproduction scripts read
+    assert kinds.count("wall") == 4 and kinds.count("toy30") == 2
+
+
+def test_batch_mode_refuses_single_capture_arguments_before_the_camera(tmp_path):
+    cells = tmp_path / "cells.yaml"
+    cells.write_text("- {label: a, distance_m: 1.0, surface: floor}\n")
+    with pytest.raises(SystemExit):
+        cap.main(["--out", str(tmp_path), "--cells", str(cells), "--distance-method", "tape", "--label", "x"])
+    with pytest.raises(SystemExit):  # neither --cells nor the single-capture fields
+        cap.main(["--out", str(tmp_path), "--distance-method", "tape"])
+
+
+def test_colour_timestamps_are_kept_per_frame(tmp_path):
+    frames = [cap.Frame(np.full((480, 640), 1500, np.uint16), 1, 10.0, "global_time",
+                        rgb=np.zeros((480, 640, 3), np.uint8), rgb_timestamp_ms=12.5)]
+    cap.write_capture(tmp_path / "c", frames, {**DEVICE, "color_aligned_to_depth": True}, SETUP, warmup_s=0.0)
+    assert json.loads((tmp_path / "c" / "capture.json").read_text())["frames"][0]["rgb_timestamp_ms"] == 12.5
+
+
+@pytest.mark.parametrize("change", [{"mount": {"xyz_m": [0.0, 0.27], "rpy_rad": [0, 0, 0]}},
+                                    {"mount": {"xyz_m": [0.0, 0.0, 0.27]}},
+                                    {"truth": {"x_m": 1.5, "y_m": float("nan"), "yaw_deg": 0.0}},
+                                    {"truth": {"x_m": 1.5, "y_m": 0.0}}])
+def test_a_stated_mount_or_truth_must_be_complete(change):
+    with pytest.raises(ValueError):
+        cap.check_setup({**SETUP, **change}, width=640, height=480)
