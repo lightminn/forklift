@@ -301,7 +301,7 @@ class Bridge:
         """The arbiter's survey callback: the recorder answers (its view in the reply). The bridge's clock, else the
         arbiter's time."""
         now_ns = self.clock() if self.clock is not None else int(now_mono * 1e9)
-        return self.survey.request(kind, now_ns)
+        return self.survey.request(kind, now_ns, mark=msg.get("mark"))  # the mark a press names (M1, ...)
 
     def mark(self, label: str, host_ns: int) -> None:
         """An operator marker (record design 4): queued like any row."""
