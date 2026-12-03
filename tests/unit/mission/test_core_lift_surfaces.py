@@ -871,7 +871,11 @@ def test_an_invalid_reading_in_a_lift_stage_leaves_the_command_as_it_was(phase):
 
 
 @pytest.mark.parametrize("phase, load, sag", [("transport", "loaded", "sag_loaded_m"),
-                                              ("approach", None, "sag_empty_m")])
+                                              ("approach", None, "sag_empty_m"),
+                                              # after the drop (Codex A2a r2 P2-5): empty by the phase
+                                              ("return_home", None, "sag_empty_m"),
+                                              ("home_settle", None, "sag_empty_m"),
+                                              ("complete", None, "sag_empty_m")])
 def test_the_runner_end_boundary_records_and_sets_the_hold_without_raising(phase, load, sag):
     # plan 2.5 (Codex A2a r1 P1): a failure the core did not end itself -- a scene check, the loop's budget -- gets
     # the same record and hold command, returned for the runner to apply before any further physics step

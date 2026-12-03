@@ -4391,6 +4391,10 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
 
             require(raised_job.scene_matches(args.lift_plan_record, scene_layout), "surface:scene_changed")
             state["scene_supports"] = add_scene_supports(stage, scene_layout.supports)
+        elif session is None:
+            # the preflight read a floor scene: Isaac's read is one too (Codex A2a r2 P2-4)
+            require(not scene_layout.supports and scene_layout.surface_heights() == (0.0, 0.0),
+                    "surface:scene_changed")
         # The overview looks down from above the roof line, as the factory one does.
         state["hidden_overhead_prims"] = len(hide_overhead(stage))
     elif factory is None:
@@ -5044,8 +5048,25 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
     )
     steers = np.array([names.index("left_steer"), names.index("right_steer")])
     lift_index = np.array([names.index("fork_lift")])
-    for _ in range(120):
+    raised_settle_ = getattr(args, "lift_plan", None) is not None
+    if raised_settle_:
+        # lift-height plan 7 (Codex A2a r2 P2-3): the contact record covers the settle steps (the report holds one
+        # step); the load states seen there say whether the pallet on its support reads "empty" (the sign check)
+        import raised_job
+
+        state["support_contacts"] = {"pairs": [], "unreadable_steps": 0}
+        settle_t0_, settle_dt_ = world.current_time, world.get_physics_dt()
+        settle_bearing_ = raised_job.min_bearing_impulse_ns(args.lift_plan_record["load_kg"], settle_dt_)
+        state["raised_settle_load_states"] = {}
+    for settle_step_ in range(120):
         world.step(render=args.video)
+        if raised_settle_:
+            contacts_ = raised_job.read_contacts()
+            raised_job.note_support_contacts(state["support_contacts"], contacts_, tick=settle_step_ - 120,
+                                             t=float(world.current_time - settle_t0_ - 120 * settle_dt_),
+                                             phase="startup")
+            seen_ = raised_job.fork_load_state(contacts_, min_bearing_ns=settle_bearing_)
+            state["raised_settle_load_states"][seen_] = state["raised_settle_load_states"].get(seen_, 0) + 1
     initial_pallet, initial_pallet_q = pallet.get_world_pose()
     initial_base, _ = robot.get_world_pose()
     require(
@@ -7512,7 +7533,7 @@ def drive(S, isaac) -> None:
                          for s_ in args.lift_plan_record["supports"]}
         raised_pick_rect_ = raised_rects_.get(args.lift_plan_record["pick_support"])
         state["raised_carry"] = {"truck_tilt_max_rad": 0.0, "pallet_tilt_max_rad": 0.0}
-        state["support_contacts"] = {"pairs": [], "unreadable_steps": 0}
+        state.setdefault("support_contacts", {"pairs": [], "unreadable_steps": 0})  # from run()'s settle steps
         raised_bearing_ns_ = raised_job_.min_bearing_impulse_ns(args.lift_plan_record["load_kg"],
                                                                 world.get_physics_dt())
 
@@ -7528,14 +7549,14 @@ def drive(S, isaac) -> None:
                                   pose=(float(b_[0]), float(b_[1]), float(yaw_)))
 
     def raised_tips_outside_face_m():
-        """Plan 2.3, 2.4: both tips outside the pallet's entry face and, where the scene names supports, outside each
-        support's rectangle (Codex A2a r1 P2-3) -- the smaller distance."""
+        """Plan 2.3, 2.4: both tips outside the pallet's entry face and, where the scene names supports, both blades'
+        whole footprints off each support's rectangle (Codex A2a r1 P2-3, r2 P2-2) -- the smaller distance."""
         b_, q_ = robot.get_world_pose()
         p_, pq_ = pallet.get_world_pose()
         yaw_ = yaw_and_tilt(q_)[0]
         return min([raised_job_.tips_outside_face_m(b_[:2], yaw_, raised_blades_, p_[:2], yaw_and_tilt(pq_)[0],
                                                     geometry.pallet_depth_m)]
-                   + [raised_job_.tips_outside_rect_m(b_[:2], yaw_, raised_blades_, r_)
+                   + [raised_job_.blades_outside_rect_m(b_[:2], yaw_, raised_blades_, r_)
                       for r_ in raised_rects_.values()])
 
     def raised_surface_evidence():

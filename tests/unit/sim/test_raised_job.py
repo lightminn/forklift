@@ -172,8 +172,8 @@ def test_the_refusal_words_are_registered():
     from forklift_core.mission import failures
 
     for word in ("surface_unsupported:session", "surface_unsupported:perception", "surface_too_high",
-                 "surface:support_mismatch", "recovery_required:withdraw_contact", "surface:support_contact",
-                 "surface:contacts_unreadable", "surface:scene_changed", "surface_unsupported:load_mass",
+                 "surface:support_mismatch", "recovery_required:withdraw_contact", "recovery_required:support_contact",
+                 "recovery_required:contacts_unreadable", "surface:scene_changed", "surface_unsupported:load_mass",
                  "surface_unsupported:floor_job_supports"):
         assert failures.classify(word, strict=True) == failures.MISSION, word
 
@@ -261,29 +261,40 @@ def test_truth_support_evidence():
     (None, "unknown"),
 ])
 def test_the_forks_load_comes_from_the_contact_pairs(pairs, state):
-    # each pair as a persisting contact bearing straight up, well over the threshold
-    contacts = None if pairs is None else [RJ.Contact(a, b, "persist", (0.0, 0.0, 0.3)) for a, b in pairs]
+    # each pair as a persisting contact pushing the pallet straight up, well over the threshold
+    contacts = None if pairs is None else [RJ.Contact(a, b, "persist", up(a)) for a, b in pairs]
     assert RJ.fork_load_state(contacts, min_bearing_ns=BEARING) == state
+
+
+def up(actor0, z=0.3):
+    """The header impulse that pushes the pallet up by ``z`` (``push_on``: the impulse on actor0, its negative on
+    actor1)."""
+    return (0.0, 0.0, z if actor0.startswith("/World/Pallet") else -z)
 
 
 def test_only_a_present_bearing_contact_decides_the_load():
     # Codex A2a r1 P2-1: a lost event is no contact, a carriage side grazing the pallet bears nothing
     pallet, carriage, support = "/World/Pallet/body", "/World/Forklift/fork_carriage", "/World/Supports/conveyor_a"
-    up = (0.0, 0.0, 0.3)
-    assert RJ.fork_load_state([RJ.Contact(pallet, carriage, "lost", up)], min_bearing_ns=BEARING) == "unknown"
-    assert RJ.fork_load_state([RJ.Contact(pallet, carriage, "found", up)], min_bearing_ns=BEARING) == "loaded"
+    up_ = up(pallet)
+    assert RJ.fork_load_state([RJ.Contact(pallet, carriage, "lost", up_)], min_bearing_ns=BEARING) == "unknown"
+    assert RJ.fork_load_state([RJ.Contact(pallet, carriage, "found", up_)], min_bearing_ns=BEARING) == "loaded"
     side = RJ.Contact(pallet, carriage, "persist", (0.3, 0.1, 0.05))  # mostly horizontal
     assert RJ.fork_load_state([side], min_bearing_ns=BEARING) == "unknown"
     weak = RJ.Contact(pallet, carriage, "persist", (0.0, 0.0, BEARING / 2))
     assert RJ.fork_load_state([weak], min_bearing_ns=BEARING) == "unknown"
     # on its support with a carriage side touching it: a transfer, not empty
-    assert RJ.fork_load_state([RJ.Contact(pallet, support, "persist", up), side], min_bearing_ns=BEARING) == "unknown"
+    assert RJ.fork_load_state([RJ.Contact(pallet, support, "persist", up_), side], min_bearing_ns=BEARING) == "unknown"
     # a lost carriage contact beside a bearing support: empty
-    assert RJ.fork_load_state([RJ.Contact(pallet, support, "persist", up), RJ.Contact(pallet, carriage, "lost", up)],
+    assert RJ.fork_load_state([RJ.Contact(pallet, support, "persist", up_), RJ.Contact(pallet, carriage, "lost", up_)],
                               min_bearing_ns=BEARING) == "empty"
-    # the impulse's sign (which actor it acts on) does not matter
+    # the actor order flips the header's sign: the push on the pallet decides
     assert RJ.fork_load_state([RJ.Contact(carriage, pallet, "persist", (0.0, 0.0, -0.3))],
                               min_bearing_ns=BEARING) == "loaded"
+    # Codex A2a r2 P2-1: a blade pressing the pallet down (either actor order) bears nothing
+    for a, b in ((pallet, carriage), (carriage, pallet)):
+        assert RJ.fork_load_state([RJ.Contact(a, b, "persist", up(a, -0.3))], min_bearing_ns=BEARING) == "unknown"
+    assert RJ.push_on(RJ.Contact(pallet, carriage, "persist", (0.1, 0.0, 0.3)), True) == (0.1, 0.0, 0.3)
+    assert RJ.push_on(RJ.Contact(carriage, pallet, "persist", (0.1, 0.0, 0.3)), False) == (-0.1, -0.0, -0.3)
 
 
 def test_the_bearing_threshold_is_a_share_of_the_pallets_weight_over_a_physics_step():
@@ -316,8 +327,9 @@ def test_the_support_contact_record_splits_runs_and_counts_unreadable_steps():
 
 def test_the_contact_verdict_needs_no_support_contact_and_every_report_read():
     assert RJ.contact_verdict({"pairs": [], "unreadable_steps": 0}) is None
-    assert RJ.contact_verdict({"pairs": [{"body": "b"}], "unreadable_steps": 0}) == "surface:support_contact"
-    assert RJ.contact_verdict({"pairs": [], "unreadable_steps": 3}) == "surface:contacts_unreadable"
+    # causes: a raised job's failure ends recovery_required:<cause> (Codex A2a r2 P2-5)
+    assert RJ.contact_verdict({"pairs": [{"body": "b"}], "unreadable_steps": 0}) == "support_contact"
+    assert RJ.contact_verdict({"pairs": [], "unreadable_steps": 3}) == "contacts_unreadable"
 
 
 class _Plant:
@@ -370,12 +382,28 @@ def test_the_loaded_pallet_sits_where_the_blade_tops_hold_it():
     assert not RJ.loaded_on_forks(float("nan"), 0.254, 0.0475)
 
 
-def test_tips_outside_a_support_rectangle():
+def test_the_blades_footprints_against_a_support_rectangle():
     blades = [(0.0, 0.5, -0.2, -0.15), (0.0, 0.5, 0.15, 0.2)]
     rect = Rectangle(1.0, 0.0, 0.4, 1.0, 0.0)  # its near edge at x 0.8
-    assert RJ.tips_outside_rect_m((0.0, 0.0), 0.0, blades, rect) == pytest.approx(0.3)
-    assert RJ.tips_outside_rect_m((0.4, 0.0), 0.0, blades, rect) == pytest.approx(-0.1)  # 0.1 under it
-    assert RJ.tips_outside_rect_m((0.0, 1.0), 0.0, blades, rect) == pytest.approx(math.hypot(0.3, 0.8 - 0.5))
+    assert RJ.blades_outside_rect_m((0.0, 0.0), 0.0, blades, rect) == pytest.approx(0.3)
+    assert RJ.blades_outside_rect_m((0.4, 0.0), 0.0, blades, rect) == pytest.approx(-0.05)  # under it: the smaller overlap, its width
+    assert RJ.blades_outside_rect_m((0.0, 1.0), 0.0, blades, rect) == pytest.approx(math.hypot(0.3, 0.8 - 0.5))
+    # Codex A2a r2 P2-2: the measured blades (x 0.59-0.95) with a narrow support under one blade's middle, x
+    # 0.68-0.76: the tips are 0.19 m past it, the blade still meets it coming down
+    measured = read_fork_blades_m(URDF)
+    x0, x1, y0, y1 = measured[0]
+    under = Rectangle(0.72, (y0 + y1) / 2, 0.08, 0.30, 0.0)
+    assert RJ.blades_outside_rect_m((0.0, 0.0), 0.0, measured, under) < 0.0
+    # the same support 0.10 m clear of the blade's side: kept off
+    beside = Rectangle(0.72, y1 + 0.10 + 0.15 if y1 > 0 else y0 - 0.10 - 0.15, 0.08, 0.30, 0.0)
+    assert RJ.blades_outside_rect_m((0.0, 0.0), 0.0, [measured[0]], beside) == pytest.approx(0.10)
+
+
+def test_polygon_gap():
+    sq = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    assert RJ.polygon_gap_m(sq, [(x + 1.5, y) for x, y in sq]) == pytest.approx(0.5)
+    assert RJ.polygon_gap_m(sq, [(x + 0.8, y + 0.9) for x, y in sq]) == pytest.approx(-0.1)
+    assert RJ.polygon_gap_m(sq, [(x + 2.0, y + 2.0) for x, y in sq]) == pytest.approx(math.sqrt(2))
 
 
 def test_with_yaw_keeps_the_tilt_and_turns_the_heading():

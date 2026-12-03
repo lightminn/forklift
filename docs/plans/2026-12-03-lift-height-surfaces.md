@@ -223,7 +223,7 @@ Isaac(GPU 시간은 총괄에 물어서):
 3. 높은 면 → 바닥 1 회(truth) — 1 의 잡에 묶음.
 4. 라이브 스모크는 2 단계.
 
-판정: 완주(하역 오차 < 0.08 m, 면 위 안착, 기울기 < 2°), 들림·내림이 면 기준으로 통과, `support_contacts` 0(러너가 최종 판정에서 확인: 차–받침 접촉이 있으면 `surface:support_contact`, 접촉 보고를 못 읽은 물리 스텝이 하나라도 있으면 `surface:contacts_unreadable` — A2a P2-2), 운반 중 roll·pitch 최대값 기록. 실패는 원인별로 기록한다.
+판정: 완주(하역 오차 < 0.08 m, 면 위 안착, 기울기 < 2°), 들림·내림이 면 기준으로 통과, `support_contacts` 0(시작 안착 120 스텝부터 센다; 러너가 최종 판정에서 확인: 차–받침 접촉이 있으면 `recovery_required:support_contact`, 접촉 보고를 못 읽은 물리 스텝이 하나라도 있으면 `recovery_required:contacts_unreadable` — A2a P2-2, 2차 P2-3·5), 운반 중 roll·pitch 최대값 기록. 실패는 원인별로 기록한다.
 
 ## 8. 위험
 

@@ -815,7 +815,8 @@ class MissionCore:
 
     def _raised_load(self, plan_, measured: float) -> str:
         """What the forks carry now (plan 2.5): ``empty``, ``loaded`` or ``unknown`` (a load transfer, or no finite
-        reading). Outside the pocket (raise_pick, settle, approach, observe) the forks are empty by the phase; with the
+        reading). Outside the pocket (raise_pick, settle, approach, observe, and return_home, home_settle, complete
+        after the drop) the forks are empty by the phase; with the
         blades in the pocket (insert, lift, extract, transport, lower, withdraw) the answer is the runner's contact
         evidence (``hooks.fork_load_state()``: the pallet touching
         the blades and no support is loaded, touching its support and not the blades is empty) -- a height match alone
@@ -823,7 +824,8 @@ class MissionCore:
         phase_ = self.ms.phase
         if not math.isfinite(float(measured)):
             return "unknown"
-        if phase_ in ("raise_pick", "settle", "approach", "observe"):
+        if phase_ in ("raise_pick", "settle", "approach", "observe", "return_home", "home_settle", "complete"):
+            # outside the pocket: before the pick, and after the drop's settle (Codex A2a r2 P2-5)
             return "empty"
         if phase_ not in ("insert", "lift", "lower", "extract", "transport", "withdraw"):
             return "unknown"

@@ -216,21 +216,50 @@ def tips_outside_face_m(base_xy, base_yaw: float, blades: Iterable, pallet_xy, p
     return float(min(out))
 
 
-def _tips(base_xy, base_yaw: float, blades: Iterable) -> list:
+def _corners(cx, cy, length, width, yaw) -> list:
+    c, s = math.cos(yaw), math.sin(yaw)
+    return [(cx + c * u - s * v, cy + s * u + c * v)
+            for u, v in ((length / 2, width / 2), (-length / 2, width / 2), (-length / 2, -width / 2),
+                         (length / 2, -width / 2))]
+
+
+def _point_segment(p, a, b) -> float:
+    ax, ay = b[0] - a[0], b[1] - a[1]
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * ax + (p[1] - a[1]) * ay) / (ax * ax + ay * ay)))
+    return math.hypot(p[0] - a[0] - t * ax, p[1] - a[1] - t * ay)
+
+
+def polygon_gap_m(p: list, q: list) -> float:
+    """Two convex polygons' separation: the distance between them when apart, minus the smallest overlap along the
+    edge normals (the separating axis test) when they overlap."""
+    overlap = math.inf
+    for poly in (p, q):
+        for i in range(len(poly)):
+            (x0, y0), (x1, y1) = poly[i], poly[(i + 1) % len(poly)]
+            n = (y1 - y0, x0 - x1)
+            ln = math.hypot(*n)
+            n = (n[0] / ln, n[1] / ln)
+            pa = [x * n[0] + y * n[1] for x, y in p]
+            qa = [x * n[0] + y * n[1] for x, y in q]
+            o = min(max(pa), max(qa)) - max(min(pa), min(qa))
+            if o <= 0.0:
+                return min(min(_point_segment(v, a, b) for a, b in zip(e, e[1:] + e[:1]) for v in w)
+                           for w, e in ((p, q), (q, p)))
+            overlap = min(overlap, o)
+    return -overlap
+
+
+def blades_outside_rect_m(base_xy, base_yaw: float, blades: Iterable, rect) -> float:
+    """How far both blades' whole footprints keep off a support's rectangle (plan 2.4: the tips "and outside the
+    support's rectangle when it is known"; Codex A2a r2 P2-2: a blade's middle over a support meets it when the lift
+    comes down to 0, its tip outside or not): the nearer blade's gap, negative when one overlaps it."""
     c, s = math.cos(base_yaw), math.sin(base_yaw)
-    return [(base_xy[0] + c * x1 - s * y, base_xy[1] + s * x1 + c * y) for x0, x1, y0, y1 in blades for y in (y0, y1)]
-
-
-def tips_outside_rect_m(base_xy, base_yaw: float, blades: Iterable, rect) -> float:
-    """How far both blade tips are outside a support's rectangle (plan 2.4: "and outside the support's rectangle
-    when it is known"), the nearer tip's: the distance to the rectangle outside, minus the depth inside it."""
-    c, s = math.cos(rect.yaw_rad), math.sin(rect.yaw_rad)
+    support = _corners(rect.x_m, rect.y_m, rect.length_m, rect.width_m, rect.yaw_rad)
     out = []
-    for px, py in _tips(base_xy, base_yaw, blades):
-        u = (px - rect.x_m) * c + (py - rect.y_m) * s
-        v = -(px - rect.x_m) * s + (py - rect.y_m) * c
-        du, dv = abs(u) - rect.length_m / 2, abs(v) - rect.width_m / 2
-        out.append(math.hypot(max(du, 0.0), max(dv, 0.0)) if (du > 0.0 or dv > 0.0) else max(du, dv))
+    for x0, x1, y0, y1 in blades:
+        mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+        blade = _corners(base_xy[0] + c * mx - s * my, base_xy[1] + s * mx + c * my, x1 - x0, y1 - y0, base_yaw)
+        out.append(polygon_gap_m(blade, support))
     return float(min(out))
 
 
@@ -319,18 +348,30 @@ def min_bearing_impulse_ns(load_kg: float, physics_dt_s: float) -> float:
     return BEARING_WEIGHT_SHARE * float(load_kg) * GRAVITY_MPS2 * float(physics_dt_s)
 
 
-def _bears(c: Contact, min_impulse_ns: float) -> bool:
-    ix, iy, iz = (abs(float(v)) for v in c.impulse)
-    return iz >= float(min_impulse_ns) and iz >= math.hypot(ix, iy)
+def push_on(c: Contact, body_is_actor0: bool) -> tuple:
+    """The impulse the contact gives the body that is ``actor0`` (True) or ``actor1`` (False) of its header. PhysX's
+    sign, as ``run_transport.tyre_floor_forces`` measured it standing (fork spacing plan D-c): the impulse times +1
+    when the body is actor1 (-1 when actor0) sums to about -weight x dt, so the push on a body is the impulse when it is
+    actor0 and its negative when it is actor1."""
+    sign = 1.0 if body_is_actor0 else -1.0
+    return tuple(sign * float(v) for v in c.impulse)
+
+
+def _bears(push, min_impulse_ns: float) -> bool:
+    """An upward push on the pallet of at least the threshold, no smaller than its horizontal part (Codex A2a r2 P2-1:
+    a blade pressing the pallet down bears nothing)."""
+    px, py, pz = (float(v) for v in push)
+    return pz >= float(min_impulse_ns) and pz >= math.hypot(px, py)
 
 
 def fork_load_state(contacts, *, min_bearing_ns: float, pallet_root: str = PALLET_ROOT) -> str:
     """Plan 2.5: what bears the pallet by this physics step's contact report -- ``loaded`` (the carriage bears it and
     nothing outside the truck touches it), ``empty`` (something outside the truck -- a support, the floor whatever
     its prim is called -- bears it and the carriage does not touch it), else ``unknown`` (a load transfer; no bearing
-    contact; or an unreadable report, ``contacts`` None). A ``lost`` event is no contact (Codex A2a r1 P2-1); a
-    touch whose impulse is small or mostly horizontal (a carriage side grazing it) bears nothing. Another truck body
-    touching the pallet decides neither way."""
+    contact; or an unreadable report, ``contacts`` None). A ``lost`` event is no contact (Codex A2a r1 P2-1); bearing
+    is an upward push on the pallet (``push_on``) -- a small, mostly horizontal (a carriage side grazing it) or
+    downward one bears nothing. Another truck body touching the pallet decides neither way. A sleeping pair sends no
+    ``persist``: no contact, so ``unknown`` (the end boundary then holds nothing, the safe side)."""
     if contacts is None:
         return "unknown"
     carriage_touch = carriage_bears = outside_touch = outside_bears = False
@@ -338,16 +379,18 @@ def fork_load_state(contacts, *, min_bearing_ns: float, pallet_root: str = PALLE
         if c.event == "lost":
             continue
         a, b = str(c.a), str(c.b)
-        if _under(b, pallet_root):
+        pallet_is_actor0 = _under(a, pallet_root)
+        if not pallet_is_actor0:
             a, b = b, a
         if not _under(a, pallet_root) or _under(b, pallet_root):
             continue
+        bears = _bears(push_on(c, pallet_is_actor0), min_bearing_ns)
         if _under(b, CARRIAGE_BODY):
             carriage_touch = True
-            carriage_bears = carriage_bears or _bears(c, min_bearing_ns)
+            carriage_bears = carriage_bears or bears
         elif not _under(b, ROBOT_ROOT):
             outside_touch = True
-            outside_bears = outside_bears or _bears(c, min_bearing_ns)
+            outside_bears = outside_bears or bears
     if carriage_bears and not outside_touch:
         return "loaded"
     if outside_bears and not carriage_touch:
@@ -389,11 +432,12 @@ def note_support_contacts(record: dict, contacts, *, tick: int, t: float, phase:
 
 def contact_verdict(record: dict) -> str | None:
     """Plan 7's pass condition on the contact record (Codex A2a r1 P2-2): no support met the truck, and every step's
-    report was read (an unreadable step could have hidden one). None when it passes, else the reason."""
+    report was read (an unreadable step could have hidden one). None when it passes, else the cause -- a raised job's
+    failure, so the runner ends it as ``recovery_required:<cause>`` (plan 2.5, Codex A2a r2 P2-5)."""
     if record["pairs"]:
-        return "surface:support_contact"
+        return "support_contact"
     if record["unreadable_steps"]:
-        return "surface:contacts_unreadable"
+        return "contacts_unreadable"
     return None
 
 
