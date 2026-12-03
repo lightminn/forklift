@@ -372,7 +372,10 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     if yaw_prior_deg is not None:
         yaw_prior_deg = abs(_angle("yaw_prior_deg", yaw_prior_deg))
     stop = errors.get(STOP_KEY)
-    along_missing = [k for k in ALONG_KEYS if errors.get(k) is None]
+    # a stop error measured at the tips against an external reference on the real SLAM (row 12b) already holds
+    # the SLAM's own along error: added once (Codex round 4 P2-3); a rear-axle stop residual takes it apart
+    along_keys = (STOP_KEY,) if stop_reference == "fork_tip" else ALONG_KEYS
+    along_missing = [k for k in along_keys if errors.get(k) is None]
 
     spacing = face["leg_spacing_m"]["value"]
     if blades is None:
@@ -405,18 +408,22 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     else:
         # the tips' error along the insertion: stop + SLAM + the tape placement (given, or the tolerance left for it);
         # the yaw swings the outermost corner that much deeper on one blade and shallower on the other
-        err = sum(errors[k] for k in ALONG_KEYS) + (place_along_m or 0.0)
+        err = sum(errors[k] for k in along_keys) + (place_along_m or 0.0)
         swing = corner * math.sin(math.radians(yaw_meas))
         # a pose yawed about the rear axle also brings tips that far ahead back by L (1 - cos yaw) (Codex round 2
         # P2-1); only the shallow side takes it -- the forward limit is the more conservative without it
         axle_l = axle_to_tip_m() if axle_to_tip is None else _nonneg("axle_to_tip", axle_to_tip)
         # counted once: a stop measured at the tips already holds it (Codex round 3 P2-2)
         shorten = 0.0 if stop_reference == "fork_tip" else axle_l * (1.0 - math.cos(math.radians(yaw_meas)))
-        short, past = (insertion - err - swing - shorten) - min_lift, max_forward - (insertion + err + swing)
+        # along the pallet's own axis: the tip plane's depth projected by the angle between truck and pallet
+        # (the placement yaw adds to what row 12b saw, round 4 P2-1); the swing is about the stop's measuring point
+        # on the truck's centre line at the tip plane (round 4 P2-2: corners measured from that line)
+        reach_axis = (insertion - err) * math.cos(math.radians(yaw_meas))
+        short, past = (reach_axis - swing - shorten) - min_lift, max_forward - (insertion + err + swing)
         margin = min(short, past)
         longitudinal.update(error_m=round(err, 6), yaw_swing_m=round(swing, 6),
                             axle_yaw_shortening_m=round(shorten, 6), axle_to_tip_m=axle_l,
-                            stop_reference=stop_reference,
+                            stop_reference=stop_reference, slam_along_in_stop=stop_reference == "fork_tip",
                             stop_margin_m=round(margin, 6))
         if short < -1e-9:
             longitudinal.update(feasible=False, reason="short_of_lift_minimum")

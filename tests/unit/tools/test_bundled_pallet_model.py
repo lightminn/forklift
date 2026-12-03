@@ -288,23 +288,26 @@ STILL = {"heading_deg": 0.0}
 def test_the_errors_along_the_insertion_must_fit_between_the_lift_minimum_and_the_forward_limit():
     # 42 entry: depth 0.30, target 0.18; lift only past depth / 2 = 0.15 (the proxy); forward limit min(0.346, 0.30).
     # The error along the insertion is stop + SLAM along + the placement along the insertion (Codex plan r12 5); no
-    # yaw here (STILL), so the blade corners do not swing
-    lon = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.01, **STILL}, place_along_m=0.0, place_yaw_deg=0.0)["longitudinal"]
+    # yaw here (STILL), so the blade corners do not swing. A rear-axle stop residual takes the SLAM error apart (a
+    # stop measured at the tips holds it, Codex P8a-2b round 4 P2-3)
+    rear = {"stop_reference": "rear_axle", "axle_to_tip": 1.29}
+    lon = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.01, **STILL}, place_along_m=0.0, place_yaw_deg=0.0, **rear)["longitudinal"]
     assert lon["target_m"] == pytest.approx(0.18)
     assert lon["min_before_lift_m"] == pytest.approx(0.15) and lon["max_forward_m"] == pytest.approx(0.30)
     assert lon["error_m"] == pytest.approx(0.03)
     assert lon["feasible"] is True and lon["stop_margin_m"] == pytest.approx(0.0)
     short = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.011, **STILL}, place_along_m=0.0,
-                    place_yaw_deg=0.0)["longitudinal"]
+                    place_yaw_deg=0.0, **rear)["longitudinal"]
     assert short["feasible"] is False and short["reason"] == "short_of_lift_minimum"
     placed = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.0, **STILL}, place_along_m=0.011,
-                     place_yaw_deg=0.0)["longitudinal"]
+                     place_yaw_deg=0.0, **rear)["longitudinal"]
     assert placed["feasible"] is False and placed["reason"] == "short_of_lift_minimum"
     # without a placement figure the tool gives the placement tolerance along the insertion that is left
-    left = B.build(measured(), errors={"stop_m": 0.01, "slam_along_m": 0.005, **STILL}, place_yaw_deg=0.0)["longitudinal"]
+    left = B.build(measured(), errors={"stop_m": 0.01, "slam_along_m": 0.005, **STILL}, place_yaw_deg=0.0, **rear)["longitudinal"]
     assert left["place_along_tol_m"] == pytest.approx(0.015) and left["feasible"] is True
     # the yaw swings the blade corners along the insertion too: without the heading it is not judged
-    assert B.build(measured())["longitudinal"]["missing"] == ["stop_m", "slam_along_m", "heading_deg"]
+    assert B.build(measured(), **rear)["longitudinal"]["missing"] == ["stop_m", "slam_along_m", "heading_deg"]
+    assert B.build(measured())["longitudinal"]["missing"] == ["stop_m", "heading_deg"]
 
 
 def test_a_measured_blade_top_replaces_the_model_value():
@@ -438,7 +441,7 @@ def test_ready_needs_the_entry_shape_walls_ceiling_a_holding_trial_and_a_budget(
     assert "fork_trial fork_unknown" in assumed["not_ready"]
     no_budget = B.build(measured(), **OP)
     assert no_budget["not_ready"] == ["budget missing slam_lateral_m, tracking_lateral_m, heading_deg",
-                                      "longitudinal missing stop_m, slam_along_m, heading_deg",
+                                      "longitudinal missing stop_m, heading_deg",
                                       "fork_trial depth_unknown"]
     ok = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)
     assert ok["ready"] is True and ok["not_ready"] == []
@@ -562,3 +565,27 @@ def test_a_trial_line_past_the_forward_limit_is_not_ready():
     pallet; such a trial was not drawn on this pallet and fork."""
     out = B.build(measured(fork_trial=trial_value(depth_line_mm=351.0)), errors=ERR, place_yaw_deg=2.0, **OP)
     assert "fork_trial depth_line_unreachable" in out["not_ready"]
+
+
+def test_the_pallets_placement_yaw_projects_the_tips_onto_its_own_axis():
+    """Codex P8a-2b round 4 P2-1: truck yaw 0, the pallet yawed 5 deg on its tape, target 180, stop 19 mm: along the
+    pallet's axis the shallow corner is 161 cos 5 - 122.5 sin 5 = 149.71 mm, under the 150 mm minimum."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.0, "stop_m": 0.019,
+              "slam_along_m": 0.0}
+    lon = B.build(measured(), errors=errors, place_yaw_deg=5.0, place_along_m=0.0, **OP)["longitudinal"]
+    assert lon["feasible"] is False and lon["reason"] == "short_of_lift_minimum"
+
+
+def test_a_stop_error_measured_at_the_tips_already_holds_the_slam_error():
+    """Codex P8a-2b round 4 P2-3: row 12b runs on the real SLAM and measures the tips against an external reference:
+    24 mm there already holds the SLAM's 7 mm, so it is not added again; a rear-axle stop residual is."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.0, "stop_m": 0.024,
+              "slam_along_m": 0.007}
+    tip = B.build(measured(), errors=errors, place_yaw_deg=0.0, place_along_m=0.0, **OP)["longitudinal"]
+    assert tip["feasible"] is True and tip["error_m"] == pytest.approx(0.024) and tip["slam_along_in_stop"] is True
+    axle = B.build(measured(), errors=errors, place_yaw_deg=0.0, place_along_m=0.0, axle_to_tip=0.0,
+                   stop_reference="rear_axle", **OP)["longitudinal"]
+    assert axle["feasible"] is False and axle["error_m"] == pytest.approx(0.031)
+    no_slam = B.build(measured(), errors={k: v for k, v in errors.items() if k != "slam_along_m"},
+                      place_yaw_deg=0.0, place_along_m=0.0, **OP)["longitudinal"]
+    assert no_slam["feasible"] is True
