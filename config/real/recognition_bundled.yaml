@@ -40,4 +40,4 @@ format_params:
     exterior_max: 0.2
     floor_height_max_m: 0.015
     floor_tilt_max_deg: 1.5
-    c_max_reach_m: 1.0
+    c_max_reach_m: 1.1

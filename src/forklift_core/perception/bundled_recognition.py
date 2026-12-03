@@ -56,6 +56,12 @@ class BundledParams:
     opening_verify_frac: float = 0.8   # B: an opening is through when rays return as expected this far in ...
     opening_verify_min_pixels: int = 5  # ... (beyond it by the ray margin, so noise cannot carry a blocked one)
     opening_verify_cover: float = 0.5  # ... over at least this share of the corridor's 1 cm lateral bins
+    lane_half_m: float = 0.0375        # the blade's lane in each opening: blade 55 mm + 10 mm each side (Codex r5 P1)
+    lane_bin_min_px: int = 5           # every 1 cm bin of the lane observed by this many rays ...
+    lane_blocked_max: float = 0.3      # ... none blocked beyond this share
+    lane_through_min_px: int = 3       # B: a lane bin (at the verify depth) is observable with this many rays that
+    lane_observable_min: float = 0.5   # the measured model lets through; that share of the bins must be, and each
+                                       # observable one needs a through ray
     exterior_in_m: float = 0.02        # deck-height strip this far beyond each end of the face ...
     exterior_out_m: float = 0.06
     exterior_max: float = 0.2          # ... may return on the face plane at most this share
@@ -63,7 +69,7 @@ class BundledParams:
     deck_span_tol_m: float = 0.03      # the deck support may not be wider than the deck by more
     floor_height_max_m: float = 0.015  # 3.5 floor check at the candidate site: stated vs local floor
     floor_tilt_max_deg: float = 1.5
-    c_max_reach_m: float = 1.0         # C registers from within this lens-to-face distance
+    c_max_reach_m: float = 1.1         # C registers within this lens-to-face distance (1.0 m along + range lateral)
 
 
 @dataclass(frozen=True)
@@ -364,6 +370,8 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
     # used for blocking or for the opening's depth (Codex round 4 P2-3)
     t_full, lab = expected_returns(o, d, model_boxes(spec, fit, interior=True), fit.floor)
     t_front, _ = expected_returns(o, d, model_boxes(spec, fit, interior=False), fit.floor)
+    with np.errstate(invalid="ignore"):
+        s_front = (o[:2] + np.where(np.isfinite(t_front), t_front, 0.0)[:, None] * d[:, :2] - f) @ n
     t_ref = np.where(np.isfinite(t_full), t_full, 0.0)
     margin = np.maximum(params.ray_margin_m, params.ray_margin_k * t_ref * t_ref)
     seen = np.isfinite(t_obs) & (t_obs > 0)
@@ -384,11 +392,14 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
     half_open = (sp - max(spec.column_width_top_m, spec.column_width_bottom_m)) / 2 - params.opening_margin_m
     band = (hc >= params.leg_band_lo_m) & (hc <= spec.entry_height_m - params.leg_band_hi_m)
     verify = params.opening_verify_frac * spec.deck_depth_m
-    margin_s = margin * np.abs(dn)  # the ray margin along the insertion
+    # the through test's margin from the observed range, not the model's (Codex round 5 P2-2)
+    t_seen = np.where(seen, t_obs, 0.0)
+    margin_s = np.maximum(params.ray_margin_m, params.ray_margin_k * t_seen * t_seen) * np.abs(dn)
     with np.errstate(divide="ignore", invalid="ignore"):
         t_at = tc + verify / dn
     u_at = (o[:2] + t_at[:, None] * d[:, :2] - f) @ left
     n_bins = max(1, int(math.ceil(2 * half_open / params.bin_m)))
+    n_lane = max(1, int(math.ceil(2 * params.lane_half_m / params.bin_m)))
     openings = []
     for centre_u in (-sp / 2, sp / 2):
         corridor = crosses & band & (np.abs(uc - centre_u) <= half_open)
@@ -398,7 +409,19 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
         # the corridor there -- an observed depth, not the model's (Codex round 4 P2-1)
         through = corridor & seen & (s_obs - margin_s >= verify) & (np.abs(u_at - centre_u) <= half_open)
         bins = np.floor((uc[through] - (centre_u - half_open)) / params.bin_m).astype(int)
-        openings.append({"observed": int(used.sum()), "blocked": _share(blocked.sum(), used.sum()),
+        # the blade's lane bin by bin: a narrow plate where the blade goes is refused even when the opening's
+        # share is small (Codex round 5 P1)
+        lane_bin = np.floor((uc - (centre_u - params.lane_half_m)) / params.bin_m).astype(int)
+        in_lane = np.abs(uc - centre_u) <= params.lane_half_m
+        # through, bin by bin at the verify depth (where the ray is then): at a yaw the column hides part of the
+        # lane's depth from the camera, so only the bins the measured model lets rays reach are asked for
+        at_bin = np.floor((u_at - (centre_u - params.lane_half_m)) / params.bin_m).astype(int)
+        at_lane = np.abs(u_at - centre_u) <= params.lane_half_m
+        reach = corridor & seen & ~interior_dep & at_lane & (s_front - margin_s >= verify)
+        lane = [(int((used & in_lane & (lane_bin == k)).sum()), int((blocked & in_lane & (lane_bin == k)).sum()),
+                 int((reach & (at_bin == k)).sum()), int((through & at_lane & (at_bin == k)).sum()))
+                for k in range(n_lane)]
+        openings.append({"observed": int(used.sum()), "blocked": _share(blocked.sum(), used.sum()), "lane": lane,
                          "through_px": int(through.sum()),
                          "through_cover": len(set(bins.tolist()) & set(range(n_bins))) / n_bins,
                          "through_depth_m": float(np.max(s_obs[through] - margin_s[through])) if through.any()
@@ -444,6 +467,11 @@ class BundledCandidate:
         return self.fit.yaw_rad
 
 
+def _lane_through(lane, params: BundledParams) -> bool:
+    observable = [t for _, _, r, t in lane if r >= params.lane_through_min_px]
+    return len(observable) >= params.lane_observable_min * len(lane) and all(t >= 1 for t in observable)
+
+
 def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: BundledPalletSpec,
                    params: BundledParams = BundledParams(), *, b_openings_through: bool | None = None):
     """(reasons, shape_reasons, openings_through) for one fitted frame under the stage's rules (3.3)."""
@@ -460,7 +488,10 @@ def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: Bundled
     ops = ev["openings"]
     if any(o["observed"] < params.opening_min_pixels for o in ops):
         out.append("opening_unobserved")
-    elif any(o["blocked"] > params.opening_blocked_max for o in ops):
+    elif any(u < params.lane_bin_min_px for o in ops for u, *_ in o["lane"]):
+        out.append("lane_unobserved")
+    elif any(o["blocked"] > params.opening_blocked_max for o in ops) or any(
+            b > params.lane_blocked_max * u for o in ops for u, b, *_ in o["lane"]):
         out.append("opening_blocked")
     if any(e["observed"] < params.exterior_min_pixels for e in ev["exterior"]):
         out.append("exterior_unobserved")
@@ -470,7 +501,8 @@ def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: Bundled
         out.append("floor_mismatch")
     if stage == "B":
         through = all(o["through_px"] >= params.opening_verify_min_pixels
-                      and o["through_cover"] >= params.opening_verify_cover for o in ops)
+                      and o["through_cover"] >= params.opening_verify_cover
+                      and _lane_through(o["lane"], params) for o in ops)
         if not through:
             out.append("opening_not_through")
         shape = tuple(out)
@@ -498,7 +530,7 @@ def bundled_candidates(scene, spec: BundledPalletSpec, *, stage: str, b_openings
     depth = np.asarray(scene.depth_m, float)
     ok = np.isfinite(depth) & (depth > 0)
     scene_pts = cam + depth[ok, None] * rays[ok]
-    found = G.propose(scene, bundled=spec).proposals if proposals is None else proposals
+    found = G.propose(scene, bundled=spec, bundled_params=params).proposals if proposals is None else proposals
     out = []
     for prop in found:
         pts, _ = proposal_points(scene, rays, prop.mask, 1)

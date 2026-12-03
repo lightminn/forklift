@@ -7,6 +7,7 @@ import pytest
 
 from forklift_core.perception import bundled_pallet as bp
 from forklift_core.perception import bundled_recognition as br
+from forklift_core.perception.instance_fit import camera_xyz, pixel_rays
 from test_bundled_layered_front import CAM, NOISE_K, _scene, _spec
 from tools import scene_rig as R
 
@@ -44,15 +45,17 @@ def test_c_beyond_its_reach_is_not_registrable():
     assert "c_too_far" in c.reasons
 
 
-def _stand(*, width=0.42, legs=(-0.19, 0.0, 0.19), setback=0.0, plate=None, x=1.5, seed=0):
+def _stand(*, width=0.42, legs=(-0.19, 0.0, 0.19), setback=0.0, plate=None, plate_width=None, x=1.5, seed=0):
     """A stand like the pallet's front: deck 2 cm on legs 6.5 cm, legs set back ``setback``; ``plate`` m behind the
-    deck's front edge a plate closes the whole opening."""
+    deck's front edge a plate closes the whole opening, or only ``plate_width`` of it at the right blade's centre."""
     boxes = [R.Box((x + 0.15, 0.0, 0.075), (0.30, width, 0.02))]
     for yy in legs:
         for row in (setback + 0.02, 0.15, 0.30 - setback - 0.02):
             boxes.append(R.Box((x + row, yy, 0.0325), (0.04, 0.0425, 0.065)))
-    if plate is not None:
+    if plate is not None and plate_width is None:
         boxes.append(R.Box((x + plate + 0.005, 0.0, 0.0325), (0.01, width - 0.01, 0.065)))
+    elif plate is not None:
+        boxes.append(R.Box((x + plate + 0.005, -0.095, 0.0325), (0.01, plate_width, 0.065)))
     return R.render(boxes, camera=CAM, noise_k=NOISE_K, noise_seed=seed, min_range_m=0.28)
 
 
@@ -62,6 +65,36 @@ def test_a_closed_opening_is_refused_at_b(plate, x):
     cands = _judge(_stand(setback=0.0125, plate=plate, x=x), "B")
     assert not [c for c in cands if c.identity == "confirmed_shape"]
     assert not any(c.openings_through for c in cands)
+
+
+@pytest.mark.parametrize("x", [1.5, 2.0])
+def test_a_narrow_plate_where_the_blade_goes_is_refused_at_b(x):
+    # Codex round 5 P1: 18 mm wide, 170 mm in, at one blade's centre -- small against the whole opening
+    for seed in range(3):
+        cands = _judge(_stand(setback=0.0125, plate=0.17, plate_width=0.018, x=x, seed=seed), "B")
+        assert not [c for c in cands if c.identity == "confirmed_shape" or c.openings_through]
+
+
+def test_the_through_reading_does_not_depend_on_the_interior_model():
+    # Codex round 5 P2-2: the same frame and pose, the judge's interior rows thicker -> the same through counts
+    spec = _spec()
+    scene = _scene(spec, face_x=2.0, seed=1)
+    (c,) = _near(_judge(scene, "B"), 2.0, tol=0.02)
+    other = dataclasses.replace(spec, row_width_top_m=spec.row_width_top_m + 0.02,
+                                row_width_bottom_m=spec.row_width_bottom_m + 0.02)
+    rays, cam = pixel_rays(scene), camera_xyz(scene)
+    a = br.bundled_evidence(scene.depth_m, rays, cam, c.fit, spec)
+    b = br.bundled_evidence(scene.depth_m, rays, cam, c.fit, other)
+    for oa, ob in zip(a["openings"], b["openings"], strict=True):
+        assert oa["through_px"] == ob["through_px"] and [t for *_, t in oa["lane"]] == [t for *_, t in ob["lane"]]
+
+
+def test_the_tuned_params_reach_the_proposers_fallback():
+    # Codex round 5 P2-3: near, only the fallback keeps the pallet; a stricter deck count there drops it
+    scene = _scene(_spec(), face_x=0.8)
+    assert _near(_judge(scene, "C"), 0.8)
+    strict = dataclasses.replace(br.BundledParams(), deck_min_points=10**6)
+    assert not br.bundled_candidates(scene, _spec(), stage="C", b_openings_through=True, params=strict)
 
 
 def test_a_flat_front_passes_b_and_is_refused_at_c():
