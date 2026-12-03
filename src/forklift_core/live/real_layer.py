@@ -24,11 +24,15 @@ from __future__ import annotations
 import copy
 import math
 import threading
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 
-from forklift_core.control.drive_permission import DrivePermission, PermissionConfig, StoppingModel
+from forklift_core.control.drive_permission import (
+    DrivePermission,
+    PermissionConfig,
+    StoppingModel,
+)
 from forklift_core.perception.obstacle_grid import (
     FREE,
     AgeErrorTable,
@@ -39,8 +43,10 @@ from forklift_core.perception.obstacle_grid import (
 )
 from forklift_core.planning.geometry import Footprint
 
-__all__ = ["LayerKey", "ManualWorker", "RealLayer", "RealScan", "ThreadWorker", "real_layer_configs",
-           "exempt_region", "intake_refusal"]
+__all__ = ["VALID_FRACTION_MIN", "LayerKey", "ManualWorker", "RealLayer", "RealScan", "ThreadWorker",
+           "real_layer_configs", "exempt_region", "intake_refusal"]
+
+VALID_FRACTION_MIN = 0.5  # the layer's intake: a scan with fewer valid beams is refused (the offline L4 reads it too)
 
 
 @dataclass(frozen=True)
@@ -213,7 +219,7 @@ class RealLayer:
     def __init__(self, grid_config: GridConfig, permission_config: PermissionConfig, *, sensors: dict,
                  unloaded: Footprint, loaded: Footprint, body: Footprint, placer, budget_s: float,
                  overdue_end_s: float, scan_period_s: float, scan_max_age_s: float, worker=None,
-                 valid_fraction_min: float = 0.5, odom_now=None, place_wait_s: float = 0.10) -> None:
+                 valid_fraction_min: float = VALID_FRACTION_MIN, odom_now=None, place_wait_s: float = 0.10) -> None:
         self.grid_config = grid_config
         self.grid = ObstacleGrid(grid_config)
         if getattr(permission_config, "start_band_m", 0.0) > 0.0:

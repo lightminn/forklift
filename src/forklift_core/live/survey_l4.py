@@ -10,7 +10,11 @@ This module holds the replay's pieces:
 - ``RecordClock``: the record clock -- from one second before the scene's start ``lo`` in real time (the feed
   establishes its clock pair), held at ``lo`` until the bridge is ready for scans (the truck stands while the bridge
   comes up; the first start scan is the newest one then), then on in real time. ``RealSlamSource`` keeps the host
-  clock: its 20 s deadline runs from the hello, the bring-up included."""
+  clock: its 20 s deadline runs from the hello, the bring-up included;
+- ``l4_inputs`` (the record's track, scene and input window, the layer's checked sensors), ``precheck`` (before the
+  bridge: the source and the layer's intake once over the window on a stepped clock -- a source ``fatal`` fails, input
+  left unread or fewer than seven eligible scene scans is ``unjudged``) and ``run`` (the check itself against a bridge
+  on a connected socket), each giving the report's ``l4`` block."""
 
 from __future__ import annotations
 
@@ -18,6 +22,10 @@ import collections
 import time
 
 PREROLL_NS = 1_000_000_000  # the record clock starts this long before lo
+TICK_NS = 20_000_000  # the operating loop's period (real_loop)
+HISTORY = 256  # the loop's odometry history length (real_loop's deque)
+START_SCANS = 7  # the bridge's STARTUP_SCANS (real_slam_source.START_SCANS)
+END_GRACE_NS = 1_000_000_000  # past the start's own 20 s deadline: the source has raised by then (a guard only)
 
 
 class RecordSocket:
@@ -133,4 +141,217 @@ def scene_still(track):
     return sb.Still(max(start.lo_ns, int(track.start_ns)), hi_ns, start.pose)
 
 
-__all__ = ["PREROLL_NS", "RecordClock", "RecordSocket", "scene_still", "window_datagrams"]
+class _SceneGate:
+    """The scan source's SLAM branch: a scan whose first-beam lower bound comes before the scene goes to the layer
+    only (plan 2.7-4); every generation is told as the source tells it. ``last_ns``: the record ns of each offered
+    scan's last beam (its layer scan's ``last_s``), by key, for the verdict."""
+
+    def __init__(self, slam, lo_ns: int, track) -> None:
+        self.slam, self.lo_ns, self.track = slam, int(lo_ns), track
+        self.layer_last_s: float | None = None  # set before each offer_for
+        self.last_ns: dict = {}
+        self.before_scene = 0
+        self.offered: list = []
+
+    def generation(self, gen) -> None:
+        if self.slam is not None:
+            self.slam.generation(gen)
+
+    def offer(self, s) -> None:
+        self.last_ns[s.key] = self.track.ns(self.layer_last_s)
+        self.offered.append(s)
+        if s.flo_ns < self.lo_ns:
+            self.before_scene += 1
+            return
+        if self.slam is not None:
+            self.slam.offer(s)
+
+
+class L4Inputs:
+    """What the pre-check and the run share: the record's ``track``, its ``scene`` (``Still``) and ``end_ns``
+    (``survey_end``), the input window's datagrams, the LiDAR config and the layer's checked sensors."""
+
+    def __init__(self, track, scene, end_ns, data, lidar_cfg, sensors) -> None:
+        self.track, self.scene, self.end_ns, self.data = track, scene, end_ns, data
+        self.lidar_cfg, self.sensors = lidar_cfg, sensors
+
+
+def l4_inputs(record, *, vehicle, params, lidar_cfg, layer_cfg) -> L4Inputs:
+    """``layer_cfg``: the operating layer file read through ``real_run.real_layer_cfg(…, lidar_cfg)``."""
+    from forklift_core.live import survey_build as sb
+    from forklift_core.live.real_layer import _checked_sensors
+    from forklift_core.live.real_run import _layer_sensors
+    from forklift_core.live.survey_scans import iter_rows
+
+    track = sb.read_track(iter_rows(record), vehicle=vehicle, params=params)
+    scene = scene_still(track)
+    end = None if track.end_ns is None else int(track.end_ns)
+    data = [] if scene is None or end is None else window_datagrams(record, lo_ns=scene.lo_ns, end_ns=end)
+    return L4Inputs(track, scene, end, data, lidar_cfg, _checked_sensors(_layer_sensors(layer_cfg)))
+
+
+def _block(verdict: str, reason: str | None, inputs: L4Inputs | None = None, **kw) -> dict:
+    out = {"verdict": verdict, "reason": reason}
+    if inputs is not None and inputs.scene is not None:
+        out["scene"] = {"lo_ns": int(inputs.scene.lo_ns), "hi_ns": int(inputs.scene.hi_ns)}
+    out.update(kw)
+    return out
+
+
+def _deliver(source, gate, got, sensors, counts) -> None:
+    """``real_run.deliver_scans``'s intake: each scan the source handed over through the layer's intake check, and
+    only an accepted one on to SLAM (the same scan)."""
+    from forklift_core.live.real_layer import VALID_FRACTION_MIN, intake_refusal
+
+    for scan in got:
+        why = intake_refusal(scan, sensors, VALID_FRACTION_MIN)
+        if why is not None:
+            counts[why] += 1
+            continue
+        gate.layer_last_s = float(scan.last_s)
+        source.offer_for(scan)
+
+
+def _in_scene(inputs: L4Inputs, flo_ns: int, last_ns) -> bool:
+    return last_ns is not None and int(flo_ns) >= inputs.scene.lo_ns and int(last_ns) <= inputs.scene.hi_ns
+
+
+def precheck(inputs: L4Inputs, *, tick_ns: int = TICK_NS) -> dict | None:
+    """Before the bridge (plan 2.7-4, 1): the source and the layer's intake over the input window on a stepped record
+    clock. A source ``fatal`` -> ``fail``; input left unread at the end point -> ``unjudged``; fewer than seven
+    eligible scene scans (accepted by the layer, ``from_feed(...).measured``, inside the scene) -> ``unjudged``.
+    None: go on to the run."""
+    from forklift_core.live.real_sources import RealScanSource
+
+    if inputs.scene is None:
+        return _block("unjudged", "no_scene", inputs, stage="precheck")
+    if inputs.end_ns is None:
+        return _block("unjudged", "no_survey_end", inputs, stage="precheck")
+    now = [inputs.scene.lo_ns - PREROLL_NS]
+    sock = RecordSocket(inputs.data, clock=lambda: now[0])
+    gate = _SceneGate(None, inputs.scene.lo_ns, inputs.track)
+    source = RealScanSource(sock, inputs.lidar_cfg, inputs.track.ref_ns, slam=gate, clock=lambda: now[0])
+    layer: collections.Counter = collections.Counter()
+    while True:
+        source.scan_source_events(now[0])
+        got = source.scans(now[0])
+        if source.fatal is not None:
+            return _block("fail", source.fatal, inputs, stage="precheck", counts={"source": dict(source.counts)})
+        _deliver(source, gate, got, inputs.sensors, layer)
+        if now[0] >= inputs.end_ns:
+            break
+        now[0] = min(now[0] + int(tick_ns), inputs.end_ns)
+    eligible = sum(1 for s in gate.offered if s.measured and _in_scene(inputs, s.flo_ns, gate.last_ns[s.key]))
+    counts = {"source": dict(source.counts), "layer": dict(layer)}
+    if not sock.exhausted:
+        return _block("unjudged", "input_left", inputs, stage="precheck", eligible=eligible, counts=counts)
+    if eligible < START_SCANS:
+        return _block("unjudged", "too_few_scene_scans", inputs, stage="precheck", eligible=eligible, counts=counts)
+    return None
+
+
+def _start_scans(slam) -> list:
+    """The start check's scans as sent (``scan_sent`` of the start, phase ``scans``): its seven, never the eighth that
+    may go in the call that took ``ready``."""
+    return [e for e in slam.events if e.get("t") == "scan_sent" and e.get("target") == 1
+            and e.get("phase") == "scans"][:START_SCANS]
+
+
+def run(inputs: L4Inputs, sock, *, map_id: str, start_rear, rear_offset_m: float, base_from_laser,
+        host=time.monotonic_ns, sleep=time.sleep, on_tick=None, tick_ns: int = TICK_NS) -> dict:
+    """The check (plan 2.7-4, 2-4) against a real-mode bridge on ``sock`` (connected; the bridge serves the final
+    bundle), in the operating tick's order: STATEs received by the record clock into the history, the source read,
+    the layer's intake, SLAM offers, ``replies``. A source ``fatal`` -> ``fail`` (looked at first), ``SlamSourceFatal``
+    -> ``fail``; at ``ready`` / ``not_localized`` the seven start scans sent must all be inside the scene (else
+    ``unjudged``), then ``ready`` -> ``pass`` and ``not_localized`` -> ``fail``. At the record's end point with input
+    left unread and no error -> ``unjudged``; after it only SLAM's end state is waited for."""
+    from forklift_core.live.real_slam_source import (
+        RealSlamLink,
+        RealSlamSource,
+        SlamSourceFatal,
+    )
+    from forklift_core.live.real_sources import RealScanSource
+    from forklift_core.localization.slam_pose import compose
+    from forklift_core.localization.start_reloc import base_from_rear
+
+    track, scene, offset = inputs.track, inputs.scene, float(rear_offset_m)
+    clk = RecordClock(lo_ns=scene.lo_ns, end_ns=inputs.end_ns, host=host)
+    rsock = RecordSocket(inputs.data, clock=clk)
+    history: collections.deque = collections.deque(maxlen=HISTORY)
+    entries, nxt = list(track.entries), 0
+    slam = RealSlamSource(
+        RealSlamLink(sock, clock=host), mode="operating", map_id=map_id, start_ns=track.ref_ns,
+        start_pose=base_from_rear(tuple(float(v) for v in start_rear), offset),
+        odom_history=lambda: history,
+        odom_base=lambda: base_from_rear(history[-1][2], offset) if history else (0.0, 0.0, 0.0),
+        odom_gen=lambda: 0, boot=lambda: 0, rear_offset_m=offset, clock=host,  # seeds only: L4 has none
+        base_from_laser=tuple(float(v) for v in base_from_laser))
+    gate = _SceneGate(slam, scene.lo_ns, track)
+    source = RealScanSource(rsock, inputs.lidar_cfg, track.ref_ns, slam=gate, clock=clk)
+    layer: collections.Counter = collections.Counter()
+
+    def report(verdict, reason, **kw):
+        sent = _start_scans(slam)
+        replies = [e for e in slam.events if e.get("t") == "reply" and e.get("target") == 1]
+        map_from_base = None
+        done = [r for r in replies if r.get("status") == "processed"]
+        if done:
+            ev = next((e for e in sent if e["scan_id"] == done[-1]["scan_id"]), None)
+            if ev is not None:
+                map_from_base = [float(v) for v in compose(tuple(done[-1]["map_from_odom"]),
+                                                           tuple(ev["odom_from_base"]))]
+        rows = [{"key": list(e["key"]), "scan_id": e["scan_id"], "stamp_ns": e["stamp_ns"], "flo_ns": e["flo_ns"],
+                 "fhi_ns": e["fhi_ns"], "last_ns": gate.last_ns.get(e["key"])} for e in sent]
+        return _block(verdict, reason, inputs, stage="run", map_id=map_id, sent=rows,
+                      replies=[{"scan_id": r["scan_id"], "status": r["status"]} for r in replies],
+                      map_from_base=map_from_base, held_ns=int(clk.held_ns),
+                      counts={"source": dict(source.counts), "slam": dict(slam.counts), "layer": dict(layer),
+                              "before_scene": gate.before_scene}, **kw)
+
+    inputs_ended = False
+    while True:
+        rec = clk()
+        sec = track.sec(rec)
+        while nxt < len(entries) and entries[nxt][1] <= sec:  # the STATEs received by now, first (real_loop)
+            history.append(entries[nxt])
+            slam.odom_step(entries[nxt])
+            nxt += 1
+        err = None
+        try:
+            if not inputs_ended:
+                source.scan_source_events(rec)
+                got = source.scans(rec)
+                if source.fatal is None:
+                    _deliver(source, gate, got, inputs.sensors, layer)
+            if source.fatal is None:
+                slam.replies(int(host()))
+        except SlamSourceFatal as exc:
+            err = exc
+        if source.fatal is not None:  # the source's own end first, as the operating run looks at it
+            return report("fail", source.fatal)
+        if err is not None:
+            return report("fail", str(err))
+        t = slam.target
+        if t is not None and t["id"] == 1 and t["state"] in ("scans", "ready", "not_localized"):
+            clk.release()  # the bridge is ready for scans: the record runs on from lo
+        if t is not None and t["id"] == 1 and t["state"] in ("ready", "not_localized"):
+            sent = _start_scans(slam)
+            if len(sent) < START_SCANS or not all(_in_scene(inputs, e["flo_ns"], gate.last_ns.get(e["key"]))
+                                                  for e in sent):
+                return report("unjudged", "start_scans_outside_scene", state=t["state"])
+            if t["state"] == "ready":
+                return report("pass", None, state="ready")
+            return report("fail", "not_localized", state="not_localized")
+        if not inputs_ended and rec >= inputs.end_ns:
+            inputs_ended = True  # the call at the end point was made and its errors looked at above
+            if not rsock.exhausted:
+                return report("unjudged", "input_left")
+        if t is not None and t.get("deadline_ns") is not None and int(host()) > t["deadline_ns"] + END_GRACE_NS:
+            return report("fail", "no_end_state")  # a guard: the source raises at its own deadline first
+        if on_tick is not None:
+            on_tick()
+        sleep(tick_ns / 1e9)
+
+
+__all__ = ["PREROLL_NS", "L4Inputs", "RecordClock", "RecordSocket", "l4_inputs", "precheck", "run", "scene_still",
+           "window_datagrams"]
