@@ -4,7 +4,8 @@ SEED 0 run's arguments and the seed, on this snapshot's code. survey_tour.py pla
 
     PYTHONPATH=src:tools python scenes.py BASE_RESULT OUT_DIR SEED...
 
-BASE_RESULT: vg2b/steer_s0/epoch_1/run/result.json (restored from gdrive ws1-cleanup-20261022/live_vg2b.tar.zst).
+BASE_RESULT: vg2b/steer_s0/epoch_1/run/result.json (restored from gdrive ws1-cleanup-20261022/live_vg2b.tar.zst). Its
+repository paths (into the old snapshot vg2b_b5f3831, no longer on ws1) are read from this snapshot (run from its root).
 The geometry is this snapshot's, not the old run's: the keys that differ from the old run are printed, not refused --
 the survey report's tour_scene_matches (the run's scene hash against the tour file's) is the check (C0).
 """
@@ -17,7 +18,12 @@ import bay_planning_sweep as B
 
 base = json.loads(Path(sys.argv[1]).read_text())
 out_dir = Path(sys.argv[2])
-a = base["arguments"]
+OLD = "/home/projects/forklift/snapshots/vg2b_b5f3831/"  # the old run's snapshot (gone): its repository files from here
+a = {k: str(Path.cwd() / v[len(OLD):]) if isinstance(v, str) and v.startswith(OLD) else v
+     for k, v in base["arguments"].items()}
+print("arguments moved to this snapshot:", sorted(k for k, v in base["arguments"].items()
+                                                  if isinstance(v, str) and v.startswith(OLD)))
+assert not any(OLD in json.dumps(v) for v in a.values()), "an old snapshot path left in the arguments"
 for S in map(int, sys.argv[3:]):
     job = {"seed": S, "pallet_geometry": a["pallet_geometry"], "forklift_urdf": a["forklift_urdf"],
            "reserve_m": a["insertion_reserve_m"], "alignment_straight_m": a["alignment_straight_m"],
