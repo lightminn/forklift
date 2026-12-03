@@ -55,6 +55,35 @@ def _ns(v):
     return int(v) if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+def walk(records, feed):
+    """Every row of ``records`` (the main record, then its supplement; paths or row iterables) in order, as
+    ``(record number, row, receipt ns, scan)``: a ``survey_scan`` row's frame judged by ``feed`` (``scan`` None when
+    refused), a receipt gap past ``SCAN_GAP_NS`` opening a new generation before the frame that ends it, as the
+    operating source opens it (``RealScanSource``); any other row with receipt and scan None. The summary and the build
+    read the scans through this one walk."""
+    from forklift_core.live.real_sources import SCAN_GAP_NS
+
+    last_rx = None
+    for n, rec in enumerate(records):
+        for row in (iter_rows(rec) if isinstance(rec, (str, Path)) else rec):
+            if row.get("t") != "survey_scan":
+                yield n, row, None, None
+                continue
+            recv = _ns(row.get("host_recv_ns"))
+            if recv is not None:
+                if last_rx is not None and recv - last_rx > SCAN_GAP_NS:
+                    feed.new_generation("receive_gap")
+                last_rx = recv
+            try:
+                data = base64.b64decode(row["frame"], validate=True)
+            except (KeyError, TypeError, ValueError):
+                feed.refused["bad_base64"] += 1
+                yield n, row, recv, None
+                continue
+            scan, _why = feed.judge(data, recv or 0)
+            yield n, row, recv, scan
+
+
 def scan_summary(records, lidar_cfg) -> dict:
     """The judged scans of ``records`` (the main record first, then its supplement; paths or row iterables, each read
     through to its end) through one fresh feed, as the operating source feeds it: a receipt gap past ``SCAN_GAP_NS``
@@ -79,47 +108,35 @@ def scan_summary(records, lidar_cfg) -> dict:
     bound: Counter = Counter()
     slam: Counter = Counter()
     sources: dict = {}
-    last_rx = last_src = None
-    for rec in records:  # a path, or rows already being read (the registration hashes them as it reads)
-        start = end = None
-        recvs: list = []
-        for row in (iter_rows(rec) if isinstance(rec, (str, Path)) else rec):
-            t = row.get("t")
-            if t == "survey_start":
-                start = _ns(row.get("host_ns"))
-                continue
-            if t == "survey_end":
-                end = _ns(row.get("host_ns"))
-                continue
-            if t != "survey_scan":
-                continue
-            frames += 1
-            recv = _ns(row.get("host_recv_ns"))
-            if recv is not None:
-                recvs.append(recv)
-                if last_rx is not None and recv - last_rx > SCAN_GAP_NS:
-                    feed.new_generation("receive_gap")
-                last_rx = recv
-            try:
-                data = base64.b64decode(row["frame"], validate=True)
-            except (KeyError, TypeError, ValueError):
-                feed.refused["bad_base64"] += 1
-                continue
-            scan, why = feed.judge(data, recv or 0)
-            if scan is None:
-                continue
-            _, fwhy = frame_bound(scan, lidar_cfg)
-            bound["ok" if fwhy is None else fwhy] += 1
-            s, swhy = from_feed(scan, lidar_cfg)
-            slam["ok" if s is not None else swhy] += 1
-            src = scan.meta.get("source")
-            key = _canon(src) if isinstance(src, dict) else None
-            if last_src is not None and key != last_src:
-                source_changes += 1
-            last_src = key
-            if key is not None:
-                sources.setdefault(key, src)
-        recv_gaps += window_gaps(start, end, recvs, SCAN_GAP_NS)
+    windows: dict = {}  # record number -> [survey_start, survey_end, receipts]
+    last_src = None
+    # a path, or rows already being read (the registration hashes them as it reads)
+    for n, row, recv, scan in walk(records, feed):
+        w = windows.setdefault(n, [None, None, []])
+        t = row.get("t")
+        if t == "survey_start":
+            w[0] = _ns(row.get("host_ns"))
+        elif t == "survey_end":
+            w[1] = _ns(row.get("host_ns"))
+        if t != "survey_scan":
+            continue
+        frames += 1
+        if recv is not None:
+            w[2].append(recv)
+        if scan is None:
+            continue
+        _, fwhy = frame_bound(scan, lidar_cfg)
+        bound["ok" if fwhy is None else fwhy] += 1
+        s, swhy = from_feed(scan, lidar_cfg)
+        slam["ok" if s is not None else swhy] += 1
+        src = scan.meta.get("source")
+        key = _canon(src) if isinstance(src, dict) else None
+        if last_src is not None and key != last_src:
+            source_changes += 1
+        last_src = key
+        if key is not None:
+            sources.setdefault(key, src)
+    recv_gaps = sum(window_gaps(s, e, r, SCAN_GAP_NS) for s, e, r in windows.values())
     return {"kind": SUMMARY, "frames": frames, "accepted": feed.accepted, "refused": dict(sorted(feed.refused.items())),
             "generations": feed.generation, "generation_why": list(feed.generation_why), "id_gaps": feed.id_gaps,
             "recv_gaps": recv_gaps, "synthetic_frames": feed.synthetic_frames,
@@ -127,4 +144,4 @@ def scan_summary(records, lidar_cfg) -> dict:
             "sources": [sources[k] for k in sorted(sources)], "source_changes": source_changes}
 
 
-__all__ = ["SUMMARY", "iter_rows", "scan_summary"]
+__all__ = ["SUMMARY", "iter_rows", "scan_summary", "walk", "window_gaps"]

@@ -1,0 +1,407 @@
+"""The survey build's reading and choosing (docs/plans/2026-12-03-real-survey-map.md 2.2 steps 1-4, PR-C2a): what goes
+to the mapping bridge, in what order, from one survey record and its supplement -- pure Python, no ROS.
+
+Each record is read twice, one line at a time (a ten-minute survey is about 150 MB): first its STATEs and buttons
+(``read_track``), then its scans (``SurveyInputs.sends``), so the scans are never all in memory.
+
+- **Odometry**: every STATE through ``RealOdometry`` (``real_run``'s gap) and the loop's own ``odometry_step`` /
+  ``odom_entry`` (``RUN_STATE_DELAY_S``, the same bound as the real run) -- a history the whole record long, so a scan's
+  ``pick_odom`` never waits. The STATEs after ``survey_end`` (``after_end``) are kept apart: they judge the end still
+  only (2.1), never place a scan.
+- **Breaks**: a step that lost continuity (a new boot, an encoder cut, an MCU-clock gap, a steering reading off the
+  map) or a STATE on another connection or boot, inside the survey window, is ``odometry_break`` (2.2-3: the map is
+  not stitched across it).
+- **Frame**: the main record's odometry is placed so that its pose at ``survey_start`` is ``origin`` (the site start,
+  rear axle); a supplement's on the main record's end still: ``O_main_end o O_sup_start^-1 o O_sup(t)`` (2.3-6). A
+  supplement is not joined when the main record has no end still (``supplement_unjoinable``).
+- **Still windows** (the odometry within ``STILL_POS_M`` and ``STILL_YAW_RAD`` of the window's reference pose, every
+  step continuous): the start -- the first ``START_STILL_S`` after ``survey_start`` (else ``start_moved``, the window
+  cut where it moved); each mark -- a window of at least ``STILL_MIN_S`` within ``MARK_SEARCH_S`` of its button (the
+  nearest; ``mark_<k>_not_still`` when none, ``marks_share_a_still`` when two find one window); the end -- a window
+  of at least ``STILL_MIN_S`` that runs to the button and through the first STATE measured after it, its reference
+  that STATE (``end_unmeasured`` / ``end_break`` / ``end_not_still`` otherwise: they block a supplement only, 2.2-4).
+- **Scans**: each frame the feed accepts (``survey_scans.walk``: one feed over both records, the summary's), through
+  ``from_feed`` (nothing without the SDK's first sample), ``pick_odom`` over its first-beam interval,
+  ``base_from_rear`` and ``to_bridge_scan``; an unmeasured (diagnostic) scan is used and counted. Dropped and counted:
+  ``scan_<why>``, ``odom_<why>``, a stamp not after the last one sent, a beam format other than the first sent's
+  (slam_toolbox keeps its first laser's).
+- **Choice**: the session's first ``STARTUP_SCANS`` (slam_toolbox processes the 1st and the 5th), which must lie in the
+  start still; the first scan in each record's start still, in each mark's and in the end's -- forced; between them
+  the ``KeyframeGate``, each sent scan taken as processed (the bridge runs ``keyframe_gate: every``); in a supplement,
+  also each scan ``send_all`` takes (C2c: near a suspected person). Nothing of a record after its end node is sent: the
+  end node is the record's last.
+"""
+
+from __future__ import annotations
+
+import bisect
+import dataclasses
+import math
+from collections import Counter
+from dataclasses import dataclass
+
+from forklift_core.live.odom_history import odom_entry, odometry_step
+from forklift_core.live.real_run import RUN_STATE_DELAY_S
+from forklift_core.localization.slam_link import KeyframeGate
+from forklift_core.localization.slam_pose import compose, invert
+from forklift_core.localization.slam_real_scan import from_feed, pick_odom, to_bridge_scan
+from forklift_core.localization.start_reloc import base_from_rear
+from forklift_core.plant.real_vehicle import RealOdometry
+from forklift_core.plant.record_rows import sample_from_row
+
+STILL_POS_M = 0.01  # plan 2.2-4
+STILL_YAW_RAD = math.radians(0.5)
+STILL_MIN_S = 1.0
+MARK_SEARCH_S = 5.0  # a mark's still is looked for this far either side of its button
+START_STILL_S = 2.0  # plan 2.1: the odometry does not move for 2 s after [survey start]
+STARTUP_SCANS = 5  # slam_toolbox processes the 1st and the 5th of its first five
+ODOM_MAX_GAP_S = 0.2  # real_run's RealOdometry
+PICK_SPAN = 200  # history entries handed to pick_odom from the scan's start on (4 s of 50 Hz STATEs)
+
+
+@dataclass(frozen=True)
+class Track:
+    """One record's odometry, in its raw frame (from the first STATE), times in seconds from ``ref_ns``."""
+
+    ref_ns: int
+    start_ns: int
+    end_ns: int | None
+    marks: tuple  # ((index, button ns), ...)
+    entries: tuple  # odom_entry tuples
+    after_end: tuple  # ((t_s, raw pose, continuous, measured after the button), ...) up to the first measured one
+    breaks: tuple  # ((ns, why), ...) inside the survey window
+
+    def sec(self, ns: int) -> float:
+        return (int(ns) - self.ref_ns) / 1e9
+
+    def ns(self, t_s: float) -> int:
+        return self.ref_ns + int(round(t_s * 1e9))
+
+
+def read_track(rows, *, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_S) -> Track:
+    """A record's rows (an iterable, read once) -> its ``Track``; ``ValueError`` without one ``survey_start``."""
+    odo = RealOdometry(vehicle, max_gap_s=ODOM_MAX_GAP_S)
+    ref = start = end = None
+    marks, entries, after, events = [], [], [], []
+    prev = key = None
+    for row in rows:
+        t = row.get("t")
+        if t == "survey_start":
+            if start is not None:
+                raise ValueError("the record has two survey_start rows")
+            start = int(row["host_ns"])
+        elif t == "survey_mark":
+            marks.append((int(row["index"]), int(row["host_ns"])))
+        elif t == "survey_end":
+            end = int(row["host_ns"])
+        elif t == "state":
+            sample = sample_from_row(row)
+            host = int(sample.host_ns)
+            if ref is None:
+                ref = host
+            k = (row.get("conn"), int(sample.state.boot_id))
+            step = odometry_step(odo, sample.state)
+            continuous = not step.continuity_broken
+            if key is not None and k != key:
+                continuous = False
+                events.append((host, "new_connection" if k[0] != key[0] else "boot_changed"))
+            elif step.continuity_broken:
+                events.append((host, f"odometry_{step.reason}"))
+            key = k
+            d = row.get("delay_bound_s")
+            if row.get("after_end"):
+                measured = end is not None and d is not None and host - float(d) * 1e9 > end
+                after.append(((host - ref) / 1e9, tuple(float(v) for v in step.pose), continuous, measured))
+                continue
+            entry, prev = odom_entry(sample.state, step, hi_s=(host - ref) / 1e9, delay_b=d,
+                                     state_delay_s=state_delay_s, prev=prev, has_history=bool(entries),
+                                     params=params, v_scan_mps=math.inf, kappa_max=1.0)
+            if not continuous:
+                entry = (*entry[:3], False, *entry[4:])
+            entries.append(entry)
+    if start is None:
+        raise ValueError("the record has no survey_start")
+    if ref is None:
+        raise ValueError("the record has no STATE")
+    k = next((i for i, a in enumerate(after) if a[3]), None)
+    after = after[:k + 1] if k is not None else after
+    hi = end if end is not None else math.inf
+    return Track(ref, start, end, tuple(marks), tuple(entries), tuple(after),
+                 tuple(e for e in events if start <= e[0] <= hi))
+
+
+def _near(a, b) -> bool:
+    dyaw = math.atan2(math.sin(a[2] - b[2]), math.cos(a[2] - b[2]))
+    return math.hypot(a[0] - b[0], a[1] - b[1]) <= STILL_POS_M and abs(dyaw) <= STILL_YAW_RAD
+
+
+def still_runs(points) -> list:
+    """``points`` ``(t_s, pose, continuous)`` in time order -> ``(i0, i1)`` index runs, each point after the first
+    continuous and within the tolerance of the first (a point that breaks either starts the next run)."""
+    runs, i0 = [], 0
+    for j in range(1, len(points)):
+        if not (points[j][2] and _near(points[j][1], points[i0][1])):
+            runs.append((i0, j - 1))
+            i0 = j
+    if points:
+        runs.append((i0, len(points) - 1))
+    return runs
+
+
+@dataclass(frozen=True)
+class Still:
+    lo_ns: int
+    hi_ns: int
+    pose: tuple  # the raw odometry pose of the window's reference point
+
+    def holds(self, ns: int) -> bool:
+        return self.lo_ns <= ns <= self.hi_ns
+
+
+def _points(track: Track, lo_s: float, hi_s: float) -> list:
+    return [(e[1], e[2], e[3]) for e in track.entries if lo_s <= e[1] <= hi_s]
+
+
+def start_still(track: Track) -> tuple[Still | None, str | None]:
+    """The start still and ``None``, or the part before it moved and ``start_moved`` (``None, start_unmeasured``
+    without a STATE in it)."""
+    t0 = track.sec(track.start_ns)
+    pts = _points(track, t0, t0 + START_STILL_S)
+    if not pts:
+        return None, "start_unmeasured"
+    i0, i1 = still_runs(pts)[0]
+    if i1 == len(pts) - 1:
+        return Still(track.start_ns, track.ns(t0 + START_STILL_S), pts[0][1]), None
+    return Still(track.start_ns, track.ns(pts[i1][0]), pts[0][1]), "start_moved"
+
+
+def mark_still(track: Track, button_ns: int) -> Still | None:
+    """The still of at least ``STILL_MIN_S`` within ``MARK_SEARCH_S`` of the button nearest to it (a late press still
+    finds it), or None."""
+    tb = track.sec(button_ns)
+    pts = _points(track, tb - MARK_SEARCH_S, tb + MARK_SEARCH_S)
+    best = None
+    for i0, i1 in still_runs(pts):
+        a, b = pts[i0][0], pts[i1][0]
+        if b - a < STILL_MIN_S:
+            continue
+        d = 0.0 if a <= tb <= b else min(abs(a - tb), abs(b - tb))
+        if best is None or d < best[0]:
+            best = (d, Still(track.ns(a), track.ns(b), pts[i0][1]))
+    return None if best is None else best[1]
+
+
+def end_still(track: Track) -> tuple[Still | None, str | None]:
+    """The end still -- running to the button and through the first STATE measured after it, every step continuous,
+    the odometry within the tolerance of that STATE's pose, at least ``STILL_MIN_S`` up to the button -- or the reason
+    there is none (plan 2.1, 2.2-4)."""
+    if track.end_ns is None:
+        return None, "end_unmeasured"
+    if not track.after_end or not track.after_end[-1][3]:
+        return None, "end_unmeasured"
+    te = track.sec(track.end_ns)
+    pts = [(e[1], e[2], e[3]) for e in track.entries if e[1] <= te] + [(a[0], a[1], a[2]) for a in track.after_end]
+    ref = pts[-1][1]
+    i = len(pts) - 1
+    while i > 0 and pts[i][2] and _near(pts[i - 1][1], ref):
+        i -= 1
+    if not all(p[2] for p in pts[i + 1:]):
+        return None, "end_break"
+    if any(not p[2] for p in pts[len(pts) - len(track.after_end):]):
+        return None, "end_break"
+    if te - pts[i][0] < STILL_MIN_S:
+        return None, "end_not_still"
+    return Still(track.ns(pts[i][0]), track.end_ns, ref), None
+
+
+@dataclass(frozen=True)
+class RecordPlan:
+    start: Still | None
+    marks: dict  # index -> Still
+    end: Still | None
+    frame: tuple  # raw odometry -> build frame: compose(frame, raw pose)
+    end_pose: tuple | None  # the end still's pose in the build frame (a supplement is placed on it)
+
+
+@dataclass(frozen=True)
+class Candidate:
+    n: int  # the record (0 main, 1 supplement)
+    stamp_ns: int
+    measured: bool
+    key: tuple  # (feed_gen, producer_gen, scan_id)
+    rear: tuple  # the odometry pose (rear axle) at the first beam, in the build frame
+    base: tuple  # odom <- base_link sent to the bridge
+    scan: object  # slam_link.Scan (scan_id 0 until sent)
+
+
+@dataclass(frozen=True)
+class Send:
+    scan: object  # slam_link.Scan with its scan id
+    candidate: Candidate
+    roles: tuple  # "startup", "start", "mark_<k>", "end", "keyframe", "send_all"
+    expect_pose: bool  # the bridge answers it with a /pose (not one of slam_toolbox's start-up drops 2-4)
+
+
+def _raw_at_start(track: Track) -> tuple:
+    t0 = track.sec(track.start_ns)
+    e = next((e for e in track.entries if e[1] >= t0), None) or track.entries[-1]
+    return e[2]
+
+
+class SurveyInputs:
+    """The build's inputs for ``records`` (paths: the main record, then its supplement if any): the tracks and plans
+    at construction (the first read), the bridge's scans from ``sends()`` (the second). ``problems``: ``(record,
+    why)`` -- the report's reasons; ``counts``: what was dropped and why."""
+
+    def __init__(self, records, *, vehicle, params, lidar_cfg, origin_rear, rear_offset_m: float,
+                 state_delay_s: float = RUN_STATE_DELAY_S, send_all=None) -> None:
+        from forklift_core.live.survey_scans import iter_rows
+
+        self.lidar_cfg, self.rear_offset_m, self.send_all = lidar_cfg, float(rear_offset_m), send_all
+        self.problems: list = []
+        self.counts: Counter = Counter()
+        self.records = list(records)
+        self.tracks = [read_track(iter_rows(p), vehicle=vehicle, params=params, state_delay_s=state_delay_s)
+                       for p in self.records]
+        self.plans: list = []
+        for n, tr in enumerate(self.tracks):
+            if tr.breaks:
+                self.problems.append((n, "odometry_break"))
+            if n == 0:
+                origin = tuple(float(v) for v in origin_rear)
+            else:
+                main_end = self.plans[0].end_pose
+                if main_end is None:
+                    # nothing to place the supplement on (plan 2.3-6): it is left out, not stitched
+                    self.problems.append((n, "supplement_unjoinable"))
+                    self.records, self.tracks = self.records[:n], self.tracks[:n]
+                    break
+                origin = main_end
+            raw0 = _raw_at_start(tr)
+            frame = compose(origin, invert(raw0))
+            start, why = start_still(tr)
+            if why is not None:
+                self.problems.append((n, why))
+            marks: dict = {}
+            if n == 0:
+                for k, ns in tr.marks:
+                    s = mark_still(tr, ns)
+                    if s is None:
+                        self.problems.append((n, f"mark_{k}_not_still"))
+                    elif any(s == o for o in marks.values()):
+                        self.problems.append((n, "marks_share_a_still"))
+                    else:
+                        marks[k] = s
+            end, why = end_still(tr)
+            if why is not None:
+                self.problems.append((n, why))
+            self.plans.append(RecordPlan(start, marks, end, frame,
+                                         None if end is None else compose(frame, end.pose)))
+        self._sent_roles: list = [set() for _ in self.tracks]
+
+    # --- the second read: the scans ----------------------------------------------------------------------------------
+    def candidates(self):
+        from forklift_core.live.survey_scans import walk
+        from forklift_core.sensors.scan_feed import ScanFeed
+
+        feed = ScanFeed()
+        for n, row, _recv, scan in walk(self.records, feed):
+            if row.get("t") != "survey_scan":
+                continue
+            if scan is None:
+                self.counts["scan_refused_by_feed"] += 1
+                continue
+            s, why = from_feed(scan, self.lidar_cfg)
+            if s is None:
+                self.counts[f"scan_{why}"] += 1
+                continue
+            tr, plan = self.tracks[n], self.plans[n]
+            lo, hi = tr.sec(s.flo_ns), tr.sec(s.fhi_ns)
+            k0 = max(self._index(n, lo) - 1, 0)  # the last entry ending at or before the interval, and on from it
+            rear, why = pick_odom(tr.entries[k0:k0 + PICK_SPAN], lo, hi, tr.sec(s.stamp_ns))
+            if rear is None:
+                self.counts[f"odom_{why}"] += 1
+                continue
+            pose = compose(plan.frame, rear)
+            base = base_from_rear(pose, self.rear_offset_m)
+            b, why = to_bridge_scan(s, 0, base)
+            if b is None:
+                self.counts[f"scan_{why}"] += 1
+                continue
+            self.counts["measured" if s.measured else "diagnostic"] += 1
+            yield Candidate(n, int(s.stamp_ns), bool(s.measured), tuple(s.key), tuple(pose), tuple(base), b)
+
+    def _index(self, n: int, t_s: float) -> int:
+        his = getattr(self, "_his", None)
+        if his is None:
+            his = self._his = [[e[1] for e in tr.entries] for tr in self.tracks]
+        return bisect.bisect_right(his[n], t_s)
+
+    def sends(self, gate: KeyframeGate | None = None):
+        """The bridge's scans in order (the second read). After it is exhausted, ``problems`` holds what the choice
+        found: the start-up scans outside the start still, a still without a scan."""
+        gate = gate if gate is not None else KeyframeGate()
+        last = fmt = None
+        startup = 0
+        done: set = set()
+        sid = 0
+        for c in self.candidates():
+            if c.n in done:
+                self.counts["after_end_node"] += 1
+                continue
+            if last is not None and c.stamp_ns <= last:
+                self.counts["stamp_not_increasing"] += 1
+                continue
+            f = (len(c.scan.ranges_m), c.scan.angle_min_rad, c.scan.angle_increment_rad)
+            if fmt is not None and f != fmt:
+                self.counts["format_changed"] += 1
+                continue
+            plan, seen = self.plans[c.n], self._sent_roles[c.n]
+            roles = []
+            verdict = gate.classify(c.stamp_ns / 1e9, c.base)
+            if startup < STARTUP_SCANS:
+                roles.append("startup")
+                if plan.start is None or not plan.start.holds(c.stamp_ns):
+                    self.problems.append((c.n, "startup_not_still"))
+            if "start" not in seen and plan.start is not None and plan.start.holds(c.stamp_ns):
+                roles.append("start")
+            for k, w in plan.marks.items():
+                if f"mark_{k}" not in seen and w.holds(c.stamp_ns):
+                    roles.append(f"mark_{k}")
+            if plan.end is not None and plan.end.holds(c.stamp_ns):
+                roles.append("end")
+            if verdict == "expect_pose" and startup >= STARTUP_SCANS:
+                roles.append("keyframe")
+            if not roles and c.n > 0 and self.send_all is not None and self.send_all(c):
+                roles.append("send_all")
+            if not roles:
+                continue
+            expect = verdict != "startup_drop"
+            if startup < STARTUP_SCANS:
+                startup += 1
+            if expect:
+                gate.processed(c.stamp_ns / 1e9, c.base)
+            seen.update(roles)
+            sid += 1
+            last, fmt = c.stamp_ns, f
+            if "end" in roles:
+                done.add(c.n)
+            yield Send(dataclasses.replace(c.scan, scan_id=sid), c, tuple(roles), expect)
+        if startup < STARTUP_SCANS:
+            self.problems.append((0, "startup_short"))
+        for n, plan in enumerate(self.plans):
+            seen = self._sent_roles[n]
+            if plan.start is not None and "start" not in seen:
+                self.problems.append((n, "start_no_scan"))
+            for k in plan.marks:
+                if f"mark_{k}" not in seen:
+                    self.problems.append((n, f"mark_{k}_no_scan"))
+            if plan.end is not None and "end" not in seen:
+                self.problems.append((n, "end_no_scan"))
+
+
+END_PROBLEMS = ("end_unmeasured", "end_break", "end_not_still", "end_no_scan")  # block a supplement only (2.2-4)
+
+__all__ = ["END_PROBLEMS", "MARK_SEARCH_S", "START_STILL_S", "STARTUP_SCANS", "STILL_MIN_S", "STILL_POS_M",
+           "STILL_YAW_RAD", "Candidate", "RecordPlan", "Send", "Still", "SurveyInputs", "Track", "end_still",
+           "mark_still", "read_track", "start_still", "still_runs"]
