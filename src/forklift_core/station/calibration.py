@@ -237,4 +237,113 @@ def to_rotation_translation(base_from_optical):
     return r.tolist(), m[:3, 3].tolist()
 
 
-__all__ = ["CalibrationRefused", "camera_mount", "level_reference", "lidar_mount_yaw", "to_rotation_translation"]
+# --- wheel-radius ---------------------------------------------------------------------------------------------------------
+WHEEL_MIN_DISTANCE_M = 2.0
+WHEEL_STILL_S = 0.5           # both wheels unchanged this long either side of a marker
+WHEEL_STEER_MAX_DEG = 1.0
+WHEEL_SLIP_MAX = 0.01         # a run's left/right revolution ratio against the runs' median
+WHEEL_SPREAD_MAX = 0.01
+WHEEL_TRIALS = 3
+
+
+@dataclass(frozen=True)
+class WheelTrial:
+    record: str               # the record it came from (its path or hash): one segment of one record is used once
+    states: list              # STATE rows (record_rows.state_row): host_ns, mcu_time_us, boot_id, wheel counts, ...
+    start_ns: int             # the start and end markers' host times (Enter after stopping on the tape marks)
+    end_ns: int
+    distance_m: float         # the taped distance between the two marks
+
+
+@dataclass(frozen=True)
+class WheelRadiusResult:
+    left: float
+    right: float
+    spread: tuple[float, float]
+    used: int
+    excluded: tuple[tuple[str, str], ...]   # (record, reason) of runs left out before the spread
+
+
+def _count_delta(newer: int, older: int) -> int:
+    return (newer - older + 2**31) % 2**32 - 2**31  # as mcu_link.messages.wheel_count_delta
+
+
+def _stopped_counts(states, t_ns):
+    """Both wheels' counts at a marker taken at a stop: every STATE within WHEEL_STILL_S of it unchanged."""
+    near = [s for s in states if abs(s["host_ns"] - t_ns) <= WHEEL_STILL_S * 1e9]
+    if len(near) < 2 or any((s["wheel_count_left"], s["wheel_count_right"])
+                            != (near[0]["wheel_count_left"], near[0]["wheel_count_right"]) for s in near):
+        raise CalibrationRefused("marker_not_stopped", f"t {t_ns}")
+    return near[0]["wheel_count_left"], near[0]["wheel_count_right"]
+
+
+def _run(trial: WheelTrial, cpr, jump_counts_per_s):
+    """(left revolutions, right revolutions, None) or (.., .., exclusion reason)."""
+    if not trial.distance_m >= WHEEL_MIN_DISTANCE_M:
+        raise CalibrationRefused("too_short", f"{trial.distance_m} m")
+    if not trial.end_ns > trial.start_ns:
+        raise CalibrationRefused("markers_out_of_order", trial.record)
+    lo, hi = trial.start_ns - WHEEL_STILL_S * 1e9, trial.end_ns + WHEEL_STILL_S * 1e9
+    seg = sorted((s for s in trial.states if lo <= s["host_ns"] <= hi), key=lambda s: s["host_ns"])
+    if len(seg) < 4:
+        raise CalibrationRefused("record_incomplete", trial.record)
+    if len({s["boot_id"] for s in seg}) != 1:
+        raise CalibrationRefused("boot_changed", trial.record)
+    if any(s.get("fault_flags") for s in seg):
+        raise CalibrationRefused("fault", trial.record)
+    inside = [s for s in seg if trial.start_ns <= s["host_ns"] <= trial.end_ns]
+    if any(abs(math.degrees(float(s["steering_rad"]))) > WHEEL_STEER_MAX_DEG for s in inside):
+        raise CalibrationRefused("steering", trial.record)
+    l0, r0 = _stopped_counts(seg, trial.start_ns)
+    l1, r1 = _stopped_counts(seg, trial.end_ns)
+    total = (_count_delta(l1, l0), _count_delta(r1, r0))
+    if 0 in total or (total[0] > 0) != (total[1] > 0):
+        raise CalibrationRefused("not_straight_travel", trial.record)
+    reason = None
+    for a, b in zip(seg, seg[1:], strict=False):
+        dt = (b["mcu_time_us"] - a["mcu_time_us"]) / 1e6
+        for w, key in enumerate(("wheel_count_left", "wheel_count_right")):
+            step = _count_delta(b[key], a[key])
+            if step * total[w] < 0:
+                reason = reason or "reverse"
+            elif dt > 0 and abs(step) > jump_counts_per_s[w] * dt:
+                reason = reason or "count_jump"
+    return abs(total[0]) / cpr[0], abs(total[1]) / cpr[1], reason
+
+
+def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius_m: float) -> WheelRadiusResult:
+    """Each side's rolling radius from straight runs between tape marks: radius = distance / (2 pi revolutions).
+    Runs with a reverse count step, a count jump (a step more than twice the most the top speed could turn in that
+    MCU interval) or slip (left/right revolution ratio more than 1 % from the runs' median) are left out before the
+    spread; then exactly the needed three must remain and agree within 1 % per side."""
+    keys = {}
+    for t in trials:
+        for (rec, a, b) in keys:
+            if rec == t.record and t.start_ns <= b and a <= t.end_ns:
+                raise CalibrationRefused("duplicate_segment", t.record)
+        keys[(t.record, t.start_ns, t.end_ns)] = True
+    jump = [2.0 * speed_max_mps / (2 * math.pi * nominal_radius_m) * c for c in counts_per_rev]
+    runs = [(t, *_run(t, counts_per_rev, jump)) for t in trials]
+    ratios = sorted(rl / rr for _t, rl, rr, _why in runs)
+    median = ratios[len(ratios) // 2] if len(ratios) % 2 else 0.5 * (ratios[len(ratios) // 2 - 1]
+                                                                     + ratios[len(ratios) // 2])
+    used, excluded = [], []
+    for t, rl, rr, why in runs:
+        if why is None and abs((rl / rr) / median - 1.0) > WHEEL_SLIP_MAX:
+            why = "slip"
+        if why is None:
+            used.append((t, rl, rr))
+        else:
+            excluded.append((t.record, why))
+    if len(used) < WHEEL_TRIALS:
+        raise CalibrationRefused("too_few_trials", f"{len(used)} valid of {len(trials)}")
+    left = [t.distance_m / (2 * math.pi * rl) for t, rl, _rr in used]
+    right = [t.distance_m / (2 * math.pi * rr) for t, _rl, rr in used]
+    spread = tuple((max(v) - min(v)) / (sum(v) / len(v)) for v in (left, right))
+    if max(spread) > WHEEL_SPREAD_MAX:
+        raise CalibrationRefused("spread", f"left {spread[0]:.4f}, right {spread[1]:.4f}")
+    return WheelRadiusResult(sum(left) / len(left), sum(right) / len(right), spread, len(used), tuple(excluded))
+
+
+__all__ = ["CalibrationRefused", "WheelRadiusResult", "WheelTrial", "camera_mount", "level_reference",
+           "lidar_mount_yaw", "to_rotation_translation", "wheel_radius"]

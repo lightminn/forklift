@@ -1,0 +1,106 @@
+"""wheel-radius arithmetic (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.4): three straight runs between tape
+marks, markers at stops, runs with reverse counts, count jumps or slip excluded before the spread."""
+
+import math
+
+import pytest
+
+from forklift_core.station import calibration as cal
+from forklift_core.station.calibration import CalibrationRefused
+
+CPR = (327680, 327680)
+R_TRUE = (0.0635, 0.0640)
+
+
+def _trial(distance=2.0, *, record="r1", t0=0, radii=R_TRUE, reverse_at=None, jump_at=None, steer=0.0, boot=7,
+           still_s=1.5, move_s=10.0, dt_s=0.02):
+    """STATE rows of one straight run: still, move ``distance``, still; markers in the still parts."""
+    states, n_still, n_move = [], int(still_s / dt_s), int(move_s / dt_s)
+    total = [distance / (2 * math.pi * r) * c for r, c in zip(radii, CPR, strict=True)]
+    k = 0
+    for phase, count in (("a", n_still), ("m", n_move), ("b", n_still)):
+        for i in range(count):
+            frac = 0.0 if phase == "a" else 1.0 if phase == "b" else (i + 1) / n_move
+            cl, cr = (int(round(1000 + t * frac)) for t in total)
+            if reverse_at is not None and k == reverse_at:
+                cl -= 5000  # more than one step (~3.3k counts): a real step backwards
+            if jump_at is not None and k == jump_at:
+                cl += 400000
+            states.append({"host_ns": t0 + int(k * dt_s * 1e9), "mcu_time_us": int(k * dt_s * 1e6), "boot_id": boot,
+                           "wheel_count_left": cl % 2**32, "wheel_count_right": cr % 2**32,
+                           "steering_rad": steer, "fault_flags": []})
+            k += 1
+    start_ns = t0 + int((still_s / 2) * 1e9)
+    end_ns = t0 + int((still_s + move_s + still_s / 2) * 1e9)
+    return cal.WheelTrial(record=record, states=states, start_ns=start_ns, end_ns=end_ns, distance_m=distance)
+
+
+KW = {"counts_per_rev": CPR, "speed_max_mps": 0.5, "nominal_radius_m": 0.0635}
+
+
+def test_wheel_radius_from_three_runs():
+    res = cal.wheel_radius([_trial(), _trial(record="r2"), _trial(record="r3")], **KW)
+    assert res.left == pytest.approx(R_TRUE[0], rel=1e-4) and res.right == pytest.approx(R_TRUE[1], rel=1e-4)
+    assert res.used == 3 and res.excluded == ()
+
+
+def test_wheel_radius_across_a_count_wrap():
+    t = _trial()
+    for s in t.states:
+        s["wheel_count_left"] = (s["wheel_count_left"] + 2**32 - 5000) % 2**32
+    res = cal.wheel_radius([t, _trial(record="r2"), _trial(record="r3")], **KW)
+    assert res.left == pytest.approx(R_TRUE[0], rel=1e-4)
+
+
+def test_reverse_jump_and_slip_trials_are_excluded_before_the_spread():
+    good = [_trial(record=f"g{i}") for i in range(3)]
+    bad = [_trial(record="rev", reverse_at=200), _trial(record="jump", jump_at=200),
+           _trial(record="slip", radii=(0.0635 * 1.03, 0.0640))]
+    res = cal.wheel_radius(good + bad, **KW)
+    assert res.used == 3
+    assert sorted(code for _rec, code in res.excluded) == ["count_jump", "reverse", "slip"]
+
+
+def test_too_few_valid_runs_are_refused():
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([_trial(), _trial(record="r2"), _trial(record="rev", reverse_at=200)], **KW)
+    assert e.value.code == "too_few_trials"
+
+
+def test_the_same_segment_twice_is_refused():
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([_trial(), _trial(), _trial(record="r3")], **KW)
+    assert e.value.code == "duplicate_segment"
+
+
+def test_a_marker_not_at_a_stop_is_refused():
+    t = _trial()
+    t = cal.WheelTrial(record=t.record, states=t.states, start_ns=t.start_ns + int(1.0e9), end_ns=t.end_ns,
+                       distance_m=t.distance_m)  # the start marker inside the run
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([t, _trial(record="r2"), _trial(record="r3")], **KW)
+    assert e.value.code == "marker_not_stopped"
+
+
+@pytest.mark.parametrize("change,code", [({"steer": math.radians(2.0)}, "steering"), ({"distance": 1.5}, "too_short")])
+def test_run_conditions(change, code):
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([_trial(**change), _trial(record="r2"), _trial(record="r3")], **KW)
+    assert e.value.code == code
+
+
+def test_another_boot_inside_the_run_is_refused():
+    t = _trial()
+    for s in t.states[300:]:
+        s["boot_id"] = 8
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([t, _trial(record="r2"), _trial(record="r3")], **KW)
+    assert e.value.code == "boot_changed"
+
+
+def test_spread_over_one_percent_is_refused():
+    runs = [_trial(record="a"), _trial(record="b", radii=(0.0635 * 1.008, 0.0640 * 1.008)),
+            _trial(record="c", radii=(0.0635 * 0.996, 0.0640 * 0.996))]
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius(runs, **KW)
+    assert e.value.code == "spread"
