@@ -365,10 +365,12 @@ class RealOdometry:
             self._boot, self._last_time_us, self._ref = boot_id, None, None
             kappa = self.cfg.steering.curvature(steering_rad)
             self._last_time_us = int(mcu_time_us)
-            if kappa is not None:
+            if kappa is not None and not encoder_cut:
                 self._ref = (int(mcu_time_us), int(count_left), int(count_right), kappa)
             if first:
-                return self._step(False, kappa is None, None if kappa is not None else "steering_invalid")
+                # a cut on the boot's first sample is no reference either (Codex C2a review P2)
+                why = "encoder_continuity" if encoder_cut else None if kappa is not None else "steering_invalid"
+                return self._step(False, why is not None, why)
             return self._step(False, True, "boot_changed")
         if self._last_time_us is not None and mcu_time_us <= self._last_time_us:
             return self._step(False, False, "time_not_increasing")
