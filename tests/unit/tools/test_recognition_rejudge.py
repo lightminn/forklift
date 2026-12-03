@@ -52,23 +52,90 @@ def test_walls_give_no_fitted_false_pallet():
     assert w1["candidates"] == 60
 
 
-def _capture(name, truth, cands):
+def _capture(name, truth, cands, source=None):
     frames = [{"toy": "candidate", "toy_candidate": c, "decision": {"status": "reobserve", "reasons": [], "toy": False}}
               for c in cands]
-    return {"capture": name, "kind": name.split("_")[0], "distance_m": 1.0, "width": 848, "truth": truth,
-            "arms": {"geometric/level": {"reference": {"front_x": 1.0, "front_y": 0.0}, "frames": frames}}}
+    arm = {"reference": {"front_x": 1.0, "front_y": 0.0}, "frames": frames}
+    if source:
+        arm["reference_source"] = source
+    return {"capture": name, "kind": name.split("_")[0], "distance_m": 1.0, "width": int(name.rsplit("_", 1)[1]),
+            "truth": truth, "arms": {"geometric/level": arm}}
 
 
-def test_a_capture_with_tape_truth_is_judged_against_the_truth_not_the_median_front():
-    # the candidate agrees with the median front (consistent) but is 8 cm off the taped pose
-    cand = {"mid_m": [1.02, 0.0, 0.03], "yaw_deg": 2.0, "consistent": True, "spacing_ok": True,
-            "err": {"x_m": 0.02, "y_m": 0.0, "yaw_deg": 2.0, "spacing_m": 0.0}}
-    data = {"meta": {}, "captures": [_capture("toy_1p00m_848", {"x_m": 1.10, "y_m": 0.0, "yaw_deg": 0.0}, [cand])]}
-    row = R.far_table(data)[0]
-    assert row["reference"] == "truth"
-    assert row["matching"] == 0
-    data["captures"][0]["truth"] = {"x_m": 1.03, "y_m": 0.01, "yaw_deg": 0.0}
-    assert R.far_table(data)[0]["matching"] == 1
+def _cand(err_x, yaw, err_yaw=None):
+    return {"mid_m": [1.0 + err_x, 0.0, 0.03], "yaw_deg": yaw, "consistent": True, "spacing_ok": True,
+            "err": {"x_m": err_x, "y_m": 0.0, "yaw_deg": abs(yaw) if err_yaw is None else err_yaw, "spacing_m": 0.0}}
+
+
+def test_a_capture_with_tape_truth_is_judged_against_the_truth_in_the_arms_own_frame():
+    # a truth run's reference is the taped pose carried into the arm's (levelled) frame, so ``err`` is against the
+    # truth there; the yaw is judged against the taped yaw, not 0
+    truth = {"x_m": 1.10, "y_m": 0.0, "yaw_deg": 10.0}
+    off = _capture("toy_1p00m_848", truth, [_cand(0.08, 10.0)], source="truth")
+    row = R.far_table({"captures": [off]})[0]
+    assert row["reference"] == "truth" and row["matching"] == 0  # 8 cm off the truth
+    turned = _capture("toy_1p00m_848", truth, [_cand(0.01, 0.0)], source="truth")
+    assert R.far_table({"captures": [turned]})[0]["matching"] == 1  # yaw 0 vs taped 10: within 15
+    truth20 = {**truth, "yaw_deg": 20.0}
+    assert R.far_table({"captures": [_capture("toy_1p00m_848", truth20, [_cand(0.01, 0.0)], "truth")]})[0][
+        "matching"] == 0
+
+
+def test_a_truth_capture_without_a_truth_run_is_not_scored_as_truth():
+    cap = _capture("toy_1p00m_848", {"x_m": 1.0, "y_m": 0.0, "yaw_deg": 0.0}, [_cand(0.01, 0.0)])  # run before
+    assert R.far_table({"captures": [cap]})[0]["reference"] == "truth_not_applied"
+
+
+def test_resolutions_stay_apart_when_asked():
+    caps = [_capture("toy_1p00m_a_848", None, [_cand(0.01, 0.0)]), _capture("toy_1p00m_a_1280", None, [_cand(0.01, 0.0)])]
+    assert len(R.far_table({"captures": caps})) == 1  # the 2026-11-18 definition: both together
+    rows = R.far_table({"captures": caps}, split_resolution=True)
+    assert sorted(r["group"] for r in rows) == ["toy_1p00m_a_1280", "toy_1p00m_a_848"]
+
+
+def test_truth_is_carried_into_a_levelled_frame():
+    from forklift_core.geometry import RigidTransform
+
+    meta = {"setup": {"mount": LEVEL, "truth": {"x_m": 1.0, "y_m": 0.05, "yaw_deg": 0.0}}}
+    rot = R._rotation_rpy(0.0, 0.0, 0.0) @ R.OPTICAL_TO_BODY
+
+    class Scene:
+        def __init__(self, r, t):
+            self.base_from_optical = RigidTransform("camera_optical_frame", "base_link", r, np.array(t))
+
+    same = Scene(rot, [0.0, 0.0, 0.2])
+    assert R.truth_in_frame(meta, same) == pytest.approx((1.0, 0.05))
+    tilt = R._rotation_rpy(0.0, 0.01, 0.0)  # a levelling rotation and a 4 mm drop
+    lev = Scene(tilt @ rot, tilt @ np.array([0.0, 0.0, 0.2]) - np.array([0.0, 0.0, 0.004]))
+    want = tilt @ np.array([1.0, 0.05, 0.0])
+    assert R.truth_in_frame(meta, lev) == pytest.approx((want[0], want[1]))
+
+
+def test_near_valid_is_judged_against_the_taped_yaw():
+    rec = {"step": "valid_right", "spacing_m": 0.19, "centre_m": [1.0, 0.0]}
+    c = {"spacing_tol_m": 0.03, "face_m": 0.06, "yaw_deg": 15.0}
+    assert R.rejudge_near(dict(rec), yaw_deg=0.0, truth_yaw_deg=20.0, spacing=0.19, front=(1.0, 0.0),
+                          limits=c)["step"] == "valid_wrong"
+    got = R.rejudge_near({**rec, "step": "valid_wrong"}, yaw_deg=10.0, truth_yaw_deg=12.0, spacing=0.19,
+                         front=(1.0, 0.0), limits=c)
+    assert got["step"] == "valid_right" and got["reference"] == "truth" and got["yaw_deg"] == 10.0
+
+
+def test_a_capture_without_roi_gets_one_from_its_taped_face(tmp_path):
+    _dropout_capture(tmp_path / "d", "toy_1p00m_a_640", {"x_m": 1.0, "y_m": 0.0, "yaw_deg": 0.0})
+    _dropout_capture(tmp_path / "d", "toy_1p50m_a_640", None)
+    _dropout_capture(tmp_path / "d", "wall_empty_1p00m_a_640", None)
+    staged, skipped = R.stage_captures(tmp_path / "d", tmp_path / "s", SPEC)
+    meta = json.loads((tmp_path / "s" / "toy_1p00m_a_640" / "capture.json").read_text())
+    x0, y0, x1, y1 = meta["setup"]["roi"]
+    # the face +- 3 cm: y in [-0.24, 0.24] -> u 224..416; z in [-0.03, 0.115] -> v 274..332
+    assert abs(x0 - 224) <= 2 and abs(x1 - 417) <= 2 and abs(y0 - 274) <= 2 and abs(y1 - 333) <= 2
+    assert meta["setup"]["roi_source"] == "truth_projection"
+    assert (tmp_path / "s" / "toy_1p00m_a_640" / "z16_000000.png").exists()
+    neg = json.loads((tmp_path / "s" / "wall_empty_1p00m_a_640" / "capture.json").read_text())
+    assert neg["setup"]["roi"] == [0, 0, 1, 1] and neg["setup"]["roi_source"] == "negative_none"
+    assert skipped == {"toy_1p50m_a_640": "no_roi_no_truth"}
+    assert sorted(staged) == ["toy_1p00m_a_640", "wall_empty_1p00m_a_640"]
 
 
 def test_median_front_reference_is_named_when_there_is_no_truth():
@@ -140,6 +207,10 @@ def _dropout_capture(root, name, truth, zero_cols=None, frames=2):
 
 SPEC = {"deck_outline_m": {"value": [0.42, 0.30]}, "overall_height_m": {"value": 0.085},
         "deck_thickness_m": {"value": 0.02}}
+SPEC_LEGS = {**SPEC, "face_42": {"leg_spacing_m": {"value": 0.19}, "leg_width_bottom_m": {"value": 0.04},
+                                 "leg_width_top_m": {"value": 0.045}, "leg_width_mid_m": {"value": None}},
+             "face_30": {"leg_spacing_m": {"value": 0.12}, "leg_width_bottom_m": {"value": 0.03},
+                         "leg_width_top_m": {"value": 0.035}, "leg_width_mid_m": {"value": None}}}
 
 
 def test_the_face_mask_is_the_taped_front_face_inset_by_a_centimetre():
@@ -159,13 +230,33 @@ def test_dropout_counts_the_zero_depth_share_on_the_face_per_capture(tmp_path):
     _dropout_capture(tmp_path, "toy_1p00m_b_640", truth)
     _dropout_capture(tmp_path, "toy_1p50m_a_640", None)
     _dropout_capture(tmp_path, "wall_empty_1p00m_a_640", None)
-    rows = {r["capture"]: r for r in R.dropout_table(tmp_path, SPEC)}
+    rows = {r["capture"]: r for r in R.dropout_table(tmp_path, SPEC_LEGS)}
     lost = rows["toy_1p00m_a_640"]
     assert lost["face"] == "42" and lost["frames"] == 2 and lost["face_px"] > 3000
     assert abs(lost["face_zero"]["median"] - 0.5) < 0.03 and abs(lost["deck_zero"]["median"] - 0.5) < 0.05
+    # legs at y 0 and +-0.19 (4.0 cm, inset 1 cm -> 2 cm): the left half lost holds the +0.19 leg and half the centre
+    assert lost["legs_px"] > 0 and 0.4 < lost["legs_zero"]["median"] < 0.6  # 13 of 27 leg columns
     assert rows["toy_1p00m_b_640"]["face_zero"]["max"] == 0.0
     assert rows["toy_1p50m_a_640"]["skipped"] == "no_truth"  # the face cannot be placed without the tape pose
     assert "wall_empty_1p00m_a_640" not in rows  # negatives have no pallet face
+
+
+def test_a_face_off_the_image_is_not_judged(tmp_path):
+    _dropout_capture(tmp_path, "toy_1p00m_latp10_640", {"x_m": 1.0, "y_m": 0.9, "yaw_deg": 0.0})  # far left
+    row = R.dropout_table(tmp_path, SPEC_LEGS)[0]
+    assert row["skipped"] == "off_screen"
+
+
+def test_the_dropout_command_runs_as_a_script(tmp_path):
+    import subprocess
+    import sys
+
+    _dropout_capture(tmp_path / "d", "toy30_1p00m_a_640", {"x_m": 1.0, "y_m": 0.0, "yaw_deg": 0.0})
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    done = subprocess.run([sys.executable, str(R.REPO / "tools/recognition_rejudge.py"), "dropout", str(tmp_path / "d")],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "toy30_1p00m_a_640" in done.stdout
 
 
 def test_dropout_cli_prints_and_writes(tmp_path):

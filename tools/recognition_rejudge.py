@@ -13,11 +13,21 @@ This tool runs them on a capture folder (``run`` / ``run-near``) and reads their
 (``score``), keeping each count's original definition so the 2026-11-18 numbers reproduce:
 
 - far ``matching``: frames whose pallet proposal became a candidate consistent with the reference -- the pocket
-  midpoint within 6 cm of the front along x and across, yaw within 15 deg. The reference is the capture's tape truth
-  when ``capture.json`` gives one (``setup.truth``: the pallet front centre in base_link, ``x_m``, ``y_m``,
-  ``yaw_deg``) and otherwise the same capture's median front (no pose truth: the 2026-10-16 captures);
-- near ``valid``: frames the detector called valid (``valid_right`` is the consistent part);
+  midpoint within 6 cm of the front along x and across, yaw within 15 deg. The reference is the same capture's median
+  front (no pose truth: the 2026-10-16 captures) unless the capture gives a tape truth (``setup.truth``: the pallet
+  front centre in base_link, ``x_m``, ``y_m``, ``yaw_deg``) and a mount: then the truth replaces the median front
+  everywhere the script uses it -- carried into the arm's own (levelled) frame, it is the reference of ``err``, of the
+  pallet's ROI pixels and of the target-selection instruction -- and the yaw is judged against the taped yaw.
+  ``reference`` names which one a row used;
+- near ``valid``: frames the detector called valid (``valid_right`` is the consistent part: with a truth, against
+  the taped front and yaw);
 - walls: raw candidates and ``fitted`` false pallets (a wall raises candidates -- 1 m: 60/60, all ``unfit``).
+
+Both scripts read ``setup.roi`` (the pallet's pixels, left out of the floor fit). A capture without one gets it
+from the taped face projected into the image (+-3 cm; ``roi_source: truth_projection``); a negative gets a 1-pixel
+stand-in (``negative_none``: the floor fit then takes every floor-band point); a pallet capture with neither ROI nor
+truth is skipped. The scripts run on a staged copy (links to the frames, the completed ``capture.json``); the raw
+folder is never written.
 
 A body-mounted capture states its mount in ``capture.json`` ``setup.mount`` (``xyz_m``, ``rpy_rad``: base_link from the
 camera body, x forward / y left / z up, roll-pitch-yaw about fixed x, y, z; the ``camera-mount`` calibration); without
@@ -25,14 +35,17 @@ it the level stand of the note (``lens height <h> m``, ``level``) is used as bef
 
   python tools/recognition_rejudge.py run DATA --out far.json.xz [--arm geometric/level ...] [--only NAMES] [--jobs N]
   python tools/recognition_rejudge.py run-near DATA --out near.json [--only NAMES] [--jobs N]
-  python tools/recognition_rejudge.py score far.json[.xz] [--near near.json] [--arm geometric/level] [--json OUT]
+  python tools/recognition_rejudge.py score far.json[.xz] [--near near.json] [--arm geometric/level]
+      [--split-resolution] [--json OUT]
   python tools/recognition_rejudge.py dropout DATA [--measurements YAML] [--json OUT]
 
 ``dropout`` is the black pallet's depth loss (lead, 2026-12-03): on each pallet capture with a stated mount and tape
 truth, the share of zero-depth pixels (Z16 0 = no depth) on the pallet's front face, projected from the truth, the
-mount and the intrinsics and inset 1 cm on every side for the tape error, per frame (median and max) -- the whole face
-and the deck band. The face size is the measured deck outline and height when the measurement file has them, else
-the labelled estimates. Nothing is judged; the table is read against distance, angle and resolution.
+mount and the intrinsics and inset 1 cm on every side for the tape error, per frame (median and max) --
+the deck band and the legs (the pallet's own surfaces: the black plastic) and, for reference only, the whole face
+rectangle (it also holds the pockets' openings and whatever is behind them). The face size is the measured deck
+outline, height and legs when the measurement file has them, else the labelled estimates. A face partly off the
+image is not judged (``off_screen``). Nothing is judged; the table is read against distance, angle and resolution.
 """
 
 from __future__ import annotations
@@ -75,26 +88,33 @@ def _yaw_err_deg(yaw_deg: float, truth_deg: float) -> float:
 
 
 def _consistent(cand: dict, truth: dict | None) -> bool:
+    """With a truth run, ``err`` is already against the truth in the arm's frame; the yaw goes against the taped
+    yaw. Without one, the script's own verdict (against the median front)."""
     if truth is None:
         return bool(cand.get("consistent"))
-    x, y = cand["mid_m"][0], cand["mid_m"][1]
-    return (abs(x - truth["x_m"]) <= FACE_M and abs(y - truth["y_m"]) <= FACE_M
+    e = cand["err"]
+    return (abs(e["x_m"]) <= FACE_M and abs(e["y_m"]) <= FACE_M
             and _yaw_err_deg(cand["yaw_deg"], truth["yaw_deg"]) <= YAW_DEG)
 
 
-def far_table(data: dict, arm: str = DEFAULT_ARM) -> list[dict]:
-    """One row per pallet capture group (both resolutions together) for ``arm``."""
+def far_table(data: dict, arm: str = DEFAULT_ARM, split_resolution: bool = False) -> list[dict]:
+    """One row per pallet capture group for ``arm``: both resolutions together (the 2026-11-18 definition) unless
+    ``split_resolution`` (tuning and held-out sets apart)."""
     rows: dict = {}
     for cap in data["captures"]:
         face = FACE.get(cap["kind"])
         if face is None or arm not in cap["arms"]:
             continue
-        g = _group(cap["capture"])
+        g = cap["capture"] if split_resolution else _group(cap["capture"])
         row = rows.setdefault(g, {"group": g, "face": face, "distance_m": float(cap["distance_m"]), "frames": 0,
                                   "matching": 0, "candidates": 0, "selected": 0, "outcome": collections.Counter(),
                                   "geometry": collections.Counter(), "_refs": set()})
         truth = cap.get("truth")
-        row["_refs"].add("truth" if truth is not None else "median_front")
+        if truth is not None and cap["arms"][arm].get("reference_source") != "truth":
+            row["_refs"].add("truth_not_applied")  # a result from before the truth run: scored on the median front
+            truth = None
+        else:
+            row["_refs"].add("truth" if truth is not None else "median_front")
         for fr in cap["arms"][arm]["frames"]:
             row["frames"] += 1
             row["outcome"][fr["toy"]] += 1
@@ -198,9 +218,16 @@ def scene_input(meta: dict, z16: np.ndarray):
 INSET_M = 0.01  # the tape pose's error: the face is shrunk this much on every side before counting
 
 
-def face_mask(meta: dict, *, width_m: float, z_lo_m: float, z_hi_m: float, inset_m: float = INSET_M) -> np.ndarray:
+class OffScreen(ValueError):
+    pass
+
+
+def face_mask(meta: dict, *, width_m: float, z_lo_m: float, z_hi_m: float, inset_m: float = INSET_M,
+              offset_m: float = 0.0, clip: bool = False) -> np.ndarray:
     """The pixels of a vertical face ``width_m`` wide from height ``z_lo_m`` to ``z_hi_m`` above the floor, centred
-    on the capture's tape truth (front-face centre in base_link, yaw of the face), inset ``inset_m`` on every side."""
+    ``offset_m`` along the face (+ left) from the capture's tape truth (front-face centre in base_link, yaw of the
+    face), inset ``inset_m`` on every side (a negative inset grows it). A corner outside the image raises
+    ``OffScreen`` unless ``clip``."""
     setup, device = meta["setup"], meta["device"]
     i, stream = device["intrinsics"], device["stream"]
     mount, truth = setup["mount"], setup["truth"]
@@ -208,7 +235,7 @@ def face_mask(meta: dict, *, width_m: float, z_lo_m: float, z_hi_m: float, inset
     origin = np.array(_three("xyz_m", mount["xyz_m"]))
     yaw = math.radians(float(truth["yaw_deg"]))
     along = np.array((-math.sin(yaw), math.cos(yaw), 0.0))
-    centre = np.array((float(truth["x_m"]), float(truth["y_m"]), 0.0))
+    centre = np.array((float(truth["x_m"]), float(truth["y_m"]), 0.0)) + offset_m * along
     half = width_m / 2 - inset_m
     lo, hi = z_lo_m + inset_m, z_hi_m - inset_m
     if half <= 0 or hi <= lo:
@@ -219,6 +246,9 @@ def face_mask(meta: dict, *, width_m: float, z_lo_m: float, z_hi_m: float, inset
         raise ValueError("the face is not in front of the camera")
     uv = np.array([(i["fx"] * c[0] / c[2] + i["ppx"], i["fy"] * c[1] / c[2] + i["ppy"]) for c in optical])
     w, h = int(stream["width"]), int(stream["height"])
+    if not clip and ((uv[:, 0] < 0).any() or (uv[:, 0] > w - 1).any() or (uv[:, 1] < 0).any()
+                     or (uv[:, 1] > h - 1).any()):
+        raise OffScreen("the face is not wholly inside the image")
     vv, uu = np.mgrid[0:h, 0:w]
     inside = np.ones((h, w), bool)
     sign = None
@@ -231,9 +261,27 @@ def face_mask(meta: dict, *, width_m: float, z_lo_m: float, z_hi_m: float, inset
     return inside
 
 
-def _zero_share(frames, mask) -> dict:
-    shares = [float(np.count_nonzero(f[mask] == 0)) / float(np.count_nonzero(mask)) for f in frames]
+def _zero_share(frames, mask) -> dict | None:
+    n = int(np.count_nonzero(mask))
+    if n == 0:
+        return None  # nothing to judge
+    shares = [float(np.count_nonzero(f[mask] == 0)) / n for f in frames]
     return {"median": round(float(np.median(shares)), 4), "max": round(max(shares), 4)}
+
+
+def _legs_mask(meta: dict, spec: dict, face: str, height: float, deck: float) -> np.ndarray | None:
+    """The three legs of the face (centre and +-spacing) below the deck, at the narrowest measured leg width."""
+    body = spec.get(f"face_{face}")
+    if not body:
+        return None
+    spacing = body["leg_spacing_m"]["value"]
+    widths = [body[k]["value"] for k in ("leg_width_top_m", "leg_width_bottom_m", "leg_width_mid_m")
+              if body.get(k, {}).get("value") is not None]
+    if spacing is None or not widths or min(widths) <= 2 * INSET_M or height - deck <= 2 * INSET_M:
+        return None
+    masks = [face_mask(meta, width_m=min(widths), z_lo_m=0.0, z_hi_m=height - deck, offset_m=o)
+             for o in (-spacing, 0.0, spacing)]
+    return masks[0] | masks[1] | masks[2]
 
 
 def dropout_table(data: Path, spec: dict) -> list[dict]:
@@ -258,12 +306,20 @@ def dropout_table(data: Path, spec: dict) -> list[dict]:
             rows.append({**row, "skipped": "no_truth"})
             continue
         width = outline[0] if FACE[kind] == "42" else outline[1]
-        face = face_mask(meta, width_m=width, z_lo_m=0.0, z_hi_m=height)
-        band = face_mask(meta, width_m=width, z_lo_m=height - deck - INSET_M, z_hi_m=height)
+        try:
+            face = face_mask(meta, width_m=width, z_lo_m=0.0, z_hi_m=height)
+            band = face_mask(meta, width_m=width, z_lo_m=height - deck - INSET_M, z_hi_m=height)
+            legs = _legs_mask(meta, spec, FACE[kind], height, deck)
+        except OffScreen:
+            rows.append({**row, "skipped": "off_screen"})
+            continue
         frames = [np.asarray(Image.open(p)) for p in sorted((data / name).glob("z16_*.png"))]
-        rows.append({**row, "yaw_deg": meta["setup"]["truth"]["yaw_deg"], "frames": len(frames),
-                     "face_px": int(np.count_nonzero(face)), "face_zero": _zero_share(frames, face),
-                     "deck_zero": _zero_share(frames, band)})
+        out = {**row, "yaw_deg": meta["setup"]["truth"]["yaw_deg"], "frames": len(frames),
+               "deck_px": int(np.count_nonzero(band)), "deck_zero": _zero_share(frames, band),
+               "face_px": int(np.count_nonzero(face)), "face_zero": _zero_share(frames, face)}
+        if legs is not None:
+            out.update(legs_px=int(np.count_nonzero(legs)), legs_zero=_zero_share(frames, legs))
+        rows.append(out)
     return rows
 
 
@@ -296,33 +352,174 @@ def _map(fn, tasks, jobs: int) -> list:
     return [fn(t) for t in tasks]
 
 
-def run_far(data: Path, out: Path, arms: list[str], only=None, jobs: int = 1) -> dict:
+ROI_MARGIN_M = 0.03  # the projected face grown this much for a ROI made from the truth
+
+
+def _has_truth(meta: dict) -> bool:
+    return meta["setup"].get("truth") is not None and meta["setup"].get("mount") is not None
+
+
+def stage_captures(data: Path, staged: Path, spec: dict, only=None) -> tuple[list[str], dict]:
+    """Links to every capture's frames under ``staged`` with its ``capture.json`` completed by a ROI (module
+    docstring). Returns the staged names and the skipped ones with why; ``data`` is not written."""
+    data, staged = Path(data), Path(staged)
+    outline = spec["deck_outline_m"]["value"]
+    height = spec["overall_height_m"]["value"]
+    names, skipped = [], {}
+    for name in _captures(data, only):
+        meta = json.loads((data / name / "capture.json").read_text())
+        kind = name.split("_")[0]
+        setup = dict(meta["setup"])
+        if setup.get("roi") is not None:
+            setup["roi_source"] = "recorded"
+        elif kind not in FACE:
+            setup.update(roi=[0, 0, 1, 1], roi_source="negative_none")
+        elif not _has_truth(meta):
+            skipped[name] = "no_roi_no_truth"
+            continue
+        else:
+            width = outline[0] if FACE[kind] == "42" else outline[1]
+            mask = face_mask(meta, width_m=width, z_lo_m=0.0, z_hi_m=height, inset_m=-ROI_MARGIN_M, clip=True)
+            if not mask.any():
+                skipped[name] = "roi_off_screen"
+                continue
+            rows, cols = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+            setup.update(roi=[int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1],
+                         roi_source="truth_projection")
+        target = staged / name
+        target.mkdir(parents=True)
+        for frame in sorted((data / name).glob("z16_*.png")):
+            (target / frame.name).symlink_to(frame.resolve())
+        (target / "capture.json").write_text(json.dumps({**meta, "setup": setup}))
+        names.append(name)
+    return names, skipped
+
+
+_CTX: dict = {}  # the capture a worker is on (its meta when it has a truth), and the detector's last observation
+
+
+def truth_in_frame(meta: dict, scene) -> tuple[float, float]:
+    """The taped front centre (base_link, on the floor) in ``scene``'s base frame (the levelled one for a level
+    arm): back to the optical frame through the stated mount, out through the scene's own transform."""
+    mount, truth = meta["setup"]["mount"], meta["setup"]["truth"]
+    rotation = _rotation_rpy(*_three("rpy_rad", mount["rpy_rad"])) @ OPTICAL_TO_BODY
+    optical = rotation.T @ (np.array((float(truth["x_m"]), float(truth["y_m"]), 0.0)) - np.array(
+        _three("xyz_m", mount["xyz_m"])))
+    t = scene.base_from_optical
+    q = np.asarray(t.rotation) @ optical + np.asarray(t.translation_m)
+    return float(q[0]), float(q[1])
+
+
+def rejudge_near(rec: dict, *, yaw_deg: float, truth_yaw_deg: float, spacing: float, front: tuple,
+                 limits: dict) -> dict:
+    """E4's valid_right test with the yaw measured from the taped yaw instead of 0 (front is already the truth)."""
+    x, y = rec["centre_m"]
+    ok = (abs(rec["spacing_m"] - spacing) <= limits["spacing_tol_m"] and abs(x - front[0]) <= limits["face_m"]
+          and abs(y - front[1]) <= limits["face_m"] and _yaw_err_deg(yaw_deg, truth_yaw_deg) <= limits["yaw_deg"])
+    return {**rec, "step": "valid_right" if ok else "valid_wrong", "yaw_deg": yaw_deg, "reference": "truth"}
+
+
+def _install_truth(e4) -> None:
+    """Route E4's median front through the truth while a worker is on a truth capture (both scripts call
+    ``e4_diagnose.front_of``), and re-judge the near detector's valid frames against the taped yaw. In this
+    process and its forked workers only; the frozen files are not touched."""
+    if getattr(e4, "_rejudge_truth", False):
+        return
+    front_of, classify, detect = e4.front_of, e4.classify, e4.det.detect_pockets_expected
+
+    def truth_front(scene, roi, distance):
+        meta = _CTX.get("meta")
+        return truth_in_frame(meta, scene) if meta is not None else front_of(scene, roi, distance)
+
+    def stash(*args, **kwargs):
+        result = detect(*args, **kwargs)
+        _CTX["obs"] = result[0].observation
+        return result
+
+    def truth_classify(scene, prior, params, front, spacing):
+        rec = classify(scene, prior, params, front, spacing)
+        meta = _CTX.get("meta")
+        if meta is None or rec.get("step") not in ("valid_right", "valid_wrong"):
+            return rec
+        limits = {"spacing_tol_m": e4.SPACING_TOL_M, "face_m": e4.FACE_DISTANCE_M, "yaw_deg": e4.FACE_YAW_DEG}
+        return rejudge_near(rec, yaw_deg=math.degrees(_CTX["obs"].insertion_yaw_rad),
+                            truth_yaw_deg=float(meta["setup"]["truth"]["yaw_deg"]), spacing=spacing, front=front,
+                            limits=limits)
+
+    e4.front_of, e4.classify, e4.det.detect_pockets_expected = truth_front, truth_classify, stash
+    e4._rejudge_truth = True
+
+
+def _task(task: tuple) -> dict:
+    script, root, name = task
+    meta = json.loads((Path(root) / name / "capture.json").read_text())
+    _CTX.clear()
+    if _has_truth(meta):
+        _CTX["meta"] = meta
+    try:
+        return sys.modules[script].run_capture((root, name))
+    finally:
+        _CTX.clear()
+
+
+def _spec(measurements: Path | None) -> dict:
+    import yaml
+
+    from tools import bundled_pallet_model as model
+
+    return model.make_spec(yaml.safe_load((measurements or model.DEFAULT_MEASUREMENTS).read_text()))
+
+
+def _run(script: str, data: Path, out_dir: Path, only, jobs: int, measurements):
+    import tempfile
+
+    data = Path(data)
+    tmp = tempfile.TemporaryDirectory(prefix=".rejudge-", dir=out_dir)
+    names, skipped = stage_captures(data, Path(tmp.name), _spec(measurements), only)
+    captures = _map(_task, [(script, tmp.name, n) for n in names], jobs)
+    for cap in captures:
+        meta = json.loads((data / cap["capture"] / "capture.json").read_text())
+        cap["truth"] = meta["setup"].get("truth")
+        cap["roi_source"] = json.loads((Path(tmp.name) / cap["capture"] / "capture.json").read_text())["setup"][
+            "roi_source"]
+        if _has_truth(meta):
+            cap["reference_source"] = "truth"
+            for arm in cap.get("arms", {}).values():
+                arm["reference_source"] = "truth"
+    tmp.cleanup()
+    return captures, skipped
+
+
+def run_far(data: Path, out: Path, arms: list[str], only=None, jobs: int = 1, measurements=None) -> dict:
     mod = _load_script(FAR_SCRIPT, "real_offline")
     _patch_mount(mod)
+    _install_truth(mod.E)
     known = {f"{p}/{m}" for p, m in mod.ARMS}
     unknown = sorted(set(arms) - known)
     if unknown:
         raise ValueError(f"unknown arms {unknown} (known: {sorted(known)})")
     mod.ARMS = [tuple(a.split("/")) for a in arms]
-    names = _captures(data, only)
-    captures = _map(mod.run_capture, [(str(data), n) for n in names], jobs)
-    for cap in captures:
-        cap["truth"] = json.loads((data / cap["capture"] / "capture.json").read_text())["setup"].get("truth")
-    result = {"meta": {"data": str(data), "arms": arms, "script": str(FAR_SCRIPT.relative_to(REPO))},
-              "captures": captures}
+    captures, skipped = _run("real_offline", data, Path(out).resolve().parent, only, jobs, measurements)
+    result = {"meta": {"data": str(data), "arms": arms, "script": str(FAR_SCRIPT.relative_to(REPO)),
+                       "skipped": skipped}, "captures": captures}
     text = json.dumps(result, indent=1).encode()
     out.write_bytes(lzma.compress(text) if out.suffix == ".xz" else text)
     return result
 
 
-def run_near(data: Path, out: Path, only=None, jobs: int = 1) -> dict:
+def run_near(data: Path, out: Path, only=None, jobs: int = 1, measurements=None) -> dict:
     mod = _load_script(NEAR_SCRIPT, "e4_diagnose")
     _patch_mount(mod)
+    _install_truth(mod)
     mod.CELLS = [(NEAR_CELL["mount"], NEAR_CELL["crop"], NEAR_CELL["prior"], NEAR_CELL["inlier"])]
-    names = _captures(data, only)
-    result = {"captures": _map(mod.run_capture, [(str(data), n) for n in names], jobs)}
+    captures, skipped = _run("e4_diagnose", data, Path(out).resolve().parent, only, jobs, measurements)
+    result = {"skipped": skipped, "captures": captures}
     out.write_text(json.dumps(result, indent=1) + "\n")
     return result
+
+
+def _pct(share: dict | None) -> str:
+    return "n/a" if share is None else f"{share['median']:.1%} (max {share['max']:.1%})"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -334,48 +531,50 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--arm", action="append", dest="arms")
     r.add_argument("--only", nargs="*")
     r.add_argument("--jobs", type=int, default=1)
+    r.add_argument("--measurements", type=Path, default=None, help="pallet size for a ROI made from the truth")
     n = sub.add_parser("run-near")
     n.add_argument("data", type=Path)
     n.add_argument("--out", type=Path, required=True)
     n.add_argument("--only", nargs="*")
     n.add_argument("--jobs", type=int, default=1)
+    n.add_argument("--measurements", type=Path, default=None, help="pallet size for a ROI made from the truth")
     s = sub.add_parser("score")
     s.add_argument("result", type=Path)
     s.add_argument("--near", type=Path)
     s.add_argument("--arm", default=DEFAULT_ARM)
     s.add_argument("--json", type=Path)
+    s.add_argument("--split-resolution", action="store_true", help="tuning and held-out resolutions apart")
     d = sub.add_parser("dropout")
     d.add_argument("data", type=Path)
     d.add_argument("--measurements", type=Path, default=None, help="default config/real/bundled_pallet_measurements.yaml")
     d.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
+    if str(REPO) not in sys.path:  # run as a script: ``tools`` is the repository's folder, not an installed package
+        sys.path.insert(0, str(REPO))
     if a.cmd == "run":
-        run_far(a.data, a.out, a.arms or [DEFAULT_ARM], a.only, a.jobs)
+        run_far(a.data, a.out, a.arms or [DEFAULT_ARM], a.only, a.jobs, a.measurements)
         return 0
     if a.cmd == "run-near":
-        run_near(a.data, a.out, a.only, a.jobs)
+        run_near(a.data, a.out, a.only, a.jobs, a.measurements)
         return 0
     if a.cmd == "dropout":
-        import yaml
-
-        from tools import bundled_pallet_model as model
-
-        spec = model.make_spec(yaml.safe_load((a.measurements or model.DEFAULT_MEASUREMENTS).read_text()))
+        spec = _spec(a.measurements)
         rows = dropout_table(a.data, spec)
         for row in rows:
             if "skipped" in row:
                 print(f"{row['capture']:<28} skipped ({row['skipped']})")
             else:
+                legs = row.get("legs_zero")
                 print(f"{row['capture']:<28} face {row['face']} {row['distance_m']:.2f} m yaw {row['yaw_deg']:+.0f}  "
-                      f"zero depth: face {row['face_zero']['median']:.1%} (max {row['face_zero']['max']:.1%}), "
-                      f"deck {row['deck_zero']['median']:.1%}  [{row['face_px']} px]")
+                      f"zero depth: deck {_pct(row['deck_zero'])}, legs {_pct(legs)}, "
+                      f"face rectangle {_pct(row['face_zero'])} (reference)")
         if a.json:
             prov = {k: spec[k]["provenance"] for k in ("deck_outline_m", "overall_height_m", "deck_thickness_m")}
             a.json.write_text(json.dumps({"face_size_provenance": prov, "inset_m": INSET_M, "rows": rows},
                                          indent=1) + "\n")
         return 0
     data = load(a.result)
-    report = {"arm": a.arm, "far": far_table(data, a.arm), "walls": wall_table(data),
+    report = {"arm": a.arm, "far": far_table(data, a.arm, a.split_resolution), "walls": wall_table(data),
               "near": near_table(load(a.near)) if a.near else None}
     for row in report["far"]:
         print(f"{row['group']:<16} face {row['face']} {row['distance_m']:.1f} m  matching {row['matching']}/"
