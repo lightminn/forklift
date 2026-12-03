@@ -12,9 +12,10 @@
 # distance_m is camera lens to the pallet's front face along the floor, by tape. At each capture prompt type the pose
 # measured for this placement, 'x y yaw' (m m deg) = the pallet front-face centre in base_link (x forward, y left) and
 # the face's yaw, the same frame as --mount-xyz -- the pallet is placed again for the second resolution pass and for
-# the _rep cells, so each capture gets its own. Enter alone keeps a truth listed here (none by default). A pallet cell
-# captured without truth is judged against the same-capture median front only (the 2026-11-18 definition) and does
-# not count as D2 evidence. Negatives have no truth.
+# the _rep cells, so each capture gets its own. Enter alone keeps a truth listed here (none by default). A pallet
+# capture with neither truth nor a ROI is left out of the rejudge (no_roi_no_truth) and is no D2 evidence; type the
+# pose. Negatives have no truth. A rerun into the same --out skips the finished cells and refuses one saved with other
+# settings (height, frames, mount, distance method).
 - {label: toy_0p50m_a, distance_m: 0.50, surface: pallet_front, notes: "42 face, square, background A"}
 - {label: toy_0p80m_a, distance_m: 0.80, surface: pallet_front, notes: "42 face, square, background A"}
 - {label: toy_1p00m_a, distance_m: 1.00, surface: pallet_front, notes: "42 face, square, background A"}

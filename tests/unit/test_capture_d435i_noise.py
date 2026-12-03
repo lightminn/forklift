@@ -166,6 +166,25 @@ def test_a_rerun_skips_finished_cells_and_never_leaves_a_half_written_one(tmp_pa
     assert (tmp_path / "neg_empty_1p00m_640" / "capture.json").exists()
 
 
+def test_a_rerun_with_other_settings_is_refused_not_skipped(tmp_path):
+    cap.run_cells(CELLS[:1], _rgb_frames, tmp_path, DEVICE, frames=1, distance_method="tape", mount=MOUNT,
+                  warmup_s=0.0, prompt=lambda _: "")
+    with pytest.raises(ValueError, match=r"toy_1p00m_640 \(frames\)"):
+        cap.run_cells(CELLS, _rgb_frames, tmp_path, DEVICE, frames=2, distance_method="tape", mount=MOUNT,
+                      warmup_s=0.0, prompt=lambda _: "")
+    other = {"xyz_m": [0.5, 0.0, 0.3], "rpy_rad": [0.0, 0.1, 0.0]}
+    with pytest.raises(ValueError, match="mount"):
+        cap.pending_cells(CELLS, tmp_path, 640, frames=1, mount=other)
+    assert cap.pending_cells(CELLS, tmp_path, 640, height=480, frames=1, mount=MOUNT,
+                             distance_method="tape") == [CELLS[1]]
+
+
+def test_zero_frames_is_refused(tmp_path):
+    with pytest.raises(SystemExit):
+        cap.main(["--out", str(tmp_path), "--distance-method", "tape", "--cells", str(tmp_path / "c.yaml"),
+                  "--frames", "0"])
+
+
 def test_a_write_that_fails_halfway_leaves_no_final_folder(tmp_path, monkeypatch):
     frames = _rgb_frames(2)
     real = cap._save_png

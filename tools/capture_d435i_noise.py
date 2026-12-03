@@ -182,9 +182,32 @@ def _cell_setup(cell: dict, distance_method: str, mount) -> dict:
     return setup
 
 
-def pending_cells(cells, out_root, width: int) -> list[dict]:
-    """The cells not yet saved at this width (a finished cell is a folder with its capture.json)."""
-    return [c for c in cells if not (Path(out_root) / f"{c['label']}_{width}" / "capture.json").exists()]
+_UNSET = object()
+
+
+def pending_cells(cells, out_root, width: int, *, height: int | None = None, frames: int | None = None,
+                  mount=_UNSET, distance_method: str | None = None) -> list[dict]:
+    """The cells not yet saved at this width (a finished cell is a folder with its capture.json). A finished cell
+    saved with other settings (height, frame count, mount, distance method -- whichever are given) is an error, not
+    a skip: a rerun with new settings goes to another ``--out``."""
+    asked = {"height": height, "frames": frames, "distance_method": distance_method}
+    todo, clash = [], []
+    for c in cells:
+        path = Path(out_root) / f"{c['label']}_{width}" / "capture.json"
+        if not path.exists():
+            todo.append(c)
+            continue
+        meta = json.loads(path.read_text())
+        saved = {"height": meta["device"]["stream"]["height"], "frames": len(meta["frames"]),
+                 "distance_method": meta["setup"].get("distance_method")}
+        differ = [k for k, v in asked.items() if v is not None and saved[k] != v]
+        if mount is not _UNSET and meta["setup"].get("mount") != mount:
+            differ.append("mount")
+        if differ:
+            clash.append(f"{path.parent.name} ({', '.join(differ)})")
+    if clash:
+        raise ValueError("already saved with other settings -- use another --out: " + "; ".join(clash))
+    return todo
 
 
 def _typed_truth(answer) -> dict | None:
@@ -208,11 +231,18 @@ def run_cells(cells, grab, out_root, device: dict, *, frames: int, distance_meth
     stream = device["stream"]
     check_cells(cells, width=stream["width"], height=stream["height"], distance_method=distance_method, mount=mount)
     out_root = Path(out_root)
-    todo = pending_cells(cells, out_root, stream["width"])
+    todo = pending_cells(cells, out_root, stream["width"], height=stream["height"], frames=frames, mount=mount,
+                         distance_method=distance_method)
     saved = []
     for i, cell in enumerate(todo, 1):
+        if cell.get("truth") is not None:
+            keep = "Enter for the listed one"
+        elif cell["surface"] == "pallet_front":
+            keep = "Enter = no truth (a pallet capture without truth or ROI is left out of the rejudge)"
+        else:
+            keep = "Enter for none (no pallet)"
         msg = (f"[{i}/{len(todo)}] {cell['label']}: {cell['surface']} at {cell['distance_m']} m -- "
-               "type the measured pose 'x y yaw' (m m deg) or Enter for the listed one, then capture")
+               f"type the measured pose 'x y yaw' (m m deg) or {keep}, then capture")
         while True:
             try:
                 truth = _typed_truth(prompt(msg))
@@ -330,7 +360,8 @@ def capture_cells(args) -> None:
     for w, h in profiles:  # every cell list is checked before the camera opens
         check_cells(cells, width=w, height=h, distance_method=args.distance_method, mount=_mount(args))
     for w, h in profiles:
-        if not pending_cells(cells, args.out, w):
+        if not pending_cells(cells, args.out, w, height=h, frames=args.frames, mount=_mount(args),
+                             distance_method=args.distance_method):
             print(f"profile {w}x{h}: every cell already saved", flush=True)
             continue
         print(f"profile {w}x{h}: warming up {args.warmup_s:.0f} s", flush=True)
@@ -372,6 +403,8 @@ def main(argv=None):
     p.add_argument("--truth", type=float, nargs=3, metavar=("X", "Y", "YAW_DEG"),
                    help="the pallet front centre in base_link by tape")
     args = p.parse_args(argv)
+    if args.frames < 1:
+        p.error("--frames must be at least 1")
     if (args.mount_xyz is None) != (args.mount_rpy is None):
         p.error("--mount-xyz and --mount-rpy go together")
     if args.cells is not None:

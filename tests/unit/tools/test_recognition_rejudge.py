@@ -107,7 +107,7 @@ def test_truth_is_carried_into_a_levelled_frame():
     assert R.truth_in_frame(meta, same) == pytest.approx((1.0, 0.05))
     tilt = R._rotation_rpy(0.0, 0.01, 0.0)  # a levelling rotation and a 4 mm drop
     lev = Scene(tilt @ rot, tilt @ np.array([0.0, 0.0, 0.2]) - np.array([0.0, 0.0, 0.004]))
-    want = tilt @ np.array([1.0, 0.05, 0.0])
+    want = tilt @ np.array([1.0, 0.05, R.FACE_MID_Z_M])
     assert R.truth_in_frame(meta, lev) == pytest.approx((want[0], want[1]))
 
 
@@ -181,6 +181,101 @@ def test_mount_with_bad_shape_is_refused():
 
 
 # black-pallet depth dropout (plan 3.12, lead 2026-12-03): the zero-depth share on the pallet's front face
+class _Plane:
+    def __init__(self, point, normal):
+        self.point, self.normal = np.array(point, float), np.array(normal, float) / np.linalg.norm(normal)
+
+
+def _ahead_scene():
+    from forklift_core.geometry import RigidTransform
+
+    class Scene:
+        base_from_optical = RigidTransform("camera_optical_frame", "base_link", R.OPTICAL_TO_BODY,
+                                           np.array([0.619, 0.0, 0.2]))
+
+    return Scene()
+
+
+def test_the_taped_face_plane_is_found_with_the_camera_ahead_of_base_link():
+    # camera 0.619 m ahead of base_link, face taped at x 1.619: E4's own test (camera-to-plane distance 1.0 against
+    # the front's base x 1.619) misses it; the truth test measures the taped point against the plane (Codex r2 P2-2)
+    meta = {"setup": {"mount": {"xyz_m": [0.619, 0.0, 0.2], "rpy_rad": [0.0, 0.0, 0.0]},
+                      "truth": {"x_m": 1.619, "y_m": 0.0, "yaw_deg": 0.0}}}
+    point, yaw = R.truth_face_in_frame(meta, _ahead_scene())
+    assert point == pytest.approx([1.619, 0.0, R.FACE_MID_Z_M]) and yaw == pytest.approx(0.0)
+    limits = {"face_m": 0.06, "yaw_deg": 15.0}
+    assert R.truth_at_face(_Plane([1.62, 0.1, 0.03], [-1.0, 0.0, 0.0]), point, yaw, limits)
+    assert not R.truth_at_face(_Plane([1.70, 0.0, 0.03], [-1.0, 0.0, 0.0]), point, yaw, limits)  # 8 cm behind
+    turned = _Plane([1.62, 0.0, 0.03], [-np.cos(np.radians(20)), -np.sin(np.radians(20)), 0.0])
+    assert not R.truth_at_face(turned, point, yaw, limits)
+    meta["setup"]["truth"]["yaw_deg"] = 20.0
+    point, yaw = R.truth_face_in_frame(meta, _ahead_scene())
+    assert R.truth_at_face(turned, point, yaw, limits)
+
+
+def _fake_e4():
+    import types
+
+    det = types.SimpleNamespace(detect_pockets_expected=lambda *a, **k: None)
+    return types.SimpleNamespace(front_of=None, classify=None, det=det, at_face=None,
+                                 floor_fit=lambda pts: (0.0, 0.0, 0.0, 0.0, len(pts)), levelled=lambda sc, fit: "orig")
+
+
+def test_a_capture_without_floor_points_is_left_out_with_its_reason(monkeypatch, tmp_path):
+    import sys
+    import types
+
+    e4 = _fake_e4()
+    R._install_truth(e4)
+    with pytest.raises(R.FloorFitError):
+        e4.floor_fit(np.zeros((0, 3)))
+    floor = np.c_[np.linspace(0.5, 2.5, 100), np.zeros(100), np.zeros(100)]
+    assert e4.floor_fit(floor)[4] == 100
+
+    def boom(task):
+        raise R.FloorFitError("floor_fit: 0 floor-band points (< 50)")
+
+    monkeypatch.setitem(sys.modules, "fake_script", types.SimpleNamespace(run_capture=boom))
+    (tmp_path / "toy_1p00m_a_848").mkdir()
+    (tmp_path / "toy_1p00m_a_848" / "capture.json").write_text(json.dumps({"setup": {}}))
+    got = R._task(("fake_script", str(tmp_path), "toy_1p00m_a_848"))
+    assert got == {"capture": "toy_1p00m_a_848", "skipped": "floor_fit: 0 floor-band points (< 50)"}
+
+
+def test_an_exactly_level_floor_is_not_a_division_by_zero():
+    import dataclasses
+
+    e4 = _fake_e4()
+    R._install_truth(e4)
+    scene = dataclasses.make_dataclass("S", [("base_from_optical", object)])(_ahead_scene().base_from_optical)
+    out = e4.levelled(scene, (0.0, 0.0, 0.003))
+    assert np.allclose(out.base_from_optical.rotation, R.OPTICAL_TO_BODY)
+    assert out.base_from_optical.translation_m == pytest.approx([0.619, 0.0, 0.197])
+    assert e4.levelled(scene, (0.01, 0.0, 0.0)) == "orig"  # anything else goes to E4's own
+
+
+def test_near_rows_keep_their_reference_and_resolution():
+    rows = [{"set": "e4", "mount": "nominal", "crop": "full", "prior": "provisional", "inlier": "derived", "frames": 30,
+             "steps": {"valid_right": 2, "no_face_plane": 28}}]
+    data = {"captures": [
+        {"capture": "toy_1p00m_a_848", "kind": "toy", "distance_m": 1.0, "width": 848, "rows": rows,
+         "truth": {"x_m": 1.0}, "reference_source": "truth"},
+        {"capture": "toy_1p00m_a_1280", "kind": "toy", "distance_m": 1.0, "width": 1280, "rows": rows,
+         "truth": {"x_m": 1.0}}]}
+    near = R.near_table(data)
+    assert [r["reference"] for r in near["rows"]] == ["truth", "truth_not_applied"]
+    assert near["by_width"] == {"848": {"valid": 2, "valid_right": 2, "frames": 30},
+                                "1280": {"valid": 2, "valid_right": 2, "frames": 30}}
+
+
+def test_negatives_stay_apart_by_resolution_when_asked():
+    walls = [{"capture": f"wall_empty_1p00m_a_{w}", "kind": "wall", "distance_m": 1.0,
+              "arms": {"geometric/level": {"frames": [{"wall_candidates": [{"geometry": "unfit"}]}]}}}
+             for w in (848, 1280)]
+    assert len(R.wall_table({"captures": walls})) == 1
+    assert len(R.wall_table({"captures": walls}, split_resolution=True)) == 2
+
+
 LEVEL = {"xyz_m": [0.0, 0.0, 0.2], "rpy_rad": [0.0, 0.0, 0.0]}  # lens 0.2 m up, looking along x
 
 
@@ -236,9 +331,23 @@ def test_dropout_counts_the_zero_depth_share_on_the_face_per_capture(tmp_path):
     assert abs(lost["face_zero"]["median"] - 0.5) < 0.03 and abs(lost["deck_zero"]["median"] - 0.5) < 0.05
     # legs at y 0 and +-0.19 (4.0 cm, inset 1 cm -> 2 cm): the left half lost holds the +0.19 leg and half the centre
     assert lost["legs_px"] > 0 and 0.4 < lost["legs_zero"]["median"] < 0.6  # 13 of 27 leg columns
+    assert lost["legs_setback"] == "approximate"  # no setback measured: the legs drawn on the deck's face plane
     assert rows["toy_1p00m_b_640"]["face_zero"]["max"] == 0.0
     assert rows["toy_1p50m_a_640"]["skipped"] == "no_truth"  # the face cannot be placed without the tape pose
     assert "wall_empty_1p00m_a_640" not in rows  # negatives have no pallet face
+
+
+def test_measured_leg_setbacks_push_each_leg_back():
+    meta = {"device": {"intrinsics": {"fx": 400.0, "fy": 400.0, "ppx": 320.0, "ppy": 240.0},
+                       "stream": {"width": 640, "height": 480}},
+            "setup": {"mount": LEVEL, "truth": {"x_m": 0.6, "y_m": 0.0, "yaw_deg": 0.0}}}
+    flat, how = R._legs_mask(meta, SPEC_LEGS, "42", 0.085, 0.02)
+    back = {**SPEC_LEGS, "face_42": {**SPEC_LEGS["face_42"], "leg_setback_m": {"value": [0.015, 0.012, 0.010]}}}
+    pushed, how2 = R._legs_mask(meta, back, "42", 0.085, 0.02)
+    assert (how, how2) == ("approximate", "measured")
+    assert np.count_nonzero(pushed) < np.count_nonzero(flat)  # farther away: smaller in the image
+    one = {**SPEC_LEGS, "face_30": {**SPEC_LEGS["face_30"], "leg_setback_m": {"value": [0.01]}}}
+    assert R._legs_mask(meta, one, "30", 0.085, 0.02)[1] == "partial"
 
 
 def test_a_face_off_the_image_is_not_judged(tmp_path):

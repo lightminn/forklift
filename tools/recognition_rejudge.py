@@ -33,6 +33,13 @@ A body-mounted capture states its mount in ``capture.json`` ``setup.mount`` (``x
 camera body, x forward / y left / z up, roll-pitch-yaw about fixed x, y, z; the ``camera-mount`` calibration); without
 it the level stand of the note (``lens height <h> m``, ``level``) is used as before.
 
+Limits of the truth reference on a tilted mount (left as they are; the frozen scripts are not patched): the far arm
+judges its candidate's yaw in its own levelled frame against the taped yaw carried into that frame, which differ by a
+term second-order in the tilt; and the frozen target-selection instruction centres its zone ``depth/2`` along +x
+whatever the yaw (about 26 mm across at 10 deg, inside the 0.5 m zone radius). The per-frame ``consistent`` and
+``err.yaw_deg`` fields left in the raw JSON are the frozen script's own (0 deg based); the score's columns are the
+truth-based ones.
+
   python tools/recognition_rejudge.py run DATA --out far.json.xz [--arm geometric/level ...] [--only NAMES] [--jobs N]
   python tools/recognition_rejudge.py run-near DATA --out near.json [--only NAMES] [--jobs N]
   python tools/recognition_rejudge.py score far.json[.xz] [--near near.json] [--arm geometric/level]
@@ -134,14 +141,15 @@ def far_table(data: dict, arm: str = DEFAULT_ARM, split_resolution: bool = False
     return out
 
 
-def wall_table(data: dict) -> list[dict]:
-    """Negatives: per wall group and arm, frames, raw candidates and ``fitted`` (false pallets)."""
+def wall_table(data: dict, split_resolution: bool = False) -> list[dict]:
+    """Negatives: per wall group (or capture, with ``split_resolution``) and arm, frames, raw candidates and
+    ``fitted`` (false pallets)."""
     rows: dict = {}
     for cap in data["captures"]:
         if cap["kind"] != "wall":
             continue
         for arm, body in cap["arms"].items():
-            key = (_group(cap["capture"]), arm)
+            key = (cap["capture"] if split_resolution else _group(cap["capture"]), arm)
             row = rows.setdefault(key, {"group": key[0], "arm": arm, "distance_m": float(cap["distance_m"]),
                                         "frames": 0, "candidates": 0, "fitted": 0})
             for fr in body["frames"]:
@@ -153,19 +161,25 @@ def wall_table(data: dict) -> list[dict]:
 
 
 def near_table(data: dict, cell: dict = NEAR_CELL) -> dict:
-    """The near detector's valid count per capture on one E4 cell, and the total."""
+    """The near detector's valid count per capture on one E4 cell (with the reference it was judged against), the
+    total and the totals per resolution."""
     rows = []
     for cap in data["captures"]:
         if cap["kind"] == "wall":
             continue
+        ref = cap.get("reference_source") or ("truth_not_applied" if cap.get("truth") else "median_front")
         for r in cap["rows"]:
             if all(r.get(k) == v for k, v in cell.items()):
                 steps = r["steps"]
-                rows.append({"capture": cap["capture"], "distance_m": float(cap["distance_m"]), "frames": r["frames"],
+                rows.append({"capture": cap["capture"], "width": cap.get("width"), "reference": ref,
+                             "distance_m": float(cap["distance_m"]), "frames": r["frames"],
                              "valid": steps.get("valid_right", 0) + steps.get("valid_wrong", 0),
                              "valid_right": steps.get("valid_right", 0)})
-    total = {k: sum(r[k] for r in rows) for k in ("valid", "valid_right", "frames")}
-    return {"cell": dict(cell), "rows": rows, "total": total}
+    keys = ("valid", "valid_right", "frames")
+    total = {k: sum(r[k] for r in rows) for k in keys}
+    by_width = {str(w): {k: sum(r[k] for r in rows if r["width"] == w) for k in keys}
+                for w in sorted({r["width"] for r in rows}, key=lambda w: (w is None, w or 0))}
+    return {"cell": dict(cell), "rows": rows, "total": total, "by_width": by_width}
 
 
 def _rotation_rpy(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -223,11 +237,11 @@ class OffScreen(ValueError):
 
 
 def face_mask(meta: dict, *, width_m: float, z_lo_m: float, z_hi_m: float, inset_m: float = INSET_M,
-              offset_m: float = 0.0, clip: bool = False) -> np.ndarray:
+              offset_m: float = 0.0, setback_m: float = 0.0, clip: bool = False) -> np.ndarray:
     """The pixels of a vertical face ``width_m`` wide from height ``z_lo_m`` to ``z_hi_m`` above the floor, centred
-    ``offset_m`` along the face (+ left) from the capture's tape truth (front-face centre in base_link, yaw of the
-    face), inset ``inset_m`` on every side (a negative inset grows it). A corner outside the image raises
-    ``OffScreen`` unless ``clip``."""
+    ``offset_m`` along the face (+ left) and ``setback_m`` behind it from the capture's tape truth (front-face centre
+    in base_link, yaw of the face), inset ``inset_m`` on every side (a negative inset grows it). A corner outside
+    the image raises ``OffScreen`` unless ``clip``."""
     setup, device = meta["setup"], meta["device"]
     i, stream = device["intrinsics"], device["stream"]
     mount, truth = setup["mount"], setup["truth"]
@@ -235,7 +249,8 @@ def face_mask(meta: dict, *, width_m: float, z_lo_m: float, z_hi_m: float, inset
     origin = np.array(_three("xyz_m", mount["xyz_m"]))
     yaw = math.radians(float(truth["yaw_deg"]))
     along = np.array((-math.sin(yaw), math.cos(yaw), 0.0))
-    centre = np.array((float(truth["x_m"]), float(truth["y_m"]), 0.0)) + offset_m * along
+    behind = np.array((math.cos(yaw), math.sin(yaw), 0.0))
+    centre = np.array((float(truth["x_m"]), float(truth["y_m"]), 0.0)) + offset_m * along + setback_m * behind
     half = width_m / 2 - inset_m
     lo, hi = z_lo_m + inset_m, z_hi_m - inset_m
     if half <= 0 or hi <= lo:
@@ -269,19 +284,31 @@ def _zero_share(frames, mask) -> dict | None:
     return {"median": round(float(np.median(shares)), 4), "max": round(max(shares), 4)}
 
 
-def _legs_mask(meta: dict, spec: dict, face: str, height: float, deck: float) -> np.ndarray | None:
-    """The three legs of the face (centre and +-spacing) below the deck, at the narrowest measured leg width."""
+def _legs_mask(meta: dict, spec: dict, face: str, height: float,
+               deck: float) -> tuple[np.ndarray, str] | tuple[None, None]:
+    """The three legs of the face (centre and +-spacing) below the deck, at the narrowest measured leg width, each
+    pushed back by its measured setback (``leg_setback_m``: [centre, left end, right end], or [centre] alone).
+    Returns the mask and how the setbacks were set: ``measured`` (every leg), ``partial`` (the centre's used for the
+    ends) or ``approximate`` (none measured: the legs drawn on the deck's face plane, so near or turned captures can
+    mix pocket or background pixels in)."""
     body = spec.get(f"face_{face}")
     if not body:
-        return None
+        return None, None
     spacing = body["leg_spacing_m"]["value"]
     widths = [body[k]["value"] for k in ("leg_width_top_m", "leg_width_bottom_m", "leg_width_mid_m")
               if body.get(k, {}).get("value") is not None]
     if spacing is None or not widths or min(widths) <= 2 * INSET_M or height - deck <= 2 * INSET_M:
-        return None
-    masks = [face_mask(meta, width_m=min(widths), z_lo_m=0.0, z_hi_m=height - deck, offset_m=o)
-             for o in (-spacing, 0.0, spacing)]
-    return masks[0] | masks[1] | masks[2]
+        return None, None
+    back = (body.get("leg_setback_m") or {}).get("value")
+    if back is None:
+        setbacks, how = (0.0, 0.0, 0.0), "approximate"
+    elif len(back) == 3:
+        setbacks, how = (back[2], back[0], back[1]), "measured"  # offsets -spacing (right), 0, +spacing (left)
+    else:
+        setbacks, how = (back[0], back[0], back[0]), "partial"
+    masks = [face_mask(meta, width_m=min(widths), z_lo_m=0.0, z_hi_m=height - deck, offset_m=o, setback_m=b)
+             for o, b in zip((-spacing, 0.0, spacing), setbacks, strict=True)]
+    return masks[0] | masks[1] | masks[2], how
 
 
 def dropout_table(data: Path, spec: dict) -> list[dict]:
@@ -309,7 +336,7 @@ def dropout_table(data: Path, spec: dict) -> list[dict]:
         try:
             face = face_mask(meta, width_m=width, z_lo_m=0.0, z_hi_m=height)
             band = face_mask(meta, width_m=width, z_lo_m=height - deck - INSET_M, z_hi_m=height)
-            legs = _legs_mask(meta, spec, FACE[kind], height, deck)
+            legs, legs_setback = _legs_mask(meta, spec, FACE[kind], height, deck)
         except OffScreen:
             rows.append({**row, "skipped": "off_screen"})
             continue
@@ -318,7 +345,8 @@ def dropout_table(data: Path, spec: dict) -> list[dict]:
                "deck_px": int(np.count_nonzero(band)), "deck_zero": _zero_share(frames, band),
                "face_px": int(np.count_nonzero(face)), "face_zero": _zero_share(frames, face)}
         if legs is not None:
-            out.update(legs_px=int(np.count_nonzero(legs)), legs_zero=_zero_share(frames, legs))
+            out.update(legs_px=int(np.count_nonzero(legs)), legs_zero=_zero_share(frames, legs),
+                       legs_setback=legs_setback)
         rows.append(out)
     return rows
 
@@ -398,16 +426,42 @@ def stage_captures(data: Path, staged: Path, spec: dict, only=None) -> tuple[lis
 _CTX: dict = {}  # the capture a worker is on (its meta when it has a truth), and the detector's last observation
 
 
-def truth_in_frame(meta: dict, scene) -> tuple[float, float]:
-    """The taped front centre (base_link, on the floor) in ``scene``'s base frame (the levelled one for a level
-    arm): back to the optical frame through the stated mount, out through the scene's own transform."""
+FACE_MID_Z_M = 0.04  # the taped face point is taken at half the pallet's height (the face plane is vertical)
+FLOOR_MIN_POINTS = 50  # fewer floor-band points than this and the capture's floor fit is not made
+
+
+class FloorFitError(ValueError):
+    """A capture whose floor cannot be fitted (no floor in view): left out with its reason, the batch goes on."""
+
+
+def truth_face_in_frame(meta: dict, scene) -> tuple[np.ndarray, float]:
+    """The taped front centre (at FACE_MID_Z_M) and the face normal's yaw (deg, base_link x = 0) carried into
+    ``scene``'s base frame (the levelled one for a level arm): back to the optical frame through the stated mount,
+    out through the scene's own transform."""
     mount, truth = meta["setup"]["mount"], meta["setup"]["truth"]
     rotation = _rotation_rpy(*_three("rpy_rad", mount["rpy_rad"])) @ OPTICAL_TO_BODY
-    optical = rotation.T @ (np.array((float(truth["x_m"]), float(truth["y_m"]), 0.0)) - np.array(
-        _three("xyz_m", mount["xyz_m"])))
     t = scene.base_from_optical
-    q = np.asarray(t.rotation) @ optical + np.asarray(t.translation_m)
+    into = np.asarray(t.rotation) @ rotation.T
+    point = np.array((float(truth["x_m"]), float(truth["y_m"]), FACE_MID_Z_M))
+    q = into @ (point - np.array(_three("xyz_m", mount["xyz_m"]))) + np.asarray(t.translation_m)
+    yaw = math.radians(float(truth["yaw_deg"]))
+    n = into @ np.array((math.cos(yaw), math.sin(yaw), 0.0))
+    return q, math.degrees(math.atan2(n[1], n[0]))
+
+
+def truth_in_frame(meta: dict, scene) -> tuple[float, float]:
+    """The taped front centre's x, y in ``scene``'s base frame (see ``truth_face_in_frame``)."""
+    q, _ = truth_face_in_frame(meta, scene)
     return float(q[0]), float(q[1])
+
+
+def truth_at_face(plane, point: np.ndarray, yaw_deg: float, limits: dict) -> bool:
+    """E4's face test against the taped face in the same frame: the taped point within ``face_m`` of the plane, and
+    the plane's normal within ``yaw_deg`` of the taped face's (either way along it). E4's own test compares the
+    camera-to-plane distance with the front's base x, which only agrees with a camera at x = 0."""
+    distance = abs(float((point - plane.point) @ plane.normal))
+    yaw = math.degrees(math.atan2(plane.normal[1], plane.normal[0]))
+    return distance <= limits["face_m"] and _yaw_err_deg(yaw, yaw_deg) <= limits["yaw_deg"]
 
 
 def rejudge_near(rec: dict, *, yaw_deg: float, truth_yaw_deg: float, spacing: float, front: tuple,
@@ -421,11 +475,31 @@ def rejudge_near(rec: dict, *, yaw_deg: float, truth_yaw_deg: float, spacing: fl
 
 def _install_truth(e4) -> None:
     """Route E4's median front through the truth while a worker is on a truth capture (both scripts call
-    ``e4_diagnose.front_of``), and re-judge the near detector's valid frames against the taped yaw. In this
+    ``e4_diagnose.front_of``); on the near pass judge the face planes and the valid frames against the taped face
+    carried into each scene's own frame (nominal or levelled) and the taped yaw. A floor with too few points to fit
+    raises ``FloorFitError`` (the capture is left out), and an exactly level fit no longer divides by zero. In this
     process and its forked workers only; the frozen files are not touched."""
     if getattr(e4, "_rejudge_truth", False):
         return
     front_of, classify, detect = e4.front_of, e4.classify, e4.det.detect_pockets_expected
+    floor_fit, levelled, at_face = e4.floor_fit, e4.levelled, e4.at_face
+
+    def checked_floor_fit(points):
+        q = points[(points[:, 2] > -0.08) & (points[:, 2] < 0.03) & (points[:, 0] > 0.45) & (points[:, 0] < 3.0)]
+        if len(q) < FLOOR_MIN_POINTS:
+            raise FloorFitError(f"floor_fit: {len(q)} floor-band points (< {FLOOR_MIN_POINTS})")
+        return floor_fit(points)
+
+    def safe_levelled(scene, fit):
+        a, b, c = fit[:3]
+        if a == 0.0 and b == 0.0:  # already level: E4's rotation formula is 0/0 here, the rotation is the identity
+            import dataclasses  # noqa: PLC0415
+
+            old = scene.base_from_optical
+            mount = type(old)(old.source_frame, old.target_frame, np.asarray(old.rotation),
+                              np.asarray(old.translation_m) - np.array((0.0, 0.0, c)))
+            return dataclasses.replace(scene, base_from_optical=mount)
+        return levelled(scene, fit)
 
     def truth_front(scene, roi, distance):
         meta = _CTX.get("meta")
@@ -437,16 +511,23 @@ def _install_truth(e4) -> None:
         return result
 
     def truth_classify(scene, prior, params, front, spacing):
-        rec = classify(scene, prior, params, front, spacing)
         meta = _CTX.get("meta")
-        if meta is None or rec.get("step") not in ("valid_right", "valid_wrong"):
-            return rec
+        if meta is None:
+            return classify(scene, prior, params, front, spacing)
         limits = {"spacing_tol_m": e4.SPACING_TOL_M, "face_m": e4.FACE_DISTANCE_M, "yaw_deg": e4.FACE_YAW_DEG}
-        return rejudge_near(rec, yaw_deg=math.degrees(_CTX["obs"].insertion_yaw_rad),
-                            truth_yaw_deg=float(meta["setup"]["truth"]["yaw_deg"]), spacing=spacing, front=front,
-                            limits=limits)
+        point, yaw = truth_face_in_frame(meta, scene)  # this scene's own frame, not the levelled median's
+        e4.at_face = lambda plane, camera, _front: truth_at_face(plane, point, yaw, limits)
+        try:
+            rec = classify(scene, prior, params, (float(point[0]), float(point[1])), spacing)
+        finally:
+            e4.at_face = at_face
+        if rec.get("step") not in ("valid_right", "valid_wrong"):
+            return {**rec, "reference": "truth"}
+        return rejudge_near(rec, yaw_deg=math.degrees(_CTX["obs"].insertion_yaw_rad), truth_yaw_deg=yaw,
+                            spacing=spacing, front=(float(point[0]), float(point[1])), limits=limits)
 
     e4.front_of, e4.classify, e4.det.detect_pockets_expected = truth_front, truth_classify, stash
+    e4.floor_fit, e4.levelled = checked_floor_fit, safe_levelled
     e4._rejudge_truth = True
 
 
@@ -458,6 +539,8 @@ def _task(task: tuple) -> dict:
         _CTX["meta"] = meta
     try:
         return sys.modules[script].run_capture((root, name))
+    except FloorFitError as e:
+        return {"capture": name, "skipped": str(e)}
     finally:
         _CTX.clear()
 
@@ -476,7 +559,9 @@ def _run(script: str, data: Path, out_dir: Path, only, jobs: int, measurements):
     data = Path(data)
     tmp = tempfile.TemporaryDirectory(prefix=".rejudge-", dir=out_dir)
     names, skipped = stage_captures(data, Path(tmp.name), _spec(measurements), only)
-    captures = _map(_task, [(script, tmp.name, n) for n in names], jobs)
+    done = _map(_task, [(script, tmp.name, n) for n in names], jobs)
+    skipped.update({c["capture"]: c["skipped"] for c in done if "skipped" in c})
+    captures = [c for c in done if "skipped" not in c]
     for cap in captures:
         meta = json.loads((data / cap["capture"] / "capture.json").read_text())
         cap["truth"] = meta["setup"].get("truth")
@@ -566,7 +651,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 legs = row.get("legs_zero")
                 print(f"{row['capture']:<28} face {row['face']} {row['distance_m']:.2f} m yaw {row['yaw_deg']:+.0f}  "
-                      f"zero depth: deck {_pct(row['deck_zero'])}, legs {_pct(legs)}, "
+                      f"zero depth: deck {_pct(row['deck_zero'])}, legs {_pct(legs)}"
+                      f"{' [' + row['legs_setback'] + ']' if legs else ''}, "
                       f"face rectangle {_pct(row['face_zero'])} (reference)")
         if a.json:
             prov = {k: spec[k]["provenance"] for k in ("deck_outline_m", "overall_height_m", "deck_thickness_m")}
@@ -574,7 +660,8 @@ def main(argv: list[str] | None = None) -> int:
                                          indent=1) + "\n")
         return 0
     data = load(a.result)
-    report = {"arm": a.arm, "far": far_table(data, a.arm, a.split_resolution), "walls": wall_table(data),
+    report = {"arm": a.arm, "far": far_table(data, a.arm, a.split_resolution),
+              "walls": wall_table(data, a.split_resolution),
               "near": near_table(load(a.near)) if a.near else None}
     for row in report["far"]:
         print(f"{row['group']:<16} face {row['face']} {row['distance_m']:.1f} m  matching {row['matching']}/"
@@ -582,6 +669,9 @@ def main(argv: list[str] | None = None) -> int:
     if report["near"]:
         t = report["near"]["total"]
         print(f"near detector (E4 nominal cell): valid {t['valid']}/{t['frames']} (consistent {t['valid_right']})")
+        if a.split_resolution:
+            for w, tw in report["near"]["by_width"].items():
+                print(f"  width {w}: valid {tw['valid']}/{tw['frames']} (consistent {tw['valid_right']})")
     for row in report["walls"]:
         print(f"{row['group']:<16} {row['arm']:<20} candidates {row['candidates']}  fitted {row['fitted']}")
     if a.json:
