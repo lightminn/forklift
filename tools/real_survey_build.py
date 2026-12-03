@@ -211,15 +211,18 @@ def read_fit(path: Path, *, records, settings: Settings, first_report: Path) -> 
     if fit.get("records") != records or fit.get("settings") != settings_view(settings):
         return None, "fit_not_this_survey"
     try:
-        first = hashlib.sha256(Path(first_report).read_bytes()).hexdigest()
-    except OSError:
-        first = None
-    if first is None or first != fit["report_sha256"]:
+        first_raw = Path(first_report).read_bytes()
+        first_map = json.loads(first_raw).get("map_id")
+    except (OSError, ValueError, AttributeError):
+        return None, "fit_not_this_first_build"
+    if hashlib.sha256(first_raw).hexdigest() != fit["report_sha256"] or not first_map \
+            or first_map != fit["first_map_id"]:
         return None, "fit_not_this_first_build"
     return view, None
 
 
-def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | None = None, fit=None) -> dict:
+def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | None = None, fit=None,
+          pass_id: str | None = None) -> dict:
     """Every scan of ``inputs.sends()`` through ``exchange`` (``SlamLinkClient.exchange``: one reply per scan, a
     ``failed`` one raised), in order, each reply a row of ``out/sends.jsonl``. Ends at the first failure. ``ok``: every
     scan answered, each expected one ``processed`` and each start-up drop ``skipped``, and no problem from the choice
@@ -227,7 +230,7 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
     record's end problems (``END_PROBLEMS``, ``end_not_processed``) block a supplement only (plan 2.2-4): without one
     they are reported in ``end_problems`` and the drive stays ok. ``records`` (``check_records``) and ``settings`` are
     written with the verdict, so the bundle maps what the drive sent; ``fit`` (``read_fit``) names the start the
-    odometry was placed on in a second mapping."""
+    odometry was placed on in a second mapping; ``pass_id`` the token the pass's containers name too."""
     from forklift_core.live.survey_build import END_PROBLEMS
     from forklift_core.localization.slam_link import SlamLinkFailure
 
@@ -270,7 +273,8 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
               "replies": dict(sorted(replies.items())), "unexpected_status": unexpected, "failed": failed,
               "problems": problems, "end_problems": end_problems, "counts": dict(sorted(inputs.counts.items())),
               "forced": forced, "records": list(records or []),
-              "settings": settings_view(settings) if settings is not None else None, "fit": fit}
+              "settings": settings_view(settings) if settings is not None else None, "fit": fit,
+              "pass_id": pass_id}
     (out / "drive.json").write_text(json.dumps(result, indent=1))
     return result
 
@@ -315,24 +319,36 @@ ODOM_MATCH_M = 1e-4  # a node's odometry is the pose this pass sent (the ws1 C2b
 ODOM_MATCH_RAD = 1e-4
 
 
-def _graph_is_this_pass(nodes: dict, rows: list, bridge_dir: Path, readback: Path) -> dict:
-    """Codex C2c review 2 P2: the read-back is of this pass's graph -- every node's odometry is the pose this drive sent
-    with its scan (two passes of one record share the stamps, not the start), and the files the read-back loaded
-    (``input_sha256.txt``, slam_bundle_container.sh) are the files the bundle copies."""
-    sent = {}
-    for r in rows:
-        if r.get("status") == "processed":
-            sent[round(float(r["stamp_s"]), 3)] = r["odom"]
+def _token(path: Path) -> str | None:
+    try:
+        return Path(path).read_text().strip() or None
+    except OSError:
+        return None
+
+
+def _graph_is_this_pass(nodes: dict, rows: list, bridge_dir: Path, readback: Path, pass_id: str | None) -> dict:
+    """The read-back is of this pass's graph (Codex C2c reviews 2-3 P2): every node's odometry is the pose this drive
+    sent with its scan (two passes of one record share the stamps, not the start; matched by stamp as ``nodes_check``
+    does, nanoseconds kept), finite; the files the read-back loaded (``input_sha256.txt``, slam_bundle_container.sh)
+    are the files the bundle copies; and the bridge container that wrote the graph, the drive and the read-back name
+    this pass's token (``pass_id``: with no correction two passes send the same odometry)."""
+    processed = [r for r in rows if r.get("status") == "processed"]
+    stamps = np.asarray(nodes["stamp_s"], float)
+    table = np.asarray([float(r["stamp_s"]) for r in processed], float)
+    at = ssb.rows_at(stamps, table, ssb.STAMP_TOLERANCE_S) if len(table) else np.full(len(stamps), -1)
+    unmatched = int((at < 0).sum())
+    finite = True
     worst_m = worst_rad = 0.0
-    unmatched = 0
-    for i, stamp in enumerate(np.asarray(nodes["stamp_s"], float)):
-        hit = [o for k, o in sent.items() if abs(k - stamp) <= ssb.STAMP_TOLERANCE_S]
-        if len(hit) != 1:
-            unmatched += 1
+    for i, j in enumerate(at):
+        if j < 0:
             continue
-        o = hit[0]
-        worst_m = max(worst_m, float(np.hypot(nodes["odom_x"][i] - o[0], nodes["odom_y"][i] - o[1])))
-        worst_rad = max(worst_rad, abs(float(np.remainder(nodes["odom_yaw"][i] - o[2] + np.pi, 2 * np.pi) - np.pi)))
+        o = [float(v) for v in processed[j]["odom"]]
+        got = [float(nodes["odom_x"][i]), float(nodes["odom_y"][i]), float(nodes["odom_yaw"][i])]
+        if not all(np.isfinite([*o, *got])):
+            finite = False
+            continue
+        worst_m = max(worst_m, float(np.hypot(got[0] - o[0], got[1] - o[1])))
+        worst_rad = max(worst_rad, abs(float(np.remainder(got[2] - o[2] + np.pi, 2 * np.pi) - np.pi)))
     loaded = {}
     listing = Path(readback) / "input_sha256.txt"
     if listing.exists():
@@ -343,9 +359,13 @@ def _graph_is_this_pass(nodes: dict, rows: list, bridge_dir: Path, readback: Pat
     files = {name: hashlib.sha256((Path(bridge_dir) / "bundle" / name).read_bytes()).hexdigest()
              if (Path(bridge_dir) / "bundle" / name).exists() else None for name in ("map.posegraph", "map.data")}
     same_files = bool(loaded) and all(files[k] is not None and loaded.get(k) == files[k] for k in files)
-    return {"ok": bool(unmatched == 0 and worst_m <= ODOM_MATCH_M and worst_rad <= ODOM_MATCH_RAD and same_files),
-            "odom_worst_m": worst_m, "odom_worst_rad": worst_rad, "unmatched": unmatched,
-            "readback_loaded_the_bundle_files": same_files}
+    tokens = {"drive": pass_id, "bridge": _token(Path(bridge_dir) / "pass_id"),
+              "readback": _token(Path(readback) / "pass_id")}
+    same_pass = bool(pass_id) and len(set(tokens.values())) == 1
+    return {"ok": bool(unmatched == 0 and finite and worst_m <= ODOM_MATCH_M and worst_rad <= ODOM_MATCH_RAD
+                       and same_files and same_pass),
+            "odom_worst_m": worst_m, "odom_worst_rad": worst_rad, "odom_finite": finite, "unmatched": unmatched,
+            "readback_loaded_the_bundle_files": same_files, "pass_id": tokens}
 
 
 def _forced_nodes(nodes: dict, rows: list, *, main_end_optional: bool = False) -> dict:
@@ -589,8 +609,8 @@ def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: P
     nodes_csv = Path(readback) / "dump" / "nodes.csv"
     nodes = ssb.read_nodes(nodes_csv) if nodes_csv.exists() else None
     report["nodes"] = ssb.nodes_check(nodes, rows) if nodes is not None else {"ok": False, "reason": "no nodes.csv"}
-    report["this_pass"] = _graph_is_this_pass(nodes, rows, Path(bridge_dir), Path(readback)) if nodes is not None \
-        else {"ok": False}
+    report["this_pass"] = _graph_is_this_pass(nodes, rows, Path(bridge_dir), Path(readback), drive_rep.get("pass_id")) \
+        if nodes is not None else {"ok": False}
     optional = len(drive_rep.get("records") or []) <= 1
     report["forced"] = _forced_nodes(nodes, rows, main_end_optional=optional) if nodes is not None \
         else {"ok": False, "nodes": {}, "missing": []}
@@ -679,6 +699,7 @@ def main(argv=None) -> int:
             p.add_argument("--wait-s", type=float, default=600.0, help="how long to wait for the bridge's socket")
             p.add_argument("--fit", type=Path, default=None, help="a second mapping: the fit whose start it uses")
             p.add_argument("--first-report", type=Path, default=None, help="with --fit: the first build it was made from")
+            p.add_argument("--pass-id", default=None, help="the pass's token (SLAM_PASS_ID of its containers)")
         if name == "bundle":
             p.add_argument("survey", type=Path)
             for key in ("drive", "bridge", "container-exit", "readback", "slam-params", "out", "report"):
@@ -757,7 +778,8 @@ def main(argv=None) -> int:
             time.sleep(1.0)
         client = slam_link.SlamLinkClient(a.socket, timeout_s=120.0)
         try:
-            result = drive(inputs, client.exchange, a.out, records=records, settings=settings, fit=fit)
+            result = drive(inputs, client.exchange, a.out, records=records, settings=settings, fit=fit,
+                           pass_id=a.pass_id)
         finally:
             client.close()  # the bridge ends on it and slam_toolbox writes its graph (SLAM_SERIALIZE)
         print(json.dumps({k: result[k] for k in ("ok", "complete", "sent", "replies", "failed", "problems",

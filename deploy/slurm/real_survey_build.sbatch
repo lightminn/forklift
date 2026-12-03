@@ -57,14 +57,17 @@ map_pass() {
   if docker container inspect "$NAME" >/dev/null 2>&1 || docker container inspect "$RB" >/dev/null 2>&1; then
     echo "a container of the previous pass is still there ($NAME / $RB)"; PASS_RC=4; return
   fi
+  # the pass's token: its bridge container, its drive and its read-back each write it, the bundle needs all three
+  local PASS_ID
+  PASS_ID=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   docker run -d --name "$NAME" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
     -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_SERIALIZE=/out/bundle/map \
-    -e SLAM_PARAMS="/workspace/$PARAMS" -e SLAM_KEYFRAME_GATE=every \
+    -e SLAM_PARAMS="/workspace/$PARAMS" -e SLAM_KEYFRAME_GATE=every -e SLAM_PASS_ID="$PASS_ID" \
     -v "$ROOT:/workspace:ro" -v "$D/bridge:/out" -v "$D/sock:/run/slam" \
     "$IMAGE_ID" bash /workspace/tools/slam_bridge_container.sh /run/slam/slam.sock /out "$LASER" persistent \
     >/dev/null || { echo "cannot start the bridge container"; PASS_RC=4; return; }
   "$VENV_PY" "$ROOT/tools/real_survey_build.py" drive "$D/sock/slam.sock" "$SURVEY" "$D/drive" --laser="$LASER" \
-    "${SETTINGS[@]}" "$@" > "$D/drive.log" 2>&1
+    --pass-id "$PASS_ID" "${SETTINGS[@]}" "$@" > "$D/drive.log" 2>&1
   local DRC=$?
   echo "$(basename "$D") drive exit $DRC $(date -Is)"
   if [ ! -e "$D/drive/sends.jsonl" ]; then
@@ -87,6 +90,7 @@ map_pass() {
   if [ -f "$D/bridge/bundle/map.posegraph" ]; then
     docker run --rm --name "$RB" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
       -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_GRAPH_DUMP=/dumper/slam_graph_dump \
+      -e SLAM_PASS_ID="$PASS_ID" \
       -v "$ROOT:/workspace:ro" -v "$DUMPDIR:/dumper" \
       -v "$D/bridge/bundle:/bundle:ro" -v "$LOC:/params.yaml:ro" -v "$D/readback:/out" \
       "$IMAGE_ID" bash /workspace/tools/slam_bundle_container.sh /bundle/map /out /params.yaml

@@ -12,6 +12,8 @@ export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 export PYTHONPATH=/workspace/ros2/src/forklift_ros:/workspace/src:${PYTHONPATH}
 PREFIX=$1; OUT=$2; PARAMS=$3
 mkdir -p "$OUT/dump" /tmp/build
+# SLAM_PASS_ID=<token> (environment): this read-back's pass, beside the hashes of what it loaded (real survey build)
+[ -n "${SLAM_PASS_ID:-}" ] && printf '%s\n' "$SLAM_PASS_ID" > "$OUT/pass_id"
 dpkg-query -W -f '${Version}\n' ros-jazzy-slam-toolbox > "$OUT/slam_toolbox_version.txt" 2>&1
 # SLAM_GRAPH_DUMP=<path>: a dumper built before (used as it is when executable, else built there once) -- a caller
 # that keeps it between runs (keyed by the source and the image) does not compile it on every build; unset: built

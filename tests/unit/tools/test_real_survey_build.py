@@ -50,7 +50,7 @@ def _survey(tmp_path, settings, **kw):
     return folder
 
 
-def _drive(tmp_path, settings, folder, bridge=None, name="drive", fit=None):
+def _drive(tmp_path, settings, folder, bridge=None, name="drive", fit=None, pass_id=None):
     """``fit``: ``(fit path, first report path)`` for a second mapping."""
     paths = rsb.survey_paths(folder)
     problems, records = rsb.check_records(paths, settings)
@@ -60,7 +60,7 @@ def _drive(tmp_path, settings, folder, bridge=None, name="drive", fit=None):
         assert why is None
     origin = fit["origin_rear"] if fit else (0.0, 0.0, 0.0)
     return rsb.drive(rsb.make_inputs(paths, settings, origin_rear=origin), bridge or FakeBridge(), tmp_path / name,
-                     records=records, settings=settings, fit=fit)
+                     records=records, settings=settings, fit=fit, pass_id=pass_id)
 
 
 class FakeBridge:
@@ -213,16 +213,20 @@ def test_an_end_that_is_not_still_fails_only_a_supplement(tmp_path, settings):
 
 
 # --- the bundle -------------------------------------------------------------------------------------------------------
-def _epoch(tmp_path, settings, *, drop_node=None, serialize="result=0\nserialize exit 0\n", folder=None, fit=None):
-    """A finished drive with a fake bridge's outputs and read-back: the graph's nodes are the processed scans."""
+def _epoch(tmp_path, settings, *, drop_node=None, serialize="result=0\nserialize exit 0\n", folder=None, fit=None,
+           pass_id="p" * 32):
+    """A finished drive with a fake bridge's outputs and read-back: the graph's nodes are the processed scans; the
+    bridge, the drive and the read-back name one pass token, as the sbatch's containers do."""
     folder = folder or _survey(tmp_path, settings)
-    _drive(tmp_path, settings, folder, fit=fit)
+    _drive(tmp_path, settings, folder, fit=fit, pass_id=pass_id)
     rows = [json.loads(x) for x in (tmp_path / "drive" / "sends.jsonl").read_text().splitlines()]
     bridge, rb = tmp_path / "bridge", tmp_path / "readback"
     (bridge / "bundle").mkdir(parents=True)
     (bridge / "bundle" / "map.posegraph").write_bytes(b"graph")
     (bridge / "bundle" / "map.data").write_bytes(b"data")
     (rb / "dump").mkdir(parents=True)
+    (bridge / "pass_id").write_text(pass_id + "\n")
+    (rb / "pass_id").write_text(pass_id + "\n")
     (rb / "input_sha256.txt").write_text("".join(f"{hashlib.sha256(b).hexdigest()}  /bundle/map.{ext}\n"
                                                  for b, ext in ((b"graph", "posegraph"), (b"data", "data"))))
     (bridge / "bridge_status.json").write_text(json.dumps({"ok": True, "pending": 0}))
@@ -282,7 +286,8 @@ def test_a_second_mapping_is_bundled_as_site_fitted_with_its_fit(tmp_path, setti
 
 
 @pytest.mark.parametrize("case", ["missing_forced_node", "not_serialized", "drive_incomplete", "records_changed",
-                                  "settings_changed", "graph_of_another_pass", "readback_of_other_files"])
+                                  "settings_changed", "graph_of_another_pass", "readback_of_other_files",
+                                  "bridge_of_another_pass", "nan_odometry"])
 def test_no_bundle_unless_the_run_and_its_graph_are_whole(tmp_path, settings, case):
     """Besides the run itself, Codex C2b review P2: the manifest names what was mapped -- a supplement added after the
     drive, or settings other than those the drive used, are no bundle of this run."""
@@ -306,6 +311,16 @@ def test_no_bundle_unless_the_run_and_its_graph_are_whole(tmp_path, settings, ca
         head, *lines = nodes.read_text().splitlines()
         moved = [",".join(c if i != 6 else repr(float(c) + 0.03) for i, c in enumerate(x.split(","))) for x in lines]
         nodes.write_text("\n".join([head, *moved]) + "\n")
+    elif case == "bridge_of_another_pass":
+        # Codex C2c review 3 P2: with no correction two passes send the same odometry -- the token tells them apart
+        folder, _ = _epoch(tmp_path, settings)
+        (tmp_path / "bridge" / "pass_id").write_text("q" * 32 + "\n")
+    elif case == "nan_odometry":
+        folder, _ = _epoch(tmp_path, settings)
+        nodes = tmp_path / "readback" / "dump" / "nodes.csv"
+        head, first, *lines = nodes.read_text().splitlines()
+        first = ",".join(c if i != 6 else "nan" for i, c in enumerate(first.split(",")))
+        nodes.write_text("\n".join([head, first, *lines]) + "\n")
     elif case == "readback_of_other_files":
         folder, _ = _epoch(tmp_path, settings)
         (tmp_path / "bridge" / "bundle" / "map.data").write_bytes(b"other data")
@@ -318,6 +333,25 @@ def test_no_bundle_unless_the_run_and_its_graph_are_whole(tmp_path, settings, ca
         settings = dataclasses.replace(settings, laser_xyz_yaw=(0.0, 0.0, 0.3, 0.0))
     report = _bundle(tmp_path, folder, settings)
     assert not report["ok"] and not report["bundle_written"] and not (tmp_path / "bundle").exists()
+
+
+def test_a_pass_is_recognised_on_nanosecond_stamps(tmp_path):
+    """Codex C2c review 3 P2: the SDK's first-beam stamps keep their nanoseconds -- the pass check matches them as
+    nodes_check does (no rounding)."""
+    for d in ("bridge/bundle", "readback"):
+        (tmp_path / d).mkdir(parents=True)
+    (tmp_path / "bridge" / "bundle" / "map.posegraph").write_bytes(b"g")
+    (tmp_path / "bridge" / "bundle" / "map.data").write_bytes(b"d")
+    (tmp_path / "readback" / "input_sha256.txt").write_text(
+        f"{hashlib.sha256(b'g').hexdigest()}  /bundle/map.posegraph\n{hashlib.sha256(b'd').hexdigest()}  /bundle/map.data\n")
+    for d in ("bridge", "readback"):
+        (tmp_path / d / "pass_id").write_text("p" * 32 + "\n")
+    stamps = [812.123456789, 812.223456789]
+    rows = [{"status": "processed", "stamp_s": t, "odom": [0.1 * i, 0.0, 0.0]} for i, t in enumerate(stamps)]
+    nodes = {"stamp_s": np.array(stamps), "odom_x": np.array([0.0, 0.1]), "odom_y": np.zeros(2),
+             "odom_yaw": np.zeros(2)}
+    got = rsb._graph_is_this_pass(nodes, rows, tmp_path / "bridge", tmp_path / "readback", "p" * 32)
+    assert got["ok"] and got["unmatched"] == 0
 
 
 def test_an_existing_bundle_is_never_replaced(tmp_path, settings):
@@ -705,6 +739,7 @@ def test_the_second_mapping_starts_the_odometry_on_the_fitted_start(tmp_path, se
                                     ({**good, "records": []}, "fit_not_this_survey"),
                                     ({**good, "settings": {}}, "fit_not_this_survey"),
                                     ({**good, "report_sha256": "0" * 64}, "fit_not_this_first_build"),
+                                    ({**good, "first_map_id": "e" * 16}, "fit_not_this_first_build"),
                                     ({k: v for k, v in good.items() if k != "marks"}, "fit_unreadable")]):
         fit.write_text(json.dumps(bad))
         assert rsb.main(["drive", str(sock), str(folder), str(tmp_path / f"d{n}"), *args]) == 2
