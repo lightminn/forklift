@@ -543,19 +543,29 @@ def main(argv=None) -> int:
     ap.add_argument("--survey", metavar="NAME", help="real survey (docs/plans/2026-12-03-real-survey-map.md 2.1): "
                     "record a survey drive into <bundle root>/NAME_s<n>/ (the console's survey start / mark / end); "
                     "needs --site-record and --survey-socket")
+    ap.add_argument("--survey-supplement", metavar="FOLDER",
+                    help="a supplement drive (plan 2.3-6) into an existing survey folder <root>/NAME_s<n>; with "
+                         "--site-record (the folder's own) and --survey-socket; start and end only")
     ap.add_argument("--site-record", help="the survey's site record (site_record/1 YAML; copied into the folder)")
     ap.add_argument("--survey-socket", help="the second scan adapter's socket (--source sdk; bound here, raw frames)")
     ap.add_argument("--bundle-root", default=os.environ.get("SLAM_BUNDLE_ROOT"),
                     help="the map bundles' root (default $SLAM_BUNDLE_ROOT)")
     args = ap.parse_args(argv)
+    if args.survey is not None and args.survey_supplement is not None:
+        print("--survey and --survey-supplement are two kinds of drive: give one", file=sys.stderr)
+        return 2
     if args.survey is not None and not (args.site_record and args.survey_socket and args.bundle_root):
         print("--survey needs --site-record, --survey-socket and a bundle root (--bundle-root or $SLAM_BUNDLE_ROOT)",
               file=sys.stderr)
         return 2
-    if args.survey is None and (args.site_record or args.survey_socket):
+    if args.survey_supplement is not None and not (args.site_record and args.survey_socket):
+        print("--survey-supplement needs --site-record and --survey-socket", file=sys.stderr)
+        return 2
+    surveying = args.survey is not None or args.survey_supplement is not None
+    if not surveying and (args.site_record or args.survey_socket):
         print("--site-record and --survey-socket belong to --survey", file=sys.stderr)
         return 2
-    if args.survey is not None:
+    if surveying:
         from forklift_core.live.site_record import SiteFileRefused, load_site_record
 
         try:
@@ -628,7 +638,7 @@ def main(argv=None) -> int:
             return 2
     record = None
     identity = None
-    if args.record or args.survey:
+    if args.record or surveying:
         # computed before the record exists: a file that cannot be read stops here, leaving no half-made record
         try:
             identity = config_identity(args.profile, profile_bytes if args.profile else None)
@@ -653,23 +663,26 @@ def main(argv=None) -> int:
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
                         **({} if marks is None else {"markers": marks})})
     survey = None
-    if args.survey is not None:
+    if surveying:
         from forklift_core.live.survey_record import SurveyRecorder
 
+        head = {"tool": "teleop_bridge.py", "device": args.device, "device_id": device_identity(args.device),
+                "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
+                "start_mono_ns": time.monotonic_ns(), "config": identity, "lidar": _file_identity(LIDAR_YAML)}
         try:
-            survey = SurveyRecorder.open(
-                args.bundle_root, args.survey, site_record=args.site_record, state_row=state_row,
-                scan_socket=args.survey_socket,
-                header={"tool": "teleop_bridge.py", "device": args.device, "device_id": device_identity(args.device),
-                        "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
-                        "start_mono_ns": time.monotonic_ns(), "config": identity,
-                        "lidar": _file_identity(LIDAR_YAML)})
+            if args.survey is not None:
+                survey = SurveyRecorder.open(args.bundle_root, args.survey, site_record=args.site_record,
+                                             state_row=state_row, scan_socket=args.survey_socket, header=head)
+            else:
+                survey = SurveyRecorder.open_supplement(args.survey_supplement, site_record=args.site_record,
+                                                        state_row=state_row, scan_socket=args.survey_socket,
+                                                        header=head)
         except (OSError, ValueError) as exc:
             print(f"the survey cannot start: {exc}", file=sys.stderr)
             if record is not None:
                 record.close({"refused": "survey"})
             return 2
-        print(json.dumps({"survey": str(survey.folder)}), flush=True)
+        print(json.dumps({"survey": str(survey.path)}), flush=True)
     # from the record's creation on, every exit path closes it (Codex code review P2-3: a failed start left the writer
     # and the sink open)
     bridge = server = scan_sock = None

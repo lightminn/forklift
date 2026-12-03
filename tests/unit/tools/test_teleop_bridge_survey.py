@@ -154,6 +154,8 @@ def test_without_a_survey_the_requests_are_not_answered(tmp_path):
     ["--survey", "hall-a"],  # no site record, no socket
     ["--survey", "hall-a", "--site-record", "x.yaml"],  # no socket
     ["--site-record", "x.yaml"],  # a survey's part without the survey
+    ["--survey", "a", "--survey-supplement", "b", "--site-record", "x.yaml", "--survey-socket", "s"],  # both kinds
+    ["--survey-supplement", "b", "--site-record", "x.yaml"],  # a supplement without its socket
 ])
 def test_the_cli_refuses_half_a_survey_setup(tmp_path, capsys, extra):
     code = tb.main(["--device", "/dev/null", "--bundle-root", str(tmp_path), *extra])

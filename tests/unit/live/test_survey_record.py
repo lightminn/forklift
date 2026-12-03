@@ -139,3 +139,27 @@ def test_a_bridge_ending_mid_survey_leaves_a_footer_without_an_end(tmp_path, sit
     rows = _rows(rec.path)
     assert [r["t"] for r in rows] == ["header", "survey_start", "footer"]
     assert rows[-1]["ended"] is False  # the build refuses a record without survey_end
+
+
+def test_a_supplement_goes_into_the_same_folder_with_the_same_site_record(tmp_path, site):
+    """Plan 2.3-6: a supplement drive (start and end only, no marks) is written beside the main record as
+    survey_sup<k>.jsonl, only with the site record the folder was surveyed with."""
+    main = _open(tmp_path, site)
+    main.close(1)
+    sup = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header={},
+                                            state_row=lambda sample: {"t": "state"})
+    sup2 = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header={}, state_row=dict)
+    assert (sup.path.name, sup2.path.name) == ("survey_sup1.jsonl", "survey_sup2.jsonl")
+    sup.request("survey_start", 2)
+    assert sup.request("survey_mark", 3)[0] == "survey_no_marks"
+    sup.request("survey_end", 4)
+    sup.wait_closed(5.0)
+    sup2.close(5)
+    head = _rows(sup.path)[0]
+    assert head["survey"]["supplement"] == 1 and head["survey"]["drive"] == 1 and head["survey"]["name"] == "hall-a"
+    other = tmp_path / "other.yaml"
+    other.write_bytes(SITE + b"# changed\n")
+    with pytest.raises(ValueError, match="site record"):
+        sv.SurveyRecorder.open_supplement(main.folder, site_record=other, header={}, state_row=dict)
+    with pytest.raises(ValueError, match="survey folder"):
+        sv.SurveyRecorder.open_supplement(tmp_path / "nope_s1", site_record=site, header={}, state_row=dict)
