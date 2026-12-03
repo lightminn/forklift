@@ -66,7 +66,7 @@ def test_b_distance_outside_the_b_cells_gives_no_candidate():
 
 def test_the_range_stage_moves_with_the_correction_not_the_proposals():
     # the same odom reads, two corrections 5 mm apart: an oversize at the range's edge flips (design 3.3, P2-2)
-    reads = [_f(_e(1.75), oversize=[bd.Oversize(1.75 + 0.148, 0.0, 0.3)])] + [_f(_e(1.75))] * 3
+    reads = [_f(_e(1.75), oversize=[bd.Oversize(1.75 + 0.148, 0.0, 0.001)])] + [_f(_e(1.75))] * 3
     assert bd.range_stage(reads, RNG, DEC).status == "b_unresolved"
     moved = [bd.moved(r, (0.005, 0.0, 0.0)) for r in reads]
     assert bd.range_stage(moved, RNG, DEC).status == "candidate"
@@ -139,3 +139,42 @@ def test_judge_b_on_rendered_frames_finds_the_pallet_at_the_nominal_b_distance()
     res = bd.judge_c([_scene(spec, face_x=0.80, y=0.01, seed=s) for s in range(3)], spec, (0.80, 0.0, 0.0), WIN,
                      dict(DEC, n_c_frames=3), b_openings_through=True)
     assert res.status == "c_result" and abs(res.face[0] - 0.80) < 0.01
+
+
+# --- Codex 10a round 1 ----------------------------------------------------------------------------------------------
+def test_an_oversize_reaching_into_the_range_blocks_b():
+    # its centre 100 mm beyond the range's edge, its extent 300 mm: it covers part of the range
+    reads = [_f(_e(1.75), oversize=[bd.Oversize(1.75 + 0.15 + 0.10, 0.0, 0.30)])] + [_f(_e(1.75))] * 3
+    assert bd.range_stage(reads, RNG, DEC).status == "b_unresolved"
+    short = [_f(_e(1.75), oversize=[bd.Oversize(1.75 + 0.15 + 0.10, 0.0, 0.05)])] + [_f(_e(1.75))] * 3
+    assert bd.range_stage(short, RNG, DEC).status == "candidate"
+
+
+def test_the_b_median_does_not_depend_on_the_map_axes():
+    pts = [(1.75 + 0.02 * k, 0.03 * ((k * 7) % 5 - 2), math.radians(k - 2)) for k in range(4)]
+    reads = [_f(_e(x, y, math.degrees(t))) for x, y, t in pts]
+    a = bd.range_stage(reads, RNG, DEC).clusters[0]
+    pose = (3.0, -1.0, math.radians(45.0))
+    rr = bd.moved(_f(_e(RNG.x, RNG.y)), pose).entries[0]
+    rng2 = bd.Range(rr.x, rr.y, rr.yaw, RNG.half_m, RNG.half_deg)
+    b = bd.range_stage([bd.moved(r, pose) for r in reads], rng2, DEC).clusters[0]
+    back = bd.moved(_f(_e(a.x, a.y, math.degrees(a.yaw))), pose).entries[0]
+    assert math.hypot(back.x - b.x, back.y - b.y) < 1e-9 and abs(back.yaw - b.yaw) < 1e-9
+
+
+def test_the_vote_counts_against_the_configured_frame_count():
+    with pytest.raises(ValueError):
+        bd.range_stage([_f(_e(1.75))], RNG, DEC)          # 1 frame where 4 are configured
+    with pytest.raises(ValueError):
+        bd.c_decide([_f(_e(0.80))], B_FACE, WIN, DEC)
+
+
+def test_c_vote_boundaries_are_exact_thirds():
+    dec = dict(DEC, n_c_frames=15)
+    ten = [_f(_e(0.80))] * 10 + [_f()] * 5
+    assert bd.c_decide(ten, B_FACE, WIN, dec).status == "c_result"          # exactly 2/3
+    two = _f(_e(0.80, -0.06), _e(0.80, 0.06))
+    five = [two] * 5 + [_f(_e(0.80, -0.06))] * 10
+    assert bd.c_decide(five, B_FACE, WIN, dec).status == "c_result"        # exactly 1/3 ambiguous is not over
+    six = [two] * 6 + [_f(_e(0.80, -0.06))] * 9
+    assert bd.c_decide(six, B_FACE, WIN, dec).status == "c_ambiguous"

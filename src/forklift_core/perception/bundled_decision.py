@@ -116,9 +116,21 @@ def _local(rng: Range, x: float, y: float):
     return c * dx + s * dy, -s * dx + c * dy
 
 
-def _in_box(rng: Range, x: float, y: float) -> bool:
+def _in_box(rng: Range, x: float, y: float, reach_m: float = 0.0) -> bool:
+    """Within the range's position box, or -- with ``reach_m`` -- within that distance of it (an object's extent)."""
     a, b = _local(rng, x, y)
-    return abs(a) <= rng.half_m + 1e-12 and abs(b) <= rng.half_m + 1e-12
+    da, db = max(abs(a) - rng.half_m, 0.0), max(abs(b) - rng.half_m, 0.0)
+    return math.hypot(da, db) <= reach_m + 1e-12
+
+
+SHARE_TOL = 1e-3  # the shares are written to four places (2/3 as 0.6667): a count at the exact fraction is that fraction
+
+
+def _frames(reads, decision: dict, key: str) -> int:
+    n = int(decision[key])
+    if len(reads) != n:
+        raise ValueError(f"{len(reads)} frames where {key} = {n}: the vote counts against the configured frames")
+    return n
 
 
 def range_check_c(face, rng: Range) -> str | None:
@@ -149,20 +161,24 @@ def _cluster(votes, cluster_m: float, cluster_deg: float):
     return groups
 
 
-def _median(group):
-    xs = np.median([e.x for _, e in group])
-    ys = np.median([e.y for _, e in group])
-    c = np.median([math.cos(e.yaw) for _, e in group])
-    s = np.median([math.sin(e.yaw) for _, e in group])
-    return float(xs), float(ys), math.atan2(float(s), float(c))
+def _median(group, axes: Range):
+    """The cluster's median along ``axes`` (the range's insertion and lateral axes, the yaw from its approach), carried
+    back: the same votes give the same pose whatever frame they are expressed in (Codex 10a round 1 P2-4)."""
+    loc = [_local(axes, e.x, e.y) for _, e in group]
+    a = float(np.median([v[0] for v in loc]))
+    b = float(np.median([v[1] for v in loc]))
+    d = float(np.median([_wrap(e.yaw - axes.yaw) for _, e in group]))
+    c, s = math.cos(axes.yaw), math.sin(axes.yaw)
+    return axes.x + c * a - s * b, axes.y + s * a + c * b, _wrap(axes.yaw + d)
 
 
 def range_stage(reads, rng: Range, decision: dict) -> BDecision:
     """② of ``judge_b``: the reads (already in the range's frame) -> the B decision."""
-    n = len(reads)
+    n = _frames(reads, decision, "n_b_frames")
     lo, hi = float(decision["b_distance_min_m"]), float(decision["b_distance_max_m"])
     dropped = {"unconfirmed": 0, "outside_range": 0, "face_direction": 0, "distance": 0}
-    if any(_in_box(rng, o.x, o.y) for r in reads for o in r.oversize):
+    # an oversize object reaching into the range (its extent, not only its centre; P8b design 3.5)
+    if any(_in_box(rng, o.x, o.y, o.extent_m) for r in reads for o in r.oversize):
         return BDecision("b_unresolved", (), dropped)
     votes = []
     for k, r in enumerate(reads):
@@ -181,10 +197,10 @@ def range_stage(reads, rng: Range, decision: dict) -> BDecision:
                 dropped["distance"] += 1
                 continue
             votes.append((k, e))
-    need = float(decision["b_vote_share"]) * n
+    share = float(decision["b_vote_share"])
     groups = [g for g in _cluster(votes, float(decision["b_cluster_m"]), float(decision["b_cluster_deg"]))
-              if len(g) >= need - 1e-9]
-    clusters = tuple(Cluster(*_median(g), len(g), all(e.openings_through for _, e in g)) for g in groups)
+              if len(g) / n >= share - SHARE_TOL]
+    clusters = tuple(Cluster(*_median(g, rng), len(g), all(e.openings_through for _, e in g)) for g in groups)
     if not clusters:
         return BDecision("b_distance_out" if dropped["distance"] and not votes else "none", (), dropped)
     return BDecision("candidate" if len(clusters) == 1 else "several", clusters, dropped)
@@ -194,7 +210,7 @@ def c_decide(reads, b_face, window, decision: dict) -> CDecision:
     """C over its frames (reads in the frame of ``b_face``): window, one vote per frame, ambiguity, majority, spread."""
     half_m, half_deg = (float(v) for v in window)
     win = Range(float(b_face[0]), float(b_face[1]), float(b_face[2]), half_m, half_deg)
-    n = len(reads)
+    n = _frames(reads, decision, "n_c_frames")
     votes, ambiguous = [], 0
     for k, r in enumerate(reads):
         inside = [e for e in r.entries if e.identity == "confirmed_shape"
@@ -203,13 +219,13 @@ def c_decide(reads, b_face, window, decision: dict) -> CDecision:
             ambiguous += 1
         elif inside:
             votes.append((k, inside[0]))
-    if ambiguous > float(decision["c_ambiguous_share"]) * n + 1e-9:
+    if ambiguous / n > float(decision["c_ambiguous_share"]) + SHARE_TOL:
         return CDecision("c_ambiguous", None, 0, ambiguous)
     groups = _cluster(votes, float(decision["c_cluster_m"]), float(decision["c_cluster_deg"]))
     if not groups:
         return CDecision("c_unresolved", None, 0, ambiguous)
     best = max(groups, key=len)
-    if len(best) < float(decision["c_vote_share"]) * n - 1e-9:
+    if len(best) / n < float(decision["c_vote_share"]) - SHARE_TOL:
         return CDecision("c_unresolved", None, len(best), ambiguous)
     along = [_local(win, e.x, e.y)[0] for _, e in best]
     lateral = [_local(win, e.x, e.y)[1] for _, e in best]
@@ -218,7 +234,7 @@ def c_decide(reads, b_face, window, decision: dict) -> CDecision:
     if (spread[0] > float(decision["c_spread_lateral_m"]) + 1e-12 or spread[1] > float(decision["c_spread_along_m"])
             + 1e-12 or spread[2] > float(decision["c_spread_deg"]) + 1e-9):
         return CDecision("c_unresolved", None, len(best), ambiguous, spread)
-    return CDecision("c_result", _median(best), len(best), ambiguous, spread)
+    return CDecision("c_result", _median(best, win), len(best), ambiguous, spread)
 
 
 def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledParams = BundledParams(),

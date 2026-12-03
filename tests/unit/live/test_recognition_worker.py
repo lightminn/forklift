@@ -29,7 +29,7 @@ def _frozen(stage="B", *, odom_rear=(2.0, 1.0, 0.0), corr=(0.0, 0.0, 0.0), rng=N
     return rw.Frozen(stage=stage, pallet_id="P1", stop_id=SID, frames=tuple(range(frames)), t_first_ns=10,
                      t_last_ns=20, token=("cam", 5), odom_rear=odom_rear, rear_offset_m=REAR_OFFSET, correction=corr,
                      reloc_key=(1, 0), mount_record="m1", spec=None, spec_hash="sh", config_hash="ch",
-                     range_map=rng, range_revision=4, decision=DEC, params=None, handoff=handoff)
+                     range_map=rng, range_revision=4, decision=DEC, params=None, handoff=handoff, deck_depth_m=0.30)
 
 
 def _reads(*entries_per_frame):
@@ -56,10 +56,10 @@ def test_the_range_stage_reruns_under_a_new_correction():
     fz = _frozen()
     res = rw.compute(fz, read=_reads([_e(1.75)], [_e(1.75)], [_e(1.75)]))
     same = rw.rerun_range(res, (0.0, 0.0, 0.0), fz.range_map, DEC)
-    assert rw.same_conclusion(res.candidates[0], same, (0.0, 0.0, 0.0))
+    assert rw.same_conclusion(res, same, (0.0, 0.0, 0.0))
     # a correction 0.2 m sideways puts the face outside the range: the conclusion changed
     off = rw.rerun_range(res, (0.0, 0.2, 0.0), fz.range_map, DEC)
-    assert not rw.same_conclusion(res.candidates[0], off, (0.0, 0.2, 0.0))
+    assert not rw.same_conclusion(res, off, (0.0, 0.2, 0.0))
 
 
 def test_projection_drift_sees_a_rotation_far_from_the_origin():
@@ -122,7 +122,7 @@ def test_collector_freezes_when_n_frames_are_in_and_waits_otherwise():
         got.append((t0, t1, n))
         return list(range(min(n, (t1 - t0) // 10)))
 
-    col = rw.Collector(stage="B", stop_id=SID, t_start_ns=100, n=3, timeout_ns=1_000)
+    col = rw.Collector(stage="B", stop_id=SID, t_start_ns=100, requested_ns=100, n=3, timeout_ns=1_000)
     assert col.tick(now_ns=115, covers=lambda *a: True, frames_in=ring) is None
     out = col.tick(now_ns=140, covers=lambda *a: True, frames_in=ring)
     assert out == ("frames", [0, 1, 2]) and got[-1] == (100, 140, 3)  # the upper bound follows now
@@ -130,7 +130,7 @@ def test_collector_freezes_when_n_frames_are_in_and_waits_otherwise():
 
 @pytest.mark.parametrize("covers, now, want", [(False, 120, "stop_ended"), (True, 1_200, "frames_short")])
 def test_collector_gives_up(covers, now, want):
-    col = rw.Collector(stage="B", stop_id=SID, t_start_ns=100, n=3, timeout_ns=1_000)
+    col = rw.Collector(stage="B", stop_id=SID, t_start_ns=100, requested_ns=100, n=3, timeout_ns=1_000)
     assert col.tick(now_ns=now, covers=lambda *a: covers, frames_in=lambda *a: []) == ("failed", want)
 
 
@@ -160,3 +160,46 @@ def test_still_tolerances_match_the_loop():
     from forklift_core.live import real_loop
 
     assert rw.D5_STILL_M == real_loop.D5_STILL_M and rw.D5_STILL_RAD == real_loop.D5_STILL_RAD
+
+
+# --- Codex 10a round 1 ----------------------------------------------------------------------------------------------
+def test_a_second_cluster_entering_under_a_new_correction_changes_the_conclusion():
+    fz = _frozen()
+    # odom: the pallet at the range centre, a second one 0.16 m to its left (outside the 0.15 m half width)
+    reads = [bd.FrameRead((_e(1.75), _e(1.75, 0.16)))] * 3
+    res = rw.compute(fz, read=lambda *a: reads)
+    assert res.status == "candidate"
+    # the same reads against a range 12 mm to the left (as a correction would carry them): both are inside now
+    rng = bd.Range(fz.range_map.x, fz.range_map.y + 0.012, 0.0, 0.15, 15.0)
+    fz2 = rw.Frozen(**{**fz.__dict__, "range_map": rng})
+    res2 = rw.Result(**{**res.__dict__, "frozen": fz2})
+    assert rw.recheck(res.candidates[0], res2, (0.0, 0.0, 0.0)) == "range_changed"  # candidate -> several
+
+
+def test_the_drift_includes_the_pallet_centre_and_the_rear_axle():
+    hand = rw.Handoff(b_face_base=(0.80, 0.0, 0.0), b_openings_through=True, parent_serial=7)
+    fz = _frozen("C", odom_rear=(0.0, 0.0, 0.0), handoff=hand, rng=bd.Range(0.34 + 0.80, 0.0, 0.0, 0.15, 15.0))
+    res = rw.compute(fz, read=_reads([_e(0.80)], [_e(0.80)], [_e(0.80)]))
+    # 0.5 deg about the odom origin: the face (1.14 m) moves 9.9 mm, the pallet centre (1.29 m) 11.3 mm
+    turn = (0.0, 0.0, math.radians(0.499))
+    pos, _ = rw.projection_drift([res.candidates[0].face_odom], (0.0, 0.0, 0.0), turn)
+    assert pos < rw.D5_STILL_M
+    assert rw.commit_check(res, covers=True, reloc_key=(1, 0), mount_record="m1", correction=turn) == \
+        "correction_moved"
+
+
+def test_the_collector_deadline_runs_from_the_request():
+    col = rw.Collector(stage="B", stop_id=SID, t_start_ns=100, requested_ns=10_000, n=3, timeout_ns=1_000)
+    # standing for 10 s before the request: the first tick without frames is not already late
+    assert col.tick(now_ns=10_100, covers=lambda *a: True, frames_in=lambda *a: []) is None
+    # past the deadline even N frames do not count
+    assert col.tick(now_ns=11_100, covers=lambda *a: True, frames_in=lambda *a: [1, 2, 3]) == ("failed", "frames_short")
+
+
+def test_the_frozen_decision_is_a_copy():
+    dec = dict(DEC)
+    fz = rw.Frozen(**{**_frozen().__dict__, "decision": dec})
+    dec["b_vote_share"] = 0.1
+    assert fz.decision["b_vote_share"] == 0.5
+    with pytest.raises(TypeError):
+        fz.decision["b_vote_share"] = 0.1

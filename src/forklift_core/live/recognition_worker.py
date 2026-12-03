@@ -23,6 +23,7 @@ import math
 import queue
 import threading
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from forklift_core.perception import bundled_decision as bd
 
@@ -97,6 +98,11 @@ class Frozen:
     decision: dict
     params: object
     handoff: Handoff | None = None
+    deck_depth_m: float = 0.0    # the spec's deck depth: the registered pallet centre's projected drift (4.3-2)
+
+    def __post_init__(self):
+        # frozen means frozen: a later change to the caller's decision dict must not reach a queued job (Codex P3)
+        object.__setattr__(self, "decision", MappingProxyType(dict(self.decision)))
 
 
 @dataclass(frozen=True)
@@ -168,20 +174,25 @@ def rerun_range(res: Result, correction, range_map: bd.Range, decision: dict) ->
     return bd.range_stage([bd.moved(r, correction) for r in res.proposals_odom], range_map, decision)
 
 
-def same_conclusion(cand: Candidate, dec: bd.BDecision, correction) -> bool:
-    """The re-run still holds the candidate: a B decision with a cluster within the still tolerance of its face."""
-    if dec.status not in B_STATUSES:
-        return False
-    mx, my, myaw = compose(correction, cand.face_odom)
+def _holds(face_odom, dec: bd.BDecision, correction) -> bool:
+    mx, my, myaw = compose(correction, face_odom)
     return any(math.hypot(c.x - mx, c.y - my) <= D5_STILL_M + 1e-12 and abs(_wrap(c.yaw - myaw)) <= D5_STILL_RAD
                for c in dec.clusters)
+
+
+def same_conclusion(res: Result, dec: bd.BDecision, correction) -> bool:
+    """The re-run gives the whole same conclusion: the same status, as many clusters, each stored candidate among them
+    within the still tolerance -- a second cluster appearing (candidate -> several) is a change the operator must see
+    (Codex 10a round 1 P2-1)."""
+    return (dec.status == res.status and len(dec.clusters) == len(res.candidates)
+            and all(_holds(c.face_odom, dec, correction) for c in res.candidates))
 
 
 def recheck(cand: Candidate, res: Result, correction) -> str | None:
     """The range re-check of one candidate under ``correction`` (B: re-vote, C: the chosen face only)."""
     fz = res.frozen
     if cand.stage == "B":
-        return None if same_conclusion(cand, rerun_range(res, correction, fz.range_map, fz.decision),
+        return None if same_conclusion(res, rerun_range(res, correction, fz.range_map, fz.decision),
                                        correction) else "range_changed"
     return None if bd.range_check_c(compose(correction, cand.face_odom), fz.range_map) is None else "range_changed"
 
@@ -196,7 +207,10 @@ def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correcti
         return "relocalized"
     if mount_record != fz.mount_record:
         return "mount_changed"
-    points = [c.face_odom for c in res.candidates] + [base_pose(fz.odom_rear, fz.rear_offset_m)]
+    # the faces, the pallet centres they register as, the base and the rear-axle start reference (4.3-2)
+    points = [c.face_odom for c in res.candidates]
+    points += [bd.pallet_centre(c.face_odom, fz.deck_depth_m) for c in res.candidates]
+    points += [base_pose(fz.odom_rear, fz.rear_offset_m), tuple(fz.odom_rear)]
     pos, yaw = projection_drift(points, fz.correction, correction)
     if pos > D5_STILL_M + 1e-12 or yaw > D5_STILL_RAD + 1e-12:
         return "correction_moved"
@@ -209,21 +223,23 @@ def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correcti
 
 # --- the tick side -----------------------------------------------------------------------------------------------------
 class Collector:
-    """N consecutive frames inside the open window, the upper bound following now (3.2)."""
+    """N consecutive frames inside the open window, the upper bound following now (3.2). The frames may start at the
+    window's start; the deadline runs from the request (Codex 10a round 1 P2-6)."""
 
-    def __init__(self, *, stage: str, stop_id, t_start_ns: int, n: int, timeout_ns: int):
+    def __init__(self, *, stage: str, stop_id, t_start_ns: int, requested_ns: int, n: int, timeout_ns: int):
         self.stage, self.stop_id = stage, stop_id
-        self.t_start, self.n, self.timeout = int(t_start_ns), int(n), int(timeout_ns)
+        self.t_start, self.n = int(t_start_ns), int(n)
+        self.deadline = int(requested_ns) + int(timeout_ns)
 
     def tick(self, *, now_ns: int, covers, frames_in):
         now = int(now_ns)
         if not covers(self.stop_id, self.t_start, now):
             return ("failed", "stop_ended")
+        if now > self.deadline:
+            return ("failed", "frames_short")
         frames = list(frames_in(self.t_start, now, self.n))
         if len(frames) >= self.n:
             return ("frames", frames[: self.n])
-        if now - self.t_start > self.timeout:
-            return ("failed", "frames_short")
         return None
 
 

@@ -24,7 +24,7 @@ class StopWindowTracker:
         self._session = str(session)
         self._open: StopId | None = None
         self._start: dict[StopId, int] = {}
-        self._spent: set[tuple] = set()  # (serial, reloc_key) once closed: never the same stop again
+        self._spent: set[int] = set()  # still serials once closed: never the same stop again
         self._now: int | None = None
 
     def update(self, now_ns: int, still_serial: int | None, reloc_key: tuple) -> StopId | None:
@@ -35,12 +35,11 @@ class StopWindowTracker:
         key = tuple(reloc_key)
         cur = self._open
         if cur is not None and (still_serial is None or cur.serial != still_serial or cur.reloc_key != key):
-            self._spent.add((cur.serial, cur.reloc_key))
-            # a relocalization ends the span for good, whatever the loop's serial does
-            if still_serial is not None and cur.serial == still_serial:
-                self._spent.add((cur.serial, key))
+            # a closed span is spent for good: a relocalization under the same serial does not reopen it, however
+            # often the key changes after (Codex 10a round 1 P3)
+            self._spent.add(cur.serial)
             self._open = cur = None
-        if cur is None and still_serial is not None and (int(still_serial), key) not in self._spent:
+        if cur is None and still_serial is not None and int(still_serial) not in self._spent:
             cur = StopId(self._session, int(still_serial), key)
             self._start[cur] = now
             self._open = cur

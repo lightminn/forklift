@@ -60,3 +60,11 @@ def test_time_must_not_go_backwards():
     tr.update(100, 7, KEY)
     with pytest.raises(ValueError):
         tr.update(90, 7, KEY)
+
+
+def test_a_second_relocalization_does_not_reopen_the_same_still_span():
+    tr = StopWindowTracker("s1")
+    tr.update(100, 7, KEY)
+    assert tr.update(110, 7, (2, 0)) is None
+    assert tr.update(120, 7, (3, 0)) is None   # closed until a new still serial (Codex 10a round 1 P3)
+    assert tr.update(130, 8, (3, 0)) is not None
