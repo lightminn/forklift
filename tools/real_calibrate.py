@@ -133,20 +133,26 @@ def _fsync_path(path: Path) -> None:
         os.close(fd)
 
 
+def _owned(path: Path) -> bool:
+    return os.stat(path).st_uid == os.getuid()
+
+
 def _make_synced(folder: Path) -> None:
-    """Make ``folder`` (and any missing folder above it) and sync every folder's entry into its parent, up to the
-    root -- whoever made them: another calibration may have made one and stopped before syncing its parent (a
-    folder's entry is on disk only once its parent is synced). A parent this user cannot read is left (it was not
-    made by this user's tools)."""
+    """Make ``folder`` (and any missing folder above it) and sync every folder's entry into its parent -- whoever
+    made them: another calibration may have made one and stopped before syncing its parent (a folder's entry is on
+    disk only once its parent is synced). The walk stops at the first parent this user does not own (``/``,
+    ``/home``, a container's root above the bind-mounted checkout): its entries are its owner's, made before this
+    tool, and syncing it would not reach a bind mount's host side anyway. Below that every sync must succeed or the
+    calibration is refused before anything is written (Codex 5a round 4 P2-2)."""
     folder = Path(folder).absolute()
     folder.mkdir(parents=True, exist_ok=True)
     for d in (folder, *folder.parents):
-        if d.parent == d:
+        if d.parent == d or not _owned(d.parent):
             break
         try:
             _fsync_path(d.parent)
-        except PermissionError:
-            continue
+        except OSError as e:
+            raise CalibrationRefused("records_not_durable", f"{d.parent}: {e}") from e
 
 
 def _r6(values) -> list:
@@ -385,6 +391,7 @@ def run_wheel_radius(paths: Paths, *, trials, vehicle_at_record: Path) -> Outcom
     _measured_counts(at_raw)
     chassis_path = chassis_path_from(vehicle_at_record, at_raw)  # relative to the file it really is, as the loader
     chassis_data = chassis_path.read_bytes()
+    chassis_sha = hashlib.sha256(chassis_data).hexdigest()
     chassis = yaml.safe_load(chassis_data.decode("utf-8"))
     veh_at = real_vehicle_from_mapping(at_raw, chassis)
     model_radius = float(chassis["dimensions"]["wheel_radius_m"])
@@ -397,9 +404,16 @@ def run_wheel_radius(paths: Paths, *, trials, vehicle_at_record: Path) -> Outcom
             cache[t.record] = _read_record(Path(t.record), data)
             sources[t.record] = hashlib.sha256(data).hexdigest()
         header, states, markers = cache[t.record]
-        recorded = (((header.get("config") or {}).get("vehicle")) or {}).get("sha256")
+        recorded_vehicle = ((header.get("config") or {}).get("vehicle")) or {}
+        recorded = recorded_vehicle.get("sha256")
         if recorded != at_sha:
             raise CalibrationRefused("vehicle_not_the_recorded_one", f"{t.record}: header {recorded}, file {at_sha}")
+        # the chassis model too: its radius is the 10 % band's centre, and vehicle.yaml names it only by path
+        # (Codex 5a round 4 P2-1); a header without it (before teleop_bridge wrote it) is not this vehicle's either
+        recorded_model = (recorded_vehicle.get("chassis_model") or {}).get("sha256")
+        if recorded_model != chassis_sha:
+            raise CalibrationRefused("chassis_model_not_the_recorded_one",
+                                     f"{t.record}: header {recorded_model}, {chassis_path} {chassis_sha}")
         if t.start_marker not in markers or t.end_marker not in markers:
             raise CalibrationRefused("marker_missing", f"{t.record}: {t.start_marker} / {t.end_marker}")
         # one segment of one record is used once: the record is named by its content, not its path
@@ -414,7 +428,7 @@ def run_wheel_radius(paths: Paths, *, trials, vehicle_at_record: Path) -> Outcom
                    "vehicle_at_record": {"path": str(vehicle_at_record), "sha256": at_sha,
                                          "counts_per_wheel_rev": list(veh_at.counts_per_wheel_rev),
                                          "chassis_model": {"path": str(chassis_path),
-                                                           "sha256": hashlib.sha256(chassis_data).hexdigest(),
+                                                           "sha256": chassis_sha,
                                                            "wheel_radius_m": model_radius}}},
         "result": res, "config": {"path": str(paths.vehicle), "sha256_before": old}}, None)
     patch = patch_config(paths.vehicle, {("wheel_radius", "left"): round(res.left, 6),

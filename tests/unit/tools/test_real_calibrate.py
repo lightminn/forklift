@@ -25,6 +25,10 @@ from test_calibration_wheel import _trial  # noqa: E402
 
 # near the chassis model's team-measured 0.125 m (the tool holds both radii within 10 % of it)
 RADII = (0.1245, 0.1255)
+# the chassis model the repository's vehicle.yaml names, as teleop_bridge writes it into a record header
+CHASSIS_SHA = hashlib.sha256(
+    (REPO / "config/real" / yaml.safe_load((REPO / "config/real/vehicle.yaml").read_text())["chassis_model"])
+    .resolve().read_bytes()).hexdigest()
 
 
 @pytest.fixture
@@ -110,8 +114,12 @@ def test_lidar_mount_writes_scan_yaw(cfg):
     assert mount["yaw_deg"] == pytest.approx(5.0, abs=1e-6)
 
 
-def _write_record(path, trial, *, synthetic=None, vehicle_sha="v" * 64, marks=True, footer=None, tag=0):
-    rows = [{"t": "header", "synthetic": synthetic, "config": {"vehicle": {"sha256": vehicle_sha}}, "tag": tag}]
+def _write_record(path, trial, *, synthetic=None, vehicle_sha="v" * 64, marks=True, footer=None, tag=0,
+                  chassis_sha=CHASSIS_SHA):
+    vehicle = {"sha256": vehicle_sha}
+    if chassis_sha is not None:
+        vehicle["chassis_model"] = {"path": "sim/models/dls08_measured/parameters.yaml", "sha256": chassis_sha}
+    rows = [{"t": "header", "synthetic": synthetic, "config": {"vehicle": vehicle}, "tag": tag}]
     rows += [{"t": "state", **s} for s in trial.states]
     if marks:
         rows += [{"t": "marker", "host_ns": trial.start_ns, "index": 1, "label": ""},
@@ -438,6 +446,15 @@ def test_wheel_radius_resolves_the_chassis_model_from_the_vehicle_files_real_pla
     """Codex 5a round 3 P2-3: --vehicle-at-record given as a link elsewhere: its chassis_model still resolves from the
     file it points at, as the loader does."""
     _measure_cpr(cfg.vehicle, "direct")
+    # relative to the vehicle file, as in the repository (the fixture made it absolute): resolved beside the link it
+    # would miss, so only the target's folder finds it (Codex 5a round 4 P3)
+    models = tmp_path / "models"
+    models.mkdir()
+    shutil.copyfile(REPO / "sim/models/dls08_measured/parameters.yaml", models / "parameters.yaml")
+    text = cfg.vehicle.read_text()
+    line = next(x for x in text.splitlines() if x.startswith("chassis_model:"))
+    cfg.vehicle.write_text(text.replace(line, "chassis_model: ../../models/parameters.yaml"))
+    assert not (tmp_path / "elsewhere" / "../../models/parameters.yaml").exists()
     vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -446,3 +463,58 @@ def test_wheel_radius_resolves_the_chassis_model_from_the_vehicle_files_real_pla
     recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha=vsha, tag=i) for i in range(3)]
     out = rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=link)
     assert out.status == "written"
+
+
+@pytest.mark.parametrize("chassis_sha", ["c" * 64, None])
+def test_wheel_radius_refuses_records_made_with_another_chassis_model(cfg, tmp_path, chassis_sha):
+    """Codex 5a round 4 P2-1: vehicle.yaml unchanged but the chassis model it names changed (its radius is the 10 %
+    band's centre) -- the records' header names the model they were made with; another or none is refused."""
+    _measure_cpr(cfg.vehicle, "direct")
+    vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
+    before = cfg.vehicle.read_bytes()
+    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha=vsha, tag=i,
+                          chassis_sha=chassis_sha) for i in range(3)]
+    with pytest.raises(CalibrationRefused) as e:
+        rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=cfg.vehicle)
+    assert e.value.code == "chassis_model_not_the_recorded_one"
+    assert cfg.vehicle.read_bytes() == before
+
+
+def _camera_mount(paths):
+    return rc.run_camera_mount(paths, frames=[_floor_depth(0.30, 20.0, seed=i) for i in range(15)], intr=INTR,
+                               depth_scale=0.001, serial="SN9", xy=(0.1, 0.0), yaw_deg=0.0, nominal_pitch_deg=20.0,
+                               rides_lift=False, lift_at_bottom=False)
+
+
+def test_records_sync_stops_below_the_first_folder_another_user_owns(cfg, monkeypatch, tmp_path):
+    """Codex 5a round 4 P2-2: the walk is bounded -- a folder another user owns (/, /home, a bind mount's host side)
+    holds its entries durably by its owner; this tool syncs only the entries in folders this user owns."""
+    cfg_new = cfg._replace(records=cfg.records / "a" / "b")
+    synced = []
+    real = rc._fsync_path
+    monkeypatch.setattr(rc, "_fsync_path", lambda path: (synced.append(Path(path)), real(path))[1])
+    monkeypatch.setattr(rc, "_owned", lambda path: tmp_path in Path(path).parents)
+    _camera_mount(cfg_new)
+    assert cfg.records in synced and cfg.records / "a" in synced
+    assert not any(p == tmp_path or p in tmp_path.parents for p in synced), synced
+
+
+@pytest.mark.parametrize("err", [OSError(5, "Input/output error"), PermissionError(13, "Permission denied")])
+def test_a_records_folder_entry_that_cannot_be_synced_refuses_before_anything_is_written(cfg, monkeypatch, err):
+    """Codex 5a round 4 P2-2: below the bound every folder entry must reach the disk; a sync that fails (EACCES on
+    a write-only parent included) refuses before the record or the configuration is written."""
+    cfg_new = cfg._replace(records=cfg.records / "a" / "b")
+    before = cfg.depth.read_bytes()
+    real = rc._fsync_path
+
+    def failing(path):
+        if Path(path) == cfg.records:
+            raise err
+        return real(path)
+
+    monkeypatch.setattr(rc, "_fsync_path", failing)
+    with pytest.raises(CalibrationRefused) as e:
+        _camera_mount(cfg_new)
+    assert e.value.code == "records_not_durable"
+    assert cfg.depth.read_bytes() == before
+    assert not any((cfg.records / "a" / "b").iterdir())
