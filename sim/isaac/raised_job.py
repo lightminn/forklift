@@ -197,10 +197,52 @@ def freeze(args, settings: dict, scene, *, site_loads: Path, load_mass: Callable
     return plan, record
 
 
-def sag_calibration_mismatch(plant_backend: dict, lift_bodies) -> dict | None:
-    """The engine as loaded against the build the sag was calibrated on (Codex A2a sag P2-2): the engine's masses of
-    the bodies below fork_lift (the frozen record's ``lift_bodies``, from the URDF -- r2 P2) and the fork_lift drive.
-    None when it matches, else what differs (an unreadable record or a missing body differs)."""
+def lift_component(joints, lift_joint: str = "fork_lift") -> list[str] | None:
+    """The bodies the lift joint carries, from the scene's joints as ``(name, body0, body1)`` prim paths: everything
+    joined to its body1 through the other joints (either way round), by the paths' last element. None when the joint
+    is missing or has no body1, or the lift's part is also joined to the joint's body0 or to the world (a joint with
+    one body) -- then the drive does not carry it alone."""
+    rows = [tuple(r) for r in joints]
+    lift = [r for r in rows if r[0] == lift_joint]
+    if len(lift) != 1 or not lift[0][2]:
+        return None
+    base, start = lift[0][1], lift[0][2]
+    seen, todo = {start}, [start]
+    while todo:
+        body = todo.pop()
+        for name, b0, b1 in rows:
+            if name == lift_joint or body not in (b0, b1):
+                continue
+            other = b1 if body == b0 else b0
+            if not other or other == base:
+                return None
+            if other not in seen:
+                seen.add(other)
+                todo.append(other)
+    return sorted(p.rsplit("/", 1)[-1] for p in seen)
+
+
+def stage_lift_bodies(stage, root: str) -> list[str] | None:
+    """lift_component over the USD stage's physics joints under ``root`` (Codex A2a sag r3 P2: the scene's own joints,
+    not the URDF's parents)."""
+    from pxr import Usd, UsdPhysics
+
+    rows = []
+    for prim in Usd.PrimRange(stage.GetPrimAtPath(root), Usd.TraverseInstanceProxies()):
+        if prim.IsA(UsdPhysics.Joint):
+            joint = UsdPhysics.Joint(prim)
+            b0, b1 = joint.GetBody0Rel().GetTargets(), joint.GetBody1Rel().GetTargets()
+            rows.append((prim.GetName(), str(b0[0]) if len(b0) == 1 else None, str(b1[0]) if len(b1) == 1 else None))
+    return lift_component(rows)
+
+
+def sag_calibration_mismatch(plant_backend: dict, lift_bodies, stage_bodies) -> dict | None:
+    """The engine as loaded against the build the sag was calibrated on (Codex A2a sag P2-2): the bodies the scene's
+    joints put on the lift (``stage_bodies``, stage_lift_bodies -- r3 P2) are the frozen record's ``lift_bodies``
+    (the URDF's, r2 P2), the engine's masses of them and the fork_lift drive. None when it matches, else what differs
+    (an unreadable record or a missing body differs)."""
+    if stage_bodies is None or sorted(stage_bodies) != sorted(lift_bodies):
+        return {"stage_lift_bodies": stage_bodies, "lift_bodies": sorted(lift_bodies)}
     try:
         engine = dict(zip(plant_backend["body_names"], plant_backend["masses_kg"], strict=True))
         mass = sum(float(engine[n]) for n in lift_bodies)
