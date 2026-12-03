@@ -1,0 +1,11 @@
+# A worked example of a real site's layout (docs/plans/2026-12-03-real-survey-map.md 2.5): free to edit at any time
+# (not hashed by the registration). Same site frame as the site record; ids unique across pallets and drop slots.
+kind: site_layout/1
+site: hall-a                 # the site record's name
+pallets:                     # the pallet's centre and the direction its fork pockets face; measured size
+  - {id: P1, type: s10_pallet, xy: [4.5, 1.0], yaw_deg: 180.0, depth_m: 0.4, width_m: 0.3}
+drop_slots:
+  - {id: D1, xy: [4.0, -1.5], yaw_deg: -90.0}
+fixed_objects:               # boxes and posts inside the zone that stay (a person-sized one is not a person)
+  - {id: F1, xy: [2.5, -2.0], size_m: 0.3}
+photos: [photos/start.jpg]   # relative to this file's folder

@@ -1,0 +1,11 @@
+# Template of a real site's layout (docs/plans/2026-12-03-real-survey-map.md 2.5; worked example:
+# example_site_layout.yaml). Free to edit at any time (not hashed by the registration). Same site frame as the site
+# record; ids unique across pallets and drop slots. Lists may stay empty.
+kind: site_layout/1
+site: FILL                   # the site record's name
+pallets:                     # the pallet's centre and the direction its fork pockets face; measured size
+  - {id: FILL, type: FILL, xy: [FILL, FILL], yaw_deg: FILL, depth_m: FILL, width_m: FILL}
+drop_slots:
+  - {id: FILL, xy: [FILL, FILL], yaw_deg: FILL}
+fixed_objects: []            # boxes and posts inside the zone that stay: {id, xy: [x, y], size_m}
+photos: []                   # relative to this file's folder

@@ -109,6 +109,31 @@ def chassis_reference(urdf) -> tuple:
     return float(axle_to_tip), abs(float(rear_x)), float(ig.read_carriage_limit_m(_urdf_source(urdf)))
 
 
+def deliver_scans(got, layer, *, now_s, initial, slam_feed, counts, mark) -> None:
+    """One call's scans into the layer, and only the layer's intake-accepted ones into SLAM (PR 7 design 6.1, 1: the
+    scan the layer takes is the scan SLAM takes). The newest ``SCANS_PER_CALL`` go; older ones go to neither
+    (``scans_dropped``). ``now_s()``: the core time of this call; ``initial()``: the applied correction and its version
+    (the layer's initial request); ``slam_feed``: the source's SLAM branch or None. A layer refusal is counted by its
+    reason (``layer_refused_<why>``). A scan the layer accepts and later drops unplaced was already offered -- a
+    one-sided drop the layer counts (docs/plans/2026-12-03-real-survey-map.md 2.4)."""
+    got = list(got)
+    if len(got) > SCANS_PER_CALL:
+        counts["scans_dropped"] += len(got) - SCANS_PER_CALL
+        got = got[-SCANS_PER_CALL:]
+    for scan in got:
+        correction, version = initial()
+        refused = layer.add_scan(scan, now_s(), initial_correction=correction, initial_version=version)
+        if refused is not None:
+            counts[f"layer_refused_{refused}"] = counts.get(f"layer_refused_{refused}", 0) + 1
+            continue  # the scan the layer takes is the scan SLAM takes: a refused one goes to neither
+        if slam_feed is not None:
+            try:
+                slam_feed(scan)  # the SLAM path's branch: the same scan (PR 7 design 6.1, 1)
+            except Exception as exc:
+                mark(f"slam:offer:{type(exc).__name__}:{exc}")
+                raise
+
+
 def map_occupancy(grid):
     """A surveyed map's grid (rows = y) as the planner's occupancy (cells x by y); a rotated origin is refused."""
     from forklift_core.planning.grid_collision import OccupancyGrid
@@ -1349,23 +1374,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
 
         def scan_feed(now_ns):
             scan_events(now_ns)
-            got = list(scans.scans(now_ns))
-            if len(got) > SCANS_PER_CALL:
-                counts["scans_dropped"] += len(got) - SCANS_PER_CALL
-                got = got[-SCANS_PER_CALL:]
             loop_ = box["loop"]
-            for scan in got:
-                refused = layer.add_scan(scan, loop_._t(now_ns), initial_correction=tuple(core.obstacle["applied"]),  # noqa: SLF001
-                                         initial_version=int(core.obstacle["version"]))
-                if refused is not None:
-                    counts[f"layer_refused_{refused}"] = counts.get(f"layer_refused_{refused}", 0) + 1
-                    continue  # the scan the layer takes is the scan SLAM takes: a refused one goes to neither
-                if sources.slam_feed is not None:
-                    try:
-                        sources.slam_feed(scan)  # the SLAM path's branch: the same scan (PR 7 design 6.1, 1)
-                    except Exception as exc:
-                        mark(f"slam:offer:{type(exc).__name__}:{exc}")
-                        raise
+            deliver_scans(scans.scans(now_ns), layer, now_s=lambda: loop_._t(now_ns),  # noqa: SLF001
+                          initial=lambda: (tuple(core.obstacle["applied"]), int(core.obstacle["version"])),
+                          slam_feed=sources.slam_feed, counts=counts, mark=mark)
             fatal = getattr(scans, "fatal", None)
             if fatal is not None:
                 mark(f"scan:{fatal}")  # 7r: the replay's socket_error / replay_mismatch ends the run (plan 3)
