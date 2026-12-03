@@ -393,13 +393,23 @@ def main(argv=None) -> int:
         print(laser_arg(settings))
         return 0
     paths = survey_paths(a.survey)
-    if a.cmd == "drive":
-        a.out.mkdir(parents=True, exist_ok=True)
-        paths = stage_records(paths, a.out / "records")
     if a.cmd in ("check", "drive"):
-        bad, records = check_records(paths, settings)
+        # every refusal before the drive connects is exit 2: the batch then stops the bridge at once
+        inputs, bad, records = None, [], []
+        try:
+            if a.cmd == "drive":
+                a.out.mkdir(parents=True, exist_ok=True)
+                paths = stage_records(paths, a.out / "records")
+            bad, records = check_records(paths, settings)
+        except OSError as exc:
+            bad = [(0, "records_unreadable", f"{type(exc).__name__}: {exc}")]
         if not _laser_is_the_settings(a.laser, settings):
             bad = [*bad, (0, "laser_not_the_settings")]
+        if not bad and a.cmd == "drive":
+            try:
+                inputs = make_inputs(paths, settings)
+            except Exception as exc:  # noqa: BLE001 -- reported, and the batch must not wait on the bridge
+                bad = [(0, "inputs_unreadable", f"{type(exc).__name__}: {exc}")]
         if bad or a.cmd == "check":
             result = {"ok": not bad, "complete": False, "sent": 0, "problems": [list(p) for p in bad],
                       "records": records, "settings": settings_view(settings)}
@@ -412,7 +422,6 @@ def main(argv=None) -> int:
 
         from forklift_core.localization import slam_link
 
-        inputs = make_inputs(paths, settings)
         deadline = time.monotonic() + a.wait_s
         while not Path(a.socket).exists():
             if time.monotonic() > deadline:
@@ -426,12 +435,19 @@ def main(argv=None) -> int:
         print(json.dumps({k: result[k] for k in ("ok", "complete", "sent", "replies", "failed", "problems",
                                              "end_problems")}))
         return 0 if result["ok"] else 1
-    if a.report.exists():
+    try:  # the report is taken before any bundle is written: a run that loses it writes none
+        f = open(a.report, "x", encoding="utf-8")  # noqa: SIM115 -- held across the build
+    except FileExistsError:
         print(f"report {a.report} exists: not replaced")
         return 2
-    report = bundle(survey=a.survey, drive_dir=a.drive, bridge_dir=a.bridge, container_exit=a.container_exit,
-                    readback=a.readback, slam_params=a.slam_params, image=a.image, settings=settings, out=a.out)
-    with open(a.report, "x", encoding="utf-8") as f:
+    with f:
+        try:
+            report = bundle(survey=a.survey, drive_dir=a.drive, bridge_dir=a.bridge, container_exit=a.container_exit,
+                            readback=a.readback, slam_params=a.slam_params, image=a.image, settings=settings,
+                            out=a.out)
+        except BaseException as exc:
+            f.write(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}))
+            raise
         f.write(json.dumps(report, indent=1))
     print(json.dumps({k: (v.get("ok") if isinstance(v, dict) else v) for k, v in report.items()}))
     return 0 if report["ok"] else 1

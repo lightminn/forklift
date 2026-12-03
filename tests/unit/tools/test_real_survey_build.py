@@ -323,3 +323,33 @@ def test_a_report_that_exists_is_never_replaced(tmp_path, settings):
     assert json.loads(first)["ok"]
     assert rsb.main(args) == 2
     assert (tmp_path / "report.json").read_text() == first
+
+
+def test_the_report_is_reserved_before_any_bundle_is_written(tmp_path, settings, monkeypatch):
+    """Codex C2b review 3 P2: two runs naming one report -- the report is taken first, so the one that loses it
+    writes no bundle; a bundle that raised still leaves a report saying so."""
+    seen = []
+
+    def fake_bundle(**kw):
+        seen.append((tmp_path / "report.json").exists())
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(rsb, "bundle", fake_bundle)
+    args = ["bundle", str(tmp_path), "--drive", "d", "--bridge", "b", "--container-exit", "e", "--readback", "r",
+            "--slam-params", "p", "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--out", str(tmp_path / "o"),
+            "--report", str(tmp_path / "report.json")]
+    with pytest.raises(RuntimeError):
+        rsb.main(args)
+    assert seen == [True]
+    assert json.loads((tmp_path / "report.json").read_text()) == {"ok": False, "error": "RuntimeError: boom"}
+
+
+def test_a_drive_that_cannot_copy_its_records_refuses_before_connecting(tmp_path, settings):
+    """Codex C2b review 3 P3: a record gone (or a full disk) between the check and the drive is a refusal (exit 2,
+    no connection), so the batch does not wait on the bridge."""
+    folder = tmp_path / "gone"
+    folder.mkdir()
+    out = tmp_path / "drive"
+    assert rsb.main(["drive", str(tmp_path / "no.sock"), str(folder), str(out), "--laser=" + rsb.laser_arg(settings),
+                     "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 2
+    assert json.loads((out / "drive.json").read_text())["problems"][0][1] == "records_unreadable"
