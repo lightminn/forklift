@@ -297,10 +297,42 @@ def _gap_to_polygon(points: list, poly: list) -> float:
     if inside:
         return -0.0
     edges = list(zip(poly, poly[1:] + poly[:1]))
+    if len(points) == 2 and any(_segments_cross(points[0], points[1], a, b) for a, b in edges):
+        return -0.0  # a segment through the polygon, both ends outside (Codex A2a r6 P2-1)
     out = [_point_segment(p, a, b) for p in points for a, b in edges]
     if len(points) == 2:
         out += [_point_segment(v, points[0], points[1]) for v in poly]
     return float(min(out))
+
+
+def _segments_cross(p1, p2, q1, q2) -> bool:
+    """Whether two closed segments meet (touching counts)."""
+    def orient(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    def on(a, b, c):  # c on segment ab, given collinear
+        return min(a[0], b[0]) <= c[0] <= max(a[0], b[0]) and min(a[1], b[1]) <= c[1] <= max(a[1], b[1])
+
+    d1, d2, d3, d4 = orient(q1, q2, p1), orient(q1, q2, p2), orient(p1, p2, q1), orient(p1, p2, q2)
+    if ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0)) and d1 != 0 and d2 != 0 and d3 != 0 and d4 != 0:
+        return True
+    return ((d1 == 0 and on(q1, q2, p1)) or (d2 == 0 and on(q1, q2, p2)) or (d3 == 0 and on(p1, p2, q1))
+            or (d4 == 0 and on(p1, p2, q2)))
+
+
+def blade_reach_m(blades: Iterable, z_hi_m: float) -> float:
+    """The farthest a blade point gets from the body's origin over the lift's travel (a rotation's lever arm)."""
+    return float(max(math.sqrt(x * x + y * y + z * z) for x0, x1, y0, y1 in blades for x in (x0, x1)
+                     for y in (y0, y1) for z in (0.0, float(z_hi_m))))
+
+
+def tick_sweep_margin_m(linear_mps, angular_radps, reach_m: float, dt_s: float) -> float:
+    """The gap the blades need now so that the next check still comes before a contact (Codex A2a r6 P2-2):
+    ``SUPPORT_TICK_MARGIN_M`` plus how far a blade point can move in ``dt_s`` at the body's present velocity -- its
+    speed plus the angular rate (all axes: roll included) times the blade's reach. NaN rates give NaN (refused)."""
+    v = math.sqrt(sum(float(c) ** 2 for c in linear_mps))
+    w = math.sqrt(sum(float(c) ** 2 for c in angular_radps))
+    return SUPPORT_TICK_MARGIN_M + (v + w * float(reach_m)) * float(dt_s)
 
 
 def blade_sweep_gap_m(base_xyz, q_wxyz, blades: Iterable, rect, top_m: float, *, z_lo_m: float,

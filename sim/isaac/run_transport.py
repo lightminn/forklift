@@ -7537,6 +7537,7 @@ def drive(S, isaac) -> None:
         raised_blade_z_ = (float(args.lift_plan_record["geometry"]["blade_bottom_m"]),
                            float(args.lift_plan_record["geometry"]["blade_top_m"])
                            + float(args.lift_plan_record["geometry"]["stroke_m"]))
+        raised_reach_m_ = raised_job_.blade_reach_m(raised_blades_, raised_blade_z_[1])
         state["raised_carry"] = {"truck_tilt_max_rad": 0.0, "pallet_tilt_max_rad": 0.0}
         state.setdefault("support_contacts", {"pairs": [], "unreadable_steps": 0})  # from run()'s settle steps
         raised_bearing_ns_ = raised_job_.min_bearing_impulse_ns(args.lift_plan_record["load_kg"],
@@ -10889,13 +10890,19 @@ def drive(S, isaac) -> None:
                 # height, the first live leg taken, the docking armed): no follower, arrival, cusp or stall counts, no
                 # wheel command; the lift ramp, the live leg and the permission watch run.
                 loaded_wait_ = live is not None and not paused_ and core.loaded_start_wait(t)
+                if raised_plan_ is not None and (loaded_wait_ or paused_ or ms.phase not in ("raise_pick", "settle")):
+                    raised_io_["sweep_t"] = None  # the next check's interval starts at its own first tick
                 if raised_plan_ is not None and not loaded_wait_ and not paused_:
                     if ms.phase in ("raise_pick", "settle") and raised_rects_:
                         # lift-height plan 2.3-2.4 (Codex A2a r5 P2-2): the lift moves standing here -- the blades'
-                        # sweep against the supports at this tick's pose, every tick, not only when the window opens
+                        # sweep against the supports at this tick's pose, every tick, not only when the window opens;
+                        # the gap covers what the body's present motion can take until the next check (r6 P2-2)
                         sweep_gaps_ = list(raised_support_gaps_m().values())
-                        require(all(g_ >= raised_job_.SUPPORT_TICK_MARGIN_M for g_ in sweep_gaps_),
-                                "support_sweep_close")
+                        sweep_dt_ = max(dt, t - raised_io_["sweep_t"]) if raised_io_.get("sweep_t") is not None else dt
+                        raised_io_["sweep_t"] = t
+                        sweep_need_ = raised_job_.tick_sweep_margin_m(
+                            robot.get_linear_velocity(), robot.get_angular_velocity(), raised_reach_m_, sweep_dt_)
+                        require(all(g_ >= sweep_need_ for g_ in sweep_gaps_), "support_sweep_close")
                     # lift-height plan 2.3: the stand-and-lift stands as the loaded start wait does
                     loaded_wait_ = core.raise_pick_wait(t)
                 # The scene-mode replan device (docs/plans/2026-10-23-scene-replan.md 2.1): ahead of the follower. A

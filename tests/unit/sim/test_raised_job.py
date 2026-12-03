@@ -461,6 +461,28 @@ def test_the_blade_sweep_gap_follows_the_bodys_pose_cut_at_the_supports_world_to
     assert RJ.blade_sweep_gap_m((0.0, 0.0, 0.0), rolled, measured, over, 0.14, **Z_TRAVEL) < 0.0
 
 
+def test_a_cut_that_collapses_to_a_segment_across_a_support_overlaps_it():
+    # Codex A2a r6 P2-1: both ends outside, the segment through it
+    sq = RJ._corners(0.77, 0.0, 0.08, 0.2, 0.0)
+    assert RJ._gap_to_polygon([(0.59, 0.0), (0.95, 0.0)], sq) < 0.0 or RJ._gap_to_polygon(
+        [(0.59, 0.0), (0.95, 0.0)], sq) == 0.0
+    assert math.copysign(1.0, RJ._gap_to_polygon([(0.59, 0.0), (0.95, 0.0)], sq)) < 0  # -0.0: overlapping
+    assert RJ._gap_to_polygon([(0.59, 0.3), (0.95, 0.3)], sq) == pytest.approx(0.2)  # beside it
+    assert RJ._gap_to_polygon([(0.5, 0.0)], sq) == pytest.approx(0.23)
+
+
+def test_the_tick_margin_covers_the_motion_until_the_next_check():
+    # Codex A2a r6 P2-2: standing, the margin; moving 0.29 m/s sideways and rolling 0.73 rad/s, far more
+    assert RJ.tick_sweep_margin_m((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 1.0, 1 / 120) == RJ.SUPPORT_TICK_MARGIN_M
+    need = RJ.tick_sweep_margin_m((0.0, 0.29, 0.0), (0.73, 0.0, 0.0), 1.0, 1 / 120)
+    assert need == pytest.approx(0.003 + (0.29 + 0.73) / 120)
+    assert not 0.0031 >= need
+    assert math.isnan(RJ.tick_sweep_margin_m((float("nan"), 0, 0), (0, 0, 0), 1.0, 0.01))
+    measured = read_fork_blades_m(URDF)
+    assert RJ.blade_reach_m(measured, 0.3325) == pytest.approx(
+        max(math.sqrt(x * x + y * y + 0.3325 ** 2) for b in measured for x in b[:2] for y in b[2:]))
+
+
 def test_polygon_gap():
     sq = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
     assert RJ.polygon_gap_m(sq, [(x + 1.5, y) for x, y in sq]) == pytest.approx(0.5)
