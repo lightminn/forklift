@@ -21,7 +21,8 @@ def trial(**over):
     return t
 
 
-KW = {"blades": BLADES, "top_m": TOP, "lift_height_m": 0.010, "lift_tol_m": 0.005, "max_reach_m": 0.300}
+KW = {"blades": BLADES, "top_m": TOP, "lift_height_m": 0.010, "lift_tol_m": 0.005, "max_reach_m": 0.300,
+      "required_line_m": 0.310, "forward_limit_m": 0.346}
 
 
 def test_common_clearance_verified_depth_and_reference_shift():
@@ -262,3 +263,32 @@ def test_one_blade_moved_out_grows_by_that_blade_alone():
     t = trial(fork={"y_m": [0.094, -0.095], "width_m": [0.040, 0.040], "top_m": TOP})
     r = ft.judge(ft.parse(t), **KW)
     assert r.fork_growth_m == pytest.approx(0.001) and "fork_changed" not in r.not_ready
+
+
+@pytest.mark.parametrize("over,code", [({"required_line_m": 0.313}, "depth_line_short"),
+                                       ({"forward_limit_m": 0.311}, "depth_line_unreachable"),
+                                       ({"required_line_m": None}, "depth_line_unknown"),
+                                       ({"forward_limit_m": None}, "depth_line_unknown")])
+def test_the_shared_judgement_holds_the_trial_line_to_todays_line_and_the_forward_limit(over, code):
+    """Codex P8a-2b round 3 P2-1: P5b asks lateral_fits alone, so the trial line checks belong in judge -- a 312 mm
+    trial is short of a 313 mm line today, and cannot have been drawn past a 311 mm forward limit."""
+    r = ft.judge(ft.parse(trial()), **{**KW, **over})
+    assert code in r.not_ready and not ft.lateral_fits(r, offset_m=0.0, yaw_deg=0.0, budget_m=0.0)
+
+
+def test_the_blade_height_in_use_is_held_to_the_trials_real_height():
+    """Codex P8a-2b round 3 P2-3: trial top 52.5 mm lifted 3 mm (55.5 mm), now top 51.6 mm at 0 (51.6 mm): each
+    difference alone passes (0.9 mm, 3 mm), the real height is 3.9 mm lower than the 3 mm tolerance."""
+    t = trial(lift_height_m=0.003, fork={"y_m": [0.095, -0.095], "width_m": [0.040, 0.040], "top_m": 0.0525})
+    r = ft.judge(ft.parse(t), **{**KW, "top_m": 0.0516, "lift_height_m": 0.0, "lift_tol_m": 0.003})
+    assert "lift_height" in r.not_ready
+    ok = ft.judge(ft.parse(t), **{**KW, "top_m": 0.0525, "lift_height_m": 0.003, "lift_tol_m": 0.003})
+    assert "lift_height" not in ok.not_ready
+
+
+def test_overlapping_blades_in_the_trial_file_are_refused_on_reading():
+    """P3: the parser names the file's fork entry rather than leaving judge's ValueError."""
+    t = trial(fork={"y_m": [0.010, -0.010], "width_m": [0.040, 0.040], "top_m": TOP})
+    with pytest.raises(ft.ForkTrialRefused) as e:
+        ft.parse(t)
+    assert e.value.code == "trial_invalid:fork"

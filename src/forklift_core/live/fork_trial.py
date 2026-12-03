@@ -110,8 +110,7 @@ def parse(raw) -> ForkTrial:
         if not isinstance(fork, dict) or set(fork) != {"y_m", "width_m", "top_m"}:
             raise ValueError(fork)
         ys, ws, top = _list(fork["y_m"], 2), _list(fork["width_m"], 2, positive=True), _num(fork["top_m"], positive=True)
-        if not ys[0] > ys[1]:
-            raise ValueError("left blade first")
+        checked_blades(list(zip(ys, ws, strict=True)))  # the left blade first, the two apart (round 3 P3)
     except ValueError as e:
         raise ForkTrialRefused("trial_invalid:fork", repr(e.args[0])) from None
     faces = raw["faces"]
@@ -209,14 +208,20 @@ def _opt(name: str, v, *, nonneg: bool = False) -> float | None:
 
 
 def judge(trial: ForkTrial, *, blades, top_m: float | None, lift_height_m: float | None, lift_tol_m: float | None,
-          max_reach_m: float | None) -> FitResult:
+          max_reach_m: float | None, required_line_m: float | None, forward_limit_m: float | None) -> FitResult:
     """The trial against the configuration in use now: ``blades`` / ``top_m`` (fork configuration; None = not
     measured, ``fork_unknown``), the operating entry ``lift_height_m`` with its tolerance (either None:
-    ``lift_height_unknown``), and the operating ``max_reach_m`` (None: ``depth_unknown``). A value given that is not a
-    finite number (or a negative tolerance or reach) is a caller error (``ValueError``), never a pass."""
+    ``lift_height_unknown``), and the operating ``max_reach_m`` (None: ``depth_unknown``). The trial's recorded line
+    is held to the line today's prior bounds draw (``required_line_m``: shorter is ``depth_line_short``) and to the
+    forward limit (``forward_limit_m``: past it, ``depth_line_unreachable``); either None is ``depth_line_unknown``
+    -- P5b asks ``lateral_fits`` alone, so these belong here (Codex round 3 P2-1). The trial's lift height is held
+    by the blades' real height (top + lift) when the fork configuration is known (round 3 P2-3). A value given that
+    is not a finite number (or a negative tolerance or reach) is a caller error (``ValueError``), never a pass."""
     lift_height_m = _opt("lift_height_m", lift_height_m)
     lift_tol_m = _opt("lift_tol_m", lift_tol_m, nonneg=True)
     max_reach_m = _opt("max_reach_m", max_reach_m, nonneg=True)
+    required_line_m = _opt("required_line_m", required_line_m, nonneg=True)
+    forward_limit_m = _opt("forward_limit_m", forward_limit_m, nonneg=True)
     if top_m is not None:
         top_m = _num(top_m, positive=True)
     if blades is not None:
@@ -255,10 +260,21 @@ def judge(trial: ForkTrial, *, blades, top_m: float | None, lift_height_m: float
         not_ready.append("depth_unknown")
     elif usable is not None and max_reach_m > usable + 1e-12:
         not_ready.append("depth_short")
+    if required_line_m is None or forward_limit_m is None:
+        not_ready.append("depth_line_unknown")
+    else:
+        if trial.depth_line_m < required_line_m - 1e-9:
+            not_ready.append("depth_line_short")
+        if trial.depth_line_m > forward_limit_m + 1e-9:
+            not_ready.append("depth_line_unreachable")
     if lift_tol_m is None or lift_height_m is None:
         not_ready.append("lift_height_unknown")
-    elif abs(trial.lift_height_m - lift_height_m) > lift_tol_m + 1e-12:
-        not_ready.append("lift_height")
+    else:
+        # the blades' real height: a top change and a lift change that each pass may add up (round 3 P2-3)
+        now = lift_height_m + (0.0 if top_m is None else top_m)
+        then = trial.lift_height_m + (0.0 if top_m is None else trial.top_m)
+        if abs(now - then) > lift_tol_m + 1e-12:
+            not_ready.append("lift_height")
     return FitResult(trial.pallet_id, m, d_c, m_eff, usable, trial.depth_line_m, sha, not_ready, growth)
 
 

@@ -503,7 +503,8 @@ def test_the_reported_tolerance_passes_the_operating_check_it_came_from():
     tol = out["budget"]["place_lateral_tol_m"]
     from forklift_core.live import fork_trial as ft
 
-    fit = ft.judge(ft.parse(t), blades=BLADES, top_m=TOP, lift_height_m=0.0, lift_tol_m=0.003, max_reach_m=0.2)
+    fit = ft.judge(ft.parse(t), blades=BLADES, top_m=TOP, lift_height_m=0.0, lift_tol_m=0.003, max_reach_m=0.2,
+                   required_line_m=0.221, forward_limit_m=0.3)
     assert ft.lateral_fits(fit, offset_m=tol, yaw_deg=ERR["heading_deg"] + 2.0,
                            budget_m=ERR["slam_lateral_m"] + ERR["tracking_lateral_m"])
 
@@ -535,13 +536,17 @@ def test_the_yawed_axle_carries_the_blade_tips_shallower_before_the_lift():
     swing = corner * math.sin(math.radians(3.0))
     stop = 0.180 - 0.150 - swing - 0.0016  # leaves 1.6 mm above the lift minimum without the axle term
     out = B.build(measured(), errors={**errors, "stop_m": stop}, place_yaw_deg=0.0, place_along_m=0.0,
-                  axle_to_tip=1.29, **OP)
+                  axle_to_tip=1.29, stop_reference="rear_axle", **OP)
     lon = out["longitudinal"]
     assert lon["axle_yaw_shortening_m"] == pytest.approx(1.29 * (1 - math.cos(math.radians(3.0))), abs=1e-6)
     assert lon["feasible"] is False and lon["reason"] == "short_of_lift_minimum"
     near = B.build(measured(), errors={**errors, "stop_m": stop}, place_yaw_deg=0.0, place_along_m=0.0,
-                   axle_to_tip=0.0, **OP)["longitudinal"]
+                   axle_to_tip=0.0, stop_reference="rear_axle", **OP)["longitudinal"]
     assert near["feasible"] is True
+    # row 12b measures the stop at the blade tips (external reference): the yaw's pull-back is already in it
+    tip = B.build(measured(), errors={**errors, "stop_m": stop}, place_yaw_deg=0.0, place_along_m=0.0,
+                  axle_to_tip=1.29, **OP)["longitudinal"]
+    assert tip["stop_reference"] == "fork_tip" and tip["axle_yaw_shortening_m"] == 0.0 and tip["feasible"] is True
 
 
 def test_a_trial_drawn_shorter_than_todays_line_is_not_ready():

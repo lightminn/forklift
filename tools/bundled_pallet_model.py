@@ -320,14 +320,18 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
           carriage_limit: float | None = None, blade_top_m: float | None = None,
           place_along_m: float | None = None, lift_height_m: float | None = None, lift_tol_m: float | None = None,
           along_prior_m: float | None = None, yaw_prior_deg: float | None = None,
-          axle_to_tip: float | None = None) -> dict:
+          axle_to_tip: float | None = None, stop_reference: str = "fork_tip") -> dict:
     """Everything the module docstring lists, from the raw measurement mapping. Pure apart from reading the chassis
     model when ``carriage_limit`` is not given. ``blades``: the measured [(left y_m, width_m), (right y_m, width_m)]
     in base_link (y left, the truck centre line on the pallet's), from the fork configuration; without them the
     entry face's leg spacing is assumed, symmetric, and labelled so. ``lift_height_m`` / ``lift_tol_m``: the
     operating entry lift and its tolerance the trial's lift height is held against; ``along_prior_m`` /
     ``yaw_prior_deg``: the prior bounds the depth line is drawn from; ``axle_to_tip``: the rear axle to blade tip
-    distance (read from the chassis model when not given)."""
+    distance (read from the chassis model when not given); ``stop_reference``: where ``stop_m`` was measured --
+    ``fork_tip`` (row 12b's external reference at the blade tips, the yaw's pull-back already in it) or
+    ``rear_axle`` (then the tips come back by L (1 - cos yaw) more)."""
+    if stop_reference not in ("fork_tip", "rear_axle"):
+        raise ValueError("stop_reference must be 'fork_tip' or 'rear_axle'")
     if entry_face not in ("42", "30"):
         raise ValueError("entry_face must be '42' or '30'")
     m = validate(raw)
@@ -406,11 +410,13 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         # a pose yawed about the rear axle also brings tips that far ahead back by L (1 - cos yaw) (Codex round 2
         # P2-1); only the shallow side takes it -- the forward limit is the more conservative without it
         axle_l = axle_to_tip_m() if axle_to_tip is None else _nonneg("axle_to_tip", axle_to_tip)
-        shorten = axle_l * (1.0 - math.cos(math.radians(yaw_meas)))
+        # counted once: a stop measured at the tips already holds it (Codex round 3 P2-2)
+        shorten = 0.0 if stop_reference == "fork_tip" else axle_l * (1.0 - math.cos(math.radians(yaw_meas)))
         short, past = (insertion - err - swing - shorten) - min_lift, max_forward - (insertion + err + swing)
         margin = min(short, past)
         longitudinal.update(error_m=round(err, 6), yaw_swing_m=round(swing, 6),
                             axle_yaw_shortening_m=round(shorten, 6), axle_to_tip_m=axle_l,
+                            stop_reference=stop_reference,
                             stop_margin_m=round(margin, 6))
         if short < -1e-9:
             longitudinal.update(feasible=False, reason="short_of_lift_minimum")
@@ -469,7 +475,9 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     if trial is not None and entry_face == "42":
         fit = ft.judge(trial, blades=blades if blades_prov == "measured" else None,
                        top_m=blade_top if top_prov == "measured" else None, lift_height_m=lift_height_m,
-                       lift_tol_m=lift_tol_m, max_reach_m=op_reach)
+                       lift_tol_m=lift_tol_m, max_reach_m=op_reach,
+                       required_line_m=None if depth_line["depth_line_mm"] is None else depth_line["depth_line_mm"] / 1000.0,
+                       forward_limit_m=max_forward)
 
     def r6(v):
         return None if v is None else round(v, 6)
@@ -536,12 +544,6 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         not_ready.append("longitudinal " + longitudinal["reason"])
     if fit is not None:
         not_ready += [f"fork_trial {r}" for r in fit.not_ready]
-        # the line the trial was drawn to is held against today's: shorter than the priors now ask for, or past
-        # what the blades can reach in this pallet, and the trial does not verify the depth (Codex round 2 P2-2)
-        if depth_line["depth_line_mm"] is not None and trial.depth_line_m * 1000.0 < depth_line["depth_line_mm"] - 1e-6:
-            not_ready.append("fork_trial depth_line_short")
-        if trial.depth_line_m > max_forward + 1e-9:
-            not_ready.append("fork_trial depth_line_unreachable")
     if depth_line.get("missing"):
         not_ready.append("depth_line missing " + ", ".join(depth_line["missing"]))
     if depth_line["unreachable"]:
@@ -570,6 +572,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tracking-lateral-m", type=float)
     ap.add_argument("--heading-deg", type=float)
     ap.add_argument("--stop-error-m", type=float, help="the stop error along the insertion (row 12b)")
+    ap.add_argument("--stop-reference", choices=("fork_tip", "rear_axle"), default="fork_tip",
+                    help="where the stop error was measured (row 12b: at the blade tips)")
     ap.add_argument("--slam-along-m", type=float, help="the SLAM error along the insertion (row 12b)")
     ap.add_argument("--place-along-m", type=float, help="the tape placement tolerance along the insertion")
     ap.add_argument("--blade-top-m", type=float, help="the measured blade top above the floor (fork configuration)")
@@ -592,7 +596,7 @@ def main(argv: list[str] | None = None) -> int:
                    errors={k: v for k, v in errors.items() if v is not None}, place_yaw_deg=a.place_yaw_deg,
                    blades=blades, blade_top_m=a.blade_top_m, place_along_m=a.place_along_m,
                    lift_height_m=a.lift_height_m, lift_tol_m=a.lift_tol_m, along_prior_m=a.along_error_prior_m,
-                   yaw_prior_deg=a.yaw_prior_deg)
+                   yaw_prior_deg=a.yaw_prior_deg, stop_reference=a.stop_reference)
     text = json.dumps(result, indent=1, ensure_ascii=False)
     print(text)
     if a.json:
