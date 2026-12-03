@@ -671,7 +671,7 @@ def test_the_lateral_budget_carries_the_measured_point_to_the_front_face_plane()
               "slam_along_m": 0.0}
     axle = B.build(measured(fork_trial=_trial_with_m(14.0)), errors=errors, place_yaw_deg=0.0, place_along_m=0.0,
                    axle_to_tip=1.29, error_reference="rear_axle", **OP)["budget"]
-    assert axle["terms_m"]["to_face_m"] == pytest.approx(1.39 * math.tan(math.radians(1.0)), abs=1e-6)
+    assert axle["terms_m"]["to_face_m"] == pytest.approx(1.398 * math.tan(math.radians(1.0)), abs=1e-6)
     assert axle["feasible"] is False
     tip = B.build(measured(fork_trial=_trial_with_m(14.0)), errors={**errors, "heading_deg": 2.0},
                   place_yaw_deg=0.0, place_along_m=0.0, **OP)["budget"]
@@ -702,7 +702,8 @@ def test_the_distance_to_the_front_face_takes_the_error_along_the_insertion():
                    axle_to_tip=1.29, error_reference="rear_axle", **OP)["budget"]
     # the axle starts the insertion 1.29 + 0.10 m (the approach gap) behind the face and the gate holds on every
     # insertion send from there (round 8 P2): the farther of that and the stop's 1.13 m
-    assert axle["terms_m"]["to_face_m"] == pytest.approx((1.29 + 0.10) * math.tan(math.radians(3.0)), abs=1e-6)
+    assert axle["terms_m"]["to_face_m"] == pytest.approx((1.29 + 0.10 + 0.008) * math.tan(math.radians(3.0)),
+                                                          abs=1e-6)
 
 
 def test_the_distance_to_the_front_face_covers_the_whole_gated_insertion():
@@ -714,11 +715,36 @@ def test_the_distance_to_the_front_face_covers_the_whole_gated_insertion():
     out = B.build(measured(fork_trial=_trial_with_m(14.0)), errors=errors, place_yaw_deg=0.0, place_along_m=0.0,
                   axle_to_tip=1.29, error_reference="rear_axle", **OP)
     b = out["budget"]
-    assert b["to_face_distance_m"] == pytest.approx(1.39)
+    assert b["to_face_distance_m"] == pytest.approx(1.398)
     assert b["feasible"] is False
     # tips: the farther of the stop inside the face and a start gap in front of it (given here larger than 180 mm)
     tip = B.build(measured(fork_trial=_trial_with_m(14.0)), errors=errors, place_yaw_deg=0.0, place_along_m=0.0,
                   approach_gap=0.30, **OP)["budget"]
-    assert tip["to_face_distance_m"] == pytest.approx(0.30)
+    assert tip["to_face_distance_m"] == pytest.approx(0.308)
     with pytest.raises(ValueError):
         B.build(measured(), approach_gap=-0.1)
+
+
+def test_the_insertion_start_takes_the_approach_arrival_tolerance():
+    """Codex P8a-2b round 9 P2: the approach tracker counts a pose 8 mm short as arrived and the mission inserts from
+    there, so the axle may start 1.398 m behind the face. At 0.5 deg an m_eff of 14.1 mm holds the nominal 1.39 m
+    (14.08 mm) but not the 1.398 m start (14.15 mm)."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.5, "stop_m": 0.0,
+              "slam_along_m": 0.0}
+    kw = dict(errors=errors, place_yaw_deg=0.0, place_along_m=0.0, axle_to_tip=1.29, error_reference="rear_axle",
+              **OP)
+    out = B.build(measured(fork_trial=_trial_with_m(16.1)), **kw)
+    assert out["lateral"]["clearance_per_side_m"] == pytest.approx(0.0141)
+    assert out["budget"]["feasible"] is False
+    assert B.build(measured(fork_trial=_trial_with_m(16.1)), approach_arrive=0.0, **kw)["budget"]["feasible"] is True
+    with pytest.raises(ValueError):
+        B.build(measured(), approach_arrive=-0.001)
+
+
+def test_the_arrival_tolerance_is_the_mission_cores_tracker_tolerance():
+    """APPROACH_ARRIVE_M copies the mission core's non-observe tracker tolerance; a change there must show here."""
+    import forklift_core.mission.core as core
+
+    with open(core.__file__, encoding="utf-8") as f:
+        src = f.read()
+    assert f'0.03 if name == "observe" else {B.APPROACH_ARRIVE_M}' in " ".join(src.split())

@@ -261,6 +261,12 @@ def axle_to_tip_m(urdf: Path = CHASSIS_URDF) -> float:
     return float(_insertion_geometry().read_chassis_reference_m(urdf)[0])
 
 
+# the approach tracker's arrival tolerance: the mission core builds every non-observe tracker with
+# position_tolerance_m 0.008 (mission/core.py, the tracker settings) and inserts from the pose it counts as arrived,
+# so the insertion may start that much short of the approach pose (Codex P8a-2b round 9 P2)
+APPROACH_ARRIVE_M = 0.008
+
+
 def approach_gap_m() -> float:
     """The tip's standoff before the face where the insertion straight starts (the mission geometry's default,
     ``SyntheticMissionGeometry.approach_gap_m``)."""
@@ -330,7 +336,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
           place_along_m: float | None = None, lift_height_m: float | None = None, lift_tol_m: float | None = None,
           along_prior_m: float | None = None, yaw_prior_deg: float | None = None,
           axle_to_tip: float | None = None, error_reference: str = "fork_tip",
-          approach_gap: float | None = None) -> dict:
+          approach_gap: float | None = None, approach_arrive: float = APPROACH_ARRIVE_M) -> dict:
     """Everything the module docstring lists, from the raw measurement mapping. Pure apart from reading the chassis
     model when ``carriage_limit`` is not given. ``blades``: the measured [(left y_m, width_m), (right y_m, width_m)]
     in base_link (y left, the truck centre line on the pallet's), from the fork configuration; without them the
@@ -338,7 +344,8 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     operating entry lift and its tolerance the trial's lift height is held against; ``along_prior_m`` /
     ``yaw_prior_deg``: the prior bounds the depth line is drawn from; ``axle_to_tip``: the rear axle to blade tip
     distance (read from the chassis model when not given); ``approach_gap``: the tips' standoff before the face where
-    the insertion straight starts (the mission geometry's default when not given); ``error_reference``: where ``stop_m`` and
+    the insertion straight starts (the mission geometry's default when not given); ``approach_arrive``: how far
+    short of the approach pose the tracker counts as arrived (``APPROACH_ARRIVE_M``); ``error_reference``: where ``stop_m`` and
     ``tracking_lateral_m`` were measured -- ``fork_tip`` (row 12b's external reference at the truck centre line's
     point on the tip plane, on the real SLAM: the yaw's pull-back and the SLAM's own errors already in them, so
     ``slam_along_m`` / ``slam_lateral_m`` are not added again) or ``rear_axle`` (residuals: the SLAM errors are
@@ -424,7 +431,9 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     lat_bound = (max(face_gap["clearance_per_side_m"], 0.0) if pre_fit is None or pre_fit.m_eff_m is None
                  else max(pre_fit.m_eff_m, 0.0))
     axle_l = axle_to_tip_m() if axle_to_tip is None else _nonneg("axle_to_tip", axle_to_tip)
-    gap0 = approach_gap_m() if approach_gap is None else _nonneg("approach_gap", approach_gap)
+    # the insertion's start: the approach gap and the approach tracker's arrival tolerance short of it (round 9 P2)
+    gap0 = ((approach_gap_m() if approach_gap is None else _nonneg("approach_gap", approach_gap))
+            + _nonneg("approach_arrive", approach_arrive))
     longitudinal = {"target_m": round(insertion, 6), "min_before_lift_m": round(min_lift, 6),
                     "min_before_lift_basis": "depth/2 proxy, provisional", "max_forward_m": round(max_forward, 6),
                     "stop_m": stop, "slam_along_m": errors.get("slam_along_m"), "place_along_m": place_along_m}
