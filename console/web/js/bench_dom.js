@@ -126,7 +126,7 @@ function buildPage() {
         el("div", { class: "hint", id: "bn-sign-hint", hidden: true, text: T.countSignHint }),
         el("details", { id: "bn-adv" }, el("summary", { text: T.advanced }),
           el("div", { class: "bn-row", id: "bn-home-judge", hidden: true },
-            num("bn-home-still-s", T.home.stillS, "0.05"), num("bn-home-still-counts", T.home.stillCounts, "1"),
+            num("bn-home-still-s", T.home.stillS, "0.05"), num("bn-home-slow-ratio", T.home.slowRatio, "0.05"),
             num("bn-home-bottom-a", T.home.bottomA, "0.05")),
           el("div", { class: "bn-row", id: "bn-speed-gains", hidden: true },
             num("bn-speed-kp", T.speed.kp, "0.001"), num("bn-speed-ki", T.speed.ki, "0.001")),
@@ -198,7 +198,7 @@ function form(m) {
     tsd: v("bn-tsd"), ocp: v("bn-ocp"), slew: v("bn-slew"), memo: v("bn-memo"),
     home_down_sign: v("bn-home-down-sign"), home_cap: v("bn-home-cap"), home_ilim: v("bn-home-ilim"),
     home_rps: v("bn-home-rps"), home_backoff_turns: v("bn-home-backoff"), home_still_s: v("bn-home-still-s"),
-    home_still_counts: v("bn-home-still-counts"), home_bottom_a: v("bn-home-bottom-a"),
+    home_slow_ratio: v("bn-home-slow-ratio"), home_bottom_a: v("bn-home-bottom-a"),
     speed_rps: v("bn-speed-rps"), speed_cap: v("bn-speed-cap"), speed_kp: v("bn-speed-kp"), speed_ki: v("bn-speed-ki"),
     units: m?.session?.welcome?.bench_units ?? null, // the wheels' MT units (shown only; the back end reads its own)
   };
@@ -313,7 +313,7 @@ export function syncBench(m, { showView, pressStop, rejectText, requestLease }) 
     mounted.timeKey = `${axis0}:${timeSlot(runKind(form(m)))}`;
     for (const [id, key] of [["bn-home-down-sign", "down_sign"], ["bn-home-cap", "cap"], ["bn-home-ilim", "ilim"],
       ["bn-home-rps", "rps"], ["bn-home-backoff", "backoff_turns"], ["bn-home-still-s", "still_s"],
-      ["bn-home-still-counts", "still_counts"], ["bn-home-bottom-a", "bottom_a"]]) {
+      ["bn-home-slow-ratio", "slow_ratio"], ["bn-home-bottom-a", "bottom_a"]]) {
       document.getElementById(id).value = HOME_DEFAULTS[key];
     }
     document.getElementById("bn-speed-cap").value = SPEED_DEFAULTS.cap;

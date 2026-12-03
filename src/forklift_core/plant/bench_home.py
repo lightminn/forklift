@@ -8,12 +8,22 @@ zero COMMISSION in between, which would end the run (contract 8.3; Codex home de
 down to the run's end zero. The origin is the count the lift rests at after the run (the console's rest position),
 never the pressed bottom.
 
-Bottom (Codex home design P1-2): over at least ``still_s`` of consecutive valid samples, the count moved no more than
-``still_counts`` and the lift's mean current was at ``bottom_a`` or more. A slow creep is not a bottom (its count
-moves), nor is a duty too low to draw current. A lift that stands still from the start at this cap reads the same as
-one already at the bottom: the result gives the travel before the bottom (0: never moved) so the operator tells them
-apart. Every value is a starting proposal (lead: provisional, set after the user's measurements; the lift motor's
-stall current at the cap is not measured yet, so ``bottom_a`` starts low) and a field on the screen.
+Bottom (lead 2026-12-03, from the user: the lift's bottom is plastic -- it does not stop dead but meets a growing
+resistance, and the count goes on moving a little at the bottom): over at least ``still_s`` of consecutive valid
+samples, the lift's down speed (the count's change over the window) is below ``slow_ratio`` of its free speed, and the
+lift's mean current is at ``bottom_a`` or more or the board's current limit held at least half the window's pairs.
+The free speed is this run's own: the fastest down speed over a ``still_s`` window seen before, floored at
+FREE_FLOOR of the asked speed (a lift that starts at the bottom has no free descent to measure). A creep slower than
+the ratio with the current up is a bottom; a duty too low to draw current is not; a hand slowing the lift to under the
+ratio with the current up is read as a bottom too (the rule cannot tell a hand from the plastic -- run it with
+nothing held). A lift that stands still from the start at this cap reads the same as one already at the bottom: the
+result gives the travel before the bottom (0: never moved) so the operator tells them apart. Every value is a
+starting proposal (lead: provisional, set after the user's measurements; the lift motor's stall current at the cap is
+not measured yet, so ``bottom_a`` starts low) and a field on the screen.
+
+The origin is the rest count after the back-off from the count at the judgement: how far the plastic was pressed at
+the judgement moves the origin by as much (the back-off is counted from there), nothing more; judging at the first
+slowing rather than at a full stall keeps that press small.
 
 Directions: ``down_sign`` is the duty sign that lowers the lift (not yet measured on H: a field, kept visible);
 ``count_sign`` the count's sign for a positive duty. The protections stay the bench's own: STOP, link, overcurrent,
@@ -38,7 +48,9 @@ RPS_DEFAULT = 2.0  # motor shaft rev/s, down and back
 SECONDS_DEFAULT = 10.0
 STILL_S_DEFAULT = 0.3
 BACKOFF_TURNS_DEFAULT = 0.5  # 2048 counts
-STILL_COUNTS_DEFAULT = 8  # at most this many counts over still_s: standing (0.0065 rev/s at 0.3 s; the KTH's own +-1)
+SLOW_RATIO_DEFAULT = 0.2  # the down speed over still_s below this share of the free speed: slowed by the bottom
+FREE_FLOOR = 0.25  # the free speed is at least this share of the asked speed (a start already at the bottom)
+LIMITED_SHARE = 0.5  # the board's current limit on at least this share of the window's pairs stands for the current
 BOTTOM_A_DEFAULT = 0.3  # A: the lift's mean current over the still window at the bottom, at least (not measured)
 GAP_S = 0.05  # two samples further apart than this (board time) break the stand-still window
 CAP_MAX = 0.3
@@ -58,7 +70,7 @@ class HomeSettings:
     ilim_a: float = ILIM_DEFAULT_A
     rps: float = RPS_DEFAULT
     still_s: float = STILL_S_DEFAULT
-    still_counts: int = STILL_COUNTS_DEFAULT
+    slow_ratio: float = SLOW_RATIO_DEFAULT
     backoff_turns: float = BACKOFF_TURNS_DEFAULT
     bottom_a: float = BOTTOM_A_DEFAULT
     kp: float = bsp.KP_DEFAULT
@@ -75,8 +87,8 @@ class HomeSettings:
             raise ValueError("rps: 0.05 to 50 rev/s")
         if not 0.05 <= self.still_s <= 5.0:
             raise ValueError("still_s: 0.05 to 5 s")
-        if not 0 <= self.still_counts <= CPR:
-            raise ValueError(f"still_counts: 0 to {CPR}")
+        if not 0.01 <= self.slow_ratio <= 0.9:
+            raise ValueError("slow_ratio: 0.01 to 0.9")
         if not 1 / CPR <= self.backoff_turns <= BACKOFF_TURNS_MAX:
             raise ValueError(f"backoff_turns: one count to {BACKOFF_TURNS_MAX:g} turns")
         if not (0.0 <= self.kp <= bsp.KP_MAX and 0.0 <= self.ki <= bsp.KI_MAX):
@@ -90,7 +102,7 @@ class HomeSettings:
 
     def record(self) -> dict:
         return {"down_sign": self.down_sign, "count_sign": self.count_sign, "cap": self.cap, "ilim_a": self.ilim_a,
-                "rps": self.rps, "still_s": self.still_s, "still_counts": self.still_counts,
+                "rps": self.rps, "still_s": self.still_s, "slow_ratio": self.slow_ratio,
                 "backoff_turns": self.backoff_turns, "backoff_counts": self.backoff_counts,
                 "bottom_a": self.bottom_a, "kp": self.kp, "ki": self.ki}
 
@@ -115,14 +127,17 @@ class HomeController:
     start_count: int | None = None  # the first valid count of the run
     start_t: float | None = None  # its board time
     wrong_direction: bool = False  # the start's direction watch fired
-    bottom_window_a: float | None = None  # the still window's mean current at the judgement
+    bottom_window_a: float | None = None  # the window's mean current at the judgement
+    free_cps: float | None = None  # the fastest down speed over a still_s window before the bottom (counts/s)
+    bottom_free_cps: float | None = None  # the free speed the judgement compared with (floored), counts/s
+    bottom_ratio: float | None = None  # the window's down speed over it at the judgement
     limited: bool = False  # the board's current limit held the output on the newest pair (BENCH_STATE bit 6)
     limit: float | None = None  # the duty the board gave then
     # the run axis's duty in this arming's newest STATE (e4; the core's taken command): the turn-round and the end wait
     # until the board shows the smallest step on the old side, not only until it was queued (Codex home r1 P2-1)
     board_duty_e4: int | None = None
     count_invalid: bool = False  # the newest pair carried no usable count: the output is held (Codex home r1 P2-3)
-    _window: list = field(default_factory=list)  # (t_s, count, current_a) of consecutive valid samples
+    _window: list = field(default_factory=list)  # (t_s, count, current_a, limited) of consecutive valid samples
     _t0: float | None = None
     ctl: bsp.SpeedController = field(init=False)
     _out_dir: int = field(init=False)  # the side the last duty stood on
@@ -136,9 +151,10 @@ class HomeController:
                                    count_sign=self.s.count_sign)
 
     def sample(self, t_us: int, count: int | None, current_a: float, rx_s: float | None = None,
-               raw_zero: bool = False) -> None:
+               raw_zero: bool = False, limited: bool = False) -> None:
         """One driving pair of this run: the board time, the KTH cumulative count (None when not VALID or unclean),
-        the lift's current, and whether the pair's raw frame was 0x0000. A 0x0000 frame is counted by the board
+        the lift's current, whether the pair's raw frame was 0x0000, and whether the board's current limit held the
+        output in it (BENCH_STATE bit 6, this run's). A 0x0000 frame is counted by the board
         under the bench's default kth_zero bypass, and a MISO stuck low reads as a count standing still (Codex home
         r1 P1-1): such a pair is no evidence -- the output is held, the bottom's window starts again, the back-off is
         not judged on it. On the way down it does not break the count's continuity (the bottom and the back-off are
@@ -165,9 +181,12 @@ class HomeController:
             self.wrong_direction = True
         if self._window and t - self._window[-1][0] > GAP_S:
             self._window = []
-        self._window.append((t, int(count), a))
+        self._window.append((t, int(count), a, bool(limited)))
         while len(self._window) > 2 and self._window[-1][0] - self._window[1][0] >= self.s.still_s:
             self._window.pop(0)  # keep the shortest stretch at least still_s long
+        v = self._window_speed()
+        if self.phase == "down" and v is not None and (self.free_cps is None or v > self.free_cps):
+            self.free_cps = v  # the free descent: the fastest window so far
 
     def watch(self, t_us: int, usable: bool) -> None:
         """The origin's continuity watch, on every pair of the arming on the lift's KTH (driving, braking, resting):
@@ -199,14 +218,24 @@ class HomeController:
         """The turn-round allowed and the board not yet showing the new side's smallest step."""
         return self._side_pending
 
-    def _at_bottom(self) -> bool:
+    def _window_speed(self) -> float | None:
+        """The down speed over the window (counts/s, positive going down), once it spans still_s."""
         w = self._window
         if len(w) < 2 or w[-1][0] - w[0][0] < self.s.still_s:
+            return None
+        down = self.s.down_sign * self.s.count_sign  # the count's sign going down
+        return down * bsp.counts_diff(w[-1][1], w[0][1]) / (w[-1][0] - w[0][0])
+
+    def _at_bottom(self) -> bool:
+        v = self._window_speed()
+        if v is None:
             return False
-        moved = max(abs(bsp.counts_diff(c, w[0][1])) for _t, c, _a in w)
-        mean_a = sum(a for _t, _c, a in w) / len(w)
-        if moved <= self.s.still_counts and mean_a >= self.s.bottom_a:
-            self.bottom_window_a = mean_a
+        w = self._window
+        ref = max(self.free_cps or 0.0, FREE_FLOOR * self.s.rps * CPR)
+        mean_a = sum(x[2] for x in w) / len(w)
+        held = sum(1 for x in w if x[3]) >= LIMITED_SHARE * len(w)
+        if v < self.s.slow_ratio * ref and (mean_a >= self.s.bottom_a or held):
+            self.bottom_window_a, self.bottom_free_cps, self.bottom_ratio = mean_a, ref, v / ref
             return True
         return False
 
@@ -242,7 +271,8 @@ class HomeController:
         if self._t0 is None:
             self._t0 = now_s
         self.ctl.limited, self.ctl.limit = self.limited, self.limit
-        if self.phase == "down" and feedback_ok and self._at_bottom():
+        # not in the run's end ramp: the lift slowing there is the ramp's own doing, and no back-off would fit
+        if self.phase == "down" and feedback_ok and self.ctl.ramp_from_s is None and self._at_bottom():
             self.phase = "turn"
             self.bottom_s = now_s - self._t0
             self.bottom_count = self.count
@@ -311,6 +341,11 @@ class HomeController:
         travel = (None if not found or self.start_count is None
                   else down * bsp.counts_diff(self.bottom_count, self.start_count))
         return {"outcome": outcome, "bottom_found": found, "travel_counts": travel,
+                # the free speed before the bottom (measured; None if never a full window) and the one the judgement
+                # used (floored), motor rev/s, and the window's speed over it then (lead 2026-12-03)
+                "free_rps": None if self.free_cps is None else round(self.free_cps / CPR, 3),
+                "bottom_free_rps": None if self.bottom_free_cps is None else round(self.bottom_free_cps / CPR, 3),
+                "bottom_speed_ratio": None if self.bottom_ratio is None else round(self.bottom_ratio, 3),
                 "bottom_window_a": None if self.bottom_window_a is None else round(self.bottom_window_a, 3),
                 "bottom_s": None if self.bottom_s is None else round(self.bottom_s, 3),
                 "bottom_count": self.bottom_count,

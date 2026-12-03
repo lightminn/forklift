@@ -916,6 +916,28 @@ def _homing_by_time(monkeypatch):
     return bh
 
 
+def test_a_homing_finds_a_plastic_bottom_that_slows_the_lift_without_stopping_it(rig):
+    """User 2026-12-03: the lift's plastic bottom does not stop it dead, the resistance grows and the count goes on
+    moving a little. The model's lift meets such a floor 25 counts down (softness 4 counts, the current rising toward
+    20 A per unit duty): the real judgement -- the speed under 20 % of this run's free descent with the current up --
+    finds it, and the back-off from the judged count gives the origin at the rest. The model's lift is slow (0.1 m/s
+    per unit duty, about 39 counts/s at the 0.06 cap), so the run asks the slowest speed with gains that reach the
+    cap at it, and a 40-count back-off."""
+    c, b, run_until = rig(*HOME_KTH, "--lift-soft-floor", "25:4:20")
+    rid = b.send("bench_run", axis="H", mode="home", seconds=6.0,
+                 home={"rps": 0.05, "backoff_turns": 40 / 4096, "bottom_a": 0.5, "kp": 1.0, "ki": 10.0},
+                 power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 12.0), b.replies
+    assert b.replies[rid]["t"] == "ack"
+    res = b.results[-1]
+    h = res["home"]
+    assert res["stop_reason"] == "end_zero" and h["outcome"] == "homed", (h, res.get("aborted"))
+    # the model's free descent (about 0.01 rev/s) is under a quarter of the asked 0.05: the floor stood for it
+    assert h["bottom_speed_ratio"] < 0.2 and h["free_rps"] is not None and h["bottom_window_a"] >= 0.5, h
+    assert h["travel_counts"] >= 25 and h["origin_count"] == res["rest"]["cumulative"], (h, res["rest"])
+    assert h["backoff_counts"] >= 40, h
+
+
 def test_a_stop_after_the_homings_back_off_gives_no_origin(rig, monkeypatch):
     """Codex home r1 P1-2: a STOP pressed while the homing ramps down after its back-off ends the run with the stop's
     zero and the lift settles -- that is no origin (ended_early), whatever the board's end reason."""

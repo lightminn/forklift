@@ -1,5 +1,7 @@
 """The lift homing's host loop (src/forklift_core/plant/bench_home.py) on a model lift: a motor with a floor."""
 
+import math
+
 import pytest
 
 from forklift_core.plant import bench_home as bh
@@ -9,11 +11,19 @@ WIRE: list = []  # the last run's wire commands (e4)
 
 
 def run(start=20_000, floor=0, seconds=10.0, k=100.0, stall_a_per_duty=40.0, run_a_per_duty=3.0, down_sign=-1,
-        count_sign=1, invalid=None, creep_rps=0.0, base=0, flip=False, zero=None, board_lag=0, **kw):
+        count_sign=1, invalid=None, creep_rps=0.0, base=0, flip=False, zero=None, board_lag=0, soft=None,
+        hand=None, board_ilim=False, info=None, **kw):
     """Motor shaft rev/s = k x duty (time constant 0.05 s), the count = count_sign x the shaft; down is ``down_sign``.
     The lift's travel (in count units on the down side) ends at ``floor``: there it stands (or creeps on at
     ``creep_rps``) and the current is stall_a_per_duty x |duty|. ``invalid``: (from_s, to_s) of samples without a
-    valid count. ``base`` is added to every count (a wrap test). STATEs and steps every 10 ms."""
+    valid count. ``base`` is added to every count (a wrap test). STATEs and steps every 10 ms.
+
+    ``soft``: the plastic bottom (user 2026-12-03) -- from ``floor`` on the lift meets a resistance growing with the
+    press x (counts past the floor): the shaft reaches only exp(-x / soft) of its free speed and the current rises
+    toward the stall's as 1 - exp(-x / soft); it slows toward 0, never to 0. ``hand``: (from_s, share) -- from
+    from_s a hand holds the lift to ``share`` of the asked speed, the current as at the floor (stall). ``board_ilim``:
+    the board's current limit -- an output whose current would pass ilim is cut to it and the pair flagged.
+    ``info`` gets the contact point and the deepest press."""
     s = bh.HomeSettings(down_sign=down_sign, count_sign=count_sign, **kw)
     frozen = {}
     WIRE.clear()
@@ -22,17 +32,44 @@ def run(start=20_000, floor=0, seconds=10.0, k=100.0, stall_a_per_duty=40.0, run
     pos, rps, duty, t = float(start), 0.0, 0.0, 0.0
     dt = 0.001
     duties = []
+    limited, press_max = False, 0.0
     while t < seconds and not h.finished and h.fault is None:
-        rps += (k * duty - rps) * dt / 0.05
-        pos += rps * dt * bh.CPR * count_sign
-        at_floor = down * (pos - floor) >= 0
-        pushing = at_floor and duty * down_sign > 0
-        if pushing:
-            floor += down * creep_rps * dt * bh.CPR  # a creep moves the floor on with it
-        if at_floor:
-            pos = float(floor)
-            rps = 0.0 if pushing else rps
-        i_a = abs(duty) * (stall_a_per_duty if pushing else run_a_per_duty)
+        out = duty
+        if board_ilim and soft is not None:
+            x = max(0.0, down * (pos - floor))
+            per = run_a_per_duty + (stall_a_per_duty - run_a_per_duty) * (1 - math.exp(-x / soft))
+            limited = abs(out) * per > s.ilim_a
+            if limited:
+                out = math.copysign(s.ilim_a / per, out)  # the board's limit: the output it lets through
+        if soft is not None:
+            x = max(0.0, down * (pos - floor))
+            # going down into the plastic: only exp(-x/soft) of the free speed; going up: free
+            g = math.exp(-x / soft) if out * down_sign > 0 else 1.0
+            rps += (k * out * g - rps) * dt / 0.05
+            pos += rps * dt * bh.CPR * count_sign
+            x = max(0.0, down * (pos - floor))
+            press_max = max(press_max, x)
+            pushing = x > 0 and out * down_sign > 0
+            i_a = abs(out) * (run_a_per_duty + (stall_a_per_duty - run_a_per_duty) * (1 - math.exp(-x / soft))
+                              if pushing else run_a_per_duty)
+        elif hand is not None and t >= hand[0]:
+            rps += (k * out - rps) * dt / 0.05
+            cap_rps = hand[1] * s.rps
+            if out * down_sign > 0 and abs(rps) > cap_rps:
+                rps = math.copysign(cap_rps, rps)  # the hand lets it go no faster
+            pos += rps * dt * bh.CPR * count_sign
+            i_a = abs(out) * stall_a_per_duty
+        else:
+            rps += (k * out - rps) * dt / 0.05
+            pos += rps * dt * bh.CPR * count_sign
+            at_floor = down * (pos - floor) >= 0
+            pushing = at_floor and duty * down_sign > 0
+            if pushing:
+                floor += down * creep_rps * dt * bh.CPR  # a creep moves the floor on with it
+            if at_floor:
+                pos = float(floor)
+                rps = 0.0 if pushing else rps
+            i_a = abs(duty) * (stall_a_per_duty if pushing else run_a_per_duty)
         t += dt
         if round(t * 1000) % 10 == 0:
             ok = invalid is None or not (invalid[0] <= t < invalid[1])
@@ -41,15 +78,27 @@ def run(start=20_000, floor=0, seconds=10.0, k=100.0, stall_a_per_duty=40.0, run
             raw_zero = zero is not None and zero[0] <= t < zero[1]
             if raw_zero and count is not None:
                 count = frozen.setdefault("c", count)  # a MISO stuck low: the board's count stands still
-            h.sample(int(round(t * 1e6)), count, i_a, rx_s=t, raw_zero=raw_zero)
+            h.sample(int(round(t * 1e6)), count, i_a, rx_s=t, raw_zero=raw_zero, limited=limited)
+            if board_ilim:
+                h.limited, h.limit = limited, abs(out) if limited else None
+                if limited:
+                    h.board_duty_e4 = None  # the console: no turn-round evidence while the limit holds
             duty = h.step(t, seconds - t, feedback_ok=not h.stale(t))
             duties.append((t, duty))
             e4 = int(round(duty * 10000))
             WIRE.append(e4 if e4 != 0 else h.dir)  # the console's never-0 command
             # the board shows each command in its next STATE (``board_lag`` STATEs later)
-            h.board_duty_e4 = WIRE[-1 - board_lag] if len(WIRE) > board_lag else None
+            if not (board_ilim and limited):
+                h.board_duty_e4 = WIRE[-1 - board_lag] if len(WIRE) > board_lag else None
+    if info is not None:
+        info.update(contact=floor, press_max=press_max)
     return h, duties, pos
 
+
+
+def sg(c):
+    """A wire count (32-bit) as a signed number about 0."""
+    return bsp.counts_diff(c, 0)
 
 
 def check_shape(duties, cap=bh.CAP_DEFAULT):
@@ -63,7 +112,8 @@ def check_shape(duties, cap=bh.CAP_DEFAULT):
 def test_it_finds_the_floor_backs_off_and_ends_at_0():
     h, duties, pos = run()
     s = h.summary(rest_count=int(round(pos)))
-    assert s["bottom_found"] and abs(s["bottom_count"]) <= bh.STILL_COUNTS_DEFAULT, s
+    assert s["bottom_found"] and abs(s["bottom_count"]) <= 8, s
+    assert 1.9 <= s["free_rps"] <= 2.2 and s["bottom_free_rps"] == s["free_rps"] and s["bottom_speed_ratio"] < 0.2, s
     assert h.finished and s["outcome"] == "homed", s
     assert s["backoff_end_count"] >= bh.CPR // 2 and s["origin_count"] == int(round(pos)), s
     assert s["backoff_counts"] >= bh.CPR // 2 and s["travel_counts"] >= 19_990, s
@@ -94,7 +144,10 @@ def test_the_other_signs_mirror_it(down_sign, count_sign, start):
 def test_already_at_the_floor_reads_no_travel():
     h, duties, pos = run(start=0)
     s = h.summary(rest_count=int(round(pos)))
-    assert s["outcome"] == "homed" and s["travel_counts"] <= bh.STILL_COUNTS_DEFAULT, s
+    assert s["outcome"] == "homed" and s["travel_counts"] <= 8, s
+    # no free descent to measure: the judgement compared with the floor, a quarter of the asked speed
+    assert s["free_rps"] is None or s["free_rps"] < 0.5, s
+    assert s["bottom_free_rps"] == pytest.approx(bh.FREE_FLOOR * 2.0), s
 
 
 def test_the_32_bit_count_wraps():
@@ -104,13 +157,71 @@ def test_the_32_bit_count_wraps():
     assert bsp.counts_diff(s["backoff_end_count"], s["bottom_count"]) >= bh.CPR // 2
 
 
-def test_a_creep_is_no_bottom():
-    # 0.1 rev/s on: 123 counts in 0.3 s, past the 8 counts of standing still
-    h, duties, _ = run(start=2000, creep_rps=0.1, seconds=6.0)
+def test_a_creep_under_the_ratio_is_a_bottom_one_over_it_is_not():
+    # the floor gives way at 0.3 rev/s (15 % of the 2 rev/s free descent), the current at the stall's: a bottom
+    h, duties, pos = run(start=4000, creep_rps=0.3, seconds=8.0)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and 0.1 <= s["bottom_speed_ratio"] < 0.2, s
+    # at 0.6 rev/s (30 %) it is still going down: no bottom, the run ramps down at its end
+    h, duties, _ = run(start=2000, creep_rps=0.6, seconds=6.0)
     s = h.summary()
     assert not s["bottom_found"] and s["outcome"] == "bottom_not_found" and s["origin_count"] is None, s
     check_shape(duties)
     assert duties[-1][1] == 0.0  # ramped down by the run's end
+
+
+@pytest.mark.parametrize("soft", [50.0, 200.0, 800.0])
+def test_a_plastic_bottom_that_slows_it_without_stopping_is_found(soft):
+    # user 2026-12-03: the plastic bottom does not stop the lift dead; the resistance grows and the count goes on
+    # moving a little. The speed falls under 20 % of the free descent with the current up: homed.
+    info = {}
+    h, duties, pos = run(start=12_000, soft=soft, info=info)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed", s
+    assert 1.9 <= s["free_rps"] <= 2.2 and s["bottom_speed_ratio"] < 0.2, s
+    press = -sg(s["bottom_count"])  # the floor at 0, down is negative: how far into the plastic at the judgement
+    # judged a short way into the plastic: the speed under 0.4 rev/s takes a few softness lengths, and the window's
+    # 0.3 s presses on (model: 451, 774, 1,822 counts at softness 50, 200, 800; 1,822 is under half a turn)
+    assert 0 < press <= max(10 * soft, 500) and press < bh.CPR // 2, (press, s)
+    # the origin is the rest after the back-off counted from the judged count, not from the deepest press
+    assert sg(s["origin_count"]) == int(round(pos)) and s["backoff_counts"] >= bh.CPR // 2, s
+    assert -info["press_max"] < sg(s["bottom_count"]) + bh.CPR // 2 <= sg(s["origin_count"]), (info, s)
+    check_shape(duties)
+
+
+def test_the_origin_moves_with_the_press_at_the_judgement_only():
+    # the same plastic run twice gives the same origin; a softer plastic judged deeper moves it by that press only
+    o = {}
+    for soft in (100.0, 100.0, 400.0):
+        h, _, pos = run(start=12_000, soft=soft)
+        s = h.summary(rest_count=int(round(pos)))
+        assert s["outcome"] == "homed", s
+        o.setdefault(soft, []).append((sg(s["origin_count"]), sg(s["bottom_count"])))
+    (a, ab), (b, bb) = o[100.0]
+    assert a == b and ab == bb
+    (c, cb), = o[400.0]
+    # origin - judged count is the back-off (plus what the turn-round pressed on and the ramp overshot), the same
+    # for both plastics within the turn-round's few counts; the origins differ by the judged counts' difference
+    assert abs((c - cb) - (a - ab)) <= 64, (a, ab, c, cb)
+
+
+def test_the_board_current_limit_stands_for_the_current():
+    # the board's limit on (a low 0.5 A) with the bottom current set above it: the limit flag carries the judgement
+    h, _, pos = run(start=12_000, soft=200.0, board_ilim=True, ilim_a=0.5, bottom_a=0.5, cap=0.1)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["bottom_found"] and s["bottom_speed_ratio"] < 0.2, s
+
+
+@pytest.mark.parametrize("share, judged", [(0.5, False), (0.3, False), (0.15, True), (0.05, True)])
+def test_a_hand_slowing_the_lift_reads_as_a_bottom_only_under_the_ratio(share, judged):
+    # a hand on the lift from 3 s, holding it to ``share`` of the 2 rev/s with the current up: the rule cannot tell
+    # a hand from the plastic -- under 20 % it is judged a bottom (a false one), at 30 % and 50 % it is not, also
+    # through the run's end ramp (the slowing there is the ramp's)
+    h, _, _ = run(start=10_000_000, hand=(3.0, share), seconds=6.0)
+    s = h.summary()
+    assert s["bottom_found"] is judged, s
+    if judged:
+        assert s["bottom_speed_ratio"] < 0.2 and 1.9 <= s["free_rps"] <= 2.2, s
 
 
 def test_a_stand_without_current_is_no_bottom():
@@ -128,11 +239,19 @@ def test_no_floor_in_time_reports_no_bottom_and_ramps_down():
 
 
 def test_too_little_time_left_to_back_off():
-    # the floor reached just before the end: no turn-round, the run ramps down at the floor
-    h, duties, pos = run(start=3000, seconds=1.2)
+    # the floor judged (about 1.06 s) before the end ramp but with under END_MARGIN + 0.5 s left after the turn's
+    # ramp: no turn-round, the run ramps down at the floor
+    h, duties, pos = run(start=3000, seconds=1.5)
     s = h.summary(rest_count=int(round(pos)))
     assert s["bottom_found"] and s["outcome"] == "backoff_incomplete" and s["origin_count"] is None, s
     assert all(d <= 0 for _, d in duties)
+
+
+def test_a_floor_met_in_the_end_ramp_is_not_judged():
+    # the run's end ramp slows the lift on its own: no judgement there (a hand or the ramp would read as a bottom)
+    h, _, _ = run(start=3000, seconds=1.2)
+    s = h.summary()
+    assert s["outcome"] == "bottom_not_found" and h.ctl.ramp_from_s is not None, s
 
 
 def test_a_lost_count_after_the_bottom_gives_no_origin():
@@ -169,7 +288,7 @@ def test_the_board_limit_caps_the_output():
 
 
 @pytest.mark.parametrize("kw", [{"down_sign": 0}, {"count_sign": 2}, {"cap": 0.5}, {"cap": 0.0}, {"ilim_a": 6.0},
-                                {"rps": 0.0}, {"still_s": 0.0}, {"still_counts": -1}, {"backoff_turns": 0.0},
+                                {"rps": 0.0}, {"still_s": 0.0}, {"slow_ratio": 0.0}, {"slow_ratio": 0.95}, {"backoff_turns": 0.0},
                                 {"backoff_turns": 11.0}, {"bottom_a": 0.0}, {"bottom_a": 2.0},
                                 {"cap": float("nan")}, {"kp": -1.0}, {"ki": 11.0}])
 def test_the_values_are_checked(kw):

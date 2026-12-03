@@ -39,6 +39,10 @@
   when N is left out), that axis's KTH frames are not fresh -- the core's absolute axis turns invalid after its
   invalid_limit ticks (a sensor gone, not the stuck-low 0x0000 of --kth-zero-at-ms, which is a valid frame).
   --kth-invalid-armed AXIS:MS[:N]: the same, MS after the first accepted BENCH_ARM.
+  --lift-soft-floor BELOW:SOFT:STALL (the lift homing's plastic bottom, user 2026-12-03): BELOW lift-KTH counts
+  under the start the lift meets a resistance growing with the press x (counts past it): going down it moves only
+  exp(-x/SOFT) of the duty's travel (slowing toward 0, never to 0), and the H current -- otherwise 0 -- is
+  |duty| x (3 + (STALL - 3) x (1 - exp(-x/SOFT))) A, |duty| x 3 A off the floor (STALL in A per unit duty).
   --encoder-read-fail W:MS:N (bench image): wheel W's stable reads fail for N ticks from MS on -- the core sees
   the board's read report with that wheel not fresh and the last good value (bench console plan 4.5 A1c decision 4).
    --encoder-sign-flip W: wheel W's counts run against its motion (a wrong encoder sign for the
@@ -109,6 +113,9 @@ typedef struct {
     long kinv_at_ms, kinv_ms; /* from, for (-1: on and on) */
     bool kinv_armed;
     drive_outputs applied; /* what that rule wrote: the plant moves on it */
+    bool soft_on;          /* --lift-soft-floor */
+    double soft_floor_m, soft_m, soft_stall; /* the floor (lift m), the softness (m), A per unit duty at full press */
+    double lift_cpm;       /* lift KTH counts per lift metre */
 } board;
 
 static board B;
@@ -167,6 +174,14 @@ static void hal_read(void *ctx, drive_inputs *in)
         B.p.nfault_low[DRIVE_CH_L] = true;
     }
     plant_inputs(&B.p, in);
+    if (B.soft_on) {
+        /* the lift's current (the plant's own is 0): running, or pressing into the plastic */
+        double x = fmax(0.0, B.soft_floor_m - B.p.lift_m), d = fabs(B.applied.drvoff[DRIVE_CH_H]
+                                                                  ? 0.0 : (double)B.applied.duty[DRIVE_CH_H]);
+        double a = d * (3.0 + (B.soft_stall - 3.0) * (1.0 - exp(-x / B.soft_m)));
+        double raw = a / 4750.0 * 1000.0 / 3.3 * 65535.0; /* make_config's IPROPI gain, resistor and ADC */
+        in->adc_raw[DRIVE_CH_H] = (uint16_t)fmin(65535.0, raw);
+    }
     long t = elapsed_ms();
     if (B.kth_zero_axis >= 0 && t >= B.kth_zero_at_ms) {
         in->abs_frame[B.kth_zero_axis] = 0x0000u; /* stuck low: the plant moves on, the frame says 0 */
@@ -305,7 +320,13 @@ static const fw_hal HAL = {
 /* ---- plant: the shared model, plus the host-only hand turn ------------------------------ */
 static void step_plant(double dt)
 {
+    double lift0 = B.p.lift_m;
     plant_step(&B.p, &B.applied, dt);
+    if (B.soft_on && B.p.lift_m < lift0 && B.p.lift_m < B.soft_floor_m) {
+        /* going down into the plastic: only exp(-x/SOFT) of this step's travel */
+        double x = fmax(0.0, B.soft_floor_m - lift0);
+        B.p.lift_m = lift0 + (B.p.lift_m - lift0) * exp(-x / B.soft_m);
+    }
     if (B.hand_wheel >= 0 && B.hand_wheel < 2 && B.hand_duration_ms > 0) {
         /* A hand turn: counts only, the modelled rate untouched. Only the part of this step inside the
            turn's window counts, so the total is exactly hand_revs turns whatever the steps' phase. */
@@ -626,6 +647,20 @@ int main(int argc, char **argv)
         B.kth_zero_at_ms = at;
     }
     plant_init(&B.p, &cfg); /* drivers wake with a fault latched until CLR_FLT */
+    const char *soft = arg_str(argc, argv, "--lift-soft-floor");
+    if (soft) {
+        double below, sc, stall;
+        if (sscanf(soft, "%lf:%lf:%lf", &below, &sc, &stall) != 3 || !(below >= 0.0) || !(sc > 0.0) ||
+            !(stall >= 3.0)) {
+            fprintf(stderr, "--lift-soft-floor BELOW:SOFT:STALL: counts >= 0, counts > 0, A per duty >= 3\n");
+            return 2;
+        }
+        B.lift_cpm = (double)cfg.lift.sensor_per_joint * 4096.0 / 6.28318530717958647692;
+        B.soft_on = true;
+        B.soft_floor_m = B.p.lift_m - below / B.lift_cpm;
+        B.soft_m = sc / B.lift_cpm;
+        B.soft_stall = stall;
+    }
     bench_pwm_model_init(&B.pwm);
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         B.applied.drvoff[ch] = true;
