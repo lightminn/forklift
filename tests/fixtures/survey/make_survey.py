@@ -80,11 +80,14 @@ def _state(host_ns: int, k: int, counts: int, *, boot: int = 7, faults=0):
     return state_row(Sample(int(host_ns), st))
 
 
-# TEST ONLY: a room for scans that a scan matcher can follow -- walls (x from -2 to 9.035 m, y from -3 to 3.035 m) and
-# three pillars (x, y, radius) off the drive's line. The far walls are off the 5 cm lattice on purpose: slam_toolbox
-# sizes its grid as round(extent / resolution) cells from the nearest endpoint, so a room a whole number of cells wide
-# (11.0 x 6.0 m) loses every endpoint on its far walls, and L4 read 0.615 of the start scans on walls (ws1 job 24085)
-ROOM = {"x": (-2.0, 9.035), "y": (-3.0, 3.035), "pillars": ((2.5, 1.6, 0.15), (5.0, -1.8, 0.2), (0.5, -2.2, 0.1))}
+# TEST ONLY: a room for scans that a scan matcher can follow -- walls (x from -2 to 9 m, y from -3 to 3 m) and three
+# pillars (x, y, radius) off the drive's line
+ROOM = {"x": (-2.0, 9.0), "y": (-3.0, 3.0), "pillars": ((2.5, 1.6, 0.15), (5.0, -1.8, 0.2), (0.5, -2.2, 0.1))}
+# the room survey's range noise (Gaussian, m): slam_toolbox (Karto) puts a hit in the cell round((x - min) / res) of a
+# grid round((max - min) / res) cells wide, so the hits nearest the far extreme fall outside it; noise-free far walls
+# lie wholly there and vanish from the map (L4 read 0.615 of the start scans on walls, ws1 jobs 24085 / 24089), while
+# noisy ones keep the hits below that last bucket
+ROOM_RANGE_NOISE_M = 0.02
 
 
 def room_ranges(origin, n: int, room=ROOM, range_max: float = 12.0) -> np.ndarray:
@@ -137,7 +140,7 @@ def _frames(firsts, *, span_s: float = 0.098, arrive_s: float = 0.010, ranges_of
 def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: bool = False, scan_hz: float = 10.0,
                  delay_bound_s: float = 0.004, after_end: bool = True, state_edit=None, header=None,
                  scan_lead_s: float = -0.02, room=None, beams: int = 16, mount=(0.1, 0.0, 0.0),
-                 footer=None, ok_marker: bool = False, mark_ids=("M1", "M2", "M3")) -> dict:
+                 footer=None, ok_marker: bool = False, mark_ids=("M1", "M2", "M3"), range_noise_m: float = 0.0) -> dict:
     """``buttons``: over ``BUTTONS`` (seconds from the first STATE; ``None`` removes one); a supplement has no marks.
     ``state_edit(k, t_s, row)``: TEST ONLY, change a STATE row (an encoder cut, another boot). ``after_end``: the
     STATEs after the end button run until one is measured after it (``host - delay > button``). ``scan_lead_s``: the
@@ -145,7 +148,8 @@ def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: 
     scans are ``beams`` ranges into it (``ROOM``) from the laser at ``mount`` (rear-axle frame, ``lidar_test.yaml``'s)
     on the drive's rear axle at the first beam -- the drive along x from the room's origin; 16 at 2 m otherwise.
     ``footer``: over the clean footer; ``ok_marker``: the record's ``.ok`` (its sha256), as a clean close writes it.
-    ``mark_ids``: the site record's mark each press names, by press order (``None``: a press naming none)."""
+    ``mark_ids``: the site record's mark each press names, by press order (``None``: a press naming none).
+    ``range_noise_m``: Gaussian noise on the room's ranges, seeded by each scan's first beam (the same file each run)."""
     v = vehicle()
     b = {**BUTTONS, **(buttons or {})}
     if supplement:
@@ -191,7 +195,10 @@ def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: 
     if room is not None:
         def ranges_of(first):
             x = x_at(legs, (first - t0_ns) / 1e9)
-            return room_ranges((x + mount[0], mount[1], mount[2]), beams, room)
+            r = room_ranges((x + mount[0], mount[1], mount[2]), beams, room)
+            if range_noise_m:
+                r = r + np.random.default_rng(first).normal(0.0, range_noise_m, len(r))
+            return r
     for recv, frame in _frames(firsts, ranges_of=ranges_of, n=beams):
         timed.append((recv, 2, {"t": "survey_scan", "host_recv_ns": recv, "frame": frame}))
     timed.sort(key=lambda r: (r[0], r[1]))
@@ -245,7 +252,7 @@ def write_room_survey(folder, *, beams: int = 400) -> Path:
     (folder / "site_record.yaml").write_text(ROOM_SITE)
     site_sha = hashlib.sha256(ROOM_SITE.encode()).hexdigest()
     write_survey(folder / "survey.jsonl", legs=ROOM_LEGS, buttons=ROOM_BUTTONS, scan_lead_s=1.5, room=ROOM,
-                 beams=beams, ok_marker=True, mount=(float(mount[0]), float(mount[1]), float(mount[-1])),
+                 beams=beams, ok_marker=True, range_noise_m=ROOM_RANGE_NOISE_M, mount=(float(mount[0]), float(mount[1]), float(mount[-1])),
                  header={"lidar": {"sha256": s.lidar_sha256}, "chassis_urdf": {"sha256": s.chassis_sha256},
                          "config": {"vehicle": {"calibration_id": s.calibration_id}},
                          "survey": {"name": "synth-room", "drive": 1, "site_record_sha256": site_sha}})
