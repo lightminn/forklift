@@ -3,8 +3,10 @@
 
 Reads the team's measurement file (``config/real/bundled_pallet_measurements.yaml``, through
 ``tools/bundled_pallet_model.make_spec``) and writes ``config/pallet_spec_bundled.yaml``: a ``BundledPalletSpec`` with
-every field's provenance. Item 1 (the legs' setback behind the deck's front edge) is measured on both 42 cm faces:
-face a from the measurement file, face b given here (``--setback-b-cm``) until the file carries it. A field that is
+every field's provenance. Item 1 (the legs' setback behind the deck's front edge) is measured on both 42 cm faces
+(measurement sheet, lead 2026-12-03: ``[A centre, A left, A right, B centre, B left, B right]``, left / right seen
+facing that face): six values in ``face_42.leg_setback_cm`` give face a and face b; three give face a only, and face
+b may then be given here (``--setback-b-cm``). A field that is
 not measured is the labelled estimate; while any recognition field is (``provisional`` in the output), the bundled
 path does not register candidates.
 
@@ -15,6 +17,7 @@ path does not register candidates.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 from pathlib import Path
@@ -31,6 +34,17 @@ DEFAULT_OUT = REPO / "config/pallet_spec_bundled.yaml"
 def build(raw: dict, *, setback_b_cm=None, setback_b_source: str | None = None) -> BundledPalletSpec:
     if (setback_b_cm is None) != (setback_b_source is None):
         raise ValueError("--setback-b-cm and --setback-b-source go together")
+    item = (raw.get("face_42") or {}).get("leg_setback_cm") or {}
+    value = item.get("value")
+    if isinstance(value, list) and len(value) == 6:
+        # both faces in the file: tools/bundled_pallet_model reads three, so it gets face A's
+        if setback_b_cm is not None:
+            raise ValueError("face b's setbacks are in the measurement file already")
+        raw = copy.deepcopy(raw)
+        raw["face_42"]["leg_setback_cm"] = {**item, "value": value[:3]}
+        setback_b_cm, setback_b_source = value[3:], item.get("source")
+        if not setback_b_source:
+            raise ValueError("face_42.leg_setback_cm: six values without a source")
     setback_b = None
     if setback_b_cm is not None:
         if len(setback_b_cm) != 3:

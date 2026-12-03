@@ -34,3 +34,14 @@ def test_a_tampered_provisional_list_is_refused(tmp_path):
     out.write_text(yaml.safe_dump(doc))
     with pytest.raises(ValueError, match="provisional"):
         load_bundled_spec(out)
+
+
+def test_six_setbacks_in_the_file_give_both_faces():
+    raw = yaml.safe_load(DEFAULT_MEASUREMENTS.read_text())
+    raw["face_42"]["leg_setback_cm"] = {"value": [1.4, 1.2, 1.6, 1.3, 1.5, 1.1], "source": "team, caliper"}
+    spec = bs.build(raw)
+    assert spec.setback_a_m == pytest.approx((0.014, 0.012, 0.016))
+    assert spec.setback_b_m == pytest.approx((0.013, 0.015, 0.011))
+    assert spec.provenance["setback_a_m"] == spec.provenance["setback_b_m"] == "measured"
+    with pytest.raises(ValueError, match="already"):
+        bs.build(raw, setback_b_cm=[1.0, 1.0, 1.0], setback_b_source="x")
