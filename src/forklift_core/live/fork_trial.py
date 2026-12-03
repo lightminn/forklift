@@ -187,7 +187,8 @@ def max_reach_m(target_m: float, *, along_error_m: float, yaw_max_deg: float, bl
     """Both blades' deepest point into the pallet along its axis: the target, the error along the insertion, the
     outermost corner swung by the yaw bound, and the lateral offset off the pallet's centre line turned into depth by
     the same yaw (Codex round 5 P1 -- the lateral gate lets an offset up to m_eff through). Required: a caller that
-    leaves the offset out would draw the reach short."""
+    leaves the offset out would draw the reach short. P5b passes its offset at the front-face plane plus the lateral
+    error budget still open (or the approved whole bound), the range the model tool judged (round 6 P3)."""
     return (target_m + along_error_m
             + (outer_corner_m(blades) + abs(_num(lateral_offset_m))) * math.sin(_yaw(yaw_max_deg)))
 

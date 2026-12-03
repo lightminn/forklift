@@ -402,15 +402,17 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
 
     max_forward = min(limit, depth_m)  # the carriage against the face, the blade tips inside the pallet
     min_lift = depth_m / 2  # the longitudinal proxy of a centred load (provisional until M6's support tests)
-    # the largest lateral offset the gate can let through: the face gap's clearance, or the trial's m_eff taken
-    # without the fork growth (an upper bound of it); the depth line's prior is drawn before the trial (face gap)
+    # the largest lateral offset the gate can let through: with a trial its m_eff taken without the fork growth (an
+    # upper bound of it -- lateral_fits holds |offset| + budget within m_eff, Codex round 6 P3), the face gap's
+    # clearance before one; the line to draw uses the same bound, so it grows after a trial if m_eff does (round 6 P2)
     face_gap = _face_lateral(face, blades)
     trial = m["fork_trial"].get("trial")
     pre_fit = None if trial is None or entry_face != "42" else ft.judge(
         trial, blades=None, top_m=None, lift_height_m=None, lift_tol_m=None, max_reach_m=None, required_line_m=None,
         forward_limit_m=None)
-    lat_prior = max(face_gap["clearance_per_side_m"], 0.0)
-    lat_bound = max(lat_prior, 0.0 if pre_fit is None or pre_fit.m_eff_m is None else pre_fit.m_eff_m)
+    lat_bound = (max(face_gap["clearance_per_side_m"], 0.0) if pre_fit is None or pre_fit.m_eff_m is None
+                 else max(pre_fit.m_eff_m, 0.0))
+    axle_l = axle_to_tip_m() if axle_to_tip is None else _nonneg("axle_to_tip", axle_to_tip)
     longitudinal = {"target_m": round(insertion, 6), "min_before_lift_m": round(min_lift, 6),
                     "min_before_lift_basis": "depth/2 proxy, provisional", "max_forward_m": round(max_forward, 6),
                     "stop_m": stop, "slam_along_m": errors.get("slam_along_m"), "place_along_m": place_along_m}
@@ -425,7 +427,6 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         swing = corner * math.sin(math.radians(yaw_meas))
         # a pose yawed about the rear axle also brings tips that far ahead back by L (1 - cos yaw) (Codex round 2
         # P2-1); only the shallow side takes it -- the forward limit is the more conservative without it
-        axle_l = axle_to_tip_m() if axle_to_tip is None else _nonneg("axle_to_tip", axle_to_tip)
         # counted once: a stop measured at the tips already holds it (Codex round 3 P2-2)
         shorten = 0.0 if error_reference == "fork_tip" else axle_l * (1.0 - math.cos(math.radians(yaw_meas)))
         # along the pallet's own axis: the tip plane's depth projected by the angle between truck and pallet
@@ -479,7 +480,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         vertical["reason"] = "entry_too_low"
 
     depth_line = {"along_error_prior_m": along_prior_m, "yaw_prior_deg": yaw_prior_deg,
-                  "outer_corner_m": round(corner, 6), "lateral_prior_m": round(lat_prior, 6)}
+                  "outer_corner_m": round(corner, 6), "lateral_bound_m": round(lat_bound, 6)}
     prior_missing = [k for k, v in (("along_error_prior_m", along_prior_m), ("yaw_prior_deg", yaw_prior_deg))
                      if v is None]
     if prior_missing:
@@ -487,7 +488,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
                           stale=None, unreachable=None)
     else:
         prior_reach = ft.max_reach_m(insertion, along_error_m=along_prior_m, yaw_max_deg=yaw_prior_deg, blades=blades,
-                                     lateral_offset_m=lat_prior)
+                                     lateral_offset_m=lat_bound)
         raw_mm = ft.depth_line_mm(prior_reach)
         # drawn at the next whole millimetre: a line drawn short would refuse its own exact bound
         depth_line.update(max_reach_m=round(prior_reach, 6), depth_line_raw_mm=round(raw_mm, 3),
@@ -536,7 +537,13 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         budget.update(place_lateral_tol_m=None, missing=missing, feasible=None)
     else:
         # the operating check's form (fork_trial.lateral_fits): |offset| + tan|yaw| x lever + budget <= clearance
-        terms = {**{k: errors[k] for k in lateral_keys}, "yaw_m": lever * math.tan(math.radians(yaw_meas))}
+        # the errors are measured at a point off the front-face plane the gate reads offsets at: the tips stopped
+        # at the insertion depth inside it (fork_tip) or the rear axle behind it; carried there by the yaw (round 6
+        # P1, as offset_at_face_m does for P5b's own pose)
+        to_face_d = insertion if error_reference == "fork_tip" else max(axle_l - insertion, 0.0)
+        terms = {**{k: errors[k] for k in lateral_keys},
+                 "to_face_m": to_face_d * math.tan(math.radians(yaw_meas)),
+                 "yaw_m": lever * math.tan(math.radians(yaw_meas))}
         left = clearance - sum(terms.values())
         budget["terms_m"] = {k: round(v, 6) for k, v in terms.items()}
         if left > 0:
