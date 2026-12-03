@@ -37,17 +37,17 @@ def test_the_record_clock_runs_from_lo_minus_one_second_and_holds_at_lo():
     assert clk() == 9 * S + S // 2
     host[0] += 3 * S  # the bridge is still coming up: held at lo
     assert clk() == 10 * S and clk.held
-    clk.release()
+    clk.run_on()
     assert clk() == 10 * S  # runs on from lo, not from where the host clock is
     host[0] += 250_000_000
     assert clk() == 10 * S + 250_000_000 and not clk.held
     assert clk.held_ns == 2 * S + S // 2  # how far the record clock fell behind the host's
 
 
-def test_a_release_before_lo_lets_the_clock_run_through_without_holding():
+def test_running_on_before_lo_lets_the_clock_run_through_without_holding():
     host = [0]
     clk = RecordClock(lo_ns=10 * S, host=lambda: host[0])
-    clk.release()
+    clk.run_on()
     host[0] += 2 * S
     assert clk() == 11 * S and clk.held_ns == 0
 
@@ -56,7 +56,7 @@ def test_the_record_clock_stops_at_survey_end():
     """Codex C3 round 9 P2: the source's receipt clock and the last call's time are both the end point."""
     host = [0]
     clk = RecordClock(lo_ns=10 * S, end_ns=12 * S, host=lambda: host[0])
-    clk.release()
+    clk.run_on()
     host[0] += 2 * S + 900_000_000
     assert clk() == 11 * S + 900_000_000 and not clk.ended
     host[0] += 360_000_000

@@ -53,7 +53,7 @@ class RecordSocket:
 
 
 class RecordClock:
-    """The record clock (ns on the record's host clock). ``held``: at ``lo`` and waiting for ``release``;
+    """The record clock (ns on the record's host clock). ``held``: at ``lo`` and waiting for ``run_on``;
     ``held_ns``: how long it held -- the hold only, not the record host's clock against this host's (another boot).
     ``end_ns`` (``survey_end``): the clock never reads past it, so the source's own receipt clock and the last call's
     time are both the end point (Codex C3 round 9 P2: a later read sees a gap that opened only after the record ended);
@@ -83,7 +83,7 @@ class RecordClock:
     def held(self) -> bool:
         return self._released_at is None and self._free(int(self.host())) >= self.lo_ns
 
-    def release(self) -> None:
+    def run_on(self) -> None:
         """The bridge is ready for scans: the clock runs on from where it stands (``lo`` when it held)."""
         if self._released_at is not None:
             return
@@ -350,7 +350,7 @@ def run(inputs: L4Inputs, sock, *, map_id: str, start_rear, rear_offset_m: float
                 return report("unjudged", "input_left")
         t = slam.target
         if t is not None and t["id"] == 1 and t["state"] in ("scans", "ready", "not_localized"):
-            clk.release()  # the bridge is ready for scans: the record runs on from lo
+            clk.run_on()  # the bridge is ready for scans: the record runs on from lo
         if t is not None and t["id"] == 1 and t["state"] in ("ready", "not_localized"):
             sent = _start_scans(slam)
             if len(sent) < START_SCANS or not all(_in_scene(inputs, e["flo_ns"], gate.last_ns.get(e["key"]))
