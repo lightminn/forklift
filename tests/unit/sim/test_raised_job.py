@@ -399,6 +399,17 @@ def test_the_blades_footprints_against_a_support_rectangle():
     assert RJ.blades_outside_rect_m((0.0, 0.0), 0.0, [measured[0]], beside) == pytest.approx(0.10)
 
 
+def test_the_stand_judges_the_face_and_the_supports_each_on_its_own():
+    # Codex A2a r3 P2: tips 0.10 m outside the face with a support 0.03 m beside a blade stands; a blade over a
+    # support or within the clearance of one does not
+    assert RJ.stand_tips_m(0.10, [0.03, 0.8]) == pytest.approx(0.10)
+    assert RJ.stand_tips_m(0.10, [0.01]) == pytest.approx(0.01)
+    assert RJ.stand_tips_m(0.10, [-0.02]) == pytest.approx(-0.02)
+    assert RJ.stand_tips_m(0.04, [0.5]) == pytest.approx(0.04)  # the face's own shortfall
+    assert math.isnan(RJ.stand_tips_m(0.10, [float("nan")]))
+    assert RJ.stand_tips_m(0.10, []) == pytest.approx(0.10)
+
+
 def test_polygon_gap():
     sq = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
     assert RJ.polygon_gap_m(sq, [(x + 1.5, y) for x, y in sq]) == pytest.approx(0.5)

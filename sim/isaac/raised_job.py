@@ -38,6 +38,9 @@ RING_LIFT_M = 0.006  # plan 4.1: the destination ring drawn this far above the d
 # the physics step and no smaller than its horizontal impulse (a blade top, not a carriage side grazing it)
 BEARING_WEIGHT_SHARE = 0.05
 GRAVITY_MPS2 = 9.81
+# plan 2.3-2.4: the blades' footprints kept this far off every known support while the lift moves standing -- the stand
+# window lets the blade corners move about 10 mm (Codex A2a r3); the face's own 0.05 m is the core's, not this
+SUPPORT_SWEEP_CLEAR_M = 0.015
 
 
 class RaisedJobRefused(ValueError):
@@ -261,6 +264,18 @@ def blades_outside_rect_m(base_xy, base_yaw: float, blades: Iterable, rect) -> f
         blade = _corners(base_xy[0] + c * mx - s * my, base_xy[1] + s * mx + c * my, x1 - x0, y1 - y0, base_yaw)
         out.append(polygon_gap_m(blade, support))
     return float(min(out))
+
+
+def stand_tips_m(face_m: float, support_gaps_m: Iterable) -> float:
+    """The core's ``tips_outside_face_m`` with the supports judged on their own (Codex A2a r3 P2): the pallet face's
+    distance, unless a blade comes within ``SUPPORT_SWEEP_CLEAR_M`` of a support, then that gap -- below the core's
+    0.05 m either way, so the stand ends there, with the support gap in the record. A support 0.03 m beside a blade
+    no longer counts against the face's 0.05 m."""
+    gaps = [float(g) for g in support_gaps_m]
+    near = [g for g in gaps if not g >= SUPPORT_SWEEP_CLEAR_M]  # NaN counts as near
+    if any(math.isnan(g) for g in near):
+        return math.nan  # the core's comparison (not x >= limit) refuses it
+    return float(min([float(face_m)] + near))
 
 
 def clearance_m(touches: Callable[[float], bool], *, high_m: float = 0.05, tol_m: float = 0.00025) -> float:

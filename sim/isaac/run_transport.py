@@ -7550,14 +7550,17 @@ def drive(S, isaac) -> None:
 
     def raised_tips_outside_face_m():
         """Plan 2.3, 2.4: both tips outside the pallet's entry face and, where the scene names supports, both blades'
-        whole footprints off each support's rectangle (Codex A2a r1 P2-3, r2 P2-2) -- the smaller distance."""
+        whole footprints off each support's rectangle (Codex A2a r1 P2-3, r2 P2-2), each against its own clearance
+        (``raised_job.stand_tips_m``, r3); the gaps last seen are kept in the record."""
         b_, q_ = robot.get_world_pose()
         p_, pq_ = pallet.get_world_pose()
         yaw_ = yaw_and_tilt(q_)[0]
-        return min([raised_job_.tips_outside_face_m(b_[:2], yaw_, raised_blades_, p_[:2], yaw_and_tilt(pq_)[0],
-                                                    geometry.pallet_depth_m)]
-                   + [raised_job_.blades_outside_rect_m(b_[:2], yaw_, raised_blades_, r_)
-                      for r_ in raised_rects_.values()])
+        gaps_ = {n_: raised_job_.blades_outside_rect_m(b_[:2], yaw_, raised_blades_, r_)
+                 for n_, r_ in raised_rects_.items()}
+        state["raised_support_gaps_m"] = {"phase": ms.phase, **gaps_}
+        return raised_job_.stand_tips_m(
+            raised_job_.tips_outside_face_m(b_[:2], yaw_, raised_blades_, p_[:2], yaw_and_tilt(pq_)[0],
+                                            geometry.pallet_depth_m), gaps_.values())
 
     def raised_surface_evidence():
         return raised_job_.support_evidence(pallet.get_world_pose()[0], raised_plan_.pick_m, raised_pick_rect_)
