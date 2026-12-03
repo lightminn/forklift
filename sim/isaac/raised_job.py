@@ -199,7 +199,8 @@ def freeze(args, settings: dict, scene, *, site_loads: Path, load_mass: Callable
 
 def lift_component(joints, lift_joint: str = "fork_lift") -> list[str] | None:
     """The bodies the lift joint carries, from the scene's joints as ``(name, body0, body1)`` prim paths: everything
-    joined to its body1 through the other joints (either way round), by the paths' last element. None when the joint
+    joined to its body1 through the other joints (either way round), as full prim paths (r5 P2-1: a body of the same
+    name elsewhere is another body). None when the joint
     is missing or has no body1, or the lift's part is also joined to the joint's body0 or to the world (a joint with
     one body) -- then the drive does not carry it alone."""
     rows = [tuple(r) for r in joints]
@@ -219,18 +220,21 @@ def lift_component(joints, lift_joint: str = "fork_lift") -> list[str] | None:
             if other not in seen:
                 seen.add(other)
                 todo.append(other)
-    return sorted(p.rsplit("/", 1)[-1] for p in seen)
+    return sorted(seen)
 
 
 def stage_lift_bodies(stage, root: str) -> list[str] | None:
     """lift_component over the USD stage's physics joints (Codex A2a sag r3 P2: the scene's own joints, not the URDF's
     parents), read as UsdPhysics does (r4 P2-1, P2-2): every enabled joint on the whole stage, not only under the
     truck; a disabled one (``physics:jointEnabled`` false) joins nothing; a body target is its nearest rigid-body
-    ancestor (a frame inside a link is that link), none = the world. The lift joint is ``root``'s ``fork_lift``."""
-    from pxr import Usd, UsdPhysics
+    ancestor (a frame inside a link is that link), none = the world; more than one target breaks the asset rules and
+    voids the read (r5 P2-2). The lift joint is ``root``'s ``fork_lift``."""
+    from pxr import UsdPhysics
 
     def rigid(paths):
-        if len(paths) != 1:
+        if len(paths) > 1:
+            raise ValueError("a joint body relationship with more than one target")
+        if not paths:
             return None
         prim = stage.GetPrimAtPath(paths[0])
         while prim.IsValid() and not prim.IsPseudoRoot():
@@ -238,6 +242,16 @@ def stage_lift_bodies(stage, root: str) -> list[str] | None:
                 return str(prim.GetPath())
             prim = prim.GetParent()
         return None
+
+    try:
+        rows, lift_seen = _stage_joint_rows(stage, root, rigid)
+    except ValueError:
+        return None
+    return lift_component(rows) if lift_seen == 1 else None
+
+
+def _stage_joint_rows(stage, root: str, rigid):
+    from pxr import Usd, UsdPhysics
 
     rows, lift_seen = [], 0
     for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
@@ -250,25 +264,27 @@ def stage_lift_bodies(stage, root: str) -> list[str] | None:
         lift_seen += is_lift
         rows.append(("fork_lift" if is_lift else f"other:{prim.GetPath()}",
                      rigid(joint.GetBody0Rel().GetTargets()), rigid(joint.GetBody1Rel().GetTargets())))
-    return lift_component(rows) if lift_seen == 1 else None
+    return rows, lift_seen
 
 
-def sag_calibration_mismatch(plant_backend: dict, lift_bodies, stage_bodies) -> dict | None:
+def sag_calibration_mismatch(plant_backend: dict, lift_bodies, stage_bodies, root: str = ROBOT_ROOT) -> dict | None:
     """The engine as loaded against the build the sag was calibrated on (Codex A2a sag P2-2): the bodies the scene's
     joints put on the lift (``stage_bodies``, stage_lift_bodies -- r3 P2) are the frozen record's ``lift_bodies``
-    (the URDF's, r2 P2), the engine's masses of them and the fork_lift drive. None when it matches, else what differs
-    (an unreadable record or a missing body differs)."""
-    if stage_bodies is None or sorted(stage_bodies) != sorted(lift_bodies):
+    (the URDF's, r2 P2) under the truck's ``root``, by full path (r5 P2-1), the engine's masses of them and the
+    fork_lift drive. None when it matches, else what differs (an unreadable record or a missing body differs)."""
+    if stage_bodies is None or sorted(stage_bodies) != sorted(f"{root}/{n}" for n in lift_bodies):
         return {"stage_lift_bodies": stage_bodies, "lift_bodies": sorted(lift_bodies)}
     try:
         engine = dict(zip(plant_backend["body_names"], plant_backend["masses_kg"], strict=True))
         mass = sum(float(engine[n]) for n in lift_bodies)
         i = list(plant_backend["dof_names"]).index("fork_lift")
         seen = {"lift_bodies_kg": mass, "stiffness_n_per_m": float(plant_backend["drive_stiffness"][i]),
-                "damping": float(plant_backend["drive_damping"][i]), "max_effort_n": float(plant_backend["max_efforts"][i])}
+                "damping": float(plant_backend["drive_damping"][i]),
+                "max_effort_n": float(plant_backend["max_efforts"][i])}
     except (KeyError, TypeError, ValueError, IndexError):
         return {"unreadable": True}
-    off = {k: v for k, v in seen.items() if not abs(v - SAG_CALIBRATED_ENGINE[k]) <= 1e-3 * max(1.0, SAG_CALIBRATED_ENGINE[k])}
+    want = SAG_CALIBRATED_ENGINE
+    off = {k: v for k, v in seen.items() if not abs(v - want[k]) <= 1e-3 * max(1.0, want[k])}
     return off or None
 
 

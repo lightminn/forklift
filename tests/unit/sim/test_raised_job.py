@@ -76,6 +76,10 @@ def test_the_sag_spring_is_the_isaac_lift_drives_one():
     assert RJ.LIFT_DRIVE_STIFFNESS_N_PER_M == 4000.0
 
 
+def on(names, root="/World/Forklift"):
+    return [f"{root}/{n}" for n in names]
+
+
 BUILT = {"body_names": ["base_link", "fork_carriage", "left_fork_tip", "right_fork_tip", "front_left_wheel"],
          "masses_kg": [20.1, 1.6, 1.0, 1.0, 0.55], "dof_names": ["fork_lift", "left_steer"],
          "drive_stiffness": [4000.0, 57295.8], "drive_damping": [400.0, 5729.6], "max_efforts": [180.0, 20.0]}
@@ -84,19 +88,19 @@ BUILT = {"body_names": ["base_link", "fork_carriage", "left_fork_tip", "right_fo
 def test_the_sag_calibration_holds_for_the_engine_it_was_measured_on():
     # jobs 24087/24088's plant_backend: the carriage 1.6 kg and the importer's 1.0 kg per fork tip
     lift = ["fork_carriage", "left_fork_tip", "right_fork_tip"]
-    assert RJ.sag_calibration_mismatch(BUILT, lift, lift) is None
-    assert RJ.sag_calibration_mismatch({**BUILT, "masses_kg": [20.1, 1.6, 0.0001, 0.0001, 0.55]}, lift, lift) == {
+    assert RJ.sag_calibration_mismatch(BUILT, lift, on(lift)) is None
+    assert RJ.sag_calibration_mismatch({**BUILT, "masses_kg": [20.1, 1.6, 0.0001, 0.0001, 0.55]}, lift, on(lift)) == {
         "lift_bodies_kg": pytest.approx(1.6002)}  # tips as the URDF says: a 4000 N/m spring would sit 2 mm off
-    assert set(RJ.sag_calibration_mismatch({**BUILT, "drive_stiffness": [3000.0, 57295.8]}, lift, lift)) == {
+    assert set(RJ.sag_calibration_mismatch({**BUILT, "drive_stiffness": [3000.0, 57295.8]}, lift, on(lift))) == {
         "stiffness_n_per_m"}
-    assert set(RJ.sag_calibration_mismatch({**BUILT, "max_efforts": [90.0, 20.0]}, lift, lift)) == {"max_effort_n"}
-    assert RJ.sag_calibration_mismatch({"error": "no view"}, lift, lift) == {"unreadable": True}
-    assert RJ.sag_calibration_mismatch({**BUILT, "dof_names": ["left_steer", "x"]}, lift, lift) == {"unreadable": True}
+    assert set(RJ.sag_calibration_mismatch({**BUILT, "max_efforts": [90.0, 20.0]}, lift, on(lift))) == {"max_effort_n"}
+    assert RJ.sag_calibration_mismatch({"error": "no view"}, lift, on(lift)) == {"unreadable": True}
+    assert RJ.sag_calibration_mismatch({**BUILT, "dof_names": ["left_steer", "x"]}, lift, on(lift)) == {"unreadable": True}
     # a body on the lift whose name holds no "fork" counts (Codex A2a sag r2 P2); a missing one is unreadable
     ballast = {**BUILT, "body_names": BUILT["body_names"] + ["lift_ballast"], "masses_kg": BUILT["masses_kg"] + [2.0]}
-    assert RJ.sag_calibration_mismatch(ballast, lift, lift) is None  # not below fork_lift: not the lift's
-    assert RJ.sag_calibration_mismatch(ballast, lift + ["lift_ballast"], lift + ["lift_ballast"]) == {"lift_bodies_kg": pytest.approx(5.6)}
-    assert RJ.sag_calibration_mismatch(BUILT, lift + ["lift_ballast"], lift + ["lift_ballast"]) == {"unreadable": True}
+    assert RJ.sag_calibration_mismatch(ballast, lift, on(lift)) is None  # not below fork_lift: not the lift's
+    assert RJ.sag_calibration_mismatch(ballast, lift + ["lift_ballast"], on(lift + ["lift_ballast"])) == {"lift_bodies_kg": pytest.approx(5.6)}
+    assert RJ.sag_calibration_mismatch(BUILT, lift + ["lift_ballast"], on(lift + ["lift_ballast"])) == {"unreadable": True}
 
 
 JOINTS = [("fork_lift", "/F/base_link", "/F/fork_carriage"),
@@ -107,11 +111,11 @@ JOINTS = [("fork_lift", "/F/base_link", "/F/fork_carriage"),
 
 def test_the_scene_s_joints_say_what_the_lift_carries():
     lift = ["fork_carriage", "left_fork_tip", "right_fork_tip"]
-    assert RJ.lift_component(JOINTS) == lift
+    assert RJ.lift_component(JOINTS) == on(lift, "/F")
     # Codex A2a sag r3 P2: tips the scene fixes to base_link are not on the lift, whatever the URDF says
     moved = [("left_fork_tip_fixed", "/F/base_link", "/F/left_fork_tip") if r[0] == "left_fork_tip_fixed" else r
              for r in JOINTS]
-    assert RJ.lift_component(moved) == ["fork_carriage", "right_fork_tip"]  # differs from the frozen list
+    assert RJ.lift_component(moved) == on(["fork_carriage", "right_fork_tip"], "/F")  # differs from the frozen list
     assert RJ.lift_component(JOINTS + [("tie", "/F/left_fork_tip", "/F/base_link")]) is None  # the lift tied to the base
     assert RJ.lift_component(JOINTS + [("pin", "/F/fork_carriage", None)]) is None  # held to the world
     assert RJ.lift_component([r for r in JOINTS if r[0] != "fork_lift"]) is None
@@ -150,10 +154,10 @@ def test_the_stage_reader_walks_the_usd_joints():
     from pxr import UsdPhysics
 
     stage, joint = _truck_stage()
-    assert RJ.stage_lift_bodies(stage, "/World/F") == ["fork_carriage", "left_fork_tip", "right_fork_tip"]
+    assert RJ.stage_lift_bodies(stage, "/World/F") == on(["fork_carriage", "left_fork_tip", "right_fork_tip"], "/World/F")
     stage.RemovePrim("/World/F/joints/right_fork_tip_fixed")
     joint("/World/F/joints/right_fork_tip_fixed", UsdPhysics.FixedJoint, "/World/F/base_link", "/World/F/right_fork_tip")
-    assert RJ.stage_lift_bodies(stage, "/World/F") == ["fork_carriage", "left_fork_tip"]
+    assert RJ.stage_lift_bodies(stage, "/World/F") == on(["fork_carriage", "left_fork_tip"], "/World/F")
 
 
 @pytest.mark.parametrize("where, b1", [("/World/Constraints/lock", "/World/F/fork_carriage"),  # outside the truck
@@ -174,7 +178,7 @@ def test_a_disabled_joint_joins_nothing():
 
     stage, joint = _truck_stage()
     joint("/World/F/joints/lock", UsdPhysics.FixedJoint, "/World/F/base_link", "/World/F/fork_carriage", enabled=False)
-    assert RJ.stage_lift_bodies(stage, "/World/F") == ["fork_carriage", "left_fork_tip", "right_fork_tip"]
+    assert RJ.stage_lift_bodies(stage, "/World/F") == on(["fork_carriage", "left_fork_tip", "right_fork_tip"], "/World/F")
     joint("/World/F/joints/pin", UsdPhysics.FixedJoint, None, "/World/F/left_fork_tip")  # to the world
     assert RJ.stage_lift_bodies(stage, "/World/F") is None
 
@@ -662,3 +666,31 @@ def test_tilt():
     half = math.radians(3) / 2
     assert RJ.tilt_rad((math.cos(half), math.sin(half), 0.0, 0.0)) == pytest.approx(math.radians(3))
     assert np.isfinite(RJ.tilt_rad((0.0, 1.0, 0.0, 0.0)))
+
+
+def test_a_body_of_the_same_name_elsewhere_is_another_body():
+    # Codex A2a sag r5 P2-1: the truck's tip fixed to the base, a tool's right_fork_tip on the lift -- full paths differ
+    from pxr import UsdGeom, UsdPhysics
+
+    stage, joint = _truck_stage()
+    stage.RemovePrim("/World/F/joints/right_fork_tip_fixed")
+    joint("/World/F/joints/right_fork_tip_fixed", UsdPhysics.FixedJoint, "/World/F/base_link", "/World/F/right_fork_tip")
+    UsdGeom.Xform.Define(stage, "/World/Tool")
+    UsdPhysics.RigidBodyAPI.Apply(UsdGeom.Xform.Define(stage, "/World/Tool/right_fork_tip").GetPrim())
+    joint("/World/Tool/fix", UsdPhysics.FixedJoint, "/World/F/fork_carriage", "/World/Tool/right_fork_tip")
+    bodies = RJ.stage_lift_bodies(stage, "/World/F")
+    assert "/World/Tool/right_fork_tip" in bodies
+    lift = ["fork_carriage", "left_fork_tip", "right_fork_tip"]
+    assert RJ.sag_calibration_mismatch(BUILT, lift, bodies, root="/World/F") is not None
+    assert RJ.sag_calibration_mismatch(BUILT, lift, on(lift, "/World/F"), root="/World/F") is None
+
+
+def test_a_joint_with_several_body_targets_voids_the_read():
+    # Codex A2a sag r5 P2-2: more than one target is against the asset rules, not an empty (world) relationship
+    from pxr import UsdPhysics
+
+    stage, _ = _truck_stage()
+    lock = UsdPhysics.FixedJoint.Define(stage, "/World/Constraints_lock")
+    lock.CreateBody0Rel().SetTargets(["/World/F/base_link"])
+    lock.CreateBody1Rel().SetTargets(["/World/F/fork_carriage", "/World/F/base_link"])
+    assert RJ.stage_lift_bodies(stage, "/World/F") is None
