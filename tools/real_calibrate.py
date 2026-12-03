@@ -138,28 +138,31 @@ def _owned(path: Path) -> bool:
     return os.stat(path).st_uid == os.getuid()
 
 
-def _parse_mountinfo(text: str) -> set:
-    """The mount points in a ``/proc/<pid>/mountinfo`` text (field 5), octal escapes (``\\040``) undone."""
+def _parse_mountinfo(data: bytes) -> set:
+    """The mount points in a ``/proc/<pid>/mountinfo`` table (field 5): split on the kernel's own ASCII separators
+    (newline, space), octal escapes (``\\040``) undone, decoded as the filesystem encoding does -- a no-break space
+    or a byte that is not UTF-8 is still part of a path (Codex 5a round 8 P2-2)."""
     out = set()
-    for line in text.splitlines():
-        fields = line.split()
+    for line in data.split(b"\n"):
+        fields = line.split(b" ")
         if len(fields) > 4:
-            out.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4]))
+            out.add(os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]), fields[4])))
     return out
 
 
-def _mount_points() -> set:
+def _mount_points() -> set | None:
+    """The mount table's mount points, or None where it cannot be read."""
     try:
-        return _parse_mountinfo(Path("/proc/self/mountinfo").read_text())
+        return _parse_mountinfo(Path("/proc/self/mountinfo").read_bytes())
     except OSError:
-        return set()
+        return None
 
 
-def _is_mount(path: Path, points: set | None = None) -> bool:
+def _is_mount(path: Path, points: set | None) -> bool:
     """A mount root: in the kernel's mount table (which names a bind mount of a folder from the same filesystem,
-    where ``os.path.ismount`` sees the same device and says no -- Codex 5a round 7 P2), or by ``os.path.ismount``
-    where the table cannot be read."""
-    return str(path) in (_mount_points() if points is None else points) or os.path.ismount(path)
+    where ``os.path.ismount`` sees the same device and says no -- Codex 5a round 7 P2); ``os.path.ismount`` only
+    where the table cannot be read (``points`` None)."""
+    return os.path.ismount(path) if points is None else str(path) in points
 
 
 def _make_synced(folder: Path) -> None:
@@ -172,7 +175,7 @@ def _make_synced(folder: Path) -> None:
     and at the first folder another user owns and this call did not make (``/home``): whoever prepared those synced
     their entries; this tool does not answer for them. Every sync the walk needs must succeed or the calibration is
     refused before anything is written (round 4 P2-2)."""
-    folder = Path(folder).absolute()
+    folder = Path(os.path.realpath(folder))  # the table records real paths: walk the real one (round 8 P2-1)
     made, d = set(), folder
     while not d.exists():
         made.add(d)

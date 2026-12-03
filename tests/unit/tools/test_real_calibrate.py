@@ -5,6 +5,7 @@ files."""
 import hashlib
 import json
 import math
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -552,7 +553,7 @@ def test_records_sync_never_climbs_out_of_a_mount_root(cfg, monkeypatch, tmp_pat
         return real(path)
 
     monkeypatch.setattr(rc, "_fsync_path", fsync)
-    monkeypatch.setattr(rc, "_is_mount", lambda path, points=None: Path(path) == cfg.records)
+    monkeypatch.setattr(rc, "_is_mount", lambda path, points=None: Path(path) == cfg.records.resolve())
     _camera_mount(cfg_new)
     assert cfg.records / "a" in synced and cfg.records in synced
     assert tmp_path not in synced
@@ -560,9 +561,13 @@ def test_records_sync_never_climbs_out_of_a_mount_root(cfg, monkeypatch, tmp_pat
 
 def test_mount_points_come_from_mountinfo_with_escapes():
     """Codex 5a round 7 P2: the kernel's mount table, octal escapes undone (a space is \\040)."""
-    text = ("22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n"
-            "61 22 259:2 /home/u/sess /vault/my\\040session rw,relatime - ext4 /dev/nvme0n1p2 rw\n")
-    assert rc._parse_mountinfo(text) == {"/", "/vault/my session"}
+    data = (b"22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n"
+            b"61 22 259:2 /home/u/sess /vault/my\\040session rw,relatime - ext4 /dev/nvme0n1p2 rw\n"
+            # round 8 P2-2: a no-break space is not a separator, and a byte that is not UTF-8 is still a path
+            b"62 22 259:2 /x /vault/nb\xc2\xa0sp rw - ext4 /dev/nvme0n1p2 rw\n"
+            b"63 22 259:2 /y /vault/raw\xff rw - ext4 /dev/nvme0n1p2 rw\n")
+    assert rc._parse_mountinfo(data) == {"/", "/vault/my session", "/vault/nb\u00a0sp",
+                                         os.fsdecode(b"/vault/raw\xff")}
 
 
 def test_a_bind_mount_inside_the_same_filesystem_ends_the_walk(cfg, monkeypatch, tmp_path):
@@ -580,7 +585,36 @@ def test_a_bind_mount_inside_the_same_filesystem_ends_the_walk(cfg, monkeypatch,
         return real(path)
 
     monkeypatch.setattr(rc, "_fsync_path", fsync)
-    monkeypatch.setattr(rc, "_mount_points", lambda: {str(cfg.records)})
+    monkeypatch.setattr(rc, "_mount_points", lambda: {str(cfg.records.resolve())})
     _camera_mount(cfg_new)
-    assert cfg.records in synced and tmp_path not in synced
+    assert cfg.records.resolve() in synced and tmp_path.resolve() not in synced
+
+
+def test_a_mount_reached_through_a_link_still_ends_the_walk(cfg, monkeypatch, tmp_path):
+    """Codex 5a round 8 P2-1: the mount table records real paths; the records folder named through a link (or ..)
+    is walked by its real path, so the same mount ends the walk."""
+    (cfg.records / "a").mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(cfg.records)
+    cfg_new = cfg._replace(records=alias / "a" / "b")
+    synced = []
+    real = rc._fsync_path
+
+    def fsync(path):
+        if Path(path).resolve() == tmp_path.resolve():
+            raise PermissionError(13, "Permission denied")
+        synced.append(Path(path))
+        return real(path)
+
+    monkeypatch.setattr(rc, "_fsync_path", fsync)
+    monkeypatch.setattr(rc, "_mount_points", lambda: {str(cfg.records.resolve())})
+    _camera_mount(cfg_new)
+    assert cfg.records.resolve() in synced
+
+
+def test_os_path_ismount_only_stands_in_when_the_table_cannot_be_read(monkeypatch, tmp_path):
+    """Codex 5a round 8 P3: a table read is the answer; ismount only when it is None (unreadable)."""
+    monkeypatch.setattr(rc.os.path, "ismount", lambda path: True)
+    assert rc._is_mount(tmp_path, set()) is False
+    assert rc._is_mount(tmp_path, None) is True
 
