@@ -223,17 +223,34 @@ def lift_component(joints, lift_joint: str = "fork_lift") -> list[str] | None:
 
 
 def stage_lift_bodies(stage, root: str) -> list[str] | None:
-    """lift_component over the USD stage's physics joints under ``root`` (Codex A2a sag r3 P2: the scene's own joints,
-    not the URDF's parents)."""
+    """lift_component over the USD stage's physics joints (Codex A2a sag r3 P2: the scene's own joints, not the URDF's
+    parents), read as UsdPhysics does (r4 P2-1, P2-2): every enabled joint on the whole stage, not only under the
+    truck; a disabled one (``physics:jointEnabled`` false) joins nothing; a body target is its nearest rigid-body
+    ancestor (a frame inside a link is that link), none = the world. The lift joint is ``root``'s ``fork_lift``."""
     from pxr import Usd, UsdPhysics
 
-    rows = []
-    for prim in Usd.PrimRange(stage.GetPrimAtPath(root), Usd.TraverseInstanceProxies()):
-        if prim.IsA(UsdPhysics.Joint):
-            joint = UsdPhysics.Joint(prim)
-            b0, b1 = joint.GetBody0Rel().GetTargets(), joint.GetBody1Rel().GetTargets()
-            rows.append((prim.GetName(), str(b0[0]) if len(b0) == 1 else None, str(b1[0]) if len(b1) == 1 else None))
-    return lift_component(rows)
+    def rigid(paths):
+        if len(paths) != 1:
+            return None
+        prim = stage.GetPrimAtPath(paths[0])
+        while prim.IsValid() and not prim.IsPseudoRoot():
+            if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+                return str(prim.GetPath())
+            prim = prim.GetParent()
+        return None
+
+    rows, lift_seen = [], 0
+    for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+        if not prim.IsA(UsdPhysics.Joint):
+            continue
+        joint = UsdPhysics.Joint(prim)
+        if joint.GetJointEnabledAttr().Get() is False:
+            continue
+        is_lift = prim.GetName() == "fork_lift" and str(prim.GetPath()).startswith(f"{root}/")
+        lift_seen += is_lift
+        rows.append(("fork_lift" if is_lift else f"other:{prim.GetPath()}",
+                     rigid(joint.GetBody0Rel().GetTargets()), rigid(joint.GetBody1Rel().GetTargets())))
+    return lift_component(rows) if lift_seen == 1 else None
 
 
 def sag_calibration_mismatch(plant_backend: dict, lift_bodies, stage_bodies) -> dict | None:

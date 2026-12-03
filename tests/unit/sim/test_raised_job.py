@@ -121,22 +121,62 @@ def test_the_scene_s_joints_say_what_the_lift_carries():
     assert RJ.sag_calibration_mismatch(built, lift, None) == {"stage_lift_bodies": None, "lift_bodies": lift}
 
 
-def test_the_stage_reader_walks_the_usd_joints():
+def _truck_stage():
     from pxr import Usd, UsdGeom, UsdPhysics
 
     stage = Usd.Stage.CreateInMemory()
-    for path in ("/F", "/F/base_link", "/F/fork_carriage", "/F/left_fork_tip", "/F/right_fork_tip", "/F/joints"):
-        UsdGeom.Xform.Define(stage, path)
+    UsdGeom.Xform.Define(stage, "/World")
+    UsdGeom.Xform.Define(stage, "/World/F")
+    for link in ("base_link", "fork_carriage", "left_fork_tip", "right_fork_tip"):
+        UsdPhysics.RigidBodyAPI.Apply(UsdGeom.Xform.Define(stage, f"/World/F/{link}").GetPrim())
+    UsdGeom.Xform.Define(stage, "/World/F/fork_carriage/pin_frame")  # a frame inside a link
 
-    def joint(name, kind, b0, b1):
-        j = kind.Define(stage, f"/F/joints/{name}")
-        j.CreateBody0Rel().SetTargets([b0])
-        j.CreateBody1Rel().SetTargets([b1])
+    def joint(path, kind, b0, b1, enabled=True):
+        j = kind.Define(stage, path)
+        j.CreateBody0Rel().SetTargets([b0] if b0 else [])
+        j.CreateBody1Rel().SetTargets([b1] if b1 else [])
+        if not enabled:
+            j.CreateJointEnabledAttr(False)
 
-    joint("fork_lift", UsdPhysics.PrismaticJoint, "/F/base_link", "/F/fork_carriage")
-    joint("left_fork_tip_fixed", UsdPhysics.FixedJoint, "/F/fork_carriage", "/F/left_fork_tip")
-    joint("right_fork_tip_fixed", UsdPhysics.FixedJoint, "/F/base_link", "/F/right_fork_tip")
-    assert RJ.stage_lift_bodies(stage, "/F") == ["fork_carriage", "left_fork_tip"]
+    joint("/World/F/joints/fork_lift", UsdPhysics.PrismaticJoint, "/World/F/base_link", "/World/F/fork_carriage")
+    joint("/World/F/joints/left_fork_tip_fixed", UsdPhysics.FixedJoint, "/World/F/fork_carriage",
+          "/World/F/left_fork_tip")
+    joint("/World/F/joints/right_fork_tip_fixed", UsdPhysics.FixedJoint, "/World/F/fork_carriage",
+          "/World/F/right_fork_tip")
+    return stage, joint
+
+
+def test_the_stage_reader_walks_the_usd_joints():
+    from pxr import UsdPhysics
+
+    stage, joint = _truck_stage()
+    assert RJ.stage_lift_bodies(stage, "/World/F") == ["fork_carriage", "left_fork_tip", "right_fork_tip"]
+    stage.RemovePrim("/World/F/joints/right_fork_tip_fixed")
+    joint("/World/F/joints/right_fork_tip_fixed", UsdPhysics.FixedJoint, "/World/F/base_link", "/World/F/right_fork_tip")
+    assert RJ.stage_lift_bodies(stage, "/World/F") == ["fork_carriage", "left_fork_tip"]
+
+
+@pytest.mark.parametrize("where, b1", [("/World/Constraints/lock", "/World/F/fork_carriage"),  # outside the truck
+                                       ("/World/F/joints/lock", "/World/F/fork_carriage/pin_frame")])  # a frame
+def test_a_joint_that_locks_the_lift_anywhere_is_seen(where, b1):
+    # Codex A2a sag r4 P2-1: the whole stage, a target resolved to its rigid body
+    from pxr import UsdGeom, UsdPhysics
+
+    stage, joint = _truck_stage()
+    UsdGeom.Xform.Define(stage, "/World/Constraints")
+    joint(where, UsdPhysics.FixedJoint, "/World/F/base_link", b1)
+    assert RJ.stage_lift_bodies(stage, "/World/F") is None
+
+
+def test_a_disabled_joint_joins_nothing():
+    # Codex A2a sag r4 P2-2: physics:jointEnabled false is no connection
+    from pxr import UsdPhysics
+
+    stage, joint = _truck_stage()
+    joint("/World/F/joints/lock", UsdPhysics.FixedJoint, "/World/F/base_link", "/World/F/fork_carriage", enabled=False)
+    assert RJ.stage_lift_bodies(stage, "/World/F") == ["fork_carriage", "left_fork_tip", "right_fork_tip"]
+    joint("/World/F/joints/pin", UsdPhysics.FixedJoint, None, "/World/F/left_fork_tip")  # to the world
+    assert RJ.stage_lift_bodies(stage, "/World/F") is None
 
 
 def test_the_lift_bodies_are_the_urdf_s_links_below_fork_lift(tmp_path):
