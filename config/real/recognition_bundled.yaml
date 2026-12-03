@@ -1,0 +1,43 @@
+# The bundled toy pallet's recognition (P8b, design docs/design/2026-12-03-p8b-synthetic-bundled-recognition.md).
+# Owned by the 실차-인식 line (plan docs/plans/2026-12-03-real-full-pipeline.md 0.3). Every value is provisional
+# until the dev band is tuned on the measured shape (9-2); the eval band is read once after that.
+
+# Both distances: lens to the pallet's front face centre, along the insertion (the capture-cell convention). The
+# body's stop pose comes from them through the measured camera mount (camera-mount), in 8 / 10.
+b_observe_distance_m: 1.5
+c_stop_distance_m: 0.8
+
+# Design 5. The C window's half sizes are fixed from the dev data before row 0 and never widened past the B cluster
+# spread + the T_C<-B error (Codex round 4 P2-2); these are placeholders.
+decision:
+  n_b_frames: 10
+  b_cluster_m: 0.05
+  b_cluster_deg: 5.0
+  b_vote_share: 0.5
+  n_c_frames: 15
+  c_cluster_m: 0.03
+  c_cluster_deg: 3.0
+  c_vote_share: 0.6667
+  c_spread_lateral_m: 0.010
+  c_spread_along_m: 0.015
+  c_spread_deg: 1.5
+  c_ambiguous_share: 0.3333
+  c_search_half_m: 0.10
+  c_search_half_deg: 10.0
+  range_half_m: 0.15
+  range_half_deg: 15.0
+
+# Design 3.2-3.5: BundledParams fields; a key here that BundledParams does not have is refused.
+format_params:
+  bundled:
+    deck_min_points: 40
+    deck_min_span: 0.7
+    leg_min_points: 12
+    setback_tol_m: 0.005
+    material_fill: 0.6
+    opening_blocked_max: 0.10
+    opening_verify_frac: 0.8
+    exterior_max: 0.2
+    floor_height_max_m: 0.015
+    floor_tilt_max_deg: 1.5
+    c_max_reach_m: 1.0

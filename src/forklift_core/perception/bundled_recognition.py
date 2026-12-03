@@ -473,12 +473,16 @@ def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: Bundled
                       and o["through_cover"] >= params.opening_verify_cover for o in ops)
         if not through:
             out.append("opening_not_through")
-        return tuple(out), tuple(out), not out
+        shape = tuple(out)
+        # an unmeasured recognition field blocks registration (design 2), not the shape reading
+        return shape + (("spec_provisional",) if spec.provisional else ()), shape, not shape
     if not fit.reach_m <= params.c_max_reach_m:
         out.append("c_too_far")
     shape = tuple(out)
     if not b_openings_through:
         out.append("b_openings_unverified")
+    if spec.provisional:
+        out.append("spec_provisional")
     return tuple(out), shape, False
 
 
@@ -508,7 +512,44 @@ def bundled_candidates(scene, spec: BundledPalletSpec, *, stage: str, b_openings
     return out
 
 
-__all__ = ["BundledCandidate", "BundledParams", "LayeredFront", "bundled_candidates", "bundled_evidence",
-           "expected_returns", "fit_layered_front", "judge_evidence", "local_floor", "model_boxes"]
+DECISION_KEYS = ("n_b_frames", "b_cluster_m", "b_cluster_deg", "b_vote_share", "n_c_frames", "c_cluster_m",
+                 "c_cluster_deg", "c_vote_share", "c_spread_lateral_m", "c_spread_along_m", "c_spread_deg",
+                 "c_ambiguous_share", "c_search_half_m", "c_search_half_deg", "range_half_m", "range_half_deg")
+
+
+def load_recognition_config(path) -> dict:
+    """``config/real/recognition_bundled.yaml``: the two distances, the decision rules and BundledParams. Unknown or
+    missing keys are refused (the file and the code must not drift apart)."""
+    import dataclasses
+
+    import yaml
+
+    with open(path) as fh:
+        raw = yaml.safe_load(fh)
+    want = {"b_observe_distance_m", "c_stop_distance_m", "decision", "format_params"}
+    if not isinstance(raw, dict) or set(raw) != want:
+        raise ValueError(f"{path}: keys must be {sorted(want)}")
+    for k in ("b_observe_distance_m", "c_stop_distance_m"):
+        if not isinstance(raw[k], (int, float)) or not raw[k] > 0:
+            raise ValueError(f"{path}: {k} must be a positive distance (lens to face, metres)")
+    if not raw["c_stop_distance_m"] < raw["b_observe_distance_m"]:
+        raise ValueError(f"{path}: C stops nearer than B observes")
+    if set(raw["decision"]) != set(DECISION_KEYS):
+        raise ValueError(f"{path}: decision keys must be {list(DECISION_KEYS)}")
+    fp = raw["format_params"]
+    if not isinstance(fp, dict) or set(fp) != {"bundled"}:
+        raise ValueError(f"{path}: format_params holds the bundled format only (EPAL 6 / T11 are not touched)")
+    names = {f.name for f in dataclasses.fields(BundledParams)}
+    unknown = set(fp["bundled"]) - names
+    if unknown:
+        raise ValueError(f"{path}: not BundledParams fields: {sorted(unknown)}")
+    return {"b_observe_distance_m": float(raw["b_observe_distance_m"]),
+            "c_stop_distance_m": float(raw["c_stop_distance_m"]),
+            "decision": dict(raw["decision"]), "params": BundledParams(**fp["bundled"])}
+
+
+__all__ = ["BundledCandidate", "BundledParams", "DECISION_KEYS", "LayeredFront", "bundled_candidates",
+           "bundled_evidence", "expected_returns", "fit_layered_front", "judge_evidence", "load_recognition_config",
+           "local_floor", "model_boxes"]
 
 

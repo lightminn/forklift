@@ -122,3 +122,11 @@ def test_mount_errors_at_the_candidate_site(dz, dpitch, expected):
         # proposer's floor removal already merges the pallet into the floor
         assert not [c for c in cands if c.identity == "confirmed_shape"]
         assert all(set(expected) <= set(c.reasons) for c in near)
+
+
+def test_an_unmeasured_field_blocks_registration_not_the_shape():
+    spec = _spec()
+    est = dataclasses.replace(spec, provenance={**spec.provenance, "setback_b_m": "estimate"})
+    for stage, x in (("B", 1.5), ("C", 0.8)):
+        (c,) = _near(_judge(_scene(spec, face_x=x), stage, spec=est), x, tol=0.02)
+        assert c.identity == "unconfirmed" and c.reasons[-1] == "spec_provisional" and c.shape_reasons == ()

@@ -206,7 +206,12 @@ def load_bundled_spec(path) -> BundledPalletSpec:
         raise ValueError(f"{path}: not a bundled pallet spec")
     raw = dict(raw)
     raw.pop("name")
-    return BundledPalletSpec(**raw)
+    raw.pop("setback_b_source", None)
+    stated = raw.pop("provisional", None)
+    spec = BundledPalletSpec(**raw)
+    if stated is not None and tuple(stated) != spec.provisional:
+        raise ValueError(f"{path}: provisional {stated} disagrees with the provenance ({list(spec.provisional)})")
+    return spec
 
 
 __all__ = ["BundledFaceLayout", "BundledPalletSpec", "NAME", "RECOGNITION_FIELDS", "bundled_boxes",
