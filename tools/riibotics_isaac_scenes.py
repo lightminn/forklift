@@ -410,6 +410,60 @@ def conveyor_scene():
     return scenario, visuals, {"conveyor_height_m": h, "band_m": CONVEYOR_BAND_M, "back_m": CONVEYOR_BACK_M}
 
 
+# ---- lift-height surfaces (docs/plans/2026-12-03-lift-height-surfaces.md 3.1, 4) ----
+# A support is a box Isaac collides with and the planner does not see (below the LiDAR plane, kept out of the props:
+# the planner keeps the cell clear as before). Its top is the job's surface height -- the only source of it.
+SUPPORT_TOP_M = 0.14  # 2.2's simulated limit for EPAL 6 (0.1415) rounded down to the cm
+SUPPORT_SETBACK_M = 0.10  # the support's near edge this far inside the pallet's entry face (the mast stops short)
+SUPPORT_COLOUR = (0.30, 0.55, 0.35)  # not the pallet's colour (mask bleed, plan 8)
+SURFACE_BASE = {"conveyor_raised": "conveyor", "aisle_rack_level": "aisle"}  # the scene each one copies
+
+
+def _support(name: str, site: PalletSite, depth: float, behind_m: float, width: float) -> dict:
+    """A support under the pallet at ``site`` (heading = the forks' travel): from SUPPORT_SETBACK_M past its entry face
+    to ``behind_m`` past its far face, ``width`` across. Kept with the visuals (kind "support") so the scene's turns
+    move it too; scene_record takes it out into the record's supports."""
+    c, s = math.cos(site.yaw_rad), math.sin(site.yaw_rad)
+    near, far = -depth / 2 + SUPPORT_SETBACK_M, depth / 2 + behind_m
+    mid = (near + far) / 2
+    return {**_visual("support", site.x_m + mid * c, site.y_m + mid * s, far - near, width, site.yaw_rad,
+                      SUPPORT_TOP_M, SUPPORT_COLOUR), "name": name}
+
+
+def conveyor_raised_scene():
+    """Scenario 2 with both conveyors' cells at SUPPORT_TOP_M: the planner's map is conveyor's (the cell clear beside
+    and behind the pallet), Isaac stands each pallet on a support filling its cell from 0.10 m inside the entry face."""
+    scenario, visuals, info = conveyor_scene()
+    d, w = _pallet_size()
+    cell = w + 2 * CONVEYOR_BAND_M
+    supports = [_support("conveyor_a", scenario.pickup, d, CONVEYOR_BACK_M, cell),
+                _support("conveyor_b", scenario.destination, d, CONVEYOR_BACK_M, cell)]
+    return scenario, visuals + supports, {**info, "surfaces": {"pick_support": "conveyor_a",
+                                                               "drop_support": "conveyor_b"}}
+
+
+def aisle_rack_level_scene():
+    """aisle_rack with the drop slot's rack deck at SUPPORT_TOP_M (a plain deck, not two beams): picked off the floor,
+    put on the deck -- one job passes both heights. The deck runs to the rack's back and stays between the uprights."""
+    scenario, visuals, info = rack_scene()
+    d, _ = _pallet_size()
+    drop = scenario.destination
+    if abs(math.cos(drop.yaw_rad - UP) - 1.0) > 1e-9:
+        raise ValueError("the rack's drop slot faces +y")
+    behind = scenario.bounds.y_max_m - (drop.y_m + d / 2)
+    deck = _support("rack_deck", drop, d, behind, info["pitch_m"] - UPRIGHT_M - 0.02)
+    return scenario, visuals + [deck], {**info, "surfaces": {"drop_support": "rack_deck"}}
+
+
+def _pallet_size() -> tuple[float, float]:
+    pallet = load_pallet_geometry(PALLETS[PALLET])
+    return pallet.overall_depth_m, pallet.overall_width_m
+
+
+def surface_scenes() -> dict:
+    return {"conveyor_raised": conveyor_raised_scene(), "aisle_rack_level": aisle_rack_level_scene()}
+
+
 def with_slot_markers(kind: str, built):
     """A scene with the plates of every unloading slot of its zone (the slots of the whole sequence, filled or not)
     added to the planner's props and to the visuals (walls Isaac collides with, role slot_marker)."""
@@ -540,16 +594,27 @@ def _heights(scenario: TransportScenario) -> TransportScenario:
 
 def scene_record(name: str, built) -> dict:
     scenario, visuals, info = built
+    info = dict(info)
+    surfaces = info.pop("surfaces", None)
     scenario = _heights(scenario)
     hall, visuals, placement = to_hall(scenario, visuals)
     nominal = PalletSite(hall.pickup.x_m, hall.pickup.y_m, 0.0)
-    dx, dy, dyaw = PICKUP_ERRORS[name.removesuffix("_m").removesuffix("_rack")]  # a copy picks as its plain scene
+    base = SURFACE_BASE.get(name, name)  # a surface scene picks as the scene it copies
+    dx, dy, dyaw = PICKUP_ERRORS[base.removesuffix("_m").removesuffix("_rack")]  # a copy picks as its plain scene
     hall = replace(hall, pickup=PalletSite(nominal.x_m + dx, nominal.y_m + dy,
                                            hall.pickup.yaw_rad + math.radians(dyaw)))
-    return {"format": FORMAT, "name": name, "pallet": PALLET, "scenario": asdict(hall),
-            "pickup_nominal": asdict(nominal), "pickup_zone": pickup_zone(nominal),
-            "observation_waypoints": observation_waypoints(nominal),
-            "visuals": visuals, "views": views(hall), "source": {**info, "placement": placement}}
+    record = {"format": FORMAT, "name": name, "pallet": PALLET, "scenario": asdict(hall),
+              "pickup_nominal": asdict(nominal), "pickup_zone": pickup_zone(nominal),
+              "observation_waypoints": observation_waypoints(nominal),
+              "visuals": [v for v in visuals if v["kind"] != "support"], "views": views(hall),
+              "source": {**info, "placement": placement}}
+    supports = [v for v in visuals if v["kind"] == "support"]
+    if supports or surfaces:  # only a surface scene has the keys: every other record stays byte for byte
+        record["supports"] = [{"name": v["name"], "x_m": v["x_m"], "y_m": v["y_m"], "yaw_rad": v["yaw_rad"],
+                               "length_m": v["length_m"], "width_m": v["width_m"], "top_m": v["height_m"],
+                               "colour": v["colour"]} for v in supports]
+        record["surfaces"] = dict(surfaces or {})
+    return record
 
 
 # Side-room copies (docs/plans/2026-11-18-bottom-deck-structure-default.md section 2): the hall box grown on +y so the
@@ -639,8 +704,9 @@ def grown_pallets(scenario: TransportScenario, grow_m: float) -> TransportScenar
     return replace(scenario, props=tuple(grow(p) for p in scenario.props))
 
 
-def plan_scene(path: Path, out: Path, grow_m: float = 0.0, keepout_m: float = 0.0) -> None:
-    """keepout_m: the runner's --lidar-keepout-m (P1c, docs/plans/2026-10-23-planner-permission-clearance.md)."""
+def plan_scene(path: Path, out: Path, grow_m: float = 0.0, keepout_m: float = 0.0):
+    """keepout_m: the runner's --lidar-keepout-m (P1c, docs/plans/2026-10-23-planner-permission-clearance.md).
+    Returns (observation leg, transport plan), either None when it was not reached (the result file says why)."""
     record = json.loads(path.read_text())
     scenario = grown_pallets(scenario_from_record(record["scenario"]), grow_m)
     pallet = load_pallet_geometry(PALLETS[record["pallet"]])
@@ -683,6 +749,7 @@ def plan_scene(path: Path, out: Path, grow_m: float = 0.0, keepout_m: float = 0.
                       lengths_m={n: round(float(getattr(plan, n).length_m), 2)
                                  for n in STAGES if getattr(plan, n, None) is not None})
     (out / _result_name(record["name"], grow_m, keepout_m)).write_text(json.dumps(result, indent=1, default=str))
+    return observe, (plan if observe is not None else None)
 
 
 def _result_name(name: str, grow_m: float, keepout_m: float = 0.0) -> str:
@@ -731,6 +798,9 @@ def main() -> None:
                         help="also write <name>_side.json for the line / random scenes (and <name>_m_side.json with "
                         "--slot-markers): the hall box grown on +y for the bottom-deck side stage "
                         "(docs/plans/2026-11-18-bottom-deck-structure-default.md)")
+    parser.add_argument("--surfaces", action="store_true",
+                        help="also write the lift-height scenes conveyor_raised / aisle_rack_level "
+                        "(docs/plans/2026-12-03-lift-height-surfaces.md 4)")
     parser.add_argument("--session", choices=tuple(SEQUENCES), action="append", default=[],
                         help="also write this sequence as one session scene (<name>_session.json)")
     args = parser.parse_args()
@@ -749,6 +819,8 @@ def main() -> None:
     if args.rack:
         for name in RACK_KINDS:
             built_scenes[f"{name}_rack"] = rack_scene()
+    if args.surfaces:
+        built_scenes.update(surface_scenes())
     records = []
     for name, built in built_scenes.items():
         record = scene_record(name, built)
