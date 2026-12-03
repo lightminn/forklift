@@ -1142,9 +1142,9 @@ test("a homing goes out with only the settings typed and never as a duty run", a
     origin_count: 2040, backoff_counts: 2055, peak_current_a: 1.21 }),
   /바닥 구간 평균 0\.82 A · 자유 하강 1\.98 rev\/s · 판정 때 움직임 14 % · 바닥까지 9000 카운트 · 원점/);
   assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 1.2, bottom_count: -15,
-    bottom_window_a: 0.82, free_rps: 1.19, bottom_ref_rps: 2, bottom_window_counts: 310, bottom_rule: "slowed",
+    bottom_window_a: 0.82, free_rps: 1.19, bottom_window_counts: 310, bottom_rule: "slowed",
     bottom_speed_ratio: 0.15, travel_counts: 4000, origin_count: 2040, backoff_counts: 2055, peak_current_a: 1.21 }),
-  /자유 하강 1\.19 rev\/s · 판정 때 움직임 15 %\(기준 2 rev\/s\) · 판정 창 카운트 폭 310 · 바닥까지/);
+  /자유 하강 1\.19 rev\/s · 판정 때 움직임 15 % · 판정 창 카운트 폭 310 · 바닥까지/);
   assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 0.7, bottom_count: 3,
     bottom_window_a: 0.5, free_rps: null, bottom_rule: "standing", bottom_speed_ratio: null, travel_counts: 140,
     origin_count: 2051, backoff_counts: 2048, peak_current_a: 0.6 }), /바닥까지 140 카운트\(자유 하강 없음/);

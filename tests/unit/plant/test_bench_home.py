@@ -180,8 +180,8 @@ def test_a_plastic_bottom_that_slows_it_without_stopping_is_found(soft):
     assert 1.8 <= s["free_rps"] <= 2.2 and s["bottom_speed_ratio"] <= 0.2, s
     press = -sg(s["bottom_count"])  # the floor at 0, down is negative: how far into the plastic at the judgement
     # judged a short way into the plastic: the speed under 0.4 rev/s takes a few softness lengths, and the window's
-    # 0.3 s presses on (model: 451, 712, 1,981 counts at softness 50, 200, 800; 1,981 is under half a turn)
-    assert 0 < press <= max(10 * soft, 500) and press < bh.CPR // 2, (press, s)
+    # 0.3 s presses on (model: about 450, 710, 2,060 counts at softness 50, 200, 800; under a turn)
+    assert 0 < press <= max(10 * soft, 500) and press < bh.CPR, (press, s)
     # the origin is the rest after the back-off counted from the judged count, not from the deepest press
     assert sg(s["origin_count"]) == int(round(pos)) and s["backoff_counts"] >= bh.CPR // 2, s
     assert -info["press_max"] < sg(s["bottom_count"]) + bh.CPR // 2 <= sg(s["origin_count"]), (info, s)
@@ -560,16 +560,73 @@ def test_a_slow_steady_descent_is_no_slowing_and_a_dithering_rest_is():
     assert s["travel_counts"] >= 360, s  # judged in the rest, not in the descent
 
 
-@pytest.mark.parametrize("invalid", [None, (0.55, 0.6), (0.9, 0.95)])
-def test_a_short_approach_still_finds_a_creeping_bottom(invalid):
-    # Codex soft r2 P2-2: from about one turn up the PI has not reached the asked 2 rev/s when the floor comes (free
-    # about 1.2 rev/s), the floor creeps on at 0.3 rev/s -- 15 % of the asked, 25 % of the measured: the descent was
-    # not held by the cap, so the asked speed is the reference and it is a bottom; also with pairs lost just before
-    # the reference forms
-    h, duties, pos = run(start=4000, creep_rps=0.3, seconds=8.0, invalid=invalid)
+def test_a_short_approach_measures_what_it_reached():
+    # Codex soft r2 P2-2, r3: from about one turn up the lift reaches about 1.2 rev/s before the floor (the asked is
+    # 2). The free descent is that measured speed, never the asked one: a floor creeping on at 0.1 rev/s (8 % of it)
+    # is a bottom; one creeping at 0.3 rev/s (25 %) is not -- the known limit (start two turns or more up). Pairs lost
+    # in so short an approach can leave no free descent at all (the standing rule then: the same limit)
+    h, _, pos = run(start=4000, creep_rps=0.1, seconds=8.0)
     s = h.summary(rest_count=int(round(pos)))
-    assert s["outcome"] == "homed" and s["bottom_rule"] == "slowed", s
-    assert not s["free_capped"] and s["bottom_ref_rps"] == pytest.approx(2.0), s  # free_capped None: no two blocks
+    assert s["outcome"] == "homed" and s["bottom_rule"] == "slowed" and s["free_rps"] < 1.5, s
+    h, _, _ = run(start=4000, creep_rps=0.3, seconds=8.0)
+    assert h.summary()["outcome"] == "bottom_not_found"
+
+
+def test_from_two_turns_up_a_fast_creep_is_found():
+    h, _, pos = run(start=8192, creep_rps=0.3, seconds=8.0)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and s["free_rps"] >= 1.6, s
+
+
+def test_one_count_off_in_a_slow_descent_opens_no_reference():
+    # Codex soft r3 P2-1: 0.15 rev/s steady with 0.5 A (never a free descent at a quarter of the asked 2), one count
+    # 450 down: no bottom (the standing rule, and the count moves past 8)
+    h = bh.HomeController(bh.HomeSettings())
+    rows = ramp_rows(0.0, 100_000, 2.0, 0.15, amps=0.5)
+    rows[30] = (rows[30][0], rows[30][1] - 450, 0.5, False)
+    samples(h, rows)
+    assert h.bottom_count is None and not h.free_seen, h.summary()
+
+
+def test_an_outlier_among_sparse_pairs_does_not_lift_the_reference():
+    # Codex soft r3 P2-1: pairs 50 ms apart (the gap's edge), blocks at 2.4 and 2.0 rev/s, the second block's last
+    # count 450 down, then 0.44 rev/s with 0.5 A: no bottom
+    h = bh.HomeController(bh.HomeSettings())
+    rows, t, c = [], 0.0, 100_000.0
+    for rps, n in ((2.4, 6), (2.0, 6)):
+        for _ in range(n):
+            t, c = t + 0.05, c - rps * bh.CPR * 0.05
+            rows.append((t, c, 0.2, False))
+    rows[-1] = (t, c - 450, 0.2, False)
+    for _ in range(40):
+        t, c = t + 0.05, c - 0.44 * bh.CPR * 0.05
+        rows.append((t, c, 0.5, False))
+    samples(h, rows)
+    s = h.summary()
+    assert h.bottom_count is None and s["free_rps"] < 2.2, s
+
+
+@pytest.mark.parametrize("limit_at", [None, 0.1, 0.45])
+def test_a_limit_flag_on_one_pair_does_not_change_a_short_approach(limit_at):
+    # Codex soft r3 P2-2: 0.8 rev/s down, then 0.1 rev/s at the bottom with 0.5 A; the board's limit on one pair at
+    # the start or just after contact changes nothing
+    h = bh.HomeController(bh.HomeSettings())
+    rows = ramp_rows(0.0, 100_000, 0.8, 0.8)
+    rows += ramp_rows(rows[-1][0], rows[-1][1], 1.0, 0.1, amps=0.5)
+    if limit_at is not None:
+        k = int(round(limit_at / 0.01))
+        rows[k] = rows[k][:3] + (True,)
+    samples(h, rows)
+    s = h.summary()
+    assert h.bottom_count is not None and s["bottom_rule"] == "slowed", s
+
+
+def test_a_lift_settled_under_the_asked_speed_slowed_by_a_hand_to_60_percent_is_no_bottom():
+    # Codex soft r3 P2-3: low gains (kp 0.004, ki 0) settle the model under the asked speed without the cap; a hand
+    # then holds it to 0.35 rev/s, about 60 % of what it went -- no bottom (the reference is the measured descent)
+    h, _, _ = run(start=10_000_000, hand=(3.0, 0.175), seconds=6.0, kp=0.004, ki=0.0)
+    s = h.summary()
+    assert not s["bottom_found"] and s["free_rps"] < 1.0, s
 
 
 def test_an_outlier_at_a_blocks_end_does_not_lift_the_reference():
