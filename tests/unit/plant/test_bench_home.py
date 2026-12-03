@@ -658,3 +658,31 @@ def test_the_windows_and_blocks_take_whole_microseconds():
     for i in range(30):
         h.sample(400_000 + 10_000 * i, 1000, 0.5, rx_s=0.4 + 0.01 * i)
     assert h._at_bottom() and h.bottom_rule == "standing"
+
+
+def test_a_block_with_too_few_samples_sets_no_free_descent():
+    # Codex soft r4 P2-1: still_s 0.05 with pairs 20 ms apart -- four samples a block, one count off would rule its
+    # median; such blocks set nothing (2.4 and 2.0 rev/s, the second block's last count 450 down, then 0.44 rev/s
+    # with 0.5 A: no "slowed"; the standing rule sees the count moving)
+    h = bh.HomeController(bh.HomeSettings(still_s=0.05))
+    rows, t, c = [], 0.0, 100_000.0
+    for rps, n in ((2.4, 3), (2.0, 3)):
+        for _ in range(n):
+            t, c = t + 0.02, c - rps * bh.CPR * 0.02
+            rows.append((t, c, 0.2, False))
+    rows[-1] = (t, c - 450, 0.2, False)
+    for _ in range(100):
+        t, c = t + 0.02, c - 0.44 * bh.CPR * 0.02
+        rows.append((t, c, 0.5, False))
+    samples(h, rows)
+    assert h.bottom_count is None and not h.free_seen, h.summary()
+
+
+def test_a_jam_held_by_the_board_limit_reads_as_a_bottom():
+    # Codex soft r4 P2-2, a decision: going down at 2 rev/s, then the lift jams and the board's limit holds it to
+    # 10 % with the current at the limit -- taken for the bottom (the rule cannot tell them apart)
+    h = bh.HomeController(bh.HomeSettings())
+    rows = ramp_rows(0.0, 100_000, 2.0, 2.0)
+    rows += ramp_rows(rows[-1][0], rows[-1][1], 1.0, 0.2, amps=1.5, lim=True)
+    samples(h, rows)
+    assert h.bottom_count is not None and h.summary()["bottom_rule"] == "slowed"

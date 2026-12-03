@@ -28,7 +28,10 @@ above the bottom (two turns or more at the defaults) and from the same count eac
 
 A creep slower than the ratio with the current up is a bottom; a duty too low to draw current is not; a hand slowing
 the lift to under the ratio with the current up is read as a bottom too (the rule cannot tell a hand from the
-plastic -- run it with nothing held). Nothing is judged in the run's end ramp (the slowing there is the ramp's own).
+plastic -- run it with nothing held), and so is a load that jams the lift on its way down until the board's current
+limit slows it under the ratio: any resistance that does that is taken for the bottom and gives an origin (a
+decision, Codex soft r4 P2-2: the lead's rule counts the limit as the current's rise, and nothing tells the two
+apart; the result's travel and currents show it). Nothing is judged in the run's end ramp (the slowing there is the ramp's own).
 Every value is a starting proposal (lead: provisional, set after the user's measurements; the lift motor's stall
 current at the cap is not measured yet, so ``bottom_a`` starts low) and a field on the screen.
 
@@ -67,6 +70,7 @@ FREE_CAP = 1.5  # no block counts faster than this share of the asked speed (a c
 LIMITED_SHARE = 0.5  # the board's current limit on at least this share of the window's pairs stands for the current
 STILL_COUNTS = 8  # without a free descent: at most this many counts over still_s (the old standing rule)
 COUNT_NOISE = 1  # counts the window's motion lets pass (the sensor's +-1)
+BLOCK_MIN_SAMPLES = 5  # a block with fewer samples at distinct times sets no free descent (Codex soft r4 P2-1)
 BOTTOM_A_DEFAULT = 0.3  # A: the lift's mean current over the still window at the bottom, at least (not measured)
 GAP_S = 0.05  # two samples further apart than this (board time) break the stand-still window
 GAP_US = 50_000  # the same in board microseconds (whole numbers: Codex soft r2 P3)
@@ -242,7 +246,8 @@ class HomeController:
             else:
                 self._blk.append((tu, self.count))
                 if tu - self._blk[0][0] >= still_us:
-                    self._blocks.append(min(down * _slope(self._blk), FREE_CAP * self.s.rps * CPR))
+                    if len({t for t, _c in self._blk}) >= BLOCK_MIN_SAMPLES:  # too few: one count rules the median
+                        self._blocks.append(min(down * _slope(self._blk), FREE_CAP * self.s.rps * CPR))
                     self._blk = [(tu, self.count)]
                     if len(self._blocks) >= 2:
                         self.free_cps = sorted(self._blocks)[-2]
