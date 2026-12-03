@@ -547,10 +547,11 @@ def ramp_rows(t0, c0, secs, rps, amps=0.2, lim=False):
 
 
 def test_a_slow_steady_descent_is_no_slowing_and_a_dithering_rest_is():
-    # Codex soft r2 P2-1: asked 0.05 rev/s, the lift going 0.03 rev/s all along with 0.5 A -- it never slowed: no
-    # bottom; then it stands with the count dithering +-1: a bottom (the dither is no motion)
+    # Codex soft r2 P2-1: asked 0.05 rev/s, the lift going 0.03 rev/s all along, freely (0.3 A) and then with 0.5 A
+    # -- it never slowed: no bottom; then it stands with the count dithering +-1: a bottom (the dither is no motion)
     h = bh.HomeController(bh.HomeSettings(rps=0.05, bottom_a=0.4))
-    rows = ramp_rows(0.0, 100_000, 3.0, 0.03, amps=0.5)
+    rows = ramp_rows(0.0, 100_000, 1.5, 0.03, amps=0.3)
+    rows += ramp_rows(rows[-1][0], rows[-1][1], 1.5, 0.03, amps=0.5)
     samples(h, rows)
     assert h.bottom_count is None and h.free_seen, h.summary()
     t, c = rows[-1][0], round(rows[-1][1])
@@ -561,18 +562,17 @@ def test_a_slow_steady_descent_is_no_slowing_and_a_dithering_rest_is():
 
 
 def test_a_short_approach_measures_what_it_reached():
-    # Codex soft r2 P2-2, r3: from half a turn up the lift reaches about 1.2 rev/s before the floor (the asked is 2).
-    # The free descent is that measured speed, never the asked one: a floor creeping on at 0.1 rev/s (8 % of it) is a
-    # bottom; one creeping at 0.3 rev/s (25 %) is not -- the known limit (start two turns or more up). From about one
-    # turn up it reaches about 1.56 rev/s and the 0.3 rev/s creep is found
-    h, _, pos = run(start=2048, creep_rps=0.1, seconds=8.0)
-    s = h.summary(rest_count=int(round(pos)))
-    assert s["outcome"] == "homed" and s["bottom_rule"] == "slowed" and s["free_rps"] < 1.3, s
-    h, _, _ = run(start=2048, creep_rps=0.3, seconds=8.0)
-    assert h.summary()["outcome"] == "bottom_not_found"
+    # Codex soft r2 P2-2, r3: from about one turn up the lift reaches about 1.56 rev/s before the floor (the asked is
+    # 2). The free descent is that measured speed, never the asked one: a floor creeping on at 0.3 rev/s (19 % of it)
+    # is a bottom; one creeping at 0.35 rev/s (22 %) is not -- the known limit (start two turns or more up). From half
+    # a turn up no two free blocks are seen: the standing rule, which a creeping floor never meets
     h, _, pos = run(start=4000, creep_rps=0.3, seconds=8.0)
     s = h.summary(rest_count=int(round(pos)))
-    assert s["outcome"] == "homed" and s["free_rps"] < 1.6, s
+    assert s["outcome"] == "homed" and s["bottom_rule"] == "slowed" and s["free_rps"] < 1.6, s
+    h, _, _ = run(start=4000, creep_rps=0.35, seconds=8.0)
+    assert h.summary()["outcome"] == "bottom_not_found"
+    h, _, _ = run(start=2048, creep_rps=0.1, seconds=8.0)
+    assert h.summary()["outcome"] == "bottom_not_found" and h.summary()["free_rps"] is None
 
 
 def test_from_two_turns_up_a_fast_creep_is_found():
@@ -629,17 +629,17 @@ def test_an_outlier_among_sparse_pairs_does_not_lift_the_reference():
     # count 450 down, then 0.44 rev/s with 0.5 A (22 % of 2.0): no bottom
     h = bh.HomeController(bh.HomeSettings())
     rows, t, c = [], 0.0, 100_000.0
-    for rps, n in ((2.0, 6), (2.0, 6)):
+    for rps, n in ((2.0, 7), (2.0, 9)):  # two more after the second block, so it closes before the slowing
         for _ in range(n):
             t, c = t + 0.05, c - rps * bh.CPR * 0.05
             rows.append((t, c, 0.2, False))
-    rows[-1] = (t, c - 450, 0.2, False)
+    rows[12] = (rows[12][0], rows[12][1] - 450, 0.2, False)  # the second block's last count (0.65 s)
     for _ in range(40):
         t, c = t + 0.05, c - 0.44 * bh.CPR * 0.05
         rows.append((t, c, 0.5, False))
     samples(h, rows)
     s = h.summary()
-    assert h.bottom_count is None and s["free_rps"] < 2.2, s
+    assert h.bottom_count is None and s["free_rps"] is not None and s["free_rps"] < 2.2, s
 
 
 @pytest.mark.parametrize("limit_at", [None, 0.1, 0.45])
@@ -804,3 +804,34 @@ def test_a_spike_up_in_the_back_off_does_not_end_it(monkeypatch):
     assert h.spiked and h.summary(rest_count=int(round(pos)))["outcome"] == "homed"
     assert sg(h.backoff_end_count) - sg(h.bottom_count) < 2048 + 200, h.summary()
     assert abs((sg(round(pos)) - sg(h.bottom_count)) - clean) <= 100, (clean, h.summary())
+
+
+def test_a_lift_that_settles_under_its_start_overshoot_takes_the_settled_speed():
+    # Codex soft r8 P2-2: still_s 0.1, kp 0.01, ki 0, cap 0.00975, 200 rev/s per duty: the start overshoots to about
+    # 1.56 rev/s and settles at about 1.33; a hand holding it to 0.29 rev/s (22 % of what it settled at) is no bottom
+    # -- the free descent is the fastest of the latest free blocks, not the overshoot
+    h, _, _ = run(start=10_000_000, hand=(3.0, 0.145), seconds=6.0, k=200.0, still_s=0.1, kp=0.01, ki=0.0, cap=0.00975)
+    s = h.summary()
+    assert not s["bottom_found"] and s["free_rps"] < 1.4, s
+
+
+def test_a_count_the_screen_keeps_refusing_is_no_feedback(monkeypatch):
+    # Codex soft r8 P2-1: past 600 counts of the back-off, valid pairs alternate 140 counts off either way: the screen
+    # accepts none of them, so the count is not known -- stale within SCREEN_STALE_US (the console holds the duty and
+    # ends the run as lost feedback after 0.3 s), never a back-off driven on for its whole time
+    class Jittery(bh.HomeController):
+        n = 0
+        stale_at = None
+
+        def sample(self, t_us, count, current_a, rx_s=None, raw_zero=False, limited=False):
+            if (count is not None and self.phase == "backoff" and self.bottom_count is not None
+                    and (self.n or bsp.counts_diff(count, self.bottom_count) >= 600)):
+                self.n += 1
+                count = (count + (140 if self.n % 2 else -140)) & 0xFFFFFFFF
+            super().sample(t_us, count, current_a, rx_s=rx_s, raw_zero=raw_zero, limited=limited)
+            if self.n and self.stale_at is None and self.stale(rx_s):
+                self.stale_at = self.n
+
+    monkeypatch.setattr(bh, "HomeController", Jittery)
+    h, _, _ = run(start=8192, seconds=4.0)
+    assert h.n > 20 and h.stale_at is not None and h.stale_at <= 20, (h.n, h.stale_at)
