@@ -506,6 +506,11 @@ class MissionCore:
         if next_phase in ("recover_lower", "recover_withdraw") and self._raised_plan() is not None:
             # Lift height plan 2.5: a raised job never lowers into a raised pocket -- it holds and ends instead
             self._raised_fail(t, f"recovery_from_{ms.phase}", float(hooks.lift_position()))
+        if (next_phase in ("observe", "approach") and ms.phase in ("raise_pick", "insert")
+                and self._raised_plan() is not None):
+            # Lift height plan 2.3: a re-observation after the stand-and-lift would first lower to 0 standing; stage 1
+            # has no path there (near tracking and the second near capture are refused before Isaac), so it ends
+            self._raised_fail(t, f"reobserve_from_{ms.phase}", float(hooks.lift_position()))
         state["transitions"].append({"from": ms.phase, "to": next_phase, "time_s": t})
         mission_ = self.commands.mission
         self.cargo.on_transition(ms.phase, next_phase, None if mission_ is None else mission_.pallet_id)
@@ -648,6 +653,10 @@ class MissionCore:
                 hooks.require(False, "pocket_check_missing_at_insert")  # no hook call on any other arrival
             raised_ = self._raised_plan()
             if raised_ is not None:
+                # Lift height plan 2.5 / 0: stage 1 runs raised jobs in batch on the simulator only (the runner refuses
+                # them before Isaac; this is the core's own stop should one reach a live or real mission)
+                hooks.require(self.baseline is None, "surface_unsupported:live")
+                hooks.require(not self._real_vehicle(), "surface_unsupported:real")
                 # Lift height plan 3.3: any mission with a surface above the floor proves, at this common entry to
                 # the insertion, that the adopted pallet sits on the expected support (no new call on a floor job).
                 why_ = hooks.surface_evidence()

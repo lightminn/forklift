@@ -554,3 +554,35 @@ def test_the_raised_latches_are_the_missions_and_a_new_mission_starts_a_new_stan
     t += 0.01
     core.raise_pick_wait(t)
     assert not state["raise_pick"]["open"]  # a fresh window: the zero output is held again from here
+
+
+@pytest.mark.parametrize("live, real, reason", [(True, False, "surface_unsupported:live"),
+                                                (False, True, "surface_unsupported:real")])
+def test_a_raised_job_reaching_a_live_or_real_mission_stops_before_any_lift(live, real, reason):
+    core, ms, _, _, _ = make("approach", plan=raised())
+    core.baseline = object() if live else None
+    core.options.real_vehicle = real
+    with pytest.raises(RuntimeError, match=reason):
+        core.arrive(20.0, track())
+    assert ms.phase == "approach" and ms.lift_command == 0.0
+
+
+@pytest.mark.parametrize("frm, to", [("raise_pick", "observe"), ("insert", "approach")])
+def test_a_reobservation_after_the_stand_and_lift_ends_holding(frm, to):
+    plan = raised()
+    core, ms, state, _, truth = make(frm, plan=plan)
+    truth["lift"] = plan.pick_m
+    with pytest.raises(RuntimeError, match=f"recovery_required:reobserve_from_{frm}"):
+        core.transition(to, 12.0)
+    assert ms.phase == frm
+
+
+def test_floor_to_rack_lifts_straight_to_the_carry_height_and_keeps_it_through_the_transport():
+    plan = raised(pick=0.0, drop=0.14)
+    assert plan.pick_command_m == pytest.approx(0.0, abs=0.01)
+    for phase in ("lift", "extract", "transport"):  # a D7 docking stays in transport: the carry height is kept
+        core, ms, _, _, _ = make(phase, plan=plan)
+        ms.phase_started = 100.0
+        for _ in range(20):
+            core.lift_and_timers(100.5, 0.5)
+        assert ms.lift_command == pytest.approx(plan.carry_command_m)
