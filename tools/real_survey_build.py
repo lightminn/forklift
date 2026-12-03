@@ -568,6 +568,117 @@ def site_check_report(report: dict, survey: Path, fit_raw: bytes, settings: Sett
     return out
 
 
+def _sha(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _input_hashes(inputs_dir: Path) -> tuple[dict, list]:
+    """``({relative path: sha256}, changed)`` of the build's copies under ``inputs_dir`` (repository-relative paths,
+    plan 2.7-2): ``changed`` lists each copy whose repository original now differs (``input_changed``: the operating
+    file was edited during the build)."""
+    files, changed = {}, []
+    base = Path(inputs_dir)
+    for f in sorted(p for p in base.rglob("*") if p.is_file()):
+        rel = f.relative_to(base).as_posix()
+        files[rel] = _sha(f)
+        orig = ROOT / rel
+        if orig.is_file() and _sha(orig) != files[rel]:
+            changed.append(rel)
+    return files, changed
+
+
+def _same_map(block: dict, map_id) -> bool:
+    return isinstance(block, dict) and map_id is not None and block.get("map_id") == map_id
+
+
+def site_survey_report(*, survey: Path, final_raw: bytes, fit_raw: bytes, site_check: dict, l4: dict,
+                       erase: dict | None, inputs: dict, settings: Settings, layout_path: Path) -> dict:
+    """Plan 2.2-9 / 2.7-5: the ``site_survey/1`` report of one build -- the final (site-fitted) build's report, its fit,
+    the site check, the L4 start check and the erase check on the final bundle, bound to the survey folder's records
+    (``raw``, their hashes now; the build's copies must be those), the settings and the site layout the build used.
+    ``ok`` only when every one of them passed on this map (``reasons`` names each that did not); ``erase`` None is
+    ``not_run`` (before C3c no report is registrable). ``supplement_possible`` (the console's [보충 주행]): a main
+    drive only, its ``.ok`` there, its end still taken and its end node within the start tolerance of the taped start,
+    and the erase check's ``person_suspected`` the only reason."""
+    from forklift_core.live import site_record as sr
+    from forklift_core.live.real_site import REAL_ENCODER_MODEL, SITE_REPORT_KIND
+    from forklift_core.live.survey_scans import iter_rows, scan_summary
+
+    survey = Path(survey)
+    final = json.loads(final_raw)
+    fit = json.loads(fit_raw)
+    fit_sha = hashlib.sha256(fit_raw).hexdigest()
+    map_id = final.get("map_id") if final.get("bundle_written") is True else None
+    reasons: list = []
+    if not (final.get("ok") is True and final.get("bundle_written") is True and final.get("frame") == "site_fitted"
+            and (final.get("fit") or {}).get("sha256") == fit_sha):
+        reasons.append("final_build_not_ok")
+    if fit.get("ok") is not True:
+        reasons.append("fit_not_ok")  # the start placed past the operating start tolerance (2.2-6)
+    paths = survey_paths(survey)
+    bad, records = check_records(paths, settings)
+    if bad or records != final.get("records") or records != fit.get("records"):
+        reasons.append("records_changed")
+    if not (settings_view(settings) == final.get("settings") == fit.get("settings")):
+        reasons.append("settings_changed")
+    changed = list(inputs.get("changed") or [])
+    if changed:
+        reasons.append("input_changed")
+    record = sr.load_site_record(survey / "site_record.yaml")
+    layout = sr.load_site_layout(layout_path)
+    sr.check_pair(record, layout)
+    head = _head(survey / "survey.jsonl")
+    if (head.get("survey") or {}).get("site_record_sha256") != record.sha256 \
+            or fit.get("site_record_sha256") != record.sha256:
+        reasons.append("site_record_changed")
+    raw = []
+    for n, path in enumerate(paths):
+        raw.append({"kind": "survey" if n == 0 else "survey_sup", "path": path.name, "sha256": _sha(path)})
+        ok = Path(str(path) + ".ok")
+        if ok.is_file():
+            raw.append({"kind": "ok", "path": ok.name, "sha256": _sha(ok)})
+    scans = scan_summary([iter_rows(p) for p in paths], settings.lidar_cfg)
+    if not scans.get("accepted"):
+        reasons.append("no_scans")
+    loo, direct = site_check.get("loo") or {}, site_check.get("direct") or {}
+    check = {"points": loo.get("points"), "method": loo.get("method"),
+             "position_max_m": max((c["position_max_m"] for c in (loo, direct) if "position_max_m" in c),
+                                   default=None),
+             "yaw_max_rad": max((c["yaw_max_rad"] for c in (loo, direct) if "yaw_max_rad" in c), default=None),
+             "limits": loo.get("limits"), "map_id": site_check.get("map_id"), "fit_sha256": site_check.get("fit_sha256"),
+             "loo": loo, "direct": direct, "start": site_check.get("start")}
+    if site_check.get("ok") is not True or site_check.get("problems") or site_check.get("fit_sha256") != fit_sha:
+        reasons.append("site_check_not_ok")
+    erase = {"verdict": "not_run", "map_id": None} if erase is None else erase
+    l4_ok, erase_ok = l4.get("verdict") == "pass", erase.get("verdict") == "pass"
+    if not l4_ok:
+        reasons.append("l4_not_passed")
+    if not erase_ok:
+        reasons.append("erase_not_passed")
+    if not all(_same_map(b, map_id) for b in (check, l4, erase)):
+        reasons.append("check_map_mismatch")
+    erase_reasons = list(erase.get("reasons") or [])
+    forced = (final.get("forced") or {}).get("nodes") or {}
+    start = forced.get(survey_site.START, {}).get("graph_pose")
+    end_ok = False
+    if "end" in forced and not (final.get("drive") or {}).get("end_problems"):
+        end = graph_points(forced, settings.rear_offset_m, keys=("end",))["end"]
+        end_ok = survey_site.start_check(end, tuple(float(v) for v in record.start_rear))["ok"]
+    supplement_possible = bool(len(paths) == 1 and Path(str(paths[0]) + ".ok").is_file() and end_ok
+                               and reasons == ["erase_not_passed"] and erase_reasons == ["person_suspected"])
+    return {"kind": SITE_REPORT_KIND, "ok": not reasons, "reasons": reasons + erase_reasons,
+            "site": record.site, "site_record_sha256": record.sha256, "map_id": map_id,
+            "encoder_model": REAL_ENCODER_MODEL, "start_pose": None if start is None else [float(v) for v in start],
+            "zone": [float(v) for v in record.zone], "fixed_objects_sha256": sr.fixed_objects_sha256(layout),
+            "config_sha256": {"lidar": settings.lidar_sha256, "chassis": settings.chassis_sha256},
+            "vehicle_calibration_id": settings.calibration_id, "raw": raw, "scan_source": scans,
+            "site_check": check, "l4": l4, "erase": erase,
+            "fit": {"sha256": fit_sha, "ok": fit.get("ok"), "transform": fit.get("transform"),
+                    "origin_rear": fit.get("origin_rear"), "first_map_id": fit.get("first_map_id")},
+            "final_build_sha256": hashlib.sha256(final_raw).hexdigest(), "inputs": inputs,
+            "supplement_possible": supplement_possible}
+
+
 def _write_new(dest: Path, text: str) -> Path:
     """``text`` in a file of its own beside ``dest``, written, synced and closed (an error here leaves nothing)."""
     fd, name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest.parent)
@@ -687,7 +798,7 @@ def _write_bundle(out: Path, *, bridge_dir: Path, readback: Path, grid: dict, re
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("laser", "check", "drive", "bundle", "fit", "site-check"):
+    for name in ("laser", "check", "drive", "bundle", "fit", "site-check", "report"):
         p = sub.add_parser(name)
         p.add_argument("--vehicle", type=Path, default=ROOT / "config" / "real" / "vehicle.yaml")
         p.add_argument("--lidar", type=Path, default=ROOT / "config" / "real" / "lidar.yaml")
@@ -713,6 +824,12 @@ def main(argv=None) -> int:
             p.add_argument("--out", type=Path, required=True)
         if name == "site-check":
             p.add_argument("--fit", type=Path, required=True)
+        if name == "report":
+            p.add_argument("--survey", type=Path, required=True)
+            for key in ("final-report", "fit", "site-check", "l4", "inputs", "site-layout", "out"):
+                p.add_argument(f"--{key}", type=Path, required=True)
+            p.add_argument("--erase", type=Path, default=None, help="the erase check (C3c); none: not_run")
+            p.add_argument("--image", default=None, help="the bridge image id the build ran on")
     a = ap.parse_args(argv)
     if a.cmd == "drive" and (a.fit is None) != (a.first_report is None):
         ap.error("--fit and --first-report go together")
@@ -738,6 +855,28 @@ def main(argv=None) -> int:
         print(json.dumps({k: (v.get("ok") if isinstance(v, dict) else v) for k, v in result.items()
                           if k in ("ok", "problems", "loo", "direct", "start")}))
         return 2 if result["problems"] else (0 if result["ok"] else 1)
+    if a.cmd == "report":
+        if a.out.exists():
+            print(json.dumps({"ok": False, "reason": "report_exists", "report": str(a.out)}))
+            return 2
+        files, changed = _input_hashes(a.inputs)
+        inputs = {"files": files, "changed": changed, "bridge_image": a.image}
+        result = site_survey_report(
+            survey=a.survey, final_raw=a.final_report.read_bytes(), fit_raw=a.fit.read_bytes(),
+            site_check=json.loads(a.site_check.read_text()), l4=json.loads(a.l4.read_text()),
+            erase=None if a.erase is None else json.loads(a.erase.read_text()), inputs=inputs, settings=settings,
+            layout_path=a.site_layout)
+        tmp = _write_new(a.out, json.dumps(result, indent=1))
+        try:
+            os.link(tmp, a.out)  # never over a report that appeared meanwhile
+        except FileExistsError:
+            print(json.dumps({"ok": False, "reason": "report_exists", "report": str(a.out)}))
+            return 2
+        finally:
+            tmp.unlink(missing_ok=True)
+        print(json.dumps({"ok": result["ok"], "reasons": result["reasons"], "report": str(a.out),
+                          "map_id": result["map_id"], "supplement_possible": result["supplement_possible"]}))
+        return 0 if result["ok"] else 1
     paths = survey_paths(a.survey)
     if a.cmd in ("check", "drive"):
         # every refusal before the drive connects is exit 2: the batch then stops the bridge at once
@@ -805,7 +944,8 @@ def main(argv=None) -> int:
 
 
 __all__ = ["Settings", "bundle", "check_records", "drive", "graph_points", "laser_arg", "load_settings",
-           "make_inputs", "check_site", "read_fit", "record_mark_ids", "settings_view", "site_check_report", "site_fit_report", "stage_records",
+           "make_inputs", "check_site", "read_fit", "record_mark_ids", "settings_view", "site_check_report", "site_fit_report",
+           "site_survey_report", "stage_records",
            "survey_paths", "tape_points"]
 
 if __name__ == "__main__":

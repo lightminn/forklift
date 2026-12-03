@@ -57,7 +57,8 @@ GRID = room_grid()
 class FakeBridge:
     """``BridgeCore`` on the far end of a socket pair -- its ``io`` is this object; slam_toolbox is a script: an instance
     is ready ``ready_ticks`` ticks after it starts, each start scan that expects a /pose is answered at ``pose`` (map
-    <- base_link) ``pose_ticks`` ticks later, the map with the first."""
+    <- base_link) ``pose_ticks`` ticks later, the map with the first. ``hold(index)``: TEST ONLY, true while the
+    /pose of the ``index``-th published scan (1-based) is to wait."""
 
     def __init__(self, sock, laser, *, host, pose, ready_ticks=50, pose_ticks=1, map_id=MAP_ID):
         self.sock, self.host, self.pose, self.ready_ticks = sock, host, tuple(pose), ready_ticks
@@ -65,6 +66,7 @@ class FakeBridge:
         sock.setblocking(False)
         self.core = BridgeCore(self, SimpleNamespace(map_id=map_id, grid=GRID), laser)
         self.buf, self.ready_in, self.poses, self.mapped, self.published = b"", None, [], False, []
+        self.hold = None
 
     # the core's io
     def send(self, frame):
@@ -79,7 +81,7 @@ class FakeBridge:
     def publish(self, k, scan, stamp_ns):
         self.published.append(stamp_ns)
         if self.core.awaited["expect"]:
-            self.poses.append([k, stamp_ns, self.pose_ticks])
+            self.poses.append([k, stamp_ns, self.pose_ticks, len(self.published)])
 
     def now_ns(self):
         return self.host()
@@ -106,9 +108,9 @@ class FakeBridge:
                 self.core.on_instance_ready(k)
         for p in self.poses:
             p[2] -= 1
-        due = [p for p in self.poses if p[2] <= 0]
-        self.poses = [p for p in self.poses if p[2] > 0]
-        for k, stamp, _ in due:
+        due = [p for p in self.poses if p[2] <= 0 and not (self.hold is not None and self.hold(p[3]))]
+        self.poses = [p for p in self.poses if p not in due]
+        for k, stamp, _, _ in due:
             self.core.on_pose(k, stamp, self.pose)
             if not self.mapped:
                 self.mapped = True
@@ -160,7 +162,9 @@ def record(tmp_path, settings, *, legs=LEGS, buttons=BUTTONS, edit=None):
 
 
 def run(path, settings, *, pose_err=(0.0, 0.0, 0.0), ready_ticks=100, pose_ticks=1, lidar=None, map_id=MAP_ID,
-        pre=True):
+        pre=True, tick=None, busy_ns=0):
+    """``tick(bridge)``: TEST ONLY, in place of the bridge's own tick (it calls it); ``busy_ns``: each tick's work,
+    added to this host's clock after it."""
     from forklift_core.live import survey_l4
 
     lidar = settings.lidar_cfg if lidar is None else lidar
@@ -178,7 +182,9 @@ def run(path, settings, *, pose_err=(0.0, 0.0, 0.0), ready_ticks=100, pose_ticks
         return first, bridge
     out = survey_l4.run(inputs, a, map_id=map_id, start_rear=(0.0, 0.0, 0.0), rear_offset_m=settings.rear_offset_m,
                         base_from_laser=settings.laser_xyz_yaw, host=lambda: clock[0],
-                        sleep=lambda s: clock.__setitem__(0, clock[0] + int(s * 1e9)), on_tick=bridge.tick)
+                        sleep=lambda s: clock.__setitem__(0, clock[0] + int(s * 1e9)),
+                        on_tick=lambda: (bridge.tick() if tick is None else tick(bridge),
+                                         clock.__setitem__(0, clock[0] + busy_ns)))
     a.close(), b.close()
     return out, bridge
 
@@ -223,11 +229,16 @@ def test_a_start_scan_past_the_scene_is_unjudged(tmp_path, settings):
 
 
 def test_a_record_with_no_measured_bound_is_unjudged_before_the_bridge(tmp_path, settings):
+    """Plan 2.2-8: a LiDAR config with no usable first-beam bound (before 7a-3) qualifies no frame for the layer, so
+    no scene scan is eligible -- unjudged, a practice survey, before any bridge is asked."""
     import dataclasses
 
     path, _ = record(tmp_path, settings)
-    out, bridge = run(path, settings, lidar=dataclasses.replace(settings.lidar_cfg, mount_measured=False))
+    lidar = dataclasses.replace(settings.lidar_cfg, first_beam_err_s=None)
+    assert not lidar.bound_usable
+    out, bridge = run(path, settings, lidar=lidar)
     assert out["verdict"] == "unjudged" and out["reason"] == "too_few_scene_scans", out
+    assert out["eligible"] == 0 and out["counts"]["source"].get("layer_no_time_bound", 0) > 0
     assert bridge.core.session is None  # no bridge was asked
 
 
@@ -271,17 +282,78 @@ def test_one_scan_with_too_few_valid_beams_is_dropped_alone(tmp_path, settings):
     assert all(s["flo_ns"] > hit[0] + 50_000_000 or s["flo_ns"] < hit[0] - 50_000_000 for s in out["sent"])
 
 
-def test_a_source_fatal_fails_even_if_ready_comes_later(tmp_path, settings):
-    def edit(j, first, head, ranges):
-        if ms.T0 + int(1.2 * S) <= first < ms.T0 + int(1.3 * S):
-            head["synthetic"] = True
-            return True
-        return False
+def _capture(monkeypatch, name):
+    """TEST ONLY: the instances ``survey_l4`` makes of its class ``name``."""
+    from forklift_core.live import survey_l4
 
-    path, _ = record(tmp_path, settings, edit=edit)
-    out, bridge = run(path, settings, pre=False)  # the run's own look (the pre-check would stop it first)
+    made, base = [], getattr(survey_l4, name)
+
+    class Captured(base):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            made.append(self)
+
+    monkeypatch.setattr(survey_l4, name, Captured)
+    return made
+
+
+def _synthetic(data: bytes) -> bytes:
+    from forklift_core.sensors.scan_feed import _LEN, MAGIC
+
+    (hlen,) = _LEN.unpack_from(data, len(MAGIC))
+    start = len(MAGIC) + _LEN.size
+    head = json.loads(data[start:start + hlen])
+    head["synthetic"] = True
+    raw = json.dumps(head).encode()
+    return MAGIC + _LEN.pack(len(raw)) + raw + data[start + hlen:]
+
+
+def test_a_source_fatal_fails_even_if_ready_comes_later(tmp_path, settings, monkeypatch):
+    """Plan 2.7-4: the bridge sends ``ready`` and, before the loop reads it, the next datagram is a synthetic one: the
+    source's own end is looked at first -- fail, the ready waiting on the socket never counted."""
+    socks = _capture(monkeypatch, "RecordSocket")
+    clocks = _capture(monkeypatch, "RecordClock")
+    path, _ = record(tmp_path, settings)
+    done = []
+
+    def tick(bridge):
+        bridge.tick()
+        if not done and bridge.core.cur is not None and bridge.core.cur["phase"] == "ready":
+            done.append(True)  # ready is on its way: the next datagram the source reads is a synthetic one
+            sock = socks[0]
+            ns, data = sock._q.popleft()
+            sock._q.appendleft((min(ns, clocks[0]()), _synthetic(data)))
+
+    out, bridge = run(path, settings, pre=False, tick=tick)
+    assert done and bridge.core.cur["phase"] == "ready"
     assert out["verdict"] == "fail" and out["reason"] == "scan_synthetic", out
-    assert out["sent"]  # the start check was under way
+    assert len(out["sent"]) == 7
+
+
+def test_input_left_at_the_end_point_is_unjudged_even_with_ready_in_the_same_tick(tmp_path, settings, monkeypatch):
+    """Codex C3a round 1 P1: the record ends with input the source has not read (it reads 8 a call) and the start's
+    ``ready`` is read in that very tick -- the input-left verdict comes first."""
+    from forklift_core.live import survey_l4
+
+    clocks = _capture(monkeypatch, "RecordClock")
+
+    class Unread(survey_l4.RecordSocket):
+        @property
+        def exhausted(self):  # TEST ONLY: as if a backlog were still waiting at the end point
+            return False
+
+    monkeypatch.setattr(survey_l4, "RecordSocket", Unread)
+    path, made = record(tmp_path, settings, buttons={**BUTTONS, "survey_end": 4.0})
+    end = made["buttons"]["survey_end"]
+
+    def tick(bridge):
+        # the seventh /pose waits until the next tick is the end point's: ready is read there
+        bridge.hold = lambda index: index >= 7 and clocks[0]() + survey_l4.TICK_NS < end
+        bridge.tick()
+
+    out, bridge = run(path, settings, pre=False, tick=tick)
+    assert out["start_state"] == "ready"  # read in the end point's tick
+    assert out["verdict"] == "unjudged" and out["reason"] == "input_left", out
 
 
 def test_a_synthetic_frame_fails_the_pre_check(tmp_path, settings):
@@ -300,3 +372,11 @@ def test_a_synthetic_frame_fails_the_pre_check(tmp_path, settings):
                                  layer_cfg=layer_cfg(settings.lidar_cfg))
     pre = survey_l4.precheck(inputs)
     assert pre is not None and pre["verdict"] == "fail" and pre["reason"] == "scan_synthetic", pre
+
+
+def test_processing_time_does_not_stretch_the_tick(tmp_path, settings):
+    """Codex C3a round 1 P2: the loop keeps the operating loop's absolute tick times -- 7 ms of work in each tick does
+    not add to its 20 ms, so the seven start scans of a short scene stay inside it."""
+    path, _ = record(tmp_path, settings, legs=[(2.6, 0.0), (4.0, 0.2), (6.0, 0.0)])
+    out, _ = run(path, settings, busy_ns=7_000_000)
+    assert out["verdict"] == "pass", out

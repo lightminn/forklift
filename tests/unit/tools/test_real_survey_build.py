@@ -767,3 +767,112 @@ def test_a_drive_that_cannot_copy_its_records_refuses_before_connecting(tmp_path
     assert rsb.main(["drive", str(tmp_path / "no.sock"), str(folder), str(out), "--laser=" + rsb.laser_arg(settings),
                      "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 2
     assert json.loads((out / "drive.json").read_text())["problems"][0][1] == "records_unreadable"
+
+
+# --- the site_survey/1 report (plan 2.2-9, 2.7-5) ----------------------------------------------------------------------
+LAYOUT = REPO / "config" / "real" / "site" / "example_site_layout.yaml"
+
+
+def _report_parts(tmp_path, settings, *, graph_end=None, drop_ok=False):
+    """A finished build's parts: the final report (with an ``end`` node at ``graph_end``, rear axle, when given), its
+    fit, its site check, and an inputs folder holding a byte copy of ``config/real/lidar.yaml``."""
+    folder, fit = _fitted(tmp_path, settings, (0.0, 0.0, 0.0))
+    final = _final_report(folder, settings, fit, map_id="c" * 64)  # a full map id (the registry's shared verdicts)
+    if graph_end is not None:
+        end = _forced_from({"start": tuple(graph_end)}, (0.0, 0.0, 0.0), settings.rear_offset_m)["start"]
+        final["forced"]["nodes"]["end"] = {**end, "node": 99}
+    (tmp_path / "final.json").write_text(json.dumps(final))
+    rc, _check = _site_check(tmp_path, folder, final, fit)
+    assert rc == 0
+    inputs = tmp_path / "b1" / "inputs"
+    (inputs / "config" / "real").mkdir(parents=True)
+    (inputs / "config" / "real" / "lidar.yaml").write_bytes((REPO / "config" / "real" / "lidar.yaml").read_bytes())
+    if drop_ok:
+        (folder / "survey.jsonl.ok").unlink()
+    return folder, fit, final
+
+
+def _write_report(tmp_path, folder, fit, final, *, l4=None, erase="pass", out="site_survey_b1.json"):
+    m = final["map_id"]
+    (tmp_path / "l4.json").write_text(json.dumps(l4 if l4 is not None else {"verdict": "pass", "map_id": m}))
+    args = ["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit", str(fit),
+            "--site-check", str(tmp_path / "check.json"), "--l4", str(tmp_path / "l4.json"),
+            "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(LAYOUT),
+            "--out", str(folder / out), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--image", "sha256:img"]
+    if erase is not None:
+        e = erase if isinstance(erase, dict) else {"verdict": erase, "map_id": m, "reasons": []}
+        (tmp_path / "erase.json").write_text(json.dumps(e))
+        args += ["--erase", str(tmp_path / "erase.json")]
+    rc = rsb.main(args)
+    path = folder / out
+    return rc, (json.loads(path.read_text()) if path.exists() else None)
+
+
+def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_path, settings):
+    """Plan 2.7-5: the report binds the final map, its checks (each naming the map it read), the records as they are
+    now, the settings and layout the build used and the copies' hashes; the registry's shared verdicts find nothing."""
+    import slam_bundle_registry as reg
+
+    from forklift_core.live import site_record as sr
+
+    folder, fit, final = _report_parts(tmp_path, settings)
+    rc, rep = _write_report(tmp_path, folder, fit, final)
+    assert rc == 0 and rep["ok"] and rep["reasons"] == [], rep["reasons"]
+    assert rep["kind"] == "site_survey/1" and rep["map_id"] == final["map_id"]
+    assert rep["encoder_model"] == "real_wheel_odometry/1" and rep["site_record_sha256"] == SITE_SHA
+    assert rep["start_pose"] == final["forced"]["nodes"]["start"]["graph_pose"]
+    assert rep["fixed_objects_sha256"] == sr.fixed_objects_sha256(sr.load_site_layout(LAYOUT))
+    assert [r["path"] for r in rep["raw"]] == ["survey.jsonl", "survey.jsonl.ok"]
+    assert rep["raw"][0]["sha256"] == hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest()
+    assert rep["site_check"]["points"] == 3 and rep["site_check"]["map_id"] == final["map_id"]
+    assert rep["site_check"]["position_max_m"] >= rep["site_check"]["loo"]["position_max_m"]
+    assert rep["inputs"]["files"] == {"config/real/lidar.yaml": hashlib.sha256(
+        (REPO / "config/real/lidar.yaml").read_bytes()).hexdigest()} and rep["inputs"]["bridge_image"] == "sha256:img"
+    assert rep["fit"]["sha256"] == hashlib.sha256(fit.read_bytes()).hexdigest()
+    assert reg.site_verdicts(rep, final["map_id"]) == []
+    assert rsb.main(["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit",
+                     str(fit), "--site-check", str(tmp_path / "check.json"), "--l4", str(tmp_path / "l4.json"),
+                     "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(LAYOUT), "--out",
+                     str(folder / "site_survey_b1.json"), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 2
+
+
+@pytest.mark.parametrize("case, reason", [("erase_not_run", "erase_not_passed"), ("l4_unjudged", "l4_not_passed"),
+                                          ("l4_other_map", "check_map_mismatch"),
+                                          ("input_changed", "input_changed")])
+def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, settings, case, reason):
+    """Before C3c the erase check has not run: no report is registrable (plan 2.7). An L4 that could not judge, a check
+    of another map, a copy whose operating original changed during the build: not ok, each by name."""
+    import slam_bundle_registry as reg
+
+    folder, fit, final = _report_parts(tmp_path, settings)
+    m = final["map_id"]
+    kw = {}
+    if case == "erase_not_run":
+        kw["erase"] = None
+    elif case == "l4_unjudged":
+        kw["l4"] = {"verdict": "unjudged", "reason": "too_few_scene_scans", "map_id": m}
+    elif case == "l4_other_map":
+        kw["l4"] = {"verdict": "pass", "map_id": "n" * 16}
+    else:
+        (tmp_path / "b1" / "inputs" / "config" / "real" / "lidar.yaml").write_text("edited: true\n")
+    rc, rep = _write_report(tmp_path, folder, fit, final, **kw)
+    assert rc == 1 and not rep["ok"] and reason in rep["reasons"], rep["reasons"]
+    if case == "erase_not_run":
+        assert rep["erase"] == {"verdict": "not_run", "map_id": None}
+        assert "erase_not_passed" in reg.site_verdicts(rep, m)
+    if case == "input_changed":
+        assert rep["inputs"]["changed"] == ["config/real/lidar.yaml"]
+
+
+@pytest.mark.parametrize("end, drop_ok, expect", [((0.02, 0.0, 0.0), False, True), ((0.20, 0.0, 0.0), False, False),
+                                                  ((0.02, 0.0, 0.0), True, False), (None, False, False)])
+def test_a_supplement_is_offered_only_for_a_person_on_a_drive_that_ended_on_its_start(tmp_path, settings, end, drop_ok,
+                                                                                     expect):
+    """Plan 2.2-9 (Codex 16th round P2): [보충 주행] only when the erase check's person_suspected is the one reason, the
+    main drive's end node stopped within the start tolerance of the taped start (not 0.20 m off), and its .ok is
+    there."""
+    folder, fit, final = _report_parts(tmp_path, settings, graph_end=end, drop_ok=drop_ok)
+    erase = {"verdict": "fail", "map_id": final["map_id"], "reasons": ["person_suspected"]}
+    rc, rep = _write_report(tmp_path, folder, fit, final, erase=erase)
+    assert rc == 1 and not rep["ok"]
+    assert rep["supplement_possible"] is expect, rep["reasons"]

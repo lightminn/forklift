@@ -91,6 +91,14 @@ class RecordClock:
         self._released_at = h
         self.held_ns = max(0, self._free(h) - self.lo_ns)
 
+    @property
+    def held_so_far_ns(self) -> int:
+        """The hold up to now: ``held_ns`` once released, else how long it has stood at ``lo`` (a check that ends before
+        the bridge was ready still reports its wait -- Codex C3a round 1 P3)."""
+        if self._released_at is not None:
+            return self.held_ns
+        return max(0, self._free(int(self.host())) - self.lo_ns)
+
 
 def window_datagrams(record, *, lo_ns: int, end_ns: int) -> list:
     """``(receipt ns, raw datagram)`` of the record's ``survey_scan`` rows received in ``[lo_ns - PREROLL_NS,
@@ -302,13 +310,16 @@ def run(inputs: L4Inputs, sock, *, map_id: str, start_rear, rear_offset_m: float
                                                            tuple(ev["odom_from_base"]))]
         rows = [{"key": list(e["key"]), "scan_id": e["scan_id"], "stamp_ns": e["stamp_ns"], "flo_ns": e["flo_ns"],
                  "fhi_ns": e["fhi_ns"], "last_ns": gate.last_ns.get(e["key"])} for e in sent]
-        return _block(verdict, reason, inputs, stage="run", map_id=map_id, sent=rows,
+        t = slam.target
+        return _block(verdict, reason, inputs, stage="run", map_id=map_id,
+                      start_state=None if t is None or t["id"] != 1 else t["state"], sent=rows,
                       replies=[{"scan_id": r["scan_id"], "status": r["status"]} for r in replies],
-                      map_from_base=map_from_base, held_ns=int(clk.held_ns),
+                      map_from_base=map_from_base, held_ns=int(clk.held_so_far_ns),
                       counts={"source": dict(source.counts), "slam": dict(slam.counts), "layer": dict(layer),
                               "before_scene": gate.before_scene}, **kw)
 
     inputs_ended = False
+    tick_at = int(host())  # the operating loop's absolute tick schedule (real_run: processing time is not added)
     while True:
         rec = clk()
         sec = track.sec(rec)
@@ -331,6 +342,12 @@ def run(inputs: L4Inputs, sock, *, map_id: str, start_rear, rear_offset_m: float
             return report("fail", source.fatal)
         if err is not None:
             return report("fail", str(err))
+        if not inputs_ended and rec >= inputs.end_ns:
+            # the call at the end point was made and its errors looked at above; input left unread there is input the
+            # check never judged, whatever end state came in the same tick (Codex C3a round 1 P1)
+            inputs_ended = True
+            if not rsock.exhausted:
+                return report("unjudged", "input_left")
         t = slam.target
         if t is not None and t["id"] == 1 and t["state"] in ("scans", "ready", "not_localized"):
             clk.release()  # the bridge is ready for scans: the record runs on from lo
@@ -338,19 +355,19 @@ def run(inputs: L4Inputs, sock, *, map_id: str, start_rear, rear_offset_m: float
             sent = _start_scans(slam)
             if len(sent) < START_SCANS or not all(_in_scene(inputs, e["flo_ns"], gate.last_ns.get(e["key"]))
                                                   for e in sent):
-                return report("unjudged", "start_scans_outside_scene", state=t["state"])
+                return report("unjudged", "start_scans_outside_scene")
             if t["state"] == "ready":
-                return report("pass", None, state="ready")
-            return report("fail", "not_localized", state="not_localized")
-        if not inputs_ended and rec >= inputs.end_ns:
-            inputs_ended = True  # the call at the end point was made and its errors looked at above
-            if not rsock.exhausted:
-                return report("unjudged", "input_left")
+                return report("pass", None)
+            return report("fail", "not_localized")
         if t is not None and t.get("deadline_ns") is not None and int(host()) > t["deadline_ns"] + END_GRACE_NS:
             return report("fail", "no_end_state")  # a guard: the source raises at its own deadline first
         if on_tick is not None:
             on_tick()
-        sleep(tick_ns / 1e9)
+        tick_at += int(tick_ns)
+        after = int(host())
+        if after >= tick_at:
+            tick_at += ((after - tick_at) // int(tick_ns) + 1) * int(tick_ns)  # missed boundaries skipped (real_run)
+        sleep((tick_at - int(host())) / 1e9)
 
 
 __all__ = ["PREROLL_NS", "L4Inputs", "RecordClock", "RecordSocket", "l4_inputs", "precheck", "run", "scene_still",
