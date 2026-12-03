@@ -672,6 +672,15 @@ L4_BRIDGE_SCRIPT = (
     "-p output_dir:=/out\n")
 
 
+def _read_container(path: Path):
+    """A ``docker inspect`` record, or None when it cannot be read (Codex C3a round 11 P2: a truncated file is an
+    unbound L4, not a stopped report)."""
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def _bridge_command_is_the_runner_s(config: dict) -> bool:
     """The container ran ``bash -c L4_BRIDGE_SCRIPT`` with no entrypoint of the image's in front of it (Codex C3a round
     10 P1: an entrypoint could load another overlay; the runner starts it with ``--entrypoint ""``)."""
@@ -699,6 +708,7 @@ def _container_bound(l4: dict, container, inputs: dict, start_pose) -> bool:
     # started on the mounted paths, and its instance files are read against values computed here
     return (labels.get(L4_TOKEN_LABEL) == l4["bridge_token"] and container.get("Image") == inputs.get("bridge_image")
             and mounts.get("/params/slam.yaml") == params
+            and mounts.get("/workspace") == str(ROOT)  # round 11 P1: the bridge's code is this checkout's
             and l4.get("bundle") is not None and mounts.get("/bundle") == str(Path(l4["bundle"]).resolve())
             and l4.get("socket") == str(build / "l4_sock" / "slam.sock")
             and mounts.get("/run/slam") == str(build / "l4_sock") and mounts.get("/out") == str(build / "l4_bridge")
@@ -1032,7 +1042,7 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
         return 1, line
     image = (build / "image_id").read_text().strip() if (build / "image_id").exists() else None
     cpath = build / "l4_container.json"
-    container = json.loads(cpath.read_text()) if cpath.exists() else None  # none when L4 stopped at its pre-check
+    container = _read_container(cpath) if cpath.exists() else None  # none when L4 stopped at its pre-check
     report = site_survey_report(
         survey=folder, final_raw=parts["final"].read_bytes(), fit_raw=parts["fit"].read_bytes(),
         site_check=json.loads(parts["site_check"].read_text()), l4=json.loads(parts["l4"].read_text()),
@@ -1305,7 +1315,7 @@ def main(argv=None) -> int:
             site_check=json.loads(a.site_check.read_text()), l4=json.loads(a.l4.read_text()),
             erase=None if a.erase is None else json.loads(a.erase.read_text()), inputs=inputs, settings=settings,
             layout_path=a.site_layout,
-            l4_container=None if a.l4_container is None else json.loads(a.l4_container.read_text()))
+            l4_container=None if a.l4_container is None else _read_container(a.l4_container))
         tmp = _write_new(a.out, json.dumps(result, indent=1))
         try:
             os.link(tmp, a.out)  # never over a report that appeared meanwhile

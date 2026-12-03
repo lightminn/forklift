@@ -842,6 +842,13 @@ def _old_out(tmp_path, l4):
     return c
 
 
+def _remount(container, dest, source):
+    for m in container[0]["Mounts"]:
+        if m["Destination"] == dest:
+            m["Source"] = source
+    return container
+
+
 def _stray(container, out):
     (out / "params_backup.yaml").write_text((out / "params_1.yaml").read_text())
     return container
@@ -863,6 +870,7 @@ def _container(build, l4, *, params_edit=None, pose=None, graph="/bundle/map", c
     c = {"Image": "sha256:img", "Config": {"Labels": {"forklift.l4_token": l4.get("bridge_token")},
                                            "Cmd": ["bash", "-c", rsb.L4_BRIDGE_SCRIPT if cmd is None else cmd]},
          "Mounts": [{"Destination": "/params/slam.yaml", "Source": str(params)},
+                    {"Destination": "/workspace", "Source": str(rsb.ROOT)},
                     {"Destination": "/bundle", "Source": l4.get("bundle")},
                     {"Destination": "/run/slam", "Source": str(Path(l4.get("socket") or "/none/s").parent)},
                     {"Destination": "/out", "Source": str(out.resolve())}]}
@@ -879,7 +887,8 @@ def _write_report(tmp_path, folder, fit, final, *, l4=None, erase="pass", out="s
     (tmp_path / "l4.json").write_text(json.dumps(l4))
     if container is None:
         container = _container(tmp_path / "b1", l4)
-    (tmp_path / "l4_container.json").write_text(json.dumps(container))
+    text = '[{"Image": "sha256:img", "Con' if container == "TRUNCATED" else json.dumps(container)
+    (tmp_path / "l4_container.json").write_text(text)
     args = ["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit", str(fit),
             "--site-check", str(tmp_path / "check.json"), "--l4", str(tmp_path / "l4.json"),
             "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(layout),
@@ -951,6 +960,8 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("bridge_nan_pose", "l4_inputs_mismatch"),
                                           ("bridge_stray_file", "l4_inputs_mismatch"),
                                           ("bridge_huge_pose", "l4_inputs_mismatch"),
+                                          ("bridge_other_checkout", "l4_inputs_mismatch"),
+                                          ("container_truncated", "l4_inputs_mismatch"),
                                           ("vehicle_copy_broken", "input_changed")])
 def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, settings, case, reason):
     """Before C3c the erase check has not run: no report is registrable (plan 2.7). An L4 that could not judge, a check
@@ -981,6 +992,8 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m)  # made from the list before it goes
         kw["container"] = _container(tmp_path / "b1", kw["l4"])
         (tmp_path / "b1" / "inputs.json").unlink()
+    elif case == "container_truncated":  # Codex C3a round 11 P2: an inspect file cut short
+        kw["container"] = "TRUNCATED"
     elif case.startswith("container_") or case == "no_container":  # Codex C3a round 5 P1: not the runner's bridge
         l4 = _l4_pass(folder, tmp_path / "b1", settings, m)
         over = {"container_other_image": {"Image": "sha256:other"},
@@ -1015,6 +1028,8 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
             "bridge_huge_pose": lambda: _container(tmp_path / "b1", l4, params_edit={"map_start_pose": [10 ** 400] * 3}),
             "bridge_nan_pose": lambda: _container(tmp_path / "b1", l4, pose=(float("nan"),) * 3),
             "bridge_stray_file": lambda: _stray(_container(tmp_path / "b1", l4), tmp_path / "b1" / "l4_bridge"),
+            # Codex C3a round 11 P1: the bridge's code from another checkout
+            "bridge_other_checkout": lambda: _remount(_container(tmp_path / "b1", l4), "/workspace", "/other/repo"),
         }[case]()
     elif case == "vehicle_copy_broken":  # Codex C3a round 8 P2: a truncated copy is input_changed, not a crash
         kinds = json.loads((tmp_path / "b1" / "inputs.json").read_text())["kinds"]
@@ -1138,6 +1153,7 @@ def _all(tmp_path, folder, fit, final, *, l4=True, rc=None):
         "{'Destination': '/params/slam.yaml', 'Source': str((build / 'inputs' / k['slam_params']).resolve())}, "
         "{'Destination': '/bundle', 'Source': str(Path(sys.argv[3]).resolve())}, "
         "{'Destination': '/run/slam', 'Source': str((build / 'l4_sock').resolve())}, "
+        f"{{'Destination': '/workspace', 'Source': {str(rsb.ROOT)!r}}}, "
         "{'Destination': '/out', 'Source': str((build / 'l4_bridge').resolve())}]}]))\n"
         "import shutil\n(build / 'l4_bridge').mkdir(exist_ok=True)\n"
         "shutil.copyfile(Path(sys.argv[4]) / 'params_1.yaml', build / 'l4_bridge' / 'params_1.yaml')\n")
