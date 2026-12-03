@@ -286,7 +286,10 @@ def _kind_of(path: Path) -> str | None:
     ``observe`` or ``ok``."""
     if path.name.endswith(".ok"):
         return "ok"
-    head = _header(path)
+    return _kind_of_head(_header(path))
+
+
+def _kind_of_head(head: dict) -> str | None:
     schema = head.get("schema")
     if schema == TELEOP_SCHEMA and isinstance(head.get("survey"), dict):
         return "survey_sup" if head["survey"].get("supplement") is not None else "survey"
@@ -301,6 +304,7 @@ class _Pass:
         self.path, self.h = path, hashlib.sha256()
         self.kinds: dict = {}
         self.marks: list = []
+        self.head: dict = {}  # the header of the bytes hashed (Codex code re-review P2)
         self.last = None
 
     def rows(self):
@@ -317,6 +321,8 @@ class _Pass:
                 if not isinstance(row, dict):
                     raise ValueError(f"the survey record {self.path.name} has a row that is not an object")
                 t = row.get("t")
+                if self.last is None and t == "header":
+                    self.head = row
                 self.kinds[t] = self.kinds.get(t, 0) + 1
                 if t == "survey_mark":
                     self.marks.append(row.get("index"))
@@ -339,13 +345,21 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     from forklift_core.live.survey_record import MARKS, footer_clean  # noqa: PLC0415
     from forklift_core.live.survey_scans import scan_summary  # noqa: PLC0415
-    from forklift_core.live.synthetic import SyntheticRefused, refuse_or_mark  # noqa: PLC0415
+    from forklift_core.live.synthetic import (  # noqa: PLC0415
+        SyntheticRefused,
+        refuse_or_mark,
+    )
 
     raw = report.get("raw") or []
     base = Path(report_dir).resolve()
     seen: dict = {}  # resolved path -> (kind, listed sha256)
     for r in raw:
-        rel = Path(os.path.normpath(str(r.get("path", ""))))
+        text = str(r.get("path", ""))
+        if not text or text.startswith("/") or any(part in ("", ".", "..") for part in text.split("/")):
+            # one plain spelling, under the folder: ``..`` would pass the link check below through a normalised path
+            # (Codex code re-review P2)
+            raise ValueError(f"the survey record path {text!r} is not a plain path under the report's folder")
+        rel = Path(text)
         f = (base / rel).resolve()
         if rel.is_absolute() or base not in f.parents:
             raise ValueError(f"the survey record {rel} is not under the report's folder")
@@ -377,8 +391,14 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
     records = [main] + sups
     if sorted(oks) != sorted(Path(str(f) + ".ok") for f in records):
         raise ValueError("each survey record needs its own .ok listed, and nothing else")
-    heads = [_header(f) for f in records]
+    passes = [_Pass(f) for f in records]
+    summary = scan_summary([p.rows() for p in passes], lidar_cfg)
+    # scan_summary read every record through (each pass hashed all of its bytes); the header checks below are on the
+    # header of those same bytes, not on an earlier read of a file that may since have changed (Codex code re-review P2)
+    heads = [p.head for p in passes]
     for f, head in zip(records, heads, strict=True):
+        if _kind_of_head(head) != seen[f][0]:
+            raise ValueError(f"the survey record {f.name} changed while it was read (its header is another kind)")
         try:
             refuse_or_mark([head], allow=False)
         except SyntheticRefused as exc:
@@ -393,9 +413,6 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
             raise ValueError(f"the survey record {f.name} was driven with another chassis URDF")
     if sups and (heads[0].get("host_boot_id") is None or heads[1].get("host_boot_id") != heads[0]["host_boot_id"]):
         raise ValueError("the supplement was recorded on another boot than its survey")
-    passes = [_Pass(f) for f in records]
-    summary = scan_summary([p.rows() for p in passes], lidar_cfg)
-    # scan_summary read every record through (each pass hashed all of its bytes)
     for p in passes:
         digest = p.h.hexdigest()
         name = p.path.name
@@ -499,9 +516,9 @@ def locked(path: Path):
 def _survey_start(run: Path, nodes_csv: Path) -> list[float]:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from forklift_core.live.spool import load_slam_log  # noqa: PLC0415
-
     import slam_survey_bundle as sb  # noqa: PLC0415
+
+    from forklift_core.live.spool import load_slam_log  # noqa: PLC0415
 
     nodes = sb.read_nodes(nodes_csv)
     log = load_slam_log(run)
@@ -533,7 +550,10 @@ def _s10a_start(s10a: Path, vehicle: Path) -> dict:
     from forklift_core.live.real_autonomy import load_s10a  # noqa: PLC0415
     from forklift_core.live.real_loop import START_TOL_M, START_TOL_RAD  # noqa: PLC0415
     from forklift_core.live.real_run import chassis_reference  # noqa: PLC0415
-    from forklift_core.plant.real_vehicle import chassis_model_path, load_real_vehicle  # noqa: PLC0415
+    from forklift_core.plant.real_vehicle import (  # noqa: PLC0415
+        chassis_model_path,
+        load_real_vehicle,
+    )
 
     cfg = load_s10a(s10a)
     urdf = chassis_model_path(vehicle).parent / "forklift.urdf"

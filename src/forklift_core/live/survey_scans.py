@@ -40,13 +40,22 @@ def _canon(d) -> str:
     return json.dumps(d, sort_keys=True, separators=(",", ":"))
 
 
+def _ns(v):
+    return int(v) if isinstance(v, int) and not isinstance(v, bool) else None
+
+
 def scan_summary(records, lidar_cfg) -> dict:
     """The judged scans of ``records`` (the main record first, then its supplement; paths or row iterables, each read
     through to its end) through one fresh feed, as the operating source feeds it: a receipt gap past ``SCAN_GAP_NS``
     opens a new generation before the frame that ends it (``RealScanSource``). Besides the feed's own counts: each
     accepted frame's ``frame_bound`` verdict and whether SLAM would take it (``from_feed``: an SDK-stamped frame with
     its acquisition times -- a raw-socket frame is accepted by the feed and taken by nothing), the receipt gaps, and
-    the adapter ``source`` heads both as a set and as the number of changes along the stream (Codex code review P2)."""
+    the adapter ``source`` heads both as a set and as the number of changes along the stream (Codex code review P2).
+
+    ``recv_gaps`` counts each stretch past ``SCAN_GAP_NS`` without a scan inside a record's survey window -- from its
+    ``survey_start`` to the first scan, between scans, and from the last scan to its ``survey_end`` (a lidar that went
+    quiet before the end opens no generation, no frame follows it; Codex code re-review P2). The generation opens on the
+    receipt gap alone, as the operating source opens it, and so also between a main record and its supplement."""
     from forklift_core.live.real_sources import SCAN_GAP_NS
     from forklift_core.localization.slam_real_scan import from_feed
     from forklift_core.sensors.lidar_cfg import frame_bound
@@ -59,17 +68,30 @@ def scan_summary(records, lidar_cfg) -> dict:
     sources: dict = {}
     last_rx = last_src = None
     for rec in records:  # a path, or rows already being read (the registration hashes them as it reads)
+        window = None  # the last receipt (or the start) inside this record's survey window; None outside it
         for row in (iter_rows(rec) if isinstance(rec, (str, Path)) else rec):
-            if row.get("t") != "survey_scan":
+            t = row.get("t")
+            if t in ("survey_start", "survey_end"):
+                ns = _ns(row.get("host_ns"))
+                if t == "survey_start":
+                    window = ns
+                else:
+                    if window is not None and ns is not None and ns - window > SCAN_GAP_NS:
+                        recv_gaps += 1  # quiet from the last scan to the end
+                    window = None
+                continue
+            if t != "survey_scan":
                 continue
             frames += 1
-            recv = row.get("host_recv_ns")
-            recv = int(recv) if isinstance(recv, int) and not isinstance(recv, bool) else None
+            recv = _ns(row.get("host_recv_ns"))
             if recv is not None:
-                if last_rx is not None and recv - last_rx > SCAN_GAP_NS:
+                if window is not None and recv - window > SCAN_GAP_NS:
                     recv_gaps += 1
+                if last_rx is not None and recv - last_rx > SCAN_GAP_NS:
                     feed.new_generation("receive_gap")
                 last_rx = recv
+                if window is not None:
+                    window = recv
             try:
                 data = base64.b64decode(row["frame"], validate=True)
             except (KeyError, TypeError, ValueError):

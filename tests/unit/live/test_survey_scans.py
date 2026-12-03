@@ -29,7 +29,7 @@ def frames(tmp_path_factory):
 
 
 def _survey(path, frames, extra=()):
-    rows = [{"t": "header"}, {"t": "survey_start", "host_ns": 1}]
+    rows = [{"t": "header"}, {"t": "survey_start", "host_ns": frames[0][0] - 1_000_000 if frames else 1}]
     rows += [{"t": "survey_scan", "host_recv_ns": ns, "frame": f} for ns, f in frames]
     rows += list(extra) + [{"t": "footer"}]
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
@@ -96,3 +96,22 @@ def test_a_receipt_gap_opens_a_generation_and_source_changes_are_counted(tmp_pat
     s = ss.scan_summary([_survey(tmp_path / "f.jsonl", flip)], CFG)
     assert s["source_changes"] == 2 and len(s["sources"]) == 2
     assert whole["source_changes"] == 0 and whole["slam_input"].get("ok") == whole["accepted"]
+
+
+def test_a_quiet_lidar_at_either_end_of_the_survey_is_a_receipt_gap(tmp_path, frames):
+    """Codex code re-review P2: no frame follows a lidar that went quiet before [survey end] (nor precedes one that
+    was quiet after [survey start]) -- the window's edges count, as the operating source counts a quiet call."""
+    from forklift_core.live.real_sources import SCAN_GAP_NS
+
+    first, last = frames[0][0], frames[-1][0]
+    end = {"t": "survey_end", "host_ns": last + 1_000_000}
+    ok = ss.scan_summary([_survey(tmp_path / "a.jsonl", frames, extra=[end])], CFG)
+    assert ok["recv_gaps"] == 0
+    late_end = {"t": "survey_end", "host_ns": last + 2 * SCAN_GAP_NS}
+    s = ss.scan_summary([_survey(tmp_path / "b.jsonl", frames, extra=[late_end])], CFG)
+    assert s["recv_gaps"] == 1 and s["generations"] == ok["generations"]
+    early = tmp_path / "c.jsonl"
+    rows = [{"t": "header"}, {"t": "survey_start", "host_ns": first - 2 * SCAN_GAP_NS}]
+    rows += [{"t": "survey_scan", "host_recv_ns": ns, "frame": f} for ns, f in frames] + [end]
+    early.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert ss.scan_summary([early], CFG)["recv_gaps"] == 1

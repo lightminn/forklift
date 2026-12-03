@@ -286,13 +286,14 @@ def adapter_frames(tmp_path_factory):
 
 
 def _survey_rows(head, frames, *, marks=3, supplement=False):
-    rows = [head, {"t": "survey_start", "host_ns": 1}]
+    start, end = frames[0][0] - 1_000_000, frames[-1][0] + 1_000_000  # the window around the scans
+    rows = [head, {"t": "survey_start", "host_ns": start}]
     for i, (ns, frame) in enumerate(frames):
         rows.append({"t": "state", "host_ns": ns, "conn": 1, "delay_bound_s": 0.004})
         rows.append({"t": "survey_scan", "host_recv_ns": ns, "frame": frame})
         if not supplement and i < marks:
             rows.append({"t": "survey_mark", "index": i + 1, "host_ns": ns})
-    rows += [{"t": "survey_end", "host_ns": 2}, {"t": "footer", "ended": True, "end_ns": 2, "scans": len(frames),
+    rows += [{"t": "survey_end", "host_ns": end}, {"t": "footer", "ended": True, "end_ns": end, "scans": len(frames),
                                                  "marks": 0 if supplement else marks, "after_end_states": 1,
                                                  "measured_after_end": True, "dropped": 0, "write_errors": 0}]
     return rows
@@ -429,7 +430,7 @@ def _rewrite(p, rows, name="survey.jsonl", raw=("survey.jsonl", "survey.jsonl.ok
                                                                        else r for r in p["body"]["raw"]]})), "by its content"),
     (lambda p: p["report"].write_text(json.dumps({**p["body"], "vehicle_calibration_id": "0" * 16})), "calibration"),
     (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": [{"kind": "ok", "path": "../../s10a.yaml",
-                                                                       "sha256": "0" * 64}]})), "not under"),
+                                                                       "sha256": "0" * 64}]})), "not a plain path"),
     (lambda p: p["report"].write_text(json.dumps({**p["body"], "config_sha256": {**p["body"]["config_sha256"],
                                                                                 "chassis": "0" * 64}})), "chassis"),
     (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": [{**r, "sha256": "0" * 64} if r["kind"] == "survey"
@@ -676,5 +677,28 @@ def test_the_survey_must_have_driven_with_the_chassis_urdf_registered(tmp_path, 
     """Codex code review P2: parameters.yaml's hash does not cover the URDF's rear axle."""
     argv, p = _site_setup(tmp_path, adapter_frames)
     _rewrite(p, _survey_rows(_survey_head(p, chassis_urdf={"sha256": "0" * 64}), p["frames"]))
+    with pytest.raises(ValueError, match="another chassis URDF"):
+        reg.main(argv)
+
+
+@pytest.mark.parametrize("spelling", ["../hall_s1/survey.jsonl", "./survey.jsonl", "x/../survey.jsonl",
+                                      ".//survey.jsonl"])
+def test_a_raw_path_is_one_plain_spelling(tmp_path, adapter_frames, spelling):
+    """Codex code re-review P2: ``x/../`` through a link resolved to the same file as its normalised spelling."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    (p["survey"] / "x").mkdir()
+    p["report"].write_text(json.dumps({**p["body"], "raw": [{**r, "path": spelling} if r["path"] == "survey.jsonl"
+                                                            else r for r in p["body"]["raw"]]}))
+    with pytest.raises(ValueError, match="plain path"):
+        reg.main(argv)
+
+
+def test_the_header_checked_is_the_header_of_the_bytes_hashed(tmp_path, adapter_frames, monkeypatch):
+    """Codex code re-review P2: the registered bytes (the report's hash, the .ok) carry another URDF's header; a header
+    read apart from them (here: an earlier version, as a file replaced between two reads) must not stand in."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    good = reg._header(p["survey"] / "survey.jsonl")
+    _rewrite(p, _survey_rows(_survey_head(p, chassis_urdf={"sha256": "0" * 64}), p["frames"]))
+    monkeypatch.setattr(reg, "_header", lambda path: good if path.name == "survey.jsonl" else {})
     with pytest.raises(ValueError, match="another chassis URDF"):
         reg.main(argv)

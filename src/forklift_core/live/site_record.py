@@ -185,7 +185,10 @@ def load_site_record(path, data: bytes | None = None) -> SiteRecord:
         for c, pc in points[i + 1:]:
             if math.dist(pa, pc) < MARK_SPACING_M:
                 raise SiteFileRefused("mark_spacing", f"{a}-{c} {math.dist(pa, pc):.2f} m")
-    return SiteRecord(b["site"], date, (0.0, 0.0, 0.0), tuple(out), zone, tol / 100.0, sha256_of(path))
+    # the hash of the bytes parsed: a caller's ``data`` is not read again from a file that may have changed since
+    # (Codex code re-review P2)
+    digest = sha256_of(path) if data is None else hashlib.sha256(data).hexdigest()
+    return SiteRecord(b["site"], date, (0.0, 0.0, 0.0), tuple(out), zone, tol / 100.0, digest)
 
 
 def load_site_layout(path) -> SiteLayout:
