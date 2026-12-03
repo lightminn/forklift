@@ -49,6 +49,7 @@
 - **C-a 의 강체 기준 실행(`RIGID_RUN`)을 넣지 않았다.**
   - 순회 조사는 장면을 내보내지 않는다. 그래서 `moving` 검사는 미실행이 되고 `survey_report.ok` 가 거짓일 수 있다.
   - 9.5 의 "비교에 쓸 수 있는 조사 지도" 조건에는 `moving` 이 없다. 그래서 판정에는 영향이 없다(자율 조사 계획 2026-10-27 의 처리와 같다).
+  - 그 대신 순회·번들이 성공해도 런처가 종료 코드 1 을 낼 수 있다(`survey_report.ok` 거짓). 그러니 Slurm 의 FAILED 만 보고 다시 돌리지 않는다. 판정은 `survey_report` 의 9.5 항목으로 한다.
 
 ## 4. 등록
 
@@ -70,13 +71,17 @@
   - 순회 결과(파일 sha256·길이·판정 칸·준비 완료 조건)는 5 절에 적는다.
 - **런처 인자.**
   - riib: [`make_runs.py`](../validation/2026-12-03-gyro-c-prelim/make_runs.py) 의 목록을 `tools/isaac_bundle.py` 로 돌리고, 내부 재시도는 `--retries 2` 다. 두 팔 모두 런처 기본이고, 자이로 팔만 `GYRO=measured GYRO_MODEL=… GYRO_LAYER=…` 를 더한다.
+  - riib 목록은 제출 전에 매번 `tools/isaac_bundle.py check --kind riib` 를 통과시킨다. 묶음은 그 검사가 남긴 `.preflight.json` 이 없으면 거부한다.
   - 조사: `deploy/console/slam_survey.sbatch` 를 배속 기본 0.4 로 돌리고, 같은 seed 의 두 팔은 포트를 따로 준다.
+  - 조사 제출 줄은 스냅숏 루트에서, 런처가 읽는 환경 변수를 모두 지운 뒤 등록한 값만 넣어 낸다. 그래서 제출하는 셸에 남은 `FACTOR`·`EXTRA_ARGS`·`SCENE_FILE` 등이 두 팔을 함께 바꾸지 못한다.
+  - 짝 재실행은 `_r1`, `_r2`, … 로 이름을 늘려 앞 실행의 폴더와 겹치지 않게 한다.
 - **순서와 디스크.**
   - C0 → C-b 다섯 묶음(6 실행씩, 장면 순서) → C-a 네 묶음(4 세션씩) 순서로 낸다. 재실행은 그 뒤에 낸다.
   - 묶음마다 제출 직전에 `df -h /home` 으로 "묶음 최대 + 3 GB" 가 있는지 확인한다. 묶음 최대는 C0 에서 잰 실행 크기로 다시 잡는다.
   - 끝난 묶음은 판정 입력만 ws1 에 남긴다:
-    - C-b: `run/result.json`·`riib_defaults.txt`.
-    - C-a: `survey_report.json`·`bundle/manifest.json`·`env.sh`·`probe.json`·`epoch_1/run/result.json`.
+    - C-b: 실행마다 `run/result.json`·`riib_defaults.txt`, 묶음마다 `results.jsonl`(내부 재시도와 `infra_failed` 기록).
+    - C-a: `survey_report.json`·`bundle/manifest.json`·`env.sh`·`probe.json`·`epoch_1/run/result.json`, 그리고 잡마다 `sacct` 상태(`CANCELLED`·`NODE_FAIL` 구별용)를 적은 파일.
+  - 판정기에 넣을 `gyro_v5_runs/1` 목록(짝마다 시도 순서와 `external`)은 이 보존 파일에서 만든다. 정리를 넘기기 전에 그 묶음의 외부 실패 증거를 목록에 옮긴다.
   - 나머지는 정리 세션(ws1-정리-1203)이 gdrive 로 보관한다(md5 확인 뒤 원본 삭제).
   - C 묶음이 도는 동안 ws1 에 CPU 잡을 내지 않는다.
 - **판정.** `tools/gyro_v5_judge.py`(9.5 그대로)를 돌린다. 결과 문서의 첫 줄에도 "G4 전 예비 C" 라고 적는다.
@@ -104,4 +109,11 @@
 
 ## 6. 자체 검토
 
-(Codex)
+등록 변경에 대해 Codex 검토를 한 번 받았다(총괄 지시). P1 은 없었다. P2 3 건과 P3 2 건은 모두 반영했다.
+
+- P2 판정기 목록과 외부 실패 증거 보존이 빠져 있었다. → 4 절 보존 목록에 `results.jsonl`·`sacct` 상태를 넣고, `gyro_v5_runs/1` 목록을 그것에서 만들게 했다.
+- P2 조사 제출이 스냅숏 루트와 등록 값을 보장하지 않았다. → 생성기가 스냅숏에 `cd` 하고, 런처가 읽는 변수를 모두 지운 뒤 낸다. C0 는 고치기 전에 냈지만, 비대화형 ssh 셸에서 스냅숏 루트로 냈으므로 해당 변수가 없었다.
+- P2 riib 목록의 사전 검사가 절차에 없었다. → 4 절에 넣었다. C0 목록은 제출 전에 검사를 통과했다("0 problems").
+- P3 같은 seed 를 두 번째로 다시 돌릴 때 이름이 겹쳤다. → `_rN`.
+- P3 `RIGID_RUN` 을 빼면 런처가 종료 코드 1 을 낼 수 있다. → 3 절에 적었다.
+- Codex 는 C0·본 실행·예비 seed 11 개의 CPU 장면을 다시 만들었다. 표의 장면 해시와 모두 같았다. `tour_scene_matches` 는 `scenario` 만 해시하므로, 새 기하 키 둘은 해시를 바꾸지 않는다. Isaac 쪽 일치는 C0 의 `tour_scene_matches`·`judged_matches_tour` 로 본다.

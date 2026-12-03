@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Run lists of the preliminary (pre-G4) gyro C (docs/plans/2026-12-03-gyro-c-prelim.md; plan v5 9.4 / 9.6).
 
-    python make_runs.py SNAP_NAME riib c0|cb1..cb5|rerun:<scene>:<seed>[,...]  > RUNS.jsonl
-    python make_runs.py SNAP_NAME survey c0|ca1..ca4|rerun:<seed>[,...]        > submit.sh
+    python make_runs.py SNAP_NAME riib c0|cb1..cb5|rerunN:<scene>:<seed>[,...]  > RUNS.jsonl
+    python make_runs.py SNAP_NAME survey c0|ca1..ca4|rerunN:<seed>[,...]        > submit.sh
 
-riib: isaac_bundle run lines (riib kind), both arms of every pair, the pair adjacent. survey: one sbatch line per
-session of deploy/console/slam_survey.sbatch, run from the snapshot root. The two arms differ only in GYRO /
-GYRO_MODEL / GYRO_LAYER (plan 9.3 A0); everything else is the launchers' defaults. A rerun names the pair's runs _r1
-(9.5: both arms again, a spare seed or the same seed).
+riib: isaac_bundle run lines (riib kind), both arms of every pair, the pair adjacent; run `tools/isaac_bundle.py check`
+on every list before its bundle (the bundle refuses a list without the check's .preflight.json). survey: one sbatch
+line per session of deploy/console/slam_survey.sbatch, from the snapshot root, with every variable the launcher reads
+unset first. The two arms differ only in GYRO / GYRO_MODEL / GYRO_LAYER (plan 9.3 A0) and a survey's PORT; everything
+else is the launchers' defaults. A pair's N-th re-run (9.5: both arms again, a spare seed or the same seed) names its
+runs _rN (rerun1:, rerun2:, ...), so a second re-run of the same seed gets its own folders.
 """
 import json
 import shlex
@@ -31,39 +33,53 @@ CA_BATCHES = {"ca1": [20, 21], "ca2": [22, 23], "ca3": [24, 25], "ca4": [26, 27]
 U16 = f"{W}/restore/test_runs/live/pc_uc_u16_pc11_14a7db6/run"
 
 
-def riib(snap, name, scene, seed):
+def riib(snap, name, scene, seed, arm):
     out = f"{W}/cb/{name}"
-    env = {**RIIB, "SNAP": f"{P}/snapshots/{snap}", "SCENE": scene, "SEED": str(seed), **(GYRO if name.endswith(("_gyro", "_gyro_r1")) else {})}
+    env = {**RIIB, "SNAP": f"{P}/snapshots/{snap}", "SCENE": scene, "SEED": str(seed), **(GYRO if arm == "gyro" else {})}
     return {"name": name, "cwd": f"{P}/snapshots/{snap}",
             "argv": ["bash", f"{P}/snapshots/{snap}/deploy/riibotics/riib_scene.sbatch", out],
             "env": env, "retry_move": [out], "scan": [f"{out}/run.log"]}
 
 
-def survey(snap, name, seed, port):
+# every variable deploy/console/slam_survey.sbatch reads from its environment (Codex prelim P2): unset before the
+# registered ones are set, so a stray FACTOR / EXTRA_ARGS / SCENE_FILE in the submitting shell cannot change both arms
+LAUNCHER_ENV = ("CYCLE D7_HOLD ENCODER_MODEL EXTRA_ARGS F1_AUTONOMY FACTOR FAR_EXPECTED FORKLIFT_GRID_CLEAR_KERNEL "
+                "FORKLIFT_PATH_DISPLAY_DIAGNOSTIC FORKLIFT_SHADOW_KERNEL GYRO GYRO_LAYER GYRO_MODEL LAYER_BUDGET LIDAR_CAST "
+                "MAP_BUNDLE MAP_PARAMS NEAR_END_STAND NEAR_OBSERVE_ARRIVAL POSE_CHECK POSE_CHECK_CONTACTS RELOC RELOC_INJECT "
+                "RELOC_UNATTENDED REQUIREMENTS_PROFILE RETURN_START RIGID_RUN RUNNER_CHECK SCENE_FILE "
+                "SCENE_REQUIREMENTS_OVERRIDE SESSION_CPUS START_POSE START_POSE_KNOWN TOUR_CONFIG TYRE_CONTACT").split()
+
+
+def survey(snap, name, seed, port, arm):
     out = f"{W}/ca/{name}"
     env = {**COMMON, "SEED": str(seed), "PORT": str(port), "TOUR": f"{W}/tours/tour_s{seed}.npz", "REFERENCE_RUN": U16,
-           **(GYRO if "_gyro" in name else {})}
+           **(GYRO if arm == "gyro" else {})}
     words = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
-    return (f"{words} sbatch --parsable --time=03:00:00 --job-name=gv5c_{name} "
-            f"--output={out}.slurm-%j.out deploy/console/slam_survey.sbatch {out}")
+    unset = " ".join(f"-u {k}" for k in LAUNCHER_ENV)
+    return (f"(cd {P}/snapshots/{snap} && env {unset} {words} sbatch --parsable --time=03:00:00 --job-name=gv5c_{name} "
+            f"--output={out}.slurm-%j.out deploy/console/slam_survey.sbatch {out})")
 
 
 def main(snap, kind, which):
-    rerun = which.startswith("rerun:")
+    suffix, items = "", None
+    if which.startswith("rerun"):
+        n, items = which[5:].split(":", 1)
+        assert n.isdigit() and int(n) >= 1, "rerunN: N >= 1"
+        suffix = f"_r{int(n)}"
     if kind == "riib":
-        pairs = ([("line_1", 99)] if which == "c0" else CB_BATCHES[which] if not rerun else
-                 [(p.split(":")[0], int(p.split(":")[1])) for p in which[6:].split(",")])
+        pairs = ([("line_1", 99)] if which == "c0" else CB_BATCHES[which] if items is None else
+                 [(p.split(":")[0], int(p.split(":")[1])) for p in items.split(",")])
         tag = "c0" if which == "c0" else "cb"
         for scene, seed in pairs:
             for arm in ("steer", "gyro"):
-                print(json.dumps(riib(snap, f"{tag}_{scene}_s{seed}_{arm}{'_r1' if rerun else ''}", scene, seed)))
+                print(json.dumps(riib(snap, f"{tag}_{scene}_s{seed}_{arm}{suffix}", scene, seed, arm)))
     elif kind == "survey":
-        seeds = [98] if which == "c0" else CA_BATCHES[which] if not rerun else [int(s) for s in which[6:].split(",")]
+        seeds = [98] if which == "c0" else CA_BATCHES[which] if items is None else [int(s) for s in items.split(",")]
         tag = "c0" if which == "c0" else "ca"
         print(f"set -e\nmkdir -p {W}/ca")  # Slurm does not make the --output folder
         for seed in seeds:
             for arm, base in (("steer", 8800), ("gyro", 8850)):
-                print(survey(snap, f"{tag}_s{seed}_{arm}{'_r1' if rerun else ''}", seed, base + seed % 50))
+                print(survey(snap, f"{tag}_s{seed}_{arm}{suffix}", seed, base + seed % 50, arm))
     else:
         raise SystemExit("kind: riib or survey")
 
