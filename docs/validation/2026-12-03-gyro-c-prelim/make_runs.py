@@ -2,7 +2,7 @@
 """Run lists of the preliminary (pre-G4) gyro C (docs/plans/2026-12-03-gyro-c-prelim.md; plan v5 9.4 / 9.6).
 
     python make_runs.py SNAP_NAME riib c0|cb1..cb5|rerunN:<scene>:<seed>[,...]  > RUNS.jsonl
-    python make_runs.py SNAP_NAME survey c0|ca1..ca4|rerunN:<seed>[,...]        > submit.sh
+    python make_runs.py SNAP_NAME survey c0|c0b|ca1..ca8|rerunN:<seed>[,...]        > submit.sh
 
 riib: isaac_bundle run lines (riib kind), both arms of every pair, the pair adjacent; run `tools/isaac_bundle.py check`
 on every list before its bundle (the bundle refuses a list without the check's .preflight.json). survey: one sbatch
@@ -29,7 +29,8 @@ RIIB = {**COMMON, "SCENE_DIR": f"{P}/test_runs/riibotics/scenes_gv5c_5c65191c",
 # 9.4 C-b in registration order (the launcher's SCENE; line_* run their marker and side-room copies by default)
 CB = [("line_1", s) for s in range(30, 35)] + [("line_2", s) for s in range(35, 40)] + [("aisle", s) for s in range(40, 45)]
 CB_BATCHES = {f"cb{i + 1}": CB[3 * i:3 * i + 3] for i in range(5)}  # 6 runs (3 pairs) each, scene order
-CA_BATCHES = {"ca1": [20, 21], "ca2": [22, 23], "ca3": [24, 25], "ca4": [26, 27]}  # 4 sessions (2 pairs) each
+CA_BATCHES = {f"ca{i + 1}": [s] for i, s in enumerate(range(20, 28))}  # one pair (2 sessions) each (registration 6)
+SURVEY_FACTOR, SURVEY_TIME = "0.3", "05:00:00"
 U16 = f"{W}/restore/test_runs/live/pc_uc_u16_pc11_14a7db6/run"
 
 
@@ -52,11 +53,13 @@ LAUNCHER_ENV = ("CYCLE D7_HOLD ENCODER_MODEL EXTRA_ARGS F1_AUTONOMY FACTOR FAR_E
 
 def survey(snap, name, seed, port, arm):
     out = f"{W}/ca/{name}"
+    # FACTOR 0.3 and 5 h (registration 6, after C0: the 0.4 steering session spent most of its time refused by the
+    # pacing gate and hit 3 h at 209 of 330 m); both arms, every pair, spares and re-runs alike (A0)
     env = {**COMMON, "SEED": str(seed), "PORT": str(port), "TOUR": f"{W}/tours/tour_s{seed}.npz", "REFERENCE_RUN": U16,
-           **(GYRO if arm == "gyro" else {})}
+           "FACTOR": SURVEY_FACTOR, **(GYRO if arm == "gyro" else {})}
     words = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
     unset = " ".join(f"-u {k}" for k in LAUNCHER_ENV)
-    return (f"(cd {P}/snapshots/{snap} && env {unset} {words} sbatch --parsable --time=03:00:00 --job-name=gv5c_{name} "
+    return (f"(cd {P}/snapshots/{snap} && env {unset} {words} sbatch --parsable --time={SURVEY_TIME} --job-name=gv5c_{name} "
             f"--output={out}.slurm-%j.out deploy/console/slam_survey.sbatch {out})")
 
 
@@ -74,8 +77,10 @@ def main(snap, kind, which):
             for arm in ("steer", "gyro"):
                 print(json.dumps(riib(snap, f"{tag}_{scene}_s{seed}_{arm}{suffix}", scene, seed, arm)))
     elif kind == "survey":
-        seeds = [98] if which == "c0" else CA_BATCHES[which] if items is None else [int(s) for s in items.split(",")]
-        tag = "c0" if which == "c0" else "ca"
+        # c0b: C0's survey pair again on the changed conditions (registration 6), in folders of its own
+        seeds = ([98] if which in ("c0", "c0b") else CA_BATCHES[which] if items is None
+                 else [int(s) for s in items.split(",")])
+        tag = which if which in ("c0", "c0b") else "ca"
         print(f"set -e\nmkdir -p {W}/ca")  # Slurm does not make the --output folder
         for seed in seeds:
             for arm, base in (("steer", 8800), ("gyro", 8850)):
