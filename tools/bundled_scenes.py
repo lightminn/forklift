@@ -11,6 +11,9 @@ eval from 1,250,000), apart from ``tools/recognition_scenes`` (whose catalogues 
   plates closing the openings 30 / 60 / 120 / 170 mm in) and the pallet turned to show its 30 cm face. Expected:
   nothing registrable. C-range kinds are judged without B evidence and counted on ``shape_reasons`` (Codex round 4
   P2-5); the flat front is a C kind only (B cannot see a 12 mm setback through its noise, design 3.3).
+- ``BH`` the blade-height bar: the pallet-like stand with a 55 x 10 mm bar across one blade's place, 27.5-52.5 mm
+  up and 50-180 mm in, at B 1.5 and 2.0 m (tallied apart). Expected: nothing registrable. Part of that volume is out
+  of every B ray's reach (the deck hides it), so this case measures the residual risk; it is not part of BN's zero.
 - ``BX`` mixed: the pallet and a flat-front stand side by side (expected: the pallet confirmed, the stand not), or
   the pallet half hidden behind a box (expected: undetermined -- nothing confirmed).
 
@@ -18,7 +21,7 @@ The judge never sees the placement: ``judge`` gets the rendered frame and the sp
 placement afterwards. A recognition field that is not measured blocks registration (``spec_provisional``); scoring
 reads the reasons without it, since the synthetic pallet is the spec by construction.
 
-  python tools/bundled_scenes.py run --split dev [--cases BP BN BX] [--limit N] --out-dir DIR
+  python tools/bundled_scenes.py run --split dev [--cases BP BN BX BH] [--limit N] --out-dir DIR
   python tools/bundled_scenes.py run --split eval --out-dir DIR      # whole band, once; the ledger
       docs/validation/bundled_scenes_eval_reads.jsonl refuses a second read (commit it with the result)
 """
@@ -44,7 +47,7 @@ from tools import scene_rig as R
 
 SPLITS = {"dev": 1_200_000, "eval": 1_250_000}
 BAND_END = 1_300_000
-COUNTS = {"BP": 40, "BN": 40, "BX": 10}  # per split
+COUNTS = {"BP": 40, "BN": 40, "BX": 10, "BH": 20}  # per split
 CAMERA = R.Camera(xyz_m=(0.0, 0.0, 0.27), tilt_rad=0.10)  # provisional mount until row 0 (measured camera-mount)
 NOISE_K = 0.0060  # team D435i 848 (config/depth_noise_d435i_team.yaml)
 MIN_RANGE_M = 0.28
@@ -53,6 +56,11 @@ C_MAX_M = 1.0
 BN_KINDS = ("flat", "legs_ahead", "four_legs", "two_legs", "wide_b", "wide_c", "plate_030", "plate_060",
             "plate_120", "plate_170", "face30")
 BX_KINDS = ("beside_stand", "half_hidden")
+# BH: the blade-height bar (Codex round 7 P2-2) -- the blades' band (fork_fit: centre 40 mm, 25 mm thick) and the
+# insertion depth (min(0.30 x 0.6, carriage - 16 mm) = 180 mm); 1.5 and 2.0 m alternate and are tallied apart
+BH_DISTANCES = (1.5, 2.0)
+BH_HEIGHT_M = (0.0325, 0.0475)  # the bar's centre (10 mm tall): inside 27.5-52.5 mm
+BH_DEPTH_M = (0.05, 0.18)       # behind the deck's front edge
 REPO = Path(__file__).resolve().parents[1]
 CONFIG = REPO / "config/real/recognition_bundled.yaml"
 # the eval band's reads, tracked with the code (Codex round 6 P2-3): one line per read, a second read is refused
@@ -60,6 +68,8 @@ EVAL_LEDGER = REPO / "docs/validation/bundled_scenes_eval_reads.jsonl"
 # the operating depth grid: team D435i 848 x 480 (2026-10-16 capture toy_0p50m_848, device intrinsics)
 INTRINSICS_848 = PinholeIntrinsics(width=848, height=480, fx=429.3133544921875, fy=429.3133544921875,
                                    cx=422.51373291015625, cy=238.45211791992188, frame_id="camera_depth_optical_frame")
+# a candidate matches the pallet within C's accuracy; a B candidate within half of the C search window (B only
+# brings the truck to C, the other half is left for following and stopping: row 12b)
 MATCH_M, MATCH_DEG = 0.03, 3.0
 
 
@@ -95,7 +105,7 @@ class Scene:
 
 
 def recipe(case: str, rank: int, split: str) -> Scene:
-    seed = SPLITS[split] + {"BP": 0, "BN": 20_000, "BX": 40_000}[case] + rank
+    seed = SPLITS[split] + {"BP": 0, "BN": 20_000, "BX": 40_000, "BH": 45_000}[case] + rank
     assert seed < BAND_END
     rng = np.random.default_rng(seed)
     y = float(rng.uniform(-0.1, 0.1))
@@ -115,6 +125,11 @@ def recipe(case: str, rank: int, split: str) -> Scene:
             yaw = float(rng.choice((-20.0, 0.0, 20.0)))
         return Scene(case, kind, seed, split, "B" if b_kind else "C", d, y, yaw, "-", "none", "none", None, None,
                      (int(kind[-3:]) / 1000.0,) if kind.startswith("plate") else ())
+    if case == "BH":
+        d = BH_DISTANCES[rank % len(BH_DISTANCES)]
+        extra = (float(rng.uniform(*BH_HEIGHT_M)), float(rng.uniform(*BH_DEPTH_M)), float(rng.choice((-1.0, 1.0))),
+                 float(rng.uniform(-0.01, 0.01)))
+        return Scene(case, "bar", seed, split, "B", d, y, yaw, "-", "none", "none", None, None, extra)
     kind = BX_KINDS[rank % len(BX_KINDS)]
     d = float(rng.choice((0.8, 1.0)))
     y = float(rng.uniform(-0.05, 0.05))
@@ -186,6 +201,10 @@ def boxes(scene: Scene, spec) -> list[R.Box]:
         if local is None:
             local = dict(plate=s.extra[0])
         return _place_front(_stand_local(**local), s.face_x, s.y, s.yaw_deg)
+    if s.case == "BH":  # the pallet-like stand with a 55 mm x 10 mm bar across one blade's place
+        h, depth, side, du = s.extra
+        local = _stand_local() + [R.Box((-0.15 + depth + 0.005, side * 0.095 + du, h), (0.01, 0.055, 0.010))]
+        return _place_front(local, s.face_x, s.y, s.yaw_deg)
     out = _place_front(_pallet_local(spec, face="a"), s.face_x, s.y, s.yaw_deg)
     yaw = math.radians(s.yaw_deg)
     n, left = np.array([math.cos(yaw), math.sin(yaw)]), np.array([-math.sin(yaw), math.cos(yaw)])
@@ -226,14 +245,15 @@ def _passes(c: br.BundledCandidate) -> bool:
     return tuple(r for r in c.reasons if r != "spec_provisional") == ()
 
 
-def score(scene: Scene, cands) -> dict:
+def score(scene: Scene, cands, search=(0.10, 10.0)) -> dict:
     passed = [c for c in cands if _passes(c)]
     true, false, err = [], [], None
     for c in passed:
         if scene.pallet_xy is not None:
             d = np.asarray(c.face_centre_xy) - np.asarray(scene.pallet_xy)
             dyaw = (math.degrees(c.yaw_rad) - scene.pallet_yaw_deg + 180.0) % 360.0 - 180.0
-            if np.hypot(*d) <= MATCH_M and abs(dyaw) <= MATCH_DEG:
+            tol_m, tol_deg = (search[0] / 2, search[1] / 2) if scene.stage == "B" else (MATCH_M, MATCH_DEG)
+            if np.hypot(*d) <= tol_m and abs(dyaw) <= tol_deg:
                 yaw = math.radians(scene.pallet_yaw_deg)
                 n = np.array([math.cos(yaw), math.sin(yaw)])
                 err = {"along_m": float(d @ n), "lateral_m": float(d @ np.array([-n[1], n[0]])), "yaw_deg": dyaw}
@@ -269,11 +289,13 @@ def run(split: str, cases, limit: int | None, out_dir: Path, *, ledger: Path = E
                                  "read_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
     out_dir.mkdir(parents=True, exist_ok=True)
     spec = synthetic_spec()
-    params = br.load_recognition_config(config)["params"]
+    loaded = br.load_recognition_config(config)
+    params = loaded["params"]
+    search = (loaded["decision"]["c_search_half_m"], loaded["decision"]["c_search_half_deg"])
     rows = []
     for c in cases:
         for scene in catalogue(split, (c,))[:limit]:
-            rows.append(score(scene, judge(render(scene, spec), spec, scene.stage, params)))
+            rows.append(score(scene, judge(render(scene, spec), spec, scene.stage, params), search=search))
     summary = {}
     for c in cases:
         sel = [r for r in rows if r["case"] == c]
@@ -281,6 +303,9 @@ def run(split: str, cases, limit: int | None, out_dir: Path, *, ledger: Path = E
                       "false_candidates": sum(r["n_false"] for r in sel),
                       "failed": [(r["kind"], r["seed"], r["face_x"]) for r in sel if not r["ok"]]}
         errs = [r["error"] for r in sel if r["error"]]
+        for d in sorted({r["face_x"] for r in sel}) if c == "BH" else ():  # 1.5 and 2.0 m apart (Codex r7 P2-2)
+            at = [r for r in sel if r["face_x"] == d]
+            summary[c][f"at_{d:.1f}m"] = {"scenes": len(at), "ok": sum(r["ok"] for r in at)}
         if errs:
             summary[c]["max_abs"] = {k: max(abs(e[k]) for e in errs) for k in ("along_m", "lateral_m", "yaw_deg")}
     doc = {"split": split, "conditions": cond, "summary": summary, "scenes": rows}

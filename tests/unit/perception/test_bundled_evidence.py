@@ -81,13 +81,42 @@ def test_a_narrow_plate_where_the_blade_goes_is_refused_at_b(x):
         assert not [c for c in cands if c.identity == "confirmed_shape" or c.openings_through]
 
 
-def test_a_bar_at_the_blades_height_is_refused_where_b_can_see_it():
-    # Codex round 6 P1-1: 55 mm wide, 10 mm tall, 35-45 mm up, 170 mm in -- dense where it stands. From 1.5 m the
-    # deck hides that spot (a ray reaching 170 mm at 40 mm entered above the deck's underside): residual risk 10
+@pytest.mark.parametrize("x", [1.5, 2.0])
+def test_a_bar_at_the_blades_height_is_refused_where_b_can_see_it(x):
+    # Codex rounds 6 P1-1 / 7 P1: 55 mm wide, 10 mm tall, 35-45 mm up, 170 mm in -- dense where it stands. At 1.5 m
+    # only rays entering 60-63 mm up (just under the deck) reach it: the blocking band goes up to 63 mm
+    from tools.bundled_scenes import INTRINSICS_848
     for seed in range(3):
-        boxes = _stand_boxes(setback=0.0125, x=2.0) + [R.Box((2.0 + 0.175, -0.095, 0.040), (0.01, 0.055, 0.010))]
-        scene = R.render(boxes, camera=CAM, noise_k=NOISE_K, noise_seed=seed, min_range_m=0.28)
+        boxes = _stand_boxes(setback=0.0125, x=x) + [R.Box((x + 0.175, -0.095, 0.040), (0.01, 0.055, 0.010))]
+        scene = R.render(boxes, camera=CAM, noise_k=NOISE_K, noise_seed=seed, min_range_m=0.28,
+                         intrinsics=INTRINSICS_848)
         assert not [c for c in _judge(scene, "B") if c.identity == "confirmed_shape" or c.openings_through]
+
+
+@pytest.mark.parametrize("dy", [-0.015, 0.015])
+def test_the_b_judgement_does_not_depend_on_where_the_interior_rows_are_guessed(dy, monkeypatch):
+    # Codex round 7 P2-1: the same frame and pose, the judge's middle and back rows 15 mm sideways -> still confirmed
+    from tools.bundled_scenes import INTRINSICS_848
+    spec = _spec()
+    scene = R.render(R.place([R.Box(b.centre_m, b.size_m) for b in bp.bundled_boxes(spec)],
+                             x_m=1.5 + 0.15 * math.cos(math.radians(10)), y_m=0.15 * math.sin(math.radians(10)),
+                             yaw_rad=math.radians(10)), camera=CAM, noise_k=0.0, noise_seed=0, min_range_m=0.28,
+                     intrinsics=INTRINSICS_848)
+    (c,) = _near(_judge(scene, "B"), 1.5, tol=0.02)
+    assert c.identity == "confirmed_shape" and c.openings_through
+    real = br.model_boxes
+
+    def shifted(spec_, fit, **kw):
+        out = real(spec_, fit, **kw)
+        left = np.array([-math.sin(fit.yaw_rad), math.cos(fit.yaw_rad), 0.0])
+        return [(role, centre + dy * left if role == "leg_inner" else centre, size, yaw)
+                for role, centre, size, yaw in out]
+
+    monkeypatch.setattr(br, "model_boxes", shifted)
+    rays, cam = pixel_rays(scene), camera_xyz(scene)
+    ev = br.bundled_evidence(scene.depth_m, rays, cam, c.fit, spec)
+    reasons, _, through = br.judge_evidence("B", c.fit, ev, spec, br.BundledParams(), b_openings_through=None)
+    assert [r for r in reasons if r != "spec_provisional"] == [] and through
 
 
 @pytest.mark.parametrize("x", [1.5, 2.0])

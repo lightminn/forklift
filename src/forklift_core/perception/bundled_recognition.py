@@ -34,6 +34,12 @@ class BundledParams:
     deck_band_hi_m: float = 0.006      # keeps the flat top (seen from above) out by height
     leg_band_lo_m: float = 0.010       # leg band: this .. entry height - leg_band_hi_m
     leg_band_hi_m: float = 0.005
+    # the blocking check reaches closer to the deck's underside than the leg band: rays entering just under the deck
+    # are the only ones that see the blade's height deep in (Codex round 7 P1: 60 -> 63 mm saw a bar at 170 mm)
+    block_band_hi_m: float = 0.002
+    # the interior rows' places are estimates: a ray is left out of blocking when its expected return would change
+    # with those legs anywhere within this much of the estimate (Codex round 7 P2-1)
+    interior_tol_m: float = 0.03
     leg_edge_margin_m: float = 0.005   # leg zones shrunk this much each side (mixed edge pixels)
     deck_min_span: float = 0.7         # the deck support spans at least this share of the deck width
     deck_min_points: int = 40
@@ -288,12 +294,13 @@ def _slab(origin, dirs, centre, size, yaw):
     return np.where(hit, entry, np.inf), front
 
 
-def model_boxes(spec: BundledPalletSpec, fit: LayeredFront, *, interior: bool = True):
+def model_boxes(spec: BundledPalletSpec, fit: LayeredFront, *, interior: bool = True, interior_grow_m: float = 0.0):
     """The pallet's boxes at the fitted pose: (role, centre xyz, size, yaw), role ``top_deck`` / ``leg_front`` (the
     row toward the camera) / ``leg_inner``. The face toward the camera is the model's -x face: face b's model is
     turned by pi first (the boxes are symmetric, so only their centres move). Heights sit on the local floor at the
     pallet's centre. ``interior=False`` leaves out the middle and back rows (their places are not measured: Codex
-    round 4 P2-3)."""
+    round 4 P2-3); ``interior_grow_m`` widens them by that much on every side in plan (the range their unmeasured
+    places may take)."""
     from forklift_core.perception.bundled_pallet import bundled_boxes
 
     n = np.array([math.cos(fit.yaw_rad), math.sin(fit.yaw_rad)])
@@ -312,8 +319,11 @@ def model_boxes(spec: BundledPalletSpec, fit: LayeredFront, *, interior: bool = 
             continue
         x, y, z = box.centre_m
         x, y = flip * x, flip * y
+        size = box.size_m
+        if role == "leg_inner" and interior_grow_m:
+            size = (size[0] + 2 * interior_grow_m, size[1] + 2 * interior_grow_m, size[2])
         out.append((role, np.array([centre[0] + cy * x - sy * y, centre[1] + sy * x + cy * y, z0 + z]),
-                    box.size_m, yaw))
+                    size, yaw))
     return out
 
 
@@ -371,6 +381,7 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
     # used for blocking or for the opening's depth (Codex round 4 P2-3)
     t_full, lab = expected_returns(o, d, model_boxes(spec, fit, interior=True), fit.floor)
     t_front, _ = expected_returns(o, d, model_boxes(spec, fit, interior=False), fit.floor)
+    t_grown, _ = expected_returns(o, d, model_boxes(spec, fit, interior_grow_m=params.interior_tol_m), fit.floor)
     with np.errstate(invalid="ignore"):
         s_front = (o[:2] + np.where(np.isfinite(t_front), t_front, 0.0)[:, None] * d[:, :2] - f) @ n
     t_ref = np.where(np.isfinite(t_full), t_full, 0.0)
@@ -378,7 +389,7 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
     seen = np.isfinite(t_obs) & (t_obs > 0)
     with np.errstate(invalid="ignore"):
         r = t_obs - t_full
-        interior_dep = ~(np.abs(t_full - t_front) <= margin)
+        interior_dep = ~(np.abs(t_full - t_front) <= margin) | ~(np.abs(t_grown - t_front) <= margin)
     p_obs = o + np.where(seen, t_obs, 0.0)[:, None] * d
     s_obs = (p_obs[:, :2] - f) @ n
     h_obs = (p_obs[:, 2] - (a * p_obs[:, 0] + b * p_obs[:, 1] + c)) / norm
@@ -392,6 +403,7 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
     sp = spec.column_spacing_m
     half_open = (sp - max(spec.column_width_top_m, spec.column_width_bottom_m)) / 2 - params.opening_margin_m
     band = (hc >= params.leg_band_lo_m) & (hc <= spec.entry_height_m - params.leg_band_hi_m)
+    band_blk = (hc >= params.leg_band_lo_m) & (hc <= spec.entry_height_m - params.block_band_hi_m)
     verify = params.opening_verify_frac * spec.deck_depth_m
     # the through test's margin from the observed range, not the model's (Codex round 5 P2-2)
     t_seen = np.where(seen, t_obs, 0.0)
@@ -401,6 +413,9 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
     u_at = (o[:2] + t_at[:, None] * d[:, :2] - f) @ left
     n_bins = max(1, int(math.ceil(2 * half_open / params.bin_m)))
     n_lane = max(1, int(math.ceil(2 * params.lane_half_m / params.bin_m)))
+    # equal lane bins (75 mm / 8 = 9.4 mm): a 5 mm remainder bin at the lane's edge held a quarter of the rays and
+    # its share jumped on a pallet (dev band 2026-12-04, seed 1200033)
+    lane_w = 2 * params.lane_half_m / n_lane
     # which lane bins the measured front layer lets a ray reach at the verify depth: from the model alone, so a
     # return missing there fails the bin instead of removing it (Codex round 6 P1-2)
     t_fr = np.where(np.isfinite(t_front), t_front, 0.0)
@@ -409,7 +424,8 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
     openings = []
     for centre_u in (-sp / 2, sp / 2):
         corridor = crosses & band & (np.abs(uc - centre_u) <= half_open)
-        used = corridor & seen & ~interior_dep
+        corridor_blk = crosses & band_blk & (np.abs(uc - centre_u) <= half_open)
+        used = corridor_blk & seen & ~interior_dep
         blocked = used & (r < -margin) & (s_obs < spec.deck_depth_m)
         # through: the ray returned freely past the verify depth (observed, less the margin) and was still inside
         # the corridor there -- an observed depth, not the model's (Codex round 4 P2-1)
@@ -417,11 +433,11 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
         bins = np.floor((uc[through] - (centre_u - half_open)) / params.bin_m).astype(int)
         # the blade's lane bin by bin: a narrow plate where the blade goes is refused even when the opening's
         # share is small (Codex round 5 P1)
-        lane_bin = np.floor((uc - (centre_u - params.lane_half_m)) / params.bin_m).astype(int)
+        lane_bin = np.floor((uc - (centre_u - params.lane_half_m)) / lane_w).astype(int)
         in_lane = np.abs(uc - centre_u) <= params.lane_half_m
         # through, bin by bin at the verify depth (where the ray is then): at a yaw the column hides part of the
         # lane's depth from the camera, so only the bins the measured model lets rays reach are asked for
-        at_bin = np.floor((u_at - (centre_u - params.lane_half_m)) / params.bin_m).astype(int)
+        at_bin = np.floor((u_at - (centre_u - params.lane_half_m)) / lane_w).astype(int)
         at_lane = np.abs(u_at - centre_u) <= params.lane_half_m
         reach = corridor & ~interior_dep & at_lane & (s_front - margin_front_s >= verify)
         # blocked returns gathered where they land (lateral x height, 1 cm cells, any 2 x 2 block): a bar across the
@@ -437,9 +453,14 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
             cluster = int((grid[:-1, :-1] + grid[1:, :-1] + grid[:-1, 1:] + grid[1:, 1:]).max())
         # per lane bin: (rays the model sends through the face there, of them returned, blocked, rays the model
         # lets reach the verify depth in the bin, through ones)
-        expect = corridor & ~interior_dep & in_lane
+        expect = corridor_blk & ~interior_dep & in_lane
+        # a blocked return counts where it landed: a ray that crossed the face in the lane and met an interior leg
+        # beside the lane (the rows are not measured, the yaw carries the ray sideways) is not in the blade's way
+        # (dev band 2026-12-04, seed 1200033: returns 7-21 mm up at 138-290 mm, the rows' depths)
+        obs_bin = np.floor((u_obs - (centre_u - params.lane_half_m)) / lane_w).astype(int)
+        in_way = blocked & (np.abs(u_obs - centre_u) <= params.lane_half_m)
         lane = [(int((expect & (lane_bin == k)).sum()), int((used & in_lane & (lane_bin == k)).sum()),
-                 int((blocked & in_lane & (lane_bin == k)).sum()), int((reach & (at_bin == k)).sum()),
+                 int((in_way & (obs_bin == k)).sum()), int((reach & (at_bin == k)).sum()),
                  int((through & at_lane & (at_bin == k)).sum())) for k in range(n_lane)]
         openings.append({"observed": int(used.sum()), "blocked": _share(blocked.sum(), used.sum()), "lane": lane,
                          "blocked_cluster": cluster,

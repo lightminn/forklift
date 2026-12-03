@@ -25,12 +25,18 @@ def test_recipes_are_reproducible_and_carry_their_expectation():
     assert {s.expected for s in S.catalogue("dev", ("BP",))} == {"pallet"}
     assert {s.expected for s in S.catalogue("dev", ("BN",))} == {"none"}
     assert {s.expected for s in S.catalogue("dev", ("BX",))} == {"pallet", "undetermined"}
+    bh = S.catalogue("dev", ("BH",))
+    assert {s.expected for s in bh} == {"none"} and {s.stage for s in bh} == {"B"}
+    assert {s.face_x for s in bh} == {1.5, 2.0}
+    # the bar stays in the blades' band and within the insertion depth
+    assert all(0.0275 <= s.extra[0] - 0.005 and s.extra[0] + 0.005 <= 0.0525 and s.extra[1] <= 0.18 for s in bh)
     # B cannot see the setback: the flat front is judged at C only (design 3.3)
     assert {s.stage for s in S.catalogue("dev", ("BN",)) if s.kind == "flat"} == {"C"}
     assert {s.stage for s in S.catalogue("dev", ("BN",)) if s.kind.startswith("plate")} == {"B"}
 
 
-@pytest.mark.parametrize("case, rank", [("BP", 1), ("BP", 3), ("BN", 0), ("BN", 9), ("BX", 0), ("BX", 1)])
+@pytest.mark.parametrize("case, rank", [("BP", 1), ("BP", 3), ("BN", 0), ("BN", 9), ("BX", 0), ("BX", 1),
+                                        ("BH", 1)])
 def test_one_scene_of_each_comes_out_as_expected(case, rank):
     spec = S.synthetic_spec()
     scene = S.recipe(case, rank, "dev")
@@ -67,6 +73,18 @@ def test_the_results_carry_their_conditions(tmp_path, monkeypatch):
     c = doc["conditions"]
     assert c["intrinsics"]["width"] == 848 and c["params"] == S.dataclasses.asdict(
         S.br.load_recognition_config(S.CONFIG)["params"]) and len(c["hash"]) == 64
+
+
+def test_a_b_candidate_matches_within_half_the_c_search_window():
+    scene = next(s for s in S.catalogue("dev", ("BP",)) if s.stage == "B")
+
+    class Fake:
+        stage, reasons, shape_reasons, proposal_id = "B", (), (), "g0"
+        face_centre_xy = (scene.pallet_xy[0] + 0.03, scene.pallet_xy[1])
+        yaw_rad = S.math.radians(scene.pallet_yaw_deg + 4.0)
+
+    assert S.score(scene, [Fake()], search=(0.10, 10.0))["ok"]
+    assert not S.score(scene, [Fake()], search=(0.05, 6.0))["ok"]
 
 
 def test_an_undetermined_scene_fails_when_the_pallet_is_confirmed():
