@@ -12,6 +12,16 @@ def template() -> dict:
     return yaml.safe_load(TEMPLATE.read_text())
 
 
+def trial_value(**over) -> dict:
+    """A fork trial (sheet item 12, row 10b): blades at +-0.095 m, 55 mm wide, top 52.5 mm; the smallest move 44.5 mm."""
+    t = {"pallet_id": "P1", "depth_line_mm": 221.0, "lift_height_m": 0.0,
+         "fork": {"y_m": [0.095, -0.095], "width_m": [0.055, 0.055], "top_m": 0.0525},
+         "faces": {"A": {"fit": "in", "moves_mm": [44.5, 45.0, 44.5, 45.0], "retreat_mm": [0.5, 0.5]},
+                   "B": {"fit": "in", "moves_mm": [44.5, 44.5, 45.0, 45.0], "retreat_mm": [0.5, 0.5]}}}
+    t.update(over)
+    return t
+
+
 def measured(**over) -> dict:
     """The template with the hardware-day items filled (values in cm / kg, as the team sends them)."""
     m = template()
@@ -21,18 +31,12 @@ def measured(**over) -> dict:
     m["deck_thickness_cm"] = {"value": 2.4, "source": src}
     m["deck_outline_cm"] = {"value": [42.0, 30.0], "source": src}
     m["mass_kg"] = {"value": 0.9, "source": src}
-    m["face_42"]["leg_width_mid_cm"] = {"value": 4.6, "source": src}
     m["face_42"]["leg_setback_cm"] = {"value": [1.2, 1.5, 1.1], "source": src}
-    # caliper sections of the two 42-face pockets along the depth (cm from the face, lateral bounds from the centre
-    # line, + left; at most 10 cm apart, each past the face with its ceiling): the front one as the face gap (widest
-    # leg 4.6), narrower 2 mm on the right at 15 cm
-    m["pocket_sections"] = {"value": {"face_42": [
-        {"depth_cm": 0.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]},
-        {"depth_cm": 8.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3], "ceiling_cm": 6.2},
-        {"depth_cm": 15.0, "left_cm": [2.3, 16.7], "right_cm": [-16.5, -2.3], "ceiling_cm": 6.2},
-        {"depth_cm": 20.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3], "ceiling_cm": 6.2},
-        {"depth_cm": 28.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3], "ceiling_cm": 6.2}], "face_30": None},
-        "source": src}
+    # item 11 (a): the 42 face's pocket walls from the deck's left outer edge -- pockets 14.4 cm wide, the middle leg
+    # 4.6 cm (the mid width the tool computes), centres 19 cm apart; (b) the lowest ceiling and where it is
+    m["front_row_walls_cm"] = {"value": [4.3, 18.7, 23.3, 37.7], "source": src}
+    m["pocket_ceiling_cm"] = {"value": [6.2, 15.0], "source": src}
+    m["fork_trial"] = {"value": trial_value(), "source": src}
     for key, value in over.items():
         m[key] = {"value": value, "source": src}
     return m
@@ -88,10 +92,9 @@ def test_entry_on_the_30_face_uses_the_42_depth():
 
 
 def test_per_side_clearance_takes_the_widest_measured_leg():
-    # 42 face: gap 190 - 46 (mid-height 4.6 is the widest) = 144 mm; (144 - 55) / 2 = 44.5 mm (face only, no sections)
-    m = measured()
-    m["pocket_sections"] = {"value": None, "source": None}
-    out = B.build(m)
+    # 42 face: gap 190 - 46 (mid width 4.6 from the walls is the widest) = 144 mm; (144 - 55) / 2 = 44.5 mm (face only,
+    # no trial)
+    out = B.build(measured(fork_trial=None))
     assert out["lateral"]["opening_gap_m"] == pytest.approx(0.144)
     assert out["lateral"]["clearance_per_side_m"] == pytest.approx(0.0445)
     # template: widest is the 4.5 cm top width -> (145 - 55) / 2 = 45 mm
@@ -101,7 +104,7 @@ def test_per_side_clearance_takes_the_widest_measured_leg():
 
 
 def test_the_recognition_fork_fit_still_refuses_it_and_the_tool_reports_that_without_changing_it():
-    lat = B.build(measured())["lateral"]
+    lat = B.build(measured(), **OP)["lateral"]
     assert lat["fork_fit_m_req_m"] == pytest.approx(0.066)
     assert lat["fork_fit_refuses"] is True
 
@@ -117,13 +120,12 @@ def test_vertical_fit_under_the_deck():
     assert low["reason"] == "entry_too_low"
 
 
-def test_budget_gives_the_placement_tolerance_left_after_the_measured_errors():
+def test_budget_without_a_trial_takes_the_face_gap_over_the_insertion():
     errors = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.010, "heading_deg": 1.0}
-    budget = B.build(measured(), errors=errors, place_yaw_deg=2.0)["budget"]
-    # 42.5 (the right pocket's 15 cm section) - 10 - 10 - 180 tan 1deg (3.142) - 180 tan 2deg (6.286) = 13.07 mm
-    assert budget["place_lateral_tol_m"] == pytest.approx(0.0425 - 0.020 - 0.18 * math.tan(math.radians(1.0))
-                                                          - 0.18 * math.tan(math.radians(2.0)), abs=1e-9)
-    assert budget["place_lateral_tol_m"] == pytest.approx(0.01307, abs=5e-5)
+    budget = B.build(measured(fork_trial=None), errors=errors, place_yaw_deg=2.0)["budget"]
+    # face gap 44.5 - 10 - 10 - 180 mm x tan(1 + 2 deg) (the along errors unknown: the insertion is the lever)
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.0445 - 0.020 - 0.18 * math.tan(math.radians(3.0)))
+    assert budget["clearance_source"] == "face_only" and budget["lever_m"] == pytest.approx(0.18)
     assert budget["place_yaw_tol_deg"] == 2.0
     assert budget["current"] == {"place_tol_m": 0.10, "place_tol_deg": 5.0, "corridor_half_m": 0.10}
     assert budget["feasible"] is True
@@ -134,14 +136,6 @@ def test_budget_without_measured_errors_names_what_is_missing():
     assert budget["place_lateral_tol_m"] is None
     assert budget["missing"] == ["slam_lateral_m", "tracking_lateral_m", "heading_deg"]
     assert budget["feasible"] is None
-
-
-def test_budget_that_leaves_nothing_is_infeasible_not_negative_tolerance():
-    errors = {"slam_lateral_m": 0.030, "tracking_lateral_m": 0.020, "heading_deg": 1.0}
-    budget = B.build(measured(), errors=errors, place_yaw_deg=5.0)["budget"]
-    assert budget["feasible"] is False
-    assert budget["place_lateral_tol_m"] is None
-    assert budget["shortfall_m"] > 0
 
 
 def test_unknown_keys_and_bad_values_are_refused():
@@ -187,9 +181,10 @@ def test_spec_file_carries_provenance(tmp_path):
     assert "estimate" in spec["note"]
 
 
-def test_template_asks_for_the_side_face_shape():
-    assert template()["side_faces"] == {"value": None, "source": None}
-    assert template()["pocket_sections"] == {"value": None, "source": None}
+def test_template_asks_for_the_side_face_shape_the_walls_the_ceiling_and_the_trial():
+    for key in ("side_faces", "front_row_walls_cm", "pocket_ceiling_cm", "fork_trial"):
+        assert template()[key] == {"value": None, "source": None}, key
+    assert "pocket_sections" not in template()
 
 
 OPEN4 = {"face_42_a": "open", "face_42_b": "open", "face_30_a": "open", "face_30_b": "open"}
@@ -240,59 +235,14 @@ def test_side_face_values_are_checked(bad):
         B.build(measured(side_faces=bad))
 
 
-SECTIONS_BLADES = [(0.095, 0.055), (-0.095, 0.055)]
-
-
 def test_measured_blades_use_the_smaller_clearance_of_the_two():
     # face-only (no sections): openings centred at +-0.095 m, gap 0.144 m: left [0.023, 0.167], right [-0.167, -0.023]
-    m = measured()
-    m["pocket_sections"] = {"value": None, "source": None}
-    lat = B.build(m, blades=[(0.097, 0.055), (-0.094, 0.058)])["lateral"]
+    lat = B.build(measured(fork_trial=None), blades=[(0.097, 0.055), (-0.094, 0.058)])["lateral"]
     # left blade [0.0695, 0.1245] -> 0.0465 inboard / 0.0425 outboard
     # right blade [-0.123, -0.065] -> 0.044 outboard / 0.042 inboard
     assert lat["per_blade_m"] == [pytest.approx([0.0465, 0.0425]), pytest.approx([0.044, 0.042])]
     assert lat["clearance_per_side_m"] == pytest.approx(0.042)
-    assert lat["blades_provenance"] == "measured" and lat["sections"] == "face_only"
-
-
-def test_a_pocket_narrowing_inside_the_depth_sets_the_clearance():
-    # the right pocket is 2 mm narrower at 15 cm: reached at insertion 0.18 m, so the right blade's outboard side
-    # (-0.1225 against -0.165) has 0.0425, not the face's 0.0445
-    lat = B.build(measured(), blades=SECTIONS_BLADES)["lateral"]
-    assert lat["sections"] == "measured"
-    assert lat["clearance_per_side_m"] == pytest.approx(0.0425)
-    assert lat["limiting"] == {"blade": "right", "side": "-y", "depth_m": pytest.approx(0.15)}
-
-
-def test_sections_beyond_the_one_closing_the_reach_do_not_count():
-    # reach 0.20 (insertion 0.18 + stop 0.02 + SLAM 0, placement along the insertion left out: stop and SLAM only
-    # known) -- the 20 cm section closes it; straight boundaries between sections, so the 28 cm one is past the tips
-    m = measured()
-    m["pocket_sections"]["value"]["face_42"][4]["right_cm"] = [-12.0, -2.3]  # very narrow at 28 cm
-    out = B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.02})
-    assert out["longitudinal"]["feasible"] is None  # slam_along_m missing: the reach is the forward limit
-    # the reach is then the forward limit (the back): the narrow 28 cm section counts, the right blade outside it
-    assert out["lateral"]["clearance_per_side_m"] == pytest.approx(-0.0025)
-    lat = B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.02, "slam_along_m": 0.0},
-                  place_along_m=0.0)["lateral"]
-    assert lat["reach_m"] == pytest.approx(0.20)
-    assert lat["clearance_per_side_m"] == pytest.approx(0.0425)
-    # the section closing the reach counts: narrow at 20 cm is reached
-    m["pocket_sections"]["value"]["face_42"][3]["right_cm"] = [-16.0, -2.3]
-    lat = B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.02, "slam_along_m": 0.0},
-                  place_along_m=0.0)["lateral"]
-    assert lat["clearance_per_side_m"] == pytest.approx(0.0375)
-
-
-def test_a_measured_section_near_the_back_is_not_skipped_for_the_one_before_it():
-    # the reach unknown (the back, 0.30): the 28 cm section stands for the back only when it is the last one; a
-    # narrower 29 cm section measured after it counts (Codex P8a r4 P3)
-    m = measured()
-    m["pocket_sections"]["value"]["face_42"].append(
-        {"depth_cm": 29.0, "left_cm": [2.3, 16.7], "right_cm": [-15.0, -2.3], "ceiling_cm": 5.0})
-    out = B.build(m, blades=SECTIONS_BLADES)
-    assert out["lateral"]["clearance_per_side_m"] == pytest.approx(0.0275)  # right blade -0.1225 vs -0.15 at 29 cm
-    assert out["vertical"]["ceiling_m"] == pytest.approx(0.05)
+    assert lat["blades_provenance"] == "measured" and lat["source"] == "face_only"
 
 
 def test_the_30_face_takes_one_or_three_setbacks():
@@ -306,48 +256,6 @@ def test_the_30_face_takes_one_or_three_setbacks():
         B.validate(m)
 
 
-def test_sections_too_far_apart_leave_the_clearance_unknown():
-    # what lies between two sections is taken as straight; more than 10 cm apart is not measured (Codex plan r12 5)
-    m = measured()
-    del m["pocket_sections"]["value"]["face_42"][1]  # 0 -> 15 cm
-    out = B.build(m, blades=SECTIONS_BLADES)
-    assert out["lateral"]["coverage"]["max_gap_m"] == pytest.approx(0.15)
-    assert out["lateral"]["coverage"]["covered"] is False and out["lateral"]["clearance_per_side_m"] is None
-    assert "pocket_sections do not span the reach" in out["not_ready"]
-
-
-def test_a_section_without_its_ceiling_leaves_the_vertical_fit_unknown():
-    m = measured()
-    del m["pocket_sections"]["value"]["face_42"][2]["ceiling_cm"]
-    out = B.build(m, blades=SECTIONS_BLADES)
-    assert out["vertical"]["fits"] is None and out["vertical"]["ceiling_unmeasured_at_m"] == [pytest.approx(0.15)]
-    assert "vertical ceiling unmeasured" in out["not_ready"]
-
-
-def test_sections_that_do_not_span_the_reach_leave_the_clearance_unknown():
-    # only one section, deeper than the face: nothing is known about the entry (Codex P8a r2 P2-1)
-    m = measured()
-    m["pocket_sections"]["value"]["face_42"] = [{"depth_cm": 25.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]}]
-    out = B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.01, "slam_lateral_m": 0.0,
-                                                     "tracking_lateral_m": 0.0, "heading_deg": 0.0})
-    lat = out["lateral"]
-    assert lat["clearance_per_side_m"] is None and lat["coverage"]["entry"] is False
-    assert lat["fork_fit_refuses"] is None
-    assert out["budget"]["feasible"] is None and out["ready"] is False
-    assert "pocket_sections do not span the reach" in out["not_ready"]
-    # an entry section but the deepest one short of the reach (stop unknown: the whole depth) is not enough either
-    m["pocket_sections"]["value"]["face_42"] = [
-        {"depth_cm": 0.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]},
-        {"depth_cm": 15.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]}]
-    lat = B.build(m, blades=SECTIONS_BLADES)["lateral"]
-    assert lat["coverage"] == {"entry": True, "deepest_m": 0.15, "max_gap_m": 0.15, "past_reach": False,
-                               "covered": False}
-    # with the stop error known the reach is 0.18 + 0.01 = 0.19, still past the 15 cm section
-    assert B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.01})["lateral"]["clearance_per_side_m"] is None
-    # a section 2 cm from the back stands for the back
-    assert B.build(measured(), blades=SECTIONS_BLADES)["lateral"]["coverage"]["covered"] is True
-
-
 def test_without_measured_blades_the_symmetric_spacing_is_assumed_and_labelled():
     lat = B.build(measured())["lateral"]
     assert lat["blades_provenance"] == "assumed"
@@ -355,9 +263,9 @@ def test_without_measured_blades_the_symmetric_spacing_is_assumed_and_labelled()
 
 def test_a_blade_outside_its_opening_leaves_no_budget():
     blades = [(0.150, 0.055), (-0.095, 0.055)]
-    assert B.build(measured(), blades=blades)["lateral"]["clearance_per_side_m"] < 0
+    assert B.build(measured(fork_trial=None), blades=blades)["lateral"]["clearance_per_side_m"] < 0
     zero = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.0, "stop_m": 0.0}
-    budget = B.build(measured(), blades=blades, errors=zero, place_yaw_deg=0.0)["budget"]
+    budget = B.build(measured(fork_trial=None), blades=blades, errors=zero, place_yaw_deg=0.0)["budget"]
     assert budget["feasible"] is False
 
 
@@ -371,7 +279,7 @@ def test_angles_must_be_finite_and_under_90_degrees(key, bad):
     else:
         kwargs["place_yaw_deg"] = bad
     with pytest.raises(ValueError, match="deg"):
-        B.build(measured(), blades=SECTIONS_BLADES, errors=errors, **kwargs)
+        B.build(measured(), blades=BLADES, errors=errors, **kwargs)
 
 
 def test_the_errors_along_the_insertion_must_fit_between_the_lift_minimum_and_the_forward_limit():
@@ -398,23 +306,140 @@ def test_a_measured_blade_top_replaces_the_model_value():
     assert v["fits"] is False  # entry 6.2 cm - 5.8 cm = 4 mm < 5 mm
 
 
-def test_a_section_ceiling_lower_than_the_entry_height_counts():
+# --- P8a-2b: the front row walls, the lowest ceiling and the fork trial (docs/design/2026-12-04-p8a2b-...) -------------
+BLADES = [(0.095, 0.055), (-0.095, 0.055)]
+TOP = 0.0525
+# the operating configuration: the measured forks, the entry lift and its tolerance, and the prior bounds the depth
+# line was drawn from (row 10b)
+OP = {"blades": BLADES, "blade_top_m": TOP, "lift_height_m": 0.0, "lift_tol_m": 0.005, "along_prior_m": 0.03,
+      "yaw_prior_deg": 3.0}
+ERR = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.010, "heading_deg": 1.0, "stop_m": 0.01, "slam_along_m": 0.0}
+
+
+def test_the_old_pocket_sections_key_is_refused_and_names_its_replacement():
     m = measured()
-    m["pocket_sections"]["value"]["face_42"][1]["ceiling_cm"] = 5.6  # a rib under the deck at 15 cm
-    v = B.build(m)["vertical"]
-    assert v["ceiling_m"] == pytest.approx(0.056) and v["fits"] is False
+    m["pocket_sections"] = {"value": None, "source": None}
+    with pytest.raises(ValueError, match="front_row_walls_cm"):
+        B.validate(m)
 
 
-def test_ready_needs_the_entry_shape_sections_blades_blade_top_and_a_budget():
-    errors = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.010, "heading_deg": 1.0, "stop_m": 0.01,
-              "slam_along_m": 0.0}
-    est = B.build(template(), blades=SECTIONS_BLADES, errors=errors, place_yaw_deg=2.0, blade_top_m=0.0525)
+@pytest.mark.parametrize("walls", [[4.3, 23.3, 18.7, 37.7], [4.3, 18.7, 23.3], [4.3, 4.3, 23.3, 37.7]])
+def test_the_front_row_walls_are_four_increasing_positions(walls):
+    with pytest.raises(ValueError, match="front_row_walls_cm"):
+        B.validate(measured(front_row_walls_cm=walls))
+
+
+def test_the_mid_leg_width_comes_from_the_walls_when_not_measured_itself():
+    spec = B.make_spec(measured())
+    assert spec["face_42"]["leg_width_mid_m"] == {"value": pytest.approx(0.046), "provenance": "measured",
+                                                  "from": "front_row_walls"}
+    m = measured()
+    m["face_42"]["leg_width_mid_cm"] = {"value": 4.4, "source": "caliper"}  # measured itself: kept
+    assert B.make_spec(m)["face_42"]["leg_width_mid_m"] == {"value": 0.044, "provenance": "measured"}
+    assert B.make_spec(template())["face_42"]["leg_width_mid_m"]["provenance"] == "unmeasured"
+
+
+def test_the_lowest_pocket_ceiling_counts_over_the_whole_depth():
+    v = B.build(measured(pocket_ceiling_cm=[5.6, 15.0]), **OP)["vertical"]
+    assert v["ceiling_m"] == pytest.approx(0.056) and v["fits"] is False and v["reason"] == "entry_too_low"
+    # a reading above the entry height: the lower of the two is used, nothing refused
+    v = B.build(measured(pocket_ceiling_cm=[7.0, 15.0]), **OP)["vertical"]
+    assert v["ceiling_m"] == pytest.approx(0.062) and v["fits"] is True
+    assert v["pocket_ceiling_depth_m"] == pytest.approx(0.15)
+
+
+def test_the_fork_trial_sets_the_clearance():
+    lat = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)["lateral"]
+    assert lat["source"] == "fork_trial"
+    # the smallest of eight moves (44.5 mm) less the ruler's 2 mm; symmetric blades, so m_eff = m
+    assert lat["clearance_per_side_m"] == pytest.approx(0.0425)
+    fit = lat["fork_trial"]
+    assert fit["m_m"] == pytest.approx(0.0425) and fit["d_c_m"] == pytest.approx(0.0)
+    assert fit["usable_depth_m"] == pytest.approx(0.221 - 0.0005 - 0.002)
+    assert fit["pallet_id"] == "P1" and len(fit["fork_sha12"]) == 12 and fit["not_ready"] == []
+
+
+def test_without_a_trial_the_face_gap_stands_in_and_says_so():
+    lat = B.build(measured(fork_trial=None), **OP)["lateral"]
+    assert lat["source"] == "face_only" and lat["fork_trial"] is None
+
+
+def test_a_malformed_fork_trial_is_refused():
+    t = trial_value()
+    del t["faces"]["B"]
+    with pytest.raises(ValueError, match="fork_trial"):
+        B.validate(measured(fork_trial=t))
+
+
+def test_the_depth_line_from_the_prior_bounds():
+    d = B.build(measured(), **OP)["depth_line"]
+    # target 0.18 + along prior 0.03 + the outermost corner 0.1225 x sin 3 deg, + 4 mm
+    assert d["depth_line_mm"] == pytest.approx(220.411, abs=1e-3)
+    assert d["along_error_prior_m"] == 0.03 and d["yaw_prior_deg"] == 3.0
+    none = B.build(measured(), **{**OP, "along_prior_m": None})["depth_line"]
+    assert none["depth_line_mm"] is None and none["missing"] == ["along_error_prior_m"]
+
+
+def test_errors_past_the_prior_bounds_make_the_depth_line_stale():
+    out = B.build(measured(), errors={**ERR, "heading_deg": 2.0}, place_yaw_deg=2.0, **OP)  # 4 deg > the 3 deg prior
+    assert out["depth_line"]["stale"] is True and "depth_line_stale" in out["not_ready"]
+    ok = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)
+    assert ok["depth_line"]["stale"] is False
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    (lambda t: t["faces"]["A"].update(fit="stuck"), "fork_trial stuck:A"),
+    (lambda t: t.update(lift_height_m=0.02), "fork_trial lift_height"),
+    (lambda t: t["fork"].update(y_m=[0.100, -0.095]), "fork_trial fork_changed"),
+    (lambda t: t.update(depth_line_mm=210.0), "fork_trial depth_short"),
+])
+def test_a_trial_that_does_not_hold_names_why(change, reason):
+    t = trial_value()
+    change(t)
+    out = B.build(measured(fork_trial=t), errors=ERR, place_yaw_deg=2.0, **OP)
+    assert reason in out["not_ready"] and out["ready"] is False
+
+
+def test_entering_the_30_face_is_untried():
+    out = B.build(measured(), entry_face="30", errors=ERR, place_yaw_deg=2.0, **OP)
+    assert "face_30_untried" in out["not_ready"]
+
+
+def test_budget_uses_m_eff_and_the_trial_depth_line():
+    budget = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)["budget"]
+    # m_eff 42.5 - 10 - 10 - 221 mm x tan(1 + 2 deg) (the operating check's form) = 10.92 mm
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.0425 - 0.020 - 0.221 * math.tan(math.radians(3.0)))
+    assert budget["lever_m"] == pytest.approx(0.221) and budget["clearance_source"] == "fork_trial"
+    assert budget["feasible"] is True
+
+
+def test_budget_that_leaves_nothing_is_infeasible_not_negative_tolerance():
+    errors = {**ERR, "slam_lateral_m": 0.030, "tracking_lateral_m": 0.020}
+    budget = B.build(measured(), errors=errors, place_yaw_deg=2.0, **OP)["budget"]
+    assert budget["feasible"] is False and budget["place_lateral_tol_m"] is None and budget["shortfall_m"] > 0
+
+
+def test_ready_needs_the_entry_shape_walls_ceiling_a_holding_trial_and_a_budget():
+    est = B.build(template(), errors=ERR, place_yaw_deg=2.0, **OP)
     assert est["ready"] is False
-    assert "entry_height_m estimate" in est["not_ready"] and "pocket_sections unmeasured" in est["not_ready"]
-    assumed = B.build(measured(), errors=errors, place_yaw_deg=2.0)
-    assert assumed["not_ready"] == ["blades assumed", "blade_top model"]
-    no_budget = B.build(measured(), blades=SECTIONS_BLADES, blade_top_m=0.0525)
+    for item in ("entry_height_m estimate", "front_row_walls_cm unmeasured", "pocket_ceiling_cm unmeasured",
+                 "fork_trial missing"):
+        assert item in est["not_ready"], item
+    assumed = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **{**OP, "blades": None, "blade_top_m": None})
+    assert "blades assumed" in assumed["not_ready"] and "blade_top model" in assumed["not_ready"]
+    assert "fork_trial fork_unknown" in assumed["not_ready"]
+    no_budget = B.build(measured(), **OP)
     assert no_budget["not_ready"] == ["budget missing slam_lateral_m, tracking_lateral_m, heading_deg",
-                                      "longitudinal missing stop_m, slam_along_m"]
-    ok = B.build(measured(), blades=SECTIONS_BLADES, errors=errors, place_yaw_deg=2.0, blade_top_m=0.0525)
+                                      "longitudinal missing stop_m, slam_along_m", "fork_trial depth_unknown"]
+    ok = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)
     assert ok["ready"] is True and ok["not_ready"] == []
+
+
+def test_the_recognitions_spec_keys_are_unchanged():
+    """The real-recognition session's spec_from_model reads these; P8a-2b only adds a 'from' to a computed mid width."""
+    spec = B.make_spec(measured())
+    for face in ("face_42", "face_30"):
+        assert set(spec[face]) == {"leg_width_top_m", "leg_width_bottom_m", "leg_width_mid_m", "leg_spacing_m",
+                                   "leg_setback_m"}
+    for key in ("deck_outline_m", "deck_thickness_m", "entry_height_m"):
+        assert set(spec[key]) == {"value", "provenance"}

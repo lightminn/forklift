@@ -1,0 +1,67 @@
+# P8a-2b — 포크 끼워 보기 입력 (실측표 11·12 번을 모형 도구가 받음)
+
+2026-12-04 · 계획 `docs/plans/2026-12-03-real-full-pipeline.md` 3.12·7 절 P8a-2 · 실측표 `docs/plans/2026-12-03-bundled-pallet-measurement-sheet.md` · P8a-2a(실측표·1 번 6 값) 위
+
+## 1. 지금 있는 것
+
+- `tools/bundled_pallet_model.py`(P8a, #721): 실측 파일 → 형상·S10-A 값·삽입 깊이·횡 여유·예산·깊이 방향 판정·`ready`. 횡 여유와 천장은 **옛 11 번**(`pocket_sections`: 깊이마다 캘리퍼스 단면)으로 계산한다.
+- 실측표는 바뀌었다(14–19 회차, 총괄 2026-12-03): 11 번은 **앞줄 벽 위치 4 값 + 최저 천장 1 쌍 + 사진 2 장**, 날이 지나는 곳의 여유는 **12 번 실제 포크 끼워 보기**(`fork_trial`)가 직접 잰다. 깊이별·날별 단면은 없다.
+- 실차-인식의 `spec_from_model` 은 `face_42`·`face_30` 의 다리 폭·간격·후퇴, `deck_outline_m`·`deck_thickness_m`·`entry_height_m` 만 읽는다(`pocket_sections` 는 안 읽음).
+
+## 2. 실측 파일 형식(바꿈)
+
+`pocket_sections` 를 없애고 세 항목을 둔다. 다른 항목은 그대로.
+
+| 키 | 값 | 비고 |
+|---|---|---|
+| `front_row_walls_cm` | `[왼 포켓 왼벽, 왼 포켓 오른벽, 오른 포켓 왼벽, 오른 포켓 오른벽]` — 42 면, 상판 **왼쪽 바깥 모서리 = 0**, 다리 높이 가운데 | 11 번 (가). 증가 순서여야 함(아니면 거부) |
+| `pocket_ceiling_cm` | `[최저 천장 높이, 그 자리의 깊이]` — 42 면 앞에서 | 11 번 (나). `entry_height_cm` 보다 높게 적혀도 거부하지 않고 둘 중 낮은 값을 쓴다(3 절 천장) |
+| `fork_trial` | 아래 매핑 또는 null | 12 번(하드웨어 날 행 10b) |
+
+`fork_trial` 값(모두 필수, 빠지면 거부):
+
+```yaml
+fork_trial:
+  value:
+    pallet_id: "P1"                 # 팔레트에 펜으로 적은 번호
+    depth_line_mm: 312.0            # 날에 그은 끼워 보기 깊이 선: 날 끝에서 선까지(= 팔레트 앞면이 선에 닿을 때의 삽입 깊이), 도구가 준 값
+    lift_height_m: 0.012            # 콘솔 lift_reading(내려앉았으면 그 높이)
+    fork: {y_m: [0.095, -0.095], width_m: [0.040, 0.040], top_m: 0.0525}   # 그때의 포크 구성(행 6b)
+    faces:
+      A: {fit: in, moves_mm: [5.0, 5.5, 4.0, 4.5], retreat_mm: [0.5, 1.0]}  # [왼 앞, 왼 뒤, 오른 앞, 오른 뒤]
+      B: {fit: in, moves_mm: [4.5, 5.0, 4.0, 4.0], retreat_mm: [1.0, 0.5]}  # fit: in | stuck
+  source: "이름, 2026-12-1x, 포크 끼워 보기"
+```
+
+`face_42.leg_width_mid_cm` 는 키를 두되(옛 파일 호환) 비어 있으면 `front_row_walls_cm` 에서 **가운데 다리 중간 폭 = 오른 포켓 왼벽 − 왼 포켓 오른벽** 을 계산해 `spec` 에 `measured`(출처: `front_row_walls`)로 넣는다.
+
+## 3. 계산
+
+공용 모듈 **`src/forklift_core/live/fork_trial.py`(P5b 의 소비자 `live/real_case_a.py` 옆)**(SDK·ROS 없음). 모형 도구와 P5b 의 송신 관문이 같은 함수를 쓴다.
+
+- `max_reach_m(target_m, along_error_m, yaw_max_deg, blades)` = `target + along_error + r_max × sin|yaw_max|`, `r_max` = base_link 에서 두 날의 네 모서리 횡거리 `|y ± w/2|` 의 최대(뒤 차축 중심선 기준). 깊이 방향 오차 `along_error` = 정지 + SLAM along + 배치 along(계획 3.12 의 `longitudinal`).
+- `depth_line_mm(...)` = `max_reach_m + 4 mm`(실측 중 후퇴 최대 2 mm + 읽기 2 mm). 행 10b 에서는 오차 항이 아직 없으므로 **사전 상한**(실측 전 보수값)으로 낸다: 모형 도구가 `--along-error-prior-m`·`--yaw-prior-deg` 를 받고, 행 12b 의 실측 오차가 그 사전 상한 안인지 대조한다(넘으면 `depth_line_stale` → 10b 다시).
+- `judge(trial, *, blades, top_m, lift_height_m, lift_tol_m, max_reach_m)` → `FitResult`:
+  - **유효성**: 두 면 모두 있음, 면마다 `|앞 − 뒤| ≤ 2 mm`(돌았음 아님) 쪽마다, `retreat ≤ 2 mm`. 어기면 `not_ready: trial_invalid:<면>:<이유>`.
+  - **걸림**: 어느 면이든 `stuck` → `not_ready: stuck:<면>`.
+  - `m` = 두 면 × 네 이동 값의 최소 − 2 mm(자 읽기). 원값 보존.
+  - **횡 기준 차** `d_c` = 두 날 바깥면 가운데 `((y_L + w_L/2) + (y_R − w_R/2)) / 2` − 0(운용 경로는 팔레트 중심선에 뒤 차축 중심을 둠, `pallet_mission.py` 466). `m_eff = m − |d_c|`.
+  - **사용 가능 깊이** = `depth_line − max(모든 후퇴) − 2 mm`. `max_reach_m` 이 이것을 넘으면 `not_ready: depth_short`.
+  - **결속**: 시험 때의 포크 구성(`fork` 의 y·폭·윗면)이 지금 주어진 포크 구성과 다르면(1 mm·0.5 mm 반올림 뒤 지문 비교) `not_ready: fork_changed`. 시험 때 승강 높이가 운용 진입 높이 ± `lift_tol_m` 밖이면 `not_ready: lift_height`. 지문은 `fork` 매핑의 정규화 sha256 앞 12 자로 보고서에 남긴다.
+- **운용 판정식**(P5b 가 송신 관문에서 같은 함수로): `|횡 오프셋| + tan|요| × 깊이 선 길이 + 횡 오차 예산 ≤ m_eff`. 모형 도구의 `budget` 은 이 식으로 남는 배치 허용을 낸다: `m_eff − SLAM 횡 − 추종 횡 − 지렛대 × tan(|heading| + |배치 요|)`, 지렛대는 깊이 선 길이(시험이 없으면 면 간격 대용 `face_only` 와 삽입 깊이, 깊이 방향 오차를 알면 도달 깊이). 깊이별·날별 환산 없음.
+- **운용 최대 도달 깊이**: 깊이 방향 판정이 가능하고 heading 을 알면 `max_reach_m(삽입 깊이, along = 도달 − 삽입, yaw = |heading| + |배치 요|, 날)` 을 `judge` 에 넘긴다. 모르면 `None` → `depth_unknown`.
+- **천장**: `min(entry_height, pocket_ceiling 높이)` 하나를 깊이 전체에 쓴다(보수적). 날 윗면 + 5 mm(`fork_fit.VERTICAL_MARGIN_M`) 밑이면 `entry_too_low`. 12 번 '들어감'이 실제 날 높이에서 한 번 더 확인한다.
+
+## 4. `ready` 조건(바뀐 부분)
+
+`pocket_sections` 관련 조건을 빼고: `front_row_walls_cm`·`pocket_ceiling_cm` 측정(없으면 `<키> unmeasured`), `fork_trial` 있음(`fork_trial missing`)·유효·걸림 없음·`fork_changed`/`lift_height`/`depth_short` 아님(각각 `fork_trial <사유>`), 예산이 `m_eff` 로 가능, 깊이 선이 신선함(실측 오차가 사전 상한을 넘으면 `depth_line_stale`). 지금 포크 구성(날·윗면)을 재지 않았으면 결속을 맞다고 읽지 않고 `fork_trial fork_unknown`, 운용 진입 높이나 허용 오차가 없으면 `fork_trial lift_height_unknown`, 운용 최대 도달 깊이를 못 내면 `fork_trial depth_unknown`. 30 면 진입은 `fork_trial` 이 42 면만이므로 늘 `not_ready: face_30_untried`(시험은 적용하지 않음).
+
+## 5. 범위 밖
+
+- 제출·채택의 팔레트 ID ↔ `fork_trial.pallet_id` 대조는 P5b·P6b(등록본·`s10a.yaml pallet.id` 를 가진 쪽)가 이 모듈의 `FitResult.pallet_id` 를 읽어 한다.
+- 포크 구성을 `vehicle.yaml` 로 옮기는 일은 P5b. 이 PR 은 지금처럼 `--blade-y-m`·`--blade-width-m`·`--blade-top-m` 인자로 받는다.
+- 승강 허용 오차의 값(`--lift-tol-m`)은 승강 연결(P5·L3)이 정한다. 이 PR 은 인자(`--lift-height-m`·`--lift-tol-m`)로만 받고, 없으면 `lift_height_unknown` 으로 두어 `not_ready`.
+
+## 6. 시험(먼저)
+
+`fork_trial` 모듈: `m`·`m_eff`(d_c 부호·비대칭 날)·사용 가능 깊이·최대 도달 깊이(네 모서리, 요 부호)·깊이 선(+4 mm); 면 하나 없음·이동 값 3 개·`|앞−뒤|` 2.5 mm·후퇴 2.5 mm·`stuck`·포크 구성 1 mm 다름·승강 높이 밖·허용 오차 없음·깊이 부족 각각의 `not_ready`. 모형 도구: 옛 `pocket_sections` 키 거부(형식이 바뀌었음을 알림), 벽 4 값 순서 거부, 천장이 진입 높이보다 낮으면 그 값으로 `entry_too_low`·높으면 진입 높이를 씀, 가운데 다리 중간 폭 계산, 예산이 `m_eff` 와 깊이 선 지렛대를 씀(시험 없으면 `face_only`), 깊이 선(사전 상한)·`depth_line_stale`, 결속 사유(`stuck`·`lift_height`·`fork_changed`·`depth_short`·`fork_unknown`·`depth_unknown`), 30 면 `face_30_untried`, 실차-인식의 `spec_from_model` 이 읽는 키가 그대로임.
