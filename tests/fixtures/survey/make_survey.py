@@ -80,9 +80,11 @@ def _state(host_ns: int, k: int, counts: int, *, boot: int = 7, faults=0):
     return state_row(Sample(int(host_ns), st))
 
 
-# TEST ONLY: a room for scans that a scan matcher can follow -- walls (x from -2 to 9 m, y from -3 to 3 m) and two
-# pillars (x, y, radius) off the drive's line
-ROOM = {"x": (-2.0, 9.0), "y": (-3.0, 3.0), "pillars": ((2.5, 1.6, 0.15), (5.0, -1.8, 0.2), (0.5, -2.2, 0.1))}
+# TEST ONLY: a room for scans that a scan matcher can follow -- walls (x from -2 to 9.035 m, y from -3 to 3.035 m) and
+# three pillars (x, y, radius) off the drive's line. The far walls are off the 5 cm lattice on purpose: slam_toolbox
+# sizes its grid as round(extent / resolution) cells from the nearest endpoint, so a room a whole number of cells wide
+# (11.0 x 6.0 m) loses every endpoint on its far walls, and L4 read 0.615 of the start scans on walls (ws1 job 24085)
+ROOM = {"x": (-2.0, 9.035), "y": (-3.0, 3.035), "pillars": ((2.5, 1.6, 0.15), (5.0, -1.8, 0.2), (0.5, -2.2, 0.1))}
 
 
 def room_ranges(origin, n: int, room=ROOM, range_max: float = 12.0) -> np.ndarray:
