@@ -84,6 +84,7 @@ from forklift_core.mission import bottom_deck_legs
 from forklift_core.mission import second_near as SECOND_NEAR
 from forklift_core.mission import adoption_zone as ADOPTION
 from forklift_core.mission import lift_plan as LIFT_PLAN
+from forklift_core.mission.stand_window import StandWindow
 from forklift_core.perception import bottom_deck_evidence, bottom_deck_permit
 from forklift_core.perception.bottom_deck_evidence import BottomDeckTarget
 from forklift_core.perception.pocket_detector import DetectorParams, ExpectedSite
@@ -642,6 +643,15 @@ class MissionCore:
             if (self.operator_target() and getattr(self.options, "pocket_check", False)
                     and self.pocket.get("check") is None):
                 hooks.require(False, "pocket_check_missing_at_insert")  # no hook call on any other arrival
+            raised_ = self._raised_plan()
+            if raised_ is not None:
+                # Lift height plan 3.3: any mission with a surface above the floor proves, at this common entry to
+                # the insertion, that the adopted pallet sits on the expected support (no new call on a floor job).
+                why_ = hooks.surface_evidence()
+                hooks.require(why_ is None, f"surface:{why_}")
+                if raised_.pick_m > 0.0:
+                    transition("raise_pick", t)  # plan 2.3: stand at the approach end and lift to the pick surface
+                    return SimpleNamespace(stop=False, rear=rear)
             transition("insert", t)
         elif ms.phase == "insert":
             if self._real_vehicle():
@@ -798,6 +808,42 @@ class MissionCore:
         self.ms.lift_command = hold_
         self.hooks.require(False, f"recovery_required:{cause}")
 
+    RAISE_TIPS_OUTSIDE_M = 0.05  # plan 2.3: both tips this far outside the pallet face when the stand-and-lift ends
+
+    def raise_pick_wait(self, t: float) -> bool:
+        """The stand-and-lift stage (plan 2.3), each control tick: True while the truck stands for it -- the runner
+        then skips the follower, the arrival and the cusp and stall counts and commands no wheel speed (the shape of
+        loaded_start_wait). The lift ramps only while the stand window is open (lift_and_timers reads it); at the
+        measured arrival the tips must still be outside the face, then the insertion starts. No arrival within
+        |pick| / rate + 3 s holds the forks and ends recovery_required:raise_timeout."""
+        plan_ = self._raised_plan()
+        ms, hooks = self.ms, self.hooks
+        if plan_ is None or ms.phase != "raise_pick":
+            return False
+        key_ = float(ms.phase_started)
+        st_ = self.state.get("raise_pick")
+        if st_ is None or st_.get("phase_started") != key_:
+            st_ = self.state["raise_pick"] = {"phase_started": key_, "open": False, "moved_out": 0}
+            self._raise_window = StandWindow()
+        win_ = self._raise_window
+        st_["open"] = bool(win_.update(hooks.stand_sample(t)))
+        st_["moved_out"] = int(win_.moved_out)
+        measured_ = float(hooks.lift_position())
+        arrived_ = self._lift_arrived(t, measured_, plan_.pick_m, plan_.pick_command_m)
+        if arrived_ and st_["open"]:
+            tips_ = float(hooks.tips_outside_face_m())
+            st_["end"] = {"time_s": float(t), "measured_lift_m": measured_, "tips_outside_face_m": tips_}
+            if tips_ < self.RAISE_TIPS_OUTSIDE_M:
+                self._raised_fail(t, "tips_inside_face", measured_)
+            if self.adoption_check_on():
+                self.adoption_check("insert", self.pocket["planning_pickup"])
+            self.transition("insert", t)
+            return False
+        limit_ = LIFT_PLAN.stage_timing(plan_.pick_command_m, float(self.settings["lift_rate_mps"])).motion_limit_s
+        if self.commands.work_elapsed(ms.phase_started, t) > limit_:
+            self._raised_fail(t, "raise_timeout", measured_)
+        return True
+
     def _raised_lift_stage(self, plan_, t: float) -> bool:
         """The raised lift and lower stages: the verdict opens |delta| / rate + 1.17 s into the stage and needs the
         arrival; no arrival by the limit is a timeout. Lifted = pallet more than 0.06 above the pick surface; seated =
@@ -845,6 +891,8 @@ class MissionCore:
             )
         else:
             desired_lift = self._raised_lift_target(raised_, ms.phase)
+            if ms.phase == "raise_pick" and not (state.get("raise_pick") or {}).get("open"):
+                desired_lift = ms.lift_command  # plan 2.3: the lift moves only while the stand window is open
         if self.baseline is None or self.commands.adopted_id is not None:
             # Plan D14: live, with no mission adopted, the core does not own the lift -- the ended mission's phase
             # ramped a lift lowered by hand back up (the manual lift and the hold own it then).

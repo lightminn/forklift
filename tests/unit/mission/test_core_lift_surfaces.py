@@ -11,6 +11,7 @@ import pytest
 
 from forklift_core.mission.core import MissionCore
 from forklift_core.mission.lift_plan import LiftGeometry, PocketBand, SagModel, plan_lift, stage_timing
+from forklift_core.mission.stand_window import StandSample
 from forklift_core.mission.state import MissionState
 
 GEOMETRY = LiftGeometry(blade_bottom_m=0.0275, blade_top_m=0.0525, stroke_m=0.28, end_margin_m=0.01)
@@ -33,7 +34,8 @@ class Log(list):
 
 def make(phase, *, plan=None, truth=None):
     log = Log()
-    truth = {"pallet_z": 0.0, "lift": 0.0, "tilt": 0.0, **(truth or {})}
+    truth = {"pallet_z": 0.0, "lift": 0.0, "tilt": 0.0, "speed": 0.0, "wheels_zero": True, "pose": (0.0, 0.0, 0.0),
+             "tips_out": 0.10, "evidence": None, **(truth or {})}
 
     def require(ok, reason):
         log.append(("require", (bool(ok), reason), {}))
@@ -46,6 +48,10 @@ def make(phase, *, plan=None, truth=None):
         pallet_tilt_rad=log.hook("pallet_tilt_rad", lambda: truth["tilt"]),
         lift_position=log.hook("lift_position", lambda: truth["lift"]),
         slam_rear=log.hook("slam_rear", np.array([4.0, 5.0, 0.2])),
+        stand_sample=lambda t: StandSample(stamp_s=t, speed_mps=truth["speed"], yaw_rate_radps=0.0,
+                                           wheels_zero=truth["wheels_zero"], pose=truth["pose"]),
+        tips_outside_face_m=log.hook("tips_outside_face_m", lambda: truth["tips_out"]),
+        surface_evidence=log.hook("surface_evidence", lambda: truth["evidence"]),
     )
     ms = MissionState(phase=phase, phase_started=10.0)
     state = {"transitions": [], "near_tracking": {}}
@@ -77,7 +83,7 @@ def test_a_floor_plan_keeps_todays_target(phase):
 
 
 @pytest.mark.parametrize("phase, target", [
-    ("insert", "pick_command_m"), ("raise_pick", "pick_command_m"), ("lift", "carry_command_m"),
+    ("insert", "pick_command_m"), ("lift", "carry_command_m"),  # raise_pick: only with its stand window
     ("extract", "carry_command_m"), ("transport", "carry_command_m"), ("lower", "drop_command_m"),
     ("withdraw", "drop_command_m"), ("approach", None), ("return_home", None),
 ])
@@ -173,3 +179,108 @@ def test_a_measured_lift_still_moving_is_not_an_arrival():
         truth["lift"] = plan.drop_m + (0.0015 if i % 2 else -0.0015)  # inside +-2 mm but moving 30 cm/s
         core.lift_and_timers(t, 0.01)
     assert ms.phase == "lower"
+
+
+# --- the stand-and-lift stage at the approach end (plan 2.3) ---------------------------------------------------------
+
+def track(position=0.004, yaw=0.01):
+    return SimpleNamespace(position_error_m=position, yaw_error_rad=yaw)
+
+
+def stand_tick(core, ms, truth, plan, t, dt=0.01, follow=True):
+    standing = core.raise_pick_wait(t)
+    core.lift_and_timers(t, dt)
+    if follow:
+        truth["lift"] = max(0.0, ms.lift_command - plan.sag_empty_m)
+    return standing
+
+
+def test_the_approach_end_goes_to_the_stand_and_lift_only_for_a_raised_pick():
+    core, ms, _, log, _ = make("approach", plan=raised())
+    core.arrive(20.0, track())
+    assert ms.phase == "raise_pick"
+    assert ("surface_evidence", (), {}) in log
+    core, ms, _, log, _ = make("approach", plan=raised(pick=0.0, drop=0.14))
+    core.arrive(20.0, track())
+    assert ms.phase == "insert"  # floor -> rack inserts at 0, after the evidence check
+    assert ("surface_evidence", (), {}) in log
+    core, ms, _, log, _ = make("approach", plan=None)
+    core.arrive(20.0, track())
+    assert ms.phase == "insert" and not any(n == "surface_evidence" for n, *_ in log)  # floor: no new call
+
+
+def test_the_surface_evidence_refusal_stops_before_any_lift():
+    core, ms, _, _, _ = make("approach", plan=raised(), truth={"evidence": "support_mismatch"})
+    with pytest.raises(RuntimeError, match="surface:support_mismatch"):
+        core.arrive(20.0, track())
+    assert ms.phase == "approach" and ms.lift_command == 0.0
+
+
+def test_the_lift_waits_for_the_stand_window_then_rises_and_inserts():
+    plan = raised()
+    core, ms, state, _, truth = make("raise_pick", plan=plan)
+    assert core.raise_pick_wait(10.0) is True
+    t = 10.0
+    for _ in range(15):  # 0.15 s: the zero output is not yet held long enough
+        t += 0.01
+        stand_tick(core, ms, truth, plan, t)
+    assert ms.lift_command == 0.0
+    while ms.phase == "raise_pick" and t < 20.0:
+        t += 0.01
+        stand_tick(core, ms, truth, plan, t)
+    assert ms.phase == "insert"
+    assert ms.lift_command == pytest.approx(plan.pick_command_m)
+    assert state["raise_pick"]["end"]["tips_outside_face_m"] == pytest.approx(0.10)
+
+
+def test_a_moving_truck_freezes_the_lift_where_it_is():
+    plan = raised()
+    core, ms, _, _, truth = make("raise_pick", plan=plan)
+    t = 10.0
+    for _ in range(100):
+        t += 0.01
+        stand_tick(core, ms, truth, plan, t)
+    held = ms.lift_command
+    assert 0.0 < held < plan.pick_command_m
+    truth["speed"] = 0.05
+    for _ in range(5):  # the windowed mean closes the window within a few ticks
+        t += 0.01
+        stand_tick(core, ms, truth, plan, t)
+    frozen = ms.lift_command
+    assert frozen - held <= 3 * RATE * 0.01 + 1e-12
+    for _ in range(45):
+        t += 0.01
+        stand_tick(core, ms, truth, plan, t)
+    assert ms.lift_command == pytest.approx(frozen)
+    assert ms.phase == "raise_pick"
+
+
+def test_tips_inside_the_face_at_the_end_hold_and_end():
+    plan = raised()
+    core, ms, state, _, truth = make("raise_pick", plan=plan, truth={"tips_out": 0.03})
+    t = 10.0
+    with pytest.raises(RuntimeError, match="recovery_required:tips_inside_face"):
+        while t < 20.0:
+            t += 0.01
+            stand_tick(core, ms, truth, plan, t)
+    assert state["raised_end"]["hold_command_m"] == pytest.approx(plan.pick_m + plan.sag_empty_m, abs=0.0025)
+
+
+def test_a_stand_and_lift_that_never_arrives_times_out_holding():
+    plan = raised()
+    core, ms, state, _, truth = make("raise_pick", plan=plan)
+    t = 10.0
+    limit = stage_timing(plan.pick_command_m, RATE).motion_limit_s
+    with pytest.raises(RuntimeError, match="recovery_required:raise_timeout"):
+        while t < 10.0 + limit + 1.0:
+            t += 0.01
+            stand_tick(core, ms, truth, plan, t, follow=False)
+            truth["lift"] = 0.05  # stuck
+    assert state["raised_end"]["cause"] == "raise_timeout"
+
+
+def test_outside_the_stand_phase_it_does_not_stand():
+    core, ms, _, _, _ = make("insert", plan=raised())
+    assert core.raise_pick_wait(10.0) is False
+    core, ms, _, _, _ = make("raise_pick", plan=None)
+    assert core.raise_pick_wait(10.0) is False
