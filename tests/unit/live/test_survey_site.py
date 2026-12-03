@@ -42,6 +42,20 @@ def test_the_fit_recovers_a_placement_from_the_marks_alone():
     assert set(fit["residual_m"]) == {"m1", "m2", "m3"} and max(fit["residual_m"].values()) < 1e-9
 
 
+def test_marks_in_a_line_fix_the_fit_and_check_it():
+    """The field sheet's preset (three marks on the reference line, 1 / 2.5 / 4 m): the line's direction fixes the
+    rotation -- the placement is recovered, a 2 cm tape error reads 4.0 cm leave-one-out (2.0 cm direct), a map turned
+    1 deg about the start reads 7 cm directly."""
+    line = {"start": (0.0, 0.0, 0.0), "M1": (1.0, 0.0, 0.0), "M2": (2.5, 0.0, 0.0), "M3": (4.0, 0.0, 0.0)}
+    placement = (0.05, 0.0, math.radians(3.0))
+    assert ss.site_fit(_first_map(placement, line), line)["transform"] == pytest.approx(placement, abs=1e-9)
+    off = dict(line, M2=(2.5, 0.02, 0.0))
+    assert ss.mark_check_loo(off, line)["position_max_m"] == pytest.approx(0.04, abs=1e-4)
+    assert ss.direct_check(off, line)["position_max_m"] == pytest.approx(0.02)
+    turned = {k: _apply((0.0, 0.0, math.radians(1.0)), p) for k, p in line.items()}
+    assert ss.direct_check(turned, line)["position_max_m"] == pytest.approx(4.0 * 2 * math.sin(math.radians(0.5)))
+
+
 def test_the_start_pair_does_not_move_the_fit():
     graph = _first_map((0.05, 0.05, math.radians(4.0)))
     moved = dict(graph, start=(1.0, -1.0, 0.3))
