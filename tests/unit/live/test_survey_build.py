@@ -382,3 +382,22 @@ def test_the_start_up_five_are_the_first_five_inside_the_start_still(tmp_path, e
     assert inp.counts["startup_outside_still"] >= 1
     assert all(start.covers(s.candidate.flo_ns, s.candidate.fhi_ns) for s in sends[:5])
     assert [s.roles[0] for s in sends[:5]] == ["startup"] * 5 and "start" in sends[0].roles
+
+
+def test_the_start_up_verdict_waits_for_the_scans_received_out_of_order(tmp_path, env):
+    """Codex C2a re-review 7 P2: four start-up scans sent, then one acquired after the start still arrives before the
+    last one inside it -- the late one is still the fifth, and no failure is left behind."""
+    import dataclasses
+
+    rec = ms.write_survey(tmp_path / "survey.jsonl", scan_lead_s=1.5)
+    inp = _inputs(env, [rec["path"]])
+    cands = list(inp.candidates())
+    start = sb.Still(cands[0].flo_ns - 1, cands[4].fhi_ns, inp.plans[0].start.pose)
+    assert not start.covers(cands[5].flo_ns, cands[5].fhi_ns)
+    inp.plans[0] = dataclasses.replace(inp.plans[0], start=start)
+    swapped = [*cands[:4], cands[5], cands[4], *cands[6:]]
+    inp.candidates = lambda: iter(swapped)
+    sends = list(inp.sends())
+    assert [s.candidate for s in sends[:5]] == cands[:5]
+    assert not [p for p in inp.problems if p[1].startswith("startup")]
+    assert inp.counts["startup_outside_still"] == 1

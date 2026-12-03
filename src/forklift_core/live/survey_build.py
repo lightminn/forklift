@@ -414,13 +414,11 @@ class SurveyInputs:
                 continue
             plan, seen = self.plans[c.n], sent_roles[c.n]
             if startup < STARTUP_SCANS and (plan.start is None or not plan.start.covers(c.flo_ns, c.fhi_ns)):
-                # the start-up five are the first five wholly inside the main record's start still (plan 2.2-4): a
-                # scan before it is passed over; one after it (or no start still) means the five cannot be had
-                # (Codex C2a re-review 6 P2)
+                # the start-up five are the first five wholly inside the main record's start still (plan 2.2-4): any
+                # other is passed over, the verdict waits for the end (a scan received out of order may still be the
+                # fifth; Codex C2a re-review 6, 7 P2)
                 self.counts["startup_outside_still"] += 1
-                if (plan.start is None or c.flo_ns > plan.start.hi_ns) and not startup_lost:
-                    startup_lost = True
-                    self.problems.append((c.n, "startup_not_still"))
+                startup_lost = startup_lost or plan.start is None or c.flo_ns > plan.start.hi_ns
                 continue
             roles = []
             verdict = gate.classify(c.stamp_ns / 1e9, c.base)
@@ -455,8 +453,8 @@ class SurveyInputs:
             if "end" in roles:
                 done.add(c.n)
             yield Send(dataclasses.replace(c.scan, scan_id=sid), c, tuple(roles), expect)
-        if startup < STARTUP_SCANS and not startup_lost:
-            self.problems.append((0, "startup_short"))
+        if startup < STARTUP_SCANS:
+            self.problems.append((0, "startup_not_still" if startup_lost else "startup_short"))
         for n, plan in enumerate(self.plans):
             if n in unjoined:
                 continue
