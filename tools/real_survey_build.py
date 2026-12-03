@@ -662,6 +662,23 @@ L4_TOKEN_LABEL = "forklift.l4_token"
 # the bridge arguments the runner gives (deploy/survey/real_survey_build.sh): each path is one of the mounts checked
 L4_BRIDGE_ARGS = ("socket_path:=/run/slam/slam.sock", "localization_bundle:=/bundle",
                   "mapping_params:=/params/slam.yaml", "output_dir:=/out")
+
+
+def _bridge_args_exact(cmd) -> bool:
+    """Codex C3a round 8 P1: the container's command sets each of the four bridge parameters exactly once, to the
+    mounted path (``-p name:=value`` tokens of the shell script it runs; a longer path or a second value fails)."""
+    import shlex
+
+    try:
+        tokens = [t for c in cmd or [] for t in shlex.split(str(c))]
+    except ValueError:
+        return False
+    given: dict = {}
+    for a, b in zip(tokens, tokens[1:], strict=False):
+        if a == "-p" and ":=" in b:
+            name, value = b.split(":=", 1)
+            given.setdefault(name, []).append(value)
+    return all(given.get(n) == [v] for n, v in (a.split(":=", 1) for a in L4_BRIDGE_ARGS))
 L4_GRAPH = "/bundle/map"  # slam_map.MapBundle.graph_prefix of the bundle mounted at /bundle
 
 
@@ -679,7 +696,6 @@ def _container_bound(l4: dict, container, inputs: dict, start_pose) -> bool:
     if base is None or kinds.get("slam_params") is None:
         return False
     params, build = str(Path(base) / kinds["slam_params"]), Path(base).parent
-    cmd = " ".join(str(c) for c in (container.get("Config") or {}).get("Cmd") or [])
     # round 7 P1: the socket and output folders are this build's own (made by the runner with mkdir), the bridge was
     # started on the mounted paths, and its instance files are read against values computed here
     return (labels.get(L4_TOKEN_LABEL) == l4["bridge_token"] and container.get("Image") == inputs.get("bridge_image")
@@ -687,7 +703,7 @@ def _container_bound(l4: dict, container, inputs: dict, start_pose) -> bool:
             and l4.get("bundle") is not None and mounts.get("/bundle") == str(Path(l4["bundle"]).resolve())
             and l4.get("socket") == str(build / "l4_sock" / "slam.sock")
             and mounts.get("/run/slam") == str(build / "l4_sock") and mounts.get("/out") == str(build / "l4_bridge")
-            and all(a in cmd for a in L4_BRIDGE_ARGS)
+            and _bridge_args_exact((container.get("Config") or {}).get("Cmd"))
             and _bridge_read(build / "l4_bridge", Path(params), start_pose))
 
 
@@ -701,16 +717,24 @@ def _bridge_read(out_dir: Path, params_copy: Path, start_pose) -> bool:
     must be the build's SLAM parameter copy as the localization keys put it on the graph at ``/bundle/map``, apart
     from the instance's own keys, and the first instance's start pose must be L4's start (computed here, not read
     from the file)."""
+    import math
+    import re
+
     from slam_localization_params import localization_params
 
-    files = sorted(Path(out_dir).glob("params_*.yaml"), key=lambda f: int(f.stem.split("_")[1]))
     try:
+        files = sorted(Path(out_dir).glob("params_*.yaml"))
+        if not files or any(re.fullmatch(r"params_[1-9][0-9]*\.yaml", f.name) is None for f in files) \
+                or not (Path(out_dir) / "params_1.yaml").is_file():
+            return False  # round 8 P2: only the bridge's own instance files, the first one there
+        files.sort(key=lambda f: int(f.stem.split("_")[1]))
         mapping = yaml.safe_load(params_copy.read_text())
         for n, f in enumerate(files):
             got = yaml.safe_load(f.read_text())["/**"]["ros__parameters"]
             pose = [float(v) for v in got["map_start_pose"]]
-            if n == 0 and (len(pose) != 3 or any(abs(a - float(b)) > 1e-9 for a, b in zip(pose, start_pose,
-                                                                                         strict=True))):
+            if len(pose) != 3 or not all(math.isfinite(v) for v in pose):
+                return False
+            if n == 0 and any(abs(a - float(b)) > 1e-9 for a, b in zip(pose, start_pose, strict=True)):
                 return False
             want = localization_params(mapping, L4_GRAPH, pose)["slam_toolbox"]["ros__parameters"]
             if {k: v for k, v in got.items() if k not in INSTANCE_KEYS} != \
@@ -718,7 +742,7 @@ def _bridge_read(out_dir: Path, params_copy: Path, start_pose) -> bool:
                 return False
     except (OSError, ValueError, KeyError, TypeError, IndexError, yaml.YAMLError):
         return False
-    return bool(files)
+    return True
 
 
 def _settings_are_the_copies(settings: Settings, inputs: dict) -> bool:
@@ -726,7 +750,7 @@ def _settings_are_the_copies(settings: Settings, inputs: dict) -> bool:
     kinds, base = inputs.get("kinds") or {}, inputs.get("dir")
     try:
         copy = load_settings(Path(base) / kinds["vehicle"], Path(base) / kinds["lidar"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
         return False
     return (settings_view(copy) == settings_view(settings) and copy.calibration_id == settings.calibration_id
             and copy.params == settings.params and copy.rear_offset_m == settings.rear_offset_m)
@@ -1218,7 +1242,7 @@ def main(argv=None) -> int:
         kinds = input_block(a.inputs, None).get("kinds") or {}
         try:
             settings = load_settings(Path(a.inputs) / kinds["vehicle"], Path(a.inputs) / kinds["lidar"])
-        except (OSError, ValueError, KeyError, TypeError):  # no usable copies: the report names input_changed
+        except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):  # no usable copies: input_changed
             settings = load_settings(a.vehicle, a.lidar)
     else:
         settings = load_settings(a.vehicle, a.lidar)

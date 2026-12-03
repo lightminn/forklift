@@ -842,6 +842,11 @@ def _old_out(tmp_path, l4):
     return c
 
 
+def _stray(container, out):
+    (out / "params_backup.yaml").write_text((out / "params_1.yaml").read_text())
+    return container
+
+
 def _l4_start(l4):
     from forklift_core.localization.start_reloc import base_from_rear
 
@@ -942,7 +947,12 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("bridge_old_out", "l4_inputs_mismatch"),
                                           ("bridge_other_pose", "l4_inputs_mismatch"),
                                           ("bridge_other_graph", "l4_inputs_mismatch"),
-                                          ("bridge_other_args", "l4_inputs_mismatch")])
+                                          ("bridge_other_args", "l4_inputs_mismatch"),
+                                          ("bridge_longer_path", "l4_inputs_mismatch"),
+                                          ("bridge_second_value", "l4_inputs_mismatch"),
+                                          ("bridge_nan_pose", "l4_inputs_mismatch"),
+                                          ("bridge_stray_file", "l4_inputs_mismatch"),
+                                          ("vehicle_copy_broken", "input_changed")])
 def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, settings, case, reason):
     """Before C3c the erase check has not run: no report is registrable (plan 2.7). An L4 that could not judge, a check
     of another map, a copy whose operating original changed during the build: not ok, each by name."""
@@ -997,7 +1007,18 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
             "bridge_other_graph": lambda: _container(tmp_path / "b1", l4, graph="/elsewhere/map"),
             "bridge_other_args": lambda: _container(tmp_path / "b1", l4,
                                                     cmd="-p mapping_params:=/workspace/other.yaml -p output_dir:=/o"),
+            # Codex C3a round 8: a path that only starts with the mounted one, a second value after the right one,
+            # a start pose of NaN, a stray file beside the instance files
+            "bridge_longer_path": lambda: _container(tmp_path / "b1", l4, cmd=" ".join(
+                "-p " + a.replace("/out", "/out-archive") for a in rsb.L4_BRIDGE_ARGS)),
+            "bridge_second_value": lambda: _container(tmp_path / "b1", l4, cmd=" ".join(
+                "-p " + a for a in rsb.L4_BRIDGE_ARGS) + " -p mapping_params:=/params/other.yaml"),
+            "bridge_nan_pose": lambda: _container(tmp_path / "b1", l4, pose=(float("nan"),) * 3),
+            "bridge_stray_file": lambda: _stray(_container(tmp_path / "b1", l4), tmp_path / "b1" / "l4_bridge"),
         }[case]()
+    elif case == "vehicle_copy_broken":  # Codex C3a round 8 P2: a truncated copy is input_changed, not a crash
+        kinds = json.loads((tmp_path / "b1" / "inputs.json").read_text())["kinds"]
+        (tmp_path / "b1" / "inputs" / kinds["vehicle"]).write_text("chassis_model: [unclosed\n")
     elif case == "report_other_layout":  # Codex C3a round 5 P2: the layout parsed must be the one the build copied
         other = tmp_path / "other_layout.yaml"
         other.write_text(LAYOUT.read_text() + "\n")
@@ -1227,3 +1248,13 @@ def test_a_report_judged_with_settings_other_than_the_copies_is_refused(tmp_path
         settings=dataclasses.replace(settings, calibration_id="other"), layout_path=LAYOUT,
         l4_container=_container(tmp_path / "b1", l4))
     assert "settings_not_the_copies" in rep["reasons"] and rsb.report_exit(rep) == 2
+
+
+def test_the_runner_starts_the_l4_bridge_with_the_arguments_the_report_checks():
+    """The L4 bridge command in deploy/survey/real_survey_build.sh sets each checked parameter once, as the report
+    reads a container's command (the runner and the check cannot drift apart)."""
+    import re
+
+    src = (REPO / "deploy/survey/real_survey_build.sh").read_text()
+    script = re.search(r"\"\$IMAGE_ID\" bash -c '(.*?)' > /dev/null", src, re.S).group(1)
+    assert rsb._bridge_args_exact(["bash", "-c", script])
