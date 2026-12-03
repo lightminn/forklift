@@ -221,6 +221,8 @@ def test_a_start_off_the_map_is_not_localized(tmp_path, settings):
     path, _ = record(tmp_path, settings)
     out, _ = run(path, settings, pose_err=(0.6, 0.0, 0.0))
     assert out["verdict"] == "fail" and out["reason"] == "not_localized", out
+    # the bridge's own words (its endpoint fractions) are kept: a field failure says why (ws1 job 24059)
+    assert out["start_reason"].startswith("slam_not_localized: endpoint fractions ["), out["start_reason"]
 
 
 def test_a_bridge_that_never_comes_up_fails_on_the_deadline(tmp_path, settings):

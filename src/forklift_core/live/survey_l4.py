@@ -311,8 +311,11 @@ def run(inputs: L4Inputs, sock, *, map_id: str, start_rear, rear_offset_m: float
         rows = [{"key": list(e["key"]), "scan_id": e["scan_id"], "stamp_ns": e["stamp_ns"], "flo_ns": e["flo_ns"],
                  "fhi_ns": e["fhi_ns"], "last_ns": gate.last_ns.get(e["key"])} for e in sent]
         t = slam.target
+        # the bridge's reason for the start's end state (not_localized: its endpoint fractions), as it sent it
+        states = [e for e in slam.events if e.get("t") == "state" and e.get("id") == 1]
         return _block(verdict, reason, inputs, stage="run", map_id=map_id,
-                      start_state=None if t is None or t["id"] != 1 else t["state"], sent=rows,
+                      start_state=None if t is None or t["id"] != 1 else t["state"],
+                      start_reason=states[-1].get("reason") if states else None, sent=rows,
                       replies=[{"scan_id": r["scan_id"], "status": r["status"]} for r in replies],
                       map_from_base=map_from_base, held_ns=int(clk.held_so_far_ns),
                       counts={"source": dict(source.counts), "slam": dict(slam.counts), "layer": dict(layer),
