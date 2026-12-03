@@ -325,34 +325,36 @@ def test_a_report_that_exists_is_never_replaced(tmp_path, settings):
     assert (tmp_path / "report.json").read_text() == first
 
 
-def test_the_report_is_reserved_before_any_bundle_is_written(tmp_path, settings, monkeypatch):
-    """Codex C2b review 3 P2: two runs naming one report -- the report is taken first, so the one that loses it
-    writes no bundle; a bundle that raised still leaves a report saying so."""
-    seen = []
-
-    def fake_bundle(**kw):
-        seen.append((tmp_path / "report.json").exists())
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(rsb, "bundle", fake_bundle)
-    args = ["bundle", str(tmp_path), "--drive", "d", "--bridge", "b", "--container-exit", "e", "--readback", "r",
-            "--slam-params", "p", "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--out", str(tmp_path / "o"),
-            "--report", str(tmp_path / "report.json")]
-    with pytest.raises(RuntimeError):
-        rsb.main(args)
-    assert seen == [True]
-    assert json.loads((tmp_path / "report.json").read_text()) == {"ok": False, "error": "RuntimeError: boom"}
-
-
-def test_a_report_that_cannot_be_written_takes_its_bundle_back(tmp_path, settings, monkeypatch):
-    """Codex C2b review 4 P2: a bundle without its report (a full disk while writing it) is removed with the reserved
-    report, so the same command can run again."""
-    folder, _ = _epoch(tmp_path, settings)
+def _bundle_args(tmp_path, folder):
     params = REPO / "ros2" / "src" / "forklift_bringup" / "config" / "slam_toolbox_real_survey.yaml"
-    args = ["bundle", str(folder), "--drive", str(tmp_path / "drive"), "--bridge", str(tmp_path / "bridge"),
+    return ["bundle", str(folder), "--drive", str(tmp_path / "drive"), "--bridge", str(tmp_path / "bridge"),
             "--container-exit", str(tmp_path / "bridge_container_exit"), "--readback", str(tmp_path / "readback"),
             "--slam-params", str(params), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR),
             "--out", str(tmp_path / "bundle"), "--report", str(tmp_path / "report.json")]
+
+
+def test_a_report_that_appears_meanwhile_is_not_replaced(tmp_path, settings, monkeypatch):
+    """Codex C2b reviews 3-5: two runs naming one report -- the one that finds it taken leaves it, and the bundle it
+    published still says what it is (its manifest carries the verdict)."""
+    folder, _ = _epoch(tmp_path, settings)
+    real = rsb._write_bundle
+
+    def racing(*args, **kw):
+        (tmp_path / "report.json").write_text("other")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(rsb, "_write_bundle", racing)
+    assert rsb.main(_bundle_args(tmp_path, folder)) == 2
+    assert (tmp_path / "report.json").read_text() == "other"
+    manifest = json.loads((tmp_path / "bundle" / "manifest.json").read_text())
+    assert manifest["build"] == {"ok": True, "drive_ok": True, "forced_missing": [], "end_problems": []}
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
+
+
+def test_a_report_that_cannot_be_written_publishes_no_bundle(tmp_path, settings, monkeypatch):
+    """Codex C2b reviews 4-5: the report is written whole (synced, closed) before the bundle is published, so a full
+    disk while writing it leaves neither, and the same command can run again."""
+    folder, _ = _epoch(tmp_path, settings)
     real_dumps = json.dumps
 
     def full_disk(obj, **kw):
@@ -362,10 +364,12 @@ def test_a_report_that_cannot_be_written_takes_its_bundle_back(tmp_path, setting
 
     monkeypatch.setattr(rsb.json, "dumps", full_disk)
     with pytest.raises(OSError):
-        rsb.main(args)
+        rsb.main(_bundle_args(tmp_path, folder))
     assert not (tmp_path / "bundle").exists() and not (tmp_path / "report.json").exists()
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
     monkeypatch.setattr(rsb.json, "dumps", real_dumps)
-    assert rsb.main(args) == 0
+    assert rsb.main(_bundle_args(tmp_path, folder)) == 0
+    assert json.loads((tmp_path / "report.json").read_text())["ok"]
 
 
 def test_a_drive_that_cannot_copy_its_records_refuses_before_connecting(tmp_path, settings):

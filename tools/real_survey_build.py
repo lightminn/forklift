@@ -295,12 +295,29 @@ def _forced_nodes(nodes: dict, rows: list, *, main_end_optional: bool = False) -
     return {"ok": not missing, "nodes": found, "missing": missing}
 
 
+def _write_new(dest: Path, text: str) -> Path:
+    """``text`` in a file of its own beside ``dest``, written, synced and closed (an error here leaves nothing)."""
+    fd, name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+    return Path(name)
+
+
 def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: Path, readback: Path, slam_params: Path,
-           image: str | None, settings: Settings, out: Path) -> dict:
+           image: str | None, settings: Settings, out: Path, report_out: Path | None = None) -> dict:
     """The report; the bundle in ``out`` only when the run finished clean and its graph is whole (``finalize``, and
     the nodes are the processed scans), the survey's records and the settings are those the drive sent with, and
     ``out`` does not exist yet (written beside it and renamed: it appears whole or not at all). The report is ok when,
-    besides, the drive was ok and every forced node is in the graph."""
+    besides, the drive was ok and every forced node is in the graph; the manifest carries that verdict too, so a
+    bundle always says what it is. ``report_out``: the report, written whole before the bundle is published and then
+    linked there without replacing anything (``report_written`` false when a file took the name meanwhile) -- a
+    failure before the publication leaves neither."""
     out, drive_dir = Path(out), Path(drive_dir)
     report: dict = {"survey": str(survey), "frame": "odometry_from_site_start_unfitted", "out_exists": out.exists()}
     finalize, grid = _finalize(drive_dir, Path(bridge_dir), Path(container_exit), Path(readback))
@@ -320,27 +337,45 @@ def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: P
     optional = len(drive_rep.get("records") or []) <= 1
     report["forced"] = _forced_nodes(nodes, rows, main_end_optional=optional) if nodes is not None \
         else {"ok": False, "nodes": {}, "missing": []}
-    written = False
-    if (finalize["ok"] and report["nodes"]["ok"] and not report["out_exists"] and not report["records_changed"]
-            and not report["settings_changed"]):
-        out.parent.mkdir(parents=True, exist_ok=True)
-        tmp = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
-        try:
-            manifest = _write_bundle(tmp, bridge_dir=Path(bridge_dir), readback=Path(readback), grid=grid,
+    publish = (finalize["ok"] and report["nodes"]["ok"] and not report["out_exists"] and not report["records_changed"]
+               and not report["settings_changed"])
+    verdict = {"ok": bool(drive_rep.get("ok") and report["forced"]["ok"]), "drive_ok": bool(drive_rep.get("ok")),
+               "forced_missing": report["forced"].get("missing", []),
+               "end_problems": drive_rep.get("end_problems") or []}
+    report["bundle_written"], report["ok"] = False, False
+    tmp_bundle = tmp_report = None
+    try:
+        if publish:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp_bundle = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
+            manifest = _write_bundle(tmp_bundle, bridge_dir=Path(bridge_dir), readback=Path(readback), grid=grid,
                                      report=report, finalize=finalize, survey=Path(survey), records=records,
-                                     settings=settings, slam_params=Path(slam_params), image=image)
-            os.rename(tmp, out)  # an empty folder made meanwhile would be replaced; one with files refuses it
-            report["map_id"] = manifest["map_id"]
-            written = True
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-    report["bundle_written"] = written
-    report["ok"] = bool(written and drive_rep.get("ok") and report["forced"]["ok"])
+                                     settings=settings, slam_params=Path(slam_params), image=image, verdict=verdict)
+            report["map_id"], report["bundle_written"], report["ok"] = manifest["map_id"], True, verdict["ok"]
+        if report_out is not None:
+            report_out = Path(report_out)
+            report_out.parent.mkdir(parents=True, exist_ok=True)
+            tmp_report = _write_new(report_out, json.dumps(report, indent=1))
+        if tmp_bundle is not None:
+            os.rename(tmp_bundle, out)  # an empty folder made meanwhile would be replaced; one with files refuses it
+            tmp_bundle = None
+        if tmp_report is not None:
+            try:
+                os.link(tmp_report, report_out)  # never replaces
+                report["report_written"] = True
+            except FileExistsError:
+                report["report_written"] = False
+    finally:
+        if tmp_bundle is not None:
+            shutil.rmtree(tmp_bundle, ignore_errors=True)
+        if tmp_report is not None:
+            tmp_report.unlink(missing_ok=True)
     return report
 
 
 def _write_bundle(out: Path, *, bridge_dir: Path, readback: Path, grid: dict, report: dict, finalize: dict,
-                  survey: Path, records: list, settings: Settings, slam_params: Path, image: str | None) -> dict:
+                  survey: Path, records: list, settings: Settings, slam_params: Path, image: str | None,
+                  verdict: dict) -> dict:
     for name in ("map.posegraph", "map.data"):
         shutil.copyfile(bridge_dir / "bundle" / name, out / name)
     np.savez_compressed(out / "grid.npz", **grid)
@@ -362,6 +397,7 @@ def _write_bundle(out: Path, *, bridge_dir: Path, readback: Path, grid: dict, re
         "slam_params_sha256": ssb.sha256(slam_params),
         "slam_toolbox_version": version.read_text().strip() if version.exists() else None,
         "image": image,
+        "build": verdict,
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     return manifest
@@ -435,28 +471,15 @@ def main(argv=None) -> int:
         print(json.dumps({k: result[k] for k in ("ok", "complete", "sent", "replies", "failed", "problems",
                                              "end_problems")}))
         return 0 if result["ok"] else 1
-    try:  # the report is taken before any bundle is written: a run that loses it writes none
-        f = open(a.report, "x", encoding="utf-8")  # noqa: SIM115 -- held across the build
-    except FileExistsError:
+    if a.report.exists():
         print(f"report {a.report} exists: not replaced")
         return 2
-    with f:
-        try:
-            report = bundle(survey=a.survey, drive_dir=a.drive, bridge_dir=a.bridge, container_exit=a.container_exit,
-                            readback=a.readback, slam_params=a.slam_params, image=a.image, settings=settings,
-                            out=a.out)
-        except BaseException as exc:
-            f.write(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}))
-            raise
-        try:
-            f.write(json.dumps(report, indent=1))
-            f.flush()
-        except BaseException:
-            # no bundle without its report: both taken back, so the same command can run again
-            if report.get("bundle_written"):
-                shutil.rmtree(a.out, ignore_errors=True)
-            a.report.unlink(missing_ok=True)
-            raise
+    report = bundle(survey=a.survey, drive_dir=a.drive, bridge_dir=a.bridge, container_exit=a.container_exit,
+                    readback=a.readback, slam_params=a.slam_params, image=a.image, settings=settings, out=a.out,
+                    report_out=a.report)
+    if not report.get("report_written"):
+        print(f"report {a.report} appeared meanwhile: not replaced (a bundle written carries its verdict)")
+        return 2
     print(json.dumps({k: (v.get("ok") if isinstance(v, dict) else v) for k, v in report.items()}))
     return 0 if report["ok"] else 1
 
