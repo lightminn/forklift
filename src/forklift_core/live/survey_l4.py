@@ -367,7 +367,9 @@ def run(inputs: L4Inputs, sock, *, map_id: str, start_rear, rear_offset_m: float
         after = int(host())
         if after >= tick_at:
             tick_at += ((after - tick_at) // int(tick_ns) + 1) * int(tick_ns)  # missed boundaries skipped (real_run)
-        sleep((tick_at - int(host())) / 1e9)
+        left = tick_at - int(host())
+        if left > 0:  # resumed past the boundary after the read: no sleep (real_run)
+            sleep(left / 1e9)
 
 
 __all__ = ["PREROLL_NS", "L4Inputs", "RecordClock", "RecordSocket", "l4_inputs", "precheck", "run", "scene_still",

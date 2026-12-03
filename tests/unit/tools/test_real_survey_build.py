@@ -775,7 +775,7 @@ LAYOUT = REPO / "config" / "real" / "site" / "example_site_layout.yaml"
 
 def _report_parts(tmp_path, settings, *, graph_end=None, drop_ok=False):
     """A finished build's parts: the final report (with an ``end`` node at ``graph_end``, rear axle, when given), its
-    fit, its site check, and an inputs folder holding a byte copy of ``config/real/lidar.yaml``."""
+    fit, its site check, and the build's input copies (``copy_inputs`` of the operating settings)."""
     folder, fit = _fitted(tmp_path, settings, (0.0, 0.0, 0.0))
     final = _final_report(folder, settings, fit, map_id="c" * 64)  # a full map id (the registry's shared verdicts)
     if graph_end is not None:
@@ -784,12 +784,18 @@ def _report_parts(tmp_path, settings, *, graph_end=None, drop_ok=False):
     (tmp_path / "final.json").write_text(json.dumps(final))
     rc, _check = _site_check(tmp_path, folder, final, fit)
     assert rc == 0
-    inputs = tmp_path / "b1" / "inputs"
-    (inputs / "config" / "real").mkdir(parents=True)
-    (inputs / "config" / "real" / "lidar.yaml").write_bytes((REPO / "config" / "real" / "lidar.yaml").read_bytes())
+    (tmp_path / "b1").mkdir()
+    rsb.copy_inputs(tmp_path / "b1", vehicle=VEHICLE, lidar=REPO / "config" / "real" / "lidar.yaml", layer=rsb.LAYER,
+                    slam_params=rsb.SLAM_PARAMS, site_layout=LAYOUT)
     if drop_ok:
         (folder / "survey.jsonl.ok").unlink()
     return folder, fit, final
+
+
+def _fixed_sha():
+    from forklift_core.live import site_record as sr
+
+    return sr.fixed_objects_sha256(sr.load_site_layout(LAYOUT))
 
 
 def _write_report(tmp_path, folder, fit, final, *, l4=None, erase="pass", out="site_survey_b1.json"):
@@ -800,7 +806,8 @@ def _write_report(tmp_path, folder, fit, final, *, l4=None, erase="pass", out="s
             "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(LAYOUT),
             "--out", str(folder / out), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--image", "sha256:img"]
     if erase is not None:
-        e = erase if isinstance(erase, dict) else {"verdict": erase, "map_id": m, "reasons": []}
+        e = erase if isinstance(erase, dict) else {"verdict": erase, "map_id": m, "reasons": [],
+                                                   "fixed_objects_sha256": _fixed_sha()}
         (tmp_path / "erase.json").write_text(json.dumps(e))
         args += ["--erase", str(tmp_path / "erase.json")]
     rc = rsb.main(args)
@@ -826,8 +833,9 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
     assert rep["raw"][0]["sha256"] == hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest()
     assert rep["site_check"]["points"] == 3 and rep["site_check"]["map_id"] == final["map_id"]
     assert rep["site_check"]["position_max_m"] >= rep["site_check"]["loo"]["position_max_m"]
-    assert rep["inputs"]["files"] == {"config/real/lidar.yaml": hashlib.sha256(
-        (REPO / "config/real/lidar.yaml").read_bytes()).hexdigest()} and rep["inputs"]["bridge_image"] == "sha256:img"
+    assert rep["inputs"]["files"]["config/real/lidar.yaml"] == hashlib.sha256(
+        (REPO / "config/real/lidar.yaml").read_bytes()).hexdigest() and rep["inputs"]["bridge_image"] == "sha256:img"
+    assert rep["inputs"]["changed"] == [] and len(rep["inputs"]["files"]) == 6
     assert rep["fit"]["sha256"] == hashlib.sha256(fit.read_bytes()).hexdigest()
     assert reg.site_verdicts(rep, final["map_id"]) == []
     assert rsb.main(["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit",
@@ -838,7 +846,9 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
 
 @pytest.mark.parametrize("case, reason", [("erase_not_run", "erase_not_passed"), ("l4_unjudged", "l4_not_passed"),
                                           ("l4_other_map", "check_map_mismatch"),
-                                          ("input_changed", "input_changed")])
+                                          ("input_changed", "input_changed"), ("copy_gone", "input_changed"),
+                                          ("copy_added", "input_changed"), ("no_list", "input_changed"),
+                                          ("erase_other_layout", "check_layout_mismatch")])
 def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, settings, case, reason):
     """Before C3c the erase check has not run: no report is registrable (plan 2.7). An L4 that could not judge, a check
     of another map, a copy whose operating original changed during the build: not ok, each by name."""
@@ -853,15 +863,45 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
         kw["l4"] = {"verdict": "unjudged", "reason": "too_few_scene_scans", "map_id": m}
     elif case == "l4_other_map":
         kw["l4"] = {"verdict": "pass", "map_id": "n" * 16}
-    else:
+    elif case == "input_changed":
         (tmp_path / "b1" / "inputs" / "config" / "real" / "lidar.yaml").write_text("edited: true\n")
+    elif case == "copy_gone":
+        (tmp_path / "b1" / "inputs" / "config" / "real" / "lidar.yaml").unlink()
+    elif case == "copy_added":
+        (tmp_path / "b1" / "inputs" / "config" / "real" / "extra.yaml").write_text("x: 1\n")
+    elif case == "no_list":
+        (tmp_path / "b1" / "inputs.json").unlink()
+    else:  # Codex C3a round 2 P1: an erase pass judged on another layout's fixed objects
+        kw["erase"] = {"verdict": "pass", "map_id": m, "reasons": [], "fixed_objects_sha256": "f" * 64}
     rc, rep = _write_report(tmp_path, folder, fit, final, **kw)
     assert rc == 1 and not rep["ok"] and reason in rep["reasons"], rep["reasons"]
     if case == "erase_not_run":
         assert rep["erase"] == {"verdict": "not_run", "map_id": None}
         assert "erase_not_passed" in reg.site_verdicts(rep, m)
-    if case == "input_changed":
+    if case in ("input_changed", "copy_gone"):
         assert rep["inputs"]["changed"] == ["config/real/lidar.yaml"]
+    if case == "copy_added":
+        assert rep["inputs"]["changed"] == ["config/real/extra.yaml"]
+    if case == "no_list":
+        assert rep["inputs"]["changed"] == ["inputs.json"]
+
+
+def test_a_record_replaced_while_the_report_is_written_is_not_published(tmp_path, settings, monkeypatch):
+    """Codex C3a round 2 P1: the checks, the scan summary and ``raw`` read one copy of the records; a record (with a
+    matching .ok) put in place between the copy and the end of the writing is ``records_changed``."""
+    folder, fit, final = _report_parts(tmp_path, settings)
+    inner = rsb._site_survey_report
+
+    def swap(**kw):
+        out = inner(**kw)
+        rec = folder / "survey.jsonl"
+        rec.write_bytes(rec.read_bytes() + b"\n")
+        return out
+
+    monkeypatch.setattr(rsb, "_site_survey_report", swap)
+    rc, rep = _write_report(tmp_path, folder, fit, final)
+    assert rc == 1 and not rep["ok"] and rep["reasons"][0] == "records_changed", rep["reasons"]
+    assert rep["raw"][0]["sha256"] != hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("end, drop_ok, expect", [((0.02, 0.0, 0.0), False, True), ((0.20, 0.0, 0.0), False, False),
@@ -872,7 +912,77 @@ def test_a_supplement_is_offered_only_for_a_person_on_a_drive_that_ended_on_its_
     main drive's end node stopped within the start tolerance of the taped start (not 0.20 m off), and its .ok is
     there."""
     folder, fit, final = _report_parts(tmp_path, settings, graph_end=end, drop_ok=drop_ok)
-    erase = {"verdict": "fail", "map_id": final["map_id"], "reasons": ["person_suspected"]}
+    erase = {"verdict": "fail", "map_id": final["map_id"], "reasons": ["person_suspected"],
+             "fixed_objects_sha256": _fixed_sha()}
     rc, rep = _write_report(tmp_path, folder, fit, final, erase=erase)
     assert rc == 1 and not rep["ok"]
     assert rep["supplement_possible"] is expect, rep["reasons"]
+
+
+# --- `all`: the build folder, the input copies, the runner and the report (plan 2.7-1/2) -------------------------------
+FAKE_RUNNER = """#!/bin/bash
+# TEST ONLY: stands in for deploy/survey/real_survey_build.sh -- leaves the parts FAKE_SRC holds in the build folder
+BUILD=$1; SURVEY=$2; FINAL=$3
+printf '%s\\n' "$VEHICLE" "$LIDAR" "$LAYER" "$PARAMS" "$SURVEY" "$FINAL" > "$BUILD/runner_args"
+[ -n "${FAKE_RC:-}" ] && { printf 'fake_reason\\n' > "$BUILD/runner_reason"; exit "$FAKE_RC"; }
+mkdir -p "$BUILD/final"
+cp "$FAKE_SRC/final.json" "$BUILD/final/build_report.json"
+cp "$FAKE_SRC/fit.json" "$BUILD/fit.json"
+cp "$FAKE_SRC/check.json" "$BUILD/site_check.json"
+[ -e "$FAKE_SRC/l4.json" ] && cp "$FAKE_SRC/l4.json" "$BUILD/l4.json"
+printf 'sha256:fake\\n' > "$BUILD/image_id"
+exit 0
+"""
+
+
+def _all(tmp_path, folder, fit, final, *, l4=True, rc=None):
+    src = tmp_path / "src"
+    src.mkdir(exist_ok=True)
+    (src / "final.json").write_text(json.dumps(final))
+    (src / "fit.json").write_bytes(fit.read_bytes())
+    (src / "check.json").write_bytes((tmp_path / "check.json").read_bytes())
+    if l4:
+        (src / "l4.json").write_text(json.dumps({"verdict": "pass", "map_id": final["map_id"]}))
+    runner = tmp_path / "runner.sh"
+    runner.write_text(FAKE_RUNNER)
+    env = {"FAKE_SRC": str(src), **({"FAKE_RC": str(rc)} if rc is not None else {})}
+    return rsb.build_all(folder, site_layout=LAYOUT, vehicle=VEHICLE, lidar=LIDAR, runner=runner, env=env)
+
+
+def test_all_reserves_a_build_copies_the_inputs_and_writes_the_report(tmp_path, settings):
+    """Plan 2.7-1/2: ``b<k>/`` is taken by making it, the settings are copied under ``b<k>/inputs/`` at their
+    repository paths and the runner gets the copies; the final bundle is ``<folder>b<k>`` beside the folder; the
+    report is ``site_survey_b<k>.json`` (before C3c the erase check has not run: not registrable)."""
+    folder, fit, final = _report_parts(tmp_path, settings)
+    rc, line = _all(tmp_path, folder, fit, final)
+    build = folder / "b1"
+    assert line["build"] == str(build) and line["report"] == str(folder / "site_survey_b1.json")
+    args = (build / "runner_args").read_text().splitlines()
+    rel = LIDAR.relative_to(REPO)
+    assert args[:4] == [str(build / "inputs" / "config/real/vehicle.yaml"), str(build / "inputs" / rel),
+                        str(build / "inputs" / "config/real/obstacle_layer_real.yaml"),
+                        str(build / "inputs" / rsb.SLAM_PARAMS.relative_to(REPO))]
+    assert args[4:] == [str(folder), str(folder.parent / f"{folder.name}b1")]
+    rep = json.loads((folder / "site_survey_b1.json").read_text())
+    assert rc == 1 and rep["reasons"] == ["erase_not_passed"], rep["reasons"]
+    assert rep["inputs"]["changed"] == [] and rep["inputs"]["bridge_image"] == "sha256:fake"
+    assert json.loads((build / "inputs.json").read_text())["kinds"]["lidar"] == rel.as_posix()
+    _rc2, line2 = _all(tmp_path, folder, fit, final)  # the next build is b2, the first left as it was
+    assert line2["build"] == str(folder / "b2") and (folder / "site_survey_b2.json").exists()
+
+
+@pytest.mark.parametrize("rc, l4, expect, reason", [(3, True, 3, "fake_reason"), (2, True, 2, "fake_reason"),
+                                                    (None, False, 1, "build_incomplete: l4")])
+def test_all_reports_a_runner_that_stopped_or_left_a_part_out(tmp_path, settings, rc, l4, expect, reason):
+    folder, fit, final = _report_parts(tmp_path, settings)
+    got, line = _all(tmp_path, folder, fit, final, l4=l4, rc=rc)
+    assert got == expect and line["reason"] == reason and line["report"] is None
+    assert not (folder / "site_survey_b1.json").exists()
+
+
+def test_all_refuses_a_settings_file_outside_the_repository(tmp_path, settings):
+    folder, fit, final = _report_parts(tmp_path, settings)
+    outside = tmp_path / "lidar.yaml"
+    outside.write_bytes(LIDAR.read_bytes())
+    rc, line = rsb.build_all(folder, site_layout=LAYOUT, vehicle=VEHICLE, lidar=outside, runner=tmp_path / "none.sh")
+    assert rc == 2 and line["reason"].startswith("input_refused: ValueError: input_outside_repo")

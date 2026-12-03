@@ -162,9 +162,10 @@ def record(tmp_path, settings, *, legs=LEGS, buttons=BUTTONS, edit=None):
 
 
 def run(path, settings, *, pose_err=(0.0, 0.0, 0.0), ready_ticks=100, pose_ticks=1, lidar=None, map_id=MAP_ID,
-        pre=True, tick=None, busy_ns=0):
+        pre=True, tick=None, busy_ns=0, host_step_ns=0):
     """``tick(bridge)``: TEST ONLY, in place of the bridge's own tick (it calls it); ``busy_ns``: each tick's work,
-    added to this host's clock after it."""
+    added to this host's clock after it; ``host_step_ns``: how far this host's clock moves at every read of it. The
+    loop's ``sleep`` refuses a negative time as ``time.sleep`` does."""
     from forklift_core.live import survey_l4
 
     lidar = settings.lidar_cfg if lidar is None else lidar
@@ -180,9 +181,17 @@ def run(path, settings, *, pose_err=(0.0, 0.0, 0.0), ready_ticks=100, pose_ticks
     if first is not None:
         a.close(), b.close()
         return first, bridge
+    def host():
+        clock[0] += host_step_ns
+        return clock[0]
+
+    def sleep(s):
+        if s < 0:
+            raise ValueError("sleep length must be non-negative")
+        clock[0] += int(s * 1e9)
+
     out = survey_l4.run(inputs, a, map_id=map_id, start_rear=(0.0, 0.0, 0.0), rear_offset_m=settings.rear_offset_m,
-                        base_from_laser=settings.laser_xyz_yaw, host=lambda: clock[0],
-                        sleep=lambda s: clock.__setitem__(0, clock[0] + int(s * 1e9)),
+                        base_from_laser=settings.laser_xyz_yaw, host=host, sleep=sleep,
                         on_tick=lambda: (bridge.tick() if tick is None else tick(bridge),
                                          clock.__setitem__(0, clock[0] + busy_ns)))
     a.close(), b.close()
@@ -380,6 +389,14 @@ def test_processing_time_does_not_stretch_the_tick(tmp_path, settings):
     path, _ = record(tmp_path, settings, legs=[(2.6, 0.0), (4.0, 0.2), (6.0, 0.0)])
     out, _ = run(path, settings, busy_ns=7_000_000)
     assert out["verdict"] == "pass", out
+
+
+def test_a_clock_read_past_the_boundary_does_not_sleep_a_negative_time(tmp_path, settings):
+    """Codex C3a round 2 P2: the host clock moves between the read that places the next tick and the read before the
+    sleep (here 3 ms at every read, with 13 ms of work): the loop does not sleep then, as the operating loop does."""
+    path, _ = record(tmp_path, settings)
+    out, _ = run(path, settings, busy_ns=13_000_000, host_step_ns=3_000_000)
+    assert out["verdict"] in ("pass", "unjudged", "fail"), out
 
 
 # --- the build's `l4` command (tools/real_survey_build.py) -------------------------------------------------------------
