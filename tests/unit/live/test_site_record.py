@@ -168,6 +168,18 @@ def test_the_repository_template_and_example_pass():
         assert "FILL" in text
 
 
+def test_the_line_preset_needs_only_the_site_and_the_date(tmp_path):
+    """The field sheet's short form (lead 2026-12-03: hand work 10-15 min): the three marks at preset distances on the
+    reference line, every mark facing +x -- nothing is measured, the site and the date are the only blanks."""
+    text = (SITE / "line_site_record.template.yaml").read_text()
+    assert text.count("FILL") == 2
+    filled = tmp_path / "site_record.yaml"
+    filled.write_text(text.replace("site: FILL", "site: lab-a").replace('date: "FILL"', 'date: "2026-12-10"'))
+    rec = sr.load_site_record(filled)
+    assert [(m.id, m.pose) for m in rec.marks] == [("M1", (1.0, 0.0, 0.0)), ("M2", (2.5, 0.0, 0.0)),
+                                                   ("M3", (4.0, 0.0, 0.0))]
+
+
 def test_the_fixed_objects_hash_follows_only_the_fixed_objects(tmp_path):
     """Plan 2.6: the build's person check is bound to the fixed objects (``fixed_objects_sha256``); pallets, drop slots
     and photos may change without a new build, the order the objects are written in does not matter."""

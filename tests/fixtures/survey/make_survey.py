@@ -11,6 +11,7 @@ the tests check against."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import math
 import sys
@@ -134,14 +135,15 @@ def _frames(firsts, *, span_s: float = 0.098, arrive_s: float = 0.010, ranges_of
 def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: bool = False, scan_hz: float = 10.0,
                  delay_bound_s: float = 0.004, after_end: bool = True, state_edit=None, header=None,
                  scan_lead_s: float = -0.02, room=None, beams: int = 16, mount=(0.1, 0.0, 0.0),
-                 footer=None, ok_marker: bool = False) -> dict:
+                 footer=None, ok_marker: bool = False, mark_ids=("M1", "M2", "M3")) -> dict:
     """``buttons``: over ``BUTTONS`` (seconds from the first STATE; ``None`` removes one); a supplement has no marks.
     ``state_edit(k, t_s, row)``: TEST ONLY, change a STATE row (an encoder cut, another boot). ``after_end``: the
     STATEs after the end button run until one is measured after it (``host - delay > button``). ``scan_lead_s``: the
     scans start this long before the start button (the bridge's receiver records from its own start). ``room``: the
     scans are ``beams`` ranges into it (``ROOM``) from the laser at ``mount`` (rear-axle frame, ``lidar_test.yaml``'s)
     on the drive's rear axle at the first beam -- the drive along x from the room's origin; 16 at 2 m otherwise.
-    ``footer``: over the clean footer; ``ok_marker``: the record's ``.ok`` (its sha256), as a clean close writes it."""
+    ``footer``: over the clean footer; ``ok_marker``: the record's ``.ok`` (its sha256), as a clean close writes it.
+    ``mark_ids``: the site record's mark each press names, by press order (``None``: a press naming none)."""
     v = vehicle()
     b = {**BUTTONS, **(buttons or {})}
     if supplement:
@@ -174,7 +176,10 @@ def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: 
     for key, s in b.items():
         ns = t0_ns + int(s * 1e9)
         if key.startswith("mark_"):
-            timed.append((ns, 1, {"t": "survey_mark", "index": int(key[5:]), "host_ns": ns}))
+            k = int(key[5:])
+            mark = mark_ids[k - 1] if k <= len(mark_ids) else None
+            timed.append((ns, 1, {"t": "survey_mark", "index": k, **({} if mark is None else {"id": mark}),
+                                  "host_ns": ns}))
         else:
             timed.append((ns, 1, {"t": key, "host_ns": ns}))
     lo = t0_ns + int((b.get("survey_start", 0.0) - scan_lead_s) * 1e9)
@@ -206,10 +211,28 @@ def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: 
             "x_at": lambda t_s: x_at(legs, t_s), "t0_ns": t0_ns}
 
 
+# the room survey's drive: still at x = 1, 2 and 3 m (the marks, 1 m apart as the site record asks), back to the start
+ROOM_LEGS = [(3.0, 0.0), (5.0, 0.2), (3.0, 0.0), (5.0, 0.2), (3.0, 0.0), (5.0, 0.2), (3.0, 0.0), (12.0, -0.25),
+             (5.0, 0.0)]
+ROOM_BUTTONS = {"survey_start": 0.5, "mark_1": 9.5, "mark_2": 17.5, "mark_3": 25.5, "survey_end": 42.5}
+ROOM_SITE = """kind: site_record/1
+site: synth-room
+date: "2026-12-03"
+start_rear: [0.0, 0.0, 0.0]
+marks:
+  - {id: M1, xy: [1.0, 0.0], yaw_deg: 0.0}
+  - {id: M2, xy: [2.0, 0.0], yaw_deg: 0.0}
+  - {id: M3, xy: [3.0, 0.0], yaw_deg: 0.0}
+zone: [-1.5, 8.5, -2.5, 2.5]
+tape_tolerance_cm: 2.0
+"""
+
+
 def write_room_survey(folder, *, beams: int = 400) -> Path:
     """TEST ONLY: a survey folder for the real mapping stack (deploy/slurm/real_survey_build.sbatch): the straight
-    survey in ``ROOM``, its header naming ``config/real/vehicle.yaml``'s settings and ``lidar_test.yaml`` (the build is
-    run with ``LIDAR=tests/fixtures/replay/lidar_test.yaml``)."""
+    survey in ``ROOM`` stopping on three marks, its header naming ``config/real/vehicle.yaml``'s settings,
+    ``lidar_test.yaml`` (the build is run with ``LIDAR=tests/fixtures/replay/lidar_test.yaml``) and ``ROOM_SITE``,
+    copied beside it as the recorder does; the presses name M1-M3."""
     sys.path.insert(0, str(REPO / "tools"))
     import real_survey_build as rsb
 
@@ -217,14 +240,17 @@ def write_room_survey(folder, *, beams: int = 400) -> Path:
     mount = s.lidar_cfg.mount
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=False)
-    write_survey(folder / "survey.jsonl", scan_lead_s=1.5, room=ROOM, beams=beams, ok_marker=True,
-                 mount=(float(mount[0]), float(mount[1]), float(mount[-1])),
+    (folder / "site_record.yaml").write_text(ROOM_SITE)
+    site_sha = hashlib.sha256(ROOM_SITE.encode()).hexdigest()
+    write_survey(folder / "survey.jsonl", legs=ROOM_LEGS, buttons=ROOM_BUTTONS, scan_lead_s=1.5, room=ROOM,
+                 beams=beams, ok_marker=True, mount=(float(mount[0]), float(mount[1]), float(mount[-1])),
                  header={"lidar": {"sha256": s.lidar_sha256}, "chassis_urdf": {"sha256": s.chassis_sha256},
-                         "config": {"vehicle": {"calibration_id": s.calibration_id}}})
+                         "config": {"vehicle": {"calibration_id": s.calibration_id}},
+                         "survey": {"name": "synth-room", "drive": 1, "site_record_sha256": site_sha}})
     return folder
 
 
-__all__ = ["BUTTONS", "LEGS", "ROOM", "encoder_params", "room_ranges", "vehicle", "write_room_survey", "write_survey",
+__all__ = ["BUTTONS", "LEGS", "ROOM", "ROOM_BUTTONS", "ROOM_LEGS", "ROOM_SITE", "encoder_params", "room_ranges", "vehicle", "write_room_survey", "write_survey",
            "x_at"]
 
 if __name__ == "__main__":
