@@ -117,7 +117,10 @@ case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "final: $PASS_WHY" ;; *) echo "BUI
 L4ARGS=(l4 --record "$BUILD/final/drive/records/survey.jsonl" --site-record "$SURVEY/site_record.yaml"
         --bundle "$FINAL" --layer "$LAYER" --out "$BUILD/l4.json" --image "$IMAGE_ID" --slam-params "$PARAMS"
         "${SETTINGS[@]}")
-"${TOOL[@]}" "${L4ARGS[@]}"
+# the pre-check too runs the sources, not an older .pyc, from an empty bytecode cache of its own: its verdict decides
+# whether the bridge starts at all
+mkdir "$BUILD/l4_pre_pycache" || stop 3 "cannot_make l4_pre_pycache"
+PYTHONPYCACHEPREFIX="$BUILD/l4_pre_pycache" "${TOOL[@]}" "${L4ARGS[@]}"
 L4RC=$?
 # exit 1 is a written verdict only with its file (an uncaught error also exits 1)
 case "$L4RC" in

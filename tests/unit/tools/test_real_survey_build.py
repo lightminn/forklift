@@ -1306,6 +1306,16 @@ def test_the_runner_starts_the_l4_bridge_with_the_command_the_report_checks(tmp_
     assert not rsb._bridge_command_is_the_runner_s({**ok, "Entrypoint": ["/ros_entrypoint.sh"]})
     failed = subprocess.run(["bash", "-c", capture, "_", "false"], capture_output=True, text=True, check=False)
     assert failed.returncode == 3 and failed.stdout == ""
+    # Codex C3a rounds 16-17: every l4 call (the pre-check and the check) reads an empty bytecode cache the runner
+    # made for it with mkdir (which fails on an existing folder), not the checkout's older .pyc
+    calls = [ln for ln in src.splitlines() if '"${L4ARGS[@]}"' in ln]
+    assert len(calls) == 2
+    for ln in calls:
+        cache = re.match(r'PYTHONPYCACHEPREFIX="\$BUILD/(\w+)" "\$\{TOOL\[@\]\}" "\$\{L4ARGS\[@\]\}"', ln)
+        assert cache, ln
+        made = [m for m in re.findall(r'^mkdir ([^|]+)\|\|', src, re.M) if f'"$BUILD/{cache[1]}"' in m]
+        assert made and src.index(made[0]) < src.index(ln)
+    assert len({re.match(r'PYTHONPYCACHEPREFIX="([^"]+)"', ln)[1] for ln in calls}) == 2
 
 
 def test_the_code_hash_follows_the_code_l4_runs(tmp_path):
