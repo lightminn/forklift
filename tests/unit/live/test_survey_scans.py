@@ -136,3 +136,8 @@ def test_the_window_gaps_are_judged_on_the_times_not_the_rows_order(tmp_path, fr
     assert ss.scan_summary([path], CFG)["recv_gaps"] == 0
     assert ss.window_gaps(0, 6, [3, 1], 4) == 0 and ss.window_gaps(0, 10, [5], 4) == 2
     assert ss.window_gaps(None, 10, [5], 1) == 0
+
+
+def test_an_empty_record_keeps_its_place_in_the_window_counts():
+    """Codex C2a review P3: one entry per record given, an empty one too (the walk yields nothing for it)."""
+    assert ss.scan_summary([[], [{"t": "header"}]], CFG)["slam_input_in_window"] == [0, 0]

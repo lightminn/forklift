@@ -186,3 +186,59 @@ def test_the_still_runs():
     p = [(0.0, (0, 0, 0), True), (0.5, (0.005, 0, 0), True), (1.0, (0.02, 0, 0), True), (1.5, (0.02, 0, 0), False),
          (2.0, (0.02, 0, math.radians(0.4)), True), (2.5, (0.02, 0, math.radians(0.6)), True)]
     assert sb.still_runs(p) == [(0, 1), (2, 2), (3, 4), (5, 5)]
+
+
+def test_a_start_still_not_measured_for_two_seconds_is_not_a_start(tmp_path, env):
+    """Codex C2a review P2: the 2 s after [survey start] must be measured to their end -- a record that ended 0.8 s
+    after its start has no start still (and no scan is both its start and its end node)."""
+    rec = ms.write_survey(tmp_path / "survey.jsonl", legs=[(5.0, 0.0)],
+                          buttons={"mark_1": None, "mark_2": None, "mark_3": None, "survey_end": 1.3})
+    inp, sends = _run(env, [rec["path"]])
+    assert (0, "start_unmeasured") in inp.problems and inp.plans[0].start is None
+    assert not [s for s in sends if "start" in s.roles and "end" in s.roles]
+
+
+def test_an_encoder_cut_on_the_windows_first_state_is_a_break(tmp_path, env):
+    """Codex C2a review P2: ``RealOdometry`` reports a cut on a boot's first sample too."""
+    from forklift_core.mcu_link.messages import FaultFlag
+
+    def cut(k, t, row):
+        if k == 0:
+            row["fault_flags"] = [FaultFlag.ENCODER_GAP.name]
+        return row
+
+    rec = ms.write_survey(tmp_path / "survey.jsonl", buttons={"survey_start": 0.0}, state_edit=cut)
+    inp = _inputs(env, [rec["path"]])
+    assert (0, "odometry_break") in inp.problems
+    assert inp.tracks[0].breaks[0] == (ms.T0, "odometry_encoder_continuity")
+
+
+def test_no_supplement_scan_goes_before_the_main_records_end_node(tmp_path, env):
+    """Codex C2a review P2 (plan 2.2-4, 2.3-6): the main record has an end still but the lidar was quiet through it --
+    no end node, so nothing of the supplement is sent (it is placed on that node)."""
+    import json
+
+    main = ms.write_survey(tmp_path / "survey.jsonl")
+    lo, hi = ms.T0 + 31 * 10**9, ms.T0 + 38 * 10**9
+    rows = [json.loads(x) for x in main["path"].read_text().splitlines()]
+    rows = [r for r in rows if not (r.get("t") == "survey_scan" and lo <= r["host_recv_ns"] <= hi)]
+    main["path"].write_text("".join(json.dumps(r) + "\n" for r in rows))
+    sup = ms.write_survey(tmp_path / "survey_sup1.jsonl", legs=[(3.0, 0.0), (4.0, 0.25), (5.0, 0.0)], supplement=True,
+                          t0_ns=ms.T0 + 60 * 10**9, buttons={"survey_end": 9.0})
+    inp, sends = _run(env, [main["path"], sup["path"]])
+    assert inp.plans[0].end is not None and not _roles(sends, "end")
+    assert not [s for s in sends if s.candidate.n == 1]
+    assert (0, "end_no_scan") in inp.problems and (1, "supplement_unjoinable") in inp.problems
+    assert inp.counts["supplement_without_main_end"] > 0
+
+
+def test_the_choice_is_the_same_when_run_again(tmp_path, env):
+    """Codex C2a review P2: ``sends()`` keeps nothing from an earlier run (the forced nodes, the problems, the
+    counts)."""
+    main = ms.write_survey(tmp_path / "survey.jsonl", scan_lead_s=1.5)
+    inp = _inputs(env, [main["path"]])
+    a = [(s.roles, s.candidate.stamp_ns) for s in inp.sends()]
+    pa, ca = list(inp.problems), dict(inp.counts)
+    b = [(s.roles, s.candidate.stamp_ns) for s in inp.sends()]
+    assert a == b and inp.problems == pa and dict(inp.counts) == ca
+    assert {"start", "mark_1", "mark_2", "mark_3", "end"} <= {r for roles, _ in b for r in roles}

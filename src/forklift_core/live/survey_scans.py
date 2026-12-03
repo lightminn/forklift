@@ -103,6 +103,7 @@ def scan_summary(records, lidar_cfg) -> dict:
     from forklift_core.sensors.lidar_cfg import frame_bound
     from forklift_core.sensors.scan_feed import ScanFeed
 
+    records = list(records)
     feed = ScanFeed()
     frames = recv_gaps = source_changes = 0
     bound: Counter = Counter()
@@ -142,8 +143,9 @@ def scan_summary(records, lidar_cfg) -> dict:
     # the scans SLAM takes inside their record's window (the bridge records from its start: frames before the button
     # are no survey -- Codex code re-review 4 P2)
     # per record (the main drive's start fit and marks never rest on the supplement's scans -- re-review 5 P2)
+    # one entry per record given, an empty one too (Codex C2a review P3)
     in_window = [sum(1 for r in ok if s is not None and e is not None and s <= r <= e)
-                 for s, e, _, ok in (windows[n] for n in sorted(windows))]
+                 for s, e, _, ok in (windows.get(n, (None, None, (), ())) for n in range(len(records)))]
     return {"kind": SUMMARY, "frames": frames, "accepted": feed.accepted, "refused": dict(sorted(feed.refused.items())),
             "generations": feed.generation, "generation_why": list(feed.generation_why), "id_gaps": feed.id_gaps,
             "recv_gaps": recv_gaps, "synthetic_frames": feed.synthetic_frames,

@@ -167,15 +167,19 @@ def _points(track: Track, lo_s: float, hi_s: float) -> list:
 
 
 def start_still(track: Track) -> tuple[Still | None, str | None]:
-    """The start still and ``None``, or the part before it moved and ``start_moved`` (``None, start_unmeasured``
-    without a STATE in it)."""
-    t0 = track.sec(track.start_ns)
-    pts = _points(track, t0, t0 + START_STILL_S)
-    if not pts:
+    """The start still and ``None``, or the part before it moved and ``start_moved``. The 2 s are measured to their
+    end: the points run through the first STATE at or after them, inside the survey window (``None,
+    start_unmeasured`` when the record has none -- a record ended sooner has no start still; Codex C2a review P2)."""
+    t0, t1 = track.sec(track.start_ns), track.sec(track.start_ns) + START_STILL_S
+    if track.end_ns is not None and track.sec(track.end_ns) < t1:
         return None, "start_unmeasured"
+    last = next((e[1] for e in track.entries if e[1] >= t1), None)
+    if last is None:
+        return None, "start_unmeasured"
+    pts = _points(track, t0, last)
     i0, i1 = still_runs(pts)[0]
     if i1 == len(pts) - 1:
-        return Still(track.start_ns, track.ns(t0 + START_STILL_S), pts[0][1]), None
+        return Still(track.start_ns, track.ns(t1), pts[0][1]), None
     return Still(track.start_ns, track.ns(pts[i1][0]), pts[0][1]), "start_moved"
 
 
@@ -301,7 +305,7 @@ class SurveyInputs:
                 self.problems.append((n, why))
             self.plans.append(RecordPlan(start, marks, end, frame,
                                          None if end is None else compose(frame, end.pose)))
-        self._sent_roles: list = [set() for _ in self.tracks]
+        self._read_problems = list(self.problems)  # the first read's; each run of sends() starts from them
 
     # --- the second read: the scans ----------------------------------------------------------------------------------
     def candidates(self):
@@ -347,15 +351,26 @@ class SurveyInputs:
 
     def sends(self, gate: KeyframeGate | None = None):
         """The bridge's scans in order (the second read). After it is exhausted, ``problems`` holds what the choice
-        found: the start-up scans outside the start still, a still without a scan."""
+        found: the start-up scans outside the start still, a still without a scan. Each run starts afresh (its own
+        forced nodes, problems and counts; Codex C2a review P2). A supplement's scans go only after the main record's
+        end node was sent: they are placed on it (plan 2.3-6; ``supplement_unjoinable`` otherwise)."""
         gate = gate if gate is not None else KeyframeGate()
+        self.problems, self.counts = list(self._read_problems), Counter()
+        sent_roles = [set() for _ in self.tracks]
         last = fmt = None
         startup = 0
         done: set = set()
+        unjoined: set = set()
         sid = 0
         for c in self.candidates():
             if c.n in done:
                 self.counts["after_end_node"] += 1
+                continue
+            if c.n > 0 and 0 not in done:
+                self.counts["supplement_without_main_end"] += 1
+                if c.n not in unjoined:
+                    unjoined.add(c.n)
+                    self.problems.append((c.n, "supplement_unjoinable"))
                 continue
             if last is not None and c.stamp_ns <= last:
                 self.counts["stamp_not_increasing"] += 1
@@ -364,7 +379,7 @@ class SurveyInputs:
             if fmt is not None and f != fmt:
                 self.counts["format_changed"] += 1
                 continue
-            plan, seen = self.plans[c.n], self._sent_roles[c.n]
+            plan, seen = self.plans[c.n], sent_roles[c.n]
             roles = []
             verdict = gate.classify(c.stamp_ns / 1e9, c.base)
             if startup < STARTUP_SCANS:
@@ -398,7 +413,9 @@ class SurveyInputs:
         if startup < STARTUP_SCANS:
             self.problems.append((0, "startup_short"))
         for n, plan in enumerate(self.plans):
-            seen = self._sent_roles[n]
+            if n in unjoined:
+                continue
+            seen = sent_roles[n]
             if plan.start is not None and "start" not in seen:
                 self.problems.append((n, "start_no_scan"))
             for k in plan.marks:
