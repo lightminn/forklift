@@ -45,9 +45,9 @@ def test_an_offset_blade_pair_shifts_the_reference():
 
 
 def test_max_reach_uses_the_outermost_blade_corner():
-    reach = ft.max_reach_m(0.300, along_error_m=0.010, yaw_max_deg=3.0, blades=BLADES)
+    reach = ft.max_reach_m(0.300, along_error_m=0.010, yaw_max_deg=3.0, blades=BLADES, lateral_offset_m=0.0)
     assert reach == pytest.approx(0.310 + 0.115 * math.sin(math.radians(3.0)))
-    assert ft.max_reach_m(0.300, along_error_m=0.010, yaw_max_deg=-3.0, blades=BLADES) == pytest.approx(reach)
+    assert ft.max_reach_m(0.300, along_error_m=0.010, yaw_max_deg=-3.0, blades=BLADES, lateral_offset_m=0.0) == pytest.approx(reach)
     assert ft.depth_line_mm(reach) == pytest.approx(reach * 1000 + 4.0)
 
 
@@ -156,7 +156,7 @@ def test_a_blade_top_moved_either_way_is_another_configuration(shift):
 @pytest.mark.parametrize("yaw", [45.0, -45.0, 60.0, float("nan"), float("inf")])
 def test_the_reach_refuses_a_yaw_outside_its_range(yaw):
     with pytest.raises(ValueError):
-        ft.max_reach_m(0.300, along_error_m=0.010, yaw_max_deg=yaw, blades=BLADES)
+        ft.max_reach_m(0.300, along_error_m=0.010, yaw_max_deg=yaw, blades=BLADES, lateral_offset_m=0.0)
 
 
 @pytest.mark.parametrize("kw", [{"yaw_deg": 89.0}, {"yaw_deg": 178.0}, {"yaw_deg": float("nan")},
@@ -205,7 +205,7 @@ def test_the_reach_takes_the_wider_blades_outer_corner():
     """P3: asymmetric blades -- the right blade 60 mm wide, its outer corner 125 mm out (the left's 115)."""
     blades = [(0.095, 0.040), (-0.095, 0.060)]
     assert ft.outer_corner_m(blades) == pytest.approx(0.125)
-    assert ft.max_reach_m(0.300, along_error_m=0.0, yaw_max_deg=3.0, blades=blades) == pytest.approx(
+    assert ft.max_reach_m(0.300, along_error_m=0.0, yaw_max_deg=3.0, blades=blades, lateral_offset_m=0.0) == pytest.approx(
         0.300 + 0.125 * math.sin(math.radians(3.0)))
 
 
@@ -233,7 +233,7 @@ def test_the_shared_functions_refuse_a_fork_configuration_that_is_not_one(blades
     """Codex P8a-2b round 2 P1-2: max() keeps a finite value it saw and skips a NaN after it, so a NaN blade gave a
     finite reach and ready=True; every shared function checks the blades before using them."""
     with pytest.raises(ValueError):
-        ft.max_reach_m(0.300, along_error_m=0.010, yaw_max_deg=3.0, blades=blades)
+        ft.max_reach_m(0.300, along_error_m=0.010, yaw_max_deg=3.0, blades=blades, lateral_offset_m=0.0)
     with pytest.raises(ValueError):
         ft.judge(ft.parse(trial()), **{**KW, "blades": blades})
 
@@ -292,3 +292,13 @@ def test_overlapping_blades_in_the_trial_file_are_refused_on_reading():
     with pytest.raises(ft.ForkTrialRefused) as e:
         ft.parse(t)
     assert e.value.code == "trial_invalid:fork"
+
+
+def test_the_reach_adds_the_lateral_offset_turned_into_depth_by_the_yaw():
+    """Codex P8a-2b round 5 P1: a blade 20 mm off the pallet's centre line and a 3 deg yaw reach 20 x sin 3 deg
+    deeper (or shallower) along the pallet's axis -- the gate can pass that offset, so the reach must hold it."""
+    base = ft.max_reach_m(0.180, along_error_m=0.023, yaw_max_deg=3.0, blades=BLADES, lateral_offset_m=0.0)
+    off = ft.max_reach_m(0.180, along_error_m=0.023, yaw_max_deg=3.0, blades=BLADES, lateral_offset_m=-0.020)
+    assert off - base == pytest.approx(0.020 * math.sin(math.radians(3.0)))
+    with pytest.raises(TypeError):
+        ft.max_reach_m(0.180, along_error_m=0.023, yaw_max_deg=3.0, blades=BLADES)  # noqa -- required

@@ -182,10 +182,14 @@ def outer_corner_m(blades) -> float:
     return max(abs(y + s * w / 2) for y, w in checked_blades(blades) for s in (-1, 1))
 
 
-def max_reach_m(target_m: float, *, along_error_m: float, yaw_max_deg: float, blades) -> float:
-    """Both blades' deepest point into the pallet: the target, the error along the insertion and the outermost
-    corner swung by the yaw bound."""
-    return target_m + along_error_m + outer_corner_m(blades) * math.sin(_yaw(yaw_max_deg))
+def max_reach_m(target_m: float, *, along_error_m: float, yaw_max_deg: float, blades,
+                lateral_offset_m: float) -> float:
+    """Both blades' deepest point into the pallet along its axis: the target, the error along the insertion, the
+    outermost corner swung by the yaw bound, and the lateral offset off the pallet's centre line turned into depth by
+    the same yaw (Codex round 5 P1 -- the lateral gate lets an offset up to m_eff through). Required: a caller that
+    leaves the offset out would draw the reach short."""
+    return (target_m + along_error_m
+            + (outer_corner_m(blades) + abs(_num(lateral_offset_m))) * math.sin(_yaw(yaw_max_deg)))
 
 
 def depth_line_mm(reach_m: float) -> float:

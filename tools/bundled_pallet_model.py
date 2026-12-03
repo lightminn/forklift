@@ -320,18 +320,20 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
           carriage_limit: float | None = None, blade_top_m: float | None = None,
           place_along_m: float | None = None, lift_height_m: float | None = None, lift_tol_m: float | None = None,
           along_prior_m: float | None = None, yaw_prior_deg: float | None = None,
-          axle_to_tip: float | None = None, stop_reference: str = "fork_tip") -> dict:
+          axle_to_tip: float | None = None, error_reference: str = "fork_tip") -> dict:
     """Everything the module docstring lists, from the raw measurement mapping. Pure apart from reading the chassis
     model when ``carriage_limit`` is not given. ``blades``: the measured [(left y_m, width_m), (right y_m, width_m)]
     in base_link (y left, the truck centre line on the pallet's), from the fork configuration; without them the
     entry face's leg spacing is assumed, symmetric, and labelled so. ``lift_height_m`` / ``lift_tol_m``: the
     operating entry lift and its tolerance the trial's lift height is held against; ``along_prior_m`` /
     ``yaw_prior_deg``: the prior bounds the depth line is drawn from; ``axle_to_tip``: the rear axle to blade tip
-    distance (read from the chassis model when not given); ``stop_reference``: where ``stop_m`` was measured --
-    ``fork_tip`` (row 12b's external reference at the blade tips, the yaw's pull-back already in it) or
-    ``rear_axle`` (then the tips come back by L (1 - cos yaw) more)."""
-    if stop_reference not in ("fork_tip", "rear_axle"):
-        raise ValueError("stop_reference must be 'fork_tip' or 'rear_axle'")
+    distance (read from the chassis model when not given); ``error_reference``: where ``stop_m`` and
+    ``tracking_lateral_m`` were measured -- ``fork_tip`` (row 12b's external reference at the truck centre line's
+    point on the tip plane, on the real SLAM: the yaw's pull-back and the SLAM's own errors already in them, so
+    ``slam_along_m`` / ``slam_lateral_m`` are not added again) or ``rear_axle`` (residuals: the SLAM errors are
+    added, and the tips come back by L (1 - cos yaw) more)."""
+    if error_reference not in ("fork_tip", "rear_axle"):
+        raise ValueError("error_reference must be 'fork_tip' or 'rear_axle'")
     if entry_face not in ("42", "30"):
         raise ValueError("entry_face must be '42' or '30'")
     m = validate(raw)
@@ -374,8 +376,10 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     stop = errors.get(STOP_KEY)
     # a stop error measured at the tips against an external reference on the real SLAM (row 12b) already holds
     # the SLAM's own along error: added once (Codex round 4 P2-3); a rear-axle stop residual takes it apart
-    along_keys = (STOP_KEY,) if stop_reference == "fork_tip" else ALONG_KEYS
+    along_keys = (STOP_KEY,) if error_reference == "fork_tip" else ALONG_KEYS
     along_missing = [k for k in along_keys if errors.get(k) is None]
+    # the same for the lateral: an external tip lateral holds the SLAM's lateral (round 5 P2)
+    lateral_keys = ("tracking_lateral_m",) if error_reference == "fork_tip" else ("slam_lateral_m", "tracking_lateral_m")
 
     spacing = face["leg_spacing_m"]["value"]
     if blades is None:
@@ -398,6 +402,15 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
 
     max_forward = min(limit, depth_m)  # the carriage against the face, the blade tips inside the pallet
     min_lift = depth_m / 2  # the longitudinal proxy of a centred load (provisional until M6's support tests)
+    # the largest lateral offset the gate can let through: the face gap's clearance, or the trial's m_eff taken
+    # without the fork growth (an upper bound of it); the depth line's prior is drawn before the trial (face gap)
+    face_gap = _face_lateral(face, blades)
+    trial = m["fork_trial"].get("trial")
+    pre_fit = None if trial is None or entry_face != "42" else ft.judge(
+        trial, blades=None, top_m=None, lift_height_m=None, lift_tol_m=None, max_reach_m=None, required_line_m=None,
+        forward_limit_m=None)
+    lat_prior = max(face_gap["clearance_per_side_m"], 0.0)
+    lat_bound = max(lat_prior, 0.0 if pre_fit is None or pre_fit.m_eff_m is None else pre_fit.m_eff_m)
     longitudinal = {"target_m": round(insertion, 6), "min_before_lift_m": round(min_lift, 6),
                     "min_before_lift_basis": "depth/2 proxy, provisional", "max_forward_m": round(max_forward, 6),
                     "stop_m": stop, "slam_along_m": errors.get("slam_along_m"), "place_along_m": place_along_m}
@@ -414,16 +427,21 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         # P2-1); only the shallow side takes it -- the forward limit is the more conservative without it
         axle_l = axle_to_tip_m() if axle_to_tip is None else _nonneg("axle_to_tip", axle_to_tip)
         # counted once: a stop measured at the tips already holds it (Codex round 3 P2-2)
-        shorten = 0.0 if stop_reference == "fork_tip" else axle_l * (1.0 - math.cos(math.radians(yaw_meas)))
+        shorten = 0.0 if error_reference == "fork_tip" else axle_l * (1.0 - math.cos(math.radians(yaw_meas)))
         # along the pallet's own axis: the tip plane's depth projected by the angle between truck and pallet
         # (the placement yaw adds to what row 12b saw, round 4 P2-1); the swing is about the stop's measuring point
         # on the truck's centre line at the tip plane (round 4 P2-2: corners measured from that line)
         reach_axis = (insertion - err) * math.cos(math.radians(yaw_meas))
-        short, past = (reach_axis - swing - shorten) - min_lift, max_forward - (insertion + err + swing)
+        # a lateral offset the gate lets through (up to the clearance) turns into depth by the same yaw, deeper on
+        # one side, shallower on the other (round 5 P1)
+        couple = lat_bound * math.sin(math.radians(yaw_meas))
+        short = (reach_axis - swing - shorten - couple) - min_lift
+        past = max_forward - (insertion + err + swing + couple)
         margin = min(short, past)
         longitudinal.update(error_m=round(err, 6), yaw_swing_m=round(swing, 6),
                             axle_yaw_shortening_m=round(shorten, 6), axle_to_tip_m=axle_l,
-                            stop_reference=stop_reference, slam_along_in_stop=stop_reference == "fork_tip",
+                            error_reference=error_reference, slam_along_in_stop=error_reference == "fork_tip",
+                            lateral_bound_m=round(lat_bound, 6), lateral_depth_coupling_m=round(couple, 6),
                             stop_margin_m=round(margin, 6))
         if short < -1e-9:
             longitudinal.update(feasible=False, reason="short_of_lift_minimum")
@@ -435,7 +453,8 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
                 longitudinal["place_along_tol_m"] = round(max(margin, 0.0), 6)
             along_total = err + (max(margin, 0.0) if place_along_m is None else 0.0)
     op_reach = (None if along_total is None
-                else ft.max_reach_m(insertion, along_error_m=along_total, yaw_max_deg=yaw_meas, blades=blades))
+                else ft.max_reach_m(insertion, along_error_m=along_total, yaw_max_deg=yaw_meas, blades=blades,
+                                    lateral_offset_m=lat_bound))
 
     entry_h = spec["entry_height_m"]
     pocket_ceiling = m["pocket_ceiling_cm"]["value"]
@@ -460,14 +479,15 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         vertical["reason"] = "entry_too_low"
 
     depth_line = {"along_error_prior_m": along_prior_m, "yaw_prior_deg": yaw_prior_deg,
-                  "outer_corner_m": round(corner, 6)}
+                  "outer_corner_m": round(corner, 6), "lateral_prior_m": round(lat_prior, 6)}
     prior_missing = [k for k, v in (("along_error_prior_m", along_prior_m), ("yaw_prior_deg", yaw_prior_deg))
                      if v is None]
     if prior_missing:
         depth_line.update(max_reach_m=None, depth_line_mm=None, depth_line_raw_mm=None, missing=prior_missing,
                           stale=None, unreachable=None)
     else:
-        prior_reach = ft.max_reach_m(insertion, along_error_m=along_prior_m, yaw_max_deg=yaw_prior_deg, blades=blades)
+        prior_reach = ft.max_reach_m(insertion, along_error_m=along_prior_m, yaw_max_deg=yaw_prior_deg, blades=blades,
+                                     lateral_offset_m=lat_prior)
         raw_mm = ft.depth_line_mm(prior_reach)
         # drawn at the next whole millimetre: a line drawn short would refuse its own exact bound
         depth_line.update(max_reach_m=round(prior_reach, 6), depth_line_raw_mm=round(raw_mm, 3),
@@ -476,8 +496,6 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         depth_line["stale"] = (None if along_total is None or yaw_meas is None
                                else along_total > along_prior_m + 1e-9 or yaw_meas > yaw_prior_deg + 1e-9)
 
-    face_gap = _face_lateral(face, blades)
-    trial = m["fork_trial"].get("trial")
     fit = None
     if trial is not None and entry_face == "42":
         fit = ft.judge(trial, blades=blades if blades_prov == "measured" else None,
@@ -504,7 +522,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     lateral.update(blades_m=[list(b) for b in blades], blades_provenance=blades_prov,
                    fork_fit_m_req_m=FORK_FIT_M_REQ_M, fork_fit_refuses=clearance < FORK_FIT_M_REQ_M)
 
-    missing = [k for k in ERROR_KEYS if errors.get(k) is None]
+    missing = [k for k in (*lateral_keys, "heading_deg") if errors.get(k) is None]
     # the lever: the depth inside the pallet past the front-face plane the lateral errors are taken at
     if lateral["source"] == "fork_trial":
         lever = fit.depth_line_m
@@ -512,13 +530,13 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         lever = insertion if along_total is None else insertion + along_total
     budget = {"place_yaw_tol_deg": place_yaw_deg, "current": dict(CURRENT), "errors": errors,
               "clearance_source": lateral["source"], "lever_m": round(lever, 6),
-              "reference": "front-face plane (the lateral errors and the placement offset are the blades' there)"}
+              "reference": "front-face plane (the lateral errors and the placement offset are the blades' there)",
+              "slam_lateral_in_tracking": error_reference == "fork_tip"}
     if missing:
         budget.update(place_lateral_tol_m=None, missing=missing, feasible=None)
     else:
         # the operating check's form (fork_trial.lateral_fits): |offset| + tan|yaw| x lever + budget <= clearance
-        terms = {"slam_lateral_m": errors["slam_lateral_m"], "tracking_lateral_m": errors["tracking_lateral_m"],
-                 "yaw_m": lever * math.tan(math.radians(yaw_meas))}
+        terms = {**{k: errors[k] for k in lateral_keys}, "yaw_m": lever * math.tan(math.radians(yaw_meas))}
         left = clearance - sum(terms.values())
         budget["terms_m"] = {k: round(v, 6) for k, v in terms.items()}
         if left > 0:
@@ -579,8 +597,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tracking-lateral-m", type=float)
     ap.add_argument("--heading-deg", type=float)
     ap.add_argument("--stop-error-m", type=float, help="the stop error along the insertion (row 12b)")
-    ap.add_argument("--stop-reference", choices=("fork_tip", "rear_axle"), default="fork_tip",
-                    help="where the stop error was measured (row 12b: at the blade tips)")
+    ap.add_argument("--error-reference", choices=("fork_tip", "rear_axle"), default="fork_tip",
+                    help="where the stop and tracking lateral errors were measured (row 12b: at the tip plane, "
+                         "SLAM included)")
     ap.add_argument("--slam-along-m", type=float, help="the SLAM error along the insertion (row 12b)")
     ap.add_argument("--place-along-m", type=float, help="the tape placement tolerance along the insertion")
     ap.add_argument("--blade-top-m", type=float, help="the measured blade top above the floor (fork configuration)")
@@ -603,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
                    errors={k: v for k, v in errors.items() if v is not None}, place_yaw_deg=a.place_yaw_deg,
                    blades=blades, blade_top_m=a.blade_top_m, place_along_m=a.place_along_m,
                    lift_height_m=a.lift_height_m, lift_tol_m=a.lift_tol_m, along_prior_m=a.along_error_prior_m,
-                   yaw_prior_deg=a.yaw_prior_deg, stop_reference=a.stop_reference)
+                   yaw_prior_deg=a.yaw_prior_deg, error_reference=a.error_reference)
     text = json.dumps(result, indent=1, ensure_ascii=False)
     print(text)
     if a.json:
