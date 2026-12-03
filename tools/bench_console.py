@@ -451,7 +451,7 @@ def _speed_fields(msg: dict, axis: int, cap) -> dict:
 
 
 def _home_fields(msg: dict) -> "bh.HomeSettings":
-    """A lift homing's settings (2026-12-03): ``home`` {down_sign, cap, ilim, rps, still_s, still_counts,
+    """A lift homing's settings (2026-12-03): ``home`` {down_sign, cap, ilim, rps, still_s, slow_ratio,
     backoff_turns, bottom_a, kp, ki}, every one optional (the defaults in bench_home); ``count_sign`` the KTH count's
     sign for a positive duty (+1 unless given). The cap and the current limit are the home's own: no duty or run_ilim
     beside them (one source each; Codex home design P2)."""
@@ -459,10 +459,10 @@ def _home_fields(msg: dict) -> "bh.HomeSettings":
     if hm is None:
         hm = {}
     if not isinstance(hm, dict):
-        raise Refused("home: an object {down_sign, cap, ilim, rps, still_s, still_counts, backoff_turns, bottom_a, "
+        raise Refused("home: an object {down_sign, cap, ilim, rps, still_s, slow_ratio, backoff_turns, bottom_a, "
                       "kp, ki}")
     names = {"down_sign": "down_sign", "cap": "cap", "ilim": "ilim_a", "rps": "rps", "still_s": "still_s",
-             "still_counts": "still_counts", "backoff_turns": "backoff_turns", "bottom_a": "bottom_a", "kp": "kp",
+             "slow_ratio": "slow_ratio", "backoff_turns": "backoff_turns", "bottom_a": "bottom_a", "kp": "kp",
              "ki": "ki"}
     unknown = set(hm) - set(names)
     if unknown:
@@ -474,12 +474,12 @@ def _home_fields(msg: dict) -> "bh.HomeSettings":
         v = hm.get(key)
         if v is None:
             continue
-        if key in ("down_sign", "still_counts"):
+        if key == "down_sign":
             if isinstance(v, bool) or not isinstance(v, int):
                 raise Refused(f"home.{key}: a whole number")
         elif not _finite(v):
             raise Refused(f"home.{key}: a finite number")
-        kw[name] = v if key in ("down_sign", "still_counts") else float(v)
+        kw[name] = v if key == "down_sign" else float(v)
     cs = msg.get("count_sign", 1)
     if isinstance(cs, bool) or cs not in (1, -1):
         raise Refused("count_sign: 1 or -1")
@@ -877,7 +877,7 @@ class BenchConsole:
                       and not int(bst.run_flags) & int(BenchRunFlag.UNCLEAN))
                 self._home_ctl(r).sample(st.mcu_time_us, bst.cumulative if ok else None,
                                          abs(int(st.current_ma[r.ask.axis])) / 1000.0, received_ns / 1e9,
-                                         raw_zero=bst.raw_angle == 0)
+                                         raw_zero=bst.raw_angle == 0, limited=bool(bst.current_limited))
         if r.arm_written_ns is None and st.mode == Mode.DISARMED:
             r.pre_run_pair_t = st.mcu_time_us  # the last pair before the ARM (the entry window's zero base)
         if r.first_seq is not None and r.bench_start is None:
