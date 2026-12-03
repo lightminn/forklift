@@ -13,9 +13,23 @@ reference and an independent distance (docs/validation/2026-10-16-d435i-noise-ca
 
   python tools/capture_d435i_noise.py --out <dir> --label wall_2m --distance-m 2.003 \
       --distance-method "laser rangefinder" --surface wall [--roi x0,y0,x1,y1] [--frames 30]
+
+Body-mounted recognition captures of the bundled pallet (docs/plans/2026-12-03-real-full-pipeline.md 3.12, P8a 2b)
+add ``--color`` (colour aligned to the depth grid, saved beside each Z16 frame; the depth grid is untouched),
+``--mount-xyz X Y Z --mount-rpy R P Y`` (base_link from the camera body: the camera-mount calibration) and
+``--truth X Y YAW_DEG`` (the pallet front centre in base_link, by tape). ``tools/recognition_rejudge.py`` reads the
+result. This tool opens the camera alone; no MCU link is needed.
+
+Batch mode for the hardware day's capture list (plan 3.12, row 0): ``--cells cells.yaml`` lists the cells (label,
+distance_m, surface, optional truth / roi / notes) and ``--profile WxH`` (repeatable) the resolutions. The camera
+opens and warms up once per profile; each cell is taken after Enter and saved as ``<label>_<width>``:
+
+  python tools/capture_d435i_noise.py --out <dir> --cells cells.yaml --distance-method tape --color \
+      --mount-xyz X Y Z --mount-rpy R P Y --profile 848x480 --profile 1280x720 --warmup-s 60
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -35,6 +49,22 @@ class Frame:
     number: int
     timestamp_ms: float
     domain: str
+    rgb: np.ndarray | None = None  # uint8 [H, W, 3] aligned to the depth grid, or None
+    rgb_timestamp_ms: float | None = None  # the colour frame's own timestamp (same domain as the depth one)
+
+
+def _finite_list(name: str, value, keys=None, count=None) -> None:
+    if keys is not None:
+        if not isinstance(value, dict) or set(value) != set(keys):
+            raise ValueError(f"{name} needs exactly {sorted(keys)}")
+        values = list(value.values())
+    else:
+        if not isinstance(value, (list, tuple)) or len(value) != count:
+            raise ValueError(f"{name} needs {count} numbers")
+        values = list(value)
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ValueError(f"{name} values must be finite numbers")
 
 
 def check_setup(setup: dict, *, width: int, height: int) -> None:
@@ -48,12 +78,21 @@ def check_setup(setup: dict, *, width: int, height: int) -> None:
     if roi is not None:
         if len(roi) != 4 or not (0 <= roi[0] < roi[2] <= width and 0 <= roi[1] < roi[3] <= height):
             raise ValueError("roi must be x0,y0,x1,y1 inside the image")
+    mount = setup.get("mount")
+    if mount is not None:
+        if not isinstance(mount, dict) or set(mount) != {"xyz_m", "rpy_rad"}:
+            raise ValueError("mount needs exactly xyz_m and rpy_rad")
+        _finite_list("mount.xyz_m", mount["xyz_m"], count=3)
+        _finite_list("mount.rpy_rad", mount["rpy_rad"], count=3)
+    truth = setup.get("truth")
+    if truth is not None:
+        _finite_list("truth", truth, keys=("x_m", "y_m", "yaw_deg"))
 
 
 def frame_report(frames) -> dict:
     numbers = [f.number for f in frames]
-    repeated = sum(b == a for a, b in zip(numbers, numbers[1:]))
-    gaps = [{"after": a, "missing": b - a - 1} for a, b in zip(numbers, numbers[1:]) if b - a > 1]
+    repeated = sum(b == a for a, b in zip(numbers, numbers[1:], strict=False))
+    gaps = [{"after": a, "missing": b - a - 1} for a, b in zip(numbers, numbers[1:], strict=False) if b - a > 1]
     return {"frames": len(frames), "repeated": repeated, "gaps": gaps}
 
 
@@ -64,24 +103,95 @@ def write_capture(out, frames, device: dict, setup: dict, *, warmup_s: float) ->
         raise ValueError(f"post-processing must be off, found {device['post_processing']}")
     stream = device["stream"]
     check_setup(setup, width=stream["width"], height=stream["height"])
+    shape = (stream["height"], stream["width"])
+    with_rgb = {f.rgb is not None for f in frames}
+    if len(with_rgb) > 1:
+        raise ValueError("rgb must be on every frame or on none")
+    for f in frames:
+        if f.z16.dtype != np.uint16 or f.z16.shape != shape:
+            raise ValueError("frames must be uint16 at the stream resolution")
+        if f.rgb is not None and (f.rgb.dtype != np.uint8 or f.rgb.shape != (*shape, 3)):
+            raise ValueError("rgb must be uint8 on the depth grid (aligned to depth)")
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
+    rows = []
     for i, f in enumerate(frames):
-        if f.z16.dtype != np.uint16 or f.z16.shape != (stream["height"], stream["width"]):
-            raise ValueError("frames must be uint16 at the stream resolution")
         Image.fromarray(f.z16).save(out / f"z16_{i:06d}.png")
+        row = {"file": f"z16_{i:06d}.png", "number": f.number, "timestamp_ms": f.timestamp_ms, "domain": f.domain}
+        if f.rgb is not None:
+            Image.fromarray(f.rgb).save(out / f"rgb_{i:06d}.png")
+            row["rgb_file"] = f"rgb_{i:06d}.png"
+            if f.rgb_timestamp_ms is not None:
+                row["rgb_timestamp_ms"] = f.rgb_timestamp_ms
+        rows.append(row)
     record = {"device": device, "setup": setup, "warmup_s": warmup_s, "report": frame_report(frames),
-              "frames": [{"file": f"z16_{i:06d}.png", "number": f.number, "timestamp_ms": f.timestamp_ms,
-                          "domain": f.domain} for i, f in enumerate(frames)],
+              "frames": rows,
               "captured": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     (out / "capture.json").write_text(json.dumps(record, indent=1))
 
 
-def capture(args) -> None:
+CELL_KEYS = {"label", "distance_m", "surface", "truth", "roi", "notes"}
+
+
+def check_cells(cells, *, width: int, height: int, distance_method: str, mount) -> None:
+    """Every cell is checked before the first frame, so a typo does not stop the session halfway."""
+    if not isinstance(cells, list) or not cells:
+        raise ValueError("the cell list must be a non-empty list")
+    seen = set()
+    for cell in cells:
+        if not isinstance(cell, dict):
+            raise ValueError("each cell must be a mapping")
+        extra = set(cell) - CELL_KEYS
+        if extra:
+            raise ValueError(f"unknown cell keys {sorted(extra)} in {cell.get('label')!r}")
+        if cell.get("label") in seen:
+            raise ValueError(f"duplicate cell label {cell['label']!r}")
+        seen.add(cell.get("label"))
+        check_setup(_cell_setup(cell, distance_method, mount), width=width, height=height)
+
+
+def _cell_setup(cell: dict, distance_method: str, mount) -> dict:
+    setup = {"label": cell.get("label"), "distance_m": cell.get("distance_m"), "distance_method": distance_method,
+             "surface": cell.get("surface"), "reference_flat": False, "roi": cell.get("roi"),
+             "notes": cell.get("notes", "")}
+    if mount is not None:
+        setup["mount"] = mount
+    if cell.get("truth") is not None:
+        setup["truth"] = cell["truth"]
+    return setup
+
+
+def run_cells(cells, grab, out_root, device: dict, *, frames: int, distance_method: str, mount, warmup_s: float,
+              prompt) -> list[Path]:
+    """Take each cell on one open, warmed-up camera: ``prompt`` waits (Enter) and ``grab(n)`` returns n Frames."""
+    stream = device["stream"]
+    check_cells(cells, width=stream["width"], height=stream["height"], distance_method=distance_method, mount=mount)
+    out_root = Path(out_root)
+    saved = []
+    for i, cell in enumerate(cells, 1):
+        prompt(f"[{i}/{len(cells)}] {cell['label']}: {cell['surface']} at {cell['distance_m']} m -- Enter to capture")
+        out = out_root / f"{cell['label']}_{stream['width']}"
+        write_capture(out, grab(frames), device, _cell_setup(cell, distance_method, mount), warmup_s=warmup_s)
+        saved.append(out)
+    return saved
+
+
+def _intrinsics(profile) -> dict:
+    intr = profile.as_video_stream_profile().get_intrinsics()
+    return {"fx": intr.fx, "fy": intr.fy, "ppx": intr.ppx, "ppy": intr.ppy, "model": str(intr.model),
+            "coeffs": list(intr.coeffs)}
+
+
+@contextlib.contextmanager
+def open_camera(args, width: int, height: int):
+    """Open, configure and warm up the D435i once; yield (grab, device)."""
     import pyrealsense2 as rs
 
     pipeline, config = rs.pipeline(), rs.config()
-    config.enable_stream(rs.stream.depth, args.width, args.height, rs.format.z16, args.fps)
+    config.enable_stream(rs.stream.depth, width, height, rs.format.z16, args.fps)
+    if args.color:
+        config.enable_stream(rs.stream.color, width, height, rs.format.rgb8, args.fps)
+    align = rs.align(rs.stream.depth) if args.color else None  # colour onto the depth grid; depth unchanged
     profile = pipeline.start(config)
     try:
         dev = profile.get_device()
@@ -94,12 +204,25 @@ def capture(args) -> None:
         end = time.monotonic() + args.warmup_s
         while time.monotonic() < end:
             pipeline.wait_for_frames()
-        frames = []
-        for _ in range(args.frames):
-            depth = pipeline.wait_for_frames().get_depth_frame()
-            frames.append(Frame(np.asanyarray(depth.get_data()).copy(), int(depth.get_frame_number()),
-                                float(depth.get_timestamp()), str(depth.get_frame_timestamp_domain())))
-        intr = profile.get_stream(rs.stream.depth).as_video_stream_profile().get_intrinsics()
+
+        def grab(n: int) -> list[Frame]:
+            for _ in range(5):  # drop what queued while the operator placed the pallet
+                pipeline.poll_for_frames()
+            out = []
+            for _ in range(n):
+                got = pipeline.wait_for_frames()
+                if align is not None:
+                    got = align.process(got)
+                depth = got.get_depth_frame()
+                rgb = rgb_ts = None
+                if align is not None:
+                    color = got.get_color_frame()
+                    rgb, rgb_ts = np.asanyarray(color.get_data()).copy(), float(color.get_timestamp())
+                out.append(Frame(np.asanyarray(depth.get_data()).copy(), int(depth.get_frame_number()),
+                                 float(depth.get_timestamp()), str(depth.get_frame_timestamp_domain()), rgb, rgb_ts))
+            return out
+
+        depth_profile = profile.get_stream(rs.stream.depth)
         options = {name: float(sensor.get_option(getattr(rs.option, name))) for name in OPTIONS
                    if sensor.supports(getattr(rs.option, name))}
         device = {
@@ -107,27 +230,70 @@ def capture(args) -> None:
             "serial_sha256": hashlib.sha256(dev.get_info(rs.camera_info.serial_number).encode()).hexdigest(),
             "firmware": dev.get_info(rs.camera_info.firmware_version), "sdk": rs.__version__,
             "depth_scale_m": float(sensor.get_depth_scale()),
-            "stream": {"width": args.width, "height": args.height, "fps": args.fps, "format": "z16"},
-            "intrinsics": {"fx": intr.fx, "fy": intr.fy, "ppx": intr.ppx, "ppy": intr.ppy, "model": str(intr.model),
-                           "coeffs": list(intr.coeffs)},
-            "options": options, "aligned_to_color": False, "post_processing": [],
+            "stream": {"width": width, "height": height, "fps": args.fps, "format": "z16"},
+            "intrinsics": _intrinsics(depth_profile),
+            "options": options, "aligned_to_color": False, "color_aligned_to_depth": bool(args.color),
+            "post_processing": [],
         }
+        if args.color:
+            color_profile = profile.get_stream(rs.stream.color)
+            ext = depth_profile.get_extrinsics_to(color_profile)
+            device["color_intrinsics"] = _intrinsics(color_profile)  # before alignment
+            device["depth_to_color"] = {"rotation": list(ext.rotation), "translation_m": list(ext.translation)}
+        yield grab, device
     finally:
         pipeline.stop()
+
+
+def _mount(args):
+    return None if args.mount_xyz is None else {"xyz_m": args.mount_xyz, "rpy_rad": args.mount_rpy}
+
+
+def capture(args) -> None:
+    with open_camera(args, args.width, args.height) as (grab, device):
+        frames = grab(args.frames)
     roi = None if args.roi is None else [int(v) for v in args.roi.split(",")]
     setup = {"label": args.label, "distance_m": args.distance_m, "distance_method": args.distance_method,
              "surface": args.surface, "reference_flat": args.reference_flat, "roi": roi, "notes": args.notes}
+    if args.mount_xyz is not None:
+        setup["mount"] = _mount(args)
+    if args.truth is not None:
+        setup["truth"] = dict(zip(("x_m", "y_m", "yaw_deg"), args.truth, strict=True))
     write_capture(args.out / args.label, frames, device, setup, warmup_s=args.warmup_s)
     print(json.dumps({"saved": str(args.out / args.label), **frame_report(frames)}))
+
+
+def _profile(text: str) -> tuple[int, int]:
+    w, _, h = text.partition("x")
+    return int(w), int(h)
+
+
+def capture_cells(args) -> None:
+    import yaml
+
+    cells = yaml.safe_load(args.cells.read_text())
+    profiles = args.profile or [(args.width, args.height)]
+    for w, h in profiles:  # every cell list is checked before the camera opens
+        check_cells(cells, width=w, height=h, distance_method=args.distance_method, mount=_mount(args))
+    for w, h in profiles:
+        print(f"profile {w}x{h}: warming up {args.warmup_s:.0f} s", flush=True)
+        with open_camera(args, w, h) as (grab, device):
+            saved = run_cells(cells, grab, args.out, device, frames=args.frames,
+                              distance_method=args.distance_method, mount=_mount(args), warmup_s=args.warmup_s,
+                              prompt=input)
+        print(json.dumps({"profile": f"{w}x{h}", "saved": [str(p) for p in saved]}))
 
 
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--label", required=True)
-    p.add_argument("--distance-m", type=float, required=True, help="measured camera-to-surface distance")
+    p.add_argument("--label")
+    p.add_argument("--distance-m", type=float, help="measured camera-to-surface distance")
     p.add_argument("--distance-method", required=True, help="e.g. 'laser rangefinder' or 'tape'")
-    p.add_argument("--surface", required=True, help="wall, reference_flat, pallet_front, ...")
+    p.add_argument("--surface", help="wall, reference_flat, pallet_front, ...")
+    p.add_argument("--cells", type=Path, help="batch mode: YAML list of cells (label, distance_m, surface, truth)")
+    p.add_argument("--profile", type=_profile, action="append", metavar="WxH",
+                   help="batch mode resolution, repeatable (default --width x --height)")
     p.add_argument("--reference-flat", action="store_true", help="the surface is a known-flat reference board")
     p.add_argument("--roi", default=None, help="x0,y0,x1,y1 of the measured surface in the depth image")
     p.add_argument("--frames", type=int, default=30)
@@ -141,7 +307,28 @@ def main(argv=None):
     p.add_argument("--emitter", type=float, default=None)
     p.add_argument("--laser-power", type=float, default=None)
     p.add_argument("--notes", default="")
-    capture(p.parse_args(argv))
+    p.add_argument("--color", action="store_true", help="save colour aligned to the depth grid with each frame")
+    p.add_argument("--mount-xyz", type=float, nargs=3, metavar=("X", "Y", "Z"),
+                   help="base_link from the camera body, metres (camera-mount)")
+    p.add_argument("--mount-rpy", type=float, nargs=3, metavar=("R", "P", "Y"),
+                   help="base_link from the camera body, radians (camera-mount)")
+    p.add_argument("--truth", type=float, nargs=3, metavar=("X", "Y", "YAW_DEG"),
+                   help="the pallet front centre in base_link by tape")
+    args = p.parse_args(argv)
+    if (args.mount_xyz is None) != (args.mount_rpy is None):
+        p.error("--mount-xyz and --mount-rpy go together")
+    if args.cells is not None:
+        if any(v is not None for v in (args.label, args.distance_m, args.surface, args.truth, args.roi)):
+            p.error("--cells takes label, distance, surface, truth and roi from the cell list")
+        return capture_cells(args)
+    if args.label is None or args.distance_m is None or args.surface is None:
+        p.error("--label, --distance-m and --surface are needed without --cells")
+    check_setup({"label": args.label, "distance_m": args.distance_m, "distance_method": args.distance_method,
+                 "surface": args.surface,
+                 "mount": _mount(args),
+                 "truth": None if args.truth is None else dict(zip(("x_m", "y_m", "yaw_deg"), args.truth, strict=True))},
+                width=args.width, height=args.height)  # before the camera warms up
+    capture(args)
 
 
 if __name__ == "__main__":

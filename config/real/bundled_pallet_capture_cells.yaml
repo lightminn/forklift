@@ -1,0 +1,35 @@
+# Body-mounted D435i capture list for the bundled toy pallet (plan docs/plans/2026-12-03-real-full-pipeline.md 3.12
+# and 5.1 row 0; cell ids match docs/design/2026-12-03-bundled-pallet-near-candidates.md). 20 cells, each taken at
+# 848x480 and 1280x720, 30 frames -- 40 sets:
+#
+#   python tools/capture_d435i_noise.py --out <run dir> --cells config/real/bundled_pallet_capture_cells.yaml \
+#       --distance-method tape --color --mount-xyz X Y Z --mount-rpy R P Y \
+#       --profile 848x480 --profile 1280x720 --frames 30 --warmup-s 60
+#
+# Label prefixes are the kinds the reproduction scripts read (name.split("_")[0]): toy = 42 cm face toward the camera,
+# toy30 = 30 cm face, wall = no pallet in the scene (every negative, not only walls). Keep them.
+#
+# distance_m is camera lens to the pallet's front face along the floor, by tape. Before capturing, add each pallet
+# cell's tape pose as truth: {x_m, y_m, yaw_deg} = the pallet front-face centre in base_link (x forward, y left) and
+# the face's yaw, the same frame as --mount-xyz. A cell without truth is still captured and judged against the
+# same-capture median front only (the 2026-11-18 definition). Negatives have no truth.
+- {label: toy_0p50m_a, distance_m: 0.50, surface: pallet_front, notes: "42 face, square, background A"}
+- {label: toy_0p80m_a, distance_m: 0.80, surface: pallet_front, notes: "42 face, square, background A"}
+- {label: toy_1p00m_a, distance_m: 1.00, surface: pallet_front, notes: "42 face, square, background A"}
+- {label: toy_1p20m_a, distance_m: 1.20, surface: pallet_front, notes: "42 face, square, background A"}
+- {label: toy_1p50m_a, distance_m: 1.50, surface: pallet_front, notes: "42 face, square, background A"}
+- {label: toy_2p00m_a, distance_m: 2.00, surface: pallet_front, notes: "42 face, square, background A"}
+- {label: toy_1p00m_yawp10, distance_m: 1.00, surface: pallet_front, notes: "42 face turned +10 deg (left)"}
+- {label: toy_1p00m_yawm10, distance_m: 1.00, surface: pallet_front, notes: "42 face turned -10 deg (right)"}
+- {label: toy_1p00m_latp10, distance_m: 1.00, surface: pallet_front, notes: "42 face, moved 0.10 m left"}
+- {label: toy_1p00m_latm10, distance_m: 1.00, surface: pallet_front, notes: "42 face, moved 0.10 m right"}
+- {label: toy_1p00m_rep, distance_m: 1.00, surface: pallet_front, notes: "42 face, square, picked up and placed again"}
+- {label: toy_1p50m_rep, distance_m: 1.50, surface: pallet_front, notes: "42 face, square, picked up and placed again"}
+- {label: toy30_0p80m_a, distance_m: 0.80, surface: pallet_front, notes: "30 face, square, background A"}
+- {label: toy30_1p00m_a, distance_m: 1.00, surface: pallet_front, notes: "30 face, square, background A"}
+- {label: toy_1p00m_b, distance_m: 1.00, surface: pallet_front, notes: "42 face, square, background B (empty behind)"}
+- {label: toy_1p50m_b, distance_m: 1.50, surface: pallet_front, notes: "42 face, square, background B (empty behind)"}
+- {label: wall_empty_1p00m_a, distance_m: 1.00, surface: floor, notes: "negative: no pallet, background A"}
+- {label: wall_empty_1p00m_b, distance_m: 1.00, surface: floor, notes: "negative: no pallet, background B"}
+- {label: wall_shelf_1p00m, distance_m: 1.00, surface: shelf, notes: "negative: shelf with an open bottom"}
+- {label: wall_stand_1p00m, distance_m: 1.00, surface: legged_stand, notes: "negative: stand on legs"}
