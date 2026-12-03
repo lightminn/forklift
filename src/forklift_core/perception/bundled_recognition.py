@@ -454,13 +454,13 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
         # per lane bin: (rays the model sends through the face there, of them returned, blocked, rays the model
         # lets reach the verify depth in the bin, through ones)
         expect = corridor_blk & ~interior_dep & in_lane
-        # a blocked return counts where it landed: a ray that crossed the face in the lane and met an interior leg
-        # beside the lane (the rows are not measured, the yaw carries the ray sideways) is not in the blade's way
-        # (dev band 2026-12-04, seed 1200033: returns 7-21 mm up at 138-290 mm, the rows' depths)
-        obs_bin = np.floor((u_obs - (centre_u - params.lane_half_m)) / lane_w).astype(int)
+        # a blocked return counts only when it landed in the lane: a ray that crossed the face in the lane and met
+        # an interior leg beside it (the rows are not measured, the yaw carries the ray sideways) is not in the
+        # blade's way (dev band 2026-12-04, seed 1200033). The share keeps one ray set and one coordinate: the
+        # bin where the ray crossed the face, for both its count and its blocked ones (Codex round 8 P2-1)
         in_way = blocked & (np.abs(u_obs - centre_u) <= params.lane_half_m)
         lane = [(int((expect & (lane_bin == k)).sum()), int((used & in_lane & (lane_bin == k)).sum()),
-                 int((in_way & (obs_bin == k)).sum()), int((reach & (at_bin == k)).sum()),
+                 int((in_way & in_lane & (lane_bin == k)).sum()), int((reach & (at_bin == k)).sum()),
                  int((through & at_lane & (at_bin == k)).sum())) for k in range(n_lane)]
         openings.append({"observed": int(used.sum()), "blocked": _share(blocked.sum(), used.sum()), "lane": lane,
                          "blocked_cluster": cluster,

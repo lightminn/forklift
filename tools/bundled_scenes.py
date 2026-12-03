@@ -57,7 +57,7 @@ BN_KINDS = ("flat", "legs_ahead", "four_legs", "two_legs", "wide_b", "wide_c", "
             "plate_120", "plate_170", "face30")
 BX_KINDS = ("beside_stand", "half_hidden")
 # BH: the blade-height bar (Codex round 7 P2-2) -- the blades' band (fork_fit: centre 40 mm, 25 mm thick) and the
-# insertion depth (min(0.30 x 0.6, carriage - 16 mm) = 180 mm); 1.5 and 2.0 m alternate and are tallied apart
+# insertion depth (min(0.30 x 0.6, carriage - 16 mm) = 180 mm); each bar at 1.5 and at 2.0 m, tallied apart
 BH_DISTANCES = (1.5, 2.0)
 BH_HEIGHT_M = (0.0325, 0.0475)  # the bar's centre (10 mm tall): inside 27.5-52.5 mm
 BH_DEPTH_M = (0.05, 0.18)       # behind the deck's front edge
@@ -107,7 +107,9 @@ class Scene:
 def recipe(case: str, rank: int, split: str) -> Scene:
     seed = SPLITS[split] + {"BP": 0, "BN": 20_000, "BX": 40_000, "BH": 45_000}[case] + rank
     assert seed < BAND_END
-    rng = np.random.default_rng(seed)
+    # BH comes in pairs: ranks 2k and 2k+1 draw the same bar, pose and noise and differ in distance only
+    # (Codex round 8 P2-2), so 1.5 and 2.0 m compare the same object
+    rng = np.random.default_rng(seed - rank % 2 if case == "BH" else seed)
     y = float(rng.uniform(-0.1, 0.1))
     yaw = float(rng.uniform(-10.0, 10.0))
     if case == "BP":
@@ -129,7 +131,7 @@ def recipe(case: str, rank: int, split: str) -> Scene:
         d = BH_DISTANCES[rank % len(BH_DISTANCES)]
         extra = (float(rng.uniform(*BH_HEIGHT_M)), float(rng.uniform(*BH_DEPTH_M)), float(rng.choice((-1.0, 1.0))),
                  float(rng.uniform(-0.01, 0.01)))
-        return Scene(case, "bar", seed, split, "B", d, y, yaw, "-", "none", "none", None, None, extra)
+        return Scene(case, "bar", seed - rank % 2, split, "B", d, y, yaw, "-", "none", "none", None, None, extra)
     kind = BX_KINDS[rank % len(BX_KINDS)]
     d = float(rng.choice((0.8, 1.0)))
     y = float(rng.uniform(-0.05, 0.05))
@@ -229,9 +231,11 @@ def judge(frame, spec, stage: str, params: br.BundledParams) -> list[br.BundledC
 
 
 def conditions(config: Path = CONFIG) -> dict:
-    """Everything the verdict depends on, with a hash (Codex round 6 P2-2): spec, params, grid, noise, mount."""
-    params = br.load_recognition_config(config)["params"]
-    doc = {"spec": synthetic_spec().to_json(), "params": dataclasses.asdict(params),
+    """Everything the verdict depends on, with a hash (Codex round 6 P2-2): spec, params, the C search window B is
+    scored against (round 8 P2-3), grid, noise, mount."""
+    loaded = br.load_recognition_config(config)
+    doc = {"spec": synthetic_spec().to_json(), "params": dataclasses.asdict(loaded["params"]),
+           "search": [loaded["decision"]["c_search_half_m"], loaded["decision"]["c_search_half_deg"]],
            "intrinsics": dataclasses.asdict(INTRINSICS_848), "noise_k": NOISE_K, "min_range_m": MIN_RANGE_M,
            "camera": {"xyz_m": list(CAMERA.xyz_m), "tilt_rad": CAMERA.tilt_rad}, "counts": COUNTS}
     doc["hash"] = hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
@@ -289,9 +293,8 @@ def run(split: str, cases, limit: int | None, out_dir: Path, *, ledger: Path = E
                                  "read_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
     out_dir.mkdir(parents=True, exist_ok=True)
     spec = synthetic_spec()
-    loaded = br.load_recognition_config(config)
-    params = loaded["params"]
-    search = (loaded["decision"]["c_search_half_m"], loaded["decision"]["c_search_half_deg"])
+    params = br.BundledParams(**cond["params"])  # the one reading the hash covers
+    search = tuple(cond["search"])
     rows = []
     for c in cases:
         for scene in catalogue(split, (c,))[:limit]:

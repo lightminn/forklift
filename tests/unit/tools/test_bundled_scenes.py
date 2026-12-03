@@ -9,7 +9,8 @@ from tools import recognition_sequences as rq
 def test_the_band_is_its_own():
     dev, ev = S.catalogue("dev"), S.catalogue("eval")
     seeds = [s.seed for s in dev + ev]
-    assert len(set(seeds)) == len(seeds)
+    keys = [(s.case, s.seed, s.face_x) for s in dev + ev]
+    assert len(set(keys)) == len(keys)  # a BH pair shares its seed and differs in distance
     assert all(1_200_000 <= x < 1_250_000 for x in (s.seed for s in dev))
     assert all(1_250_000 <= x < 1_300_000 for x in (s.seed for s in ev))
     assert max(r.seed for r in rs.catalogue_bottomless()) < 1_200_000
@@ -28,6 +29,9 @@ def test_recipes_are_reproducible_and_carry_their_expectation():
     bh = S.catalogue("dev", ("BH",))
     assert {s.expected for s in bh} == {"none"} and {s.stage for s in bh} == {"B"}
     assert {s.face_x for s in bh} == {1.5, 2.0}
+    for near, far in zip(bh[0::2], bh[1::2], strict=True):  # the same bar, pose and noise at both distances
+        assert (near.face_x, far.face_x) == (1.5, 2.0) and near.seed == far.seed
+        assert (near.extra, near.y, near.yaw_deg) == (far.extra, far.y, far.yaw_deg)
     # the bar stays in the blades' band and within the insertion depth
     assert all(0.0275 <= s.extra[0] - 0.005 and s.extra[0] + 0.005 <= 0.0525 and s.extra[1] <= 0.18 for s in bh)
     # B cannot see the setback: the flat front is judged at C only (design 3.3)
@@ -73,6 +77,16 @@ def test_the_results_carry_their_conditions(tmp_path, monkeypatch):
     c = doc["conditions"]
     assert c["intrinsics"]["width"] == 848 and c["params"] == S.dataclasses.asdict(
         S.br.load_recognition_config(S.CONFIG)["params"]) and len(c["hash"]) == 64
+    assert c["search"] == [0.10, 10.0]
+
+
+def test_the_search_window_b_is_scored_against_is_in_the_hash(tmp_path):
+    import yaml
+    raw = yaml.safe_load(S.CONFIG.read_text())
+    raw["decision"]["c_search_half_m"], raw["decision"]["c_search_half_deg"] = 0.06, 6.0
+    other = tmp_path / "recognition_bundled.yaml"
+    other.write_text(yaml.safe_dump(raw))
+    assert S.conditions(other)["hash"] != S.conditions()["hash"]
 
 
 def test_a_b_candidate_matches_within_half_the_c_search_window():
