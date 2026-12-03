@@ -33,10 +33,11 @@ A body-mounted capture states its mount in ``capture.json`` ``setup.mount`` (``x
 camera body, x forward / y left / z up, roll-pitch-yaw about fixed x, y, z; the ``camera-mount`` calibration); without
 it the level stand of the note (``lens height <h> m``, ``level``) is used as before.
 
-Limits of the truth reference on a tilted mount (left as they are; the frozen scripts are not patched): the far arm
-judges its candidate's yaw in its own levelled frame against the taped yaw carried into that frame, which differ by a
-term second-order in the tilt; and the frozen target-selection instruction centres its zone ``depth/2`` along +x
-whatever the yaw (about 26 mm across at 10 deg, inside the 0.5 m zone radius). The per-frame ``consistent`` and
+Limits of the truth reference on a tilted mount (left as they are; the frozen scripts are not patched): the far
+score compares the candidate's yaw, read in the arm's levelled frame, with the yaw as taped in base_link, which
+differ by a term second-order in the tilt; and the frozen target-selection instruction centres its zone ``depth/2``
+along +x whatever the yaw (about 26 mm across at 10 deg) -- small against the 0.5 m zone radius, but it can move a
+candidate right at the zone's edge in or out. The per-frame ``consistent`` and
 ``err.yaw_deg`` fields left in the raw JSON are the frozen script's own (0 deg based); the score's columns are the
 truth-based ones.
 
@@ -346,7 +347,8 @@ def dropout_table(data: Path, spec: dict) -> list[dict]:
                "face_px": int(np.count_nonzero(face)), "face_zero": _zero_share(frames, face)}
         if legs is not None:
             out.update(legs_px=int(np.count_nonzero(legs)), legs_zero=_zero_share(frames, legs),
-                       legs_setback=legs_setback)
+                       legs_setback=legs_setback,
+                       legs_held=legs_setback != "measured")  # read only with every leg's setback measured
         rows.append(out)
     return rows
 
@@ -488,7 +490,10 @@ def _install_truth(e4) -> None:
         q = points[(points[:, 2] > -0.08) & (points[:, 2] < 0.03) & (points[:, 0] > 0.45) & (points[:, 0] < 3.0)]
         if len(q) < FLOOR_MIN_POINTS:
             raise FloorFitError(f"floor_fit: {len(q)} floor-band points (< {FLOOR_MIN_POINTS})")
-        return floor_fit(points)
+        fit = floor_fit(points)
+        if fit[4] < FLOOR_MIN_POINTS:  # the support left after E4's outlier rounds
+            raise FloorFitError(f"floor_fit: {fit[4]} support points after outlier removal (< {FLOOR_MIN_POINTS})")
+        return fit
 
     def safe_levelled(scene, fit):
         a, b, c = fit[:3]
@@ -652,7 +657,7 @@ def main(argv: list[str] | None = None) -> int:
                 legs = row.get("legs_zero")
                 print(f"{row['capture']:<28} face {row['face']} {row['distance_m']:.2f} m yaw {row['yaw_deg']:+.0f}  "
                       f"zero depth: deck {_pct(row['deck_zero'])}, legs {_pct(legs)}"
-                      f"{' [' + row['legs_setback'] + ']' if legs else ''}, "
+                      f"{' [' + row['legs_setback'] + (', held' if row['legs_held'] else '') + ']' if legs else ''}, "
                       f"face rectangle {_pct(row['face_zero'])} (reference)")
         if a.json:
             prov = {k: spec[k]["provenance"] for k in ("deck_outline_m", "overall_height_m", "deck_thickness_m")}
@@ -660,9 +665,13 @@ def main(argv: list[str] | None = None) -> int:
                                          indent=1) + "\n")
         return 0
     data = load(a.result)
+    near = load(a.near) if a.near else None
+    # captures left out (no ROI and no truth, too few floor points) stay in the report: the denominators shrank
     report = {"arm": a.arm, "far": far_table(data, a.arm, a.split_resolution),
               "walls": wall_table(data, a.split_resolution),
-              "near": near_table(load(a.near)) if a.near else None}
+              "near": near_table(near) if near else None,
+              "skipped": {"far": data.get("meta", {}).get("skipped", {}),
+                          "near": near.get("skipped", {}) if near else None}}
     for row in report["far"]:
         print(f"{row['group']:<16} face {row['face']} {row['distance_m']:.1f} m  matching {row['matching']}/"
               f"{row['frames']}  candidates {row['candidates']}  selected {row['selected']}  ({row['reference']})")
@@ -673,7 +682,11 @@ def main(argv: list[str] | None = None) -> int:
             for w, tw in report["near"]["by_width"].items():
                 print(f"  width {w}: valid {tw['valid']}/{tw['frames']} (consistent {tw['valid_right']})")
     for row in report["walls"]:
-        print(f"{row['group']:<16} {row['arm']:<20} candidates {row['candidates']}  fitted {row['fitted']}")
+        print(f"{row['group']:<16} {row['arm']:<20} frames {row['frames']}  candidates {row['candidates']}  "
+              f"fitted {row['fitted']}")
+    for which, left_out in report["skipped"].items():
+        for cap, why in sorted((left_out or {}).items()):
+            print(f"skipped ({which}) {cap}: {why}")
     if a.json:
         a.json.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n")
     return 0

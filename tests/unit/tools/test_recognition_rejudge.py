@@ -231,6 +231,12 @@ def test_a_capture_without_floor_points_is_left_out_with_its_reason(monkeypatch,
         e4.floor_fit(np.zeros((0, 3)))
     floor = np.c_[np.linspace(0.5, 2.5, 100), np.zeros(100), np.zeros(100)]
     assert e4.floor_fit(floor)[4] == 100
+    # enough in the band but 49 support points left after E4's outlier rounds (Codex P8a r3 P3)
+    thin = _fake_e4()
+    thin.floor_fit = lambda pts: (0.0, 0.0, 0.0, 0.0, 49)
+    R._install_truth(thin)
+    with pytest.raises(R.FloorFitError, match="49 support points"):
+        thin.floor_fit(floor)
 
     def boom(task):
         raise R.FloorFitError("floor_fit: 0 floor-band points (< 50)")
@@ -332,6 +338,7 @@ def test_dropout_counts_the_zero_depth_share_on_the_face_per_capture(tmp_path):
     # legs at y 0 and +-0.19 (4.0 cm, inset 1 cm -> 2 cm): the left half lost holds the +0.19 leg and half the centre
     assert lost["legs_px"] > 0 and 0.4 < lost["legs_zero"]["median"] < 0.6  # 13 of 27 leg columns
     assert lost["legs_setback"] == "approximate"  # no setback measured: the legs drawn on the deck's face plane
+    assert lost["legs_held"] is True  # the legs' figure is not read until their setbacks are measured
     assert rows["toy_1p00m_b_640"]["face_zero"]["max"] == 0.0
     assert rows["toy_1p50m_a_640"]["skipped"] == "no_truth"  # the face cannot be placed without the tape pose
     assert "wall_empty_1p00m_a_640" not in rows  # negatives have no pallet face
@@ -381,8 +388,29 @@ def test_score_cli_writes_the_three_tables(tmp_path):
     out = tmp_path / "score.json"
     assert R.main(["score", str(FAR), "--near", str(NEAR), "--json", str(out)]) == 0
     got = json.loads(out.read_text())
-    assert set(got) == {"far", "near", "walls", "arm"}
+    assert set(got) == {"far", "near", "walls", "arm", "skipped"}
     assert got["arm"] == "geometric/level"
+
+
+def test_score_keeps_the_captures_left_out(tmp_path, capsys):
+    # a left-out capture shrinks a denominator: the report and the console say so (Codex P8a r3 P2-2)
+    data = R.load(FAR)
+    data.setdefault("meta", {})["skipped"] = {"wall_empty_1p00m_a_640": "floor_fit: 12 floor-band points (< 50)"}
+    far = tmp_path / "far.json"
+    far.write_text(json.dumps(data))
+    near = R.load(NEAR)
+    near["skipped"] = {"toy_1p50m_a_848": "no_roi_no_truth"}
+    near_path = tmp_path / "near.json"
+    near_path.write_text(json.dumps(near))
+    out = tmp_path / "score.json"
+    assert R.main(["score", str(far), "--near", str(near_path), "--json", str(out)]) == 0
+    got = json.loads(out.read_text())["skipped"]
+    assert got == {"far": {"wall_empty_1p00m_a_640": "floor_fit: 12 floor-band points (< 50)"},
+                   "near": {"toy_1p50m_a_848": "no_roi_no_truth"}}
+    printed = capsys.readouterr().out
+    assert "skipped (far) wall_empty_1p00m_a_640: floor_fit" in printed
+    assert "skipped (near) toy_1p50m_a_848: no_roi_no_truth" in printed
+    assert any("fitted" in ln and " frames " in ln for ln in printed.splitlines())  # the negatives' frame counts
 
 
 DATA = os.environ.get("FORKLIFT_D435I_NOISE_DIR")
