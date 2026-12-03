@@ -285,6 +285,18 @@ def test_a_second_mapping_is_bundled_as_site_fitted_with_its_fit(tmp_path, setti
     assert json.loads((tmp_path / "bundle" / "manifest.json").read_text())["frame"] == "site_fitted"
 
 
+def test_the_bundle_summary_line_names_the_fit(tmp_path, settings, capsys):
+    """The job log's one line: a second mapping's fit is shown by its sha256 (ws1 23710 printed ``"fit": null`` for a
+    report that carried it, a dict without ``ok``)."""
+    folder, _ = _epoch(tmp_path, settings)
+    d = json.loads((tmp_path / "drive" / "drive.json").read_text())
+    d["fit"] = {"origin_rear": [0.03, 0.0, 0.01], "sha256": "f" * 64}
+    (tmp_path / "drive" / "drive.json").write_text(json.dumps(d))
+    assert rsb.main(_bundle_args(tmp_path, folder)) == 0
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert line["frame"] == "site_fitted" and line["fit"] == "f" * 64 and line["ok"] is True
+
+
 @pytest.mark.parametrize("case", ["missing_forced_node", "not_serialized", "drive_incomplete", "records_changed",
                                   "settings_changed", "graph_of_another_pass", "readback_of_other_files",
                                   "bridge_of_another_pass", "nan_odometry"])

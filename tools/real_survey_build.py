@@ -799,7 +799,8 @@ def main(argv=None) -> int:
     if not report.get("report_written"):
         print(f"report {a.report} appeared meanwhile: not replaced (a bundle written carries its verdict)")
         return 2
-    print(json.dumps({k: (v.get("ok") if isinstance(v, dict) else v) for k, v in report.items()}))
+    print(json.dumps({k: (v.get("sha256") if k == "fit" else v.get("ok")) if isinstance(v, dict) else v
+                      for k, v in report.items()}))  # a fit has no verdict of its own: name it
     return 0 if report["ok"] else 1
 
 
