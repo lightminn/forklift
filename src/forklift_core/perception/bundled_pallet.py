@@ -177,6 +177,12 @@ def spec_from_model(model: dict, *, setback_b=None) -> BundledPalletSpec:
     width, depth = take(model["deck_outline_m"], "deck_width_m")
     prov["deck_depth_m"] = prov["deck_width_m"]
     sb_a_item = f42["leg_setback_m"]
+    if sb_a_item["value"] is not None and len(sb_a_item["value"]) == 6:
+        # item 1 on both 42 faces (measurement sheet 006e2b1e): [A centre, left, right, B centre, left, right]
+        if setback_b is not None:
+            raise ValueError("face_42.leg_setback_m holds face b already")
+        setback_b = {"value": list(sb_a_item["value"][3:]), "provenance": sb_a_item["provenance"]}
+        sb_a_item = {**sb_a_item, "value": list(sb_a_item["value"][:3])}
     if sb_a_item["value"] is None:
         sb_a, prov["setback_a_m"] = (SETBACK_ESTIMATE_M,) * 3, "estimate"
     else:

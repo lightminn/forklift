@@ -130,3 +130,13 @@ def test_yaml_round_trip(tmp_path):
     path.write_text(yaml.safe_dump({**spec.to_json(), "name": "epal6"}))
     with pytest.raises(ValueError):
         bp.load_bundled_spec(path)
+
+
+def test_six_setbacks_in_the_model_give_both_faces():
+    model = _measured_model()
+    model["face_42"]["leg_setback_m"] = {"value": [0.014, 0.012, 0.016, 0.013, 0.015, 0.011], "provenance": "measured"}
+    spec = bp.spec_from_model(model)
+    assert spec.setback_a_m == (0.014, 0.012, 0.016) and spec.setback_b_m == (0.013, 0.015, 0.011)
+    assert spec.provenance["setback_b_m"] == "measured"
+    with pytest.raises(ValueError, match="face b already"):
+        bp.spec_from_model(model, setback_b={"value": [0.01] * 3, "provenance": "measured"})
