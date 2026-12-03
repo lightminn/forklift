@@ -815,16 +815,17 @@ class MissionCore:
 
     def _raised_load(self, plan_, measured: float) -> str:
         """What the forks carry now (plan 2.5): ``empty``, ``loaded`` or ``unknown`` (a load transfer, or no finite
-        reading). Outside the pocket and after the drop the forks are empty by the phase; inside it (lift, extract,
-        transport, lower) the answer is the runner's contact evidence (``hooks.fork_load_state()``: the pallet touching
+        reading). Outside the pocket (raise_pick, settle, approach, observe) the forks are empty by the phase; with the
+        blades in the pocket (insert, lift, extract, transport, lower, withdraw) the answer is the runner's contact
+        evidence (``hooks.fork_load_state()``: the pallet touching
         the blades and no support is loaded, touching its support and not the blades is empty) -- a height match alone
         does not show who bears the pallet. Anything else is unknown."""
         phase_ = self.ms.phase
         if not math.isfinite(float(measured)):
             return "unknown"
-        if phase_ in ("raise_pick", "insert", "withdraw", "settle", "approach", "observe"):
+        if phase_ in ("raise_pick", "settle", "approach", "observe"):
             return "empty"
-        if phase_ not in ("lift", "lower", "extract", "transport"):
+        if phase_ not in ("insert", "lift", "lower", "extract", "transport", "withdraw"):
             return "unknown"
         state_ = self.hooks.fork_load_state()
         return state_ if state_ in ("empty", "loaded") else "unknown"
@@ -1121,6 +1122,10 @@ class MissionCore:
                     desired_lift = 0.0 if st_["lowering"] and st_["open"] else ms.lift_command
                 else:
                     desired_lift = 0.0
+        if raised_ is not None and ms.phase in ("lift", "lower"):
+            measured_ = float(hooks.lift_position())
+            if not math.isfinite(measured_):
+                self._raised_fail(t, "lift_reading_invalid", measured_)  # plan 2.5: the command is left as it was
         if self.baseline is None or self.commands.adopted_id is not None:
             # Plan D14: live, with no mission adopted, the core does not own the lift -- the ended mission's phase
             # ramped a lift lowered by hand back up (the manual lift and the hold own it then).

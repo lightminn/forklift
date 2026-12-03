@@ -829,3 +829,42 @@ def test_the_raised_settle_release_does_not_fire_with_the_lift_up_again():
     with pytest.raises(RuntimeError, match="recovery_required:settle_lift_rose"):
         core.release_gate(t + 0.01, np.array([4.0, 5.0, 0.2]))
     assert not fired  # the hold was not released
+
+
+@pytest.mark.parametrize("load, sag", [("loaded", "sag_loaded_m"), ("empty", "sag_empty_m"), ("unknown", None)])
+def test_a_withdrawal_contact_holds_by_what_the_contacts_show(load, sag):
+    plan = raised()
+    core, ms, state, log, truth = make("withdraw", plan=plan, truth={"pocket_clear": 0.004})
+    ms.lift_command = plan.drop_command_m
+    truth["lift"] = plan.drop_m
+    t = ramp(core, ms, 10.0, 0.5)
+    truth.update(pocket_clear=0.0015, load=load)  # caught again on the blades: the pallet may ride on them
+    with pytest.raises(RuntimeError, match="recovery_required:withdraw_contact"):
+        ramp(core, ms, t, 0.02)
+    end = state["raised_end"]
+    assert end["load"] == load
+    if sag is None:
+        assert end["hold_command_m"] is None
+    else:
+        assert end["hold_command_m"] == pytest.approx(plan.drop_m + getattr(plan, sag))
+
+
+@pytest.mark.parametrize("phase", ["insert", "withdraw"])
+def test_the_blades_in_the_pocket_read_the_contacts(phase):
+    plan = raised()
+    core, ms, state, log, truth = make(phase, plan=plan)
+    truth["load"] = "loaded"
+    assert core._raised_load(plan, 0.14) == "loaded"
+    truth["load"] = "empty"
+    assert core._raised_load(plan, 0.14) == "empty"
+
+
+@pytest.mark.parametrize("phase", ["lift", "lower"])
+def test_an_invalid_reading_in_a_lift_stage_leaves_the_command_as_it_was(phase):
+    plan = raised()
+    core, ms, state, _, truth = make(phase, plan=plan)
+    ms.lift_command = 0.15
+    truth["lift"] = float("nan")
+    with pytest.raises(RuntimeError, match="recovery_required:lift_reading_invalid"):
+        ramp(core, ms, 10.0, 0.01)
+    assert ms.lift_command == 0.15

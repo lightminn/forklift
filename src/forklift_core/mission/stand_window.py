@@ -2,7 +2,7 @@
 
 Open when the wheel output actually sent (after the arbiter) has been zero for ``zero_hold_s`` and the mean speed and
 yaw rate over ``window_s`` are within StopDetector's thresholds (slam_pose.StopDetector). Each sample must carry its own
-time; a repeated time adds no sample but still carries a wheel output or a new generation (either closes the window),
+time; a sample with any non-finite field empties the window; a repeated time adds no sample but still carries a wheel output or a new generation (either closes the window),
 a gap past ``max_gap_s`` or a new odometry generation empties the window. The window holds the samples after
 ``stamp - window_s`` and the last one at or before it, so it spans ``window_s`` at any sample rate. Wheel
 stillness bounds neither a jump nor a lateral slip, so the window also closes when the pose has moved more than
@@ -48,6 +48,10 @@ class StandWindow:
     def update(self, s: StandSample, now_s: float | None = None) -> bool:
         """One control tick's sample. ``now_s`` (the control time on the samples' clock): a sample older than
         ``max_gap_s`` then empties the window -- a repeated last sample is not evidence of standing."""
+        if not all(math.isfinite(float(v)) for v in (s.stamp_s, s.speed_mps, s.yaw_rate_radps, *s.pose)):
+            self._reset()  # a sample that is not finite is no evidence and never an anchor
+            self._last = None
+            return False
         last = self._last
         if now_s is not None and not float(now_s) - s.stamp_s <= self.max_gap_s:
             self._reset()

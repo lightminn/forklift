@@ -101,3 +101,18 @@ def test_it_opens_at_the_usual_odometry_rates(hz):
     win = StandWindow()
     _, opened = feed(win, 0.0, 0.4, dt=1.0 / hz)
     assert opened
+
+
+@pytest.mark.parametrize("field", ["x", "speed", "stamp"])
+def test_a_non_finite_sample_is_never_the_anchor(field):
+    win = StandWindow()
+    t, opened = feed(win, 0.0, 0.3)
+    assert opened
+    nan = float("nan")
+    bad = {"x": sample(t + 0.01, pose=(nan, 0.0, 0.0)), "speed": sample(t + 0.01, v=nan),
+           "stamp": sample(nan)}[field]
+    assert not win.update(bad)
+    t, opened = feed(win, t + 0.01, 0.3)  # reopens on finite samples, anchored at a finite pose
+    assert opened
+    t, opened = feed(win, t, 0.02, pose=(0.025, 0.0, 0.0))
+    assert not opened and win.moved_out == 1
