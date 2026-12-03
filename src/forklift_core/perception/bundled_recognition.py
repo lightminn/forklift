@@ -46,6 +46,24 @@ class BundledParams:
     floor_clear_m: float = 0.03        # ... but not within this of it
     floor_band_m: float = 0.03         # candidate floor points: |z| under this in the stated mount
     floor_min_points: int = 200
+    # 3.3 evidence against the model's expected depth (provisional; tuned on the dev band only)
+    ray_margin_m: float = 0.03         # FitParams.ray_margin_m: m = max(ray_margin_m, ray_margin_k * t^2)
+    material_fill: float = 0.6         # deck front edge and front-row legs: share of rays returning where expected
+    seen_through_max: float = 0.12     # FitParams.shape_seen_through_max: share passing behind that material
+    opening_margin_m: float = 0.005    # opening corridors shrunk this much each side
+    opening_min_pixels: int = 30       # per opening, observed rays
+    opening_blocked_max: float = 0.10  # share of opening rays stopped before expected inside the footprint
+    opening_verify_frac: float = 0.8   # B: an opening is through when rays return as expected this far in ...
+    opening_verify_min_pixels: int = 5  # ... (beyond it by the ray margin, so noise cannot carry a blocked one)
+    opening_verify_cover: float = 0.5  # ... over at least this share of the corridor's 1 cm lateral bins
+    exterior_in_m: float = 0.02        # deck-height strip this far beyond each end of the face ...
+    exterior_out_m: float = 0.06
+    exterior_max: float = 0.2          # ... may return on the face plane at most this share
+    exterior_min_pixels: int = 10      # per side; fewer = unobserved = not registrable
+    deck_span_tol_m: float = 0.03      # the deck support may not be wider than the deck by more
+    floor_height_max_m: float = 0.015  # 3.5 floor check at the candidate site: stated vs local floor
+    floor_tilt_max_deg: float = 1.5
+    c_max_reach_m: float = 1.0         # C registers from within this lens-to-face distance
 
 
 @dataclass(frozen=True)
@@ -62,6 +80,8 @@ class LayeredFront:
     deck_scale_m: float = math.nan
     floor: tuple = ()                   # local floor (a, b, c): z = a x + b y + c
     counts: dict | None = None
+    setback_err_m: float = math.nan     # largest |observed - measured| setback of the nearest face
+    reach_m: float = math.nan           # camera to the face centre, horizontal
 
 
 def _fail(reason: str, **kw) -> LayeredFront:
@@ -153,8 +173,14 @@ def _initial_direction(pallet_pts, camera):
 
 
 def fit_layered_front(pallet_pts: np.ndarray, scene_pts: np.ndarray, camera, spec: BundledPalletSpec,
-                      params: BundledParams = BundledParams()) -> LayeredFront:
-    """The bundled pallet's front from its points (base_link, Nx3) and the scene's (for the local floor)."""
+                      params: BundledParams = BundledParams(), *, stage: str = "C") -> LayeredFront:
+    """The bundled pallet's front from its points (base_link, Nx3) and the scene's (for the local floor).
+
+    ``stage`` "C" checks every layer (3.2 1-5). "B" (3.3, Codex round 4 P2-4) fits the same common pose but only
+    records the legs' scale and setbacks (``face`` = the nearer measured face, ``setback_err_m``): at B range the
+    depth noise is larger than the setback. The proposer's fallback uses "B" -- it proposes, it does not register."""
+    if stage not in ("B", "C"):
+        raise ValueError(f"stage: 'B' or 'C', got {stage!r}")
     if not isinstance(spec, BundledPalletSpec):
         raise TypeError("fit_layered_front takes a BundledPalletSpec")
     pallet_pts = np.asarray(pallet_pts, float)
@@ -204,25 +230,285 @@ def fit_layered_front(pallet_pts: np.ndarray, scene_pts: np.ndarray, camera, spe
     deck_scale = max(float(np.percentile(best["deck_res"], 25)) / 0.3186, 0.002)
     if deck_scale > cap:
         return _fail("deck_scale", deck_scale_m=deck_scale, **common)
-    for res in best["leg_res"]:
-        if max(float(np.percentile(res, 25)) / 0.3186, 0.002) > cap:
-            return _fail("leg_scale", deck_scale_m=deck_scale, **common)
+    leg_scales = [max(float(np.percentile(res, 25)) / 0.3186, 0.002) for res in best["leg_res"]]
+    common["counts"] = dict(counts, leg_scale_m=leg_scales)
+    if stage == "C" and max(leg_scales) > cap:
+        return _fail("leg_scale", deck_scale_m=deck_scale, **common)
     seen = tuple(d - best["d0"] for d in best["legs"])
     stol = params.setback_tol_m + params.setback_tol_k * reach * reach
-    match = None
+    nearest = None
     for face, sb in (("a", spec.setback_a_m), ("b", spec.setback_b_m)):
         want = (sb[2], sb[0], sb[1])  # [centre, left, right] -> viewer order (right, centre, left)
         err = max(abs(o - w) for o, w in zip(seen, want, strict=True))
-        if err <= stol and (match is None or err < match[1]):
-            match = (face, err)
+        if nearest is None or err < nearest[1]:
+            nearest = (face, err)
     n, left = best["n"], best["left"]
     centre_xy = n * best["d0"] + left * best["u0"]
     out = dict(yaw_rad=float(best["theta"]), face_centre_xy=(float(centre_xy[0]), float(centre_xy[1])),
                deck_offset_m=best["d0"], leg_offsets_m=tuple(best["legs"]), setbacks_seen_m=seen,
-               deck_scale_m=deck_scale, **common)
-    if match is None:
+               deck_scale_m=deck_scale, setback_err_m=float(nearest[1]),
+               reach_m=float(np.hypot(*(centre_xy - camera[:2]))), **common)
+    if best["span"] > spec.deck_width_m + params.deck_span_tol_m:
+        return _fail("deck_span_long", **out)
+    if stage == "C" and nearest[1] > stol:
         return _fail("setback_mismatch", **out)
-    return LayeredFront(True, None, face=match[0], **out)
+    return LayeredFront(True, None, face=nearest[0], **out)
 
 
-__all__ = ["BundledParams", "LayeredFront", "fit_layered_front", "local_floor"]
+# --- 3.3 evidence against the model's expected depth ---------------------------------------------------------------
+
+NONE, FLOOR, DECK_FRONT, DECK_OTHER, LEG_FRONT, LEG_INNER = 0, 1, 2, 3, 4, 5
+
+
+def _slab(origin, dirs, centre, size, yaw):
+    """First entry t of rays (N x 3, unit optical z) into a yawed box, inf if missed, and whether it entered through
+    the box's local -x face."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    o = (np.asarray(origin, float) - centre) @ rot
+    d = dirs @ rot
+    half = np.asarray(size, float) / 2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t1, t2 = (-half - o) / d, (half - o) / d
+    lo, hi = np.fmin(t1, t2), np.fmax(t1, t2)
+    par = np.abs(d) < 1e-12
+    inside = np.abs(o) <= half
+    lo = np.where(par, np.where(inside, -np.inf, np.inf), lo)
+    hi = np.where(par, np.where(inside, np.inf, -np.inf), hi)
+    entry, axis, leave = lo.max(axis=1), lo.argmax(axis=1), hi.min(axis=1)
+    hit = (entry <= leave) & (entry > 0)
+    front = (axis == 0) & (d[:, 0] > 0)
+    return np.where(hit, entry, np.inf), front
+
+
+def model_boxes(spec: BundledPalletSpec, fit: LayeredFront, *, interior: bool = True):
+    """The pallet's boxes at the fitted pose: (role, centre xyz, size, yaw), role ``top_deck`` / ``leg_front`` (the
+    row toward the camera) / ``leg_inner``. The face toward the camera is the model's -x face: face b's model is
+    turned by pi first (the boxes are symmetric, so only their centres move). Heights sit on the local floor at the
+    pallet's centre. ``interior=False`` leaves out the middle and back rows (their places are not measured: Codex
+    round 4 P2-3)."""
+    from forklift_core.perception.bundled_pallet import bundled_boxes
+
+    n = np.array([math.cos(fit.yaw_rad), math.sin(fit.yaw_rad)])
+    centre = np.asarray(fit.face_centre_xy, float) + n * spec.deck_depth_m / 2
+    yaw = fit.yaw_rad
+    flip = -1.0 if fit.face == "b" else 1.0
+    front_row = "leg_x2" if fit.face == "b" else "leg_x0"
+    a, b, c = fit.floor
+    z0 = a * centre[0] + b * centre[1] + c
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    out = []
+    for box in bundled_boxes(spec):
+        role = "top_deck" if box.name == "top_deck" else (
+            "leg_front" if box.name.startswith(front_row) else "leg_inner")
+        if not interior and role == "leg_inner":
+            continue
+        x, y, z = box.centre_m
+        x, y = flip * x, flip * y
+        out.append((role, np.array([centre[0] + cy * x - sy * y, centre[1] + sy * x + cy * y, z0 + z]),
+                    box.size_m, yaw))
+    return out
+
+
+def expected_returns(origin, dirs, boxes, floor):
+    """Model first-return t (unit optical z rays) and what it hits: NONE / FLOOR / DECK_FRONT / DECK_OTHER /
+    LEG_FRONT (front-row legs) / LEG_INNER."""
+    a, b, c = floor
+    o = np.asarray(origin, float)
+    den = dirs[:, 2] - a * dirs[:, 0] - b * dirs[:, 1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tf = (a * o[0] + b * o[1] + c - o[2]) / den
+    t = np.where((den < 0) & (tf > 0), tf, np.inf)
+    label = np.where(np.isfinite(t), FLOOR, NONE)
+    for name, centre, size, yaw in boxes:
+        tb, front = _slab(o, dirs, centre, size, yaw)
+        near = tb < t
+        if name == "top_deck":
+            lab = np.where(front, DECK_FRONT, DECK_OTHER)
+        elif name == "leg_front":
+            lab = np.full(len(tb), LEG_FRONT)
+        else:
+            lab = np.full(len(tb), LEG_INNER)
+        t = np.where(near, tb, t)
+        label = np.where(near, lab, label)
+    return t, label
+
+
+def _share(num, den):
+    return float(num) / float(den) if den else math.nan
+
+
+def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPalletSpec,
+                     params: BundledParams = BundledParams()) -> dict:
+    """3.3: rays compared with the fitted model. ``depth_m`` / ``rays``: the scene's optical-z depth and base-frame
+    rays (unit optical z). Returns the shares and per-opening counts the B / C rules read."""
+    if not fit.floor or math.isnan(fit.yaw_rad):
+        raise ValueError("bundled_evidence needs a fitted pose")
+    o = np.asarray(origin, float)
+    d = np.asarray(rays, float).reshape(-1, 3)
+    t_obs = np.asarray(depth_m, float).reshape(-1)
+    n = np.array([math.cos(fit.yaw_rad), math.sin(fit.yaw_rad)])
+    left = np.array([-n[1], n[0]])
+    f = np.asarray(fit.face_centre_xy, float)
+    a, b, c = fit.floor
+    norm = math.sqrt(1 + a * a + b * b)
+    # where each ray crosses the face plane (s = 0): lateral u and height above the local floor
+    dn = d[:, :2] @ n
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tc = ((f - o[:2]) @ n) / dn
+    pc = o + tc[:, None] * d
+    uc = (pc[:, :2] - f) @ left
+    hc = (pc[:, 2] - (a * pc[:, 0] + b * pc[:, 1] + c)) / norm
+    crosses = (dn > 0) & (tc > 0)
+    # the model: the interior rows' places are estimates, so a ray whose expected return depends on them is not
+    # used for blocking or for the opening's depth (Codex round 4 P2-3)
+    t_full, lab = expected_returns(o, d, model_boxes(spec, fit, interior=True), fit.floor)
+    t_front, _ = expected_returns(o, d, model_boxes(spec, fit, interior=False), fit.floor)
+    t_ref = np.where(np.isfinite(t_full), t_full, 0.0)
+    margin = np.maximum(params.ray_margin_m, params.ray_margin_k * t_ref * t_ref)
+    seen = np.isfinite(t_obs) & (t_obs > 0)
+    with np.errstate(invalid="ignore"):
+        r = t_obs - t_full
+        interior_dep = ~(np.abs(t_full - t_front) <= margin)
+    p_obs = o + np.where(seen, t_obs, 0.0)[:, None] * d
+    s_obs = (p_obs[:, :2] - f) @ n
+    h_obs = (p_obs[:, 2] - (a * p_obs[:, 0] + b * p_obs[:, 1] + c)) / norm
+    ev: dict = {}
+    # (1) material: the deck's front edge and the front-row legs
+    mat = seen & np.isin(lab, (DECK_FRONT, LEG_FRONT))
+    ev["material_n"] = int(mat.sum())
+    ev["material_fill"] = _share((mat & (np.abs(r) <= margin)).sum(), mat.sum())
+    ev["seen_through"] = _share((mat & (r > margin)).sum(), mat.sum())
+    # (2)(3) the two openings, viewer order (right, left), relative to the face centre
+    sp = spec.column_spacing_m
+    half_open = (sp - max(spec.column_width_top_m, spec.column_width_bottom_m)) / 2 - params.opening_margin_m
+    band = (hc >= params.leg_band_lo_m) & (hc <= spec.entry_height_m - params.leg_band_hi_m)
+    verify = params.opening_verify_frac * spec.deck_depth_m
+    margin_s = margin * np.abs(dn)  # the ray margin along the insertion
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t_at = tc + verify / dn
+    u_at = (o[:2] + t_at[:, None] * d[:, :2] - f) @ left
+    n_bins = max(1, int(math.ceil(2 * half_open / params.bin_m)))
+    openings = []
+    for centre_u in (-sp / 2, sp / 2):
+        corridor = crosses & band & (np.abs(uc - centre_u) <= half_open)
+        used = corridor & seen & ~interior_dep
+        blocked = used & (r < -margin) & (s_obs < spec.deck_depth_m)
+        # through: the ray returned freely past the verify depth (observed, less the margin) and was still inside
+        # the corridor there -- an observed depth, not the model's (Codex round 4 P2-1)
+        through = corridor & seen & (s_obs - margin_s >= verify) & (np.abs(u_at - centre_u) <= half_open)
+        bins = np.floor((uc[through] - (centre_u - half_open)) / params.bin_m).astype(int)
+        openings.append({"observed": int(used.sum()), "blocked": _share(blocked.sum(), used.sum()),
+                         "through_px": int(through.sum()),
+                         "through_cover": len(set(bins.tolist()) & set(range(n_bins))) / n_bins,
+                         "through_depth_m": float(np.max(s_obs[through] - margin_s[through])) if through.any()
+                         else 0.0})
+    ev["openings"] = openings
+    # (4) beyond each end of the face at deck height: a wider thing with the same legs
+    deck_band = (hc >= spec.entry_height_m + params.deck_band_lo_m) & (
+        hc <= spec.overall_height_m - params.deck_band_hi_m)
+    halfw = spec.deck_width_m / 2
+    ext = []
+    for sign in (-1.0, 1.0):
+        strip = crosses & deck_band & seen & (sign * uc >= halfw + params.exterior_in_m) & (
+            sign * uc <= halfw + params.exterior_out_m)
+        on_face = strip & (np.abs(s_obs) <= margin_s) & (h_obs >= spec.entry_height_m - margin_s)
+        ext.append({"observed": int(strip.sum()), "share": _share(on_face.sum(), strip.sum())})
+    ev["exterior"] = ext
+    # 3.5 floor check at the candidate site: stated floor (z = 0) vs the local one
+    ev["floor_height_m"] = float(a * f[0] + b * f[1] + c)
+    ev["floor_tilt_deg"] = math.degrees(math.atan(math.hypot(a, b)))
+    return ev
+
+
+@dataclass(frozen=True)
+class BundledCandidate:
+    """One proposal read as the bundled pallet at one frame (3.3-3.4). ``identity`` is ``confirmed_shape`` only when
+    every rule of its stage passed; ``reasons`` lists the failed ones. ``shape_reasons`` is the same without the
+    inherited B opening evidence (row 0's standalone negatives are counted on it, Codex round 4 P2-5)."""
+    proposal_id: str
+    stage: str
+    identity: str
+    reasons: tuple
+    shape_reasons: tuple
+    fit: LayeredFront
+    evidence: dict | None
+    openings_through: bool = False  # B: both openings proven through (what C inherits)
+
+    @property
+    def face_centre_xy(self):
+        return self.fit.face_centre_xy
+
+    @property
+    def yaw_rad(self):
+        return self.fit.yaw_rad
+
+
+def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: BundledPalletSpec,
+                   params: BundledParams = BundledParams(), *, b_openings_through: bool | None = None):
+    """(reasons, shape_reasons, openings_through) for one fitted frame under the stage's rules (3.3)."""
+    if stage not in ("B", "C"):
+        raise ValueError(f"stage: 'B' or 'C', got {stage!r}")
+    out = [] if fit.ok else [fit.reason]
+    if ev is None:
+        out = out or ["no_evidence"]
+        return tuple(out), tuple(out), False
+    if not ev["material_fill"] >= params.material_fill:
+        out.append("material_fill")
+    if not ev["seen_through"] <= params.seen_through_max:
+        out.append("seen_through")
+    ops = ev["openings"]
+    if any(o["observed"] < params.opening_min_pixels for o in ops):
+        out.append("opening_unobserved")
+    elif any(o["blocked"] > params.opening_blocked_max for o in ops):
+        out.append("opening_blocked")
+    if any(e["observed"] < params.exterior_min_pixels for e in ev["exterior"]):
+        out.append("exterior_unobserved")
+    elif any(e["share"] > params.exterior_max for e in ev["exterior"]):
+        out.append("exterior")
+    if abs(ev["floor_height_m"]) > params.floor_height_max_m or ev["floor_tilt_deg"] > params.floor_tilt_max_deg:
+        out.append("floor_mismatch")
+    if stage == "B":
+        through = all(o["through_px"] >= params.opening_verify_min_pixels
+                      and o["through_cover"] >= params.opening_verify_cover for o in ops)
+        if not through:
+            out.append("opening_not_through")
+        return tuple(out), tuple(out), not out
+    if not fit.reach_m <= params.c_max_reach_m:
+        out.append("c_too_far")
+    shape = tuple(out)
+    if not b_openings_through:
+        out.append("b_openings_unverified")
+    return tuple(out), shape, False
+
+
+def bundled_candidates(scene, spec: BundledPalletSpec, *, stage: str, b_openings_through: bool | None = None,
+                       params: BundledParams = BundledParams(), proposals=None) -> list[BundledCandidate]:
+    """Every geometric proposal of one frame read as the bundled pallet under ``stage``'s rules. No truth, no ROI:
+    the whole frame (the C window is applied by the caller on the result, design 5)."""
+    from forklift_core.perception import geometric_proposals as G
+    from forklift_core.perception.instance_fit import camera_xyz, pixel_rays, proposal_points
+
+    rays = pixel_rays(scene)
+    cam = camera_xyz(scene)
+    depth = np.asarray(scene.depth_m, float)
+    ok = np.isfinite(depth) & (depth > 0)
+    scene_pts = cam + depth[ok, None] * rays[ok]
+    found = G.propose(scene, bundled=spec).proposals if proposals is None else proposals
+    out = []
+    for prop in found:
+        pts, _ = proposal_points(scene, rays, prop.mask, 1)
+        fit = fit_layered_front(pts, scene_pts, cam, spec, params, stage=stage)
+        ev = None
+        if not math.isnan(fit.yaw_rad):
+            ev = bundled_evidence(depth, rays, cam, fit, spec, params)
+        reasons, shape, through = judge_evidence(stage, fit, ev, spec, params, b_openings_through=b_openings_through)
+        out.append(BundledCandidate(prop.proposal_id, stage, "unconfirmed" if reasons else "confirmed_shape",
+                                    reasons, shape, fit, ev, through))
+    return out
+
+
+__all__ = ["BundledCandidate", "BundledParams", "LayeredFront", "bundled_candidates", "bundled_evidence",
+           "expected_returns", "fit_layered_front", "judge_evidence", "local_floor", "model_boxes"]
+
+

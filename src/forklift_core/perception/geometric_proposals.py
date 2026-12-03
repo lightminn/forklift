@@ -31,7 +31,7 @@ def _bundled_face(pts, scene_pts, cam, spec):
     """The two-layer front as the one FacePlane the band and interior steps use, or [] (no import cycle: lazy)."""
     from forklift_core.perception.bundled_recognition import fit_layered_front
     from forklift_core.perception.instance_fit import FacePlane
-    got = fit_layered_front(pts, scene_pts, cam, spec)
+    got = fit_layered_front(pts, scene_pts, cam, spec, stage="B")  # proposes only: B's shape rules
     if not got.ok:
         return []
     n = np.array([math.cos(got.yaw_rad), math.sin(got.yaw_rad)])
