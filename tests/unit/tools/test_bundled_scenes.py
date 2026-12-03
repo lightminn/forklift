@@ -34,20 +34,48 @@ def test_recipes_are_reproducible_and_carry_their_expectation():
 def test_one_scene_of_each_comes_out_as_expected(case, rank):
     spec = S.synthetic_spec()
     scene = S.recipe(case, rank, "dev")
-    row = S.score(scene, S.judge(S.render(scene, spec), spec, scene.stage))
+    params = S.br.load_recognition_config(S.CONFIG)["params"]
+    row = S.score(scene, S.judge(S.render(scene, spec), spec, scene.stage, params))
     assert row["ok"], row
     assert row["n_false"] == 0
 
 
 def test_the_judge_does_not_take_the_placement():
     import inspect
-    assert list(inspect.signature(S.judge).parameters) == ["frame", "spec", "stage"]
+    assert list(inspect.signature(S.judge).parameters) == ["frame", "spec", "stage", "params"]
 
 
-def test_the_eval_band_is_read_once(tmp_path, monkeypatch):
+def test_the_eval_band_is_read_once_whole_whatever_the_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(S, "COUNTS", {"BP": 0, "BN": 0, "BX": 0})
-    S.run("eval", ("BP",), None, tmp_path)
+    ledger = tmp_path / "reads.jsonl"
+    with pytest.raises(SystemExit, match="whole"):
+        S.run("eval", ("BP",), None, tmp_path / "a", ledger=ledger)
+    with pytest.raises(SystemExit, match="whole"):
+        S.run("eval", ("BP", "BN", "BX"), 3, tmp_path / "a", ledger=ledger)
+    assert not ledger.exists()
+    S.run("eval", ("BP", "BN", "BX"), None, tmp_path / "a", ledger=ledger)
     with pytest.raises(SystemExit, match="read already"):
-        S.run("eval", ("BP",), None, tmp_path)
-    with pytest.raises(SystemExit):
-        S.main(["run", "--split", "eval", "--limit", "3", "--out-dir", str(tmp_path / "x")])
+        S.run("eval", ("BP", "BN", "BX"), None, tmp_path / "b", ledger=ledger)
+    assert len(ledger.read_text().splitlines()) == 1
+
+
+def test_the_results_carry_their_conditions(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "COUNTS", {"BP": 1, "BN": 0, "BX": 0})
+    import json
+    S.run("dev", ("BP",), None, tmp_path)
+    doc = json.loads((tmp_path / "bundled_scenes_dev.json").read_text())
+    c = doc["conditions"]
+    assert c["intrinsics"]["width"] == 848 and c["params"] == S.dataclasses.asdict(
+        S.br.load_recognition_config(S.CONFIG)["params"]) and len(c["hash"]) == 64
+
+
+def test_an_undetermined_scene_fails_when_the_pallet_is_confirmed():
+    scene = next(s for s in S.catalogue("dev", ("BX",)) if s.expected == "undetermined")
+
+    class Fake:
+        stage, reasons, shape_reasons, proposal_id = "C", (), (), "g0"
+        face_centre_xy, yaw_rad = scene.pallet_xy, S.math.radians(scene.pallet_yaw_deg)
+
+    assert S.score(scene, [])["ok"]
+    row = S.score(scene, [Fake()])
+    assert row["n_true"] == 1 and not row["ok"]

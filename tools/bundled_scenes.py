@@ -19,12 +19,15 @@ placement afterwards. A recognition field that is not measured blocks registrati
 reads the reasons without it, since the synthetic pallet is the spec by construction.
 
   python tools/bundled_scenes.py run --split dev [--cases BP BN BX] [--limit N] --out-dir DIR
-  python tools/bundled_scenes.py run --split eval --out-dir DIR      # once: a second read is refused
+  python tools/bundled_scenes.py run --split eval --out-dir DIR      # whole band, once; the ledger
+      docs/validation/bundled_scenes_eval_reads.jsonl refuses a second read (commit it with the result)
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import hashlib
 import json
 import math
 import sys
@@ -36,6 +39,7 @@ import numpy as np
 
 from forklift_core.perception import bundled_pallet as bp
 from forklift_core.perception import bundled_recognition as br
+from forklift_core.sensors.rgbd import PinholeIntrinsics
 from tools import scene_rig as R
 
 SPLITS = {"dev": 1_200_000, "eval": 1_250_000}
@@ -49,7 +53,13 @@ C_MAX_M = 1.0
 BN_KINDS = ("flat", "legs_ahead", "four_legs", "two_legs", "wide_b", "wide_c", "plate_030", "plate_060",
             "plate_120", "plate_170", "face30")
 BX_KINDS = ("beside_stand", "half_hidden")
-EVAL_MARK = "EVAL_READ"
+REPO = Path(__file__).resolve().parents[1]
+CONFIG = REPO / "config/real/recognition_bundled.yaml"
+# the eval band's reads, tracked with the code (Codex round 6 P2-3): one line per read, a second read is refused
+EVAL_LEDGER = REPO / "docs/validation/bundled_scenes_eval_reads.jsonl"
+# the operating depth grid: team D435i 848 x 480 (2026-10-16 capture toy_0p50m_848, device intrinsics)
+INTRINSICS_848 = PinholeIntrinsics(width=848, height=480, fx=429.3133544921875, fy=429.3133544921875,
+                                   cx=422.51373291015625, cy=238.45211791992188, frame_id="camera_depth_optical_frame")
 MATCH_M, MATCH_DEG = 0.03, 3.0
 
 
@@ -190,12 +200,23 @@ def boxes(scene: Scene, spec) -> list[R.Box]:
 
 
 def render(scene: Scene, spec):
-    return R.render(boxes(scene, spec), camera=CAMERA, noise_k=NOISE_K, noise_seed=scene.seed, min_range_m=MIN_RANGE_M)
+    return R.render(boxes(scene, spec), camera=CAMERA, noise_k=NOISE_K, noise_seed=scene.seed, min_range_m=MIN_RANGE_M,
+                    intrinsics=INTRINSICS_848)
 
 
-def judge(frame, spec, stage: str) -> list[br.BundledCandidate]:
-    """What the operating path would see: the frame and the spec, no placement."""
-    return br.bundled_candidates(frame, spec, stage=stage)
+def judge(frame, spec, stage: str, params: br.BundledParams) -> list[br.BundledCandidate]:
+    """What the operating path would see: the frame, the spec and the site's params, no placement."""
+    return br.bundled_candidates(frame, spec, stage=stage, params=params)
+
+
+def conditions(config: Path = CONFIG) -> dict:
+    """Everything the verdict depends on, with a hash (Codex round 6 P2-2): spec, params, grid, noise, mount."""
+    params = br.load_recognition_config(config)["params"]
+    doc = {"spec": synthetic_spec().to_json(), "params": dataclasses.asdict(params),
+           "intrinsics": dataclasses.asdict(INTRINSICS_848), "noise_k": NOISE_K, "min_range_m": MIN_RANGE_M,
+           "camera": {"xyz_m": list(CAMERA.xyz_m), "tilt_rad": CAMERA.tilt_rad}, "counts": COUNTS}
+    doc["hash"] = hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
+    return doc
 
 
 def _passes(c: br.BundledCandidate) -> bool:
@@ -221,8 +242,8 @@ def score(scene: Scene, cands) -> dict:
         false.append(c)
     if scene.expected == "pallet":
         ok = len(true) == 1 and not false
-    else:
-        ok = not false and (scene.expected == "undetermined" or not true)
+    else:  # none / undetermined: nothing may pass, not even the pallet (Codex round 6 P2-1)
+        ok = not false and not true
     return {"case": scene.case, "kind": scene.kind, "seed": scene.seed, "stage": scene.stage,
             "face_x": scene.face_x, "expected": scene.expected, "ok": bool(ok), "n_true": len(true),
             "n_false": len(false), "error": err,
@@ -231,18 +252,28 @@ def score(scene: Scene, cands) -> dict:
                            for c in cands]}
 
 
-def run(split: str, cases, limit: int | None, out_dir: Path) -> dict:
-    out_dir.mkdir(parents=True, exist_ok=True)
+def run(split: str, cases, limit: int | None, out_dir: Path, *, ledger: Path = EVAL_LEDGER,
+        config: Path = CONFIG) -> dict:
+    cond = conditions(config)
     if split == "eval":
-        mark = out_dir / EVAL_MARK
-        if mark.exists():
-            raise SystemExit(f"{mark}: the eval band was read already (design 4: read once)")
-        mark.write_text(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
+        # the whole band, every case, once per band -- whatever the output folder (Codex round 6 P2-3)
+        if limit is not None or tuple(cases) != tuple(COUNTS):
+            raise SystemExit("the eval band is read whole (every case, no limit), once")
+        band = f"bundled_scenes:eval:{SPLITS['eval']}"
+        reads = [json.loads(x) for x in ledger.read_text().splitlines() if x.strip()] if ledger.exists() else []
+        if any(r["band"] == band for r in reads):
+            raise SystemExit(f"{ledger}: {band} was read already (design 4: read once)")
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        with ledger.open("a") as fh:
+            fh.write(json.dumps({"band": band, "conditions": cond["hash"],
+                                 "read_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
+    out_dir.mkdir(parents=True, exist_ok=True)
     spec = synthetic_spec()
+    params = br.load_recognition_config(config)["params"]
     rows = []
     for c in cases:
         for scene in catalogue(split, (c,))[:limit]:
-            rows.append(score(scene, judge(render(scene, spec), spec, scene.stage)))
+            rows.append(score(scene, judge(render(scene, spec), spec, scene.stage, params)))
     summary = {}
     for c in cases:
         sel = [r for r in rows if r["case"] == c]
@@ -252,7 +283,7 @@ def run(split: str, cases, limit: int | None, out_dir: Path) -> dict:
         errs = [r["error"] for r in sel if r["error"]]
         if errs:
             summary[c]["max_abs"] = {k: max(abs(e[k]) for e in errs) for k in ("along_m", "lateral_m", "yaw_deg")}
-    doc = {"split": split, "spec": synthetic_spec().to_json(), "summary": summary, "scenes": rows}
+    doc = {"split": split, "conditions": cond, "summary": summary, "scenes": rows}
     (out_dir / f"bundled_scenes_{split}.json").write_text(json.dumps(doc, indent=1) + "\n")
     return summary
 
@@ -266,8 +297,6 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--limit", type=int)
     r.add_argument("--out-dir", type=Path, required=True)
     a = ap.parse_args(argv)
-    if a.split == "eval" and a.limit is not None:
-        ap.error("the eval band is read whole, once")
     print(json.dumps(run(a.split, a.cases, a.limit, a.out_dir), indent=1))
     return 0
 

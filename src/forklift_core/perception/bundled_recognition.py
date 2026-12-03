@@ -59,6 +59,7 @@ class BundledParams:
     lane_half_m: float = 0.0375        # the blade's lane in each opening: blade 55 mm + 10 mm each side (Codex r5 P1)
     lane_bin_min_px: int = 5           # every 1 cm bin of the lane observed by this many rays ...
     lane_blocked_max: float = 0.3      # ... none blocked beyond this share
+    lane_blocked_cluster: int = 4      # ... nor this many blocked returns in any 2 x 2 cm (lateral x height) block
     lane_through_min_px: int = 3       # B: a lane bin (at the verify depth) is observable with this many rays that
     lane_observable_min: float = 0.5   # the measured model lets through; that share of the bins must be, and each
                                        # observable one needs a through ray
@@ -400,6 +401,11 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
     u_at = (o[:2] + t_at[:, None] * d[:, :2] - f) @ left
     n_bins = max(1, int(math.ceil(2 * half_open / params.bin_m)))
     n_lane = max(1, int(math.ceil(2 * params.lane_half_m / params.bin_m)))
+    # which lane bins the measured front layer lets a ray reach at the verify depth: from the model alone, so a
+    # return missing there fails the bin instead of removing it (Codex round 6 P1-2)
+    t_fr = np.where(np.isfinite(t_front), t_front, 0.0)
+    margin_front_s = np.maximum(params.ray_margin_m, params.ray_margin_k * t_fr * t_fr) * np.abs(dn)
+    u_obs = (p_obs[:, :2] - f) @ left
     openings = []
     for centre_u in (-sp / 2, sp / 2):
         corridor = crosses & band & (np.abs(uc - centre_u) <= half_open)
@@ -417,11 +423,26 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
         # lane's depth from the camera, so only the bins the measured model lets rays reach are asked for
         at_bin = np.floor((u_at - (centre_u - params.lane_half_m)) / params.bin_m).astype(int)
         at_lane = np.abs(u_at - centre_u) <= params.lane_half_m
-        reach = corridor & seen & ~interior_dep & at_lane & (s_front - margin_s >= verify)
-        lane = [(int((used & in_lane & (lane_bin == k)).sum()), int((blocked & in_lane & (lane_bin == k)).sum()),
-                 int((reach & (at_bin == k)).sum()), int((through & at_lane & (at_bin == k)).sum()))
-                for k in range(n_lane)]
+        reach = corridor & ~interior_dep & at_lane & (s_front - margin_front_s >= verify)
+        # blocked returns gathered where they land (lateral x height, 1 cm cells, any 2 x 2 block): a bar across the
+        # blade's height is thin in every lateral bin's share but dense where it stands (Codex round 6 P1-1)
+        hit = blocked & (np.abs(u_obs - centre_u) <= params.lane_half_m) & (h_obs > 0) & (
+            h_obs < spec.entry_height_m)
+        cluster = 0
+        if hit.any():
+            iu = np.floor((u_obs[hit] - (centre_u - params.lane_half_m)) / params.bin_m).astype(int)
+            ih = np.floor(h_obs[hit] / params.bin_m).astype(int)
+            grid = np.zeros((iu.max() + 2, ih.max() + 2), int)
+            np.add.at(grid, (iu, ih), 1)
+            cluster = int((grid[:-1, :-1] + grid[1:, :-1] + grid[:-1, 1:] + grid[1:, 1:]).max())
+        # per lane bin: (rays the model sends through the face there, of them returned, blocked, rays the model
+        # lets reach the verify depth in the bin, through ones)
+        expect = corridor & ~interior_dep & in_lane
+        lane = [(int((expect & (lane_bin == k)).sum()), int((used & in_lane & (lane_bin == k)).sum()),
+                 int((blocked & in_lane & (lane_bin == k)).sum()), int((reach & (at_bin == k)).sum()),
+                 int((through & at_lane & (at_bin == k)).sum())) for k in range(n_lane)]
         openings.append({"observed": int(used.sum()), "blocked": _share(blocked.sum(), used.sum()), "lane": lane,
+                         "blocked_cluster": cluster,
                          "through_px": int(through.sum()),
                          "through_cover": len(set(bins.tolist()) & set(range(n_bins))) / n_bins,
                          "through_depth_m": float(np.max(s_obs[through] - margin_s[through])) if through.any()
@@ -468,7 +489,7 @@ class BundledCandidate:
 
 
 def _lane_through(lane, params: BundledParams) -> bool:
-    observable = [t for _, _, r, t in lane if r >= params.lane_through_min_px]
+    observable = [t for *_, r, t in lane if r >= params.lane_through_min_px]
     return len(observable) >= params.lane_observable_min * len(lane) and all(t >= 1 for t in observable)
 
 
@@ -488,10 +509,11 @@ def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: Bundled
     ops = ev["openings"]
     if any(o["observed"] < params.opening_min_pixels for o in ops):
         out.append("opening_unobserved")
-    elif any(u < params.lane_bin_min_px for o in ops for u, *_ in o["lane"]):
-        out.append("lane_unobserved")
+    elif any(e >= params.lane_bin_min_px and u < params.lane_bin_min_px for o in ops for e, u, *_ in o["lane"]):
+        out.append("lane_unobserved")  # the model sends rays there but they did not return (dropout)
     elif any(o["blocked"] > params.opening_blocked_max for o in ops) or any(
-            b > params.lane_blocked_max * u for o in ops for u, b, *_ in o["lane"]):
+            b > params.lane_blocked_max * u for o in ops for _, u, b, *_ in o["lane"]) or any(
+            o["blocked_cluster"] >= params.lane_blocked_cluster for o in ops):
         out.append("opening_blocked")
     if any(e["observed"] < params.exterior_min_pixels for e in ev["exterior"]):
         out.append("exterior_unobserved")

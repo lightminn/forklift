@@ -3,6 +3,7 @@ depth, B and C rules, confirmed_shape. CPU rig, team noise; the judge never sees
 import dataclasses
 import math
 
+import numpy as np
 import pytest
 
 from forklift_core.perception import bundled_pallet as bp
@@ -45,13 +46,18 @@ def test_c_beyond_its_reach_is_not_registrable():
     assert "c_too_far" in c.reasons
 
 
-def _stand(*, width=0.42, legs=(-0.19, 0.0, 0.19), setback=0.0, plate=None, plate_width=None, x=1.5, seed=0):
-    """A stand like the pallet's front: deck 2 cm on legs 6.5 cm, legs set back ``setback``; ``plate`` m behind the
-    deck's front edge a plate closes the whole opening, or only ``plate_width`` of it at the right blade's centre."""
+def _stand_boxes(*, width=0.42, legs=(-0.19, 0.0, 0.19), setback=0.0, x=1.5):
     boxes = [R.Box((x + 0.15, 0.0, 0.075), (0.30, width, 0.02))]
     for yy in legs:
         for row in (setback + 0.02, 0.15, 0.30 - setback - 0.02):
             boxes.append(R.Box((x + row, yy, 0.0325), (0.04, 0.0425, 0.065)))
+    return boxes
+
+
+def _stand(*, width=0.42, legs=(-0.19, 0.0, 0.19), setback=0.0, plate=None, plate_width=None, x=1.5, seed=0):
+    """A stand like the pallet's front: deck 2 cm on legs 6.5 cm, legs set back ``setback``; ``plate`` m behind the
+    deck's front edge a plate closes the whole opening, or only ``plate_width`` of it at the right blade's centre."""
+    boxes = _stand_boxes(width=width, legs=legs, setback=setback, x=x)
     if plate is not None and plate_width is None:
         boxes.append(R.Box((x + plate + 0.005, 0.0, 0.0325), (0.01, width - 0.01, 0.065)))
     elif plate is not None:
@@ -73,6 +79,26 @@ def test_a_narrow_plate_where_the_blade_goes_is_refused_at_b(x):
     for seed in range(3):
         cands = _judge(_stand(setback=0.0125, plate=0.17, plate_width=0.018, x=x, seed=seed), "B")
         assert not [c for c in cands if c.identity == "confirmed_shape" or c.openings_through]
+
+
+def test_a_bar_at_the_blades_height_is_refused_where_b_can_see_it():
+    # Codex round 6 P1-1: 55 mm wide, 10 mm tall, 35-45 mm up, 170 mm in -- dense where it stands. From 1.5 m the
+    # deck hides that spot (a ray reaching 170 mm at 40 mm entered above the deck's underside): residual risk 10
+    for seed in range(3):
+        boxes = _stand_boxes(setback=0.0125, x=2.0) + [R.Box((2.0 + 0.175, -0.095, 0.040), (0.01, 0.055, 0.010))]
+        scene = R.render(boxes, camera=CAM, noise_k=NOISE_K, noise_seed=seed, min_range_m=0.28)
+        assert not [c for c in _judge(scene, "B") if c.identity == "confirmed_shape" or c.openings_through]
+
+
+@pytest.mark.parametrize("x", [1.5, 2.0])
+def test_a_plate_whose_returns_are_lost_is_not_through(x):
+    # Codex round 6 P1-2: the 18 mm plate's returns dropped -- the bins the model lets rays reach still need them
+    plate = _stand(setback=0.0125, plate=0.17, plate_width=0.018, x=x)
+    clean = _stand(setback=0.0125, x=x)
+    depth = plate.depth_m.copy()
+    depth[np.abs(plate.depth_m - clean.depth_m) > 0.02] = np.nan
+    cands = _judge(dataclasses.replace(plate, depth_m=depth), "B")
+    assert not [c for c in cands if c.identity == "confirmed_shape" or c.openings_through]
 
 
 def test_the_through_reading_does_not_depend_on_the_interior_model():
