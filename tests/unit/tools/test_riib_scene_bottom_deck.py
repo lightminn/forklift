@@ -2,8 +2,9 @@
 section 3-2): SIDE maps line / random to their `_side` copies, BOTTOM_DECK=auto turns `--bottom-deck-check structure`
 on only where it is defined (a side copy, the slam mode, no second near capture, no near tracking / pocket check /
 repeated captures / live), anything else off with the reason recorded; an explicit structure that cannot run is
-refused before Isaac. BOTTOM_DECK=auto is the default since the Isaac check
-(docs/validation/2026-11-19-bottom-deck-structure-isaac.md, lead 2026-11-19)."""
+refused before Isaac. The default is off (user decision 2026-12-03: not asked for by the brief or the company, about
+80 s, 30 m and 11 direction changes per pallet, and the closed shelf it guards against is rare on site); auto, structure
+and on stay as options."""
 
 import json
 import os
@@ -50,9 +51,19 @@ def recorded(tmp_path):
     return (tmp_path / "out/riib_defaults.txt").read_text()
 
 
-def test_by_default_line_and_random_run_structure_on_their_side_copy(tmp_path):
-    # the default since the Isaac check (docs/validation/2026-11-19-bottom-deck-structure-isaac.md, lead 2026-11-19)
+def test_by_default_every_scene_runs_the_original_with_the_check_off(tmp_path):
+    # user decision 2026-12-03 (lead): the check is an option, not the default
     out = dry_run(tmp_path)
+    assert out.returncode == 0, out.stderr
+    args = args_of(out)
+    assert scene_of(args) == "line_2_m.json" and check_of(args) == "off"
+    assert "BOTTOM_DECK=off BOTTOM_DECK_FROM=launcher BOTTOM_DECK_REASON=default_off" in recorded(tmp_path)
+    assert "SIDE=off" in recorded(tmp_path)
+
+
+def test_auto_still_runs_structure_on_the_side_copy_of_line_and_random(tmp_path):
+    # the default from 2026-11-19 to 2026-12-03 (docs/validation/2026-11-19-bottom-deck-structure-isaac.md), now asked for
+    out = dry_run(tmp_path, BOTTOM_DECK="auto")
     assert out.returncode == 0, out.stderr
     args = args_of(out)
     assert scene_of(args) == "line_2_m_side.json" and check_of(args) == "structure"
@@ -60,15 +71,14 @@ def test_by_default_line_and_random_run_structure_on_their_side_copy(tmp_path):
     assert "SIDE=on" in recorded(tmp_path)
 
 
-@pytest.mark.parametrize("scene, scene_file, reason", [("line_1", "line_1_m.json", "auto_off:no_side_copy_file"),
-                                                       ("aisle", "aisle_rack.json", "auto_off:no_side_copy_for_scene"),
-                                                       ("trailer", "trailer.json", "auto_off:no_side_copy_for_scene")])
-def test_by_default_the_other_scenes_and_older_folders_run_as_before(tmp_path, scene, scene_file, reason):
+@pytest.mark.parametrize("scene, scene_file", [("line_1", "line_1_m.json"), ("aisle", "aisle_rack.json"),
+                                               ("trailer", "trailer.json")])
+def test_by_default_the_other_scenes_and_older_folders_run_as_before(tmp_path, scene, scene_file):
     out = dry_run(tmp_path, scene=scene)
     assert out.returncode == 0, out.stderr
     args = args_of(out)
     assert scene_of(args) == scene_file and check_of(args) == "off"
-    assert f"BOTTOM_DECK=off BOTTOM_DECK_FROM=launcher BOTTOM_DECK_REASON={reason}" in recorded(tmp_path)
+    assert "BOTTOM_DECK=off BOTTOM_DECK_FROM=launcher BOTTOM_DECK_REASON=default_off" in recorded(tmp_path)
 
 
 def test_off_runs_every_scene_as_before(tmp_path):
