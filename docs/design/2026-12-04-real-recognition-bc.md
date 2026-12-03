@@ -2,7 +2,7 @@
 
 계획 `docs/plans/2026-12-03-real-full-pipeline.md` 21판의 ⑩ 이다(0.2·0.3·3.12·5.1 행 0·7 절 ⑩ 줄, 33–34 회차 P1-1·P1-2). 판정 함수와 개발·판정 묶음은 ⑨ 설계(`docs/design/2026-12-03-p8b-synthetic-bundled-recognition.md`)가 맡고, 이 문서는 그 함수를 실차 루프에 잇는 부분이다: 정지 구간, 카메라 프레임 소비, 후보, B 등록·접근 전용 미션, B → C 인계, C 재등록·삽입 미션, 출발 기준, 두 경로의 C5 대조, 승인 범위, A 대비 경로.
 
-담당: 실차-인식 세션(총괄 배정 2026-12-03). 선행: ⑤b(D435i 단일 소유·프레임 고리), ⑥, ⑧(현장 목록의 `recognition_range`·B 관측 자리·C5 합집합 증거), ⑨. 12 월 범위 밖(총괄 결정): 30 cm 면 인식, 운용자 후보 고르기 전용 화면, 움직이며 보는 제안, 삽입 중 추적(7e-2b). 2판: Codex 1 회차(P1 5·P2 3·P3 1) 반영. 3판: Codex 2 회차(P1 4·P2 3)와 실차-전체-파이프라인 합의(2026-12-04) 반영. 4판: Codex 3 회차(P1 1·P2 3) 반영. 5판: Codex 4 회차(P1 1·P2 3) 반영. 6판: Codex 5 회차(P1 1) 반영. 7판: Codex 6 회차(P1 1) 반영, 13 절.
+담당: 실차-인식 세션(총괄 배정 2026-12-03). 선행: ⑤b(D435i 단일 소유·프레임 고리), ⑥, ⑧(현장 목록의 `recognition_range`·B 관측 자리·C5 합집합 증거), ⑨. 12 월 범위 밖(총괄 결정): 30 cm 면 인식, 운용자 후보 고르기 전용 화면, 움직이며 보는 제안, 삽입 중 추적(7e-2b). 2판: Codex 1 회차(P1 5·P2 3·P3 1) 반영. 3판: Codex 2 회차(P1 4·P2 3)와 실차-전체-파이프라인 합의(2026-12-04) 반영. 4판: Codex 3 회차(P1 1·P2 3) 반영. 5판: Codex 4 회차(P1 1·P2 3) 반영. 6판: Codex 5 회차(P1 1) 반영. 7판: Codex 6 회차(P1 1) 반영. 8판: 새 스레드 독립 검토(적히지 않은 전제, P1 4·P2 2) 반영, 13 절.
 
 ## 0. 원칙
 
@@ -16,7 +16,7 @@
 
 - **후보·등록(⑩ → ⑧·⑥).** 후보 = (후보 ID, 지도 자세 x·y·요, 면 크기, 근거, 카메라 세대, SLAM 세대, 정지 구간 ID, 기한). 서버가 등록 때 세대·정지 구간·기한을 다시 대조한다. 등록본에는 `stage: B|C` 가 붙는다. B 등록본은 접근만 열고, 확인 범위는 '접근'이다. C 등록본은 삽입을 열고 B 등록본의 후속(같은 팔레트 번호, 새 일련번호)이다. 둘 다 기존 `operator_input` 등록 경로를 쓰고, `recognition_proposal` 은 근거 메타데이터로만 남긴다. 후보에 `face`(42|30 — 12 월엔 42 만 등록, 30 은 표시만; 서버가 대조)와 `pallet_format`(`bundled` 등)을 둔다. 42 cm 면은 180° 대칭이라 후보 요는 `recognition_range` 의 접근 방향 쪽 면으로 정규화해 낸다. C 등록본은 `parent_serial`(B 등록 일련번호)을 갖고, 개구 관통은 B 관측(1.5–2.0 m)이 입증하므로 parent B 후보의 근거(개구 확인 깊이)를 `recognition_proposal` 메타데이터로 싣는다(등록 칸 변화 없음), 정지 구간 ID 는 C 관측의 정지 구간이다. 서버는 C 등록 때 parent 가 아직 유효한 B 접근 전용 채택인지 대조한다. 정지 구간 판정과 ID 부여는 ⑩ 이 `real_loop` 안에서 맡는다(게이트 대상).
 - **D7(⑩ → P5b/⑥ 의 예산 함수).** `recognition_c` = `lateral_m`·`along_m`·`yaw_rad` 와 `n_cells`·`cells_hash`·`source`·`judged_at`(`s10a.yaml` 의 D7 기록). 횡·깊이 판정은 P5b 와 같은 `fork_trial`·오차 예산 함수 하나(`bundled_pallet_model.py` 의 `lateral`·`longitudinal`). B 오차는 D7 에 넣지 않는다. B → C 탐색 창(위치·요 반폭)은 ⑨ 설정 `config/real/recognition_bundled.yaml` 의 `c_search_half_m`·`c_search_half_deg` 이고 하드웨어 날 전에 고정한다.
-- **인식 집기 범위(⑧ 의 현장 목록 → ⑩).** `site.yaml` 픽업 항목의 `recognition_range`(중심 자세, 위치 폭, 요 폭, 접근 방향, 개정본, `entry_face: 42`). B 관측 정지 거리·C 정지 거리는 `recognition_bundled.yaml` 의 `b_observe_distance_m`(잠정 1.5)·`c_stop_distance_m`(잠정 0.8) — **렌즈에서 팔레트 앞면 중심까지 삽입 방향 거리**. ⑧ 의 C5 합집합 증거는 '범위 안 모든 자세 × (B 관측점 → C 정지점 → 삽입 종점)' 경로로 계산하고 두 거리 값이 바뀌면 개정본이 바뀐 것으로 본다. 차체 정지 자세는 장착 외참(`depth.yaml mount`)으로 낸다.
+- **인식 집기 범위(⑧ 의 현장 목록 → ⑩).** `site.yaml` 픽업 항목의 `recognition_range`(중심 자세, 위치 폭, 요 폭, 접근 방향, 개정본, `entry_face: 42`). B 관측 정지 거리·C 정지 거리는 `recognition_bundled.yaml` 의 `b_observe_distance_m`(잠정 **1.75** — 범위 반폭 0.15 m 와 출발 허용 0.10 m 를 더해도 실제 관측 거리가 행 0 의 B 판정 칸 1.50–2.00 m 안에 들게; 8판)·`c_stop_distance_m`(잠정 0.8) — **렌즈에서 팔레트 앞면 중심까지 삽입 방향 거리**. ⑧ 의 C5 합집합 증거는 '범위 안 모든 자세 × (B 관측점 → C 정지점 → 삽입 종점)' 경로로 계산하고 두 거리 값이 바뀌면 개정본이 바뀐 것으로 본다. 차체 정지 자세는 장착 외참(`depth.yaml mount`)으로 낸다.
 - **정지 구간(⑩).** 순수 모듈 `src/forklift_core/live/stop_window.py` 의 `StopWindowTracker`(`update(...)` → `stop_id` 또는 None, `covers(stop_id, t0, t1)`). `real_loop` 에는 틱의 update 한 줄과 후보 투입·등록 대조 호출만. ⑤ 의 '구간 안 연속 프레임 N 개' 호출은 같은 호스트 단조 시계.
 - **카메라 단일 소유(⑤ → ⑩).** ⑤ 의 소유자가 프레임(깊이 Z16 + `depth_scale`, 깊이 내부 파라미터, 색 원본·내부 파라미터·깊이→색 외부 변환, 호스트 단조 취득 구간 [t0, t1], 장치 시각·시간 영역, 프레임 번호, `camera_generation`, 동시 스트림 프로필 지문, emitter 상태, 장착 보정 세대)를 낸다. 실차-전체-파이프라인 합의(2026-12-03): 창 토큰 = (`camera_generation`, `frame_gen`), 후보 요청은 토큰을 싣고, `real_loop` 는 `ring.commit_if_valid(token, now, commit)` 으로 원자적으로 적용한다(대기열에 들어간 뒤 카메라를 잃으면 등록 거부). `depth.yaml` 의 `mount.record {serial, sha12}`, `FrameWindow.mount_record` = 그 sha12.
 
@@ -51,6 +51,8 @@
 - **다시 돌리는 때.** 적용 보정의 **값**이 마지막 재판정 때와 다를 때만 다시 돌리고(같은 값이면 앞 결과를 씀 — `processed` 응답이 적용됐다고 값이 늘 바뀌는 것은 아니다), 결과를 (후보 ID, 보정 값)으로 기억해 송신 관문에서는 계산 없이 대조한다. 재위치추정 세대(`reloc_key`)가 바뀌면 재판정이 아니라 폐기다(계획 0.2 의 '보정·세대 변경 시 폐기'를 이렇게 읽는다 — 실차-전체-파이프라인에 알림, 12 절).
 
 - **좌표(Codex 1 회차 P1-4).** 판정 함수의 앞면 중심·요는 장착 외참을 이미 적용한 `base_link` 좌표다. 작업자는 외참을 다시 적용하지 않는다. `range_base` 는 `recognition_range` 를 동결한 지도 보정·오도메트리로 `base_link` 에 옮긴 것. 결과 앞면은 동결한 오도메트리 자세로 **odom 좌표**에 한 번 옮겨 저장한다(지도 좌표는 등록 때 그때의 보정으로 낸다, 4.1).
+- **차체 원점(독립 검토 P1-2).** 판정 결과는 `base_link` 기준이고 `loop.odom_pose` 는 후륜축 기준이다(둘 사이 0.34 m, `dls08_measured` `rear_axle_x_m`). 관측 변환(`base_link` → odom)·`range_base`·`b_face_base`·C 창 중심은 모두 `base_from_rear(odom_pose, rear_offset)`(= `slam_odom_base()`, `real_run.py` 1232–1233)로 낸 **base 자세**를 쓰고, `end_odom_pose`·출발 기준 비교·`offset_at_face_m` 의 기준점은 **후륜축 자세**를 쓴다. 기록 칸마다 원점을 이름에 붙인다(`end_odom_rear`, `face_odom` 은 앞면 자체의 자세).
+- **B 관측 거리(독립 검토 P2-6).** `judge_b` 는 실제 렌즈–앞면 거리(삽입 방향)가 승인된 B 판정 칸의 거리 구간(행 0, 지금 1.50–2.00 m) 밖이면 후보를 내지 않는다(`b_distance_out`) — 그 밖에서는 개구 관통 근거가 없다.
 - 요: 판정의 삽입 요(카메라에서 팔레트 쪽)가 `recognition_range` 접근 방향과 90° 넘게 다르면 버린다(`face_direction`) — 요만 180° 뒤집으면 근거를 본 면과 들어갈 면이 달라진다.
 
 ### 3.4 적용
@@ -81,7 +83,7 @@
 
 ### 4.2 확인(범위)
 
-결속 키를 `(pallet_id, targets_revision, reloc_gen)` 에서 **`(pallet_id, targets_revision, reloc_gen, register_serial, scope)`** 로 넓힌다(`scope` = stage B 면 `approach`, C·A 면 `insert`). `OperatorStart.ok_for`·`_d5_key`·`_d5_refusal` 이 같은 튜플을 쓴다. `approach_only` 가 아닌 제출에 `approach` 확인을 쓰면 `operator_start:scope`. 확인 문구 셋째 줄은 B·C 에서 '팔레트 <번호> 가 화면의 후보 자리에 있고 …'(새 칸 없음).
+결속 키를 `(pallet_id, targets_revision, reloc_gen)` 에서 **`(pallet_id, targets_revision, reloc_gen, register_serial, scope)`** 로 넓힌다(`scope` = stage B 면 `approach`, C·A 면 `insert`). `OperatorStart.ok_for`·`_d5_key`·`_d5_refusal` 이 같은 튜플을 쓴다. `approach_only` 가 아닌 제출에 `approach` 확인을 쓰면 `operator_start:scope`. 확인 문구 셋째 줄은 B·C 에서 '팔레트 <번호> 가 화면의 후보 자리에 있고, B 관측부터 삽입이 끝날 때까지 팔레트·통로를 아무도 건드리지 않는다 …'(새 칸 없음; 독립 검토 P1-3 — 관측 뒤 팔레트가 밀려도 세대·일련번호·인계는 그대로라 소프트웨어로는 잡지 못한다. 시연 절차로 구역을 통제하고, 사람이 개입하면 운용자가 정지·취소하고 B 부터 한다).
 
 ### 4.3 인식 등록본의 유효성(Codex 1 회차 P1-3)
 
@@ -93,12 +95,12 @@
 4. `reloc_key`·`mount_record` 가 등록 때와 같음.
 5. **범위 단계 재판정**(B `range_stage`, C `range_check_c` — 3.3)의 결론이 등록 때와 같음(Codex 3 회차 P2-2·4 회차 P2-2) — 2 의 허용 안에서도 범위 경계의 `oversize`·투표·범위 안팎이 뒤집히면 무효.
 
-하나라도 어긋나면 그 관문의 거부(제출 `recognition_stale`, 준비·ARM·첫 프레임은 `cancelled / recognition_stale`)이고 운용자는 같은 후보로 다시 등록한다(후보가 odom 좌표라 새 보정으로 다시 낸 자세가 된다; 후보 기한·정지 구간이 살아 있을 때). 첫 구동 프레임 뒤에는 미션이 자기 SLAM hold 로 간다(`core.py` 562–568).
+하나라도 어긋나면 그 관문의 거부(제출 `recognition_stale`, 준비·ARM·첫 프레임은 `cancelled / recognition_stale`)이고 운용자는 같은 후보로 다시 등록한다(후보가 odom 좌표라 새 보정으로 다시 낸 자세가 된다; 후보 기한·정지 구간이 살아 있을 때). C 의 재등록은 4.5 의 'C 교체' 단계로 연다. 첫 구동 프레임 뒤에는 미션이 자기 SLAM hold 로 간다(`core.py` 562–568).
 
 ### 4.4 B 미션
 
 - **출발 기준(Codex 1 회차 P1-1).** 지금 실차는 테이프 출발점(`start_rear`, `START_TOL_M` 0.10 m·5°)을 제출(`real_loop.py` 2146)·준비(2272)·ARM 송신(3009)·첫 구동 프레임(3072)에서 본다. 이 넷이 **미션의 출발 기준**(`mission_start_rear`, 제출 동결 때 정함)을 쓰게 바꾼다: A → 테이프 출발점(지금 그대로), B → ⑧ 현장 목록의 **B 관측 자리** `recognition_range.b_observe_rear: {x_m, y_m, yaw_deg}`(현장 좌표, 후륜축, 바닥 테이프; `recognition_range` 안이라 같은 개정본·같은 C5 결속, 없으면 그 픽업의 B 제출 거부 `b_observe_missing` — 실차-전체-파이프라인 합의 2026-12-04), C → 내구 인계 기록의 인계 자세(4.5·5.3). 허용은 A·B 가 `START_TOL_M`·`START_TOL_RAD`, C 는 `D5_STILL_M`·`D5_STILL_RAD`(인계 뒤 움직이지 않았어야 함).
-- **계획(Codex 2 회차 P2-1·P1-4).** `approach_only` 는 **접근 단계만** 계획한다(새 작업 `plan_approach` — `plan_transport` 의 가상 삽입·인출 검사가 실패하면 주행할 접근까지 버리므로). 실차 설정의 `mission_stages == S10A_STAGES` 검사(`real_autonomy.py` 511)는 `approach_only` 미션에서 `("approach",)` 를 받게 한다. 미션 기하의 `approach_gap_m` 을 `gap_c = c_stop_distance_m − lens_to_fork_tip_m`(삽입 방향, 장착 외참과 차체 모형에서)로 바꿔 접근 끝에서 렌즈–앞면이 `c_stop_distance_m` 이 되고, 정렬 직선은 **제출 때의 실제 자리**에서 정한다: `d_now` = 지금 후륜축 자세에서 본 등록 앞면까지의 렌즈–앞면 거리(삽입 방향)일 때 `min(alignment_straight_m, d_now − c_stop_distance_m − 0.10 m)` — 공칭 B 자리(1.5 m)에서 0.8 m 직선 앞의 `prealign` 은 이미 0.10 m 뒤라 후진이 생기고, 범위 가까운 쪽(앞면이 0.15 m 가까워 1.35 m)에서는 고정 0.60 m 도 후진을 낳는다(Codex 3 회차 P2-1). 그 값이 `b_min_straight_m`(잠정 0.30 m)보다 짧으면 `b_too_close`. **B 경로는 전진만**: 채택한 접근에 후진 구간이 있으면 `b_reverse` 로 거부한다(마지막 방어). 전진 경로가 서는지는 ⑧ 의 승인 증거에 넣는다 — `recognition_range` 의 꼭짓점(위치·요 폭 끝)과 B 관측 자리 출발 허용 끝을 엮은 자세마다 `plan_approach` 가 위 직선으로 전진만의 접근을 내야 그 범위를 승인한다(C5 합집합 증거와 같은 묶음).
+- **계획(Codex 2 회차 P2-1·P1-4).** `approach_only` 는 **접근 단계만** 계획한다(새 작업 `plan_approach` — `plan_transport` 의 가상 삽입·인출 검사가 실패하면 주행할 접근까지 버리므로). 실차 설정의 `mission_stages == S10A_STAGES` 검사(`real_autonomy.py` 511)는 `approach_only` 미션에서 `("approach",)` 를 받게 한다. 미션 기하의 `approach_gap_m` 을 `gap_c = c_stop_distance_m − lens_to_fork_tip_m`(삽입 방향, 장착 외참과 차체 모형에서)로 바꿔 접근 끝에서 렌즈–앞면이 `c_stop_distance_m` 이 되고, 정렬 직선은 **제출 때의 실제 자리**에서 정한다: `d_now` = 지금 후륜축 자세에서 본 등록 앞면까지의 렌즈–앞면 거리(삽입 방향)일 때 `min(alignment_straight_m, d_now − c_stop_distance_m − 0.10 m)` — 실제 관측 거리는 공칭 1.75 m 에서 범위·출발 허용으로 1.50–2.00 m 사이이고(1 절), 가까운 끝 1.50 m 에서 0.8 m 직선 앞의 `prealign` 은 0.10 m 뒤라 후진이 생긴다(이때 0.60 m, Codex 3 회차 P2-1). 먼 끝 2.00 m 에서는 0.8 m 그대로다. 그 값이 `b_min_straight_m`(잠정 0.30 m)보다 짧으면 `b_too_close`. **B 경로는 전진만**: 채택한 접근에 후진 구간이 있으면 `b_reverse` 로 거부한다(마지막 방어). 전진 경로가 서는지는 ⑧ 의 승인 증거에 넣는다 — `recognition_range` 의 꼭짓점(위치·요 폭 끝)과 B 관측 자리 출발 허용 끝을 엮은 자세마다 `plan_approach` 가 위 직선으로 전진만의 접근을 내야 그 범위를 승인한다(C5 합집합 증거와 같은 묶음).
 - **포크 여유(Codex 1 회차 P1-5, 2 회차 P2-2).** B 앞면 추정에는 오차가 있고 여러 프레임에 공통인 편향은 탐색 창으로 막히지 않는다. 그래서 `approach_only` 에서는 ① 접근 끝 근처의 첫 프레임 대기·D5 우회 점유 예외(`core.py` 1563–1591)를 열지 않고 ② 도킹 직선의 '목표 팔레트 칸을 뺀 격자'(`real_assembly.py` 239–243 `docking_occupancy`)를 쓰지 않으며 ③ 목표 팔레트 장애물을 **승인된 `recognition_range` 의 모든 허용 자세에 놓인 팔레트 발자국의 합집합**으로 둔다(B 추정이 어떻게 틀려도 팔레트는 그 범위 안 — 범위 밖 후보는 등록 거부). 그 합집합에서 포크 끝까지 `stop_error_m + 0.05 m`(정지 오차는 행 12b, 잠정 0.05 m) 이상 떨어지지 않는 접근 끝이면 `b_fork_clearance` 로 거부한다(잠정 값: 범위 반폭 0.15 m 라 `gap_c` 약 0.4 m 에서 여유 약 0.25 m).
 - **C5.** 채택된 계획의 `approach` 경로 자세만 ⑧ 의 `recognition_range` 합집합 통로에 대조한다. 사례 A 대조(`real_run.py` `_case_a_started`, `real_case_a.path_refusal`)는 인식 미션에 쓰지 않는다.
 - 확인 소비: `scope == approach` 확인만.
@@ -112,6 +114,7 @@
 - **인계 완료 = P4 내구 기록 쓰기 성공**(Codex 3 회차 P2-3; 계획 3.8 합의 1e6bd335). 위 조건이 모두 참인 첫 틱에 인계 기록을 P4 복구 기록의 출발 상태 표 `b_handoff` 행으로 복구 기록과 같은 잠금·쓰기 방법으로 쓰고, 쓰기가 성공해야 인계가 있다(메모리에만 있는 인계는 없음; 쓰기 실패는 `handoff_write_failed` → B 부터). C 의 관측 시작·등록(5.1)과 네 출발 관문(제출·준비·ARM·첫 구동 프레임)은 **그 내구 기록에서만** 출발 기준을 읽는다. 대조는 단계마다 다르다(Codex 4 회차 P2-1):
   - 공통: 기록의 `pallet_id` 가 대상 팔레트, `reloc_key` = 지금.
   - **C 등록 전**(관측 시작·C 등록 대조): targets 의 그 팔레트 등록본이 B 이고 그 `register_serial` = 기록의 `b_register_serial`, 기록 뒤 다른 등록·미션 없음.
+  - **C 교체**(독립 검토 P2-5): 현재 등록본이 C 이고 `parent_serial` = 기록의 `b_register_serial` 이며 그 C 를 소비한 미션이 **첫 구동 프레임을 보내지 않고** 끝났거나(준비·ARM 에서 `recognition_stale` 등) 아직 제출 전이면, 같은 인계 아래 새 C 등록으로 바꿀 수 있다(새 `register_serial`, 같은 `parent_serial`). 첫 구동 프레임을 보낸 C 미션 뒤에는 교체 없음 → B 부터.
   - **C 등록 뒤 제출 전**(확인·제출): 현재 등록본이 C 이고 `parent_serial` = 기록의 `b_register_serial`, C 등록 뒤 다른 등록·미션 없음. C 등록은 targets 의 B 자세를 덮으므로(`targets.py` 86–92) B 증거(B 후보 기록·`b_face_base`)는 인계 기록과 C 등록본의 `recognition_proposal` 에 남긴다.
   - **제출 뒤**(준비·ARM·첫 구동): 제출 동결 때 기록한 미션 ID 가 그 C `register_serial` 을 소비한 미션이고 지금 미션이 그것.
   재기동 뒤 기록이 없거나 하나라도 어긋나면 `parent_invalid` → B 부터(실차-전체-파이프라인 합의 2026-12-04). A 전환(7 절)·현장 복구는 그 행을 지운다.
@@ -135,9 +138,10 @@
 - 새 확인(`scope: insert`, C `register_serial`).
 - 출발 기준 = 내구 인계 기록의 `end_odom_pose` 를 지금 보정으로 지도에 옮긴 자세, 허용 `D5_STILL`(4.4) — 네 관문 모두 그 기록을 다시 읽는다(4.5).
 - 제출은 기존 known-pallet 미션. 계획기는 지금 자리(렌즈 0.8 m)에서 접근 끝까지를 계획한다. 접근 끝(포크 끝 앞 0.10 m, 렌즈 약 0.45 m)까지 남은 거리가 정렬 직선(0.8 m)보다 짧으므로 **C 미션은 대개 후진(사례 C: 물러섰다 진입)을 포함한다** — 정렬 직선이 C 의 횡 보정(≤ 탐색 창)을 흡수하는 자리다. 그래서 C 는 `C_reverse` 승인이 사실상 필요하다(6 절).
+- **SLAM hold 거리(독립 검토 P1-1).** 미션의 hold 는 접근 단계 시작에서 잡혀 인출까지 가고, 후진을 포함한 누적 이동이 `HOLD_MAX_M`(1.5 m, `real_autonomy.py` 582; `slam_pose.py` 318–327)를 넘으면 위치를 쓰지 않는다. 렌즈 0.8 m 자리에서 0.8 m 정렬 직선이면 후진 0.45 + 전진 0.80 + 포크 앞 0.10 + 삽입 0.18 = 1.53 m 로 삽입 끝 전에 넘는다. 그래서 C 정렬 직선은 `c_alignment_straight_m`(잠정 0.50 m — 후진 0.15 + 0.50 + 0.10 + 0.18 = 0.93 m)로 따로 두고, B·C 모두 채택 전에 **계획 경로의 hold 시작부터 삽입 끝(B 는 접근 끝)까지 누적 길이(후진 포함) + `hold_margin_m`(잠정 0.20 m) ≤ `HOLD_MAX_M`** 이 아니면 `hold_budget` 으로 거부한다. ⑧ 의 C5 승인 증거에도 같은 누적 길이를 넣는다.
 - 오차 예산: C 등록 때와 채택 전에 P5b 의 `fork_trial`(`tools/bundled_pallet_model.py`)을 부른다(A 의 배치 허용 항과 따로). 인식 등록본에서는 배치 항 자리에 인식 오차를 넣는다: `place_along_m = recognition_c.along_m + registration_drift.along_m`, `place_yaw_deg = recognition_c.yaw + registration_drift.yaw`(도), 그리고 함수가 돌려준 `place_lateral_tol_m` 이 `recognition_c.lateral_m + registration_drift.lateral_m` 이상이어야 한다. `longitudinal.feasible`·`budget.feasible` 이 참이 아니거나(`None` 포함) 횡이 모자라면 `d7_budget` 거부(Codex 3 회차 P1).
-- **포크 끼워 보기 시험(Codex 4 회차 P1).** 위 계산이 통과해도 그 팔레트의 P5b 포크 시험(`fork_trial.py` `FitResult`)이 `ready` 가 아니면(`depth_short`·`fork_changed`·`lift_height`·`m_eff_negative` 등 — 예: 두 날의 최대 도달 204 mm 가 실측 사용 깊이 200 mm 를 넘음) 실제로는 들어가지 못한다. 그래서 C 등록·채택·최종 삽입 송신 모두 P5b 의 같은 관문 함수 `lateral_fits(result, offset_m, yaw_deg, budget_m)` 를 부른다: `yaw_deg` = **차체 요 항** + `recognition_c.yaw + registration_drift.yaw`(팔레트 자세의 불확실성만으로는 깊이를 따라 커지는 차체 요 오차가 빠진다 — 깊이 선 220 mm 에서 1° 가 3.8 mm, Codex 5 회차 P1), `budget_m` 에 `recognition_c.lateral_m + registration_drift.lateral_m` 을 기존 횡 오차 항과 더해 넣고(오차 기준은 P5b 와 같이 `error_reference: fork_tip` — 행 12b 의 외부 실측은 날 끝 평면의 전체 값이라 SLAM 항을 다시 더하지 않는다; 인식·드리프트 항만 더한다. 오프셋·예산은 팔레트 앞면 평면의 날 값, 후륜축 자세는 `offset_at_face_m` 으로 옮김; 차체 요는 `yaw_deg` 에서만 세고 예산의 heading 항으로 다시 세지 않는다), 거짓(`ready` 아님 포함)이면 `fork_trial_not_ready`/`d7_budget`. 차체 요 항은 등록·채택 때 접근 끝 추종기의 요 허용(`yaw_tolerance_rad` 0.02 rad ≈ 1.15°, `core.py` 4275–4281)이고, 최종 삽입 송신 때는 **등록 앞면에 대한 실측 상대 요의 절댓값**이며 `offset_m` 도 실측 후륜축 자세를 `offset_at_face_m` 으로 앞면 평면에 옮긴 값이다. 삽입 송신 쪽은 P5b 가 A 에 거는 같은 자리에 인식 등록본의 값으로 건다.
-- **깊이 판정의 요 상한을 삽입 내내 지킨다(Codex 6 회차 P1).** `FitResult` 의 두 날 최대 도달(`max_reach_m(target, *, along_error_m, yaw_max_deg, blades, lateral_offset_m)` — 바깥 날 모서리가 요로 더 들어가고, 관문이 통과시키는 횡 편차 `lateral_offset_m`(필수)도 요를 거쳐 깊이로 들어감; P5b API, feat/p8a2b-fork-trial 30bd3c31 기준)은 만들 때의 요 상한 `yaw_max_deg` = 차체 요 상한(추종기 요 허용 0.02 rad) + 인식·드리프트 요로 계산한다. 송신 때 실측 요가 그보다 크면 횡 검사가 통과해도 실측 사용 깊이를 넘을 수 있다(198 mm·바깥 모서리 120 mm·2° 에서 차체 0.02 → 0.04 rad 면 204.6 → 207.0 mm, 사용 깊이 205 mm). 그래서 삽입 송신과 **삽입 단계의 매 구동 프레임**에서 등록 앞면에 대한 실측 상대 요의 절댓값이 그 차체 요 상한 안인지 보고, 넘으면 그 프레임을 보내지 않고 삽입을 멈춘다(`insert_yaw_bound`, 미션 취소 → 운용자). 더 큰 요는 허용하지 않는다(그 요로 깊이를 다시 판정하는 길은 12 월 밖). 인식 등록본에는 사례 A 의 `placement_refusal`(승인 배치 대비 0.10 m/5°)을 쓰지 않는다.
+- **포크 끼워 보기 시험(Codex 4 회차 P1).** 위 계산이 통과해도 그 팔레트의 P5b 포크 시험(`fork_trial.py` `FitResult`)이 `ready` 가 아니면(`depth_short`·`fork_changed`·`lift_height`·`m_eff_negative` 등 — 예: 두 날의 최대 도달 204 mm 가 실측 사용 깊이 200 mm 를 넘음) 실제로는 들어가지 못한다. 그래서 C 등록·채택·최종 삽입 송신 모두 P5b 의 같은 관문 함수 `lateral_fits(result, offset_m, yaw_deg, budget_m)` 를 부른다: `yaw_deg` = **차체 요 항** + `recognition_c.yaw + registration_drift.yaw`(팔레트 자세의 불확실성만으로는 깊이를 따라 커지는 차체 요 오차가 빠진다 — 깊이 선 220 mm 에서 1° 가 3.8 mm, Codex 5 회차 P1), `budget_m` 에 `recognition_c.lateral_m + registration_drift.lateral_m` 을 기존 횡 오차 항과 더해 넣고(오차 기준은 P5b 와 같이 `error_reference: fork_tip` — 행 12b 의 외부 실측은 날 끝 평면의 전체 값이라 SLAM 항을 다시 더하지 않는다; 인식·드리프트 항만 더한다. 오프셋·예산은 팔레트 앞면 평면의 날 값, 후륜축 자세는 `offset_at_face_m` 으로 옮김; 차체 요는 `yaw_deg` 에서만 세고 예산의 heading 항으로 다시 세지 않는다), 거짓(`ready` 아님 포함)이면 `fork_trial_not_ready`/`d7_budget`. 차체 요 항은 등록·채택 때 접근 끝 추종기의 요 허용(`yaw_tolerance_rad` 0.02 rad ≈ 1.15°, `core.py` 4275–4281)이고, 최종 삽입 송신 때는 **등록 앞면에 대한 실측 상대 요의 절댓값**이다. `offset_m` 은 실측 후륜축 자세의 앞면 좌표 횡 편차를 `offset_at_face_m(offset, yaw_deg=부호 있는 실측 상대 요, reference_to_face_m)` 로 앞면 평면에 옮긴 값이다 — 투영에는 **부호 있는** 요를 쓰고(절댓값을 넘기면 −21 mm·−1°·1.20 m 의 −41.9 mm 가 −0.1 mm 로 상쇄돼 통과함, 독립 검토 P1-4), `lateral_fits` 의 `yaw_deg` 에만 크기 + 불확실성을 쓴다. 삽입 송신 쪽은 P5b 가 A 에 거는 같은 자리에 인식 등록본의 값으로 건다.
+- **깊이 판정의 요 상한을 삽입 내내 지킨다(Codex 6 회차 P1).** `FitResult` 의 두 날 최대 도달(`max_reach_m(target, *, along_error_m, yaw_max_deg, blades, lateral_offset_m)` — 바깥 날 모서리가 요로 더 들어가고, 관문이 통과시키는 횡 편차 `lateral_offset_m`(필수)도 요를 거쳐 깊이로 들어감 — 여기에 **자기 앞면 평면 오프셋 + 아직 열린 횡 오차 예산(인식·드리프트 포함), 또는 승인된 횡 상한 전체**를 넘긴다; P5b API, feat/p8a2b-fork-trial 8d89a1e8 기준. 모형 도구의 예산에는 오차를 잰 점에서 앞면 평면까지 요가 옮기는 횡 `to_face_m` 항이 있고 횡 상한은 시험 `m_eff` 가 있으면 그것이다)은 만들 때의 요 상한 `yaw_max_deg` = 차체 요 상한(추종기 요 허용 0.02 rad) + 인식·드리프트 요로 계산한다. 송신 때 실측 요가 그보다 크면 횡 검사가 통과해도 실측 사용 깊이를 넘을 수 있다(198 mm·바깥 모서리 120 mm·2° 에서 차체 0.02 → 0.04 rad 면 204.6 → 207.0 mm, 사용 깊이 205 mm). 그래서 삽입 송신과 **삽입 단계의 매 구동 프레임**에서 등록 앞면에 대한 실측 상대 요의 절댓값이 그 차체 요 상한 안인지 보고, 넘으면 그 프레임을 보내지 않고 삽입을 멈춘다(`insert_yaw_bound`, 미션 취소 → 운용자). 더 큰 요는 허용하지 않는다(그 요로 깊이를 다시 판정하는 길은 12 월 밖). 인식 등록본에는 사례 A 의 `placement_refusal`(승인 배치 대비 0.10 m/5°)을 쓰지 않는다.
 - C5: `approach`·`insert` 경로 자세를 `recognition_range` 합집합 통로에 대조한다. 후진이 있으면 그 방향의 승인(6 절)도 있어야 한다(`case_reverse_not_approved`).
 - 삽입 끝은 기존 `_real_insert_end` 그대로.
 
@@ -162,6 +166,10 @@ B 가 후보를 못 내거나(`no_candidate`·`b_unresolved`), C 가 `c_unresolv
 | 인계 기록 쓰기 실패 / 재기동 뒤 기록 없음·불일치 | `handoff_write_failed` / `parent_invalid` → B 부터 |
 | C 의 인식 오차 + 등록 드리프트가 삽입 예산을 넘음 / 포크 시험이 `ready` 아님 | `d7_budget` / `fork_trial_not_ready` → A |
 | 삽입 중 실측 요가 깊이 판정의 차체 요 상한을 넘음 | `insert_yaw_bound`, 프레임 안 보냄·미션 취소 |
+| 계획 경로의 hold 누적 길이 + 여유가 1.5 m 를 넘음 | `hold_budget` |
+| B 실제 관측 거리가 B 판정 칸 밖 | `b_distance_out`(후보 없음) |
+| C 미션이 첫 구동 전에 `recognition_stale` 로 끝남 | 같은 인계 아래 C 교체(새 C 등록) |
+| 관측 뒤 사람이 팔레트·통로를 건드림 | 운용자 정지·취소 → B 부터(소프트웨어 검출 없음) |
 | 후보 기한 지남 | `candidate_expired` |
 | B 미션 취소·일시정지·실패 | 인계 없음 → C 불가, B 부터 |
 | 인계 뒤 차가 조금이라도 움직임 | `parent_moved` → B 부터 |
@@ -171,7 +179,7 @@ B 가 후보를 못 내거나(`no_candidate`·`b_unresolved`), C 가 `c_unresolv
 
 - 단위 `test_stop_window.py`: 구간 열림·닫힘, 재위치추정으로 닫힘, `covers` 는 열린 구간만, 경계 시각.
 - 단위 `test_recognition_worker.py`: N 개가 모일 때까지 상한 갱신, 모인 틱에 동결(뒤의 보정·자세 변화를 안 씀), 적용 대조 각각 폐기, 외참 한 번만(이중 적용 회귀), 앞면 → 팔레트 중심(깊이/2), `face_direction`, 범위 밖 후보 표시만, 범위 단계 분리(경계 `oversize` 가 5 mm 보정 변화로 범위 안에 들면 `range_changed`), 운용 경로에 참 자세 없음(서명), `judge_b`·`judge_c` 가 재판정 도구와 같은 함수.
-- `real_loop` 리그(`tests/unit/live/real_loop_rig.py`): B 등록 거부 표 전부, arbiter 의 두 입력 형태, 확인 범위(`approach` 확인으로 삽입 제출 거부), 4.3 의 다섯 관문 각각(보정 변경을 등록 뒤 다음 틱에 넣어 준비·ARM·첫 프레임에서 거부; 평행이동 0·회전 0.4° 보정이 3 m 팔레트에서 거부됨; 깊이 공백만 있는 토큰 무효), 출발 기준 셋(A 테이프·B 관측 자리·C 인계 자세 — 네 관문 모두), `approach_only` 에서 D5 예외·도킹 격자 없음·키운 장애물, `approach_stopped` 정상 종료 → 래치 → DISARM 확인 전에는 인계 없음 → 해제 → 인계 기록 → `rearm` 뒤 C, B 접근만 계획(`plan_approach`)·실제 자리에서 정한 정렬 직선(1.35 m 자리에서 후진 없음)·`b_too_close`·후진 거부·합집합 장애물 여유, 인계 기록 쓰기 실패 시 인계 없음·네 관문이 내구 기록만 읽음(메모리 값을 바꿔도 결과 같음)·일련번호 불일치 거부, `fork_trial` 성분별 드리프트(깊이 9 mm 로 하한 밑 → `d7_budget`), 포크 시험 `depth_short` 면 횡·깊이가 통과해도 `fork_trial_not_ready`(등록·채택·삽입 송신), 삽입 송신의 요 = 실측 상대 요 + 인식·드리프트 요(깊이 선 220 mm·여유 10 mm·요 상한 2° 에서 차체 1° 가 더해지면 거부), 삽입 중 실측 요가 0.02 → 0.04 rad 로 커지면 횡이 통과해도 `insert_yaw_bound` 로 멈춤, 인계 대조 단계 셋(C 등록 전 B 일련번호, 뒤 C 의 parent, 제출 뒤 미션 ID), 틱이 P4 잠금을 잡지 않음(ARM·첫 프레임은 `send_guard` 의 `rec`, `busy` 면 송신 없음), C 는 투표 재실행 없이 고른 앞면만 범위 재검사, 같은 보정 값이면 재판정 안 함, 인계 조건(움직임·유예 안 재정지·재위치추정), C 등록 → 삽입 미션, A 전환 무효화, 기존 A 경로 회귀 없음.
+- `real_loop` 리그(`tests/unit/live/real_loop_rig.py`): B 등록 거부 표 전부, arbiter 의 두 입력 형태, 확인 범위(`approach` 확인으로 삽입 제출 거부), 4.3 의 다섯 관문 각각(보정 변경을 등록 뒤 다음 틱에 넣어 준비·ARM·첫 프레임에서 거부; 평행이동 0·회전 0.4° 보정이 3 m 팔레트에서 거부됨; 깊이 공백만 있는 토큰 무효), 출발 기준 셋(A 테이프·B 관측 자리·C 인계 자세 — 네 관문 모두), `approach_only` 에서 D5 예외·도킹 격자 없음·키운 장애물, `approach_stopped` 정상 종료 → 래치 → DISARM 확인 전에는 인계 없음 → 해제 → 인계 기록 → `rearm` 뒤 C, B 접근만 계획(`plan_approach`)·실제 자리에서 정한 정렬 직선(1.35 m 자리에서 후진 없음)·`b_too_close`·후진 거부·합집합 장애물 여유, 인계 기록 쓰기 실패 시 인계 없음·네 관문이 내구 기록만 읽음(메모리 값을 바꿔도 결과 같음)·일련번호 불일치 거부, `fork_trial` 성분별 드리프트(깊이 9 mm 로 하한 밑 → `d7_budget`), 포크 시험 `depth_short` 면 횡·깊이가 통과해도 `fork_trial_not_ready`(등록·채택·삽입 송신), 삽입 송신의 요 = 실측 상대 요 + 인식·드리프트 요(깊이 선 220 mm·여유 10 mm·요 상한 2° 에서 차체 1° 가 더해지면 거부), 삽입 중 실측 요가 0.02 → 0.04 rad 로 커지면 횡이 통과해도 `insert_yaw_bound` 로 멈춤, 원점 혼동 회귀(base 와 후륜축을 섞으면 앞면이 0.34 m 어긋남 — 관측·`b_face_base`·C 창 중심은 base, 출발 비교는 후륜축), 앞면 투영에 부호 있는 요(−21 mm·−1°·1.20 m → −41.9 mm), `hold_budget`(0.8 m 직선 C 경로 1.53 m 거부, 0.5 m 직선 통과), `b_distance_out`(1.25 m), C 교체(첫 구동 전 `recognition_stale` 뒤 새 C 등록 허용, 첫 구동 뒤 거부), 인계 대조 단계 셋(C 등록 전 B 일련번호, 뒤 C 의 parent, 제출 뒤 미션 ID), 틱이 P4 잠금을 잡지 않음(ARM·첫 프레임은 `send_guard` 의 `rec`, `busy` 면 송신 없음), C 는 투표 재실행 없이 고른 앞면만 범위 재검사, 같은 보정 값이면 재판정 안 함, 인계 조건(움직임·유예 안 재정지·재위치추정), C 등록 → 삽입 미션, A 전환 무효화, 기존 A 경로 회귀 없음.
 - 재생 게이트(러너·임무 코어 변경이므로 필수 — `_span_*` 를 D5 조건과 무관하게 돌리는 변경도 러너 동작 변경, 실차-전체-파이프라인 합의), 운영 HIL(B 접근 전용 확인으로 접근이 열리고, C 등록본 확인 전에는 삽입이 거부됨), Isaac live smoke(조립 변경 — GPU 는 총괄에 먼저 물음).
 
 ## 10. PR 나눔
@@ -182,6 +190,7 @@ B 가 후보를 못 내거나(`no_candidate`·`b_unresolved`), C 가 `c_unresolv
 ## 11. 남는 위험
 
 - 인계 뒤 운용자가 차를 건드리면 B 부터 다시 해야 한다(시간 비용, 안전 쪽).
+- **관측 뒤 팔레트가 밀리는 것은 소프트웨어가 보지 못한다**(독립 검토 P1-3): D5 우회는 등록 영역 안 변화를 검사하지 않고, 관측·인계·등록의 결속은 차·지도·카메라의 변화만 본다. B 관측부터 삽입 끝까지 구역 통제(확인 문구)와 운용자 정지·취소에 기댄다. 삽입 중 추적(7e-2b)은 12 월 밖.
 - C 미션은 렌즈 0.8 m 자리에서 시작해 정렬 직선이 짧다. 계획기가 후진을 고르면 시간이 늘고 그 방향 승인과 C5 통로가 필요하다.
 - B 접근의 포크 여유는 잠정 오차(탐색 창, 정지 오차 0.05 m)에 기댄다 — 행 12b 의 실측 정지 오차가 오면 다시 본다.
 - 후보 표시는 기존 지도 위 겹침뿐이다. 후보가 둘 이상이면 ID 로 고른다.
@@ -194,6 +203,7 @@ B 가 후보를 못 내거나(`no_candidate`·`b_unresolved`), C 가 `c_unresolv
 - `recognition_range` 승인 증거에 '꼭짓점 × 출발 허용 끝에서 전진만의 접근'을 넣는 것 — ⑧.
 - 계획 0.2 '계산 중 보정 변경 시 폐기'를 '재위치추정 세대 변경 시 폐기, 같은 세대 안 보정 값 변화는 범위 재판정'으로 읽는 것 — 실차-전체-파이프라인(계획 문장).
 - 인식 등록본의 값을 P5b `lateral_fits` 의 삽입 송신 관문에 거는 자리 — P5b/⑥.
+- `b_observe_distance_m` 잠정 1.5 → 1.75(범위 반폭 + 출발 허용이 B 판정 칸 1.50–2.00 m 안), C5 승인 증거에 hold 누적 길이 — ⑧.
 - ⑤b 고리 조회가 `now` 를 받아 공백·상실까지 판정하는 호출(`ring.token_valid(token, now)`) — ⑤b.
 - 승인 기록의 `recognition` 항 번호와 `approved_cases` 값 — 총괄(D2)·⑧.
 - `StopWindowTracker.update` 서명 변경(1 절 ①) — ⑥·⑧ 에 알림.
@@ -236,3 +246,9 @@ B 가 후보를 못 내거나(`no_candidate`·`b_unresolved`), C 가 `c_unresolv
 | Codex 6 회차(같은 스레드) | 횡 P1 해소, 새 P2 없음 | — |
 | | P1 삽입 중 요가 커지면 `FitResult` 의 최대 도달이 낡음(204.6 → 207.0 mm > 205) | 5.3 최대 도달의 요 상한을 삽입 송신·삽입 매 프레임에서 실측 요로 지킴, 넘으면 `insert_yaw_bound` |
 | Codex 7 회차(같은 스레드) | **새 P1/P2 없음 — 수렴**(취소는 기존 정지 경로, 포크가 들어간 뒤면 `recovery_required` 유지 확인) | — |
+| 새 스레드 독립 검토(적히지 않은 전제, de59fe78) | P1-1 C 명목 경로가 hold 1.5 m 를 넘음(1.53 m) | 5.3 C 정렬 직선 0.50 m, B·C `hold_budget`, C5 증거 |
+| | P1-2 판정(base_link)과 오도메트리(후륜축) 원점이 섞이면 0.34 m 어긋남 | 3.3 원점 규약, 시험 |
+| | P1-3 관측 뒤 팔레트가 밀려도 결속이 그대로 | 4.2 확인 문구·시연 절차, 11 절 남는 위험(소프트웨어 검출은 12 월 밖) |
+| | P1-4 앞면 투영에 절댓값 요를 쓰면 편차가 상쇄; `max_reach_m` 의 횡 편차 | 5.3 부호 있는 요로 투영(횡 편차는 a943cf10 에서 반영) |
+| | P2-5 C 가 한 번 등록되면 재등록 경로가 막힘 | 4.5 'C 교체' 단계 |
+| | P2-6 B 실제 관측 거리가 1.25 m 까지 내려가 B 판정 칸 밖 | 1 절 B 거리 1.75 m, 3.3 `b_distance_out` |
