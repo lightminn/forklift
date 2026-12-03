@@ -23,6 +23,12 @@ def measured(**over) -> dict:
     m["mass_kg"] = {"value": 0.9, "source": src}
     m["face_42"]["leg_width_mid_cm"] = {"value": 4.6, "source": src}
     m["face_42"]["leg_setback_cm"] = {"value": [1.2, 1.5, 1.1], "source": src}
+    # caliper sections of the two 42-face pockets along the depth (cm from the face, lateral bounds from the centre
+    # line, + left): the front one as the face gap (widest leg 4.6), narrower 2 mm on the right at 15 cm
+    m["pocket_sections"] = {"value": {"face_42": [
+        {"depth_cm": 0.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]},
+        {"depth_cm": 15.0, "left_cm": [2.3, 16.7], "right_cm": [-16.5, -2.3]},
+        {"depth_cm": 28.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]}], "face_30": None}, "source": src}
     for key, value in over.items():
         m[key] = {"value": value, "source": src}
     return m
@@ -78,8 +84,10 @@ def test_entry_on_the_30_face_uses_the_42_depth():
 
 
 def test_per_side_clearance_takes_the_widest_measured_leg():
-    # 42 face: gap 190 - 46 (mid-height 4.6 is the widest) = 144 mm; (144 - 55) / 2 = 44.5 mm
-    out = B.build(measured())
+    # 42 face: gap 190 - 46 (mid-height 4.6 is the widest) = 144 mm; (144 - 55) / 2 = 44.5 mm (face only, no sections)
+    m = measured()
+    m["pocket_sections"] = {"value": None, "source": None}
+    out = B.build(m)
     assert out["lateral"]["opening_gap_m"] == pytest.approx(0.144)
     assert out["lateral"]["clearance_per_side_m"] == pytest.approx(0.0445)
     # template: widest is the 4.5 cm top width -> (145 - 55) / 2 = 45 mm
@@ -108,10 +116,10 @@ def test_vertical_fit_under_the_deck():
 def test_budget_gives_the_placement_tolerance_left_after_the_measured_errors():
     errors = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.010, "heading_deg": 1.0}
     budget = B.build(measured(), errors=errors, place_yaw_deg=2.0)["budget"]
-    # 44.5 - 10 - 10 - 180 tan 1deg (3.142) - 180 tan 2deg (6.286) = 15.07 mm
-    assert budget["place_lateral_tol_m"] == pytest.approx(0.0445 - 0.020 - 0.18 * math.tan(math.radians(1.0))
+    # 42.5 (the right pocket's 15 cm section) - 10 - 10 - 180 tan 1deg (3.142) - 180 tan 2deg (6.286) = 13.07 mm
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.0425 - 0.020 - 0.18 * math.tan(math.radians(1.0))
                                                           - 0.18 * math.tan(math.radians(2.0)), abs=1e-9)
-    assert budget["place_lateral_tol_m"] == pytest.approx(0.01507, abs=5e-5)
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.01307, abs=5e-5)
     assert budget["place_yaw_tol_deg"] == 2.0
     assert budget["current"] == {"place_tol_m": 0.10, "place_tol_deg": 5.0, "corridor_half_m": 0.10}
     assert budget["feasible"] is True
@@ -165,13 +173,18 @@ def test_spec_file_carries_provenance(tmp_path):
 
 def test_template_asks_for_the_side_face_shape():
     assert template()["side_faces"] == {"value": None, "source": None}
+    assert template()["pocket_sections"] == {"value": None, "source": None}
+
+
+OPEN4 = {"face_42_a": "open", "face_42_b": "open", "face_30_a": "open", "face_30_b": "open"}
 
 
 def test_structure_check_does_not_apply_on_the_real_truck_today():
     s = B.build(template())["structure"]
     assert s["applies_on_real"] is False
     assert s["shape_supported"] is False
-    assert s["side_face"] == "30"  # entering the 42 face, the 30 cm faces are the sides
+    assert s["side_faces"] == ["face_30_a", "face_30_b"]  # entering a 42 face, the two 30 cm faces are the sides
+    assert s["scope"] == "bins_only"  # the real reading also needs open gaps, a unique arrangement and height marks
 
 
 def test_structure_precheck_on_the_30_face_legs_cannot_guarantee_three_solid_bins():
@@ -183,59 +196,125 @@ def test_structure_precheck_on_the_30_face_legs_cannot_guarantee_three_solid_bin
     assert "rows_unresolvable_worst_case" in s["risks"]
 
 
-def test_a_closed_side_face_reads_closed_face():
-    m = measured(side_faces={"face_30": "closed", "face_42": "open"})
-    assert B.build(m)["structure"]["verdict"] == "closed_face"
+@pytest.mark.parametrize(("width", "bins"), [(0.030, 2), (0.0399999, 2), (0.040, 3), (0.045, 3), (0.035, 2),
+                                             (0.0095, 0), (0.010, 0), (0.0100001, 0), (0.0200001, 1)])
+def test_whole_bins_is_the_exact_worst_case(width, bins):
+    assert B.min_whole_bins(width) == bins
+
+
+def test_one_closed_side_face_reads_closed_face():
+    m = measured(side_faces={**OPEN4, "face_30_b": "closed"})
+    s = B.build(m)["structure"]
+    assert s["verdict"] == "closed_face" and s["closed"] == ["face_30_b"]
+    assert B.build(m, entry_face="30")["structure"]["verdict"] != "closed_face"  # then the 42 faces are the sides
 
 
 def test_open_side_faces_with_wide_legs_pass_the_geometric_precheck():
-    m = measured(side_faces={"face_30": "open", "face_42": "open"})
-    s = B.build(m, entry_face="30")["structure"]  # entering the 30 face: the 42 face (legs 4.0-4.6 cm) is the side
-    assert s["side_face"] == "42"
+    m = measured(side_faces=OPEN4)
+    s = B.build(m, entry_face="30")["structure"]  # entering the 30 face: the 42 faces (legs 4.0-4.6 cm) are the sides
+    assert s["side_faces"] == ["face_42_a", "face_42_b"]
     assert s["min_whole_bins"] == 3
-    assert s["verdict"] == "geometry_ok"
-    s42 = B.build(m)["structure"]
-    assert s42["verdict"] == "rows_unresolvable_worst_case"
+    assert s["verdict"] == "bins_ok"
+    assert B.build(m)["structure"]["verdict"] == "rows_unresolvable_worst_case"
 
 
-def test_side_face_values_are_checked():
+@pytest.mark.parametrize("bad", [{"face_30": "open", "face_42": "open"}, {**OPEN4, "face_30_a": "half"}])
+def test_side_face_values_are_checked(bad):
     with pytest.raises(ValueError, match="side_faces"):
-        B.build(measured(side_faces={"face_30": "half"}))
+        B.build(measured(side_faces=bad))
+
+
+SECTIONS_BLADES = [(0.095, 0.055), (-0.095, 0.055)]
 
 
 def test_measured_blades_use_the_smaller_clearance_of_the_two():
-    # openings centred at +-0.095 m, gap 0.144 m (widest leg 4.6 cm): left [0.023, 0.167], right [-0.167, -0.023]
-    lat = B.build(measured(), blades=[(0.097, 0.055), (-0.094, 0.058)])["lateral"]
+    # face-only (no sections): openings centred at +-0.095 m, gap 0.144 m: left [0.023, 0.167], right [-0.167, -0.023]
+    m = measured()
+    m["pocket_sections"] = {"value": None, "source": None}
+    lat = B.build(m, blades=[(0.097, 0.055), (-0.094, 0.058)])["lateral"]
     # left blade [0.0695, 0.1245] -> 0.0465 inboard / 0.0425 outboard
     # right blade [-0.123, -0.065] -> 0.044 outboard / 0.042 inboard
     assert lat["per_blade_m"] == [pytest.approx([0.0465, 0.0425]), pytest.approx([0.044, 0.042])]
     assert lat["clearance_per_side_m"] == pytest.approx(0.042)
-    assert lat["blades_provenance"] == "measured"
+    assert lat["blades_provenance"] == "measured" and lat["sections"] == "face_only"
+
+
+def test_a_pocket_narrowing_inside_the_depth_sets_the_clearance():
+    # the right pocket is 2 mm narrower at 15 cm: reached at insertion 0.18 m, so the right blade's outboard side
+    # (-0.1225 against -0.165) has 0.0425, not the face's 0.0445
+    lat = B.build(measured(), blades=SECTIONS_BLADES)["lateral"]
+    assert lat["sections"] == "measured"
+    assert lat["clearance_per_side_m"] == pytest.approx(0.0425)
+    assert lat["limiting"] == {"blade": "right", "side": "-y", "depth_m": pytest.approx(0.15)}
+
+
+def test_sections_beyond_the_reach_do_not_count():
+    m = measured()
+    m["pocket_sections"]["value"]["face_42"][2]["right_cm"] = [-12.0, -2.3]  # very narrow at 28 cm
+    lat = B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.02})["lateral"]
+    assert lat["reach_m"] == pytest.approx(0.20)  # insertion 0.18 + stop error 0.02
+    assert lat["clearance_per_side_m"] == pytest.approx(0.0425)
 
 
 def test_without_measured_blades_the_symmetric_spacing_is_assumed_and_labelled():
     lat = B.build(measured())["lateral"]
     assert lat["blades_provenance"] == "assumed"
-    assert lat["per_blade_m"] == [pytest.approx([0.0445, 0.0445]), pytest.approx([0.0445, 0.0445])]
 
 
 def test_a_blade_outside_its_opening_leaves_no_budget():
     blades = [(0.150, 0.055), (-0.095, 0.055)]
     assert B.build(measured(), blades=blades)["lateral"]["clearance_per_side_m"] < 0
-    zero = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.0}
+    zero = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.0, "stop_m": 0.0}
     budget = B.build(measured(), blades=blades, errors=zero, place_yaw_deg=0.0)["budget"]
     assert budget["feasible"] is False
 
 
-def test_ready_needs_the_entry_shape_measured_blades_measured_and_a_budget():
-    errors = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.010, "heading_deg": 1.0}
-    blades = [(0.095, 0.055), (-0.095, 0.055)]
-    est = B.build(template(), blades=blades, errors=errors, place_yaw_deg=2.0)
+@pytest.mark.parametrize("key", ["heading_deg", "place_yaw_deg"])
+@pytest.mark.parametrize("bad", [100.0, -90.0, float("nan"), float("inf")])
+def test_angles_must_be_finite_and_under_90_degrees(key, bad):
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.0, "stop_m": 0.0}
+    kwargs = {"place_yaw_deg": 0.0}
+    if key == "heading_deg":
+        errors["heading_deg"] = bad
+    else:
+        kwargs["place_yaw_deg"] = bad
+    with pytest.raises(ValueError, match="deg"):
+        B.build(measured(), blades=SECTIONS_BLADES, errors=errors, **kwargs)
+
+
+def test_the_stop_error_must_fit_between_the_lift_minimum_and_the_forward_limit():
+    # 42 entry: depth 0.30, target 0.18; lift only past depth / 2 = 0.15 (the proxy); forward limit min(0.346, 0.30)
+    lon = B.build(measured(), errors={"stop_m": 0.03})["longitudinal"]
+    assert lon["target_m"] == pytest.approx(0.18)
+    assert lon["min_before_lift_m"] == pytest.approx(0.15) and lon["max_forward_m"] == pytest.approx(0.30)
+    assert lon["feasible"] is True and lon["stop_margin_m"] == pytest.approx(0.0)
+    short = B.build(measured(), errors={"stop_m": 0.031})["longitudinal"]
+    assert short["feasible"] is False and short["reason"] == "short_of_lift_minimum"
+    assert B.build(measured())["longitudinal"]["feasible"] is None  # no stop error yet
+
+
+def test_a_measured_blade_top_replaces_the_model_value():
+    v = B.build(measured(), blade_top_m=0.058)["vertical"]
+    assert v["blade_top_m"] == pytest.approx(0.058) and v["blade_top_provenance"] == "measured"
+    assert v["fits"] is False  # entry 6.2 cm - 5.8 cm = 4 mm < 5 mm
+
+
+def test_a_section_ceiling_lower_than_the_entry_height_counts():
+    m = measured()
+    m["pocket_sections"]["value"]["face_42"][1]["ceiling_cm"] = 5.6  # a rib under the deck at 15 cm
+    v = B.build(m)["vertical"]
+    assert v["ceiling_m"] == pytest.approx(0.056) and v["fits"] is False
+
+
+def test_ready_needs_the_entry_shape_sections_blades_blade_top_and_a_budget():
+    errors = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.010, "heading_deg": 1.0, "stop_m": 0.01}
+    est = B.build(template(), blades=SECTIONS_BLADES, errors=errors, place_yaw_deg=2.0, blade_top_m=0.0525)
     assert est["ready"] is False
-    assert "entry_height_m estimate" in est["not_ready"]
+    assert "entry_height_m estimate" in est["not_ready"] and "pocket_sections unmeasured" in est["not_ready"]
     assumed = B.build(measured(), errors=errors, place_yaw_deg=2.0)
-    assert assumed["not_ready"] == ["blades assumed"]
-    no_budget = B.build(measured(), blades=blades)
-    assert no_budget["not_ready"] == ["budget missing slam_lateral_m, tracking_lateral_m, heading_deg"]
-    ok = B.build(measured(), blades=blades, errors=errors, place_yaw_deg=2.0)
+    assert assumed["not_ready"] == ["blades assumed", "blade_top model"]
+    no_budget = B.build(measured(), blades=SECTIONS_BLADES, blade_top_m=0.0525)
+    assert no_budget["not_ready"] == ["budget missing slam_lateral_m, tracking_lateral_m, heading_deg",
+                                      "longitudinal missing stop_m"]
+    ok = B.build(measured(), blades=SECTIONS_BLADES, errors=errors, place_yaw_deg=2.0, blade_top_m=0.0525)
     assert ok["ready"] is True and ok["not_ready"] == []

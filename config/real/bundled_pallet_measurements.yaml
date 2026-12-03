@@ -22,6 +22,14 @@ deck_outline_cm: {value: null, source: null}        # item 5: [42-face width, 30
 skirt: {value: null, source: null}                  # item 7: {present: bool, height_cm: float|null, corner_round: str}
 mass_kg: {value: null, source: null}                # item 8
 photos: {value: null, source: null}                 # item 9: [42 face front, 30 face front, top with a ruler]
-side_faces: {value: null, source: null}             # item 10 (lead, 2026-12-03): {face_30: open|closed, face_42:
-                                                    # open|closed} -- closed = no gap between the legs along the face
-                                                    # (a skirt or a continuous side); with a photo of each
+side_faces: {value: null, source: null}             # item 10 (lead, 2026-12-03): each of the four faces open|closed,
+                                                    # {face_42_a, face_42_b, face_30_a, face_30_b} (_a / _b the two of
+                                                    # a size, opposite each other) -- closed = no gap between the legs
+                                                    # along the face (a skirt or a continuous side); a photo of each
+pocket_sections: {value: null, source: null}        # item 11 (Codex plan round 11): caliper sections of the two pockets
+                                                    # of each entry face along the depth, {face_42: [...], face_30:
+                                                    # [...]} (a face null if not measured); a section is {depth_cm (from
+                                                    # the face), left_cm: [low, high], right_cm: [low, high] (lateral
+                                                    # bounds from the face's centre line, + left), ceiling_cm (optional:
+                                                    # deck underside or rib above the pocket there)}; at least the face,
+                                                    # the middle and the far end, more where the pocket narrows
