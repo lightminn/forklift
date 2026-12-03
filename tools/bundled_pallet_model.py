@@ -78,7 +78,9 @@ SECTION_KEYS = {"depth_cm", "left_cm", "right_cm"}
 # bottom_deck_evidence: the row profile's bin (BottomDeckParams.bin_m) and the run a row needs (_row_runs, 3 bins)
 STRUCTURE_BIN_M = 0.01
 STRUCTURE_MIN_ROW_BINS = 3
-SETBACK_COUNT = {"face_42": (3,), "face_30": (1, 3)}  # [centre, left end, right end]; the 30 face may give [centre]
+# [centre, left end, right end] seen facing that face; face_42 is measured on both of its faces, marked A and B on
+# the pallet (measurement sheet item 1): six values are A then B, three are A alone; the 30 face may give [centre]
+SETBACK_COUNT = {"face_42": (3, 6), "face_30": (1, 3)}
 ERROR_KEYS = ("slam_lateral_m", "tracking_lateral_m", "heading_deg")  # the lateral budget's terms
 STOP_KEY = "stop_m"  # the stop error along the insertion (row 12b)
 ALONG_KEYS = (STOP_KEY, "slam_along_m")  # the errors along the insertion, the placement's own apart
