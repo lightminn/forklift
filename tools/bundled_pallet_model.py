@@ -89,6 +89,7 @@ STRUCTURE_MIN_ROW_BINS = 3
 SETBACK_COUNT = {"face_42": (3, 6), "face_30": (1, 3)}
 ERROR_KEYS = ("slam_lateral_m", "tracking_lateral_m", "heading_deg")  # the lateral budget's terms
 STOP_KEY = "stop_m"  # the stop error along the insertion (row 12b)
+START_KEYS = ("slam_heading_deg",)  # the start check's own: the SLAM's heading error under the tracker's yaw
 ALONG_KEYS = (STOP_KEY, "slam_along_m")  # the errors along the insertion, the placement's own apart
 
 # fork_fit.ForkSetup defaults (the measured chassis' blades) and its vertical margin / provisional lateral need
@@ -338,7 +339,8 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
           place_along_m: float | None = None, lift_height_m: float | None = None, lift_tol_m: float | None = None,
           along_prior_m: float | None = None, yaw_prior_deg: float | None = None,
           axle_to_tip: float | None = None, error_reference: str = "fork_tip",
-          approach_gap: float | None = None, approach_arrive: float = APPROACH_ARRIVE_M) -> dict:
+          approach_gap: float | None = None, approach_arrive: float = APPROACH_ARRIVE_M,
+          place_lateral_m: float | None = None) -> dict:
     """Everything the module docstring lists, from the raw measurement mapping. Pure apart from reading the chassis
     model when ``carriage_limit`` is not given. ``blades``: the measured [(left y_m, width_m), (right y_m, width_m)]
     in base_link (y left, the truck centre line on the pallet's), from the fork configuration; without them the
@@ -347,7 +349,9 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     ``yaw_prior_deg``: the prior bounds the depth line is drawn from; ``axle_to_tip``: the rear axle to blade tip
     distance (read from the chassis model when not given); ``approach_gap``: the tips' standoff before the face where
     the insertion straight starts (the mission geometry's default when not given); ``approach_arrive``: how far
-    short of the approach pose the tracker counts as arrived (``APPROACH_ARRIVE_M``); ``error_reference``: where ``stop_m`` and
+    short of the approach pose the tracker counts as arrived (``APPROACH_ARRIVE_M``); ``place_lateral_m``: the
+    placement lateral tolerance D7 adopts (the start check is bound to it; without it, to what the budget left);
+    ``error_reference``: where ``stop_m`` and
     ``tracking_lateral_m`` were measured -- ``fork_tip`` (row 12b's external reference at the truck centre line's
     point on the tip plane, on the real SLAM: the yaw's pull-back and the SLAM's own errors already in them, so
     ``slam_along_m`` / ``slam_lateral_m`` are not added again) or ``rear_axle`` (residuals: the SLAM errors are
@@ -379,13 +383,16 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
              "insertion_depth_m": round(insertion, 6)}
 
     errors = dict(errors or {})
-    unknown = sorted(set(errors) - {*ERROR_KEYS, *ALONG_KEYS})
+    unknown = sorted(set(errors) - {*ERROR_KEYS, *ALONG_KEYS, *START_KEYS})
     if unknown:
         raise ValueError(f"errors: unknown keys {unknown}")
     place_yaw_deg = _angle("place_yaw_deg", place_yaw_deg)
     heading = errors.get("heading_deg")
     if heading is not None:
         _angle("heading_deg", heading)
+    if errors.get("slam_heading_deg") is not None:
+        _angle("slam_heading_deg", errors["slam_heading_deg"])
+    place_lateral_m = _nonneg("place_lateral_m", place_lateral_m)
     for k in ("slam_lateral_m", "tracking_lateral_m", *ALONG_KEYS):
         _nonneg(f"errors.{k}", errors.get(k))
     place_along_m = _nonneg("place_along_m", place_along_m)
@@ -585,6 +592,10 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
             budget.update(place_lateral_tol_m=left, feasible=True)
         else:
             budget.update(place_lateral_tol_m=None, feasible=False, shortfall_m=-left)
+        if place_lateral_m is not None:
+            budget["place_lateral_adopted_m"] = place_lateral_m
+            if budget["feasible"] and place_lateral_m > left:
+                budget.update(feasible=False, reason="place_lateral_over_budget", shortfall_m=place_lateral_m - left)
         # the insertion's start (round 10 P2-1): the tracker counts a pose within its tolerances as arrived and P5b's
         # first insertion send judges that actual pose with lateral_fits; report the arrival yaw the budget leaves
         # there -- the rear axle, SLAM lateral plus the tracker's position tolerance, axle + start gap + along error
@@ -592,11 +603,17 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         d_start = axle_l + gap0 + face_err
         start = {"distance_m": round(d_start, 6), "tracker_position_tol_m": APPROACH_ARRIVE_M,
                  "tracker_yaw_tol_rad": APPROACH_ARRIVE_YAW_RAD}
-        if errors.get("slam_lateral_m") is None:
-            start["missing"] = ["slam_lateral_m"]
+        # bound to the adopted placement lateral when D7 gives one (round 11 P2-2); the placement yaw either way
+        # (P2-1); the tracker's yaw is the SLAM's estimate, so the SLAM heading error comes off too (P2-3)
+        place_lat = place_lateral_m if place_lateral_m is not None else max(left, 0.0)
+        start["place_lateral_basis"] = "adopted" if place_lateral_m is not None else "budget_left"
+        start_missing = [k for k in ("slam_lateral_m", "slam_heading_deg") if errors.get(k) is None]
+        if start_missing:
+            start["missing"] = start_missing
         else:
-            room = (clearance - errors["slam_lateral_m"] - APPROACH_ARRIVE_M - max(left, 0.0))
-            yaw_room = math.atan(room / (d_start + lever)) - math.radians(place_yaw_deg) if room > 0 else None
+            room = clearance - errors["slam_lateral_m"] - APPROACH_ARRIVE_M - place_lat
+            yaw_room = (math.atan(room / (d_start + lever)) - math.radians(abs(place_yaw_deg))
+                        - math.radians(abs(errors["slam_heading_deg"])) if room > 0 else None)
             start.update(arrival_yaw_room_rad=None if yaw_room is None else round(yaw_room, 6),
                          tracker_tolerance_fits=yaw_room is not None and yaw_room >= APPROACH_ARRIVE_YAW_RAD)
         budget["start_check"] = start
@@ -659,6 +676,8 @@ def main(argv: list[str] | None = None) -> int:
                          "SLAM included)")
     ap.add_argument("--slam-along-m", type=float, help="the SLAM error along the insertion (row 12b)")
     ap.add_argument("--place-along-m", type=float, help="the tape placement tolerance along the insertion")
+    ap.add_argument("--place-lateral-m", type=float, help="the placement lateral tolerance D7 adopts")
+    ap.add_argument("--slam-heading-deg", type=float, help="the SLAM's heading error (the start check)")
     ap.add_argument("--blade-top-m", type=float, help="the measured blade top above the floor (fork configuration)")
     ap.add_argument("--place-yaw-deg", type=float, default=CURRENT["place_tol_deg"])
     ap.add_argument("--blade-y-m", type=float, nargs=2, metavar=("LEFT", "RIGHT"))
@@ -671,13 +690,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     errors = {"slam_lateral_m": a.slam_lateral_m, "tracking_lateral_m": a.tracking_lateral_m,
-              "heading_deg": a.heading_deg, STOP_KEY: a.stop_error_m, "slam_along_m": a.slam_along_m}
+              "heading_deg": a.heading_deg, STOP_KEY: a.stop_error_m, "slam_along_m": a.slam_along_m,
+              "slam_heading_deg": a.slam_heading_deg}
     if (a.blade_y_m is None) != (a.blade_width_m is None):
         ap.error("--blade-y-m and --blade-width-m go together")
     blades = None if a.blade_y_m is None else list(zip(a.blade_y_m, a.blade_width_m, strict=True))
     result = build(yaml.safe_load(a.measurements.read_text()), entry_face=a.entry_face,
                    errors={k: v for k, v in errors.items() if v is not None}, place_yaw_deg=a.place_yaw_deg,
                    blades=blades, blade_top_m=a.blade_top_m, place_along_m=a.place_along_m,
+                   place_lateral_m=a.place_lateral_m,
                    lift_height_m=a.lift_height_m, lift_tol_m=a.lift_tol_m, along_prior_m=a.along_error_prior_m,
                    yaw_prior_deg=a.yaw_prior_deg, error_reference=a.error_reference)
     text = json.dumps(result, indent=1, ensure_ascii=False)

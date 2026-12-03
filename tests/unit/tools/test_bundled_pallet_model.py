@@ -765,9 +765,10 @@ def test_the_insertion_start_moves_with_the_placement_along_the_insertion():
 def test_the_start_check_reports_whether_the_trackers_arrival_tolerance_fits():
     """Codex P8a-2b round 10 P2-1: the approach tracker counts a pose within 8 mm and 0.02 rad as arrived; P5b's
     first insertion send judges that actual pose with lateral_fits. The tool reports the arrival yaw the budget leaves
-    there, so the team sees before the run whether the tracker's tolerance alone would pass."""
+    there, so the team sees before the run whether the tracker's tolerance alone would pass. The tracker's yaw is the
+    SLAM's estimate, so its heading error comes off the room too (round 11 P2-3)."""
     errors = {"slam_lateral_m": 0.002, "tracking_lateral_m": 0.0, "heading_deg": 0.5, "stop_m": 0.0,
-              "slam_along_m": 0.0}
+              "slam_along_m": 0.0, "slam_heading_deg": 0.1}
     out = B.build(measured(fork_trial=_trial_with_m(54.0, depth_line_mm=221.0)), errors=errors, place_yaw_deg=0.0,
                   place_along_m=0.0, axle_to_tip=1.29, error_reference="rear_axle", **OP)
     b = out["budget"]
@@ -776,13 +777,45 @@ def test_the_start_check_reports_whether_the_trackers_arrival_tolerance_fits():
     d = 1.29 + 0.10 + 0.008
     room = 0.052 - 0.002 - 0.008 - b["place_lateral_tol_m"]
     lever = b["lever_m"]
-    assert sc["distance_m"] == pytest.approx(d)
-    assert sc["arrival_yaw_room_rad"] == pytest.approx(math.atan(room / (d + lever)), abs=1e-6)
+    assert sc["distance_m"] == pytest.approx(d) and sc["place_lateral_basis"] == "budget_left"
+    assert sc["arrival_yaw_room_rad"] == pytest.approx(math.atan(room / (d + lever)) - math.radians(0.1), abs=1e-6)
     assert sc["tracker_tolerance_fits"] is (sc["arrival_yaw_room_rad"] >= 0.02)
-    no_slam = B.build(measured(fork_trial=_trial_with_m(54.0, depth_line_mm=221.0)),
-                      errors={k: v for k, v in errors.items() if k != "slam_lateral_m"}, place_yaw_deg=0.0,
-                      place_along_m=0.0, **OP)["budget"]
-    assert no_slam["start_check"]["missing"] == ["slam_lateral_m"]
+    for drop in ("slam_lateral_m", "slam_heading_deg"):
+        no = B.build(measured(fork_trial=_trial_with_m(54.0, depth_line_mm=221.0)),
+                     errors={k: v for k, v in errors.items() if k != drop}, place_yaw_deg=0.0,
+                     place_along_m=0.0, **OP)["budget"]
+        assert no["start_check"]["missing"] == [drop]
+
+
+def test_the_start_check_takes_the_placement_yaw_either_way():
+    """Codex P8a-2b round 11 P2-1: a placement yaw of -1 deg narrows the arrival room as +1 deg does."""
+    errors = {"slam_lateral_m": 0.002, "tracking_lateral_m": 0.0, "heading_deg": 0.2, "stop_m": 0.0,
+              "slam_along_m": 0.0, "slam_heading_deg": 0.0}
+    kw = dict(errors=errors, place_along_m=0.0, place_lateral_m=0.002, **OP)
+    t = _trial_with_m(54.0, depth_line_mm=230.0)
+    plus = B.build(measured(fork_trial=t), place_yaw_deg=1.0, **kw)["budget"]["start_check"]
+    minus = B.build(measured(fork_trial=t), place_yaw_deg=-1.0, **kw)["budget"]["start_check"]
+    assert minus["arrival_yaw_room_rad"] == pytest.approx(plus["arrival_yaw_room_rad"])
+
+
+def test_an_adopted_placement_lateral_binds_the_start_room():
+    """Codex P8a-2b round 11 P2-2: D7 adopts a placement lateral tolerance; the start room is computed with that
+    value, not with whatever the budget left, and an adopted value over what is left is infeasible."""
+    errors = {"slam_lateral_m": 0.002, "tracking_lateral_m": 0.0, "heading_deg": 0.2, "stop_m": 0.0,
+              "slam_along_m": 0.0, "slam_heading_deg": 0.0}
+    t = _trial_with_m(54.0, depth_line_mm=230.0)
+    kw = dict(errors=errors, place_yaw_deg=0.0, place_along_m=0.0, **OP)
+    free = B.build(measured(fork_trial=t), **kw)["budget"]
+    adopted = B.build(measured(fork_trial=t), place_lateral_m=0.005, **kw)["budget"]
+    assert adopted["start_check"]["place_lateral_basis"] == "adopted"
+    assert adopted["place_lateral_adopted_m"] == 0.005 and adopted["feasible"] is True
+    d, lever = adopted["start_check"]["distance_m"], adopted["lever_m"]
+    room = 0.052 - 0.002 - 0.008 - 0.005
+    assert adopted["start_check"]["arrival_yaw_room_rad"] == pytest.approx(math.atan(room / (d + lever)), abs=1e-6)
+    over = B.build(measured(fork_trial=t), place_lateral_m=free["place_lateral_tol_m"] + 0.001, **kw)["budget"]
+    assert over["feasible"] is False and over["reason"] == "place_lateral_over_budget"
+    with pytest.raises(ValueError):
+        B.build(measured(), place_lateral_m=-0.001)
 
 
 def test_the_arrival_yaw_tolerance_is_the_mission_cores_approach_tracker_tolerance():
