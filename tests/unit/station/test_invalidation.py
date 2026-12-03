@@ -1,0 +1,59 @@
+"""What a calibration write voids (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.6): the S10 items bound to
+the file's old hash, C12 bound to the old vehicle calibration id, and the maps bound to them -- one line each, no
+confirmation."""
+
+from forklift_core.station.invalidation import invalidated_by
+
+OLD, NEW = "a" * 64, "b" * 64
+
+
+def _record(**items):
+    return {"schema": "s10_preconditions/1", "items": {
+        "scan_load": None, "scan_coverage": None, "stop_model": None, "s5_safety": None, "jetson_load": None,
+        "firmware_build": None, "port_review": {"status": "approved_limited", "binds": {"approved_max_speed_mps": 0.15}},
+        **items}}
+
+
+def _item(**binds):
+    return {"status": "pass", "evidence": "docs/x.md", "date": "2026-12-01", "binds": binds}
+
+
+def test_lidar_change_voids_the_items_bound_to_its_old_hash_and_the_maps():
+    rec = _record(scan_load=_item(lidar_sha256=OLD, scan_image="i"), stop_model=_item(lidar_sha256=OLD, stop_files={}),
+                  scan_coverage=_item(lidar_sha256="c" * 64))
+    lines = invalidated_by("lidar", old_sha=OLD, new_sha=NEW, s10=rec)
+    assert any(line.startswith("C5 scan_load") for line in lines)
+    assert any(line.startswith("C13 stop_model") for line in lines)
+    assert not any("scan_coverage" in line for line in lines)  # bound to another hash: not this change
+    assert any("survey map" in line for line in lines)
+
+
+def test_stop_file_change_voids_items_bound_to_it():
+    rec = _record(s5_safety=_item(stop_files={"vehicle": OLD, "watch": "w"}, board_serial="b", product="p"),
+                  jetson_load=_item(stop_files={"vehicle": "z" * 64}))
+    lines = invalidated_by("vehicle", old_sha=OLD, new_sha=NEW, s10=rec, old_calibration_id="cal1",
+                           new_calibration_id="cal2")
+    assert any(line.startswith("C2 s5_safety") for line in lines)
+    assert not any("jetson_load" in line for line in lines)
+
+
+def test_vehicle_calibration_id_change_voids_c12_and_maps():
+    rec = _record(firmware_build=_item(product="p", firmware_vehicle_calibration_id="cal1", readback_sha256="r",
+                                       board_lift_rate_max_mps=0.05))
+    lines = invalidated_by("vehicle", old_sha=OLD, new_sha=NEW, s10=rec, old_calibration_id="cal1",
+                           new_calibration_id="cal2")
+    assert any(line.startswith("C12 firmware_build") for line in lines)
+    assert any("survey map" in line for line in lines)
+
+
+def test_same_hash_voids_nothing():
+    rec = _record(scan_load=_item(lidar_sha256=OLD))
+    assert invalidated_by("lidar", old_sha=OLD, new_sha=OLD, s10=rec) == []
+
+
+def test_watch_and_depth_changes_name_their_consumers():
+    rec = _record(jetson_load=_item(stop_files={"watch": OLD}))
+    lines = invalidated_by("watch", old_sha=OLD, new_sha=NEW, s10=rec)
+    assert any(line.startswith("C14 jetson_load") for line in lines)
+    lines = invalidated_by("depth", old_sha=OLD, new_sha=NEW, s10=rec)
+    assert any("imu-level" in line for line in lines)
