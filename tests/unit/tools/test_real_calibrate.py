@@ -454,10 +454,10 @@ def test_wheel_radius_resolves_the_chassis_model_from_the_vehicle_files_real_pla
     text = cfg.vehicle.read_text()
     line = next(x for x in text.splitlines() if x.startswith("chassis_model:"))
     cfg.vehicle.write_text(text.replace(line, "chassis_model: ../../models/parameters.yaml"))
-    assert not (tmp_path / "elsewhere" / "../../models/parameters.yaml").exists()
     vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
+    assert not (elsewhere / "../../models/parameters.yaml").resolve().exists()
     link = elsewhere / "vehicle_at.yaml"
     link.symlink_to(cfg.vehicle)
     recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha=vsha, tag=i) for i in range(3)]
@@ -486,17 +486,31 @@ def _camera_mount(paths):
                                rides_lift=False, lift_at_bottom=False)
 
 
-def test_records_sync_stops_below_the_first_folder_another_user_owns(cfg, monkeypatch, tmp_path):
-    """Codex 5a round 4 P2-2: the walk is bounded -- a folder another user owns (/, /home, a bind mount's host side)
-    holds its entries durably by its owner; this tool syncs only the entries in folders this user owns."""
+def test_records_sync_stops_at_the_first_folder_another_user_owns(cfg, monkeypatch, tmp_path):
+    """Codex 5a round 4 P2-2, round 5 P2: the walk is bounded -- a folder another user owns (/home, a container's
+    root) was made by its owner before this tool; the entries of the folders this user owns (which this user's tools
+    may have made) are synced into their parents, whoever owns the parent (a group-writable shared folder)."""
     cfg_new = cfg._replace(records=cfg.records / "a" / "b")
     synced = []
     real = rc._fsync_path
     monkeypatch.setattr(rc, "_fsync_path", lambda path: (synced.append(Path(path)), real(path))[1])
     monkeypatch.setattr(rc, "_owned", lambda path: tmp_path in Path(path).parents)
     _camera_mount(cfg_new)
-    assert cfg.records in synced and cfg.records / "a" in synced
-    assert not any(p == tmp_path or p in tmp_path.parents for p in synced), synced
+    assert cfg.records / "a" in synced and cfg.records in synced and tmp_path in synced
+    assert not any(p in tmp_path.parents for p in synced), synced
+
+
+def test_a_records_folder_made_in_another_users_shared_folder_is_synced_into_it(cfg, monkeypatch, tmp_path):
+    """Codex 5a round 5 P2: /shared owned by root:robot, the calibration user makes /shared/calibration by group
+    permission -- that new folder's entry in /shared is synced (not skipped because /shared is not this user's)."""
+    cfg_new = cfg._replace(records=cfg.records / "a" / "b")
+    synced = []
+    real = rc._fsync_path
+    monkeypatch.setattr(rc, "_fsync_path", lambda path: (synced.append(Path(path)), real(path))[1])
+    monkeypatch.setattr(rc, "_owned", lambda path: Path(path) == cfg.records / "a" / "b")
+    _camera_mount(cfg_new)
+    assert cfg.records / "a" in synced
+    assert cfg.records not in synced, synced
 
 
 @pytest.mark.parametrize("err", [OSError(5, "Input/output error"), PermissionError(13, "Permission denied")])

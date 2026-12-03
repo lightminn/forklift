@@ -140,14 +140,16 @@ def _owned(path: Path) -> bool:
 def _make_synced(folder: Path) -> None:
     """Make ``folder`` (and any missing folder above it) and sync every folder's entry into its parent -- whoever
     made them: another calibration may have made one and stopped before syncing its parent (a folder's entry is on
-    disk only once its parent is synced). The walk stops at the first parent this user does not own (``/``,
-    ``/home``, a container's root above the bind-mounted checkout): its entries are its owner's, made before this
-    tool, and syncing it would not reach a bind mount's host side anyway. Below that every sync must succeed or the
-    calibration is refused before anything is written (Codex 5a round 4 P2-2)."""
+    disk only once its parent is synced). Every folder this user owns -- which this user's tools may have made --
+    has its entry synced into its parent, whoever owns the parent (a group-writable shared folder, Codex 5a round 5
+    P2); the records folder itself always. The walk stops at the first folder another user owns (``/home``, a
+    container's root above the bind-mounted checkout): its owner made it before this tool, and syncing above it
+    would not reach a bind mount's host side anyway. Every sync the walk needs must succeed or the calibration is
+    refused before anything is written (round 4 P2-2)."""
     folder = Path(folder).absolute()
     folder.mkdir(parents=True, exist_ok=True)
     for d in (folder, *folder.parents):
-        if d.parent == d or not _owned(d.parent):
+        if d.parent == d or (d != folder and not _owned(d)):
             break
         try:
             _fsync_path(d.parent)
