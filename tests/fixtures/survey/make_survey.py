@@ -79,19 +79,46 @@ def _state(host_ns: int, k: int, counts: int, *, boot: int = 7, faults=0):
     return state_row(Sample(int(host_ns), st))
 
 
-def _frames(firsts, *, span_s: float = 0.098, arrive_s: float = 0.010):
-    """The adapter's v2 frames for scans whose first beams are ``firsts`` (host monotonic ns): ``(receipt, b64)``."""
+# TEST ONLY: a room for scans that a scan matcher can follow -- walls (x from -2 to 9 m, y from -3 to 3 m) and two
+# pillars (x, y, radius) off the drive's line
+ROOM = {"x": (-2.0, 9.0), "y": (-3.0, 3.0), "pillars": ((2.5, 1.6, 0.15), (5.0, -1.8, 0.2), (0.5, -2.2, 0.1))}
+
+
+def room_ranges(origin, n: int, room=ROOM, range_max: float = 12.0) -> np.ndarray:
+    """The ranges from ``origin`` (x, y, yaw of the laser) over ``n`` beams from -pi, counter-clockwise, to the room's
+    walls and pillars."""
+    x0, y0, yaw = origin
+    a = yaw - np.pi + np.arange(n) * (2 * np.pi / n)
+    c, s = np.cos(a), np.sin(a)
+    best = np.full(n, np.inf)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for wall, (p, d) in (("x", (x0, c)), ("y", (y0, s))):
+            for edge in room[wall]:
+                t = (edge - p) / d
+                best = np.where((t > 0) & (t < best), t, best)
+    for px, py, r in room["pillars"]:
+        dx, dy = px - x0, py - y0
+        b = dx * c + dy * s
+        disc = b * b - (dx * dx + dy * dy - r * r)
+        t = b - np.sqrt(np.where(disc >= 0, disc, np.nan))
+        best = np.where((disc >= 0) & (t > 0) & (t < best), t, best)
+    return np.where(best <= range_max, best, np.inf)
+
+
+def _frames(firsts, *, span_s: float = 0.098, arrive_s: float = 0.010, ranges_of=None, n: int = 16):
+    """The adapter's v2 frames for scans whose first beams are ``firsts`` (host monotonic ns): ``(receipt, b64)``.
+    ``ranges_of(first)``: the scan's ``n`` ranges (16 at 2 m otherwise)."""
     ra = mr._adapter()
     stream = ra.SdkStream(mr.RUN, {k: v for k, v in mr.FACTS.items() if k in ("image_id", "usb", "host")})
     sid = "fedcba9876543210"
     stream.on_info(json.dumps({"format": "sdk_mono_v2", "run": mr.RUN, "start": sid,
                                **{k: mr.FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")}}))
-    n = 16
     out = []
     for j, first in enumerate(firsts):
         last = first + int(span_s * 1e9)
         recv = last + int(arrive_s * 1e9)
-        msg = SimpleNamespace(ranges=list(np.full(n, 2.0)), intensities=[], angle_min=-np.pi,
+        ranges = list(np.full(n, 2.0)) if ranges_of is None else [float(v) for v in ranges_of(first)]
+        msg = SimpleNamespace(ranges=ranges, intensities=[], angle_min=-np.pi,
                               angle_increment=2 * np.pi / n, time_increment=float(np.float32(span_s / (n - 1))),
                               scan_time=float(np.float32(span_s)), range_min=0.1, range_max=12.0,
                               header=SimpleNamespace(stamp=SimpleNamespace(sec=first // 10**9, nanosec=first % 10**9),
@@ -106,11 +133,15 @@ def _frames(firsts, *, span_s: float = 0.098, arrive_s: float = 0.010):
 
 def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: bool = False, scan_hz: float = 10.0,
                  delay_bound_s: float = 0.004, after_end: bool = True, state_edit=None, header=None,
-                 scan_lead_s: float = -0.02) -> dict:
+                 scan_lead_s: float = -0.02, room=None, beams: int = 16, mount=(0.1, 0.0, 0.0),
+                 footer=None, ok_marker: bool = False) -> dict:
     """``buttons``: over ``BUTTONS`` (seconds from the first STATE; ``None`` removes one); a supplement has no marks.
     ``state_edit(k, t_s, row)``: TEST ONLY, change a STATE row (an encoder cut, another boot). ``after_end``: the
     STATEs after the end button run until one is measured after it (``host - delay > button``). ``scan_lead_s``: the
-    scans start this long before the start button (the bridge's receiver records from its own start)."""
+    scans start this long before the start button (the bridge's receiver records from its own start). ``room``: the
+    scans are ``beams`` ranges into it (``ROOM``) from the laser at ``mount`` (rear-axle frame, ``lidar_test.yaml``'s)
+    on the drive's rear axle at the first beam -- the drive along x from the room's origin; 16 at 2 m otherwise.
+    ``footer``: over the clean footer; ``ok_marker``: the record's ``.ok`` (its sha256), as a clean close writes it."""
     v = vehicle()
     b = {**BUTTONS, **(buttons or {})}
     if supplement:
@@ -149,7 +180,12 @@ def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: 
     lo = t0_ns + int((b.get("survey_start", 0.0) - scan_lead_s) * 1e9)
     hi = end_ns if end_ns is not None else t0_ns + int(total * 1e9)
     firsts = list(range(lo, hi - 150 * MS, int(1e9 / scan_hz)))
-    for recv, frame in _frames(firsts):
+    ranges_of = None
+    if room is not None:
+        def ranges_of(first):
+            x = x_at(legs, (first - t0_ns) / 1e9)
+            return room_ranges((x + mount[0], mount[1], mount[2]), beams, room)
+    for recv, frame in _frames(firsts, ranges_of=ranges_of, n=beams):
         timed.append((recv, 2, {"t": "survey_scan", "host_recv_ns": recv, "frame": frame}))
     timed.sort(key=lambda r: (r[0], r[1]))
     survey = {"name": "hall-a", "drive": 1, "site_record_sha256": "0" * 64}
@@ -159,10 +195,37 @@ def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: 
             "host_boot_id": "boot-1", "survey": survey, **(header or {})}
     rows = [head] + [r for _, _, r in timed]
     rows.append({"t": "footer", "ended": True, "end_ns": end_ns, "scans": len(firsts), "marks": 0, "dropped": 0,
-                 "write_errors": 0, "scan_rx_error": None, "after_end_states": 1, "measured_after_end": after_end})
+                 "write_errors": 0, "scan_rx_error": None, "after_end_states": 1, "measured_after_end": after_end,
+                 **(footer or {})})
     Path(path).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    if ok_marker:
+        import hashlib
+
+        Path(str(path) + ".ok").write_text(hashlib.sha256(Path(path).read_bytes()).hexdigest() + "\n")
     return {"path": Path(path), "buttons": {k: t0_ns + int(s * 1e9) for k, s in b.items()}, "firsts": firsts,
             "x_at": lambda t_s: x_at(legs, t_s), "t0_ns": t0_ns}
 
 
-__all__ = ["BUTTONS", "LEGS", "encoder_params", "vehicle", "write_survey", "x_at"]
+def write_room_survey(folder, *, beams: int = 400) -> Path:
+    """TEST ONLY: a survey folder for the real mapping stack (deploy/slurm/real_survey_build.sbatch): the straight
+    survey in ``ROOM``, its header naming ``config/real/vehicle.yaml``'s settings and ``lidar_test.yaml`` (the build is
+    run with ``LIDAR=tests/fixtures/replay/lidar_test.yaml``)."""
+    sys.path.insert(0, str(REPO / "tools"))
+    import real_survey_build as rsb
+
+    s = rsb.load_settings(VEHICLE, mr.LIDAR_YAML)
+    mount = s.lidar_cfg.mount
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=False)
+    write_survey(folder / "survey.jsonl", scan_lead_s=1.5, room=ROOM, beams=beams, ok_marker=True,
+                 mount=(float(mount[0]), float(mount[1]), float(mount[-1])),
+                 header={"lidar": {"sha256": s.lidar_sha256}, "chassis_urdf": {"sha256": s.chassis_sha256},
+                         "config": {"vehicle": {"calibration_id": s.calibration_id}}})
+    return folder
+
+
+__all__ = ["BUTTONS", "LEGS", "ROOM", "encoder_params", "room_ranges", "vehicle", "write_room_survey", "write_survey",
+           "x_at"]
+
+if __name__ == "__main__":
+    print(write_room_survey(sys.argv[1]))

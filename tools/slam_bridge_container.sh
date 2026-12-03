@@ -7,6 +7,8 @@
 # sent or being processed -- slam_toolbox writes its pose graph to <prefix>.posegraph/.data before it is stopped
 # (a survey epoch, docs/plans/2026-10-20-slam-localization-session.md L2)
 # SLAM_PARAMS=<yaml> (environment): the mapping params, the online config when unset (a survey epoch passes its own)
+# SLAM_KEYFRAME_GATE=<live|every> (environment): the bridge's keyframe_gate, its own default when unset (the real
+# survey build passes every: it chooses the keyframes itself, docs/plans/2026-12-03-real-survey-map.md 2.2-4)
 # SLAM_MAP_BUNDLE=<folder> SLAM_EXPECTED_MAP_ID=<hex> SLAM_MAP_START_POSE=<x,y,yaw> (environment): localization on a
 # survey bundle (SLAM localization plan L3, L4) instead of mapping
 # (docs/plans/2026-10-04-online-slam-closed-loop.md)
@@ -21,6 +23,8 @@ PERSIST=false
 PARAMS=${SLAM_PARAMS:-/workspace/ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml}
 mkdir -p "$OUT"
 LOC_ARGS=()
+GATE_ARGS=()
+[ -n "${SLAM_KEYFRAME_GATE:-}" ] && GATE_ARGS=(-p keyframe_gate:="$SLAM_KEYFRAME_GATE")
 SLAM=""
 if [ -n "${SLAM_MAP_BUNDLE:-}" ]; then
   # SLAM localization plan L3/L4: the survey bundle (a mounted folder), the session's map id and the start pose
@@ -47,7 +51,7 @@ else
 fi
 python3 -m forklift_ros.isaac_slam_bridge --ros-args \
   -p socket_path:="$SOCKET" -p output_dir:="$OUT" -p "laser_xyz_yaw:=[$LASER]" -p persistent:=$PERSIST \
-  "${LOC_ARGS[@]}" > "$OUT/bridge.log" 2>&1
+  "${LOC_ARGS[@]}" "${GATE_ARGS[@]}" > "$OUT/bridge.log" 2>&1
 STATUS=$?
 if [ -n "${SLAM_SERIALIZE:-}" ]; then
   mkdir -p "$(dirname "$SLAM_SERIALIZE")"
