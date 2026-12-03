@@ -138,10 +138,18 @@ def test_more_than_the_drift_bound_is_another_fork_configuration(fork):
     assert "fork_changed" in ft.judge(ft.parse(trial(fork=fork)), **KW).not_ready
 
 
-def test_a_lower_top_or_narrower_blades_take_nothing_off():
-    t = trial(fork={"y_m": [0.095, -0.095], "width_m": [0.042, 0.042], "top_m": TOP + 0.003})
+def test_narrower_blades_take_nothing_off():
+    t = trial(fork={"y_m": [0.095, -0.095], "width_m": [0.042, 0.042], "top_m": TOP})
     r = ft.judge(ft.parse(t), **KW)
     assert r.fork_growth_m == 0.0 and "fork_changed" not in r.not_ready
+
+
+@pytest.mark.parametrize("shift", [0.003, -0.003])
+def test_a_blade_top_moved_either_way_is_another_configuration(shift):
+    """Codex P8a-2b round 2 P1-1: the trial's lateral clearance holds at the height it was felt at; a lower blade
+    meets the pocket's walls or ribs lower down, so a top 3 mm lower is another configuration as one 3 mm higher."""
+    t = trial(fork={"y_m": [0.095, -0.095], "width_m": [0.040, 0.040], "top_m": TOP + shift})
+    assert "fork_changed" in ft.judge(ft.parse(t), **KW).not_ready
 
 
 @pytest.mark.parametrize("yaw", [45.0, -45.0, 60.0, float("nan"), float("inf")])
@@ -209,3 +217,48 @@ def test_the_operating_check_takes_m_eff_not_m_when_the_trial_centre_is_off():
     assert r.d_c_m == pytest.approx(-0.005) and r.m_eff_m == pytest.approx(0.007)
     assert ft.lateral_fits(r, offset_m=0.0, yaw_deg=0.0, budget_m=0.0065)
     assert not ft.lateral_fits(r, offset_m=0.0, yaw_deg=0.0, budget_m=0.0075)
+
+
+@pytest.mark.parametrize("blades", [
+    [(0.095, 0.040), (float("nan"), 0.055)],
+    [(float("inf"), 0.040), (-0.095, 0.040)],
+    [(0.095, 0.0), (-0.095, 0.040)],
+    [(0.095, float("nan")), (-0.095, 0.040)],
+    [(-0.095, 0.040), (0.095, 0.040)],  # right first
+    [(0.010, 0.040), (-0.010, 0.040)],  # overlapping
+    [(0.095, 0.040)],
+])
+def test_the_shared_functions_refuse_a_fork_configuration_that_is_not_one(blades):
+    """Codex P8a-2b round 2 P1-2: max() keeps a finite value it saw and skips a NaN after it, so a NaN blade gave a
+    finite reach and ready=True; every shared function checks the blades before using them."""
+    with pytest.raises(ValueError):
+        ft.max_reach_m(0.300, along_error_m=0.010, yaw_max_deg=3.0, blades=blades)
+    with pytest.raises(ValueError):
+        ft.judge(ft.parse(trial()), **{**KW, "blades": blades})
+
+
+def test_a_face_marked_stuck_leaves_no_clearance_even_with_its_numbers():
+    """Codex P8a-2b round 2 P2-3: a stuck face with moves still written gave a positive m_eff the lateral check
+    passed."""
+    t = trial()
+    t["faces"]["A"]["fit"] = "stuck"
+    r = ft.judge(ft.parse(t), **KW)
+    assert "stuck:A" in r.not_ready and r.m_eff_m is None and r.m_m is None and r.usable_depth_m is None
+    assert not ft.lateral_fits(r, offset_m=0.0, yaw_deg=0.0, budget_m=0.0)
+
+
+def test_the_lateral_check_needs_a_ready_trial():
+    """Codex P8a-2b round 2 P2-3: fork_unknown (or any other not_ready) keeps m_eff for the report, but the operating
+    check is closed."""
+    t = trial(faces={f: {"fit": "in", "moves_mm": [14.0] * 4, "retreat_mm": [0.5, 0.5]} for f in "AB"})
+    r = ft.judge(ft.parse(t), **{**KW, "blades": None, "top_m": None})
+    assert "fork_unknown" in r.not_ready and r.m_eff_m and r.m_eff_m > 0
+    assert not ft.lateral_fits(r, offset_m=0.0, yaw_deg=0.0, budget_m=0.0)
+    assert ft.lateral_fits(ft.judge(ft.parse(t), **KW), offset_m=0.0, yaw_deg=0.0, budget_m=0.0)
+
+
+def test_one_blade_moved_out_grows_by_that_blade_alone():
+    """P3: only the left blade 1 mm further out: its outer edge grows 1 mm toward the left pocket's outer wall."""
+    t = trial(fork={"y_m": [0.094, -0.095], "width_m": [0.040, 0.040], "top_m": TOP})
+    r = ft.judge(ft.parse(t), **KW)
+    assert r.fork_growth_m == pytest.approx(0.001) and "fork_changed" not in r.not_ready

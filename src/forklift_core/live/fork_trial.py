@@ -33,7 +33,8 @@ TRIAL_ROT_MAX_M = 0.002  # a side's front and back moves further apart than this
 RETREAT_MAX_M = 0.002    # the front face left the cross line by more than this: the depth changed (push again)
 DEPTH_LINE_EXTRA_M = 0.004  # the depth line past the maximum reach: retreat (2 mm) + reading (2 mm)
 FORK_DRIFT_MAX_M = 0.002   # a blade edge further out than in the trial by more than this: another configuration
-TOP_RISE_MAX_M = 0.001     # a blade top higher than in the trial by more than this: another configuration
+TOP_SHIFT_MAX_M = 0.001    # a blade top higher or lower than in the trial by more than this: another configuration
+                           # (higher meets the ceiling, lower the walls and ribs lower down -- Codex round 2 P1-1)
 YAW_MAX_DEG = 45.0         # yaws judged below this (tan and sin monotonic; real ones are a few degrees)
 FACES = ("A", "B")
 KEYS = {"pallet_id", "depth_line_mm", "lift_height_m", "fork", "faces"}
@@ -150,12 +151,28 @@ def _yaw(yaw_deg: float) -> float:
     return math.radians(abs(yaw_deg))
 
 
+def checked_blades(blades) -> list:
+    """``blades`` as [(left y, width), (right y, width)]: finite, positive widths, the left blade (+y) first and the
+    two apart. Anything else is a caller error (``ValueError``) -- max() keeps a finite value it saw and skips a NaN
+    after it, so an unchecked NaN blade would read as a valid configuration (Codex round 2 P1-2)."""
+    try:
+        (yl, wl), (yr, wr) = blades
+        yl, wl, yr, wr = (_num(v) for v in (yl, wl, yr, wr))
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"blades: expected [(left y_m, width_m), (right y_m, width_m)], got {blades!r}") from e
+    if not (wl > 0 and wr > 0):
+        raise ValueError(f"blades: widths must be positive, got {blades!r}")
+    if not yl - wl / 2 > yr + wr / 2:
+        raise ValueError(f"blades: the left blade (+y) comes first and the two do not overlap, got {blades!r}")
+    return [(yl, wl), (yr, wr)]
+
+
 def fork_growth_m(trial_blades, blades) -> float:
     """The largest growth of the four blade edges of ``blades`` against ``trial_blades`` towards the wall each faces:
     the left blade's +y (outer) and -y (middle leg) edges, the right blade's +y (middle leg) and -y (outer) edges. 0
     when every edge stays or moves away from its wall."""
-    (tyl, twl), (tyr, twr) = trial_blades
-    (yl, wl), (yr, wr) = blades
+    (tyl, twl), (tyr, twr) = checked_blades(trial_blades)
+    (yl, wl), (yr, wr) = checked_blades(blades)
     growth = ((yl + wl / 2) - (tyl + twl / 2), (tyl - twl / 2) - (yl - wl / 2),
               (yr + wr / 2) - (tyr + twr / 2), (tyr - twr / 2) - (yr - wr / 2))
     return max(0.0, *growth)
@@ -163,7 +180,7 @@ def fork_growth_m(trial_blades, blades) -> float:
 
 def outer_corner_m(blades) -> float:
     """The largest lateral distance of the blades' four corners from the rear axle's centre line."""
-    return max(abs(y + s * w / 2) for y, w in blades for s in (-1, 1))
+    return max(abs(y + s * w / 2) for y, w in checked_blades(blades) for s in (-1, 1))
 
 
 def max_reach_m(target_m: float, *, along_error_m: float, yaw_max_deg: float, blades) -> float:
@@ -178,7 +195,7 @@ def depth_line_mm(reach_m: float) -> float:
 
 def trial_centre_shift_m(blades) -> float:
     """``d_c``: the middle of the two blades' outer faces (the trial's centre) from the rear axle's centre line."""
-    (yl, wl), (yr, wr) = blades
+    (yl, wl), (yr, wr) = checked_blades(blades)
     return ((yl + wl / 2) + (yr - wr / 2)) / 2
 
 
@@ -202,6 +219,8 @@ def judge(trial: ForkTrial, *, blades, top_m: float | None, lift_height_m: float
     max_reach_m = _opt("max_reach_m", max_reach_m, nonneg=True)
     if top_m is not None:
         top_m = _num(top_m, positive=True)
+    if blades is not None:
+        blades = checked_blades(blades)
     not_ready = []
     for name in FACES:
         f = trial.faces[name]
@@ -220,9 +239,11 @@ def judge(trial: ForkTrial, *, blades, top_m: float | None, lift_height_m: float
         not_ready.append("fork_unknown")
     else:
         growth = fork_growth_m(trial.blades, blades)
-        if growth > FORK_DRIFT_MAX_M + 1e-12 or top_m - trial.top_m > TOP_RISE_MAX_M + 1e-12:
+        if growth > FORK_DRIFT_MAX_M + 1e-12 or abs(top_m - trial.top_m) > TOP_SHIFT_MAX_M + 1e-12:
             not_ready.append("fork_changed")
-    complete = all(f.moves_m is not None and f.retreat_m is not None for f in trial.faces.values())
+    # a stuck face leaves no clearance even with its numbers written (Codex round 2 P2-3)
+    complete = all(f.fit != "stuck" and f.moves_m is not None and f.retreat_m is not None
+                   for f in trial.faces.values())
     m = m_eff = usable = None
     if complete:
         m = min(v for f in trial.faces.values() for v in f.moves_m) - RULER_M
@@ -251,17 +272,18 @@ def offset_at_face_m(offset_m: float, *, yaw_deg: float, reference_to_face_m: fl
 def lateral_fits(result: FitResult, *, offset_m: float, yaw_deg: float, budget_m: float) -> bool:
     """The operating check: |lateral offset at the front-face plane| + tan|yaw| x the depth line + the lateral error
     budget <= m_eff. Anything it cannot judge -- a yaw outside the range, a value that is not finite, a negative
-    budget, a trial without m_eff -- is False, never a pass."""
+    budget, a trial that is not ready (stuck, fork_unknown, fork_changed, ...) or has no m_eff -- is False, never a
+    pass: P5b's gate asks this one function (Codex round 2 P2-3)."""
     try:
         yaw = _yaw(yaw_deg)
         offset, budget = _num(offset_m), _num(budget_m, nonneg=True)
     except ValueError:
         return False
-    if result.m_eff_m is None:
+    if not result.ready or result.m_eff_m is None:
         return False
     return abs(offset) + math.tan(yaw) * result.depth_line_m + budget <= result.m_eff_m + 1e-12
 
 
-__all__ = ["FitResult", "ForkTrial", "ForkTrialRefused", "YAW_MAX_DEG", "depth_line_mm", "fork_growth_m", "fork_sha12",
+__all__ = ["FitResult", "ForkTrial", "ForkTrialRefused", "YAW_MAX_DEG", "checked_blades", "depth_line_mm", "fork_growth_m", "fork_sha12",
            "judge", "lateral_fits", "max_reach_m", "offset_at_face_m", "outer_corner_m", "parse",
            "trial_centre_shift_m"]

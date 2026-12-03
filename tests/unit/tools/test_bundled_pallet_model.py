@@ -525,3 +525,35 @@ def test_the_budget_takes_m_eff_with_the_trial_centre_off():
     errors = {**ERR, "slam_lateral_m": 0.001, "tracking_lateral_m": 0.001, "heading_deg": 0.1}
     budget = B.build(measured(fork_trial=t), errors=errors, place_yaw_deg=0.1, **{**OP, "blades": blades})["budget"]
     assert budget["place_lateral_tol_m"] == pytest.approx(0.007 - 0.002 - 0.221 * math.tan(math.radians(0.2)))
+
+
+def test_the_yawed_axle_carries_the_blade_tips_shallower_before_the_lift():
+    """Codex P8a-2b round 2 P2-1: a pose yawed 3 deg about the rear axle brings tips 1.29 m ahead back by
+    1.29 x (1 - cos 3 deg) = 1.77 mm; with the centre 1.6 mm above depth/2 after the corner swing it falls short."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 3.0, "slam_along_m": 0.0}
+    corner = 0.095 + 0.055 / 2
+    swing = corner * math.sin(math.radians(3.0))
+    stop = 0.180 - 0.150 - swing - 0.0016  # leaves 1.6 mm above the lift minimum without the axle term
+    out = B.build(measured(), errors={**errors, "stop_m": stop}, place_yaw_deg=0.0, place_along_m=0.0,
+                  axle_to_tip=1.29, **OP)
+    lon = out["longitudinal"]
+    assert lon["axle_yaw_shortening_m"] == pytest.approx(1.29 * (1 - math.cos(math.radians(3.0))), abs=1e-6)
+    assert lon["feasible"] is False and lon["reason"] == "short_of_lift_minimum"
+    near = B.build(measured(), errors={**errors, "stop_m": stop}, place_yaw_deg=0.0, place_along_m=0.0,
+                   axle_to_tip=0.0, **OP)["longitudinal"]
+    assert near["feasible"] is True
+
+
+def test_a_trial_drawn_shorter_than_todays_line_is_not_ready():
+    """Codex P8a-2b round 2 P2-2: the yaw prior raised from 3 to 4 deg asks for a longer line than the 221 mm the
+    trial was drawn to; the old trial no longer verifies that depth."""
+    out = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **{**OP, "yaw_prior_deg": 4.0})
+    assert out["depth_line"]["depth_line_mm"] > 221.0
+    assert "fork_trial depth_line_short" in out["not_ready"]
+
+
+def test_a_trial_line_past_the_forward_limit_is_not_ready():
+    """Codex P8a-2b round 2 P2-2: a recorded line of 351 mm lies past the 300 mm the blades can reach in this
+    pallet; such a trial was not drawn on this pallet and fork."""
+    out = B.build(measured(fork_trial=trial_value(depth_line_mm=351.0)), errors=ERR, place_yaw_deg=2.0, **OP)
+    assert "fork_trial depth_line_unreachable" in out["not_ready"]

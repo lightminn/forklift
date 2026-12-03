@@ -240,8 +240,7 @@ def _face_metres(m: dict, face: str) -> dict:
     return out
 
 
-def carriage_limit_m(urdf: Path = CHASSIS_URDF) -> float:
-    """The measured chassis model's carriage limit (``sim/isaac/insertion_geometry.read_carriage_limit_m``)."""
+def _insertion_geometry():
     name = "insertion_geometry"
     module = sys.modules.get(name)
     if module is None:
@@ -249,7 +248,17 @@ def carriage_limit_m(urdf: Path = CHASSIS_URDF) -> float:
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
-    return float(module.read_carriage_limit_m(urdf))
+    return module
+
+
+def carriage_limit_m(urdf: Path = CHASSIS_URDF) -> float:
+    """The measured chassis model's carriage limit (``sim/isaac/insertion_geometry.read_carriage_limit_m``)."""
+    return float(_insertion_geometry().read_carriage_limit_m(urdf))
+
+
+def axle_to_tip_m(urdf: Path = CHASSIS_URDF) -> float:
+    """The measured chassis model's rear axle to blade tip distance (``read_chassis_reference_m``)."""
+    return float(_insertion_geometry().read_chassis_reference_m(urdf)[0])
 
 
 def make_spec(raw: dict) -> dict:
@@ -310,13 +319,15 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
           place_yaw_deg: float = CURRENT["place_tol_deg"], blades: list | None = None,
           carriage_limit: float | None = None, blade_top_m: float | None = None,
           place_along_m: float | None = None, lift_height_m: float | None = None, lift_tol_m: float | None = None,
-          along_prior_m: float | None = None, yaw_prior_deg: float | None = None) -> dict:
+          along_prior_m: float | None = None, yaw_prior_deg: float | None = None,
+          axle_to_tip: float | None = None) -> dict:
     """Everything the module docstring lists, from the raw measurement mapping. Pure apart from reading the chassis
     model when ``carriage_limit`` is not given. ``blades``: the measured [(left y_m, width_m), (right y_m, width_m)]
     in base_link (y left, the truck centre line on the pallet's), from the fork configuration; without them the
     entry face's leg spacing is assumed, symmetric, and labelled so. ``lift_height_m`` / ``lift_tol_m``: the
     operating entry lift and its tolerance the trial's lift height is held against; ``along_prior_m`` /
-    ``yaw_prior_deg``: the prior bounds the depth line is drawn from."""
+    ``yaw_prior_deg``: the prior bounds the depth line is drawn from; ``axle_to_tip``: the rear axle to blade tip
+    distance (read from the chassis model when not given)."""
     if entry_face not in ("42", "30"):
         raise ValueError("entry_face must be '42' or '30'")
     m = validate(raw)
@@ -392,9 +403,15 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         # the yaw swings the outermost corner that much deeper on one blade and shallower on the other
         err = sum(errors[k] for k in ALONG_KEYS) + (place_along_m or 0.0)
         swing = corner * math.sin(math.radians(yaw_meas))
-        short, past = (insertion - err - swing) - min_lift, max_forward - (insertion + err + swing)
+        # a pose yawed about the rear axle also brings tips that far ahead back by L (1 - cos yaw) (Codex round 2
+        # P2-1); only the shallow side takes it -- the forward limit is the more conservative without it
+        axle_l = axle_to_tip_m() if axle_to_tip is None else _nonneg("axle_to_tip", axle_to_tip)
+        shorten = axle_l * (1.0 - math.cos(math.radians(yaw_meas)))
+        short, past = (insertion - err - swing - shorten) - min_lift, max_forward - (insertion + err + swing)
         margin = min(short, past)
-        longitudinal.update(error_m=round(err, 6), yaw_swing_m=round(swing, 6), stop_margin_m=round(margin, 6))
+        longitudinal.update(error_m=round(err, 6), yaw_swing_m=round(swing, 6),
+                            axle_yaw_shortening_m=round(shorten, 6), axle_to_tip_m=axle_l,
+                            stop_margin_m=round(margin, 6))
         if short < -1e-9:
             longitudinal.update(feasible=False, reason="short_of_lift_minimum")
         elif past < -1e-9:
@@ -519,6 +536,12 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         not_ready.append("longitudinal " + longitudinal["reason"])
     if fit is not None:
         not_ready += [f"fork_trial {r}" for r in fit.not_ready]
+        # the line the trial was drawn to is held against today's: shorter than the priors now ask for, or past
+        # what the blades can reach in this pallet, and the trial does not verify the depth (Codex round 2 P2-2)
+        if depth_line["depth_line_mm"] is not None and trial.depth_line_m * 1000.0 < depth_line["depth_line_mm"] - 1e-6:
+            not_ready.append("fork_trial depth_line_short")
+        if trial.depth_line_m > max_forward + 1e-9:
+            not_ready.append("fork_trial depth_line_unreachable")
     if depth_line.get("missing"):
         not_ready.append("depth_line missing " + ", ".join(depth_line["missing"]))
     if depth_line["unreachable"]:
