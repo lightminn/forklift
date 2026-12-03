@@ -11,10 +11,14 @@ bytes, copied once) and ``survey.jsonl``:
 - the survey socket's datagrams as received (``survey_scan``: receipt ns and the frame, base64) -- never judged here;
   the build judges the whole record with one fresh feed. They arrive on a thread of their own, and every row is turned
   into JSON on the writer's thread: nothing here runs on the 50 Hz loop beyond a queue put;
-- the operator's ``survey_start``, three ``survey_mark`` and ``survey_end``;
+- the operator's ``survey_start``, three ``survey_mark`` and ``survey_end``; after the end, STATEs (``after_end``) until
+  one was measured after the button by its delay bound (receipt - bound > the end's time), at most ``END_TAIL_S`` --
+  only for the build's end-still check (plan 2.2-4), never for the map;
 - a supplement drive (plan 2.3-6: around a suspected spot, from and back to the start mark) goes into the same folder
-  as ``survey_sup1.jsonl`` -- one only, only with the folder's site record, only on the main drive's boot (its
-  monotonic stamps continue the main record's) -- and takes no marks;
+  as ``survey_sup1.jsonl`` -- one only, only after the main record ended cleanly (its footer ``ended`` with no drop or
+  failed write), only with the folder's site record, only on the main drive's boot (its monotonic stamps continue the
+  main record's) -- and takes no marks; the survey socket is bound before the file is made, so a failed start leaves
+  no supplement behind;
 - a footer (``ended``, scans, marks, the writer's dropped and failed writes), flushed to the disk.
 
 The end closes the record on a thread (the flush of a large record never stalls the control loop); the console reads
@@ -40,6 +44,7 @@ MARKS = 3  # the site record's check marks (live/site_record.MARK_COUNT)
 MAX_ROWS = 4000  # the queue's bound: about 400 s of scans held if the disk stalls; beyond, rows drop and are counted
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}")
 RECV_MAX = 1 << 16
+END_TAIL_S = 0.5  # after survey_end: the longest wait for a STATE measured after the button (plan 2.2-4)
 
 
 def sha256(path) -> str:
@@ -69,6 +74,10 @@ class SurveyRecorder:
         self._rx = None
         self._closer = None
         self._closed = threading.Event()
+        self._tail_done = threading.Event()  # set: no more after-end STATEs (one was measured after the end, or cap)
+        self._end_ns: int | None = None
+        self._after_end = 0
+        self._measured_after_end = False
         self.close_result: dict | None = None
         if sock is not None:
             self._rx = threading.Thread(target=self._receive, name="survey-scans", daemon=True)
@@ -95,7 +104,13 @@ class SurveyRecorder:
                 n += 1
         (folder / "site_record.yaml").write_bytes(site_bytes)
         survey = {"name": name, "drive": n, "site_record_sha256": hashlib.sha256(site_bytes).hexdigest()}
-        return cls._start(folder / "survey.jsonl", survey, header, state_row, scan_socket, clock, MARKS)
+        try:
+            return cls._start(folder / "survey.jsonl", survey, header, state_row, scan_socket, clock, MARKS)
+        except BaseException:
+            if not (folder / "survey.jsonl").exists():  # nothing was recorded: the folder goes again
+                (folder / "site_record.yaml").unlink()
+                folder.rmdir()
+            raise
 
     @classmethod
     def open_supplement(cls, folder, *, site_record, header: dict, state_row, scan_socket=None,
@@ -112,8 +127,11 @@ class SurveyRecorder:
             raise ValueError(f"the site record {site_record} is not the one {folder.name} was surveyed with")
         if (folder / "survey_sup1.jsonl").exists():
             raise ValueError(f"{folder.name} has its supplement already: one only, else survey again from the start")
-        with open(folder / "survey.jsonl", encoding="utf-8") as f:
-            main_head = json.loads(f.readline() or "{}")
+        main_head, main_foot, main_ended = _main_record(folder / "survey.jsonl")
+        if not (main_ended and main_foot.get("t") == "footer" and main_foot.get("ended") is True
+                and main_foot.get("dropped") == 0 and main_foot.get("write_errors") == 0):
+            raise ValueError(f"{folder.name}'s main record did not end cleanly (survey_end and a footer with no drop or "
+                             "failed write): survey again from the start")
         if main_head.get("host_boot_id") is None or main_head.get("host_boot_id") != header.get("host_boot_id"):
             raise ValueError(f"{folder.name} was surveyed on another boot of this host: its stamps do not continue")
         k = 1
@@ -123,36 +141,51 @@ class SurveyRecorder:
 
     @classmethod
     def _start(cls, path: Path, survey: dict, header: dict, state_row, scan_socket, clock, marks_max: int):
-        sink = open(path, "x", encoding="utf-8")  # noqa: SIM115 -- the writer thread owns it
+        sock = None
+        if scan_socket is not None:  # bound first: a socket that cannot be bound leaves no record (nor uses a supplement)
+            from forklift_core.sensors.scan_feed import bind_socket
+
+            sock = bind_socket(scan_socket)
+        try:
+            sink = open(path, "x", encoding="utf-8")  # noqa: SIM115 -- the writer thread owns it
+        except BaseException:
+            if sock is not None:
+                sock.close()
+                Path(scan_socket).unlink(missing_ok=True)
+            raise
         writer = RecordWriter(sink, max_rows=MAX_ROWS, fsync=True)
         writer.put_row({"t": "header", "schema": SCHEMA, **header,
                         "survey": {**survey, "scan_socket": None if scan_socket is None else str(scan_socket)}})
-        sock = None
-        if scan_socket is not None:
-            from forklift_core.sensors.scan_feed import bind_socket
-
-            try:
-                sock = bind_socket(scan_socket)
-            except Exception:
-                writer.close({"ended": False, "why": "scan_socket"})
-                raise
         return cls(path, writer, state_row=state_row, sock=sock, sock_path=scan_socket, clock=clock,
                    marks_max=marks_max)
 
     # --- the loop's side: queue puts only ---------------------------------------------------------------------------
     def put_state(self, sample, *, read_ns, conn, delay_bound_s) -> None:
-        if self.state in ("ending", "ended"):
+        after = self.state == "ending"
+        if self.state == "ended" or (after and self._tail_done.is_set()):
             return
 
-        def row(sample=sample, read_ns=read_ns, conn=conn, d=delay_bound_s):
+        def row(sample=sample, read_ns=read_ns, conn=conn, d=delay_bound_s, after=after):
             r = self.state_row(sample)
             if read_ns is not None:
                 r["read_ns"] = read_ns
             r["conn"] = conn
             r["delay_bound_s"] = d
+            if after:
+                r["after_end"] = True  # for the end-still check only (plan 2.2-4)
             return r
 
-        self.w.put_lazy(row)
+        if not after:
+            self.w.put_lazy(row)
+            return
+        with self._lock:  # the closer sets _tail_done under the lock: no row is offered once the writer closes
+            if self._tail_done.is_set():
+                return
+            self.w.put_lazy(row)
+            self._after_end += 1
+            if delay_bound_s is not None and int(sample.host_ns) - float(delay_bound_s) * 1e9 > self._end_ns:
+                self._measured_after_end = True
+                self._tail_done.set()
 
     def request(self, kind: str, now_ns: int) -> tuple:
         """``(None, fields)`` when done, ``(reason, fields)`` refused; ``fields`` carries ``view()``."""
@@ -182,8 +215,9 @@ class SurveyRecorder:
             self.w.put_row({"t": "survey_mark", "index": self.marks, "host_ns": now_ns})
             return None
         self.w.put_row({"t": "survey_end", "host_ns": now_ns})
+        self._end_ns = now_ns
         self.state = "ending"
-        self._closer = threading.Thread(target=self._close, args=(now_ns, True), name="survey-close", daemon=True)
+        self._closer = threading.Thread(target=self._end, args=(now_ns,), name="survey-close", daemon=True)
         self._closer.start()
         return None
 
@@ -214,6 +248,12 @@ class SurveyRecorder:
                                                           "frame": base64.b64encode(data).decode("ascii")})
 
     # --- the end ----------------------------------------------------------------------------------------------------
+    def _end(self, now_ns: int) -> None:
+        self._tail_done.wait(END_TAIL_S)
+        with self._lock:
+            self._tail_done.set()
+        self._close(now_ns, True)
+
     def _close(self, now_ns: int, ended: bool) -> None:
         self._stop.set()
         if self._rx is not None:
@@ -224,8 +264,11 @@ class SurveyRecorder:
                 Path(self._sock_path).unlink()
             except OSError:
                 pass
-        self.close_result = self.w.close({"ended": ended, "end_ns": now_ns, "scans": self.scans,
-                                          "marks": self.marks}, timeout_s=30.0)
+        foot = {"ended": ended, "end_ns": now_ns, "scans": self.scans, "marks": self.marks}
+        if ended:
+            foot["after_end_states"] = self._after_end
+            foot["measured_after_end"] = self._measured_after_end  # false: the build cannot judge the end still
+        self.close_result = self.w.close(foot, timeout_s=30.0)
         try:
             _fsync_dir(self.folder)
         except OSError:
@@ -243,6 +286,25 @@ class SurveyRecorder:
         with self._lock:
             if self.state in ("ready", "started"):
                 self.state = "ending"
+                self._tail_done.set()
                 self._closer = threading.Thread(target=self._close, args=(int(now_ns), False), daemon=True)
                 self._closer.start()
         return self.wait_closed(35.0)
+
+
+def _main_record(path: Path) -> tuple:
+    """``(header, last row, survey_end seen)`` of a main survey record (for the supplement's checks)."""
+    head, last, ended = {}, {}, False
+    with open(path, encoding="utf-8") as f:
+        for i, line in enumerate(f):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                return head, {}, False  # a torn line: not a clean record
+            if i == 0:
+                head = row
+            ended = ended or row.get("t") == "survey_end"
+            last = row
+    return head, last, ended

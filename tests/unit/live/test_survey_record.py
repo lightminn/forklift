@@ -41,6 +41,12 @@ def _open(tmp_path, site, **kw):
                                   **kw)
 
 
+def _finish(rec, end_ns=2):
+    rec.request("survey_start", 1)
+    rec.request("survey_end", end_ns)
+    return rec.wait_closed(5.0)
+
+
 def test_each_drive_gets_a_new_folder_with_the_site_record_beside_the_record(tmp_path, site):
     a = _open(tmp_path, site)
     b = _open(tmp_path, site)
@@ -90,6 +96,42 @@ def test_the_request_order_start_marks_end(tmp_path, site):
     assert kinds == ["header", "survey_start", "survey_mark", "survey_mark", "survey_mark", "survey_end", "footer"]
     assert [r.get("index") for r in rows if r["t"] == "survey_mark"] == [1, 2, 3]
     assert rows[-1]["dropped"] == 0 and rows[-1]["write_errors"] == 0 and rows[-1]["end_ns"] == 30
+    assert rows[-1]["after_end_states"] == 0 and rows[-1]["measured_after_end"] is False  # no STATE came: unjudged
+
+
+def test_after_the_end_states_are_kept_until_one_was_measured_after_the_button(tmp_path, site):
+    """Plan 2.2-4 (Codex 13th round): the end still period must reach the button; a STATE received after it may have
+    been measured before it, so the record keeps STATEs (marked after_end) until one whose receipt minus its delay
+    bound is after the button -- then closes."""
+    rec = _open(tmp_path, site)
+    rec.request("survey_start", 1_000)
+    rec.put_state(Sample(5_000, None), read_ns=None, conn=1, delay_bound_s=0.0)
+    rec.request("survey_end", 10_000_000)
+    rec.put_state(Sample(12_000_000, None), read_ns=None, conn=1, delay_bound_s=0.004)  # could be measured at 8 ms
+    rec.put_state(Sample(13_000_000, None), read_ns=None, conn=1, delay_bound_s=None)  # no bound: proves nothing
+    rec.put_state(Sample(15_000_000, None), read_ns=None, conn=1, delay_bound_s=0.004)  # measured after 11 ms
+    rec.put_state(Sample(16_000_000, None), read_ns=None, conn=1, delay_bound_s=0.0)  # past the tail: not kept
+    rec.wait_closed(5.0)
+    rows = _rows(rec.path)
+    st = [r for r in rows if r["t"] == "state"]
+    assert [r["host_ns"] for r in st] == [5_000, 12_000_000, 13_000_000, 15_000_000]
+    assert [r.get("after_end", False) for r in st] == [False, True, True, True]
+    assert rows[-1]["after_end_states"] == 3 and rows[-1]["measured_after_end"] is True
+    assert rows[-1]["dropped"] == 0  # nothing offered once the writer closed
+
+
+def test_the_after_end_wait_is_bounded(tmp_path, site, monkeypatch):
+    monkeypatch.setattr(sv, "END_TAIL_S", 0.05)
+    rec = _open(tmp_path, site)
+    rec.request("survey_start", 1)
+    rec.request("survey_end", 10_000_000)
+    rec.put_state(Sample(12_000_000, None), read_ns=None, conn=1, delay_bound_s=0.004)
+    t0 = time.monotonic()
+    rec.wait_closed(5.0)
+    assert time.monotonic() - t0 < 2.0
+    rec.put_state(Sample(20_000_000, None), read_ns=None, conn=1, delay_bound_s=0.0)  # after the close: ignored
+    foot = _rows(rec.path)[-1]
+    assert foot["after_end_states"] == 1 and foot["measured_after_end"] is False and foot["dropped"] == 0
 
 
 def test_an_unknown_request_is_refused():
@@ -142,13 +184,23 @@ def test_a_bridge_ending_mid_survey_leaves_a_footer_without_an_end(tmp_path, sit
     rows = _rows(rec.path)
     assert [r["t"] for r in rows] == ["header", "survey_start", "footer"]
     assert rows[-1]["ended"] is False  # the build refuses a record without survey_end
+    assert "after_end_states" not in rows[-1]
+
+
+def test_a_survey_socket_that_cannot_be_bound_leaves_no_folder(tmp_path, site):
+    taken = tmp_path / "taken"
+    taken.write_text("not a socket")
+    with pytest.raises(FileExistsError):
+        _open(tmp_path, site, scan_socket=taken)
+    assert list((tmp_path / "bundles").iterdir()) == []
+    assert taken.read_text() == "not a socket"
 
 
 def test_a_supplement_goes_into_the_same_folder_with_the_same_site_record(tmp_path, site):
     """Plan 2.3-6: a supplement drive (start and end only, no marks) is written beside the main record as
     survey_sup1.jsonl -- one only, with the folder's own site record, on the main drive's boot."""
     main = _open(tmp_path, site)
-    main.close(1)
+    _finish(main)
     sup = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT),
                                             state_row=lambda sample: {"t": "state"})
     assert sup.path.name == "survey_sup1.jsonl"
@@ -164,7 +216,7 @@ def test_a_supplement_goes_into_the_same_folder_with_the_same_site_record(tmp_pa
 
 def test_a_supplement_is_refused_for_another_site_record_another_boot_or_no_survey_folder(tmp_path, site):
     main = _open(tmp_path, site)
-    main.close(1)
+    _finish(main)
     other = tmp_path / "other.yaml"
     other.write_bytes(SITE + b"# changed\n")
     with pytest.raises(ValueError, match="site record"):
@@ -175,3 +227,38 @@ def test_a_supplement_is_refused_for_another_site_record_another_boot_or_no_surv
     with pytest.raises(ValueError, match="survey folder"):
         sv.SurveyRecorder.open_supplement(tmp_path / "nope_s1", site_record=site, header=dict(BOOT), state_row=dict)
     assert not (main.folder / "survey_sup1.jsonl").exists()
+
+
+def test_a_supplement_needs_a_main_record_that_ended_cleanly(tmp_path, site):
+    """Codex 13th round: opening the one supplement before the main drive ended (or after it ended badly) would use it
+    up on a record the build refuses anyway."""
+    unfinished = _open(tmp_path, site)
+    unfinished.request("survey_start", 1)
+    unfinished.close(2)  # the bridge stopped mid-survey: footer ended false
+    with pytest.raises(ValueError, match="did not end cleanly"):
+        sv.SurveyRecorder.open_supplement(unfinished.folder, site_record=site, header=dict(BOOT), state_row=dict)
+    dropped = _open(tmp_path, site)
+    _finish(dropped)
+    rows = dropped.path.read_text().splitlines()
+    foot = json.loads(rows[-1])
+    rows[-1] = json.dumps({**foot, "dropped": 3})
+    dropped.path.write_text("\n".join(rows) + "\n")
+    with pytest.raises(ValueError, match="did not end cleanly"):
+        sv.SurveyRecorder.open_supplement(dropped.folder, site_record=site, header=dict(BOOT), state_row=dict)
+    assert not (unfinished.folder / "survey_sup1.jsonl").exists()
+    assert not (dropped.folder / "survey_sup1.jsonl").exists()
+
+
+def test_a_supplement_socket_that_cannot_be_bound_does_not_use_the_supplement(tmp_path, site):
+    main = _open(tmp_path, site)
+    _finish(main)
+    taken = tmp_path / "taken"
+    taken.write_text("x")
+    with pytest.raises(FileExistsError):
+        sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT), state_row=dict,
+                                          scan_socket=taken)
+    assert not (main.folder / "survey_sup1.jsonl").exists()
+    sup = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT), state_row=dict,
+                                            scan_socket=tmp_path / "sup.sock")
+    sup.close(9)
+    assert sup.path.name == "survey_sup1.jsonl" and not (tmp_path / "sup.sock").exists()
