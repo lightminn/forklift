@@ -1039,7 +1039,7 @@ class MissionCore:
             self.state.setdefault("withdraw_permit", {})["contact_clearance_m"] = clear_
             self._raised_fail(t, "withdraw_contact", float(self.hooks.lift_position()))
 
-    def _raised_lift_stage(self, plan_, t: float) -> bool:
+    def _raised_lift_stage(self, plan_, t: float, measured_: float) -> bool:
         """The raised lift and lower stages: the verdict opens |delta| / rate + 1.17 s into the stage and needs the
         arrival; no arrival by the limit is a timeout. Lifted = pallet more than 0.06 above the pick surface; seated =
         within 0.008 of the drop surface and tilted less than 2 deg."""
@@ -1052,9 +1052,7 @@ class MissionCore:
             delta_ = plan_.carry_command_m - plan_.drop_command_m
             command_, measured_target_ = plan_.drop_command_m, plan_.drop_m
         timing_ = LIFT_PLAN.stage_timing(delta_, float(self.settings["lift_rate_mps"]))
-        measured_ = float(hooks.lift_position())
-        if not math.isfinite(measured_):
-            self._raised_fail(t, "lift_reading_invalid", measured_)
+        # measured_: the one reading of this tick, already checked finite before the ramp (lift_and_timers)
         arrived_ = self._lift_arrived(t, measured_, measured_target_, command_)
         elapsed_ = self.commands.work_elapsed(ms.phase_started, t)
         if elapsed_ < timing_.verdict_start_s:
@@ -1122,8 +1120,9 @@ class MissionCore:
                     desired_lift = 0.0 if st_["lowering"] and st_["open"] else ms.lift_command
                 else:
                     desired_lift = 0.0
+        stage_measured_ = None
         if raised_ is not None and ms.phase in ("lift", "lower"):
-            measured_ = float(hooks.lift_position())
+            measured_ = stage_measured_ = float(hooks.lift_position())
             if not math.isfinite(measured_):
                 self._raised_fail(t, "lift_reading_invalid", measured_)  # plan 2.5: the command is left as it was
         if self.baseline is None or self.commands.adopted_id is not None:
@@ -1137,7 +1136,7 @@ class MissionCore:
                 )
             )
         if raised_ is not None and ms.phase in ("lift", "lower"):
-            return self._raised_lift_stage(raised_, t)
+            return self._raised_lift_stage(raised_, t, stage_measured_)
         if raised_ is not None and ms.phase == "withdraw" and raised_.drop_m > 0.0:
             self._raised_withdraw_watch(raised_, t)
         if (ms.phase == "lift" and getattr(self.options, "s10_stop_at_lift", False)
