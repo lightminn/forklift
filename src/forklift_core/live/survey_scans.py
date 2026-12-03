@@ -1,0 +1,139 @@
+"""A survey record's scans, judged once the way the build reads them (docs/plans/2026-12-03-real-survey-map.md 2.1,
+2.6).
+
+The teleop bridge keeps the survey socket's datagrams raw (``survey_scan`` rows); nothing judged them while the truck
+drove. ``scan_summary`` runs every frame of the main record and then its supplement through one fresh
+``ScanFeed`` in record order and says what came out: how many frames, how many the feed accepted and why it refused
+the rest, its generations, the adapter's id gaps, the frames that said they were synthetic, each accepted frame's
+``lidar_cfg.frame_bound`` verdict and the distinct adapter ``source`` heads. The build writes it into its report as
+``scan_source``; the registration computes it again from the files and requires the same (Codex plan round 2 P2: the
+report's scan source must be the frames on disk, not the report's word).
+
+The record is read one line at a time (a ten-minute survey is about 150 MB)."""
+
+from __future__ import annotations
+
+import base64
+import json
+from collections import Counter
+from itertools import pairwise
+from pathlib import Path
+
+SUMMARY = "survey_scan_summary/1"
+
+
+def iter_rows(path):
+    """Each row of a JSONL record, one line at a time (``ValueError`` on a row that does not parse)."""
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                raise ValueError(f"{Path(path).name}: row {n} does not parse (cut short?)") from None
+            if not isinstance(row, dict):
+                raise ValueError(f"{Path(path).name}: row {n} is not an object")
+            yield row
+
+
+def _canon(d) -> str:
+    return json.dumps(d, sort_keys=True, separators=(",", ":"))
+
+
+def window_gaps(start, end, recvs, gap_ns: int) -> int:
+    """The stretches longer than ``gap_ns`` with no receipt inside ``[start, end]`` (an open end: to the last receipt),
+    on the sorted times; none without a start."""
+    if start is None:
+        return 0
+    hi = end if end is not None else max([start, *recvs])
+    times = [start, *sorted(r for r in recvs if start <= r <= hi), hi]
+    return sum(1 for a, b in pairwise(times) if b - a > gap_ns)
+
+
+def _ns(v):
+    return int(v) if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def scan_summary(records, lidar_cfg) -> dict:
+    """The judged scans of ``records`` (the main record first, then its supplement; paths or row iterables, each read
+    through to its end) through one fresh feed, as the operating source feeds it: a receipt gap past ``SCAN_GAP_NS``
+    opens a new generation before the frame that ends it (``RealScanSource``). Besides the feed's own counts: each
+    accepted frame's ``frame_bound`` verdict and whether SLAM would take it (``from_feed``: an SDK-stamped frame with
+    its acquisition times -- a raw-socket frame is accepted by the feed and taken by nothing), the receipt gaps, and
+    the adapter ``source`` heads both as a set and as the number of changes along the stream (Codex code review P2).
+
+    ``recv_gaps`` counts each stretch past ``SCAN_GAP_NS`` without a scan inside a record's survey window -- from its
+    ``survey_start`` to the first scan, between scans, and from the last scan to its ``survey_end`` (a lidar that went
+    quiet before the end opens no generation, no frame follows it; Codex code re-review P2) -- on the times sorted, not
+    on the rows' order: the bridge reads the button's time and a scan's receipt each before the record's lock, so a
+    scan received just after the button can be written before its row (Codex code re-review 3 P2). The generation opens
+    on the receipt gap alone, as the operating source opens it, and so also between a main record and its supplement."""
+    from forklift_core.live.real_sources import SCAN_GAP_NS
+    from forklift_core.localization.slam_real_scan import from_feed
+    from forklift_core.sensors.lidar_cfg import frame_bound
+    from forklift_core.sensors.scan_feed import ScanFeed
+
+    feed = ScanFeed()
+    frames = recv_gaps = source_changes = 0
+    bound: Counter = Counter()
+    slam: Counter = Counter()
+    sources: dict = {}
+    last_rx = last_src = None
+    in_window: list = []  # per record: the scans SLAM takes inside its window
+    for rec in records:  # a path, or rows already being read (the registration hashes them as it reads)
+        start = end = None
+        recvs: list = []
+        oks: list = []
+        for row in (iter_rows(rec) if isinstance(rec, (str, Path)) else rec):
+            t = row.get("t")
+            if t == "survey_start":
+                start = _ns(row.get("host_ns"))
+                continue
+            if t == "survey_end":
+                end = _ns(row.get("host_ns"))
+                continue
+            if t != "survey_scan":
+                continue
+            frames += 1
+            recv = _ns(row.get("host_recv_ns"))
+            if recv is not None:
+                recvs.append(recv)
+                if last_rx is not None and recv - last_rx > SCAN_GAP_NS:
+                    feed.new_generation("receive_gap")
+                last_rx = recv
+            try:
+                data = base64.b64decode(row["frame"], validate=True)
+            except (KeyError, TypeError, ValueError):
+                feed.refused["bad_base64"] += 1
+                continue
+            scan, why = feed.judge(data, recv or 0)
+            if scan is None:
+                continue
+            _, fwhy = frame_bound(scan, lidar_cfg)
+            bound["ok" if fwhy is None else fwhy] += 1
+            s, swhy = from_feed(scan, lidar_cfg)
+            slam["ok" if s is not None else swhy] += 1
+            if s is not None and recv is not None:
+                oks.append(recv)
+            src = scan.meta.get("source")
+            key = _canon(src) if isinstance(src, dict) else None
+            if last_src is not None and key != last_src:
+                source_changes += 1
+            last_src = key
+            if key is not None:
+                sources.setdefault(key, src)
+        recv_gaps += window_gaps(start, end, recvs, SCAN_GAP_NS)
+        # the bridge records from its start: frames before the button are no survey (Codex code re-review 4 P2)
+        # per record: the main drive's start fit and marks rest on its own scans, never on the supplement's (Codex code
+        # re-review 5 P2)
+        in_window.append(sum(1 for r in oks if start <= r <= end) if start is not None and end is not None else 0)
+    return {"kind": SUMMARY, "frames": frames, "accepted": feed.accepted, "refused": dict(sorted(feed.refused.items())),
+            "generations": feed.generation, "generation_why": list(feed.generation_why), "id_gaps": feed.id_gaps,
+            "recv_gaps": recv_gaps, "synthetic_frames": feed.synthetic_frames,
+            "frame_bound": dict(sorted(bound.items())), "slam_input": dict(sorted(slam.items())),
+            "slam_input_in_window": in_window,
+            "sources": [sources[k] for k in sorted(sources)], "source_changes": source_changes}
+
+
+__all__ = ["SUMMARY", "iter_rows", "scan_summary"]

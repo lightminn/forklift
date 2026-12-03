@@ -3,6 +3,8 @@ and the odometry model, each with its full map id and its start pose as map <- b
 
 import json
 import math
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -161,17 +163,19 @@ def test_every_registered_row_says_whether_it_relocalizes_at_its_start_and_why()
     assert marks == {"line_m": False, "random_m": True}
 
 
-# --- real-site rows (design 2026-11-25-real-sources-pr7 6.1 item 5, PR 7c-2a) ---
+# --- real-site rows (design 2026-11-25-real-sources-pr7 6.1 item 5, PR 7c-2a; real survey plan 2.6) ---
 
 H = "f" * 64
+ZONE = [-1.0, 6.0, -2.5, 2.5]
 
 
 def _site_report(**kw):
     base = {"kind": "site_survey/1", "ok": True, "site": "hall", "site_record_sha256": "1" * 64, "map_id": "a" * 64,
             "encoder_model": "team_spec_quantized", "start_pose": [0.33, 0.0, 0.0],
-            "config_sha256": {"lidar": "2" * 64, "chassis": "3" * 64},
-            "raw": [{"path": "observe_20261201.jsonl", "sha256": "4" * 64}],
-            "site_check": {"points": 5, "position_max_m": 0.05, "yaw_max_rad": 0.02,
+            "config_sha256": {"lidar": "2" * 64, "chassis": "3" * 64}, "zone": list(ZONE),
+            "fixed_objects_sha256": "5" * 64,
+            "raw": [{"path": "survey.jsonl", "sha256": "4" * 64}],
+            "site_check": {"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02,
                            "limits": {"position_m": 0.10, "yaw_rad": 0.05}}}
     return {**base, **kw}
 
@@ -179,7 +183,8 @@ def _site_report(**kw):
 def _site(report=None, manifest=None, **kw):
     args = dict(name="hall_tsq", folder="hall_tsq_aaaaaaaaaaaa", report_name="site_report.json", report_sha256=H,
                 site_record_sha256="1" * 64, s10a_map_id="a" * 64, s10a_start_rear=(0.0, 0.0, 0.0), rear_offset_m=0.34,
-                tol_m=0.10, tol_rad=math.radians(5.0))
+                tol_m=0.10, tol_rad=math.radians(5.0), s10a_bounds=tuple(ZONE), site_zone=tuple(ZONE),
+                fixed_objects_sha256="5" * 64)
     return reg.site_entry(manifest or {"map_id": "a" * 64}, report or _site_report(), **{**args, **kw})
 
 
@@ -187,7 +192,7 @@ def test_a_site_row_binds_its_record_report_bundle_and_start():
     row = _site()
     assert reg.is_site(row) and "scene_sha256" not in row
     assert row["site_record_sha256"] == "1" * 64 and row["survey_report"] == {"path": "site_report.json", "sha256": H}
-    assert row["map_id"] == "a" * 64 and row["start_pose"] == [0.33, 0.0, 0.0]
+    assert row["map_id"] == "a" * 64 and row["start_pose"] == [0.33, 0.0, 0.0] and row["zone"] == ZONE
     assert row["v2"] == {"position_max_m": 0.05, "yaw_max_rad": 0.02} and row["start_relocalizable"] is False
     assert row["site_check_limits"] == {"position_m": 0.10, "yaw_rad": 0.05}
 
@@ -204,19 +209,30 @@ def test_a_site_row_binds_its_record_report_bundle_and_start():
     (dict(report=_site_report(encoder_model="  ")), "encoder model"),
     (dict(report=_site_report(ok=False)), "not accepted"),
     (dict(report=_site_report(kind="survey")), "site_survey/1"),
-    (dict(report=_site_report(site_check={"points": 4, "position_max_m": 0.05, "yaw_max_rad": 0.02,
+    (dict(report=_site_report(site_check={"points": 2, "position_max_m": 0.05, "yaw_max_rad": 0.02,
                                           "limits": {"position_m": 0.1, "yaw_rad": 0.05}})), "marks"),
-    (dict(report=_site_report(site_check={"points": 5, "position_max_m": 0.12, "yaw_max_rad": 0.02,
+    (dict(report=_site_report(site_check={"points": 3, "position_max_m": 0.12, "yaw_max_rad": 0.02,
                                           "limits": {"position_m": 0.1, "yaw_rad": 0.05}})), "over its limits"),
-    (dict(report=_site_report(site_check={"points": 5, "position_max_m": 0.05, "yaw_max_rad": 0.02})), "limits are not"),
+    (dict(report=_site_report(site_check={"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02})), "limits are not"),
     (dict(report=_site_report(raw=[])), "survey records"),
     (dict(report=_site_report(config_sha256={"lidar": "2" * 64})), "settings hashes"),
     (dict(report=_site_report(start_pose=[0.3, float("nan"), 0.0])), "three finite"),
     (dict(manifest={"map_id": "a" * 64, "run": {"arguments": {"encoder_model": "reported"}}}), "encoder model"),
+    # real survey plan 2.6 (Codex plan round 9): S10-A bounds wider than the surveyed zone; the zone not the site
+    # record's; the fixed objects edited after the build judged people against them
+    (dict(s10a_bounds=(-1.0, 9.0, -2.5, 2.5)), "bounds_mismatch"),
+    (dict(site_zone=(-1.0, 9.0, -2.5, 2.5)), "not the site record's"),
+    (dict(report=_site_report(zone=None)), "not the site record's"),
+    (dict(fixed_objects_sha256="6" * 64), "fixed objects"),
+    (dict(report=_site_report(fixed_objects_sha256=None)), "fixed objects"),
 ])
 def test_a_site_row_is_refused_when_its_parts_disagree(change, why):
     with pytest.raises(ValueError, match=why):
         _site(**change)
+
+
+def test_three_marks_are_the_site_check():
+    assert reg.SITE_CHECK_POINTS == 3  # lead 2026-12-03 (plan 2.6): three marks, not the design's five
 
 
 def test_a_mixed_registry_keeps_both_kinds_apart():
@@ -253,196 +269,334 @@ def _bundle(root, name, data=b"data"):
     return folder, sm.map_id_of(hashes)
 
 
-CLEAN_FOOTER = '{"t": "footer", "dropped": 0, "write_errors": 0}\n'
-OBS_HEADER = {"t": "header", "schema": "observe_record/1", "tool": "real_observe.py", "device": "/dev/forklift-mcu",
-              "synthetic": None}
+REPO = Path(reg.__file__).resolve().parents[1]
+LIDAR_TEST = REPO / "tests/fixtures/replay/lidar_test.yaml"  # TEST ONLY: its bound applies to make_record's frames
 
 
-def _tel_header(cal, **kw):
-    return {"t": "header", "schema": "teleop_bridge_record/1", "tool": "teleop_bridge.py", "device": "/dev/forklift-mcu",
-            "synthetic": None, "config": {"vehicle": {"calibration_id": cal}}, **kw}
+@pytest.fixture(scope="module")
+def adapter_frames(tmp_path_factory):
+    """TEST ONLY: v2 adapter frames (make_record's, not marked synthetic) with their receipt times."""
+    sys.path.insert(0, str(REPO / "tests" / "fixtures" / "replay"))
+    import make_record as mr
+
+    path = tmp_path_factory.mktemp("rec") / "obs.jsonl"
+    mr.write_record(path, seconds=3.0, imu=False, synthetic=False)
+    return [(int(r["host_recv_ns"]), r["frame"]) for r in map(json.loads, path.read_text().splitlines())
+            if r.get("t") == "scan"]
 
 
-def _rewrite(p, name, text):
-    """Rewrite a survey file and the report's hash for it."""
-    (p["survey"] / name).write_text(text)
-    raw = [{**r, "sha256": reg.sha256(p["survey"] / r["path"])} for r in p["body"]["raw"]]
-    p["body"] = {**p["body"], "raw": raw}
-    p["report"].write_text(json.dumps(p["body"]))
+def _survey_rows(head, frames, *, marks=3, supplement=False):
+    start, end = frames[0][0] - 1_000_000, frames[-1][0] + 1_000_000  # the window around the scans
+    rows = [head, {"t": "survey_start", "host_ns": start}]
+    for i, (ns, frame) in enumerate(frames):
+        rows.append({"t": "state", "host_ns": ns, "conn": 1, "delay_bound_s": 0.004})
+        rows.append({"t": "survey_scan", "host_recv_ns": ns, "frame": frame})
+        if not supplement and i < marks:
+            rows.append({"t": "survey_mark", "index": i + 1, "host_ns": ns})
+    rows += [{"t": "survey_end", "host_ns": end}, {"t": "footer", "ended": True, "end_ns": end, "scans": len(frames),
+                                                 "marks": 0 if supplement else marks, "after_end_states": 1,
+                                                 "measured_after_end": True, "dropped": 0, "write_errors": 0}]
+    return rows
 
 
-def _site_setup(tmp_path):
-    """A bundle root with one bundle and a survey folder (report, raw records, .ok), the S10-A file naming the
-    bundle's map, the site record; returns the add-site argv and the parts."""
+def _write_survey(path, rows):
+    from forklift_core.live import survey_record as sv
+
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    sv._write_ok(path)  # noqa: SLF001 -- as the recorder does after a clean close
+
+
+def _survey_head(p, **over):
+    head = {"t": "header", "schema": "teleop_bridge_record/1", "tool": "teleop_bridge.py",
+            "device": "/dev/forklift-mcu", "synthetic": None, "host_boot_id": "boot-1",
+            "config": {"vehicle": {"calibration_id": p["cal"]}},
+            "lidar": {"path": "lidar_test.yaml", "sha256": reg.sha256(p["lidar"])},
+            "chassis_urdf": {"path": "forklift.urdf", "sha256": reg.sha256(p["urdf"])},
+            "survey": {"name": "hall", "drive": 1, "site_record_sha256": reg.sha256(p["record"]), "scan_socket": "x"}}
+    return {**head, **over}
+
+
+def _report_for(p, raw_names):
+    """The report's raw list and scan source for these files of the survey folder (as the build writes them)."""
+    from forklift_core.live.survey_scans import scan_summary
+    from forklift_core.sensors.lidar_cfg import load_lidar_config
+
+    kinds = {"survey.jsonl": "survey", "survey_sup1.jsonl": "survey_sup"}
+    raw = [{"kind": kinds.get(n, "ok"), "path": n, "sha256": reg.sha256(p["survey"] / n)} for n in raw_names]
+    recs = [p["survey"] / n for n in raw_names if not n.endswith(".ok")]
+    return {**p["body"], "raw": raw, "scan_source": scan_summary(recs, load_lidar_config(p["lidar"]))}
+
+
+def _site_setup(tmp_path, frames):
+    """A bundle root with one bundle and a survey folder (the survey record, its .ok and the report), the S10-A file
+    naming the bundle's map and the site record's zone, the site record and layout; returns the add-site argv."""
     import yaml
 
+    from forklift_core.live import site_record as sr
     from forklift_core.live.real_autonomy import load_s10a
     from forklift_core.live.real_run import chassis_reference
     from forklift_core.localization.start_reloc import base_from_rear
     from forklift_core.plant.real_vehicle import chassis_model_path, load_real_vehicle
 
-    repo = reg.Path(reg.__file__).resolve().parents[1]
-    vehicle, lidar = repo / "config/real/vehicle.yaml", repo / "config/real/lidar.yaml"
+    vehicle = REPO / "config/real/vehicle.yaml"
     urdf = chassis_model_path(vehicle).parent / "forklift.urdf"
     root = tmp_path / "bundles"
-    bundle, map_id = _bundle(root, "hall_tsq_aaaaaaaaaaaa")
-    s10a = yaml.safe_load((repo / "config/real/s10a.yaml").read_text())
-    s10a["map_id"] = map_id
+    bundle, map_id = _bundle(root, "hall_s1b1")
+    record = tmp_path / "site_record.yaml"
+    record.write_text((REPO / "config/real/site/example_site_record.yaml").read_text())
+    layout = tmp_path / "site_layout.yaml"
+    layout.write_text((REPO / "config/real/site/example_site_layout.yaml").read_text())
+    zone = list(sr.load_site_record(record).zone)
+    s10a = yaml.safe_load((REPO / "config/real/s10a.yaml").read_text())
+    s10a.update(map_id=map_id, bounds=zone)
     s10a_path = tmp_path / "s10a.yaml"
     s10a_path.write_text(yaml.safe_dump(s10a))
     _tip, rear_offset, _c = chassis_reference(urdf)
     start = base_from_rear(tuple(float(v) for v in load_s10a(s10a_path).start_rear), rear_offset)
-    record = tmp_path / "site_record.md"
-    record.write_text("hall, 2026-12-01, marks taped\n")
-    survey = root / "survey_hall"
+    survey = root / "hall_s1"
     survey.mkdir()
     cal = load_real_vehicle(vehicle).calibration_id
-    (survey / "observe.jsonl").write_text(json.dumps(OBS_HEADER) + '\n{"t": "end", "complete": true}\n')
-    (survey / "observe.jsonl.ok").write_text(reg.sha256(survey / "observe.jsonl") + "\n")
-    (survey / "teleop.jsonl").write_text(json.dumps(_tel_header(cal)) + '\n{"t": "state"}\n' + CLEAN_FOOTER)
-    raw = [{"kind": k, "path": n, "sha256": reg.sha256(survey / n)}
-           for k, n in (("observe", "observe.jsonl"), ("ok", "observe.jsonl.ok"), ("teleop", "teleop.jsonl"))]
-    report = survey / "site_report.json"
-    body = _site_report(site_record_sha256=reg.sha256(record), start_pose=list(start), map_id=map_id, raw=raw,
-                        config_sha256={"lidar": reg.sha256(lidar), "chassis": reg.sha256(urdf)},
-                        vehicle_calibration_id=load_real_vehicle(vehicle).calibration_id)
-    report.write_text(json.dumps(body))
+    p = {"urdf": urdf, "record": record, "layout": layout, "survey": survey, "root": root, "bundle": bundle,
+         "map_id": map_id,
+         "start": start, "cal": cal, "lidar": LIDAR_TEST, "frames": frames, "s10a": s10a_path}
+    _write_survey(survey / "survey.jsonl", _survey_rows(_survey_head(p), frames))
+    p["body"] = _site_report(site_record_sha256=reg.sha256(record), start_pose=list(start), map_id=map_id,
+                             config_sha256={"lidar": reg.sha256(LIDAR_TEST), "chassis": reg.sha256(urdf)},
+                             vehicle_calibration_id=cal, zone=zone,
+                             fixed_objects_sha256=sr.fixed_objects_sha256(sr.load_site_layout(layout)))
+    report = survey / "site_survey_b1.json"
+    p["report"] = report
+    p["body"] = _report_for(p, ["survey.jsonl", "survey.jsonl.ok"])
+    report.write_text(json.dumps(p["body"]))
     book = tmp_path / "bundles.yaml"
+    p["book"] = book
     argv = ["add-site", str(book), "--name", "hall_tsq", "--bundle", str(bundle), "--report", str(report),
-            "--site-record", str(record), "--s10a", str(s10a_path), "--vehicle", str(vehicle), "--lidar", str(lidar)]
-    return argv, {"book": book, "record": record, "report": report, "body": body, "survey": survey, "root": root,
-                  "bundle": bundle, "map_id": map_id, "start": start, "cal": cal}
+            "--site-record", str(record), "--site-layout", str(layout), "--s10a", str(s10a_path),
+            "--vehicle", str(vehicle), "--lidar", str(LIDAR_TEST)]
+    return argv, p
 
 
-def test_the_add_site_command_hashes_the_record_itself(tmp_path, capsys):
+def test_the_add_site_command_hashes_the_record_itself(tmp_path, capsys, adapter_frames):
     """The registration reads the site record and hashes it; the S10-A start is compared at the rear axle; the row
     keeps the report's path relative to the bundle root."""
-    argv, p = _site_setup(tmp_path)
+    argv, p = _site_setup(tmp_path, adapter_frames)
     assert reg.main(argv) == 0
     capsys.readouterr()
     row = reg.read(p["book"])["bundles"][0]
-    assert row["survey_report"] == {"path": "survey_hall/site_report.json", "sha256": reg.sha256(p["report"])}
+    assert row["survey_report"] == {"path": "hall_s1/site_survey_b1.json", "sha256": reg.sha256(p["report"])}
+    assert p["body"]["scan_source"]["accepted"] > 0 and p["body"]["scan_source"]["frame_bound"].get("ok", 0) > 0
     look = ["lookup-site", str(p["book"]), "--site-record", str(p["record"]), "--encoder-model", "team_spec_quantized"]
     assert reg.main(look) == 0
     folder, map_id, pose, yes = capsys.readouterr().out.split()
-    assert folder == "hall_tsq_aaaaaaaaaaaa" and map_id == p["map_id"] and yes == "no"
+    assert folder == "hall_s1b1" and map_id == p["map_id"] and yes == "no"
     assert [float(v) for v in pose.split(",")] == pytest.approx(list(p["start"]))
-    # an edited site record no longer matches the report
-    p["record"].write_text("hall, 2026-12-01, marks taped (edited)\n")
-    with pytest.raises(ValueError, match="not the report's"):
+    # an edited site record no longer matches the report (nor the survey record's header)
+    p["record"].write_text(p["record"].read_text() + "# edited\n")
+    with pytest.raises(ValueError, match="another site record|not the report's"):
         reg.main(argv)
     assert reg.main(look) == 3
 
 
-def test_a_left_over_manifest_does_not_carry_another_bundles_files_in(tmp_path):
+def test_a_survey_with_its_supplement_is_taken(tmp_path, adapter_frames):
+    argv, p = _site_setup(tmp_path, adapter_frames[:12])
+    head = _survey_head(p, survey={**_survey_head(p)["survey"], "supplement": 1})
+    _write_survey(p["survey"] / "survey_sup1.jsonl", _survey_rows(head, adapter_frames[12:], supplement=True))
+    names = ["survey.jsonl", "survey.jsonl.ok", "survey_sup1.jsonl", "survey_sup1.jsonl.ok"]
+    p["report"].write_text(json.dumps(_report_for(p, names)))
+    assert reg.main(argv) == 0
+
+
+def test_a_left_over_manifest_does_not_carry_another_bundles_files_in(tmp_path, adapter_frames):
     """Codex 7c-2a round 1: A's manifest with B's map file in the folder is refused (load_bundle)."""
     from forklift_core.localization.slam_map import MapBundleError
 
-    argv, p = _site_setup(tmp_path)
+    argv, p = _site_setup(tmp_path, adapter_frames)
     (p["bundle"] / "map.data").write_bytes(b"B's data")
     with pytest.raises(MapBundleError, match="differ from the manifest"):
         reg.main(argv)
 
 
+def _rewrite(p, rows, name="survey.jsonl", raw=("survey.jsonl", "survey.jsonl.ok")):
+    _write_survey(p["survey"] / name, rows)
+    p["report"].write_text(json.dumps(_report_for(p, list(raw))))
+
+
 @pytest.mark.parametrize("change, why", [
-    (lambda p: (p["survey"] / "observe.jsonl").write_text("edited\n"), "differs from the report's hash"),
-    (lambda p: (p["survey"] / "observe.jsonl.ok").unlink(), "is not there"),
-    (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": [r for r in p["body"]["raw"]
-                                                                       if r["kind"] != "ok"]})), "no .ok listed"),
-    (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": [r for r in p["body"]["raw"]
-                                                                       if r["kind"] != "teleop"]})), "teleop"),
-    (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": [{**r, "kind": "video"} if r["kind"] == "teleop"
+    (lambda p: (p["survey"] / "survey.jsonl").write_text("edited\n"), "by its content"),
+    (lambda p: (p["survey"] / "survey.jsonl.ok").unlink(), "is not there"),
+    (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": p["body"]["raw"][:1]})), "its own .ok"),
+    (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": p["body"]["raw"][1:]})), "one survey record"),
+    (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": [{**r, "kind": "video"} if r["kind"] == "survey"
                                                                        else r for r in p["body"]["raw"]]})), "by its content"),
     (lambda p: p["report"].write_text(json.dumps({**p["body"], "vehicle_calibration_id": "0" * 16})), "calibration"),
-    (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": [{"path": "../../s10a.yaml",
-                                                                       "sha256": "0" * 64}]})), "not under"),
+    (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": [{"kind": "ok", "path": "../../s10a.yaml",
+                                                                       "sha256": "0" * 64}]})), "not a plain path"),
     (lambda p: p["report"].write_text(json.dumps({**p["body"], "config_sha256": {**p["body"]["config_sha256"],
                                                                                 "chassis": "0" * 64}})), "chassis"),
-    (lambda p: p["report"].write_text(json.dumps({**p["body"], "config_sha256": {**p["body"]["config_sha256"],
-                                                                                "lidar": "0" * 64}})), "lidar"),
+    (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": [{**r, "sha256": "0" * 64} if r["kind"] == "survey"
+                                                                       else r for r in p["body"]["raw"]]})),
+     "differs from the report's hash"),
+    # the scans: the report's word is not taken (Codex plan round 2 P2)
+    (lambda p: p["report"].write_text(json.dumps({**p["body"], "scan_source": {**p["body"]["scan_source"],
+                                                                              "accepted": 999}})), "scan_source"),
 ])
-def test_the_report_must_bind_one_survey_on_disk(tmp_path, change, why):
-    argv, p = _site_setup(tmp_path)
+def test_the_report_must_bind_one_survey_on_disk(tmp_path, adapter_frames, change, why):
+    argv, p = _site_setup(tmp_path, adapter_frames)
     change(p)
     with pytest.raises(ValueError, match=why):
         reg.main(argv)
 
 
 @pytest.mark.parametrize("change, why", [
-    # Codex 7c-2a round 3: the marker tagged as the teleop record
-    (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": [
-        {**r, "kind": "teleop"} if r["kind"] == "ok" else r for r in p["body"]["raw"] if r["kind"] != "teleop"]})),
-     "by its content"),
-    # the observation record listed again as the teleop record
-    (lambda p: p["report"].write_text(json.dumps({**p["body"], "raw": p["body"]["raw"] + [
-        {"kind": "teleop", "path": "./observe.jsonl", "sha256": reg.sha256(p["survey"] / "observe.jsonl")}]})),
-     "listed twice"),
-    (lambda p: _rewrite(p, "teleop.jsonl", json.dumps(_tel_header("0" * 16)) + "\n"), "another vehicle calibration"),
-    (lambda p: _rewrite(p, "teleop.jsonl", json.dumps(_tel_header(p["cal"])) + '\n{"t": "refused", "why": "x"}\n'),
-     "was refused"),
-    (lambda p: _rewrite(p, "teleop.jsonl", json.dumps(_tel_header(p["cal"], device="/dev/pts/7")) + "\n"),
-     "rehearsal"),
-    # Codex 7c-2a round 4: a teleop record is complete only with a clean footer last
-    (lambda p: _rewrite(p, "teleop.jsonl", json.dumps(_tel_header(p["cal"])) + "\n"), "clean footer"),
-    (lambda p: _rewrite(p, "teleop.jsonl", json.dumps(_tel_header(p["cal"])) + '\n{"t": "state", "x": 1'), "does not parse"),
-    (lambda p: _rewrite(p, "teleop.jsonl", json.dumps(_tel_header(p["cal"])) + "\nnull\n" + CLEAN_FOOTER),
-     "not an object"),
-    (lambda p: _rewrite(p, "teleop.jsonl", json.dumps(_tel_header(p["cal"]))
-                        + '\n{"t": "footer", "dropped": 2, "write_errors": 0}\n'), "clean footer"),
-    (lambda p: _rewrite(p, "teleop.jsonl", json.dumps(_tel_header(p["cal"]))
-                        + '\n{"t": "footer", "dropped": 0, "write_errors": 1}\n'), "clean footer"),
-    (lambda p: _rewrite(p, "teleop.jsonl", json.dumps(_tel_header(p["cal"], synthetic={"bench": {}})) + "\n"),
-     "rehearsal"),
+    (lambda p: _rewrite(p, _survey_rows(_survey_head(p, config={"vehicle": {"calibration_id": "0" * 16}}),
+                                        p["frames"])), "another vehicle calibration"),
+    (lambda p: _rewrite(p, _survey_rows(_survey_head(p, lidar={"sha256": "0" * 64}), p["frames"])),
+     "another lidar file"),
+    (lambda p: _rewrite(p, _survey_rows(_survey_head(p, survey={"name": "hall", "site_record_sha256": "0" * 64}),
+                                        p["frames"])), "another site record"),
+    (lambda p: _rewrite(p, _survey_rows(_survey_head(p, device="/dev/pts/7"), p["frames"])), "rehearsal"),
+    (lambda p: _rewrite(p, _survey_rows(_survey_head(p, synthetic={"bench": {}}), p["frames"])), "rehearsal"),
+    (lambda p: _rewrite(p, _survey_rows(_survey_head(p), p["frames"], marks=2)), "marks"),
+    (lambda p: _rewrite(p, [r for r in _survey_rows(_survey_head(p), p["frames"]) if r["t"] != "survey_end"]),
+     "did not end cleanly"),
+    (lambda p: _rewrite(p, _survey_rows(_survey_head(p), p["frames"])[:-1]), "did not end cleanly"),
+    (lambda p: _rewrite(p, _survey_rows(_survey_head(p), p["frames"])[:-1]
+                        + [{**_survey_rows(_survey_head(p), p["frames"])[-1], "dropped": 2}]), "did not end cleanly"),
+    (lambda p: _rewrite(p, _survey_rows(_survey_head(p), p["frames"])[:2] + [{"t": "refused", "why": "x"}]
+                        + _survey_rows(_survey_head(p), p["frames"])[2:]), "was refused"),
+    (lambda p: _rewrite(p, [r for r in _survey_rows(_survey_head(p), p["frames"]) if r["t"] != "survey_scan"]),
+     "no scan the feed accepts"),
+    (lambda p: _rewrite(p, _survey_rows(_survey_head(p), [(ns, "!!") for ns, _ in p["frames"]])),
+     "no scan the feed accepts"),
 ])
-def test_each_record_is_what_its_file_says_and_real(tmp_path, change, why):
-    argv, p = _site_setup(tmp_path)
+def test_the_survey_record_is_a_whole_real_survey_drive(tmp_path, adapter_frames, change, why):
+    argv, p = _site_setup(tmp_path, adapter_frames)
     change(p)
     with pytest.raises(ValueError, match=why):
         reg.main(argv)
 
 
-def test_a_marker_must_be_a_listed_observation_records(tmp_path):
-    argv, p = _site_setup(tmp_path)
-    (p["survey"] / "other.jsonl.ok").write_text("0" * 64 + "\n")
-    p["body"]["raw"].append({"kind": "ok", "path": "other.jsonl.ok", "sha256": reg.sha256(p["survey"] / "other.jsonl.ok")})
-    p["report"].write_text(json.dumps(p["body"]))
-    with pytest.raises(ValueError, match="not a listed observation"):
+def test_a_record_cut_short_is_refused(tmp_path, adapter_frames):
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    f = p["survey"] / "survey.jsonl"
+    f.write_text(f.read_text() + '{"t": "state", "x": 1')
+    from forklift_core.live import survey_record as sv
+
+    sv._write_ok(f)  # noqa: SLF001
+    p["report"].write_text(json.dumps({**p["body"], "raw": [{**r, "sha256": reg.sha256(p["survey"] / r["path"])}
+                                                            for r in p["body"]["raw"]]}))
+    with pytest.raises(ValueError, match="does not parse"):
         reg.main(argv)
 
 
-def test_an_observation_record_is_complete_only_by_its_own_ok(tmp_path):
-    """Codex 7c-2a round 2: an .ok of another run, or a record without its complete end, does not count."""
-    argv, p = _site_setup(tmp_path)
-    sv, body = p["survey"], p["body"]
-    (sv / "observe.jsonl").write_text(json.dumps(OBS_HEADER) + "\n")  # no complete end, its .ok made for it
-    (sv / "observe.jsonl.ok").write_text(reg.sha256(sv / "observe.jsonl") + "\n")
-    raw = [{**r, "sha256": reg.sha256(sv / r["path"])} for r in body["raw"]]
-    p["report"].write_text(json.dumps({**body, "raw": raw}))
-    with pytest.raises(ValueError, match="not complete by its .ok"):
-        reg.main(argv)
-    (sv / "observe.jsonl").write_text(json.dumps(OBS_HEADER) + '\n{"t": "end", "complete": true}\n')
-    (sv / "observe.jsonl.ok").write_text("0" * 64 + "\n")  # another run's marker
-    raw = [{**r, "sha256": reg.sha256(sv / r["path"])} for r in body["raw"]]
-    p["report"].write_text(json.dumps({**body, "raw": raw}))
-    with pytest.raises(ValueError, match="not complete by its .ok"):
+@pytest.mark.parametrize("old", ["teleop", "observe"])
+def test_the_old_two_record_form_is_not_taken(tmp_path, adapter_frames, old):
+    """Lead decision 2026-12-03 (plan 2.6): the observation run and the teleop bridge lock the same device; a teleop
+    record without scans cannot be mapped again."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    if old == "teleop":
+        head = {k: v for k, v in _survey_head(p).items() if k != "survey"}
+    else:
+        head = {"t": "header", "schema": "observe_record/1", "tool": "real_observe.py", "synthetic": None}
+    (p["survey"] / "old.jsonl").write_text(json.dumps(head) + "\n")
+    body = {**p["body"], "raw": p["body"]["raw"] + [{"kind": old, "path": "old.jsonl",
+                                                       "sha256": reg.sha256(p["survey"] / "old.jsonl")}]}
+    p["report"].write_text(json.dumps(body))
+    with pytest.raises(ValueError, match="old observation"):
         reg.main(argv)
 
 
-def test_a_report_given_through_a_link_is_read_and_kept_at_its_target(tmp_path):
+def test_a_supplement_must_be_its_surveys_one_on_its_boot(tmp_path, adapter_frames):
+    argv, p = _site_setup(tmp_path, adapter_frames[:12])
+    names = ["survey.jsonl", "survey.jsonl.ok", "survey_sup1.jsonl", "survey_sup1.jsonl.ok"]
+    sup_head = _survey_head(p, survey={**_survey_head(p)["survey"], "supplement": 1}, host_boot_id="boot-2")
+    _rewrite(p, _survey_rows(sup_head, adapter_frames[12:], supplement=True), name="survey_sup1.jsonl", raw=names)
+    with pytest.raises(ValueError, match="another boot"):
+        reg.main(argv)
+    sup_head = {**sup_head, "host_boot_id": "boot-1"}
+    _rewrite(p, _survey_rows(sup_head, adapter_frames[12:], marks=1), name="survey_sup1.jsonl", raw=names)
+    with pytest.raises(ValueError, match="marks"):
+        reg.main(argv)
+
+
+def test_the_site_files_bind_the_zone_and_the_fixed_objects(tmp_path, adapter_frames):
+    """Plan 2.6: S10-A bounds = the report's zone = the site record's; the layout's fixed objects = the judged ones (a
+    pallet moved keeps the row; a fixed object moved needs a new build)."""
+    import yaml
+
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    lay = yaml.safe_load(p["layout"].read_text())
+    lay["pallets"][0]["xy"] = [4.0, 1.5]
+    p["layout"].write_text(yaml.safe_dump(lay))
+    assert reg.main(argv) == 0
+    lay["fixed_objects"][0]["xy"] = [2.5, -1.5]
+    p["layout"].write_text(yaml.safe_dump(lay))
+    with pytest.raises(ValueError, match="fixed objects"):
+        reg.main(argv)
+    lay["fixed_objects"][0]["xy"] = [2.5, -2.0]
+    p["layout"].write_text(yaml.safe_dump(lay))
+    s10a = yaml.safe_load(p["s10a"].read_text())
+    s10a["bounds"] = [-1.0, 8.0, -2.5, 2.5]
+    p["s10a"].write_text(yaml.safe_dump(s10a))
+    with pytest.raises(ValueError, match="bounds_mismatch"):
+        reg.main(argv)
+
+
+def test_registrations_hold_one_lock_from_reading_to_replacing(tmp_path, adapter_frames, monkeypatch):
+    """Plan 2.6 (Codex plan round 5 P3): a registration that read the registry before another wrote it must not write
+    its old copy over the other's row -- the lock covers read to replace, and the replace is one rename."""
+    import threading
+
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    scene = reg.entry(_manifest(), _report(), folder="fa", start=[0, 0, 0], name="line_m")
+    real_read = reg.read
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_read(path, **kw):
+        book = real_read(path, **kw)
+        if threading.current_thread().name == "site":
+            entered.set()
+            release.wait(5.0)
+        return book
+
+    monkeypatch.setattr(reg, "read", slow_read)
+    t = threading.Thread(target=reg.main, args=(argv,), name="site")
+    t.start()
+    assert entered.wait(30.0)
+
+    def other():
+        with reg.locked(p["book"]):
+            reg.write(p["book"], reg.put(real_read(p["book"], missing_ok=True), scene))
+
+    o = threading.Thread(target=other)
+    o.start()
+    o.join(0.3)
+    assert o.is_alive()  # waits for the site registration's lock
+    release.set()
+    t.join(30.0)
+    o.join(5.0)
+    names = sorted(r["name"] for r in real_read(p["book"])["bundles"])
+    assert names == ["hall_tsq", "line_m"]
+    left = [f.name for f in tmp_path.iterdir() if f.name.startswith("bundles.yaml.") and f.name != "bundles.yaml.lock"]
+    assert left == []  # no temporary file left (the .lock stays)
+
+
+def test_a_report_given_through_a_link_is_read_and_kept_at_its_target(tmp_path, adapter_frames):
     """Codex 7c-2a round 2 P3: one resolved path for the sources and the row."""
-    argv, p = _site_setup(tmp_path)
+    argv, p = _site_setup(tmp_path, adapter_frames)
     link = p["root"] / "report_link.json"
     link.symlink_to(p["report"])
     argv[argv.index("--report") + 1] = str(link)
     assert reg.main(argv) == 0
-    assert reg.read(p["book"])["bundles"][0]["survey_report"]["path"] == "survey_hall/site_report.json"
+    assert reg.read(p["book"])["bundles"][0]["survey_report"]["path"] == "hall_s1/site_survey_b1.json"
 
 
-def test_a_report_outside_the_bundle_root_is_refused(tmp_path):
-    argv, p = _site_setup(tmp_path)
-    outside = tmp_path / "site_report.json"
+def test_a_report_outside_the_bundle_root_is_refused(tmp_path, adapter_frames):
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    outside = tmp_path / "site_survey_b1.json"
     outside.write_text(p["report"].read_text())
-    for n in ("observe.jsonl", "observe.jsonl.ok", "teleop.jsonl"):
+    for n in ("survey.jsonl", "survey.jsonl.ok"):
         (tmp_path / n).write_text((p["survey"] / n).read_text())
     argv[argv.index("--report") + 1] = str(outside)
     with pytest.raises(ValueError, match="not under the bundle root"):
@@ -464,3 +618,186 @@ def test_a_gyro_heading_survey_is_not_an_operating_bundle():
         m["run"]["arguments"].update(extra)
         with pytest.raises(ValueError, match="gyro"):
             reg.entry(m, _report(), folder="f", start=[0, 0, 0], name="line_m")
+
+
+def _reframe(frame_b64, **head):
+    """TEST ONLY: one adapter frame with its head changed (``None`` removes a key)."""
+    import base64
+
+    from forklift_core.sensors import scan_feed as sf
+
+    h, r, i = sf.decode_frame(base64.b64decode(frame_b64))
+    for k, v in head.items():
+        if v is None:
+            h.pop(k, None)
+        else:
+            h[k] = v
+    return base64.b64encode(sf.encode_frame(h, r, i)).decode("ascii")
+
+
+@pytest.mark.parametrize("head, why", [
+    # the survey socket on the raw stream: the feed accepts it, SLAM takes nothing (Codex code review P2)
+    (dict(stamp_kind="call_start", first_beam_mono_ns=None, last_beam_mono_ns=None, source=None), "SLAM takes"),
+    (dict(synthetic=True), "synthetic"),
+])
+def test_the_scans_must_be_the_real_sdk_stream(tmp_path, adapter_frames, head, why):
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    frames = [(ns, _reframe(f, **head)) for ns, f in adapter_frames]
+    _rewrite(p, _survey_rows(_survey_head(p), frames))
+    with pytest.raises(ValueError, match=why):
+        reg.main(argv)
+
+
+def test_a_raw_record_reached_through_a_link_is_refused(tmp_path, adapter_frames):
+    """Plan 2.6 (Codex code review P2): a link under the report's folder could change after the registration."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    real = p["survey"] / "store"  # under the report's folder, but reached through links
+    real.mkdir()
+    for n in ("survey.jsonl", "survey.jsonl.ok"):
+        (p["survey"] / n).rename(real / n)
+        (p["survey"] / n).symlink_to(real / n)
+    with pytest.raises(ValueError, match="through a link"):
+        reg.main(argv)
+
+
+def test_a_registry_named_through_a_link_is_one_registry(tmp_path, adapter_frames):
+    """Codex code review P2: the link and its target share one lock, and the replace keeps the link."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    reg.write(p["book"], {"bundles": [reg.entry(_manifest(), _report(), folder="fa", start=[0, 0, 0], name="line_m")]})
+    alias = tmp_path / "current.yaml"
+    alias.symlink_to(p["book"])
+    argv[1] = str(alias)
+    assert reg.main(argv) == 0
+    assert alias.is_symlink()
+    assert sorted(r["name"] for r in reg.read(p["book"])["bundles"]) == ["hall_tsq", "line_m"]
+    assert not Path(str(alias) + ".lock").exists() and Path(str(p["book"]) + ".lock").exists()
+
+
+def test_the_survey_must_have_driven_with_the_chassis_urdf_registered(tmp_path, adapter_frames):
+    """Codex code review P2: parameters.yaml's hash does not cover the URDF's rear axle."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    _rewrite(p, _survey_rows(_survey_head(p, chassis_urdf={"sha256": "0" * 64}), p["frames"]))
+    with pytest.raises(ValueError, match="another chassis URDF"):
+        reg.main(argv)
+
+
+@pytest.mark.parametrize("spelling", ["../hall_s1/survey.jsonl", "./survey.jsonl", "x/../survey.jsonl",
+                                      ".//survey.jsonl"])
+def test_a_raw_path_is_one_plain_spelling(tmp_path, adapter_frames, spelling):
+    """Codex code re-review P2: ``x/../`` through a link resolved to the same file as its normalised spelling."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    (p["survey"] / "x").mkdir()
+    p["report"].write_text(json.dumps({**p["body"], "raw": [{**r, "path": spelling} if r["path"] == "survey.jsonl"
+                                                            else r for r in p["body"]["raw"]]}))
+    with pytest.raises(ValueError, match="plain path"):
+        reg.main(argv)
+
+
+def test_the_header_checked_is_the_header_of_the_bytes_hashed(tmp_path, adapter_frames, monkeypatch):
+    """Codex code re-review P2: the registered bytes (the report's hash, the .ok) carry another URDF's header; a header
+    read apart from them (here: an earlier version, as a file replaced between two reads) must not stand in."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    good = reg._header(p["survey"] / "survey.jsonl")
+    _rewrite(p, _survey_rows(_survey_head(p, chassis_urdf={"sha256": "0" * 64}), p["frames"]))
+    monkeypatch.setattr(reg, "_header", lambda path: good if path.name == "survey.jsonl" else {})
+    with pytest.raises(ValueError, match="another chassis URDF"):
+        reg.main(argv)
+
+
+def test_the_marker_and_the_urdf_are_each_judged_on_one_read(tmp_path, adapter_frames, monkeypatch):
+    """Codex code re-review 3 P2: the .ok's hash and what it names, and the URDF's rear offset and its hash, each come
+    from one read -- a file replaced between two reads cannot pair one version's hash with another's content."""
+    import forklift_core.live.real_run as rr
+
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    real_sha, real_ref = reg.sha256, rr.chassis_reference
+    seen = []
+
+    def sha(path):
+        assert not str(path).endswith((".ok", ".urdf")), path  # hashed from the bytes already read
+        return real_sha(path)
+
+    def ref(urdf):
+        seen.append(urdf)
+        return real_ref(urdf)
+
+    monkeypatch.setattr(reg, "sha256", sha)
+    monkeypatch.setattr(rr, "chassis_reference", ref)
+    assert reg.main(argv) == 0
+    assert seen and all(isinstance(u, bytes) for u in seen)
+
+
+def test_the_window_must_hold_the_survey(tmp_path, adapter_frames):
+    """Codex code re-review 4 P2: an end before the start, or SDK scans only outside the window, is no survey."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    rows = _survey_rows(_survey_head(p), p["frames"])
+    for r in rows:
+        if r.get("t") == "survey_start":
+            r["host_ns"], start = p["frames"][-1][0] + 5_000_000, r["host_ns"]
+    for r in rows:
+        if r.get("t") == "survey_end":
+            r["host_ns"] = start
+    _rewrite(p, rows)
+    with pytest.raises(ValueError, match="not after its survey_start"):
+        reg.main(argv)
+    rows = _survey_rows(_survey_head(p), p["frames"])
+    last = p["frames"][-1][0]
+    for r in rows:  # the window after every scan: the scans were all recorded before the button
+        if r.get("t") == "survey_start":
+            r["host_ns"] = last + 1_000_000
+        elif r.get("t") == "survey_end":
+            r["host_ns"] = last + 2_000_000
+    _rewrite(p, rows)
+    with pytest.raises(ValueError, match="between its survey_start and survey_end"):
+        reg.main(argv)
+
+
+def test_the_vehicle_settings_are_read_once(tmp_path, adapter_frames, monkeypatch):
+    """Codex code re-review 4 P2: the URDF and the calibration id come from one read of vehicle.yaml."""
+    from pathlib import Path as P
+
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    real_bytes, real_text = P.read_bytes, P.read_text
+    reads = []
+
+    def counting(self):
+        if self.name == "vehicle.yaml":
+            reads.append(self)
+        return real_bytes(self)
+
+    def text(self, *a, **k):
+        assert self.name != "vehicle.yaml", "read again as text"
+        return real_text(self, *a, **k)
+
+    monkeypatch.setattr(P, "read_bytes", counting)
+    monkeypatch.setattr(P, "read_text", text)
+    assert reg.main(argv) == 0
+    assert len(reads) == 1
+
+
+def test_each_record_needs_its_own_scans_and_the_supplement_follows_the_survey(tmp_path, adapter_frames):
+    """Codex code re-review 5 P2: the main drive's scans cannot come from the supplement alone, and a supplement made
+    before its survey is not one."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    frames = p["frames"]
+    head = _survey_head(p)
+    main = _survey_rows(head, frames)
+    last = frames[-1][0]
+    for r in main:  # every main scan before its button
+        if r.get("t") == "survey_start":
+            r["host_ns"] = last + 1_000_000
+        elif r.get("t") == "survey_end":
+            r["host_ns"] = last + 2_000_000
+    _write_survey(p["survey"] / "survey.jsonl", main)
+    later = [(ns + 10**10, f) for ns, f in frames]
+    sup_head = {**head, "survey": {**head["survey"], "supplement": 1}}
+    _write_survey(p["survey"] / "survey_sup1.jsonl", _survey_rows(sup_head, later, supplement=True))
+    raw = ("survey.jsonl", "survey.jsonl.ok", "survey_sup1.jsonl", "survey_sup1.jsonl.ok")
+    p["report"].write_text(json.dumps(_report_for(p, list(raw))))
+    with pytest.raises(ValueError, match="each survey record needs"):
+        reg.main(argv)
+    _write_survey(p["survey"] / "survey.jsonl", _survey_rows(head, later))  # the main drive after its supplement
+    _write_survey(p["survey"] / "survey_sup1.jsonl", _survey_rows(sup_head, frames, supplement=True))
+    p["report"].write_text(json.dumps(_report_for(p, list(raw))))
+    with pytest.raises(ValueError, match="not after its survey's survey_end"):
+        reg.main(argv)
