@@ -122,11 +122,14 @@ def test_vertical_fit_under_the_deck():
 
 def test_budget_without_a_trial_takes_the_face_gap_over_the_insertion():
     # the tracking lateral measured at the tips holds the SLAM's (row 12b; Codex P8a-2b round 5 P2): 20 mm total
-    errors = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.020, "heading_deg": 1.0}
-    budget = B.build(measured(fork_trial=None), errors=errors, place_yaw_deg=2.0)["budget"]
-    # face gap 44.5 - 20 - the tips' 180 mm to the face x tan(1 + 2 deg) (round 6 P1) - 180 mm x tan(1 + 2 deg) (the along errors unknown: the insertion is the lever)
-    assert budget["place_lateral_tol_m"] == pytest.approx(0.0445 - 0.020 - 2 * 0.18 * math.tan(math.radians(3.0)))
-    assert budget["clearance_source"] == "face_only" and budget["lever_m"] == pytest.approx(0.18)
+    errors = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.020, "heading_deg": 1.0, "stop_m": 0.01}
+    out = B.build(measured(fork_trial=None), errors=errors, place_yaw_deg=2.0, place_along_m=0.0)
+    budget = out["budget"]
+    assert out["longitudinal"]["feasible"] is True
+    # face gap 44.5 - 20 - the tips' 190 mm (180 + the 10 mm stop error) to the face x tan(1 + 2 deg) (round 6 P1,
+    # round 7 P2-1) - 190 mm x tan(1 + 2 deg) (the lever: the insertion and its error)
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.0445 - 0.020 - 2 * 0.19 * math.tan(math.radians(3.0)))
+    assert budget["clearance_source"] == "face_only" and budget["lever_m"] == pytest.approx(0.19)
     assert budget["place_yaw_tol_deg"] == 2.0
     assert budget["current"] == {"place_tol_m": 0.10, "place_tol_deg": 5.0, "corridor_half_m": 0.10}
     assert budget["feasible"] is True
@@ -135,9 +138,10 @@ def test_budget_without_a_trial_takes_the_face_gap_over_the_insertion():
 def test_budget_without_measured_errors_names_what_is_missing():
     budget = B.build(measured())["budget"]
     assert budget["place_lateral_tol_m"] is None
-    assert budget["missing"] == ["tracking_lateral_m", "heading_deg"]
+    # the distance to the front-face plane needs the error along the insertion too (round 7 P2-1)
+    assert budget["missing"] == ["tracking_lateral_m", "heading_deg", "stop_m"]
     rear = B.build(measured(), error_reference="rear_axle")["budget"]
-    assert rear["missing"] == ["slam_lateral_m", "tracking_lateral_m", "heading_deg"]
+    assert rear["missing"] == ["slam_lateral_m", "tracking_lateral_m", "heading_deg", "stop_m", "slam_along_m"]
     assert budget["feasible"] is None
 
 
@@ -424,9 +428,14 @@ def test_entering_the_30_face_is_untried():
 
 
 def test_budget_uses_m_eff_and_the_trial_depth_line():
-    budget = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)["budget"]
+    out = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)
+    budget, lon = out["budget"], out["longitudinal"]
+    # the tips stand the insertion plus its error -- the stop and the placement tolerance left -- inside the face
+    # (round 7 P2-1)
+    tip = 0.18 + lon["error_m"] + lon["place_along_tol_m"]
     # m_eff 42.5 - 20 (the tip lateral) - (180 mm to the face + 223 mm) x tan(1 + 2 deg) (the operating check's form)
-    assert budget["place_lateral_tol_m"] == pytest.approx(0.0425 - 0.020 - (0.18 + 0.223) * math.tan(math.radians(3.0)))
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.0425 - 0.020 - (tip + 0.223) * math.tan(math.radians(3.0)),
+                                                          abs=1e-7)
     assert budget["lever_m"] == pytest.approx(0.223) and budget["clearance_source"] == "fork_trial"
     assert budget["feasible"] is True
 
@@ -447,7 +456,7 @@ def test_ready_needs_the_entry_shape_walls_ceiling_a_holding_trial_and_a_budget(
     assert "blades assumed" in assumed["not_ready"] and "blade_top model" in assumed["not_ready"]
     assert "fork_trial fork_unknown" in assumed["not_ready"]
     no_budget = B.build(measured(), **OP)
-    assert no_budget["not_ready"] == ["budget missing tracking_lateral_m, heading_deg",
+    assert no_budget["not_ready"] == ["budget missing tracking_lateral_m, heading_deg, stop_m",
                                       "longitudinal missing stop_m, heading_deg",
                                       "fork_trial depth_unknown"]
     ok = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)
@@ -533,8 +542,11 @@ def test_the_budget_takes_m_eff_with_the_trial_centre_off():
     t = trial_value(fork={"y_m": [0.095, -0.095], "width_m": [0.040, 0.060], "top_m": TOP},
                     faces={f: {"fit": "in", "moves_mm": [14.0] * 4, "retreat_mm": [0.5, 0.5]} for f in "AB"})
     errors = {**ERR, "slam_lateral_m": 0.001, "tracking_lateral_m": 0.001, "heading_deg": 0.1}
-    budget = B.build(measured(fork_trial=t), errors=errors, place_yaw_deg=0.1, **{**OP, "blades": blades})["budget"]
-    assert budget["place_lateral_tol_m"] == pytest.approx(0.007 - 0.001 - (0.18 + 0.223) * math.tan(math.radians(0.2)))
+    out = B.build(measured(fork_trial=t), errors=errors, place_yaw_deg=0.1, **{**OP, "blades": blades})
+    budget, lon = out["budget"], out["longitudinal"]
+    tip = 0.18 + lon["error_m"] + lon["place_along_tol_m"]
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.007 - 0.001 - (tip + 0.223) * math.tan(math.radians(0.2)),
+                                                          abs=1e-7)
 
 
 def test_the_yawed_axle_carries_the_blade_tips_shallower_before_the_lift():
@@ -675,3 +687,18 @@ def test_after_the_trial_the_line_is_drawn_with_the_lateral_bound_in_use():
     raw = 220.411 + 1000 * 0.052 * math.sin(math.radians(3.0))
     assert d["depth_line_raw_mm"] == pytest.approx(raw, abs=1e-3) and d["depth_line_mm"] == math.ceil(raw)
     assert "fork_trial depth_line_short" in out["not_ready"]
+
+
+def test_the_distance_to_the_front_face_takes_the_error_along_the_insertion():
+    """Codex P8a-2b round 7 P2-1: tips that stop 20 mm past the 180 mm target are 200 mm inside the face, so a 3 deg
+    yaw carries their lateral 200 mm x tan 3 deg there, not 180; a rear axle that stopped 20 mm short is 20 mm
+    further behind it."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 3.0, "stop_m": 0.02,
+              "slam_along_m": 0.0}
+    tip = B.build(measured(fork_trial=_trial_with_m(14.0)), errors=errors, place_yaw_deg=0.0, place_along_m=0.0,
+                  **OP)["budget"]
+    assert tip["terms_m"]["to_face_m"] == pytest.approx(0.20 * math.tan(math.radians(3.0)), abs=1e-6)
+    axle = B.build(measured(fork_trial=_trial_with_m(14.0)), errors=errors, place_yaw_deg=0.0, place_along_m=0.0,
+                   axle_to_tip=1.29, error_reference="rear_axle", **OP)["budget"]
+    assert axle["terms_m"]["to_face_m"] == pytest.approx((1.29 - 0.18 + 0.02) * math.tan(math.radians(3.0)),
+                                                          abs=1e-6)

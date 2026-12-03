@@ -418,6 +418,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
                     "stop_m": stop, "slam_along_m": errors.get("slam_along_m"), "place_along_m": place_along_m}
     lon_missing = along_missing + (["heading_deg"] if heading is None else [])
     along_total = None
+    err = None
     if lon_missing:
         longitudinal.update(feasible=None, missing=lon_missing)
     else:
@@ -524,6 +525,11 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
                    fork_fit_m_req_m=FORK_FIT_M_REQ_M, fork_fit_refuses=clearance < FORK_FIT_M_REQ_M)
 
     missing = [k for k in (*lateral_keys, "heading_deg") if errors.get(k) is None]
+    # the point the errors are measured at sits off the front-face plane by the insertion and its error along it
+    # (round 7 P2-1): without that error the distance is not bounded
+    face_err = along_total if along_total is not None else err
+    if face_err is None:
+        missing += [k for k in along_missing if k not in missing]
     # the lever: the depth inside the pallet past the front-face plane the lateral errors are taken at
     if lateral["source"] == "fork_trial":
         lever = fit.depth_line_m
@@ -539,8 +545,10 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         # the operating check's form (fork_trial.lateral_fits): |offset| + tan|yaw| x lever + budget <= clearance
         # the errors are measured at a point off the front-face plane the gate reads offsets at: the tips stopped
         # at the insertion depth inside it (fork_tip) or the rear axle behind it; carried there by the yaw (round 6
-        # P1, as offset_at_face_m does for P5b's own pose)
-        to_face_d = insertion if error_reference == "fork_tip" else max(axle_l - insertion, 0.0)
+        # P1, as offset_at_face_m does for P5b's own pose). The distance takes the error along the insertion the
+        # far way: tips stopped past the target, an axle stopped short of it (round 7 P2-1)
+        to_face_d = (insertion + face_err if error_reference == "fork_tip"
+                     else max(axle_l - insertion + face_err, 0.0))
         terms = {**{k: errors[k] for k in lateral_keys},
                  "to_face_m": to_face_d * math.tan(math.radians(yaw_meas)),
                  "yaw_m": lever * math.tan(math.radians(yaw_meas))}
