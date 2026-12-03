@@ -137,3 +137,25 @@ def test_a_row_accepted_just_before_close_is_written_and_a_row_being_written_cou
     res = w2.close({}, timeout_s=0.1)
     assert res["finished"] is False and res["unwritten"] == 1
     gate.set()
+
+
+def test_a_lazy_row_is_made_on_the_writer_thread_and_an_fsync_writer_syncs_before_closing(tmp_path, monkeypatch):
+    """Real survey plan 2.1: a survey's rows (state with conn/delay, a base64 scan) are built off the caller's loop;
+    its record reaches the disk before the close returns. Without ``fsync`` nothing changes."""
+    from forklift_core.plant import record_writer as rw
+
+    made, synced = [], []
+    monkeypatch.setattr(rw.os, "fsync", lambda fd: synced.append(fd))
+    path = tmp_path / "r.jsonl"
+    w = RecordWriter(open(path, "x", encoding="utf-8"), fsync=True)  # noqa: SIM115 -- the writer closes it
+    w.put_lazy(lambda: made.append(threading.current_thread().name) or {"k": "lazy"})
+    res = w.close({"end": 1})
+    assert res["finished"] and made == ["record-writer"] and len(synced) == 1
+    rows = [json.loads(x) for x in path.read_text().splitlines()]
+    assert rows[0] == {"k": "lazy"} and rows[-1]["t"] == "footer"
+    plain = RecordWriter(open(tmp_path / "p.jsonl", "x", encoding="utf-8"))  # noqa: SIM115
+    plain.close({})
+    assert len(synced) == 1
+    inline = io.StringIO()
+    InlineRecord(inline).put_lazy(lambda: {"k": 2})
+    assert json.loads(inline.getvalue()) == {"k": 2}

@@ -58,6 +58,7 @@ PREFIXES = {
     "scene_replan_exhausted:": MISSION, "scene_replan_failed:": MISSION, "scene_replan_refused:": MISSION,
     "Pallet missed the green destination center": SESSION, "Delivered pallet is not grounded": SESSION,
     "Fork still inside delivered pallet": SESSION,
+    "Delivered pallet is tilted": SESSION,  # a raised drop's delivery check (lift height plan 2.4)
     # a session's pallet nobody handles moved past its rest bound (plan 2026-10-22-rigid-session-pallets 2.4)
     "Session pallet displaced": SCENE,
     "recognition label target": SESSION,  # main's far recognition (2026-10-18): the scene's label prim is missing
@@ -88,6 +89,12 @@ PREFIXES = {
     "recognition_error:": MISSION, "recognition_timeout": MISSION,
     # an estimate outside the mission's adoption rectangle, or no rectangle (docs/plans/2026-10-28-adoption-zone-check.md)
     "adoption_outside_zone": MISSION, "adoption_zone_undefined": MISSION,
+    # docs/plans/2026-12-03-lift-height-surfaces.md: a job's surfaces refused (2.2, 3.3) and a raised job's end, holding
+    # its forks where they are (2.5: raise_timeout, lift_timeout, lower_timeout, settle_timeout, pallet_not_lifted,
+    # pallet_not_seated, pallet_tilted, tips_inside_face, insert_not_clear, withdraw_not_clear, withdraw_contact,
+    # recovery_from_<phase>)
+    "surface_too_high": MISSION, "surface_invalid": MISSION, "lift_target_exceeds_stroke": MISSION,
+    "surface_unsupported:": MISSION, "surface:": MISSION, "recovery_required:": MISSION,
 }
 
 # The require sites whose reason is made at run time, by (file, expression), with what their values are.

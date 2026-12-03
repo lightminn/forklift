@@ -907,13 +907,39 @@ def _homing_by_time(monkeypatch):
 
     def at_bottom(self):
         w = self._window
-        if w and self.start_t is not None and w[-1][0] - self.start_t >= 0.5:
+        if w and self.start_t is not None and w[-1][0] / 1e6 - self.start_t >= 0.5:
             self.bottom_window_a = 0.0
             return True
         return False
 
     monkeypatch.setattr(bh.HomeController, "_at_bottom", at_bottom)
     return bh
+
+
+def test_a_homing_finds_a_plastic_bottom_that_slows_the_lift_without_stopping_it(rig):
+    """User 2026-12-03: the lift's plastic bottom does not stop it dead, the resistance grows and the count goes on
+    moving a little. The model's lift meets such a floor 250 counts down (softness 8 counts, 15 % of the travel never
+    taken away, the current rising toward 4 A per unit duty): the real judgement -- the motion under 20 % of this
+    run's free descent with the current up, over a 0.6 s window -- finds it although the count moves more than the old
+    rule's 8 counts in the window there, and the back-off from the judged count gives the origin at the rest. The model's lift is slow (0.1 m/s
+    per unit duty, about 196 counts/s at a 0.3 cap), so the run asks the slowest speed with gains that reach the cap
+    at it, and a 40-count back-off. (At 350 counts down the pressed lift came to rest about 386 counts down, at the
+    model's raw angle 0: a 0x0000 frame, no usable count -- the documented stand-still at raw 0 -- in about one batch
+    run in five; 250 keeps it well clear of that.)"""
+    c, b, run_until = rig(*HOME_KTH, "--lift-soft-floor", "250:8:4:0.15")
+    rid = b.send("bench_run", axis="H", mode="home", seconds=8.0,
+                 home={"rps": 0.05, "cap": 0.3, "still_s": 0.6, "backoff_turns": 40 / 4096, "bottom_a": 1.0, "kp": 1.0, "ki": 10.0},
+                 power_switch_in_hand=True)
+    assert run_until(lambda: b.results, 14.0), b.replies
+    assert b.replies[rid]["t"] == "ack"
+    res = b.results[-1]
+    h = res["home"]
+    assert res["stop_reason"] == "end_zero" and h["outcome"] == "homed", (h, res.get("aborted"))
+    assert h["bottom_rule"] == "slowed" and h["bottom_speed_ratio"] < 0.2 and h["bottom_window_a"] >= 1.0, h
+    # the count still moving at the bottom: past the old rule's 8 counts over the judgement's window
+    assert h["bottom_window_counts"] > 8, h
+    assert h["travel_counts"] >= 250 and h["origin_count"] == res["rest"]["cumulative"], (h, res["rest"])
+    assert h["backoff_counts"] >= 40, h
 
 
 def test_a_stop_after_the_homings_back_off_gives_no_origin(rig, monkeypatch):

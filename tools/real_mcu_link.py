@@ -438,6 +438,8 @@ class ReconnectingLink:
         # when the last read returned (monotonic ns): the read time a record keeps beside the cycle time the host
         # is given (teleop record design 3) -- it never feeds a control decision
         self.last_read_ns: int | None = None
+        # every successful opening counted: a record's ``conn`` (the survey's STATE rows; observe's Openings)
+        self.openings = 0
 
     def open_first(self, host: McuLinkHost, now_ns: int) -> None:
         """Try the first opening now, before a tool starts anything else (the teleop bridge: before its console), so a
@@ -456,6 +458,7 @@ class ReconnectingLink:
                 self.busy = None
                 self.ever_connected = True
                 self.link = self.link_factory(fd)
+                self.openings += 1
                 product = self.product_reader(self.link.fd)
                 events.append(HostEvent("connected", {"path": self.path, "product": product}))
                 events += host.link_identity(product)

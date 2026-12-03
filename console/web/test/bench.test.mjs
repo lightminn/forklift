@@ -1111,12 +1111,16 @@ test("a homing goes out with only the settings typed and never as a duty run", a
   assert.equal(r.fields.count_sign, 1);
   assert.equal(r.fields.seconds, 10); // an emptied time: the homing's own 10 s, never the duty runs' 1 s
   const typed = runFields({ ...base, home_down_sign: "1", home_cap: "0.08", home_ilim: "2", home_rps: "1.5",
-    home_backoff_turns: "1", home_still_s: "0.5", home_still_counts: "0", home_bottom_a: "0.6" });
+    home_backoff_turns: "1", home_still_s: "0.5", home_slow_ratio: "0.3", home_bottom_a: "0.6" });
   assert.deepEqual(typed.fields.home, { down_sign: 1, cap: 0.08, ilim: 2, rps: 1.5, backoff_turns: 1, still_s: 0.5,
-    still_counts: 0, bottom_a: 0.6 });
+    slow_ratio: 0.3, bottom_a: 0.6 });
   assert.deepEqual(runFields({ ...base, home_down_sign: "0" }).problems, ["home_down_sign"]);
   assert.deepEqual(runFields({ ...base, home_cap: "-0.1" }).problems, ["home_cap"]);
-  assert.deepEqual(runFields({ ...base, home_still_counts: "1.5" }).problems, ["home_still_counts"]);
+  assert.deepEqual(runFields({ ...base, home_slow_ratio: "1" }).problems, ["home_slow_ratio"]);
+  assert.deepEqual(runFields({ ...base, home_slow_ratio: "0" }).problems, ["home_slow_ratio"]);
+  assert.equal(HOME_DEFAULTS.slow_ratio, "0.2");
+  // the result's help says a hand slowing the lift reads as a bottom (lead 2026-12-03)
+  assert.match(BENCH_TEXT.home.resultHelp, /손으로 잡아.*바닥으로 읽음/);
   assert.deepEqual(runFields({ ...base, home_bottom_a: "x" }).problems, ["home_bottom_a"]);
   // a homing picked where it cannot run never goes out as a duty run with an old duty (Codex home design P2)
   assert.ok(runFields({ ...base, axis: "M" }).problems.includes("home_not_open"));
@@ -1132,20 +1136,38 @@ test("a homing goes out with only the settings typed and never as a duty run", a
   assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 2.31, bottom_count: -15,
     bottom_window_a: 0.82, travel_counts: 9000, origin_count: 2040, backoff_counts: 2055, peak_current_a: 1.21 }),
   /^원점 잡음 · 바닥 2\.31 s · 카운트 -15 · 바닥 구간 평균 0\.82 A · 바닥까지 9000 카운트 · 원점 카운트 2040\(바닥에서 2055\) · 최고 전류 1\.21 A$/);
+  // the soft bottom's speeds (lead 2026-12-03): measured free speed and the motion's share at the judgement
+  assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 2.31, bottom_count: -15,
+    bottom_window_a: 0.82, free_rps: 1.98, bottom_rule: "slowed", bottom_speed_ratio: 0.14, travel_counts: 9000,
+    origin_count: 2040, backoff_counts: 2055, peak_current_a: 1.21 }),
+  /바닥 구간 평균 0\.82 A · 자유 하강 1\.98 rev\/s · 판정 때 움직임 14 % · 바닥까지 9000 카운트 · 원점/);
+  assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 1.2, bottom_count: -15,
+    bottom_window_a: 0.82, free_rps: 1.19, bottom_window_counts: 310, bottom_rule: "slowed",
+    bottom_speed_ratio: 0.15, travel_counts: 4000, origin_count: 2040, backoff_counts: 2055, peak_current_a: 1.21 }),
+  /자유 하강 1\.19 rev\/s · 판정 때 움직임 15 % · 판정 창 카운트 폭 310 · 바닥까지/);
+  assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 0.7, bottom_count: 3,
+    bottom_window_a: 0.5, free_rps: null, bottom_rule: "standing", bottom_speed_ratio: null, travel_counts: 140,
+    origin_count: 2051, backoff_counts: 2048, peak_current_a: 0.6 }), /바닥까지 140 카운트\(자유 하강 없음/);
+  assert.doesNotMatch(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 0.7, bottom_count: 3,
+    bottom_window_a: 0.5, free_rps: null, bottom_rule: "standing", bottom_speed_ratio: null, travel_counts: 140,
+    origin_count: 2051, backoff_counts: 2048, peak_current_a: 0.6 }), /판정 때 움직임/);
+  assert.doesNotMatch(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 2, bottom_count: 3,
+    bottom_window_a: 0.5, free_rps: 1.9, bottom_rule: "slowed", bottom_speed_ratio: 0.1, travel_counts: 5,
+    origin_count: 2051, backoff_counts: 2048, peak_current_a: 0.6 }), /자유 하강 없음/);
   assert.match(homeResultLine({ outcome: "origin_unconfirmed", bottom_found: true, bottom_s: 1, bottom_count: 0,
     bottom_window_a: 0.5, travel_counts: 900, backoff_end_count: 2050, origin_count: null, peak_current_a: 0.6 }),
   /올림 도달 카운트 2050/);
   assert.match(homeResultLine({ outcome: "ended_early", bottom_found: false, peak_current_a: 0.1 }), /정상 끝이 아님/);
   assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 0.4, bottom_count: 3,
     bottom_window_a: 0.5, travel_counts: 2, origin_count: 2051, backoff_counts: 2048, peak_current_a: 0.6 }),
-  /움직이지 않음/);
+  /자유 하강 없음/);
   assert.match(homeResultLine({ outcome: "bottom_not_found", bottom_found: false, peak_current_a: 0.1 }),
     /^바닥 못 찾음 · 최고 전류 0\.1 A$/);
   assert.match(homeResultLine({ outcome: "wrong_direction", bottom_found: false, peak_current_a: 0.2 }), /^방향 반대로 멈춤/);
   const v = resultView({ verdict: { run_cleanup: { ok: true, why: [] } }, home: { outcome: "homed" } });
   assert.deepEqual(v.home, { outcome: "homed" });
   for (const k of ["home_not_open", "home_down_sign", "home_cap", "home_ilim", "home_rps", "home_backoff_turns",
-    "home_still_s", "home_still_counts", "home_bottom_a"]) {
+    "home_still_s", "home_slow_ratio", "home_bottom_a"]) {
     assert.ok(BENCH_TEXT.problems[k], k);
   }
 });

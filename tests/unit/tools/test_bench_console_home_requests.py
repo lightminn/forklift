@@ -37,11 +37,11 @@ def test_a_bare_homing_takes_every_default():
 
 def test_the_home_settings_are_read():
     a = ask(seconds=20, count_sign=-1, home={"down_sign": 1, "cap": 0.08, "ilim": 2.0, "rps": 1.5, "still_s": 0.5,
-                                             "still_counts": 4, "backoff_turns": 1.0, "bottom_a": 0.6, "kp": 0.004,
+                                             "slow_ratio": 0.3, "backoff_turns": 1.0, "bottom_a": 0.6, "kp": 0.004,
                                              "ki": 0.03})
     h = a.home
-    assert (h.down_sign, h.count_sign, h.cap, h.ilim_a, h.rps, h.still_s, h.still_counts, h.backoff_counts,
-            h.bottom_a, h.kp, h.ki) == (1, -1, 0.08, 2.0, 1.5, 0.5, 4, 4096, 0.6, 0.004, 0.03)
+    assert (h.down_sign, h.count_sign, h.cap, h.ilim_a, h.rps, h.still_s, h.slow_ratio, h.backoff_counts,
+            h.bottom_a, h.kp, h.ki) == (1, -1, 0.08, 2.0, 1.5, 0.5, 0.3, 4096, 0.6, 0.004, 0.03)
     assert a.run.duty == pytest.approx(0.08) and a.run.seconds == 20
     assert bl.run_ilim_a(a.bench) == pytest.approx(2.0)
 

@@ -1,0 +1,14 @@
+# A worked example of a real survey's site record (docs/plans/2026-12-03-real-survey-map.md 2.5). Copy
+# site_record.template.yaml, fill it on the field, and never edit it after the survey: the registration finds its map
+# by this file's sha256. Site frame: the start mark's rear-axle centre is the origin, the start heading +x, left +y.
+# A T mark: the long line along the truck's side, the short line at the rear wheels' contact centre (the rear axle).
+kind: site_record/1
+site: hall-a                 # letters, digits, _ . - (no spaces)
+date: "2026-12-10"
+start_rear: [0.0, 0.0, 0.0]  # always the origin, by definition
+marks:                       # three check marks, each >= 1 m from the start and from each other, inside the zone
+  - {id: M1, xy: [4.0, 0.0], yaw_deg: 0.0}
+  - {id: M2, xy: [4.0, -2.0], yaw_deg: -90.0}
+  - {id: M3, xy: [1.5, 1.5], yaw_deg: 180.0}
+zone: [-1.0, 6.0, -2.5, 2.5]  # the surveyed area, x_min, x_max, y_min, y_max (m); also S10-A's bounds
+tape_tolerance_cm: 2.0       # how well the tape measure was read; at most 5

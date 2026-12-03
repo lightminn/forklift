@@ -37,7 +37,13 @@ FLOWS = {
                                                      frozenset({"_real_request_"}))]),
                           # the bench console (plan 2026-11-27 3.1): its requests' answers from the tool
                           ("call", "bench_request", [("tools/bench_console.py",
-                                                      frozenset({"_on_request", "_start_clear"}))])],
+                                                      frozenset({"_on_request", "_start_clear"}))]),
+                          # the real survey (plan 2026-12-03 2.1): the teleop bridge's recorder answers
+                          ("call", "survey_request", [("tools/teleop_bridge.py", frozenset({"_survey_request"}))])],
+    ("tools/teleop_bridge.py", "self.survey.request(kind, now_ns, mark=msg.get('mark'))"): (
+        "direct", None, [("src/forklift_core/live/survey_record.py", frozenset({"request"}))]),
+    ("src/forklift_core/live/survey_record.py", "why"): (
+        "direct", None, [("src/forklift_core/live/survey_record.py", frozenset({"_request"}))]),
     ("tools/bench_console.py", "self._start_clear(msg, now)"): (
         "direct", None, [("tools/bench_console.py", frozenset({"_start_clear"}))]),
     ("src/forklift_core/live/real_loop.py", "refusal"): (

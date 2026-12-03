@@ -73,6 +73,13 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     "truth_obstacles": (_E, False),  # conditional control: the real truck plans on the grid (core refuses otherwise)
     # human (4d-2b), fallback, tests, simulation objects
     "pallet_z": (_H, False),
+    # lift-height surfaces (docs/plans/2026-12-03-lift-height-surfaces.md): read only on a raised job, which phase 1
+    # refuses on the real truck (surface_unsupported:real) before any of these; the stand sample and the tips and
+    # surface evidence are the truck's own measurements, the clearances and the contacts are simulation geometry,
+    # the delivered tilt a judgement from truth like pallet_z
+    "stand_sample": (_C, False), "tips_outside_face_m": (_C, False), "surface_evidence": (_C, False),
+    "insert_sweep_clearance_m": (_S, False), "fork_pocket_clearance_m": (_S, False), "fork_load_state": (_S, False),
+    "pallet_tilt_rad": (_H, False),
     "truth_speed": (_F, True), "truth_velocity": (_F, False), "truth_yaw_rate": (_F, False),
     "test_recovery_blocked": (_T, True), "test_return_correction_drops": (_T, True),
     "stage": (_S, False), "export_scene": (_S, False),
