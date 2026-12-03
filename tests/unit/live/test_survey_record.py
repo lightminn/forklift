@@ -44,6 +44,7 @@ def _open(tmp_path, site, **kw):
 def _finish(rec, end_ns=2):
     rec.request("survey_start", 1)
     rec.request("survey_end", end_ns)
+    rec.put_state(Sample(end_ns + 1, None), read_ns=None, conn=1, delay_bound_s=0.0)  # measured after the end
     return rec.wait_closed(5.0)
 
 
@@ -90,6 +91,7 @@ def test_the_request_order_start_marks_end(tmp_path, site):
     why, fields = rec.request("survey_end", 30)
     assert why is None and fields["survey"]["state"] in ("ending", "ended")  # closed off the control loop
     assert rec.wait_closed(5.0)["record"]["finished"] is True
+    assert rec.view()["record"]["complete"] is True and sv.survey_complete(rec.path) is not None
     assert rec.request("survey_start", 40)[0] == "survey_ended"
     rows = _rows(rec.path)
     kinds = [r["t"] for r in rows]
@@ -184,6 +186,7 @@ def test_a_bridge_ending_mid_survey_leaves_a_footer_without_an_end(tmp_path, sit
     rows = _rows(rec.path)
     assert [r["t"] for r in rows] == ["header", "survey_start", "footer"]
     assert rows[-1]["ended"] is False  # the build refuses a record without survey_end
+    assert not (rec.folder / "survey.jsonl.ok").exists() and sv.survey_complete(rec.path) is None
     assert "after_end_states" not in rows[-1]
 
 
@@ -242,11 +245,39 @@ def test_a_supplement_needs_a_main_record_that_ended_cleanly(tmp_path, site):
     rows = dropped.path.read_text().splitlines()
     foot = json.loads(rows[-1])
     rows[-1] = json.dumps({**foot, "dropped": 3})
-    dropped.path.write_text("\n".join(rows) + "\n")
+    dropped.path.write_text("\n".join(rows) + "\n")  # the .ok no longer names it either
     with pytest.raises(ValueError, match="did not end cleanly"):
         sv.SurveyRecorder.open_supplement(dropped.folder, site_record=site, header=dict(BOOT), state_row=dict)
-    assert not (unfinished.folder / "survey_sup1.jsonl").exists()
-    assert not (dropped.folder / "survey_sup1.jsonl").exists()
+    unproven = _open(tmp_path, site)  # ended cleanly, but no STATE was measured after the button
+    unproven.request("survey_start", 1)
+    unproven.request("survey_end", 2)
+    unproven.wait_closed(5.0)
+    with pytest.raises(ValueError, match="measured after"):
+        sv.SurveyRecorder.open_supplement(unproven.folder, site_record=site, header=dict(BOOT), state_row=dict)
+    for rec in (unfinished, dropped, unproven):
+        assert not (rec.folder / "survey_sup1.jsonl").exists()
+
+
+def test_a_failed_sync_leaves_no_ok_and_no_supplement(tmp_path, site, monkeypatch):
+    """Codex 14th round: a failed fsync is counted after the footer was written (the file's footer says 0), so only
+    the .ok -- made after a clean close -- tells another process the record is whole."""
+    real = os.fsync
+    rec = _open(tmp_path, site)
+    fd_of_record = []
+
+    def fsync(fd):
+        if not fd_of_record:
+            fd_of_record.append(fd)
+            raise OSError("disk")
+        return real(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)  # the writer's sync of the record is the first
+    view = _finish(rec)
+    assert view["record"]["write_errors"] == 1 and view["record"]["complete"] is False
+    assert _rows(rec.path)[-1]["write_errors"] == 0  # the footer was written before the sync failed
+    assert not (rec.folder / "survey.jsonl.ok").exists()
+    with pytest.raises(ValueError, match="did not end cleanly"):
+        sv.SurveyRecorder.open_supplement(rec.folder, site_record=site, header=dict(BOOT), state_row=dict)
 
 
 def test_a_supplement_socket_that_cannot_be_bound_does_not_use_the_supplement(tmp_path, site):

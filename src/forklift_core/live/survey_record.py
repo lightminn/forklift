@@ -19,7 +19,10 @@ bytes, copied once) and ``survey.jsonl``:
   failed write), only with the folder's site record, only on the main drive's boot (its monotonic stamps continue the
   main record's) -- and takes no marks; the survey socket is bound before the file is made, so a failed start leaves
   no supplement behind;
-- a footer (``ended``, scans, marks, the writer's dropped and failed writes), flushed to the disk.
+- a footer (``ended``, scans, marks, the writer's dropped and failed writes), flushed to the disk;
+- then, only when the record ended with nothing dropped or failed (the sync included -- a failed ``fsync`` is counted
+  after the footer was written, so the footer alone cannot show it), ``<record>.ok``: the record's sha256, synced and
+  renamed into place. ``survey_complete`` is what the supplement and the build read (plan 2.1).
 
 The end closes the record on a thread (the flush of a large record never stalls the control loop); the console reads
 ``view()`` for the state and, once closed, the writer's counts."""
@@ -32,6 +35,7 @@ import json
 import os
 import re
 import select
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -49,6 +53,46 @@ END_TAIL_S = 0.5  # after survey_end: the longest wait for a STATE measured afte
 
 def sha256(path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def survey_complete(path) -> dict | None:
+    """The footer of a survey record that ended cleanly by its ``.ok`` (the record's current sha256) -- else None."""
+    p = Path(path)
+    try:
+        want = Path(str(p) + ".ok").read_text(encoding="ascii").strip()
+        if sha256(p) != want:
+            return None
+        _, last, ended = _main_record(p)
+    except OSError:
+        return None
+    if ended and last.get("t") == "footer" and last.get("ended") is True and last.get("dropped") == 0 \
+            and last.get("write_errors") == 0:
+        return last
+    return None
+
+
+def _write_ok(path: Path) -> None:
+    """``<record>.ok`` (as ``tools/real_observe.write_ok_marker``): a fresh file, every byte written, synced, renamed."""
+    data = (sha256(path) + "\n").encode("ascii")
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".ok.", dir=path.parent)
+    try:
+        try:
+            off = 0
+            while off < len(data):
+                n = os.write(fd, data[off:])
+                if n <= 0:
+                    raise OSError("short write of the .ok marker")
+                off += n
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, Path(str(path) + ".ok"))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _fsync_dir(path: Path) -> None:
@@ -127,11 +171,14 @@ class SurveyRecorder:
             raise ValueError(f"the site record {site_record} is not the one {folder.name} was surveyed with")
         if (folder / "survey_sup1.jsonl").exists():
             raise ValueError(f"{folder.name} has its supplement already: one only, else survey again from the start")
-        main_head, main_foot, main_ended = _main_record(folder / "survey.jsonl")
-        if not (main_ended and main_foot.get("t") == "footer" and main_foot.get("ended") is True
-                and main_foot.get("dropped") == 0 and main_foot.get("write_errors") == 0):
-            raise ValueError(f"{folder.name}'s main record did not end cleanly (survey_end and a footer with no drop or "
-                             "failed write): survey again from the start")
+        main_foot = survey_complete(folder / "survey.jsonl")
+        if main_foot is None:
+            raise ValueError(f"{folder.name}'s main record did not end cleanly (survey_end, a footer with no drop or "
+                             "failed write, its .ok): survey again from the start")
+        if main_foot.get("measured_after_end") is not True:
+            raise ValueError(f"{folder.name}'s main record has no STATE measured after [survey end]: its end still "
+                             "cannot be judged, so no supplement can join it -- survey again from the start")
+        main_head, _, _ = _main_record(folder / "survey.jsonl")
         if main_head.get("host_boot_id") is None or main_head.get("host_boot_id") != header.get("host_boot_id"):
             raise ValueError(f"{folder.name} was surveyed on another boot of this host: its stamps do not continue")
         k = 1
@@ -269,10 +316,17 @@ class SurveyRecorder:
             foot["after_end_states"] = self._after_end
             foot["measured_after_end"] = self._measured_after_end  # false: the build cannot judge the end still
         self.close_result = self.w.close(foot, timeout_s=30.0)
+        r = self.close_result
+        complete = (ended and r["finished"] and r["unwritten"] == 0 and r["dropped"] == 0 and r["write_errors"] == 0)
         try:
             _fsync_dir(self.folder)
+            if complete:
+                _write_ok(self.path)  # published only after the record (and its folder entry) reached the disk
+                _fsync_dir(self.folder)
         except OSError:
+            complete = False
             self.close_result = {**self.close_result, "dir_fsync": False}
+        self.close_result = {**self.close_result, "complete": complete}
         self.state = "ended"
         self._closed.set()
 
