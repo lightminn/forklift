@@ -18,7 +18,8 @@ Body-mounted recognition captures of the bundled pallet (docs/plans/2026-12-03-r
 add ``--color`` (colour aligned to the depth grid, saved beside each Z16 frame; the depth grid is untouched),
 ``--mount-xyz X Y Z --mount-rpy R P Y`` (base_link from the camera body: the camera-mount calibration) and
 ``--truth X Y YAW_DEG`` (the pallet front centre in base_link, by tape). ``tools/recognition_rejudge.py`` reads the
-result. This tool opens the camera alone; no MCU link is needed.
+result. This tool opens the camera alone; no MCU link is needed. It takes the camera's per-serial lock before the
+start (P3 design 2.1); with more than one RealSense connected, ``--serial`` names the camera.
 
 Batch mode for the hardware day's capture list (plan 3.12, row 0): ``--cells cells.yaml`` lists the cells (label,
 distance_m, surface, optional truth / roi / notes) and ``--profile WxH`` (repeatable) the resolutions. The camera
@@ -276,10 +277,7 @@ def open_camera(args, width: int, height: int, rs=None):
 
     from forklift_core.sensors.device_lock import DeviceLock
 
-    devices = rs.context().query_devices()
-    if len(devices) == 0:
-        raise RuntimeError("no RealSense device found")
-    serial = str(devices[0].get_info(rs.camera_info.serial_number))
+    serial = _choose_serial(rs, args.serial)
     lock = DeviceLock(serial).acquire()
     quiet = True
     try:
@@ -298,6 +296,22 @@ def open_camera(args, width: int, height: int, rs=None):
     finally:
         if quiet:
             lock.release()
+
+
+def _choose_serial(rs, wanted: str | None) -> str:
+    """The camera to open: ``--serial`` if given (it must be connected); otherwise the only one connected. With more
+    than one and no ``--serial`` the capture refuses rather than taking the first (it may not be the mounted camera,
+    or not support the asked streams)."""
+    serials = [str(d.get_info(rs.camera_info.serial_number)) for d in rs.context().query_devices()]
+    if not serials:
+        raise RuntimeError("no RealSense device found")
+    if wanted is not None:
+        if wanted not in serials:
+            raise RuntimeError(f"RealSense {wanted} is not connected (found {', '.join(serials)})")
+        return wanted
+    if len(serials) > 1:
+        raise RuntimeError(f"several RealSense devices ({', '.join(serials)}): pass --serial")
+    return serials[0]
 
 
 def _streaming(rs, pipeline, config, args, width: int, height: int, align):
@@ -414,6 +428,8 @@ def main(argv=None):
     p.add_argument("--width", type=int, default=640)
     p.add_argument("--height", type=int, default=480)
     p.add_argument("--fps", type=int, default=30)
+    p.add_argument("--serial", default=None,
+                   help="the camera's serial number (needed when more than one RealSense is connected)")
     p.add_argument("--preset", type=float, default=None)
     p.add_argument("--auto-exposure", type=float, default=None)
     p.add_argument("--exposure", type=float, default=None)

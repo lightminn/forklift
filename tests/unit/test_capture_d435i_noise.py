@@ -55,18 +55,22 @@ def test_post_processing_must_be_off():
 class _FakeRs:
     """Just enough of pyrealsense2 to see the order: the device chosen, then the pipeline started on that serial."""
 
-    def __init__(self, serial="SN7", *, start_ok=False, stop_ok=True):
+    def __init__(self, serial="SN7", *, start_ok=False, stop_ok=True, others=()):
         self.serial, self.events = serial, []
+        self.serials = [serial, *others]  # connected devices, in query order
         self.start_ok, self.stop_ok = start_ok, stop_ok
         rs = self
 
         class Dev:
+            def __init__(self, serial):
+                self.sn = serial
+
             def get_info(self, key):
-                return rs.serial if key == "serial" else "x"
+                return self.sn if key == "serial" else "x"
 
         class Ctx:
             def query_devices(self):
-                return [Dev()]
+                return [Dev(s) for s in rs.serials]
 
         class Config:
             def enable_stream(self, *a):
@@ -101,10 +105,10 @@ class _FakeRs:
         self.format = type("fm", (), {"z16": "z16"})
 
 
-def _args():
+def _args(serial=None):
     import argparse
 
-    return argparse.Namespace(width=640, height=480, fps=30, color=False)
+    return argparse.Namespace(width=640, height=480, fps=30, color=False, serial=serial)
 
 
 def test_the_capture_locks_the_serial_before_it_starts_that_device():
@@ -135,6 +139,30 @@ def _locked(serial="SN7"):
     except CameraBusy:
         return True
     return False
+
+
+def test_several_cameras_without_a_serial_are_refused_before_any_lock_or_start():
+    """Codex ⑤a r11 P2: the first device is not chosen blindly when more than one is connected."""
+    rs = _FakeRs(others=("SN8",))
+    with pytest.raises(RuntimeError, match="--serial"):
+        cap.capture(_args(), rs=rs)
+    assert rs.events == [] and not _locked("SN7") and not _locked("SN8")
+
+
+def test_the_serial_given_is_the_device_locked_and_started():
+    rs = _FakeRs("SN7", others=("SN8",))
+    rs.serial = "SN8"  # the fake's start checks the lock of rs.serial
+    with pytest.raises(RuntimeError, match="stop here"):
+        cap.capture(_args(serial="SN8"), rs=rs)
+    assert ("enable_device", "SN8") in rs.events and ("start", True) in rs.events  # SN8 held while it started
+    assert not _locked("SN8") and not _locked("SN7")  # released after the clean stop; SN7 never taken
+
+
+def test_a_serial_that_is_not_connected_is_refused():
+    rs = _FakeRs("SN7")
+    with pytest.raises(RuntimeError, match="SN9"):
+        cap.capture(_args(serial="SN9"), rs=rs)
+    assert rs.events == []
 
 
 def test_a_start_that_fails_and_a_stop_that_fails_keep_the_lock():
