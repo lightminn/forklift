@@ -811,6 +811,7 @@ def _l4_pass(folder, build, settings, map_id, image="sha256:img", **over):
              "lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
              "calibration_id": settings.calibration_id, "bundle": str((build.parent / "bundle").resolve()),
              "bridge_token": "t" * 32, "socket": str((build / "l4_sock" / "slam.sock").resolve()),
+             "code_sha256": rsb.code_sha256(),
              "start_rear": [float(v) for v in sr.load_site_record(folder / "site_record.yaml").start_rear]}
     return {**block, **over}
 
@@ -947,6 +948,7 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("l4_other_layer", "l4_inputs_mismatch"),
                                           ("l4_other_image", "l4_inputs_mismatch"),
                                           ("l4_other_lidar", "l4_inputs_mismatch"),
+                                          ("l4_other_code", "l4_inputs_mismatch"),
                                           ("layout_changed", "input_changed"),
                                           ("container_other_image", "l4_inputs_mismatch"),
                                           ("container_other_params", "l4_inputs_mismatch"),
@@ -987,7 +989,7 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, "n" * 16)
     elif case.startswith("l4_other_"):  # Codex C3a round 3 P1: a pass of another record or other inputs, same map
         key = {"record": "record_sha256", "layer": "layer_sha256", "image": "image",
-               "lidar": "lidar_sha256"}[case[len("l4_other_"):]]
+               "lidar": "lidar_sha256", "code": "code_sha256"}[case[len("l4_other_"):]]
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, **{key: "0" * 64})
     elif case == "input_changed":
         (tmp_path / "b1" / "inputs" / LIDAR.relative_to(REPO)).write_text("edited: true\n")
@@ -1155,6 +1157,7 @@ def _all(tmp_path, folder, fit, final, *, l4=True, rc=None):
         "'record_sha256': h(survey / 'survey.jsonl'), 'layer_sha256': h(build / 'inputs' / k['layer']), "
         "'slam_params_sha256': h(build / 'inputs' / k['slam_params']), 'image': 'sha256:fake', "
         "'bundle': str(Path(sys.argv[3]).resolve()), 'bridge_token': 'tok', "
+        f"'code_sha256': {rsb.code_sha256()!r}, "
         "'socket': str((build / 'l4_sock' / 'slam.sock').resolve()), "
         f"'laser_xyz_yaw': {[float(v) for v in st.laser_xyz_yaw]!r}, 'lidar_sha256': {st.lidar_sha256!r}, "
         f"'chassis_sha256': {st.chassis_sha256!r}, 'calibration_id': {st.calibration_id!r}}}))\n"
@@ -1300,3 +1303,20 @@ def test_the_runner_starts_the_l4_bridge_with_the_command_the_report_checks(tmp_
     assert not rsb._bridge_command_is_the_runner_s({**ok, "Entrypoint": ["/ros_entrypoint.sh"]})
     failed = subprocess.run(["bash", "-c", capture, "_", "false"], capture_output=True, text=True, check=False)
     assert failed.returncode == 3 and failed.stdout == ""
+
+
+def test_the_code_hash_follows_the_code_l4_runs(tmp_path):
+    """Codex C3a round 13 P1: a change to any file of the judged code changes the hash L4 records."""
+    import shutil
+
+    root = tmp_path / "root"
+    for t in rsb.CODE_TREES:
+        shutil.copytree(REPO / t, root / t, ignore=shutil.ignore_patterns("__pycache__"))
+    for f in rsb.CODE_FILES:
+        (root / f).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / f, root / f)
+    before = rsb.code_sha256(root)
+    assert before == rsb.code_sha256(REPO)
+    f = root / "src/forklift_core/localization/slam_map.py"
+    f.write_text(f.read_text() + "\n# changed\n")
+    assert rsb.code_sha256(root) != before

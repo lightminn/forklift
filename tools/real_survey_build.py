@@ -672,6 +672,22 @@ L4_BRIDGE_SCRIPT = (
     "-p output_dir:=/out\n")
 
 
+# the code an L4 verdict depends on: the client (survey_l4, real_run, the layer), the bridge and its core, the
+# localization keys -- every Python file of forklift_core and forklift_ros and the two tools
+CODE_TREES = ("src/forklift_core", "ros2/src/forklift_ros/forklift_ros")
+CODE_FILES = ("tools/slam_localization_params.py", "tools/real_survey_build.py")
+
+
+def code_sha256(root: Path = ROOT) -> str:
+    """Codex C3a round 13 P1: one hash of the code L4 ran (paths and bytes), recorded with the verdict and compared
+    when the report is written, so a checkout updated after L4 does not carry the old verdict."""
+    h = hashlib.sha256()
+    files = sorted({f for t in CODE_TREES for f in (Path(root) / t).rglob("*.py")} | {Path(root) / f for f in CODE_FILES})
+    for f in files:
+        h.update(f.relative_to(root).as_posix().encode() + b"\0" + f.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
 def _read_container(path: Path):
     """A ``docker inspect`` record, or None when it cannot be read (Codex C3a round 11 P2: a truncated file is an
     unbound L4, not a stopped report)."""
@@ -791,7 +807,8 @@ def _l4_bound(l4: dict, *, record_sha: str, inputs: dict, settings: Settings) ->
     want = {"record_sha256": record_sha, "layer_sha256": files.get(kinds.get("layer")),
             "slam_params_sha256": files.get(kinds.get("slam_params")), "image": inputs.get("bridge_image"),
             "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw], "lidar_sha256": settings.lidar_sha256,
-            "chassis_sha256": settings.chassis_sha256, "calibration_id": settings.calibration_id}
+            "chassis_sha256": settings.chassis_sha256, "calibration_id": settings.calibration_id,
+            "code_sha256": code_sha256()}
     return all(v is not None for v in want.values()) and all(l4.get(k) == v for k, v in want.items())
 
 
@@ -924,7 +941,7 @@ def _l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, set
     extra = {"map_id": manifest.get("map_id"), "bundle": str(Path(bundle).resolve()), "record_sha256": _sha(record),
              "socket": None if socket_path is None else str(Path(socket_path).resolve()),
              "lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
-             "calibration_id": settings.calibration_id,
+             "calibration_id": settings.calibration_id, "code_sha256": code_sha256(),
              "layer_sha256": _sha(layer), "slam_params_sha256": None if slam_params is None else _sha(slam_params),
              "image": image, "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw],
              "start_rear": [float(v) for v in rec.start_rear]}
@@ -1411,7 +1428,7 @@ def main(argv=None) -> int:
     return 0 if report["ok"] else 1
 
 
-__all__ = ["INPUT_REASONS", "Settings", "build_all", "bundle", "check_records", "copy_inputs", "drive", "graph_points", "input_block", "l4_check", "laser_arg", "load_settings",
+__all__ = ["INPUT_REASONS", "Settings", "build_all", "code_sha256", "bundle", "check_records", "copy_inputs", "drive", "graph_points", "input_block", "l4_check", "laser_arg", "load_settings",
            "make_inputs", "check_site", "read_fit", "record_mark_ids", "report_exit", "settings_view", "site_check_report", "site_fit_report",
            "reserve_build", "site_survey_report", "stage_records",
            "survey_paths", "tape_points"]
