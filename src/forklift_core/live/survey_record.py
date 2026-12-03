@@ -11,7 +11,8 @@ bytes, copied once) and ``survey.jsonl``:
 - the survey socket's datagrams as received (``survey_scan``: receipt ns and the frame, base64) -- never judged here;
   the build judges the whole record with one fresh feed. They arrive on a thread of their own, and every row is turned
   into JSON on the writer's thread: nothing here runs on the 50 Hz loop beyond a queue put;
-- the operator's ``survey_start``, three ``survey_mark`` and ``survey_end``; after the end, STATEs (``after_end``) until
+- the operator's ``survey_start``, three ``survey_mark`` (each naming one of the site record's marks, once: ``id``)
+  and ``survey_end``; after the end, STATEs (``after_end``) until
   one was measured after the button by its delay bound (receipt - bound > the end's time), at most ``END_TAIL_S`` --
   only for the build's end-still check (plan 2.2-4), never for the map;
 - a supplement drive (plan 2.3-6: around a suspected spot, from and back to the start mark) goes into the same folder
@@ -173,12 +174,13 @@ def _never_started(path: Path) -> bool:
 
 class SurveyRecorder:
     def __init__(self, path: Path, writer: RecordWriter, *, state_row, sock=None, sock_path=None,
-                 clock=time.monotonic_ns, marks_max: int = MARKS) -> None:
+                 clock=time.monotonic_ns, mark_ids: tuple = ()) -> None:
         self.folder, self.path = path.parent, path
         self.w, self.state_row, self.clock = writer, state_row, clock
         self.state = "ready"
         self.marks = 0
-        self.marks_max = marks_max
+        self.mark_ids = tuple(mark_ids)  # the site record's marks, each pressed once by name; () for a supplement
+        self.marked: list = []
         self.scans = 0
         self._lock = threading.Lock()
         self._sock, self._sock_path = sock, sock_path
@@ -208,6 +210,10 @@ class SurveyRecorder:
         if not root.is_dir():
             raise ValueError(f"the bundle root {root} is not a folder")
         site_bytes = Path(site_record).read_bytes()  # read once: the copy and the hash are these bytes
+        from forklift_core.live.site_record import load_site_record
+
+        # the presses name these marks (Codex C2c review 1 P2): a site record that does not load starts no survey
+        mark_ids = tuple(m.id for m in load_site_record(site_record, site_bytes).marks)
         n = 1
         while True:
             folder = root / f"{name}_s{n}"
@@ -224,7 +230,7 @@ class SurveyRecorder:
             _fsync_dir(folder)
             _fsync_dir(root)
             survey = {"name": name, "drive": n, "site_record_sha256": hashlib.sha256(site_bytes).hexdigest()}
-            rec = cls._start(folder / "survey.jsonl", survey, header, state_row, scan_socket, clock, MARKS)
+            rec = cls._start(folder / "survey.jsonl", survey, header, state_row, scan_socket, clock, mark_ids)
         except BaseException:
             if not (folder / "survey.jsonl").exists():  # nothing was recorded: the folder goes again
                 (folder / "site_record.yaml").unlink(missing_ok=True)
@@ -292,10 +298,10 @@ class SurveyRecorder:
         k = 1
         survey = {"name": m.group(1), "drive": int(m.group(2)), "supplement": k,
                   "site_record_sha256": hashlib.sha256(site_bytes).hexdigest()}
-        return cls._start(folder / f"survey_sup{k}.jsonl", survey, header, state_row, scan_socket, clock, 0)
+        return cls._start(folder / f"survey_sup{k}.jsonl", survey, header, state_row, scan_socket, clock, ())
 
     @classmethod
-    def _start(cls, path: Path, survey: dict, header: dict, state_row, scan_socket, clock, marks_max: int):
+    def _start(cls, path: Path, survey: dict, header: dict, state_row, scan_socket, clock, mark_ids: tuple):
         sock = None
         if scan_socket is not None:  # bound first: a socket that cannot be bound leaves no record (nor uses a supplement)
             from forklift_core.sensors.scan_feed import bind_socket
@@ -312,7 +318,7 @@ class SurveyRecorder:
         writer.put_row({"t": "header", "schema": SCHEMA, **header,
                         "survey": {**survey, "scan_socket": None if scan_socket is None else str(scan_socket)}})
         return cls(path, writer, state_row=state_row, sock=sock, sock_path=scan_socket, clock=clock,
-                   marks_max=marks_max)
+                   mark_ids=mark_ids)
 
     # --- the loop's side: queue puts only ---------------------------------------------------------------------------
     def put_state(self, sample, *, read_ns, conn, delay_bound_s) -> None:
@@ -342,13 +348,14 @@ class SurveyRecorder:
                 self._measured_after_end = True
                 self._tail_done.set()
 
-    def request(self, kind: str, now_ns: int) -> tuple:
-        """``(None, fields)`` when done, ``(reason, fields)`` refused; ``fields`` carries ``view()``."""
+    def request(self, kind: str, now_ns: int, mark=None) -> tuple:
+        """``(None, fields)`` when done, ``(reason, fields)`` refused; ``fields`` carries ``view()``. ``mark``: the
+        site record's mark a ``survey_mark`` names."""
         with self._lock:
-            why = self._request(kind, int(now_ns))
+            why = self._request(kind, int(now_ns), mark)
         return why, {"survey": self.view()}
 
-    def _request(self, kind: str, now_ns: int) -> str | None:
+    def _request(self, kind: str, now_ns: int, mark=None) -> str | None:
         if kind not in KINDS:
             return "invalid"
         if self.state in ("ending", "ended"):
@@ -362,12 +369,17 @@ class SurveyRecorder:
         if self.state != "started":
             return "survey_not_started"
         if kind == "survey_mark":
-            if self.marks_max == 0:
+            if not self.mark_ids:
                 return "survey_no_marks"  # a supplement: the site check is the main drive's
-            if self.marks >= self.marks_max:
+            if self.marks >= len(self.mark_ids):
                 return "survey_marks_full"
+            if not isinstance(mark, str) or mark not in self.mark_ids:
+                return "survey_mark_unknown"
+            if mark in self.marked:
+                return "survey_mark_repeated"
             self.marks += 1
-            self.w.put_row({"t": "survey_mark", "index": self.marks, "host_ns": now_ns})
+            self.marked.append(mark)
+            self.w.put_row({"t": "survey_mark", "index": self.marks, "id": mark, "host_ns": now_ns})
             return None
         self.w.put_row({"t": "survey_end", "host_ns": now_ns})
         self._end_ns = now_ns
@@ -378,6 +390,7 @@ class SurveyRecorder:
 
     def view(self) -> dict:
         return {"state": self.state, "folder": self.folder.name, "file": self.path.name, "marks": self.marks,
+                "marked": list(self.marked),
                 "scans": self.scans, "scan_rx_error": self.rx_error,
                 "dropped": self.w.dropped, "write_errors": self.w.write_errors, "record": self.close_result}
 

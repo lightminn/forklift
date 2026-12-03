@@ -11,6 +11,8 @@
 # survey build passes every: it chooses the keyframes itself, docs/plans/2026-12-03-real-survey-map.md 2.2-4)
 # SLAM_MAP_BUNDLE=<folder> SLAM_EXPECTED_MAP_ID=<hex> SLAM_MAP_START_POSE=<x,y,yaw> (environment): localization on a
 # survey bundle (SLAM localization plan L3, L4) instead of mapping
+# SLAM_PASS_ID=<token> (environment): written to <output_dir>/pass_id -- the real survey build checks the graph it
+# bundles was written by this pass's container (Codex C2c review 3 P2)
 # (docs/plans/2026-10-04-online-slam-closed-loop.md)
 set +u
 source /opt/ros/jazzy/setup.bash
@@ -22,6 +24,7 @@ PERSIST=false
 # Thresholds 0: slam_toolbox answers every scan; the bridge sends keyframes only (plan v3.4).
 PARAMS=${SLAM_PARAMS:-/workspace/ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml}
 mkdir -p "$OUT"
+[ -n "${SLAM_PASS_ID:-}" ] && printf '%s\n' "$SLAM_PASS_ID" > "$OUT/pass_id"
 LOC_ARGS=()
 GATE_ARGS=()
 [ -n "${SLAM_KEYFRAME_GATE:-}" ] && GATE_ARGS=(-p keyframe_gate:="$SLAM_KEYFRAME_GATE")

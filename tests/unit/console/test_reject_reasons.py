@@ -40,7 +40,7 @@ FLOWS = {
                                                       frozenset({"_on_request", "_start_clear"}))]),
                           # the real survey (plan 2026-12-03 2.1): the teleop bridge's recorder answers
                           ("call", "survey_request", [("tools/teleop_bridge.py", frozenset({"_survey_request"}))])],
-    ("tools/teleop_bridge.py", "self.survey.request(kind, now_ns)"): (
+    ("tools/teleop_bridge.py", "self.survey.request(kind, now_ns, mark=msg.get('mark'))"): (
         "direct", None, [("src/forklift_core/live/survey_record.py", frozenset({"request"}))]),
     ("src/forklift_core/live/survey_record.py", "why"): (
         "direct", None, [("src/forklift_core/live/survey_record.py", frozenset({"_request"}))]),

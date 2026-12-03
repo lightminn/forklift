@@ -56,3 +56,17 @@ def test_the_base_pose_is_read_only_after_the_first_two_checks_pass():
     assert reads == []
     verdict(reads=reads)
     assert reads == [1]
+
+
+def test_a_raised_drop_is_grounded_on_its_support_and_level():
+    def base_pose():
+        return (3.0, 2.0), 0.0
+
+    ok = delivery_verdict((5.0, 2.0, 0.143), base_pose, DEST, **K, support_z_m=0.14, tilt_rad=math.radians(1.0))
+    assert ok.ok
+    low = delivery_verdict((5.0, 2.0, 0.13), base_pose, DEST, **K, support_z_m=0.14, tilt_rad=0.0)
+    assert low.reason == "Delivered pallet is not grounded"
+    tilted = delivery_verdict((5.0, 2.0, 0.14), base_pose, DEST, **K, support_z_m=0.14, tilt_rad=math.radians(2.5))
+    assert tilted.reason == "Delivered pallet is tilted"
+    floor = delivery_verdict((5.0, 2.0, 0.14), base_pose, DEST, **K)
+    assert floor.reason == "Delivered pallet is not grounded"  # the floor's check is unchanged
