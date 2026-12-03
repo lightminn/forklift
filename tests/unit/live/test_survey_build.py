@@ -275,3 +275,26 @@ def test_a_forced_node_is_never_a_scan_slam_toolbox_drops(tmp_path, env):
     assert inp.problems == []
     (e,) = _roles(sends, "end")
     assert e is sends[4] and e is sends[-1]
+
+
+def test_the_start_stills_end_is_judged_on_the_measurement_not_the_receipt(tmp_path, env):
+    """Codex C2a re-review 3 P2: STATEs measured up to 45 ms before their receipt -- the one received at the 2 s mark
+    may have been measured before it, so the evidence is the first measured at or after it (the truck moved off
+    30 ms before the 2 s: start_moved)."""
+    rec = ms.write_survey(tmp_path / "survey.jsonl", legs=[(2.47, 0.0), (1.0, 0.3), (5.0, 0.0)], delay_bound_s=0.045,
+                          buttons={"mark_1": None, "mark_2": None, "mark_3": None, "survey_end": 8.0})
+    inp = _inputs(env, [rec["path"]])
+    assert (0, "start_moved") in inp.problems
+
+
+def test_the_start_up_five_are_the_main_records_even_when_its_start_and_end_stills_meet(tmp_path, env):
+    """Codex C2a re-review 3 P2 (plan 2.2-4): a main record that never moved -- its end node waits for the start-up
+    five, so the supplement never stands in for them."""
+    main = ms.write_survey(tmp_path / "survey.jsonl", legs=[(6.0, 0.0)], scan_lead_s=1.5,
+                           buttons={"mark_1": None, "mark_2": None, "mark_3": None, "survey_end": 4.0})
+    sup = ms.write_survey(tmp_path / "survey_sup1.jsonl", legs=[(3.0, 0.0), (4.0, 0.25), (5.0, 0.0)], supplement=True,
+                          t0_ns=ms.T0 + 60 * 10**9, buttons={"survey_end": 9.0})
+    inp, sends = _run(env, [main["path"], sup["path"]])
+    assert [s.candidate.n for s in sends[:5]] == [0] * 5
+    assert [s for s in sends if s.candidate.n == 0 and "end" in s.roles] == [sends[4]]
+    assert not [p for p in inp.problems if p[0] == 0]

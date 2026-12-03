@@ -165,20 +165,23 @@ class Still:
 
 
 def _points(track: Track, lo_s: float, hi_s: float) -> list:
-    return [(e[1], e[2], e[3]) for e in track.entries if lo_s <= e[1] <= hi_s]
+    """``(receipt s, pose, continuous, earliest measurement s)`` of the entries received in ``[lo_s, hi_s]``."""
+    return [(e[1], e[2], e[3], e[0]) for e in track.entries if lo_s <= e[1] <= hi_s]
 
 
 def start_still(track: Track) -> tuple[Still | None, str | None]:
     """The start still and ``None``, or the part before it moved and ``start_moved``. The 2 s are measured from the
     button to their end: the points run from the last STATE at or before the button (at most ``ODOM_MAX_GAP_S``
-    before it) through the first at or after the 2 s, inside the survey window, with no receipt gap past
+    before it; received before the button, so measured before it) through the first measured at or after the 2 s
+    (its earliest measurement time, not its receipt; Codex C2a re-review 3 P2), inside the survey window, with no
+    receipt gap past
     ``ODOM_MAX_GAP_S`` between (``None, start_unmeasured`` without those ends -- a record that ended sooner, or whose
     STATEs began after the button, has no start still; Codex C2a review P2, re-review 2 P2)."""
     t0, t1 = track.sec(track.start_ns), track.sec(track.start_ns) + START_STILL_S
     if track.end_ns is not None and track.sec(track.end_ns) < t1:
         return None, "start_unmeasured"
     before = [e[1] for e in track.entries if e[1] <= t0]
-    last = next((e[1] for e in track.entries if e[1] >= t1), None)
+    last = next((e[1] for e in track.entries if e[0] >= t1), None)
     if not before or t0 - before[-1] > ODOM_MAX_GAP_S or last is None:
         return None, "start_unmeasured"
     pts = _points(track, before[-1], last)
@@ -196,7 +199,7 @@ def mark_still(track: Track, button_ns: int) -> Still | None:
     best = None
     for i0, i1 in still_runs(pts):
         a, b = pts[i0][0], pts[i1][0]
-        if b - a < STILL_MIN_S:
+        if pts[i1][3] - a < STILL_MIN_S:  # from the first's receipt to the last's earliest measurement
             continue
         d = 0.0 if a <= tb <= b else min(abs(a - tb), abs(b - tb))
         if best is None or d < best[0]:
@@ -399,7 +402,9 @@ class SurveyInputs:
             for k, w in plan.marks.items():
                 if expect and f"mark_{k}" not in seen and w.holds(c.stamp_ns):
                     roles.append(f"mark_{k}")
-            if expect and plan.end is not None and plan.end.holds(c.stamp_ns):
+            # the end node closes its record: never before the session's start-up five, which are all the main
+            # record's (plan 2.2-4; Codex C2a re-review 3 P2)
+            if expect and plan.end is not None and plan.end.holds(c.stamp_ns) and startup + 1 >= STARTUP_SCANS:
                 roles.append("end")
             if verdict == "expect_pose" and startup >= STARTUP_SCANS:
                 roles.append("keyframe")
