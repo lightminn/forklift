@@ -581,20 +581,20 @@ INPUTS_MANIFEST = "inputs.json"  # beside inputs/: what copy_inputs copied (plan
 INPUT_KINDS = ("vehicle", "chassis", "urdf", "lidar", "layer", "slam_params")
 
 
-def _input_hashes(inputs_dir: Path) -> tuple[dict, list]:
-    """``({relative path: sha256 or None}, changed)`` of the build's copies under ``inputs_dir`` (repository-relative
+def input_block(inputs_dir: Path, image: str | None) -> dict:
+    """The report's ``inputs``: ``files`` ({relative path: sha256 or None}) and ``changed`` of the build's copies under ``inputs_dir`` (repository-relative
     paths, plan 2.7-2) against the list ``copy_inputs`` wrote beside it: ``changed`` names each listed copy that is
     gone or no longer the bytes copied, each file there that was never listed, and each copy whose repository original
     is gone or now differs (``input_changed``: the operating file was edited during the build). No readable list, or
-    one without every kind: ``[inputs.json]``."""
+    one without every kind: ``[inputs.json]``. ``kinds`` names each kind's copy; ``bridge_image`` the build's image."""
     base = Path(inputs_dir)
     try:
         manifest = json.loads((base.parent / INPUTS_MANIFEST).read_text())
         listed, kinds = dict(manifest["files"]), dict(manifest["kinds"])
     except (OSError, ValueError, KeyError, TypeError):
-        return {}, [INPUTS_MANIFEST]
+        return {"files": {}, "changed": [INPUTS_MANIFEST], "kinds": {}, "bridge_image": image}
     if set(kinds) != set(INPUT_KINDS) or not set(kinds.values()) <= set(listed):
-        return {}, [INPUTS_MANIFEST]
+        return {"files": {}, "changed": [INPUTS_MANIFEST], "kinds": {}, "bridge_image": image}
     present = {p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()} if base.is_dir() else set()
     files, changed = {}, []
     for rel in sorted(set(listed) | present):
@@ -603,7 +603,7 @@ def _input_hashes(inputs_dir: Path) -> tuple[dict, list]:
         files[rel] = got
         if got is None or listed.get(rel) != got or not orig.is_file() or _sha(orig) != got:
             changed.append(rel)
-    return files, changed
+    return {"files": files, "changed": changed, "kinds": kinds, "bridge_image": image}
 
 
 def _same_map(block: dict, map_id) -> bool:
@@ -628,13 +628,31 @@ def site_survey_report(*, survey: Path, final_raw: bytes, fit_raw: bytes, site_c
         out = _site_survey_report(survey=survey, staged=staged, final_raw=final_raw, fit_raw=fit_raw,
                                   site_check=site_check, l4=l4, erase=erase, inputs=inputs, settings=settings,
                                   layout_path=layout_path)
-        now = survey_paths(survey)
-        if [p.name for p in now] != [p.name for p in staged] or any(
-                _sha(p) != _sha(q) for p, q in zip(now, staged, strict=True)):
+        if _snapshot(survey_paths(survey)) != _snapshot(staged):
             out["reasons"].insert(0, "records_changed")  # replaced while the report was written
             out["ok"] = False
             out["supplement_possible"] = False
     return out
+
+
+def _snapshot(paths) -> list:
+    """``[(name, sha256)]`` of each record and its ``.ok`` (None when it is not there)."""
+    out = []
+    for path in paths:
+        ok = Path(str(path) + ".ok")
+        out += [(Path(path).name, _sha(path) if Path(path).is_file() else None),
+                (ok.name, _sha(ok) if ok.is_file() else None)]
+    return out
+
+
+def _l4_bound(l4: dict, *, record_sha: str, inputs: dict, settings: Settings) -> bool:
+    """The L4 block was run on this build's main record, its layer and SLAM parameter copies, its bridge image and its
+    laser (Codex C3a round 3 P1: ``verdict`` and ``map_id`` alone admit another record's pass on the same map)."""
+    files, kinds = inputs.get("files") or {}, inputs.get("kinds") or {}
+    want = {"record_sha256": record_sha, "layer_sha256": files.get(kinds.get("layer")),
+            "slam_params_sha256": files.get(kinds.get("slam_params")), "image": inputs.get("bridge_image"),
+            "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw]}
+    return all(v is not None for v in want.values()) and all(l4.get(k) == v for k, v in want.items())
 
 
 def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw: bytes, site_check: dict, l4: dict,
@@ -693,6 +711,8 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     l4_ok, erase_ok = l4.get("verdict") == "pass", erase.get("verdict") == "pass"
     if not l4_ok:
         reasons.append("l4_not_passed")
+    elif not _l4_bound(l4, record_sha=_sha(paths[0]), inputs=inputs, settings=settings):
+        reasons.append("l4_inputs_mismatch")
     if not erase_ok:
         reasons.append("erase_not_passed")
     if not all(_same_map(b, map_id) for b in (check, l4, *((erase,) if ran else ()))):  # a check not run has no map
@@ -816,8 +836,10 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
               slam_params: Path = SLAM_PARAMS, runner: Path = RUNNER, env: dict | None = None) -> tuple[int, dict]:
     """Plan 2.7-2 ``all``: reserve ``b<k>/``, copy the inputs, run the mapping steps on the copies (``runner``: the
     first mapping, the fit, the final mapping into ``<name>b<k>/`` beside the folder, its site check and the L4 start
-    check), then write ``site_survey_b<k>.json`` from what they left. ``(exit, line)``: 0 a registrable report; 1 a
-    check failed (the report, when there is one, says which); 2 the survey or its inputs refused; 3 the environment."""
+    check), then write ``site_survey_b<k>.json`` from what they left. The survey's records, their ``.ok`` and the site
+    record are copied once to ``b<k>/survey/`` at the start and every step reads that copy (plan 2.7-2); the report
+    compares the folder with what the build read. ``(exit, line)`` (plan 2.7-3): ``report_exit``, or 2 the survey or
+    its inputs refused and 3 the environment before a report."""
     import subprocess
 
     folder = Path(folder).resolve()
@@ -829,14 +851,17 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
         settings = load_settings(copies["vehicle"], copies["lidar"])
         from forklift_core.live import site_record as sr
 
-        sr.check_pair(sr.load_site_record(folder / "site_record.yaml"), sr.load_site_layout(copies["site_layout"]))
+        snap = build / "survey"
+        stage_records(survey_paths(folder), snap)
+        shutil.copyfile(folder / "site_record.yaml", snap / "site_record.yaml")
+        sr.check_pair(sr.load_site_record(snap / "site_record.yaml"), sr.load_site_layout(copies["site_layout"]))
     except (OSError, ValueError, KeyError) as exc:
         line["reason"] = f"input_refused: {type(exc).__name__}: {exc}"
         return 2, line
     final_bundle = folder.parent / f"{folder.name}b{k}"
     run_env = {**os.environ, **(env or {}), "VEHICLE": str(copies["vehicle"]), "LIDAR": str(copies["lidar"]),
                "LAYER": str(copies["layer"]), "PARAMS": str(copies["slam_params"])}
-    rc = subprocess.run(["bash", str(runner), str(build), str(folder), str(final_bundle)], env=run_env,
+    rc = subprocess.run(["bash", str(runner), str(build), str(snap), str(final_bundle)], env=run_env, stdout=sys.stderr,
                         check=False).returncode
     if rc in (2, 3):
         line["reason"] = (build / "runner_reason").read_text().strip() if (build / "runner_reason").exists() \
@@ -848,12 +873,11 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
     if missing:
         line["reason"] = f"build_incomplete: {','.join(missing)}"
         return 1, line
-    files, changed = _input_hashes(build / "inputs")
     image = (build / "image_id").read_text().strip() if (build / "image_id").exists() else None
     report = site_survey_report(
         survey=folder, final_raw=parts["final"].read_bytes(), fit_raw=parts["fit"].read_bytes(),
         site_check=json.loads(parts["site_check"].read_text()), l4=json.loads(parts["l4"].read_text()),
-        erase=None, inputs={"files": files, "changed": changed, "bridge_image": image}, settings=settings,
+        erase=None, inputs=input_block(build / "inputs", image), settings=settings,
         layout_path=copies["site_layout"])
     out = folder / f"site_survey_b{k}.json"
     tmp = _write_new(out, json.dumps(report, indent=1))
@@ -862,7 +886,20 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
     finally:
         tmp.unlink(missing_ok=True)
     line.update(ok=report["ok"], reason=None if report["ok"] else ",".join(report["reasons"]), report=str(out))
-    return (0 if report["ok"] else 1), line
+    return report_exit(report), line
+
+
+INPUT_REASONS = ("input_changed", "records_changed", "settings_changed", "site_record_changed")
+
+
+def report_exit(report: dict) -> int:
+    """Plan 2.7-3: 0 registrable; 2 an input changed under the build (records, settings, copies, site record); 5 the
+    erase check's person the one reason and a supplement possible; 1 any other check failed."""
+    if report.get("ok"):
+        return 0
+    if any(r in INPUT_REASONS for r in report.get("reasons") or []):
+        return 2
+    return 5 if report.get("supplement_possible") else 1
 
 
 def _write_new(dest: Path, text: str) -> Path:
@@ -1089,8 +1126,7 @@ def main(argv=None) -> int:
         if a.out.exists():
             print(json.dumps({"ok": False, "reason": "report_exists", "report": str(a.out)}))
             return 2
-        files, changed = _input_hashes(a.inputs)
-        inputs = {"files": files, "changed": changed, "bridge_image": a.image}
+        inputs = input_block(a.inputs, a.image)
         result = site_survey_report(
             survey=a.survey, final_raw=a.final_report.read_bytes(), fit_raw=a.fit.read_bytes(),
             site_check=json.loads(a.site_check.read_text()), l4=json.loads(a.l4.read_text()),
@@ -1106,7 +1142,7 @@ def main(argv=None) -> int:
             tmp.unlink(missing_ok=True)
         print(json.dumps({"ok": result["ok"], "reasons": result["reasons"], "report": str(a.out),
                           "map_id": result["map_id"], "supplement_possible": result["supplement_possible"]}))
-        return 0 if result["ok"] else 1
+        return report_exit(result)
     paths = survey_paths(a.survey)
     if a.cmd in ("check", "drive"):
         # every refusal before the drive connects is exit 2: the batch then stops the bridge at once
@@ -1173,8 +1209,8 @@ def main(argv=None) -> int:
     return 0 if report["ok"] else 1
 
 
-__all__ = ["Settings", "build_all", "bundle", "check_records", "copy_inputs", "drive", "graph_points", "l4_check", "laser_arg", "load_settings",
-           "make_inputs", "check_site", "read_fit", "record_mark_ids", "settings_view", "site_check_report", "site_fit_report",
+__all__ = ["INPUT_REASONS", "Settings", "build_all", "bundle", "check_records", "copy_inputs", "drive", "graph_points", "input_block", "l4_check", "laser_arg", "load_settings",
+           "make_inputs", "check_site", "read_fit", "record_mark_ids", "report_exit", "settings_view", "site_check_report", "site_fit_report",
            "reserve_build", "site_survey_report", "stage_records",
            "survey_paths", "tape_points"]
 

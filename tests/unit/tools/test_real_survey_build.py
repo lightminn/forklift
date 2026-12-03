@@ -798,9 +798,24 @@ def _fixed_sha():
     return sr.fixed_objects_sha256(sr.load_site_layout(LAYOUT))
 
 
+def _l4_pass(folder, build, settings, map_id, image="sha256:img", **over):
+    """An L4 pass bound to the build: its main record, its layer and SLAM parameter copies, its image and laser."""
+    kinds = json.loads((build / "inputs.json").read_text())["kinds"]
+    block = {"verdict": "pass", "map_id": map_id,
+             "record_sha256": hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest(),
+             "layer_sha256": hashlib.sha256((build / "inputs" / kinds["layer"]).read_bytes()).hexdigest(),
+             "slam_params_sha256": hashlib.sha256((build / "inputs" / kinds["slam_params"]).read_bytes()).hexdigest(),
+             "image": image, "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw]}
+    return {**block, **over}
+
+
 def _write_report(tmp_path, folder, fit, final, *, l4=None, erase="pass", out="site_survey_b1.json"):
+    from tools.real_survey_build import load_settings
+
     m = final["map_id"]
-    (tmp_path / "l4.json").write_text(json.dumps(l4 if l4 is not None else {"verdict": "pass", "map_id": m}))
+    settings = load_settings(VEHICLE, LIDAR)
+    (tmp_path / "l4.json").write_text(json.dumps(l4 if l4 is not None else _l4_pass(folder, tmp_path / "b1",
+                                                                                     settings, m)))
     args = ["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit", str(fit),
             "--site-check", str(tmp_path / "check.json"), "--l4", str(tmp_path / "l4.json"),
             "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(LAYOUT),
@@ -848,7 +863,10 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("l4_other_map", "check_map_mismatch"),
                                           ("input_changed", "input_changed"), ("copy_gone", "input_changed"),
                                           ("copy_added", "input_changed"), ("no_list", "input_changed"),
-                                          ("erase_other_layout", "check_layout_mismatch")])
+                                          ("erase_other_layout", "check_layout_mismatch"),
+                                          ("l4_other_record", "l4_inputs_mismatch"),
+                                          ("l4_other_layer", "l4_inputs_mismatch"),
+                                          ("l4_other_image", "l4_inputs_mismatch")])
 def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, settings, case, reason):
     """Before C3c the erase check has not run: no report is registrable (plan 2.7). An L4 that could not judge, a check
     of another map, a copy whose operating original changed during the build: not ok, each by name."""
@@ -862,7 +880,10 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
     elif case == "l4_unjudged":
         kw["l4"] = {"verdict": "unjudged", "reason": "too_few_scene_scans", "map_id": m}
     elif case == "l4_other_map":
-        kw["l4"] = {"verdict": "pass", "map_id": "n" * 16}
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, "n" * 16)
+    elif case.startswith("l4_other_"):  # Codex C3a round 3 P1: a pass of another record or other inputs, same map
+        key = {"record": "record_sha256", "layer": "layer_sha256", "image": "image"}[case[len("l4_other_"):]]
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, **{key: "0" * 64})
     elif case == "input_changed":
         (tmp_path / "b1" / "inputs" / "config" / "real" / "lidar.yaml").write_text("edited: true\n")
     elif case == "copy_gone":
@@ -870,11 +891,13 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
     elif case == "copy_added":
         (tmp_path / "b1" / "inputs" / "config" / "real" / "extra.yaml").write_text("x: 1\n")
     elif case == "no_list":
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m)  # made from the list before it goes
         (tmp_path / "b1" / "inputs.json").unlink()
     else:  # Codex C3a round 2 P1: an erase pass judged on another layout's fixed objects
         kw["erase"] = {"verdict": "pass", "map_id": m, "reasons": [], "fixed_objects_sha256": "f" * 64}
     rc, rep = _write_report(tmp_path, folder, fit, final, **kw)
-    assert rc == 1 and not rep["ok"] and reason in rep["reasons"], rep["reasons"]
+    assert rc == (2 if reason == "input_changed" else 1), rep["reasons"]  # plan 2.7-3: a changed input is 2
+    assert not rep["ok"] and reason in rep["reasons"], rep["reasons"]
     if case == "erase_not_run":
         assert rep["erase"] == {"verdict": "not_run", "map_id": None}
         assert "erase_not_passed" in reg.site_verdicts(rep, m)
@@ -900,8 +923,25 @@ def test_a_record_replaced_while_the_report_is_written_is_not_published(tmp_path
 
     monkeypatch.setattr(rsb, "_site_survey_report", swap)
     rc, rep = _write_report(tmp_path, folder, fit, final)
-    assert rc == 1 and not rep["ok"] and rep["reasons"][0] == "records_changed", rep["reasons"]
+    assert rc == 2 and not rep["ok"] and rep["reasons"][0] == "records_changed", rep["reasons"]
     assert rep["raw"][0]["sha256"] != hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest()
+
+
+def test_an_ok_withdrawn_while_the_report_is_written_closes_the_supplement(tmp_path, settings, monkeypatch):
+    """Codex C3a round 3 P2: the final comparison covers each record's .ok (there or not, and its hash)."""
+    folder, fit, final = _report_parts(tmp_path, settings, graph_end=(0.02, 0.0, 0.0))
+    inner = rsb._site_survey_report
+
+    def withdraw(**kw):
+        out = inner(**kw)
+        (folder / "survey.jsonl.ok").unlink()
+        return out
+
+    monkeypatch.setattr(rsb, "_site_survey_report", withdraw)
+    erase = {"verdict": "fail", "map_id": final["map_id"], "reasons": ["person_suspected"],
+             "fixed_objects_sha256": _fixed_sha()}
+    rc, rep = _write_report(tmp_path, folder, fit, final, erase=erase)
+    assert rc == 2 and rep["reasons"][0] == "records_changed" and rep["supplement_possible"] is False
 
 
 @pytest.mark.parametrize("end, drop_ok, expect", [((0.02, 0.0, 0.0), False, True), ((0.20, 0.0, 0.0), False, False),
@@ -915,7 +955,8 @@ def test_a_supplement_is_offered_only_for_a_person_on_a_drive_that_ended_on_its_
     erase = {"verdict": "fail", "map_id": final["map_id"], "reasons": ["person_suspected"],
              "fixed_objects_sha256": _fixed_sha()}
     rc, rep = _write_report(tmp_path, folder, fit, final, erase=erase)
-    assert rc == 1 and not rep["ok"]
+    # plan 2.7-3: 5 a supplement drive is needed; a record without its .ok is an input refusal (2)
+    assert rc == (5 if expect else 2 if drop_ok else 1) and not rep["ok"], rep["reasons"]
     assert rep["supplement_possible"] is expect, rep["reasons"]
 
 
@@ -929,7 +970,7 @@ mkdir -p "$BUILD/final"
 cp "$FAKE_SRC/final.json" "$BUILD/final/build_report.json"
 cp "$FAKE_SRC/fit.json" "$BUILD/fit.json"
 cp "$FAKE_SRC/check.json" "$BUILD/site_check.json"
-[ -e "$FAKE_SRC/l4.json" ] && cp "$FAKE_SRC/l4.json" "$BUILD/l4.json"
+[ -n "${FAKE_L4:-}" ] && "$VENV_PY" "$FAKE_SRC/l4.py" "$BUILD" "$SURVEY" > "$BUILD/l4.json"
 printf 'sha256:fake\\n' > "$BUILD/image_id"
 exit 0
 """
@@ -941,11 +982,20 @@ def _all(tmp_path, folder, fit, final, *, l4=True, rc=None):
     (src / "final.json").write_text(json.dumps(final))
     (src / "fit.json").write_bytes(fit.read_bytes())
     (src / "check.json").write_bytes((tmp_path / "check.json").read_bytes())
-    if l4:
-        (src / "l4.json").write_text(json.dumps({"verdict": "pass", "map_id": final["map_id"]}))
     runner = tmp_path / "runner.sh"
     runner.write_text(FAKE_RUNNER)
-    env = {"FAKE_SRC": str(src), **({"FAKE_RC": str(rc)} if rc is not None else {})}
+    # the L4 pass the runner leaves: bound to the build's own copies (as the real l4 command writes it)
+    (src / "l4.py").write_text(
+        "import hashlib, json, sys\nfrom pathlib import Path\n"
+        "build, survey = Path(sys.argv[1]), Path(sys.argv[2])\n"
+        "k = json.loads((build / 'inputs.json').read_text())['kinds']\n"
+        "h = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()\n"
+        f"print(json.dumps({{'verdict': 'pass', 'map_id': {final['map_id']!r}, "
+        "'record_sha256': h(survey / 'survey.jsonl'), 'layer_sha256': h(build / 'inputs' / k['layer']), "
+        "'slam_params_sha256': h(build / 'inputs' / k['slam_params']), 'image': 'sha256:fake', "
+        f"'laser_xyz_yaw': {[float(v) for v in rsb.load_settings(VEHICLE, LIDAR).laser_xyz_yaw]!r}}}))\n")
+    env = {"FAKE_SRC": str(src), "VENV_PY": sys.executable, **({"FAKE_L4": "1"} if l4 else {}),
+           **({"FAKE_RC": str(rc)} if rc is not None else {})}
     return rsb.build_all(folder, site_layout=LAYOUT, vehicle=VEHICLE, lidar=LIDAR, runner=runner, env=env)
 
 
@@ -962,7 +1012,9 @@ def test_all_reserves_a_build_copies_the_inputs_and_writes_the_report(tmp_path, 
     assert args[:4] == [str(build / "inputs" / "config/real/vehicle.yaml"), str(build / "inputs" / rel),
                         str(build / "inputs" / "config/real/obstacle_layer_real.yaml"),
                         str(build / "inputs" / rsb.SLAM_PARAMS.relative_to(REPO))]
-    assert args[4:] == [str(folder), str(folder.parent / f"{folder.name}b1")]
+    assert args[4:] == [str(build / "survey"), str(folder.parent / f"{folder.name}b1")]  # the build's own copy
+    assert sorted(f.name for f in (build / "survey").iterdir()) == ["site_record.yaml", "survey.jsonl",
+                                                                  "survey.jsonl.ok"]
     rep = json.loads((folder / "site_survey_b1.json").read_text())
     assert rc == 1 and rep["reasons"] == ["erase_not_passed"], rep["reasons"]
     assert rep["inputs"]["changed"] == [] and rep["inputs"]["bridge_image"] == "sha256:fake"

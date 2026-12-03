@@ -10,8 +10,9 @@
 # on the taped start, the fit of its marks, the final mapping on the fitted start (its bundle <folder>b<k>/ beside the
 # survey folder), the final map's site check, and the L4 start check against a real-mode bridge on that bundle. It
 # then writes SURVEY_DIR/site_survey_b<k>.json (site_survey/1). Exit: 0 a registrable report; 1 a check failed (the
-# report says which; before C3c the erase check has not run, so 1); 2 the survey or its inputs refused; 3 the
-# environment. The last stdout line is {ok, reason, report, build}.
+# report says which; before C3c the erase check has not run, so 1); 2 the survey or its inputs refused (or changed
+# during the build); 3 the environment; 5 a supplement drive is needed. The last stdout line is
+# {ok, reason, report, build}.
 #   SITE_LAYOUT=<yaml> [VEHICLE=<yaml>] [LIDAR=<yaml>] [VENV_PY=<python>] [GRAPH_DUMP_CACHE=<dir>] \
 #     sbatch deploy/slurm/real_survey_build.sbatch SURVEY_DIR
 # Run from the repository root (a snapshot); docker image forklift/ros2-dev:jazzy. VEHICLE / LIDAR / SITE_LAYOUT:
@@ -21,11 +22,12 @@
 set -u
 ROOT=$(pwd)
 export VENV_PY=${VENV_PY:-/home/projects/forklift/.venv/bin/python}
+export GRAPH_DUMP_CACHE=${GRAPH_DUMP_CACHE:-/home/projects/forklift/cache/slam_graph_dump}  # ws1's shared cache
 abs() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s' "$ROOT/$1" ;; esac; }
 [ -n "${SITE_LAYOUT:-}" ] || { echo "SITE_LAYOUT is required (the site's fixed objects)"; exit 2; }
-echo "job=${SLURM_JOB_ID:-local} survey=$1 start $(date -Is)"
+echo "job=${SLURM_JOB_ID:-local} survey=$1 start $(date -Is)" >&2
 "$VENV_PY" "$ROOT/tools/real_survey_build.py" all "$(realpath "$1")" --site-layout "$(abs "$SITE_LAYOUT")" \
   --vehicle "$(abs "${VEHICLE:-config/real/vehicle.yaml}")" --lidar "$(abs "${LIDAR:-config/real/lidar.yaml}")"
 RC=$?
-echo "BUILD_EXIT $RC $(date -Is)"
+echo "BUILD_EXIT $RC $(date -Is)" >&2  # stdout's last line stays the build's JSON
 exit "$RC"

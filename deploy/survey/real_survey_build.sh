@@ -3,6 +3,7 @@
 # `tools/real_survey_build.py all` on one reserved build folder; it reads only the build's copies of the settings.
 #   real_survey_build.sh BUILD SURVEY FINAL_BUNDLE
 #   environment: VEHICLE LIDAR LAYER PARAMS (the copies under BUILD/inputs/), VENV_PY, [IMAGE] [GRAPH_DUMP_CACHE]
+#   (default ~/.cache/forklift/slam_graph_dump; ws1's sbatch passes the shared cache)
 # Steps: the first mapping on the taped start (BUILD/first), the fit of its marks (BUILD/fit.json), the final mapping on
 # the fitted start (BUILD/final, its bundle FINAL_BUNDLE beside the survey folder), the final map's site check
 # (BUILD/site_check.json), and the L4 start check on the final bundle (BUILD/l4.json: the pre-check, then -- when it
@@ -22,9 +23,11 @@ SETTINGS=(--vehicle "$VEHICLE" --lidar "$LIDAR")
 TOOL=("$VENV_PY" "$ROOT/tools/real_survey_build.py")
 JOB=${SLURM_JOB_ID:-local$$}
 CPUS=$(taskset -cp $$ | awk -F': ' '{print $2}')
-NAME=real_survey_${JOB}
-RB=real_survey_rb_${JOB}
-L4N=real_survey_l4_${JOB}
+# this run's own container names: another build in the same job never shares them, so the trap removes only ours
+RUN=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+NAME=real_survey_${JOB}_${RUN}
+RB=real_survey_rb_${JOB}_${RUN}
+L4N=real_survey_l4_${JOB}_${RUN}
 trap 'docker rm -f "$NAME" "$RB" "$L4N" >/dev/null 2>&1' EXIT
 stop() { printf '%s\n' "$2" > "$BUILD/runner_reason"; echo "BUILD_EXIT $1 $2 $(date -Is)"; exit "$1"; }
 echo "job=$JOB survey=$SURVEY build=$BUILD vehicle=$VEHICLE lidar=$LIDAR start $(date -Is)"
@@ -36,8 +39,8 @@ IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$IMAGE") || stop 3 "no_image $IMAG
 printf '%s\n' "$IMAGE_ID" > "$BUILD/image_id"
 # the read-back's dumper, built once per (source, image)
 KEY=$(cat "$ROOT/tools/slam_graph_dump.cpp" <(printf '%s' "$IMAGE_ID") | sha256sum | cut -c1-16)
-DUMPDIR=${GRAPH_DUMP_CACHE:-/home/projects/forklift/cache/slam_graph_dump}/$KEY
-mkdir -p "$DUMPDIR"
+DUMPDIR=${GRAPH_DUMP_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/forklift/slam_graph_dump}/$KEY
+{ mkdir -p "$DUMPDIR" && [ -w "$DUMPDIR" ]; } || stop 3 "graph_dump_cache_not_writable $DUMPDIR"
 
 # one mapping of the survey into $BUILD/$1, its bundle into $2 (bridge, drive, read-back, bundle, build_report.json);
 # $3...: drive arguments (the second mapping's --fit). Sets PASS_RC: the bundle step's exit, 2 the drive's refusal,
