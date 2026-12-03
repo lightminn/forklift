@@ -127,7 +127,10 @@ def _name(v) -> bool:
 
 
 def _mapping(path, keys: set) -> dict:
-    body = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    try:
+        body = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError) as err:
+        raise SiteFileRefused("unreadable", f"{path}: {type(err).__name__}") from err
     if not isinstance(body, dict):
         raise SiteFileRefused("not_a_mapping", str(path))
     if set(body) - keys:

@@ -180,3 +180,11 @@ def test_the_fixed_objects_hash_follows_only_the_fixed_objects(tmp_path):
     assert a == b != base
     bigger = [{**LAYOUT["fixed_objects"][0], "size_m": 0.35}]
     assert sr.fixed_objects_sha256(sr.load_site_layout(_layout(tmp_path, fixed_objects=bigger))) != base
+
+
+def test_a_file_that_is_not_yaml_is_a_structured_refusal(tmp_path):
+    """Codex code review P3: a half-typed line is a refusal naming the file, not a traceback."""
+    p = tmp_path / "site_record.yaml"
+    p.write_text("kind: site_record/1\nzone: [0, 5\n")
+    with pytest.raises(sr.SiteFileRefused, match="unreadable"):
+        sr.load_site_record(p)

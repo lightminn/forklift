@@ -668,7 +668,10 @@ def main(argv=None) -> int:
 
         head = {"tool": "teleop_bridge.py", "device": args.device, "device_id": device_identity(args.device),
                 "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
-                "start_mono_ns": time.monotonic_ns(), "config": identity, "lidar": _file_identity(LIDAR_YAML)}
+                "start_mono_ns": time.monotonic_ns(), "config": identity, "lidar": _file_identity(LIDAR_YAML),
+                # the chassis geometry the survey drove with (rear axle offset): registration compares it with the
+                # URDF it reads (Codex code review P2: parameters.yaml's hash does not cover the URDF)
+                "chassis_urdf": _file_identity(chassis_model_path(VEHICLE_YAML).parent / "forklift.urdf")}
         try:
             if args.survey is not None:
                 survey = SurveyRecorder.open(args.bundle_root, args.survey, site_record=args.site_record,

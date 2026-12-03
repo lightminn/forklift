@@ -123,6 +123,7 @@ def test_states_go_to_the_survey_record_with_conn_and_delay_bound(rig):
     b.dev.openings = 2
     for i in range(5):
         b._on_state(_state(1_000_000 + 20_000 * i, seq=i), now[0] + i * 20_000_000)  # noqa: SLF001
+    rec.request("survey_start", now[0])
     rec.close(now[0])
     states = [json.loads(x) for x in rec.path.read_text().splitlines() if '"t": "state"' in x]
     assert len(states) == 5
