@@ -149,7 +149,8 @@ def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: 
     on the drive's rear axle at the first beam -- the drive along x from the room's origin; 16 at 2 m otherwise.
     ``footer``: over the clean footer; ``ok_marker``: the record's ``.ok`` (its sha256), as a clean close writes it.
     ``mark_ids``: the site record's mark each press names, by press order (``None``: a press naming none).
-    ``range_noise_m``: Gaussian noise on the room's ranges, seeded by each scan's first beam (the same file each run)."""
+    ``range_noise_m``: Gaussian noise on the room's ranges, seeded by each scan's first beam -- the same ranges each
+    run (the file still differs: the adapter's generation does)."""
     v = vehicle()
     b = {**BUTTONS, **(buttons or {})}
     if supplement:
