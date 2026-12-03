@@ -74,6 +74,7 @@ class LiftPlan:
     sag_loaded_m: float
     rise_pick_m: float
     rise_drop_m: float
+    contact_offset_m: float  # c - t0: the blade tops meet the pocket ceiling at lift = surface + this
 
 
 def sag_m(load_kg: float, sag: SagModel | None) -> float:
@@ -119,7 +120,8 @@ def plan_lift(
         rise0 = float(base_carry_m) - sm - lift_to_ceiling
         return LiftPlan(pick_m=0.0, drop_m=0.0, floor=True, pick_command_m=0.0, drop_command_m=0.0,
                         carry_command_m=float(base_carry_m), carry_joint_m=float(base_carry_m) - sm, sag_empty_m=s0, sag_loaded_m=sm,
-                        rise_pick_m=rise0, rise_drop_m=rise0)
+                        rise_pick_m=rise0, rise_drop_m=rise0,
+                        contact_offset_m=float(band.ceiling_m) - float(geometry.blade_top_m))
     pick_cmd = pick_m + s0 if pick_m > 0.0 else 0.0
     drop_cmd = drop_m + s0 if drop_m > 0.0 else 0.0
     for name, cmd in (("pick", pick_cmd), ("drop", drop_cmd)):
@@ -138,4 +140,5 @@ def plan_lift(
                 "load_kg": float(load_kg)})
     return LiftPlan(pick_m=pick_m, drop_m=drop_m, floor=False, pick_command_m=pick_cmd, drop_command_m=drop_cmd,
                     carry_command_m=carry, carry_joint_m=carry - sm, sag_empty_m=s0, sag_loaded_m=sm,
-                    rise_pick_m=rises["pick"], rise_drop_m=rises["drop"])
+                    rise_pick_m=rises["pick"], rise_drop_m=rises["drop"],
+                    contact_offset_m=float(band.ceiling_m) - float(geometry.blade_top_m))

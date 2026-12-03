@@ -2,7 +2,9 @@
 
 Open when the wheel output actually sent (after the arbiter) has been zero for ``zero_hold_s`` and the mean speed and
 yaw rate over ``window_s`` are within StopDetector's thresholds (slam_pose.StopDetector). Each sample must carry its own
-time; a repeated time is ignored, a gap past ``max_gap_s`` or a new odometry generation empties the window. Wheel
+time; a repeated time adds no sample but still carries a wheel output or a new generation (either closes the window),
+a gap past ``max_gap_s`` or a new odometry generation empties the window. The window holds the samples after
+``stamp - window_s`` and the last one at or before it, so it spans ``window_s`` at any sample rate. Wheel
 stillness bounds neither a jump nor a lateral slip, so the window also closes when the pose has moved more than
 ``move_xy_m`` / ``move_yaw_rad`` from where it opened (the sweep check counts this allowance).
 """
@@ -46,7 +48,10 @@ class StandWindow:
     def update(self, s: StandSample) -> bool:
         last = self._last
         if last is not None and s.stamp_s <= last.stamp_s:
-            return self.open  # not a new sample
+            if not s.wheels_zero or s.generation != last.generation:
+                self._reset()  # not a new sample, but the wheels were commanded or the odometry restarted
+                self._last = s
+            return self.open  # otherwise not a new sample
         if last is not None and (s.stamp_s - last.stamp_s > self.max_gap_s or s.generation != last.generation):
             self._reset()
         self._last = s
@@ -62,10 +67,13 @@ class StandWindow:
                 self._last = s
         if self._zero_since is None:
             self._zero_since = s.stamp_s
-        self._samples = [x for x in self._samples if s.stamp_s - x.stamp_s < self.window_s - 1e-9] + [s]
+        self._samples.append(s)
+        cut_ = s.stamp_s - self.window_s + 1e-9
+        while len(self._samples) >= 2 and self._samples[1].stamp_s <= cut_:
+            self._samples.pop(0)
         span_ok = s.stamp_s - self._zero_since >= self.zero_hold_s - 1e-9
         n = len(self._samples)
-        quiet = (s.stamp_s - self._samples[0].stamp_s >= self.window_s - 0.011 - 1e-9 and n >= 2
+        quiet = (s.stamp_s - self._samples[0].stamp_s >= self.window_s - 1e-9 and n >= 2
                  and abs(sum(x.speed_mps for x in self._samples) / n) <= self.speed_mps
                  and abs(sum(x.yaw_rate_radps for x in self._samples) / n) <= self.yaw_rate_radps)
         was_open = self.open

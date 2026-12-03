@@ -76,3 +76,20 @@ def test_a_cumulative_move_past_the_limit_closes_it_and_reanchors(pose):
     assert win.moved_out == 1
     t, opened = feed(win, t + 0.01, 0.3, pose=pose)
     assert opened  # a new window anchored at the new pose
+
+
+def test_a_repeated_stamp_still_carries_a_wheel_output_or_a_generation_change():
+    win = StandWindow()
+    t, _ = feed(win, 0.0, 0.3)
+    assert win.open
+    assert not win.update(sample(t, zero=False))  # same odometry time, the wheels commanded again
+    win = StandWindow()
+    t, _ = feed(win, 0.0, 0.3)
+    assert not win.update(sample(t, gen=1))  # same time, a new odometry generation
+
+
+@pytest.mark.parametrize("hz", [50, 100, 120])
+def test_it_opens_at_the_usual_odometry_rates(hz):
+    win = StandWindow()
+    _, opened = feed(win, 0.0, 0.4, dt=1.0 / hz)
+    assert opened
