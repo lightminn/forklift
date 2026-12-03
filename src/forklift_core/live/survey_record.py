@@ -76,17 +76,22 @@ def survey_complete(path) -> dict | None:
     return None if r is None else r[1]
 
 
-def _clean_record(path) -> tuple | None:
-    """``(header, footer)`` of a record that ended cleanly by its ``.ok``, from one read of the record: the hash the
-    marker names, the header and the footer are the same bytes (a record replaced between two reads cannot pass with
-    another's header -- Codex code re-review 4 P2); else None."""
+def clean_record(path) -> tuple | None:
+    """``(header, footer, sha256)`` of a record that ended cleanly by its ``.ok``, from one read of the record: the hash
+    the marker names, the header and the footer are the same bytes (a record replaced between two reads cannot pass
+    with another's header -- Codex code re-review 4 P2); else None. The build records the hash it mapped (PR-C2b)."""
     p = Path(path)
     try:
         want = Path(str(p) + ".ok").read_text(encoding="ascii").strip()
         head, last, ended, digest = _main_record(p)
     except (OSError, UnicodeDecodeError):
         return None
-    return (head, last) if digest == want and footer_clean(last, ended) else None
+    return (head, last, digest) if digest == want and footer_clean(last, ended) else None
+
+
+def _clean_record(path) -> tuple | None:
+    r = clean_record(path)
+    return None if r is None else r[:2]
 
 
 def _write_ok(path: Path) -> None:
