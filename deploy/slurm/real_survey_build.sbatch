@@ -24,7 +24,9 @@ ROOT=$(pwd)
 export VENV_PY=${VENV_PY:-/home/projects/forklift/.venv/bin/python}
 export GRAPH_DUMP_CACHE=${GRAPH_DUMP_CACHE:-/home/projects/forklift/cache/slam_graph_dump}  # ws1's shared cache
 abs() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s' "$ROOT/$1" ;; esac; }
-[ -n "${SITE_LAYOUT:-}" ] || { echo "SITE_LAYOUT is required (the site's fixed objects)"; exit 2; }
+if [ -z "${SITE_LAYOUT:-}" ]; then  # the same last line as the build's (plan 2.7-2)
+  echo '{"ok": false, "reason": "input_refused: SITE_LAYOUT is required", "report": null, "build": null}'; exit 2
+fi
 echo "job=${SLURM_JOB_ID:-local} survey=$1 start $(date -Is)" >&2
 "$VENV_PY" "$ROOT/tools/real_survey_build.py" all "$(realpath "$1")" --site-layout "$(abs "$SITE_LAYOUT")" \
   --vehicle "$(abs "${VEHICLE:-config/real/vehicle.yaml}")" --lidar "$(abs "${LIDAR:-config/real/lidar.yaml}")"

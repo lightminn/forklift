@@ -591,6 +591,7 @@ def input_block(inputs_dir: Path, image: str | None) -> dict:
     try:
         manifest = json.loads((base.parent / INPUTS_MANIFEST).read_text())
         listed, kinds = dict(manifest["files"]), dict(manifest["kinds"])
+        layout = dict(manifest["site_layout"])
     except (OSError, ValueError, KeyError, TypeError):
         return {"files": {}, "changed": [INPUTS_MANIFEST], "kinds": {}, "bridge_image": image}
     if set(kinds) != set(INPUT_KINDS) or not set(kinds.values()) <= set(listed):
@@ -603,7 +604,13 @@ def input_block(inputs_dir: Path, image: str | None) -> dict:
         files[rel] = got
         if got is None or listed.get(rel) != got or not orig.is_file() or _sha(orig) != got:
             changed.append(rel)
-    return {"files": files, "changed": changed, "kinds": kinds, "bridge_image": image}
+    # the site layout (Codex C3a round 4 P2): its copy beside inputs/ and the file it was copied from
+    copy, src = base.parent / "site_layout.yaml", Path(str(layout.get("source")))
+    if not copy.is_file() or _sha(copy) != layout.get("sha256") or not src.is_file() or _sha(src) != layout.get(
+            "sha256"):
+        changed.append("site_layout.yaml")
+    return {"files": files, "changed": changed, "kinds": kinds, "bridge_image": image,
+            "site_layout_sha256": layout.get("sha256")}
 
 
 def _same_map(block: dict, map_id) -> bool:
@@ -647,11 +654,13 @@ def _snapshot(paths) -> list:
 
 def _l4_bound(l4: dict, *, record_sha: str, inputs: dict, settings: Settings) -> bool:
     """The L4 block was run on this build's main record, its layer and SLAM parameter copies, its bridge image and its
-    laser (Codex C3a round 3 P1: ``verdict`` and ``map_id`` alone admit another record's pass on the same map)."""
+    laser, its lidar file, chassis and vehicle calibration (Codex C3a rounds 3-4 P1: ``verdict`` and ``map_id``
+    alone admit another record's pass on the same map; the laser alone another self mask's)."""
     files, kinds = inputs.get("files") or {}, inputs.get("kinds") or {}
     want = {"record_sha256": record_sha, "layer_sha256": files.get(kinds.get("layer")),
             "slam_params_sha256": files.get(kinds.get("slam_params")), "image": inputs.get("bridge_image"),
-            "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw]}
+            "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw], "lidar_sha256": settings.lidar_sha256,
+            "chassis_sha256": settings.chassis_sha256, "calibration_id": settings.calibration_id}
     return all(v is not None for v in want.values()) and all(l4.get(k) == v for k, v in want.items())
 
 
@@ -747,6 +756,15 @@ def l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, sett
     the pre-check (before any bridge): its verdict block, or None to go on. With it, the pre-check again and then the
     run against the real-mode bridge listening there (``forklift_ros.real_slam_bridge`` on ``bundle`` with this
     build's ``laser_xyz_yaw`` and ``slam_params``). The block names the map it read and the bridge's inputs."""
+    with tempfile.TemporaryDirectory(prefix="l4_") as snap:
+        copy = Path(snap) / Path(record).name
+        shutil.copyfile(record, copy)  # one read: the hash below is of the bytes replayed (Codex C3a round 4 P1)
+        return _l4_check(record=copy, site_record=site_record, bundle=bundle, layer=layer, settings=settings,
+                         socket_path=socket_path, wait_s=wait_s, image=image, slam_params=slam_params)
+
+
+def _l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, settings: Settings, socket_path,
+              wait_s: float, image: str | None, slam_params: Path | None) -> dict:
     import socket
     import time
 
@@ -758,6 +776,8 @@ def l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, sett
     rec = load_site_record(site_record)
     lcfg = real_layer_cfg(yaml.safe_load(Path(layer).read_text()), settings.lidar_cfg)
     extra = {"map_id": manifest.get("map_id"), "bundle": str(bundle), "record_sha256": _sha(record),
+             "lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
+             "calibration_id": settings.calibration_id,
              "layer_sha256": _sha(layer), "slam_params_sha256": None if slam_params is None else _sha(slam_params),
              "image": image, "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw],
              "start_rear": [float(v) for v in rec.start_rear]}
@@ -812,7 +832,10 @@ def copy_inputs(build: Path, *, vehicle: Path, lidar: Path, layer: Path, slam_pa
     ``build/site_layout.yaml``. Every step reads the copies. ValueError for a settings file outside the repository."""
     inputs = Path(build) / "inputs"
     vpath = Path(vehicle).resolve()
-    chassis = (vpath.parent / yaml.safe_load(vpath.read_text())["chassis_model"]).resolve()
+    ref = yaml.safe_load(vpath.read_text())["chassis_model"]
+    if Path(ref).is_absolute():  # Codex C3a round 4 P2: the copied yaml would still read the original
+        raise ValueError(f"input_chassis_absolute: {ref}")
+    chassis = (vpath.parent / ref).resolve()
     out = {}
     for key, src in (("vehicle", vpath), ("chassis", chassis), ("urdf", chassis.parent / "forklift.urdf"),
                      ("lidar", Path(lidar).resolve()), ("layer", Path(layer).resolve()),
@@ -823,12 +846,16 @@ def copy_inputs(build: Path, *, vehicle: Path, lidar: Path, layer: Path, slam_pa
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)
         out[key] = dest
+    if (out["vehicle"].parent / ref).resolve() != out["chassis"].resolve():
+        raise ValueError(f"input_chassis_outside_copy: {ref}")
     rels = {key: dest.relative_to(inputs).as_posix() for key, dest in out.items()}
-    tmp = _write_new(Path(build) / INPUTS_MANIFEST, json.dumps(
-        {"kinds": rels, "files": {rel: _sha(inputs / rel) for rel in rels.values()}}, indent=1))
-    os.replace(tmp, Path(build) / INPUTS_MANIFEST)
     out["site_layout"] = Path(build) / "site_layout.yaml"
     shutil.copyfile(site_layout, out["site_layout"])
+    layout = {"source": str(Path(site_layout).resolve()), "sha256": _sha(out["site_layout"])}
+    tmp = _write_new(Path(build) / INPUTS_MANIFEST, json.dumps(
+        {"kinds": rels, "files": {rel: _sha(inputs / rel) for rel in rels.values()}, "site_layout": layout},
+        indent=1))
+    os.replace(tmp, Path(build) / INPUTS_MANIFEST)
     return out
 
 
@@ -843,6 +870,9 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
     import subprocess
 
     folder = Path(folder).resolve()
+    if not (folder / "survey.jsonl").is_file() or not (folder / "site_record.yaml").is_file():
+        return 2, {"ok": False, "reason": f"input_refused: not a survey folder {folder}", "report": None,
+                   "build": None}
     k, build = reserve_build(folder)
     line = {"ok": False, "reason": None, "report": None, "build": str(build)}
     try:

@@ -478,3 +478,29 @@ def test_the_l4_command_runs_the_check_against_a_bridge_on_its_socket(tmp_path, 
     assert rc == 0 and block["verdict"] == "pass", block
     assert block["map_id"] == MAP_ID and block["image"] == "sha256:img" and len(block["sent"]) == 7
     assert block["start_rear"] == [0.0, 0.0, 0.0]
+
+
+def test_the_l4_check_hashes_the_bytes_it_replays(tmp_path, settings, monkeypatch):
+    """Codex C3a round 4 P1: the record is copied once; a record replaced after that is neither hashed nor replayed
+    (here the replacement drops every row after the header: the copy still gives its verdict)."""
+    import hashlib
+
+    import real_survey_build as rsb
+
+    from forklift_core.live import survey_l4
+
+    args, out = _cli_parts(tmp_path, settings, legs=[(2.0, 0.0), (4.0, 0.2), (6.0, 0.0)])
+    path = Path(args[args.index("--record") + 1])
+    before = hashlib.sha256(path.read_bytes()).hexdigest()
+    inner, seen = survey_l4.l4_inputs, []
+
+    def swap(record, **kw):
+        seen.append(Path(record))
+        path.write_text(path.read_text().splitlines()[0] + "\n")  # the folder's record replaced meanwhile
+        return inner(record, **kw)
+
+    monkeypatch.setattr(survey_l4, "l4_inputs", swap)
+    assert rsb.main([*args, "--out", str(out)]) == 1
+    block = json.loads(out.read_text())
+    assert seen and seen[0] != path and block["record_sha256"] == before and block["reason"] == "no_scene"
+    assert block["lidar_sha256"] == settings.lidar_sha256 and block["calibration_id"] == settings.calibration_id

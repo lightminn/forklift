@@ -805,7 +805,9 @@ def _l4_pass(folder, build, settings, map_id, image="sha256:img", **over):
              "record_sha256": hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest(),
              "layer_sha256": hashlib.sha256((build / "inputs" / kinds["layer"]).read_bytes()).hexdigest(),
              "slam_params_sha256": hashlib.sha256((build / "inputs" / kinds["slam_params"]).read_bytes()).hexdigest(),
-             "image": image, "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw]}
+             "image": image, "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw],
+             "lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
+             "calibration_id": settings.calibration_id}
     return {**block, **over}
 
 
@@ -866,7 +868,9 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("erase_other_layout", "check_layout_mismatch"),
                                           ("l4_other_record", "l4_inputs_mismatch"),
                                           ("l4_other_layer", "l4_inputs_mismatch"),
-                                          ("l4_other_image", "l4_inputs_mismatch")])
+                                          ("l4_other_image", "l4_inputs_mismatch"),
+                                          ("l4_other_lidar", "l4_inputs_mismatch"),
+                                          ("layout_changed", "input_changed")])
 def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, settings, case, reason):
     """Before C3c the erase check has not run: no report is registrable (plan 2.7). An L4 that could not judge, a check
     of another map, a copy whose operating original changed during the build: not ok, each by name."""
@@ -882,7 +886,8 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
     elif case == "l4_other_map":
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, "n" * 16)
     elif case.startswith("l4_other_"):  # Codex C3a round 3 P1: a pass of another record or other inputs, same map
-        key = {"record": "record_sha256", "layer": "layer_sha256", "image": "image"}[case[len("l4_other_"):]]
+        key = {"record": "record_sha256", "layer": "layer_sha256", "image": "image",
+               "lidar": "lidar_sha256"}[case[len("l4_other_"):]]
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, **{key: "0" * 64})
     elif case == "input_changed":
         (tmp_path / "b1" / "inputs" / "config" / "real" / "lidar.yaml").write_text("edited: true\n")
@@ -893,6 +898,8 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
     elif case == "no_list":
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m)  # made from the list before it goes
         (tmp_path / "b1" / "inputs.json").unlink()
+    elif case == "layout_changed":  # Codex C3a round 4 P2: the build's layout copy is not what it copied
+        (tmp_path / "b1" / "site_layout.yaml").write_text((tmp_path / "b1" / "site_layout.yaml").read_text() + "\n")
     else:  # Codex C3a round 2 P1: an erase pass judged on another layout's fixed objects
         kw["erase"] = {"verdict": "pass", "map_id": m, "reasons": [], "fixed_objects_sha256": "f" * 64}
     rc, rep = _write_report(tmp_path, folder, fit, final, **kw)
@@ -907,6 +914,8 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
         assert rep["inputs"]["changed"] == ["config/real/extra.yaml"]
     if case == "no_list":
         assert rep["inputs"]["changed"] == ["inputs.json"]
+    if case == "layout_changed":
+        assert rep["inputs"]["changed"] == ["site_layout.yaml"]
 
 
 def test_a_record_replaced_while_the_report_is_written_is_not_published(tmp_path, settings, monkeypatch):
@@ -985,6 +994,7 @@ def _all(tmp_path, folder, fit, final, *, l4=True, rc=None):
     runner = tmp_path / "runner.sh"
     runner.write_text(FAKE_RUNNER)
     # the L4 pass the runner leaves: bound to the build's own copies (as the real l4 command writes it)
+    st = rsb.load_settings(VEHICLE, LIDAR)
     (src / "l4.py").write_text(
         "import hashlib, json, sys\nfrom pathlib import Path\n"
         "build, survey = Path(sys.argv[1]), Path(sys.argv[2])\n"
@@ -993,7 +1003,8 @@ def _all(tmp_path, folder, fit, final, *, l4=True, rc=None):
         f"print(json.dumps({{'verdict': 'pass', 'map_id': {final['map_id']!r}, "
         "'record_sha256': h(survey / 'survey.jsonl'), 'layer_sha256': h(build / 'inputs' / k['layer']), "
         "'slam_params_sha256': h(build / 'inputs' / k['slam_params']), 'image': 'sha256:fake', "
-        f"'laser_xyz_yaw': {[float(v) for v in rsb.load_settings(VEHICLE, LIDAR).laser_xyz_yaw]!r}}}))\n")
+        f"'laser_xyz_yaw': {[float(v) for v in st.laser_xyz_yaw]!r}, 'lidar_sha256': {st.lidar_sha256!r}, "
+        f"'chassis_sha256': {st.chassis_sha256!r}, 'calibration_id': {st.calibration_id!r}}}))\n")
     env = {"FAKE_SRC": str(src), "VENV_PY": sys.executable, **({"FAKE_L4": "1"} if l4 else {}),
            **({"FAKE_RC": str(rc)} if rc is not None else {})}
     return rsb.build_all(folder, site_layout=LAYOUT, vehicle=VEHICLE, lidar=LIDAR, runner=runner, env=env)
@@ -1038,3 +1049,23 @@ def test_all_refuses_a_settings_file_outside_the_repository(tmp_path, settings):
     outside.write_bytes(LIDAR.read_bytes())
     rc, line = rsb.build_all(folder, site_layout=LAYOUT, vehicle=VEHICLE, lidar=outside, runner=tmp_path / "none.sh")
     assert rc == 2 and line["reason"].startswith("input_refused: ValueError: input_outside_repo")
+
+
+def test_all_refuses_a_folder_that_is_not_a_survey_with_its_line(tmp_path):
+    """Codex C3a round 4 P2: exit 2 and the JSON line, no b<k>/ made."""
+    rc, line = rsb.build_all(tmp_path / "nowhere", site_layout=LAYOUT, vehicle=VEHICLE, lidar=LIDAR)
+    assert rc == 2 and line["reason"].startswith("input_refused: not a survey folder") and line["build"] is None
+
+
+def test_a_vehicle_naming_its_chassis_by_an_absolute_path_is_refused(tmp_path):
+    """Codex C3a round 4 P2: the copied vehicle.yaml would still read the original chassis files."""
+    import yaml
+
+    data = yaml.safe_load(VEHICLE.read_text())
+    data["chassis_model"] = str((VEHICLE.parent / data["chassis_model"]).resolve())
+    vehicle = tmp_path / "vehicle.yaml"
+    vehicle.write_text(yaml.safe_dump(data))
+    (tmp_path / "b1").mkdir()
+    with pytest.raises(ValueError, match="input_chassis_absolute"):
+        rsb.copy_inputs(tmp_path / "b1", vehicle=vehicle, lidar=LIDAR, layer=rsb.LAYER, slam_params=rsb.SLAM_PARAMS,
+                        site_layout=LAYOUT)
