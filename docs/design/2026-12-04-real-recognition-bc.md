@@ -2,7 +2,7 @@
 
 계획 `docs/plans/2026-12-03-real-full-pipeline.md` 21판의 ⑩ 이다(0.2·0.3·3.12·5.1 행 0·7 절 ⑩ 줄, 33–34 회차 P1-1·P1-2). 판정 함수와 개발·판정 묶음은 ⑨ 설계(`docs/design/2026-12-03-p8b-synthetic-bundled-recognition.md`)가 맡고, 이 문서는 그 함수를 실차 루프에 잇는 부분이다: 정지 구간, 카메라 프레임 소비, 후보, B 등록·접근 전용 미션, B → C 인계, C 재등록·삽입 미션, 출발 기준, 두 경로의 C5 대조, 승인 범위, A 대비 경로.
 
-담당: 실차-인식 세션(총괄 배정 2026-12-03). 선행: ⑤b(D435i 단일 소유·프레임 고리), ⑥, ⑧(현장 목록의 `recognition_range`·B 관측 자리·C5 합집합 증거), ⑨. 12 월 범위 밖(총괄 결정): 30 cm 면 인식, 운용자 후보 고르기 전용 화면, 움직이며 보는 제안, 삽입 중 추적(7e-2b). 2판: Codex 1 회차(P1 5·P2 3·P3 1) 반영, 13 절.
+담당: 실차-인식 세션(총괄 배정 2026-12-03). 선행: ⑤b(D435i 단일 소유·프레임 고리), ⑥, ⑧(현장 목록의 `recognition_range`·B 관측 자리·C5 합집합 증거), ⑨. 12 월 범위 밖(총괄 결정): 30 cm 면 인식, 운용자 후보 고르기 전용 화면, 움직이며 보는 제안, 삽입 중 추적(7e-2b). 2판: Codex 1 회차(P1 5·P2 3·P3 1) 반영. 3판: Codex 2 회차(P1 4·P2 3)와 실차-전체-파이프라인 합의(2026-12-04) 반영, 13 절.
 
 ## 0. 원칙
 
@@ -20,7 +20,7 @@
 - **정지 구간(⑩).** 순수 모듈 `src/forklift_core/live/stop_window.py` 의 `StopWindowTracker`(`update(...)` → `stop_id` 또는 None, `covers(stop_id, t0, t1)`). `real_loop` 에는 틱의 update 한 줄과 후보 투입·등록 대조 호출만. ⑤ 의 '구간 안 연속 프레임 N 개' 호출은 같은 호스트 단조 시계.
 - **카메라 단일 소유(⑤ → ⑩).** ⑤ 의 소유자가 프레임(깊이 Z16 + `depth_scale`, 깊이 내부 파라미터, 색 원본·내부 파라미터·깊이→색 외부 변환, 호스트 단조 취득 구간 [t0, t1], 장치 시각·시간 영역, 프레임 번호, `camera_generation`, 동시 스트림 프로필 지문, emitter 상태, 장착 보정 세대)를 낸다. 실차-전체-파이프라인 합의(2026-12-03): 창 토큰 = (`camera_generation`, `frame_gen`), 후보 요청은 토큰을 싣고, `real_loop` 는 `ring.commit_if_valid(token, now, commit)` 으로 원자적으로 적용한다(대기열에 들어간 뒤 카메라를 잃으면 등록 거부). `depth.yaml` 의 `mount.record {serial, sha12}`, `FrameWindow.mount_record` = 그 sha12.
 
-**이 문서가 위 문장에 더하는 것(⑥·⑧ 에 알릴 것):** ① `StopWindowTracker.update` 의 실입력은 `(now_ns, still_serial, reloc_key)` 다 — 정지 판정 자체는 `real_loop._still` 을 재사용한다(2 절, Codex 1 회차 P3). ② 출발 기준이 미션마다 정해진다(A: 테이프 출발점, B: 현장 목록의 B 관측 자리, C: B 인계 자세 — 4.4·5.3). ③ 승인 사례에 `B`·`C` 가 더해진다(6 절). ④ 등록 입력이 두 형태다(자세를 싣는 A, `candidate_id` 를 싣는 B·C — 4.1).
+**이 문서가 위 문장에 더하는 것(⑥·⑧ 에 알릴 것):** ① `StopWindowTracker.update` 의 실입력은 `(now_ns, still_serial, reloc_key)` 다 — 정지 판정 자체는 `real_loop._still` 을 재사용한다(2 절, Codex 1 회차 P3). ② 출발 기준이 미션마다 정해진다(A: 테이프 출발점, B: `recognition_range.b_observe_rear`, C: B 인계 자세 — 4.4·5.3; 인계 기록은 P4 내구 복구 기록의 `b_handoff` 행에도 남아 재기동 뒤에는 그 기록에서만 읽는다 — ⑥, 합의 2026-12-04). ③ 승인 사례에 `B`·`C` 가 더해진다(6 절). ④ 등록 입력이 두 형태다(자세를 싣는 A, `candidate_id` 를 싣는 B·C — 4.1).
 
 ## 2. 정지 구간 — `StopWindowTracker`
 
@@ -40,7 +40,7 @@
 
 ### 3.2 프레임 모으기와 입력 동결(Codex 1 회차 P2-3)
 
-받은 틱에 `stop_id` 만 정하고, 그 뒤 틱마다 ⑤ 고리에 '구간 [t_start, now] 안에 취득 구간 전체가 든 연속 프레임 N 개'를 묻는다(상한 now 를 틱마다 갱신). N(B `n_b_frames` 10, C `n_c_frames` 15)이 모인 틱에 **입력 전체를 동결**한다: 프레임 N 개와 창 토큰, 그 틱의 오도메트리 자세(정지 구간이라 하나)와 적용 중인 지도 보정(map ← odom), `mount_record`, 동봉 형상·설정 해시, `recognition_range` 개정본, (C) 인계 기록. `observe_timeout_s`(잠정 5 s) 안에 못 모이거나 그사이 구간이 닫히면 `frames_short`/`stop_ended`.
+받은 틱에 `stop_id` 만 정하고, 그 뒤 틱마다 ⑤ 고리에 '구간 [t_start, now] 안에 취득 구간 전체가 든 연속 프레임 N 개'를 묻는다(상한 now 를 틱마다 갱신). N(B `n_b_frames` 10, C `n_c_frames` 15)이 모인 틱에 **입력 전체를 동결**한다: 프레임 N 개와 창 토큰, 그 틱의 오도메트리 자세(정지 구간이라 하나)와 적용 중인 지도 보정(map ← odom), `mount_record`, 동봉 형상·설정 해시, `recognition_range` 개정본, (C) 인계 기록. `observe_timeout_s`(잠정 5 s) 안에 못 모이거나 그사이 구간이 닫히면 `frames_short`/`stop_ended`. 계산 중 지도 보정이 4.3-2 의 투영 허용을 넘게 바뀌면 결과를 버린다(`range_base` 로 한 범위 판정·`oversize` 거부가 옛 보정에 묶여 있으므로, 계획 0.2; Codex 2 회차 P2-3).
 
 ### 3.3 계산(틱 밖)
 
@@ -51,7 +51,7 @@
 
 ### 3.4 적용
 
-결과는 큐로 돌아오고 `real_loop` 가 틱에서 `ring.commit_if_valid(token, now, commit)` 안에서 후보 표에 넣는다. `commit` 은 `covers(stop_id, t0_first, t1_last)`, `reloc_key`·`mount_record` 가 동결 때와 같음을 다시 본다. 어긋나면 버리고 사유를 콘솔에 보인다. 후보는 기한(`candidate_ttl_s`, 잠정 60 s)을 붙인다.
+결과는 큐로 돌아오고 `real_loop` 가 틱에서 `ring.commit_if_valid(token, now, commit)` 안에서 후보 표에 넣는다. `commit` 은 `covers(stop_id, t0_first, t1_last)`, `reloc_key`·`mount_record` 가 동결 때와 같음, 지도 보정이 동결 때와 투영 허용(4.3-2) 안임을 다시 본다. 어긋나면 버리고 사유를 콘솔에 보인다. 후보는 기한(`candidate_ttl_s`, 잠정 60 s)을 붙인다.
 
 ### 3.5 후보 기록
 
@@ -84,24 +84,27 @@
 인식 등록본(B·C)은 다음이 모두 참일 때만 유효하고, **확인을 받을 때, 제출(`_operating_submit_refusal_of`), 준비 중 매 틱(SLAM 응답을 적용한 뒤 — `_control_and_output` 의 `_slam_step` 다음), ARM 송신마다, 첫 구동 프레임**에서 본다:
 
 1. 등록본의 `stop_id` 구간이 지금도 열려 있음(관측 뒤 차가 움직이지 않음).
-2. 지금 적용 중인 지도 보정이 `correction_at_registration` 과 `D5_STILL_M`·`D5_STILL_RAD` 안 — 보정이 바뀌면 등록한 지도 자세와 차의 지도 자세가 같은 관측에서 나온 것이 아니다.
-3. `reloc_key`·카메라 세대·`mount_record` 가 등록 때와 같음.
+2. **보정 투영 차이**: 등록 때의 보정과 지금 보정으로 같은 odom 점들 — 관측 앞면 중심·등록 팔레트 중심·출발 기준 자세 — 을 지도에 옮긴 차이가 위치 `D5_STILL_M`(10 mm)·요 `D5_STILL_RAD`(0.5°) 안. 보정 변환 자체가 아니라 투영한 점으로 본다(원점에서 3 m 떨어진 팔레트는 회전 0.4° 보정에 횡 21 mm 움직임, Codex 2 회차 P1-1). 이 허용(10 mm)은 D7 횡 예산의 한 항으로 넣는다(`recognition_c` 와 별도 항 `registration_drift_m`, ⑥ 의 예산 함수).
+3. **카메라 전체 토큰**: 등록본의 창 토큰(`camera_generation`, `frame_gen`)이 고리의 현재 시각 판정으로 아직 유효함 — 세대 변경뿐 아니라 수신 공백(`frame_gen` 경계)·최종 상실도 무효(⑤b 고리 조회에 now 를 넘김; IMU 만 들어와도 깊이 공백이면 무효, Codex 2 회차 P1-2).
+4. `reloc_key`·`mount_record` 가 등록 때와 같음.
 
 하나라도 어긋나면 그 관문의 거부(제출 `recognition_stale`, 준비·ARM·첫 프레임은 `cancelled / recognition_stale`)이고 운용자는 같은 후보로 다시 등록한다(후보가 odom 좌표라 새 보정으로 다시 낸 자세가 된다; 후보 기한·정지 구간이 살아 있을 때). 첫 구동 프레임 뒤에는 미션이 자기 SLAM hold 로 간다(`core.py` 562–568).
 
 ### 4.4 B 미션
 
-- **출발 기준(Codex 1 회차 P1-1).** 지금 실차는 테이프 출발점(`start_rear`, `START_TOL_M` 0.10 m·5°)을 제출(`real_loop.py` 2146)·준비(2272)·ARM 송신(3009)·첫 구동 프레임(3072)에서 본다. 이 넷이 **미션의 출발 기준**(`mission_start_rear`, 제출 동결 때 정함)을 쓰게 바꾼다: A → 테이프 출발점(지금 그대로), B → ⑧ 현장 목록의 **B 관측 자리**(픽업 항목마다 바닥 테이프로 표시, `recognition_range` 와 같은 개정본, C5 합집합 증거의 출발점), C → B 인계 자세(5.3). 허용은 A·B 가 `START_TOL_M`·`START_TOL_RAD`, C 는 `D5_STILL_M`·`D5_STILL_RAD`(인계 뒤 움직이지 않았어야 함).
-- **계획.** 실차 설정은 `mission_stages == S10A_STAGES` 를 요구하므로(`real_autonomy.py` 511) 계획은 전 단계를 세우되 주행하는 단계는 `approach` 하나다. 미션 기하의 `approach_gap_m` 을 `gap_c = c_stop_distance_m − lens_to_fork_tip_m`(삽입 방향, 장착 외참과 차체 모형에서)로 바꿔 접근 끝에서 렌즈–앞면이 `c_stop_distance_m` 이 된다.
-- **포크 여유(Codex 1 회차 P1-5).** B 앞면 추정에는 오차가 있다. 그래서 `approach_only` 에서는 ① 접근 끝 근처의 첫 프레임 대기·D5 우회 점유 예외(`core.py` 1563–1591)를 열지 않고 ② 도킹 직선의 '목표 팔레트 칸을 뺀 격자'(`real_assembly.py` 239–243 `docking_occupancy`)를 쓰지 않으며 ③ 계획기의 목표 팔레트 장애물 사각형을 위치 `c_search_half_m` 와 요 `c_search_half_deg` 만큼 키운다. 설정을 읽을 때 `gap_c ≥ c_search_half_m + stop_error_m + 0.05 m`(정지 오차는 행 12b, 잠정 0.05 m)를 요구한다(잠정 값으로 약 0.4 ≥ 0.20).
+- **출발 기준(Codex 1 회차 P1-1).** 지금 실차는 테이프 출발점(`start_rear`, `START_TOL_M` 0.10 m·5°)을 제출(`real_loop.py` 2146)·준비(2272)·ARM 송신(3009)·첫 구동 프레임(3072)에서 본다. 이 넷이 **미션의 출발 기준**(`mission_start_rear`, 제출 동결 때 정함)을 쓰게 바꾼다: A → 테이프 출발점(지금 그대로), B → ⑧ 현장 목록의 **B 관측 자리** `recognition_range.b_observe_rear: {x_m, y_m, yaw_deg}`(현장 좌표, 후륜축, 바닥 테이프; `recognition_range` 안이라 같은 개정본·같은 C5 결속, 없으면 그 픽업의 B 제출 거부 `b_observe_missing` — 실차-전체-파이프라인 합의 2026-12-04), C → B 인계 자세(5.3). 허용은 A·B 가 `START_TOL_M`·`START_TOL_RAD`, C 는 `D5_STILL_M`·`D5_STILL_RAD`(인계 뒤 움직이지 않았어야 함).
+- **계획(Codex 2 회차 P2-1·P1-4).** `approach_only` 는 **접근 단계만** 계획한다(새 작업 `plan_approach` — `plan_transport` 의 가상 삽입·인출 검사가 실패하면 주행할 접근까지 버리므로). 실차 설정의 `mission_stages == S10A_STAGES` 검사(`real_autonomy.py` 511)는 `approach_only` 미션에서 `("approach",)` 를 받게 한다. 미션 기하의 `approach_gap_m` 을 `gap_c = c_stop_distance_m − lens_to_fork_tip_m`(삽입 방향, 장착 외참과 차체 모형에서)로 바꿔 접근 끝에서 렌즈–앞면이 `c_stop_distance_m` 이 되고, 정렬 직선은 `min(alignment_straight_m, b_observe_distance_m − c_stop_distance_m − 0.10 m)`(잠정 0.60 m)로 줄인다 — 공칭 B 자리(1.5 m)에서 0.8 m 직선 앞의 `prealign` 은 이미 0.10 m 뒤라 후진이 생긴다. **B 경로는 전진만**: 채택한 접근에 후진 구간이 있으면 `b_reverse` 로 거부한다(B 테이프 자리에서 팔레트를 보고 서므로 전진 경로가 서야 정상).
+- **포크 여유(Codex 1 회차 P1-5, 2 회차 P2-2).** B 앞면 추정에는 오차가 있고 여러 프레임에 공통인 편향은 탐색 창으로 막히지 않는다. 그래서 `approach_only` 에서는 ① 접근 끝 근처의 첫 프레임 대기·D5 우회 점유 예외(`core.py` 1563–1591)를 열지 않고 ② 도킹 직선의 '목표 팔레트 칸을 뺀 격자'(`real_assembly.py` 239–243 `docking_occupancy`)를 쓰지 않으며 ③ 목표 팔레트 장애물을 **승인된 `recognition_range` 의 모든 허용 자세에 놓인 팔레트 발자국의 합집합**으로 둔다(B 추정이 어떻게 틀려도 팔레트는 그 범위 안 — 범위 밖 후보는 등록 거부). 그 합집합에서 포크 끝까지 `stop_error_m + 0.05 m`(정지 오차는 행 12b, 잠정 0.05 m) 이상 떨어지지 않는 접근 끝이면 `b_fork_clearance` 로 거부한다(잠정 값: 범위 반폭 0.15 m 라 `gap_c` 약 0.4 m 에서 여유 약 0.25 m).
 - **C5.** 채택된 계획의 `approach` 경로 자세만 ⑧ 의 `recognition_range` 합집합 통로에 대조한다. 사례 A 대조(`real_run.py` `_case_a_started`, `real_case_a.path_refusal`)는 인식 미션에 쓰지 않는다.
 - 확인 소비: `scope == approach` 확인만.
 
 ### 4.5 B 끝 → 인계(Codex 1 회차 P1-2)
 
 - `core.arrive` 의 `approach` 분기 맨 앞에서 `approach_only` 면 종료 단계 `approach_stopped`(결과 `approach_only_done`)로 넘긴다. 실차 루프는 `arrive()` 의 반환을 쓰지 않으므로(`real_loop.py` 2415–2419) 루프가 이 단계를 보고 명령을 **정상 종료**(취소가 아님)로 끝낸다 — 바퀴 0 프레임, `commands` 의 종료, `permit.mission_ended`(모든 미션 끝처럼 AUTO 권한을 래치, `real_autonomy.py` 136–142), `_collect` 의 `end_mission(release_allowed=…)` 로 SLAM hold 해제(`core.py` 9807 `end_reset`; 해제 때 보정이 뛰고 `frame_change` 가 기록됨).
-- **인계 기록은 이 모든 것이 끝난 첫 틱에 확정한다**: 정지 구간 열림(명령 정산·바퀴 0 포함), AUTO 권한 없음(`LATCHED`|`OFF`), SLAM hold 해제됨. 기록: `{b_register_serial, end_odom_pose, b_face_base, stand_since_ns, reloc_key, t}`. `b_face_base` 는 **hold 중(해제 전)** 접근 끝 틱에 B 등록 앞면을 차체 좌표로 옮긴 것이다 — 도킹은 hold 한 보정 아래 오도메트리로 B 추정에 맞춰 왔으므로, 그 상대 자세가 C 관측과 같은 좌표 계약이다(해제 뒤 지도 보정이 뛰어도 바뀌지 않음).
+- **인계 기록은 이 모든 것이 끝난 첫 틱에 확정한다**: 정지 구간 열림(명령 정산·바퀴 0 포함), **MCU 의 DISARM 확인**(`_disarm_confirmed()`, `real_loop.py` 683–700 — `LATCHED` 는 DISARM 을 요청할 때 바로 서므로 그것만으로는 이르다, Codex 2 회차 P1-3), SLAM hold 해제됨. 기록: `{b_register_serial, end_odom_pose, b_face_base, stand_since_ns, reloc_key, t}`. `b_face_base` 는 **hold 중(해제 전)** 접근 끝 틱에 B 등록 앞면을 차체 좌표로 옮긴 것이다 — 도킹은 hold 한 보정 아래 오도메트리로 B 추정에 맞춰 왔으므로, 그 상대 자세가 C 관측과 같은 좌표 계약이다(해제 뒤 지도 보정이 뛰어도 바뀌지 않음).
 - 인계가 확정되기 전에 끝난 미션(취소·일시정지·실패)은 인계가 없다 → C 불가, B 부터.
+- **인계 뒤 순서**: 운용자가 기존 `rearm`(arbiter `STOPPED → PAUSED`, permit `LATCHED → OFF` — `real_autonomy.py` 430–435, `arbiter.py` 1090–1106)을 같은 연속 정지 안에서 하고, 그 뒤 C `recognize` → C 등록 → 확인 → 제출. `STOPPED` 에서는 지금처럼 제출·시작 확인이 막힌다(`arbiter.py` 1153–1156, `realpanel.js` 45–52). `rearm` 은 차를 움직이지 않으므로 5.1 의 정지 연속을 끊지 않는다.
+- 인계 기록은 P4 내구 복구 기록의 출발 상태 표 `b_handoff` 행으로도 남긴다(⑥). 재기동 뒤에는 그 기록에서만 읽고, 없거나 `reloc_gen` 이 바뀌었으면 C 제출 거부 → B 부터(실차-전체-파이프라인 합의 2026-12-04).
 
 ## 5. C — 관측·재등록·삽입 미션
 
@@ -120,14 +123,14 @@
 
 - 새 확인(`scope: insert`, C `register_serial`).
 - 출발 기준 = 인계 기록의 `end_odom_pose` 를 지금 보정으로 지도에 옮긴 자세, 허용 `D5_STILL`(4.4).
-- 제출은 기존 known-pallet 미션. 계획기는 지금 자리(렌즈 0.8 m)에서 접근 끝까지를 계획한다 — 정렬 직선(`alignment_straight_m` 0.8 m)이 모자라 후진(사례 C)을 고를 수 있다.
+- 제출은 기존 known-pallet 미션. 계획기는 지금 자리(렌즈 0.8 m)에서 접근 끝까지를 계획한다. 접근 끝(포크 끝 앞 0.10 m, 렌즈 약 0.45 m)까지 남은 거리가 정렬 직선(0.8 m)보다 짧으므로 **C 미션은 대개 후진(사례 C: 물러섰다 진입)을 포함한다** — 정렬 직선이 C 의 횡 보정(≤ 탐색 창)을 흡수하는 자리다. 그래서 C 는 `C_reverse` 승인이 사실상 필요하다(6 절).
 - 오차 예산: 채택 전에 P5b 의 `fork_trial`·예산 함수(`lateral`·`longitudinal`)를 D7 `recognition_c` 로 부른다(A 의 배치 허용 항과 따로). 인식 등록본에는 사례 A 의 `placement_refusal`(승인 배치 대비 0.10 m/5°)을 쓰지 않는다.
 - C5: `approach`·`insert` 경로 자세를 `recognition_range` 합집합 통로에 대조한다. 후진이 있으면 그 방향의 승인(6 절)도 있어야 한다(`case_reverse_not_approved`).
 - 삽입 끝은 기존 `_real_insert_end` 그대로.
 
 ## 6. 운용 승인(Codex 1 회차 P2-3)
 
-지금 사전 조건 기록은 사례 A 만 승인한다(`real_preconditions.py` 38 `APPROVED_CASES = ["A"]`, C4 `port_review`·C9 `s10_speed` 의 `approved_cases`). 인식 경로는 운용에서 **행 0 과 D2 승인 전에는 닫힌다**: 사전 조건 기록에 `recognition` 항(C? 번호는 ⑧·총괄과 맞춤 — binds: `spec_hash`, `config_hash`, D7 `recognition_c.cells_hash`, `range_revision`)이 `pass`|`approved_limited` 이고, C4/C9 의 `approved_cases` 가 `B`·`C`(C 가 후진을 쓰면 `C_reverse`)를 포함해야 `recognize`·B·C 등록이 열린다. 이 값을 정하는 것은 총괄(D2)이고 ⑩ 은 검사만 만든다. HIL·리그 시험은 시험 기록으로 연다.
+지금 사전 조건 기록은 사례 A 만 승인한다(`real_preconditions.py` 38 `APPROVED_CASES = ["A"]`, C4 `port_review`·C9 `s10_speed` 의 `approved_cases`). 인식 경로는 운용에서 **행 0 과 D2 승인 전에는 닫힌다**: 사전 조건 기록에 `recognition` 항(C? 번호는 ⑧·총괄과 맞춤 — binds: `spec_hash`, `config_hash`, D7 `recognition_c.cells_hash`, `range_revision`)이 `pass`|`approved_limited` 이고, C4/C9 의 `approved_cases` 가 `B`(전진만)·`C`·`C_reverse` 를 포함해야 `recognize`·B·C 등록이 열린다. 이 값을 정하는 것은 총괄(D2)이고 ⑩ 은 검사만 만든다. HIL·리그 시험은 시험 기록으로 연다.
 
 ## 7. A 대비 경로 전환
 
@@ -139,7 +142,9 @@ B 가 후보를 못 내거나(`no_candidate`·`b_unresolved`), C 가 `c_unresolv
 |---|---|
 | 관측 중 정지 구간 끝(움직임·재위치추정) | `stop_ended`, 다시 `recognize` |
 | 카메라 재연결 / 장착 지문 변경 | 고리의 `commit_if_valid` 거부 `camera_changed` / `mount_changed`, 후보 표 비움 |
-| 등록 뒤 지도 보정이 D5_STILL 넘게 바뀜 | 4.3 `recognition_stale`, 같은 후보로 다시 등록 가능 |
+| 등록 뒤 지도 보정의 투영 차이가 허용을 넘음 | 4.3 `recognition_stale`, 같은 후보로 다시 등록 가능 |
+| 등록 뒤 깊이 수신 공백·카메라 상실 | 4.3 `recognition_stale`(전체 토큰) |
+| B 경로에 후진 / 포크 여유 부족 | `b_reverse` / `b_fork_clearance` |
 | 후보 기한 지남 | `candidate_expired` |
 | B 미션 취소·일시정지·실패 | 인계 없음 → C 불가, B 부터 |
 | 인계 뒤 차가 조금이라도 움직임 | `parent_moved` → B 부터 |
@@ -149,8 +154,8 @@ B 가 후보를 못 내거나(`no_candidate`·`b_unresolved`), C 가 `c_unresolv
 
 - 단위 `test_stop_window.py`: 구간 열림·닫힘, 재위치추정으로 닫힘, `covers` 는 열린 구간만, 경계 시각.
 - 단위 `test_recognition_worker.py`: N 개가 모일 때까지 상한 갱신, 모인 틱에 동결(뒤의 보정·자세 변화를 안 씀), 적용 대조 각각 폐기, 외참 한 번만(이중 적용 회귀), 앞면 → 팔레트 중심(깊이/2), `face_direction`, 범위 밖 후보 표시만, 운용 경로에 참 자세 없음(서명), `judge_b`·`judge_c` 가 재판정 도구와 같은 함수.
-- `real_loop` 리그(`tests/unit/live/real_loop_rig.py`): B 등록 거부 표 전부, arbiter 의 두 입력 형태, 확인 범위(`approach` 확인으로 삽입 제출 거부), 4.3 의 다섯 관문 각각(보정 변경을 등록 뒤 다음 틱에 넣어 준비·ARM·첫 프레임에서 거부), 출발 기준 셋(A 테이프·B 관측 자리·C 인계 자세 — 네 관문 모두), `approach_only` 에서 D5 예외·도킹 격자 없음·키운 장애물, `approach_stopped` 정상 종료 → 래치 → 해제 → 인계 기록, 인계 조건(움직임·유예 안 재정지·재위치추정), C 등록 → 삽입 미션, A 전환 무효화, 기존 A 경로 회귀 없음.
-- 재생 게이트(러너·임무 코어 변경이므로 필수), 운영 HIL(B 접근 전용 확인으로 접근이 열리고, C 등록본 확인 전에는 삽입이 거부됨), Isaac live smoke(조립 변경 — GPU 는 총괄에 먼저 물음).
+- `real_loop` 리그(`tests/unit/live/real_loop_rig.py`): B 등록 거부 표 전부, arbiter 의 두 입력 형태, 확인 범위(`approach` 확인으로 삽입 제출 거부), 4.3 의 다섯 관문 각각(보정 변경을 등록 뒤 다음 틱에 넣어 준비·ARM·첫 프레임에서 거부; 평행이동 0·회전 0.4° 보정이 3 m 팔레트에서 거부됨; 깊이 공백만 있는 토큰 무효), 출발 기준 셋(A 테이프·B 관측 자리·C 인계 자세 — 네 관문 모두), `approach_only` 에서 D5 예외·도킹 격자 없음·키운 장애물, `approach_stopped` 정상 종료 → 래치 → DISARM 확인 전에는 인계 없음 → 해제 → 인계 기록 → `rearm` 뒤 C, B 접근만 계획(`plan_approach`)·후진 거부·합집합 장애물 여유, 인계 조건(움직임·유예 안 재정지·재위치추정), C 등록 → 삽입 미션, A 전환 무효화, 기존 A 경로 회귀 없음.
+- 재생 게이트(러너·임무 코어 변경이므로 필수 — `_span_*` 를 D5 조건과 무관하게 돌리는 변경도 러너 동작 변경, 실차-전체-파이프라인 합의), 운영 HIL(B 접근 전용 확인으로 접근이 열리고, C 등록본 확인 전에는 삽입이 거부됨), Isaac live smoke(조립 변경 — GPU 는 총괄에 먼저 물음).
 
 ## 10. PR 나눔
 
@@ -167,7 +172,9 @@ B 가 후보를 못 내거나(`no_candidate`·`b_unresolved`), C 가 `c_unresolv
 
 ## 12. 정할 것(⑥·⑧·총괄)
 
-- B 관측 자리를 현장 목록에 어떻게 적을지(픽업 항목의 `b_observe_rear` 와 테이프 표시) — ⑧.
+- (정함, 2026-12-04) B 관측 자리 = `recognition_range.b_observe_rear`, 출발 허용은 A 와 같은 값, 인계 기록은 P4 `b_handoff` — ⑧·⑥.
+- D7 에 `registration_drift_m`(10 mm) 항을 더하는 것 — ⑥ 의 예산 함수.
+- ⑤b 고리 조회가 `now` 를 받아 공백·상실까지 판정하는 호출(`ring.token_valid(token, now)`) — ⑤b.
 - 승인 기록의 `recognition` 항 번호와 `approved_cases` 값 — 총괄(D2)·⑧.
 - `StopWindowTracker.update` 서명 변경(1 절 ①) — ⑥·⑧ 에 알림.
 
@@ -185,3 +192,12 @@ B 가 후보를 못 내거나(`no_candidate`·`b_unresolved`), C 가 `c_unresolv
 | | P2-2 `bundled_candidates` 만으로는 ⑨ 판정 규칙이 안 됨, C 창 기준 | 3.3 `judge_b`·`judge_c` 공용, 5.2 `b_face_base` |
 | | P2-3 프레임 대기 동결 시점, 승인 범위 | 3.2, 6 절 |
 | | P3 `update` 서명, `_span_*` 가 D5 조건에 묶임 | 1 절 ①, 2 절 `_span_active` |
+| Codex 2 회차(같은 스레드) | 두 미션 양립, 출발 관문·중심 변환·고리 잠금 반영 확인 | — |
+| | P1-1 보정 변환 비교는 먼 점의 회전 효과를 못 봄(3 m·0.4° → 21 mm) | 4.3-2 투영 차이(앞면·팔레트 중심·출발 자세), 허용을 D7 항으로 |
+| | P1-2 깊이만 끊기면 C 등록본이 살아남음 | 4.3-3 전체 토큰·공백·상실을 현재 시각으로 |
+| | P1-3 인계에 DISARM 확인·rearm 필요 | 4.5 `_disarm_confirmed()`, 인계 뒤 `rearm` → C 순서 |
+| | P1-4 공칭 B 자리에서 계획기가 후진(prealign 0.8 m) | 4.4 B 정렬 직선 줄임·전진만(`b_reverse`), C 는 대개 후진 → `C_reverse` 승인 |
+| | P2-1 실행 안 할 삽입이 B 계획을 실패시킴 | 4.4 `plan_approach`(접근만) |
+| | P2-2 탐색 창은 B 공통 편향의 상한이 아님 | 4.4 장애물 = 승인 범위 전체의 발자국 합집합, `b_fork_clearance` |
+| | P2-3 계산 중 보정 변경에도 범위 판정이 옛 보정 | 3.2·3.4 투영 허용 넘으면 폐기 |
+| 실차-전체-파이프라인(2026-12-04) | 넷 수용, `b_observe_rear`·`b_observe_missing`·P4 `b_handoff`·재생 게이트 | 1 절 ②, 4.5, 9·12 절 |
