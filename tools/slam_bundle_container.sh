@@ -12,6 +12,8 @@ export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 export PYTHONPATH=/workspace/ros2/src/forklift_ros:/workspace/src:${PYTHONPATH}
 PREFIX=$1; OUT=$2; PARAMS=$3
 mkdir -p "$OUT/dump" /tmp/build
+# SLAM_PASS_ID=<token> (environment): this read-back's pass, beside the hashes of what it loaded (real survey build)
+[ -n "${SLAM_PASS_ID:-}" ] && printf '%s\n' "$SLAM_PASS_ID" > "$OUT/pass_id"
 dpkg-query -W -f '${Version}\n' ros-jazzy-slam-toolbox > "$OUT/slam_toolbox_version.txt" 2>&1
 # SLAM_GRAPH_DUMP=<path>: a dumper built before (used as it is when executable, else built there once) -- a caller
 # that keeps it between runs (keyed by the source and the image) does not compile it on every build; unset: built
@@ -37,6 +39,8 @@ p = yaml.safe_load(open(sys.argv[1]))["slam_toolbox"]["ros__parameters"]
 print(p["resolution"], p["min_pass_through"], p["occupancy_threshold"])
 EOF
 )
+# the graph files read here, by hash: the bundle checks they are the files it copies (Codex C2c review 2 P2)
+sha256sum "$PREFIX.posegraph" "$PREFIX.data" > "$OUT/input_sha256.txt" || exit 5
 "$DUMP" "$PREFIX" "$OUT/dump" "$RES" "$PASS" "$THRESH" > "$OUT/dump.log" 2>&1 || exit 5
 ros2 launch slam_toolbox localization_launch.py slam_params_file:="$PARAMS" use_sim_time:=true autostart:=true \
   > "$OUT/slam_toolbox.log" 2>&1 &
