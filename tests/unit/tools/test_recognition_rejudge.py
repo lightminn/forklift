@@ -353,6 +353,10 @@ def test_measured_leg_setbacks_push_each_leg_back():
     pushed, how2 = R._legs_mask(meta, back, "42", 0.085, 0.02)
     assert (how, how2) == ("approximate", "measured")
     assert np.count_nonzero(pushed) < np.count_nonzero(flat)  # farther away: smaller in the image
+    both = {**SPEC_LEGS, "face_42": {**SPEC_LEGS["face_42"],
+                                     "leg_setback_m": {"value": [0.015, 0.012, 0.010, 0.030, 0.030, 0.030]}}}
+    six, how6 = R._legs_mask(meta, both, "42", 0.085, 0.02)  # six: face A's three (as with three alone)
+    assert how6 == "measured" and np.array_equal(six, pushed)
     one = {**SPEC_LEGS, "face_30": {**SPEC_LEGS["face_30"], "leg_setback_m": {"value": [0.01]}}}
     assert R._legs_mask(meta, one, "30", 0.085, 0.02)[1] == "partial"
 

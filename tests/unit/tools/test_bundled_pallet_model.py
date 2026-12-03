@@ -154,9 +154,21 @@ def test_unknown_keys_and_bad_values_are_refused():
     with pytest.raises(ValueError, match="entry_height_cm"):
         B.build(m)
     m = template()
-    m["face_42"]["leg_setback_cm"] = {"value": [1.0, 2.0], "source": "x"}
-    with pytest.raises(ValueError, match="leg_setback_cm"):
-        B.build(m)
+    for bad in ([1.0, 2.0], [1.0, 2.0, 3.0, 4.0], [1.0] * 5, [1.0] * 7):
+        m["face_42"]["leg_setback_cm"] = {"value": bad, "source": "x"}
+        with pytest.raises(ValueError, match="leg_setback_cm"):
+            B.build(m)
+
+
+def test_face_42_setbacks_take_both_faces_in_one_item():
+    """Measurement sheet item 1 (006e2b1e): [A centre, left, right, B centre, left, right], one source; the six reach
+    make_spec's face_42.leg_setback_m as given (the recognition's spec_from_model splits a / b); three are face A."""
+    m = measured()
+    six = [1.2, 1.5, 1.1, 1.3, 1.0, 1.4]
+    m["face_42"]["leg_setback_cm"] = {"value": six, "source": "caliper 2026-12-10"}
+    assert B.validate(m)["face_42"]["leg_setback_cm"]["value"] == six
+    item = B.make_spec(m)["face_42"]["leg_setback_m"]
+    assert item == {"value": [0.012, 0.015, 0.011, 0.013, 0.01, 0.014], "provenance": "measured"}
 
 
 def test_a_measured_value_needs_a_source():
