@@ -337,7 +337,7 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
     report's lidar and chassis hashes and its vehicle calibration are those of the files this registration reads.
     ValueError naming the first problem."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-    from forklift_core.live.survey_record import MARKS, survey_complete  # noqa: PLC0415
+    from forklift_core.live.survey_record import MARKS, footer_clean  # noqa: PLC0415
     from forklift_core.live.survey_scans import scan_summary  # noqa: PLC0415
     from forklift_core.live.synthetic import SyntheticRefused, refuse_or_mark  # noqa: PLC0415
 
@@ -349,6 +349,10 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
         f = (base / rel).resolve()
         if rel.is_absolute() or base not in f.parents:
             raise ValueError(f"the survey record {rel} is not under the report's folder")
+        if f != base / rel:
+            # a link: the report could no longer find its raw record once the link changes (plan 2.6, Codex code
+            # review P2)
+            raise ValueError(f"the survey record {rel} is reached through a link, not kept under the report's folder")
         if f in seen:
             raise ValueError(f"the survey record {rel} is listed twice")
         if not f.is_file():
@@ -385,6 +389,8 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
             raise ValueError(f"the survey record {f.name} was made with another site record")
         if (head.get("lidar") or {}).get("sha256") != lidar_sha256:
             raise ValueError(f"the survey record {f.name} was made with another lidar file")
+        if (head.get("chassis_urdf") or {}).get("sha256") != chassis_sha256:
+            raise ValueError(f"the survey record {f.name} was driven with another chassis URDF")
     if sups and (heads[0].get("host_boot_id") is None or heads[1].get("host_boot_id") != heads[0]["host_boot_id"]):
         raise ValueError("the supplement was recorded on another boot than its survey")
     passes = [_Pass(f) for f in records]
@@ -397,7 +403,9 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
             raise ValueError(f"the survey record {name} differs from the report's hash")
         if seen[Path(str(p.path) + ".ok")][1] != sha256(Path(str(p.path) + ".ok")):
             raise ValueError(f"the marker {name}.ok differs from the report's hash")
-        if survey_complete(p.path) is None or Path(str(p.path) + ".ok").read_text().strip() != digest:
+        # judged on this one read (the record is not read again whole, Codex code review P2)
+        if Path(str(p.path) + ".ok").read_text().strip() != digest or not footer_clean(p.last,
+                                                                                       bool(p.kinds.get("survey_end"))):
             raise ValueError(f"the survey record {name} did not end cleanly (its .ok, survey_end, a clean footer)")
         if p.kinds.get("refused"):
             raise ValueError(f"the survey record {name} was refused (no survey drive in it)")
@@ -408,6 +416,13 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
             raise ValueError(f"the survey record {name} has marks {p.marks}, not {want}")
     if summary.get("accepted", 0) < 1:
         raise ValueError("the survey records hold no scan the feed accepts")
+    if summary.get("synthetic_frames"):
+        raise ValueError(f"the survey records hold {summary['synthetic_frames']} frames a rehearsal sender marked "
+                         "synthetic")
+    if (summary.get("slam_input") or {}).get("ok", 0) < 1:
+        # a raw-socket stream: the feed accepts it, SLAM takes none (no SDK acquisition time; Codex code review P2)
+        raise ValueError(f"the survey records hold no scan SLAM takes (slam_input {summary.get('slam_input')}): the "
+                         "survey socket must carry the SDK stream")
     if json.dumps(summary, sort_keys=True) != json.dumps(report.get("scan_source"), sort_keys=True):
         raise ValueError("the report's scan_source is not what the survey records' scans give")
     cfg = report.get("config_sha256") or {}
@@ -498,12 +513,13 @@ def _survey_start(run: Path, nodes_csv: Path) -> list[float]:
     return start_pose(np.asarray(log["base_pose_world"], float)[row])
 
 
-def _site_files(site_record: Path, site_layout: Path) -> dict:
-    """The site record (its zone) and the site layout (its fixed objects' hash), each read by its loader."""
+def _site_files(site_record: Path, site_layout: Path, record_bytes: bytes) -> dict:
+    """The site record (its zone, parsed from ``record_bytes``: the bytes hashed -- Codex code review P2) and the site
+    layout (its fixed objects' hash), each read by its loader."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     from forklift_core.live import site_record as sr  # noqa: PLC0415
 
-    rec = sr.load_site_record(site_record)
+    rec = sr.load_site_record(site_record, data=record_bytes)
     layout = sr.load_site_layout(site_layout)
     sr.check_pair(rec, layout)
     return {"site_zone": tuple(rec.zone), "fixed_objects_sha256": sr.fixed_objects_sha256(layout)}
@@ -585,6 +601,9 @@ def main(argv=None) -> int:
     look.add_argument("--scene-file", type=Path, required=True)
     look.add_argument("--encoder-model", required=True)
     a = ap.parse_args(argv)
+    # one registry whatever name it is given by: the lock and the replace are the real file's, never a link's (a link
+    # would get its own lock and be replaced by a plain file -- Codex code review P2)
+    a.registry = Path(os.path.realpath(a.registry))
     if a.cmd == "add":
         manifest = json.loads((a.bundle / "manifest.json").read_text())
         report = json.loads(a.report.read_text())
@@ -600,7 +619,8 @@ def main(argv=None) -> int:
         report = json.loads(report_bytes)
         _verify_bundle(a.bundle, report.get("map_id"))
         start = _s10a_start(a.s10a, a.vehicle)
-        record_sha = sha256(a.site_record)
+        record_bytes = a.site_record.read_bytes()  # one read: the row's hash and the zone are these bytes
+        record_sha = hashlib.sha256(record_bytes).hexdigest()
         lidar_bytes = a.lidar.read_bytes()  # one read: its hash and the configuration the scans are judged on
         check_site_sources(report, a.report.parent, lidar_sha256=hashlib.sha256(lidar_bytes).hexdigest(),
                            chassis_sha256=start.pop("chassis_sha256"), calibration_id=start.pop("calibration_id"),
@@ -608,7 +628,8 @@ def main(argv=None) -> int:
         row = site_entry(json.loads((a.bundle / "manifest.json").read_text()), report, name=a.name,
                          folder=a.bundle.name, report_name=report_path(a.report, a.bundle),
                          report_sha256=hashlib.sha256(report_bytes).hexdigest(),
-                         site_record_sha256=record_sha, **start, **_site_files(a.site_record, a.site_layout))
+                         site_record_sha256=record_sha, **start,
+                         **_site_files(a.site_record, a.site_layout, record_bytes))
         with locked(a.registry):
             write(a.registry, put(read(a.registry, missing_ok=True), row))
         print(json.dumps(row))

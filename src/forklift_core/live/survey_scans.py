@@ -42,36 +42,58 @@ def _canon(d) -> str:
 
 def scan_summary(records, lidar_cfg) -> dict:
     """The judged scans of ``records`` (the main record first, then its supplement; paths or row iterables, each read
-    through to its end) through one fresh feed."""
+    through to its end) through one fresh feed, as the operating source feeds it: a receipt gap past ``SCAN_GAP_NS``
+    opens a new generation before the frame that ends it (``RealScanSource``). Besides the feed's own counts: each
+    accepted frame's ``frame_bound`` verdict and whether SLAM would take it (``from_feed``: an SDK-stamped frame with
+    its acquisition times -- a raw-socket frame is accepted by the feed and taken by nothing), the receipt gaps, and
+    the adapter ``source`` heads both as a set and as the number of changes along the stream (Codex code review P2)."""
+    from forklift_core.live.real_sources import SCAN_GAP_NS
+    from forklift_core.localization.slam_real_scan import from_feed
     from forklift_core.sensors.lidar_cfg import frame_bound
     from forklift_core.sensors.scan_feed import ScanFeed
 
     feed = ScanFeed()
-    frames = 0
+    frames = recv_gaps = source_changes = 0
     bound: Counter = Counter()
+    slam: Counter = Counter()
     sources: dict = {}
+    last_rx = last_src = None
     for rec in records:  # a path, or rows already being read (the registration hashes them as it reads)
         for row in (iter_rows(rec) if isinstance(rec, (str, Path)) else rec):
             if row.get("t") != "survey_scan":
                 continue
             frames += 1
+            recv = row.get("host_recv_ns")
+            recv = int(recv) if isinstance(recv, int) and not isinstance(recv, bool) else None
+            if recv is not None:
+                if last_rx is not None and recv - last_rx > SCAN_GAP_NS:
+                    recv_gaps += 1
+                    feed.new_generation("receive_gap")
+                last_rx = recv
             try:
                 data = base64.b64decode(row["frame"], validate=True)
             except (KeyError, TypeError, ValueError):
                 feed.refused["bad_base64"] += 1
                 continue
-            scan, why = feed.judge(data, int(row.get("host_recv_ns") or 0))
+            scan, why = feed.judge(data, recv or 0)
             if scan is None:
                 continue
             _, fwhy = frame_bound(scan, lidar_cfg)
             bound["ok" if fwhy is None else fwhy] += 1
+            s, swhy = from_feed(scan, lidar_cfg)
+            slam["ok" if s is not None else swhy] += 1
             src = scan.meta.get("source")
-            if isinstance(src, dict):
-                sources.setdefault(_canon(src), src)
+            key = _canon(src) if isinstance(src, dict) else None
+            if last_src is not None and key != last_src:
+                source_changes += 1
+            last_src = key
+            if key is not None:
+                sources.setdefault(key, src)
     return {"kind": SUMMARY, "frames": frames, "accepted": feed.accepted, "refused": dict(sorted(feed.refused.items())),
             "generations": feed.generation, "generation_why": list(feed.generation_why), "id_gaps": feed.id_gaps,
-            "synthetic_frames": feed.synthetic_frames, "frame_bound": dict(sorted(bound.items())),
-            "sources": [sources[k] for k in sorted(sources)]}
+            "recv_gaps": recv_gaps, "synthetic_frames": feed.synthetic_frames,
+            "frame_bound": dict(sorted(bound.items())), "slam_input": dict(sorted(slam.items())),
+            "sources": [sources[k] for k in sorted(sources)], "source_changes": source_changes}
 
 
 __all__ = ["SUMMARY", "iter_rows", "scan_summary"]

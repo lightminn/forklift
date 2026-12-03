@@ -70,3 +70,29 @@ def test_a_row_that_does_not_parse_is_an_error(tmp_path, frames):
     path.write_text(path.read_text() + '{"t": "survey_scan", "fr')
     with pytest.raises(ValueError, match="does not parse"):
         ss.scan_summary([path], CFG)
+
+
+def test_a_receipt_gap_opens_a_generation_and_source_changes_are_counted(tmp_path, frames):
+    """Codex code review P2: the summary sees what the operating source sees -- a receipt gap past ``SCAN_GAP_NS``
+    (a new feed generation) and the adapter source changing along the stream, not only the set of sources."""
+    import base64
+
+    from forklift_core.live.real_sources import SCAN_GAP_NS
+    from forklift_core.sensors import scan_feed as sf
+
+    whole = ss.scan_summary([_survey(tmp_path / "a.jsonl", frames)], CFG)
+    gap = 5 * SCAN_GAP_NS
+    later = frames[:10] + [(ns + gap, f) for ns, f in frames[10:]]
+    s = ss.scan_summary([_survey(tmp_path / "g.jsonl", later)], CFG)
+    assert whole["recv_gaps"] == 0 and s["recv_gaps"] == 1
+    assert "receive_gap" in s["generation_why"] and s != whole
+
+    def with_source(f, **extra):
+        h, r, i = sf.decode_frame(base64.b64decode(f))
+        h["source"] = {**h["source"], **extra}
+        return base64.b64encode(sf.encode_frame(h, r, i)).decode("ascii")
+
+    flip = [(ns, with_source(f, host="other") if 10 <= k < 15 else f) for k, (ns, f) in enumerate(frames)]
+    s = ss.scan_summary([_survey(tmp_path / "f.jsonl", flip)], CFG)
+    assert s["source_changes"] == 2 and len(s["sources"]) == 2
+    assert whole["source_changes"] == 0 and whole["slam_input"].get("ok") == whole["accepted"]

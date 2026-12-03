@@ -310,6 +310,7 @@ def _survey_head(p, **over):
             "device": "/dev/forklift-mcu", "synthetic": None, "host_boot_id": "boot-1",
             "config": {"vehicle": {"calibration_id": p["cal"]}},
             "lidar": {"path": "lidar_test.yaml", "sha256": reg.sha256(p["lidar"])},
+            "chassis_urdf": {"path": "forklift.urdf", "sha256": reg.sha256(p["urdf"])},
             "survey": {"name": "hall", "drive": 1, "site_record_sha256": reg.sha256(p["record"]), "scan_socket": "x"}}
     return {**head, **over}
 
@@ -354,7 +355,8 @@ def _site_setup(tmp_path, frames):
     survey = root / "hall_s1"
     survey.mkdir()
     cal = load_real_vehicle(vehicle).calibration_id
-    p = {"record": record, "layout": layout, "survey": survey, "root": root, "bundle": bundle, "map_id": map_id,
+    p = {"urdf": urdf, "record": record, "layout": layout, "survey": survey, "root": root, "bundle": bundle,
+         "map_id": map_id,
          "start": start, "cal": cal, "lidar": LIDAR_TEST, "frames": frames, "s10a": s10a_path}
     _write_survey(survey / "survey.jsonl", _survey_rows(_survey_head(p), frames))
     p["body"] = _site_report(site_record_sha256=reg.sha256(record), start_pose=list(start), map_id=map_id,
@@ -615,3 +617,64 @@ def test_a_gyro_heading_survey_is_not_an_operating_bundle():
         m["run"]["arguments"].update(extra)
         with pytest.raises(ValueError, match="gyro"):
             reg.entry(m, _report(), folder="f", start=[0, 0, 0], name="line_m")
+
+
+def _reframe(frame_b64, **head):
+    """TEST ONLY: one adapter frame with its head changed (``None`` removes a key)."""
+    import base64
+
+    from forklift_core.sensors import scan_feed as sf
+
+    h, r, i = sf.decode_frame(base64.b64decode(frame_b64))
+    for k, v in head.items():
+        if v is None:
+            h.pop(k, None)
+        else:
+            h[k] = v
+    return base64.b64encode(sf.encode_frame(h, r, i)).decode("ascii")
+
+
+@pytest.mark.parametrize("head, why", [
+    # the survey socket on the raw stream: the feed accepts it, SLAM takes nothing (Codex code review P2)
+    (dict(stamp_kind="call_start", first_beam_mono_ns=None, last_beam_mono_ns=None, source=None), "SLAM takes"),
+    (dict(synthetic=True), "synthetic"),
+])
+def test_the_scans_must_be_the_real_sdk_stream(tmp_path, adapter_frames, head, why):
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    frames = [(ns, _reframe(f, **head)) for ns, f in adapter_frames]
+    _rewrite(p, _survey_rows(_survey_head(p), frames))
+    with pytest.raises(ValueError, match=why):
+        reg.main(argv)
+
+
+def test_a_raw_record_reached_through_a_link_is_refused(tmp_path, adapter_frames):
+    """Plan 2.6 (Codex code review P2): a link under the report's folder could change after the registration."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    real = p["survey"] / "store"  # under the report's folder, but reached through links
+    real.mkdir()
+    for n in ("survey.jsonl", "survey.jsonl.ok"):
+        (p["survey"] / n).rename(real / n)
+        (p["survey"] / n).symlink_to(real / n)
+    with pytest.raises(ValueError, match="through a link"):
+        reg.main(argv)
+
+
+def test_a_registry_named_through_a_link_is_one_registry(tmp_path, adapter_frames):
+    """Codex code review P2: the link and its target share one lock, and the replace keeps the link."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    reg.write(p["book"], {"bundles": [reg.entry(_manifest(), _report(), folder="fa", start=[0, 0, 0], name="line_m")]})
+    alias = tmp_path / "current.yaml"
+    alias.symlink_to(p["book"])
+    argv[1] = str(alias)
+    assert reg.main(argv) == 0
+    assert alias.is_symlink()
+    assert sorted(r["name"] for r in reg.read(p["book"])["bundles"]) == ["hall_tsq", "line_m"]
+    assert not Path(str(alias) + ".lock").exists() and Path(str(p["book"]) + ".lock").exists()
+
+
+def test_the_survey_must_have_driven_with_the_chassis_urdf_registered(tmp_path, adapter_frames):
+    """Codex code review P2: parameters.yaml's hash does not cover the URDF's rear axle."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    _rewrite(p, _survey_rows(_survey_head(p, chassis_urdf={"sha256": "0" * 64}), p["frames"]))
+    with pytest.raises(ValueError, match="another chassis URDF"):
+        reg.main(argv)

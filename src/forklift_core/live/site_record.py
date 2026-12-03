@@ -126,9 +126,9 @@ def _name(v) -> bool:
     return isinstance(v, str) and NAME.fullmatch(v) is not None
 
 
-def _mapping(path, keys: set) -> dict:
+def _mapping(path, keys: set, data: bytes | None = None) -> dict:
     try:
-        body = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        body = yaml.safe_load((Path(path).read_bytes() if data is None else data).decode("utf-8"))
     except (UnicodeDecodeError, yaml.YAMLError) as err:
         raise SiteFileRefused("unreadable", f"{path}: {type(err).__name__}") from err
     if not isinstance(body, dict):
@@ -146,8 +146,9 @@ def inside(zone: tuple, xy) -> bool:
     return zone[0] <= x <= zone[1] and zone[2] <= y <= zone[3]
 
 
-def load_site_record(path) -> SiteRecord:
-    b = _mapping(path, RECORD_KEYS)
+def load_site_record(path, data: bytes | None = None) -> SiteRecord:
+    """``data``: the file's bytes already read (a caller that hashed them parses the same bytes)."""
+    b = _mapping(path, RECORD_KEYS, data)
     if b["kind"] != RECORD_KIND:
         raise SiteFileRefused("kind", repr(b["kind"]))
     if not _name(b["site"]):
