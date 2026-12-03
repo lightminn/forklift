@@ -51,7 +51,7 @@
 - **다시 돌리는 때.** 적용 보정의 **값**이 마지막 재판정 때와 다를 때만 다시 돌리고(같은 값이면 앞 결과를 씀 — `processed` 응답이 적용됐다고 값이 늘 바뀌는 것은 아니다), 결과를 (후보 ID, 보정 값)으로 기억해 송신 관문에서는 계산 없이 대조한다. 재위치추정 세대(`reloc_key`)가 바뀌면 재판정이 아니라 폐기다(계획 0.2 의 '보정·세대 변경 시 폐기'를 이렇게 읽는다 — 실차-전체-파이프라인에 알림, 12 절).
 
 - **좌표(Codex 1 회차 P1-4).** 판정 함수의 앞면 중심·요는 장착 외참을 이미 적용한 `base_link` 좌표다. 작업자는 외참을 다시 적용하지 않는다. `range_base` 는 `recognition_range` 를 동결한 지도 보정·오도메트리로 `base_link` 에 옮긴 것. 결과 앞면은 동결한 오도메트리 자세로 **odom 좌표**에 한 번 옮겨 저장한다(지도 좌표는 등록 때 그때의 보정으로 낸다, 4.1).
-- **차체 원점(독립 검토 P1-2).** 판정 결과는 `base_link` 기준이고 `loop.odom_pose` 는 후륜축 기준이다(둘 사이 0.34 m, `dls08_measured` `rear_axle_x_m`). 관측 변환(`base_link` → odom)·`range_base`·`b_face_base`·C 창 중심은 모두 `base_from_rear(odom_pose, rear_offset)`(= `slam_odom_base()`, `real_run.py` 1232–1233)로 낸 **base 자세**를 쓰고, `end_odom_pose`·출발 기준 비교·`offset_at_face_m` 의 기준점은 **후륜축 자세**를 쓴다. 기록 칸마다 원점을 이름에 붙인다(`end_odom_rear`, `face_odom` 은 앞면 자체의 자세).
+- **차체 원점(독립 검토 P1-2).** 판정 결과는 `base_link` 기준이고 `loop.odom_pose` 는 후륜축 기준이다(둘 사이 0.34 m, `dls08_measured` `rear_axle_x_m`). 관측 변환(`base_link` → odom)·`range_base`·`b_face_base`·C 창 중심은 모두 `base_from_rear(odom_pose, rear_offset)`(= `slam_odom_base()`, `real_run.py` 1232–1233)로 낸 **base 자세**를 쓰고, `end_odom_rear`·출발 기준 비교·`offset_at_face_m` 의 기준점은 **후륜축 자세**를 쓴다. 기록 칸마다 원점을 이름에 붙인다(`end_odom_rear`, `face_odom` 은 앞면 자체의 자세).
 - **B 관측 거리(독립 검토 P2-6).** `judge_b` 는 실제 렌즈–앞면 거리(삽입 방향)가 승인된 B 판정 칸의 거리 구간(행 0, 지금 1.50–2.00 m) 밖이면 후보를 내지 않는다(`b_distance_out`) — 그 밖에서는 개구 관통 근거가 없다.
 - 요: 판정의 삽입 요(카메라에서 팔레트 쪽)가 `recognition_range` 접근 방향과 90° 넘게 다르면 버린다(`face_direction`) — 요만 180° 뒤집으면 근거를 본 면과 들어갈 면이 달라진다.
 
@@ -108,7 +108,7 @@
 ### 4.5 B 끝 → 인계(Codex 1 회차 P1-2)
 
 - `core.arrive` 의 `approach` 분기 맨 앞에서 `approach_only` 면 종료 단계 `approach_stopped`(결과 `approach_only_done`)로 넘긴다. 실차 루프는 `arrive()` 의 반환을 쓰지 않으므로(`real_loop.py` 2415–2419) 루프가 이 단계를 보고 명령을 **정상 종료**(취소가 아님)로 끝낸다 — 바퀴 0 프레임, `commands` 의 종료, `permit.mission_ended`(모든 미션 끝처럼 AUTO 권한을 래치, `real_autonomy.py` 136–142), `_collect` 의 `end_mission(release_allowed=…)` 로 SLAM hold 해제(`core.py` 9807 `end_reset`; 해제 때 보정이 뛰고 `frame_change` 가 기록됨).
-- **인계 기록은 이 모든 것이 끝난 첫 틱에 확정한다**: 정지 구간 열림(명령 정산·바퀴 0 포함), **MCU 의 DISARM 확인**(`_disarm_confirmed()`, `real_loop.py` 683–700 — `LATCHED` 는 DISARM 을 요청할 때 바로 서므로 그것만으로는 이르다, Codex 2 회차 P1-3), SLAM hold 해제됨. 기록: `{pallet_id, b_register_serial, end_odom_pose, b_face_base, stand_since_ns, reloc_key, t}`. `b_face_base` 는 **hold 중(해제 전)** 접근 끝 틱에 B 등록 앞면을 차체 좌표로 옮긴 것이다 — 도킹은 hold 한 보정 아래 오도메트리로 B 추정에 맞춰 왔으므로, 그 상대 자세가 C 관측과 같은 좌표 계약이다(해제 뒤 지도 보정이 뛰어도 바뀌지 않음).
+- **인계 기록은 이 모든 것이 끝난 첫 틱에 확정한다**: 정지 구간 열림(명령 정산·바퀴 0 포함), **MCU 의 DISARM 확인**(`_disarm_confirmed()`, `real_loop.py` 683–700 — `LATCHED` 는 DISARM 을 요청할 때 바로 서므로 그것만으로는 이르다, Codex 2 회차 P1-3), SLAM hold 해제됨. 기록: `{pallet_id, b_register_serial, end_odom_rear, b_face_base, stand_since_ns, reloc_key, t}`. `b_face_base` 는 **hold 중(해제 전)** 접근 끝 틱에 B 등록 앞면을 차체 좌표로 옮긴 것이다 — 도킹은 hold 한 보정 아래 오도메트리로 B 추정에 맞춰 왔으므로, 그 상대 자세가 C 관측과 같은 좌표 계약이다(해제 뒤 지도 보정이 뛰어도 바뀌지 않음).
 - 인계가 확정되기 전에 끝난 미션(취소·일시정지·실패)은 인계가 없다 → C 불가, B 부터.
 - **인계 뒤 순서**: 운용자가 기존 `rearm`(arbiter `STOPPED → PAUSED`, permit `LATCHED → OFF` — `real_autonomy.py` 430–435, `arbiter.py` 1090–1106)을 같은 연속 정지 안에서 하고, 그 뒤 C `recognize` → C 등록 → 확인 → 제출. `STOPPED` 에서는 지금처럼 제출·시작 확인이 막힌다(`arbiter.py` 1153–1156, `realpanel.js` 45–52). `rearm` 은 차를 움직이지 않으므로 5.1 의 정지 연속을 끊지 않는다.
 - **인계 완료 = P4 내구 기록 쓰기 성공**(Codex 3 회차 P2-3; 계획 3.8 합의 1e6bd335). 위 조건이 모두 참인 첫 틱에 인계 기록을 P4 복구 기록의 출발 상태 표 `b_handoff` 행으로 복구 기록과 같은 잠금·쓰기 방법으로 쓰고, 쓰기가 성공해야 인계가 있다(메모리에만 있는 인계는 없음; 쓰기 실패는 `handoff_write_failed` → B 부터). C 의 관측 시작·등록(5.1)과 네 출발 관문(제출·준비·ARM·첫 구동 프레임)은 **그 내구 기록에서만** 출발 기준을 읽는다. 대조는 단계마다 다르다(Codex 4 회차 P2-1):
@@ -125,7 +125,7 @@
 ### 5.1 인계 조건(C 관측 시작과 C 등록 모두에서)
 
 - 마지막 미션이 parent B 의 `approach_only` 이고 P4 `b_handoff` 내구 기록이 있으며 4.5 의 대조를 통과함.
-- 인계 뒤 차가 움직이지 않음: MCU 정지(`stand_since_ns` — SLAM 항이 없는 정지, `real_loop.py` 1616–1620)가 인계 기록의 `stand_since_ns` 그대로 이어지고, 오도메트리가 `end_odom_pose` 에서 `D5_STILL` 안. 유예 시간으로 판단하지 않는다(유예 안에 옮겼다 다시 선 경우를 막음).
+- 인계 뒤 차가 움직이지 않음: MCU 정지(`stand_since_ns` — SLAM 항이 없는 정지, `real_loop.py` 1616–1620)가 인계 기록의 `stand_since_ns` 그대로 이어지고, 오도메트리가 `end_odom_rear` 에서 `D5_STILL` 안. 유예 시간으로 판단하지 않는다(유예 안에 옮겼다 다시 선 경우를 막음).
 - `reloc_key` 가 인계 때와 같고, parent 뒤로 다른 등록이 없음.
 - 어긋나면 `parent_invalid` / `parent_moved` → B 부터.
 
@@ -136,7 +136,7 @@
 ### 5.3 확인·제출·채택
 
 - 새 확인(`scope: insert`, C `register_serial`).
-- 출발 기준 = 내구 인계 기록의 `end_odom_pose` 를 지금 보정으로 지도에 옮긴 자세, 허용 `D5_STILL`(4.4) — 네 관문 모두 그 기록을 다시 읽는다(4.5).
+- 출발 기준 = 내구 인계 기록의 `end_odom_rear` 를 지금 보정으로 지도에 옮긴 자세, 허용 `D5_STILL`(4.4) — 네 관문 모두 그 기록을 다시 읽는다(4.5).
 - 제출은 기존 known-pallet 미션. 계획기는 지금 자리(렌즈 0.8 m)에서 접근 끝까지를 계획한다. 접근 끝(포크 끝 앞 0.10 m, 렌즈 약 0.45 m)까지 남은 거리가 정렬 직선(0.8 m)보다 짧으므로 **C 미션은 대개 후진(사례 C: 물러섰다 진입)을 포함한다** — 정렬 직선이 C 의 횡 보정(≤ 탐색 창)을 흡수하는 자리다. 그래서 C 는 `C_reverse` 승인이 사실상 필요하다(6 절).
 - **SLAM hold 거리(독립 검토 P1-1).** 미션의 hold 는 접근 단계 시작에서 잡혀 인출까지 가고, 후진을 포함한 누적 이동이 `HOLD_MAX_M`(1.5 m, `real_autonomy.py` 582; `slam_pose.py` 318–327)를 넘으면 위치를 쓰지 않는다. 렌즈 0.8 m 자리에서 0.8 m 정렬 직선이면 후진 0.45 + 전진 0.80 + 포크 앞 0.10 + 삽입 0.18 = 1.53 m 로 삽입 끝 전에 넘는다. 그래서 C 정렬 직선은 `c_alignment_straight_m`(잠정 0.50 m — 후진 0.15 + 0.50 + 0.10 + 0.18 = 0.93 m)로 따로 두고, B·C 모두 채택 전에 **계획 경로의 hold 시작부터 삽입 끝(B 는 접근 끝)까지 누적 길이(후진 포함) + `hold_margin_m`(잠정 0.20 m) ≤ `HOLD_MAX_M`** 이 아니면 `hold_budget` 으로 거부한다. ⑧ 의 C5 승인 증거에도 같은 누적 길이를 넣는다.
 - 오차 예산: C 등록 때와 채택 전에 P5b 의 `fork_trial`(`tools/bundled_pallet_model.py`)을 부른다(A 의 배치 허용 항과 따로). 인식 등록본에서는 배치 항 자리에 인식 오차를 넣는다: `place_along_m = recognition_c.along_m + registration_drift.along_m`, `place_yaw_deg = recognition_c.yaw + registration_drift.yaw`(도), 그리고 함수가 돌려준 `place_lateral_tol_m` 이 `recognition_c.lateral_m + registration_drift.lateral_m` 이상이어야 한다. `longitudinal.feasible`·`budget.feasible` 이 참이 아니거나(`None` 포함) 횡이 모자라면 `d7_budget` 거부(Codex 3 회차 P1).
