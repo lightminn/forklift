@@ -69,6 +69,7 @@ class LiftPlan:
     pick_command_m: float
     drop_command_m: float
     carry_command_m: float
+    carry_joint_m: float  # the loaded equilibrium joint height under carry_command_m (command - loaded sag)
     sag_empty_m: float
     sag_loaded_m: float
     rise_pick_m: float
@@ -117,7 +118,7 @@ def plan_lift(
     if pick_m == 0.0 and drop_m == 0.0:
         rise0 = float(base_carry_m) - sm - lift_to_ceiling
         return LiftPlan(pick_m=0.0, drop_m=0.0, floor=True, pick_command_m=0.0, drop_command_m=0.0,
-                        carry_command_m=float(base_carry_m), sag_empty_m=s0, sag_loaded_m=sm,
+                        carry_command_m=float(base_carry_m), carry_joint_m=float(base_carry_m) - sm, sag_empty_m=s0, sag_loaded_m=sm,
                         rise_pick_m=rise0, rise_drop_m=rise0)
     pick_cmd = pick_m + s0 if pick_m > 0.0 else 0.0
     drop_cmd = drop_m + s0 if drop_m > 0.0 else 0.0
@@ -136,5 +137,5 @@ def plan_lift(
                 "surface": name, "surface_m": s, "rise_m": rises[name], "max_surface_m": max_surface,
                 "load_kg": float(load_kg)})
     return LiftPlan(pick_m=pick_m, drop_m=drop_m, floor=False, pick_command_m=pick_cmd, drop_command_m=drop_cmd,
-                    carry_command_m=carry, sag_empty_m=s0, sag_loaded_m=sm,
+                    carry_command_m=carry, carry_joint_m=carry - sm, sag_empty_m=s0, sag_loaded_m=sm,
                     rise_pick_m=rises["pick"], rise_drop_m=rises["drop"])

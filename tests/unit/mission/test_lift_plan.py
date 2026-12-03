@@ -58,6 +58,9 @@ def test_floor_to_rack_lifts_once_to_what_the_drop_needs():
     need = 0.14 + (0.100 - 0.0525) + sag_m(EPAL6_KG, SIM_SAG) + 0.065
     assert p.carry_command_m == pytest.approx(need)
     assert p.pick_command_m == 0.0
+    # the command and the loaded joint height it settles at are different numbers (EPAL 6: 0.268515 / 0.252500)
+    assert p.carry_command_m == pytest.approx(0.268515, abs=1e-6)
+    assert p.carry_joint_m == pytest.approx(0.252500, abs=1e-6)
 
 
 def test_raised_to_floor_carries_pick_plus_the_base_height_capped_by_the_stroke():
