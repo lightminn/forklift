@@ -371,6 +371,13 @@
 - ⑥ stamp 는 모두 호스트 `CLOCK_MONOTONIC`(조사 행 `host_ns`, 브리지 `stamp_ns`, `/clock`).
 - ⑦ `zone` = 보고서 `site_survey/1` 의 `[x_min, x_max, y_min, y_max]`(현장 좌표, 후륜축 시작 원점), S10-A `bounds` 와 같아야 한다(`bounds_mismatch`). 구역 확장 = 새 현장 기록 → 새 조사 → 빌드 → 등록. 팔레트·하역 칸만 구역 안에서 바뀌면 S10-A 만 다시 써서 재등록. **`recognition_range` 는 ⑧ 이 현장 목록에 두고, 그 범위의 모든 허용 자세에 대한 B 관측점·C 정지점·삽입 종점이 `zone` 안인지 ⑧ 이 검사한다**(밖이면 현장 목록 저장 거부, '구역 확장 = 새 조사'로 안내).
 
+**PR-C3 등록 흐름 인터페이스(실차-지도 안 v1, main a5bd6ed9 기준, 2026-12-04 합의).** 위 ③·④ 를 이것으로 바꾼다.
+- 운영 등록부는 저장소 밖 `$SLAM_BUNDLE_ROOT/site_registry.yaml`(잠금 `.lock`)이고 실차 행만 둔다. 시뮬 행·재생 게이트는 저장소의 `config/slam_map_bundles.yaml` 그대로. 순서판 설정(`station.yaml`)의 등록부 경로가 이것이고, 등록 도구와 `real_autonomy --client real` 모두 `--registry` 로 받는다.
+- 빌드 `tools/real_survey_build.py all <조사 폴더> --site-layout <yaml>`(보고서 `site_survey_b<k>.json`, 묶음 `<이름>_s<n>b<k>/`), 등록 `tools/real_survey_register.py <조사 폴더> --build <k> --site-layout <yaml> --registry <등록부>`(S10-A `s10a_b<k>_r<j>.yaml`, `register_b<k>_r<j>.json`, 레이아웃만 바꾼 재등록은 j+1, 파일은 덮지 않음).
+- 종료 코드(빌드·등록 공통): 0 성공, 1 판정 실패 → 처음부터 다시 조사, 2 입력 거부 → 입력을 고쳐 재실행, 3 환경 실패, 5 보충 필요(빌드만) → 보충 주행 뒤 재빌드, 6 등록 거부(등록만, 운영 등록부는 그대로), 신호 128+n. 순서판은 코드별 안내와 마지막 줄 한 줄 JSON 의 `reason` 을 보인다.
+- 순서판은 `$SLAM_BUNDLE_ROOT/current_site.json`(등록 성공 뒤 등록 도구가 같은 폴더 임시 파일 → fsync → 이름 바꾸기 → 폴더 fsync 로 갱신; `site_record`·`bundle_root`·`registry`·`s10a`·`map_id` 와 S10-A·현장 기록의 sha256)만 읽고, 자율 시작 때 그 해시와 등록부 행(`lookup`)을 다시 대조해 다르면 `current_site_stale` 로 거부한다. 열린 복구 기록(3.8)의 `map_id` 가 `current_site.json` 과 다르면 자율 시작을 거부하고 현장 복구로 보낸다(등록은 그대로 성공할 수 있음). ⑧ 현장 목록은 `map_id` 와 S10-A sha256 에 묶이고 재등록(j+1)으로 S10-A 가 바뀌면 다시 저장해야 한다.
+- 운영 등록은 C3c(지우기·사람 의심·보충) 뒤에 열린다. R1 리허설은 합성 조사 기록으로 하되, 지우기 칸은 시험 전용 고정물(`tests/` 아래)이 채우고 운영 코드에 우회 인자를 두지 않는다.
+
 ### 3.12 시연 팔레트 — 동봉 팔레트가 주 대상 (총괄 2026-12-03, 사용자 전제)
 
 실제 시연 팔레트는 지게차에 동봉된 **검은색 작은 팔레트**다. EPAL 6·T11 이 아니다. R1·R2 의 인식 경로와 하드웨어 날 절차의 주 대상을 이 팔레트로 둔다.
