@@ -562,17 +562,18 @@ def test_a_slow_steady_descent_is_no_slowing_and_a_dithering_rest_is():
 
 
 def test_a_short_approach_measures_what_it_reached():
-    # Codex soft r2 P2-2, r3: from about one turn up the lift reaches about 1.56 rev/s before the floor (the asked is
-    # 2). The free descent is that measured speed, never the asked one: a floor creeping on at 0.3 rev/s (19 % of it)
-    # is a bottom; one creeping at 0.35 rev/s (22 %) is not -- the known limit (start two turns or more up). From half
-    # a turn up no two free blocks are seen: the standing rule, which a creeping floor never meets
+    # Codex soft r2 P2-2, r3: from half a turn up the lift reaches about 1.2 rev/s before the floor (the asked is 2).
+    # The free descent is that measured speed, never the asked one: a floor creeping on at 0.1 rev/s (8 % of it) is a
+    # bottom; one creeping at 0.3 rev/s (25 %) is not -- the known limit (start two turns or more up). From about one
+    # turn up it reaches about 1.56 rev/s and the 0.3 rev/s creep is found
+    h, _, pos = run(start=2048, creep_rps=0.1, seconds=8.0)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and s["bottom_rule"] == "slowed" and s["free_rps"] < 1.3, s
+    h, _, _ = run(start=2048, creep_rps=0.3, seconds=8.0)
+    assert h.summary()["outcome"] == "bottom_not_found"
     h, _, pos = run(start=4000, creep_rps=0.3, seconds=8.0)
     s = h.summary(rest_count=int(round(pos)))
-    assert s["outcome"] == "homed" and s["bottom_rule"] == "slowed" and s["free_rps"] < 1.6, s
-    h, _, _ = run(start=4000, creep_rps=0.35, seconds=8.0)
-    assert h.summary()["outcome"] == "bottom_not_found"
-    h, _, _ = run(start=2048, creep_rps=0.1, seconds=8.0)
-    assert h.summary()["outcome"] == "bottom_not_found" and h.summary()["free_rps"] is None
+    assert s["outcome"] == "homed" and s["free_rps"] < 1.6, s
 
 
 def test_from_two_turns_up_a_fast_creep_is_found():
@@ -806,13 +807,39 @@ def test_a_spike_up_in_the_back_off_does_not_end_it(monkeypatch):
     assert abs((sg(round(pos)) - sg(h.bottom_count)) - clean) <= 100, (clean, h.summary())
 
 
-def test_a_lift_that_settles_under_its_start_overshoot_takes_the_settled_speed():
-    # Codex soft r8 P2-2: still_s 0.1, kp 0.01, ki 0, cap 0.00975, 200 rev/s per duty: the start overshoots to about
-    # 1.56 rev/s and settles at about 1.33; a hand holding it to 0.29 rev/s (22 % of what it settled at) is no bottom
-    # -- the free descent is the fastest of the latest free blocks, not the overshoot
-    h, _, _ = run(start=10_000_000, hand=(3.0, 0.145), seconds=6.0, k=200.0, still_s=0.1, kp=0.01, ki=0.0, cap=0.00975)
+@pytest.mark.parametrize("share, bottom", [(0.2, True), (0.25, False)])
+def test_a_start_overshoot_under_the_asked_speed_moves_the_hand_line(share, bottom):
+    # Codex soft r8 P2-2, the written-down limit: still_s 0.1, kp 0.01, ki 0, cap 0.00975, 200 rev/s per duty -- the
+    # start overshoots to about 1.56 rev/s and settles at about 1.33; the free descent is the overshoot, so a hand
+    # holding the lift to 20 % of its settled speed (17 % of the overshoot) reads as the bottom, one at 25 % does not
+    h, _, _ = run(start=10_000_000, hand=(3.0, share * 1.333 / 2.0), seconds=6.0, k=200.0, still_s=0.1, kp=0.01,
+                  ki=0.0, cap=0.00975)
     s = h.summary()
-    assert not s["bottom_found"] and s["free_rps"] < 1.4, s
+    assert 1.5 < s["free_rps"] < 1.6 and s["bottom_found"] is bottom, s
+
+
+def test_a_slow_block_before_the_reference_does_not_hide_it():
+    # Codex soft r10 P2-2: 2.0 rev/s for a block, 1.1 for one, back to 2.0 for 1.8 s, then 0.3 rev/s with 0.5 A: the
+    # bottom (the free descent is the fastest block, nothing freezes it)
+    h = bh.HomeController(bh.HomeSettings())
+    rows = ramp_rows(0.0, 100_000, 0.3, 2.0)
+    for rps, secs, amps in ((1.1, 0.3, 0.2), (2.0, 1.8, 0.2), (0.3, 1.0, 0.5)):
+        rows += ramp_rows(rows[-1][0], rows[-1][1], secs, rps, amps=amps)
+    samples(h, rows)
+    s = h.summary()
+    assert h.bottom_count is not None and s["bottom_rule"] == "slowed" and s["free_rps"] > 1.9, s
+
+
+def test_a_gradual_slowing_keeps_the_free_descent():
+    # Codex soft r10 P2-3: from 2.0 rev/s, slowing steadily to 0.3 rev/s over about 6 s with 0.5 A: the free
+    # descent stays 2.0 and the slowing is judged once under 20 % of it
+    h = bh.HomeController(bh.HomeSettings())
+    rows = ramp_rows(0.0, 100_000, 1.0, 2.0)
+    for k in range(60):
+        rows += ramp_rows(rows[-1][0], rows[-1][1], 0.1, 2.0 - 1.7 * (k + 1) / 60, amps=0.5)
+    samples(h, rows)
+    s = h.summary()
+    assert h.bottom_count is not None and s["bottom_rule"] == "slowed" and s["free_rps"] > 1.9, s
 
 
 @pytest.mark.parametrize("from_counts", [600, 1800])
@@ -838,6 +865,30 @@ def test_a_count_the_screen_keeps_refusing_is_no_feedback(monkeypatch, from_coun
     s = h.summary(rest_count=int(round(pos)))
     assert h.stale_at is not None and h.stale_at <= 20, (h.n, h.stale_at)
     assert s["origin_count"] is None and h.continuity_lost, s
+    assert sg(round(pos)) - sg(h.bottom_count) < 3200, (sg(round(pos)) - sg(h.bottom_count), s)
+
+
+def test_gaps_between_refused_pairs_do_not_keep_the_back_off_going(monkeypatch):
+    # Codex soft r10 P2-1: past 600 counts of the back-off, pairs 60 ms apart (each a gap) and 140 counts off either
+    # way: the screen accepts none, and only an accepted sample resets its clock -- the back-off ramps down, no origin
+    class Gappy(bh.HomeController):
+        n = 0
+        last_t = None
+
+        def sample(self, t_us, count, current_a, rx_s=None, raw_zero=False, limited=False):
+            if (count is not None and self.phase in ("backoff", "stop") and self.bottom_count is not None
+                    and (self.n or bsp.counts_diff(count, self.bottom_count) >= 600)):
+                if self.last_t is not None and t_us - self.last_t < 60_000:
+                    return  # the pair is lost: one in six arrives
+                self.last_t = t_us
+                self.n += 1
+                count = (count + (140 if self.n % 2 else -140)) & 0xFFFFFFFF
+            super().sample(t_us, count, current_a, rx_s=rx_s, raw_zero=raw_zero, limited=limited)
+
+    monkeypatch.setattr(bh, "HomeController", Gappy)
+    h, _, pos = run(start=8192, seconds=4.0)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["origin_count"] is None and h.continuity_lost and h.phase == "stop", s
     assert sg(round(pos)) - sg(h.bottom_count) < 3200, (sg(round(pos)) - sg(h.bottom_count), s)
 
 
