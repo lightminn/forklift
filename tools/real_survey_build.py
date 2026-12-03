@@ -672,8 +672,10 @@ L4_BRIDGE_SCRIPT = (
     "-p output_dir:=/out\n")
 
 
-def _bridge_command_is_the_runner_s(cmd) -> bool:
-    return list(cmd or []) == ["bash", "-c", L4_BRIDGE_SCRIPT]
+def _bridge_command_is_the_runner_s(config: dict) -> bool:
+    """The container ran ``bash -c L4_BRIDGE_SCRIPT`` with no entrypoint of the image's in front of it (Codex C3a round
+    10 P1: an entrypoint could load another overlay; the runner starts it with ``--entrypoint ""``)."""
+    return list(config.get("Cmd") or []) == ["bash", "-c", L4_BRIDGE_SCRIPT] and not config.get("Entrypoint")
 
 
 L4_GRAPH = "/bundle/map"  # slam_map.MapBundle.graph_prefix of the bundle mounted at /bundle
@@ -700,7 +702,7 @@ def _container_bound(l4: dict, container, inputs: dict, start_pose) -> bool:
             and l4.get("bundle") is not None and mounts.get("/bundle") == str(Path(l4["bundle"]).resolve())
             and l4.get("socket") == str(build / "l4_sock" / "slam.sock")
             and mounts.get("/run/slam") == str(build / "l4_sock") and mounts.get("/out") == str(build / "l4_bridge")
-            and _bridge_command_is_the_runner_s((container.get("Config") or {}).get("Cmd"))
+            and _bridge_command_is_the_runner_s(container.get("Config") or {})
             and _bridge_read(build / "l4_bridge", Path(params), start_pose))
 
 

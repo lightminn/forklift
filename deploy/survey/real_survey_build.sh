@@ -129,9 +129,9 @@ mkdir "$BUILD/l4_sock" "$BUILD/l4_bridge" || stop 3 "cannot_make l4"
 # the container's label and its docker inspect bind the L4 verdict to this bridge's image, parameters and bundle
 L4TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 # the bridge command is the tool's, byte for byte (the report compares the container's command with it)
-L4SCRIPT=$("${TOOL[@]}" l4-script; printf x) || stop 3 "l4_script_unreadable"
+L4SCRIPT=$("${TOOL[@]}" l4-script && printf x) || stop 3 "l4_script_unreadable"
 L4SCRIPT=${L4SCRIPT%x}
-docker run -d --name "$L4N" --label "forklift.l4_token=$L4TOKEN" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
+docker run -d --name "$L4N" --label "forklift.l4_token=$L4TOKEN" --entrypoint "" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
   -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e LASER="[${LASER//,/, }]" \
   -v "$ROOT:/workspace:ro" -v "$FINAL:/bundle:ro" -v "$PARAMS:/params/slam.yaml:ro" \
   -v "$BUILD/l4_sock:/run/slam" -v "$BUILD/l4_bridge:/out" \

@@ -1256,9 +1256,15 @@ def test_the_runner_starts_the_l4_bridge_with_the_command_the_report_checks(tmp_
     import subprocess
 
     src = (REPO / "deploy/survey/real_survey_build.sh").read_text()
-    assert '"$IMAGE_ID" bash -c "$L4SCRIPT"' in src
-    got = subprocess.run(["bash", "-c", 'L4SCRIPT=$("$@"; printf x); L4SCRIPT=${L4SCRIPT%x}; printf %s "$L4SCRIPT"',
-                          "_", sys.executable, str(REPO / "tools/real_survey_build.py"), "l4-script"],
-                         capture_output=True, text=True, check=True).stdout
-    assert got == rsb.L4_BRIDGE_SCRIPT and rsb._bridge_command_is_the_runner_s(["bash", "-c", got])
-    assert not rsb._bridge_command_is_the_runner_s(["bash", "-c", got + "# -p output_dir:=/out\n"])
+    assert '"$IMAGE_ID" bash -c "$L4SCRIPT"' in src and '--entrypoint ""' in src
+    capture = 'L4SCRIPT=$("$@" && printf x) || exit 3; L4SCRIPT=${L4SCRIPT%x}; printf %s "$L4SCRIPT"'
+    assert 'L4SCRIPT=$("${TOOL[@]}" l4-script && printf x) || stop 3' in src
+    got = subprocess.run(["bash", "-c", capture, "_", sys.executable, str(REPO / "tools/real_survey_build.py"),
+                          "l4-script"], capture_output=True, text=True, check=True).stdout
+    ok = {"Cmd": ["bash", "-c", got], "Entrypoint": None}
+    assert got == rsb.L4_BRIDGE_SCRIPT and rsb._bridge_command_is_the_runner_s(ok)
+    assert not rsb._bridge_command_is_the_runner_s({**ok, "Cmd": ["bash", "-c", got + "# -p output_dir:=/out\n"]})
+    # Codex C3a round 10: an image entrypoint in front of the command; a tool that fails is not an empty script
+    assert not rsb._bridge_command_is_the_runner_s({**ok, "Entrypoint": ["/ros_entrypoint.sh"]})
+    failed = subprocess.run(["bash", "-c", capture, "_", "false"], capture_output=True, text=True, check=False)
+    assert failed.returncode == 3 and failed.stdout == ""
