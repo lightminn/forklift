@@ -45,8 +45,14 @@ class StandWindow:
         self._last = None
         self._reset()
 
-    def update(self, s: StandSample) -> bool:
+    def update(self, s: StandSample, now_s: float | None = None) -> bool:
+        """One control tick's sample. ``now_s`` (the control time on the samples' clock): a sample older than
+        ``max_gap_s`` then empties the window -- a repeated last sample is not evidence of standing."""
         last = self._last
+        if now_s is not None and not float(now_s) - s.stamp_s <= self.max_gap_s:
+            self._reset()
+            self._last = s
+            return False
         if last is not None and s.stamp_s <= last.stamp_s:
             if not s.wheels_zero or s.generation != last.generation:
                 self._reset()  # not a new sample, but the wheels were commanded or the odometry restarted

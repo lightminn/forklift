@@ -88,6 +88,14 @@ def test_a_repeated_stamp_still_carries_a_wheel_output_or_a_generation_change():
     assert not win.update(sample(t, gen=1))  # same time, a new odometry generation
 
 
+def test_a_sample_older_than_the_gap_at_the_control_time_empties_the_window():
+    win = StandWindow()
+    t, _ = feed(win, 0.0, 0.3)
+    assert win.open
+    assert win.update(sample(t), now_s=t + 0.04)  # the same sample, still within the gap: no change
+    assert not win.update(sample(t), now_s=t + 0.06)  # older than 50 ms at this control time
+
+
 @pytest.mark.parametrize("hz", [50, 100, 120])
 def test_it_opens_at_the_usual_odometry_rates(hz):
     win = StandWindow()

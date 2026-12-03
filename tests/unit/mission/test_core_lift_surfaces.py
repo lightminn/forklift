@@ -132,7 +132,9 @@ def test_a_raised_lift_that_did_not_raise_the_pallet_ends_holding_the_forks():
         ramp(core, ms, 10.0, 6.0)
     end = state["raised_end"]
     assert end["cause"] == "pallet_not_lifted"
-    assert end["hold_command_m"] == pytest.approx(plan.carry_joint_m + plan.sag_loaded_m)
+    # the blades at the carry height but the pallet's ceiling 0.0475 m above its bottom is not on them: what the forks
+    # hold is not known, so no hold target -- the runner's end boundary stops the simulation where it is
+    assert end["load"] == "unknown" and end["hold_command_m"] is None
     assert ms.phase == "lift"  # no recover_lower: the forks stay in the pocket at their height
 
 
@@ -141,7 +143,7 @@ def test_a_raised_lift_that_never_reaches_its_target_times_out_holding():
     core, ms, state, _, truth = make("lift", plan=plan)
     ms.lift_command = plan.carry_command_m
     truth["lift"] = plan.carry_joint_m - 0.02  # stuck 20 mm short
-    truth["pallet_z"] = plan.pick_m + 0.065
+    truth["pallet_z"] = truth["lift"] - plan.contact_offset_m  # riding on the blades, off its support
     timing = stage_timing(plan.carry_command_m - plan.pick_command_m, RATE)
     with pytest.raises(RuntimeError, match="recovery_required:lift_timeout"):
         ramp(core, ms, 10.0, timing.verdict_limit_s + 0.1)
@@ -549,9 +551,10 @@ def paused(core):
 
 @pytest.mark.parametrize("phase, lift, pallet_dz, sag", [
     ("raise_pick", 0.10, -0.14, "sag_empty_m"),
-    ("lift", 0.20, 0.03, "sag_loaded_m"),  # the pallet off its support, the blades at the ceiling: loaded
+    ("lift", 0.20, 0.0125, "sag_loaded_m"),  # off its support, its pocket ceiling on the blade tops: loaded
     ("lift", 0.16, 0.0, "sag_empty_m"),  # the pallet on its support, the blades below the ceiling: empty
-    ("lower", 0.20, 0.03, "sag_loaded_m"),
+    ("lower", 0.20, 0.0125, "sag_loaded_m"),
+    ("lower", 0.19, 0.04, None),  # off its support but not on the blades (caught): not known
     ("lift", 0.19, 0.0, None),  # on its support with the blades at the ceiling: a transfer -- the measurement alone
 ])
 def test_a_stop_in_a_raised_stage_holds_the_measured_height_plus_the_sag_it_carries(phase, lift, pallet_dz, sag):
@@ -689,3 +692,98 @@ def test_floor_to_rack_lifts_straight_to_the_carry_height_and_keeps_it_through_t
         for _ in range(20):
             core.lift_and_timers(100.5, 0.5)
         assert ms.lift_command == pytest.approx(plan.carry_command_m)
+
+
+@pytest.mark.parametrize("phase", ["extract", "transport"])
+def test_a_carried_pallet_not_on_the_blades_is_an_unknown_load(phase):
+    plan = raised()
+    core, ms, state, _, truth = make(phase, plan=plan)
+    truth.update(lift=plan.carry_joint_m, pallet_z=plan.carry_joint_m - plan.contact_offset_m)
+    assert core._raised_load(plan, truth["lift"]) == "loaded"
+    truth["pallet_z"] = 0.0  # dropped
+    assert core._raised_load(plan, truth["lift"]) == "unknown"
+
+
+def test_an_invalid_lift_reading_is_never_a_position_target():
+    plan = raised()
+    core, ms, state, _, truth = make("raise_pick", plan=plan)
+    ms.lift_command = 0.05
+    truth["lift"] = float("nan")
+    with pytest.raises(RuntimeError, match="recovery_required:lift_reading_invalid"):
+        paused(core)
+    assert ms.lift_command == 0.05 and state["raised_end"]["hold_command_m"] is None
+    core, ms, state, _, truth = make("raise_pick", plan=plan)
+    t = 10.0
+    for _ in range(60):
+        t += 0.01
+        stand_tick(core, ms, truth, plan, t)
+    held = ms.lift_command
+    truth.update(lift=float("nan"), wheels_zero=False)
+    with pytest.raises(RuntimeError, match="recovery_required:lift_reading_invalid"):
+        stand_tick(core, ms, truth, plan, t + 0.01, follow=False)
+    assert ms.lift_command == held
+
+
+def test_a_repeated_last_sample_closes_the_window_once_it_is_older_than_the_gap():
+    plan = raised()
+    core, ms, state, log, truth = make("raise_pick", plan=plan)
+    t = 10.0
+    for _ in range(40):
+        t += 0.01
+        stand_tick(core, ms, truth, plan, t)
+    assert state["raise_pick"]["open"]
+    frozen = t
+    core.hooks.stand_sample = lambda now: StandSample(stamp_s=frozen, speed_mps=0.0, yaw_rate_radps=0.0,
+                                                      wheels_zero=True, pose=(0.0, 0.0, 0.0))
+    for _ in range(10):
+        t += 0.01
+        stand_tick(core, ms, truth, plan, t)
+    assert not state["raise_pick"]["open"]  # the odometry stopped: no longer evidence of standing
+
+
+def test_the_window_opening_needs_the_yaw_allowance_too():
+    plan = raised()
+    need = 0.05 + 0.005 + 0.25 * math.sin(math.radians(0.3))
+    core, ms, _, _, truth = make("raise_pick", plan=plan, truth={"tips_out": 0.0555})
+    with pytest.raises(RuntimeError, match="recovery_required:tips_inside_face"):
+        t = 10.0
+        while t < 12.0:
+            t += 0.01
+            stand_tick(core, ms, truth, plan, t)
+    core, ms, state, _, truth = make("raise_pick", plan=plan, truth={"tips_out": need + 0.0001})
+    t = 10.0
+    for _ in range(40):
+        t += 0.01
+        stand_tick(core, ms, truth, plan, t)
+    assert state["raise_pick"]["open"]
+
+
+def test_the_withdraw_permissions_0_2_s_restarts_when_the_arrival_breaks():
+    plan = raised()
+    core, ms, state, _, truth = seated_lower(plan, pocket_clear=0.004)
+    start = stage_timing(plan.carry_command_m - plan.drop_command_m, RATE).verdict_start_s
+    truth["pocket_clear"] = 0.001
+    t = ramp(core, ms, 10.0, start + 0.3)
+    truth["pocket_clear"] = 0.004
+    t = ramp(core, ms, t, 0.07)
+    assert ms.phase == "lower"
+    truth["lift"] = plan.drop_m + 0.003  # the arrival breaks
+    t = ramp(core, ms, t, 0.05)
+    truth["lift"] = plan.drop_m
+    t = ramp(core, ms, t, 0.15)
+    assert ms.phase == "lower"  # 0.2 s of the arrival is needed again first, and the clearance counts from there
+    ramp(core, ms, t, 0.5)
+    assert ms.phase == "withdraw"
+
+
+def test_a_lift_rising_again_after_the_settle_is_down_ends_the_job():
+    core, ms, state, truth, plan = settle_core(slam=True)
+    t = 10.0
+    while core.slam["pending_release"] is None and t < 30.0:
+        t += 0.01
+        settle_tick(core, ms, truth, plan, t)
+    truth["lift"] = 0.004
+    core.slam["pending_release"] = None
+    with pytest.raises(RuntimeError, match="recovery_required:settle_lift_rose"):
+        settle_tick(core, ms, truth, plan, t + 0.01, follow=False)
+    assert ms.phase == "settle"
