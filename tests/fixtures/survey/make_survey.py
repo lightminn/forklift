@@ -133,13 +133,15 @@ def _frames(firsts, *, span_s: float = 0.098, arrive_s: float = 0.010, ranges_of
 
 def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: bool = False, scan_hz: float = 10.0,
                  delay_bound_s: float = 0.004, after_end: bool = True, state_edit=None, header=None,
-                 scan_lead_s: float = -0.02, room=None, beams: int = 16, mount=(0.1, 0.0, 0.0)) -> dict:
+                 scan_lead_s: float = -0.02, room=None, beams: int = 16, mount=(0.1, 0.0, 0.0),
+                 footer=None, ok_marker: bool = False) -> dict:
     """``buttons``: over ``BUTTONS`` (seconds from the first STATE; ``None`` removes one); a supplement has no marks.
     ``state_edit(k, t_s, row)``: TEST ONLY, change a STATE row (an encoder cut, another boot). ``after_end``: the
     STATEs after the end button run until one is measured after it (``host - delay > button``). ``scan_lead_s``: the
     scans start this long before the start button (the bridge's receiver records from its own start). ``room``: the
     scans are ``beams`` ranges into it (``ROOM``) from the laser at ``mount`` (rear-axle frame, ``lidar_test.yaml``'s)
-    on the drive's rear axle at the first beam -- the drive along x from the room's origin; 16 at 2 m otherwise."""
+    on the drive's rear axle at the first beam -- the drive along x from the room's origin; 16 at 2 m otherwise.
+    ``footer``: over the clean footer; ``ok_marker``: the record's ``.ok`` (its sha256), as a clean close writes it."""
     v = vehicle()
     b = {**BUTTONS, **(buttons or {})}
     if supplement:
@@ -193,8 +195,13 @@ def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: 
             "host_boot_id": "boot-1", "survey": survey, **(header or {})}
     rows = [head] + [r for _, _, r in timed]
     rows.append({"t": "footer", "ended": True, "end_ns": end_ns, "scans": len(firsts), "marks": 0, "dropped": 0,
-                 "write_errors": 0, "scan_rx_error": None, "after_end_states": 1, "measured_after_end": after_end})
+                 "write_errors": 0, "scan_rx_error": None, "after_end_states": 1, "measured_after_end": after_end,
+                 **(footer or {})})
     Path(path).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    if ok_marker:
+        import hashlib
+
+        Path(str(path) + ".ok").write_text(hashlib.sha256(Path(path).read_bytes()).hexdigest() + "\n")
     return {"path": Path(path), "buttons": {k: t0_ns + int(s * 1e9) for k, s in b.items()}, "firsts": firsts,
             "x_at": lambda t_s: x_at(legs, t_s), "t0_ns": t0_ns}
 
@@ -210,7 +217,7 @@ def write_room_survey(folder, *, beams: int = 400) -> Path:
     mount = s.lidar_cfg.mount
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=False)
-    write_survey(folder / "survey.jsonl", scan_lead_s=1.5, room=ROOM, beams=beams,
+    write_survey(folder / "survey.jsonl", scan_lead_s=1.5, room=ROOM, beams=beams, ok_marker=True,
                  mount=(float(mount[0]), float(mount[1]), float(mount[-1])),
                  header={"lidar": {"sha256": s.lidar_sha256}, "chassis_urdf": {"sha256": s.chassis_sha256},
                          "config": {"vehicle": {"calibration_id": s.calibration_id}}})

@@ -8,13 +8,18 @@ placed on the site start (``frame: odometry_from_site_start_unfitted``) and it i
 
     real_survey_build.py laser --vehicle V --lidar L
         the bridge's ``laser_xyz_yaw`` (base_link <- laser) from the settings, as ``x,y,z,yaw``
-    real_survey_build.py drive SOCKET SURVEY_DIR OUT --vehicle V --lidar L
-        the choice (``live.survey_build.SurveyInputs``) to the bridge one scan at a time, each reply in
-        ``OUT/sends.jsonl``, the verdict in ``OUT/drive.json``; exit 0 when ok
+    real_survey_build.py check SURVEY_DIR --laser X,Y,Z,YAW --vehicle V --lidar L
+        the records closed cleanly (``.ok`` and footer) under the settings, and the bridge's laser is the settings';
+        exit 0 when so, 2 otherwise -- run before the bridge's container is started
+    real_survey_build.py drive SOCKET SURVEY_DIR OUT --laser X,Y,Z,YAW --vehicle V --lidar L
+        the same check, then the choice (``live.survey_build.SurveyInputs``) to the bridge one scan at a time, each
+        reply in ``OUT/sends.jsonl``, the verdict in ``OUT/drive.json`` (with the records' hashes and the settings it
+        was made with); exit 0 when ok
     real_survey_build.py bundle SURVEY_DIR --drive OUT --bridge DIR --container-exit FILE --readback DIR
         --slam-params YAML --image ID --vehicle V --lidar L --out BUNDLE --report REPORT
         the bundle (three files + ``manifest.json``) when the run finished clean and the read-back graph's nodes are
-        the processed scans (every forced node among them); exit 0 when the report is ok
+        the processed scans (every forced node among them) and the records and settings are still the drive's;
+        ``BUNDLE`` must not exist (a candidate is never replaced); exit 0 when the report is ok
 
 ``deploy/slurm/real_survey_build.sbatch`` runs the three in order on ws1 (the ROS image) -- on the Jetson the teleop
 bridge will start them (PR-D).
@@ -25,8 +30,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import sys
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -107,18 +114,41 @@ def _head(path: Path) -> dict:
     return head
 
 
-def settings_problems(paths, settings: Settings) -> list:
-    """``(record, settings_<what>)`` for each setting a record's header names differently from the build's."""
-    out = []
+def settings_view(settings: Settings) -> dict:
+    """What the drive and the bundle record of the settings (compared between the two)."""
+    return {"lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
+            "calibration_id": settings.calibration_id, "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw]}
+
+
+def check_records(paths, settings: Settings) -> tuple[list, list]:
+    """``(problems, records)``: ``(record, record_incomplete)`` for a record its ``.ok`` does not name or whose footer
+    is not clean (a failed sync, a dropped row: plan 2.1), ``(record, settings_<what>)`` for each setting its header
+    names differently from the build's; ``records`` the clean ones' ``{name, sha256}``."""
+    from forklift_core.live.survey_record import clean_record
+
+    problems, records = [], []
     for n, path in enumerate(paths):
-        head = _head(path)
+        clean = clean_record(path)
+        if clean is None:
+            problems.append((n, "record_incomplete"))
+            continue
+        head, _footer, digest = clean
+        records.append({"name": Path(path).name, "sha256": digest})
         got = {"lidar_file": (head.get("lidar") or {}).get("sha256"),
                "chassis_urdf": (head.get("chassis_urdf") or {}).get("sha256"),
                "vehicle_calibration": ((head.get("config") or {}).get("vehicle") or {}).get("calibration_id")}
         want = {"lidar_file": settings.lidar_sha256, "chassis_urdf": settings.chassis_sha256,
                 "vehicle_calibration": settings.calibration_id}
-        out += [(n, f"settings_{k}") for k in want if got[k] != want[k]]
-    return out
+        problems += [(n, f"settings_{k}") for k in want if got[k] != want[k]]
+    return problems, records
+
+
+def _laser_is_the_settings(laser: str, settings: Settings) -> bool:
+    try:
+        got = tuple(float(v) for v in laser.split(","))
+    except ValueError:
+        return False
+    return got == tuple(float(v) for v in settings.laser_xyz_yaw)
 
 
 def make_inputs(paths, settings: Settings, origin_rear=(0.0, 0.0, 0.0)):
@@ -130,11 +160,19 @@ def make_inputs(paths, settings: Settings, origin_rear=(0.0, 0.0, 0.0)):
                         origin_rear=origin_rear, rear_offset_m=settings.rear_offset_m)
 
 
-def drive(inputs, exchange, out: Path) -> dict:
+def _has_supplement(inputs) -> bool:
+    return len(inputs.records) > 1 or any(n > 0 for n, _ in inputs.problems)
+
+
+def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | None = None) -> dict:
     """Every scan of ``inputs.sends()`` through ``exchange`` (``SlamLinkClient.exchange``: one reply per scan, a
     ``failed`` one raised), in order, each reply a row of ``out/sends.jsonl``. Ends at the first failure. ``ok``: every
     scan answered, each expected one ``processed`` and each start-up drop ``skipped``, and no problem from the choice
-    (its read and its sends, plus ``<role>_not_processed`` for a forced node slam_toolbox did not process)."""
+    (its read and its sends, plus ``<role>_not_processed`` for a forced node slam_toolbox did not process). The main
+    record's end problems (``END_PROBLEMS``, ``end_not_processed``) block a supplement only (plan 2.2-4): without one
+    they are reported in ``end_problems`` and the drive stays ok. ``records`` (``check_records``) and ``settings`` are
+    written with the verdict, so the bundle maps what the drive sent."""
+    from forklift_core.live.survey_build import END_PROBLEMS
     from forklift_core.localization.slam_link import SlamLinkFailure
 
     out = Path(out)
@@ -168,9 +206,15 @@ def drive(inputs, exchange, out: Path) -> dict:
                                    "stamp_s": s.scan.stamp_s, "status": reply.status})
     problems = [list(p) for p in inputs.problems]
     problems += [[f["record"], f"{f['role']}_not_processed"] for f in forced if f["status"] != "processed"]
+    end_problems = []
+    if not _has_supplement(inputs):
+        end_problems = [p for p in problems if p[0] == 0 and p[1] in (*END_PROBLEMS, "end_not_processed")]
+        problems = [p for p in problems if p not in end_problems]
     result = {"ok": bool(complete and not problems and not unexpected), "complete": complete, "sent": sent,
               "replies": dict(sorted(replies.items())), "unexpected_status": unexpected, "failed": failed,
-              "problems": problems, "counts": dict(sorted(inputs.counts.items())), "forced": forced}
+              "problems": problems, "end_problems": end_problems, "counts": dict(sorted(inputs.counts.items())),
+              "forced": forced, "records": list(records or []),
+              "settings": settings_view(settings) if settings is not None else None}
     (out / "drive.json").write_text(json.dumps(result, indent=1))
     return result
 
@@ -211,9 +255,10 @@ def _finalize(drive_dir: Path, bridge: Path, container_exit: Path, readback: Pat
     return out, grid
 
 
-def _forced_nodes(nodes: dict, rows: list) -> dict:
+def _forced_nodes(nodes: dict, rows: list, *, main_end_optional: bool = False) -> dict:
     """Each forced node's scan in the read-back graph, by stamp (plan 2.2-4: a forced scan the graph does not hold
-    fails its mark), with its graph pose (base_link, the map frame) and the odometry it was sent with."""
+    fails its mark), with its graph pose (base_link, the map frame) and the odometry it was sent with. The main
+    record's end is left out of ``missing`` when it is optional (no supplement to place on it)."""
     stamps = np.asarray(nodes["stamp_s"], float)
     found, missing = {}, []
     for r in rows:
@@ -223,7 +268,8 @@ def _forced_nodes(nodes: dict, rows: list) -> dict:
             key = role if r["record"] == 0 else f"sup{r['record']}_{role}"
             hit = np.flatnonzero(np.abs(stamps - float(r["stamp_s"])) <= ssb.STAMP_TOLERANCE_S)
             if r["status"] != "processed" or len(hit) != 1:
-                missing.append(key)
+                if not (main_end_optional and key == "end"):
+                    missing.append(key)
                 continue
             i = int(hit[0])
             found[key] = {"scan_id": r["scan_id"], "stamp_s": r["stamp_s"], "node": int(nodes["unique_id"][i]),
@@ -235,66 +281,88 @@ def _forced_nodes(nodes: dict, rows: list) -> dict:
 def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: Path, readback: Path, slam_params: Path,
            image: str | None, settings: Settings, out: Path) -> dict:
     """The report; the bundle in ``out`` only when the run finished clean and its graph is whole (``finalize``, and
-    the nodes are the processed scans). The report is ok when, besides, the drive was ok and every forced node is in
-    the graph."""
-    report: dict = {"survey": str(survey), "frame": "odometry_from_site_start_unfitted"}
-    finalize, grid = _finalize(Path(drive_dir), Path(bridge_dir), Path(container_exit), Path(readback))
+    the nodes are the processed scans), the survey's records and the settings are those the drive sent with, and
+    ``out`` does not exist yet (written beside it and renamed: it appears whole or not at all). The report is ok when,
+    besides, the drive was ok and every forced node is in the graph."""
+    out, drive_dir = Path(out), Path(drive_dir)
+    report: dict = {"survey": str(survey), "frame": "odometry_from_site_start_unfitted", "out_exists": out.exists()}
+    finalize, grid = _finalize(drive_dir, Path(bridge_dir), Path(container_exit), Path(readback))
     report["finalize"] = finalize
-    drive_rep = json.loads((Path(drive_dir) / "drive.json").read_text()) if (Path(drive_dir) / "drive.json").exists() \
+    drive_rep = json.loads((drive_dir / "drive.json").read_text()) if (drive_dir / "drive.json").exists() \
         else {"ok": False}
-    report["drive"] = {k: drive_rep.get(k) for k in ("ok", "complete", "sent", "replies", "failed", "problems")}
-    rows = [json.loads(x) for x in (Path(drive_dir) / "sends.jsonl").read_text().splitlines()] \
-        if (Path(drive_dir) / "sends.jsonl").exists() else []
+    report["drive"] = {k: drive_rep.get(k)
+                       for k in ("ok", "complete", "sent", "replies", "failed", "problems", "end_problems")}
+    problems, records = check_records(survey_paths(survey), settings)
+    report["records_changed"] = bool(problems or records != drive_rep.get("records"))
+    report["settings_changed"] = settings_view(settings) != drive_rep.get("settings")
+    rows = [json.loads(x) for x in (drive_dir / "sends.jsonl").read_text().splitlines()] \
+        if (drive_dir / "sends.jsonl").exists() else []
     nodes_csv = Path(readback) / "dump" / "nodes.csv"
     nodes = ssb.read_nodes(nodes_csv) if nodes_csv.exists() else None
     report["nodes"] = ssb.nodes_check(nodes, rows) if nodes is not None else {"ok": False, "reason": "no nodes.csv"}
-    report["forced"] = _forced_nodes(nodes, rows) if nodes is not None else {"ok": False, "nodes": {}, "missing": []}
+    optional = len(drive_rep.get("records") or []) <= 1
+    report["forced"] = _forced_nodes(nodes, rows, main_end_optional=optional) if nodes is not None \
+        else {"ok": False, "nodes": {}, "missing": []}
     written = False
-    out = Path(out)
-    if finalize["ok"] and report["nodes"]["ok"]:
-        out.mkdir(parents=True, exist_ok=True)
-        for name in ("map.posegraph", "map.data"):
-            shutil.copyfile(Path(bridge_dir) / "bundle" / name, out / name)
-        np.savez_compressed(out / "grid.npz", **grid)
-        hashes = {name: ssb.sha256(out / name) for name in ssb.BUNDLE_FILES}
-        version = Path(readback) / "slam_toolbox_version.txt"
-        manifest = {
-            "format": "slam_map_bundle/1",
-            "map_id": ssb.map_id(hashes),
-            "files": hashes,
-            "frame": report["frame"],
-            "grid": {"shape": list(grid["data"].shape), "origin": grid["origin"].tolist(),
-                     "resolution_m": grid["resolution_m"], "source": "readback /map (slam_bundle_container.sh)"},
-            "graph": {k: finalize["graph"][k] for k in ("scans", "vertices", "edges")},
-            "last_processed": report["nodes"]["last_processed"],
-            "survey_stamps_s": [report["nodes"]["first_stamp_s"], report["nodes"]["last_stamp_s"]],
-            "survey": {"folder": str(survey),
-                       "records": [{"name": p.name, "sha256": ssb.sha256(p)} for p in survey_paths(survey)]},
-            "settings": {"lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
-                         "calibration_id": settings.calibration_id, "laser_xyz_yaw": list(settings.laser_xyz_yaw)},
-            "forced_nodes": report["forced"]["nodes"],
-            "slam_params_sha256": ssb.sha256(Path(slam_params)),
-            "slam_toolbox_version": version.read_text().strip() if version.exists() else None,
-            "image": image,
-        }
-        (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
-        report["map_id"] = manifest["map_id"]
-        written = True
+    if (finalize["ok"] and report["nodes"]["ok"] and not report["out_exists"] and not report["records_changed"]
+            and not report["settings_changed"]):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
+        try:
+            manifest = _write_bundle(tmp, bridge_dir=Path(bridge_dir), readback=Path(readback), grid=grid,
+                                     report=report, finalize=finalize, survey=Path(survey), records=records,
+                                     settings=settings, slam_params=Path(slam_params), image=image)
+            os.rename(tmp, out)  # an empty folder made meanwhile would be replaced; one with files refuses it
+            report["map_id"] = manifest["map_id"]
+            written = True
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     report["bundle_written"] = written
     report["ok"] = bool(written and drive_rep.get("ok") and report["forced"]["ok"])
     return report
 
 
+def _write_bundle(out: Path, *, bridge_dir: Path, readback: Path, grid: dict, report: dict, finalize: dict,
+                  survey: Path, records: list, settings: Settings, slam_params: Path, image: str | None) -> dict:
+    for name in ("map.posegraph", "map.data"):
+        shutil.copyfile(bridge_dir / "bundle" / name, out / name)
+    np.savez_compressed(out / "grid.npz", **grid)
+    hashes = {name: ssb.sha256(out / name) for name in ssb.BUNDLE_FILES}
+    version = readback / "slam_toolbox_version.txt"
+    manifest = {
+        "format": "slam_map_bundle/1",
+        "map_id": ssb.map_id(hashes),
+        "files": hashes,
+        "frame": report["frame"],
+        "grid": {"shape": list(grid["data"].shape), "origin": grid["origin"].tolist(),
+                 "resolution_m": grid["resolution_m"], "source": "readback /map (slam_bundle_container.sh)"},
+        "graph": {k: finalize["graph"][k] for k in ("scans", "vertices", "edges")},
+        "last_processed": report["nodes"]["last_processed"],
+        "survey_stamps_s": [report["nodes"]["first_stamp_s"], report["nodes"]["last_stamp_s"]],
+        "survey": {"folder": str(survey), "records": records},
+        "settings": settings_view(settings),
+        "forced_nodes": report["forced"]["nodes"],
+        "slam_params_sha256": ssb.sha256(slam_params),
+        "slam_toolbox_version": version.read_text().strip() if version.exists() else None,
+        "image": image,
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    return manifest
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("laser", "drive", "bundle"):
+    for name in ("laser", "check", "drive", "bundle"):
         p = sub.add_parser(name)
         p.add_argument("--vehicle", type=Path, default=ROOT / "config" / "real" / "vehicle.yaml")
         p.add_argument("--lidar", type=Path, default=ROOT / "config" / "real" / "lidar.yaml")
         if name == "drive":
             p.add_argument("socket")
+        if name in ("check", "drive"):
             p.add_argument("survey", type=Path)
+            p.add_argument("--laser", required=True, help="the laser_xyz_yaw the bridge was started with")
+        if name == "drive":
             p.add_argument("out", type=Path)
             p.add_argument("--wait-s", type=float, default=600.0, help="how long to wait for the bridge's socket")
         if name == "bundle":
@@ -308,18 +376,23 @@ def main(argv=None) -> int:
         print(laser_arg(settings))
         return 0
     paths = survey_paths(a.survey)
+    if a.cmd in ("check", "drive"):
+        bad, records = check_records(paths, settings)
+        if not _laser_is_the_settings(a.laser, settings):
+            bad = [*bad, (0, "laser_not_the_settings")]
+        if bad or a.cmd == "check":
+            result = {"ok": not bad, "complete": False, "sent": 0, "problems": [list(p) for p in bad],
+                      "records": records, "settings": settings_view(settings)}
+            if a.cmd == "drive":
+                a.out.mkdir(parents=True, exist_ok=True)
+                (a.out / "drive.json").write_text(json.dumps(result, indent=1))
+            print(json.dumps({k: result[k] for k in ("ok", "problems", "records")}))
+            return 2 if bad else 0
     if a.cmd == "drive":
         import time
 
         from forklift_core.localization import slam_link
 
-        bad = settings_problems(paths, settings)
-        if bad:
-            a.out.mkdir(parents=True, exist_ok=True)
-            result = {"ok": False, "complete": False, "sent": 0, "problems": [list(p) for p in bad]}
-            (a.out / "drive.json").write_text(json.dumps(result, indent=1))
-            print(json.dumps(result))
-            return 2
         inputs = make_inputs(paths, settings)
         deadline = time.monotonic() + a.wait_s
         while not Path(a.socket).exists():
@@ -328,10 +401,11 @@ def main(argv=None) -> int:
             time.sleep(1.0)
         client = slam_link.SlamLinkClient(a.socket, timeout_s=120.0)
         try:
-            result = drive(inputs, client.exchange, a.out)
+            result = drive(inputs, client.exchange, a.out, records=records, settings=settings)
         finally:
             client.close()  # the bridge ends on it and slam_toolbox writes its graph (SLAM_SERIALIZE)
-        print(json.dumps({k: result[k] for k in ("ok", "complete", "sent", "replies", "failed", "problems")}))
+        print(json.dumps({k: result[k] for k in ("ok", "complete", "sent", "replies", "failed", "problems",
+                                             "end_problems")}))
         return 0 if result["ok"] else 1
     report = bundle(survey=a.survey, drive_dir=a.drive, bridge_dir=a.bridge, container_exit=a.container_exit,
                     readback=a.readback, slam_params=a.slam_params, image=a.image, settings=settings, out=a.out)
@@ -340,8 +414,8 @@ def main(argv=None) -> int:
     return 0 if report["ok"] else 1
 
 
-__all__ = ["Settings", "bundle", "drive", "laser_arg", "load_settings", "make_inputs", "settings_problems",
-           "survey_paths"]
+__all__ = ["Settings", "bundle", "check_records", "drive", "laser_arg", "load_settings", "make_inputs",
+           "settings_view", "survey_paths"]
 
 if __name__ == "__main__":
     raise SystemExit(main())
