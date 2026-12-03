@@ -618,3 +618,12 @@ def test_os_path_ismount_only_stands_in_when_the_table_cannot_be_read(monkeypatc
     assert rc._is_mount(tmp_path, set()) is False
     assert rc._is_mount(tmp_path, None) is True
 
+
+def test_the_records_folder_is_made_and_written_at_the_same_real_path(cfg, tmp_path):
+    """Codex 5a round 9 P2: --records pending/../calibration with pending missing -- the folder is made at its real
+    path, and the record is written there too (not through the missing pending)."""
+    cfg_new = cfg._replace(records=tmp_path / "pending" / ".." / "calibration")
+    out = _camera_mount(cfg_new)
+    assert out.status == "written"
+    assert list((tmp_path / "calibration").glob("calib_camera-mount_*.json"))
+

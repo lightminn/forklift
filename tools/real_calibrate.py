@@ -165,7 +165,7 @@ def _is_mount(path: Path, points: set | None) -> bool:
     return os.path.ismount(path) if points is None else str(path) in points
 
 
-def _make_synced(folder: Path) -> None:
+def _make_synced(folder: Path) -> Path:
     """Make ``folder`` (and any missing folder above it) and sync every folder's entry into its parent -- whoever
     made them: another calibration may have made one and stopped before syncing its parent (a folder's entry is on
     disk only once its parent is synced). The records folder, every folder this call made and every folder this
@@ -174,7 +174,8 @@ def _make_synced(folder: Path) -> None:
     bind-mounted checkout, a session mount under a 0711 folder: its entry lives on the filesystem above, round 6 P2)
     and at the first folder another user owns and this call did not make (``/home``): whoever prepared those synced
     their entries; this tool does not answer for them. Every sync the walk needs must succeed or the calibration is
-    refused before anything is written (round 4 P2-2)."""
+    refused before anything is written (round 4 P2-2). Returns the real path, which the writes then use (round 9
+    P2: ``pending/../calibration`` with ``pending`` missing is made at its real path, so it must be written there)."""
     folder = Path(os.path.realpath(folder))  # the table records real paths: walk the real one (round 8 P2-1)
     made, d = set(), folder
     while not d.exists():
@@ -189,6 +190,7 @@ def _make_synced(folder: Path) -> None:
             _fsync_path(d.parent)
         except OSError as e:
             raise CalibrationRefused("records_not_durable", f"{d.parent}: {e}") from e
+    return folder
 
 
 def _r6(values) -> list:
@@ -201,9 +203,9 @@ def _provenance(command: str, sha12: str) -> dict:
 
 def _write_record(paths: Paths, command: str, body: dict, raw: dict | None) -> tuple[Path, str]:
     """The raw arrays (npz) and the record (JSON) under a new stamp; never over an existing file."""
-    _make_synced(paths.records)
+    records = _make_synced(paths.records)  # the real path: made, written and synced at one place
     stamp = time.strftime("%Y%m%dT%H%M%S") + f"_{time.time_ns() % 10**9:09d}"
-    base = paths.records / f"calib_{command}_{stamp}"
+    base = records / f"calib_{command}_{stamp}"
     doc = {"schema": SCHEMA, "command": command, "taken_wall": time.time(), **body}
     if raw:
         raw_path = base.with_name(base.name + "_raw.npz")
@@ -218,7 +220,7 @@ def _write_record(paths: Paths, command: str, body: dict, raw: dict | None) -> t
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
-    _fsync_path(paths.records)  # the evidence on disk before the configuration names it
+    _fsync_path(records)  # the evidence on disk before the configuration names it
     return path, hashlib.sha256(data).hexdigest()[:12]
 
 
