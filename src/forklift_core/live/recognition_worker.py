@@ -29,7 +29,6 @@ from forklift_core.perception import bundled_decision as bd
 
 D5_STILL_M = 0.01  # real_loop's still tolerances (the projection drift allowed, design 4.3-2)
 D5_STILL_RAD = math.radians(0.5)
-MAX_MATCH = 6  # stored candidates matched by trying every assignment
 B_STATUSES = ("candidate", "several")
 
 
@@ -63,8 +62,10 @@ def projection_drift(points_odom, corr_a, corr_b) -> tuple:
     pos = 0.0
     for p in points_odom:
         a, b = compose(corr_a, p), compose(corr_b, p)
-        pos = max(pos, math.hypot(a[0] - b[0], a[1] - b[1]))
-    return pos, abs(_wrap(float(corr_a[2]) - float(corr_b[2])))
+        d = math.hypot(a[0] - b[0], a[1] - b[1])
+        pos = max(pos, d if math.isfinite(d) else math.inf)  # max() would drop a NaN: fail closed (Codex 10a r4)
+    yaw = abs(_wrap(float(corr_a[2]) - float(corr_b[2])))
+    return pos, yaw if math.isfinite(yaw) else math.inf
 
 
 # --- records ---------------------------------------------------------------------------------------------------------
@@ -110,8 +111,9 @@ class Frozen:
         if depth is None or not float(depth) > 0:
             raise ValueError("deck_depth_m: the spec's deck depth is needed for the pallet centre's drift check")
         object.__setattr__(self, "deck_depth_m", float(depth))
-        if self.start_ref_odom is None or len(tuple(self.start_ref_odom)) != 3:
-            raise ValueError("start_ref_odom: the mission's start reference (x, y, yaw in odom) is required")
+        if (self.start_ref_odom is None or len(tuple(self.start_ref_odom)) != 3
+                or not all(math.isfinite(float(v)) for v in self.start_ref_odom)):
+            raise ValueError("start_ref_odom: the mission's start reference (finite x, y, yaw in odom) is required")
         object.__setattr__(self, "start_ref_odom", tuple(float(v) for v in self.start_ref_odom))
 
 
@@ -196,12 +198,25 @@ def same_conclusion(res: Result, dec: bd.BDecision, correction) -> bool:
     landing on one new cluster while another appears, is a change the operator must see (Codex 10a rounds 1-2)."""
     if dec.status != res.status or len(dec.clusters) != len(res.candidates):
         return False
-    n = len(res.candidates)
-    if n > MAX_MATCH:
-        return False  # never more than a handful on screen; refuse rather than guess
     near = [[_near(c.face_odom, cl, correction) for cl in dec.clusters] for c in res.candidates]
-    # any one-to-one assignment, not the first greedy one (Codex 10a round 3 P2-1)
-    return any(all(near[i][j] for i, j in enumerate(perm)) for perm in itertools.permutations(range(n)))
+    # a perfect bipartite matching (augmenting paths), not the first greedy one and not capped (Codex 10a r3-4)
+    return _perfect_matching(near)
+
+
+def _perfect_matching(near) -> bool:
+    n = len(near)
+    owner = [-1] * n  # cluster -> candidate
+
+    def augment(i, seen):
+        for j in range(n):
+            if near[i][j] and not seen[j]:
+                seen[j] = True
+                if owner[j] < 0 or augment(owner[j], seen):
+                    owner[j] = i
+                    return True
+        return False
+
+    return all(augment(i, [False] * n) for i in range(n))
 
 
 def recheck(cand: Candidate, res: Result, correction) -> str | None:

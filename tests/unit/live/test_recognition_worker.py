@@ -256,7 +256,23 @@ def test_the_match_finds_an_assignment_the_greedy_one_misses():
     assert not rw.same_conclusion(rw.Result(fz, "several", (far, b), ()), dec, (0.0, 0.0, 0.0))
 
 
-def test_a_missing_start_reference_is_refused():
+@pytest.mark.parametrize("ref", [None, (math.nan, 0.0, 0.0), (0.0, 0.0)])
+def test_a_missing_start_reference_is_refused(ref):
     fz = _frozen()
     with pytest.raises(ValueError):
-        rw.Frozen(**{**fz.__dict__, "start_ref_odom": None})
+        rw.Frozen(**{**fz.__dict__, "start_ref_odom": ref})
+
+
+def test_seven_identical_clusters_are_the_same_conclusion():
+    fz = _frozen()
+    cand = rw.compute(fz, read=_reads([_e(1.75)], [_e(1.75)], [_e(1.75)])).candidates[0]
+    x = cand.face_odom[0]
+    ys = [1.0 + 0.02 * k for k in range(-3, 4)]
+    dec = bd.BDecision("several", tuple(bd.Cluster(x, y, 0.0, 5, True) for y in ys))
+    cands = tuple(rw.Candidate(**{**cand.__dict__, "face_odom": (x, y, 0.0)}) for y in reversed(ys))
+    assert rw.same_conclusion(rw.Result(fz, "several", cands, ()), dec, (0.0, 0.0, 0.0))
+
+
+def test_a_nan_point_or_correction_counts_as_drift():
+    assert rw.projection_drift([(math.nan, 0.0, 0.0)], (0.0, 0.0, 0.0), (0.001, 0.0, 0.0))[0] == math.inf
+    assert rw.projection_drift([(1.0, 0.0, 0.0)], (0.0, 0.0, 0.0), (0.0, 0.0, math.nan))[1] == math.inf
