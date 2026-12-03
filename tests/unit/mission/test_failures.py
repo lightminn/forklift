@@ -108,6 +108,7 @@ KNOWN = {
         "obstacle_live_plan_failed in ", "planning_wait_moving", "async_plan_discarded:", "near_field_",
         "withdraw_not_certified:no_pallet_estimate", "withdraw_not_certified:", "pocket_stop in ",
         "pocket_stop in approach: pocket_first_frame", "pocket_check_missing_at_insert",
+        "surface:", "recovery_required:",  # lift height plan 3.3 / 2.5: the support evidence, a raised job's end
         "obstacle_replan_failed in ", "transport_recovery_after_docking", "stall_replan_failed:",
         "observe_replan_failed:", "obstacle_blocked in ", "obstacle_replan_limit in ", "async_near_no_fresh_depth",
         "plan_worker_dead: ",

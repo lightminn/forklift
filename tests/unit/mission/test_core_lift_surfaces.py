@@ -535,3 +535,22 @@ def test_a_floor_settle_keeps_its_entry_release_and_one_second():
     assert core.slam["pending_release"] == "settle"
     ramp(core, ms, 10.0, 1.1)
     assert ms.phase == "return_home"
+
+
+def test_the_raised_latches_are_the_missions_and_a_new_mission_starts_a_new_stand_window():
+    from forklift_core.mission.baseline import MISSION_KEYS
+
+    for key in ("raise_pick", "lift_surface", "raised_end", "raised_settle", "raised_pause", "withdraw_permit",
+                "insert_clearance"):
+        assert key in MISSION_KEYS["state"]
+    plan = raised()
+    core, ms, state, _, truth = make("raise_pick", plan=plan)
+    t = 10.0
+    for _ in range(30):
+        t += 0.01
+        stand_tick(core, ms, truth, plan, t)
+    assert state["raise_pick"]["open"]
+    state.pop("raise_pick")  # what a mission baseline restore leaves (absent at capture)
+    t += 0.01
+    core.raise_pick_wait(t)
+    assert not state["raise_pick"]["open"]  # a fresh window: the zero output is held again from here
