@@ -8,10 +8,16 @@ per-depth or per-blade model:
 - ``d_c``: the trial centres the pallet on the middle of the two blades' outer faces, the operating path on the rear
   axle's centre line; ``m_eff = m - |d_c|`` is what the operating check may use.
 - the verified depth: the depth line less the largest retreat while pushing sideways less 2 mm.
-- the binding: the fork configuration and the lift height it was taken at.
+- the binding: the fork configuration and the lift height it was taken at. A fork configuration in use that differs
+  from the trial's has the largest growth of the four blade edges towards the wall each faces taken off ``m_eff``
+  (computed from the coordinates, not the rounded fingerprint); more than 2 mm, or a top more than 1 mm higher, is
+  another configuration (``fork_changed``).
 
 ``max_reach_m`` (both blades' deepest point: target + the error along the insertion + the outermost blade corner's
 lateral distance x sin |yaw bound|) is the one function the depth line and the operating send gate both use.
+``lateral_fits`` takes the blades' lateral offset **at the pallet's front-face plane** (where the tips enter); its yaw
+term covers only the rotation over the depth inside the pallet. A pose known elsewhere (the rear axle) is carried to
+that plane first (``offset_at_face_m``). Yaws are judged below ``YAW_MAX_DEG``.
 No SDK, no ROS.
 """
 
@@ -26,6 +32,9 @@ RULER_M = 0.002          # the ruler reading taken off the smallest move and the
 TRIAL_ROT_MAX_M = 0.002  # a side's front and back moves further apart than this: the pallet turned (push again)
 RETREAT_MAX_M = 0.002    # the front face left the cross line by more than this: the depth changed (push again)
 DEPTH_LINE_EXTRA_M = 0.004  # the depth line past the maximum reach: retreat (2 mm) + reading (2 mm)
+FORK_DRIFT_MAX_M = 0.002   # a blade edge further out than in the trial by more than this: another configuration
+TOP_RISE_MAX_M = 0.001     # a blade top higher than in the trial by more than this: another configuration
+YAW_MAX_DEG = 45.0         # yaws judged below this (tan and sin monotonic; real ones are a few degrees)
 FACES = ("A", "B")
 KEYS = {"pallet_id", "depth_line_mm", "lift_height_m", "fork", "faces"}
 
@@ -39,8 +48,8 @@ class ForkTrialRefused(ValueError):
 @dataclass(frozen=True)
 class FaceTrial:
     fit: str                   # in | stuck
-    moves_m: tuple             # [left front, left back, right front, right back]
-    retreat_m: tuple           # [left, right]
+    moves_m: tuple | None      # [left front, left back, right front, right back]; None only for a stuck face
+    retreat_m: tuple | None    # [left, right]; None only for a stuck face
 
 
 @dataclass(frozen=True)
@@ -56,13 +65,14 @@ class ForkTrial:
 @dataclass(frozen=True)
 class FitResult:
     pallet_id: str
-    m_m: float
+    m_m: float | None          # None when a face was stuck before its moves were taken
     d_c_m: float
-    m_eff_m: float
-    usable_depth_m: float
+    m_eff_m: float | None
+    usable_depth_m: float | None
     depth_line_m: float
     fork_sha12: str
     not_ready: list
+    fork_growth_m: float = 0.0  # taken off m_eff: the largest edge growth of the forks in use against the trial's
 
     @property
     def ready(self) -> bool:
@@ -113,13 +123,16 @@ def parse(raw) -> ForkTrial:
             raise ForkTrialRefused(f"trial_invalid:{name}:keys")
         if f["fit"] not in ("in", "stuck"):
             raise ForkTrialRefused(f"trial_invalid:{name}:fit", repr(f["fit"]))
+        vals = {}
         for key, n in (("moves_mm", 4), ("retreat_mm", 2)):
+            if f[key] is None and f["fit"] == "stuck":  # stopped at the stuck face: nothing more taken
+                vals[key] = None
+                continue
             try:
-                _list(f[key], n, nonneg=True)
+                vals[key] = tuple(v / 1000.0 for v in _list(f[key], n, nonneg=True))
             except ValueError:
                 raise ForkTrialRefused(f"trial_invalid:{name}:{key}", repr(f[key])) from None
-        out[name] = FaceTrial(f["fit"], tuple(v / 1000.0 for v in f["moves_mm"]),
-                              tuple(v / 1000.0 for v in f["retreat_mm"]))
+        out[name] = FaceTrial(f["fit"], vals["moves_mm"], vals["retreat_mm"])
     return ForkTrial(raw["pallet_id"].strip(), depth_line, lift, ((ys[0], ws[0]), (ys[1], ws[1])), top, out)
 
 
@@ -130,6 +143,24 @@ def fork_sha12(blades, top_m: float) -> str:
     return hashlib.sha256(json.dumps(canon, sort_keys=True).encode()).hexdigest()[:12]
 
 
+def _yaw(yaw_deg: float) -> float:
+    if isinstance(yaw_deg, bool) or not isinstance(yaw_deg, (int, float)) or not math.isfinite(yaw_deg) or not abs(
+            yaw_deg) < YAW_MAX_DEG:
+        raise ValueError(f"yaw must be finite and under {YAW_MAX_DEG} deg, got {yaw_deg!r}")
+    return math.radians(abs(yaw_deg))
+
+
+def fork_growth_m(trial_blades, blades) -> float:
+    """The largest growth of the four blade edges of ``blades`` against ``trial_blades`` towards the wall each faces:
+    the left blade's +y (outer) and -y (middle leg) edges, the right blade's +y (middle leg) and -y (outer) edges. 0
+    when every edge stays or moves away from its wall."""
+    (tyl, twl), (tyr, twr) = trial_blades
+    (yl, wl), (yr, wr) = blades
+    growth = ((yl + wl / 2) - (tyl + twl / 2), (tyl - twl / 2) - (yl - wl / 2),
+              (yr + wr / 2) - (tyr + twr / 2), (tyr - twr / 2) - (yr - wr / 2))
+    return max(0.0, *growth)
+
+
 def outer_corner_m(blades) -> float:
     """The largest lateral distance of the blades' four corners from the rear axle's centre line."""
     return max(abs(y + s * w / 2) for y, w in blades for s in (-1, 1))
@@ -138,7 +169,7 @@ def outer_corner_m(blades) -> float:
 def max_reach_m(target_m: float, *, along_error_m: float, yaw_max_deg: float, blades) -> float:
     """Both blades' deepest point into the pallet: the target, the error along the insertion and the outermost
     corner swung by the yaw bound."""
-    return target_m + along_error_m + outer_corner_m(blades) * math.sin(math.radians(abs(yaw_max_deg)))
+    return target_m + along_error_m + outer_corner_m(blades) * math.sin(_yaw(yaw_max_deg))
 
 
 def depth_line_mm(reach_m: float) -> float:
@@ -151,48 +182,86 @@ def trial_centre_shift_m(blades) -> float:
     return ((yl + wl / 2) + (yr - wr / 2)) / 2
 
 
+def _opt(name: str, v, *, nonneg: bool = False) -> float | None:
+    if v is None:
+        return None
+    try:
+        return _num(v, nonneg=nonneg)
+    except ValueError:
+        raise ValueError(f"{name}: expected a finite{' non-negative' if nonneg else ''} number, got {v!r}") from None
+
+
 def judge(trial: ForkTrial, *, blades, top_m: float | None, lift_height_m: float | None, lift_tol_m: float | None,
           max_reach_m: float | None) -> FitResult:
     """The trial against the configuration in use now: ``blades`` / ``top_m`` (fork configuration; None = not
     measured, ``fork_unknown``), the operating entry ``lift_height_m`` with its tolerance (either None:
-    ``lift_height_unknown``), and the operating ``max_reach_m`` (None: ``depth_unknown``)."""
+    ``lift_height_unknown``), and the operating ``max_reach_m`` (None: ``depth_unknown``). A value given that is not a
+    finite number (or a negative tolerance or reach) is a caller error (``ValueError``), never a pass."""
+    lift_height_m = _opt("lift_height_m", lift_height_m)
+    lift_tol_m = _opt("lift_tol_m", lift_tol_m, nonneg=True)
+    max_reach_m = _opt("max_reach_m", max_reach_m, nonneg=True)
+    if top_m is not None:
+        top_m = _num(top_m, positive=True)
     not_ready = []
     for name in FACES:
         f = trial.faces[name]
-        for side, (front, back) in (("left", f.moves_m[0:2]), ("right", f.moves_m[2:4])):
-            if abs(front - back) > TRIAL_ROT_MAX_M + 1e-12:
-                not_ready.append(f"trial_rotated:{name}:{side}")
-        if max(f.retreat_m) > RETREAT_MAX_M + 1e-12:
+        if f.moves_m is not None:
+            for side, (front, back) in (("left", f.moves_m[0:2]), ("right", f.moves_m[2:4])):
+                if abs(front - back) > TRIAL_ROT_MAX_M + 1e-12:
+                    not_ready.append(f"trial_rotated:{name}:{side}")
+        if f.retreat_m is not None and max(f.retreat_m) > RETREAT_MAX_M + 1e-12:
             not_ready.append(f"trial_retreat:{name}")
         if f.fit == "stuck":
             not_ready.append(f"stuck:{name}")
-    m = min(v for f in trial.faces.values() for v in f.moves_m) - RULER_M
     d_c = trial_centre_shift_m(trial.blades)
-    m_eff = m - abs(d_c)
-    if m_eff <= 0:
-        not_ready.append("m_eff_negative")
-    usable = trial.depth_line_m - max(v for f in trial.faces.values() for v in f.retreat_m) - RULER_M
-    if max_reach_m is None:
-        not_ready.append("depth_unknown")
-    elif max_reach_m > usable + 1e-12:
-        not_ready.append("depth_short")
     sha = fork_sha12(trial.blades, trial.top_m)
+    growth = 0.0
     if blades is None or top_m is None:
         not_ready.append("fork_unknown")
-    elif sha != fork_sha12(blades, top_m):
-        not_ready.append("fork_changed")
+    else:
+        growth = fork_growth_m(trial.blades, blades)
+        if growth > FORK_DRIFT_MAX_M + 1e-12 or top_m - trial.top_m > TOP_RISE_MAX_M + 1e-12:
+            not_ready.append("fork_changed")
+    complete = all(f.moves_m is not None and f.retreat_m is not None for f in trial.faces.values())
+    m = m_eff = usable = None
+    if complete:
+        m = min(v for f in trial.faces.values() for v in f.moves_m) - RULER_M
+        m_eff = m - abs(d_c) - growth
+        if m_eff <= 0:
+            not_ready.append("m_eff_negative")
+        usable = trial.depth_line_m - max(v for f in trial.faces.values() for v in f.retreat_m) - RULER_M
+    if max_reach_m is None:
+        not_ready.append("depth_unknown")
+    elif usable is not None and max_reach_m > usable + 1e-12:
+        not_ready.append("depth_short")
     if lift_tol_m is None or lift_height_m is None:
         not_ready.append("lift_height_unknown")
     elif abs(trial.lift_height_m - lift_height_m) > lift_tol_m + 1e-12:
         not_ready.append("lift_height")
-    return FitResult(trial.pallet_id, m, d_c, m_eff, usable, trial.depth_line_m, sha, not_ready)
+    return FitResult(trial.pallet_id, m, d_c, m_eff, usable, trial.depth_line_m, sha, not_ready, growth)
+
+
+def offset_at_face_m(offset_m: float, *, yaw_deg: float, reference_to_face_m: float) -> float:
+    """A lateral offset known at a reference point (the rear axle) carried forward to the pallet's front-face plane:
+    ``offset + tan(yaw) x distance`` (signed: yaw counter-clockwise, y left)."""
+    _yaw(yaw_deg)
+    return float(offset_m) + math.tan(math.radians(yaw_deg)) * float(reference_to_face_m)
 
 
 def lateral_fits(result: FitResult, *, offset_m: float, yaw_deg: float, budget_m: float) -> bool:
-    """The operating check: |lateral offset| + tan|yaw| x the depth line + the lateral error budget <= m_eff."""
-    return (abs(offset_m) + math.tan(math.radians(abs(yaw_deg))) * result.depth_line_m + budget_m
-            <= result.m_eff_m + 1e-12)
+    """The operating check: |lateral offset at the front-face plane| + tan|yaw| x the depth line + the lateral error
+    budget <= m_eff. Anything it cannot judge -- a yaw outside the range, a value that is not finite, a negative
+    budget, a trial without m_eff -- is False, never a pass."""
+    try:
+        yaw = _yaw(yaw_deg)
+        offset, budget = _num(offset_m), _num(budget_m, nonneg=True)
+    except ValueError:
+        return False
+    if result.m_eff_m is None:
+        return False
+    return abs(offset) + math.tan(yaw) * result.depth_line_m + budget <= result.m_eff_m + 1e-12
 
 
-__all__ = ["FitResult", "ForkTrial", "ForkTrialRefused", "depth_line_mm", "fork_sha12", "judge", "lateral_fits",
-           "max_reach_m", "outer_corner_m", "parse", "trial_centre_shift_m"]
+__all__ = ["FitResult", "ForkTrial", "ForkTrialRefused", "YAW_MAX_DEG", "depth_line_mm", "fork_growth_m", "fork_sha12",
+           "judge", "lateral_fits", "max_reach_m", "offset_at_face_m", "outer_corner_m", "parse",
+           "trial_centre_shift_m"]

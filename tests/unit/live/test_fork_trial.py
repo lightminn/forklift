@@ -70,7 +70,7 @@ def test_a_malformed_trial_is_refused(change, code):
     (lambda t: t["faces"]["A"].update(moves_mm=[5.0, 7.5, 4.0, 4.5]), "trial_rotated:A:left"),
     (lambda t: t["faces"]["B"].update(retreat_mm=[2.5, 0.5]), "trial_retreat:B"),
     (lambda t: t["faces"]["B"].update(fit="stuck"), "stuck:B"),
-    (lambda t: t["fork"].update(y_m=[0.096, -0.095]), "fork_changed"),
+    (lambda t: t["fork"].update(y_m=[0.098, -0.095]), "fork_changed"),  # the inner edge 3 mm nearer the leg
     (lambda t: t.update(lift_height_m=0.020), "lift_height"),
     (lambda t: t.update(depth_line_mm=302.0), "depth_short"),  # usable 0.299 < reach 0.300
 ])
@@ -86,9 +86,16 @@ def test_without_a_lift_tolerance_the_height_is_unknown():
     assert "lift_height_unknown" in r.not_ready
 
 
-def test_a_sub_rounding_fork_difference_is_the_same_configuration():
+def test_a_small_fork_difference_is_taken_off_m_eff_edge_by_edge():
+    """The trial's forks 0.2 mm off and 0.1 mm wider: the left blade's outer edge sits 0.25 mm further out now --
+    the largest growth of the four edges towards the wall each faces -- and comes off m_eff (Codex P8a-2b r1 P1-1)."""
     t = trial(fork={"y_m": [0.0952, -0.0948], "width_m": [0.0401, 0.040], "top_m": 0.0526})
-    assert "fork_changed" not in ft.judge(ft.parse(t), **KW).not_ready
+    r = ft.judge(ft.parse(t), **KW)
+    assert "fork_changed" not in r.not_ready
+    # in use (+-0.095, 0.040) against the trial's: left outer 0.115 vs 0.11525 (in by 0.25), left inner 0.075 vs
+    # 0.07515 (out by 0.15), right inner -0.075 vs -0.0748 (in by 0.2), right outer -0.115 vs -0.1148 (out by 0.2)
+    assert r.fork_growth_m == pytest.approx(0.0002)
+    assert r.m_eff_m == pytest.approx(0.002 - abs(r.d_c_m) - 0.0002)
 
 
 def test_operating_check_uses_m_eff():
@@ -107,3 +114,98 @@ def test_without_the_fork_configuration_in_use_the_binding_is_unknown():
     for kw in ({"blades": None}, {"top_m": None}):
         r = ft.judge(ft.parse(trial()), **{**KW, **kw})
         assert "fork_unknown" in r.not_ready and "fork_changed" not in r.not_ready
+
+
+
+# --- Codex P8a-2b round 1 -------------------------------------------------------------------------------------------------
+def test_a_change_the_fingerprint_rounds_away_still_comes_off_m_eff():
+    """P1-1: trial blades +-94.51 mm, 54.51 wide; in use +-95.49, 55.49 -- the same fingerprint, but both outer edges
+    1.47 mm further out."""
+    t = trial(fork={"y_m": [0.09451, -0.09451], "width_m": [0.05451, 0.05451], "top_m": TOP},
+              faces={"A": {"fit": "in", "moves_mm": [4.5, 4.5, 4.5, 4.5], "retreat_mm": [0.5, 0.5]},
+                     "B": {"fit": "in", "moves_mm": [4.5, 4.5, 4.5, 4.5], "retreat_mm": [0.5, 0.5]}})
+    now = [(0.09549, 0.05549), (-0.09549, 0.05549)]
+    r = ft.judge(ft.parse(t), **{**KW, "blades": now})
+    assert ft.fork_sha12(now, TOP) == r.fork_sha12
+    assert r.fork_growth_m == pytest.approx(0.00147)
+    assert r.m_eff_m == pytest.approx(0.0025 - 0.00147)
+
+
+@pytest.mark.parametrize("fork", [{"y_m": [0.092, -0.095], "width_m": [0.040, 0.040], "top_m": TOP},
+                                  {"y_m": [0.095, -0.095], "width_m": [0.040, 0.040], "top_m": TOP - 0.0015}])
+def test_more_than_the_drift_bound_is_another_fork_configuration(fork):
+    """An edge 3 mm further out than in the trial, or a top 1.5 mm higher: the trial no longer stands for it."""
+    assert "fork_changed" in ft.judge(ft.parse(trial(fork=fork)), **KW).not_ready
+
+
+def test_a_lower_top_or_narrower_blades_take_nothing_off():
+    t = trial(fork={"y_m": [0.095, -0.095], "width_m": [0.042, 0.042], "top_m": TOP + 0.003})
+    r = ft.judge(ft.parse(t), **KW)
+    assert r.fork_growth_m == 0.0 and "fork_changed" not in r.not_ready
+
+
+@pytest.mark.parametrize("yaw", [45.0, -45.0, 60.0, float("nan"), float("inf")])
+def test_the_reach_refuses_a_yaw_outside_its_range(yaw):
+    with pytest.raises(ValueError):
+        ft.max_reach_m(0.300, along_error_m=0.010, yaw_max_deg=yaw, blades=BLADES)
+
+
+@pytest.mark.parametrize("kw", [{"yaw_deg": 89.0}, {"yaw_deg": 178.0}, {"yaw_deg": float("nan")},
+                                {"offset_m": float("nan")}, {"budget_m": float("nan")}, {"budget_m": -0.001}])
+def test_the_operating_check_refuses_what_it_cannot_judge(kw):
+    """P1-2: tan of 178 deg is negative -- an out-of-range yaw would add clearance; NaN compares false either way."""
+    r = ft.judge(ft.parse(trial()), **KW)
+    assert not ft.lateral_fits(r, **{"offset_m": 0.0, "yaw_deg": 0.0, "budget_m": 0.0, **kw})
+
+
+@pytest.mark.parametrize("kw", [{"max_reach_m": float("nan")}, {"lift_height_m": float("nan")},
+                                {"lift_tol_m": float("inf")}, {"lift_tol_m": -0.001}, {"max_reach_m": -0.1}])
+def test_judge_refuses_inputs_that_are_not_numbers_it_can_compare(kw):
+    with pytest.raises(ValueError):
+        ft.judge(ft.parse(trial()), **{**KW, **kw})
+
+
+def test_an_offset_taken_elsewhere_is_carried_to_the_face_plane_first():
+    """P1-3: the check's offset is the blades' at the pallet's front face; a pose at the rear axle (1.29 m behind the
+    tips, 0.95 m behind the face) carries its yaw over that distance first."""
+    assert ft.offset_at_face_m(0.0, yaw_deg=1.0, reference_to_face_m=0.95) == pytest.approx(
+        0.95 * math.tan(math.radians(1.0)))
+    assert ft.offset_at_face_m(0.003, yaw_deg=-1.0, reference_to_face_m=0.95) == pytest.approx(
+        0.003 - 0.95 * math.tan(math.radians(1.0)))
+    with pytest.raises(ValueError):
+        ft.offset_at_face_m(0.0, yaw_deg=50.0, reference_to_face_m=0.95)
+
+
+def test_a_face_recorded_stuck_needs_no_moves():
+    """P2-5: the sheet stops at a stuck face -- no moves or retreats are taken; the trial still reads, as stuck."""
+    t = trial()
+    t["faces"]["A"] = {"fit": "stuck", "moves_mm": None, "retreat_mm": None}
+    r = ft.judge(ft.parse(t), **KW)
+    assert "stuck:A" in r.not_ready and r.m_m is None and r.m_eff_m is None and r.usable_depth_m is None
+
+
+def test_a_face_that_went_in_needs_its_moves():
+    t = trial()
+    t["faces"]["A"]["moves_mm"] = None
+    with pytest.raises(ft.ForkTrialRefused) as e:
+        ft.parse(t)
+    assert e.value.code == "trial_invalid:A:moves_mm"
+
+
+def test_the_reach_takes_the_wider_blades_outer_corner():
+    """P3: asymmetric blades -- the right blade 60 mm wide, its outer corner 125 mm out (the left's 115)."""
+    blades = [(0.095, 0.040), (-0.095, 0.060)]
+    assert ft.outer_corner_m(blades) == pytest.approx(0.125)
+    assert ft.max_reach_m(0.300, along_error_m=0.0, yaw_max_deg=3.0, blades=blades) == pytest.approx(
+        0.300 + 0.125 * math.sin(math.radians(3.0)))
+
+
+def test_the_operating_check_takes_m_eff_not_m_when_the_trial_centre_is_off():
+    """P3: d_c = (0.115 + -0.125) / 2 = -5 mm; m 12 mm, m_eff 7 mm -- a 7.5 mm budget passes m but not m_eff."""
+    blades = [(0.095, 0.040), (-0.095, 0.060)]
+    t = trial(fork={"y_m": [0.095, -0.095], "width_m": [0.040, 0.060], "top_m": TOP},
+              faces={f: {"fit": "in", "moves_mm": [14.0, 14.0, 14.0, 14.0], "retreat_mm": [0.5, 0.5]} for f in "AB"})
+    r = ft.judge(ft.parse(t), **{**KW, "blades": blades})
+    assert r.d_c_m == pytest.approx(-0.005) and r.m_eff_m == pytest.approx(0.007)
+    assert ft.lateral_fits(r, offset_m=0.0, yaw_deg=0.0, budget_m=0.0065)
+    assert not ft.lateral_fits(r, offset_m=0.0, yaw_deg=0.0, budget_m=0.0075)

@@ -346,8 +346,9 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     if unknown:
         raise ValueError(f"errors: unknown keys {unknown}")
     place_yaw_deg = _angle("place_yaw_deg", place_yaw_deg)
-    if errors.get("heading_deg") is not None:
-        _angle("heading_deg", errors["heading_deg"])
+    heading = errors.get("heading_deg")
+    if heading is not None:
+        _angle("heading_deg", heading)
     for k in ("slam_lateral_m", "tracking_lateral_m", *ALONG_KEYS):
         _nonneg(f"errors.{k}", errors.get(k))
     place_along_m = _nonneg("place_along_m", place_along_m)
@@ -357,46 +358,6 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         yaw_prior_deg = abs(_angle("yaw_prior_deg", yaw_prior_deg))
     stop = errors.get(STOP_KEY)
     along_missing = [k for k in ALONG_KEYS if errors.get(k) is None]
-
-    max_forward = min(limit, depth_m)  # the carriage against the face, the blade tips inside the pallet
-    min_lift = depth_m / 2  # the longitudinal proxy of a centred load (provisional until M6's support tests)
-    longitudinal = {"target_m": round(insertion, 6), "min_before_lift_m": round(min_lift, 6),
-                    "min_before_lift_basis": "depth/2 proxy, provisional", "max_forward_m": round(max_forward, 6),
-                    "stop_m": stop, "slam_along_m": errors.get("slam_along_m"), "place_along_m": place_along_m}
-    reach = max_forward
-    if along_missing:
-        longitudinal.update(feasible=None, missing=along_missing)
-    else:
-        # the tips' error along the insertion: stop + SLAM + the tape placement (given, or the tolerance left for it)
-        err = sum(errors[k] for k in ALONG_KEYS) + (place_along_m or 0.0)
-        short, past = (insertion - err) - min_lift, max_forward - (insertion + err)
-        margin = min(short, past)
-        longitudinal.update(error_m=round(err, 6), stop_margin_m=round(margin, 6))
-        if short < -1e-9:
-            longitudinal.update(feasible=False, reason="short_of_lift_minimum")
-        elif past < -1e-9:
-            longitudinal.update(feasible=False, reason="past_forward_limit")
-        else:
-            longitudinal["feasible"] = True
-            if place_along_m is None:
-                longitudinal["place_along_tol_m"] = round(max(margin, 0.0), 6)
-            reach = insertion + err + (max(margin, 0.0) if place_along_m is None else 0.0)
-
-    entry_h = spec["entry_height_m"]
-    pocket_ceiling = m["pocket_ceiling_cm"]["value"]
-    ceiling = entry_h["value"] if pocket_ceiling is None else min(entry_h["value"], pocket_ceiling[0] / 100.0)
-    if blade_top_m is None:
-        blade_top, top_prov = BLADE_LOWEST_CENTRE_M + BLADE_THICKNESS_M / 2, "model"
-    else:
-        blade_top, top_prov = _positive("blade_top_m", blade_top_m), "measured"
-    clearance_v = ceiling - blade_top
-    vertical = {"entry_height_m": entry_h["value"], "provenance": entry_h["provenance"], "ceiling_m": ceiling,
-                "pocket_ceiling_depth_m": None if pocket_ceiling is None else round(pocket_ceiling[1] / 100.0, 6),
-                "blade_top_m": blade_top, "blade_top_provenance": top_prov,
-                "ceiling_clearance_m": round(clearance_v, 6), "margin_m": VERTICAL_MARGIN_M,
-                "fits": clearance_v >= VERTICAL_MARGIN_M - 1e-12}
-    if not vertical["fits"]:
-        vertical["reason"] = "entry_too_low"
 
     spacing = face["leg_spacing_m"]["value"]
     if blades is None:
@@ -409,23 +370,81 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         blades = [(float(y), _positive("blade width_m", w)) for y, w in blades]
         if not blades[0][0] > blades[1][0]:
             raise ValueError("blades: the left blade (+y) comes first")
+    corner = ft.outer_corner_m(blades)
 
-    # the yaw bound the blades swing through: the heading error plus the placement's yaw
-    yaw_meas = None if errors.get("heading_deg") is None else abs(errors["heading_deg"]) + abs(place_yaw_deg)
-    along_meas = (reach - insertion) if longitudinal["feasible"] else None
-    op_reach = (None if along_meas is None or yaw_meas is None
-                else ft.max_reach_m(insertion, along_error_m=along_meas, yaw_max_deg=yaw_meas, blades=blades))
+    # the yaw bound the blades swing through: the heading error plus the placement's yaw (judged below 45 deg: tan
+    # and sin are monotonic there, and a sum past 90 would turn the yaw term into clearance)
+    yaw_meas = None if heading is None else abs(heading) + abs(place_yaw_deg)
+    if yaw_meas is not None and not yaw_meas < ft.YAW_MAX_DEG:
+        raise ValueError(f"heading_deg + place_yaw_deg = {yaw_meas} deg; judged below {ft.YAW_MAX_DEG} deg")
+
+    max_forward = min(limit, depth_m)  # the carriage against the face, the blade tips inside the pallet
+    min_lift = depth_m / 2  # the longitudinal proxy of a centred load (provisional until M6's support tests)
+    longitudinal = {"target_m": round(insertion, 6), "min_before_lift_m": round(min_lift, 6),
+                    "min_before_lift_basis": "depth/2 proxy, provisional", "max_forward_m": round(max_forward, 6),
+                    "stop_m": stop, "slam_along_m": errors.get("slam_along_m"), "place_along_m": place_along_m}
+    lon_missing = along_missing + (["heading_deg"] if heading is None else [])
+    along_total = None
+    if lon_missing:
+        longitudinal.update(feasible=None, missing=lon_missing)
+    else:
+        # the tips' error along the insertion: stop + SLAM + the tape placement (given, or the tolerance left for it);
+        # the yaw swings the outermost corner that much deeper on one blade and shallower on the other
+        err = sum(errors[k] for k in ALONG_KEYS) + (place_along_m or 0.0)
+        swing = corner * math.sin(math.radians(yaw_meas))
+        short, past = (insertion - err - swing) - min_lift, max_forward - (insertion + err + swing)
+        margin = min(short, past)
+        longitudinal.update(error_m=round(err, 6), yaw_swing_m=round(swing, 6), stop_margin_m=round(margin, 6))
+        if short < -1e-9:
+            longitudinal.update(feasible=False, reason="short_of_lift_minimum")
+        elif past < -1e-9:
+            longitudinal.update(feasible=False, reason="past_forward_limit")
+        else:
+            longitudinal["feasible"] = True
+            if place_along_m is None:
+                longitudinal["place_along_tol_m"] = round(max(margin, 0.0), 6)
+            along_total = err + (max(margin, 0.0) if place_along_m is None else 0.0)
+    op_reach = (None if along_total is None
+                else ft.max_reach_m(insertion, along_error_m=along_total, yaw_max_deg=yaw_meas, blades=blades))
+
+    entry_h = spec["entry_height_m"]
+    pocket_ceiling = m["pocket_ceiling_cm"]["value"]
+    ceiling = entry_h["value"] if pocket_ceiling is None else min(entry_h["value"], pocket_ceiling[0] / 100.0)
+    if blade_top_m is None:
+        blade_top, top_prov = BLADE_LOWEST_CENTRE_M + BLADE_THICKNESS_M / 2, "model"
+    else:
+        blade_top, top_prov = _positive("blade_top_m", blade_top_m), "measured"
+    # the blade top is taken at the homed bottom (the fork configuration); in use it rides the entry lift and its
+    # tolerance, so the ceiling is held against the highest top that range allows
+    lift = (lift_height_m or 0.0) + (lift_tol_m or 0.0)
+    top_in_use = blade_top + lift
+    clearance_v = ceiling - top_in_use
+    vertical = {"entry_height_m": entry_h["value"], "provenance": entry_h["provenance"], "ceiling_m": ceiling,
+                "pocket_ceiling_depth_m": None if pocket_ceiling is None else round(pocket_ceiling[1] / 100.0, 6),
+                "blade_top_m": blade_top, "blade_top_provenance": top_prov, "lift_m": round(lift, 6),
+                "lift_known": lift_height_m is not None and lift_tol_m is not None,
+                "operating_top_m": round(top_in_use, 6),
+                "ceiling_clearance_m": round(clearance_v, 6), "margin_m": VERTICAL_MARGIN_M,
+                "fits": clearance_v >= VERTICAL_MARGIN_M - 1e-12}
+    if not vertical["fits"]:
+        vertical["reason"] = "entry_too_low"
+
     depth_line = {"along_error_prior_m": along_prior_m, "yaw_prior_deg": yaw_prior_deg,
-                  "outer_corner_m": round(ft.outer_corner_m(blades), 6)}
+                  "outer_corner_m": round(corner, 6)}
     prior_missing = [k for k, v in (("along_error_prior_m", along_prior_m), ("yaw_prior_deg", yaw_prior_deg))
                      if v is None]
     if prior_missing:
-        depth_line.update(max_reach_m=None, depth_line_mm=None, missing=prior_missing, stale=None)
+        depth_line.update(max_reach_m=None, depth_line_mm=None, depth_line_raw_mm=None, missing=prior_missing,
+                          stale=None, unreachable=None)
     else:
         prior_reach = ft.max_reach_m(insertion, along_error_m=along_prior_m, yaw_max_deg=yaw_prior_deg, blades=blades)
-        depth_line.update(max_reach_m=round(prior_reach, 6), depth_line_mm=round(ft.depth_line_mm(prior_reach), 3))
-        depth_line["stale"] = (None if along_meas is None or yaw_meas is None
-                               else along_meas > along_prior_m + 1e-9 or yaw_meas > yaw_prior_deg + 1e-9)
+        raw_mm = ft.depth_line_mm(prior_reach)
+        # drawn at the next whole millimetre: a line drawn short would refuse its own exact bound
+        depth_line.update(max_reach_m=round(prior_reach, 6), depth_line_raw_mm=round(raw_mm, 3),
+                          depth_line_mm=float(math.ceil(raw_mm - 1e-9)),
+                          unreachable=math.ceil(raw_mm - 1e-9) / 1000.0 > max_forward + 1e-9)
+        depth_line["stale"] = (None if along_total is None or yaw_meas is None
+                               else along_total > along_prior_m + 1e-9 or yaw_meas > yaw_prior_deg + 1e-9)
 
     face_gap = _face_lateral(face, blades)
     trial = m["fork_trial"].get("trial")
@@ -434,30 +453,40 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         fit = ft.judge(trial, blades=blades if blades_prov == "measured" else None,
                        top_m=blade_top if top_prov == "measured" else None, lift_height_m=lift_height_m,
                        lift_tol_m=lift_tol_m, max_reach_m=op_reach)
-    if fit is not None:
-        lateral = {"source": "fork_trial", "clearance_per_side_m": round(fit.m_eff_m, 6),
-                   "fork_trial": {"pallet_id": fit.pallet_id, "m_m": round(fit.m_m, 6), "d_c_m": round(fit.d_c_m, 6),
-                                  "m_eff_m": round(fit.m_eff_m, 6), "usable_depth_m": round(fit.usable_depth_m, 6),
-                                  "depth_line_m": fit.depth_line_m, "fork_sha12": fit.fork_sha12,
-                                  "max_reach_m": None if op_reach is None else round(op_reach, 6),
-                                  "not_ready": list(fit.not_ready)},
+
+    def r6(v):
+        return None if v is None else round(v, 6)
+
+    trial_report = None if fit is None else {
+        "pallet_id": fit.pallet_id, "m_m": r6(fit.m_m), "d_c_m": r6(fit.d_c_m), "m_eff_m": r6(fit.m_eff_m),
+        "fork_growth_m": r6(fit.fork_growth_m), "usable_depth_m": r6(fit.usable_depth_m),
+        "depth_line_m": fit.depth_line_m, "fork_sha12": fit.fork_sha12, "max_reach_m": r6(op_reach),
+        "not_ready": list(fit.not_ready)}
+    if fit is not None and fit.m_eff_m is not None:
+        clearance = fit.m_eff_m  # raw: the budget is computed on it, only the report is rounded
+        lateral = {"source": "fork_trial", "clearance_per_side_m": r6(clearance), "fork_trial": trial_report,
                    "face_gap": face_gap}
     else:
-        lateral = {"source": "face_only", **face_gap, "fork_trial": None}
-    clearance = lateral["clearance_per_side_m"]
+        clearance = face_gap["clearance_per_side_m"]
+        lateral = {"source": "face_only", **face_gap, "fork_trial": trial_report}
     lateral.update(blades_m=[list(b) for b in blades], blades_provenance=blades_prov,
                    fork_fit_m_req_m=FORK_FIT_M_REQ_M, fork_fit_refuses=clearance < FORK_FIT_M_REQ_M)
 
     missing = [k for k in ERROR_KEYS if errors.get(k) is None]
-    lever = fit.depth_line_m if fit is not None else (insertion if along_missing else reach)
+    # the lever: the depth inside the pallet past the front-face plane the lateral errors are taken at
+    if lateral["source"] == "fork_trial":
+        lever = fit.depth_line_m
+    else:
+        lever = insertion if along_total is None else insertion + along_total
     budget = {"place_yaw_tol_deg": place_yaw_deg, "current": dict(CURRENT), "errors": errors,
-              "clearance_source": lateral["source"], "lever_m": round(lever, 6)}
+              "clearance_source": lateral["source"], "lever_m": round(lever, 6),
+              "reference": "front-face plane (the lateral errors and the placement offset are the blades' there)"}
     if missing:
         budget.update(place_lateral_tol_m=None, missing=missing, feasible=None)
     else:
         # the operating check's form (fork_trial.lateral_fits): |offset| + tan|yaw| x lever + budget <= clearance
         terms = {"slam_lateral_m": errors["slam_lateral_m"], "tracking_lateral_m": errors["tracking_lateral_m"],
-                 "yaw_m": lever * math.tan(math.radians(abs(errors["heading_deg"]) + abs(place_yaw_deg)))}
+                 "yaw_m": lever * math.tan(math.radians(yaw_meas))}
         left = clearance - sum(terms.values())
         budget["terms_m"] = {k: round(v, 6) for k, v in terms.items()}
         if left > 0:
@@ -490,6 +519,10 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         not_ready.append("longitudinal " + longitudinal["reason"])
     if fit is not None:
         not_ready += [f"fork_trial {r}" for r in fit.not_ready]
+    if depth_line.get("missing"):
+        not_ready.append("depth_line missing " + ", ".join(depth_line["missing"]))
+    if depth_line["unreachable"]:
+        not_ready.append("depth_line_unreachable")
     if depth_line["stale"]:
         not_ready.append("depth_line_stale")
     return {"spec": spec, "measured_complete": measured_complete, "s10a_pallet": s10a, "entry": entry,

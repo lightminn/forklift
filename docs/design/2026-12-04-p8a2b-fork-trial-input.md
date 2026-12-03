@@ -47,14 +47,16 @@ fork_trial:
   - `m` = 두 면 × 네 이동 값의 최소 − 2 mm(자 읽기). 원값 보존.
   - **횡 기준 차** `d_c` = 두 날 바깥면 가운데 `((y_L + w_L/2) + (y_R − w_R/2)) / 2` − 0(운용 경로는 팔레트 중심선에 뒤 차축 중심을 둠, `pallet_mission.py` 466). `m_eff = m − |d_c|`.
   - **사용 가능 깊이** = `depth_line − max(모든 후퇴) − 2 mm`. `max_reach_m` 이 이것을 넘으면 `not_ready: depth_short`.
-  - **결속**: 시험 때의 포크 구성(`fork` 의 y·폭·윗면)이 지금 주어진 포크 구성과 다르면(1 mm·0.5 mm 반올림 뒤 지문 비교) `not_ready: fork_changed`. 시험 때 승강 높이가 운용 진입 높이 ± `lift_tol_m` 밖이면 `not_ready: lift_height`. 지문은 `fork` 매핑의 정규화 sha256 앞 12 자로 보고서에 남긴다.
-- **운용 판정식**(P5b 가 송신 관문에서 같은 함수로): `|횡 오프셋| + tan|요| × 깊이 선 길이 + 횡 오차 예산 ≤ m_eff`. 모형 도구의 `budget` 은 이 식으로 남는 배치 허용을 낸다: `m_eff − SLAM 횡 − 추종 횡 − 지렛대 × tan(|heading| + |배치 요|)`, 지렛대는 깊이 선 길이(시험이 없으면 면 간격 대용 `face_only` 와 삽입 깊이, 깊이 방향 오차를 알면 도달 깊이). 깊이별·날별 환산 없음.
+  - **결속**: 지금 포크 구성의 네 날 모서리가 시험 때보다 각자 마주 보는 벽(왼 날 +y 는 왼 포켓 바깥벽, −y 는 가운데 다리; 오른 날 +y 는 가운데 다리, −y 는 오른 포켓 바깥벽) 쪽으로 나온 최대량 `fork_growth` 를 **원래 좌표로** 계산해 `m_eff = m − |d_c| − fork_growth`. 그것이 2 mm 를 넘거나 날 윗면이 1 mm 넘게 높으면 다른 구성 `not_ready: fork_changed`(반올림 지문만 비교하면 각 모서리 1.47 mm 변화가 숨음 — Codex 1 회차 P1-1). 지금 포크 구성을 재지 않았으면 `fork_unknown`. 시험 때 승강 높이가 운용 진입 높이 ± `lift_tol_m` 밖이면 `not_ready: lift_height`. 지문은 `fork` 매핑의 정규화 sha256 앞 12 자로 보고서에 남긴다(이력용). 걸린 면은 실측표대로 이동·후퇴를 `null` 로 적어도 읽고 `stuck:<면>` 으로 막는다(그때 `m`·`m_eff`·사용 가능 깊이는 없음, Codex 1 회차 P2-5). `judge` 에 비유한·음수 값(도달 깊이·승강 높이·허용 오차)을 주면 호출자 오류(`ValueError`).
+- **운용 판정식**(P5b 가 송신 관문에서 같은 함수 `lateral_fits` 로): `|앞면 평면의 횡 오프셋| + tan|요| × 깊이 선 길이 + 횡 오차 예산 ≤ m_eff`. **기준 평면(Codex 1 회차 P1-3)**: 오프셋과 횡 오차는 팔레트 앞면 평면(날 끝이 들어가는 곳)에서의 두 날 값이고, 요 항은 그 평면 너머 깊이 선까지의 회전만 덮는다. 뒤 차축 자세는 `offset_at_face_m(오프셋, 요, 차축 → 앞면 거리)` 로 먼저 옮긴다(1° 에 차축–날 끝 1.29 m 면 22.5 mm — 깊이 선 지렛대로는 3.9 mm 만 빠짐). 요는 45° 미만만 판정하고(그 이상·비유한·음수 예산은 거짓), 모형 도구는 `heading + 배치 요` 가 45° 이상이면 입력 오류(합이 90° 를 넘으면 tan 이 음수가 되어 여유를 늘림 — P1-2). 모형 도구의 `budget` 은 이 식으로 남는 배치 허용을 낸다(원값으로 계산하고 보고에만 반올림 — 반올림한 `m_eff` 로 낸 허용이 `lateral_fits` 에서 거부되던 것, P2-4): `m_eff − SLAM 횡 − 추종 횡 − 지렛대 × tan(|heading| + |배치 요|)`, 지렛대는 깊이 선 길이(시험이 없으면 면 간격 대용 `face_only` 와 삽입 깊이, 깊이 방향 오차를 알면 도달 깊이). 깊이별·날별 환산 없음.
+- **깊이 방향(Codex 1 회차 P2-3)**: 요가 바깥 날 모서리를 `r_max × sin(요)` 만큼 한 날은 더 깊게, 다른 날은 더 얕게 돌리므로 들기 전 최소(깊이/2)는 `삽입 − 오차 − r_max sin(요)` 로, 전진 한계는 `삽입 + 오차 + r_max sin(요)` 로 본다. heading 을 모르면 깊이 방향도 `missing heading_deg`.
 - **운용 최대 도달 깊이**: 깊이 방향 판정이 가능하고 heading 을 알면 `max_reach_m(삽입 깊이, along = 도달 − 삽입, yaw = |heading| + |배치 요|, 날)` 을 `judge` 에 넘긴다. 모르면 `None` → `depth_unknown`.
-- **천장**: `min(entry_height, pocket_ceiling 높이)` 하나를 깊이 전체에 쓴다(보수적). 날 윗면 + 5 mm(`fork_fit.VERTICAL_MARGIN_M`) 밑이면 `entry_too_low`. 12 번 '들어감'이 실제 날 높이에서 한 번 더 확인한다.
+- **천장**: `min(entry_height, pocket_ceiling 높이)` 하나를 깊이 전체에 쓴다(보수적). 날 윗면은 행 6b 에서 호밍 바닥 기준으로 잰 값이고, 운용에서는 진입 높이와 그 허용 오차만큼 올라가므로 `날 윗면 + 진입 높이 + 허용 오차` + 5 mm(`fork_fit.VERTICAL_MARGIN_M`) 밑이면 `entry_too_low`(Codex 1 회차 P2-2).
+- **깊이 선 출력(P2-1·P3)**: 사전 상한이 없으면 `not_ready: depth_line missing …`, 선이 전진 한계(`min(운반대 한계, 깊이)`)를 넘으면 그을 수 없으므로 `depth_line_unreachable`. 선은 다음 정수 mm 로 올려 낸다(`depth_line_mm`, 원값은 `depth_line_raw_mm`) — 내림하면 정확한 경계에서 자기 상한을 거부. 12 번 '들어감'이 실제 날 높이에서 한 번 더 확인한다.
 
 ## 4. `ready` 조건(바뀐 부분)
 
-`pocket_sections` 관련 조건을 빼고: `front_row_walls_cm`·`pocket_ceiling_cm` 측정(없으면 `<키> unmeasured`), `fork_trial` 있음(`fork_trial missing`)·유효·걸림 없음·`fork_changed`/`lift_height`/`depth_short` 아님(각각 `fork_trial <사유>`), 예산이 `m_eff` 로 가능, 깊이 선이 신선함(실측 오차가 사전 상한을 넘으면 `depth_line_stale`). 지금 포크 구성(날·윗면)을 재지 않았으면 결속을 맞다고 읽지 않고 `fork_trial fork_unknown`, 운용 진입 높이나 허용 오차가 없으면 `fork_trial lift_height_unknown`, 운용 최대 도달 깊이를 못 내면 `fork_trial depth_unknown`. 30 면 진입은 `fork_trial` 이 42 면만이므로 늘 `not_ready: face_30_untried`(시험은 적용하지 않음).
+`pocket_sections` 관련 조건을 빼고: `front_row_walls_cm`·`pocket_ceiling_cm` 측정(없으면 `<키> unmeasured`), `fork_trial` 있음(`fork_trial missing`)·유효·걸림 없음·`fork_changed`/`lift_height`/`depth_short` 아님(각각 `fork_trial <사유>`), 예산이 `m_eff` 로 가능, 깊이 선이 신선함(실측 오차가 사전 상한을 넘으면 `depth_line_stale`)·사전 상한 있음·그을 수 있음. 지금 포크 구성(날·윗면)을 재지 않았으면 결속을 맞다고 읽지 않고 `fork_trial fork_unknown`, 운용 진입 높이나 허용 오차가 없으면 `fork_trial lift_height_unknown`, 운용 최대 도달 깊이를 못 내면 `fork_trial depth_unknown`. 30 면 진입은 `fork_trial` 이 42 면만이므로 늘 `not_ready: face_30_untried`(시험은 적용하지 않음).
 
 ## 5. 범위 밖
 
@@ -65,3 +67,9 @@ fork_trial:
 ## 6. 시험(먼저)
 
 `fork_trial` 모듈: `m`·`m_eff`(d_c 부호·비대칭 날)·사용 가능 깊이·최대 도달 깊이(네 모서리, 요 부호)·깊이 선(+4 mm); 면 하나 없음·이동 값 3 개·`|앞−뒤|` 2.5 mm·후퇴 2.5 mm·`stuck`·포크 구성 1 mm 다름·승강 높이 밖·허용 오차 없음·깊이 부족 각각의 `not_ready`. 모형 도구: 옛 `pocket_sections` 키 거부(형식이 바뀌었음을 알림), 벽 4 값 순서 거부, 천장이 진입 높이보다 낮으면 그 값으로 `entry_too_low`·높으면 진입 높이를 씀, 가운데 다리 중간 폭 계산, 예산이 `m_eff` 와 깊이 선 지렛대를 씀(시험 없으면 `face_only`), 깊이 선(사전 상한)·`depth_line_stale`, 결속 사유(`stuck`·`lift_height`·`fork_changed`·`depth_short`·`fork_unknown`·`depth_unknown`), 30 면 `face_30_untried`, 실차-인식의 `spec_from_model` 이 읽는 키가 그대로임.
+
+## 7. 자체 검토
+
+| 검토 | 지적 | 처리 |
+|---|---|---|
+| Codex P8a-2b 코드 1 회차(새 스레드) | P1: 반올림 지문이 1.47 mm 모서리 변화를 숨김; 합성 요 ≥ 90° 에서 tan 이 음수, `judge` 에 NaN 이 통과; 뒤 차축 기준 오프셋과 깊이 선 지렛대를 섞으면 날 끝 편차 과소. P2: 사전 상한 없이·그을 수 없는 선으로 `ready`; 천장에 승강 범위 빠짐; 요로 얕아지는 날의 들기 전 최소 빠짐; 반올림한 `m_eff` 로 낸 허용이 공용 판정에서 거부; 걸린 면의 `null` 이동값을 파서가 거부. P3: 깊이 선 내림; 대칭 시험이 `r_max`·`m_eff` 회귀를 놓침 | 모두 반영(3·4 절의 'Codex 1 회차' 표시): 모서리 증가량을 `m_eff` 에서 빼고 2 mm·윗면 1 mm 넘으면 `fork_changed`; 요 45° 미만, 비유한 입력 거부·판정 거짓; 앞면 평면 기준을 함수·계획 3.12·P5b 문단에 명시하고 `offset_at_face_m`; 상한 누락·`depth_line_unreachable`; 운용 윗면; 얕은 모서리; 원값 계산; 걸린 면 `null` 허용; 선 올림; 비대칭 날 시험 |

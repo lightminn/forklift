@@ -282,22 +282,29 @@ def test_angles_must_be_finite_and_under_90_degrees(key, bad):
         B.build(measured(), blades=BLADES, errors=errors, **kwargs)
 
 
+STILL = {"heading_deg": 0.0}
+
+
 def test_the_errors_along_the_insertion_must_fit_between_the_lift_minimum_and_the_forward_limit():
     # 42 entry: depth 0.30, target 0.18; lift only past depth / 2 = 0.15 (the proxy); forward limit min(0.346, 0.30).
-    # The error along the insertion is stop + SLAM along + the placement along the insertion (Codex plan r12 5)
-    lon = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.01}, place_along_m=0.0)["longitudinal"]
+    # The error along the insertion is stop + SLAM along + the placement along the insertion (Codex plan r12 5); no
+    # yaw here (STILL), so the blade corners do not swing
+    lon = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.01, **STILL}, place_along_m=0.0, place_yaw_deg=0.0)["longitudinal"]
     assert lon["target_m"] == pytest.approx(0.18)
     assert lon["min_before_lift_m"] == pytest.approx(0.15) and lon["max_forward_m"] == pytest.approx(0.30)
     assert lon["error_m"] == pytest.approx(0.03)
     assert lon["feasible"] is True and lon["stop_margin_m"] == pytest.approx(0.0)
-    short = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.011}, place_along_m=0.0)["longitudinal"]
+    short = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.011, **STILL}, place_along_m=0.0,
+                    place_yaw_deg=0.0)["longitudinal"]
     assert short["feasible"] is False and short["reason"] == "short_of_lift_minimum"
-    placed = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.0}, place_along_m=0.011)["longitudinal"]
+    placed = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.0, **STILL}, place_along_m=0.011,
+                     place_yaw_deg=0.0)["longitudinal"]
     assert placed["feasible"] is False and placed["reason"] == "short_of_lift_minimum"
     # without a placement figure the tool gives the placement tolerance along the insertion that is left
-    left = B.build(measured(), errors={"stop_m": 0.01, "slam_along_m": 0.005})["longitudinal"]
+    left = B.build(measured(), errors={"stop_m": 0.01, "slam_along_m": 0.005, **STILL}, place_yaw_deg=0.0)["longitudinal"]
     assert left["place_along_tol_m"] == pytest.approx(0.015) and left["feasible"] is True
-    assert B.build(measured())["longitudinal"]["missing"] == ["stop_m", "slam_along_m"]
+    # the yaw swings the blade corners along the insertion too: without the heading it is not judged
+    assert B.build(measured())["longitudinal"]["missing"] == ["stop_m", "slam_along_m", "heading_deg"]
 
 
 def test_a_measured_blade_top_replaces_the_model_value():
@@ -311,7 +318,7 @@ BLADES = [(0.095, 0.055), (-0.095, 0.055)]
 TOP = 0.0525
 # the operating configuration: the measured forks, the entry lift and its tolerance, and the prior bounds the depth
 # line was drawn from (row 10b)
-OP = {"blades": BLADES, "blade_top_m": TOP, "lift_height_m": 0.0, "lift_tol_m": 0.005, "along_prior_m": 0.03,
+OP = {"blades": BLADES, "blade_top_m": TOP, "lift_height_m": 0.0, "lift_tol_m": 0.003, "along_prior_m": 0.03,
       "yaw_prior_deg": 3.0}
 ERR = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.010, "heading_deg": 1.0, "stop_m": 0.01, "slam_along_m": 0.0}
 
@@ -373,8 +380,9 @@ def test_a_malformed_fork_trial_is_refused():
 
 def test_the_depth_line_from_the_prior_bounds():
     d = B.build(measured(), **OP)["depth_line"]
-    # target 0.18 + along prior 0.03 + the outermost corner 0.1225 x sin 3 deg, + 4 mm
-    assert d["depth_line_mm"] == pytest.approx(220.411, abs=1e-3)
+    # target 0.18 + along prior 0.03 + the outermost corner 0.1225 x sin 3 deg, + 4 mm = 220.41 mm, drawn at the
+    # next whole millimetre (rounded up: a line drawn short would refuse its own exact bound, Codex r1 P3)
+    assert d["depth_line_raw_mm"] == pytest.approx(220.411, abs=1e-3) and d["depth_line_mm"] == 221.0
     assert d["along_error_prior_m"] == 0.03 and d["yaw_prior_deg"] == 3.0
     none = B.build(measured(), **{**OP, "along_prior_m": None})["depth_line"]
     assert none["depth_line_mm"] is None and none["missing"] == ["along_error_prior_m"]
@@ -430,7 +438,8 @@ def test_ready_needs_the_entry_shape_walls_ceiling_a_holding_trial_and_a_budget(
     assert "fork_trial fork_unknown" in assumed["not_ready"]
     no_budget = B.build(measured(), **OP)
     assert no_budget["not_ready"] == ["budget missing slam_lateral_m, tracking_lateral_m, heading_deg",
-                                      "longitudinal missing stop_m, slam_along_m", "fork_trial depth_unknown"]
+                                      "longitudinal missing stop_m, slam_along_m, heading_deg",
+                                      "fork_trial depth_unknown"]
     ok = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)
     assert ok["ready"] is True and ok["not_ready"] == []
 
@@ -443,3 +452,76 @@ def test_the_recognitions_spec_keys_are_unchanged():
                                    "leg_setback_m"}
     for key in ("deck_outline_m", "deck_thickness_m", "entry_height_m"):
         assert set(spec[key]) == {"value", "provenance"}
+
+
+
+# --- Codex P8a-2b round 1 ---------------------------------------------------------------------------------------------
+def test_a_combined_yaw_out_of_range_is_refused():
+    """P1-2: heading 89 + placement 89 passed each angle check; tan of their 178 deg sum is negative."""
+    with pytest.raises(ValueError, match="heading_deg"):
+        B.build(measured(), errors={**ERR, "heading_deg": 40.0}, place_yaw_deg=10.0, **OP)
+
+
+def test_without_the_prior_bounds_it_is_not_ready():
+    """P2-1: the depth line the trial was drawn to is unchecked without the prior bounds."""
+    out = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **{**OP, "along_prior_m": None, "yaw_prior_deg": None})
+    assert out["ready"] is False and "depth_line missing along_error_prior_m, yaw_prior_deg" in out["not_ready"]
+
+
+def test_a_depth_line_past_the_forward_limit_cannot_be_drawn():
+    """P2-1: an along prior of 160 mm puts the line at 350 mm, past the pallet's 300 mm depth (the forward limit)."""
+    out = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **{**OP, "along_prior_m": 0.16})
+    assert out["depth_line"]["unreachable"] is True and "depth_line_unreachable" in out["not_ready"]
+
+
+def test_the_ceiling_is_held_against_the_highest_top_the_lift_range_allows():
+    """P2-2: blade top 52.5 mm at the homed bottom, entry lift 6 mm +- 6 mm: 64.5 mm against a 58 mm ceiling."""
+    out = B.build(measured(pocket_ceiling_cm=[5.8, 15.0]), errors=ERR, place_yaw_deg=2.0,
+                  **{**OP, "lift_height_m": 0.006, "lift_tol_m": 0.006})
+    v = out["vertical"]
+    assert v["operating_top_m"] == pytest.approx(0.0645) and v["fits"] is False
+    assert "vertical entry_too_low" in out["not_ready"]
+
+
+def test_the_shallowest_blade_under_the_yaw_must_reach_the_lift_minimum():
+    """P2-3: target 180, along error 30, so the centre is at exactly 150 = depth/2; 1 deg swings the shallow corner
+    0.1225 x sin 1 deg = 2.1 mm shallower."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 1.0, "stop_m": 0.03, "slam_along_m": 0.0}
+    lon = B.build(measured(), errors=errors, place_yaw_deg=0.0, place_along_m=0.0, **OP)["longitudinal"]
+    assert lon["feasible"] is False and lon["reason"] == "short_of_lift_minimum"
+    lon0 = B.build(measured(), errors={**errors, "heading_deg": 0.0}, place_yaw_deg=0.0, place_along_m=0.0,
+                   **OP)["longitudinal"]
+    assert lon0["feasible"] is True
+
+
+def test_the_reported_tolerance_passes_the_operating_check_it_came_from():
+    """P2-4: computed on the raw m_eff (42.5006 mm), not one rounded up to 42.501 mm."""
+    t = trial_value()
+    for f in ("A", "B"):
+        t["faces"][f]["moves_mm"] = [44.5006, 44.6, 44.6, 44.6] if f == "A" else [44.6, 44.6, 44.6, 44.6]
+    out = B.build(measured(fork_trial=t), errors=ERR, place_yaw_deg=2.0, **OP)
+    tol = out["budget"]["place_lateral_tol_m"]
+    from forklift_core.live import fork_trial as ft
+
+    fit = ft.judge(ft.parse(t), blades=BLADES, top_m=TOP, lift_height_m=0.0, lift_tol_m=0.003, max_reach_m=0.2)
+    assert ft.lateral_fits(fit, offset_m=tol, yaw_deg=ERR["heading_deg"] + 2.0,
+                           budget_m=ERR["slam_lateral_m"] + ERR["tracking_lateral_m"])
+
+
+def test_a_trial_stuck_before_its_moves_reads_and_is_not_ready():
+    """P2-5: the sheet stops at a stuck face; the model tool reports it rather than refusing the file."""
+    t = trial_value()
+    t["faces"]["A"] = {"fit": "stuck", "moves_mm": None, "retreat_mm": None}
+    out = B.build(measured(fork_trial=t), errors=ERR, place_yaw_deg=2.0, **OP)
+    assert "fork_trial stuck:A" in out["not_ready"] and out["lateral"]["source"] == "face_only"
+    assert out["lateral"]["fork_trial"]["m_eff_m"] is None
+
+
+def test_the_budget_takes_m_eff_with_the_trial_centre_off():
+    """P3: a right blade 60 mm wide puts the trial centre 5 mm right (d_c -5 mm): m 12, m_eff 7 mm."""
+    blades = [(0.095, 0.040), (-0.095, 0.060)]
+    t = trial_value(fork={"y_m": [0.095, -0.095], "width_m": [0.040, 0.060], "top_m": TOP},
+                    faces={f: {"fit": "in", "moves_mm": [14.0] * 4, "retreat_mm": [0.5, 0.5]} for f in "AB"})
+    errors = {**ERR, "slam_lateral_m": 0.001, "tracking_lateral_m": 0.001, "heading_deg": 0.1}
+    budget = B.build(measured(fork_trial=t), errors=errors, place_yaw_deg=0.1, **{**OP, "blades": blades})["budget"]
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.007 - 0.002 - 0.221 * math.tan(math.radians(0.2)))
