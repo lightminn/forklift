@@ -33,21 +33,30 @@ def _header(settings):
             "config": {"vehicle": {"calibration_id": settings.calibration_id}}}
 
 
+SITE_RECORD = REPO / "config" / "real" / "site" / "example_site_record.yaml"
+SITE_SHA = hashlib.sha256(SITE_RECORD.read_bytes()).hexdigest()
+
+
 def _survey(tmp_path, settings, **kw):
+    """A survey folder as the recorder leaves it: the site record copied beside the record, its hash in the header,
+    each press naming its mark (``mark_ids``)."""
     folder = tmp_path / "hall-a_s1"
     folder.mkdir(parents=True, exist_ok=True)
-    kw.setdefault("header", _header(settings))
+    kw.setdefault("header", {**_header(settings),
+                             "survey": {"name": "hall-a", "drive": 1, "site_record_sha256": SITE_SHA}})
     kw.setdefault("ok_marker", True)
     ms.write_survey(folder / "survey.jsonl", scan_lead_s=1.5, room=ms.ROOM, beams=90, **kw)
+    (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes())
     return folder
 
 
 def _drive(tmp_path, settings, folder, bridge=None, name="drive", fit=None):
+    """``fit``: ``(fit path, first report path)`` for a second mapping."""
     paths = rsb.survey_paths(folder)
     problems, records = rsb.check_records(paths, settings)
     assert problems == []
     if fit is not None:
-        fit, why = rsb.read_fit(fit, records=records, settings=settings)
+        fit, why = rsb.read_fit(fit[0], records=records, settings=settings, first_report=fit[1])
         assert why is None
     origin = fit["origin_rear"] if fit else (0.0, 0.0, 0.0)
     return rsb.drive(rsb.make_inputs(paths, settings, origin_rear=origin), bridge or FakeBridge(), tmp_path / name,
@@ -117,6 +126,30 @@ def test_the_command_refuses_before_any_bridge_is_started(tmp_path, settings):
     assert json.loads((tmp_path / "d" / "drive.json").read_text())["problems"] == [[0, "laser_not_the_settings"]]
     bad = _survey(tmp_path / "b", settings, ok_marker=False)
     assert rsb.main(["check", str(bad), "--laser=" + rsb.laser_arg(settings), *args]) == 2
+
+
+@pytest.mark.parametrize("case, why", [(("M1", "M1", "M3"), "mark_ids"), ((None, None, None), "mark_ids"),
+                                       ("index_twice", "mark_ids"), ("no_site_record", "site_record_unreadable"),
+                                       ("site_record_edited", "site_record_changed")])
+def test_a_survey_whose_marks_cannot_be_matched_is_refused_before_any_bridge(tmp_path, settings, case, why):
+    """Codex C2c review 2 P3: the presses name each of the folder's site record marks once, in rows indexed 1-3, and
+    the site record is the one the record was made with -- else ``check`` refuses before the first container (an old
+    record without ids too)."""
+    folder = _survey(tmp_path, settings, mark_ids=case if isinstance(case, tuple) else ("M1", "M2", "M3"))
+    if case == "index_twice":
+        rows = (folder / "survey.jsonl").read_text().splitlines()
+        rows = [r.replace('"index": 3', '"index": 2') for r in rows]
+        (folder / "survey.jsonl").write_text("\n".join(rows) + "\n")
+        ok = hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest()
+        (folder / "survey.jsonl.ok").write_text(ok + "\n")  # a record that closed cleanly with these rows
+    elif case == "no_site_record":
+        (folder / "site_record.yaml").unlink()
+    elif case == "site_record_edited":
+        (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes() + b"# edited\n")
+    rc = rsb.main(["check", str(folder), "--laser=" + rsb.laser_arg(settings), "--vehicle", str(VEHICLE), "--lidar",
+                   str(LIDAR)])
+    assert rc == 2
+    assert why in [p[1] for p in rsb.check_site(folder)]
 
 
 def test_the_supplement_is_the_folders_second_record(tmp_path, settings):
@@ -189,10 +222,12 @@ def _epoch(tmp_path, settings, *, drop_node=None, serialize="result=0\nserialize
     (bridge / "bundle").mkdir(parents=True)
     (bridge / "bundle" / "map.posegraph").write_bytes(b"graph")
     (bridge / "bundle" / "map.data").write_bytes(b"data")
+    (rb / "dump").mkdir(parents=True)
+    (rb / "input_sha256.txt").write_text("".join(f"{hashlib.sha256(b).hexdigest()}  /bundle/map.{ext}\n"
+                                                 for b, ext in ((b"graph", "posegraph"), (b"data", "data"))))
     (bridge / "bridge_status.json").write_text(json.dumps({"ok": True, "pending": 0}))
     (bridge / "serialize.log").write_text(serialize)
     (tmp_path / "bridge_container_exit").write_text("0\n")
-    (rb / "dump").mkdir(parents=True)
     cells = np.zeros((4, 5), np.uint8)
     (rb / "dump" / "grid.u8").write_bytes(cells.tobytes())
     (rb / "dump" / "graph.json").write_text(json.dumps({"width": 5, "height": 4, "origin": [-1.0, -2.0],
@@ -247,7 +282,7 @@ def test_a_second_mapping_is_bundled_as_site_fitted_with_its_fit(tmp_path, setti
 
 
 @pytest.mark.parametrize("case", ["missing_forced_node", "not_serialized", "drive_incomplete", "records_changed",
-                                  "settings_changed"])
+                                  "settings_changed", "graph_of_another_pass", "readback_of_other_files"])
 def test_no_bundle_unless_the_run_and_its_graph_are_whole(tmp_path, settings, case):
     """Besides the run itself, Codex C2b review P2: the manifest names what was mapped -- a supplement added after the
     drive, or settings other than those the drive used, are no bundle of this run."""
@@ -264,6 +299,16 @@ def test_no_bundle_unless_the_run_and_its_graph_are_whole(tmp_path, settings, ca
         folder, _ = _epoch(tmp_path, settings)
         d = json.loads((tmp_path / "drive" / "drive.json").read_text())
         (tmp_path / "drive" / "drive.json").write_text(json.dumps({**d, "complete": False, "ok": False}))
+    elif case == "graph_of_another_pass":
+        # Codex C2c review 2 P2: the same record mapped on another start -- its stamps match, its odometry does not
+        folder, _ = _epoch(tmp_path, settings)
+        nodes = tmp_path / "readback" / "dump" / "nodes.csv"
+        head, *lines = nodes.read_text().splitlines()
+        moved = [",".join(c if i != 6 else repr(float(c) + 0.03) for i, c in enumerate(x.split(","))) for x in lines]
+        nodes.write_text("\n".join([head, *moved]) + "\n")
+    elif case == "readback_of_other_files":
+        folder, _ = _epoch(tmp_path, settings)
+        (tmp_path / "bridge" / "bundle" / "map.data").write_bytes(b"other data")
     elif case == "records_changed":
         folder, _ = _epoch(tmp_path, settings)
         ms.write_survey(folder / "survey_sup1.jsonl", supplement=True, t0_ns=ms.T0 + 60 * 10**9,
@@ -397,17 +442,8 @@ def test_a_report_inside_the_bundle_is_refused(tmp_path, settings):
     assert not (tmp_path / "bundle").exists()
 
 
-SITE_RECORD = REPO / "config" / "real" / "site" / "example_site_record.yaml"
-
-
 def _site_survey(tmp_path, settings, mark_ids=("M1", "M2", "M3")):
-    """A survey folder as the recorder leaves it: the site record copied beside the record, its hash in the header,
-    each press naming its mark."""
-    head = {**_header(settings), "survey": {"name": "hall-a", "drive": 1,
-                                            "site_record_sha256": hashlib.sha256(SITE_RECORD.read_bytes()).hexdigest()}}
-    folder = _survey(tmp_path, settings, header=head, mark_ids=mark_ids)
-    (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes())
-    return folder
+    return _survey(tmp_path, settings, mark_ids=mark_ids)
 
 
 def _forced_from(tape: dict, placement, rear_offset):
@@ -597,7 +633,7 @@ def test_the_room_survey_goes_through_both_mappings_and_its_site_check(tmp_path,
     stack, mapped on the taped start, fitted, mapped again on the fitted start, checked -- every step ok."""
     room = ms.write_room_survey(tmp_path / "synth-room_s1", beams=90)
     out = {}
-    for name, fit in (("first", None), ("final", tmp_path / "fit.json")):
+    for name, fit in (("first", None), ("final", (tmp_path / "fit.json", tmp_path / "first" / "report.json"))):
         (tmp_path / name).mkdir()
         _epoch(tmp_path / name, settings, folder=room, fit=fit)
         out[name] = _bundle(tmp_path / name, room, settings)
@@ -607,6 +643,12 @@ def test_the_room_survey_goes_through_both_mappings_and_its_site_check(tmp_path,
             assert rsb.main(["fit", str(tmp_path / "first" / "report.json"), "--survey", str(room), "--out",
                              str(tmp_path / "fit.json"), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 0
     assert out["final"]["frame"] == "site_fitted"
+    fit = json.loads((tmp_path / "fit.json").read_text())
+    assert out["final"]["fit"]["first_map_id"] == out["first"]["map_id"] == fit["first_map_id"]
+    assert out["final"]["fit"]["report_sha256"] == hashlib.sha256((tmp_path / "first" / "report.json").read_bytes()
+                                                                  ).hexdigest()
+    man = json.loads((tmp_path / "final" / "bundle" / "manifest.json").read_text())
+    assert man["frame"] == "site_fitted" and man["fit"] == out["final"]["fit"]
     assert rsb.main(["site-check", str(tmp_path / "final" / "report.json"), "--survey", str(room), "--fit",
                      str(tmp_path / "fit.json"), "--out", str(tmp_path / "check.json"), "--vehicle", str(VEHICLE),
                      "--lidar", str(LIDAR)]) == 0
@@ -615,9 +657,9 @@ def test_the_room_survey_goes_through_both_mappings_and_its_site_check(tmp_path,
 
 
 def test_the_second_mapping_starts_the_odometry_on_the_fitted_start(tmp_path, settings, monkeypatch):
-    """Plan 2.2-6: ``drive --fit FIT`` places the main record's start on the fit's ``origin_rear`` and names the fit
-    (its hash and origin) in drive.json; a fit that is not ok, or not of these records and settings, is refused
-    before connecting (exit 2)."""
+    """Plan 2.2-6: ``drive --fit FIT --first-report REPORT`` places the main record's start on the fit's
+    ``origin_rear`` and names the fit in drive.json; a fit that is not ok, not of these records and settings, or not
+    made from that first report (Codex C2c review 2 P2) is refused before connecting (exit 2)."""
     import math
 
     from forklift_core.localization import slam_link
@@ -640,19 +682,30 @@ def test_the_second_mapping_starts_the_odometry_on_the_fitted_start(tmp_path, se
     sock.touch()
     origin = [0.03, -0.01, math.radians(2.0)]
     records = rsb.check_records(rsb.survey_paths(folder), settings)[1]
-    good = {"ok": True, "origin_rear": origin, "records": records, "settings": rsb.settings_view(settings)}
+    first = tmp_path / "first_report.json"
+    first.write_text(json.dumps({"ok": True, "map_id": "f" * 16}))
+    site_sha = hashlib.sha256(SITE_RECORD.read_bytes()).hexdigest()
+    marks = {"mark_1": "M1", "mark_2": "M2", "mark_3": "M3"}
+    good = {"ok": True, "problems": [], "origin_rear": origin, "records": records,
+            "settings": rsb.settings_view(settings), "report_sha256": hashlib.sha256(first.read_bytes()).hexdigest(),
+            "first_map_id": "f" * 16, "site_record_sha256": site_sha, "marks": marks}
     fit = tmp_path / "fit.json"
     fit.write_text(json.dumps(good))
-    args = ["--laser=" + rsb.laser_arg(settings), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--fit", str(fit)]
+    args = ["--laser=" + rsb.laser_arg(settings), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--fit", str(fit),
+            "--first-report", str(first)]
     assert rsb.main(["drive", str(sock), str(folder), str(tmp_path / "d"), *args]) == 0
     d = json.loads((tmp_path / "d" / "drive.json").read_text())
-    assert d["ok"] and d["fit"] == {"origin_rear": origin, "sha256": hashlib.sha256(fit.read_bytes()).hexdigest()}
+    assert d["ok"] and d["fit"] == {"origin_rear": origin, "sha256": hashlib.sha256(fit.read_bytes()).hexdigest(),
+                                    "report_sha256": good["report_sha256"], "first_map_id": "f" * 16,
+                                    "site_record_sha256": site_sha, "marks": marks}
     rows = [json.loads(r) for r in (tmp_path / "d" / "sends.jsonl").read_text().splitlines()]
     start = next(r for r in rows if "start" in r["roles"])
     assert start["odom"] == pytest.approx(list(base_from_rear(origin, settings.rear_offset_m)), abs=1e-6)
     for n, (bad, why) in enumerate([({**good, "ok": False}, "fit_not_ok"),
                                     ({**good, "records": []}, "fit_not_this_survey"),
-                                    ({**good, "settings": {}}, "fit_not_this_survey")]):
+                                    ({**good, "settings": {}}, "fit_not_this_survey"),
+                                    ({**good, "report_sha256": "0" * 64}, "fit_not_this_first_build"),
+                                    ({k: v for k, v in good.items() if k != "marks"}, "fit_unreadable")]):
         fit.write_text(json.dumps(bad))
         assert rsb.main(["drive", str(sock), str(folder), str(tmp_path / f"d{n}"), *args]) == 2
         assert json.loads((tmp_path / f"d{n}" / "drive.json").read_text())["problems"] == [[0, why]]

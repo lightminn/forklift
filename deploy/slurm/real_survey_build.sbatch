@@ -52,7 +52,11 @@ mkdir -p "$DUMPDIR"
 # (the second mapping's --fit). Sets PASS_RC: the bundle step's exit, or the drive's refusal / failure (2 / 5)
 map_pass() {
   local D=$OUT/$1; shift
-  mkdir "$D" "$D/bridge" "$D/sock" "$D/readback"
+  mkdir "$D" "$D/bridge" "$D/sock" "$D/readback" || { echo "cannot make $D"; PASS_RC=4; return; }
+  # the names are reused between the passes: one left behind is reported here, not as a later name clash
+  if docker container inspect "$NAME" >/dev/null 2>&1 || docker container inspect "$RB" >/dev/null 2>&1; then
+    echo "a container of the previous pass is still there ($NAME / $RB)"; PASS_RC=4; return
+  fi
   docker run -d --name "$NAME" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
     -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_SERIALIZE=/out/bundle/map \
     -e SLAM_PARAMS="/workspace/$PARAMS" -e SLAM_KEYFRAME_GATE=every \
@@ -102,7 +106,7 @@ echo "first BUILD $PASS_RC $(date -Is)"
   --out "$OUT/fit.json" "${SETTINGS[@]}"
 FRC=$?
 [ "$FRC" = 0 ] || { echo "BUILD_EXIT $FRC fit $(date -Is)"; exit "$FRC"; }
-map_pass final --fit "$OUT/fit.json"
+map_pass final --fit "$OUT/fit.json" --first-report "$OUT/first/build_report.json"
 echo "final BUILD $PASS_RC $(date -Is)"
 [ "$PASS_RC" = 0 ] || { echo "BUILD_EXIT $PASS_RC final $(date -Is)"; exit "$PASS_RC"; }
 # plan 2.2-7: the final map's marks (leave-one-out, direct) and its start

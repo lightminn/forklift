@@ -37,6 +37,8 @@ p = yaml.safe_load(open(sys.argv[1]))["slam_toolbox"]["ros__parameters"]
 print(p["resolution"], p["min_pass_through"], p["occupancy_threshold"])
 EOF
 )
+# the graph files read here, by hash: the bundle checks they are the files it copies (Codex C2c review 2 P2)
+sha256sum "$PREFIX.posegraph" "$PREFIX.data" > "$OUT/input_sha256.txt" || exit 5
 "$DUMP" "$PREFIX" "$OUT/dump" "$RES" "$PASS" "$THRESH" > "$OUT/dump.log" 2>&1 || exit 5
 ros2 launch slam_toolbox localization_launch.py slam_params_file:="$PARAMS" use_sim_time:=true autostart:=true \
   > "$OUT/slam_toolbox.log" 2>&1 &
