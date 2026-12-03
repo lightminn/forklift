@@ -22,6 +22,7 @@
 - cb2: 한 목록에 bundle 두 잡을 냈는데 노드 CPU 가 차서 두 잡이 겹치지 못했다. 첫 잡은 세 실행 뒤 남은 시간(69 분)이 실행 추정(75 분)보다 짧아 세 실행을 `time_left` 로 남겼고, 둘째 잡은 같은 OUT 에 앞 묶음이 있어 시작하자마자 멈췄다(Slurm `FAILED`). 시작하지 않은 세 실행은 재실행이 아니므로 같은 이름으로 cb2b 에서 돌렸다. 그래서 line_1_m 34 짝은 두 팔이 다른 잡에서 돌았다(같은 스냅숏·같은 목록 줄). cb3 부터는 묶음마다 bundle 잡 하나([`submit_cb.sh`](2026-12-03-gyro-c-prelim/submit_cb.sh))로 냈다.
 - 묶음이 끝나면 [`after_cb.sh`](2026-12-03-gyro-c-prelim/after_cb.sh) 로 짝 분류와 보존 목록을 만들었다. 시작한 실행의 판정 입력이 하나라도 없으면 목록을 쓰지 않고 실패로 끝난다(Codex 검토 뒤 고침; 고치기 전에 만든 목록도 2026-12-04 에 30 실행의 `run/result.json`·`riib_defaults.txt` 가 모두 있음을 다시 확인했다).
 - 묶음마다 제출 직전 `df -h /home`·`squeue` 를 `bundles/submit_cbN.txt` 에 남겼다. 여유는 53–130 GB, 실행 하나 225–330 MB.
+- C-b 는 등록대로 그때의 riib 런처 기본 `BOTTOM_DECK=auto`(line 장면은 `_side` 사본에서 밑판 `structure` 검사)로 돌았다. 그 뒤 `main` 에서 런처 기본이 `off` 로 바뀌었다(사용자 결정 2026-12-03). 정식 C 를 낼 때 어느 기본으로 낼지는 그때 등록에서 정한다.
 - cb1 은 총괄 요청으로 `nice=100` 을 걸었으나 ws1 의 우선순위가 모두 1 이라 순서가 바뀌지 않았다(`bundles/cb1_order.txt`).
 
 ## C-b 항목 (9.5 기준, 예비)
