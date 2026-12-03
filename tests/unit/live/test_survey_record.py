@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import socket
+import threading
 import time
 
 import pytest
@@ -296,17 +297,28 @@ def test_a_supplement_socket_that_cannot_be_bound_does_not_use_the_supplement(tm
 
 
 def test_a_failed_folder_sync_after_the_ok_takes_the_ok_back(tmp_path, site, monkeypatch):
+    """Codex rounds 15-16: the marker is taken back when the folder sync after its rename fails, and a reader that
+    comes in between waits for that outcome instead of taking the marker."""
     real = sv._fsync_dir
     calls = []
+    reader: dict = {}
+    rec = _open(tmp_path, site)
 
     def fsync_dir(path):
         calls.append(path)
-        if len(calls) == 2:  # the sync after the .ok's rename
+        if len(calls) == 2:  # the sync after the .ok's rename: a reader arrives now
+            assert (rec.folder / "survey.jsonl.ok").exists()
+            t = threading.Thread(target=lambda: reader.update(got=sv.survey_complete(rec.path)))
+            t.start()
+            t.join(0.3)
+            reader["blocked"] = t.is_alive()
+            reader["thread"] = t
             raise OSError("disk")
         return real(path)
 
     monkeypatch.setattr(sv, "_fsync_dir", fsync_dir)
-    rec = _open(tmp_path, site)
     view = _finish(rec)
+    reader["thread"].join(5.0)
+    assert reader["blocked"] is True and reader["got"] is None
     assert view["record"]["complete"] is False and view["record"]["dir_fsync"] is False
     assert not (rec.folder / "survey.jsonl.ok").exists() and sv.survey_complete(rec.path) is None
