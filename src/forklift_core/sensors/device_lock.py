@@ -4,7 +4,8 @@
 One path, whatever the environment says: ``/run/user/<uid>/forklift-locks/forklift-d435i-<serial>.lock``, held with
 ``flock(LOCK_EX | LOCK_NB)`` and the holder's PID written in it. ``$XDG_RUNTIME_DIR`` is not read, so two processes
 of one user given different values still meet on one file. The host's first entry point makes ``forklift-locks/``
-and a ``.host`` marker (machine id and boot id). Inside a container the directory must be the host's, bound at the
+and a ``.host`` marker (machine id and boot id), published whole (written aside and linked) and checked against
+this host whoever wrote it. Inside a container the directory must be the host's, bound at the
 same path by the launcher, which also passes ``FORKLIFT_HOST_ID``: a container whose directory is missing, unmarked or
 marked by another host is refused (``camera_lock_dir_unbound``) rather than locking a file nobody else sees. The
 marker checks the bind; sharing the file is the bind's job.
@@ -16,6 +17,7 @@ import errno
 import fcntl
 import os
 import re
+import tempfile
 from pathlib import Path
 
 RUN_USER_ROOT = "/run/user"
@@ -80,19 +82,35 @@ def _checked_dir() -> Path:
         d.mkdir(mode=0o700, exist_ok=True)
     except OSError as exc:
         raise CameraLockRefused("camera_lock_dir_unavailable", f"{d}: {exc}") from exc
+    if not marker.exists():
+        _publish_marker(d, marker, mine)
     try:
-        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
         have = marker.read_text(encoding="utf-8").strip()
-        if have != mine:
-            raise CameraLockRefused("camera_lock_dir_unbound",
-                                    f"{marker} says {have!r}, this host is {mine!r}") from None
-        return d
     except OSError as exc:
         raise CameraLockRefused("camera_lock_dir_unavailable", f"{marker}: {exc}") from exc
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(mine)
+    if have != mine:
+        raise CameraLockRefused("camera_lock_dir_unbound", f"{marker} says {have!r}, this host is {mine!r}")
     return d
+
+
+def _publish_marker(d: Path, marker: Path, mine: str) -> None:
+    """Write the marker aside and link it into place: it appears whole or not at all, and one another writer
+    published first stays (the caller checks it against this host)."""
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".host.", dir=d)
+    except OSError as exc:
+        raise CameraLockRefused("camera_lock_dir_unavailable", f"{d}: {exc}") from exc
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(mine)
+        try:
+            os.link(tmp, marker)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise CameraLockRefused("camera_lock_dir_unavailable", f"{marker}: {exc}") from exc
+    finally:
+        os.unlink(tmp)
 
 
 class DeviceLock:

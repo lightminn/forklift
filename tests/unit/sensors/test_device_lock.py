@@ -133,3 +133,33 @@ def test_bad_serial_is_refused(run_user):
         with pytest.raises(dl.CameraLockRefused) as e:
             dl.DeviceLock(serial).acquire()
         assert e.value.code == "camera_serial_invalid"
+
+
+def test_the_host_publishes_a_whole_marker_and_checks_one_another_published_first(run_user, monkeypatch):
+    """Codex 5a round 2 P2-2: the marker appears complete or not at all (written aside, then linked), and one that
+    another writer published first is checked against this host, never taken as written."""
+    locks = run_user / str(os.getuid()) / "forklift-locks"
+    real_link = os.link
+    seen = []
+
+    def racing_link(src, dst, *a, **kw):
+        with open(src) as f:  # what is about to be published is already whole
+            seen.append(f.read())
+        with open(dst, "w") as f:  # another host's entry point got there first
+            f.write("machine-b/boot-2")
+        return real_link(src, dst, *a, **kw)
+
+    monkeypatch.setattr(os, "link", racing_link)
+    with pytest.raises(dl.CameraLockRefused) as e:
+        dl.DeviceLock("123456").acquire()
+    assert e.value.code == "camera_lock_dir_unbound" and seen == ["machine-a/boot-1"]
+    assert sorted(p.name for p in locks.iterdir()) == [".host"]  # nothing left aside
+
+
+def test_an_empty_marker_is_refused_on_the_host(run_user):
+    locks = run_user / str(os.getuid()) / "forklift-locks"
+    locks.mkdir()
+    (locks / ".host").write_text("")
+    with pytest.raises(dl.CameraLockRefused) as e:
+        dl.DeviceLock("123456").acquire()
+    assert e.value.code == "camera_lock_dir_unbound"

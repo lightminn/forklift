@@ -143,11 +143,13 @@ def make_owner(tmp_path, *, depth_kw=None, motion_kw=None, lock=None, motion_fra
     p = tmp_path / "depth.yaml"
     p.write_text(yaml.safe_dump(raw))
     floor = _floor_depth(0.30, 20.0)
+    frame = motion_frame or MotionFrame
     stereo = StreamingStereo([FloorProfile("stream.depth", w=64, h=48, fps=15)],
                              _Streamer(lambda n: DepthFrame(n, floor), 0.01, **(depth_kw or {})))
     motion = StreamingMotion([Profile("stream.gyro", "format.motion_xyz32f", fps=200),
                               Profile("stream.accel", "format.motion_xyz32f", fps=200)],
-                             _Streamer(motion_frame or MotionFrame, 0.002, **(motion_kw or {})))
+                             # sent at the device time's own pace (a device clock outrunning the host is refused)
+                             _Streamer(frame, frame.step_ms / 1000.0, **(motion_kw or {})))
     rs = fake_rs(stereo, motion)
     return own.D435iOwner(depth_cfg=load_depth_config(p), rs=rs, lock=lock, accel_gap_s=0.05, depth_gap_s=0.3), rs
 

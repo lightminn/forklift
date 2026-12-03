@@ -55,7 +55,7 @@ def _rs(height=0.30, depth_kw=None):
                              _Streamer(lambda n: DepthFrame(n, floor), 0.01, **(depth_kw or {})))
     motion = StreamingMotion([Profile("stream.gyro", "format.motion_xyz32f", fps=200),
                               Profile("stream.accel", "format.motion_xyz32f", fps=200)],
-                             _Streamer(MotionFrame, 0.002))
+                             _Streamer(MotionFrame, MotionFrame.step_ms / 1000.0))  # at the device time's pace
     return fake_rs(stereo, motion)
 
 

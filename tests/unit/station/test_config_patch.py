@@ -221,3 +221,18 @@ def test_the_result_carries_the_bytes_it_replaced(vehicle):
     assert res.before == before and res.after == vehicle.read_bytes()
     assert res.before_sha256 == hashlib.sha256(before).hexdigest()
     assert res.after_sha256 == hashlib.sha256(res.after).hexdigest()
+
+
+# --- Codex 5a round 2 P2-6: a precondition under the file lock ----------------------------------------------------------
+def test_a_file_changed_since_it_was_read_is_not_written(vehicle):
+    import hashlib
+
+    seen = hashlib.sha256(vehicle.read_bytes()).hexdigest()
+    changed = vehicle.read_bytes() + b"# another writer\n"
+    vehicle.write_bytes(changed)
+    with pytest.raises(ConfigPatchRefused) as e:
+        patch_config(vehicle, {("wheel_radius", "left"): 0.0635}, expect_sha256=seen)
+    assert e.value.code == "changed_since_read" and vehicle.read_bytes() == changed
+    res = patch_config(vehicle, {("wheel_radius", "left"): 0.0635},
+                       expect_sha256=hashlib.sha256(changed).hexdigest())
+    assert res.status == "written" and res.before == changed

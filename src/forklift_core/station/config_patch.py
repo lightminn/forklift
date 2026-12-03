@@ -203,11 +203,12 @@ def _anchor_lines(text: str) -> set[int]:
 
 
 def patch_config(path, edits: Mapping[tuple[str, ...], object], *,
-                 validate: Callable[[bytes], None] | None = None) -> PatchResult:
+                 validate: Callable[[bytes], None] | None = None, expect_sha256: str | None = None) -> PatchResult:
     """Replace the value token of each key path in ``edits`` by its new value, in one atomic write.
 
     ``validate`` (the operating loader of this file) gets the candidate bytes and must not raise, or nothing is
-    written (``loader_refused``)."""
+    written (``loader_refused``). ``expect_sha256``: the hash of the bytes the caller read and decided on; checked
+    under the file lock, so a file another writer replaced in between is not written over (``changed_since_read``)."""
     path = Path(path)
     if not edits:
         raise ConfigPatchRefused("no_edits")
@@ -217,6 +218,9 @@ def patch_config(path, edits: Mapping[tuple[str, ...], object], *,
             raw = path.read_bytes()
         except OSError as exc:
             raise ConfigPatchRefused("not_written", f"read: {exc}") from exc
+        if expect_sha256 is not None and hashlib.sha256(raw).hexdigest() != expect_sha256:
+            raise ConfigPatchRefused("changed_since_read", f"{path}: sha256 {hashlib.sha256(raw).hexdigest()[:12]}, "
+                                                           f"read as {expect_sha256[:12]}")
         text = raw.decode("utf-8")
         before = load_unique(text)
         root = yaml.compose(text, Loader=yaml.SafeLoader)

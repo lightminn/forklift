@@ -140,3 +140,28 @@ def test_left_right_ratio_far_from_one_is_refused_even_when_every_run_agrees():
     with pytest.raises(CalibrationRefused) as e:
         cal.wheel_radius([_trial(record=f"r{i}", radii=radii) for i in range(3)], **KW)
     assert e.value.code == "left_right_ratio"
+
+
+# --- Codex 5a round 2 P2-4: the left/right check symmetric, and both radii held to the model's nominal ---------------
+@pytest.mark.parametrize("radii", [(0.0635, 0.0635 * 1.0305), (0.0635 * 1.0305, 0.0635)])
+def test_the_left_right_check_does_not_depend_on_which_side_is_larger(radii):
+    """|left - right| over their mean: 3.0 % refused whichever side it is (left/right - 1 let 2.96 % through one way)."""
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([_trial(record=f"r{i}", radii=radii) for i in range(3)], **KW)
+    assert e.value.code == "left_right_ratio"
+
+
+@pytest.mark.parametrize("radii", [(0.0635, 0.0635 * 1.029), (0.0635 * 1.029, 0.0635)])
+def test_a_left_right_difference_inside_the_bound_is_kept_either_way(radii):
+    res = cal.wheel_radius([_trial(record=f"r{i}", radii=radii) for i in range(3)], **KW)
+    assert res.left == pytest.approx(radii[0], rel=1e-3) and res.right == pytest.approx(radii[1], rel=1e-3)
+
+
+@pytest.mark.parametrize("scale", [0.88, 1.12])
+def test_both_radii_far_from_the_nominal_are_refused(scale):
+    """Both sides 12 % off together: the left/right check passes, but a wrong taped distance or counts-per-rev does
+    that, not a tyre (the model's nominal radius within 10 %)."""
+    radii = (0.0635 * scale, 0.0635 * scale)
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([_trial(record=f"r{i}", radii=radii) for i in range(3)], **KW)
+    assert e.value.code == "nominal_mismatch"

@@ -23,6 +23,9 @@ sys.path.insert(0, str(REPO / "tests" / "unit" / "station"))
 from test_calibration import INTR, _accel, _floor_depth, _wall_scan  # noqa: E402
 from test_calibration_wheel import _trial  # noqa: E402
 
+# near the chassis model's team-measured 0.125 m (the tool holds both radii within 10 % of it)
+RADII = (0.1245, 0.1255)
+
 
 @pytest.fixture
 def cfg(tmp_path):
@@ -134,19 +137,19 @@ def _measure_cpr(vehicle: Path, form: str):
 def test_wheel_radius_from_record_files(cfg, tmp_path, form):
     _measure_cpr(cfg.vehicle, form)
     vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
-    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha=vsha, tag=i) for i in range(3)]
+    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha=vsha, tag=i) for i in range(3)]
     old_id = rc.load_real_vehicle(cfg.vehicle).calibration_id
     out = rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs],
                               vehicle_at_record=cfg.vehicle)
     wr = _load(cfg.vehicle)["wheel_radius"]
-    assert wr["left"] == pytest.approx(0.0635, rel=1e-3) and wr["right"] == pytest.approx(0.0640, rel=1e-3)
+    assert wr["left"] == pytest.approx(RADII[0], rel=1e-3) and wr["right"] == pytest.approx(RADII[1], rel=1e-3)
     assert wr["provenance"] == {"source": f"real_calibrate:wheel-radius:{out.sha12}", "measured": True, "until": None}
     assert any(old_id in line for line in out.invalidated)  # the calibration id moved: C12 and maps named
 
 
 def test_wheel_radius_needs_measured_counts(cfg, tmp_path):
     vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()  # shipped: counts estimated (until S2)
-    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha=vsha, tag=i) for i in range(3)]
+    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha=vsha, tag=i) for i in range(3)]
     with pytest.raises(CalibrationRefused) as e:
         rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=cfg.vehicle)
     assert e.value.code == "cpr_not_measured"
@@ -156,7 +159,7 @@ def test_wheel_radius_needs_measured_counts(cfg, tmp_path):
 def test_wheel_radius_refuses_a_record_that_is_not_plainly_real(cfg, tmp_path, synthetic):
     _measure_cpr(cfg.vehicle, "direct")
     vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
-    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha=vsha, synthetic=synthetic if i == 0 else None,
+    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha=vsha, synthetic=synthetic if i == 0 else None,
                           tag=i) for i in range(3)]
     with pytest.raises(CalibrationRefused) as e:
         rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=cfg.vehicle)
@@ -165,7 +168,7 @@ def test_wheel_radius_refuses_a_record_that_is_not_plainly_real(cfg, tmp_path, s
 
 def test_wheel_radius_refuses_another_vehicle_file(cfg, tmp_path):
     _measure_cpr(cfg.vehicle, "direct")
-    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha="0" * 64, tag=i) for i in range(3)]
+    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha="0" * 64, tag=i) for i in range(3)]
     with pytest.raises(CalibrationRefused) as e:
         rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=cfg.vehicle)
     assert e.value.code == "vehicle_not_the_recorded_one"
@@ -199,7 +202,7 @@ def test_check_exit_codes(cfg):
 def _wheel_ready(cfg, tmp_path, **kw):
     _measure_cpr(cfg.vehicle, "direct")
     vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
-    return [_write_record(tmp_path / f"r{i}.jsonl", _trial(), vehicle_sha=vsha, tag=i, **(kw if i == 0 else {}))
+    return [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha=vsha, tag=i, **(kw if i == 0 else {}))
             for i in range(3)]
 
 
@@ -302,3 +305,93 @@ def test_voids_are_computed_from_the_bytes_replaced(cfg, monkeypatch):
                        tape_yaw_deg=4.0, wall_side="front", wall_dist_m=(1.0, 1.0), corner_span_m=0.4,
                        wall_sector_deg=(-35.0, 25.0))
     assert seen == {"kind": "lidar", "old": before, "new": hashlib.sha256(cfg.lidar.read_bytes()).hexdigest()}
+
+
+# --- Codex 5a round 2 P2-5: the bytes hashed are the bytes used ----------------------------------------------------------
+def test_wheel_radius_reads_the_vehicle_file_and_each_record_once(cfg, tmp_path, monkeypatch):
+    """Each input is read once and hashed, parsed and loaded from that one read: a file replaced after it was read
+    (a second open finds other bytes) changes nothing -- the result and the recorded hashes are the first bytes'."""
+    import builtins
+    import io
+
+    _measure_cpr(cfg.vehicle, "direct")
+    at = cfg.vehicle.parent / "vehicle_at.yaml"  # beside it: relative references resolve alike
+    shutil.copyfile(cfg.vehicle, at)
+    vsha = hashlib.sha256(at.read_bytes()).hexdigest()
+    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha=vsha, tag=i) for i in range(3)]
+    rec_sha = {str(r): hashlib.sha256(r.read_bytes()).hexdigest() for r in recs}
+    # what a second open would find: twice the counts per revolution, records of another radius
+    swaps = {str(at): at.read_text().replace("counts_per_wheel_rev: 327680", "counts_per_wheel_rev: 655360").encode()}
+    for i, r in enumerate(recs):
+        other = _write_record(tmp_path / f"other{i}.jsonl", _trial(radii=(0.11, 0.11)), vehicle_sha=vsha, tag=i)
+        swaps[str(r)] = other.read_bytes()
+    opens = {}
+    real_open = io.open
+
+    def racing_open(file, mode="r", *a, **kw):
+        key = str(file)
+        if key in swaps and "w" not in mode and "a" not in mode:
+            opens[key] = opens.get(key, 0) + 1
+            if opens[key] == 2:
+                with real_open(key, "wb") as f:
+                    f.write(swaps[key])
+        return real_open(file, mode, *a, **kw)
+
+    monkeypatch.setattr(io, "open", racing_open)
+    monkeypatch.setattr(builtins, "open", racing_open)
+    out = rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=at)
+    monkeypatch.undo()
+    assert all(n == 1 for n in opens.values()), opens
+    wr = _load(cfg.vehicle)["wheel_radius"]
+    assert wr["left"] == pytest.approx(RADII[0], rel=1e-3) and wr["right"] == pytest.approx(RADII[1], rel=1e-3)
+    body = json.loads(out.record.read_text())
+    assert body["inputs"]["records_sha256"] == rec_sha and body["inputs"]["vehicle_at_record"]["sha256"] == vsha
+
+
+def test_invalidate_mount_does_not_clear_a_record_written_while_it_ran(cfg, monkeypatch):
+    """Codex 5a round 2 P2-6: another camera's camera-mount (under its own lock) writes its record after this
+    invalidate-mount read depth.yaml: the patch is refused under the file lock instead of clearing that record."""
+    from forklift_core.station.config_patch import ConfigPatchRefused, patch_config
+
+    _mounted_and_level(cfg)
+    real = rc._write_record
+
+    def and_meanwhile(paths, command, body, raw):
+        out = real(paths, command, body, raw)
+        if command == "invalidate-mount":
+            patch_config(cfg.depth, {("mount", "record"): {"serial": "SN7", "sha12": "a" * 12}})
+        return out
+
+    monkeypatch.setattr(rc, "_write_record", and_meanwhile)
+    with pytest.raises((ConfigPatchRefused, CalibrationRefused)) as e:
+        rc.run_invalidate_mount(cfg, serial="SN9")
+    assert e.value.code == "changed_since_read"
+    assert _load(cfg.depth)["mount"]["record"] == {"serial": "SN7", "sha12": "a" * 12}
+
+
+def test_a_new_records_folder_is_synced_into_its_parent(cfg, monkeypatch):
+    """Codex 5a round 2 P2-7: a records folder made by this write is synced into its parent (and any folder made
+    above it into its own), so the evidence survives a crash before the configuration names it."""
+    assert not cfg.records.exists()
+    cfg_new = cfg._replace(records=cfg.records / "a" / "b")
+    synced = []
+    real = rc._fsync_path
+    monkeypatch.setattr(rc, "_fsync_path", lambda path: (synced.append(Path(path)), real(path))[1])
+    rc.run_camera_mount(cfg_new, frames=[_floor_depth(0.30, 20.0, seed=i) for i in range(15)], intr=INTR,
+                        depth_scale=0.001, serial="SN9", xy=(0.1, 0.0), yaw_deg=0.0, nominal_pitch_deg=20.0,
+                        rides_lift=False, lift_at_bottom=False)
+    for folder in (cfg.records.parent, cfg.records, cfg.records / "a", cfg.records / "a" / "b"):
+        assert folder in synced, (folder, synced)
+
+
+@pytest.mark.parametrize("ref", [[0.0, 0.0, 0.0], [0.0, 0.0, ".nan"]])
+def test_check_with_a_stored_level_reference_the_watch_would_refuse_is_unknown(cfg, ref):
+    """Codex 5a round 2 P3: the stored imu settings are read as the watch reads them (imu_config_from)."""
+    g = _mounted_and_level(cfg)
+    text = cfg.watch.read_text()
+    a = text.index("level_ref: [")
+    b = text.index("]", a)
+    cfg.watch.write_text(text[:a] + "level_ref: [" + ", ".join(str(v) for v in ref) + text[b:])
+    out = rc.run_check(cfg, samples=np.array(_accel(g, n=300)), frames=[_floor_depth(0.30, 20.0)] * 3, intr=INTR,
+                       depth_scale=0.001, serial="SN9")
+    assert out.code == 3 and any("level_ref" in line for line in out.lines)

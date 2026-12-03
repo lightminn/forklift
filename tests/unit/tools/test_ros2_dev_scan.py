@@ -204,25 +204,52 @@ def test_without_a_survey_socket_one_adapter_only(tmp_path):
     assert cmd.count("real_scan_adapter.py") == 1
 
 
-# --- the D435i lock folder shared with the host (P3 design 2.1; Codex 5a round 1 P2-3) --------------------------------
+# --- the D435i lock folder shared with the host (P3 design 2.1; Codex 5a round 1 P2-3, round 2 P2-1/P2-2) ----------
+LAUNCHER_ROOT_LINE = 'lock_run_root="/run/user"'
+LAUNCHER_REPO_LINE = 'repo_root="$(cd -- "${script_dir}/.." && pwd -P)"'
+
+
+def run_lock_launcher(tmp_path, run_root, *args):
+    """The launcher with /run/user moved to ``run_root`` by editing a copy -- the product launcher has no knob for it
+    (a moved root would bind another folder at the path the host's processes still read)."""
+    text = (REPO / "tools/ros2_dev.sh").read_text()
+    assert text.count(LAUNCHER_ROOT_LINE) == 1 and text.count(LAUNCHER_REPO_LINE) == 1
+    copy = tmp_path / "launcher" / "ros2_dev.sh"
+    copy.parent.mkdir(exist_ok=True)
+    copy.write_text(text.replace(LAUNCHER_ROOT_LINE, f'lock_run_root="{run_root}"')
+                    .replace(LAUNCHER_REPO_LINE, f'repo_root="{REPO}"'))
+    fake = tmp_path / "bin"
+    run_launcher(tmp_path, "--help")  # writes the fake docker / udevadm
+    full = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+    full.pop("FORKLIFT_LOCK_RUN_ROOT", None)
+    return subprocess.run(["bash", str(copy), *(args or ("true",))], env=full, capture_output=True, text=True)
+
+
+def test_the_launchers_lock_root_is_fixed():
+    text = (REPO / "tools/ros2_dev.sh").read_text()
+    assert LAUNCHER_ROOT_LINE in text and "FORKLIFT_LOCK_RUN_ROOT" not in text
+
+
 def test_the_launcher_binds_the_hosts_lock_folder_and_passes_its_marker(tmp_path, monkeypatch):
     run_root = tmp_path / "run-user"
     uid = os.getuid()
     (run_root / str(uid)).mkdir(parents=True)
-    res = run_launcher(tmp_path, "true", env={"FORKLIFT_LOCK_RUN_ROOT": str(run_root)})
+    res = run_lock_launcher(tmp_path, run_root)
     assert res.returncode == 0, res.stderr
     argv = res.stdout.splitlines()
     lock_dir = run_root / str(uid) / "forklift-locks"
     marker = (lock_dir / ".host").read_text()
+
+    from forklift_core.sensors import device_lock as dl
+
+    assert marker == dl.host_id()  # the launcher and the python side name this host alike
+    assert sorted(p.name for p in lock_dir.iterdir()) == [".host"]  # published whole, nothing left aside
     # the container sees the folder at the path its lock function reads, and the marker's value to check it against
     assert f"type=bind,src={lock_dir},dst=/run/user/{uid}/forklift-locks" in argv
     assert f"FORKLIFT_HOST_ID={marker}" in argv
 
     # the python side: a container process given that folder and that id locks the host's file
-    from forklift_core.sensors import device_lock as dl
-
     monkeypatch.setattr(dl, "RUN_USER_ROOT", str(run_root))
-    monkeypatch.setattr(dl, "host_id", lambda: marker)  # this host wrote it
     host = dl.DeviceLock("SN5").acquire()
     try:
         monkeypatch.setattr(dl, "in_container", lambda: True)
@@ -241,7 +268,19 @@ def test_an_existing_marker_from_this_host_is_kept(tmp_path):
     run_root = tmp_path / "run-user"
     lock_dir = run_root / str(os.getuid()) / "forklift-locks"
     lock_dir.mkdir(parents=True)
-    run_launcher(tmp_path, "true", env={"FORKLIFT_LOCK_RUN_ROOT": str(run_root)})
+    run_lock_launcher(tmp_path, run_root)
     first = (lock_dir / ".host").read_text()
-    argv = run_launcher(tmp_path, "true", env={"FORKLIFT_LOCK_RUN_ROOT": str(run_root)}).stdout.splitlines()
+    argv = run_lock_launcher(tmp_path, run_root).stdout.splitlines()
     assert (lock_dir / ".host").read_text() == first and f"FORKLIFT_HOST_ID={first}" in argv
+
+
+@pytest.mark.parametrize("marker", ["machine-b/boot-2", ""])
+def test_a_marker_not_from_this_host_stops_the_launcher(tmp_path, marker):
+    """Codex 5a round 2 P2-2: another host's (or an empty) marker is never passed on as this host's."""
+    run_root = tmp_path / "run-user"
+    lock_dir = run_root / str(os.getuid()) / "forklift-locks"
+    lock_dir.mkdir(parents=True)
+    (lock_dir / ".host").write_text(marker)
+    res = run_lock_launcher(tmp_path, run_root)
+    assert res.returncode == 2 and "camera_lock_dir_unbound" in res.stderr
+    assert "FORKLIFT_HOST_ID" not in res.stdout and (lock_dir / ".host").read_text() == marker

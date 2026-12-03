@@ -245,7 +245,11 @@ WHEEL_MIN_DISTANCE_M = 2.0
 WHEEL_STILL_S = 0.5           # both wheels unchanged this long either side of a marker
 WHEEL_STEER_MAX_DEG = 1.0
 WHEEL_SLIP_MAX = 0.01         # a run's left/right revolution ratio against the runs' median
-WHEEL_LR_MAX = 0.03           # the two radii: the same tyre on both sides rolls within this (more: slip, wrong tyre)
+WHEEL_LR_MAX = 0.03           # |left - right| / their mean: an engineering bound, no catalogue tolerance for this
+                              # tyre -- the same tyre on both sides; more is one-sided slip repeated in every run (the
+                              # median comparison cannot see it) or mismatched tyres
+WHEEL_NOMINAL_MAX = 0.10      # each radius against the given nominal: both sides off together beyond this is a wrong
+                              # taped distance or counts-per-rev, not a tyre (engineering bound)
 WHEEL_MCU_GAP_MAX_S = 0.25    # consecutive STATE rows further apart in MCU time: the run is not continuous
 WHEEL_STILL_ROWS = 3          # STATE rows needed on each side of a marker inside WHEEL_STILL_S
 WHEEL_SPREAD_MAX = 0.01
@@ -327,10 +331,11 @@ def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius
     """Each side's rolling radius from straight runs between tape marks: radius = distance / (2 pi revolutions).
     Runs with a reverse count step, a count jump (a step more than twice the most the top speed could turn in that
     MCU interval) or slip (left/right revolution ratio more than 1 % from the runs' median) are left out before the
-    spread; then exactly the needed three must remain and agree within 1 % per side, and the two sides' radii within
-    3 % of each other (a slip repeated on one side in every run moves the median with it). ``nominal_radius_m`` sets
-    the jump limit: the larger radius gives the tighter limit, and the factor 2 still covers a radius down to half
-    of it."""
+    spread; then exactly the needed three must remain and agree within 1 % per side, the two sides' radii within 3 %
+    of their mean (``|l - r| / ((l + r) / 2)``, the same whichever side is larger; a slip repeated on one side in
+    every run moves the median with it), and each within 10 % of ``nominal_radius_m`` (both sides off together: a
+    wrong distance or counts-per-rev). ``nominal_radius_m`` also sets the jump limit: the larger radius gives the
+    tighter limit, and the factor 2 still covers a radius down to half of it."""
     keys = {}
     for t in trials:
         for (rec, a, b) in keys:
@@ -358,8 +363,11 @@ def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius
     if max(spread) > WHEEL_SPREAD_MAX:
         raise CalibrationRefused("spread", f"left {spread[0]:.4f}, right {spread[1]:.4f}")
     rl_, rr_ = sum(left) / len(left), sum(right) / len(right)
-    if abs(rl_ / rr_ - 1.0) > WHEEL_LR_MAX:
+    if abs(rl_ - rr_) / ((rl_ + rr_) / 2) > WHEEL_LR_MAX:
         raise CalibrationRefused("left_right_ratio", f"left {rl_:.5f} m, right {rr_:.5f} m")
+    if any(abs(r / nominal_radius_m - 1.0) > WHEEL_NOMINAL_MAX for r in (rl_, rr_)):
+        raise CalibrationRefused("nominal_mismatch", f"left {rl_:.5f} m, right {rr_:.5f} m against the nominal "
+                                                     f"{nominal_radius_m:.5f} m")
     return WheelRadiusResult(rl_, rr_, spread, len(used), tuple(excluded))
 
 

@@ -2,8 +2,9 @@
 
 A calibration taken with the truck and the lift standing still needs no delay bound -- its result does not depend on
 when a sample was taken -- but it does need an unbroken stream: a receive gap longer than ``gap_s``, a device time
-going back, repeating or changing its time domain, or the device lost throws the whole take away
-(``StationaryRefused``). Two ends: the first ``n`` samples (``n``), or every sample until the device time has run
+that is not finite, goes back, repeats, jumps forward by more than ``gap_s`` or changes its time domain, a host clock
+going back, a span the host did not see pass (its time from the first sample to the last short of ``span_s`` by more
+than ``gap_s``), or the device lost throws the whole take away (``StationaryRefused``). Two ends: the first ``n`` samples (``n``), or every sample until the device time has run
 ``span_s`` from the first one, at least ``min_n`` of them (``span_s``; ``imu-level``'s unbroken 5 s stand). Later
 samples are not judged. Thread-safe: the SDK callback adds, the tool waits on ``done``; ``fail`` ends a take from
 outside (the owner closing).
@@ -11,6 +12,7 @@ outside (the owner closing).
 
 from __future__ import annotations
 
+import math
 import threading
 
 
@@ -35,7 +37,7 @@ class StationaryCollector:
         self._lock = threading.Lock()
         self._done = threading.Event()
         self._items: list = []
-        self._first = None  # device time of the first sample (span mode)
+        self._first = None  # (device time, host ns) of the first sample
         self._last = None  # (device time, host ns)
         self._domain = None
         self._span = 0.0
@@ -59,6 +61,10 @@ class StationaryCollector:
         with self._lock:
             if self._fault is not None or self._done.is_set():
                 return
+            if isinstance(device_time, bool) or not isinstance(device_time, (int, float)) or not math.isfinite(
+                    device_time):
+                self._fail(StationaryRefused("clock_anomaly", f"device time {device_time!r}"))
+                return
             if self._last is not None:
                 dev0, host0 = self._last
                 if domain != self._domain:
@@ -67,16 +73,28 @@ class StationaryCollector:
                 if not device_time > dev0:
                     self._fail(StationaryRefused("clock_anomaly", f"device time {device_time} after {dev0}"))
                     return
+                if device_time - dev0 > self.gap_ns / 1e9:
+                    self._fail(StationaryRefused("clock_anomaly", f"device time jumped {device_time - dev0:.3f} s"))
+                    return
+                if host_ns < host0:
+                    self._fail(StationaryRefused("clock_anomaly", f"host time {host_ns} after {host0}"))
+                    return
                 if host_ns - host0 > self.gap_ns:
                     self._fail(StationaryRefused("receive_gap", f"{(host_ns - host0) / 1e6:.1f} ms"))
                     return
             else:
-                self._first, self._domain = device_time, domain
+                self._first, self._domain = (device_time, host_ns), domain
             self._last = (device_time, host_ns)
             self._items.append(payload)
-            self._span = device_time - self._first
-            if (self.n is not None and len(self._items) >= self.n) or (
-                    self.span_s is not None and self._span >= self.span_s):
+            self._span = device_time - self._first[0]
+            if self.span_s is not None and self._span >= self.span_s:
+                host_span = (host_ns - self._first[1]) / 1e9
+                if host_span < self.span_s - self.gap_ns / 1e9:
+                    self._fail(StationaryRefused("clock_anomaly", f"device span {self._span:.3f} s in host "
+                                                                  f"{host_span:.3f} s"))
+                    return
+                self._done.set()
+            elif self.n is not None and len(self._items) >= self.n:
                 self._done.set()
 
     def lost(self, reason: str) -> None:
