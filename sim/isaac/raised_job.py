@@ -97,9 +97,11 @@ def read_lift_geometry(forklift_urdf: Path) -> tuple[LP.LiftGeometry, float]:
                            end_margin_m=LIFT_END_MARGIN_M), carriage_kg
 
 
-def lift_body_masses_kg(forklift_urdf: Path) -> dict[str, float]:
+def lift_body_masses_kg(forklift_urdf: Path) -> dict[str, float | None]:
     """The URDF's links below the fork_lift joint (its child and everything attached to it, any joint) and their
-    inertial masses (None where the link has none) -- what the lift drive carries."""
+    inertial masses -- what the lift drive carries. None only for a declared link without an ``<inertial>``; a link
+    the joints name but the file does not declare, or an inertial without a mass, is NaN, which matches nothing
+    (Codex A2a sag r7 P2)."""
     import xml.etree.ElementTree as ET
 
     truck = ET.parse(forklift_urdf).getroot()
@@ -109,14 +111,18 @@ def lift_body_masses_kg(forklift_urdf: Path) -> dict[str, float]:
     children: dict[str, list[str]] = {}
     for joint in truck.findall("joint"):
         children.setdefault(joint.find("parent").get("link"), []).append(joint.find("child").get("link"))
-    masses: dict[str, float] = {}
+    masses: dict[str, float | None] = {}
     todo = [lift.find("child").get("link")]
     while todo:
         name = todo.pop()
         if name in masses:
             continue
-        mass = truck.find(f"link[@name='{name}']/inertial/mass")
-        masses[name] = None if mass is None else float(mass.get("value", "nan"))
+        link = truck.find(f"link[@name='{name}']")
+        inertial = None if link is None else link.find("inertial")
+        if link is None or (inertial is not None and inertial.find("mass") is None):
+            masses[name] = math.nan
+        else:
+            masses[name] = None if inertial is None else float(inertial.find("mass").get("value", "nan"))
         todo.extend(children.get(name, []))
     return masses
 

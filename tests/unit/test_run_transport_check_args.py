@@ -207,6 +207,21 @@ def _truth_base(out):
     return argv
 
 
+def _raised_base(out, tmp_path):
+    """_truth_base on the URDF the calibrated base scene was built from (fork tips without an inertial): a raised
+    job's sag calibration refuses the repository URDF's 0.1 g tips (raised_job.SAG_CALIBRATED_URDF_LIFT_BODIES_KG)."""
+    import re
+
+    urdf = tmp_path / "dls08_measured" / "forklift.urdf"  # the model's directory names it
+    if not urdf.exists():
+        urdf.parent.mkdir(parents=True)
+        urdf.write_text(re.sub(r'<link name="(left|right)_fork_tip">.*?</link>', r'<link name="\1_fork_tip" />',
+                               (ROOT / "sim/models/dls08_measured/forklift.urdf").read_text(), flags=re.S))
+    argv = _truth_base(out)
+    argv[argv.index("--forklift-urdf") + 1] = str(urdf)
+    return argv
+
+
 def _surface_scene(tmp_path, name, top_m=None):
     from tools import riibotics_isaac_scenes as tool
 
@@ -221,7 +236,7 @@ def _surface_scene(tmp_path, name, top_m=None):
 
 def test_a_raised_truth_job_passes_the_preflight(tmp_path):
     for name in ("conveyor_raised", "aisle_rack_level"):
-        p = _check(*_truth_base(tmp_path / f"run_{name}"), "--layout", "scene",
+        p = _check(*_raised_base(tmp_path / f"run_{name}", tmp_path), "--layout", "scene",
                    "--scene-file", str(_surface_scene(tmp_path, name)))
         assert p.returncode == 0, p.stderr
 
@@ -230,7 +245,7 @@ def test_a_raised_job_refuses_before_isaac(tmp_path):
     scene = str(_surface_scene(tmp_path, "conveyor_raised"))
     p = _check(*_base(tmp_path / "run"), "--layout", "scene", "--scene-file", scene)
     assert p.returncode == 2 and "surface_unsupported:no_far_recognition" in p.stderr, p.stderr
-    p = _check(*_truth_base(tmp_path / "run"), "--layout", "scene", "--scene-file",
+    p = _check(*_raised_base(tmp_path / "run", tmp_path), "--layout", "scene", "--scene-file",
                str(_surface_scene(tmp_path, "conveyor_raised", top_m=0.16)))
     assert p.returncode == 2 and "surface_too_high" in p.stderr, p.stderr
 
@@ -239,7 +254,7 @@ def test_the_frozen_plan_is_its_own_block_not_an_argument(tmp_path):
     import run_transport
 
     argv = sys.argv
-    sys.argv = ["run_transport.py", *_truth_base(tmp_path / "run"), "--layout", "scene",
+    sys.argv = ["run_transport.py", *_raised_base(tmp_path / "run", tmp_path), "--layout", "scene",
                 "--scene-file", str(_surface_scene(tmp_path, "conveyor_raised"))]
     try:
         args = run_transport.arguments()

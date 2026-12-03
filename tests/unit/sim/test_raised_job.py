@@ -215,6 +215,21 @@ def test_the_lift_bodies_are_the_urdf_s_links_below_fork_lift(tmp_path):
     assert RJ.lift_body_masses_kg(heavy)["lift_ballast"] == 2.0
 
 
+def test_a_tip_link_undeclared_or_with_a_massless_inertial_matches_nothing(tmp_path):
+    # Codex A2a sag r7 P2: None is only a declared link without an inertial
+    import re
+
+    text = CALIBRATED_URDF["path"].read_text()
+    gone = tmp_path / "gone.urdf"
+    gone.write_text(text.replace('<link name="right_fork_tip" />', ""))
+    assert math.isnan(RJ.lift_body_masses_kg(gone)["right_fork_tip"])
+    bare = tmp_path / "bare.urdf"
+    bare.write_text(text.replace('<link name="right_fork_tip" />',
+                                 '<link name="right_fork_tip"><inertial><origin xyz="0 0 0"/></inertial></link>'))
+    assert math.isnan(RJ.lift_body_masses_kg(bare)["right_fork_tip"])
+    assert re.search(r'<link name="right_fork_tip" />', text)
+
+
 def test_a_lift_other_than_the_calibrated_one_is_refused_before_isaac(scenes, monkeypatch):
     monkeypatch.setattr(RJ, "lift_body_masses_kg", lambda urdf: {**RJ.SAG_CALIBRATED_URDF_LIFT_BODIES_KG,
                                                                  "lift_ballast": 2.0})
