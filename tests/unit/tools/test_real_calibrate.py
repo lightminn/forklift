@@ -395,3 +395,54 @@ def test_check_with_a_stored_level_reference_the_watch_would_refuse_is_unknown(c
     out = rc.run_check(cfg, samples=np.array(_accel(g, n=300)), frames=[_floor_depth(0.30, 20.0)] * 3, intr=INTR,
                        depth_scale=0.001, serial="SN9")
     assert out.code == 3 and any("level_ref" in line for line in out.lines)
+
+
+
+def test_a_records_folder_another_process_made_is_still_synced_into_its_parents(cfg, monkeypatch):
+    """Codex 5a round 3 P2-4: another calibration made the folder and stopped before syncing its parent; this one
+    sees it exist and still syncs every folder's entry above the records it writes."""
+    (cfg.records / "a" / "b").mkdir(parents=True)
+    cfg_new = cfg._replace(records=cfg.records / "a" / "b")
+    synced = []
+    real = rc._fsync_path
+    monkeypatch.setattr(rc, "_fsync_path", lambda path: (synced.append(Path(path)), real(path))[1])
+    rc.run_camera_mount(cfg_new, frames=[_floor_depth(0.30, 20.0, seed=i) for i in range(15)], intr=INTR,
+                        depth_scale=0.001, serial="SN9", xy=(0.1, 0.0), yaw_deg=0.0, nominal_pitch_deg=20.0,
+                        rides_lift=False, lift_at_bottom=False)
+    for folder in (cfg.records.parent, cfg.records, cfg.records / "a", cfg.records / "a" / "b"):
+        assert folder in synced, (folder, synced)
+
+
+def test_imu_level_patches_only_the_bytes_it_judged_with(cfg, monkeypatch):
+    """Codex 5a round 3 P2-2: level_tol_deg read, then the file changed before the hash -- refused, not written."""
+    from forklift_core.station.config_patch import ConfigPatchRefused
+
+    rc.run_camera_mount(cfg, frames=[_floor_depth(0.30, 20.0, seed=i) for i in range(15)], intr=INTR,
+                        depth_scale=0.001, serial="SN9", xy=(0.1, 0.0), yaw_deg=0.0, nominal_pitch_deg=20.0,
+                        rides_lift=False, lift_at_bottom=False)
+    real = rc.cal.level_reference
+
+    def meanwhile(*a, **kw):
+        text = cfg.watch.read_text()
+        cfg.watch.write_text(text.replace("level_tol_deg: 5.0", "level_tol_deg: 2.5"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(rc.cal, "level_reference", meanwhile)
+    assert "level_tol_deg: 5.0" in cfg.watch.read_text()
+    with pytest.raises((ConfigPatchRefused, CalibrationRefused)) as e:
+        rc.run_imu_level(cfg, samples=_accel([0, 0, 1]), serial="SN9", deck_level_deg=0.1)
+    assert e.value.code == "changed_since_read"
+
+
+def test_wheel_radius_resolves_the_chassis_model_from_the_vehicle_files_real_place(cfg, tmp_path):
+    """Codex 5a round 3 P2-3: --vehicle-at-record given as a link elsewhere: its chassis_model still resolves from the
+    file it points at, as the loader does."""
+    _measure_cpr(cfg.vehicle, "direct")
+    vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    link = elsewhere / "vehicle_at.yaml"
+    link.symlink_to(cfg.vehicle)
+    recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha=vsha, tag=i) for i in range(3)]
+    out = rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs], vehicle_at_record=link)
+    assert out.status == "written"

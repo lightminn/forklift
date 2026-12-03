@@ -40,7 +40,11 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 
-from forklift_core.plant.real_vehicle import load_real_vehicle  # noqa: E402
+from forklift_core.plant.real_vehicle import (  # noqa: E402
+    chassis_path_from,
+    load_real_vehicle,
+    real_vehicle_from_mapping,
+)
 from forklift_core.safety.real_watch import (  # noqa: E402
     imu_config_from,
     imu_level_ref_for,
@@ -130,19 +134,19 @@ def _fsync_path(path: Path) -> None:
 
 
 def _make_synced(folder: Path) -> None:
-    """Make ``folder`` and any missing folder above it, each synced into its parent once made (a new folder's entry
-    is on disk only once its parent is synced)."""
-    missing = []
-    d = Path(folder)
-    while not d.exists():
-        missing.append(d)
-        d = d.parent
-    for d in reversed(missing):
+    """Make ``folder`` (and any missing folder above it) and sync every folder's entry into its parent, up to the
+    root -- whoever made them: another calibration may have made one and stopped before syncing its parent (a
+    folder's entry is on disk only once its parent is synced). A parent this user cannot read is left (it was not
+    made by this user's tools)."""
+    folder = Path(folder).absolute()
+    folder.mkdir(parents=True, exist_ok=True)
+    for d in (folder, *folder.parents):
+        if d.parent == d:
+            break
         try:
-            d.mkdir()
-        except FileExistsError:
+            _fsync_path(d.parent)
+        except PermissionError:
             continue
-        _fsync_path(d.parent)
 
 
 def _r6(values) -> list:
@@ -274,9 +278,10 @@ def run_imu_level(paths: Paths, *, samples, serial: str, deck_level_deg: float, 
     record = _mount_record(paths)
     if record["serial"] != serial:
         raise CalibrationRefused("mount_other_device", f"opened {serial}, mount measured on {record['serial']}")
-    tol = float(_read(paths.watch)["imu"]["level_tol_deg"])
+    watch_data = paths.watch.read_bytes()  # one read: the tolerance judged with and the bytes the patch expects
+    tol = float(yaml.safe_load(watch_data.decode("utf-8"))["imu"]["level_tol_deg"])
     res = cal.level_reference(samples, deck_level_deg=deck_level_deg, level_tol_deg=tol)
-    old = _sha(paths.watch)
+    old = hashlib.sha256(watch_data).hexdigest()
     rec, sha12 = _write_record(paths, "imu-level", {
         "serial": serial, "mount_record": record["sha12"], "window": window,
         "inputs": {"deck_level_deg": deck_level_deg, "level_tol_deg": tol},
@@ -376,8 +381,13 @@ def run_wheel_radius(paths: Paths, *, trials, vehicle_at_record: Path) -> Outcom
     # one read of each input: the hash, the parse and the loader all see those bytes (Codex 5a round 2 P2-5)
     at_data = Path(vehicle_at_record).read_bytes()
     at_sha = hashlib.sha256(at_data).hexdigest()
-    _measured_counts(yaml.safe_load(at_data.decode("utf-8")))
-    veh_at = _on_temp(vehicle_at_record, at_data, load_real_vehicle)
+    at_raw = yaml.safe_load(at_data.decode("utf-8"))
+    _measured_counts(at_raw)
+    chassis_path = chassis_path_from(vehicle_at_record, at_raw)  # relative to the file it really is, as the loader
+    chassis_data = chassis_path.read_bytes()
+    chassis = yaml.safe_load(chassis_data.decode("utf-8"))
+    veh_at = real_vehicle_from_mapping(at_raw, chassis)
+    model_radius = float(chassis["dimensions"]["wheel_radius_m"])
     if not veh_at.teleop_speed_limit_mps > 0:
         raise CalibrationRefused("no_speed_limit", "vehicle teleop_speed_limit_mps")
     cache, wheel_trials, sources = {}, [], {}
@@ -396,12 +406,16 @@ def run_wheel_radius(paths: Paths, *, trials, vehicle_at_record: Path) -> Outcom
         wheel_trials.append(cal.WheelTrial(record=sources[t.record], states=states, start_ns=markers[t.start_marker],
                                            end_ns=markers[t.end_marker], distance_m=float(t.distance_m)))
     res = cal.wheel_radius(wheel_trials, counts_per_rev=veh_at.counts_per_wheel_rev,
-                           speed_max_mps=veh_at.teleop_speed_limit_mps, nominal_radius_m=max(veh_at.wheel_radius_m))
+                           speed_max_mps=veh_at.teleop_speed_limit_mps, nominal_radius_m=max(veh_at.wheel_radius_m),
+                           model_radius_m=model_radius)
     old = _sha(paths.vehicle)
     rec, sha12 = _write_record(paths, "wheel-radius", {
         "inputs": {"trials": [t._asdict() for t in trials], "records_sha256": sources,
                    "vehicle_at_record": {"path": str(vehicle_at_record), "sha256": at_sha,
-                                         "counts_per_wheel_rev": list(veh_at.counts_per_wheel_rev)}},
+                                         "counts_per_wheel_rev": list(veh_at.counts_per_wheel_rev),
+                                         "chassis_model": {"path": str(chassis_path),
+                                                           "sha256": hashlib.sha256(chassis_data).hexdigest(),
+                                                           "wheel_radius_m": model_radius}}},
         "result": res, "config": {"path": str(paths.vehicle), "sha256_before": old}}, None)
     patch = patch_config(paths.vehicle, {("wheel_radius", "left"): round(res.left, 6),
                                          ("wheel_radius", "right"): round(res.right, 6),

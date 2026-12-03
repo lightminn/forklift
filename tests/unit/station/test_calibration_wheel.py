@@ -35,7 +35,7 @@ def _trial(distance=2.0, *, record="r1", t0=0, radii=R_TRUE, reverse_at=None, ju
     return cal.WheelTrial(record=record, states=states, start_ns=start_ns, end_ns=end_ns, distance_m=distance)
 
 
-KW = {"counts_per_rev": CPR, "speed_max_mps": 0.5, "nominal_radius_m": 0.0635}
+KW = {"counts_per_rev": CPR, "speed_max_mps": 0.5, "nominal_radius_m": 0.0635, "model_radius_m": 0.0635}
 
 
 def test_wheel_radius_from_three_runs():
@@ -164,4 +164,15 @@ def test_both_radii_far_from_the_nominal_are_refused(scale):
     radii = (0.0635 * scale, 0.0635 * scale)
     with pytest.raises(CalibrationRefused) as e:
         cal.wheel_radius([_trial(record=f"r{i}", radii=radii) for i in range(3)], **KW)
+    assert e.value.code == "nominal_mismatch"
+
+
+
+def test_the_ten_percent_band_is_held_to_the_chassis_model_not_a_previous_calibration():
+    """Codex 5a round 3 P2-1: a calibration already stored (0.9 x) sets the jump limit's radius, but the band stays on
+    the chassis model's measured radius -- 0.88 x it is refused even though it is within 10 % of the stored one."""
+    radii = (0.0635 * 0.88, 0.0635 * 0.88)
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius([_trial(record=f"r{i}", radii=radii) for i in range(3)],
+                         **{**KW, "nominal_radius_m": 0.0635 * 0.9})
     assert e.value.code == "nominal_mismatch"

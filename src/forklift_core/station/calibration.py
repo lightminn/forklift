@@ -248,8 +248,8 @@ WHEEL_SLIP_MAX = 0.01         # a run's left/right revolution ratio against the 
 WHEEL_LR_MAX = 0.03           # |left - right| / their mean: an engineering bound, no catalogue tolerance for this
                               # tyre -- the same tyre on both sides; more is one-sided slip repeated in every run (the
                               # median comparison cannot see it) or mismatched tyres
-WHEEL_NOMINAL_MAX = 0.10      # each radius against the given nominal: both sides off together beyond this is a wrong
-                              # taped distance or counts-per-rev, not a tyre (engineering bound)
+WHEEL_NOMINAL_MAX = 0.10      # each radius against the chassis model's measured one: both sides off together beyond
+                              # this is a wrong taped distance or counts-per-rev, not a tyre (engineering bound)
 WHEEL_MCU_GAP_MAX_S = 0.25    # consecutive STATE rows further apart in MCU time: the run is not continuous
 WHEEL_STILL_ROWS = 3          # STATE rows needed on each side of a marker inside WHEEL_STILL_S
 WHEEL_SPREAD_MAX = 0.01
@@ -327,15 +327,17 @@ def _run(trial: WheelTrial, cpr, jump_counts_per_s):
     return abs(total[0]) / cpr[0], abs(total[1]) / cpr[1], reason
 
 
-def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius_m: float) -> WheelRadiusResult:
+def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius_m: float,
+                 model_radius_m: float) -> WheelRadiusResult:
     """Each side's rolling radius from straight runs between tape marks: radius = distance / (2 pi revolutions).
     Runs with a reverse count step, a count jump (a step more than twice the most the top speed could turn in that
     MCU interval) or slip (left/right revolution ratio more than 1 % from the runs' median) are left out before the
     spread; then exactly the needed three must remain and agree within 1 % per side, the two sides' radii within 3 %
     of their mean (``|l - r| / ((l + r) / 2)``, the same whichever side is larger; a slip repeated on one side in
-    every run moves the median with it), and each within 10 % of ``nominal_radius_m`` (both sides off together: a
-    wrong distance or counts-per-rev). ``nominal_radius_m`` also sets the jump limit: the larger radius gives the
-    tighter limit, and the factor 2 still covers a radius down to half of it."""
+    every run moves the median with it), and each within 10 % of ``model_radius_m`` -- the chassis model's measured
+    radius, never a previous calibration, so repeated calibrations cannot walk the band (both sides off together: a
+    wrong distance or counts-per-rev). ``nominal_radius_m`` (the radius in use) sets the jump limit: the larger radius
+    gives the tighter limit, and the factor 2 still covers a radius down to half of it."""
     keys = {}
     for t in trials:
         for (rec, a, b) in keys:
@@ -365,9 +367,9 @@ def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius
     rl_, rr_ = sum(left) / len(left), sum(right) / len(right)
     if abs(rl_ - rr_) / ((rl_ + rr_) / 2) > WHEEL_LR_MAX:
         raise CalibrationRefused("left_right_ratio", f"left {rl_:.5f} m, right {rr_:.5f} m")
-    if any(abs(r / nominal_radius_m - 1.0) > WHEEL_NOMINAL_MAX for r in (rl_, rr_)):
-        raise CalibrationRefused("nominal_mismatch", f"left {rl_:.5f} m, right {rr_:.5f} m against the nominal "
-                                                     f"{nominal_radius_m:.5f} m")
+    if any(abs(r / model_radius_m - 1.0) > WHEEL_NOMINAL_MAX for r in (rl_, rr_)):
+        raise CalibrationRefused("nominal_mismatch", f"left {rl_:.5f} m, right {rr_:.5f} m against the chassis "
+                                                     f"model's {model_radius_m:.5f} m")
     return WheelRadiusResult(rl_, rr_, spread, len(used), tuple(excluded))
 
 

@@ -4,7 +4,7 @@ A calibration taken with the truck and the lift standing still needs no delay bo
 when a sample was taken -- but it does need an unbroken stream: a receive gap longer than ``gap_s``, a device time
 that is not finite, goes back, repeats, jumps forward by more than ``gap_s`` or changes its time domain, a host clock
 going back, a span the host did not see pass (its time from the first sample to the last short of ``span_s`` by more
-than ``gap_s``), or the device lost throws the whole take away (``StationaryRefused``). Two ends: the first ``n`` samples (``n``), or every sample until the device time has run
+than 2 % plus ``gap_s``), or the device lost throws the whole take away (``StationaryRefused``). Two ends: the first ``n`` samples (``n``), or every sample until the device time has run
 ``span_s`` from the first one, at least ``min_n`` of them (``span_s``; ``imu-level``'s unbroken 5 s stand). Later
 samples are not judged. Thread-safe: the SDK callback adds, the tool waits on ``done``; ``fail`` ends a take from
 outside (the owner closing).
@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import math
 import threading
+
+HOST_SPAN_SLACK = 0.02  # a span's host time may fall short of its device time by this fraction (plus one gap)
 
 
 class StationaryRefused(RuntimeError):
@@ -89,7 +91,9 @@ class StationaryCollector:
             self._span = device_time - self._first[0]
             if self.span_s is not None and self._span >= self.span_s:
                 host_span = (host_ns - self._first[1]) / 1e9
-                if host_span < self.span_s - self.gap_ns / 1e9:
+                # 2 % for the delivery latency drifting across the span (Jetson log: 0.3 % worst of 23,057
+                # 5 s windows), plus one gap
+                if host_span < self.span_s * (1.0 - HOST_SPAN_SLACK) - self.gap_ns / 1e9:
                     self._fail(StationaryRefused("clock_anomaly", f"device span {self._span:.3f} s in host "
                                                                   f"{host_span:.3f} s"))
                     return
