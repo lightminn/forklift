@@ -1,0 +1,72 @@
+"""A survey record's scans judged once, the way the build and the registration read them
+(docs/plans/2026-12-03-real-survey-map.md 2.1, 2.6): one fresh feed over the main record then its supplement, the
+counts and the distinct adapter sources -- the same summary from the same files, whoever computes it."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from forklift_core.live import survey_scans as ss
+from forklift_core.sensors.lidar_cfg import load_lidar_config
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tests" / "fixtures" / "replay"))
+import make_record as mr  # noqa: E402
+
+CFG = load_lidar_config(mr.LIDAR_YAML)  # TEST ONLY: its bound applies to make_record's frames
+
+
+@pytest.fixture(scope="module")
+def frames(tmp_path_factory):
+    path = tmp_path_factory.mktemp("rec") / "obs.jsonl"
+    mr.write_record(path, seconds=3.0, imu=False, synthetic=False)
+    return [(int(r["host_recv_ns"]), r["frame"]) for r in map(json.loads, path.read_text().splitlines())
+            if r.get("t") == "scan"]
+
+
+def _survey(path, frames, extra=()):
+    rows = [{"t": "header"}, {"t": "survey_start", "host_ns": 1}]
+    rows += [{"t": "survey_scan", "host_recv_ns": ns, "frame": f} for ns, f in frames]
+    rows += list(extra) + [{"t": "footer"}]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return path
+
+
+def test_every_frame_is_judged_once_and_the_sources_are_listed(tmp_path, frames):
+    s = ss.scan_summary([_survey(tmp_path / "survey.jsonl", frames)], CFG)
+    assert s["kind"] == ss.SUMMARY and s["frames"] == len(frames)
+    assert s["accepted"] + sum(s["refused"].values()) == len(frames)
+    assert s["accepted"] > 0 and s["frame_bound"] == {"ok": s["accepted"]}
+    assert len(s["sources"]) == 1 and s["synthetic_frames"] == 0
+    assert json.loads(json.dumps(s)) == s  # written into the report as it is
+
+
+def test_the_supplement_continues_the_same_feed(tmp_path, frames):
+    whole = ss.scan_summary([_survey(tmp_path / "a.jsonl", frames)], CFG)
+    split = ss.scan_summary([_survey(tmp_path / "m.jsonl", frames[:10]), _survey(tmp_path / "s.jsonl", frames[10:])],
+                            CFG)
+    assert split == whole  # one feed: the supplement's frames are not a new stream's first frames
+
+
+def test_a_broken_frame_is_counted_not_fatal(tmp_path, frames):
+    bad = [{"t": "survey_scan", "host_recv_ns": 1, "frame": "!!"},
+           {"t": "survey_scan", "host_recv_ns": 2, "frame": "AAAA"}]
+    s = ss.scan_summary([_survey(tmp_path / "survey.jsonl", frames, extra=bad)], CFG)
+    assert s["frames"] == len(frames) + 2
+    assert s["refused"].get("bad_base64") == 1 and s["refused"].get("bad_frame") == 1
+
+
+def test_rows_can_be_given_while_they_are_read(tmp_path, frames):
+    path = _survey(tmp_path / "survey.jsonl", frames)
+    assert ss.scan_summary([ss.iter_rows(path)], CFG) == ss.scan_summary([path], CFG)
+
+
+def test_a_row_that_does_not_parse_is_an_error(tmp_path, frames):
+    path = _survey(tmp_path / "survey.jsonl", frames[:3])
+    path.write_text(path.read_text() + '{"t": "survey_scan", "fr')
+    with pytest.raises(ValueError, match="does not parse"):
+        ss.scan_summary([path], CFG)

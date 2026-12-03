@@ -16,6 +16,7 @@ says is the survey build's site check, not this. Every refusal is ``SiteFileRefu
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -90,6 +91,15 @@ class SiteLayout:
 
 def sha256_of(path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def fixed_objects_sha256(layout: SiteLayout) -> str:
+    """The hash of the fixed objects the build judged ``person_suspected`` against (plan 2.6): their ids, positions and
+    sizes as canonical JSON, ordered by id -- a layout edit that leaves them alone (pallets, drop slots, photos) keeps
+    it; any change to them needs a new build."""
+    items = sorted(({"id": o.id, "xy": [float(v) for v in o.xy], "size_m": float(o.size_m)}
+                    for o in layout.fixed_objects), key=lambda d: d["id"])
+    return hashlib.sha256(json.dumps(items, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def _num(v) -> float | None:

@@ -10,7 +10,9 @@ it reads itself and the one odometry model it builds:
 - ``check_site`` (once prep knows the chassis and the vehicle): the report against the files this run reads -- its
   site record hash, encoder model, ``config_sha256.lidar`` and ``.chassis`` (``lidar.yaml`` and the chassis URDF as
   hashed at the start of the preparation), ``vehicle_calibration_id``, its ``map_id`` (the row's and S10-A's), and its
-  start pose (map <- base_link) taken to the rear axle within the live loop's start tolerance of S10-A's taped start.
+  start pose (map <- base_link) taken to the rear axle within the live loop's start tolerance of S10-A's taped start,
+  and S10-A's ``bounds`` the report's ``zone`` (the field the build kept every occupancy in and erased nothing of:
+  real survey plan 2.6, Codex plan round 9 -- wider bounds on the same map would plan where nothing was checked).
 
 Every refusal is ``precondition:site_bundle:<what>``, never bypassable: the way out is a new survey and registration
 (plan 2.8; the survey follows the calibration, plan 4)."""
@@ -177,7 +179,7 @@ def read_site_map(site: SiteBundle, expected_map_id):
 
 
 def check_site(site: SiteBundle, *, encoder_model: str, lidar_sha256, chassis_sha256, calibration_id, map_id,
-               start_rear, rear_offset_m: float, tol_m: float, tol_rad: float) -> list:
+               start_rear, rear_offset_m: float, tol_m: float, tol_rad: float, bounds) -> list:
     """Every ``precondition:site_bundle:<what>`` the report and the row show against this run (empty: they agree)."""
     r, row = site.report, site.row
     out = []
@@ -213,7 +215,20 @@ def check_site(site: SiteBundle, *, encoder_model: str, lidar_sha256, chassis_sh
         dyaw = abs(math.remainder(rear[2] - tape[2], math.tau))
         if d > tol_m or dyaw > tol_rad:
             bad("start")
+    if not _same_zone(r.get("zone"), bounds):
+        bad("bounds_mismatch")
     return out
+
+
+def _same_zone(zone, bounds) -> bool:
+    """The report's ``zone`` and S10-A's ``bounds`` (x_min, x_max, y_min, y_max): the same four finite numbers."""
+    try:
+        a = [float(v) for v in zone]
+        b = [float(v) for v in bounds]
+    except (TypeError, ValueError):
+        return False
+    return len(a) == len(b) == 4 and all(math.isfinite(v) for v in a + b) and all(
+        abs(x - y) <= 1e-9 for x, y in zip(a, b, strict=True))
 
 
 __all__ = ["PREFIX", "REAL_ENCODER_MODEL", "SITE_REPORT_KIND", "SiteBundle", "SiteRefused", "check_site",
