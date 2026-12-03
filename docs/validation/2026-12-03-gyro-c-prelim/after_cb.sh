@@ -64,5 +64,7 @@ if problems:
 (bd / f"keep_{b}.txt").write_text("".join(k + "\n" for k in keep))
 print("keep", len(keep), "files")
 EOF
-du -sh $(python3 -c "import json; print(' '.join('$W/cb/'+json.loads(l)['name'] for l in open('$W/RUNS_$B.jsonl')))") 2>/dev/null | awk '{print $1}' | tr '\n' ' '; echo
+# sizes of the run folders that exist (a time_left run has none; Codex r8 P3)
+python3 -c "import json, os; [print('$W/cb/'+json.loads(l)['name']) for l in open('$W/RUNS_$B.jsonl') if os.path.isdir('$W/cb/'+json.loads(l)['name'])]" \
+  | while IFS= read -r d; do du -sh "$d"; done | awk '{print $1}' | tr '\n' ' '; echo
 df -h /home | tail -1
