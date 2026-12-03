@@ -20,7 +20,6 @@ import hashlib
 import json
 
 import numpy as np
-
 from imu_record import RealSenseSource
 
 from forklift_core.sensors.depth_cfg import SENSOR_KEYS, calib_id
@@ -35,8 +34,8 @@ class DepthSettingsMismatch(RuntimeError):
 
 class RealSenseDepthSource(RealSenseSource):
     def __init__(self, *, depth, motion: bool = True, gyro_hz: int = 200, accel_hz: int = 200,
-                 global_time: bool = False, rs=None) -> None:
-        super().__init__(gyro_hz=gyro_hz, accel_hz=accel_hz, global_time=global_time, rs=rs)
+                 global_time: bool = False, rs=None, lock=None) -> None:
+        super().__init__(gyro_hz=gyro_hz, accel_hz=accel_hz, global_time=global_time, rs=rs, lock=lock)
         if self.stereo is None:
             raise RuntimeError("the device has no stereo (depth) module")
         self.depth_cfg, self.use_motion = depth, bool(motion)

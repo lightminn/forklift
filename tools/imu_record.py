@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 from forklift_core.plant.record_writer import MAX_ROWS, RecordWriter, host_boot_id
-from forklift_core.sensors.device_lock import DeviceLock
+from forklift_core.sensors.device_lock import CameraLockRefused, DeviceLock
 from forklift_core.sensors.imu_record import RESTART_BACK_US, SCHEMA, WRAP_US
 
 TEMP_EVERY_S = 60.0
@@ -33,7 +33,7 @@ class RealSenseSource:
     the device; the options are written in ``start`` (the observe run starts it after taking the executor lock --
     Codex PR 7b round 1 P2)."""
 
-    def __init__(self, *, gyro_hz: int, accel_hz: int, global_time: bool, rs=None) -> None:
+    def __init__(self, *, gyro_hz: int, accel_hz: int, global_time: bool, rs=None, lock=None) -> None:
         if rs is None:
             import pyrealsense2 as rs  # here, so that the module loads without the SDK (tests, ws1)
         self.rs = rs
@@ -57,7 +57,9 @@ class RealSenseSource:
         self.open_state = self.start_state = None
         self._on_lost = None
         self._lost_ctx = None
-        self._lock = None  # the per-serial device lock, taken before any option is written (P3 design 2.1)
+        # the per-serial device lock, taken before any option is written (P3 design 2.1); one the caller holds
+        # (``lock``: real_calibrate keeps it over the take and the configuration write) is checked and never released
+        self._lock, self._lock_external = lock, lock is not None
 
     def _options(self) -> dict:
         """Each option as supported / set / read back on the sensor that streams."""
@@ -176,11 +178,15 @@ class RealSenseSource:
     def _take_lock(self) -> None:
         """The device's per-serial lock (``device_lock``), before any option is written: another holder refuses
         (``CameraBusy``) with nothing written. Released by a ``stop`` that leaves nothing streaming or open."""
+        serial = str(self.dev.get_info(self.rs.camera_info.serial_number))
         if self._lock is None:
-            self._lock = DeviceLock(str(self.dev.get_info(self.rs.camera_info.serial_number))).acquire()
+            self._lock = DeviceLock(serial).acquire()
+        elif self._lock.serial != serial or not self._lock.held:
+            raise CameraLockRefused("camera_lock_other_serial",
+                                    f"lock for {self._lock.serial} (held {self._lock.held}), device {serial}")
 
     def _release_lock_if_idle(self) -> None:
-        if self._lock is not None and self.start_state in (None, "failed") and self.open_state in (None, "failed") \
+        if self._lock is not None and not self._lock_external and self.start_state in (None, "failed") and self.open_state in (None, "failed") \
                 and not self._others_streaming():
             lock, self._lock = self._lock, None
             lock.release()
@@ -260,7 +266,9 @@ class DepthWarmSource:
 
 
 def depth_warm_factory(*, depth_yaml: Path, gyro_hz: int, accel_hz: int, global_time: bool) -> DepthWarmSource:
-    from depth_device import RealSenseDepthSource  # here: it imports this module (tools/ on the path, as a script)
+    from depth_device import (
+        RealSenseDepthSource,  # here: it imports this module (tools/ on the path, as a script)
+    )
 
     from forklift_core.sensors.depth_cfg import load_depth_config
 

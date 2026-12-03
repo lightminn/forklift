@@ -41,7 +41,10 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 
 from forklift_core.plant.real_vehicle import load_real_vehicle  # noqa: E402
-from forklift_core.safety.real_watch import imu_config_from, load_watch_config  # noqa: E402
+from forklift_core.safety.real_watch import (  # noqa: E402
+    imu_config_from,
+    load_watch_config,
+)
 from forklift_core.sensors.depth_cfg import load_depth_config  # noqa: E402
 from forklift_core.sensors.lidar_cfg import lidar_config_from  # noqa: E402
 from forklift_core.station import calibration as cal  # noqa: E402
@@ -374,5 +377,181 @@ def run_check(paths: Paths, *, samples, frames, intr: dict, depth_scale: float, 
     return CheckOutcome(code, lines)
 
 
+# --- the command line: the device under one lock over the take and the write ---------------------------------------
+def _first_serial(rs) -> str:
+    devices = rs.context().query_devices()
+    if len(devices) == 0:
+        raise CalibrationRefused("camera_open_failed", "no RealSense device found")
+    return str(devices[0].get_info(rs.camera_info.serial_number))
+
+
+def _take(paths: Paths, rs, *, then, accel_n: int = 0, depth_n: int = 0, accel_timeout_s: float = 0.0,
+          depth_timeout_s: float = 0.0):
+    """Lock the device by serial, open the owner, take the stationary samples, close, then ``then(take)`` -- the
+    configuration write -- still under the lock. A close that fails keeps the lock (the process end releases it)."""
+    from d435i_owner import D435iOwner
+
+    from forklift_core.sensors.device_lock import DeviceLock
+
+    depth_cfg = load_depth_config(paths.depth)
+    gap = float(_read(paths.watch)["imu"]["gap_max_s"])
+    lock = DeviceLock(_first_serial(rs)).acquire()
+    closed = False
+    try:
+        owner = D435iOwner(depth_cfg=depth_cfg, rs=rs, lock=lock, accel_gap_s=gap,
+                           depth_gap_s=depth_cfg.receive_gap_s)
+        try:
+            owner.start()
+            take = {"serial": owner.serial}
+            if accel_n:
+                take["accel"] = owner.stationary_samples("accel", accel_n, timeout_s=accel_timeout_s)
+            if depth_n:
+                take["depth"] = owner.stationary_samples("depth", depth_n, timeout_s=depth_timeout_s)
+                take["intr"], take["depth_scale"] = owner.depth_intrinsics, owner.depth_scale
+        finally:
+            owner.close()  # raises on a failed stop / close: the lock is then kept
+        closed = True
+        return then(take)
+    finally:
+        if closed:
+            lock.release()
+
+
+def _scans_from(path: Path, count: int = 3) -> list:
+    """The last ``count`` scans a fresh feed accepts from a record's ``survey_scan`` rows (the teleop bridge's survey
+    record), as (angle rad, range m) pairs; invalid beams dropped."""
+    import base64
+
+    from forklift_core.live.survey_scans import iter_rows
+    from forklift_core.sensors.scan_feed import ScanFeed
+
+    feed, kept = ScanFeed(), []
+    for row in iter_rows(path):
+        if row.get("t") != "survey_scan":
+            continue
+        try:
+            data = base64.b64decode(row["frame"], validate=True)
+        except (KeyError, TypeError, ValueError):
+            continue
+        scan, _ = feed.judge(data, int(row.get("host_recv_ns") or 0))
+        if scan is not None:
+            kept.append([(float(a), float(r)) for a, r in zip(scan.angles, scan.ranges, strict=True)
+                         if math.isfinite(r)])
+    if len(kept) < count:
+        raise CalibrationRefused("need_three_scans", f"{path}: {len(kept)} accepted scans")
+    return kept[-count:]
+
+
+def _print_outcome(out: Outcome) -> int:
+    print(f"record {out.record} (sha12 {out.sha12}); config {out.status}")
+    for line in out.invalidated:
+        print(f"  voids: {line}")
+    if out.status != "written":
+        print("the file was replaced but its folder sync failed: check it before going on")
+        return 4
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--records", type=Path, default=None, help="measurement record folder (default records/calibration)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("camera-mount", help="the depth mount from the empty floor in front of the truck")
+    c.add_argument("--xy", type=float, nargs=2, required=True, metavar=("X", "Y"), help="tape, rear-axle frame (m)")
+    c.add_argument("--yaw-deg", type=float, required=True)
+    c.add_argument("--nominal-pitch-deg", type=float, required=True,
+                   help="the mount's designed downward pitch; the floor normal must lie within 15 deg of it")
+    c.add_argument("--rides-lift", choices=("yes", "no"), required=True)
+    c.add_argument("--lift-at-bottom", action="store_true", help="seen at its lower mechanical stop (rides-lift yes)")
+    i = sub.add_parser("imu-level", help="the IMU level reference on the start tape (after camera-mount)")
+    i.add_argument("--deck-level-deg", type=float, required=True, help="spirit level on the deck (<= 0.5)")
+    lm = sub.add_parser("lidar-mount", help="the scan's yaw against a straight wall, with the tape position")
+    src = lm.add_mutually_exclusive_group(required=True)
+    src.add_argument("--scans", type=Path, help="JSON: three scans of [angle rad, range m] pairs")
+    src.add_argument("--scans-from", type=Path, help="a record with survey_scan rows: its last three accepted scans")
+    lm.add_argument("--xyz", type=float, nargs=3, required=True)
+    lm.add_argument("--yaw-deg", type=float, required=True, help="the tape yaw")
+    lm.add_argument("--wall-side", choices=sorted(cal.WALL_SIDES), required=True)
+    lm.add_argument("--wall-dist-m", type=float, nargs=2, required=True, metavar=("D1", "D2"))
+    lm.add_argument("--corner-span-m", type=float, required=True)
+    lm.add_argument("--wall-sector", type=float, nargs=2, required=True, metavar=("A", "B"))
+    w = sub.add_parser("wheel-radius", help="rolling radii from three straight teleop runs between tape marks")
+    w.add_argument("--vehicle-at-record", type=Path, required=True)
+    w.add_argument("--trial", nargs=4, action="append", required=True, metavar=("RECORD", "START", "END", "DIST_M"))
+    inv = sub.add_parser("invalidate-mount", help="before a planned remount: clear the depth mount record")
+    inv.add_argument("--serial", help="the camera's serial (default: depth.yaml mount.record.serial)")
+    sub.add_parser("check", help="a short stand against the recorded calibration (0 / 1 / 3)")
+    return ap
+
+
+def _invalidate(paths: Paths, serial) -> int:
+    from forklift_core.sensors.device_lock import DeviceLock
+
+    serial = serial or ((_read(paths.depth).get("mount") or {}).get("record") or {}).get("serial")
+    if not serial:
+        raise CalibrationRefused("no_serial", "give --serial: depth.yaml names no measured camera")
+    lock = DeviceLock(str(serial)).acquire()  # busy while anything streams from that camera
+    try:
+        code = _print_outcome(run_invalidate_mount(paths))
+    finally:
+        lock.release()
+    if code == 0:
+        print("the mount record is cleared: remount, then camera-mount and imu-level")
+    return code
+
+
+def _check_report(paths: Paths, t: dict) -> int:
+    out = run_check(paths, samples=t["accel"], frames=t["depth"], intr=t["intr"], depth_scale=t["depth_scale"],
+                    serial=t["serial"])
+    for line in out.lines:
+        print(line)
+    print({0: "matches", 1: "differs", 3: "unknown"}[out.code])
+    return out.code
+
+
+def main(argv=None, *, paths: Paths | None = None, rs=None) -> int:
+    """Exit 0 written (check: matches), 1 check differs, 2 refused (nothing written), 3 check unknown, 4 written but
+    the folder sync failed."""
+    a = _parser().parse_args(argv)
+    paths = paths or default_paths(a.records)
+    if a.records is not None:
+        paths = paths._replace(records=a.records)
+    try:
+        if a.cmd == "wheel-radius":
+            trials = [TrialArg(r, int(s), int(e), float(d)) for r, s, e, d in a.trial]
+            return _print_outcome(run_wheel_radius(paths, trials=trials, vehicle_at_record=a.vehicle_at_record))
+        if a.cmd == "lidar-mount":
+            scans = json.loads(a.scans.read_text()) if a.scans is not None else _scans_from(a.scans_from)
+            return _print_outcome(run_lidar_mount(paths, scans=scans, xyz=a.xyz, tape_yaw_deg=a.yaw_deg,
+                                                  wall_side=a.wall_side, wall_dist_m=a.wall_dist_m,
+                                                  corner_span_m=a.corner_span_m, wall_sector_deg=a.wall_sector))
+        if a.cmd == "invalidate-mount":
+            return _invalidate(paths, a.serial)
+        if rs is None:
+            import pyrealsense2 as rs
+        fps = load_depth_config(paths.depth).fps
+        if a.cmd == "camera-mount":
+            return _take(paths, rs, depth_n=CAMERA_FRAMES, depth_timeout_s=CAMERA_FRAMES / fps + 3.0,
+                         then=lambda t: _print_outcome(run_camera_mount(
+                             paths, frames=t["depth"], intr=t["intr"], depth_scale=t["depth_scale"],
+                             serial=t["serial"], xy=a.xy, yaw_deg=a.yaw_deg, nominal_pitch_deg=a.nominal_pitch_deg,
+                             rides_lift=a.rides_lift == "yes", lift_at_bottom=a.lift_at_bottom)))
+        if a.cmd == "imu-level":
+            return _take(paths, rs, accel_n=int(IMU_LEVEL_S * 200),
+                         accel_timeout_s=IMU_LEVEL_S / IMU_LEVEL_SHARE + 2.0,
+                         then=lambda t: _print_outcome(run_imu_level(paths, samples=t["accel"], serial=t["serial"],
+                                                                     deck_level_deg=a.deck_level_deg)))
+        return _take(paths, rs, accel_n=300, accel_timeout_s=3.5, depth_n=3, depth_timeout_s=3 / fps + 3.0,
+                     then=lambda t: _check_report(paths, t))
+    except Exception as e:  # noqa: BLE001 -- a lock, take, loader or write refusal: its code; nothing written
+        code = getattr(e, "code", type(e).__name__)
+        print(f"refused: {code}: {e}", file=sys.stderr)
+        return 3 if a.cmd == "check" else 2
+
+
 __all__ = ["Paths", "Outcome", "CheckOutcome", "TrialArg", "default_paths", "run_camera_mount", "run_imu_level",
-           "run_invalidate_mount", "run_lidar_mount", "run_wheel_radius", "run_check"]
+           "run_invalidate_mount", "run_lidar_mount", "run_wheel_radius", "run_check", "main"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
