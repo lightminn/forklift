@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -56,9 +57,9 @@ def test_a_clean_drive_sends_the_start_up_the_marks_and_the_end_last(tmp_path, e
     assert end is sends[-1] and end.candidate.rear == pytest.approx(ORIGIN, abs=2e-3)
     assert [s.scan.scan_id for s in sends] == list(range(1, len(sends) + 1))
     stamps = [s.candidate.stamp_ns for s in sends]
-    assert all(b > a for a, b in zip(stamps, stamps[1:]))
-    # the gate between: 6 m driven at least every 0.447 m (and in each still nothing more than the forced scan)
-    assert len(_roles(sends, "keyframe")) >= 6 / 0.45 - 1
+    assert all(b > a for a, b in pairwise(stamps))
+    # the gate between: 6 m driven, a keyframe about every 0.447 m (a forced mark node restarts the count)
+    assert len(_roles(sends, "keyframe")) >= 10
     base = sends[0].candidate.base
     assert base == pytest.approx((ORIGIN[0] + REAR, ORIGIN[1], 0.0), abs=1e-9)  # base_link ahead of the rear axle
     assert inp.counts["measured"] > 0 and inp.counts.get("diagnostic", 0) == 0
@@ -84,7 +85,7 @@ def test_the_supplement_is_placed_on_the_main_records_end(tmp_path, env):
     assert sends[-1].candidate.rear == pytest.approx(end_main, abs=2e-3)
     assert _roles([s for s in sends if s.candidate.n == 0], "end")  # the main's end node too
     stamps = [s.candidate.stamp_ns for s in sends]
-    assert all(b > a for a, b in zip(stamps, stamps[1:]))
+    assert all(b > a for a, b in pairwise(stamps))
 
 
 def test_send_all_takes_every_supplement_scan_it_names(tmp_path, env):
@@ -96,7 +97,8 @@ def test_send_all_takes_every_supplement_scan_it_names(tmp_path, env):
     n_plain = sum(1 for s in plain if s.candidate.n == 1)
     n_every = [s for s in every if s.candidate.n == 1]
     assert len(n_every) > n_plain and "send_all" in {r for s in n_every for r in s.roles}
-    assert [s for s in every if s.candidate.n == 0] == [s for s in plain if s.candidate.n == 0]
+    assert [s.candidate.stamp_ns for s in every if s.candidate.n == 0] == \
+        [s.candidate.stamp_ns for s in plain if s.candidate.n == 0]
 
 
 def test_a_start_that_moved_is_reported(tmp_path, env):

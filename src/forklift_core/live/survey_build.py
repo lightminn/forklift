@@ -44,7 +44,11 @@ from forklift_core.live.odom_history import odom_entry, odometry_step
 from forklift_core.live.real_run import RUN_STATE_DELAY_S
 from forklift_core.localization.slam_link import KeyframeGate
 from forklift_core.localization.slam_pose import compose, invert
-from forklift_core.localization.slam_real_scan import from_feed, pick_odom, to_bridge_scan
+from forklift_core.localization.slam_real_scan import (
+    from_feed,
+    pick_odom,
+    to_bridge_scan,
+)
 from forklift_core.localization.start_reloc import base_from_rear
 from forklift_core.plant.real_vehicle import RealOdometry
 from forklift_core.plant.record_rows import sample_from_row
@@ -288,7 +292,7 @@ class SurveyInputs:
                     s = mark_still(tr, ns)
                     if s is None:
                         self.problems.append((n, f"mark_{k}_not_still"))
-                    elif any(s == o for o in marks.values()):
+                    elif any(s.lo_ns <= o.hi_ns and o.lo_ns <= s.hi_ns for o in marks.values()):
                         self.problems.append((n, "marks_share_a_still"))
                     else:
                         marks[k] = s

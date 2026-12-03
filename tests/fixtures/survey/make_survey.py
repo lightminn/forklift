@@ -61,7 +61,13 @@ def x_at(legs, t_s: float) -> float:
 
 
 def _state(host_ns: int, k: int, counts: int, *, boot: int = 7, faults=0):
-    from forklift_core.mcu_link.messages import FaultFlag, McuState, Mode, RejectReason, StateFlag
+    from forklift_core.mcu_link.messages import (
+        FaultFlag,
+        McuState,
+        Mode,
+        RejectReason,
+        StateFlag,
+    )
     from forklift_core.plant.bringup import Sample
     from forklift_core.plant.record_rows import state_row
 
