@@ -1134,20 +1134,19 @@ test("a homing goes out with only the settings typed and never as a duty run", a
   assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 2.31, bottom_count: -15,
     bottom_window_a: 0.82, travel_counts: 9000, origin_count: 2040, backoff_counts: 2055, peak_current_a: 1.21 }),
   /^원점 잡음 · 바닥 2\.31 s · 카운트 -15 · 바닥 구간 평균 0\.82 A · 바닥까지 9000 카운트 · 원점 카운트 2040\(바닥에서 2055\) · 최고 전류 1\.21 A$/);
-  // the soft bottom's speeds (lead 2026-12-03): measured free speed and the share at the judgement
+  // the soft bottom's speeds (lead 2026-12-03): measured free speed and the motion's share at the judgement
   assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 2.31, bottom_count: -15,
-    bottom_window_a: 0.82, free_rps: 1.98, bottom_free_rps: 1.98, bottom_speed_ratio: 0.14, travel_counts: 9000,
+    bottom_window_a: 0.82, free_rps: 1.98, bottom_rule: "slowed", bottom_speed_ratio: 0.14, travel_counts: 9000,
     origin_count: 2040, backoff_counts: 2055, peak_current_a: 1.21 }),
-  /바닥 구간 평균 0\.82 A · 자유 하강 1\.98 rev\/s · 판정 때 속도 14 % · 바닥까지/);
-  assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 0.4, bottom_count: 3,
-    bottom_window_a: 0.5, free_rps: null, bottom_free_rps: 0.5, bottom_speed_ratio: 0.0, travel_counts: 2,
-    origin_count: 2051, backoff_counts: 2048, peak_current_a: 0.6 }),
-  /자유 하강 — rev\/s · 판정 때 속도 0 %\(기준 0\.5 rev\/s\)/);
-  assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 0.4, bottom_count: 3,
-    bottom_window_a: 0.5, free_rps: 0.2, bottom_free_rps: 0.5, bottom_speed_ratio: 0.1, travel_counts: 140,
+  /바닥 구간 평균 0\.82 A · 자유 하강 1\.98 rev\/s · 판정 때 움직임 14 % · 바닥까지 9000 카운트 · 원점/);
+  assert.match(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 0.7, bottom_count: 3,
+    bottom_window_a: 0.5, free_rps: null, bottom_rule: "standing", bottom_speed_ratio: null, travel_counts: 140,
     origin_count: 2051, backoff_counts: 2048, peak_current_a: 0.6 }), /바닥까지 140 카운트\(자유 하강 없음/);
+  assert.doesNotMatch(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 0.7, bottom_count: 3,
+    bottom_window_a: 0.5, free_rps: null, bottom_rule: "standing", bottom_speed_ratio: null, travel_counts: 140,
+    origin_count: 2051, backoff_counts: 2048, peak_current_a: 0.6 }), /판정 때 움직임/);
   assert.doesNotMatch(homeResultLine({ outcome: "homed", bottom_found: true, bottom_s: 2, bottom_count: 3,
-    bottom_window_a: 0.5, free_rps: 1.9, bottom_free_rps: 1.9, bottom_speed_ratio: 0.1, travel_counts: 5,
+    bottom_window_a: 0.5, free_rps: 1.9, bottom_rule: "slowed", bottom_speed_ratio: 0.1, travel_counts: 5,
     origin_count: 2051, backoff_counts: 2048, peak_current_a: 0.6 }), /자유 하강 없음/);
   assert.match(homeResultLine({ outcome: "origin_unconfirmed", bottom_found: true, bottom_s: 1, bottom_count: 0,
     bottom_window_a: 0.5, travel_counts: 900, backoff_end_count: 2050, origin_count: null, peak_current_a: 0.6 }),

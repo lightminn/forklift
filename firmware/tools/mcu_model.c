@@ -39,10 +39,11 @@
   when N is left out), that axis's KTH frames are not fresh -- the core's absolute axis turns invalid after its
   invalid_limit ticks (a sensor gone, not the stuck-low 0x0000 of --kth-zero-at-ms, which is a valid frame).
   --kth-invalid-armed AXIS:MS[:N]: the same, MS after the first accepted BENCH_ARM.
-  --lift-soft-floor BELOW:SOFT:STALL (the lift homing's plastic bottom, user 2026-12-03): BELOW lift-KTH counts
-  under the start the lift meets a resistance growing with the press x (counts past it): going down it moves only
-  exp(-x/SOFT) of the duty's travel (slowing toward 0, never to 0), and the H current -- otherwise 0 -- is
-  |duty| x (3 + (STALL - 3) x (1 - exp(-x/SOFT))) A, |duty| x 3 A off the floor (STALL in A per unit duty).
+  --lift-soft-floor BELOW:SOFT:STALL[:CREEP] (the lift homing's plastic bottom, user 2026-12-03): the lift starts at
+  0.1 m (room to descend) and BELOW lift-KTH counts under it meets a resistance growing with the press x (counts past
+  it): going down it moves only CREEP + (1 - CREEP) x exp(-x/SOFT) of the duty's travel (slowing toward CREEP, 0 by
+  default, never to 0), and the H current -- otherwise 0 -- is |duty| x (3 + (STALL - 3) x (1 - exp(-x/SOFT))) A,
+  |duty| x 3 A off the floor (STALL in A per unit duty).
   --encoder-read-fail W:MS:N (bench image): wheel W's stable reads fail for N ticks from MS on -- the core sees
   the board's read report with that wheel not fresh and the last good value (bench console plan 4.5 A1c decision 4).
    --encoder-sign-flip W: wheel W's counts run against its motion (a wrong encoder sign for the
@@ -115,6 +116,7 @@ typedef struct {
     drive_outputs applied; /* what that rule wrote: the plant moves on it */
     bool soft_on;          /* --lift-soft-floor */
     double soft_floor_m, soft_m, soft_stall; /* the floor (lift m), the softness (m), A per unit duty at full press */
+    double soft_creep;     /* the share of the travel the plastic never takes away */
     double lift_cpm;       /* lift KTH counts per lift metre */
 } board;
 
@@ -325,7 +327,7 @@ static void step_plant(double dt)
     if (B.soft_on && B.p.lift_m < lift0 && B.p.lift_m < B.soft_floor_m) {
         /* going down into the plastic: only exp(-x/SOFT) of this step's travel */
         double x = fmax(0.0, B.soft_floor_m - lift0);
-        B.p.lift_m = lift0 + (B.p.lift_m - lift0) * exp(-x / B.soft_m);
+        B.p.lift_m = lift0 + (B.p.lift_m - lift0) * (B.soft_creep + (1.0 - B.soft_creep) * exp(-x / B.soft_m));
     }
     if (B.hand_wheel >= 0 && B.hand_wheel < 2 && B.hand_duration_ms > 0) {
         /* A hand turn: counts only, the modelled rate untouched. Only the part of this step inside the
@@ -649,14 +651,17 @@ int main(int argc, char **argv)
     plant_init(&B.p, &cfg); /* drivers wake with a fault latched until CLR_FLT */
     const char *soft = arg_str(argc, argv, "--lift-soft-floor");
     if (soft) {
-        double below, sc, stall;
-        if (sscanf(soft, "%lf:%lf:%lf", &below, &sc, &stall) != 3 || !(below >= 0.0) || !(sc > 0.0) ||
-            !(stall >= 3.0)) {
-            fprintf(stderr, "--lift-soft-floor BELOW:SOFT:STALL: counts >= 0, counts > 0, A per duty >= 3\n");
+        double below, sc, stall, creep = 0.0;
+        int got = sscanf(soft, "%lf:%lf:%lf:%lf", &below, &sc, &stall, &creep);
+        if (got < 3 || !(below >= 0.0) || !(sc > 0.0) || !(stall >= 3.0) || !(creep >= 0.0 && creep < 1.0)) {
+            fprintf(stderr, "--lift-soft-floor BELOW:SOFT:STALL[:CREEP]: counts >= 0, counts > 0, A per duty >= 3, "
+                            "0 <= CREEP < 1\n");
             return 2;
         }
         B.lift_cpm = (double)cfg.lift.sensor_per_joint * 4096.0 / 6.28318530717958647692;
         B.soft_on = true;
+        B.soft_creep = creep;
+        B.p.lift_m = 0.1; /* room above the floor (the lift's range is -0.01 .. 0.3 m) */
         B.soft_floor_m = B.p.lift_m - below / B.lift_cpm;
         B.soft_m = sc / B.lift_cpm;
         B.soft_stall = stall;

@@ -113,7 +113,7 @@ def test_it_finds_the_floor_backs_off_and_ends_at_0():
     h, duties, pos = run()
     s = h.summary(rest_count=int(round(pos)))
     assert s["bottom_found"] and abs(s["bottom_count"]) <= 8, s
-    assert 1.9 <= s["free_rps"] <= 2.2 and s["bottom_free_rps"] == s["free_rps"] and s["bottom_speed_ratio"] < 0.2, s
+    assert 1.8 <= s["free_rps"] <= 2.2 and s["bottom_rule"] == "slowed" and s["bottom_speed_ratio"] < 0.2, s
     assert h.finished and s["outcome"] == "homed", s
     assert s["backoff_end_count"] >= bh.CPR // 2 and s["origin_count"] == int(round(pos)), s
     assert s["backoff_counts"] >= bh.CPR // 2 and s["travel_counts"] >= 19_990, s
@@ -145,9 +145,8 @@ def test_already_at_the_floor_reads_no_travel():
     h, duties, pos = run(start=0)
     s = h.summary(rest_count=int(round(pos)))
     assert s["outcome"] == "homed" and s["travel_counts"] <= 8, s
-    # no free descent to measure: the judgement compared with the floor, a quarter of the asked speed
-    assert s["free_rps"] is None or s["free_rps"] < 0.5, s
-    assert s["bottom_free_rps"] == pytest.approx(bh.FREE_FLOOR * 2.0), s
+    # no free descent to measure: the standing rule, after the start's 2 x still_s
+    assert s["bottom_rule"] == "standing" and s["bottom_speed_ratio"] is None and s["bottom_s"] >= 0.6, s
 
 
 def test_the_32_bit_count_wraps():
@@ -159,7 +158,7 @@ def test_the_32_bit_count_wraps():
 
 def test_a_creep_under_the_ratio_is_a_bottom_one_over_it_is_not():
     # the floor gives way at 0.3 rev/s (15 % of the 2 rev/s free descent), the current at the stall's: a bottom
-    h, duties, pos = run(start=4000, creep_rps=0.3, seconds=8.0)
+    h, duties, pos = run(start=12_000, creep_rps=0.3, seconds=8.0)
     s = h.summary(rest_count=int(round(pos)))
     assert s["outcome"] == "homed" and 0.1 <= s["bottom_speed_ratio"] < 0.2, s
     # at 0.6 rev/s (30 %) it is still going down: no bottom, the run ramps down at its end
@@ -178,10 +177,10 @@ def test_a_plastic_bottom_that_slows_it_without_stopping_is_found(soft):
     h, duties, pos = run(start=12_000, soft=soft, info=info)
     s = h.summary(rest_count=int(round(pos)))
     assert s["outcome"] == "homed", s
-    assert 1.9 <= s["free_rps"] <= 2.2 and s["bottom_speed_ratio"] < 0.2, s
+    assert 1.8 <= s["free_rps"] <= 2.2 and s["bottom_speed_ratio"] < 0.2, s
     press = -sg(s["bottom_count"])  # the floor at 0, down is negative: how far into the plastic at the judgement
     # judged a short way into the plastic: the speed under 0.4 rev/s takes a few softness lengths, and the window's
-    # 0.3 s presses on (model: 451, 774, 1,822 counts at softness 50, 200, 800; 1,822 is under half a turn)
+    # 0.3 s presses on (model: 451, 716, 2,009 counts at softness 50, 200, 800; 2,009 is under half a turn)
     assert 0 < press <= max(10 * soft, 500) and press < bh.CPR // 2, (press, s)
     # the origin is the rest after the back-off counted from the judged count, not from the deepest press
     assert sg(s["origin_count"]) == int(round(pos)) and s["backoff_counts"] >= bh.CPR // 2, s
@@ -221,7 +220,7 @@ def test_a_hand_slowing_the_lift_reads_as_a_bottom_only_under_the_ratio(share, j
     s = h.summary()
     assert s["bottom_found"] is judged, s
     if judged:
-        assert s["bottom_speed_ratio"] < 0.2 and 1.9 <= s["free_rps"] <= 2.2, s
+        assert s["bottom_speed_ratio"] < 0.2 and 1.8 <= s["free_rps"] <= 2.2, s
 
 
 def test_a_stand_without_current_is_no_bottom():
@@ -475,3 +474,58 @@ def test_the_watch_end_needs_the_board_time_to_keep_up_with_the_rest():
     g.bottom_count = 0
     g.watch_end(1.0)  # no rest begun
     assert g.continuity_lost
+
+
+def feed(h, segs, t0=0.0, c0=100_000):
+    """Feed the controller 10 ms samples: each segment (seconds, rev/s going down, current A, limited) moves the count
+    on at that speed (down = -1 x count with the default signs). Returns the time and count at the end."""
+    t, c = t0, float(c0)
+    for secs, rps, amps, lim in segs:
+        for _ in range(int(round(secs / 0.01))):
+            t += 0.01
+            c -= rps * bh.CPR * 0.01
+            h.sample(int(round(t * 1e6)), int(round(c)) & 0xFFFFFFFF, amps, rx_s=t, limited=lim)
+            h.step(t, 30.0 - t)
+            if h.bottom_count is not None:
+                return t, c
+    return t, c
+
+
+def test_a_slow_start_with_its_breakaway_current_is_no_bottom():
+    # Codex soft r1 P2-1: 54 counts in the first 0.3 s at 0.7 A, then the lift picks up -- no bottom
+    h = bh.HomeController(bh.HomeSettings())
+    feed(h, [(0.3, 54 / bh.CPR / 0.3, 0.7, False), (2.0, 2.0, 0.2, False)])
+    assert h.bottom_count is None and h.free_seen, h.summary()
+
+
+def test_one_count_outlier_does_not_set_the_free_speed():
+    # Codex soft r1 P2-2: a free descent at 2 rev/s with one sample 3,000 counts off, then a load slows it to half
+    # with the current up -- no bottom (half is over the 20 %), the free speed still about 2 rev/s
+    h = bh.HomeController(bh.HomeSettings())
+    t, c = feed(h, [(1.0, 2.0, 0.2, False)])
+    t += 0.01
+    h.sample(int(round(t * 1e6)), int(round(c - 2.0 * bh.CPR * 0.01 - 3000)) & 0xFFFFFFFF, 0.2, rx_s=t)
+    h.step(t, 30.0 - t)
+    feed(h, [(1.0, 2.0, 0.2, False), (2.0, 1.0, 0.5, False)], t0=t, c0=c - 2.0 * bh.CPR * 0.01)
+    s = h.summary()
+    assert h.bottom_count is None and s["free_rps"] <= bh.FREE_CAP * 2.0, s
+
+
+@pytest.mark.parametrize("segs", [
+    [(2.0, 2.0, 0.2, False), (2.0, -0.6, 0.5, False)],  # going up after the start's watch (Codex soft r1 P2-3)
+    [(2.0, 2.0, 0.2, False)] + [(0.05, 1.05, 0.5, False), (0.05, -1.05, 0.5, False)] * 20,  # a to-and-fro
+])
+def test_a_reversal_or_a_to_and_fro_is_motion_not_a_slowing(segs):
+    h = bh.HomeController(bh.HomeSettings())
+    feed(h, segs)
+    assert h.bottom_count is None, h.summary()
+
+
+@pytest.mark.parametrize("lim, judged", [(True, True), (False, False)])
+def test_the_board_limit_flag_alone_carries_the_current(lim, judged):
+    # Codex soft r1 P3: the mean current under bottom_a (0.1 A), the speed slowed to 5 %: only the flag judges it
+    h = bh.HomeController(bh.HomeSettings())
+    feed(h, [(2.0, 2.0, 0.1, False), (1.0, 0.1, 0.1, lim)])
+    assert (h.bottom_count is not None) is judged, h.summary()
+    if judged:
+        assert h.summary()["bottom_rule"] == "slowed"
