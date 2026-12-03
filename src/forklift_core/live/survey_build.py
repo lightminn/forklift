@@ -139,12 +139,14 @@ def _near(a, b) -> bool:
     return math.hypot(a[0] - b[0], a[1] - b[1]) <= STILL_POS_M and abs(dyaw) <= STILL_YAW_RAD
 
 
-def still_runs(points) -> list:
+def still_runs(points, *, max_gap_s: float = ODOM_MAX_GAP_S) -> list:
     """``points`` ``(t_s, pose, continuous)`` in time order -> ``(i0, i1)`` index runs, each point after the first
-    continuous and within the tolerance of the first (a point that breaks either starts the next run)."""
+    continuous, within the tolerance of the first and at most ``max_gap_s`` after the one before (a point that breaks
+    any starts the next run: a receipt gap is unmeasured time, Codex C2a re-review 2 P2)."""
     runs, i0 = [], 0
     for j in range(1, len(points)):
-        if not (points[j][2] and _near(points[j][1], points[i0][1])):
+        if not (points[j][2] and _near(points[j][1], points[i0][1])
+                and points[j][0] - points[j - 1][0] <= max_gap_s):
             runs.append((i0, j - 1))
             i0 = j
     if points:
@@ -167,16 +169,19 @@ def _points(track: Track, lo_s: float, hi_s: float) -> list:
 
 
 def start_still(track: Track) -> tuple[Still | None, str | None]:
-    """The start still and ``None``, or the part before it moved and ``start_moved``. The 2 s are measured to their
-    end: the points run through the first STATE at or after them, inside the survey window (``None,
-    start_unmeasured`` when the record has none -- a record ended sooner has no start still; Codex C2a review P2)."""
+    """The start still and ``None``, or the part before it moved and ``start_moved``. The 2 s are measured from the
+    button to their end: the points run from the last STATE at or before the button (at most ``ODOM_MAX_GAP_S``
+    before it) through the first at or after the 2 s, inside the survey window, with no receipt gap past
+    ``ODOM_MAX_GAP_S`` between (``None, start_unmeasured`` without those ends -- a record that ended sooner, or whose
+    STATEs began after the button, has no start still; Codex C2a review P2, re-review 2 P2)."""
     t0, t1 = track.sec(track.start_ns), track.sec(track.start_ns) + START_STILL_S
     if track.end_ns is not None and track.sec(track.end_ns) < t1:
         return None, "start_unmeasured"
+    before = [e[1] for e in track.entries if e[1] <= t0]
     last = next((e[1] for e in track.entries if e[1] >= t1), None)
-    if last is None:
+    if not before or t0 - before[-1] > ODOM_MAX_GAP_S or last is None:
         return None, "start_unmeasured"
-    pts = _points(track, t0, last)
+    pts = _points(track, before[-1], last)
     i0, i1 = still_runs(pts)[0]
     if i1 == len(pts) - 1:
         return Still(track.start_ns, track.ns(t1), pts[0][1]), None
@@ -211,7 +216,7 @@ def end_still(track: Track) -> tuple[Still | None, str | None]:
     pts = [(e[1], e[2], e[3]) for e in track.entries if e[1] <= te] + [(a[0], a[1], a[2]) for a in track.after_end]
     ref = pts[-1][1]
     i = len(pts) - 1
-    while i > 0 and pts[i][2] and _near(pts[i - 1][1], ref):
+    while i > 0 and pts[i][2] and _near(pts[i - 1][1], ref) and pts[i][0] - pts[i - 1][0] <= ODOM_MAX_GAP_S:
         i -= 1
     if not all(p[2] for p in pts[i + 1:]):
         return None, "end_break"
@@ -382,16 +387,19 @@ class SurveyInputs:
             plan, seen = self.plans[c.n], sent_roles[c.n]
             roles = []
             verdict = gate.classify(c.stamp_ns / 1e9, c.base)
+            expect = verdict != "startup_drop"
             if startup < STARTUP_SCANS:
                 roles.append("startup")
                 if plan.start is None or not plan.start.holds(c.stamp_ns):
                     self.problems.append((c.n, "startup_not_still"))
-            if "start" not in seen and plan.start is not None and plan.start.holds(c.stamp_ns):
+            # a forced node is a scan slam_toolbox processes, never one of its start-up drops (Codex C2a re-review 2
+            # P2): the next scan in the still takes it
+            if expect and "start" not in seen and plan.start is not None and plan.start.holds(c.stamp_ns):
                 roles.append("start")
             for k, w in plan.marks.items():
-                if f"mark_{k}" not in seen and w.holds(c.stamp_ns):
+                if expect and f"mark_{k}" not in seen and w.holds(c.stamp_ns):
                     roles.append(f"mark_{k}")
-            if plan.end is not None and plan.end.holds(c.stamp_ns):
+            if expect and plan.end is not None and plan.end.holds(c.stamp_ns):
                 roles.append("end")
             if verdict == "expect_pose" and startup >= STARTUP_SCANS:
                 roles.append("keyframe")
@@ -399,7 +407,6 @@ class SurveyInputs:
                 roles.append("send_all")
             if not roles:
                 continue
-            expect = verdict != "startup_drop"
             if startup < STARTUP_SCANS:
                 startup += 1
             if expect:

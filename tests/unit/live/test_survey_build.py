@@ -185,7 +185,9 @@ def test_a_late_mark_press_still_finds_its_still(tmp_path, env):
 def test_the_still_runs():
     p = [(0.0, (0, 0, 0), True), (0.5, (0.005, 0, 0), True), (1.0, (0.02, 0, 0), True), (1.5, (0.02, 0, 0), False),
          (2.0, (0.02, 0, math.radians(0.4)), True), (2.5, (0.02, 0, math.radians(0.6)), True)]
-    assert sb.still_runs(p) == [(0, 1), (2, 2), (3, 4), (5, 5)]
+    assert sb.still_runs(p, max_gap_s=0.5) == [(0, 1), (2, 2), (3, 4), (5, 5)]
+    # a receipt gap past the bound is unmeasured time: it starts the next run (Codex C2a re-review 2 P2)
+    assert sb.still_runs(p[:2], max_gap_s=0.4) == [(0, 0), (1, 1)]
 
 
 def test_a_start_still_not_measured_for_two_seconds_is_not_a_start(tmp_path, env):
@@ -242,3 +244,34 @@ def test_the_choice_is_the_same_when_run_again(tmp_path, env):
     b = [(s.roles, s.candidate.stamp_ns) for s in inp.sends()]
     assert a == b and inp.problems == pa and dict(inp.counts) == ca
     assert {"start", "mark_1", "mark_2", "mark_3", "end"} <= {r for roles, _ in b for r in roles}
+
+
+def test_a_start_still_is_measured_from_the_button_on(tmp_path, env):
+    """Codex C2a re-review 2 P2: the first STATE 1.36 s after the button -- what the truck did before it is not
+    measured, so there is no start still."""
+    import json
+
+    rec = ms.write_survey(tmp_path / "survey.jsonl", buttons={"mark_1": None, "mark_2": None, "mark_3": None})
+    first = ms.T0 + int(1.86e9)
+    rows = [json.loads(x) for x in rec["path"].read_text().splitlines()]
+    rows = [r for r in rows if not (r.get("t") == "state" and int(r["read_ns"]) < first)]
+    rec["path"].write_text("".join(json.dumps(r) + "\n" for r in rows))
+    inp, sends = _run(env, [rec["path"]])
+    assert (0, "start_unmeasured") in inp.problems and inp.plans[0].start is None
+    assert not _roles(sends, "start")
+
+
+def test_a_forced_node_is_never_a_scan_slam_toolbox_drops(tmp_path, env):
+    """Codex C2a re-review 2 P2: the end still begins between the 1st and 2nd start-up scans -- the end node goes on
+    the 5th (processed), not on the 2nd (one of slam_toolbox's start-up drops)."""
+    legs = [(0.52, 0.0), (0.06, 0.1), (2.42, 0.0), (0.06, 0.1), (1.0, 0.0)]
+    rec = ms.write_survey(tmp_path / "survey.jsonl", legs=legs, scan_lead_s=1.5,
+                          buttons={"mark_1": None, "mark_2": None, "mark_3": None, "survey_end": 4.0})
+    inp, sends = _run(env, [rec["path"]])
+    end = inp.plans[0].end
+    assert end is not None and end.lo_ns > sends[0].candidate.stamp_ns and end.holds(sends[1].candidate.stamp_ns)
+    forced = [s for s in sends if {"start", "end"} & set(s.roles) or any(r.startswith("mark_") for r in s.roles)]
+    assert "start" in sends[0].roles and all(s.expect_pose for s in forced)
+    assert inp.problems == []
+    (e,) = _roles(sends, "end")
+    assert e is sends[4] and e is sends[-1]
