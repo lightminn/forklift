@@ -166,3 +166,11 @@ def test_the_repository_template_and_example_pass():
     for name in ("site_record.template.yaml", "site_layout.template.yaml"):
         text = (SITE / name).read_text()
         assert "FILL" in text
+
+
+def test_a_file_that_is_not_yaml_is_a_structured_refusal(tmp_path):
+    """Codex code review P3: a half-typed line is a refusal naming the file, not a traceback."""
+    p = tmp_path / "site_record.yaml"
+    p.write_text("kind: site_record/1\nzone: [0, 5\n")
+    with pytest.raises(sr.SiteFileRefused, match="unreadable"):
+        sr.load_site_record(p)

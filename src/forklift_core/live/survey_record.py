@@ -52,7 +52,19 @@ END_TAIL_S = 0.5  # after survey_end: the longest wait for a STATE measured afte
 
 
 def sha256(path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    """Read in chunks: a ten-minute survey record is about 150 MB (Codex code review P2)."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def footer_clean(last, survey_end_seen: bool) -> bool:
+    """A survey record's last row closes it cleanly: ``survey_end`` was recorded, and the footer says it ended with
+    nothing dropped, no failed write and the scan receiver alive to the end."""
+    return bool(survey_end_seen and isinstance(last, dict) and last.get("t") == "footer" and last.get("ended") is True
+                and last.get("dropped") == 0 and last.get("write_errors") == 0 and last.get("scan_rx_error") is None)
 
 
 def survey_complete(path) -> dict | None:
@@ -67,10 +79,7 @@ def survey_complete(path) -> dict | None:
         _, last, ended = _main_record(p)
     except OSError:
         return None
-    if ended and last.get("t") == "footer" and last.get("ended") is True and last.get("dropped") == 0 \
-            and last.get("write_errors") == 0:
-        return last
-    return None
+    return last if footer_clean(last, ended) else None
 
 
 def _write_ok(path: Path) -> None:
@@ -105,6 +114,29 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
+def _write_synced(path: Path, data: bytes) -> None:
+    """A new file whose bytes reach the disk before anything depends on it (the folder entry is synced apart)."""
+    with open(path, "xb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _never_started(path: Path) -> bool:
+    """A record the operator never started (no ``survey_start`` row): it holds no survey and may be replaced."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    if json.loads(line).get("t") == "survey_start":
+                        return False
+                except (ValueError, AttributeError):
+                    continue
+    except OSError:
+        return False
+    return True
+
+
 class SurveyRecorder:
     def __init__(self, path: Path, writer: RecordWriter, *, state_row, sock=None, sock_path=None,
                  clock=time.monotonic_ns, marks_max: int = MARKS) -> None:
@@ -124,6 +156,7 @@ class SurveyRecorder:
         self._end_ns: int | None = None
         self._after_end = 0
         self._measured_after_end = False
+        self.rx_error: str | None = None  # the scan receiver's end by a socket error: the record misses scans
         self.close_result: dict | None = None
         if sock is not None:
             self._rx = threading.Thread(target=self._receive, name="survey-scans", daemon=True)
@@ -148,13 +181,17 @@ class SurveyRecorder:
                 break
             except FileExistsError:
                 n += 1
-        (folder / "site_record.yaml").write_bytes(site_bytes)
-        survey = {"name": name, "drive": n, "site_record_sha256": hashlib.sha256(site_bytes).hexdigest()}
         try:
+            # the site record's bytes, the folder's own entry and the folder in the root reach the disk now: a power
+            # cut after the end must not lose what the build and a supplement read (Codex code review P1)
+            _write_synced(folder / "site_record.yaml", site_bytes)
+            _fsync_dir(folder)
+            _fsync_dir(root)
+            survey = {"name": name, "drive": n, "site_record_sha256": hashlib.sha256(site_bytes).hexdigest()}
             return cls._start(folder / "survey.jsonl", survey, header, state_row, scan_socket, clock, MARKS)
         except BaseException:
             if not (folder / "survey.jsonl").exists():  # nothing was recorded: the folder goes again
-                (folder / "site_record.yaml").unlink()
+                (folder / "site_record.yaml").unlink(missing_ok=True)
                 folder.rmdir()
             raise
 
@@ -171,8 +208,14 @@ class SurveyRecorder:
         site_bytes = Path(site_record).read_bytes()
         if site_bytes != (folder / "site_record.yaml").read_bytes():
             raise ValueError(f"the site record {site_record} is not the one {folder.name} was surveyed with")
-        if (folder / "survey_sup1.jsonl").exists():
-            raise ValueError(f"{folder.name} has its supplement already: one only, else survey again from the start")
+        sup = folder / "survey_sup1.jsonl"
+        if sup.exists():
+            if not _never_started(sup):
+                raise ValueError(f"{folder.name} has its supplement already: one only, else survey again from the start")
+            # a supplement whose bridge stopped before [survey start] (the device busy, a crash) holds no drive: it
+            # does not use the one supplement up (Codex code review P2)
+            Path(str(sup) + ".ok").unlink(missing_ok=True)
+            sup.unlink()
         main_foot = survey_complete(folder / "survey.jsonl")
         if main_foot is None:
             raise ValueError(f"{folder.name}'s main record did not end cleanly (survey_end, a footer with no drop or "
@@ -272,14 +315,18 @@ class SurveyRecorder:
 
     def view(self) -> dict:
         return {"state": self.state, "folder": self.folder.name, "file": self.path.name, "marks": self.marks,
-                "scans": self.scans,
+                "scans": self.scans, "scan_rx_error": self.rx_error,
                 "dropped": self.w.dropped, "write_errors": self.w.write_errors, "record": self.close_result}
 
     # --- the scan thread ------------------------------------------------------------------------------------------------
     def _receive(self) -> None:
         sock = self._sock
         while not self._stop.is_set():
-            ready, _, _ = select.select([sock], [], [], 0.05)
+            try:
+                ready, _, _ = select.select([sock], [], [], 0.05)
+            except (OSError, ValueError) as exc:  # the socket gone under the receiver
+                self.rx_error = f"{type(exc).__name__}: {exc}"
+                return
             if not ready:
                 continue
             while True:
@@ -287,14 +334,18 @@ class SurveyRecorder:
                     data = sock.recv(RECV_MAX)
                 except (BlockingIOError, InterruptedError):
                     break
-                except OSError:
+                except OSError as exc:
+                    # the receiver ends: the record misses every scan after this, so it never closes clean (Codex code
+                    # review P1); the console shows it at once (view)
+                    self.rx_error = f"{type(exc).__name__}: {exc}"
                     return
                 ns = self.clock()
-                if self.state in ("ending", "ended"):
-                    continue
-                self.scans += 1
-                self.w.put_lazy(lambda data=data, ns=ns: {"t": "survey_scan", "host_recv_ns": ns,
-                                                          "frame": base64.b64encode(data).decode("ascii")})
+                with self._lock:  # the end's row and state change are under the same lock: no scan after survey_end
+                    if self.state in ("ending", "ended"):
+                        continue
+                    self.scans += 1
+                    self.w.put_lazy(lambda data=data, ns=ns: {"t": "survey_scan", "host_recv_ns": ns,
+                                                              "frame": base64.b64encode(data).decode("ascii")})
 
     # --- the end ----------------------------------------------------------------------------------------------------
     def _end(self, now_ns: int) -> None:
@@ -313,13 +364,15 @@ class SurveyRecorder:
                 Path(self._sock_path).unlink()
             except OSError:
                 pass
-        foot = {"ended": ended, "end_ns": now_ns, "scans": self.scans, "marks": self.marks}
+        foot = {"ended": ended, "end_ns": now_ns, "scans": self.scans, "marks": self.marks,
+                "scan_rx_error": self.rx_error}
         if ended:
             foot["after_end_states"] = self._after_end
             foot["measured_after_end"] = self._measured_after_end  # false: the build cannot judge the end still
         self.close_result = self.w.close(foot, timeout_s=30.0)
         r = self.close_result
-        complete = (ended and r["finished"] and r["unwritten"] == 0 and r["dropped"] == 0 and r["write_errors"] == 0)
+        complete = (ended and r["finished"] and r["unwritten"] == 0 and r["dropped"] == 0 and r["write_errors"] == 0
+                    and self.rx_error is None)
         try:
             _fsync_dir(self.folder)
         except OSError:
@@ -348,12 +401,29 @@ class SurveyRecorder:
         """The bridge's exit: an unfinished survey is closed without an end (``ended`` false); a running close is
         waited for."""
         with self._lock:
+            never = self.state == "ready"
             if self.state in ("ready", "started"):
                 self.state = "ending"
                 self._tail_done.set()
                 self._closer = threading.Thread(target=self._close, args=(int(now_ns), False), daemon=True)
                 self._closer.start()
-        return self.wait_closed(35.0)
+        view = self.wait_closed(35.0)
+        if never and self._closed.is_set():
+            self._discard()
+            view = {**view, "discarded": True}
+        return view
+
+    def _discard(self) -> None:
+        """A record never started holds no survey: it goes, and a main drive's folder with it (its number is not
+        reused by ``open``'s mkdir, which only skips folders that exist -- so the next drive may take it again)."""
+        Path(str(self.path) + ".ok").unlink(missing_ok=True)
+        self.path.unlink(missing_ok=True)
+        if self.path.name == "survey.jsonl":
+            (self.folder / "site_record.yaml").unlink(missing_ok=True)
+            try:
+                self.folder.rmdir()
+            except OSError:
+                pass
 
 
 def _main_record(path: Path) -> tuple:

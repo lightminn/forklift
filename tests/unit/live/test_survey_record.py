@@ -9,7 +9,9 @@ import base64
 import json
 import os
 import socket
+import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -55,8 +57,9 @@ def test_each_drive_gets_a_new_folder_with_the_site_record_beside_the_record(tmp
         assert (a.folder.name, b.folder.name) == ("hall-a_s1", "hall-a_s2")
         assert (a.folder / "site_record.yaml").read_bytes() == SITE
     finally:
-        a.close(0)
-        b.close(0)
+        for r in (a, b):
+            r.request("survey_start", 1)
+            r.close(0)
     head = _rows(a.path)[0]
     assert head["t"] == "header" and head["survey"]["name"] == "hall-a" and head["survey"]["drive"] == 1
     assert head["survey"]["site_record_sha256"] == sv.sha256(site) and head["config"] == {"lidar": "x"}
@@ -72,6 +75,7 @@ def test_states_carry_conn_and_delay_bound(tmp_path, site):
     rec = _open(tmp_path, site)
     rec.put_state(Sample(10, None), read_ns=11, conn=2, delay_bound_s=0.012)
     rec.put_state(Sample(20, None), read_ns=None, conn=2, delay_bound_s=None)
+    rec.request("survey_start", 25)
     rec.close(30)
     st = [r for r in _rows(rec.path) if r["t"] == "state"]
     assert st[0] == {"t": "state", "host_ns": 10, "read_ns": 11, "conn": 2, "delay_bound_s": 0.012}
@@ -311,13 +315,95 @@ def test_the_ok_rename_is_the_completion(tmp_path, site, monkeypatch):
             return real(path)
         return fsync_dir
 
-    monkeypatch.setattr(sv, "_fsync_dir", failing(1))  # the record's folder entry
     before = _open(tmp_path, site)
+    monkeypatch.setattr(sv, "_fsync_dir", failing(1))  # the record's folder entry
     view = _finish(before)
     assert view["record"]["complete"] is False and view["record"]["dir_fsync"] is False
     assert not (before.folder / "survey.jsonl.ok").exists() and sv.survey_complete(before.path) is None
-    monkeypatch.setattr(sv, "_fsync_dir", failing(2))  # the marker's folder entry, after its rename
+    monkeypatch.setattr(sv, "_fsync_dir", real)
     after = _open(tmp_path, site)
+    monkeypatch.setattr(sv, "_fsync_dir", failing(2))  # the marker's folder entry, after its rename
     view = _finish(after)
     assert view["record"]["complete"] is True and view["record"]["ok_durable"] is False
     assert sv.survey_complete(after.path) is not None
+
+
+def test_a_drive_never_started_leaves_nothing(tmp_path, site):
+    """Codex code review P2: a bridge that stops before [survey start] (the device busy, a refused start) keeps no
+    record -- a main drive's folder goes, and a supplement does not use the one supplement up."""
+    rec = _open(tmp_path, site)
+    folder = rec.folder
+    assert rec.close(1)["discarded"] is True and not folder.exists()
+    main = _open(tmp_path, site)
+    _finish(main)
+    sup = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT), state_row=dict)
+    sup.close(3)
+    assert not sup.path.exists()
+    # a supplement left by a crash before its start (header only) is replaced, not counted
+    sup.path.write_text(json.dumps({"t": "header"}) + "\n")
+    again = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT), state_row=dict)
+    again.request("survey_start", 4)
+    again.close(5)
+    with pytest.raises(ValueError, match="one only"):
+        sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT), state_row=dict)
+
+
+def test_a_dead_scan_receiver_keeps_the_record_from_closing_clean(tmp_path, site):
+    """Codex code review P1: the receiver ending on a socket error loses every later scan -- the footer says so and no
+    .ok is published."""
+    rec = _open(tmp_path, site, scan_socket=tmp_path / "s.sock")
+    rec.request("survey_start", 1)
+    rec._sock.close()  # noqa: SLF001 -- the socket fails under the receiver
+    deadline = time.monotonic() + 2.0
+    while rec.view()["scan_rx_error"] is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert rec.view()["scan_rx_error"] is not None
+    view = _finish_started(rec)
+    assert view["record"]["complete"] is False
+    assert _rows(rec.path)[-1]["scan_rx_error"] is not None and sv.survey_complete(rec.path) is None
+
+
+def _finish_started(rec, end_ns=2):
+    rec.request("survey_end", end_ns)
+    rec.put_state(Sample(end_ns + 1, None), read_ns=None, conn=1, delay_bound_s=0.0)
+    return rec.wait_closed(5.0)
+
+
+def test_no_scan_is_recorded_after_the_end_row(tmp_path, site):
+    """Codex code review P2: the receiver checks the state and queues under the lock the end takes."""
+    sock_path = tmp_path / "s.sock"
+    rec = _open(tmp_path, site, scan_socket=sock_path)
+    tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    stop = threading.Event()
+
+    def flood():
+        while not stop.is_set():
+            try:
+                tx.sendto(b"x" * 64, str(sock_path))
+            except OSError:
+                time.sleep(0.001)
+
+    t = threading.Thread(target=flood, daemon=True)
+    try:
+        rec.request("survey_start", 1)
+        t.start()
+        time.sleep(0.05)
+        _finish_started(rec)
+    finally:
+        stop.set()
+        t.join(2.0)
+        tx.close()
+    kinds = [r["t"] for r in _rows(rec.path)]
+    assert "survey_scan" in kinds
+    assert "survey_scan" not in kinds[kinds.index("survey_end"):]
+
+
+def test_the_site_record_and_the_folder_are_synced_at_the_start(tmp_path, site, monkeypatch):
+    """Codex code review P1: the site record's bytes, the folder's entry and the root's entry reach the disk before the
+    drive (a power cut after the end must not lose what the build reads)."""
+    synced = []
+    real_dir = sv._fsync_dir
+    monkeypatch.setattr(sv, "_fsync_dir", lambda p: (synced.append(Path(p).name), real_dir(p)))
+    rec = _open(tmp_path, site)
+    assert synced[:2] == ["hall-a_s1", "bundles"]
+    rec.close(1)
