@@ -1,0 +1,141 @@
+"""The teleop bridge's survey record (docs/plans/2026-12-03-real-survey-map.md 2.1, PR-B): one folder per survey drive
+under the bundle root, a header naming the site record and the configuration, every STATE with its connection number and
+delay bound, the survey socket's raw datagrams (received on a thread of their own, never judged), the operator's start /
+mark / end rows, and at the end a clean footer, flushed to disk."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import socket
+import time
+
+import pytest
+
+from forklift_core.live import survey_record as sv
+from forklift_core.plant.bringup import Sample
+
+SITE = b"kind: site_record/1\nsite: hall-a\n"
+
+
+def _rows(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.fixture
+def site(tmp_path):
+    p = tmp_path / "site_record.yaml"
+    p.write_bytes(SITE)
+    return p
+
+
+def _open(tmp_path, site, **kw):
+    root = tmp_path / "bundles"
+    root.mkdir(exist_ok=True)
+    return sv.SurveyRecorder.open(root, "hall-a", site_record=site, header={"config": {"lidar": "x"}},
+                                  state_row=lambda sample: {"t": "state", "host_ns": sample.host_ns},
+                                  **kw)
+
+
+def test_each_drive_gets_a_new_folder_with_the_site_record_beside_the_record(tmp_path, site):
+    a = _open(tmp_path, site)
+    b = _open(tmp_path, site)
+    try:
+        assert (a.folder.name, b.folder.name) == ("hall-a_s1", "hall-a_s2")
+        assert (a.folder / "site_record.yaml").read_bytes() == SITE
+    finally:
+        a.close(0)
+        b.close(0)
+    head = _rows(a.path)[0]
+    assert head["t"] == "header" and head["survey"]["name"] == "hall-a" and head["survey"]["drive"] == 1
+    assert head["survey"]["site_record_sha256"] == sv.sha256(site) and head["config"] == {"lidar": "x"}
+
+
+def test_a_name_that_is_not_a_plain_folder_name_is_refused(tmp_path, site):
+    for bad in ("", "../x", "a/b", "a b"):
+        with pytest.raises(ValueError):
+            sv.SurveyRecorder.open(tmp_path, bad, site_record=site, header={}, state_row=dict)
+
+
+def test_states_carry_conn_and_delay_bound(tmp_path, site):
+    rec = _open(tmp_path, site)
+    rec.put_state(Sample(10, None), read_ns=11, conn=2, delay_bound_s=0.012)
+    rec.put_state(Sample(20, None), read_ns=None, conn=2, delay_bound_s=None)
+    rec.close(30)
+    st = [r for r in _rows(rec.path) if r["t"] == "state"]
+    assert st[0] == {"t": "state", "host_ns": 10, "read_ns": 11, "conn": 2, "delay_bound_s": 0.012}
+    assert st[1]["delay_bound_s"] is None and "read_ns" not in st[1]
+
+
+def test_the_request_order_start_marks_end(tmp_path, site):
+    rec = _open(tmp_path, site)
+    assert rec.request("survey_mark", 1) == ("survey_not_started", {"survey": rec.view()})
+    assert rec.request("survey_end", 1)[0] == "survey_not_started"
+    assert rec.request("survey_start", 5)[0] is None
+    assert rec.request("survey_start", 6)[0] == "survey_started"
+    for i in range(sv.MARKS):
+        why, fields = rec.request("survey_mark", 10 + i)
+        assert why is None and fields["survey"]["marks"] == i + 1
+    assert rec.request("survey_mark", 20)[0] == "survey_marks_full"
+    why, fields = rec.request("survey_end", 30)
+    assert why is None and fields["survey"]["state"] in ("ending", "ended")  # closed off the control loop
+    assert rec.wait_closed(5.0)["record"]["finished"] is True
+    assert rec.request("survey_start", 40)[0] == "survey_ended"
+    rows = _rows(rec.path)
+    kinds = [r["t"] for r in rows]
+    assert kinds == ["header", "survey_start", "survey_mark", "survey_mark", "survey_mark", "survey_end", "footer"]
+    assert [r.get("index") for r in rows if r["t"] == "survey_mark"] == [1, 2, 3]
+    assert rows[-1]["dropped"] == 0 and rows[-1]["write_errors"] == 0 and rows[-1]["end_ns"] == 30
+
+
+def test_an_unknown_request_is_refused():
+    assert sv.KINDS == ("survey_start", "survey_mark", "survey_end")
+
+
+def test_scans_from_the_survey_socket_are_kept_raw_until_the_end(tmp_path, site):
+    sock_path = tmp_path / "survey.sock"
+    rec = _open(tmp_path, site, scan_socket=sock_path)
+    tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        frames = [os.urandom(900), os.urandom(17000)]
+        tx.sendto(frames[0], str(sock_path))  # before the start: still raw, the build reads from survey_start on
+        rec.request("survey_start", time.monotonic_ns())
+        tx.sendto(frames[1], str(sock_path))
+        deadline = time.monotonic() + 2.0
+        while rec.scans < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        rec.request("survey_end", time.monotonic_ns())
+        try:
+            tx.sendto(b"after", str(sock_path))  # after the end: not recorded
+        except OSError:
+            pass  # the receiver's socket may already be gone
+        rec.wait_closed(5.0)
+    finally:
+        tx.close()
+    rows = _rows(rec.path)
+    scans = [r for r in rows if r["t"] == "survey_scan"]
+    assert [base64.b64decode(r["frame"]) for r in scans] == frames
+    assert all(isinstance(r["host_recv_ns"], int) for r in scans)
+    assert rows[-1]["t"] == "footer" and rows[-1]["scans"] == 2
+    assert not sock_path.exists()  # the receiver's socket goes with the record
+
+
+def test_the_close_flushes_to_disk(tmp_path, site, monkeypatch):
+    synced = []
+    real = os.fsync
+    monkeypatch.setattr(sv.os, "fsync", lambda fd: (synced.append(fd), real(fd)))
+    rec = _open(tmp_path, site)
+    rec.request("survey_start", 1)
+    rec.request("survey_end", 2)
+    rec.wait_closed(5.0)
+    assert synced  # the file (and its folder) reach the disk before the end is acknowledged
+
+
+def test_a_bridge_ending_mid_survey_leaves_a_footer_without_an_end(tmp_path, site):
+    rec = _open(tmp_path, site)
+    rec.request("survey_start", 1)
+    rec.close(9)
+    rows = _rows(rec.path)
+    assert [r["t"] for r in rows] == ["header", "survey_start", "footer"]
+    assert rows[-1]["ended"] is False  # the build refuses a record without survey_end

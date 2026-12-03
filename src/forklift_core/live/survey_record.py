@@ -1,0 +1,212 @@
+"""The teleop bridge's survey record (docs/plans/2026-12-03-real-survey-map.md 2.1).
+
+One folder per survey drive, ``<bundle root>/<name>_s<n>/`` (the first free n; the registration takes only raw records
+under its report's folder, so the build writes its reports here too, plan 2.6): ``site_record.yaml`` (the site record's
+bytes, copied once) and ``survey.jsonl``:
+
+- a header: the teleop record's schema with ``survey`` (name, drive, the site record's sha256, the scan socket) and
+  the configuration identity the bridge passes;
+- every STATE the host took, with its read time, its connection number ``conn`` and its delay bound ``delay_bound_s``
+  (``odom_history.odom_entry`` leaves a STATE without a bound out);
+- the survey socket's datagrams as received (``survey_scan``: receipt ns and the frame, base64) -- never judged here;
+  the build judges the whole record with one fresh feed. They arrive on a thread of their own, and every row is turned
+  into JSON on the writer's thread: nothing here runs on the 50 Hz loop beyond a queue put;
+- the operator's ``survey_start``, three ``survey_mark`` and ``survey_end``;
+- a footer (``ended``, scans, marks, the writer's dropped and failed writes), flushed to the disk.
+
+The end closes the record on a thread (the flush of a large record never stalls the control loop); the console reads
+``view()`` for the state and, once closed, the writer's counts."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import re
+import select
+import threading
+import time
+from pathlib import Path
+
+from forklift_core.plant.record_writer import RecordWriter
+
+SCHEMA = "teleop_bridge_record/1"  # the registration's teleop kind; ``survey`` in the header marks a survey record
+KINDS = ("survey_start", "survey_mark", "survey_end")
+MARKS = 3  # the site record's check marks (live/site_record.MARK_COUNT)
+MAX_ROWS = 4000  # the queue's bound: about 400 s of scans held if the disk stalls; beyond, rows drop and are counted
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}")
+RECV_MAX = 1 << 16
+
+
+def sha256(path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+class SurveyRecorder:
+    def __init__(self, folder: Path, writer: RecordWriter, *, state_row, sock=None, sock_path=None,
+                 clock=time.monotonic_ns) -> None:
+        self.folder, self.path = folder, folder / "survey.jsonl"
+        self.w, self.state_row, self.clock = writer, state_row, clock
+        self.state = "ready"
+        self.marks = 0
+        self.scans = 0
+        self._lock = threading.Lock()
+        self._sock, self._sock_path = sock, sock_path
+        self._stop = threading.Event()
+        self._rx = None
+        self._closer = None
+        self._closed = threading.Event()
+        self.close_result: dict | None = None
+        if sock is not None:
+            self._rx = threading.Thread(target=self._receive, name="survey-scans", daemon=True)
+            self._rx.start()
+
+    @classmethod
+    def open(cls, root, name: str, *, site_record, header: dict, state_row, scan_socket=None,
+             clock=time.monotonic_ns) -> SurveyRecorder:
+        """The next free ``<name>_s<n>`` under ``root`` (made here, never reused), the site record copied into it, the
+        record opened new and its header queued, and -- with ``scan_socket`` -- the survey socket bound."""
+        if not isinstance(name, str) or NAME.fullmatch(name) is None:
+            raise ValueError(f"the survey name {name!r} is not a plain folder name")
+        root = Path(root)
+        if not root.is_dir():
+            raise ValueError(f"the bundle root {root} is not a folder")
+        site_bytes = Path(site_record).read_bytes()  # read once: the copy and the hash are these bytes
+        n = 1
+        while True:
+            folder = root / f"{name}_s{n}"
+            try:
+                folder.mkdir()
+                break
+            except FileExistsError:
+                n += 1
+        (folder / "site_record.yaml").write_bytes(site_bytes)
+        sink = open(folder / "survey.jsonl", "x", encoding="utf-8")  # noqa: SIM115 -- the writer thread owns it
+        writer = RecordWriter(sink, max_rows=MAX_ROWS, fsync=True)
+        writer.put_row({"t": "header", "schema": SCHEMA, **header,
+                        "survey": {"name": name, "drive": n,
+                                   "site_record_sha256": hashlib.sha256(site_bytes).hexdigest(),
+                                   "scan_socket": None if scan_socket is None else str(scan_socket)}})
+        sock = None
+        if scan_socket is not None:
+            from forklift_core.sensors.scan_feed import bind_socket
+
+            try:
+                sock = bind_socket(scan_socket)
+            except Exception:
+                writer.close({"ended": False, "why": "scan_socket"})
+                raise
+        return cls(folder, writer, state_row=state_row, sock=sock, sock_path=scan_socket, clock=clock)
+
+    # --- the loop's side: queue puts only ---------------------------------------------------------------------------
+    def put_state(self, sample, *, read_ns, conn, delay_bound_s) -> None:
+        if self.state in ("ending", "ended"):
+            return
+
+        def row(sample=sample, read_ns=read_ns, conn=conn, d=delay_bound_s):
+            r = self.state_row(sample)
+            if read_ns is not None:
+                r["read_ns"] = read_ns
+            r["conn"] = conn
+            r["delay_bound_s"] = d
+            return r
+
+        self.w.put_lazy(row)
+
+    def request(self, kind: str, now_ns: int) -> tuple:
+        """``(None, fields)`` when done, ``(reason, fields)`` refused; ``fields`` carries ``view()``."""
+        with self._lock:
+            why = self._request(kind, int(now_ns))
+        return why, {"survey": self.view()}
+
+    def _request(self, kind: str, now_ns: int) -> str | None:
+        if kind not in KINDS:
+            return "invalid"
+        if self.state in ("ending", "ended"):
+            return "survey_ended"
+        if kind == "survey_start":
+            if self.state == "started":
+                return "survey_started"
+            self.state = "started"
+            self.w.put_row({"t": "survey_start", "host_ns": now_ns})
+            return None
+        if self.state != "started":
+            return "survey_not_started"
+        if kind == "survey_mark":
+            if self.marks >= MARKS:
+                return "survey_marks_full"
+            self.marks += 1
+            self.w.put_row({"t": "survey_mark", "index": self.marks, "host_ns": now_ns})
+            return None
+        self.w.put_row({"t": "survey_end", "host_ns": now_ns})
+        self.state = "ending"
+        self._closer = threading.Thread(target=self._close, args=(now_ns, True), name="survey-close", daemon=True)
+        self._closer.start()
+        return None
+
+    def view(self) -> dict:
+        return {"state": self.state, "folder": self.folder.name, "marks": self.marks, "scans": self.scans,
+                "dropped": self.w.dropped, "write_errors": self.w.write_errors, "record": self.close_result}
+
+    # --- the scan thread ------------------------------------------------------------------------------------------------
+    def _receive(self) -> None:
+        sock = self._sock
+        while not self._stop.is_set():
+            ready, _, _ = select.select([sock], [], [], 0.05)
+            if not ready:
+                continue
+            while True:
+                try:
+                    data = sock.recv(RECV_MAX)
+                except (BlockingIOError, InterruptedError):
+                    break
+                except OSError:
+                    return
+                ns = self.clock()
+                if self.state in ("ending", "ended"):
+                    continue
+                self.scans += 1
+                self.w.put_lazy(lambda data=data, ns=ns: {"t": "survey_scan", "host_recv_ns": ns,
+                                                          "frame": base64.b64encode(data).decode("ascii")})
+
+    # --- the end ----------------------------------------------------------------------------------------------------
+    def _close(self, now_ns: int, ended: bool) -> None:
+        self._stop.set()
+        if self._rx is not None:
+            self._rx.join(1.0)
+        if self._sock is not None:
+            self._sock.close()
+            try:
+                Path(self._sock_path).unlink()
+            except OSError:
+                pass
+        self.close_result = self.w.close({"ended": ended, "end_ns": now_ns, "scans": self.scans,
+                                          "marks": self.marks}, timeout_s=30.0)
+        try:
+            _fsync_dir(self.folder)
+        except OSError:
+            self.close_result = {**self.close_result, "dir_fsync": False}
+        self.state = "ended"
+        self._closed.set()
+
+    def wait_closed(self, timeout_s: float) -> dict:
+        self._closed.wait(timeout_s)
+        return self.view()
+
+    def close(self, now_ns: int) -> dict:
+        """The bridge's exit: an unfinished survey is closed without an end (``ended`` false); a running close is
+        waited for."""
+        with self._lock:
+            if self.state in ("ready", "started"):
+                self.state = "ending"
+                self._closer = threading.Thread(target=self._close, args=(int(now_ns), False), daemon=True)
+                self._closer.start()
+        return self.wait_closed(35.0)

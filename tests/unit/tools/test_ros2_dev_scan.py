@@ -6,6 +6,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
 PINNED = "34300099fadfc772965962dec837bf436706188f"  # Slamtec/sllidar_ros2 2024-06-17 (design 1.1)
 
@@ -173,3 +175,30 @@ def test_a_bad_bench_delay_is_refused(tmp_path):
         res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
                            env={"FORKLIFT_SDK_PUBLISH_DELAY_MS": bad})
         assert res.returncode == 2 and "FORKLIFT_SDK_PUBLISH_DELAY_MS" in res.stderr
+
+
+def test_a_survey_socket_adds_a_second_sdk_adapter_with_the_same_run_facts(tmp_path):
+    """Real survey plan 2.1: FORKLIFT_SURVEY_SOCKET adds an sdk adapter on the same driver and run (its own node name),
+    beside the floor permission's raw adapter, which stays as it was."""
+    res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
+                       env={"FORKLIFT_SURVEY_SOCKET": "survey.sock"})
+    assert res.returncode == 0, res.stderr
+    cmd = res.stdout.splitlines()[-1]
+    run_id = re.search(r"forklift_run_id:=(\S+)", cmd).group(1)
+    survey = cmd[cmd.index("--socket /run/forklift-scan/survey.sock"):cmd.index("__node:=real_scan_adapter_survey")]
+    assert "--source sdk" in survey and f"--run-id {run_id}" in survey and f"--image-id {IMAGE_ID}" in survey
+    assert "--usb-id 10c4:ea60:0001" in survey and "--host " in survey
+    first = cmd[cmd.rindex("real_scan_adapter.py --socket /run/forklift-scan/scan.sock"):]
+    assert "--source raw" in first and "--run-id" not in first  # the floor permission's adapter unchanged
+
+
+@pytest.mark.parametrize("bad", ["../x", "a/b", "scan.sock", "-x", "a b"])
+def test_a_survey_socket_that_is_not_a_plain_new_name_is_refused(tmp_path, bad):
+    res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
+                       env={"FORKLIFT_SURVEY_SOCKET": bad})
+    assert res.returncode == 2 and "FORKLIFT_SURVEY_SOCKET" in res.stderr
+
+
+def test_without_a_survey_socket_one_adapter_only(tmp_path):
+    cmd = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s")).stdout.splitlines()[-1]
+    assert cmd.count("real_scan_adapter.py") == 1

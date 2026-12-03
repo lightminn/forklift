@@ -48,6 +48,7 @@ from forklift_core.plant.kinematics import RealKinematics, teleop_limit_override
 from forklift_core.plant.mcu_host import HostConfig, McuLinkHost  # noqa: E402
 from forklift_core.plant.markers import marker_input_state, marker_reader  # noqa: E402
 from forklift_core.plant.port import RealPlantPort  # noqa: E402
+from forklift_core.plant.record_rows import state_row  # noqa: E402
 from forklift_core.plant.record_writer import InlineRecord, RecordWriter, host_boot_id  # noqa: E402
 from forklift_core.plant.real_vehicle import chassis_model_path, load_real_vehicle  # noqa: E402
 from forklift_core.safety.real_watch import SafetyWatch, load_watch_config  # noqa: E402
@@ -154,12 +155,15 @@ class Bridge:
     """The bridge's parts on one device and one console (the CLI and the end-to-end test build it the same way)."""
 
     def __init__(self, device_link, *, confirmed, floor_permit=no_scan, session_epoch=None, record=None,
-                 profile=None, rate_rho=rt.RATE_RHO_MAX, clock=None, scan_permit=None, safety_watch=True):
+                 profile=None, rate_rho=rt.RATE_RHO_MAX, clock=None, scan_permit=None, safety_watch=True,
+                 survey=None):
         """``rate_rho``: the MCU clock rate bound the arm waits for (D5 3.11; tests widen it to verify quickly).
         ``clock``: the CLI's monotonic clock -- the decision time is taken after the receive (the D5 read time is
         later than the cycle start) and each cycle's stage times and GC pauses are recorded; None keeps the cycle
         start for everything (tests drive the time). ``safety_watch``: the real truck's safety watch
-        (docs/design/2026-11-16-real-safety-watch.md, config/real/safety_watch.yaml) -- on unless turned off."""
+        (docs/design/2026-11-16-real-safety-watch.md, config/real/safety_watch.yaml) -- on unless turned off.
+        ``survey``: a ``survey_record.SurveyRecorder`` (docs/plans/2026-12-03-real-survey-map.md 2.1): the console's
+        survey requests (leased, through the ledger) go to it, and so does every STATE the host took."""
         self.clock = clock
         # 7b (docs/design/2026-11-16-bridge-scan-permit.md): the scan permit is the floor permission, fed each STATE
         # and polled each cycle
@@ -173,8 +177,12 @@ class Bridge:
         limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
         self.limits = limits
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
-        self.arbiter = Arbiter(self.epoch, ArbiterConfig(tick_s=CYCLE_S, teleop_limits=limits, request_tokens=True),
+        self.survey = survey
+        self.arbiter = Arbiter(self.epoch, ArbiterConfig(tick_s=CYCLE_S, teleop_limits=limits, request_tokens=True,
+                                                         survey_requests=survey is not None),
                                lambda: secrets.token_hex(16), mission=None)
+        if survey is not None:
+            self.arbiter.survey_request = self._survey_request
         # G6: a drive profile (its file's dict) replaces the joystick's two ratios; None for the hand alone
         self.profile = None if profile is None else dprof.ProfileRunner(
             dprof.parse_profile(profile, self.profile_limits()), self.profile_limits())
@@ -281,7 +289,19 @@ class Bridge:
         if self.record is not None:
             # every STATE the host took, before the core filters it (record design 3): queued, written by the writer
             self.record.put_state(sample, getattr(self.dev, "last_read_ns", None))
+        if self.survey is not None:
+            # the survey's odometry needs each STATE's connection and delay bound (odom_history.odom_entry leaves a
+            # STATE without a bound out; survey plan 2.1)
+            self.survey.put_state(sample, read_ns=getattr(self.dev, "last_read_ns", None),
+                                  conn=getattr(self.dev, "openings", None),
+                                  delay_bound_s=self.core.delay_s(state, received_ns))
         self.core.add_sample(sample)
+
+    def _survey_request(self, kind, msg, now_mono):
+        """The arbiter's survey callback: the recorder answers (its view in the reply). The bridge's clock, else the
+        arbiter's time."""
+        now_ns = self.clock() if self.clock is not None else int(now_mono * 1e9)
+        return self.survey.request(kind, now_ns)
 
     def mark(self, label: str, host_ns: int) -> None:
         """An operator marker (record design 4): queued like any row."""
@@ -342,6 +362,8 @@ class Bridge:
             # the escape running
             msg["escape_offer"] = self.core.offer_view()
             msg["escape"] = self.core.escape_view()
+            if self.survey is not None:
+                msg["survey"] = self.survey.view()  # the survey card (state, marks, scans, drops, write errors)
             notes = self.notes(now_ns)
             if notes:
                 msg["notes"] = notes
@@ -437,6 +459,7 @@ RECORD_SCHEMA = "teleop_bridge_record/1"
 VEHICLE_YAML = REPO / "config" / "real" / "vehicle.yaml"
 BRIDGE_PARAMS_YAML = REPO / "config" / "real" / "teleop_bridge.yaml"
 SAFETY_WATCH_YAML = REPO / "config" / "real" / "safety_watch.yaml"
+LIDAR_YAML = REPO / "config" / "real" / "lidar.yaml"
 
 
 def _file_identity(path: Path) -> dict:
@@ -517,7 +540,29 @@ def main(argv=None) -> int:
                                          "floor permission comes from the real scan")
     ap.add_argument("--lidar-mount", help="7b: x,y,z,yaw_deg of the LiDAR in the rear-axle frame (measured, S7)")
     ap.add_argument("--lidar-mask", help="7b: a:b,c:d degree intervals (sensor frame) the truck's body hides")
+    ap.add_argument("--survey", metavar="NAME", help="real survey (docs/plans/2026-12-03-real-survey-map.md 2.1): "
+                    "record a survey drive into <bundle root>/NAME_s<n>/ (the console's survey start / mark / end); "
+                    "needs --site-record and --survey-socket")
+    ap.add_argument("--site-record", help="the survey's site record (site_record/1 YAML; copied into the folder)")
+    ap.add_argument("--survey-socket", help="the second scan adapter's socket (--source sdk; bound here, raw frames)")
+    ap.add_argument("--bundle-root", default=os.environ.get("SLAM_BUNDLE_ROOT"),
+                    help="the map bundles' root (default $SLAM_BUNDLE_ROOT)")
     args = ap.parse_args(argv)
+    if args.survey is not None and not (args.site_record and args.survey_socket and args.bundle_root):
+        print("--survey needs --site-record, --survey-socket and a bundle root (--bundle-root or $SLAM_BUNDLE_ROOT)",
+              file=sys.stderr)
+        return 2
+    if args.survey is None and (args.site_record or args.survey_socket):
+        print("--site-record and --survey-socket belong to --survey", file=sys.stderr)
+        return 2
+    if args.survey is not None:
+        from forklift_core.live.site_record import SiteFileRefused, load_site_record
+
+        try:
+            load_site_record(args.site_record)  # the form checked before anything is made (plan 2.5)
+        except (OSError, SiteFileRefused) as exc:
+            print(f"the site record {args.site_record} is refused: {exc}", file=sys.stderr)
+            return 2
     if args.scan_socket is None and args.lidar_mount is not None:
         print("--lidar-mount needs --scan-socket", file=sys.stderr)
         return 2
@@ -583,7 +628,7 @@ def main(argv=None) -> int:
             return 2
     record = None
     identity = None
-    if args.record:
+    if args.record or args.survey:
         # computed before the record exists: a file that cannot be read stops here, leaving no half-made record
         try:
             identity = config_identity(args.profile, profile_bytes if args.profile else None)
@@ -607,6 +652,24 @@ def main(argv=None) -> int:
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
                         **({} if marks is None else {"markers": marks})})
+    survey = None
+    if args.survey is not None:
+        from forklift_core.live.survey_record import SurveyRecorder
+
+        try:
+            survey = SurveyRecorder.open(
+                args.bundle_root, args.survey, site_record=args.site_record, state_row=state_row,
+                scan_socket=args.survey_socket,
+                header={"tool": "teleop_bridge.py", "device": args.device, "device_id": device_identity(args.device),
+                        "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
+                        "start_mono_ns": time.monotonic_ns(), "config": identity,
+                        "lidar": _file_identity(LIDAR_YAML)})
+        except (OSError, ValueError) as exc:
+            print(f"the survey cannot start: {exc}", file=sys.stderr)
+            if record is not None:
+                record.close({"refused": "survey"})
+            return 2
+        print(json.dumps({"survey": str(survey.folder)}), flush=True)
     # from the record's creation on, every exit path closes it (Codex code review P2-3: a failed start left the writer
     # and the sink open)
     bridge = server = scan_sock = None
@@ -633,7 +696,7 @@ def main(argv=None) -> int:
                                       clock=time.monotonic_ns, exclusive=True))
         bridge = Bridge(link, confirmed=confirmed, record=record, clock=time.monotonic_ns,
                         safety_watch=not args.no_safety_watch,
-                        profile=profile, floor_permit=floor, scan_permit=scan_permit)
+                        profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey)
         if identity is not None:
             # the configuration the bridge loaded is the one the header names (Codex #530 P2: the files are read by
             # the header and by the bridge at two moments)
@@ -709,6 +772,8 @@ def main(argv=None) -> int:
                 bridge.dev.link = None
         if started:
             server.stop()
+        if survey is not None:
+            out["survey"] = survey.close(time.monotonic_ns())  # an unfinished survey ends without its end row
         if record is not None:
             out["record"] = record.close({"overruns": out.get("overruns"),
                                           "markers": 0 if bridge is None else bridge._markers,

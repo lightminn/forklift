@@ -9,6 +9,7 @@ that never stalls all at once). ``close`` drains the queue, writes a footer with
 from __future__ import annotations
 
 import json
+import os
 import queue
 import threading
 from pathlib import Path
@@ -29,6 +30,8 @@ def host_boot_id() -> str | None:
 
 
 def _line(item) -> str:
+    if callable(item):
+        return json.dumps(item(), default=str)  # a lazy row: built on the writer's thread, off the caller's loop
     if isinstance(item, tuple) and item and item[0] == "state":
         _, sample, read_ns = item
         row = state_row(sample)
@@ -47,6 +50,9 @@ class InlineRecord:
     def put_row(self, row: dict) -> None:
         self._write(row)
 
+    def put_lazy(self, make) -> None:
+        self._write(make)
+
     def put_state(self, sample: Sample, read_ns: int | None) -> None:
         self._write(("state", sample, read_ns))
 
@@ -64,10 +70,12 @@ class InlineRecord:
 class RecordWriter:
     """The writer thread owns the sink: it writes the rows, then -- once ``close`` asks and the queue is empty -- the
     footer, and closes the sink. ``close`` never touches the sink itself; it waits ``timeout_s`` and reports whether
-    the writer finished (``close_result``). A row offered after ``close`` began is dropped and counted."""
+    the writer finished (``close_result``). A row offered after ``close`` began is dropped and counted. ``fsync``: the
+    footer is flushed to the disk before the sink is closed (a survey record the build reads after the end)."""
 
-    def __init__(self, sink, *, max_rows: int = MAX_ROWS) -> None:
+    def __init__(self, sink, *, max_rows: int = MAX_ROWS, fsync: bool = False) -> None:
         self.sink = sink
+        self.fsync = bool(fsync)
         self.q: queue.Queue = queue.Queue(maxsize=max_rows)
         self.dropped = 0
         self.write_errors = 0
@@ -82,6 +90,10 @@ class RecordWriter:
 
     def put_row(self, row: dict) -> None:
         self._put(row)
+
+    def put_lazy(self, make) -> None:
+        """A row made by ``make()`` on the writer's thread (its JSON and any encoding off the caller's loop)."""
+        self._put(make)
 
     def put_state(self, sample: Sample, read_ns: int | None) -> None:
         self._put(("state", sample, read_ns))
@@ -125,6 +137,12 @@ class RecordWriter:
             self._take_and_write(item)
         if self._footer is not None:
             self._write({"t": "footer", **self._footer, "dropped": self.dropped, "write_errors": self.write_errors})
+        if self.fsync:
+            try:
+                self.sink.flush()
+                os.fsync(self.sink.fileno())
+            except (OSError, ValueError, AttributeError):
+                self.write_errors += 1
         try:
             self.sink.close()
         except OSError:
