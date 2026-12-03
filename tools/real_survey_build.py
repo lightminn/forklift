@@ -667,6 +667,7 @@ L4_BRIDGE_SCRIPT = (
     "source /opt/ros/jazzy/setup.bash\n"
     "export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=79\n"
     "export PYTHONPATH=/workspace/ros2/src/forklift_ros:/workspace/src:${PYTHONPATH:-}\n"
+    "export PYTHONPYCACHEPREFIX=/tmp/l4_pycache\n"
     "exec python3 -m forklift_ros.real_slam_bridge --ros-args -p socket_path:=/run/slam/slam.sock "
     "-p localization_bundle:=/bundle -p \"laser_xyz_yaw:=$LASER\" -p mapping_params:=/params/slam.yaml "
     "-p output_dir:=/out\n")
@@ -750,6 +751,7 @@ def _container_bound_checked(l4: dict, container, inputs: dict, start_pose) -> b
             and mounts.get("/workspace") == str(ROOT)  # round 11 P1: the bridge's code is this checkout's
             and l4.get("bundle") is not None and mounts.get("/bundle") == str(Path(l4["bundle"]).resolve())
             and l4.get("socket") == str(build / "l4_sock" / "slam.sock")
+            and l4.get("client_pycache_prefix") == str(build / "l4_pycache")
             and mounts.get("/run/slam") == str(build / "l4_sock") and mounts.get("/out") == str(build / "l4_bridge")
             and _bridge_command_is_the_runner_s(container.get("Config") or {})
             and _bridge_read(build / "l4_bridge", Path(params), start_pose))
@@ -929,6 +931,9 @@ def l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, sett
                         socket_path=socket_path, wait_s=wait_s, image=image, slam_params=slam_params)
     if out is not None:
         out["bridge_token"] = bridge_token  # the label of the bridge container the runner started
+        # round 16 P1: the bytecode cache this client read (the runner gives it an empty folder of its own; the bridge's
+        # is in its fresh container's /tmp), so no old .pyc of a same-size, same-second source stands in for it
+        out["client_pycache_prefix"] = sys.pycache_prefix
         # round 14 P1: the code hash the runner took before starting the bridge, this check's at its start and at its
         # end must agree, so the bridge (loaded first) and the client ran one version; otherwise none is recorded
         if socket_path is not None:

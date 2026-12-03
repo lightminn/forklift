@@ -811,7 +811,7 @@ def _l4_pass(folder, build, settings, map_id, image="sha256:img", **over):
              "lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
              "calibration_id": settings.calibration_id, "bundle": str((build.parent / "bundle").resolve()),
              "bridge_token": "t" * 32, "socket": str((build / "l4_sock" / "slam.sock").resolve()),
-             "code_sha256": rsb.code_sha256(),
+             "code_sha256": rsb.code_sha256(), "client_pycache_prefix": str((build / "l4_pycache").resolve()),
              "start_rear": [float(v) for v in sr.load_site_record(folder / "site_record.yaml").start_rear]}
     return {**block, **over}
 
@@ -949,6 +949,7 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("l4_other_image", "l4_inputs_mismatch"),
                                           ("l4_other_lidar", "l4_inputs_mismatch"),
                                           ("l4_other_code", "l4_inputs_mismatch"),
+                                          ("l4_shared_pycache", "l4_inputs_mismatch"),
                                           ("layout_changed", "input_changed"),
                                           ("container_other_image", "l4_inputs_mismatch"),
                                           ("container_other_params", "l4_inputs_mismatch"),
@@ -991,6 +992,8 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
         key = {"record": "record_sha256", "layer": "layer_sha256", "image": "image",
                "lidar": "lidar_sha256", "code": "code_sha256"}[case[len("l4_other_"):]]
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, **{key: "0" * 64})
+    elif case == "l4_shared_pycache":  # Codex C3a round 16 P1: the client read the checkout's own bytecode cache
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, client_pycache_prefix=None)
     elif case == "input_changed":
         (tmp_path / "b1" / "inputs" / LIDAR.relative_to(REPO)).write_text("edited: true\n")
     elif case == "copy_gone":
@@ -1157,7 +1160,7 @@ def _all(tmp_path, folder, fit, final, *, l4=True, rc=None):
         "'record_sha256': h(survey / 'survey.jsonl'), 'layer_sha256': h(build / 'inputs' / k['layer']), "
         "'slam_params_sha256': h(build / 'inputs' / k['slam_params']), 'image': 'sha256:fake', "
         "'bundle': str(Path(sys.argv[3]).resolve()), 'bridge_token': 'tok', "
-        f"'code_sha256': {rsb.code_sha256()!r}, "
+        f"'code_sha256': {rsb.code_sha256()!r}, 'client_pycache_prefix': str((build / 'l4_pycache').resolve()), "
         "'socket': str((build / 'l4_sock' / 'slam.sock').resolve()), "
         f"'laser_xyz_yaw': {[float(v) for v in st.laser_xyz_yaw]!r}, 'lidar_sha256': {st.lidar_sha256!r}, "
         f"'chassis_sha256': {st.chassis_sha256!r}, 'calibration_id': {st.calibration_id!r}}}))\n"

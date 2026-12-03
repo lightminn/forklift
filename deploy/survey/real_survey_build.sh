@@ -125,7 +125,7 @@ case "$L4RC" in
   0) ;;
   *) stop 3 "l4_precheck_exit $L4RC" ;;
 esac
-mkdir "$BUILD/l4_sock" "$BUILD/l4_bridge" || stop 3 "cannot_make l4"
+mkdir "$BUILD/l4_sock" "$BUILD/l4_bridge" "$BUILD/l4_pycache" || stop 3 "cannot_make l4"
 # the container's label and its docker inspect bind the L4 verdict to this bridge's image, parameters and bundle
 L4TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 # the bridge command is the tool's, byte for byte (the report compares the container's command with it)
@@ -138,7 +138,9 @@ docker run -d --name "$L4N" --label "forklift.l4_token=$L4TOKEN" --entrypoint ""
   -v "$ROOT:/workspace:ro" -v "$FINAL:/bundle:ro" -v "$PARAMS:/params/slam.yaml:ro" \
   -v "$BUILD/l4_sock:/run/slam" -v "$BUILD/l4_bridge:/out" \
   "$IMAGE_ID" bash -c "$L4SCRIPT" > /dev/null || stop 3 "l4_bridge_not_started"
-"${TOOL[@]}" "${L4ARGS[@]}" --socket "$BUILD/l4_sock/slam.sock" --wait-s 120 --bridge-token "$L4TOKEN" \
+# an empty bytecode cache of its own: the client runs the sources hashed, not an older .pyc
+PYTHONPYCACHEPREFIX="$BUILD/l4_pycache" "${TOOL[@]}" "${L4ARGS[@]}" --socket "$BUILD/l4_sock/slam.sock" \
+  --wait-s 120 --bridge-token "$L4TOKEN" \
   --code-sha256 "$L4CODE"
 L4RC=$?
 docker inspect "$L4N" > "$BUILD/l4_container.json" 2>/dev/null || { rm -f "$BUILD/l4_container.json"; }
