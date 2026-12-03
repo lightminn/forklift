@@ -137,19 +137,28 @@ def _owned(path: Path) -> bool:
     return os.stat(path).st_uid == os.getuid()
 
 
+def _is_mount(path: Path) -> bool:
+    return os.path.ismount(path)
+
+
 def _make_synced(folder: Path) -> None:
     """Make ``folder`` (and any missing folder above it) and sync every folder's entry into its parent -- whoever
     made them: another calibration may have made one and stopped before syncing its parent (a folder's entry is on
-    disk only once its parent is synced). Every folder this user owns -- which this user's tools may have made --
-    has its entry synced into its parent, whoever owns the parent (a group-writable shared folder, Codex 5a round 5
-    P2); the records folder itself always. The walk stops at the first folder another user owns (``/home``, a
-    container's root above the bind-mounted checkout): its owner made it before this tool, and syncing above it
-    would not reach a bind mount's host side anyway. Every sync the walk needs must succeed or the calibration is
+    disk only once its parent is synced). The records folder, every folder this call made and every folder this
+    user owns (which this user's tools may have made) has its entry synced into its parent, whoever owns the parent
+    (a group-writable shared folder, Codex 5a round 5 P2). The walk ends at a mount root (the container's
+    bind-mounted checkout, a session mount under a 0711 folder: its entry lives on the filesystem above, round 6 P2)
+    and at the first folder another user owns and this call did not make (``/home``): whoever prepared those synced
+    their entries; this tool does not answer for them. Every sync the walk needs must succeed or the calibration is
     refused before anything is written (round 4 P2-2)."""
     folder = Path(folder).absolute()
+    made, d = set(), folder
+    while not d.exists():
+        made.add(d)
+        d = d.parent
     folder.mkdir(parents=True, exist_ok=True)
     for d in (folder, *folder.parents):
-        if d.parent == d or (d != folder and not _owned(d)):
+        if d.parent == d or _is_mount(d) or (d != folder and d not in made and not _owned(d)):
             break
         try:
             _fsync_path(d.parent)

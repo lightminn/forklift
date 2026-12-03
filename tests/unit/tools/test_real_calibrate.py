@@ -502,7 +502,9 @@ def test_records_sync_stops_at_the_first_folder_another_user_owns(cfg, monkeypat
 
 def test_a_records_folder_made_in_another_users_shared_folder_is_synced_into_it(cfg, monkeypatch, tmp_path):
     """Codex 5a round 5 P2: /shared owned by root:robot, the calibration user makes /shared/calibration by group
-    permission -- that new folder's entry in /shared is synced (not skipped because /shared is not this user's)."""
+    permission -- that new folder's entry in /shared is synced (not skipped because /shared is not this user's); the
+    walk ends at /shared, which this call did not make."""
+    (cfg.records / "a").mkdir(parents=True)
     cfg_new = cfg._replace(records=cfg.records / "a" / "b")
     synced = []
     real = rc._fsync_path
@@ -532,3 +534,26 @@ def test_a_records_folder_entry_that_cannot_be_synced_refuses_before_anything_is
     assert e.value.code == "records_not_durable"
     assert cfg.depth.read_bytes() == before
     assert not any((cfg.records / "a" / "b").iterdir())
+
+
+def test_records_sync_never_climbs_out_of_a_mount_root(cfg, monkeypatch, tmp_path):
+    """Codex 5a round 6 P2: a prepared mount root (the container's bind-mounted /workspace, /vault/session under a
+    0711 /vault) is where the walk ends: its own entry lives on the filesystem above, which this tool may not even
+    open -- syncing it there would refuse a calibration whose records are durable inside the mount."""
+    (cfg.records / "a").mkdir(parents=True)
+    cfg_new = cfg._replace(records=cfg.records / "a" / "b")
+    synced = []
+    real = rc._fsync_path
+
+    def fsync(path):
+        if Path(path) == tmp_path:
+            raise PermissionError(13, "Permission denied")
+        synced.append(Path(path))
+        return real(path)
+
+    monkeypatch.setattr(rc, "_fsync_path", fsync)
+    monkeypatch.setattr(rc, "_is_mount", lambda path: Path(path) == cfg.records)
+    _camera_mount(cfg_new)
+    assert cfg.records / "a" in synced and cfg.records in synced
+    assert tmp_path not in synced
+
