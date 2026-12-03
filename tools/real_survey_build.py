@@ -679,6 +679,51 @@ def site_survey_report(*, survey: Path, final_raw: bytes, fit_raw: bytes, site_c
             "supplement_possible": supplement_possible}
 
 
+def l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, settings: Settings, socket_path=None,
+             wait_s: float = 120.0, image: str | None = None, slam_params: Path | None = None) -> dict:
+    """Plan 2.7-4: the offline L4 start check of one survey record on the final bundle. Without ``socket_path`` only
+    the pre-check (before any bridge): its verdict block, or None to go on. With it, the pre-check again and then the
+    run against the real-mode bridge listening there (``forklift_ros.real_slam_bridge`` on ``bundle`` with this
+    build's ``laser_xyz_yaw`` and ``slam_params``). The block names the map it read and the bridge's inputs."""
+    import socket
+    import time
+
+    from forklift_core.live import survey_l4
+    from forklift_core.live.real_run import real_layer_cfg
+    from forklift_core.live.site_record import load_site_record
+
+    manifest = json.loads((Path(bundle) / "manifest.json").read_text())
+    rec = load_site_record(site_record)
+    lcfg = real_layer_cfg(yaml.safe_load(Path(layer).read_text()), settings.lidar_cfg)
+    extra = {"map_id": manifest.get("map_id"), "bundle": str(bundle), "record_sha256": _sha(record),
+             "layer_sha256": _sha(layer), "slam_params_sha256": None if slam_params is None else _sha(slam_params),
+             "image": image, "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw],
+             "start_rear": [float(v) for v in rec.start_rear]}
+    inputs = survey_l4.l4_inputs(record, vehicle=settings.vehicle, params=settings.params,
+                                 lidar_cfg=settings.lidar_cfg, layer_cfg=lcfg)
+    pre = survey_l4.precheck(inputs)
+    if pre is not None:
+        return {**pre, **extra}
+    if socket_path is None:
+        return None
+    deadline = time.monotonic() + float(wait_s)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        while True:
+            try:
+                sock.connect(str(socket_path))
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.5)
+        out = survey_l4.run(inputs, sock, map_id=manifest.get("map_id"), start_rear=rec.start_rear,
+                            rear_offset_m=settings.rear_offset_m, base_from_laser=settings.laser_xyz_yaw)
+    finally:
+        sock.close()
+    return {**out, **extra}
+
+
 def _write_new(dest: Path, text: str) -> Path:
     """``text`` in a file of its own beside ``dest``, written, synced and closed (an error here leaves nothing)."""
     fd, name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=dest.parent)
@@ -798,7 +843,7 @@ def _write_bundle(out: Path, *, bridge_dir: Path, readback: Path, grid: dict, re
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("laser", "check", "drive", "bundle", "fit", "site-check", "report"):
+    for name in ("laser", "check", "drive", "bundle", "fit", "site-check", "report", "l4"):
         p = sub.add_parser(name)
         p.add_argument("--vehicle", type=Path, default=ROOT / "config" / "real" / "vehicle.yaml")
         p.add_argument("--lidar", type=Path, default=ROOT / "config" / "real" / "lidar.yaml")
@@ -830,6 +875,13 @@ def main(argv=None) -> int:
                 p.add_argument(f"--{key}", type=Path, required=True)
             p.add_argument("--erase", type=Path, default=None, help="the erase check (C3c); none: not_run")
             p.add_argument("--image", default=None, help="the bridge image id the build ran on")
+        if name == "l4":
+            for key in ("record", "site-record", "bundle", "layer", "out"):
+                p.add_argument(f"--{key}", type=Path, required=True)
+            p.add_argument("--socket", type=Path, default=None, help="the bridge's socket; none: the pre-check only")
+            p.add_argument("--wait-s", type=float, default=120.0, help="how long to wait for the bridge's socket")
+            p.add_argument("--image", default=None, help="the bridge image id")
+            p.add_argument("--slam-params", type=Path, default=None, help="the bridge's mapping_params file")
     a = ap.parse_args(argv)
     if a.cmd == "drive" and (a.fit is None) != (a.first_report is None):
         ap.error("--fit and --first-report go together")
@@ -855,6 +907,32 @@ def main(argv=None) -> int:
         print(json.dumps({k: (v.get("ok") if isinstance(v, dict) else v) for k, v in result.items()
                           if k in ("ok", "problems", "loo", "direct", "start")}))
         return 2 if result["problems"] else (0 if result["ok"] else 1)
+    if a.cmd == "l4":
+        # exit 0: passed (or, the pre-check alone, go on to the bridge: no file); 1: a verdict other than pass,
+        # written; 2: the output exists; 3: no bridge socket in time
+        if a.out.exists():
+            print(json.dumps({"ok": False, "reason": "l4_exists", "out": str(a.out)}))
+            return 2
+        try:
+            block = l4_check(record=a.record, site_record=a.site_record, bundle=a.bundle, layer=a.layer,
+                             settings=settings, socket_path=a.socket, wait_s=a.wait_s, image=a.image,
+                             slam_params=a.slam_params)
+        except (FileNotFoundError, ConnectionRefusedError) as exc:
+            print(json.dumps({"ok": False, "reason": "no_bridge", "error": f"{type(exc).__name__}: {exc}"}))
+            return 3
+        if block is None:
+            print(json.dumps({"ok": True, "precheck": "go"}))
+            return 0
+        tmp = _write_new(a.out, json.dumps(block, indent=1))
+        try:
+            os.link(tmp, a.out)
+        except FileExistsError:
+            print(json.dumps({"ok": False, "reason": "l4_exists", "out": str(a.out)}))
+            return 2
+        finally:
+            tmp.unlink(missing_ok=True)
+        print(json.dumps({k: block.get(k) for k in ("verdict", "reason", "stage", "map_id", "eligible")}))
+        return 0 if block["verdict"] == "pass" else 1
     if a.cmd == "report":
         if a.out.exists():
             print(json.dumps({"ok": False, "reason": "report_exists", "report": str(a.out)}))
@@ -943,7 +1021,7 @@ def main(argv=None) -> int:
     return 0 if report["ok"] else 1
 
 
-__all__ = ["Settings", "bundle", "check_records", "drive", "graph_points", "laser_arg", "load_settings",
+__all__ = ["Settings", "bundle", "check_records", "drive", "graph_points", "l4_check", "laser_arg", "load_settings",
            "make_inputs", "check_site", "read_fit", "record_mark_ids", "settings_view", "site_check_report", "site_fit_report",
            "site_survey_report", "stage_records",
            "survey_paths", "tape_points"]

@@ -380,3 +380,84 @@ def test_processing_time_does_not_stretch_the_tick(tmp_path, settings):
     path, _ = record(tmp_path, settings, legs=[(2.6, 0.0), (4.0, 0.2), (6.0, 0.0)])
     out, _ = run(path, settings, busy_ns=7_000_000)
     assert out["verdict"] == "pass", out
+
+
+# --- the build's `l4` command (tools/real_survey_build.py) -------------------------------------------------------------
+def _cli_parts(tmp_path, settings, **kw):
+    import make_record as mr
+
+    path, made = record(tmp_path, settings, **kw)
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "manifest.json").write_text(json.dumps({"map_id": MAP_ID, "files": {}}))
+    site = tmp_path / "site_record.yaml"
+    site.write_text(ms.ROOM_SITE)
+    args = ["l4", "--record", str(path), "--site-record", str(site), "--bundle", str(bundle), "--layer",
+            str(REPO / "config/real/obstacle_layer_real.yaml"), "--vehicle", str(ms.VEHICLE), "--lidar",
+            str(mr.LIDAR_YAML)]
+    return args, tmp_path / "l4.json"
+
+
+def test_the_l4_command_pre_check_alone_goes_on_without_a_file(tmp_path, settings, capsys):
+    import real_survey_build as rsb
+
+    args, out = _cli_parts(tmp_path, settings)
+    assert rsb.main([*args, "--out", str(out)]) == 0
+    assert not out.exists() and json.loads(capsys.readouterr().out.splitlines()[-1]) == {"ok": True, "precheck": "go"}
+
+
+def test_the_l4_command_writes_a_pre_check_verdict_with_its_map(tmp_path, settings):
+    import real_survey_build as rsb
+
+    # the truck moves 1.5 s after [survey start]: no 2 s start still, so no scene
+    args, out = _cli_parts(tmp_path, settings, legs=[(2.0, 0.0), (4.0, 0.2), (6.0, 0.0)])
+    assert rsb.main([*args, "--out", str(out)]) == 1
+    block = json.loads(out.read_text())
+    assert block["verdict"] == "unjudged" and block["reason"] == "no_scene" and block["map_id"] == MAP_ID
+    assert rsb.main([*args, "--out", str(out)]) == 2  # never replaced
+
+
+def test_the_l4_command_without_a_bridge_is_an_environment_failure(tmp_path, settings):
+    import real_survey_build as rsb
+
+    args, out = _cli_parts(tmp_path, settings)
+    assert rsb.main([*args, "--out", str(out), "--socket", str(tmp_path / "none.sock"), "--wait-s", "0.2"]) == 3
+    assert not out.exists()
+
+
+def test_the_l4_command_runs_the_check_against_a_bridge_on_its_socket(tmp_path, settings):
+    """The whole command on a real Unix socket and this host's clock: the fake bridge ticks every 20 ms in a thread
+    (about 4 s)."""
+    import threading
+    import time
+
+    import real_survey_build as rsb
+
+    args, out = _cli_parts(tmp_path, settings)
+    path = tmp_path / "slam.sock"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(path))
+    server.listen(1)
+    start = base_from_rear((0.0, 0.0, 0.0), settings.rear_offset_m)
+    stop = threading.Event()
+
+    def serve():
+        conn, _ = server.accept()
+        bridge = FakeBridge(conn, settings.laser_xyz_yaw, host=time.monotonic_ns, pose=start, ready_ticks=25)
+        while not stop.is_set():
+            bridge.tick()
+            time.sleep(0.02)
+        conn.close()
+
+    th = threading.Thread(target=serve, daemon=True)
+    th.start()
+    try:
+        rc = rsb.main([*args, "--out", str(out), "--socket", str(path), "--image", "sha256:img"])
+    finally:
+        stop.set()
+        th.join(2.0)
+        server.close()
+    block = json.loads(out.read_text())
+    assert rc == 0 and block["verdict"] == "pass", block
+    assert block["map_id"] == MAP_ID and block["image"] == "sha256:img" and len(block["sent"]) == 7
+    assert block["start_rear"] == [0.0, 0.0, 0.0]
