@@ -24,6 +24,18 @@ from forklift_core.perception.instance_fit import FitFailure, FitParams, camera_
 from forklift_core.perception.instance_proposals import InstanceProposal
 
 WARNING = "geometric_unsplit"
+BUNDLED_WARNING = "bundled_layered"  # kept only as the bundled pallet's two-layer front (propose(bundled=...))
+
+
+def _bundled_face(pts, scene_pts, cam, spec):
+    """The two-layer front as the one FacePlane the band and interior steps use, or [] (no import cycle: lazy)."""
+    from forklift_core.perception.bundled_recognition import fit_layered_front
+    from forklift_core.perception.instance_fit import FacePlane
+    got = fit_layered_front(pts, scene_pts, cam, spec)
+    if not got.ok:
+        return []
+    n = np.array([math.cos(got.yaw_rad), math.sin(got.yaw_rad)])
+    return [FacePlane(np.asarray(got.face_centre_xy, float), -n, float(got.deck_scale_m), np.zeros(0, int))]
 
 
 @dataclass(frozen=True)
@@ -157,7 +169,11 @@ def _attach_interior(comp, faces, labels, small, points, max_depth_m=1.3, margin
     return out
 
 
-def propose(scene, params: GeometricParams = GeometricParams()) -> GeometricResult:
+def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None) -> GeometricResult:
+    """``bundled``: a ``BundledPalletSpec`` when the site's format is the bundled toy pallet (design
+    docs/design/2026-12-03-p8b-synthetic-bundled-recognition.md 3.1). A component without a vertical face is then
+    tried once more as that pallet's two-layer front and kept if it reads as one (warning ``bundled_layered``).
+    None (the default) is the path as before, byte for byte."""
     depth = np.asarray(scene.depth_m, dtype=float)
     valid = np.isfinite(depth) & (depth > 0)
     rays = pixel_rays(scene)
@@ -185,6 +201,9 @@ def propose(scene, params: GeometricParams = GeometricParams()) -> GeometricResu
         bearing = np.arctan2(xy[:, 1] - cam[1], xy[:, 0] - cam[0])
         width = float(np.median(np.hypot(xy[:, 0] - cam[0], xy[:, 1] - cam[1])) * (bearing.max() - bearing.min()))
         faces = fit_faces(pts, cam, FitParams(), np.random.default_rng(0))
+        layered = False
+        if not faces and bundled is not None:
+            faces, layered = _bundled_face(pts, points[valid], cam, bundled), True
         if not faces:
             continue
         if width > params.width_max_m:
@@ -194,18 +213,18 @@ def propose(scene, params: GeometricParams = GeometricParams()) -> GeometricResu
         comp = _grow_into_band(comp, band, points, faces, cam, params)
         comp = _attach_interior(comp, faces, labels, small, points)
         v, u = np.nonzero(comp)
-        found.append((n, int(v.min()), int(u.min()), comp))
+        found.append((n, int(v.min()), int(u.min()), comp, layered))
     found.sort(key=lambda f: (-f[0], f[1], f[2]))
     kept, dropped = found[: params.max_proposals], max(0, len(found) - params.max_proposals)
     kept.sort(key=lambda f: (f[1], f[2]))  # stable reading order
     proposals, warnings = [], {}
-    for k, (n, _, _, comp) in enumerate(kept):
+    for k, (n, _, _, comp, layered) in enumerate(kept):
         mask = _fill_holes(comp, ~valid, params.hole_radius_px)
         pid = f"g{k}"
         proposals.append(InstanceProposal(pid, mask, min(1.0, n / 5000.0), "geometric"))
-        warnings[pid] = [WARNING]
+        warnings[pid] = [WARNING, BUNDLED_WARNING] if layered else [WARNING]
     return GeometricResult(proposals, failures, dropped, warnings)
 
 
-__all__ = ["GeometricParams", "GeometricResult", "WARNING", "propose"]
+__all__ = ["BUNDLED_WARNING", "GeometricParams", "GeometricResult", "WARNING", "propose"]
 _ = math
