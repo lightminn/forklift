@@ -272,3 +272,54 @@ def test_an_existing_bundle_is_never_replaced(tmp_path, settings):
     assert report["ok"] and sorted(p.name for p in (tmp_path / "bundle2").iterdir()) == [
         "grid.npz", "manifest.json", "map.data", "map.posegraph"]
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".bundle2")]
+
+
+def test_the_drive_sends_the_copies_it_hashed(tmp_path, settings, monkeypatch):
+    """Codex C2b review 2 P2: the drive copies the records into its folder, hashes the copies and sends from them --
+    a record changed in the survey folder once the drive started is not what was sent, and drive.json names the
+    bytes that were (the bundle then sees the folder's change as records_changed)."""
+    from forklift_core.localization import slam_link
+
+    folder = _survey(tmp_path, settings)
+    original = (folder / "survey.jsonl").read_bytes()
+    sent = []
+
+    class Client:
+        def __init__(self, path, timeout_s):
+            self.bridge = FakeBridge()
+            (folder / "survey.jsonl").write_bytes(original + b"\n")  # changed after the copy
+
+        def exchange(self, scan):
+            sent.append(scan.scan_id)
+            return self.bridge(scan)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(slam_link, "SlamLinkClient", Client)
+    sock = tmp_path / "slam.sock"
+    sock.touch()
+    out = tmp_path / "drive"
+    assert rsb.main(["drive", str(sock), str(folder), str(out), "--laser=" + rsb.laser_arg(settings),
+                     "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 0
+    d = json.loads((out / "drive.json").read_text())
+    assert d["ok"] and d["sent"] == len(sent) > 0
+    assert d["records"] == [{"name": "survey.jsonl", "sha256": hashlib.sha256(original).hexdigest()}]
+    assert (out / "records" / "survey.jsonl").read_bytes() == original
+    assert (out / "records" / "survey.jsonl.ok").exists()
+    assert rsb.check_records(rsb.survey_paths(folder), settings)[0] == [(0, "record_incomplete")]
+
+
+def test_a_report_that_exists_is_never_replaced(tmp_path, settings):
+    """Codex C2b review 2 P2: running ``bundle`` again with the same report leaves the first one (and its bundle)."""
+    folder, _ = _epoch(tmp_path, settings)
+    params = REPO / "ros2" / "src" / "forklift_bringup" / "config" / "slam_toolbox_real_survey.yaml"
+    args = ["bundle", str(folder), "--drive", str(tmp_path / "drive"), "--bridge", str(tmp_path / "bridge"),
+            "--container-exit", str(tmp_path / "bridge_container_exit"), "--readback", str(tmp_path / "readback"),
+            "--slam-params", str(params), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR),
+            "--out", str(tmp_path / "bundle"), "--report", str(tmp_path / "report.json")]
+    assert rsb.main(args) == 0
+    first = (tmp_path / "report.json").read_text()
+    assert json.loads(first)["ok"]
+    assert rsb.main(args) == 2
+    assert (tmp_path / "report.json").read_text() == first

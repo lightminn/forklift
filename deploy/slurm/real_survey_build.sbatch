@@ -49,12 +49,18 @@ docker run -d --name "$NAME" --network none --cpuset-cpus "$CPUS" --memory 3g --
   -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_SERIALIZE=/out/bundle/map \
   -e SLAM_PARAMS="/workspace/$PARAMS" -e SLAM_KEYFRAME_GATE=every \
   -v "$ROOT:/workspace:ro" -v "$OUT/bridge:/out" -v "$OUT/sock:/run/slam" \
-  "$IMAGE" bash /workspace/tools/slam_bridge_container.sh /run/slam/slam.sock /out "$LASER" persistent \
+  "$IMAGE_ID" bash /workspace/tools/slam_bridge_container.sh /run/slam/slam.sock /out "$LASER" persistent \
   >/dev/null || { echo "cannot start the bridge container"; exit 4; }
 "$VENV_PY" "$ROOT/tools/real_survey_build.py" drive "$OUT/sock/slam.sock" "$SURVEY" "$OUT/drive" --laser="$LASER" \
   "${SETTINGS[@]}" > "$OUT/drive.log" 2>&1
 DRC=$?
 echo "drive exit $DRC $(date -Is)"
+if [ "$DRC" = 2 ]; then  # refused before connecting (the records changed since check): the bridge still waits
+  docker logs "$NAME" > "$OUT/bridge_container.log" 2>&1
+  echo "survey refused by drive: $(tail -1 "$OUT/drive.log")"
+  echo "BUILD_EXIT 2 drive $DRC $(date -Is)"
+  exit 2
+fi
 # the bridge ends once the drive closed its socket; then slam_toolbox writes the graph (serialize_map up to 300 s)
 timeout 360 docker wait "$NAME" > "$OUT/bridge_container_exit" 2>/dev/null
 docker logs "$NAME" > "$OUT/bridge_container.log" 2>&1
@@ -69,7 +75,7 @@ if [ -f "$OUT/bridge/bundle/map.posegraph" ]; then
     -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_GRAPH_DUMP=/dumper/slam_graph_dump \
     -v "$ROOT:/workspace:ro" -v "$DUMPDIR:/dumper" \
     -v "$OUT/bridge/bundle:/bundle:ro" -v "$LOC:/params.yaml:ro" -v "$OUT/readback:/out" \
-    "$IMAGE" bash /workspace/tools/slam_bundle_container.sh /bundle/map /out /params.yaml
+    "$IMAGE_ID" bash /workspace/tools/slam_bundle_container.sh /bundle/map /out /params.yaml
   echo "readback exit $? ($(cat "$OUT/readback/dump_build.log" 2>/dev/null | head -1)) $(date -Is)"
 fi
 "$VENV_PY" "$ROOT/tools/real_survey_build.py" bundle "$SURVEY" --drive "$OUT/drive" --bridge "$OUT/bridge" \

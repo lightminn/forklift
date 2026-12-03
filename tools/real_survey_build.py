@@ -12,14 +12,15 @@ placed on the site start (``frame: odometry_from_site_start_unfitted``) and it i
         the records closed cleanly (``.ok`` and footer) under the settings, and the bridge's laser is the settings';
         exit 0 when so, 2 otherwise -- run before the bridge's container is started
     real_survey_build.py drive SOCKET SURVEY_DIR OUT --laser X,Y,Z,YAW --vehicle V --lidar L
-        the same check, then the choice (``live.survey_build.SurveyInputs``) to the bridge one scan at a time, each
+        the records copied to ``OUT/records`` and the same check on the copies, then the choice (``live.survey_build.SurveyInputs``) to the bridge one scan at a time, each
         reply in ``OUT/sends.jsonl``, the verdict in ``OUT/drive.json`` (with the records' hashes and the settings it
         was made with); exit 0 when ok
     real_survey_build.py bundle SURVEY_DIR --drive OUT --bridge DIR --container-exit FILE --readback DIR
         --slam-params YAML --image ID --vehicle V --lidar L --out BUNDLE --report REPORT
         the bundle (three files + ``manifest.json``) when the run finished clean and the read-back graph's nodes are
         the processed scans (every forced node among them) and the records and settings are still the drive's;
-        ``BUNDLE`` must not exist (a candidate is never replaced); exit 0 when the report is ok
+        ``BUNDLE`` and ``REPORT`` must not exist (a candidate is never replaced; exit 2); exit 0 when the report
+        is ok
 
 ``deploy/slurm/real_survey_build.sbatch`` runs the three in order on ws1 (the ROS image) -- on the Jetson the teleop
 bridge will start them (PR-D).
@@ -141,6 +142,22 @@ def check_records(paths, settings: Settings) -> tuple[list, list]:
                 "vehicle_calibration": settings.calibration_id}
         problems += [(n, f"settings_{k}") for k in want if got[k] != want[k]]
     return problems, records
+
+
+def stage_records(paths, dest: Path) -> list:
+    """Each record and its ``.ok`` copied into ``dest`` (made here, so it must not exist): the drive hashes and sends
+    the copies, so the hashes it records are of the bytes it sent, whatever happens to the survey folder meanwhile."""
+    dest = Path(dest)
+    dest.mkdir(parents=True)
+    out = []
+    for path in paths:
+        path = Path(path)
+        shutil.copyfile(path, dest / path.name)
+        ok = Path(str(path) + ".ok")
+        if ok.exists():
+            shutil.copyfile(ok, dest / ok.name)
+        out.append(dest / path.name)
+    return out
 
 
 def _laser_is_the_settings(laser: str, settings: Settings) -> bool:
@@ -376,6 +393,9 @@ def main(argv=None) -> int:
         print(laser_arg(settings))
         return 0
     paths = survey_paths(a.survey)
+    if a.cmd == "drive":
+        a.out.mkdir(parents=True, exist_ok=True)
+        paths = stage_records(paths, a.out / "records")
     if a.cmd in ("check", "drive"):
         bad, records = check_records(paths, settings)
         if not _laser_is_the_settings(a.laser, settings):
@@ -384,7 +404,6 @@ def main(argv=None) -> int:
             result = {"ok": not bad, "complete": False, "sent": 0, "problems": [list(p) for p in bad],
                       "records": records, "settings": settings_view(settings)}
             if a.cmd == "drive":
-                a.out.mkdir(parents=True, exist_ok=True)
                 (a.out / "drive.json").write_text(json.dumps(result, indent=1))
             print(json.dumps({k: result[k] for k in ("ok", "problems", "records")}))
             return 2 if bad else 0
@@ -407,15 +426,19 @@ def main(argv=None) -> int:
         print(json.dumps({k: result[k] for k in ("ok", "complete", "sent", "replies", "failed", "problems",
                                              "end_problems")}))
         return 0 if result["ok"] else 1
+    if a.report.exists():
+        print(f"report {a.report} exists: not replaced")
+        return 2
     report = bundle(survey=a.survey, drive_dir=a.drive, bridge_dir=a.bridge, container_exit=a.container_exit,
                     readback=a.readback, slam_params=a.slam_params, image=a.image, settings=settings, out=a.out)
-    a.report.write_text(json.dumps(report, indent=1))
+    with open(a.report, "x", encoding="utf-8") as f:
+        f.write(json.dumps(report, indent=1))
     print(json.dumps({k: (v.get("ok") if isinstance(v, dict) else v) for k, v in report.items()}))
     return 0 if report["ok"] else 1
 
 
 __all__ = ["Settings", "bundle", "check_records", "drive", "laser_arg", "load_settings", "make_inputs",
-           "settings_view", "survey_paths"]
+           "settings_view", "stage_records", "survey_paths"]
 
 if __name__ == "__main__":
     raise SystemExit(main())

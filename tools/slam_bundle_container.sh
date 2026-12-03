@@ -18,12 +18,15 @@ dpkg-query -W -f '${Version}\n' ros-jazzy-slam-toolbox > "$OUT/slam_toolbox_vers
 # in /tmp for this run
 DUMP=${SLAM_GRAPH_DUMP:-/tmp/build/slam_graph_dump}
 if [ ! -x "$DUMP" ]; then
+  mkdir -p "$(dirname "$DUMP")"
+  # a name of its own (two first runs may build at once: each links its own file, the rename is atomic)
+  TMP=$(mktemp "$DUMP.XXXXXXXX") || exit 4
   INC=$(for d in /opt/ros/jazzy/include/*/; do printf -- '-I%s ' "$d"; done)
   # shellcheck disable=SC2086 -- INC is a list of flags
   g++ -std=c++17 -O2 -I/opt/ros/jazzy/include $INC -I/usr/include/eigen3 /workspace/tools/slam_graph_dump.cpp \
-    -o "$DUMP.tmp$$" -L/opt/ros/jazzy/lib -Wl,-rpath,/opt/ros/jazzy/lib -lkartoSlamToolbox \
+    -o "$TMP" -L/opt/ros/jazzy/lib -Wl,-rpath,/opt/ros/jazzy/lib -lkartoSlamToolbox \
     -lboost_serialization -lboost_system -lboost_thread -ltbb > "$OUT/dump_build.log" 2>&1 \
-    && mv -f "$DUMP.tmp$$" "$DUMP" || { rm -f "$DUMP.tmp$$"; exit 4; }
+    && chmod 755 "$TMP" && mv -f "$TMP" "$DUMP" || { rm -f "$TMP"; exit 4; }
 else
   echo "prebuilt $DUMP" > "$OUT/dump_build.log"
 fi
