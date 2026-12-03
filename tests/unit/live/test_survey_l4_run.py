@@ -504,3 +504,18 @@ def test_the_l4_check_hashes_the_bytes_it_replays(tmp_path, settings, monkeypatc
     block = json.loads(out.read_text())
     assert seen and seen[0] != path and block["record_sha256"] == before and block["reason"] == "no_scene"
     assert block["lidar_sha256"] == settings.lidar_sha256 and block["calibration_id"] == settings.calibration_id
+
+
+def test_the_l4_check_records_the_code_hash_only_when_the_bridge_and_client_agree(tmp_path, settings, monkeypatch):
+    """Codex C3a round 14 P1: the runner's hash taken before the bridge started must equal the check's own at its start
+    and end; a hash taken before an update (here: another value) records none."""
+    import real_survey_build as rsb
+
+    args, out = _cli_parts(tmp_path, settings)
+    monkeypatch.setattr(rsb, "_l4_check", lambda **kw: {"verdict": "pass"})
+    block = rsb.l4_check(record=Path(args[args.index("--record") + 1]), site_record=None, bundle=None, layer=None,
+                         settings=settings, socket_path=tmp_path / "s", code_before=rsb.code_sha256())
+    assert block["code_sha256"] == rsb.code_sha256()
+    block = rsb.l4_check(record=Path(args[args.index("--record") + 1]), site_record=None, bundle=None, layer=None,
+                         settings=settings, socket_path=tmp_path / "s", code_before="0" * 64)
+    assert block["code_sha256"] is None

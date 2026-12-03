@@ -678,13 +678,18 @@ CODE_TREES = ("src/forklift_core", "ros2/src/forklift_ros/forklift_ros")
 CODE_FILES = ("tools/slam_localization_params.py", "tools/real_survey_build.py")
 
 
-def code_sha256(root: Path = ROOT) -> str:
+def code_sha256(root: Path = ROOT) -> str | None:
     """Codex C3a round 13 P1: one hash of the code L4 ran (paths and bytes), recorded with the verdict and compared
-    when the report is written, so a checkout updated after L4 does not carry the old verdict."""
+    when the report is written, so a checkout updated after L4 does not carry the old verdict. None when a file
+    cannot be read (round 14 P2: an unbound L4, not a stopped report)."""
     h = hashlib.sha256()
-    files = sorted({f for t in CODE_TREES for f in (Path(root) / t).rglob("*.py")} | {Path(root) / f for f in CODE_FILES})
-    for f in files:
-        h.update(f.relative_to(root).as_posix().encode() + b"\0" + f.read_bytes() + b"\0")
+    try:
+        files = sorted({f for t in CODE_TREES for f in (Path(root) / t).rglob("*.py")}
+                       | {Path(root) / f for f in CODE_FILES})
+        for f in files:
+            h.update(f.relative_to(root).as_posix().encode() + b"\0" + f.read_bytes() + b"\0")
+    except OSError:
+        return None
     return h.hexdigest()
 
 
@@ -911,11 +916,12 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
 
 def l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, settings: Settings, socket_path=None,
              wait_s: float = 120.0, image: str | None = None, slam_params: Path | None = None,
-             bridge_token: str | None = None) -> dict:
+             bridge_token: str | None = None, code_before: str | None = None) -> dict:
     """Plan 2.7-4: the offline L4 start check of one survey record on the final bundle. Without ``socket_path`` only
     the pre-check (before any bridge): its verdict block, or None to go on. With it, the pre-check again and then the
     run against the real-mode bridge listening there (``forklift_ros.real_slam_bridge`` on ``bundle`` with this
     build's ``laser_xyz_yaw`` and ``slam_params``). The block names the map it read and the bridge's inputs."""
+    code_start = code_sha256()
     with tempfile.TemporaryDirectory(prefix="l4_") as snap:
         copy = Path(snap) / Path(record).name
         shutil.copyfile(record, copy)  # one read: the hash below is of the bytes replayed (Codex C3a round 4 P1)
@@ -923,6 +929,11 @@ def l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, sett
                         socket_path=socket_path, wait_s=wait_s, image=image, slam_params=slam_params)
     if out is not None:
         out["bridge_token"] = bridge_token  # the label of the bridge container the runner started
+        # round 14 P1: the code hash the runner took before starting the bridge, this check's at its start and at its
+        # end must agree, so the bridge (loaded first) and the client ran one version; otherwise none is recorded
+        if socket_path is not None:
+            seen = {code_before, code_start, code_sha256()}
+            out["code_sha256"] = code_start if len(seen) == 1 else None
     return out
 
 
@@ -1226,7 +1237,8 @@ def _write_bundle(out: Path, *, bridge_dir: Path, readback: Path, grid: dict, re
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("laser", "check", "drive", "bundle", "fit", "site-check", "report", "l4", "all", "l4-script"):
+    for name in ("laser", "check", "drive", "bundle", "fit", "site-check", "report", "l4", "all", "l4-script",
+                 "code-sha256"):
         p = sub.add_parser(name)
         p.add_argument("--vehicle", type=Path, default=ROOT / "config" / "real" / "vehicle.yaml")
         p.add_argument("--lidar", type=Path, default=ROOT / "config" / "real" / "lidar.yaml")
@@ -1274,9 +1286,14 @@ def main(argv=None) -> int:
             p.add_argument("--image", default=None, help="the bridge image id")
             p.add_argument("--slam-params", type=Path, default=None, help="the bridge's mapping_params file")
             p.add_argument("--bridge-token", default=None, help="the label of the bridge container the runner started")
+            p.add_argument("--code-sha256", default=None, help="`code-sha256` taken before the bridge started")
     a = ap.parse_args(argv)
     if a.cmd == "drive" and (a.fit is None) != (a.first_report is None):
         ap.error("--fit and --first-report go together")
+    if a.cmd == "code-sha256":  # the judged code's hash, taken by the runner before it starts the L4 bridge
+        got = code_sha256()
+        print(got or "")
+        return 0 if got else 3
     if a.cmd == "l4-script":  # the L4 bridge container's command, as the report checks it
         sys.stdout.write(L4_BRIDGE_SCRIPT)
         return 0
@@ -1323,7 +1340,7 @@ def main(argv=None) -> int:
         try:
             block = l4_check(record=a.record, site_record=a.site_record, bundle=a.bundle, layer=a.layer,
                              settings=settings, socket_path=a.socket, wait_s=a.wait_s, image=a.image,
-                             slam_params=a.slam_params, bridge_token=a.bridge_token)
+                             slam_params=a.slam_params, bridge_token=a.bridge_token, code_before=a.code_sha256)
         except (FileNotFoundError, ConnectionRefusedError) as exc:
             print(json.dumps({"ok": False, "reason": "no_bridge", "error": f"{type(exc).__name__}: {exc}"}))
             return 3
