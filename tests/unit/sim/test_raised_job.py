@@ -410,25 +410,55 @@ def test_the_stand_judges_the_face_and_the_supports_each_on_its_own():
     assert RJ.stand_tips_m(0.10, []) == pytest.approx(0.10)
 
 
-def test_the_blade_sweep_gap_follows_the_bodys_tilt():
-    # Codex A2a r4 P2: level, the sweep is the 2D footprint; a roll towards the support takes the blade's part below
-    # the support's top sideways by sin(roll) x top
+Z_TRAVEL = dict(z_lo_m=0.0275, z_hi_m=0.0525 + 0.28)  # the measured blades' bottom at lift 0, top at the stroke's end
+
+
+def _sampled_gap(base_xyz, q, blades, rect, top_m, n=41):
+    """An independent oracle: the blades' swept volume sampled on a grid, the points at or under the support's top in
+    world height, their smallest distance outside the rectangle (negative inside, by the nearer edge)."""
+    r = RJ._rotation_wxyz(q)
+    c, s_ = math.cos(rect.yaw_rad), math.sin(rect.yaw_rad)
+    best = math.inf
+    for x0, x1, y0, y1 in blades:
+        for x in np.linspace(x0, x1, n):
+            for y in np.linspace(y0, y1, 9):
+                for z in np.linspace(Z_TRAVEL["z_lo_m"], Z_TRAVEL["z_hi_m"], n):
+                    w = np.asarray(base_xyz) + r @ np.array([x, y, z])
+                    if w[2] > top_m:
+                        continue
+                    u = (w[0] - rect.x_m) * c + (w[1] - rect.y_m) * s_
+                    v = -(w[0] - rect.x_m) * s_ + (w[1] - rect.y_m) * c
+                    du, dv = abs(u) - rect.length_m / 2, abs(v) - rect.width_m / 2
+                    d = math.hypot(max(du, 0.0), max(dv, 0.0)) if (du > 0 or dv > 0) else max(du, dv)
+                    best = min(best, d)
+    return best
+
+
+def test_the_blade_sweep_gap_follows_the_bodys_pose_cut_at_the_supports_world_top():
+    # Codex A2a r4 P2, r5 P2-1: level, the sweep is the 2D footprint; tilted, the part of the travel at or under the
+    # support's top in world height, with the body's origin height
     measured = read_fork_blades_m(URDF)
     x0, x1, y0, y1 = measured[1] if measured[1][2] > 0 else measured[0]  # the +y blade
     beside = Rectangle((x0 + x1) / 2, y1 + 0.0155 + 0.15, x1 - x0, 0.30, 0.0)  # 15.5 mm off its side
-    level = RJ.blade_sweep_gap_m((0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), measured, beside, 0.14)
+    level = RJ.blade_sweep_gap_m((0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), measured, beside, 0.14, **Z_TRAVEL)
     assert level == pytest.approx(RJ.blades_outside_rect_m((0.0, 0.0), 0.0, measured, beside))
     assert level == pytest.approx(0.0155)
     half = math.radians(5) / 2
     rolled = (math.cos(half), -math.sin(half), 0.0, 0.0)  # a roll that tips the base-frame z towards +y
-    gap = RJ.blade_sweep_gap_m((0.0, 0.0, 0.0), rolled, measured, beside, 0.14)
-    # the side edge's corner at the support's top: y1 cos(roll) + top sin(roll) against y1 + 0.0155
-    roll = math.radians(5)
-    assert gap == pytest.approx(y1 + 0.0155 - (y1 * math.cos(roll) + 0.14 * math.sin(roll)), abs=1e-6)
-    assert RJ.stand_tips_m(0.10, [gap]) < 0.05  # the stand refuses it
-    # and a yaw turns the footprint as the 2D one does
-    assert RJ.blade_sweep_gap_m((0.3, 0.1, 0.0), RJ.yaw_quaternion(0.2), measured, beside, 0.14) == pytest.approx(
-        RJ.blades_outside_rect_m((0.3, 0.1), 0.2, measured, beside))
+    for base in ((0.0, 0.0, 0.0), (0.0, 0.0, 0.04)):  # r5's case: the body's origin 40 mm up
+        gap = RJ.blade_sweep_gap_m(base, rolled, measured, beside, 0.14, **Z_TRAVEL)
+        assert gap == pytest.approx(_sampled_gap(base, rolled, measured, beside, 0.14), abs=2e-4)
+    assert RJ.blade_sweep_gap_m((0.0, 0.0, 0.04), rolled, measured, beside, 0.14, **Z_TRAVEL) > RJ.blade_sweep_gap_m(
+        (0.0, 0.0, 0.0), rolled, measured, beside, 0.14, **Z_TRAVEL)  # less of the blade comes down to the top
+    gap0 = RJ.blade_sweep_gap_m((0.0, 0.0, 0.0), rolled, measured, beside, 0.14, **Z_TRAVEL)
+    assert RJ.stand_tips_m(0.10, [gap0]) < 0.05  # the stand refuses it
+    # a yaw turns the footprint as the 2D one does; a blade wholly above a low support never meets it
+    assert RJ.blade_sweep_gap_m((0.3, 0.1, 0.0), RJ.yaw_quaternion(0.2), measured, beside, 0.14,
+                                **Z_TRAVEL) == pytest.approx(RJ.blades_outside_rect_m((0.3, 0.1), 0.2, measured, beside))
+    assert RJ.blade_sweep_gap_m((0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), measured, beside, 0.01, **Z_TRAVEL) == math.inf
+    # a blade over the support overlaps it
+    over = Rectangle((x0 + x1) / 2, (y0 + y1) / 2, 0.1, 0.1, 0.0)
+    assert RJ.blade_sweep_gap_m((0.0, 0.0, 0.0), rolled, measured, over, 0.14, **Z_TRAVEL) < 0.0
 
 
 def test_polygon_gap():

@@ -41,6 +41,9 @@ GRAVITY_MPS2 = 9.81
 # plan 2.3-2.4: the blades' footprints kept this far off every known support while the lift moves standing -- the stand
 # window lets the blade corners move about 10 mm (Codex A2a r3); the face's own 0.05 m is the core's, not this
 SUPPORT_SWEEP_CLEAR_M = 0.015
+# plan 2.3-2.4 (Codex A2a r5 P2-2): while the lift moves standing (raise_pick, settle) the runner checks the blades'
+# sweep against the supports every tick; under this gap the job ends before a blade can reach one
+SUPPORT_TICK_MARGIN_M = 0.003
 
 
 class RaisedJobRefused(ValueError):
@@ -285,23 +288,49 @@ def _hull(points: list) -> list:
     return lower[:-1] + upper[:-1]
 
 
-def blade_sweep_gap_m(base_xyz, q_wxyz, blades: Iterable, rect, top_m: float) -> float:
-    """Plan 2.3-2.4 with the body's tilt (Codex A2a r4 P2): how far both blades keep off a support while the lift moves
-    standing -- each blade's box from base-frame height 0 up to the support's top (a blade above the top cannot meet
-    it), through the body's full pose, projected onto the floor; the nearer blade's gap to the support's rectangle,
-    negative when one overlaps it. A 5 degree roll moves a blade about 12 mm sideways over a 0.14 m support."""
+def _gap_to_polygon(points: list, poly: list) -> float:
+    """``polygon_gap_m`` for a hull that may have collapsed to a point or a segment."""
+    if len(points) >= 3:
+        return polygon_gap_m(points, poly)
+    inside = any(all((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0.0
+                     for a, b in zip(poly, poly[1:] + poly[:1])) for p in points)
+    if inside:
+        return -0.0
+    edges = list(zip(poly, poly[1:] + poly[:1]))
+    out = [_point_segment(p, a, b) for p in points for a, b in edges]
+    if len(points) == 2:
+        out += [_point_segment(v, points[0], points[1]) for v in poly]
+    return float(min(out))
+
+
+def blade_sweep_gap_m(base_xyz, q_wxyz, blades: Iterable, rect, top_m: float, *, z_lo_m: float,
+                      z_hi_m: float) -> float:
+    """Plan 2.3-2.4 with the body's pose (Codex A2a r4 P2, r5 P2-1): how far both blades keep off a support over the
+    lift's whole travel -- each blade's box swept from base-frame height ``z_lo_m`` (its bottom at lift 0) to
+    ``z_hi_m`` (its top at the stroke's end), put in the world by the body's full pose (position and tilt), cut at the
+    support's top in world height (the part above cannot meet it), projected onto the floor; the nearer blade's gap
+    to the support's rectangle, negative when one overlaps it, inf when no part comes down to the top. Counter-
+    clockwise support corners, as ``_corners`` gives them."""
     r = _rotation_wxyz(q_wxyz)
+    origin = np.asarray([float(v) for v in base_xyz[:3]])
     support = _corners(rect.x_m, rect.y_m, rect.length_m, rect.width_m, rect.yaw_rad)
+    top = float(top_m)
     out = []
     for x0, x1, y0, y1 in blades:
-        pts = []
-        for x in (x0, x1):
-            for y in (y0, y1):
-                for z in (0.0, float(top_m)):
-                    w = r @ np.array([x, y, z])
-                    pts.append((float(base_xyz[0]) + w[0], float(base_xyz[1]) + w[1]))
-        out.append(polygon_gap_m(_hull(pts), support))
-    return float(min(out))
+        corner = {(i, j, k): origin + r @ np.array([(x0, x1)[i], (y0, y1)[j], (float(z_lo_m), float(z_hi_m))[k]])
+                  for i in (0, 1) for j in (0, 1) for k in (0, 1)}
+        pts = [(c[0], c[1]) for c in corner.values() if c[2] <= top]
+        for a, ca in corner.items():  # the box's 12 edges crossing the top's plane
+            for axis in range(3):
+                if a[axis] == 0:
+                    b = tuple(1 if n == axis else a[n] for n in range(3))
+                    cb = corner[b]
+                    if (ca[2] - top) * (cb[2] - top) < 0.0:
+                        f = (top - ca[2]) / (cb[2] - ca[2])
+                        pts.append((ca[0] + f * (cb[0] - ca[0]), ca[1] + f * (cb[1] - ca[1])))
+        if pts:
+            out.append(_gap_to_polygon(_hull(pts), support))
+    return float(min(out)) if out else math.inf
 
 
 def stand_tips_m(face_m: float, support_gaps_m: Iterable) -> float:

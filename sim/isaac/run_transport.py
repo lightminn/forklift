@@ -7533,6 +7533,10 @@ def drive(S, isaac) -> None:
                          for s_ in args.lift_plan_record["supports"]}
         raised_pick_rect_ = raised_rects_.get(args.lift_plan_record["pick_support"])
         raised_tops_ = {s_["name"]: float(s_["top_m"]) for s_ in args.lift_plan_record["supports"]}
+        # the blades' height over the lift's whole travel (base frame; the frozen geometry)
+        raised_blade_z_ = (float(args.lift_plan_record["geometry"]["blade_bottom_m"]),
+                           float(args.lift_plan_record["geometry"]["blade_top_m"])
+                           + float(args.lift_plan_record["geometry"]["stroke_m"]))
         state["raised_carry"] = {"truck_tilt_max_rad": 0.0, "pallet_tilt_max_rad": 0.0}
         state.setdefault("support_contacts", {"pairs": [], "unreadable_steps": 0})  # from run()'s settle steps
         raised_bearing_ns_ = raised_job_.min_bearing_impulse_ns(args.lift_plan_record["load_kg"],
@@ -7549,6 +7553,17 @@ def drive(S, isaac) -> None:
                                   wheels_zero=bool(raised_io_["wheels_zero"]),
                                   pose=(float(b_[0]), float(b_[1]), float(yaw_)))
 
+    def raised_support_gaps_m(b_=None, q_=None):
+        """Each support's gap from the blades' sweep over the lift's travel, at the body's present pose (Codex A2a r4
+        P2, r5 P2-1); the last ones seen kept in the record."""
+        if b_ is None:
+            b_, q_ = robot.get_world_pose()
+        gaps_ = {n_: raised_job_.blade_sweep_gap_m(b_, q_, raised_blades_, r_, raised_tops_[n_],
+                                                   z_lo_m=raised_blade_z_[0], z_hi_m=raised_blade_z_[1])
+                 for n_, r_ in raised_rects_.items()}
+        state["raised_support_gaps_m"] = {"phase": ms.phase, "gaps_m": gaps_}
+        return gaps_
+
     def raised_tips_outside_face_m():
         """Plan 2.3, 2.4: both tips outside the pallet's entry face and, where the scene names supports, both blades'
         whole footprints off each support's rectangle (Codex A2a r1 P2-3, r2 P2-2), each against its own clearance
@@ -7556,9 +7571,7 @@ def drive(S, isaac) -> None:
         b_, q_ = robot.get_world_pose()
         p_, pq_ = pallet.get_world_pose()
         yaw_ = yaw_and_tilt(q_)[0]
-        gaps_ = {n_: raised_job_.blade_sweep_gap_m(b_, q_, raised_blades_, r_, raised_tops_[n_])
-                 for n_, r_ in raised_rects_.items()}  # the body's tilt included (Codex A2a r4 P2)
-        state["raised_support_gaps_m"] = {"phase": ms.phase, "gaps_m": gaps_}
+        gaps_ = raised_support_gaps_m(b_, q_)
         return raised_job_.stand_tips_m(
             raised_job_.tips_outside_face_m(b_[:2], yaw_, raised_blades_, p_[:2], yaw_and_tilt(pq_)[0],
                                             geometry.pallet_depth_m), gaps_.values())
@@ -10877,6 +10890,12 @@ def drive(S, isaac) -> None:
                 # wheel command; the lift ramp, the live leg and the permission watch run.
                 loaded_wait_ = live is not None and not paused_ and core.loaded_start_wait(t)
                 if raised_plan_ is not None and not loaded_wait_ and not paused_:
+                    if ms.phase in ("raise_pick", "settle") and raised_rects_:
+                        # lift-height plan 2.3-2.4 (Codex A2a r5 P2-2): the lift moves standing here -- the blades'
+                        # sweep against the supports at this tick's pose, every tick, not only when the window opens
+                        sweep_gaps_ = list(raised_support_gaps_m().values())
+                        require(all(g_ >= raised_job_.SUPPORT_TICK_MARGIN_M for g_ in sweep_gaps_),
+                                "support_sweep_close")
                     # lift-height plan 2.3: the stand-and-lift stands as the loaded start wait does
                     loaded_wait_ = core.raise_pick_wait(t)
                 # The scene-mode replan device (docs/plans/2026-10-23-scene-replan.md 2.1): ahead of the follower. A

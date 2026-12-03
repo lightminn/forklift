@@ -16,6 +16,7 @@ PREFIXES = {
     "Pallet dropped during transport": SCENE, "Pallet slipped off forks": SCENE,
     "Pallet displaced before pickup": SCENE, "Forbidden fork/pallet contact": SCENE,
     "Truck body over support": SCENE,  # lift-height plan 4.1: the truck's body over a raised job's support
+    "support_sweep_close": MISSION,  # lift-height plan 2.3-2.4: a standing lift's blades near a support (ends raised)
     # contracts, configuration, localisation, sensors, the body: the session ends
     "near_field_contract": SESSION, "near_field_without_capture": SESSION, "near_field_without_hold": SESSION,
     "near_field_frame_released": SESSION, "pocket_check_without_capture": SESSION,
