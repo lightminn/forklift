@@ -561,21 +561,57 @@ def test_a_slow_steady_descent_is_no_slowing_and_a_dithering_rest_is():
 
 
 def test_a_short_approach_measures_what_it_reached():
-    # Codex soft r2 P2-2, r3: from about one turn up the lift reaches about 1.2 rev/s before the floor (the asked is
-    # 2). The free descent is that measured speed, never the asked one: a floor creeping on at 0.1 rev/s (8 % of it)
-    # is a bottom; one creeping at 0.3 rev/s (25 %) is not -- the known limit (start two turns or more up). Pairs lost
-    # in so short an approach can leave no free descent at all (the standing rule then: the same limit)
-    h, _, pos = run(start=4000, creep_rps=0.1, seconds=8.0)
+    # Codex soft r2 P2-2, r3: from half a turn up the lift reaches about 1.2 rev/s before the floor (the asked is 2).
+    # The free descent is that measured speed, never the asked one: a floor creeping on at 0.1 rev/s (8 % of it) is a
+    # bottom; one creeping at 0.3 rev/s (25 %) is not -- the known limit (start two turns or more up). From about one
+    # turn up it reaches about 1.56 rev/s and the 0.3 rev/s creep is found
+    h, _, pos = run(start=2048, creep_rps=0.1, seconds=8.0)
     s = h.summary(rest_count=int(round(pos)))
-    assert s["outcome"] == "homed" and s["bottom_rule"] == "slowed" and s["free_rps"] < 1.5, s
-    h, _, _ = run(start=4000, creep_rps=0.3, seconds=8.0)
+    assert s["outcome"] == "homed" and s["bottom_rule"] == "slowed" and s["free_rps"] < 1.3, s
+    h, _, _ = run(start=2048, creep_rps=0.3, seconds=8.0)
     assert h.summary()["outcome"] == "bottom_not_found"
+    h, _, pos = run(start=4000, creep_rps=0.3, seconds=8.0)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and s["free_rps"] < 1.6, s
 
 
 def test_from_two_turns_up_a_fast_creep_is_found():
     h, _, pos = run(start=8192, creep_rps=0.3, seconds=8.0)
     s = h.summary(rest_count=int(round(pos)))
     assert s["outcome"] == "homed" and s["free_rps"] >= 1.6, s
+
+
+@pytest.mark.parametrize("turns", [2.5, 3.0])
+def test_a_slowly_accelerating_lift_takes_its_fastest_block(turns):
+    # Codex soft r6 P2-2: a motor at 40 rev/s per duty (the asked 2 rev/s needs most of the cap) still accelerating
+    # at the floor: the second fastest block (1.465 rev/s at 2.5 turns) left a 0.3 rev/s creep over the ratio; the
+    # fastest (about 1.58) finds it
+    h, _, pos = run(start=int(turns * bh.CPR), k=40.0, creep_rps=0.3, seconds=8.0)
+    s = h.summary(rest_count=int(round(pos)))
+    assert s["outcome"] == "homed" and s["bottom_rule"] == "slowed", s
+    assert s["free_rps"] == round(max(h._blocks) / bh.CPR, 3), s
+
+
+@pytest.mark.parametrize("at", range(0, 40, 3))
+def test_a_spike_at_the_bottom_is_neither_the_judgement_nor_the_judged_count(at):
+    # Codex soft r6 P2-1: the lift stands at the contact with the current up; one count 450 down anywhere in the
+    # stand (also on the pair where the current first holds) is left out: the judgement and the judged count are
+    # those of the stand without it (r7: also a spike as the newest sample -- the held one is not dropped for it)
+    def judged(spike_at):
+        h = bh.HomeController(bh.HomeSettings())
+        rows = ramp_rows(0.0, 100_000, 1.5, 2.0)
+        t, c = rows[-1][0], round(rows[-1][1])
+        stand = [(t + 0.01 * (i + 1), c, 0.5, False) for i in range(80)]
+        if spike_at is not None:
+            stand[spike_at] = (stand[spike_at][0], c - 450, 0.5, False)
+        samples(h, rows + stand)
+        s = h.summary()
+        return h.bottom_count, s["bottom_rule"], s["bottom_speed_ratio"], s["bottom_window_counts"], s["bottom_s"]
+
+    clean = judged(None)
+    assert clean[0] == 87_712 and clean[1] == "slowed", clean
+    got = judged(at)
+    assert got[:4] == clean[:4] and abs(got[4] - clean[4]) <= 0.011, got  # a spike held may delay it one pair
 
 
 def test_one_count_off_in_a_slow_descent_opens_no_reference():
@@ -589,11 +625,11 @@ def test_one_count_off_in_a_slow_descent_opens_no_reference():
 
 
 def test_an_outlier_among_sparse_pairs_does_not_lift_the_reference():
-    # Codex soft r3 P2-1: pairs 50 ms apart (the gap's edge), blocks at 2.4 and 2.0 rev/s, the second block's last
-    # count 450 down, then 0.44 rev/s with 0.5 A: no bottom
+    # Codex soft r3 P2-1: pairs 50 ms apart (the gap's edge), two blocks at 2.0 rev/s, the second block's last
+    # count 450 down, then 0.44 rev/s with 0.5 A (22 % of 2.0): no bottom
     h = bh.HomeController(bh.HomeSettings())
     rows, t, c = [], 0.0, 100_000.0
-    for rps, n in ((2.4, 6), (2.0, 6)):
+    for rps, n in ((2.0, 6), (2.0, 6)):
         for _ in range(n):
             t, c = t + 0.05, c - rps * bh.CPR * 0.05
             rows.append((t, c, 0.2, False))
@@ -630,10 +666,10 @@ def test_a_lift_settled_under_the_asked_speed_slowed_by_a_hand_to_60_percent_is_
 
 
 def test_an_outlier_at_a_blocks_end_does_not_lift_the_reference():
-    # Codex soft r2 P2-3: blocks at 2.4 and 2.0 rev/s, the last count of the second 450 counts down, then 0.44 rev/s
-    # with 0.5 A (22 % of 2.0): no bottom -- a block's speed is its least-squares slope, which one end count moves little
+    # Codex soft r2 P2-3: two blocks at 2.0 rev/s, the last count of the second 450 counts down, then 0.44 rev/s
+    # with 0.5 A (22 % of 2.0): no bottom -- the spike screen leaves the count out
     h = bh.HomeController(bh.HomeSettings())
-    rows = ramp_rows(0.0, 100_000, 0.3, 2.4)
+    rows = ramp_rows(0.0, 100_000, 0.3, 2.0)
     t, c = rows[-1][0], rows[-1][1]
     second = ramp_rows(t, c, 0.3, 2.0)
     second[-1] = (second[-1][0], second[-1][1] - 450, 0.2, False)
@@ -690,13 +726,13 @@ def test_a_jam_held_by_the_board_limit_reads_as_a_bottom():
 
 @pytest.mark.parametrize("outlier", [0, 450])
 def test_a_changing_block_with_one_count_off_sets_no_reference(outlier):
-    # Codex soft r5 P2: pairs 50 ms apart, a block at 2.4 rev/s, then one slowing from 2.5 to 1.75 rev/s, then 0.45
+    # Codex soft r5 P2: pairs 50 ms apart, a block at 2.0 rev/s, then one slowing from 2.5 to 1.75 rev/s, then 0.45
     # rev/s with 0.5 A. Without the outlier the reference is about 2.1 and 0.45 is over 20 % of it; the second block's
-    # last count 450 down puts that sample off the block's line: the block is dropped, nothing is judged either way
+    # last count 450 down is screened out (r5: it lifted the slowing block's slope): nothing is judged either way
     h = bh.HomeController(bh.HomeSettings())
     rows, t, c = [], 0.0, 100_000.0
     for _ in range(7):  # the first block: 0.05 .. 0.35 s
-        t, c = t + 0.05, c - 2.4 * bh.CPR * 0.05
+        t, c = t + 0.05, c - 2.0 * bh.CPR * 0.05
         rows.append((t, c, 0.2, False))
     for k in range(6):  # the second: 0.35 .. 0.65 s, its last sample the outlier
         rps = 2.5 - 0.75 * k / 5
