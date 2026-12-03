@@ -210,6 +210,9 @@
 | 예약 `cancel`·`preempt`, `--estop-probe` | 시작 전 거부 `surface_unsupported:scheduled_commands` | 2.5 |
 | `--live`·콘솔 세션 | 시작 전 거부 `surface_unsupported:live` | 2.5, 3.7 |
 | 실차 | 시작 전 거부 `surface_unsupported_real` | 5 절 |
+| 받침은 있는데 두 면이 모두 바닥(바닥 작업) | 시작 전 거부 `surface_unsupported:floor_job_supports` | 1 단계는 높은 작업에서만 받침을 만들고 검사한다 — 바닥 작업이면 받침 없이 지나간다 (A2a Codex 1차 P2-7) |
+| 계획 하중 ≠ Isaac 팔레트 질량(설정값) | 시작 전 거부 `surface_unsupported:load_mass` | Isaac 은 팔레트만 설정 질량으로 만든다 — 다른 하중으로 동결하면 운반 목표가 실제 처짐과 어긋난다 (A2a P2-5) |
+| Isaac 이 다시 읽은 장면의 받침·면이 동결 기록과 다름 | 시작 시 거부 `surface:scene_changed` | 검사 사각형과 충돌 상자가 같은 받침이어야 한다 (A2a P2-6) |
 
 리보틱스 런처는 conveyor·aisle 계열에서 이미 밑판 검사 off, 근접 추적·D5 를 기본으로 쓰지 않는다. NEAR=on(근접 재캡처, `--near-capture-expected on` 포함)은 `pocket_detector` 의 띠를 받침만큼 올려 쓰고, 증거 승계는 3.3 의 유일성 규칙을 따른다. 리보틱스 높은 slam 은 NEAR=on 이 필수다.
 
@@ -220,7 +223,7 @@ Isaac(GPU 시간은 총괄에 물어서):
 3. 높은 면 → 바닥 1 회(truth) — 1 의 잡에 묶음.
 4. 라이브 스모크는 2 단계.
 
-판정: 완주(하역 오차 < 0.08 m, 면 위 안착, 기울기 < 2°), 들림·내림이 면 기준으로 통과, `support_contacts` 0, 운반 중 roll·pitch 최대값 기록. 실패는 원인별로 기록한다.
+판정: 완주(하역 오차 < 0.08 m, 면 위 안착, 기울기 < 2°), 들림·내림이 면 기준으로 통과, `support_contacts` 0(러너가 최종 판정에서 확인: 차–받침 접촉이 있으면 `surface:support_contact`, 접촉 보고를 못 읽은 물리 스텝이 하나라도 있으면 `surface:contacts_unreadable` — A2a P2-2), 운반 중 roll·pitch 최대값 기록. 실패는 원인별로 기록한다.
 
 ## 8. 위험
 

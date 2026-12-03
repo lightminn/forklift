@@ -851,6 +851,23 @@ class MissionCore:
             self.ms.lift_command = hold_
         self.hooks.require(False, f"recovery_required:{cause}")
 
+    def raised_end_hold(self, t: float, cause: str) -> dict:
+        """The runner's end boundary of a raised job (plan 2.5) for a failure the core did not end itself (a scene
+        check, the loop's budget, a delivery verdict): the same record ``_raised_fail`` writes -- measured lift, the
+        forks' load, the hold command or None -- without raising; a record the core already wrote is kept and
+        returned. The runner applies the wheels' zero and the hold before any further physics step."""
+        end_ = self.state.get("raised_end")
+        if end_ is not None:
+            return end_
+        measured_ = float(self.hooks.lift_position())
+        load_, hold_ = self._raised_hold(self._raised_plan(), measured_)
+        end_ = self.state["raised_end"] = {"cause": cause, "phase": self.ms.phase, "time_s": float(t),
+                                           "measured_lift_m": measured_, "load": load_, "hold_command_m": hold_,
+                                           "boundary": "runner"}
+        if hold_ is not None:
+            self.ms.lift_command = hold_
+        return end_
+
     RAISE_TIPS_OUTSIDE_M = 0.05  # plan 2.3: both tips this far outside the pallet face when the stand-and-lift ends
 
     def raise_pick_wait(self, t: float) -> bool:

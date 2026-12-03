@@ -93,6 +93,9 @@ KNOWN = {
         # the layer latency budget (plan 2026-11-11): setup checks before Isaac, and the watchdog's end each tick
         "--latency-layer declared is not combined with a layer latency budget (the budget declares)",
         "--layer-worker-k ", "sensor_timeout_s ", "layer_latency_exceeded",
+        # lift-height plan 4.1, 3.2: a raised job's body over a support; Isaac's read of the scene against the
+        # frozen one
+        "Truck body over support ", "surface:scene_changed",
         "",
     },
     "src/forklift_core/mission/core.py": {
@@ -159,7 +162,7 @@ def test_the_scene_checks_are_scene_class_and_go_through_the_latch():
     assert scene == {"Excessive body tilt in ", "Actual truck/load footprint overlap in ",
                      "Measured pallet footprint overlap in ", "Measured pallet solid overlap in ",
                      "Pallet dropped during transport", "Pallet slipped off forks: ", "Pallet displaced before pickup",
-                     "Forbidden fork/pallet contact in ", "Session pallet displaced: "}
+                     "Forbidden fork/pallet contact in ", "Session pallet displaced: ", "Truck body over support "}
     assert all(classify(r) == "scene" for r in scene)
 
 

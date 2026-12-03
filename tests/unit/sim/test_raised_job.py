@@ -25,6 +25,7 @@ from tools import riibotics_isaac_scenes as tool  # noqa: E402
 URDF = ROOT / "sim/models/dls08_measured/forklift.urdf"
 EPAL_GEOMETRY = ROOT / "config/pallet_geometry_epal6.yaml"
 SETTINGS = {"pallet_mass_kg": 4.93, "lift_target_m": 0.20}
+BEARING = 0.02  # N s: about 5 % of the EPAL 6's weight over a 1/120 s step
 
 
 def _load_mass(site, shape, *, setting_kg, engine_kg):
@@ -134,11 +135,46 @@ def test_stage_1_refuses_the_combinations_before_isaac(scenes, change, reason):
     assert info.value.reason == reason
 
 
+def test_a_floor_job_beside_supports_is_refused(scenes, tmp_path):
+    # Codex A2a r1 P2-7: stage 1 builds and checks supports only for a raised job
+    record = tool.scene_record("conveyor_raised", tool.surface_scenes()["conveyor_raised"])
+    record.pop("surfaces")
+    path = tmp_path / "floor_beside.json"
+    path.write_text(json.dumps(record))
+    with pytest.raises(RJ.RaisedJobRefused) as info:
+        _freeze(load_scene(path))
+    assert info.value.reason == "surface_unsupported:floor_job_supports"
+
+
+def test_a_planned_load_isaac_does_not_build_is_refused(scenes):
+    # Codex A2a r1 P2-5: Isaac's pallet carries the setting's mass only
+    def heavier(site, shape, *, setting_kg, engine_kg):
+        return setting_kg + 1.0, {}
+
+    with pytest.raises(RJ.RaisedJobRefused) as info:
+        RJ.freeze(_args(), SETTINGS, scenes["conveyor_raised"], site_loads=Path("unused"), load_mass=heavier)
+    assert info.value.reason == "surface_unsupported:load_mass"
+    assert info.value.detail == {"planned_kg": pytest.approx(5.93), "isaac_pallet_kg": pytest.approx(4.93)}
+
+
+def test_isaacs_read_of_the_scene_must_hold_the_frozen_supports(scenes, tmp_path):
+    # Codex A2a r1 P2-6
+    _, record = _freeze(scenes["conveyor_raised"])
+    assert RJ.scene_matches(record, scenes["conveyor_raised"])
+    moved = tool.scene_record("conveyor_raised", tool.surface_scenes()["conveyor_raised"])
+    moved["supports"][1]["x_m"] += 0.3  # same height, another place
+    path = tmp_path / "moved.json"
+    path.write_text(json.dumps(moved))
+    assert not RJ.scene_matches(record, load_scene(path))
+
+
 def test_the_refusal_words_are_registered():
     from forklift_core.mission import failures
 
     for word in ("surface_unsupported:session", "surface_unsupported:perception", "surface_too_high",
-                 "surface:support_mismatch", "recovery_required:withdraw_contact"):
+                 "surface:support_mismatch", "recovery_required:withdraw_contact", "surface:support_contact",
+                 "surface:contacts_unreadable", "surface:scene_changed", "surface_unsupported:load_mass",
+                 "surface_unsupported:floor_job_supports"):
         assert failures.classify(word, strict=True) == failures.MISSION, word
 
 
@@ -225,22 +261,131 @@ def test_truth_support_evidence():
     (None, "unknown"),
 ])
 def test_the_forks_load_comes_from_the_contact_pairs(pairs, state):
-    assert RJ.fork_load_state(pairs) == state
+    # each pair as a persisting contact bearing straight up, well over the threshold
+    contacts = None if pairs is None else [RJ.Contact(a, b, "persist", (0.0, 0.0, 0.3)) for a, b in pairs]
+    assert RJ.fork_load_state(contacts, min_bearing_ns=BEARING) == state
+
+
+def test_only_a_present_bearing_contact_decides_the_load():
+    # Codex A2a r1 P2-1: a lost event is no contact, a carriage side grazing the pallet bears nothing
+    pallet, carriage, support = "/World/Pallet/body", "/World/Forklift/fork_carriage", "/World/Supports/conveyor_a"
+    up = (0.0, 0.0, 0.3)
+    assert RJ.fork_load_state([RJ.Contact(pallet, carriage, "lost", up)], min_bearing_ns=BEARING) == "unknown"
+    assert RJ.fork_load_state([RJ.Contact(pallet, carriage, "found", up)], min_bearing_ns=BEARING) == "loaded"
+    side = RJ.Contact(pallet, carriage, "persist", (0.3, 0.1, 0.05))  # mostly horizontal
+    assert RJ.fork_load_state([side], min_bearing_ns=BEARING) == "unknown"
+    weak = RJ.Contact(pallet, carriage, "persist", (0.0, 0.0, BEARING / 2))
+    assert RJ.fork_load_state([weak], min_bearing_ns=BEARING) == "unknown"
+    # on its support with a carriage side touching it: a transfer, not empty
+    assert RJ.fork_load_state([RJ.Contact(pallet, support, "persist", up), side], min_bearing_ns=BEARING) == "unknown"
+    # a lost carriage contact beside a bearing support: empty
+    assert RJ.fork_load_state([RJ.Contact(pallet, support, "persist", up), RJ.Contact(pallet, carriage, "lost", up)],
+                              min_bearing_ns=BEARING) == "empty"
+    # the impulse's sign (which actor it acts on) does not matter
+    assert RJ.fork_load_state([RJ.Contact(carriage, pallet, "persist", (0.0, 0.0, -0.3))],
+                              min_bearing_ns=BEARING) == "loaded"
+
+
+def test_the_bearing_threshold_is_a_share_of_the_pallets_weight_over_a_physics_step():
+    assert RJ.min_bearing_impulse_ns(4.93, 1 / 120) == pytest.approx(0.05 * 4.93 * 9.81 / 120)
 
 
 def test_support_truck_contacts_leave_the_pallet_out():
-    pairs = [("/World/Supports/conveyor_a", "/World/Pallet/body"),
-             ("/World/Forklift/fork_carriage", "/World/Supports/conveyor_a"),
-             ("/World/Supports/rack_deck", "/World/Forklift/base_link")]
+    pairs = [RJ.Contact("/World/Supports/conveyor_a", "/World/Pallet/body"),
+             RJ.Contact("/World/Forklift/fork_carriage", "/World/Supports/conveyor_a"),
+             RJ.Contact("/World/Supports/rack_deck", "/World/Forklift/base_link"),
+             RJ.Contact("/World/Supports/rack_deck", "/World/Forklift/rear_left_wheel", "lost")]
     assert RJ.support_truck_pairs(pairs) == {("/World/Forklift/fork_carriage", "/World/Supports/conveyor_a"),
                                              ("/World/Forklift/base_link", "/World/Supports/rack_deck")}
     assert RJ.support_truck_pairs(None) == set()
+
+
+def test_the_support_contact_record_splits_runs_and_counts_unreadable_steps():
+    rec = {"pairs": [], "unreadable_steps": 0}
+    touch = [RJ.Contact("/World/Forklift/fork_carriage", "/World/Supports/conveyor_a")]
+    for tick, phase in ((10, "insert"), (11, "insert"), (12, "lift")):
+        RJ.note_support_contacts(rec, touch, tick=tick, t=tick / 120, phase=phase)
+    RJ.note_support_contacts(rec, [], tick=13, t=13 / 120, phase="lift")
+    RJ.note_support_contacts(rec, None, tick=14, t=14 / 120, phase="lift")
+    RJ.note_support_contacts(rec, touch, tick=20, t=20 / 120, phase="transport")  # a second, separate touch
+    rows = rec["pairs"]
+    assert [(r["steps"], r["phases"]) for r in rows] == [(3, ["insert", "lift"]), (1, ["transport"])]
+    assert rows[0]["t0"] == pytest.approx(10 / 120) and rows[0]["t1"] == pytest.approx(12 / 120)
+    assert rec["unreadable_steps"] == 1
+
+
+def test_the_contact_verdict_needs_no_support_contact_and_every_report_read():
+    assert RJ.contact_verdict({"pairs": [], "unreadable_steps": 0}) is None
+    assert RJ.contact_verdict({"pairs": [{"body": "b"}], "unreadable_steps": 0}) == "surface:support_contact"
+    assert RJ.contact_verdict({"pairs": [], "unreadable_steps": 3}) == "surface:contacts_unreadable"
+
+
+class _Plant:
+    def __init__(self, fail=None):
+        self.calls, self.fail = [], fail
+
+    def zero_wheels(self):
+        if self.fail == "wheels":
+            raise RuntimeError("no physics view")
+        self.calls.append(("zero_wheels",))
+
+    def hold_lift(self, position):
+        self.calls.append(("hold_lift", position))
+
+
+class _Core:
+    def __init__(self, state, end=None, fail=False):
+        self.state, self.end, self.fail = state, end, fail
+
+    def raised_end_hold(self, t, cause):
+        if self.fail:
+            raise RuntimeError("lift reading failed")
+        return self.state.setdefault("raised_end", self.end or {"cause": cause, "time_s": t, "hold_command_m": 0.254})
+
+
+def test_the_end_boundary_stops_the_wheels_and_applies_the_hold():
+    # plan 2.5 (Codex A2a r1 P1): a scene check's exception and a spent loop budget alike
+    for cause in ("Truck body over support conveyor_b", "Mission exceeded simulation time budget"):
+        state, plant = {}, _Plant()
+        end = RJ.end_boundary(_Core(state), plant, state, lambda: 31.5, cause)
+        assert plant.calls == [("zero_wheels",), ("hold_lift", 0.254)]
+        assert end is state["raised_end"] and end["cause"] == cause and end["boundary"] == "runner"
+        assert end["applied"] == {"wheels_zero": True, "lift_hold_m": 0.254}
+
+
+def test_the_end_boundary_with_no_hold_and_with_failures_still_stops_what_it_can():
+    state, plant = {}, _Plant()
+    end = RJ.end_boundary(_Core(state, {"cause": "lift_timeout", "hold_command_m": None}), plant, state,
+                          lambda: 1.0, "recovery_required:lift_timeout")
+    assert plant.calls == [("zero_wheels",)] and end["applied"]["lift_hold_m"] is None
+    assert end["cause"] == "lift_timeout"  # the core's own record kept
+    state, plant = {}, _Plant(fail="wheels")
+    end = RJ.end_boundary(_Core(state, fail=True), plant, state, lambda: 1.0, "boom")
+    assert "hold_error" in end and "wheels_error" in end["applied"] and plant.calls == []
 
 
 def test_the_loaded_pallet_sits_where_the_blade_tops_hold_it():
     assert RJ.loaded_on_forks(0.27 - 0.016 - 0.0475, 0.27 - 0.016, 0.0475)
     assert not RJ.loaded_on_forks(0.14, 0.254, 0.0475)  # left on its 0.14 support
     assert not RJ.loaded_on_forks(float("nan"), 0.254, 0.0475)
+
+
+def test_tips_outside_a_support_rectangle():
+    blades = [(0.0, 0.5, -0.2, -0.15), (0.0, 0.5, 0.15, 0.2)]
+    rect = Rectangle(1.0, 0.0, 0.4, 1.0, 0.0)  # its near edge at x 0.8
+    assert RJ.tips_outside_rect_m((0.0, 0.0), 0.0, blades, rect) == pytest.approx(0.3)
+    assert RJ.tips_outside_rect_m((0.4, 0.0), 0.0, blades, rect) == pytest.approx(-0.1)  # 0.1 under it
+    assert RJ.tips_outside_rect_m((0.0, 1.0), 0.0, blades, rect) == pytest.approx(math.hypot(0.3, 0.8 - 0.5))
+
+
+def test_with_yaw_keeps_the_tilt_and_turns_the_heading():
+    half = math.radians(3) / 2
+    pitched = RJ._q_mul(RJ.yaw_quaternion(0.7), (math.cos(half), 0.0, math.sin(half), 0.0))
+    turned = RJ.with_yaw(pitched, -0.4)
+    assert RJ.tilt_rad(turned) == pytest.approx(math.radians(3))
+    r = RJ._rotation_wxyz(turned)
+    assert math.atan2(r[1, 0], r[0, 0]) == pytest.approx(-0.4)
+    assert np.allclose(RJ.with_yaw(RJ.yaw_quaternion(1.2), 0.3), RJ.yaw_quaternion(0.3))
 
 
 def test_tilt():

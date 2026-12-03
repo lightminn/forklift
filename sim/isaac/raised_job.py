@@ -8,13 +8,15 @@ byte. The combinations stage 1 does not support are refused here too (plan 7).
 
 The rest are the core's runner hooks for a raised job, as pure functions of truth the runner reads: the blade tips'
 distance outside the pallet's entry face, the 3D fork-pallet clearance (the existing 15-axis box check, searched for
-the largest clearance it still passes), the truth support evidence, the forks' load from the physics contact pairs,
+the largest clearance it still passes), the truth support evidence, the forks' load from the physics contact report
+(each contact's event and impulse),
 the pallet's tilt and the loaded pallet's height on the forks.
 """
 from __future__ import annotations
 
 import math
 from dataclasses import asdict
+from typing import NamedTuple
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -32,6 +34,10 @@ ROBOT_ROOT = "/World/Forklift"
 SUPPORT_EVIDENCE_TOL_M = 0.02  # plan 3.3: which surface (0 or 0.14) the pallet stands on
 LOADED_REL_Z_TOL_M = 0.02  # plan 2.4: the loaded pallet's bottom against lift - (c - t0)
 RING_LIFT_M = 0.006  # plan 4.1: the destination ring drawn this far above the drop surface
+# plan 2.5: a contact bears the pallet when its vertical impulse is at least this share of the pallet's weight over
+# the physics step and no smaller than its horizontal impulse (a blade top, not a carriage side grazing it)
+BEARING_WEIGHT_SHARE = 0.05
+GRAVITY_MPS2 = 9.81
 
 
 class RaisedJobRefused(ValueError):
@@ -103,6 +109,11 @@ def freeze(args, settings: dict, scene, *, site_loads: Path, load_mass: Callable
         return None, None
     pick_m, drop_m = scene.surface_heights()
     if pick_m == 0.0 and drop_m == 0.0:
+        if scene.supports:
+            # stage 1 builds and checks supports only for a raised job: a floor job beside them would drive through
+            # boxes Isaac never built (Codex A2a r1 P2-7)
+            raise RaisedJobRefused("surface_unsupported:floor_job_supports",
+                                   {"supports": [s_.name for s_ in scene.supports]})
         return None, None
     why = combination_refusal(args)
     if why is not None:
@@ -114,6 +125,11 @@ def freeze(args, settings: dict, scene, *, site_loads: Path, load_mass: Callable
     sag = LP.SagModel(carriage_kg=carriage_kg, stiffness_n_per_m=LIFT_DRIVE_STIFFNESS_N_PER_M)
     shape = Path(args.pallet_geometry).stem.replace("pallet_geometry_", "")
     load_kg, load_why = load_mass(site_loads, shape, setting_kg=float(settings["pallet_mass_kg"]), engine_kg=None)
+    if not abs(float(load_kg) - float(settings["pallet_mass_kg"])) <= 1e-9:
+        # Isaac builds only the pallet, at the run's setting mass: a plan for another load would aim the carry at a
+        # sag the physics never has (Codex A2a r1 P2-5)
+        raise RaisedJobRefused("surface_unsupported:load_mass",
+                               {"planned_kg": float(load_kg), "isaac_pallet_kg": float(settings["pallet_mass_kg"])})
     try:
         plan = LP.plan_lift(pick_m, drop_m, geometry=geometry, band=band, load_kg=load_kg, sag=sag,
                             base_carry_m=float(settings["lift_target_m"]))
@@ -127,13 +143,23 @@ def freeze(args, settings: dict, scene, *, site_loads: Path, load_mass: Callable
     record = {"pick_surface_m": pick_m, "pick_source": source("pick"), "drop_surface_m": drop_m,
               "drop_source": source("drop"), "shape": shape, "load_kg": float(load_kg), "load": load_why,
               "geometry": asdict(geometry), "band": asdict(band), "sag": asdict(sag), "plan": asdict(plan),
-              # the supports Isaac builds and the runner checks the body against (plan 4.1)
-              "supports": [{"name": s_.name, "x_m": s_.rectangle.x_m, "y_m": s_.rectangle.y_m,
-                            "length_m": s_.rectangle.length_m, "width_m": s_.rectangle.width_m,
-                            "yaw_rad": s_.rectangle.yaw_rad, "top_m": s_.top_m} for s_ in scene.supports],
-              "pick_support": None if scene.support_for("pick") is None else scene.support_for("pick").name,
-              "drop_support": None if scene.support_for("drop") is None else scene.support_for("drop").name}
+              **scene_supports(scene)}
     return plan, record
+
+
+def scene_supports(scene) -> dict:
+    """The supports Isaac builds and the runner checks the body against (plan 4.1), and the job's two surfaces."""
+    pick, drop = scene.support_for("pick"), scene.support_for("drop")
+    return {"supports": [{"name": s_.name, "x_m": s_.rectangle.x_m, "y_m": s_.rectangle.y_m,
+                          "length_m": s_.rectangle.length_m, "width_m": s_.rectangle.width_m,
+                          "yaw_rad": s_.rectangle.yaw_rad, "top_m": s_.top_m} for s_ in scene.supports],
+            "pick_support": None if pick is None else pick.name, "drop_support": None if drop is None else drop.name}
+
+
+def scene_matches(record: dict, scene) -> bool:
+    """Isaac's own read of the scene file holds the supports and surfaces the plan was frozen from (Codex A2a r1
+    P2-6: a file replaced between the preflight and Isaac's start would build other boxes than the checks use)."""
+    return all(record.get(k) == v for k, v in scene_supports(scene).items())
 
 
 # ---- the core's hooks, as functions of the truth the runner reads ----
@@ -154,6 +180,22 @@ def yaw_quaternion(yaw: float) -> tuple:
     return (math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2))
 
 
+def _q_mul(a, b) -> tuple:
+    aw, ax, ay, az = (float(v) for v in a)
+    bw, bx, by, bz = (float(v) for v in b)
+    return (aw * bw - ax * bx - ay * by - az * bz, aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw)
+
+
+def with_yaw(q_wxyz, yaw: float) -> tuple:
+    """``q_wxyz``'s roll and pitch about its own heading, turned to ``yaw``: the body's present tilt carried along a
+    planned path (Codex A2a r1 P2-3 -- a yaw-only pose drops a 3 degree pitch that closes the pocket clearance)."""
+    r = _rotation_wxyz(q_wxyz)
+    heading = math.atan2(r[1, 0], r[0, 0])
+    tilt = _q_mul(yaw_quaternion(-heading), q_wxyz)
+    return _q_mul(yaw_quaternion(yaw), tilt)
+
+
 def tips_outside_face_m(base_xy, base_yaw: float, blades: Iterable, pallet_xy, pallet_yaw: float,
                         pallet_depth_m: float) -> float:
     """How far both blade tips are outside the pallet's entry face (the face on the truck's side), the nearer tip's
@@ -171,6 +213,24 @@ def tips_outside_face_m(base_xy, base_yaw: float, blades: Iterable, pallet_xy, p
         for y in (y0, y1):
             p = (base_xy[0] + c * x1 - s * y, base_xy[1] + s * x1 + c * y)
             out.append(side * along(p) - pallet_depth_m / 2)
+    return float(min(out))
+
+
+def _tips(base_xy, base_yaw: float, blades: Iterable) -> list:
+    c, s = math.cos(base_yaw), math.sin(base_yaw)
+    return [(base_xy[0] + c * x1 - s * y, base_xy[1] + s * x1 + c * y) for x0, x1, y0, y1 in blades for y in (y0, y1)]
+
+
+def tips_outside_rect_m(base_xy, base_yaw: float, blades: Iterable, rect) -> float:
+    """How far both blade tips are outside a support's rectangle (plan 2.4: "and outside the support's rectangle
+    when it is known"), the nearer tip's: the distance to the rectangle outside, minus the depth inside it."""
+    c, s = math.cos(rect.yaw_rad), math.sin(rect.yaw_rad)
+    out = []
+    for px, py in _tips(base_xy, base_yaw, blades):
+        u = (px - rect.x_m) * c + (py - rect.y_m) * s
+        v = -(px - rect.x_m) * s + (py - rect.y_m) * c
+        du, dv = abs(u) - rect.length_m / 2, abs(v) - rect.width_m / 2
+        out.append(math.hypot(max(du, 0.0), max(dv, 0.0)) if (du > 0.0 or dv > 0.0) else max(du, dv))
     return float(min(out))
 
 
@@ -222,41 +282,146 @@ def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root + "/")
 
 
-def fork_load_state(pairs, *, pallet_root: str = PALLET_ROOT) -> str:
-    """Plan 2.5: what bears the pallet by this physics step's contact pairs -- ``loaded`` (it touches the carriage and
-    nothing outside the truck), ``empty`` (something outside the truck -- a support, the floor whatever its prim is
-    called, a wall -- and not the carriage), else ``unknown`` (both: a load transfer; neither; or an unreadable
-    report, ``pairs`` None). Another truck body touching the pallet decides neither way."""
-    if pairs is None:
+class Contact(NamedTuple):
+    """One contact report header: the two actors' prim paths, its event (``found``, ``persist``, ``lost``, or
+    ``other``) and the sum of its contact points' impulses (N s, world frame)."""
+    a: str
+    b: str
+    event: str = "persist"
+    impulse: tuple = (0.0, 0.0, 0.0)
+
+
+def read_contacts():
+    """This physics step's contact report as ``Contact`` rows; None when it cannot be read (counted, never taken as
+    no contact). Unlike ``pose_contacts.read_pairs`` it keeps each header's event and its points' impulse."""
+    try:
+        from omni.physx import get_physx_simulation_interface
+        from pxr import PhysicsSchemaTools
+
+        headers, data = get_physx_simulation_interface().get_contact_report()
+        out = []
+        for h in headers:
+            name = str(getattr(h.type, "name", h.type)).upper()
+            event = next((e for e in ("found", "persist", "lost") if e.upper() in name), "other")
+            imp = [0.0, 0.0, 0.0]
+            for k in range(int(h.contact_data_offset), int(h.contact_data_offset) + int(h.num_contact_data)):
+                i = data[k].impulse
+                imp[0], imp[1], imp[2] = imp[0] + float(i[0]), imp[1] + float(i[1]), imp[2] + float(i[2])
+            out.append(Contact(str(PhysicsSchemaTools.intToSdfPath(h.actor0)),
+                               str(PhysicsSchemaTools.intToSdfPath(h.actor1)), event, tuple(imp)))
+        return out
+    except Exception:  # noqa: BLE001 -- counted as unreadable, never taken as no contact
+        return None
+
+
+def min_bearing_impulse_ns(load_kg: float, physics_dt_s: float) -> float:
+    """The vertical impulse a contact must carry over one physics step to count as bearing the pallet."""
+    return BEARING_WEIGHT_SHARE * float(load_kg) * GRAVITY_MPS2 * float(physics_dt_s)
+
+
+def _bears(c: Contact, min_impulse_ns: float) -> bool:
+    ix, iy, iz = (abs(float(v)) for v in c.impulse)
+    return iz >= float(min_impulse_ns) and iz >= math.hypot(ix, iy)
+
+
+def fork_load_state(contacts, *, min_bearing_ns: float, pallet_root: str = PALLET_ROOT) -> str:
+    """Plan 2.5: what bears the pallet by this physics step's contact report -- ``loaded`` (the carriage bears it and
+    nothing outside the truck touches it), ``empty`` (something outside the truck -- a support, the floor whatever
+    its prim is called -- bears it and the carriage does not touch it), else ``unknown`` (a load transfer; no bearing
+    contact; or an unreadable report, ``contacts`` None). A ``lost`` event is no contact (Codex A2a r1 P2-1); a
+    touch whose impulse is small or mostly horizontal (a carriage side grazing it) bears nothing. Another truck body
+    touching the pallet decides neither way."""
+    if contacts is None:
         return "unknown"
-    carriage = held = False
-    for a, b in pairs:
-        a, b = str(a), str(b)
+    carriage_touch = carriage_bears = outside_touch = outside_bears = False
+    for c in contacts:
+        if c.event == "lost":
+            continue
+        a, b = str(c.a), str(c.b)
         if _under(b, pallet_root):
             a, b = b, a
         if not _under(a, pallet_root) or _under(b, pallet_root):
             continue
         if _under(b, CARRIAGE_BODY):
-            carriage = True
+            carriage_touch = True
+            carriage_bears = carriage_bears or _bears(c, min_bearing_ns)
         elif not _under(b, ROBOT_ROOT):
-            held = True
-    if carriage and not held:
+            outside_touch = True
+            outside_bears = outside_bears or _bears(c, min_bearing_ns)
+    if carriage_bears and not outside_touch:
         return "loaded"
-    if held and not carriage:
+    if outside_bears and not carriage_touch:
         return "empty"
     return "unknown"
 
 
-def support_truck_pairs(pairs, *, supports_root: str = SUPPORT_ROOT) -> set:
-    """Plan 4.1: (truck body, support) of each contact between a support and the truck (pass condition: none)."""
+def support_truck_pairs(contacts, *, supports_root: str = SUPPORT_ROOT) -> set:
+    """Plan 4.1: (truck body, support) of each contact between a support and the truck (pass condition: none); a
+    ``lost`` event closes a touch already counted."""
     out = set()
-    for a, b in pairs or ():
-        a, b = str(a), str(b)
+    for c in contacts or ():
+        if c.event == "lost":
+            continue
+        a, b = str(c.a), str(c.b)
         if _under(b, supports_root):
             a, b = b, a
         if _under(a, supports_root) and _under(b, ROBOT_ROOT):
             out.add((b, a))
     return out
+
+
+def note_support_contacts(record: dict, contacts, *, tick: int, t: float, phase: str) -> None:
+    """Plan 4.1's record: one row per contiguous run of physics steps a (truck body, support) pair touches (Codex A2a
+    r1 P3: a new row when a step was missed), and the steps whose report could not be read."""
+    if contacts is None:
+        record["unreadable_steps"] += 1
+        return
+    rows = record["pairs"]
+    for body, support in sorted(support_truck_pairs(contacts)):
+        row = next((r for r in reversed(rows) if r["body"] == body and r["support"] == support), None)
+        if row is None or row["last_tick"] != tick - 1:
+            row = {"body": body, "support": support, "t0": float(t), "steps": 0, "phases": []}
+            rows.append(row)
+        row["t1"], row["last_tick"], row["steps"] = float(t), int(tick), row["steps"] + 1
+        if phase not in row["phases"]:
+            row["phases"].append(phase)
+
+
+def contact_verdict(record: dict) -> str | None:
+    """Plan 7's pass condition on the contact record (Codex A2a r1 P2-2): no support met the truck, and every step's
+    report was read (an unreadable step could have hidden one). None when it passes, else the reason."""
+    if record["pairs"]:
+        return "surface:support_contact"
+    if record["unreadable_steps"]:
+        return "surface:contacts_unreadable"
+    return None
+
+
+def end_boundary(core, plant, state: dict, t_s, cause: str) -> dict:
+    """Plan 2.5's end boundary in the runner, before any further physics step (Codex A2a r1 P1): the core's record of
+    the end (its own when it ended the job, else made now from the measured lift and the forks' load), then wheels
+    zero and the hold command applied when it is known. Nothing here may replace the run's own failure: an error is
+    recorded and the rest still runs."""
+    try:
+        end = core.raised_end_hold(float(t_s()), cause)
+    except Exception as exc:  # noqa: BLE001 -- recorded; the boundary still stops the wheels
+        end = state.setdefault("raised_end", {"cause": cause})
+        end["hold_error"] = f"{type(exc).__name__}: {exc}"
+    end.setdefault("boundary", "runner")
+    applied = end["applied"] = {"wheels_zero": False, "lift_hold_m": None}
+    try:
+        plant.zero_wheels()
+        applied["wheels_zero"] = True
+    except Exception as exc:  # noqa: BLE001
+        applied["wheels_error"] = f"{type(exc).__name__}: {exc}"
+    hold = end.get("hold_command_m")
+    if hold is not None:
+        try:
+            plant.hold_lift(float(hold))
+            applied["lift_hold_m"] = float(hold)
+        except Exception as exc:  # noqa: BLE001
+            applied["lift_error"] = f"{type(exc).__name__}: {exc}"
+    return end
 
 
 def loaded_on_forks(pallet_z: float, lift_m: float, contact_offset_m: float) -> bool:

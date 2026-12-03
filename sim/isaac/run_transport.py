@@ -4384,9 +4384,12 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
         # The scene's props are its layout for the planner; Isaac builds its visuals (pallets after the mission pallet).
         state["props"] = add_scene_boxes(stage, scene_layout.visuals)
         if getattr(args, "lift_plan", None) is not None:
-            # lift-height plan 3.1, 4: the supports Isaac collides with (the planner does not see them)
+            # lift-height plan 3.1, 4: the supports Isaac collides with (the planner does not see them) -- the ones the
+            # plan was frozen from, or none (Codex A2a r1 P2-6: the file replaced after the preflight)
+            import raised_job
             from scene import add_scene_supports
 
+            require(raised_job.scene_matches(args.lift_plan_record, scene_layout), "surface:scene_changed")
             state["scene_supports"] = add_scene_supports(stage, scene_layout.supports)
         # The overview looks down from above the roof line, as the factory one does.
         state["hidden_overhead_prims"] = len(hide_overhead(stage))
@@ -7499,7 +7502,6 @@ def drive(S, isaac) -> None:
     raised_plan_ = getattr(args, "lift_plan", None)
     raised_io_ = {"wheels_zero": False, "pairs": None}
     if raised_plan_ is not None:
-        import pose_contacts as raised_contacts_
         import raised_job as raised_job_
         from forklift_core.mission.stand_window import StandSample as RaisedStandSample_
         from forklift_core.planning.geometry import Rectangle as RaisedRectangle_
@@ -7511,6 +7513,8 @@ def drive(S, isaac) -> None:
         raised_pick_rect_ = raised_rects_.get(args.lift_plan_record["pick_support"])
         state["raised_carry"] = {"truck_tilt_max_rad": 0.0, "pallet_tilt_max_rad": 0.0}
         state["support_contacts"] = {"pairs": [], "unreadable_steps": 0}
+        raised_bearing_ns_ = raised_job_.min_bearing_impulse_ns(args.lift_plan_record["load_kg"],
+                                                                world.get_physics_dt())
 
     def raised_stand_sample(t_):
         """The stand window's sample (plan 2.3, a truth run): this physics state's speed and yaw rate as one pair,
@@ -7524,23 +7528,29 @@ def drive(S, isaac) -> None:
                                   pose=(float(b_[0]), float(b_[1]), float(yaw_)))
 
     def raised_tips_outside_face_m():
+        """Plan 2.3, 2.4: both tips outside the pallet's entry face and, where the scene names supports, outside each
+        support's rectangle (Codex A2a r1 P2-3) -- the smaller distance."""
         b_, q_ = robot.get_world_pose()
         p_, pq_ = pallet.get_world_pose()
-        return raised_job_.tips_outside_face_m(b_[:2], yaw_and_tilt(q_)[0], raised_blades_, p_[:2],
-                                               yaw_and_tilt(pq_)[0], geometry.pallet_depth_m)
+        yaw_ = yaw_and_tilt(q_)[0]
+        return min([raised_job_.tips_outside_face_m(b_[:2], yaw_, raised_blades_, p_[:2], yaw_and_tilt(pq_)[0],
+                                                    geometry.pallet_depth_m)]
+                   + [raised_job_.tips_outside_rect_m(b_[:2], yaw_, raised_blades_, r_)
+                      for r_ in raised_rects_.values()])
 
     def raised_surface_evidence():
         return raised_job_.support_evidence(pallet.get_world_pose()[0], raised_plan_.pick_m, raised_pick_rect_)
 
     def raised_insert_sweep_clearance_m():
         """Plan 2.1: the blades' sweep along the planned insertion at the measured lift, against the pallet's 3D
-        pose -- the box check at every 5 mm of the insert path, the largest clearance it passes everywhere."""
-        b_, _ = robot.get_world_pose()
+        pose -- the box check at every 5 mm of the insert path, the largest clearance it passes everywhere. Each pose
+        carries the truck's present roll and pitch (Codex A2a r1 P2-3)."""
+        b_, bq_ = robot.get_world_pose()
         p_, pq_ = pallet.get_world_pose()
         lift_ = float(plant.sample().lift_m)
         poses_ = raised_job_.sweep_poses(paths["insert"].poses, -abs(args.rear_axle_offset_m))
         return raised_job_.clearance_m(lambda c_: any(
-            insertion_geometry.forbidden_contacts((x_, y_, float(b_[2])), raised_job_.yaw_quaternion(yaw_), lift_,
+            insertion_geometry.forbidden_contacts((x_, y_, float(b_[2])), raised_job_.with_yaw(bq_, yaw_), lift_,
                                                   p_, pq_, clearance_m=c_) for x_, y_, yaw_ in poses_))
 
     def raised_fork_pocket_clearance_m():
@@ -7573,7 +7583,8 @@ def drive(S, isaac) -> None:
             surface_evidence=lambda: raised_surface_evidence(),
             insert_sweep_clearance_m=lambda: raised_insert_sweep_clearance_m(),
             fork_pocket_clearance_m=lambda: raised_fork_pocket_clearance_m(),
-            fork_load_state=lambda: raised_job_.fork_load_state(raised_io_["pairs"]),
+            fork_load_state=lambda: raised_job_.fork_load_state(raised_io_["pairs"],
+                                                                min_bearing_ns=raised_bearing_ns_),
             pallet_tilt_rad=lambda: raised_job_.tilt_rad(pallet.get_world_pose()[1]),
             lift_position=lambda: plant.sample().lift_m,  # P0-4 4b
             truth_rear=lambda: truth_rear,
@@ -8443,20 +8454,11 @@ def drive(S, isaac) -> None:
             world.step(render=render or frame_due or far_due)
             path_overlay.note_moving()  # the moving video cameras' poses, non-deterministic runs only (plan 2026-11-14)
             if raised_plan_ is not None:
-                # lift-height plan 2.5, 4.1: this step's contacts -- the forks' load, and any support the truck meets
-                raised_io_["pairs"] = raised_contacts_.read_pairs()
-                if raised_io_["pairs"] is None:
-                    state["support_contacts"]["unreadable_steps"] += 1
-                for body_, support_ in sorted(raised_job_.support_truck_pairs(raised_io_["pairs"])):
-                    rows_ = state["support_contacts"]["pairs"]
-                    t_step_ = float(world.current_time - initial_time)
-                    row_ = next((r_ for r_ in rows_ if r_["body"] == body_ and r_["support"] == support_), None)
-                    if row_ is None:
-                        row_ = {"body": body_, "support": support_, "t0": t_step_, "steps": 0, "phases": []}
-                        rows_.append(row_)
-                    row_["t1"], row_["steps"] = t_step_, row_["steps"] + 1
-                    if ms.phase not in row_["phases"]:
-                        row_["phases"].append(ms.phase)
+                # lift-height plan 2.5, 4.1: this step's contact report -- the forks' load (bearing contacts, the
+                # event and impulse kept), and any support the truck meets, a row per contiguous run of steps
+                raised_io_["pairs"] = raised_job_.read_contacts()
+                raised_job_.note_support_contacts(state["support_contacts"], raised_io_["pairs"], tick=tick,
+                                                  t=float(world.current_time - initial_time), phase=ms.phase)
             if near_end_detour_ is not None:
                 # C2 injection plan 4 0 and 4: every physics step's pallet shift, a capture's steps included (Codex
                 # implementation review 1 P2-1), kept as the largest since the last control tick; the tick gives it
@@ -10699,7 +10701,8 @@ def drive(S, isaac) -> None:
                                                                 ppos, pq)
                             for d_ in (-lift_reach_m_, lift_reach_m_))))
                     scene_require(t, slip_ is None, f"Pallet slipped off forks: {slip_}", cargo=True)
-                if ms.phase in ["approach", "insert"]:
+                if ms.phase in ["approach", "insert"] or (raised_plan_ is not None and ms.phase == "raise_pick"):
+                    # lift-height plan 2.3: the stand-and-lift is before the pickup too (Codex A2a r1 P2-4)
                     scene_require(
                         t, np.linalg.norm(ppos[:2] - initial_pallet[:2]) < 0.018,
                         "Pallet displaced before pickup",
@@ -11753,6 +11756,10 @@ def drive(S, isaac) -> None:
                                         "support_z_m": raised_plan_.drop_m,
                                         "tilt_rad": raised_job_.tilt_rad(final_pallet_q_)}))
         require(verdict_.ok, verdict_.reason or "")
+        if raised_plan_ is not None:
+            # lift-height plan 7: no support met the truck, every step's report read (Codex A2a r1 P2-2)
+            contacts_why_ = raised_job_.contact_verdict(state["support_contacts"])
+            require(contacts_why_ is None, contacts_why_ or "")
         delivery_error = verdict_.delivery_error_m
         snapshot("delivered")
         state.update(
@@ -11767,6 +11774,12 @@ def drive(S, isaac) -> None:
                 ),
             }
         )
+    except BaseException as exc_:
+        if raised_plan_ is not None:
+            # lift-height plan 2.5 (Codex A2a r1 P1): a raised job's failure, whatever raised it, stops the wheels and
+            # applies the hold before any further physics step; a floor job passes straight through
+            raised_job_.end_boundary(core, plant, state, lambda: world.current_time - initial_time, str(exc_))
+        raise
     finally:
         try:
             if recorder is not None:
@@ -12373,8 +12386,8 @@ def validate_before_isaac(args: argparse.Namespace) -> dict:
                 args, settings, load_scene(args.scene_file),
                 site_loads=Path(__file__).resolve().parents[2] / "config" / "site_load_defaults.yaml",
                 load_mass=loaded_lift_mass_kg)
-        except raised_job.RaisedJobRefused as exc:
-            require(False, str(exc))
+        except raised_job.RaisedJobRefused as refused_:
+            require(False, str(refused_))
         if plan_ is not None:
             args.lift_plan, args.lift_plan_record = plan_, record_
     args.scene_requirements_report = scene_requirements_report(args)
