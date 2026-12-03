@@ -136,3 +136,22 @@ def test_a_scan_the_layer_drops_unplaced_was_offered_and_is_counted_by_the_layer
     # about half never placed (each dropped after place_wait_s; the last may still wait), yet each was offered
     assert unplaced - 1 <= real.counts["scans_dropped"] <= unplaced
 
+
+def test_a_call_with_more_scans_than_one_tick_takes_keeps_the_newest(frames):
+    """Codex code review P3: when the receiver falls behind, one call gets more than ``SCANS_PER_CALL`` scans -- the
+    newest go to the layer (and those it takes to SLAM), the older ones to neither, counted as ``scans_dropped``."""
+    extra = 3
+    got = [f"scan{i}" for i in range(rr.SCANS_PER_CALL + extra)]
+    seen, offered = [], []
+
+    class Layer:
+        def add_scan(self, scan, now_s, **kw):
+            seen.append(scan)
+            return "test_refused" if scan == got[-1] else None
+
+    counts = {"scans_dropped": 0}
+    rr.deliver_scans(got, Layer(), now_s=lambda: 1.0, initial=lambda: ((0.0, 0.0, 0.0), 0), slam_feed=offered.append,
+                     counts=counts, mark=lambda m: None)
+    assert seen == got[extra:] and offered == got[extra:-1]
+    assert counts["scans_dropped"] == extra and counts["layer_refused_test_refused"] == 1
+
