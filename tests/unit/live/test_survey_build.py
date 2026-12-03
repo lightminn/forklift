@@ -298,3 +298,38 @@ def test_the_start_up_five_are_the_main_records_even_when_its_start_and_end_stil
     assert [s.candidate.n for s in sends[:5]] == [0] * 5
     assert [s for s in sends if s.candidate.n == 0 and "end" in s.roles] == [sends[4]]
     assert not [p for p in inp.problems if p[0] == 0]
+
+
+def _track(xs, *, start_s, end_s=None, bound=lambda hi: 0.004):
+    """TEST ONLY: a ``Track`` from ``xs(hi)`` -- x at each 20 ms receipt in [0, 30] s; ``bound(hi)`` the STATE's
+    delay bound (None: unbounded, ``odom_entry`` then puts ``lo`` 50 ms back and leaves it out)."""
+    entries = []
+    for k in range(1501):
+        hi = k * 0.02
+        d = bound(hi)
+        entries.append((hi - (0.05 if d is None else d), hi, (xs(hi), 0.0, 0.0), True, d is not None, True, True))
+    return sb.Track(0, int(start_s * 1e9), None if end_s is None else int(end_s * 1e9), (), tuple(entries), (), ())
+
+
+def test_an_unbounded_state_is_no_evidence_for_the_start_still():
+    """Codex C2a re-review 4 P2: a STATE without a delay bound may have been measured any time before its receipt --
+    it cannot show the truck still at the 2 s mark."""
+    tr = _track(lambda hi: 0.0, start_s=0.5, bound=lambda hi: None if hi >= 2.4 else 0.004)
+    assert sb.start_still(tr) == (None, "start_unmeasured")
+    still, why = sb.start_still(_track(lambda hi: 0.0, start_s=0.5))
+    assert why is None and still.hi_ns == int(2.5e9)
+
+
+def test_a_mark_still_ends_at_its_last_states_earliest_measurement():
+    """Codex C2a re-review 4 P2: still from 10.0 s to the STATE received at 12.08 s (measured from 12.032 s on); the
+    window a forced node may fall in ends there, not at the receipt."""
+    def xs(hi):
+        if hi < 10.0:
+            return -0.02 - 0.3 * (10.0 - hi)
+        return 0.0 if hi <= 12.08 else 0.02 + 0.3 * (hi - 12.08)
+
+    tr = _track(xs, start_s=0.5, bound=lambda hi: 0.048)
+    s = sb.mark_still(tr, int(11e9))
+    assert s is not None and s.lo_ns == int(10e9) and s.hi_ns == pytest.approx(12.032e9, abs=1e3)
+    unbounded = _track(xs, start_s=0.5, bound=lambda hi: None if hi > 10.5 else 0.048)
+    assert sb.mark_still(unbounded, int(11e9)) is None  # 0.452 s measured still: short of 1 s

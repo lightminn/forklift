@@ -165,8 +165,10 @@ class Still:
 
 
 def _points(track: Track, lo_s: float, hi_s: float) -> list:
-    """``(receipt s, pose, continuous, earliest measurement s)`` of the entries received in ``[lo_s, hi_s]``."""
-    return [(e[1], e[2], e[3], e[0]) for e in track.entries if lo_s <= e[1] <= hi_s]
+    """``(receipt s, pose, continuous, earliest measurement s)`` of the entries received in ``[lo_s, hi_s]`` -- the
+    last ``-inf`` for a STATE without a delay bound (``odom_entry`` leaves it out of the history's evidence: it may
+    have been measured any time before its receipt; Codex C2a re-review 4 P2)."""
+    return [(e[1], e[2], e[3], e[0] if e[4] else -math.inf) for e in track.entries if lo_s <= e[1] <= hi_s]
 
 
 def start_still(track: Track) -> tuple[Still | None, str | None]:
@@ -181,7 +183,7 @@ def start_still(track: Track) -> tuple[Still | None, str | None]:
     if track.end_ns is not None and track.sec(track.end_ns) < t1:
         return None, "start_unmeasured"
     before = [e[1] for e in track.entries if e[1] <= t0]
-    last = next((e[1] for e in track.entries if e[0] >= t1), None)
+    last = next((e[1] for e in track.entries if e[4] and e[0] >= t1), None)
     if not before or t0 - before[-1] > ODOM_MAX_GAP_S or last is None:
         return None, "start_unmeasured"
     pts = _points(track, before[-1], last)
@@ -198,8 +200,10 @@ def mark_still(track: Track, button_ns: int) -> Still | None:
     pts = _points(track, tb - MARK_SEARCH_S, tb + MARK_SEARCH_S)
     best = None
     for i0, i1 in still_runs(pts):
-        a, b = pts[i0][0], pts[i1][0]
-        if pts[i1][3] - a < STILL_MIN_S:  # from the first's receipt to the last's earliest measurement
+        # from the first's receipt to the latest earliest-measurement in the run: the time the truck is known still
+        # (a forced node falls inside it; Codex C2a re-review 4 P2)
+        a, b = pts[i0][0], max(p[3] for p in pts[i0:i1 + 1])
+        if b - a < STILL_MIN_S:
             continue
         d = 0.0 if a <= tb <= b else min(abs(a - tb), abs(b - tb))
         if best is None or d < best[0]:
