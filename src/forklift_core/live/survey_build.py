@@ -316,6 +316,10 @@ class SurveyInputs:
                 self.counts[f"scan_{why}"] += 1
                 continue
             tr, plan = self.tracks[n], self.plans[n]
+            if s.stamp_ns < tr.start_ns:
+                # the bridge records from its own start: a scan before [survey start] is no survey
+                self.counts["scan_before_start"] += 1
+                continue
             lo, hi = tr.sec(s.flo_ns), tr.sec(s.fhi_ns)
             k0 = max(self._index(n, lo) - 1, 0)  # the last entry ending at or before the interval, and on from it
             rear, why = pick_odom(tr.entries[k0:k0 + PICK_SPAN], lo, hi, tr.sec(s.stamp_ns))

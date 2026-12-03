@@ -99,10 +99,12 @@ def _frames(firsts, *, span_s: float = 0.098, arrive_s: float = 0.010):
 
 
 def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: bool = False, scan_hz: float = 10.0,
-                 delay_bound_s: float = 0.004, after_end: bool = True, state_edit=None, header=None) -> dict:
+                 delay_bound_s: float = 0.004, after_end: bool = True, state_edit=None, header=None,
+                 scan_lead_s: float = -0.02) -> dict:
     """``buttons``: over ``BUTTONS`` (seconds from the first STATE; ``None`` removes one); a supplement has no marks.
     ``state_edit(k, t_s, row)``: TEST ONLY, change a STATE row (an encoder cut, another boot). ``after_end``: the
-    STATEs after the end button run until one is measured after it (``host - delay > button``)."""
+    STATEs after the end button run until one is measured after it (``host - delay > button``). ``scan_lead_s``: the
+    scans start this long before the start button (the bridge's receiver records from its own start)."""
     v = vehicle()
     b = {**BUTTONS, **(buttons or {})}
     if supplement:
@@ -138,7 +140,7 @@ def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: 
             timed.append((ns, 1, {"t": "survey_mark", "index": int(key[5:]), "host_ns": ns}))
         else:
             timed.append((ns, 1, {"t": key, "host_ns": ns}))
-    lo = t0_ns + int(b.get("survey_start", 0.0) * 1e9) + 20 * MS
+    lo = t0_ns + int((b.get("survey_start", 0.0) - scan_lead_s) * 1e9)
     hi = end_ns if end_ns is not None else t0_ns + int(total * 1e9)
     firsts = list(range(lo, hi - 150 * MS, int(1e9 / scan_hz)))
     for recv, frame in _frames(firsts):

@@ -1,0 +1,186 @@
+"""The survey build's reading and choosing (docs/plans/2026-12-03-real-survey-map.md 2.2 steps 1-4, 2.3-6; PR-C2a) on
+synthetic survey records (TEST ONLY, ``tests/fixtures/survey/make_survey.py``): a straight drive from the start mark
+out to three marks and back, its STATEs made from the wheel counts of that drive."""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+from forklift_core.live import survey_build as sb
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tests" / "fixtures" / "survey"))
+import make_survey as ms  # noqa: E402
+
+ORIGIN = (1.0, 2.0, 0.0)  # the site start (rear axle) the build places the main record on
+REAR = 0.34
+
+
+@pytest.fixture(scope="module")
+def env():
+    v = ms.vehicle()
+    return {"vehicle": v, "params": ms.encoder_params(v), "lidar_cfg": ms.mr.lidar_config()}
+
+
+def _inputs(env, paths, **kw):
+    return sb.SurveyInputs(paths, vehicle=env["vehicle"], params=env["params"], lidar_cfg=env["lidar_cfg"],
+                           origin_rear=ORIGIN, rear_offset_m=REAR, **kw)
+
+
+def _run(env, paths, **kw):
+    inp = _inputs(env, paths, **kw)
+    sends = list(inp.sends())
+    return inp, sends
+
+
+def _roles(sends, role):
+    return [s for s in sends if role in s.roles]
+
+
+def test_a_clean_drive_sends_the_start_up_the_marks_and_the_end_last(tmp_path, env):
+    rec = ms.write_survey(tmp_path / "survey.jsonl", scan_lead_s=1.5)  # past the feed's 9 establishing frames
+    inp, sends = _run(env, [rec["path"]])
+    assert inp.problems == []
+    assert inp.counts["scan_before_start"] >= 2  # recorded before the button: no survey
+    assert [s.roles[0] for s in sends[:5]] == ["startup"] * 5 and "start" in sends[0].roles
+    assert [s.expect_pose for s in sends[:5]] == [True, False, False, False, True]  # slam_toolbox keeps 1 and 5
+    for k, x in ((1, 1.5), (2, 3.0), (3, 2.0)):
+        (m,) = _roles(sends, f"mark_{k}")
+        assert m.candidate.rear == pytest.approx((ORIGIN[0] + x, ORIGIN[1], 0.0), abs=2e-3)
+        assert inp.plans[0].marks[k].holds(m.candidate.stamp_ns)
+    (end,) = _roles(sends, "end")
+    assert end is sends[-1] and end.candidate.rear == pytest.approx(ORIGIN, abs=2e-3)
+    assert [s.scan.scan_id for s in sends] == list(range(1, len(sends) + 1))
+    stamps = [s.candidate.stamp_ns for s in sends]
+    assert all(b > a for a, b in zip(stamps, stamps[1:]))
+    # the gate between: 6 m driven at least every 0.447 m (and in each still nothing more than the forced scan)
+    assert len(_roles(sends, "keyframe")) >= 6 / 0.45 - 1
+    base = sends[0].candidate.base
+    assert base == pytest.approx((ORIGIN[0] + REAR, ORIGIN[1], 0.0), abs=1e-9)  # base_link ahead of the rear axle
+    assert inp.counts["measured"] > 0 and inp.counts.get("diagnostic", 0) == 0
+    assert inp.plans[0].end_pose == pytest.approx(ORIGIN, abs=2e-3)
+
+
+def test_the_supplement_is_placed_on_the_main_records_end(tmp_path, env):
+    """Plan 2.3-6: ``O_main_end o O_sup_start^-1 o O_sup(t)`` -- the main drive stopped 0.05 m short of the start mark,
+    the supplement's odometry starts from there, not from the site start."""
+    legs = [*ms.LEGS[:-2], (7.8, -0.25), (5.0, 0.0)]
+    main = ms.write_survey(tmp_path / "survey.jsonl", legs=legs, buttons={"survey_end": 36.8})
+    sup_legs = [(3.0, 0.0), (4.0, 0.25), (3.0, 0.0), (4.0, -0.25), (5.0, 0.0)]
+    sup = ms.write_survey(tmp_path / "survey_sup1.jsonl", legs=sup_legs, supplement=True,
+                          t0_ns=ms.T0 + 60 * 10**9, buttons={"survey_end": 16.0})
+    inp, sends = _run(env, [main["path"], sup["path"]])
+    assert inp.problems == []
+    end_main = inp.plans[0].end_pose
+    assert end_main == pytest.approx((ORIGIN[0] + 0.05, ORIGIN[1], 0.0), abs=2e-3)
+    sup_sends = [s for s in sends if s.candidate.n == 1]
+    assert sup_sends[0].roles == ("start",) and sup_sends[0].candidate.rear == pytest.approx(end_main, abs=2e-3)
+    assert not [s for s in sup_sends if any(r.startswith("mark") for r in s.roles)]
+    assert "end" in sends[-1].roles and sends[-1].candidate.n == 1
+    assert sends[-1].candidate.rear == pytest.approx(end_main, abs=2e-3)
+    assert _roles([s for s in sends if s.candidate.n == 0], "end")  # the main's end node too
+    stamps = [s.candidate.stamp_ns for s in sends]
+    assert all(b > a for a, b in zip(stamps, stamps[1:]))
+
+
+def test_send_all_takes_every_supplement_scan_it_names(tmp_path, env):
+    main = ms.write_survey(tmp_path / "survey.jsonl")
+    sup = ms.write_survey(tmp_path / "survey_sup1.jsonl", legs=[(3.0, 0.0), (4.0, 0.25), (5.0, 0.0)], supplement=True,
+                          t0_ns=ms.T0 + 60 * 10**9, buttons={"survey_end": 9.0})
+    _, plain = _run(env, [main["path"], sup["path"]])
+    _, every = _run(env, [main["path"], sup["path"]], send_all=lambda c: True)
+    n_plain = sum(1 for s in plain if s.candidate.n == 1)
+    n_every = [s for s in every if s.candidate.n == 1]
+    assert len(n_every) > n_plain and "send_all" in {r for s in n_every for r in s.roles}
+    assert [s for s in every if s.candidate.n == 0] == [s for s in plain if s.candidate.n == 0]
+
+
+def test_a_start_that_moved_is_reported(tmp_path, env):
+    """Plan 2.1: the odometry must not move for 2 s after [survey start] (``start_moved``); the start-up scans then
+    fall outside the still."""
+    rec = ms.write_survey(tmp_path / "survey.jsonl", legs=[(1.0, 0.0), (2.0, 0.3), *ms.LEGS[1:]],
+                          buttons={k: None for k in ("mark_1", "mark_2", "mark_3")} | {"survey_end": 36.0})
+    inp, _sends = _run(env, [rec["path"]])
+    assert (0, "start_moved") in inp.problems and (0, "startup_not_still") in inp.problems
+
+
+def test_a_break_inside_the_window_is_odometry_break(tmp_path, env):
+    """Plan 2.2-3: an encoder cut while surveying -- the map is not stitched across it; the scans over it are
+    dropped."""
+    from forklift_core.mcu_link.messages import FaultFlag
+
+    def cut(k, t, row):
+        if 12.0 <= t < 12.05:
+            row["fault_flags"] = [FaultFlag.ENCODER_GAP.name]
+        return row
+
+    rec = ms.write_survey(tmp_path / "survey.jsonl", state_edit=cut)
+    inp, _sends = _run(env, [rec["path"]])
+    assert (0, "odometry_break") in inp.problems
+    assert inp.tracks[0].breaks and inp.counts["odom_broken"] >= 1
+
+
+def test_another_connection_inside_the_window_is_a_break(tmp_path, env):
+    def reconnect(k, t, row):
+        row["conn"] = 1 if t < 20.0 else 2
+        return row
+
+    rec = ms.write_survey(tmp_path / "survey.jsonl", state_edit=reconnect)
+    inp = _inputs(env, [rec["path"]])
+    assert (0, "odometry_break") in inp.problems
+    assert inp.tracks[0].breaks[0][1] == "new_connection"
+
+
+@pytest.mark.parametrize("over, why", [
+    (dict(buttons={"survey_end": 32.0}), "end_not_still"),  # pressed while driving back
+    (dict(after_end=False), "end_unmeasured"),  # no STATE measured after the button
+    (dict(state_edit="cut_after"), "end_break"),  # the evidence STATE carries an encoder cut
+])
+def test_an_end_that_is_not_still_blocks_only_the_supplement(tmp_path, env, over, why):
+    """Plan 2.1/2.2-4: the end still runs to the button and through the first STATE measured after it."""
+    from forklift_core.mcu_link.messages import FaultFlag
+
+    if over.get("state_edit") == "cut_after":
+        def cut(k, t, row):
+            if row.get("after_end"):
+                row["fault_flags"] = [FaultFlag.ENCODER_GAP.name]
+            return row
+        over = {"state_edit": cut}
+    rec = ms.write_survey(tmp_path / "survey.jsonl", **over)
+    inp, sends = _run(env, [rec["path"]])
+    assert [p for p in inp.problems if p[1] != "startup_not_still"] == [(0, why)]
+    assert why in sb.END_PROBLEMS and inp.plans[0].end is None and not _roles(sends, "end")
+    sup = ms.write_survey(tmp_path / "survey_sup1.jsonl", supplement=True, t0_ns=ms.T0 + 60 * 10**9)
+    inp = _inputs(env, [rec["path"], sup["path"]])
+    assert (1, "supplement_unjoinable") in inp.problems and len(inp.tracks) == 1
+
+
+def test_a_mark_pressed_far_from_any_still_is_not_still(tmp_path, env):
+    rec = ms.write_survey(tmp_path / "survey.jsonl", legs=[(3.0, 0.0), (15.0, 0.2), (5.0, 0.0)],
+                          buttons={"mark_1": 10.0, "mark_2": None, "mark_3": None, "survey_end": 20.0})
+    inp = _inputs(env, [rec["path"]])
+    assert (0, "mark_1_not_still") in inp.problems and 1 not in inp.plans[0].marks
+
+
+def test_two_marks_in_one_still_are_refused(tmp_path, env):
+    rec = ms.write_survey(tmp_path / "survey.jsonl", buttons={"mark_2": 10.0})
+    inp = _inputs(env, [rec["path"]])
+    assert (0, "marks_share_a_still") in inp.problems
+
+
+def test_a_late_mark_press_still_finds_its_still(tmp_path, env):
+    """Plan 2.2-4: the still within 5 s of the button -- pressed 2 s after driving off, the stop before is found."""
+    rec = ms.write_survey(tmp_path / "survey.jsonl", buttons={"mark_1": 13.0})
+    inp = _inputs(env, [rec["path"]])
+    s = inp.plans[0].marks[1]
+    assert inp.problems == [] and s.pose[0] == pytest.approx(1.5, abs=2e-3)
+
+
+def test_the_still_runs():
+    p = [(0.0, (0, 0, 0), True), (0.5, (0.005, 0, 0), True), (1.0, (0.02, 0, 0), True), (1.5, (0.02, 0, 0), False),
+         (2.0, (0.02, 0, math.radians(0.4)), True), (2.5, (0.02, 0, math.radians(0.6)), True)]
+    assert sb.still_runs(p) == [(0, 1), (2, 2), (3, 4), (5, 5)]
