@@ -30,6 +30,7 @@ The end closes the record on a thread (the flush of a large record never stalls 
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -122,6 +123,22 @@ def _write_synced(path: Path, data: bytes) -> None:
         os.fsync(f.fileno())
 
 
+LOCK_NAME = ".survey.lock"
+
+
+def _lock_folder(folder: Path) -> int:
+    """The survey folder's lock, held by the one bridge recording into it until its close (a second bridge on the same
+    folder is refused before it touches anything -- Codex code re-review P1: it would take a running supplement for one
+    never started and delete it). The process's end releases it."""
+    fd = os.open(folder / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise ValueError(f"{folder.name} is being recorded by another bridge") from None
+    return fd
+
+
 def _never_started(path: Path) -> bool:
     """A record the operator never started (no ``survey_start`` row): it holds no survey and may be replaced."""
     try:
@@ -157,6 +174,7 @@ class SurveyRecorder:
         self._after_end = 0
         self._measured_after_end = False
         self.rx_error: str | None = None  # the scan receiver's end by a socket error: the record misses scans
+        self._folder_lock: int | None = None  # the folder's lock (set by open / open_supplement), released by close
         self.close_result: dict | None = None
         if sock is not None:
             self._rx = threading.Thread(target=self._receive, name="survey-scans", daemon=True)
@@ -181,6 +199,7 @@ class SurveyRecorder:
                 break
             except FileExistsError:
                 n += 1
+        lock = _lock_folder(folder)
         try:
             # the site record's bytes, the folder's own entry and the folder in the root reach the disk now: a power
             # cut after the end must not lose what the build and a supplement read (Codex code review P1)
@@ -188,12 +207,16 @@ class SurveyRecorder:
             _fsync_dir(folder)
             _fsync_dir(root)
             survey = {"name": name, "drive": n, "site_record_sha256": hashlib.sha256(site_bytes).hexdigest()}
-            return cls._start(folder / "survey.jsonl", survey, header, state_row, scan_socket, clock, MARKS)
+            rec = cls._start(folder / "survey.jsonl", survey, header, state_row, scan_socket, clock, MARKS)
         except BaseException:
             if not (folder / "survey.jsonl").exists():  # nothing was recorded: the folder goes again
                 (folder / "site_record.yaml").unlink(missing_ok=True)
+                (folder / LOCK_NAME).unlink(missing_ok=True)
                 folder.rmdir()
+            os.close(lock)
             raise
+        rec._folder_lock = lock
+        return rec
 
     @classmethod
     def open_supplement(cls, folder, *, site_record, header: dict, state_row, scan_socket=None,
@@ -205,6 +228,18 @@ class SurveyRecorder:
         m = re.fullmatch(r"(.+)_s([1-9][0-9]*)", folder.name)
         if m is None or not (folder / "survey.jsonl").is_file() or not (folder / "site_record.yaml").is_file():
             raise ValueError(f"{folder} is not a survey folder (<name>_s<n> with survey.jsonl and site_record.yaml)")
+        lock = _lock_folder(folder)  # first: nothing below is judged or removed while another bridge records here
+        try:
+            rec = cls._open_supplement(folder, m, site_record=site_record, header=header, state_row=state_row,
+                                       scan_socket=scan_socket, clock=clock)
+        except BaseException:
+            os.close(lock)
+            raise
+        rec._folder_lock = lock
+        return rec
+
+    @classmethod
+    def _open_supplement(cls, folder: Path, m, *, site_record, header, state_row, scan_socket, clock):
         site_bytes = Path(site_record).read_bytes()
         if site_bytes != (folder / "site_record.yaml").read_bytes():
             raise ValueError(f"the site record {site_record} is not the one {folder.name} was surveyed with")
@@ -224,6 +259,10 @@ class SurveyRecorder:
             raise ValueError(f"{folder.name}'s main record has no STATE measured after [survey end]: its end still "
                              "cannot be judged, so no supplement can join it -- survey again from the start")
         main_head, _, _ = _main_record(folder / "survey.jsonl")
+        if (main_head.get("survey") or {}).get("site_record_sha256") != hashlib.sha256(site_bytes).hexdigest():
+            # the folder's copy edited after the main drive: compared with what the main record was made with, not
+            # with itself (Codex code re-review P2)
+            raise ValueError(f"the site record is not the one {folder.name}'s main record was made with")
         if main_head.get("host_boot_id") is None or main_head.get("host_boot_id") != header.get("host_boot_id"):
             raise ValueError(f"{folder.name} was surveyed on another boot of this host: its stamps do not continue")
         k = 1
@@ -411,6 +450,9 @@ class SurveyRecorder:
         if never and self._closed.is_set():
             self._discard()
             view = {**view, "discarded": True}
+        if self._folder_lock is not None:
+            os.close(self._folder_lock)  # the folder is free for the next drive (after the discard: Codex re-review P1)
+            self._folder_lock = None
         return view
 
     def _discard(self) -> None:
@@ -420,6 +462,7 @@ class SurveyRecorder:
         self.path.unlink(missing_ok=True)
         if self.path.name == "survey.jsonl":
             (self.folder / "site_record.yaml").unlink(missing_ok=True)
+            (self.folder / LOCK_NAME).unlink(missing_ok=True)
             try:
                 self.folder.rmdir()
             except OSError:

@@ -47,7 +47,8 @@ def _finish(rec, end_ns=2):
     rec.request("survey_start", 1)
     rec.request("survey_end", end_ns)
     rec.put_state(Sample(end_ns + 1, None), read_ns=None, conn=1, delay_bound_s=0.0)  # measured after the end
-    return rec.wait_closed(5.0)
+    rec.wait_closed(5.0)
+    return rec.close(end_ns + 2)  # the bridge's exit: the folder's lock goes with it
 
 
 def test_each_drive_gets_a_new_folder_with_the_site_record_beside_the_record(tmp_path, site):
@@ -214,7 +215,7 @@ def test_a_supplement_goes_into_the_same_folder_with_the_same_site_record(tmp_pa
     sup.request("survey_start", 2)
     assert sup.request("survey_mark", 3)[0] == "survey_no_marks"
     sup.request("survey_end", 4)
-    sup.wait_closed(5.0)
+    sup.close(5)
     head = _rows(sup.path)[0]
     assert head["survey"]["supplement"] == 1 and head["survey"]["drive"] == 1 and head["survey"]["name"] == "hall-a"
     with pytest.raises(ValueError, match="one only"):
@@ -255,7 +256,7 @@ def test_a_supplement_needs_a_main_record_that_ended_cleanly(tmp_path, site):
     unproven = _open(tmp_path, site)  # ended cleanly, but no STATE was measured after the button
     unproven.request("survey_start", 1)
     unproven.request("survey_end", 2)
-    unproven.wait_closed(5.0)
+    unproven.close(3)
     with pytest.raises(ValueError, match="measured after"):
         sv.SurveyRecorder.open_supplement(unproven.folder, site_record=site, header=dict(BOOT), state_row=dict)
     for rec in (unfinished, dropped, unproven):
@@ -407,3 +408,31 @@ def test_the_site_record_and_the_folder_are_synced_at_the_start(tmp_path, site, 
     rec = _open(tmp_path, site)
     assert synced[:2] == ["hall-a_s1", "bundles"]
     rec.close(1)
+
+
+def test_a_second_bridge_on_the_same_folder_is_refused_before_it_touches_anything(tmp_path, site):
+    """Codex code re-review P1: while one bridge records a supplement (not yet started), another one on the same folder
+    must not take that file for an abandoned one and delete it."""
+    main = _open(tmp_path, site)
+    _finish(main)
+    main.close(3)
+    first = sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT), state_row=dict)
+    with pytest.raises(ValueError, match="another bridge"):
+        sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT), state_row=dict)
+    assert first.path.exists()
+    first.request("survey_start", 4)
+    first.close(5)
+    with pytest.raises(ValueError, match="one only"):  # the lock went with the close
+        sv.SurveyRecorder.open_supplement(main.folder, site_record=site, header=dict(BOOT), state_row=dict)
+
+
+def test_a_supplement_is_refused_when_the_folders_site_record_was_edited(tmp_path, site):
+    """Codex code re-review P2: the copy in the folder edited after the main drive -- compared with the main record's
+    header, not with itself."""
+    main = _open(tmp_path, site)
+    _finish(main)
+    main.close(3)
+    edited = main.folder / "site_record.yaml"
+    edited.write_bytes(SITE + b"# edited\n")
+    with pytest.raises(ValueError, match="main record was made with"):
+        sv.SurveyRecorder.open_supplement(main.folder, site_record=edited, header=dict(BOOT), state_row=dict)
