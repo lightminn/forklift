@@ -7554,12 +7554,13 @@ def drive(S, isaac) -> None:
                                   wheels_zero=bool(raised_io_["wheels_zero"]),
                                   pose=(float(b_[0]), float(b_[1]), float(yaw_)))
 
-    def raised_support_gaps_m(b_=None, q_=None):
+    def raised_support_gaps_m(b_=None, q_=None, *, margin_m):
         """Each support's gap from the blades' sweep over the lift's travel, at the body's present pose (Codex A2a r4
-        P2, r5 P2-1); the last ones seen kept in the record."""
+        P2, r5 P2-1), the support's top raised by the margin asked for -- a blade just above the top that may come
+        down that far before the next check counts (r7 P2); the last ones seen kept in the record."""
         if b_ is None:
             b_, q_ = robot.get_world_pose()
-        gaps_ = {n_: raised_job_.blade_sweep_gap_m(b_, q_, raised_blades_, r_, raised_tops_[n_],
+        gaps_ = {n_: raised_job_.blade_sweep_gap_m(b_, q_, raised_blades_, r_, raised_tops_[n_] + float(margin_m),
                                                    z_lo_m=raised_blade_z_[0], z_hi_m=raised_blade_z_[1])
                  for n_, r_ in raised_rects_.items()}
         state["raised_support_gaps_m"] = {"phase": ms.phase, "gaps_m": gaps_}
@@ -7572,7 +7573,7 @@ def drive(S, isaac) -> None:
         b_, q_ = robot.get_world_pose()
         p_, pq_ = pallet.get_world_pose()
         yaw_ = yaw_and_tilt(q_)[0]
-        gaps_ = raised_support_gaps_m(b_, q_)
+        gaps_ = raised_support_gaps_m(b_, q_, margin_m=raised_job_.SUPPORT_SWEEP_CLEAR_M)
         return raised_job_.stand_tips_m(
             raised_job_.tips_outside_face_m(b_[:2], yaw_, raised_blades_, p_[:2], yaw_and_tilt(pq_)[0],
                                             geometry.pallet_depth_m), gaps_.values())
@@ -10897,11 +10898,13 @@ def drive(S, isaac) -> None:
                         # lift-height plan 2.3-2.4 (Codex A2a r5 P2-2): the lift moves standing here -- the blades'
                         # sweep against the supports at this tick's pose, every tick, not only when the window opens;
                         # the gap covers what the body's present motion can take until the next check (r6 P2-2)
-                        sweep_gaps_ = list(raised_support_gaps_m().values())
                         sweep_dt_ = max(dt, t - raised_io_["sweep_t"]) if raised_io_.get("sweep_t") is not None else dt
                         raised_io_["sweep_t"] = t
                         sweep_need_ = raised_job_.tick_sweep_margin_m(
                             robot.get_linear_velocity(), robot.get_angular_velocity(), raised_reach_m_, sweep_dt_)
+                        # the same margin sideways and downwards: the top cut that much higher (r7 P2); NaN refuses
+                        sweep_gaps_ = (list(raised_support_gaps_m(margin_m=sweep_need_).values())
+                                       if sweep_need_ == sweep_need_ else [math.nan])
                         require(all(g_ >= sweep_need_ for g_ in sweep_gaps_), "support_sweep_close")
                     # lift-height plan 2.3: the stand-and-lift stands as the loaded start wait does
                     loaded_wait_ = core.raise_pick_wait(t)

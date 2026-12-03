@@ -483,6 +483,18 @@ def test_the_tick_margin_covers_the_motion_until_the_next_check():
         max(math.sqrt(x * x + y * y + 0.3325 ** 2) for b in measured for x in b[:2] for y in b[2:]))
 
 
+def test_a_blade_just_above_a_support_counts_once_the_cut_is_raised_by_the_margin():
+    # Codex A2a r7 P2: blade bottom 33.5 mm over a support whose top is 33.3 mm, right under it -- cut at the top it is
+    # clear (inf), cut at top + margin it overlaps
+    measured = read_fork_blades_m(URDF)
+    x0, x1, y0, y1 = measured[0]
+    under = Rectangle((x0 + x1) / 2, (y0 + y1) / 2, 0.1, 0.1, 0.0)
+    level = (1.0, 0.0, 0.0, 0.0)
+    z = dict(z_lo_m=0.0335, z_hi_m=0.0335 + 0.025 + 0.28)
+    assert RJ.blade_sweep_gap_m((0.0, 0.0, 0.0), level, measured, under, 0.0333, **z) == math.inf
+    assert RJ.blade_sweep_gap_m((0.0, 0.0, 0.0), level, measured, under, 0.0333 + 0.004, **z) < 0.0
+
+
 def test_polygon_gap():
     sq = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
     assert RJ.polygon_gap_m(sq, [(x + 1.5, y) for x, y in sq]) == pytest.approx(0.5)
