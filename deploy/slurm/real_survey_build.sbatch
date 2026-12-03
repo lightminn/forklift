@@ -27,8 +27,9 @@ VEHICLE=$(abs "${VEHICLE:-config/real/vehicle.yaml}")
 LIDAR=$(abs "${LIDAR:-config/real/lidar.yaml}")
 PARAMS=ros2/src/forklift_bringup/config/slam_toolbox_real_survey.yaml
 SETTINGS=(--vehicle "$VEHICLE" --lidar "$LIDAR")
-if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then echo "output $OUT is not empty"; exit 2; fi
-mkdir -p "$OUT/bridge" "$OUT/sock" "$OUT/readback"
+mkdir -p "$(dirname "$OUT")"
+mkdir "$OUT" 2>/dev/null || { echo "output $OUT exists: a new folder per build"; exit 2; }  # taken by this job alone
+mkdir "$OUT/bridge" "$OUT/sock" "$OUT/readback"
 JOB=${SLURM_JOB_ID:-local$$}
 CPUS=$(taskset -cp $$ | awk -F': ' '{print $2}')
 NAME=real_survey_${JOB}
@@ -55,11 +56,13 @@ docker run -d --name "$NAME" --network none --cpuset-cpus "$CPUS" --memory 3g --
   "${SETTINGS[@]}" > "$OUT/drive.log" 2>&1
 DRC=$?
 echo "drive exit $DRC $(date -Is)"
-if [ "$DRC" = 2 ]; then  # refused before connecting (the records changed since check): the bridge still waits
+if [ ! -e "$OUT/drive/sends.jsonl" ]; then
+  # the drive ended before it was connected (refused: exit 2, or failed): the bridge still waits on its socket
   docker logs "$NAME" > "$OUT/bridge_container.log" 2>&1
-  echo "survey refused by drive: $(tail -1 "$OUT/drive.log")"
-  echo "BUILD_EXIT 2 drive $DRC $(date -Is)"
-  exit 2
+  echo "drive ended before connecting: $(tail -1 "$OUT/drive.log")"
+  RC=$([ "$DRC" = 2 ] && echo 2 || echo 5)
+  echo "BUILD_EXIT $RC drive $DRC $(date -Is)"
+  exit "$RC"
 fi
 # the bridge ends once the drive closed its socket; then slam_toolbox writes the graph (serialize_map up to 300 s)
 timeout 360 docker wait "$NAME" > "$OUT/bridge_container_exit" 2>/dev/null

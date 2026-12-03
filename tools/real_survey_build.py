@@ -448,7 +448,15 @@ def main(argv=None) -> int:
         except BaseException as exc:
             f.write(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}))
             raise
-        f.write(json.dumps(report, indent=1))
+        try:
+            f.write(json.dumps(report, indent=1))
+            f.flush()
+        except BaseException:
+            # no bundle without its report: both taken back, so the same command can run again
+            if report.get("bundle_written"):
+                shutil.rmtree(a.out, ignore_errors=True)
+            a.report.unlink(missing_ok=True)
+            raise
     print(json.dumps({k: (v.get("ok") if isinstance(v, dict) else v) for k, v in report.items()}))
     return 0 if report["ok"] else 1
 

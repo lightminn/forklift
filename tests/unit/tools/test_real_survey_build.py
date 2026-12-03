@@ -344,6 +344,30 @@ def test_the_report_is_reserved_before_any_bundle_is_written(tmp_path, settings,
     assert json.loads((tmp_path / "report.json").read_text()) == {"ok": False, "error": "RuntimeError: boom"}
 
 
+def test_a_report_that_cannot_be_written_takes_its_bundle_back(tmp_path, settings, monkeypatch):
+    """Codex C2b review 4 P2: a bundle without its report (a full disk while writing it) is removed with the reserved
+    report, so the same command can run again."""
+    folder, _ = _epoch(tmp_path, settings)
+    params = REPO / "ros2" / "src" / "forklift_bringup" / "config" / "slam_toolbox_real_survey.yaml"
+    args = ["bundle", str(folder), "--drive", str(tmp_path / "drive"), "--bridge", str(tmp_path / "bridge"),
+            "--container-exit", str(tmp_path / "bridge_container_exit"), "--readback", str(tmp_path / "readback"),
+            "--slam-params", str(params), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR),
+            "--out", str(tmp_path / "bundle"), "--report", str(tmp_path / "report.json")]
+    real_dumps = json.dumps
+
+    def full_disk(obj, **kw):
+        if isinstance(obj, dict) and "bundle_written" in obj:
+            raise OSError(28, "No space left on device")
+        return real_dumps(obj, **kw)
+
+    monkeypatch.setattr(rsb.json, "dumps", full_disk)
+    with pytest.raises(OSError):
+        rsb.main(args)
+    assert not (tmp_path / "bundle").exists() and not (tmp_path / "report.json").exists()
+    monkeypatch.setattr(rsb.json, "dumps", real_dumps)
+    assert rsb.main(args) == 0
+
+
 def test_a_drive_that_cannot_copy_its_records_refuses_before_connecting(tmp_path, settings):
     """Codex C2b review 3 P3: a record gone (or a full disk) between the check and the drive is a refusal (exit 2,
     no connection), so the batch does not wait on the bridge."""
