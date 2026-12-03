@@ -690,16 +690,34 @@ def _bridge_command_is_the_runner_s(config: dict) -> bool:
 L4_GRAPH = "/bundle/map"  # slam_map.MapBundle.graph_prefix of the bundle mounted at /bundle
 
 
+# the runner's L4 bridge mounts, all of them (Codex C3a round 12 P1: another mount under /workspace could shadow the
+# bridge's code)
+L4_MOUNTS = ("/workspace", "/bundle", "/params/slam.yaml", "/run/slam", "/out")
+
+
 def _container_bound(l4: dict, container, inputs: dict, start_pose) -> bool:
     """The L4 pass came from the bridge container the build's runner started (Codex C3a round 5 P1: the client cannot
     see what the bridge read): ``container`` is that container's ``docker inspect`` record, its label the token the
-    l4 command was given, its image the build's, its SLAM parameters the build's copy and its bundle the one L4 read."""
+    l4 command was given, its image the build's, its SLAM parameters the build's copy and its bundle the one L4 read.
+    A record of the wrong shape is not bound (round 12 P2)."""
+    try:
+        return _container_bound_checked(l4, container, inputs, start_pose)
+    except (AttributeError, TypeError, ValueError, KeyError):
+        return False
+
+
+def _container_bound_checked(l4: dict, container, inputs: dict, start_pose) -> bool:
     if isinstance(container, list) and len(container) == 1:
         container = container[0]
     if not isinstance(container, dict) or not l4.get("bridge_token"):
         return False
     labels = (container.get("Config") or {}).get("Labels") or {}
-    mounts = {m.get("Destination"): m.get("Source") for m in container.get("Mounts") or [] if isinstance(m, dict)}
+    listed = container.get("Mounts") or []
+    if not isinstance(listed, list) or not all(isinstance(m, dict) for m in listed):
+        return False
+    mounts = {m.get("Destination"): m.get("Source") for m in listed}
+    if len(listed) != len(L4_MOUNTS) or set(mounts) != set(L4_MOUNTS):
+        return False
     kinds, base = inputs.get("kinds") or {}, inputs.get("dir")
     if base is None or kinds.get("slam_params") is None:
         return False

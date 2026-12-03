@@ -842,6 +842,11 @@ def _old_out(tmp_path, l4):
     return c
 
 
+def _extra_mount(container):
+    container[0]["Mounts"].append({"Destination": "/workspace/ros2/src/forklift_ros", "Source": "/old/forklift_ros"})
+    return container
+
+
 def _remount(container, dest, source):
     for m in container[0]["Mounts"]:
         if m["Destination"] == dest:
@@ -961,6 +966,8 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("bridge_stray_file", "l4_inputs_mismatch"),
                                           ("bridge_huge_pose", "l4_inputs_mismatch"),
                                           ("bridge_other_checkout", "l4_inputs_mismatch"),
+                                          ("bridge_extra_mount", "l4_inputs_mismatch"),
+                                          ("container_wrong_types", "l4_inputs_mismatch"),
                                           ("container_truncated", "l4_inputs_mismatch"),
                                           ("vehicle_copy_broken", "input_changed")])
 def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, settings, case, reason):
@@ -994,6 +1001,8 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
         (tmp_path / "b1" / "inputs.json").unlink()
     elif case == "container_truncated":  # Codex C3a round 11 P2: an inspect file cut short
         kw["container"] = "TRUNCATED"
+    elif case == "container_wrong_types":  # Codex C3a round 12 P2: JSON of the wrong shape
+        kw["container"] = [{"Image": "sha256:img", "Config": "bash", "Mounts": 7}]
     elif case.startswith("container_") or case == "no_container":  # Codex C3a round 5 P1: not the runner's bridge
         l4 = _l4_pass(folder, tmp_path / "b1", settings, m)
         over = {"container_other_image": {"Image": "sha256:other"},
@@ -1030,6 +1039,8 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
             "bridge_stray_file": lambda: _stray(_container(tmp_path / "b1", l4), tmp_path / "b1" / "l4_bridge"),
             # Codex C3a round 11 P1: the bridge's code from another checkout
             "bridge_other_checkout": lambda: _remount(_container(tmp_path / "b1", l4), "/workspace", "/other/repo"),
+            # Codex C3a round 12 P1: a mount under /workspace shadowing the bridge's package
+            "bridge_extra_mount": lambda: _extra_mount(_container(tmp_path / "b1", l4)),
         }[case]()
     elif case == "vehicle_copy_broken":  # Codex C3a round 8 P2: a truncated copy is input_changed, not a crash
         kinds = json.loads((tmp_path / "b1" / "inputs.json").read_text())["kinds"]
@@ -1273,6 +1284,11 @@ def test_the_runner_starts_the_l4_bridge_with_the_command_the_report_checks(tmp_
 
     src = (REPO / "deploy/survey/real_survey_build.sh").read_text()
     assert '"$IMAGE_ID" bash -c "$L4SCRIPT"' in src and '--entrypoint ""' in src
+    import re
+
+    block = src[src.index('docker run -d --name "$L4N"'):src.index('bash -c "$L4SCRIPT"')]
+    dests = [m.split(":")[1] for m in re.findall(r'-v "([^"]+)"', block)]
+    assert sorted(dests) == sorted(rsb.L4_MOUNTS)  # the runner mounts exactly what the report checks
     capture = 'L4SCRIPT=$("$@" && printf x) || exit 3; L4SCRIPT=${L4SCRIPT%x}; printf %s "$L4SCRIPT"'
     assert 'L4SCRIPT=$("${TOOL[@]}" l4-script && printf x) || stop 3' in src
     got = subprocess.run(["bash", "-c", capture, "_", sys.executable, str(REPO / "tools/real_survey_build.py"),
