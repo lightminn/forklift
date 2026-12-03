@@ -140,6 +140,7 @@
 - 라이브 취소·STOP·재무장·복구 중 STOP 각각에서 정리 명령을 누가 언제 내는가(Codex 4차 5), 정리 미완료를 재제출·텔레옵·SLAM 해제를 막는 세션 상태로(4차 4), 운반 중 취소는 높이 유지·`recovery_required`(4차 6), 포크 상태별 취소 표, scene 적재 재등록.
 - 라이브의 자세 출처: 기본 런처는 `--use-perception --planning-target perception` 이라 등록 자세가 아니라 깊이 검출 자세를 채택한다(Codex 4차 3) — 그 경로의 받침 증거.
 - 라이브 스모크.
+- **승강 원점 어긋남 검출(별도 PR 항목, 담당 컨베이어-시나리오, 착수 시기는 총괄)**: 사용자 결정(2026-12-03, 콘솔-실차자율 경유)으로 승강 자동 호밍은 남는 위험 — 전류를 먹는 걸림이 바닥 위상·전류 문턱·백오프 풀림을 모두 만족하면 원점이 그만큼 높게 잡힌다(안 A) — 을 받아들이고 운용을 연다. 그 후속 완화로, 바닥에 놓인 팔레트를 집을 때(집는 면 0) 카메라가 잰 포켓 높이와 `lift_m`(L3 의 `lift_reading`)을 대조해 원점 어긋남(대략 한 바퀴 높이 단위)을 검출하면 미션을 멈추고 재호밍을 요구한다. 실차 카메라 입력 경로는 실차-전체-파이프라인과 맞춘다. 대조 허용치는 한 바퀴 높이와 깊이 포켓 높이 오차로 정하고, 이 항목의 계획에서 원자료로 계산한다.
 
 ## 4. 시험 장면
 
@@ -180,6 +181,7 @@
 | A1 코어 | `mission/lift_plan.py`(2.2, 형상·하중 입력) · 코어: 단계 목표(명령·실측), `raise_pick`·높은 `settle`(정지 창·스윕 여유·STOP 유지·SLAM 해제 순서), 시간·한계, 면 기준 판정, 빼기 허가(3D 상자 검사 훅), 높은 면 실패 = 높이 유지·`recovery_required`(2.5), D7 유지, 라이브 높은 면 거부, 미션 소유 상태·이유 단어 등록 · `delivery_verdict(support_z_m, 기울기)` | 단위 시험 먼저, 재생 게이트 29/29, ws1 전체 pytest 1 회 |
 | A2 러너·인식·장면 | 장면 `supports`·`surfaces`·정적 팔레트 z · 러너: 동결 높이 입력(`options.lift_plan`, 기록 dataclass 필드는 `record_omit_default` — 코어는 A1 에서 `getattr(options, "lift_plan", None)` 으로만 읽는다), `raise_pick_wait` 호출(follower 미호출), 코어 훅(`stand_sample`·`tips_outside_face_m`·`surface_evidence`·`insert_sweep_clearance_m`·`fork_pocket_clearance_m`·`pallet_tilt_rad`·`fork_load_state`), 높은 면 종료 경계(`raised_end.hold_command_m` None 이면 시뮬레이션 정지), 계획·조합 거부(Isaac 전), 받침 위 생성, 안착·낙하 검사 면 기준, 원거리 참값 z, 차체–받침 검사, 받침 접촉 기록, 운반 기울기 기록, 하역지 링 · 인식: `fork_fit(lift_m=)`, 가설별 보정 전 기준점 `placement_raw_ref_m`·캡처 3D 자세·`support_state` 를 작업 관측까지 전달(근접 승계 규칙 포함)·`support_mismatch`·`support_unverified`, `pocket_detector(support_z_m=)`(띠 이동만) · 운반 중 포크–팔레트 상대 z · 장면 `conveyor_raised`·`aisle_rack_level` | 단위 시험 먼저(높이별 합성 깊이 검출, 계획 자세 겹침), 재생 게이트, 전체 pytest, Isaac(7 절 1·2) |
 | (2 단계) 라이브·콘솔 | 3.7 — 1 단계 결과 뒤 별도 계획 | — |
+| (2 단계) 승강 원점 어긋남 검출 | 3.7 끝 항목 — 바닥 집기에서 깊이 포켓 높이 ↔ `lift_reading` 대조, 어긋나면 정지·재호밍 요구 | 착수 시기는 총괄 |
 | C 실차 환산 | 호스트 환산(L1 의 `vehicle.yaml lift` 절을 읽음, L1 머지 전 비활성) · `lift_reading` 단일 판정·보고 연속성 · C11 승인 범위 · 실차 높은 면 거부 | **PR C 완료 = 단위 시험·전체 pytest** — L1 계약 벡터(모두 `homed=0` → 원점 거부)에 더해 **호밍된 합성 `state, prev` 쌍**으로 정상 환산, 15 ms 경계(유효), 20 ms 단절(창 취소), `lift_zero_frames` 차, 보정 증거 없음·불일치를 검증(Codex 11차 2). v5 S10-A 통합 HIL 은 L2·L3 뒤 별도 완료 조건(5 절), 옛 보드 회귀는 고정 짝 |
 | D 결과 문서 | `docs/validation/`, 덱 문구·영상 후보 | — |
 
