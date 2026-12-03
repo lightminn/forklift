@@ -552,8 +552,35 @@ def test_records_sync_never_climbs_out_of_a_mount_root(cfg, monkeypatch, tmp_pat
         return real(path)
 
     monkeypatch.setattr(rc, "_fsync_path", fsync)
-    monkeypatch.setattr(rc, "_is_mount", lambda path: Path(path) == cfg.records)
+    monkeypatch.setattr(rc, "_is_mount", lambda path, points=None: Path(path) == cfg.records)
     _camera_mount(cfg_new)
     assert cfg.records / "a" in synced and cfg.records in synced
     assert tmp_path not in synced
+
+
+def test_mount_points_come_from_mountinfo_with_escapes():
+    """Codex 5a round 7 P2: the kernel's mount table, octal escapes undone (a space is \\040)."""
+    text = ("22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n"
+            "61 22 259:2 /home/u/sess /vault/my\\040session rw,relatime - ext4 /dev/nvme0n1p2 rw\n")
+    assert rc._parse_mountinfo(text) == {"/", "/vault/my session"}
+
+
+def test_a_bind_mount_inside_the_same_filesystem_ends_the_walk(cfg, monkeypatch, tmp_path):
+    """Codex 5a round 7 P2: os.path.ismount() misses a bind mount of a folder from the same filesystem (same device
+    number); the mount table names it, and the walk ends there."""
+    (cfg.records / "a").mkdir(parents=True)
+    cfg_new = cfg._replace(records=cfg.records / "a" / "b")
+    synced = []
+    real = rc._fsync_path
+
+    def fsync(path):
+        if Path(path) == tmp_path:
+            raise PermissionError(13, "Permission denied")
+        synced.append(Path(path))
+        return real(path)
+
+    monkeypatch.setattr(rc, "_fsync_path", fsync)
+    monkeypatch.setattr(rc, "_mount_points", lambda: {str(cfg.records)})
+    _camera_mount(cfg_new)
+    assert cfg.records in synced and tmp_path not in synced
 

@@ -29,6 +29,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import time
@@ -137,8 +138,28 @@ def _owned(path: Path) -> bool:
     return os.stat(path).st_uid == os.getuid()
 
 
-def _is_mount(path: Path) -> bool:
-    return os.path.ismount(path)
+def _parse_mountinfo(text: str) -> set:
+    """The mount points in a ``/proc/<pid>/mountinfo`` text (field 5), octal escapes (``\\040``) undone."""
+    out = set()
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) > 4:
+            out.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4]))
+    return out
+
+
+def _mount_points() -> set:
+    try:
+        return _parse_mountinfo(Path("/proc/self/mountinfo").read_text())
+    except OSError:
+        return set()
+
+
+def _is_mount(path: Path, points: set | None = None) -> bool:
+    """A mount root: in the kernel's mount table (which names a bind mount of a folder from the same filesystem,
+    where ``os.path.ismount`` sees the same device and says no -- Codex 5a round 7 P2), or by ``os.path.ismount``
+    where the table cannot be read."""
+    return str(path) in (_mount_points() if points is None else points) or os.path.ismount(path)
 
 
 def _make_synced(folder: Path) -> None:
@@ -157,8 +178,9 @@ def _make_synced(folder: Path) -> None:
         made.add(d)
         d = d.parent
     folder.mkdir(parents=True, exist_ok=True)
+    points = _mount_points()
     for d in (folder, *folder.parents):
-        if d.parent == d or _is_mount(d) or (d != folder and d not in made and not _owned(d)):
+        if d.parent == d or _is_mount(d, points) or (d != folder and d not in made and not _owned(d)):
             break
         try:
             _fsync_path(d.parent)
