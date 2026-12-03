@@ -29,6 +29,7 @@ from forklift_core.perception import bundled_decision as bd
 
 D5_STILL_M = 0.01  # real_loop's still tolerances (the projection drift allowed, design 4.3-2)
 D5_STILL_RAD = math.radians(0.5)
+MAX_MATCH = 6  # stored candidates matched by trying every assignment
 B_STATUSES = ("candidate", "several")
 
 
@@ -100,6 +101,7 @@ class Frozen:
     handoff: Handoff | None = None
     deck_depth_m: float | None = None  # the pallet centre's projected drift (4.3-2); None = the spec's
     start_ref_odom: tuple | None = None  # the mission's start reference in odom (B: the observe tape; C: the handover)
+    #                                       -- required: a missing one would skip its drift check (Codex round 3 P2-2)
 
     def __post_init__(self):
         # frozen means frozen: a later change to the caller's decision dict must not reach a queued job (Codex P3)
@@ -108,6 +110,9 @@ class Frozen:
         if depth is None or not float(depth) > 0:
             raise ValueError("deck_depth_m: the spec's deck depth is needed for the pallet centre's drift check")
         object.__setattr__(self, "deck_depth_m", float(depth))
+        if self.start_ref_odom is None or len(tuple(self.start_ref_odom)) != 3:
+            raise ValueError("start_ref_odom: the mission's start reference (x, y, yaw in odom) is required")
+        object.__setattr__(self, "start_ref_odom", tuple(float(v) for v in self.start_ref_odom))
 
 
 @dataclass(frozen=True)
@@ -191,13 +196,12 @@ def same_conclusion(res: Result, dec: bd.BDecision, correction) -> bool:
     landing on one new cluster while another appears, is a change the operator must see (Codex 10a rounds 1-2)."""
     if dec.status != res.status or len(dec.clusters) != len(res.candidates):
         return False
-    free = list(dec.clusters)
-    for c in res.candidates:
-        hit = next((k for k, cl in enumerate(free) if _near(c.face_odom, cl, correction)), None)
-        if hit is None:
-            return False
-        free.pop(hit)
-    return True
+    n = len(res.candidates)
+    if n > MAX_MATCH:
+        return False  # never more than a handful on screen; refuse rather than guess
+    near = [[_near(c.face_odom, cl, correction) for cl in dec.clusters] for c in res.candidates]
+    # any one-to-one assignment, not the first greedy one (Codex 10a round 3 P2-1)
+    return any(all(near[i][j] for i, j in enumerate(perm)) for perm in itertools.permutations(range(n)))
 
 
 def recheck(cand: Candidate, res: Result, correction) -> str | None:
@@ -222,9 +226,7 @@ def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correcti
     # the faces, the pallet centres they register as, the base and the rear-axle start reference (4.3-2)
     points = [c.face_odom for c in res.candidates]
     points += [bd.pallet_centre(c.face_odom, fz.deck_depth_m) for c in res.candidates]
-    points += [base_pose(fz.odom_rear, fz.rear_offset_m), tuple(fz.odom_rear)]
-    if fz.start_ref_odom is not None:
-        points.append(tuple(fz.start_ref_odom))
+    points += [base_pose(fz.odom_rear, fz.rear_offset_m), tuple(fz.odom_rear), fz.start_ref_odom]
     pos, yaw = projection_drift(points, fz.correction, correction)
     if pos > D5_STILL_M + 1e-12 or yaw > D5_STILL_RAD + 1e-12:
         return "correction_moved"

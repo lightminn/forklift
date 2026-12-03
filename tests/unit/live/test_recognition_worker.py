@@ -29,7 +29,8 @@ def _frozen(stage="B", *, odom_rear=(2.0, 1.0, 0.0), corr=(0.0, 0.0, 0.0), rng=N
     return rw.Frozen(stage=stage, pallet_id="P1", stop_id=SID, frames=tuple(range(frames)), t_first_ns=10,
                      t_last_ns=20, token=("cam", 5), odom_rear=odom_rear, rear_offset_m=REAR_OFFSET, correction=corr,
                      reloc_key=(1, 0), mount_record="m1", spec=None, spec_hash="sh", config_hash="ch",
-                     range_map=rng, range_revision=4, decision=DEC, params=None, handoff=handoff, deck_depth_m=0.30)
+                     range_map=rng, range_revision=4, decision=DEC, params=None, handoff=handoff, deck_depth_m=0.30,
+                     start_ref_odom=odom_rear)
 
 
 def _reads(*entries_per_frame):
@@ -238,3 +239,24 @@ def test_the_start_reference_is_in_the_drift_check():
     assert rw.commit_check(res, **ok) is None
     far = rw.Frozen(**{**fz.__dict__, "start_ref_odom": (1.30, 0.0, 0.0)})  # 1.30 m out: 10.2 mm
     assert rw.commit_check(rw.Result(**{**res.__dict__, "frozen": far}), **ok) == "correction_moved"
+
+
+# --- Codex 10a round 3 ----------------------------------------------------------------------------------------------
+def test_the_match_finds_an_assignment_the_greedy_one_misses():
+    # A is near both new clusters (0 and 8.5 mm), B only near cluster 1 (4 mm; 12.5 mm from 2): greedy A->1 leaves B
+    # unmatched, A->2 and B->1 is the assignment (Codex 10a round 3 P2-1)
+    fz = _frozen()
+    cand = rw.compute(fz, read=_reads([_e(1.75)], [_e(1.75)], [_e(1.75)])).candidates[0]
+    x = cand.face_odom[0]
+    dec = bd.BDecision("several", (bd.Cluster(x, 1.0, 0.0, 3, True), bd.Cluster(x, 1.0085, 0.0, 3, True)))
+    a = rw.Candidate(**{**cand.__dict__, "face_odom": (x, 1.0, 0.0)})
+    b = rw.Candidate(**{**cand.__dict__, "face_odom": (x, 0.996, 0.0)})
+    assert rw.same_conclusion(rw.Result(fz, "several", (a, b), ()), dec, (0.0, 0.0, 0.0))
+    far = rw.Candidate(**{**cand.__dict__, "face_odom": (x, 0.9895, 0.0)})  # 10.5 mm from cluster 1, B too
+    assert not rw.same_conclusion(rw.Result(fz, "several", (far, b), ()), dec, (0.0, 0.0, 0.0))
+
+
+def test_a_missing_start_reference_is_refused():
+    fz = _frozen()
+    with pytest.raises(ValueError):
+        rw.Frozen(**{**fz.__dict__, "start_ref_odom": None})
