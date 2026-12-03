@@ -773,7 +773,7 @@ def test_a_drive_that_cannot_copy_its_records_refuses_before_connecting(tmp_path
 LAYOUT = REPO / "config" / "real" / "site" / "example_site_layout.yaml"
 
 
-def _report_parts(tmp_path, settings, *, graph_end=None, drop_ok=False):
+def _report_parts(tmp_path, settings, *, graph_end=None, drop_ok=False, lidar=None):
     """A finished build's parts: the final report (with an ``end`` node at ``graph_end``, rear axle, when given), its
     fit, its site check, and the build's input copies (``copy_inputs`` of the operating settings)."""
     folder, fit = _fitted(tmp_path, settings, (0.0, 0.0, 0.0))
@@ -785,7 +785,7 @@ def _report_parts(tmp_path, settings, *, graph_end=None, drop_ok=False):
     rc, _check = _site_check(tmp_path, folder, final, fit)
     assert rc == 0
     (tmp_path / "b1").mkdir()
-    rsb.copy_inputs(tmp_path / "b1", vehicle=VEHICLE, lidar=REPO / "config" / "real" / "lidar.yaml", layer=rsb.LAYER,
+    rsb.copy_inputs(tmp_path / "b1", vehicle=VEHICLE, lidar=lidar or LIDAR, layer=rsb.LAYER,
                     slam_params=rsb.SLAM_PARAMS, site_layout=LAYOUT)
     if drop_ok:
         (folder / "survey.jsonl.ok").unlink()
@@ -808,17 +808,36 @@ def _l4_pass(folder, build, settings, map_id, image="sha256:img", **over):
              "image": image, "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw],
              "lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
              "calibration_id": settings.calibration_id, "bundle": str((build.parent / "bundle").resolve()),
-             "bridge_token": "t" * 32}
+             "bridge_token": "t" * 32, "socket": str((build / "l4_sock" / "slam.sock").resolve())}
     return {**block, **over}
 
 
-def _container(build, l4, **over):
-    """TEST ONLY: the ``docker inspect`` record of the L4 bridge container the runner started."""
+def bridge_params(params: Path, out: Path, k: int = 1, edit=None) -> Path:
+    """TEST ONLY: the ``params_<k>.yaml`` a real bridge writes from its mapping parameters (instance_params)."""
+    import yaml
+    from slam_localization_params import localization_params
+
+    mapping = yaml.safe_load(params.read_text())
+    p = dict(localization_params(mapping, "/bundle/map", [0.0, 0.0, 0.0])["slam_toolbox"]["ros__parameters"])
+    p.update(scan_topic=f"/slam_{k}/scan", map_name=f"/slam_{k}/map", transform_publish_period=0.0, use_sim_time=True)
+    if edit:
+        p.update(edit)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"params_{k}.yaml").write_text(yaml.safe_dump({"/**": {"ros__parameters": p}}))
+    return out
+
+
+def _container(build, l4, *, params_edit=None, **over):
+    """TEST ONLY: the ``docker inspect`` record of the L4 bridge container the runner started, and its output folder
+    with the instance parameters the bridge wrote."""
     kinds = json.loads((build / "inputs.json").read_text())["kinds"]
+    params = (build / "inputs" / kinds["slam_params"]).resolve()
+    out = bridge_params(params, build / "l4_bridge", edit=params_edit)
     c = {"Image": "sha256:img", "Config": {"Labels": {"forklift.l4_token": l4.get("bridge_token")}},
-         "Mounts": [{"Destination": "/params/slam.yaml", "Source": str((build / "inputs" / kinds["slam_params"])
-                                                                        .resolve())},
-                    {"Destination": "/bundle", "Source": l4.get("bundle")}]}
+         "Mounts": [{"Destination": "/params/slam.yaml", "Source": str(params)},
+                    {"Destination": "/bundle", "Source": l4.get("bundle")},
+                    {"Destination": "/run/slam", "Source": str(Path(l4.get("socket") or "/none/s").parent)},
+                    {"Destination": "/out", "Source": str(out.resolve())}]}
     return [{**c, **over}]
 
 
@@ -866,8 +885,8 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
     assert rep["raw"][0]["sha256"] == hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest()
     assert rep["site_check"]["points"] == 3 and rep["site_check"]["map_id"] == final["map_id"]
     assert rep["site_check"]["position_max_m"] >= rep["site_check"]["loo"]["position_max_m"]
-    assert rep["inputs"]["files"]["config/real/lidar.yaml"] == hashlib.sha256(
-        (REPO / "config/real/lidar.yaml").read_bytes()).hexdigest() and rep["inputs"]["bridge_image"] == "sha256:img"
+    assert rep["inputs"]["files"][LIDAR.relative_to(REPO).as_posix()] == hashlib.sha256(
+        LIDAR.read_bytes()).hexdigest() and rep["inputs"]["bridge_image"] == "sha256:img"
     assert rep["inputs"]["changed"] == [] and len(rep["inputs"]["files"]) == 6
     assert rep["fit"]["sha256"] == hashlib.sha256(fit.read_bytes()).hexdigest()
     assert reg.site_verdicts(rep, final["map_id"]) == []
@@ -891,13 +910,17 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("container_other_params", "l4_inputs_mismatch"),
                                           ("container_other_token", "l4_inputs_mismatch"),
                                           ("no_container", "l4_inputs_mismatch"),
-                                          ("report_other_layout", "site_layout_changed")])
+                                          ("report_other_layout", "site_layout_changed"),
+                                          ("bridge_other_params", "l4_inputs_mismatch"),
+                                          ("bridge_other_socket", "l4_inputs_mismatch"),
+                                          ("copies_other_lidar", "settings_not_the_copies")])
 def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, settings, case, reason):
     """Before C3c the erase check has not run: no report is registrable (plan 2.7). An L4 that could not judge, a check
     of another map, a copy whose operating original changed during the build: not ok, each by name."""
     import slam_bundle_registry as reg
 
-    folder, fit, final = _report_parts(tmp_path, settings)
+    folder, fit, final = _report_parts(tmp_path, settings, lidar=(REPO / "config/real/lidar.yaml"
+                                                                  if case == "copies_other_lidar" else None))
     m = final["map_id"]
     kw = {}
     if case == "erase_not_run":
@@ -911,9 +934,9 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
                "lidar": "lidar_sha256"}[case[len("l4_other_"):]]
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, **{key: "0" * 64})
     elif case == "input_changed":
-        (tmp_path / "b1" / "inputs" / "config" / "real" / "lidar.yaml").write_text("edited: true\n")
+        (tmp_path / "b1" / "inputs" / LIDAR.relative_to(REPO)).write_text("edited: true\n")
     elif case == "copy_gone":
-        (tmp_path / "b1" / "inputs" / "config" / "real" / "lidar.yaml").unlink()
+        (tmp_path / "b1" / "inputs" / LIDAR.relative_to(REPO)).unlink()
     elif case == "copy_added":
         (tmp_path / "b1" / "inputs" / "config" / "real" / "extra.yaml").write_text("x: 1\n")
     elif case == "no_list":
@@ -928,6 +951,13 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
                 "container_other_token": {"Config": {"Labels": {"forklift.l4_token": "u" * 32}}},
                 "no_container": None}[case]
         kw["container"] = {} if over is None else _container(tmp_path / "b1", l4, **over)
+    elif case == "bridge_other_params":  # Codex C3a round 6 P1: the answering bridge read other mapping parameters
+        kw["container"] = _container(tmp_path / "b1", _l4_pass(folder, tmp_path / "b1", settings, m),
+                                     params_edit={"minimum_travel_distance": 9.0})
+    elif case == "bridge_other_socket":  # Codex C3a round 6 P1: L4 talked to a socket outside this container
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, socket=str(tmp_path / "elsewhere" / "slam.sock"))
+        l4c = _l4_pass(folder, tmp_path / "b1", settings, m)
+        kw["container"] = _container(tmp_path / "b1", l4c)
     elif case == "report_other_layout":  # Codex C3a round 5 P2: the layout parsed must be the one the build copied
         other = tmp_path / "other_layout.yaml"
         other.write_text(LAYOUT.read_text() + "\n")
@@ -943,7 +973,7 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
         assert rep["erase"] == {"verdict": "not_run", "map_id": None}
         assert "erase_not_passed" in reg.site_verdicts(rep, m)
     if case in ("input_changed", "copy_gone"):
-        assert rep["inputs"]["changed"] == ["config/real/lidar.yaml"]
+        assert rep["inputs"]["changed"] == [LIDAR.relative_to(REPO).as_posix()]
     if case == "copy_added":
         assert rep["inputs"]["changed"] == ["config/real/extra.yaml"]
     if case == "no_list":
@@ -1013,7 +1043,7 @@ mkdir -p "$BUILD/final"
 cp "$FAKE_SRC/final.json" "$BUILD/final/build_report.json"
 cp "$FAKE_SRC/fit.json" "$BUILD/fit.json"
 cp "$FAKE_SRC/check.json" "$BUILD/site_check.json"
-[ -n "${FAKE_L4:-}" ] && "$VENV_PY" "$FAKE_SRC/l4.py" "$BUILD" "$SURVEY" "$FINAL" > "$BUILD/l4.json"
+[ -n "${FAKE_L4:-}" ] && "$VENV_PY" "$FAKE_SRC/l4.py" "$BUILD" "$SURVEY" "$FINAL" "$FAKE_SRC/l4_bridge" > "$BUILD/l4.json"
 printf 'sha256:fake\\n' > "$BUILD/image_id"
 exit 0
 """
@@ -1038,12 +1068,18 @@ def _all(tmp_path, folder, fit, final, *, l4=True, rc=None):
         "'record_sha256': h(survey / 'survey.jsonl'), 'layer_sha256': h(build / 'inputs' / k['layer']), "
         "'slam_params_sha256': h(build / 'inputs' / k['slam_params']), 'image': 'sha256:fake', "
         "'bundle': str(Path(sys.argv[3]).resolve()), 'bridge_token': 'tok', "
+        "'socket': str((build / 'l4_sock' / 'slam.sock').resolve()), "
         f"'laser_xyz_yaw': {[float(v) for v in st.laser_xyz_yaw]!r}, 'lidar_sha256': {st.lidar_sha256!r}, "
         f"'chassis_sha256': {st.chassis_sha256!r}, 'calibration_id': {st.calibration_id!r}}}))\n"
         "(build / 'l4_container.json').write_text(json.dumps([{'Image': 'sha256:fake', "
         "'Config': {'Labels': {'forklift.l4_token': 'tok'}}, 'Mounts': ["
         "{'Destination': '/params/slam.yaml', 'Source': str((build / 'inputs' / k['slam_params']).resolve())}, "
-        "{'Destination': '/bundle', 'Source': str(Path(sys.argv[3]).resolve())}]}]))\n")
+        "{'Destination': '/bundle', 'Source': str(Path(sys.argv[3]).resolve())}, "
+        "{'Destination': '/run/slam', 'Source': str((build / 'l4_sock').resolve())}, "
+        "{'Destination': '/out', 'Source': str((build / 'l4_bridge').resolve())}]}]))\n"
+        "import shutil\n(build / 'l4_bridge').mkdir(exist_ok=True)\n"
+        "shutil.copyfile(Path(sys.argv[4]) / 'params_1.yaml', build / 'l4_bridge' / 'params_1.yaml')\n")
+    bridge_params(rsb.SLAM_PARAMS, src / "l4_bridge")  # what a bridge on the build's copy (same bytes) writes
     env = {"FAKE_SRC": str(src), "VENV_PY": sys.executable, **({"FAKE_L4": "1"} if l4 else {}),
            **({"FAKE_RC": str(rc)} if rc is not None else {})}
     return rsb.build_all(folder, site_layout=LAYOUT, vehicle=VEHICLE, lidar=LIDAR, runner=runner, env=env)
@@ -1120,3 +1156,14 @@ def test_all_reports_a_build_folder_it_cannot_make_with_its_line(tmp_path, setti
     monkeypatch.setattr(rsb, "reserve_build", refuse)
     rc, line = rsb.build_all(folder, site_layout=LAYOUT, vehicle=VEHICLE, lidar=LIDAR)
     assert rc == 3 and line["reason"].startswith("environment: cannot reserve a build") and line["build"] is None
+
+
+def test_the_instance_keys_are_the_bridge_s():
+    """The keys the report leaves out of the bridge's parameter check are the ones real_slam_bridge.instance_params
+    puts over the mapping parameters (read from its source: the module needs ROS)."""
+    import ast
+
+    src = (REPO / "ros2/src/forklift_ros/forklift_ros/real_slam_bridge.py").read_text()
+    fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "instance_params")
+    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "update"]
+    assert len(calls) == 1 and tuple(k.arg for k in calls[0].keywords) == rsb.INSTANCE_KEYS

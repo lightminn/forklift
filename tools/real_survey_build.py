@@ -672,7 +672,36 @@ def _container_bound(l4: dict, container, inputs: dict) -> bool:
     params = None if base is None or kinds.get("slam_params") is None else str(Path(base) / kinds["slam_params"])
     return (labels.get(L4_TOKEN_LABEL) == l4["bridge_token"] and container.get("Image") == inputs.get("bridge_image")
             and params is not None and mounts.get("/params/slam.yaml") == params
-            and l4.get("bundle") is not None and mounts.get("/bundle") == str(Path(l4["bundle"]).resolve()))
+            and l4.get("bundle") is not None and mounts.get("/bundle") == str(Path(l4["bundle"]).resolve())
+            and l4.get("socket") is not None and mounts.get("/run/slam") == str(Path(l4["socket"]).parent)
+            and _bridge_read(mounts.get("/out"), Path(params)))
+
+
+# the keys real_slam_bridge.instance_params puts over the mapping parameters for its own instance
+INSTANCE_KEYS = ("scan_topic", "map_name", "transform_publish_period", "use_sim_time")
+
+
+def _bridge_read(out_dir, params_copy: Path) -> bool:
+    """Codex C3a round 6 P1: what the answering bridge read. The bridge writes each instance's parameters to its
+    output folder (``params_<k>.yaml``: the mapping parameters it was given, under its graph and start pose); each
+    must be the build's SLAM parameter copy as the localization keys put it, apart from the instance's own keys."""
+    from slam_localization_params import localization_params
+
+    if out_dir is None:
+        return False
+    files = sorted(Path(out_dir).glob("params_*.yaml"))
+    try:
+        mapping = yaml.safe_load(params_copy.read_text())
+        for f in files:
+            got = yaml.safe_load(f.read_text())["/**"]["ros__parameters"]
+            want = localization_params(mapping, got["map_file_name"], got["map_start_pose"])
+            want = want["slam_toolbox"]["ros__parameters"]
+            if {k: v for k, v in got.items() if k not in INSTANCE_KEYS} != \
+                    {k: v for k, v in want.items() if k not in INSTANCE_KEYS}:
+                return False
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
+        return False
+    return bool(files)
 
 
 def _l4_bound(l4: dict, *, record_sha: str, inputs: dict, settings: Settings) -> bool:
@@ -710,6 +739,10 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
         reasons.append("records_changed")
     if not (settings_view(settings) == final.get("settings") == fit.get("settings")):
         reasons.append("settings_changed")
+    files, kinds = inputs.get("files") or {}, inputs.get("kinds") or {}
+    if (files.get(kinds.get("lidar")) != settings.lidar_sha256
+            or files.get(kinds.get("urdf")) != settings.chassis_sha256):
+        reasons.append("settings_not_the_copies")  # Codex C3a round 6 P2: judged on other settings than kept
     changed = list(inputs.get("changed") or [])
     if changed:
         reasons.append("input_changed")
@@ -807,6 +840,7 @@ def _l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, set
     rec = load_site_record(site_record)
     lcfg = real_layer_cfg(yaml.safe_load(Path(layer).read_text()), settings.lidar_cfg)
     extra = {"map_id": manifest.get("map_id"), "bundle": str(Path(bundle).resolve()), "record_sha256": _sha(record),
+             "socket": None if socket_path is None else str(Path(socket_path).resolve()),
              "lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
              "calibration_id": settings.calibration_id,
              "layer_sha256": _sha(layer), "slam_params_sha256": None if slam_params is None else _sha(slam_params),
@@ -961,7 +995,7 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
 
 
 INPUT_REASONS = ("input_changed", "records_changed", "settings_changed", "site_record_changed",
-                 "site_layout_changed")
+                 "site_layout_changed", "settings_not_the_copies")
 
 
 def report_exit(report: dict) -> int:
