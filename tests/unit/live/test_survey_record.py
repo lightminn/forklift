@@ -293,3 +293,20 @@ def test_a_supplement_socket_that_cannot_be_bound_does_not_use_the_supplement(tm
                                             scan_socket=tmp_path / "sup.sock")
     sup.close(9)
     assert sup.path.name == "survey_sup1.jsonl" and not (tmp_path / "sup.sock").exists()
+
+
+def test_a_failed_folder_sync_after_the_ok_takes_the_ok_back(tmp_path, site, monkeypatch):
+    real = sv._fsync_dir
+    calls = []
+
+    def fsync_dir(path):
+        calls.append(path)
+        if len(calls) == 2:  # the sync after the .ok's rename
+            raise OSError("disk")
+        return real(path)
+
+    monkeypatch.setattr(sv, "_fsync_dir", fsync_dir)
+    rec = _open(tmp_path, site)
+    view = _finish(rec)
+    assert view["record"]["complete"] is False and view["record"]["dir_fsync"] is False
+    assert not (rec.folder / "survey.jsonl.ok").exists() and sv.survey_complete(rec.path) is None

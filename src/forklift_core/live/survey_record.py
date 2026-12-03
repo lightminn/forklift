@@ -324,6 +324,12 @@ class SurveyRecorder:
                 _write_ok(self.path)  # published only after the record (and its folder entry) reached the disk
                 _fsync_dir(self.folder)
         except OSError:
+            if complete:  # a marker whose folder entry may not be on the disk is taken back (Codex plan round 15)
+                Path(str(self.path) + ".ok").unlink(missing_ok=True)
+                try:
+                    _fsync_dir(self.folder)
+                except OSError:
+                    pass
             complete = False
             self.close_result = {**self.close_result, "dir_fsync": False}
         self.close_result = {**self.close_result, "complete": complete}
