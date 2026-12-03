@@ -272,6 +272,28 @@ def test_sections_beyond_the_one_closing_the_reach_do_not_count():
     assert lat["clearance_per_side_m"] == pytest.approx(0.0375)
 
 
+def test_a_measured_section_near_the_back_is_not_skipped_for_the_one_before_it():
+    # the reach unknown (the back, 0.30): the 28 cm section stands for the back only when it is the last one; a
+    # narrower 29 cm section measured after it counts (Codex P8a r4 P3)
+    m = measured()
+    m["pocket_sections"]["value"]["face_42"].append(
+        {"depth_cm": 29.0, "left_cm": [2.3, 16.7], "right_cm": [-15.0, -2.3], "ceiling_cm": 5.0})
+    out = B.build(m, blades=SECTIONS_BLADES)
+    assert out["lateral"]["clearance_per_side_m"] == pytest.approx(0.0275)  # right blade -0.1225 vs -0.15 at 29 cm
+    assert out["vertical"]["ceiling_m"] == pytest.approx(0.05)
+
+
+def test_the_30_face_takes_one_or_three_setbacks():
+    m = measured()
+    m["face_30"]["leg_setback_cm"] = {"value": [1.0, 1.2, 0.9], "source": "caliper"}
+    assert B.validate(m)["face_30"]["leg_setback_cm"]["value"] == [1.0, 1.2, 0.9]
+    m["face_30"]["leg_setback_cm"] = {"value": [1.0], "source": "caliper"}
+    assert B.validate(m)["face_30"]["leg_setback_cm"]["value"] == [1.0]
+    m["face_30"]["leg_setback_cm"] = {"value": [1.0, 1.2], "source": "caliper"}
+    with pytest.raises(ValueError, match="1 or 3"):
+        B.validate(m)
+
+
 def test_sections_too_far_apart_leave_the_clearance_unknown():
     # what lies between two sections is taken as straight; more than 10 cm apart is not measured (Codex plan r12 5)
     m = measured()

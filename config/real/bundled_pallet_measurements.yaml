@@ -14,7 +14,7 @@ face_30:
   leg_width_bottom_cm: {value: 3.0, source: "measured 2026-10-16 tape"}
   leg_width_mid_cm: {value: null, source: null}
   leg_spacing_cm: {value: 12.0, source: "measured 2026-10-16 tape"}
-  leg_setback_cm: {value: null, source: null}       # item 1: [centre]
+  leg_setback_cm: {value: null, source: null}       # item 1: [centre] or [centre, left end, right end]
 entry_height_cm: {value: null, source: null}        # item 2: floor to deck underside, middle of a 42-face opening
 overall_height_cm: {value: null, source: null}      # item 3: floor to deck top
 deck_thickness_cm: {value: null, source: null}      # item 4: at the front edge

@@ -78,7 +78,7 @@ SECTION_KEYS = {"depth_cm", "left_cm", "right_cm"}
 # bottom_deck_evidence: the row profile's bin (BottomDeckParams.bin_m) and the run a row needs (_row_runs, 3 bins)
 STRUCTURE_BIN_M = 0.01
 STRUCTURE_MIN_ROW_BINS = 3
-SETBACK_COUNT = {"face_42": 3, "face_30": 1}
+SETBACK_COUNT = {"face_42": (3,), "face_30": (1, 3)}  # [centre, left end, right end]; the 30 face may give [centre]
 ERROR_KEYS = ("slam_lateral_m", "tracking_lateral_m", "heading_deg")  # the lateral budget's terms
 STOP_KEY = "stop_m"  # the stop error along the insertion (row 12b)
 ALONG_KEYS = (STOP_KEY, "slam_along_m")  # the errors along the insertion, the placement's own apart
@@ -104,9 +104,9 @@ def _positive(name: str, value) -> float:
     return float(value)
 
 
-def _item(name: str, item, *, numbers: int | None = None) -> dict:
-    """Validate one ``{value, source}`` item. ``numbers``: None = one positive number, n = a list of n of them,
-    0 = any value (kept as given)."""
+def _item(name: str, item, *, numbers: int | tuple | None = None) -> dict:
+    """Validate one ``{value, source}`` item. ``numbers``: None = one positive number, n = a list of n of them (a
+    tuple: any of those lengths), 0 = any value (kept as given)."""
     if not isinstance(item, dict) or set(item) != {"value", "source"}:
         raise ValueError(f"{name}: expected {{value, source}}, got {item!r}")
     value, source = item["value"], item["source"]
@@ -116,9 +116,10 @@ def _item(name: str, item, *, numbers: int | None = None) -> dict:
         raise ValueError(f"{name}: a measured value needs a source")
     if numbers is None:
         value = _positive(name, value)
-    elif numbers > 0:
-        if not isinstance(value, list) or len(value) != numbers:
-            raise ValueError(f"{name}: expected a list of {numbers} numbers, got {value!r}")
+    elif numbers != 0:
+        lengths = numbers if isinstance(numbers, tuple) else (numbers,)
+        if not isinstance(value, list) or len(value) not in lengths:
+            raise ValueError(f"{name}: expected a list of {' or '.join(map(str, lengths))} numbers, got {value!r}")
         value = [_positive(name, v) for v in value]
     return {"value": value, "source": source}
 
@@ -286,10 +287,9 @@ def _span(sections, reach: float, depth_m: float) -> list:
     span = []
     for sec in sorted(sections, key=lambda x: x["depth_cm"]):
         span.append(sec)
-        d = sec["depth_cm"] / 100.0
-        if d >= reach - 1e-9 or d >= depth_m - SECTION_BACK_M - 1e-9:
+        if sec["depth_cm"] / 100.0 >= reach - 1e-9:
             break
-    return span
+    return span  # none at or past the reach: all of them (the last stands for the back if close enough to it)
 
 
 def _lateral(face: dict, sections, blades, reach: float, depth_m: float) -> dict:
