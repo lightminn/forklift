@@ -65,6 +65,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import slam_survey_bundle as ssb  # noqa: E402
 
 from forklift_core.live import survey_site  # noqa: E402
+from forklift_core.localization.start_reloc import base_from_rear  # noqa: E402
 
 FORCED = ("start", "end")  # with every mark_<k>
 SUPPLEMENT = "survey_sup1.jsonl"
@@ -658,7 +659,13 @@ def _snapshot(paths) -> list:
 L4_TOKEN_LABEL = "forklift.l4_token"
 
 
-def _container_bound(l4: dict, container, inputs: dict) -> bool:
+# the bridge arguments the runner gives (deploy/survey/real_survey_build.sh): each path is one of the mounts checked
+L4_BRIDGE_ARGS = ("socket_path:=/run/slam/slam.sock", "localization_bundle:=/bundle",
+                  "mapping_params:=/params/slam.yaml", "output_dir:=/out")
+L4_GRAPH = "/bundle/map"  # slam_map.MapBundle.graph_prefix of the bundle mounted at /bundle
+
+
+def _container_bound(l4: dict, container, inputs: dict, start_pose) -> bool:
     """The L4 pass came from the bridge container the build's runner started (Codex C3a round 5 P1: the client cannot
     see what the bridge read): ``container`` is that container's ``docker inspect`` record, its label the token the
     l4 command was given, its image the build's, its SLAM parameters the build's copy and its bundle the one L4 read."""
@@ -669,39 +676,60 @@ def _container_bound(l4: dict, container, inputs: dict) -> bool:
     labels = (container.get("Config") or {}).get("Labels") or {}
     mounts = {m.get("Destination"): m.get("Source") for m in container.get("Mounts") or [] if isinstance(m, dict)}
     kinds, base = inputs.get("kinds") or {}, inputs.get("dir")
-    params = None if base is None or kinds.get("slam_params") is None else str(Path(base) / kinds["slam_params"])
+    if base is None or kinds.get("slam_params") is None:
+        return False
+    params, build = str(Path(base) / kinds["slam_params"]), Path(base).parent
+    cmd = " ".join(str(c) for c in (container.get("Config") or {}).get("Cmd") or [])
+    # round 7 P1: the socket and output folders are this build's own (made by the runner with mkdir), the bridge was
+    # started on the mounted paths, and its instance files are read against values computed here
     return (labels.get(L4_TOKEN_LABEL) == l4["bridge_token"] and container.get("Image") == inputs.get("bridge_image")
-            and params is not None and mounts.get("/params/slam.yaml") == params
+            and mounts.get("/params/slam.yaml") == params
             and l4.get("bundle") is not None and mounts.get("/bundle") == str(Path(l4["bundle"]).resolve())
-            and l4.get("socket") is not None and mounts.get("/run/slam") == str(Path(l4["socket"]).parent)
-            and _bridge_read(mounts.get("/out"), Path(params)))
+            and l4.get("socket") == str(build / "l4_sock" / "slam.sock")
+            and mounts.get("/run/slam") == str(build / "l4_sock") and mounts.get("/out") == str(build / "l4_bridge")
+            and all(a in cmd for a in L4_BRIDGE_ARGS)
+            and _bridge_read(build / "l4_bridge", Path(params), start_pose))
 
 
 # the keys real_slam_bridge.instance_params puts over the mapping parameters for its own instance
 INSTANCE_KEYS = ("scan_topic", "map_name", "transform_publish_period", "use_sim_time")
 
 
-def _bridge_read(out_dir, params_copy: Path) -> bool:
-    """Codex C3a round 6 P1: what the answering bridge read. The bridge writes each instance's parameters to its
+def _bridge_read(out_dir: Path, params_copy: Path, start_pose) -> bool:
+    """Codex C3a rounds 6-7 P1: what the answering bridge read. The bridge writes each instance's parameters to its
     output folder (``params_<k>.yaml``: the mapping parameters it was given, under its graph and start pose); each
-    must be the build's SLAM parameter copy as the localization keys put it, apart from the instance's own keys."""
+    must be the build's SLAM parameter copy as the localization keys put it on the graph at ``/bundle/map``, apart
+    from the instance's own keys, and the first instance's start pose must be L4's start (computed here, not read
+    from the file)."""
     from slam_localization_params import localization_params
 
-    if out_dir is None:
-        return False
-    files = sorted(Path(out_dir).glob("params_*.yaml"))
+    files = sorted(Path(out_dir).glob("params_*.yaml"), key=lambda f: int(f.stem.split("_")[1]))
     try:
         mapping = yaml.safe_load(params_copy.read_text())
-        for f in files:
+        for n, f in enumerate(files):
             got = yaml.safe_load(f.read_text())["/**"]["ros__parameters"]
-            want = localization_params(mapping, got["map_file_name"], got["map_start_pose"])
-            want = want["slam_toolbox"]["ros__parameters"]
+            pose = [float(v) for v in got["map_start_pose"]]
+            if n == 0 and (len(pose) != 3 or any(abs(a - float(b)) > 1e-9 for a, b in zip(pose, start_pose,
+                                                                                         strict=True))):
+                return False
+            want = localization_params(mapping, L4_GRAPH, pose)["slam_toolbox"]["ros__parameters"]
             if {k: v for k, v in got.items() if k not in INSTANCE_KEYS} != \
                     {k: v for k, v in want.items() if k not in INSTANCE_KEYS}:
                 return False
-    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError, yaml.YAMLError):
         return False
     return bool(files)
+
+
+def _settings_are_the_copies(settings: Settings, inputs: dict) -> bool:
+    """The settings read back from the build's copies (vehicle, chassis, URDF, lidar) are the ones judged with."""
+    kinds, base = inputs.get("kinds") or {}, inputs.get("dir")
+    try:
+        copy = load_settings(Path(base) / kinds["vehicle"], Path(base) / kinds["lidar"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return (settings_view(copy) == settings_view(settings) and copy.calibration_id == settings.calibration_id
+            and copy.params == settings.params and copy.rear_offset_m == settings.rear_offset_m)
 
 
 def _l4_bound(l4: dict, *, record_sha: str, inputs: dict, settings: Settings) -> bool:
@@ -743,6 +771,8 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     if (files.get(kinds.get("lidar")) != settings.lidar_sha256
             or files.get(kinds.get("urdf")) != settings.chassis_sha256):
         reasons.append("settings_not_the_copies")  # Codex C3a round 6 P2: judged on other settings than kept
+    elif not _settings_are_the_copies(settings, inputs):
+        reasons.append("settings_not_the_copies")  # round 7 P2: the vehicle calibration too
     changed = list(inputs.get("changed") or [])
     if changed:
         reasons.append("input_changed")
@@ -780,7 +810,8 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     if not l4_ok:
         reasons.append("l4_not_passed")
     elif not (_l4_bound(l4, record_sha=_sha(paths[0]), inputs=inputs, settings=settings)
-              and _container_bound(l4, l4_container, inputs)):
+              and _container_bound(l4, l4_container, inputs,
+                                   base_from_rear(tuple(float(v) for v in record.start_rear), settings.rear_offset_m))):
         reasons.append("l4_inputs_mismatch")
     if not erase_ok:
         reasons.append("erase_not_passed")
@@ -1183,7 +1214,14 @@ def main(argv=None) -> int:
                              slam_params=a.slam_params, runner=a.runner)
         print(json.dumps(line))
         return rc
-    settings = load_settings(a.vehicle, a.lidar)
+    if a.cmd == "report":  # the build's copies, not the command line's settings (Codex C3a round 7 P2)
+        kinds = input_block(a.inputs, None).get("kinds") or {}
+        try:
+            settings = load_settings(Path(a.inputs) / kinds["vehicle"], Path(a.inputs) / kinds["lidar"])
+        except (OSError, ValueError, KeyError, TypeError):  # no usable copies: the report names input_changed
+            settings = load_settings(a.vehicle, a.lidar)
+    else:
+        settings = load_settings(a.vehicle, a.lidar)
     if a.cmd == "laser":
         print(laser_arg(settings))
         return 0
