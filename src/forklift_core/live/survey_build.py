@@ -393,6 +393,7 @@ class SurveyInputs:
         startup = 0
         done: set = set()
         unjoined: set = set()
+        startup_lost = False
         sid = 0
         for c in self.candidates():
             if c.n in done:
@@ -412,13 +413,20 @@ class SurveyInputs:
                 self.counts["format_changed"] += 1
                 continue
             plan, seen = self.plans[c.n], sent_roles[c.n]
+            if startup < STARTUP_SCANS and (plan.start is None or not plan.start.covers(c.flo_ns, c.fhi_ns)):
+                # the start-up five are the first five wholly inside the main record's start still (plan 2.2-4): a
+                # scan before it is passed over; one after it (or no start still) means the five cannot be had
+                # (Codex C2a re-review 6 P2)
+                self.counts["startup_outside_still"] += 1
+                if (plan.start is None or c.flo_ns > plan.start.hi_ns) and not startup_lost:
+                    startup_lost = True
+                    self.problems.append((c.n, "startup_not_still"))
+                continue
             roles = []
             verdict = gate.classify(c.stamp_ns / 1e9, c.base)
             expect = verdict != "startup_drop"
             if startup < STARTUP_SCANS:
                 roles.append("startup")
-                if plan.start is None or not plan.start.covers(c.flo_ns, c.fhi_ns):
-                    self.problems.append((c.n, "startup_not_still"))
             # a forced node is a scan slam_toolbox processes, never one of its start-up drops (Codex C2a re-review 2
             # P2): the next scan in the still takes it; its whole first-beam interval lies in the still (re-review 5)
             if expect and "start" not in seen and plan.start is not None and plan.start.covers(c.flo_ns, c.fhi_ns):
@@ -447,7 +455,7 @@ class SurveyInputs:
             if "end" in roles:
                 done.add(c.n)
             yield Send(dataclasses.replace(c.scan, scan_id=sid), c, tuple(roles), expect)
-        if startup < STARTUP_SCANS:
+        if startup < STARTUP_SCANS and not startup_lost:
             self.problems.append((0, "startup_short"))
         for n, plan in enumerate(self.plans):
             if n in unjoined:

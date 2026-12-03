@@ -370,3 +370,15 @@ def test_a_forced_node_lies_in_its_still_over_its_first_beams_whole_interval(tmp
     narrow = sb.Still(c.stamp_ns - 1, c.stamp_ns, inp.plans[0].marks[1].pose)
     inp.plans[0] = dataclasses.replace(inp.plans[0], marks={**inp.plans[0].marks, 1: narrow})
     assert not _roles(list(inp.sends()), "mark_1") and (0, "mark_1_no_scan") in inp.problems
+
+
+def test_the_start_up_five_are_the_first_five_inside_the_start_still(tmp_path, env):
+    """Codex C2a re-review 6 P2 (plan 2.2-4): the truck stopped right at the button, so the first scan's first beam may
+    precede the still -- it is passed over and the next five in the still are the start-up scans."""
+    rec = ms.write_survey(tmp_path / "survey.jsonl", legs=[(0.5, 1.0), (2.5, 0.0), *ms.LEGS[1:]], scan_lead_s=1.5)
+    inp, sends = _run(env, [rec["path"]])
+    start = inp.plans[0].start
+    assert inp.problems == [] and start.lo_ns == rec["buttons"]["survey_start"]
+    assert inp.counts["startup_outside_still"] >= 1
+    assert all(start.covers(s.candidate.flo_ns, s.candidate.fhi_ns) for s in sends[:5])
+    assert [s.roles[0] for s in sends[:5]] == ["startup"] * 5 and "start" in sends[0].roles
