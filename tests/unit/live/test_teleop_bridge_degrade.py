@@ -1093,6 +1093,38 @@ def test_a_permit_lowered_below_the_pending_drives_cuts_the_faster_ones():
         r.host.frame_written(g, r.now)
 
 
+def test_the_final_checks_lower_permit_cuts_the_faster_drives_pending(monkeypatch):
+    """Codex impl review round 30 P1-1: the arbiter's permit is high, the final check at the steering submitted gives
+    a lower one that the new (slower) output passes -- the DRIVEs made faster than that permit never reach the
+    board."""
+    r = armed(drig(floor=Floor("ok", 1.0)))
+    r.run(30, teleop=FWD)
+    f = _in_flight(r, teleop=FWD)
+    assert f.nonzero
+    r.cycle(teleop=FWD, transmit=False)  # one queued behind
+    lim, slow = 0.03, 0.013
+    final = {"on": False}  # only the final check (at the steering submitted) sees the lower permit
+    orig, real = r.bridge._permit, rt.output_direction_check  # noqa: SLF001
+
+    def check(fn, sp, req, out, cmd):
+        final["on"] = True
+        try:
+            return real(fn, sp, req, math.copysign(min(abs(out), slow), out), cmd)
+        finally:
+            final["on"] = False
+    monkeypatch.setattr(r.bridge, "_permit", lambda c, d, v: (lim, "ok") if final["on"] else orig(c, d, v))
+    monkeypatch.setattr(rt, "output_direction_check", check)
+    r.cycle(teleop=FWD, transmit=False)
+    assert r.recs[-1]["applied"]["speed_mps"] == pytest.approx(slow, rel=1e-3), r.recs[-1]["applied"]
+    assert r.host.voided(f), r.recs[-1]
+    top = lim / min(r.bridge.params.radius_m) + 1e-6
+    while (g := r.host.next_frame(r.now)) is not None:
+        if g.kind == "DRIVE":
+            (m,) = [x.message for x in r.dec.feed(g.data, r.now)]
+            assert max(abs(m.left_wheel_rad_s), abs(m.right_wheel_rad_s)) <= top, m
+        r.host.frame_written(g, r.now)
+
+
 def test_the_record_of_the_cycle_that_blocks_says_blocked():
     """Codex impl review round 29 P2-2: the cycle's record carries the view after its own output -- the first cycle
     held at 0 by the permit says blocked, the first one driving again says nothing."""
@@ -1120,8 +1152,10 @@ def test_a_reversal_wait_shows_the_output_held():
     for _ in range(40):
         r.cycle(teleop=back)
         if r.arbiter.drive.reverse_wait:
-            seen.append(r.recs[-1]["permit"]["stopped"])
-    assert seen and all(x == "reverse_wait" for x in seen), seen
+            seen.append((r.recs[-1]["applied"]["speed_mps"], r.recs[-1]["permit"]["stopped"]))
+    # round 30 P2-2: while the forward output still slows down it is not shown as 0
+    assert any(v != 0.0 for v, _ in seen) and any(v == 0.0 for v, _ in seen), seen
+    assert all((x == "reverse_wait") == (v == 0.0) for v, x in seen), seen
 
 
 def test_a_lowered_duty_cap_cuts_the_drives_made_under_the_old_one():

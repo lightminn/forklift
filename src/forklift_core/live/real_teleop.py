@@ -916,8 +916,9 @@ class TeleopBridge:
         # (Codex impl review round 28 P2-2)
         if self._dir_cut is not None:
             return "blocked"
-        # the open-loop direction change waits REVERSE_HOLD_S at 0 (round 29 P2-3)
-        return "reverse_wait" if getattr(a.drive, "reverse_wait", False) else None
+        # the open-loop direction change waits REVERSE_HOLD_S at 0 (round 29 P2-3) -- once the old direction's output
+        # has slowed to 0 (round 30 P2-2)
+        return "reverse_wait" if getattr(a.drive, "reverse_wait", False) and not self._out_moving else None
 
     def _cut_pending(self, now_ns: int, why: str) -> None:
         """The DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the adapter is
@@ -1443,7 +1444,16 @@ class TeleopBridge:
             k_cmd = self.kin.held_curvature(q_cmd)
             ends = [k for k in (k_meas, k_cmd, float(out.curvature_inv_m)) if k is not None]
             curvs = bundle(min(ends), max(ends), a.config.teleop_limits.curvature_margin_inv_m)
-            limit_fn = lambda d, v: self._permit(curvs, d, v)  # noqa: E731
+            out_dir = 1 if speed > 0 else -1
+
+            def limit_fn(d, v):
+                lim, why = self._permit(curvs, d, v)
+                if d == out_dir and math.isfinite(float(lim)):
+                    # the final check's permit in the output's own direction bounds the DRIVEs pending too (Codex
+                    # impl review round 30 P1-1)
+                    lo = max(0.0, float(lim))
+                    self._perm_lim = lo if self._perm_lim is None else min(self._perm_lim, lo)
+                return lim, why
             commanded = self._commanded(now_ns)
             out_speed = speed
             speed, why = output_direction_check(limit_fn, reading.speed, requested, speed, commanded)
