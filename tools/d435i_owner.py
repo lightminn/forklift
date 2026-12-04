@@ -123,7 +123,7 @@ class D435iOwner:
             if ring is not None:
                 ring.abort(stream, t1_ns)
             return
-        ring.push(stream, t1_ns, n, ts_ms, str(dom), payload, done_ns=int(self._now()))
+        ring.push(stream, t1_ns, n, ts_ms, str(dom), payload)  # the copy's end: read by the ring as it queues
 
     def _on_lost(self, reason: str) -> None:
         with self._guard:
@@ -163,8 +163,10 @@ class D435iOwner:
 
     # --- 5b-1: the capture's fingerprint and the ring ------------------------------------------------------------------
     def capture_facts(self) -> dict:
-        """What was actually opened (design 2.1): every stream's profile, the device, every option read back,
-        librealsense, the host and the image."""
+        """What was actually opened (design 2.1): every stream's profile, the device, every option read back (and the
+        manual exposure and gain of a module with auto exposure off), librealsense, the host and the image. Read once
+        at the start: an approved run assumes no tool outside the device lock changes a sensor option while it runs
+        (the project writes options only in the locked start path)."""
         src, rs = self.src, self.src.rs
         info = src.depth_profile_info()
         a = info["actual"]
@@ -173,6 +175,7 @@ class D435iOwner:
             streams[str(sp.stream_type()).rsplit(".", 1)[-1]] = {"fps": int(sp.fps()),
                                                                  "format": str(sp.format()).rsplit(".", 1)[-1]}
         options = {"stereo": {n: o["read_back"] for n, o in info["options"].items()},
+                   "stereo_manual": src.manual_exposure(src.stereo),
                    "motion": {n: o["read_back"] for n, o in src._options().items()}}
         if src.color_profile is not None:
             v = src.color_profile.as_video_stream_profile()
@@ -180,6 +183,7 @@ class D435iOwner:
                                 "fps": int(src.color_profile.fps()),
                                 "format": str(src.color_profile.format()).rsplit(".", 1)[-1]}
             options["rgb"] = {n: o["read_back"] for n, o in src._color_options().items()}
+            options["rgb_manual"] = src.manual_exposure(src.rgb)
         cap = info["capture"]
         return {"streams": streams, "device": {k: cap[k] for k in ("serial", "firmware", "usb", "backend")},
                 "options": options, "librealsense": getattr(rs, "__version__", None),
@@ -206,7 +210,8 @@ class D435iOwner:
             color_bound_ns=color_bound_ns(cam, self.profile_sha256) if ok and self.src.rgb is not None else None,
             receive_gap_ns=int(round(self.depth_cfg.receive_gap_s * 1e9)), capacity=cam.ring_capacity,
             queue_max=cam.queue_max, color_pair_max_ns=int(round(cam.color_pair_max_s * 1e9)),
-            camera_generation=1, profile_sha256=self.profile_sha256, mount_record=self.mount_record)
+            camera_generation=1, profile_sha256=self.profile_sha256, mount_record=self.mount_record,
+            clock=lambda: int(self._now()))
         self.ring = ring
         # read after the ring is published: a callback entered before this cannot reach it (Codex 5b-1 round 2 P3)
         self.ring_start_ns = int(self._now())

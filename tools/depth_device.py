@@ -44,9 +44,11 @@ def add_note(exc: BaseException, note: str) -> None:
     notes.append(str(note))
 
 
-def error_text(exc: BaseException) -> str:
-    """``Type: message`` with the notes that rode with it (a failed cleanup), for a record row."""
-    return "; ".join([f"{type(exc).__name__}: {exc}", *map(str, getattr(exc, "__notes__", None) or ())])
+def error_text(exc: BaseException, *, with_type: bool = True) -> str:
+    """``Type: message`` (or the message alone) with the notes that rode with it (a failed cleanup), for a record
+    row."""
+    head = f"{type(exc).__name__}: {exc}" if with_type else str(exc)
+    return "; ".join([head, *map(str, getattr(exc, "__notes__", None) or ())])
 
 
 def _abort(abort, stream: str, t1) -> None:
@@ -99,6 +101,23 @@ class RealSenseDepthSource(RealSenseSource):
                          "read_back": float(self.stereo.get_option(opt)) if sup else None}
         return out
 
+    MANUAL_READ = ("exposure", "gain")
+
+    def manual_exposure(self, sensor) -> dict:
+        """With the module's auto exposure off, its exposure and gain read back (the capture's own settings; with it
+        on they follow the light and are not a capture fact). Not part of depth.yaml's six-key settings_sha256 --
+        the concurrent fingerprint carries them (Codex 5b-1 round 3 P2-3)."""
+        rs = self.rs
+        ae = getattr(rs.option, "enable_auto_exposure", None)
+        if ae is None or not sensor.supports(ae) or float(sensor.get_option(ae)) != 0.0:
+            return {}
+        out = {}
+        for name in self.MANUAL_READ:
+            opt = getattr(rs.option, name, None)
+            if opt is not None and sensor.supports(opt):
+                out[name] = float(sensor.get_option(opt))
+        return out
+
     def _pick_depth_profile(self):
         rs, c = self.rs, self.depth_cfg
         offered = []
@@ -125,17 +144,12 @@ class RealSenseDepthSource(RealSenseSource):
     # read back into the fingerprint even when not written: what decides the colour module's exposure and timing
     COLOR_READ = ("enable_auto_exposure", "auto_exposure_priority", "auto_exposure_limit", "power_line_frequency",
                   "global_time_enabled")
-    # with auto exposure off these are the capture's own settings; with it on they follow the light (not a capture
-    # fact -- the frame rate is held by auto_exposure_priority = 0)
-    COLOR_MANUAL_READ = ("exposure", "gain")
 
     def _color_options(self) -> dict:
+        """The colour options written and read back; the manual exposure and gain (auto exposure off) are in
+        ``manual_exposure`` -- the frame rate is held by auto_exposure_priority = 0."""
         out = {}
-        names = [*self.COLOR_OPTIONS, *self.COLOR_READ]
-        ae = getattr(self.rs.option, "enable_auto_exposure", None)
-        if ae is not None and self.rgb.supports(ae) and float(self.rgb.get_option(ae)) == 0.0:
-            names += self.COLOR_MANUAL_READ
-        for name in dict.fromkeys(names):
+        for name in dict.fromkeys((*self.COLOR_OPTIONS, *self.COLOR_READ)):
             opt = getattr(self.rs.option, name, None)
             sup = opt is not None and bool(self.rgb.supports(opt))
             want = self.COLOR_OPTIONS.get(name)

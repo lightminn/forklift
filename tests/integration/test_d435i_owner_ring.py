@@ -410,6 +410,30 @@ def test_manual_colour_exposure_is_in_the_fingerprint_and_auto_exposure_values_a
     assert print_of(1.0, 100.0) == print_of(1.0, 200.0)
 
 
+def test_manual_depth_exposure_is_in_the_fingerprint_but_not_in_the_six_depth_keys(tmp_path):
+    """Codex 5b-1 round 3 P2-3: depth auto exposure off -- the exposure and gain read back are capture facts of the
+    concurrent fingerprint; depth.yaml's settings_sha256 (its six-key contract) is unchanged."""
+    raw = yaml.safe_load((REPO / "config/real/depth.yaml").read_text())
+    raw["sensor"]["enable_auto_exposure"] = None
+    p = tmp_path / "depth.yaml"
+    p.write_text(yaml.safe_dump(raw))
+
+    def run(ae, exposure):
+        rs, stereo, motion, rgb = rig()
+        rs.option.exposure, rs.option.gain = "option.exposure", "option.gain"
+        stereo.readback.update({"enable_auto_exposure": ae, "exposure": exposure})
+        o = own.D435iOwner(depth_cfg=load_depth_config(p), accel_gap_s=0.05, depth_gap_s=0.3, rs=rs,
+                           now_ns=Clock(), camera=owner_cfg(), colour=True, host_id="m" * 32, image_id="img")
+        o.start()
+        out = (o.profile_sha256, o.depth_capture()["settings_sha256"])
+        o.close()
+        return out
+
+    manual_a, manual_b = run(0.0, 100.0), run(0.0, 200.0)
+    assert manual_a[0] != manual_b[0] and manual_a[1] == manual_b[1]
+    assert run(1.0, 100.0)[0] == run(1.0, 200.0)[0]
+
+
 def test_outside_a_container_the_image_is_the_host_install_whatever_the_environment(monkeypatch):
     """P3: each run kind has one source for the image; an inherited FORKLIFT_IMAGE_ID does not name a host run."""
     monkeypatch.setattr(own, "in_container", lambda: False)

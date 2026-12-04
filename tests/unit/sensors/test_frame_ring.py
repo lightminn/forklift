@@ -314,12 +314,13 @@ def test_a_loss_notice_never_returns_between_a_commits_drain_and_its_decision():
     real_drain, order, threads = r._drain, [], []
 
     def drain_then_lose():
-        real_drain()
+        entering = real_drain()
         r._drain = real_drain
         t = threading.Thread(target=lambda: (r.lost("usb", now + 1 * MS), order.append("lost returned")))
         threads.append(t)
         t.start()
         t.join(0.2)  # it waits for the ring the commit holds
+        return entering
 
     r._drain = drain_then_lose
     assert r.commit_if_valid(w.token, now + 2 * MS, lambda: order.append("commit")) is True
@@ -334,7 +335,7 @@ def test_a_non_finite_device_time_is_final_and_does_not_hide_a_later_loss():
     feed(r, 0, 2)
     t = (1000 + 2 * 67) * MS
     with r._qlock:
-        r._queue.append(("f", "depth", t, 102, float("nan"), HW, depth_payload(2), t))
+        r._queue.append(("f", "depth", t, 102, float("nan"), HW, depth_payload(2)))
         r._queue.append(("l", "usb", t + 1))
         r._nq += 1
     assert r.window(0, 10**13, 1, t + 2) is None
@@ -422,3 +423,63 @@ def test_a_copy_inside_the_gap_is_kept_with_or_without_a_query():
         r.push("depth", 1250 * MS, 101, 1250.0, HW, depth_payload(1), done_ns=1360 * MS)
         answers.append(_gen_and_kept(r, 1360 * MS))
     assert answers == [(1, [100, 101])] * 2
+
+
+# --- Codex 5b-1 round 3 -------------------------------------------------------------------------------------------
+
+
+def test_a_push_landing_while_a_query_judges_makes_no_false_gap():
+    """P2-1: the query reads the queue and the entries in flight in one step; a push between the two is in
+    neither half alone."""
+    r = ring()
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    r.begin("depth", 1280 * MS)
+    real = r._frame
+
+    def frame_then_push(*a):
+        r._frame = real
+        real(*a)
+        r.push("depth", 1280 * MS, 101, 1280.0, HW, depth_payload(1), done_ns=1310 * MS)
+
+    with r._qlock:
+        r._queue.append(("f", "color", 1290 * MS, 500, 2290.0, HW, color_payload(0)))
+        r._nq += 1
+    r._frame = frame_then_push
+    r.window(0, 10**13, 1, 1310 * MS)
+    w = r.window(0, 10**13, 2, 1320 * MS)
+    assert w.frame_gen == 1 and [f["frame_number"] for f in w.frames] == [100, 101]
+
+
+def test_the_copy_end_is_read_on_the_rings_clock_when_the_frame_is_queued():
+    """P2-1: with a clock the ring stamps the copy's end itself, inside the same step that queues it."""
+    t = {"now": 1000 * MS}
+    r = ring(clock=lambda: t["now"])
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    r.begin("depth", 1250 * MS)
+    t["now"] = 1560 * MS
+    r.push("depth", 1250 * MS, 101, 1250.0, HW, depth_payload(1))
+    assert r.counts["late_copy"] == 1
+
+
+def test_while_a_copy_past_the_gap_is_pending_an_old_token_is_refused_but_the_generation_stays():
+    """P2-2: the cut waits for the copy, the commit does not: the old token is refused until the copy proves the
+    stream unbroken."""
+    r = ring()
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    token = r.window(0, 10**13, 1, 1000 * MS).token
+    r.begin("depth", 1250 * MS)
+    assert r.commit_if_valid(token, 1350 * MS, lambda: None) is False
+    assert r.still_valid(token, 1350 * MS) is False and r.frame_gen == 1
+    r.push("depth", 1250 * MS, 101, 1250.0, HW, depth_payload(1), done_ns=1360 * MS)
+    assert r.commit_if_valid(token, 1360 * MS, lambda: None) is True
+
+
+def test_a_late_copy_takes_no_queue_place():
+    """P3: decided at the push, before it could push a waiting frame out (queue_max 1)."""
+    r = ring(queue_max=1)
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    with r._lock:  # a query holds the ring: the colour frame waits in the queue
+        r.push("color", 1050 * MS, 500, 2050.0, HW, color_payload(0))
+        r.push("depth", 1100 * MS, 101, 1100.0, HW, depth_payload(1), done_ns=1450 * MS)
+    r.window(0, 10**13, 1, 1450 * MS)
+    assert r.final is None and r.counts["late_copy"] == 1 and r.counts["lost"] == 0

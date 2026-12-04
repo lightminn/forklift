@@ -866,6 +866,24 @@ def test_a_start_error_records_the_failed_cleanup_that_rode_with_it(model, tmp_p
     assert "camera_close_failed: stereo stuck" in err["error"]
 
 
+def test_a_settings_refusal_records_the_failed_cleanup_too(model, tmp_path, monkeypatch, capsys):
+    """Codex 5b-1 round 3 P3: the settings branch keeps the note as the general start branch does."""
+    from depth_device import DepthSettingsMismatch, add_note
+
+    class Mismatch(FakeDepthDevice):
+        def start(self, on_sample=None, on_depth=None, on_lost=None):
+            self.started = True
+            exc = DepthSettingsMismatch("depth options read back differently: {'emitter_enabled': ...}")
+            add_note(exc, "camera_close_failed: stereo stuck")
+            raise exc
+
+    code, out = _depth_cli(model, tmp_path, monkeypatch, Mismatch())
+    capsys.readouterr()
+    err = [json.loads(x) for x in out.read_text().splitlines() if '"depth_error"' in x][0]
+    assert err["stage"] == "settings" and err["error"].startswith("depth options read back differently")
+    assert "camera_close_failed: stereo stuck" in err["error"]
+
+
 def test_a_device_loss_reaches_both_sources(model, tmp_path, monkeypatch, capsys):
     dev = FakeDepthDevice(motion=True, lose_after=5)
     code, out = _depth_cli(model, tmp_path, monkeypatch, dev, extra=("--imu",))
