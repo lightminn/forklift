@@ -974,11 +974,12 @@ class Arbiter:
         replies, self.outbox = self.outbox, []
         return replies
 
-    def settle_deferred(self, key, reason: str | None = None, **fields) -> int:
-        """P4b-2b-3: every request waiting on ``key`` answered (sent with the next resolve's replies); how many."""
+    def settle_deferred(self, key, answer: str | None = None, **fields) -> int:
+        """P4b-2b-3: every request waiting on ``key`` answered (sent with the next resolve's replies); how many.
+        ``answer`` is the reason (None: done) -- its own name, so the console's reason scan follows it to the loop."""
         waiting = self.deferred.pop(key, [])
         for p in waiting:
-            reply = self._reply(p["kind"], p["request_id"], reason)
+            reply = self._reply(p["kind"], p["request_id"], answer)
             reply.update(fields)
             self._settle(p, reply)
         return len(waiting)

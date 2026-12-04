@@ -681,6 +681,17 @@ class RealLoop:
 
         return still_valid
 
+    def _close_outcome(self, close, error):
+        """A close's answer before the core's change: None on a close (or the same id already closed), else the
+        failure's reason; a close that landed for a claim no longer current is ``record_close_claim_changed`` (the
+        core's recovery is the new claim's now, round 2 P2-1)."""
+        if error is not None and not isinstance(error, rrec.AlreadyClosed):
+            return _close_reason(error)
+        if (close["own"] is not getattr(self.transport, "ownership", None)
+                or self.recovery_ids.get(close["cid"]) != close["rid"]):
+            return "record_close_claim_changed"
+        return None
+
     def _close_result(self, job, error, t: float) -> None:
         """A close's answer at a tick head: the core's change once on a close (or the same id already closed); the
         waiting requests are answered either way and sent at once (an emergency tick never reaches Link.end --
@@ -691,10 +702,7 @@ class RealLoop:
         if key is None:
             return
         close = self._closes.pop(key)
-        reason = None if (error is None or isinstance(error, rrec.AlreadyClosed)) else _close_reason(error)
-        if reason is None and (close["own"] is not getattr(self.transport, "ownership", None)
-                               or self.recovery_ids.get(close["cid"]) != close["rid"]):
-            reason = "record_close_claim_changed"  # the core's recovery is the new claim's now (round 2 P2-1)
+        reason = self._close_outcome(close, error)
         try:
             if reason is None:
                 fr = self.core.field_recovery

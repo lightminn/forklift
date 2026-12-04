@@ -62,7 +62,10 @@ FLOWS = {
          [("src/forklift_core/live/real_loop.py", frozenset({"_operating_submit_refusal_of"}))]),
         ("call", "placement_refusal", [("src/forklift_core/live/real_case_a.py", frozenset({"placement_refusal"}))]),
         # 10b-1 (plan 3.4): a recognition registration's submit
-        ("call", "submit_refusal", [(REC, frozenset({"submit_refusal"}))])],
+        ("call", "submit_refusal", [(REC, frozenset({"submit_refusal"}))]),
+        # P4b-2b-3: 'recovery done''s acceptance before the record's close
+        ("call", "field_recovery_refusal",
+         [("src/forklift_core/mission/core.py", frozenset({"field_recovery_refusal"}))])],
     # 10b-1 (plan 3.1-3.2): recognize and the candidate registration, answered by the recognition path
     ("src/forklift_core/live/real_loop.py", "observe_why"): (
         "call", "request", [(REC, frozenset({"request"}))]),
@@ -85,6 +88,16 @@ FLOWS = {
     (REC, "rw.recheck(cand, res, view.correction)"): ("direct", None, [(RW, frozenset({"recheck"}))]),
     ("src/forklift_core/live/real_loop.py", "done[1]"): (
         "direct", None, [("src/forklift_core/mission/core.py", frozenset({"field_recovery_done"}))]),
+    # P4b-2b-3 (executor wiring design §2 item 10): 'recovery done' with a claim -- the core's acceptance, then the
+    # record's close; its answer comes later through the arbiter's deferred reply
+    ("src/forklift_core/mission/core.py", "why"): (
+        "call", "field_recovery_refusal", [("src/forklift_core/mission/core.py", frozenset({"field_recovery_refusal"}))]),
+    ("src/forklift_core/live/real_loop.py", "self._record_close_request(msg, now_ns)"): (
+        "direct", None, [("src/forklift_core/live/real_loop.py", frozenset({"_record_close_request"}))]),
+    ("src/forklift_core/live/real_loop.py", "DEFERRED"): ("direct", None, []),  # not a refusal: answered later
+    (ARBITER, "answer"): ("direct", None, [("src/forklift_core/live/real_loop.py", frozenset({"_close_outcome"}))]),
+    ("src/forklift_core/live/real_loop.py", "_close_reason(error)"): (
+        "direct", None, [("src/forklift_core/live/real_loop.py", frozenset({"_close_reason"}))]),
     (MOCK, "verdict"): ("call", "admit", "ledger"),
     (MOCK, "reason"): [("call", "_valid", [(MOCK, frozenset({"_valid"}))]),
                        ("call", "_teleop_reason", [(MOCK, frozenset({"_teleop_reason"}))])],
