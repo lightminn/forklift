@@ -498,7 +498,7 @@ class Bridge:
             seg = p.segment
             notes.append(f"일정표 {p.profile.name}: " + (
                 f"시행 {p.trial} {seg.label} ({seg.kind})" if seg is not None else
-                f"시행 {p.trial} 끝 {p.result} — deadman 을 놓으면 손 조작으로 돌아갑니다" if p.state == "zeroing"
+                f"시행 {p.trial} 끝 {p.result} — 조종 입력을 놓으면 손 조작으로 돌아갑니다" if p.state == "zeroing"
                 else "대기 — 정지·무장 뒤 다리 터미널에서 Enter"))
         return notes
 

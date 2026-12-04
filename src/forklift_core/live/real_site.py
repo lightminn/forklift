@@ -12,7 +12,8 @@ it reads itself and the one odometry model it builds:
   hashed at the start of the preparation), ``vehicle_calibration_id``, its ``map_id`` (the row's and S10-A's), and its
   start pose (map <- base_link) taken to the rear axle within the live loop's start tolerance of S10-A's taped start,
   and S10-A's ``bounds`` the report's ``zone`` (the field the build kept every occupancy in and erased nothing of:
-  real survey plan 2.6, Codex plan round 9 -- wider bounds on the same map would plan where nothing was checked).
+  real survey plan 2.6, Codex plan round 9 -- wider bounds on the same map would plan where nothing was checked), and
+  the S10-A bytes the row was registered with (``s10a_sha256``, plan 2.7-2).
 
 Every refusal is ``precondition:site_bundle:<what>``, never bypassable: the way out is a new survey and registration
 (plan 2.8; the survey follows the calibration, plan 4)."""
@@ -179,13 +180,19 @@ def read_site_map(site: SiteBundle, expected_map_id):
 
 
 def check_site(site: SiteBundle, *, encoder_model: str, lidar_sha256, chassis_sha256, calibration_id, map_id,
-               start_rear, rear_offset_m: float, tol_m: float, tol_rad: float, bounds) -> list:
-    """Every ``precondition:site_bundle:<what>`` the report and the row show against this run (empty: they agree)."""
+               start_rear, rear_offset_m: float, tol_m: float, tol_rad: float, bounds, s10a_sha256) -> list:
+    """Every ``precondition:site_bundle:<what>`` the report and the row show against this run (empty: they agree).
+    ``s10a_sha256``: the S10-A bytes this run parsed, which must be the ones the registration checked and bound into
+    the row (real survey plan 2.7-2, Codex C3 round 3 P2: a row without the hash was not written by the registration
+    tool and is refused too)."""
     r, row = site.report, site.row
     out = []
 
     def bad(what):
         out.append(f"{PREFIX}:{what}")
+
+    if not (_hex64(s10a_sha256) and row.get("s10a_sha256") == s10a_sha256):
+        bad("s10a_mismatch")
 
     if r.get("site_record_sha256") != site.hashes.get("site_record"):
         bad("site_record")
