@@ -542,7 +542,11 @@ class RealTtyTransport(LoopTtyTransport):
         return super()._write_first(f, judged_ns)
 
     def _write_rest(self, f, judged_ns) -> bool | str:
-        if self.abandoned or (self._motion_frame(f) and not self.real_operating):
+        if self.abandoned:
+            return "refused"  # not one byte through an abandoned transport (P4b-1 1-5)
+        if _bench_frame(f):
+            return super()._write_rest(f, judged_ns)  # no byte of a bench frame there either, as in ``_write_first``
+        if self._motion_frame(f) and not self.real_operating:
             return "refused"  # no continuation: the half frame is abandoned at once (resync, P4b 2판 P1-2)
         return super()._write_rest(f, judged_ns)
 
