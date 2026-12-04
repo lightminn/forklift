@@ -380,6 +380,10 @@ class TtyLink:
             return "ok"
         if args is _UNMAPPED:
             return "guard_unmapped"
+        if len(args) > 2:
+            # a verify hook belongs to the autonomy gate only (P4b design 22nd edition §2, Codex P4b round 14 P1):
+            # a tool link refuses the frame before its lock rather than writing it without the check
+            return "verify_unsupported"
         with self.ownership.send_guard(args[0], **args[1]) as g:
             if g.reason != "ok":
                 return str(g.reason)
@@ -531,6 +535,9 @@ class BenchTtyLink(TtyLink):
             return bool(self.gate(frame, write))
         if args is _UNMAPPED:
             self._record_reason = "guard_unmapped"
+            return False
+        if len(args) > 2:
+            self._record_reason = "verify_unsupported"  # the autonomy gate's alone (design 22nd edition §2)
             return False
         with self.ownership.send_guard(args[0], **args[1]) as g:
             if g.reason != "ok":
