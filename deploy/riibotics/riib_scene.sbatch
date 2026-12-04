@@ -67,11 +67,16 @@
 #   D7_HOLD=on    --d7-reapproach-hold: the SLAM corrections held over a D7 re-approach until its retry match
 #                  (docs/plans/2026-10-25-reapproach-slam-hold.md); on: its registered V5 batch passed
 #                  (docs/validation/2026-10-25-reapproach-slam-hold.md); D7_HOLD=off as before
-#   EXIT_EXEMPT=on (MODE=slam; off for MODE=truth) --exit-prefix-exempt: the transport's exit prefix driven under the
-#                  extract rules (docs/plans/2026-10-28-exit-prefix-extract-rules.md); on: its registered batch passed
-#                  rule ① in the slam mode (docs/validation/2026-10-31-riib-default-batch2.md); MODE=truth was not in
-#                  that batch and keeps it off unless asked; EXIT_EXEMPT=off as before. The runner refuses it with
-#                  --near-tracking, so EXTRA_ARGS=--near-tracking needs EXIT_EXEMPT=off.
+#   EXIT_EXEMPT=on (MODE=slam, every scene; MODE=truth only for the final NAME aisle_rack / aisle_rack_level, an allow
+#                  list; off for every other truth scene) --exit-prefix-exempt: the transport's exit prefix driven under
+#                  the extract rules (docs/plans/2026-10-28-exit-prefix-extract-rules.md); on: its registered batch
+#                  passed rule ① in the slam mode (docs/validation/2026-10-31-riib-default-batch2.md); in MODE=truth the
+#                  aisle_rack scenes' exit is blocked as occupied with it off and finishes with it on (paired runs,
+#                  docs/validation/2026-12-05-truth-exit-exempt-aisle-rack.md, lead decision 2026-12-05; other truth
+#                  scenes unvalidated). A scene joins only with its own paired comparison. EXIT_EXEMPT=off as before;
+#                  rerunning an older truth aisle_rack record's conditions names EXIT_EXEMPT=off, and comparisons name
+#                  both arms' value. The runner refuses it with --near-tracking, so EXTRA_ARGS=--near-tracking needs
+#                  EXIT_EXEMPT=off.
 #   RETURN_START=boxed (MODE=slam; off for MODE=truth) --return-start-backoff: a return planned from a stop the planner
 #                  refuses (invalid_start, or a start boxed in at its root) backs off straight first and plans again
 #                  (docs/plans/2026-11-02-return-start-backoff-boxed.md); boxed: its registered F2'' batch passed in the
@@ -234,8 +239,6 @@ case "$ESCAPE_PRESTEER" in on|off) ;; *) echo "ESCAPE_PRESTEER must be on or off
 case "$ESCAPE_START" in on|off) ;; *) echo "ESCAPE_START must be on or off"; exit 2;; esac
 case "$LOW_CLEARANCE" in on|off) ;; *) echo "LOW_CLEARANCE must be on or off"; exit 2;; esac
 case "$D7_HOLD" in on|off) ;; *) echo "D7_HOLD must be on or off"; exit 2;; esac
-if [ "$MODE" = slam ]; then EXIT_EXEMPT=${EXIT_EXEMPT:-on}; else EXIT_EXEMPT=${EXIT_EXEMPT:-off}; fi
-case "$EXIT_EXEMPT" in on|off) ;; *) echo "EXIT_EXEMPT must be on or off"; exit 2;; esac
 if [ "$MODE" = slam ]; then RETURN_START=${RETURN_START:-boxed}; else RETURN_START=${RETURN_START:-off}; fi
 case "$RETURN_START" in on|boxed|off) ;; *) echo "RETURN_START must be on, boxed or off"; exit 2;; esac
 if [ "$MODE" = slam ]; then NEAR_END_STAND=${NEAR_END_STAND:-on}; else NEAR_END_STAND=${NEAR_END_STAND:-off}; fi
@@ -270,6 +273,13 @@ esac
 # the per-scene allow lists below read the scene without its side-room suffix (the copy moves nothing but the hall box);
 # the suffix itself is added once the bottom-deck check is decided, after EXTRA_ARGS
 BASE_NAME=$NAME
+# the exit prefix exemption: on in the slam mode (every scene); in MODE=truth an allow list on the final NAME
+# (aisle_rack, aisle_rack_level -- docs/validation/2026-12-05-truth-exit-exempt-aisle-rack.md), off elsewhere
+case "$MODE:$BASE_NAME" in
+  slam:*|truth:aisle_rack|truth:aisle_rack_level) EXIT_EXEMPT=${EXIT_EXEMPT:-on} ;;
+  *) EXIT_EXEMPT=${EXIT_EXEMPT:-off} ;;
+esac
+case "$EXIT_EXEMPT" in on|off) ;; *) echo "EXIT_EXEMPT must be on or off"; exit 2;; esac
 # the degenerate-continue allow list is on the final NAME (line_2 with its marker copy), in the slam mode only
 if [ "$MODE" = slam ] && [ "$BASE_NAME" = line_2_m ]; then DDC_DEFAULT=on; else DDC_DEFAULT=off; fi
 DOCKING_DEGENERATE_CONTINUE=${DOCKING_DEGENERATE_CONTINUE:-$DDC_DEFAULT}
