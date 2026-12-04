@@ -307,6 +307,8 @@ class McuLinkHost:
                                     {"reason": reason, **extra}))
         self._auth, self._arm = _NONE, None
         self._auth_gen += 1
+        # a DEGRADE arming's cut steering ends with the arming (Codex impl review P1-3)
+        self.degrade_arming, self._steer_zero = None, False
         # a BENCH_SET too: one queued before a boot change or a revoke never reaches the next boot (A1a-2 P2)
         self._drop(lambda o: o.kind in _MOTION or o.kind in ("ARM", "BENCH_ARM", "BENCH_SET"), f"revoked: {reason}")
 

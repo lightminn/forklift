@@ -172,3 +172,12 @@ def test_the_record_names_the_board_of_each_opening_once():
     rows = [json.loads(x) for x in b.record.sink.getvalue().splitlines()]
     assert [r["product"] for r in rows if r.get("t") == "usb_product"] == ["fw A", "fw B"]
     assert b.usb_product == "fw B"
+
+
+def test_the_vehicle_file_has_no_duty_sign_and_the_sign_defaults_to_plus():
+    """Codex impl review P1-7: the DEGRADE session leaves config/real/vehicle.yaml (its hash is S10's evidence) as it
+    was; the duty sign absent from it reads +1/+1."""
+    raw = (REPO / "config" / "real" / "vehicle.yaml").read_text()
+    assert "wheel_duty_sign" not in raw
+    b, _c, _cycles = rig(degrade=True)
+    assert tuple(b.vehicle.wheel_duty_sign) == (1, 1)

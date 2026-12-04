@@ -386,3 +386,18 @@ def test_without_a_measured_speed_the_same_direction_does_not_wait():
     run(d, cmd(speed=1.0), permit, last=0.2, measured=None)
     last, _, _ = run(d, cmd(speed=1.0), permit, last=0.0, measured=None)
     assert last > 0.0
+
+
+def test_a_speed_lost_right_after_the_output_reached_zero_still_waits():
+    """Codex impl review P1-6: the output braked to 0 on measured cycles, then the reading drops out and a reverse is
+    asked -- the truck may still roll forward, so the rest of REVERSE_HOLD_S is waited."""
+    permit, _ = permit_on(snapshot())
+    d = drive()
+    last = 0.2
+    for _ in range(400):
+        last, _, _ = run(d, cmd(speed=0.0, deadman=False), permit, last=last, measured=last)
+        if last == 0.0:
+            break
+    assert last == 0.0
+    last, _, _ = run(d, cmd(speed=-1.0), permit, last=last, measured=None)
+    assert last == 0.0 and d.reverse_wait

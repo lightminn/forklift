@@ -175,3 +175,47 @@ def test_a_wheel_frozen_as_its_duty_goes_to_zero_holds():
     w.frozen = {0}
     w.dstep(1, speed=0.1, duty=(0, 0))
     assert w.permit.status()["hold"] is True
+
+
+def test_the_other_wheels_coasting_does_not_release_a_hold():
+    """Codex impl review P2-1: R stands under duty (frozen), the duty goes to 0 and L coasts on -- the hold stays
+    until R counts again or t_coast; the layer is not kept on L alone."""
+    w = DWorld()
+    w.dstep(25)
+    gen = w.permit.status()["generation"]
+    w.frozen = {1}
+    w.dstep(10, speed=0.1, duty=(400, 400))
+    assert w.permit.status()["hold"] is True
+    w.dstep(5, speed=0.05, duty=(0, 0))  # L's counts keep coming, R's do not
+    assert w.permit.status()["hold"] is True and w.permit.status()["generation"] == gen
+    w.dstep(50, duty=(0, 0))
+    assert w.permit.status()["generation"] == gen + 1  # t_coast: the motion meanwhile is unknown
+
+
+def test_no_scan_is_placed_on_an_invalid_odometry_step():
+    """P2-2: the position of an invalid step never goes into the history, so a scan of that time is not placed."""
+    w = DWorld()
+    w.dstep(25)
+    w.parts = {"steering_unknown": True, "mt_missing": (False, False)}
+    w.dstep(5, scans=False)
+    used = w.permit.status()["scans_used"]
+    angles, ranges = cast((w.pose_x, 0.0, 0.0), MOUNT, WALLS)
+    # t_scan = stamp - period (0.1 s) lands on the last invalid step's own time (receipt - the 0.03 s delay)
+    w.feed.queue.append(scan(999, w.host - 30 * MS + 100 * MS, ranges, angles, lag_ms=0))
+    w.permit.poll(w.host)
+    w.dstep(1, scans=False)
+    assert w.permit.status()["scans_used"] == used
+
+
+def test_a_stale_lidar_stays_stale_across_a_layer_restart():
+    """P2-2: the newest scan used is kept when the layer starts again, so a lidar gone quiet reads scan_stale, not
+    no_snapshot."""
+    w = DWorld()
+    w.dstep(25)
+    w.parts = {"steering_unknown": True, "mt_missing": (False, False)}
+    w.dstep(5, scans=False)
+    w.parts = {"steering_unknown": False, "mt_missing": (False, False)}
+    timeout = w.permit.layer.permission.config.sensor_timeout_s
+    while w.host / 1e9 <= w.permit.last_used_s + timeout + 0.02:
+        w.dstep(1, scans=False)
+    assert w.ask() == (0.0, "scan_stale")

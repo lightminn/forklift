@@ -395,3 +395,106 @@ def test_the_lift_row_shows_a_cut_for_the_rest_of_the_arming_and_the_operators_o
     r.bridge.set_part_off("lift", True)
     r.run(1)
     assert r.recs[-1]["parts"]["lift"] == "off"
+
+
+# --- Codex impl review round 1 ---------------------------------------------------------------------------------
+def first_overspeed_cycle():
+    """The cycle (from the extra rate's start) the measured overspeed first stops at, in an untouched run."""
+    r = armed(drig())
+    r.run(30, teleop=FWD)
+    r.mcu.extra_rate = 6.0
+    for k in range(40):
+        if r.cycle(teleop=FWD).get("stop") == "overspeed":
+            return k
+    raise AssertionError("no overspeed")
+
+
+def test_an_mt_switched_off_in_the_cycle_of_its_overspeed_is_no_stop():
+    """P1-2: a parts_set handled in the arbiter's begin of the very cycle whose reading shows an overspeed -- the speed
+    read before the request no longer has both MTs behind it, so no overspeed stop (the stop itself stays:
+    first_overspeed_cycle finds it in the same run untouched)."""
+    k = first_overspeed_cycle()
+    r = armed(drig())
+    r.run(30, teleop=FWD)
+    r.mcu.extra_rate = 6.0
+    for _ in range(k):
+        r.cycle(teleop=FWD)
+    begin = r.link.begin
+
+    def begin_with_request(now, feedback):  # the console's parts_set, as the arbiter's callback applies it
+        r.bridge.set_part_off("mt_left", True)
+        return begin(now, feedback)
+    r.link.begin = begin_with_request
+    r.cycle(teleop=FWD)
+    r.link.begin = begin
+    r.run(5, teleop=FWD)
+    assert "overspeed" not in stops(r) and r.bridge.phase == rt.READY
+    assert r.recs[-1]["parts"]["mt"]["wheels"][0]["reason"] == "off"
+
+
+def test_a_cut_steering_and_an_mt_diagnosis_end_with_the_arming():
+    """P1-3: the steering cut and an MT's diagnosis bit belong to the arming they were seen in. After a DISARM with
+    the board's bits clear, the steering is known again and the MT reads ok (the next arm checks a stand on it)."""
+    r = armed(drig())
+    r.mcu.faults = FaultFlag.STEER_SENSOR_INVALID | FaultFlag.ENCODER_JUMP_L
+    r.run(3, teleop=FWD)
+    assert r.host.steering_zeroed and r.recs[-1]["parts"]["mt"]["wheels"][0]["state"] == "missing"
+    r.say("disarm")
+    r.mcu.faults = FaultFlag(0)
+    r.run(20)
+    assert r.host.state.mode == Mode.DISARMED and not r.host.steering_zeroed
+    assert r.bridge.observe_state(r.host.state)["steering_unknown"] is False
+    assert r.recs[-1]["parts"]["steering"] == "ok"
+    assert r.recs[-1]["parts"]["mt"]["wheels"][0]["state"] != "missing"
+
+
+def test_the_operators_steering_off_waits_for_the_next_arm():
+    """P1-4: 'off' pressed mid-turn does not zero the steering of the arming that is driving: the MCU still steers;
+    it goes out with the next ARM."""
+    r = armed(drig())
+    turn = {"speed_ratio": 1.0, "curvature_ratio": 0.8}
+    r.run(40, teleop=turn)
+    r.bridge.set_part_off("steering", True)
+    n = len(r.sent)
+    r.run(10, teleop=turn)
+    drives = [m for _, m in r.sent[n:] if isinstance(m, Drive)]
+    assert drives and all(abs(m.steering_rad) > 0.05 for m in drives)
+    assert r.bridge.observe_state(r.host.state)["steering_unknown"] is False
+    r.say("disarm")
+    r.run(20)
+    r.say("arm")
+    r.run(15)
+    assert r.mcu.arm_flags[-1] & ARM_STEER_OFF
+
+
+def test_the_latched_cap_is_half_the_effective_cap_when_the_teleop_cap_is_lower():
+    """P1-5: with the default duty cap 0.30 the straight teleop cap is the lower one; latched, the wheels get half of
+    that, not half of 0.30."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.30))
+    teleop_top = r.kin.command(r.bridge._teleop_cap_mps(1), 0.0)  # noqa: SLF001
+    eff = min(0.30 / KFF, max(abs(float(w)) for w in teleop_top.wheel_rates_rad_s))
+    assert eff < 0.5 * 0.30 / KFF  # the case: the half duty cap alone would not halve anything
+    r.run(20, teleop=held(False))
+    floor.reason = "scan_stale"
+    n = len(r.sent)
+    r.run(60, teleop=held(False))
+    assert 0.0 < top_wheel(r, n) <= 0.5 * eff + 1e-6
+
+
+def test_a_disarm_in_between_does_not_release_the_latch():
+    """P1-5: no command (a disarm with the key still down) is no report of the controls let go."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    r.run(20, teleop=held(False))
+    floor.reason = "scan_stale"
+    r.run(10, teleop=held(False))
+    assert r.bridge.permit_view()["latched"] == {"1": "blocked"}
+    r.say("disarm")
+    r.run(20)
+    r.say("arm")
+    r.run(15)
+    n = len(r.sent)
+    r.run(40, teleop=held(False))
+    assert r.bridge.permit_view()["latched"] == {"1": "blocked"}
+    assert 0.0 < top_wheel(r, n) <= 0.5 * 0.10 / KFF + 1e-6

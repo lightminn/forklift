@@ -219,11 +219,14 @@ class TeleopDrive:
         self.kappa += float(np.clip(kappa_target - self.kappa, -step_k, step_k))
         if teleop is None or not armed or not teleop["deadman"]:
             speed_target = 0.0
+        # the applied direction and its time at zero are followed every cycle, measured or not: a speed reading lost
+        # right after the output reached 0 still waits the rest of REVERSE_HOLD_S (Codex impl review P1-6)
+        held = self._reverse_hold(last_applied_mps, speed_target)
         if measured_mps is None:
-            speed_target = self._reverse_hold(last_applied_mps, speed_target)
+            speed_target = held
             measured = 0.0
         else:
-            self._moving_dir, self._zero_s, self.reverse_wait = 0, 0.0, False
+            self.reverse_wait = False  # a measured speed: the directions below carry the truck's own motion
             measured = measured_mps
         # Every direction the truck may move this cycle (design 4.4): the measured one when it moves, the last
         # applied one (the slew keeps its sign until zero) and the request's. A sign change is checked both ways

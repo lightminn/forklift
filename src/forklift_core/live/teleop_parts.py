@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 
-from forklift_core.mcu_link.messages import FaultFlag, McuState, wheel_count_delta
+from forklift_core.mcu_link.messages import FaultFlag, McuState, Mode, wheel_count_delta
 
 OK, UNOBSERVED, MISSING, UNCONFIRMED = "ok", "unobserved", "missing", "unconfirmed"
 _WHEEL_BITS = (
@@ -114,7 +114,9 @@ class MtTracker:
             self._hist.clear()
         elif self._last_t is not None and t <= self._last_t:
             return  # a STATE already taken (the CLI feeds it twice) or an older one
-        arming = (s.boot_id, s.arm_gen)
+        # an MT's missing (diagnosis bit, polarity) holds for the arming it was seen in; leaving it (DISARMED, FAULT)
+        # starts over, and a bit the board still shows sets it again (Codex impl review P1-3)
+        arming = (s.boot_id, s.arm_gen, s.mode in (Mode.ARMED, Mode.STOPPING))
         if arming != self._arming:
             self._arming = arming
             for wh in self.w:

@@ -761,8 +761,9 @@ class TeleopBridge:
             | (ARM_LIFT_OFF if self.part_off["lift"] else 0)
 
     def _steering_unknown(self) -> bool:
-        """DEGRADE: the steering is cut or off in this arming (the host sends 0 for it), or off for the next one."""
-        return self.host.steering_zeroed or self.part_off["steering"]
+        """DEGRADE: the steering is cut or off in this arming (the host sends 0 for it). The operator's off goes with
+        the next ARM (plan 2.7): it does not change the arming that is driving (Codex impl review P1-4)."""
+        return self.host.steering_zeroed
 
     def _degrade_reading(self, reading: EncoderReading) -> EncoderReading:
         """Plan 2.2: a freshness failure stays what it was (a stop); a speed both MT readings stand behind stays
@@ -781,16 +782,25 @@ class TeleopBridge:
         return EncoderReading(replace(_INVALID, age_s=reading.age_s), None, UNMEASURED, age_s=reading.age_s,
                               steering_rad=q if known else 0.0, steering_known=known, estimate=est)
 
-    def _cap_axle_mps(self) -> float:
-        """The axle speed the operator's duty cap allows straight ahead (kff x wheel rate <= cap)."""
-        return self.duty_cap / self.kff * min(self.params.radius_m) * self._cap_factor()
+    def _cap_axle_mps(self, direction: int = 1) -> float:
+        """The axle speed allowed straight ahead in ``direction``: the effective cap -- the operator's duty cap (kff x
+        wheel rate <= cap) or the teleop command cap, the lower -- halved while latched (plan 2.8: half the
+        effective cap, Codex impl review P1-5)."""
+        return min(self.duty_cap / self.kff * min(self.params.radius_m), self._teleop_cap_mps(direction)) \
+            * self._cap_factor()
+
+    def _teleop_cap_mps(self, direction: int) -> float:
+        lim = self.arbiter.config.teleop_limits
+        return float(lim.direct_forward_mps if direction > 0 else lim.direct_reverse_mps)
 
     def _cap_factor(self) -> float:
         return LATCH_CAP_FACTOR if self._latch else 1.0
 
     def _input_released(self) -> bool:
+        """Only the console's own report of the controls let go ends the latch: no command (a disarm in between)
+        says nothing of the keys (Codex impl review P1-5)."""
         t = self.arbiter.teleop
-        return t is None or t.get("drive_input_released") is True
+        return t is not None and t.get("drive_input_released") is True
 
     def _permit(self, curvatures, direction, check_speed):
         """The floor permit as the session reads it: unchanged without DEGRADE; in DEGRADE (plan 2.6, 2.8) a permit
@@ -813,7 +823,7 @@ class TeleopBridge:
                                            "to": why, "cap_factor": LATCH_CAP_FACTOR})
             self._permit_last = f"unjudgeable:{why}" + (f":after:{self._latch[direction]}"
                                                          if direction in self._latch else "")
-            return self._cap_axle_mps(), self._permit_last
+            return self._cap_axle_mps(direction), self._permit_last
         self._latch.pop(direction, None)
         if lim <= 0.0:
             self._obstacle_zero[direction] = why
@@ -831,7 +841,10 @@ class TeleopBridge:
         may rest on -- the steering (cut, off, flagged invalid or unreadable) and each MT (missing)."""
         self.mt.on_state(state)
         q = float(state.steering_rad)
-        unknown = (self.host.steering_zeroed or self.part_off["steering"]
+        # the host's cut belongs to the arming it was taken in (Codex impl review P1-3); the operator's off to the
+        # next ARM (P1-4)
+        in_arming = state.mode in (Mode.ARMED, Mode.STOPPING)
+        unknown = ((self.host.steering_zeroed and in_arming)
                    or bool(state.fault_flags & FaultFlag.STEER_SENSOR_INVALID)
                    or not (math.isfinite(q) and self._steering_ok(q)))
         return {"steering_unknown": unknown,
@@ -941,7 +954,10 @@ class TeleopBridge:
         if was_driving and not reading.speed.valid and not self._unmeasured(reading):
             self._stop(now_ns, "speed_invalid", rec)
             self._urgent = True
-        elif a.armed and reading.speed.valid and reading.speed.bound_mps > self.limit_mps:
+        elif a.armed and reading.speed.valid and reading.speed.bound_mps > self.limit_mps \
+                and (not self.degrade or self.mt.measured()):
+            # DEGRADE: both MTs still ok after this cycle's requests (an MT switched off in this cycle's link.begin
+            # no longer stands behind the speed read before it -- Codex impl review P1-2)
             self._stop(now_ns, "overspeed", rec)
             self._urgent = True
         if a.armed and len(self._slow_cycles) >= self.loop_slow_count:
@@ -1230,8 +1246,14 @@ class TeleopBridge:
             kappa = self.kin.held_curvature(q_cmd) or 0.0
             raw = self.kin.command(speed, kappa)
             if self.degrade and not isinstance(raw, DriveRefusal):
-                # plan 2.4: every wheel's open-loop duty (kff x target) within the operator's cap
-                lim = self.duty_cap * self._cap_factor() / self.kff
+                # plan 2.4: every wheel's open-loop duty (kff x target) within the operator's cap; latched (2.8), half
+                # the effective cap -- the lower of the duty cap and the teleop command cap at this curvature
+                lim = self.duty_cap / self.kff
+                if self._cap_factor() < 1.0:
+                    ref = self.kin.command(math.copysign(self._teleop_cap_mps(1 if speed > 0 else -1), speed), kappa)
+                    if not isinstance(ref, DriveRefusal):
+                        lim = min(lim, max(abs(float(w)) for w in ref.wheel_rates_rad_s))
+                    lim *= self._cap_factor()
                 top = max(abs(float(w)) for w in raw.wheel_rates_rad_s)
                 if top > lim:
                     speed *= lim / top

@@ -141,6 +141,8 @@ class ScanPermit:
         self.t_coast_s = float(t_coast_s)
         self.hold = False  # a driven wheel's counts stood: no scan goes into the layer (the session long)
         self.holds = 0
+        self._hold_wheels: set[int] = set()  # the wheels whose counts stood under duty in this hold
+        self.last_used_s: float | None = None  # the newest scan taken into any layer (kept across layer restarts)
         self.odo_reason: str | None = None  # the odometry's last invalid step (DEGRADE: the unjudgeable reason)
         self.scans_seen = 0  # every scan polled, used or not
         self._prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the previous STATE
@@ -208,6 +210,11 @@ class ScanPermit:
         self.pose = new
         if restart == "moved":
             self.hist.clear()  # the history starts again at the pose the counts came back at (plan 2.6 (i))
+        if self.degrade and self.odo_reason is not None:
+            # plan 2.6: an invalid step's position never goes into the history, so no scan is placed on it (Codex
+            # impl review P2-2)
+            self.hist.clear()
+            return
         self.hist.append((t, new))
         while self.hist and self.hist[0][0] < t - HISTORY_S:
             self.hist.popleft()
@@ -226,15 +233,18 @@ class ScanPermit:
             return None
         dc = [wheel_count_delta(counts[w], prev[2][w]) for w in (0, 1)]
         stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in (0, 1))
+        standing = {w for w in (0, 1) if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
         if not self.hold:
             if stood:
-                self.hold, self.holds = True, self.holds + 1
+                self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
             return None
-        if not stood and any(dc):
-            self.hold = False
+        self._hold_wheels |= standing
+        if not stood and all(dc[w] != 0 for w in self._hold_wheels):
+            # every wheel that stood counts again -- not the other wheel's coasting alone (Codex impl review P2-1)
+            self.hold, self._hold_wheels = False, set()
             return "moved"
         if self._zero_since_us is not None and int(s.mcu_time_us) - self._zero_since_us >= self.t_coast_s * 1e6 - 1:
-            self.hold = False
+            self.hold, self._hold_wheels = False, set()
             return "coast"
         return None
 
@@ -279,6 +289,7 @@ class ScanPermit:
                 t_scan, SENSOR, pose, (mx, my, myaw), angles, ranges, self_hit, True,
                 (own.front_m, own.rear_m, own.half_width_m), np.full(len(angles), self.limit_m)))
             self.layer.last_scan_s[SENSOR] = t_scan
+            self.last_used_s = t_scan
             self.scans_used += 1
             added = True
         if added:
@@ -309,7 +320,7 @@ class ScanPermit:
         if self.degrade:
             if self.odo_reason is not None:
                 return f"odometry_invalid:{self.odo_reason}"
-            last = self.layer.last_scan_s.get(SENSOR)
+            last = self.last_used_s  # across layer restarts: a stale lidar stays scan_stale (Codex P2-2)
             if last is None and self.scans_seen == 0:
                 return "no_scan_yet"
             if last is not None and self.now_ns / 1e9 - last > self.layer.permission.config.sensor_timeout_s:
