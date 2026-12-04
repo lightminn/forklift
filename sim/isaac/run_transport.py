@@ -5019,6 +5019,10 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
                 identity_threshold=args.recognition_tau if far_learned else None,
                 proposer_record=far_learned.get("record"),
                 occupancy_margin_m=args.recognition_occupancy_margin_m,
+                # A2b plan 2.1-2.2: a raised job (either surface above the floor) fits at its planned insertion lift
+                # and records the raw reference; a floor job passes neither, so its recognition is built as before
+                **({"lift_m": float(args.lift_plan.pick_m), "raised": True}
+                   if getattr(args, "lift_plan", None) is not None and not args.lift_plan.floor else {}),
             )
             if session is not None:  # the first mission's pallet (later ones set at their switch)
                 far_runtime.truth_instance = [p_.pallet_id for p_ in session.pallets].index(session.sequence[0][0])
