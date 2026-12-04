@@ -425,6 +425,21 @@ def test_a_depth_entry_is_read_and_registered_in_one_ring_step(monkeypatch):
     o.close()
 
 
+def test_closing_stops_the_streams_even_if_ending_the_ring_fails():
+    """Codex 5b-1 round 5 P2: the ring's end raising does not skip the sensor stop; the error is still raised."""
+    rs, stereo, motion, rgb = rig()
+    o = make_owner(rs, Clock())
+    o.start()
+
+    def broken(*a):
+        raise RuntimeError("ring end failed")
+
+    o.ring.lost = broken
+    with pytest.raises(RuntimeError, match="ring end failed"):
+        o.close()
+    assert ("stop",) in stereo.events and ("stop",) in rgb.events and not _busy()
+
+
 def test_manual_depth_exposure_is_in_the_fingerprint_but_not_in_the_six_depth_keys(tmp_path):
     """Codex 5b-1 round 3 P2-3: depth auto exposure off -- the exposure and gain read back are capture facts of the
     concurrent fingerprint; depth.yaml's settings_sha256 (its six-key contract) is unchanged."""

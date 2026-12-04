@@ -313,8 +313,8 @@ def test_a_loss_notice_never_returns_between_a_commits_drain_and_its_decision():
     w = r.window(0, now, 2, now)
     real_drain, order, threads = r._drain, [], []
 
-    def drain_then_lose():
-        drained = real_drain()
+    def drain_then_lose(**kw):
+        drained = real_drain(**kw)
         r._drain = real_drain
         t = threading.Thread(target=lambda: (r.lost("usb", now + 1 * MS), order.append("lost returned")))
         threads.append(t)
@@ -496,6 +496,35 @@ def test_a_query_judges_the_gap_on_the_rings_clock_when_it_holds_the_ring():
     token = r.window(0, 10**13, 1, 1000 * MS).token
     t["now"] = 1310 * MS
     assert r.commit_if_valid(token, 1299 * MS, lambda: None) is False
+
+
+def test_with_a_clock_a_query_judges_on_the_rings_time_not_the_callers():
+    """Round 5 P3: a caller's future now does not expire a copy in flight or cut the generation."""
+    t = {"now": 1000 * MS}
+    r = ring(clock=lambda: t["now"])
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    t["now"] = 1280 * MS
+    t1 = r.enter("depth")
+    t["now"] = 1290 * MS
+    r.window(0, 10**13, 1, 1590 * MS)
+    t["now"] = 1310 * MS
+    r.push("depth", t1, 101, 1280.0, HW, depth_payload(1))
+    assert _gen_and_kept(r, 0) == (1, [100, 101])
+
+
+def test_only_a_query_reads_the_clock_a_push_and_a_loss_do_not_read_it_again():
+    """Round 5 P2/P3: the push reads its copy end and nothing more; a loss is final without reading the clock."""
+    calls = []
+    r = ring(clock=lambda: calls.append(1) or 1000 * MS)
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    assert len(calls) == 1
+
+    def boom():
+        raise RuntimeError("clock")
+
+    r._clock = boom
+    r.lost("owner_closed", 1100 * MS)
+    assert r.final == "lost:owner_closed"
 
 
 def test_a_late_copy_takes_no_queue_place():

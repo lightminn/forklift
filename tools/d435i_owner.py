@@ -227,9 +227,20 @@ class D435iOwner:
                 c.fail("owner_closed", "the owner was closed during the take")
             self._active.clear()
         ring = self.ring
+        ring_error = None
         if ring is not None:
-            ring.lost("owner_closed", int(self._now()))
-        self.src.stop()
+            try:
+                ring.lost("owner_closed", int(self._now()))
+            except Exception as e:  # noqa: BLE001 -- the sensors are stopped all the same (Codex 5b-1 round 5 P2)
+                ring_error = e
+        try:
+            self.src.stop()
+        except Exception as e:
+            if ring_error is not None:
+                add_note(e, f"ring_end_failed: {ring_error}")
+            raise
+        if ring_error is not None:
+            raise ring_error
 
     def stationary_samples(self, stream: str, n: int, *, timeout_s: float):
         """The first ``n`` samples from now of ``stream``: accel as an (n, 3) array in m/s^2, depth as a list of Z16

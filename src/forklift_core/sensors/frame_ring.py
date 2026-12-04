@@ -31,8 +31,9 @@ A window returned is no promise that its token can still commit (a gap may be pe
 is applied only through ``commit_if_valid``.
 
 The owner gives the ring its clock (``clock``): entries are read and registered by ``enter``, copy ends are read as
-the frame is queued, and a query judges the gap at the ring's time when it holds the ring (not later than the caller's
-``now``). Without a clock (synchronous input, tests) a push is taken as copied at once unless ``done_ns`` says
+the frame is queued, and a query judges the gap at the ring's own time when it holds the ring (a query's ``now`` is
+then unused). The clock must be fast and non-blocking (it is read under the queue lock the callbacks share;
+``time.monotonic_ns`` is). Without a clock (synchronous input, tests) a push is taken as copied at once unless ``done_ns`` says
 otherwise; asynchronous copies need the clock or ``done_ns`` to be judged the same with or without a query.
 """
 
@@ -176,11 +177,12 @@ class FrameRing:
                 self._lock.release()
 
     # --- judgement (under self._lock) -----------------------------------------------------------------------------------
-    def _drain(self) -> tuple:
-        """Judge what is queued; returns the depth entries in flight and the ring's clock (None without one), both
-        read in the same step as the queue."""
+    def _drain(self, *, read_clock: bool = False) -> tuple:
+        """Judge what is queued; returns the depth entries in flight and, for a query (``read_clock``), the ring's
+        clock (None otherwise), both read in the same step as the queue. A push or a loss never reads the clock
+        here (Codex 5b-1 round 5)."""
         with self._qlock:
-            now_q = None if self._clock is None else int(self._clock())
+            now_q = int(self._clock()) if read_clock and self._clock is not None else None
             items = list(self._queue)
             self._queue.clear()
             self._nq = 0
@@ -281,9 +283,10 @@ class FrameRing:
         """Judge the queue and the gap at ``now_ns``. True while the gap from the last reception has passed and only a
         copy still in flight could show the stream unbroken: the cut waits for it, a commit does not
         (Codex 5b-1 round 3 P2-2)."""
-        entering, now_q = self._drain()  # read in the same step as the queue (round 3 P2-1)
-        # with a clock the gap is judged when the ring is held, not when the caller read its time (round 4 P2-2)
-        now = int(now_ns) if now_q is None else max(int(now_ns), now_q)
+        entering, now_q = self._drain(read_clock=True)  # read in the same step as the queue (round 3 P2-1)
+        # with a clock the gap is judged on the ring's own time when it is held, never on the caller's (round 4 P2-2,
+        # round 5 P3: a caller's future time would expire copies still in flight)
+        now = int(now_ns) if now_q is None else now_q
         last = self._last_t1
         live = [e for e in entering if now <= e + self.gap_ns]  # older: failed receptions
         with self._qlock:
