@@ -628,6 +628,74 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
                          "supplement": None}}
 
 
+def recount_diagnostic(build: Path, *, final_bundle: Path, settings, slam_params: Path, make_inputs) -> dict:
+    """A diagnostic for the ws1 runs (not part of ``all`` and not a verdict): how faithful the erase check's recount
+    is and how large the 2 % noise is without a mask. For each pass of b<k> (first, control when the mask is not
+    empty, final): its sent scans (the records given again, each row's NaN beams) at its graph's poses, recounted on
+    its own grid, against the grid Karto made -- ``dims_match`` and ``cells_differ``. ``first_fit_vs_control``: the
+    zone metrics of the first map carried by the fit against the unmasked control (the final when there is none),
+    with an empty mask, on the reference's lattice."""
+    from forklift_core.live import site_record as sr
+
+    build = Path(build).resolve()
+    params = karto_params(slam_params)
+    res, mp, thr = params["resolution"], params["min_pass_through"], params["occupancy_threshold"]
+    fit = json.loads(_read(build / "fit.json", "settings_unreadable"))
+    zone = tuple(float(v) for v in sr.load_site_record(build / "survey" / "site_record.yaml").zone)
+    lx, ly, _z, lyaw = (float(v) for v in settings.laser_xyz_yaw)
+    folders = {"first": build / "first" / "bundle", "control": build / "control" / "bundle", "final": final_bundle}
+    out, bundles = {}, {}
+    for name, bfolder in folders.items():
+        if not (build / name).exists():
+            continue
+        data = read_pass(build / name)
+        bnd = read_bundle(bfolder, data.report.get("map_id"))
+        bundles[name] = bnd
+        origin = IDENTITY if name == "first" else tuple(float(v) for v in fit["origin_rear"])
+        paths = [build / "survey" / r["name"] for r in data.report.get("records") or []]
+        sends = list(make_inputs(paths, settings, origin_rear=origin).sends())
+        if [s.scan.scan_id for s in sends] != [r.get("scan_id") for r in data.rows]:
+            raise Refused("erase_inputs_mismatch", f"{name}: the records do not give its rows")
+        lim = data.drive.get("laser") or {}
+        laser = se.laser_model(lim.get("range_min_m"), lim.get("range_max_m"), params["max_laser_range"])
+        stamps = np.asarray(data.nodes["stamp_s"], float)
+        scans, nan_total = [], 0
+        for s, r in zip(sends, data.rows, strict=True):
+            if r.get("status") != "processed":
+                continue
+            hit = np.flatnonzero(np.abs(stamps - float(s.scan.stamp_s)) <= ssb.STAMP_TOLERANCE_S)
+            if len(hit) != 1:
+                raise Refused("erase_inputs_mismatch", f"{name}: scan {s.scan.scan_id} has no node of its own")
+            i = int(hit[0])
+            g = (float(data.nodes["x"][i]), float(data.nodes["y"][i]), float(data.nodes["yaw"][i]))
+            scan = se.karto_scan(compose(g, (lx, ly, lyaw)), s.scan.ranges_m, s.scan.angle_min_rad,
+                                 s.scan.angle_increment_rad)
+            nan = r.get("nan_beams") or []
+            nan_total += len(nan)
+            scans.append(se.with_nan(scan, nan) if nan else scan)
+        grid = bnd.karto_grid(res)
+        dims = se.karto_dims(scans, laser, res)
+        same = (dims.width, dims.height) == (grid.width, grid.height) and \
+            max(abs(dims.offset[0] - grid.offset[0]), abs(dims.offset[1] - grid.offset[1])) <= 1e-6
+        values = se.occupancy(se.recount(grid, scans, laser), mp, thr)
+        differ = values != bnd.values
+        out[name] = {"processed": len(scans), "nan_beams": nan_total, "dims_match": bool(same),
+                     "dims": [dims.width, dims.height, *dims.offset], "grid": [grid.width, grid.height, *grid.offset],
+                     "cells_differ": int(differ.sum()),
+                     "cells_differ_occupied": int((differ & ((values == se.OCC) | (bnd.values == se.OCC))).sum())}
+    ref = bundles.get("control", bundles["final"])
+    lat = se.Lattice.around(ref.karto_grid(res), zone)
+    F = tuple(float(v) for v in fit["transform"])
+    carried = se.carry(bundles["first"].values, bundles["first"].karto_grid(res), F, lat)
+    other = se.on_lattice(ref.values, ref.karto_grid(res), lat)
+    zone_l = se.zone_cells(lat, zone)
+    m = se.zone_metrics(se.occupied(carried), se.known(carried), other, np.zeros(zone_l.shape, bool), zone_l)
+    n = max(m["zone_occupied_ref"], 1)
+    m.update(zone_wall_lost_pct=100.0 * m["zone_wall_lost"] / n, zone_unknown_new_pct=100.0 * m["zone_unknown_new"] / n,
+             against="control" if "control" in bundles else "final")
+    return {"passes": out, "first_fit_vs_control": m}
+
+
 def erase_evidence_problem(block: dict, survey: Path, k: int, fit_raw: bytes) -> str | None:
     """C3c-2 D7: ``erase_unbound`` unless the block's evidence is this build's, read again now -- every input file
     has its hash, every build report's pass files theirs; the mask is b<k>'s on this fit and is the final's; the 2 %
@@ -689,5 +757,5 @@ def erase_evidence_problem(block: dict, survey: Path, k: int, fit_raw: bytes) ->
 __all__ = ["Bundle", "Chain", "MASK_EDIT_KIND", "MASK_KIND", "Masker", "PASS_FILES", "PassData", "REFUSAL_KIND",
            "Refused", "SAMPLE_S", "assemble", "auto_entries", "cell_keys", "cells_touching_zone", "chain_files",
            "compose", "dilate_cells", "erase_check", "erase_evidence_problem", "invert", "karto_params", "laser_scans", "load_masker", "manual_entries",
-           "nodes_from_bytes", "read_bundle", "read_chains", "read_mask_edit", "read_pass", "sample_indices",
+           "nodes_from_bytes", "read_bundle", "read_chains", "read_mask_edit", "read_pass", "recount_diagnostic", "sample_indices",
            "sample_scans", "sha256_bytes", "site_cell"]

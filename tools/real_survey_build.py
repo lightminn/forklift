@@ -1541,7 +1541,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("laser", "check", "drive", "bundle", "fit", "site-check", "report", "l4", "all", "l4-script",
-                 "code-sha256", "mask", "mask-empty"):
+                 "code-sha256", "mask", "mask-empty", "recount-check"):
         p = sub.add_parser(name)
         p.add_argument("--vehicle", type=Path, default=ROOT / "config" / "real" / "vehicle.yaml")
         p.add_argument("--lidar", type=Path, default=ROOT / "config" / "real" / "lidar.yaml")
@@ -1564,6 +1564,9 @@ def main(argv=None) -> int:
             p.add_argument("--no-auto-erase", action="store_true", help="hand rectangles only")
         if name == "mask-empty":
             p.add_argument("mask_file", type=Path)
+        if name == "recount-check":  # a ws1 diagnostic, not part of `all`
+            p.add_argument("build", type=Path, help="a finished build folder b<k>")
+            p.add_argument("--slam-params", type=Path, required=True)
         if name == "bundle":
             p.add_argument("survey", type=Path)
             for key in ("drive", "bridge", "container-exit", "readback", "slam-params", "out", "report"):
@@ -1635,6 +1638,12 @@ def main(argv=None) -> int:
         settings = load_settings(a.vehicle, a.lidar)
     if a.cmd == "laser":
         print(laser_arg(settings))
+        return 0
+    if a.cmd == "recount-check":
+        b = a.build.resolve()
+        out = rse.recount_diagnostic(b, final_bundle=b.parent.parent / f"{b.parent.name}{b.name}", settings=settings,
+                                     slam_params=a.slam_params, make_inputs=make_inputs)
+        print(json.dumps(out, indent=1))
         return 0
     if a.cmd == "mask":
         rc, line = mask_build(a.build, settings=settings, slam_params=a.slam_params, no_auto=a.no_auto_erase)

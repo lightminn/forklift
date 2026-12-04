@@ -2090,3 +2090,22 @@ def test_masked_scans_that_do_not_give_the_final_grid_are_no_block(person_build,
     with pytest.raises(rsb.rse.Refused) as e:
         _erase(b, settings, folder)
     assert e.value.reason == "erase_recount_mismatch"
+
+
+def test_the_recount_diagnostic_gives_each_pass_its_own_grid(person_build, settings):
+    """The ws1 diagnostic (not part of ``all``): each pass's sent scans (NaN beams included) at its graph's poses
+    recount to its own grid cell for cell, and the first map carried by the fit against the unmasked control gives
+    the 2 % metrics with an empty mask."""
+    folder, b, _ = person_build
+    params, _layout = _copies(b)
+    out = rsb.rse.recount_diagnostic(b, final_bundle=folder.parent / f"{folder.name}{b.name}", settings=settings,
+                                     slam_params=params, make_inputs=rsb.make_inputs)
+    assert set(out["passes"]) == {"first", "control", "final"}
+    for name, p in out["passes"].items():
+        assert p["dims_match"] is True, name
+        assert p["cells_differ"] == 0, (name, p)
+        assert p["processed"] > 0
+    assert out["passes"]["final"]["nan_beams"] > 0 and out["passes"]["control"]["nan_beams"] == 0
+    noise = out["first_fit_vs_control"]
+    assert noise["zone_occupied_ref"] > 0 and noise["mask_residual"] == 0
+    assert set(noise) >= {"zone_wall_lost", "zone_unknown_new", "zone_wall_lost_pct", "zone_unknown_new_pct"}
