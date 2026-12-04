@@ -459,10 +459,22 @@ PERSON_MIN_M, PERSON_MAX_M = 0.2, 0.8
 
 def auto_candidates(first_values: np.ndarray, counts: Counts, zone: np.ndarray, res: float) -> list[np.ndarray]:
     """The first map's occupied cells outside the zone that the 0.25 s samples passed at least 10 times with a hit
-    ratio of at most 0.2, in person-sized (0.2-0.8 m) 8-connected components -- each component's cells."""
+    ratio of at most 0.2, in person-sized (0.2-0.8 m) 8-connected components standing apart -- each component's cells.
+
+    Standing apart (Codex C3c-2 round 4 (a); ws1 took a grazing corner wall): the component's 8-neighbour ring of one
+    cell holds no other occupied cell of the first map."""
     p, h = counts.passes, counts.hits
-    cand = occupied(first_values) & ~np.asarray(zone, bool) & (p >= AUTO_MIN_PASSES) & (h <= AUTO_MAX_HIT_RATIO * p)
-    return [c for c in components(cand) if PERSON_MIN_M <= diameter_m(c, res) <= PERSON_MAX_M]
+    occ = occupied(first_values)
+    cand = occ & ~np.asarray(zone, bool) & (p >= AUTO_MIN_PASSES) & (h <= AUTO_MAX_HIT_RATIO * p)
+    out = []
+    for c in components(cand):
+        if not PERSON_MIN_M <= diameter_m(c, res) <= PERSON_MAX_M:
+            continue
+        own = np.zeros(occ.shape, bool)
+        own[c[:, 0], c[:, 1]] = True
+        if not (dilate(own) & ~own & occ).any():
+            out.append(c)
+    return out
 
 
 # --- the final map's checks (plan 2.3-4) ----------------------------------------------------------------------------
@@ -500,6 +512,25 @@ def zone_metrics(ref_occ: np.ndarray, ref_known: np.ndarray, final_values: np.nd
     if _over(out["zone_unknown_new"], n):
         reasons.append("zone_unknown_new")
     out["reasons"] = reasons
+    return out
+
+
+def one_to_one_metrics(ref_occ: np.ndarray, ref_known: np.ndarray, final_values: np.ndarray, mask: np.ndarray,
+                       zone: np.ndarray, lat: Lattice, objects=()) -> dict:
+    """A diagnostic beside ``zone_metrics``, never a reason (Codex C3c-2 round 4 (b)): the same comparison with a cell
+    of slack, one to one (``match_cover``) -- reference occupied cells outside the mask no final occupied cell covers
+    (a fixed object's cells only by its own), and reference known cells no final known cell covers, with their ratio
+    to the reference's known cells; in the zone and outside it apart. On ws1 a 5 mm refit alone left 127 cells newly
+    unknown cell for cell; these figures say how much of that a cell's shift explains."""
+    ref_occ, ref_known, mask, zone = (np.asarray(a, bool) for a in (ref_occ, ref_known, mask, zone))
+    f_occ, f_known = occupied(final_values), known(final_values)
+    out = {}
+    for name, part in (("zone", zone), ("outside", ~zone)):
+        wall = match_cover(ref_occ & part, f_occ, lat, exclude=mask, objects=objects)
+        kn = match_cover(ref_known & part, f_known, lat)
+        n = int((ref_known & part).sum())
+        out.update({f"{name}_wall_uncovered": len(wall), f"{name}_known_uncovered": len(kn),
+                    f"{name}_known_ref": n, f"{name}_known_uncovered_ratio": len(kn) / n if n else 0.0})
     return out
 
 

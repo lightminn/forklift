@@ -292,7 +292,9 @@ def sample_indices(times_s, *, start_s: float, every_s: float = SAMPLE_S) -> lis
 def auto_entries(first_values: np.ndarray, first_grid: se.KartoGrid, counts: se.Counts, F, *, zone, res: float,
                  map_id: str) -> list:
     """Plan 2.3-1 on the first map's own grid: a cell is in the zone when its centre, put through F, is; each
-    person-sized component (``auto_candidates``) carried to the site lattice through F, cell by cell."""
+    person-sized component (``auto_candidates``) carried to the site lattice through F, cell by cell. A carried
+    component whose one-cell dilation covers another occupied cell of the first map, carried the same way, is dropped
+    (Codex C3c-2 round 4 (a): the turn of F can bring a cell two away next to it)."""
     lat = se.Lattice(res, 0, 0, first_grid.width, first_grid.height, phase=first_grid.offset)
     x, y = lat.centres()
     c, s_ = math.cos(F[2]), math.sin(F[2])
@@ -307,6 +309,11 @@ def auto_entries(first_values: np.ndarray, first_grid: se.KartoGrid, counts: se.
         values = np.full(first_values.shape, se.UNKNOWN, np.int8)
         values[comp[:, 0], comp[:, 1]] = se.OCC
         cells = _lattice_cells(site, se.occupied(se.carry(values, first_grid, tuple(F), site)))
+        others = np.where(se.occupied(first_values), se.OCC, se.UNKNOWN).astype(np.int8)
+        others[comp[:, 0], comp[:, 1]] = se.UNKNOWN
+        landed = {tuple(c) for c in _lattice_cells(site, se.occupied(se.carry(others, first_grid, tuple(F), site)))}
+        if landed & {tuple(c) for c in dilate_cells(cells)}:
+            continue
         out.append({"source": "auto", "chain": "first", "map_id": map_id,
                     "centre": [float(v) for v in (cells * res).mean(axis=0)],
                     "diameter_m": se.diameter_m(comp, res), "cells": cells.tolist()})
@@ -678,6 +685,8 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
     # the final, its pose change included: ws1 24624 b2, nodes moved 5-12 mm when 82 beams went)
     metrics = se.zone_metrics(se.occupied(ref), se.known(ref), final_v, mask_l, zone_l)
     metrics["against"] = "final"
+    objects = list(layout.fixed_objects)
+    one = {"metrics": se.one_to_one_metrics(se.occupied(ref), se.known(ref), final_v, mask_l, zone_l, lat, objects)}
     metrics_refit = metrics_control = ref_c = None
     if not empty:
         clat = se.Lattice.around(cb.karto_grid(res), zone)
@@ -686,13 +695,17 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
         metrics_refit = se.zone_metrics(se.occupied(cref), se.known(cref),
                                         se.on_lattice(cb.values, cb.karto_grid(res), clat), np.zeros_like(czone), czone)
         metrics_refit["against"] = "control"
+        one["metrics_refit"] = se.one_to_one_metrics(se.occupied(cref), se.known(cref),
+                                                     se.on_lattice(cb.values, cb.karto_grid(res), clat),
+                                                     np.zeros_like(czone), czone, clat, objects)
         ref_c = se.on_lattice(cb.values, cb.karto_grid(res), lat)
         metrics_control = se.zone_metrics(se.occupied(ref_c), se.known(ref_c), final_v, mask_l, zone_l)
         metrics_control["against"] = "final"
+        one["metrics_control"] = se.one_to_one_metrics(se.occupied(ref_c), se.known(ref_c), final_v, mask_l, zone_l,
+                                                       lat, objects)
     kg = lat.karto_grid()
     lost = se.zone_occupancy_lost(se.recount(kg, unmasked, laser), se.recount(kg, masked, laser), zone_l, mp, thr,
                                   se.grid_cover(grid, lat), se.own_grid_occupied(unmasked, laser, res, mp, thr, lat))
-    objects = list(layout.fixed_objects)
     alignment = None
     if not empty:
         control = passes["control"]
@@ -715,7 +728,8 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
             "fixed_objects_sha256": sr.fixed_objects_sha256(layout),
             "mask": {"sha256": mask_sha, "empty": empty,
                      "entries": [{k_: v for k_, v in e.items() if k_ != "cells"} for e in mask.get("entries") or []]},
-            "metrics": metrics, "metrics_refit": metrics_refit, "metrics_control": metrics_control, "zone_occupancy_lost": _xy(lat, lost), "alignment": alignment, "suspects": found,
+            "metrics": metrics, "metrics_refit": metrics_refit, "metrics_control": metrics_control,
+            "one_to_one": one, "zone_occupancy_lost": _xy(lat, lost), "alignment": alignment, "suspects": found,
             "evidence": {"mask_sha256": mask_sha, "final_map_id": final_b.map_id, "inputs": dict(sorted(inputs.items())),
                          "two_percent": {"kind": "first_fit", "map_id": fb.map_id},
                          "alignment": None if empty else {"kind": "control", "map_id": cb.map_id},

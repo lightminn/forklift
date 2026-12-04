@@ -165,6 +165,42 @@ def test_an_auto_component_inside_the_zone_is_left_alone():
                                 map_id="m" * 64)) == 1
 
 
+def test_an_auto_entry_carried_onto_another_occupied_cell_is_dropped():
+    """Codex C3c-2 round 4 (a): isolated on the first map's grid (one free cell around it) is not enough -- carried
+    through a turned F, a cell two away can land next to the blob; the dilated entry would then erase it, so the
+    entry is dropped. Every outer cell two away is tried; the ones whose carried cell the dilated entry covers drop
+    the entry, the rest keep it (and at least one of each happens at this yaw)."""
+    grid, values, counts, blob = _person_map()
+    F = (0.3, -0.2, 0.37)
+    site_of = lambda v: rse.auto_entries(v, grid, counts, F, zone=(-10.0, -9.0, -10.0, -9.0), res=RES,
+                                         map_id="m" * 64)
+    alone = site_of(values)
+    assert len(alone) == 1
+    covered = {tuple(c) for c in rse.dilate_cells(alone[0]["cells"])}
+    ring2 = [(r, c) for r in range(26, 36) for c in range(26, 36) if r in (26, 35) or c in (26, 35)]
+    seen = set()
+    for r, c in ring2:
+        v = values.copy()
+        v[r, c] = 100
+        one = np.full(values.shape, se.UNKNOWN, np.int8)
+        one[r, c] = se.OCC
+        lands = {tuple(x) for x in rse._lattice_cells(alone_site(grid, F), se.occupied(se.carry(one, grid, F,
+                                                                                                alone_site(grid, F))))}
+        hit = bool(lands & covered)
+        seen.add(hit)
+        assert (site_of(v) == []) is hit, (r, c)
+    assert seen == {True, False}
+
+
+def alone_site(grid, F):
+    """The site lattice ``auto_entries`` builds for the first grid (corners through F, margin 2)."""
+    lat = se.Lattice(RES, 0, 0, grid.width, grid.height, phase=grid.offset)
+    x, y = lat.centres()
+    corners = [rse.compose(tuple(F), (cx, cy, 0.0)) for cx in (x.min(), x.max()) for cy in (y.min(), y.max())]
+    return se.Lattice.covering(RES, min(p[0] for p in corners), max(p[0] for p in corners),
+                               min(p[1] for p in corners), max(p[1] for p in corners), margin=2)
+
+
 # --- hand entries and the assembly ------------------------------------------------------------------------------------
 def test_a_hand_rectangle_is_every_site_cell_its_square_meets():
     edit = {"kind": rse.MASK_EDIT_KIND, "rects": [{"build": 1, "rect": [0.0, 0.1, 0.0, 0.05], "at": "2026-12-05T00:00"}]}

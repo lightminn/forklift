@@ -2325,6 +2325,24 @@ def test_with_a_mask_the_two_percent_rule_reads_the_control_and_then_what_the_ma
     assert block["metrics"]["zone_unknown_new"] == 1 and block["metrics_refit"]["zone_unknown_new"] == 0
 
 
+def test_each_two_percent_step_carries_its_one_to_one_figures_which_never_fail_a_build(person_build, settings,
+                                                                                       monkeypatch):
+    """Codex C3c-2 round 4 (b): beside each step of the 2 % rule the same comparison with a cell of slack, one to one,
+    recorded under ``one_to_one`` and never a reason -- however large."""
+    folder, b, _ = person_build
+    block = _erase(b, settings, folder)
+    keys = {f"{p}_{k}" for p in ("zone", "outside")
+            for k in ("wall_uncovered", "known_uncovered", "known_ref", "known_uncovered_ratio")}
+    assert set(block["one_to_one"]) == {"metrics", "metrics_refit", "metrics_control"}
+    assert all(set(block["one_to_one"][k]) == keys for k in block["one_to_one"])
+    assert block["one_to_one"]["metrics"]["zone_known_ref"] > 0
+    big = dict.fromkeys(keys, 10 ** 6)
+    monkeypatch.setattr(rsb.survey_erase, "one_to_one_metrics", lambda *a, **k: dict(big))
+    again = _erase(b, settings, folder)
+    assert again["verdict"] == block["verdict"] == "pass" and again["reasons"] == block["reasons"]
+    assert again["one_to_one"]["metrics_control"] == big
+
+
 def test_the_refit_step_is_read_on_the_controls_own_lattice(person_build, settings):
     """Codex C3c-2 code round 2 P2-2: the refit's metrics do not depend on where the masked final's grid lies."""
     from forklift_core.live import site_record as sr

@@ -229,6 +229,25 @@ def test_auto_candidates_are_person_sized_outside_the_zone_and_often_passed(n, p
         assert len(found) == 1 and len(found[0]) == n * n
 
 
+@pytest.mark.parametrize("other, expect", [
+    ([(-0.65, 0.5 + j * RES) for j in range(-4, 10)], False),  # a wall along the blob's side: a corner, not a person
+    ([(-0.65, 0.45)], False),                                     # one cell touching a corner of the blob
+    ([(-0.70, 0.5 + j * RES) for j in range(-4, 10)], True),   # the wall one free cell away: isolated
+])
+def test_an_auto_candidate_must_have_no_other_occupied_cell_in_its_ring(other, expect):
+    """Codex C3c-2 round 4 (a): on ws1 the auto mask took a grazing corner wall; a candidate whose 8-neighbour ring
+    of one cell in the first map holds any other occupied cell (here a wall seen every pass, never a candidate) is
+    not a person standing apart."""
+    blob = _cells(LAT, _blob(-0.6, 0.5, 6))
+    wall = _cells(LAT, other)
+    counts = se.Counts(passes=np.where(blob | wall, 12, 0).astype(np.int64),
+                       hits=np.where(blob, 2, np.where(wall, 12, 0)).astype(np.int64))
+    found = se.auto_candidates(_occ(blob | wall), counts, se.zone_cells(LAT, ZONE), RES)
+    assert bool(found) is expect
+    if expect:
+        assert len(found) == 1 and len(found[0]) == 36
+
+
 def test_a_dilated_mask_touching_the_zone_is_reported_cell_by_cell():
     """Codex C3c round 2 P2-3: nothing is dropped silently -- the touching cells are named."""
     near = _cells(LAT, _blob(-0.35, 0.5, 6))  # ends at x = -0.10: dilated to -0.05, whose square ends at -0.025
@@ -275,6 +294,37 @@ def test_one_of_two_adjacent_wall_rows_gone_is_wall_loss():
     m = se.zone_metrics(ref, zone, final, np.zeros_like(ref), zone)
     assert m["zone_wall_lost"] == 41 and m["zone_unknown_new"] == 41
     assert m["reasons"] == ["zone_wall_lost", "zone_unknown_new"]
+
+
+def test_one_to_one_metrics_are_the_cover_with_a_cell_of_slack_and_never_a_reason():
+    """Codex C3c-2 round 4 (b), a diagnostic beside the cell-for-cell rule: a whole wall shifted by one cell loses
+    every cell cell for cell and none one to one; one of two adjacent rows gone is still lost one to one (the
+    remaining row holds one cell each); known cells likewise, with their ratio to the reference's known cells."""
+    zone, ref = _walls()
+    known_ref = zone.copy()
+    shifted = np.where(zone, se.FREE, se.UNKNOWN).astype(np.int8)
+    shifted[np.roll(ref, 1, axis=0) & zone] = se.OCC
+    cell = se.zone_metrics(ref, known_ref, shifted, np.zeros_like(ref), zone)
+    one = se.one_to_one_metrics(ref, known_ref, shifted, np.zeros_like(ref), zone, LAT)
+    assert cell["zone_wall_lost"] == 123 and one["zone_wall_uncovered"] == 0
+    assert "reasons" not in one and one["zone_known_ref"] == int(zone.sum())
+    # a band of known cells gone where every cell was known: a cell of slack cannot cover a count that is missing
+    gone = shifted.copy()
+    band = _cells(LAT, [(i * RES, y) for i in range(41) for y in (1.2, 1.25, 1.3)]) & zone
+    gone[band] = se.UNKNOWN
+    one = se.one_to_one_metrics(ref, known_ref, gone, np.zeros_like(ref), zone, LAT)
+    assert one["zone_known_uncovered"] == int(band.sum()) == 123
+    assert one["zone_known_uncovered_ratio"] == pytest.approx(one["zone_known_uncovered"] / one["zone_known_ref"])
+    # adjacent rows: one gone, one kept
+    zone2 = se.zone_cells(LAT, ZONE)
+    two = _cells(LAT, [(i * RES, y) for i in range(41) for y in (1.0, 1.05)]) & zone2
+    final = np.where(zone2, se.FREE, se.UNKNOWN).astype(np.int8)
+    final[_cells(LAT, [(i * RES, 1.0) for i in range(41)]) & zone2] = se.OCC
+    one = se.one_to_one_metrics(two, zone2, final, np.zeros_like(two), zone2, LAT)
+    assert one["zone_wall_uncovered"] == 41
+    # masked reference cells need no cover; outside the zone is counted apart
+    assert se.one_to_one_metrics(two, zone2, final, two, zone2, LAT)["zone_wall_uncovered"] == 0
+    assert one["outside_wall_uncovered"] == 0 and one["outside_known_ref"] == 0
 
 
 def test_the_first_map_is_carried_by_the_fit_with_its_rotation():
