@@ -371,6 +371,14 @@
 - ⑥ stamp 는 모두 호스트 `CLOCK_MONOTONIC`(조사 행 `host_ns`, 브리지 `stamp_ns`, `/clock`).
 - ⑦ `zone` = 보고서 `site_survey/1` 의 `[x_min, x_max, y_min, y_max]`(현장 좌표, 후륜축 시작 원점), S10-A `bounds` 와 같아야 한다(`bounds_mismatch`). 구역 확장 = 새 현장 기록 → 새 조사 → 빌드 → 등록. 팔레트·하역 칸만 구역 안에서 바뀌면 S10-A 만 다시 써서 재등록. **`recognition_range` 는 ⑧ 이 현장 목록에 두고, 그 범위의 모든 허용 자세에 대한 B 관측점·C 정지점·삽입 종점이 `zone` 안인지 ⑧ 이 검사한다**(밖이면 현장 목록 저장 거부, '구역 확장 = 새 조사'로 안내).
 
+**실차-지도 C3b 포인터 계약(2026-12-04, #733 80099634 머지).** ③·⑤ 를 이것으로 바꾼다.
+- 운영 등록부는 `$SLAM_BUNDLE_ROOT/site_registry.yaml`(맨 위 `operating: true`)이고 `tools/real_survey_register.py` 만 쓴다(`slam_bundle_registry` 의 add·add-site·mark 는 거부). `real_autonomy --registry` 기본값은 여전히 저장소 파일이므로 **순서판은 포인터의 `registry` 경로를 반드시 명시해 넘긴다.**
+- 포인터 `$SLAM_BUNDLE_ROOT/current_site.json`(kind `current_site/1`: `s10a`·`site_record`·`registry`·`bundle_root`·`journal`·`map_id`·`registration_id`·`s10a_sha256`·`site_record_sha256`)은 `forklift_core.live.site_pointer.read_pointer(root)` 로만 읽는다. 순서판은 그 경로들로 자식 인수를 만든다.
+- 시작 검사는 작업을 실제로 돌리는 프로세스(순서판이 띄운 `real_autonomy` 자식 안)가 `prepare_run` 직후·보드 링크를 열기 직전에 `site_pointer.current_site_refusal(prep.paths, row=prep.site.row, s10a_sha256=prep.hashes["s10a"], site_record_sha256=prep.hashes["site_record"])` 로 한다. 비어 있지 않으면 `current_site_stale:<무엇>`(pending·pointer_unreadable·registry_unreadable·lock_missing·registration_id·s10a_sha256·site_record_sha256·map_id·paths:<s10a|site_record|registry|bundle_root>)으로 거부한다. 순서판이 미리 읽은 포인터는 근거가 아니다(검사는 등록부 공유 잠금 안에서 한다).
+- C6: 행의 `s10a_sha256` 이 이번 실행이 파싱한 S10-A 바이트와 같아야 한다(`precondition:site_bundle:s10a_mismatch`, 필드 없음도 거부). 이 계획의 시험 고정물 운영 행에는 `"s10a_sha256": sha256(S10-A 파일)` 을 넣는다.
+- 등록: `python tools/real_survey_register.py <조사 폴더> --build k --site-layout L --registry $SLAM_BUNDLE_ROOT/site_registry.yaml --vehicle V --lidar Li`, 되돌리기 `--restore <일지>`. 마지막 줄 JSON `{ok, state, reason, s10a, site_record, registry, map_id, registration_id, bundle, journal, recovered}`. 종료 코드 0 성공·2 입력 거부·3 환경(IO)·6 등록 거부·7 등록부 교체됐으나 포인터 미완(같은 명령 재실행으로 마침). 순서판은 7 을 '같은 명령 다시' 로 안내한다.
+- 운영 등록은 C3c(지우기)가 들어와 실제 보고서의 `erase` 가 `not_run` 이 아니게 될 때까지 열리지 않는다. R1 리허설은 `tests/` 아래 시험 고정물로 한다.
+
 **PR-C3 등록 흐름 인터페이스(실차-지도 안 v1, main a5bd6ed9 기준, 2026-12-04 합의; 실차-지도 Codex 14 회차 수렴본 feat/real-survey-c3 39278207 의 바뀐 점 반영).** 위 ③·④ 를 이것으로 바꾼다.
 - 운영 등록부는 저장소 밖 `$SLAM_BUNDLE_ROOT/site_registry.yaml`(잠금 `.lock`)이고 실차 행만 둔다. 시뮬 행·재생 게이트는 저장소의 `config/slam_map_bundles.yaml` 그대로. 순서판 설정(`station.yaml`)의 등록부 경로가 이것이고, 등록 도구와 `real_autonomy --client real` 모두 `--registry` 로 받는다.
 - 빌드 `tools/real_survey_build.py all <조사 폴더> --site-layout <yaml>`(보고서 `site_survey_b<k>.json`, 묶음 `<이름>_s<n>b<k>/`), 등록 `tools/real_survey_register.py <조사 폴더> --build <k> --site-layout <yaml> --registry <등록부>`(S10-A `s10a_b<k>_r<j>.yaml`, `register_b<k>_r<j>.json`, 레이아웃만 바꾼 재등록은 j+1, 파일은 덮지 않음).
