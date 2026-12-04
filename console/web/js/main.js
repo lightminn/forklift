@@ -6,7 +6,7 @@ import { createFrameTracker } from "./frames.js";
 import { chooseClientId, createTeleopGate, shouldReclaim } from "./gate.js";
 import { createInputs, hiddenEdge, padSnapshot } from "./inputs.js";
 import { bindHold } from "./hold.js";
-import { offRequest } from "./parts.js";
+import { offRequest, releasedField } from "./parts.js";
 import { drawMap, palletAt } from "./map.js";
 import { createMapView, panBy, zoomAt, zoomPercent } from "./mapview.js";
 import { decodeScan, parseFrame } from "./media.js";
@@ -1052,7 +1052,8 @@ function frame(now) {
     const cmd = m.session.teleopCommand({
       mode: m.teleop.gate.mode,
       deadman: r.active, // the contract field: the operator's input is live (no deadman button since 2026-12-04)
-      driveInputReleased: read.driveReleased, // the real controls, even while this page zeroes them for a disarm
+      // the real controls, even while this page zeroes them for a disarm; a DEGRADE session's field only
+      driveInputReleased: releasedField(st, read.driveReleased),
       speedRatio: r.speedRatio,
       curvatureRatio: r.curvatureRatio,
       liftDir: r.liftDir,

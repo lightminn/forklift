@@ -238,6 +238,7 @@ class Bridge:
         self._started_ns: int | None = None
         self._last_rx_ns: int | None = None
         self.usb_product: str | None = None  # the board's USB product string, from the link's latest opening
+        self.host_commit = host_commit() if self.degrade else None  # shown on the console with the board (plan 2.8)
 
     def profile_limits(self) -> dprof.ProfileLimits:
         """What a profile is checked against: the teleop limits this bridge drives under (design 2.1)."""
@@ -412,8 +413,15 @@ class Bridge:
                 # the parts table, the open-loop cap and the permit as the session reads it (plan 2.7)
                 msg["parts"] = {**self.core.parts_view(), "lidar": self.lidar_view(), "imu": "unused",
                                 "camera": "unused"}  # S6 reads neither the IMU nor the camera
-                msg["permit"] = self.core.permit_view()
+                # beside the arbiter's own permit, which keeps its limit (Codex impl review P2-4)
+                msg["degrade_permit"] = self.core.permit_view()
                 msg["speed_estimate"] = None if reading is None else reading.estimate
+                duty = st.duty_e4 if st is not None else (0, 0)
+                msg["parts"].update(
+                    applied_duty=[duty[0] / 1e4, duty[1] / 1e4],  # what the board applied (open loop: kff x target)
+                    identity={"usb_product": self.usb_product, "host_commit": self.host_commit,
+                              "calibration_id": self.vehicle.calibration_id},
+                    reverse_wait=bool(self.arbiter.drive.reverse_wait))
             notes = self.notes(now_ns)
             if notes:
                 msg["notes"] = notes
@@ -426,8 +434,11 @@ class Bridge:
                                         if k in e}})
         for e in rec.get("permit_events", ()):
             # plan 2.8: an obstacle zero turned unjudgeable under the same input -- shown, the cap halved
-            self.channels.put(None, {"t": "event", "kind": e["kind"], "reason": f"{e['from']} -> {e['to']}",
-                                     "direction": e["direction"]})
+            # (and the first nonzero duty the board applied after it: the slowdown in one line, Codex P2-4)
+            duty = e.get("duty")
+            why = f"{e['from']} -> {e['to']}" + ("" if duty is None else
+                                                 f" · 첫 적용 duty L {duty[0]:.3f} R {duty[1]:.3f}")
+            self.channels.put(None, {"t": "event", "kind": e["kind"], "reason": why, "direction": e["direction"]})
         trip = (rec.get("watch") or {}).get("trip")
         if trip is not None:
             # the safety watch's stop: one kind (the console paints a kind with "stop" red), the reason the check
@@ -445,6 +456,14 @@ class Bridge:
                 self.usb_product = e.detail.get("product")
                 if self.record is not None:
                     self.record.put_row({"t": "usb_product", "host_ns": now_ns, "product": self.usb_product})
+            if e.kind == "arm_failed" and self.degrade:
+                # plan 1.1-1.2 (Codex impl review P2-3): the ARM's outcome as the host saw it -- a timeout names the
+                # board's last refusal, or says the cause is unknown (an old board drops the 13-byte ARM silently)
+                d = e.detail
+                self.channels.put(None, {"t": "event", "kind": "arm_failed", "reason": arm_failed_text(d)})
+                if self.record is not None:
+                    self.record.put_row({"t": "arm_failed", "host_ns": now_ns, "reason": d.get("reason"),
+                                         "last_reject": d.get("last_reject")})
             if e.kind == "device_busy":
                 # one executor per device (real safety wiring design 8): shown with its holder, the opening retried
                 h = e.detail.get("holder") or {}
@@ -608,6 +627,19 @@ def host_commit() -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout.strip() or None
+
+
+def arm_failed_text(detail: dict) -> str:
+    """The console's line for an ARM that failed in a DEGRADE session (plan 1.1-1.2)."""
+    why = str(detail.get("reason") or "")
+    if why == "arm_timeout":
+        last = detail.get("last_reject")
+        if last in (None, "none"):
+            return "ARM 응답 없음 · 원인 미확인(구형 펌웨어일 수 있음)"
+        return f"ARM 응답 없음 · 보드의 마지막 거부 사유 {last}"
+    if why.startswith("rejected: "):
+        return f"ARM 거부 · {why[len('rejected: '):]}"
+    return f"ARM 실패 · {why}"
 
 
 def teleop_identity(degrade: bool, duty_cap: float, lidar_note: str | None) -> dict:

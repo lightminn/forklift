@@ -204,8 +204,8 @@ class McuLinkHost:
         self.bench_state_of: McuState | None = None  # the accepted STATE the kept BENCH_STATE came with
         self._conn_first_flags: StateFlag | None = None  # the build bits of this connection's first valid STATE
         # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.1): the (boot_id, arm_gen) the MCU
-        # armed for this host's last DEGRADE ARM (kept past its end, so its STOPPING STATEs still read as DEGRADE;
-        # cleared by the next request), and whether that arming's steering is unknown (cut, off or NaN: steering 0)
+        # armed for this host's last DEGRADE ARM, and whether that arming's steering is unknown (cut, off or NaN:
+        # steering 0); both end with the arming (the revoke) or the next request (Codex impl review P1-3)
         self.degrade_arming: tuple[int, int] | None = None
         self._steer_zero = False
 
@@ -214,6 +214,11 @@ class McuLinkHost:
     def steering_zeroed(self) -> bool:
         """A DEGRADE arming whose steering is cut, off or NaN: its DRIVEs carry steering 0 (plan 2.1)."""
         return self._steer_zero
+
+    @property
+    def arm_flags(self) -> int | None:
+        """The teleop flags of the ARM in force (authorized), None outside one."""
+        return (self._arm or {}).get("flags") or 0 if self.authorized else None
 
     @property
     def authorized(self) -> bool:

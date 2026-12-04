@@ -681,6 +681,7 @@ class TeleopBridge:
         self._lift_cut: tuple[int, int] | None = None  # (boot, arm_gen) of the arming whose lift KTH was cut
         self._permit_last: str | None = None
         self.permit_events: list[dict] = []  # transitions for the record (drained by the cycle)
+        self._first_duty_after: dict | None = None  # a latch's transition waiting for the board's first nonzero duty
 
     # ------------------------------------------------------------------ inputs
     def add_sample(self, sample: Sample) -> None:
@@ -819,8 +820,10 @@ class TeleopBridge:
             ob = self._obstacle_zero.get(direction)
             if ob is not None and direction not in self._latch and not self._input_released():
                 self._latch[direction] = ob
-                self.permit_events.append({"kind": "lidar_unjudgeable", "direction": direction, "from": ob,
-                                           "to": why, "cap_factor": LATCH_CAP_FACTOR})
+                event = {"kind": "lidar_unjudgeable", "direction": direction, "from": ob, "to": why,
+                         "cap_factor": LATCH_CAP_FACTOR}
+                self.permit_events.append(event)
+                self._first_duty_after = event  # its record is followed by the duty actually applied (P2-4)
             self._permit_last = f"unjudgeable:{why}" + (f":after:{self._latch[direction]}"
                                                          if direction in self._latch else "")
             return self._cap_axle_mps(direction), self._permit_last
@@ -834,7 +837,16 @@ class TeleopBridge:
 
     def permit_view(self) -> dict:
         return {"reason": self._permit_last, "latched": {str(d): r for d, r in self._latch.items()},
-                "cap_mps": None if not self.degrade else self._cap_axle_mps()}
+                "cap_mps": None if not self.degrade else self._cap_axle_mps(),
+                "duty_now": None if not self.degrade else self._duty_now()}
+
+    def _duty_now(self) -> float:
+        """The open-loop duty the effective cap allows straight ahead: the operator's duty cap or the teleop command
+        cap's wheel duty, the lower, halved while latched (the console's cap line)."""
+        ref = self.kin.command(self._teleop_cap_mps(1), 0.0)
+        teleop = math.inf if isinstance(ref, DriveRefusal) else \
+            self.kff * max(abs(float(w)) for w in ref.wheel_rates_rad_s)
+        return min(self.duty_cap, teleop) * self._cap_factor()
 
     def observe_state(self, state) -> dict:
         """DEGRADE (plan 2.6's order): take this STATE into the MT reading and say what the scan permit's odometry
@@ -857,12 +869,20 @@ class TeleopBridge:
         if not self.degrade:
             return None
         r = self.reading
-        steer = "off" if self.part_off["steering"] else (
-            "unknown" if r is not None and not r.steering_known else "ok")
+        flags = self.host.arm_flags
+
+        def off(part, bit):
+            """The operator's off goes out with the next ARM (plan 2.7): while an arming runs without it (or with
+            it, switched on since), the row says what the next arming will be."""
+            if flags is None:
+                return "off" if self.part_off[part] else None
+            now = bool(flags & bit)
+            return ("off" if now else "off_next") if self.part_off[part] else ("on_next" if now else None)
+        steer = off("steering", ARM_STEER_OFF) or ("unknown" if r is not None and not r.steering_known else "ok")
         st = self.samples[-1].state if self.samples else None
-        lift = "off" if self.part_off["lift"] else "missing" if st is not None and (
-            st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID
-            or (st.mode == Mode.ARMED and self._lift_cut == (st.boot_id, st.arm_gen))) else "ok"
+        cut = st is not None and bool(st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID
+                                      or (st.mode == Mode.ARMED and self._lift_cut == (st.boot_id, st.arm_gen)))
+        lift = off("lift", ARM_LIFT_OFF) or ("missing" if cut else "ok")
         return {"degrade": True, "duty_cap": self.duty_cap, "mt": self.mt.view(), "steering": steer, "lift": lift,
                 "off": dict(self.part_off), "parts_sha256": self.parts.sha256,
                 "direction_evidence": list(self.parts.direction_evidence)}
@@ -991,6 +1011,13 @@ class TeleopBridge:
             self._tail_step(now_ns, applied, rec)
         if self._events_out:
             rec["escape_events"], self._events_out = self._events_out, []
+        if self._first_duty_after is not None and st is not None and st.mode == Mode.ARMED \
+                and (st.duty_e4[0] or st.duty_e4[1]):
+            ev = self._first_duty_after
+            self.permit_events.append({"kind": "lidar_unjudgeable_first_duty", "direction": ev["direction"],
+                                       "from": ev["from"], "to": ev["to"], "mcu_time_us": int(st.mcu_time_us),
+                                       "duty": [st.duty_e4[0] / 1e4, st.duty_e4[1] / 1e4]})
+            self._first_duty_after = None
         if self.permit_events:
             rec["permit_events"], self.permit_events = self.permit_events, []
         a.last_applied = applied  # what was put on the port, not the arbiter's target (Codex P1-3)

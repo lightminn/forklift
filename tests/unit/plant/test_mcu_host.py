@@ -549,7 +549,14 @@ def test_a_degrade_arm_may_start_from_a_fault_without_stop_bits():
     assert s.host.request_arm(s.now, teleop_flags=ARM_DEGRADE) is None
 
 
-@pytest.mark.parametrize("bit", list(STOP_FAULTS))
+# the plan's stop bits written out (plan 1.2; Codex impl review P2-6: a list built from the mask under test would lose a
+# bit dropped from the mask together with its case)
+STOP_BITS = (FaultFlag.OVERCURRENT_L, FaultFlag.OVERCURRENT_R, FaultFlag.OVERCURRENT_M, FaultFlag.OVERCURRENT_H,
+             FaultFlag.DRIVER_FAULT_L, FaultFlag.DRIVER_FAULT_R, FaultFlag.DRIVER_FAULT_M, FaultFlag.DRIVER_FAULT_H,
+             FaultFlag.ESTOP_INPUT, FaultFlag.CYCLE_OVERRUN, FaultFlag.CURRENT_SENSE_INVALID, FaultFlag.COMMAND_TIMEOUT)
+
+
+@pytest.mark.parametrize("bit", STOP_BITS)
 def test_a_degrade_arm_is_not_sent_over_a_stop_bit(bit):
     r = Rig()
     r.feed(mode=Mode.FAULT, faults=FaultFlag.ENCODER_JUMP_R | bit)
@@ -579,6 +586,7 @@ def test_a_degrade_arm_timeout_names_the_last_reject_reason():
 def test_the_part_and_stop_fault_sets():
     assert PART_FAULTS == FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
     assert not PART_FAULTS & STOP_FAULTS
-    for f in (FaultFlag.OVERCURRENT_L, FaultFlag.OVERCURRENT_H, FaultFlag.DRIVER_FAULT_R, FaultFlag.ESTOP_INPUT,
-              FaultFlag.CYCLE_OVERRUN, FaultFlag.CURRENT_SENSE_INVALID, FaultFlag.COMMAND_TIMEOUT):
-        assert f in STOP_FAULTS
+    expect = FaultFlag(0)
+    for f in STOP_BITS:
+        expect |= f
+    assert STOP_FAULTS == expect  # exactly the plan's list: no bit added or dropped

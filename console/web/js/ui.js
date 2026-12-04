@@ -6,7 +6,7 @@ import { blockReason, carriedLabel, currentDestination, missionProgress, PHASES,
 import { badge as alarmBadge, blockedText, queueStopText } from "./health.js";
 import { summarize } from "./summary.js";
 import { bypassBanner } from "./realstatus.js";
-import { capView, partsRows } from "./parts.js";
+import { capView, partsRows, sessionLines } from "./parts.js";
 import { bayCheckKey, candidateButtons, placeActions, relocActions, relocOf, relocSummary } from "./reloc.js";
 import { poseBand, poseCheckOf, startBand } from "./posecheck.js";
 import { ACTIVE as MISSION_ACTIVE, adviceText, destinationLabel, reasonText, noteText, recoveryGuide, sessionButtons, slamLabel } from "./results.js";
@@ -493,9 +493,10 @@ function renderParts(m, st) {
   const rows = partsRows(st?.parts ?? null, st?.speed_estimate ?? null);
   $("parts").hidden = rows.length === 0;
   if (!rows.length) return;
-  const cap = capView(st.parts, m.teleop?.lastRead?.driveReleased ?? null, st.permit ?? null);
+  const cap = capView(st.parts, m.teleop?.lastRead?.driveReleased ?? null, st.degrade_permit ?? null);
   $("parts-cap").textContent = cap.text;
   $("parts-input").textContent = cap.input;
+  $("parts-session").textContent = sessionLines(st.parts).join(" · ");
   const input = $("duty-cap");
   if (document.activeElement !== input) input.value = cap.value.toFixed(2); // never under the operator's typing
   const lease = m.session.hasLease;

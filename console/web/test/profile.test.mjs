@@ -117,6 +117,15 @@ test("TELEOP entry and rearm take a lower-only stand waiver; a resume does not",
   assert.equal(resumeState({ state: { ...st, mode: "PAUSED" }, mission: mi, hasLease: true }).enabled, false);
 });
 
+test("an unmeasured speed's waiver opens TELEOP entry and rearm too (Codex impl review P1-1)", () => {
+  const st = { mode: "STOPPED", stopped_confirmed: false, stand_waiver: "speed_unmeasured" };
+  assert.equal(standWhy(st, { waivable: true }), null);
+  assert.equal(rearmState(st, true).enabled, true);
+  assert.match(standWhy(st), /정지 확인/);
+  const mi = { status: "paused" };
+  assert.equal(resumeState({ state: { ...st, mode: "PAUSED" }, mission: mi, hasLease: true }).enabled, false);
+});
+
 test("requests that need the truck standing wait for stopped_confirmed", () => {
   assert.match(standWhy({ stopped_confirmed: false }), /정지 확인/);
   assert.equal(standWhy({ stopped_confirmed: true }), null);

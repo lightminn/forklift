@@ -383,7 +383,7 @@ def test_a_steering_flagged_invalid_with_an_angle_is_still_unknown_to_the_scan()
 
 def test_the_lift_row_shows_a_cut_for_the_rest_of_the_arming_and_the_operators_off():
     """Plan 2.7: the lift KTH flagged invalid in a DEGRADE arming is cut for that arming (the firmware keeps the axis
-    cut when it reads again), so the row stays missing until the next arming; off is the operator's."""
+    cut when it reads again), so the row stays missing until the next arming; the operator's off is for the next arming."""
     r = armed(drig())
     assert r.recs[-1]["parts"]["lift"] == "ok"
     r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID
@@ -394,7 +394,7 @@ def test_the_lift_row_shows_a_cut_for_the_rest_of_the_arming_and_the_operators_o
     assert r.recs[-1]["parts"]["lift"] == "missing"
     r.bridge.set_part_off("lift", True)
     r.run(1)
-    assert r.recs[-1]["parts"]["lift"] == "off"
+    assert r.recs[-1]["parts"]["lift"] == "off_next"  # the operator's off goes with the next ARM
 
 
 # --- Codex impl review round 1 ---------------------------------------------------------------------------------
@@ -498,3 +498,49 @@ def test_a_disarm_in_between_does_not_release_the_latch():
     r.run(40, teleop=held(False))
     assert r.bridge.permit_view()["latched"] == {"1": "blocked"}
     assert 0.0 < top_wheel(r, n) <= 0.5 * 0.10 / KFF + 1e-6
+
+
+def test_the_unjudgeable_transition_is_followed_by_the_first_duty_the_board_applied():
+    """P2-4: one transition record shows the slowdown -- the first nonzero duty the board applied after it."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    r.run(20, teleop=held(False))
+    floor.reason = "scan_stale"
+    r.run(40, teleop=held(False))
+    evs = [e for rec in r.recs for e in rec.get("permit_events", ())]
+    first = [e for e in evs if e["kind"] == "lidar_unjudgeable_first_duty"]
+    assert len(first) == 1, evs
+    assert first[0]["from"] == "blocked" and first[0]["to"] == "scan_stale"
+    assert 0.0 < max(abs(x) for x in first[0]["duty"]) <= 0.5 * 0.10 + 1e-3
+
+
+def test_the_parts_row_says_an_off_waits_for_the_next_arm():
+    """P1-4's display: an off pressed while armed is 'off_next' until the ARM that carries it; switched on again
+    while that arming runs, 'on_next'."""
+    r = armed(drig())
+    r.bridge.set_part_off("steering", True)
+    r.run(1)
+    assert r.recs[-1]["parts"]["steering"] == "off_next"
+    r.say("disarm")
+    r.run(20)
+    assert r.recs[-1]["parts"]["steering"] == "off"
+    r.say("arm")
+    r.run(15)
+    assert r.host.ready and r.recs[-1]["parts"]["steering"] == "off"
+    r.bridge.set_part_off("steering", False)
+    r.run(1)
+    assert r.recs[-1]["parts"]["steering"] == "on_next"
+
+
+def test_the_permit_view_names_the_duty_in_force_straight_ahead():
+    """The console's cap line (plan 2.7-2.8): the duty the effective cap allows straight ahead, halved while
+    latched -- the teleop command cap may be the lower one."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.30))
+    top = r.kin.command(r.bridge._teleop_cap_mps(1), 0.0)  # noqa: SLF001
+    eff = min(0.30, KFF * max(abs(float(w)) for w in top.wheel_rates_rad_s))
+    assert r.bridge.permit_view()["duty_now"] == pytest.approx(eff)
+    r.run(20, teleop=held(False))
+    floor.reason = "scan_stale"
+    r.run(5, teleop=held(False))
+    assert r.bridge.permit_view()["duty_now"] == pytest.approx(0.5 * eff)

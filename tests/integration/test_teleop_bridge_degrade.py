@@ -84,6 +84,29 @@ def test_no_scan_drives_under_the_cap_and_no_escape_is_offered(run):
     assert any("개루프(DEGRADE)" in x for x in r.b.notes(r.recs[-1]["now_ns"]))
 
 
+def test_a_wall_behind_offers_no_escape_and_the_forward_request_drives(run):
+    """Codex impl review P2-6: the escape's own case -- a wall behind the truck at a stand (test_teleop_bridge's
+    wall escape) -- in a DEGRADE session: no offer is made and none reaches the console; the forward request is
+    not held by the unasked direction and drives under the cap."""
+    r = run(floor=lambda c, d, v: (1.0, "ok") if d > 0 else (0.0, "blocked_behind"), degrade=True)
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(60, teleop={"speed_ratio": 1.0})
+    assert r.b.core.offer is None and r.b.core.offer_view() is None
+    assert r.nonzero(n) and wheel_peak(r, n) * KFF <= r.b.core.duty_cap + 1e-9
+
+
+def test_an_obstacle_ahead_right_after_the_degrade_arm_gives_no_forward_duty(run):
+    """P2-6 (plan 3.3 (a)): sound parts, the floor permit's obstacle zero ahead from the start -- the first forward
+    requests after the DEGRADE ARM move nothing; the arming stays."""
+    r = run(floor=lambda c, d, v: (0.0, "blocked") if d > 0 else (1.0, "ok"), degrade=True)
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(40, teleop={"speed_ratio": 1.0})
+    assert r.nonzero(n) == [] and r.b.host.state.mode == Mode.ARMED
+    assert r.b.core.permit_view()["reason"] == "blocked"
+
+
 FREEZE_MS = 60_000  # the model's time the MT counts stop at, past any to_ready seen (ws1 under load: ~50 s)
 
 
@@ -123,6 +146,24 @@ def test_a_count_burst_before_the_arm_latches_a_fault_and_degrade_arms_from_it(r
     assert r.b.host.state.mode == Mode.ARMED
     wheels = r.recs[-1]["parts"]["mt"]["wheels"]
     assert wheels[0]["state"] == "missing", wheels
+
+
+@pytest.mark.parametrize("opt", ["--encoder-frozen", "--wheel-current-at-ms", "--kth-invalid-at-ms",
+                                 "--kth-invalid-armed"])
+def test_an_injection_option_given_last_with_no_value_refuses_to_start(mcu_model, opt):
+    """Codex impl review P3: the model never starts as a plain one when an injection lost its value."""
+    import os
+    import pty
+    import subprocess
+
+    master, slave = pty.openpty()
+    try:
+        p = subprocess.run([str(mcu_model), "--link", os.ttyname(slave), opt], capture_output=True, text=True,
+                           timeout=10)
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert p.returncode == 2, (p.returncode, p.stderr)
 
 
 if __name__ == "__main__":

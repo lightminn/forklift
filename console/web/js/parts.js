@@ -27,9 +27,16 @@ export function partsRows(parts, estimate = null) {
   const off = parts.off ?? {};
   const wheels = parts.mt?.wheels ?? [];
   const ev = parts.direction_evidence ?? [null, null];
-  const steer = off.steering ? "끔(운전자) → 직진만 · 진행 방향 미측정"
+  // the operator's off goes out with the next ARM (plan 2.7): "off_next" / "on_next" while an arming runs without
+  // it or with it
+  const steer = parts.steering === "off_next" ? "정상 · 끔 예약(다음 무장부터)"
+    : parts.steering === "on_next" ? "끔(운전자) · 켬 예약(다음 무장부터)"
+    : parts.steering === "off" || (off.steering && parts.steering !== "unknown") ? "끔(운전자) → 직진만 · 진행 방향 미측정"
     : parts.steering === "unknown" ? "없음 → 조향 꺼짐 · 진행 방향 미측정" : "정상";
-  const lift = off.lift ? "끔(운전자) → 포크 꺼짐" : parts.lift === "missing" ? "없음 → 포크 꺼짐" : "정상";
+  const lift = parts.lift === "off_next" ? "정상 · 끔 예약(다음 무장부터)"
+    : parts.lift === "on_next" ? "끔(운전자) · 켬 예약(다음 무장부터)"
+    : parts.lift === "off" || (off.lift && parts.lift !== "missing") ? "끔(운전자) → 포크 꺼짐"
+    : parts.lift === "missing" ? "없음 → 포크 꺼짐" : "정상";
   const l = parts.lidar ?? { state: "ok" };
   const lidar = l.state === "unconfigured" ? `미구성 · 장애물 정지 꺼짐 (${LIDAR_WHY[l.reason] ?? l.reason})`
     : l.state === "unjudgeable" ? `판단 불가(${l.reason}) → 장애물 정지 꺼짐`
@@ -50,12 +57,16 @@ export function partsRows(parts, estimate = null) {
 
 // The cap line (always shown while DEGRADE, the lead's condition (a)) and the fore-aft input's real state
 // (``released`` true / false / null, inputs.js driveReleased).
+// ``permit``: the session's degrade_permit (its duty_now is the duty the effective cap allows straight ahead, halved
+// while latched -- the teleop command cap may be the lower one).
 export function capView(parts, released, permit = null) {
   if (!parts || parts.degrade !== true) return null;
   const cap = Number(parts.duty_cap);
   const latched = permit && permit.latched && Object.keys(permit.latched).length > 0;
+  const now = Number.isFinite(permit?.duty_now) ? permit.duty_now : cap * (latched ? 0.5 : 1);
   const text = `개루프(DEGRADE) · duty 상한 ${cap.toFixed(2)}`
-    + (latched ? ` → 지금 ${(cap * 0.5).toFixed(2)} (장애물 정지 해제 · 현재 키 입력으로 주행 가능)` : "");
+    + (latched ? ` → 지금 ${now.toFixed(2)} (장애물 정지 해제 · 현재 키 입력으로 주행 가능)`
+      : now < cap - 1e-9 ? ` (직진 실효 ${now.toFixed(2)})` : "");
   const input = `전후 입력: ${released === true ? "놓음" : released === false ? "누름" : "알 수 없음"}`;
   return { text, input, value: cap };
 }
@@ -65,4 +76,23 @@ export function capView(parts, released, permit = null) {
 export function offRequest(parts, part) {
   if (!parts || !OFFABLE.includes(part)) return null;
   return { part, off: !(parts.off ?? {})[part] };
+}
+
+// The session's own lines under the table: the duty the board applied, a reversal waiting, which board and host
+// build drive and the calibration in force.
+export function sessionLines(parts) {
+  if (!parts || parts.degrade !== true) return [];
+  const d = parts.applied_duty ?? [0, 0];
+  const lines = [`적용 duty L ${Number(d[0]).toFixed(3)} · R ${Number(d[1]).toFixed(3)}`];
+  if (parts.reverse_wait) lines.push("방향 전환 대기");
+  const id = parts.identity ?? {};
+  lines.push(`보드 ${id.usb_product ?? "모름"} · 호스트 ${id.host_commit ? String(id.host_commit).slice(0, 8) : "모름"}`
+    + ` · 보정 ${id.calibration_id ?? "모름"}`);
+  return lines;
+}
+
+// The teleop message's drive_input_released: only a DEGRADE session reads it, so nothing else gets the field
+// (undefined: the protocol leaves it out).
+export function releasedField(st, released) {
+  return st?.parts?.degrade === true ? released : undefined;
 }

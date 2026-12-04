@@ -490,13 +490,14 @@ static const char *arg_str(int argc, char **argv, const char *name)
     return NULL;
 }
 
-/* Every value of a repeatable option, in order; the count, or -1 past cap. */
+/* Every value of a repeatable option, in order; the count, or -1 past cap or for the option given last with no
+ * value (a test whose injection lost its value never starts as a plain model). */
 static int arg_all(int argc, char **argv, const char *name, const char **vals, int cap)
 {
     int n = 0;
-    for (int i = 1; i + 1 < argc; i++) {
+    for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], name) == 0) {
-            if (n == cap) {
+            if (n == cap || i + 1 >= argc) {
                 return -1;
             }
             vals[n++] = argv[++i];
@@ -663,7 +664,7 @@ int main(int argc, char **argv)
         int n_at = arg_all(argc, argv, "--kth-invalid-at-ms", vals, 4);
         int n_armed = n_at < 0 ? -1 : arg_all(argc, argv, "--kth-invalid-armed", vals + n_at, 4 - n_at);
         if (n_at < 0 || n_armed < 0) {
-            fprintf(stderr, "--kth-invalid-at-ms / --kth-invalid-armed: at most 4 in all\n");
+            fprintf(stderr, "--kth-invalid-at-ms / --kth-invalid-armed: at most 4 in all, each with a value\n");
             return 2;
         }
         for (int k = 0; k < n_at + n_armed; k++) {

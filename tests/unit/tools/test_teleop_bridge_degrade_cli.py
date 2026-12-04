@@ -181,3 +181,89 @@ def test_the_vehicle_file_has_no_duty_sign_and_the_sign_defaults_to_plus():
     assert "wheel_duty_sign" not in raw
     b, _c, _cycles = rig(degrade=True)
     assert tuple(b.vehicle.wheel_duty_sign) == (1, 1)
+
+
+class EvConsole(Console):
+    """The console with the session's events kept."""
+
+    def __init__(self, b):
+        super().__init__(b)
+        self.events = []
+
+    def pump(self):
+        for _conn, msg in self.ch.take_out():
+            if msg.get("t") == "state":
+                self.states.append(msg)
+            elif msg.get("t") == "event":
+                self.events.append(msg)
+            elif "request_id" in msg:
+                self.replies.append(msg)
+
+
+class Failing(NoDevice):
+    """A device whose host reports given ARM failures, one per receive."""
+
+    def __init__(self, details):
+        self.details = list(details)
+
+    def receive(self, host, now_ns):
+        from forklift_core.plant.mcu_host import HostEvent
+
+        return [HostEvent("arm_failed", self.details.pop(0))] if self.details else []
+
+
+def test_an_arm_timeout_names_the_boards_last_refusal_or_says_the_cause_is_unknown():
+    """Codex impl review P2-3 (plan 1.1-1.2): a repeated LATCHED and an old board's silence differ on the console
+    and in the record."""
+    import io
+    import json
+
+    b = tb.Bridge(Failing([{"reason": "arm_timeout", "last_reject": "latched"}, {"reason": "arm_timeout"},
+                           {"reason": "arm_timeout", "last_reject": "none"}, {"reason": "rejected: bad_value"}]),
+                  confirmed=set(), safety_watch=False, degrade=True, record=io.StringIO())
+    c = EvConsole(b)
+    for k in range(5):
+        b.cycle(1_000_000_000 + k * 20_000_000)
+        c.pump()
+    texts = [e["reason"] for e in c.events if e.get("kind") == "arm_failed"]
+    assert len(texts) == 4
+    assert "latched" in texts[0] and "원인 미확인" not in texts[0]
+    assert "원인 미확인" in texts[1] and "원인 미확인" in texts[2]
+    assert "bad_value" in texts[3]
+    rows = [json.loads(x) for x in b.record.sink.getvalue().splitlines()]
+    got = [(r["reason"], r.get("last_reject")) for r in rows if r.get("t") == "arm_failed"]
+    assert got == [("arm_timeout", "latched"), ("arm_timeout", None), ("arm_timeout", "none"),
+                   ("rejected: bad_value", None)]
+
+
+def test_without_degrade_an_arm_failure_is_no_console_event():
+    b = tb.Bridge(Failing([{"reason": "arm_timeout"}]), confirmed=set(), safety_watch=False)
+    c = EvConsole(b)
+    b.cycle(1_000_000_000)
+    c.pump()
+    assert not [e for e in c.events if e.get("kind") == "arm_failed"]
+
+
+def test_the_state_keeps_its_own_permit_and_carries_the_degrade_permit_beside_it():
+    """P2-4: the arbiter's permit (limit_mps) is not overwritten; the session's reading of it is degrade_permit."""
+    b, c, cycles = rig(degrade=True)
+    cycles(10)
+    st = c.states[-1]
+    assert "latched" not in (st.get("permit") or {})
+    assert set(st["degrade_permit"]) >= {"reason", "latched", "cap_mps"}
+
+
+def test_the_parts_carry_the_applied_duty_the_board_identity_and_the_reverse_wait():
+    """P2-4: what the console shows of the session: the duty the board applied, which board and host build it is,
+    the calibration in force, and a reversal waiting."""
+    b, c, cycles = rig(degrade=True)
+    b._on_state(_state(1_000_000), 1_000_000_000)  # noqa: SLF001
+    cycles(10)
+    p = c.states[-1]["parts"]
+    assert p["applied_duty"] == [0.0, 0.0]
+    assert p["identity"] == {"usb_product": None, "host_commit": tb.host_commit(),
+                             "calibration_id": b.vehicle.calibration_id}
+    assert p["reverse_wait"] is False
+    b.arbiter.drive.reverse_wait = True
+    cycles(5)
+    assert c.states[-1]["parts"]["reverse_wait"] is True

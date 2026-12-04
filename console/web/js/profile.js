@@ -69,9 +69,11 @@ export function resumeSteps(steps) {
 // Rearm, entering TELEOP, a mission submit and a resume are refused (not_stopped) until the
 // vehicle says the truck stands; a vehicle that does not report it judges the request.
 // waivable: rearm and TELEOP entry, which the vehicle takes unconfirmed while it waives the stand
-// (stand_waiver "lower_only": only lowering is allowed and the truck is still, plan D14).
+// (stand_waiver "lower_only": only lowering is allowed and the truck is still, plan D14; "speed_unmeasured":
+// a DEGRADE session whose speed is not measured, so no stand can be confirmed at all -- teleop degraded parts 2.3).
+const STAND_WAIVERS = ["lower_only", "speed_unmeasured"];
 export function standWhy(st, { waivable = false } = {}) {
-  if (waivable && st?.stand_waiver === "lower_only") return null;
+  if (waivable && STAND_WAIVERS.includes(st?.stand_waiver)) return null;
   return st?.stopped_confirmed === false ? "정지 확인을 기다리는 중" : null;
 }
 

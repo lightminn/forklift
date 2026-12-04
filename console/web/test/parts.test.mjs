@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { partsRows, capView, offRequest } from "../js/parts.js";
+import { partsRows, capView, offRequest, releasedField, sessionLines } from "../js/parts.js";
 
 // The S6 bridge's DEGRADE parts table (docs/plans/2026-12-04-teleop-degraded-parts.md 2.7-2.8).
 const wheel = (state, reason = null) => ({ state, reason, count: 0, opposite_counts: 0, opposite_total: 0 });
@@ -67,7 +67,7 @@ test("the operator's off: shown as off, the toggle names the next state, MT off 
 
 test("the cap shows open loop, the value and the cap in force while halved, and the drive input's state", () => {
   assert.deepEqual(capView(parts(), true), { text: "개루프(DEGRADE) · duty 상한 0.30", input: "전후 입력: 놓음", value: 0.3 });
-  const half = capView(parts(), false, { latched: { "1": "blocked_front" } });
+  const half = capView(parts(), false, { latched: { "1": "blocked_front" }, duty_now: 0.15 });
   assert.equal(half.text, "개루프(DEGRADE) · duty 상한 0.30 → 지금 0.15 (장애물 정지 해제 · 현재 키 입력으로 주행 가능)");
   assert.equal(half.input, "전후 입력: 누름");
   assert.equal(capView(parts(), null).input, "전후 입력: 알 수 없음");
@@ -76,4 +76,39 @@ test("the cap shows open loop, the value and the cap in force while halved, and 
 test("an estimate from one wheel is shown as an estimate only", () => {
   const rows = partsRows(parts(), { wheel: 0, mps: 0.123 });
   assert.match(row(rows, "mt_left").text, /속도 추정 0\.12 m\/s · 판정엔 미측정/);
+});
+
+test("the duty in force is the host's: half the effective cap while latched, the lower teleop cap shown", () => {
+  // Codex impl review P1-5: the teleop command cap (duty 0.106 straight) is below the operator's 0.30
+  const half = capView(parts(), false, { latched: { "1": "blocked" }, duty_now: 0.053 });
+  assert.match(half.text, /→ 지금 0\.05 /);
+  const lower = capView(parts(), true, { latched: {}, duty_now: 0.106 });
+  assert.equal(lower.text, "개루프(DEGRADE) · duty 상한 0.30 (직진 실효 0.11)");
+});
+
+test("an off for the next arming reads as such, and so does an on", () => {
+  const rows = partsRows(parts({ steering: "off_next", lift: "on_next",
+    off: { steering: true, lift: false, mt_left: false, mt_right: false } }));
+  assert.match(row(rows, "steering").text, /정상 · 끔 예약\(다음 무장부터\)/);
+  assert.match(row(rows, "lift").text, /끔\(운전자\) · 켬 예약\(다음 무장부터\)/);
+  assert.equal(row(rows, "lift").off, false); // the toggle follows the request: it switches off again
+});
+
+test("the session lines: the applied duty, a reversal waiting, the board and host build and the calibration", () => {
+  const p = parts({ applied_duty: [0.05, -0.0412], reverse_wait: true,
+    identity: { usb_product: "forklift-fw degrade", host_commit: "0123456789abcdef", calibration_id: "cal-7" } });
+  assert.deepEqual(sessionLines(p), ["적용 duty L 0.050 · R -0.041", "방향 전환 대기",
+    "보드 forklift-fw degrade · 호스트 01234567 · 보정 cal-7"]);
+  assert.deepEqual(sessionLines(parts({ applied_duty: [0, 0], reverse_wait: false,
+    identity: { usb_product: null, host_commit: null, calibration_id: null } })),
+  ["적용 duty L 0.000 · R 0.000", "보드 모름 · 호스트 모름 · 보정 모름"]);
+  assert.deepEqual(sessionLines(null), []);
+});
+
+test("drive_input_released goes only to a DEGRADE session (Codex impl review P2-5)", () => {
+  assert.equal(releasedField({ parts: { degrade: true } }, false), false);
+  assert.equal(releasedField({ parts: { degrade: true } }, null), null);
+  assert.equal(releasedField({ parts: null }, true), undefined);
+  assert.equal(releasedField({}, true), undefined);
+  assert.equal(releasedField(null, true), undefined);
 });
