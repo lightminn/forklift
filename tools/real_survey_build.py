@@ -64,7 +64,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools"))
 import slam_survey_bundle as ssb  # noqa: E402
 
-from forklift_core.live import survey_site  # noqa: E402
+from forklift_core.live import survey_erase, survey_site  # noqa: E402
 from forklift_core.localization.start_reloc import base_from_rear  # noqa: E402
 
 FORCED = ("start", "end")  # with every mark_<k>
@@ -879,7 +879,10 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     if site_check.get("ok") is not True or site_check.get("problems") or site_check.get("fit_sha256") != fit_sha:
         reasons.append("site_check_not_ok")
     fixed_sha = sr.fixed_objects_sha256(layout)
-    ran = erase is not None
+    unbound = None if erase is None else survey_erase.erase_block_problem(erase)  # Codex C3c round 1 P1, 2 P2
+    if unbound:  # a block of the wrong form is not taken at all: not its verdict, map, layout or reasons
+        erase = {"verdict": "unbound", "map_id": None}
+    ran = erase is not None and not unbound
     erase = {"verdict": "not_run", "map_id": None} if erase is None else erase
     l4_ok, erase_ok = l4.get("verdict") == "pass", erase.get("verdict") == "pass"
     if not l4_ok:
@@ -888,6 +891,8 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
               and _container_bound(l4, l4_container, inputs,
                                    base_from_rear(tuple(float(v) for v in record.start_rear), settings.rear_offset_m))):
         reasons.append("l4_inputs_mismatch")
+    if unbound:
+        reasons.append(unbound)  # an inconsistent block: its verdict and reasons are not taken
     if not erase_ok:
         reasons.append("erase_not_passed")
     if not all(_same_map(b, map_id) for b in (check, l4, *((erase,) if ran else ()))):  # a check not run has no map
@@ -1275,7 +1280,6 @@ def main(argv=None) -> int:
                 p.add_argument(f"--{key}", type=Path, required=True)
             p.add_argument("--l4-container", type=Path, default=None,
                            help="docker inspect of the L4 bridge container (none: the L4 pass is not bound)")
-            p.add_argument("--erase", type=Path, default=None, help="the erase check (C3c); none: not_run")
             p.add_argument("--image", default=None, help="the bridge image id the build ran on")
         if name == "all":
             p.add_argument("survey", type=Path, help="the survey folder <name>_s<n>/ under the bundle root")
@@ -1370,7 +1374,7 @@ def main(argv=None) -> int:
         result = site_survey_report(
             survey=a.survey, final_raw=a.final_report.read_bytes(), fit_raw=a.fit.read_bytes(),
             site_check=json.loads(a.site_check.read_text()), l4=json.loads(a.l4.read_text()),
-            erase=None if a.erase is None else json.loads(a.erase.read_text()), inputs=inputs, settings=settings,
+            erase=None, inputs=inputs, settings=settings,  # only `all` makes an erase block (C3c-2)
             layout_path=a.site_layout,
             l4_container=None if a.l4_container is None else _read_container(a.l4_container))
         tmp = _write_new(a.out, json.dumps(result, indent=1))

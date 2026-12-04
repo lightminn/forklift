@@ -3,6 +3,7 @@ and the odometry model, each with its full map id and its start pose as map <- b
 
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -835,3 +836,66 @@ def test_each_record_needs_its_own_scans_and_the_supplement_follows_the_survey(t
     p["report"].write_text(json.dumps(_report_for(p, list(raw))))
     with pytest.raises(ValueError, match="not after its survey's survey_end"):
         reg.main(argv)
+
+
+# --- real survey plan 2.7-2 (C3b): the operating registry and durable writes ------------------------------------------
+@pytest.mark.parametrize("cmd", ["add-site", "mark"])
+def test_an_operating_registry_takes_no_direct_writes(tmp_path, adapter_frames, cmd):
+    """Plan 2.7-2 (Codex C3 round 4 P2): the operating registry is written by the registration tool alone (candidate
+    check, journal, pointer); add / add-site / mark refuse one marked ``operating: true`` and leave it as it was."""
+    import yaml
+
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    p["book"].write_text(yaml.safe_dump({"operating": True, "bundles": []}))
+    before = p["book"].read_bytes()
+    if cmd == "mark":
+        argv = ["mark", str(p["book"]), "--name", "x", "--relocalizable", "no"]
+    with pytest.raises(ValueError, match="operating_registry"):
+        reg.main(argv)
+    assert p["book"].read_bytes() == before
+
+
+def test_add_site_and_the_candidate_check_are_one_function(tmp_path, adapter_frames):
+    """The registration tool checks its candidate with add-site's own checks (Codex C3 round 5 P1: the raw records,
+    the scan source, the fixed objects, the zone and the start -- not site_entry alone)."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    kw = {"name": "hall_tsq", "bundle": p["bundle"], "report": p["report"], "site_record": p["record"],
+          "layout_bytes": p["layout"].read_bytes(), "s10a": p["s10a"], "vehicle": REPO / "config/real/vehicle.yaml",
+          "lidar": LIDAR_TEST}
+    row = reg.candidate_site_row(**kw)
+    assert reg.main(argv) == 0
+    assert reg.read(p["book"])["bundles"] == [row]
+    # a raw record changed after the report is refused by the candidate check too (check_site_sources)
+    survey = p["survey"] / "survey.jsonl"
+    survey.write_text(survey.read_text() + "\n")
+    with pytest.raises(ValueError):
+        reg.candidate_site_row(**kw)
+
+
+def test_a_durable_write_says_when_the_replace_happened_but_was_not_synced(tmp_path, monkeypatch):
+    """Codex C3b round 1 P2: os.replace can succeed and the folder's fsync fail -- the caller must know the file was
+    replaced (the registry: exit 7, the pending marker kept), not read it as nothing written."""
+    target = tmp_path / "f.yaml"
+    target.write_bytes(b"old")
+    real_fsync = os.fsync
+    calls = []
+
+    def fsync(fd):
+        calls.append(fd)
+        if len(calls) == 2:  # the file's fsync passes; the folder's after the replace fails
+            raise OSError("folder fsync")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(reg.os, "fsync", fsync)
+    with pytest.raises(reg.ReplacedNotSynced):
+        reg.durable_write(target, b"new")
+    assert target.read_bytes() == b"new"
+
+    def no_replace(a, b):
+        raise OSError("replace")
+
+    monkeypatch.setattr(reg.os, "replace", no_replace)
+    with pytest.raises(OSError) as err:
+        reg.durable_write(target, b"newer")
+    assert not isinstance(err.value, reg.ReplacedNotSynced) and target.read_bytes() == b"new"
+    assert [f.name for f in tmp_path.iterdir()] == ["f.yaml"]  # no temporary file left behind

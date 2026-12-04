@@ -33,7 +33,8 @@ RELIABLE = LEASED + ("stop", "lease_request", "lease_release", "targets_request"
 # docs/design/2026-11-19-real-safety-wiring.md 5 (5c-1): the real truck's console requests, leased and reliable only
 # with ArbiterConfig.real_requests (off: not reliable -- no answer, as before), answered by ``real_request``
 REAL_LEASED = ("pallet_register", "operator_start", "operator_answer", "check_bypass",
-               "relocalize_confirm", "relocalize_declare")  # the last two: 5c-2 (real safety wiring design 6)
+               "relocalize_confirm", "relocalize_declare",  # the last two: 5c-2 (real safety wiring design 6)
+               "recognize")  # 10b plan 3.1: a still observation; it moves nothing, so no drive-refusal set holds it
 # docs/plans/2026-11-27-bench-console.md 3.1 (B1): the bench session's requests, leased and reliable only with
 # ArbiterConfig.bench_requests (off: not reliable -- no answer, nothing sent), answered by ``bench_request``
 BENCH_LEASED = ("bench_run", "bench_stop", "bench_disarm", "clear_faults")
@@ -187,6 +188,8 @@ class Arbiter:
         self.bench_request = None
         # the real survey (plan 2026-12-03 2.1): (kind, msg, now) -> (refusal reason or None, reply fields)
         self.survey_request = None
+        # 10b-1 (Codex round 1 P1-1): (msg) -> refusal reason or None, a submit judged at receipt (recognition on)
+        self.submit_admit = None
         self.on_rearmed = None
         # docs/design/2026-11-19-real-loop.md 2.1 (the real executor; None: unused): stop_evidence(now) -> (fresh,
         # standing) read inside observe() when config.external_stop; on_disarm(now) told of every DISARM taken
@@ -446,6 +449,9 @@ class Arbiter:
 
     def _on_pallet_register(self, client_id, request_id, msg, now_mono):
         return self._real("pallet_register", request_id, msg, now_mono)
+
+    def _on_recognize(self, client_id, request_id, msg, now_mono):
+        return self._real("recognize", request_id, msg, now_mono)
 
     def _on_operator_start(self, client_id, request_id, msg, now_mono):
         return self._real("operator_start", request_id, msg, now_mono)
@@ -1156,8 +1162,13 @@ class Arbiter:
         refused = self._needs_stand("mission_submit", request_id)
         if refused is not None:
             return refused
+        if self.submit_admit is not None:
+            admit = self.submit_admit(msg)
+            if admit is not None:
+                return self._reply("mission_submit", request_id, admit)
         return self._mission_request(client_id, request_id, "mission_submit", Submit(
-            msg.get("pallet_id"), msg.get("destination_id"), msg.get("targets_revision"), request_id=request_id))
+            msg.get("pallet_id"), msg.get("destination_id"), msg.get("targets_revision"), request_id=request_id,
+            register_serial=msg.get("register_serial")))  # 10b plan 3.4: the registration the console showed
 
     def _on_mission_resume(self, client_id, request_id, msg, now_mono):
         if self.mode != "PAUSED":
@@ -1244,6 +1255,14 @@ def _real_payload_ok(kind: str, msg: dict) -> bool:
         return isinstance(v, int) and not isinstance(v, bool)
 
     if kind == "pallet_register":
+        # 10b plan 3.2: the form is told by which key is there -- A has ``pose`` alone, B/C ``candidate_id`` alone (a
+        # string the worker made); both keys (one null too) or neither is invalid
+        if not (isinstance(msg.get("pallet_id"), str) and msg["pallet_id"]):
+            return False
+        if ("pose" in msg) == ("candidate_id" in msg):
+            return False
+        if "candidate_id" in msg:
+            return isinstance(msg["candidate_id"], str) and bool(msg["candidate_id"])
         pose = msg.get("pose")
         try:
             return (isinstance(msg.get("pallet_id"), str) and bool(msg["pallet_id"]) and isinstance(pose, list)
@@ -1262,4 +1281,6 @@ def _real_payload_ok(kind: str, msg: dict) -> bool:
         return is_int(msg.get("recovery_id")) and msg.get("action") == "done"
     if kind in ("relocalize_confirm", "relocalize_declare"):
         return is_int(msg.get("generation"))  # 5c-2 (design 6, 5)
+    if kind == "recognize":  # 10b plan 3.1
+        return msg.get("stage") in ("B", "C") and isinstance(msg.get("pallet_id"), str) and bool(msg["pallet_id"])
     return False
