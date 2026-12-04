@@ -559,11 +559,7 @@ class Bridge:
 
     def degrade_notes(self) -> list[str]:
         """The DEGRADE session's lines (plan 2.7, 2.8): open loop and the cap always, then what is switched off."""
-        core = self.core
-        cap = core.duty_cap * core._cap_factor()  # noqa: SLF001 -- the cap in force (halved while latched)
-        notes = [f"개루프(DEGRADE) · duty 상한 {core.duty_cap:.2f}"
-                 + (f" → 지금 {cap:.2f}(장애물 정지 해제 · 현재 키 입력으로 주행 가능)" if core._latch else "")  # noqa: SLF001
-                 + " · 바퀴 감시·탈출 보조 꺼짐"]
+        notes = [self.core.cap_note() + " · 바퀴 감시·탈출 보조 꺼짐"]
         if self.lidar_note is not None:
             notes.append(f"라이다 미구성 · 장애물 정지 꺼짐 ({LIDAR_NOTES.get(self.lidar_note, self.lidar_note)})")
         elif self.lidar_view()["state"] == "unjudgeable":

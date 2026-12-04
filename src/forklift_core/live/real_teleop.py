@@ -48,6 +48,9 @@ UNJUDGEABLE = ("no_scan", "scan_unconfigured", "no_scan_yet", "scan_stale", "no_
 UNJUDGEABLE_PREFIX = ("odometry_invalid", "sensor_silent:")
 LATCH_CAP_FACTOR = 0.5  # plan 2.8: after a layer zero turns unjudgeable under the same input, half the cap
 STOPS_ABOVE_CAP = ("synthetic_scan", "state_delay_over_budget")  # permits above the DEGRADE cap in priority
+# what holds a DEGRADE output at 0 as the notes say it (console/web/js/parts.js STOPPED says the same)
+STOP_NOTES = {"state_delay_over_budget": "상위 정지: 상태 지연 초과", "synthetic_scan": "상위 정지: 모형 스캔",
+              "stop": "정지: STOP", "disarmed": "정지: 무장 해제", "blocked": "정지: 진행 방향 허가 0"}
 
 
 def unjudgeable(reason: str) -> bool:
@@ -695,6 +698,8 @@ class TeleopBridge:
         self._first_duty: dict[int, dict] = {}
         self._out_kappa = 0.0  # the curvature of the last nonzero DRIVE (the shown permit's cap)
         self._out_dir = 1  # its direction (forward before any; the console's cap, Codex impl review round 26 P2-1)
+        self._out_moving = False  # the last DRIVE queued was nonzero (a zero after it cuts what is pending, round 28)
+        self._dir_cut = None  # this cycle's output held at 0 by the asked direction's permit (round 28 P2-2)
         self._held_zeros: deque = deque(maxlen=8)  # the zero frames held cycles queued (kept by later cuts)
         # the arbiter's (control_gen, arm_gen, armed) the last DRIVE was made under: a DEGRADE cycle that finds them
         # changed cuts what is still on its way (Codex impl review round 12 P1-1)
@@ -847,14 +852,6 @@ class TeleopBridge:
             self._latch.clear()
             self._obstacle_zero.clear()
         if why in STOPS_ABOVE_CAP:
-            if self._permit_last not in STOPS_ABOVE_CAP:
-                # this cycle's output is 0: the nonzero DRIVEs made before it never reach the board ahead of it --
-                # queued ones dropped, the one being written voided, zeros left alone (Codex impl review round 27
-                # P1-1)
-                made = tuple(o for o, _top in self._made_nonzero)
-                self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True, nonzero_only=True)
-                if made:
-                    self.host.void_inflight_drive(int(self._last_cycle_ns or 0), why, only=made)
             self._permit_last = why
             return lim, why  # above the cap in priority; an obstacle remembered stays remembered
         if unjudgeable(why):
@@ -891,6 +888,17 @@ class TeleopBridge:
                 "duty_turning": None if not self.degrade else self._duty_at_turn(),
                 "stopped": None if not self.degrade else self._stopped_above()}
 
+    def cap_note(self) -> str:
+        """The cap line of the session's notes (plan 2.7, 2.8; the console's parts.js capView reads the same view): the
+        operator's cap; while something holds the output at 0, that; while latched, the halved duty in force."""
+        v = self.permit_view()
+        text = f"개루프(DEGRADE) · duty 상한 {self.duty_cap:.2f}"
+        if v["stopped"]:
+            return text + f" → 지금 0({STOP_NOTES.get(v['stopped'], v['stopped'])})"
+        if self._latch:
+            return text + f" → 지금 {v['duty_now']:.2f}(장애물 정지 해제 · 현재 키 입력으로 주행 가능)"
+        return text
+
     def _stopped_above(self) -> str | None:
         """What holds the output at 0 while any latch is kept (the console then shows no duty in force): a STOP
         ("stop"), no arming ("disarmed") or a permit above the cap in priority (plan 2.6) -- its reason (Codex impl
@@ -900,7 +908,11 @@ class TeleopBridge:
             return "stop"
         if not a.armed:
             return "disarmed"
-        return self._permit_last if self._permit_last in STOPS_ABOVE_CAP else None
+        if self._permit_last in STOPS_ABOVE_CAP:
+            return self._permit_last
+        # the asked direction's permit cut this cycle's output to 0 -- a latch the other way says nothing of it
+        # (Codex impl review round 28 P2-2)
+        return "blocked" if self._dir_cut is not None else None
 
     def _cut_pending(self, now_ns: int, why: str) -> None:
         """The DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the adapter is
@@ -909,6 +921,7 @@ class TeleopBridge:
         DRIVE of the old control may still turn the steering); in a held cycle every DRIVE but the zeros held cycles
         made, by identity (round 8 P1-1: kept across held cycles; round 9 P1-3: a zero-wheel DRIVE may turn the
         steering; round 10 P1-1: a seq comes round)."""
+        self._out_moving = False  # what was pending is cut here; the next zero needs no second cut
         if why in ("motion_held", "boundary"):
             keep = tuple(self._held_zeros) if why == "motion_held" else ()
             self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True, keep=keep)
@@ -1364,6 +1377,7 @@ class TeleopBridge:
     # ------------------------------------------------------------------ design 6
     def _output(self, now_ns: int, out, reading: EncoderReading, rec: dict) -> float:
         a = self.arbiter
+        self._dir_cut = None
         if self.escape is not None and self._escape_lost(now_ns, rec):
             return 0.0
         if self.phase != READY or not self.host.ready:
@@ -1380,6 +1394,9 @@ class TeleopBridge:
                   and active and bool(a.teleop.get("deadman")) and not held
                   and (reading.speed.valid or self._unmeasured(reading)))
         requested = a.drive.target(a.teleop, loaded=out.policy.loaded)[0] if a.teleop is not None else 0.0
+        perm = getattr(out, "permit", None)
+        if requested != 0.0 and perm is not None and float(perm[0]) <= 0.0:
+            self._dir_cut = perm[1]  # the asked direction's permit holds the output at 0 (round 28 P2-2)
         if self.escape is not None:
             return self._escape_output(now_ns, out, reading, rec, follow=follow, active=active, requested=requested)
         if not follow:
@@ -1420,6 +1437,8 @@ class TeleopBridge:
             commanded = self._commanded(now_ns)
             out_speed = speed
             speed, why = output_direction_check(limit_fn, reading.speed, requested, speed, commanded)
+            if speed == 0.0 and why is not None:
+                self._dir_cut = why
             if why is not None:
                 rec["direction_cut"] = why
             started = self._offer_or_start(now_ns, reading, rec, limit_fn, requested, out_speed, commanded, why)
@@ -1436,6 +1455,14 @@ class TeleopBridge:
     def _submit(self, now_ns: int, speed: float, q_cmd: list, q_meas, follow: bool, rec: dict,
                 deadline_ns: int | None = None) -> float:
         if speed == 0.0:
+            if self.degrade and self._out_moving:
+                # the open-loop output turns to 0 (a permit zero, a stop above the cap, the keys let go): the nonzero
+                # DRIVEs made before never reach the board ahead of it -- queued ones dropped, the one being written
+                # voided, zeros left alone (Codex impl review rounds 27-28 P1-1)
+                made = tuple(o for o, _top in self._made_nonzero)
+                self.host.drop_frames(("DRIVE",), "zero_output", keep_arming_zero=True, nonzero_only=True)
+                if made:
+                    self.host.void_inflight_drive(int(now_ns), "zero_output", only=made)
             drive = self.kin.stopped(q_cmd)
         else:
             kappa = self.kin.held_curvature(q_cmd) or 0.0
@@ -1484,6 +1511,7 @@ class TeleopBridge:
         self._made_under = (a.control_gen, a.arm_gen, a.armed)
         if speed != 0.0:
             self._made_nonzero.append((self.host.last_queued, max(abs(float(w)) for w in drive.wheel_rates_rad_s)))
+        self._out_moving = speed != 0.0
         if speed != 0.0:
             self._out_kappa = self.kin.held_curvature(q_cmd) or 0.0  # the console's cap at the turn driven
             self._out_dir = 1 if speed > 0 else -1

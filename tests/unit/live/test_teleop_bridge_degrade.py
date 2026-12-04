@@ -537,10 +537,33 @@ def test_an_operator_stop_while_latched_shows_no_duty():
     floor.reason = "scan_stale"
     r.run(20, teleop=held(False))
     assert r.bridge.permit_view()["latched"] and r.bridge.permit_view()["stopped"] is None
+    half = r.bridge.permit_view()["duty_now"]
+    assert r.bridge.cap_note() == f"개루프(DEGRADE) · duty 상한 0.30 → 지금 {half:.2f}(장애물 정지 해제 · 현재 키 입력으로 주행 가능)"
     r.say("stop")
     r.run(10, teleop=held(False))
     v = r.bridge.permit_view()
     assert not r.arbiter.armed and v["stopped"] == "stop" and v["duty_now"] == 0.0, v
+    assert r.bridge.cap_note() == "개루프(DEGRADE) · duty 상한 0.30 → 지금 0(정지: STOP)"
+
+
+def test_a_latch_the_other_way_does_not_show_a_blocked_output_as_driving():
+    """Codex impl review round 28 P2-2: the reverse latched, the operator turns to forward and the scan sees an
+    obstacle ahead -- the output is 0 by the forward permit; the view says so (blocked), whatever the reverse latch."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.30))
+    back = {"speed_ratio": -1.0, "curvature_ratio": 0.0, "extra": {"drive_input_released": False}}
+    r.run(20, teleop=back)
+    floor.reason = "scan_stale"
+    r.run(20, teleop=back)
+    assert "-1" in r.bridge.permit_view()["latched"]
+    # the scan back: an obstacle ahead, nothing judged behind (the reverse latch stays)
+    r.bridge.floor_permit = lambda c, d, v: (0.0, "blocked") if d > 0 else (0.0, "scan_stale")
+    n = len(r.sent)
+    r.run(100, teleop=held(False))  # past the open-loop reversal wait
+    v = r.bridge.permit_view()
+    assert "-1" in v["latched"] and v["stopped"] == "blocked" and v["duty_now"] == 0.0, v
+    assert top_wheel(r, n) == 0.0
+    assert r.bridge.cap_note() == "개루프(DEGRADE) · duty 상한 0.30 → 지금 0(정지: 진행 방향 허가 0)"
 
 
 def test_the_duty_now_says_whether_it_is_taken_at_a_turn():
@@ -1023,6 +1046,24 @@ def test_a_stop_above_the_cap_cuts_the_nonzero_drives_pending(why):
     assert f.nonzero
     r.cycle(teleop=FWD, transmit=False)  # one queued behind
     floor.reason, floor.limit = why, 0.0
+    r.cycle(teleop=FWD, transmit=False)
+    assert r.host.voided(f), r.recs[-1]
+    while (g := r.host.next_frame(r.now)) is not None:
+        assert not (g.kind == "DRIVE" and g.nonzero), g
+        r.host.frame_written(g, r.now)
+
+
+def test_an_obstacle_seen_after_driving_unjudged_cuts_the_nonzero_drives_pending():
+    """Codex impl review round 28 P1-1: driving at the cap while the first scan is awaited (unjudgeable), the first
+    valid scan sees an obstacle ahead -- the nonzero DRIVEs made before (one being written, one queued) never reach
+    the board ahead of the zero."""
+    floor = Floor("no_scan", 0.0)
+    r = armed(drig(floor=floor))
+    r.run(30, teleop=FWD)
+    f = _in_flight(r, teleop=FWD)
+    assert f.nonzero
+    r.cycle(teleop=FWD, transmit=False)  # one queued behind
+    floor.reason = "blocked"
     r.cycle(teleop=FWD, transmit=False)
     assert r.host.voided(f), r.recs[-1]
     while (g := r.host.next_frame(r.now)) is not None:
