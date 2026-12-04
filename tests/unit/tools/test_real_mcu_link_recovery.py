@@ -1181,24 +1181,72 @@ def test_a_reopening_from_inside_the_pump_waits_for_the_pump_to_end(pty, monkeyp
 
 
 def test_a_thread_reusing_the_first_one_s_ident_is_still_refused(pty, monkeypatch):
-    """P3: the owner is the first caller's Thread object, not its ident (which a later thread may reuse)."""
+    """P3: the owner is the first caller's Thread object, not its ident (which a later thread may be given): an owner
+    with this very thread's ident but another object is still refused."""
     import threading
+    from types import SimpleNamespace as NS
 
     master, slave = pty
     link = reconnecting(monkeypatch, os.ttyname(slave), Claims())
-    first = threading.Thread(target=lambda: link.service(NullHost(), 0))
-    first.start()
-    first.join(2)
     got = {}
 
     def later():
+        link._thread = NS(ident=threading.get_ident(), name="ended-first-thread")  # same number, another thread
         try:
-            link.close("later")
+            link.close("later")  # nothing opened: no fd to leave behind
         except rml.WrongThread as exc:
             got["exc"] = exc
 
-    monkeypatch.setattr(threading, "get_ident", lambda: first.ident)  # as if the number came back
     t = threading.Thread(target=later)
     t.start()
     t.join(2)
     assert "exc" in got
+
+
+# --- Codex P4b-1 round 14 --------------------------------------------------------------------------------------------
+
+def test_a_service_from_inside_the_settling_waits_for_it(pty, monkeypatch):
+    """P2: the host's ``disconnected`` (settling a closed connection) calls ``service`` on the same thread -- nothing is
+    reopened until the settling has returned; the next service then opens."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    seen = {}
+
+    class Reentering(SettlingHost):
+        def disconnected(self, now_ns):
+            if "inner" not in seen:
+                seen["inner"] = True
+                link.service(self, 10**12)
+                seen["claims"] = len(claims.made)
+            return super().disconnected(now_ns)
+
+    host = Reentering()
+    link.service(host, 0)
+    assert link.close("swap")
+    link.service(host, 10**12)
+    assert seen["claims"] == 1  # not reopened from inside the settling
+    assert link.link is not None and len(claims.made) == 2  # the outer service opened after it
+    link.close("exit")
+
+
+def test_open_first_twice_does_not_repeat_the_first_connection_s_events(pty, monkeypatch):
+    """P3-1: ``open_first`` → close → ``open_first`` before any service -- each event comes out once."""
+    master, slave = pty
+    link = reconnecting(monkeypatch, os.ttyname(slave), Claims())
+
+    class Identity(SettlingHost):
+        n = 0
+
+        def link_identity(self, product):
+            self.n += 1
+            return [rml.HostEvent("identity", {"n": self.n})]
+
+    host = Identity()
+    link.open_first(host, 0)
+    assert link.close("swap")
+    link._next_try = 0
+    link.open_first(host, 1)
+    names = [(e.kind, e.detail.get("n")) for e in link.service(host, 2) if e.kind == "identity"]
+    assert names == [("identity", 1), ("identity", 2)]
+    link.close("exit")

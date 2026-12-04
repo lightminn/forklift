@@ -672,7 +672,9 @@ class ReconnectingLink:
         # before the next opening its frame in hand is settled and the host disconnected
         self._unsettled: TtyLink | None = None
         self._thread: threading.Thread | None = None  # the one thread that drives this link (set by the first call)
-        self._pumping = 0  # inside an inner link's pump: no settling or reopening until it ends (round 13 P2-3)
+        # inside an inner link's pump or a settling's host callbacks: no settling or reopening from a callback until
+        # they end (round 13 P2-3, round 14 P2)
+        self._pumping = 0
         # One executor per device (docs/design/2026-11-19-real-safety-wiring.md 8): an exclusive flock on every fd this
         # link opens, a reconnect included; held elsewhere, the opening is refused (a ``device_busy`` event naming the
         # holder) and tried again later. Off by default (tests and rigs open one pty more than once); every tool that
@@ -718,7 +720,8 @@ class ReconnectingLink:
         device held by another executor is refused first (design 8.1). Its events come out of the next ``service``."""
         self._on_own_thread()
         if self.link is None and self.refused is None:
-            self._pending += self._open(host, now_ns)
+            got = self._open(host, now_ns)  # the settling inside hands out the pending events (round 14 P3-1)
+            self._pending += got
 
     @contextlib.contextmanager
     def _lifecycle(self):
@@ -754,7 +757,11 @@ class ReconnectingLink:
             events: list[HostEvent] = []
             if self._unsettled is not None:
                 lk, self._unsettled = self._unsettled, None
-                events += self._settled(host, now_ns, lk)
+                self._pumping += 1
+                try:
+                    events += self._settled(host, now_ns, lk)
+                finally:
+                    self._pumping -= 1
             return events + self._open_locked(host, now_ns)
 
     def _pump(self, lk: TtyLink, host: McuLinkHost, now_ns: int) -> None:
