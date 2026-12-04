@@ -158,7 +158,7 @@ class RealSession:
         self.collect_failed: str | None = None
 
     def tick_start(self, t: float, now_mono: float, feedback, context_kwargs: dict, collect=None,
-                   submit_check=None) -> tuple:
+                   submit_check=None, submit_first=None) -> tuple:
         """``link.begin`` -> collect -> ``commands.apply`` -> collect (design 2.1 5): a mission the head ended (a latch
         in ``permit.tick``) is collected before the apply could clear its final status. ``submit_check(queue)``: the
         operating run's judgement of this batch's submit itself (unlock U3b-1) -- read after ``link.begin`` took the
@@ -170,10 +170,14 @@ class RealSession:
         stop_kind = self.link.begin(now_mono, feedback)
         if collect is not None:
             collect()
-        if submit_check is not None and context_kwargs.get("submit_refusal") is None:
-            queued = list(getattr(self.core.commands, "_queue", ()))  # read only (U3b-1)
-            if any(getattr(c, "kind", None) == "submit" for c in queued):
-                context_kwargs = {**context_kwargs, "submit_refusal": submit_check(queued)}
+        queued = list(getattr(self.core.commands, "_queue", ()))  # read only (U3b-1)
+        has_submit = any(getattr(c, "kind", None) == "submit" for c in queued)
+        first = submit_first(queued) if submit_first is not None and has_submit else None
+        if first is not None:
+            # 10b plan 3.4: a recognition registration's submit is classified before any other refusal of its batch
+            context_kwargs = {**context_kwargs, "submit_refusal": first}
+        elif submit_check is not None and context_kwargs.get("submit_refusal") is None and has_submit:
+            context_kwargs = {**context_kwargs, "submit_refusal": submit_check(queued)}
         records = self.core.commands.apply(t, Context(stop_kind=stop_kind, **context_kwargs))
         self.last_records = records  # kept before the second collect (a failing collect leaves them settled)
         if collect is not None:
@@ -295,7 +299,7 @@ class RealLoop:
                  kappa_max_inv_m: float = 0.0, pallet_size=None, imu_source=None, start_rear=None,
                  rear_offset_m: float | None = None, declared_speed_mps: float = DECLARED_SPEED_MPS,
                  scan_feed=None, events=None, operating: bool = False, scan_events=None,
-                 imu_unqualified: bool = False, d5_region=None) -> None:
+                 imu_unqualified: bool = False, d5_region=None, recognition=None) -> None:
         self.core, self.session, self.permit, self.port, self.host = core, session, permit, port, host
         # the operating REAL run (unlock U3a, named by the assembly -- not inferred from the client, which the 4c rigs
         # share): its non-bypassable checks, its scan source's events judged at the tick head before any install, and
@@ -495,6 +499,13 @@ class RealLoop:
         self._register_serial = 0  # every pallet registration on this run (Codex round 2 P2-1: same pose, same rev)
         # U3c (Codex round 1 P1-2): the bypass region of the newest registration, shown before the eyes check it
         self._register_region: dict | None = None
+        # 10b-1 (plan 2-4): the still-observation path, None when the run has recognition off (nothing of it runs).
+        # It opens by the run kind only: a rig, HIL or replay run registers; an operating run observes only until 10b-4
+        self.recognition = None
+        if recognition is not None:
+            from forklift_core.live.real_recognition import Recognition
+
+            self.recognition = Recognition(recognition, session=f"run-{int(start_ns)}", approved=not operating)
         # U3c (Codex round 2 P1): every still span (standing, continuous odometry, fresh SLAM) gets a number; the
         # pallet confirmation names the span its six lines were ticked in, so a move in between voids them
         self._still_serial = 0
@@ -611,6 +622,66 @@ class RealLoop:
             return "lease_changed"
         return None
 
+    def _issue_registration(self, pallet_id: str, rev_: int, pose: tuple) -> dict:
+        """A registration the targets took: its serial and (with a D5 geometry) its bypass region. U3b-2 (Codex rounds
+        1-2 P2): a pallet registered again -- even at the same pose and revision, as when a pallet is swapped --
+        needs the eyes again, and a confirmation sent from the screen before it is stale."""
+        region = None if self.d5_region is None else [float(v) for v in self.d5_region(tuple(pose))]
+        self._register_serial += 1
+        if self.operator_start is not None:
+            self.operator_start.void("registered")
+        self._register_region = {"pallet_id": pallet_id, "register_serial": self._register_serial,
+                                 "targets_revision": rev_, "region": region}
+        fields = {"targets_revision": rev_, "register_serial": self._register_serial}
+        if region is not None:
+            fields["region"] = region
+        return fields
+
+    def _register_recognised(self, pallet_id: str, pose: tuple, stage: str, candidate_id: str) -> tuple:
+        """A B/C registration inside the ring's lock (plan 3.2 steps 3-4): the serial only when the targets took the
+        pose, and the origin noted with it."""
+        from forklift_core.live.real_assembly import register_pallet
+
+        rev_ = register_pallet(self.core, pallet_id, pose)
+        got = self.core.targets.pallets[pallet_id].pose
+        if got is None or math.hypot(got.x_m - pose[0], got.y_m - pose[1]) > 1e-9 \
+                or abs(math.remainder(got.yaw_rad - pose[2], math.tau)) > 1e-9:
+            return "pallet_not_registered", {}
+        fields = self._issue_registration(pallet_id, rev_, pose)
+        self.recognition.note_origin(pallet_id, stage, fields["register_serial"], rev_, candidate_id)
+        return None, {**fields}
+
+    def _rec_view(self, now_ns: int):
+        """The recognition path's view of this instant: the applied correction, the odometry pose (rear axle) and
+        the relocalization key (the loop's generation and the core's open one)."""
+        from forklift_core.live.real_recognition import view_of
+
+        applied = self.core._applied_now()  # noqa: SLF001 -- the applied map <- odom correction
+        return view_of(now_ns, applied, self.odom_pose, (self.reloc_gen, self.core.relocalize_generation()))
+
+    def _rec_current(self) -> bool:
+        """Whether the newest registration is a recognition one (10b plan 3.3): its confirmation is bound whatever
+        the D5 state of the run."""
+        reg, rec = self._register_region, self.recognition
+        if rec is None or reg is None:
+            return False
+        o = rec.origin.get(reg["pallet_id"])
+        return o is not None and o.stage in ("B", "C") and o.register_serial == reg["register_serial"]
+
+    def _pallet_confirm_required(self) -> bool:
+        """The per-pallet confirmation: the D5 run's (U3b-2), or a recognition registration's (10b plan 3.3)."""
+        return self._d5_confirm_required() or self._rec_current()
+
+    def _recognition_submit_refusal(self, queued) -> str | None:
+        """10b plan 3.4, every run with recognition on: each submit of the batch classified by its pallet's
+        registration origin and the registration the console showed (before every other refusal of the batch)."""
+        for sub in queued:
+            if getattr(sub, "kind", None) == "submit":
+                why = self.recognition.submit_refusal(sub)
+                if why is not None:
+                    return why
+        return None
+
     def _real_rejected(self, kind: str, reason: str) -> None:
         self.last_refusal = {"kind": kind, "reason": reason}
 
@@ -636,24 +707,37 @@ class RealLoop:
             if msg["pallet_id"] not in core.targets.pallets:
                 return "unknown_pallet", {}
             if "candidate_id" in msg:
-                return "recognition_off", {}  # 10b plan 3.2: the B/C form needs a run with recognition on
+                if self.recognition is None:
+                    return "recognition_off", {}  # 10b plan 3.2: the B/C form needs a run with recognition on
+                return self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)
             rev_ = register_pallet(core, msg["pallet_id"], msg["pose"])
-            if not self._d5_confirm_required():
+            if not self._d5_confirm_required() and self.recognition is None:
                 return None, {"targets_revision": rev_}
             # U3c (Codex round 2 P2-2): a registration the targets did not take (a carried pallet keeps no pose)
             # changes nothing here -- no serial, no region, the earlier confirmation as it was
             pose = core.targets.pallets[msg["pallet_id"]].pose
-            if pose is None or self.d5_region is None:
+            if pose is None or (self.d5_region is None and self._d5_confirm_required()):
                 return "pallet_not_registered", {}
-            region = [float(v) for v in self.d5_region((pose.x_m, pose.y_m, pose.yaw_rad))]
-            # U3b-2 (Codex rounds 1-2 P2): a pallet registered again -- even at the same pose and revision, as when a
-            # pallet is swapped -- needs the eyes again, and a confirmation sent from the screen before it is stale
-            self._register_serial += 1
-            if self.operator_start is not None:
-                self.operator_start.void("registered")
-            self._register_region = {"pallet_id": msg["pallet_id"], "register_serial": self._register_serial,
-                                     "targets_revision": rev_, "region": region}
-            return None, {"targets_revision": rev_, "register_serial": self._register_serial, "region": region}
+            # 10b plan 3.4 (re-review 3 P2-3): on a recognition run an A registration issues its own serial too, so
+            # a late B submit never carries the A pose's number
+            fields = self._issue_registration(msg["pallet_id"], rev_, (pose.x_m, pose.y_m, pose.yaw_rad))
+            if self.recognition is not None:
+                self.recognition.note_origin(msg["pallet_id"], "A", fields["register_serial"], rev_)
+            return None, {**fields}
+        if kind == "recognize":
+            if self.recognition is None:
+                return "recognition_off", {}
+            if core.commands.status in self.MISSION_ACTIVE:
+                return "mission_active", {}
+            if not disarmed:
+                return "armed", {}
+            if core.relocalize_generation() is not None:
+                return "relocalize_required", {}
+            if self.still_since_ns is None:
+                return ("slam_stale" if self.stand_since_ns is not None else "not_still"), {}
+            if msg["pallet_id"] not in core.targets.pallets:
+                return "unknown_pallet", {}
+            return self.recognition.request(msg, now_ns)
         if kind == "operator_start":
             if core.relocalize_generation() is not None:
                 return "relocalize_required", {}  # 5c-2 (6, 2): no start check while the place is not known
@@ -662,7 +746,7 @@ class RealLoop:
             if self.still_since_ns is None:
                 # U3c (Codex round 6 P3): not still now, so the span a confirmation names has ended -- the truck
                 # moved since its six lines were ticked
-                if self._d5_confirm_required() and type(msg.get("still_serial")) is int:
+                if self._pallet_confirm_required() and type(msg.get("still_serial")) is int:
                     return "still_changed", {}
                 # standing on the MCU samples but no fresh SLAM: say so (5c-2, 6, 3)
                 return ("slam_stale" if self.stand_since_ns is not None else "not_still"), {}
@@ -670,7 +754,7 @@ class RealLoop:
             if self.operator_start is None or lease is None:
                 return "unsupported", {}
             binding = None
-            if self._d5_confirm_required():
+            if self._pallet_confirm_required():
                 why = self._d5_refusal(msg)
                 if why is not None:
                     return why, {}
@@ -682,7 +766,8 @@ class RealLoop:
             self._emit({"t": "operator_start", "ns": int(now_ns), "lease_id": lease.lease_id,
                         "session_epoch": int(msg["session_epoch"]), **binding})
             return None, {"pallet_id": binding["pallet_id"], "targets_revision": binding["targets_revision"],
-                          "register_serial": binding["register_serial"], "region": list(binding["region"])}
+                          "register_serial": binding["register_serial"], "region": list(binding["region"]),
+                          "stage": binding["stage"], "scope": binding["scope"]}
         if kind == "operator_answer":
             open_ = core.operator_open()
             if open_ is None:
@@ -696,7 +781,7 @@ class RealLoop:
         if kind == "check_bypass":
             check = msg["check"]
             if check in NOT_BYPASSABLE or (self.operating and check in OPERATING_NOT_BYPASSABLE) or (
-                    check == "operator_start" and self._d5_confirm_required()):
+                    check == "operator_start" and self._pallet_confirm_required()):
                 return "not_bypassable", {}  # U3b-2: without depth the per-pallet confirmation is not bypassable
             if check not in BYPASSABLE:
                 return "unknown_check", {}
@@ -760,12 +845,17 @@ class RealLoop:
             "operator_start": None if start is None else self._start_shown(a),
             # U3b-2: what the D5 confirmation bound (pallet, revision, relocalization generation, region), or None
             "operator_start_binding": None if start is None or start.binding is None else dict(start.binding),
-            "register_serial": self._register_serial if self._d5_confirm_required() else None,
+            "register_serial": self._register_serial
+            if self._d5_confirm_required() or self.recognition is not None else None,
             # U3c (Codex round 2 P1): the still span now (None while not still) -- the confirmation names it
             "still_serial": self._still_serial if self.still_since_ns is not None else None,
             # U3c: the region the newest registration's confirmation would bind (the same d5_region), before it
-            "register_region": None if self._register_region is None or not self._d5_confirm_required()
-            else {**self._register_region, "region": list(self._register_region["region"])},
+            "register_region": None if self._register_region is None
+            or not (self._d5_confirm_required() or self.recognition is not None)
+            else {**self._register_region, "region": list(self._register_region["region"] or [])},
+            # 10b-1 (plan 4): the observation, the candidates and the recognition registration; None: recognition off
+            "recognition": None if self.recognition is None else self.recognition.status(
+                self._rec_view(int(self.clock())), observe_only=self.operating and not self.recognition.approved),
             "targets_revision": core.targets.revision,
             "last_refusal": self.last_refusal,
             "restart_required": self.session.collect_failed,  # 6a: a mission collection raised (restart the executor)
@@ -1680,7 +1770,7 @@ class RealLoop:
         between any two of its moments (Codex U3c rounds 4-5) -- the STATEs' notes (``_span_note``) -- or the
         relocalization state is not the start's."""
         b = self._span_base
-        if not self._d5_confirm_required() or b is None:
+        if not (self._d5_confirm_required() or self.recognition is not None) or b is None:
             return False
         return self._span_out(b) or b["gen"] != self.reloc_gen or b["open"] != self.core.relocalize_generation()
 
@@ -1695,8 +1785,8 @@ class RealLoop:
 
     def _span_note(self, lift: float, broken: bool) -> None:
         """Every STATE (each of a read on its own): the lift into the open span's range and the used span's, and
-        whether the odometry left them (D5-confirmation run only)."""
-        if not self._d5_confirm_required():
+        whether the odometry left them (D5-confirmation run, or recognition on: 10b plan 7)."""
+        if not (self._d5_confirm_required() or self.recognition is not None):
             return
         for b in (self._span_base, self._d5_used_span):
             if b is None:
@@ -1719,7 +1809,7 @@ class RealLoop:
         truck moved after the eyes checked)."""
         self._span_base = None
         st = self.operator_start
-        if self._d5_confirm_required() and st is not None and st.binding is not None \
+        if self._pallet_confirm_required() and st is not None and st.binding is not None \
                 and st.binding.get("still_serial") == self._still_serial:
             st.void("moved")
 
@@ -1864,6 +1954,8 @@ class RealLoop:
         reading = encoder_speed(samples_, now_ns, self.params, self.steering_ok, self._speed_delay_s())
         self.speed = reading.speed
         still = self._still(now_ns)
+        if self.recognition is not None:
+            self.recognition.tick(self._rec_view(now_ns), self._still_serial if still else None)
         if not still and self.operator_start is not None:
             self.operator_start.void("moved")  # 5c-1: a check given before the truck moved does not count
         if self.operator_start is not None and self._d5_confirm_required() and self._d5_disturbed():
@@ -1931,7 +2023,8 @@ class RealLoop:
         self._stop_kind, self._cmd_records = self.session.tick_start(
             t, now_ns / 1e9, feedback, {"submit_refusal": refusal, "clear_for_submit": True,
                                         "localization_ok": True, "start_blocked": self._start_blocked()}, collect=lambda: self._collect(now_ns, t, rec),
-            submit_check=(lambda q: self._operating_submit_refusal(q, now_ns)) if self.operating else None)
+            submit_check=(lambda q: self._operating_submit_refusal(q, now_ns)) if self.operating else None,
+            submit_first=None if self.recognition is None else self._recognition_submit_refusal)
         self._sync_relocalization(now_ns, t)  # 5c-2 (6, 1): after the batch's requests and the end's collection
         if self.fatal_source is not None:
             # 6a-2b (design 10.5): a source call made by the console's requests (relocalize, request_processed); the
@@ -2093,7 +2186,7 @@ class RealLoop:
             return "still_changed"  # the truck moved since the six lines were ticked (Codex U3c round 2 P1)
         if asm_.s10_submit_refusal(self.core, pid) is not None:
             return "pallet_not_registered"
-        if self.d5_region is None:
+        if self.d5_region is None and self._d5_confirm_required():
             return "unsupported"
         return None
 
@@ -2103,10 +2196,15 @@ class RealLoop:
         pid, rev = msg["pallet_id"], int(msg["targets_revision"])
         # the region computed at that registration with the check's own geometry -- the one the console showed
         # (U3c); _d5_refusal made sure the registration is this one and the list has not moved since
-        region = self._register_region["region"]
+        region = self._register_region["region"] or []
+        # 10b plan 3.3: the stage and scope come from the server's own record of the registration, never the console
+        o = None if self.recognition is None else self.recognition.origin.get(pid)
+        stage = "A" if o is None or o.register_serial != int(msg["register_serial"]) else o.stage
+        from forklift_core.live.real_recognition import SCOPE
+
         return {"pallet_id": pid, "targets_revision": rev, "register_serial": int(msg["register_serial"]),
                 "still_serial": int(msg["still_serial"]), "reloc_gen": self.reloc_gen,
-                "region": [float(v) for v in region]}
+                "region": [float(v) for v in region], "stage": stage, "scope": SCOPE[stage]}
 
     def _d5_moved(self, lift, broken: bool = False) -> bool:
         """This odometry pose and this lift against the baseline the D5 confirmation was used at, and the range of the
@@ -2150,7 +2248,7 @@ class RealLoop:
         current registration revision and relocalization generation (Codex U3b-2 round 1 P2-3)."""
         lease = None if a.lease is None else a.lease.lease_id
         b = self.operator_start.binding
-        if not self._d5_confirm_required():
+        if not self._pallet_confirm_required():
             return self.operator_start.ok(lease)
         return b is not None and self.operator_start.ok_for(
             lease, (b.get("pallet_id"), int(self.core.targets.revision), self.reloc_gen))
@@ -2313,6 +2411,11 @@ class RealLoop:
             cmds.terminate("cancelled", t, "not_at_start")  # 5c-2 (6, 6): the start held until the first move
             return
         # the preparation (design 2.2 5)
+        if cmds.status == "accepted" and self.frozen is None and self.recognition is not None:
+            o = self.recognition.origin.get(getattr(cmds.mission, "pallet_id", None))
+            if o is not None and o.stage in ("B", "C"):
+                cmds.terminate("cancelled", t, "recognition_mission_not_ready")  # 10b plan 3.4: a second defence
+                return
         if cmds.status == "accepted" and self.frozen is None:
             if self.operator_start is not None and not self._bypassed("operator_start"):
                 lease = self.link.a.lease

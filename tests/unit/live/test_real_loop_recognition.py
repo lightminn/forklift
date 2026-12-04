@@ -1,0 +1,409 @@
+"""10b-1 (docs/plans/2026-12-04-p8b-real-b-wiring.md 3, 4, 6, 7): the real loop's still-observation path in the rig,
+with a fake camera ring and range source -- observe, candidates, the B registration inside the ring's lock, its
+confirmation, the submit block and the operating run's observe_only."""
+
+import math
+from types import SimpleNamespace
+
+import pytest
+
+from forklift_core.live import real_assembly as asm
+from forklift_core.live import real_recognition as rr
+from forklift_core.live import recognition_worker as rw
+from forklift_core.mission.targets import Pose as TargetPose
+from forklift_core.perception import bundled_decision as bd
+
+from real_loop_rig import PALLET, Rig
+from test_real_loop_console import ask
+
+MS = 1_000_000
+PERIOD = 33 * MS
+DEC = {"n_b_frames": 3, "b_cluster_m": 0.05, "b_cluster_deg": 5.0, "b_vote_share": 0.5, "n_c_frames": 3,
+       "c_cluster_m": 0.03, "c_cluster_deg": 3.0, "c_vote_share": 0.6667, "c_spread_lateral_m": 0.010,
+       "c_spread_along_m": 0.015, "c_spread_deg": 1.5, "c_ambiguous_share": 0.3333, "c_search_half_m": 0.10,
+       "c_search_half_deg": 10.0, "range_half_m": 0.15, "range_half_deg": 15.0, "b_distance_min_m": 1.5,
+       "b_distance_max_m": 2.0}
+REAR = 0.2
+DEPTH = 0.30
+PID = "P-S10"
+
+
+class Ring:
+    """Frames every 33 ms (10 ms acquisitions) from ``since``; one camera token until ``bump``."""
+
+    def __init__(self):
+        self.token, self.valid, self.since, self.on = ("cam", 1), True, 0, True
+        self.windows = []
+
+    def window(self, t0, t1, n):
+        if not self.on:
+            return None
+        k = max(math.ceil(t0 / PERIOD), math.ceil(self.since / PERIOD))
+        frames = []
+        while k * PERIOD + 10 * MS <= t1 and len(frames) < n:
+            frames.append((k * PERIOD, k * PERIOD + 10 * MS))
+            k += 1
+        if len(frames) < n:
+            return None
+        self.windows.append((t0, t1, tuple(frames)))
+        return rr.Window(tuple(frames), self.token, frames[0][0], frames[-1][1], "m1")
+
+    def commit_if_valid(self, token, now_ns, commit):
+        if not self.valid or tuple(token) != self.token:
+            return False
+        commit()
+        return True
+
+    def token_valid(self, token, now_ns):
+        return self.valid and tuple(token) == self.token
+
+
+class Ranges:
+    def __init__(self):
+        self.rows = {}
+
+    def recognition_range(self, pallet_id):
+        return self.rows.get(pallet_id)
+
+
+class Reads:
+    """The faces each frame shows, in base_link (``ahead`` m forward, ``side`` m left, ``yaw`` rad)."""
+
+    def __init__(self):
+        self.ahead, self.side, self.yaw, self.hook = 1.75, 0.0, 0.0, None
+
+    def __call__(self, frames, spec, stage, params, through):
+        if self.hook is not None:
+            self.hook()
+        e = bd.Entry(self.ahead, self.side, self.yaw, "confirmed_shape", (), True, self.ahead)
+        return [bd.FrameRead((e,)) for _ in frames]
+
+
+def setup_(ring=None, ranges=None, reads=None, mount=None):
+    ring, ranges, reads = ring or Ring(), ranges or Ranges(), reads or Reads()
+    mount = mount if mount is not None else {"m": "m1"}
+    s = rr.Setup(ring=ring, ranges=ranges, spec=SimpleNamespace(deck_depth_m=DEPTH), spec_hash="sh",
+                 config_hash="ch", decision=DEC, rear_offset_m=REAR, mount_now=lambda: mount["m"],
+                 worker=rr.SyncWorker(read=reads), n_b=3, timeout_ns=2_000 * MS, ttl_ns=60_000 * MS)
+    return s, ring, ranges, reads, mount
+
+
+def rig(*, operating=False, **kw):
+    s, ring, ranges, reads, mount = setup_(**kw)
+    extra = {"no_depth": True} if operating else {}
+    r = Rig(real_requests=True, operating=operating, recognition=s, **extra)
+    r.start()
+    r.console_out.clear()
+    if operating:
+        r.loop.run_deadline_ns = r.now + int(1000 * 1e9)
+    r.tick(30)  # stands
+    base = rw.base_pose(r.loop.odom_pose, REAR)
+    # the range on the pallet centre the faces 1.75 m ahead register as (face + depth/2)
+    ranges.rows[PID] = (bd.Range(base[0] + 1.75 + DEPTH / 2, base[1], base[2], 0.15, 15.0), 4, r.loop.odom_pose)
+    r.ring, r.ranges, r.reads, r.mount = ring, ranges, reads, mount
+    return r
+
+
+def status(r):
+    return r.loop.real_status(r.now)["recognition"]
+
+
+def observe(r, ticks=8):
+    reply, _ = ask(r, "recognize", stage="B", pallet_id=PID)
+    assert reply["t"] == "ack", reply
+    r.tick(ticks)
+    return reply, status(r)
+
+
+def candidate(r):
+    _, st = observe(r)
+    assert st["observe"]["status"] == "candidate", st
+    (c,) = st["candidates"]
+    return c
+
+
+def set_correction(r, corr):
+    r.tracker.applied = (tuple(corr), 0)
+
+
+# --- observe ---------------------------------------------------------------------------------------------------------
+def test_off_the_run_is_as_before():
+    r = Rig(real_requests=True)
+    r.start()
+    assert r.loop.recognition is None and r.loop.real_status(r.now)["recognition"] is None
+    reply, _ = ask(r, "recognize", stage="B", pallet_id=PID)
+    assert reply["reason"] == "recognition_off"
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id="B1")
+    assert reply["reason"] == "recognition_off"
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, pose=list(PALLET))
+    assert reply["t"] == "ack" and "register_serial" not in reply  # no serial off a D5 run, as before
+    assert r.loop.real_status(r.now)["register_serial"] is None
+
+
+def test_observe_gives_a_candidate_stored_in_odom_and_shown_on_the_map():
+    r = rig()
+    reply, st = observe(r)
+    assert reply["stage"] == "B" and reply["n"] == 3 and isinstance(reply["observe_id"], int)
+    assert st["enabled"] and st["approved"] and not st["observe_only"]
+    assert st["observe"]["status"] == "candidate" and st["observe"]["have"] == 3
+    (c,) = st["candidates"]
+    base = rw.base_pose(r.loop.odom_pose, REAR)
+    assert c["face_map"] == pytest.approx([base[0] + 1.75, base[1], base[2]])
+    assert c["registrable"] and c["why"] is None and c["stage"] == "B" and c["pallet_id"] == PID
+
+
+def test_recognize_needs_a_range_and_a_still_truck():
+    r = rig()
+    r.ranges.rows.clear()
+    assert ask(r, "recognize", stage="B", pallet_id=PID)[0]["reason"] == "no_recognition_range"
+    r2 = rig()
+    r2.loop.permit.state  # noqa: B018 -- disarmed in the rig
+    r2.loop._still = lambda now_ns: False  # the truck does not stand any more
+    r2.loop.still_since_ns = None
+    r2.loop.stand_since_ns = None
+    assert ask(r2, "recognize", stage="B", pallet_id=PID)[0]["reason"] == "not_still"
+
+
+def test_recognize_refuses_c_an_unknown_pallet_and_a_second_one_while_busy():
+    r = rig()
+    assert ask(r, "recognize", stage="C", pallet_id=PID)[0]["reason"] == "recognition_stage_not_ready"
+    assert ask(r, "recognize", stage="B", pallet_id="nope")[0]["reason"] == "unknown_pallet"
+    r.ring.on = False  # no window yet: the first one keeps collecting
+    assert ask(r, "recognize", stage="B", pallet_id=PID)[0]["t"] == "ack"
+    assert ask(r, "recognize", stage="B", pallet_id=PID)[0]["reason"] == "recognition_busy"
+
+
+def test_ticks_without_a_window_only_run_the_deadline():
+    r = rig()
+    r.ring.on = False
+    observe(r, ticks=20)
+    assert status(r)["observe"]["status"] == "observing"
+    r.tick(100)  # past the 2 s timeout
+    assert status(r)["observe"]["status"] == "frames_short"
+
+
+def test_frames_start_at_the_observe_request_not_the_stop():
+    """Plan 2.1 / 10 (1): a stop that began before the request gives no frame from before it."""
+    r = rig()
+    t_req = r.now
+    observe(r)
+    t0, _, frames = r.ring.windows[-1]
+    assert t0 >= t_req - r.step_ns and all(f[0] >= t0 for f in frames)
+    assert r.loop.recognition.tracker.t_start(r.loop.recognition.tracker.current()) < t0
+
+
+def test_the_stop_ending_while_collecting_is_stop_ended():
+    r = rig()
+    r.ring.on = False
+    observe(r, ticks=2)
+    r.loop.reloc_gen = 7  # a new relocalization key closes the window
+    r.tick()
+    assert status(r)["observe"]["status"] == "stop_ended"
+
+
+def test_a_token_gone_before_the_commit_is_camera_changed():
+    r = rig()
+    r.reads.hook = lambda: setattr(r.ring, "valid", False)  # the camera lost while the worker computed
+    _, st = observe(r)
+    assert st["observe"]["status"] == "camera_changed" and st["candidates"] == []
+
+
+def test_a_correction_moved_past_the_drift_while_computing_drops_the_result():
+    r = rig()
+    r.reads.hook = lambda: set_correction(r, (0.0, 0.0, math.radians(0.6)))
+    _, st = observe(r)
+    assert st["observe"]["status"] == "correction_moved" and st["candidates"] == []
+
+
+# --- the B registration -------------------------------------------------------------------------------------------------
+def test_b_registers_the_pallet_centre_under_the_current_correction_inside_the_lock():
+    r = rig()
+    c = candidate(r)
+    set_correction(r, (0.0, 0.012, 0.0))  # 12 mm: within no tolerance of commit_check, still the same candidate
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack", reply
+    assert reply["stage"] == "B" and reply["scope"] == "approach" and reply["candidate_id"] == c["candidate_id"]
+    pose = r.core.targets.pallets[PID].pose
+    base = rw.base_pose(r.loop.odom_pose, REAR)
+    assert (pose.x_m, pose.y_m) == pytest.approx((base[0] + 1.75 + DEPTH / 2, base[1] + 0.012))
+    assert r.core.targets.pallets[PID].basis == "operator_input"
+    reg = status(r)["registration"]
+    assert reg["stage"] == "B" and reg["scope"] == "approach" and reg["valid"] and reg["register_serial"] == \
+        reply["register_serial"]
+
+
+def test_a_ring_refusal_leaves_targets_serial_and_confirmation_as_they_were():
+    r = rig()
+    c = candidate(r)
+    rev, serial = r.core.targets.revision, r.loop._register_serial
+    r.ring.valid = False
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["reason"] == "camera_changed"
+    assert r.core.targets.revision == rev and r.loop._register_serial == serial
+    assert r.loop.recognition.origin == {}
+
+
+def test_candidate_refusals():
+    r = rig()
+    c = candidate(r)
+    r.core.targets.add_pallet("P2", r.core.targets.pallets[PID].kind, TargetPose(*PALLET))
+    assert ask(r, "pallet_register", pallet_id="P2", candidate_id=c["candidate_id"])[0]["reason"] == \
+        "candidate_pallet_mismatch"
+    assert ask(r, "pallet_register", pallet_id=PID, candidate_id="B999")[0]["reason"] == "candidate_unknown"
+    rng, rev, rear = r.ranges.rows[PID]
+    r.ranges.rows[PID] = (rng, rev + 1, rear)
+    assert ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])[0]["reason"] == \
+        "range_revision_changed"
+    r.ranges.rows[PID] = (rng, rev, rear)
+    r.mount["m"] = "m2"
+    assert ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])[0]["reason"] == "mount_changed"
+
+
+def test_a_c_candidate_is_not_registered_yet():
+    r = rig()
+    c = candidate(r)
+    rec = r.loop.recognition
+    b = next(iter(rec.table))
+    cc = rw.Candidate("C9", "C", PID, b.face_odom, b.stop_id, b.token, b.reloc_key, b.correction_at_observation,
+                      b.mount_record, 1, 3, True)
+    rec.table.add(cc, now_ns=r.now)
+    rec._results["C9"] = rec._results[c["candidate_id"]]
+    assert ask(r, "pallet_register", pallet_id=PID, candidate_id="C9")[0]["reason"] == "recognition_stage_not_ready"
+
+
+def test_the_registered_centre_itself_is_range_checked(monkeypatch):
+    """Plan 3.2 (re-review P2-4): a re-vote within 10 mm of the stored candidate does not let a stored centre outside
+    the range through -- the very point to be registered is checked."""
+    r = rig()
+    c = candidate(r)
+    rng, rev, rear = r.ranges.rows[PID]
+    monkeypatch.setattr(rr.rw, "recheck", lambda cand, res, corr: None)  # the re-vote says 'same'
+    res = r.loop.recognition._results[c["candidate_id"]]
+    r.loop.recognition._results[c["candidate_id"]] = rw.Result(_moved_range(res, rng), res.status, res.candidates,
+                                                               res.proposals_odom)
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["reason"] == "outside_recognition_range"
+
+
+def _moved_range(res, rng):
+    import dataclasses
+
+    return dataclasses.replace(res.frozen, range_map=bd.Range(rng.x - 0.151, rng.y, rng.yaw, 0.15, 15.0))
+
+
+# --- the confirmation, the bypass and the submit -----------------------------------------------------------------------
+def b_registered(r):
+    c = candidate(r)
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack", reply
+    return reply
+
+
+def test_the_confirmation_binds_the_b_registration_on_a_run_without_d5():
+    r = rig()
+    assert not r.loop._d5_confirm_required()
+    reg = b_registered(r)
+    still = r.loop.real_status(r.now)["still_serial"]
+    ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
+                register_serial=reg["register_serial"], still_serial=still)
+    assert ok["t"] == "ack" and ok["stage"] == "B" and ok["scope"] == "approach", ok
+    b = r.loop.operator_start.binding
+    assert b["register_serial"] == reg["register_serial"] and b["scope"] == "approach" and b["stage"] == "B"
+    bare, _ = ask(r, "operator_start")
+    assert bare["reason"] == "operator_start_needs_registration"
+
+
+def test_the_start_check_is_not_bypassable_while_a_b_registration_is_current():
+    r = rig()
+    on, _ = ask(r, "check_bypass", check="operator_start", on=True)
+    assert on["t"] == "ack"  # before: bypassable as today
+    r.tick()
+    b_registered(r)
+    assert ask(r, "check_bypass", check="operator_start", on=False)[0]["reason"] == "not_bypassable"
+    # the bypass already on does not stand in: the server's check needs the bound confirmation
+    assert r.loop.real_status(r.now)["operator_start"] is False
+    assert ask(r, "operator_start")[0]["reason"] == "operator_start_needs_registration"
+
+
+def submit_(r, rev, **kw):
+    reply, _ = ask(r, "mission_submit", pallet_id=PID, destination_id="D-S10", targets_revision=rev, **kw)
+    return reply
+
+
+def test_a_b_registration_is_never_submitted_in_10b_1():
+    r = rig()
+    reg = b_registered(r)
+    assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["reason"] == \
+        "recognition_mission_not_ready"
+    assert submit_(r, reg["targets_revision"])["reason"] == "registration_changed"  # no serial: not this one
+    # another pallet changed so the list revision rose: still classified by the origin (plan 3.4 step 1)
+    r.core.targets.add_pallet("P2", r.core.targets.pallets[PID].kind, TargetPose(*PALLET))
+    assert submit_(r, r.core.targets.revision, register_serial=reg["register_serial"])["reason"] == \
+        "recognition_mission_not_ready"
+    # the registration gone invalid: still refused
+    r.loop.still_since_ns = None
+    r.tick(30)
+    assert submit_(r, r.core.targets.revision, register_serial=reg["register_serial"])["reason"] == \
+        "recognition_mission_not_ready"
+    # an A registration of the pallet opens the submit again (the rig's own non-operating run)
+    a, _ = ask(r, "pallet_register", pallet_id=PID, pose=list(PALLET))
+    assert a["register_serial"] == reg["register_serial"] + 1  # a new serial on a recognition run (re-review 3 P2-3)
+    r.tick(30)
+    assert r.loop.recognition.origin[PID].stage == "A" and r.loop.recognition.registration is None
+    assert submit_(r, a["targets_revision"]).get("reason") != "recognition_mission_not_ready"
+
+
+def test_a_b_submit_overtaken_by_an_a_registration_in_its_batch_is_refused():
+    """Plan 3.4 (independent review P2-2, re-review 3 P2-3): the B submit and then the A registration at the same
+    pose, in one batch -- the submit names B's serial and is never read as an A insertion submit."""
+    r = rig()
+    reg = b_registered(r)
+    pose = r.core.targets.pallets[PID].pose
+    r.say("mission_submit", pallet_id=PID, destination_id="D-S10", targets_revision=reg["targets_revision"],
+          register_serial=reg["register_serial"])
+    rid = r.say("pallet_register", pallet_id=PID, pose=[pose.x_m, pose.y_m, pose.yaw_rad])
+    r.tick()
+    got = {m.get("of"): m for m in r.console_out if m.get("t") in ("ack", "reject")}
+    assert [m for m in r.console_out if m.get("request_id") == rid][0]["t"] == "ack"
+    assert got["mission_submit"]["reason"] == "registration_changed"
+    assert r.core.targets.revision == reg["targets_revision"]  # the same pose: the revision did not move
+
+
+def test_the_preparation_refuses_a_recognition_registration_too():
+    r = rig()
+    reg = b_registered(r)
+    rec = r.loop.recognition
+    rec.submit_refusal = lambda sub: None  # past the submit check, as a defect would let it through
+    still = r.loop.real_status(r.now)["still_serial"]
+    ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
+                register_serial=reg["register_serial"], still_serial=still)
+    assert ok["t"] == "ack", ok
+    r.say("mission_submit", pallet_id=PID, destination_id="D-S10", targets_revision=reg["targets_revision"],
+          register_serial=reg["register_serial"])
+    r.tick()
+    cmds = r.core.commands
+    assert cmds.status == "cancelled" and cmds.end_reason == "recognition_mission_not_ready" and r.loop.frozen is None
+
+
+# --- the operating run: observe only -----------------------------------------------------------------------------------
+def test_the_operating_run_observes_but_never_registers():
+    r = rig(operating=True)
+    _, st = observe(r)
+    assert st["observe_only"] and not st["approved"] and st["observe"]["status"] == "candidate"
+    (c,) = st["candidates"]
+    assert not c["registrable"]
+    assert ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])[0]["reason"] == \
+        "recognition_not_approved"
+    # case A's own registration and approval stay as they are
+    a, _ = ask(r, "pallet_register", pallet_id=PID, pose=list(PALLET))
+    assert a["t"] == "ack" and isinstance(a["register_serial"], int)
+
+
+def test_the_still_span_ends_on_a_move_within_it_with_recognition_on():
+    """Plan 7 (off identity's other side): ``_span_moved`` holds with recognition on as on the D5 run."""
+    r = rig()
+    serial = r.loop._still_serial
+    x, y, h = r.loop.odom_pose
+    r.loop._span_base["pose"] = (x - 0.02, y, h)
+    r.tick()
+    assert r.loop._still_serial != serial or r.loop.still_since_ns is None

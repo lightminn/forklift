@@ -12,6 +12,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 ARBITER = "src/forklift_core/safety/arbiter.py"
+REC = "src/forklift_core/live/real_recognition.py"
+RW = "src/forklift_core/live/recognition_worker.py"
+BD = "src/forklift_core/perception/bundled_decision.py"
 MOCK = "console/mock_vehicle/core.py"
 COMMANDS = ("src/forklift_core/mission/commands.py",
             frozenset({"_submit", "_pause", "_resume", "_cancel", "_hold_on", "_hold_off"}))
@@ -25,7 +28,8 @@ FLOWS = {
         "direct", None, [("src/forklift_core/mission/cargo.py", frozenset({"submit_refusal"})),
                          # U3b-1/U3b-2: the operating run's own judgement of each submit (Codex U3b-2 round 1 P3-2)
                          ("src/forklift_core/live/real_loop.py",
-                          frozenset({"_operating_submit_refusal", "_operating_submit_refusal_of"}))]),
+                          frozenset({"_operating_submit_refusal", "_operating_submit_refusal_of",
+                                     "_recognition_submit_refusal"}))]),
     ("src/forklift_core/mission/commands.py", "refused"): (
         "call", "check_submit", [("src/forklift_core/mission/targets.py", frozenset({"check_submit"}))]),
     # B-P2c: the start relocalization's pick and retry refusals ((False, reason) returns, see ``returns``)
@@ -56,7 +60,22 @@ FLOWS = {
         ("call", "_d5_refusal", [("src/forklift_core/live/real_loop.py", frozenset({"_d5_refusal"}))]),
         ("call", "_operating_submit_refusal_of",
          [("src/forklift_core/live/real_loop.py", frozenset({"_operating_submit_refusal_of"}))]),
-        ("call", "placement_refusal", [("src/forklift_core/live/real_case_a.py", frozenset({"placement_refusal"}))])],
+        ("call", "placement_refusal", [("src/forklift_core/live/real_case_a.py", frozenset({"placement_refusal"}))]),
+        # 10b-1 (plan 3.4): a recognition registration's submit
+        ("call", "submit_refusal", [(REC, frozenset({"submit_refusal"}))])],
+    # 10b-1 (plan 3.1-3.2): recognize and the candidate registration, answered by the recognition path
+    ("src/forklift_core/live/real_loop.py", "self.recognition.request(msg, now_ns)"): (
+        "direct", None, [(REC, frozenset({"request"}))]),
+    ("src/forklift_core/live/real_loop.py",
+     "self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)"): (
+        "direct", None, [(REC, frozenset({"register"}))]),
+    (REC, "out['why']"): ("direct", None, [(REC, frozenset({"_register_locked"}))]),
+    (REC, "stale"): ("call", "currency", [(REC, frozenset({"currency"}))]),
+    (REC, "out_of"): ("call", "range_check_c", [(BD, frozenset({"range_check_c"}))]),
+    (BD, "_face_check(pallet_centre(face, deck_depth_m), rng)"): ("direct", None, [(BD, frozenset({"_face_check"}))]),
+    (REC, "refused"): ("call", "register", [("src/forklift_core/live/real_loop.py",
+                                             frozenset({"_register_recognised"}))]),
+    (REC, "rw.recheck(cand, res, view.correction)"): ("direct", None, [(RW, frozenset({"recheck"}))]),
     ("src/forklift_core/live/real_loop.py", "done[1]"): (
         "direct", None, [("src/forklift_core/mission/core.py", frozenset({"field_recovery_done"}))]),
     (MOCK, "verdict"): ("call", "admit", "ledger"),

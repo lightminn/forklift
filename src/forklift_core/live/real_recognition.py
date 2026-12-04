@@ -1,0 +1,390 @@
+# src/forklift_core/live/real_recognition.py
+"""The real loop's still-observation path (10b-1, plan docs/plans/2026-12-04-p8b-real-b-wiring.md 2-4; design
+docs/design/2026-12-04-real-recognition-bc.md 3-4).
+
+``RealLoop`` owns one ``Recognition`` when the run has recognition on (``None`` otherwise: nothing here runs and the
+loop behaves as before). Each tick it updates the stop window from the loop's still span, runs the open observation's
+``Collector`` through the camera ring, hands the frozen inputs to the worker, and puts a result into the candidate
+table inside ``ring.commit_if_valid`` after ``commit_check``. A B registration is made inside ``commit_if_valid`` too
+(plan 3.2): the stored candidate's currency is checked under the lock and the pallet centre under the *current*
+correction is what gets registered.
+
+The two protocols the loop is given (plan 2.1, 2.2; the camera ring comes with 5b, the range source with 8):
+
+* ``ring.window(t0_ns, t1_ns, n) -> Window | None``, ``ring.commit_if_valid(token, now_ns, commit) -> bool``,
+  ``ring.token_valid(token, now_ns) -> bool``;
+* ``ranges.recognition_range(pallet_id) -> (bd.Range, revision, b_observe_rear) | None``.
+
+10b-1 opens observation and the B registration only; C registration is ``recognition_stage_not_ready`` and every
+submit of a recognition registration is refused by the loop (plan 3.4). Nothing here reads a clock.
+"""
+
+from __future__ import annotations
+
+import itertools
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from forklift_core.live import recognition_worker as rw
+from forklift_core.live.stop_window import StopWindowTracker
+from forklift_core.perception import bundled_decision as bd
+
+SCOPE = {"A": "insert", "B": "approach", "C": "insert"}  # design 4.2: what a confirmation of each stage covers
+
+
+@dataclass(frozen=True)
+class Window:
+    """One ring query's answer, kept together (plan 2.1): the frames and the token, times and mount they came with."""
+    frames: tuple
+    token: tuple
+    t_first_ns: int
+    t_last_ns: int
+    mount_record: Any
+
+
+@dataclass
+class Setup:
+    """What a run with recognition on gives the loop (10b-1: the rigs; 5b and 8 bring the real ring and ranges)."""
+    ring: Any
+    ranges: Any
+    spec: Any
+    spec_hash: str
+    config_hash: str
+    decision: dict
+    rear_offset_m: float
+    mount_now: Callable[[], Any]          # the camera mount record now (design 4.3-4)
+    params: Any = None
+    worker: Any = None                    # submit(Frozen) / poll() -> [Result]; None: a ``recognition_worker.Worker``
+    n_b: int = 10
+    n_c: int = 15
+    timeout_ns: int = 5_000_000_000      # observe_timeout_s (provisional 5 s)
+    ttl_ns: int = 60_000_000_000         # candidate_ttl_s (provisional 60 s)
+
+
+class SyncWorker:
+    """``compute`` at submit, the result at the next poll: the rigs' and the replay's deterministic worker."""
+
+    def __init__(self, *, read=None):
+        self._read, self._out = read, []
+
+    def submit(self, fz) -> None:
+        try:
+            self._out.append(rw.compute(fz) if self._read is None else rw.compute(fz, read=self._read))
+        except Exception as exc:  # noqa: BLE001 -- as the thread worker: shown, not raised
+            self._out.append(rw.Result(fz, f"error:{type(exc).__name__}", (), ()))
+
+    def poll(self) -> list:
+        out, self._out = self._out, []
+        return out
+
+
+@dataclass
+class View:
+    """The loop's facts at one instant (the recognition path reads nothing else of the loop)."""
+    now_ns: int
+    correction: tuple | None       # map <- odom applied now (None: none yet)
+    odom_rear: tuple
+    reloc_key: tuple
+
+
+@dataclass
+class Origin:
+    """Where a pallet's current registration came from (plan 3.4): kept after it goes invalid, so a recognition pose
+    is never read as an A pose."""
+    stage: str
+    register_serial: int
+    targets_revision: int
+    candidate_id: str | None = None
+
+
+@dataclass
+class Registration:
+    """A B/C registration (design 4.1): what 4.3's validity is checked against."""
+    pallet_id: str
+    stage: str
+    candidate: rw.Candidate
+    result: rw.Result
+    register_serial: int
+    targets_revision: int
+    correction: tuple
+    pose: tuple
+    range_revision: int
+    extra: dict = field(default_factory=dict)
+
+
+class Recognition:
+    def __init__(self, setup: Setup, *, session: str, approved: bool):
+        self.s = setup
+        self.approved = bool(approved)  # 10b-1: the run kind decides (rigs open it; an operating run observes only)
+        self.tracker = StopWindowTracker(session)
+        self.table = rw.CandidateTable(ttl_ns=setup.ttl_ns)
+        self.worker = setup.worker if setup.worker is not None else rw.Worker()
+        self._ids = itertools.count(1)
+        self._collector: rw.Collector | None = None
+        self._ctx: dict | None = None           # the open observation's own inputs (pallet, range, revision)
+        self._job: rw.Frozen | None = None      # the frozen inputs handed to the worker, its result awaited
+        self.observe: dict | None = None        # real_status.recognition.observe
+        self._results: dict[str, rw.Result] = {}
+        self.origin: dict[str, Origin] = {}
+        self.registration: Registration | None = None
+
+    # --- the tick ------------------------------------------------------------------------------------------------
+    def tick(self, view: View, still_serial: int | None) -> None:
+        self.tracker.update(view.now_ns, still_serial, view.reloc_key)
+        # the results first: one handed over this tick is applied at a later tick, under that tick's facts
+        for res in self.worker.poll():
+            if res.frozen is not self._job:
+                continue  # an observation superseded since (a new one keeps its own)
+            self._job = None
+            self._apply(res, view)
+        if self._collector is not None:
+            self._collect(view)
+
+    def _collect(self, view: View) -> None:
+        kept: dict = {}
+
+        def frames_in(t0, t1, n):
+            w = self.s.ring.window(int(t0), int(t1), int(n))
+            kept["w"] = w
+            return () if w is None else tuple(w.frames)
+
+        got = self._collector.tick(now_ns=view.now_ns, covers=self.tracker.covers, frames_in=frames_in)
+        if got is None:
+            return
+        self._collector = None
+        if got[0] == "failed":
+            self._end(got[1])
+            return
+        w, ctx = kept["w"], self._ctx
+        if view.correction is None:
+            self._end("relocalized")
+            return
+        rng, revision, b_observe_rear = ctx["range"]
+        try:
+            fz = rw.Frozen(
+                stage=ctx["stage"], pallet_id=ctx["pallet_id"], stop_id=ctx["stop_id"], frames=tuple(got[1]),
+                t_first_ns=int(w.t_first_ns), t_last_ns=int(w.t_last_ns), token=tuple(w.token),
+                odom_rear=tuple(view.odom_rear), rear_offset_m=float(self.s.rear_offset_m),
+                correction=tuple(view.correction), reloc_key=tuple(view.reloc_key), mount_record=w.mount_record,
+                spec=self.s.spec, spec_hash=self.s.spec_hash, config_hash=self.s.config_hash, range_map=rng,
+                range_revision=int(revision), decision=self.s.decision, params=self.s.params,
+                # plan 2.2: B's start reference is the observe tape carried into odom by the freeze's correction
+                start_ref_odom=rw.compose(rw.inverse(view.correction), b_observe_rear))
+        except (ValueError, TypeError) as exc:
+            self._end("worker_failed", reason=f"error:{type(exc).__name__}")
+            return
+        self._job = fz
+        self.observe.update(status="computing", have=len(got[1]))
+        self.worker.submit(fz)
+
+    def _apply(self, res: rw.Result, view: View) -> None:
+        if res.status.startswith("error:"):
+            self._end("worker_failed", reason=res.status)
+            return
+        if not res.candidates:
+            self._end(res.status)
+            return
+        fz = res.frozen
+        out: dict = {}
+
+        def commit():
+            why = rw.commit_check(res, covers=self.tracker.covers(fz.stop_id, fz.t_first_ns, fz.t_last_ns),
+                                  reloc_key=view.reloc_key, mount_record=self.s.mount_now(),
+                                  correction=view.correction)
+            out["why"] = why
+            if why is None:
+                for c in res.candidates:
+                    self.table.add(c, now_ns=view.now_ns)
+                    self._results[c.candidate_id] = res
+
+        if view.correction is None:
+            self._end("relocalized")
+        elif not self.s.ring.commit_if_valid(fz.token, view.now_ns, commit):
+            self._end("camera_changed")
+        elif out.get("why") is not None:
+            self._end(out["why"])
+        else:
+            self._end(res.status)
+
+    def _end(self, status: str, *, reason: str | None = None) -> None:
+        self._ctx = None
+        if self.observe is not None:
+            self.observe.update(status=status, reason=reason)
+
+    # --- the requests --------------------------------------------------------------------------------------------
+    def busy(self) -> bool:
+        return self._collector is not None or self._job is not None
+
+    def request(self, msg: dict, now_ns: int) -> tuple:
+        """``recognize`` after the loop's own refusals (lease, mission, armed, relocalization, still, pallet)."""
+        if msg["stage"] != "B":
+            return "recognition_stage_not_ready", {}  # 10b-3 opens C
+        rng = self.s.ranges.recognition_range(msg["pallet_id"])
+        if rng is None:
+            return "no_recognition_range", {}
+        if self.busy():
+            return "recognition_busy", {}
+        stop = self.tracker.current()
+        if stop is None:
+            return "not_still", {}
+        n = self.s.n_b
+        self._collector = rw.Collector(stage="B", stop_id=stop, t_start_ns=self.tracker.t_start(stop),
+                                       requested_ns=int(now_ns), n=n, timeout_ns=self.s.timeout_ns)
+        observe_id = next(self._ids)
+        self._ctx = {"stage": "B", "pallet_id": msg["pallet_id"], "stop_id": stop, "range": tuple(rng)}
+        self.observe = {"observe_id": observe_id, "stage": "B", "pallet_id": msg["pallet_id"],
+                        "stop_id": [stop.session, stop.serial], "n": n, "have": 0, "status": "observing",
+                        "reason": None}
+        return None, {"observe_id": observe_id, "stage": "B", "stop_id": [stop.session, stop.serial], "n": n}
+
+    def register(self, msg: dict, view: View, register: Callable) -> tuple:
+        """The B/C form of ``pallet_register`` (plan 3.2) after the loop's mission and pallet refusals. ``register(
+        pallet_id, pose, stage, candidate_id)`` is the loop's own registration: it returns (refusal or None, fields)
+        and, when the targets took the pose, the serial it issued in ``fields``."""
+        if not self.approved:
+            return "recognition_not_approved", {}
+        cand = self.table.get(msg["candidate_id"], now_ns=view.now_ns)
+        if isinstance(cand, str):
+            return ("candidate_expired" if cand == "candidate_expired" else "candidate_unknown"), {}
+        if cand.pallet_id != msg["pallet_id"]:
+            return "candidate_pallet_mismatch", {}
+        if cand.stage != "B":
+            return "recognition_stage_not_ready", {}
+        res = self._results[cand.candidate_id]
+        if res.status != "candidate":
+            return "candidate_not_registrable", {}  # several faces: the operator clears the scene and observes again
+        rng = self.s.ranges.recognition_range(cand.pallet_id)
+        if rng is None or int(rng[1]) != int(res.frozen.range_revision):
+            return "range_revision_changed", {}
+        if view.correction is None:
+            return "relocalized", {}
+        out: dict = {"why": "camera_changed", "fields": {}}
+
+        def commit():
+            out["why"], out["fields"] = self._register_locked(cand, res, view, register)
+
+        self.s.ring.commit_if_valid(cand.token, view.now_ns, commit)
+        return out["why"], {**out["fields"]}
+
+    def _register_locked(self, cand, res, view: View, register) -> tuple:
+        fz = res.frozen
+        stale = self.currency(cand, res, view)
+        if stale is not None:
+            return stale, {}
+        face_map = rw.compose(view.correction, cand.face_odom)
+        # plan 3.2 (re-review P2-4): the very pallet centre to be registered, not only the re-vote, inside the range
+        out_of = bd.range_check_c(face_map, fz.range_map, deck_depth_m=fz.deck_depth_m)
+        if out_of is not None:
+            return out_of, {}
+        pose = bd.pallet_centre(face_map, fz.deck_depth_m)
+        refused, fields = register(cand.pallet_id, pose, cand.stage, cand.candidate_id)
+        if refused is not None:
+            return refused, {}
+        self.registration = Registration(cand.pallet_id, cand.stage, cand, res, int(fields["register_serial"]),
+                                         int(fields["targets_revision"]), tuple(view.correction), tuple(pose),
+                                         int(fz.range_revision))
+        return None, {**fields, "stage": cand.stage, "scope": SCOPE[cand.stage], "candidate_id": cand.candidate_id}
+
+    def currency(self, cand, res, view: View) -> str | None:
+        """The stored candidate still current (plan 3.2 step 1; not ``commit_check``: a correction moved within the
+        tolerance registers again under the current one): its window open, the same relocalization and mount, and
+        the range conclusion unchanged under the current correction."""
+        fz = res.frozen
+        if not self.tracker.covers(cand.stop_id, fz.t_first_ns, fz.t_last_ns):
+            return "stop_changed"
+        if tuple(view.reloc_key) != tuple(cand.reloc_key):
+            return "relocalized"
+        if self.s.mount_now() != cand.mount_record:
+            return "mount_changed"
+        return rw.recheck(cand, res, view.correction)
+
+    def registration_why(self, view: View) -> str | None:
+        """Design 4.3's five conditions on the current recognition registration (None: valid)."""
+        reg = self.registration
+        if reg is None:
+            return "pallet_not_registered"
+        if view.correction is None:
+            return "relocalized"
+        fz = reg.result.frozen
+        why = self.currency(reg.candidate, reg.result, view)
+        if why is not None:
+            return why
+        if not self.s.ring.token_valid(reg.candidate.token, view.now_ns):
+            return "camera_changed"
+        points = [reg.candidate.face_odom, rw.compose(rw.inverse(reg.correction), reg.pose), fz.start_ref_odom]
+        pos, yaw = rw.projection_drift(points, reg.correction, view.correction)
+        if pos > rw.D5_STILL_M + 1e-12 or yaw > rw.D5_STILL_RAD + 1e-12:
+            return "correction_moved"
+        return None
+
+    # --- the origins ---------------------------------------------------------------------------------------------
+    def note_origin(self, pallet_id: str, stage: str, register_serial: int, targets_revision: int,
+                    candidate_id: str | None = None) -> None:
+        self.origin[pallet_id] = Origin(stage, int(register_serial), int(targets_revision), candidate_id)
+        if stage == "A" and self.registration is not None and self.registration.pallet_id == pallet_id:
+            self.registration = None  # an A pose replaces the recognition registration of that pallet
+
+    def submit_refusal(self, sub) -> str | None:
+        """Plan 3.4: classify first by the pallet's origin, whatever the revision; then the registration the console
+        showed against it."""
+        o = self.origin.get(getattr(sub, "pallet_id", None))
+        serial = getattr(sub, "register_serial", None)
+        if o is None:
+            return None if serial is None else "registration_changed"
+        if o.stage in ("B", "C"):
+            if serial is None or serial != o.register_serial:
+                return "registration_changed"
+            return "recognition_mission_not_ready"  # 10b-2 opens B as approach_only, 10b-3 C
+        if serial is not None and serial != o.register_serial:
+            return "registration_changed"
+        return None
+
+    def recognition_current(self, pallet_id: str | None = None) -> bool:
+        """Whether the newest registration (of ``pallet_id``, or any) is a recognition one."""
+        reg = self.registration
+        return reg is not None and (pallet_id is None or reg.pallet_id == pallet_id)
+
+    # --- real_status ---------------------------------------------------------------------------------------------
+    def status(self, view: View, *, observe_only: bool) -> dict:
+        cands = []
+        for c in self.table:
+            got = self.table.get(c.candidate_id, now_ns=view.now_ns)
+            res = self._results.get(c.candidate_id)
+            face_map = None if view.correction is None else [float(v) for v in rw.compose(view.correction,
+                                                                                          c.face_odom)]
+            why = None
+            if isinstance(got, str):
+                why = got
+            elif res is not None and res.status != "candidate":
+                why = "candidate_not_registrable"
+            elif res is not None and view.correction is not None:
+                why = self.currency(c, res, view)
+            expires = max(0.0, (self.table._rows[c.candidate_id][1] - view.now_ns) / 1e9)  # noqa: SLF001
+            cands.append({"candidate_id": c.candidate_id, "stage": c.stage, "pallet_id": c.pallet_id,
+                          "face_map": face_map, "face": 42, "identity": "confirmed_shape", "votes": int(c.votes),
+                          "registrable": why is None and self.approved, "why": why,
+                          "expires_in_s": round(expires, 1), "stop_id": [c.stop_id.session, c.stop_id.serial]})
+        reg = self.registration
+        registration = None
+        if reg is not None:
+            why = self.registration_why(view)
+            registration = {"pallet_id": reg.pallet_id, "stage": reg.stage,
+                            "candidate_id": reg.candidate.candidate_id, "register_serial": reg.register_serial,
+                            "targets_revision": reg.targets_revision, "scope": SCOPE[reg.stage],
+                            "valid": why is None, "why": why}
+        return {"enabled": True, "approved": self.approved, "observe_only": bool(observe_only),
+                "observe": None if self.observe is None else dict(self.observe), "candidates": cands,
+                "registration": registration}
+
+    def close(self) -> None:
+        close = getattr(self.worker, "close", None)
+        if close is not None:
+            close()
+
+
+def view_of(now_ns: int, correction, odom_rear, reloc_key) -> View:
+    return View(int(now_ns), None if correction is None else tuple(float(v) for v in correction),
+                tuple(float(v) for v in odom_rear), tuple(reloc_key))
+
+
+__all__ = ["Origin", "Recognition", "Registration", "SCOPE", "Setup", "SyncWorker", "View", "Window", "view_of"]
