@@ -109,4 +109,12 @@
 
 ## 재생
 
-(재생 게이트 runs29, 바닥 기록 재생, 이 문서의 형식 2 기록 재생 — 결과 대기)
+병합 트리 ca816d27(origin/main d3004f51 병합) 의 스냅숏 `a2b2_ca816d27` 에서 `deploy/slurm/replay_gate.sbatch`, `SETUP_INPUTS=recorded` 로 돌렸다. 출력은 ws1 `test_runs/replay_gate/a2b2_ca816d27_{runs29,floor,records}/`.
+
+| 묶음 | 잡 | 대상 | 결과 |
+|---|---|---|---|
+| runs29 | 24519 | 기존 재생 게이트 목록 29 개 | `REPLAY_EXIT 0` 29/29 |
+| 바닥 기록 | 24520 | `a2b_floor_record_f2_d835f9d5` | `REPLAY_EXIT 0` 1/1 |
+| A2b-2 기록 | 24521 | 이 문서의 형식 2 Isaac 기록 16 개(`test_runs/a2b2_records_list.txt`: 잡 24342 의 정상 6·주입 7, 잡 24466 의 진실 위치추정 3) | `REPLAY_EXIT 0` 16/16 |
+
+주입 기록은 원 실행과 같은 경계 종료(예: `inject_pick_obstacle` 은 1 틱에서 `surface_unsupported:footprint_obstructed`, `inject_far_tilt` 는 2444 틱에서 `surface:support_unverified`)까지 재생된다.
