@@ -151,12 +151,16 @@ def test_scans_off_the_walls_are_not_localized_and_no_fault():
 
 
 # --- the grid's +x / +y edge (Karto) ------------------------------------------------------------------------------------
-def karto_room(*, far_walls=False) -> slam_map.Grid:
+def karto_room(*, far_walls=False, corridor=False) -> slam_map.Grid:
     """What slam_toolbox 2.8.5's Karto makes of a rectangular room: its grid is round(extent / res) cells from the
     nearest hit and a hit goes into cell round((x - min) / res), so the walls at the +x / +y extremes fall outside it --
     only the -x / -y walls (row 0, column 0) are in the 5 m x 5 m grid. ``far_walls``: TEST ONLY, walls at 4.9 m too
-    (row and column 98), for a room whose -x / -y walls are the ones outside."""
+    (row and column 98), for a room whose -x / -y walls are the ones outside. ``corridor``: TEST ONLY, only the two
+    walls along x (rows 0 and 98)."""
     data = np.zeros((100, 100), np.int8)
+    if corridor:
+        data[0, :] = data[98, :] = 100
+        return slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
     data[0, :] = data[:, 0] = 100
     if far_walls:
         data[98, :] = data[:, 98] = 100
@@ -182,12 +186,12 @@ def rect_scan_of(pose, x0, x1, y0, y1, noise_m=0.005, beams=360):
     return scan_of
 
 
-def edge_start(x0, x1, y0, y1, *, far_walls=False):
+def edge_start(x0, x1, y0, y1, *, far_walls=False, corridor=False, pose=A):
     io = IO()
-    grid = karto_room(far_walls=far_walls)
+    grid = karto_room(far_walls=far_walls, corridor=corridor)
     core = BridgeCore(io, SimpleNamespace(map_id="m1", grid=grid), (0.0, 0.0, 0.0, 0.0))
-    core.on_frame(hello())
-    bootstrap(core, io, 1, A, map_grid=grid, scan_of=rect_scan_of(A, x0, x1, y0, y1))
+    core.on_frame(hello(start=pose))
+    bootstrap(core, io, 1, pose, map_grid=grid, scan_of=rect_scan_of(pose, x0, x1, y0, y1))
     return io, core
 
 
@@ -226,17 +230,20 @@ def test_endpoints_in_the_band_are_no_evidence_of_a_match():
     assert frac <= 1 / 180  # one hit: at most one over half the scan
 
 
-def test_the_band_needs_hits_off_one_line():
-    """Codex edge round 2 P1: with the -y wall 3 m out of the map, the hits are the -x wall alone (about 40 % of the
-    scan) and the band took the score past 0.80 -- one wall cannot tell a slide along it. The band is left out only
-    when the hits lie off one line (their smaller principal spread >= EDGE_HIT_SPREAD_M); otherwise the score is the
-    shared one."""
-    io, core = edge_start(0.02, 5.01, -3.0, 5.01)
+@pytest.mark.parametrize("walls, kw", [((0.02, 5.01, -3.0, 5.01), {"pose": (0.34, 4.60, 0.0)}),  # one wall
+                                       ((-3.0, 5.01, 0.02, 4.92), {"corridor": True})])  # two parallel walls
+def test_the_band_needs_matched_walls_facing_two_ways(walls, kw):
+    """Codex edge rounds 2-3 P1: the hits on one wall (the -y wall 3 m out of the map; at the round-2 counterexample's
+    pose the band took 0.40 past 0.80) or on two parallel walls (a corridor: spread out, but blind along it) cannot
+    tell a slide along them. The band is left out only when the matched map walls' normals span both directions
+    (the smaller eigenvalue of their mean n n^T >= EDGE_MIN_NORMAL_EIG); otherwise the score is the shared one."""
+    io, core = edge_start(*walls, **kw)
     assert io.states()[-1] == (1, "not_localized") and not core.closed
-    grid = karto_room()
-    ranges = rect_scan_of(A, 0.02, 5.01, -3.0, 5.01)(5, 0).ranges_m
-    shared = slam_map.endpoint_fraction(grid, A, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0)
-    assert start_check_fraction(grid, A, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0) == pytest.approx(shared)
+    pose = kw.get("pose", A)
+    grid = karto_room(corridor=kw.get("corridor", False))
+    ranges = rect_scan_of(pose, *walls)(5, 0).ranges_m
+    shared = slam_map.endpoint_fraction(grid, pose, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0)
+    assert start_check_fraction(grid, pose, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0) == pytest.approx(shared)
 
 
 def test_the_band_stops_at_the_other_axis_minus_edges():

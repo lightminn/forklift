@@ -46,7 +46,38 @@ CHECK = (5, 6, 7)  # the bootstrap scans the localization check reads (L4)
 WARMUP_S = 0.5  # how long a start scan that expects no /pose waits before it is answered skipped
 
 
-EDGE_HIT_SPREAD_M = 0.2  # the hits' smaller principal spread for the edge band to be left out (Codex edge round 2)
+EDGE_MIN_NORMAL_EIG = 0.1  # the matched walls' normals' weakest direction for the edge band to be left out
+EDGE_NORMAL_CELLS = 2  # a hit's wall normal: the occupied cells within this many cells of it
+
+
+def matched_wall_normal_eig(grid: slam_map.Grid, hits) -> float:
+    """How well the map walls the ``hits`` matched face both directions: the smaller eigenvalue of the mean n n^T over
+    the hits' wall normals (0: all one way -- one wall, or a corridor's parallel walls, blind along them; 0.5: evenly
+    two ways). A hit's normal is the least-spread direction of the occupied cell centres within ``EDGE_NORMAL_CELLS``
+    of its cell; a hit with fewer than three such cells has none. Codex edge rounds 2-3."""
+    hits = np.asarray(hits, float).reshape(-1, 2)
+    occupied = grid.occupied()
+    h, w = occupied.shape
+    rows, cols, inside = grid.cells_of(hits)
+    k = EDGE_NORMAL_CELLS
+    m = np.zeros((2, 2))
+    n_used = 0
+    for r, c, ok in zip(rows, cols, inside, strict=True):
+        if not ok:
+            continue
+        r0, c0 = max(r - k, 0), max(c - k, 0)
+        rr, cc = np.nonzero(occupied[r0:min(r + k + 1, h), c0:min(c + k + 1, w)])
+        if len(rr) < 3:
+            continue
+        q = np.column_stack((cc + c0, rr + r0)).astype(float)
+        q -= q.mean(0)
+        _, vectors = np.linalg.eigh(q.T @ q)
+        n = vectors[:, 0]  # grid-local; the trace and eigenvalues of n n^T do not depend on the origin's yaw
+        m += np.outer(n, n)
+        n_used += 1
+    if n_used == 0:
+        return 0.0
+    return float(np.linalg.eigvalsh(m / n_used)[0])
 
 
 def karto_edge_band(grid: slam_map.Grid, points) -> np.ndarray:
@@ -70,11 +101,11 @@ def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad:
                          range_min_m: float, range_max_m: float) -> float:
     """The start check's endpoint fraction: ``slam_map.endpoint_fraction`` (endpoints on the survey's occupied cells
     dilated by one) with the endpoints in ``karto_edge_band`` left out of the denominator unless they are on a wall
-    anyway. The band is no evidence of a match (Codex edge rounds 1-2): it never takes more than half of the scan out of
-    the denominator, and it is left out only when the hits lie off one line (their smaller principal standard deviation
-    at least ``EDGE_HIT_SPREAD_M``) -- one wall cannot tell a slide along it; otherwise the score is the shared one. An
-    endpoint further out (an open door, an object outside the map) or past the -x / -y edges is a miss. The shared
-    score (sim L4) is unchanged."""
+    anyway. The band is no evidence of a match (Codex edge rounds 1-3): it never takes more than half of the scan out of
+    the denominator, and it is left out only when the map walls the hits matched face both directions
+    (``matched_wall_normal_eig`` at least ``EDGE_MIN_NORMAL_EIG``) -- one wall, or two parallel ones, cannot tell a
+    slide along them; otherwise the score is the shared one. An endpoint further out (an open door, an object outside
+    the map) or past the -x / -y edges is a miss. The shared score (sim L4) is unchanged."""
     r = np.asarray(ranges, float)
     angles = laser_pose[2] + angle_min_rad + angle_increment_rad * np.arange(len(r))
     measured = np.isfinite(r) & (r >= range_min_m) & (r <= range_max_m)
@@ -86,7 +117,7 @@ def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad:
     on_wall = inside & slam_map.dilated(grid.occupied(), 1)[rows, cols]
     shared = float(on_wall.sum()) / len(points)
     hits = points[on_wall]
-    if len(hits) < 3 or math.sqrt(max(float(np.linalg.eigvalsh(np.cov(hits.T))[0]), 0.0)) < EDGE_HIT_SPREAD_M:
+    if len(hits) < 3 or matched_wall_normal_eig(grid, hits) < EDGE_MIN_NORMAL_EIG:
         return shared
     judged = on_wall | ~karto_edge_band(grid, points)
     return float(on_wall.sum()) / max(float(judged.sum()), len(points) / 2)
@@ -307,4 +338,5 @@ class BridgeCore:
         self._state(cur["id"], "ready")
 
 
-__all__ = ["BridgeCore", "CHECK", "EXPECT", "STARTUP_SCANS", "EDGE_HIT_SPREAD_M", "WARMUP_S", "karto_edge_band", "start_check_fraction"]
+__all__ = ["BridgeCore", "CHECK", "EXPECT", "STARTUP_SCANS", "EDGE_MIN_NORMAL_EIG", "EDGE_NORMAL_CELLS", "WARMUP_S", "karto_edge_band",
+           "matched_wall_normal_eig", "start_check_fraction"]
