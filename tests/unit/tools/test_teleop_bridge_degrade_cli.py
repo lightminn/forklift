@@ -410,3 +410,16 @@ def test_the_bridge_takes_the_parts_it_is_given():
     ident = tb.teleop_identity(True, 0.3, None, parts=good)
     assert ident["parts"]["sha256"] == good.sha256
 
+
+def test_the_bridge_takes_the_duty_sign_from_its_own_vehicle():
+    """Codex impl review round 23 P1: the parts the CLI read carry the duty sign of the vehicle file as it was then;
+    the bridge's MT reading uses the vehicle the bridge loaded (one source, plan 2.2) -- a sign changed between the
+    two reads cannot make a sound MT read as reversed."""
+    from dataclasses import replace
+
+    good = tb.load_parts(tb.TELEOP_PARTS_YAML, duty_sign=(-1, -1))
+    b = tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, degrade=True, parts=good)
+    assert tuple(b.parts.config.duty_sign) == tuple(b.vehicle.wheel_duty_sign) == (1, 1)
+    assert b.core.parts is b.parts and b.parts.sha256 == good.sha256
+    assert replace(good, config=b.parts.config) == b.parts
+

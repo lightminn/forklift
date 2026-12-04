@@ -25,6 +25,7 @@ dropped and failed writes. A new path only: an existing file is refused.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import gc
 import hashlib
 import itertools
@@ -196,6 +197,11 @@ class Bridge:
         self.survey = survey
         self.degrade = bool(degrade)
         self.lidar_note = lidar_note
+        if parts is not None and tuple(parts.config.duty_sign) != tuple(self.vehicle.wheel_duty_sign):
+            # the duty sign is the vehicle's, as this bridge loaded it (one source, plan 2.2; Codex impl review round
+            # 23 P1): the parse the CLI made earlier keeps its file hash, not a sign read from an older vehicle file
+            parts = dataclasses.replace(parts, config=dataclasses.replace(
+                parts.config, duty_sign=tuple(self.vehicle.wheel_duty_sign)))
         self.parts = ((parts if parts is not None else load_parts(TELEOP_PARTS_YAML,
                                                                   duty_sign=self.vehicle.wheel_duty_sign))
                       if self.degrade else None)

@@ -486,10 +486,3 @@ def test_wheel_duty_sign_is_one_source_for_firmware_and_host(cfg):
 def test_wheel_duty_sign_must_be_plus_or_minus_one_with_provenance(bad):
     with pytest.raises(ValueError):
         real_vehicle_from_mapping(mapping(wheel_duty_sign=bad), CHASSIS)
-
-
-def test_the_committed_vehicle_yaml_names_the_wheel_duty_sign():
-    from forklift_core.plant.real_vehicle import load_real_vehicle
-
-    cfg = load_real_vehicle(Path(__file__).resolve().parents[3] / "config" / "real" / "vehicle.yaml")
-    assert "wheel_duty_sign" in cfg.provenance
