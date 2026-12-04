@@ -181,6 +181,12 @@ class LinkEnded(Exception):
     """The link ended (its recovery claim lost, or a release timed out; P4b-1 1-4 / 1-5): nothing more is sent."""
 
 
+def _exit_code(link, code: int) -> int:
+    """A run whose link ended exits 1, whatever its result said (``execute`` turns the LinkEnded into an aborted
+    result; Codex round 3 P2-1)."""
+    return 1 if getattr(link, "ended", None) is not None and code == 0 else code
+
+
 @dataclass
 class Bench:
     """The link, the host core and the record. Every STATE is kept in memory first (a tap on the received bytes) and
@@ -2828,12 +2834,12 @@ def main(argv=None) -> int:
                     _mark_absent_result(out_, _absent_of(args))
                     _mark_diagnostic_cpr(out_, bench.host.products_seen or [bench.host.usb_product])
                     print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), **out_}))
-                return 0
+                return _exit_code(link, 0)
             if args.cmd == "clear-faults":
                 result = clear_faults(bench)
                 bench.emit({"t": "result", **result})
                 print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), **result}, default=str))
-                return 0 if result["result"] == "cleared" else 1
+                return _exit_code(link, 0 if result["result"] == "cleared" else 1)
             result = execute(args, bench)
         except DeviceBusy as busy:
             # one executor per MCU device (real safety wiring design 8.1): held at the first opening, nothing written
@@ -2859,7 +2865,7 @@ def main(argv=None) -> int:
         # record closes, so a pipe (tee) shows it at once (plan 5.1)
         print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), **result} if isinstance(result, dict) else result,
                          default=str), flush=True)
-    return 0
+        return _exit_code(link, 0)
 
 
 def _end_torn_line(path: str) -> None:

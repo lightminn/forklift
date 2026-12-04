@@ -458,3 +458,76 @@ def test_an_inner_link_writes_and_reads_nothing_once_discarded(pty, monkeypatch,
     host = Host([frame("DISARM", 9)])
     inner.pump_writes(host, 0)
     assert _drain(master) == b"" and host.log == [] and inner.read_available() == b""
+
+
+# --- Codex P4b-1 round 3 ---------------------------------------------------------------------------------------------
+
+def test_a_mapping_that_leaves_a_motion_frame_out_refuses_it(pty):
+    """P1: with a claim, a frame that arms or moves an axis is never written outside the guard -- a mapping that
+    returns None for it refuses it (guard_unmapped); a DISARM still goes out unguarded."""
+    master, slave = pty
+    own = FakeOwnership("ok")
+    host = Host([frame("DRIVE", 1), frame("DISARM", 2)])
+    tty_link(master, own, lambda f: ("teleop", {}) if f.kind == "ARM" else None).pump_writes(host, 0)
+    assert host.log == [("refused", "DRIVE", "recovery:guard_unmapped"), ("written", "DISARM")]
+    assert own.calls == [] and _drain(slave) == frame("DISARM", 2).data
+
+
+def test_the_bench_link_refuses_an_unmapped_motion_frame():
+    w = Writes()
+    host = Host([frame("COMMISSION")])
+    bench(FakeOwnership("ok"), lambda f: None, w).pump_writes(host, 0)
+    assert host.log == [("refused", "COMMISSION", "recovery:guard_unmapped")] and w.out == b""
+
+
+def test_a_release_that_cannot_be_confirmed_is_not_a_release():
+    """P2-4: the state lock not even openable (PermissionError) -- False like a timeout, never an exception."""
+    class Denied:
+        def release(self, timeout_s=1.0):
+            raise PermissionError(13, "state.lock")
+
+    assert rml.release_twice(Denied()) is False
+
+
+def test_a_port_setting_failure_whose_release_errors_is_terminal(pty, monkeypatch):
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    monkeypatch.setattr(rml, "_configure", lambda fd, baud, strict=False: (_ for _ in ()).throw(OSError("termios")))
+    real = FakeOwnership.release
+
+    def denied(self, timeout_s=1.0):
+        raise PermissionError(13, "state.lock")
+
+    monkeypatch.setattr(FakeOwnership, "release", denied)
+    events = link.service(NullHost(), 0)
+    monkeypatch.setattr(FakeOwnership, "release", real)
+    assert link.ended == "release_timeout" and link.abandoned
+    assert any(e.kind == "release_timeout" for e in events)
+
+
+def test_closing_an_inner_link_again_never_closes_a_reused_number():
+    """P2-5: the second close of a discarded link touches nothing (its number may be another file's now)."""
+    r0, w0 = os.pipe()
+    lk = rml.TtyLink(r0)
+    lk.close()
+    r1, w1 = os.pipe()  # the lowest free numbers: r1 is likely r0's
+    try:
+        lk.close()
+        os.fstat(r1)
+        os.fstat(w1)
+    finally:
+        os.close(w0)
+        os.close(r1)
+        os.close(w1)
+
+
+def test_an_abandoned_inner_link_keeps_its_fd_on_a_direct_close(pty, monkeypatch):
+    master, slave = pty
+    claims = Claims(release_timeouts=2)
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    link.service(NullHost(), 0)
+    inner = link.link
+    assert link.close("exit") is False
+    inner.close()
+    os.fstat(inner.fd)  # still open: a guard already passed may hold it

@@ -58,14 +58,19 @@ def motion_guard(actor: str):
 
 
 def release_twice(own, timeout_s: float = 1.0) -> bool:
-    """``Ownership.release`` with one retry on ``LockTimeout`` (P4b-1 1-5): True once released."""
+    """``Ownership.release`` with one retry (P4b-1 1-5): True once released. A timeout -- or a release that could not
+    even be tried, the state lock unopenable (Codex round 3 P2-4) -- is not a release: False, and the caller keeps the
+    fd and ends the link."""
     for _ in range(2):
         try:
             own.release(timeout_s)
             return True
-        except _rec.LockTimeout:
+        except (_rec.LockTimeout, OSError):
             continue
     return False
+
+
+_UNMAPPED = object()  # a motion frame a claimed link's mapping left out: refused, never written unguarded
 
 
 def open_raw(path: str, baud: int | None = None, *, before_config=None, strict: bool = False,
@@ -288,9 +293,12 @@ class TtyLink:
     def _guard_of(self, out: Outgoing):
         """(actor, kwargs) when ``out`` goes under the recovery record's guard, else None (no claim, or not a frame
         the tool's ``guard_args`` covers -- a DISARM never is)."""
-        if self.ownership is None or self.guard_args is None:
+        if self.ownership is None:
             return None
-        return self.guard_args(out)
+        args = None if self.guard_args is None else self.guard_args(out)
+        if args is None and getattr(out, "kind", None) in GUARDED_KINDS:
+            return _UNMAPPED  # Codex round 3 P1: with a claim every frame that arms or moves goes under the guard
+        return args
 
     def _under_guard(self, out: Outgoing, write) -> str:
         """``"ok"`` once ``write`` ran -- inside the claim's guard for a covered frame (the record's lock held over
@@ -299,6 +307,8 @@ class TtyLink:
         if args is None:
             write()
             return "ok"
+        if args is _UNMAPPED:
+            return "guard_unmapped"
         with self.ownership.send_guard(args[0], **args[1]) as g:
             if g.reason != "ok":
                 return str(g.reason)
@@ -339,6 +349,10 @@ class TtyLink:
             self._cur = None
 
     def close(self) -> None:
+        """Close the fd once. A link already discarded -- closed, or abandoned with its fd kept for a guard that may
+        still hold it -- closes nothing (its number may be another file's now; Codex round 3 P2-5)."""
+        if self.discarded:
+            return
         self.discarded = True
         try:
             os.close(self.fd)
@@ -419,6 +433,9 @@ class BenchTtyLink(TtyLink):
         args = self._guard_of(frame)
         if args is None:
             return bool(self.gate(frame, write))
+        if args is _UNMAPPED:
+            self._record_reason = "guard_unmapped"
+            return False
         with self.ownership.send_guard(args[0], **args[1]) as g:
             if g.reason != "ok":
                 self._record_reason = str(g.reason)

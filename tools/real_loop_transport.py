@@ -558,16 +558,11 @@ class ClaimReleaseTimeout(Exception):
 
 
 def _release_twice(own, timeout_s: float) -> bool:
-    """``Ownership.release`` with one retry on ``LockTimeout`` (P4b-1 1-5): True once released."""
-    from forklift_core.live.recovery_record import LockTimeout
+    """``Ownership.release`` with one retry (P4b-1 1-5): True once released; a timeout or a release that could not be
+    tried (an OS error on the state lock, Codex round 3 P2-4) is not one."""
+    import real_mcu_link as rml
 
-    for _ in range(2):
-        try:
-            own.release(timeout_s)
-            return True
-        except LockTimeout:
-            continue
-    return False
+    return rml.release_twice(own, timeout_s)
 
 
 def _nothing_read(fd: int, n: int) -> bytes:

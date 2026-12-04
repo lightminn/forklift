@@ -2487,6 +2487,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    """The console's exit: 1 whenever its device was not released or its link ended (P4b-1 1-5, Codex round 3 P2-1),
+    whatever the console itself returned -- a refusal at the first opening included."""
+    box: dict = {}
+    code = _main(argv, box)
+    return 1 if box.get("release_failed") else code
+
+
+def _main(argv, box: dict) -> int:
     args = build_parser().parse_args(argv)
     if args.host not in LOOPBACK and not args.console_lan:
         print("refused: a non-loopback --host needs --console-lan", file=sys.stderr)
@@ -2565,17 +2573,15 @@ def main(argv=None) -> int:
     finally:
         if server is not None:
             server.stop()
-        code = 0
         if isinstance(dev, ModelDevice):
             dev.close()
         elif dev is not None:
             if dev.link is not None and not dev.close("exit"):  # the one release path (P4b-1 1-5)
                 print(json.dumps({"t": "release_timeout", "device": args.device}), file=sys.stderr, flush=True)
-                code = 1
             if getattr(dev, "ended", None) is not None:
                 print(json.dumps({"t": "link_ended", "why": dev.ended}), file=sys.stderr, flush=True)
-                code = 1
-    return code
+                box["release_failed"] = True  # main() exits 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -450,15 +450,19 @@ class Bridge:
         one release path (P4b-1 1-5). False: the recovery claim's release timed out (the run ends with a failure)."""
         if self._gc_cb in gc.callbacks:
             gc.callbacks.remove(self._gc_cb)
-        if getattr(self.dev, "ever_connected", True) is not False:
-            # (never opened, or refused at its first opening: nothing to disarm, and no opening now -- 8.1)
-            self.host.request_disarm(now_ns)
-            for _ in range(5):
-                now_ns = time.monotonic_ns()
-                self.dev.receive(self.host, now_ns)
-                self.dev.transmit(self.host, now_ns)
-                time.sleep(CYCLE_S)
-        return self.dev.close("exit")
+        release = getattr(self.dev, "close", None)  # a test device without a release path: nothing to release
+        try:
+            if getattr(self.dev, "ever_connected", True) is not False:
+                # (never opened, or refused at its first opening: nothing to disarm, and no opening now -- 8.1)
+                self.host.request_disarm(now_ns)
+                for _ in range(5):
+                    now_ns = time.monotonic_ns()
+                    self.dev.receive(self.host, now_ns)
+                    self.dev.transmit(self.host, now_ns)
+                    time.sleep(CYCLE_S)
+        finally:
+            released = True if release is None else release("exit")  # even when the DISARM cycles failed (r3 P2-2)
+        return released
 
 
 RECORD_SCHEMA = "teleop_bridge_record/1"
@@ -513,7 +517,7 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
             break
         if now - slot > OVERRUN_TOLERANCE_NS:
             bridge.overruns += 1
-        if getattr(bridge.dev, "ended", None) is not None:
+        if getattr(getattr(bridge, "dev", None), "ended", None) is not None:
             break  # the link ended (its recovery claim lost, or a release timed out): nothing more can be sent
         starts.append(now)
         bridge.cycle(now)
@@ -792,8 +796,10 @@ def main(argv=None) -> int:
             # (Codex executor-lock impl rounds 3-4)
             if bridge._gc_cb in gc.callbacks:
                 gc.callbacks.remove(bridge._gc_cb)
-            if getattr(bridge.dev, "link", None) is not None:
+            if getattr(bridge.dev, "link", None) is not None and hasattr(bridge.dev, "close"):
                 released = bridge.dev.close("exit")  # the one release path (P4b-1 1-5)
+        if bridge is not None and getattr(bridge.dev, "abandoned", False):
+            released = False  # a release that timed out, the first opening's included (round 3 P3)
         if bridge is not None and getattr(bridge.dev, "ended", None) is not None:
             out["link_ended"] = bridge.dev.ended
             code = code or 1
@@ -802,6 +808,8 @@ def main(argv=None) -> int:
             if record is not None:
                 record.put_row({"t": "release_timeout", "host_ns": time.monotonic_ns()})
             code = code or 1
+        if record is not None and out.get("link_ended") is not None:
+            record.put_row({"t": "link_ended", "why": out["link_ended"], "host_ns": time.monotonic_ns()})
         if started:
             server.stop()
         if survey is not None:

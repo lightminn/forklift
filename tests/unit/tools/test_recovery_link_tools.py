@@ -91,3 +91,66 @@ def test_bring_up_stops_when_the_link_ended():
     b.host, b.poll, b.emit = None, None, lambda row: None
     with pytest.raises(bringup.LinkEnded):
         b.cycle()
+
+
+# --- Codex P4b-1 round 3 ---------------------------------------------------------------------------------------------
+
+def test_the_bridge_releases_even_when_its_disarm_cycles_fail():
+    """P2-2: an error in the closing DISARM's cycles still releases the device (and the error goes on)."""
+    import teleop_bridge
+
+    dev = Dev(ever_connected=True)
+
+    def broken(host, now):
+        raise OSError("gone")
+
+    dev.receive = broken
+    bridge = teleop_bridge.Bridge.__new__(teleop_bridge.Bridge)
+    bridge.dev, bridge._gc_cb = dev, None
+    bridge.host = SimpleNamespace(request_disarm=lambda now: None)
+    with pytest.raises(OSError):
+        bridge.close(1)
+    assert dev.closed == ["exit"]
+
+
+def test_the_bridge_close_on_a_device_without_a_release_path_is_as_before():
+    """P2-3: a test device (no close) -- nothing to release."""
+    import teleop_bridge
+
+    bridge = teleop_bridge.Bridge.__new__(teleop_bridge.Bridge)
+    bridge.dev, bridge._gc_cb = SimpleNamespace(ever_connected=False), None
+    assert bridge.close(1) is True
+
+
+def test_the_bridge_loop_runs_a_bridge_without_a_device():
+    """P2-3: the scheduling tests' bridge has no ``dev``."""
+    import teleop_bridge
+
+    cycles = []
+    bridge = SimpleNamespace(overruns=0, cycle=cycles.append)
+    t = iter(range(0, 100_000_000, 20_000_000))
+    teleop_bridge.run(bridge, duration_s=0.05, clock=lambda: next(t), sleep=lambda s: None)
+    assert cycles
+
+
+def test_the_bench_console_exits_1_when_its_device_was_not_released(monkeypatch):
+    """P2-1: whatever the console returned (a refusal 2 at the first opening included)."""
+    import bench_console
+
+    def body(argv, box):
+        box["release_failed"] = True
+        return 2
+
+    monkeypatch.setattr(bench_console, "_main", body)
+    assert bench_console.main([]) == 1
+    monkeypatch.setattr(bench_console, "_main", lambda argv, box: 0)
+    assert bench_console.main([]) == 0
+
+
+def test_bring_up_exits_1_when_its_link_ended():
+    """P2-1: execute() turns an ended link into an aborted result -- the exit still says the link ended."""
+    import bringup
+
+    assert bringup._exit_code(SimpleNamespace(ended="recovery_owner_lost"), 0) == 1
+    assert bringup._exit_code(SimpleNamespace(ended=None), 0) == 0
+    assert bringup._exit_code(SimpleNamespace(ended=None), 1) == 1
