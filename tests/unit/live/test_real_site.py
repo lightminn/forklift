@@ -65,7 +65,7 @@ def make_site(tmp_path, *, report_over=None, row_over=None, rows=None):
               "map_id": map_id, "encoder_model": REAL_ENCODER_MODEL, "start_pose": start_base,
               "config_sha256": {"lidar": sha(REPO / "config/real/lidar.yaml"), "chassis": sha(urdf)},
               "vehicle_calibration_id": load_real_vehicle(vehicle).calibration_id, "raw": [],
-              "site_check": {"points": 5}}
+              "site_check": {"points": 3}, "zone": list(d["bounds"])}
     report.update(report_over or {})
     rpath = folder / "site_survey_report.json"
     rpath.write_text(json.dumps(report))
@@ -148,6 +148,9 @@ def test_the_row_points_only_inside_the_bundle_root_at_the_report_it_hashed(tmp_
     ({"site_record_sha256": "0" * 64}, ["site_record"]),
     ({"map_id": "f" * 64}, ["map_id"]),
     ({"start_pose": "here"}, ["start_pose"]),
+    # real survey plan 2.6 (Codex plan round 9): S10-A bounds wider than the surveyed zone, or no zone at all
+    ({"zone": [-1.0, 9.0, -3.0, 3.0]}, ["bounds_mismatch"]),
+    ({"zone": None}, ["bounds_mismatch"]),
 ])
 def test_a_report_that_does_not_bind_this_run_is_refused(tmp_path, over, why):
     """Plan 5 (C6): another lidar hash, an encoder model, a start 0.11 m off -- each its own reason."""

@@ -1,0 +1,38 @@
+# The chassis's bundled black toy pallet, measured by the team (tools/bundled_pallet_model.py reads this).
+# Units as the team measures them: cm (one decimal) and kg. Every item is {value, source}; a null value is not yet
+# measured, and the tool then uses the labelled estimate (docs/plans/2026-10-27-bottomless-and-bundled-pallets.md 5.1)
+# and says so in its output. A measured value needs a source (who, when, how). The numbers in comments are the
+# 2026-11-18 measurement list's items (sent to the user that day).
+face_42:                          # the 42 cm face (default entry face)
+  leg_width_top_cm: {value: 4.5, source: "measured 2026-10-16 tape"}
+  leg_width_bottom_cm: {value: 4.0, source: "measured 2026-10-16 tape"}
+  leg_width_mid_cm: {value: null, source: null}     # item 6: once more at mid height (depth image reads ~6)
+  leg_spacing_cm: {value: 19.0, source: "measured 2026-10-16 tape"}   # leg centre to leg centre
+  leg_setback_cm: {value: null, source: null}       # item 1: [A centre, left, right, B centre, left, right] leg front
+                                                    # behind deck edge, left/right facing that face (A alone: 3)
+face_30:
+  leg_width_top_cm: {value: 3.5, source: "measured 2026-10-16 tape"}
+  leg_width_bottom_cm: {value: 3.0, source: "measured 2026-10-16 tape"}
+  leg_width_mid_cm: {value: null, source: null}
+  leg_spacing_cm: {value: 12.0, source: "measured 2026-10-16 tape"}
+  leg_setback_cm: {value: null, source: null}       # item 1: [centre] or [centre, left end, right end]
+entry_height_cm: {value: null, source: null}        # item 2: floor to deck underside, middle of a 42-face opening
+overall_height_cm: {value: null, source: null}      # item 3: floor to deck top
+deck_thickness_cm: {value: null, source: null}      # item 4: at the front edge
+deck_outline_cm: {value: null, source: null}        # item 5: [42-face width, 30-face width]
+skirt: {value: null, source: null}                  # item 7: {present: bool, height_cm: float|null, corner_round: str}
+mass_kg: {value: null, source: null}                # item 8
+photos: {value: null, source: null}                 # item 9: [42 face front, 30 face front, top with a ruler]
+side_faces: {value: null, source: null}             # item 10 (lead, 2026-12-03): each of the four faces open|closed,
+                                                    # {face_42_a, face_42_b, face_30_a, face_30_b} (_a / _b the two of
+                                                    # a size, opposite each other) -- closed = no gap between the legs
+                                                    # along the face (a skirt or a continuous side); a photo of each
+pocket_sections: {value: null, source: null}        # item 11 (Codex plan round 11): caliper sections of the two pockets
+                                                    # of each entry face along the depth, {face_42: [...], face_30:
+                                                    # [...]} (a face null if not measured); a section is {depth_cm (from
+                                                    # the face), left_cm: [low, high], right_cm: [low, high] (lateral
+                                                    # bounds from the face's centre line, + left), ceiling_cm (optional:
+                                                    # deck underside or rib above the pocket there; needed on every
+                                                    # section past the face)}; from the face to the far end, at most
+                                                    # 10 cm apart and at each leg row, more where the pocket narrows
+                                                    # (straight lines are assumed between sections)

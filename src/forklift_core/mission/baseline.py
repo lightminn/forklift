@@ -60,6 +60,10 @@ MISSION_KEYS = {
         "exit_prefix_exempt",  # the exit-prefix latches' records (plan 2026-10-28-exit-prefix-extract-rules D5)
         "operator_checks",  # the real truck's operator confirmations (sim-to-real 4d-2b-1)
         "s10_end",  # S10 case A's end at the carry height (design 2026-11-19-known-pallet-start 3)
+        # docs/plans/2026-12-03-lift-height-surfaces.md: the raised stages' latches and records (the stand windows
+        # are rebuilt from these: a missing entry starts a new window)
+        "raise_pick", "lift_surface", "raised_end", "raised_settle", "raised_pause", "withdraw_permit",
+        "insert_clearance",
     ),
     "obstacle": (
         "pickup_estimate", "pallet_rel", "delivered_pending", "withdraw_line",
