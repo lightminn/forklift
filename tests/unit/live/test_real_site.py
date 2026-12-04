@@ -74,7 +74,7 @@ def make_site(tmp_path, *, report_over=None, row_over=None, rows=None):
     row = {"name": "hall", "site": "test hall", "site_record_sha256": sha(record),
            "survey_report": {"path": "site_bundle/site_survey_report.json", "sha256": sha(rpath)},
            "encoder_model": REAL_ENCODER_MODEL, "folder": folder.name, "map_id": map_id, "start_pose": start_base,
-           "start_relocalizable": False, "start_reloc_evidence": None}
+           "start_relocalizable": False, "start_reloc_evidence": None, "s10a_sha256": sha(s10a)}
     row.update(row_over or {})
     registry = tmp_path / "registry.yaml"
     registry.write_text(yaml.safe_dump({"bundles": rows if rows is not None else [row]}))
@@ -193,6 +193,21 @@ def test_c6_needs_l4_and_erase_passed_on_this_map(tmp_path, over, why):
     """Real survey plan 2.7-5: the operating C6 runs add-site's verdict check (an older ok report is refused)."""
     paths, _ = make_site(tmp_path, report_over=over)
     assert refused(paths) == [f"precondition:site_bundle:{w}" for w in why]
+
+
+def test_c6_runs_the_s10a_the_row_was_registered_with(tmp_path):
+    """Real survey plan 2.7-2 (Codex C3 round 3 P2): the registration binds the S10-A bytes it checked into the row
+    (``s10a_sha256``); C6 compares the bytes this run parsed -- an S10-A edited after registration, or a row without
+    the hash (never written by the registration tool), is refused."""
+    paths, p = make_site(tmp_path)
+    d = yaml.safe_load(paths.s10a.read_text())
+    d["max_speed_mps"] = 0.1  # a change the other checks do not see
+    paths.s10a.write_text(yaml.safe_dump(d))
+    assert refused(paths) == ["precondition:site_bundle:s10a_mismatch"]
+    paths, p = make_site(tmp_path / "b")
+    row = {k: v for k, v in p["row"].items() if k != "s10a_sha256"}
+    paths.registry.write_text(yaml.safe_dump({"bundles": [row]}))
+    assert refused(paths) == ["precondition:site_bundle:s10a_mismatch"]
 
 
 def test_a_report_not_accepted_is_refused(tmp_path):
@@ -349,6 +364,7 @@ def test_a_rotated_grid_origin_is_a_structured_refusal(tmp_path):
     rpath = folder / "site_survey_report.json"
     rpath.write_text(json.dumps(p["report"]))
     p["row"]["survey_report"]["sha256"] = sha(rpath)
+    p["row"]["s10a_sha256"] = sha(paths.s10a)
     paths.registry.write_text(yaml.safe_dump({"bundles": [p["row"]]}))
     [why] = refused(paths)
     assert why.startswith("precondition:site_bundle:bundle_grid:")
@@ -378,7 +394,11 @@ def test_the_operating_files_are_parsed_from_the_bytes_hashed(tmp_path, monkeypa
     monkeypatch.setattr(rr, "_sha", file_sha)
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
     reasons = refused(paths)
-    assert seen["n"] >= 1 and f"files_changed_while_preparing:{name}" in reasons, reasons
+    # the S10-A parsed (B) is not the one the row was registered with (A): C6 refuses it before the end comparison
+    # (plan 2.7-2) -- either refusal keeps B out of the prep
+    want = {f"files_changed_while_preparing:{name}"} | ({"precondition:site_bundle:s10a_mismatch"} if name == "s10a"
+                                                        else set())
+    assert seen["n"] >= 1 and want & set(reasons), reasons
 
 
 def test_a_budget_that_could_never_end_an_overdue_is_refused(tmp_path):

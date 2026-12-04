@@ -5,6 +5,7 @@ import { drawCamera } from "./camera.js";
 import { createFrameTracker } from "./frames.js";
 import { chooseClientId, createTeleopGate, shouldReclaim } from "./gate.js";
 import { createInputs, hiddenEdge, padSnapshot } from "./inputs.js";
+import { bindHold } from "./hold.js";
 import { drawMap, palletAt } from "./map.js";
 import { createMapView, panBy, zoomAt, zoomPercent } from "./mapview.js";
 import { decodeScan, parseFrame } from "./media.js";
@@ -468,29 +469,33 @@ $("nostop").onclick = () => {
 const inputs = createInputs({
   onRelease(reason) {
     send({ t: "input_state", visible: reason !== "hidden", focused: reason !== "blur", gamepad_lost: reason === "gamepad_lost" });
-    if (m.session.armed) {
-      askDisarm();
-      log(`조종 준비 해제 요청 · ${reason}`, "warn");
-    }
+    // armed now or by an arm answered later: zeros and a disarm until it lands (Codex no-deadman r3/r4 P2)
+    m.teleop.mustDisarm = true;
+    if (m.session.armed && m.session.hasLease) pageDisarm(reason); // an observer tab cannot disarm (no_lease)
   },
 });
+
+// The page's own disarm (a release, hidden or unfocused, an arm that landed after a release): one request in
+// flight; a refused or lost one is asked again a second after its answer, for as long as the arm stands.
+const PAGE_DISARM_RETRY_MS = 1000;
+const pageDisarmState = { pending: false, answeredAt: -Infinity, logged: false };
+function pageDisarm(why) {
+  const st = pageDisarmState;
+  if (st.pending || performance.now() - st.answeredAt < PAGE_DISARM_RETRY_MS) return;
+  st.pending = true;
+  if (!st.logged) log(`조종 준비 해제 요청 · ${why}`, "warn");
+  st.logged = true;
+  askDisarm().finally(() => {
+    st.pending = false;
+    st.answeredAt = performance.now();
+  });
+}
 
 function report(r) {
   if (r && r.t === "reject") log(`거부 · ${rejectText(r.reason, r.detail)}`, "warn");
   return r;
 }
 
-function bindHold(el, onDown, onUp) {
-  el.addEventListener("pointerdown", (e) => {
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") return;
-    el.setPointerCapture(e.pointerId);
-    onDown(e);
-    e.preventDefault();
-  });
-  for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) el.addEventListener(t, onUp);
-  el.addEventListener("contextmenu", (e) => e.preventDefault());
-}
-bindHold($("deadman"), () => inputs.setTouch({ deadman: true }), () => inputs.setTouch({ deadman: false }));
 const joy = $("joy");
 const knob = $("knob");
 function joyMove(e) {
@@ -506,17 +511,19 @@ function joyMove(e) {
   inputs.setTouch({ x: dx, y: -dy });
   knob.style.transform = `translate(${dx * r}px, ${dy * r}px)`;
 }
-bindHold(joy, joyMove, () => {
+const joyOwner = bindHold(joy, joyMove, () => {
   inputs.setTouch({ x: 0, y: 0 });
   knob.style.transform = "";
 });
 joy.addEventListener("pointermove", (e) => {
-  if (joy.hasPointerCapture(e.pointerId)) joyMove(e);
+  if (e.pointerId === joyOwner() && joy.hasPointerCapture(e.pointerId)) joyMove(e);
 });
 bindHold($("lift-up"), () => inputs.setTouch({ lift: 1 }), () => inputs.setTouch({ lift: 0 }));
 bindHold($("lift-dn"), () => inputs.setTouch({ lift: -1 }), () => inputs.setTouch({ lift: 0 }));
 
-const KEYMAP = { " ": "deadman", w: "w", a: "a", s: "s", d: "d", r: "r", f: "f" };
+// By physical key (KeyboardEvent.code): a Korean IME or AltGr changes ``key`` between keydown and keyup, which
+// left a key down (Codex no-deadman review r2 P2). No deadman key (2026-12-04): letting go is zero.
+const KEYMAP = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d", KeyR: "r", KeyF: "f" };
 const typing = (e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
 addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -524,18 +531,12 @@ addEventListener("keydown", (e) => {
     return;
   }
   if (typing(e)) return;
-  const k = KEYMAP[e.key.toLowerCase()];
-  if (k) {
-    inputs.setKeys({ [k]: true });
-    if (k === "deadman") e.preventDefault();
-  }
+  const k = KEYMAP[e.code];
+  if (k) inputs.setKeys({ [k]: true }, { repeat: e.repeat });
 });
 addEventListener("keyup", (e) => {
-  const k = KEYMAP[e.key.toLowerCase()];
-  if (k) {
-    inputs.setKeys({ [k]: false });
-    if (k === "deadman") e.preventDefault();
-  }
+  const k = KEYMAP[e.code];
+  if (k) inputs.setKeys({ [k]: false });
 });
 document.addEventListener("visibilitychange", () => inputs.visibility(document.hidden));
 addEventListener("gamepaddisconnected", (e) => inputs.padDisconnected(e.gamepad.index));
@@ -554,7 +555,7 @@ function readPad() {
   const raw = same ?? pads.find((g) => g && g.connected);
   m.padIndex = raw ? raw.index : null;
   const snap = padSnapshot(raw ?? null);
-  $("gp").textContent = raw ? (snap ? `${snap.id.slice(0, 28)} · RB 누르고 있기` : "표준 매핑이 아닌 게임패드 · 사용 안 함") : "버튼을 한 번 누르세요";
+  $("gp").textContent = raw ? (snap ? `${snap.id.slice(0, 28)} · R2 전진 · L2 후진 · 왼쪽 스틱 조향` : "표준 매핑이 아닌 게임패드 · 사용 안 함") : "버튼을 한 번 누르세요";
   if (snap?.buttons.stop && !m.padStopHeld) pressStop("gamepad");
   m.padStopHeld = Boolean(snap?.buttons.stop);
   return snap;
@@ -731,7 +732,11 @@ $("t-exit").onclick = () => {
   noteDisarmAsked();
   req("mode_request", { to: "PAUSED" });
 };
-$("t-arm").onclick = () => (m.session.armed ? askDisarm() : req("arm"));
+$("t-arm").onclick = () => {
+  if (m.session.armed) return askDisarm();
+  m.teleop.mustDisarm = false; // only a release after this press undoes the arm
+  return req("arm");
+};
 $("m-direct").onclick = () => m.teleop.gate.setMode("direct");
 $("m-video").onclick = () => {
   m.teleop.gate.setMode("video");
@@ -992,33 +997,39 @@ $("dest").addEventListener("change", () => {
 // The teleop controls and their feedback must be on screen to drive: a tab switch, a view
 // or a width change that hides them releases every input (C1 rule), whatever caused it.
 let teleShown = null; // unknown until the first frame: opening on another tab hides nothing
-let hiddenDisarmSent = false;
 function checkTeleVisible() {
   const shown = $("pane-tele").getClientRects().length > 0;
   if (hiddenEdge(teleShown, shown)) inputs.controlsHidden();
   teleShown = shown;
-  // an arm answered after the controls were hidden (a late ack) is asked back at once
-  if (!shown && m.session.armed && !hiddenDisarmSent) {
-    hiddenDisarmSent = true;
-    askDisarm();
-    log("조종 준비 해제 요청 · 조종판이 화면에 없음", "warn");
+  const live = document.visibilityState === "visible" && document.hasFocus();
+  inputs.setPage(live);
+  // armed while the controls are hidden or the page is not live, or an arm that landed after a release (a late
+  // ack): asked back, and again while it stands (a refused disarm, Codex no-deadman review r2-r4 P2)
+  if (m.session.armed && (!shown || !live)) m.teleop.mustDisarm = true;
+  if (m.session.armed && m.session.hasLease && m.teleop.mustDisarm) {
+    pageDisarm(!shown ? "조종판이 화면에 없음" : !live ? "창이 가려졌거나 포커스를 잃음" : "무장 응답 전에 입력이 풀림");
   }
-  if (!m.session.armed) hiddenDisarmSent = false;
+  if (!m.session.armed) pageDisarmState.logged = false;
 }
+// also off the frame loop: a hidden tab runs no frames, but its timers still run (throttled to about 1 Hz),
+// so an arm answered while it is hidden is asked back then, not when the page comes back
+setInterval(checkTeleVisible, 250);
 
 function frame(now) {
   checkTeleVisible();
   const st = m.session.state;
   const snap = readPad();
   inputs.setPad(snap);
-  const r = inputs.read();
+  const read = inputs.read();
+  // a disarm this page is asking for (a release, hidden, unfocused, an arm after a release): zeros until it lands
+  const r = m.teleop.mustDisarm ? { ...read, active: false, speedRatio: 0, curvatureRatio: 0, liftDir: 0 } : read;
   m.teleop.lastRead = r;
   const allowed = m.teleop.gate.canSend() && m.session.hasLease && teleShown; // hidden controls never drive
   if (!m.session.armed) sendGap.reset(); // a gap across a disarm says nothing of this page's pace
   if (st && st.mode === "TELEOP" && m.session.armed && allowed && now - m.teleop.lastSentAt >= TELEOP_MIN_INTERVAL_MS) {
     const cmd = m.session.teleopCommand({
       mode: m.teleop.gate.mode,
-      deadman: r.deadman,
+      deadman: r.active, // the contract field: the operator's input is live (no deadman button since 2026-12-04)
       speedRatio: r.speedRatio,
       curvatureRatio: r.curvatureRatio,
       liftDir: r.liftDir,

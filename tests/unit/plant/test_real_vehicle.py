@@ -266,6 +266,27 @@ def test_calibration_id_follows_the_resolved_values(cfg):
     assert real_vehicle_from_mapping(other, CHASSIS).calibration_id == cfg.calibration_id  # values only
 
 
+def test_the_lift_section_enters_the_calibration_id(cfg):
+    """Lift multi-turn plan 2.7: an absent or null section is the provisional one; the whole section, its measured
+    marks included, is hashed."""
+    from forklift_core.plant.real_lift import provisional_section
+
+    assert real_vehicle_from_mapping(mapping(lift=None), CHASSIS).calibration_id == cfg.calibration_id
+    explicit = real_vehicle_from_mapping(mapping(lift=provisional_section()), CHASSIS)
+    assert explicit.calibration_id == cfg.calibration_id and explicit.lift.section == cfg.lift.section
+    sec = provisional_section()
+    sec["max_duty_e4"]["value"] = 1500
+    assert real_vehicle_from_mapping(mapping(lift=sec), CHASSIS).calibration_id != cfg.calibration_id
+    sec = provisional_section()
+    sec["turns_per_m"]["provenance"]["measured"] = True
+    assert real_vehicle_from_mapping(mapping(lift=sec), CHASSIS).calibration_id != cfg.calibration_id
+    sec = provisional_section()
+    sec["calibration_id"] = "lift-2026-12-10"
+    assert real_vehicle_from_mapping(mapping(lift=sec), CHASSIS).calibration_id != cfg.calibration_id
+    with pytest.raises(ValueError):
+        real_vehicle_from_mapping(mapping(lift={"turns_per_m": 4.0}), CHASSIS)
+
+
 @pytest.mark.parametrize("table", [False, True])
 def test_map_ends_survive_the_float32_wire(cfg, table):
     """The MCU reports q as an f32: a STATE at the map's end must not read as invalid (Codex K6 round 2)."""

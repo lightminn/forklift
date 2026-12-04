@@ -5,6 +5,9 @@
 import { answerKey, answerStillOpen, bypassButtons, checksKey, confirmRegion, confirmWaitText, manualOnlyNotice, palletConfirmTexts,
   panelShown, poseOf, preconditionRows, regionText, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, statusIsMine,
   statusSig, submitClosedWhy, submitRevision, toggleShown } from "./realpanel.js";
+import { candidateRegisterFields, candidateRows, isRecognitionRegistered, observeOnlyNotice, observeText,
+  recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWhy, submitFields }
+  from "./realrecognition.js";
 
 const $ = (id) => document.getElementById(id);
 const TOGGLE_WAIT_MS = 2000; // a toggle not seen in real_status by then: told it did not apply
@@ -123,6 +126,8 @@ export function bindRealPanel(m, rejectText, clientId) {
         const now = poseOf($("rp-x").value, $("rp-y").value, $("rp-yaw").value);
         if ($("rp-pallet").value !== pallet || !now || now.some((v, i) => Math.abs(v - pose[i]) > 1e-9)) {
           say("등록했습니다 · 그 사이 입력을 바꿨으니 지금 입력으로 다시 등록하세요"); // (r8 P3)
+        } else if (recognitionOf(m.session.realStatus)) {
+          say("등록했습니다 · 직접 입력한 자세로 바꿨으니 이 팔레트의 인식 등록·확인은 무효입니다"); // (plan 5.2)
         }
         m.session.request("targets_request", {}); // the list with the registered pose
       }
@@ -135,18 +140,26 @@ export function bindRealPanel(m, rejectText, clientId) {
     if (wait) return say(wait); // the registration kept when only the moment is not right (round 4 P3)
     const fields = startFields(panel.registered, st, m.session.targets);
     if (fields === null) return say("팔레트를 (다시) 등록한 뒤 확인하세요");
-    const texts = palletConfirmTexts(st);
+    const texts = palletConfirmTexts(st, panel.registered);
     if (texts !== null) {
       // U3c (plan 2.6): the six lines ticked for exactly the registration, lease and region on screen now
       // (Codex round 1 P1-1), and the inputs still name the registration
       const reg = panel.registered;
+      const recog = isRecognitionRegistered(reg);
+      if (recog && (reg.pose === null || !recognitionCurrent(reg, st))) {
+        return say(reg.pose === null ? "등록 자세를 받는 중입니다" : "인식 등록이 바뀌었습니다 · 다시 등록하세요");
+      }
+      if (recog && registrationWhy(st) !== null) {
+        return say(`인식 등록이 무효입니다 · ${rejectText(registrationWhy(st))}`); // (Codex 10b-1 round 1 P2-3)
+      }
       if (!confirmRegion(reg, st, m.session.targets)) return say("확인할 영역이 아직 오지 않았습니다 · 잠시 뒤 다시 보세요");
       const box = $("rp-checks");
       const boxes = [...box.querySelectorAll("input[type=checkbox]")];
       if (box.dataset.key !== checksKey(st, gens(), reg, texts) || boxes.length !== texts.length
         || boxes.some((b) => !b.checked)) return say("여섯 항목을 모두 눈으로 확인하고 표시하세요");
       const pose = poseOf($("rp-x").value, $("rp-y").value, $("rp-yaw").value);
-      if ($("rp-pallet").value !== reg.pallet || !pose || pose.some((v, i) => Math.abs(v - reg.pose[i]) > 1e-9)) {
+      if (!recog && ($("rp-pallet").value !== reg.pallet || !pose
+        || pose.some((v, i) => Math.abs(v - reg.pose[i]) > 1e-9))) {
         return say("등록한 뒤 팔레트나 자세를 바꿨습니다 · 다시 등록하세요");
       }
       for (const b of boxes) b.checked = false; // consumed by this one send (Codex round 1 P2-2)
@@ -165,18 +178,47 @@ export function bindRealPanel(m, rejectText, clientId) {
     if (rev === null) return say("팔레트를 (다시) 등록하세요");
     // the inputs still name what was registered (r7 P2-1: an edited pose after the registration is not sent under it)
     const reg = panel.registered;
+    const recog = isRecognitionRegistered(reg);
     const pose = poseOf($("rp-x").value, $("rp-y").value, $("rp-yaw").value);
-    if ($("rp-pallet").value !== reg.pallet || !pose || pose.some((v, i) => Math.abs(v - reg.pose[i]) > 1e-9)) {
+    if (recog) {
+      // plan 5.2: the vehicle's current recognition registration, its pose received
+      if (reg.pose === null) return say("등록 자세를 받는 중입니다");
+      if (!recognitionCurrent(reg, m.session.realStatus)) return say("인식 등록이 바뀌었습니다 · 다시 등록하세요");
+      const invalid = registrationWhy(m.session.realStatus);
+      if (invalid !== null) return say(`인식 등록이 무효입니다 · ${rejectText(invalid)}`);
+    } else if ($("rp-pallet").value !== reg.pallet || !pose || pose.some((v, i) => Math.abs(v - reg.pose[i]) > 1e-9)) {
       return say("등록한 뒤 팔레트나 자세를 바꿨습니다 · 다시 등록하세요");
     }
-    send("mission_submit", { pallet_id: $("rp-pallet").value, destination_id: $("rp-dest").value,
-      targets_revision: rev }, "작업 지시를 보냈습니다").then((r) => {
+    send("mission_submit", submitFields(reg, recog ? reg.pallet : $("rp-pallet").value, $("rp-dest").value, rev),
+      "작업 지시를 보냈습니다").then((r) => {
       if (r && r.t === "reject" && r.reason === "stale_targets") {
         panel.registered = null; // register again with the new list (r1 P2-4)
         m.session.request("targets_request", {});
       }
     });
   }, "rp-submit");
+  // 10b-1 (plan 5.1-5.2): observe, and register a candidate by its id (no pose); the pose comes with the targets
+  $("rp-observe").onclick = guard(() => {
+    const pallet = $("rp-pallet").value;
+    if (!pallet) return say("팔레트를 고르세요");
+    send("recognize", { stage: $("rp-rec-stage").value, pallet_id: pallet }, "관측을 시작했습니다");
+  }, "rp-observe");
+  $("rp-rec-cands").addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-candidate]");
+    if (!btn) return;
+    guard(() => {
+      const d = { epoch: gens().session_epoch };
+      const pallet = btn.dataset.pallet;
+      send("pallet_register", candidateRegisterFields(pallet, btn.dataset.candidate), "인식 후보를 등록했습니다 · 등록 자세를 받는 중")
+        .then((r) => {
+          const reg = recognitionRegistered(r, d.epoch, pallet);
+          if (reg) {
+            panel.registered = reg;
+            m.session.request("targets_request", {}); // the pallet's registered pose (plan 5.2)
+          }
+        });
+    }, btn.id)(ev);
+  });
   // the operator answer: the key of the request on screen when the press began (r1 P2-1)
   // a press record per button and per input (pointer id, or the keyboard) -- a click uses only its own input's
   // record (r3 P2-2, r4 P2-2: a second pointer, on either button, does not change the first one's)
@@ -185,7 +227,7 @@ export function bindRealPanel(m, rejectText, clientId) {
   for (const id of ["rp-confirm", "rp-reject"]) {
     $(id).onpointerdown = (ev) => press(id, inputOf(ev));
     $(id).onkeydown = (ev) => {
-      if (ev.key !== "Enter") return; // Space is the teleop deadman key (r2 P3): Enter only
+      if (ev.key !== "Enter") return; // Enter only: Space would also click a focused button (r2 P3)
       if (ev.repeat) { ev.preventDefault(); return; } // a held key does not take a newer request (r2 P2-1)
       press(id, "kbd");
     };
@@ -273,6 +315,17 @@ export function renderRealPanel(m, clientId) {
   panel.mine = mine;
   panel.drawn = { epoch: gens.session_epoch, lease: gens.lease_id, sig: statusSig(st) };
   if (panel.registered && panel.registered.session_epoch !== gens.session_epoch) panel.registered = null;
+  if (isRecognitionRegistered(panel.registered) && panel.registered.pose === null) {
+    // plan 5.2: the registered pose from the targets of that revision; a newer list first: register again
+    const p = registeredPose(panel.registered, m.session.targets);
+    if (p === "changed") {
+      panel.registered = null;
+      panel.note = "등록이 바뀌었습니다 · 다시 등록하세요";
+      $("rp-msg").textContent = panel.note;
+    } else if (Array.isArray(p)) {
+      panel.registered.pose = p;
+    }
+  }
   // the target list once per session when none came with the welcome (r1 P2-5)
   if (!m.session.targets && panel.targetsAsked !== gens.session_epoch && gens.session_epoch !== null) {
     const epoch = gens.session_epoch;
@@ -335,7 +388,38 @@ export function renderRealPanel(m, clientId) {
   pre.hidden = rows.length === 0;
   // U3c (plan 2.6): the region the confirmation would bind, then the six lines -- only for this console's current
   // registration, unticked again whenever the session, lease, registration, generation or lines change
-  const texts = palletConfirmTexts(st);
+  // 10b-1 (plan 5.1): the recognition group -- hidden when the run has recognition off
+  const rec = recognitionOf(st);
+  $("rp-rec").hidden = rec === null;
+  if (rec !== null) {
+    const notice = observeOnlyNotice(st);
+    $("rp-rec-notice").hidden = notice === "";
+    $("rp-rec-notice").textContent = notice;
+    $("rp-rec-observe").textContent = observeText(st);
+    $("rp-observe").disabled = why !== null;
+    const crows = candidateRows(st, panel.rejectText ?? ((r) => r));
+    const csig = JSON.stringify([crows, why, mine]);
+    const cands = $("rp-rec-cands");
+    if (cands.dataset.sig !== csig) {
+      cands.replaceChildren(...crows.map((c) => {
+        const row = document.createElement("div");
+        row.className = `rp-cand${c.registrable ? "" : " off"}`; // a candidate that cannot be registered: grey
+        row.textContent = `${c.id} · ${c.stage} · ${c.where} · ${c.votes}표 · 남은 ${c.expires}${c.why ? ` · ${c.why}` : ""} `;
+        const b = document.createElement("button");
+        b.className = "btn";
+        b.type = "button";
+        b.id = `rp-rec-reg-${c.id}`;
+        b.dataset.candidate = c.id;
+        b.dataset.pallet = c.pallet;
+        b.textContent = "등록";
+        b.disabled = !c.registrable || why !== null;
+        row.append(b);
+        return row;
+      }));
+      cands.dataset.sig = csig;
+    }
+  }
+  const texts = palletConfirmTexts(st, panel.registered);
   const region = texts === null ? null : confirmRegion(panel.registered, st, m.session.targets);
   panel.confirmRegion = region; // the map draws it (main.js)
   const checks = $("rp-checks");

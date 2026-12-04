@@ -1447,3 +1447,16 @@ def test_the_evaluator_selects_a_shadow_that_shows_without_a_new_reading():
     res = E.run(_record(frames), bounds, "V0", {}, seed=0)
     assert not res["rows"][1]["initialised"]  # B is hidden while A lives
     assert res["rows"][-1]["initialised"] and res["rows"][-1]["retained"]
+
+
+def test_fusion_never_moves_the_raw_reference_of_the_latest_capture():
+    """A2b plan 2.2 / test 4: the raw first-pass reference belongs to the latest observation's capture frame. Fusion
+    moves the pockets (here z -2 mm from the other observation) but must not move the raw point, or the vertical
+    residual it carries would shift with other frames' corrections."""
+    raw = ((2.5, 0.0, 0.1322), (2.8, 0.0, 0.1322))
+    tr = CandidateTracker(_bounds(rows=(_row(1.0, 4.0, yaw=0.3, h=0.05),)))
+    tr.update(_frame(0.0, [_candidate((3.0, 0.0, 0.176), 0.0, support_z=0.128)]))
+    tr.update(_frame(0.2, [_candidate((3.0, 0.0, 0.18), 0.0, support_z=0.132, placement_raw_m=raw)]))
+    c = tr.tracks(int(0.2 * S), _odom(0.3, 0.1, 0.05))[0].candidate
+    assert c.support_z_m != pytest.approx(0.132)          # the fused height did move
+    assert c.placement_raw_m == raw                        # the raw reference did not

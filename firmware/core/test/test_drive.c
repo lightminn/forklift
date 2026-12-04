@@ -58,6 +58,8 @@ static drive_config make_config(void)
     c.adc_vref_v = 3.3f;
     c.adc_full_scale = 65535;
     c.overcurrent_hold_ms = 20;
+    c.lift_turns = (kth_turns_config){.step_per_ms = 512u, .gap_us = 3000u, .zero_near = 512u, .late_us = 3000u, .bundle_max_us = 200u}; /* v4 */
+    c.vehicle_calibration = 0xA1B2C3D4u;
     /* v2: a normal build with an e-stop pin; slew and encoder limits far from these tests'
        motions unless a test tightens them (synthetic values). */
     c.estop_wired = true;
@@ -99,6 +101,8 @@ static bool nfault_after_clear[DRIVE_CH_COUNT]; /* nFAULT level a CLR_FLT leaves
 static uint8_t status_extra[DRIVE_CH_COUNT];     /* bench14: fault bits in every response's status byte */
 /* bench7: the board's output rule and report (fw/bench_pwm.h) in place of a HAL, when a test turns it on */
 static bool pwm_sim;
+static uint32_t lift_acq_back_us; /* how long before the tick the lift frame was acquired (0: this tick) */
+static uint32_t lift_start_back_us; /* how long before the tick its read began (0: no start given) */
 static int32_t wheel_start_off[2]; /* bench8: a wheel's read starts this long after the tick time */
 static bench_pwm_model pwm_m;
 
@@ -156,7 +160,10 @@ static void tick_msgs(const link_msg *msgs, int count)
 {
     in.now_us += cfg.period_us;
     in.wheel_hw[0] = (uint16_t)(in.wheel_hw[0]); /* wheels idle unless a test moves them */
-    in.abs_time_us[0] = in.abs_time_us[1] = in.now_us; /* acquired this tick */
+    in.abs_time_us[0] = in.now_us; /* acquired this tick */
+    in.abs_time_us[1] = in.now_us - lift_acq_back_us; /* v4: a lift frame acquired before the tick that takes it */
+    in.abs_start_known[1] = lift_start_back_us != 0u; /* v4: its read's start, where the HAL gives one */
+    in.abs_start_us[1] = in.now_us - lift_start_back_us;
     in.wheel_start_us[0] = in.now_us + (uint32_t)wheel_start_off[0]; /* bench8: each wheel's read time */
     in.wheel_start_us[1] = in.now_us + (uint32_t)wheel_start_off[1];
     if (pwm_sim) { /* an update between every two calls; the bundle began 50 us before this tick */
@@ -198,6 +205,8 @@ static void ticks(int n)
 static void reset_world(uint32_t t0)
 {
     cfg = make_config();
+    lift_acq_back_us = 0u;
+    lift_start_back_us = 0u;
     memset(&in, 0, sizeof in);
     memset(&out, 0, sizeof out);
     memset(regs, 0, sizeof regs);
@@ -710,6 +719,27 @@ static void config_validation(void)
     drive_inputs first;
     memset(&first, 0, sizeof first);
     CHECK(!drive_init(&dd, &c, &first, 0, DRIVE_RESET_POWER));
+    /* the lift counter (plan 2.1, 2.3): every bound set, and a step inside the gap within 1536 counts and within half
+       a turn less the zero band (Codex lift r18 P2-3) */
+    const kth_turns_config lift_bad[] = {
+        {0u, 3000u, 512u, 3000u, 200u},    {512u, 0u, 512u, 3000u, 200u},     {512u, 3000u, 2048u, 3000u, 200u},
+        {512u, 3000u, 512u, 0u, 200u},     {513u, 3000u, 512u, 3000u, 200u},  {2048u, 1000u, 0u, 3000u, 200u},
+        {1537u, 1000u, 0u, 3000u, 200u},   {1024u, 1000u, 1025u, 3000u, 200u},
+        /* Codex lift r23: a read bound of 0, of half the 1 kHz interval, of half the gap */
+        {512u, 3000u, 512u, 3000u, 0u},    {512u, 3000u, 512u, 3000u, 500u}, {512u, 300u, 512u, 3000u, 150u},
+    };
+    for (size_t i = 0; i < sizeof lift_bad / sizeof lift_bad[0]; i++) {
+        c = make_config();
+        c.lift_turns = lift_bad[i];
+        CHECK(!drive_config_valid(&c));
+    }
+    const kth_turns_config lift_ok[] = {{1536u, 1000u, 512u, 3000u, 200u}, {1536u, 1000u, 0u, 3000u, 200u},
+                                        {1024u, 1000u, 1024u, 3000u, 200u}};
+    for (size_t i = 0; i < sizeof lift_ok / sizeof lift_ok[0]; i++) {
+        c = make_config();
+        c.lift_turns = lift_ok[i];
+        CHECK(drive_config_valid(&c));
+    }
 }
 
 static void control_directions_and_limits(void)
@@ -747,6 +777,131 @@ static void state_report(void)
     tick();
     drive_fill_state(&d, &s);
     CHECK_EQ_I(s.current_ma[DRIVE_CH_L], 32767); /* saturates */
+}
+
+static uint16_t kth_raw(uint16_t raw)
+{
+    return (uint16_t)((raw << 4) | crc4_kth7801(raw, KTH_CRC_G704_BYTES));
+}
+
+/* v4 (lift multi-turn plan 2.1, 2.6): STATE carries the lift's multi-turn count from every build's kth_turns, beside
+   the unchanged abs_axis control; lift_status, the 0x0000 counter, the epoch, the diagnostics, the short calibration
+   id. */
+static void lift_interval_to_the_completion(void)
+{
+    /* Codex lift r20 P2: two bundle starts 3,000 us apart, the later completing 3,020 us after the earlier started,
+       may be 3,020 us between the latches -- the counter's gap runs from the earlier start to the later completion */
+    for (int edge = 0; edge < 2; edge++) {
+        boot(0);
+        in.adc_fresh = true;
+        in.abs_frame[1] = kth_raw(65);
+        tick();
+        lift_start_back_us = 20u;
+        lift_acq_back_us = 10u;
+        in.abs_frame[1] = kth_raw(100);
+        tick();
+        in.abs_fresh[1] = false;
+        ticks(2);
+        in.abs_fresh[1] = true;
+        lift_acq_back_us = edge ? 20u : 0u; /* the same start, completed 20 us earlier on the edge */
+        in.abs_frame[1] = kth_raw(150);
+        tick();
+        link_state s;
+        drive_fill_state(&d, &s);
+        if (edge) {
+            CHECK(s.lift_status & LINK_LIFT_COUNT_VALID);
+            CHECK_EQ_U(s.lift_interval_max_us, 3000);
+        } else {
+            CHECK(!(s.lift_status & LINK_LIFT_COUNT_VALID));
+            CHECK_EQ_U(s.lift_interval_max_us, 3020);
+            CHECK_EQ_U(s.lift_epoch, 1);
+        }
+    }
+}
+
+static void lift_turns_in_state(void)
+{
+    boot(0);
+    link_state s0;
+    in.abs_frame[1] = kth_raw(65);
+    in.adc_fresh = true;
+    tick();
+    drive_fill_state(&d, &s0);
+    CHECK(s0.lift_status & LINK_LIFT_COUNT_VALID);
+    CHECK(!(s0.lift_status & (LINK_LIFT_COUNT_TENTATIVE | LINK_LIFT_HOMED | LINK_LIFT_HOMING)));
+    CHECK(s0.lift_status & LINK_LIFT_CURRENT_FRESH);
+    CHECK_EQ_U((uint32_t)s0.lift_count & 4095u, 65u);
+    CHECK_EQ_U(s0.vehicle_calibration, 0xA1B2C3D4u);
+    CHECK_EQ_U(s0.lift_epoch, 0);
+    CHECK_EQ_U(s0.lift_count_age_us, 0); /* acquired this tick */
+    /* acquired 700 us before the tick that takes it (Codex r18 P2-1: a frame acquired before a command expiry and
+       consumed after it is an observation from before): the age counts from the acquisition, then grows */
+    lift_acq_back_us = 700u;
+    in.abs_frame[1] = kth_raw(70);
+    tick();
+    drive_fill_state(&d, &s0);
+    CHECK_EQ_U((uint32_t)s0.lift_count & 4095u, 70u);
+    CHECK_EQ_U(s0.lift_count_age_us, 700);
+    in.abs_fresh[1] = false;
+    tick();
+    drive_fill_state(&d, &s0);
+    CHECK_EQ_U(s0.lift_count_age_us, 1700);
+    in.abs_fresh[1] = true;
+    lift_acq_back_us = 0u;
+    in.abs_frame[1] = kth_raw(65);
+    tick();
+    drive_fill_state(&d, &s0);
+    CHECK_EQ_U(s0.lift_count_age_us, 0);
+    /* the read's start where the HAL gives it (Codex lift r19 P2, L3): the age counts from that lower bound */
+    lift_start_back_us = 715u;
+    lift_acq_back_us = 700u;
+    in.abs_frame[1] = kth_raw(66);
+    tick();
+    drive_fill_state(&d, &s0);
+    CHECK_EQ_U(s0.lift_count_age_us, 715);
+    lift_start_back_us = 0u;
+    lift_acq_back_us = 0u;
+    in.abs_frame[1] = kth_raw(65);
+    tick();
+    int32_t origin = s0.lift_origin_count;
+    in.adc_fresh = false;
+    uint16_t raw = 65;
+    for (int i = 0; i < 30; i++) { /* +300 counts a ms: across seven turns' worth of wraps */
+        raw = (uint16_t)((raw + 300u) & 4095u);
+        in.abs_frame[1] = kth_raw(raw);
+        tick();
+    }
+    link_state s1;
+    drive_fill_state(&d, &s1);
+    CHECK(!(s1.lift_status & LINK_LIFT_CURRENT_FRESH));
+    CHECK_EQ_I((int32_t)((uint32_t)s1.lift_count - (uint32_t)origin), 30 * 300);
+    CHECK_EQ_U((uint32_t)origin & 4095u, 65u); /* boot read raw 0 only: the first trusted sample is 65 */
+    CHECK_EQ_U((uint32_t)s1.lift_count & 4095u, raw);
+    CHECK_EQ_U(s1.lift_peak_step, 300);
+    CHECK_EQ_U(s1.lift_interval_max_us, 2700); /* the skipped tick above: 0.3 ms to 3.0 ms */
+    CHECK_EQ_U(s1.lift_origin_count, origin);
+    /* a 0x0000 near the zero: tentative, the last trusted count held, one counted frame */
+    while (raw > 300u) {
+        raw = (uint16_t)(raw - 300u);
+        in.abs_frame[1] = kth_raw(raw);
+        tick();
+    }
+    drive_fill_state(&d, &s0);
+    in.abs_frame[1] = kth_raw(0);
+    tick();
+    drive_fill_state(&d, &s1);
+    CHECK(s1.lift_status & LINK_LIFT_COUNT_TENTATIVE);
+    CHECK(s1.lift_status & LINK_LIFT_COUNT_VALID);
+    CHECK_EQ_I(s1.lift_count, s0.lift_count);
+    CHECK_EQ_U((uint16_t)(s1.lift_zero_frames - s0.lift_zero_frames), 1);
+    /* no frame for longer than the gap: lost, epoch + 1, cause gap */
+    in.abs_fresh[1] = false;
+    ticks(4);
+    drive_fill_state(&d, &s1);
+    CHECK(!(s1.lift_status & LINK_LIFT_COUNT_VALID));
+    CHECK_EQ_U(s1.lift_epoch, 1);
+    CHECK_EQ_U(s1.lift_status >> LINK_LIFT_CAUSE_SHIFT, 3u); /* only 0x0000 before the gap: the zero cause */
+    in.abs_fresh[1] = true;
 }
 
 /* v3 (contract 3.3): STATE carries the per-axis KTH counters, mod 2^16; only boot clears them. */
@@ -5180,6 +5335,8 @@ int main(void)
     control_directions_and_limits();
     state_report();
     kth_counters_in_state();
+    lift_turns_in_state();
+    lift_interval_to_the_completion();
     clock_wrap_replay();
     spi_refusal_and_timeout();
     arm_alone_expires();

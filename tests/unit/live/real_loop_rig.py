@@ -322,7 +322,8 @@ class FakeImu:
 class Rig:
     def __init__(self, *, cfg=None, plan=None, frames=None, check=None, operator=None, direction_evidence=True,
                  initial_seq=None, watch=None, real_layer=False, imu=False, real_requests=False, reloc=False,
-                 check_builder=True, operating=False, imu_unqualified=False, no_depth=False, scan_period_s=0.10):
+                 check_builder=True, operating=False, imu_unqualified=False, no_depth=False, scan_period_s=0.10,
+                 recognition=None):
         self.direction_evidence = direction_evidence
         self.now = 10_000 * MS
         # the executor's host; its first seq set so the run after the session check crosses the u16 wrap
@@ -513,6 +514,7 @@ class Rig:
                              **({"start_rear": tuple(base_cfg.start_rear), "rear_offset_m": REAR_OFFSET_M}
                                 if reloc or operating else {}),
                              operating=operating, imu_unqualified=imu_unqualified, d5_region=hooks.bypass_region,
+                             recognition=recognition,  # 10b-1: real_recognition.Setup (None: recognition off)
                              **self._watch_args(watch, imu))
         self.slam = self.loop.slam_source
         if operating:
