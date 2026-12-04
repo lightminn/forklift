@@ -577,7 +577,8 @@ def test_the_raised_scenes_pass_the_runner_s_check_in_truth_and_are_refused_in_s
         # a short out: the slam socket path under it must fit AF_UNIX on a deep tmp_path
         out = dry_run(tmp_path, scene=scene, out=tmp_path / f"s{i}", SCENE_DIR=str(scenes), MODE="slam",
                       DRY_RUN_CHECK="1", PYTHONPATH=str(ROOT / "src"), **env, **env_urdf)
-        assert out.returncode == 2 and "surface_unsupported:perception" in out.stderr, out.stderr[-800:]
+        # A2b: the slam mode runs on raised scenes (its far recognition expects the near capture)
+        assert out.returncode == 0 and out.stdout.splitlines()[-1] == "ARGS_OK", out.stdout[-800:] + out.stderr
 
 
 def test_c2_is_on_in_the_slam_mode_and_off_in_truth_unless_switched(tmp_path):

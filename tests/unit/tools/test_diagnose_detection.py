@@ -537,3 +537,32 @@ def test_an_attempt_names_its_expected_site():
     site = diag.attempt_expected({"expected": {"site": [3.0, -0.1, 0.02], "radius_m": 0.25,
                                                "axis_tolerance_rad": 0.2617993877991494, "candidates": []}})
     assert (site.x_m, site.y_m, site.yaw_rad, site.radius_m) == (3.0, -0.1, 0.02, 0.25)
+
+
+def test_a_raised_attempt_is_refused_before_any_computation_and_the_floor_attempts_go_on(tmp_path, monkeypatch, capsys):
+    """A2b plan test 3: an attempt detected in support coordinates (support_frame_m > 0) is refused before the
+    truth chain; the run's floor attempt is still diagnosed and both are printed."""
+    run = write_run(tmp_path, scene(2.5), 2.5)
+    result = json.loads((run / "result.json").read_text())
+    raised = dict(result["observation_attempts"][0], support_frame_m=0.13)
+    floor_zero = dict(result["observation_attempts"][0], support_frame_m=0.0)  # a raised job picking from the floor
+    result["observation_attempts"] += [raised, floor_zero]
+    (run / "result.json").write_text(json.dumps(result))
+    for n in (2, 3):
+        np.save(run / f"perception_capture_{n}_depth_m.npy", np.load(run / "perception_capture_1_depth_m.npy"))
+    calls = []
+    real = diag.diagnose
+
+    def spy(*a, **kw):
+        calls.append(1)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(diag, "diagnose", spy)
+    out = diag.diagnose_attempt(run, 2, URDF)
+    assert out["gates"] == {"floor_frame": False} and out["family"] == {"family": "undecidable", "why": "raised_record"}
+    assert not calls
+    assert "floor_frame" not in diag.diagnose_attempt(run, 3, URDF)["gates"]
+    assert diag.main([str(run)]) == 0
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith(run.name[:34]) or
+             run.name in ln]
+    assert len(lines) == 3 and "undecidable/raised_record" in lines[1]

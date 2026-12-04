@@ -987,6 +987,12 @@ def diagnose_attempt(run_dir: Path, number: int, pallet_urdf: Path) -> dict:
         "candidate": attempt["candidate_index"],
         "gates": {},
     }
+    if float(attempt.get("support_frame_m") or 0.0) > 0.0:
+        # A2b plan test 3: a raised capture's detection ran in support coordinates (support_frame.lowered), which
+        # this tool's truth chain does not rebuild -- refused before any computation, the run's floor attempts go on
+        out["gates"]["floor_frame"] = False
+        out["family"] = {"family": "undecidable", "why": "raised_record"}
+        return out
     recorded = attempt.get("depth_sha256")
     out["gates"]["depth_hash"] = (
         recorded is None or depth_array_sha256(depth) == recorded
