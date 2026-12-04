@@ -255,10 +255,12 @@ def test_the_frozen_record_names_the_lift_bodies(scenes):
 
 def test_the_runner_checks_the_engine_against_the_calibration_on_a_raised_job_only():
     source = (ROOT / "sim/isaac/run_transport.py").read_text()
-    block = source[source.index('state["plant_backend"] = {"error": repr(exc_)}'):][:600]
+    block = source[source.index('state["plant_backend"] = {"error": repr(exc_)}'):][:900]
     assert 'if getattr(args, "lift_plan", None) is not None:' in block
+    assert 'state["sag_calibration"] = raised_job.sag_calibration_record(' in block
     assert 'state["plant_backend"], args.lift_plan_record["lift_bodies"],' in block
     assert 'raised_job.stage_lift_bodies(stage, "/World/Forklift"))' in block
+    assert 'print("SAG_CALIBRATION " + json.dumps(state["sag_calibration"], sort_keys=True), flush=True)' in block
     assert 'require(state["sag_calibration_mismatch"] is None, "surface:sag_calibration")' in block
 
 
@@ -742,3 +744,60 @@ def test_the_repository_urdf_with_its_0_1_g_tips_is_another_build(scenes):
     with pytest.raises(RJ.RaisedJobRefused) as info:
         _freeze(scenes["conveyor_raised"], _args(forklift_urdf=URDF))
     assert info.value.reason == "surface_unsupported:sag_calibration"
+
+
+# ---- the stage rules without pxr (lead 2026-12-04: they run on ws1, where the USD tests above skip) ----
+
+R = RJ.JointRecord
+RIGID = {"/World/F/base_link", "/World/F/fork_carriage", "/World/F/left_fork_tip", "/World/F/right_fork_tip"}
+TRUCK = [R("/World/F/joints/fork_lift", True, ("/World/F/base_link",), ("/World/F/fork_carriage",)),
+         R("/World/F/joints/left_fork_tip_fixed", True, ("/World/F/fork_carriage",), ("/World/F/left_fork_tip",)),
+         R("/World/F/joints/right_fork_tip_fixed", True, ("/World/F/fork_carriage",), ("/World/F/right_fork_tip",))]
+LIFT = ["/World/F/fork_carriage", "/World/F/left_fork_tip", "/World/F/right_fork_tip"]
+
+
+def test_the_joint_rules_read_the_calibrated_truck():
+    assert RJ.lift_bodies_from_joints(TRUCK, RIGID, "/World/F") == LIFT
+    assert RJ.lift_bodies_from_joints(TRUCK[1:], RIGID, "/World/F") is None  # no lift joint
+    assert RJ.lift_bodies_from_joints(TRUCK + [R("/World/G/joints/fork_lift", True, (), ())], RIGID, "/World/F") == LIFT
+    two = TRUCK + [R("/World/F/other/fork_lift", True, ("/World/F/base_link",), ("/World/F/left_fork_tip",))]
+    assert RJ.lift_bodies_from_joints(two, RIGID, "/World/F") is None  # two lift joints under the truck
+
+
+@pytest.mark.parametrize("lock", [
+    R("/World/Constraints/lock", True, ("/World/F/base_link",), ("/World/F/fork_carriage",)),  # outside the truck
+    R("/World/F/joints/lock", True, ("/World/F/base_link",), ("/World/F/fork_carriage/pin_frame",)),  # a frame
+    R("/World/F/joints/pin", True, (), ("/World/F/left_fork_tip",)),  # to the world
+])
+def test_the_joint_rules_see_a_lock_anywhere(lock):
+    assert RJ.lift_bodies_from_joints(TRUCK + [lock], RIGID, "/World/F") is None
+
+
+def test_the_joint_rules_skip_a_disabled_joint_and_refuse_several_targets():
+    off = R("/World/F/joints/lock", False, ("/World/F/base_link",), ("/World/F/fork_carriage",))
+    assert RJ.lift_bodies_from_joints(TRUCK + [off], RIGID, "/World/F") == LIFT
+    many = R("/World/Constraints/lock", True, ("/World/F/base_link",), ("/World/F/fork_carriage", "/World/F/base_link"))
+    assert RJ.lift_bodies_from_joints(TRUCK + [many], RIGID, "/World/F") is None
+
+
+def test_the_joint_rules_keep_full_paths():
+    moved = [TRUCK[0], TRUCK[1],
+             R("/World/F/joints/right_fork_tip_fixed", True, ("/World/F/base_link",), ("/World/F/right_fork_tip",)),
+             R("/World/Tool/fix", True, ("/World/F/fork_carriage",), ("/World/Tool/right_fork_tip",))]
+    bodies = RJ.lift_bodies_from_joints(moved, RIGID | {"/World/Tool/right_fork_tip"}, "/World/F")
+    assert bodies == ["/World/F/fork_carriage", "/World/F/left_fork_tip", "/World/Tool/right_fork_tip"]
+    names = ["fork_carriage", "left_fork_tip", "right_fork_tip"]
+    assert RJ.sag_calibration_mismatch(BUILT, names, bodies, root="/World/F") is not None
+
+
+def test_the_start_up_record_says_what_was_compared():
+    names = ["fork_carriage", "left_fork_tip", "right_fork_tip"]
+    record = RJ.sag_calibration_record(BUILT, names, on(names))
+    assert record["mismatch"] is None and record["stage_lift_bodies"] == on(names) == record["lift_bodies"]
+    assert record["engine"] == {"lift_bodies_kg": pytest.approx(3.6), "stiffness_n_per_m": 4000.0, "damping": 400.0,
+                                "max_effort_n": 180.0}
+    assert record["calibrated"] == RJ.SAG_CALIBRATED_ENGINE
+    json.dumps(record)  # the log line and the result keep it
+    bad = RJ.sag_calibration_record({**BUILT, "masses_kg": [20.1, 1.6, 0.0001, 0.0001, 0.55]}, names, on(names))
+    assert bad["mismatch"] == {"lift_bodies_kg": pytest.approx(1.6002)}
+    assert RJ.sag_calibration_record({"error": "x"}, names, on(names))["engine"] is None

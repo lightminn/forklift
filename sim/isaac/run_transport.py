@@ -5112,9 +5112,11 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
         state["plant_backend"] = {"error": repr(exc_)}
     if getattr(args, "lift_plan", None) is not None:
         # a raised job's sag holds for the build it was calibrated on (lift-height plan 2.2, Codex A2a sag P2-2)
-        state["sag_calibration_mismatch"] = raised_job.sag_calibration_mismatch(
+        state["sag_calibration"] = raised_job.sag_calibration_record(
             state["plant_backend"], args.lift_plan_record["lift_bodies"],
             raised_job.stage_lift_bodies(stage, "/World/Forklift"))
+        state["sag_calibration_mismatch"] = state["sag_calibration"]["mismatch"]
+        print("SAG_CALIBRATION " + json.dumps(state["sag_calibration"], sort_keys=True), flush=True)
         require(state["sag_calibration_mismatch"] is None, "surface:sag_calibration")
     if args.steering_probe:
         import steering_probe_arms
