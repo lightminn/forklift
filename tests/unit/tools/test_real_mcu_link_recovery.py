@@ -1084,3 +1084,121 @@ def test_a_late_loss_of_an_older_link_leaves_the_closed_one_waiting_to_be_settle
     assert host.log[len(log_before):] == [("abandoned", "DRIVE", 1), ("disconnected",)]
     assert link.link is not None and len(claims.made) == 3
     link.close("exit")
+
+
+# --- Codex P4b-1 round 13 --------------------------------------------------------------------------------------------
+
+def test_a_second_thread_s_receive_leaves_the_writes_on(pty, monkeypatch):
+    """P2-1: ``receive`` from another thread is refused before it turns the writes off."""
+    import threading
+
+    master, slave = pty
+    link = reconnecting(monkeypatch, os.ttyname(slave), Claims())
+    link.service(NullHost(), 0)
+    got, writes = {}, []
+    owner = threading.current_thread()
+
+    class Watched(type(link)):
+        def __setattr__(self, name, value):
+            if name == "tx_enabled" and threading.current_thread() is not owner:
+                writes.append(value)  # the refused thread touched it (with the owner's receive in between, it sticks)
+            super().__setattr__(name, value)
+
+    link.__class__ = Watched
+
+    def other():
+        try:
+            link.receive(NullHost(), 1)
+        except rml.WrongThread as exc:
+            got["exc"] = exc
+
+    t = threading.Thread(target=other)
+    t.start()
+    t.join(2)
+    assert "exc" in got and writes == [] and link.tx_enabled is True
+    link.close("exit")
+
+
+def test_open_first_after_a_close_settles_the_old_connection_first(pty, monkeypatch):
+    """P2-2: close then ``open_first`` -- the host is told the old connection is over before the device opens again."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    host = SettlingHost()
+    link.service(host, 0)
+    assert link.close("swap")
+    link._next_try = 0
+    link.open_first(host, 1)
+    assert host.log == [("disconnected",)] and link.link is not None and len(claims.made) == 2
+    link.close("exit")
+
+
+class QueueHost(SettlingHost):
+    """A host with a queue the link pumps from; ``disconnected`` forgets it."""
+
+    def __init__(self, frames, on_next=None):
+        super().__init__()
+        self.queue, self.on_next = list(frames), on_next
+
+    def next_frame(self, now_ns):
+        f = self.queue.pop(0) if self.queue else None
+        if f is not None and self.on_next is not None:
+            cb, self.on_next = self.on_next, None
+            cb()
+        return f
+
+    def unsent(self, f, now_ns):
+        self.log.append(("unsent", f.kind))
+        self.queue.insert(0, f)
+
+    def disconnected(self, now_ns):
+        self.queue.clear()
+        return super().disconnected(now_ns)
+
+
+def test_a_reopening_from_inside_the_pump_waits_for_the_pump_to_end(pty, monkeypatch):
+    """P2-3: a host callback inside the pump closes the link and calls ``service`` -- nothing is settled or reopened
+    until the pump has ended; the frame it handed back is then forgotten with the old connection, never sent on the
+    new one."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    seen = {}
+
+    def inside():
+        link.close("callback")
+        link.service(host, 10**12)
+        seen["claims"], seen["log"] = len(claims.made), list(host.log)
+
+    host = QueueHost([frame("ARM", 3)], on_next=inside)
+    link.service(NullHost(), 0)
+    link.transmit(host, 1)
+    assert seen == {"claims": 1, "log": []}  # nothing settled or reopened from inside the pump
+    assert host.queue and host.queue[0].kind == "ARM"  # handed back when the pump ended
+    link.service(host, 2 * 10**12)
+    assert ("disconnected",) in host.log and host.queue == [] and len(claims.made) == 2
+    link.close("exit")
+
+
+def test_a_thread_reusing_the_first_one_s_ident_is_still_refused(pty, monkeypatch):
+    """P3: the owner is the first caller's Thread object, not its ident (which a later thread may reuse)."""
+    import threading
+
+    master, slave = pty
+    link = reconnecting(monkeypatch, os.ttyname(slave), Claims())
+    first = threading.Thread(target=lambda: link.service(NullHost(), 0))
+    first.start()
+    first.join(2)
+    got = {}
+
+    def later():
+        try:
+            link.close("later")
+        except rml.WrongThread as exc:
+            got["exc"] = exc
+
+    monkeypatch.setattr(threading, "get_ident", lambda: first.ident)  # as if the number came back
+    t = threading.Thread(target=later)
+    t.start()
+    t.join(2)
+    assert "exc" in got

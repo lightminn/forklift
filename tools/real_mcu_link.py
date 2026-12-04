@@ -671,7 +671,8 @@ class ReconnectingLink:
         # a link detached by ``close`` whose connection the host has not yet been told is over (Codex round 11 P3):
         # before the next opening its frame in hand is settled and the host disconnected
         self._unsettled: TtyLink | None = None
-        self._thread: int | None = None  # the one thread that drives this link (set by the first call)
+        self._thread: threading.Thread | None = None  # the one thread that drives this link (set by the first call)
+        self._pumping = 0  # inside an inner link's pump: no settling or reopening until it ends (round 13 P2-3)
         # One executor per device (docs/design/2026-11-19-real-safety-wiring.md 8): an exclusive flock on every fd this
         # link opens, a reconnect included; held elsewhere, the opening is refused (a ``device_busy`` event naming the
         # holder) and tried again later. Off by default (tests and rigs open one pty more than once); every tool that
@@ -705,11 +706,12 @@ class ReconnectingLink:
         return None if self.link is None else self.link.ownership
 
     def _on_own_thread(self) -> None:
-        me = threading.get_ident()
+        # the Thread object, not its ident -- a later thread may be given the same number (round 13 P3)
+        me = threading.current_thread()
         if self._thread is None:
             self._thread = me
-        elif self._thread != me:
-            raise WrongThread(f"{self.path}: driven from thread {self._thread}, called from {me}")
+        elif self._thread is not me:
+            raise WrongThread(f"{self.path}: driven from {self._thread.name}, called from {me.name}")
 
     def open_first(self, host: McuLinkHost, now_ns: int) -> None:
         """Try the first opening now, before a tool starts anything else (the teleop bridge: before its console), so a
@@ -743,8 +745,24 @@ class ReconnectingLink:
                         self._closing -= 1
 
     def _open(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
+        """The one opening path (``service`` and ``open_first``). A connection a ``close`` ended is settled with the
+        host first (round 11 P3, round 13 P2-2); from inside a pump (a host callback) nothing is settled or reopened
+        until that pump has ended and handed back what it held (round 13 P2-3)."""
         with self._lifecycle():
-            return self._open_locked(host, now_ns)
+            if self._pumping:
+                return []
+            events: list[HostEvent] = []
+            if self._unsettled is not None:
+                lk, self._unsettled = self._unsettled, None
+                events += self._settled(host, now_ns, lk)
+            return events + self._open_locked(host, now_ns)
+
+    def _pump(self, lk: TtyLink, host: McuLinkHost, now_ns: int) -> None:
+        self._pumping += 1
+        try:
+            lk.pump_writes(host, now_ns, self.clock)
+        finally:
+            self._pumping -= 1
 
     def _open_locked(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
         events: list[HostEvent] = []
@@ -900,18 +918,12 @@ class ReconnectingLink:
                 self.ended = "disconnect_failed"
             raise
 
-    def _settle_closed(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
-        with self._lifecycle():
-            lk, self._unsettled = self._unsettled, None
-            return [] if lk is None else self._settled(host, now_ns, lk)
 
     def service(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
         self._on_own_thread()
         events, self._pending = self._pending, []
         if self.refused is not None or self.ended is not None:
             return events + host.tick(now_ns)
-        if self._unsettled is not None:
-            events += self._settle_closed(host, now_ns)
         events += self._open(host, now_ns)
         lk = self.link
         if lk is not None:
@@ -923,7 +935,7 @@ class ReconnectingLink:
                 t = now_ns if self.clock is None else self.clock()
                 events += host.tick(t)
                 if self.tx_enabled and self.link is lk:  # a callback may have closed it (round 7 P2)
-                    lk.pump_writes(host, now_ns, self.clock)
+                    self._pump(lk, host, now_ns)
                 return events
             except LinkLost as exc:
                 return events + self._lost(host, now_ns, exc, lk)
@@ -934,6 +946,7 @@ class ReconnectingLink:
     # STOP or an expiry judged in between drops what was queued before anything is written.
     def receive(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
         """``service`` without the writes."""
+        self._on_own_thread()  # before any state is touched (round 13 P2-1)
         saved, self.tx_enabled = self.tx_enabled, False
         try:
             return self.service(host, now_ns)
@@ -947,7 +960,7 @@ class ReconnectingLink:
         if lk is None or not self.tx_enabled or self.ended is not None:
             return []
         try:
-            lk.pump_writes(host, now_ns, self.clock)
+            self._pump(lk, host, now_ns)
             return []
         except LinkLost as exc:
             return self._lost(host, now_ns, exc, lk)
