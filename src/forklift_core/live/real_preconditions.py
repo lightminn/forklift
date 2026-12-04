@@ -36,7 +36,11 @@ STATUSES = ("pass", "approved_limited")
 # items a limited approval cannot stand in for: C2's safety measurements must pass (S10 procedure, Codex U3e-2 P1)
 PASS_ONLY = frozenset({"s5_safety", "iwdg_evidence"})
 CORRIDOR_HALF_M = 0.10  # plan 2.4: the approved corridor's half width (the coverage record is bound to it)
-APPROVED_CASES = ["A"]  # S10: case A only (plan 2.4)
+APPROVED_CASES = ["A"]  # S10: case A only (plan 2.4); the operating path still drives case A alone
+# 10b plan 6 (lead decision 2026-12-04 (3)): a record's approved_cases is read as "holds A, inside this closed set".
+# B, C and C_reverse are names only: they open nothing until their own evidence check (10b-4's recognition item)
+# exists -- recognition_cases_approved() stays False. An unknown name refuses the assembly.
+KNOWN_CASES = frozenset({"A", "B", "C", "C_reverse"})
 
 # record item -> (precondition, the binds it must carry); every item needs status, evidence and date
 ITEMS = {
@@ -329,8 +333,22 @@ def _bind_bad(f: Facts, k: str, v) -> bool:
         return not (abbrev and isinstance(v, str) and len(v) >= len(abbrev)
                     and all(ch in "0123456789abcdef" for ch in v) and v.startswith(abbrev))
     if k == "approved_cases":
-        return v != APPROVED_CASES
+        return cases_bad(v)
     return True  # an unknown bind never passes
+
+
+def cases_bad(v) -> bool:
+    """An approved_cases value that does not open case A: not a non-empty list of strings, a name outside
+    KNOWN_CASES, a repeated name, or no A (10b plan 1 end, conditions (1)-(4))."""
+    if not isinstance(v, list) or not v or not all(isinstance(c, str) for c in v):
+        return True
+    return len(set(v)) != len(v) or not set(v) <= KNOWN_CASES or "A" not in v
+
+
+def recognition_cases_approved(f: "Facts") -> bool:
+    """Whether the record opens the recognition cases (B, C, C_reverse). Their names in approved_cases are not
+    evidence: the recognition item and its binds come with 10b-4, and until then nothing opens them."""
+    return False
 
 
 def image_commit(product) -> str | None:
@@ -451,14 +469,18 @@ def _limits(f: Facts) -> list:
         if float(spb["approved_max_speed_mps"]) > float(spb["tested_speed_mps"]) + 1e-9:
             out.append("precondition:C9:s10_speed:over_tested")
     pr = items.get("port_review") or {}
+    prb = pr.get("binds") or {}
     if pr.get("status") == "approved_limited":
-        prb = pr.get("binds") or {}
         if not _positive(prb.get("approved_max_speed_mps")):
             out.append("precondition:C4:port_review:approved_max_speed_mps")
         else:
             limits.append(float(prb["approved_max_speed_mps"]))
-        if prb.get("approved_cases") != APPROVED_CASES:
+        if cases_bad(prb.get("approved_cases")):
             out.append("precondition:C4:port_review:approved_cases")
+    elif pr.get("status") is not None and isinstance(prb, dict) and "approved_cases" in prb \
+            and cases_bad(prb.get("approved_cases")):
+        # a pass C4 without the field reads as case A, as before; with the field it is held to the same reading
+        out.append("precondition:C4:port_review:approved_cases")
     if limits and (not _finite(f.s10a.max_speed_mps) or float(f.s10a.max_speed_mps) > min(limits) + 1e-9):
         out.append("precondition:C9:s10_speed:over_approved")
     fw = items.get("firmware_build") or {}

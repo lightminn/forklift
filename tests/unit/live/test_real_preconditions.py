@@ -239,8 +239,24 @@ def test_lift_and_pallet_settings_are_bound(site):
      "precondition:C9:s10_speed:approved_max_speed_mps"),
     (lambda r: r["items"]["s10_speed"]["binds"].update(approved_max_speed_mps=float("nan")),
      "precondition:C9:s10_speed:approved_max_speed_mps"),
-    (lambda r: r["items"]["s10_speed"]["binds"].update(approved_cases=["A", "B"]),
+    # 10b plan 6 (lead decision (3)): a closed name set -- an unknown name, no A, a repeat or a non-list refuse
+    (lambda r: r["items"]["s10_speed"]["binds"].update(approved_cases=["A", "D"]),
      "precondition:C9:s10_speed:approved_cases"),
+    (lambda r: r["items"]["s10_speed"]["binds"].update(approved_cases=["B", "C"]),
+     "precondition:C9:s10_speed:approved_cases"),
+    (lambda r: r["items"]["s10_speed"]["binds"].update(approved_cases=["A", "A"]),
+     "precondition:C9:s10_speed:approved_cases"),
+    (lambda r: r["items"]["s10_speed"]["binds"].update(approved_cases="A"),
+     "precondition:C9:s10_speed:approved_cases"),
+    (lambda r: r["items"]["s10_speed"]["binds"].update(approved_cases=["A", 1]),
+     "precondition:C9:s10_speed:approved_cases"),
+    (lambda r: r["items"]["port_review"]["binds"].update(approved_cases=["A", "D"]),
+     "precondition:C4:port_review:approved_cases"),  # a pass C4 with the field is held to the same reading
+    (lambda r: r["items"]["port_review"]["binds"].update(approved_cases="A"),
+     "precondition:C4:port_review:approved_cases"),
+    (lambda r: r["items"]["port_review"].update(status="approved_limited", decision_id="D-9",
+                                                binds={"approved_max_speed_mps": 0.2, "approved_cases": ["A", "D"]}),
+     "precondition:C4:port_review:approved_cases"),
     (lambda r: r["items"]["port_review"].update(status="approved_limited", decision_id="D-9"),
      "precondition:C4:port_review:approved_max_speed_mps"),
     (lambda r: r["items"]["port_review"].update(status="approved_limited", decision_id="D-9",
@@ -264,6 +280,45 @@ def test_record_items(site, change, reason):
         assert "precondition:record:origin_shape:lift" in out
     else:
         assert reason in out
+
+
+EXPANDED = ["A", "B", "C", "C_reverse"]
+
+
+def _expand(r, *, c4_status="pass"):
+    r["items"]["s10_speed"]["binds"]["approved_cases"] = list(EXPANDED)
+    if c4_status == "approved_limited":
+        r["items"]["port_review"].update(status="approved_limited", decision_id="D-9",
+                                         binds={"approved_max_speed_mps": 0.15, "approved_cases": list(EXPANDED)})
+    else:
+        r["items"]["port_review"]["binds"] = {"approved_cases": list(EXPANDED)}
+
+
+@pytest.mark.parametrize("c4_status", ["pass", "approved_limited"])
+def test_an_expanded_record_opens_case_a_and_nothing_else(site, c4_status):
+    """Lead decision (3)-a: B, C and C_reverse are names only. A record listing them assembles as case A, and the
+    recognition cases stay closed until their own evidence check (10b-4's recognition item) exists."""
+    assert site.change_record(lambda r: _expand(r, c4_status=c4_status)) == []
+    assert rp.recognition_cases_approved(site.facts()) is False
+
+
+def test_todays_case_a_records_read_as_before(site):
+    """Lead decision (3)-b, regression: today's ["A"] record and a pass C4 without the field assemble unchanged."""
+    assert site.change_record(lambda r: None) == []
+    assert "approved_cases" not in site.full_record()["items"]["port_review"]["binds"]  # the pass C4 has no field
+    assert site.change_record(lambda r: r["items"]["port_review"].update(
+        status="approved_limited", decision_id="D-9",
+        binds={"approved_max_speed_mps": 0.15, "approved_cases": ["A"]})) == []
+    assert rp.recognition_cases_approved(site.facts()) is False
+
+
+@pytest.mark.parametrize("v,bad", [
+    (["A"], False), (["A", "B", "C", "C_reverse"], False), (["C_reverse", "A"], False),
+    ([], True), (None, True), ("A", True), (["a"], True), (["A", "D"], True), (["B"], True), (["A", "A"], True),
+    ([["A"]], True), ({"A": 1}, True),
+])
+def test_the_cases_reading(v, bad):
+    assert rp.cases_bad(v) is bad
 
 
 def _hold(r, rows=None, **kw):

@@ -159,7 +159,8 @@ def compute(fz: Frozen, *, read=_default_read) -> Result:
     reads = read(fz.frames, fz.spec, fz.stage, fz.params, through)
     if fz.stage == "B":
         odom = tuple(bd.moved(r, base) for r in reads)
-        dec = bd.range_stage([bd.moved(r, fz.correction) for r in odom], fz.range_map, fz.decision)
+        dec = bd.range_stage([bd.moved(r, fz.correction) for r in odom], fz.range_map, fz.decision,
+                             deck_depth_m=fz.deck_depth_m)
         back = inverse(fz.correction)
         cands = tuple(
             Candidate(f"B{next(_ids)}", "B", fz.pallet_id, compose(back, (c.x, c.y, c.yaw)), fz.stop_id, fz.token,
@@ -173,7 +174,7 @@ def compute(fz: Frozen, *, read=_default_read) -> Result:
     if dec.status != "c_result":
         return Result(fz, dec.status, (), ())
     face_odom = compose(base, dec.face)
-    why = bd.range_check_c(compose(fz.correction, face_odom), fz.range_map)
+    why = bd.range_check_c(compose(fz.correction, face_odom), fz.range_map, deck_depth_m=fz.deck_depth_m)
     if why is not None:
         return Result(fz, why, (), ())
     cand = Candidate(f"C{next(_ids)}", "C", fz.pallet_id, face_odom, fz.stop_id, fz.token, fz.reloc_key,
@@ -182,8 +183,9 @@ def compute(fz: Frozen, *, read=_default_read) -> Result:
 
 
 def rerun_range(res: Result, correction, range_map: bd.Range, decision: dict) -> bd.BDecision:
-    """B's range stage on the stored odom reads under ``correction`` (design 3.3)."""
-    return bd.range_stage([bd.moved(r, correction) for r in res.proposals_odom], range_map, decision)
+    """B's range stage on the stored odom reads under ``correction`` (design 3.3), by the pallet centre."""
+    return bd.range_stage([bd.moved(r, correction) for r in res.proposals_odom], range_map, decision,
+                          deck_depth_m=res.frozen.deck_depth_m)
 
 
 def _near(face_odom, cluster, correction) -> bool:
@@ -225,7 +227,8 @@ def recheck(cand: Candidate, res: Result, correction) -> str | None:
     if cand.stage == "B":
         return None if same_conclusion(res, rerun_range(res, correction, fz.range_map, fz.decision),
                                        correction) else "range_changed"
-    return None if bd.range_check_c(compose(correction, cand.face_odom), fz.range_map) is None else "range_changed"
+    return None if bd.range_check_c(compose(correction, cand.face_odom), fz.range_map,
+                                    deck_depth_m=fz.deck_depth_m) is None else "range_changed"
 
 
 def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correction) -> str | None:
@@ -254,12 +257,15 @@ def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correcti
 
 # --- the tick side -----------------------------------------------------------------------------------------------------
 class Collector:
-    """N consecutive frames inside the open window, the upper bound following now (3.2). The frames may start at the
-    window's start; the deadline runs from the request (Codex 10a round 1 P2-6)."""
+    """N consecutive frames inside the open window, the upper bound following now (3.2). The frames start no earlier
+    than the observe request (design 3.2, 10th edition: a pallet set down while the truck stood would otherwise be
+    judged on frames from before it was placed); the window itself is still checked open from its own start, and the
+    deadline runs from the request (Codex 10a round 1 P2-6)."""
 
     def __init__(self, *, stage: str, stop_id, t_start_ns: int, requested_ns: int, n: int, timeout_ns: int):
         self.stage, self.stop_id = stage, stop_id
         self.t_start, self.n = int(t_start_ns), int(n)
+        self.t_from = max(self.t_start, int(requested_ns))
         self.deadline = int(requested_ns) + int(timeout_ns)
 
     def tick(self, *, now_ns: int, covers, frames_in):
@@ -268,7 +274,7 @@ class Collector:
             return ("failed", "stop_ended")
         if now > self.deadline:
             return ("failed", "frames_short")
-        frames = list(frames_in(self.t_start, now, self.n))
+        frames = list(frames_in(self.t_from, now, self.n))
         if len(frames) >= self.n:
             return ("frames", frames[: self.n])
         return None
