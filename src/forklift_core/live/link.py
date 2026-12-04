@@ -18,6 +18,14 @@ from forklift_core.safety.validate import problem
 LATEST = ("teleop", "echo", "input_state")
 
 
+def takes_away(msg: dict) -> bool:
+    """A request that only takes motion away (a disarm, a lease release, a pause, a cancel, the session's end, a
+    mode change to PAUSED or STOPPED): no reading decides it, so Link.begin never holds it back."""
+    t = msg.get("t")
+    return t in ("disarm", "lease_release", "mission_pause", "mission_cancel", "session_end") \
+        or (t == "mode_request" and msg.get("to") in ("PAUSED", "STOPPED"))
+
+
 class Channels:
     def __init__(self, capacity: int = 256, notify: Callable[[], None] | None = None) -> None:
         self.capacity = capacity
@@ -103,18 +111,19 @@ class Channels:
             self._ordered = rest
         return early
 
-    def put_back(self, items) -> None:
-        """Ordered requests a cycle leaves for the next one (Link.begin's ``first`` rule): back at the front, in
-        their order, ahead of anything that arrived since."""
-        with self._lock:
-            self._ordered = deque(list(items) + list(self._ordered))
+    def take_cycle(self, split=None) -> tuple[list, list, list, list]:
+        """Everything for a cycle's start: connection events, STOPs, ordered requests, latest values.
 
-    def take_cycle(self) -> tuple[list, list, list, list]:
-        """Everything for a cycle's start: connection events, STOPs, ordered requests, latest values."""
+        ``split`` (Link.begin's ``first`` rule): ``split(ordered) -> (taken, kept)`` under the lock -- the kept
+        requests never leave the queue, so what arrives meanwhile meets the capacity with them counted (Codex impl
+        review round 5 P2-1); ``taken`` comes back in place of the ordered list."""
         with self._lock:
             conns, self._conns = list(self._conns), deque()
             stops, self._stops = list(self._stops.items()), OrderedDict()
             ordered, self._ordered = list(self._ordered), deque()
+            if split is not None:
+                ordered, kept = split(ordered)
+                self._ordered = deque(kept)
             latest, self._latest = list(self._latest.items()), {}
         return (conns, [(c, cl, m) for (c, _), (cl, m) in stops], ordered,
                 [(conn_id, client_id, msg) for (conn_id, _), (client_id, msg) in latest])
@@ -205,29 +214,40 @@ class Link:
         speed reading rests on, and the cycle's other requests are judged on the new reading). A picked request that
         cannot go first -- an earlier request of its connection stays behind, or handle_first already ran this cycle
         and the request came after it -- is not handled after the observe: it and every ordered request after it
-        wait for the next cycle, where it goes first (Codex impl review round 4 P1-1, P2-1). None: as before."""
+        wait for the next cycle, where it goes first (Codex impl review round 4 P1-1, P2-1) -- except a request that
+        only takes motion away (``takes_away``: a disarm, a lease release, ...), handled in this cycle with the waiting
+        requests of its connection before it (round 5 P1-1). None: as before."""
         handled_first, self._first_handled = self._first_handled, False
         if first is None:
             self.a.observe(now, feedback)
             conns, stops, ordered, latest = self.ch.take_cycle()
         else:
-            conns, stops, ordered, latest = self.ch.take_cycle()
+            def split(ordered):
+                # a picked request goes first only when nothing its connection sent before it stays behind -- a
+                # lease_release then a duty_cap_set keep their order (Codex impl review round 3 P2-1)
+                early, rest, kept, behind = [], [], [], set()
+                for k, x in enumerate(ordered):
+                    if first(x[3]) and (handled_first or x[1] in behind):
+                        # the reading this cycle observes would not include it: it and what follows wait -- but
+                        # what takes motion away never waits, nor what its connection sent before it
+                        for y in ordered[k:]:
+                            if takes_away(y[3]):
+                                rest += [z for z in kept if z[1] == y[1]] + [y]
+                                kept = [z for z in kept if z[1] != y[1]]
+                            else:
+                                kept.append(y)
+                        break
+                    if first(x[3]):
+                        early.append(x)
+                    else:
+                        rest.append(x)
+                        behind.add(x[1])
+                return (early, rest), kept
+
+            conns, stops, (early, ordered), latest = self.ch.take_cycle(split)
             for kind, conn_id, client_id, extra in conns:
                 self._conn_event(kind, conn_id, client_id, extra, now, "cycle")
             conns = []
-            # a picked request goes first only when nothing its connection sent before it stays behind -- a
-            # lease_release then a duty_cap_set keep their order (Codex impl review round 3 P2-1)
-            early, rest, behind = [], [], set()
-            for k, x in enumerate(ordered):
-                if first(x[3]) and (handled_first or x[1] in behind):
-                    self.ch.put_back(ordered[k:])  # the reading this cycle observes would not include it
-                    break
-                if first(x[3]):
-                    early.append(x)
-                else:
-                    rest.append(x)
-                    behind.add(x[1])
-            ordered = rest
             for _, conn_id, client_id, msg in early:
                 self._handle(conn_id, client_id, msg, now, "cycle")
             self.a.observe(now, feedback())
