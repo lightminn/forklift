@@ -835,11 +835,9 @@ class TeleopBridge:
                 self.permit_events.append(event)
                 self._first_duty_after = event  # its record is followed by the duty actually applied (P2-4)
                 self._first_duty_seq = None
-                # a DRIVE made before the latch and still queued never goes out after it (Codex impl review round 4
-                # P1-2): this cycle's output queues one under the halved cap
-                self.host.drop_frames(("DRIVE",), "latch", keep_arming_zero=True)
-                # nor one the adapter is still writing: voided, abandoned with the poison (round 6 P1-2)
-                self.host.void_inflight_drive(self._last_cycle_ns or 0, "latch")
+                # a DRIVE made before the latch never goes out after it (Codex impl review round 4 P1-2): this
+                # cycle's output queues one under the halved cap
+                self._cut_pending(self._last_cycle_ns or 0, "latch")
             self._permit_last = f"unjudgeable:{why}" + (f":after:{self._latch[direction]}"
                                                          if direction in self._latch else "")
             # the cap bounds the output at the wheels (_submit); a permit that cannot judge never cuts a motion check
@@ -860,6 +858,12 @@ class TeleopBridge:
         return {"reason": self._permit_last, "latched": {str(d): r for d, r in self._latch.items()},
                 "cap_mps": None if not self.degrade else self._cap_axle_mps(),
                 "duty_now": None if not self.degrade else self._duty_now()}
+
+    def _cut_pending(self, now_ns: int, why: str) -> None:
+        """The DRIVEs made before this cycle never reach the board: the queued ones dropped (the arming zero kept),
+        the one the adapter is writing voided -- abandoned with the poison (Codex impl review rounds 4, 6, 7)."""
+        self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True)
+        self.host.void_inflight_drive(int(now_ns), why)
 
     def _duty_after_latch(self, st, direction: int) -> bool:
         """The STATE shows a duty the board applied from a DRIVE made after the latch (its last received frame
@@ -1274,6 +1278,7 @@ class TeleopBridge:
         held = self.degrade and bool(getattr(self.link, "motion_held", False))
         if held:
             rec["motion_held"] = True
+            self._cut_pending(now_ns, "motion_held")  # nothing made before it reaches the board (round 7 P1-1)
         follow = (out.source == "teleop" and out.policy.drive_allowed and a.armed and a.preempt_latch is None
                   and active and bool(a.teleop.get("deadman")) and not held
                   and (reading.speed.valid or self._unmeasured(reading)))

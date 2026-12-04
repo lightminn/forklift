@@ -777,3 +777,28 @@ def test_the_latch_voids_a_drive_in_flight():
     floor.reason = "scan_stale"
     r.run(5, teleop=held(False))
     assert calls == ["latch"]
+
+
+def test_a_held_cycle_cuts_the_drives_still_pending():
+    """Codex impl review round 7 P1-1: driving, a forward DRIVE still queued (the writer behind) when a disarm waits
+    behind a parts request -- the held cycle drops it and voids the one in flight, so the board's next DRIVE is the
+    hard zero."""
+    r = drig(arbiter_kw_extra={"parts_requests": True})
+    tok = tokened(r)
+    armed(r)
+    r.run(30, teleop=FWD)
+    r.cycle(teleop=FWD, transmit=False)  # a forward DRIVE stays queued
+    voids = []
+    void = r.host.void_inflight_drive
+    r.host.void_inflight_drive = lambda now_ns, why: voids.append(why) or void(now_ns, why)
+
+    def three(rr):
+        rr.say("targets_request")
+        rr.say("parts_set", part="mt_left", off=True, request_token=tok, request_seq=1)
+        rr.say("disarm")
+    rec = r.cycle(teleop=FWD, before=three, transmit=False)
+    assert rec.get("motion_held") is True and voids == ["motion_held"]
+    f = r.host.next_frame(r.now)
+    assert f is not None
+    (m,) = [x.message for x in r.dec.feed(f.data, r.now)]
+    assert isinstance(m, Drive) and m.left_wheel_rad_s == 0.0 and m.right_wheel_rad_s == 0.0, m

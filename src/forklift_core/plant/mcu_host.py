@@ -285,10 +285,12 @@ class McuLinkHost:
     def void_inflight_drive(self, now_ns: int, reason: str) -> bool:
         """Mark the DRIVE the adapter is writing as void (the DEGRADE latch, teleop degraded parts Codex impl review
         round 6 P1-2): the adapter abandons it before its next piece and writes the poison, so the board drops what
-        it has of it. True when there was one. Every other frame in flight is finished as before (4a' design D4)."""
+        it has of it. True when there was one. The arming zero and every other frame in flight are finished as before
+        (4a' design D4)."""
         o = self._inflight
-        if o is None or o.kind != "DRIVE":
-            return False
+        if o is None or o.kind != "DRIVE" or o.echo is not None \
+                or (self.arming_zero_seq is not None and o.seq == self.arming_zero_seq):
+            return False  # the zero an ARM waits on is finished (round 7 P1-3)
         self._void = o
         self._log("voided", now_ns, o.data, {"kind": o.kind, "seq": o.seq, "why": reason})
         return True

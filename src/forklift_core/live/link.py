@@ -247,7 +247,12 @@ class Link:
             conns, stops, (early, ordered), latest = self.ch.take_cycle(split)
             # a request that takes motion away waits with them: the motion is held for this cycle meanwhile (the
             # core's output is a hard zero), so the wait costs no motion (Codex impl review rounds 5-6 P1-1)
-            self.motion_held = any(takes_away(x[3]) for x in self._kept)
+            # -- only the lease holder's own (its lease id): another connection's would be refused, and never stops
+            # the driver (round 7 P1-2)
+            lease = self.a.lease
+            self.motion_held = lease is not None and any(
+                takes_away(x[3]) and x[2] == lease.client_id and x[3].get("lease_id") == lease.lease_id
+                for x in self._kept)
             for kind, conn_id, client_id, extra in conns:
                 self._conn_event(kind, conn_id, client_id, extra, now, "cycle")
             conns = []

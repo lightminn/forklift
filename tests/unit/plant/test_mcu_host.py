@@ -673,3 +673,16 @@ def test_voiding_the_inflight_drive():
     assert r.host.void_inflight_drive(r.now, "latch") is True and r.host.voided(f)
     r.host.frame_abandoned(f, 5, r.now)
     assert not r.host.voided(f) and r.host.void_inflight_drive(r.now, "latch") is False
+
+
+def test_the_arming_zero_in_flight_is_never_voided():
+    """Codex impl review round 7 P1-3: the zero DRIVE an ARM waits on (its echo) is finished even when a latch
+    voids the DRIVE in flight -- voiding it would leave the arming without ZERO_SEEN."""
+    r = Rig()
+    r.feed()
+    assert r.host.request_arm(r.now, teleop_flags=ARM_DEGRADE) is None
+    r.sent()
+    r.feed(mode=Mode.ARMED, gen=1)
+    f = r.host.next_frame(r.now)
+    assert f.kind == "DRIVE" and f.echo is not None
+    assert r.host.void_inflight_drive(r.now, "latch") is False and not r.host.voided(f)

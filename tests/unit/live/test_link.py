@@ -280,7 +280,10 @@ def test_a_request_that_takes_motion_away_waits_in_order_and_holds_the_motion(cu
     """Codex impl review rounds 5-6 P1-1: a disarm or a lease_release behind a held-back parts request keeps its
     place (an arm before it is judged on the next cycle's reading, never this one's), and the link says the motion
     is held for this cycle (the core outputs a hard zero); the next cycle takes them all in order."""
+    from forklift_core.safety.arbiter import Lease
+
     ch, link, order, feedback = order_rig()
+    link.a.lease = Lease("op", "L1", 0.0)
     ch.connect("B", "op2")
     first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
     if cut == "handle_first":
@@ -289,8 +292,8 @@ def test_a_request_that_takes_motion_away_waits_in_order_and_holds_the_motion(cu
         ch.message("A", "op", {"t": "targets_request", "request_id": "r0", "session_epoch": EPOCH})
     ch.message("A", "op", {"t": "parts_set", "request_id": "r1", "session_epoch": EPOCH})
     ch.message("B", "op2", {"t": "arm", "request_id": "r2", "session_epoch": EPOCH})
-    ch.message("A", "op", {"t": "disarm", "request_id": "r3", "session_epoch": EPOCH})
-    ch.message("A", "op", {"t": "lease_release", "request_id": "r4", "session_epoch": EPOCH})
+    ch.message("A", "op", {"t": "disarm", "request_id": "r3", "session_epoch": EPOCH, "lease_id": "L1"})
+    ch.message("A", "op", {"t": "lease_release", "request_id": "r4", "session_epoch": EPOCH, "lease_id": "L1"})
     link.begin(0.01, feedback, first=first)
     assert order == ["read", "observe"] + ([] if cut == "handle_first" else ["targets_request"])
     assert link.motion_held is True
@@ -300,6 +303,25 @@ def test_a_request_that_takes_motion_away_waits_in_order_and_holds_the_motion(cu
     link.begin(0.02, feedback, first=first)
     assert order == ["parts_set", "read", "observe", "arm", "disarm", "lease_release"]
     assert link.motion_held is False
+
+
+def test_a_request_without_the_lease_holds_no_motion():
+    """Codex impl review round 7 P1-2: only the lease holder's own request (its lease id) holds the motion -- a
+    second connection's parts_set and disarm every cycle never stop the driver's output."""
+    from forklift_core.safety.arbiter import Lease
+
+    ch, link, order, feedback = order_rig()
+    link.a.lease = Lease("op", "L1", 0.0)
+    ch.connect("B", "op2")
+    first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
+    for k, (client, lease) in enumerate((("op2", None), ("op2", "L1"), ("op", "stale"))):
+        link.handle_first(0.01 * (k + 1), first)
+        conn = "B" if client == "op2" else "A"
+        ch.message(conn, client, {"t": "parts_set", "request_id": f"p{k}", "session_epoch": EPOCH})
+        ch.message(conn, client, {"t": "disarm", "request_id": f"d{k}", "session_epoch": EPOCH,
+                                  **({} if lease is None else {"lease_id": lease})})
+        link.begin(0.01 * (k + 1), feedback, first=first)
+        assert link.motion_held is False, (client, lease)
 
 
 def test_a_held_back_parts_request_alone_holds_no_motion():
