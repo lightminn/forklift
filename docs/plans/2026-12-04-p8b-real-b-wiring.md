@@ -4,7 +4,7 @@
 
 총괄 지시(2026-12-04): P5b 에 기대지 않는 부분(콘솔 배선, arbiter 계약)부터 계획으로 준비한다. 구현·Isaac 은 P5b 머지 뒤에 하고, Isaac GPU 는 그때 총괄에 묻는다.
 
-2판: Codex 1 회차(P1 2·P2 7·P3 3) 반영. 3판: Codex 2 회차(P1 1·P2 5) 반영, P4b-2 의 `send_guard(beside=…)` 꼴(실차-전체-파이프라인 2026-12-04). 4판: Codex 3 회차(P1 1·P2 2) 반영. 5판: Codex 4 회차(P2 1) 반영, P4b-2 의 `verify` 훅과 P4b-1 의 거부 경로(실차-전체-파이프라인 2026-12-04). 6판: Codex 5 회차(P1 1·P2 1) 반영 — 대조와 거부 전달을 실차 자율 송신 경로에 둠. 7판: Codex 6 회차(P2 1)와 P4b-2 의 자율 gate `verify` 자리(실차-전체-파이프라인 2026-12-04) 반영. 8판: Codex 7 회차(P2 1) 반영, 같은 스레드 8 회차에서 새 P1/P2 없음. 9판: 새 스레드 독립 검토(P1 3·P2 4·P3 2) 반영, 정본 설계 개정 셋(10 절). 10판: 같은 독립 스레드 재검토(P1 2·P2 5·P3 1)와 실차-전체-파이프라인의 `approved_cases` 지적 반영. 11판: 재검토 3(P1 1·P2 3) 반영. 12판: 재검토 4(P1 3·P2 1) 반영 — 깊이 요 예산의 항을 다시 정의(10 절 ③). 지적과 처리는 9 절에 있다.
+2판: Codex 1 회차(P1 2·P2 7·P3 3) 반영. 3판: Codex 2 회차(P1 1·P2 5) 반영, P4b-2 의 `send_guard(beside=…)` 꼴(실차-전체-파이프라인 2026-12-04). 4판: Codex 3 회차(P1 1·P2 2) 반영. 5판: Codex 4 회차(P2 1) 반영, P4b-2 의 `verify` 훅과 P4b-1 의 거부 경로(실차-전체-파이프라인 2026-12-04). 6판: Codex 5 회차(P1 1·P2 1) 반영 — 대조와 거부 전달을 실차 자율 송신 경로에 둠. 7판: Codex 6 회차(P2 1)와 P4b-2 의 자율 gate `verify` 자리(실차-전체-파이프라인 2026-12-04) 반영. 8판: Codex 7 회차(P2 1) 반영, 같은 스레드 8 회차에서 새 P1/P2 없음. 9판: 새 스레드 독립 검토(P1 3·P2 4·P3 2) 반영, 정본 설계 개정 셋(10 절). 10판: 같은 독립 스레드 재검토(P1 2·P2 5·P3 1)와 실차-전체-파이프라인의 `approved_cases` 지적 반영. 11판: 재검토 3(P1 1·P2 3) 반영. 12판: 재검토 4(P1 3·P2 1) 반영 — 깊이 요 예산의 항을 다시 정의(10 절 ③). 13판: 재검토 5(P1 2·P2 2) 반영 — C 의 상대 자세를 오도메트리 좌표에서 계산해 SLAM 요 오차 항을 없앰(10 절 ③). 지적과 처리는 9 절에 있다.
 
 ## 0. 선행 조건과 지금 상태(main aec2e04a 기준)
 
@@ -87,7 +87,7 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
   - 조각마다(첫 조각과 이어 쓰기 모두) 부른다.
   - ⑩b-3 은 C 미션의 ARM·첫 구동 프레임에 `beside="b_handoff.json"` 과 `verify` 함수만 넘긴다. 시험은 자율 송신 경로(가짜 전송 + `RealLoop`)에서 한다. 도구 링크 시험만으로는 통과로 보지 않는다.
 - **카메라 토큰도 같은 자리에서 본다**(독립 검토 P1-3). 8판까지는 틱에서 `token_valid` 를 보는 것만 적었다. 카메라 고리는 다른 스레드에서 무효가 될 수 있어, 틱에서 본 유효가 조각을 쓸 때까지 이어진다는 보장이 없다. 그래서 B·C 인식 미션의 ARM·첫 구동 프레임은 조각마다 쓰기 직전에 `verify` 안에서 `ring.token_valid(token, now)` 를 다시 본다. 무효면 사유 `recognition_stale`(alarm 등급, 거부 경로는 아래와 같음)이다. **`token_valid` 는 기다리지 않는다**(재검토 P2-2): 고리는 `(gen, valid_until_ns, invalid)` 를 바꿀 때마다 불변 튜플 하나로 통째로 갈아 끼우고, `token_valid` 는 잠금 없이 그 튜플을 한 번 읽는다. 그리고 `verify` 가 허용을 돌려준 **뒤** gate 는 시계를 다시 읽어 **기존 최종 판정 전체**를 한 번 더 적용한다(재검토 3 P2-2): 리스·프레임 마감, 운용 마감, `run_stopping()`, 센서 근거의 사용 시한(`real_loop.py` 3095 의 판정). 하나라도 걸리면 기존 판정 그대로(그 조각 보류 또는 지금의 사유)다. 이 재확인은 P4b-2 의 gate 에 들어가야 하므로 실차-전체-파이프라인에 알렸다. B 의 `verify` 는 토큰과 첫 구동 감시(아래)를 보고 `beside` 는 넘기지 않는다. C 의 `verify` 는 그 둘과 인계 행을 함께 본다. 남는 틈은 조각 하나를 쓰는 시간이다(8 절).
-- **첫 구동 프레임의 정지 구간 조건은 큐에 넣는 틱에서 본다**(독립 검토 P3-2). 이동 프레임은 큐에 들어갈 때부터 MCU 기한을 늘려 `_still` 을 끊는다. 그래서 설계 4.3-1(정지 구간이 열려 있음)은 그 프레임을 큐에 넣는 틱에 보고, 그 뒤 재시도·이어 쓰기 조각에서는 다시 보지 않는다. 조각마다 다시 보는 것은 토큰과 (C) 인계 행이다. 첫 쓰기가 0 바이트로 다음 틱에 넘어가도 **자기 프레임이 만든 명령 미정산** 때문에 정지 구간이 닫혔다는 이유로는 끝내지 않는다. 다만 실제 움직임은 계속 본다(재검토 P2-1): 그 프레임을 큐에 넣은 틱부터 첫 구동 프레임의 마지막 조각이 다 쓰일 때까지, 틱마다 STATE 의 오도메트리·승강 변화와 STATE 연속성(빠진 일련번호·끊긴 수신)이 정지 구간 판정의 허용(`StopWindowTracker` 와 같은 값) 안인지 본다. 넘으면 그 미션의 남은 조각을 `verify` 가 거부하고(사유 `stop_ended`, alarm), 거부 경로는 아래와 같다. 이 상태는 루프의 `_first_drive_watch` 에 미션 ID 와 함께 두고 B·C 의 `verify` 가 모두 읽는다(재검토 3 P2-1). 감시의 기준은 큐에 넣을 때의 새 자세가 아니라 **관측 정지 구간의 기준 자세와 승강 범위**다(`real_loop.py` 1631 의 정지 구간 기준과 같은 값). 연속성은 두 가지로 본다: STATE 헤더 일련번호의 빠짐과 MCU 시각 간격(펌웨어가 송신 자체를 빠뜨리면 일련번호는 늘지 않으므로, `firmware/core/src/app.c` 70). MCU 시각 간격의 문턱은 STATE 주기 10 ms(`firmware/boards/weact_h743/src/main.c` 18)의 1.5 배인 **15 ms** 다(재검토 4 P2). 기존 링크 신선도 50 ms·오도메트리 단절 200 ms(`real_run.py` 44·1218)는 한 주기 누락을 허용하므로 이 감시에 쓰지 않는다. 지금 실차 콜백에는 헤더 일련번호가 오지 않으므로(`mcu_host.py` 298) ⑩b-2 가 실차 수신 경로에서 일련번호와 MCU 시각을 루프로 넘긴다. B 의 기존 출발점 검사(`real_loop.py` 3072)는 정지 구간 허용보다 넓어 이것을 대신하지 않는다.
+- **첫 구동 프레임의 정지 구간 조건은 큐에 넣는 틱에서 본다**(독립 검토 P3-2). 이동 프레임은 큐에 들어갈 때부터 MCU 기한을 늘려 `_still` 을 끊는다. 그래서 설계 4.3-1(정지 구간이 열려 있음)은 그 프레임을 큐에 넣는 틱에 보고, 그 뒤 재시도·이어 쓰기 조각에서는 다시 보지 않는다. 조각마다 다시 보는 것은 토큰과 (C) 인계 행이다. 첫 쓰기가 0 바이트로 다음 틱에 넘어가도 **자기 프레임이 만든 명령 미정산** 때문에 정지 구간이 닫혔다는 이유로는 끝내지 않는다. 다만 실제 움직임은 계속 본다(재검토 P2-1): 그 프레임을 큐에 넣은 틱부터 첫 구동 프레임의 마지막 조각이 다 쓰일 때까지, 틱마다 STATE 의 오도메트리·승강 변화와 STATE 연속성(빠진 일련번호·끊긴 수신)이 정지 구간 판정의 허용(`StopWindowTracker` 와 같은 값) 안인지 본다. 넘으면 그 미션의 남은 조각을 `verify` 가 거부하고(사유 `stop_ended`, alarm), 거부 경로는 아래와 같다. 이 상태는 루프의 `_first_drive_watch` 에 미션 ID 와 함께 두고 B·C 의 `verify` 가 모두 읽는다(재검토 3 P2-1). 감시의 기준은 큐에 넣을 때의 새 자세가 아니라 **관측 정지 구간의 기준 자세와 승강 범위**다(`real_loop.py` 1631 의 정지 구간 기준과 같은 값). 연속성은 두 가지로 본다: STATE 헤더 일련번호의 빠짐과 MCU 시각 간격(펌웨어가 송신 자체를 빠뜨리면 일련번호는 늘지 않으므로, `firmware/core/src/app.c` 70). MCU 시각 간격의 문턱은 STATE 주기 10 ms(`firmware/boards/weact_h743/src/main.c` 18)의 1.5 배인 **15 ms** 다(재검토 4 P2). 다음 표본이 아직 없을 때도 덮기 위해, 첫 구동 프레임의 조각을 쓸 때마다 마지막 STATE 의 계측 나이(수신 뒤 경과 + 계측→수신 지연 상한)가 15 ms 를 넘으면 그 조각을 보류한다(재검토 5 P2-2). 기존 링크 신선도 50 ms·오도메트리 단절 200 ms(`real_run.py` 44·1218)는 한 주기 누락을 허용하므로 이 감시에 쓰지 않는다. 지금 실차 콜백에는 헤더 일련번호가 오지 않으므로(`mcu_host.py` 298) ⑩b-2 가 실차 수신 경로에서 일련번호와 MCU 시각을 루프로 넘긴다. B 의 기존 출발점 검사(`real_loop.py` 3072)는 정지 구간 허용보다 넓어 이것을 대신하지 않는다.
 - C 의 `verify` 는 인계 행이 다음이면 `parent_invalid` 를 돌려준다:
   - `g.beside` 가 None, `beside_error` 가 있음, cleared 본문.
   - 행의 `run_id`·`pallet_id`·`b_register_serial`(C 등록본의 `parent_serial`)·`reloc_key`·`handoff_gen` 중 하나가 지금 값과 다름.
@@ -174,8 +174,8 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 | ⑩b-1 | `recognize` | 상속: `no_lease`, `mission_active`, `armed`, `relocalize_required`, `not_still`, `slam_stale`, `unknown_pallet`. 새로: `no_recognition_range`, `recognition_off`, `recognition_busy`, `recognition_not_approved`, `recognition_stage_not_ready` |
 | ⑩b-1 | `pallet_register`(B·C) | 상속: `mission_active`, `unknown_pallet`. 설계 4.1: `candidate_unknown`, `candidate_expired`, `candidate_not_registrable`, `stop_changed`, `camera_changed`, `mount_changed`, `relocalized`, `face_not_42`, `face_direction`, `outside_recognition_range`, `range_changed`, `recognition_not_approved`. 새로: `candidate_pallet_mismatch`, `range_revision_changed`, `correction_moved`, `recognition_stage_not_ready`, `pallet_not_registered` |
 | ⑩b-1 | 제출 | `recognition_mission_not_ready`, `registration_changed`(제출이 실은 등록 일련번호와 지금 출처가 다르거나, 출처가 B·C 인데 일련번호가 없음) |
-| ⑩b-2 | 제출·확인·관문 | `operator_start:scope`, `recognition_stale`(송신 `verify` 포함), `stop_ended`(첫 구동 프레임을 다 쓰기 전의 실제 움직임), `slam_insert_yaw_missing`, `b_observe_missing`, `b_reverse`, `b_too_close`, `b_fork_clearance`, `hold_budget`, `handoff_write_failed` |
-| ⑩b-3 | C 관측·등록·관문 | `parent_invalid`, `parent_moved`, `outside_search_window`, `d7_missing`, `d7_budget`, `fork_trial_not_ready`, `b_openings_unverified`, `insert_start_misaligned`, `insert_yaw_bound`, `case_reverse_not_approved` |
+| ⑩b-2 | 제출·확인·관문 | `operator_start:scope`, `recognition_stale`(송신 `verify` 포함), `stop_ended`(첫 구동 프레임을 다 쓰기 전의 실제 움직임), `b_observe_missing`, `b_reverse`, `b_too_close`, `b_fork_clearance`, `hold_budget`, `handoff_write_failed` |
+| ⑩b-3 | C 관측·등록·관문 | `insert_yaw_budget_missing`, `parent_invalid`, `parent_moved`, `outside_search_window`, `d7_missing`, `d7_budget`, `fork_trial_not_ready`, `b_openings_unverified`, `insert_start_misaligned`, `insert_yaw_bound`, `case_reverse_not_approved` |
 
 관측 상태(`real_status.recognition.observe.status`)는 이렇게 옮긴다:
 - 진행: `observing`(프레임 모으는 중), `computing`(작업자 계산 중).
@@ -311,7 +311,7 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 - 카메라 토큰: ARM 첫 조각 직전에 토큰 무효 → 그 조각이 안 나가고 alarm `recognition_stale`. **ARM 이 다 나간 뒤 첫 구동 프레임 송신 전**에 무효 → 첫 구동 프레임이 안 나감(재검토 P1-2). 이어 쓰기 조각 직전에 무효 → `link_stuck` 과 poison.
 - 첫 구동 재시도: 첫 쓰기가 0 바이트로 다음 틱에 넘어가 `_still` 이 자기 프레임 때문에 끊겨도 끝내지 않음. 그 사이 STATE 에 오도메트리 변화(허용 초과)나 빠진 일련번호를 넣으면 남은 조각이 `stop_ended` 로 거부됨(재검토 P2-1).
 - 마감 재확인: `verify` 안에서 시계를 리스 마감 뒤로 옮기면 그 조각이 쓰이지 않음(재검토 P2-2). 리스는 유효하고 **운용 마감만** 넘기도록 옮겨도, `run_stopping()` 을 참으로 바꿔도 쓰이지 않음(재검토 3 P2-2).
-- 첫 구동 감시 기준·연속성: 첫 구동 프레임 재시도 중 STATE 일련번호가 하나 빠지면 `stop_ended`. **일련번호는 연속인데 MCU 시각만 20 ms 벌어져도** `stop_ended`(재검토 4 P2). 큐에 넣은 뒤 자세가 아니라 정지 구간 기준 자세에서 잰 변화로 판정함(B·C 각각).
+- 첫 구동 감시 기준·연속성: 첫 구동 프레임 재시도 중 STATE 일련번호가 하나 빠지면 `stop_ended`. **일련번호는 연속인데 MCU 시각만 20 ms 벌어져도** `stop_ended`(재검토 4 P2). 다음 STATE 가 아직 안 온 경우: 마지막 계측 0 ms·10 ms 보고 빠짐·16 ms 에 첫 구동 조각을 쓰려 함 → 마지막 STATE 의 계측 나이(수신 뒤 경과 + 지연 상한)가 15 ms 를 넘으므로 그 조각은 보류(재검토 5 P2-2). 큐에 넣은 뒤 자세가 아니라 정지 구간 기준 자세에서 잰 변화로 판정함(B·C 각각).
 - 제출 결속(⑩b-1 리그): B 화면 제출(`register_serial`=B 의 번호)이 서버에 닿기 전에 같은 개정본의 A 등록을 적용 → `registration_changed`. **D5 확인 꺼짐·같은 자세**에서도 같음(재검토 3 P2-3). 출처가 B 인데 `register_serial` 없는 제출 → `registration_changed`. A 제출(칸 없음) → 지금 그대로.
 - 등록 중심(⑩b-1 리그): 재투표 중심 148 mm·저장 후보 중심 151 mm(반폭 150 mm)인 경우 등록이 `outside_recognition_range`.
 - 삽입 요 관문(⑩b-3, 재검토 P3): 승인 경계의 C 자세(횡·요 최대)에서 삽입 전 구간을 추종기로 돌려 `insert_yaw_bound` 가 걸리는지 본다. 걸리면 운용 가능성 문제로 총괄에 올린다.
@@ -320,7 +320,7 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 
 - ⑤b 고리의 시각 영역과 `window` 의 의미가 2.1 과 다르면 ⑩b-1 의 연결부를 고친다. 프로토콜 뒤라 작업자와 판정은 그대로다.
 - `observe_only` 를 열지는 총괄이 정한다(6 절).
-- 깊이 요 예산(10 절 ③)은 관측 때의 SLAM 요 오차가 행 12b 의 도착 때와 같은 분포라고 둔다. 관측 자리에서 따로 재지 않는다.
+- C 의 삽입 판정(10 절 ③)은 곡선 주행 몇 번에서 잰 오도메트리 오차가 운용 중 오차를 덮는다고 둔다. 바닥·하중이 바뀌면 다시 잰다.
 - 삽입 중 `insert_yaw_bound` 는 추종기가 횡 오차를 줄이려 곡률을 내는 동안 걸릴 수 있다(재검토 P3, `path_tracking.py` 655). 정지는 안전 쪽이지만 운용률이 떨어질 수 있다. 7 절의 경계 자세 시험으로 본다.
 - 카메라 토큰은 조각을 쓰기 직전에 본다(2.3). 그 조각 하나를 쓰는 사이 카메라가 끊기는 틈은 남는다. 이미 찍은 근거 장면이 바뀌는 사건이 아니므로 받아들인다.
 - `send_guard(beside=…)`(2.3)는 P4b-2 설계 잠정안이다. 그쪽 Codex 검토에서 바뀌면 2.3 을 맞춘다.
@@ -384,6 +384,11 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 | P1-2 | 도착 때 지도 요 오차는 등록 앞면 대비 상대 오차가 아님, 거리 시작점이 늦음 | 10 절 ③: e_rel ≤ 2 e_ψ + k_curve × L_obs→end(관측 정지부터 삽입 끝까지) |
 | P1-3 | Δψ_cmd 가 계측 나이·실제 정지를 빠뜨림 | 10 절 ③: ω_max × (STATE 나이 상한 + 명령 수명 + 실제 정지 시간), ω_max·t_stop 은 로그에서 잼 |
 | P2 | 한 주기 송신 누락을 잡을 문턱이 없음 | 2.3: MCU 시각 간격 15 ms, 일련번호 연속·시각만 빠진 시험 |
+| 독립 재검토 5(같은 독립 스레드, 37fb7c5d 기준) P1-1 | 깊이는 고쳤지만 횡 판정은 여전히 ψ̂ ± e_ψ | 10 절 ③: C 는 오도메트리 좌표 상대 자세, 횡 판정도 같은 요 구간 + e_lat |
+| P1-2 | STATE 로는 제동 중 차체 회전·정지를 못 잼 | 10 절 ③: ω_max·t_stop 은 D435i 자이로, 만료·DISARM 둘 다 |
+| P2-1 | 끝에서만 잰 k_curve 는 굽이 사이 오차가 상쇄됨 | 10 절 ③: 방향 전환·정지 지점마다 오차/거리의 최댓값 |
+| P2-2 | 다음 STATE 가 오기 전 송신, 계측 나이 상한 없음 | 2.3·10 절 ③: 조각마다 마지막 STATE 계측 나이 ≤ 15 ms, 아니면 보류. 시험 7 절 |
+| 재검토 5 덧붙임 | `face_odom` 과 적용 보정을 쓰면 공통 지도 요 편향이 차분에서 사라짐 | 받아들임: C 판정에서 SLAM 요 오차 항을 없앰(10 절 ③) |
 
 ## 10. 정본 설계 개정
 
@@ -391,18 +396,18 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 
 1. **프레임 하한**(설계 3.2): 프레임 조회 구간은 `[max(정지 구간 시작, 관측 요청 시각), now]` 다. ⑩a `Collector` 를 ⑩b-1 에서 고친다.
 2. **범위 기준점**(설계 3.3): 범위 검사는 앞면이 아니라 앞면에서 깊이/2 들어간 팔레트 중심으로 한다. ⑩a `bundled_decision` 을 ⑩b-1 에서 고친다. C 탐색 창은 앞면 기준 그대로다.
-3. **깊이 판정의 요 상한**(설계 5.3; 독립 검토 P1-2, 재검토 P1-1, 재검토 3 P1, 재검토 4 P1 1–3). 깊이 판정(`max_reach_m` 의 `yaw_max_deg` 와 얕은 쪽 `longitudinal.feasible`)은 **삽입하는 동안 포크와 등록 앞면 사이의 참 상대 요**의 상한을 받아야 한다. 9–11판은 그 상한의 항을 하나씩 빠뜨렸다(SLAM 요 오차 → 삽입 중간 → 곡선의 조향 오차·관측 기준·계측 지연). 그래서 12판은 항을 '참 상대 요 = 관문이 본 추정 상대 요 + 추정의 오차 + 판정 뒤의 회전' 으로 나눠 다시 적는다:
-   - **관문**: 삽입 송신과 삽입 단계의 매 구동 프레임에서 추정 상대 요의 절댓값 ≤ 0.02 rad(`insert_yaw_bound`).
-   - **추정 상대 요의 오차 e_rel**: 등록 앞면은 C 관측 때의 지도 요로 고정되고, 그 뒤 차의 추정 요가 쓰인다. 그래서 오차는 '관측 때 지도 요 오차 + 지금 추정 요 오차' 이고, 둘을 모두 덮어야 한다(재검토 4 P1-2: 도착 때 0° 여도 관측 때 0.8° 면 상대 오차 0.8°).
-     e_rel ≤ 2 × e_ψ + k_curve × L_obs→end.
-     - e_ψ 는 행 12b 의 정지 중 SLAM 요 오차(`slam_heading_deg`)다. 관측 정지와 도착 정지가 같은 조건(정지, 팔레트 앞 약 1 m)이라는 전제로 두 시점 모두에 쓴다.
-     - k_curve 는 **곡선 포함** 오도메트리 요 오차율(°/m)이다. 실차의 요 적분은 바퀴 이동량 × 실측 조향의 곡률이라(`wheel_odometry.py` 90), 조향 보정의 비례 오차는 직선에서는 0 이고 곡선에서 쌓인다(곡률 10 % 오차, 0.36 m⁻¹ 로 0.28 m 면 0.58°; 재검토 4 P1-1). 그래서 직선이 아니라 **승인된 조향 범위의 곡선(C 재정렬·삽입 경로와 같은 곡률·속도)을 그 바닥에서** 몇 번 돌려, 줄자·각도로 잰 요와 오도메트리 요의 차이를 거리로 나눈 최댓값으로 정한다. 미끄럼도 같은 측정에 들어간다.
-     - L_obs→end 는 C 관측 정지부터 삽입 끝까지의 경로 길이 상한이다. 후진·재정렬 + 앞면까지(예: 0.10 m) + 삽입 깊이 + 정지 여유를 다 더한다(포크 0.18 m 면 삽입 경로만 0.28 m; `pallet_mission.py` 2014). hold 가 켜져 있든 아니든 이 상한이 덮는다: SLAM 이 살아 있으면 오차는 e_ψ 안이고, hold 중이면 오도메트리가 k_curve 로 쌓인다.
-   - **판정 뒤의 회전 Δψ_cmd**(재검토 4 P1-3): 관문이 보는 요는 이미 받은 STATE 에서 계산한 값이다. 그래서 '그 STATE 의 계측 시각부터 차가 실제로 멈출 때까지' 를 덮는다.
-     Δψ_cmd = ω_max × (t_state_age_max + `DRIVE_LIFE_S` + t_stop).
-     - t_state_age_max 는 송신 관문이 받아 주는 STATE 나이 상한이다(`real_loop.py` 1284·2238).
-     - t_stop 은 명령 만료나 DISARM 뒤 **실제로 멈출 때까지**의 시간이고, ω_max 는 삽입 속도에서 실제로 나는 최대 요 속도다. 둘 다 위 곡선 주행의 STATE 로그에서 잰다. 펌웨어의 `stop_grace_ms`(`drive.c` 1396)나 추종기의 명령 한계만으로는 정하지 않는다.
-   - 그러면 `yaw_meas` = 0.02 rad + e_rel + Δψ_cmd + 인식·드리프트 요 이고, 이 값을 두 깊이 판정에 **같이** 넘긴다(`tools/bundled_pallet_model.py` 455 는 이미 같은 `yaw_meas` 를 두 판정에 씀). 어느 항이든 승인 증거에 없으면 C 첫 송신을 `slam_insert_yaw_missing` 으로 거부한다.
-   - **측정 비용**: 새 측정은 곡선 주행 한 묶음(몇 번)이고, k_curve·ω_max·t_stop 을 같은 주행의 차 센서 로그와 줄자·각도에서 함께 얻는다. A 와 C 가 같은 값을 쓰므로 한 번이면 된다. 하드웨어 날 시간을 쓰므로 총괄에 알린다(실차-전체-파이프라인 요청).
-   - 남는 전제: 관측 때의 SLAM 요 오차가 행 12b(도착 때)와 같은 분포라는 것. 관측 정지 자리에서 행 12b 를 한 번 더 재면 확인된다. 그 측정은 하지 않고 남는 위험으로 둔다(8 절).
-   - A 쪽 같은 구조는 실차-전체-파이프라인이 같은 정의로 맞춘다(P5b 설계).
+3. **C 의 삽입 판정은 오도메트리 좌표의 상대 자세로 한다**(설계 5.3; 독립 검토 P1-2, 재검토 P1-1, 재검토 3 P1, 재검토 4 P1 1–3, 재검토 5 P1 1–2·P2 1–2). 9–12판은 지도 좌표의 추정 요로 판정하면서 SLAM 요 오차를 예산에 더하는 길을 갔고, 회차마다 빠진 항이 나왔다(도착 때 값 → 삽입 중간 → 관측 시점 → 횡 판정). 재검토 5 가 짚은 대로, C 앞면은 관측 때 **오도메트리 좌표**(`face_odom`, `recognition_worker.py` 175)에 있다. 그러니 관문과 판정이 차의 오도메트리 자세와 `face_odom` 의 상대 자세를 쓰면 지도 보정(SLAM)은 차분에서 사라지고, 오차는 관측 이후 오도메트리가 쌓은 것뿐이다. 그래서:
+   - **상대 자세**: 첫 송신·접근 → 삽입 전환·삽입 단계의 매 구동 프레임에서 상대 요 ψ_rel = ψ_odom(차) − ψ(`face_odom`), 앞면 평면 횡 오프셋도 `face_odom` 기준으로 계산한다. 추종기는 지금처럼 지도 경로를 따른다. 그 사이 지도 보정이 움직이면 추종기와 이 관문이 어긋날 수 있는데, 그때는 관문이 멈춘다(`insert_yaw_bound`·`insert_start_misaligned`, 안전 쪽). 보정 이동 자체는 4.3-2 가 이미 0.5° 안으로 묶는다.
+   - **오차 e_rel**(요)·**e_lat**(횡): 관측 정지 이후 오도메트리 오차뿐이다.
+     e_rel ≤ k_curve × L_obs→end, e_lat ≤ k_curve × L_obs→end² / 2 (요 오차가 쌓여 만드는 횡) + 이동량 오차 × L.
+     - k_curve 는 곡선 포함 오도메트리 요 오차율(°/m)이다. 실차 요 적분이 '이동량 × 실측 조향 곡률'이라(`wheel_odometry.py` 90) 직선에서는 조향 보정 오차가 드러나지 않는다(재검토 4 P1-1). 그래서 승인 조향 범위의 곡선 주행(C 재정렬·삽입과 같은 곡률·속도, 그 바닥)을 몇 번 하고, **조향 방향이 바뀌는 지점과 정지 지점마다** 오도메트리 요와 참 요의 차이를 출발부터의 거리로 나눈 값의 최댓값으로 정한다(재검토 5 P2-1: 끝에서만 재면 +0.6° 와 −0.6° 가 상쇄됨). 참 요는 바닥 표시와 D435i 자이로 적분으로 읽는다.
+     - L_obs→end 는 C 관측 정지부터 삽입 끝까지의 경로 길이 상한이다(후진·재정렬 + 앞면까지 + 삽입 + 정지 여유; `pallet_mission.py` 2014).
+     - 이동량 오차는 같은 주행에서 줄자로 잰 거리와 오도메트리 거리의 비율 오차다.
+   - **판정 뒤의 회전 Δψ_cmd**: Δψ_cmd = ω_max × (t_state + `DRIVE_LIFE_S` + t_stop).
+     - t_state 는 그 요를 계산한 STATE 의 **계측부터 송신까지**다. 수신 뒤 경과 + 계측→수신 지연 상한이다(재검토 5 P2-2; 실차 루프의 표본별 지연 상한 선례 `real_loop.py` 1509). 송신 때 이 값이 승인 상한을 넘으면 그 조각은 보류한다(경보 아님).
+     - ω_max·t_stop 은 STATE 가 아니라 **D435i 자이로**로 잰다(재검토 5 P1-2: STATE 의 요 속도는 바퀴 속도 차라 제동 중 미끄러져 도는 것을 못 봄). STATE 는 명령·만료 시각을 맞추는 데만 쓴다. 명령 만료와 DISARM 의 정지 경로가 펌웨어에서 다르므로(`drive.c` 1396·2285) 둘 다 재고 큰 쪽을 쓴다.
+   - **두 판정에 같이**: 깊이 `yaw_meas` = 0.02 rad + e_rel + Δψ_cmd + 인식·드리프트 요를 `max_reach_m` 과 `longitudinal.feasible` 에 같이 넘긴다(`tools/bundled_pallet_model.py` 455). **횡 판정**(`lateral_fits`, 전환과 첫 송신)도 같은 요 구간을 쓴다(재검토 5 P1-1): 참 상대 요 구간 [ψ_rel − e_rel − Δψ_cmd, ψ_rel + e_rel + Δψ_cmd] 의 양 끝마다 부호 있는 앞면 투영(`offset_at_face_m`)과 깊이 선의 횡 이동으로 `lateral_fits` 를 부르고, 예산에 e_lat 를 더한다. 설계 5.3 의 '[ψ̂ − e_ψ, ψ̂ + e_ψ]' 는 C 에서는 이 구간으로 바뀐다.
+   - 승인 증거에 k_curve·이동량 오차·ω_max·t_stop·지연 상한 중 하나라도 없으면 C 첫 송신을 `insert_yaw_budget_missing` 으로 거부한다. C 에는 SLAM 요 오차(`slam_heading_deg`)가 들어가지 않는다.
+   - **측정 비용**: 곡선 주행 한 묶음(몇 번)에서 바닥 표시·줄자·D435i 자이로로 k_curve·이동량 오차·ω_max·t_stop(만료·DISARM 각각)을 함께 얻는다. A 와 C 가 같이 쓰므로 한 번이다. 총괄에 알린다.
+   - **12판까지의 '관측 때 SLAM 오차 분포' 전제는 없어졌다.** 남는 전제는 곡선 주행 몇 번이 운용 중 오도메트리 오차를 덮는다는 것이다(바닥·하중이 같을 때).
+   - A 는 등록 기준이 지도의 테이프라 SLAM 항이 남는다. A 쪽은 실차-전체-파이프라인이 P5b 에서 정한다. C 를 이렇게 바꿨다는 것은 알렸다.
