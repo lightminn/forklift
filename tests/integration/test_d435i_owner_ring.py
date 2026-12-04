@@ -410,6 +410,21 @@ def test_manual_colour_exposure_is_in_the_fingerprint_and_auto_exposure_values_a
     assert print_of(1.0, 100.0) == print_of(1.0, 200.0)
 
 
+def test_a_depth_entry_is_read_and_registered_in_one_ring_step(monkeypatch):
+    """Codex 5b-1 round 4 P2-1: with the ring up the entry time comes from ring.enter (one step), not from the
+    owner's clock followed by begin."""
+    rs, stereo, motion, rgb = rig()
+    clock = Clock()
+    o = make_owner(rs, clock)
+    o.start()
+    calls = []
+    monkeypatch.setattr(o.ring, "begin", lambda *a: calls.append(a))
+    clock.t += 5 * MS
+    t1 = o._entry("depth")
+    assert t1 == clock.t and o.ring._entering == [t1] and calls == []
+    o.close()
+
+
 def test_manual_depth_exposure_is_in_the_fingerprint_but_not_in_the_six_depth_keys(tmp_path):
     """Codex 5b-1 round 3 P2-3: depth auto exposure off -- the exposure and gain read back are capture facts of the
     concurrent fingerprint; depth.yaml's settings_sha256 (its six-key contract) is unchanged."""

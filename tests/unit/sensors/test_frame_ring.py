@@ -314,13 +314,13 @@ def test_a_loss_notice_never_returns_between_a_commits_drain_and_its_decision():
     real_drain, order, threads = r._drain, [], []
 
     def drain_then_lose():
-        entering = real_drain()
+        drained = real_drain()
         r._drain = real_drain
         t = threading.Thread(target=lambda: (r.lost("usb", now + 1 * MS), order.append("lost returned")))
         threads.append(t)
         t.start()
         t.join(0.2)  # it waits for the ring the commit holds
-        return entering
+        return drained
 
     r._drain = drain_then_lose
     assert r.commit_if_valid(w.token, now + 2 * MS, lambda: order.append("commit")) is True
@@ -472,6 +472,30 @@ def test_while_a_copy_past_the_gap_is_pending_an_old_token_is_refused_but_the_ge
     assert r.still_valid(token, 1350 * MS) is False and r.frame_gen == 1
     r.push("depth", 1250 * MS, 101, 1250.0, HW, depth_payload(1), done_ns=1360 * MS)
     assert r.commit_if_valid(token, 1360 * MS, lambda: None) is True
+
+
+def test_an_entry_read_on_the_rings_clock_is_in_flight_as_it_is_read():
+    """Round 4 P2-1: enter() reads the entry time and registers it in one step, so no query falls between."""
+    t = {"now": 1000 * MS}
+    r = ring(clock=lambda: t["now"])
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    t["now"] = 1280 * MS
+    t1 = r.enter("depth")
+    assert t1 == 1280 * MS and r._entering == [t1]
+    t["now"] = 1310 * MS
+    assert r.window(0, 10**13, 1, 1310 * MS) is not None and r.frame_gen == 1
+    r.push("depth", t1, 101, 1280.0, HW, depth_payload(1))
+    assert _gen_and_kept(r, 1320 * MS) == (1, [100, 101])
+
+
+def test_a_query_judges_the_gap_on_the_rings_clock_when_it_holds_the_ring():
+    """Round 4 P2-2: a commit asked at 1299 that gets the ring at 1310 is judged at 1310 (gap boundary 1300)."""
+    t = {"now": 1000 * MS}
+    r = ring(clock=lambda: t["now"])
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    token = r.window(0, 10**13, 1, 1000 * MS).token
+    t["now"] = 1310 * MS
+    assert r.commit_if_valid(token, 1299 * MS, lambda: None) is False
 
 
 def test_a_late_copy_takes_no_queue_place():

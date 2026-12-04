@@ -27,6 +27,13 @@ are not judged. ``window.token`` = (camera generation, frame generation); a cons
 with its request and applies the result through ``commit_if_valid(token, now, commit)``, which checks it and calls
 ``commit()`` (a short in-memory step) under the ring's lock, so a loss judged after the check cannot slip in between.
 ``commit`` must not call back into the ring or its owner, nor wait for an SDK callback: a loss notice waits for it.
+A window returned is no promise that its token can still commit (a gap may be pending on a copy in flight): the result
+is applied only through ``commit_if_valid``.
+
+The owner gives the ring its clock (``clock``): entries are read and registered by ``enter``, copy ends are read as
+the frame is queued, and a query judges the gap at the ring's time when it holds the ring (not later than the caller's
+``now``). Without a clock (synchronous input, tests) a push is taken as copied at once unless ``done_ns`` says
+otherwise; asynchronous copies need the clock or ``done_ns`` to be judged the same with or without a query.
 """
 
 from __future__ import annotations
@@ -121,6 +128,17 @@ class FrameRing:
             with self._qlock:
                 self._entering.append(int(t1_ns))
 
+    def enter(self, stream: str) -> int:
+        """A callback's entry on the ring's clock: read and (depth) registered in one step under the queue lock, so
+        no query falls between the two (Codex 5b-1 round 4 P2-1). Returns t1."""
+        if self._clock is None:
+            raise RuntimeError("frame_ring: enter() needs the ring's clock")
+        with self._qlock:
+            t = int(self._clock())
+            if stream == "depth":
+                self._entering.append(t)
+        return t
+
     def abort(self, stream: str, t1_ns: int) -> None:
         """The callback entered at ``t1_ns`` failed before its push: no reception, it holds nothing off."""
         if stream == "depth":
@@ -158,9 +176,11 @@ class FrameRing:
                 self._lock.release()
 
     # --- judgement (under self._lock) -----------------------------------------------------------------------------------
-    def _drain(self) -> list:
-        """Judge what is queued; returns the depth entries in flight read in the same step as the queue."""
+    def _drain(self) -> tuple:
+        """Judge what is queued; returns the depth entries in flight and the ring's clock (None without one), both
+        read in the same step as the queue."""
         with self._qlock:
+            now_q = None if self._clock is None else int(self._clock())
             items = list(self._queue)
             self._queue.clear()
             self._nq = 0
@@ -181,7 +201,7 @@ class FrameRing:
                 self._frame(*e[1:])
             except Exception as exc:  # noqa: BLE001 -- a frame that cannot be judged ends the ring, never the batch
                 self._boundary(f"judge_error:{type(exc).__name__}", e[2], final=True)
-        return entering
+        return entering, now_q
 
     def _gap_before(self, at_ns: int) -> None:
         last = self._last_t1
@@ -261,8 +281,10 @@ class FrameRing:
         """Judge the queue and the gap at ``now_ns``. True while the gap from the last reception has passed and only a
         copy still in flight could show the stream unbroken: the cut waits for it, a commit does not
         (Codex 5b-1 round 3 P2-2)."""
-        entering = self._drain()  # read in the same step as the queue (round 3 P2-1)
-        now, last = int(now_ns), self._last_t1
+        entering, now_q = self._drain()  # read in the same step as the queue (round 3 P2-1)
+        # with a clock the gap is judged when the ring is held, not when the caller read its time (round 4 P2-2)
+        now = int(now_ns) if now_q is None else max(int(now_ns), now_q)
+        last = self._last_t1
         live = [e for e in entering if now <= e + self.gap_ns]  # older: failed receptions
         with self._qlock:
             self._entering = [e for e in self._entering if now <= e + self.gap_ns]

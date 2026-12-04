@@ -103,12 +103,12 @@ class D435iOwner:
             self._to_ring("color", t1_ns, n, ts_ms, dom, {"pixels": pixels, "intrinsics": intr, "extrinsics": extr})
 
     def _entry(self, stream: str) -> int:
-        """A ring callback's entry time; the ring learns a depth frame is in flight (Codex 5b-1 round 1 P3)."""
-        t = int(self._now())
+        """A ring callback's entry time; with the ring up it is read and registered in one ring step (Codex 5b-1
+        round 4 P2-1), before that it is the owner's clock (the frame is left out as before_ring)."""
         ring = self.ring
         if ring is not None:
-            ring.begin(stream, t)
-        return t
+            return ring.enter(stream)
+        return int(self._now())
 
     def _entry_abort(self, stream: str, t1_ns: int) -> None:
         """The callback entered at ``t1_ns`` failed before it reached the ring (Codex 5b-1 round 2 P2-1)."""
