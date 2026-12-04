@@ -48,13 +48,16 @@ WARMUP_S = 0.5  # how long a start scan that expects no /pose waits before it is
 
 def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad: float, angle_increment_rad: float,
                          range_min_m: float, range_max_m: float) -> float:
-    """The start check's endpoint fraction: ``slam_map.endpoint_fraction`` (the survey's occupied cells dilated by one)
-    plus the endpoints within one cell past the grid's +x / +y edges. slam_toolbox 2.8.5's Karto sizes its grid as
-    round(extent / resolution) cells from the nearest hit and puts a hit into cell round((x - min) / resolution), so the
-    hits in the last rounding bucket at the +x / +y extremes -- the survey's farthest walls -- fall outside both the
-    bundle's grid and /map (upstream Jazzy adds a cell; the image does not; plan 2026-12-03-real-survey-map 5, lead
-    decision (a) 2026-12-04). Only that band counts: an endpoint further out (an open door, an object outside the map)
-    or past the -x / -y edges, which Karto keeps, is no wall. The shared score (sim L4) is unchanged."""
+    """The start check's endpoint fraction: ``slam_map.endpoint_fraction`` (endpoints on the survey's occupied cells
+    dilated by one) with the endpoints the map cannot judge left out of the denominator. slam_toolbox 2.8.5's Karto
+    sizes its grid as round(extent / resolution) cells from the nearest hit and puts a hit into cell
+    round((x - min) / resolution), so the hits whose grid x lies in [w - 0.5, w + 0.5) cells (the same in y) -- the
+    survey's farthest walls -- are in neither the bundle's grid nor /map (upstream Jazzy adds a cell; the image does
+    not; plan 2026-12-03-real-survey-map 5, lead decision (a) 2026-12-04). An endpoint in that band, on the inner side
+    of the other axis's far edge and not past its -x / -y edge, is unjudged unless it is on a wall anyway; the band is
+    no evidence of a match, so it never takes more than half of the scan out of the denominator (Codex edge round 1).
+    An endpoint further out (an open door, an object outside the map) or past the -x / -y edges, which Karto keeps,
+    is a miss. The shared score (sim L4) is unchanged."""
     r = np.asarray(ranges, float)
     angles = laser_pose[2] + angle_min_rad + angle_increment_rad * np.arange(len(r))
     measured = np.isfinite(r) & (r >= range_min_m) & (r <= range_max_m)
@@ -66,11 +69,13 @@ def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad:
     on_wall = inside & slam_map.dilated(grid.occupied(), 1)[rows, cols]
     dx, dy = points[:, 0] - grid.origin[0], points[:, 1] - grid.origin[1]
     c, s = math.cos(grid.origin[2]), math.sin(grid.origin[2])
-    col = np.floor((c * dx + s * dy) / grid.resolution_m)
-    row = np.floor((-s * dx + c * dy) / grid.resolution_m)
+    gx = (c * dx + s * dy) / grid.resolution_m  # grid-local, in cells (as Grid.cells_of)
+    gy = (-s * dx + c * dy) / grid.resolution_m
     h, w = grid.data.shape
-    band = ((col == w) & (row >= -1) & (row <= h)) | ((row == h) & (col >= -1) & (col <= w))
-    return float((on_wall | band).sum()) / len(points)
+    band = (((gx >= w - 0.5) & (gx < w + 0.5) & (gy >= 0) & (gy < h + 0.5))
+            | ((gy >= h - 0.5) & (gy < h + 0.5) & (gx >= 0) & (gx < w + 0.5)))
+    judged = on_wall | ~band
+    return float(on_wall.sum()) / max(float(judged.sum()), len(points) / 2)
 
 
 class BridgeCore:

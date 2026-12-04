@@ -11,7 +11,11 @@ import pytest
 
 from forklift_core.localization import slam_link, slam_map
 from forklift_core.localization import slam_real_link as rl
-from forklift_core.localization.real_bridge_core import WARMUP_S, BridgeCore
+from forklift_core.localization.real_bridge_core import (
+    WARMUP_S,
+    BridgeCore,
+    start_check_fraction,
+)
 
 MS = 1_000_000
 RES = 0.05
@@ -186,15 +190,59 @@ def edge_start(x0, x1, y0, y1, *, far_walls=False):
     return io, core
 
 
-def test_the_walls_karto_left_just_past_the_grid_s_x_y_edge_count_as_walls():
+def test_the_walls_karto_dropped_past_the_grid_s_x_y_edge_are_not_judged():
     """ws1 jobs 24085 / 24089 (C3a real stack): the far walls lie in the last rounding bucket, outside the grid; the
-    shared score read about half the endpoints on walls. The start check counts endpoints within one cell past the
-    +x / +y edges as on the wall the survey's farthest hits made (lead decision (a), 2026-12-04)."""
+    shared score read about half the endpoints on walls. The start check leaves the endpoints of that bucket past the
+    +x / +y edges unjudged (lead decision (a), 2026-12-04)."""
     shared = slam_map.endpoint_fraction(karto_room(), A, rect_scan_of(A, 0.02, 5.01, 0.02, 5.01)(1, 0).ranges_m,
                                         -math.pi, 2 * math.pi / 360, 0.1, 8.0)
     assert shared < 0.65  # the shared score is unchanged (sim L4)
     io, core = edge_start(0.02, 5.01, 0.02, 5.01)
     assert io.states()[-1] == (1, "ready"), io.frames[-1]
+
+
+def test_a_wall_karto_dropped_from_inside_the_last_cell_is_not_judged_either():
+    """Codex edge round 1 P2: Karto drops the hits of grid x in [w - 0.5, w + 0.5) cells (round), so a far wall at
+    4.98 m of a 5 m grid is gone although it lies inside the last floor cell."""
+    io, core = edge_start(0.02, 4.98, 0.02, 4.98)
+    assert io.states()[-1] == (1, "ready"), io.frames[-1]
+
+
+def test_endpoints_in_the_band_are_no_evidence_of_a_match():
+    """Codex edge round 1 P1: the band's endpoints are left unjudged, not counted on a wall -- a scan whose other
+    endpoints are on no wall (here walls at 1 m, inside the grid's free space) is not localized, and the band never
+    takes more than half of the scan out of the score."""
+    io, core = edge_start(1.0, 5.01, 1.0, 5.01)
+    assert io.states()[-1] == (1, "not_localized") and not core.closed
+    grid = karto_room(far_walls=True)
+    # a forward fan of 360 beams from x = 4.0: 359 end at x = 5.01 (the +x band), one on the wall at 4.9 m -- the one
+    # judged endpoint cannot carry the scan
+    pose = (4.0, 2.5, 0.0)
+    a0, inc = -0.3, 0.6 / 359
+    r = 1.01 / np.cos(a0 + inc * np.arange(360))
+    r[0] = 0.92 / math.cos(a0)
+    frac = start_check_fraction(grid, pose, r, a0, inc, 0.1, 8.0)
+    assert frac == pytest.approx(1 / 180)  # one hit over half the scan
+
+
+def test_the_band_stops_at_the_other_axis_minus_edges():
+    """Codex edge round 1 P2: grid-local (5.01, -0.03) and (-0.03, 5.01) are past a -x / -y edge, which Karto keeps --
+    unjudged misses, not band; (5.01, 2.5) is band."""
+    grid = karto_room()
+    pose = (2.5, 2.5, 0.0)
+
+    def frac(*points):
+        ang = [math.atan2(y - pose[1], x - pose[0]) for x, y in points]
+        rng = [math.hypot(x - pose[0], y - pose[1]) for x, y in points]
+        order = np.argsort(ang)
+        ang, rng = np.asarray(ang)[order], np.asarray(rng)[order]
+        assert len(points) == 2
+        return start_check_fraction(grid, pose, rng, ang[0], ang[1] - ang[0], 0.1, 8.0)
+
+    on_wall = (0.02, 1.0)  # column 0, occupied
+    assert frac(on_wall, (5.01, 2.5)) == pytest.approx(1.0)  # the band point is left out: 1 / max(1, 1)
+    assert frac(on_wall, (5.01, -0.03)) == pytest.approx(0.5)  # a miss, judged
+    assert frac(on_wall, (-0.03, 5.01)) == pytest.approx(0.5)
 
 
 @pytest.mark.parametrize("walls, far", [((0.02, 5.5, 0.02, 5.5), False),     # an open door / an object outside the map
