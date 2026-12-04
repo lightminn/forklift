@@ -13,7 +13,8 @@ usage: teleop_bridge.py --device D [--baud B] --empty-forks --forks-clear --lift
 DEGRADE by default (docs/plans/2026-12-04-teleop-degraded-parts.md): a missing or invalid part (a KTH, an MT, the
 lidar) takes away only what rests on it -- the wheels run open loop under the operator's duty cap (console-editable,
 default 0.30), the steering without its KTH is held straight, an unjudgeable lidar gives the cap instead of 0.
-``--no-degrade`` keeps the session as before (every part required); a survey always drives that way.
+``--no-degrade`` keeps the session as before (every part required); a survey and a ``--profile`` session always
+drive that way.
 
 The record (docs/design/2026-11-14-teleop-record-state-markers-clock.md): a header line, every STATE the host took
 (``{"t": "state", "host_ns", "read_ns", ...}``, the bring-up record's row), every cycle's row as before (no ``t``),
@@ -173,7 +174,11 @@ class Bridge:
         ``degrade`` (docs/plans/2026-12-04-teleop-degraded-parts.md): the session goes on with parts missing --
         config/real/teleop_parts.yaml read, the arm DEGRADE, the speed unmeasured where the MTs do not stand behind
         it, the open-loop duty under the operator's ``duty_cap``, the console's parts_set / duty_cap_set open.
-        ``lidar_note``: why the session has no lidar (shown on the console)."""
+        ``lidar_note``: why the session has no lidar (shown on the console). A ``profile`` session is never DEGRADE:
+        its trials rest on the measured speed and steering (Codex impl review rounds 14-17; ``session_degrade``)."""
+        if profile is not None and degrade:
+            raise ValueError("a profile session runs without DEGRADE (its trials rest on the measured speed and "
+                             "steering)")
         self.clock = clock
         # 7b (docs/design/2026-11-16-bridge-scan-permit.md): the scan permit is the floor permission, fed each STATE
         # and polled each cycle
@@ -264,9 +269,7 @@ class Bridge:
         reading = self.core.reading
         valid = reading is not None and reading.speed.valid
         speed = reading.speed.signed_mps if valid else 0.0
-        if (valid and abs(speed) < self.limits.stop_speed_mps) or (not valid and self.core.unmeasured_stand()):
-            # DEGRADE: an MT not counting yet leaves the speed unmeasured -- the counts and the applied duty show the
-            # stand (Codex impl review round 14 P1-2)
+        if valid and abs(speed) < self.limits.stop_speed_mps:
             self._still_since = now_ns if self._still_since is None else self._still_since
         else:
             self._still_since = None
@@ -274,17 +277,13 @@ class Bridge:
         self._last_cycle_ns = now_ns
         obs = dprof.Observation(
             dt_s=dt, speed_valid=valid, speed_mps=speed,
-            # a DEGRADE reading without its steering carries 0.0 as a placeholder: no measured angle (Codex impl review
-            # round 16 P1-2 -- the presteer never passes on it)
-            meas_q=None if reading is None or reading.steering_rad is None or not reading.steering_known
-            else reading.steering_rad,
+            meas_q=None if reading is None or reading.steering_rad is None else reading.steering_rad,
             armed=bool(rec.get("armed")), mode=str(rec.get("mode")), target_mps=float(rec.get("target_mps") or 0.0),
             applied_mps=float(rec.get("applied_mps") or 0.0), applied_q=self.core.q_cmd, permit=out.permit,
             port=rec.get("port"), direction_cut=rec.get("direction_cut"), stop=rec.get("stop") or rec.get("disarm") or self.arbiter.preempt_latch,
             # only the command the arbiter accepted (owner, lease, generation, age) carries the operator's deadman:
             # an observer's or a refused message never releases anything (Codex G6 code review P1-1)
-            deadman=bool(self.arbiter.teleop and self.arbiter.teleop.get("deadman")), policy=rec.get("policy"),
-            unmeasured_ends=self.degrade)
+            deadman=bool(self.arbiter.teleop and self.arbiter.teleop.get("deadman")), policy=rec.get("policy"))
         row = self.profile.step(now_ns, obs)
         if self.profile.zero_now:
             # the request dropped to zero (an end, or a drive finished): the accepted command's speed goes to zero
@@ -719,6 +718,12 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
     return starts
 
 
+def session_degrade(*, no_degrade: bool, surveying: bool, profile) -> bool:
+    """DEGRADE unless ``--no-degrade``; a survey and a profile always drive as before (plan 2.8: the survey's
+    odometry rebuild, the profile's trials, rest on every part -- DEGRADE surveys: later)."""
+    return not no_degrade and not surveying and not profile
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--device", required=True)
@@ -785,7 +790,7 @@ def main(argv=None) -> int:
     if args.scan_socket is not None and args.synthetic_permit:
         print("--scan-socket is not combined with --synthetic-permit", file=sys.stderr)
         return 2
-    degrade = not args.no_degrade and not surveying  # a survey drives as before (plan 2.8; DEGRADE surveys: later)
+    degrade = session_degrade(no_degrade=args.no_degrade, surveying=surveying, profile=args.profile)
     got = lidar_setup(args.scan_socket, args.lidar_mount, args.lidar_mask, degrade=degrade)
     if got == 2:
         return 2

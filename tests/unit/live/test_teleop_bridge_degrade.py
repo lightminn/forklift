@@ -1000,21 +1000,6 @@ def test_the_first_duty_shown_in_the_cycle_the_latch_ends_is_still_recorded():
     assert len(first) == 1 and max(first[0]["duty"]) > 0, evs
 
 
-def test_an_unmeasured_stand_needs_every_mt_installed_and_sound():
-    """Codex impl review round 15 P1-1: a stand the counts show is one only while each MT could count -- installed,
-    not off, not missing; with no MT the counts never move whatever the wheels do."""
-    r = armed(drig())
-    r.run(40)
-    assert r.bridge.unmeasured_stand()
-    r = armed(drig(cfg={"mt_installed": (False, False)}))
-    r.run(40)
-    assert not r.bridge.unmeasured_stand()
-    r = armed(drig())
-    r.bridge.set_part_off("mt_left", True)
-    r.run(40)
-    assert not r.bridge.unmeasured_stand()
-
-
 def test_the_first_duty_is_found_in_any_state_of_the_cycle():
     """Codex impl review round 15 P2-2: two STATEs in one cycle -- ARMED with the first duty, then STOPPING with
     none: the first duty is the earlier one's."""

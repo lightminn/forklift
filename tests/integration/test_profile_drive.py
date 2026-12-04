@@ -166,37 +166,3 @@ def test_a_gate_that_fires_mid_drive_voids_with_its_reason_and_the_trial_is_run_
     assert result == "done" and retried, (result, retried)
     assert all(v.startswith(GATE_VOIDS) and v.count(":") >= 2 for v in retried), retried  # the gate is named
 
-
-def test_a_degrade_session_starts_a_profile_from_a_stand_never_driven(run):
-    """Codex impl review round 14 P1-2: in a DEGRADE session the MTs read unobserved until the wheels first count, so
-    the speed is unmeasured -- a stand the counts and the applied duty show (nothing moved, nothing driven) still
-    lets a profile start, as without DEGRADE."""
-    r = run(profile=PROFILE, degrade=True)
-    r.to_ready()
-    r.cycles(60, teleop={"speed_ratio": 0.0, "deadman": False})
-    assert [w["state"] for w in r.recs[-1]["parts"]["mt"]["wheels"]] == ["unobserved", "unobserved"]
-    result, retried = trial(r, teleop={"speed_ratio": -1.0, "curvature_ratio": 0.0, "deadman": True},
-                            until=lambda rec: False, expect="done")
-    assert result == "done", (retried, rows(r, "profile")[-3:])  # the MTs count once driven: the distance ends it
-
-
-def test_a_degrade_profile_on_frozen_counts_is_void_not_driven_on(run):
-    """Codex impl review round 15 P1-1: the MT counts never move (the model's frozen encoders) -- the trial starts
-    from the stand, and its drive, whose speed stays unmeasured, is void within the ramp's slack, not driven on to
-    the overtime past its distance."""
-    r = run("--encoder-frozen", "0", "--encoder-frozen", "1", profile=PROFILE, degrade=True)
-    result, retried = trial(r, teleop={"speed_ratio": -1.0, "curvature_ratio": 0.0, "deadman": True},
-                            until=lambda rec: False, expect="void:unmeasured")
-    assert result == "void:unmeasured", (result, retried)
-
-
-def test_a_degrade_profile_with_the_steering_unknown_never_passes_its_presteer(run):
-    """Codex impl review round 16 P1-2: the steering KTH invalid from the boot -- the DEGRADE reading's steering is
-    unknown (its 0.0 only a placeholder), so the presteer never takes it as measured: the trial is void there and
-    the model is never driven."""
-    r = run("--kth-invalid-at-ms", "M:0", profile=PROFILE, degrade=True)
-    result, retried = trial(r, teleop={"speed_ratio": -1.0, "curvature_ratio": 0.0, "deadman": True},
-                            until=lambda rec: False, expect="void:presteer_timeout")
-    assert result == "void:presteer_timeout", (result, retried)
-    assert r.nonzero() == []
-

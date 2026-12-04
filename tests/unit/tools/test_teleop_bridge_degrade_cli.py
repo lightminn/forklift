@@ -8,6 +8,8 @@ import hashlib
 import sys
 from pathlib import Path
 
+import pytest
+
 from test_teleop_bridge_survey import Console, NoDevice, _state
 
 REPO = Path(__file__).resolve().parents[3]
@@ -353,4 +355,15 @@ def test_a_profile_channel_takes_the_degrade_split():
     seen = []
     out = ch.take_cycle(lambda ordered: (seen.append(list(ordered)) or ordered, []))
     assert seen == [[]] and len(out) == 4
+
+
+def test_a_profile_session_is_never_degrade():
+    """Codex impl review rounds 14-17: a profile's trials rest on the measured speed and steering -- like a survey, a
+    profile session drives as before, and the bridge refuses the two together."""
+    assert tb.session_degrade(no_degrade=False, surveying=False, profile=None) is True
+    assert tb.session_degrade(no_degrade=False, surveying=False, profile="p.yaml") is False
+    assert tb.session_degrade(no_degrade=False, surveying=True, profile=None) is False
+    assert tb.session_degrade(no_degrade=True, surveying=False, profile=None) is False
+    with pytest.raises(ValueError, match="profile"):
+        tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, profile=object(), degrade=True)
 

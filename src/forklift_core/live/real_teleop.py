@@ -27,7 +27,7 @@ from forklift_core.safety.arbiter import PARTS_LEASED, Feedback
 from forklift_core.safety.teleop_drive import TeleopLimits, bundle
 from forklift_core.safety.truth_access import SafetySpeed
 
-from forklift_core.live.teleop_parts import MISSING, OK, UNOBSERVED, MtTracker, TeleopParts
+from forklift_core.live.teleop_parts import MISSING, MtTracker, TeleopParts
 
 SCHEMA = "teleop_bridge/1"
 STANDING_MPS = 0.01  # the stop confirmation's speed (MissionCore.STANDING_MPS)
@@ -898,17 +898,6 @@ class TeleopBridge:
         if over:
             self.host.drop_frames(("DRIVE",), "duty_cap", keep_arming_zero=True, only=over)
             self.host.void_inflight_drive(int(now_ns), "duty_cap", only=over)
-
-    def unmeasured_stand(self) -> bool:
-        """DEGRADE: the speed unmeasured (an MT not counting yet), the board applying no duty and the counts standing
-        over the stand window -- a stand as the counts show it (Codex impl review round 14 P1-2: a profile's start
-        from a stand never driven)."""
-        if not self.degrade or self.reading is None or not self._unmeasured(self.reading) or not self.samples:
-            return False
-        if any(self.mt.status(w).state not in (OK, UNOBSERVED) for w in (0, 1)):
-            return False  # an MT not installed, off or missing never counts, whatever the wheels do (round 15 P1-1)
-        st = self.samples[-1].state
-        return st.duty_e4[0] == 0 and st.duty_e4[1] == 0 and counts_still(self.samples, self.params)
 
     def _duty_after_latch(self, st, direction: int) -> bool:
         """The STATE shows a duty the board applied from a DRIVE made after the latch (its last received frame
