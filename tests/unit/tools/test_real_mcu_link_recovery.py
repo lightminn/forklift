@@ -8,6 +8,7 @@ ends the link for good. ``ReconnectingLink`` claims right after the executor loc
 it closes, and stops for good when a release times out twice (``abandoned``: nothing read, written or reopened)."""
 
 import contextlib
+import errno
 import os
 import sys
 import tty
@@ -826,97 +827,7 @@ def test_a_close_from_the_tick_callback_skips_the_writes(pty, monkeypatch):
 
 # --- Codex P4b-1 round 8 ---------------------------------------------------------------------------------------------
 
-def _swap_during_release(link, own, host):
-    """While ``own`` is being released, another thread tries to close the link and reopen it under a new claim; it is
-    given 0.3 s (with the lifecycle serialized it waits for the release in hand to finish)."""
-    import threading
-
-    real = own.release
-    box = {}
-
-    def release(timeout_s=1.0):
-        real(timeout_s)
-        if "t" not in box:
-            def swap():
-                link.close("swap")
-                link.service(host, 10**12)  # past retry_s
-            box["t"] = threading.Thread(target=swap)
-            box["t"].start()
-            box["t"].join(0.3)
-
-    own.release = release
-    return box
-
-
-def test_a_swap_during_close_keeps_the_new_link(pty, monkeypatch):
-    """P2-2: a close stuck in its release while another thread closes and reopens -- the late close never drops the
-    new link's reference (its fd and claim would be orphaned and the next opening hit our own lock)."""
-    master, slave = pty
-    claims = Claims()
-    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
-    host = NullHost()
-    link.service(host, 0)
-    box = _swap_during_release(link, claims.made[0], host)
-    link.close("exit")
-    box["t"].join(2)
-    assert link.link is not None and len(claims.made) == 2 and claims.made[1].released == 0
-    assert link.link.ownership is claims.made[1]
-    link.close("exit")
-
-
-def test_a_swap_during_a_loss_does_not_close_the_new_link(pty, monkeypatch):
-    """P2-1: the old link's loss passes its identity check, then another thread closes and reopens while the loss is
-    releasing -- the new claim and fd are never released by the old loss."""
-    master, slave = pty
-    claims = Claims()
-    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
-    host = NullHost()
-    link.service(host, 0)
-    old = link.link
-    box = _swap_during_release(link, claims.made[0], host)
-    link._lost(host, 1, rml.LinkLost("gone"), old)
-    box["t"].join(2)
-    assert all(own.released <= 1 for own in claims.made)
-    assert len(claims.made) == 2  # the swap ran after the loss and reopened
-    assert link.link is not None and link.link.ownership is claims.made[1] and claims.made[1].released == 0
-    link.close("exit")
-
-
 # --- Codex P4b-1 round 9 ---------------------------------------------------------------------------------------------
-
-def test_a_close_racing_a_pump_s_callback_close_never_deadlocks(pty, monkeypatch):
-    """P2: thread A closes (lifecycle lock, then the inner fd's I/O lock) while thread B's pump holds that I/O lock and,
-    from ``next_frame``, closes too -- both return, the claim released once, no link left."""
-    import threading
-    import time as time_
-
-    master, slave = pty
-    claims = Claims()
-    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
-    link.service(NullHost(), 0)
-    inside, go, out = threading.Event(), threading.Event(), {}
-
-    class CallbackClosing(NullHost):
-        def next_frame(self, now_ns):
-            if "b" not in out:
-                out["b"] = None
-                inside.set()
-                go.wait(2)
-                out["b"] = link.close("callback")
-            return None
-
-    b = threading.Thread(target=lambda: link.transmit(CallbackClosing(), 1), daemon=True)
-    b.start()
-    assert inside.wait(2)
-    a = threading.Thread(target=lambda: out.__setitem__("a", link.close("exit")), daemon=True)
-    a.start()
-    time_.sleep(0.2)  # A is past its release, waiting for the pump's I/O lock (with the bug: holding the lifecycle lock)
-    go.set()
-    a.join(3)
-    b.join(3)
-    assert not a.is_alive() and not b.is_alive(), "deadlocked"
-    assert out["a"] is True and out["b"] is True and link.link is None and claims.made[0].released == 1
-
 
 def test_no_reopening_while_the_old_fd_is_still_being_closed(pty, monkeypatch):
     """P2: between the release and the old fd's close (done outside the lifecycle lock) a service never opens the
@@ -1093,6 +1004,9 @@ def test_a_raising_loss_callback_ends_the_link_with_its_claim_and_fd_let_go(pty,
     with pytest.raises(OSError):
         link._lost(SettlingHost({where}), 1, rml.LinkLost("gone"), lk)
     assert claims.made[0].released == 1 and lk.discarded and link._closing == 0 and link.link is None
+    with pytest.raises(OSError) as e:
+        os.fstat(lk.fd)  # closed (round 12 P3)
+    assert e.value.errno == errno.EBADF
     assert link.ended == "disconnect_failed"
     link.service(NullHost(), 10**12)
     assert len(claims.made) == 1 and link.link is None
@@ -1112,4 +1026,61 @@ def test_a_reopening_after_a_close_first_settles_the_old_link_with_the_host(pty,
     link.service(host, 10**12)
     assert host.log == [("abandoned", "DRIVE", 1), ("disconnected",)] and lk._cur is None
     assert len(claims.made) == 2 and link.link is not None
+    link.close("exit")
+
+
+# --- Codex P4b-1 round 12 --------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("call", ["close", "service", "transmit"])
+def test_a_second_thread_is_refused_and_changes_nothing(pty, monkeypatch, call):
+    """The link is single-threaded (every tool drives it from its one loop): a call from another thread -- the
+    cross-thread swaps and deadlocks of rounds 8-12 -- raises WrongThread before anything changes."""
+    import threading
+
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    link.service(NullHost(), 0)
+    lk = link.link
+    got = {}
+
+    def other():
+        try:
+            if call == "close":
+                link.close("other")
+            elif call == "service":
+                link.service(NullHost(), 1)
+            else:
+                link.transmit(NullHost(), 1)
+        except Exception as exc:  # noqa: BLE001 -- the refusal is what is checked
+            got["exc"] = exc
+
+    t = threading.Thread(target=other)
+    t.start()
+    t.join(2)
+    assert isinstance(got.get("exc"), rml.WrongThread)
+    assert link.link is lk and not lk.discarded and claims.made[0].released == 0
+    assert link.close("exit") and claims.made[0].released == 1
+
+
+def test_a_late_loss_of_an_older_link_leaves_the_closed_one_waiting_to_be_settled(pty, monkeypatch):
+    """P2-3: A closed, B opened and closed, then A's loss arrives -- B stays the link to settle (its frame part-way
+    out is abandoned and the host disconnected before the next opening), nothing ends."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    host = SettlingHost()
+    link.service(host, 0)
+    a = link.link
+    assert link.close("a")
+    link.service(host, 10**12)
+    b = link.link
+    b._cur, b._off = frame("DRIVE", 7), 1
+    assert link.close("b")
+    log_before = list(host.log)
+    link._lost(host, 2 * 10**12, rml.OwnerLost("recovery_owner_lost"), a)
+    assert link.ended is None and link._unsettled is b and host.log == log_before
+    link.service(host, 3 * 10**12)
+    assert host.log[len(log_before):] == [("abandoned", "DRIVE", 1), ("disconnected",)]
+    assert link.link is not None and len(claims.made) == 3
     link.close("exit")

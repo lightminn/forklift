@@ -48,6 +48,11 @@ class _Discarded(Exception):
     """A write reached a discarded link (closed, or abandoned meanwhile): the pump stops, nothing is written."""
 
 
+class WrongThread(RuntimeError):
+    """A ReconnectingLink is driven from one thread -- every tool's control loop (Codex P4b-1 round 12): a call from
+    another is refused before anything changes, so no swap, release or close of one thread interleaves another's."""
+
+
 class CloseInsideGuard(RuntimeError):
     """A link closed from inside a send guard on this thread (a gate callback): the release would take the state lock
     again, which is not reentrant. Refused before anything changes (Codex P4b-1 round 9 P3)."""
@@ -627,7 +632,11 @@ class BenchTtyLink(TtyLink):
 
 
 class ReconnectingLink:
-    """A device path reopened after loss; ``service`` is called every control cycle."""
+    """A device path reopened after loss; ``service`` is called every control cycle.
+
+    Single-threaded: ``open_first``, ``service``, ``receive``, ``transmit`` and ``close`` must come from the thread that
+    made the first of these calls (every tool drives the link from its one loop); another thread gets ``WrongThread``.
+    Re-entry on that thread -- a host callback inside a pump or an opening that closes the link -- is allowed."""
 
     def __init__(self, path: str, *, baud: int | None = None, retry_s: float = 0.5, opener=open_raw,
                  clock=None, product_reader=usb_product_of_fd, exclusive: bool = False,
@@ -662,6 +671,7 @@ class ReconnectingLink:
         # a link detached by ``close`` whose connection the host has not yet been told is over (Codex round 11 P3):
         # before the next opening its frame in hand is settled and the host disconnected
         self._unsettled: TtyLink | None = None
+        self._thread: int | None = None  # the one thread that drives this link (set by the first call)
         # One executor per device (docs/design/2026-11-19-real-safety-wiring.md 8): an exclusive flock on every fd this
         # link opens, a reconnect included; held elsewhere, the opening is refused (a ``device_busy`` event naming the
         # holder) and tried again later. Off by default (tests and rigs open one pty more than once); every tool that
@@ -694,9 +704,17 @@ class ReconnectingLink:
         """The open link's recovery claim (None: no claim or no link); read again for every use (P4b-1 1-2)."""
         return None if self.link is None else self.link.ownership
 
+    def _on_own_thread(self) -> None:
+        me = threading.get_ident()
+        if self._thread is None:
+            self._thread = me
+        elif self._thread != me:
+            raise WrongThread(f"{self.path}: driven from thread {self._thread}, called from {me}")
+
     def open_first(self, host: McuLinkHost, now_ns: int) -> None:
         """Try the first opening now, before a tool starts anything else (the teleop bridge: before its console), so a
         device held by another executor is refused first (design 8.1). Its events come out of the next ``service``."""
+        self._on_own_thread()
         if self.link is None and self.refused is None:
             self._pending += self._open(host, now_ns)
 
@@ -809,6 +827,7 @@ class ReconnectingLink:
         which then finds the link already detached and returns at once). Raises ``CloseInsideGuard`` when called from
         inside a send guard on this thread, before anything changes -- checked before the lifecycle lock too, which
         another thread's release waiting for that very guard may hold (round 10 P3-1)."""
+        self._on_own_thread()
         self._refuse_inside_guard(self.link, why)
         with self._lifecycle():
             return self._detach_locked(why)
@@ -851,8 +870,10 @@ class ReconnectingLink:
             return self._lost_locked(host, now_ns, exc, lk)
 
     def _lost_locked(self, host: McuLinkHost, now_ns: int, exc: LinkLost, lk: TtyLink) -> list[HostEvent]:
-        if self.link is not None and self.link is not lk:
-            lk.abandon(host, now_ns)  # the old link's own frame; the new one is left alone
+        if (self.link is not None and self.link is not lk) or (self._unsettled is not None and self._unsettled is not lk):
+            # an older link's loss after another was opened -- still open, or closed and waiting to be settled (round
+            # 12 P2-3): only the old link's own frame; the other is left alone
+            lk.abandon(host, now_ns)
             return []
         # the claim released and the fd queued for its close before any host callback, which may raise (round 11 P2-2)
         closed = self._detach_locked("recovery_owner_lost" if isinstance(exc, OwnerLost) else "lost")
@@ -885,6 +906,7 @@ class ReconnectingLink:
             return [] if lk is None else self._settled(host, now_ns, lk)
 
     def service(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
+        self._on_own_thread()
         events, self._pending = self._pending, []
         if self.refused is not None or self.ended is not None:
             return events + host.tick(now_ns)
@@ -920,6 +942,7 @@ class ReconnectingLink:
 
     def transmit(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
         """The writes only (a lost device is handled as in ``service``)."""
+        self._on_own_thread()
         lk = self.link
         if lk is None or not self.tx_enabled or self.ended is not None:
             return []
