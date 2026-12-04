@@ -64,8 +64,8 @@ FLOWS = {
         # 10b-1 (plan 3.4): a recognition registration's submit
         ("call", "submit_refusal", [(REC, frozenset({"submit_refusal"}))])],
     # 10b-1 (plan 3.1-3.2): recognize and the candidate registration, answered by the recognition path
-    ("src/forklift_core/live/real_loop.py", "self.recognition.request(msg, now_ns)"): (
-        "direct", None, [(REC, frozenset({"request"}))]),
+    ("src/forklift_core/live/real_loop.py", "observe_why"): (
+        "call", "request", [(REC, frozenset({"request"}))]),
     ("src/forklift_core/live/real_loop.py",
      "self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)"): (
         "direct", None, [(REC, frozenset({"register"}))]),

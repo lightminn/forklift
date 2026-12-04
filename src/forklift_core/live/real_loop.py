@@ -661,6 +661,12 @@ class RealLoop:
         applied = self.core._applied_now()  # noqa: SLF001 -- the applied map <- odom correction
         return view_of(now_ns, applied, self.odom_pose, (self.reloc_gen, self.core.relocalize_generation()))
 
+    def _rec_boundary(self) -> None:
+        """The console lease now (Codex 10b-1 rounds 1-2 P2-5/P2-3): read wherever the candidates are shown or used,
+        so a lease changed inside a tick never shows or registers the old operator's candidates."""
+        lease_ = self.link.a.lease
+        self.recognition.boundary(None if lease_ is None else lease_.lease_id)
+
     def _rec_current(self) -> bool:
         """Whether the newest registration is a recognition one (10b plan 3.3): its confirmation is bound whatever
         the D5 state of the run."""
@@ -720,6 +726,7 @@ class RealLoop:
             if "candidate_id" in msg:
                 if self.recognition is None:
                     return "recognition_off", {}  # 10b plan 3.2: the B/C form needs a run with recognition on
+                self._rec_boundary()  # round 2 P2-3
                 return self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)
             rev_ = register_pallet(core, msg["pallet_id"], msg["pose"])
             if not self._d5_confirm_required() and self.recognition is None:
@@ -748,7 +755,11 @@ class RealLoop:
                 return ("slam_stale" if self.stand_since_ns is not None else "not_still"), {}
             if msg["pallet_id"] not in core.targets.pallets:
                 return "unknown_pallet", {}
-            return self.recognition.request(msg, now_ns)
+            self._rec_boundary()
+            observe_why, fields = self.recognition.request(msg, now_ns)
+            if observe_why is None and self.operator_start is not None:
+                self.operator_start.void("observed_again")  # Codex 10b-1 round 2 P2-2: the eyes are asked again
+            return observe_why, {**fields}
         if kind == "operator_start":
             if core.relocalize_generation() is not None:
                 return "relocalize_required", {}  # 5c-2 (6, 2): no start check while the place is not known
@@ -852,6 +863,8 @@ class RealLoop:
     def real_status(self, now_ns: int) -> dict:
         """real_status (design 5): what the console needs beyond the arbiter's tick."""
         a, core, permit = self.link.a, self.core, self.permit
+        if self.recognition is not None:
+            self._rec_boundary()  # round 2 P2-3: the lease this status is published under
         recovery = getattr(core, "field_recovery", None)
         start = self.operator_start
         return {
@@ -1975,8 +1988,7 @@ class RealLoop:
         self.speed = reading.speed
         still = self._still(now_ns)
         if self.recognition is not None:
-            lease_ = self.link.a.lease
-            self.recognition.boundary(None if lease_ is None else lease_.lease_id)  # round 1 P2-5
+            self._rec_boundary()  # round 1 P2-5
             self.recognition.tick(self._rec_view(now_ns), self._still_serial if still else None)
         if not still and self.operator_start is not None:
             self.operator_start.void("moved")  # 5c-1: a check given before the truck moved does not count

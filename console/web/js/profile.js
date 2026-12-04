@@ -284,6 +284,7 @@ export const REJECT = {
   stop_changed: "관측 뒤 차가 움직였습니다 · 다시 관측하세요",
   camera_changed: "관측 뒤 카메라 연결이 바뀌었습니다 · 다시 관측하세요",
   correction_moved: "관측 뒤 위치 보정이 허용보다 크게 바뀌었습니다 · 다시 관측하세요",
+  observed_again: "이 팔레트를 다시 관측했습니다 · 새 후보로 다시 등록하세요",
   mount_changed: "카메라 장착 기록이 바뀌었습니다 · 다시 관측하세요",
   relocalized: "관측 뒤 위치를 다시 잡았습니다 · 다시 관측하세요",
   recognition_mission_not_ready: "인식으로 등록한 팔레트의 작업은 아직 열리지 않았습니다",

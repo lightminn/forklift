@@ -183,10 +183,7 @@ class Recognition:
         if res.status.startswith("error:"):
             self._end("worker_failed", reason=res.status)
             return
-        if not res.candidates:
-            self._end(res.status)
-            return
-        fz = res.frozen
+        fz = res.frozen  # a result without candidates is checked too before it is shown (Codex round 2 P2-4)
         out: dict = {}
 
         def commit():
@@ -254,6 +251,8 @@ class Recognition:
             return "not_still", {}
         n = self.s.n_b
         self.discard("observe_again", msg["pallet_id"])  # Codex 10b-1 round 1 P2-5: the last observation's go
+        if self.registration is not None and self.registration.pallet_id == msg["pallet_id"]:
+            self.registration.extra["observed_again"] = True  # round 2 P2-2: what it saw may have moved
         self._collector = rw.Collector(stage="B", stop_id=stop, t_start_ns=self.tracker.t_start(stop),
                                        requested_ns=int(now_ns), n=n, timeout_ns=self.s.timeout_ns)
         observe_id = next(self._ids)
@@ -346,6 +345,8 @@ class Recognition:
         if view.correction is None:
             return "relocalized"
         fz = reg.result.frozen
+        if reg.extra.get("observed_again"):
+            return "observed_again"  # round 2 P2-2
         if not self._range_current(fz):
             return "range_revision_changed"  # round 1 P2-4
         why = self.currency(reg.candidate, reg.result, view)
@@ -353,6 +354,12 @@ class Recognition:
             return why
         if not self.s.ring.token_valid(reg.candidate.token, view.now_ns):
             return "camera_changed"
+        # round 2 P2-1: the registered centre itself (the candidate's face under the current correction), not only
+        # the re-vote, inside the range
+        out_of = bd.range_check_c(rw.compose(view.correction, reg.candidate.face_odom), fz.range_map,
+                                  deck_depth_m=fz.deck_depth_m)
+        if out_of is not None:
+            return out_of
         points = [reg.candidate.face_odom, rw.compose(rw.inverse(reg.correction), reg.pose), fz.start_ref_odom]
         pos, yaw = rw.projection_drift(points, reg.correction, view.correction)
         if pos > rw.D5_STILL_M + 1e-12 or yaw > rw.D5_STILL_RAD + 1e-12:

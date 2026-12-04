@@ -70,11 +70,13 @@ class Reads:
     """The faces each frame shows, in base_link (``ahead`` m forward, ``side`` m left, ``yaw`` rad)."""
 
     def __init__(self):
-        self.ahead, self.side, self.yaw, self.hook = 1.75, 0.0, 0.0, None
+        self.ahead, self.side, self.yaw, self.hook, self.empty = 1.75, 0.0, 0.0, None, False
 
     def __call__(self, frames, spec, stage, params, through):
         if self.hook is not None:
             self.hook()
+        if self.empty:
+            return [bd.FrameRead(()) for _ in frames]
         e = bd.Entry(self.ahead, self.side, self.yaw, "confirmed_shape", (), True, self.ahead)
         return [bd.FrameRead((e,)) for _ in frames]
 
@@ -551,3 +553,69 @@ def test_recognition_off_keeps_the_confirmation_reply_and_binding_shape():
     assert "stage" not in reply and "scope" not in reply
     assert "stage" not in r.loop.real_status(r.now)["operator_start_binding"]
     assert "stage" not in r.loop.operator_start.binding and "scope" not in r.loop.operator_start.binding
+
+
+
+# --- Codex 10b-1 review round 2 ----------------------------------------------------------------------------------------
+def test_the_registered_centre_itself_is_range_checked_for_validity(monkeypatch):
+    """Round 2 P2-1: the stored registration's own centre under the current correction, not only the re-vote."""
+    r = rig()
+    b_registered(r)
+    monkeypatch.setattr(rr.rw, "recheck", lambda cand, res, corr: None)  # the re-vote says 'same'
+    reg = r.loop.recognition.registration
+    rng = r.ranges.rows[PID][0]
+    reg.result = rw.Result(_moved_range(reg.result, rng), reg.result.status, reg.result.candidates,
+                           reg.result.proposals_odom)
+    got = status(r)["registration"]
+    assert got["valid"] is False and got["why"] == "outside_recognition_range"
+
+
+def test_observing_the_pallet_again_voids_its_registration_and_the_confirmation():
+    """Round 2 P2-2: a new observation of the registered pallet -- the old registration is not confirmed any more."""
+    r = rig()
+    reg = b_registered(r)
+    still = r.loop.real_status(r.now)["still_serial"]
+    ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
+                register_serial=reg["register_serial"], still_serial=still)
+    assert ok["t"] == "ack", ok
+    r.ring.on = False
+    assert ask(r, "recognize", stage="B", pallet_id=PID)[0]["t"] == "ack"
+    assert not r.loop.operator_start.ok(r.lease)
+    got = status(r)["registration"]
+    assert got["valid"] is False and got["why"] == "observed_again"
+    no, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
+                register_serial=reg["register_serial"], still_serial=still)
+    assert no["reason"] == "observed_again", no
+    assert r.loop.recognition.origin[PID].stage == "B"  # the submit block stays
+
+
+def test_a_lease_changed_within_the_tick_shows_no_old_candidate():
+    """Round 2 P2-3: the status and the registration read the lease at once, not only at the tick head."""
+    import dataclasses
+
+    r = rig()
+    c = candidate(r)
+    r.arbiter.lease = dataclasses.replace(r.arbiter.lease, lease_id="another")
+    assert status(r)["candidates"] == []
+    r.arbiter.lease = dataclasses.replace(r.arbiter.lease, lease_id=r.lease)
+    assert ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])[0]["reason"] == \
+        "candidate_unknown"
+
+
+def test_a_result_without_candidates_is_checked_before_it_is_shown():
+    """Round 2 P2-4: 'none' is not shown when the range moved while it was computed."""
+    r = rig()
+    r.reads.empty = True
+
+    def bump():
+        rng, rev, rear = r.ranges.rows[PID]
+        r.ranges.rows[PID] = (rng, rev + 1, rear)
+
+    r.reads.hook = bump
+    _, st = observe(r)
+    assert st["observe"]["status"] == "range_revision_changed"
+    r2 = rig()
+    r2.reads.empty = True
+    r2.reads.hook = lambda: setattr(r2.ring, "valid", False)
+    _, st = observe(r2)
+    assert st["observe"]["status"] == "camera_changed"
