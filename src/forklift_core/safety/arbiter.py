@@ -41,6 +41,10 @@ BENCH_LEASED = ("bench_run", "bench_stop", "bench_disarm", "clear_faults")
 # docs/plans/2026-12-03-real-survey-map.md 2.1: the teleop bridge's survey requests, leased and reliable only with
 # ArbiterConfig.survey_requests (off: not reliable -- no answer, nothing recorded), answered by ``survey_request``
 SURVEY_LEASED = ("survey_start", "survey_mark", "survey_end")
+# ArbiterConfig.parts_requests (teleop degraded parts plan 2.4, 2.7; off: not reliable), answered by ``parts_request``:
+# an operator's off per part (steering, lift, the two MTs) and the open-loop duty cap -- no confirmation step
+PARTS_LEASED = ("parts_set", "duty_cap_set")
+PARTS = ("steering", "lift", "mt_left", "mt_right")
 # B-P2c (start relocalization plan 1.2 step 4): while the start is unknown nothing may move the truck or replace the
 # session's scene; mode_request is refused for AUTO and TELEOP (its other targets do not move the truck)
 RELOC_REFUSED = ("arm", "mission_submit", "mission_resume", "recovery", "sim_reset")
@@ -94,6 +98,9 @@ class ArbiterConfig:
     bench_requests: bool = False
     # the teleop bridge's survey (real survey plan 2.1): the survey requests go to ``survey_request``; off: as before
     survey_requests: bool = False
+    # the teleop bridge's DEGRADE session (teleop degraded parts plan 2.7): parts_set / duty_cap_set go to
+    # ``parts_request``; off: as before
+    parts_requests: bool = False
     # Teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.3; the bridge's DEGRADE only): a fresh
     # feedback whose speed is not measured is feedback -- never a confirmed stand, no no_feedback preempt, no
     # not_stopped fault -- and the entry and the rearm take the ``speed_unmeasured`` waiver. Off: as before.
@@ -195,6 +202,7 @@ class Arbiter:
         self.bench_request = None
         # the real survey (plan 2026-12-03 2.1): (kind, msg, now) -> (refusal reason or None, reply fields)
         self.survey_request = None
+        self.parts_request = None
         # 10b-1 (Codex round 1 P1-1): (msg) -> refusal reason or None, a submit judged at receipt (recognition on)
         self.submit_admit = None
         self.on_rearmed = None
@@ -358,6 +366,8 @@ class Arbiter:
             return self._reply(kind, request_id, "token_required")  # one run per request: the ledger only
         if self.config.survey_requests and kind in SURVEY_LEASED and "request_token" not in msg:
             return self._reply(kind, request_id, "token_required")  # one mark per request: the ledger only
+        if self.config.parts_requests and kind in PARTS_LEASED and "request_token" not in msg:
+            return self._reply(kind, request_id, "token_required")
         if self.config.request_tokens or "request_token" in msg:
             return self._handle_ledger(client_id, kind, msg, now_mono, conn_id)
         # 1. Handled before: its original answer, without running it again or checking generations.
@@ -398,12 +408,14 @@ class Arbiter:
     def _reliable(self) -> tuple:
         return (RELIABLE + (REAL_LEASED if self.config.real_requests else ())
                 + (BENCH_LEASED if self.config.bench_requests else ())
-                + (SURVEY_LEASED if self.config.survey_requests else ()))
+                + (SURVEY_LEASED if self.config.survey_requests else ())
+                + (PARTS_LEASED if self.config.parts_requests else ()))
 
     def _leased(self) -> tuple:
         return (LEASED + (REAL_LEASED if self.config.real_requests else ())
                 + (BENCH_LEASED if self.config.bench_requests else ())
-                + (SURVEY_LEASED if self.config.survey_requests else ()))
+                + (SURVEY_LEASED if self.config.survey_requests else ())
+                + (PARTS_LEASED if self.config.parts_requests else ()))
 
     def _real(self, kind, request_id, msg, now_mono):
         """5c-1: the payload checked here (real_requests only -- the shared validate is unchanged), then the loop."""
@@ -433,6 +445,28 @@ class Arbiter:
         reply = self._reply(kind, request_id, reason)
         reply.update(fields or {})
         return reply
+
+    def _parts(self, kind, request_id, msg, now_mono):
+        """Teleop degraded parts (plan 2.4, 2.7): the payload checked here, then the bridge applies it."""
+        if kind == "parts_set":
+            ok = msg.get("part") in PARTS and isinstance(msg.get("off"), bool)
+        else:
+            v = msg.get("value")
+            ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        if not ok:
+            return self._reply(kind, request_id, "invalid")
+        if self.parts_request is None:
+            return self._reply(kind, request_id, "unsupported")
+        reason, fields = self.parts_request(kind, msg, now_mono)
+        reply = self._reply(kind, request_id, reason)
+        reply.update(fields or {})
+        return reply
+
+    def _on_parts_set(self, client_id, request_id, msg, now_mono):
+        return self._parts("parts_set", request_id, msg, now_mono)
+
+    def _on_duty_cap_set(self, client_id, request_id, msg, now_mono):
+        return self._parts("duty_cap_set", request_id, msg, now_mono)
 
     def _on_survey_start(self, client_id, request_id, msg, now_mono):
         return self._survey("survey_start", request_id, msg, now_mono)
