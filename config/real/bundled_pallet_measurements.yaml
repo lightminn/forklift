@@ -8,7 +8,8 @@ face_42:                          # the 42 cm face (default entry face)
   leg_width_bottom_cm: {value: 4.0, source: "measured 2026-10-16 tape"}
   leg_width_mid_cm: {value: null, source: null}     # item 6: once more at mid height (depth image reads ~6)
   leg_spacing_cm: {value: 19.0, source: "measured 2026-10-16 tape"}   # leg centre to leg centre
-  leg_setback_cm: {value: null, source: null}       # item 1: [centre, left end, right end] leg front behind deck edge
+  leg_setback_cm: {value: null, source: null}       # item 1: [A centre, left, right, B centre, left, right] leg front
+                                                    # behind deck edge, left/right facing that face (A alone: 3)
 face_30:
   leg_width_top_cm: {value: 3.5, source: "measured 2026-10-16 tape"}
   leg_width_bottom_cm: {value: 3.0, source: "measured 2026-10-16 tape"}
