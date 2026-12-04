@@ -4,7 +4,7 @@
 
 총괄 지시(2026-12-04): P5b 에 기대지 않는 부분(콘솔 배선, arbiter 계약)부터 계획으로 준비한다. 구현·Isaac 은 P5b 머지 뒤에 하고, Isaac GPU 는 그때 총괄에 묻는다.
 
-2판: Codex 1 회차(P1 2·P2 7·P3 3) 반영. 3판: Codex 2 회차(P1 1·P2 5) 반영, P4b-2 의 `send_guard(beside=…)` 꼴(실차-전체-파이프라인 2026-12-04). 4판: Codex 3 회차(P1 1·P2 2) 반영. 5판: Codex 4 회차(P2 1) 반영, P4b-2 의 `verify` 훅과 P4b-1 의 거부 경로(실차-전체-파이프라인 2026-12-04). 6판: Codex 5 회차(P1 1·P2 1) 반영 — 대조와 거부 전달을 실차 자율 송신 경로에 둠. 지적과 처리는 9 절에 있다.
+2판: Codex 1 회차(P1 2·P2 7·P3 3) 반영. 3판: Codex 2 회차(P1 1·P2 5) 반영, P4b-2 의 `send_guard(beside=…)` 꼴(실차-전체-파이프라인 2026-12-04). 4판: Codex 3 회차(P1 1·P2 2) 반영. 5판: Codex 4 회차(P2 1) 반영, P4b-2 의 `verify` 훅과 P4b-1 의 거부 경로(실차-전체-파이프라인 2026-12-04). 6판: Codex 5 회차(P1 1·P2 1) 반영 — 대조와 거부 전달을 실차 자율 송신 경로에 둠. 7판: Codex 6 회차(P2 1)와 P4b-2 의 자율 gate `verify` 자리(실차-전체-파이프라인 2026-12-04) 반영. 지적과 처리는 9 절에 있다.
 
 ## 0. 선행 조건과 지금 상태(main aec2e04a 기준)
 
@@ -78,23 +78,23 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 ```
 
 - **틱은 P4 잠금을 잡지 않는다**(설계 4.5). 쓰기는 P4 쓰기 스레드가 하고, 성공 통지로 인계를 연다. 관측 시작·등록·확인·제출·준비 틱은 스레드가 마지막으로 읽은 사본으로 대조한다.
-- **C 미션의 ARM 과 첫 구동 프레임은 `send_guard(…, beside="b_handoff.json")` 이 같은 비대기 잠금 아래 읽은 `GuardResult.beside` 로 대조한다**(Codex 1 회차 P1-2, 2 회차; P4b-2 가 받음). B 미션은 아직 인계 행이 없으므로 이 대조를 하지 않는다. `busy` 면 지금처럼 그 프레임을 보내지 않는다. `beside` 가 None 이거나 `beside_error` 가 있거나 `cleared` 본문이면 '행 없음'이고, 그 프레임을 보내지 않고 미션을 끝낸다(`parent_invalid`). 사본으로 대신하지 않는다 — 사본을 읽은 뒤 무효화된 것을 송신 순간에 알 수 없기 때문이다. **ARM·첫 구동 프레임은 첫 조각부터 끝 조각까지 조각마다 `beside` 를 대조한다**(Codex 3 회차 P1). P4 잠금은 한 조각을 쓰는 동안만 잡히기 때문이다(`recovery_record.py` 452). 첫 조각을 승인한 뒤 인계 행이 무효가 되거나 읽을 수 없게 되면, 나머지 조각이 그대로 나가 프레임을 완성하면 안 된다. - **대조는 실차 자율 송신 경로에서 한다**(Codex 5 회차 P1). 도구 링크(`tools/real_mcu_link.py` `_under_guard`)에는 P4b-2 가 `guard_args` 가 `(actor, kwargs, verify)` 를 돌려주는 `verify(g) -> str | None` 훅을 넣는다(잠정 꼴 — P4b-2 Codex 검토에서 정함). 그러나 실차 자율은 그 함수를 거치지 않는다. `RealLoop._transmit` 이 넘기는 `gate(frame, finish)` 가 직접 `send_guard` 를 열고 `gargs[0]`·`gargs[1]` 만 쓴다(`tools/real_loop_transport.py` 157–185, P4b-1 4a9621ca). 그래서 계약은 이렇다:
-  - 자율 `gate` 는 기존 STOP·리스·마감 검사를 그대로 둔다.
-  - C 미션의 ARM·첫 구동 프레임이면 `send_guard(…, beside="b_handoff.json")` 을 열고, 같은 잠금 아래 **조각을 쓸 때마다 그 직전에** ⑩b 의 대조 함수를 부른다. 부르는 자리는 `finish()` 앞이고, 뒤 조각도 같은 `gate` 를 거친다.
-  - P4b-2 가 자율 `gate` 에 같은 `verify` 자리를 두면 그것을 쓰고, 아니면 ⑩b-3 이 `RealLoop` 의 `gate` 에 직접 넣는다. 어느 쪽이든 시험은 자율 송신 경로(가짜 전송 + `RealLoop`)에서 한다. 도구 링크 시험만으로는 통과로 보지 않는다.
+- **C 미션의 ARM 과 첫 구동 프레임은 `send_guard(…, beside="b_handoff.json")` 이 같은 비대기 잠금 아래 읽은 `GuardResult.beside` 로 대조한다**(Codex 1 회차 P1-2, 2 회차; P4b-2 가 받음). B 미션은 아직 인계 행이 없으므로 이 대조를 하지 않는다. `busy` 면 지금처럼 그 프레임을 보내지 않는다. `beside` 가 None 이거나 `beside_error` 가 있거나 `cleared` 본문이면 '행 없음'이고, 그 프레임을 보내지 않고 미션을 끝낸다(`parent_invalid`). 사본으로 대신하지 않는다 — 사본을 읽은 뒤 무효화된 것을 송신 순간에 알 수 없기 때문이다. **ARM·첫 구동 프레임은 첫 조각부터 끝 조각까지 조각마다 `beside` 를 대조한다**(Codex 3 회차 P1). P4 잠금은 한 조각을 쓰는 동안만 잡히기 때문이다(`recovery_record.py` 452). 첫 조각을 승인한 뒤 인계 행이 무효가 되거나 읽을 수 없게 되면, 나머지 조각이 그대로 나가 프레임을 완성하면 안 된다. - **대조 자리: P4b-2 가 도구 링크와 실차 자율 gate 에 같은 `verify` 자리를 둔다**(Codex 5 회차 P1, 실차-전체-파이프라인 결정 2026-12-04). 실차 자율은 도구 링크 `_under_guard` 를 거치지 않고, `real_loop.py` 의 `gate` 가 `own.send_guard(gargs[0], **gargs[1])` 를 직접 열어 `check()` 안에서 `_ranked(verdict, guard.reason, …)` 로 판정한다(P4b-1 4a9621ca, 3198). 그래서 꼴은 이렇다(잠정, P4b-2 Codex 검토에서 확정):
+  - `gargs = (actor, kwargs, verify | None)`.
+  - 자율 `gate` 의 `check()` 안, 같은 잠금 아래, 기존 STOP·리스·마감 판정과 `guard.reason` 순위 매김 **뒤**에 `verify(guard)` 를 부른다.
+  - 조각마다(첫 조각과 이어 쓰기 모두) 부른다.
+  - ⑩b-3 은 C 미션의 ARM·첫 구동 프레임에 `beside="b_handoff.json"` 과 `verify` 함수만 넘긴다. 시험은 자율 송신 경로(가짜 전송 + `RealLoop`)에서 한다. 도구 링크 시험만으로는 통과로 보지 않는다.
 - `verify` 는 다음이면 `parent_invalid` 를 돌려준다:
   - `g.beside` 가 None, `beside_error` 가 있음, cleared 본문.
   - 행의 `run_id`·`pallet_id`·`b_register_serial`(C 등록본의 `parent_serial`)·`reloc_key`·`handoff_gen` 중 하나가 지금 값과 다름.
-- **거부 경로는 P4b-1 의 기존 경로다**(`_refused_by_record`).
-  - 첫 조각에서 거부되면 `frame_refused(recovery:parent_invalid)` 로 그 프레임을 보내지 않는다.
-  - 뒤 조각에서 거부되면 `frame_abandoned` 와 poison(재동기)으로 반쪽 프레임을 버리고 다음 프레임으로 넘어간다.
-  - `not_owner` 만 링크를 끝낸다(`OwnerLost`).
-
-- **거부를 루프에 전달한다**(Codex 5 회차 P2). `frame_refused` 는 사유를 호스트 로그에만 남기고, `frame_abandoned` 는 사유를 받지 않는다(`mcu_host.py` 840). 자율 전송의 반환값은 끝까지 쓴 프레임 목록뿐이다(`real_loop_transport.py` 157). 그래서 자율 `gate` 가 거부할 때 세 가지를 한다:
-  1. 그 미션 ID·프레임 종류·`parent_invalid` 를 루프의 `_handoff_refusal` 에 남긴다.
-  2. **같은 송신 호출 안에서** 그 뒤 구동 프레임을 내지 않는다. 그 미션의 다음 DRIVE·ARM 에서 `gate` 가 거짓을 돌려준다.
-  3. 루프가 다음 틱 머리에서 그 값을 읽고 C 미션을 `cancelled / parent_invalid` 로 끝낸다. 끝내는 길은 기존 정지·DISARM 경로다(설계 4.3 의 `recognition_stale` 과 같은 길).
-
+- **거부 결과(경로별, Codex 5·6 회차 P2).** 사유 `parent_invalid` 는 verdict 의 **alarm 등급**으로 들어가 `self._cause` 에 남는다. 순서는 OWNER_LOST 처럼 앞쪽이다.
+  - **자율 경로, 첫 조각:** 지금 transport 는 `gate` 가 거짓이면 그 ARM 을 `host.unsent` 로 큐에 되돌린다(`real_loop_transport.py` 203). 그래서 `verify` 거부는 '보류'가 아니라 alarm 이고, alarm 은 루프를 기존 비상 정지 경로로 보낸다. 되돌려진 ARM·DRIVE 는 그 경로가 버린다. 그 전까지는 아래 차단이 다시 나가지 못하게 막는다.
+  - **자율 경로, 이어 쓰기 조각:** 기존대로 alarm `parent_invalid` + `link_stuck` 이고 `continuation_refused:parent_invalid` 가 기록된다(`real_loop.py` 3214–3219). 반쪽 프레임은 전송 계층이 poison 으로 버린다.
+  - **도구 링크 경로:** 첫 조각이면 `frame_refused(recovery:parent_invalid)`, 뒤 조각이면 `frame_abandoned` + poison 이다(P4b-1 `_refused_by_record`). `not_owner` 만 링크를 끝낸다(`OwnerLost`).
+- **차단은 정지·DISARM 경로가 넘겨받을 때까지 유지한다**(Codex 6 회차 P2). 같은 송신 호출에만 두지 않는다.
+  - 거부한 순간 `gate` 가 그 미션 ID·프레임 종류·사유를 루프의 `_handoff_refusal` 에 남긴다.
+  - 그 값이 있는 동안 `gate` 는 그 미션의 모든 ARM·DRIVE 를 거짓으로 돌려준다. 되돌려진 ARM 도 포함한다. 바퀴 0 정지 프레임과 DISARM 은 막지 않는다.
+  - 루프는 다음 틱 머리에서 `_handoff_refusal` 을 읽고 C 미션을 `cancelled / parent_invalid` 로 끝낸다. 끝내는 길은 기존 정지·DISARM 경로다(설계 4.3 의 `recognition_stale` 과 같은 길).
+  - `_handoff_refusal` 은 미션이 끝나고 DISARM 확인(`_disarm_confirmed()`)이 난 뒤에야 지운다.
   운용자는 B 부터 다시 한다. 그 밖의 프레임의 guard 는 `beside` 없이 지금처럼 부른다.
 - **인계 행 본문**: `{run_id, pallet_id, b_register_serial, b_candidate_id, end_odom_rear, b_face_base, b_openings_through, stand_since_ns, reloc_key, t, handoff_gen}`. `b_openings_through` 는 C 의 `Frozen.handoff` 가 요구하는 B 개구 관통 근거다(Codex 1 회차 P2-7).
 - **무효화**: A 전환, 현장 복구, 새 B 등록, 링크 끊김(설계 8 절)이 계기다. 같은 이름에 `{"cleared": true, "why", "t"}` 를 쓰고, 읽는 쪽은 그것을 '행 없음'으로 본다. 무효화를 **요청하는 그 틱에** 쓰기 결과를 기다리지 않고 두 가지를 한다(Codex 1 회차 P2-7, 2 회차 P2-5):
@@ -268,10 +268,15 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 ⑩b-2·⑩b-3 시험에 미리 정해 두는 것(Codex 3 회차 P2-2·P1):
 - 우회를 켠 상태(켜짐·대기 중 각각)에서 B(⑩b-2)·C(⑩b-3) 제출이 확인 없이는 거부되고, 같은 조건에서 올바른 확인(`register_serial`·`scope`)을 주면 통과함. 준비 단계의 확인 소비도 같은 짝으로 본다.
 - C 의 ARM·첫 구동 프레임 부분 송신:
-  - 첫 조각에서 `verify` 가 거부하면 `frame_refused(recovery:parent_invalid)`.
-  - 첫 조각 뒤 인계 행을 무효 본문으로 바꾸면 뒤 조각이 나가지 않고 `frame_abandoned` + poison 으로 버려짐.
+  - 자율 경로 첫 조각에서 `verify` 가 거부하면 alarm `parent_invalid`. 되돌려진 ARM 이 다음 틱·다음 송신 호출에서도 나가지 않음.
+  - 자율 경로에서 첫 조각 뒤 인계 행을 무효 본문으로 바꾸면 뒤 조각이 나가지 않음. alarm `parent_invalid` + `link_stuck`, `continuation_refused:parent_invalid` 기록, 반쪽 프레임 poison.
+  - 도구 링크 경로는 `frame_refused` / `frame_abandoned` + poison(P4b-2 쪽 시험).
   - 인계 파일이 깨진 경우(`beside_error`)와 `handoff_gen` 불일치도 같음.
-  - 어느 경우든 C 미션이 `parent_invalid` 로 끝남. 시험은 자율 송신 경로(가짜 전송 + `RealLoop`)에서 다음을 함께 본다: poison(뒤 조각 거부 때), 같은 송신 호출에서 뒤 구동 프레임이 나가지 않음, 다음 틱의 미션 종료 사유, DISARM.
+  - 어느 경우든 C 미션이 `parent_invalid` 로 끝남. 시험은 자율 송신 경로(가짜 전송 + `RealLoop`)에서 다음을 함께 본다:
+    - poison(뒤 조각 거부 때).
+    - 차단 유지: 같은 송신 호출과 그 뒤 호출에서 그 미션의 ARM·DRIVE 가 나가지 않음, 정지 프레임·DISARM 은 나감.
+    - 다음 틱의 미션 종료 사유.
+    - DISARM 확인 뒤 차단 해제.
   - B 미션의 프레임은 `beside`·`verify` 없이 지금 그대로.
 
 ⑩b-4 시험(Codex 4 회차 P2). 새 승인 분기를 검증하는 조립 시험이다. 아래 셋 가운데 앞의 둘은 지금의 `["A"]` 일치 검사만으로는 생기지 않는 결과라, 새 검사를 넣어야 통과한다:
@@ -315,3 +320,5 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 | 실차-전체-파이프라인(2026-12-04, 둘째) | 조각마다 부르는 것은 걸림 없음. 대조는 P4b-2 의 `verify(g)` 훅, 뒤 조각 거부는 `link_stuck` 이 아니라 `frame_abandoned` + poison | 2.3·7 절 |
 | Codex 5 회차 P1 | `verify` 를 도구 링크 `_under_guard` 에만 넣으면 실차 자율 송신(`RealLoop._transmit` 의 `gate`)에서는 불리지 않음 | 2.3: 자율 `gate` 가 기존 검사를 지키며 같은 잠금 아래 조각마다 대조, P4b-2 자리 없으면 ⑩b-3 이 넣음, 시험은 자율 경로 |
 | P2 | `frame_refused`/`frame_abandoned` 로는 `parent_invalid` 가 루프에 오지 않음 | 2.3: `gate` 가 사유를 루프에 남기고 같은 호출의 뒤 구동을 막고, 다음 틱에 기존 정지·DISARM 으로 미션 종료. 시험은 7 절 |
+| Codex 6 회차 P2 | 자율 transport 는 첫 조각 거부 때 ARM 을 되돌려 큐에 넣음, 차단이 같은 호출에만 있음 | 2.3: `parent_invalid` 는 alarm 등급(비상 정지 경로가 되돌려진 ARM 을 버림), 차단은 DISARM 확인까지 유지. 시험은 7 절 |
+| 실차-전체-파이프라인(2026-12-04, 셋째) | P4b-2 가 자율 gate 에도 같은 `verify` 자리를 둠(`gargs` 셋째 값, 기존 판정 뒤, 조각마다), 사유는 alarm, 자율 경로 이어 쓰기는 `link_stuck` 그대로 | 2.3: 자리·사유·경로별 결과 |
