@@ -206,3 +206,19 @@ def test_a_port_setting_that_fails_after_the_claim_releases_it_before_the_fd_clo
     assert order == ["release"]
     assert rec.read_record(paths(tmp_path)).generation == "run-1"  # the claim was taken, then handed back
     os.close(m)
+
+
+def test_guard_arguments_name_the_motion_purpose_for_arm_and_drive_only(tmp_path):
+    from forklift_core.mcu_link.messages import Disarm
+
+    m, s, t = opened(tmp_path, claim=None)
+    drive = Outgoing("DRIVE", 3, encode(Drive(0.0, 0.0, 0.0, 0.0, 100, True, 1, 7, 1000), 3), None, 0)
+    disarm = Outgoing("DISARM", 4, encode(Disarm(), 4), None, 0)
+    arm = SimpleNamespace(kind="ARM", seq=5)
+    assert t.motion_purpose == "autonomy"
+    assert t._guard_args(drive) == ("autonomy", {}) and t._guard_args(arm) == ("autonomy", {})
+    assert t._guard_args(disarm) is None  # a DISARM is never guarded
+    t.motion_purpose = "home"
+    assert t._guard_args(drive) == ("home", {})
+    os.close(m)
+    os.close(s)

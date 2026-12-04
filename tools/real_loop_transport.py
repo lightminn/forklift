@@ -505,6 +505,14 @@ class RealTtyTransport(LoopTtyTransport):
     def _motion_frame(self, f) -> bool:
         return getattr(f, "kind", None) in ("ARM", "DRIVE")
 
+    motion_purpose = "autonomy"  # the recovery guard's actor for this executor's ARM / DRIVE (P4b-1 1-3; L3 adds more)
+
+    def _guard_args(self, f):
+        """(actor, kwargs) for the loop's recovery guard, or None (outside it: DISARM, STOP and everything else)."""
+        if self._motion_frame(f):
+            return self.motion_purpose, {}
+        return None
+
     def _write_first(self, f, judged_ns) -> str:
         if self.abandoned:
             return "eagain"  # not one byte through an abandoned transport (P4b-1 1-5)
