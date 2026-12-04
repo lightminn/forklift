@@ -7121,19 +7121,33 @@ class MissionCore:
         no active mission, a fresh DISARM and no command outstanding (both given by the vehicle side, 4e-2). In order:
         the relocalization block, the pending work dropped, the pallet unlocated, then the forks free. No resume.
         Returns (accepted, refusal reason)."""
+        why = self.field_recovery_refusal(recovery_id, disarmed=disarmed, outstanding=outstanding)
+        if why is not None:
+            return False, why
+        self.field_recovery_apply(t)
+        return True, None
+
+    def field_recovery_refusal(self, recovery_id: int, *, disarmed: bool, outstanding: bool) -> str | None:
+        """'recovery done''s acceptance alone (P4b-2b-3: the real loop closes the durable record between it and
+        ``field_recovery_apply``)."""
         open_ = self.field_recovery
         if open_ is None:
-            return False, "no_open_recovery"
+            return "no_open_recovery"
         if type(recovery_id) is not int or recovery_id != open_["id"]:
-            return False, "stale_recovery"
+            return "stale_recovery"
         if type(disarmed) is not bool or type(outstanding) is not bool:
-            return False, "state_unknown"  # an unknown DISARM or outstanding state is not a yes
+            return "state_unknown"  # an unknown DISARM or outstanding state is not a yes
         if self.commands.status not in ("idle", "done", "failed", "cancelled", "recovery_required"):
-            return False, "mission_active"
+            return "mission_active"
         if not disarmed:
-            return False, "not_disarmed"
+            return "not_disarmed"
         if outstanding:
-            return False, "commands_outstanding"
+            return "commands_outstanding"
+        return None
+
+    def field_recovery_apply(self, t: float) -> None:
+        """'recovery done''s change, once accepted (and, on the real truck with a claim, once the record closed)."""
+        open_ = self.field_recovery
         # 1: the truck may have been carried away -- no submit before a relocalization of this generation (one asked
         # before it, answering late, does not count; 4e-2 voids the SLAM, pose and match evidence from before)
         self._relocalize_serial += 1
@@ -7147,7 +7161,6 @@ class MissionCore:
         self.cargo.recovery_context = None
         self.state.setdefault("field_recoveries", []).append({**open_, "event": "done", "time_s": float(t)})
         self.field_recovery = None
-        return True, None
 
     def require_relocalization(self, t: float, reason: str) -> int:
         """The real truck's relocalization lock without a field recovery (docs/design/2026-11-19-real-loop.md 2.2): a

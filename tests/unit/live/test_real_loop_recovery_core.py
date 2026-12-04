@@ -287,22 +287,6 @@ def test_s10_lifted_keeps_the_record_open_and_maps_the_core_recovery_to_it():
     assert fr is not None and r.loop.recovery_ids == {fr["id"]: "rid-1"}  # close_record never called (it raises)
 
 
-# --- '복구 끝' until the close path (P4b-2b-3) --------------------------------------------------------------------------
-
-def test_recovery_done_with_a_claim_is_refused_until_the_close_path():
-    own = FakeOwnership(record("open", "R0"))
-    r = Rig(frames=True, real_requests=True)
-    r.transport.ownership = own
-    r.transport._guard_args = lambda f: ("autonomy", {"_kind": f.kind}) if f.kind in ("ARM", "DRIVE") else None
-    r.loop.recovery_writer = RecoveryWriter(sync=True)
-    r.start()
-    fr = r.core.field_recovery
-    assert fr is not None
-    why, _ = r.loop._real_request("recovery", {"recovery_id": fr["id"]}, 0.0)
-    assert why == "record_close_unsupported"
-    assert r.core.field_recovery is not None
-
-
 # --- the real claim (recovery_record.Ownership on a temporary state folder) -----------------------------------------
 
 def _real_claim(tmp_path, run_id, *, closed=True):
