@@ -14,6 +14,7 @@ usage: real_mcu_link.py --device /dev/forklift-mcu [--baud 460800] [--seconds 10
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import fcntl
 import os
@@ -285,7 +286,15 @@ class TtyLink:
             try:
                 self._pump(host, now_ns, clock)
             except _Discarded:
-                return  # discarded part-way: the piece already written stays, nothing after it
+                # discarded part-way: the piece already written stays, nothing after it; the frame in hand is settled
+                # with the host here -- back unsent before its first byte (e.g. a bench gate that saw the close, Codex
+                # round 10 P3-2), abandoned after it
+                frame, off, self._cur = self._cur, self._off, None
+                if frame is not None:
+                    if off == 0:
+                        host.unsent(frame, now_ns)
+                    else:
+                        host.frame_abandoned(frame, off, now_ns)
 
     def _pump(self, host: McuLinkHost, now_ns: int, clock=None) -> None:
         """``clock``: the D5 write time (design 3.3b) -- each frame's time is taken just before its first byte is
@@ -648,6 +657,8 @@ class ReconnectingLink:
         # inner links detached under ``_life`` whose fd is still being closed outside it (round 9 P2): no reopening
         # meanwhile -- the old fd still holds the executor lock and its pump may still be finishing
         self._closing = 0
+        self._to_close: list[TtyLink] = []  # detached, their fds closed when the outermost lifecycle hold ends
+        self._depth = 0  # the lifecycle lock's hold count (only its owner changes it)
         # One executor per device (docs/design/2026-11-19-real-safety-wiring.md 8): an exclusive flock on every fd this
         # link opens, a reconnect included; held elsewhere, the opening is refused (a ``device_busy`` event naming the
         # holder) and tried again later. Off by default (tests and rigs open one pty more than once); every tool that
@@ -686,8 +697,32 @@ class ReconnectingLink:
         if self.link is None and self.refused is None:
             self._pending += self._open(host, now_ns)
 
+    @contextlib.contextmanager
+    def _lifecycle(self):
+        """The lifecycle lock (round 8). The fds detached under it are closed only after the outermost hold of this
+        thread ends -- a close from a callback inside the opening is nested (round 10 P2-1) -- and also when the body
+        raises (a host callback's exception, round 10 P2-2): the close waits for the inner link's I/O lock, which a
+        pump may hold while it calls back into ``close``."""
+        pending: list[TtyLink] = []
+        try:
+            with self._life:
+                self._depth += 1
+                try:
+                    yield
+                finally:
+                    self._depth -= 1
+                    if self._depth == 0:
+                        pending, self._to_close = self._to_close, []
+        finally:
+            for lk in pending:
+                try:
+                    lk.close_fd()
+                finally:
+                    with self._life:
+                        self._closing -= 1
+
     def _open(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
-        with self._life:
+        with self._lifecycle():
             return self._open_locked(host, now_ns)
 
     def _open_locked(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
@@ -769,42 +804,38 @@ class ReconnectingLink:
         The release and the detaching happen under the lifecycle lock; the fd's close waits for the inner link's I/O
         lock outside it (Codex round 9 P2: a pump holding that lock may itself call ``close`` from a host callback,
         which then finds the link already detached and returns at once). Raises ``CloseInsideGuard`` when called from
-        inside a send guard on this thread, before anything changes."""
-        with self._life:
-            ok, pending = self._detach_locked(why)
-        self._finish_close(pending)
-        return ok
+        inside a send guard on this thread, before anything changes -- checked before the lifecycle lock too, which
+        another thread's release waiting for that very guard may hold (round 10 P3-1)."""
+        self._refuse_inside_guard(self.link, why)
+        with self._lifecycle():
+            return self._detach_locked(why)
 
-    def _detach_locked(self, why: str) -> tuple[bool, TtyLink | None]:
-        if self.abandoned:
-            return False, None
-        lk = self.link
-        if lk is None:
-            return True, None
-        own = lk.ownership
-        held_here = getattr(own, "held_here", None)
+    def _refuse_inside_guard(self, lk: TtyLink | None, why: str) -> None:
+        held_here = getattr(getattr(lk, "ownership", None), "held_here", None)
         if held_here is not None and held_here():
             raise CloseInsideGuard(f"{self.path}: close called inside a send guard ({why})")
+
+    def _detach_locked(self, why: str) -> bool:
+        """Under the lifecycle lock: the claim released and the link detached; its fd is queued for the close at the
+        end of the outermost hold."""
+        if self.abandoned:
+            return False
+        lk = self.link
+        if lk is None:
+            return True
+        self._refuse_inside_guard(lk, why)
+        own = lk.ownership
         if own is not None and not release_twice(own, 1.0):
             self.ended, self.abandoned = "release_timeout", True
             lk.detach()  # the fd kept, nothing more through it (round 2 P2-3)
             self._pending.append(HostEvent("release_timeout", {"path": self.path, "why": str(why)}))
-            return False, None
+            return False
         owns = lk.detach()
         self.link = None
-        if not owns:
-            return True, None
-        self._closing += 1
-        return True, lk
-
-    def _finish_close(self, lk: TtyLink | None) -> None:
-        if lk is None:
-            return
-        try:
-            lk.close_fd()
-        finally:
-            with self._life:
-                self._closing -= 1
+        if owns:
+            self._closing += 1
+            self._to_close.append(lk)
+        return True
 
     def _lost(self, host: McuLinkHost, now_ns: int, exc: LinkLost, lk: TtyLink) -> list[HostEvent]:
         """The device lost (or the record's claim lost) on ``lk``, the inner link the read or write ran on: its frame in
@@ -812,24 +843,23 @@ class ReconnectingLink:
         may already be closed by a host callback or another thread (Codex round 6 P2); if a new link has replaced it
         meanwhile, that one is left alone -- the old loss is over (round 7 P2); the whole handling holds the lifecycle
         lock, so no swap lands between that check and the close (round 8 P2-1)."""
-        with self._life:
-            events, pending = self._lost_locked(host, now_ns, exc, lk)
-        self._finish_close(pending)
-        return events
+        with self._lifecycle():
+            return self._lost_locked(host, now_ns, exc, lk)
 
-    def _lost_locked(self, host: McuLinkHost, now_ns: int, exc: LinkLost,
-                     lk: TtyLink) -> tuple[list[HostEvent], TtyLink | None]:
+    def _lost_locked(self, host: McuLinkHost, now_ns: int, exc: LinkLost, lk: TtyLink) -> list[HostEvent]:
         lk.abandon(host, now_ns)
         if self.link is not None and self.link is not lk:
-            return [], None
-        closed, pending = self._detach_locked("recovery_owner_lost" if isinstance(exc, OwnerLost) else "lost")
-        events, self._pending = self._pending, []
+            return []
+        closed = self._detach_locked("recovery_owner_lost" if isinstance(exc, OwnerLost) else "lost")
         self._next_try = now_ns + self.retry_ns
+        ended = closed and isinstance(exc, OwnerLost)
+        if ended:
+            self.ended = "recovery_owner_lost"  # settled before the host's callback, which may raise (round 10 P2-2)
+        events, self._pending = self._pending, []
         events += host.disconnected(now_ns)
-        if closed and isinstance(exc, OwnerLost):
-            self.ended = "recovery_owner_lost"
+        if ended:
             events.append(HostEvent("link_ended", {"path": self.path, "why": self.ended}))
-        return events, pending
+        return events
 
     def service(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
         events, self._pending = self._pending, []

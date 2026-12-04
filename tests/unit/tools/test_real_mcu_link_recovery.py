@@ -954,3 +954,109 @@ def test_a_close_inside_a_send_guard_is_refused_before_anything_changes(pty, mon
             link.close("gate")
     assert link.link is not None and not link.link.discarded and claims.made[0].released == 0
     assert link.close("exit") and claims.made[0].released == 1
+
+
+# --- Codex P4b-1 round 10 --------------------------------------------------------------------------------------------
+
+def test_a_close_from_the_opening_s_callback_closes_the_fd_outside_every_lifecycle_hold(pty, monkeypatch):
+    """P2-1: ``host.link_identity`` (inside the opening, lifecycle lock held) closes the link -- the fd's close (which
+    waits for the pump's I/O lock) runs only after the outermost lifecycle hold is let go, so no lock-order deadlock."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    seen = []
+    real = rml.TtyLink.close_fd
+
+    def close_fd(self):
+        seen.append(link._life._is_owned())
+        real(self)
+
+    monkeypatch.setattr(rml.TtyLink, "close_fd", close_fd)
+
+    class Identifying(NullHost):
+        def link_identity(self, product):
+            link.close("identity")
+            return []
+
+    link.service(Identifying(), 0)
+    assert seen == [False] and link.link is None and link._closing == 0 and claims.made[0].released == 1
+
+
+@pytest.mark.parametrize("exc", [rml.LinkLost("gone"), rml.OwnerLost("recovery_owner_lost")])
+def test_a_raising_disconnect_callback_still_closes_the_fd_and_settles_the_link(pty, monkeypatch, exc):
+    """P2-2: ``host.disconnected`` raises inside the loss -- the fd is still closed (outside the lifecycle lock), nothing
+    is left closing, an owner loss has already ended the link, and a plain loss reopens later."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    link.service(NullHost(), 0)
+    lk = link.link
+
+    class Raising(NullHost):
+        def disconnected(self, now_ns):
+            raise RuntimeError("callback")
+
+    with pytest.raises(RuntimeError):
+        link._lost(Raising(), 1, exc, lk)
+    assert lk.discarded and link._closing == 0 and link.link is None and claims.made[0].released == 1
+    if isinstance(exc, rml.OwnerLost):
+        assert link.ended == "recovery_owner_lost"
+    else:
+        link.service(NullHost(), 10**12)
+        assert link.link is not None and len(claims.made) == 2
+        link.close("exit")
+
+
+def test_a_close_inside_a_guard_is_refused_without_waiting_for_the_lifecycle_lock(pty, monkeypatch):
+    """P3-1: another thread holds the lifecycle lock (a release waiting for this very guard) -- the close from inside
+    the guard is refused at once instead of waiting behind it."""
+    import threading
+    import time as time_
+
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    link.service(NullHost(), 0)
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with link._life:
+            held.set()
+            done.wait(2)
+
+    t = threading.Thread(target=hold, daemon=True)
+    t.start()
+    assert held.wait(2)
+    try:
+        with claims.made[0].send_guard("bench"):
+            t0 = time_.monotonic()
+            with pytest.raises(rml.CloseInsideGuard):
+                link.close("gate")
+            assert time_.monotonic() - t0 < 0.5
+    finally:
+        done.set()
+        t.join(2)
+    link.close("exit")
+
+
+def test_a_close_while_the_bench_gate_waits_hands_the_frame_back(pty):
+    """P3-2: the bench gate (past the post-``next_frame`` check, before the first byte) sees the link closed -- the
+    frame goes back unsent and the old link keeps nothing in hand."""
+    r0, w0 = os.pipe()
+    os.set_blocking(r0, False)
+    box = {}
+
+    def closing_gate(f, write):
+        box["lk"].close()
+        write()
+        return True
+
+    lk = rml.BenchTtyLink(w0, gate=closing_gate)
+    lk._poison_at = None
+    box["lk"] = lk
+    host = Host([frame("DISARM", 2)])
+    lk.pump_writes(host, 0)
+    try:
+        assert _drain(r0) == b"" and host.log == [("unsent", "DISARM")] and lk._cur is None
+    finally:
+        os.close(r0)
