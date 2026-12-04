@@ -72,8 +72,9 @@ export function createInputs({ onRelease }) {
   function latchHeld(reason) {
     latched.touch = latched.touch || touchHeld(touch);
     keys = {};
-    // a lost or replaced pad's controls are unknown: it must show neutral again
-    latched.gamepad = latched.gamepad || reason === "gamepad_lost" || Boolean(pad && padRatios(pad).held);
+    // the pad is sampled once a frame, so a trigger pulled since its last sample is unknown here: it must
+    // show neutral once after any release (a neutral sample unlatches it at once; Codex no-deadman r5 P2)
+    latched.gamepad = true;
   }
 
   function release(reason) {
@@ -106,7 +107,7 @@ export function createInputs({ onRelease }) {
       const back = !pageLive && Boolean(live);
       pageLive = Boolean(live);
       if (!pageLive) latchHeld("page");
-      if (back && pad !== null) latched.gamepad = true;
+      if (back) latched.gamepad = true;
     },
     setPad(snapshot) {
       if (snapshot === null) {
@@ -121,6 +122,7 @@ export function createInputs({ onRelease }) {
         release("gamepad_lost");
         return;
       }
+      if (pad === null) latched.gamepad = true; // a pad that appears already pressed waits for neutral too
       pad = snapshot;
       unlatch("gamepad", padRatios(pad).held);
     },

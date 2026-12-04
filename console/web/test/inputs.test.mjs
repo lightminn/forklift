@@ -48,6 +48,7 @@ test("no deadman: a key alone drives and letting go is zero", () => {
 
 test("gamepad: R2 forward, L2 back, analog R2 - L2; left stick X steers; R1/L1 and the d-pad lift", () => {
   const i = createInputs({ onRelease: () => {} });
+  i.setPad(pad()); // a pad shows neutral once before it drives
   i.setPad(pad({ triggers: { r2: 0.6, l2: 0 } }));
   let r = i.read();
   assert.equal(r.source, "gamepad"); assert.equal(r.active, true);
@@ -81,6 +82,7 @@ test("keyboard overrides idle touch; an active gamepad overrides keyboard", () =
   i.setKeys({ w: true, d: true });
   let r = i.read();
   assert.equal(r.speedRatio, 1); assert.equal(r.curvatureRatio, -1); assert.equal(r.source, "keyboard");
+  i.setPad(pad());
   i.setPad(pad({ triggers: { r2: 0, l2: 0.5 } }));
   r = i.read();
   assert.equal(r.speedRatio, -0.5); assert.equal(r.source, "gamepad");
@@ -150,6 +152,7 @@ test("padSnapshot: triggers are analog values, buttons from .pressed, R1/L1 and 
 test("switching to another gamepad releases like a disconnect", () => {
   const released = [];
   const i = createInputs({ onRelease: (r) => released.push(r) });
+  i.setPad(pad({ id: "pad A", index: 0 }));
   i.setPad(pad({ id: "pad A", index: 0, triggers: { r2: 1, l2: 0 } }));
   assert.equal(i.read().active, true);
   i.setPad(pad({ id: "pad B", index: 1, triggers: { r2: 1, l2: 0 } }));
@@ -305,8 +308,24 @@ test("controls that cancel out command nothing and are not a live input (A+D, W+
   i.setKeys({ a: false, d: false, w: true, s: true });
   assert.equal(i.read().active, false);
   i.setKeys({ w: false, s: false });
+  i.setPad(pad());
   i.setPad(pad({ triggers: { r2: 1, l2: 1 } }));
   assert.equal(i.read().active, false);
   i.setPad(pad({ triggers: { r2: 1, l2: 1 }, axes: [0.5, 0, 0, 0] })); // steering on top counts again
+  assert.equal(i.read().active, true);
+});
+
+test("a pad that appears already pressed, or whose trigger was pulled since its last sample at a release, waits for neutral", () => {
+  // the pad is sampled once a frame: a release with a neutral last sample said nothing of the trigger pulled since
+  // (Codex no-deadman review r5 P2)
+  const i = createInputs({ onRelease: () => {} });
+  i.setPad(pad({ triggers: { r2: 0.8, l2: 0 } })); // first sample already pulled
+  assert.equal(i.read().active, false);
+  i.setPad(pad());
+  i.controlsHidden(); // last sample neutral
+  i.setPad(pad({ triggers: { r2: 0.8, l2: 0 } }));
+  assert.equal(i.read().active, false);
+  i.setPad(pad());
+  i.setPad(pad({ triggers: { r2: 0.8, l2: 0 } }));
   assert.equal(i.read().active, true);
 });

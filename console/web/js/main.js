@@ -471,7 +471,7 @@ const inputs = createInputs({
     send({ t: "input_state", visible: reason !== "hidden", focused: reason !== "blur", gamepad_lost: reason === "gamepad_lost" });
     // armed now or by an arm answered later: zeros and a disarm until it lands (Codex no-deadman r3/r4 P2)
     m.teleop.mustDisarm = true;
-    if (m.session.armed) pageDisarm(reason);
+    if (m.session.armed && m.session.hasLease) pageDisarm(reason); // an observer tab cannot disarm (no_lease)
   },
 });
 
@@ -1006,7 +1006,7 @@ function checkTeleVisible() {
   // armed while the controls are hidden or the page is not live, or an arm that landed after a release (a late
   // ack): asked back, and again while it stands (a refused disarm, Codex no-deadman review r2-r4 P2)
   if (m.session.armed && (!shown || !live)) m.teleop.mustDisarm = true;
-  if (m.session.armed && m.teleop.mustDisarm) {
+  if (m.session.armed && m.session.hasLease && m.teleop.mustDisarm) {
     pageDisarm(!shown ? "조종판이 화면에 없음" : !live ? "창이 가려졌거나 포커스를 잃음" : "무장 응답 전에 입력이 풀림");
   }
   if (!m.session.armed) pageDisarmState.logged = false;
