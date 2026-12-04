@@ -177,6 +177,16 @@ class _BenchHost(McuLinkHost):
         return super().disconnected(now_ns)
 
 
+class LinkEnded(Exception):
+    """The link ended (its recovery claim lost, or a release timed out; P4b-1 1-4 / 1-5): nothing more is sent."""
+
+
+def _exit_code(link, code: int) -> int:
+    """A run whose link ended exits 1, whatever its result said (``execute`` turns the LinkEnded into an aborted
+    result; Codex round 3 P2-1)."""
+    return 1 if getattr(link, "ended", None) is not None and code == 0 else code
+
+
 @dataclass
 class Bench:
     """The link, the host core and the record. Every STATE is kept in memory first (a tap on the received bytes) and
@@ -343,6 +353,9 @@ class Bench:
         PROBE.loop_tick(now)  # every loop that services the link, the drive and hold loops too (Codex P2)
         for e in self.link.service(self.host, now):
             self.emit({"t": "event", "kind": e.kind, "host_ns": now, **{k: str(v) for k, v in e.detail.items()}})
+        ended = getattr(self.link, "ended", None)
+        if ended is not None:
+            raise LinkEnded(ended)
         if self.poll is not None:
             self.poll()
 
@@ -2821,12 +2834,12 @@ def main(argv=None) -> int:
                     _mark_absent_result(out_, _absent_of(args))
                     _mark_diagnostic_cpr(out_, bench.host.products_seen or [bench.host.usb_product])
                     print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), **out_}))
-                return 0
+                return _exit_code(link, 0)
             if args.cmd == "clear-faults":
                 result = clear_faults(bench)
                 bench.emit({"t": "result", **result})
                 print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), **result}, default=str))
-                return 0 if result["result"] == "cleared" else 1
+                return _exit_code(link, 0 if result["result"] == "cleared" else 1)
             result = execute(args, bench)
         except DeviceBusy as busy:
             # one executor per MCU device (real safety wiring design 8.1): held at the first opening, nothing written
@@ -2834,11 +2847,25 @@ def main(argv=None) -> int:
             bench.emit({"t": "result", **refused})
             print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), **refused}, default=str))
             return 2
+        except LinkEnded as ended:
+            res = {"result": "link_ended", "why": str(ended)}
+            bench.emit({"t": "result", **res})
+            print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), **res}, default=str))
+            return 1
+        finally:
+            # the one release path (P4b-1 1-5); a claim not released is said in the record and on stderr, and the
+            # run exits 1 whatever its result (the fd was kept)
+            released = link.close("exit")
+            if not released:
+                bench.emit({"t": "release_timeout", "host_ns": time.monotonic_ns()})
+                print(json.dumps({"release_timeout": True, "device": args.device}), file=sys.stderr, flush=True)
+                if sys.exc_info()[0] is None:
+                    raise SystemExit(1)
         # a rehearsal run's result says so wherever it is copied (Codex impl review P2); flushed now, before the
         # record closes, so a pipe (tee) shows it at once (plan 5.1)
         print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), **result} if isinstance(result, dict) else result,
                          default=str), flush=True)
-    return 0
+        return _exit_code(link, 0)
 
 
 def _end_torn_line(path: str) -> None:
