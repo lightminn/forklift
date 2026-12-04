@@ -282,3 +282,56 @@ def test_a_learned_reading_below_tau_is_not_selected():
         far.start_leg()
         obs, rec = far.stop(*_frame_at(0.0, 0.0), pallet_depth_m=EPAL.overall_depth_m)
         assert (rec["status"] == "selected") is want, tau
+
+
+# ---- A2b: raised supports (docs/plans/2026-12-04-lift-height-a2b-perception.md 2.1-2.2) ---------------------------
+
+FLOOR_RECORD_KEYS = {"candidate_id", "proposal_id", "hypothesis", "geometry", "axis", "support_z_m", "identity",
+                     "range_m", "insertion_yaw_rad", "left_m", "right_m", "pallet_centre_m", "pickable"}
+
+
+def _raised_frame(x_robot, t, z_support=0.13):
+    """EPAL 6 at odom x 3.5 on a box support starting 0.10 m behind its entry face (the A2b scenes)."""
+    from tools import scene_rig
+    boxes = rt.placed_boxes(rt.instance_boxes(EPAL, ()), rt.Placement(3.5 - x_robot, 0.0, 0.0, z_support))
+    lo = min(b.centre_m[0] - b.size_m[0] / 2 for b in boxes)
+    hi = max(b.centre_m[0] + b.size_m[0] / 2 for b in boxes)
+    support = scene_rig.Box((((lo + 0.10) + (hi + 0.3)) / 2, 0.0, z_support / 2), ((hi + 0.3) - (lo + 0.10), 1.4,
+                                                                                 z_support), 0.0)
+    out = instance_rig.render_instances([boxes], distractors=[support])
+    scene = replace(out.scene, stamp_ns=int(round(t * S)))
+    instr = B.instruction_from_zone((3.5 + EPAL.overall_depth_m / 2, 0.0), 1.0, (x_robot, 0.0, 0.0))
+    return scene, out.instance_ids, _odom(x_robot), instr
+
+
+def test_a_floor_candidate_record_keeps_its_keys():
+    scene, ids = _render([(EPAL, rt.Placement(2.8, 0.1, 0.05, 0.0))])
+    assert set(B._candidate_record(_fit(scene, ids).candidates[0])) == FLOOR_RECORD_KEYS
+
+
+def test_a_raised_record_adds_the_raw_reference_as_nested_lists_and_the_support_state():
+    """Lists, not tuples (independent review 3, 14): result.json read back must compare equal in the recompute."""
+    import json
+    far = B.FarRecognition(BOUNDS, specs=SPECS, setup=ForkSetup(0.3725), load_for=_load, lift_m=0.130, raised=True)
+    far.start_leg()
+    for k in range(3):
+        far.frame(*_raised_frame(0.12 * k, 0.2 * k))
+    obs, rec = far.stop(*_raised_frame(0.36, 0.6), pallet_depth_m=EPAL.overall_depth_m)
+    assert rec["status"] == "selected" and obs.status == "valid"
+    for key in ("single", "used"):
+        got = rec[key]
+        assert set(got) == FLOOR_RECORD_KEYS | {"placement_raw_m", "support_state"}
+        entry, body = got["placement_raw_m"]
+        assert isinstance(got["placement_raw_m"], list) and isinstance(entry, list) and isinstance(body, list)
+        assert entry[2] == pytest.approx(0.13, abs=0.005)
+        assert json.loads(json.dumps(got)) == got
+    for cand in rec["stop"]["candidates"]:
+        assert "placement_raw_m" in cand
+
+
+def test_without_the_lift_the_raised_pallet_is_not_pickable_at_far_range():
+    far = B.FarRecognition(BOUNDS, specs=SPECS, setup=ForkSetup(0.3725), load_for=_load)
+    far.start_leg()
+    obs, rec = far.stop(*_raised_frame(0.0, 0.0), pallet_depth_m=EPAL.overall_depth_m)
+    assert obs.status == "no_pallet" and rec["reason"] == "lift_alignment_needed"
+    assert set(rec["decided"]) == FLOOR_RECORD_KEYS

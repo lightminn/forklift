@@ -31,6 +31,9 @@ class Submit:
     destination_id: str
     targets_revision: int = 0
     request_id: str | None = None  # the arbiter's reliable request this came from (M-b B3), kept in the record
+    # 10b plan 3.4: the registration serial the console showed when it submitted (None: not sent, as before -- an A
+    # submit); omitted from a record while None, so records written before it compare equal
+    register_serial: int | None = field(default=None, metadata={"record_omit_default": True})
     kind: str = field(default="submit", init=False)
 
 

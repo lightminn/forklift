@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-from forklift_core.mcu_link.framing import cobs_decode, cobs_encode, crc16_ccitt_false
+from forklift_core.mcu_link.framing import BODY_MAX, cobs_decode, cobs_encode, crc16_ccitt_false
 from forklift_core.mcu_link.messages import (
     Arm,
     ClearFaults,
@@ -24,24 +24,47 @@ from forklift_core.mcu_link.messages import (
     wheel_count_delta,
 )
 
-# mcu-link/3 contract section 6 golden vectors (v3: every vector remade, the version is in every CRC).
-ARM_1234 = "0e03023412efbeadde04030201050101031f0500"
+# mcu-link/4 contract section 6 golden vectors (v4: every vector remade, the version is in every CRC; STATE grows the
+# lift multi-turn tail, zero in 0102/0103).
+ARM_1234 = "0e04023412efbeadde0403020105010103806d00"
 DRIVE_0007 = (
-    "04030107010103c03f010310c00101073e9a99993e960b010302efbeaddeefcdab0201"
-    "0101033f4600"
+    "04040107010103c03f010310c00101073e9a99993e960b010302efbeaddeefcdab0201"
+    "0101038cab00"
 )
-CLEAR_0008 = "0403040807efbeaddea4c100"
-DISARM_0009 = "0403030903d4fc00"
-COMMISSION_000A = "0403050a050224fa960a0302efbeaddeefcdab02010101037f4500"
+CLEAR_0008 = "0404040807efbeaddebc0600"
+DISARM_0009 = "0404030903f9ad00"
+COMMISSION_000A = "0404050a050224fa960a0302efbeaddeefcdab02010101036f6e00"
 STATE_0102 = (
-    "0a03810201443322110201010eefbeadde03020201020701800108c01dfefff1fb0901"
+    "0a04810201443322110201010eefbeadde03020201020701800108c01dfefff1fb0901"
     "0103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e0"
-    "02110202020b063412ffff0301010103010703c0b000"
+    "02110202020b063412ffff030101010301070101010101010101010101010101010101"
+    "0101010101010101032f1900"
 )
 STATE_0103 = (
-    "0a03810301443322110201010befbeadde030202010207010a4a01c01dfefff1fb0901"
+    "0a04810301443322110201010befbeadde030202010207010a4a01c01dfefff1fb0901"
     "0103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e0"
-    "0211020203d90203800104ffff02020505ff7fc42100"
+    "0211020203d90203800104ffff02020503ff7f01010101010101010101010101010101"
+    "010101010101010103734500"
+)
+# v4: the lift multi-turn tail (lift multi-turn plan 2.6): 0104 count_valid (+ current_fresh, last loss gap),
+# 0105 count_tentative with every modular counter at its top (last loss zero), 0106 a skipped and wrapped state_slot.
+STATE_0104 = (
+    "0a04810401443322110201010eefbeadde03020201020701800108c01dfefff1fb0901"
+    "0103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e0"
+    "02110202020b063412ffff030101010301070a23f1ff7ffbffffff01028a010c9001d4"
+    "c3b2a10401e803fa03466b00"
+)
+STATE_0105 = (
+    "0a04810501443322110201010eefbeadde03020201020701800108c01dfefff1fb0901"
+    "0103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e0"
+    "02110202020b063412ffff0301010103010705ffffffff01010114ffffc6ffffffffd4"
+    "c3b2a10501ffffffff061300"
+)
+STATE_0106 = (
+    "0a04810601443322110201010eefbeadde03020201020701800108c01dfefff1fb0901"
+    "0103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e0"
+    "02110202020b063412ffff030101010301070a23f1ff7ffbffffff01028a01089001d4"
+    "c3b2a10104e803fa03bd0500"
 )
 
 DRIVE = Drive(
@@ -80,6 +103,7 @@ STATE = McuState(
     kth_frames=(0x1234, 0xFFFF),
     kth_crc_errors=(3, 0),
     kth_alt_crc_errors=(0x0100, 7),
+    lift_count_age_us=0,
 )
 # v2: one axis's commissioning duty, and the new fault and build bits with a reset cause (every flag bit is defined)
 COMMISSION = Commission(axis=2, duty_e4=-1500, valid_after_echo_ms=150, arm_gen=0x0203, boot_id=0xDEADBEEF,
@@ -94,6 +118,16 @@ STATE_V2_BITS = McuState(
        "kth_frames": (0x8000, 1), "kth_crc_errors": (0xFFFF, 2), "kth_alt_crc_errors": (5, 0x7FFF)},
 )
 
+LIFT_0104 = dict(lift_count=0x7FFFF123, lift_origin_count=-5, lift_epoch=1, lift_status=0x8A, lift_zero_frames=0,
+                 lift_peak_step=400, vehicle_calibration=0xA1B2C3D4, state_slot=0x0104, lift_interval_max_us=1000,
+                 lift_count_age_us=250)
+STATE_V4_VALID = McuState(**{**STATE.__dict__, **LIFT_0104})
+STATE_V4_TENTATIVE = McuState(**{**STATE.__dict__, "lift_count": -1, "lift_origin_count": 0, "lift_epoch": 0xFFFF,
+                                 "lift_status": 0xC6, "lift_zero_frames": 0xFFFF, "lift_peak_step": 0xFFFF,
+                                 "vehicle_calibration": 0xA1B2C3D4, "state_slot": 0x0105,
+                                 "lift_interval_max_us": 0xFFFF, "lift_count_age_us": 0xFFFF})
+STATE_V4_SLOT = McuState(**{**STATE.__dict__, **LIFT_0104, "state_slot": 0x0001})
+
 GOLDEN = [
     (Arm(boot_id=0xDEADBEEF, echo_mcu_time_us=0x00000005_01020304), 0x1234, ARM_1234),
     (DRIVE, 7, DRIVE_0007),
@@ -102,6 +136,9 @@ GOLDEN = [
     (STATE, 0x0102, STATE_0102),
     (COMMISSION, 0x000A, COMMISSION_000A),
     (STATE_V2_BITS, 0x0103, STATE_0103),
+    (STATE_V4_VALID, 0x0104, STATE_0104),
+    (STATE_V4_TENTATIVE, 0x0105, STATE_0105),
+    (STATE_V4_SLOT, 0x0106, STATE_0106),
 ]
 
 
@@ -152,10 +189,10 @@ def test_drive_rejects_bad_values():
 
 
 def _body(type_: int, payload: bytes) -> bytes:
-    return struct.pack("<BBH", 3, type_, 5) + payload
+    return struct.pack("<BBH", 4, type_, 5) + payload
 
 
-STATE_FORMAT = "<QIHHBBIiiffff4h4h4BHHBB6H"
+STATE_FORMAT = "<QIHHBBIiiffff4h4h4BHHBB6HiiHBHHIHHH"  # v4
 
 
 @pytest.mark.parametrize(
@@ -195,6 +232,24 @@ def test_link_decoder_keeps_host_receive_time():
     assert decoder.errors == 1
 
 
+
+def test_the_hil_cut_poison_closes_any_head_of_a_state():
+    """The HIL model's cut recovery (mcu_model.c POISON_LEN = LINK_WIRE_MAX): LINK_WIRE_MAX - 1 bytes of 0x01 and a
+    delimiter after any head of a v4 STATE leave no frame -- the head and the poison overflow together, and the next
+    whole STATE decodes alone (Codex lift r18 P2-2: the v3 poison of 96 let a 20-byte head of seq 0x8354 through)."""
+    poison = b"\x01" * (BODY_MAX + 2) + b"\x00"  # LINK_WIRE_MAX - 1 = 117 before the delimiter
+    old = b"\x01" * 96 + b"\x00"
+    head = encode(STATE_V4_VALID, 0x8354)[:20]
+    assert [r.seq for r in LinkDecoder().feed(head + old, received_ns=0)] == [0x8354]  # the v3 poison's hole
+    for msg in (STATE, STATE_V4_VALID, STATE_V4_TENTATIVE):
+        for seq in range(0, 0x10000, 0x0101):
+            wire = encode(msg, seq)
+            for cut in range(1, len(wire)):  # every head, the one missing only its delimiter included
+                decoder = LinkDecoder()
+                got = decoder.feed(wire[:cut] + poison + wire, received_ns=0)
+                assert [r.seq for r in got] == [seq], (seq, cut)
+                assert decoder.errors == 1
+
 def test_link_decoder_counts_message_level_errors():
     body = struct.pack("<BBH", 1, 0x7F, 0)
     raw = body + crc16_ccitt_false(body).to_bytes(2, "little")
@@ -221,17 +276,22 @@ def test_the_golden_vectors_are_the_contract_formats_with_the_standard_crc():
     """Independent of the module: struct formats of the contract and binascii's CRC-16/CCITT-FALSE."""
     import binascii
 
-    body = struct.pack("<BBH", 3, 0x05, 0x000A) + struct.pack("<BhHHIQ", 2, -1500, 150, 0x0203, 0xDEADBEEF,
+    body = struct.pack("<BBH", 4, 0x05, 0x000A) + struct.pack("<BhHHIQ", 2, -1500, 150, 0x0203, 0xDEADBEEF,
                                                                0x00000001_00ABCDEF)
     body += binascii.crc_hqx(body, 0xFFFF).to_bytes(2, "little")
     assert cobs_encode(body) + b"\x00" == bytes.fromhex(COMMISSION_000A)
     fields = (0x00000002_11223344, 0xDEADBEEF, 0x0203, 0x0102, 2, 7, (1 << 17) | (1 << 19) | (1 << 22) | (1 << 24),
               -123456, 654321, 1.25, -0.5, 0.0625, 0.75, 1500, -200, 30, 4000, 5000, -10000, 2500, 0,
               0xC0, 0xC4, 0xE0, 0x00, 17, 2, 0x01 | 0x08 | 0x10 | 0x40 | 0x80, 2,
-              0x8000, 1, 0xFFFF, 2, 5, 0x7FFF)  # v3: kth_frames, kth_crc_errors, kth_alt_crc_errors (M, H)
-    body = struct.pack("<BBH", 3, 0x81, 0x0103) + struct.pack("<QIHHBBIiiffff4h4h4BHHBB6H", *fields)
+              0x8000, 1, 0xFFFF, 2, 5, 0x7FFF,  # v3: kth_frames, kth_crc_errors, kth_alt_crc_errors (M, H)
+              0, 0, 0, 0, 0, 0, 0, 0, 0, 0)  # v4: the lift tail, zero
+    body = struct.pack("<BBH", 4, 0x81, 0x0103) + struct.pack("<QIHHBBIiiffff4h4h4BHHBB6HiiHBHHIHHH", *fields)
     body += binascii.crc_hqx(body, 0xFFFF).to_bytes(2, "little")
     assert cobs_encode(body) + b"\x00" == bytes.fromhex(STATE_0103)
+    v4 = struct.pack("<iiHBHHIHHH", 0x7FFFF123, -5, 1, 0x8A, 0, 400, 0xA1B2C3D4, 0x0104, 1000, 250)
+    raw = cobs_decode(bytes.fromhex(STATE_0104)[:-1])
+    assert raw[0] == 4 and raw[-2 - len(v4):-2] == v4
+    assert binascii.crc_hqx(raw[:-2], 0xFFFF).to_bytes(2, "little") == raw[-2:]
 
 
 @pytest.mark.parametrize("kw", [dict(axis=4), dict(axis=-1), dict(duty_e4=10001), dict(duty_e4=-10001),
@@ -244,8 +304,9 @@ def test_commission_rejects_out_of_range_values(kw):
 
 # --- v3: the KTH counters (contract 3.3) ---------------------------------------------------------------------------
 
-def test_version_2_frames_are_refused():
-    body = struct.pack("<BBH", 2, 0x03, 9)
+@pytest.mark.parametrize("version", [2, 3])
+def test_older_version_frames_are_refused(version):
+    body = struct.pack("<BBH", version, 0x03, 9)
     with pytest.raises(LinkError, match="version"):
         decode(body)
 
@@ -273,7 +334,41 @@ def test_the_kth_counter_delta_is_unsigned_modular():
     assert kth_counter_delta(3, 3) == 0
 
 
-def test_a_v3_state_fills_the_largest_body():
-    from forklift_core.mcu_link.framing import BODY_MAX
+def test_a_v4_state_fills_the_largest_body():
 
-    assert len(body_of(STATE_0102)) + 2 == BODY_MAX == 90  # body_of drops the CRC
+    assert len(body_of(STATE_0102)) + 2 == BODY_MAX == 115  # body_of drops the CRC
+    assert max(len(bytes.fromhex(w)) for w in (STATE_0102, STATE_0104, STATE_0105, STATE_0106)) == 117  # wire
+
+
+# --- v4: the lift multi-turn tail (lift multi-turn plan 2.6) -------------------------------------------------------
+
+def test_the_lift_status_views():
+    from forklift_core.mcu_link.messages import LiftLossCause, LiftStatus
+
+    assert STATE_V4_VALID.lift_count_valid and STATE_V4_VALID.lift_current_fresh
+    assert not STATE_V4_VALID.lift_count_tentative and not STATE_V4_VALID.lift_homed
+    assert STATE_V4_VALID.lift_loss_cause is LiftLossCause.GAP
+    assert STATE_V4_TENTATIVE.lift_flags == LiftStatus.COUNT_VALID | LiftStatus.COUNT_TENTATIVE
+    assert STATE_V4_TENTATIVE.lift_loss_cause is LiftLossCause.ZERO
+    assert STATE.lift_loss_cause is LiftLossCause.NONE and not STATE.lift_count_valid
+
+
+@pytest.mark.parametrize("field, bad", [("lift_count", 2**31), ("lift_origin_count", -(2**31) - 1),
+                                        ("lift_epoch", 0x10000), ("lift_status", 0x100), ("lift_zero_frames", -1),
+                                        ("lift_peak_step", 0x10000), ("vehicle_calibration", 2**32),
+                                        ("state_slot", -1), ("lift_interval_max_us", 0x10000),
+                                        ("lift_count_age_us", 0x10000)])
+def test_a_lift_tail_value_out_of_range_is_refused(field, bad):
+    with pytest.raises(ValueError):
+        McuState(**{**STATE.__dict__, field: bad})
+
+
+def test_the_lift_tail_round_trips_at_its_bounds():
+    for tail in (dict(lift_count=-(2**31), lift_origin_count=2**31 - 1, lift_epoch=0, lift_status=0xFF,
+                      lift_zero_frames=0, lift_peak_step=0, vehicle_calibration=0, state_slot=0xFFFF,
+                      lift_interval_max_us=0, lift_count_age_us=0),
+                 dict(lift_count=2**31 - 1, lift_origin_count=-(2**31), lift_epoch=0xFFFF, lift_status=0,
+                      lift_zero_frames=0xFFFF, lift_peak_step=0xFFFF, vehicle_calibration=2**32 - 1,
+                      state_slot=0, lift_interval_max_us=0xFFFF, lift_count_age_us=0xFFFF)):
+        st = McuState(**{**STATE.__dict__, **tail})
+        assert decode(body_of(encode(st, 1).hex())) == (1, st)

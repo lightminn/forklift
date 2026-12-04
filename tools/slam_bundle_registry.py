@@ -46,6 +46,11 @@ fresh feed (``live/survey_scans.scan_summary``), and must be the report's ``scan
 ``add``, ``add-site`` and ``mark`` hold one lock (``REGISTRY.lock``, ``flock``) from reading the registry to replacing
 it (a temporary file renamed over it): two registrations never write over each other.
 
+The real truck's operating registry (``$SLAM_BUNDLE_ROOT/site_registry.yaml``, real survey plan 2.7-1) says
+``operating: true`` at its top and is written only by ``tools/real_survey_register.py`` (candidate check on a copy,
+journal, pointer): ``add``, ``add-site`` and ``mark`` refuse it (``operating_registry``, Codex C3 round 4 P2). The
+registration tool checks its candidate with ``candidate_site_row``, add-site's own checks.
+
 The site survey report (JSON, written by the survey build, never by this tool)::
 
     {"kind": "site_survey/1", "ok": true, "site": "<name>", "site_record_sha256": "<64 hex>",
@@ -528,13 +533,26 @@ def read(path: Path, *, missing_ok: bool = False) -> dict:
     return yaml.safe_load(Path(path).read_text()) or {"bundles": []}
 
 
-def write(path: Path, book: dict) -> None:
-    """The registry replaced whole: a temporary file beside it, synced, renamed over it (a reader sees the old one or
-    the new one, never half)."""
-    header = ("# Accepted survey map bundles (docs/plans/2026-10-26-slam-localization-default.md D1), written by\n"
-              "# tools/slam_bundle_registry.py add: folder is under the launcher's SLAM_BUNDLE_ROOT.\n")
+class ReplacedNotSynced(OSError):
+    """``durable_write``: the file was renamed into place but its folder could not be synced -- the new file is what
+    readers see now (the registration tool counts the registry as replaced: exit 7, Codex C3b round 1 P2)."""
+
+
+def sync_dir(path: Path) -> None:
+    """fsync a folder (a rename or a new name in it reaches the disk)."""
+    fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def durable_write(path: Path, data: bytes) -> None:
+    """``path`` replaced whole by ``data``: a temporary file beside it, synced, renamed over it, the folder synced (a
+    reader sees the old file or the new one, never half; after a power cut the new one if this returned -- real survey
+    plan 2.7-2, Codex C3 round 3 P2). An OSError before the rename leaves ``path`` as it was (no temporary file left);
+    ``ReplacedNotSynced`` after it."""
     path = Path(path)
-    data = (header + yaml.safe_dump(book, sort_keys=False)).encode("utf-8")
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -546,6 +564,29 @@ def write(path: Path, book: dict) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    try:
+        sync_dir(path.parent)
+    except OSError as err:
+        raise ReplacedNotSynced(f"{path} replaced, its folder not synced: {err}") from err
+
+
+def dump(book: dict) -> bytes:
+    """The registry's bytes as ``write`` puts them on disk."""
+    header = ("# Accepted survey map bundles (docs/plans/2026-10-26-slam-localization-default.md D1), written by\n"
+              "# tools/slam_bundle_registry.py add: folder is under the launcher's SLAM_BUNDLE_ROOT.\n")
+    return (header + yaml.safe_dump(book, sort_keys=False)).encode("utf-8")
+
+
+def write(path: Path, book: dict) -> None:
+    """The registry replaced whole (``durable_write``)."""
+    durable_write(path, dump(book))
+
+
+def refuse_operating(book: dict, path) -> None:
+    """``add``, ``add-site`` and ``mark`` never write the operating registry (plan 2.7-2)."""
+    if isinstance(book, dict) and book.get("operating") is True:
+        raise ValueError(f"operating_registry: {path} is the real operating registry; register with "
+                         "tools/real_survey_register.py (candidate check, journal, pointer)")
 
 
 @contextlib.contextmanager
@@ -578,14 +619,14 @@ def _survey_start(run: Path, nodes_csv: Path) -> list[float]:
     return start_pose(np.asarray(log["base_pose_world"], float)[row])
 
 
-def _site_files(site_record: Path, site_layout: Path, record_bytes: bytes) -> dict:
+def _site_files(site_record: Path, site_layout: Path, record_bytes: bytes, layout_bytes: bytes | None = None) -> dict:
     """The site record (its zone, parsed from ``record_bytes``: the bytes hashed -- Codex code review P2) and the site
-    layout (its fixed objects' hash), each read by its loader."""
+    layout (its fixed objects' hash; from ``layout_bytes`` when the caller read them), each read by its loader."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     from forklift_core.live import site_record as sr  # noqa: PLC0415
 
     rec = sr.load_site_record(site_record, data=record_bytes)
-    layout = sr.load_site_layout(site_layout)
+    layout = sr.load_site_layout(site_layout, data=layout_bytes)
     sr.check_pair(rec, layout)
     return {"site_zone": tuple(rec.zone), "fixed_objects_sha256": sr.fixed_objects_sha256(layout)}
 
@@ -642,6 +683,30 @@ def _verify_bundle(folder: Path, map_id) -> None:
     load_bundle(folder, expected_map_id=map_id)
 
 
+def candidate_site_row(*, name: str, bundle: Path, report: Path, site_record: Path, layout_bytes: bytes, s10a: Path,
+                       vehicle: Path, lidar: Path, site_layout: Path | None = None) -> dict:
+    """The registry row of a real site survey with every check ``add-site`` makes before it writes (ValueError naming
+    the first problem): the bundle against its manifest and the report's map, the S10-A start and settings, the raw
+    records and the scan source, the site record's zone and the layout's fixed objects (``layout_bytes``: the bytes
+    the caller read once; ``site_layout`` only names them). The registration tool checks its candidate with it (real
+    survey plan 2.7-2, Codex C3 round 5 P1)."""
+    report = Path(report).resolve()  # one path for the sources and the row (Codex 7c-2a round 2 P3)
+    report_bytes = report.read_bytes()  # one read for the checks and the row's hash (round 3 P3)
+    body = json.loads(report_bytes)
+    _verify_bundle(bundle, body.get("map_id"))
+    start = _s10a_start(s10a, vehicle)
+    record_bytes = Path(site_record).read_bytes()  # one read: the row's hash and the zone are these bytes
+    record_sha = hashlib.sha256(record_bytes).hexdigest()
+    lidar_bytes = Path(lidar).read_bytes()  # one read: its hash and the configuration the scans are judged on
+    check_site_sources(body, report.parent, lidar_sha256=hashlib.sha256(lidar_bytes).hexdigest(),
+                       chassis_sha256=start.pop("chassis_sha256"), calibration_id=start.pop("calibration_id"),
+                       site_record_sha256=record_sha, lidar_cfg=_lidar_cfg(lidar_bytes))
+    return site_entry(json.loads((Path(bundle) / "manifest.json").read_text()), body, name=name,
+                      folder=Path(bundle).name, report_name=report_path(report, bundle),
+                      report_sha256=hashlib.sha256(report_bytes).hexdigest(), site_record_sha256=record_sha, **start,
+                      **_site_files(site_record, site_layout or Path("site_layout.yaml"), record_bytes, layout_bytes))
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -686,28 +751,19 @@ def main(argv=None) -> int:
         check_sources(report, a.survey_run, a.nodes)
         row = entry(manifest, report, folder=a.bundle.name, start=_survey_start(a.survey_run, a.nodes), name=a.name)
         with locked(a.registry):
-            write(a.registry, put(read(a.registry, missing_ok=True), row))
+            book = read(a.registry, missing_ok=True)
+            refuse_operating(book, a.registry)
+            write(a.registry, put(book, row))
         print(json.dumps(row))
         return 0
     if a.cmd == "add-site":
-        a.report = a.report.resolve()  # one path for the sources and the row (Codex 7c-2a round 2 P3)
-        report_bytes = a.report.read_bytes()  # one read for the checks and the row's hash (round 3 P3)
-        report = json.loads(report_bytes)
-        _verify_bundle(a.bundle, report.get("map_id"))
-        start = _s10a_start(a.s10a, a.vehicle)
-        record_bytes = a.site_record.read_bytes()  # one read: the row's hash and the zone are these bytes
-        record_sha = hashlib.sha256(record_bytes).hexdigest()
-        lidar_bytes = a.lidar.read_bytes()  # one read: its hash and the configuration the scans are judged on
-        check_site_sources(report, a.report.parent, lidar_sha256=hashlib.sha256(lidar_bytes).hexdigest(),
-                           chassis_sha256=start.pop("chassis_sha256"), calibration_id=start.pop("calibration_id"),
-                           site_record_sha256=record_sha, lidar_cfg=_lidar_cfg(lidar_bytes))
-        row = site_entry(json.loads((a.bundle / "manifest.json").read_text()), report, name=a.name,
-                         folder=a.bundle.name, report_name=report_path(a.report, a.bundle),
-                         report_sha256=hashlib.sha256(report_bytes).hexdigest(),
-                         site_record_sha256=record_sha, **start,
-                         **_site_files(a.site_record, a.site_layout, record_bytes))
+        row = candidate_site_row(name=a.name, bundle=a.bundle, report=a.report, site_record=a.site_record,
+                                 layout_bytes=a.site_layout.read_bytes(), site_layout=a.site_layout, s10a=a.s10a,
+                                 vehicle=a.vehicle, lidar=a.lidar)
         with locked(a.registry):
-            write(a.registry, put(read(a.registry, missing_ok=True), row))
+            book = read(a.registry, missing_ok=True)
+            refuse_operating(book, a.registry)
+            write(a.registry, put(book, row))
         print(json.dumps(row))
         return 0
     if a.cmd == "lookup-site":
@@ -719,7 +775,9 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "mark":
         with locked(a.registry):
-            write(a.registry, mark(read(a.registry), a.name, a.relocalizable == "yes", a.evidence))
+            book = read(a.registry)
+            refuse_operating(book, a.registry)
+            write(a.registry, mark(book, a.name, a.relocalizable == "yes", a.evidence))
         return 0
     row = lookup(read(a.registry), sha256(a.scene_file), a.encoder_model)
     if row is None:

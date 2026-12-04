@@ -11,6 +11,7 @@
 #include "fw/drv8244.h"
 #include "fw/bench_hold.h"
 #include "fw/bench_kth.h"
+#include "fw/kth_turns.h"
 #include "fw/link.h"
 #include "fw/pi.h"
 #include "fw/wheel_enc.h"
@@ -188,6 +189,8 @@ typedef struct {
     wheel_enc_config wheel[2];   /* L, R */
     pi_config wheel_pi, steer_pi, lift_pi;
     abs_axis_config steer, lift; /* steering in rad, lift in m */
+    kth_turns_config lift_turns;  /* v4: the lift's multi-turn counter (lift multi-turn plan 2.1, FW_LIFT_*) */
+    uint32_t vehicle_calibration; /* v4: the short calibration id STATE carries (FW_VEHICLE_CALIBRATION_ID_U32) */
     float steer_rate_max;        /* rad/s */
     float lift_rate_max;         /* m/s */
     float max_wheel_rad_s;       /* DRIVE wheel targets are clipped to this */
@@ -254,6 +257,10 @@ typedef struct {
     bool nfault_low[DRIVE_CH_COUNT];
     bool estop_active;
     bool cycle_overrun; /* this cycle started late (set by the app) */
+    /* each fresh KTH frame's bundle start, a lower bound of its acquisition (bench7; every image since the lift's v4
+       age, lift multi-turn plan 2.2): without it (known false) the core takes abs_time_us */
+    uint32_t abs_start_us[2];
+    bool abs_start_known[2];
 #if defined(FW_CORE_BENCH)
     /* bench7 (plan 4.3 A1b-2 decision 6): the motor output HAL's report at read_inputs (fw/bench_pwm.h). Without it
        (pwm_report false) the core takes its own last duty as written at its tick time. */
@@ -264,8 +271,6 @@ typedef struct {
     bool run_valid[DRIVE_CH_COUNT];     /* the written values form one sign's unbroken non-zero run */
     uint32_t run_since_us[DRIVE_CH_COUNT]; /* HAL clock after that run's first write */
     int8_t run_sign[DRIVE_CH_COUNT];       /* physical */
-    uint32_t abs_start_us[2];              /* each fresh frame's bundle start: a lower bound of its acquisition */
-    bool abs_start_known[2];
     /* bench8 (plan 4.5 A1c decision 4): the wheel reads' report. Without it (wheel_report false) every read counts
        as a success taken at now_us. */
     bool wheel_report;
@@ -299,6 +304,8 @@ typedef struct drive {
     bool estop_now;
     wheel_enc wheel[2];
     abs_axis steer, lift;
+    lift_turns lturns; /* v4: observation only in L1; control stays on abs_axis (plan 2.5) */
+    bool adc_fresh_now; /* this tick's ADC sample was fresh (STATE lift_status current_fresh) */
     uint16_t adc_bad_streak;
     bool adc_valid;
     bool over_active[DRIVE_CH_COUNT];

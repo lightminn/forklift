@@ -42,6 +42,7 @@ typedef struct {
     link_rx rx;
     uint16_t tx_seq;
     uint64_t state_period_us, next_state_us;
+    uint16_t state_slot; /* the scheduled report period of the last STATE (plan 2.6) */
     uint32_t last_tick_us;
     uint16_t cycle_overruns; /* saturating */
     uint32_t state_drops;    /* STATE frames the link could not take */

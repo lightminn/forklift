@@ -12,7 +12,12 @@ DEC = {"n_b_frames": 4, "b_cluster_m": 0.05, "b_cluster_deg": 5.0, "b_vote_share
        "c_spread_along_m": 0.015, "c_spread_deg": 1.5, "c_ambiguous_share": 0.3333, "c_search_half_m": 0.10,
        "c_search_half_deg": 10.0, "range_half_m": 0.15, "range_half_deg": 15.0, "b_distance_min_m": 1.5,
        "b_distance_max_m": 2.0}
-RNG = bd.Range(1.75, 0.0, 0.0, 0.15, 15.0)  # base frame: the range centre 1.75 m ahead, insertion along +x
+DEPTH = 0.30  # the deck depth: the range holds the pallet centre, half of it behind the face (design 3.3, 10th ed.)
+RNG = bd.Range(1.90, 0.0, 0.0, 0.15, 15.0)  # base frame: faces about 1.75 m ahead, their pallet centres at 1.90
+
+
+def _stage(reads, rng, dec):
+    return bd.range_stage(reads, rng, dec, deck_depth_m=DEPTH)
 
 
 def _e(x, y=0.0, yaw_deg=0.0, *, ok=True, dist=None, through=True):
@@ -27,7 +32,7 @@ def _f(*entries, oversize=()):
 # --- B -------------------------------------------------------------------------------------------------------------
 def test_b_one_cluster_with_half_the_votes_is_the_candidate_at_its_median():
     reads = [_f(_e(1.75)), _f(_e(1.76, 0.01)), _f(_e(1.74, -0.01)), _f()]
-    got = bd.range_stage(reads, RNG, DEC)
+    got = _stage(reads, RNG, DEC)
     assert got.status == "candidate" and len(got.clusters) == 1
     c = got.clusters[0]
     assert c.votes == 3 and abs(c.x - 1.75) < 1e-9 and abs(c.y) < 1e-9 and c.openings_through
@@ -35,41 +40,41 @@ def test_b_one_cluster_with_half_the_votes_is_the_candidate_at_its_median():
 
 def test_b_one_frame_gives_one_cluster_one_vote():
     reads = [_f(_e(1.75), _e(1.76)), _f(), _f(), _f()]
-    assert bd.range_stage(reads, RNG, DEC).status == "none"
+    assert _stage(reads, RNG, DEC).status == "none"
 
 
 def test_b_two_clusters_are_both_shown():
     reads = [_f(_e(1.75, -0.10), _e(1.75, 0.10))] * 2 + [_f(), _f()]
-    got = bd.range_stage(reads, RNG, DEC)
+    got = _stage(reads, RNG, DEC)
     assert got.status == "several" and len(got.clusters) == 2
 
 
 def test_b_out_of_range_unconfirmed_and_wrong_direction_do_not_vote():
     reads = [_f(_e(1.75, 0.20), _e(1.75, ok=False), _e(1.75, yaw_deg=180.0))] * 4
-    got = bd.range_stage(reads, RNG, DEC)
+    got = _stage(reads, RNG, DEC)
     assert got.status == "none"
     assert got.dropped["outside_range"] == 4 and got.dropped["unconfirmed"] == 4 and got.dropped["face_direction"] == 4
 
 
 def test_b_oversize_inside_the_range_is_unresolved():
     reads = [_f(_e(1.75), oversize=[bd.Oversize(1.80, 0.05, 0.4)])] + [_f(_e(1.75))] * 3
-    assert bd.range_stage(reads, RNG, DEC).status == "b_unresolved"
+    assert _stage(reads, RNG, DEC).status == "b_unresolved"
     far = [_f(_e(1.75), oversize=[bd.Oversize(3.0, 1.0, 0.4)])] + [_f(_e(1.75))] * 3
-    assert bd.range_stage(far, RNG, DEC).status == "candidate"
+    assert _stage(far, RNG, DEC).status == "candidate"
 
 
 def test_b_distance_outside_the_b_cells_gives_no_candidate():
     reads = [_f(_e(1.62, dist=1.45))] * 4
-    got = bd.range_stage(reads, RNG, DEC)
+    got = _stage(reads, RNG, DEC)
     assert got.status == "b_distance_out" and not got.clusters
 
 
 def test_the_range_stage_moves_with_the_correction_not_the_proposals():
     # the same odom reads, two corrections 5 mm apart: an oversize at the range's edge flips (design 3.3, P2-2)
-    reads = [_f(_e(1.75), oversize=[bd.Oversize(1.75 + 0.148, 0.0, 0.001)])] + [_f(_e(1.75))] * 3
-    assert bd.range_stage(reads, RNG, DEC).status == "b_unresolved"
+    reads = [_f(_e(1.75), oversize=[bd.Oversize(RNG.x + 0.148, 0.0, 0.001)])] + [_f(_e(1.75))] * 3
+    assert _stage(reads, RNG, DEC).status == "b_unresolved"
     moved = [bd.moved(r, (0.005, 0.0, 0.0)) for r in reads]
-    assert bd.range_stage(moved, RNG, DEC).status == "candidate"
+    assert _stage(moved, RNG, DEC).status == "candidate"
 
 
 # --- C -------------------------------------------------------------------------------------------------------------
@@ -100,10 +105,31 @@ def test_c_spread_beyond_the_limits_is_unresolved():
 
 
 def test_c_range_check_is_the_chosen_face_only():
-    rng = bd.Range(0.85, 0.0, 0.0, 0.15, 15.0)
-    assert bd.range_check_c((0.85, 0.10, 0.0), rng) is None
-    assert bd.range_check_c((0.85, 0.16, 0.0), rng) == "outside_recognition_range"
-    assert bd.range_check_c((0.85, 0.0, math.pi), rng) == "face_direction"
+    rng = bd.Range(1.00, 0.0, 0.0, 0.15, 15.0)  # a face at 0.85 m has its pallet centre at 1.00 m
+    assert bd.range_check_c((0.85, 0.10, 0.0), rng, deck_depth_m=DEPTH) is None
+    assert bd.range_check_c((0.85, 0.16, 0.0), rng, deck_depth_m=DEPTH) == "outside_recognition_range"
+    assert bd.range_check_c((0.85, 0.0, math.pi), rng, deck_depth_m=DEPTH) == "face_direction"
+
+
+def test_the_range_holds_the_pallet_centre_not_the_face():
+    """10b plan independent review P1-1: depth 0.30 m, half width 0.15 m. A face 0.10 m beyond the range centre (along
+    the insertion) is inside the box by itself but its pallet centre lies 0.25 m beyond -- outside; a face 0.15 m short
+    of the range centre puts the pallet centre on it."""
+    rng = bd.Range(2.0, 0.0, 0.0, 0.15, 15.0)
+    assert bd.range_check_c((2.10, 0.0, 0.0), rng, deck_depth_m=DEPTH) == "outside_recognition_range"
+    assert bd.range_check_c((1.85, 0.0, 0.0), rng, deck_depth_m=DEPTH) is None
+    # the same in B's vote: the 2.10 m faces are dropped as outside, the 1.85 m ones are the candidate
+    near = [_f(_e(2.10, dist=1.80)) for _ in range(4)]
+    assert bd.range_stage(near, rng, DEC, deck_depth_m=DEPTH).status == "none"
+    ok = [_f(_e(1.85)) for _ in range(4)]
+    assert bd.range_stage(ok, rng, DEC, deck_depth_m=DEPTH).status == "candidate"
+
+
+def test_the_c_window_stays_face_to_face():
+    """The C search window compares the C face with the handed-over B face (design 5.2): no depth shift there."""
+    b_face = (0.80, 0.0, 0.0)
+    reads = [_f(_e(0.80)) for _ in range(DEC["n_c_frames"])]
+    assert bd.c_decide(reads, b_face, (0.10, 10.0), DEC).status == "c_result"
 
 
 # --- frames, centre, signatures -------------------------------------------------------------------------------------
@@ -144,22 +170,22 @@ def test_judge_b_on_rendered_frames_finds_the_pallet_at_the_nominal_b_distance()
 # --- Codex 10a round 1 ----------------------------------------------------------------------------------------------
 def test_an_oversize_reaching_into_the_range_blocks_b():
     # its centre 100 mm beyond the range's edge, its extent 300 mm: it covers part of the range
-    reads = [_f(_e(1.75), oversize=[bd.Oversize(1.75 + 0.15 + 0.10, 0.0, 0.30)])] + [_f(_e(1.75))] * 3
-    assert bd.range_stage(reads, RNG, DEC).status == "b_unresolved"
-    short = [_f(_e(1.75), oversize=[bd.Oversize(1.75 + 0.15 + 0.10, 0.0, 0.05)])] + [_f(_e(1.75))] * 3
-    assert bd.range_stage(short, RNG, DEC).status == "candidate"
+    reads = [_f(_e(1.75), oversize=[bd.Oversize(RNG.x + 0.15 + 0.10, 0.0, 0.30)])] + [_f(_e(1.75))] * 3
+    assert _stage(reads, RNG, DEC).status == "b_unresolved"
+    short = [_f(_e(1.75), oversize=[bd.Oversize(RNG.x + 0.15 + 0.10, 0.0, 0.05)])] + [_f(_e(1.75))] * 3
+    assert _stage(short, RNG, DEC).status == "candidate"
 
 
 def test_the_b_median_does_not_depend_on_the_map_axes():
     # three asymmetric votes in one cluster: a per-axis median in rotated axes would mix different votes
     pts = [(1.75, 0.0, 0.0), (1.79, 0.012, 2.0), (1.76, 0.040, -1.0)]
     reads = [_f(_e(x, y, t)) for x, y, t in pts] + [_f()]
-    a = bd.range_stage(reads, RNG, DEC).clusters[0]
+    a = _stage(reads, RNG, DEC).clusters[0]
     assert a.votes == 3
     pose = (3.0, -1.0, math.radians(45.0))
     rr = bd.moved(_f(_e(RNG.x, RNG.y)), pose).entries[0]
     rng2 = bd.Range(rr.x, rr.y, rr.yaw, RNG.half_m, RNG.half_deg)
-    b = bd.range_stage([bd.moved(r, pose) for r in reads], rng2, DEC).clusters[0]
+    b = _stage([bd.moved(r, pose) for r in reads], rng2, DEC).clusters[0]
     back = bd.moved(_f(_e(a.x, a.y, math.degrees(a.yaw))), pose).entries[0]
     assert b.votes == 3 and math.hypot(back.x - b.x, back.y - b.y) < 1e-9 and abs(back.yaw - b.yaw) < 1e-9
 
@@ -168,15 +194,15 @@ def test_a_wall_beyond_the_range_does_not_block_b_by_its_extent():
     # a 3 m wall 1.3 m behind the pallet: its circle would reach the range, its cells do not
     wall = tuple((3.07, -1.5 + 0.02 * k) for k in range(151))
     reads = [_f(_e(1.75), oversize=[bd.Oversize(3.07, 0.0, 1.5, wall)])] + [_f(_e(1.75))] * 3
-    assert bd.range_stage(reads, RNG, DEC).status == "candidate"
+    assert _stage(reads, RNG, DEC).status == "candidate"
     near = tuple((1.88, -1.5 + 0.02 * k) for k in range(151))  # inside the range's far edge (1.90)
     reads = [_f(_e(1.75), oversize=[bd.Oversize(1.88, 0.0, 1.5, near)])] + [_f(_e(1.75))] * 3
-    assert bd.range_stage(reads, RNG, DEC).status == "b_unresolved"
+    assert _stage(reads, RNG, DEC).status == "b_unresolved"
 
 
 def test_the_vote_counts_against_the_configured_frame_count():
     with pytest.raises(ValueError):
-        bd.range_stage([_f(_e(1.75))], RNG, DEC)          # 1 frame where 4 are configured
+        _stage([_f(_e(1.75))], RNG, DEC)          # 1 frame where 4 are configured
     with pytest.raises(ValueError):
         bd.c_decide([_f(_e(0.80))], B_FACE, WIN, DEC)
 
@@ -206,5 +232,5 @@ def test_a_rendered_wall_behind_the_pallet_leaves_b_its_candidate():
     reads = [bd.read_frame(s, spec, stage="B") for s in scenes]
     assert any(r.oversize for r in reads)  # the wall is an oversize object ...
     assert all(o.cells for r in reads for o in r.oversize)  # ... with its observed cells
-    got = bd.range_stage(reads, RNG, dict(DEC, n_b_frames=2))
+    got = _stage(reads, RNG, dict(DEC, n_b_frames=2))
     assert got.status == "candidate", got

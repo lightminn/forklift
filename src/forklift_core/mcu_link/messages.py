@@ -14,7 +14,7 @@ from enum import IntEnum, IntFlag
 
 from .framing import BODY_MAX, FrameDecoder, cobs_encode, crc16_ccitt_false
 
-VERSION = 3
+VERSION = 4
 U32_MAX = 2**32 - 1
 U64_MAX = 2**64 - 1
 
@@ -22,7 +22,7 @@ _HEADER = struct.Struct("<BBH")
 _DRIVE = struct.Struct("<ffffHBHIQ")
 _ARM = struct.Struct("<IQ")
 _CLEAR = struct.Struct("<I")
-_STATE = struct.Struct("<QIHHBBIiiffff4h4h4BHHBB6H")  # v3: the KTH counters
+_STATE = struct.Struct("<QIHHBBIiiffff4h4h4BHHBB6HiiHBHHIHHH")  # v3: the KTH counters; v4: the lift multi-turn tail
 _COMMISSION = struct.Struct("<BhHHIQ")
 # Bench extension (contract section 8, wire generation bench7): the bench image only; the operating v3 messages above
 # are unchanged. BENCH_SET: boot_id, echo, run_id, mode, axis, source, count_sign, bypass, duty_max_e4[4], time_ms[4],
@@ -109,6 +109,29 @@ class FaultFlag(IntFlag):
     ENCODER_JUMP_L = 1 << 22
     ENCODER_JUMP_R = 1 << 23
     COMMISSION_TIME_LIMIT = 1 << 24  # v2: a nonzero commissioning duty held past its limit (kept until ARM)
+
+
+class LiftStatus(IntFlag):
+    """v4: STATE.lift_status bits 0-5 (lift multi-turn plan 2.6); bits 6-7 are :class:`LiftLossCause`."""
+
+    HOMED = 0x01  # an origin is set (always 0 in L1)
+    COUNT_VALID = 0x02  # a trusted count exists and is not lost
+    COUNT_TENTATIVE = 0x04  # the last consumed frame was 0x0000
+    CURRENT_FRESH = 0x08  # the H current is a new ADC sample this tick
+    HOMING = 0x10  # a homing run is open (L2)
+    CURRENT_LIMITED = 0x20  # the run current limit held the H output this tick (L2)
+
+
+_LIFT_STATUS_FLAGS = 0x3F
+
+
+class LiftLossCause(IntEnum):
+    """v4: the cause of the lift counter's last loss (STATE.lift_status bits 6-7)."""
+
+    NONE = 0
+    STEP = 1  # a step over the bound
+    GAP = 2  # no countable frame for longer than the gap, or a frame consumed too late
+    ZERO = 3  # only 0x0000 frames for longer than the gap
 
 
 class StateFlag(IntFlag):
@@ -350,6 +373,57 @@ class McuState:
     kth_frames: tuple[int, int] = (0, 0)
     kth_crc_errors: tuple[int, int] = (0, 0)
     kth_alt_crc_errors: tuple[int, int] = (0, 0)
+    # v4 (contract 3.4, lift multi-turn plan 2.6): the lift's multi-turn count in raw sensor direction (32-bit
+    # modular, congruent to the last trusted raw angle mod 4096 while usable), its origin (L1: the first trusted
+    # count), the loss epoch, lift_status (LiftStatus bits 0-5, the last loss cause in bits 6-7), the counted 0x0000
+    # frames (16-bit modular), the peak counted step (counts/ms, saturated), the short calibration id, the scheduled
+    # report slot (16-bit modular), the longest acquisition interval (µs, saturated) and the reported count's
+    # acquisition age at mcu_time_us (µs, saturated; 0xFFFF before the first trusted sample -- the host tells a new
+    # trusted sample from a repeated one by mcu_time_us - lift_count_age_us, Codex r17 L3 P1). Difference the modular
+    # counters of adjacent STATEs of one boot with :func:`kth_counter_delta`.
+    lift_count: int = 0
+    lift_origin_count: int = 0
+    lift_epoch: int = 0
+    lift_status: int = 0
+    lift_zero_frames: int = 0
+    lift_peak_step: int = 0
+    vehicle_calibration: int = 0
+    state_slot: int = 0
+    lift_interval_max_us: int = 0
+    lift_count_age_us: int = 0xFFFF
+
+    def __post_init__(self) -> None:
+        _check_range("lift_count", self.lift_count, -(2**31), 2**31 - 1)
+        _check_range("lift_origin_count", self.lift_origin_count, -(2**31), 2**31 - 1)
+        _check_range("lift_status", self.lift_status, 0, 0xFF)
+        _check_range("vehicle_calibration", self.vehicle_calibration, 0, U32_MAX)
+        for name in ("lift_epoch", "lift_zero_frames", "lift_peak_step", "state_slot", "lift_interval_max_us",
+                     "lift_count_age_us"):
+            _check_range(name, getattr(self, name), 0, 0xFFFF)
+
+    @property
+    def lift_flags(self) -> "LiftStatus":
+        return LiftStatus(self.lift_status & _LIFT_STATUS_FLAGS)
+
+    @property
+    def lift_loss_cause(self) -> "LiftLossCause":
+        return LiftLossCause(self.lift_status >> 6)
+
+    @property
+    def lift_homed(self) -> bool:
+        return bool(self.lift_status & LiftStatus.HOMED)
+
+    @property
+    def lift_count_valid(self) -> bool:
+        return bool(self.lift_status & LiftStatus.COUNT_VALID)
+
+    @property
+    def lift_count_tentative(self) -> bool:
+        return bool(self.lift_status & LiftStatus.COUNT_TENTATIVE)
+
+    @property
+    def lift_current_fresh(self) -> bool:
+        return bool(self.lift_status & LiftStatus.CURRENT_FRESH)
 
     @property
     def current_a(self) -> tuple[float, ...]:
@@ -597,6 +671,16 @@ def _payload(message: Message) -> tuple[int, bytes]:
             int(message.flags),
             int(message.reset_cause),
             *_kth(message),
+            message.lift_count,
+            message.lift_origin_count,
+            message.lift_epoch,
+            message.lift_status,
+            message.lift_zero_frames,
+            message.lift_peak_step,
+            message.vehicle_calibration,
+            message.state_slot,
+            message.lift_interval_max_us,
+            message.lift_count_age_us,
         )
     raise TypeError(f"not an mcu-link message: {message!r}")
 
@@ -642,6 +726,16 @@ def _state(fields: tuple) -> McuState:
         kth_frames=tuple(fields[29:31]),
         kth_crc_errors=tuple(fields[31:33]),
         kth_alt_crc_errors=tuple(fields[33:35]),
+        lift_count=fields[35],
+        lift_origin_count=fields[36],
+        lift_epoch=fields[37],
+        lift_status=fields[38],
+        lift_zero_frames=fields[39],
+        lift_peak_step=fields[40],
+        vehicle_calibration=fields[41],
+        state_slot=fields[42],
+        lift_interval_max_us=fields[43],
+        lift_count_age_us=fields[44],
     )
 
 
