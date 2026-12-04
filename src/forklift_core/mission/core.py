@@ -7196,6 +7196,22 @@ class MissionCore:
                                "relation": cargo.relation}
         self.state.setdefault("field_recoveries", []).append({**self.field_recovery, "event": "opened"})
 
+    def restore_field_recovery(self, t: float, *, mission_id=None, pallet_id=None) -> int:
+        """P4b-2 (docs/design/2026-12-04-p4b-executor-wiring.md §2 item 8): the durable record was open at the claim --
+        a restart, or another run left it -- so the core starts in the field recovery whatever its own cargo state
+        says (the forks' state is unknown: the submit and teleop refusals follow). An already open recovery is kept
+        and its id returned. The record's string id stays with the real loop."""
+        if not self.cargo.field_recovery:
+            raise RuntimeError("restore_field_recovery: the field recovery is the real truck's")
+        if self.field_recovery is not None:
+            return self.field_recovery["id"]
+        self.cargo.relation, self.cargo.load = "unknown", "unknown"
+        self._field_recovery_serial += 1
+        self.field_recovery = {"id": self._field_recovery_serial, "since_s": float(t), "mission_id": mission_id,
+                               "pallet_id": pallet_id, "relation": "unknown"}
+        self.state.setdefault("field_recoveries", []).append({**self.field_recovery, "event": "restored"})
+        return self._field_recovery_serial
+
     def field_recovery_done(self, t: float, recovery_id: int, *, disarmed: bool, outstanding: bool):
         """The operator's 'recovery done' after the field procedure (audit 4-3 decision 1: DISARM, motor power off, the
         truck lifted away or the pallet taken off, the forks seen out). Accepted only for the open recovery's id, with

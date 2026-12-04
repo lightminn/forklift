@@ -1739,6 +1739,15 @@ class RealRun:
                 jobs.close()
             except Exception as err:  # noqa: BLE001
                 late.append(f"plan_worker:{err}")
+        writer = getattr(getattr(self, "loop", None), "recovery_writer", None)  # P4b-2 (Codex round 1 P3-2)
+        if writer is not None:
+            try:
+                writer.close(timeout_s)
+                th = getattr(writer, "_thread", None)
+                if th is not None and th.is_alive():
+                    late.append("recovery_writer")
+            except Exception as err:  # noqa: BLE001
+                late.append(f"recovery_writer:{err}")
         return late
 
 

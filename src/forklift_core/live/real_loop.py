@@ -29,6 +29,7 @@ from forklift_core.live.output_book import Frame, OutputBook
 from forklift_core.live.real_assembly import freeze_submit, known_request
 from forklift_core.live.real_channels import send_boundary
 from forklift_core.live.real_teleop import counts_still, encoder_speed, real_auto_refusal
+from forklift_core.live.recovery_writer import RecoveryWriter
 from forklift_core.localization.slam_pose import SlamPoseTracker, compose, invert
 from forklift_core.localization.start_reloc import base_from_rear, rear_from_base
 from forklift_core.mcu_link.build_policy import Client
@@ -300,8 +301,15 @@ class RealLoop:
                  kappa_max_inv_m: float = 0.0, pallet_size=None, imu_source=None, start_rear=None,
                  rear_offset_m: float | None = None, declared_speed_mps: float = DECLARED_SPEED_MPS,
                  scan_feed=None, events=None, operating: bool = False, scan_events=None,
-                 imu_unqualified: bool = False, d5_region=None, recognition=None) -> None:
+                 imu_unqualified: bool = False, d5_region=None, recognition=None, recovery_writer=None) -> None:
         self.core, self.session, self.permit, self.port, self.host = core, session, permit, port, host
+        # P4b-2 (design 2026-12-04-p4b-executor-wiring §2 items 8, 9, 11): the durable record's wiring, inert
+        # without a claim (``transport.ownership``); made at the first claim when not given
+        self.recovery_writer = recovery_writer
+        self.recovery_ids: dict = {}  # the core's field recovery id -> the record's recovery id
+        self._record_own = None  # the claim the restore was judged for
+        self._insert_record = None  # this claim's insert record: mission_id, job, state (pending|durable|failed)
+        self._frame_mission: dict = {}  # seq -> the mission a loop frame was queued for (Codex round 1 P2-3)
         # the operating REAL run (unlock U3a, named by the assembly -- not inferred from the client, which the 4c rigs
         # share): its non-bypassable checks, its scan source's events judged at the tick head before any install, and
         # an IMU that did not qualify (C7: no watch, no source; readiness refuses imu:unqualified until bypassed)
@@ -541,11 +549,105 @@ class RealLoop:
     # --- 5c-1: the real console requests, the bypass, real_status (design 5) --------------------------------------
     def _ready(self, now_ns: int, stage: str):
         why = ra.auto_ready_refusal(now_ns, stage, self.evidence, bypass=self._tick_bypass)
+        if stage == "drive" and not ra.latches(why):
+            # P4b-2 §2 item 9 (None without a claim): a failed record latches ahead of an ordinary wait (Codex
+            # P4b-2b-2 round 1 P2-2); its own wait only when nothing else is in the way
+            record_ = self._record_refusal()
+            if ra.latches(record_) or why is None:
+                why = record_ or why
         if why is not None and ra.latches(why):
             # 6a-2b (impl round 4): a latching reason with the instant its evidence was judged at
             self._emit({"t": "cause", "ns": int(now_ns), "why": why, "where": "ready"})
             self._cause = (int(now_ns), why)
         return why
+
+    def _recovery_tick(self, now_ns: int, t: float) -> None:
+        """P4b-2 (design §2 items 8, 9, 11), at the tick head; nothing without a claim. A new claim whose record was
+        open (or missing or broken: open unconfirmed) restores the core's field recovery. The mission entering
+        ``insert`` asks the writer thread for its durable record (once per mission and claim). A finished write is
+        read here; the field recovery S10's lifted end opens keeps that record (paired, not closed)."""
+        own = getattr(self.transport, "ownership", None)
+        if own is None:
+            return
+        core = self.core
+        if own is not self._record_own:
+            self._record_own, self._insert_record = own, None  # a record a former claim opened never passes here
+            held = own.record
+            if held is not None and held.status == "open" and held.recovery_id is not None:
+                opened = held.opened or {}
+                cid = core.restore_field_recovery(t, mission_id=opened.get("mission_id"),
+                                                  pallet_id=opened.get("pallet_id"))
+                self.recovery_ids[cid] = held.recovery_id
+                self._emit({"t": "recovery_record", "event": "restored", "recovery_id": held.recovery_id,
+                            "field_recovery": cid})
+        if self.recovery_writer is None:
+            self.recovery_writer = RecoveryWriter()
+        cmds, ir = core.commands, self._insert_record
+        if (core.ms.phase == "insert" and cmds.status in self.MISSION_ACTIVE and core.field_recovery is None
+                and (ir is None or ir["mission_id"] != cmds.mission_id)):  # a restored recovery holds the wheels
+            mission = cmds.mission
+            state = self.host.state
+            context = {"mission_id": cmds.mission_id, "pallet_id": None if mission is None else mission.pallet_id,
+                       "phase": "insert",
+                       "pose": None if self._rear_now is None else [float(v) for v in self._rear_now],
+                       "boot_id": None if state is None else int(state.boot_id)}
+            ir = self._insert_record = {"mission_id": cmds.mission_id, "job": None, "state": "pending",
+                                        "recovery_id": None, "error": None}
+            ir["job"] = self.recovery_writer.submit(
+                "open_insert", lambda own=own, context=context: own.open_record("insert", context=context))
+        for job, kind, value, error in self.recovery_writer.poll():
+            ir = self._insert_record
+            if kind != "open_insert" or ir is None or ir["job"] != job:
+                continue  # a former claim's or mission's write: its answer changes nothing now
+            if error is None:
+                ir["state"], ir["recovery_id"] = "durable", str(value)
+            else:
+                ir["state"], ir["error"] = "failed", type(error).__name__
+            self._emit({"t": "recovery_record", "event": f"insert_{ir['state']}", "mission_id": ir["mission_id"],
+                        "recovery_id": ir["recovery_id"], "error": ir["error"]})
+        self._pair_recovery()
+
+    def _pair_recovery(self) -> None:
+        """§2 item 11: the field recovery S10's lifted end opens keeps this claim's durable insert record (paired)."""
+        fr, ir = getattr(self.core, "field_recovery", None), self._insert_record
+        if (fr is not None and fr["id"] not in self.recovery_ids and ir is not None and ir["state"] == "durable"
+                and fr.get("mission_id") == ir["mission_id"]):
+            self.recovery_ids[fr["id"]] = ir["recovery_id"]
+
+    def _record_refusal(self) -> str | None:
+        """§2 item 9: with a claim, no motion inside ``insert`` before this mission's record is durable; a failed write
+        never starts the insert."""
+        if getattr(self.transport, "ownership", None) is None:
+            return None
+        core = self.core
+        if core.ms.phase != "insert" or core.commands.status not in self.MISSION_ACTIVE:
+            return None
+        ir = self._insert_record
+        if ir is not None and ir["mission_id"] == core.commands.mission_id:
+            if ir["state"] == "durable":
+                return None
+            if ir["state"] == "failed":
+                return "recovery_record_failed"
+        return "wait:recovery_record"
+
+    def _record_landing(self, rec) -> bool:
+        """Codex P4b-2b-2 round 1 P2-1: this claim's insert write is pending here while the guard already read the record
+        it opened (the rename landed after the tick head's poll). The piece then waits as for a busy record."""
+        ir = self._insert_record
+        opened = getattr(rec, "opened", None) or {}
+        return (ir is not None and ir["state"] == "pending" and getattr(rec, "status", None) == "open"
+                and opened.get("reason") == "insert" and not opened.get("unconfirmed")
+                and opened.get("mission_id") == ir["mission_id"])
+
+    def _record_kwargs(self, frame) -> dict:
+        """§2 item 9: a DRIVE (never an ARM) of the mission whose record this claim made durable carries it -- the
+        autonomy exception of the guard (insert, lift, S10's stop). The mission is the one the frame was booked for
+        (S10's stop is booked before the end clears the id); an unbooked frame (the host's zero) carries nothing."""
+        ir = self._insert_record
+        if frame.kind != "DRIVE" or ir is None or ir["state"] != "durable" \
+                or self._frame_mission.get(int(frame.seq) & 0xFFFF) != ir["mission_id"]:
+            return {}
+        return {"recovery_id": ir["recovery_id"], "mission_id": ir["mission_id"]}
 
     def _shown_bypass(self, bypass=None) -> set:
         """The bypass set as told and recorded: the session's (this tick's by default) with the declaration's mark."""
@@ -829,6 +931,8 @@ class RealLoop:
         if kind in ("relocalize_confirm", "relocalize_declare"):
             return self._attempt_request(kind, msg, now_ns)
         if kind == "recovery":
+            if getattr(self.transport, "ownership", None) is not None:
+                return "record_close_unsupported", {}  # P4b-2b-3 closes the record first (design §2 item 10)
             done = core.field_recovery_done(self._t(now_ns), int(msg["recovery_id"]),
                                             disarmed=self._disarm_confirmed(now_ns),
                                             outstanding=self.port.outstanding(now_ns)[0] != "settled")
@@ -1878,6 +1982,7 @@ class RealLoop:
         self._tick_end_tried = False
         self._cause, self._tick_ns = None, int(now_ns)
         try:
+            self._recovery_tick(now_ns, t)
             self._head(now_ns, t, interval, rec)
             if rec.branch != "emergency":
                 self._control_and_output(now_ns, t, rec)
@@ -2891,6 +2996,12 @@ class RealLoop:
 
     # --- collection, then the one output branch and the send ---------------------------------------------------------
     def _collect(self, now_ns: int, t: float, rec: TickRecord) -> None:
+        try:
+            self._collect_(now_ns, t, rec)
+        finally:
+            self._pair_recovery()  # S10's end opens the core's recovery here (Codex round 1 P3-1)
+
+    def _collect_(self, now_ns: int, t: float, rec: TickRecord) -> None:
         if self.session.ended_unclaimed():
             release = self._release_allowed(now_ns)
             # PR 7 design 6.1, 2: the bypasses applied during this mission, in its result whether the collection
@@ -3097,6 +3208,7 @@ class RealLoop:
         a = self.link.a
         # the authority it was decided under: a later lease or control generation never writes it (round 2 P1-2)
         self._binding[seq] = (None if a.lease is None else a.lease.lease_id, a.control_gen)
+        self._frame_mission[seq] = self.core.commands.mission_id
         if steer is not None:
             self._steer_of[seq] = np.asarray(steer, dtype=float).copy()
         if movable and s is not None:
@@ -3107,6 +3219,7 @@ class RealLoop:
             self._binding.pop(old, None)
             self._steer_of.pop(old, None)
             self._hold_acq.pop(old, None)
+            self._frame_mission.pop(old, None)
         self._emit({"t": "frame_queued", "seq": seq, "purpose": kind, "speed_mps": float(speed), "lift_m": float(lift),
                     "decided_ns": int(now_ns), "expires_ns": int(now_ns + int(DRIVE_LIFE_S * 1e9)),
                     "boot": None if s is None else s.boot_id, "arm_gen": None if s is None else s.arm_gen,
@@ -3358,6 +3471,10 @@ class RealLoop:
                     gargs = None if guard_of is None else guard_of(frame)
                 except Exception as exc:  # the executor's hook chooser failed: refused (Codex round 1 P2)
                     gargs, chooser_error = None, f"verify_error:{type(exc).__name__}"
+                if gargs is not None and own is not None:
+                    extra_ = self._record_kwargs(frame)
+                    if extra_:
+                        gargs = (gargs[0], {**gargs[1], **extra_}, *gargs[2:])  # P4b-2 §2 item 9
                 verify = gargs[2] if gargs is not None and len(gargs) > 2 else None
                 hooked = verify is not None or chooser_error is not None
                 if own is None:
@@ -3370,7 +3487,10 @@ class RealLoop:
                     if guard is not None:
                         # P4b §1-3: read under the record's lock (taken first), judged after the gate's own checks
                         booked_ = next((b for b in self.book.frames if b.seq == (int(frame.seq) & 0xFFFF)), None)
-                        verdict = _ranked(verdict, guard.reason, kind=frame.kind,
+                        reason_ = guard.reason
+                        if reason_ not in ("ok", "busy", "not_owner") and self._record_landing(guard.record):
+                            reason_ = "busy"  # our own write landed after the poll (round 1 P2-1)
+                        verdict = _ranked(verdict, reason_, kind=frame.kind,
                                           booked_kind=None if booked_ is None else booked_.kind,
                                           booked_speed=None if booked_ is None else booked_.speed_mps,
                                           continuing=continuing)

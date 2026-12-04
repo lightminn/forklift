@@ -249,6 +249,8 @@ export const REJECT = {
   commands_outstanding: "아직 처리되지 않은 명령이 남아 있습니다",
   lease_changed: "조종 권한이 바뀌어 우회 변경을 적용하지 않았습니다",
   no_open_recovery: "열린 현장 복구가 없습니다",
+  // P4b-2b-2: with a durable record claimed, the console's 'recovery done' waits for the record's close (P4b-2b-3)
+  record_close_unsupported: "이 실행은 복구 기록을 닫을 수 없어 '복구 끝' 을 받지 않습니다",
   emergency_pending: "정지·DISARM 이 처리되는 중입니다 · 잠시 뒤 다시 보내세요",
   // 6a (real HIL design 5): a second unsettled request with the same id; a request refused by a failed vehicle tick
   duplicate_request: "같은 요청 번호가 아직 처리 중입니다 · 새 요청으로 다시 보내세요",
