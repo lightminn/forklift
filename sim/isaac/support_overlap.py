@@ -11,21 +11,30 @@ from __future__ import annotations
 import math
 
 
-def _rest_offset(prim) -> float:
-    """The effective ``physxCollision:restOffset`` (unset, or PhysX's automatic -inf: 0)."""
-    from pxr import PhysxSchema
+REST_OFFSET_ATTR = "physxCollision:restOffset"  # PhysxSchema.PhysxCollisionAPI's attribute, read by name
+PLANE_UP_TOL = 1e-6  # a plane counts as level only when its world normal is +z to this (sin of the tilt)
 
-    attr = PhysxSchema.PhysxCollisionAPI(prim).GetRestOffsetAttr() if prim.HasAPI(PhysxSchema.PhysxCollisionAPI) else None
-    value = None if attr is None else attr.Get()
+
+def _rest_offset(prim) -> float:
+    """The effective ``physxCollision:restOffset`` (unset, or PhysX's automatic -inf: 0). Read by attribute name, so
+    the check needs only pxr's core modules."""
+    attr = prim.GetAttribute(REST_OFFSET_ATTR)
+    value = attr.Get() if attr and attr.HasAuthoredValue() else None
     return 0.0 if value is None or not math.isfinite(float(value)) else float(value)
 
 
 def _top_z(stage, prim, cache) -> float | None:
-    """A plane's world z at its origin (its normal is up); otherwise the world bound's top. An empty bound: None."""
-    from pxr import UsdGeom
+    """A plane's world z at its origin when its world normal is +z (Codex A2b-2 r1 P2-1: a tilted plane through z 0
+    is not the floor -- None, so it blocks); otherwise the world bound's top. An empty bound: None."""
+    from pxr import Gf, UsdGeom
 
     if prim.IsA(UsdGeom.Plane):
-        return float(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0).ExtractTranslation()[2])
+        world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0)
+        axis = UsdGeom.Plane(prim).GetAxisAttr().Get() or "Z"
+        normal = world.TransformDir(Gf.Vec3d(*(1.0 if a == axis else 0.0 for a in "XYZ"))).GetNormalized()
+        if math.hypot(normal[0], normal[1]) > PLANE_UP_TOL or normal[2] <= 0.0:
+            return None
+        return float(world.ExtractTranslation()[2])
     box = cache.ComputeWorldBound(prim).ComputeAlignedRange()
     return None if box.IsEmpty() else float(box.GetMax()[2])
 
@@ -82,5 +91,7 @@ def stage_colliders(stage) -> list[dict]:
             p = p.GetParent()
         return False
 
+    # instance proxies too (Codex A2b-2 r1 P2-1): a collider inside an instanced prototype is otherwise never visited
     return [{"path": str(prim.GetPath()), "rest_offset_m": _rest_offset(prim), "time_sampled": sampled(prim)}
-            for prim in Usd.PrimRange(stage.GetPseudoRoot()) if prim.HasAPI(UsdPhysics.CollisionAPI)]
+            for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies())
+            if prim.HasAPI(UsdPhysics.CollisionAPI)]

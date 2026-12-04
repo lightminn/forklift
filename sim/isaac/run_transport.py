@@ -7631,7 +7631,10 @@ def drive(S, isaac) -> None:
         raised_tilt_tick_ = {"tick": -1}
         raised_origin_ = raised_job_.origin_reference(args.forklift_urdf)
         state["raised_tilt"] = {"limit_rad": raised_job_.TILT_LIMIT_RAD, "window_ticks": raised_job_.TILT_WINDOW_TICKS,
-                                "drive_frames": 0, "drive_frames_skipped": 0, "run_max_rad": 0.0}
+                                "drive_frames": 0, "drive_frames_skipped": 0,
+                                # the run's largest tilt, the settle's rows included (Codex A2b-2 r1 P3)
+                                "run_max_rad": max((float(math.acos(max(-1.0, min(1.0, math.cos(r_) * math.cos(p_)))))
+                                                    for _, r_, p_ in state.get("raised_tilt_settle", [])), default=0.0)}
         # the captures' windows apart from the counts the physics steps write (the step watch's key)
         state["raised_tilt_captures"] = []
 

@@ -974,11 +974,27 @@ def max_float_difference(a, b) -> float | None:
     return max(values, default=0.0)
 
 
+class RaisedRecord(ValueError):
+    """A raised job's record (A2b plan 2.6): refused before any depth file is opened."""
+
+    def __init__(self, run_dir: Path):
+        super().__init__(f"{run_dir}: raised record not supported (A2b)")
+
+
+def raised_record(result: dict) -> bool:
+    """A run whose job had a surface above the floor (its frozen ``lift_surfaces`` block), whatever its pick height:
+    its detections ran in support coordinates or on a raised job's path, which this tool's truth chain does not
+    rebuild (aisle_rack_level picks from the floor and still counts, as does a record whose capture failed)."""
+    return result.get("lift_surfaces") is not None
+
+
 def diagnose_attempt(run_dir: Path, number: int, pallet_urdf: Path) -> dict:
     """Gates of the plan, then ``diagnose``; a failed gate stops with its reason."""
     from forklift_core.perception.pallet_prior import PalletPrior as Prior
 
     result = json.loads((run_dir / "result.json").read_text())
+    if raised_record(result):
+        raise RaisedRecord(run_dir)
     attempt = result["observation_attempts"][number - 1]
     depth = np.load(run_dir / f"perception_capture_{number}_depth_m.npy")
     out = {
@@ -987,12 +1003,6 @@ def diagnose_attempt(run_dir: Path, number: int, pallet_urdf: Path) -> dict:
         "candidate": attempt["candidate_index"],
         "gates": {},
     }
-    if float(attempt.get("support_frame_m") or 0.0) > 0.0:
-        # A2b plan test 3: a raised capture's detection ran in support coordinates (support_frame.lowered), which
-        # this tool's truth chain does not rebuild -- refused before any computation, the run's floor attempts go on
-        out["gates"]["floor_frame"] = False
-        out["family"] = {"family": "undecidable", "why": "raised_record"}
-        return out
     recorded = attempt.get("depth_sha256")
     out["gates"]["depth_hash"] = (
         recorded is None or depth_array_sha256(depth) == recorded
@@ -1120,6 +1130,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     records = []
     for run in args.runs:
         result = json.loads((run / "result.json").read_text())
+        if raised_record(result):
+            print(f"# {run}: raised record not supported (A2b), skipped")
+            continue
         for number in range(1, len(result.get("observation_attempts", [])) + 1):
             records.append(diagnose_attempt(run, number, args.pallet_urdf))
     chains = chain_check([r for r in records if "visibility" in r])

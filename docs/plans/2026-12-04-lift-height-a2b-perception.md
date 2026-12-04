@@ -400,4 +400,16 @@ agy(Gemini 4 Neon High)가 한도 소진(429)으로 실패해 `agents/agy.md` �
 
 - **근접 캡처의 기울기 창**: 계획은 캡처 응답에 창을 싣는다고 적었으나, 바닥 캡처 응답의 바이트를 바꾸지 않으려고 코어가 별도 훅 `raised_tilt_window` 로 읽는다. 러너는 이 훅을 기록 포트(`SimTruth.tilt_window`, 응답 = 창 + 그 틱 + 초과 여부)로 감싸고, 캡처별 기록(`state["raised_tilt_captures"]`)은 포트 밖에서 남겨 재생이 같은 기록을 만든다. 물리 스텝이 쓰는 계수(`state["raised_tilt"]`: 주행 프레임 수·제외 수·실행 최대)는 스텝 감시 키다.
 - **원거리 주행 프레임 제외**: `FarRuntime.drive_frame(…, tilt=)` 를 높은 작업만 넘긴다(기록 `tilt_max_rad`, 초과면 `skipped: "tilt"`). 바닥 프레임 기록은 키가 그대로다.
-- **원거리 요약**: 높은 작업만 `lift_m`·`raised` 를 남기고 `recompute_far_recognition` 이 그것으로 맞춤을 다시 만든다. `diagnose_detection` 은 `support_frame_m > 0` 인 시도를 계산 전에 `undecidable/raised_record` 로 거부한다(0 인 바닥 집기는 그대로 진단).
+- **원거리 요약**: 높은 작업만 `lift_m`·`raised` 를 남기고 `recompute_far_recognition` 이 그것으로 맞춤을 다시 만든다. `diagnose_detection` 은 계획대로 실행 단위 `lift_surfaces` 로 높은 기록을 깊이 파일을 열기 전에 거부하고 그 입력만 건너뛴다(첫 구현은 시도별 `support_frame_m` 으로 깊이 로드 뒤에 거부해 계획과 어긋났다 — Codex A2b-2 1 차 P2-2).
+- **A2a 높은 truth 기록**: 2.8 의 겹침 질의·`fork_load_state` 포트·접촉 감시 키가 높은 truth 작업에도 붙으므로 A2a 의 높은 truth 기록(`la2a_smoke_83387ee6*`)은 A2b 러너로 재생되지 않는다(새 포트 호출이 기록에 없음). runs29 와 바닥 기록은 해당 없음. A2b 의 높은 작업 재생 근거는 A2b 스냅숏으로 찍은 형식 2 Isaac 기록이다.
+
+### A2b-2 구현 리뷰 (Codex)
+
+**1 차**(8794a9e4): P1 — 러너의 `FarRuntime` 생성에 `lift_m`·`raised` 가 빠짐 → 6a26435f 에서 고침(바닥 작업은 인자 없음, Codex 가 바닥 응답·요약 바이트 일치 확인). 이어진 검토의 지적과 처리:
+
+| 지적 | 처리 |
+|---|---|
+| P2-1 무대 순회가 인스턴스 프록시를 안 봄, 원점 z 0 의 경사 `Plane` 이 바닥으로 분류됨 | `Usd.TraverseInstanceProxies()`, 평면은 축과 월드 변환으로 법선이 +z 일 때만 상면 z(아니면 None → 바닥 아님), restOffset 은 속성 이름으로 읽음; `tests/unit/sim/test_support_overlap.py`(메모리 무대, pxr 없으면 건너뜀) |
+| P2-2 `diagnose_detection` 이 깊이 로드 뒤 시도별로 거부 | 실행 단위 `lift_surfaces` 로 깊이 로드 전에 거부, CLI 는 다음 입력 계속; 집기 0·캡처 실패 기록까지 시험 |
+| P2-3 형식 2 실패 재생 통합시험 없음 | 러너와 같은 순서(물리 스텝이 창을 채움 → `tilt_window` 포트 → 포트 밖 계수 → `fork_load_state` → `support_overlap` → 거부)를 기록·재생해 정상·기울기 초과·놓기 막힘에서 상태와 종료 사유가 같음(`tests/unit/test_replay_raised_ports.py`), 러너 배선 문자열 확인. 실제 러너 전체의 형식 2 재생은 A2b 스냅숏의 Isaac 기록으로 |
+| P3 `run_max_rad` 가 정착 표본을 뺌 | 정착 행의 최대로 시작 |

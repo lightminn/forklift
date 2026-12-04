@@ -539,30 +539,32 @@ def test_an_attempt_names_its_expected_site():
     assert (site.x_m, site.y_m, site.yaw_rad, site.radius_m) == (3.0, -0.1, 0.02, 0.25)
 
 
-def test_a_raised_attempt_is_refused_before_any_computation_and_the_floor_attempts_go_on(tmp_path, monkeypatch, capsys):
-    """A2b plan test 3: an attempt detected in support coordinates (support_frame_m > 0) is refused before the
-    truth chain; the run's floor attempt is still diagnosed and both are printed."""
-    run = write_run(tmp_path, scene(2.5), 2.5)
-    result = json.loads((run / "result.json").read_text())
-    raised = dict(result["observation_attempts"][0], support_frame_m=0.13)
-    floor_zero = dict(result["observation_attempts"][0], support_frame_m=0.0)  # a raised job picking from the floor
-    result["observation_attempts"] += [raised, floor_zero]
-    (run / "result.json").write_text(json.dumps(result))
-    for n in (2, 3):
-        np.save(run / f"perception_capture_{n}_depth_m.npy", np.load(run / "perception_capture_1_depth_m.npy"))
-    calls = []
-    real = diag.diagnose
+@pytest.mark.parametrize("pick_m", [0.13, 0.0])  # 0.0: aisle_rack_level picks from the floor, still a raised job
+def test_a_raised_run_is_refused_before_any_depth_file_and_the_other_runs_go_on(tmp_path, monkeypatch, capsys, pick_m):
+    """A2b plan 2.6 (Codex A2b-2 r1 P2-2): a run with a lift_surfaces block is refused by the run, before any depth
+    file is opened -- a raised capture that failed has none -- and the CLI goes on with the next input."""
+    (tmp_path / "raised_run").mkdir()
+    (tmp_path / "floor_run").mkdir()
+    raised = write_run(tmp_path / "raised_run", scene(2.5), 2.5)
+    floor = write_run(tmp_path / "floor_run", scene(2.5), 2.5)
+    result = json.loads((raised / "result.json").read_text())
+    result["lift_surfaces"] = {"pick_m": pick_m, "drop_m": 0.13}
+    result["observation_attempts"].append(dict(result["observation_attempts"][0]))  # a capture with no depth file
+    (raised / "result.json").write_text(json.dumps(result))
+    loads = []
+    real = diag.np.load
 
-    def spy(*a, **kw):
-        calls.append(1)
-        return real(*a, **kw)
+    def spy(path, *a, **kw):
+        loads.append(Path(path))
+        return real(path, *a, **kw)
 
-    monkeypatch.setattr(diag, "diagnose", spy)
-    out = diag.diagnose_attempt(run, 2, URDF)
-    assert out["gates"] == {"floor_frame": False} and out["family"] == {"family": "undecidable", "why": "raised_record"}
-    assert not calls
-    assert "floor_frame" not in diag.diagnose_attempt(run, 3, URDF)["gates"]
-    assert diag.main([str(run)]) == 0
-    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith(run.name[:34]) or
-             run.name in ln]
-    assert len(lines) == 3 and "undecidable/raised_record" in lines[1]
+    monkeypatch.setattr(diag.np, "load", spy)
+    with pytest.raises(diag.RaisedRecord, match="raised record not supported"):
+        diag.diagnose_attempt(raised, 2, URDF)
+    assert not loads
+    assert diag.main([str(raised), str(floor)]) == 0
+    out = capsys.readouterr().out
+    assert f"# {raised}: raised record not supported (A2b), skipped" in out
+    assert all(p.parent == floor for p in loads) and loads  # only the floor run's depth was read
+    rows = [ln for ln in out.splitlines() if ln.strip().startswith("floor_run")]
+    assert len(rows) == 1
