@@ -1,0 +1,129 @@
+"""The S6 teleop bridge in a DEGRADE session end to end (docs/plans/2026-12-04-teleop-degraded-parts.md 3.3 (a)): the
+CLI's Bridge against the firmware core built as the MCU model over a pty, with the model's part injections -- the KTHs
+invalid, the MT counts frozen from the boot or from a given time, a burst of counts before the arm. What it proves: a
+missing part takes away only what rests on it -- the truck arms, drives both ways under the operator's cap and stops on
+STOP; not a real motor's direction or stopping (the model's plant is synthetic)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from forklift_core.live import real_teleop as rt
+from forklift_core.mcu_link.messages import Drive, Mode
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tests" / "integration"))
+from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
+from test_teleop_bridge import run, tb  # noqa: E402,F401 -- the end-to-end harness and its fixture
+
+KFF = rt.open_loop_kff(tb.load_real_vehicle(tb.VEHICLE_YAML))
+
+
+def stops(r, since=0):
+    return [x.get("stop") for x in r.recs[since:] if x.get("stop")]
+
+
+def wheel_peak(r, since=0):
+    """The largest wheel target of the nonzero DRIVEs sent since ``since``."""
+    return max((max(abs(m.left_wheel_rad_s), abs(m.right_wheel_rad_s)) for m in r.nonzero(since)), default=0.0)
+
+
+def axis_wheels(path):
+    """The model plant's own wheel rates (rad/s) per tick from --axis-log."""
+    out = []
+    for line in Path(path).read_text().splitlines():
+        f = line.split()
+        if len(f) >= 7:
+            out.append((float(f[5]), float(f[6])))
+    return out
+
+
+def test_no_kth_and_frozen_encoders_arm_drive_both_ways_and_stop(run, tmp_path):
+    """Both KTHs invalid from the boot and both MT counts frozen: the DEGRADE ARM is accepted, the first zero DRIVE
+    goes with steering 0, the model's wheels turn forward and then back under the cap, the parts table shows the
+    steering and the lift missing and the MTs moving-unconfirmed, and STOP disarms."""
+    axis = tmp_path / "axis.log"
+    r = run("--kth-invalid-at-ms", "M:0", "--kth-invalid-at-ms", "H:0", "--encoder-frozen", "0",
+            "--encoder-frozen", "1", "--axis-log", str(axis), floor=tb.no_scan, degrade=True)
+    r.to_ready()
+    assert r.b.host.state.mode == Mode.ARMED and r.b.host.steering_zeroed
+    first = next(m for _t, m in r.dev.sent if isinstance(m, Drive))
+    assert first.steering_rad == 0.0
+    n = len(r.dev.sent)
+    r.cycles(60, teleop={"speed_ratio": 1.0})
+    parts = r.recs[-1]["parts"]
+    assert parts["steering"] == "unknown" and parts["lift"] == "missing", parts
+    assert [w["state"] for w in parts["mt"]["wheels"]] == ["unconfirmed", "unconfirmed"], parts["mt"]
+    fwd = r.nonzero(n)
+    assert fwd and all(m.left_wheel_rad_s > 0 and m.steering_rad == 0.0 for m in fwd)
+    n2 = len(r.dev.sent)
+    r.cycles(100, teleop={"speed_ratio": -1.0})  # the open-loop direction change waits REVERSE_HOLD_S first
+    back = r.nonzero(n2)
+    assert back and all(m.left_wheel_rad_s < 0 for m in back)
+    assert wheel_peak(r, n) * KFF <= r.b.core.duty_cap + 1e-9
+    assert not stops(r), stops(r)
+    r.c.stop()
+    r.cycles(30)
+    assert r.b.arbiter.mode == "STOPPED" and r.b.host.state.mode == Mode.DISARMED
+    rates = axis_wheels(axis)
+    assert max(w for w, _ in rates) > 0.5 and min(w for w, _ in rates) < -0.5  # the plant turned both ways
+
+
+def test_no_scan_drives_under_the_cap_and_no_escape_is_offered(run):
+    """A DEGRADE session with no scan source drives at the operator's cap (no_scan is unjudgeable); a wall behind
+    at a stand offers no escape."""
+    r = run(floor=tb.no_scan, degrade=True)
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(40, teleop={"speed_ratio": 1.0})
+    assert r.nonzero(n) and wheel_peak(r, n) * KFF <= r.b.core.duty_cap + 1e-9
+    assert r.b.core.offer is None and r.b.core.offer_view() is None
+    assert any("개루프(DEGRADE)" in x for x in r.b.notes(r.recs[-1]["now_ns"]))
+
+
+FREEZE_MS = 60_000  # the model's time the MT counts stop at, past any to_ready seen (ws1 under load: ~50 s)
+
+
+def test_an_encoder_lost_mid_drive_keeps_driving_and_the_next_arm(run):
+    """The MT counts stop while the truck drives: no stop, still armed, the speed unmeasured; after STOP, the next
+    DEGRADE ARM is accepted."""
+    r = run("--encoder-frozen", f"0:{FREEZE_MS}", "--encoder-frozen", f"1:{FREEZE_MS}", floor=tb.no_scan,
+            degrade=True)
+    r.to_ready()
+    assert r.b.host.state.mcu_time_us < (FREEZE_MS - 5_000) * 1_000, "to_ready ran past the freeze: raise FREEZE_MS"
+    r.cycles(5000, teleop={"speed_ratio": 0.5},
+             until=lambda rec: r.b.host.state.mcu_time_us > (FREEZE_MS + 1_500) * 1_000)
+    assert r.b.host.state.mcu_time_us > FREEZE_MS * 1_000
+    assert not stops(r) and r.b.host.state.mode == Mode.ARMED
+    wheels = r.recs[-1]["parts"]["mt"]["wheels"]
+    assert all(w["state"] == "unconfirmed" for w in wheels), wheels
+    assert r.recs[-1]["speed"]["valid"] is False
+    r.c.stop()
+    r.cycles(30)
+    assert r.b.host.state.mode == Mode.DISARMED
+    r.cycles(60)  # the stop's latch clears on the unmeasured stand
+    r.c.request("mode_request", to="TELEOP")
+    r.cycles(5)
+    r.c.request("arm")
+    r.cycles(120, until=lambda rec: rec["phase"] == "ready")
+    assert r.b.core.phase == "ready" and r.b.host.state.mode == Mode.ARMED
+
+
+def test_a_count_burst_before_the_arm_latches_a_fault_and_degrade_arms_from_it(run):
+    """A burst of counts on one wheel before the arm (the model's hand turn, fast): the core latches an MT part
+    fault; the DEGRADE ARM is taken from it and the wheel shows missing."""
+    r = run("--hand-turn-wheel", "0", "--hand-turn-revs", "20", "--hand-turn-ms", "300", "--hand-turn-duration-ms",
+            "5", floor=tb.no_scan, degrade=True)
+    r.cycles(40)
+    assert r.b.host.state.mode == Mode.FAULT, r.b.host.state
+    r.to_ready()
+    assert r.b.host.state.mode == Mode.ARMED
+    wheels = r.recs[-1]["parts"]["mt"]["wheels"]
+    assert wheels[0]["state"] == "missing", wheels
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q"]))

@@ -8,7 +8,12 @@ operator confirms four things separately (design 7); ``--yes`` is not one of the
 
 usage: teleop_bridge.py --device D [--baud B] --empty-forks --forks-clear --lift-low --no-open-recovery
                         [--port 8765] [--host 127.0.0.1] [--web-root console/web] [--record run.jsonl [--markers]]
-                        [--duration-s S]
+                        [--duration-s S] [--no-degrade] [--duty-cap C]
+
+DEGRADE by default (docs/plans/2026-12-04-teleop-degraded-parts.md): a missing or invalid part (a KTH, an MT, the
+lidar) takes away only what rests on it -- the wheels run open loop under the operator's duty cap (console-editable,
+default 0.30), the steering without its KTH is held straight, an unjudgeable lidar gives the cap instead of 0.
+``--no-degrade`` keeps the session as before (every part required); a survey always drives that way.
 
 The record (docs/design/2026-11-14-teleop-record-state-markers-clock.md): a header line, every STATE the host took
 (``{"t": "state", "host_ns", "read_ns", ...}``, the bring-up record's row), every cycle's row as before (no ``t``),
@@ -38,6 +43,7 @@ from console.live.server import LiveServer, MediaStore  # noqa: E402
 from forklift_core.live import drive_profile as dprof  # noqa: E402
 from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
+from forklift_core.live.teleop_parts import load_parts  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 from forklift_core.live.synthetic import SyntheticRefused, bench_opener, device_identity, writer_marker  # noqa: E402
 from forklift_core.live.link import Channels, Link  # noqa: E402
@@ -156,14 +162,18 @@ class Bridge:
 
     def __init__(self, device_link, *, confirmed, floor_permit=no_scan, session_epoch=None, record=None,
                  profile=None, rate_rho=rt.RATE_RHO_MAX, clock=None, scan_permit=None, safety_watch=True,
-                 survey=None):
+                 survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None):
         """``rate_rho``: the MCU clock rate bound the arm waits for (D5 3.11; tests widen it to verify quickly).
         ``clock``: the CLI's monotonic clock -- the decision time is taken after the receive (the D5 read time is
         later than the cycle start) and each cycle's stage times and GC pauses are recorded; None keeps the cycle
         start for everything (tests drive the time). ``safety_watch``: the real truck's safety watch
         (docs/design/2026-11-16-real-safety-watch.md, config/real/safety_watch.yaml) -- on unless turned off.
         ``survey``: a ``survey_record.SurveyRecorder`` (docs/plans/2026-12-03-real-survey-map.md 2.1): the console's
-        survey requests (leased, through the ledger) go to it, and so does every STATE the host took."""
+        survey requests (leased, through the ledger) go to it, and so does every STATE the host took.
+        ``degrade`` (docs/plans/2026-12-04-teleop-degraded-parts.md): the session goes on with parts missing --
+        config/real/teleop_parts.yaml read, the arm DEGRADE, the speed unmeasured where the MTs do not stand behind
+        it, the open-loop duty under the operator's ``duty_cap``, the console's parts_set / duty_cap_set open.
+        ``lidar_note``: why the session has no lidar (shown on the console)."""
         self.clock = clock
         # 7b (docs/design/2026-11-16-bridge-scan-permit.md): the scan permit is the floor permission, fed each STATE
         # and polled each cycle
@@ -178,11 +188,18 @@ class Bridge:
         self.limits = limits
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
         self.survey = survey
+        self.degrade = bool(degrade)
+        self.lidar_note = lidar_note
+        self.parts = load_parts(TELEOP_PARTS_YAML, duty_sign=self.vehicle.wheel_duty_sign) if self.degrade else None
         self.arbiter = Arbiter(self.epoch, ArbiterConfig(tick_s=CYCLE_S, teleop_limits=limits, request_tokens=True,
-                                                         survey_requests=survey is not None),
+                                                         survey_requests=survey is not None,
+                                                         speed_unmeasured_ok=self.degrade,
+                                                         parts_requests=self.degrade),
                                lambda: secrets.token_hex(16), mission=None)
         if survey is not None:
             self.arbiter.survey_request = self._survey_request
+        if self.degrade:
+            self.arbiter.parts_request = self._parts_request
         # G6: a drive profile (its file's dict) replaces the joystick's two ratios; None for the hand alone
         self.profile = None if profile is None else dprof.ProfileRunner(
             dprof.parse_profile(profile, self.profile_limits()), self.profile_limits())
@@ -203,7 +220,9 @@ class Bridge:
                                     cycle_s=CYCLE_S, rate_rho=rate_rho,
                                     safety_watch=SafetyWatch(load_watch_config(SAFETY_WATCH_YAML),
                                                              wheel_radius_m=self.vehicle.wheel_radius_m)
-                                    if safety_watch else None)
+                                    if safety_watch else None,
+                                    **({"parts": self.parts, "kff": rt.open_loop_kff(self.vehicle),
+                                        "duty_cap": duty_cap} if self.degrade else {}))
         self._fresh.target = self.core
         self._gc_ms = 0.0  # GC pause time since the last cycle record (D5 (나) instrumentation)
         self._gc_t0: int | None = None
@@ -218,6 +237,7 @@ class Bridge:
         self.looped = False  # a control cycle was entered: only then does main's exit leave a DISARM (design 8.1)
         self._started_ns: int | None = None
         self._last_rx_ns: int | None = None
+        self.usb_product: str | None = None  # the board's USB product string, from the link's latest opening
 
     def profile_limits(self) -> dprof.ProfileLimits:
         """What a profile is checked against: the teleop limits this bridge drives under (design 2.1)."""
@@ -288,8 +308,14 @@ class Bridge:
         """Only the STATEs the host accepted reach the safety speed (Codex impl P2-7)."""
         self._last_rx_ns = received_ns  # kept here: the host forgets its receipt time on a disconnect
         sample = Sample(received_ns, state)
+        # DEGRADE (plan 2.6's order): the MT reading and the steering's state settle first, and the scan permit's
+        # odometry rests on them in the same cycle
+        parts = self.core.observe_state(state) if self.degrade else None
         if self.scan_permit is not None:
-            self.scan_permit.on_state(sample, self.core.delay_s(state, received_ns))
+            if self.degrade:
+                self.scan_permit.on_state(sample, self.core.delay_s(state, received_ns), parts=parts)
+            else:
+                self.scan_permit.on_state(sample, self.core.delay_s(state, received_ns))
         if self.record is not None:
             # every STATE the host took, before the core filters it (record design 3): queued, written by the writer
             self.record.put_state(sample, getattr(self.dev, "last_read_ns", None))
@@ -306,6 +332,20 @@ class Bridge:
         arbiter's time."""
         now_ns = self.clock() if self.clock is not None else int(now_mono * 1e9)
         return self.survey.request(kind, now_ns, mark=msg.get("mark"))  # the mark a press names (M1, ...)
+
+    def _parts_request(self, kind, msg, now_mono):
+        """The arbiter's parts callback (plan 2.4, 2.7): applied at once, no confirmation step; the reply carries the
+        parts view, the record a row."""
+        now_ns = self.clock() if self.clock is not None else int(now_mono * 1e9)
+        if kind == "parts_set":
+            self.core.set_part_off(msg["part"], msg["off"])
+            row = {"t": "parts_set", "host_ns": now_ns, "part": msg["part"], "off": msg["off"]}
+        else:
+            applied = self.core.set_duty_cap(msg["value"])
+            row = {"t": "duty_cap_set", "host_ns": now_ns, "value": msg["value"], "applied": applied}
+        if self.record is not None:
+            self.record.put_row(row)
+        return None, {"parts": self.core.parts_view()}
 
     def mark(self, label: str, host_ns: int) -> None:
         """An operator marker (record design 4): queued like any row."""
@@ -368,6 +408,12 @@ class Bridge:
             msg["escape"] = self.core.escape_view()
             if self.survey is not None:
                 msg["survey"] = self.survey.view()  # the survey card (state, marks, scans, drops, write errors)
+            if self.degrade:
+                # the parts table, the open-loop cap and the permit as the session reads it (plan 2.7)
+                msg["parts"] = {**self.core.parts_view(), "lidar": self.lidar_view(), "imu": "unused",
+                                "camera": "unused"}  # S6 reads neither the IMU nor the camera
+                msg["permit"] = self.core.permit_view()
+                msg["speed_estimate"] = None if reading is None else reading.estimate
             notes = self.notes(now_ns)
             if notes:
                 msg["notes"] = notes
@@ -378,6 +424,10 @@ class Bridge:
             self.channels.put(None, {"t": "event", "kind": kind, "reason": e.get("reason"),
                                      **{k: e[k] for k in ("offer_id", "travel_m", "elapsed_s", "after_end_s")
                                         if k in e}})
+        for e in rec.get("permit_events", ()):
+            # plan 2.8: an obstacle zero turned unjudgeable under the same input -- shown, the cap halved
+            self.channels.put(None, {"t": "event", "kind": e["kind"], "reason": f"{e['from']} -> {e['to']}",
+                                     "direction": e["direction"]})
         trip = (rec.get("watch") or {}).get("trip")
         if trip is not None:
             # the safety watch's stop: one kind (the console paints a kind with "stop" red), the reason the check
@@ -390,6 +440,11 @@ class Bridge:
             t_dec = self.clock()
         events += self.dev.transmit(self.host, now_ns)
         for e in events:
+            if e.kind == "connected" and e.detail.get("product") != self.usb_product:
+                # the board this session drives (plan 2.8's deployment pair): its USB product string, once per change
+                self.usb_product = e.detail.get("product")
+                if self.record is not None:
+                    self.record.put_row({"t": "usb_product", "host_ns": now_ns, "product": self.usb_product})
             if e.kind == "device_busy":
                 # one executor per device (real safety wiring design 8): shown with its holder, the opening retried
                 h = e.detail.get("holder") or {}
@@ -436,6 +491,8 @@ class Bridge:
             prog = rate.progress_s()
             notes.append("MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다" if prog is None else
                          f"MCU 시계 확인 중 {prog[0]:.0f}/{max(prog[1], prog[0]):.0f} s — 확인 뒤 무장할 수 있습니다")
+        if self.degrade:
+            notes += self.degrade_notes()
         if self.profile is not None:
             p = self.profile
             seg = p.segment
@@ -443,6 +500,29 @@ class Bridge:
                 f"시행 {p.trial} {seg.label} ({seg.kind})" if seg is not None else
                 f"시행 {p.trial} 끝 {p.result} — deadman 을 놓으면 손 조작으로 돌아갑니다" if p.state == "zeroing"
                 else "대기 — 정지·무장 뒤 다리 터미널에서 Enter"))
+        return notes
+
+    def lidar_view(self) -> dict:
+        """The parts table's lidar row (plan 2.7): unconfigured with why, unjudgeable with the permit's reason, or ok."""
+        if self.lidar_note is not None:
+            return {"state": "unconfigured", "reason": self.lidar_note}
+        if self.scan_permit is None:
+            return ({"state": "unconfigured", "reason": "not_given"} if self.core.floor_permit is no_scan
+                    else {"state": "synthetic", "reason": None})  # the rehearsal's model-only permit
+        why = self.scan_permit.health()
+        return {"state": "ok", "reason": None} if why is None else {"state": "unjudgeable", "reason": why}
+
+    def degrade_notes(self) -> list[str]:
+        """The DEGRADE session's lines (plan 2.7, 2.8): open loop and the cap always, then what is switched off."""
+        core = self.core
+        cap = core.duty_cap * core._cap_factor()  # noqa: SLF001 -- the cap in force (halved while latched)
+        notes = [f"개루프(DEGRADE) · duty 상한 {core.duty_cap:.2f}"
+                 + (f" → 지금 {cap:.2f}(장애물 정지 해제 · 현재 키 입력으로 주행 가능)" if core._latch else "")  # noqa: SLF001
+                 + " · 바퀴 감시·탈출 보조 꺼짐"]
+        if self.lidar_note is not None:
+            notes.append(f"라이다 미구성 · 장애물 정지 꺼짐 ({LIDAR_NOTES.get(self.lidar_note, self.lidar_note)})")
+        elif self.lidar_view()["state"] == "unjudgeable":
+            notes.append(f"라이다 판단 불가({self.lidar_view()['reason']}) → 장애물 정지 꺼짐")
         return notes
 
     def close(self, now_ns: int) -> bool:
@@ -470,6 +550,8 @@ VEHICLE_YAML = REPO / "config" / "real" / "vehicle.yaml"
 BRIDGE_PARAMS_YAML = REPO / "config" / "real" / "teleop_bridge.yaml"
 SAFETY_WATCH_YAML = REPO / "config" / "real" / "safety_watch.yaml"
 LIDAR_YAML = REPO / "config" / "real" / "lidar.yaml"
+TELEOP_PARTS_YAML = REPO / "config" / "real" / "teleop_parts.yaml"
+LIDAR_NOTES = {"not_given": "스캔 소켓 없음", "mount_unmeasured": "장착 미측정", "socket_bind_failed": "소켓 바인딩 실패"}
 
 
 def _file_identity(path: Path) -> dict:
@@ -479,6 +561,61 @@ def _file_identity(path: Path) -> dict:
     except ValueError:
         shown = str(path)
     return {"path": shown, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def lidar_setup(scan_socket, lidar_mount, lidar_mask, *, degrade: bool):
+    """The lidar's mount and mask for the scan permit: ``(scan_args, note)`` -- ``scan_args`` None for no lidar, with
+    ``note`` saying why when the session goes on without one -- or 2 when the start is refused. A mount config/real/
+    lidar.yaml has not measured refuses the start, unless the session is DEGRADE (plan 2.8): it starts without the
+    lidar. A mount or mask given and malformed is refused either way."""
+    if scan_socket is None and lidar_mount is not None:
+        print("--lidar-mount needs --scan-socket", file=sys.stderr)
+        return 2
+    if scan_socket is None:
+        return None, None
+    import bridge_scan
+
+    try:
+        if lidar_mount is not None:
+            return (bridge_scan.parse_mount(lidar_mount), bridge_scan.parse_mask(lidar_mask)), None
+        # PR 7 design 4: the mount and mask's one source is config/real/lidar.yaml -- used only once S7 has
+        # measured it (measured: true); until then the mount is given here, as before
+        from forklift_core.sensors.lidar_cfg import load_lidar_config
+
+        lid = load_lidar_config()
+        if not lid.mount_measured:
+            if degrade:
+                print("teleop_bridge: config/real/lidar.yaml's mount is not measured (S7): no lidar", file=sys.stderr)
+                return None, "mount_unmeasured"
+            print("--scan-socket needs --lidar-mount until config/real/lidar.yaml's mount is measured (S7)",
+                  file=sys.stderr)
+            return 2
+        mask = bridge_scan.parse_mask(lidar_mask) if lidar_mask else [
+            (math.degrees(a), math.degrees(b)) for a, b in lid.mask_rad]
+        return (lid.mount, mask), None
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+
+def host_commit() -> str | None:
+    """The host's commit (plan 2.8's deployment pair), None outside a git checkout."""
+    import subprocess
+
+    try:
+        out = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
+                             timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
+
+
+def teleop_identity(degrade: bool, duty_cap: float, lidar_note: str | None) -> dict:
+    """The record header's teleop part (plan 2.8): DEGRADE or not, the cap at start, the parts file, the host commit
+    and why there is no lidar."""
+    return {"degrade": degrade, "duty_cap": duty_cap if degrade else None,
+            "parts": _file_identity(TELEOP_PARTS_YAML) if degrade else None, "host_commit": host_commit(),
+            "lidar": lidar_note}
 
 
 def config_identity(profile_path: str | None, profile_bytes: bytes | None = None) -> dict:
@@ -543,6 +680,12 @@ def main(argv=None) -> int:
                     help="turn the real truck's safety watch off (config/real/safety_watch.yaml; on by default)")
     ap.add_argument("--profile", help="drive profile YAML (G6): Enter on this terminal starts a trial; needs --record")
     ap.add_argument("--duration-s", type=float)
+    ap.add_argument("--no-degrade", action="store_true",
+                    help="the session as before parts could go missing (docs/plans/2026-12-04-teleop-degraded-parts.md:"
+                         " every part required; a survey always drives this way)")
+    ap.add_argument("--duty-cap", type=float, default=rt.DUTY_CAP_DEFAULT,
+                    help=f"DEGRADE: the open-loop duty cap at start ({rt.DUTY_CAP_RANGE[0]}-{rt.DUTY_CAP_RANGE[1]}, "
+                         f"default {rt.DUTY_CAP_DEFAULT}; the console changes it)")
     ap.add_argument("--bench", help="rehearsal only: the bench's bench.json; required on a pty device (the model "
                                    "MCU), refused on any other; the record is marked synthetic")
     ap.add_argument("--synthetic-permit", action="store_true",
@@ -585,38 +728,16 @@ def main(argv=None) -> int:
         except (OSError, SiteFileRefused) as exc:
             print(f"the site record {args.site_record} is refused: {exc}", file=sys.stderr)
             return 2
-    if args.scan_socket is None and args.lidar_mount is not None:
-        print("--lidar-mount needs --scan-socket", file=sys.stderr)
-        return 2
-    file_mount = None
-    if args.scan_socket is not None and args.lidar_mount is None:
-        # PR 7 design 4: the mount and mask's one source is config/real/lidar.yaml -- used only once S7 has
-        # measured it (measured: true); until then the mount is given here, as before
-        from forklift_core.sensors.lidar_cfg import load_lidar_config
-
-        lid = load_lidar_config()
-        if not lid.mount_measured:
-            print("--scan-socket needs --lidar-mount until config/real/lidar.yaml's mount is measured (S7)",
-                  file=sys.stderr)
-            return 2
-        file_mount = lid
     if args.scan_socket is not None and args.synthetic_permit:
         print("--scan-socket is not combined with --synthetic-permit", file=sys.stderr)
         return 2
-    scan_args = None
-    if args.scan_socket is not None:
-        import bridge_scan
-
-        try:
-            if file_mount is not None:
-                mask = bridge_scan.parse_mask(args.lidar_mask) if args.lidar_mask else [
-                    (math.degrees(a), math.degrees(b)) for a, b in file_mount.mask_rad]
-                scan_args = (file_mount.mount, mask)
-            else:
-                scan_args = (bridge_scan.parse_mount(args.lidar_mount), bridge_scan.parse_mask(args.lidar_mask))
-        except ValueError as exc:
-            print(str(exc), file=sys.stderr)
-            return 2
+    degrade = not args.no_degrade and not surveying  # a survey drives as before (plan 2.8; DEGRADE surveys: later)
+    got = lidar_setup(args.scan_socket, args.lidar_mount, args.lidar_mask, degrade=degrade)
+    if got == 2:
+        return 2
+    scan_args, lidar_note = got
+    if lidar_note is None and degrade and args.scan_socket is None and not args.synthetic_permit:
+        lidar_note = "not_given"
     try:
         synthetic = writer_marker(args.device, args.bench)
     except (SyntheticRefused, OSError, ValueError) as exc:
@@ -673,6 +794,7 @@ def main(argv=None) -> int:
                         "device_id": device_identity(args.device), "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
+                        "teleop": teleop_identity(degrade, args.duty_cap, lidar_note),
                         **({} if marks is None else {"markers": marks})})
     survey = None
     if surveying:
@@ -708,23 +830,36 @@ def main(argv=None) -> int:
         floor = SyntheticPermit(args.device, synthetic["bench"]) if args.synthetic_permit else no_scan
         scan_permit = None
         if scan_args is not None:
+            from forklift_core.sensors.scan_feed import bind_socket
+
+            try:
+                scan_sock = bind_socket(args.scan_socket)
+            except OSError as exc:
+                if not degrade:
+                    raise
+                # plan 2.8: a DEGRADE session starts without the lidar and says why
+                print(f"teleop_bridge: the scan socket cannot be bound ({exc}): no lidar", file=sys.stderr, flush=True)
+                lidar_note = "socket_bind_failed"
+                if record is not None:
+                    record.put_row({"t": "lidar_unconfigured", "why": lidar_note, "detail": str(exc)})
+        if scan_sock is not None:
             import bridge_scan
 
-            from forklift_core.sensors.scan_feed import ScanFeed, bind_socket
+            from forklift_core.sensors.scan_feed import ScanFeed
 
-            scan_sock = bind_socket(args.scan_socket)
             scan_permit = bridge_scan.ScanPermit(
                 ScanFeed(sock=scan_sock), mount=scan_args[0], mask_deg=scan_args[1],
                 config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
                 vehicle=load_real_vehicle(VEHICLE_YAML), v_max_mps=load_real_vehicle(VEHICLE_YAML).teleop_speed_limit_mps,
-                allow_synthetic=synthetic is not None)
+                allow_synthetic=synthetic is not None, degrade=degrade)
         link = (ReconnectingLink(args.device, baud=args.baud, clock=time.monotonic_ns, exclusive=True)
                 if synthetic is None
                 else ReconnectingLink(args.device, baud=args.baud, opener=bench_opener(open_raw, synthetic["bench"]),
                                       clock=time.monotonic_ns, exclusive=True))
         bridge = Bridge(link, confirmed=confirmed, record=record, clock=time.monotonic_ns,
                         safety_watch=not args.no_safety_watch,
-                        profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey)
+                        profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey,
+                        degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note)
         if identity is not None:
             # the configuration the bridge loaded is the one the header names (Codex #530 P2: the files are read by
             # the header and by the bridge at two moments)
@@ -770,7 +905,9 @@ def main(argv=None) -> int:
         print(json.dumps({"console": f"http://{args.host}:{server.port}/", "command_cap_mps": round(bridge.cap, 4),
                           "floor_permit": ("synthetic_permit (rehearsal, model MCU only)" if args.synthetic_permit
                                            else "scan (7b, provisional: the memo's operating conditions)"
-                                           if scan_permit is not None else "no_scan (bring-up 7 adds the scan)")}),
+                                           if scan_permit is not None else "no_scan (bring-up 7 adds the scan)"),
+                          "degrade": degrade, "duty_cap": bridge.core.duty_cap if degrade else None,
+                          "lidar": lidar_note}),
               flush=True)
         try:
             run(bridge, duration_s=args.duration_s)

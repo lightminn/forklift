@@ -678,6 +678,7 @@ class TeleopBridge:
         self.set_duty_cap(duty_cap)
         self._obstacle_zero: dict[int, str] = {}  # per direction, the layer's last zero reason (plan 2.8)
         self._latch: dict[int, str] = {}  # per direction, the obstacle zero an unjudgeable permit followed
+        self._lift_cut: tuple[int, int] | None = None  # (boot, arm_gen) of the arming whose lift KTH was cut
         self._permit_last: str | None = None
         self.permit_events: list[dict] = []  # transitions for the record (drained by the cycle)
 
@@ -702,6 +703,8 @@ class TeleopBridge:
         self.rx_count += 1
         if self.mt is not None:
             self.mt.on_state(st)  # before its counts reach any odometry (plan 2.6's order)
+            if st.mode == Mode.ARMED and st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID:
+                self._lift_cut = (st.boot_id, st.arm_gen)  # the firmware keeps the axis cut for this arming (1.3)
 
     # ------------------------------------------------------------------ the host's freshness source (D5 3.3a)
     def delay_s(self, state, rx_ns: int) -> float | None:
@@ -843,7 +846,11 @@ class TeleopBridge:
         r = self.reading
         steer = "off" if self.part_off["steering"] else (
             "unknown" if r is not None and not r.steering_known else "ok")
-        return {"degrade": True, "duty_cap": self.duty_cap, "mt": self.mt.view(), "steering": steer,
+        st = self.samples[-1].state if self.samples else None
+        lift = "off" if self.part_off["lift"] else "missing" if st is not None and (
+            st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID
+            or (st.mode == Mode.ARMED and self._lift_cut == (st.boot_id, st.arm_gen))) else "ok"
+        return {"degrade": True, "duty_cap": self.duty_cap, "mt": self.mt.view(), "steering": steer, "lift": lift,
                 "off": dict(self.part_off), "parts_sha256": self.parts.sha256,
                 "direction_evidence": list(self.parts.direction_evidence)}
 

@@ -1,0 +1,174 @@
+"""The teleop bridge CLI's DEGRADE session (docs/plans/2026-12-04-teleop-degraded-parts.md 2.4, 2.6-2.8): the parts
+file, the console's part-off and duty-cap requests, the state message's parts and permit, the scan permit fed the
+bridge's part reading first, and the lidar left unconfigured instead of refusing the start."""
+
+from __future__ import annotations
+
+import hashlib
+import sys
+from pathlib import Path
+
+from test_teleop_bridge_survey import Console, NoDevice, _state
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tools"))
+import teleop_bridge as tb  # noqa: E402
+
+from forklift_core.live import real_teleop as rt  # noqa: E402
+
+
+def rig(**kw):
+    b = tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, **kw)
+    c = Console(b)
+    now = [1_000_000_000]
+
+    def cycles(n):
+        for _ in range(n):
+            c.pump()
+            b.cycle(now[0])
+            now[0] += 20_000_000
+        c.pump()
+    return b, c, cycles
+
+
+def leased(b, c, cycles):
+    cycles(2)
+    c.request("lease_request")
+    cycles(2)
+    assert c.lease
+
+
+def test_a_degrade_bridge_loads_the_parts_file_and_opens_its_requests():
+    b, c, cycles = rig(degrade=True, duty_cap=0.2)
+    assert b.core.degrade and b.arbiter.config.speed_unmeasured_ok and b.arbiter.config.parts_requests
+    raw = (REPO / "config" / "real" / "teleop_parts.yaml").read_bytes()
+    assert b.core.parts.sha256 == hashlib.sha256(raw).hexdigest()
+    assert b.core.parts.config.duty_sign == b.vehicle.wheel_duty_sign
+    assert b.core.kff == rt.open_loop_kff(b.vehicle) and b.core.duty_cap == 0.2
+
+
+def test_parts_set_and_duty_cap_set_take_effect_with_no_confirmation():
+    b, c, cycles = rig(degrade=True)
+    leased(b, c, cycles)
+    c.request("parts_set", part="steering", off=True)
+    cycles(1)
+    assert c.replies[-1]["t"] == "ack" and b.core.part_off["steering"] is True
+    assert c.replies[-1]["parts"]["off"]["steering"] is True
+    c.request("duty_cap_set", value=0.95)
+    cycles(1)
+    assert c.replies[-1]["t"] == "ack" and b.core.duty_cap == 0.80
+    c.request("parts_set", part="mt_left", off=True)
+    cycles(1)
+    assert b.core.mt.status(0).reason == "off"
+
+
+def test_the_state_message_carries_open_loop_the_cap_and_the_parts():
+    b, c, cycles = rig(degrade=True, duty_cap=0.3)
+    cycles(10)
+    st = c.states[-1]
+    assert st["parts"]["degrade"] is True and st["parts"]["duty_cap"] == 0.3
+    assert any("개루프(DEGRADE)" in n and "0.30" in n for n in st.get("notes", ()))
+    assert st["escape_offer"] is None
+
+
+def test_without_degrade_nothing_of_it_is_there():
+    b, c, cycles = rig()
+    leased(b, c, cycles)
+    assert not b.core.degrade and not b.arbiter.config.parts_requests
+    c.request("parts_set", part="steering", off=True)
+    cycles(2)
+    assert not any(r.get("of") == "parts_set" for r in c.replies)
+    assert c.states[-1].get("parts") is None
+
+
+class StubPermit:
+    def __init__(self):
+        self.calls = []
+        self.why = "no_scan_yet"
+
+    def health(self):
+        return self.why
+
+    def on_state(self, sample, delay_s, parts=None):
+        self.calls.append(parts)
+
+    def poll(self, now_ns):
+        pass
+
+    def record_view(self):
+        return {}
+
+    def __call__(self, curvatures, direction, check):
+        return 0.0, "no_scan_yet"
+
+
+def test_the_scan_permit_gets_the_parts_reading_of_each_state_first():
+    permit = StubPermit()
+    b, _c, _cycles = rig(degrade=True, scan_permit=permit)
+    b._on_state(_state(1_000_000), 1_000_000_000)  # noqa: SLF001
+    assert permit.calls == [{"steering_unknown": False, "mt_missing": (False, False)}]
+    assert b.core.mt._last_t == 1.0  # noqa: SLF001 -- the MT reading took it before the permit did
+
+
+def test_without_degrade_the_scan_permit_is_called_as_before():
+    permit = StubPermit()
+    b, _c, _cycles = rig(scan_permit=permit)
+    b._on_state(_state(1_000_000), 1_000_000_000)  # noqa: SLF001
+    assert permit.calls == [None]
+
+
+def test_an_unmeasured_lidar_mount_leaves_the_lidar_unconfigured_in_degrade(tmp_path):
+    sock = str(tmp_path / "s.sock")
+    assert tb.lidar_setup(sock, None, None, degrade=False) == 2
+    got = tb.lidar_setup(sock, None, None, degrade=True)
+    assert got == (None, "mount_unmeasured")
+
+
+def test_the_lidar_note_is_shown():
+    b, c, cycles = rig(degrade=True, lidar_note="mount_unmeasured")
+    cycles(10)
+    assert any("라이다 미구성" in n and "장착 미측정" in n for n in c.states[-1].get("notes", ()))
+
+
+def test_the_parts_table_has_the_lidar_and_the_unused_sensors():
+    b, c, cycles = rig(degrade=True, lidar_note="mount_unmeasured")
+    cycles(10)
+    p = c.states[-1]["parts"]
+    assert p["lidar"] == {"state": "unconfigured", "reason": "mount_unmeasured"}
+    assert p["imu"] == "unused" and p["camera"] == "unused"
+    b, c, cycles = rig(degrade=True)  # no scan source given: unconfigured too
+    cycles(3)
+    assert c.states[-1]["parts"]["lidar"] == {"state": "unconfigured", "reason": "not_given"}
+    permit = StubPermit()
+    b, c, cycles = rig(degrade=True, scan_permit=permit)  # before any drive asks: the permit's own health
+    cycles(3)
+    assert c.states[-1]["parts"]["lidar"] == {"state": "unjudgeable", "reason": "no_scan_yet"}
+    assert any("라이다 판단 불가(no_scan_yet)" in n for n in c.states[-1]["notes"])
+    permit.why = None
+    cycles(3)
+    assert c.states[-1]["parts"]["lidar"] == {"state": "ok", "reason": None}
+
+
+class Connecting(NoDevice):
+    """A device whose openings name a board (ReconnectingLink's "connected" event)."""
+
+    def __init__(self, products):
+        self.products = list(products)
+
+    def receive(self, host, now_ns):
+        from forklift_core.plant.mcu_host import HostEvent
+
+        return [HostEvent("connected", {"path": "/dev/x", "product": self.products.pop(0)})] if self.products else []
+
+
+def test_the_record_names_the_board_of_each_opening_once():
+    import io
+    import json
+
+    b = tb.Bridge(Connecting(["fw A", "fw A", "fw B"]), confirmed=set(), safety_watch=False, degrade=True,
+                  record=io.StringIO())
+    for k in range(5):
+        b.cycle(1_000_000_000 + k * 20_000_000)
+    rows = [json.loads(x) for x in b.record.sink.getvalue().splitlines()]
+    assert [r["product"] for r in rows if r.get("t") == "usb_product"] == ["fw A", "fw B"]
+    assert b.usb_product == "fw B"

@@ -379,3 +379,19 @@ def test_a_steering_flagged_invalid_with_an_angle_is_still_unknown_to_the_scan()
     r.mcu.faults = FaultFlag.STEER_SENSOR_INVALID  # a cut axis keeps reporting some angle
     r.run(3)
     assert r.bridge.observe_state(r.host.state)["steering_unknown"] is True
+
+
+def test_the_lift_row_shows_a_cut_for_the_rest_of_the_arming_and_the_operators_off():
+    """Plan 2.7: the lift KTH flagged invalid in a DEGRADE arming is cut for that arming (the firmware keeps the axis
+    cut when it reads again), so the row stays missing until the next arming; off is the operator's."""
+    r = armed(drig())
+    assert r.recs[-1]["parts"]["lift"] == "ok"
+    r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID
+    r.run(3, teleop=FWD)
+    assert r.recs[-1]["parts"]["lift"] == "missing" and not stops(r)
+    r.mcu.faults = FaultFlag(0)
+    r.run(3, teleop=FWD)
+    assert r.recs[-1]["parts"]["lift"] == "missing"
+    r.bridge.set_part_off("lift", True)
+    r.run(1)
+    assert r.recs[-1]["parts"]["lift"] == "off"

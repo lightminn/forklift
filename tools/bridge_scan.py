@@ -292,26 +292,34 @@ class ScanPermit:
             return 0.0, "synthetic_scan"  # a rehearsal sender's frames never open a real bridge (arrival-day D6)
         if self.delay_over:
             return 0.0, "state_delay_over_budget"
-        if self.degrade:
-            # plan 2.6: why the permit cannot be judged, kept (the bridge gives the operator's cap on these)
-            if self.odo_reason is not None:
-                return 0.0, f"odometry_invalid:{self.odo_reason}"
-            last = self.layer.last_scan_s.get(SENSOR)
-            if last is None and self.scans_seen == 0:
-                return 0.0, "no_scan_yet"
-            if last is not None and self.now_ns / 1e9 - last > self.layer.permission.config.sensor_timeout_s:
-                return 0.0, "scan_stale"
+        why = self.health()
+        if why is not None:
+            return 0.0, why
         snap = self.layer.snapshot
-        if snap is None:
-            return 0.0, "no_snapshot"
-        period = self.period_s()
-        if period is not None and period > 1.5 * self.period_nominal:
-            return 0.0, "scan_period"
         key = (id(snap), float(snap.stamp_s), self.generation)
         fp, own = self.layer.footprints(False, direction)
         return self.bundle.limit(snap, key, self.now_ns / 1e9, self.layer.last_scan_s, pose=self.pose,
                                  curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,
                                  footprint=fp, own_footprint=own)
+
+    def health(self) -> str | None:
+        """Why the layer cannot judge a permit now, None when it can: in DEGRADE (plan 2.6) the odometry's reason,
+        no_scan_yet and scan_stale first; then no_snapshot and a slow scan period. The console's lidar row reads it
+        before any drive asks."""
+        if self.degrade:
+            if self.odo_reason is not None:
+                return f"odometry_invalid:{self.odo_reason}"
+            last = self.layer.last_scan_s.get(SENSOR)
+            if last is None and self.scans_seen == 0:
+                return "no_scan_yet"
+            if last is not None and self.now_ns / 1e9 - last > self.layer.permission.config.sensor_timeout_s:
+                return "scan_stale"
+        if self.layer.snapshot is None:
+            return "no_snapshot"
+        period = self.period_s()
+        if period is not None and period > 1.5 * self.period_nominal:
+            return "scan_period"
+        return None
 
     def status(self) -> dict:
         out = {"scans_used": self.scans_used, "dropped": dict(self.dropped), "breaks": self.breaks,
