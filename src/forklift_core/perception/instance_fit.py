@@ -543,8 +543,8 @@ def shape_evidence(hyp: Hypothesis, pts_u, pts_h, rays, params: FitParams) -> di
             "seen_through": float((mat & (rc == BEHIND)).sum() / seen) if seen else 1.0}
 
 
-def _pockets(hyp: Hypothesis, face: FacePlane, setup, load):
-    fit = fork_fit(hyp.spec, hyp.axis, setup, load, support_z_m=max(hyp.placement.support_z, 0.0))
+def _pockets(hyp: Hypothesis, face: FacePlane, setup, load, lift_m: float = 0.0):
+    fit = fork_fit(hyp.spec, hyp.axis, setup, load, support_z_m=max(hyp.placement.support_z, 0.0), lift_m=lift_m)
     layout = face_layout(hyp.spec, hyp.axis)
     pockets = []
     for i in fit.pair:
@@ -803,13 +803,13 @@ def _parametric_candidate(scene, proposal, cam, face, fi, pts_u, pts_h, rays_f, 
         shape, alternatives, (float(seen[0]), float(seen[1])), extent, PARAMETRIC_PENDING, segment)
 
 
-def _decide(hyps, faces, evidence, pts, scene, setup, load_for, params):
+def _decide(hyps, faces, evidence, pts, scene, setup, load_for, params, lift_m: float = 0.0):
     """Rank the hypotheses and apply every gate: weak fit, rivals, face span, member edges, shape."""
     cam = camera_xyz(scene)
     scored = []
     for hyp in hyps:
         face = faces[hyp.face]
-        fit, centre, left, right = _pockets(hyp, face, setup, load_for(hyp.spec))
+        fit, centre, left, right = _pockets(hyp, face, setup, load_for(hyp.spec), lift_m)
         scored.append((hyp, fit, centre, left, right, math.atan2(face.insertion_xy[1], face.insertion_xy[0])))
     # Faces compete by total evidence (a face with few points must not win on a normalised
     # score); readings of the same face compete by normalised score.
@@ -853,13 +853,19 @@ def _decide(hyps, faces, evidence, pts, scene, setup, load_for, params):
 
 def fit_instance(scene: SceneInput, proposal: InstanceProposal, *, specs: dict, setup, load_for,
                  params: FitParams = FitParams(), rng=None, candidate_id: str = "c0", rays=None,
-                 identity_threshold=None) -> PocketCandidate | None:
+                 identity_threshold=None, lift_m: float = 0.0, raised: bool = False) -> PocketCandidate | None:
     """Best known-shape hypothesis for one proposal, or None when no face can be fitted.
 
     When the support under the chosen face is seen, its measured height fixes z_s (§7.3) and the
     whole decision -- every hypothesis on that face, the ranking and all gates -- is made again
     on it, so the returned placement and its verdict always belong together (Codex 2026-10-16);
     if the new decision moves to another face, that face's support is fixed in turn.
+
+    A raised job (docs/plans/2026-12-04-lift-height-a2b-perception.md 2.1-2.2) passes ``lift_m`` = its planned
+    insertion lift (``LiftPlan.pick_m``) to the fork fit, and ``raised=True`` keeps the first pass's placement --
+    before any face is fixed to its measured support -- of the finally chosen hypothesis as ``placement_raw_m``
+    (entry-face point for the vertical residual, body centre for the support rectangle). Floor runs pass neither
+    and get exactly what they got before.
     """
     rng = np.random.default_rng(params.seed) if rng is None else rng
     rays = pixel_rays(scene) if rays is None else rays
@@ -880,6 +886,7 @@ def fit_instance(scene: SceneInput, proposal: InstanceProposal, *, specs: dict, 
         evidence.append((u, rays_f))
         lows.append(h_lo)
     fixed = {}
+    first_pass = None  # (face, label) -> (u_centre, support_z) before any face is fixed (raised jobs only)
     # Each pass fixes the support of the face it chose; it ends when the chosen face is already
     # fixed or has no measured support. A face is fixed at most once, so len(faces) + 1 passes
     # always end on a decision made with every fix applied (Codex 2026-10-16: with two passes a
@@ -890,7 +897,9 @@ def fit_instance(scene: SceneInput, proposal: InstanceProposal, *, specs: dict, 
             u, rays_f = evidence[fi]
             h_lo, shifts = (fixed[fi], 1) if fi in fixed else (lows[fi], n_shift)
             hyps += known_hypotheses(specs, fi, u, pts[face.index, 2], rays_f, params, h_lo, shifts)
-        best, rivals, geometry, reasons = _decide(hyps, faces, evidence, pts, scene, setup, load_for, params)
+        if raised and first_pass is None:
+            first_pass = {(h.face, h.label): (float(h.placement.u_centre), float(h.placement.support_z)) for h in hyps}
+        best, rivals, geometry, reasons = _decide(hyps, faces, evidence, pts, scene, setup, load_for, params, lift_m)
         hyp = best[0]
         face = faces[hyp.face]
         state, measured = support_state(scene, rays, proposal.mask, face, hyp.placement.support_z, params)
@@ -958,13 +967,20 @@ def fit_instance(scene: SceneInput, proposal: InstanceProposal, *, specs: dict, 
             fi, f, u_f, h_f, rays_f, reading, st = readings[0]
             return _parametric_candidate(scene, proposal, cam, f, fi, u_f, h_f, rays_f, reading, setup, load_for,
                                          params, candidate_id, identity_threshold, competing_all, st, seen, extent)
+    placement_raw = None
+    if raised and first_pass is not None and (hyp.face, hyp.label) in first_pass:
+        u_raw, z_raw = first_pass[(hyp.face, hyp.label)]
+        entry = face.centre_xy + face.left_xy * u_raw
+        body = entry + face.insertion_xy * layout.depth_m / 2
+        placement_raw = ((float(entry[0]), float(entry[1]), z_raw), (float(body[0]), float(body[1]), z_raw))
     return PocketCandidate(
         candidate_id, proposal.proposal_id, proposal.source, scene.stamp_ns, hyp.label, hyp.axis,
         tuple((s[0].label, round(s[0].placement.score, 4)) for s in rivals[:3]), yaw,
         (float(centre[0]), float(centre[1]), float(zs)), (float(pallet_centre[0]), float(pallet_centre[1]), float(zs)),
         left, right, zs, state, state == "visible" and abs(zs) <= params.support_window_m, reach,
         hyp.placement.score, geometry, _identity(proposal, identity_threshold), tuple(reasons), pickable,
-        fit_reasons, shape, tuple(competing), (float(seen[0]), float(seen[1])), extent, KNOWN_FAR_PENDING)
+        fit_reasons, shape, tuple(competing), (float(seen[0]), float(seen[1])), extent, KNOWN_FAR_PENDING,
+        placement_raw_m=placement_raw)
 
 
 @dataclass(frozen=True)
@@ -982,7 +998,7 @@ class SceneFit:
 
 
 def fit_scene(scene: SceneInput, proposals, *, specs: dict, setup, load_for, params: FitParams = FitParams(),
-              identity_threshold=None) -> SceneFit:
+              identity_threshold=None, lift_m: float = 0.0, raised: bool = False) -> SceneFit:
     """Fit every proposal; one proposal's failure never stops the others."""
     rng = np.random.default_rng(params.seed)
     rays = pixel_rays(scene)
@@ -993,7 +1009,8 @@ def fit_scene(scene: SceneInput, proposals, *, specs: dict, setup, load_for, par
             continue
         try:
             cand = fit_instance(scene, proposal, specs=specs, setup=setup, load_for=load_for, params=params,
-                                rng=rng, candidate_id=f"c{k}", rays=rays, identity_threshold=identity_threshold)
+                                rng=rng, candidate_id=f"c{k}", rays=rays, identity_threshold=identity_threshold,
+                                lift_m=lift_m, raised=raised)
             reason = None if cand is not None else "no_face"
         except Exception as exc:  # noqa: BLE001 -- isolated per proposal by design (§10)
             cand, reason = None, f"exception:{type(exc).__name__}"

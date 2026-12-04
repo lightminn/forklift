@@ -506,3 +506,101 @@ def test_a_proposal_on_the_wrong_grid_fails_alone():
     assert [c.proposal_id for c in out.candidates] == ["a"]
     (failure,) = out.failures
     assert failure.proposal_id == "w" and failure.reason.startswith("bad_mask") and failure.centre_xy is None
+
+
+
+# ---- A2b: raised supports (docs/plans/2026-12-04-lift-height-a2b-perception.md 2.1-2.2, test 2) -------------------
+
+PICK_M = 0.130  # LiftPlan.pick_m of the 0.13 scenes (the joint height, not the sag-corrected drive command)
+
+
+def _raised(z_pallet, z_support=0.13, x=2.8):
+    """EPAL 6 entered through its x face on a box support whose front edge sits 0.10 m behind the pallet's entry
+    face (SUPPORT_SETBACK_M of tools/riibotics_isaac_scenes.py), as in the conveyor_raised / aisle_rack_level scenes."""
+    boxes = rt.placed_boxes(rt.instance_boxes(EPAL, ()), rt.Placement(x, 0.0, 0.0, z_pallet))
+    lo = min(b.centre_m[0] - b.size_m[0] / 2 for b in boxes)
+    hi = max(b.centre_m[0] + b.size_m[0] / 2 for b in boxes)
+    sx0, sx1 = lo + 0.10, hi + 0.3
+    support = scene_rig.Box(((sx0 + sx1) / 2, 0.0, z_support / 2), (sx1 - sx0, 1.4, z_support), 0.0)
+    out = instance_rig.render_instances([boxes], distractors=[support])
+    return out.scene, out.instance_ids, lo
+
+
+def _fit_raised(scene, mask, **kw):
+    return F.fit_instance(scene, InstanceProposal("p0", mask, 1.0, "oracle"), specs=SPECS, setup=ForkSetup(0.3725),
+                          load_for=_load, **kw)
+
+
+def test_the_planned_lift_makes_a_pallet_on_a_raised_support_pickable_at_far_range():
+    scene, ids, _ = _raised(0.13)
+    assert "lift_alignment_needed" in _fit_raised(scene, ids == 0).fit_reasons
+    cand = _fit_raised(scene, ids == 0, lift_m=PICK_M, raised=True)
+    assert cand.geometry == "fitted" and cand.hypothesis == "epal6:x" and cand.fit_reasons == ()
+
+
+def test_the_raw_reference_is_the_entry_face_point_and_the_body_centre_at_the_raw_support_height():
+    scene, ids, front = _raised(0.13)
+    cand = _fit_raised(scene, ids == 0, lift_m=PICK_M, raised=True)
+    entry, body = cand.placement_raw_m
+    assert entry[0] == pytest.approx(front, abs=0.005) and entry[1] == pytest.approx(0.0, abs=0.005)
+    assert body[0] - entry[0] == pytest.approx(0.30, abs=1e-9)   # depth / 2 along the insertion axis (x face 0.6 m)
+    assert entry[2] == body[2] == pytest.approx(0.13, abs=0.005)
+    # The entry point lies in front of the support (setback 0.10 m), the body centre on it.
+    assert entry[0] < front + 0.10 < body[0]
+
+
+def test_a_floor_fit_is_unchanged_and_carries_no_raw_reference():
+    scene, ids, _ = _raised(0.13)
+    floor = _fit_raised(scene, ids == 0)
+    assert floor.placement_raw_m is None
+    from dataclasses import replace
+    raised = _fit_raised(scene, ids == 0, lift_m=PICK_M, raised=True)
+    assert replace(raised, placement_raw_m=None) == _fit_raised(scene, ids == 0, lift_m=PICK_M)
+    out = F.fit_scene(scene, [InstanceProposal("p0", ids == 0, 1.0, "oracle")], specs=SPECS, setup=ForkSetup(0.3725),
+                      load_for=_load)
+    assert out.candidates[0] == floor
+
+
+@pytest.mark.parametrize(("lift_offset", "pickable_lane"), [(0.010, True), (0.030, False)])
+def test_a_pallet_raised_off_its_support_keeps_its_raw_height(lift_offset, pickable_lane):
+    """Plan 3.3 / test 2: 10 mm up is a residual the evidence records (passes), 30 mm is outside the lane band."""
+    scene, ids, _ = _raised(0.13 + lift_offset)
+    cand = _fit_raised(scene, ids == 0, lift_m=PICK_M, raised=True)
+    assert cand.placement_raw_m[0][2] == pytest.approx(0.13 + lift_offset, abs=0.005)
+    assert ("lift_alignment_needed" not in cand.fit_reasons) == pickable_lane
+
+
+def test_an_origin_height_error_moves_the_raw_reference_by_the_same_amount():
+    from dataclasses import replace
+    scene, ids, _ = _raised(0.13)
+    t = scene.base_from_optical
+    high = replace(scene, base_from_optical=replace(t, translation_m=tuple(np.add(t.translation_m, (0, 0, 0.005)))))
+    nominal = _fit_raised(scene, ids == 0, lift_m=PICK_M, raised=True).placement_raw_m
+    moved = _fit_raised(high, ids == 0, lift_m=PICK_M, raised=True).placement_raw_m
+    assert moved[0][2] - nominal[0][2] == pytest.approx(0.005, abs=1e-6)
+
+
+@pytest.mark.parametrize("z_pallet", [0.13, 0.16])
+def test_support_pixels_bled_into_the_mask_leave_the_support_unseen(z_pallet):
+    """Plan 8 (parent): support pixels bleeding into the pallet mask must not turn into a pass. The support reading
+    goes uncertain (which the A2b evidence turns into support_unverified), never a visible support."""
+    scene, ids, _ = _raised(z_pallet)
+    mask = ids == 0
+    bleed = mask.copy()
+    for k in (1, 2, 3):
+        bleed[k:] |= mask[:-k]
+    cand = _fit_raised(scene, bleed & np.isfinite(scene.depth_m), lift_m=PICK_M, raised=True)
+    assert cand.support_state == "uncertain" and cand.placement_raw_m is not None
+
+
+def test_the_raw_reference_follows_the_finally_chosen_face_from_the_first_pass():
+    """The face-switch case above: the final y face was fixed to 0 mm, its first-pass placement read 5.7 mm."""
+    damage = (DamageOp("top_board_missing", "top_board_5", ()), DamageOp("top_board_missing", "top_board_6", ()))
+    scene, ids = _render([(T11, rt.Placement(2.6, -0.2, 0.8, 0.0), damage)])
+    cand = F.fit_instance(scene, InstanceProposal("p0", ids == 0, 1.0, "oracle"), specs=SPECS,
+                          setup=ForkSetup(0.290), load_for=_load, raised=True)
+    entry, body = cand.placement_raw_m
+    assert cand.axis == "y" and cand.support_z_m == pytest.approx(0.0, abs=0.002)
+    assert entry[2] == pytest.approx(0.0057, abs=0.002)
+    assert entry[:2] == pytest.approx(cand.face_centre_m[:2], abs=0.02)
+    assert np.hypot(body[0] - entry[0], body[1] - entry[1]) == pytest.approx(F.face_layout(T11, "y").depth_m / 2, abs=1e-6)

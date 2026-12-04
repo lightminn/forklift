@@ -99,12 +99,20 @@ def no_pallet(stamp_ns: int, clock_domain: str, reason: str) -> PocketObservatio
                              None, None, None, None, None, reason)
 
 
-def _candidate_record(c) -> dict:
-    return {"candidate_id": c.candidate_id, "proposal_id": c.proposal_id, "hypothesis": c.hypothesis, "geometry": c.geometry,
-            "axis": c.axis, "support_z_m": float(c.support_z_m),  # the side evidence's target (plan 2026-10-19 task 4)
-            "identity": c.identity, "range_m": float(c.range_m), "insertion_yaw_rad": float(c.insertion_yaw_rad),
-            "left_m": list(c.left.centre_m), "right_m": list(c.right.centre_m),
-            "pallet_centre_m": list(c.pallet_centre_m), "pickable": c.pickable}
+def _candidate_record(c, raised: bool = False) -> dict:
+    out = {"candidate_id": c.candidate_id, "proposal_id": c.proposal_id, "hypothesis": c.hypothesis, "geometry": c.geometry,
+           "axis": c.axis, "support_z_m": float(c.support_z_m),  # the side evidence's target (plan 2026-10-19 task 4)
+           "identity": c.identity, "range_m": float(c.range_m), "insertion_yaw_rad": float(c.insertion_yaw_rad),
+           "left_m": list(c.left.centre_m), "right_m": list(c.right.centre_m),
+           "pallet_centre_m": list(c.pallet_centre_m), "pickable": c.pickable}
+    if raised:
+        # A2b plan 2.2: a raised job's raw reference as nested lists (a tuple would not compare equal with the
+        # result.json the recompute reads back -- independent review 3, 14) and the support reading. Floor records
+        # keep their keys.
+        raw = c.placement_raw_m
+        out["placement_raw_m"] = None if raw is None else [[float(v) for v in raw[0]], [float(v) for v in raw[1]]]
+        out["support_state"] = c.support_state
+    return out
 
 
 @dataclass(frozen=True)
@@ -120,7 +128,7 @@ class FarRecognition:
     """Frames of one observation leg, its target and the stop decision."""
 
     def __init__(self, bounds, *, specs: dict, setup, load_for, clock_domain: str = "ros_sim", proposer=None,
-                 identity_threshold=None, occupancy_margin_m=None):
+                 identity_threshold=None, occupancy_margin_m=None, lift_m: float = 0.0, raised: bool = False):
         """``proposer(scene, instance_ids) -> (proposals, extra failures)``: the oracle instance masks by default,
         the learned proposer (with its geometric fallback) in stage 3; ``identity_threshold`` is tau on the learned
         score (instance_fit._identity). The instance ids are the evaluation truth -- only the oracle reads them."""
@@ -128,6 +136,8 @@ class FarRecognition:
         self.clock_domain = clock_domain
         self.proposer = proposer or (lambda scene, ids: (proposals_from_ids(ids), ()))
         self.identity_threshold = identity_threshold
+        # A raised job (A2b plan 2.1-2.2): the planned insertion lift for the fork fit and the raw-reference records.
+        self.lift_m, self.raised = float(lift_m), bool(raised)
         # None: the floor contract's exclusion is off; a given margin is checked at construction
         self.occupancy_margin_m = None if occupancy_margin_m is None else check_occupancy_margin(occupancy_margin_m)
         self.last_proposals: list = []
@@ -153,7 +163,7 @@ class FarRecognition:
             got = None
             proposals, extra = self.proposer(scene, instance_ids)
         fit = fit_scene(scene, proposals, specs=self.specs, setup=self.setup, load_for=self.load_for,
-                        identity_threshold=self.identity_threshold)
+                        identity_threshold=self.identity_threshold, lift_m=self.lift_m, raised=self.raised)
         return FrameWork(list(proposals), SceneFit(fit.candidates, tuple(fit.failures) + tuple(extra)), got)
 
     def _step(self, scene, instance_ids, odom_from_base, instruction, work=None):
@@ -167,7 +177,7 @@ class FarRecognition:
         report = self.tracker.update(Frame(scene.stamp_ns, self.clock_domain, 0, odom_from_base, fit.candidates))
         visible = {t.track_id: t for t in self.tracker.tracks(scene.stamp_ns, odom_from_base)}
         taken = report.accepted.get(sel.candidate_id) if sel.status == "selected" else None
-        record = {"stamp_ns": int(scene.stamp_ns), "candidates": [_candidate_record(c) for c in fit.candidates],
+        record = {"stamp_ns": int(scene.stamp_ns), "candidates": [_candidate_record(c, self.raised) for c in fit.candidates],
                   "failures": [{"proposal_id": f.proposal_id, "reason": f.reason} for f in fit.failures],
                   "decision": {"status": sel.status, "candidate_id": sel.candidate_id, "reasons": list(sel.reasons),
                                **({"occupancy": sel.detail} if sel.detail is not None else {})},
@@ -211,7 +221,8 @@ class FarRecognition:
             if sel.candidate_id is not None:
                 # The candidate a not_pickable decision was made on (its hypothesis says whether the fit used a known
                 # shape's fixed dimensions or measured ones).
-                out["decided"] = _candidate_record(next(c for c in fit.candidates if c.candidate_id == sel.candidate_id))
+                out["decided"] = _candidate_record(next(c for c in fit.candidates if c.candidate_id == sel.candidate_id),
+                                                  self.raised)
             return fail(sel.reasons[0] if sel.reasons else sel.status)
         single = next(c for c in fit.candidates if c.candidate_id == sel.candidate_id)
         if self._chosen is not None:
@@ -229,8 +240,8 @@ class FarRecognition:
         else:
             used, out["source"], out["observations"] = single, "single", 1
         out["selection_history"] = list(self.selection_history)  # after a choice the stop itself made (Codex P3)
-        out["single"] = _candidate_record(single)
-        out["used"] = _candidate_record(used)
+        out["single"] = _candidate_record(single, self.raised)
+        out["used"] = _candidate_record(used, self.raised)
         try:
             obs = candidate_to_observation(used, pallet_depth_m=pallet_depth_m, stamp_ns=scene.stamp_ns,
                                            clock_domain=self.clock_domain)
