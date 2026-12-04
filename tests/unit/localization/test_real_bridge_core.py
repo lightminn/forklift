@@ -248,18 +248,28 @@ def test_the_band_needs_matched_walls_facing_two_ways(walls, kw):
     assert start_check_fraction(grid, pose, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0) == pytest.approx(shared)
 
 
+def eig_of(grid, *runs):
+    """``matched_wall_normal_eig`` over runs of endpoints in beam order, every endpoint a hit."""
+    points = np.vstack(runs)
+    return matched_wall_normal_eig(grid, points, np.ones(len(points), bool))
+
+
+def run(x0, y0, x1, y1, n):
+    return np.column_stack((np.linspace(x0, x1, n), np.linspace(y0, y1, n)))
+
+
 def test_a_few_normals_do_not_speak_for_every_hit():
-    """Codex edge round 4 P1: 138 hits on a wall too sparse for a normal and two hits on walls facing two ways -- the
-    mean is over every hit, so the two do not make the walls face both directions."""
+    """Codex edge round 4 P1: 138 hits on a wall too sparse for a normal and a few hits on walls facing two ways -- the
+    mean is over every hit, so the few do not make the walls face both directions."""
     data = np.zeros((100, 100), np.int8)
     data[::6, 0] = 100  # the -x wall, one cell in six: no normal from its neighbourhood
-    data[50, 40:45] = 100  # a short wall along x
-    data[60:65, 70] = 100  # a short wall along y
+    data[50, 38:47] = 100  # a short wall along x
+    data[58:67, 70] = 100  # a short wall along y
     grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
-    sparse = np.column_stack((np.full(138, 0.03), np.linspace(0.0, 4.9, 138)))
-    two = np.array([[2.11, 2.53], [3.53, 3.11]])
-    assert matched_wall_normal_eig(grid, two) > 0.4  # alone they face both ways
-    assert matched_wall_normal_eig(grid, np.vstack((sparse, two))) < EDGE_MIN_NORMAL_EIG
+    sparse = run(0.03, 0.0, 0.03, 4.9, 138)
+    along_x, along_y = run(2.0, 2.53, 2.2, 2.53, 5), run(3.53, 3.0, 3.53, 3.2, 5)
+    assert eig_of(grid, along_x, along_y) >= 0.25  # alone they face both ways (each run's two ends have no normal)
+    assert eig_of(grid, sparse, along_x, along_y) < EDGE_MIN_NORMAL_EIG
 
 
 def test_thick_walls_give_no_normal_where_their_cells_fill_the_window():
@@ -271,9 +281,22 @@ def test_thick_walls_give_no_normal_where_their_cells_fill_the_window():
     data[96:99, :] = 100  # 15 cm thick
     grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
     # hits inside the thick wall (row 2: its window is all occupied) and on the thin one (row 97)
-    hits = np.vstack((np.column_stack((np.linspace(0.15, 4.85, 100), np.full(100, 0.12))),
-                      np.column_stack((np.linspace(0.15, 4.85, 100), np.full(100, 4.87)))))
-    assert matched_wall_normal_eig(grid, hits) < EDGE_MIN_NORMAL_EIG
+    assert eig_of(grid, run(0.15, 0.12, 4.85, 0.12, 100), run(0.15, 4.87, 4.85, 4.87, 100)) < EDGE_MIN_NORMAL_EIG
+
+
+def test_a_map_normal_must_agree_with_the_surface_the_scan_saw():
+    """Codex edge round 5 P1: a thick wall cut short of the grid's end leaves a 5 x 2 window at its end that passes the
+    linearity test with a normal along x, across the face the beams hit (along x, normal y). A map normal counts only
+    within 30 degrees of the scan's own surface normal there (from the neighbouring endpoints)."""
+    data = np.zeros((100, 100), np.int8)
+    data[0:5, :99] = 100  # 25 cm thick, ending one column short
+    data[97, :] = 100  # a thin parallel wall
+    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+    cut_end = run(4.956, 0.12, 4.996, 0.12, 15)  # along the thick wall, at its cut end (column 99)
+    thin = run(2.0, 4.87, 2.7, 4.87, 15)
+    assert eig_of(grid, cut_end, thin) < EDGE_MIN_NORMAL_EIG
+    # a lone endpoint has no surface to compare with: no normal
+    assert eig_of(grid, np.array([[3.53, 3.11]]), np.array([[2.11, 2.53]])) == 0.0
 
 
 def test_the_band_stops_at_the_other_axis_minus_edges():

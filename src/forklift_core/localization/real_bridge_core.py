@@ -49,24 +49,39 @@ WARMUP_S = 0.5  # how long a start scan that expects no /pose waits before it is
 EDGE_MIN_NORMAL_EIG = 0.1  # the matched walls' normals' weakest direction for the edge band to be left out
 EDGE_NORMAL_CELLS = 2  # a hit's wall normal: the occupied cells within this many cells of it
 EDGE_NORMAL_LINEAR = 0.25  # ... only where they are linear: smaller / larger eigenvalue at most this
+EDGE_SURFACE_DEG = 30.0  # ... and within this of the surface the scan saw there
+EDGE_SURFACE_GAP_M = 0.3  # the scan's surface: the neighbouring endpoints within this of the hit
 
 
-def matched_wall_normal_eig(grid: slam_map.Grid, hits) -> float:
-    """How well the map walls the ``hits`` matched face both directions: the smaller eigenvalue of the mean n n^T over
-    the hits' wall normals, over every hit (0: all one way -- one wall, or a corridor's parallel walls, blind along
-    them; 0.5: evenly two ways). A hit's normal is the least-spread direction of the occupied cell centres within
-    ``EDGE_NORMAL_CELLS`` of its cell, only where they lie along a line (smaller / larger eigenvalue at most
-    ``EDGE_NORMAL_LINEAR``: a window full of a thick wall's cells has no such direction); a hit with none adds
-    nothing but still counts, so a few normals do not speak for every hit. Codex edge rounds 2-4."""
-    hits = np.asarray(hits, float).reshape(-1, 2)
+def matched_wall_normal_eig(grid: slam_map.Grid, points, on_wall) -> float:
+    """How well the map walls the scan's hits matched face both directions: the smaller eigenvalue of the mean n n^T
+    over the hits' wall normals, over every hit (0: all one way -- one wall, or a corridor's parallel walls, blind
+    along them; 0.5: evenly two ways). ``points``: the scan's endpoints in beam order; ``on_wall``: which are hits.
+    A hit's normal is the least-spread direction of the occupied cell centres within ``EDGE_NORMAL_CELLS`` of its
+    cell, only where they lie along a line (smaller / larger eigenvalue at most ``EDGE_NORMAL_LINEAR``: a window full
+    of a thick wall's cells has no such direction) and only within ``EDGE_SURFACE_DEG`` of the surface the scan saw
+    there (the normal of the chord through its neighbouring endpoints, each within ``EDGE_SURFACE_GAP_M``: the cut end
+    of a wall is linear across the face the beams hit). A hit with none adds nothing but still counts, so a few
+    normals do not speak for every hit. Codex edge rounds 2-5."""
+    points = np.asarray(points, float).reshape(-1, 2)
+    on_wall = np.asarray(on_wall, bool)
+    if not on_wall.any():
+        return 0.0
     occupied = grid.occupied()
     h, w = occupied.shape
-    rows, cols, inside = grid.cells_of(hits)
+    rows, cols, inside = grid.cells_of(points)
+    c0s, s0s = math.cos(grid.origin[2]), math.sin(grid.origin[2])
+    agree = math.cos(math.radians(EDGE_SURFACE_DEG))
     k = EDGE_NORMAL_CELLS
     m = np.zeros((2, 2))
-    for r, c, ok in zip(rows, cols, inside, strict=True):
-        if not ok:
-            continue
+    for i in np.nonzero(on_wall & inside)[0]:
+        ends = [j for j in (i - 1, i + 1)
+                if 0 <= j < len(points) and math.dist(points[j], points[i]) <= EDGE_SURFACE_GAP_M]
+        if len(ends) < 2:
+            continue  # no surface seen around it
+        t = points[ends[1]] - points[ends[0]]
+        seen = np.array([-t[1], t[0]]) / max(float(np.hypot(*t)), 1e-12)
+        r, c = rows[i], cols[i]
         r0, c0 = max(r - k, 0), max(c - k, 0)
         rr, cc = np.nonzero(occupied[r0:min(r + k + 1, h), c0:min(c + k + 1, w)])
         if len(rr) < 3:
@@ -76,11 +91,12 @@ def matched_wall_normal_eig(grid: slam_map.Grid, hits) -> float:
         values, vectors = np.linalg.eigh(q.T @ q)
         if values[0] > EDGE_NORMAL_LINEAR * values[1]:
             continue
-        n = vectors[:, 0]  # grid-local; the eigenvalues of the mean n n^T do not depend on the origin's yaw
+        local = vectors[:, 0]  # grid-local; into the world frame for the comparison with the scan
+        n = np.array([c0s * local[0] - s0s * local[1], s0s * local[0] + c0s * local[1]])
+        if abs(float(n @ seen)) < agree:
+            continue
         m += np.outer(n, n)
-    if not len(hits):
-        return 0.0
-    return float(np.linalg.eigvalsh(m / len(hits))[0])
+    return float(np.linalg.eigvalsh(m / int(on_wall.sum()))[0])
 
 
 def karto_edge_band(grid: slam_map.Grid, points) -> np.ndarray:
@@ -119,8 +135,7 @@ def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad:
     rows, cols, inside = grid.cells_of(points)
     on_wall = inside & slam_map.dilated(grid.occupied(), 1)[rows, cols]
     shared = float(on_wall.sum()) / len(points)
-    hits = points[on_wall]
-    if len(hits) < 3 or matched_wall_normal_eig(grid, hits) < EDGE_MIN_NORMAL_EIG:
+    if on_wall.sum() < 3 or matched_wall_normal_eig(grid, points, on_wall) < EDGE_MIN_NORMAL_EIG:
         return shared
     judged = on_wall | ~karto_edge_band(grid, points)
     return float(on_wall.sum()) / max(float(judged.sum()), len(points) / 2)
@@ -341,5 +356,6 @@ class BridgeCore:
         self._state(cur["id"], "ready")
 
 
-__all__ = ["BridgeCore", "CHECK", "EXPECT", "STARTUP_SCANS", "EDGE_MIN_NORMAL_EIG", "EDGE_NORMAL_CELLS", "EDGE_NORMAL_LINEAR", "WARMUP_S", "karto_edge_band",
-           "matched_wall_normal_eig", "start_check_fraction"]
+__all__ = ["BridgeCore", "CHECK", "EDGE_MIN_NORMAL_EIG", "EDGE_NORMAL_CELLS", "EDGE_NORMAL_LINEAR", "EDGE_SURFACE_DEG",
+           "EDGE_SURFACE_GAP_M", "EXPECT", "STARTUP_SCANS", "WARMUP_S", "karto_edge_band", "matched_wall_normal_eig",
+           "start_check_fraction"]
