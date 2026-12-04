@@ -109,6 +109,19 @@ def test_the_mt_rest_position():
     assert bs.rest_position(still, source=1)["result"] == "unconfirmed"
 
 
+
+@pytest.mark.parametrize(("last_change_us", "result"), [(500_000, "unchanged_at_100hz"), (510_000, "unconfirmed")])
+def test_the_mt_rest_window_and_its_edge(last_change_us, result):
+    """The bench's MT rest watch stays 1.0 s (plan 4.5 A1c decision 9) with 0.5 s still at its end: in the 1.0 s of
+    100 Hz pairs after DISARMED, a last count change at 0.50 s is at rest, at 0.51 s not. (The realtime model test waits
+    longer for its model's tail -- the bench's window is this one.)"""
+    assert bs.REST_OBSERVE_MT_S == 1.0 and bs.REST_SETTLE_US == 500_000
+    pairs = [pair(10_000 * k, 400 if 10_000 * k < last_change_us else 401) for k in range(101)]
+    out = bs.rest_position(pairs, source=2)
+    assert out["result"] == result, out
+    if result == "unconfirmed":
+        assert out["why"] == "not_settled", out
+
 def hold_pair(t_us, cum, *, age=0, drive=BenchDriveState.DRIVING, run=9, count_state=int(BenchCountState.VALID)):
     b = SimpleNamespace(run_id=run, mode=2, drive_state=drive, target=1000, cumulative=cum, raw_angle=age,
                         result_run_id=run, count_state=count_state)
