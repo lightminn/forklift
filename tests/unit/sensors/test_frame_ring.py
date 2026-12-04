@@ -527,6 +527,25 @@ def test_only_a_query_reads_the_clock_a_push_and_a_loss_do_not_read_it_again():
     assert r.final == "lost:owner_closed"
 
 
+def test_a_loss_without_a_time_is_final_and_a_final_ring_never_reads_the_clock():
+    """Round 6: a loss whose time could not be read still ends the ring; queries of an ended ring answer without
+    the clock."""
+    calls = []
+    r = ring(clock=lambda: calls.append(1) or 1000 * MS)
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    token = r.window(0, 10**13, 1, 0).token
+    r.lost("device_removed", None)
+    assert r.final == "lost:device_removed"
+
+    def boom():
+        raise RuntimeError("clock")
+
+    r._clock = boom
+    assert r.window(0, 10**13, 1, 0) is None
+    assert r.still_valid(token, 0) is False
+    assert r.commit_if_valid(token, 0, lambda: None) is False
+
+
 def test_a_late_copy_takes_no_queue_place():
     """P3: decided at the push, before it could push a waiting frame out (queue_max 1)."""
     r = ring(queue_max=1)

@@ -156,8 +156,8 @@ class FrameRing:
         """The device gone: queued and judged under the ring's lock before it returns -- so a commit either was
         decided before the loss (the notice waits for it) or sees it (Codex 5b-1 round 1 P2-2). Never called from a
         frame callback (the devices-changed notice and the owner's close call it)."""
-        with self._qlock:
-            self._queue.append(("l", str(why), int(at_ns)))
+        with self._qlock:  # ``at_ns`` None: the time could not be read -- still final (Codex 5b-1 round 6 P2)
+            self._queue.append(("l", str(why), None if at_ns is None else int(at_ns)))
         with self._lock:
             self._drain()
 
@@ -196,8 +196,9 @@ class FrameRing:
             self._boundary("overflow", self._last_t1 or 0, final=True)
         for e in items:
             if e[0] == "l":
-                self._gap_before(e[2])
-                self._boundary(f"lost:{e[1]}", e[2], final=True)
+                if e[2] is not None:
+                    self._gap_before(e[2])
+                self._boundary(f"lost:{e[1]}", e[2] if e[2] is not None else (self._last_t1 or 0), final=True)
                 continue
             try:
                 self._frame(*e[1:])
@@ -283,6 +284,8 @@ class FrameRing:
         """Judge the queue and the gap at ``now_ns``. True while the gap from the last reception has passed and only a
         copy still in flight could show the stream unbroken: the cut waits for it, a commit does not
         (Codex 5b-1 round 3 P2-2)."""
+        if self.final is not None:  # an ended ring answers without the clock (round 6 P3)
+            return False
         entering, now_q = self._drain(read_clock=True)  # read in the same step as the queue (round 3 P2-1)
         # with a clock the gap is judged on the ring's own time when it is held, never on the caller's (round 4 P2-2,
         # round 5 P3: a caller's future time would expire copies still in flight)

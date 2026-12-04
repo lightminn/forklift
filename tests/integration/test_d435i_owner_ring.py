@@ -440,6 +440,45 @@ def test_closing_stops_the_streams_even_if_ending_the_ring_fails():
     assert ("stop",) in stereo.events and ("stop",) in rgb.events and not _busy()
 
 
+def test_a_close_or_a_loss_ends_the_ring_even_when_the_clock_fails():
+    """Codex 5b-1 round 6 P2: the loss time is optional; the token dies either way."""
+    for how in ("close", "lost"):
+        rs, stereo, motion, rgb = rig()
+        clock = Clock()
+        o = make_owner(rs, clock)
+        o.start()
+        token = o.ring.token
+        ring = o.ring
+
+        def boom():
+            raise RuntimeError("clock")
+
+        o._now = boom
+        if how == "close":
+            o.close()
+        else:
+            o._on_lost("device_removed")
+        o._now = clock
+        assert ring.final is not None and ring.commit_if_valid(token, clock.t, lambda: None) is False
+        if how == "lost":
+            o.close()
+
+
+def test_an_interrupt_while_ending_the_ring_still_stops_the_sensors():
+    """Codex 5b-1 round 6 P3."""
+    rs, stereo, motion, rgb = rig()
+    o = make_owner(rs, Clock())
+    o.start()
+
+    def interrupted(*a):
+        raise KeyboardInterrupt
+
+    o.ring.lost = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        o.close()
+    assert ("stop",) in stereo.events and not _busy()
+
+
 def test_manual_depth_exposure_is_in_the_fingerprint_but_not_in_the_six_depth_keys(tmp_path):
     """Codex 5b-1 round 3 P2-3: depth auto exposure off -- the exposure and gain read back are capture facts of the
     concurrent fingerprint; depth.yaml's settings_sha256 (its six-key contract) is unchanged."""

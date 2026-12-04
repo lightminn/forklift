@@ -132,7 +132,7 @@ class D435iOwner:
                 c.lost(reason)
         ring = self.ring
         if ring is not None:
-            ring.lost(reason, int(self._now()))
+            ring.lost(reason, self._loss_time())
 
     # --- life -----------------------------------------------------------------------------------------------------------
     def start(self) -> None:
@@ -216,7 +216,7 @@ class D435iOwner:
         # read after the ring is published: a callback entered before this cannot reach it (Codex 5b-1 round 2 P3)
         self.ring_start_ns = int(self._now())
         if self._lost is not None:
-            self.ring.lost(self._lost, int(self._now()))
+            self.ring.lost(self._lost, self._loss_time())
 
     def close(self) -> None:
         """Stop and close both streams; a failure is raised and the lock stays (something may still stream).
@@ -228,19 +228,28 @@ class D435iOwner:
             self._active.clear()
         ring = self.ring
         ring_error = None
-        if ring is not None:
-            try:
-                ring.lost("owner_closed", int(self._now()))
-            except Exception as e:  # noqa: BLE001 -- the sensors are stopped all the same (Codex 5b-1 round 5 P2)
-                ring_error = e
         try:
-            self.src.stop()
-        except Exception as e:
-            if ring_error is not None:
-                add_note(e, f"ring_end_failed: {ring_error}")
-            raise
+            if ring is not None:
+                try:
+                    ring.lost("owner_closed", self._loss_time())
+                except Exception as e:  # noqa: BLE001 -- the sensors are stopped all the same (round 5 P2)
+                    ring_error = e
+        finally:  # an interrupt while ending the ring still stops the sensors (round 6 P3)
+            try:
+                self.src.stop()
+            except Exception as e:
+                if ring_error is not None:
+                    add_note(e, f"ring_end_failed: {ring_error}")
+                raise
         if ring_error is not None:
             raise ring_error
+
+    def _loss_time(self):
+        """The loss's time, or None if the clock fails: the ring ends either way (Codex 5b-1 round 6 P2)."""
+        try:
+            return int(self._now())
+        except Exception:  # noqa: BLE001
+            return None
 
     def stationary_samples(self, stream: str, n: int, *, timeout_s: float):
         """The first ``n`` samples from now of ``stream``: accel as an (n, 3) array in m/s^2, depth as a list of Z16
