@@ -106,8 +106,8 @@ DYNAMIC_SITES = {
     ("sim/isaac/run_transport.py", "str(table_problem_)"): SESSION,  # the setup's age table check
     ("sim/isaac/run_transport.py", "'near_field_contract:' + '; '.join(problems_)"): SESSION,
     ("sim/isaac/run_transport.py", "verdict_.reason or ''"): SESSION,  # the batch run's delivery check
-    # lift-height plan 7: a raised job's contact record at its end ("surface:support_contact",
-    # "surface:contacts_unreadable")
+    # lift-height plan 7: a raised job's contact record at its end ("support_contact", "contacts_unreadable" -- the result
+    # prefixes recovery_required:)
     ("sim/isaac/run_transport.py", "contacts_why_ or ''"): MISSION,
     # lift-height plan 7: a raised job refused before Isaac ("surface_unsupported:*", "surface_too_high", ...)
     ("sim/isaac/run_transport.py", "str(refused_)"): MISSION,

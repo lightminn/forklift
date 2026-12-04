@@ -427,14 +427,16 @@ agy(Gemini 4 Neon High)가 한도 소진(429)으로 실패해 `agents/agy.md` �
 
 러너는 주입이 켜져야 하는 조건을 Isaac 전에 거부한다: 형식 2 경계 기록이 없으면(파서), 높은 작업이 아니면, 기울기 종류인데 `--use-perception` 이 아니면(계획 동결 뒤). 각 주입은 기록 포트 **밖**에서 값을 바꾸거나 러너가 스스로 끝내므로 재생이 기록의 인자로 같은 분기를 탄다.
 
-| 종류 | 바꾸는 곳 | 기대 종료 |
-|---|---|---|
-| `pick_obstacle` | 집기 겹침 질의의 적중에 정적 장애물(`/World/RaisedInject/Obstacle`, 면 + 0.2 m) 추가 | `surface_unsupported:footprint_obstructed` |
-| `drop_obstacle` | 놓기 겹침 질의에 같은 장애물 | `surface:drop_obstructed` |
-| `far_tilt` | 첫 원거리 캡처의 기울기 창을 초과로(측정값은 그대로) | `surface:support_unverified` |
-| `near_tilt` | 첫 근접 캡처의 창을 초과로 | `surface:support_unverified` |
-| `loaded_core` | 들기 단계에서만 팔레트 높이를 집기 면으로 읽음 | 코어의 `recovery_required:pallet_not_lifted`(적재 상태 유지 명령) |
-| `loaded_runner` | 첫 운반 틱에 러너가 끝냄 | 러너 종료 경계 `recovery_required:raised_inject:loaded_runner`(적재 유지 명령) |
-| `contacts_unreadable` | 첫 운반 물리 스텝의 접촉 보고를 판독 불가로(스텝 안 — 스텝 감시 키 `support_contacts`·`raised_inject` 로 재생에 전달) | 하역 판정 `surface:contacts_unreadable` |
+| 종류 | 바꾸는 곳 | 경계 기록 종료(`ending.message`, 재생이 비교) | `result.json` `failure_reason` | 함께 볼 것 |
+|---|---|---|---|---|
+| `pick_obstacle` | 집기 겹침 질의의 적중에 정적 장애물(`/World/RaisedInject/Obstacle`, 면 + 0.2 m) 추가 | `surface_unsupported:footprint_obstructed` | 같음 | 첫 기록 틱 −1 에서 코어 생성 전 종료: `raised_end`·주행 명령 없음 |
+| `drop_obstacle` | 놓기 겹침 질의에 같은 장애물 | `surface:drop_obstructed` | 같음 | 하역 뒤 판정, 겹침 기록 `support_overlap.drop` |
+| `far_tilt` | 첫 원거리 캡처의 기울기 창을 초과로(측정값은 그대로) | `surface:support_unverified` | 같음 | `support_evidence.stops[0].why == "tilt"`, 표적 채택 전 |
+| `near_tilt` | 첫 근접 캡처의 창을 초과로 | `surface:support_unverified` | 같음 | 근접 검출 전 종료 |
+| `loaded_core` | 들기 단계에서만 팔레트 높이를 집기 면으로 읽음 | `recovery_required:pallet_not_lifted` | 같음 | `raised_end`: `load == "loaded"`, `applied.wheels_zero`, `applied.lift_hold_m` = 유지 명령 |
+| `loaded_runner` | 첫 운반 틱에 러너가 끝냄 | `raised_inject:loaded_runner` | `recovery_required:raised_inject:loaded_runner` | `raised_end`: `boundary == "runner"`, `load == "loaded"`, 바퀴 0·유지 명령 |
+| `contacts_unreadable` | 첫 운반 물리 스텝의 접촉 보고를 판독 불가로(스텝 안 — 스텝 감시 키 `support_contacts`·`raised_inject` 로 재생에 전달) | `contacts_unreadable` | `recovery_required:contacts_unreadable` | 하역 뒤 판정: `support_contacts.unreadable_steps == 1`, `raised_end.load == "empty"` |
+
+모든 주입 실행에서 `raised_inject.fired == [<종류>]` 를 확인하고(걸리지 않은 주입은 무효), 재생은 종료와 `final_state` 가 기록과 같아야 한다. `main()` 은 `surface…`·`recovery_required:` 로 시작하지 않는 높은 작업의 사유에 `recovery_required:` 를 붙이므로 두 기록의 기대값이 다를 수 있다(Codex 4 차 P2).
 
 3 차 Codex 지적과 처리: P2-1 위 source 확인. P2-2 래퍼에 번들 사전 검사가 찾는 `DRY_RUN`·`RUNNER_ARGS` 주석. P2-3 실패 사유 등록(`raised_inject:` 접두어, 겹침·무대 거부와 주입 거부의 동적 사유, `test_failures` KNOWN). P2-4 계획 ⑥ 의 접촉 판독 실패 형식 2 재생이 빠짐 → `contacts_unreadable` 추가(Isaac 13 회), `raised_end.inject` 를 `drive()` 의 종료 경계에서 붙여 경계 종료 상태에 들어가게. 재생 판정은 종료 사유와 함께 `raised_end`(적재 `loaded`·바퀴 0·유지 명령), `support_contacts` 를 본다. 집기 막힘은 첫 틱 −1 에서 코어 생성 전에 끝나므로 `raised_end`·주행 명령이 없는 것을 본다.
