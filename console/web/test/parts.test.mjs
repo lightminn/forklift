@@ -112,6 +112,11 @@ test("the duty in force is the host's: half the effective cap while latched, the
   // Codex impl review round 25 P2-1: taken at a turn, it is the outer wheel's
   const turn = capView(parts(), true, { latched: {}, duty_now: 0.12, duty_turning: true });
   assert.equal(turn.text, "개루프(DEGRADE) · duty 상한 0.30 (선회 바깥 바퀴 실효 0.12)");
+  // round 26 P2-2: a stop above the cap holds the output at 0, latched or not -- never "the keys drive"
+  const held = capView(parts(), false, { latched: { "1": "blocked" }, duty_now: 0, stopped: "state_delay_over_budget" });
+  assert.equal(held.text, "개루프(DEGRADE) · duty 상한 0.30 → 지금 0 (상위 정지: 상태 지연 초과)");
+  const held2 = capView(parts(), false, { latched: {}, duty_now: 0, stopped: "synthetic_scan" });
+  assert.equal(held2.text, "개루프(DEGRADE) · duty 상한 0.30 → 지금 0 (상위 정지: 모형 스캔)");
 });
 
 test("an off for the next arming reads as such, and so does an on", () => {

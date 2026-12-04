@@ -493,6 +493,41 @@ def test_the_duty_now_shown_follows_the_turn():
     assert r.bridge.permit_view()["duty_turning"] is True
 
 
+def test_the_duty_now_shown_in_a_reverse_turn_is_the_reverse_caps():
+    """Codex impl review round 26 P2-1: with the teleop command cap lower backwards than forwards, the 'now' duty of
+    a reverse turn under the halved cap is the reverse cap's outer wheel, not the forward one's."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.90))
+    lim = r.bridge.arbiter.config.teleop_limits
+    rev = 0.5 * float(lim.direct_forward_mps)
+    r.bridge._teleop_cap_mps = lambda d: float(lim.direct_forward_mps) if d > 0 else rev  # noqa: SLF001
+    turn = {"speed_ratio": -1.0, "curvature_ratio": 1.0, "extra": {"drive_input_released": False}}
+    r.run(20, teleop=turn)
+    floor.reason = "scan_stale"
+    n = len(r.sent)
+    r.run(80, teleop=turn)
+    top = KFF * top_wheel(r, n)
+    v = r.bridge.permit_view()
+    assert v["latched"] and top > 0 and v["duty_now"] == pytest.approx(top, rel=1e-3), (top, v)
+
+
+def test_a_stop_above_the_cap_shows_no_duty_while_latched():
+    """Codex impl review round 26 P2-2: a stop above the cap (the STATE delay over budget) zeroes the output while the
+    latch is kept -- the view says the output is held at 0 and why, so the console does not say the keys drive."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.30))
+    r.run(20, teleop=held(False))
+    floor.reason = "scan_stale"
+    r.run(20, teleop=held(False))
+    assert r.bridge.permit_view()["latched"] and r.bridge.permit_view()["stopped"] is None
+    floor.reason, floor.limit = "state_delay_over_budget", 0.0
+    n = len(r.sent)
+    r.run(20, teleop=held(False))
+    v = r.bridge.permit_view()
+    assert v["latched"] and v["stopped"] == "state_delay_over_budget" and v["duty_now"] == 0.0, v
+    assert top_wheel(r, n + 5) == 0.0
+
+
 def test_the_duty_now_says_whether_it_is_taken_at_a_turn():
     """Codex impl review round 25 P2-1: unlatched, after a turn the 'now' duty is the outer wheel's -- the view says
     it is a turn's so the console does not call it the straight-ahead cap; before any turn it is straight."""

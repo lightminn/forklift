@@ -47,6 +47,7 @@ UNMEASURED = "unmeasured"
 UNJUDGEABLE = ("no_scan", "scan_unconfigured", "no_scan_yet", "scan_stale", "no_snapshot", "scan_period")
 UNJUDGEABLE_PREFIX = ("odometry_invalid", "sensor_silent:")
 LATCH_CAP_FACTOR = 0.5  # plan 2.8: after a layer zero turns unjudgeable under the same input, half the cap
+STOPS_ABOVE_CAP = ("synthetic_scan", "state_delay_over_budget")  # permits above the DEGRADE cap in priority
 
 
 def unjudgeable(reason: str) -> bool:
@@ -693,6 +694,7 @@ class TeleopBridge:
         # latch in one cycle)
         self._first_duty: dict[int, dict] = {}
         self._out_kappa = 0.0  # the curvature of the last nonzero DRIVE (the shown permit's cap)
+        self._out_dir = 1  # its direction (forward before any; the console's cap, Codex impl review round 26 P2-1)
         self._held_zeros: deque = deque(maxlen=8)  # the zero frames held cycles queued (kept by later cuts)
         # the arbiter's (control_gen, arm_gen, armed) the last DRIVE was made under: a DEGRADE cycle that finds them
         # changed cuts what is still on its way (Codex impl review round 12 P1-1)
@@ -844,7 +846,7 @@ class TeleopBridge:
         if released:
             self._latch.clear()
             self._obstacle_zero.clear()
-        if why in ("synthetic_scan", "state_delay_over_budget"):
+        if why in STOPS_ABOVE_CAP:
             self._permit_last = why
             return lim, why  # above the cap in priority; an obstacle remembered stays remembered
         if unjudgeable(why):
@@ -877,8 +879,14 @@ class TeleopBridge:
     def permit_view(self) -> dict:
         return {"reason": self._permit_last, "latched": {str(d): r for d, r in self._latch.items()},
                 "cap_mps": None if not self.degrade else self._cap_axle_mps(),
-                "duty_now": None if not self.degrade else self._duty_now(),
-                "duty_turning": None if not self.degrade else self._duty_at_turn()}
+                "duty_now": None if not self.degrade else (0.0 if self._stopped_above() else self._duty_now()),
+                "duty_turning": None if not self.degrade else self._duty_at_turn(),
+                "stopped": None if not self.degrade else self._stopped_above()}
+
+    def _stopped_above(self) -> str | None:
+        """A stop above the cap in priority (plan 2.6) holding the output at 0 while any latch is kept: its reason
+        (the console then shows no duty in force; Codex impl review round 26 P2-2)."""
+        return self._permit_last if self._permit_last in STOPS_ABOVE_CAP else None
 
     def _cut_pending(self, now_ns: int, why: str) -> None:
         """The DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the adapter is
@@ -931,10 +939,10 @@ class TeleopBridge:
 
     def _turn_duty(self) -> float | None:
         """The fastest wheel's duty at the turn last driven under the effective cap; None straight or before any."""
-        k = self._out_kappa
+        k, d = self._out_kappa, self._out_dir
         if k:
-            v = self._cap_axle_mps(1, k)
-            ref = self.kin.command(v, k)
+            v = self._cap_axle_mps(d, k)
+            ref = self.kin.command(d * v, k)
             if not isinstance(ref, DriveRefusal) and v > 0:
                 return self.kff * max(abs(float(w)) for w in ref.wheel_rates_rad_s)
         return None
@@ -950,7 +958,7 @@ class TeleopBridge:
         turn = self._turn_duty()
         if turn is not None:
             return turn
-        ref = self.kin.command(self._teleop_cap_mps(1), 0.0)
+        ref = self.kin.command(self._out_dir * self._teleop_cap_mps(self._out_dir), 0.0)
         teleop = math.inf if isinstance(ref, DriveRefusal) else \
             self.kff * max(abs(float(w)) for w in ref.wheel_rates_rad_s)
         return min(self.duty_cap, teleop) * self._cap_factor()
@@ -1464,6 +1472,7 @@ class TeleopBridge:
             self._made_nonzero.append((self.host.last_queued, max(abs(float(w)) for w in drive.wheel_rates_rad_s)))
         if speed != 0.0:
             self._out_kappa = self.kin.held_curvature(q_cmd) or 0.0  # the console's cap at the turn driven
+            self._out_dir = 1 if speed > 0 else -1
         wait = self._first_duty.get(1 if speed > 0 else -1) if speed != 0.0 else None
         if wait is not None and wait["seq"] is None:
             # the first nonzero DRIVE in the latch's direction made after it (round 4 P1-2: made, not written -- the

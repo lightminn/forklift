@@ -3,6 +3,8 @@
 
 const LIDAR_WHY = { not_given: "스캔 소켓 없음", mount_unmeasured: "장착 미측정", socket_bind_failed: "소켓 바인딩 실패" };
 const UNCONFIRMED = { still_under_duty: "구동 중 정지", other_moved: "좌우 불일치", both_still: "둘 다" };
+// a stop above the cap holds the output at 0 whatever the latch (Codex impl review round 26 P2-2)
+const STOPPED = { state_delay_over_budget: "상태 지연 초과", synthetic_scan: "모형 스캔" };
 const OFFABLE = ["steering", "lift", "mt_left", "mt_right"];
 
 // ``sign``: the wheel's duty_sign in force (parts.mt.duty_sign); the evidence names the one it was seen under
@@ -80,8 +82,9 @@ export function capView(parts, released, permit = null) {
   const cap = Number(parts.duty_cap);
   const latched = permit && permit.latched && Object.keys(permit.latched).length > 0;
   const now = Number.isFinite(permit?.duty_now) ? permit.duty_now : cap * (latched ? 0.5 : 1);
+  const stopped = permit?.stopped ? (STOPPED[permit.stopped] ?? permit.stopped) : null;
   const text = `개루프(DEGRADE) · duty 상한 ${cap.toFixed(2)}`
-    + (latched ? ` → 지금 ${now.toFixed(2)} (장애물 정지 해제 · 현재 키 입력으로 주행 가능)`
+    + (stopped ? ` → 지금 0 (상위 정지: ${stopped})` : latched ? ` → 지금 ${now.toFixed(2)} (장애물 정지 해제 · 현재 키 입력으로 주행 가능)`
       : now < cap - 1e-9 ? ` (${permit?.duty_turning === true ? "선회 바깥 바퀴" : "직진"} 실효 ${now.toFixed(2)})` : "");
   const input = `전후 입력: ${released === true ? "놓음" : released === false ? "누름" : "알 수 없음"}`;
   return { text, input, value: cap };

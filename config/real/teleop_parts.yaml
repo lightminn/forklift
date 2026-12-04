@@ -10,10 +10,10 @@ mt_installed:
   right: true
 
 wheel_direction_evidence:
-  # Where a positive duty was seen driving the truck forward, per wheel (record and date); null = not yet recorded
-  # (the console shows "실차 방향 미기록"). Fill from the first forward/back record; a wheel seen turning the other
-  # way gets observed: reversed and duty_sign: the vehicle.yaml sign it was seen under (the console shows
-  # "실차 방향 반대 관측 · 부호 미반영" until the sign in force differs from it, then "부호 반영"). duty_sign is
-  # optional for a same-way record; given, a later sign change warns "관측 뒤 부호 바뀜 · 방향 재확인 필요".
-  left: {record: docs/validation/2026-11-26-bench-l-real-motor.md, date: 2026-11-26}
+  # Where a positive duty was seen driving the truck forward, per wheel: record, date and duty_sign (the
+  # vehicle.yaml sign the wheel was driven under then); null = not yet recorded (the console shows "실차 방향 미기록").
+  # Fill from the first forward/back record; a wheel seen turning the other way also gets observed: reversed (the
+  # console shows "실차 방향 반대 관측 · 부호 미반영" until the sign in force differs from duty_sign, then "부호 반영").
+  # A same-way record whose sign has changed since warns "관측 뒤 부호 바뀜 · 방향 재확인 필요".
+  left: {record: docs/validation/2026-11-26-bench-l-real-motor.md, date: 2026-11-26, duty_sign: 1}
   right: null

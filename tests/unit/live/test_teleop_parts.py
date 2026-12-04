@@ -231,7 +231,7 @@ def write(tmp_path, body):
 GOOD = """schema: teleop_parts/1
 mt_installed: {left: true, right: false}
 wheel_direction_evidence:
-  left: {record: docs/x.md, date: 2026-11-26}
+  left: {record: docs/x.md, date: 2026-11-26, duty_sign: 1}
   right: null
 """
 
@@ -240,7 +240,7 @@ def test_the_parts_file_gives_mt_installed_evidence_and_its_hash(tmp_path):
     parts = load_parts(write(tmp_path, GOOD), duty_sign=(1, -1))
     assert parts.config.mt_installed == (True, False) and parts.config.duty_sign == (1, -1)
     assert parts.direction_evidence == ({"record": "docs/x.md", "date": "2026-11-26", "observed": "same",
-                                         "duty_sign": None}, None)
+                                         "duty_sign": 1}, None)
     assert len(parts.sha256) == 64
 
 
@@ -249,7 +249,10 @@ def test_the_parts_file_gives_mt_installed_evidence_and_its_hash(tmp_path):
     GOOD.replace("right: false", "right: 0"),
     GOOD.replace("mt_installed: {left: true, right: false}", "mt_installed: {left: true}"),
     GOOD + "extra: 1\n",
-    GOOD.replace("{record: docs/x.md, date: 2026-11-26}", "{record: docs/x.md}"),
+    GOOD.replace("{record: docs/x.md, date: 2026-11-26, duty_sign: 1}", "{record: docs/x.md, duty_sign: 1}"),
+    # Codex impl review round 26 P2-3: every record names the sign it was seen under
+    GOOD.replace("{record: docs/x.md, date: 2026-11-26, duty_sign: 1}", "{record: docs/x.md, date: 2026-11-26}"),
+    GOOD.replace("duty_sign: 1}", "duty_sign: true}"),
 ])
 def test_a_malformed_parts_file_is_refused(tmp_path, body):
     with pytest.raises(ValueError):
@@ -265,7 +268,7 @@ def test_a_wheel_seen_turning_the_other_way_is_recorded_as_reversed(tmp_path):
     assert parts.direction_evidence[1] == {"record": "docs/y.md", "date": "2026-12-05", "observed": "reversed",
                                            "duty_sign": 1}
     assert parts.direction_evidence[0] == {"record": "docs/x.md", "date": "2026-11-26", "observed": "same",
-                                           "duty_sign": None}
+                                           "duty_sign": 1}
     with pytest.raises(ValueError):
         load_parts(write(tmp_path, body.replace("observed: reversed", "observed: backwards")), duty_sign=(1, 1))
 
@@ -274,6 +277,7 @@ def test_a_wheel_seen_turning_the_other_way_is_recorded_as_reversed(tmp_path):
     "{record: docs/y.md, date: 2026-12-05, observed: reversed}",  # reversed without the sign it was seen under
     "{record: docs/y.md, date: 2026-12-05, observed: reversed, duty_sign: 2}",
     "{record: docs/y.md, date: 2026-12-05, duty_sign: 0}",
+    "{record: docs/y.md, date: 2026-12-05}",
 ])
 def test_a_reversed_wheel_names_the_sign_it_was_seen_under(tmp_path, right):
     """Codex impl review round 25 P2-2: the console tells 'not applied' from 'applied' by the duty_sign the wheel was
@@ -287,6 +291,7 @@ def test_the_committed_parts_file_loads_and_records_only_l_direction():
     assert parts.config.mt_installed == (True, True)
     assert parts.direction_evidence[0] is not None and parts.direction_evidence[1] is None
     assert (REPO / parts.direction_evidence[0]["record"]).is_file()
+    assert parts.direction_evidence[0]["duty_sign"] == 1  # the board's +1 on 2026-11-26 (plan 2.8)
 
 
 def test_a_repeated_or_older_state_is_ignored():
