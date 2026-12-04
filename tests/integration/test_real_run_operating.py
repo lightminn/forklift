@@ -150,7 +150,8 @@ class Site:
         row = {"name": "e2e", "site": "e2e hall", "site_record_sha256": _sha(self.site_record),
                "survey_report": {"path": "site_bundle/site_survey_report.json", "sha256": _sha(rpath)},
                "encoder_model": REAL_ENCODER_MODEL, "folder": folder.name, "map_id": self.map_id,
-               "start_pose": start_base, "start_relocalizable": False, "start_reloc_evidence": None}
+               "start_pose": start_base, "start_relocalizable": False, "start_reloc_evidence": None,
+               "s10a_sha256": _sha(cfg / "s10a.yaml")}  # C6: the S10-A the row was registered with (plan 2.7-2)
         self.registry = root / "registry.yaml"
         self.registry.write_text(yaml.safe_dump({"bundles": [row]}))
         self.bundle_root = bundles
