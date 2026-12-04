@@ -15,6 +15,8 @@ PREFIXES = {
     "Measured pallet footprint overlap": SCENE, "Measured pallet solid overlap": SCENE,
     "Pallet dropped during transport": SCENE, "Pallet slipped off forks": SCENE,
     "Pallet displaced before pickup": SCENE, "Forbidden fork/pallet contact": SCENE,
+    "Truck body over support": SCENE,  # lift-height plan 4.1: the truck's body over a raised job's support
+    "support_sweep_close": MISSION,  # lift-height plan 2.3-2.4: a standing lift's blades near a support (ends raised)
     # contracts, configuration, localisation, sensors, the body: the session ends
     "near_field_contract": SESSION, "near_field_without_capture": SESSION, "near_field_without_hold": SESSION,
     "near_field_frame_released": SESSION, "pocket_check_without_capture": SESSION,
@@ -102,6 +104,11 @@ DYNAMIC_SITES = {
     ("sim/isaac/run_transport.py", "str(table_problem_)"): SESSION,  # the setup's age table check
     ("sim/isaac/run_transport.py", "'near_field_contract:' + '; '.join(problems_)"): SESSION,
     ("sim/isaac/run_transport.py", "verdict_.reason or ''"): SESSION,  # the batch run's delivery check
+    # lift-height plan 7: a raised job's contact record at its end ("surface:support_contact",
+    # "surface:contacts_unreadable")
+    ("sim/isaac/run_transport.py", "contacts_why_ or ''"): MISSION,
+    # lift-height plan 7: a raised job refused before Isaac ("surface_unsupported:*", "surface_too_high", ...)
+    ("sim/isaac/run_transport.py", "str(refused_)"): MISSION,
     ("sim/isaac/run_transport.py", "f"): SESSION,  # f-strings with no fixed head (setup messages)
     ("sim/isaac/run_transport.py", "slam_reason_"): SESSION,  # an L4 reason (slam_map_*, slam_not_localized) or the link's
     ("sim/isaac/run_transport.py", "reason_"): SCENE,  # scene_require's own raise: the truth checks' reasons

@@ -387,3 +387,78 @@ def test_a_depth_only_source_stopped_cleanly_reports_a_removal_to_no_one():
 
     rs.context.cb(Info())
     assert lost == []
+
+
+# --- the per-serial device lock (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.1) ---------------------------------
+def _busy(serial="SN1") -> bool:
+    from forklift_core.sensors.device_lock import CameraBusy, DeviceLock
+
+    try:
+        DeviceLock(serial).acquire().release()
+    except CameraBusy:
+        return True
+    return False
+
+
+def test_the_lock_is_taken_before_any_option_and_released_by_a_clean_stop():
+    src, stereo, _ = make()
+    seen = []
+    orig = stereo.set_option
+    stereo.set_option = lambda opt, v: (seen.append(_busy()), orig(opt, v))
+    src.start(on_depth=lambda *a: None)
+    assert seen and all(seen)  # every option written under the lock
+    src.stop()
+    assert not _busy()
+
+
+def test_a_second_source_on_the_same_serial_is_busy_before_it_writes_anything():
+    from forklift_core.sensors.device_lock import CameraBusy
+
+    first, _, _ = make()
+    first.start(on_depth=lambda *a: None)
+    second, stereo2, _ = make()
+    with pytest.raises(CameraBusy):
+        second.start(on_depth=lambda *a: None)
+    assert stereo2.opts == {} and stereo2.events == []
+    first.stop()
+
+
+def test_a_failed_start_releases_the_lock_once_everything_is_closed():
+    src, _, _ = make(Stereo([Profile("stream.depth", w=848)]))
+    with pytest.raises(RuntimeError, match="no Z16"):
+        src.start(on_depth=lambda *a: None)
+    assert not _busy()
+
+
+def test_a_stop_that_fails_keeps_the_lock():
+    src, stereo, _ = make()
+    src.start(on_depth=lambda *a: None)
+
+    def boom():
+        raise RuntimeError("usb gone")
+
+    stereo.stop = boom
+    with pytest.raises(RuntimeError, match="usb gone"):
+        src.stop()
+    assert _busy()  # a stream that may still run keeps the device locked until the process ends
+
+
+def test_the_motion_module_alone_takes_and_releases_the_lock():
+    import imu_record
+
+    class MotionOnly(Motion):
+        def open(self, profiles):
+            self.events.append(("open", len(profiles)))
+
+    motion = MotionOnly([Profile("stream.gyro", "format.motion_xyz32f", fps=200),
+                         Profile("stream.accel", "format.motion_xyz32f", fps=200)])
+    rs = fake_rs(Stereo([]), motion)
+    src = imu_record.RealSenseSource(gyro_hz=200, accel_hz=200, global_time=False, rs=rs)
+    seen = []
+    orig = motion.set_option
+    motion.set_option = lambda opt, v: (seen.append(_busy()), orig(opt, v))
+    src.start(lambda *a: None)
+    assert seen and all(seen)
+    assert _busy()
+    src.stop()
+    assert not _busy()
