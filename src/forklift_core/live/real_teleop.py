@@ -723,6 +723,9 @@ class TeleopBridge:
         # the seq of the last nonzero DRIVE the gate let through: the board may have applied it, so a STATE naming an
         # earlier receipt says nothing of the board's direction (Codex impl review round 33 P1-2)
         self._zero_after_seq: int | None = None
+        # per nonzero DRIVE let through, the board's (direction, zero) before it first passed: asked again while it
+        # is written, its reversal is judged on those, not on the direction it set itself (lead 2026-12-05)
+        self._pass_base: dict = {}
         self._speed_valid = False  # the last cycle's speed reading was valid (measured)
         if self.degrade:
             host.drive_gate = self._drive_gate
@@ -1075,19 +1078,26 @@ class TeleopBridge:
             return "curvature"
         if top > self._wheel_cap(d, kappa) + 1e-9:
             return "duty_cap"
-        if self._board_reverse_wait(d):
+        seq = int(o.seq) & 0xFFFF
+        base = self._pass_base.get(seq)
+        if self._board_reverse_wait(d, base):
             return "reverse_hold"
+        if base is None:
+            self._pass_base[seq] = (self._board_dir, self._board_zero_us)
+            while len(self._pass_base) > 16:
+                del self._pass_base[next(iter(self._pass_base))]
         # let through: from now the board may drive this way, and no earlier STATE says otherwise (round 33 P1-2)
-        self._board_dir, self._board_zero_us, self._zero_after_seq = d, None, int(o.seq) & 0xFFFF
+        self._board_dir, self._board_zero_us, self._zero_after_seq = d, None, seq
         return None
 
-    def _board_reverse_wait(self, d: int) -> bool:
+    def _board_reverse_wait(self, d: int, base: tuple | None = None) -> bool:
         """A DRIVE in direction ``d`` would reverse the board before it has reported no duty for REVERSE_HOLD_S of
         its own time -- unless the last cycle's speed was measured and valid (Codex impl review rounds 31-32: a late
         zero, an invalid reading over sound MTs)."""
-        if not self._board_dir or d == self._board_dir or (self._speed_valid and self.mt.measured()):
+        board_dir, z = base if base is not None else (self._board_dir, self._board_zero_us)
+        if not board_dir or d == board_dir or (self._speed_valid and self.mt.measured()):
             return False
-        z, st = self._board_zero_us, self.host.state
+        st = self.host.state
         return z is None or st is None or st.boot_id != z[0] or st.mcu_time_us - z[1] < REVERSE_HOLD_S * 1e6
 
     def observe_state(self, state) -> dict:

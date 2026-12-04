@@ -1403,3 +1403,44 @@ def test_latches_of_both_directions_in_one_cycle_each_get_their_first_duty():
     assert latched == {1, -1}, evs
     first = [e for e in evs if e["kind"] == "lidar_unjudgeable_first_duty"]
     assert any(e["direction"] == -1 and max(e["duty"]) < 0 for e in first), evs
+
+
+def test_a_reversal_being_written_when_the_speed_turns_invalid_is_dropped():
+    """Lead 2026-12-05 after the narrow Codex check could not run: the first reverse DRIVE is handed out over a
+    measured stand (both MTs, valid speed: no board-side wait); while it is still being written the speed reading
+    turns invalid (STATEs 30 ms apart) -- asked again, it is judged against the board's direction before it passed,
+    so within REVERSE_HOLD_S of the board's zero it is dropped."""
+    from test_teleop_bridge_cycle import MS, encode
+    r = armed(drig(floor=Floor("ok", 1.0)))
+    r.run(30, teleop=FWD)
+    back = {"speed_ratio": -1.0, "curvature_ratio": 0.0}
+    half = None
+    zero_us = None  # the MCU time since which the board has reported no wheel duty
+    for _ in range(100):
+        r.cycle(teleop=back, transmit=False)
+        st = r.host.state
+        if any(st.duty_e4[:2]):
+            zero_us = None
+        elif zero_us is None:
+            zero_us = st.mcu_time_us
+        f = r.host.next_frame(r.now)
+        while f is not None:
+            if any(isinstance(m.message, Drive) and m.message.left_wheel_rad_s < 0 for m in r.dec.feed(f.data, r.now)):
+                half = f  # the first reversal: left half written
+                break
+            _deliver(r, f)
+            f = r.host.next_frame(r.now)
+        if half is not None:
+            break
+    assert half is not None, "no reversal was handed out"
+    assert zero_us is not None and r.host.state.mcu_time_us - zero_us < rt.REVERSE_HOLD_S * 1e6, zero_us
+    r.now += 30 * MS  # the next STATE 30 ms on: the speed reading is invalid
+    r.mcu.advance(30_000)
+    r.host.on_bytes(encode(r.mcu.state(), 1), r.now)
+    r.host.tick(r.now)
+    r._pump()  # noqa: SLF001
+    r.echo()
+    r.teleop(**back)
+    rec = r.bridge.cycle(r.now)
+    assert rec.get("speed") is None, rec.get("speed")
+    assert r.host.voided(half), "the reversal being written was kept after the speed turned invalid"
