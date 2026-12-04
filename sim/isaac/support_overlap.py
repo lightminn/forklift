@@ -25,16 +25,26 @@ def _rest_offset(prim) -> float:
 
 def _top_z(stage, prim, cache) -> float | None:
     """A plane's world z at its origin when its world normal is +z (Codex A2b-2 r1 P2-1: a tilted plane through z 0
-    is not the floor -- None, so it blocks); otherwise the world bound's top. An empty bound: None."""
-    from pxr import Gf, UsdGeom
+    is not the floor -- None, so it blocks); otherwise the world bound's top. An empty bound: None.
+
+    The normal is carried by the inverse of the linear part (Codex A2b-2 r2 P2: a sheared plane's axis direction is
+    not its normal). USD matrices act on row vectors, q = p L + t: the plane {p . n = 0} becomes {q . (L^-1 n) = 0}.
+    A singular transform cannot be judged: None."""
+    import numpy as np
+    from pxr import UsdGeom
 
     if prim.IsA(UsdGeom.Plane):
-        world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0)
+        world = np.array(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0), dtype=float)
         axis = UsdGeom.Plane(prim).GetAxisAttr().Get() or "Z"
-        normal = world.TransformDir(Gf.Vec3d(*(1.0 if a == axis else 0.0 for a in "XYZ"))).GetNormalized()
+        local = np.array([1.0 if a == axis else 0.0 for a in "XYZ"])
+        linear = world[:3, :3]
+        if abs(np.linalg.det(linear)) < 1e-12:
+            return None
+        normal = np.linalg.solve(linear, local)  # L^-1 n
+        normal = normal / np.linalg.norm(normal)
         if math.hypot(normal[0], normal[1]) > PLANE_UP_TOL or normal[2] <= 0.0:
             return None
-        return float(world.ExtractTranslation()[2])
+        return float(world[3, 2])
     box = cache.ComputeWorldBound(prim).ComputeAlignedRange()
     return None if box.IsEmpty() else float(box.GetMax()[2])
 

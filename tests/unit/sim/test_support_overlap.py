@@ -36,6 +36,18 @@ def test_a_plane_is_the_floor_only_when_its_world_normal_is_up(tilt_deg, top):
     assert got == top
 
 
+@pytest.mark.parametrize("shear, top", [(0.2, None), (0.0, 0.0)])
+def test_a_sheared_plane_is_judged_by_its_true_normal(shear, top):
+    """Codex A2b-2 r2 P2: z' = z + 0.2 x moves the axis +z onto +z still, but the surface z' = 0.2 x is tilted
+    (normal about (-0.196, 0, 0.981)); the inverse of the linear part carries the normal."""
+    stage = _stage()
+    plane = UsdGeom.Plane.Define(stage, "/World/Ground")
+    m = Gf.Matrix4d(1.0)
+    m.SetRow(0, Gf.Vec4d(1.0, 0.0, shear, 0.0))  # row vectors: x picks up shear in z
+    plane.AddTransformOp().Set(m)
+    assert SO._top_z(stage, plane.GetPrim(), _cache()) == top
+
+
 def test_a_plane_with_another_axis_turned_up_is_level():
     stage = _stage()
     plane = UsdGeom.Plane.Define(stage, "/World/Ground")
