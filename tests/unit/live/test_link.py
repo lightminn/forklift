@@ -197,7 +197,7 @@ def test_first_requests_are_handled_before_the_observe_and_the_feedback_is_read_
 
 def test_a_first_request_never_overtakes_an_earlier_request_of_its_connection():
     """Codex impl review round 3 P2-1: lease_release then duty_cap_set on one connection keep their order (the cap
-    set after the release is refused, not taken first); another connection's first request still goes first."""
+    set after the release is refused, not taken first)."""
     m, a, ch, link = rig()
     order = []
     handle = link._handle  # noqa: SLF001
@@ -212,4 +212,62 @@ def test_a_first_request_never_overtakes_an_earlier_request_of_its_connection():
     ch.message("A", "op", {"t": "parts_set", "request_id": "r2", "session_epoch": EPOCH})
     ch.message("B", "op2", {"t": "parts_set", "request_id": "r3", "session_epoch": EPOCH})
     link.begin(0.01, lambda: Feedback(0.01, 0.0), first=lambda msg: msg.get("t") == "parts_set")
-    assert order == [("B", "parts_set"), ("A", "lease_release"), ("A", "parts_set")]
+    # round 4 P1-1: A's parts_set, held behind, waits for the next cycle with everything after it -- B's too, whose
+    # later requests would otherwise be judged on a reading without A's change
+    assert order == [("A", "lease_release")]
+    order.clear()
+    link.begin(0.02, lambda: Feedback(0.02, 0.0), first=lambda msg: msg.get("t") == "parts_set")
+    assert order == [("A", "parts_set"), ("B", "parts_set")]
+
+
+def order_rig():
+    m, a, ch, link = rig()
+    order = []
+    observe, handle = a.observe, link._handle  # noqa: SLF001
+
+    def obs(now, fb):
+        order.append("observe")
+        return observe(now, fb)
+
+    def hdl(conn_id, client_id, msg, now, where):
+        order.append(msg["t"])
+        return handle(conn_id, client_id, msg, now, where)
+    a.observe, link._handle = obs, hdl  # noqa: SLF001
+    ch.connect("A", "op")
+
+    def feedback():
+        order.append("read")
+        return Feedback(0.01, 0.0)
+    return ch, link, order, feedback
+
+
+def test_a_first_request_held_back_waits_with_everything_after_it_for_the_next_cycle():
+    """Codex impl review round 4 P1-1: targets_request, parts_set, mode_request on one connection -- the parts_set
+    held behind the targets_request is not handled after the observe (the mode_request would be judged on the
+    reading from before it): it and every request after it wait for the next cycle, where it goes first."""
+    ch, link, order, feedback = order_rig()
+    for k, t in enumerate(("targets_request", "parts_set", "mode_request")):
+        ch.message("A", "op", {"t": t, "request_id": f"r{k}", "session_epoch": EPOCH})
+    first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
+    link.begin(0.01, feedback, first=first)
+    assert order == ["read", "observe", "targets_request"]
+    order.clear()
+    link.begin(0.02, feedback, first=first)
+    assert order == ["parts_set", "read", "observe", "mode_request"]
+
+
+def test_after_handle_first_a_picked_request_waits_for_the_next_cycle():
+    """Codex impl review round 4 P2-1: a parts request that arrives after the cycle's handle_first (during the
+    receive) is not handled in that cycle's begin -- the scan already took the cycle's STATEs on the parts before
+    it; it and the requests after it go to the next cycle's handle_first."""
+    ch, link, order, feedback = order_rig()
+    first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
+    link.handle_first(0.01, first)
+    for k, t in enumerate(("parts_set", "mode_request")):
+        ch.message("A", "op", {"t": t, "request_id": f"r{k}", "session_epoch": EPOCH})
+    link.begin(0.01, feedback, first=first)
+    assert order == ["read", "observe"]
+    order.clear()
+    link.handle_first(0.02, first)
+    link.begin(0.02, feedback, first=first)
+    assert order == ["parts_set", "read", "observe", "mode_request"]

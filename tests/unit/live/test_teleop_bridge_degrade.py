@@ -688,3 +688,54 @@ def test_the_first_duty_is_one_the_board_applied_after_the_latch_in_its_directio
     first = [e for e in evs if e["kind"] == "lidar_unjudgeable_first_duty"]
     assert any(e["kind"] == "lidar_unjudgeable" for e in evs)
     assert first and all(min(e["duty"]) > 0 for e in first), evs
+
+
+def test_drives_queued_before_the_latch_never_go_out_after_it():
+    """Codex impl review round 4 P1-2: a forward DRIVE made at the full cap is still queued (the writer behind) when
+    the obstacle zero and then the stale scan latch the cap; it is not written after the latch, and the first duty
+    recorded for the latch is one made under the halved cap."""
+    floor = DirFloor({1: (1.0, "ok"), -1: (1.0, "ok")})
+    r = armed(drig(floor=floor, duty_cap=0.10, cfg={"mt_installed": (False, False)}))
+    fwd = {"speed_ratio": 1.0, "curvature_ratio": 0.0, "extra": {"drive_input_released": False}}
+    r.run(40, teleop=fwd)
+    r.cycle(teleop=fwd, transmit=False)  # the full-cap DRIVE stays queued
+    floor.table[1] = (0.0, "blocked")
+    r.cycle(teleop=fwd, transmit=False)
+    floor.table[1] = (0.0, "scan_stale")
+    r.cycle(teleop=fwd, transmit=False)  # the latch forms here
+    assert any(e["kind"] == "lidar_unjudgeable" for e in r.recs[-1].get("permit_events", ())), r.recs[-1]
+    since = len(r.sent)
+    f = r.host.next_frame(r.now)  # the writer catches up one frame
+    if f is not None:
+        r.host.frame_written(f, r.now)
+        for m in r.dec.feed(f.data, r.now):
+            r.sent.append((r.now, m.message))
+            r.mcu.receive(m.message, f.seq)
+    r.run(20, teleop=fwd)
+    half = 0.10 * rt.LATCH_CAP_FACTOR
+    after = r.nonzero_sent(since)
+    assert after and all(KFF * max(abs(m.left_wheel_rad_s), abs(m.right_wheel_rad_s)) <= half + 1e-9
+                         for m in after), [(m.left_wheel_rad_s, m.right_wheel_rad_s) for m in after]
+    evs = [e for rec in r.recs for e in rec.get("permit_events", ())]
+    first = [e for e in evs if e["kind"] == "lidar_unjudgeable_first_duty"]
+    assert first and all(max(abs(d) for d in e["duty"]) <= half + 1e-3 for e in first), first
+
+
+def test_the_shown_permit_limit_follows_the_turn_and_stays_none_without_a_limit():
+    """Codex impl review round 4 P2-2: turning under a latched cap the outer wheel bounds the axle speed below the
+    straight-ahead cap -- the console's limit is that speed; a permit with no limit (a STOP) keeps none."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.05))
+    turn = {"speed_ratio": 1.0, "curvature_ratio": 1.0, "extra": {"drive_input_released": False}}
+    r.run(20, teleop=turn)
+    floor.reason = "scan_stale"
+    r.run(60, teleop=turn)
+    (m,) = r.nonzero_sent()[-1:]
+    kin = r.bridge.kin
+    kappa = kin.held_curvature((m.steering_rad,))
+    assert kappa and abs(kappa) > 0.1, m
+    shown = r.bridge.shown_permit({"limit_mps": 0.13207, "reason": "unjudgeable:scan_stale"})["limit_mps"]
+    top = max(abs(float(w)) for w in kin.command(shown, kappa).wheel_rates_rad_s)
+    assert KFF * top == pytest.approx(0.05 * rt.LATCH_CAP_FACTOR, rel=1e-6)
+    assert shown < r.bridge._cap_axle_mps(1)  # noqa: SLF001 -- below the straight-ahead cap
+    assert r.bridge.shown_permit({"limit_mps": None, "reason": "stop"}) == {"limit_mps": None, "reason": "stop"}

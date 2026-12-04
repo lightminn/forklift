@@ -646,7 +646,7 @@ def arm_failed_text(detail: dict, after: str = "request") -> str:
     answered ARMED and the first zero DRIVE was never confirmed."""
     why = str(detail.get("reason") or "")
     if after == "armed":
-        how = "시간 초과" if why == "arm_timeout" else f"보드 {why}"
+        how = {"arm_timeout": "시간 초과", "zero_expired": "송신 전 만료"}.get(why, f"보드 {why}")
         return f"무장 뒤 첫 정지 명령 확인 없음({how}) · 다시 무장하세요"
     if why == "arm_timeout":
         last = detail.get("last_reject")

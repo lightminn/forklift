@@ -296,6 +296,7 @@ def test_an_armed_board_that_never_confirms_the_zero_is_named_too():
     texts = [e["reason"] for e in c.events if e.get("kind") == "arm_failed"]
     assert len(texts) == 2 and all("정지 명령 확인 없음" in t for t in texts)
     assert "시간 초과" in texts[0] and "mode_stopping" in texts[1]
+    assert "송신 전 만료" in tb.arm_failed_text({"reason": "zero_expired", "zero_seen": False}, "armed")
     rows = [json.loads(x) for x in b.record.sink.getvalue().splitlines()]
     assert [(r["after"], r["reason"]) for r in rows if r.get("t") == "arm_failed"] == \
         [("armed", "arm_timeout"), ("armed", "mode_stopping")]

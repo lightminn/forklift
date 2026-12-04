@@ -188,6 +188,7 @@ class McuLinkHost:
         self.arming_zero_seq: int | None = None  # the seq of the last commissioning arming zero queued
         self.estop_waived = False
         self._outbox: deque[Outgoing] = deque()
+        self._later: list[HostEvent] = []  # events made while writing (next_frame), given with the next tick/read
         self._auth = _NONE
         self._auth_gen = 0  # bumps whenever authorization starts or ends
         self._arm: dict | None = None  # boot, prev_gen, gen, deadline_ns, reject_at_request
@@ -343,7 +344,7 @@ class McuLinkHost:
     def on_bytes(self, data: bytes, now_ns: int) -> list[HostEvent]:
         self._log("received", now_ns, bytes(data), None)
         before = self._decoder.errors
-        events: list[HostEvent] = []
+        events, self._later = self._later, []
         states = []
         pairs = []  # (STATE, its BENCH_STATE)
         self._accepted_ids = {id(self._state)} if self._state is not None else set()
@@ -607,7 +608,7 @@ class McuLinkHost:
         return {"last_reject": self._state.reject_reason.name.lower()}
 
     def tick(self, now_ns: int) -> list[HostEvent]:
-        events: list[HostEvent] = []
+        events, self._later = self._later, []
         self._expire(now_ns, events)
         return events
 
@@ -886,8 +887,11 @@ class McuLinkHost:
             if o.kind in _MOTION and (o.expires_ns <= now_ns or o.generation != self._auth_gen):
                 self._log("dropped", now_ns, o.data, {"kind": o.kind, "seq": o.seq, "why": "expired or stale"})
                 if o.echo is not None and self._auth == _ZERO_PENDING and o.generation == self._auth_gen:
-                    # the arming zero ran out unsent (real HIL 6a impl round 1 P2-2): the exchange ends here
-                    self._revoke("zero_expired", [])
+                    # the arming zero ran out unsent (real HIL 6a impl round 1 P2-2): the exchange ends here; a DEGRADE
+                    # arming's revoke is reported with the next tick or read (Codex impl review round 4 P2-3) -- a
+                    # plain arming's stays silent as before
+                    degrade = bool(((self._arm or {}).get("flags") or 0) & ARM_DEGRADE)
+                    self._revoke("zero_expired", self._later if degrade else [])
                 continue
             self._inflight = o
             return o

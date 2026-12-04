@@ -643,3 +643,20 @@ def test_a_degrade_arming_revoked_before_its_zero_was_seen_says_so():
     ev = p.feed(mode=Mode.STOPPING, gen=1)
     (rev,) = [e for e in ev if e.kind == "authorization_revoked"]
     assert rev.detail == {"reason": "mode_stopping"}
+
+
+def test_a_degrade_arming_zero_that_expired_unsent_is_reported():
+    """Codex impl review round 4 P2-3: the arming zero runs out in the outbox (next_frame drops it and revokes);
+    a DEGRADE arming's revoke comes out with the next tick as an arming whose zero was never seen. A plain arming's
+    stays silent as before."""
+    for flags, expect in ((ARM_DEGRADE, [{"reason": "zero_expired", "zero_seen": False}]), (None, [])):
+        r = Rig()
+        r.feed()
+        assert r.host.request_arm(r.now, **({} if flags is None else {"teleop_flags": flags})) is None
+        r.sent()
+        r.feed(mode=Mode.ARMED, gen=1)  # the zero DRIVE queued
+        r.now += 200 * MS  # the writer stalled past its validity
+        assert r.host.next_frame(r.now) is None and not r.host.authorized
+        ev = r.host.tick(r.now)
+        assert [e.detail for e in ev if e.kind == "authorization_revoked"] == expect
+        assert "authorization_revoked" not in kinds(r.host.tick(r.now))  # once

@@ -103,6 +103,12 @@ class Channels:
             self._ordered = rest
         return early
 
+    def put_back(self, items) -> None:
+        """Ordered requests a cycle leaves for the next one (Link.begin's ``first`` rule): back at the front, in
+        their order, ahead of anything that arrived since."""
+        with self._lock:
+            self._ordered = deque(list(items) + list(self._ordered))
+
     def take_cycle(self) -> tuple[list, list, list, list]:
         """Everything for a cycle's start: connection events, STOPs, ordered requests, latest values."""
         with self._lock:
@@ -130,6 +136,7 @@ class Link:
         self._next_tick = self._next_state = None
         self.log: list[dict] = []  # every message handled with when (mono), for live_log.jsonl
         self.conn_of: dict[str, str] = {}  # client_id -> current conn_id, for the mission replies
+        self._first_handled = False  # handle_first ran in this cycle (begin then takes no picked request)
         self.pick = None  # CT-2 D5: a PickService answers pick_request after the arbiter's ack (None: unsupported)
 
     def _handle(self, conn_id, client_id, msg, now, where):
@@ -185,6 +192,7 @@ class Link:
         connection events and STOPs, then the picked requests (Channels.take_first), so the STATEs received after
         them -- the scan permit's odometry among them -- already read the parts as switched."""
         self.stops(now, "first")
+        self._first_handled = True
         for _, conn_id, client_id, msg in self.ch.take_first(pick):
             self._handle(conn_id, client_id, msg, now, "first")
 
@@ -194,7 +202,11 @@ class Link:
         ``first`` (the S6 bridge's DEGRADE session, teleop degraded parts plan 2.7; Codex impl review round 2 P1-1):
         a predicate on a request -- the ordered requests it picks are handled before the arbiter observes, after the
         connection events, and ``feedback`` is then a callable read after them (a part switched off changes what the
-        speed reading rests on, and the cycle's other requests are judged on the new reading). None: as before."""
+        speed reading rests on, and the cycle's other requests are judged on the new reading). A picked request that
+        cannot go first -- an earlier request of its connection stays behind, or handle_first already ran this cycle
+        and the request came after it -- is not handled after the observe: it and every ordered request after it
+        wait for the next cycle, where it goes first (Codex impl review round 4 P1-1, P2-1). None: as before."""
+        handled_first, self._first_handled = self._first_handled, False
         if first is None:
             self.a.observe(now, feedback)
             conns, stops, ordered, latest = self.ch.take_cycle()
@@ -206,8 +218,11 @@ class Link:
             # a picked request goes first only when nothing its connection sent before it stays behind -- a
             # lease_release then a duty_cap_set keep their order (Codex impl review round 3 P2-1)
             early, rest, behind = [], [], set()
-            for x in ordered:
-                if first(x[3]) and x[1] not in behind:
+            for k, x in enumerate(ordered):
+                if first(x[3]) and (handled_first or x[1] in behind):
+                    self.ch.put_back(ordered[k:])  # the reading this cycle observes would not include it
+                    break
+                if first(x[3]):
                     early.append(x)
                 else:
                     rest.append(x)

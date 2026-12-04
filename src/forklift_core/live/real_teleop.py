@@ -682,7 +682,8 @@ class TeleopBridge:
         self._permit_last: str | None = None
         self.permit_events: list[dict] = []  # transitions for the record (drained by the cycle)
         self._first_duty_after: dict | None = None  # a latch's transition waiting for the board's first nonzero duty
-        self._first_duty_seq: int | None = None  # the first frame written after that transition
+        self._first_duty_seq: int | None = None  # the first nonzero DRIVE made after that transition
+        self._out_kappa = 0.0  # the curvature of the last nonzero DRIVE (the shown permit's cap)
 
     # ------------------------------------------------------------------ inputs
     def add_sample(self, sample: Sample) -> None:
@@ -735,8 +736,6 @@ class TeleopBridge:
     def frame_written(self, seq: int, write_ns: int) -> None:
         """Every frame the link wrote (the host's log): the round-trip anchors' start times."""
         self.delays.written(seq, write_ns)
-        if self._first_duty_after is not None and self._first_duty_seq is None:
-            self._first_duty_seq = int(seq)  # a STATE that has received it shows a duty decided after the latch
         if len(self.samples) > self.samples_max:
             del self.samples[: len(self.samples) - self.samples_max]
 
@@ -786,12 +785,19 @@ class TeleopBridge:
         return EncoderReading(replace(_INVALID, age_s=reading.age_s), None, UNMEASURED, age_s=reading.age_s,
                               steering_rad=q if known else 0.0, steering_known=known, estimate=est)
 
-    def _cap_axle_mps(self, direction: int = 1) -> float:
-        """The axle speed allowed straight ahead in ``direction``: the effective cap -- the operator's duty cap (kff x
-        wheel rate <= cap) or the teleop command cap, the lower -- halved while latched (plan 2.8: half the
-        effective cap, Codex impl review P1-5)."""
-        return min(self.duty_cap / self.kff * min(self.params.radius_m), self._teleop_cap_mps(direction)) \
-            * self._cap_factor()
+    def _cap_axle_mps(self, direction: int = 1, kappa: float = 0.0) -> float:
+        """The axle speed allowed in ``direction`` at curvature ``kappa`` (straight ahead by default): the effective
+        cap -- the operator's duty cap (kff x the fastest wheel's rate <= cap) or the teleop command cap, the lower --
+        halved while latched (plan 2.8: half the effective cap, Codex impl review P1-5; the turn's outer wheel,
+        round 4 P2-2)."""
+        per = None
+        if kappa:
+            ref = self.kin.command(0.01 * direction, float(kappa))  # small: never clipped at the wheel limit
+            if not isinstance(ref, DriveRefusal) and ref.speed_mps:
+                # the fastest wheel's rate per m/s of axle speed
+                per = max(abs(float(w)) for w in ref.wheel_rates_rad_s) / abs(float(ref.speed_mps))
+        duty_mps = self.duty_cap / self.kff * min(self.params.radius_m) if not per else self.duty_cap / self.kff / per
+        return min(duty_mps, self._teleop_cap_mps(direction)) * self._cap_factor()
 
     def _teleop_cap_mps(self, direction: int) -> float:
         lim = self.arbiter.config.teleop_limits
@@ -829,6 +835,9 @@ class TeleopBridge:
                 self.permit_events.append(event)
                 self._first_duty_after = event  # its record is followed by the duty actually applied (P2-4)
                 self._first_duty_seq = None
+                # a DRIVE made before the latch and still queued never goes out after it (Codex impl review round 4
+                # P1-2): this cycle's output queues one under the halved cap
+                self.host.drop_frames(("DRIVE",), "latch", keep_arming_zero=True)
             self._permit_last = f"unjudgeable:{why}" + (f":after:{self._latch[direction]}"
                                                          if direction in self._latch else "")
             # the cap bounds the output at the wheels (_submit); a permit that cannot judge never cuts a motion check
@@ -851,7 +860,7 @@ class TeleopBridge:
                 "duty_now": None if not self.degrade else self._duty_now()}
 
     def _duty_after_latch(self, st, direction: int) -> bool:
-        """The STATE shows a duty the board applied from a DRIVE written after the latch (its last received frame
+        """The STATE shows a duty the board applied from a DRIVE made after the latch (its last received frame
         reached that one) and in the latch's direction (Codex impl review round 3 P2-4): the duty in hand when the
         latch formed -- a reverse braking before a forward press -- is not its first."""
         if self._first_duty_seq is None or (int(st.last_rx_seq) - self._first_duty_seq) & 0xFFFF >= 0x8000:
@@ -869,8 +878,9 @@ class TeleopBridge:
         t = self.arbiter.teleop
         direction = -1 if t is not None and float(t.get("speed_ratio") or 0.0) < 0 else 1
         lim = permit.get("limit_mps")
-        cap = self._cap_axle_mps(direction)
-        return {**permit, "limit_mps": cap if lim is None else min(float(lim), cap)}
+        if lim is None:
+            return permit  # no limit to show (a STOP): none is made up from the last reason (round 4 P2-2)
+        return {**permit, "limit_mps": min(float(lim), self._cap_axle_mps(direction, self._out_kappa))}
 
     def _duty_now(self) -> float:
         """The open-loop duty the effective cap allows straight ahead: the operator's duty cap or the teleop command
@@ -1358,6 +1368,12 @@ class TeleopBridge:
             self._disarm(now_ns, "port_not_queued", rec)
             return 0.0
         self._wheel_target = (tuple(float(w) for w in drive.wheel_rates_rad_s), expires)
+        if speed != 0.0:
+            self._out_kappa = self.kin.held_curvature(q_cmd) or 0.0  # the console's cap at the turn driven
+        if speed != 0.0 and self._first_duty_after is not None and self._first_duty_seq is None:
+            # the first nonzero DRIVE made after the latch (round 4 P1-2: made, not written -- the ones made before it
+            # were dropped); a STATE that has received it shows a duty decided under the latch
+            self._first_duty_seq = int(self.host.last_queued_seq)
         if speed != 0.0:
             self.last_cmd = (speed, expires)  # a nonzero DRIVE may act until its expiry, whatever follows it
             if self.escape is not None:
