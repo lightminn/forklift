@@ -1,6 +1,6 @@
-# Jetson ↔ MCU 링크 계약 (mcu-link/3)
+# Jetson ↔ MCU 링크 계약 (mcu-link/4)
 
-작성일: 2026-10-22 · 개정: 2026-11-11(version 2), 2026-11-12(version 3, 7절) · 상태: **초안, 실기기 미검증** · 구현: `firmware/core/`(C), `src/forklift_core/mcu_link/`(Python)
+작성일: 2026-10-22 · 개정: 2026-11-11(version 2), 2026-11-12(version 3, 7절), 2026-12-04(version 4, 7절) · 상태: **초안, 실기기 미검증** · 구현: `firmware/core/`(C), `src/forklift_core/mcu_link/`(Python)
 
 상위 제어(Jetson)와 하위 제어 MCU 사이의 바이트 프레임과 메시지 의미를 정한다. 전송로(USB CDC 또는 UART)는 아직 정하지 않았으므로([핀맵 검토](../design/2026-10-22-h743-pinmap-draft-review.md) 4절) 이 계약은 **순서가 보장되는 바이트 스트림**만 가정한다. 펌웨어 구조는 [MCU 펌웨어 코어 설계](../design/2026-10-22-mcu-firmware-core.md)를 따른다.
 
@@ -12,10 +12,10 @@ body  = version:u8  type:u8  seq:u16  payload:N  crc:u16
 ```
 
 - 모든 다바이트 정수와 실수는 **little-endian**. 실수는 IEEE 754 binary32.
-- `version` = 3. 다른 값은 버린다(version 1·2 프레임 포함).
+- `version` = 4. 다른 값은 버린다(version 1–3 프레임 포함).
 - `crc` = CRC-16/CCITT-FALSE(다항식 0x1021, 초기값 0xFFFF, 반사 없음, 최종 XOR 0) 를 `version` 부터 `payload` 끝까지 계산. 검사값: ASCII `123456789` → `0x29B1`.
 - COBS(Consistent Overhead Byte Stuffing)로 0x00 을 없앤 뒤 구분자 0x00 하나를 붙인다. 받는 쪽은 0x00 까지 모아 디코드하고, 깨진 프레임은 버리고 다음 0x00 부터 다시 맞춘다. 빈 프레임(연속 0x00)은 오류가 아니다.
-- `body` 최대 **90 바이트**(v3, `STATE`). 넘으면 버린다. COBS 를 거친 프레임은 최대 91 바이트, 구분자 포함 92 바이트다.
+- `body` 최대 **115 바이트**(v4, `STATE`). 넘으면 버린다. COBS 를 거친 프레임은 최대 116 바이트, 구분자 포함 117 바이트다(구현의 송수신 버퍼 상한 `LINK_WIRE_MAX` 는 여유 1 바이트를 둔 118).
 - `seq` 는 보낸 쪽이 메시지마다 1 씩 올린다(0xFFFF 다음 0). 양방향이 각자 센다.
 - 버린 프레임(COBS·CRC·버전·형식·길이·크기 오류)은 받는 쪽의 `rx_errors` 에 센다.
 - 보내는 쪽은 **프레임을 통째로만** 송신 버퍼에 넣는다. 자리가 모자라면 그 프레임 전체를 버린다(앞부분만 보내면 뒤 프레임까지 깨진다).
@@ -44,7 +44,7 @@ MCU 는 받은 시각만으로 명령의 나이를 알 수 없다. 전송로에 
 | 0x03 | `DISARM` | 호스트 → MCU | 없음(언제나 받아들인다 — 멈추는 쪽이라 신선도 검사를 하지 않는다) |
 | 0x04 | `CLEAR_FAULTS` | 호스트 → MCU | 4 바이트 `<I`: `boot_id` |
 | 0x05 | `COMMISSION` | 호스트 → MCU | 19 바이트 `<BhHHIQ` (3.4, `FW_COMMISSION` 빌드만) |
-| 0x81 | `STATE` | MCU → 호스트 | 84 바이트 `<QIHHBBIiiffff4h4h4BHHBB6H` |
+| 0x81 | `STATE` | MCU → 호스트 | 109 바이트 `<QIHHBBIiiffff4h4h4BHHBB6HiiHBHHIHHH` |
 
 길이가 표와 다른 메시지와 모르는 `type` 은 버린다(`rx_errors`).
 
@@ -145,6 +145,16 @@ S3 축별 개루프 시운전 전용이다(계획 `docs/plans/2026-11-11-sim-to-
 | `kth_frames` | 2 × u16 | v3: 축별(M 조향, H 승강) 받은 **신선한** KTH7801 프레임 수. 16비트 모듈러 |
 | `kth_crc_errors` | 2 × u16 | v3: 그중 **설정된 CRC 변형**으로 CRC 가 틀린 프레임 수. 16비트 모듈러 |
 | `kth_alt_crc_errors` | 2 × u16 | v3: 그중 **다른 CRC 변형**이었다면 CRC 가 틀렸을 프레임 수. 진단 전용 — 위치·유효성 판단에 쓰지 않는다. 16비트 모듈러 |
+| `lift_count` | i32 | v4: 승강 KTH 다회전 카운트(4096 = 한 바퀴, 32비트 모듈러). `count_valid` 이고 잠정이 아닌 동안 `≡ raw (mod 4096)`; 그 밖에는 마지막으로 보고한 값을 그대로 둔다(아래 승강 꼬리) |
+| `lift_origin_count` | i32 | v4: 원점 카운트. L1 은 첫 신뢰 표본의 `lift_count`, 호밍(L2) 뒤에는 원점 판정 값. 높이 환산은 `lift_count − lift_origin_count` 의 모듈러 차 |
+| `lift_epoch` | u16 | v4: 카운트 상실 횟수(부팅 뒤, 16비트 모듈러). 바뀌면 앞뒤 카운트를 잇지 않는다 |
+| `lift_status` | u8 | v4: bit0 `homed`, bit1 `count_valid`, bit2 `count_tentative`, bit3 `current_fresh`, bit4 `homing`, bit5 `current_limited`, bit6–7 마지막 상실 원인(0 없음, 1 걸음 상한, 2 간격·늦은 프레임, 3 0x0000 만 간격 초과) |
+| `lift_zero_frames` | u16 | v4: 잠정으로 센 0x0000 프레임 수(부팅 뒤, 16비트 모듈러, 틱당 많아야 1) |
+| `lift_peak_step` | u16 | v4: 센 걸음의 최대 속도(카운트/ms, 내림, 포화) — 걸음을 간격의 하한(이 프레임 묶음 시작 − 앞 표본 SPI 완료)으로 나눈 값. 진단 전용 — 이 계수기 자신이 잰 값이라 속도 전제의 증거가 아니다 |
+| `vehicle_calibration` | u32 | v4: 보드에 구운 차량 보정 ID. 호스트의 보정 기록과 다르면 승강 환산을 쓰지 않는다 |
+| `state_slot` | u16 | v4: 이 보고의 **예정 주기 번호** = ⌊`mcu_time_us` ÷ 보고 주기⌋ mod 2¹⁶. 송신은 부팅 기준 절대 격자를 따르고 한 주기에 한 번만 시도한다. 큐 실패·틱 정체로 빠진 주기만큼 번호가 뛴다 |
+| `lift_interval_max_us` | u16 | v4: 최대 취득 간격(µs, 포화) — 센 간격, 상실을 일으킨 간격, 간격 초과 상실 때의 경과, 늦은 프레임 포함. 간격은 앞 표본의 묶음 시작부터 이 프레임의 SPI 완료까지(래치 간격의 상한). 진단 전용 |
+| `lift_count_age_us` | u16 | v4: 보고한 `lift_count` 가 기대는 신뢰 표본의 취득 시각부터 이 `STATE` 의 `mcu_time_us` 까지(µs, 0xFFFF 포화). 신뢰 표본 전 0xFFFF. 취득 시각은 그 프레임이 든 **SPI 묶음의 시작 시각**(첫 CS 하강 전 — 각 래치의 하한)이라 이 값은 나이의 상한이다. 만료 뒤 관측은 읽기가 만료 뒤에 시작된 표본뿐이다. 0xFFFF 는 정확한 취득 시각으로 복원하지 않는다 |
 
 `fault_flags` 비트: 0 `estop_input`, 1 `command_timeout`, 2 `driver_fault_l`, 3 `driver_fault_r`, 4 `driver_fault_m`, 5 `driver_fault_h`, 6 `steer_sensor_invalid`, 7 `lift_sensor_invalid`, 8 `overcurrent_l`, 9 `overcurrent_r`, 10 `overcurrent_m`, 11 `overcurrent_h`, 12 `driver_not_ready`, 13 `steer_out_of_range`, 14 `lift_out_of_range`, 15 `cycle_overrun`, 16 `current_sense_invalid`, 17 `encoder_gap`(v2, 두 바퀴 공통: 같은 주기에 읽는다), 18 `encoder_stuck_l`, 19 `encoder_stuck_r`, 20 `encoder_polarity_l`, 21 `encoder_polarity_r`, 22 `encoder_jump_l`, 23 `encoder_jump_r`, 24 `commission_time_limit`(v2, 3.4). 엔코더 비트 18–23 은 뒤 바퀴 L·R 에만 적용하고, 조향·승강(KTH 절대각)은 6·7·13·14 를 쓴다. 나머지(25–31)는 0 이어야 하며, 켜진 미정의 비트는 받는 쪽이 오류로 처리한다.
 
@@ -155,6 +165,13 @@ S3 축별 개루프 시운전 전용이다(계획 `docs/plans/2026-11-11-sim-to-
 - 호스트는 같은 부팅 안의 **인접** `STATE` 사이 차분 `(new − old) mod 2¹⁶`(부호 없는 차분, `wheel_count_delta` 의 반범위 부호 차분이 아님)을 정수로 더해 읽는다. 첫 `STATE` 와 마지막 `STATE` 만 빼면 랩을 놓친다. 인접 `STATE` 간격(`mcu_time_us`)이 30 s 를 넘거나(1000/s × 30 s < 2¹⁶), MCU 시각이 되돌아가거나, `boot_id` 가 바뀐 구간은 복원할 수 없어 그 판정을 무효로 한다. 짧은 `STATE` 누락은 누적 계수라서 복원된다. 합하기 **전에 구간마다** `Δerrors ≤ Δframes`, `Δalt ≤ Δframes` 이고 `Δframes ≤ ⌈Δt × 1000⌉ + 1` 이어야 한다. 아니면(같은 부팅 안의 초기화, 간격이 숨긴 랩, 구간 안의 모순) 무효다. 기록 행에 세 계수 중 하나라도 없거나 형식이 틀리면 0 으로 채우지 않고 무효다.
 - `flags.hil_plant` 인 빌드의 계수는 모형이 만든 프레임의 것이다 — 합성 진단으로만 보고 실물 S2 확정에 쓰지 않는다.
 - 판정 도구: `tools/bringup.py kth --record run.jsonl --configured-m V --configured-h V --image ID`(`src/forklift_core/plant/kth_check.py`). 축마다 `configured_ok`(frames ≥ 1000, errors = 0, alt ≥ 100, 마지막 `STATE` 에서 축이 유효하고 범위 안), `other_variant`(frames ≥ 1000, alt = 0, errors ≥ 100), 그 밖은 `undecided`(이유와 함께). 문턱은 작업용 값이고 검증된 신뢰수준이 아니다. alt 증거는 두 변형을 가르는 프레임을 지났다는 뜻이지 범위 전체를 지났다는 뜻이 아니다 — 범위는 S2 가 따로 본다. 판정 결과에 설정 변형과 이미지 식별자가 함께 남는다.
+
+**승강 꼬리(v4, 계획 `docs/plans/2026-12-03-lift-multiturn-homing.md` 2.1·2.4·2.6)**:
+- 승강 KTH 12비트 각도를 프레임마다 펼쳐 32비트 모듈러 카운트로 센다. 걸음은 직전 신뢰 표본(0 이 아닌 프레임)에서 취득 시각 간격으로 판정하고, 걸음 상한·간격 상한을 넘거나 취득 뒤 늦게 소비한 프레임이 오면 카운트를 잃는다(`lift_epoch` +1, `count_valid` 0). 잃은 뒤에는 0 이 아닌 프레임 둘 사이의 걸음이 상한 안이면 되찾고, 그때 `lift_count` 는 원시 각도와 위상이 맞게 최단 보정만 받는다 — 잃는 동안 돈 바퀴 수는 알 수 없으므로 `homed` 는 L2 에서 다시 호밍해야 켜진다.
+- 0x0000 프레임은 CRC 를 통과하지만 MISO 가 낮게 붙은 경우와 같다. 센서 0 근처에서만 **잠정**으로 세고(`count_tentative` 1, `lift_zero_frames` +1), 다음 0 이 아닌 프레임이 마지막 신뢰 표본부터 다시 판정한다. 잠정인 동안 `lift_count` 는 마지막 신뢰값이다. 0x0000 만 간격 상한을 넘게 이어지면 그 틱에 잃는다(원인 3).
+- 호스트는 **승강 취득 시각 = `mcu_time_us − lift_count_age_us`** 로 새 신뢰 표본과 반복을 가른다. 같은 취득 시각이 다시 오면 새 관측이 아니다.
+- **`STATE` 누락:** 헤더 `seq` 는 보드 큐 적재 실패 때 오르지 않으므로 근거가 아니다. 같은 부팅의 인접 `STATE` 는 `state_slot` 차(모듈러) = 1 이고 0 < `mcu_time_us` 차 ≤ 15 ms 여야 이어진다.
+- L1(관측) 이미지는 `homed` 를 늘 0 으로 보내고 승강 제어·`lift_m` 은 version 3 과 같다.
 
 **호스트의 결함 해석(v2)**:
 - 비트 17·22·23 이 켜져 있는 동안은 그 바퀴(17 은 두 바퀴) 카운트의 연속성이 끊긴 것으로 본다. 펌웨어는 그 표본의 차분만 버리고 누적 카운트는 이어 간다. 끊긴 횟수는 알 수 없다.
@@ -180,27 +197,39 @@ S3 축별 개루프 시운전 전용이다(계획 `docs/plans/2026-11-11-sim-to-
 
 ## 5. 전송량
 
-`STATE` 는 body 90 바이트, COBS·구분자 포함 최대 92 바이트다(v3). 10 ms 마다 보내면 9.2 kB/s(UART 8N1 기준 92 kbit/s)라 115,200 bps 에서는 링크의 약 80 % 를 쓴다. UART 라면 460,800 bps 이상이나 USB CDC 를 쓰고, 그러지 못하면 `state_period_ms` 를 늘린다. MCU 는 송신을 막고 기다리지 않는다 — 보낼 자리가 없으면 그 `STATE` 를 통째로 버린다. `STATE` 를 못 받으면 호스트의 echo 가 오래돼 명령이 거부되는데, 그것은 정상적인 정지 동작이다.
+`STATE` 는 body 115 바이트, COBS·구분자 포함 최대 117 바이트다(v4). 10 ms 마다 보내면 11.7 kB/s(UART 8N1 기준 117 kbit/s)라 115,200 bps 를 넘고, 460,800 bps 에서는 링크의 약 25 % 를 쓴다. UART 라면 460,800 bps 이상이나 USB CDC 를 쓰고, 그러지 못하면 `state_period_ms` 를 늘린다. MCU 는 송신을 막고 기다리지 않는다 — 보낼 자리가 없으면 그 `STATE` 를 통째로 버린다. `STATE` 를 못 받으면 호스트의 echo 가 오래돼 명령이 거부되는데, 그것은 정상적인 정지 동작이다.
 
 ## 6. 고정 시험 벡터
 
-C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이라 상태 의미는 따지지 않는다). v3: `version` 이 모든 메시지의 CRC 에 들어가므로 모든 벡터를 version 3 으로 다시 만들었다. 3절 형식 문자열과 Python 표준 라이브러리(`struct`, `binascii.crc_hqx(body, 0xFFFF)`)로 한 번 만들어 고정했다. 실수 0.3 은 binary32 로 반올림된 값이다.
+C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이라 상태 의미는 따지지 않는다). v4: `version` 이 모든 메시지의 CRC 에 들어가므로 모든 벡터를 version 4 로 다시 만들었다. 3절 형식 문자열과 Python 표준 라이브러리(`struct`, `binascii.crc_hqx(body, 0xFFFF)`)로 한 번 만들어 고정했다. 실수 0.3 은 binary32 로 반올림된 값이다.
 
 - `arm_1234` — `ARM`, seq 0x1234, boot_id 0xDEADBEEF, echo 0x0000000501020304:
-  `0e03023412efbeadde04030201050101031f0500`
+  `0e04023412efbeadde0403020105010103806d00`
 - `drive_0007` — `DRIVE`, seq 7, left 1.5, right −2.25, steer 0.125, lift 0.3, valid_after_echo_ms 150, flags 1, arm_gen 0x0203, boot_id 0xDEADBEEF, echo 0x0000000100ABCDEF:
-  `04030107010103c03f010310c00101073e9a99993e960b010302efbeaddeefcdab02010101033f4600`
-- `clear_0008` — `CLEAR_FAULTS`, seq 8, boot_id 0xDEADBEEF: `0403040807efbeaddea4c100`
-- `disarm_0009` — `DISARM`, seq 9: `0403030903d4fc00`
+  `04040107010103c03f010310c00101073e9a99993e960b010302efbeaddeefcdab02010101038cab00`
+- `clear_0008` — `CLEAR_FAULTS`, seq 8, boot_id 0xDEADBEEF: `0404040807efbeaddebc0600`
+- `disarm_0009` — `DISARM`, seq 9: `0404030903f9ad00`
 - `commission_000a` — `COMMISSION`, seq 0x000A, axis 2, duty_e4 −1500, valid_after_echo_ms 150, arm_gen 0x0203, boot_id 0xDEADBEEF, echo 0x0000000100ABCDEF:
-  `0403050a050224fa960a0302efbeaddeefcdab02010101037f4500`
-- `state_0102` — `STATE`, seq 0x0102, 필드 순서대로 `0x0000000211223344, 0xDEADBEEF, 0x0203, 0x0102, 2, 7, 0x00018001, −123456, 654321, 1.25, −0.5, 0.0625, 0.75, (1500, −200, 30, 4000), (5000, −10000, 2500, 0), (0xC0, 0xC4, 0xE0, 0x00), 17, 2, 0x0B, 0, kth_frames (0x1234, 0xFFFF), kth_crc_errors (3, 0), kth_alt_crc_errors (0x0100, 7)`:
-  `0a03810201443322110201010eefbeadde03020201020701800108c01dfefff1fb09010103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e002110202020b063412ffff0301010103010703c0b000`
+  `0404050a050224fa960a0302efbeaddeefcdab02010101036f6e00`
+- `state_0102` — `STATE`, seq 0x0102, 필드 순서대로 `0x0000000211223344, 0xDEADBEEF, 0x0203, 0x0102, 2, 7, 0x00018001, −123456, 654321, 1.25, −0.5, 0.0625, 0.75, (1500, −200, 30, 4000), (5000, −10000, 2500, 0), (0xC0, 0xC4, 0xE0, 0x00), 17, 2, 0x0B, 0, kth_frames (0x1234, 0xFFFF), kth_crc_errors (3, 0), kth_alt_crc_errors (0x0100, 7)`, 승강 꼬리는 모두 0(`lift_count_age_us` 도 0):
+  `0a04810201443322110201010eefbeadde03020201020701800108c01dfefff1fb09010103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e002110202020b063412ffff0301010103010701010101010101010101010101010101010101010101010101032f1900`
 - `state_0103` — `STATE`, seq 0x0103, `state_0102` 과 같되 `fault_flags` = bit 17·19·22·24(`0x014A0000`), `flags` = bit 0·3·4·6·7(`0xD9`), `reset_cause` = 2, kth_frames (0x8000, 1), kth_crc_errors (0xFFFF, 2), kth_alt_crc_errors (5, 0x7FFF):
-  `0a03810301443322110201010befbeadde030202010207010a4a01c01dfefff1fb09010103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e00211020203d90203800104ffff02020505ff7fc42100`
+  `0a04810301443322110201010befbeadde030202010207010a4a01c01dfefff1fb09010103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e00211020203d90203800104ffff02020503ff7f01010101010101010101010101010101010101010101010103734500`
+- `state_0104` — `STATE`, seq 0x0104, `state_0102` 과 같되 승강 꼬리 `lift_count` 0x7FFFF123, `lift_origin_count` −5, `lift_epoch` 1, `lift_status` 0x8A(`count_valid`·`current_fresh`, 원인 2), `lift_zero_frames` 0, `lift_peak_step` 400, `vehicle_calibration` 0xA1B2C3D4, `state_slot` 0x0104, `lift_interval_max_us` 1000, `lift_count_age_us` 250:
+  `0a04810401443322110201010eefbeadde03020201020701800108c01dfefff1fb09010103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e002110202020b063412ffff030101010301070a23f1ff7ffbffffff01028a010c9001d4c3b2a10401e803fa03466b00`
+- `state_0105` — `STATE`, seq 0x0105, `state_0102` 과 같되 `lift_count` −1, `lift_origin_count` 0, `lift_epoch` 0xFFFF, `lift_status` 0xC6(`count_valid`·`count_tentative`, 원인 3), `lift_zero_frames`·`lift_peak_step` 0xFFFF, `vehicle_calibration` 0xA1B2C3D4, `state_slot` 0x0105, `lift_interval_max_us`·`lift_count_age_us` 0xFFFF:
+  `0a04810501443322110201010eefbeadde03020201020701800108c01dfefff1fb09010103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e002110202020b063412ffff0301010103010705ffffffff01010114ffffc6ffffffffd4c3b2a10501ffffffff061300`
+- `state_0106` — `STATE`, seq 0x0106, `state_0104` 와 같되 `state_slot` 0x0001(건너뛰고 랩한 번호):
+  `0a04810601443322110201010eefbeadde03020201020701800108c01dfefff1fb09010103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e002110202020b063412ffff030101010301070a23f1ff7ffbffffff01028a01089001d4c3b2a10104e803fa03bd0500`
 
 ## 7. 버전 관리
 
+- **version 4 (2026-12-04, 승강 다회전 계획 2.6, 계약 주인 콘솔, 총괄 배정)**:
+  - `STATE` 끝에 승강 꼬리(`lift_count`, `lift_origin_count`, `lift_epoch`, `lift_status`, `lift_zero_frames`, `lift_peak_step`, `vehicle_calibration`, `state_slot`, `lift_interval_max_us`, `lift_count_age_us`)를 붙였다(3.3).
+  - `STATE` payload 84 → 109 바이트, body 상한 90 → 115 바이트.
+  - 보드의 `STATE` 송신은 부팅 기준 절대 격자를 따른다(`state_slot`). 긴 정체 뒤 '지금 + 주기' 로 다시 잡던 규칙을 바꿨다.
+  - 모든 고정 벡터를 version 4 로 다시 만들고 `state_0104`–`0106` 을 더했다.
+  - 받는 쪽은 version 4 만 받는다. 벤치 세대 토큰(8 절)은 그대로다.
 - **벤치 확장(8 절, 2026-11-27, bench console plan A1a)**: 운영 `version` 3 은 그대로이고, 벤치 이미지 전용 메시지 셋(0x06·0x08·0x82)을 더했다. 그 세대는 제품 토큰 `bench5` 로 정한다. 다른 이미지는 이 type 을 모른다.
 - **벤치 확장 `bench6`(8 절, 2026-11-28, bench console plan 4.2 A1b-1)**: `source=kth`(M·H)·`stop_counts` 를 받고, `bench5` 가 비워 두던 `BENCH_STATE` 의 카운트·거리·증거 필드와 정지 사유 8–12 의 뜻을 채웠다. 예약 바이트는 `run_flags` 가 됐다. 메시지 길이와 배치는 같다.
 - **벤치 확장 `bench12`(8 절, 2026-11-30, 사용자 결정)**: `BENCH_HOLD` 끝에 `slew_e4_per_s`(u16)를 붙여 48 → 50 바이트가 됐다(8.12). 위치 유지 출력이 1 초에 바뀔 수 있는 양(듀티 e4/s, 0 은 제한 없음)이다. 고정 벡터 `bench_hold_0010`·`0012` 를 다시 만들었다. `bench11` 호스트·이미지는 서로 거부한다.
@@ -231,11 +260,11 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
   - 승강 원점 비트는 승강 방식 결정(계획 3.5) 뒤 version 3 으로 미룬다.
   - 2026-11-12 정정(필드·코어 동작 무변경, 펌웨어-H743 권고): 3.2·3.4 의 시간 상한 `STOPPING` 과 `DISARM` 문구를 코어 동작에 맞췄다(래치 유지, 보류 만료 시각 고정, 보류는 구동 재개 금지일 뿐 제동·정지가 아님 — Codex 동의). 이전 문구('`DISARM` 으로 줄일 수 없다')는 재무장 금지만 뜻하는 것으로 읽는다.
 
-## 8. 벤치 확장 (wire 세대 `bench15`)
+## 8. 벤치 확장 (wire 세대 `bench16`)
 
-벤치 이미지 전용 메시지다(계획 `docs/plans/2026-11-27-bench-console.md` 1 절). 운영 `version` 3 의 메시지·필드·고정 벡터(3–6 절)는 바꾸지 않는다. 프레임(1 절)과 `version` 3 은 같다. 벤치 확장의 세대는 USB 제품 문자열 끝 토큰 `bench16` 으로 정한다. 이전 세대 `bench5`(A1a)·`bench6`(A1b-1, hold 없음)·`bench7`(A1b-2, MT 원천 없음)·`bench8`(A1c, KTH 무효 우회 없음)·`bench9`(진행 감시 우회 없음)·`bench10`(드라이버 고장 보고만 없음)·`bench11`(`BENCH_HOLD` 48 바이트)·`bench12`(드라이버 슬루율 1.2 V/µs)·`bench13`(`BENCH_SET` 52 바이트, `drv_cfg` 없음)·`bench14`(바퀴 점프 비트 없음)·`bench15`(`BENCH_SET` 53 바이트, 실행 전류 제한 없음)는 `bench16` 호스트가 거부한다. `bench13` 은 바이트 배치가 `bench12` 와 같다. 세대 토큰은 payload 에 없다. `bench7` 은 `BENCH_STATE` 길이를 바꿨으므로 그 이전 세대와 바이트가 다르다. `bench8` 은 바이트 배치가 `bench7` 과 같고 뜻(MT 원천, 아래 8.8)이 늘었다 — 기능 판별을 위해 세대를 올렸다(`bench7` 보드는 `source` 2 를 `bad_value` 로 거부한다). MCU 모형(`mcu_model --bench 1`)은 자기 제품 문자열을 첫 stdout 줄(`product: …`)로 말하고, 호스트는 그것을 2 s 마감 안에 읽어 게이트에 넣는다.
+벤치 이미지 전용 메시지다(계획 `docs/plans/2026-11-27-bench-console.md` 1 절). 운영 메시지·필드·고정 벡터(3–6 절)는 바꾸지 않는다. 프레임(1 절)과 `version`(지금 4)은 운영과 같다 — version 4 에서 운영 `STATE` 가 109 바이트가 되어 벤치 짝(`STATE` + `BENCH_STATE`)은 wire 176 바이트다. 세대 토큰은 그대로 `bench16` 이고, 옛 `version` 3 이미지는 버전 검사가 먼저 거부한다. 벤치 확장의 세대는 USB 제품 문자열 끝 토큰 `bench16` 으로 정한다. 이전 세대 `bench5`(A1a)·`bench6`(A1b-1, hold 없음)·`bench7`(A1b-2, MT 원천 없음)·`bench8`(A1c, KTH 무효 우회 없음)·`bench9`(진행 감시 우회 없음)·`bench10`(드라이버 고장 보고만 없음)·`bench11`(`BENCH_HOLD` 48 바이트)·`bench12`(드라이버 슬루율 1.2 V/µs)·`bench13`(`BENCH_SET` 52 바이트, `drv_cfg` 없음)·`bench14`(바퀴 점프 비트 없음)·`bench15`(`BENCH_SET` 53 바이트, 실행 전류 제한 없음)는 `bench16` 호스트가 거부한다. `bench13` 은 바이트 배치가 `bench12` 와 같다. 세대 토큰은 payload 에 없다. `bench7` 은 `BENCH_STATE` 길이를 바꿨으므로 그 이전 세대와 바이트가 다르다. `bench8` 은 바이트 배치가 `bench7` 과 같고 뜻(MT 원천, 아래 8.8)이 늘었다 — 기능 판별을 위해 세대를 올렸다(`bench7` 보드는 `source` 2 를 `bad_value` 로 거부한다). MCU 모형(`mcu_model --bench 1`)은 자기 제품 문자열을 첫 stdout 줄(`product: …`)로 말하고, 호스트는 그것을 2 s 마감 안에 읽어 게이트에 넣는다.
 
-- **벤치 이미지**: `FW_BUILD=commission`, `FW_MOTOR_OUTPUT=1`, `FW_LINK=usb`, `FW_BENCH=1` 이고 fw-single 이 아니다. 제품 문자열은 `… lim=lr1 bench15` 로 끝난다. 다른 조합은 configure 가 거부한다.
+- **벤치 이미지**: `FW_BUILD=commission`, `FW_MOTOR_OUTPUT=1`, `FW_LINK=usb`, `FW_BENCH=1` 이고 fw-single 이 아니다. 제품 문자열은 `… lim=lr1 bench16` 으로 끝난다. 다른 조합은 configure 가 거부한다.
 - **다른 이미지**: 0x06·0x07·0x08·0x82 를 모르는 `type` 으로 버린다(`rx_errors`). 코어를 `FW_CORE_BENCH` 없이 컴파일하기 때문이다. 받아 들이지도, 보내지도 않는다.
 - **벤치 이미지는 운영 `ARM` 을 `wrong_build` 로 거부한다.** 무장은 `BENCH_ARM` 으로만 한다.
 
@@ -344,29 +373,29 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 
 ### 8.6 고정 시험 벡터
 
-`tests/unit/mcu_link/test_bench_messages.py` 와 `firmware/core/test/test_bench_link.c` 가 함께 쓴다.
+`tests/unit/mcu_link/test_bench_messages.py` 와 `firmware/core/test/test_bench_link.c` 가 함께 쓴다. version 4 로 다시 만들었다(`version` 이 CRC 에 들어감, 7 절) — 이 문서의 바이트는 `tests/unit/mcu_link/test_contract_vectors.py` 가 코드 시험의 벡터와 대조한다.
 
 - `bench_set_000b`(bench16 배치, drv_cfg 0, current_limit_ma 0) — seq 0x000B, boot 0xDEADBEEF, echo 0x0000000100ABCDEF, run 0x12345678, mode 1, axis 2, source 0, count_sign 1, bypass 1, duty (10000, 10000, 2500, 1500), time (2147483, 2147483, 30000, 2000), stop 0:
-  `0403060b08efbeaddeefcdab020101010778563412010203010101010c10271027c409dc059bc420049bc4200330750103d007010101010101010103e7d900`
+  `0404060b08efbeaddeefcdab020101010778563412010203010101010c10271027c409dc059bc420049bc4200330750103d0070101010101010101031e9300`
 - `bench_arm_000c` — seq 0x000C, boot 0xDEADBEEF, echo 0x0000000100ABCDEF, run 0x12345678:
-  `0403080c08efbeaddeefcdab0201010107785634124c7300`
+  `0404080c08efbeaddeefcdab02010101077856341255fb00`
 - `bench_state_0103` — seq 0x0103, 필드 순서대로 `0x0102, 0x12345678, 0x11223344, 2, 0, 0, 0, 0x0ABC, −123456, 654321, −7, 8, 1, 0, 3, 4, 0xFFFF, 250, 1, 0x13, 5, 0, 2, 0, 0, 0`:
-  `1003820301020178563412443322110201010abc0ac01dfefff1fb0906f9ffffff08010102010203020404fffffa04011305020201010103760900`
+  `1004820301020178563412443322110201010abc0ac01dfefff1fb0906f9ffffff08010102010203020404fffffa04011305020201010103fdf200`
 - `bench_set_000d`(bench6 의미, bench16 배치·drv_cfg 0·current_limit_ma 0) — seq 0x000D, boot 0xDEADBEEF, echo 0x0000000100ABCDEF, run 0x0BADF00D, mode 1, axis 3, source 1, count_sign −1, bypass 2, duty (10000, 10000, 1500, 2000), time (2147483, 2147483, 2000, 5000), stop −4096:
-  `0403060d08efbeaddeefcdab020101010a0df0ad0b010301ff0201010c10271027dc05d0079bc420049bc42003d00701038813010104f0ffff010103df6f00`
+  `0404060d08efbeaddeefcdab020101010a0df0ad0b010301ff0201010c10271027dc05d0079bc420049bc42003d00701038813010104f0ffff010103262500`
 - `bench_state_0202`(bench6 의미) — seq 0x0202, 필드 순서대로 `0x0201, 0x0BADF00D, 0x0BADF00D, 3, 1, 1, 2, 0x0123, −5000, 0, −904, −5000, 9, 0, 2, 0, 0xFFFE, 3, 2, 0x13, 7, 0x0B, 3, 1, 0, 0`:
-  `190382020201020df0ad0b0df0ad0b03010102230178ecffff0101010a78fcffff78ecffff090202010104feff03070213070b03010101031c7f00`
+  `190482020201020df0ad0b0df0ad0b03010102230178ecffff0101010a78fcffff78ecffff090202010104feff03070213070b0301010103978400`
 - `bench_hold_0010`(bench15 배치; 뜻은 bench7) — seq 0x0010, boot 0xDEADBEEF, arm_gen 0x0102, echo 0x0000000100ABCDEF, valid 100, run 0x00C0FFEE, axis 3, source 1, target_kind 3 (`rel`), target −4096, cpr 4096, kp 0.5, ki 0, kd 0.02(f32), deadband 12, duty_max 1500, min_duty 1200, sign −1:
-  `040307100aefbeadde0201efcdab02010101026404eeffc00403010304f0ffff02100101023f010101060ad7a33c0c0cdc05b004ff1027a00fc50700` (끝에 slew_e4_per_s · current_limit_ma 10000 · 4000)
+  `040407100aefbeadde0201efcdab02010101026404eeffc00403010304f0ffff02100101023f010101060ad7a33c0c0cdc05b004ff1027a00fb1d200` (끝에 slew_e4_per_s · current_limit_ma 10000 · 4000)
 - `bench_state_0303`(bench7) — seq 0x0303, 필드 순서대로 `0x0302, 0x00C0FFEE, 0x00C0FFEE, 3, 1, 1, 0, 0x0FFF, −12340, −12345, 0, −12341, 1, 0, 0, 0, 7, 5, 0, 0x23, 9, 0x20, 3, 1, 0xFFFE, 2`:
-  `0a038203030203eeffc004eeffc0040301010bff0fcccfffffc7cfffff01010106cbcfffff010101010102070205010b2309200301feff02f34400`
+  `0a048203030203eeffc004eeffc0040301010bff0fcccfffffc7cfffff01010106cbcfffff010101010102070205010b2309200301feff0278bf00`
 
 - `bench_set_0011`(bench8, bench16 배치·drv_cfg 0·current_limit_ma 0) — seq 0x0011, boot 0xDEADBEEF, echo 0x0000000100ABCDEF, run 0x00B8B8B8, mode 1, axis 0, source 2, count_sign −1, bypass 0, duty (1500, 10000, 1500, 1500), time (2000, 2147483, 2000, 2000), stop −4096:
-  `0403061108efbeaddeefcdab0201010104b8b8b802010302ff0101010bdc051027dc05dc05d00701049bc42003d0070103d007010104f0ffff01010392f500`
+  `0404061108efbeaddeefcdab0201010104b8b8b802010302ff0101010bdc051027dc05dc05d00701049bc42003d0070103d007010104f0ffff0101036bbf00`
 - `bench_hold_0012`(bench15 배치; 뜻은 bench8) — seq 0x0012, boot 0xDEADBEEF, arm_gen 0x0203, echo 0x0000000100ABCDEF, valid 100, run 0x00B8B8B9, axis 1, source 2, target_kind 3 (`rel`), target 200, cpr 8192, kp 0.5, ki 0, kd 0, deadband 12, duty_max 1500, min_duty 1200, sign 1:
-  `040307120aefbeadde0302efcdab02010101026404b9b8b805010203c801010102200101023f01010101010101020c06dc05b0040101010103ab8c00` (끝에 slew_e4_per_s · current_limit_ma 0 · 0)
+  `040407120aefbeadde0302efcdab02010101026404b9b8b805010203c801010102200101023f01010101010101020c06dc05b0040101010103df5900` (끝에 slew_e4_per_s · current_limit_ma 0 · 0)
 - `bench_state_0404`(bench8) — seq 0x0404, 필드 순서대로 `0x0403, 0x00B8B8B8, 0x00B8B8B8, 0, 2, 1, 2, 3, 70000, 0, 74096, 70000, 8, 0, 1, 0, 4, 0, 0, 0x13, 11, 0x40, 0, 2, 0, 0`(H 손실 중 L·MT 결과, MT 표본 나이 3 ms):
-  `0a038204040304b8b8b804b8b8b801050201020304701101010101010470210104701101020802010101020401010104130b400202010103af5200`
+  `0a048204040304b8b8b804b8b8b801050201020304701101010101010470210104701101020802010101020401010104130b40020201010324a900`
 
 ### 8.7 `BENCH_HOLD` (bench7)
 

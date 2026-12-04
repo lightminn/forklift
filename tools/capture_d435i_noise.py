@@ -18,7 +18,8 @@ Body-mounted recognition captures of the bundled pallet (docs/plans/2026-12-03-r
 add ``--color`` (colour aligned to the depth grid, saved beside each Z16 frame; the depth grid is untouched),
 ``--mount-xyz X Y Z --mount-rpy R P Y`` (base_link from the camera body: the camera-mount calibration) and
 ``--truth X Y YAW_DEG`` (the pallet front centre in base_link, by tape). ``tools/recognition_rejudge.py`` reads the
-result. This tool opens the camera alone; no MCU link is needed.
+result. This tool opens the camera alone; no MCU link is needed. It takes the camera's per-serial lock before the
+start (P3 design 2.1); with more than one RealSense connected, ``--serial`` names the camera.
 
 Batch mode for the hardware day's capture list (plan 3.12, row 0): ``--cells cells.yaml`` lists the cells (label,
 distance_m, surface, optional truth / roi / notes) and ``--profile WxH`` (repeatable) the resolutions. The camera
@@ -265,76 +266,114 @@ def _intrinsics(profile) -> dict:
 
 
 @contextlib.contextmanager
-def open_camera(args, width: int, height: int):
-    """Open, configure and warm up the D435i once; yield (grab, device)."""
-    import pyrealsense2 as rs
+def open_camera(args, width: int, height: int, rs=None):
+    """Open, configure and warm up the D435i once; yield (grab, device).
 
-    pipeline, config = rs.pipeline(), rs.config()
-    config.enable_stream(rs.stream.depth, width, height, rs.format.z16, args.fps)
-    if args.color:
-        config.enable_stream(rs.stream.color, width, height, rs.format.rgb8, args.fps)
-    align = rs.align(rs.stream.depth) if args.color else None  # colour onto the depth grid; depth unchanged
-    profile = pipeline.start(config)
+    The device is chosen and its per-serial lock taken before anything is written or started, and the pipeline is
+    started on that serial (P3 design 2.1: pipeline.start() alone would pick a device after the fact). The lock is
+    released exactly when nothing streams: a stop that raised keeps it until the process ends."""
+    if rs is None:
+        import pyrealsense2 as rs
+
+    from forklift_core.sensors.device_lock import DeviceLock
+
+    serial = _choose_serial(rs, args.serial)
+    lock = DeviceLock(serial).acquire()
+    quiet = True
     try:
-        dev = profile.get_device()
-        sensor = dev.first_depth_sensor()
-        for name, value in (("visual_preset", args.preset), ("enable_auto_exposure", args.auto_exposure),
-                            ("exposure", args.exposure), ("emitter_enabled", args.emitter),
-                            ("laser_power", args.laser_power)):
-            if value is not None:
-                sensor.set_option(getattr(rs.option, name), value)
-        end = time.monotonic() + args.warmup_s
-        while time.monotonic() < end:
-            pipeline.wait_for_frames()
-
-        def grab(n: int) -> list[Frame]:
-            for _ in range(5):  # drop what queued while the operator placed the pallet
-                pipeline.poll_for_frames()
-            out = []
-            for _ in range(n):
-                got = pipeline.wait_for_frames()
-                raw = rgb = rgb_ts = rgb_domain = None
-                if align is not None:
-                    color = got.get_color_frame()
-                    raw = np.asanyarray(color.get_data()).copy()  # before alignment: no holes where depth is 0
-                    rgb_ts, rgb_domain = float(color.get_timestamp()), str(color.get_frame_timestamp_domain())
-                    got = align.process(got)
-                    rgb = np.asanyarray(got.get_color_frame().get_data()).copy()
-                depth = got.get_depth_frame()
-                out.append(Frame(np.asanyarray(depth.get_data()).copy(), int(depth.get_frame_number()),
-                                 float(depth.get_timestamp()), str(depth.get_frame_timestamp_domain()), rgb, rgb_ts,
-                                 rgb_domain, raw))
-            return out
-
-        depth_profile = profile.get_stream(rs.stream.depth)
-        options = {name: float(sensor.get_option(getattr(rs.option, name))) for name in OPTIONS
-                   if sensor.supports(getattr(rs.option, name))}
-        device = {
-            "name": dev.get_info(rs.camera_info.name),
-            "serial_sha256": hashlib.sha256(dev.get_info(rs.camera_info.serial_number).encode()).hexdigest(),
-            "firmware": dev.get_info(rs.camera_info.firmware_version), "sdk": rs.__version__,
-            "depth_scale_m": float(sensor.get_depth_scale()),
-            "stream": {"width": width, "height": height, "fps": args.fps, "format": "z16"},
-            "intrinsics": _intrinsics(depth_profile),
-            "options": options, "aligned_to_color": False, "color_aligned_to_depth": bool(args.color),
-            "post_processing": [],
-        }
+        pipeline, config = rs.pipeline(), rs.config()
+        config.enable_device(serial)
+        config.enable_stream(rs.stream.depth, width, height, rs.format.z16, args.fps)
         if args.color:
-            color_profile = profile.get_stream(rs.stream.color)
-            ext = depth_profile.get_extrinsics_to(color_profile)
-            device["color_intrinsics"] = _intrinsics(color_profile)  # before alignment
-            device["depth_to_color"] = {"rotation": list(ext.rotation), "translation_m": list(ext.translation)}
-        yield grab, device
+            config.enable_stream(rs.stream.color, width, height, rs.format.rgb8, args.fps)
+        align = rs.align(rs.stream.depth) if args.color else None  # colour onto the depth grid; depth unchanged
+        quiet = False
+        try:
+            yield from _streaming(rs, pipeline, config, args, width, height, align)
+        finally:
+            pipeline.stop()  # also after a start that raised: it may have begun streaming
+            quiet = True
     finally:
-        pipeline.stop()
+        if quiet:
+            lock.release()
+
+
+def _choose_serial(rs, wanted: str | None) -> str:
+    """The camera to open: ``--serial`` if given (it must be connected); otherwise the only one connected. With more
+    than one and no ``--serial`` the capture refuses rather than taking the first (it may not be the mounted camera,
+    or not support the asked streams)."""
+    serials = [str(d.get_info(rs.camera_info.serial_number)) for d in rs.context().query_devices()]
+    if not serials:
+        raise RuntimeError("no RealSense device found")
+    if wanted is not None:
+        if wanted not in serials:
+            raise RuntimeError(f"RealSense {wanted} is not connected (found {', '.join(serials)})")
+        return wanted
+    if len(serials) > 1:
+        raise RuntimeError(f"several RealSense devices ({', '.join(serials)}): pass --serial")
+    return serials[0]
+
+
+def _streaming(rs, pipeline, config, args, width: int, height: int, align):
+    """Start the pipeline, set the options and warm up; yield (grab, device) once (the caller stops it)."""
+    profile = pipeline.start(config)
+    dev = profile.get_device()
+    sensor = dev.first_depth_sensor()
+    for name, value in (("visual_preset", args.preset), ("enable_auto_exposure", args.auto_exposure),
+                        ("exposure", args.exposure), ("emitter_enabled", args.emitter),
+                        ("laser_power", args.laser_power)):
+        if value is not None:
+            sensor.set_option(getattr(rs.option, name), value)
+    end = time.monotonic() + args.warmup_s
+    while time.monotonic() < end:
+        pipeline.wait_for_frames()
+
+    def grab(n: int) -> list[Frame]:
+        for _ in range(5):  # drop what queued while the operator placed the pallet
+            pipeline.poll_for_frames()
+        out = []
+        for _ in range(n):
+            got = pipeline.wait_for_frames()
+            raw = rgb = rgb_ts = rgb_domain = None
+            if align is not None:
+                color = got.get_color_frame()
+                raw = np.asanyarray(color.get_data()).copy()  # before alignment: no holes where depth is 0
+                rgb_ts, rgb_domain = float(color.get_timestamp()), str(color.get_frame_timestamp_domain())
+                got = align.process(got)
+                rgb = np.asanyarray(got.get_color_frame().get_data()).copy()
+            depth = got.get_depth_frame()
+            out.append(Frame(np.asanyarray(depth.get_data()).copy(), int(depth.get_frame_number()),
+                             float(depth.get_timestamp()), str(depth.get_frame_timestamp_domain()), rgb, rgb_ts,
+                             rgb_domain, raw))
+        return out
+
+    depth_profile = profile.get_stream(rs.stream.depth)
+    options = {name: float(sensor.get_option(getattr(rs.option, name))) for name in OPTIONS
+               if sensor.supports(getattr(rs.option, name))}
+    device = {
+        "name": dev.get_info(rs.camera_info.name),
+        "serial_sha256": hashlib.sha256(dev.get_info(rs.camera_info.serial_number).encode()).hexdigest(),
+        "firmware": dev.get_info(rs.camera_info.firmware_version), "sdk": rs.__version__,
+        "depth_scale_m": float(sensor.get_depth_scale()),
+        "stream": {"width": width, "height": height, "fps": args.fps, "format": "z16"},
+        "intrinsics": _intrinsics(depth_profile),
+        "options": options, "aligned_to_color": False, "color_aligned_to_depth": bool(args.color),
+        "post_processing": [],
+    }
+    if args.color:
+        color_profile = profile.get_stream(rs.stream.color)
+        ext = depth_profile.get_extrinsics_to(color_profile)
+        device["color_intrinsics"] = _intrinsics(color_profile)  # before alignment
+        device["depth_to_color"] = {"rotation": list(ext.rotation), "translation_m": list(ext.translation)}
+    yield grab, device
 
 
 def _mount(args):
     return None if args.mount_xyz is None else {"xyz_m": args.mount_xyz, "rpy_rad": args.mount_rpy}
 
 
-def capture(args) -> None:
-    with open_camera(args, args.width, args.height) as (grab, device):
+def capture(args, rs=None) -> None:
+    with open_camera(args, args.width, args.height, rs=rs) as (grab, device):
         frames = grab(args.frames)
     roi = None if args.roi is None else [int(v) for v in args.roi.split(",")]
     setup = {"label": args.label, "distance_m": args.distance_m, "distance_method": args.distance_method,
@@ -389,6 +428,8 @@ def main(argv=None):
     p.add_argument("--width", type=int, default=640)
     p.add_argument("--height", type=int, default=480)
     p.add_argument("--fps", type=int, default=30)
+    p.add_argument("--serial", default=None,
+                   help="the camera's serial number (needed when more than one RealSense is connected)")
     p.add_argument("--preset", type=float, default=None)
     p.add_argument("--auto-exposure", type=float, default=None)
     p.add_argument("--exposure", type=float, default=None)

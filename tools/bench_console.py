@@ -798,7 +798,7 @@ class BenchConsole:
             self.fate.pop(seq, None)  # a seq queued again after the ring wrapped starts with no fate (round 4 P2-1)
             self.written.pop(seq, None)
             self.write_info.pop(seq, None)  # nor an earlier write's record (B2a-2 impl P2)
-        if info and what in ("written", "dropped", "abandoned"):
+        if info and what in ("written", "dropped", "abandoned", "refused"):
             seq = int(info["seq"]) & 0xFFFF
             if what == "written":
                 done = int(self.clock())
@@ -819,7 +819,7 @@ class BenchConsole:
             if what == "written" and info.get("kind") == "BENCH_HOLD" and self.run is not None:
                 self.run.nonzero_written = True  # a hold went out: it may have driven
         r = self.run
-        if r is not None and info and what in ("written", "dropped", "abandoned", "event"):
+        if r is not None and info and what in ("written", "dropped", "abandoned", "refused", "event"):
             extra = {}
             w = self.write_info.get(int(info["seq"]) & 0xFFFF) if what == "written" and "seq" in info else None
             if w is not None:
@@ -1805,7 +1805,7 @@ class BenchConsole:
                 return
 
     def _pending(self, seq: int | None) -> bool:
-        """Queued and not yet written, dropped or abandoned."""
+        """Queued and not yet written, dropped, abandoned or refused (the recovery guard, P4b-1 1-4)."""
         return seq is not None and seq not in self.fate
 
     def _stop(self, r: Run, now: int) -> None:
@@ -2487,6 +2487,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    """The console's exit: 1 whenever its device was not released or its link ended (P4b-1 1-5, Codex round 3 P2-1),
+    whatever the console itself returned -- a refusal at the first opening included."""
+    box: dict = {}
+    code = _main(argv, box)
+    return 1 if box.get("release_failed") else code
+
+
+def _main(argv, box: dict) -> int:
     args = build_parser().parse_args(argv)
     if args.host not in LOOPBACK and not args.console_lan:
         print("refused: a non-loopback --host needs --console-lan", file=sys.stderr)
@@ -2553,6 +2561,8 @@ def main(argv=None) -> int:
         PROBE.loop_start()
         try:
             while (end is None or time.monotonic() < end) and not stop_asked["v"]:
+                if getattr(dev, "ended", None) is not None:
+                    break  # the link ended (its recovery claim lost, or a release timed out, P4b-1 1-4 / 1-5)
                 PROBE.loop_tick()
                 console.cycle()
                 time.sleep(CYCLE_S)
@@ -2561,12 +2571,23 @@ def main(argv=None) -> int:
         finally:
             shutdown(console)
     finally:
-        if server is not None:
-            server.stop()
-        if isinstance(dev, ModelDevice):
-            dev.close()
-        elif dev is not None and dev.link is not None:
-            dev.link.close()
+        def stop_server():
+            if server is not None:
+                server.stop()
+
+        def release():
+            if isinstance(dev, ModelDevice):
+                dev.close()
+            elif dev is not None:
+                if dev.link is not None and not dev.close("exit"):  # the one release path (P4b-1 1-5)
+                    print(json.dumps({"t": "release_timeout", "device": args.device}), file=sys.stderr, flush=True)
+                if getattr(dev, "ended", None) is not None:
+                    print(json.dumps({"t": "link_ended", "why": dev.ended}), file=sys.stderr, flush=True)
+                    box["release_failed"] = True  # main() exits 1
+
+        from real_mcu_link import run_all
+
+        run_all(stop_server, release)  # the release runs even when the server's stop failed (round 4 P2-3)
     return 0
 
 

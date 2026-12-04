@@ -52,8 +52,23 @@ bool drive_config_valid(const drive_config *c)
         c->spi_timeout_us < 2u * c->period_us || c->spi_timeout_us > max_us ||
         c->status_poll_ms == 0 || c->status_poll_ms > max_ms || c->overrun_limit == 0 ||
         c->adc_invalid_limit == 0 || c->overcurrent_hold_ms == 0 ||
-        c->overcurrent_hold_ms > max_ms) {
+        c->overcurrent_hold_ms > max_ms || c->lift_turns.step_per_ms == 0u || c->lift_turns.gap_us == 0u ||
+        c->lift_turns.gap_us > max_us || c->lift_turns.zero_near >= 2048u || c->lift_turns.late_us == 0u ||
+        c->lift_turns.late_us > max_us || c->lift_turns.bundle_max_us == 0u ||
+        c->lift_turns.bundle_max_us >= 500u || 2u * c->lift_turns.bundle_max_us >= c->lift_turns.gap_us) {
+        /* bundle_max_us: two reads leave a positive lower bound of a 1 kHz interval and of the gap (Codex lift r23) */
         return false;
+    }
+    {
+        /* lift multi-turn plan 2.3: a step the gap allows stays within 1536 counts and within half a turn less the
+           zero band (Codex lift r18 P2-3) */
+        uint32_t window = 2048u - c->lift_turns.zero_near;
+        if (window > 1536u) {
+            window = 1536u;
+        }
+        if ((uint64_t)c->lift_turns.step_per_ms * c->lift_turns.gap_us > (uint64_t)window * 1000u) {
+            return false;
+        }
     }
     for (int i = 0; i < 2; i++) {
         const wheel_enc_config *w = &c->wheel[i];
@@ -587,6 +602,7 @@ bool drive_init(drive *d, const drive_config *c, const drive_inputs *first, uint
     }
     abs_axis_init(&d->steer);
     abs_axis_init(&d->lift);
+    lift_turns_init(&d->lturns, &c->lift_turns);
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         d->out.drvoff[ch] = true;
     }
@@ -801,6 +817,24 @@ static void read_sensors(drive *d, const drive_inputs *in)
     }
     abs_axis_update(&d->steer, &c->steer, in->abs_frame[0], in->abs_fresh[0]);
     abs_axis_update(&d->lift, &c->lift, in->abs_frame[1], in->abs_fresh[1]);
+    {
+        /* v4: the lift's multi-turn count on the frame's acquisition time (plan 2.1, 2.2) */
+        bool fresh = in->abs_fresh[1];
+        /* the latch lies between the bundle's start (taken before the first CS edge) and its completion. The start
+           is the sample's time: STATE's lift_count_age_us is an upper bound and a sample counts as taken after a
+           deadline only if its read began after it (Codex lift r19 P2, L3); intervals run to the completion, so the
+           counter's gap and step bound judge an upper bound too (Codex lift r20 P2). Without a start (the HIL model:
+           a frame made at the tick) both are the completion */
+        uint32_t back_hi = in->now_us - in->abs_time_us[1];
+        uint32_t back_lo = in->abs_start_known[1] ? in->now_us - in->abs_start_us[1] : back_hi;
+        if (fresh && (back_lo > 0x7fffffffu || back_hi > back_lo || (uint64_t)back_lo > d->time_us)) {
+            fresh = false; /* acquired after this tick's time, or completed before it started: never counted */
+        }
+        uint64_t t_lo = fresh ? d->time_us - back_lo : d->time_us;
+        uint64_t t_hi = fresh ? d->time_us - back_hi : d->time_us;
+        lift_turns_tick(&d->lturns, fresh, in->abs_frame[1], c->lift.crc, t_lo, t_hi, d->time_us);
+    }
+    d->adc_fresh_now = in->adc_fresh;
 #if defined(FW_CORE_BENCH)
     bench_note_kth_invalid(d);
 #endif
@@ -2584,6 +2618,21 @@ void drive_fill_state(const drive *d, link_state *s)
         s->kth_frames[i] = (uint16_t)ax[i]->frames;
         s->kth_crc_errors[i] = (uint16_t)ax[i]->crc_errors;
         s->kth_alt_crc_errors[i] = (uint16_t)ax[i]->alt_crc_errors;
+    }
+    {
+        const lift_turns *lt = &d->lturns;
+        s->lift_count = (int32_t)lt->reported;
+        s->lift_origin_count = (int32_t)lt->origin;
+        s->lift_epoch = lt->epoch;
+        s->lift_status = (uint8_t)((lift_turns_count_valid(lt) ? LINK_LIFT_COUNT_VALID : 0u) |
+                                   (lt->tentative ? LINK_LIFT_COUNT_TENTATIVE : 0u) |
+                                   (d->adc_fresh_now ? LINK_LIFT_CURRENT_FRESH : 0u) |
+                                   ((uint32_t)(lt->k.cause & 3u) << LINK_LIFT_CAUSE_SHIFT));
+        s->lift_zero_frames = lt->zero_frames;
+        s->lift_peak_step = lift_turns_peak_step(lt);
+        s->lift_interval_max_us = lift_turns_interval_max_us(lt);
+        s->vehicle_calibration = d->cfg->vehicle_calibration;
+        s->lift_count_age_us = lift_turns_count_age_us(lt, d->time_us);
     }
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         s->current_ma[ch] = sat16(d->current_a[ch] * 1000.0f);

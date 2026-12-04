@@ -257,6 +257,31 @@ def imu_config_from(raw) -> ImuConfig:
     return ImuConfig(**values)
 
 
+_HEX12 = frozenset("0123456789abcdef")
+
+
+def _pair(value, keys: tuple[str, str], name: str):
+    """``{serial, <record>}``: both null (None) or a serial and 12 lower-case hex (the pair); else ``ValueError``."""
+    if not isinstance(value, dict) or set(value) != set(keys):
+        raise ValueError(f"{name}: expected {{{', '.join(keys)}}}, got {value!r}")
+    serial, sha = value[keys[0]], value[keys[1]]
+    if serial is None and sha is None:
+        return None
+    if not (isinstance(serial, str) and serial and isinstance(sha, str) and len(sha) == 12 and set(sha) <= _HEX12):
+        raise ValueError(f"{name}: a serial and 12 hex digits, or both null; got {value!r}")
+    return serial, sha
+
+
+def imu_level_ref_for(raw: dict):
+    """``safety_watch.yaml imu.level_ref_for`` (P3 design 2.4): ``(serial, mount_record)`` the level reference was
+    taken on, or None (not taken, or an older file without the key). Read apart from ``ImuConfig`` so recorded
+    configurations replay unchanged."""
+    imu = (raw or {}).get("imu") or {}
+    if "level_ref_for" not in imu:
+        return None
+    return _pair(imu["level_ref_for"], ("serial", "mount_record"), "imu.level_ref_for")
+
+
 _NO_GENERATION = object()  # no sample or generation noted yet
 
 
