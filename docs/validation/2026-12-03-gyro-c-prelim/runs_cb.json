@@ -1,0 +1,216 @@
+{
+ "format": "gyro_v5_runs/1",
+ "cb": [
+  {
+   "scene": "line_1_m",
+   "seed": 30,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_1_s30_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_1_s30_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "line_1_m",
+   "seed": 31,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_1_s31_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_1_s31_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "line_1_m",
+   "seed": 32,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_1_s32_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_1_s32_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "line_1_m",
+   "seed": 33,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_1_s33_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_1_s33_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "line_1_m",
+   "seed": 34,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_1_s34_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_1_s34_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "line_2_m",
+   "seed": 35,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_2_s35_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_2_s35_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "line_2_m",
+   "seed": 36,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_2_s36_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_2_s36_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "line_2_m",
+   "seed": 37,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_2_s37_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_2_s37_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "line_2_m",
+   "seed": 38,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_2_s38_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_2_s38_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "line_2_m",
+   "seed": 39,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_2_s39_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_line_2_s39_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "aisle_rack",
+   "seed": 40,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_aisle_s40_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_aisle_s40_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "aisle_rack",
+   "seed": 41,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_aisle_s41_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_aisle_s41_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "aisle_rack",
+   "seed": 42,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_aisle_s42_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_aisle_s42_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "aisle_rack",
+   "seed": 43,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_aisle_s43_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_aisle_s43_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  },
+  {
+   "scene": "aisle_rack",
+   "seed": 44,
+   "attempts": [
+    {
+     "steer": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_aisle_s44_steer",
+     "gyro": "/home/projects/forklift/test_runs/gyro_v5_c_prelim/cb/cb_aisle_s44_gyro",
+     "external": {
+      "steer": null,
+      "gyro": null
+     }
+    }
+   ]
+  }
+ ],
+ "ca": []
+}
