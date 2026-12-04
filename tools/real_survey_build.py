@@ -46,7 +46,9 @@ bridge will start them (PR-D).
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -249,7 +251,14 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
     failed = None
     sent = 0
     complete = True
-    with open(out / "sends.jsonl", "w", encoding="utf-8") as rows:
+    digest = hashlib.sha256()  # the bytes written, as they are written: the bundle binds the rows to it
+
+    with open(out / "sends.jsonl", "wb") as handle:
+        def put(row):
+            line = (json.dumps(row) + "\n").encode()
+            handle.write(line)
+            digest.update(line)
+
         for s in inputs.sends():
             sent += 1
             row = {"scan_id": s.scan.scan_id, "stamp_s": s.scan.stamp_s, "record": s.candidate.n,
@@ -259,12 +268,11 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
                 reply = exchange(s.scan)
             except SlamLinkFailure as exc:
                 failed = {"scan_id": s.scan.scan_id, "reason": exc.reason if exc.reason is not None else str(exc)}
-                rows.write(json.dumps({**row, "status": "failed", "reason": failed["reason"]}) + "\n")
+                put({**row, "status": "failed", "reason": failed["reason"]})
                 complete = False
                 break
             replies[reply.status] += 1
-            rows.write(json.dumps({**row, "status": reply.status, "reason": reply.reason,
-                                   "slam_wall_s": reply.slam_wall_s}) + "\n")
+            put({**row, "status": reply.status, "reason": reply.reason, "slam_wall_s": reply.slam_wall_s})
             if reply.status != ("processed" if s.expect_pose else "skipped"):
                 unexpected.append(s.scan.scan_id)
             for role in s.roles:
@@ -282,15 +290,67 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
               "problems": problems, "end_problems": end_problems, "counts": dict(sorted(inputs.counts.items())),
               "forced": forced, "records": list(records or []),
               "settings": settings_view(settings) if settings is not None else None, "fit": fit,
-              "pass_id": pass_id}
+              "pass_id": pass_id, "sends_sha256": digest.hexdigest()}
     (out / "drive.json").write_text(json.dumps(result, indent=1))
     return result
+
+
+class NotDurable(OSError):
+    """A synced write that could not be synced: what was published may not survive a power cut (exit 3)."""
+
+
+def _sync(path: Path, *, published: bool = False) -> None:
+    """fsync ``path`` (a file or a folder). ``published``: a failure is ``NotDurable`` (``report_not_durable``)."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        if published:
+            raise NotDurable(exc.errno, f"report_not_durable: {path}: {exc.strerror or exc}") from exc
+        raise
+
+
+def _listing(path: Path) -> dict:
+    """A ``sha256sum`` listing by file name (the containers write absolute paths in their own mounts)."""
+    out = {}
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        return out
+    for line in text.splitlines():
+        if line.strip():
+            digest, name = line.split(maxsplit=1)
+            out[Path(name.strip().lstrip("*")).name] = digest
+    return out
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return None
+
+
+def _sha_bytes(raw: bytes | None) -> str | None:
+    return None if raw is None else hashlib.sha256(raw).hexdigest()
+
+
+def _nodes_from(raw: bytes) -> dict:
+    """``ssb.read_nodes`` on bytes already read and hashed."""
+    rows = list(csv.DictReader(io.StringIO(raw.decode())))
+    return {key: np.asarray([float(r[key]) for r in rows]) for key in
+            ("unique_id", "state_id", "stamp_s", "x", "y", "yaw", "odom_x", "odom_y", "odom_yaw")}
 
 
 def _finalize(drive_dir: Path, bridge: Path, container_exit: Path, readback: Path) -> tuple[dict, dict | None]:
     """The simulated survey's finalize check (``slam_survey_bundle.finalize_check``) with the drive in place of the
     runner: the drive answered to its end, the bridge container exited 0 with a clean status, the graph was written,
-    and the read-back /map settled and is the dumped graph's karto grid (resolution, origin, yaw 0)."""
+    and the read-back /map settled and is the dumped graph's karto grid (resolution, origin, yaw 0). The dump is read
+    once and must be what the read-back container listed right after the dumper (``dump_sha256.txt``, C3c-2 Codex
+    round 4): ``dump_changed`` names a file that is not."""
     out: dict = {}
     d = json.loads((drive_dir / "drive.json").read_text()) if (drive_dir / "drive.json").exists() else None
     out["drive_complete"] = bool(d and d.get("complete"))
@@ -303,14 +363,18 @@ def _finalize(drive_dir: Path, bridge: Path, container_exit: Path, readback: Pat
     out["graph_files"] = {name: p.stat().st_size if p.exists() else None for name, p in files.items()}
     grab = json.loads((readback / "map_grab.json").read_text()) if (readback / "map_grab.json").exists() else None
     out["map_grab"] = grab
-    gpath = readback / "dump" / "graph.json"
-    graph = json.loads(gpath.read_text()) if gpath.exists() else None
+    listed = _listing(readback / "dump_sha256.txt")
+    raw = {name: _read_bytes(readback / "dump" / name) for name in ("graph.json", "grid.u8")}
+    out["dump_changed"] = [n for n, b in raw.items() if b is None or listed.get(n) != _sha_bytes(b)]
+    graph = json.loads(raw["graph.json"]) if raw["graph.json"] is not None else None
     out["graph"] = graph
     grid, same = None, None
-    if grab and grab.get("settled") and (readback / "map.npz").exists() and graph and "width" in graph:
-        with np.load(readback / "map.npz") as m:
+    npz = _read_bytes(readback / "map.npz")
+    if grab and grab.get("settled") and npz is not None and graph and "width" in graph \
+            and raw["grid.u8"] is not None:
+        with np.load(io.BytesIO(npz)) as m:
             grid = {"data": m["data"].copy(), "origin": m["origin"].copy(), "resolution_m": float(m["resolution_m"])}
-        cells = np.fromfile(readback / "dump" / "grid.u8", dtype=np.uint8).reshape(graph["height"], graph["width"])
+        cells = np.frombuffer(raw["grid.u8"], dtype=np.uint8).reshape(graph["height"], graph["width"])
         same = bool(cells.shape == grid["data"].shape and np.array_equal(ssb.karto_to_map(cells), grid["data"])
                     and np.allclose(graph["origin"], grid["origin"][:2], rtol=0.0, atol=1e-9)
                     and abs(float(grid["origin"][2])) <= 1e-12
@@ -319,7 +383,8 @@ def _finalize(drive_dir: Path, bridge: Path, container_exit: Path, readback: Pat
     out["ok"] = bool(out["drive_complete"] and out["bridge_container_exit"] == "0"
                      and status is not None and status.get("ok") and not status.get("pending")
                      and not status.get("records_dropped") and not status.get("records_unsettled")
-                     and out["serialized"] and all(out["graph_files"].values()) and same)
+                     and out["serialized"] and all(out["graph_files"].values()) and same
+                     and not out["dump_changed"])
     return out, grid
 
 
@@ -357,13 +422,7 @@ def _graph_is_this_pass(nodes: dict, rows: list, bridge_dir: Path, readback: Pat
             continue
         worst_m = max(worst_m, float(np.hypot(got[0] - o[0], got[1] - o[1])))
         worst_rad = max(worst_rad, abs(float(np.remainder(got[2] - o[2] + np.pi, 2 * np.pi) - np.pi)))
-    loaded = {}
-    listing = Path(readback) / "input_sha256.txt"
-    if listing.exists():
-        for line in listing.read_text().splitlines():
-            if line.strip():
-                digest, name = line.split(maxsplit=1)
-                loaded[Path(name.strip()).name] = digest
+    loaded = _listing(Path(readback) / "input_sha256.txt")
     files = {name: hashlib.sha256((Path(bridge_dir) / "bundle" / name).read_bytes()).hexdigest()
              if (Path(bridge_dir) / "bundle" / name).exists() else None for name in ("map.posegraph", "map.data")}
     same_files = bool(loaded) and all(files[k] is not None and loaded.get(k) == files[k] for k in files)
@@ -1150,14 +1209,26 @@ def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: P
     besides, the drive was ok and every forced node is in the graph; the manifest carries that verdict too, so a
     bundle always says what it is. ``report_out``: the report, written whole before the bundle is published and then
     linked there without replacing anything (``report_written`` false when a file took the name meanwhile) -- a
-    failure before the publication leaves neither."""
+    failure before the publication leaves neither.
+
+    The pass's own files are read once and bound where they were made (C3c-2 Codex rounds 3-4): the rows to the
+    digest the drive took as it wrote them, the nodes to the read-back container's listing -- otherwise
+    ``pass_files_changed``, no bundle -- and their hashes go in the report and the manifest (``pass_files``, keyed by
+    the path from the pass folder) for the erase check to read back. The graph files are hashed again as copied into
+    the bundle and published only when they are the files the read-back loaded (``graph_not_the_readbacks``). Each
+    bundle file and its folder are synced before the rename, the parent after it, the report's folder after the link;
+    a sync failing after either is ``NotDurable``."""
     out, drive_dir = Path(out), Path(drive_dir)
     report: dict = {"survey": str(survey), "frame": "odometry_from_site_start_unfitted", "fit": None,
                     "out_exists": out.exists()}
     finalize, grid = _finalize(drive_dir, Path(bridge_dir), Path(container_exit), Path(readback))
     report["finalize"] = finalize
-    drive_rep = json.loads((drive_dir / "drive.json").read_text()) if (drive_dir / "drive.json").exists() \
-        else {"ok": False}
+    base = drive_dir.parent
+    key = {name: os.path.relpath(path, base) for name, path in (
+        ("sends", drive_dir / "sends.jsonl"), ("drive", drive_dir / "drive.json"),
+        ("nodes", Path(readback) / "dump" / "nodes.csv"))}
+    raw = {name: _read_bytes(base / rel) for name, rel in key.items()}
+    drive_rep = json.loads(raw["drive"]) if raw["drive"] is not None else {"ok": False}
     report["drive"] = {k: drive_rep.get(k)
                        for k in ("ok", "complete", "sent", "replies", "failed", "problems", "end_problems")}
     problems, records = check_records(survey_paths(survey), settings)
@@ -1166,10 +1237,15 @@ def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: P
     report["records"], report["settings"] = records, settings_view(settings)
     if drive_rep.get("fit") is not None:  # a second mapping: the odometry placed on the fitted start
         report["fit"], report["frame"] = drive_rep["fit"], "site_fitted"
-    rows = [json.loads(x) for x in (drive_dir / "sends.jsonl").read_text().splitlines()] \
-        if (drive_dir / "sends.jsonl").exists() else []
-    nodes_csv = Path(readback) / "dump" / "nodes.csv"
-    nodes = ssb.read_nodes(nodes_csv) if nodes_csv.exists() else None
+    report["pass_files"] = {key[name]: _sha_bytes(raw[name]) for name in ("sends", "drive", "nodes")}
+    report["pass_files_changed"] = [key[name] for name, made in (
+        ("sends", drive_rep.get("sends_sha256")),
+        ("nodes", _listing(Path(readback) / "dump_sha256.txt").get("nodes.csv")))
+        if raw[name] is None or made is None or _sha_bytes(raw[name]) != made]
+    report["mask_sha256"] = (drive_rep.get("mask") or {}).get("sha256")
+    report["graph_not_the_readbacks"] = []
+    rows = [json.loads(x) for x in raw["sends"].decode().splitlines()] if raw["sends"] is not None else []
+    nodes = _nodes_from(raw["nodes"]) if raw["nodes"] is not None else None
     report["nodes"] = ssb.nodes_check(nodes, rows) if nodes is not None else {"ok": False, "reason": "no nodes.csv"}
     report["this_pass"] = _graph_is_this_pass(nodes, rows, Path(bridge_dir), Path(readback), drive_rep.get("pass_id")) \
         if nodes is not None else {"ok": False}
@@ -1177,8 +1253,8 @@ def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: P
     report["forced"] = _forced_nodes(nodes, rows, main_end_optional=optional) if nodes is not None \
         else {"ok": False, "nodes": {}, "missing": []}
     publish = (finalize["ok"] and report["nodes"]["ok"] and report["this_pass"]["ok"] and not report["out_exists"]
-               and not report["records_changed"]
-               and not report["settings_changed"])
+               and not report["records_changed"] and not report["settings_changed"]
+               and not report["pass_files_changed"])
     verdict = {"ok": bool(drive_rep.get("ok") and report["forced"]["ok"]), "drive_ok": bool(drive_rep.get("ok")),
                "forced_missing": report["forced"].get("missing", []),
                "end_problems": drive_rep.get("end_problems") or []}
@@ -1191,7 +1267,14 @@ def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: P
             manifest = _write_bundle(tmp_bundle, bridge_dir=Path(bridge_dir), readback=Path(readback), grid=grid,
                                      report=report, finalize=finalize, survey=Path(survey), records=records,
                                      settings=settings, slam_params=Path(slam_params), image=image, verdict=verdict)
-            report["map_id"], report["bundle_written"], report["ok"] = manifest["map_id"], True, verdict["ok"]
+            loaded = _listing(Path(readback) / "input_sha256.txt")
+            report["graph_not_the_readbacks"] = [n for n in ("map.posegraph", "map.data")
+                                                 if loaded.get(n) is None or manifest["files"][n] != loaded[n]]
+            if report["graph_not_the_readbacks"]:
+                shutil.rmtree(tmp_bundle, ignore_errors=True)
+                tmp_bundle = None
+            else:
+                report["map_id"], report["bundle_written"], report["ok"] = manifest["map_id"], True, verdict["ok"]
         if report_out is not None:
             report_out = Path(report_out)
             report_out.parent.mkdir(parents=True, exist_ok=True)
@@ -1199,12 +1282,15 @@ def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: P
         if tmp_bundle is not None:
             os.rename(tmp_bundle, out)  # an empty folder made meanwhile would be replaced; one with files refuses it
             tmp_bundle = None
+            _sync(out.parent, published=True)
         if tmp_report is not None:
             try:
                 os.link(tmp_report, report_out)  # never replaces
                 report["report_written"] = True
             except FileExistsError:
                 report["report_written"] = False
+            if report["report_written"]:
+                _sync(report_out.parent, published=True)
     finally:
         if tmp_bundle is not None:
             shutil.rmtree(tmp_bundle, ignore_errors=True)
@@ -1239,8 +1325,13 @@ def _write_bundle(out: Path, *, bridge_dir: Path, readback: Path, grid: dict, re
         "slam_toolbox_version": version.read_text().strip() if version.exists() else None,
         "image": image,
         "build": verdict,
+        "pass_files": report["pass_files"],
+        "mask_sha256": report["mask_sha256"],
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    for name in (*ssb.BUNDLE_FILES, "manifest.json"):
+        _sync(out / name)
+    _sync(out)
     return manifest
 
 
@@ -1443,9 +1534,13 @@ def main(argv=None) -> int:
     if a.report.resolve().is_relative_to(a.out.resolve()):
         print(f"report {a.report} must not be inside the bundle {a.out}")
         return 2
-    report = bundle(survey=a.survey, drive_dir=a.drive, bridge_dir=a.bridge, container_exit=a.container_exit,
-                    readback=a.readback, slam_params=a.slam_params, image=a.image, settings=settings, out=a.out,
-                    report_out=a.report)
+    try:
+        report = bundle(survey=a.survey, drive_dir=a.drive, bridge_dir=a.bridge, container_exit=a.container_exit,
+                        readback=a.readback, slam_params=a.slam_params, image=a.image, settings=settings, out=a.out,
+                        report_out=a.report)
+    except NotDurable as exc:
+        print(json.dumps({"ok": False, "environment": "report_not_durable", "error": str(exc)}))
+        return 3
     if not report.get("report_written"):
         print(f"report {a.report} appeared meanwhile: not replaced (a bundle written carries its verdict)")
         return 2

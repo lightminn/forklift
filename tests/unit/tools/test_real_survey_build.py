@@ -171,6 +171,7 @@ def test_the_drive_sends_the_choice_and_records_every_reply(tmp_path, settings):
     assert set(forced) == {"start", "mark_1", "mark_2", "mark_3", "end"}
     assert all(f["status"] == "processed" for f in forced.values())
     assert rows[-1]["roles"] == ["end"] and json.loads((tmp_path / "drive" / "drive.json").read_text()) == out
+    assert out["sends_sha256"] == hashlib.sha256((tmp_path / "drive" / "sends.jsonl").read_bytes()).hexdigest()
     assert out["records"] == rsb.check_records(rsb.survey_paths(folder), settings)[1]
     assert out["settings"] == rsb.settings_view(settings)
     # what went out is the scan the choice made: its odometry, stamp and ranges
@@ -182,6 +183,7 @@ def test_a_failed_reply_ends_the_drive(tmp_path, settings):
     out = _drive(tmp_path, settings, folder, FakeBridge(fail_at=7))
     assert not out["ok"] and not out["complete"] and out["sent"] == 7
     assert out["failed"] == {"scan_id": 7, "reason": "slam_toolbox_stalled"}
+    assert out["sends_sha256"] == hashlib.sha256((tmp_path / "drive" / "sends.jsonl").read_bytes()).hexdigest()
 
 
 def test_a_forced_node_slam_toolbox_did_not_process_fails_the_drive(tmp_path, settings):
@@ -244,7 +246,16 @@ def _epoch(tmp_path, settings, *, drop_node=None, serialize="result=0\nserialize
     lines += [f"{i},{i},{r['stamp_s']!r},{r['odom'][0]},{r['odom'][1]},{r['odom'][2]},{r['odom'][0]},{r['odom'][1]},"
               f"{r['odom'][2]}" for i, r in enumerate(done)]
     (rb / "dump" / "nodes.csv").write_text("\n".join(lines) + "\n")
+    _rehash_dump(tmp_path)
     return folder, rows
+
+
+def _rehash_dump(tmp_path):
+    """``dump_sha256.txt`` as the read-back container writes it right after the dumper (sha256sum of the three)."""
+    dump = tmp_path / "readback" / "dump"
+    (tmp_path / "readback" / "dump_sha256.txt").write_text(
+        "".join(f"{hashlib.sha256((dump / n).read_bytes()).hexdigest()}  /out/dump/{n}\n"
+                for n in ("nodes.csv", "graph.json", "grid.u8")))
 
 
 def _bundle(tmp_path, folder, settings, out=None):
@@ -268,6 +279,11 @@ def test_a_clean_run_is_bundled_with_its_forced_nodes(tmp_path, settings):
                                "laser_xyz_yaw": list(settings.laser_xyz_yaw)}
     forced = report["forced"]["nodes"]
     assert set(forced) == {"start", "mark_1", "mark_2", "mark_3", "end"}
+    # the pass's own files, by hash: what the erase check reads back (C3c-2 Codex rounds 3-4)
+    files = {k: hashlib.sha256((tmp_path / k).read_bytes()).hexdigest()
+             for k in ("drive/sends.jsonl", "drive/drive.json", "readback/dump/nodes.csv")}
+    assert report["pass_files"] == man["pass_files"] == files and report["pass_files_changed"] == []
+    assert report["mask_sha256"] is None and man["mask_sha256"] is None
     end = next(r for r in rows if "end" in r["roles"])
     assert forced["end"]["stamp_s"] == end["stamp_s"] and forced["end"]["graph_pose"] == pytest.approx(end["odom"])
     assert report["frame"] == "odometry_from_site_start_unfitted" and report["fit"] is None  # a first mapping
@@ -310,6 +326,7 @@ def test_no_bundle_unless_the_run_and_its_graph_are_whole(tmp_path, settings, ca
         mark = next(r for r in rows if "mark_1" in r["roles"])
         nodes = tmp_path / "readback" / "dump" / "nodes.csv"
         nodes.write_text("\n".join(x for x in nodes.read_text().splitlines() if repr(mark["stamp_s"]) not in x) + "\n")
+        _rehash_dump(tmp_path)
     elif case == "not_serialized":
         folder, _ = _epoch(tmp_path, settings, serialize="result=1\nserialize exit 0\n")
     elif case == "drive_incomplete":
@@ -323,6 +340,7 @@ def test_no_bundle_unless_the_run_and_its_graph_are_whole(tmp_path, settings, ca
         head, *lines = nodes.read_text().splitlines()
         moved = [",".join(c if i != 6 else repr(float(c) + 0.03) for i, c in enumerate(x.split(","))) for x in lines]
         nodes.write_text("\n".join([head, *moved]) + "\n")
+        _rehash_dump(tmp_path)
     elif case == "bridge_of_another_pass":
         # Codex C2c review 3 P2: with no correction two passes send the same odometry -- the token tells them apart
         folder, _ = _epoch(tmp_path, settings)
@@ -333,6 +351,7 @@ def test_no_bundle_unless_the_run_and_its_graph_are_whole(tmp_path, settings, ca
         head, first, *lines = nodes.read_text().splitlines()
         first = ",".join(c if i != 6 else "nan" for i, c in enumerate(first.split(",")))
         nodes.write_text("\n".join([head, first, *lines]) + "\n")
+        _rehash_dump(tmp_path)
     elif case == "readback_of_other_files":
         folder, _ = _epoch(tmp_path, settings)
         (tmp_path / "bridge" / "bundle" / "map.data").write_bytes(b"other data")
@@ -1387,3 +1406,120 @@ def test_the_code_hash_follows_the_code_l4_runs(tmp_path):
     f = root / "src/forklift_core/localization/slam_map.py"
     f.write_text(f.read_text() + "\n# changed\n")
     assert rsb.code_sha256(root) != before
+
+
+
+# --- the pass's files bound where they are made (C3c-2 Codex rounds 3-4) ---------------------------------------------
+@pytest.mark.parametrize("edit", ["sends", "nodes", "no_sends_hash", "no_listing"])
+def test_pass_files_changed_after_they_were_made_are_no_bundle(tmp_path, settings, edit):
+    """The drive hashes the rows as it writes them and the read-back container the dump right after the dumper: rows
+    or nodes edited after that (or a pass without the hashes) are no bundle of this pass."""
+    folder, _ = _epoch(tmp_path, settings)
+    if edit == "sends":
+        p = tmp_path / "drive" / "sends.jsonl"
+        p.write_text(p.read_text().replace('"processed"', '"processed" ', 1))
+        want = "drive/sends.jsonl"
+    elif edit == "nodes":
+        p = tmp_path / "readback" / "dump" / "nodes.csv"
+        p.write_text(p.read_text() + "\n")
+        want = "readback/dump/nodes.csv"
+    elif edit == "no_sends_hash":
+        d = json.loads((tmp_path / "drive" / "drive.json").read_text())
+        del d["sends_sha256"]
+        (tmp_path / "drive" / "drive.json").write_text(json.dumps(d))
+        want = "drive/sends.jsonl"
+    else:
+        (tmp_path / "readback" / "dump_sha256.txt").unlink()
+        want = "readback/dump/nodes.csv"
+    report = _bundle(tmp_path, folder, settings)
+    assert want in report["pass_files_changed"]
+    assert not report["ok"] and not report["bundle_written"] and not (tmp_path / "bundle").exists()
+
+
+@pytest.mark.parametrize("name", ["graph.json", "grid.u8"])
+def test_a_dump_edited_after_the_dumper_fails_the_finalize(tmp_path, settings, name):
+    folder, _ = _epoch(tmp_path, settings)
+    p = tmp_path / "readback" / "dump" / name
+    p.write_bytes(p.read_bytes()[:-1] + bytes([p.read_bytes()[-1] ^ 1]) if name == "grid.u8"
+                  else p.read_bytes().replace(b'"scans": 3', b'"scans": 4'))
+    report = _bundle(tmp_path, folder, settings)
+    assert report["finalize"]["dump_changed"] == [name] and not report["finalize"]["ok"]
+    assert not report["bundle_written"] and not (tmp_path / "bundle").exists()
+
+
+def test_a_graph_replaced_after_its_check_is_not_published(tmp_path, settings, monkeypatch):
+    """The bundle publishes the graph the read-back loaded: its copies are hashed against ``input_sha256.txt`` before
+    the rename, so a file replaced between the pass check and the copy is not published."""
+    folder, _ = _epoch(tmp_path, settings)
+    real = rsb._graph_is_this_pass
+
+    def then_replaced(*args, **kw):
+        out = real(*args, **kw)
+        (tmp_path / "bridge" / "bundle" / "map.data").write_bytes(b"other data")
+        return out
+
+    monkeypatch.setattr(rsb, "_graph_is_this_pass", then_replaced)
+    report = _bundle(tmp_path, folder, settings)
+    assert report["this_pass"]["ok"] and report["graph_not_the_readbacks"] == ["map.data"]
+    assert not report["ok"] and not report["bundle_written"] and not (tmp_path / "bundle").exists()
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
+
+
+def _fsync_log(monkeypatch):
+    """Each fsync by the path its descriptor names, and each rename / link, in order."""
+    import os
+
+    log = []
+    real_fsync, real_rename, real_link = os.fsync, os.rename, os.link
+
+    def fsync(fd):
+        log.append(("fsync", os.readlink(f"/proc/self/fd/{fd}")))
+        return real_fsync(fd)
+
+    def rename(a, b):
+        log.append(("rename", str(b)))
+        return real_rename(a, b)
+
+    def link(a, b):
+        log.append(("link", str(b)))
+        return real_link(a, b)
+
+    monkeypatch.setattr(rsb.os, "fsync", fsync)
+    monkeypatch.setattr(rsb.os, "rename", rename)
+    monkeypatch.setattr(rsb.os, "link", link)
+    return log
+
+
+def test_the_bundle_and_its_report_are_synced_before_and_after_they_are_named(tmp_path, settings, monkeypatch):
+    """Each bundle file and its folder are synced before the rename, the parent after it; the report's folder after
+    the link -- a power cut leaves the published names pointing at whole files (plan 2.6, lead 2026-12-04)."""
+    folder, _ = _epoch(tmp_path, settings)
+    log = _fsync_log(monkeypatch)
+    assert rsb.main(_bundle_args(tmp_path, folder)) == 0
+    at = {e: i for i, e in enumerate(log)}
+    renamed = at[("rename", str(tmp_path / "bundle"))]
+    linked = at[("link", str(tmp_path / "report.json"))]
+    synced = [(i, Path(p)) for i, (kind, p) in enumerate(log) if kind == "fsync"]
+    names = {"map.posegraph", "map.data", "grid.npz", "manifest.json"}
+    files = {p.name for i, p in synced if i < renamed and p.parent.name.startswith(".bundle.")}
+    assert files == names
+    assert any(i < renamed and p.name.startswith(".bundle.") and p.parent == tmp_path for i, p in synced)
+    assert any(i > renamed and p == tmp_path for i, p in synced)
+    assert any(i > linked and p == tmp_path for i, p in synced)
+
+
+def test_a_folder_that_cannot_be_synced_is_an_environment_failure(tmp_path, settings, monkeypatch, capsys):
+    """The parent's sync failing after the rename: the bundle may not survive a power cut -- exit 3, named."""
+    import os
+
+    folder, _ = _epoch(tmp_path, settings)
+    real = os.fsync
+
+    def fsync(fd):
+        if os.readlink(f"/proc/self/fd/{fd}") == str(tmp_path):
+            raise OSError(5, "Input/output error")
+        return real(fd)
+
+    monkeypatch.setattr(rsb.os, "fsync", fsync)
+    assert rsb.main(_bundle_args(tmp_path, folder)) == 3
+    assert "report_not_durable" in capsys.readouterr().out
