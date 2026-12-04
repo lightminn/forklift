@@ -295,3 +295,18 @@ test("an auto-repeat never starts a key this page did not see go down (pressed i
   i.setKeys({ w: true }, { repeat: true }); // and that press's repeats keep it
   assert.equal(i.read().speedRatio, 1);
 });
+
+test("controls that cancel out command nothing and are not a live input (A+D, W+S, both triggers alike)", () => {
+  // the console would otherwise send deadman true with every ratio 0, which a drive profile reads as its hold
+  // (Codex no-deadman review r3 P2)
+  const i = createInputs({ onRelease: () => {} });
+  i.setKeys({ a: true, d: true });
+  assert.equal(i.read().active, false);
+  i.setKeys({ a: false, d: false, w: true, s: true });
+  assert.equal(i.read().active, false);
+  i.setKeys({ w: false, s: false });
+  i.setPad(pad({ triggers: { r2: 1, l2: 1 } }));
+  assert.equal(i.read().active, false);
+  i.setPad(pad({ triggers: { r2: 1, l2: 1 }, axes: [0.5, 0, 0, 0] })); // steering on top counts again
+  assert.equal(i.read().active, true);
+});

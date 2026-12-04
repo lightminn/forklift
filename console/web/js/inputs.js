@@ -174,6 +174,9 @@ export function createInputs({ onRelease }) {
         latchHeld("page");
         held = false;
       }
+      // controls that cancel out (A+D, W+S, both triggers alike) command nothing: not a live input either, so
+      // the profile drive never reads them as its hold (Codex no-deadman review r3 P2)
+      if (held && speedRatio === 0 && curvatureRatio === 0 && liftDir === 0) held = false;
       if (!held) {
         speedRatio = 0;
         curvatureRatio = 0;
