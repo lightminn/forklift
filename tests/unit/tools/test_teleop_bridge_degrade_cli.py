@@ -375,3 +375,14 @@ def test_the_header_records_the_cap_the_core_applies():
     assert tb.teleop_identity(True, 2.0, None)["duty_cap"] == 0.80
     assert tb.teleop_identity(False, 0.01, None)["duty_cap"] is None
 
+
+def test_an_unreadable_parts_file_stops_before_the_record_is_made(tmp_path, monkeypatch, capsys):
+    """Codex impl review round 21 P2: the parts file's identity is read before the record exists -- a file that
+    cannot be read stops the start with no half-made record."""
+    monkeypatch.setattr(tb, "TELEOP_PARTS_YAML", tmp_path / "gone.yaml")
+    rec = tmp_path / "run.jsonl"
+    code = tb.main(["--device", "/dev/null", "--port", "0", "--record", str(rec), "--duration-s", "0.1",
+                    "--empty-forks", "--forks-clear", "--lift-low", "--no-open-recovery"])
+    assert code == 2 and "cannot be identified" in capsys.readouterr().err
+    assert not rec.exists()
+

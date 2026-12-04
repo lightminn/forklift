@@ -834,10 +834,13 @@ def main(argv=None) -> int:
         # computed before the record exists: a file that cannot be read stops here, leaving no half-made record
         try:
             identity = config_identity(args.profile, profile_bytes if args.profile else None)
+            # the parts file too, before the record exists (Codex impl review round 21 P2)
+            teleop_head = teleop_identity(degrade, args.duty_cap, lidar_note) if args.record else None
         except (OSError, ValueError) as e:
             print(f"the configuration cannot be identified: {e}", file=sys.stderr)
             return 2
-    teleop_head = None
+    else:
+        teleop_head = None
     if args.record:
         try:
             sink = open(args.record, "x", encoding="utf-8")  # noqa: SIM115 -- a new record per run (design 3)
@@ -850,7 +853,6 @@ def main(argv=None) -> int:
             # Enter marks events (--markers) or starts the trial (--profile): whether it can, in the record (R2-1)
             active, why = marker_input_state()
             marks = {"requested": "profile_start" if args.profile else "markers", "active": active, "why": why}
-        teleop_head = teleop_identity(degrade, args.duty_cap, lidar_note)
         record.put_row({"t": "header", "schema": RECORD_SCHEMA, "tool": "teleop_bridge.py", "device": args.device,
                         "device_id": device_identity(args.device), "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
