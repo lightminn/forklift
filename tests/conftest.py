@@ -87,3 +87,17 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         terminalreporter.section("realtime harness evidence (teleop to_ready; retries, tests/integration/rt_evidence.py)")
         for line in lines:
             terminalreporter.write_line("LOOP_EVIDENCE " + line)
+
+
+@pytest.fixture(autouse=True)
+def _d435i_lock_dir(tmp_path_factory, monkeypatch):
+    """Every test's D435i device lock under a private directory (sensors/device_lock.py): a fake SDK still takes the
+    real lock, never the host's ``/run/user`` one, and a Slurm job without ``/run/user/<uid>`` is no different."""
+    import os
+
+    from forklift_core.sensors import device_lock
+
+    root = tmp_path_factory.mktemp("run_user")
+    (root / str(os.getuid())).mkdir()
+    monkeypatch.setattr(device_lock, "RUN_USER_ROOT", str(root))
+    monkeypatch.setattr(device_lock, "in_container", lambda: False)
