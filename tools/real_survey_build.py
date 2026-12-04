@@ -705,7 +705,7 @@ def _same_map(block: dict, map_id) -> bool:
 
 def site_survey_report(*, survey: Path, final_raw: bytes, fit_raw: bytes, site_check: dict, l4: dict,
                        erase: dict | None, inputs: dict, settings: Settings, layout_path: Path,
-                       l4_container=None) -> dict:
+                       l4_container=None, build_k: int | None = None) -> dict:
     """Plan 2.2-9 / 2.7-5: the ``site_survey/1`` report of one build -- the final (site-fitted) build's report, its fit,
     the site check, the L4 start check and the erase check on the final bundle, bound to the survey folder's records
     (``raw``, their hashes now; the build's copies must be those), the settings and the site layout the build used.
@@ -714,7 +714,9 @@ def site_survey_report(*, survey: Path, final_raw: bytes, fit_raw: bytes, site_c
     drive only, its ``.ok`` there, its end still taken and its end node within the start tolerance of the taped start,
     and the erase check's ``person_suspected`` the only reason; the erase check must name the layout's fixed objects.
     The records are copied once and every check, hash and scan summary reads the copy; a record replaced meanwhile is
-    ``records_changed``."""
+    ``records_changed``. An erase block is taken only with its evidence re-read now as build ``build_k``'s
+    (``real_survey_erase.erase_evidence_problem``, C3c-2 D7); until the supplement build (C3c-2b) a supplement is
+    never offered (``SUPPLEMENT_BUILDS``), ``supplement_end_ok`` shows the end condition alone."""
     survey = Path(survey)
     with tempfile.TemporaryDirectory(prefix="site_survey_") as snap:
         # every reading below is of one copy of the records: the hashes published in ``raw`` are of the bytes checked
@@ -723,7 +725,7 @@ def site_survey_report(*, survey: Path, final_raw: bytes, fit_raw: bytes, site_c
         shutil.copyfile(layout_path, layout_copy)
         out = _site_survey_report(survey=survey, staged=staged, final_raw=final_raw, fit_raw=fit_raw,
                                   site_check=site_check, l4=l4, erase=erase, inputs=inputs, settings=settings,
-                                  layout_path=layout_copy, l4_container=l4_container)
+                                  layout_path=layout_copy, l4_container=l4_container, build_k=build_k)
         if _snapshot(survey_paths(survey)) != _snapshot(staged):
             out["reasons"].insert(0, "records_changed")  # replaced while the report was written
             out["ok"] = False
@@ -904,9 +906,12 @@ def _l4_bound(l4: dict, *, record_sha: str, inputs: dict, settings: Settings) ->
     return all(v is not None for v in want.values()) and all(l4.get(k) == v for k, v in want.items())
 
 
+SUPPLEMENT_BUILDS = False  # C3c-2b: the supplement build; until then no report offers a supplement (exit 5)
+
+
 def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw: bytes, site_check: dict, l4: dict,
                         erase: dict | None, inputs: dict, settings: Settings, layout_path: Path,
-                        l4_container=None) -> dict:
+                        l4_container=None, build_k: int | None = None) -> dict:
     from forklift_core.live import site_record as sr
     from forklift_core.live.real_site import REAL_ENCODER_MODEL, SITE_REPORT_KIND
     from forklift_core.live.survey_scans import iter_rows, scan_summary
@@ -965,6 +970,8 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
         reasons.append("site_check_not_ok")
     fixed_sha = sr.fixed_objects_sha256(layout)
     unbound = None if erase is None else survey_erase.erase_block_problem(erase)  # Codex C3c round 1 P1, 2 P2
+    if erase is not None and unbound is None:  # C3c-2 D7: the evidence is this build's, read again now
+        unbound = "erase_unbound" if build_k is None else rse.erase_evidence_problem(erase, survey, build_k, fit_raw)
     if unbound:  # a block of the wrong form is not taken at all: not its verdict, map, layout or reasons
         erase = {"verdict": "unbound", "map_id": None}
     ran = erase is not None and not unbound
@@ -991,8 +998,8 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     if "end" in forced and not (final.get("drive") or {}).get("end_problems"):
         end = graph_points(forced, settings.rear_offset_m, keys=("end",))["end"]
         end_ok = survey_site.start_check(end, tuple(float(v) for v in record.start_rear))["ok"]
-    supplement_possible = bool(len(paths) == 1 and Path(str(paths[0]) + ".ok").is_file() and end_ok
-                               and reasons == ["erase_not_passed"] and erase_reasons == ["person_suspected"])
+    supplement_possible = bool(SUPPLEMENT_BUILDS and len(paths) == 1 and Path(str(paths[0]) + ".ok").is_file()
+                               and end_ok and reasons == ["erase_not_passed"] and erase_reasons == ["person_suspected"])
     return {"kind": SITE_REPORT_KIND, "ok": not reasons, "reasons": reasons + erase_reasons,
             "site": record.site, "site_record_sha256": record.sha256, "map_id": map_id,
             "encoder_model": REAL_ENCODER_MODEL, "start_pose": None if start is None else [float(v) for v in start],
@@ -1003,7 +1010,7 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
             "fit": {"sha256": fit_sha, "ok": fit.get("ok"), "transform": fit.get("transform"),
                     "origin_rear": fit.get("origin_rear"), "first_map_id": fit.get("first_map_id")},
             "final_build_sha256": hashlib.sha256(final_raw).hexdigest(), "inputs": inputs,
-            "supplement_possible": supplement_possible}
+            "supplement_possible": supplement_possible, "supplement_end_ok": bool(end_ok)}
 
 
 def l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, settings: Settings, socket_path=None,
@@ -1134,19 +1141,43 @@ def copy_inputs(build: Path, *, vehicle: Path, lidar: Path, layer: Path, slam_pa
 
 
 def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, layer: Path = LAYER,
-              slam_params: Path = SLAM_PARAMS, runner: Path = RUNNER, env: dict | None = None) -> tuple[int, dict]:
+              slam_params: Path = SLAM_PARAMS, runner: Path = RUNNER, env: dict | None = None,
+              manual: Path | None = None, no_auto_erase: bool = False, erase=None) -> tuple[int, dict]:
     """Plan 2.7-2 ``all``: reserve ``b<k>/``, copy the inputs, run the mapping steps on the copies (``runner``: the
     first mapping, the fit, the final mapping into ``<name>b<k>/`` beside the folder, its site check and the L4 start
     check), then write ``site_survey_b<k>.json`` from what they left. The survey's records, their ``.ok`` and the site
     record are copied once to ``b<k>/survey/`` at the start and every step reads that copy (plan 2.7-2); the report
     compares the folder with what the build read. ``(exit, line)`` (plan 2.7-3): ``report_exit``, or 2 the survey or
-    its inputs refused and 3 the environment before a report."""
+    its inputs refused and 3 the environment before a report.
+
+    C3c-2a: ``manual`` (a ``survey_mask_edit/1``) is read once and checked before ``b<k>/`` is reserved (a rectangle
+    meeting the zone: ``mask_inside_zone``), its bytes copied to ``b<k>/mask_edit.json`` for the runner's mask step;
+    ``no_auto_erase`` leaves the auto entries out. A folder with a supplement record is refused until C3c-2b. After
+    the runner the erase check (``erase``: ``real_survey_erase.erase_check`` with the build's paths) runs on the final
+    bundle and its block, written to ``b<k>/erase.json``, goes in the report; a mask touching the zone (runner 4) is
+    exit 2 with ``b<k>/mask_refusal.json``; inputs the erase check finds changed are exit 3. The folder is synced after
+    each file is linked (``report_not_durable``: exit 3)."""
     import subprocess
 
     folder = Path(folder).resolve()
     if not (folder / "survey.jsonl").is_file() or not (folder / "site_record.yaml").is_file():
         return 2, {"ok": False, "reason": f"input_refused: not a survey folder {folder}", "report": None,
                    "build": None}
+    if len(survey_paths(folder)) > 1:
+        return 2, {"ok": False, "reason": "input_refused: supplement build (C3c-2b)", "report": None, "build": None}
+    edit_raw = None
+    if manual is not None:
+        from forklift_core.live import site_record as sr
+
+        try:
+            edit_raw = Path(manual).read_bytes()
+            zone = sr.load_site_record(folder / "site_record.yaml").zone
+        except (OSError, ValueError) as exc:
+            return 2, {"ok": False, "reason": f"input_refused: {type(exc).__name__}: {exc}", "report": None,
+                       "build": None}
+        _edit, why = rse.read_mask_edit(edit_raw, zone=zone, k=1 << 30)  # the build is checked again once reserved
+        if why:
+            return 2, {"ok": False, "reason": why, "report": None, "build": None}
     try:
         k, build = reserve_build(folder)
     except OSError as exc:  # Codex C3a round 5 P2: the folder reads but takes no b<k>/
@@ -1160,17 +1191,35 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
         from forklift_core.live import site_record as sr
 
         snap = build / "survey"
-        stage_records(survey_paths(folder), snap)
+        staged = stage_records(survey_paths(folder), snap)
         shutil.copyfile(folder / "site_record.yaml", snap / "site_record.yaml")
-        sr.check_pair(sr.load_site_record(snap / "site_record.yaml"), sr.load_site_layout(copies["site_layout"]))
+        record = sr.load_site_record(snap / "site_record.yaml")
+        sr.check_pair(record, sr.load_site_layout(copies["site_layout"]))
     except (OSError, ValueError, KeyError) as exc:
         line["reason"] = f"input_refused: {type(exc).__name__}: {exc}"
         return 2, line
+    if len(staged) > 1:  # a supplement added after the first look (Codex C3c-2 round 2 P2-4: the staged list)
+        line["reason"] = "input_refused: supplement build (C3c-2b)"
+        return 2, line
+    if edit_raw is not None:
+        _edit, why = rse.read_mask_edit(edit_raw, zone=record.zone, k=k)
+        if why:
+            line["reason"] = why
+            return 2, line
+        try:
+            _publish(build / "mask_edit.json", edit_raw)
+        except NotDurable as exc:
+            line["reason"] = f"environment: report_not_durable: {exc}"
+            return 3, line
     final_bundle = folder.parent / f"{folder.name}b{k}"
     run_env = {**os.environ, **(env or {}), "VEHICLE": str(copies["vehicle"]), "LIDAR": str(copies["lidar"]),
-               "LAYER": str(copies["layer"]), "PARAMS": str(copies["slam_params"])}
+               "LAYER": str(copies["layer"]), "PARAMS": str(copies["slam_params"]),
+               "NO_AUTO_ERASE": "1" if no_auto_erase else ""}
     rc = subprocess.run(["bash", str(runner), str(build), str(snap), str(final_bundle)], env=run_env, stdout=sys.stderr,
                         check=False).returncode
+    if rc == 4:  # plan 2.3-3: the mask (its dilation) touches the zone -- refused, the cells named
+        line.update(reason="mask_inside_zone", refusal=str(build / "mask_refusal.json"))
+        return 2, line
     if rc in (2, 3):
         line["reason"] = (build / "runner_reason").read_text().strip() if (build / "runner_reason").exists() \
             else ("refused" if rc == 2 else "environment")
@@ -1184,17 +1233,33 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
     image = (build / "image_id").read_text().strip() if (build / "image_id").exists() else None
     cpath = build / "l4_container.json"
     container = _read_container(cpath) if cpath.exists() else None  # none when L4 stopped at its pre-check
+    final_raw = parts["final"].read_bytes()
+    block = None
+    if json.loads(final_raw).get("bundle_written") is True:  # plan 2.3-4 on the final bundle (C3c-2 D6)
+        check = erase if erase is not None else rse.erase_check
+        try:
+            block = check(build, final_bundle=final_bundle, settings=settings, slam_params=copies["slam_params"],
+                          layout_path=copies["site_layout"], make_inputs=make_inputs)
+        except rse.Refused as exc:
+            line["reason"] = f"{exc.reason}: {exc}"
+            return 3, line
+        if block is not None:
+            try:
+                _publish(build / "erase.json", json.dumps(block, indent=1).encode())
+            except NotDurable as exc:
+                line["reason"] = f"environment: report_not_durable: {exc}"
+                return 3, line
     report = site_survey_report(
-        survey=folder, final_raw=parts["final"].read_bytes(), fit_raw=parts["fit"].read_bytes(),
+        survey=folder, final_raw=final_raw, fit_raw=parts["fit"].read_bytes(),
         site_check=json.loads(parts["site_check"].read_text()), l4=json.loads(parts["l4"].read_text()),
-        erase=None, inputs=input_block(build / "inputs", image), settings=settings,
-        layout_path=copies["site_layout"], l4_container=container)
+        erase=block, inputs=input_block(build / "inputs", image), settings=settings,
+        layout_path=copies["site_layout"], l4_container=container, build_k=k)
     out = folder / f"site_survey_b{k}.json"
-    tmp = _write_new(out, json.dumps(report, indent=1))
     try:
-        os.link(tmp, out)  # b<k> is this build's alone: nobody else writes its report
-    finally:
-        tmp.unlink(missing_ok=True)
+        _publish(out, json.dumps(report, indent=1).encode())  # b<k> is this build's alone: nobody else writes it
+    except NotDurable as exc:
+        line.update(reason=f"environment: report_not_durable: {exc}", report=str(out))
+        return 3, line
     line.update(ok=report["ok"], reason=None if report["ok"] else ",".join(report["reasons"]), report=str(out))
     return report_exit(report), line
 
@@ -1311,6 +1376,17 @@ def report_exit(report: dict) -> int:
     if any(r in INPUT_REASONS for r in report.get("reasons") or []):
         return 2
     return 5 if report.get("supplement_possible") else 1
+
+
+def _publish(dest: Path, raw: bytes) -> None:
+    """``raw`` as ``dest``, whole or not at all and never over a file there (written, synced, linked), then its folder
+    synced (``NotDurable``: it may not survive a power cut)."""
+    tmp = _write_new(dest, raw.decode())
+    try:
+        os.link(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    _sync(dest.parent, published=True)
 
 
 def _write_new(dest: Path, text: str) -> Path:
@@ -1512,6 +1588,8 @@ def main(argv=None) -> int:
             p.add_argument("--layer", type=Path, default=LAYER)
             p.add_argument("--slam-params", type=Path, default=SLAM_PARAMS)
             p.add_argument("--runner", type=Path, default=RUNNER)
+            p.add_argument("--manual", type=Path, default=None, help="a survey_mask_edit/1: hand mask rectangles")
+            p.add_argument("--no-auto-erase", action="store_true", help="hand rectangles only")
         if name == "l4":
             for key in ("record", "site-record", "bundle", "layer", "out"):
                 p.add_argument(f"--{key}", type=Path, required=True)
@@ -1543,7 +1621,8 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "all":  # the settings are read from the build's copies, not from here
         rc, line = build_all(a.survey, site_layout=a.site_layout, vehicle=a.vehicle, lidar=a.lidar, layer=a.layer,
-                             slam_params=a.slam_params, runner=a.runner)
+                             slam_params=a.slam_params, runner=a.runner, manual=a.manual,
+                             no_auto_erase=a.no_auto_erase)
         print(json.dumps(line))
         return rc
     if a.cmd == "report":  # the build's copies, not the command line's settings (Codex C3a round 7 P2)

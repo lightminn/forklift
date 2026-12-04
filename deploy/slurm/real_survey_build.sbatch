@@ -9,12 +9,13 @@
 # b<k>/inputs/ (their repository paths), and runs deploy/survey/real_survey_build.sh on the copies: the first mapping
 # on the taped start, the fit of its marks, the final mapping on the fitted start (its bundle <folder>b<k>/ beside the
 # survey folder), the final map's site check, and the L4 start check against a real-mode bridge on that bundle. It
-# then writes SURVEY_DIR/site_survey_b<k>.json (site_survey/1). Exit: 0 a registrable report; 1 a check failed (the
-# report says which; before C3c the erase check has not run, so 1); 2 the survey or its inputs refused (or changed
-# during the build); 3 the environment; 5 a supplement drive is needed. The last stdout line is
+# then runs the erase check on the final bundle (b<k>/erase.json) and writes SURVEY_DIR/site_survey_b<k>.json
+# (site_survey/1). Exit: 0 a registrable report; 1 a check failed (the report says which); 2 the survey or its inputs
+# refused (or changed during the build; a mask touching the zone, b<k>/mask_refusal.json); 3 the environment (or the
+# erase check found the build's files changed); 5 a supplement drive is needed (from C3c-2b). The last stdout line is
 # {ok, reason, report, build}.
 #   SITE_LAYOUT=<yaml> [VEHICLE=<yaml>] [LIDAR=<yaml>] [VENV_PY=<python>] [GRAPH_DUMP_CACHE=<dir>] \
-#     sbatch deploy/slurm/real_survey_build.sbatch SURVEY_DIR
+#     [MASK_EDIT=<survey_mask_edit/1 json>] [NO_AUTO_ERASE=1] sbatch deploy/slurm/real_survey_build.sbatch SURVEY_DIR
 # Run from the repository root (a snapshot); docker image forklift/ros2-dev:jazzy. VEHICLE / LIDAR / SITE_LAYOUT:
 # relative to the root or absolute; the settings must be files of the repository (they are copied by their path).
 # A synthetic survey (TEST ONLY):
@@ -29,8 +30,12 @@ if [ -z "${SITE_LAYOUT:-}" ]; then  # the same last line as the build's (plan 2.
   echo '{"ok": false, "reason": "input_refused: SITE_LAYOUT is required", "report": null, "build": null}'; exit 2
 fi
 echo "job=${SLURM_JOB_ID:-local} survey=$1 start $(date -Is)" >&2
+MASK=()
+[ -n "${MASK_EDIT:-}" ] && MASK+=(--manual "$(abs "$MASK_EDIT")")
+[ "${NO_AUTO_ERASE:-}" = 1 ] && MASK+=(--no-auto-erase)
 "$VENV_PY" "$ROOT/tools/real_survey_build.py" all "$(realpath "$1")" --site-layout "$(abs "$SITE_LAYOUT")" \
-  --vehicle "$(abs "${VEHICLE:-config/real/vehicle.yaml}")" --lidar "$(abs "${LIDAR:-config/real/lidar.yaml}")"
+  --vehicle "$(abs "${VEHICLE:-config/real/vehicle.yaml}")" --lidar "$(abs "${LIDAR:-config/real/lidar.yaml}")" \
+  "${MASK[@]}"
 RC=$?
 echo "BUILD_EXIT $RC $(date -Is)" >&2  # stdout's last line stays the build's JSON
 exit "$RC"
