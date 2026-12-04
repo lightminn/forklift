@@ -15,15 +15,17 @@ The record, schema 1:
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import json
 import math
 import os
+import stat
 import threading
 import time
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 SCHEMA = 1
@@ -37,6 +39,10 @@ STATE_DIR_ENV = "FORKLIFT_STATE_DIR"
 DEFAULT_STATE_DIR = "~/.local/state/forklift"
 RECORD_NAME = "recovery_record.json"
 LOCK_NAME = "state.lock"
+# beside files (P4b-2a, design 22nd edition §2): the only names a claim writes next to the record, so no write can
+# replace the record or the lock; lift_origin.json = L3's approved lift origin, b_handoff.json = the B -> C handoff
+BESIDE_NAMES = frozenset({"lift_origin.json", "b_handoff.json"})
+BESIDE_MAX_BYTES = 4096  # read in full under the state lock on a send: bounded (Codex P4b round 12 P2-1)
 
 
 class LockTimeout(Exception):
@@ -115,6 +121,8 @@ class GuardResult:
     reason: str
     record: RecoveryRecord | None = None  # read under the lock (also on not_owner); None only when busy
     current: bool = False  # this claim still holds the record and the link (whatever the actor's refusal)
+    beside: dict | None = None  # the beside file asked for, read under the same lock (None: absent, broken or busy)
+    beside_error: str | None = None  # why a present beside file was not read (not_regular, too_large, not_json, ...)
 
     @property
     def ok(self) -> bool:
@@ -335,27 +343,44 @@ def motion_refusal(record: RecoveryRecord, actor: str, *, run_id: str | None = N
 
 # --- writing -------------------------------------------------------------------------------------------------------
 
-def _write_unlocked(paths: RecordPaths, body: dict) -> None:
-    """tmp -> fsync -> rename -> directory fsync. Before the rename a failure leaves the old record (RecordWriteError);
-    after it the new record is visible but not known durable (RecordUncertain)."""
-    data = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
-    directory = paths.record.parent
-    tmp = directory / f"{paths.record.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+def _write_unlocked(paths: RecordPaths, body: dict, *, target: Path | None = None, mode: int | None = None,
+                    before_rename=None, data: bytes | None = None) -> None:
+    """tmp -> fsync -> rename -> directory fsync. Before the rename a failure leaves the old file (RecordWriteError);
+    after it the new file is visible but not known durable (RecordUncertain).
+
+    ``target`` is the file replaced (default the record), ``mode`` a permission set on the temporary file whatever the
+    umask, and ``before_rename()`` is called with the temporary file written and synced, right before the rename:
+    whatever it raises leaves the old file and no temporary one (P4b-2a, design §1-6 / §2). ``data``, when given, is
+    written as it is instead of encoding ``body`` again (the bytes a caller already checked)."""
+    target = paths.record if target is None else target
+    if data is None:
+        data = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+    directory = target.parent
+    tmp = directory / f"{target.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     try:
         directory.mkdir(parents=True, exist_ok=True)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
         try:
+            if mode is not None:
+                os.fchmod(fd, mode)
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view):]
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.replace(tmp, paths.record)
+        if before_rename is not None:
+            try:
+                before_rename()
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
+        os.replace(tmp, target)
     except OSError as exc:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
-        raise RecordWriteError(f"recovery record {paths.record}: {exc}") from exc
+        raise RecordWriteError(f"recovery state {target}: {exc}") from exc
     try:
         dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
@@ -363,7 +388,60 @@ def _write_unlocked(paths: RecordPaths, body: dict) -> None:
         finally:
             os.close(dfd)
     except OSError as exc:
-        raise RecordUncertain(f"recovery record {paths.record}: visible, durability unknown: {exc}") from exc
+        raise RecordUncertain(f"recovery state {target}: visible, durability unknown: {exc}") from exc
+
+
+def _beside_path(paths: RecordPaths, name) -> Path:
+    if name not in BESIDE_NAMES:
+        raise ValueError(f"beside file {name!r} is not one of {sorted(BESIDE_NAMES)}")
+    path = paths.record.parent / name
+    if path in (paths.record, paths.lock):  # custom RecordPaths: never replace the record or the lock's inode
+        raise ValueError(f"beside file {path} is the recovery record or its lock")
+    return path
+
+
+def _read_beside_locked(path: Path) -> tuple[dict | None, str | None]:
+    """(body, None), (None, None) when absent, or (None, why). Never blocks: opened non-blocking (a FIFO in the name's
+    place returns at once) and read only as a regular file of at most ``BESIDE_MAX_BYTES`` (Codex P4b rounds 12-13)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, "not_regular" if exc.errno == errno.ELOOP else f"unreadable:{exc.errno}"
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None, "not_regular"
+        chunks, size = [], 0
+        while size <= BESIDE_MAX_BYTES:
+            chunk = os.read(fd, BESIDE_MAX_BYTES + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        if size > BESIDE_MAX_BYTES:
+            return None, "too_large"
+        try:
+            body = json.loads(b"".join(chunks).decode())
+        except (UnicodeDecodeError, ValueError, RecursionError):  # deep nesting fits in 4 KiB (P4b-2a round 1 P2-2)
+            return None, "not_json"
+        if not isinstance(body, dict):
+            return None, "not_object"
+        return body, None
+    except OSError as exc:
+        return None, f"unreadable:{exc.errno}"
+    finally:
+        os.close(fd)
+
+
+def read_beside(paths: RecordPaths, name: str) -> dict | None:
+    """A beside file's body, or None when absent or not a readable JSON object (P4b-2a). Read with the same
+    ``RecordPaths`` the claim used, after the claim (design §2); the file is replaced only by rename, so no lock."""
+    return _read_beside_locked(_beside_path(paths, name))[0]
+
+
+class _NotCurrent(Exception):
+    """A write_beside whose claim ended before the rename: nothing replaced."""
 
 
 def _body(rec: RecoveryRecord, **change) -> dict:
@@ -418,12 +496,17 @@ class Ownership:
     def _judge_locked(self) -> tuple[bool, RecoveryRecord]:
         rec = _read_unlocked(self._paths)
         current = (not self._void and (rec.generation, rec.claim, rec.status, rec.recovery_id) == self._last
-                   and self._device_ok())
-        return current, rec
+                   and self._device_ok() and not self._void)  # the mark again after the device I/O: a release()
+        return current, rec                                    # landing during it counts (Codex P4b-2a round 1 P2-1)
 
     def _current_locked(self) -> RecoveryRecord | None:
         current, rec = self._judge_locked()
         return rec if current else None
+
+    def held_here(self) -> bool:
+        """This thread holds the state lock (inside a ``send_guard``): a release here would self-block, so a link's
+        close refuses it (Codex P4b-1 round 9 P3)."""
+        return str(self._paths.lock) in _held_set()
 
     def release(self, timeout_s: float = 1.0) -> None:
         """End this handle before its link fd is closed (link swap, reconnect, boot change, exit).
@@ -448,10 +531,29 @@ class Ownership:
         finally:
             _release(self._paths, fd)
 
+    def motion_refusal(self, actor: str, *, scope: str | None = None, timeout_s: float = 0.05) -> str | None:
+        """What this claim's guard would answer for ``actor`` now, for an operator's display only (P4b-1 1-4: the
+        bench queue, the teleop preview) -- the write boundary's guard is what refuses. None = may move; else the
+        refusal code, ``recovery_owner_lost`` when the record is no longer this claim's, ``recovery_busy`` when the
+        lock was not had within ``timeout_s``."""
+        if actor not in ACTORS:
+            raise ValueError(f"unknown actor {actor!r}")
+        try:
+            fd = _acquire(self._paths, timeout_s)
+        except LockTimeout:
+            return "recovery_busy"
+        try:
+            current, rec = self._judge_locked()
+            if not current:
+                return "recovery_owner_lost"
+            return motion_refusal(rec, actor, run_id=self._run_id, scope=scope)
+        finally:
+            _release(self._paths, fd)
+
     @contextlib.contextmanager
     def send_guard(self, actor: str, *, run_id: str | None = None, recovery_id: str | None = None,
                    mission_id: str | None = None, scope: str | None = None,
-                   timeout_s: float = 0.0) -> Iterator[GuardResult]:
+                   timeout_s: float = 0.0, beside: str | None = None) -> Iterator[GuardResult]:
         """Hold the state lock over one piece's single write, judged on the record read under it.
 
         `ok` when this claim is current and `actor` may move under that record -- or, with `recovery_id`, when the
@@ -461,9 +563,13 @@ class Ownership:
         is judged for this claim's own run (`run_id`, if given, must be it) and, for a scoped grant, the `scope` (the
         one test it was opened for). The caller writes the piece only on `ok`;
         a refused later piece leaves a half frame the link's resync drops. Not waiting by default: a held lock gives
-        `busy`."""
+        `busy`.
+
+        `beside` (P4b-2a): that beside file is read under the same lock into `beside` / `beside_error` -- the value
+        on disk at this write, never a copy (a busy guard reads nothing)."""
         if actor not in ACTORS:
             raise ValueError(f"unknown actor {actor!r}")
+        beside_path = None if beside is None else _beside_path(self._paths, beside)
         if run_id is not None and run_id != self._run_id:
             raise ValueError(f"run_id {run_id!r} is not this claim's run {self._run_id!r}")
         try:
@@ -483,6 +589,9 @@ class Ownership:
             else:
                 result = GuardResult(motion_refusal(rec, actor, run_id=self._run_id, scope=scope) or "ok", rec,
                                      True)
+            if beside_path is not None:
+                got, why = _read_beside_locked(beside_path)
+                result = replace(result, beside=got, beside_error=why)
             yield result
         finally:
             _release(self._paths, fd)
@@ -493,9 +602,55 @@ class Ownership:
             raise NotOwner(f"run {self._run_id}: the record is no longer this claim's")
         return rec
 
-    def _commit(self, before: RecoveryRecord, body: dict, *, loosens: bool) -> None:
+    def _recheck(self, still_valid, lost) -> None:
+        """The check right before a rename (design §1-6 / §2): the claim, then the caller's boot."""
+        if self._current_locked() is None:
+            raise lost(f"run {self._run_id}: the record is no longer this claim's")
+        if still_valid is not None and not still_valid():
+            raise StaleRecovery("boot_changed")
+
+    def write_beside(self, name: str, body: dict, *, still_valid=None, timeout_s: float = 1.0) -> bool:
+        """Replace a beside file (``BESIDE_NAMES``) under the state lock while this claim is current (P4b-2a, design
+        22nd edition §2): tmp (mode 0660 whatever the umask) -> fsync -> the claim judged again and ``still_valid()``
+        asked right before the rename -> rename -> directory fsync. False with nothing changed when the claim is not
+        current (also when it ended before the rename); ``StaleRecovery("boot_changed")`` when ``still_valid()`` is
+        false (the old file kept); ``ValueError`` before the lock for a body that is not a JSON object, JSON cannot
+        encode or is over ``BESIDE_MAX_BYTES`` encoded; ``RecordWriteError`` for a failure opening the state lock or
+        before the rename (the old file kept);
+        ``LockTimeout``; ``RecordUncertain`` when the directory entry could not be made durable -- the handle is then
+        void. There is no delete: a row is invalidated by writing an invalid body over it."""
+        path = _beside_path(self._paths, name)
+        if not isinstance(body, dict):
+            raise ValueError("a beside body is a JSON object")
         try:
-            _write_unlocked(self._paths, body)
+            data = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError(f"a beside body JSON cannot encode: {exc}") from exc
+        size = len(data)  # these very bytes are written: a body changed meanwhile changes nothing (round 2 P2)
+        if size > BESIDE_MAX_BYTES:  # what is written must read back under the guard's bound (P4b-2a round 1 P2-3)
+            raise ValueError(f"a beside body of {size} bytes is over {BESIDE_MAX_BYTES} bytes")
+        try:
+            fd = _acquire(self._paths, timeout_s)  # LockTimeout passes through as it is
+        except OSError as exc:
+            raise RecordWriteError(f"state lock {self._paths.lock}: {exc}") from exc
+        try:
+            if self._current_locked() is None:
+                return False
+            try:
+                _write_unlocked(self._paths, body, target=path, mode=0o660, data=data,
+                                before_rename=lambda: self._recheck(still_valid, _NotCurrent))
+            except _NotCurrent:
+                return False
+            except RecordUncertain:
+                self._void = True
+                raise
+            return True
+        finally:
+            _release(self._paths, fd)
+
+    def _commit(self, before: RecoveryRecord, body: dict, *, loosens: bool, before_rename=None) -> None:
+        try:
+            _write_unlocked(self._paths, body, before_rename=before_rename)
         except RecordUncertain:
             self._void = True  # durability unknown: this run stops moving; the next run reads the disk afresh
             if loosens:
@@ -539,7 +694,11 @@ class Ownership:
             self._opened_here.add(rid)
             return rid
 
-    def close_record(self, recovery_id: str, how: str) -> None:
+    def close_record(self, recovery_id: str, how: str, *, still_valid=None) -> None:
+        """Close the open recovery. Right before the rename (the closed record written and synced) the claim is judged
+        again -- this handle not void, the record still this claim's, the fd and the path still the node (``NotOwner``)
+        -- and then ``still_valid()`` (the requesting link's boot unchanged and not revoked): False raises
+        ``StaleRecovery("boot_changed")`` with the record left open (P4b design §1-6)."""
         if how not in CLOSE_HOW:
             raise ValueError(f"close how {how!r}, expected one of {sorted(CLOSE_HOW)}")
         with state_lock(self._paths, 1.0):
@@ -557,7 +716,7 @@ class Ownership:
             closed = {"time_unix": time.time(), "how": how, "by": self._run_id, "recovery_id": recovery_id,
                       "opened": rec.opened}
             body = _body(rec, status="closed", recovery_id=None, opened=None, closed=closed, grant=None)
-            self._commit(rec, body, loosens=True)
+            self._commit(rec, body, loosens=True, before_rename=lambda: self._recheck(still_valid, NotOwner))
 
 
 def claim_ownership(run_id: str, mcu_lock: McuLock, paths: RecordPaths | None = None, *,

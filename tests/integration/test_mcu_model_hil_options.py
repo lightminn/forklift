@@ -14,7 +14,10 @@ from pathlib import Path
 
 import pytest
 
+from forklift_core.mcu_link.framing import BODY_MAX
 from forklift_core.mcu_link.messages import Arm, ClearFaults, Disarm, LinkDecoder, McuState, StateFlag, encode
+
+_ENCODED_MAX = BODY_MAX + 1  # the framing module's bound on an encoded frame
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -170,7 +173,7 @@ def test_a_frame_cut_mid_way_at_a_state_cut_is_dropped_and_the_poison_resyncs(mc
         later = [s for s in sts if s.mcu_time_us >= 600_000]
         assert later and later[0].last_rx_seq == 4321
         assert m.dec.errors == 1  # the poison closed the half frame: one overflow, no spoiled STATE
-        poison = bytes([1]) * 96 + b"\x00"
+        poison = bytes([1]) * (_ENCODED_MAX + 1) + b"\x00"  # longer than any encoded frame (v4: 116)
         p = m.raw.find(poison)
         assert p >= 0  # the poison went out
         tail = [r.message for r in LinkDecoder().feed(m.raw[p + len(poison):], 0) if isinstance(r.message, McuState)]

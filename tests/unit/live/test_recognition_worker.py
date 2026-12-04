@@ -23,9 +23,9 @@ def _e(x, y=0.0, yaw=0.0, dist=None):
 
 def _frozen(stage="B", *, odom_rear=(2.0, 1.0, 0.0), corr=(0.0, 0.0, 0.0), rng=None, handoff=None, frames=3):
     base = rw.base_pose(odom_rear, REAR_OFFSET)
-    if rng is None:  # the range 1.75 m ahead of the base in the map
+    if rng is None:  # faces 1.75 m ahead; the range on their pallet centre (face + depth/2)
         mx, my = rw.compose(corr, base)[:2]
-        rng = bd.Range(mx + 1.75, my, 0.0, 0.15, 15.0)
+        rng = bd.Range(mx + 1.90, my, 0.0, 0.15, 15.0)
     return rw.Frozen(stage=stage, pallet_id="P1", stop_id=SID, frames=tuple(range(frames)), t_first_ns=10,
                      t_last_ns=20, token=("cam", 5), odom_rear=odom_rear, rear_offset_m=REAR_OFFSET, correction=corr,
                      reloc_key=(1, 0), mount_record="m1", spec=None, spec_hash="sh", config_hash="ch",
@@ -96,7 +96,7 @@ def test_commit_refuses_when_the_range_conclusion_flips_within_the_drift_toleran
 
 def test_c_uses_the_handed_over_b_face_and_stores_in_odom():
     hand = rw.Handoff(b_face_base=(0.80, 0.0, 0.0), b_openings_through=True, parent_serial=7)
-    fz = _frozen("C", handoff=hand, rng=bd.Range(2.34 + 0.80, 1.0, 0.0, 0.15, 15.0))  # the pallet did not move
+    fz = _frozen("C", handoff=hand, rng=bd.Range(2.34 + 0.80 + 0.15, 1.0, 0.0, 0.15, 15.0))  # pallet centre: face + depth/2
     res = rw.compute(fz, read=_reads([_e(0.80)], [_e(0.801)], [_e(0.802)]))
     assert res.status == "c_result"
     assert res.candidates[0].face_odom == pytest.approx((2.0 + 0.34 + 0.801, 1.0, 0.0))

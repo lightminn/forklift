@@ -1,0 +1,138 @@
+// The real panel's recognition group (10b-1, docs/plans/2026-12-04-p8b-real-b-wiring.md 4-5): observe, the candidate
+// table, the candidate registration and what the confirmation and the submit carry for it. The decisions are here;
+// realpanel_dom.js draws and sends.
+
+// real_status.recognition.observe.status -> the line shown (plan 3.5: progress, results, discards)
+export const OBSERVE_TEXT = {
+  observing: "프레임을 모으는 중",
+  computing: "판정하는 중",
+  candidate: "후보 하나를 찾았습니다",  // registrable or not: the candidate table says (Codex 10b-1 round 1 P2-6)
+  several: "후보가 여럿입니다 · 장면을 정리하고 다시 관측하세요",
+  none: "팔레트를 찾지 못했습니다",
+  b_unresolved: "범위 안에 판정할 수 없는 물체가 있습니다",
+  b_distance_out: "관측 거리가 승인 구간 밖입니다",
+  c_result: "후보 하나를 찾았습니다",
+  c_unresolved: "팔레트를 찾지 못했습니다",
+  c_ambiguous: "후보가 모호합니다 · 다시 관측하세요",
+  stop_ended: "관측 중 차가 움직였습니다",
+  frames_short: "제한 시간 안에 프레임이 모이지 않았습니다",
+  stop_changed: "관측 중 정지 구간이 바뀌었습니다",
+  relocalized: "관측 중 위치를 다시 잡았습니다",
+  mount_changed: "관측 중 카메라 장착 기록이 바뀌었습니다",
+  correction_moved: "관측 중 위치 보정이 허용보다 크게 바뀌었습니다",
+  range_changed: "지금 위치 보정으로 다시 보니 범위 판정이 달라졌습니다",
+  camera_changed: "관측 중 카메라 연결이 바뀌었습니다",
+  worker_failed: "판정 중 오류가 났습니다",
+  outside_recognition_range: "팔레트 중심이 인식 범위 밖입니다",
+  face_direction: "팔레트 앞면이 접근 방향과 맞지 않습니다",
+  range_revision_changed: "관측 중 인식 범위가 바뀌었습니다",
+  lease_changed: "조종 권한이 바뀌어 관측과 후보를 버렸습니다",
+  field_recovery: "현장 복구로 관측과 후보를 버렸습니다",
+};
+
+export const OBSERVE_ONLY_NOTICE = "관측만 — 인식 승인 전이라 등록·구동은 막혀 있음";
+
+export function recognitionOf(status) {
+  return status && status.recognition ? status.recognition : null;
+}
+
+// The observe line, or "" when there is none to show.
+export function observeText(status) {
+  const o = recognitionOf(status)?.observe;
+  if (!o) return "";
+  const text = OBSERVE_TEXT[o.status] ?? o.status;
+  const have = o.status === "observing" ? ` (${o.have ?? 0}/${o.n})` : "";
+  return `관측 #${o.observe_id} · ${o.pallet_id} · ${text}${have}${o.reason ? ` · ${o.reason}` : ""}`;
+}
+
+export function observeOnlyNotice(status) {
+  return recognitionOf(status)?.observe_only ? OBSERVE_ONLY_NOTICE : "";
+}
+
+// The candidate table's rows: id, stage, map x, y, yaw (degrees), votes, whether it can be registered and why not.
+export function candidateRows(status, whyText = (r) => r) {
+  const rec = recognitionOf(status);
+  if (!rec) return [];
+  return (rec.candidates ?? []).map((c) => {
+    const f = Array.isArray(c.face_map) ? c.face_map.map(Number) : null;
+    return {
+      id: c.candidate_id, stage: c.stage, pallet: c.pallet_id,
+      where: f ? `(${f[0].toFixed(2)}, ${f[1].toFixed(2)}) m · ${((f[2] * 180) / Math.PI).toFixed(1)}°` : "—",
+      votes: c.votes, registrable: Boolean(c.registrable),
+      why: c.registrable ? "" : (c.why ? whyText(c.why) : (rec.approved ? "" : OBSERVE_ONLY_NOTICE)),
+      expires: `${Number(c.expires_in_s).toFixed(0)} s`,
+    };
+  });
+}
+
+// The candidate register request: the candidate's id only, never a pose (plan 3.2).
+export function candidateRegisterFields(palletId, candidateId) {
+  return { pallet_id: palletId, candidate_id: candidateId };
+}
+
+// panel.registered after a candidate registration's ack (plan 5.2); its pose comes with the targets.
+export function recognitionRegistered(ack, epoch, palletId) {
+  if (!ack || ack.t !== "ack" || !Number.isInteger(ack.targets_revision) || !Number.isInteger(ack.register_serial)) {
+    return null;
+  }
+  return { session_epoch: epoch, revision: ack.targets_revision, pallet: palletId,
+    serial: ack.register_serial, stage: ack.stage, scope: ack.scope, candidate_id: ack.candidate_id, pose: null };
+}
+
+export function isRecognitionRegistered(registered) {
+  return Boolean(registered && (registered.stage === "B" || registered.stage === "C"));
+}
+
+// The registered pose from the targets (plan 5.2): "wait" until the targets of that revision come, "changed" when a
+// newer revision came first (register again), else the [x, y, yaw] of the pallet.
+export function registeredPose(registered, targets) {
+  if (!registered || !targets || !Number.isInteger(targets.targets_revision)) return "wait";
+  if (targets.targets_revision > registered.revision) return "changed";
+  if (targets.targets_revision < registered.revision) return "wait";
+  const p = (targets.pallets ?? []).find((x) => x.pallet_id === registered.pallet);
+  const pose = p && (p.pose ?? null);
+  if (!pose) return "changed";
+  const v = [pose.x_m, pose.y_m, pose.yaw_rad];  // the targets message's pose (targets.py message)
+  return v.map(Number).every(Number.isFinite) ? v.map(Number) : "changed";
+}
+
+// Whether this console's recognition registration is the vehicle's current one (plan 5.2: pallet, revision, serial
+// and candidate -- the manual x, y, yaw inputs are not compared).
+export function recognitionCurrent(registered, status) {
+  const r = recognitionOf(status)?.registration;
+  return Boolean(r && registered && registered.session_epoch === status.session_epoch && r.pallet_id === registered.pallet
+    && r.targets_revision === registered.revision && r.register_serial === registered.serial
+    && r.candidate_id === registered.candidate_id);
+}
+
+// Why the vehicle's recognition registration is no longer valid (Codex 10b-1 round 1 P2-3), or null.
+export function registrationWhy(status) {
+  const r = recognitionOf(status)?.registration;
+  return r && r.valid === false ? (r.why ?? "invalid") : null;
+}
+
+// The third line of the six by the registration's stage (plan 5.3; scope cannot tell C from A).
+export function thirdLine(stage, palletId) {
+  const base = "팔레트 윗면과 등록 사각형 안에 다른 물체 없음";
+  if (stage === "B") {
+    return `팔레트 ${palletId} 가 화면의 후보 자리에 있고, 그 앞 통로에 다른 물체가 없으며, `
+      + "B 관측부터 삽입이 끝날 때까지 팔레트·통로를 아무도 건드리지 않는다";
+  }
+  if (stage === "C") return `팔레트 ${palletId} 가 화면의 C 후보 자리에 있고, ${base}, B 관측 뒤 팔레트·통로를 아무도 건드리지 않았음`;
+  return base;
+}
+
+// The submit's fields: a recognition registration carries the serial the console showed (plan 3.4, 5.3).
+export function submitFields(registered, palletId, destinationId, revision) {
+  const f = { pallet_id: palletId, destination_id: destinationId, targets_revision: revision };
+  if (isRecognitionRegistered(registered)) f.register_serial = registered.serial;
+  return f;
+}
+
+// What a press depends on in the recognition group (plan 4: added to statusSig).
+export function recognitionSig(status) {
+  const rec = recognitionOf(status);
+  if (!rec) return null;
+  return [rec.observe ? rec.observe.observe_id : null, (rec.candidates ?? []).map((c) => c.candidate_id),
+    rec.registration ? rec.registration.register_serial : null];
+}

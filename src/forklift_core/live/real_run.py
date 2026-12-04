@@ -1610,6 +1610,10 @@ class RealRun:
             return "signal"
         if getattr(tr, "lost", None) is not None:
             return str(tr.lost["reason"] if isinstance(tr.lost, dict) else tr.lost)
+        if getattr(tr, "ownership", None) is not None and getattr(tr, "revoked", None) is not None:
+            # a claimed link (P4b-1 1-6): a revocation (another boot, a bad build) ends the run through the one
+            # release path; without a claim the run goes on refusing motion, as before
+            return f"revoked:{tr.revoked}"
         if model_exit is not None:
             code = model_exit()
             if code is not None:

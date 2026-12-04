@@ -26,9 +26,9 @@ static void hal_read(void *ctx, drive_inputs *in)
     encoder_read(in->wheel_hw);
 #endif
     kth_spi_snapshot(in->now_us, in->abs_frame, in->abs_fresh, in->abs_time_us); /* now_us set by the app */
-#if defined(FW_BENCH_IMAGE)
-    kth_spi_starts(in->abs_start_us);
+    kth_spi_starts(in->abs_start_us); /* every image: the lift's v4 age counts from its read's start */
     in->abs_start_known[0] = in->abs_start_known[1] = true;
+#if defined(FW_BENCH_IMAGE)
     motor_out_report(in);
 #endif
     in->adc_fresh = adc_take(in->adc_raw);

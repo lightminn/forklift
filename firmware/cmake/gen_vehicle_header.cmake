@@ -127,6 +127,25 @@ if(COMMITTED)
     file(RELATIVE_PATH rel_chassis "${top}" "${written}")
     set(gen_yaml "${stage}/${rel_yaml}")
     set(gen_chassis --chassis "${stage}/${rel_chassis}")
+    # lift.operating_exception's record comes from the same commit too, and the generator reads it from the stage
+    # (lift multi-turn plan 2.7, Codex lift r19 P2-1): the flags follow the committed bytes, never the work tree
+    execute_process(
+        COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${REPO}/src
+                ${PYTHON} ${REPO}/tools/real_vehicle_header.py --config ${gen_yaml} --print-lift-record
+        OUTPUT_VARIABLE lift_record OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE rc)
+    if(NOT rc EQUAL 0)
+        refuse("could not read the lift exception record path ${YAML} names")
+    endif()
+    if(NOT lift_record STREQUAL "")
+        get_filename_component(dir "${stage}/${lift_record}" DIRECTORY)
+        file(MAKE_DIRECTORY "${dir}")
+        execute_process(COMMAND git cat-file blob "${sha}:${lift_record}" WORKING_DIRECTORY ${top}
+                        OUTPUT_FILE "${stage}/${lift_record}" RESULT_VARIABLE rc ERROR_QUIET)
+        if(NOT rc EQUAL 0)
+            refuse("the lift exception record '${lift_record}' could not be read from ${sha}")
+        endif()
+    endif()
+    list(APPEND gen_chassis --repo-root "${stage}")
 endif()
 execute_process(
     COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${REPO}/src

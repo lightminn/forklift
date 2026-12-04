@@ -316,6 +316,8 @@ def run_real(args, *, transport_factory=None) -> int:
                     pass
         if not ok:
             return rr.EXIT_RECORD
+        if getattr(held, "release_timeout", False):
+            return EXIT_FAILED
         return code
     finally:
         for s, h in old.items():
@@ -326,12 +328,32 @@ def _remaining(deadline: float) -> float:
     return deadline - time.monotonic()
 
 
+def _open_board(factory, device, rlt, held, end) -> int | None:
+    """Step 4's opening: None with ``held.tr`` set, or the exit code with the end row's reason. A claim whose release
+    timed out after a failed opening (Codex P4b-1 round 1 P2-1) kept the fd: ``release_timeout``, a failure."""
+    from forklift_core.live.executor_lock import DeviceBusy
+
+    try:
+        held.tr = factory(device)
+    except rlt.ClaimReleaseTimeout as err:
+        held.release_timeout = True
+        end["release_timeout"] = True
+        end["reason"] = f"release_timeout:open:{err}"
+        return EXIT_FAILED
+    except DeviceBusy as busy:
+        end["reason"] = f"device_busy:{busy}"
+        return 2
+    except OSError as err:
+        end["reason"] = f"device_unopenable:{type(err).__name__}:{err}"
+        return 2
+    return None
+
+
 def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory) -> int:
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))  # console.live, as tools/teleop_bridge.py
     from console.live.server import LiveServer, MediaStore  # noqa: F401 -- imported before the device opens
 
-    from forklift_core.live.executor_lock import DeviceBusy
     from forklift_core.live.real_loop import real_host
     from forklift_core.mcu_link.build_policy import Client
 
@@ -361,14 +383,10 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory)
                                                            "duration_s": float(args.duration_s),
                                                            "console_lan": bool(args.console_lan)}))
     # step 4: the board, its lock taken on the opened fd, its identity read from that fd
-    try:
-        held.tr = tr = factory(args.device)
-    except DeviceBusy as busy:
-        end["reason"] = f"device_busy:{busy}"
-        return 2
-    except OSError as err:
-        end["reason"] = f"device_unopenable:{type(err).__name__}:{err}"
-        return 2
+    code = _open_board(factory, args.device, rlt, held, end)
+    if code is not None:
+        return code
+    tr = held.tr
     end["opened"].append(str(args.device))
     host = real_host(rr.RUN_HOST_CFG, client=Client.REAL)
     tr.on_event = record.put
@@ -543,17 +561,17 @@ def _drain(tr, host, deadline: float, stop, rlt) -> str | None:
 
 
 def _release_device(held, why: str) -> None:
+    """The transport's one release path (P4b-1 1-5): the permission revoked, a recovery claim released, the fd closed.
+    A release that timed out twice leaves the transport ``abandoned`` with the fd kept: ``held.release_timeout`` makes
+    the end row say so and the run exit failed. The second call (the normal closing, then the ``finally``) does
+    nothing."""
     tr = held.tr
-    if tr is None or held.fd_closed:
+    if tr is None or held.fd_closed or getattr(held, "release_timeout", False):
         return
-    try:
-        tr.revoke(why)
-    finally:
+    if tr.discard_fd(why):
         held.fd_closed = True
-        try:
-            os.close(tr.fd)
-        except OSError:
-            pass
+    else:
+        held.release_timeout = True
 
 
 def _real_cleanup(held, record, end) -> bool:
@@ -585,6 +603,8 @@ def _real_cleanup(held, record, end) -> bool:
                 lost = None if held.tr is None else held.tr.lost
                 if lost is not None:
                     end["device_lost"] = dict(lost)
+                if getattr(held, "release_timeout", False):
+                    end["release_timeout"] = True  # the claim could not be released: the fd was kept (P4b-1 1-5)
                 ok = record.close(end)
                 _write({"run": True, "end": end, "record_complete": ok}, None)
     return ok
