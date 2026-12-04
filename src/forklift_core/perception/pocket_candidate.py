@@ -86,6 +86,9 @@ class PocketCandidate:
     observed_extent_m: float = 0.0           # largest distance of those points from observed_centre_xy
     pending: tuple = ()                      # unverified items (PENDING_ITEMS) the pick still waits for
     centre_segment_m: tuple = ()             # (start, end): where the centre may lie when the depth is unseen
+    # A raised job's first-pass placement before any support fix (A2b plan 2.2): (entry-face point, body-centre
+    # point), base frame of this capture, both at the raw support height. None on floor runs and parametric reads.
+    placement_raw_m: tuple | None = None
     def __post_init__(self) -> None:
         if self.geometry not in GEOMETRY_STATES:
             raise ValueError(f"geometry must be one of {GEOMETRY_STATES}")

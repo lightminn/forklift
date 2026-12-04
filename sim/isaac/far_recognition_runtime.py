@@ -198,7 +198,12 @@ class FarRuntime:
     def __init__(self, *, fork_spacing: float, pallet_depth_m: float, pallet_shape: str, zone_centre_xy,
                  zone_radius_m: float, camera_x_m: float, dt: float, frame_every: int = 24, lag_steps: int = 0,
                  drive_frames: bool = True, out_dir: Path | None = None, root: Path = ROOT, proposer=None,
-                 identity_threshold=None, proposer_record=None, occupancy_margin_m=None):
+                 identity_threshold=None, proposer_record=None, occupancy_margin_m=None, lift_m: float | None = None,
+                 raised: bool = False):
+        """``raised``/``lift_m``: a raised job's flag and planned insertion lift (``LiftPlan.pick_m``, A2b plan 2.1);
+        a floor run passes neither, so its recognition is built exactly as before."""
+        if lift_m is not None and not raised:
+            raise ValueError("lift_m is a raised job's planned insertion lift: pass raised=True with it")
         self.specs = known_specs(root, run_shape=pallet_shape)
         site = load_site_defaults(root / "config/site_load_defaults.yaml", self.specs)
         self.site = {self.specs[k].name: v for k, v in site.items()}
@@ -206,7 +211,8 @@ class FarRuntime:
         self.bounds = TrackBounds.load(root / "config/recognition_track_bounds.yaml")
         self.far = B.FarRecognition(self.bounds, specs=self.specs, setup=self.setup, load_for=self._load_for,
                                     proposer=proposer, identity_threshold=identity_threshold,
-                                    occupancy_margin_m=occupancy_margin_m)
+                                    occupancy_margin_m=occupancy_margin_m,
+                                    **({"lift_m": float(lift_m or 0.0), "raised": True} if raised else {}))
         self.proposer_record = proposer_record
         self.source = proposer if isinstance(proposer, LearnedSource) else None  # saves rgb and proposals
         self.pallet_depth_m, self.pallet_shape = float(pallet_depth_m), pallet_shape

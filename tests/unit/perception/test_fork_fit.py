@@ -127,3 +127,40 @@ def test_fork_setup_must_be_finite_and_positive(kwargs):
 def test_fit_rejects_nonfinite_or_negative_heights_and_thresholds(support, m_req):
     with pytest.raises(ValueError):
         fork_fit(_known("epal6"), "x", ForkSetup(0.3725), _site("epal6"), support_z_m=support, m_req_m=m_req)
+
+
+# A2b (docs/plans/2026-12-04-lift-height-a2b-perception.md 2.1): the planned insertion lift moves both blades.
+@pytest.mark.parametrize(("name", "axis"), [("epal6", "x"), ("t11_06", "x"), ("t11_06", "y")])
+def test_the_planned_lift_clears_the_vertical_reason_on_a_raised_support(name, axis):
+    spec, setup = _known(name), ForkSetup(0.3725)
+    assert "lift_alignment_needed" in fork_fit(spec, axis, setup, _site(name), support_z_m=0.13).reasons
+    assert "lift_alignment_needed" not in fork_fit(spec, axis, setup, _site(name), support_z_m=0.13,
+                                                   lift_m=0.130).reasons
+
+
+def test_zero_lift_is_the_floor_fit():
+    spec, setup = _known("epal6"), ForkSetup(0.3725)
+    for support in (0.0, 0.13, 0.288):
+        assert (fork_fit(spec, "x", setup, _site("epal6"), support_z_m=support, lift_m=0.0)
+                == fork_fit(spec, "x", setup, _site("epal6"), support_z_m=support))
+
+
+# placement - pick_m pass band with the 5 mm lane margin (plan 2.1, recomputed in 6 ①)
+@pytest.mark.parametrize(("name", "axis", "low", "high"), [("epal6", "x", -0.0425, 0.0225),
+                                                           ("t11_06", "x", -0.0025, 0.0225),
+                                                           ("t11_06", "y", -0.0175, 0.0075)])
+def test_the_vertical_pass_band_around_the_planned_lift(name, axis, low, high):
+    spec, setup, pick = _known(name), ForkSetup(0.3725), 0.130
+
+    def needs(offset):
+        return "lift_alignment_needed" in fork_fit(spec, axis, setup, _site(name), support_z_m=pick + offset,
+                                                   lift_m=pick).reasons
+
+    assert not needs(low + 0.001) and not needs(high - 0.001)
+    assert needs(low - 0.001) and needs(high + 0.001)
+
+
+@pytest.mark.parametrize("lift", [float("nan"), -0.001, float("inf")])
+def test_fit_rejects_a_nonfinite_or_negative_lift(lift):
+    with pytest.raises(ValueError):
+        fork_fit(_known("epal6"), "x", ForkSetup(0.3725), _site("epal6"), support_z_m=0.13, lift_m=lift)
