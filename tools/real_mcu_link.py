@@ -659,6 +659,9 @@ class ReconnectingLink:
         self._closing = 0
         self._to_close: list[TtyLink] = []  # detached, their fds closed when the outermost lifecycle hold ends
         self._depth = 0  # the lifecycle lock's hold count (only its owner changes it)
+        # a link detached by ``close`` whose connection the host has not yet been told is over (Codex round 11 P3):
+        # before the next opening its frame in hand is settled and the host disconnected
+        self._unsettled: TtyLink | None = None
         # One executor per device (docs/design/2026-11-19-real-safety-wiring.md 8): an exclusive flock on every fd this
         # link opens, a reconnect included; held elsewhere, the opening is refused (a ``device_busy`` event naming the
         # holder) and tried again later. Off by default (tests and rigs open one pty more than once); every tool that
@@ -832,6 +835,7 @@ class ReconnectingLink:
             return False
         owns = lk.detach()
         self.link = None
+        self._unsettled = lk
         if owns:
             self._closing += 1
             self._to_close.append(lk)
@@ -847,24 +851,45 @@ class ReconnectingLink:
             return self._lost_locked(host, now_ns, exc, lk)
 
     def _lost_locked(self, host: McuLinkHost, now_ns: int, exc: LinkLost, lk: TtyLink) -> list[HostEvent]:
-        lk.abandon(host, now_ns)
         if self.link is not None and self.link is not lk:
+            lk.abandon(host, now_ns)  # the old link's own frame; the new one is left alone
             return []
+        # the claim released and the fd queued for its close before any host callback, which may raise (round 11 P2-2)
         closed = self._detach_locked("recovery_owner_lost" if isinstance(exc, OwnerLost) else "lost")
+        self._unsettled = None  # settled right here
         self._next_try = now_ns + self.retry_ns
         ended = closed and isinstance(exc, OwnerLost)
         if ended:
             self.ended = "recovery_owner_lost"  # settled before the host's callback, which may raise (round 10 P2-2)
-        events, self._pending = self._pending, []
-        events += host.disconnected(now_ns)
+        events = self._settled(host, now_ns, lk)
         if ended:
             events.append(HostEvent("link_ended", {"path": self.path, "why": self.ended}))
         return events
+
+    def _settled(self, host: McuLinkHost, now_ns: int, lk: TtyLink) -> list[HostEvent]:
+        """The host told the connection on ``lk`` is over: its frame in hand abandoned, then ``disconnected`` (the
+        host forgets its queue and receive state). If either callback raises, the host may still hold the old
+        connection's frames: the link ends (``disconnect_failed``) rather than reopen into it (round 11 P2-1)."""
+        try:
+            lk.abandon(host, now_ns)
+            events, self._pending = self._pending, []
+            return events + host.disconnected(now_ns)
+        except BaseException:
+            if self.ended is None:
+                self.ended = "disconnect_failed"
+            raise
+
+    def _settle_closed(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
+        with self._lifecycle():
+            lk, self._unsettled = self._unsettled, None
+            return [] if lk is None else self._settled(host, now_ns, lk)
 
     def service(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
         events, self._pending = self._pending, []
         if self.refused is not None or self.ended is not None:
             return events + host.tick(now_ns)
+        if self._unsettled is not None:
+            events += self._settle_closed(host, now_ns)
         events += self._open(host, now_ns)
         lk = self.link
         if lk is not None:

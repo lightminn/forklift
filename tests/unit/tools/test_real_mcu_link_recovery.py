@@ -790,9 +790,10 @@ def test_a_stale_loss_leaves_the_reopened_link_alone(pty, monkeypatch):
     link.service(host, 1)
     new = link.link
     assert new is not None and new is not old and len(claims.made) == 2
+    before = host.disconnects  # the close's own settling before the reopening (round 11)
     link._lost(host, 2, rml.OwnerLost("recovery_owner_lost"), old)
     assert link.link is new and not new.discarded and claims.made[1].released == 0
-    assert link.ended is None and host.disconnects == 0
+    assert link.ended is None and host.disconnects == before
     link.close("exit")
 
 
@@ -985,7 +986,8 @@ def test_a_close_from_the_opening_s_callback_closes_the_fd_outside_every_lifecyc
 @pytest.mark.parametrize("exc", [rml.LinkLost("gone"), rml.OwnerLost("recovery_owner_lost")])
 def test_a_raising_disconnect_callback_still_closes_the_fd_and_settles_the_link(pty, monkeypatch, exc):
     """P2-2: ``host.disconnected`` raises inside the loss -- the fd is still closed (outside the lifecycle lock), nothing
-    is left closing, an owner loss has already ended the link, and a plain loss reopens later."""
+    is left closing, an owner loss has already ended the link; since round 11 a plain loss ends it too
+    (``disconnect_failed``: the host may still hold the old connection's frames)."""
     master, slave = pty
     claims = Claims()
     link = reconnecting(monkeypatch, os.ttyname(slave), claims)
@@ -999,12 +1001,9 @@ def test_a_raising_disconnect_callback_still_closes_the_fd_and_settles_the_link(
     with pytest.raises(RuntimeError):
         link._lost(Raising(), 1, exc, lk)
     assert lk.discarded and link._closing == 0 and link.link is None and claims.made[0].released == 1
-    if isinstance(exc, rml.OwnerLost):
-        assert link.ended == "recovery_owner_lost"
-    else:
-        link.service(NullHost(), 10**12)
-        assert link.link is not None and len(claims.made) == 2
-        link.close("exit")
+    assert link.ended == ("recovery_owner_lost" if isinstance(exc, rml.OwnerLost) else "disconnect_failed")
+    link.service(NullHost(), 10**12)
+    assert link.link is None and len(claims.made) == 1
 
 
 def test_a_close_inside_a_guard_is_refused_without_waiting_for_the_lifecycle_lock(pty, monkeypatch):
@@ -1060,3 +1059,57 @@ def test_a_close_while_the_bench_gate_waits_hands_the_frame_back(pty):
         assert _drain(r0) == b"" and host.log == [("unsent", "DISARM")] and lk._cur is None
     finally:
         os.close(r0)
+
+
+# --- Codex P4b-1 round 11 --------------------------------------------------------------------------------------------
+
+class SettlingHost(NullHost):
+    def __init__(self, raise_on=()):
+        super().__init__()
+        self.log, self.raise_on = [], set(raise_on)
+
+    def frame_abandoned(self, f, n, now_ns):
+        if "abandoned" in self.raise_on:
+            raise OSError("log failed")
+        self.log.append(("abandoned", f.kind, n))
+
+    def disconnected(self, now_ns):
+        if "disconnected" in self.raise_on:
+            raise OSError("log failed")
+        self.log.append(("disconnected",))
+        return super().disconnected(now_ns)
+
+
+@pytest.mark.parametrize("where", ["disconnected", "abandoned"])
+def test_a_raising_loss_callback_ends_the_link_with_its_claim_and_fd_let_go(pty, monkeypatch, where):
+    """P2-1 / P2-2: the host's loss callbacks raise (its queue may still hold old frames) -- the claim is released,
+    the fd closed, and the link ends instead of reopening into a host that never forgot the old connection."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    link.service(NullHost(), 0)
+    lk = link.link
+    lk._cur, lk._off = frame("ARM", 3), 1  # a frame part-way out
+    with pytest.raises(OSError):
+        link._lost(SettlingHost({where}), 1, rml.LinkLost("gone"), lk)
+    assert claims.made[0].released == 1 and lk.discarded and link._closing == 0 and link.link is None
+    assert link.ended == "disconnect_failed"
+    link.service(NullHost(), 10**12)
+    assert len(claims.made) == 1 and link.link is None
+
+
+def test_a_reopening_after_a_close_first_settles_the_old_link_with_the_host(pty, monkeypatch):
+    """P3: closed while its pump rested with a frame part-way out -- before the device is opened again the host is
+    told: that frame abandoned, then disconnected (its queue and receive state forgotten)."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    host = SettlingHost()
+    link.service(host, 0)
+    lk = link.link
+    lk._cur, lk._off = frame("DRIVE", 5), 1
+    assert link.close("swap")
+    link.service(host, 10**12)
+    assert host.log == [("abandoned", "DRIVE", 1), ("disconnected",)] and lk._cur is None
+    assert len(claims.made) == 2 and link.link is not None
+    link.close("exit")
