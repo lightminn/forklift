@@ -863,7 +863,7 @@ class TeleopBridge:
     def _cut_pending(self, now_ns: int, why: str) -> None:
         """The DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the adapter is
         writing voided -- abandoned with the poison (Codex impl review rounds 4, 6, 7); the arming zero goes on. At
-        the latch only the nonzero ones (a zero is under any cap); in a held cycle every DRIVE but the zeros held
+        the latch and at a boundary only the nonzero ones (a zero is under any cap); in a held cycle every DRIVE but the zeros held
         cycles made, by identity (round 8 P1-1: kept across held cycles; round 9 P1-3: a zero-wheel DRIVE may turn the
         steering; round 10 P1-1: a seq comes round)."""
         if why == "motion_held":
@@ -999,7 +999,7 @@ class TeleopBridge:
         st = self.host.state
         was_driving = a.mode == "TELEOP" and a.armed  # before observe can disarm it (design 4)
         lift = st.lift_m if st is not None and math.isfinite(st.lift_m) else None
-        gen_before = a.control_gen
+        gen_before, armed_before = a.control_gen, a.armed
         if self.degrade:
             # the cycle's parts requests first, then the reading they change, then the arbiter's observe and the
             # other requests on it (Codex impl review round 2 P1-1)
@@ -1012,6 +1012,10 @@ class TeleopBridge:
                 # the held cycle's cut, before anything this cycle may return on (an arming change, a disarm):
                 # nothing made before it reaches the board (Codex impl review rounds 7-8 P1-1/P1-2)
                 self._cut_pending(now_ns, "motion_held")
+            elif a.control_gen != gen_before or (armed_before and not a.armed):
+                # a boundary this cycle's requests took (a disarm, a reconnect taking the lease): the nonzero DRIVEs
+                # still on their way go too -- queued and in flight (Codex impl review round 11 P1-1)
+                self._cut_pending(now_ns, "boundary")
         else:
             feedback = self._read(now_ns, delay, lift)
             reading = self.reading

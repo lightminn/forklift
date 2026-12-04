@@ -848,3 +848,16 @@ def test_a_held_cycle_cuts_a_steering_only_drive_and_keeps_its_own_zero():
     r.cycle(transmit=False)
     assert r.recs[-1].get("motion_held") is True
     assert zero in [o.seq for o in r.host._outbox]  # noqa: SLF001 -- the first held zero still goes out
+
+
+def test_a_boundary_in_a_degrade_cycle_cuts_the_nonzero_drives_on_their_way():
+    """Codex impl review round 11 P1-1: a cycle whose requests end the control generation (here a disarm; a
+    reconnect taking the lease the same way) takes back the nonzero DRIVEs still on their way -- queued or the one
+    the adapter is writing -- as a held cycle does."""
+    r = armed(drig())
+    r.run(30, teleop=FWD)
+    cuts = []
+    void = r.host.void_inflight_drive
+    r.host.void_inflight_drive = lambda now_ns, why, **kw: cuts.append(why) or void(now_ns, why, **kw)
+    r.cycle(teleop=FWD, before=lambda rr: rr.say("disarm"))
+    assert cuts == ["boundary"]

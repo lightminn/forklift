@@ -375,18 +375,32 @@ def test_a_request_from_an_old_socket_or_without_a_request_id_holds_no_motion():
     from forklift_core.safety.arbiter import Lease
 
     ch, link, order, feedback = order_rig()
-    link.a.lease = Lease("op", "L1", 0.0)
     first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
-    gen = link.a.control_gen
-    ok = {"t": "disarm", "session_epoch": EPOCH, "lease_id": "L1", "control_gen": gen}
     ch.connect("A2", "op")  # the client's new connection: A is now an old socket
     link.begin(0.005, feedback, first=first)
+    link.a.lease = Lease("op", "L1", 0.0)  # held over the new connection (the reconnect took the old one)
+    gen = link.a.control_gen
+    ok = {"t": "disarm", "session_epoch": EPOCH, "lease_id": "L1", "control_gen": gen}
+    calls = []
+    rp = link.a.request_problem
+    link.a.request_problem = lambda *a: calls.append(a[2] if len(a) > 2 else None) or rp(*a)
+    # the same request on the current connection holds (the check is reached and passes)
+    link.handle_first(0.006, first)
+    ch.message("A2", "op", {"t": "parts_set", "request_id": "p", "session_epoch": EPOCH})
+    ch.message("A2", "op", {**ok, "request_id": "d0"})
+    link.begin(0.006, feedback, first=first)
+    assert link.motion_held is True and calls == ["A2"]
+    link.begin(0.007, feedback, first=first)  # the held ones go
+    link.a.lease = Lease("op", "L1", 0.0)
+    ok["control_gen"] = link.a.control_gen
+    calls.clear()
     for k, (conn, msg) in enumerate((("A", {**ok, "request_id": "d1"}), ("A2", dict(ok)))):
         link.handle_first(0.01 * (k + 1), first)
         ch.message(conn, "op", {"t": "parts_set", "request_id": f"p{k}", "session_epoch": EPOCH})
         ch.message(conn, "op", msg)
         link.begin(0.01 * (k + 1), feedback, first=first)
         assert link.motion_held is False, (conn, msg)
+        assert calls and calls[-1] == conn  # reached: the check refused it
 
 
 def test_a_held_back_parts_request_alone_holds_no_motion():
