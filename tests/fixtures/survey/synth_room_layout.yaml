@@ -1,0 +1,8 @@
+# TEST ONLY: the site layout of make_survey.py's synthetic room survey (site synth-room), for a real-stack run of
+# deploy/slurm/real_survey_build.sbatch with SITE_LAYOUT=tests/fixtures/survey/synth_room_layout.yaml
+kind: site_layout/1
+site: synth-room
+pallets: []
+drop_slots: []
+fixed_objects: []
+photos: []
