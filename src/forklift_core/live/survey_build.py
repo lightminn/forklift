@@ -24,8 +24,8 @@ Each record is read twice, one line at a time (a ten-minute survey is about 150 
 - **Scans**: each frame the feed accepts (``survey_scans.walk``: one feed over both records, the summary's), through
   ``from_feed`` (nothing without the SDK's first sample), ``pick_odom`` over its first-beam interval,
   ``base_from_rear`` and ``to_bridge_scan``; an unmeasured (diagnostic) scan is used and counted. Dropped and counted:
-  ``scan_<why>``, ``odom_<why>``, a stamp not after the last one sent, a beam format other than the first sent's
-  (slam_toolbox keeps its first laser's).
+  ``scan_<why>``, ``odom_<why>``, a stamp not after the last one sent, a beam format or range limits other than the
+  first sent's (slam_toolbox keeps its first laser's).
 - **Choice**: the session's first ``STARTUP_SCANS`` (slam_toolbox processes the 1st and the 5th), which must lie in the
   start still; the first scan in each record's start still, in each mark's and in the end's -- forced; between them
   the ``KeyframeGate``, each sent scan taken as processed (the bridge runs ``keyframe_gate: every``); in a supplement,
@@ -408,7 +408,10 @@ class SurveyInputs:
             if last is not None and c.stamp_ns <= last:
                 self.counts["stamp_not_increasing"] += 1
                 continue
-            f = (len(c.scan.ranges_m), c.scan.angle_min_rad, c.scan.angle_increment_rad)
+            # slam_toolbox's Karto laser is the first LaserScan's -- its beams, angles and range limits (Codex
+            # C3c-2 round 1 P2-3): a scan with another of these is dropped, so the erase check's model is the map's
+            f = (len(c.scan.ranges_m), c.scan.angle_min_rad, c.scan.angle_increment_rad, c.scan.range_min_m,
+                 c.scan.range_max_m)
             if fmt is not None and f != fmt:
                 self.counts["format_changed"] += 1
                 continue
