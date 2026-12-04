@@ -227,6 +227,10 @@ class ScanPermit:
         counts = (int(s.wheel_count_left), int(s.wheel_count_right))
         duty = (int(s.duty_e4[0]), int(s.duty_e4[1]))
         prev, self._prev = self._prev, (s.boot_id, int(s.mcu_time_us), counts, duty)
+        if prev is not None and prev[0] != s.boot_id:
+            # a reboot: the old boot's count evidence and its MCU clock do not carry over; a hold stays until the
+            # wheels count in the new boot or t_coast on its own clock (Codex impl review round 3 P2-7)
+            self._hold_counted, self._zero_since_us = set(), None
         zero = duty == (0, 0)
         self._zero_since_us = (self._zero_since_us if self._zero_since_us is not None else int(s.mcu_time_us)) \
             if zero else None

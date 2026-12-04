@@ -624,3 +624,22 @@ def test_the_parts_reading_of_the_first_armed_state_sees_the_arm_it_answers():
         q.sent()
         q.feed(mode=Mode.ARMED, gen=1, steering=0.042)
         assert seen[-1] == (Mode.ARMED, False)
+
+
+def test_a_degrade_arming_revoked_before_its_zero_was_seen_says_so():
+    """Codex impl review round 3 P2-5: the board's own command expiry (STOPPING before ZERO_SEEN) revokes with
+    mode_stopping; a DEGRADE arming's revoke names whether its zero was seen. A plain arming's detail is unchanged."""
+    r = Rig()
+    r.feed()
+    assert r.host.request_arm(r.now, teleop_flags=ARM_DEGRADE) is None
+    r.sent()
+    r.feed(mode=Mode.ARMED, gen=1)
+    r.sent()  # the zero DRIVE, never seen by the board
+    ev = r.feed(mode=Mode.STOPPING, gen=1)
+    (rev,) = [e for e in ev if e.kind == "authorization_revoked"]
+    assert rev.detail == {"reason": "mode_stopping", "zero_seen": False}
+    p = Rig()
+    p.ready()
+    ev = p.feed(mode=Mode.STOPPING, gen=1)
+    (rev,) = [e for e in ev if e.kind == "authorization_revoked"]
+    assert rev.detail == {"reason": "mode_stopping"}

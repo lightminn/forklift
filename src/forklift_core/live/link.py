@@ -89,6 +89,20 @@ class Channels:
             stops, self._stops = list(self._stops.items()), OrderedDict()
         return conns, [(conn_id, client_id, msg) for (conn_id, _), (client_id, msg) in stops]
 
+    def take_first(self, pick) -> list:
+        """The ordered requests ``pick`` picks that nothing earlier from their connection stays behind (Link.begin's
+        ``first`` rule), taken out ahead of the cycle; the rest keep their order."""
+        with self._lock:
+            early, rest, behind = [], deque(), set()
+            for x in self._ordered:
+                if pick(x[3]) and x[1] not in behind:
+                    early.append(x)
+                else:
+                    rest.append(x)
+                    behind.add(x[1])
+            self._ordered = rest
+        return early
+
     def take_cycle(self) -> tuple[list, list, list, list]:
         """Everything for a cycle's start: connection events, STOPs, ordered requests, latest values."""
         with self._lock:
@@ -166,6 +180,14 @@ class Link:
         self.stops(now, "gate")
         return self.a.gate(now)
 
+    def handle_first(self, now: float, pick) -> None:
+        """The S6 DEGRADE session's parts requests before the cycle's receive (Codex impl review round 3 P2-2): the
+        connection events and STOPs, then the picked requests (Channels.take_first), so the STATEs received after
+        them -- the scan permit's odometry among them -- already read the parts as switched."""
+        self.stops(now, "first")
+        for _, conn_id, client_id, msg in self.ch.take_first(pick):
+            self._handle(conn_id, client_id, msg, now, "first")
+
     def begin(self, now: float, feedback, *, first=None) -> str:
         """The cycle's start; returns the stop kind to give the mission.
 
@@ -181,8 +203,16 @@ class Link:
             for kind, conn_id, client_id, extra in conns:
                 self._conn_event(kind, conn_id, client_id, extra, now, "cycle")
             conns = []
-            early = [x for x in ordered if first(x[3])]
-            ordered = [x for x in ordered if not first(x[3])]
+            # a picked request goes first only when nothing its connection sent before it stays behind -- a
+            # lease_release then a duty_cap_set keep their order (Codex impl review round 3 P2-1)
+            early, rest, behind = [], [], set()
+            for x in ordered:
+                if first(x[3]) and x[1] not in behind:
+                    early.append(x)
+                else:
+                    rest.append(x)
+                    behind.add(x[1])
+            ordered = rest
             for _, conn_id, client_id, msg in early:
                 self._handle(conn_id, client_id, msg, now, "cycle")
             self.a.observe(now, feedback())

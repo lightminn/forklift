@@ -682,6 +682,7 @@ class TeleopBridge:
         self._permit_last: str | None = None
         self.permit_events: list[dict] = []  # transitions for the record (drained by the cycle)
         self._first_duty_after: dict | None = None  # a latch's transition waiting for the board's first nonzero duty
+        self._first_duty_seq: int | None = None  # the first frame written after that transition
 
     # ------------------------------------------------------------------ inputs
     def add_sample(self, sample: Sample) -> None:
@@ -734,6 +735,8 @@ class TeleopBridge:
     def frame_written(self, seq: int, write_ns: int) -> None:
         """Every frame the link wrote (the host's log): the round-trip anchors' start times."""
         self.delays.written(seq, write_ns)
+        if self._first_duty_after is not None and self._first_duty_seq is None:
+            self._first_duty_seq = int(seq)  # a STATE that has received it shows a duty decided after the latch
         if len(self.samples) > self.samples_max:
             del self.samples[: len(self.samples) - self.samples_max]
 
@@ -825,6 +828,7 @@ class TeleopBridge:
                          "cap_factor": LATCH_CAP_FACTOR}
                 self.permit_events.append(event)
                 self._first_duty_after = event  # its record is followed by the duty actually applied (P2-4)
+                self._first_duty_seq = None
             self._permit_last = f"unjudgeable:{why}" + (f":after:{self._latch[direction]}"
                                                          if direction in self._latch else "")
             # the cap bounds the output at the wheels (_submit); a permit that cannot judge never cuts a motion check
@@ -845,6 +849,28 @@ class TeleopBridge:
         return {"reason": self._permit_last, "latched": {str(d): r for d, r in self._latch.items()},
                 "cap_mps": None if not self.degrade else self._cap_axle_mps(),
                 "duty_now": None if not self.degrade else self._duty_now()}
+
+    def _duty_after_latch(self, st, direction: int) -> bool:
+        """The STATE shows a duty the board applied from a DRIVE written after the latch (its last received frame
+        reached that one) and in the latch's direction (Codex impl review round 3 P2-4): the duty in hand when the
+        latch formed -- a reverse braking before a forward press -- is not its first."""
+        if self._first_duty_seq is None or (int(st.last_rx_seq) - self._first_duty_seq) & 0xFFFF >= 0x8000:
+            return False
+        sign = self.parts.config.duty_sign
+        signed = [st.duty_e4[w] * sign[w] for w in (0, 1) if st.duty_e4[w]]
+        return bool(signed) and all(d * direction > 0 for d in signed)
+
+    def shown_permit(self, permit: dict | None) -> dict | None:
+        """The state message's permit as the console shows it (Codex impl review round 3 P2-3): while the floor
+        permit cannot be judged its limit passes the motion check at that motion's speed, so the console gets what
+        the wheels may get -- the effective cap in the asked direction, halved while latched. Otherwise as given."""
+        if permit is None or not self.degrade or not str(self._permit_last or "").startswith("unjudgeable"):
+            return permit
+        t = self.arbiter.teleop
+        direction = -1 if t is not None and float(t.get("speed_ratio") or 0.0) < 0 else 1
+        lim = permit.get("limit_mps")
+        cap = self._cap_axle_mps(direction)
+        return {**permit, "limit_mps": cap if lim is None else min(float(lim), cap)}
 
     def _duty_now(self) -> float:
         """The open-loop duty the effective cap allows straight ahead: the operator's duty cap or the teleop command
@@ -1032,7 +1058,7 @@ class TeleopBridge:
         if self._first_duty_after is not None and self._latch.get(self._first_duty_after["direction"]) is None:
             self._first_duty_after = None  # its latch ended (released, the lidar judged again): nothing to tie
         if self._first_duty_after is not None and st is not None and st.mode == Mode.ARMED \
-                and (st.duty_e4[0] or st.duty_e4[1]):
+                and self._duty_after_latch(st, self._first_duty_after["direction"]):
             ev = self._first_duty_after
             self.permit_events.append({"kind": "lidar_unjudgeable_first_duty", "direction": ev["direction"],
                                        "from": ev["from"], "to": ev["to"], "mcu_time_us": int(st.mcu_time_us),

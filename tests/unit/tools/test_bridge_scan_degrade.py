@@ -237,3 +237,25 @@ def test_wheels_that_count_again_in_turn_release_the_hold():
     w.dstep(1, speed=0.05, duty=(0, 0))  # R counts, L still (coasting out)
     s = w.permit.status()
     assert s["hold"] is False and s["generation"] == gen
+
+
+def test_a_reboot_drops_the_count_evidence_and_the_hold_stays():
+    """Codex impl review round 3 P2-7: both wheels stood; L counts, the MCU reboots, then R alone counts -- the
+    old boot's L evidence is not joined to the new boot's R: the hold stays until both count in the new boot (or
+    t_coast, timed from the new boot's own clock)."""
+    w = DWorld()
+    w.dstep(25)
+    w.frozen = {0, 1}
+    w.dstep(5, speed=0.1, duty=(400, 400))
+    assert w.permit.status()["hold"] is True
+    w.frozen = {1}
+    w.dstep(1, speed=0.05, duty=(0, 0))  # L counts, R still
+    assert w.permit.status()["hold"] is True
+    w.boot += 1
+    w.t_us = 2_000_000
+    w.frozen = {0}
+    w.dstep(3, speed=0.05, duty=(0, 0))  # the new boot: R counts, L still
+    assert w.permit.status()["hold"] is True
+    w.frozen = set()
+    w.dstep(1, speed=0.05, duty=(0, 0))  # both count in the new boot
+    assert w.permit.status()["hold"] is False

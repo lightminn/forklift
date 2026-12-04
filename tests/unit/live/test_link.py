@@ -181,7 +181,7 @@ def test_first_requests_are_handled_before_the_observe_and_the_feedback_is_read_
         return handle(conn_id, client_id, msg, now, where)
     a.observe, link._handle = obs, hdl  # noqa: SLF001
     ch.connect("A", "op")
-    for k, t in enumerate(("lease_request", "parts_set", "mode_request")):
+    for k, t in enumerate(("parts_set", "lease_request", "mode_request")):
         ch.message("A", "op", {"t": t, "request_id": f"r{k}", "session_epoch": EPOCH})
 
     def feedback():
@@ -193,3 +193,23 @@ def test_first_requests_are_handled_before_the_observe_and_the_feedback_is_read_
     ch.message("A", "op", {"t": "parts_set", "request_id": "r9", "session_epoch": EPOCH})
     link.begin(0.02, Feedback(0.02, 0.0))  # without first: as before
     assert order == ["observe", "parts_set"]
+
+
+def test_a_first_request_never_overtakes_an_earlier_request_of_its_connection():
+    """Codex impl review round 3 P2-1: lease_release then duty_cap_set on one connection keep their order (the cap
+    set after the release is refused, not taken first); another connection's first request still goes first."""
+    m, a, ch, link = rig()
+    order = []
+    handle = link._handle  # noqa: SLF001
+
+    def hdl(conn_id, client_id, msg, now, where):
+        order.append((conn_id, msg["t"]))
+        return handle(conn_id, client_id, msg, now, where)
+    link._handle = hdl  # noqa: SLF001
+    ch.connect("A", "op")
+    ch.connect("B", "op2")
+    ch.message("A", "op", {"t": "lease_release", "request_id": "r1", "session_epoch": EPOCH})
+    ch.message("A", "op", {"t": "parts_set", "request_id": "r2", "session_epoch": EPOCH})
+    ch.message("B", "op2", {"t": "parts_set", "request_id": "r3", "session_epoch": EPOCH})
+    link.begin(0.01, lambda: Feedback(0.01, 0.0), first=lambda msg: msg.get("t") == "parts_set")
+    assert order == [("B", "parts_set"), ("A", "lease_release"), ("A", "parts_set")]

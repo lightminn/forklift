@@ -218,15 +218,18 @@ class McuLinkHost:
     def steering_unknown(self, s: McuState) -> bool:
         """For the parts reading of ``s`` -- asked from the on_state callback, before this STATE advances the arming
         (Codex impl review round 2 P2-1): the DEGRADE arming ``s`` belongs to has an unknown steering -- the arming in
-        force with its steering cut, or the first ARMED STATE answering a DEGRADE ARM whose steering will be zeroed.
-        False outside a DEGRADE arming of this boot (the STATE's own bits are the caller's)."""
+        force with its steering cut, or the first ARMED STATE answering a DEGRADE ARM whose steering will be zeroed,
+        when that STATE is fresh at its receipt (one past the age fails the arming stale, round 3 P2-6). False
+        outside a DEGRADE arming of this boot (the STATE's own bits are the caller's)."""
         a = self._arm
         if a is None or not (a.get("flags") or 0) & ARM_DEGRADE or s.boot_id != a["boot"]:
             return False
         if self._auth in (_ZERO_PENDING, _READY) and s.arm_gen == a.get("gen") \
                 and s.mode in (Mode.ARMED, Mode.STOPPING):
             return self._steer_zero or _steer_unknown(s, a["flags"])
-        if self._auth == _ARM_PENDING and s.mode == Mode.ARMED and s.arm_gen not in (0, a["prev_gen"]):
+        if self._auth == _ARM_PENDING and s.mode == Mode.ARMED and s.arm_gen not in (0, a["prev_gen"]) \
+                and s is self._state and self._fresh(self._state_rx_ns):
+            # only a STATE whose own delay bound lets the host take it anticipates the arming (round 3 P2-6)
             return _steer_unknown(s, a["flags"])
         return False
 
@@ -323,8 +326,12 @@ class McuLinkHost:
 
     def _revoke(self, reason: str, events: list, **extra) -> None:
         if self._auth != _NONE:
+            # a DEGRADE arming's revoke names whether its zero was seen: before it, the board's own command expiry
+            # (STOPPING) is an ARM that never took (Codex impl review round 3 P2-5); a plain arming's as before
+            degrade = self.authorized and bool(((self._arm or {}).get("flags") or 0) & ARM_DEGRADE)
             events.append(HostEvent("authorization_revoked" if self.authorized else "arm_failed",
-                                    {"reason": reason, **extra}))
+                                    {"reason": reason, **extra,
+                                     **({"zero_seen": self._auth == _READY} if degrade else {})}))
         self._auth, self._arm = _NONE, None
         self._auth_gen += 1
         # a DEGRADE arming's cut steering ends with the arming (Codex impl review P1-3)

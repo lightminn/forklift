@@ -58,7 +58,7 @@ from forklift_core.plant.record_rows import state_row  # noqa: E402
 from forklift_core.plant.record_writer import InlineRecord, RecordWriter, host_boot_id  # noqa: E402
 from forklift_core.plant.real_vehicle import chassis_model_path, load_real_vehicle  # noqa: E402
 from forklift_core.safety.real_watch import SafetyWatch, load_watch_config  # noqa: E402
-from forklift_core.safety.arbiter import Arbiter, ArbiterConfig  # noqa: E402
+from forklift_core.safety.arbiter import PARTS_LEASED, Arbiter, ArbiterConfig  # noqa: E402
 from forklift_core.safety.state import state_message  # noqa: E402
 from forklift_core.safety.teleop_drive import TeleopLimits  # noqa: E402
 from real_mcu_link import run_all, _BAUDS, ReconnectingLink, open_raw  # noqa: E402
@@ -380,6 +380,10 @@ class Bridge:
         receive (D5 3.3b) and the stage times go in the record."""
         self.looped = True
         t0 = now_ns
+        if self.degrade:
+            # the console's parts requests before the receive: the STATEs read below, and the scan permit's odometry
+            # on them, see a part switched off in this cycle as off (Codex impl review round 3 P2-2)
+            self.link.handle_first(now_ns / 1e9, lambda msg: msg.get("t") in PARTS_LEASED)
         events = self.dev.receive(self.host, now_ns)
         t_rx = now_ns
         if self.clock is not None:
@@ -413,7 +417,9 @@ class Bridge:
                 # the parts table, the open-loop cap and the permit as the session reads it (plan 2.7)
                 msg["parts"] = {**self.core.parts_view(), "lidar": self.lidar_view(), "imu": "unused",
                                 "camera": "unused"}  # S6 reads neither the IMU nor the camera
-                # beside the arbiter's own permit, which keeps its limit (Codex impl review P2-4)
+                # beside the arbiter's own permit, which keeps its reason; its limit is the wheels' cap while the
+                # floor permit cannot judge (Codex impl review P2-4, round 3 P2-3)
+                msg["permit"] = self.core.shown_permit(msg.get("permit"))
                 msg["degrade_permit"] = self.core.permit_view()
                 msg["speed_estimate"] = None if reading is None else reading.estimate
                 duty = st.duty_e4 if st is not None else (0, 0)
@@ -456,7 +462,10 @@ class Bridge:
                 self.usb_product = e.detail.get("product")
                 if self.record is not None:
                     self.record.put_row({"t": "usb_product", "host_ns": now_ns, "product": self.usb_product})
-            armed_timeout = e.kind == "authorization_revoked" and e.detail.get("reason") == "arm_timeout"
+            # an arming whose zero was never seen: the host's own timeout, or the board's expiry first (STOPPING
+            # before ZERO_SEEN, round 3 P2-5)
+            armed_timeout = e.kind == "authorization_revoked" and (e.detail.get("reason") == "arm_timeout"
+                                                                   or e.detail.get("zero_seen") is False)
             if self.degrade and (e.kind == "arm_failed" or armed_timeout):
                 # plan 1.1-1.2 (Codex impl review P2-3): the ARM's outcome as the host saw it -- a timeout names the
                 # board's last refusal, or says the cause is unknown (an old board drops the 13-byte ARM silently);
@@ -637,7 +646,8 @@ def arm_failed_text(detail: dict, after: str = "request") -> str:
     answered ARMED and the first zero DRIVE was never confirmed."""
     why = str(detail.get("reason") or "")
     if after == "armed":
-        return "무장 뒤 첫 정지 명령 확인 없음(시간 초과) · 다시 무장하세요"
+        how = "시간 초과" if why == "arm_timeout" else f"보드 {why}"
+        return f"무장 뒤 첫 정지 명령 확인 없음({how}) · 다시 무장하세요"
     if why == "arm_timeout":
         last = detail.get("last_reject")
         if last in (None, "none"):

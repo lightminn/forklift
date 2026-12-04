@@ -285,13 +285,58 @@ def test_an_armed_board_that_never_confirms_the_zero_is_named_too():
     import io
     import json
 
-    b = tb.Bridge(Revoking([{"reason": "arm_timeout"}, {"reason": "disarm"}]), confirmed=set(), safety_watch=False,
-                  degrade=True, record=io.StringIO())
+    b = tb.Bridge(Revoking([{"reason": "arm_timeout", "zero_seen": False}, {"reason": "disarm", "zero_seen": True},
+                            {"reason": "mode_stopping", "zero_seen": False},
+                            {"reason": "mode_stopping", "zero_seen": True}]),
+                  confirmed=set(), safety_watch=False, degrade=True, record=io.StringIO())
     c = EvConsole(b)
-    for k in range(3):
+    for k in range(5):
         b.cycle(1_000_000_000 + k * 20_000_000)
         c.pump()
     texts = [e["reason"] for e in c.events if e.get("kind") == "arm_failed"]
-    assert len(texts) == 1 and "정지 명령 확인 없음" in texts[0]
+    assert len(texts) == 2 and all("정지 명령 확인 없음" in t for t in texts)
+    assert "시간 초과" in texts[0] and "mode_stopping" in texts[1]
     rows = [json.loads(x) for x in b.record.sink.getvalue().splitlines()]
-    assert [(r["after"], r["reason"]) for r in rows if r.get("t") == "arm_failed"] == [("armed", "arm_timeout")]
+    assert [(r["after"], r["reason"]) for r in rows if r.get("t") == "arm_failed"] == \
+        [("armed", "arm_timeout"), ("armed", "mode_stopping")]
+
+
+class Feeding(NoDevice):
+    """A device whose receive hands the host the STATEs queued for it."""
+
+    def __init__(self):
+        self.pending = []
+
+    def receive(self, host, now_ns):
+        from forklift_core.mcu_link.messages import encode
+
+        out = []
+        while self.pending:
+            out += host.on_bytes(encode(self.pending.pop(0), 1), now_ns)
+        return out
+
+
+def test_an_mt_switched_off_reaches_the_scan_with_the_state_of_the_same_cycle():
+    """Codex impl review round 3 P2-2: the console's MT off and a STATE in one cycle -- the request is taken before
+    the receive, so the scan permit's odometry already leaves that MT out."""
+    permit = StubPermit()
+    dev = Feeding()
+    b = tb.Bridge(dev, confirmed=set(), safety_watch=False, degrade=True, scan_permit=permit)
+    c = Console(b)
+    now = [1_000_000_000]
+
+    def cycle():
+        c.pump()
+        b.cycle(now[0])
+        now[0] += 20_000_000
+        c.pump()
+    for _ in range(2):
+        cycle()
+    c.request("lease_request")
+    cycle()
+    cycle()
+    assert c.lease
+    c.request("parts_set", part="mt_left", off=True)
+    dev.pending.append(_state(5_000_000))
+    cycle()
+    assert permit.calls and permit.calls[-1]["mt_missing"] == (True, False), permit.calls

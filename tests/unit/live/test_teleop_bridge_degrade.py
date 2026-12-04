@@ -643,3 +643,48 @@ def test_the_first_duty_is_not_tied_to_a_latch_that_ended():
     assert r.nonzero_sent()
     evs = [e for rec in r.recs for e in rec.get("permit_events", ())]
     assert not [e for e in evs if e["kind"] == "lidar_unjudgeable_first_duty"], evs
+
+
+def test_the_shown_permit_limit_is_the_output_cap_while_the_permit_cannot_judge():
+    """Codex impl review round 3 P2-3: the motion check passes a permit that cannot judge at its own speed, but the
+    console's 'limit' is what the wheels may get -- the effective cap, halved while latched."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.05))
+    r.run(20, teleop=held(False))
+    floor.reason = "scan_stale"
+    r.run(5, teleop=held(False))
+    cap = r.bridge._cap_axle_mps(1)  # noqa: SLF001
+    assert r.bridge.shown_permit({"limit_mps": 0.13207, "reason": "unjudgeable:scan_stale"}) == \
+        {"limit_mps": pytest.approx(cap), "reason": "unjudgeable:scan_stale"}
+    floor.reason = "ok"
+    floor.limit = 1.0
+    r.run(3, teleop=held(False))
+    assert r.bridge.shown_permit({"limit_mps": 0.5, "reason": "ok"}) == {"limit_mps": 0.5, "reason": "ok"}
+    assert r.bridge.shown_permit(None) is None
+
+
+class DirFloor:
+    """A floor permit per direction: {direction: (limit, reason)}."""
+
+    def __init__(self, table):
+        self.table = table
+
+    def __call__(self, curvatures, direction, check):
+        return self.table[direction]
+
+
+def test_the_first_duty_is_one_the_board_applied_after_the_latch_in_its_direction():
+    """Codex impl review round 3 P2-4: reversing with an obstacle zero remembered ahead, the scan goes stale as W is
+    pressed -- the reverse duty of the STATE in hand is not the forward latch's first duty."""
+    floor = DirFloor({1: (0.0, "blocked"), -1: (1.0, "ok")})
+    # no MT: the speed unmeasured, a reverse from the stand is checked in its own direction only
+    r = armed(drig(floor=floor, duty_cap=0.10, cfg={"mt_installed": (False, False)}))
+    r.run(20, teleop=held(False))
+    r.run(40, teleop={"speed_ratio": -1.0, "curvature_ratio": 0.0, "extra": {"drive_input_released": False}})
+    assert r.host.state.duty_e4[0] < 0  # still reversing
+    floor.table[1] = (0.0, "scan_stale")
+    r.run(120, teleop=held(False))
+    evs = [e for rec in r.recs for e in rec.get("permit_events", ())]
+    first = [e for e in evs if e["kind"] == "lidar_unjudgeable_first_duty"]
+    assert any(e["kind"] == "lidar_unjudgeable" for e in evs)
+    assert first and all(min(e["duty"]) > 0 for e in first), evs
