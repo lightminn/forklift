@@ -82,6 +82,39 @@ def test_keyframe_heading_wraps_at_pi():
     assert gate.classify(1.6, (0.0, 0.0, -3.1)) == "local"  # 0.083 rad across the wrap
 
 
+def test_the_sparse_scan_gate_is_off_by_default():
+    gate, _ = _started()
+    assert gate.classify(1.0, (0.45, 0.0, 0.0), valid_returns=0) == "expect_pose"
+
+
+def test_a_sparse_keyframe_stays_local_and_the_next_dense_scan_goes_at_once():
+    # conveyor delivery approach (2026-12-05): 8-29 returns of 1600 on one far wall made the 0.30-0.41 m jumps
+    gate = slam_link.KeyframeGate(min_valid_returns=100)
+    for k in range(5):  # start-up scans go whatever they hold: the start contract is untouched
+        kind = gate.classify(0.1 * k, (0.0, 0.0, 0.0), valid_returns=0)
+        assert kind != "local"
+        if kind == "expect_pose":
+            gate.processed(0.1 * k, (0.0, 0.0, 0.0))
+    assert gate.classify(1.0, (0.45, 0.0, 0.0), valid_returns=99) == "local"  # a keyframe by travel, too sparse
+    assert gate.classify(1.1, (0.50, 0.0, 0.0), valid_returns=12) == "local"
+    assert gate.classify(1.2, (0.55, 0.0, 0.0), valid_returns=100) == "expect_pose"  # travel kept summing
+    gate.processed(1.2, (0.55, 0.0, 0.0))
+    assert gate.classify(1.3, (0.60, 0.0, 0.0), valid_returns=600) == "local"  # the usual rule after it
+
+
+def test_a_scan_without_a_count_is_not_gated():
+    gate = slam_link.KeyframeGate(min_valid_returns=100)
+    for k in range(5):
+        if gate.classify(0.1 * k, (0.0, 0.0, 0.0)) == "expect_pose":
+            gate.processed(0.1 * k, (0.0, 0.0, 0.0))
+    assert gate.classify(1.0, (0.45, 0.0, 0.0)) == "expect_pose"
+
+
+def test_valid_returns_counts_finite_beams_inside_the_range_limits():
+    ranges = np.array([np.inf, np.nan, 0.1, 0.2, 5.0, 12.0, 12.5], dtype=np.float32)
+    assert slam_link.valid_returns(ranges, 0.2, 12.0) == 3  # 0.2, 5.0, 12.0
+
+
 def _serve(server_sock, handler):
     conn, _ = server_sock.accept()
     with conn:

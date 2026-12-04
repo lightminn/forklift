@@ -12,6 +12,7 @@ ros2 launch slam_toolbox online_sync_launch.py slam_params_file:="$PARAMS" use_s
 SLAM=$!
 python3 -m forklift_ros.isaac_slam_bridge --ros-args \
   -p socket_path:="$SOCKET" -p output_dir:="$OUT" -p "laser_xyz_yaw:=[-0.12,0.0,1.05,0.0]" -p persistent:=true \
+  -p sparse_min_returns:="${SPARSE_MIN_RETURNS:-0}" \
   > "$OUT/bridge.log" 2>&1
 STATUS=$?
 timeout 300 ros2 service call /slam_toolbox/serialize_map slam_toolbox/srv/SerializePoseGraph "{filename: '$OUT/bundle/map'}" > "$OUT/serialize.log" 2>&1

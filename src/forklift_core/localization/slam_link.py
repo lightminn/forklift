@@ -54,6 +54,12 @@ class KeyframeGate:
     left turns on the spot uncorrected) -- both summed scan to scan, so going
     back and forth cannot dodge a correction (Codex v3.3 P3). Time in integer
     nanoseconds.
+
+    ``min_valid_returns`` (0 = off, the default): after start-up, a scan that would be a keyframe but holds fewer
+    valid returns (``valid_returns``) stays local -- slam_toolbox never matches it, the reply keeps the previous
+    correction and odometry carries the pose; travel and turn keep summing, so the next scan with enough returns
+    goes at once. The conveyor delivery approach (2026-12-05) showed why: keyframes with 8-29 of 1600 returns on one
+    far wall were matched and moved the correction 0.30-0.41 m. A scan sent without a count is not gated.
     """
 
     def __init__(
@@ -64,7 +70,11 @@ class KeyframeGate:
         min_interval_s: float = 0.5,
         startup_scans: int = 5,
         startup_expect: tuple | None = None,
+        min_valid_returns: int = 0,
     ):
+        if int(min_valid_returns) < 0:
+            raise ValueError("min_valid_returns must be 0 (off) or a positive count")
+        self.min_valid_returns = int(min_valid_returns)
         self.min_distance2 = float(min_distance_m) ** 2
         self.min_heading = float(min_heading_rad)
         self.min_interval_ns = int(round(float(min_interval_s) * 1e9))
@@ -79,7 +89,7 @@ class KeyframeGate:
         self.travel_m = 0.0  # summed since the last processed keyframe
         self.turn_rad = 0.0
 
-    def classify(self, stamp_s: float, odom_from_base) -> str:
+    def classify(self, stamp_s: float, odom_from_base, valid_returns: int | None = None) -> str:
         """'expect_pose', 'startup_drop' (sent, no /pose expected) or 'local'."""
         pose = tuple(float(v) for v in odom_from_base)
         if self.previous is not None:
@@ -95,6 +105,8 @@ class KeyframeGate:
             return "local"
         if self.travel_m * self.travel_m < self.min_distance2 and self.turn_rad < self.min_heading:
             return "local"
+        if self.min_valid_returns and valid_returns is not None and int(valid_returns) < self.min_valid_returns:
+            return "local"  # too sparse to match: the previous correction holds
         self.sent += 1
         return "expect_pose"
 
@@ -102,6 +114,12 @@ class KeyframeGate:
         """The reference for the next keyframe: the last scan with a /pose."""
         self.reference = int(round(float(stamp_s) * 1e9))
         self.travel_m = self.turn_rad = 0.0
+
+
+def valid_returns(ranges_m, range_min_m: float, range_max_m: float) -> int:
+    """Beams with a finite range inside [range_min_m, range_max_m] (the sparse-scan gate's count)."""
+    r = np.asarray(ranges_m, dtype=float)
+    return int(np.count_nonzero(np.isfinite(r) & (r >= range_min_m) & (r <= range_max_m)))
 
 
 @dataclass(frozen=True)
