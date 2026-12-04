@@ -170,13 +170,15 @@ ZONE = [-1.0, 6.0, -2.5, 2.5]
 
 
 def _site_report(**kw):
+    m = kw.get("map_id", "a" * 64)  # the three checks read the report's own map unless a test says otherwise
     base = {"kind": "site_survey/1", "ok": True, "site": "hall", "site_record_sha256": "1" * 64, "map_id": "a" * 64,
             "encoder_model": "team_spec_quantized", "start_pose": [0.33, 0.0, 0.0],
             "config_sha256": {"lidar": "2" * 64, "chassis": "3" * 64}, "zone": list(ZONE),
             "fixed_objects_sha256": "5" * 64,
             "raw": [{"path": "survey.jsonl", "sha256": "4" * 64}],
             "site_check": {"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02,
-                           "limits": {"position_m": 0.10, "yaw_rad": 0.05}}}
+                           "limits": {"position_m": 0.10, "yaw_rad": 0.05}, "map_id": m},
+            "l4": {"verdict": "pass", "map_id": m}, "erase": {"verdict": "pass", "map_id": m}}
     return {**base, **kw}
 
 
@@ -209,11 +211,11 @@ def test_a_site_row_binds_its_record_report_bundle_and_start():
     (dict(report=_site_report(encoder_model="  ")), "encoder model"),
     (dict(report=_site_report(ok=False)), "not accepted"),
     (dict(report=_site_report(kind="survey")), "site_survey/1"),
-    (dict(report=_site_report(site_check={"points": 2, "position_max_m": 0.05, "yaw_max_rad": 0.02,
+    (dict(report=_site_report(site_check={"map_id": "a" * 64, "points": 2, "position_max_m": 0.05, "yaw_max_rad": 0.02,
                                           "limits": {"position_m": 0.1, "yaw_rad": 0.05}})), "marks"),
-    (dict(report=_site_report(site_check={"points": 3, "position_max_m": 0.12, "yaw_max_rad": 0.02,
+    (dict(report=_site_report(site_check={"map_id": "a" * 64, "points": 3, "position_max_m": 0.12, "yaw_max_rad": 0.02,
                                           "limits": {"position_m": 0.1, "yaw_rad": 0.05}})), "over its limits"),
-    (dict(report=_site_report(site_check={"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02})), "limits are not"),
+    (dict(report=_site_report(site_check={"map_id": "a" * 64, "points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02})), "limits are not"),
     (dict(report=_site_report(raw=[])), "survey records"),
     (dict(report=_site_report(config_sha256={"lidar": "2" * 64})), "settings hashes"),
     (dict(report=_site_report(start_pose=[0.3, float("nan"), 0.0])), "three finite"),
@@ -229,6 +231,38 @@ def test_a_site_row_binds_its_record_report_bundle_and_start():
 def test_a_site_row_is_refused_when_its_parts_disagree(change, why):
     with pytest.raises(ValueError, match=why):
         _site(**change)
+
+
+# real survey plan 2.7-5 (Codex C3 rounds 1-2): add-site and C6 share one verdict check -- L4 and the erase check
+# passed, explicitly (an older ok report without the fields is refused), each on the very map being registered
+_PASS = {"verdict": "pass", "map_id": "a" * 64}
+_CHECK = {"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02, "limits": {"position_m": 0.10, "yaw_rad": 0.05}}
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"l4": None}, "l4_not_passed"),
+    ({"l4": {"verdict": "unjudged", "map_id": "a" * 64}}, "l4_not_passed"),
+    ({"l4": {"verdict": "fail", "map_id": "a" * 64}}, "l4_not_passed"),
+    ({"l4": {"verdict": True, "map_id": "a" * 64}}, "l4_not_passed"),
+    ({"erase": None}, "erase_not_passed"),
+    ({"erase": {"verdict": "not_run", "map_id": "a" * 64}}, "erase_not_passed"),
+    ({"erase": "pass"}, "erase_not_passed"),
+    ({"l4": {"verdict": "pass", "map_id": "b" * 64}}, "check_map_mismatch"),
+    ({"l4": {"verdict": "pass"}}, "check_map_mismatch"),
+    ({"erase": {"verdict": "pass", "map_id": "b" * 64}}, "check_map_mismatch"),
+    ({"site_check": _CHECK}, "check_map_mismatch"),
+    ({"site_check": {**_CHECK, "map_id": "b" * 64}}, "check_map_mismatch"),
+])
+def test_a_site_row_needs_l4_and_erase_passed_on_this_map(over, why):
+    report = {k: v for k, v in _site_report(**over).items() if v is not None}
+    assert why in reg.site_verdicts(report, "a" * 64)
+    with pytest.raises(ValueError, match=why):
+        _site(report=report)
+
+
+def test_the_shared_verdicts_are_empty_for_a_passed_report():
+    assert reg.site_verdicts(_site_report(), "a" * 64) == []
+    assert reg.site_verdicts(_site_report(l4=_PASS, erase=_PASS), None) == ["check_map_mismatch"]  # no map to bind
 
 
 def test_three_marks_are_the_site_check():
