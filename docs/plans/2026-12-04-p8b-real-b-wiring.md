@@ -4,7 +4,7 @@
 
 총괄 지시(2026-12-04): P5b 에 기대지 않는 부분(콘솔 배선, arbiter 계약)부터 계획으로 준비한다. 구현·Isaac 은 P5b 머지 뒤에 하고, Isaac GPU 는 그때 총괄에 묻는다.
 
-2판: Codex 1 회차(P1 2·P2 7·P3 3) 반영. 3판: Codex 2 회차(P1 1·P2 5) 반영, P4b-2 의 `send_guard(beside=…)` 꼴(실차-전체-파이프라인 2026-12-04). 4판: Codex 3 회차(P1 1·P2 2) 반영. 지적과 처리는 9 절에 있다.
+2판: Codex 1 회차(P1 2·P2 7·P3 3) 반영. 3판: Codex 2 회차(P1 1·P2 5) 반영, P4b-2 의 `send_guard(beside=…)` 꼴(실차-전체-파이프라인 2026-12-04). 4판: Codex 3 회차(P1 1·P2 2) 반영. 5판: Codex 4 회차(P2 1) 반영, P4b-2 의 `verify` 훅과 P4b-1 의 거부 경로(실차-전체-파이프라인 2026-12-04). 지적과 처리는 9 절에 있다.
 
 ## 0. 선행 조건과 지금 상태(main aec2e04a 기준)
 
@@ -78,7 +78,16 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 ```
 
 - **틱은 P4 잠금을 잡지 않는다**(설계 4.5). 쓰기는 P4 쓰기 스레드가 하고, 성공 통지로 인계를 연다. 관측 시작·등록·확인·제출·준비 틱은 스레드가 마지막으로 읽은 사본으로 대조한다.
-- **C 미션의 ARM 과 첫 구동 프레임은 `send_guard(…, beside="b_handoff.json")` 이 같은 비대기 잠금 아래 읽은 `GuardResult.beside` 로 대조한다**(Codex 1 회차 P1-2, 2 회차; P4b-2 가 받음). B 미션은 아직 인계 행이 없으므로 이 대조를 하지 않는다. `busy` 면 지금처럼 그 프레임을 보내지 않는다. `beside` 가 None 이거나 `beside_error` 가 있거나 `cleared` 본문이면 '행 없음'이고, 그 프레임을 보내지 않고 미션을 끝낸다(`parent_invalid`). 사본으로 대신하지 않는다 — 사본을 읽은 뒤 무효화된 것을 송신 순간에 알 수 없기 때문이다. **ARM·첫 구동 프레임은 첫 조각부터 끝 조각까지 조각마다 `beside` 를 대조한다**(Codex 3 회차 P1). P4 잠금은 한 조각을 쓰는 동안만 잡히기 때문이다(`recovery_record.py` 452). 첫 조각을 승인한 뒤 인계 행이 무효가 되거나 읽을 수 없게 되면, 나머지 조각이 그대로 나가 프레임을 완성하면 안 된다. 그래서 그 두 프레임의 뒤 조각에서 대조가 실패하면 그 조각을 쓰지 않고, 반쪽 프레임은 기존 부분 송신 실패 경로(`link_stuck`, `real_loop.py` 3159 — 첫 구동 부분 송신 시험 `test_real_loop_relocalize.py` 460 과 같은 길)로 버린다. 그 밖의 프레임의 guard 는 `beside` 없이 지금처럼 부른다.
+- **C 미션의 ARM 과 첫 구동 프레임은 `send_guard(…, beside="b_handoff.json")` 이 같은 비대기 잠금 아래 읽은 `GuardResult.beside` 로 대조한다**(Codex 1 회차 P1-2, 2 회차; P4b-2 가 받음). B 미션은 아직 인계 행이 없으므로 이 대조를 하지 않는다. `busy` 면 지금처럼 그 프레임을 보내지 않는다. `beside` 가 None 이거나 `beside_error` 가 있거나 `cleared` 본문이면 '행 없음'이고, 그 프레임을 보내지 않고 미션을 끝낸다(`parent_invalid`). 사본으로 대신하지 않는다 — 사본을 읽은 뒤 무효화된 것을 송신 순간에 알 수 없기 때문이다. **ARM·첫 구동 프레임은 첫 조각부터 끝 조각까지 조각마다 `beside` 를 대조한다**(Codex 3 회차 P1). P4 잠금은 한 조각을 쓰는 동안만 잡히기 때문이다(`recovery_record.py` 452). 첫 조각을 승인한 뒤 인계 행이 무효가 되거나 읽을 수 없게 되면, 나머지 조각이 그대로 나가 프레임을 완성하면 안 된다. - **대조는 P4b-2 의 `verify` 훅으로 한다.** 링크는 guarded 프레임의 조각마다 `send_guard(*guard_args(frame))` 안에서 쓴다(`tools/real_mcu_link.py` `_under_guard`). P4b-2 는 `guard_args` 가 `(actor, kwargs, verify)` 를 돌려주게 하고, `verify(g) -> str | None` 을 같은 잠금 안에서 조각을 쓰기 직전에 부른다(잠정 꼴 — P4b-2 Codex 검토에서 정함). ⑩b 는 C 미션의 두 프레임에 `beside="b_handoff.json"` 과 이 `verify` 를 싣는다.
+- `verify` 는 다음이면 `parent_invalid` 를 돌려준다:
+  - `g.beside` 가 None, `beside_error` 가 있음, cleared 본문.
+  - 행의 `run_id`·`pallet_id`·`b_register_serial`(C 등록본의 `parent_serial`)·`reloc_key`·`handoff_gen` 중 하나가 지금 값과 다름.
+- **거부 경로는 P4b-1 의 기존 경로다**(`_refused_by_record`).
+  - 첫 조각에서 거부되면 `frame_refused(recovery:parent_invalid)` 로 그 프레임을 보내지 않는다.
+  - 뒤 조각에서 거부되면 `frame_abandoned` 와 poison(재동기)으로 반쪽 프레임을 버리고 다음 프레임으로 넘어간다.
+  - `not_owner` 만 링크를 끝낸다(`OwnerLost`).
+
+  루프는 그 거부를 보고 C 미션을 같은 사유로 끝내며, 운용자는 B 부터 다시 한다. 그 밖의 프레임의 guard 는 `beside` 없이 지금처럼 부른다.
 - **인계 행 본문**: `{run_id, pallet_id, b_register_serial, b_candidate_id, end_odom_rear, b_face_base, b_openings_through, stand_since_ns, reloc_key, t, handoff_gen}`. `b_openings_through` 는 C 의 `Frozen.handoff` 가 요구하는 B 개구 관통 근거다(Codex 1 회차 P2-7).
 - **무효화**: A 전환, 현장 복구, 새 B 등록, 링크 끊김(설계 8 절)이 계기다. 같은 이름에 `{"cleared": true, "why", "t"}` 를 쓰고, 읽는 쪽은 그것을 '행 없음'으로 본다. 무효화를 **요청하는 그 틱에** 쓰기 결과를 기다리지 않고 두 가지를 한다(Codex 1 회차 P2-7, 2 회차 P2-5):
   - `handoff_gen` 을 올린다.
@@ -250,8 +259,18 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 
 ⑩b-2·⑩b-3 시험에 미리 정해 두는 것(Codex 3 회차 P2-2·P1):
 - 우회를 켠 상태(켜짐·대기 중 각각)에서 B(⑩b-2)·C(⑩b-3) 제출이 확인 없이는 거부되고, 같은 조건에서 올바른 확인(`register_serial`·`scope`)을 주면 통과함. 준비 단계의 확인 소비도 같은 짝으로 본다.
-- C 의 ARM·첫 구동 프레임 부분 송신: 첫 조각 뒤 인계 행을 무효 본문으로 바꾸면 뒤 조각이 나가지 않고 반쪽 프레임이 `link_stuck` 경로로 버려짐. 인계 파일이 깨진 경우(`beside_error`)도 같음. B 미션의 프레임은 `beside` 없이 지금 그대로.
-- 조립: C4·C9 에 A 만 있고 `recognition` 항이 없음 → A 열림·인식 닫힘. A 가 빠지고 B·C 만 있음 → 조립 거부.
+- C 의 ARM·첫 구동 프레임 부분 송신:
+  - 첫 조각에서 `verify` 가 거부하면 `frame_refused(recovery:parent_invalid)`.
+  - 첫 조각 뒤 인계 행을 무효 본문으로 바꾸면 뒤 조각이 나가지 않고 `frame_abandoned` + poison 으로 버려짐.
+  - 인계 파일이 깨진 경우(`beside_error`)와 `handoff_gen` 불일치도 같음.
+  - 어느 경우든 C 미션이 `parent_invalid` 로 끝남.
+  - B 미션의 프레임은 `beside`·`verify` 없이 지금 그대로.
+
+⑩b-4 시험(Codex 4 회차 P2). 새 승인 분기를 검증하는 조립 시험이다. 아래 셋 가운데 앞의 둘은 지금의 `["A"]` 일치 검사만으로는 생기지 않는 결과라, 새 검사를 넣어야 통과한다:
+- C4·C9 모두 A·B·C·C_reverse 승인이고 유효한 `recognition` 항이 있음 → A 와 인식 둘 다 열림.
+- 위에서 인식 결속(`spec_hash`·`config_hash`·`cells_hash`·`range_revision`) 하나만 틀림 → A 만 열림, `recognize` 는 `recognition_not_approved`.
+- 인식 승인은 그대로 두고 C4 또는 C9 에서 A 만 뺌 → 조립 거부.
+- 인식이 꺼진 실행에서 지금 A 승인 기록(`["A"]`) → 지금처럼 열림(회귀).
 
 ## 8. 남는 위험·정할 것
 
@@ -281,6 +300,8 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 | P2-4 | 후보 등록 응답 뒤 `targets_request` 가 빠짐, 새 개정본 처리 | 5.2 |
 | P2-5 | 무효화 실패의 `RecordWriteError`·`LockTimeout`, 요청 때 `handoff_gen`, 링크 끊김 | 2.3. 아울러 `beside` 대조는 C 미션에만(B 는 행 없음) |
 | 실차-전체-파이프라인(2026-12-04) | `send_guard(…, beside="b_handoff.json")` → `GuardResult.beside`·`beside_error`, cleared 본문은 그대로 넘김, 캐시 키 (ino, mtime_ns, size, ctime_ns) | 0 절·2.3: None·`beside_error`·cleared → `parent_invalid`, `handoff_unverifiable` 삭제 |
-| Codex 3 회차 P1 | C 의 ARM·첫 구동 프레임 뒤 조각에서 인계 대조가 빠지면 무효화 뒤에도 프레임이 완성됨 | 2.3: 두 프레임은 조각마다 `beside` 대조, 실패하면 `link_stuck` 경로로 반쪽 프레임을 버림. 시험은 7 절 ⑩b-2·3 |
+| Codex 3 회차 P1 | C 의 ARM·첫 구동 프레임 뒤 조각에서 인계 대조가 빠지면 무효화 뒤에도 프레임이 완성됨 | 2.3: 두 프레임은 조각마다 `beside` 대조. 시험은 7 절 ⑩b-2·3. 거부 경로는 5판에서 P4b-1 의 `frame_refused`/`frame_abandoned` 로 고침 |
 | P2-1 | 인식 승인 실패 뒤 A 를 여는 조건에 A 자체의 승인이 빠짐 | 1 절 끝: A 는 C4·C9 둘 다 A 승인일 때만, 인식 항목만 어긋나면 인식만 닫음, 조립 검사에서 갈라 봄 |
 | P2-2 | ⑩b-1 의 우회 반례는 제출이 늘 거부되어 확인 검사를 검증하지 못함 | 7 절: ⑩b-1 은 우회 거부·결속 상태를 직접 보고, 확인 없음 거부·올바른 확인 통과 짝은 ⑩b-2·3 시험으로 |
+| Codex 4 회차 P2 | 승인 분리의 조립 시험이 ⑩b-2·3 에 있어 새 분기를 검증하지 못함 | 7 절: ⑩b-4 시험 넷(둘 다 열림·결속만 틀리면 A 만·A 빠지면 조립 거부·꺼짐 회귀) |
+| 실차-전체-파이프라인(2026-12-04, 둘째) | 조각마다 부르는 것은 걸림 없음. 대조는 P4b-2 의 `verify(g)` 훅, 뒤 조각 거부는 `link_stuck` 이 아니라 `frame_abandoned` + poison | 2.3·7 절 |
