@@ -177,6 +177,10 @@ class _BenchHost(McuLinkHost):
         return super().disconnected(now_ns)
 
 
+class LinkEnded(Exception):
+    """The link ended (its recovery claim lost, or a release timed out; P4b-1 1-4 / 1-5): nothing more is sent."""
+
+
 @dataclass
 class Bench:
     """The link, the host core and the record. Every STATE is kept in memory first (a tap on the received bytes) and
@@ -343,6 +347,9 @@ class Bench:
         PROBE.loop_tick(now)  # every loop that services the link, the drive and hold loops too (Codex P2)
         for e in self.link.service(self.host, now):
             self.emit({"t": "event", "kind": e.kind, "host_ns": now, **{k: str(v) for k, v in e.detail.items()}})
+        ended = getattr(self.link, "ended", None)
+        if ended is not None:
+            raise LinkEnded(ended)
         if self.poll is not None:
             self.poll()
 
@@ -2834,6 +2841,20 @@ def main(argv=None) -> int:
             bench.emit({"t": "result", **refused})
             print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), **refused}, default=str))
             return 2
+        except LinkEnded as ended:
+            res = {"result": "link_ended", "why": str(ended)}
+            bench.emit({"t": "result", **res})
+            print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), **res}, default=str))
+            return 1
+        finally:
+            # the one release path (P4b-1 1-5); a claim not released is said in the record and on stderr, and the
+            # run exits 1 whatever its result (the fd was kept)
+            released = link.close("exit")
+            if not released:
+                bench.emit({"t": "release_timeout", "host_ns": time.monotonic_ns()})
+                print(json.dumps({"release_timeout": True, "device": args.device}), file=sys.stderr, flush=True)
+                if sys.exc_info()[0] is None:
+                    raise SystemExit(1)
         # a rehearsal run's result says so wherever it is copied (Codex impl review P2); flushed now, before the
         # record closes, so a pipe (tee) shows it at once (plan 5.1)
         print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), **result} if isinstance(result, dict) else result,

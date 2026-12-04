@@ -276,9 +276,13 @@ class Bridge:
             self.mark(m["label"], m["host_ns"])
 
     def _log(self, what, now_ns, data, info) -> None:
-        """Every frame written (or abandoned part-way, counted as possibly delivered): a round-trip anchor's start."""
+        """Every frame written (or abandoned part-way, counted as possibly delivered): a round-trip anchor's start. A
+        frame the link refused before its first byte (the recovery guard, P4b-1 1-4) is kept in the record."""
         if what in ("written", "abandoned") and info is not None and now_ns is not None:
             self.core.frame_written(info["seq"], now_ns)
+        if what == "refused" and info is not None and self.record is not None:
+            self.record.put_row({"t": "tx_refused", "host_ns": now_ns, "kind": info.get("kind"), "seq": info.get("seq"),
+                                 "why": info.get("why")})
 
     def _on_state(self, state: McuState, received_ns: int) -> None:
         """Only the STATEs the host accepted reach the safety speed (Codex impl P2-7)."""
@@ -441,18 +445,20 @@ class Bridge:
                 else "대기 — 정지·무장 뒤 다리 터미널에서 Enter"))
         return notes
 
-    def close(self, now_ns: int) -> None:
-        """Leave the MCU disarmed: a DISARM written, a few cycles to let it out."""
+    def close(self, now_ns: int) -> bool:
+        """Leave the MCU disarmed: a DISARM written, a few cycles to let it out; then the device goes through the link's
+        one release path (P4b-1 1-5). False: the recovery claim's release timed out (the run ends with a failure)."""
         if self._gc_cb in gc.callbacks:
             gc.callbacks.remove(self._gc_cb)
-        if getattr(self.dev, "ever_connected", True) is False:
-            return  # never opened (or refused at its first opening): nothing to disarm, and no opening now (8.1)
-        self.host.request_disarm(now_ns)
-        for _ in range(5):
-            now_ns = time.monotonic_ns()
-            self.dev.receive(self.host, now_ns)
-            self.dev.transmit(self.host, now_ns)
-            time.sleep(CYCLE_S)
+        if getattr(self.dev, "ever_connected", True) is not False:
+            # (never opened, or refused at its first opening: nothing to disarm, and no opening now -- 8.1)
+            self.host.request_disarm(now_ns)
+            for _ in range(5):
+                now_ns = time.monotonic_ns()
+                self.dev.receive(self.host, now_ns)
+                self.dev.transmit(self.host, now_ns)
+                time.sleep(CYCLE_S)
+        return self.dev.close("exit")
 
 
 RECORD_SCHEMA = "teleop_bridge_record/1"
@@ -507,6 +513,8 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
             break
         if now - slot > OVERRUN_TOLERANCE_NS:
             bridge.overruns += 1
+        if getattr(bridge.dev, "ended", None) is not None:
+            break  # the link ended (its recovery claim lost, or a release timed out): nothing more can be sent
         starts.append(now)
         bridge.cycle(now)
         slot = now + period  # from this cycle's actual start
@@ -774,8 +782,9 @@ def main(argv=None) -> int:
     finally:
         if scan_sock is not None:
             scan_sock.close()
+        released = True
         if bridge is not None and getattr(bridge, "looped", False):
-            bridge.close(time.monotonic_ns())
+            released = bridge.close(time.monotonic_ns())
             out["overruns"] = bridge.overruns
         elif bridge is not None:
             # no control cycle ran (the console failed to start, or --duration-s 0): nothing of ours to stop, so no
@@ -784,7 +793,15 @@ def main(argv=None) -> int:
             if bridge._gc_cb in gc.callbacks:
                 gc.callbacks.remove(bridge._gc_cb)
             if getattr(bridge.dev, "link", None) is not None:
-                bridge.dev.close("exit")  # the one release path (P4b-1 1-5)
+                released = bridge.dev.close("exit")  # the one release path (P4b-1 1-5)
+        if bridge is not None and getattr(bridge.dev, "ended", None) is not None:
+            out["link_ended"] = bridge.dev.ended
+            code = code or 1
+        if not released:
+            out["release_timeout"] = True  # the recovery claim could not be released: the fd was kept (1-5)
+            if record is not None:
+                record.put_row({"t": "release_timeout", "host_ns": time.monotonic_ns()})
+            code = code or 1
         if started:
             server.stop()
         if survey is not None:

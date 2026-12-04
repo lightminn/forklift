@@ -45,6 +45,18 @@ class OwnerLost(LinkLost):
 _CLAIM_ERRORS = (_rec.NotOwner, _rec.LockTimeout, _rec.RecordWriteError)
 
 
+GUARDED_KINDS = ("ARM", "BENCH_ARM", "DRIVE", "COMMISSION", "BENCH_HOLD")  # what arms or moves an axis
+
+
+def motion_guard(actor: str):
+    """A link's ``guard_args`` (P4b-1 1-4): ``actor`` for every frame that arms or moves an axis, None (outside the
+    guard) for DISARM, STOP, CLEAR_FAULTS and a BENCH_SET (the next BENCH_ARM's setting). A tool with more than one
+    actor (the bench's ``home``, a load test's ``scope``) passes its own function."""
+    def guard_args(frame):
+        return (actor, {}) if getattr(frame, "kind", None) in GUARDED_KINDS else None
+    return guard_args
+
+
 def release_twice(own, timeout_s: float = 1.0) -> bool:
     """``Ownership.release`` with one retry on ``LockTimeout`` (P4b-1 1-5): True once released."""
     for _ in range(2):
@@ -174,6 +186,7 @@ class TtyLink:
 
     ownership = None
     guard_args = None
+    discarded = False  # closed, or abandoned by its ReconnectingLink: nothing written or read through it again
 
     def __init__(self, fd: int) -> None:
         self.fd = fd
@@ -185,6 +198,8 @@ class TtyLink:
     def read_available(self) -> bytes:
         """Whatever is waiting. An empty read is "nothing yet" on a raw tty (VMIN=0), not end of file;
         a hangup shows as POLLHUP/POLLERR or as EIO/ENODEV on read (Codex P0-7 round 2 P1)."""
+        if self.discarded:
+            return b""  # its fd number may belong to the next opening (Codex P4b-1 round 2 P2-3)
         poller = select.poll()
         poller.register(self.fd, select.POLLIN | select.POLLHUP | select.POLLERR)
         hung = 0
@@ -212,6 +227,8 @@ class TtyLink:
     def pump_writes(self, host: McuLinkHost, now_ns: int, clock=None) -> None:
         """``clock``: the D5 write time (design 3.3b) -- each frame's time is taken just before its first byte is
         written (earlier than the send: a round trip from it is never under-estimated); None: ``now_ns``."""
+        if self.discarded:
+            return  # not one byte -- frame, continuation or poison (Codex P4b-1 round 2 P2-3)
         while True:
             if self._cur is None:
                 self._cur, self._off = host.next_frame(now_ns), 0
@@ -322,6 +339,7 @@ class TtyLink:
             self._cur = None
 
     def close(self) -> None:
+        self.discarded = True
         try:
             os.close(self.fd)
         except OSError:
@@ -430,6 +448,8 @@ class BenchTtyLink(TtyLink):
         self.abandoned += 1
 
     def pump_writes(self, host: McuLinkHost, now_ns: int, clock=None) -> None:  # noqa: ARG002 -- own clock
+        if self.discarded:
+            return
         while True:
             if self._poison_due:
                 if not self._poison(self._poison_since + int(self.POISON_DEADLINE_S * 1e9)):
@@ -514,6 +534,9 @@ class ReconnectingLink:
         # every opened link carries ``guard_args`` (the tool's actor per frame). None: no claim, nothing asked.
         if claim is not None and not exclusive:
             raise ValueError("a recovery claim is taken right after the executor lock: exclusive=True")
+        if claim is not None and guard_args is None:
+            # Codex P4b-1 round 2 P1: a claimed link without its actor mapping would write every frame unguarded
+            raise ValueError("a recovery claim needs guard_args (the tool's actor per frame)")
         self.claim, self.recovery_paths, self.guard_args = claim, recovery_paths, guard_args
         # terminal states: ``ended`` (``recovery_owner_lost`` -- the record is another claim's; ``release_timeout``)
         # stops every reading, writing and reopening; ``abandoned`` keeps the fd (a guard already passed may still be
@@ -565,9 +588,13 @@ class ReconnectingLink:
 
             def give_back(_fd=None) -> bool:
                 own = held.pop("own", None)
-                return own is None or release_twice(own, 1.0)
+                if own is None or release_twice(own, 1.0):
+                    return True
+                held["release_timeout"] = True
+                return False
 
             def before_config(fd_):
+                held["fd"] = fd_
                 lock_fd(fd_, self.path)
                 if self.claim is not None:  # P4b-1 1-1: right after the lock, before anything is set on the port
                     held["own"] = _rec.claim_ownership(self.claim, _rec.mcu_lock_of(fd_, self.path), self.recovery_paths)
@@ -581,12 +608,12 @@ class ReconnectingLink:
                     fd = self.opener(self.path, self.baud)
                 try:
                     link = self.link_factory(fd)
+                    # with a claim the identity read is part of the opening (Codex P4b-1 round 2 P2-1): nothing is
+                    # published -- nor written -- before it succeeded
+                    product = self.product_reader(fd) if self.claim is not None else None
                 except BaseException:
                     if give_back():
                         os.close(fd)
-                    else:  # the claim could not be handed back: the fd stays, nothing more on this link
-                        self.ended, self.abandoned = "release_timeout", True
-                        events.append(HostEvent("release_timeout", {"path": self.path, "why": "open_failed"}))
                     raise
                 # published only once the link is built (P4b-1 1-1)
                 link.ownership, link.guard_args = held.pop("own", None), self.guard_args
@@ -594,7 +621,8 @@ class ReconnectingLink:
                 self.ever_connected = True
                 self.link = link
                 self.openings += 1
-                product = self.product_reader(self.link.fd)
+                if self.claim is None:
+                    product = self.product_reader(self.link.fd)
                 events.append(HostEvent("connected", {"path": self.path, "product": product}))
                 events += host.link_identity(product)
             except DeviceBusy as busy:
@@ -610,6 +638,13 @@ class ReconnectingLink:
                 self._next_try = now_ns + self.retry_ns
             except OSError:
                 self._next_try = now_ns + self.retry_ns
+            finally:
+                if held.get("release_timeout"):
+                    # the claim could not be handed back after a failed opening: its fd stays open (a guard may
+                    # still hold it) and the link ends -- a retry would only meet its own lock (round 2 P2-1)
+                    self.ended, self.abandoned = "release_timeout", True
+                    self._kept_fd = held.get("fd")
+                    events.append(HostEvent("release_timeout", {"path": self.path, "why": "open_failed"}))
         return events
 
     def close(self, why: str = "exit") -> bool:
@@ -625,6 +660,7 @@ class ReconnectingLink:
         own = lk.ownership
         if own is not None and not release_twice(own, 1.0):
             self.ended, self.abandoned = "release_timeout", True
+            lk.discarded = True  # the fd kept, nothing more through it (round 2 P2-3)
             self._pending.append(HostEvent("release_timeout", {"path": self.path, "why": str(why)}))
             return False
         lk.close()

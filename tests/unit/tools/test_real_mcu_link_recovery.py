@@ -399,3 +399,62 @@ def test_closing_twice_after_a_release_is_a_no_op(pty, monkeypatch):
     link.service(NullHost(), 0)
     assert link.close("exit") is True and link.close("exit") is True
     assert claims.made[0].released == 1
+
+
+# --- Codex P4b-1 round 2 ---------------------------------------------------------------------------------------------
+
+def test_a_claimed_link_needs_its_guard_mapping():
+    """P1: a claim without guard_args would write every frame unguarded -- refused at construction."""
+    with pytest.raises(ValueError):
+        rml.ReconnectingLink("/dev/null", exclusive=True, claim="run-1")
+
+
+def test_the_motion_guard_names_the_actor_for_motion_frames_only():
+    g = rml.motion_guard("teleop")
+    assert [g(frame(k)) for k in ("ARM", "DRIVE", "COMMISSION", "BENCH_HOLD", "BENCH_ARM")] == [("teleop", {})] * 5
+    assert [g(frame(k)) for k in ("DISARM", "STOP", "CLEAR_FAULTS", "BENCH_SET")] == [None] * 4
+
+
+def test_a_port_setting_failure_whose_release_times_out_is_terminal(pty, monkeypatch):
+    """P2-1: the fd kept by open_raw (the claim not handed back) ends the link -- not a retry that meets its own lock."""
+    master, slave = pty
+    claims = Claims(release_timeouts=2)
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    monkeypatch.setattr(rml, "_configure", lambda fd, baud, strict=False: (_ for _ in ()).throw(OSError("termios")))
+    events = link.service(NullHost(), 0)
+    assert link.ended == "release_timeout" and link.abandoned and link.link is None
+    assert any(e.kind == "release_timeout" for e in events)
+    link.service(NullHost(), link.retry_ns * 10)
+    assert len(claims.made) == 1  # never opened again
+
+
+def test_an_identity_read_failure_with_a_claim_publishes_nothing(pty, monkeypatch):
+    """P2-1: the device's identity is part of the opening -- with a claim, a failed read releases and closes before
+    anything is published or written."""
+    master, slave = pty
+    claims = Claims()
+
+    def broken(fd):
+        raise OSError("no product")
+
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    link.product_reader = broken
+    host = NullHost()
+    link.service(host, 0)
+    assert link.link is None and link.ownership is None and claims.made[0].released == 1
+    assert _drain(master) == b""
+
+
+@pytest.mark.parametrize("how", ["closed", "abandoned"])
+def test_an_inner_link_writes_and_reads_nothing_once_discarded(pty, monkeypatch, how):
+    """P2-3: an old TtyLink reference after the release (its fd number may be reused) or after an abandonment."""
+    master, slave = pty
+    claims = Claims(release_timeouts=2 if how == "abandoned" else 0)
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    link.service(NullHost(), 0)
+    inner = link.link
+    link.close("exit")
+    os.write(master, b"pending")
+    host = Host([frame("DISARM", 9)])
+    inner.pump_writes(host, 0)
+    assert _drain(master) == b"" and host.log == [] and inner.read_available() == b""
