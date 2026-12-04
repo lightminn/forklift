@@ -8,6 +8,11 @@ replacing the bay's placement zone), the observation candidates, and what Isaac 
   wall    a solid box (collides; tall ones are what the 1.05 m LiDAR plane meets)
   floor   a floor patch (drawn only, no collision)
   pallet  a static copy of the mission pallet (collides)
+
+Optional (docs/plans/2026-12-03-lift-height-surfaces.md 3.1): ``supports`` -- named boxes Isaac collides with and the
+planner does not see, each with its top height -- and ``surfaces`` -- which support the pickup stands on
+(``pick_support``) and which one the pallet goes onto (``drop_support``); a surface no support is named for is the
+floor. The job's heights come from the supports' tops only. A file without either key reads as before.
 """
 
 from __future__ import annotations
@@ -36,6 +41,17 @@ class SceneVisual:
 
 
 @dataclass(frozen=True)
+class SceneSupport:
+    name: str
+    rectangle: Rectangle
+    top_m: float
+    colour: tuple[float, float, float]
+
+
+SURFACE_KEYS = ("pick_support", "drop_support")
+
+
+@dataclass(frozen=True)
 class SceneFile:
     name: str
     pallet: str
@@ -45,6 +61,21 @@ class SceneFile:
     observation_waypoints: tuple[tuple[float, float, float], ...]
     visuals: tuple[SceneVisual, ...]
     pickup_nominal: PalletSite | None = None  # the slot the zone and candidates come from (recorded, not read by v1)
+    supports: tuple[SceneSupport, ...] = ()
+    surfaces: tuple[tuple[str, str], ...] = ()  # (pick_support | drop_support, support name)
+
+    def support_for(self, which: str) -> SceneSupport | None:
+        """The support the pickup stands on (``"pick"``) or the pallet goes onto (``"drop"``); None = the floor."""
+        name = dict(self.surfaces).get(f"{which}_support")
+        return None if name is None else next(s for s in self.supports if s.name == name)
+
+    def surface_heights(self) -> tuple[float, float]:
+        """(pick, drop) surface heights in metres: a named support's top, else the floor (0.0)."""
+        out = []
+        for which in ("pick", "drop"):
+            support = self.support_for(which)
+            out.append(0.0 if support is None else float(support.top_m))
+        return out[0], out[1]
 
 
 def exit_walls(scene: SceneFile, band_bottom_m: float) -> tuple[Rectangle, ...]:
@@ -63,6 +94,28 @@ def scenario_from_record(s: dict) -> TransportScenario:
         props=tuple(PlacedProp(AssetSpec(**p["asset"]), Rectangle(**p["rectangle"])) for p in s["props"]),
         bounds=Bounds(**s["bounds"]),
     )
+
+
+def _supports(record: dict, path) -> tuple[tuple[SceneSupport, ...], tuple[tuple[str, str], ...]]:
+    supports = []
+    for raw_ in record.get("supports", ()):
+        top = float(raw_["top_m"])
+        if not math.isfinite(top) or top < 0.0:
+            raise ValueError(f"{path}: support {raw_.get('name')!r} top_m must be finite and >= 0, not {top}")
+        supports.append(SceneSupport(str(raw_["name"]), Rectangle(raw_["x_m"], raw_["y_m"], raw_["length_m"],
+                                                                  raw_["width_m"], raw_["yaw_rad"]),
+                                     top, tuple(float(c) for c in raw_["colour"])))
+    names = [s_.name for s_ in supports]
+    if len(set(names)) != len(names):
+        raise ValueError(f"{path}: support names must be unique")
+    surfaces = dict(record.get("surfaces", {}))
+    unknown = sorted(set(surfaces) - set(SURFACE_KEYS))
+    if unknown:
+        raise ValueError(f"{path}: surfaces takes {', '.join(SURFACE_KEYS)}, not {', '.join(unknown)}")
+    for key, name in surfaces.items():
+        if name not in names:
+            raise ValueError(f"{path}: surfaces.{key} names no support ({name!r})")
+    return tuple(supports), tuple((k, str(surfaces[k])) for k in SURFACE_KEYS if k in surfaces)
 
 
 def load_scene(path: Path) -> SceneFile:
@@ -88,6 +141,7 @@ def load_scene(path: Path) -> SceneFile:
         observation_waypoints=waypoints,
         visuals=tuple(visuals),
         pickup_nominal=PalletSite(**record["pickup_nominal"]) if record.get("pickup_nominal") else None,
+        **dict(zip(("supports", "surfaces"), _supports(record, path), strict=True)),
     )
 
 

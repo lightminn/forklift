@@ -815,7 +815,8 @@ class MissionCore:
 
     def _raised_load(self, plan_, measured: float) -> str:
         """What the forks carry now (plan 2.5): ``empty``, ``loaded`` or ``unknown`` (a load transfer, or no finite
-        reading). Outside the pocket (raise_pick, settle, approach, observe) the forks are empty by the phase; with the
+        reading). Outside the pocket (raise_pick, settle, approach, observe, and return_home, home_settle, complete
+        after the drop) the forks are empty by the phase; with the
         blades in the pocket (insert, lift, extract, transport, lower, withdraw) the answer is the runner's contact
         evidence (``hooks.fork_load_state()``: the pallet touching
         the blades and no support is loaded, touching its support and not the blades is empty) -- a height match alone
@@ -823,7 +824,8 @@ class MissionCore:
         phase_ = self.ms.phase
         if not math.isfinite(float(measured)):
             return "unknown"
-        if phase_ in ("raise_pick", "settle", "approach", "observe"):
+        if phase_ in ("raise_pick", "settle", "approach", "observe", "return_home", "home_settle", "complete"):
+            # outside the pocket: before the pick, and after the drop's settle (Codex A2a r2 P2-5)
             return "empty"
         if phase_ not in ("insert", "lift", "lower", "extract", "transport", "withdraw"):
             return "unknown"
@@ -850,6 +852,23 @@ class MissionCore:
         if hold_ is not None:
             self.ms.lift_command = hold_
         self.hooks.require(False, f"recovery_required:{cause}")
+
+    def raised_end_hold(self, t: float, cause: str) -> dict:
+        """The runner's end boundary of a raised job (plan 2.5) for a failure the core did not end itself (a scene
+        check, the loop's budget, a delivery verdict): the same record ``_raised_fail`` writes -- measured lift, the
+        forks' load, the hold command or None -- without raising; a record the core already wrote is kept and
+        returned. The runner applies the wheels' zero and the hold before any further physics step."""
+        end_ = self.state.get("raised_end")
+        if end_ is not None:
+            return end_
+        measured_ = float(self.hooks.lift_position())
+        load_, hold_ = self._raised_hold(self._raised_plan(), measured_)
+        end_ = self.state["raised_end"] = {"cause": cause, "phase": self.ms.phase, "time_s": float(t),
+                                           "measured_lift_m": measured_, "load": load_, "hold_command_m": hold_,
+                                           "boundary": "runner"}
+        if hold_ is not None:
+            self.ms.lift_command = hold_
+        return end_
 
     RAISE_TIPS_OUTSIDE_M = 0.05  # plan 2.3: both tips this far outside the pallet face when the stand-and-lift ends
 

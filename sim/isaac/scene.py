@@ -12,6 +12,8 @@ from pxr import Gf, PhysxSchema, Usd, UsdGeom, UsdLux, UsdPhysics, UsdShade
 
 from forklift_core.planning.pallet_mission import AssetSpec
 
+import raised_job  # the lift drive's stiffness is the raised job's sag spring (one constant)
+
 FACTORY_PROPS = (
     "SM_BarelPlastic_A_01.usd",
     "SM_CratePlastic_D_01.usd",
@@ -254,6 +256,28 @@ def add_scene_boxes(stage: Usd.Stage, visuals, root: str = "/World/Scene") -> di
     return {"root": root, "walls": walls, "floors": floors}
 
 
+def add_scene_supports(stage: Usd.Stage, supports, root: str = raised_job.SUPPORT_ROOT) -> dict:
+    """A scene's supports (lift-height plan 3.1): solid boxes from the floor to each one's top, named by the support
+    (the contact report and the load evidence read them by path); the planner never sees them."""
+    paths = {}
+    for support in supports:
+        if not support.name.replace("_", "").isalnum():
+            raise ValueError(f"support name {support.name!r} is not a prim name")
+        r = support.rectangle
+        top = float(support.top_m)
+        cube = UsdGeom.Cube.Define(stage, f"{root}/{support.name}")
+        cube.CreateSizeAttr(1.0)
+        xf = UsdGeom.XformCommonAPI(cube)
+        xf.SetTranslate(Gf.Vec3d(float(r.x_m), float(r.y_m), top / 2))
+        xf.SetRotate(Gf.Vec3f(0.0, 0.0, float(math.degrees(r.yaw_rad))))
+        xf.SetScale(Gf.Vec3f(float(r.length_m), float(r.width_m), top))
+        material = _colour_material(stage, f"{root}/Looks/{support.name}", support.colour)
+        UsdShade.MaterialBindingAPI.Apply(cube.GetPrim()).Bind(material)
+        UsdPhysics.CollisionAPI.Apply(cube.GetPrim()).CreateCollisionEnabledAttr(True)
+        paths[support.name] = {"path": f"{root}/{support.name}", "top_m": top}
+    return paths
+
+
 def add_scene_pallets(stage: Usd.Stage, app, pallet_usd: Path, visuals, root: str = "/World/ScenePallets") -> list[str]:
     """Static copies of the mission pallet (the URDF import create_pallet wrote) at the scene's
     pallet rectangles: the same boxes and colliders, without a rigid body, on the floor."""
@@ -305,8 +329,10 @@ def hide_overhead(stage: Usd.Stage, root: str = "/World/Environment") -> list[st
     return hidden
 
 
-def add_destination(stage: Usd.Stage, x_m: float, y_m: float, path: str = "/World/Destination") -> str:
-    """Visible green floor ring, with no collision or rigid-body API."""
+def add_destination(stage: Usd.Stage, x_m: float, y_m: float, path: str = "/World/Destination",
+                    lift_m: float = 0.0) -> str:
+    """Visible green floor ring, with no collision or rigid-body API (``lift_m`` above the floor: a raised drop's
+    surface, lift-height plan 4.1)."""
     mesh = UsdGeom.Mesh.Define(stage, path)
     points, faces, indices = [], [], []
     segments = 96
@@ -314,7 +340,7 @@ def add_destination(stage: Usd.Stage, x_m: float, y_m: float, path: str = "/Worl
         angle = 2 * math.pi * i / segments
         for radius in [0.59, 0.67]:
             points.append(
-                (x_m + radius * math.cos(angle), y_m + radius * math.sin(angle), 0.006)
+                (x_m + radius * math.cos(angle), y_m + radius * math.sin(angle), lift_m + 0.006)
             )
         faces.append(4)
         j = (i + 1) % segments
@@ -362,13 +388,14 @@ def create_pallet(
     prim_path: str = "/World/Pallet",
     name: str = "pallet",
     usd: Path | None = None,
+    base_z_m: float = 0.0,
 ) -> SingleRigidPrim:
     """Import original pallet boxes with explicitly synthetic uniform-volume inertia, and place one at ``site``
     (``prim_path``, scene object ``name``). ``usd``: a pallet already imported (a session's next pallets reuse the
     first one's import, plan 2026-10-22-rigid-session-pallets 2.1)."""
     if usd is None:
         usd = import_pallet_usd(urdf_path, output, mass_kg)
-    return place_pallet(world, stage, app, usd, site, prim_path=prim_path, name=name)
+    return place_pallet(world, stage, app, usd, site, prim_path=prim_path, name=name, base_z_m=base_z_m)
 
 
 def import_pallet_usd(urdf_path: Path, output: Path, mass_kg: float) -> Path:
@@ -435,8 +462,9 @@ def import_pallet_usd(urdf_path: Path, output: Path, mass_kg: float) -> Path:
 
 
 def place_pallet(world: World, stage: Usd.Stage, app, usd: Path, site, *, prim_path: str = "/World/Pallet",
-                 name: str = "pallet") -> SingleRigidPrim:
-    """One free rigid pallet referencing ``usd`` at ``prim_path``, spawned 15 mm above ``site``."""
+                 name: str = "pallet", base_z_m: float = 0.0) -> SingleRigidPrim:
+    """One free rigid pallet referencing ``usd`` at ``prim_path``, spawned 15 mm above ``site`` (above its support's
+    top ``base_z_m``, lift-height plan 4)."""
     stage.DefinePrim(prim_path, "Xform").GetReferences().AddReference(str(usd))
     for _ in range(10):
         app.update()
@@ -456,7 +484,7 @@ def place_pallet(world: World, stage: Usd.Stage, app, usd: Path, site, *, prim_p
         SingleRigidPrim(
             prim_path=str(rigid[0].GetPath()),
             name=name,
-            position=np.array([site.x_m, site.y_m, 0.015]),
+            position=np.array([site.x_m, site.y_m, base_z_m + 0.015]),
             orientation=np.array(
                 [math.cos(site.yaw_rad / 2), 0, 0, math.sin(site.yaw_rad / 2)]
             ),
@@ -636,7 +664,7 @@ def configure_drives(
                 drive.CreateStiffnessAttr(
                     0.0
                     if wheel
-                    else (4000.0 if is_lift else settings["steering_stiffness"])
+                    else (raised_job.LIFT_DRIVE_STIFFNESS_N_PER_M if is_lift else settings["steering_stiffness"])
                 )
                 drive.CreateDampingAttr(
                     400.0
