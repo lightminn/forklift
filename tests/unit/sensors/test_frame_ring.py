@@ -587,6 +587,34 @@ def test_an_ended_ring_still_counts_what_was_queued_after_it_ended():
     assert r.counts["after_final"] == 1 and not r._queue
 
 
+def test_a_copy_completed_after_a_kill_never_revives_the_token():
+    """Round 8 P2/P3: the kill is a mark in the queue; whatever is queued after it is after the end."""
+    r = ring()
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    token = r.window(0, 10**13, 1, 1000 * MS).token
+    r.begin("depth", 1250 * MS)
+    r.kill("device_removed")
+    r.push("depth", 1250 * MS, 101, 1250.0, HW, depth_payload(1), done_ns=1360 * MS)
+    assert r.counts["after_final"] == 1 and r.counts["kept"] == 1
+    assert r.commit_if_valid(token, 1360 * MS, lambda: None) is False
+
+
+def test_a_timed_loss_ends_at_the_same_boundary_whether_or_not_a_query_comes_first():
+    """Round 8 P3: the mark and the loss time are posted together."""
+    answers = []
+    for query in (False, True):
+        r = ring()
+        r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+        if query:
+            with r._lock:  # the loss is posted while a query holds the ring, then judged by the query
+                r.kill("usb", 1400 * MS)
+            r.window(0, 10**13, 1, 1400 * MS)
+        else:
+            r.lost("usb", 1400 * MS)
+        answers.append((r.final, r._boundary_ns, r.frame_gen))
+    assert answers[0] == answers[1] == ("lost:usb", 1400 * MS, 3)
+
+
 def test_a_late_copy_takes_no_queue_place():
     """P3: decided at the push, before it could push a waiting frame out (queue_max 1)."""
     r = ring(queue_max=1)

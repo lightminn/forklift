@@ -158,19 +158,20 @@ class FrameRing:
         the ring's lock before it returns -- so a commit either was decided before the loss (the notice waits for
         it) or sees it (Codex 5b-1 round 1 P2-2, round 7 P2). ``at_ns`` None: the time could not be read -- still
         final (round 6 P2). Never called from a frame callback (the devices-changed notice and the owner's close)."""
-        self.kill(why)
-        with self._qlock:
-            self._queue.append(("l", str(why), None if at_ns is None else int(at_ns)))
+        self.kill(why, at_ns)
         with self._lock:
             self._drain()
 
-    def kill(self, why: str) -> None:
-        """End the ring with no time, no clock and no wait for the ring's lock: every later query or commit sees it
-        first. The owner calls it in its close's finally, so even an interrupt cannot leave a closed owner's token
-        alive (Codex 5b-1 round 7 P2)."""
+    def kill(self, why: str, at_ns: int | None = None) -> None:
+        """End the ring with no clock and no wait for the ring's lock: the reason is recorded and a loss mark (with
+        its time, if known) is queued in one step under the queue lock, so every judgement -- a query's or a push's
+        -- sees it in receipt order, and a frame queued after it is after the end (Codex 5b-1 rounds 7-8). The
+        recorded reason also survives a judgement that was interrupted after taking the queue. The owner calls it
+        in its close's finally, so even an interrupt cannot leave a closed owner's token alive."""
         with self._qlock:
             if self._killed is None:
                 self._killed = str(why)
+                self._queue.append(("l", str(why), None if at_ns is None else int(at_ns)))
 
     def _drop_oldest(self) -> None:
         for i, e in enumerate(self._queue):
@@ -193,7 +194,8 @@ class FrameRing:
         clock (None otherwise), both read in the same step as the queue. A push or a loss never reads the clock
         here (Codex 5b-1 round 5)."""
         with self._qlock:
-            now_q = int(self._clock()) if read_clock and self._clock is not None else None
+            killed = self._killed  # read with the queue: a loss is never missed by a check made in this step
+            now_q = int(self._clock()) if read_clock and killed is None and self._clock is not None else None
             items = list(self._queue)
             self._queue.clear()
             self._nq = 0
@@ -215,6 +217,8 @@ class FrameRing:
                 self._frame(*e[1:])
             except Exception as exc:  # noqa: BLE001 -- a frame that cannot be judged ends the ring, never the batch
                 self._boundary(f"judge_error:{type(exc).__name__}", e[2], final=True)
+        if killed is not None and self.final is None:  # its mark was taken by an interrupted judgement
+            self._boundary(f"lost:{killed}", self._last_t1 or 0, final=True)
         return entering, now_q
 
     def _gap_before(self, at_ns: int) -> None:
@@ -295,14 +299,12 @@ class FrameRing:
         """Judge the queue and the gap at ``now_ns``. True while the gap from the last reception has passed and only a
         copy still in flight could show the stream unbroken: the cut waits for it, a commit does not
         (Codex 5b-1 round 3 P2-2)."""
-        with self._qlock:
-            killed = self._killed
-        if killed is not None and self.final is None:
-            self._boundary(f"lost:{killed}", self._last_t1 or 0, final=True)
         if self.final is not None:  # an ended ring answers without the clock (round 6 P3); late frames are counted
             self._drain()
             return False
         entering, now_q = self._drain(read_clock=True)  # read in the same step as the queue (round 3 P2-1)
+        if self.final is not None:  # a loss mark among them (no clock was read)
+            return False
         # with a clock the gap is judged on the ring's own time when it is held, never on the caller's (round 4 P2-2,
         # round 5 P3: a caller's future time would expire copies still in flight)
         now = int(now_ns) if now_q is None else now_q
