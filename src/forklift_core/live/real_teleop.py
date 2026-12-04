@@ -838,6 +838,8 @@ class TeleopBridge:
                 # a DRIVE made before the latch and still queued never goes out after it (Codex impl review round 4
                 # P1-2): this cycle's output queues one under the halved cap
                 self.host.drop_frames(("DRIVE",), "latch", keep_arming_zero=True)
+                # nor one the adapter is still writing: voided, abandoned with the poison (round 6 P1-2)
+                self.host.void_inflight_drive(self._last_cycle_ns or 0, "latch")
             self._permit_last = f"unjudgeable:{why}" + (f":after:{self._latch[direction]}"
                                                          if direction in self._latch else "")
             # the cap bounds the output at the wheels (_submit); a permit that cannot judge never cuts a motion check
@@ -1267,8 +1269,13 @@ class TeleopBridge:
         # a teleop command counts until its deadline, not at it (Codex re-review P2: the arbiter expires only past
         # the deadline -- at it, the old steering target must not be renewed)
         active = a.teleop is not None and int(a.teleop["deadline"] * 1e9) - now_ns >= MIN_LIFE_NS
+        # a request that takes motion away waits behind a parts request for the next cycle's reading: the motion is
+        # held now -- a hard zero, the steering kept (Link.motion_held, Codex impl review rounds 5-6 P1-1)
+        held = self.degrade and bool(getattr(self.link, "motion_held", False))
+        if held:
+            rec["motion_held"] = True
         follow = (out.source == "teleop" and out.policy.drive_allowed and a.armed and a.preempt_latch is None
-                  and active and bool(a.teleop.get("deadman"))
+                  and active and bool(a.teleop.get("deadman")) and not held
                   and (reading.speed.valid or self._unmeasured(reading)))
         requested = a.drive.target(a.teleop, loaded=out.policy.loaded)[0] if a.teleop is not None else 0.0
         if self.escape is not None:

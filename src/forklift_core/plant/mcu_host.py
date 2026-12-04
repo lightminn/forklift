@@ -188,6 +188,7 @@ class McuLinkHost:
         self.arming_zero_seq: int | None = None  # the seq of the last commissioning arming zero queued
         self.estop_waived = False
         self._outbox: deque[Outgoing] = deque()
+        self._void: Outgoing | None = None  # the in-flight DRIVE the adapter abandons instead of finishing
         self._later: list[HostEvent] = []  # events made while writing (next_frame), given with the next tick/read
         self._auth = _NONE
         self._auth_gen = 0  # bumps whenever authorization starts or ends
@@ -280,6 +281,20 @@ class McuLinkHost:
         """Drop the queued DRIVEs (a control generation change). A frame already being written is finished by
         the adapter and tracked when written: cutting it is not a cancel (4a' design D4)."""
         self._drop(lambda o: o.kind in _MOTION, reason)
+
+    def void_inflight_drive(self, now_ns: int, reason: str) -> bool:
+        """Mark the DRIVE the adapter is writing as void (the DEGRADE latch, teleop degraded parts Codex impl review
+        round 6 P1-2): the adapter abandons it before its next piece and writes the poison, so the board drops what
+        it has of it. True when there was one. Every other frame in flight is finished as before (4a' design D4)."""
+        o = self._inflight
+        if o is None or o.kind != "DRIVE":
+            return False
+        self._void = o
+        self._log("voided", now_ns, o.data, {"kind": o.kind, "seq": o.seq, "why": reason})
+        return True
+
+    def voided(self, out: Outgoing) -> bool:
+        return out is not None and out is self._void
 
     def drop_frames(self, kinds, reason: str, *, keep_arming_zero: bool = False) -> None:
         """Drop the queued frames of these kinds (the bench console's cancelled run, plan 2026-11-27 3.1: its
@@ -900,6 +915,8 @@ class McuLinkHost:
     def _sent(self, out: Outgoing, now_ns: int) -> None:
         if self._inflight is out:
             self._inflight = None
+        if self._void is out:
+            self._void = None
         if out.kind in _MOTION:
             self._written.append({"seq": out.seq, "nonzero": out.nonzero, "expires_ns": out.expires_ns,
                                   "written_ns": now_ns})

@@ -739,3 +739,41 @@ def test_the_shown_permit_limit_follows_the_turn_and_stays_none_without_a_limit(
     assert KFF * top == pytest.approx(0.05 * rt.LATCH_CAP_FACTOR, rel=1e-6)
     assert shown < r.bridge._cap_axle_mps(1)  # noqa: SLF001 -- below the straight-ahead cap
     assert r.bridge.shown_permit({"limit_mps": None, "reason": "stop"}) == {"limit_mps": None, "reason": "stop"}
+
+
+def test_a_disarm_waiting_behind_a_parts_request_holds_the_motion_that_cycle():
+    """Codex impl review rounds 5-6 P1-1: driving, the console sends a targets request, an MT off and a disarm in one
+    cycle -- the MT off waits behind the targets request and the disarm waits behind it in its place; the DRIVE of
+    that cycle is a hard zero, and the next cycle takes the MT off, then the disarm."""
+    r = drig(arbiter_kw_extra={"parts_requests": True})
+    tok = tokened(r)
+    armed(r)
+    r.run(30, teleop=FWD)
+    assert r.nonzero_sent(len(r.sent) - 3)
+
+    def three(rr):
+        rr.say("targets_request")
+        rr.say("parts_set", part="mt_left", off=True, request_token=tok, request_seq=1)
+        rr.say("disarm")
+    n = len(r.sent)
+    rec = r.cycle(teleop=FWD, before=three)
+    assert rec.get("motion_held") is True
+    drives = [m for _t, m in r.sent[n:] if isinstance(m, Drive)]
+    assert drives and all(m.left_wheel_rad_s == 0.0 and m.right_wheel_rad_s == 0.0 for m in drives), drives
+    assert r.arbiter.armed  # the disarm not yet taken
+    r.cycle(teleop=FWD)
+    assert not r.arbiter.armed and r.bridge.part_off["mt_left"] is True
+
+
+def test_the_latch_voids_a_drive_in_flight():
+    """Codex impl review round 6 P1-2: at the latch the DRIVE the adapter may be writing is voided (the adapter
+    abandons it with the poison), once per latch."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    calls = []
+    r.host.void_inflight_drive = lambda now_ns, why: calls.append(why) or False
+    r.run(20, teleop=held(False))
+    assert calls == []
+    floor.reason = "scan_stale"
+    r.run(5, teleop=held(False))
+    assert calls == ["latch"]

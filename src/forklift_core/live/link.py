@@ -20,10 +20,11 @@ LATEST = ("teleop", "echo", "input_state")
 
 def takes_away(msg: dict) -> bool:
     """A request that only takes motion away (a disarm, a lease release, a pause, a cancel, the session's end, a
-    mode change to PAUSED or STOPPED): no reading decides it, so Link.begin never holds it back."""
+    mode change to PAUSED): no reading decides it -- held back behind a parts request, it holds the motion at once
+    (Link.motion_held)."""
     t = msg.get("t")
     return t in ("disarm", "lease_release", "mission_pause", "mission_cancel", "session_end") \
-        or (t == "mode_request" and msg.get("to") in ("PAUSED", "STOPPED"))
+        or (t == "mode_request" and msg.get("to") == "PAUSED")
 
 
 class Channels:
@@ -146,6 +147,8 @@ class Link:
         self.log: list[dict] = []  # every message handled with when (mono), for live_log.jsonl
         self.conn_of: dict[str, str] = {}  # client_id -> current conn_id, for the mission replies
         self._first_handled = False  # handle_first ran in this cycle (begin then takes no picked request)
+        self.motion_held = False  # this cycle left a request that takes motion away for the next one
+        self._kept: list = []
         self.pick = None  # CT-2 D5: a PickService answers pick_request after the arbiter's ack (None: unsupported)
 
     def _handle(self, conn_id, client_id, msg, now, where):
@@ -214,10 +217,12 @@ class Link:
         speed reading rests on, and the cycle's other requests are judged on the new reading). A picked request that
         cannot go first -- an earlier request of its connection stays behind, or handle_first already ran this cycle
         and the request came after it -- is not handled after the observe: it and every ordered request after it
-        wait for the next cycle, where it goes first (Codex impl review round 4 P1-1, P2-1) -- except a request that
-        only takes motion away (``takes_away``: a disarm, a lease release, ...), handled in this cycle with the waiting
-        requests of its connection before it (round 5 P1-1). None: as before."""
+        wait for the next cycle, where it goes first (Codex impl review round 4 P1-1, P2-1). A request that only takes
+        motion away (``takes_away``: a disarm, a lease release, ...) waits with them in its place, and
+        ``motion_held`` says so for this cycle: the core then outputs a hard zero (rounds 5-6 P1-1). None: as
+        before."""
         handled_first, self._first_handled = self._first_handled, False
+        self.motion_held, self._kept = False, []
         if first is None:
             self.a.observe(now, feedback)
             conns, stops, ordered, latest = self.ch.take_cycle()
@@ -228,23 +233,21 @@ class Link:
                 early, rest, kept, behind = [], [], [], set()
                 for k, x in enumerate(ordered):
                     if first(x[3]) and (handled_first or x[1] in behind):
-                        # the reading this cycle observes would not include it: it and what follows wait -- but
-                        # what takes motion away never waits, nor what its connection sent before it
-                        for y in ordered[k:]:
-                            if takes_away(y[3]):
-                                rest += [z for z in kept if z[1] == y[1]] + [y]
-                                kept = [z for z in kept if z[1] != y[1]]
-                            else:
-                                kept.append(y)
+                        # the reading this cycle observes would not include it: it and what follows wait, in order
+                        kept = ordered[k:]
                         break
                     if first(x[3]):
                         early.append(x)
                     else:
                         rest.append(x)
                         behind.add(x[1])
+                self._kept = kept
                 return (early, rest), kept
 
             conns, stops, (early, ordered), latest = self.ch.take_cycle(split)
+            # a request that takes motion away waits with them: the motion is held for this cycle meanwhile (the
+            # core's output is a hard zero), so the wait costs no motion (Codex impl review rounds 5-6 P1-1)
+            self.motion_held = any(takes_away(x[3]) for x in self._kept)
             for kind, conn_id, client_id, extra in conns:
                 self._conn_event(kind, conn_id, client_id, extra, now, "cycle")
             conns = []

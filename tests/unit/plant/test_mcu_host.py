@@ -660,3 +660,16 @@ def test_a_degrade_arming_zero_that_expired_unsent_is_reported():
         ev = r.host.tick(r.now)
         assert [e.detail for e in ev if e.kind == "authorization_revoked"] == expect
         assert "authorization_revoked" not in kinds(r.host.tick(r.now))  # once
+
+
+def test_voiding_the_inflight_drive():
+    """Codex impl review round 6 P1-2: the host marks the DRIVE the adapter is writing as void (the DEGRADE latch);
+    nothing else is voided, and the mark ends with the frame."""
+    r = Rig()
+    r.ready()
+    assert r.host.drive(drive_cmd(), 0.0, True, r.now + 100 * MS, r.now) is None
+    f = r.host.next_frame(r.now)
+    assert f.kind == "DRIVE" and not r.host.voided(f)
+    assert r.host.void_inflight_drive(r.now, "latch") is True and r.host.voided(f)
+    r.host.frame_abandoned(f, 5, r.now)
+    assert not r.host.voided(f) and r.host.void_inflight_drive(r.now, "latch") is False

@@ -276,10 +276,10 @@ def test_after_handle_first_a_picked_request_waits_for_the_next_cycle():
 
 
 @pytest.mark.parametrize("cut", ["handle_first", "behind"])
-def test_a_request_that_takes_motion_away_is_never_held_back(cut):
-    """Codex impl review round 5 P1-1: a disarm or a lease_release after a held-back parts request is handled in the
-    same cycle (with the requests of its connection waiting before it, which the release would otherwise refuse);
-    another connection's arm still waits for the next cycle's reading."""
+def test_a_request_that_takes_motion_away_waits_in_order_and_holds_the_motion(cut):
+    """Codex impl review rounds 5-6 P1-1: a disarm or a lease_release behind a held-back parts request keeps its
+    place (an arm before it is judged on the next cycle's reading, never this one's), and the link says the motion
+    is held for this cycle (the core outputs a hard zero); the next cycle takes them all in order."""
     ch, link, order, feedback = order_rig()
     ch.connect("B", "op2")
     first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
@@ -292,11 +292,25 @@ def test_a_request_that_takes_motion_away_is_never_held_back(cut):
     ch.message("A", "op", {"t": "disarm", "request_id": "r3", "session_epoch": EPOCH})
     ch.message("A", "op", {"t": "lease_release", "request_id": "r4", "session_epoch": EPOCH})
     link.begin(0.01, feedback, first=first)
-    now = order[order.index("observe") + 1:]
-    assert now == ([] if cut == "handle_first" else ["targets_request"]) + ["parts_set", "disarm", "lease_release"]
+    assert order == ["read", "observe"] + ([] if cut == "handle_first" else ["targets_request"])
+    assert link.motion_held is True
     order.clear()
+    if cut == "handle_first":
+        link.handle_first(0.02, first)
     link.begin(0.02, feedback, first=first)
-    assert order == ["read", "observe", "arm"]
+    assert order == ["parts_set", "read", "observe", "arm", "disarm", "lease_release"]
+    assert link.motion_held is False
+
+
+def test_a_held_back_parts_request_alone_holds_no_motion():
+    ch, link, order, feedback = order_rig()
+    first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
+    link.handle_first(0.01, first)
+    ch.message("A", "op", {"t": "parts_set", "request_id": "r1", "session_epoch": EPOCH})
+    link.begin(0.01, feedback, first=first)
+    assert link.motion_held is False
+    link.begin(0.02, Feedback(0.02, 0.0))  # without first: never held
+    assert link.motion_held is False
 
 
 def test_a_held_back_request_keeps_its_place_in_a_full_queue():
