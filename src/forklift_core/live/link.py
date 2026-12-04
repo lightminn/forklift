@@ -76,6 +76,14 @@ class Channels:
                 self._stops.setdefault((conn_id, msg.get("request_id")), (client_id, msg))
                 return None
             if kind in LATEST:
+                if kind == "teleop":
+                    msg = {k: v for k, v in msg.items() if k != "released_between"}  # the channel's own mark only
+                    prev = self._latest.get((conn_id, kind))
+                    if prev is not None and msg.get("drive_input_released") is not True and (
+                            prev[1].get("drive_input_released") is True or prev[1].get("released_between") is True):
+                        # the release report this message replaces still counts: the controls were let go in
+                        # between (teleop degraded parts, Codex impl review round 18 P2-1)
+                        msg["released_between"] = True
                 self._latest[(conn_id, kind)] = (client_id, msg)
                 return None
             if len(self._ordered) >= self.capacity:

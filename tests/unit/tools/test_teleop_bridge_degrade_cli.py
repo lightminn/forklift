@@ -367,3 +367,11 @@ def test_a_profile_session_is_never_degrade():
     with pytest.raises(ValueError, match="profile"):
         tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, profile=object(), degrade=True)
 
+
+def test_the_header_records_the_cap_the_core_applies():
+    """Codex impl review round 18 P2-2: a start cap outside the range is recorded as clamped, as the core applies
+    it."""
+    assert tb.teleop_identity(True, 0.01, None)["duty_cap"] == 0.05
+    assert tb.teleop_identity(True, 2.0, None)["duty_cap"] == 0.80
+    assert tb.teleop_identity(False, 0.01, None)["duty_cap"] is None
+

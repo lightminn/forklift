@@ -427,3 +427,27 @@ def test_a_held_back_request_keeps_its_place_in_a_full_queue():
     assert early == rest == []
     rep = ch.message("A", "op", {"t": "parts_set", "request_id": "r9", "session_epoch": EPOCH})
     assert rep is not None and rep["reason"] == "busy"
+
+
+def _teleop(released, seq):
+    return {"t": "teleop", "session_epoch": EPOCH, "lease_id": "x", "control_gen": 0, "arm_gen": 1, "seq": seq,
+            "mode": "direct", "lift_dir": 0, "deadman": True, "speed_ratio": 0.5, "curvature_ratio": 0.0,
+            "echo": {"state_seq": 1, "token": "k"}, "drive_input_released": released}
+
+
+def test_a_release_overwritten_by_the_next_press_in_one_cycle_is_kept():
+    """Codex impl review round 18 P2-1: the console's release report and its next press reach the bridge in one
+    cycle -- the channel keeps the newest teleop only, and that one says the controls were let go in between."""
+    ch = Channels()
+    ch.message("A", "op", _teleop(True, 1))
+    ch.message("A", "op", _teleop(False, 2))
+    (_, _, msg), = ch.take_cycle()[3]
+    assert msg["seq"] == 2 and msg["drive_input_released"] is False and msg["released_between"] is True
+    ch.message("A", "op", _teleop(False, 3))
+    ch.message("A", "op", _teleop(False, 4))
+    (_, _, msg), = ch.take_cycle()[3]
+    assert "released_between" not in msg
+    ch.message("A", "op", {**_teleop(False, 5), "released_between": True})  # never taken from the console
+    (_, _, msg), = ch.take_cycle()[3]
+    assert "released_between" not in msg
+

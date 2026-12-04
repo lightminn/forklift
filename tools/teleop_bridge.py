@@ -666,7 +666,7 @@ def arm_failed_text(detail: dict, after: str = "request") -> str:
 def teleop_identity(degrade: bool, duty_cap: float, lidar_note: str | None) -> dict:
     """The record header's teleop part (plan 2.8): DEGRADE or not, the cap at start, the parts file, the host commit
     and why there is no lidar."""
-    return {"degrade": degrade, "duty_cap": duty_cap if degrade else None,
+    return {"degrade": degrade, "duty_cap": rt.clamp_duty_cap(duty_cap) if degrade else None,
             "parts": _file_identity(TELEOP_PARTS_YAML) if degrade else None, "host_commit": host_commit(),
             "lidar": lidar_note}
 

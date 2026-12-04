@@ -409,6 +409,14 @@ STILL_WINDOW_S = 0.2  # a stand before an MCU ARM: counts still over at least th
 STILL_COUNTS = 2  # ... within this many counts per wheel
 
 
+def clamp_duty_cap(value: float) -> float:
+    """The operator's duty cap as a session applies it (plan 2.4): within DUTY_CAP_RANGE, the default when not a
+    number -- the record header writes the same value (Codex impl review round 18 P2-2)."""
+    lo, hi = DUTY_CAP_RANGE
+    v = float(value)
+    return min(hi, max(lo, v)) if math.isfinite(v) else DUTY_CAP_DEFAULT
+
+
 def counts_still(samples: Sequence[Sample], p: EncoderSpeedParams, *, window_s: float = STILL_WINDOW_S,
                  tol_counts: int = STILL_COUNTS) -> bool:
     """A measured stand (design 4): the newest STATEs of one boot, contiguous (no gap over ``dt_max_s``) and fault
@@ -674,7 +682,7 @@ class TeleopBridge:
         self.kff = None if kff is None else float(kff)
         self.mt = MtTracker(parts.config) if self.degrade else None
         self.part_off = {"steering": False, "lift": False, "mt_left": False, "mt_right": False}
-        self.duty_cap = self._clamp_cap(duty_cap)  # the start's cap: nothing made yet to cut
+        self.duty_cap = clamp_duty_cap(duty_cap)  # the start's cap: nothing made yet to cut
         self._obstacle_zero: dict[int, str] = {}  # per direction, the layer's last zero reason (plan 2.8)
         self._latch: dict[int, str] = {}  # per direction, the obstacle zero an unjudgeable permit followed
         self._lift_cut: tuple[int, int] | None = None  # (boot, arm_gen) of the arming whose lift KTH was cut
@@ -751,15 +759,9 @@ class TeleopBridge:
         return self.kin.cfg.steering.curvature(q) is not None
 
     # ------------------------------------------------------------------ teleop degraded parts
-    @staticmethod
-    def _clamp_cap(value: float) -> float:
-        lo, hi = DUTY_CAP_RANGE
-        v = float(value)
-        return min(hi, max(lo, v)) if math.isfinite(v) else DUTY_CAP_DEFAULT
-
     def set_duty_cap(self, value: float) -> float:
         """The operator's open-loop duty cap (plan 2.4), clamped to DUTY_CAP_RANGE; no confirmation step."""
-        old, self.duty_cap = self.duty_cap, self._clamp_cap(value)
+        old, self.duty_cap = self.duty_cap, clamp_duty_cap(value)
         if self.degrade and self.duty_cap < old:
             # with no delay (plan 2.4): a nonzero DRIVE made under the old cap never reaches the board after it --
             # queued or being written (Codex impl review round 13 P1-2); this cycle's output is under the new one
@@ -826,7 +828,8 @@ class TeleopBridge:
         """Only the console's own report of the controls let go ends the latch: no command (a disarm in between)
         says nothing of the keys (Codex impl review P1-5)."""
         t = self.arbiter.teleop
-        return t is not None and t.get("drive_input_released") is True
+        # a release replaced by the next press in the same cycle counts too (Codex impl review round 18 P2-1)
+        return t is not None and (t.get("drive_input_released") is True or t.get("released_between") is True)
 
     def _permit(self, curvatures, direction, check_speed):
         """The floor permit as the session reads it: unchanged without DEGRADE; in DEGRADE (plan 2.6, 2.8) a permit
