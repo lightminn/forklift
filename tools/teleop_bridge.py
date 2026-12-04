@@ -837,6 +837,7 @@ def main(argv=None) -> int:
         except (OSError, ValueError) as e:
             print(f"the configuration cannot be identified: {e}", file=sys.stderr)
             return 2
+    teleop_head = None
     if args.record:
         try:
             sink = open(args.record, "x", encoding="utf-8")  # noqa: SIM115 -- a new record per run (design 3)
@@ -849,11 +850,12 @@ def main(argv=None) -> int:
             # Enter marks events (--markers) or starts the trial (--profile): whether it can, in the record (R2-1)
             active, why = marker_input_state()
             marks = {"requested": "profile_start" if args.profile else "markers", "active": active, "why": why}
+        teleop_head = teleop_identity(degrade, args.duty_cap, lidar_note)
         record.put_row({"t": "header", "schema": RECORD_SCHEMA, "tool": "teleop_bridge.py", "device": args.device,
                         "device_id": device_identity(args.device), "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
-                        "teleop": teleop_identity(degrade, args.duty_cap, lidar_note),
+                        "teleop": teleop_head,
                         **({} if marks is None else {"markers": marks})})
     survey = None
     if surveying:
@@ -930,6 +932,9 @@ def main(argv=None) -> int:
                 if then != now]
             if bridge.vehicle.calibration_id != identity["vehicle"]["calibration_id"]:
                 changed.append("calibration_id")
+            parts_head = None if teleop_head is None else teleop_head["parts"]
+            if parts_head is not None and (bridge.parts is None or parts_head["sha256"] != bridge.parts.sha256):
+                changed.append("teleop_parts")  # the parts file the core loaded is the header's (Codex impl r20 P2)
             if changed:
                 print(f"the configuration changed while starting ({', '.join(changed)}): start again", file=sys.stderr)
                 record.put_row({"t": "refused", "why": "config_changed", "what": changed})

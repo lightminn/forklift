@@ -179,5 +179,35 @@ def test_an_injection_option_given_last_with_no_value_refuses_to_start(mcu_model
     assert p.returncode == 2, (p.returncode, p.stderr)
 
 
+def test_a_parts_file_changed_while_starting_refuses(mcu_model, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """Codex impl review round 20 P2: the header and the bridge read config/real/teleop_parts.yaml at two moments --
+    a header naming another parts file than the one the bridge loaded refuses the start, as the vehicle file does."""
+    import json
+
+    from test_teleop_bridge import ALL, Model, PtyDevice
+
+    m = Model(mcu_model)
+    try:
+        dev = PtyDevice(m.master)
+        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, **kw: dev)
+        real = tb.teleop_identity
+
+        def stale(*a, **kw):
+            out = real(*a, **kw)
+            out["parts"] = {**out["parts"], "sha256": "0" * 64}  # the header saw another parts file
+            return out
+
+        monkeypatch.setattr(tb, "teleop_identity", stale)
+        rec = tmp_path / "run.jsonl"
+        code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0",
+                        *[f"--{n.replace('_', '-')}" for n in ALL]])
+        err = capsys.readouterr().err
+        assert code == 2 and "configuration changed" in err and "teleop_parts" in err, err
+        rows = [json.loads(x) for x in rec.read_text().splitlines()]
+        assert any(r.get("t") == "refused" and "teleop_parts" in r.get("what", ()) for r in rows)
+    finally:
+        m.close()
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
