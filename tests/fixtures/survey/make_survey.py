@@ -282,8 +282,10 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="TEST ONLY: the synthetic room survey folder")
     ap.add_argument("folder")
     ap.add_argument("--wide", action="store_true", help="the room widened to y in (-4, 4)")
+    ap.add_argument("--beams", type=int, default=400,
+                    help="beams per scan (1600: the A2M12 catalogue's 16 K sample/s at 10 Hz, not a measured value)")
     ap.add_argument("--person", action="append", default=[], metavar="X,Y,R,FROM_S,TO_S",
                     help="a cylinder in the room from FROM_S to TO_S (seconds from the first STATE)")
     a = ap.parse_args()
-    print(write_room_survey(a.folder, room=ROOM_WIDE if a.wide else ROOM,
+    print(write_room_survey(a.folder, room=ROOM_WIDE if a.wide else ROOM, beams=a.beams,
                             people=[tuple(float(v) for v in p.split(",")) for p in a.person]))
