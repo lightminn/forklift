@@ -479,6 +479,25 @@ def test_an_interrupt_while_ending_the_ring_still_stops_the_sensors():
     assert ("stop",) in stereo.events and not _busy()
 
 
+def test_an_interrupt_reading_the_close_time_still_kills_the_token_and_stops():
+    """Codex 5b-1 round 7 P2."""
+    rs, stereo, motion, rgb = rig()
+    clock = Clock()
+    o = make_owner(rs, clock)
+    o.start()
+    ring, token = o.ring, o.ring.token
+
+    def interrupted():
+        raise KeyboardInterrupt
+
+    o._now = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        o.close()
+    o._now = clock
+    assert ("stop",) in stereo.events and not _busy()
+    assert ring.commit_if_valid(token, clock.t, lambda: None) is False
+
+
 def test_manual_depth_exposure_is_in_the_fingerprint_but_not_in_the_six_depth_keys(tmp_path):
     """Codex 5b-1 round 3 P2-3: depth auto exposure off -- the exposure and gain read back are capture facts of the
     concurrent fingerprint; depth.yaml's settings_sha256 (its six-key contract) is unchanged."""

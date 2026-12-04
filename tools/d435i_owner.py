@@ -234,13 +234,17 @@ class D435iOwner:
                     ring.lost("owner_closed", self._loss_time())
                 except Exception as e:  # noqa: BLE001 -- the sensors are stopped all the same (round 5 P2)
                     ring_error = e
-        finally:  # an interrupt while ending the ring still stops the sensors (round 6 P3)
+        finally:  # an interrupt while ending the ring still kills its token and stops the sensors (rounds 6-7)
             try:
-                self.src.stop()
-            except Exception as e:
-                if ring_error is not None:
-                    add_note(e, f"ring_end_failed: {ring_error}")
-                raise
+                if ring is not None:
+                    ring.kill("owner_closed")
+            finally:
+                try:
+                    self.src.stop()
+                except Exception as e:
+                    if ring_error is not None:
+                        add_note(e, f"ring_end_failed: {ring_error}")
+                    raise
         if ring_error is not None:
             raise ring_error
 

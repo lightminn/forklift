@@ -89,6 +89,7 @@ class FrameRing:
         self._dropped = 0
         self._entering: list = []  # depth callback entries (begin) not yet pushed or aborted: copies in flight
         self._late = 0  # depth copies longer than the receive gap, decided at the push (under _qlock)
+        self._killed: str | None = None  # a loss notice's reason, set before anything else (kill, under _qlock)
         self._clock = clock  # the host monotonic clock t1 is on: the copy's end is read when the frame is queued
         self.frame_gen = 1
         self.final: str | None = None
@@ -152,14 +153,24 @@ class FrameRing:
         except ValueError:
             pass
 
-    def lost(self, why: str, at_ns: int) -> None:
-        """The device gone: queued and judged under the ring's lock before it returns -- so a commit either was
-        decided before the loss (the notice waits for it) or sees it (Codex 5b-1 round 1 P2-2). Never called from a
-        frame callback (the devices-changed notice and the owner's close call it)."""
-        with self._qlock:  # ``at_ns`` None: the time could not be read -- still final (Codex 5b-1 round 6 P2)
+    def lost(self, why: str, at_ns: int | None = None) -> None:
+        """The device gone: the token dies on the notice itself (``kill``), then the loss is queued and judged under
+        the ring's lock before it returns -- so a commit either was decided before the loss (the notice waits for
+        it) or sees it (Codex 5b-1 round 1 P2-2, round 7 P2). ``at_ns`` None: the time could not be read -- still
+        final (round 6 P2). Never called from a frame callback (the devices-changed notice and the owner's close)."""
+        self.kill(why)
+        with self._qlock:
             self._queue.append(("l", str(why), None if at_ns is None else int(at_ns)))
         with self._lock:
             self._drain()
+
+    def kill(self, why: str) -> None:
+        """End the ring with no time, no clock and no wait for the ring's lock: every later query or commit sees it
+        first. The owner calls it in its close's finally, so even an interrupt cannot leave a closed owner's token
+        alive (Codex 5b-1 round 7 P2)."""
+        with self._qlock:
+            if self._killed is None:
+                self._killed = str(why)
 
     def _drop_oldest(self) -> None:
         for i, e in enumerate(self._queue):
@@ -284,7 +295,12 @@ class FrameRing:
         """Judge the queue and the gap at ``now_ns``. True while the gap from the last reception has passed and only a
         copy still in flight could show the stream unbroken: the cut waits for it, a commit does not
         (Codex 5b-1 round 3 P2-2)."""
-        if self.final is not None:  # an ended ring answers without the clock (round 6 P3)
+        with self._qlock:
+            killed = self._killed
+        if killed is not None and self.final is None:
+            self._boundary(f"lost:{killed}", self._last_t1 or 0, final=True)
+        if self.final is not None:  # an ended ring answers without the clock (round 6 P3); late frames are counted
+            self._drain()
             return False
         entering, now_q = self._drain(read_clock=True)  # read in the same step as the queue (round 3 P2-1)
         # with a clock the gap is judged on the ring's own time when it is held, never on the caller's (round 4 P2-2,

@@ -546,6 +546,47 @@ def test_a_loss_without_a_time_is_final_and_a_final_ring_never_reads_the_clock()
     assert r.commit_if_valid(token, 0, lambda: None) is False
 
 
+def test_a_loss_kills_the_token_even_if_its_judgement_is_interrupted():
+    """Round 7 P2: the token dies on the notice itself, apart from the time and from judging what was queued."""
+    r = ring()
+    feed(r, 0, 2)
+    now = (1000 + 67) * MS
+    token = r.window(0, now, 1, now).token
+    with r._lock:  # a frame waits in the queue
+        r.push("depth", now + 67 * MS, 102, 1000.0 + 2 * 67, HW, depth_payload(2))
+    real = r._frame
+
+    def interrupted(*a):
+        r._frame = real
+        raise KeyboardInterrupt
+
+    r._frame = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        r.lost("owner_closed")
+    assert r.commit_if_valid(token, now + 70 * MS, lambda: None) is False
+    assert r.final == "lost:owner_closed"
+
+
+def test_kill_alone_ends_the_ring():
+    r = ring()
+    feed(r, 0, 2)
+    now = (1000 + 67) * MS
+    token = r.window(0, now, 1, now).token
+    r.kill("owner_closed")
+    assert r.still_valid(token, now) is False and r.final == "lost:owner_closed"
+
+
+def test_an_ended_ring_still_counts_what_was_queued_after_it_ended():
+    """Round 7 P3: frames queued while a query held the ended ring are judged (after_final) by the next query."""
+    r = ring()
+    feed(r, 0, 1)
+    r.lost("usb")
+    with r._lock:
+        r.push("depth", 1100 * MS, 101, 1100.0, HW, depth_payload(1))
+    assert r.window(0, 10**13, 1, 1200 * MS) is None
+    assert r.counts["after_final"] == 1 and not r._queue
+
+
 def test_a_late_copy_takes_no_queue_place():
     """P3: decided at the push, before it could push a waiting frame out (queue_max 1)."""
     r = ring(queue_max=1)
