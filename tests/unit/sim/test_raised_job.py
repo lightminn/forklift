@@ -145,6 +145,7 @@ def test_the_scene_s_joints_say_what_the_lift_carries():
 
 
 def _truck_stage():
+    pytest.importorskip("pxr")  # the USD tests run where pxr is (as test_isaac_chassis_contract); ws1's venv has none
     from pxr import Usd, UsdGeom, UsdPhysics
 
     stage = Usd.Stage.CreateInMemory()
@@ -170,6 +171,7 @@ def _truck_stage():
 
 
 def test_the_stage_reader_walks_the_usd_joints():
+    pytest.importorskip("pxr")
     from pxr import UsdPhysics
 
     stage, joint = _truck_stage()
@@ -183,6 +185,7 @@ def test_the_stage_reader_walks_the_usd_joints():
                                        ("/World/F/joints/lock", "/World/F/fork_carriage/pin_frame")])  # a frame
 def test_a_joint_that_locks_the_lift_anywhere_is_seen(where, b1):
     # Codex A2a sag r4 P2-1: the whole stage, a target resolved to its rigid body
+    pytest.importorskip("pxr")
     from pxr import UsdGeom, UsdPhysics
 
     stage, joint = _truck_stage()
@@ -193,6 +196,7 @@ def test_a_joint_that_locks_the_lift_anywhere_is_seen(where, b1):
 
 def test_a_disabled_joint_joins_nothing():
     # Codex A2a sag r4 P2-2: physics:jointEnabled false is no connection
+    pytest.importorskip("pxr")
     from pxr import UsdPhysics
 
     stage, joint = _truck_stage()
@@ -705,6 +709,7 @@ def test_tilt():
 
 def test_a_body_of_the_same_name_elsewhere_is_another_body():
     # Codex A2a sag r5 P2-1: the truck's tip fixed to the base, a tool's right_fork_tip on the lift -- full paths differ
+    pytest.importorskip("pxr")
     from pxr import UsdGeom, UsdPhysics
 
     stage, joint = _truck_stage()
@@ -722,6 +727,7 @@ def test_a_body_of_the_same_name_elsewhere_is_another_body():
 
 def test_a_joint_with_several_body_targets_voids_the_read():
     # Codex A2a sag r5 P2-2: more than one target is against the asset rules, not an empty (world) relationship
+    pytest.importorskip("pxr")
     from pxr import UsdPhysics
 
     stage, _ = _truck_stage()
