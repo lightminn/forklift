@@ -519,11 +519,25 @@ class RealTtyTransport(LoopTtyTransport):
 
     motion_purpose = "autonomy"  # the recovery guard's actor for this executor's ARM / DRIVE (P4b-1 1-3; L3 adds more)
 
+    # P4b-2b (design 22nd edition §2): (frame) -> (verify, beside name or None) | None, set by the executor (the
+    # recognition missions, plan 10b): verify(guard) -> refusal reason | None runs per piece in the autonomy gate
+    send_verify = None
+
     def _guard_args(self, f):
-        """(actor, kwargs) for the loop's recovery guard, or None (outside it: DISARM, STOP and everything else)."""
-        if self._motion_frame(f):
+        """(actor, kwargs) or (actor, kwargs, verify) for the loop's recovery guard, or None (outside it: DISARM,
+        STOP and everything else). A ``beside`` name rides in the kwargs so the guard reads that file under its lock."""
+        if not self._motion_frame(f):
+            return None
+        extra = None if self.send_verify is None else self.send_verify(f)
+        if extra is None:
             return self.motion_purpose, {}
-        return None
+        verify, beside = extra
+        if beside is not None:
+            from forklift_core.live.recovery_record import BESIDE_NAMES
+
+            if beside not in BESIDE_NAMES:  # refused here, inside the gate's chooser check (Codex round 2 P2)
+                raise ValueError(f"beside file {beside!r} is not one of {sorted(BESIDE_NAMES)}")
+        return self.motion_purpose, ({} if beside is None else {"beside": beside}), verify
 
     def _os_write(self, data: bytes, path: str, frame=None) -> int | None:
         """No byte -- frame, continuation or poison -- once the transport was discarded (round 1 P2-2): abandoned, the
