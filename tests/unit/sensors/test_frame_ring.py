@@ -1,0 +1,271 @@
+"""The frame ring (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.2, tests in 3; 5b-1)."""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from forklift_core.sensors.frame_ring import FrameRing
+
+MS = 1_000_000
+HW = "hardware_clock"
+PROFILE = "p" * 64
+MOUNT = "0123456789ab"
+
+
+def ring(**kw):
+    args = dict(depth_bound_ns=40 * MS, color_bound_ns=None, receive_gap_ns=300 * MS, capacity=8, queue_max=8,
+                color_pair_max_ns=67 * MS, camera_generation=3, profile_sha256=PROFILE, mount_record=MOUNT)
+    args.update(kw)
+    return FrameRing(**args)
+
+
+def depth_payload(i):
+    return {"z16": f"z{i}", "depth_scale": 0.001, "intrinsics": {"fx": 388.8, "coeffs": [0.0] * 5},
+            "meta": {"frame_emitter_mode": 1}}
+
+
+def color_payload(i):
+    return {"pixels": f"c{i}", "intrinsics": {"fx": 600.0}, "extrinsics": {"rotation": [1.0] * 9,
+                                                                             "translation": [0.015, 0.0, 0.0]}}
+
+
+def feed(r, start, count, *, period_ms=67, fn0=100, dev0_ms=1000.0, stream="depth", t0_ms=1000):
+    """``count`` frames at a steady period: host t1 = t0 + i x period, device time likewise (no drift)."""
+    for i in range(count):
+        t1 = (t0_ms + (start + i) * period_ms) * MS
+        payload = depth_payload(start + i) if stream == "depth" else color_payload(start + i)
+        r.push(stream, t1, fn0 + start + i, dev0_ms + (start + i) * period_ms, HW, payload)
+
+
+def test_the_most_recent_unbroken_n_inside_the_interval_in_time_order():
+    r = ring()
+    feed(r, 0, 6)
+    now = (1000 + 5 * 67 + 10) * MS
+    w = r.window(0, now, 3, now)
+    assert [f["frame_number"] for f in w.frames] == [103, 104, 105]
+    assert w.token == (3, w.frame_gen) and w.camera_generation == 3
+    assert w.profile_sha256 == PROFILE and w.mount_record == MOUNT
+
+
+def test_a_frame_number_hole_breaks_the_run():
+    r = ring()
+    for fn, k in ((100, 0), (101, 1), (103, 2), (104, 3)):
+        r.push("depth", (1000 + k * 67) * MS, fn, 1000.0 + k * 67, HW, depth_payload(k))
+    now = (1000 + 3 * 67) * MS
+    assert [f["frame_number"] for f in r.window(0, now, 2, now).frames] == [103, 104]
+    assert r.window(0, now, 3, now) is None
+
+
+def test_only_frames_whose_whole_interval_is_inside_count():
+    r = ring()
+    feed(r, 0, 4)
+    t1_of_2 = (1000 + 2 * 67) * MS
+    now = (1000 + 3 * 67) * MS
+    # frame 2's interval is [t1 - 40 ms, t1]: a window starting 1 ns after its t0 leaves it out
+    w = r.window(t1_of_2 - 40 * MS + 1, now, 2, now)
+    assert w is None
+    w = r.window(t1_of_2 - 40 * MS, now, 2, now)
+    assert [f["frame_number"] for f in w.frames] == [102, 103]
+    assert w.frames[0]["t0_ns"] == t1_of_2 - 40 * MS and w.frames[0]["t1_ns"] == t1_of_2
+
+
+def test_argument_bounds():
+    r = ring()
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    assert r.window(0, now, 0, now) is None
+    assert r.window(now, 0, 1, now) is None
+    with pytest.raises(ValueError):
+        r.window(0, now, 9, now)
+
+
+def test_a_receive_gap_opens_a_new_generation_and_the_stream_goes_on():
+    r = ring()
+    feed(r, 0, 3)
+    g = r.window(0, 10**13, 1, (1000 + 2 * 67) * MS).frame_gen
+    last = (1000 + 2 * 67) * MS
+    r.push("depth", last + 400 * MS, 103, 1000.0 + 2 * 67 + 400, HW, depth_payload(3))
+    r.push("depth", last + 467 * MS, 104, 1000.0 + 2 * 67 + 467, HW, depth_payload(4))
+    w = r.window(0, 10**13, 2, last + 467 * MS)
+    assert w.frame_gen == g + 1 and r.final is None
+    assert [f["frame_number"] for f in w.frames] == [103, 104]
+    assert r.window(0, 10**13, 3, last + 467 * MS) is None  # the older generation's frames never join
+
+
+@pytest.mark.parametrize("why, push", [
+    ("restart", lambda r, t: r.push("depth", t, 200, 10.0, HW, depth_payload(9))),
+    ("domain_changed", lambda r, t: r.push("depth", t, 103, 1000.0 + 3 * 67, "system_time", depth_payload(9))),
+    ("no_device_time", lambda r, t: r.push("depth", t, 103, None, HW, depth_payload(9))),
+    ("clock_mismatch", lambda r, t: r.push("depth", t + 200 * MS, 103, 1000.0 + 3 * 67, HW, depth_payload(9))),
+    ("lost:usb", lambda r, t: r.lost("usb", t)),
+])
+def test_clock_anomalies_delay_violation_and_loss_are_final(why, push):
+    r = ring()
+    feed(r, 0, 3)
+    t = (1000 + 3 * 67) * MS
+    push(r, t)
+    assert r.window(0, 10**13, 1, t + 200 * MS) is None
+    assert r.final == why
+    feed(r, 10, 3, fn0=300, dev0_ms=90000.0, t0_ms=5000)
+    assert r.window(0, 10**13, 1, (5000 + 12 * 67) * MS) is None
+
+
+def test_a_queue_overflow_is_final_and_counted_apart_from_a_normal_expiry():
+    r = ring(queue_max=4, capacity=4)
+    feed(r, 0, 4)
+    r.window(0, 10**13, 1, (1000 + 3 * 67) * MS)
+    feed(r, 4, 2)  # the ring is full: the two oldest expire normally
+    assert r.window(0, 10**13, 4, (1000 + 5 * 67) * MS) is not None
+    assert r.counts["expired"] == 2 and r.counts["lost"] == 0 and r.final is None
+    # while a commit holds the ring the callbacks only queue: five waiting in a queue of four, one dropped unjudged
+    w = r.window(0, 10**13, 1, (1000 + 5 * 67) * MS)
+    assert r.commit_if_valid(w.token, (1000 + 5 * 67) * MS, lambda: feed(r, 6, 5)) is True
+    assert r.window(0, 10**13, 1, (1000 + 10 * 67) * MS) is None
+    assert r.final == "overflow" and r.counts["lost"] == 1
+
+
+def test_a_quiet_callback_is_seen_by_the_query_and_the_boundary_does_not_depend_on_when():
+    def run(query_at_ms):
+        r = ring()
+        feed(r, 0, 3)
+        last = (1000 + 2 * 67) * MS
+        assert r.window(0, 10**13, 1, last + query_at_ms * MS) is None  # the gap found at the query
+        # a frame received just after the boundary (last t1 + gap) whose interval starts before it
+        r.push("depth", last + 320 * MS, 103, 1000.0 + 2 * 67 + 320, HW, depth_payload(3))
+        r.push("depth", last + 380 * MS, 104, 1000.0 + 2 * 67 + 380, HW, depth_payload(4))
+        w = r.window(0, 10**13, 1, last + 380 * MS)
+        return r.counts["before_boundary"], [f["frame_number"] for f in w.frames], w.frame_gen
+
+    assert run(301) == run(310) == run(379) == (1, [104], 2)
+
+
+def test_still_valid_and_commit_if_valid_follow_the_token():
+    r = ring()
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 2, now)
+    assert r.still_valid(w.token, now)
+    done = []
+    assert r.commit_if_valid(w.token, now + 50 * MS, lambda: done.append(1)) is True and done == [1]
+    # the camera queued for a while: the token's generation ended with the gap
+    assert r.commit_if_valid(w.token, now + 301 * MS, lambda: done.append(2)) is False and done == [1]
+    assert not r.still_valid(w.token, now + 301 * MS)
+
+
+def test_a_loss_after_the_request_was_queued_refuses_the_commit():
+    r = ring()
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 2, now)
+    r.lost("usb", now + 10 * MS)
+    done = []
+    assert r.commit_if_valid(w.token, now + 20 * MS, lambda: done.append(1)) is False and done == []
+
+
+def test_commit_if_valid_holds_the_ring_so_a_loss_cannot_land_between_check_and_commit():
+    r = ring()
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 2, now)
+    entered, release, order = threading.Event(), threading.Event(), []
+
+    def commit():
+        entered.set()
+        release.wait(2)
+        order.append("commit")
+
+    def lose():
+        entered.wait(2)
+        r.lost("usb", now + 10 * MS)
+        r.still_valid(w.token, now + 11 * MS)  # judges the loss: must wait for the commit to finish
+        order.append("loss judged")
+
+    t = threading.Thread(target=lose)
+    t.start()
+    th = threading.Thread(target=lambda: r.commit_if_valid(w.token, now + 5 * MS, commit))
+    th.start()
+    entered.wait(2)
+    release.set()
+    th.join(2)
+    t.join(2)
+    assert order == ["commit", "loss judged"]
+    assert not r.still_valid(w.token, now + 12 * MS)
+
+
+def test_a_stream_without_a_bound_or_on_an_unsupported_domain_is_diagnostic_only():
+    r = ring(depth_bound_ns=None)
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    assert r.window(0, now, 1, now) is None and r.counts["diagnostic"] == 3
+    r2 = ring()
+    for k in range(3):
+        r2.push("depth", (1000 + k * 67) * MS, 100 + k, 1000.0 + k * 67, "global_time", depth_payload(k))
+    assert r2.window(0, now, 1, now) is None and r2.counts["diagnostic"] == 3 and r2.final is None
+
+
+def test_frame_fields_are_given_whole():
+    r = ring()
+    feed(r, 0, 2)
+    now = (1000 + 67) * MS
+    f = r.window(0, now, 1, now).frames[0]
+    assert f["z16"] == "z1" and f["depth_scale"] == 0.001 and f["intrinsics"]["fx"] == 388.8
+    assert f["device_time_ms"] == 1067.0 and f["domain"] == HW and f["emitter"] == 1
+    assert f["color"] is None
+
+
+def color_ring(**kw):
+    return ring(**{"color_bound_ns": 30 * MS, **kw})
+
+
+def test_a_colour_frame_pairs_with_the_closest_depth_inside_the_largest_skew():
+    r = color_ring()
+    feed(r, 0, 4)
+    # colour 10 ms after each depth frame
+    for k in range(4):
+        r.push("color", (1000 + k * 67 + 10) * MS, 500 + k, 2000.0 + k * 67, HW, color_payload(k))
+    now = (1000 + 3 * 67 + 10) * MS
+    w = r.window(0, now, 3, now)
+    got = [(f["frame_number"], f["color"] and f["color"]["frame_number"]) for f in w.frames]
+    assert got == [(101, 501), (102, 502), (103, 503)]
+    c = w.frames[0]["color"]
+    assert c["pixels"] == "c1" and c["intrinsics"]["fx"] == 600.0 and c["extrinsics"]["translation"][0] == 0.015
+    assert c["t1_ns"] - c["t0_ns"] == 30 * MS
+
+
+def test_equal_receipts_do_not_pair_when_the_colour_bound_makes_the_skew_too_large():
+    r = color_ring(color_pair_max_ns=60 * MS, color_bound_ns=70 * MS)
+    feed(r, 0, 2)
+    for k in range(2):
+        r.push("color", (1000 + k * 67) * MS, 500 + k, 2000.0 + k * 67, HW, color_payload(k))
+    now = (1000 + 67) * MS
+    w = r.window(0, now, 1, now)
+    # depth.t1 - color.t0 = 70 ms > 60 ms
+    assert w.frames[0]["color"] is None
+
+
+def test_one_colour_frame_pairs_with_one_depth_frame_only():
+    r = color_ring(color_pair_max_ns=100 * MS)
+    feed(r, 0, 3)
+    r.push("color", (1000 + 67 + 30) * MS, 500, 2000.0, HW, color_payload(0))
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 3, now)
+    paired = [f["frame_number"] for f in w.frames if f["color"] is not None]
+    assert paired == [101]  # t1 1097 ms: depth 101 (1067) is closer than 102 (1134)
+
+
+def test_a_colour_frame_outside_the_window_does_not_pair():
+    r = color_ring()
+    feed(r, 0, 2)
+    r.push("color", (1000 + 67 + 10) * MS, 500, 2000.0, HW, color_payload(0))
+    now = (1000 + 67) * MS
+    w = r.window(0, now, 1, now)  # colour t1 is after tb
+    assert w.frames[0]["color"] is None
+
+
+def test_capacity_and_queue_are_positive():
+    with pytest.raises(ValueError):
+        ring(capacity=0)
+    with pytest.raises(ValueError):
+        ring(queue_max=0)

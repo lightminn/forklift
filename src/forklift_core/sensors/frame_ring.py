@@ -1,0 +1,277 @@
+"""The D435i owner's frame ring (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.2; 5b-1). No SDK.
+
+The owner's depth and colour callbacks stamp the host monotonic time ``t1`` on entry and ``push`` the frame (its own
+copy of the pixels); the frame was taken in ``[t0, t1]``, ``t0 = t1 - bound`` with the stream's approved delay bound
+(``depth_bound_ns`` / ``color_bound_ns``: None -- no approved bound for the opened device -- keeps the stream
+diagnostic only, as does a device time domain other than ``hardware_clock``).
+
+A push only queues and then judges the queue if the ring is free (the callback never waits for a query); a query
+(``window``, ``still_valid``, ``commit_if_valid``) judges whatever is queued first, under the ring's lock, in receipt
+order. Judgement as ``DepthSource``: a receive gap (no depth frame for ``receive_gap_ns``) is the one recoverable
+boundary and opens a new ``frame_gen``; the device time going back or missing, a domain change, the cumulative delay
+check broken, frames dropped from a full queue before they were judged, or the device lost are **final** -- nothing is
+given again in this run. After a boundary a frame whose ``t0`` is before it is not kept. A quiet callback is found by
+the query: ``now - last t1 > receive_gap_ns`` cuts the generation at ``last t1 + receive_gap_ns`` (not at the query's
+time, so a frame's verdict does not depend on when it was asked about).
+
+``window(ta, tb, n, now)`` gives the most recent ``n`` depth frames of the current generation with consecutive frame
+numbers and ``[t0, t1]`` inside ``[ta, tb]``, oldest first, each with at most one colour frame (inside the window too,
+the two intervals at most ``color_pair_max_ns`` apart, the colour frame given to the depth frame with the nearest
+``t1``; one colour frame pairs once). ``window.token`` = (camera generation, frame generation); a consumer carries it
+with its request and applies the result through ``commit_if_valid(token, now, commit)``, which checks it and calls
+``commit()`` (a short in-memory step) under the ring's lock, so a loss judged after the check cannot slip in between.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import deque
+from dataclasses import dataclass
+
+SUPPORTED_DOMAIN = "hardware_clock"
+SLACK_NS = 1_000_000  # 1 ms, as DepthSource
+DRIFT_DIV = 10_000  # 100 ppm of a device time in ns
+
+
+@dataclass(frozen=True)
+class FrameWindow:
+    token: tuple
+    frame_gen: int
+    camera_generation: int
+    profile_sha256: str | None
+    mount_record: str | None
+    frames: tuple
+
+
+class _Stream:
+    def __init__(self, bound_ns, capacity: int) -> None:
+        self.bound_ns = None if bound_ns is None else int(bound_ns)
+        self.capacity = capacity
+        self.kept: deque = deque()
+        self.dom: str | None = None
+        self.last_dev: int | None = None
+        self.env_lo: int | None = None
+        self.env_hi: int | None = None
+
+
+class FrameRing:
+    def __init__(self, *, depth_bound_ns, color_bound_ns, receive_gap_ns: int, capacity: int, queue_max: int,
+                 color_pair_max_ns: int, camera_generation: int, profile_sha256: str | None,
+                 mount_record: str | None) -> None:
+        if int(capacity) <= 0 or int(queue_max) <= 0 or int(receive_gap_ns) <= 0 or int(color_pair_max_ns) < 0:
+            raise ValueError("frame_ring: capacity, queue_max and receive_gap_ns must be positive")
+        self.capacity, self.queue_max = int(capacity), int(queue_max)
+        self.gap_ns, self.pair_ns = int(receive_gap_ns), int(color_pair_max_ns)
+        self.camera_generation = int(camera_generation)
+        self.profile_sha256, self.mount_record = profile_sha256, mount_record
+        self._streams = {"depth": _Stream(depth_bound_ns, self.capacity),
+                         "color": _Stream(color_bound_ns, self.capacity)}
+        self._lock = threading.Lock()  # the ring's state; held by a query and by commit_if_valid's commit
+        self._qlock = threading.Lock()  # the queue only: a callback never waits for a query
+        self._queue: deque = deque()
+        self._nq = 0
+        self._dropped = 0
+        self.frame_gen = 1
+        self.final: str | None = None
+        self._boundary_ns: int | None = None
+        self._last_t1: int | None = None
+        self._gap_marked: int | None = None
+        self.counts = {"frames": 0, "kept": 0, "expired": 0, "lost": 0, "diagnostic": 0, "dup": 0,
+                       "before_boundary": 0, "after_final": 0, "generations": 0}
+
+    # --- the callback side --------------------------------------------------------------------------------------------
+    def push(self, stream: str, t1_ns: int, frame_number, device_time_ms, domain, payload: dict) -> None:
+        if stream not in self._streams:
+            raise ValueError(f"frame_ring: unknown stream {stream!r}")
+        with self._qlock:
+            if self._nq >= self.queue_max:
+                self._drop_oldest()
+            self._queue.append(("f", stream, int(t1_ns), frame_number, device_time_ms, domain, payload))
+            self._nq += 1
+        self._judge_if_free()
+
+    def lost(self, why: str, at_ns: int) -> None:
+        with self._qlock:
+            self._queue.append(("l", str(why), int(at_ns)))
+        self._judge_if_free()
+
+    def _drop_oldest(self) -> None:
+        for i, e in enumerate(self._queue):
+            if e[0] == "f":
+                del self._queue[i]
+                self._nq -= 1
+                self._dropped += 1
+                return
+
+    def _judge_if_free(self) -> None:
+        if self._lock.acquire(blocking=False):
+            try:
+                self._drain()
+            finally:
+                self._lock.release()
+
+    # --- judgement (under self._lock) -----------------------------------------------------------------------------------
+    def _drain(self) -> None:
+        with self._qlock:
+            items = list(self._queue)
+            self._queue.clear()
+            self._nq = 0
+            dropped, self._dropped = self._dropped, 0
+        if dropped:
+            self.counts["lost"] += dropped
+            self._boundary("overflow", self._last_t1 or 0, final=True)
+        for e in items:
+            if e[0] == "l":
+                self._gap_before(e[2])
+                self._boundary(f"lost:{e[1]}", e[2], final=True)
+            else:
+                self._frame(*e[1:])
+
+    def _gap_before(self, at_ns: int) -> None:
+        last = self._last_t1
+        if last is not None and self._gap_marked != last and at_ns > last + self.gap_ns:
+            self._gap_marked = last
+            self._boundary("receive_gap", last + self.gap_ns, final=False)
+
+    def _boundary(self, why: str, at_ns: int, *, final: bool) -> None:
+        if self.final is not None:
+            return
+        self.frame_gen += 1
+        self.counts["generations"] += 1
+        self._boundary_ns = int(at_ns) if self._boundary_ns is None else max(self._boundary_ns, int(at_ns))
+        for s in self._streams.values():
+            s.kept.clear()
+        if final:
+            self.final = why
+
+    def _frame(self, stream, t1, frame_number, device_time_ms, domain, payload) -> None:
+        self.counts["frames"] += 1
+        s = self._streams[stream]
+        if stream == "depth":
+            self._gap_before(t1)
+            self._last_t1 = t1 if self._last_t1 is None else max(self._last_t1, t1)
+        if self.final is not None:
+            self.counts["after_final"] += 1
+            return
+        if s.bound_ns is None:
+            self.counts["diagnostic"] += 1
+            return
+        if device_time_ms is None:
+            self._boundary("no_device_time", t1, final=True)
+            return
+        if s.dom is not None and domain != s.dom:
+            self._boundary("domain_changed", t1, final=True)
+            return
+        s.dom = domain
+        if domain != SUPPORTED_DOMAIN:
+            self.counts["diagnostic"] += 1
+            return
+        dev = int(round(float(device_time_ms) * 1e6))
+        if s.last_dev is not None:
+            if dev == s.last_dev:
+                self.counts["dup"] += 1
+                return
+            if dev < s.last_dev:
+                self._boundary("restart", t1, final=True)
+                return
+        off, drift = t1 - dev, abs(dev) // DRIFT_DIV
+        a, b = off - drift, off + drift
+        limit = s.bound_ns + SLACK_NS
+        if s.env_lo is not None and (a - s.env_lo > limit or s.env_hi - b > limit):
+            self._boundary("clock_mismatch", t1, final=True)
+            return
+        s.env_lo = a if s.env_lo is None else min(s.env_lo, a)
+        s.env_hi = b if s.env_hi is None else max(s.env_hi, b)
+        s.last_dev = dev
+        t0 = t1 - s.bound_ns
+        if self._boundary_ns is not None and t0 < self._boundary_ns:
+            self.counts["before_boundary"] += 1
+            return
+        if len(s.kept) >= s.capacity:
+            s.kept.popleft()
+            self.counts["expired"] += 1
+        s.kept.append({"frame_number": frame_number, "t0_ns": t0, "t1_ns": t1, "device_time_ms": device_time_ms,
+                       "domain": domain, "payload": payload})
+        self.counts["kept"] += 1
+
+    def _settle(self, now_ns: int) -> None:
+        self._drain()
+        self._gap_before(int(now_ns))
+
+    # --- queries -------------------------------------------------------------------------------------------------------
+    @property
+    def token(self) -> tuple:
+        return (self.camera_generation, self.frame_gen)
+
+    def window(self, ta_ns: int, tb_ns: int, n: int, now_ns: int) -> FrameWindow | None:
+        if n > self.capacity:
+            raise ValueError(f"frame_ring: n {n} above the capacity {self.capacity}")
+        with self._lock:
+            self._settle(now_ns)
+            if self.final is not None or n <= 0 or ta_ns > tb_ns:
+                return None
+            inside = [f for f in self._streams["depth"].kept if f["t0_ns"] >= ta_ns and f["t1_ns"] <= tb_ns]
+            run = self._recent_run(inside, n)
+            if run is None:
+                return None
+            colors = [c for c in self._streams["color"].kept if c["t0_ns"] >= ta_ns and c["t1_ns"] <= tb_ns]
+            paired = self._pair(run, colors)
+            frames = tuple(self._depth_out(f, paired.get(i)) for i, f in enumerate(run))
+            return FrameWindow(token=self.token, frame_gen=self.frame_gen, camera_generation=self.camera_generation,
+                               profile_sha256=self.profile_sha256, mount_record=self.mount_record, frames=frames)
+
+    @staticmethod
+    def _recent_run(frames: list, n: int):
+        run: list = []
+        for f in reversed(frames):
+            if run and f["frame_number"] != run[-1]["frame_number"] - 1:
+                run = []
+            run.append(f)
+            if len(run) == n:
+                return run[::-1]
+        return None
+
+    def _pair(self, run: list, colors: list) -> dict:
+        best: dict = {}  # depth index -> (|dt1|, colour)
+        for c in colors:
+            ok = [(abs(c["t1_ns"] - d["t1_ns"]), i) for i, d in enumerate(run)
+                  if max(d["t1_ns"] - c["t0_ns"], c["t1_ns"] - d["t0_ns"]) <= self.pair_ns]
+            if not ok:
+                continue
+            dt, i = min(ok)
+            if i not in best or dt < best[i][0]:
+                best[i] = (dt, c)
+        return {i: c for i, (_, c) in best.items()}
+
+    @staticmethod
+    def _depth_out(f: dict, c) -> dict:
+        p = f["payload"]
+        out = {"frame_number": f["frame_number"], "t0_ns": f["t0_ns"], "t1_ns": f["t1_ns"],
+               "device_time_ms": f["device_time_ms"], "domain": f["domain"], "z16": p.get("z16"),
+               "depth_scale": p.get("depth_scale"), "intrinsics": p.get("intrinsics"),
+               "emitter": (p.get("meta") or {}).get("frame_emitter_mode"), "color": None}
+        if c is not None:
+            q = c["payload"]
+            out["color"] = {"frame_number": c["frame_number"], "t0_ns": c["t0_ns"], "t1_ns": c["t1_ns"],
+                            "device_time_ms": c["device_time_ms"], "domain": c["domain"],
+                            "pixels": q.get("pixels"), "intrinsics": q.get("intrinsics"),
+                            "extrinsics": q.get("extrinsics")}
+        return out
+
+    def still_valid(self, token, now_ns: int) -> bool:
+        """Diagnostics: the token's camera and frame generation still current, nothing final."""
+        with self._lock:
+            self._settle(now_ns)
+            return self.final is None and tuple(token) == self.token
+
+    def commit_if_valid(self, token, now_ns: int, commit) -> bool:
+        """Check the token and, only if it is still current, call ``commit()`` -- both under the ring's lock."""
+        with self._lock:
+            self._settle(now_ns)
+            if self.final is not None or tuple(token) != self.token:
+                return False
+            commit()
+            return True
+
+
+__all__ = ["FrameRing", "FrameWindow", "SUPPORTED_DOMAIN"]
