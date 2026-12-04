@@ -48,20 +48,22 @@ WARMUP_S = 0.5  # how long a start scan that expects no /pose waits before it is
 
 EDGE_MIN_NORMAL_EIG = 0.1  # the matched walls' normals' weakest direction for the edge band to be left out
 EDGE_NORMAL_CELLS = 2  # a hit's wall normal: the occupied cells within this many cells of it
+EDGE_NORMAL_LINEAR = 0.25  # ... only where they are linear: smaller / larger eigenvalue at most this
 
 
 def matched_wall_normal_eig(grid: slam_map.Grid, hits) -> float:
     """How well the map walls the ``hits`` matched face both directions: the smaller eigenvalue of the mean n n^T over
-    the hits' wall normals (0: all one way -- one wall, or a corridor's parallel walls, blind along them; 0.5: evenly
-    two ways). A hit's normal is the least-spread direction of the occupied cell centres within ``EDGE_NORMAL_CELLS``
-    of its cell; a hit with fewer than three such cells has none. Codex edge rounds 2-3."""
+    the hits' wall normals, over every hit (0: all one way -- one wall, or a corridor's parallel walls, blind along
+    them; 0.5: evenly two ways). A hit's normal is the least-spread direction of the occupied cell centres within
+    ``EDGE_NORMAL_CELLS`` of its cell, only where they lie along a line (smaller / larger eigenvalue at most
+    ``EDGE_NORMAL_LINEAR``: a window full of a thick wall's cells has no such direction); a hit with none adds
+    nothing but still counts, so a few normals do not speak for every hit. Codex edge rounds 2-4."""
     hits = np.asarray(hits, float).reshape(-1, 2)
     occupied = grid.occupied()
     h, w = occupied.shape
     rows, cols, inside = grid.cells_of(hits)
     k = EDGE_NORMAL_CELLS
     m = np.zeros((2, 2))
-    n_used = 0
     for r, c, ok in zip(rows, cols, inside, strict=True):
         if not ok:
             continue
@@ -71,13 +73,14 @@ def matched_wall_normal_eig(grid: slam_map.Grid, hits) -> float:
             continue
         q = np.column_stack((cc + c0, rr + r0)).astype(float)
         q -= q.mean(0)
-        _, vectors = np.linalg.eigh(q.T @ q)
-        n = vectors[:, 0]  # grid-local; the trace and eigenvalues of n n^T do not depend on the origin's yaw
+        values, vectors = np.linalg.eigh(q.T @ q)
+        if values[0] > EDGE_NORMAL_LINEAR * values[1]:
+            continue
+        n = vectors[:, 0]  # grid-local; the eigenvalues of the mean n n^T do not depend on the origin's yaw
         m += np.outer(n, n)
-        n_used += 1
-    if n_used == 0:
+    if not len(hits):
         return 0.0
-    return float(np.linalg.eigvalsh(m / n_used)[0])
+    return float(np.linalg.eigvalsh(m / len(hits))[0])
 
 
 def karto_edge_band(grid: slam_map.Grid, points) -> np.ndarray:
@@ -338,5 +341,5 @@ class BridgeCore:
         self._state(cur["id"], "ready")
 
 
-__all__ = ["BridgeCore", "CHECK", "EXPECT", "STARTUP_SCANS", "EDGE_MIN_NORMAL_EIG", "EDGE_NORMAL_CELLS", "WARMUP_S", "karto_edge_band",
+__all__ = ["BridgeCore", "CHECK", "EXPECT", "STARTUP_SCANS", "EDGE_MIN_NORMAL_EIG", "EDGE_NORMAL_CELLS", "EDGE_NORMAL_LINEAR", "WARMUP_S", "karto_edge_band",
            "matched_wall_normal_eig", "start_check_fraction"]

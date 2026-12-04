@@ -12,9 +12,11 @@ import pytest
 from forklift_core.localization import slam_link, slam_map
 from forklift_core.localization import slam_real_link as rl
 from forklift_core.localization.real_bridge_core import (
+    EDGE_MIN_NORMAL_EIG,
     WARMUP_S,
     BridgeCore,
     karto_edge_band,
+    matched_wall_normal_eig,
     start_check_fraction,
 )
 
@@ -244,6 +246,34 @@ def test_the_band_needs_matched_walls_facing_two_ways(walls, kw):
     ranges = rect_scan_of(pose, *walls)(5, 0).ranges_m
     shared = slam_map.endpoint_fraction(grid, pose, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0)
     assert start_check_fraction(grid, pose, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0) == pytest.approx(shared)
+
+
+def test_a_few_normals_do_not_speak_for_every_hit():
+    """Codex edge round 4 P1: 138 hits on a wall too sparse for a normal and two hits on walls facing two ways -- the
+    mean is over every hit, so the two do not make the walls face both directions."""
+    data = np.zeros((100, 100), np.int8)
+    data[::6, 0] = 100  # the -x wall, one cell in six: no normal from its neighbourhood
+    data[50, 40:45] = 100  # a short wall along x
+    data[60:65, 70] = 100  # a short wall along y
+    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+    sparse = np.column_stack((np.full(138, 0.03), np.linspace(0.0, 4.9, 138)))
+    two = np.array([[2.11, 2.53], [3.53, 3.11]])
+    assert matched_wall_normal_eig(grid, two) > 0.4  # alone they face both ways
+    assert matched_wall_normal_eig(grid, np.vstack((sparse, two))) < EDGE_MIN_NORMAL_EIG
+
+
+def test_thick_walls_give_no_normal_where_their_cells_fill_the_window():
+    """Codex edge round 4 P1: a neighbourhood full of occupied cells has no least-spread direction; only a linear one
+    (smaller / larger eigenvalue <= EDGE_NORMAL_LINEAR) gives a normal. Two parallel walls of different thickness stay
+    one-way."""
+    data = np.zeros((100, 100), np.int8)
+    data[0:5, :] = 100  # 25 cm thick
+    data[96:99, :] = 100  # 15 cm thick
+    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+    # hits inside the thick wall (row 2: its window is all occupied) and on the thin one (row 97)
+    hits = np.vstack((np.column_stack((np.linspace(0.15, 4.85, 100), np.full(100, 0.12))),
+                      np.column_stack((np.linspace(0.15, 4.85, 100), np.full(100, 4.87)))))
+    assert matched_wall_normal_eig(grid, hits) < EDGE_MIN_NORMAL_EIG
 
 
 def test_the_band_stops_at_the_other_axis_minus_edges():
