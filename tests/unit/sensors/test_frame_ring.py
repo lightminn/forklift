@@ -615,6 +615,18 @@ def test_a_timed_loss_ends_at_the_same_boundary_whether_or_not_a_query_comes_fir
     assert answers[0] == answers[1] == ("lost:usb", 1400 * MS, 3)
 
 
+def test_frames_after_a_kill_take_no_queue_place_and_are_counted_after_the_end():
+    """Round 9 P3: counted at the push, before they could overflow the queue (queue_max 1)."""
+    r = ring(queue_max=1)
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    with r._lock:
+        r.kill("usb")
+        r.push("depth", 1067 * MS, 101, 1067.0, HW, depth_payload(1))
+        r.push("depth", 1134 * MS, 102, 1134.0, HW, depth_payload(2))
+    r.window(0, 10**13, 1, 1200 * MS)
+    assert r.final == "lost:usb" and r.counts["after_final"] == 2 and r.counts["lost"] == 0
+
+
 def test_a_late_copy_takes_no_queue_place():
     """P3: decided at the push, before it could push a waiting frame out (queue_max 1)."""
     r = ring(queue_max=1)

@@ -90,6 +90,7 @@ class FrameRing:
         self._entering: list = []  # depth callback entries (begin) not yet pushed or aborted: copies in flight
         self._late = 0  # depth copies longer than the receive gap, decided at the push (under _qlock)
         self._killed: str | None = None  # a loss notice's reason, set before anything else (kill, under _qlock)
+        self._after_kill = 0  # frames pushed after the kill (under _qlock)
         self._clock = clock  # the host monotonic clock t1 is on: the copy's end is read when the frame is queued
         self.frame_gen = 1
         self.final: str | None = None
@@ -113,7 +114,9 @@ class FrameRing:
             done = int(done_ns) if done_ns is not None else (int(self._clock()) if self._clock is not None else t1)
             if stream == "depth":
                 self._forget(t1)
-            if stream == "depth" and done - t1 > self.gap_ns:
+            if self._killed is not None:  # after the end: counted here, no queue place (round 9 P3)
+                self._after_kill += 1
+            elif stream == "depth" and done - t1 > self.gap_ns:
                 self._late += 1
             else:
                 if self._nq >= self.queue_max:
@@ -201,9 +204,14 @@ class FrameRing:
             self._nq = 0
             dropped, self._dropped = self._dropped, 0
             late, self._late = self._late, 0
+            after_kill, self._after_kill = self._after_kill, 0
             entering = list(self._entering)
-        self.counts["frames"] += late
+        self.counts["frames"] += late + after_kill
         self.counts["late_copy"] += late
+        self.counts["after_final"] += after_kill
+        if killed is not None and self.final is None and not any(e[0] == "l" for e in items):
+            # its mark was taken by an interrupted judgement: end before judging this batch (round 9 P3)
+            self._boundary(f"lost:{killed}", self._last_t1 or 0, final=True)
         if dropped:
             self.counts["lost"] += dropped
             self._boundary("overflow", self._last_t1 or 0, final=True)
