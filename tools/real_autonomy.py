@@ -316,6 +316,8 @@ def run_real(args, *, transport_factory=None) -> int:
                     pass
         if not ok:
             return rr.EXIT_RECORD
+        if getattr(held, "release_timeout", False):
+            return EXIT_FAILED
         return code
     finally:
         for s, h in old.items():
@@ -543,17 +545,17 @@ def _drain(tr, host, deadline: float, stop, rlt) -> str | None:
 
 
 def _release_device(held, why: str) -> None:
+    """The transport's one release path (P4b-1 1-5): the permission revoked, a recovery claim released, the fd closed.
+    A release that timed out twice leaves the transport ``abandoned`` with the fd kept: ``held.release_timeout`` makes
+    the end row say so and the run exit failed. The second call (the normal closing, then the ``finally``) does
+    nothing."""
     tr = held.tr
-    if tr is None or held.fd_closed:
+    if tr is None or held.fd_closed or getattr(held, "release_timeout", False):
         return
-    try:
-        tr.revoke(why)
-    finally:
+    if tr.discard_fd(why):
         held.fd_closed = True
-        try:
-            os.close(tr.fd)
-        except OSError:
-            pass
+    else:
+        held.release_timeout = True
 
 
 def _real_cleanup(held, record, end) -> bool:
@@ -585,6 +587,8 @@ def _real_cleanup(held, record, end) -> bool:
                 lost = None if held.tr is None else held.tr.lost
                 if lost is not None:
                     end["device_lost"] = dict(lost)
+                if getattr(held, "release_timeout", False):
+                    end["release_timeout"] = True  # the claim could not be released: the fd was kept (P4b-1 1-5)
                 ok = record.close(end)
                 _write({"run": True, "end": end, "record_complete": ok}, None)
     return ok

@@ -211,7 +211,7 @@ def test_motion_bytes_are_written_only_while_the_permission_holds():
     assert t.grant([], 7)
     t._cur, t._cur_at = drive, 5  # a half-written DRIVE
     t.revoke("test")
-    assert t._write_rest(drive, None) is False and t._cur_at == 5  # no continuation after the revocation
+    assert t._write_rest(drive, None) == "refused" and t._cur_at == 5  # no continuation after the revocation (P4b-1a)
     os.close(m)
 
 

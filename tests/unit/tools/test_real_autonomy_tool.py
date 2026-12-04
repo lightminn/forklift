@@ -582,3 +582,18 @@ def test_a_failed_summary_keeps_the_disarm_evidence_and_names_the_gap(monkeypatc
     assert (reason, closing) == ("deadline", "confirmed")
     assert end["closing_confirmed_ns"] == 2 and end["closing_disarms"] == [[1, 2]]
     assert end["end_fields_error"].startswith("summary:ValueError")
+
+
+def test_the_device_goes_through_the_transports_one_release_path():
+    """P4b-1a (design 1-5): the closing hands the device to the transport's ``discard_fd``; a release that timed out
+    twice is kept on ``held`` for the end row and the exit code."""
+    calls = []
+    tr = SimpleNamespace(fd=-1, discard_fd=lambda why: (calls.append(why), True)[1])
+    held = SimpleNamespace(tr=tr, fd_closed=False)
+    tool._release_device(held, "closing")
+    tool._release_device(held, "run_end")  # the second call does nothing
+    assert calls == ["closing"] and held.fd_closed and not getattr(held, "release_timeout", False)
+    stuck = SimpleNamespace(fd=-1, discard_fd=lambda why: False)
+    held2 = SimpleNamespace(tr=stuck, fd_closed=False)
+    tool._release_device(held2, "closing")
+    assert held2.release_timeout is True and held2.fd_closed is False

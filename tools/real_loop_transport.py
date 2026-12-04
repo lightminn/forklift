@@ -178,8 +178,15 @@ class LoopTtyTransport:
             def finish(*, judged_ns=None):
                 finished["done"] = self._write_rest(f, judged_ns)
 
-            if gate(f, finish):
-                if finished.get("done"):
+            passed = gate(f, finish)
+            done = finished.get("done")
+            if passed and done == "refused":
+                # the transport's own refusal of the rest (the permission revoked): abandoned at once, never waited for
+                self.resync(host, now_ns)
+                if not self._poison_out():
+                    return
+            elif passed:
+                if done is True:
                     out.append((f.kind, f.seq, self.written_ns[int(f.seq) & 0xFFFF]))
                     host.frame_written(f, self.written_ns[int(f.seq) & 0xFFFF])
                     self._cur, self.partial_since_ns = None, None
@@ -279,8 +286,10 @@ class LoopTtyTransport:
             self.written_data.pop(next(iter(self.written_data)))
         return "done"
 
-    def _write_rest(self, f, judged_ns) -> bool:
-        """One os.write per gate pass (6a-2a impl round 1 P1-2): a short write leaves the rest for the next pass."""
+    def _write_rest(self, f, judged_ns) -> bool | str:
+        """One os.write per gate pass (6a-2a impl round 1 P1-2): a short write leaves the rest for the next pass.
+        True: the frame finished; False: not finished (EAGAIN or a short write -- the next pass goes on); "refused"
+        (a subclass's own refusal): nothing written and never to be continued -- the caller resyncs (P4b 2판 P1-2)."""
         if _bench_frame(f):
             return False
         seq = int(f.seq) & 0xFFFF
@@ -371,12 +380,24 @@ class RealTtyTransport(LoopTtyTransport):
         self.first_state: McuState | None = None  # the first STATE read on this fd (the precondition's board facts)
         self.bad_build_seen = False
         self.revoked: str | None = None
+        self._ownership = None  # the recovery claim (P4b-1 1-2), published by ``open`` once the opening finished
+        self.abandoned = False  # a release that timed out twice: terminal -- no write, no close, no reopen (1-5)
+        self._fd_closed = False
+
+    @property
+    def ownership(self):
+        """This link's claim on the durable recovery record, or None (no claim asked: inert). Read it per action."""
+        return self._ownership
 
     @classmethod
     def open(cls, path: str, *, opener=None, lock=None, product_reader=None, serial_reader=None, allow_pty=False,
-             **kw):
+             claim: str | None = None, recovery_paths=None, **kw):
         """Open ``path`` raw with the executor lock on the fd first (``DeviceBusy`` if held; the fd closed on any
-        failure), refuse a pty by the opened fd's type, then read the USB identity from the same fd."""
+        failure), refuse a pty by the opened fd's type, then read the USB identity from the same fd.
+
+        ``claim`` (a run id; P4b-1 1-1): the durable recovery record claimed right after the lock, before anything is
+        set on the port (a failed claim fails the opening). Any failure after it releases the claim before the fd is
+        closed; the claim is published as ``ownership`` only once the transport is built."""
         import stat as stat_
 
         import real_mcu_link as rml
@@ -384,20 +405,60 @@ class RealTtyTransport(LoopTtyTransport):
         from forklift_core.live.executor_lock import lock_fd
         from forklift_core.live.model_peer import PTY_SLAVE_MAJORS
 
-        opener = (lambda p, before_config=None: rml.open_raw(p, before_config=before_config, strict=True)) \
+        held = {}
+
+        def give_back(_fd=None) -> bool:
+            own = held.pop("own", None)
+            return own is None or _release_twice(own, 1.0)
+
+        opener = (lambda p, before_config=None: rml.open_raw(p, before_config=before_config, strict=True,
+                                                             before_close=give_back)) \
             if opener is None else opener
         lock = (lambda fd: lock_fd(fd, path)) if lock is None else lock
-        fd = opener(path, before_config=lock)
+
+        def before_config(fd):
+            lock(fd)
+            if claim is not None:
+                from forklift_core.live import recovery_record as rec
+
+                held["own"] = rec.claim_ownership(claim, rec.mcu_lock_of(fd, path), recovery_paths)
+
+        fd = opener(path, before_config=before_config)
         try:
             st = os.fstat(fd)
             if not allow_pty and stat_.S_ISCHR(st.st_mode) and os.major(st.st_rdev) in PTY_SLAVE_MAJORS:
                 raise OSError(errno.ENOTTY, "a real MCU never links by pty", path)
             product = (rml.usb_product_of_fd if product_reader is None else product_reader)(fd)
             serial = (rml.usb_serial_of_fd if serial_reader is None else serial_reader)(fd)
-            return cls(fd, usb_product=product, usb_serial=serial, locked=True, **kw)
+            t = cls(fd, usb_product=product, usb_serial=serial, locked=True, **kw)
         except BaseException:
-            os.close(fd)
+            if give_back():
+                os.close(fd)
             raise
+        t._ownership = held.pop("own", None)
+        return t
+
+    def discard_fd(self, why: str, timeout_s: float = 1.0) -> bool:
+        """The one release path (P4b-1 1-5): the permission revoked, the claim released (twice at most), then the fd
+        closed. False when the release timed out twice: the terminal ``abandoned`` (the fd kept -- a guard already
+        passed may still be writing through it; nothing more is written, retried or reopened). Without a claim it
+        closes at once, as before. A second call does nothing."""
+        if self._fd_closed:
+            return True
+        if self.abandoned:
+            return False
+        self.revoke(why)
+        own = self._ownership
+        if own is not None and not _release_twice(own, timeout_s):
+            self.abandoned = True
+            self._event({"t": "release_timeout", "why": str(why), "ns": int(self.clock())})
+            return False
+        self._fd_closed = True
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+        return True
 
     @property
     def real_operating(self) -> bool:
@@ -445,20 +506,35 @@ class RealTtyTransport(LoopTtyTransport):
         return getattr(f, "kind", None) in ("ARM", "DRIVE")
 
     def _write_first(self, f, judged_ns) -> str:
+        if self.abandoned:
+            return "eagain"  # not one byte through an abandoned transport (P4b-1 1-5)
         if _bench_frame(f):
             return super()._write_first(f, judged_ns)  # refused there, whatever the permission (not requeued)
         if self._motion_frame(f) and not self.real_operating:
             return "eagain"  # not one byte: back to the queue (the next gate refuses it without the permission)
         return super()._write_first(f, judged_ns)
 
-    def _write_rest(self, f, judged_ns) -> bool:
-        if self._motion_frame(f) and not self.real_operating:
-            return False  # no continuation: the next gate refuses it and the half frame is abandoned (resync)
+    def _write_rest(self, f, judged_ns) -> bool | str:
+        if self.abandoned or (self._motion_frame(f) and not self.real_operating):
+            return "refused"  # no continuation: the half frame is abandoned at once (resync, P4b 2판 P1-2)
         return super()._write_rest(f, judged_ns)
 
     def _lose(self, path: str) -> None:
         self.revoke(f"device_lost:{path}")
         super()._lose(path)
+
+
+def _release_twice(own, timeout_s: float) -> bool:
+    """``Ownership.release`` with one retry on ``LockTimeout`` (P4b-1 1-5): True once released."""
+    from forklift_core.live.recovery_record import LockTimeout
+
+    for _ in range(2):
+        try:
+            own.release(timeout_s)
+            return True
+        except LockTimeout:
+            continue
+    return False
 
 
 # --- the runner's own pty and model ---------------------------------------------------------------------------------

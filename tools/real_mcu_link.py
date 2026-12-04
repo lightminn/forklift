@@ -37,7 +37,8 @@ class LinkLost(Exception):
     pass
 
 
-def open_raw(path: str, baud: int | None = None, *, before_config=None, strict: bool = False) -> int:
+def open_raw(path: str, baud: int | None = None, *, before_config=None, strict: bool = False,
+             before_close=None) -> int:
     """Open the link raw. The USB CDC firmware drops every STATE while the host's DTR is low (firmware board design
     5): Linux cdc_acm raises DTR on open, and nothing here lowers it -- no zero speed (it hangs the line up) and no
     clearing of the modem bits; DTR (and RTS) are asked high once more in case a previous user left them low. A
@@ -54,7 +55,10 @@ def open_raw(path: str, baud: int | None = None, *, before_config=None, strict: 
     try:
         _configure(fd, baud, strict)
     except BaseException:
-        os.close(fd)  # nothing configured is left open (Codex unlock U1 review P2)
+        # ``before_close`` (P4b-1 1-1): what ``before_config`` took on this fd is handed back first (a recovery claim
+        # released before its fd closes); False keeps the fd open -- it could not be handed back safely
+        if before_close is None or before_close(fd) is not False:
+            os.close(fd)  # nothing configured is left open (Codex unlock U1 review P2)
         raise
     return fd
 
