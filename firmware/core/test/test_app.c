@@ -53,6 +53,7 @@ static drive_config make_config(void)
     c.adc_vref_v = 3.3f;
     c.adc_full_scale = 65535;
     c.overcurrent_hold_ms = 20;
+    c.lift_turns = (kth_turns_config){.step_per_ms = 512u, .gap_us = 3000u, .zero_near = 512u, .late_us = 3000u, .bundle_max_us = 200u}; /* v4, provisional */
     /* v2: a normal build with an e-stop pin; slew and encoder limits far from these tests'
        motions unless a test tightens them (synthetic values). */
     c.estop_wired = true;
@@ -378,6 +379,63 @@ static void state_rate_and_whole_frame_drops(void)
     CHECK_EQ_U(B.host_rx.errors, 0); /* a refused frame never goes out half-written */
 }
 
+/* plan 2.6: state_slot numbers the scheduled report period on the absolute grid from boot; a queue failure or a
+   tick stall moves it by the slots that passed, seq moves only for frames that went out, one report a slot */
+static void state_slot_on_the_absolute_grid(void)
+{
+    start();
+    run_ms(100);
+    uint16_t slot = B.last_state.state_slot, seq = B.last_state_seq;
+    uint64_t t = B.last_state.mcu_time_us;
+    CHECK_EQ_U(t % 10000u, 0u);
+    CHECK_EQ_U(slot, (uint16_t)(t / 10000u));
+    run_ms(10);
+    CHECK_EQ_U(B.last_state.state_slot, (uint16_t)(slot + 1u));
+    CHECK_EQ_U(B.last_state_seq, (uint16_t)(seq + 1u));
+    /* every other frame refused by the queue: the slot still moves, seq does not */
+    B.refuse_every_other = true;
+    int before = B.states;
+    run_ms(200);
+    CHECK_EQ_I(B.states - before, 10);
+    slot = B.last_state.state_slot;
+    seq = B.last_state_seq;
+    run_ms(20);
+    CHECK_EQ_U(B.last_state.state_slot, (uint16_t)(slot + 2u));
+    CHECK_EQ_U(B.last_state_seq, (uint16_t)(seq + 1u));
+    B.refuse_every_other = false;
+    run_ms(10);
+    /* a 35.5 ms stall: one report for the slot the tick lands in, the next on the next grid boundary */
+    slot = B.last_state.state_slot;
+    t = B.last_state.mcu_time_us;
+    before = B.states;
+    B.now += 35500u;
+    run_ms(1);
+    CHECK_EQ_I(B.states - before, 1);
+    uint64_t t_late = B.last_state.mcu_time_us;
+    CHECK_EQ_U(B.last_state.state_slot, (uint16_t)(t_late / 10000u));
+    CHECK_EQ_U((uint16_t)(B.last_state.state_slot - slot), (uint16_t)((t_late - t) / 10000u));
+    uint16_t late_slot = B.last_state.state_slot;
+    CHECK_EQ_U(t_late - t, 36500u);
+    /* the next boundary is 3.5 ms on, not a whole period after the late report: sent at the tick 0.5 ms past it */
+    run_ms(4);
+    CHECK_EQ_I(B.states - before, 2);
+    CHECK_EQ_U(B.last_state.state_slot, (uint16_t)(late_slot + 1u));
+    CHECK_EQ_U(B.last_state.mcu_time_us - (uint64_t)(late_slot + 1u) * 10000u < 1000u, 1u);
+    /* one report a slot: 100 in a second */
+    before = B.states;
+    run_ms(1000);
+    CHECK_EQ_I(B.states - before, 100);
+    /* the u16 wrap: a long stall to just before slot 65536 */
+    t = B.last_state.mcu_time_us;
+    uint64_t target = 65535u * 10000u + 2000u;
+    B.now += (uint32_t)(target - t);
+    run_ms(1);
+    CHECK_EQ_U(B.last_state.state_slot, 65535u);
+    run_ms(10);
+    CHECK_EQ_U(B.last_state.state_slot, 0u);
+    CHECK_EQ_U(B.host_rx.errors, 0);
+}
+
 static void rx_errors_reported(void)
 {
     start();
@@ -584,6 +642,7 @@ int main(void)
     refused_spi_start_is_retried_once();
     closed_loop_speed();
     state_rate_and_whole_frame_drops();
+    state_slot_on_the_absolute_grid();
     rx_errors_reported();
     overruns_and_watchdog();
     bench_pairs_go_out_together();

@@ -20,19 +20,21 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
 from forklift_core.localization.wheel_odometry import advance_arc
 from forklift_core.mcu_link.messages import wheel_count_delta
+from forklift_core.plant.real_lift import LiftConfig, lift_from_mapping
 
 SCHEMA = "real_vehicle/1"
 CURVATURE_EDGE_TOL = 1e-9  # numerical noise at the reachable edge is normalised onto it, nothing more
 FLOAT32_EDGE_ULPS = 2  # float32 steps at each end -- an edge angle sent or read as an mcu-link f32
 _TOP = {"schema", "chassis_model", "wheel_counts", "wheel_radius", "steering_map", "wheel_rate_limit",
         "steering_control", "teleop_speed_limit", "encoder_jump_limit"}
+_OPTIONAL = {"chassis_model", "lift"}  # lift: absent or null is the provisional section (lift multi-turn plan 2.7)
 FOLD_MARGIN_COUNTS = 16000  # the firmware's fold check takes 16383 (drive_config_valid); the gap is set under it
 ENC_GAP_MAX_US_CEIL = 20000  # the read-gap limit before the measured bound (plan 3.3), never raised by the derivation
 _STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad")
@@ -139,6 +141,7 @@ class RealVehicleConfig:
     steering_control: dict  # host-side q limits (4a' D1): not in the calibration id (the firmware does not read them)
     teleop_speed_limit_mps: float = 0.0  # teleop cap without SLAM, judged on encoder speed (truth audit 3a)
     enc_jump_rad_s: float = 0.0  # the firmware's wheel-encoder bound: jump, physical maximum (2026-12-02 bench)
+    lift: LiftConfig = field(default_factory=lambda: lift_from_mapping(None))  # in the calibration id (plan 2.7)
 
     @property
     def enc_gap_max_us(self) -> int:
@@ -158,6 +161,7 @@ class RealVehicleConfig:
             "enc_jump_rad_s": self.enc_jump_rad_s,
             "steering": {"kind": self.steering.kind, "angles_rad": list(self.steering.angles_rad),
                          "curvatures_inv_m": list(self.steering.curvatures_inv_m)},
+            "lift": self.lift.section,
         }
 
 
@@ -179,8 +183,9 @@ def _counts(entry, side: str) -> float:
 
 def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
     """From vehicle.yaml's content and the chassis model's parameters (its ``dimensions``/``assumptions``)."""
-    if not isinstance(data, dict) or not set(data) <= _TOP or not (_TOP - {"chassis_model"}) <= set(data):
-        raise ValueError(f"vehicle config must hold exactly {sorted(_TOP)} (chassis_model optional here)")
+    if not isinstance(data, dict) or not set(data) <= _TOP | _OPTIONAL or not (_TOP - _OPTIONAL) <= set(data):
+        raise ValueError(f"vehicle config must hold exactly {sorted(_TOP)} (chassis_model optional here) and "
+                         "optionally lift")
     if data["schema"] != SCHEMA:
         raise ValueError(f"vehicle config schema must be {SCHEMA!r}")
     dims, assum = chassis["dimensions"], chassis["assumptions"]
@@ -243,12 +248,13 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
         raise ValueError("encoder_jump_limit: an unmeasured side must take the measured side's motor-shaft rate")
     if min(sides) <= rate:
         raise ValueError("encoder_jump_limit must be above wheel_rate_limit.rad_s (a commanded speed is no jump)")
+    lift = lift_from_mapping(data.get("lift"))
     partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop,
-                                jump)
+                                jump, lift)
     if partial.enc_gap_max_us < 2000:
         raise ValueError("encoder_jump_limit.rad_s: the read-gap limit it gives is under 2 ms")
     return RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov,
-                             _calibration_id(partial.resolved_values()), control, teleop, jump)
+                             _calibration_id(partial.resolved_values()), control, teleop, jump, lift)
 
 
 def chassis_path_from(path: str | Path, data) -> Path:
