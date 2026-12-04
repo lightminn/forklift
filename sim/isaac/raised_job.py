@@ -1022,3 +1022,51 @@ def perception_evidence(state: dict, attempts: list, final_centre_xy, support_re
     ev = state.setdefault("support_evidence", {"near": []})
     ev["entry"] = {"verdict": verdict, **detail}
     return verdict, detail
+
+
+# Test-only failure injections (--raised-inject; A2b-2 Codex r2 P2-3, the lead's approval 2026-12-04). Each changes a
+# value outside the recorded port it follows -- the overlap hits, a capture's tilt window, the pallet height the lift
+# verdict reads -- or ends the run at the first transport tick, so a replay with the record's arguments takes the same
+# branch. Off (None), every function returns its input unchanged.
+RAISED_INJECTS = ("pick_obstacle", "drop_obstacle", "far_tilt", "near_tilt", "loaded_core", "loaded_runner")
+INJECT_OBSTACLE_PATH = "/World/RaisedInject/Obstacle"
+INJECT_OBSTACLE_HEIGHT_M = 0.2
+
+
+def inject_refusal(inject: str | None, *, raised: bool, perception: bool) -> str | None:
+    """Why the run cannot take this injection (None: it can): every kind needs a raised job, the tilt kinds a
+    perception run (their windows are the captures')."""
+    if inject is None:
+        return None
+    if not raised:
+        return f"--raised-inject {inject} needs a raised job (a scene support under the pick or the drop)"
+    if inject in ("far_tilt", "near_tilt") and not perception:
+        return f"--raised-inject {inject} needs --use-perception (the tilt window is a capture's)"
+    return None
+
+
+def inject_hits(hits: list, inject: str | None, which: str, surface_m: float) -> list:
+    """The overlap hits with one static obstacle standing on the surface added when the injection is this check's
+    (``pick_obstacle`` / ``drop_obstacle``); the port's own list is left as it was."""
+    if inject != f"{which}_obstacle":
+        return hits
+    return [*hits, {"path": INJECT_OBSTACLE_PATH, "rigid_body": "", "static": True,
+                    "top_z_m": float(surface_m) + INJECT_OBSTACLE_HEIGHT_M, "rest_offset_m": 0.0, "injected": inject}]
+
+
+def inject_tilt(window: dict, inject: str | None, kind: str, fired: list) -> dict:
+    """The first ``kind`` capture's window (far / near) marked exceeded when the injection is that kind's tilt; the
+    measured values are kept. ``fired`` (the run's record) takes the injection's name once."""
+    name = f"{kind}_tilt"
+    if inject != name or name in fired:
+        return window
+    fired.append(name)
+    return {**window, "exceeded": True, "injected": name}
+
+
+def inject_pallet_z(z: float, inject: str | None, phase: str, pick_m: float) -> float:
+    """``loaded_core``: during the lift the pallet reads at the pick surface, so the lift verdict fails as not lifted
+    with the load on the forks (the core's own end, recovery_required:pallet_not_lifted)."""
+    if inject == "loaded_core" and phase == "lift":
+        return float(pick_m)
+    return z

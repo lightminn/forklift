@@ -266,3 +266,43 @@ def test_the_frozen_plan_is_its_own_block_not_an_argument(tmp_path):
     recorded = run_transport.recorded_arguments(args)
     assert "lift_plan" not in recorded and "lift_plan_record" not in recorded
     json.dumps(args.lift_plan_record)
+    assert "raised_inject" not in recorded  # the test-only injection only when given (A2b-2)
+
+
+# ---- A2b-2 the test-only raised-job injection (lead approval 2026-12-04) ----
+RECORD2 = ("--record-boundary", "--record-boundary-format", "2")
+
+
+def test_the_raised_injection_needs_a_format_2_record_a_raised_job_and_for_tilt_perception(tmp_path):
+    scene = str(_surface_scene(tmp_path, "conveyor_raised"))
+    raised = (*_raised_base(tmp_path / "run", tmp_path), "--layout", "scene", "--scene-file", scene)
+    p = _check(*raised, "--raised-inject", "loaded_runner")
+    assert p.returncode == 2 and "--raised-inject needs --record-boundary --record-boundary-format 2" in p.stderr, p.stderr
+    p = _check(*raised, "--raised-inject", "loaded_runner", "--record-boundary")
+    assert p.returncode == 2 and "format 2" in p.stderr, p.stderr
+    p = _check(*_truth_base(tmp_path / "run"), *RECORD2, "--raised-inject", "pick_obstacle")
+    assert p.returncode == 2 and "needs a raised job" in p.stderr, p.stderr
+    p = _check(*raised, *RECORD2, "--raised-inject", "far_tilt")
+    assert p.returncode == 2 and "needs --use-perception" in p.stderr, p.stderr
+    p = _check(*raised, *RECORD2, "--raised-inject", "nope")
+    assert p.returncode == 2 and "invalid choice" in p.stderr
+    for kind in ("pick_obstacle", "drop_obstacle", "loaded_core", "loaded_runner"):
+        p = _check(*raised, *RECORD2, "--raised-inject", kind)
+        assert p.returncode == 0, (kind, p.stderr)
+
+
+def test_the_raised_injection_is_recorded_when_given_and_run_specific_in_the_near_contract(tmp_path):
+    import near_tracking
+    import run_transport
+
+    argv = sys.argv
+    sys.argv = ["run_transport.py", *_raised_base(tmp_path / "run", tmp_path), "--layout", "scene",
+                "--scene-file", str(_surface_scene(tmp_path, "conveyor_raised")), *RECORD2,
+                "--raised-inject", "loaded_core"]
+    try:
+        args = run_transport.arguments()
+    finally:
+        sys.argv = argv
+    run_transport.validate_before_isaac(args)
+    assert run_transport.recorded_arguments(args)["raised_inject"] == "loaded_core"
+    assert "raised_inject" in near_tracking.RUN_SPECIFIC_ARGUMENTS

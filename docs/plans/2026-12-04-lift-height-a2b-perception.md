@@ -413,3 +413,25 @@ agy(Gemini 4 Neon High)가 한도 소진(429)으로 실패해 `agents/agy.md` �
 | P2-2 `diagnose_detection` 이 깊이 로드 뒤 시도별로 거부 | 실행 단위 `lift_surfaces` 로 깊이 로드 전에 거부, CLI 는 다음 입력 계속; 집기 0·캡처 실패 기록까지 시험 |
 | P2-3 형식 2 실패 재생 통합시험 없음 | 러너와 같은 순서(물리 스텝이 창을 채움 → `tilt_window` 포트 → 포트 밖 계수 → `fork_load_state` → `support_overlap` → 거부)를 기록·재생해 정상·기울기 초과·놓기 막힘에서 상태와 종료 사유가 같음(`tests/unit/test_replay_raised_ports.py`), 러너 배선 문자열 확인. 실제 러너 전체의 형식 2 재생은 A2b 스냅숏의 Isaac 기록으로 |
 | P3 `run_max_rad` 가 정착 표본을 뺌 | 정착 행의 최대로 시작 |
+
+**2 차**(5a8a4b20·271e138d): 새 P2 — 전단이 든 평면은 축 방향이 법선이 아님 → e7b39c05(선형부의 역으로 법선을 옮김, 전단 0.2 는 None). P2-3(실제 러너 실패 경로의 형식 2 재생)은 미해결로 남아 아래 주입 인자로 닫는다.
+
+### A2b-2 실패 주입 (`--raised-inject`, 총괄 승인 2026-12-04)
+
+러너의 실패 분기를 Isaac 형식 2 기록으로 보이고 재생하려고 시험 전용 인자 `--raised-inject` 를 둔다(CPU 로 `drive()` 를 돌리는 틀보다 작다). 총괄 조건 넷과 구현:
+
+1. **기본 off·시험 전용**: 운영 런처(`riib_scene.sbatch`·`isaac_live.sbatch`·`slam_survey.sbatch`)는 EXTRA_ARGS 의 `--raised-inject`(고유 접두어 포함)를 거부한다. 들어가는 길은 `deploy/riibotics/raised_inject.sbatch` 하나 — 종류를 확인하고 형식 2 경계 기록과 VIDEO=off 를 붙여 riib 런처에 전용 변수(`RIIB_RAISED_INJECT`, 래퍼 이름과 함께가 아니면 riib 가 거부)로 넘긴다. 근접 계약은 `near_inject` 처럼 `RUN_SPECIFIC_ARGUMENTS` 에 등록했다.
+2. **이름이 남음**: `riib_defaults.txt` 의 `RAISED_INJECT=…`, `result.json` 의 `raised_inject`(이름·실제로 걸린 것 `fired`)·`arguments.raised_inject`(주었을 때만)·`raised_end.inject`, 기울기 주입이 걸린 캡처 기록의 `injected`.
+3. **off 바이트 동일**: 주입이 꺼지면 바뀐 값이 없다(훅은 그대로 `lambda: ppos[2]`, 캡처 기록·인자 기록에 키 없음). 재생 게이트 runs29 와 바닥 기록 재생으로 확인한다.
+4. **Isaac**: 측정 잡이 없을 때 순차, 결정 모드라 큐가 빌 때까지 기다리지 않음, 기동 실패는 `--retries 2`, 예약은 실측만큼.
+
+러너는 주입이 켜져야 하는 조건을 Isaac 전에 거부한다: 형식 2 경계 기록이 없으면(파서), 높은 작업이 아니면, 기울기 종류인데 `--use-perception` 이 아니면(계획 동결 뒤). 각 주입은 기록 포트 **밖**에서 값을 바꾸거나 러너가 스스로 끝내므로 재생이 기록의 인자로 같은 분기를 탄다.
+
+| 종류 | 바꾸는 곳 | 기대 종료 |
+|---|---|---|
+| `pick_obstacle` | 집기 겹침 질의의 적중에 정적 장애물(`/World/RaisedInject/Obstacle`, 면 + 0.2 m) 추가 | `surface_unsupported:footprint_obstructed` |
+| `drop_obstacle` | 놓기 겹침 질의에 같은 장애물 | `surface:drop_obstructed` |
+| `far_tilt` | 첫 원거리 캡처의 기울기 창을 초과로(측정값은 그대로) | `surface:support_unverified` |
+| `near_tilt` | 첫 근접 캡처의 창을 초과로 | `surface:support_unverified` |
+| `loaded_core` | 들기 단계에서만 팔레트 높이를 집기 면으로 읽음 | 코어의 `recovery_required:pallet_not_lifted`(적재 상태 유지 명령) |
+| `loaded_runner` | 첫 운반 틱에 러너가 끝냄 | 러너 종료 경계 `recovery_required:raised_inject:loaded_runner`(적재 유지 명령) |

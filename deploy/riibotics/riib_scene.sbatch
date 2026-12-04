@@ -149,6 +149,9 @@
 # sets SESSION_ID (this run's bridge container name) and BRIDGE_CPU (its cpuset); sizes riib = 3 runs per GPU (a run
 # with its video holds 4.15-4.47 GB). The runner goes in the background so that a TERM reaches the trap at once.
 # DRY_RUN=1 prints the runner's arguments, one per line, and starts nothing.
+# The raised-job failure injection (run_transport.py --raised-inject, A2b-2, lead approval 2026-12-04) is test only:
+# EXTRA_ARGS refuses it; deploy/riibotics/raised_inject.sbatch alone passes it in (RIIB_RAISED_INJECT), and
+# riib_defaults.txt then records RAISED_INJECT.
 #
 # Usage (paths of this machine come from the caller, nothing host-specific is kept here):
 #   SNAP=<code checkout> SCENE_DIR=<scene files> SCENE=<name> BASE_SCENE=<scene.usda> FORKLIFT_URDF=<urdf> \
@@ -397,6 +400,8 @@ for w in ${EXTRA[@]+"${EXTRA[@]}"}; do
       echo "GYRO=off|measured with GYRO_MODEL sets the gyro heading, not EXTRA_ARGS's $opt"; exit 2 ;;
     --obstacle-layer)
       [ "$GYRO" = measured ] && { echo "GYRO_LAYER sets a gyro run's obstacle layer, not EXTRA_ARGS"; exit 2; } ;;
+    --raised-inject)  # A2b-2: test only, never in this launcher's runs (lead approval 2026-12-04)
+      echo "EXTRA_ARGS $opt: test only -- deploy/riibotics/raised_inject.sbatch, never in this launcher's runs"; exit 2 ;;
     --bottom-deck-check)
       echo "BOTTOM_DECK=auto|structure|on|off sets the bottom-deck check, not EXTRA_ARGS (riib_defaults.txt records it)"; exit 2 ;;
     --pocket-check) EXTRA_POCKET=1 ;;
@@ -412,6 +417,10 @@ for w in ${EXTRA[@]+"${EXTRA[@]}"}; do
     [ "$EXIT_EXEMPT" = off ] || { echo "--near-tracking needs EXIT_EXEMPT=off (the runner refuses the exemption with it)"; exit 2; };; esac
 done
 set +f
+# A2b-2: the injection only from its test wrapper, which sets both variables
+if [ -n "${RIIB_RAISED_INJECT:-}" ] && [ "${RIIB_RAISED_INJECT_FROM:-}" != raised_inject.sbatch ]; then
+  echo "RIIB_RAISED_INJECT is set by deploy/riibotics/raised_inject.sbatch only (test only)"; exit 2
+fi
 # the bottom-deck check (docs/plans/2026-11-18-bottom-deck-structure-default.md 3-2): what blocks it here, then the value
 BD_BLOCK=""
 if [ "$MODE" != slam ]; then BD_BLOCK=mode_truth
@@ -520,6 +529,9 @@ printf 'SHORT_CUSP_ARC=%s SHORT_CUSP_ARC_FROM=%s\n' "$SHORT_CUSP_ARC" "$SHORT_CU
 printf 'TYRE_CONTACT=%s TYRE_CONTACT_FROM=%s\n' "$TYRE_CONTACT" "$TYRE_CONTACT_FROM" >> "$OUT/riib_defaults.txt"
 printf 'GOAL_CREEP_BAND=%s GOAL_CREEP_BAND_FROM=%s\n' "$GOAL_CREEP_BAND" "$GOAL_CREEP_BAND_FROM" >> "$OUT/riib_defaults.txt"
 printf 'SIDE=%s\n' "$SIDE" >> "$OUT/riib_defaults.txt"
+# A2b-2: a test-only injection's name, so the run never reads as a normal one (only when set: every other run as before)
+[ -n "${RIIB_RAISED_INJECT:-}" ] && printf 'RAISED_INJECT=%s RAISED_INJECT_FROM=%s\n' "$RIIB_RAISED_INJECT" \
+  "$RIIB_RAISED_INJECT_FROM" >> "$OUT/riib_defaults.txt"
 # gyro plan v5 A5: the gyro arm's model, layer and age table, by hash (only with GYRO=measured: an off record as before)
 if [ "$GYRO" = measured ]; then  # the model by the runner's own hash (GyroModel.load), the layer and age table by bytes
   GYRO_REC=$("$VENV_PY" -c 'import shlex, sys
@@ -557,6 +569,8 @@ COMMON=(--base-scene "$BASE_SCENE"
   --exit-prefix-exempt "$EXIT_EXEMPT" --return-start-backoff "$RETURN_START")
 # C2: the launcher's value only when EXTRA_ARGS names none, so the runner's arguments read one --near-end-stand
 [ "$NEAR_END_STAND_FROM" = launcher ] && COMMON+=(--near-end-stand "$NEAR_END_STAND")
+# A2b-2: the test wrapper's injection (checked above)
+[ -n "${RIIB_RAISED_INJECT:-}" ] && COMMON+=(--raised-inject "$RIIB_RAISED_INJECT")
 # K1: the launcher's value only when EXTRA_ARGS names none, and nothing when off (the runner has no off value)
 [ "$NEAR_OBSERVE_ARRIVAL_FROM" = launcher ] && [ "$NEAR_OBSERVE_ARRIVAL" != off ] \
   && COMMON+=(--near-observe-arrival "$NEAR_OBSERVE_ARRIVAL")

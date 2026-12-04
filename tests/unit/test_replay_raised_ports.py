@@ -125,7 +125,7 @@ def test_the_runner_wires_the_raised_ports_and_counts_outside_them():
     assert 'raised_recorded_(raised_fork_load_state, "SimTruth", "fork_load_state", boundary)' in source
     assert 'raised_recorded_(raised_tilt_port, "SimTruth", "tilt_window", boundary)' in source
     assert 'overlap_recorded_(support_overlap_hits, "SimTruth", "support_overlap", boundary)' in source
-    read = source[source.index("    def raised_tilt_read():"):]
+    read = source[source.index("    def raised_tilt_read(kind_):"):]
     read = read[:read.index("\n\n")]
     assert "raised_tilt_port()" in read and 'state["raised_tilt_captures"].append' in read
     # the physics step's counts are the step watch's key; the captures are not
