@@ -46,18 +46,35 @@ CHECK = (5, 6, 7)  # the bootstrap scans the localization check reads (L4)
 WARMUP_S = 0.5  # how long a start scan that expects no /pose waits before it is answered skipped
 
 
-def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad: float, angle_increment_rad: float,
-                         range_min_m: float, range_max_m: float) -> float:
-    """The start check's endpoint fraction: ``slam_map.endpoint_fraction`` (endpoints on the survey's occupied cells
-    dilated by one) with the endpoints the map cannot judge left out of the denominator. slam_toolbox 2.8.5's Karto
+EDGE_HIT_SPREAD_M = 0.2  # the hits' smaller principal spread for the edge band to be left out (Codex edge round 2)
+
+
+def karto_edge_band(grid: slam_map.Grid, points) -> np.ndarray:
+    """Which world ``points`` lie in the bucket slam_toolbox 2.8.5's Karto drops at the grid's +x / +y edges. Karto
     sizes its grid as round(extent / resolution) cells from the nearest hit and puts a hit into cell
     round((x - min) / resolution), so the hits whose grid x lies in [w - 0.5, w + 0.5) cells (the same in y) -- the
     survey's farthest walls -- are in neither the bundle's grid nor /map (upstream Jazzy adds a cell; the image does
-    not; plan 2026-12-03-real-survey-map 5, lead decision (a) 2026-12-04). An endpoint in that band, on the inner side
-    of the other axis's far edge and not past its -x / -y edge, is unjudged unless it is on a wall anyway; the band is
-    no evidence of a match, so it never takes more than half of the scan out of the denominator (Codex edge round 1).
-    An endpoint further out (an open door, an object outside the map) or past the -x / -y edges, which Karto keeps,
-    is a miss. The shared score (sim L4) is unchanged."""
+    not; plan 2026-12-03-real-survey-map 5, lead decision (a) 2026-12-04). The band stays on the inner side of the
+    other axis's far edge and short of its -x / -y edge, which Karto keeps."""
+    points = np.asarray(points, float).reshape(-1, 2)
+    dx, dy = points[:, 0] - grid.origin[0], points[:, 1] - grid.origin[1]
+    c, s = math.cos(grid.origin[2]), math.sin(grid.origin[2])
+    gx = (c * dx + s * dy) / grid.resolution_m  # grid-local, in cells (as Grid.cells_of)
+    gy = (-s * dx + c * dy) / grid.resolution_m
+    h, w = grid.data.shape
+    return (((gx >= w - 0.5) & (gx < w + 0.5) & (gy >= 0) & (gy < h + 0.5))
+            | ((gy >= h - 0.5) & (gy < h + 0.5) & (gx >= 0) & (gx < w + 0.5)))
+
+
+def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad: float, angle_increment_rad: float,
+                         range_min_m: float, range_max_m: float) -> float:
+    """The start check's endpoint fraction: ``slam_map.endpoint_fraction`` (endpoints on the survey's occupied cells
+    dilated by one) with the endpoints in ``karto_edge_band`` left out of the denominator unless they are on a wall
+    anyway. The band is no evidence of a match (Codex edge rounds 1-2): it never takes more than half of the scan out of
+    the denominator, and it is left out only when the hits lie off one line (their smaller principal standard deviation
+    at least ``EDGE_HIT_SPREAD_M``) -- one wall cannot tell a slide along it; otherwise the score is the shared one. An
+    endpoint further out (an open door, an object outside the map) or past the -x / -y edges is a miss. The shared
+    score (sim L4) is unchanged."""
     r = np.asarray(ranges, float)
     angles = laser_pose[2] + angle_min_rad + angle_increment_rad * np.arange(len(r))
     measured = np.isfinite(r) & (r >= range_min_m) & (r <= range_max_m)
@@ -67,14 +84,11 @@ def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad:
                               laser_pose[1] + r[measured] * np.sin(angles[measured])))
     rows, cols, inside = grid.cells_of(points)
     on_wall = inside & slam_map.dilated(grid.occupied(), 1)[rows, cols]
-    dx, dy = points[:, 0] - grid.origin[0], points[:, 1] - grid.origin[1]
-    c, s = math.cos(grid.origin[2]), math.sin(grid.origin[2])
-    gx = (c * dx + s * dy) / grid.resolution_m  # grid-local, in cells (as Grid.cells_of)
-    gy = (-s * dx + c * dy) / grid.resolution_m
-    h, w = grid.data.shape
-    band = (((gx >= w - 0.5) & (gx < w + 0.5) & (gy >= 0) & (gy < h + 0.5))
-            | ((gy >= h - 0.5) & (gy < h + 0.5) & (gx >= 0) & (gx < w + 0.5)))
-    judged = on_wall | ~band
+    shared = float(on_wall.sum()) / len(points)
+    hits = points[on_wall]
+    if len(hits) < 3 or math.sqrt(max(float(np.linalg.eigvalsh(np.cov(hits.T))[0]), 0.0)) < EDGE_HIT_SPREAD_M:
+        return shared
+    judged = on_wall | ~karto_edge_band(grid, points)
     return float(on_wall.sum()) / max(float(judged.sum()), len(points) / 2)
 
 
@@ -293,4 +307,4 @@ class BridgeCore:
         self._state(cur["id"], "ready")
 
 
-__all__ = ["BridgeCore", "CHECK", "EXPECT", "STARTUP_SCANS", "WARMUP_S", "start_check_fraction"]
+__all__ = ["BridgeCore", "CHECK", "EXPECT", "STARTUP_SCANS", "EDGE_HIT_SPREAD_M", "WARMUP_S", "karto_edge_band", "start_check_fraction"]

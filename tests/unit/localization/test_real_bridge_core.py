@@ -14,6 +14,7 @@ from forklift_core.localization import slam_real_link as rl
 from forklift_core.localization.real_bridge_core import (
     WARMUP_S,
     BridgeCore,
+    karto_edge_band,
     start_check_fraction,
 )
 
@@ -222,27 +223,32 @@ def test_endpoints_in_the_band_are_no_evidence_of_a_match():
     r = 1.01 / np.cos(a0 + inc * np.arange(360))
     r[0] = 0.92 / math.cos(a0)
     frac = start_check_fraction(grid, pose, r, a0, inc, 0.1, 8.0)
-    assert frac == pytest.approx(1 / 180)  # one hit over half the scan
+    assert frac <= 1 / 180  # one hit: at most one over half the scan
+
+
+def test_the_band_needs_hits_off_one_line():
+    """Codex edge round 2 P1: with the -y wall 3 m out of the map, the hits are the -x wall alone (about 40 % of the
+    scan) and the band took the score past 0.80 -- one wall cannot tell a slide along it. The band is left out only
+    when the hits lie off one line (their smaller principal spread >= EDGE_HIT_SPREAD_M); otherwise the score is the
+    shared one."""
+    io, core = edge_start(0.02, 5.01, -3.0, 5.01)
+    assert io.states()[-1] == (1, "not_localized") and not core.closed
+    grid = karto_room()
+    ranges = rect_scan_of(A, 0.02, 5.01, -3.0, 5.01)(5, 0).ranges_m
+    shared = slam_map.endpoint_fraction(grid, A, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0)
+    assert start_check_fraction(grid, A, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0) == pytest.approx(shared)
 
 
 def test_the_band_stops_at_the_other_axis_minus_edges():
-    """Codex edge round 1 P2: grid-local (5.01, -0.03) and (-0.03, 5.01) are past a -x / -y edge, which Karto keeps --
-    unjudged misses, not band; (5.01, 2.5) is band."""
-    grid = karto_room()
-    pose = (2.5, 2.5, 0.0)
-
-    def frac(*points):
-        ang = [math.atan2(y - pose[1], x - pose[0]) for x, y in points]
-        rng = [math.hypot(x - pose[0], y - pose[1]) for x, y in points]
-        order = np.argsort(ang)
-        ang, rng = np.asarray(ang)[order], np.asarray(rng)[order]
-        assert len(points) == 2
-        return start_check_fraction(grid, pose, rng, ang[0], ang[1] - ang[0], 0.1, 8.0)
-
-    on_wall = (0.02, 1.0)  # column 0, occupied
-    assert frac(on_wall, (5.01, 2.5)) == pytest.approx(1.0)  # the band point is left out: 1 / max(1, 1)
-    assert frac(on_wall, (5.01, -0.03)) == pytest.approx(0.5)  # a miss, judged
-    assert frac(on_wall, (-0.03, 5.01)) == pytest.approx(0.5)
+    """Codex edge round 1 P2: Karto's dropped bucket is grid x in [w - 0.5, w + 0.5) cells; grid-local (5.01, -0.03)
+    and (-0.03, 5.01) are past a -x / -y edge, which Karto keeps -- not band. Also with a yawed origin."""
+    for yaw in (0.0, 0.5):
+        grid = slam_map.Grid(karto_room().data, (1.0, -2.0, yaw), RES)
+        c, s = math.cos(yaw), math.sin(yaw)
+        local = np.array([(5.01, 2.5), (4.98, 2.5), (2.5, 5.01), (5.04, 2.5), (4.96, 2.5), (5.01, -0.03),
+                          (-0.03, 5.01), (5.01, 5.01), (5.03, 5.03)])
+        world = np.column_stack((1.0 + c * local[:, 0] - s * local[:, 1], -2.0 + s * local[:, 0] + c * local[:, 1]))
+        assert karto_edge_band(grid, world).tolist() == [True, True, True, False, False, False, False, True, False]
 
 
 @pytest.mark.parametrize("walls, far", [((0.02, 5.5, 0.02, 5.5), False),     # an open door / an object outside the map
