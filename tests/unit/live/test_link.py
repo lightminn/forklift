@@ -346,6 +346,29 @@ def test_a_request_the_arbiter_would_refuse_holds_no_motion(msg):
     assert link.motion_held is False
 
 
+def test_a_stale_release_or_an_answered_disarm_holds_no_motion():
+    """Codex impl review round 9 P1-1/P1-2: a lease_release naming an old lease id, and a disarm the arbiter has
+    already answered (a resend of the same request), hold nothing -- the first is refused, the second gets its
+    stored answer without running again."""
+    from forklift_core.safety.arbiter import Lease
+
+    ch, link, order, feedback = order_rig()
+    link.a.lease = Lease("op", "L1", 0.0)
+    first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
+    gen = link.a.control_gen
+    done = {"t": "disarm", "request_id": "d0", "session_epoch": EPOCH, "lease_id": "L1", "control_gen": gen}
+    ch.message("A", "op", dict(done))
+    link.begin(0.01, feedback, first=first)  # answered and stored
+    assert "disarm" in order
+    for k, msg in enumerate(({"t": "lease_release", "request_id": "r1", "session_epoch": EPOCH, "lease_id": "L0"},
+                             dict(done))):
+        link.handle_first(0.02 + 0.01 * k, first)
+        ch.message("A", "op", {"t": "parts_set", "request_id": f"p{k}", "session_epoch": EPOCH})
+        ch.message("A", "op", msg)
+        link.begin(0.02 + 0.01 * k, feedback, first=first)
+        assert link.motion_held is False, msg
+
+
 def test_a_held_back_parts_request_alone_holds_no_motion():
     ch, link, order, feedback = order_rig()
     first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731

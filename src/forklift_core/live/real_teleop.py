@@ -684,6 +684,7 @@ class TeleopBridge:
         self._first_duty_after: dict | None = None  # a latch's transition waiting for the board's first nonzero duty
         self._first_duty_seq: int | None = None  # the first nonzero DRIVE made after that transition
         self._out_kappa = 0.0  # the curvature of the last nonzero DRIVE (the shown permit's cap)
+        self._held_zeros: deque = deque(maxlen=8)  # the seqs of the zeros held cycles queued (kept by later cuts)
 
     # ------------------------------------------------------------------ inputs
     def add_sample(self, sample: Sample) -> None:
@@ -860,11 +861,18 @@ class TeleopBridge:
                 "duty_now": None if not self.degrade else self._duty_now()}
 
     def _cut_pending(self, now_ns: int, why: str) -> None:
-        """The nonzero DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the
-        adapter is writing voided -- abandoned with the poison (Codex impl review rounds 4, 6, 7). A zero DRIVE (a
-        held cycle's stop on its way) and the arming zero go on (round 8 P1-1)."""
-        self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True, nonzero_only=True)
-        self.host.void_inflight_drive(int(now_ns), why)
+        """The DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the adapter is
+        writing voided -- abandoned with the poison (Codex impl review rounds 4, 6, 7); the arming zero goes on. At
+        the latch only the nonzero ones (a zero is under any cap); in a held cycle every DRIVE but the zeros held
+        cycles made (round 8 P1-1: kept across held cycles; round 9 P1-3: a zero-wheel DRIVE may turn the
+        steering)."""
+        if why == "motion_held":
+            keep = tuple(self._held_zeros)
+            self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True, keep_seqs=keep)
+            self.host.void_inflight_drive(int(now_ns), why, keep_seqs=keep)
+        else:
+            self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True, nonzero_only=True)
+            self.host.void_inflight_drive(int(now_ns), why)
 
     def _duty_after_latch(self, st, direction: int) -> bool:
         """The STATE shows a duty the board applied from a DRIVE made after the latch (its last received frame
@@ -1334,7 +1342,10 @@ class TeleopBridge:
                                            requested=requested)
         else:
             self._drop_offer()
-        return self._submit(now_ns, speed, q_cmd, q_meas, follow, rec)
+        applied = self._submit(now_ns, speed, q_cmd, q_meas, follow, rec)
+        if held and rec.get("port") == "queued":
+            self._held_zeros.append(int(self.host.last_queued_seq))  # this held cycle's own zero goes on
+        return applied
 
     def _submit(self, now_ns: int, speed: float, q_cmd: list, q_meas, follow: bool, rec: dict,
                 deadline_ns: int | None = None) -> float:

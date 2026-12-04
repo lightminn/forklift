@@ -282,15 +282,18 @@ class McuLinkHost:
         the adapter and tracked when written: cutting it is not a cancel (4a' design D4)."""
         self._drop(lambda o: o.kind in _MOTION, reason)
 
-    def void_inflight_drive(self, now_ns: int, reason: str) -> bool:
+    def void_inflight_drive(self, now_ns: int, reason: str, *, keep_seqs=None) -> bool:
         """Mark the nonzero DRIVE the adapter is writing as void (the DEGRADE latch, teleop degraded parts Codex impl review
         round 6 P1-2): the adapter abandons it before its next piece and writes the poison, so the board drops what
-        it has of it. True when there was one. A zero DRIVE (a stop already on its way, round 8 P1-1), the arming
-        zero and every other frame in flight are finished as before (4a' design D4)."""
+        it has of it. True when there was one. ``keep_seqs`` None: a zero DRIVE goes on (round 8 P1-1); given: only
+        those seqs go on (round 9 P1-3: a zero-wheel DRIVE can still turn the steering). The arming zero and every
+        other frame in flight are finished as before (4a' design D4)."""
         o = self._inflight
-        if o is None or o.kind != "DRIVE" or not o.nonzero or o.echo is not None \
+        if o is None or o.kind != "DRIVE" or o.echo is not None \
                 or (self.arming_zero_seq is not None and o.seq == self.arming_zero_seq):
             return False  # the zero an ARM waits on is finished (round 7 P1-3)
+        if (not o.nonzero) if keep_seqs is None else (o.seq in tuple(keep_seqs)):
+            return False  # kept: a zero (keep_seqs None), or one of the given seqs (round 9 P1-3)
         self._void = o
         self._log("voided", now_ns, o.data, {"kind": o.kind, "seq": o.seq, "why": reason})
         return True
@@ -298,13 +301,14 @@ class McuLinkHost:
     def voided(self, out: Outgoing) -> bool:
         return out is not None and out is self._void
 
-    def drop_frames(self, kinds, reason: str, *, keep_arming_zero: bool = False, nonzero_only: bool = False) -> None:
+    def drop_frames(self, kinds, reason: str, *, keep_arming_zero: bool = False, nonzero_only: bool = False,
+                    keep_seqs=None) -> None:
         """Drop the queued frames of these kinds (the bench console's cancelled run, plan 2026-11-27 3.1: its
         BENCH_SET, BENCH_ARM or motion frames handed back unsent never go out later). ``keep_arming_zero``: the zero
         this host made for an ARM already answered stays (it closes the arming exchange). The arming exchange is left as
         it is: ``cancel_arm`` ends that."""
-        kinds = tuple(kinds)
-        self._drop(lambda o: o.kind in kinds and not (nonzero_only and not o.nonzero) and not (
+        kinds, keep = tuple(kinds), tuple(keep_seqs or ())
+        self._drop(lambda o: o.kind in kinds and not (nonzero_only and not o.nonzero) and o.seq not in keep and not (
             keep_arming_zero and o.kind in _MOTION and (
                 o.echo is not None or (self.arming_zero_seq is not None and o.seq == self.arming_zero_seq))), reason)
 

@@ -521,10 +521,24 @@ class Arbiter:
         return reply
 
     def request_problem(self, client_id: str, msg: dict) -> str | None:
-        """The generation checks ``_run`` gives a request (epoch, lease, control generation; a closing session),
-        without running it: the S6 link asks it before a held request holds the motion (teleop degraded parts, Codex
+        """The checks a request meets before it runs -- answered before or stale (the ledger), a lease release's lease,
+        the generation checks ``_run`` gives it (epoch, lease, control generation; a closing session) -- without
+        running it: the S6 link asks it before a held request holds the motion (teleop degraded parts, Codex
         impl review round 8 P1-3). None: they pass."""
         kind = msg.get("t")
+        # answered before (a resend gets its stored answer, never runs again) or stale (round 9 P1-2)
+        if self.config.request_tokens or "request_token" in msg:
+            token, seq = msg.get("request_token"), msg.get("request_seq")
+            if not (isinstance(token, int) and isinstance(seq, int)):
+                return "invalid"
+            verdict, _ = self.ledger.admit(token, client_id, self.conns.get(client_id), seq)
+            if verdict != "run":
+                return verdict
+        elif self.requests.get(client_id, msg.get("request_id")) is not None:
+            return "stored"
+        if kind == "lease_release" and (self.lease is None or self.lease.client_id != client_id
+                                        or msg.get("lease_id") != self.lease.lease_id):
+            return "no_lease"  # its handler's own check (round 9 P1-1)
         problem = self._generation_problem(
             client_id, msg, lease=kind in self._leased(),
             control=not (kind == "disarm" and self.config.disarm_ignores_control_gen))

@@ -707,3 +707,23 @@ def test_a_zero_drive_is_neither_voided_nor_dropped_by_a_nonzero_cut():
         r.host.frame_written(g, r.now)
         left.append(g.nonzero)
     assert left == [False]
+
+
+def test_a_cut_that_keeps_only_given_seqs():
+    """Codex impl review round 9 P1-3: a held cycle keeps only the zeros held cycles made (their seqs) -- a DRIVE
+    with zero wheels that moves the steering is cut, queued or in flight."""
+    r = Rig()
+    r.ready()
+    steer = RearDrive(0.0, 0.0, 0.0, 0.0, 0.2, False)
+    zero = RearDrive(0.0, 0.0, 0.0, 0.0, 0.0, False)
+    assert r.host.drive(steer, 0.0, True, r.now + 100 * MS, r.now) is None
+    f = r.host.next_frame(r.now)
+    assert not f.nonzero
+    assert r.host.void_inflight_drive(r.now, "motion_held", keep_seqs=()) is True
+    r.host.frame_abandoned(f, 5, r.now)
+    assert r.host.drive(steer, 0.0, True, r.now + 100 * MS, r.now) is None
+    assert r.host.drive(zero, 0.0, True, r.now + 100 * MS, r.now) is None
+    kept = r.host.last_queued_seq
+    r.host.drop_frames(("DRIVE",), "motion_held", keep_arming_zero=True, keep_seqs=(kept,))
+    g = r.host.next_frame(r.now)
+    assert g.seq == kept and r.host.void_inflight_drive(r.now, "motion_held", keep_seqs=(kept,)) is False

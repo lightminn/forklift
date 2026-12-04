@@ -790,7 +790,7 @@ def test_a_held_cycle_cuts_the_drives_still_pending():
     r.cycle(teleop=FWD, transmit=False)  # a forward DRIVE stays queued
     voids = []
     void = r.host.void_inflight_drive
-    r.host.void_inflight_drive = lambda now_ns, why: voids.append(why) or void(now_ns, why)
+    r.host.void_inflight_drive = lambda now_ns, why, **kw: voids.append(why) or void(now_ns, why, **kw)
 
     def three(rr):
         rr.say("targets_request")
@@ -812,7 +812,7 @@ def test_a_held_cycle_cuts_even_when_the_output_returns_early():
     armed(r)
     r.run(30, teleop=FWD)
     cuts = []
-    r.host.void_inflight_drive = lambda now_ns, why: cuts.append(why) or False
+    r.host.void_inflight_drive = lambda now_ns, why, **kw: cuts.append(why) or False
     r.bridge._output = lambda *a, **k: 0.0  # noqa: SLF001 -- the early return of a non-READY phase
 
     def three(rr):
@@ -821,3 +821,30 @@ def test_a_held_cycle_cuts_even_when_the_output_returns_early():
         rr.say("disarm")
     rec = r.cycle(teleop=FWD, before=three)
     assert rec.get("motion_held") is True and cuts == ["motion_held"]
+
+
+def test_a_held_cycle_cuts_a_steering_only_drive_and_keeps_its_own_zero():
+    """Codex impl review round 9 P1-3: a DRIVE with the wheels at zero that turns the steering, still queued when a
+    disarm waits behind a parts request, is cut; the held cycle's own zero is kept by the next held cycle's cut."""
+    r = drig(arbiter_kw_extra={"parts_requests": True})
+    tok = tokened(r)
+    armed(r)
+    r.run(10)
+    r.cycle(teleop={"speed_ratio": 0.0, "curvature_ratio": 1.0, "extra": {"drive_input_released": False}},
+            transmit=False)
+    old = r.host.last_queued_seq
+
+    def five(rr):  # ordinary and parts requests in turn ahead of the disarm: two held cycles
+        rr.say("targets_request")
+        rr.say("parts_set", part="mt_left", off=True, request_token=tok, request_seq=1)
+        rr.say("targets_request")
+        rr.say("parts_set", part="mt_left", off=False, request_token=tok, request_seq=2)
+        rr.say("disarm")
+    r.cycle(before=five, transmit=False)
+    assert r.recs[-1].get("motion_held") is True
+    seqs = [o.seq for o in r.host._outbox]  # noqa: SLF001
+    assert old not in seqs and len(seqs) == 1, seqs  # the steering DRIVE cut, the held zero queued
+    zero = seqs[0]
+    r.cycle(transmit=False)
+    assert r.recs[-1].get("motion_held") is True
+    assert zero in [o.seq for o in r.host._outbox]  # noqa: SLF001 -- the first held zero still goes out
