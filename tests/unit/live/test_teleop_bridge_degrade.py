@@ -528,6 +528,21 @@ def test_a_stop_above_the_cap_shows_no_duty_while_latched():
     assert top_wheel(r, n + 5) == 0.0
 
 
+def test_an_operator_stop_while_latched_shows_no_duty():
+    """Codex impl review round 27 P2-2: STOP while the halved cap is latched -- the latch stays for the next arming but
+    the view says the output is held at 0 (stopped), not that the keys drive."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.30))
+    r.run(20, teleop=held(False))
+    floor.reason = "scan_stale"
+    r.run(20, teleop=held(False))
+    assert r.bridge.permit_view()["latched"] and r.bridge.permit_view()["stopped"] is None
+    r.say("stop")
+    r.run(10, teleop=held(False))
+    v = r.bridge.permit_view()
+    assert not r.arbiter.armed and v["stopped"] == "stop" and v["duty_now"] == 0.0, v
+
+
 def test_the_duty_now_says_whether_it_is_taken_at_a_turn():
     """Codex impl review round 25 P2-1: unlatched, after a turn the 'now' duty is the outer wheel's -- the view says
     it is a turn's so the console does not call it the straight-ahead cap; before any turn it is straight."""
@@ -995,6 +1010,24 @@ def test_an_overspeed_stop_voids_the_drive_in_flight():
     rec = r.cycle(teleop=FWD, transmit=False)
     assert rec.get("stop") == "overspeed", rec.get("stop")
     assert r.host.voided(f), rec
+
+
+@pytest.mark.parametrize("why", ["synthetic_scan", "state_delay_over_budget"])
+def test_a_stop_above_the_cap_cuts_the_nonzero_drives_pending(why):
+    """Codex impl review round 27 P1-1: a stop above the cap zeroes this cycle's output -- the nonzero DRIVEs made
+    before it (one being written, one queued) never reach the board ahead of the zero."""
+    floor = Floor("ok", 1.0)
+    r = armed(drig(floor=floor))
+    r.run(30, teleop=FWD)
+    f = _in_flight(r, teleop=FWD)
+    assert f.nonzero
+    r.cycle(teleop=FWD, transmit=False)  # one queued behind
+    floor.reason, floor.limit = why, 0.0
+    r.cycle(teleop=FWD, transmit=False)
+    assert r.host.voided(f), r.recs[-1]
+    while (g := r.host.next_frame(r.now)) is not None:
+        assert not (g.kind == "DRIVE" and g.nonzero), g
+        r.host.frame_written(g, r.now)
 
 
 def test_a_lowered_duty_cap_cuts_the_drives_made_under_the_old_one():

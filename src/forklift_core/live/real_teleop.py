@@ -847,6 +847,14 @@ class TeleopBridge:
             self._latch.clear()
             self._obstacle_zero.clear()
         if why in STOPS_ABOVE_CAP:
+            if self._permit_last not in STOPS_ABOVE_CAP:
+                # this cycle's output is 0: the nonzero DRIVEs made before it never reach the board ahead of it --
+                # queued ones dropped, the one being written voided, zeros left alone (Codex impl review round 27
+                # P1-1)
+                made = tuple(o for o, _top in self._made_nonzero)
+                self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True, nonzero_only=True)
+                if made:
+                    self.host.void_inflight_drive(int(self._last_cycle_ns or 0), why, only=made)
             self._permit_last = why
             return lim, why  # above the cap in priority; an obstacle remembered stays remembered
         if unjudgeable(why):
@@ -884,8 +892,14 @@ class TeleopBridge:
                 "stopped": None if not self.degrade else self._stopped_above()}
 
     def _stopped_above(self) -> str | None:
-        """A stop above the cap in priority (plan 2.6) holding the output at 0 while any latch is kept: its reason
-        (the console then shows no duty in force; Codex impl review round 26 P2-2)."""
+        """What holds the output at 0 while any latch is kept (the console then shows no duty in force): a STOP
+        ("stop"), no arming ("disarmed") or a permit above the cap in priority (plan 2.6) -- its reason (Codex impl
+        review round 26 P2-2, round 27 P2-2)."""
+        a = self.arbiter
+        if a.mode == "STOPPED":
+            return "stop"
+        if not a.armed:
+            return "disarmed"
         return self._permit_last if self._permit_last in STOPS_ABOVE_CAP else None
 
     def _cut_pending(self, now_ns: int, why: str) -> None:
