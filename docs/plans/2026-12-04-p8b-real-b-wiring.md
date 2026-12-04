@@ -4,7 +4,7 @@
 
 총괄 지시(2026-12-04): P5b 에 기대지 않는 부분(콘솔 배선, arbiter 계약)부터 계획으로 준비한다. 구현·Isaac 은 P5b 머지 뒤에 하고, Isaac GPU 는 그때 총괄에 묻는다.
 
-2판: Codex 1 회차(P1 2·P2 7·P3 3) 반영. 3판: Codex 2 회차(P1 1·P2 5) 반영, P4b-2 의 `send_guard(beside=…)` 꼴(실차-전체-파이프라인 2026-12-04). 4판: Codex 3 회차(P1 1·P2 2) 반영. 5판: Codex 4 회차(P2 1) 반영, P4b-2 의 `verify` 훅과 P4b-1 의 거부 경로(실차-전체-파이프라인 2026-12-04). 6판: Codex 5 회차(P1 1·P2 1) 반영 — 대조와 거부 전달을 실차 자율 송신 경로에 둠. 7판: Codex 6 회차(P2 1)와 P4b-2 의 자율 gate `verify` 자리(실차-전체-파이프라인 2026-12-04) 반영. 지적과 처리는 9 절에 있다.
+2판: Codex 1 회차(P1 2·P2 7·P3 3) 반영. 3판: Codex 2 회차(P1 1·P2 5) 반영, P4b-2 의 `send_guard(beside=…)` 꼴(실차-전체-파이프라인 2026-12-04). 4판: Codex 3 회차(P1 1·P2 2) 반영. 5판: Codex 4 회차(P2 1) 반영, P4b-2 의 `verify` 훅과 P4b-1 의 거부 경로(실차-전체-파이프라인 2026-12-04). 6판: Codex 5 회차(P1 1·P2 1) 반영 — 대조와 거부 전달을 실차 자율 송신 경로에 둠. 7판: Codex 6 회차(P2 1)와 P4b-2 의 자율 gate `verify` 자리(실차-전체-파이프라인 2026-12-04) 반영. 8판: Codex 7 회차(P2 1) 반영. 지적과 처리는 9 절에 있다.
 
 ## 0. 선행 조건과 지금 상태(main aec2e04a 기준)
 
@@ -80,7 +80,7 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 - **틱은 P4 잠금을 잡지 않는다**(설계 4.5). 쓰기는 P4 쓰기 스레드가 하고, 성공 통지로 인계를 연다. 관측 시작·등록·확인·제출·준비 틱은 스레드가 마지막으로 읽은 사본으로 대조한다.
 - **C 미션의 ARM 과 첫 구동 프레임은 `send_guard(…, beside="b_handoff.json")` 이 같은 비대기 잠금 아래 읽은 `GuardResult.beside` 로 대조한다**(Codex 1 회차 P1-2, 2 회차; P4b-2 가 받음). B 미션은 아직 인계 행이 없으므로 이 대조를 하지 않는다. `busy` 면 지금처럼 그 프레임을 보내지 않는다. `beside` 가 None 이거나 `beside_error` 가 있거나 `cleared` 본문이면 '행 없음'이고, 그 프레임을 보내지 않고 미션을 끝낸다(`parent_invalid`). 사본으로 대신하지 않는다 — 사본을 읽은 뒤 무효화된 것을 송신 순간에 알 수 없기 때문이다. **ARM·첫 구동 프레임은 첫 조각부터 끝 조각까지 조각마다 `beside` 를 대조한다**(Codex 3 회차 P1). P4 잠금은 한 조각을 쓰는 동안만 잡히기 때문이다(`recovery_record.py` 452). 첫 조각을 승인한 뒤 인계 행이 무효가 되거나 읽을 수 없게 되면, 나머지 조각이 그대로 나가 프레임을 완성하면 안 된다. - **대조 자리: P4b-2 가 도구 링크와 실차 자율 gate 에 같은 `verify` 자리를 둔다**(Codex 5 회차 P1, 실차-전체-파이프라인 결정 2026-12-04). 실차 자율은 도구 링크 `_under_guard` 를 거치지 않고, `real_loop.py` 의 `gate` 가 `own.send_guard(gargs[0], **gargs[1])` 를 직접 열어 `check()` 안에서 `_ranked(verdict, guard.reason, …)` 로 판정한다(P4b-1 4a9621ca, 3198). 그래서 꼴은 이렇다(잠정, P4b-2 Codex 검토에서 확정):
   - `gargs = (actor, kwargs, verify | None)`.
-  - 자율 `gate` 의 `check()` 안, 같은 잠금 아래, 기존 STOP·리스·마감 판정과 `guard.reason` 순위 매김 **뒤**에 `verify(guard)` 를 부른다.
+  - 자율 `gate` 의 `check()` 안, 같은 잠금 아래, 기존 STOP·리스·마감 판정과 `guard.reason` 순위 매김 **뒤**에 `verify(guard)` 를 부른다. 단 **기존 판정이 그 조각의 쓰기를 허용했을 때만** 부른다(Codex 7 회차 P2). P4 잠금이 `busy` 면 `beside` 를 읽지 못한 결과가 돌아오는데, 그때 `verify` 를 부르면 `beside=None` 을 행 없음으로 읽어 `parent_invalid` 경보를 낸다. 첫 조각의 `recovery_busy / keep` 같은 보류 판정에서는 훅을 부르지 않고 지금처럼 다음 기회에 다시 시도한다.
   - 조각마다(첫 조각과 이어 쓰기 모두) 부른다.
   - ⑩b-3 은 C 미션의 ARM·첫 구동 프레임에 `beside="b_handoff.json"` 과 `verify` 함수만 넘긴다. 시험은 자율 송신 경로(가짜 전송 + `RealLoop`)에서 한다. 도구 링크 시험만으로는 통과로 보지 않는다.
 - `verify` 는 다음이면 `parent_invalid` 를 돌려준다:
@@ -268,6 +268,7 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 ⑩b-2·⑩b-3 시험에 미리 정해 두는 것(Codex 3 회차 P2-2·P1):
 - 우회를 켠 상태(켜짐·대기 중 각각)에서 B(⑩b-2)·C(⑩b-3) 제출이 확인 없이는 거부되고, 같은 조건에서 올바른 확인(`register_serial`·`scope`)을 주면 통과함. 준비 단계의 확인 소비도 같은 짝으로 본다.
 - C 의 ARM·첫 구동 프레임 부분 송신:
+  - 자율 경로 첫 조각에서 P4 잠금이 `busy`(`recovery_busy / keep`)이면 `verify` 를 부르지 않고 경보·DISARM 없이 다음 송신에서 다시 시도함. 잠금이 풀리고 행이 유효하면 그 ARM 이 나감.
   - 자율 경로 첫 조각에서 `verify` 가 거부하면 alarm `parent_invalid`. 되돌려진 ARM 이 다음 틱·다음 송신 호출에서도 나가지 않음.
   - 자율 경로에서 첫 조각 뒤 인계 행을 무효 본문으로 바꾸면 뒤 조각이 나가지 않음. alarm `parent_invalid` + `link_stuck`, `continuation_refused:parent_invalid` 기록, 반쪽 프레임 poison.
   - 도구 링크 경로는 `frame_refused` / `frame_abandoned` + poison(P4b-2 쪽 시험).
@@ -322,3 +323,4 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 | P2 | `frame_refused`/`frame_abandoned` 로는 `parent_invalid` 가 루프에 오지 않음 | 2.3: `gate` 가 사유를 루프에 남기고 같은 호출의 뒤 구동을 막고, 다음 틱에 기존 정지·DISARM 으로 미션 종료. 시험은 7 절 |
 | Codex 6 회차 P2 | 자율 transport 는 첫 조각 거부 때 ARM 을 되돌려 큐에 넣음, 차단이 같은 호출에만 있음 | 2.3: `parent_invalid` 는 alarm 등급(비상 정지 경로가 되돌려진 ARM 을 버림), 차단은 DISARM 확인까지 유지. 시험은 7 절 |
 | 실차-전체-파이프라인(2026-12-04, 셋째) | P4b-2 가 자율 gate 에도 같은 `verify` 자리를 둠(`gargs` 셋째 값, 기존 판정 뒤, 조각마다), 사유는 alarm, 자율 경로 이어 쓰기는 `link_stuck` 그대로 | 2.3: 자리·사유·경로별 결과 |
+| Codex 7 회차 P2 | 기존 판정이 `busy` 보류인데 `verify` 를 부르면 `beside=None` 이 행 없음으로 읽혀 `parent_invalid` 경보 | 2.3: 기존 판정이 쓰기를 허용했을 때만 훅 호출, 7 절에 `busy` 재시도 시험 |
