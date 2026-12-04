@@ -4,5 +4,10 @@ kind: site_layout/1
 site: synth-room
 pallets: []
 drop_slots: []
-fixed_objects: []
+# make_survey.ROOM's pillars (x, y, radius) as measured fixed objects: size_m = 2 r -- keep the two in step (a
+# person-sized pillar not listed here is a person_suspected, C3c-2 round 1 P2-5)
+fixed_objects:
+  - {id: P1, xy: [2.5, 1.6], size_m: 0.3}
+  - {id: P2, xy: [5.0, -1.8], size_m: 0.4}
+  - {id: P3, xy: [0.5, -2.2], size_m: 0.2}
 photos: []

@@ -1361,6 +1361,17 @@ def arguments() -> argparse.Namespace:
                         "second every SLAM correction from then on is offset by x,y,yaw (the yaw about the truck), as "
                         "a wrong jump would be; with ,hold not before the tracker is holding, so the jump comes out "
                         "at the release. Unattended relocalization batches with the check on or shadow.")
+    parser.add_argument("--raised-inject", choices=("pick_obstacle", "drop_obstacle", "far_tilt", "near_tilt",
+                                                    "loaded_core", "loaded_runner", "contacts_unreadable"),
+                        default=None,
+                        help="Test only (A2b-2, docs/plans/2026-12-04-lift-height-a2b-perception.md): one raised-job "
+                        "failure forced outside the recorded ports, so its boundary record replays the branch -- an "
+                        "obstacle in the pick or drop overlap, the first far or near capture's tilt window over the "
+                        "limit, the pallet read at the pick surface during the lift (the core's hold), the run "
+                        "ended at the first transport tick (the runner's end boundary), or the first transport physics "
+                        "step's contact report unreadable (the delivery verdict). A raised job with "
+                        "--record-boundary --record-boundary-format 2; the tilt kinds need --use-perception. The "
+                        "operating launchers refuse it; the result records its name. Off by default.")
     parser.add_argument("--pose-diag-capture", action="store_true",
                         help="Record only (the lead's decision after the second B, 2026-11-07, item 3b-c): before the "
                         "truck moves on an unconfirmed start, the state and the observe plan's grid by layers "
@@ -1915,6 +1926,9 @@ def arguments() -> argparse.Namespace:
                      "(--start-relocalize --reloc-unattended)")
     if args.correction_inject is not None and (not args.reloc_unattended or args.pose_check == "off"):
         parser.error("--correction-inject is for unattended relocalization batches with --pose-check on or shadow")
+    if args.raised_inject is not None and not (args.record_boundary and args.record_boundary_format == 2):
+        # A2b-2: an injection exists to be replayed (the raised job itself is checked once its plan is frozen)
+        parser.error("--raised-inject needs --record-boundary --record-boundary-format 2")
     if args.pose_check_contacts and args.pose_check == "off":
         parser.error("--pose-check-contacts goes with --pose-check on or shadow")
     if args.pose_shadow_audit and args.pose_check != "shadow":
@@ -5019,6 +5033,10 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
                 identity_threshold=args.recognition_tau if far_learned else None,
                 proposer_record=far_learned.get("record"),
                 occupancy_margin_m=args.recognition_occupancy_margin_m,
+                # A2b plan 2.1-2.2: a raised job (either surface above the floor) fits at its planned insertion lift
+                # and records the raw reference; a floor job passes neither, so its recognition is built as before
+                **({"lift_m": float(args.lift_plan.pick_m), "raised": True}
+                   if getattr(args, "lift_plan", None) is not None and not args.lift_plan.floor else {}),
             )
             if session is not None:  # the first mission's pallet (later ones set at their switch)
                 far_runtime.truth_instance = [p_.pallet_id for p_ in session.pallets].index(session.sequence[0][0])
@@ -5058,8 +5076,14 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
         settle_t0_, settle_dt_ = world.current_time, world.get_physics_dt()
         settle_bearing_ = raised_job.min_bearing_impulse_ns(args.lift_plan_record["load_kg"], settle_dt_)
         state["raised_settle_load_states"] = {}
+        if args.use_perception:
+            # A2b plan 2.3: the tilt window starts at the first physics step, settle included (negative ticks)
+            state["raised_tilt_settle"] = []
     for settle_step_ in range(120):
         world.step(render=args.video)
+        if raised_settle_ and args.use_perception:
+            roll_s_, pitch_s_ = raised_job.roll_pitch(robot.get_world_pose()[1])
+            state["raised_tilt_settle"].append([settle_step_ - 120, roll_s_, pitch_s_])
         if raised_settle_:
             contacts_ = raised_job.read_contacts()
             raised_job.note_support_contacts(state["support_contacts"], contacts_, tick=settle_step_ - 120,
@@ -5118,6 +5142,13 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
         state["sag_calibration_mismatch"] = state["sag_calibration"]["mismatch"]
         print("SAG_CALIBRATION " + record_json(state["sag_calibration"]), flush=True)  # NaN as null (r9 P3)
         require(state["sag_calibration_mismatch"] is None, "surface:sag_calibration")
+        # A2b plan 2.8: no collider outside the truck and the pallet bears above its own geometry, none moves by
+        # time samples -- else the overlap queries below could miss what bears the pallet
+        import support_overlap
+
+        refusal_ = raised_job.stage_refusal(support_overlap.stage_colliders(stage))
+        state["stage_prerequisites"] = None if refusal_ is None else {"why": refusal_[0], **refusal_[1]}
+        require(refusal_ is None, "" if refusal_ is None else refusal_[0])
     if args.steering_probe:
         import steering_probe_arms
 
@@ -6708,6 +6739,41 @@ def drive(S, isaac) -> None:
                             .get("shape", "hull_forward")) if getattr(args, "obstacle_layer", None) is not None else None)
     if boundary is not None:
         boundary.recorder.tick_begin(-1, tick_t=0.0, work_t=0.0, commands=[], stop_kind="none")  # the initial plans
+    raised_overlap_ = None
+    if getattr(args, "lift_plan", None) is not None:
+        # A2b plan 2.8: the support overlap query, a recorded port (its hits by path, so a replay judges the floor the
+        # same way); the pick check runs here, on drive()'s first recorded tick, before any drive command
+        import raised_job as raised_overlap_job_
+        import support_overlap as support_overlap_
+
+        def support_overlap_hits(box_):
+            return support_overlap_.overlap_hits(stage, box_)
+
+        if boundary is not None:
+            from forklift_core.mission.boundary_record import recorded_function as overlap_recorded_
+
+            support_overlap_hits = overlap_recorded_(support_overlap_hits, "SimTruth", "support_overlap", boundary)
+
+        def raised_overlap_(which_):
+            p_, q_ = pallet.get_world_pose()
+            plan_ = args.lift_plan
+            surface_ = float(plan_.pick_m if which_ == "pick" else plan_.drop_m)
+            name_ = args.lift_plan_record[f"{which_}_support"]
+            box_ = raised_overlap_job_.overlap_box(
+                (float(p_[0]), float(p_[1])), yaw_and_tilt(q_)[0], length_m=geometry.pallet_depth_m,
+                width_m=geometry.pallet_width_m, surface_m=surface_, pallet_bottom_m=float(p_[2]))
+            hits_ = support_overlap_hits(box_)
+            if getattr(args, "raised_inject", None) == f"{which_}_obstacle":
+                # A2b-2 test only: an obstacle added outside the recorded port, so a replay blocks the same way
+                hits_ = raised_overlap_job_.inject_hits(hits_, args.raised_inject, which_, surface_)
+                state["raised_inject"]["fired"].append(args.raised_inject)
+            blockers_ = raised_overlap_job_.overlap_blockers(
+                hits_, surface_is_floor=surface_ == 0.0,
+                support=None if name_ is None else f"{raised_overlap_job_.SUPPORT_ROOT}/{name_}")
+            state.setdefault("support_overlap", {})[which_] = {"box": box_, "hits": hits_, "blockers": blockers_}
+            return blockers_
+
+        require(not raised_overlap_("pick"), "surface_unsupported:footprint_obstructed")
     if args.use_perception:
         planning_start = time.monotonic()
         state["fixed_observation_waypoints"] = len(args.observation_waypoints)
@@ -7433,12 +7499,31 @@ def drive(S, isaac) -> None:
         the instruction, odom<-base for the tracker, truth only for the record's error."""
         truth_b_, truth_q_ = robot.get_world_pose()
         pallet_p_, pallet_q_ = pallet.get_world_pose()
+        raised_kw_ = {}
+        if raised_tilt_ is not None:
+            # A2b plan 2.3: the accepted capture's roll and pitch (Isaac truth = the simulated IMU), the tilt window
+            # (a recorded port), the origin reference and the poses the evidence maps with; the 6-DOF truth for the
+            # diagnostic error only
+            roll_, pitch_ = raised_job_.roll_pitch(truth_q_)
+            window_ = raised_tilt_read("far")
+            v_ = robot.get_linear_velocity()
+            raised_kw_ = {
+                "raised_capture": {
+                    "stamp_ns": int(scene_input_.stamp_ns), "roll_rad": roll_, "pitch_rad": pitch_,
+                    "speed_mps": float(math.hypot(float(v_[0]), float(v_[1]))), "origin": raised_origin_,
+                    "control_base": [float(base_[0]), float(base_[1]), float(yaw_)],
+                    "odom_base": [float(v) for v in slam_odom_base()], "tilt_window": window_,
+                    "tilt_exceeded": bool(window_["exceeded"])},
+                "raised_truth": {
+                    "base_pq": ([float(v) for v in truth_b_], [float(v) for v in truth_q_]),
+                    "pallet_pq": ([float(v) for v in pallet_p_], [float(v) for v in pallet_q_]),
+                    "camera_xyz": [float(v) for v in scene_input_.base_from_optical.translation_m]}}
         observation_, record_ = far_runtime.stop(
             scene_input_, perception_capture.state.instance_ids, initial_time_s=initial_time,
             control_base=(float(base_[0]), float(base_[1]), float(yaw_)), odom_base=slam_odom_base(),
             truth_base=(float(truth_b_[0]), float(truth_b_[1]), yaw_and_tilt(truth_q_)[0]),
             truth_pallet=(float(pallet_p_[0]), float(pallet_p_[1]), yaw_and_tilt(pallet_q_)[0]),
-            detector_observation=reference_)
+            detector_observation=reference_, **raised_kw_)
         state.setdefault("recognition", {}).update(far_runtime.summary())
         return observation_, record_
 
@@ -7551,6 +7636,54 @@ def drive(S, isaac) -> None:
         raised_bearing_ns_ = raised_job_.min_bearing_impulse_ns(args.lift_plan_record["load_kg"],
                                                                 world.get_physics_dt())
 
+    def raised_fork_load_state():
+        return raised_job_.fork_load_state(raised_io_["pairs"], min_bearing_ns=raised_bearing_ns_)
+
+    raised_tilt_ = raised_origin_ = None
+    if raised_plan_ is not None and args.use_perception:
+        # A2b plan 2.3: every physics step's chassis roll and pitch from the first one (the settle's rows first);
+        # the counts of what the 0.05 deg limit (an Isaac-scene value, not a real-truck threshold) dropped or ended
+        raised_tilt_ = raised_job_.TiltWindow()
+        for tick_s_, roll_s_, pitch_s_ in state.get("raised_tilt_settle", []):
+            raised_tilt_.push(tick_s_, roll_s_, pitch_s_)
+        raised_tilt_tick_ = {"tick": -1}
+        raised_origin_ = raised_job_.origin_reference(args.forklift_urdf)
+        state["raised_tilt"] = {"limit_rad": raised_job_.TILT_LIMIT_RAD, "window_ticks": raised_job_.TILT_WINDOW_TICKS,
+                                "drive_frames": 0, "drive_frames_skipped": 0,
+                                # the run's largest tilt, the settle's rows included (Codex A2b-2 r1 P3)
+                                "run_max_rad": max((float(math.acos(max(-1.0, min(1.0, math.cos(r_) * math.cos(p_)))))
+                                                    for _, r_, p_ in state.get("raised_tilt_settle", [])), default=0.0)}
+        # the captures' windows apart from the counts the physics steps write (the step watch's key)
+        state["raised_tilt_captures"] = []
+
+    def raised_tilt_port():
+        """The window at the last physics step's tick, with that tick and its verdict (a recorded port in a boundary
+        run: the physics steps that fill the window do not run in a replay)."""
+        window_ = raised_tilt_.window(raised_tilt_tick_["tick"])
+        window_["tick"] = raised_tilt_tick_["tick"]
+        window_["exceeded"] = raised_job_.tilt_exceeds(window_)
+        return window_
+
+    if boundary is not None and raised_plan_ is not None:
+        from forklift_core.mission.boundary_record import recorded_function as raised_recorded_
+
+        # A2b plan 2.8 / 2.3: the load state and the tilt window as recorded ports, so a replay without physics
+        # reads what the run read (A2a's lambda read a contact variable no record held)
+        raised_fork_load_state = raised_recorded_(raised_fork_load_state, "SimTruth", "fork_load_state", boundary)
+        if raised_tilt_ is not None:
+            raised_tilt_port = raised_recorded_(raised_tilt_port, "SimTruth", "tilt_window", boundary)
+
+    def raised_tilt_read(kind_):
+        """A capture's window (``kind_`` far / near), counted in state["raised_tilt"] outside the port (a replay counts
+        the same); a test-only tilt injection forces the first window of its kind over the limit, outside the port."""
+        window_ = raised_tilt_port()
+        if getattr(args, "raised_inject", None) in ("far_tilt", "near_tilt"):
+            window_ = raised_job_.inject_tilt(window_, args.raised_inject, kind_, state["raised_inject"]["fired"])
+        state["raised_tilt_captures"].append({"tick": window_["tick"], "max_tilt_rad": window_["max_tilt_rad"],
+                                              "exceeded": window_["exceeded"],
+                                              **({"injected": window_["injected"]} if "injected" in window_ else {})})
+        return window_
+
     def pallet_held_(z_) -> bool:
         """The drop check's condition: over 4 cm on a floor job; on a raised job where the blade tops hold it -- a
         pallet left on a 0.14 m support is over 4 cm (lift-height plan 2.4)."""
@@ -7595,7 +7728,15 @@ def drive(S, isaac) -> None:
                                             geometry.pallet_depth_m), gaps_.values())
 
     def raised_surface_evidence():
-        return raised_job_.support_evidence(pallet.get_world_pose()[0], raised_plan_.pick_m, raised_pick_rect_)
+        if raised_tilt_ is None:
+            return raised_job_.support_evidence(pallet.get_world_pose()[0], raised_plan_.pick_m, raised_pick_rect_)
+        # A2b plan 2.4: the adopted far attempt's raw reference, its capture and the near inheritance, with the
+        # target the truck now drives to (planning_pickup, after fusion and the near correction)
+        pickup_ = pocket["planning_pickup"]
+        verdict_, _ = raised_job_.perception_evidence(state, state["observation_attempts"],
+                                                      (float(pickup_.x_m), float(pickup_.y_m)), raised_pick_rect_,
+                                                      raised_plan_.pick_m)
+        return verdict_
 
     def raised_insert_sweep_clearance_m():
         """Plan 2.1: the blades' sweep along the planned insertion at the measured lift, against the pallet's 3D
@@ -7622,6 +7763,14 @@ def drive(S, isaac) -> None:
         joints_tick_["t"] = t  # the tick it was read in: the lift's reach covers the physics since (round 3 P2)
         return sample_.steering
 
+    def raised_inject_pallet_z():
+        """A2b-2 test only (``loaded_core``): the pallet read at the pick surface during the lift, so the core's lift
+        verdict ends the run as not lifted with the load on the forks; outside the lift, the truth as always."""
+        z_ = raised_job_.inject_pallet_z(ppos[2], args.raised_inject, ms.phase, raised_plan_.pick_m)
+        if z_ != ppos[2] and args.raised_inject not in state["raised_inject"]["fired"]:
+            state["raised_inject"]["fired"].append(args.raised_inject)
+        return z_
+
     core = MissionCore(
         ms, state=state, obstacle=obstacle, slam=slam, pocket=pocket, paths=paths, trackers=trackers,
         geometry=geometry, settings=settings, pallet_geometry=args.pallet_geometry_loaded,
@@ -7633,14 +7782,15 @@ def drive(S, isaac) -> None:
             insertion_measured=lambda: insertion_geometry.insertion_measures(
                 base, q, float(robot.get_joint_positions()[lift_index[0]]), ppos, pq, geometry.pallet_depth_m),
             truth_relative_yaw=lambda: yaw_and_tilt(q)[0] - yaw_and_tilt(pq)[0],
-            pallet_z=lambda: ppos[2],
+            pallet_z=((lambda: ppos[2]) if getattr(args, "raised_inject", None) != "loaded_core"
+                      else raised_inject_pallet_z),
             # lift-height plan (A2): a raised job's -- a floor job never calls them
             stand_sample=lambda t_: raised_stand_sample(t_), tips_outside_face_m=lambda: raised_tips_outside_face_m(),
             surface_evidence=lambda: raised_surface_evidence(),
             insert_sweep_clearance_m=lambda: raised_insert_sweep_clearance_m(),
             fork_pocket_clearance_m=lambda: raised_fork_pocket_clearance_m(),
-            fork_load_state=lambda: raised_job_.fork_load_state(raised_io_["pairs"],
-                                                                min_bearing_ns=raised_bearing_ns_),
+            fork_load_state=lambda: raised_fork_load_state(),
+            raised_tilt_window=lambda: raised_tilt_read("near"),
             pallet_tilt_rad=lambda: raised_job_.tilt_rad(pallet.get_world_pose()[1]),
             lift_position=lambda: plant.sample().lift_m,  # P0-4 4b
             truth_rear=lambda: truth_rear,
@@ -8327,6 +8477,13 @@ def drive(S, isaac) -> None:
                     tuple(float(v) for v in applied_[0]) if applied_ is not None else (0.0, 0.0, 0.0))
                 if far_live is not None:
                     far_live.drive(core.commands.mission_gen, *frame_args_)
+                elif raised_tilt_ is not None:
+                    # A2b plan 2.3 (a): over the limit, the frame is skipped before the fit and the tracker
+                    window_ = raised_tilt_.window(tick_)
+                    tilt_ = {"max_tilt_rad": window_["max_tilt_rad"], "exceeded": raised_job_.tilt_exceeds(window_)}
+                    state["raised_tilt"]["drive_frames"] += 1
+                    state["raised_tilt"]["drive_frames_skipped"] += int(tilt_["exceeded"])
+                    far_runtime.drive_frame(*frame_args_, tilt=tilt_)
                 else:
                     far_runtime.drive_frame(*frame_args_)
 
@@ -8519,10 +8676,21 @@ def drive(S, isaac) -> None:
                 phase_key_ = "observe" if ms.phase == "observe" else "other"
                 steps_shift_[phase_key_] = max(steps_shift_.get(phase_key_, 0.0), float(np.linalg.norm(
                     np.asarray(pallet.get_world_pose()[0])[:2] - initial_pallet[:2])))
+            if raised_tilt_ is not None:
+                roll_t_, pitch_t_ = raised_job_.roll_pitch(robot.get_world_pose()[1])
+                raised_tilt_.push(tick, roll_t_, pitch_t_)
+                raised_tilt_tick_["tick"] = tick
+                state["raised_tilt"]["run_max_rad"] = max(state["raised_tilt"]["run_max_rad"], float(math.acos(
+                    max(-1.0, min(1.0, math.cos(roll_t_) * math.cos(pitch_t_))))))
             if raised_plan_ is not None:
                 # lift-height plan 2.5, 4.1: this step's contact report -- the forks' load (bearing contacts, the
                 # event and impulse kept), and any support the truck meets, a row per contiguous run of steps
                 raised_io_["pairs"] = raised_job_.read_contacts()
+                if getattr(args, "raised_inject", None) == "contacts_unreadable":
+                    # A2b-2 test only: one unreadable report inside the step (its record reaches a replay through the
+                    # step watch: support_contacts, raised_inject)
+                    raised_io_["pairs"] = raised_job_.inject_contacts(raised_io_["pairs"], args.raised_inject,
+                                                                      ms.phase, state["raised_inject"]["fired"])
                 raised_job_.note_support_contacts(state["support_contacts"], raised_io_["pairs"], tick=tick,
                                                   t=float(world.current_time - initial_time), phase=ms.phase)
             if near_loose_watch_ is not None and near_loose_watch_.active:
@@ -9448,7 +9616,12 @@ def drive(S, isaac) -> None:
                                     # the C2 injection's step pallet shift (review 2 P2-2: a replay runs no step)
                                     *(("near_end_step_shift_max_m",) if near_end_detour_ is not None else ()),
                                     # K1's watch (plan 2.2), written by the physics steps; only with the option
-                                    *(("near_loose_watch",) if near_loose_watch_ is not None else ())]}
+                                    *(("near_loose_watch",) if near_loose_watch_ is not None else ()),
+                                    # A2b plan 4: a raised job's contacts and tilt counts, written by the steps
+                                    *(("support_contacts",) if raised_plan_ is not None else ()),
+                                    *(("raised_tilt",) if raised_tilt_ is not None else ()),
+                                    # A2b-2: an injection's record, changed inside a step (contacts_unreadable)
+                                    *(("raised_inject",) if getattr(args, "raised_inject", None) else ())]}
                          if early_ports else {}),
                       **({"recognition": list(FAR_SUMMARY_LISTS)} if far_lists_ is not None else {})},
                 append_only={"records", "scans", *(slam_log if watched_log_ else ()),
@@ -10921,6 +11094,12 @@ def drive(S, isaac) -> None:
                         require(all(g_ >= sweep_need_ for g_ in sweep_gaps_), "support_sweep_close")
                     # lift-height plan 2.3: the stand-and-lift stands as the loaded start wait does
                     loaded_wait_ = core.raise_pick_wait(t)
+                if (getattr(args, "raised_inject", None) == "loaded_runner" and ms.phase == "transport"
+                        and "loaded_runner" not in state["raised_inject"]["fired"]):
+                    # A2b-2 test only: the runner ends the run at the first transport tick, the load on the forks --
+                    # the end boundary's hold (raised_job.end_boundary), not the core's
+                    state["raised_inject"]["fired"].append("loaded_runner")
+                    require(False, "raised_inject:loaded_runner")
                 # The scene-mode replan device (docs/plans/2026-10-23-scene-replan.md 2.1): ahead of the follower. A
                 # tick it owns stands (the steering held), steers the wheels standing or drives its escape prefix --
                 # no follower, stall, recovery or arrival; the permission, the links and the commands go on.
@@ -11827,6 +12006,8 @@ def drive(S, isaac) -> None:
             # lift-height plan 7: no support met the truck, every step's report read (Codex A2a r1 P2-2)
             contacts_why_ = raised_job_.contact_verdict(state["support_contacts"])
             require(contacts_why_ is None, contacts_why_ or "")
+            # A2b plan 2.8 (b): nothing but the named drop surface can bear the delivered pallet
+            require(not raised_overlap_("drop"), "surface:drop_obstructed")
         delivery_error = verdict_.delivery_error_m
         snapshot("delivered")
         state.update(
@@ -11846,6 +12027,9 @@ def drive(S, isaac) -> None:
             # lift-height plan 2.5 (Codex A2a r1 P1): a raised job's failure, whatever raised it, stops the wheels and
             # applies the hold before any further physics step; a floor job passes straight through
             raised_job_.end_boundary(core, plant, state, lambda: world.current_time - initial_time, str(exc_))
+            if isinstance(state.get("raised_inject"), dict):
+                # A2b-2: the injected end names its injection before the boundary's end state is taken (compared)
+                state["raised_end"]["inject"] = state["raised_inject"]["name"]
         raise
     finally:
         try:
@@ -12345,6 +12529,8 @@ def recorded_arguments(args: argparse.Namespace) -> dict:
         and (k != "reloc_inject" or v is not None) and (k != "pose_check_contacts" or v)
         and (k != "pose_shadow_audit" or v) and (k != "correction_inject" or v is not None)
         and (k != "pose_diag_capture" or v)
+        # A2b-2: the test-only raised-job injection only when given, so every other run records what it always did
+        and (k != "raised_inject" or v is not None)
         and (
             k not in {"quarter_eye", "quarter_target", "quarter_focal"}
             or (v is not None and (k != "quarter_focal" or v != 2.5))
@@ -12457,6 +12643,12 @@ def validate_before_isaac(args: argparse.Namespace) -> dict:
             require(False, str(refused_))
         if plan_ is not None:
             args.lift_plan, args.lift_plan_record = plan_, record_
+    if getattr(args, "raised_inject", None) is not None:
+        import raised_job
+
+        why_ = raised_job.inject_refusal(args.raised_inject, raised=getattr(args, "lift_plan", None) is not None,
+                                         perception=bool(args.use_perception))
+        require(why_ is None, why_ or "")
     args.scene_requirements_report = scene_requirements_report(args)
     return settings
 
@@ -12599,6 +12791,9 @@ def main() -> None:
         "pallet_mass": args.pallet_mass_record,
         # lift-height plan 3.2: a raised job's frozen plan and its sources (a floor job's result has no such key)
         **({"lift_surfaces": args.lift_plan_record} if getattr(args, "lift_plan", None) is not None else {}),
+        # A2b-2: a test-only injection's name and what of it fired, so its result never reads as a normal one
+        **({"raised_inject": {"name": args.raised_inject, "fired": []}}
+           if getattr(args, "raised_inject", None) is not None else {}),
         "scene_requirements": args.scene_requirements_report,
         "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "pallet_urdf_sha256": hashlib.sha256(args.pallet_urdf.read_bytes()).hexdigest(),
@@ -12672,6 +12867,9 @@ def main() -> None:
                 # recover_lower; a batch run steps no physics after it, so the forks stay where its tick left them.
                 state.setdefault("raised_end", {"cause": reason_, "boundary": "runner"})
                 reason_ = f"recovery_required:{reason_}"
+            if isinstance(state.get("raised_inject"), dict) and isinstance(state.get("raised_end"), dict):
+                # A2b-2: an injected end names its injection (drive() already did when it ended there)
+                state["raised_end"].setdefault("inject", state["raised_inject"]["name"])
             state["failure_reason"] = reason_
             traceback.print_exc()
     finally:

@@ -401,3 +401,24 @@ def test_the_start_up_verdict_waits_for_the_scans_received_out_of_order(tmp_path
     assert [s.candidate for s in sends[:5]] == cands[:5]
     assert not [p for p in inp.problems if p[1].startswith("startup")]
     assert inp.counts["startup_outside_still"] == 1
+
+
+def test_a_scan_with_other_range_limits_than_the_first_sent_is_dropped(tmp_path, env):
+    """Codex C3c-2 round 1 P2-3: slam_toolbox makes its Karto laser from the first LaserScan (range limits included)
+    and keeps it, so a later scan with another ``range_max`` would be counted under the first's limits while the erase
+    check's model differs -- it is dropped like a beam-format change (``format_changed``)."""
+    import dataclasses
+
+    rec = ms.write_survey(tmp_path / "survey.jsonl", scan_lead_s=1.5)
+    inp = _inputs(env, [rec["path"]])
+    plain = inp.candidates
+
+    def candidates():
+        for k, c in enumerate(plain()):
+            # from the 40th candidate on, the scans claim a 6 m range_max (the first ones, 12 m, were sent)
+            yield c if k < 40 else dataclasses.replace(c, scan=dataclasses.replace(c.scan, range_max_m=6.0))
+
+    inp.candidates = candidates
+    sends = list(inp.sends())
+    assert {s.scan.range_max_m for s in sends} == {sends[0].scan.range_max_m}
+    assert inp.counts["format_changed"] > 0

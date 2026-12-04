@@ -19,7 +19,7 @@ NEAR = ["--near-capture-expected", "on", "--near-capture-lower", "waive", "--nea
 def dry_run(tmp_path, scene="line_2", out=None, **env):
     scenes = tmp_path / "scenes"
     scenes.mkdir(exist_ok=True)
-    for name in ("line_2", "line_2_m", "aisle", "aisle_rack", "trailer"):
+    for name in ("line_2", "line_2_m", "aisle", "aisle_rack", "trailer", "aisle_rack_level", "conveyor_raised"):
         (scenes / f"{name}.json").write_text(json.dumps({"views": {"quarter_eye": [1, 2, 3], "quarter_target": [4, 5, 6]}}))
     base = {"SNAP": str(ROOT), "SCENE_DIR": str(scenes), "SCENE": scene, "BASE_SCENE": "scene.usda",
             "FORKLIFT_URDF": str(ROOT / "sim/models/dls08_measured/forklift.urdf"), "VENV_PY": sys.executable,
@@ -121,13 +121,26 @@ def test_the_d7_reapproach_hold_is_on_unless_turned_off(tmp_path):
 
 
 def test_the_exit_prefix_exemption_is_on_in_the_slam_mode_unless_turned_off(tmp_path):
-    # docs/validation/2026-10-31-riib-default-batch2.md: rule ① passed for MODE=slam (the batch's mode); MODE=truth
-    # was not in it, so it keeps the exemption off unless asked
+    # docs/validation/2026-10-31-riib-default-batch2.md: rule ① passed for MODE=slam (the batch's mode)
     assert contains(args_of(dry_run(tmp_path)), ["--exit-prefix-exempt", "on"])
     assert " EXIT_EXEMPT=on " in (tmp_path / "out/riib_defaults.txt").read_text()
     assert contains(args_of(dry_run(tmp_path, EXIT_EXEMPT="off")), ["--exit-prefix-exempt", "off"])
-    assert contains(args_of(dry_run(tmp_path, MODE="truth")), ["--exit-prefix-exempt", "off"])
     assert contains(args_of(dry_run(tmp_path, MODE="truth", EXIT_EXEMPT="on")), ["--exit-prefix-exempt", "on"])
+
+
+@pytest.mark.parametrize("scene, env, value", [
+    ("aisle_rack", {}, "on"), ("aisle", {}, "on"), ("aisle_rack_level", {"KEEPOUT": "0.15"}, "on"),
+    ("aisle", {"RACK": "off"}, "off"), ("line_2", {}, "off"), ("trailer", {}, "off"), ("conveyor_raised", {}, "off"),
+    ("aisle_rack", {"EXIT_EXEMPT": "off"}, "off")])
+def test_the_exit_prefix_exemption_in_truth_is_an_aisle_rack_allow_list(tmp_path, scene, env, value):
+    # lead decision 2026-12-05 (docs/validation/2026-12-05-truth-exit-exempt-aisle-rack.md): MODE=truth turns it on for
+    # the final NAME aisle_rack / aisle_rack_level only -- a scene joins with its own paired comparison; every other
+    # truth scene keeps it off unless asked
+    out = dry_run(tmp_path, scene=scene, MODE="truth", **env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    args = args_of(out)
+    assert contains(args, ["--exit-prefix-exempt", value]) and args.count("--exit-prefix-exempt") == 1
+    assert f" EXIT_EXEMPT={value} " in (tmp_path / "out/riib_defaults.txt").read_text()
 
 
 def test_the_return_start_backoff_is_boxed_in_the_slam_mode_unless_turned_off(tmp_path):
@@ -577,7 +590,8 @@ def test_the_raised_scenes_pass_the_runner_s_check_in_truth_and_are_refused_in_s
         # a short out: the slam socket path under it must fit AF_UNIX on a deep tmp_path
         out = dry_run(tmp_path, scene=scene, out=tmp_path / f"s{i}", SCENE_DIR=str(scenes), MODE="slam",
                       DRY_RUN_CHECK="1", PYTHONPATH=str(ROOT / "src"), **env, **env_urdf)
-        assert out.returncode == 2 and "surface_unsupported:perception" in out.stderr, out.stderr[-800:]
+        # A2b: the slam mode runs on raised scenes (its far recognition expects the near capture)
+        assert out.returncode == 0 and out.stdout.splitlines()[-1] == "ARGS_OK", out.stdout[-800:] + out.stderr
 
 
 def test_c2_is_on_in_the_slam_mode_and_off_in_truth_unless_switched(tmp_path):

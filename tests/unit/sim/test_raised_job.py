@@ -315,8 +315,10 @@ def test_a_support_too_high_for_the_load_is_refused_before_isaac(scenes, tmp_pat
     (dict(estop_probe=[("transport", 3.0)]), "surface_unsupported:scheduled_commands"),
     (dict(use_perception=True), "surface_unsupported:no_far_recognition"),
     (dict(use_perception=True, recognition="far", slam_feedback=Path("s")), "surface_unsupported:near_unexpected"),
-    (dict(use_perception=True, recognition="far", slam_feedback=Path("s"), near_capture_expected="on"),
-     "surface_unsupported:perception"),
+    (dict(use_perception=True, recognition="far", slam_feedback=Path("s"), near_capture_expected="on",
+          repeat_captures=2), "surface_unsupported:repeat_captures"),
+    (dict(use_perception=True, recognition="far", slam_feedback=Path("s"), near_capture_expected="on",
+          near_recapture_gap_m=1.0), "surface_unsupported:near_recapture"),
 ])
 def test_stage_1_refuses_the_combinations_before_isaac(scenes, change, reason):
     with pytest.raises(RJ.RaisedJobRefused) as info:

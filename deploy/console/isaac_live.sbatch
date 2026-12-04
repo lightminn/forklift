@@ -101,6 +101,14 @@ for pd_w in $(IFS=$' \t\n'; set -f; printf '%s\n' ${EXTRA_ARGS:-}); do
   fi
   pd_prev=$pd_w
 done
+# A2b-2 (lead approval 2026-12-04): the raised-job failure injection is test only, never in this launcher's runs (a
+# unique prefix too, as the runner's parser takes it)
+for ri_w in $(IFS=$' \t\n'; set -f; printf '%s\n' ${EXTRA_ARGS:-}); do
+  ri_o=${ri_w%%=*}
+  if [ ${#ri_o} -ge 4 ] && [[ --raised-inject == "$ri_o"* ]]; then
+    echo "EXTRA_ARGS $ri_o: --raised-inject is test only (deploy/riibotics/raised_inject.sbatch)"; exit 2
+  fi
+done
 if [ -n "${FORKLIFT_PATH_DISPLAY_DIAGNOSTIC:-}" ]; then
   echo "FORKLIFT_PATH_DISPLAY_DIAGNOSTIC is diagnostic only, never in this launcher's runs"; exit 2
 fi
