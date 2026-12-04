@@ -34,6 +34,9 @@ def problem(msg) -> str | None:
             return "invalid"
     if "targets_revision" in msg and not is_int(msg["targets_revision"]):
         return "invalid"
+    # 10b plan 3.4: a submit's registration serial, when sent, is a plain integer (null: not sent)
+    if "register_serial" in msg and msg["register_serial"] is not None and not is_int(msg["register_serial"]):
+        return "invalid"
     # B-P2c (start relocalization plan 1.2 step 7): the candidate set's generation, and the candidate picked from it --
     # required plain integers (a bool must not pick generation 1, Codex B-P2c design P2)
     if t in ("relocalize_pick", "relocalize_retry") and not is_int(msg.get("generation")):
