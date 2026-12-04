@@ -43,6 +43,7 @@ static void send_state(fw_app *app)
     drive_fill_state(&app->d, &m.u.state);
     m.u.state.rx_errors = app->rx.errors;
     m.u.state.cycle_overruns = app->cycle_overruns;
+    m.u.state.state_slot = app->state_slot;
 #if defined(FW_CORE_BENCH)
     if (app->d.cfg->bench_build) {
         /* The pair goes as one write, so the link takes both or neither (contract 8). */
@@ -175,11 +176,13 @@ void fw_app_tick(fw_app *app)
     }
 
     if (app->d.time_us >= app->next_state_us) {
+        /* the absolute grid from boot (lift multi-turn plan 2.6): the report carries the number of the period it
+           falls in, one attempt a period, and the next is the next boundary -- slots a stall skipped show as a jump,
+           and a queue failure still uses the slot up */
+        uint64_t slot = app->d.time_us / app->state_period_us;
+        app->state_slot = (uint16_t)slot;
         send_state(app);
-        app->next_state_us += app->state_period_us;
-        if (app->next_state_us <= app->d.time_us) { /* after a long stall, do not burst */
-            app->next_state_us = app->d.time_us + app->state_period_us;
-        }
+        app->next_state_us = (slot + 1u) * app->state_period_us;
     }
     hal->watchdog_kick(hal->ctx);
 }

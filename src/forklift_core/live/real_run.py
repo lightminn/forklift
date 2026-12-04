@@ -579,7 +579,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                                  chassis_sha256=hashes_at_start.get("chassis_urdf"),
                                  calibration_id=getattr(vehicle, "calibration_id", None), map_id=map_id,
                                  start_rear=cfg.start_rear, rear_offset_m=rear_offset, tol_m=START_TOL_M,
-                                 tol_rad=START_TOL_RAD, bounds=cfg.bounds)
+                                 tol_rad=START_TOL_RAD, bounds=cfg.bounds, s10a_sha256=hashes_at_start.get("s10a"))
         if refused:
             raise AssemblyRefused(refused)
     # a wall-clock run (real-time plan D2-D3): the fastest obstacle and permission kernels, compiled before the loop

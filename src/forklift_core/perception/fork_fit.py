@@ -145,9 +145,15 @@ def _roof_trackable(spec: PalletSpec, axis: str) -> bool:
     return gap >= MIN_ROOF_GAP_M
 
 
-def fork_fit(spec, axis, setup, load, *, support_z_m: float = 0.0, m_req_m: float = M_REQ_PROVISIONAL_M) -> FitResult:
+def fork_fit(spec, axis, setup, load, *, support_z_m: float = 0.0, lift_m: float = 0.0,
+             m_req_m: float = M_REQ_PROVISIONAL_M) -> FitResult:
+    """``lift_m`` is the planned insertion lift (a raised job's ``LiftPlan.pick_m``, the blades' real height above
+    their lowest position -- not the drive command with the empty-fork sag added); 0 is the floor fit unchanged
+    (docs/plans/2026-12-04-lift-height-a2b-perception.md 2.1)."""
     if _finite_scalar(support_z_m, "support_z_m") < 0:
         raise ValueError("support_z_m must be finite and nonnegative")
+    if _finite_scalar(lift_m, "lift_m") < 0:
+        raise ValueError("lift_m must be finite and nonnegative")
     if _finite_scalar(m_req_m, "m_req_m") <= 0:
         raise ValueError("m_req_m must be finite and positive")
     layout, floor, ceiling = _lane(spec, axis, support_z_m)
@@ -164,8 +170,8 @@ def fork_fit(spec, axis, setup, load, *, support_z_m: float = 0.0, m_req_m: floa
     chosen = next((o for o in options if not _pair_reasons(spec, setup, load, o[3], o[4], target, m_req_m)), options[0])
     _, _, pair, margin, centre = chosen
     reasons = _pair_reasons(spec, setup, load, margin, centre, target, m_req_m)
-    if (floor > setup.blade_bottom_m - VERTICAL_MARGIN_M + 1e-12
-            or ceiling < setup.blade_top_m + VERTICAL_MARGIN_M - 1e-12):
+    if (floor > setup.blade_bottom_m + lift_m - VERTICAL_MARGIN_M + 1e-12
+            or ceiling < setup.blade_top_m + lift_m + VERTICAL_MARGIN_M - 1e-12):
         reasons.add("lift_alignment_needed")
     load_source = None if load is None else load.source
     if load is None:

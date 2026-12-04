@@ -37,6 +37,11 @@
       <div class="banner warn" id="rp-unsupported" role="status" hidden>지원하지 않는 브라우저입니다 · 실차 조작은 현행 Chrome 에서 하세요</div>
       <header><b>실차 조작</b> <span class="hint" id="rp-status">실차 상태 대기 중</span> <span class="hint" id="rp-why"></span></header>
       <div class="rp-row"><select id="rp-pallet" aria-label="팔레트"></select><input id="rp-x" type="number" step="0.01" placeholder="x m" aria-label="x m"><input id="rp-y" type="number" step="0.01" placeholder="y m" aria-label="y m"><input id="rp-yaw" type="number" step="1" placeholder="yaw °" aria-label="yaw 도"><button class="btn" id="rp-register" type="button">등록</button></div>
+      <div class="rp-rec" id="rp-rec" aria-label="팔레트 인식" hidden>
+        <div class="banner warn" id="rp-rec-notice" role="status" hidden></div>
+        <div class="rp-row"><select id="rp-rec-stage" aria-label="인식 단계"><option value="B">B 관측</option><option value="C" disabled>C 관측(준비 중)</option></select><button class="btn" id="rp-observe" type="button">관측</button><span class="hint" id="rp-rec-observe"></span></div>
+        <div class="rp-cands" id="rp-rec-cands" aria-label="인식 후보"></div>
+      </div>
       <div class="rp-pres" id="rp-pre" aria-label="선행 조건" hidden></div>
       <div class="rp-checks" id="rp-checks" aria-label="팔레트 확인 항목" hidden></div>
       <div class="rp-row"><button class="btn" id="rp-start" type="button">시작 확인</button><span class="hint" id="rp-start-state"></span><select id="rp-dest" aria-label="목적지"></select><button class="btn" id="rp-submit" type="button">작업 지시</button></div>
@@ -289,8 +294,7 @@
           <div class="tele-hidden" id="tele-hidden" hidden><b>화면이 가려졌습니다</b> 이 탭이 앞에 있고 창이 선택돼 있어야 텔레옵이 이어집니다. 가려진 동안에는 차가 멈추고 시행이 무효가 됩니다.</div>
           <div class="tele-gap mono" id="tele-gap">송신 간격 —</div>
           <div class="pads">
-            <button class="deadman" id="deadman" type="button" data-on="false"><b>누르고 있기</b><small>누르는 동안만 움직임<br>떼면 즉시 0 속도</small></button>
-            <div class="joy" id="joy" aria-disabled="true" aria-label="주행 조이스틱: 위아래 속도, 좌우 조향">
+            <div class="joy" id="joy" aria-disabled="true" aria-label="주행 조이스틱: 위아래 속도, 좌우 조향, 놓으면 정지">
               <div class="knob" id="knob"></div>
               <span class="joy-lbl" style="top:2%;left:50%;transform:translateX(-50%)">전진</span>
               <span class="joy-lbl" style="bottom:2%;left:50%;transform:translateX(-50%)">후진</span>
@@ -309,7 +313,9 @@
           <div class="inputs">
             <div>입력: <span id="input-src">—</span> · 게임패드: <span id="gp">버튼을 한 번 누르세요</span></div>
             <div class="notice" id="gp-note" hidden>게임패드는 localhost(ssh -L) 접속에서만 확실히 동작합니다.</div>
-            <div>키보드: <kbd>Space</kbd> 누르고 있기 · <kbd>W</kbd><kbd>S</kbd> 속도 · <kbd>A</kbd><kbd>D</kbd> 조향 · <kbd>R</kbd><kbd>F</kbd> 포크 · <kbd>Esc</kbd> 정지</div>
+            <div>게임패드: <kbd>R2</kbd> 전진 · <kbd>L2</kbd> 후진 · 왼쪽 스틱 조향 · <kbd>R1</kbd><kbd>L1</kbd>(또는 방향키 ▲▼) 포크 · <kbd>○</kbd> 정지</div>
+            <div>키보드: <kbd>W</kbd><kbd>S</kbd> 속도 · <kbd>A</kbd><kbd>D</kbd> 조향 · <kbd>R</kbd><kbd>F</kbd> 포크 · <kbd>Esc</kbd> 정지</div>
+            <div>트리거·키·조이스틱을 놓으면 바로 0 속도입니다.</div>
             <div>탭이 가려지거나 포커스를 잃으면 조종 준비가 풀립니다.</div>
           </div>
         </div>

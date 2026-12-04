@@ -181,3 +181,14 @@ def test_auto_is_never_entered_with_the_start_gate_closed_past_the_refusals():
     with pytest.raises(RuntimeError, match="start gate"):
         rig.cycle(msg, between=lambda: gate.update(on=True))
     assert rig.a.mode != "AUTO"
+
+
+@pytest.mark.parametrize("serial", [None, 4])
+def test_a_submit_passes_the_registration_serial_it_carries_on(serial):
+    """10b plan 3.4: the console's ``register_serial`` goes into ``Submit`` as sent (None when not sent)."""
+    rig = _rig(block=False)
+    fields = {} if serial is None else {"register_serial": serial}
+    msg = rig.msg("mission_submit", pallet_id="P", destination_id="D", targets_revision=0, **fields)
+    assert rig.a.handle("op", msg, rig.t) is None
+    cmd = rig.a.pending[-1]["command"]
+    assert isinstance(cmd, Submit) and cmd.register_serial == serial
