@@ -135,7 +135,7 @@ R1 리허설(실차-전체-파이프라인)은 합성 조사 기록과 `tests/` 
    - `$SLAM_BUNDLE_ROOT/current_site.json`(포인터): 마지막으로 성공한 등록을 가리킨다.
      - 내용: `site_record`·`s10a`·`registry`·`bundle_root` 경로, `map_id`, `registration_id`, 등록 일지 경로, S10-A·현장 기록의 sha256.
      - 쓰는 방법: **등록부 잠금 안에서**, 같은 폴더 임시 파일 → `fsync` → `rename` → 폴더 `fsync`.
-     - 읽는 쪽: 순서판이 자율 시작 때 이 해시·`registration_id` 와 등록부 조회 행을 다시 대조하고, 다르면 `current_site_stale` 로 거부한다.
+     - 읽는 쪽: 작업을 실제로 돌리는 프로세스가 자기 `prepare_run` 직후, 보드 링크를 열기 바로 전에 `site_pointer.current_site_refusal(prep.paths, row=prep.site.row, s10a_sha256=prep.hashes["s10a"], site_record_sha256=prep.hashes["site_record"])` 를 부른다(그 전에 읽은 포인터는 치지 않음). 등록부 잠금(공유) 안에서 `site_registry.pending` 이 있으면 `current_site_stale:pending`, 없으면 포인터·등록부의 지금 행·준비한 행의 `registration_id`·`s10a_sha256`·`site_record_sha256`·`map_id` 와 네 경로(`s10a`·`site_record`·`registry`·`bundle_root`, 실경로)가 모두 같아야 한다. 다르면 `current_site_stale:<무엇>` 으로 거부한다(Codex C3b 3–5 회차: 다른 키의 뒤 등록, 같은 키의 교체 뒤 포인터 전 정지).
 2. **명령.** 모두 마지막 줄에 한 줄 JSON 을 낸다.
    - **빌드**: `python tools/real_survey_build.py all <조사 폴더> --site-layout <YAML>`. 마지막 줄은 `{ok, reason, report, build}` 다.
      - 시작 때 기록·설정·레이아웃을 `b<k>/` 에 한 번 복사한다(C2 의 기록 복사와 같은 방식). 설정은 저장소 상대 경로를 그대로 둔 채 `b<k>/inputs/` 아래로 복사한다. SLAM 파라미터(`slam_toolbox_real_survey.yaml`)도 복사본을 쓴다. sbatch 는 복사본 경로를 매핑·그래프 되읽기·묶음·L4 네 단계에 인자로 넘기고, 컨테이너에는 그 파일을 읽기 전용으로 마운트한다(Codex C3 12 회차 P2: 지금 sbatch 는 체크아웃의 고정 경로를 읽어, 보고서의 해시와 실제로 쓴 바이트가 다를 수 있음). `vehicle.yaml` 이 `../../sim/models/…/parameters.yaml` 로 가리키는 차체 파라미터와 그 옆 `forklift.urdf` 도 함께 복사한다(Codex C3 11 회차 P2: `b<k>/` 바로 아래에 두면 상대 경로가 다른 곳을 가리킴). 바이트를 그대로 복사하므로 해시는 운영 파일과 같다. 모든 단계는 그 복사본만 읽는다. 순서는 첫 지도 → 맞춤 → 지우기 판정과 마스크(2.3) → **최종 지도**(맞춘 시작 + 마스크로 다시 매핑, 보충 기록 포함) → 그 최종 묶음에 대해 현장 검사·지우기 검증·L4 다(Codex C3 2 회차 P1: 마스크 재매핑은 그래프와 격자를 바꾸므로, 그 전의 L4 통과는 등록할 묶음의 증거가 아님). 세 검사는 각자 읽은 `map_id` 를 보고서에 남긴다.
@@ -176,10 +176,10 @@ R1 리허설(실차-전체-파이프라인)은 합성 조사 기록과 `tests/` 
        - 등록부의 그 키 행의 `registration_id` 가 그 일지의 것이면 교체된 것이다. 포인터를 마저 쓰고 `committed` 로 바꾼다.
        - 아니면 교체 전에 멈춘 것이다. `aborted` 로 바꾼다.
      - 일지가 이미 `committed`·`aborted` 면 포인터는 건드리지 않는다(Codex C3 4 회차 P2: 상태를 바꾼 직후 표시를 지우기 전에 멈춘 경우).
-     - 끝나면 표시를 지운다(폴더 `fsync`).
+     - 끝나면 일지 폴더를 `fsync` 한 뒤 표시를 지운다(뿌리 `fsync`). 하나라도 실패하면 표시를 남기고 코드 3(`recovery_io:<단계>:<일지>`)으로 끝난다. 다음 실행이 다시 복구한다(Codex C3b 2–4 회차). 단계가 `root_sync` 면 표시는 이미 지워졌으므로 다음 실행에는 복구할 것이 없다. 표시가 이 뿌리의 조사 폴더 밖 일지나 다른 등록부의 일지를 가리키면 건드리지 않고 `recovery_io:foreign` 으로 멈춘다(복사한 뿌리 등, Codex C3b 코드 1 회차).
      - 표시가 가리키지 않는 `reserved`·`committing` 일지는 교체를 시작하지 않은 시도다. 표시는 교체 전에 쓰고 `committed`·`aborted` 뒤에만 지우기 때문이다.
    - **다시 실행과 새 활성화를 구분한다**(Codex C3 3 회차 P2, 4 회차 P1). 같은 명령을 다시 실행했을 때 새로 등록하지 않고 앞의 결과(`ok`, 코드 0)를 내는 경우는 하나뿐이다. 같은 빌드·같은 S10-A 해시(되돌리기면 같은 옛 일지)의 `committed` 일지가 있고, 그 행이 지금 등록부에 살아 있고, **지금 포인터가 그 일지를 가리킬 때**다. 이 조건은 복구가 방금 마친 일지에도 똑같이 적용된다. 앞의 결과를 낼 때도 위 3 의 검증(지금 레이아웃의 고정물 포함)을 다시 거치고, 떨어지면 그 이유로 거부한다(P1: 고정물이 바뀐 뒤 성공을 돌려주지 않음). 그 밖에는 새 등록이다. 그래서 다른 현장이 뒤에 활성화되었으면, 같은 되돌리기를 다시 하면 포인터가 옮겨진다.
-   - **운영 준비가 고른 행 대조**(Codex C3 3 회차 P2): C6 은 실제로 읽은 S10-A 바이트의 해시를 행의 `s10a_sha256` 과 대조한다(다르면 `s10a_mismatch`). 포인터에는 `registration_id` 를 넣는다. 순서판은 포인터의 `registration_id` 를 등록부 조회 행과 대조하고, 다르면 `current_site_stale` 로 거부한다.
+   - **운영 준비가 고른 행 대조**(Codex C3 3 회차 P2): C6 은 실제로 읽은 S10-A 바이트의 해시를 행의 `s10a_sha256` 과 대조한다(다르면 `s10a_mismatch`). 포인터에는 `registration_id` 를 넣는다. 순서판의 대조는 위 1 의 '읽는 쪽'(`current_site_refusal`)이다.
    - 시험:
      - 등록과 되돌리기에서 일지·표시·등록부·포인터 쓰기마다 그 직후에 멈춘 경우
      - 같은 현장 A→B→A 되돌리기, A 복원 → B 등록 → A 다시 복원(포인터가 A 로 옮겨짐)

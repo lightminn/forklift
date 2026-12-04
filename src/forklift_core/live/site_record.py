@@ -191,8 +191,10 @@ def load_site_record(path, data: bytes | None = None) -> SiteRecord:
     return SiteRecord(b["site"], date, (0.0, 0.0, 0.0), tuple(out), zone, tol / 100.0, digest)
 
 
-def load_site_layout(path) -> SiteLayout:
-    b = _mapping(path, LAYOUT_KEYS)
+def load_site_layout(path, data: bytes | None = None) -> SiteLayout:
+    """``data``: the file's bytes already read (a caller that hashed them parses the same bytes, real survey plan
+    2.7-2: the registration reads the layout once for the S10-A and the fixed objects)."""
+    b = _mapping(path, LAYOUT_KEYS, data)
     if b["kind"] != LAYOUT_KIND:
         raise SiteFileRefused("kind", repr(b["kind"]))
     if not _name(b["site"]):
