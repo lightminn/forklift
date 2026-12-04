@@ -900,14 +900,68 @@ def _write_report(tmp_path, folder, fit, final, *, l4=None, erase="pass", out="s
             "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(layout),
             "--out", str(folder / out), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--image", "sha256:img",
             "--l4-container", str(tmp_path / "l4_container.json")]
-    if erase is not None:
-        e = erase if isinstance(erase, dict) else {"verdict": erase, "map_id": m, "reasons": [],
-                                                   "fixed_objects_sha256": _fixed_sha()}
-        (tmp_path / "erase.json").write_text(json.dumps(e))
-        args += ["--erase", str(tmp_path / "erase.json")]
-    rc = rsb.main(args)
+    with pytest.MonkeyPatch.context() as mp:
+        if erase is not None:
+            # Codex C3c round 1 P1: the CLI takes no erase block (only `all` makes one, C3c-2); the test hands the
+            # block to the wrapper the CLI calls, so the records' final comparison still runs (Codex C3c round 3 P2)
+            e = dict(erase) if isinstance(erase, dict) else {"verdict": erase, "map_id": m, "reasons": [],
+                                                             "fixed_objects_sha256": _fixed_sha()}
+            e.setdefault("evidence", _evidence(e.get("map_id")))
+            outer = rsb.site_survey_report
+            mp.setattr(rsb, "site_survey_report", lambda **kw: outer(**{**kw, "erase": e}))
+        rc = rsb.main(args)
     path = folder / out
     return rc, (json.loads(path.read_text()) if path.exists() else None)
+
+
+def _evidence(map_id):
+    """TEST ONLY: an erase block's evidence of the form the report accepts (survey_erase.erase_block_problem)."""
+    return {"mask_sha256": "0" * 64, "final_map_id": map_id, "inputs": {"grid.npz": "1" * 64},
+            "two_percent": {"kind": "first_fit", "map_id": "f" * 64}, "alignment": None, "supplement": None}
+
+
+def test_the_report_command_takes_no_erase_block(tmp_path, settings, capsys):
+    """Codex C3c round 1 P1: an erase block from outside the build is not evidence -- ``report --erase`` is a parser
+    error, and a report the command writes says ``not_run``."""
+    folder, fit, final = _report_parts(tmp_path, settings)
+    rc, rep = _write_report(tmp_path, folder, fit, final, erase=None)
+    assert rc == 1 and rep["erase"] == {"verdict": "not_run", "map_id": None} and "erase_not_passed" in rep["reasons"]
+    (tmp_path / "erase.json").write_text("{}")
+    with pytest.raises(SystemExit) as e:
+        rsb.main(["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit", str(fit),
+                  "--site-check", str(tmp_path / "check.json"), "--l4", str(tmp_path / "l4.json"), "--inputs",
+                  str(tmp_path / "b1" / "inputs"), "--site-layout", str(LAYOUT), "--out", str(folder / "x.json"),
+                  "--erase", str(tmp_path / "erase.json")])
+    assert e.value.code == 2 and not (folder / "x.json").exists()
+
+
+@pytest.mark.parametrize("block", [
+    {"verdict": "typo", "reasons": ["person_suspected"]},
+    {"verdict": "pass", "reasons": ["person_suspected"]},
+    {"verdict": "fail", "reasons": ["person_suspected", "unheard_of"]},
+    {"verdict": "fail", "reasons": ["person_suspected"], "evidence": None},
+])
+def test_an_inconsistent_erase_block_is_unbound_and_opens_no_supplement(tmp_path, settings, block):
+    """Codex C3c round 2 P2: an inconsistent block's verdict and reasons are not taken -- `verdict: typo` with
+    person_suspected cannot reach code 5; the report's ``erase`` does not carry the block (C3c-1 code round 1 P2)."""
+    folder, fit, final = _report_parts(tmp_path, settings, graph_end=(0.02, 0.0, 0.0))
+    e = {"map_id": final["map_id"], "fixed_objects_sha256": _fixed_sha(), **block}
+    rc, rep = _write_report(tmp_path, folder, fit, final, erase=e)
+    assert rc == 1 and not rep["ok"] and rep["supplement_possible"] is False
+    assert "erase_unbound" in rep["reasons"] and "person_suspected" not in rep["reasons"], rep["reasons"]
+    assert rep["erase"] == {"verdict": "unbound", "map_id": None}
+
+
+def test_an_erase_block_of_the_wrong_type_is_unbound_not_a_crash(tmp_path, settings):
+    """Codex C3c-1 code round 1 P2: a list where the block should be."""
+    folder, fit, final = _report_parts(tmp_path, settings)
+    l4 = _l4_pass(folder, tmp_path / "b1", settings, final["map_id"])
+    rep = rsb.site_survey_report(
+        survey=folder, final_raw=json.dumps(final).encode(), fit_raw=fit.read_bytes(),
+        site_check=json.loads((tmp_path / "check.json").read_text()), l4=l4,
+        erase=[{"verdict": "pass", "reasons": []}], inputs=rsb.input_block(tmp_path / "b1" / "inputs", "sha256:img"),
+        settings=settings, layout_path=LAYOUT, l4_container=_container(tmp_path / "b1", l4))
+    assert not rep["ok"] and "erase_unbound" in rep["reasons"] and rep["erase"]["verdict"] == "unbound"
 
 
 def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_path, settings):

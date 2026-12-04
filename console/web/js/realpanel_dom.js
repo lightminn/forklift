@@ -227,7 +227,7 @@ export function bindRealPanel(m, rejectText, clientId) {
   for (const id of ["rp-confirm", "rp-reject"]) {
     $(id).onpointerdown = (ev) => press(id, inputOf(ev));
     $(id).onkeydown = (ev) => {
-      if (ev.key !== "Enter") return; // Space is the teleop deadman key (r2 P3): Enter only
+      if (ev.key !== "Enter") return; // Enter only: Space would also click a focused button (r2 P3)
       if (ev.repeat) { ev.preventDefault(); return; } // a held key does not take a newer request (r2 P2-1)
       press(id, "kbd");
     };
