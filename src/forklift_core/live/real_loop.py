@@ -325,7 +325,8 @@ class RealLoop:
         self._record_own = None  # the claim the restore was judged for
         self._insert_record = None  # this claim's insert record: mission_id, job, state (pending|durable|failed)
         self._frame_mission: dict = {}  # seq -> the mission a loop frame was queued for (Codex round 1 P2-3)
-        self._closes: dict = {}  # P4b-2b-3: record id -> the close under way (job, core id, accepted at)
+        self._closes: dict = {}  # P4b-2b-3: (claim, record id) -> the close under way (job, core id, accepted at)
+        self.close_results: list = []  # P4b-2b-3b: every close's answer in order ({recovery_id, reason})
         # the operating REAL run (unlock U3a, named by the assembly -- not inferred from the client, which the 4c rigs
         # share): its non-bypassable checks, its scan source's events judged at the tick head before any install, and
         # an IMU that did not qualify (C7: no watch, no source; readiness refuses imu:unqualified until bypassed)
@@ -602,6 +603,28 @@ class RealLoop:
                                         "recovery_id": None, "error": None}
             ir["job"] = self.recovery_writer.submit(
                 "open_insert", lambda own=own, context=context: own.open_record("insert", context=context))
+        self._poll_writer(t)
+        self._pair_recovery()
+
+    def poll_recovery(self, now_ns: int, in_time=None) -> None:
+        """P4b-2b-3b: the end path's wait for a close under way, outside a tick -- the board's STATEs taken first (a
+        new boot or a loss moves the transport's last boot or revocation, which the close's check reads right before
+        its rename; Codex round 1 P1), then the writer's finished jobs -- only while ``in_time()`` still holds after
+        the receive (an answer first read past the end path's deadline is unresolved; round 2 P2-2)."""
+        try:
+            self.transport.receive(self.host, now_ns, limit=MAX_STATES_PER_TICK)
+        except Exception:  # noqa: BLE001 -- a lost device is the transport's own record, which the close's check reads
+            pass
+        if in_time is not None and not in_time():
+            return
+        if self.recovery_writer is not None:
+            self._poll_writer(self._t(now_ns))
+
+    def closes_under_way(self) -> list:
+        """The record ids of the closes not answered yet (P4b-2b-3b)."""
+        return [c["rid"] for c in self._closes.values()]
+
+    def _poll_writer(self, t: float) -> None:
         for job, kind, value, error in self.recovery_writer.poll():
             if kind == "close_record":
                 self._close_result(job, error, t)
@@ -615,7 +638,6 @@ class RealLoop:
                 ir["state"], ir["error"] = "failed", type(error).__name__
             self._emit({"t": "recovery_record", "event": f"insert_{ir['state']}", "mission_id": ir["mission_id"],
                         "recovery_id": ir["recovery_id"], "error": ir["error"]})
-        self._pair_recovery()
 
     def _record_close_request(self, msg: dict, now_ns: int):
         """§2 item 10 (P4b-2b-3): 'recovery done' with a claim. A press while this claim's close of this recovery is
@@ -694,16 +716,17 @@ class RealLoop:
             reason = "record_closed_core_failed"
             self.session.collect_failed = f"record_close_apply:{type(exc).__name__}:{exc}"
         finally:
+            if isinstance(error, rrec.NotOwner) and close["own"] is getattr(self.transport, "ownership", None):
+                revoke = getattr(self.transport, "revoke", None)  # before the answer's send, which may raise (3b r2 P2-3)
+                if revoke is not None:
+                    revoke("record_owner_lost")
             if reason is not None:
                 self.last_refusal = {"kind": "recovery", "reason": reason}
+            self.close_results.append({"recovery_id": close["rid"], "reason": reason})  # before the send (3b r1 P3-1)
             self.link.a.settle_deferred(("record_close",) + key, reason)
             deliver = getattr(self.link, "deliver_settled", None)
             if deliver is not None:
                 deliver()
-        if isinstance(error, rrec.NotOwner) and close["own"] is getattr(self.transport, "ownership", None):
-            revoke = getattr(self.transport, "revoke", None)
-            if revoke is not None:
-                revoke("record_owner_lost")
         self._emit({"t": "recovery_record", "event": "closed" if reason is None else "close_failed",
                     "recovery_id": close["rid"], "reason": reason})
 

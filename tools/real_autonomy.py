@@ -499,6 +499,7 @@ def _run_session(run, sources, duration_s, stop, record, held, end):
                        closing_disarms=[list(d) for d in loop.closing_disarms])
         except Exception as err:  # noqa: BLE001 -- the closing verdict above is already in the end row
             end["end_fields_error"] = f"closing:{type(err).__name__}:{err}"
+        reason = _settle_closes(run, end, reason, held)
         try:
             loop = run.loop
             end.update(results=list(loop.session.results), permit=loop.permit.state,
@@ -507,6 +508,32 @@ def _run_session(run, sources, duration_s, stop, record, held, end):
         except Exception as err:  # noqa: BLE001
             end.setdefault("end_fields_error", f"summary:{type(err).__name__}:{err}")
     return reason, closing
+
+
+def _settle_closes(run, end, reason, held=None):
+    """P4b-2b-3b: after the closing and before the release, a record close under way waited for (at most 1.0 s, its
+    answer given at most 0.5 s to go out through the server's own queues); what came or did not in the end row's
+    ``record_close``. A claimed link the wait revoked (a close's ``NotOwner``) ends the run as that revocation, not as
+    the clean reason it had (Codex round 1 P2-3). Returns the session's reason."""
+    settle = getattr(run, "settle_record_closes", None)
+    if settle is None:
+        return reason
+    drained = getattr(getattr(held, "server", None), "control_drained", None)  # LiveServer: on its loop thread
+    try:
+        if drained is not None:
+            got = settle(sent=drained)
+        else:
+            got = settle()
+    except Exception as err:  # noqa: BLE001 -- the release goes on
+        got = {"error": f"{type(err).__name__}:{err}"}
+    if got is not None:
+        end["record_close"] = got
+    tr = getattr(getattr(run, "sources", None), "transport", None)
+    if (reason in ("deadline", "signal", "replay_eof") and tr is not None
+            and getattr(tr, "ownership", None) is not None and getattr(tr, "revoked", None) is not None):
+        reason = f"revoked:{tr.revoked}"
+        end["reason"] = reason
+    return reason
 
 
 def _bind_own_socket(path, held):
@@ -1011,6 +1038,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
         closing = run.close(record=record)
     except Exception as err:  # noqa: BLE001
         closing = f"closing_exception:{type(err).__name__}:{err}"
+    reason = _settle_closes(run, end, reason, held)
     loop = run.loop
     end.update(closing=closing, closing_started_ns=loop.closing_started_ns, closing_confirmed_ns=loop.closing_confirmed_ns,
                closing_disarms=[list(d) for d in loop.closing_disarms],

@@ -75,6 +75,11 @@ class Channels:
             self._ordered.append(("request", conn_id, client_id, msg))
             return None
 
+    def has_out(self) -> bool:
+        """Something put out that the server has not taken yet (P4b-2b-3b: the end path's send chance)."""
+        with self._lock:
+            return bool(self._out)
+
     def take_out(self) -> list:
         with self._lock:
             out, self._out = list(self._out), deque()
