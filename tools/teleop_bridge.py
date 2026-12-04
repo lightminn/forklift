@@ -274,7 +274,10 @@ class Bridge:
         self._last_cycle_ns = now_ns
         obs = dprof.Observation(
             dt_s=dt, speed_valid=valid, speed_mps=speed,
-            meas_q=None if reading is None or reading.steering_rad is None else reading.steering_rad,
+            # a DEGRADE reading without its steering carries 0.0 as a placeholder: no measured angle (Codex impl review
+            # round 16 P1-2 -- the presteer never passes on it)
+            meas_q=None if reading is None or reading.steering_rad is None or not reading.steering_known
+            else reading.steering_rad,
             armed=bool(rec.get("armed")), mode=str(rec.get("mode")), target_mps=float(rec.get("target_mps") or 0.0),
             applied_mps=float(rec.get("applied_mps") or 0.0), applied_q=self.core.q_cmd, permit=out.permit,
             port=rec.get("port"), direction_cut=rec.get("direction_cut"), stop=rec.get("stop") or rec.get("disarm") or self.arbiter.preempt_latch,

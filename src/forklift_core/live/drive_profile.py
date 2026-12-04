@@ -238,6 +238,7 @@ class ProfileRunner:
         self.moving = False  # the drive segment has begun (the deadman was held)
         self.drive_t = 0.0
         self.unmeasured_t = 0.0  # the drive's time since its speed was last measured
+        self.measured = False  # the trial's speed was measured once: the start's grace is over
         self.settle_t = 0.0
         self.reached = False
         self.req_mps = 0.0
@@ -372,8 +373,11 @@ class ProfileRunner:
             self.s_m += obs.speed_mps * sign * obs.dt_s
         self.drive_t += obs.dt_s
         self.unmeasured_t = 0.0 if obs.speed_valid else self.unmeasured_t + obs.dt_s
+        self.measured = self.measured or obs.speed_valid
         ramp_s = abs(seg.speed_mps) / lim.accel_mps2
-        if obs.unmeasured_ends and self.unmeasured_t > ramp_s + RAMP_SLACK_S:
+        if obs.unmeasured_ends and not obs.speed_valid and (self.measured or self.unmeasured_t > ramp_s + RAMP_SLACK_S):
+            # the grace is the start's, for the first counts only: once measured, an unmeasured cycle ends the trial
+            # (Codex impl review round 16 P1-1)
             self._end("void:unmeasured")
             return
         if self.drive_t > ramp_s + RAMP_SLACK_S:

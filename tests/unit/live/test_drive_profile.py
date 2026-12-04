@@ -249,16 +249,31 @@ def test_a_degrade_drive_whose_speed_stays_unmeasured_is_void():
 
 
 def test_a_degrade_drive_measured_after_a_short_unmeasured_start_goes_on():
-    """The MTs start counting once the wheels turn: an unmeasured start within the ramp and its slack is no void."""
+    """The MTs start counting once the wheels turn: an unmeasured start (unmeasured from the stand on, as with MTs
+    that never counted since the boot) within the ramp and its slack is no void."""
     rig = Rig()
     rig.unmeasured_ends = True
+    rig.valid = False
     rig.start()
     _into_the_drive(rig)
-    rig.valid = False
     rig.tick(3)
     rig.valid = True
     rig.tick(300)
     assert rig.r.result == "done", rig.r.result
+
+
+def test_a_degrade_drive_losing_its_measurement_after_it_counted_is_void_at_once():
+    """Codex impl review round 16 P1-1: the grace is for the first counts of a start only -- once the trial's speed
+    was measured, an unmeasured cycle of a drive ends it (the distance would not grow while the truck drives on)."""
+    rig = Rig()
+    rig.unmeasured_ends = True
+    rig.start()
+    _into_the_drive(rig)
+    rig.tick(10)
+    assert rig.r.result is None
+    rig.valid = False
+    rig.tick(1)
+    assert rig.r.result == "void:unmeasured", rig.r.result
 
 
 def test_without_degrade_an_unmeasured_stretch_is_no_void():

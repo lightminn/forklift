@@ -189,3 +189,14 @@ def test_a_degrade_profile_on_frozen_counts_is_void_not_driven_on(run):
                             until=lambda rec: False, expect="void:unmeasured")
     assert result == "void:unmeasured", (result, retried)
 
+
+def test_a_degrade_profile_with_the_steering_unknown_never_passes_its_presteer(run):
+    """Codex impl review round 16 P1-2: the steering KTH invalid from the boot -- the DEGRADE reading's steering is
+    unknown (its 0.0 only a placeholder), so the presteer never takes it as measured: the trial is void there and
+    the model is never driven."""
+    r = run("--kth-invalid-at-ms", "M:0", profile=PROFILE, degrade=True)
+    result, retried = trial(r, teleop={"speed_ratio": -1.0, "curvature_ratio": 0.0, "deadman": True},
+                            until=lambda rec: False, expect="void:presteer_timeout")
+    assert result == "void:presteer_timeout", (result, retried)
+    assert r.nonzero() == []
+
