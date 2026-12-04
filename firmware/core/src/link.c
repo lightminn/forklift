@@ -12,7 +12,7 @@
 #define ARM_LEN 12u
 #define CLEAR_LEN 4u
 #define COMMISSION_LEN 19u
-#define STATE_LEN 84u
+#define STATE_LEN 109u /* v4: + the lift multi-turn tail */
 #define BENCH_SET_LEN 55u   /* contract 8; bench14: drv_cfg appended (52); bench16: current_limit_ma (53) */
 #define BENCH_ARM_LEN 16u
 #define BENCH_HOLD_LEN 52u  /* bench15: current_limit_ma appended (bench12: 50 with slew_e4_per_s; bench7: 48) */
@@ -188,6 +188,16 @@ static void put_payload(wr *w, const link_msg *m)
         for (int i = 0; i < 2; i++) {
             put_u16(w, s->kth_alt_crc_errors[i]);
         }
+        put_u32(w, (uint32_t)s->lift_count);
+        put_u32(w, (uint32_t)s->lift_origin_count);
+        put_u16(w, s->lift_epoch);
+        put_u8(w, s->lift_status);
+        put_u16(w, s->lift_zero_frames);
+        put_u16(w, s->lift_peak_step);
+        put_u32(w, s->vehicle_calibration);
+        put_u16(w, s->state_slot);
+        put_u16(w, s->lift_interval_max_us);
+        put_u16(w, s->lift_count_age_us);
         break;
     }
 #if defined(FW_CORE_BENCH)
@@ -348,6 +358,16 @@ static void get_payload(rd *r, link_msg *m)
         for (int i = 0; i < 2; i++) {
             s->kth_alt_crc_errors[i] = get_u16(r);
         }
+        s->lift_count = (int32_t)get_u32(r);
+        s->lift_origin_count = (int32_t)get_u32(r);
+        s->lift_epoch = get_u16(r);
+        s->lift_status = get_u8(r);
+        s->lift_zero_frames = get_u16(r);
+        s->lift_peak_step = get_u16(r);
+        s->vehicle_calibration = get_u32(r);
+        s->state_slot = get_u16(r);
+        s->lift_interval_max_us = get_u16(r);
+        s->lift_count_age_us = get_u16(r);
         break;
     }
 #if defined(FW_CORE_BENCH)

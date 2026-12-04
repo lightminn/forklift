@@ -414,6 +414,12 @@ def _repo_reasons(record_path) -> list:
         vehicle_path=REAL / "vehicle.yaml", watch_path=REAL / "safety_watch.yaml"))
 
 
+def test_the_lift_section_is_not_judged_item_by_item():
+    """Lift multi-turn plan 2.7 / 4: the provisional lift section adds no C12 reason of its own; its gate is
+    lift_build_flags (L3 lift_not_operating)."""
+    assert not [r for r in _repo_reasons(rp.RECORD_YAML) if ":lift." in r]
+
+
 def test_the_two_decisions_remove_exactly_their_two_reasons(tmp_path):
     """2026-11-29 (lead): the repository's defaults went from 31 reasons to 29 -- exactly C4 port_review unset and C13
     overdue_end unmeasured gone, nothing new (no C4 bind or C9 over_approved reason from the 0.15 m/s cap).

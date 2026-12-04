@@ -8,9 +8,9 @@
 
 #include "fw/crc.h"
 
-#define LINK_VERSION 3u
-#define LINK_BODY_MAX 90u /* v3: the 84-byte STATE payload + 6 */
-#define LINK_WIRE_MAX 93u /* COBS(LINK_BODY_MAX) + delimiter, with room for one more code */
+#define LINK_VERSION 4u
+#define LINK_BODY_MAX 115u /* v4: the 109-byte STATE payload + 6 */
+#define LINK_WIRE_MAX 118u /* COBS(LINK_BODY_MAX) + delimiter, with room for one more code */
 
 #define LINK_DRIVE 0x01u
 #define LINK_ARM 0x02u
@@ -71,7 +71,27 @@ typedef struct {
     /* v3, contract 3.3: per axis (0 M steering, 1 H lift) fresh KTH7801 frames, configured-variant CRC
        errors, other-variant CRC errors; each 16-bit modular, cleared only at boot. */
     uint16_t kth_frames[2], kth_crc_errors[2], kth_alt_crc_errors[2];
+    /* v4, lift multi-turn plan 2.6: the lift's multi-turn count (raw sensor direction, 32-bit modular), its origin
+       (L1: the first trusted count), the loss epoch, lift_status (LINK_LIFT_* bits 0-5, the last loss cause in bits
+       6-7), counted 0x0000 frames (modular), the peak counted step (counts/ms, saturated), the short calibration id,
+       the scheduled report slot (modular) and the longest acquisition interval (µs, saturated). */
+    int32_t lift_count, lift_origin_count;
+    uint16_t lift_epoch;
+    uint8_t lift_status;
+    uint16_t lift_zero_frames, lift_peak_step;
+    uint32_t vehicle_calibration;
+    uint16_t state_slot, lift_interval_max_us;
+    uint16_t lift_count_age_us; /* the reported count's acquisition age at mcu_time_us, saturated (0xFFFF: none) */
 } link_state;
+
+/* v4 STATE.lift_status */
+#define LINK_LIFT_HOMED 0x01u
+#define LINK_LIFT_COUNT_VALID 0x02u
+#define LINK_LIFT_COUNT_TENTATIVE 0x04u
+#define LINK_LIFT_CURRENT_FRESH 0x08u
+#define LINK_LIFT_HOMING 0x10u
+#define LINK_LIFT_CURRENT_LIMITED 0x20u
+#define LINK_LIFT_CAUSE_SHIFT 6u
 
 #if defined(FW_CORE_BENCH)
 /* Bench extension (contract 8): one run's settings, consumed once by the BENCH_ARM with its run_id. */
