@@ -665,5 +665,9 @@ def test_a_raised_fit_refuses_two_specs_of_one_name():
     with pytest.raises(ValueError, match="unique"):
         F.fit_instance(scene, proposal, specs=twin, setup=ForkSetup(0.3725), load_for=_load, lift_m=PICK_M,
                        raised=True)
-    # a floor fit keeps its old behaviour
-    F.fit_instance(scene, proposal, specs=twin, setup=ForkSetup(0.3725), load_for=_load)
+    # a floor fit keeps its old behaviour: the same candidates as with the single spec, no raw reference
+    twin_fit = F.fit_instance(scene, proposal, specs=twin, setup=ForkSetup(0.3725), load_for=_load)
+    one_fit = F.fit_instance(scene, proposal, specs={"a": EPAL}, setup=ForkSetup(0.3725), load_for=_load)
+    assert twin_fit is not None and one_fit is not None
+    assert twin_fit.placement_raw_m is None
+    assert twin_fit == one_fit  # the nominal spec wins either way: the twin changes nothing on the floor
