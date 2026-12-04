@@ -1,10 +1,10 @@
-# 승강 높이 A2b — SLAM 높은 작업의 받침 증거 (계획 7 판)
+# 승강 높이 A2b — SLAM 높은 작업의 받침 증거 (계획 8 판)
 
 상위 계획: `docs/plans/2026-12-03-lift-height-surfaces.md`(이하 "상위") 3.3·7·8 절. A1(#723)·A2a(#726, truth 연결)는 머지됐다. A2b 는 상위 계획이 이미 수렴시킨 설계(3.3 의 받침 증거·근접 승계, 7 절의 조합 거부)를 **지금 코드에 어떻게 넣는지**와 시험·PR 순서를 정한다. 설계를 새로 바꾸지 않는다. 코드에서 새로 드러난 것(1.3 의 `lift_alignment_needed`, 2.4 의 받침 사각형과 입구면)과 상위가 "합성 시험으로 먼저 본다"고 남긴 것(8 절 카메라 높이)은 따로 적는다.
 
 지시: 총괄(2026-12-04) — A2b 를 계획 → Codex → 구현 순서로, 러너를 건드리면 재생 게이트.
 
-판 이력: 1 판(21529892) → 2 판(15851e52) = Codex 1 차(P1 3·P2 7) 반영 → 3 판(366fd244) = Codex 2 차(P1 2·P2 4) 반영 → 4 판(00208b8b) = Codex 3 차(P1 1·P2 4) 반영 → 5 판(f452952c) = Codex 4 차(P2 2) 반영 → 6 판(65e206c7) = Codex 5 차(P1 1) 반영 → 7 판 = Codex 6 차(P2 1) 반영, 6 절.
+판 이력: 1 판(21529892) → 2 판(15851e52) = Codex 1 차(P1 3·P2 7) 반영 → 3 판(366fd244) = Codex 2 차(P1 2·P2 4) 반영 → 4 판(00208b8b) = Codex 3 차(P1 1·P2 4) 반영 → 5 판(f452952c) = Codex 4 차(P2 2) 반영 → 6 판(65e206c7) = Codex 5 차(P1 1) 반영 → 7 판(6eb4b0ed) = Codex 6 차(P2 1) 반영 → 8 판 = Codex 7 차(P2 1) 반영, 6 절.
 
 ## 0. 목표와 끝
 
@@ -53,7 +53,7 @@
 - 원거리 판정은 정지 프레임에서 하므로(1.6), **배치 훅**(`far_recognition_hook`)이 **높은 작업일 때만** 그 자리의 `robot.get_world_pose()` 쿼터니언에서 롤·피치(오른손 `R_z R_y R_x`, Isaac 참값 = 모의 IMU 입력, 상위 3.3)를 읽어 `FarRuntime.stop(..., raised_capture=...)` 로 넘긴다. 정지의 근거는 훅 시점 선속도가 아니라 **캡처의 자세 검사**다: 배치의 `SensorCapture`(`perception_adapter.py` 432)는 시작 자세 대비 매 렌더 스텝의 이동·회전을 검사해 넘은 캡처를 버리고, 받아들인 캡처의 끝 자세가 `accepted_pose` 다(Codex 2 차 P2). 그래서 롤·피치는 그 검사를 통과한 캡처 직후의 한 표본이고, 선속도는 보조 기록으로만 둔다. 라이브 경로(`far_recognition_submit_hook`)는 수락 프레임을 다음 틱에 넘겨 훅 자세가 프레임과 같은 표본이라는 보장이 없지만, 높은 라이브 작업은 이미 `surface_unsupported:live` 로 사전 거부되므로(`raised_job.py` 130) 연결하지 않는다.
 - 원점 높이 기준 `{"base_z_m": 0.0, "source": "chassis_model:<모델 디렉터리> base_link on the floor plane"}`. 차체 모델 디렉터리가 `dls08_measured` 가 아니거나 `base_link` 원점이 바퀴 축 반지름만큼 아래가 아니면(URDF 앞바퀴 관절 z = 바퀴 반지름) 기준 없음 → `support_unverified`. 평탄 장면의 정지 모델 기준임을 기록에 남긴다.
 - 저장 위치(Codex 1 차 P2-2): `FarRuntime.stop_apply` 가 원거리 응답에 `raised_capture = {stamp_ns, roll_rad, pitch_rad, speed_mps, base_z_m, source, control_base, odom_base}` 를 붙이고(`control_base` = 그 정지의 제어 자세 x·y·yaw, 지도 xy 변환용; `odom_base` = 같은 정지 요청의 odom 자세, 2.5 의 원거리 기준 고정용), 코어 `_far_adopt` 는 **키가 있을 때만** `attempt["recognition"]["raised_capture"]` 로 옮긴다(키 목록 튜플에 넣지 않음 — 바닥 기록에 `None` 키가 생기지 않게).
-- 진단(Codex 1 차 P2-6, 4 차 P2): 높은 작업에서만 `truth_face(..., support_z_m=)` 에 **캡처 당시 Isaac 팔레트의 `base_link` 기준 바닥 높이**(참값)를 넘겨 `used_error.height_m`·`detector_error.height_m` 의 가짜 오차를 없앤다. 공칭 받침 상면(0.13)을 넘기면 팔레트가 10 mm 높아 포켓 z 가 0.201 인 경우에도 오차 0 으로 기록되므로 쓰지 않는다. 기존 오차 키는 실제 참값 기준 그대로다. **참값 높이는 음수일 수 있다**(Codex 5 차 P1): `aisle_rack_level` 은 바닥에서 집으므로 전방 2.5 m 팔레트를 피치 −0.5° 에서 보면 바닥이 `base_link` 에서 약 −21.8 mm 이고, `truth_face` → `face_poses` → `fork_fit` 은 음수 `support_z_m` 에 `ValueError` 를 내 유효한 원거리 인식이 미션 실패로 끝난다(`far_recognition_runtime.py` 352·409, `recognition_truth.py` 146, `fork_fit.py` 148). 그래서 높이를 `fork_fit` 에 넣지 않는다: 포켓 쌍 선택은 지금처럼 팔레트 로컬 좌표·높이 0 에서 하고, 고른 두 포켓 중심을 캡처 당시 Isaac 팔레트·차체 자세(6 자유도)로 `base_link` 에 옮겨 포켓별 z 를 얻는다 — 음수 높이와 기울어진 자세가 그대로 남는다. **면 위의 점과 삽입 방향도 같은 변환으로 옮기고**, 그 방향의 xy 투영에서 yaw 를 구해 카메라를 향한 면의 선택과 `used_error`·`single_error`·`detector_error` 의 `yaw_rad`·`lateral_m`·`along_m`·`distance_m` 에 쓴다 — 포켓 중심만 6 자유도로 옮기고 면 yaw 는 평면 값으로 두면 기울어진 장면에서 다른 좌표계끼리 오차를 잰다(Codex 6 차 P2, `recognition_bridge.py` 53). 이 6 자유도 표본은 러너가 정지 훅에서 이미 읽는 두 객체의 위치·쿼터니언으로 **높은 작업에만** 별도 진단 인자로 넘긴다 — 기존 평면 인자·주행 기록(`record_step`, `lag_fit` 의 실제 입력)은 그대로라 `lag_fit` 과 바닥의 `FarRecognition.stop` 요청 해시는 바뀌지 않는다. 바닥 작업은 지금 경로 그대로.
+- 진단(Codex 1 차 P2-6, 4 차 P2): 높은 작업에서만 `truth_face(..., support_z_m=)` 에 **캡처 당시 Isaac 팔레트의 `base_link` 기준 바닥 높이**(참값)를 넘겨 `used_error.height_m`·`detector_error.height_m` 의 가짜 오차를 없앤다. 공칭 받침 상면(0.13)을 넘기면 팔레트가 10 mm 높아 포켓 z 가 0.201 인 경우에도 오차 0 으로 기록되므로 쓰지 않는다. 기존 오차 키는 실제 참값 기준 그대로다. **참값 높이는 음수일 수 있다**(Codex 5 차 P1): `aisle_rack_level` 은 바닥에서 집으므로 전방 2.5 m 팔레트를 피치 −0.5° 에서 보면 바닥이 `base_link` 에서 약 −21.8 mm 이고, `truth_face` → `face_poses` → `fork_fit` 은 음수 `support_z_m` 에 `ValueError` 를 내 유효한 원거리 인식이 미션 실패로 끝난다(`far_recognition_runtime.py` 352·409, `recognition_truth.py` 146, `fork_fit.py` 148). 그래서 높이를 `fork_fit` 에 넣지 않는다: 포켓 쌍 선택은 지금처럼 팔레트 로컬 좌표·높이 0 에서 하고, 고른 두 포켓 중심을 캡처 당시 Isaac 팔레트·차체 자세(6 자유도)로 `base_link` 에 옮겨 포켓별 z 를 얻는다 — 음수 높이와 기울어진 자세가 그대로 남는다. **면 위의 점과 삽입 방향도 같은 변환으로 옮긴다**. 카메라를 향한 면을 거르는 첫 검사는 변환한 **3 차원** 삽입 방향과 원본 캡처의 카메라 원점으로 하고(xy 투영이면 높이 성분이 빠져 부호가 뒤집힐 수 있다: T11 0.66 m 폭·카메라 0.27 m·롤 +0.5°·`+y` 면 월드 y −2 mm 에서 3 차원 +0.36 mm, xy −0.87 mm — Codex 7 차 P2), 통과한 면 사이의 `used_yaw` 비교와 `used_error`·`single_error`·`detector_error` 의 `yaw_rad`·`lateral_m`·`along_m`·`distance_m` 에는 그 방향의 xy 투영 yaw 를 쓴다 — 포켓 중심만 6 자유도로 옮기고 면 yaw 는 평면 값으로 두면 기울어진 장면에서 다른 좌표계끼리 오차를 잰다(Codex 6 차 P2, `recognition_bridge.py` 53). 이 6 자유도 표본은 러너가 정지 훅에서 이미 읽는 두 객체의 위치·쿼터니언으로 **높은 작업에만** 별도 진단 인자로 넘긴다 — 기존 평면 인자·주행 기록(`record_step`, `lag_fit` 의 실제 입력)은 그대로라 `lag_fit` 과 바닥의 `FarRecognition.stop` 요청 해시는 바뀌지 않는다. 바닥 작업은 지금 경로 그대로.
 
 ### 2.4 받침 증거 (순수 함수 + 코어 호출 자리 그대로)
 
@@ -101,7 +101,7 @@
 ② `instance_fit` 합성 깊이(0.13 받침, 받침 앞면 0.10 m 후퇴): 명목 후보와 오차 후보(차체 피치 ±0.5°, 원점 z ±5 mm, 받침 보정 뒤 채택 면 전환)의 `placement_raw_m` 수직 잔차와 `support_state` 분포. prior 는 두고 팔레트만 10 mm 올린 경우는 잔차를 기록하는 사례(상위 3.3 의 원시 0.1488 → 18.8 mm, 통과), 30 mm 올린 경우 `support_mismatch`. **마스크 번짐 주입**(상위 8 절: 받침 픽셀이 팔레트 마스크로 번짐)에서 판정이 통과로 바뀌지 않음. 바닥(0) 후보의 결과 불변(기존 golden).
 ③ `support_frame.lowered` + 검출기: 0.13 받침 위 EPAL 6·T11 합성 깊이(카메라 0.27, 근접 거리)에서 검출되는지, 띠·광선 판정·`_column_grid`·`lower_band_is_clipped` 가 받침 기준인지, 원거리 기준 검출부터 `waive_far_confirmed` 재호출이 열리는 데까지가 같은 받침 좌표로 이어지는지. `s=0` 은 결과가 바이트 그대로. `diagnose_detection` 이 높은 기록을 같은 관측으로 재현하고 참값 라벨도 같은 좌표에서 맞으며 바닥 기록은 지금과 같음, `recompute_far_recognition` 이 높은 기록의 `used` 를 재현.
 ④ 추적: 융합 결과가 바뀌어도(다른 관측의 z 이동 −2 mm) 원시점과 그 캡처 자세가 그대로 복사되어 잔차가 유지된다.
-⑤ 진단 참값(`truth_face` 높은 작업 경로): 바닥 집기 + 음수 z(−21.8 mm, 피치 −0.5°)에서 예외 없이 포켓별 z, **롤 + 비스듬한 진입**에서 두 포켓의 서로 다른 z·선택된 면·yaw·오차 성분이 손 계산과 같음, 0.13 받침 + 10 mm 높은 팔레트에서 오차 10 mm, 바닥 작업은 지금 값. 증거 함수: 명목 장면(몸체 중심이 받침 위, 입구면은 받침 밖)에서 두 조건 통과, 사각형 밖, `TOL + 1 mm`, `uncertain`, 원시점 없음, 원점 기준 없음, 비유한, 롤·피치 회전의 부호(오른손 `R_z R_y R_x` 의 손 계산 값과 대조), **피치 ±0.5° 에서 문턱 양쪽**(입구면 잔차 `TOL ± 1 mm` 가 몸체 중심으로 계산했다면 뒤집히는 사례 — 입구면 점을 쓰는지 고정).
+⑤ 진단 참값(`truth_face` 높은 작업 경로): 바닥 집기 + 음수 z(−21.8 mm, 피치 −0.5°)에서 예외 없이 포켓별 z, **롤 + 비스듬한 진입**에서 두 포켓의 서로 다른 z·선택된 면·yaw·오차 성분이 손 계산과 같음, 3 차원과 xy 의 향함 부호가 갈리는 사례(위 T11 수치)에서 3 차원 쪽 면이 선택됨, 0.13 받침 + 10 mm 높은 팔레트에서 오차 10 mm, 바닥 작업은 지금 값. 증거 함수: 명목 장면(몸체 중심이 받침 위, 입구면은 받침 밖)에서 두 조건 통과, 사각형 밖, `TOL + 1 mm`, `uncertain`, 원시점 없음, 원점 기준 없음, 비유한, 롤·피치 회전의 부호(오른손 `R_z R_y R_x` 의 손 계산 값과 대조), **피치 ±0.5° 에서 문턱 양쪽**(입구면 잔차 `TOL ± 1 mm` 가 몸체 중심으로 계산했다면 뒤집히는 사례 — 입구면 점을 쓰는지 고정).
 ⑥ 코어 승계(상위 3.3 목록): 같은 팔레트 자세 보정(유지), 같은 앞면 중복 패턴(한 성분), 사슬 0.11·0.15·0.19(한 성분), 폭 0.10 초과 성분(불확인), 0.15 m 안 하나·0.20 m 안 둘(거부 — **새 `planning_pickup`·접근 경로가 설치되지 않음**까지 확인), 행 0.18·0.22·0.26 의 성분이 안에 듦, 채택 행 식별 실패(불확인), 하단 면제 재호출 채택 때 그 호출의 행으로 판정, 두 번째 재캡처의 **미검출·기하 거부**(같은 세대면 첫 판정 유지, 세대가 바뀌었으면 폐기)와 **다중 + 기하 통과 → 멈춤**, **다중 + 기하 거부 → 첫 경로 재개**, 멈춤의 최종 사유 `surface:support_unverified`·마지막 출력(바퀴 0·승강 유지)·종료 기록·재생 비교(받침 접촉 판독 실패를 주입한 **형식 2** 경계 기록 포함 — 아래 감시 키), 두 번째가 원거리 기준에 대조, 원거리–근접 사이 SLAM 보정만 0.16 m 바꾼 회귀(세대 유지, `waive` 0.15 의 첫 필터와 0.20 승계 양쪽이 통과 — 기준이 odom 이라), odom 연속성 토큰을 바꿔 주입한 세대 변경(폐기).
 ⑦ 조합 거부: slam 높은 작업 통과, `near_capture_expected off`·`recognition off`·slam 없는 인식·`--repeat-captures` 거부.
 ⑧ 바닥 불변: 바닥 slam 실행의 원거리 생성 인자, `FarRecognition.stop` 의 해시 요청·응답·감시 목록, `detect_pockets_expected` 의 후보 응답, 실제 기록 객체(`_candidate_record()` 의 dict, 코어가 `asdict()` 하는 `ExpectedCandidate`·`PocketObservation`)와 최종 기록이 그대로(4 절).
@@ -198,6 +198,14 @@ Codex 5 차가 확인한 것: `support_contacts` 를 `raised_plan_ is not None` 
 | P2 | 포켓 중심만 6 자유도로 옮기고 면 선택·yaw 는 평면이면 오차 성분이 다른 좌표계 | 2.3 면 점·삽입 방향도 같은 변환, 높은 작업 전용 진단 인자, ⑤ 롤 + 비스듬한 진입 |
 
 Codex 6 차가 확인한 것: `fork_fit` 은 포켓 쌍을 먼저 고르고 수직 적합은 뒤에 보므로 높이 0 에서 골라도 쌍은 같다. `lag_fit` 은 `truth_base_at_stop` 을 읽지 않고 `record_step` 의 평면 기록을 쓴다.
+
+### ② Codex 재검토 7 차 (계획 7 판)
+
+6 차 P2 해소, 새 P1 없음, P2 1.
+
+| 지적 | 내용 | 처리 |
+|---|---|---|
+| P2 | 카메라를 향한 면 검사를 xy 투영으로 하면 기울어진 차체에서 부호가 뒤집혀 다른 면 선택 | 2.3 향함 검사는 3 차원 방향·카메라 원점, yaw 비교·오차는 xy, ⑤ 부호가 갈리는 사례 |
 
 ### ③ 독립 검토 ("적히지 않은 전제")
 
