@@ -280,7 +280,8 @@ class Bridge:
             port=rec.get("port"), direction_cut=rec.get("direction_cut"), stop=rec.get("stop") or rec.get("disarm") or self.arbiter.preempt_latch,
             # only the command the arbiter accepted (owner, lease, generation, age) carries the operator's deadman:
             # an observer's or a refused message never releases anything (Codex G6 code review P1-1)
-            deadman=bool(self.arbiter.teleop and self.arbiter.teleop.get("deadman")), policy=rec.get("policy"))
+            deadman=bool(self.arbiter.teleop and self.arbiter.teleop.get("deadman")), policy=rec.get("policy"),
+            unmeasured_ends=self.degrade)
         row = self.profile.step(now_ns, obs)
         if self.profile.zero_now:
             # the request dropped to zero (an end, or a drive finished): the accepted command's speed goes to zero

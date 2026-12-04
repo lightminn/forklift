@@ -1000,6 +1000,52 @@ def test_the_first_duty_shown_in_the_cycle_the_latch_ends_is_still_recorded():
     assert len(first) == 1 and max(first[0]["duty"]) > 0, evs
 
 
+def test_an_unmeasured_stand_needs_every_mt_installed_and_sound():
+    """Codex impl review round 15 P1-1: a stand the counts show is one only while each MT could count -- installed,
+    not off, not missing; with no MT the counts never move whatever the wheels do."""
+    r = armed(drig())
+    r.run(40)
+    assert r.bridge.unmeasured_stand()
+    r = armed(drig(cfg={"mt_installed": (False, False)}))
+    r.run(40)
+    assert not r.bridge.unmeasured_stand()
+    r = armed(drig())
+    r.bridge.set_part_off("mt_left", True)
+    r.run(40)
+    assert not r.bridge.unmeasured_stand()
+
+
+def test_the_first_duty_is_found_in_any_state_of_the_cycle():
+    """Codex impl review round 15 P2-2: two STATEs in one cycle -- ARMED with the first duty, then STOPPING with
+    none: the first duty is the earlier one's."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    r.run(20, teleop=held(False))
+    floor.reason = "scan_stale"
+    for _ in range(80):
+        r.cycle(teleop=held(False))
+        if r.bridge._first_duty.get(1, {}).get("seq") is not None:  # noqa: SLF001
+            break
+    else:
+        raise AssertionError("no DRIVE after the latch")
+    state = r.mcu.state
+
+    def armed_then_stopping():
+        s = state()
+        if not hasattr(armed_then_stopping, "n"):
+            armed_then_stopping.n = 0
+        armed_then_stopping.n += 1
+        if armed_then_stopping.n == 2:  # the cycle's second STATE: the board stopping, its duty gone
+            return replace(s, mode=Mode.STOPPING, duty_e4=(0, 0, 0, 0))
+        return s
+    r.mcu.state = armed_then_stopping
+    r.cycle(teleop=held(False))
+    r.mcu.state = state
+    evs = [e for rec in r.recs for e in rec.get("permit_events", ())]
+    first = [e for e in evs if e["kind"] == "lidar_unjudgeable_first_duty"]
+    assert len(first) == 1 and max(first[0]["duty"]) > 0, evs
+
+
 def test_latches_of_both_directions_in_one_cycle_each_get_their_first_duty():
     """Codex impl review round 13 P2-5: still rolling forward with reverse asked, both directions' obstacle zeros
     turn unjudgeable in the same cycle -- the reverse latch's first applied duty is recorded too (the second latch

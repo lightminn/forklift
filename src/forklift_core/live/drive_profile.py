@@ -210,6 +210,9 @@ class Observation(NamedTuple):
     stop: object
     deadman: bool = False  # the deadman of the command the arbiter accepted (never a message it refused)
     policy: str | None = None  # the arbiter's policy reason
+    # a DEGRADE session (teleop degraded parts, Codex impl review round 15 P1-1): a drive whose speed stays unmeasured
+    # past the ramp has no distance to end on -- the trial is void instead of driven on to the overtime
+    unmeasured_ends: bool = False
 
 
 @dataclass
@@ -234,6 +237,7 @@ class ProfileRunner:
         self.s_m = 0.0
         self.moving = False  # the drive segment has begun (the deadman was held)
         self.drive_t = 0.0
+        self.unmeasured_t = 0.0  # the drive's time since its speed was last measured
         self.settle_t = 0.0
         self.reached = False
         self.req_mps = 0.0
@@ -248,7 +252,7 @@ class ProfileRunner:
         return out
 
     def _enter(self, host_ns: int) -> None:
-        self.seg_t = self.s_m = self.drive_t = self.settle_t = 0.0
+        self.seg_t = self.s_m = self.drive_t = self.settle_t = self.unmeasured_t = 0.0
         self.moving = self.reached = False
         self._marks.append({"label": f"profile:{self.trial}:{self.segment.label}:start", "host_ns": host_ns})
 
@@ -367,7 +371,11 @@ class ProfileRunner:
         if obs.speed_valid:
             self.s_m += obs.speed_mps * sign * obs.dt_s
         self.drive_t += obs.dt_s
+        self.unmeasured_t = 0.0 if obs.speed_valid else self.unmeasured_t + obs.dt_s
         ramp_s = abs(seg.speed_mps) / lim.accel_mps2
+        if obs.unmeasured_ends and self.unmeasured_t > ramp_s + RAMP_SLACK_S:
+            self._end("void:unmeasured")
+            return
         if self.drive_t > ramp_s + RAMP_SLACK_S:
             expected = abs(seg.speed_mps)
             if abs(obs.applied_mps) < expected - self.tolerance_mps:

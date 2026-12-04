@@ -111,6 +111,8 @@ class Rig:
         self.deadman = True
         self.armed = True
         self.applied = None  # None: the plant applies the request
+        self.valid = True  # the speed measured
+        self.unmeasured_ends = False  # a DEGRADE session: an unmeasured drive cannot end on its distance
         self.rows, self.marks = [], []
 
     def msg(self):
@@ -124,10 +126,10 @@ class Rig:
             req_k = out["curvature_ratio"] * LIM.kappa_max
             self.q = LIM.q_of_kappa(req_k)  # steering follows at once in this rig
             self.speed = req_v if self.applied is None else self.applied
-            obs = dp.Observation(dt_s=DT, speed_valid=True, speed_mps=self.speed, meas_q=self.q, armed=self.armed,
+            obs = dp.Observation(dt_s=DT, speed_valid=self.valid, speed_mps=self.speed, meas_q=self.q, armed=self.armed,
                                  mode="TELEOP" if self.armed else "IDLE", target_mps=req_v, applied_mps=self.speed,
                                  applied_q=self.q, permit=(1.0, "ok"), port="queued", direction_cut=None, stop=None,
-                                 deadman=self.deadman)
+                                 deadman=self.deadman, unmeasured_ends=self.unmeasured_ends)
             row = self.r.step(self.t, obs)
             if row is not None:
                 self.rows.append(row)
@@ -224,6 +226,48 @@ def test_a_drive_that_takes_too_long_is_void():
     rig.r.tolerance_mps = 1.0  # let the speed check pass so only the clock judges
     rig.tick(300)
     assert rig.r.result == "void:overtime"
+
+
+def _into_the_drive(rig):
+    for _ in range(400):
+        if rig.r.moving:
+            return
+        rig.tick()
+    raise AssertionError("never drove")
+
+
+def test_a_degrade_drive_whose_speed_stays_unmeasured_is_void():
+    """Codex impl review round 15 P1-1: in a DEGRADE session a drive whose speed stays unmeasured past the ramp has
+    no distance to end on -- the trial is void, not driven on to the overtime."""
+    rig = Rig()
+    rig.unmeasured_ends = True
+    rig.start()
+    _into_the_drive(rig)
+    rig.valid = False
+    rig.tick(60)
+    assert rig.r.result == "void:unmeasured", rig.r.result
+
+
+def test_a_degrade_drive_measured_after_a_short_unmeasured_start_goes_on():
+    """The MTs start counting once the wheels turn: an unmeasured start within the ramp and its slack is no void."""
+    rig = Rig()
+    rig.unmeasured_ends = True
+    rig.start()
+    _into_the_drive(rig)
+    rig.valid = False
+    rig.tick(3)
+    rig.valid = True
+    rig.tick(300)
+    assert rig.r.result == "done", rig.r.result
+
+
+def test_without_degrade_an_unmeasured_stretch_is_no_void():
+    rig = Rig()
+    rig.start()
+    _into_the_drive(rig)
+    rig.valid = False
+    rig.tick(60)
+    assert rig.r.result != "void:unmeasured"
 
 
 def test_presteer_that_never_settles_is_void():

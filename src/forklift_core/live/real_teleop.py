@@ -27,7 +27,7 @@ from forklift_core.safety.arbiter import PARTS_LEASED, Feedback
 from forklift_core.safety.teleop_drive import TeleopLimits, bundle
 from forklift_core.safety.truth_access import SafetySpeed
 
-from forklift_core.live.teleop_parts import MISSING, MtTracker, TeleopParts
+from forklift_core.live.teleop_parts import MISSING, OK, UNOBSERVED, MtTracker, TeleopParts
 
 SCHEMA = "teleop_bridge/1"
 STANDING_MPS = 0.01  # the stop confirmation's speed (MissionCore.STANDING_MPS)
@@ -691,6 +691,7 @@ class TeleopBridge:
         self._made_under: tuple | None = None
         # the nonzero DRIVEs made lately with their largest wheel target: a lowered cap cuts the ones over it
         self._made_nonzero: deque = deque(maxlen=32)
+        self._fd_rx = 0  # the receive number up to which the STATEs were checked for a latch's first duty
 
     # ------------------------------------------------------------------ inputs
     def add_sample(self, sample: Sample) -> None:
@@ -904,6 +905,8 @@ class TeleopBridge:
         from a stand never driven)."""
         if not self.degrade or self.reading is None or not self._unmeasured(self.reading) or not self.samples:
             return False
+        if any(self.mt.status(w).state not in (OK, UNOBSERVED) for w in (0, 1)):
+            return False  # an MT not installed, off or missing never counts, whatever the wheels do (round 15 P1-1)
         st = self.samples[-1].state
         return st.duty_e4[0] == 0 and st.duty_e4[1] == 0 and counts_still(self.samples, self.params)
 
@@ -1125,13 +1128,16 @@ class TeleopBridge:
             self._tail_step(now_ns, applied, rec)
         if self._events_out:
             rec["escape_events"], self._events_out = self._events_out, []
+        fresh = [s.state for s in self._since(self._fd_rx)]  # every STATE of the cycle (round 15 P2-2)
+        self._fd_rx = self.rx_count
         for d in list(self._first_duty):
-            if st is not None and st.mode == Mode.ARMED and self._duty_after_latch(st, d):
-                # the STATE in hand first: it may show the first duty in the cycle its latch ends (round 14 P2-3)
+            # the STATEs in hand first: they may show the first duty in the cycle its latch ends (round 14 P2-3)
+            hit = next((s for s in fresh if s.mode == Mode.ARMED and self._duty_after_latch(s, d)), None)
+            if hit is not None:
                 ev = self._first_duty.pop(d)["event"]
                 self.permit_events.append({"kind": "lidar_unjudgeable_first_duty", "direction": ev["direction"],
-                                           "from": ev["from"], "to": ev["to"], "mcu_time_us": int(st.mcu_time_us),
-                                           "duty": [st.duty_e4[0] / 1e4, st.duty_e4[1] / 1e4]})
+                                           "from": ev["from"], "to": ev["to"], "mcu_time_us": int(hit.mcu_time_us),
+                                           "duty": [hit.duty_e4[0] / 1e4, hit.duty_e4[1] / 1e4]})
             elif self._latch.get(d) is None:
                 del self._first_duty[d]  # its latch ended (released, the lidar judged again): nothing to tie
         if self.permit_events:
