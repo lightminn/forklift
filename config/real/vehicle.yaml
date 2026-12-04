@@ -81,3 +81,28 @@ teleop_speed_limit:
   # until the S5 stopping-distance measurement fixes it (0.2 m/s is the plan's slow teleop figure, section 3.4).
   mps: 0.2
   provenance: {source: plan_slow_teleop_figure, measured: false, until: S5}
+
+lift:
+  # The lift's multi-turn KTH axis (docs/plans/2026-12-03-lift-multiturn-homing.md 2.7): the generated header's
+  # FW_LIFT_* and, hashed whole (measured marks, floor phase and records included), part of the calibration ID.
+  # Every value is the plan's provisional figure; nothing here is measured. FW_LIFT_MEASURED needs turns_per_m,
+  # count_sign, duty_sign, travel_m, max_motor_rps and home_current_separation measured (bench procedure 2, S3);
+  # FW_LIFT_OPERATING also needs a measured floor_phase clear of the 0x0000 band, or operating_exception
+  # ({record, sha256}: a lead decision in the repository naming this section's lift_fingerprint).
+  turns_per_m: {value: 4.0, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  count_sign: {value: 1, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  duty_sign: {value: 1, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  travel_m: {value: [-0.01, 0.25], provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  max_motor_rps: {value: 125.0, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  max_duty_e4: {value: 2000, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  gap_us: {value: 3000, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  step_per_ms: {value: 512, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  zero_near: {value: 512, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  bundle_max_us: {value: 200, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  home_bottom_a_min: {value: 0.3, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  home_profiles: {value: [], provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  home_current_separation: {provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  floor_phase: {value: null, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  floor_phase_tol: {value: null, provenance: {source: lift_plan_2026_12_03_provisional, measured: false, until: S3}}
+  calibration_id: null
+  operating_exception: null
