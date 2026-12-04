@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
 import hashlib
 import io
 import json
@@ -65,6 +66,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools"))
 import slam_survey_bundle as ssb  # noqa: E402
+import real_survey_erase as rse  # noqa: E402
 
 from forklift_core.live import survey_erase, survey_site  # noqa: E402
 from forklift_core.localization.start_reloc import base_from_rear  # noqa: E402
@@ -232,7 +234,7 @@ def read_fit(path: Path, *, records, settings: Settings, first_report: Path) -> 
 
 
 def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | None = None, fit=None,
-          pass_id: str | None = None) -> dict:
+          pass_id: str | None = None, masker=None, mask_sha256: str | None = None) -> dict:
     """Every scan of ``inputs.sends()`` through ``exchange`` (``SlamLinkClient.exchange``: one reply per scan, a
     ``failed`` one raised), in order, each reply a row of ``out/sends.jsonl``. Ends at the first failure. ``ok``: every
     scan answered, each expected one ``processed`` and each start-up drop ``skipped``, and no problem from the choice
@@ -240,7 +242,10 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
     record's end problems (``END_PROBLEMS``, ``end_not_processed``) block a supplement only (plan 2.2-4): without one
     they are reported in ``end_problems`` and the drive stays ok. ``records`` (``check_records``) and ``settings`` are
     written with the verdict, so the bundle maps what the drive sent; ``fit`` (``read_fit``) names the start the
-    odometry was placed on in a second mapping; ``pass_id`` the token the pass's containers name too."""
+    odometry was placed on in a second mapping; ``pass_id`` the token the pass's containers name too. ``masker``
+    (``real_survey_erase.load_masker``, the final mapping): each scan's beams ending in the mask go as NaN, every row
+    names them (``nan_beams``) and ``drive.json`` the mask (C3c-2 D5). ``laser``: the first sent scan's range limits,
+    the Karto laser slam_toolbox made (the erase check's)."""
     from forklift_core.live.survey_build import END_PROBLEMS
     from forklift_core.localization.slam_link import SlamLinkFailure
 
@@ -252,6 +257,8 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
     sent = 0
     complete = True
     digest = hashlib.sha256()  # the bytes written, as they are written: the bundle binds the rows to it
+    laser = None
+    masked = {"scans_with_nan": 0, "beams": 0}
 
     with open(out / "sends.jsonl", "wb") as handle:
         def put(row):
@@ -264,8 +271,26 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
             row = {"scan_id": s.scan.scan_id, "stamp_s": s.scan.stamp_s, "record": s.candidate.n,
                    "roles": list(s.roles), "expect_pose": s.expect_pose, "measured": s.candidate.measured,
                    "odom": list(s.candidate.base), "rear": list(s.candidate.rear)}
+            scan = s.scan
+            if laser is None:
+                laser = {"range_min_m": float(scan.range_min_m), "range_max_m": float(scan.range_max_m)}
+            if masker is not None:
+                try:
+                    nan = masker.beams(scan, s.candidate.n)
+                except rse.Refused as exc:
+                    failed = {"scan_id": scan.scan_id, "reason": f"mask: {exc}"}
+                    put({**row, "status": "failed", "reason": failed["reason"]})
+                    complete = False
+                    break
+                row["nan_beams"] = nan
+                if nan:
+                    ranges = np.array(scan.ranges_m, float, copy=True)
+                    ranges[nan] = np.nan
+                    scan = dataclasses.replace(scan, ranges_m=ranges)
+                    masked["scans_with_nan"] += 1
+                    masked["beams"] += len(nan)
             try:
-                reply = exchange(s.scan)
+                reply = exchange(scan)
             except SlamLinkFailure as exc:
                 failed = {"scan_id": s.scan.scan_id, "reason": exc.reason if exc.reason is not None else str(exc)}
                 put({**row, "status": "failed", "reason": failed["reason"]})
@@ -290,7 +315,8 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
               "problems": problems, "end_problems": end_problems, "counts": dict(sorted(inputs.counts.items())),
               "forced": forced, "records": list(records or []),
               "settings": settings_view(settings) if settings is not None else None, "fit": fit,
-              "pass_id": pass_id, "sends_sha256": digest.hexdigest()}
+              "pass_id": pass_id, "sends_sha256": digest.hexdigest(), "laser": laser,
+              "mask": None if masker is None else {"sha256": mask_sha256, **masked}}
     (out / "drive.json").write_text(json.dumps(result, indent=1))
     return result
 
@@ -1173,6 +1199,106 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
     return report_exit(report), line
 
 
+def mask_build(build: Path, *, settings: Settings, slam_params: Path, no_auto: bool) -> tuple[int, dict]:
+    """C3c-2 D3: ``b<k>/mask.json`` from the first pass and the fit (``auto``: the 0.25 s samples of every scan, plan
+    2.3-1) and ``b<k>/mask_edit.json`` when the build has one (hand rectangles on earlier builds' final maps), each
+    file read once and bound to the hashes it was made with. A chain's dilated cells touching the zone write
+    ``b<k>/mask_refusal.json`` instead: exit 4. ``(exit, line)``: 0 written, 2 an input refused, 3 not durable."""
+    from forklift_core.live import site_record as sr
+
+    build = Path(build).resolve()
+    survey, k = build.parent, int(build.name[1:])
+    try:
+        for name in ("mask.json", "mask_refusal.json"):
+            if (build / name).exists():
+                raise rse.Refused("mask_exists", str(build / name))
+        params = rse.karto_params(slam_params)
+        res = params["resolution"]
+        first = rse.read_pass(build / "first")
+        rep = first.report
+        if not (rep.get("ok") is True and rep.get("bundle_written") is True
+                and rep.get("frame") == "odometry_from_site_start_unfitted"):
+            raise rse.Refused("first_build_not_ok", str(build / "first"))
+        fbundle = rse.read_bundle(build / "first" / "bundle", rep.get("map_id"))
+        fit_raw = (build / "fit.json").read_bytes()
+        fit = json.loads(fit_raw)
+        if not (fit.get("ok") is True and fit.get("report_sha256") == first.report_sha256
+                and fit.get("first_map_id") == fbundle.map_id):
+            raise rse.Refused("fit_not_this_first_build", str(build / "fit.json"))
+        F = tuple(float(v) for v in fit["transform"])
+        zone = tuple(float(v) for v in sr.load_site_record(build / "survey" / "site_record.yaml").zone)
+        current = {r["name"]: r["sha256"] for r in rep.get("records") or []}
+        entries, chains = [], {}
+        if not no_auto:
+            grid = fbundle.karto_grid(res)
+            paths = []
+            for name, digest in current.items():
+                if _sha(build / "survey" / name) != digest:
+                    raise rse.Refused("records_changed", name)
+                paths.append(build / "survey" / name)
+            lim = first.drive.get("laser") or {}
+            laser = survey_erase.laser_model(lim["range_min_m"], lim["range_max_m"], params["max_laser_range"])
+            chain = rse.Chain.of("first", first.rows, first.nodes, origin=(0.0, 0.0, 0.0), P=F)
+            lx, ly, _z, lyaw = (float(v) for v in settings.laser_xyz_yaw)
+            scans = rse.laser_scans(rse.sample_scans(make_inputs(paths, settings)), chain, (lx, ly, lyaw))
+            counts = survey_erase.recount(grid, scans, laser)
+            entries += rse.auto_entries(fbundle.values, grid, counts, F, zone=zone, res=res, map_id=fbundle.map_id)
+        edit_raw = (build / "mask_edit.json").read_bytes() if (build / "mask_edit.json").exists() else None
+        if edit_raw is not None:
+            edit, why = rse.read_mask_edit(edit_raw, zone=zone, k=k)
+            if why:
+                raise rse.Refused(why.split(":")[0], why)
+            map_ids = {}
+            for j in sorted({r["build"] for r in edit["rects"]}):
+                src = survey / f"b{j}"
+                data = rse.read_pass(src / "final", reason="mask_source_mismatch")
+                jr, fit_j = data.report, src / "fit.json"
+                origin = (jr.get("fit") or {}).get("origin_rear")
+                if not (jr.get("bundle_written") is True and jr.get("frame") == "site_fitted" and origin is not None
+                        and isinstance(jr.get("map_id"), str)):
+                    raise rse.Refused("mask_source_mismatch", f"b{j} has no site-fitted final bundle")
+                files = rse.chain_files(survey, f"b{j}/final", data, fit=fit_j)
+                if files[f"b{j}/fit.json"] != jr["fit"].get("sha256"):
+                    raise rse.Refused("mask_source_mismatch", f"b{j}/fit.json is not its final's fit")
+                # Codex C3c round 5: per record -- every record b<j> mapped is this build's, by name and hash
+                theirs = jr.get("records") or []
+                if not theirs or any(current.get(r.get("name")) != r.get("sha256") for r in theirs):
+                    raise rse.Refused("mask_source_mismatch", f"b{j} mapped other records")
+                map_ids[j] = jr["map_id"]
+                chains[f"b{j}"] = {"folder": f"b{j}/final", "origin": [float(v) for v in origin],
+                                   "P": [0.0, 0.0, 0.0], "map_id": jr["map_id"], "files": files}
+            entries += rse.manual_entries(edit, res, map_ids)
+        if any(e["chain"] == "first" for e in entries):
+            chains["first"] = {"folder": f"b{k}/first", "origin": [0.0, 0.0, 0.0], "P": list(F),
+                               "map_id": fbundle.map_id, "files": rse.chain_files(survey, f"b{k}/first", first)}
+        header = {"no_auto_erase": bool(no_auto), "first_report_sha256": first.report_sha256,
+                  "fit_sha256": hashlib.sha256(fit_raw).hexdigest(), "first_map_id": fbundle.map_id,
+                  "slam_params_sha256": params["sha256"], "max_laser_range": params["max_laser_range"],
+                  "mask_edit_sha256": None if edit_raw is None else hashlib.sha256(edit_raw).hexdigest()}
+        mask, refusal = rse.assemble(k, entries, zone=zone, res=res, chains=chains, header=header)
+    except rse.Refused as exc:
+        return 2, {"ok": False, "reason": exc.reason, "error": str(exc)}
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
+        return 2, {"ok": False, "reason": "mask_inputs_unreadable", "error": f"{type(exc).__name__}: {exc}"}
+    out = build / ("mask.json" if refusal is None else "mask_refusal.json")
+    tmp = _write_new(out, json.dumps(mask if refusal is None else refusal, indent=1))
+    try:
+        os.link(tmp, out)
+    except FileExistsError:
+        return 2, {"ok": False, "reason": "mask_exists", "error": str(out)}
+    finally:
+        tmp.unlink(missing_ok=True)
+    try:
+        _sync(build, published=True)
+    except NotDurable as exc:
+        return 3, {"ok": False, "reason": "environment: report_not_durable", "error": str(exc)}
+    if refusal is not None:
+        return 4, {"ok": False, "reason": "mask_inside_zone", "refusal": str(out),
+                   "touching": len(refusal["touching"])}
+    return 0, {"ok": True, "mask": str(out), "empty": mask["empty"], "entries": len(mask["entries"]),
+               "chains": sorted(mask["chains"])}
+
+
 INPUT_REASONS = ("input_changed", "records_changed", "settings_changed", "site_record_changed",
                  "site_layout_changed", "settings_not_the_copies")
 
@@ -1339,7 +1465,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("laser", "check", "drive", "bundle", "fit", "site-check", "report", "l4", "all", "l4-script",
-                 "code-sha256"):
+                 "code-sha256", "mask", "mask-empty"):
         p = sub.add_parser(name)
         p.add_argument("--vehicle", type=Path, default=ROOT / "config" / "real" / "vehicle.yaml")
         p.add_argument("--lidar", type=Path, default=ROOT / "config" / "real" / "lidar.yaml")
@@ -1354,6 +1480,14 @@ def main(argv=None) -> int:
             p.add_argument("--fit", type=Path, default=None, help="a second mapping: the fit whose start it uses")
             p.add_argument("--first-report", type=Path, default=None, help="with --fit: the first build it was made from")
             p.add_argument("--pass-id", default=None, help="the pass's token (SLAM_PASS_ID of its containers)")
+            p.add_argument("--mask", type=Path, default=None, help="with --fit: the build's mask.json (the final)")
+            p.add_argument("--slam-params", type=Path, default=None, help="with --mask: the mapping parameters")
+        if name == "mask":
+            p.add_argument("build", type=Path, help="the build folder b<k> (its first pass, fit and survey copy)")
+            p.add_argument("--slam-params", type=Path, required=True)
+            p.add_argument("--no-auto-erase", action="store_true", help="hand rectangles only")
+        if name == "mask-empty":
+            p.add_argument("mask_file", type=Path)
         if name == "bundle":
             p.add_argument("survey", type=Path)
             for key in ("drive", "bridge", "container-exit", "readback", "slam-params", "out", "report"):
@@ -1388,12 +1522,22 @@ def main(argv=None) -> int:
             p.add_argument("--bridge-token", default=None, help="the label of the bridge container the runner started")
             p.add_argument("--code-sha256", default=None, help="`code-sha256` taken before the bridge started")
     a = ap.parse_args(argv)
+    if a.cmd == "drive" and a.mask is not None and (a.fit is None or a.slam_params is None):
+        ap.error("--mask goes with --fit, --first-report and --slam-params (the final mapping)")
     if a.cmd == "drive" and (a.fit is None) != (a.first_report is None):
         ap.error("--fit and --first-report go together")
     if a.cmd == "code-sha256":  # the judged code's hash, taken by the runner before it starts the L4 bridge
         got = code_sha256()
         print(got or "")
         return 0 if got else 3
+    if a.cmd == "mask-empty":  # 0 empty, 1 not (the runner's control pass), 3 unreadable
+        try:
+            m = json.loads(a.mask_file.read_bytes())
+            empty = m["empty"] if m.get("kind") == rse.MASK_KIND else None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            empty = None
+        print(json.dumps({"empty": empty}))
+        return 3 if not isinstance(empty, bool) else (0 if empty else 1)
     if a.cmd == "l4-script":  # the L4 bridge container's command, as the report checks it
         sys.stdout.write(L4_BRIDGE_SCRIPT)
         return 0
@@ -1413,6 +1557,10 @@ def main(argv=None) -> int:
     if a.cmd == "laser":
         print(laser_arg(settings))
         return 0
+    if a.cmd == "mask":
+        rc, line = mask_build(a.build, settings=settings, slam_params=a.slam_params, no_auto=a.no_auto_erase)
+        print(json.dumps(line))
+        return rc
     if a.cmd == "fit":
         if a.out.exists():
             print(f"fit {a.out} exists: not replaced")
@@ -1497,6 +1645,14 @@ def main(argv=None) -> int:
             fit, why = read_fit(a.fit, records=records, settings=settings, first_report=a.first_report)
             if why:
                 bad = [*bad, (0, why)]
+        masker = mask_sha = None
+        if a.cmd == "drive" and a.mask is not None and not bad:
+            try:
+                masker, mask_sha = rse.load_masker(a.mask, first_report_sha256=fit["report_sha256"],
+                                                   fit_sha256=fit["sha256"], slam_params=a.slam_params,
+                                                   laser_xyz_yaw=settings.laser_xyz_yaw, origin_cur=fit["origin_rear"])
+            except rse.Refused as exc:
+                bad = [*bad, (0, exc.reason, str(exc))]
         if not bad and a.cmd == "drive":
             try:
                 inputs = make_inputs(paths, settings, origin_rear=fit["origin_rear"] if fit else (0.0, 0.0, 0.0))
@@ -1522,7 +1678,7 @@ def main(argv=None) -> int:
         client = slam_link.SlamLinkClient(a.socket, timeout_s=120.0)
         try:
             result = drive(inputs, client.exchange, a.out, records=records, settings=settings, fit=fit,
-                           pass_id=a.pass_id)
+                           pass_id=a.pass_id, masker=masker, mask_sha256=mask_sha)
         finally:
             client.close()  # the bridge ends on it and slam_toolbox writes its graph (SLAM_SERIALIZE)
         print(json.dumps({k: result[k] for k in ("ok", "complete", "sent", "replies", "failed", "problems",
@@ -1549,7 +1705,7 @@ def main(argv=None) -> int:
     return 0 if report["ok"] else 1
 
 
-__all__ = ["INPUT_REASONS", "Settings", "build_all", "code_sha256", "bundle", "check_records", "copy_inputs", "drive", "graph_points", "input_block", "l4_check", "laser_arg", "load_settings",
+__all__ = ["INPUT_REASONS", "Settings", "build_all", "mask_build", "code_sha256", "bundle", "check_records", "copy_inputs", "drive", "graph_points", "input_block", "l4_check", "laser_arg", "load_settings",
            "make_inputs", "check_site", "read_fit", "record_mark_ids", "report_exit", "settings_view", "site_check_report", "site_fit_report",
            "reserve_build", "site_survey_report", "stage_records",
            "survey_paths", "tape_points"]

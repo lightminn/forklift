@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -1523,3 +1524,304 @@ def test_a_folder_that_cannot_be_synced_is_an_environment_failure(tmp_path, sett
     monkeypatch.setattr(rsb.os, "fsync", fsync)
     assert rsb.main(_bundle_args(tmp_path, folder)) == 3
     assert "report_not_durable" in capsys.readouterr().out
+
+
+
+# --- the mask (C3c-2 D3-D5) ------------------------------------------------------------------------------------------
+PARAMS = REPO / "ros2" / "src" / "forklift_bringup" / "config" / "slam_toolbox_real_survey.yaml"
+PERSON = (7.5, 0.5, 0.2)  # outside the example zone [-1, 6, -2.5, 2.5], in front of the room's x = 9 wall
+
+
+def _karto_readback(pass_dir, settings, folder, origin=(0.0, 0.0, 0.0)):
+    """Replace a fake pass's read-back with the map Karto makes of the scans the drive sent and slam_toolbox
+    processed, at the poses sent (a perfect graph: nodes = odometry)."""
+    se = rsb.survey_erase
+    rows = [json.loads(x) for x in (pass_dir / "drive" / "sends.jsonl").read_text().splitlines()]
+    d = json.loads((pass_dir / "drive" / "drive.json").read_text())
+    params = rsb.rse.karto_params(PARAMS)
+    laser = se.laser_model(d["laser"]["range_min_m"], d["laser"]["range_max_m"], params["max_laser_range"])
+    lx, ly, _z, lyaw = settings.laser_xyz_yaw
+    inputs = rsb.make_inputs(rsb.survey_paths(folder), settings, origin_rear=origin)
+    scans = []
+    for s, r in zip(inputs.sends(), rows, strict=True):
+        if r["status"] != "processed":
+            continue
+        ranges = np.array(s.scan.ranges_m, float)
+        ranges[r.get("nan_beams") or []] = np.nan
+        pose = rsb.rse.compose(s.candidate.base, (lx, ly, lyaw))
+        scans.append(se.karto_scan(pose, ranges, s.scan.angle_min_rad, s.scan.angle_increment_rad))
+    grid = se.karto_dims(scans, laser, params["resolution"])
+    values = se.occupancy(se.recount(grid, scans, laser), params["min_pass_through"], params["occupancy_threshold"])
+    cells = np.select([values == 100, values == 0], [100, 255], 0).astype(np.uint8)
+    rb = pass_dir / "readback"
+    (rb / "dump" / "grid.u8").write_bytes(cells.tobytes())
+    graph = json.loads((rb / "dump" / "graph.json").read_text())
+    graph.update(width=grid.width, height=grid.height, origin=list(grid.offset), resolution_m=params["resolution"])
+    (rb / "dump" / "graph.json").write_text(json.dumps(graph))
+    np.savez(rb / "map.npz", data=values, origin=np.array([*grid.offset, 0.0]), resolution_m=params["resolution"])
+    _rehash_dump(pass_dir)
+
+
+def _person_survey(tmp_path, settings, people):
+    folder = tmp_path / "hall-a_s1"
+    folder.mkdir(parents=True)
+    ms.write_survey(folder / "survey.jsonl", scan_lead_s=1.5, room=ms.ROOM_WIDE, beams=720, ok_marker=True,
+                    people=tuple(people), header={**_header(settings), "survey": {"name": "hall-a", "drive": 1,
+                                                                                  "site_record_sha256": SITE_SHA}})
+    (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes())
+    return folder
+
+
+def _pass(pass_dir, settings, folder, *, fit=None, mask=None, out=None):
+    """One pass of a build as the runner leaves it: drive (with ``fit`` = (fit, first report) and ``mask``), a
+    Karto read-back of what it sent, the bundle and its build report."""
+    from forklift_core.localization import slam_link
+
+    paths = rsb.survey_paths(folder)
+    _p, records = rsb.check_records(paths, settings)
+    view = None
+    if fit is not None:
+        view, why = rsb.read_fit(fit[0], records=records, settings=settings, first_report=fit[1])
+        assert why is None
+    masker = sha = None
+    if mask is not None:
+        masker, sha = rsb.rse.load_masker(mask, first_report_sha256=view["report_sha256"], fit_sha256=view["sha256"],
+                                          slam_params=PARAMS, laser_xyz_yaw=settings.laser_xyz_yaw,
+                                          origin_cur=view["origin_rear"])
+    origin = view["origin_rear"] if view else (0.0, 0.0, 0.0)
+    bridge = FakeBridge()
+    rsb.drive(rsb.make_inputs(paths, settings, origin_rear=origin), bridge, pass_dir / "drive", records=records,
+              settings=settings, fit=view, pass_id="p" * 32, masker=masker, mask_sha256=sha)
+    rows = [json.loads(x) for x in (pass_dir / "drive" / "sends.jsonl").read_text().splitlines()]
+    bridge_dir, rb = pass_dir / "bridge", pass_dir / "readback"
+    (bridge_dir / "bundle").mkdir(parents=True)
+    (bridge_dir / "bundle" / "map.posegraph").write_bytes(b"graph" + pass_dir.name.encode())
+    (bridge_dir / "bundle" / "map.data").write_bytes(b"data" + pass_dir.name.encode())
+    (rb / "dump").mkdir(parents=True)
+    (bridge_dir / "pass_id").write_text("p" * 32 + "\n")
+    (rb / "pass_id").write_text("p" * 32 + "\n")
+    (rb / "input_sha256.txt").write_text("".join(
+        f"{hashlib.sha256((bridge_dir / 'bundle' / n).read_bytes()).hexdigest()}  /bundle/{n}\n"
+        for n in ("map.posegraph", "map.data")))
+    (bridge_dir / "bridge_status.json").write_text(json.dumps({"ok": True, "pending": 0}))
+    (bridge_dir / "serialize.log").write_text("result=0\nserialize exit 0\n")
+    (pass_dir / "bridge_container_exit").write_text("0\n")
+    (rb / "dump" / "graph.json").write_text(json.dumps({"scans": 3, "vertices": 3, "edges": 2}))
+    (rb / "map_grab.json").write_text(json.dumps({"settled": True}))
+    lines = ["unique_id,state_id,stamp_s,x,y,yaw,odom_x,odom_y,odom_yaw"]
+    lines += [f"{i},{i},{r['stamp_s']!r},{r['odom'][0]!r},{r['odom'][1]!r},{r['odom'][2]!r},{r['odom'][0]!r},"
+              f"{r['odom'][1]!r},{r['odom'][2]!r}" for i, r in enumerate(x for x in rows if x["status"] == "processed")]
+    (rb / "dump" / "nodes.csv").write_text("\n".join(lines) + "\n")
+    _karto_readback(pass_dir, settings, folder, origin)
+    report = rsb.bundle(survey=folder, drive_dir=pass_dir / "drive", bridge_dir=bridge_dir,
+                        container_exit=pass_dir / "bridge_container_exit", readback=rb, slam_params=PARAMS,
+                        image="sha256:" + "b" * 64, settings=settings, out=out or pass_dir / "bundle",
+                        report_out=pass_dir / "build_report.json")
+    assert report["bundle_written"], report
+    return report, bridge
+
+
+def _build(folder, settings, k, F=(0.0, 0.0, 0.0), edit=None):
+    """b<k> up to its mask: the survey copy, the first pass and a fit with transform ``F``."""
+    b = folder / f"b{k}"
+    (b / "survey").mkdir(parents=True)
+    for n in ("survey.jsonl", "survey.jsonl.ok", "site_record.yaml"):
+        (b / "survey" / n).write_bytes((folder / n).read_bytes())
+    report, _ = _pass(b / "first", settings, folder)
+    raw = (b / "first" / "build_report.json").read_bytes()
+    fit = {"ok": True, "problems": [], "transform": list(F), "origin_rear": list(F), "records": report["records"],
+           "settings": rsb.settings_view(settings), "report_sha256": hashlib.sha256(raw).hexdigest(),
+           "first_map_id": report["map_id"], "site_record_sha256": SITE_SHA,
+           "marks": {"mark_1": "M1", "mark_2": "M2", "mark_3": "M3"}}
+    (b / "fit.json").write_text(json.dumps(fit))
+    if edit is not None:
+        (b / "mask_edit.json").write_text(json.dumps(edit))
+    return b
+
+
+def _mask(b, *extra):
+    return rsb.main(["mask", str(b), "--slam-params", str(PARAMS), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR),
+                     *extra])
+
+
+def _final(b, settings, folder):
+    return _pass(b / "final", settings, folder, fit=(b / "fit.json", b / "first" / "build_report.json"),
+                 mask=b / "mask.json", out=folder.parent / f"{folder.name}{b.name}")
+
+
+@pytest.fixture(scope="module")
+def person_build(tmp_path_factory, settings):
+    """A person outside the zone for the first 7 s: b1 up to its mask."""
+    tmp = tmp_path_factory.mktemp("person")
+    folder = _person_survey(tmp, settings, [(*PERSON, 0.0, 7.0)])
+    b = _build(folder, settings, 1)
+    assert _mask(b) == 0
+    return folder, b
+
+
+def test_the_mask_takes_a_person_seen_and_then_seen_through(person_build):
+    """Plan 2.3-1: the 0.25 s samples pass the person's cells after it left -- one person-sized auto entry there, on
+    the first map, in the first chain bound to the first pass's files."""
+    folder, b = person_build
+    mask = json.loads((b / "mask.json").read_text())
+    assert mask["kind"] == "survey_mask/1" and mask["build"] == 1 and not mask["empty"]
+    assert [e["source"] for e in mask["entries"]] == ["auto"]
+    e = mask["entries"][0]
+    assert math.dist(e["centre"], PERSON[:2]) < PERSON[2] + 0.1 and 0.2 <= e["diameter_m"] <= 0.8
+    first = json.loads((b / "first" / "build_report.json").read_text())
+    assert e["map_id"] == first["map_id"] == mask["first_map_id"]
+    chain = mask["chains"]["first"]
+    assert chain["folder"] == "b1/first" and chain["P"] == [0.0, 0.0, 0.0]
+    assert chain["files"] == {f"b1/first/{k}": hashlib.sha256((b / "first" / k).read_bytes()).hexdigest()
+                              for k in (*rsb.rse.PASS_FILES, "build_report.json")}
+    assert mask["fit_sha256"] == hashlib.sha256((b / "fit.json").read_bytes()).hexdigest()
+    assert rsb.main(["mask-empty", str(b / "mask.json")]) == 1
+
+
+def test_the_final_drive_sends_the_masked_beams_as_nan(person_build, settings):
+    """C3c-2 D5: the beams ending on the person go as NaN while it was there, none after; every row names its NaN
+    beams and drive.json the mask; the bundle records the mask it was made with."""
+    folder, b = person_build
+    report, bridge = _final(b, settings, folder)
+    rows = [json.loads(x) for x in (b / "final" / "drive" / "sends.jsonl").read_text().splitlines()]
+    d = json.loads((b / "final" / "drive" / "drive.json").read_text())
+    sha = hashlib.sha256((b / "mask.json").read_bytes()).hexdigest()
+    assert d["mask"]["sha256"] == sha == report["mask_sha256"]
+    assert all("nan_beams" in r for r in rows) and d["mask"]["scans_with_nan"] > 0
+    assert d["mask"]["beams"] == sum(len(r["nan_beams"]) for r in rows)
+    t0 = rows[0]["stamp_s"]
+    for r, got in zip(rows, bridge.got, strict=True):
+        assert np.flatnonzero(np.isnan(got.ranges_m)).tolist() == sorted(
+            set(r["nan_beams"]) | set(np.flatnonzero(~np.isfinite(_sent_ranges(folder, settings, r))).tolist()))
+        if r["nan_beams"]:
+            assert r["stamp_s"] - t0 < 9.0  # the person left at 7 s (the record starts 1.5 s before the first scan)
+    manifest = json.loads((folder.parent / f"{folder.name}b1" / "manifest.json").read_text())
+    assert manifest["mask_sha256"] == sha
+
+
+_SENT: dict = {}
+
+
+def _sent_ranges(folder, settings, row):
+    """The unmasked ranges of a sent scan (the drive regenerated)."""
+    key = str(folder)
+    if key not in _SENT:
+        fit = json.loads((folder / "b1" / "fit.json").read_text())
+        inputs = rsb.make_inputs(rsb.survey_paths(folder), settings, origin_rear=fit["origin_rear"])
+        _SENT[key] = {s.scan.scan_id: np.asarray(s.scan.ranges_m, float) for s in inputs.sends()}
+    return _SENT[key][row["scan_id"]]
+
+
+def test_a_person_there_the_whole_time_is_not_auto_erased(tmp_path, settings):
+    folder = _person_survey(tmp_path, settings, [(*PERSON, 0.0, 600.0)])
+    b = _build(folder, settings, 1)
+    assert _mask(b) == 0
+    mask = json.loads((b / "mask.json").read_text())
+    assert mask["empty"] and mask["entries"] == [] and mask["chains"] == {} and mask["dilated"] == {}
+    assert rsb.main(["mask-empty", str(b / "mask.json")]) == 0
+
+
+def test_no_auto_erase_leaves_the_person_and_a_second_mask_is_refused(tmp_path, settings):
+    folder = _person_survey(tmp_path, settings, [(*PERSON, 0.0, 7.0)])
+    b = _build(folder, settings, 1)
+    assert _mask(b, "--no-auto-erase") == 0
+    mask = json.loads((b / "mask.json").read_text())
+    assert mask["empty"] and mask["no_auto_erase"] is True
+    assert _mask(b) == 2  # never over a mask written
+
+
+@pytest.mark.parametrize("edit", ["first_sends", "first_nodes", "fit", "params"])
+def test_a_mask_not_of_these_files_refuses_the_final_drive(person_build, settings, tmp_path, edit):
+    """The drive re-reads every chain file and the mask's own bindings before it connects (exit 2)."""
+    import shutil
+
+    folder0, b0 = person_build
+    folder = tmp_path / folder0.name
+    shutil.copytree(folder0, folder)
+    b = folder / b0.name
+    shutil.rmtree(b / "final", ignore_errors=True)
+    params = PARAMS
+    if edit == "first_sends":
+        p = b / "first" / "drive" / "sends.jsonl"
+        p.write_text(p.read_text() + "\n")
+        why = "mask_source_mismatch"
+    elif edit == "first_nodes":
+        p = b / "first" / "readback" / "dump" / "nodes.csv"
+        p.write_text(p.read_text() + "\n")
+        why = "mask_source_mismatch"
+    elif edit == "fit":
+        m = json.loads((b / "mask.json").read_text())
+        m["fit_sha256"] = "0" * 64
+        (b / "mask.json").write_text(json.dumps(m))
+        why = "mask_not_this_build"
+    else:
+        params = tmp_path / "params.yaml"
+        params.write_text(PARAMS.read_text().replace("max_laser_range: 12.0", "max_laser_range: 11.0"))
+        why = "mask_not_this_build"
+    _p, records = rsb.check_records(rsb.survey_paths(folder), settings)
+    view, _ = rsb.read_fit(b / "fit.json", records=records, settings=settings,
+                           first_report=b / "first" / "build_report.json")
+    with pytest.raises(rsb.rse.Refused) as e:
+        rsb.rse.load_masker(b / "mask.json", first_report_sha256=view["report_sha256"], fit_sha256=view["sha256"],
+                            slam_params=params, laser_xyz_yaw=settings.laser_xyz_yaw, origin_cur=view["origin_rear"])
+    assert e.value.reason == why
+
+
+def test_the_drive_command_refuses_a_mask_before_connecting(person_build, settings, tmp_path, capsys):
+    folder, b = person_build
+    m = json.loads((b / "mask.json").read_text())
+    other = tmp_path / "mask.json"
+    other.write_text(json.dumps({**m, "first_report_sha256": "0" * 64}))
+    sock = tmp_path / "slam.sock"  # no bridge: a refusal never waits for one
+    rc = rsb.main(["drive", str(sock), str(folder), str(tmp_path / "d"), "--laser=" + rsb.laser_arg(settings),
+                   "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--fit", str(b / "fit.json"),
+                   "--first-report", str(b / "first" / "build_report.json"), "--mask", str(other),
+                   "--slam-params", str(PARAMS)])
+    assert rc == 2
+    assert json.loads((tmp_path / "d" / "drive.json").read_text())["problems"][0][1] == "mask_not_this_build"
+
+
+def test_a_hand_rectangle_on_an_earlier_build_masks_with_that_builds_chain(person_build, settings):
+    """b2 erases with a rectangle drawn on b1's final map: the chain is b1's final pass (site-fitted, P identity),
+    bound to its files and its fit; the final drive of b2 masks the beams ending there."""
+    folder, b1 = person_build
+    if not (b1 / "final").exists():
+        _final(b1, settings, folder)
+    rect = [PERSON[0] - 0.4, PERSON[0] + 0.4, PERSON[1] - 0.4, PERSON[1] + 0.4]
+    edit = {"kind": "survey_mask_edit/1", "rects": [{"build": 1, "rect": rect, "at": "2026-12-05T10:00:00+09:00"}]}
+    b2 = _build(folder, settings, 2, edit=edit)
+    assert _mask(b2, "--no-auto-erase") == 0
+    mask = json.loads((b2 / "mask.json").read_text())
+    assert [(e["source"], e["chain"]) for e in mask["entries"]] == [("manual", "b1")]
+    final1 = json.loads((b1 / "final" / "build_report.json").read_text())
+    chain = mask["chains"]["b1"]
+    assert chain["folder"] == "b1/final" and chain["P"] == [0.0, 0.0, 0.0] and mask["entries"][0]["map_id"] == \
+        final1["map_id"]
+    assert chain["files"]["b1/fit.json"] == hashlib.sha256((b1 / "fit.json").read_bytes()).hexdigest()
+    assert mask["mask_edit_sha256"] == hashlib.sha256((b2 / "mask_edit.json").read_bytes()).hexdigest()
+    _final(b2, settings, folder)
+    d = json.loads((b2 / "final" / "drive" / "drive.json").read_text())
+    assert d["mask"]["scans_with_nan"] > 0
+
+
+def test_a_mask_whose_dilation_touches_the_zone_is_refused_with_its_cells(person_build, settings):
+    """A rectangle 3 cm from the zone (x <= 6.0): its cells begin at 6.05, the dilation at 6.0 touches -- exit 4,
+    mask_refusal.json naming the cells, no mask."""
+    folder, b1 = person_build
+    if not (b1 / "final").exists():
+        _final(b1, settings, folder)
+    edit = {"kind": "survey_mask_edit/1", "rects": [{"build": 1, "rect": [6.03, 6.3, 0.0, 0.2], "at": "t"}]}
+    b3 = _build(folder, settings, 3, edit=edit)
+    assert _mask(b3, "--no-auto-erase") == 4
+    refusal = json.loads((b3 / "mask_refusal.json").read_text())
+    assert refusal["kind"] == "survey_mask_refusal/1" and not (b3 / "mask.json").exists()
+    assert {round(t["xy"][0], 3) for t in refusal["touching"]} == {6.0}
+    assert all(t["chain"] == "b1" and t["sources"][0]["source"] == "manual" for t in refusal["touching"])
+
+
+def test_a_hand_rectangle_on_a_build_without_a_final_map_is_refused(person_build, settings):
+    folder, _ = person_build
+    edit = {"kind": "survey_mask_edit/1", "rects": [{"build": 8, "rect": [7.0, 7.2, 0.0, 0.2], "at": "t"}]}
+    b9 = _build(folder, settings, 9, edit=edit)
+    assert _mask(b9, "--no-auto-erase") == 2
+    assert not (b9 / "mask.json").exists() and not (b9 / "mask_refusal.json").exists()
