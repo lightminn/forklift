@@ -478,6 +478,20 @@ def test_the_latched_cap_is_half_the_effective_cap_when_the_teleop_cap_is_lower(
     assert 0.0 < top_wheel(r, n) <= 0.5 * eff + 1e-6
 
 
+def test_the_duty_now_shown_follows_the_turn():
+    """Codex impl review round 24 P2-1: turning under the halved cap the outer wheel runs at the cap -- the console's
+    'now' duty is that wheel's, not the straight-ahead one."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.30))
+    turn = {"speed_ratio": 1.0, "curvature_ratio": 1.0, "extra": {"drive_input_released": False}}
+    r.run(20, teleop=turn)
+    floor.reason = "scan_stale"
+    n = len(r.sent)
+    r.run(80, teleop=turn)
+    top = KFF * top_wheel(r, n)
+    assert top > 0 and r.bridge.permit_view()["duty_now"] == pytest.approx(top, rel=1e-3), top
+
+
 def test_a_disarm_in_between_does_not_release_the_latch():
     """P1-5: no command (a disarm with the key still down) is no report of the controls let go."""
     floor = Floor("blocked", 0.0)

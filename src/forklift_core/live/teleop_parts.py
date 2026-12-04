@@ -278,8 +278,13 @@ def load_parts(path, *, duty_sign: tuple[int, int]) -> TeleopParts:
         if e is None:
             evidence.append(None)
             continue
-        if not isinstance(e, dict) or set(e) != {"record", "date"} or not isinstance(e["record"], str):
+        if not isinstance(e, dict) or set(e) - {"observed"} != {"record", "date"} or not isinstance(e["record"], str):
             raise ValueError(f"wheel_direction_evidence.{side} must be null or hold record and date")
-        evidence.append({"record": e["record"], "date": str(e["date"])})
+        # plan 2.8: a record that shows the wheel turning the other way ("reversed") stands until the user decides
+        # the sign (Codex impl review round 24 P2-2); the same way is the default
+        observed = e.get("observed", "same")
+        if observed not in ("same", "reversed"):
+            raise ValueError(f"wheel_direction_evidence.{side}.observed must be same or reversed")
+        evidence.append({"record": e["record"], "date": str(e["date"]), "observed": observed})
     cfg = PartsConfig(duty_sign=tuple(duty_sign), mt_installed=(mt["left"], mt["right"]))
     return TeleopParts(cfg, tuple(evidence), hashlib.sha256(raw).hexdigest(), str(path))

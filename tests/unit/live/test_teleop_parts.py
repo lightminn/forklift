@@ -239,7 +239,7 @@ wheel_direction_evidence:
 def test_the_parts_file_gives_mt_installed_evidence_and_its_hash(tmp_path):
     parts = load_parts(write(tmp_path, GOOD), duty_sign=(1, -1))
     assert parts.config.mt_installed == (True, False) and parts.config.duty_sign == (1, -1)
-    assert parts.direction_evidence == ({"record": "docs/x.md", "date": "2026-11-26"}, None)
+    assert parts.direction_evidence == ({"record": "docs/x.md", "date": "2026-11-26", "observed": "same"}, None)
     assert len(parts.sha256) == 64
 
 
@@ -253,6 +253,17 @@ def test_the_parts_file_gives_mt_installed_evidence_and_its_hash(tmp_path):
 def test_a_malformed_parts_file_is_refused(tmp_path, body):
     with pytest.raises(ValueError):
         load_parts(write(tmp_path, body), duty_sign=(1, 1))
+
+
+def test_a_wheel_seen_turning_the_other_way_is_recorded_as_reversed(tmp_path):
+    """Codex impl review round 24 P2-2 (plan 2.8): the first forward/back record may show a wheel turning the other
+    way -- until the user decides the sign, its evidence says so (observed: reversed); the same way is the default."""
+    body = GOOD.replace("right: null", "right: {record: docs/y.md, date: 2026-12-05, observed: reversed}")
+    parts = load_parts(write(tmp_path, body), duty_sign=(1, 1))
+    assert parts.direction_evidence[1] == {"record": "docs/y.md", "date": "2026-12-05", "observed": "reversed"}
+    assert parts.direction_evidence[0] == {"record": "docs/x.md", "date": "2026-11-26", "observed": "same"}
+    with pytest.raises(ValueError):
+        load_parts(write(tmp_path, body.replace("observed: reversed", "observed: backwards")), duty_sign=(1, 1))
 
 
 def test_the_committed_parts_file_loads_and_records_only_l_direction():

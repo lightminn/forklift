@@ -15,11 +15,14 @@ function mtText(w, evidence, estimate) {
     : w.reason === "polarity" ? "없음 · MT 극성 이상 → 속도·위치 제외"
     : "없음 · MT 이상 관측(상세 원인 미확인) → 속도·위치 제외";
   const est = estimate ? ` · 속도 추정 ${estimate.mps.toFixed(2)} m/s · 판정엔 미측정` : "";
-  return base + est + (evidence ? "" : " · 실차 방향 미기록");
+  const dir = !evidence ? " · 실차 방향 미기록"
+    : evidence.observed === "reversed" ? " · 실차 방향 반대 관측 · 부호 미반영" : "";
+  return base + est + dir;
 }
 
 function cls(text) {
-  return /^정상|^미사용/.test(text) ? "ok" : /^끔/.test(text) ? "muted" : "warn";
+  // a wheel seen turning the other way warns whatever its MT reads (plan 2.8)
+  return /반대 관측/.test(text) ? "warn" : /^정상|^미사용/.test(text) ? "ok" : /^끔/.test(text) ? "muted" : "warn";
 }
 
 export function partsRows(parts, estimate = null) {

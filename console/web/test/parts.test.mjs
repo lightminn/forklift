@@ -33,6 +33,16 @@ test("a wheel without direction evidence says so on its row, always", () => {
     .find((r) => r.part === "mt_right").text, /실차 방향 미기록/);
 });
 
+test("a wheel seen turning the other way says the sign is not applied yet (plan 2.8)", () => {
+  const ev = [{ record: "x.md", date: "2026-11-26", observed: "same" },
+    { record: "y.md", date: "2026-12-05", observed: "reversed" }];
+  const rows = partsRows(parts({ direction_evidence: ev }));
+  assert.match(row(rows, "mt_right").text, /실차 방향 반대 관측 · 부호 미반영/);
+  assert.doesNotMatch(row(rows, "mt_right").text, /실차 방향 미기록/);
+  assert.doesNotMatch(row(rows, "mt_left").text, /반대 관측|미기록/);
+  assert.equal(row(rows, "mt_right").cls, "warn");
+});
+
 test("each state reads as what it takes away", () => {
   const rows = partsRows(parts({
     steering: "unknown", lift: "missing",

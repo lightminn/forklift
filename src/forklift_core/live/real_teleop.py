@@ -929,8 +929,15 @@ class TeleopBridge:
         return {**permit, "limit_mps": min(float(lim), self._cap_axle_mps(direction, self._out_kappa))}
 
     def _duty_now(self) -> float:
-        """The open-loop duty the effective cap allows straight ahead: the operator's duty cap or the teleop command
-        cap's wheel duty, the lower, halved while latched (the console's cap line)."""
+        """The open-loop duty the effective cap allows the fastest wheel at the turn last driven (straight ahead
+        before any): the operator's duty cap or the teleop command cap's wheel duty, the lower, halved while latched
+        (the console's cap line; Codex impl review round 24 P2-1: the outer wheel of a turn)."""
+        k = self._out_kappa
+        if k:
+            v = self._cap_axle_mps(1, k)
+            ref = self.kin.command(v, k)
+            if not isinstance(ref, DriveRefusal) and v > 0:
+                return self.kff * max(abs(float(w)) for w in ref.wheel_rates_rad_s)
         ref = self.kin.command(self._teleop_cap_mps(1), 0.0)
         teleop = math.inf if isinstance(ref, DriveRefusal) else \
             self.kff * max(abs(float(w)) for w in ref.wheel_rates_rad_s)
