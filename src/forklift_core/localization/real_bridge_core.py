@@ -50,7 +50,26 @@ EDGE_MIN_NORMAL_EIG = 0.1  # the matched walls' normals' weakest direction for t
 EDGE_NORMAL_CELLS = 2  # a hit's wall normal: the occupied cells within this many cells of it
 EDGE_NORMAL_LINEAR = 0.25  # ... only where they are linear: smaller / larger eigenvalue at most this
 EDGE_SURFACE_DEG = 30.0  # ... and within this of the surface the scan saw there
-EDGE_SURFACE_GAP_M = 0.3  # the scan's surface: the neighbouring endpoints within this of the hit
+EDGE_SURFACE_HALF_M = 0.15  # the scan's surface: the consecutive endpoints within this of the hit ...
+EDGE_SURFACE_SPAN_M = 0.1  # ... spanning at least this (far longer than the range error), along a line
+
+
+def scan_surface_normal(points: np.ndarray, i: int) -> np.ndarray | None:
+    """The normal of the surface the scan saw at endpoint ``i`` (``points`` in beam order): the least-spread direction
+    of the consecutive endpoints within ``EDGE_SURFACE_HALF_M`` of it, or None where they span less than
+    ``EDGE_SURFACE_SPAN_M`` or do not lie along a line (a corner, an edge)."""
+    lo = hi = i
+    while lo > 0 and math.dist(points[lo - 1], points[i]) <= EDGE_SURFACE_HALF_M:
+        lo -= 1
+    while hi + 1 < len(points) and math.dist(points[hi + 1], points[i]) <= EDGE_SURFACE_HALF_M:
+        hi += 1
+    if math.dist(points[lo], points[hi]) < EDGE_SURFACE_SPAN_M:
+        return None
+    q = points[lo:hi + 1] - points[lo:hi + 1].mean(0)
+    values, vectors = np.linalg.eigh(q.T @ q)
+    if values[0] > EDGE_NORMAL_LINEAR * values[1]:
+        return None
+    return vectors[:, 0]
 
 
 def matched_wall_normal_eig(grid: slam_map.Grid, points, on_wall) -> float:
@@ -60,9 +79,11 @@ def matched_wall_normal_eig(grid: slam_map.Grid, points, on_wall) -> float:
     A hit's normal is the least-spread direction of the occupied cell centres within ``EDGE_NORMAL_CELLS`` of its
     cell, only where they lie along a line (smaller / larger eigenvalue at most ``EDGE_NORMAL_LINEAR``: a window full
     of a thick wall's cells has no such direction) and only within ``EDGE_SURFACE_DEG`` of the surface the scan saw
-    there (the normal of the chord through its neighbouring endpoints, each within ``EDGE_SURFACE_GAP_M``: the cut end
-    of a wall is linear across the face the beams hit). A hit with none adds nothing but still counts, so a few
-    normals do not speak for every hit. Codex edge rounds 2-5."""
+    there (the cut end of a wall is linear across the face the beams hit). The scan's surface is the line fitted to the
+    consecutive endpoints within ``EDGE_SURFACE_HALF_M`` of the hit, only where they span ``EDGE_SURFACE_SPAN_M`` and
+    lie along a line (smaller / larger eigenvalue at most ``EDGE_NORMAL_LINEAR``): a dense scan close to a wall puts
+    neighbouring endpoints millimetres apart, where the range error turns a chord through them any way. A hit with no
+    normal adds nothing but still counts, so a few normals do not speak for every hit. Codex edge rounds 2-6."""
     points = np.asarray(points, float).reshape(-1, 2)
     on_wall = np.asarray(on_wall, bool)
     if not on_wall.any():
@@ -75,12 +96,9 @@ def matched_wall_normal_eig(grid: slam_map.Grid, points, on_wall) -> float:
     k = EDGE_NORMAL_CELLS
     m = np.zeros((2, 2))
     for i in np.nonzero(on_wall & inside)[0]:
-        ends = [j for j in (i - 1, i + 1)
-                if 0 <= j < len(points) and math.dist(points[j], points[i]) <= EDGE_SURFACE_GAP_M]
-        if len(ends) < 2:
+        seen = scan_surface_normal(points, i)
+        if seen is None:
             continue  # no surface seen around it
-        t = points[ends[1]] - points[ends[0]]
-        seen = np.array([-t[1], t[0]]) / max(float(np.hypot(*t)), 1e-12)
         r, c = rows[i], cols[i]
         r0, c0 = max(r - k, 0), max(c - k, 0)
         rr, cc = np.nonzero(occupied[r0:min(r + k + 1, h), c0:min(c + k + 1, w)])
@@ -357,5 +375,6 @@ class BridgeCore:
 
 
 __all__ = ["BridgeCore", "CHECK", "EDGE_MIN_NORMAL_EIG", "EDGE_NORMAL_CELLS", "EDGE_NORMAL_LINEAR", "EDGE_SURFACE_DEG",
-           "EDGE_SURFACE_GAP_M", "EXPECT", "STARTUP_SCANS", "WARMUP_S", "karto_edge_band", "matched_wall_normal_eig",
+           "EDGE_SURFACE_HALF_M", "EDGE_SURFACE_SPAN_M", "EXPECT", "STARTUP_SCANS", "WARMUP_S", "karto_edge_band",
+           "matched_wall_normal_eig", "scan_surface_normal",
            "start_check_fraction"]

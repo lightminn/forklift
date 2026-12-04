@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from forklift_core.localization import slam_link, slam_map
+from forklift_core.localization import real_bridge_core, slam_link, slam_map
 from forklift_core.localization import slam_real_link as rl
 from forklift_core.localization.real_bridge_core import (
     EDGE_MIN_NORMAL_EIG,
@@ -287,16 +287,37 @@ def test_thick_walls_give_no_normal_where_their_cells_fill_the_window():
 def test_a_map_normal_must_agree_with_the_surface_the_scan_saw():
     """Codex edge round 5 P1: a thick wall cut short of the grid's end leaves a 5 x 2 window at its end that passes the
     linearity test with a normal along x, across the face the beams hit (along x, normal y). A map normal counts only
-    within 30 degrees of the scan's own surface normal there (from the neighbouring endpoints)."""
+    within 30 degrees of the scan's own surface normal there (fitted to the consecutive endpoints)."""
     data = np.zeros((100, 100), np.int8)
     data[0:5, :99] = 100  # 25 cm thick, ending one column short
     data[97, :] = 100  # a thin parallel wall
     grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
-    cut_end = run(4.956, 0.12, 4.996, 0.12, 15)  # along the thick wall, at its cut end (column 99)
+    lead_in = run(4.85, 0.12, 4.946, 0.12, 25)  # along the thick wall, short of its cut end (no map normal)
+    cut_end = run(4.956, 0.12, 4.996, 0.12, 15)  # ... and at its cut end (column 99)
     thin = run(2.0, 4.87, 2.7, 4.87, 15)
-    assert eig_of(grid, cut_end, thin) < EDGE_MIN_NORMAL_EIG
+    assert eig_of(grid, lead_in, cut_end, thin) < EDGE_MIN_NORMAL_EIG
+    with pytest.MonkeyPatch.context() as mp:  # 91 degrees: any direction -- the cut end's normal comes back
+        mp.setattr(real_bridge_core, "EDGE_SURFACE_DEG", 91.0)
+        assert eig_of(grid, lead_in, cut_end, thin) >= EDGE_MIN_NORMAL_EIG
     # a lone endpoint has no surface to compare with: no normal
     assert eig_of(grid, np.array([[3.53, 3.11]]), np.array([[2.11, 2.53]])) == 0.0
+
+
+def test_the_scan_surface_is_fitted_over_a_span_longer_than_the_range_error():
+    """Codex edge round 6 P1: a dense scan close to a wall (1440 beams, 0.10 m minimum range) puts its neighbouring
+    endpoints a millimetre or two apart, so +-5 mm of range error turns the chord through them any way -- the cut end's
+    normal across the face passed again. The scan's surface is the line fitted to the consecutive endpoints within
+    EDGE_SURFACE_HALF_M of the hit, only where they span EDGE_SURFACE_SPAN_M and lie along a line."""
+    data = np.zeros((100, 100), np.int8)
+    data[0:5, :99] = 100  # 25 cm thick, ending one column short
+    data[97, :] = 100  # a thin parallel wall
+    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+    rng = np.random.default_rng(6)
+    lead_in = run(4.85, 0.12, 4.945, 0.12, 20)  # along the thick wall, short of its cut end (no map normal)
+    cut_end = run(4.951, 0.12, 4.999, 0.12, 97)  # 0.5 mm apart at the cut end (column 99)
+    cut_end[:, 1] += rng.uniform(-0.005, 0.005, len(cut_end))
+    thin = run(2.0, 4.87, 2.5, 4.87, 50)
+    assert eig_of(grid, lead_in, cut_end, thin) < EDGE_MIN_NORMAL_EIG
 
 
 def test_the_band_stops_at_the_other_axis_minus_edges():
