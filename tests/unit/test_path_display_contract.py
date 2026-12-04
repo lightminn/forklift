@@ -145,7 +145,7 @@ def test_the_runner_draws_the_display_by_mode_and_the_inset_stays_clear():
     assert source.count("add_path_display(stage_, path_, name_, colour_)") == 1
     assert "path_overlay.add_path(name_, path_.poses, colour_)" in source
     # the destination rings likewise; the state keeps the prim path either way
-    assert source.count("add_destination(stage, x_, y_, path=path_)") == 1
+    assert source.count("add_destination(stage, x_, y_, path=path_, **raise_)") == 1  # a raised job's ring lifted
     assert 'state["destination_marker"] = destination_ring(' in source
     # the overview: lines first, then the inset panel (the perception camera's own picture, no line)
     overview = source.index("video_rgb = path_overlay.compose(rgba[:, :, :3], camera)")

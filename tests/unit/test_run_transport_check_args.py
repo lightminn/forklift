@@ -188,3 +188,81 @@ def test_the_launchers_pass_the_layer_latency_budget_and_the_layer_files_stay_un
     # survey map bundles hash the obstacle-layer file as a shared input: the budget is never written into one
     for layer in sorted((ROOT / "config").glob("obstacle_layer_single*.yaml")):
         assert "latency_budget_s" not in yaml.safe_load(layer.read_text()), layer
+
+
+# ---- lift-height surfaces (docs/plans/2026-12-03-lift-height-surfaces.md 3.2, 7): a raised job's plan is frozen
+# before Isaac, and stage 1's combinations are refused there ----
+
+def _truth_base(out):
+    argv, skip = [], 0
+    for a in _base(out):
+        if skip:
+            skip -= 1
+            continue
+        if a in ("--planning-target", "--pallet-prior"):
+            skip = 1
+            continue
+        if a != "--use-perception":
+            argv.append(a)
+    return argv
+
+
+def _raised_base(out, tmp_path):
+    """_truth_base on the URDF the calibrated base scene was built from (fork tips without an inertial): a raised
+    job's sag calibration refuses the repository URDF's 0.1 g tips (raised_job.SAG_CALIBRATED_URDF_LIFT_BODIES_KG)."""
+    import re
+
+    urdf = tmp_path / "dls08_measured" / "forklift.urdf"  # the model's directory names it
+    if not urdf.exists():
+        urdf.parent.mkdir(parents=True)
+        urdf.write_text(re.sub(r'<link name="(left|right)_fork_tip">.*?</link>', r'<link name="\1_fork_tip" />',
+                               (ROOT / "sim/models/dls08_measured/forklift.urdf").read_text(), flags=re.S))
+    argv = _truth_base(out)
+    argv[argv.index("--forklift-urdf") + 1] = str(urdf)
+    return argv
+
+
+def _surface_scene(tmp_path, name, top_m=None):
+    from tools import riibotics_isaac_scenes as tool
+
+    record = tool.scene_record(name, tool.surface_scenes()[name])
+    if top_m is not None:
+        for s in record["supports"]:
+            s["top_m"] = top_m
+    path = tmp_path / f"{name}_{top_m}.json"
+    path.write_text(json.dumps(record))
+    return path
+
+
+def test_a_raised_truth_job_passes_the_preflight(tmp_path):
+    for name in ("conveyor_raised", "aisle_rack_level"):
+        p = _check(*_raised_base(tmp_path / f"run_{name}", tmp_path), "--layout", "scene",
+                   "--scene-file", str(_surface_scene(tmp_path, name)))
+        assert p.returncode == 0, p.stderr
+
+
+def test_a_raised_job_refuses_before_isaac(tmp_path):
+    scene = str(_surface_scene(tmp_path, "conveyor_raised"))
+    p = _check(*_base(tmp_path / "run"), "--layout", "scene", "--scene-file", scene)
+    assert p.returncode == 2 and "surface_unsupported:no_far_recognition" in p.stderr, p.stderr
+    p = _check(*_raised_base(tmp_path / "run", tmp_path), "--layout", "scene", "--scene-file",
+               str(_surface_scene(tmp_path, "conveyor_raised", top_m=0.16)))
+    assert p.returncode == 2 and "surface_too_high" in p.stderr, p.stderr
+
+
+def test_the_frozen_plan_is_its_own_block_not_an_argument(tmp_path):
+    import run_transport
+
+    argv = sys.argv
+    sys.argv = ["run_transport.py", *_raised_base(tmp_path / "run", tmp_path), "--layout", "scene",
+                "--scene-file", str(_surface_scene(tmp_path, "conveyor_raised"))]
+    try:
+        args = run_transport.arguments()
+    finally:
+        sys.argv = argv
+    run_transport.validate_before_isaac(args)
+    assert args.lift_plan.carry_command_m == 0.27 and not args.lift_plan.floor
+    assert args.lift_plan_record["pick_support"] == "conveyor_a"
+    recorded = run_transport.recorded_arguments(args)
+    assert "lift_plan" not in recorded and "lift_plan_record" not in recorded
+    json.dumps(args.lift_plan_record)
