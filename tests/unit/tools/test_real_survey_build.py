@@ -490,8 +490,7 @@ def test_a_report_that_cannot_be_written_publishes_no_bundle(tmp_path, settings,
         return real_dumps(obj, **kw)
 
     monkeypatch.setattr(rsb.json, "dumps", full_disk)
-    with pytest.raises(OSError):
-        rsb.main(_bundle_args(tmp_path, folder))
+    assert rsb.main(_bundle_args(tmp_path, folder)) == 3  # the environment (Codex C3c-2 code round 1 P3)
     assert not (tmp_path / "bundle").exists() and not (tmp_path / "report.json").exists()
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
     monkeypatch.setattr(rsb.json, "dumps", real_dumps)
@@ -1582,6 +1581,12 @@ def _person_survey(tmp_path, settings, people):
     return folder
 
 
+def _zone_of(folder):
+    from forklift_core.live import site_record as sr
+
+    return tuple(float(v) for v in sr.load_site_record(Path(folder) / "site_record.yaml").zone)
+
+
 def _pass(pass_dir, settings, folder, *, fit=None, mask=None, out=None, keep_masked=False):
     """One pass of a build as the runner leaves it: drive (with ``fit`` = (fit, first report) and ``mask``), a
     Karto read-back of what it sent, the bundle and its build report."""
@@ -1597,7 +1602,7 @@ def _pass(pass_dir, settings, folder, *, fit=None, mask=None, out=None, keep_mas
     if mask is not None:
         masker, sha = rsb.rse.load_masker(mask, first_report_sha256=view["report_sha256"], fit_sha256=view["sha256"],
                                           slam_params=PARAMS, laser_xyz_yaw=settings.laser_xyz_yaw,
-                                          origin_cur=view["origin_rear"])
+                                          origin_cur=view["origin_rear"], zone=_zone_of(folder))
     origin = view["origin_rear"] if view else (0.0, 0.0, 0.0)
     bridge = FakeBridge()
     rsb.drive(rsb.make_inputs(paths, settings, origin_rear=origin), bridge, pass_dir / "drive", records=records,
@@ -1797,7 +1802,8 @@ def test_a_mask_not_of_these_files_refuses_the_final_drive(person_build, setting
                            first_report=b / "first" / "build_report.json")
     with pytest.raises(rsb.rse.Refused) as e:
         rsb.rse.load_masker(b / "mask.json", first_report_sha256=view["report_sha256"], fit_sha256=view["sha256"],
-                            slam_params=params, laser_xyz_yaw=settings.laser_xyz_yaw, origin_cur=view["origin_rear"])
+                            slam_params=params, laser_xyz_yaw=settings.laser_xyz_yaw, origin_cur=view["origin_rear"],
+                            zone=_zone_of(folder))
     assert e.value.reason == why
 
 
@@ -1893,7 +1899,8 @@ def test_the_erase_check_passes_a_person_auto_erased_outside_the_zone(person_bui
                 "b1/control/bundle/grid.npz", "b1/survey/survey.jsonl", "b1/inputs/slam_toolbox_real_survey.yaml"):
         assert ev["inputs"][rel] == hashlib.sha256((folder / rel).read_bytes()).hexdigest(), rel
     assert rsb.survey_erase.erase_block_problem(block) is None
-    assert rsb.rse.erase_evidence_problem(block, folder, 1, (b / "fit.json").read_bytes()) is None
+    assert rsb.rse.erase_evidence_problem(block, folder, 1, (b / "fit.json").read_bytes(),
+                                          (b / "final" / "build_report.json").read_bytes()) is None
 
 
 def _tree(person_build, tmp_path):
@@ -1914,8 +1921,8 @@ def test_the_erase_evidence_is_read_again_and_bound_to_the_build(person_build, s
     pass files theirs, the 2 % map is the fit's first map, the alignment the control's, and no supplement."""
     folder, b = _tree(person_build, tmp_path)
     block = _erase(b, settings, folder)
-    fit_raw = (b / "fit.json").read_bytes()
-    assert rsb.rse.erase_evidence_problem(block, folder, 1, fit_raw) is None
+    fit_raw, final_raw = (b / "fit.json").read_bytes(), (b / "final" / "build_report.json").read_bytes()
+    assert rsb.rse.erase_evidence_problem(block, folder, 1, fit_raw, final_raw) is None
     ev = block["evidence"]
     if edit == "input_file":
         p = b / "first" / "bundle" / "grid.npz"
@@ -1932,8 +1939,8 @@ def test_the_erase_evidence_is_read_again_and_bound_to_the_build(person_build, s
         del ev["inputs"]["b1/control/drive/drive.json"]
         p = b / "control" / "drive" / "drive.json"
         p.write_text(p.read_text() + " ")
-    assert rsb.rse.erase_evidence_problem(block, folder, 1, fit_raw) == "erase_unbound"
-    assert rsb.rse.erase_evidence_problem(block, folder, 2, fit_raw) == "erase_unbound"  # never another build's
+    assert rsb.rse.erase_evidence_problem(block, folder, 1, fit_raw, final_raw) == "erase_unbound"
+    assert rsb.rse.erase_evidence_problem(block, folder, 2, fit_raw, final_raw) == "erase_unbound"  # another build's
 
 
 @pytest.mark.parametrize("edit", ["final_rows", "mask", "control_rows"])
@@ -1974,18 +1981,22 @@ def test_a_person_standing_in_the_zone_is_suspected_where_it_stood(tmp_path, set
     assert block["evidence"]["alignment"] is None
     near = [s_ for s_ in block["suspects"] if s_["exempt"] is None]
     assert near and all(math.dist(s_["centre"], person[:2]) < person[2] + 0.15 for s_ in near)
-    assert rsb.rse.erase_evidence_problem(block, folder, 1, (b / "fit.json").read_bytes()) is None
+    assert rsb.rse.erase_evidence_problem(block, folder, 1, (b / "fit.json").read_bytes(),
+                                          (b / "final" / "build_report.json").read_bytes()) is None
 
 
-def test_a_final_map_that_kept_the_masked_beams_leaves_a_residual(tmp_path, settings):
-    """The mask's cells still occupied in the final map (Karto got the beams after all): mask_residual."""
+def test_a_final_map_that_kept_the_masked_beams_is_no_block(tmp_path, settings):
+    """The final map Karto made from the beams the drive sent as NaN (the same size: the walls bound the grid either
+    way) is not the masked recount cell for cell: erase_recount_mismatch, no block (Codex C3c-2 code round 1 P2-3).
+    ``mask_residual`` itself is ``zone_metrics``' (tests/unit/live/test_survey_erase.py)."""
     folder = _person_survey(tmp_path, settings, [(*PERSON, 0.0, 7.0)])
     b = _build(folder, settings, 1)
     assert _mask(b) == 0
     _control(b, settings, folder)
     _final(b, settings, folder, keep_masked=True)
-    block = _erase(b, settings, folder)  # the walls bound the grid either way: the same dims
-    assert "mask_residual" in block["reasons"] and block["metrics"]["mask_residual"] > 0
+    with pytest.raises(rsb.rse.Refused) as e:
+        _erase(b, settings, folder)
+    assert e.value.reason == "erase_recount_mismatch" and "cells other than" in str(e.value)
 
 
 # --- `all` with the mask and the erase check (C3c-2) -----------------------------------------------------------------
@@ -2109,3 +2120,196 @@ def test_the_recount_diagnostic_gives_each_pass_its_own_grid(person_build, setti
     noise = out["first_fit_vs_control"]
     assert noise["zone_occupied_ref"] > 0 and noise["mask_residual"] == 0
     assert set(noise) >= {"zone_wall_lost", "zone_unknown_new", "zone_wall_lost_pct", "zone_unknown_new_pct"}
+
+
+# --- Codex C3c-2 code round 1 ----------------------------------------------------------------------------------------
+def _zone(b):
+    from forklift_core.live import site_record as sr
+
+    return tuple(float(v) for v in sr.load_site_record(b / "survey" / "site_record.yaml").zone)
+
+
+def _masker_of(b, folder, settings, mask=None):
+    _p, records = rsb.check_records(rsb.survey_paths(folder), settings)
+    view, _ = rsb.read_fit(b / "fit.json", records=records, settings=settings,
+                           first_report=b / "first" / "build_report.json")
+    return rsb.rse.load_masker(b / "mask.json" if mask is None else mask, first_report_sha256=view["report_sha256"],
+                               fit_sha256=view["sha256"], slam_params=PARAMS, laser_xyz_yaw=settings.laser_xyz_yaw,
+                               origin_cur=view["origin_rear"], zone=_zone(b))
+
+
+@pytest.mark.parametrize("edit", ["zone_cell", "not_the_dilation", "unknown_chain"])
+def test_the_mask_cells_are_checked_again_where_they_are_used(person_build, settings, tmp_path, edit):
+    """P2-1: the mask's dilated cells are the one-cell dilation of its entries' cells, per chain, and touch no zone
+    cell -- checked again by the drive before it connects and by the erase check, not only by ``mask``."""
+    folder, b = _tree(person_build, tmp_path)
+    m = json.loads((b / "mask.json").read_text())
+    cells = m["dilated"]["first"]
+    if edit == "zone_cell":
+        m["dilated"]["first"] = [*cells, [60, 0]]  # (3.0, 0.0): inside the zone
+        why = "mask_inside_zone"
+    elif edit == "not_the_dilation":
+        m["dilated"]["first"] = cells[1:]
+        why = "mask_unreadable"
+    else:
+        m["dilated"]["b7"] = cells
+        why = "mask_unreadable"
+    (b / "mask.json").write_text(json.dumps(m))
+    with pytest.raises(rsb.rse.Refused) as e:
+        _masker_of(b, folder, settings)
+    assert e.value.reason == why
+    with pytest.raises(rsb.rse.Refused) as e:
+        _erase(b, settings, folder)
+    assert e.value.reason == "erase_inputs_mismatch"
+
+
+def test_a_hand_edit_changed_after_the_mask_is_no_erase_block(person_build, settings, tmp_path):
+    """P2-1: b<k>/mask_edit.json is the edit the mask was made from (its ``mask_edit_sha256``)."""
+    folder, b = _tree(person_build, tmp_path)
+    (b / "mask_edit.json").write_text(json.dumps({"kind": "survey_mask_edit/1", "rects": []}))
+    with pytest.raises(rsb.rse.Refused) as e:
+        _erase(b, settings, folder)
+    assert e.value.reason == "erase_inputs_mismatch"
+
+
+def test_the_erase_check_replays_the_record_bytes_it_hashed(person_build, settings, tmp_path, monkeypatch):
+    """P2-2: the records are replayed from the bytes read and hashed, so a record replaced after its hash (here: the
+    moment the replay starts) changes nothing the check reads."""
+    folder, b = _tree(person_build, tmp_path)
+    real = rsb.make_inputs
+    seen = []
+
+    def swapped(paths, settings_, **kw):
+        rec = b / "survey" / "survey.jsonl"
+        rec.write_bytes(rec.read_bytes().replace(b'"ranges"', b'"ranges" ', 1))
+        seen.extend(Path(p) for p in paths)
+        return real(paths, settings_, **kw)
+
+    params, layout = _copies(b)
+    block = rsb.rse.erase_check(b, final_bundle=folder.parent / f"{folder.name}{b.name}", settings=settings,
+                                slam_params=params, layout_path=layout, make_inputs=swapped)
+    assert block["verdict"] == "pass"
+    assert seen and all(not p.resolve().is_relative_to(folder.resolve()) for p in seen)
+
+
+def test_the_mask_replays_the_first_records_it_hashed(tmp_path, settings, monkeypatch):
+    folder = _person_survey(tmp_path, settings, [(*PERSON, 0.0, 7.0)])
+    b = _build(folder, settings, 1)
+    real = rsb.make_inputs
+    seen = []
+
+    def spy(paths, settings_, **kw):
+        seen.extend(Path(p) for p in paths)
+        return real(paths, settings_, **kw)
+
+    monkeypatch.setattr(rsb, "make_inputs", spy)
+    assert _mask(b) == 0
+    assert seen and all(not p.resolve().is_relative_to(folder.resolve()) for p in seen)
+
+
+def test_a_final_grid_cell_the_masked_recount_does_not_give_is_no_block(person_build, settings, monkeypatch):
+    """P2-3: same size and origin are not enough -- the masked recount must give the final grid cell for cell."""
+    folder, b, _ = person_build
+    real = rsb.survey_erase.recount
+    calls = []
+
+    def off_by_one(grid, scans, laser):
+        c = real(grid, scans, laser)
+        calls.append(1)
+        if len(calls) == 1:  # the first recount the check makes: the masked scans on the final grid
+            passes, hits = c.passes.copy(), c.hits.copy()
+            i = np.argwhere(hits > 0)[0]
+            hits[tuple(i)] = 0
+            return rsb.survey_erase.Counts(passes, hits)
+        return c
+
+    monkeypatch.setattr(rsb.survey_erase, "recount", off_by_one)
+    with pytest.raises(rsb.rse.Refused) as e:
+        _erase(b, settings, folder)
+    assert e.value.reason == "erase_recount_mismatch"
+
+
+@pytest.mark.parametrize("name", ["../../escape.json", "/etc/hostname", "drive/extra.json"])
+def test_a_build_reports_pass_files_never_leave_its_pass(person_build, settings, tmp_path, name):
+    """P2-4: a build report's ``pass_files`` are exactly the pass files, each inside its pass folder."""
+    folder, b = _tree(person_build, tmp_path)
+    block = _erase(b, settings, folder)
+    fit_raw, final_raw = (b / "fit.json").read_bytes(), (b / "final" / "build_report.json").read_bytes()
+    p = b / "control" / "build_report.json"
+    rep_ = json.loads(p.read_text())
+    target = (p.parent / name) if not name.startswith("/") else Path(name)
+    if not name.startswith("/"):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("{}")
+    rep_["pass_files"][name] = hashlib.sha256(target.read_bytes()).hexdigest()
+    p.write_text(json.dumps(rep_))
+    block["evidence"]["inputs"]["b1/control/build_report.json"] = hashlib.sha256(p.read_bytes()).hexdigest()
+    assert rsb.rse.erase_evidence_problem(block, folder, 1, fit_raw, final_raw) == "erase_unbound"
+
+
+def test_the_erase_evidence_is_of_the_final_report_the_report_took(person_build, settings, tmp_path):
+    """P2-5: the report's final build report (``final_raw``) is the one the erase evidence bound."""
+    folder, b = _tree(person_build, tmp_path)
+    block = _erase(b, settings, folder)
+    fit_raw, final_raw = (b / "fit.json").read_bytes(), (b / "final" / "build_report.json").read_bytes()
+    assert rsb.rse.erase_evidence_problem(block, folder, 1, fit_raw, final_raw) is None
+    assert rsb.rse.erase_evidence_problem(block, folder, 1, fit_raw, final_raw + b" ") == "erase_unbound"
+
+
+def test_a_hand_rectangle_on_a_build_whose_bundle_is_gone_is_refused(person_build, settings, tmp_path):
+    """P3-1: the earlier build's final bundle must still be there and be its final's ``map_id``."""
+    import shutil
+
+    folder, b1 = _tree(person_build, tmp_path)
+    shutil.rmtree(folder.parent / f"{folder.name}b1")
+    edit = {"kind": "survey_mask_edit/1", "rects": [{"build": 1, "rect": [7.0, 7.4, 0.0, 0.4], "at": "t"}]}
+    b7 = _build(folder, settings, 7, edit=edit)  # the shared build's folder may hold b2 already
+    assert _mask(b7, "--no-auto-erase") == 2
+    assert not (b7 / "mask.json").exists()
+
+
+@pytest.mark.parametrize("edit", ["graph_json_broken", "nodes"])
+def test_a_pass_file_changed_under_the_bundle_is_an_environment_exit(tmp_path, settings, capsys, edit):
+    """P3-2: the build's own files changed (a dump, the rows, the nodes) end the bundle step with exit 3 -- not 1,
+    which ``all`` would read as an incomplete build -- and a broken graph.json is not parsed."""
+    folder, _ = _epoch(tmp_path, settings)
+    if edit == "graph_json_broken":
+        (tmp_path / "readback" / "dump" / "graph.json").write_text("{not json")
+    else:
+        p = tmp_path / "readback" / "dump" / "nodes.csv"
+        p.write_text(p.read_text() + "\n")
+    rc = rsb.main(["bundle", str(folder), "--drive", str(tmp_path / "drive"), "--bridge", str(tmp_path / "bridge"),
+                   "--container-exit", str(tmp_path / "bridge_container_exit"), "--readback",
+                   str(tmp_path / "readback"), "--slam-params", str(PARAMS), "--vehicle", str(VEHICLE),
+                   "--lidar", str(LIDAR), "--out", str(tmp_path / "bundle"), "--report", str(tmp_path / "rep.json")])
+    assert rc == 3
+    assert not (tmp_path / "bundle").exists()
+
+
+def test_with_a_mask_the_two_percent_rule_reads_the_control_and_then_what_the_mask_changed(person_build, settings,
+                                                                                           monkeypatch):
+    """Codex C3c-2 code round 1b (i): with a mask the 2 % rule is two -- the first map carried by the fit against the
+    unmasked control (the refit), and the control against the final (what the mask changed: its pose change too, ws1
+    24624 b2) -- each recorded; a zone cell the control knew and the final does not fails the second."""
+    folder, b, _ = person_build
+    block = _erase(b, settings, folder)
+    assert block["verdict"] == "pass"
+    assert block["metrics"]["against"] == "control" and block["metrics_control"]["against"] == "final"
+    real = rsb.survey_erase.on_lattice
+    calls = []
+
+    def one_unknown(values, grid, lat, outside=rsb.survey_erase.UNKNOWN):
+        out = real(values, grid, lat, outside)
+        calls.append(1)
+        if len(calls) == 1:  # the final map on the check's lattice
+            zone = rsb.survey_erase.zone_cells(lat, (-1.0, 6.0, -2.5, 2.5))
+            r, c = np.argwhere(zone & (out == rsb.survey_erase.FREE))[0]
+            out = out.copy()
+            out[r, c] = rsb.survey_erase.UNKNOWN
+        return out
+
+    monkeypatch.setattr(rsb.survey_erase, "on_lattice", one_unknown)
+    monkeypatch.setattr(rsb.survey_erase, "_over", lambda count, n: count > 0)  # one cell is over here
+    block = _erase(b, settings, folder)
+    assert "zone_unknown_new" in block["reasons"] and block["metrics_control"]["zone_unknown_new"] == 1
+    assert block["metrics"]["zone_unknown_new"] == 0

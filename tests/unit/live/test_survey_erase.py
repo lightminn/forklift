@@ -660,3 +660,32 @@ def test_the_resolution_is_the_double_karto_was_given():
 def test_a_max_laser_range_at_or_below_zero_is_the_scans_range_max(max_range):
     """laser_utils.cpp 2.8.5: ``max_laser_range <= 0`` becomes the scan's ``range_max`` before the clip."""
     assert se.laser_model(range_min=0.1, range_max=12.0, max_laser_range=max_range).threshold == 12.0
+
+
+# ws1 24624 (b1, b2): pillar P2 (5.0, -1.8, size 0.4) seen from the drive's side -- its cells, as the final map held
+# them on the final grid's lattice; three centres lie past r + 0.05 = 0.25 m (cell quantisation, 2 cm range noise)
+P2_GRID = se.KartoGrid(offset=(-2.068870729372165, -4.070608488036478), resolution=RES, width=223, height=163)
+P2_CELLS = [(4.881129, -1.970608), (4.831129, -1.920608), (4.831129, -1.870608), (4.781129, -1.820608),
+            (4.831129, -1.820608), (4.781129, -1.770608), (4.831129, -1.770608), (4.781129, -1.720608),
+            (4.831129, -1.720608), (4.781129, -1.670608), (4.831129, -1.670608), (4.881129, -1.670608),
+            (4.931129, -1.670608), (4.831129, -1.620608), (4.881129, -1.620608), (4.931129, -1.620608),
+            (4.981129, -1.620608), (5.031129, -1.620608)]
+P2 = se.FixedObjectFootprint("P2", (5.0, -1.8), 0.4)
+
+
+def test_a_fixed_object_exempts_a_blob_whose_every_cell_square_meets_its_circle():
+    """Codex C3c-2 code round 1b (ii): exempt when every cell's square meets the object's circle (``footprint``, the
+    same test ``match_cover`` groups by) -- the ws1 P2 blob is exempt, a person beside the pillar is not, and a cell
+    whose square misses the circle (0.28 m out along an axis: 0.255 m to its nearest point) leaves the blob suspect."""
+    lat = se.Lattice.around(P2_GRID, (-1.5, 8.5, -2.5, 2.5))
+    zone = se.zone_cells(lat, (-1.5, 8.5, -2.5, 2.5))
+    pts = np.array([(x, y) for x, y in P2_CELLS])
+    assert np.hypot(pts[:, 0] - 5.0, pts[:, 1] + 1.8).max() > 0.25  # the centre rule refused it
+    pillar = _cells(lat, P2_CELLS)
+    assert [s["exempt"] for s in se.suspects(_occ(pillar), zone, lat, [P2])] == ["P2"]
+    person = _cells(lat, [(5.481129 + 0.05 * i, -1.920608 + 0.05 * j) for i in range(6) for j in range(6)])
+    found = se.suspects(_occ(pillar | person), zone, lat, [P2])
+    assert sorted((s["exempt"] is None, round(s["centre"][0], 2)) for s in found) == [(False, 4.86), (True, 5.61)]
+    past = _cells(lat, [*P2_CELLS, (5.281129, -1.770608), (5.231129, -1.770608), (5.181129, -1.720608),
+                        (5.131129, -1.670608), (5.081129, -1.620608)])  # (5.28, -1.77): 0.28 m out along x
+    assert se.suspects(_occ(past), zone, lat, [P2])[0]["exempt"] is None

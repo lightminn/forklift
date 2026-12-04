@@ -646,7 +646,9 @@ def _hopcroft_karp(adj: list) -> list:
 def suspects(final_values: np.ndarray, zone: np.ndarray, lat: Lattice, objects) -> list[dict]:
     """Person-sized (0.2-0.8 m) 8-connected occupied components of the final map with a cell in the zone, judged
     whole across the zone edge (Codex C3c round 2 P2-5). ``exempt`` is the id of the one fixed object whose circle
-    holds every cell centre of the blob, else None (a person_suspected)."""
+    every cell's square meets (``footprint``, as ``match_cover`` groups cells), else None (a person_suspected). Not
+    the cell centres: a surface hit lies up to half a cell diagonal from its cell's centre, and ws1 24624 left pillar
+    P2's own cells 0.255 m from its centre against r + 0.05 = 0.25 (Codex C3c-2 code round 1b (ii))."""
     zone = np.asarray(zone, bool)
     objects = sorted(objects, key=lambda o: o.id)
     out = []
@@ -657,8 +659,7 @@ def suspects(final_values: np.ndarray, zone: np.ndarray, lat: Lattice, objects) 
         if not PERSON_MIN_M <= d <= PERSON_MAX_M:
             continue
         pts = np.array([lat.centre(r, c) for r, c in comp])
-        exempt = next((o.id for o in objects
-                       if (np.hypot(pts[:, 0] - o.xy[0], pts[:, 1] - o.xy[1]) <= _radius(o) + _EPS).all()), None)
+        exempt = next((o.id for o in objects if footprint(lat, o)[comp[:, 0], comp[:, 1]].all()), None)
         out.append({"cells": [[round(float(x), 6), round(float(y), 6)] for x, y in pts],
                     "centre": [round(float(v), 6) for v in pts.mean(0)], "diameter_m": round(d, 6),
                     "exempt": exempt})

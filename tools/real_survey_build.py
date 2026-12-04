@@ -392,7 +392,8 @@ def _finalize(drive_dir: Path, bridge: Path, container_exit: Path, readback: Pat
     listed = _listing(readback / "dump_sha256.txt")
     raw = {name: _read_bytes(readback / "dump" / name) for name in ("graph.json", "grid.u8")}
     out["dump_changed"] = [n for n, b in raw.items() if b is None or listed.get(n) != _sha_bytes(b)]
-    graph = json.loads(raw["graph.json"]) if raw["graph.json"] is not None else None
+    # a changed dump is not parsed (Codex C3c-2 code round 1 P3: a broken graph.json ended the step in a traceback)
+    graph = json.loads(raw["graph.json"]) if "graph.json" not in out["dump_changed"] else None
     out["graph"] = graph
     grid, same = None, None
     npz = _read_bytes(readback / "map.npz")
@@ -971,7 +972,8 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     fixed_sha = sr.fixed_objects_sha256(layout)
     unbound = None if erase is None else survey_erase.erase_block_problem(erase)  # Codex C3c round 1 P1, 2 P2
     if erase is not None and unbound is None:  # C3c-2 D7: the evidence is this build's, read again now
-        unbound = "erase_unbound" if build_k is None else rse.erase_evidence_problem(erase, survey, build_k, fit_raw)
+        unbound = "erase_unbound" if build_k is None else rse.erase_evidence_problem(erase, survey, build_k, fit_raw,
+                                                                                         final_raw)
     if unbound:  # a block of the wrong form is not taken at all: not its verdict, map, layout or reasons
         erase = {"verdict": "unbound", "map_id": None}
     ran = erase is not None and not unbound
@@ -1296,16 +1298,17 @@ def mask_build(build: Path, *, settings: Settings, slam_params: Path, no_auto: b
         entries, chains = [], {}
         if not no_auto:
             grid = fbundle.karto_grid(res)
-            paths = []
+            raws = {}
             for name, digest in current.items():
-                if _sha(build / "survey" / name) != digest:
+                raws[name] = (build / "survey" / name).read_bytes()
+                if hashlib.sha256(raws[name]).hexdigest() != digest:
                     raise rse.Refused("records_changed", name)
-                paths.append(build / "survey" / name)
             lim = first.drive.get("laser") or {}
             laser = survey_erase.laser_model(lim["range_min_m"], lim["range_max_m"], params["max_laser_range"])
             chain = rse.Chain.of("first", first.rows, first.nodes, origin=(0.0, 0.0, 0.0), P=F)
             lx, ly, _z, lyaw = (float(v) for v in settings.laser_xyz_yaw)
-            scans = rse.laser_scans(rse.sample_scans(make_inputs(paths, settings)), chain, (lx, ly, lyaw))
+            with rse.record_snapshot(raws) as paths:  # the bytes hashed (Codex C3c-2 code round 1 P2-2)
+                scans = rse.laser_scans(rse.sample_scans(make_inputs(paths, settings)), chain, (lx, ly, lyaw))
             counts = survey_erase.recount(grid, scans, laser)
             entries += rse.auto_entries(fbundle.values, grid, counts, F, zone=zone, res=res, map_id=fbundle.map_id)
         edit_raw = (build / "mask_edit.json").read_bytes() if (build / "mask_edit.json").exists() else None
@@ -1322,6 +1325,8 @@ def mask_build(build: Path, *, settings: Settings, slam_params: Path, no_auto: b
                 if not (jr.get("bundle_written") is True and jr.get("frame") == "site_fitted" and origin is not None
                         and isinstance(jr.get("map_id"), str)):
                     raise rse.Refused("mask_source_mismatch", f"b{j} has no site-fitted final bundle")
+                # the map the rectangle was drawn on is still there (Codex C3c-2 code round 1 P3)
+                rse.read_bundle(survey.parent / f"{survey.name}b{j}", jr["map_id"], reason="mask_source_mismatch")
                 files = rse.chain_files(survey, f"b{j}/final", data, fit=fit_j)
                 if files[f"b{j}/fit.json"] != jr["fit"].get("sha256"):
                     raise rse.Refused("mask_source_mismatch", f"b{j}/fit.json is not its final's fit")
@@ -1446,8 +1451,10 @@ def bundle(*, survey: Path, drive_dir: Path, bridge_dir: Path, container_exit: P
         if raw[name] is None or made is None or _sha_bytes(raw[name]) != made]
     report["mask_sha256"] = (drive_rep.get("mask") or {}).get("sha256")
     report["graph_not_the_readbacks"] = []
-    rows = [json.loads(x) for x in raw["sends"].decode().splitlines()] if raw["sends"] is not None else []
-    nodes = _nodes_from(raw["nodes"]) if raw["nodes"] is not None else None
+    changed = set(report["pass_files_changed"])  # a changed file is not parsed (Codex C3c-2 code round 1 P3)
+    rows = [json.loads(x) for x in raw["sends"].decode().splitlines()] \
+        if raw["sends"] is not None and key["sends"] not in changed else []
+    nodes = _nodes_from(raw["nodes"]) if raw["nodes"] is not None and key["nodes"] not in changed else None
     report["nodes"] = ssb.nodes_check(nodes, rows) if nodes is not None else {"ok": False, "reason": "no nodes.csv"}
     report["this_pass"] = _graph_is_this_pass(nodes, rows, Path(bridge_dir), Path(readback), drive_rep.get("pass_id")) \
         if nodes is not None else {"ok": False}
@@ -1736,9 +1743,15 @@ def main(argv=None) -> int:
         masker = mask_sha = None
         if a.cmd == "drive" and a.mask is not None and not bad:
             try:
+                from forklift_core.live import site_record as sr
+
+                zone = tuple(float(v) for v in sr.load_site_record(a.survey / "site_record.yaml").zone)
                 masker, mask_sha = rse.load_masker(a.mask, first_report_sha256=fit["report_sha256"],
                                                    fit_sha256=fit["sha256"], slam_params=a.slam_params,
-                                                   laser_xyz_yaw=settings.laser_xyz_yaw, origin_cur=fit["origin_rear"])
+                                                   laser_xyz_yaw=settings.laser_xyz_yaw, origin_cur=fit["origin_rear"],
+                                                   zone=zone)
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                bad = [*bad, (0, "mask_unreadable", f"{type(exc).__name__}: {exc}")]
             except rse.Refused as exc:
                 bad = [*bad, (0, exc.reason, str(exc))]
         if not bad and a.cmd == "drive":
@@ -1785,12 +1798,27 @@ def main(argv=None) -> int:
     except NotDurable as exc:
         print(json.dumps({"ok": False, "environment": "report_not_durable", "error": str(exc)}))
         return 3
+    except OSError as exc:  # before anything was published (a temporary file or bundle not written or synced)
+        print(json.dumps({"ok": False, "environment": "bundle_not_written", "error": f"{type(exc).__name__}: {exc}"}))
+        return 3
     if not report.get("report_written"):
         print(f"report {a.report} appeared meanwhile: not replaced (a bundle written carries its verdict)")
         return 2
     print(json.dumps({k: (v.get("sha256") if k == "fit" else v.get("ok")) if isinstance(v, dict) else v
                       for k, v in report.items()}))  # a fit has no verdict of its own: name it
+    changed = report_files_changed(report)
+    if changed:  # the build's own files changed under it: the environment, not a failed check (Codex C3c-2 code r1 P3)
+        print(json.dumps({"ok": False, "environment": "pass_files_changed", "files": changed}))
+        return 3
     return 0 if report["ok"] else 1
+
+
+def report_files_changed(report: dict) -> list:
+    """The pass files a bundle step found changed after they were made: the rows and nodes (``pass_files_changed``),
+    the dump (``finalize.dump_changed``), the graph copies (``graph_not_the_readbacks``)."""
+    return [*report.get("pass_files_changed", []),
+            *[f"readback/dump/{n}" for n in (report.get("finalize") or {}).get("dump_changed", [])],
+            *[f"bridge/bundle/{n}" for n in report.get("graph_not_the_readbacks", [])]]
 
 
 __all__ = ["INPUT_REASONS", "Settings", "build_all", "mask_build", "code_sha256", "bundle", "check_records", "copy_inputs", "drive", "graph_points", "input_block", "l4_check", "laser_arg", "load_settings",

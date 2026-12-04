@@ -12,8 +12,8 @@
 # then runs the erase check on the final bundle (b<k>/erase.json) and writes SURVEY_DIR/site_survey_b<k>.json
 # (site_survey/1). Exit: 0 a registrable report; 1 a check failed (the report says which); 2 the survey or its inputs
 # refused (or changed during the build; a mask touching the zone, b<k>/mask_refusal.json); 3 the environment (or the
-# erase check found the build's files changed); 5 a supplement drive is needed (from C3c-2b). The last stdout line is
-# {ok, reason, report, build}.
+# build's own files changed under it: a pass's rows, nodes, dump or graph copies, or the erase check's inputs); 5 a
+# supplement drive is needed (from C3c-2b). The last stdout line is {ok, reason, report, build}.
 #   SITE_LAYOUT=<yaml> [VEHICLE=<yaml>] [LIDAR=<yaml>] [VENV_PY=<python>] [GRAPH_DUMP_CACHE=<dir>] \
 #     [MASK_EDIT=<survey_mask_edit/1 json>] [NO_AUTO_ERASE=1] sbatch deploy/slurm/real_survey_build.sbatch SURVEY_DIR
 # Run from the repository root (a snapshot); docker image forklift/ros2-dev:jazzy. VEHICLE / LIDAR / SITE_LAYOUT:
