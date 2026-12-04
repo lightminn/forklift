@@ -11,8 +11,9 @@
 | aisle_rack_level | off | 24163 | 실패 — 운반 `Tracking timeout`(출구가 occupied 로 막힘, 높은 작업이라 `recovery_required:` 접두) | `la2a_smoke_83387ee6/aisle_rack_level` |
 | aisle_rack_level | on | 24194 | 완주 | `la2a_smoke_83387ee6_exit/aisle_rack_level` |
 | aisle_rack(바닥) | off | 24196 | 실패 — 운반 `Tracking timeout` | `la2a_floor_aisle_83387ee6/aisle_rack` |
-| aisle_rack(바닥) | on | 24585 | RESULT_24585 | `la2a_floor_aisle_83387ee6_exit/aisle_rack` |
+| aisle_rack(바닥) | on | 24585 | 완주 — 면제가 75.4 s 에 열려 77.8 s 에 `driven` 으로 닫힘(접두 0.35 m), 면제 중 금지 진입 0(`exempt_unpermitted_entries`·`_dir_entries` 0) | `la2a_floor_aisle_83387ee6_exit/aisle_rack` |
 
+- 24585 는 ws1 Isaac 1 회(20 분 17 초, MaxRSS 5.7 GiB / 6G, shard:1)이고, 24196 과 `EXIT_EXEMPT` 만 다르다(같은 스냅숏·장면 파일·seed·KEEPOUT, 실행 스크립트 `test_runs/la2a_floor_aisle_exit.sh`).
 - 근거는 aisle_rack 계열의 off 실패 2 회, on 완주 2 회다. 장면마다 seed 하나다.
 - 다른 장면의 truth-on 은 검증하지 않았다(line·random·trailer·conveyor 계열 등). 그 장면들은 자기 짝 비교가 있어야 목록에 들어간다.
 - 면제의 안전 판정(정지 부피·주입)은 slam 배치(`docs/validation/2026-10-29-exit-prefix-exempt.md`, `2026-10-31-riib-default-batch2.md`)의 것이고, truth 에서 따로 주입 시험을 하지 않았다.
