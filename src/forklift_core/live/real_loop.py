@@ -10,6 +10,7 @@ output branch (emergency DISARM -> S10 control stop -> an output wait -> the nor
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import math
 import numbers
@@ -3153,6 +3154,7 @@ class RealLoop:
             more than EVIDENCE_READ_MAX_S refuses (round 5 P1-3)."""
             self._judged_ns = None
             self._gate_at = (None, None)
+            judge.fin = None  # the final check's inputs, set only once every earlier judgement passed (P4b-2b)
             if self.fatal_source is not None:
                 return f"source_fatal:{self.fatal_source}", "alarm"  # 6a-2b (design 10.5): at every send
             if permit.state not in authority:
@@ -3303,6 +3305,15 @@ class RealLoop:
                 decided = int(expires) - int(self.host.cfg.zero_valid_ms) * 1_000_000  # the host's zero (its queueing)
             if decided is not None:
                 limit = min(limit, decided + int((WRITE_MARGIN_S - WRITE_ALLOWANCE_S) * 1e9))
+            judge.fin = (frame, limit, decided, expires, arming_, booked, seq, ns)
+            return final_check(judge.fin)
+
+        def final_check(fin, again: bool = False) -> tuple:
+            """The gate's last read before the write (``judge()``'s end, split off for P4b-2b: design 22nd edition §2
+            ``_final_check``): the clock read now, the run's stop and deadline, then the write bound. ``again`` (after
+            a verify hook passed the piece): the lease and the frame's own expiry are judged on this fresh instant
+            too, since the hook's time may have passed either -- the first call keeps the judgement it always had."""
+            frame, limit, decided, expires, arming_, booked, seq, ns = fin
             judged = int(self.clock())
             self._judged_ns = judged
             if self.operating and ((self.run_stopping is not None and self.run_stopping())
@@ -3310,6 +3321,11 @@ class RealLoop:
                 # Codex U3b-1 round 1 P2-2: the stop and the deadline again at the last read before the write
                 return ("run_stopping" if self.run_stopping is not None and self.run_stopping() else "run_deadline"), \
                     "alarm"
+            if again:
+                if not self._lease_valid(max(judged, ns)):
+                    return "lease_expired", "alarm"
+                if expires is not None and judged >= int(expires):
+                    return ("zero_expired", "cancel") if arming_ and frame.kind == "DRIVE" else ("expired", "drop")
             if judged > limit:
                 if frame.kind == "DRIVE" and booked is None and decided is not None \
                         and judged > decided + int((WRITE_MARGIN_S - WRITE_ALLOWANCE_S) * 1e9):
@@ -3329,13 +3345,23 @@ class RealLoop:
                 return True
             continuing = frame is getattr(self.transport, "partial_frame", None)
             self._gate_at, self._judged_ns = (None, None), None
+            verify, hooked = None, False  # P4b-2b: set on every path (Codex P4b-2b-1 round 1 P1)
             if not motion or alarm:
                 verdict = ("device_block" if not motion else "after_alarm", "drop")
                 ok = False
             else:
                 verdict = None
                 own = getattr(self.transport, "ownership", None)
-                gargs = None if own is None else self.transport._guard_args(frame)
+                guard_of = getattr(self.transport, "_guard_args", None)
+                chooser_error = None
+                try:
+                    gargs = None if guard_of is None else guard_of(frame)
+                except Exception as exc:  # the executor's hook chooser failed: refused (Codex round 1 P2)
+                    gargs, chooser_error = None, f"verify_error:{type(exc).__name__}"
+                verify = gargs[2] if gargs is not None and len(gargs) > 2 else None
+                hooked = verify is not None or chooser_error is not None
+                if own is None:
+                    gargs = None  # no claim: outside the guard as before (a verify hook then refuses, below)
                 guard = None
 
                 def check() -> bool:
@@ -3348,17 +3374,36 @@ class RealLoop:
                                           booked_kind=None if booked_ is None else booked_.kind,
                                           booked_speed=None if booked_ is None else booked_.speed_mps,
                                           continuing=continuing)
+                    if verdict[0] is None and verify is not None:
+                        # P4b-2b (design 22nd edition §2): asked only once the gate and the guard passed this piece,
+                        # inside the same record lock; a refusal is an alarm, a pass is judged again on a fresh clock
+                        if guard is None:
+                            verdict = ("send:verify_without_claim", "alarm")  # never written unchecked
+                        else:
+                            try:
+                                why_ = verify(guard)
+                            except Exception as exc:  # a broken hook refuses (fail closed)
+                                why_ = f"verify_error:{type(exc).__name__}"
+                            verdict = (str(why_), "alarm") if why_ is not None else final_check(judge.fin, True)
                     return verdict[0] is None
 
                 # 6a (design 6 ②): the write carries the clock value the judgement compared (keyword only)
-                if gargs is None:
+                if chooser_error is not None:
+                    ok, verdict = False, (chooser_error, "alarm")  # nothing judged or written
+                elif gargs is None:
                     ok = send_boundary(self.channels, self.serial, lambda: write(judged_ns=self._judged_ns),
                                        check=check)
                 else:
                     # the record's lock, then the channels' lock (send_boundary): never the other way round
-                    with own.send_guard(gargs[0], **gargs[1]) as guard:
-                        ok = send_boundary(self.channels, self.serial, lambda: write(judged_ns=self._judged_ns),
-                                           check=check)
+                    with contextlib.ExitStack() as stack:
+                        try:
+                            guard = stack.enter_context(own.send_guard(gargs[0], **gargs[1]))
+                        except Exception as exc:  # the guard refused its own entry (a beside name, its lock's open)
+                            hooked, guard = True, None  # refused before a byte, ahead of link_stuck (round 2 P2)
+                            ok, verdict = False, (f"guard_error:{type(exc).__name__}", "alarm")
+                        else:
+                            ok = send_boundary(self.channels, self.serial, lambda: write(judged_ns=self._judged_ns),
+                                               check=check)
                 if not ok and (verdict is None or verdict[0] is None or self.channels.serial() != self.serial):
                     # a STOP, DISARM or (re)connect since the batch (round 4 P2-3), also one taken during the check --
                     # whatever else the check found (round 7 P2-1)
@@ -3373,8 +3418,10 @@ class RealLoop:
                 refused.append((frame.kind, frame.seq))
                 why, cls = verdict
                 if continuing:
-                    if why == OWNER_LOST:
-                        alarm.append(why)  # P4b §1-3 ⓑ first: the run's reason (Codex P4b-1 round 1 P2-3)
+                    if why == OWNER_LOST or (hooked and cls == "alarm"):
+                        # P4b §1-3 ⓑ first: the run's reason (Codex P4b-1 round 1 P2-3); a verify refusal likewise
+                        # (P4b-2b, design §2), ahead of link_stuck
+                        alarm.append(why)
                     alarm.append("link_stuck")  # a half frame not finished: the transport abandons it (link reset)
                     rec_c = getattr(self, "_rec", None)
                     if rec_c is not None:
