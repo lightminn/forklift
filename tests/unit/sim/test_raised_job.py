@@ -260,7 +260,7 @@ def test_the_runner_checks_the_engine_against_the_calibration_on_a_raised_job_on
     assert 'state["sag_calibration"] = raised_job.sag_calibration_record(' in block
     assert 'state["plant_backend"], args.lift_plan_record["lift_bodies"],' in block
     assert 'raised_job.stage_lift_bodies(stage, "/World/Forklift"))' in block
-    assert 'print("SAG_CALIBRATION " + json.dumps(state["sag_calibration"], sort_keys=True), flush=True)' in block
+    assert 'print("SAG_CALIBRATION " + record_json(state["sag_calibration"]), flush=True)' in block
     assert 'require(state["sag_calibration_mismatch"] is None, "surface:sag_calibration")' in block
 
 
@@ -727,6 +727,24 @@ def test_a_body_of_the_same_name_elsewhere_is_another_body():
     assert RJ.sag_calibration_mismatch(BUILT, lift, on(lift, "/World/F"), root="/World/F") is None
 
 
+@pytest.mark.parametrize("target", ["/World/F/fork_carriage/deleted_frame", "/World/F/fork_carriage/pin_frame.lockAttr"])
+def test_a_target_that_is_no_prim_is_the_world(target):
+    # Codex A2a sag r9 P2: a deleted frame or a property path is no body -- UsdPhysics reads the joint to the world
+    pytest.importorskip("pxr")
+    from pxr import UsdPhysics
+
+    stage, joint = _truck_stage()
+    from pxr import Sdf
+
+    stage.GetPrimAtPath("/World/F/fork_carriage/pin_frame").CreateAttribute("lockAttr", Sdf.ValueTypeNames.Bool)
+    stage.RemovePrim("/World/F/joints/right_fork_tip_fixed")
+    joint("/World/F/joints/right_fork_tip_fixed", UsdPhysics.FixedJoint, target, "/World/F/right_fork_tip")
+    bodies = RJ.stage_lift_bodies(stage, "/World/F")  # the right tip is held to the world, not carried
+    assert bodies == ["/World/F/fork_carriage", "/World/F/left_fork_tip"]
+    names = ["fork_carriage", "left_fork_tip", "right_fork_tip"]
+    assert RJ.sag_calibration_mismatch(BUILT, names, bodies, root="/World/F") is not None
+
+
 def test_a_joint_with_several_body_targets_voids_the_read():
     # Codex A2a sag r5 P2-2: more than one target is against the asset rules, not an empty (world) relationship
     pytest.importorskip("pxr")
@@ -765,6 +783,7 @@ def test_the_joint_rules_read_the_calibrated_truck():
 
 
 @pytest.mark.parametrize("lock", [
+    R("/World/F/joints/right_fork_tip_fixed", True, (None,), ("/World/F/right_fork_tip",)),  # a target that is no prim
     R("/World/Constraints/lock", True, ("/World/F/base_link",), ("/World/F/fork_carriage",)),  # outside the truck
     R("/World/F/joints/lock", True, ("/World/F/base_link",), ("/World/F/fork_carriage/pin_frame",)),  # a frame
     R("/World/F/joints/pin", True, (), ("/World/F/left_fork_tip",)),  # to the world

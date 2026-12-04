@@ -235,16 +235,17 @@ def lift_component(joints, lift_joint: str = "fork_lift") -> list[str] | None:
 
 class JointRecord(NamedTuple):
     """One physics joint as the stage holds it: its prim path, ``physics:jointEnabled``, and the body0 / body1
-    relationship targets (prim paths, as authored)."""
+    relationship targets -- each a valid prim's path, or None where the target is no prim (a deleted frame, a
+    property path), which UsdPhysics reads as the world (Codex A2a sag r9 P2)."""
     path: str
     enabled: bool
-    body0: tuple[str, ...]
-    body1: tuple[str, ...]
+    body0: tuple[str | None, ...]
+    body1: tuple[str | None, ...]
 
 
-def _nearest_rigid(path: str, rigid_bodies) -> str | None:
-    """The prim path's nearest rigid-body ancestor (itself included): a frame inside a link is that link; none = the
-    world."""
+def _nearest_rigid(path: str | None, rigid_bodies) -> str | None:
+    """The prim path's nearest rigid-body ancestor (itself included): a frame inside a link is that link; none, or a
+    target that is no prim (None), = the world."""
     while path and path != "/":
         if path in rigid_bodies:
             return path
@@ -278,6 +279,10 @@ def stage_joint_records(stage) -> tuple[list[JointRecord], set[str]]:
     part that needs pxr; the rules are lift_bodies_from_joints'."""
     from pxr import Usd, UsdPhysics
 
+    def valid(path) -> str | None:
+        # a target that is no prim (deleted, or a property path) is the world, as UsdPhysics reads it (r9 P2)
+        return str(path) if path.IsPrimPath() and stage.GetPrimAtPath(path).IsValid() else None
+
     joints, rigid = [], set()
     for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
         if prim.HasAPI(UsdPhysics.RigidBodyAPI):
@@ -286,8 +291,8 @@ def stage_joint_records(stage) -> tuple[list[JointRecord], set[str]]:
             joint = UsdPhysics.Joint(prim)
             joints.append(JointRecord(
                 str(prim.GetPath()), joint.GetJointEnabledAttr().Get() is not False,
-                tuple(str(p) for p in joint.GetBody0Rel().GetTargets()),
-                tuple(str(p) for p in joint.GetBody1Rel().GetTargets())))
+                tuple(valid(p) for p in joint.GetBody0Rel().GetTargets()),
+                tuple(valid(p) for p in joint.GetBody1Rel().GetTargets())))
     return joints, rigid
 
 

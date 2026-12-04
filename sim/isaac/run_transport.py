@@ -5116,7 +5116,7 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
             state["plant_backend"], args.lift_plan_record["lift_bodies"],
             raised_job.stage_lift_bodies(stage, "/World/Forklift"))
         state["sag_calibration_mismatch"] = state["sag_calibration"]["mismatch"]
-        print("SAG_CALIBRATION " + json.dumps(state["sag_calibration"], sort_keys=True), flush=True)
+        print("SAG_CALIBRATION " + record_json(state["sag_calibration"]), flush=True)  # NaN as null (r9 P3)
         require(state["sag_calibration_mismatch"] is None, "surface:sag_calibration")
     if args.steering_probe:
         import steering_probe_arms
