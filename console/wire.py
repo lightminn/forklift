@@ -156,22 +156,35 @@ class ControlOutboxMixin:
         self.outbox[conn_id] = asyncio.Queue(maxsize=CONTROL_OUTBOX_MAX)
         self.writers[conn_id] = asyncio.create_task(self._writer(conn_id, ws))
 
+    def control_drained(self) -> bool:
+        """Nothing queued for a control connection, none being sent and no pump pass under way (P4b-2b-3b: the run's
+        end gives a settled answer its chance to go out before the server stops). Call it on the server's loop thread
+        (``LiveServer.control_drained`` does): there a writer's take and its in-flight mark cannot be split."""
+        if getattr(self, "_control_pumping", False) or getattr(self, "_control_sending", None):
+            return False
+        return all(q.empty() for q in list(self.outbox.values()))
+
     def detach_control(self, conn_id: str) -> None:
         self.control.pop(conn_id, None)
         self.outbox.pop(conn_id, None)
+        self.__dict__.setdefault("_control_sending", set()).discard(conn_id)
         task = self.writers.pop(conn_id, None)
         if task is not None:
             task.cancel()
 
     async def _writer(self, conn_id: str, ws) -> None:
         queue = self.outbox[conn_id]
+        sending = self.__dict__.setdefault("_control_sending", set())
         while True:
             text = await queue.get()
+            sending.add(conn_id)  # before the queue reads empty (control_drained)
             try:
                 await asyncio.wait_for(ws.send(text), CONTROL_SEND_TIMEOUT_S)
             except (TimeoutError, ConnectionClosed):
                 ws.transport.abort()  # its teleop expires; other clients are unaffected
                 return
+            finally:
+                sending.discard(conn_id)
 
     def _send_control(self, conn_id: str, msg: dict) -> None:
         queue = self.outbox.get(conn_id)
