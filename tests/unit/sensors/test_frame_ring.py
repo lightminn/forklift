@@ -269,3 +269,85 @@ def test_capacity_and_queue_are_positive():
         ring(capacity=0)
     with pytest.raises(ValueError):
         ring(queue_max=0)
+
+
+# --- Codex 5b-1 round 1 -------------------------------------------------------------------------------------------
+
+
+def test_a_colour_frame_taken_after_a_late_found_gap_is_kept():
+    """P2-1: the gap is found by the next depth frame; a colour frame taken after the boundary stays."""
+    r = color_ring(color_pair_max_ns=100 * MS)
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    r.push("color", 1350 * MS, 500, 2350.0, HW, color_payload(0))  # [1320, 1350]: after the boundary 1300
+    r.push("depth", 1400 * MS, 101, 1400.0, HW, depth_payload(1))  # finds the gap: boundary 1300
+    w = r.window(0, 10**13, 1, 1400 * MS)
+    assert w.frame_gen == 2 and w.frames[0]["frame_number"] == 101
+    assert w.frames[0]["color"] is not None and w.frames[0]["color"]["frame_number"] == 500
+    q = color_ring(color_pair_max_ns=100 * MS)  # the same frames with a query in between: the same answer
+    q.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    q.push("color", 1350 * MS, 500, 2350.0, HW, color_payload(0))
+    q.window(0, 10**13, 1, 1340 * MS)
+    q.push("depth", 1400 * MS, 101, 1400.0, HW, depth_payload(1))
+    w2 = q.window(0, 10**13, 1, 1400 * MS)
+    assert (w2.frame_gen, w2.frames[0]["color"]["frame_number"]) == (2, 500)
+
+
+def test_a_depth_callback_in_flight_holds_off_the_querys_gap():
+    """P2-1: a depth callback entered at 1280 ms is still copying at a 1310 ms query: no gap, its frame stays."""
+    r = ring()
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    r.begin("depth", 1280 * MS)
+    assert r.window(0, 10**13, 1, 1310 * MS) is not None  # still generation 1
+    r.push("depth", 1280 * MS, 101, 1280.0, HW, depth_payload(1))
+    w = r.window(0, 10**13, 2, 1320 * MS)
+    assert w.frame_gen == 1 and [f["frame_number"] for f in w.frames] == [100, 101]
+    assert r.counts["before_boundary"] == 0
+
+
+def test_a_loss_notice_never_returns_between_a_commits_drain_and_its_decision():
+    """P2-2: a loss notified after the commit's drain waits for the commit; it returns only once judged, and a
+    commit asked after it returned is refused."""
+    r = ring()
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 2, now)
+    real_drain, order, threads = r._drain, [], []
+
+    def drain_then_lose():
+        real_drain()
+        r._drain = real_drain
+        t = threading.Thread(target=lambda: (r.lost("usb", now + 1 * MS), order.append("lost returned")))
+        threads.append(t)
+        t.start()
+        t.join(0.2)  # it waits for the ring the commit holds
+
+    r._drain = drain_then_lose
+    assert r.commit_if_valid(w.token, now + 2 * MS, lambda: order.append("commit")) is True
+    threads[0].join(2)
+    assert order == ["commit", "lost returned"] and r.final == "lost:usb"
+    assert r.commit_if_valid(w.token, now + 3 * MS, lambda: order.append("late")) is False and "late" not in order
+
+
+def test_a_non_finite_device_time_is_final_and_does_not_hide_a_later_loss():
+    """P2-3: both queued in one batch (as the callbacks leave them while a query holds the ring)."""
+    r = ring()
+    feed(r, 0, 2)
+    t = (1000 + 2 * 67) * MS
+    with r._qlock:
+        r._queue.append(("f", "depth", t, 102, float("nan"), HW, depth_payload(2)))
+        r._queue.append(("l", "usb", t + 1))
+        r._nq += 1
+    assert r.window(0, 10**13, 1, t + 2) is None
+    assert r.final == "bad_device_time"
+
+
+def test_a_window_pairs_each_colour_frame_once_within_that_window_only():
+    """P3: the one-pair rule holds per window; another window may pair the same colour frame again."""
+    r = color_ring(color_pair_max_ns=100 * MS)
+    feed(r, 0, 3)
+    r.push("color", (1000 + 67 + 30) * MS, 500, 2000.0, HW, color_payload(0))
+    now = (1000 + 2 * 67) * MS
+    a = r.window(0, now, 1, now)  # only depth 102: the colour frame pairs with it
+    b = r.window(0, now, 3, now)  # depth 101 is nearer: it takes the colour frame here
+    assert a.frames[0]["color"]["frame_number"] == 500
+    assert [f["frame_number"] for f in b.frames if f["color"]] == [101]

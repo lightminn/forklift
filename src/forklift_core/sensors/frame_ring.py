@@ -17,13 +17,17 @@ time, so a frame's verdict does not depend on when it was asked about).
 ``window(ta, tb, n, now)`` gives the most recent ``n`` depth frames of the current generation with consecutive frame
 numbers and ``[t0, t1]`` inside ``[ta, tb]``, oldest first, each with at most one colour frame (inside the window too,
 the two intervals at most ``color_pair_max_ns`` apart, the colour frame given to the depth frame with the nearest
-``t1``; one colour frame pairs once). ``window.token`` = (camera generation, frame generation); a consumer carries it
+``t1``; one colour frame pairs once -- within that window: two windows asked for separately may give the same colour
+frame, so a consumer that needs one colour frame per decision asks one window). A clock anomaly on an approved colour
+stream ends the whole ring (conservative); a colour stream without an approved bound is diagnostic and its anomalies
+are not judged. ``window.token`` = (camera generation, frame generation); a consumer carries it
 with its request and applies the result through ``commit_if_valid(token, now, commit)``, which checks it and calls
 ``commit()`` (a short in-memory step) under the ring's lock, so a loss judged after the check cannot slip in between.
 """
 
 from __future__ import annotations
 
+import math
 import threading
 from collections import deque
 from dataclasses import dataclass
@@ -71,6 +75,7 @@ class FrameRing:
         self._queue: deque = deque()
         self._nq = 0
         self._dropped = 0
+        self._entered_depth: int | None = None  # the latest depth callback entry (begin): a copy still in flight
         self.frame_gen = 1
         self.final: str | None = None
         self._boundary_ns: int | None = None
@@ -90,10 +95,22 @@ class FrameRing:
             self._nq += 1
         self._judge_if_free()
 
+    def begin(self, stream: str, t1_ns: int) -> None:
+        """A callback entered at ``t1_ns`` (before its copy): a depth frame in flight holds off a query's gap
+        (Codex 5b-1 round 1 P2-1)."""
+        if stream == "depth":
+            with self._qlock:
+                t = int(t1_ns)
+                self._entered_depth = t if self._entered_depth is None else max(self._entered_depth, t)
+
     def lost(self, why: str, at_ns: int) -> None:
+        """The device gone: queued and judged under the ring's lock before it returns -- so a commit either was
+        decided before the loss (the notice waits for it) or sees it (Codex 5b-1 round 1 P2-2). Never called from a
+        frame callback (the devices-changed notice and the owner's close call it)."""
         with self._qlock:
             self._queue.append(("l", str(why), int(at_ns)))
-        self._judge_if_free()
+        with self._lock:
+            self._drain()
 
     def _drop_oldest(self) -> None:
         for i, e in enumerate(self._queue):
@@ -124,11 +141,16 @@ class FrameRing:
             if e[0] == "l":
                 self._gap_before(e[2])
                 self._boundary(f"lost:{e[1]}", e[2], final=True)
-            else:
+                continue
+            try:
                 self._frame(*e[1:])
+            except Exception as exc:  # noqa: BLE001 -- a frame that cannot be judged ends the ring, never the batch
+                self._boundary(f"judge_error:{type(exc).__name__}", e[2], final=True)
 
-    def _gap_before(self, at_ns: int) -> None:
+    def _gap_before(self, at_ns: int, in_flight: int | None = None) -> None:
         last = self._last_t1
+        if in_flight is not None:
+            last = in_flight if last is None else max(last, in_flight)
         if last is not None and self._gap_marked != last and at_ns > last + self.gap_ns:
             self._gap_marked = last
             self._boundary("receive_gap", last + self.gap_ns, final=False)
@@ -140,7 +162,10 @@ class FrameRing:
         self.counts["generations"] += 1
         self._boundary_ns = int(at_ns) if self._boundary_ns is None else max(self._boundary_ns, int(at_ns))
         for s in self._streams.values():
-            s.kept.clear()
+            if final:
+                s.kept.clear()
+            else:  # a frame taken after the boundary (a colour frame before the depth frame that found it) stays
+                s.kept = deque(f for f in s.kept if f["t0_ns"] >= self._boundary_ns)
         if final:
             self.final = why
 
@@ -166,7 +191,11 @@ class FrameRing:
         if domain != SUPPORTED_DOMAIN:
             self.counts["diagnostic"] += 1
             return
-        dev = int(round(float(device_time_ms) * 1e6))
+        dev_f = float(device_time_ms)
+        if not math.isfinite(dev_f):
+            self._boundary("bad_device_time", t1, final=True)
+            return
+        dev = int(round(dev_f * 1e6))
         if s.last_dev is not None:
             if dev == s.last_dev:
                 self.counts["dup"] += 1
@@ -196,7 +225,9 @@ class FrameRing:
 
     def _settle(self, now_ns: int) -> None:
         self._drain()
-        self._gap_before(int(now_ns))
+        with self._qlock:
+            in_flight = self._entered_depth
+        self._gap_before(int(now_ns), in_flight)
 
     # --- queries -------------------------------------------------------------------------------------------------------
     @property
@@ -265,7 +296,8 @@ class FrameRing:
             return self.final is None and tuple(token) == self.token
 
     def commit_if_valid(self, token, now_ns: int, commit) -> bool:
-        """Check the token and, only if it is still current, call ``commit()`` -- both under the ring's lock."""
+        """Check the token and, only if it is still current, call ``commit()`` -- both under the ring's lock, which a
+        loss notice takes too: a loss is judged either before the check or after the commit returned."""
         with self._lock:
             self._settle(now_ns)
             if self.final is not None or tuple(token) != self.token:

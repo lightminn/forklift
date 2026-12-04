@@ -27,7 +27,8 @@ import numpy as np
 from depth_device import RealSenseDepthSource
 
 from forklift_core.sensors.camera_owner_cfg import color_bound_ns, depth_bound_ns, profile_sha256
-from forklift_core.sensors.device_lock import CameraLockRefused
+from forklift_core.sensors.depth_cfg import mount_record as depth_mount_record
+from forklift_core.sensors.device_lock import CameraLockRefused, in_container
 from forklift_core.sensors.frame_ring import FrameRing
 from forklift_core.sensors.stationary import StationaryCollector, StationaryRefused
 
@@ -46,11 +47,17 @@ class D435iOwner:
         self.camera, self.depth_cfg = camera, depth_cfg
         self.src = RealSenseDepthSource(depth=depth_cfg, motion=True, gyro_hz=gyro_hz, accel_hz=accel_hz, rs=rs,
                                         lock=lock, color=camera.color if colour else None,
-                                        entry_clock=now_ns if camera is not None else None)
+                                        entry_clock=self._entry if camera is not None else None)
+        if mount_record is None:  # the window's mount record: depth.yaml mount.record (Codex 5b-1 round 1 P3)
+            rec = depth_mount_record({"mount": getattr(depth_cfg, "mount", None) or {}})
+            mount_record = None if rec is None else rec[1]
         self.host_id, self.image_id, self.mount_record = host_id, image_id, mount_record
         self.ring: FrameRing | None = None
+        self.ring_start_ns: int | None = None
         self.profile_sha256: str | None = None
-        self.before_ring = 0  # ring frames that arrived during the start, before the ring existed
+        self.approvable = False  # the fingerprint names a known SDK, host and image (else never approved)
+        self.before_ring = 0  # ring frames whose callback entered before the ring existed
+        self._started = False
         self.gap_s = {"accel": float(accel_gap_s), "depth": float(depth_gap_s)}
         self._now = now_ns
         self._guard = threading.Lock()
@@ -94,9 +101,17 @@ class D435iOwner:
         if t1_ns is not None:
             self._to_ring("color", t1_ns, n, ts_ms, dom, {"pixels": pixels, "intrinsics": intr, "extrinsics": extr})
 
-    def _to_ring(self, stream, t1_ns, n, ts_ms, dom, payload) -> None:
+    def _entry(self, stream: str) -> int:
+        """A ring callback's entry time; the ring learns a depth frame is in flight (Codex 5b-1 round 1 P3)."""
+        t = int(self._now())
         ring = self.ring
-        if ring is None:
+        if ring is not None:
+            ring.begin(stream, t)
+        return t
+
+    def _to_ring(self, stream, t1_ns, n, ts_ms, dom, payload) -> None:
+        ring, start = self.ring, self.ring_start_ns
+        if ring is None or start is None or t1_ns < start:  # entered before the ring existed: judged by entry
             self.before_ring += 1
             return
         ring.push(stream, t1_ns, n, ts_ms, str(dom), payload)
@@ -112,9 +127,9 @@ class D435iOwner:
 
     # --- life -----------------------------------------------------------------------------------------------------------
     def start(self) -> None:
-        if self._running:
+        if self._started:
             raise RuntimeError("the owner is started once per run")
-        self._running = True
+        self._started = self._running = True
         try:
             self.src.start(self._on_sample, on_depth=self._on_depth, on_lost=self._on_lost,
                            on_color=self._on_color if self.src.rgb is not None else None)
@@ -122,7 +137,15 @@ class D435iOwner:
             self._running = False
             raise
         if self.camera is not None:
-            self._build_ring()
+            try:  # the fingerprint is part of the start: its failure stops every stream (Codex 5b-1 round 1 P2)
+                self._build_ring()
+            except BaseException as exc:
+                self._running, self.ring, self.ring_start_ns = False, None, None
+                try:
+                    self.src.stop()
+                except Exception as e:  # noqa: BLE001 -- the start error stays the one raised; the lock stays
+                    exc.add_note(f"camera_close_failed: {e}")
+                raise
         if self.depth_scale is None:
             try:
                 self.depth_scale = float(self.src.stereo.as_depth_sensor().get_depth_scale())
@@ -151,8 +174,8 @@ class D435iOwner:
         cap = info["capture"]
         return {"streams": streams, "device": {k: cap[k] for k in ("serial", "firmware", "usb", "backend")},
                 "options": options, "librealsense": getattr(rs, "__version__", None),
-                "host": self.host_id if self.host_id is not None else _machine_id(),
-                "image": self.image_id if self.image_id is not None else os.environ.get("FORKLIFT_IMAGE_ID")}
+                "host": self.host_id if self.host_id is not None else _host_id(),
+                "image": self.image_id if self.image_id is not None else _image_id()}
 
     def depth_capture(self) -> dict:
         """The six facts depth.yaml timing.applies_to names, as opened."""
@@ -163,10 +186,16 @@ class D435iOwner:
 
     def _build_ring(self) -> None:
         cam = self.camera
-        self.profile_sha256 = profile_sha256(self.capture_facts())
+        facts = self.capture_facts()
+        self.profile_sha256 = profile_sha256(facts)
+        # an unknown SDK, host or image is a capture nobody can have approved: the ring stays diagnostic
+        self.approvable = all(facts[k] is not None for k in ("librealsense", "host", "image"))
+        ok = self.approvable
+        self.ring_start_ns = int(self._now())
         self.ring = FrameRing(
-            depth_bound_ns=depth_bound_ns(self.depth_cfg, cam, self.depth_capture(), self.profile_sha256),
-            color_bound_ns=color_bound_ns(cam, self.profile_sha256) if self.src.rgb is not None else None,
+            depth_bound_ns=depth_bound_ns(self.depth_cfg, cam, self.depth_capture(), self.profile_sha256)
+            if ok else None,
+            color_bound_ns=color_bound_ns(cam, self.profile_sha256) if ok and self.src.rgb is not None else None,
             receive_gap_ns=int(round(self.depth_cfg.receive_gap_s * 1e9)), capacity=cam.ring_capacity,
             queue_max=cam.queue_max, color_pair_max_ns=int(round(cam.color_pair_max_s * 1e9)),
             camera_generation=1, profile_sha256=self.profile_sha256, mount_record=self.mount_record)
@@ -174,12 +203,16 @@ class D435iOwner:
             self.ring.lost(self._lost, int(self._now()))
 
     def close(self) -> None:
-        """Stop and close both streams; a failure is raised and the lock stays (something may still stream)."""
+        """Stop and close both streams; a failure is raised and the lock stays (something may still stream).
+        The ring ends first: no token of a closed owner commits."""
         with self._guard:
             self._running = False
             for c in self._active.values():
                 c.fail("owner_closed", "the owner was closed during the take")
             self._active.clear()
+        ring = self.ring
+        if ring is not None:
+            ring.lost("owner_closed", int(self._now()))
         self.src.stop()
 
     def stationary_samples(self, stream: str, n: int, *, timeout_s: float):
@@ -226,6 +259,23 @@ def _machine_id() -> str | None:
             return f.read().strip() or None
     except OSError:
         return None
+
+
+def _host_id() -> str | None:
+    """The host: in a container the launcher's verified ``FORKLIFT_HOST_ID`` (machine part; the container's own
+    machine-id names the image, not the computer), else /etc/machine-id."""
+    if in_container():
+        hid = os.environ.get("FORKLIFT_HOST_ID", "").split("/")[0].strip()
+        return hid or None
+    return _machine_id()
+
+
+def _image_id() -> str | None:
+    """The image: ``FORKLIFT_IMAGE_ID`` when set; outside a container the host install itself (``host``)."""
+    img = os.environ.get("FORKLIFT_IMAGE_ID")
+    if img:
+        return img
+    return None if in_container() else "host"
 
 
 __all__ = ["CameraLockRefused", "D435iOwner", "STREAMS", "StationaryRefused"]

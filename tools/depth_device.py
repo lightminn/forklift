@@ -47,8 +47,8 @@ class RealSenseDepthSource(RealSenseSource):
         self.depth_cb_errors = 0
         self._on_lost = None
         # 5b-1 (P3 design 2.1-2.2): the colour stream on the same device object (``color``: width, height, fps,
-        # format), and ``entry_clock``: each depth / colour callback reads it first, before the copy, and hands the
-        # value on as ``t1_ns`` (the frame ring's t1); without it the callbacks are as before
+        # format), and ``entry_clock(stream)``: each depth / colour callback calls it first ("depth" / "color"), before
+        # the copy, and hands the value on as ``t1_ns`` (the frame ring's t1); without it the callbacks are as before
         self.color_cfg, self._entry_clock = color, entry_clock
         self.rgb = None
         if color is not None:
@@ -94,13 +94,17 @@ class RealSenseDepthSource(RealSenseSource):
                 "model": str(i.model).rsplit(".", 1)[-1], "coeffs": [float(x) for x in i.coeffs]}
 
     # --- start / stop ---------------------------------------------------------------------------------------------------
-    COLOR_OPTIONS = {"global_time_enabled": 0}  # the device's own clock, as the stereo and motion modules
+    # the device's own clock, as the stereo and motion modules; a fixed frame rate (auto exposure may not lower it)
+    COLOR_OPTIONS = {"global_time_enabled": 0, "auto_exposure_priority": 0}
+    # read back into the fingerprint even when not written: what decides the colour module's exposure and timing
+    COLOR_READ = ("enable_auto_exposure", "auto_exposure_priority", "power_line_frequency", "global_time_enabled")
 
     def _color_options(self) -> dict:
         out = {}
-        for name, want in self.COLOR_OPTIONS.items():
+        for name in dict.fromkeys((*self.COLOR_OPTIONS, *self.COLOR_READ)):
             opt = getattr(self.rs.option, name, None)
             sup = opt is not None and bool(self.rgb.supports(opt))
+            want = self.COLOR_OPTIONS.get(name)
             out[name] = {"supported": sup, "set": want if sup else None,
                          "read_back": float(self.rgb.get_option(opt)) if sup else None}
         return out
@@ -136,7 +140,7 @@ class RealSenseDepthSource(RealSenseSource):
 
         def cb(f):
             try:
-                t1 = None if clock is None else int(clock())
+                t1 = None if clock is None else int(clock("color"))
                 vf = f.as_video_frame()
                 pixels = np.array(np.asanyarray(vf.get_data()), copy=True)
                 dom = str(f.get_frame_timestamp_domain()).rsplit(".", 1)[-1]
@@ -212,7 +216,7 @@ class RealSenseDepthSource(RealSenseSource):
 
             def cb(f):
                 try:
-                    t1 = None if clock is None else int(clock())  # on entry, before the copy (5b-1)
+                    t1 = None if clock is None else int(clock("depth"))  # on entry, before the copy (5b-1)
                     df = f.as_depth_frame()
                     pixels = np.array(np.asanyarray(df.get_data()), dtype=np.uint16, copy=True)
                     meta = {n: int(f.get_frame_metadata(k)) for n, k in meta_keys if f.supports_frame_metadata(k)}
@@ -244,11 +248,11 @@ class RealSenseDepthSource(RealSenseSource):
                 raise DepthSettingsMismatch(f"depth options read back differently: {bad}")
             if self.rgb is not None:
                 self._start_color(on_color)
-        except BaseException:
+        except BaseException as exc:
             try:
                 self.stop()  # a single sensor never runs alone (plan 1)
-            except RuntimeError:
-                pass
+            except RuntimeError as e:  # the start error stays the one raised; the failed cleanup rides with it
+                exc.add_note(f"camera_close_failed: {e}")
             raise
 
     def _devices_changed(self, info) -> None:

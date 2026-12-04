@@ -223,3 +223,111 @@ def test_without_colour_the_owner_is_as_before():
     assert len(stream_depth_only) == 2 and o.ring.counts["diagnostic"] == 2
     o.close()
     assert not _busy()
+
+
+# --- Codex 5b-1 round 1 -------------------------------------------------------------------------------------------
+
+
+def test_closing_ends_the_ring_and_the_owner_starts_once():
+    """P2-4: a closed owner's token never commits, late callbacks go nowhere, a second start is refused."""
+    rs, stereo, motion, rgb = rig()
+    clock = Clock()
+    o = make_owner(rs, clock)
+    o.start()
+    token = o.ring.token
+    o.close()
+    assert o.ring.final == "lost:owner_closed"
+    assert o.ring.commit_if_valid(token, clock.t, lambda: None) is False
+    with pytest.raises(RuntimeError, match="once"):
+        o.start()
+
+
+def test_a_fingerprint_failure_after_the_start_stops_everything():
+    """P2-5: building the ring is part of the start; its failure stops all three streams and frees the lock."""
+    rs, stereo, motion, rgb = rig()
+    o = make_owner(rs, Clock())
+
+    def broken():
+        raise RuntimeError("readback failed")
+
+    o.capture_facts = broken
+    with pytest.raises(RuntimeError, match="readback failed"):
+        o.start()
+    assert ("stop",) in rgb.events and ("stop",) in stereo.events
+    assert not _busy() and o.ring is None
+
+
+def test_a_failed_cleanup_after_a_partial_start_is_reported_with_the_start_error():
+    """P2-5: the start error stays the one raised; the failed cleanup rides with it and the lock stays."""
+    rs, stereo, motion, rgb = rig(rgb_profiles=[Profile("stream.color", fmt="format.rgb8", w=1280, h=720)])
+
+    def stuck():
+        raise RuntimeError("stereo stuck")
+
+    stereo.stop = stuck
+    o = make_owner(rs, Clock())
+    with pytest.raises(RuntimeError, match="colour profile") as ei:
+        o.start()
+    assert any("camera_close_failed" in n for n in getattr(ei.value, "__notes__", []))
+    assert _busy()
+    stereo.stop = lambda: stereo.events.append(("stop",))
+    o.src.stop()
+    assert not _busy()
+
+
+def test_the_colour_module_runs_at_a_fixed_rate_and_its_reception_options_are_in_the_fingerprint():
+    """P2-6: auto exposure priority off (the frame rate does not follow the light) and read back; another
+    auto-exposure setting on the colour module is another capture."""
+    prints = []
+    for ae in (1.0, 0.0):
+        rs, stereo, motion, rgb = rig()
+        rs.option.auto_exposure_priority = "option.auto_exposure_priority"
+        rgb.readback["enable_auto_exposure"] = ae
+        o = make_owner(rs, Clock())
+        o.start()
+        assert rgb.opts.get("option.auto_exposure_priority") == 0.0
+        prints.append(o.profile_sha256)
+        o.close()
+    assert prints[0] != prints[1]
+
+
+def test_a_capture_without_a_known_host_sdk_or_image_cannot_be_approved(monkeypatch):
+    """P2-6: in a container the host is the launcher's verified one; an unknown image leaves the fingerprint
+    unapprovable (the ring stays diagnostic whatever the files say)."""
+    monkeypatch.setattr(own, "in_container", lambda: True)
+    monkeypatch.setenv("FORKLIFT_HOST_ID", "abc123/boot456")
+    rs, *_ = rig()
+    o = own.D435iOwner(depth_cfg=load_depth_config(), accel_gap_s=0.05, depth_gap_s=0.3, rs=rs, now_ns=Clock(),
+                       camera=owner_cfg(), colour=True)
+    o.start()
+    facts = o.capture_facts()
+    assert facts["host"] == "abc123" and facts["image"] is None
+    assert o.approvable is False
+    assert o.ring._streams["depth"].bound_ns is None and o.ring._streams["color"].bound_ns is None
+    o.close()
+
+
+def test_a_frame_entered_before_the_ring_existed_is_left_out():
+    """P3: judged by its entry time, not by when its copy finished."""
+    rs, stereo, motion, rgb = rig()
+    clock = Clock()
+    o = make_owner(rs, clock)
+    o.start()
+    o._on_depth(7, 1000.0, "hardware_clock", {}, 0.001, {}, np.zeros((2, 2), np.uint16),
+                t1_ns=o.ring_start_ns - 1)
+    assert o.before_ring == 1 and o.ring.counts["frames"] == 0
+    o.close()
+
+
+def test_the_mount_record_comes_from_depth_yaml_when_not_given(tmp_path):
+    """P3: the window's mount record is depth.yaml mount.record.sha12."""
+    raw = yaml.safe_load((REPO / "config/real/depth.yaml").read_text())
+    raw["mount"]["record"] = {"serial": "SN1", "sha12": "abcdef012345"}
+    p = tmp_path / "depth.yaml"
+    p.write_text(yaml.safe_dump(raw))
+    rs, *_ = rig()
+    o = own.D435iOwner(depth_cfg=load_depth_config(p), accel_gap_s=0.05, depth_gap_s=0.3, rs=rs, now_ns=Clock(),
+                       camera=owner_cfg(), colour=True, host_id="m" * 32, image_id="img")
+    o.start()
+    assert o.ring.mount_record == "abcdef012345"
+    o.close()
