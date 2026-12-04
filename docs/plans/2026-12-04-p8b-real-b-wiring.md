@@ -1,19 +1,21 @@
 # ⑩b 계획 — 인식 B·C 를 실차 루프·arbiter·콘솔에 잇기 (2026-12-04)
 
-담당: 실차-인식. 설계 정본은 `docs/design/2026-12-04-real-recognition-bc.md`(이하 '설계', 9판)이고, 이 문서는 그 설계를 **어떤 PR 순서로, 어떤 계약으로** 넣는지만 정한다. 설계와 다르면 설계가 이긴다. ⑩a(#725, aec2e04a)의 `stop_window`·`bundled_decision`·`recognition_worker` 는 main 에 있다.
+담당: 실차-인식. 설계 정본은 `docs/design/2026-12-04-real-recognition-bc.md`(이하 '설계', 9판)이다. 이 문서는 그 설계를 **어떤 PR 순서와 어떤 계약으로** 넣는지만 정한다. 설계와 다르면 설계가 이긴다. ⑩a(#725, aec2e04a)의 `stop_window`·`bundled_decision`·`recognition_worker` 는 main 에 있다.
 
-총괄 지시(2026-12-04): P5b 에 기대지 않는 부분(콘솔 배선, arbiter 계약)부터 계획으로 준비하고, 구현·Isaac 은 P5b 머지 뒤, Isaac GPU 는 그때 총괄에 묻는다.
+총괄 지시(2026-12-04): P5b 에 기대지 않는 부분(콘솔 배선, arbiter 계약)부터 계획으로 준비한다. 구현·Isaac 은 P5b 머지 뒤에 하고, Isaac GPU 는 그때 총괄에 묻는다.
+
+2판: Codex 1 회차(P1 2·P2 7·P3 3) 반영. 지적과 처리는 9 절에 있다.
 
 ## 0. 선행 조건과 지금 상태(main aec2e04a 기준)
 
 | 선행 | 무엇을 쓰나 | main 에 있나 | ⑩b 쪽 처리 |
 |---|---|---|---|
-| ⑤b(실차-전체-파이프라인) | 프레임 고리: 구간 안 연속 N 프레임 조회, 창 토큰 `(camera_generation, frame_gen)`, `ring.commit_if_valid(token, now, commit)`, 현재 시각 토큰 유효 판정 | 없음(`commit_if_valid` 는 ⑩a 문서 문자열에만) | ⑩b-1 은 2.1 의 `FrameRing` 프로토콜만 쓰고 시험은 가짜 고리. ⑤b 머지 뒤 실 고리를 꽂는다 |
-| ⑥ P4b-2(실차-전체-파이프라인) | `Ownership.write_beside("b_handoff.json", body, *, still_valid=None, timeout_s=1.0) -> bool`·`read_beside(paths, "b_handoff.json") -> dict | None`(P4b-2 설계 b2d5a667 §2; 허용 이름에 `b_handoff.json` 을 더하고 삭제 대신 무효 본문 `{"cleared": true, "why", "t"}` 덮어쓰기 — 2026-12-04 합의), `send_guard` 의 `GuardResult.rec` | P4a 모듈(#722, 966d94ef)만. P4b-1 은 2026-12-04 머지 예정, P4b-2 는 그 뒤 | ⑩b-2 가 기다린다 |
-| ⑥ P5b(실차-전체-파이프라인) | main 에 있음(#734): `fork_trial.lateral_fits(result, *, offset_m, yaw_deg, budget_m) -> bool`(준비 안 됨·판정 불가도 False — `fork_trial_not_ready` 는 ⑩ 이 `not result.ready` 로 붙이고 세부는 `result.not_ready`), `max_reach_m(target_m, *, along_error_m, yaw_max_deg, blades, lateral_offset_m)`, `offset_at_face_m(offset_m, *, yaw_deg, reference_to_face_m)`(부호 있음). P5b 에서 생김: `s10a.yaml` 의 `budget.start_check.arrival_yaw_room_rad` 를 읽는 함수(이름은 P5b — ⑩ 제안 `d7_arrival_yaw_room_rad`), 접근→삽입 관문 `insert_start_misaligned`, 첫 송신 판정 함수(이름 미정, SLAM 요 구간 양 끝 `lateral_fits` — 계획 41e96204). `insert_yaw_bound` 는 ⑩ 의 정지 사유(설계 5.3)이고 P5b 이름이 아님 | P5b 착수 전(P4b-2 다음, 날짜 미정) | ⑩b-3 이 기다린다 |
-| ⑧ P6b(실차-전체-파이프라인) | `config/real/site.yaml` 픽업 항목의 `recognition_range`(중심·위치 폭·요 폭·접근 방향·개정본·`entry_face: 42`·`b_observe_rear`), C5 합집합 통로, 사전 조건 기록의 `recognition` 항·`approved_cases` | 없음 | ⑩b-1 은 2.2 의 `RangeSource` 프로토콜과 시험용 범위. 범위가 없으면 `recognize` 는 `no_recognition_range` |
+| ⑤b(실차-전체-파이프라인) | 프레임 고리: 구간 안 연속 N 프레임 조회, 창 토큰 `(camera_generation, frame_gen)`, `ring.commit_if_valid(token, now, commit)`, 지금 시각 토큰 유효 판정 | 없음(`commit_if_valid` 는 ⑩a 의 문서 문자열에만 있음) | ⑩b-1 은 2.1 의 `FrameRing` 프로토콜만 쓰고 시험은 가짜 고리로 한다. ⑤b 머지 뒤 실제 고리를 꽂는다 |
+| ⑥ P4b-2(실차-전체-파이프라인) | `Ownership.write_beside("b_handoff.json", body, *, still_valid=None, timeout_s=1.0) -> bool`, `read_beside(paths, "b_handoff.json") -> dict \| None`(P4b-2 설계 b2d5a667 §2). 허용 이름에 `b_handoff.json` 을 더하고, 삭제 대신 무효 본문을 덮어쓴다(2026-12-04 합의). **`send_guard` 가 같은 잠금 아래 곁 파일 `b_handoff.json` 을 읽어 돌려주는 것**(2.3, Codex 1 회차 P1-2) | P4a 모듈(#722, 966d94ef)만 있음. P4b-1 은 2026-12-04 머지 예정이고 P4b-2 는 그 뒤 | ⑩b-2 가 기다린다 |
+| ⑥ P5b(실차-전체-파이프라인) | main 에 있음(#734): `fork_trial.lateral_fits(result, *, offset_m, yaw_deg, budget_m) -> bool`, `max_reach_m(target_m, *, along_error_m, yaw_max_deg, blades, lateral_offset_m)`, `offset_at_face_m(offset_m, *, yaw_deg, reference_to_face_m)`(부호 있음). `lateral_fits` 는 준비 안 됨이나 판정 불가도 False 를 낸다. `fork_trial_not_ready` 는 ⑩ 이 `not result.ready` 를 보고 붙이고, 세부는 `result.not_ready` 다. P5b 에서 새로 생기는 것: `s10a.yaml` 의 `budget.start_check.arrival_yaw_room_rad` 를 읽는 함수(이름은 P5b 가 정함, ⑩ 제안 `d7_arrival_yaw_room_rad`), 접근→삽입 관문 `insert_start_misaligned`, 첫 송신 판정 함수(이름 미정 — SLAM 요 구간 양 끝에서 `lateral_fits`, 계획 41e96204). `insert_yaw_bound` 는 ⑩ 의 정지 사유이고(설계 5.3) P5b 의 이름이 아니다 | P5b 착수 전(P4b-2 다음, 날짜 미정) | ⑩b-3 이 기다린다 |
+| ⑧ P6b(실차-전체-파이프라인) | `config/real/site.yaml` 픽업 항목의 `recognition_range`(중심·위치 폭·요 폭·접근 방향·개정본·`entry_face: 42`·`b_observe_rear`), C5 합집합 통로, 사전 조건 기록의 `recognition` 항과 인식 승인 사례 | 없음 | ⑩b-1 은 2.2 의 `RangeSource` 프로토콜과 시험용 범위를 쓴다. 범위가 없으면 `recognize` 는 `no_recognition_range` 로 거부 |
 
-P5b·P4b 의 이름은 실차-전체-파이프라인의 답(2026-12-04)대로 적었다. P5b 설계 문서가 올라오면 거기서 고정한 이름으로 다시 맞춘다. ⑤b 고리 API 와 ⑧ `recognition_range` 로더 이름은 아직 묻는 중이다.
+P5b·P4b 의 이름은 실차-전체-파이프라인의 답(2026-12-04)대로 적었다. P5b 설계 문서가 올라오면 거기서 고정한 이름으로 다시 맞춘다. ⑤b 고리 API 와 ⑧ `recognition_range` 로더 이름은 그쪽이 정하는 대로 받는다.
 
 ## 1. PR 나눔
 
@@ -21,24 +23,28 @@ P5b·P4b 의 이름은 실차-전체-파이프라인의 답(2026-12-04)대로 �
 
 | PR | 범위 | 선행 | 게이트 |
 |---|---|---|---|
-| ⑩b-1 | arbiter 계약(3 절), `real_loop` 요청 처리·후보 작업자 연결·정지 구간 트래커 틱 한 줄·후보 표, `real_status` 칸(4 절), 콘솔 배선(5 절) — **등록은 B 만, 제출은 아직 거부**(`recognition_mission_not_ready`) | ⑩a. ⑤b·⑧ 은 프로토콜로 대신 | ws1 변경 시험 → 전체 pytest. `real_loop` 의 `_span_active` 가 인식 켬일 때만 바뀌므로 재생 게이트는 꺼짐 동일성 확인 한 번(설계 9 절) |
-| ⑩b-2 | B 미션: 출발 기준 `mission_start_rear`, `approach_only`·`plan_approach`, 포크 여유·합집합 장애물, `hold_budget`, `approach_stopped` 정상 종료, 인계 기록(P4 `b_handoff`), 4.3 유효성 관문 다섯 | ⑩b-1, ⑤b, P4b, ⑧ | 재생 게이트(임무 코어 변경) + 운영 HIL |
+| ⑩b-1 | arbiter 계약(3 절); `real_loop` 의 요청 처리·후보 작업자 연결·정지 구간 트래커·후보 표; **B 등록과 등록 출처 결속, 그 등록의 확인(서버 결속)**; **인식 등록본의 제출을 모든 실행에서 거부**(3.4); `real_status` 칸(4 절); 콘솔 배선(5 절). C 형태 등록은 거부 | ⑩a. ⑤b·⑧ 은 프로토콜로 대신 | ws1 변경 시험 → 전체 pytest. 재생 게이트 한 번: 인식 꺼짐에서 러너 동작이 같은지 본다. 응답·상태의 새 칸(`recognition: null` 등)은 의도한 스키마 추가로 따로 적는다 |
+| ⑩b-2 | B 미션: 출발 기준 `mission_start_rear`, `approach_only`·`plan_approach`, 포크 여유·합집합 장애물, `hold_budget`, `approach_stopped` 정상 종료, 인계 기록(P4 `b_handoff`, 2.3), 설계 4.3 의 유효성 관문 다섯 | ⑩b-1, ⑤b, P4b-2, ⑧ | 재생 게이트(임무 코어 변경) + 운영 HIL |
 | ⑩b-3 | C: 인계 조건, C 관측·재등록·교체, D7·`fork_trial` 관문, 삽입 요 상한, 접근→삽입 전환, 첫 송신 규칙 | ⑩b-2, P5b | 재생 게이트 + 운영 HIL + Isaac live smoke(GPU 는 총괄에 먼저 물음) |
-| ⑩b-4 | 운용 승인 검사(설계 6 절)와 확인 문구 셋째 줄의 B·C 판, 통합 리허설 시험 | ⑩b-3, ⑧ 사전 조건 항 | ws1 전체 pytest |
+| ⑩b-4 | 운용 승인 검사(설계 6 절), 통합 리허설 시험 | ⑩b-3, ⑧ 사전 조건 항 | ws1 전체 pytest |
 
-⑩b-1 을 먼저 두는 까닭: 콘솔·arbiter·후보 표는 P5b·P4b 와 무관하고, 하드웨어 날 전에 B 관측과 후보 표시까지는 실차에서 미리 볼 수 있다(제출은 닫힘).
+⑩b-1 을 먼저 두는 까닭: 콘솔·arbiter·후보 표는 P5b·P4b 와 무관하다. 리그·HIL 에서 관측 → 후보 → B 등록 → 확인까지를 먼저 굳히고, 제출은 닫아 둔다.
+
+**운영 실행은 ⑩b-4 까지 인식 경로가 닫힌다**(Codex 1 회차 P2-6). ⑩b-1–⑩b-3 동안 운영 실행(`self.operating`)에서는 `recognize` 와 B·C 등록이 `recognition_not_approved` 로 거부된다. 리그·HIL·재생은 실행기가 판별한 시험 종류로만 연다. 기존 사례 A 의 승인 기록은 그대로 통과한다 — 전역 `APPROVED_CASES = ["A"]` 와 C4·C9 의 일치 검사는 건드리지 않는다(`real_preconditions.py` 331). 인식 승인은 ⑩b-4 에서 별도 항으로 더한다.
 
 ## 2. 선행 PR 과의 프로토콜(이름은 답을 받은 뒤 확정)
 
 ### 2.1 `FrameRing`(⑤b)
 
 ```
-window(t0_ns, t1_ns, n) -> (frames, token) | None   # 구간 [t0, t1] 안에 취득 구간 전체가 든 연속 프레임 n 개
-commit_if_valid(token, now_ns, commit) -> bool       # 토큰이 지금 유효할 때만 commit() 을 원자적으로 부름
-token_valid(token, now_ns) -> bool                   # 4.3-3 의 전체 토큰 판정(세대·frame_gen 경계·상실)
+window(t0_ns, t1_ns, n) -> Window | None      # 구간 [t0, t1] 안에 취득 구간 전체가 든 연속 프레임 n 개, 없으면 None
+Window = (frames, token, t_first_ns, t_last_ns, mount_record)   # 한 번의 조회에서 나온 것을 묶음으로 보존
+commit_if_valid(token, now_ns, commit) -> bool # 토큰이 지금 유효할 때만 commit() 을 원자적으로 부름
+token_valid(token, now_ns) -> bool             # 설계 4.3-3 의 전체 토큰 판정(세대·frame_gen 경계·상실)
 ```
 
-`frames` 는 `bundled_decision.read_frame` 이 받는 장면 형태다. 시각은 `real_loop` 의 호스트 단조 시계와 같은 영역이어야 한다(설계 1 절 '정지 구간').
+- **`Collector` 와의 연결**(Codex 1 회차 P2-2). 루프는 틱마다 `window(t_start, now, n)` 을 부른다. None 이면 `Collector.tick(now, covers, ())` 로 기한만 보게 한다. `Window` 이면 그 `frames` 만 넘기고, 같은 `Window` 의 `token`·`t_first_ns`·`t_last_ns`·`mount_record` 를 그대로 `Frozen` 에 넣는다. 프레임 묶음과 토큰을 서로 다른 조회에서 섞지 않는다.
+- `frames` 는 `bundled_decision.read_frame` 이 받는 장면 형태다. 시각은 `real_loop` 의 호스트 단조 시계와 같은 영역이어야 한다(설계 1 절 '정지 구간').
 
 ### 2.2 `RangeSource`(⑧)
 
@@ -46,98 +52,189 @@ token_valid(token, now_ns) -> bool                   # 4.3-3 의 전체 토큰 �
 recognition_range(pallet_id) -> (Range, revision, b_observe_rear) | None
 ```
 
-`Range` 는 ⑩a 의 `bundled_decision.Range`(지도 좌표 중심·반폭·요 반폭)이고 접근 방향 요는 중심 요다(42 cm 면 180° 정규화는 그쪽으로). 개정본은 후보 기록·등록본에 실려 4.1 의 개정본 대조에 쓰인다.
+- `Range` 는 ⑩a 의 `bundled_decision.Range`(지도 좌표의 중심·반폭·요 반폭)다. **`Range.yaw` 는 접근 요**다(42 cm 면 180° 정규화는 그쪽으로). 관측 요가 그와 90° 넘게 다르면 `face_direction` 으로 버린다(설계 3.3 — ⑩a `range_stage`·`range_check_c` 가 이미 그렇게 함).
+- **`Frozen` 의 나머지 입력**(Codex 1 회차 P2-2):
+  - 팔레트 깊이: 동봉 형상 `spec.deck_depth_m`(없으면 ⑩a 가 거부).
+  - `start_ref_odom`: B 는 `b_observe_rear`(지도, 후륜축)를 **동결 틱의 보정의 역변환**으로 odom 에 옮긴 값이다. C 는 인계 행의 `end_odom_rear` 다. 둘 다 유한 셋이어야 한다(⑩a 가 거부).
+- 개정본은 후보 기록과 등록본에 실린다. 적용·등록 때 지금 개정본과 따로 대조한다(3.2 의 `range_revision_changed`). ⑩a 의 `commit_check` 는 동결한 범위로 재판정하므로 개정본 대조는 하지 않는다.
 
 ### 2.3 P4 인계(⑥ P4b-2, ⑩b-2 부터)
 
 ```
 Ownership.write_beside("b_handoff.json", row, still_valid=..., timeout_s=1.0) -> bool   # P4 쓰기 스레드에서
-read_beside(paths, "b_handoff.json") -> dict | None                                    # 스레드가 읽어 둔 사본
+read_beside(paths, "b_handoff.json") -> dict | None                                    # 쓰기 스레드가 읽어 둔 사본
+send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같은 잠금 아래 읽어 돌려줌)
 ```
 
-- 틱은 P4 잠금을 잡지 않는다(설계 4.5): 쓰기는 P4 쓰기 스레드가 하고 성공 통지로 인계를 연다. 관측 시작·등록·확인·제출·준비 틱은 스레드가 마지막으로 읽은 사본으로, ARM·첫 구동 프레임은 `send_guard` 안에서 읽은 값으로 대조한다(`send_guard` 가 곁 파일을 함께 돌려주는지는 P4b-2 에 확인 — 아니면 그 관문도 사본을 쓰고 사본 갱신 시각을 남김).
-- 무효화(A 전환·현장 복구)는 같은 이름에 `{"cleared": true, "why", "t"}` 를 쓴다. 읽는 쪽은 그것을 '행 없음'으로 본다. 그 쓰기가 실패해도 옛 행은 단계별 대조(B 일련번호·`parent_serial`·미션 ID·`reloc_key`)에서 걸리므로 A 전환을 거부하지 않고 실패만 기록한다.
+- **틱은 P4 잠금을 잡지 않는다**(설계 4.5). 쓰기는 P4 쓰기 스레드가 하고, 성공 통지로 인계를 연다. 관측 시작·등록·확인·제출·준비 틱은 스레드가 마지막으로 읽은 사본으로 대조한다.
+- **ARM 과 첫 구동 프레임은 `send_guard` 가 같은 비대기 잠금 아래 읽은 `b_handoff.json` 으로 대조한다**(Codex 1 회차 P1-2). `busy` 면 지금처럼 그 프레임을 보내지 않는다. P4b-2 가 이 읽기를 주지 못하면 인식 미션의 ARM·첫 구동 프레임은 보내지 않는다(`handoff_unverifiable`). 사본으로 대신하지 않는다 — 사본을 읽은 뒤 무효화된 것을 송신 순간에 알 수 없기 때문이다. 이것은 ⑩b-2 의 선행 조건으로 P4b-2 에 요청했다.
+- **인계 행 본문**: `{run_id, pallet_id, b_register_serial, b_candidate_id, end_odom_rear, b_face_base, b_openings_through, stand_since_ns, reloc_key, t, handoff_gen}`. `b_openings_through` 는 C 의 `Frozen.handoff` 가 요구하는 B 개구 관통 근거다(Codex 1 회차 P2-7).
+- **무효화**(A 전환·현장 복구·새 B 등록): 같은 이름에 `{"cleared": true, "why", "t"}` 를 쓰고, 읽는 쪽은 그것을 '행 없음'으로 본다. 그와 함께, 쓰기 성공을 기다리지 않고 **루프 안의 사본과 진행 중인 인계를 즉시 무효로 한다**. 인계 쓰기 요청마다 `handoff_gen` 을 올리고, 완료 통지의 `handoff_gen` 이 지금 값이 아니면 인계를 열지 않는다(늦은 쓰기 완료가 무효화된 인계를 다시 열지 못하게, Codex 1 회차 P2-7).
+- **무효 본문 쓰기 실패**: 일반 실패(`False`)는 A 전환을 거부하지 않고 기록만 남긴다. 그래도 옛 행은 C 를 열지 못한다. 같은 실행 안에서는 단계별 대조(B 일련번호·`parent_serial`·미션 ID·`reloc_key`)에서 걸리고, 다른 실행에서는 다음 줄의 `run_id` 대조에서 걸린다. **`RecordUncertain` 은 P4 계약대로 소유 핸들이 무효가 되므로** 로그만 남기고 송신을 계속하지 않는다 — P4 의 그 처리(실행 종료)를 따른다.
+- **재기동**: 등록 일련번호와 정지 구간은 실행마다 새로 시작한다. 그래서 행의 `run_id` 가 지금 실행이 아니면 C 는 `parent_invalid` 로 닫히고 B 부터 한다(재기동 뒤 B 근거·정지 연속성을 증명할 길이 없음).
 
 ## 3. arbiter 계약(⑩b-1)
 
 ### 3.1 새 요청 `recognize`
 
-- `REAL_LEASED` 에 더한다(리스·신뢰 응답, `ArbiterConfig.real_requests` 일 때만 — 지금 다섯 종과 같은 규칙).
-- 입력 검사 `_real_payload_ok("recognize")`: `stage in ("B", "C")`, `pallet_id` 비지 않은 문자열. 다른 칸은 무시하지 않고 거부하지도 않는다(지금 다른 종류와 같음).
-- `RELOC_REFUSED`·`START_REFUSED`·`POSE_REFUSED` 에는 넣지 않는다 — `recognize` 는 차를 움직이지 않고, 재위치추정 중 거부는 루프가 `relocalize_required` 로 한다(서버 판단을 한 곳에 둠).
-- 응답: 받음 `ack {observe_id, stage, stop_id:[session, serial], n}` 또는 거부 사유(3.3). 결과는 응답이 아니라 `real_status.recognition`(4 절)으로 나온다 — 관측이 수 초 걸리므로.
+- `REAL_LEASED` 에 더하고 `_on_recognize → _real` 로 잇는다. 리스·세션·제어 세대·요청 원장 검사를 그대로 받는다(`ArbiterConfig.real_requests` 일 때만 — 지금 다섯 종과 같은 규칙).
+- 입력 검사 `_real_payload_ok("recognize")`: `stage in ("B", "C")`, `pallet_id` 는 비지 않은 문자열.
+- `RELOC_REFUSED`·`START_REFUSED`·`POSE_REFUSED` 에는 넣지 않는다. 이 셋은 구동을 여는 요청을 막는 집합이고 `recognize` 는 차를 움직이지 않는다. 재위치추정 중 거부는 루프가 `relocalize_required` 로 한다.
+- 응답: 받으면 `ack {observe_id, stage, stop_id: [session, serial], n}`, 아니면 거부 사유(3.5). 결과는 응답이 아니라 `real_status.recognition.observe`(4 절)로 나온다. 관측이 수 초 걸리기 때문이다.
 
 ### 3.2 `pallet_register` 두 형태
 
-- `_real_payload_ok("pallet_register")` 를 둘로: A = 지금 그대로(`pallet_id` + 유한 `pose` 셋), B·C = `pallet_id` + `candidate_id`(양의 정수). **둘 다 있거나 둘 다 없으면 `invalid`**.
-- 응답 칸은 지금의 `targets_revision`·`register_serial`·`region` 에 `stage`(`A`|`B`|`C`)와 `scope`(`approach`|`insert`)를 더한다. 콘솔은 `scope` 로 확인 문구를 고른다(5.3).
-- ⑩b-1 에서 C 형태(후보의 stage 가 C)는 `recognition_stage_not_ready` 로 거부한다(⑩b-3 에서 연다).
+- 형태는 **키가 있는지로** 가른다(Codex 1 회차 P2-1). A 는 `pose` 키만 있고 `pallet_id` + 유한 `pose` 셋이다(지금 그대로). B·C 는 `candidate_id` 키만 있고, 값은 ⑩a 작업자가 만드는 **문자열**(`B<n>`·`C<n>`, 비지 않음)이다. 두 키가 다 있으면(한쪽이 `null` 이어도) `invalid`, 둘 다 없어도 `invalid` 다.
+- 서버 대조(설계 4.1 표에 더해):
+  - `candidate_pallet_mismatch`: 후보의 `pallet_id` 가 요청의 `pallet_id` 와 다름. 다른 팔레트의 관측 근거를 쓰지 못하게 한다.
+  - `range_revision_changed`: 후보의 범위 개정본이 지금 개정본과 다름(2.2).
+- **등록 전체를 `ring.commit_if_valid(token, now, commit)` 안에서 한다**(설계 4.1, Codex 1 회차 P2-3). `commit` 안의 순서:
+  1. 후보 대조(설계 4.1 표 + 위 둘)와 ⑩a `commit_check`.
+  2. 지금 보정으로 팔레트 중심을 낸다(앞면 + 깊이/2).
+  3. `register_pallet` 를 부른다.
+  4. targets 가 그 자세를 받았을 때만 `register_serial` 을 올리고 이전 확인을 무효로 하며, 등록 출처를 기록한다(3.4).
 
-### 3.3 거부 사유(콘솔 `REJECT` 표에 모두 문구 — `tests/unit/console/test_reject_reasons.py` 가 강제)
+  어느 단계든 실패하면 targets·일련번호·확인은 그대로다.
+- 응답 칸: 지금의 `targets_revision`·`register_serial`·`region` 에 `stage`(`A`|`B`|`C`)·`scope`(`approach`|`insert`)·`candidate_id` 를 더한다.
+- ⑩b-1 에서 C 형태(후보의 단계가 C)는 `recognition_stage_not_ready` 로 거부한다(⑩b-3 에서 연다).
 
-`recognize`: `mission_active`, `armed`, `relocalize_required`, `not_still`, `slam_stale`, `unknown_pallet`, `no_recognition_range`, `recognition_off`(설정에서 인식 꺼짐), `recognition_busy`(관측·계산 중 하나 더), `recognition_not_approved`(⑩b-4 전에는 시험 기록으로만 열림 — 6 절), `recognition_stage_not_ready`(⑩b-1 의 C).
+### 3.3 확인(`operator_start`)의 서버 결속
 
-관측 결과 상태(`real_status.recognition.status`): `observing`, `computing`, `candidate`, `several`, `none`, `b_unresolved`, `b_distance_out`, `frames_short`, `stop_ended`, `camera_changed`, `mount_changed`, `relocalized`, `correction_moved`, `range_changed`, `worker_failed`.
+- 지금은 `register_serial`·`register_region` 발행과 팔레트별 확인이 `_d5_confirm_required()` 에 묶여 있다(`real_loop.py` 592–645·722). 그래서 인식 등록본이 현재 등록이면 그 조건과 **별개로** U3c 필드를 발행하고 검증한다(Codex 1 회차 P2-4): `_pallet_confirm_required = _d5_confirm_required() or 현재 등록이 인식 등록본`.
+- 확인 요청에서 `still_serial` 을 검사하고, 서버가 그 등록의 `register_serial`·`stage`·`scope` 를 결속 기록에 넣는다(콘솔이 보낸 값이 아니라 서버의 등록 출처에서).
+- 확인 소비(제출·준비): **실행할 미션이 요구하는 scope** 와 결속의 scope 를 대조한다. ⑩b-2 이후 `approach_only` 미션은 `approach`, 그 밖은 `insert` 다. 어긋나면 `operator_start:scope`.
 
-`pallet_register`(B·C 형태, 설계 4.1 표 그대로): `candidate_unknown`, `candidate_expired`, `candidate_not_registrable`, `stop_changed`, `camera_changed`, `mount_changed`, `relocalized`, `face_not_42`, `face_direction`, `outside_recognition_range`, `range_changed`, `recognition_not_approved`, `recognition_stage_not_ready`.
+### 3.4 등록 출처 결속과 제출 차단(Codex 1 회차 P1-1)
 
-`mission_submit`: ⑩b-1 에서 B 등록본이 현재 등록이면 `recognition_mission_not_ready`(⑩b-2 가 연다).
+- 루프는 팔레트마다 등록 출처를 둔다: `reg_origin[pallet_id] = {stage, register_serial, targets_revision, candidate_id}`. A 등록은 `stage: A` 로 덮고, 인식 등록은 B·C 로 덮는다. 등록이 무효가 되어도(설계 4.3) 출처는 지워지지 않는다 — 인식 자세가 A 자세로 읽히지 않게.
+- **제출 검사를 모든 실행에서 건다.** 지금 `submit_check` 는 운영 실행에서만 걸린다(`real_loop.py` 1891). 인식이 켜진 실행이면 운영이든 리그·HIL·재생이든 같은 대조를 건다. 대조: 대기열 제출의 `pallet_id` 출처가 B·C 이고 그 `targets_revision` 이 제출의 개정본과 같으면, ⑩b-1 에서는 `recognition_mission_not_ready` 다(⑩b-2 가 B 를 `approach_only` 로, ⑩b-3 이 C 를 삽입 미션으로 연다). 출처가 B·C 인데 개정본이 다르면 기존 `targets_moved` 계열 거부가 먼저 걸린다.
+- 승인(`freeze_submit`) 때도 같은 출처를 다시 본다. 출처가 B·C 면 `FrozenSubmit` 에 출처를 실어 준비·ARM·첫 프레임 관문(⑩b-2)의 근거로 쓴다. ⑩b-1 에서는 제출 단계에서 이미 막히므로 여기서도 거부한다(이중 방어).
+
+### 3.5 거부·상태 사유와 PR 배정(Codex 1 회차 P3-3)
+
+콘솔 `REJECT` 표에는 응답 거부 사유를 모두 문구로 넣는다(`tests/unit/console/test_reject_reasons.py` 가 강제). 관측 상태 문구는 그 시험이 보지 않으므로 콘솔 시험에서 따로 확인한다(5.4).
+
+| PR | 요청 | 사유 |
+|---|---|---|
+| ⑩b-1 | `recognize` | 상속: `no_lease`, `mission_active`, `armed`, `relocalize_required`, `not_still`, `slam_stale`, `unknown_pallet`. 새로: `no_recognition_range`, `recognition_off`, `recognition_busy`, `recognition_not_approved`, `recognition_stage_not_ready` |
+| ⑩b-1 | `pallet_register`(B·C) | 상속: `mission_active`, `unknown_pallet`. 설계 4.1: `candidate_unknown`, `candidate_expired`, `candidate_not_registrable`, `stop_changed`, `camera_changed`, `mount_changed`, `relocalized`, `face_not_42`, `face_direction`, `outside_recognition_range`, `range_changed`, `recognition_not_approved`. 새로: `candidate_pallet_mismatch`, `range_revision_changed`, `correction_moved`, `recognition_stage_not_ready`, `pallet_not_registered` |
+| ⑩b-1 | 제출 | `recognition_mission_not_ready` |
+| ⑩b-2 | 제출·확인·관문 | `operator_start:scope`, `recognition_stale`, `b_observe_missing`, `b_reverse`, `b_too_close`, `b_fork_clearance`, `hold_budget`, `handoff_write_failed`, `handoff_unverifiable` |
+| ⑩b-3 | C 관측·등록·관문 | `parent_invalid`, `parent_moved`, `outside_search_window`, `d7_missing`, `d7_budget`, `fork_trial_not_ready`, `b_openings_unverified`, `insert_start_misaligned`, `insert_yaw_bound`, `case_reverse_not_approved` |
+
+관측 상태(`real_status.recognition.observe.status`)는 이렇게 옮긴다:
+- 진행: `observing`(프레임 모으는 중), `computing`(작업자 계산 중).
+- 결과: `candidate`, `several`, `none`, `b_unresolved`, `b_distance_out`(⑩a `range_stage` 상태 그대로), C 는 `c_decide` 상태 그대로.
+- 폐기:
+  - `Collector` 의 `stop_ended`·`frames_short` 는 그대로.
+  - `commit_check` 의 `stop_changed`·`relocalized`·`mount_changed`·`correction_moved`·`range_changed` 도 그대로.
+  - `commit_if_valid` 가 거짓이면 `camera_changed`.
+  - 작업자의 `error:<종류>` 는 `worker_failed`(종류는 `reason` 칸).
 
 ## 4. `real_status` 칸(⑩b-1)
 
 ```
-"recognition": null | {                     # 인식이 꺼진 실행은 null(콘솔은 패널을 숨김)
+"recognition": null | {                     # 인식이 꺼진 실행은 null(콘솔은 묶음을 숨김)
   "enabled": bool, "approved": bool,
   "observe": null | {"observe_id", "stage", "pallet_id", "stop_id", "n", "have", "status", "reason"},
   "candidates": [{"candidate_id", "stage", "pallet_id", "face_map": [x, y, yaw],   # 지금 보정으로 지도에 옮긴 값
                   "face": 42, "identity", "votes", "registrable": bool, "why": str | null,
                   "expires_in_s", "stop_id"}],
-  "registration": null | {"stage", "candidate_id", "register_serial", "scope", "valid": bool, "why": str | null}
+  "registration": null | {"pallet_id", "stage", "candidate_id", "register_serial", "targets_revision", "scope",
+                          "valid": bool, "why": str | null}
 }
 ```
 
-- `face_map` 은 상태를 낼 때의 보정으로 계산한다(후보는 odom 에 저장 — 설계 3.3). 화면 표시용이고 등록 자세는 서버가 등록 때 다시 낸다.
-- `registration.valid` 는 설계 4.3 의 다섯 조건을 상태 시각에 본 값(표시용, 관문은 서버가 따로 본다).
-- `statusSig`(콘솔의 다시 그리기 키)에 `recognition` 의 `observe_id`·후보 ID 목록·`registration.register_serial` 을 더한다.
+- `face_map` 은 상태를 낼 때의 보정으로 계산한다(후보는 odom 에 저장 — 설계 3.3). 화면 표시용이고, 등록 자세는 서버가 등록 때 다시 낸다.
+- `registration.valid` 는 설계 4.3 의 다섯 조건을 상태 시각에 본 값이다(표시용, 관문은 서버가 따로 본다).
+- 콘솔의 `statusSig`(누르기 시작과 클릭 사이에 상태가 바뀌었는지 보는 키)에 `recognition.observe.observe_id`·후보 ID 목록·`registration.register_serial` 을 더한다.
 
 ## 5. 콘솔 배선(⑩b-1, `console/web/js/realpanel*.js`)
 
 ### 5.1 표시
 
-- `real_status.recognition` 이 null 이 아니면 실차 패널에 '인식' 묶음을 보인다: 단계 선택(B|C — ⑩b-1 은 C 비활성), 팔레트 선택(기존 `rp-pallet` 재사용), [관측] 버튼, 관측 상태 한 줄(`observe.status` 를 `REJECT`·상태 문구 표로), 후보 표(ID, 단계, 지도 x·y·yaw, 표 수, 등록 가능/사유, 남은 기한).
-- 지도에는 후보 앞면을 기존 등록 사각형 그리기와 같은 층에 ID 와 함께 겹쳐 그린다(전용 화면은 12 월 밖 — 설계 3.5). 등록 가능하지 않은 후보는 회색.
+- `real_status.recognition` 이 null 이 아니면 실차 패널에 '인식' 묶음을 보인다:
+  - 단계 선택(B|C — ⑩b-1 은 C 비활성)과 팔레트 선택(기존 `rp-pallet` 재사용), [관측] 버튼.
+  - 관측 상태 한 줄(3.5 의 상태를 문구 표로).
+  - 후보 표: ID, 단계, 지도 x·y·yaw, 표 수, 등록 가능 여부와 사유, 남은 기한.
+- 지도에는 후보 앞면을 기존 등록 사각형 그리기와 같은 층에 ID 와 함께 겹쳐 그린다(전용 화면은 12 월 밖 — 설계 3.5). 등록할 수 없는 후보는 회색이다.
 
-### 5.2 등록
+### 5.2 등록과 그 뒤 버튼(Codex 1 회차 P2-5)
 
-- 후보 줄의 [등록] 은 `pallet_register {pallet_id, candidate_id}` 를 보낸다. 성공 응답이면 `panel.registered` 에 `{…, candidate_id, stage, scope}` 를 더해 둔다(`pose` 는 응답의 `region` 중심이 아니라 `targets_request` 로 받은 targets 자세를 표시에 쓴다).
-- A 등록(지금의 x·y·yaw 입력)은 그대로 둔다. A 로 바꾸면 인식 등록·확인이 무효가 된다는 한 줄을 등록 응답 뒤 보인다(설계 7 절).
+- 후보 줄의 [등록] 은 `pallet_register {pallet_id, candidate_id}` 만 보낸다(`pose` 키 없음).
+- 성공 응답이면 `panel.registered = {session_epoch, revision, pallet, serial, stage, scope, candidate_id, pose: null}` 로 둔다. **`pose` 는 응답의 `targets_revision` 과 같은 개정본의 targets 가 와서 그 팔레트 자세를 줄 때 채운다**. 그 전에는 확인·제출 버튼이 '등록 자세를 받는 중'으로 기다린다.
+- 확인·제출 버튼이 수동 x·y·yaw 입력과 `panel.registered.pose` 를 비교하는 지금 검사(`realpanel_dom.js` 131·162)는 A 등록에만 쓴다. 인식 등록은 그 등록(팔레트·개정본·`register_serial`·`candidate_id`)과 지금 `real_status.recognition.registration` 이 같은지만 본다.
+- A 등록(지금의 x·y·yaw 입력)은 그대로 둔다. A 로 바꾸면 인식 등록·확인·인계가 무효가 된다는 한 줄을 등록 응답 뒤에 보인다(설계 7 절).
 
-### 5.3 확인 문구
+### 5.3 확인 문구(여섯 줄, 새 칸 없음)
 
-- `palletConfirmTexts(status)` 는 `status.recognition.registration.scope` 가 `approach` 일 때 셋째 줄을 '팔레트 <번호> 가 화면의 후보 자리에 있고, B 관측부터 삽입이 끝날 때까지 팔레트·통로를 아무도 건드리지 않는다'로 바꾼다(설계 4.2, 새 칸 없음). 넷째·여섯째 줄은 그대로. 승강 목표 줄은 B 접근 전용에서도 남긴다(접근 중 승강 변화 없음을 확인하는 뜻).
-- `startFields` 는 지금 그대로(`register_serial`·`still_serial` 결속). 서버가 `scope` 를 결속 키에 더한다(설계 4.2).
+문구는 `scope` 가 아니라 **등록 단계**로 고른다. C 와 A 는 둘 다 `insert` 라 scope 로는 구분되지 않는다.
+
+- A: 지금 그대로.
+- B: 셋째 줄을 다음으로 바꾼다(설계 4.2): '팔레트 <번호> 가 화면의 후보 자리에 있고, 그 앞 통로에 다른 물체가 없으며, B 관측부터 삽입이 끝날 때까지 팔레트·통로를 아무도 건드리지 않는다'.
+- C: 셋째 줄은 기존 '팔레트 윗면과 등록 사각형 안에 다른 물체 없음' 을 **그대로 두고** 끝에 ', B 관측 뒤 팔레트·통로를 아무도 건드리지 않았음' 을 붙인다. C 는 삽입하므로 처음부터 있던 물체를 확인해야 하고, D5 우회를 쓰면 그 사각형은 점유 검사에서 빠진다(`core.py` 1971).
+- 넷째·여섯째 줄(승강 목표·C11 시험 팔레트)은 그대로다.
+- `startFields` 는 지금 그대로 `register_serial`·`still_serial` 을 보낸다. 결속의 scope 는 서버가 등록 출처에서 넣는다(3.3).
 
 ### 5.4 콘솔 시험
 
-- `tests/unit/console/` 의 기존 JS 시험 틀로: 인식 null 이면 묶음 숨김, 후보 표 그리기, [등록] 이 `candidate_id` 형태만 보냄, `scope: approach` 문구, `statusSig` 변화.
-- `test_reject_reasons` 가 3.3 의 모든 사유에 문구가 있는지 본다.
+- `tests/unit/console/` 의 기존 JS 시험 틀로 본다:
+  - 인식이 null 이면 묶음 숨김.
+  - 후보 표 그리기.
+  - [등록] 이 `candidate_id` 형태만 보냄.
+  - 등록 뒤 targets 가 오기 전에는 확인·제출 대기.
+  - 단계별 셋째 줄(B·C·A).
+  - `statusSig` 변화.
+  - 3.5 의 관측 상태가 모두 문구를 가짐.
+- `test_reject_reasons` 가 3.5 의 모든 응답 거부 사유에 문구가 있는지 본다.
 
-## 6. 운용 승인
+## 6. 운용 승인과 `observe_only`
 
-설계 6 절의 승인 항(⑧·총괄)이 오기 전 ⑩b-1 은 `recognition_not_approved` 로 `recognize` 를 닫는다. 예외: 시험 기록(리그·HIL·재생)과 설정 `recognition.observe_only: true` 인 실행에서는 **관측·후보 표시까지만** 연다(등록은 승인 전 거부). 하드웨어 날 전 실차에서 B 관측을 미리 보려면 이 모드를 쓴다. 이 예외는 운용 승인 없이 차를 움직이지 않는다(등록·제출이 닫힘).
+- 설계 6 절의 승인 항(⑧·총괄)이 오기 전에는 운영 실행에서 `recognize`·B·C 등록이 `recognition_not_approved` 다(1 절). 리그·HIL·재생은 실행기가 판별한 시험 종류로만 연다. 설정이나 콘솔 값으로는 열지 않는다.
+- `observe_only`(승인 전 실차에서 관측·후보 표시만 여는 모드)는 **총괄 결정 전까지 닫아 둔다**(Codex 1 회차 P2-6). 열게 되면 서버가 `recognize` 에만 적용한다. 그 모드에서는 콘솔을 거치지 않은 `pallet_register` 도 `recognition_not_approved` 로 거부한다.
 
 ## 7. 시험(먼저 씀, ⑩b-1)
 
-- arbiter: `recognize` 리스·신뢰 응답·입력 검사, `pallet_register` 두 형태(둘 다·둘 다 없음 `invalid`), `real_requests` 꺼짐이면 응답 없음.
-- `real_loop` 리그(`tests/unit/live/real_loop_rig.py`, 가짜 고리·범위): 3.3 의 각 거부, 관측 → N 프레임 → 작업자 → `commit_if_valid` 안 `commit_check` → 후보 표, 동결 뒤 보정·자세 변화가 결과에 안 들어감, 관측 중 정지 구간 끝 `stop_ended`, 재위치추정 `relocalized`, 카메라 토큰 무효 `camera_changed`, B 등록 → 등록 자세 = 앞면 + 깊이/2(지금 보정), `register_serial` 증가·이전 확인 무효, C 형태 `recognition_stage_not_ready`, B 등록본 제출 `recognition_mission_not_ready`, 인식 꺼짐 실행에서 상태·틱이 지금과 같음(`_span_*` 조건 포함).
+- arbiter:
+  - `recognize` 의 리스·신뢰 응답·입력 검사.
+  - `pallet_register` 두 형태: 키로 가름, 둘 다 있으면(`null` 포함) `invalid`, 둘 다 없어도 `invalid`, 정수 후보 ID 는 `invalid`.
+  - `real_requests` 가 꺼져 있으면 응답 없음.
+- `real_loop` 리그(`tests/unit/live/real_loop_rig.py`, 가짜 고리와 범위):
+  - 관측 흐름: 3.5 의 각 거부. 관측 → `window` 묶음 → 작업자 → `commit_if_valid` 안의 `commit_check` → 후보 표. `window` 가 None 인 틱은 기한만 봄. 동결 뒤 보정·자세가 바뀌어도 결과에 안 들어감. 관측 중 정지 구간이 끝나면 `stop_ended`. 재위치추정이면 `relocalized`. 토큰이 무효면 `camera_changed`.
+  - B 등록:
+    - 등록이 `commit_if_valid` 안에서만 반영되고, 고리가 거부하면 targets·일련번호·확인이 그대로임.
+    - 등록 자세 = 앞면 + 깊이/2(지금 보정).
+    - `candidate_pallet_mismatch`, `range_revision_changed`.
+    - targets 가 거부하면 일련번호를 올리지 않음.
+    - C 형태는 `recognition_stage_not_ready`.
+  - 확인 결속: `_d5_confirm_required()` 가 거짓인 실행에서도 인식 등록의 확인이 `register_serial`·`still_serial`·`scope` 에 묶임.
+  - 제출 차단:
+    - B 등록본 제출은 운영·리그 모두 `recognition_mission_not_ready`.
+    - 인식 등록이 무효가 된 뒤에도 그 자세로 제출하면 거부됨.
+    - A 로 다시 등록하면 제출이 열림.
+    - 승인 단계에서도 거부됨.
+  - 운영 실행에서 `recognize`·등록이 `recognition_not_approved` 이고, 사례 A 승인 기록은 그대로 통과함.
+  - 꺼짐 동일성: 인식 꺼짐 실행에서 틱·상태가 지금과 같음. `_span_note`·`_span_moved` 두 조건을 함께 `d5_confirm_required or recognition_on` 으로 바꾼 것 포함.
 - 콘솔: 5.4.
 
 ## 8. 남는 위험·정할 것
 
-- ⑤b 고리의 시각 영역과 `window` 의 의미가 2.1 과 다르면 ⑩b-1 의 연결부를 고친다(프로토콜 뒤라 작업자·판정은 그대로).
-- `observe_only` 예외(6 절)는 총괄 확인이 필요하다 — 승인 전 실차 관측을 허용하는 운용 결정이라서.
-- `recognize` 를 arbiter `REAL_LEASED` 에 더하면 콘솔-실차자율의 arbiter 시험(`test_arbiter_real_requests.py`)이 새 종류를 보게 된다 — 그 세션에 알린다.
+- ⑤b 고리의 시각 영역과 `window` 의 의미가 2.1 과 다르면 ⑩b-1 의 연결부를 고친다. 프로토콜 뒤라 작업자와 판정은 그대로다.
+- `observe_only` 를 열지는 총괄이 정한다(6 절).
+- `send_guard` 의 곁 파일 읽기(2.3)를 P4b-2 가 받지 않으면 ⑩b-2 의 ARM·첫 구동 대조를 다시 설계해야 한다. 실차-전체-파이프라인에 요청해 두었다.
+- `recognize` 를 arbiter `REAL_LEASED` 에 더하면 콘솔-실차자율의 arbiter 시험(`test_arbiter_real_requests.py`)이 새 종류를 보게 된다. 그 세션에 알린다.
 
 ## 9. 자체 검토
 
-(Codex 적대적 검토·새 스레드 독립 검토·원자료 재확인을 거친 뒤 지적과 처리를 여기에 적는다.)
+| 검토 | 지적 | 처리 |
+|---|---|---|
+| Codex 1 회차(적대적, 새 스레드) P1-1 | B 등록 자세가 기존 `operator_input` 으로 들어가 기존 삽입 제출로 넘어감. 운영 제출 검사에만 막으면 리그·HIL·재생에 연결되지 않음 | 3.4: 팔레트별 등록 출처, 모든 실행의 제출 검사, 승인 단계 이중 방어, 무효 뒤에도 출처 유지 |
+| P1-2 | ARM·첫 구동에서 사본 대안은 송신 순간의 무효화를 모름 | 2.3: `send_guard` 의 잠금 아래 곁 파일 읽기를 P4b-2 선행 조건으로, 없으면 송신 거부 |
+| P2-1 | 후보 ID 형식(문자열)·키 존재로 형태 구분·팔레트 불일치 | 3.2 |
+| P2-2 | `FrameRing` 반환과 `Collector` 입력, `Frozen` 의 깊이·`start_ref_odom`, `face_direction` | 2.1·2.2 |
+| P2-3 | 등록 자체를 `commit_if_valid` 안에서, 개정본 따로 대조, 일련번호는 targets 반영 뒤 | 3.2 |
+| P2-4 | U3c 결속이 `_d5_confirm_required()` 에 묶임, scope 를 서버가 기록·미션 scope 와 대조 | 3.3 |
+| P2-5 | 후보 등록 뒤 버튼의 자세 비교, 문구는 단계로, C 의 사각형 확인 보존 | 5.2·5.3 |
+| P2-6 | `observe_only` 는 관측에만·⑩b-4 까지 운영 거부·A 승인 보존 | 1 절 끝·6 절 |
+| P2-7 | 무효화 즉시 사본·진행 중 인계 무효, 늦은 완료 통지, 재기동 `run_id`, `RecordUncertain`, 행에 개구 근거 | 2.3 |
+| P3 | arbiter 분류 적절, 꺼짐 동일성은 두 `_span_*` 함께, 사유·상태의 PR 배정과 `statusSig` 뜻 | 1 절 게이트 칸·3.5·4 절·7 절 |
