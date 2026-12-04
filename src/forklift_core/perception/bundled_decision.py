@@ -149,15 +149,24 @@ def _frames(reads, decision: dict, key: str) -> int:
     return n
 
 
-def range_check_c(face, rng: Range) -> str | None:
-    """The chosen C face against the pick range under the current correction (design 3.3)."""
+def _face_check(face, box: Range) -> str | None:
+    """A face against a box by the face centre itself: the C search window around the handed-over B face (design
+    5.2), which is a face-to-face comparison."""
     x, y, yaw = (float(v) for v in face)
-    d = abs(math.degrees(_wrap(yaw - rng.yaw)))
+    d = abs(math.degrees(_wrap(yaw - box.yaw)))
     if d > 90.0:
         return "face_direction"
-    if not _in_box(rng, x, y) or d > rng.half_deg + 1e-9:
+    if not _in_box(box, x, y) or d > box.half_deg + 1e-9:
         return "outside_recognition_range"
     return None
+
+
+def range_check_c(face, rng: Range, *, deck_depth_m: float) -> str | None:
+    """A face against the pick range (design 3.3, 10th edition): the range is centred on the pallet's centre as placed
+    on the tape, so the box holds the face carried half the deck depth along the insertion -- the registered point
+    (``pallet_centre``) -- not the face itself (10b plan independent review P1-1: a face 0.10 m in front of the centre
+    passed while the pallet centre lay 0.25 m off). The direction is the face's own yaw."""
+    return _face_check(pallet_centre(face, deck_depth_m), rng)
 
 
 def _cluster(votes, cluster_m: float, cluster_deg: float):
@@ -188,8 +197,9 @@ def _median(group, axes: Range):
     return axes.x + c * a - s * b, axes.y + s * a + c * b, _wrap(axes.yaw + d)
 
 
-def range_stage(reads, rng: Range, decision: dict) -> BDecision:
-    """② of ``judge_b``: the reads (already in the range's frame) -> the B decision."""
+def range_stage(reads, rng: Range, decision: dict, *, deck_depth_m: float) -> BDecision:
+    """② of ``judge_b``: the reads (already in the range's frame) -> the B decision; an entry is in the range by its
+    pallet centre (``range_check_c``)."""
     n = _frames(reads, decision, "n_b_frames")
     lo, hi = float(decision["b_distance_min_m"]), float(decision["b_distance_max_m"])
     dropped = {"unconfirmed": 0, "outside_range": 0, "face_direction": 0, "distance": 0}
@@ -202,7 +212,7 @@ def range_stage(reads, rng: Range, decision: dict) -> BDecision:
             if e.identity != "confirmed_shape":
                 dropped["unconfirmed"] += 1
                 continue
-            why = range_check_c((e.x, e.y, e.yaw), rng)
+            why = range_check_c((e.x, e.y, e.yaw), rng, deck_depth_m=deck_depth_m)
             if why == "face_direction":
                 dropped["face_direction"] += 1
                 continue
@@ -230,7 +240,7 @@ def c_decide(reads, b_face, window, decision: dict) -> CDecision:
     votes, ambiguous = [], 0
     for k, r in enumerate(reads):
         inside = [e for e in r.entries if e.identity == "confirmed_shape"
-                  and range_check_c((e.x, e.y, e.yaw), win) is None]
+                  and _face_check((e.x, e.y, e.yaw), win) is None]
         if len(inside) >= 2:
             ambiguous += 1
         elif inside:
@@ -304,7 +314,8 @@ def _outline(scene, centre_xy) -> tuple:
 def judge_b(frames, spec: BundledPalletSpec, range_base: Range, decision: dict,
             params: BundledParams = BundledParams()) -> BDecision:
     """B over the window's frames, all in ``base_link`` (one still pose): ① then ② with the range moved there."""
-    return range_stage([read_frame(s, spec, stage="B", params=params) for s in frames], range_base, decision)
+    return range_stage([read_frame(s, spec, stage="B", params=params) for s in frames], range_base, decision,
+                       deck_depth_m=spec.deck_depth_m)
 
 
 def judge_c(frames, spec: BundledPalletSpec, b_face_base, window, decision: dict,

@@ -38,6 +38,7 @@ PAYLOADS = {
     "relocalize_confirm": {"generation": 1},  # 5c-2 (design 6)
     "relocalize_declare": {"generation": 1},
     "recovery": {"recovery_id": 1, "action": "done"},
+    "recognize": {"stage": "B", "pallet_id": "P1"},  # 10b plan 3.1
 }
 
 
@@ -135,6 +136,19 @@ def test_on_without_a_callback_is_unsupported():
     ("relocalize_confirm", {"generation": True}),
     ("relocalize_confirm", {"generation": "1"}),
     ("relocalize_declare", {}),
+    # 10b plan 3.2: the register form is told by its key -- both (one null too), neither, or a non-string id: invalid
+    ("pallet_register", {"pallet_id": "P1", "pose": [3.0, 0.0, 0.0], "candidate_id": "B1"}),
+    ("pallet_register", {"pallet_id": "P1", "pose": None, "candidate_id": "B1"}),
+    ("pallet_register", {"pallet_id": "P1", "pose": [3.0, 0.0, 0.0], "candidate_id": None}),
+    ("pallet_register", {"pallet_id": "P1"}),
+    ("pallet_register", {"pallet_id": "P1", "candidate_id": 1}),
+    ("pallet_register", {"pallet_id": "P1", "candidate_id": ""}),
+    ("pallet_register", {"pallet_id": "", "candidate_id": "B1"}),
+    # 10b plan 3.1: recognize takes stage B or C and a pallet
+    ("recognize", {"stage": "A", "pallet_id": "P1"}),
+    ("recognize", {"stage": "B", "pallet_id": ""}),
+    ("recognize", {"stage": "B"}),
+    ("recognize", {"pallet_id": "P1"}),
 ])
 def test_on_a_malformed_request_is_invalid_and_never_reaches_the_loop(kind, bad):
     a, calls = real()
@@ -151,3 +165,42 @@ def test_on_the_ledger_is_purged_without_request_tokens_on():
     a.ledger.purge = lambda now: seen.append(now)
     a.mission_context(1.0)  # the cycle's start
     assert seen == [1.0]
+
+
+def test_on_the_candidate_register_form_reaches_the_loop_as_sent():
+    """10b plan 3.2: ``{pallet_id, candidate_id}`` without a pose is the B/C form; the loop gets it unchanged."""
+    a, calls = real()
+    lease_id = tokened_lease(a)
+    reply = leased(a, "laptop", lease_id, "pallet_register", "X1", 0.1, pallet_id="P1", candidate_id="B3")
+    assert reply["t"] == "ack" and calls[-1][0] == "pallet_register"
+    assert calls[-1][1]["candidate_id"] == "B3" and "pose" not in calls[-1][1]
+
+
+def test_recognize_is_not_held_by_the_drive_refusals():
+    """10b plan 3.1: recognize moves nothing -- not in the relocalization, start-block or pose refusal sets (the loop
+    refuses ``relocalize_required`` itself)."""
+    from forklift_core.safety.arbiter import POSE_REFUSED, RELOC_REFUSED, START_REFUSED
+
+    assert "recognize" not in RELOC_REFUSED + START_REFUSED + POSE_REFUSED
+
+
+@pytest.mark.parametrize("value,ok", [(None, True), (3, True), ("3", False), (True, False), (1.5, False)])
+def test_a_submits_registration_serial_is_a_plain_integer_and_reaches_the_mission(value, ok):
+    """10b plan 3.4: the console carries the registration it showed; the arbiter passes it on in ``Submit``."""
+    from forklift_core.safety.validate import problem
+
+    msg = {"t": "mission_submit", "request_id": "S1", "pallet_id": "P", "destination_id": "D",
+           "targets_revision": 0, "register_serial": value}
+    assert (problem(msg) is None) is ok
+
+
+def test_submit_carries_the_registration_serial_and_omits_it_from_records_while_none():
+    import dataclasses
+
+    from forklift_core.mission.commands import Submit
+    from forklift_core.mission.replay_codec import recorded_fields
+
+    assert Submit("P", "D", 0).register_serial is None
+    assert "register_serial" not in [f.name for f in recorded_fields(Submit("P", "D", 0))]
+    assert "register_serial" in [f.name for f in recorded_fields(Submit("P", "D", 0, register_serial=4))]
+    assert [f.name for f in dataclasses.fields(Submit)][-1] == "kind"
