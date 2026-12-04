@@ -4,7 +4,7 @@
 
 총괄 지시(2026-12-04): P5b 에 기대지 않는 부분(콘솔 배선, arbiter 계약)부터 계획으로 준비한다. 구현·Isaac 은 P5b 머지 뒤에 하고, Isaac GPU 는 그때 총괄에 묻는다.
 
-2판: Codex 1 회차(P1 2·P2 7·P3 3) 반영. 3판: Codex 2 회차(P1 1·P2 5) 반영, P4b-2 의 `send_guard(beside=…)` 꼴(실차-전체-파이프라인 2026-12-04). 4판: Codex 3 회차(P1 1·P2 2) 반영. 5판: Codex 4 회차(P2 1) 반영, P4b-2 의 `verify` 훅과 P4b-1 의 거부 경로(실차-전체-파이프라인 2026-12-04). 6판: Codex 5 회차(P1 1·P2 1) 반영 — 대조와 거부 전달을 실차 자율 송신 경로에 둠. 7판: Codex 6 회차(P2 1)와 P4b-2 의 자율 gate `verify` 자리(실차-전체-파이프라인 2026-12-04) 반영. 8판: Codex 7 회차(P2 1) 반영, 같은 스레드 8 회차에서 새 P1/P2 없음. 9판: 새 스레드 독립 검토(P1 3·P2 4·P3 2) 반영, 정본 설계 개정 셋(10 절). 지적과 처리는 9 절에 있다.
+2판: Codex 1 회차(P1 2·P2 7·P3 3) 반영. 3판: Codex 2 회차(P1 1·P2 5) 반영, P4b-2 의 `send_guard(beside=…)` 꼴(실차-전체-파이프라인 2026-12-04). 4판: Codex 3 회차(P1 1·P2 2) 반영. 5판: Codex 4 회차(P2 1) 반영, P4b-2 의 `verify` 훅과 P4b-1 의 거부 경로(실차-전체-파이프라인 2026-12-04). 6판: Codex 5 회차(P1 1·P2 1) 반영 — 대조와 거부 전달을 실차 자율 송신 경로에 둠. 7판: Codex 6 회차(P2 1)와 P4b-2 의 자율 gate `verify` 자리(실차-전체-파이프라인 2026-12-04) 반영. 8판: Codex 7 회차(P2 1) 반영, 같은 스레드 8 회차에서 새 P1/P2 없음. 9판: 새 스레드 독립 검토(P1 3·P2 4·P3 2) 반영, 정본 설계 개정 셋(10 절). 10판: 같은 독립 스레드 재검토(P1 2·P2 5·P3 1)와 실차-전체-파이프라인의 `approved_cases` 지적 반영. 지적과 처리는 9 절에 있다.
 
 ## 0. 선행 조건과 지금 상태(main aec2e04a 기준)
 
@@ -32,7 +32,7 @@ P5b·P4b 의 이름은 실차-전체-파이프라인의 답(2026-12-04)대로 �
 
 **운영 실행은 ⑩b-4 까지 인식 경로가 닫힌다**(Codex 1 회차 P2-6). ⑩b-1–⑩b-3 동안 운영 실행(`self.operating`)에서는 `recognize` 와 B·C 등록이 `recognition_not_approved` 로 거부된다. 리그·HIL·재생은 실행기가 판별한 시험 종류로만 연다.
 
-**⑩b-4 의 승인 대조**(Codex 2 회차 P2-3, 독립 검토 P2-4). 공통 조립은 두 실행 방식 모두에서 C4·C9 의 `approved_cases` 가 `A` 를 **포함**하는지 본다. 지금의 `["A"]` 완전 일치(`real_preconditions.py` 331·453)를 포함 검사로 바꾼다. 그래야 현장 기록이 `["A","B","C","C_reverse"]` 로 갱신된 뒤 인식을 끈 실행도 A 로 조립된다. 추가 사례(`B`·`C`·`C_reverse`)는 인식 경로를 여는 데만 쓴다. **포함 검사에는 조건 셋이 붙는다**(실차-전체-파이프라인 2026-12-04). 지금의 완전 일치는 S10 C4(포트 검토)·C9(속도 결속)가 승인한 범위를 그대로 대조하는 장치라, 단순 포함으로 바꾸면 C4 검토가 보지 않은 사례 이름이 든 기록도 통과한다. 그래서 ① 사례 이름은 닫힌 집합 `{A, B, C, C_reverse}` 만 받고 모르는 이름이 하나라도 있으면 조립을 거부한다. ② A 의 증거 대조는 지금 그대로다. ③ 인식 사례는 아래 `recognition` 항과 그 결속으로 따로 승인 증거를 확인한다. 이것은 승인 기록의 뜻을 바꾸는 일이라 **총괄 결정**으로 올린다(6 절). 결정 전까지 ⑩b-1–3 은 이 검사를 건드리지 않고, 결정이 '완전 일치 유지'면 현장은 인식 운용 기록을 A 전용 기록과 따로 둔다. 인식 운용을 여는 실행은 설계 6 절대로 별도 대조를 한다. 조건은 셋이다:
+**⑩b-4 의 승인 대조**(Codex 2 회차 P2-3, 독립 검토 P2-4). 공통 조립은 두 실행 방식 모두에서 C4·C9 의 `approved_cases` 가 `A` 를 **포함**하는지 본다. 지금의 `["A"]` 완전 일치(`real_preconditions.py` 331·453)를 포함 검사로 바꾼다. 그래야 현장 기록이 `["A","B","C","C_reverse"]` 로 갱신된 뒤 인식을 끈 실행도 A 로 조립된다. 추가 사례(`B`·`C`·`C_reverse`)는 인식 경로를 여는 데만 쓴다. **포함 검사에는 조건 셋이 붙는다**(실차-전체-파이프라인 2026-12-04). 지금의 완전 일치는 S10 C4(포트 검토)·C9(속도 결속)가 승인한 범위를 그대로 대조하는 장치라, 단순 포함으로 바꾸면 C4 검토가 보지 않은 사례 이름이 든 기록도 통과한다. 그래서 ① 사례 이름은 닫힌 집합 `{A, B, C, C_reverse}` 만 받고 모르는 이름이 하나라도 있으면 조립을 거부한다. ② A 의 증거 대조는 지금 그대로다. ③ 인식 사례는 아래 `recognition` 항과 그 결속으로 따로 승인 증거를 확인한다. ④ 지금 C4 는 `approved_limited` 일 때만 `approved_cases` 를 본다(`real_preconditions.py` 453). 이 해석을 유지한다: `pass` 인 C4 는 그 칸이 없어도 지금처럼 A 로 읽고, 칸이 있으면 목록 꼴(문자열 목록)·닫힌 이름 집합·A 포함을 본다(재검토 P2-5). 기존 `pass` 기록을 이관하지 않는다. 이것은 승인 기록의 뜻을 바꾸는 일이라 **총괄 결정**으로 올린다(6 절). 결정 전까지 ⑩b-1–3 은 이 검사를 건드리지 않고, 결정이 '완전 일치 유지'면 현장은 인식 운용 기록을 A 전용 기록과 따로 둔다. 인식 운용을 여는 실행은 설계 6 절대로 별도 대조를 한다. 조건은 셋이다:
 - `recognition` 항이 `pass`|`approved_limited`.
 - C4·C9 **둘 다** `approved_cases` 에 `A` 와 `B`·`C`·`C_reverse` 를 포함.
 - 그 항의 결속(`spec_hash`·`config_hash`·`cells_hash`·`range_revision`)이 지금 값과 같음.
@@ -81,13 +81,13 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 ```
 
 - **틱은 P4 잠금을 잡지 않는다**(설계 4.5). 쓰기는 P4 쓰기 스레드가 하고, 성공 통지로 인계를 연다. 관측 시작·등록·확인·제출·준비 틱은 스레드가 마지막으로 읽은 사본으로 대조한다.
-- **C 미션의 ARM 과 첫 구동 프레임은 `send_guard(…, beside="b_handoff.json")` 이 같은 비대기 잠금 아래 읽은 `GuardResult.beside` 로 대조한다**(Codex 1 회차 P1-2, 2 회차; P4b-2 가 받음). B 미션은 아직 인계 행이 없으므로 이 대조를 하지 않는다. `busy` 면 지금처럼 그 프레임을 보내지 않는다. `beside` 가 None 이거나 `beside_error` 가 있거나 `cleared` 본문이면 '행 없음'이고, 그 프레임을 보내지 않고 미션을 끝낸다(`parent_invalid`). 사본으로 대신하지 않는다 — 사본을 읽은 뒤 무효화된 것을 송신 순간에 알 수 없기 때문이다. **ARM·첫 구동 프레임은 첫 조각부터 끝 조각까지 조각마다 `beside` 를 대조한다**(Codex 3 회차 P1). P4 잠금은 한 조각을 쓰는 동안만 잡히기 때문이다(`recovery_record.py` 452). 첫 조각을 승인한 뒤 인계 행이 무효가 되거나 읽을 수 없게 되면, 나머지 조각이 그대로 나가 프레임을 완성하면 안 된다. - **대조 자리: P4b-2 가 도구 링크와 실차 자율 gate 에 같은 `verify` 자리를 둔다**(Codex 5 회차 P1, 실차-전체-파이프라인 결정 2026-12-04). 실차 자율은 도구 링크 `_under_guard` 를 거치지 않고, `real_loop.py` 의 `gate` 가 `own.send_guard(gargs[0], **gargs[1])` 를 직접 열어 `check()` 안에서 `_ranked(verdict, guard.reason, …)` 로 판정한다(P4b-1 4a9621ca, 3198). 그래서 꼴은 이렇다(잠정, P4b-2 Codex 검토에서 확정):
+- **C 미션의 ARM 과 첫 구동 프레임은 `send_guard(…, beside="b_handoff.json")` 이 같은 비대기 잠금 아래 읽은 `GuardResult.beside` 로 대조한다**(Codex 1 회차 P1-2, 2 회차; P4b-2 가 받음). B 미션은 아직 인계 행이 없으므로 이 `beside` 대조를 하지 않는다(토큰 `verify` 는 B 도 필수, 아래). `busy` 면 지금처럼 그 프레임을 보내지 않는다. `beside` 가 None 이거나 `beside_error` 가 있거나 `cleared` 본문이면 '행 없음'이고, 그 프레임을 보내지 않고 미션을 끝낸다(`parent_invalid`). 사본으로 대신하지 않는다 — 사본을 읽은 뒤 무효화된 것을 송신 순간에 알 수 없기 때문이다. **ARM·첫 구동 프레임은 첫 조각부터 끝 조각까지 조각마다 `beside` 를 대조한다**(Codex 3 회차 P1). P4 잠금은 한 조각을 쓰는 동안만 잡히기 때문이다(`recovery_record.py` 452). 첫 조각을 승인한 뒤 인계 행이 무효가 되거나 읽을 수 없게 되면, 나머지 조각이 그대로 나가 프레임을 완성하면 안 된다. - **대조 자리: P4b-2 가 도구 링크와 실차 자율 gate 에 같은 `verify` 자리를 둔다**(Codex 5 회차 P1, 실차-전체-파이프라인 결정 2026-12-04). 실차 자율은 도구 링크 `_under_guard` 를 거치지 않고, `real_loop.py` 의 `gate` 가 `own.send_guard(gargs[0], **gargs[1])` 를 직접 열어 `check()` 안에서 `_ranked(verdict, guard.reason, …)` 로 판정한다(P4b-1 4a9621ca, 3198). 그래서 꼴은 이렇다(잠정, P4b-2 Codex 검토에서 확정):
   - `gargs = (actor, kwargs, verify | None)`.
   - 자율 `gate` 의 `check()` 안, 같은 잠금 아래, 기존 STOP·리스·마감 판정과 `guard.reason` 순위 매김 **뒤**에 `verify(guard)` 를 부른다. 단 **기존 판정이 그 조각의 쓰기를 허용했을 때만** 부른다(Codex 7 회차 P2). P4 잠금이 `busy` 면 `beside` 를 읽지 못한 결과가 돌아오는데, 그때 `verify` 를 부르면 `beside=None` 을 행 없음으로 읽어 `parent_invalid` 경보를 낸다. 첫 조각의 `recovery_busy / keep` 같은 보류 판정에서는 훅을 부르지 않고 지금처럼 다음 기회에 다시 시도한다.
   - 조각마다(첫 조각과 이어 쓰기 모두) 부른다.
   - ⑩b-3 은 C 미션의 ARM·첫 구동 프레임에 `beside="b_handoff.json"` 과 `verify` 함수만 넘긴다. 시험은 자율 송신 경로(가짜 전송 + `RealLoop`)에서 한다. 도구 링크 시험만으로는 통과로 보지 않는다.
-- **카메라 토큰도 같은 자리에서 본다**(독립 검토 P1-3). 8판까지는 틱에서 `token_valid` 를 보는 것만 적었다. 카메라 고리는 다른 스레드에서 무효가 될 수 있어, 틱에서 본 유효가 조각을 쓸 때까지 이어진다는 보장이 없다. 그래서 B·C 인식 미션의 ARM·첫 구동 프레임은 조각마다 쓰기 직전에 `verify` 안에서 `ring.token_valid(token, now)` 를 다시 본다. 무효면 사유 `recognition_stale`(alarm 등급, 거부 경로는 아래와 같음)이다. B 의 `verify` 는 토큰만 보고 `beside` 는 넘기지 않는다. C 의 `verify` 는 토큰과 인계 행을 함께 본다. 남는 틈은 조각 하나를 쓰는 시간이다(8 절).
-- **첫 구동 프레임의 정지 구간 조건은 큐에 넣는 틱에서 본다**(독립 검토 P3-2). 이동 프레임은 큐에 들어갈 때부터 MCU 기한을 늘려 `_still` 을 끊는다. 그래서 설계 4.3-1(정지 구간이 열려 있음)은 그 프레임을 큐에 넣는 틱에 보고, 그 뒤 재시도·이어 쓰기 조각에서는 다시 보지 않는다. 조각마다 다시 보는 것은 토큰과 (C) 인계 행뿐이다. 첫 쓰기가 0 바이트로 다음 틱에 넘어가도 정지 구간이 닫혔다는 이유로 끝내지 않는다.
+- **카메라 토큰도 같은 자리에서 본다**(독립 검토 P1-3). 8판까지는 틱에서 `token_valid` 를 보는 것만 적었다. 카메라 고리는 다른 스레드에서 무효가 될 수 있어, 틱에서 본 유효가 조각을 쓸 때까지 이어진다는 보장이 없다. 그래서 B·C 인식 미션의 ARM·첫 구동 프레임은 조각마다 쓰기 직전에 `verify` 안에서 `ring.token_valid(token, now)` 를 다시 본다. 무효면 사유 `recognition_stale`(alarm 등급, 거부 경로는 아래와 같음)이다. **`token_valid` 는 기다리지 않는다**(재검토 P2-2): 고리는 `(gen, valid_until_ns, invalid)` 를 바꿀 때마다 불변 튜플 하나로 통째로 갈아 끼우고, `token_valid` 는 잠금 없이 그 튜플을 한 번 읽는다. 그리고 `verify` 가 허용을 돌려준 **뒤** gate 는 시계를 다시 읽어 기존 리스·프레임 마감을 한 번 더 본다. 지났으면 기존 마감 판정 그대로(그 조각 보류 또는 지금의 마감 사유)다. 이 재확인은 P4b-2 의 gate 에 들어가야 하므로 실차-전체-파이프라인에 알렸다. B 의 `verify` 는 토큰만 보고 `beside` 는 넘기지 않는다. C 의 `verify` 는 토큰과 인계 행을 함께 본다. 남는 틈은 조각 하나를 쓰는 시간이다(8 절).
+- **첫 구동 프레임의 정지 구간 조건은 큐에 넣는 틱에서 본다**(독립 검토 P3-2). 이동 프레임은 큐에 들어갈 때부터 MCU 기한을 늘려 `_still` 을 끊는다. 그래서 설계 4.3-1(정지 구간이 열려 있음)은 그 프레임을 큐에 넣는 틱에 보고, 그 뒤 재시도·이어 쓰기 조각에서는 다시 보지 않는다. 조각마다 다시 보는 것은 토큰과 (C) 인계 행이다. 첫 쓰기가 0 바이트로 다음 틱에 넘어가도 **자기 프레임이 만든 명령 미정산** 때문에 정지 구간이 닫혔다는 이유로는 끝내지 않는다. 다만 실제 움직임은 계속 본다(재검토 P2-1): 그 프레임을 큐에 넣은 틱부터 첫 구동 프레임의 마지막 조각이 다 쓰일 때까지, 틱마다 STATE 의 오도메트리·승강 변화와 STATE 연속성(빠진 일련번호·끊긴 수신)이 정지 구간 판정의 허용(`StopWindowTracker` 와 같은 값) 안인지 본다. 넘으면 그 미션의 남은 조각을 `verify` 가 거부하고(사유 `stop_ended`, alarm), 거부 경로는 아래와 같다. 이 상태는 루프의 `_first_drive_watch` 에 미션 ID 와 함께 두고 `verify` 가 읽는다. B 의 기존 출발점 검사(`real_loop.py` 3072)는 정지 구간 허용보다 넓어 이것을 대신하지 않는다.
 - C 의 `verify` 는 인계 행이 다음이면 `parent_invalid` 를 돌려준다:
   - `g.beside` 가 None, `beside_error` 가 있음, cleared 본문.
   - 행의 `run_id`·`pallet_id`·`b_register_serial`(C 등록본의 `parent_serial`)·`reloc_key`·`handoff_gen` 중 하나가 지금 값과 다름.
@@ -133,6 +133,7 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
      - `reloc_key`·`mount_record` 가 같음.
      - 토큰이 유효함(`commit_if_valid` 가 봄).
      - ⑩a `recheck(cand, res, 지금 보정)` 로 범위 결론이 같음.
+     - **등록할 팔레트 중심 자체가 범위 안**(재검토 P2-4): 저장 후보의 앞면을 지금 보정으로 옮겨 낸 팔레트 중심(2 단계에서 쓸 바로 그 점)에 `outside_recognition_range`·`face_direction` 을 직접 적용한다. `recheck` 는 재투표 군집과 저장 후보가 10 mm 안이면 같은 결론으로 보므로, 재투표 중심이 148 mm 여도 저장 후보 중심이 151 mm(반폭 150 mm)로 밖일 수 있다. 4.3 의 유효성 관문(준비·ARM·첫 프레임)도 등록 자세에 같은 검사를 한다.
 
      그 뒤 등록의 기준 보정(`correction_at_registration`)은 **지금 보정**이다. `commit_check` 는 작업자 결과를 후보 표에 넣을 때만 쓴다.
   2. 지금 보정으로 팔레트 중심을 낸다(앞면 + 깊이/2).
@@ -156,7 +157,11 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 - **제출 검사를 모든 실행에서 건다.** 지금 `submit_check` 는 운영 실행에서만 걸린다(`real_loop.py` 1891). 인식이 켜진 실행이면 운영이든 리그·HIL·재생이든 같은 대조를 건다. 대조는 두 단계다(Codex 2 회차 P2-1):
   1. 먼저 분류한다. 대기열 제출의 `pallet_id` 출처가 B·C 면 등록 개정본과 제출 개정본이 같은지와 **무관하게** 인식 제출로 분류한다. 다른 팔레트를 고쳐 목록 개정본만 오른 경우에도 그 팔레트의 B 자세와 출처는 그대로이고, `TargetsBook.check_submit` 은 목록 전체 개정본만 보므로 그 제출을 통과시킨다(`targets.py` 187). ⑩b-1 에서 인식 제출은 `recognition_mission_not_ready` 다. ⑩b-2 가 B 를 `approach_only` 로, ⑩b-3 이 C 를 삽입 미션으로 연다.
   2. 요청 개정본과 지금 목록 개정본이 같은지는 그와 별도로 기존 검사가 본다.
-- **제출에 등록을 찍는다**(독립 검토 P2-2). 콘솔·arbiter 의 `mission_submit` 은 등록 일련번호를 싣지 않는다. 같은 자세로 다시 등록하면 `targets_revision` 이 그대로일 수 있고, 한 배치 안에서 등록·확인 요청이 제출 검사보다 먼저 처리된다. 그래서 'B 제출이 먼저 대기열에 들어가고 같은 자세의 A 등록·A 확인이 뒤따름' 이면, 지금 출처를 읽는 검사가 앞선 B 제출을 A 삽입 제출로 읽을 수 있다. 그래서 루프는 제출이 대기열에 들어오는 순간 그 팔레트의 `reg_origin` 의 `register_serial`·`stage` 를 그 제출 기록에 찍는다. 제출 검사·승인(`freeze_submit`)·준비 관문은 찍힌 값과 지금 출처가 같은지 대조하고, 다르면 `registration_changed` 로 거부한다. 콘솔 요청 꼴은 바뀌지 않는다.
+- **제출에 등록을 찍는다**(독립 검토 P2-2). 콘솔·arbiter 의 `mission_submit` 은 등록 일련번호를 싣지 않는다. 같은 자세로 다시 등록하면 `targets_revision` 이 그대로일 수 있고, 한 배치 안에서 등록·확인 요청이 제출 검사보다 먼저 처리된다. 그래서 'B 제출이 먼저 대기열에 들어가고 같은 자세의 A 등록·A 확인이 뒤따름' 이면, 지금 출처를 읽는 검사가 앞선 B 제출을 A 삽입 제출로 읽을 수 있다. 서버 쪽에서 찍는 것으로는 부족하다(재검토 P2-3): arbiter 는 제출을 `pending` 에 넣고(`arbiter.py` 1141) 같은 배치의 다른 요청을 처리한 뒤 미션 큐로 옮기므로(`arbiter.py` 900) 찍는 자리가 모호하고, 콘솔이 본 B 요청이 서버에 처음 닿기 전에 같은 개정본의 A 등록이 적용되면 서버는 A 를 찍는다. 그래서 **콘솔이 화면에서 본 등록을 제출에 싣는다**: `mission_submit` 에 선택 칸 `register_serial` 을 더한다(arbiter 가 `Submit` 의 기본값 None 인 새 칸으로 그대로 넘김). 루프의 제출 검사·승인(`freeze_submit`)·준비 관문은 다음을 본다:
+  - 그 팔레트의 출처가 B·C 이면 제출의 `register_serial` 이 있어야 하고 출처의 일련번호와 같아야 한다. 없거나 다르면 `registration_changed`.
+  - 출처가 A 인데 제출에 `register_serial` 이 있고 출처의 일련번호와 다르면 `registration_changed`. 없으면 지금 A 그대로다.
+  - 같은 요청의 재전송은 arbiter 원장이, 실행기 재시작 뒤 옛 요청은 세션 epoch 가 이미 막는다(`arbiter.py` 363). 새 요청 ID 로 다시 낼 때는 콘솔이 그때 화면의 등록을 다시 싣는다.
+  `Submit` 에 칸을 더하는 것은 미션 코어 변경이라 ⑩b-1 의 재생 게이트에 포함된다(칸이 None 이면 동작이 같아야 함).
 - 승인(`freeze_submit`) 때도 같은 출처를 다시 본다. 출처가 B·C 면 `FrozenSubmit` 에 출처를 실어 준비·ARM·첫 프레임 관문(⑩b-2)의 근거로 쓴다. ⑩b-1 에서는 제출 단계에서 이미 막히므로 여기서도 거부한다(이중 방어).
 
 ### 3.5 거부·상태 사유와 PR 배정(Codex 1 회차 P3-3)
@@ -167,8 +172,8 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 |---|---|---|
 | ⑩b-1 | `recognize` | 상속: `no_lease`, `mission_active`, `armed`, `relocalize_required`, `not_still`, `slam_stale`, `unknown_pallet`. 새로: `no_recognition_range`, `recognition_off`, `recognition_busy`, `recognition_not_approved`, `recognition_stage_not_ready` |
 | ⑩b-1 | `pallet_register`(B·C) | 상속: `mission_active`, `unknown_pallet`. 설계 4.1: `candidate_unknown`, `candidate_expired`, `candidate_not_registrable`, `stop_changed`, `camera_changed`, `mount_changed`, `relocalized`, `face_not_42`, `face_direction`, `outside_recognition_range`, `range_changed`, `recognition_not_approved`. 새로: `candidate_pallet_mismatch`, `range_revision_changed`, `correction_moved`, `recognition_stage_not_ready`, `pallet_not_registered` |
-| ⑩b-1 | 제출 | `recognition_mission_not_ready`, `registration_changed`(찍힌 등록과 지금 출처가 다름) |
-| ⑩b-2 | 제출·확인·관문 | `operator_start:scope`, `recognition_stale`(송신 `verify` 포함), `b_observe_missing`, `b_reverse`, `b_too_close`, `b_fork_clearance`, `hold_budget`, `handoff_write_failed` |
+| ⑩b-1 | 제출 | `recognition_mission_not_ready`, `registration_changed`(제출이 실은 등록 일련번호와 지금 출처가 다르거나, 출처가 B·C 인데 일련번호가 없음) |
+| ⑩b-2 | 제출·확인·관문 | `operator_start:scope`, `recognition_stale`(송신 `verify` 포함), `stop_ended`(첫 구동 프레임을 다 쓰기 전의 실제 움직임), `slam_insert_yaw_missing`, `b_observe_missing`, `b_reverse`, `b_too_close`, `b_fork_clearance`, `hold_budget`, `handoff_write_failed` |
 | ⑩b-3 | C 관측·등록·관문 | `parent_invalid`, `parent_moved`, `outside_search_window`, `d7_missing`, `d7_budget`, `fork_trial_not_ready`, `b_openings_unverified`, `insert_start_misaligned`, `insert_yaw_bound`, `case_reverse_not_approved` |
 
 관측 상태(`real_status.recognition.observe.status`)는 이렇게 옮긴다:
@@ -226,6 +231,7 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 - C: 셋째 줄은 '팔레트 <번호> 가 화면의 C 후보 자리에 있고, ' 로 시작하고(독립 검토 P2-1, 설계 4.2 의 후보 자리 확인), 기존 '팔레트 윗면과 등록 사각형 안에 다른 물체 없음' 을 **그대로 두고**, 끝에 ', B 관측 뒤 팔레트·통로를 아무도 건드리지 않았음' 을 붙인다. C 는 삽입하므로 처음부터 있던 물체를 확인해야 하고, D5 우회를 쓰면 그 사각형은 점유 검사에서 빠진다(`core.py` 1971).
 - 넷째·여섯째 줄(승강 목표·C11 시험 팔레트)은 그대로다.
 - `startFields` 는 지금 그대로 `register_serial`·`still_serial` 을 보낸다. 결속의 scope 는 서버가 등록 출처에서 넣는다(3.3).
+- 인식 등록의 [제출] 은 `mission_submit` 에 `panel.registered.serial` 을 `register_serial` 로 싣는다(3.4, 재검토 P2-3). A 의 [제출] 은 지금처럼 싣지 않는다.
 
 ### 5.4 콘솔 시험
 
@@ -288,7 +294,7 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
     - 차단 유지: 같은 송신 호출과 그 뒤 호출에서 그 미션의 ARM·DRIVE 가 나가지 않음, 정지 프레임·DISARM 은 나감.
     - 다음 틱의 미션 종료 사유.
     - DISARM 확인 뒤 차단 해제.
-  - B 미션의 프레임은 `beside`·`verify` 없이 지금 그대로.
+  - B 미션의 프레임은 `beside` 없이 보내되, ARM·첫 구동 프레임에는 토큰만 보는 `verify` 를 **반드시** 넘긴다(재검토 P1-2).
 
 ⑩b-4 시험(Codex 4 회차 P2). 새 승인 분기를 검증하는 조립 시험이다. 아래 셋 가운데 앞의 둘은 지금의 `["A"]` 일치 검사만으로는 생기지 않는 결과라, 새 검사를 넣어야 통과한다:
 - C4·C9 모두 A·B·C·C_reverse 승인이고 유효한 `recognition` 항이 있음 → A 와 인식 둘 다 열림.
@@ -297,14 +303,22 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 - 확장 승인 기록(`["A","B","C","C_reverse"]`) + 인식 끔 → A 로 조립됨(독립 검토 P2-4).
 - 모르는 사례 이름이 든 기록(`["A","D"]`) → 조립 거부.
 - 인식 승인이 다 맞아도 P4 가 꺼져 있거나 claim 이 없음 → A 만 열림, `recognize` 는 `recognition_not_approved`(`p4_inactive`).
-- 카메라 토큰(⑩b-2·3, 자율 경로): 틱에서 유효였던 토큰을 ARM 첫 조각 직전에 무효로 바꾸면 그 조각이 나가지 않고 alarm `recognition_stale`. 이어 쓰기 조각 직전에 바꾸면 `link_stuck` 과 poison.
-- 첫 구동 재시도(⑩b-2): 첫 쓰기가 0 바이트로 다음 틱에 넘어가 `_still` 이 끊겨도 정지 구간 조건으로 끝내지 않음.
 - 인식이 꺼진 실행에서 지금 A 승인 기록(`["A"]`) → 지금처럼 열림(회귀).
+- `pass` 인 C4 에 `approved_cases` 칸이 없음 → 지금처럼 A 로 열림(재검토 P2-5). 칸이 문자열 목록이 아님 → 조립 거부.
+
+⑩b-2·3 송신 시험(자율 경로: 가짜 전송 + `RealLoop`, B·C 각각):
+- 카메라 토큰: ARM 첫 조각 직전에 토큰 무효 → 그 조각이 안 나가고 alarm `recognition_stale`. **ARM 이 다 나간 뒤 첫 구동 프레임 송신 전**에 무효 → 첫 구동 프레임이 안 나감(재검토 P1-2). 이어 쓰기 조각 직전에 무효 → `link_stuck` 과 poison.
+- 첫 구동 재시도: 첫 쓰기가 0 바이트로 다음 틱에 넘어가 `_still` 이 자기 프레임 때문에 끊겨도 끝내지 않음. 그 사이 STATE 에 오도메트리 변화(허용 초과)나 빠진 일련번호를 넣으면 남은 조각이 `stop_ended` 로 거부됨(재검토 P2-1).
+- 마감 재확인: `verify` 안에서 시계를 리스 마감 뒤로 옮기면 그 조각이 쓰이지 않음(재검토 P2-2).
+- 제출 결속(⑩b-1 리그): B 화면 제출(`register_serial`=B 의 번호)이 서버에 닿기 전에 같은 개정본의 A 등록을 적용 → `registration_changed`. 출처가 B 인데 `register_serial` 없는 제출 → `registration_changed`. A 제출(칸 없음) → 지금 그대로.
+- 등록 중심(⑩b-1 리그): 재투표 중심 148 mm·저장 후보 중심 151 mm(반폭 150 mm)인 경우 등록이 `outside_recognition_range`.
+- 삽입 요 관문(⑩b-3, 재검토 P3): 승인 경계의 C 자세(횡·요 최대)에서 삽입 전 구간을 추종기로 돌려 `insert_yaw_bound` 가 걸리는지 본다. 걸리면 운용 가능성 문제로 총괄에 올린다.
 
 ## 8. 남는 위험·정할 것
 
 - ⑤b 고리의 시각 영역과 `window` 의 의미가 2.1 과 다르면 ⑩b-1 의 연결부를 고친다. 프로토콜 뒤라 작업자와 판정은 그대로다.
 - `observe_only` 를 열지는 총괄이 정한다(6 절).
+- 삽입 중 `insert_yaw_bound` 는 추종기가 횡 오차를 줄이려 곡률을 내는 동안 걸릴 수 있다(재검토 P3, `path_tracking.py` 655). 정지는 안전 쪽이지만 운용률이 떨어질 수 있다. 7 절의 경계 자세 시험으로 본다.
 - 카메라 토큰은 조각을 쓰기 직전에 본다(2.3). 그 조각 하나를 쓰는 사이 카메라가 끊기는 틈은 남는다. 이미 찍은 근거 장면이 바뀌는 사건이 아니므로 받아들인다.
 - `send_guard(beside=…)`(2.3)는 P4b-2 설계 잠정안이다. 그쪽 Codex 검토에서 바뀌면 2.3 을 맞춘다.
 - `recognize` 를 arbiter `REAL_LEASED` 에 더하면 콘솔-실차자율의 arbiter 시험(`test_arbiter_real_requests.py`)이 새 종류를 보게 된다. 그 세션에 알린다.
@@ -350,6 +364,15 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 | P3-1 | `Collector.tick` 은 키워드 전용이고 `frames_in` 을 부름 | 2.1: 어댑터, 실제 `Collector` 로 시험 |
 | P3-2 | 첫 구동 재시도가 자기 정지 구간을 닫음 | 2.3: 정지 구간 조건은 큐에 넣는 틱에서만, 조각마다는 토큰·인계만. 시험 7 절 |
 | 원자료 재확인(Claude, 2026-12-04) | 계획이 인용한 코드 줄을 main aec2e04a 에서 다시 읽음 | 인용 맞음. `check_submit` 이 목록 전체 개정본만 본다는 것(2 회차 P2-1 의 전제)도 확인 |
+| 독립 재검토 2(같은 독립 스레드, af4210f0 기준) P1-1 | e_ψ 는 접근 도착 때 값이라 삽입 중 요 오차를 덮지 않음, 두 깊이 판정이 갈라질 수 있음 | 10 절 ③: e_ψ = 삽입 끝까지의 상한(`slam_heading_insert_deg`, 행 12b 확장), 같은 `yaw_meas` 로 두 판정. 실차-전체-파이프라인에 알림 |
+| P1-2 | B 의 토큰 `verify` 를 본문은 요구, 시험·7 절은 생략 | 2.3·7 절: B 도 토큰 `verify` 필수, ARM 다 나간 뒤 첫 구동 전 무효화 시험(B·C) |
+| P2-1 | 첫 구동 재시도 중 실제 움직임을 놓침 | 2.3: 자기 명령 미정산만 예외, STATE 움직임·연속성은 끝 조각까지 봄(`stop_ended`). 시험 7 절 |
+| P2-2 | `verify` 뒤 기존 마감 재확인 없음 | 2.3: `token_valid` 무대기(불변 튜플), `verify` 뒤 리스·프레임 마감 재확인(P4b-2 에 알림). 시험 7 절 |
+| P2-3 | 서버에서 찍는 자리가 모호, 서버 도착 전 등록 교체를 못 봄 | 3.4·5.3: 콘솔이 본 `register_serial` 을 제출에 실음, 출처가 B·C 면 필수. 시험 7 절 |
+| P2-4 | `recheck` 10 mm 허용 때문에 저장 후보 중심이 범위 밖일 수 있음(148 vs 151 mm) | 3.2: 등록할 중심에 범위 검사 직접 적용, 4.3 관문도. 시험 7 절 |
+| P2-5 | `pass` 인 C4 에 `approved_cases` 가 없는 기존 기록 | 1 절 끝 ④: `approved_limited` 일 때만 보는 지금 해석 유지, 칸이 있으면 꼴·이름 검사. 총괄 결정 |
+| P3 | `insert_yaw_bound` 가 추종 중 걸릴 수 있음 | 7 절 경계 자세 시험, 8 절 남는 위험 |
+| 실차-전체-파이프라인(2026-12-04) | `approved_cases` 를 단순 포함으로 바꾸면 C4 검토가 안 본 이름도 통과 | 1 절 끝: 닫힌 이름 집합·A 증거 그대로·인식은 따로, 총괄 결정 |
 
 ## 10. 정본 설계 개정
 
@@ -360,5 +383,7 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 3. **깊이 판정의 요 상한에 SLAM 요 오차**(설계 5.3, 독립 검토 P1-2). 첫 송신의 횡 검사는 참 요 구간 [ψ̂ − e_ψ, ψ̂ + e_ψ] 를 쓰는데, 깊이 상한 `yaw_max_deg` 는 '차체 요 상한 + 인식·드리프트 요' 라서 e_ψ 가 빠진다. 반례(독립 검토가 지금 함수로 계산): 추정 요 1.1°, e_ψ ±0.3°, 인식·드리프트 0.7° 면 추정값은 관문을 통과하지만 참 요는 2.1° 까지 갈 수 있다. 이때 깊이 상한은 202.51 mm, 가능한 도달은 202.81 mm 다. 그래서:
    - `max_reach_m` 의 `yaw_max_deg` 를 '차체 요 상한 + e_ψ + 인식·드리프트 요' 로 한다.
    - 삽입 송신과 삽입 단계의 매 구동 프레임은 **추정** 상대 요의 절댓값이 차체 요 상한(0.02 rad) 안인지 본다(`insert_yaw_bound`). 그러면 참 요의 절댓값은 0.02 rad + e_ψ 안이고, 깊이 상한이 덮는 범위다.
-   - e_ψ 는 P5b 의 첫 송신 규칙과 같은 `slam_heading_deg` 다. 없으면 `start_check.missing` 과 같이 거부한다.
+   - **e_ψ 는 삽입 끝까지의 상한이다**(재검토 P1-1). 행 12b 의 `slam_heading_deg` 는 접근 도착 때 추정 요와 참 요의 차이다. 삽입 중에는 고정된 SLAM 보정에 오도메트리를 합성하고(`slam_pose.py` 318), hold 거리 제한은 요 오차를 제한하지 않는다. 그래서 e_ψ 는 '도착 때 차이'와 '삽입 끝에서 잰 차이' 가운데 큰 값을 승인 증거(행 12b 를 삽입 끝까지 넓힌 측정)에 묶은 값 `slam_heading_insert_deg` 다. 그 값이 없으면 C 첫 송신을 `slam_insert_yaw_missing` 으로 거부한다.
+   - 같은 요 상한을 **두 깊이 판정에 같이** 쓴다: 최대 도달(`max_reach_m`)과 얕게 들어가는 쪽의 `longitudinal.feasible`. 지금 모형 도구는 두 판정에 같은 `yaw_meas` 를 넘기므로(`tools/bundled_pallet_model.py` 455) `max_reach_m` 호출만 바꾸면 둘이 갈라진다. 그래서 `yaw_meas` 자체를 '차체 상한 + e_ψ + 인식·드리프트' 로 바꿔 한 번에 넘긴다.
+   - 행 12b 의 측정 범위를 넓히는 일은 실차-전체-파이프라인 소유라 알렸다.
    - A 에도 같은 구조가 있으면 P5b 가 같이 고칠 일이라 실차-전체-파이프라인에 알린다.
