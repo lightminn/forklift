@@ -260,3 +260,14 @@ def test_the_committed_parts_file_loads_and_records_only_l_direction():
     assert parts.config.mt_installed == (True, True)
     assert parts.direction_evidence[0] is not None and parts.direction_evidence[1] is None
     assert (REPO / parts.direction_evidence[0]["record"]).is_file()
+
+
+def test_a_repeated_or_older_state_is_ignored():
+    """The CLI feeds a STATE before the scan permit and again through add_sample: the second time changes nothing."""
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    cl, cr = drive(tr, 30, 530, 30, -30, 800, 800, c=c)
+    before = tr.view()
+    tr.on_state(state(530, cl, cr, 800, 800))  # the same STATE again
+    tr.on_state(state(520, cl - 30, cr + 30, 800, 800))  # an older one
+    assert tr.view() == before

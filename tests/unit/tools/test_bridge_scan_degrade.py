@@ -1,0 +1,177 @@
+"""The scan permit in a DEGRADE session (docs/plans/2026-12-04-teleop-degraded-parts.md 2.6, 3.3, 3.5): the odometry
+follows the parts (no position from a missing MT or an unknown steering), the session-long scan hold while a driven
+wheel's counts stand, and the reasons a permit cannot be judged."""
+
+from __future__ import annotations
+
+import math
+
+from test_bridge_scan import BOX_AHEAD, CONFIG, CURVS, MOUNT, MS, T0, VEH, WALLS, World, bs, cast, scan
+
+from forklift_core.mcu_link.messages import FaultFlag, McuState, Mode, RejectReason, StateFlag
+from forklift_core.plant.bringup import Sample
+
+
+def dstate(t_us, counts, duty, *, boot=1, steer=0.0):
+    return McuState(t_us, boot, 1, 0, Mode.ARMED, RejectReason.NONE, FaultFlag(0), int(counts[0]), int(counts[1]),
+                    0.0, 0.0, steer, 0.0, (0,) * 4, (int(duty[0]), int(duty[1]), 0, 0), (0xC0,) * 4, 0, 0,
+                    StateFlag.DRIVERS_READY)
+
+
+class DWorld(World):
+    """World with a DEGRADE permit: each STATE carries the applied duty; ``frozen`` wheels' counts stand while the
+    truck (and the scan's pose) moves; ``parts`` is what the bridge says of the steering and the MTs."""
+
+    def __init__(self, boxes=(), **kw):
+        super().__init__(boxes, **kw)
+        self.permit = bs.ScanPermit(self.feed, mount=MOUNT, config_path=CONFIG, vehicle=VEH,
+                                    v_max_mps=0.2, degrade=True)
+        self.frozen: set[int] = set()
+        self.parts = {"steering_unknown": False, "mt_missing": (False, False)}
+
+    def dstep(self, n=1, *, scans=True, speed=0.0, duty=(0, 0)):
+        for _ in range(n):
+            self.host += 20 * MS
+            self.t_us += 20_000
+            if speed:
+                self.pose_x += speed * 0.02
+                for i in (0, 1):
+                    if i not in self.frozen:
+                        self.counts[i] += speed * 0.02 / VEH.wheel_radius_m[i] * VEH.counts_per_wheel_rev[i] / (
+                            2 * math.pi)
+            st = dstate(self.t_us, [round(c) for c in self.counts], duty, boot=self.boot)
+            self.permit.on_state(Sample(self.host, st), delay_s=0.03, parts=self.parts)
+            if scans and (self.host - T0) % (100 * MS) == 0:
+                angles, ranges = cast((self.pose_x, 0.0, 0.0), self.mount, WALLS + self.boxes)
+                self.feed.queue.append(scan(self.k, self.host, ranges, angles))
+                self.k += 1
+            self.permit.poll(self.host)
+
+
+def test_the_unjudgeable_reasons_are_named():
+    w = DWorld()
+    assert w.ask() == (0.0, "no_scan_yet")
+    w.dstep(25)
+    assert w.ask()[0] > 0.0
+    timeout = w.permit.layer.permission.config.sensor_timeout_s
+    last = w.permit.status()["last_scan_s"]
+    while w.host / 1e9 <= last + timeout + 0.02:
+        w.dstep(1, scans=False)
+    assert w.ask() == (0.0, "scan_stale")
+
+
+def test_without_degrade_the_reasons_stay_as_they_were():
+    w = World()
+    assert w.ask() == (0.0, "no_snapshot")
+
+
+def test_an_unknown_steering_or_a_missing_mt_makes_the_odometry_invalid():
+    for parts in ({"steering_unknown": True, "mt_missing": (False, False)},
+                  {"steering_unknown": False, "mt_missing": (False, True)}):
+        w = DWorld()
+        w.dstep(25)
+        w.parts = parts
+        w.dstep(10)
+        lim, why = w.ask()
+        assert lim == 0.0 and why.startswith("odometry_invalid:"), why
+        assert w.permit.status()["scans_used"] >= 3  # scans arrive, nothing holds them: each STATE breaks the layer
+
+
+def test_a_standing_truck_with_unobserved_encoders_keeps_its_layer():
+    """Duty 0 and counts still is a stand, not a break: the box ahead's zero permit stays (r7)."""
+    w = DWorld([BOX_AHEAD])
+    w.dstep(50)
+    assert w.ask(1)[0] == 0.0 and w.permit.status()["breaks"] == 0
+    assert w.ask(1)[1] != "no_snapshot"
+
+
+def test_frozen_counts_under_duty_hold_the_scans_until_t_coast_then_a_new_layer():
+    w = DWorld()
+    w.dstep(25)
+    used, gen = w.permit.status()["scans_used"], w.permit.status()["generation"]
+    w.frozen = {0, 1}
+    w.dstep(25, speed=0.1, duty=(400, 400))  # the truck moves, the counts do not
+    s = w.permit.status()
+    assert s["scans_used"] == used and s["hold"] is True and s["generation"] == gen
+    assert s["dropped"].get("hold", 0) >= 4  # the scans that came meanwhile, dropped as held
+    w.dstep(45, duty=(0, 0))  # 0.9 s of zero duty: still held
+    assert w.permit.status()["hold"] is True and w.permit.status()["generation"] == gen
+    w.dstep(10, duty=(0, 0))  # past 1.0 s: the motion meanwhile is unknown -- a new layer
+    s = w.permit.status()
+    assert s["hold"] is False and s["generation"] == gen + 1
+
+
+def test_short_pulses_under_t_coast_keep_the_hold():
+    w = DWorld()
+    w.dstep(25)
+    used = w.permit.status()["scans_used"]
+    w.frozen = {0, 1}
+    for _ in range(4):
+        w.dstep(20, speed=0.05, duty=(400, 400))
+        w.dstep(20, duty=(0, 0))
+    assert w.permit.status()["hold"] is True and w.permit.status()["scans_used"] == used
+
+
+def test_counts_moving_again_release_the_hold_keep_the_layer_and_restart_the_history():
+    """A sound MT standing in stiction at the start: the counts move again, the layer (and its zero permit ahead)
+    stays, the scans of the hold are dropped."""
+    w = DWorld([BOX_AHEAD])
+    w.dstep(25)
+    gen = w.permit.status()["generation"]
+    w.dstep(10, duty=(400, 400))  # driven, nothing moves (stiction)
+    assert w.permit.status()["hold"] is True
+    used = w.permit.status()["scans_used"]
+    w.dstep(1, speed=0.01, duty=(450, 450))  # the counts move
+    s = w.permit.status()
+    assert s["hold"] is False and s["generation"] == gen and s["scans_used"] == used
+    dropped = s["dropped"].get("before_states", 0) + s["dropped"].get("hold", 0)
+    assert dropped >= 1
+    w.dstep(1, speed=0.01, duty=(0, 0))  # the wheels coast through the interval the duty goes to 0
+    w.dstep(10, duty=(0, 0))
+    assert w.permit.status()["hold"] is False
+    assert w.permit.status()["scans_used"] > used and w.ask(1)[0] == 0.0
+
+
+def test_one_wheel_frozen_under_duty_holds_too():
+    w = DWorld()
+    w.dstep(25)
+    used = w.permit.status()["scans_used"]
+    w.frozen = {1}
+    w.dstep(10, speed=0.1, duty=(400, 400))
+    assert w.permit.status()["hold"] is True and w.permit.status()["scans_used"] == used
+
+
+def test_the_permit_without_degrade_ignores_the_parts():
+    w = World()
+    w.step(25)
+    assert "hold" not in w.permit.status() or w.permit.status()["hold"] is False
+    assert w.permit(CURVS, 1, 0.13)[0] > 0.0
+
+
+def test_a_scan_of_the_held_time_arriving_after_the_release_is_not_placed():
+    """The history restarts at the pose the counts came back at: a scan stamped inside the hold is never
+    interpolated between the pose before it and the pose after it."""
+    w = DWorld()
+    w.dstep(25)
+    w.dstep(10, duty=(400, 400))
+    assert w.permit.status()["hold"] is True
+    held_host = w.host - 60 * MS  # a time inside the hold
+    w.dstep(1, speed=0.01, duty=(450, 450))
+    assert w.permit.status()["hold"] is False
+    used = w.permit.status()["scans_used"]
+    angles, ranges = cast((w.pose_x, 0.0, 0.0), MOUNT, WALLS)
+    w.feed.queue.append(scan(999, held_host + 120 * MS, ranges, angles, lag_ms=0))  # t_scan = stamp - period
+    w.permit.poll(w.host)
+    assert w.permit.status()["scans_used"] == used
+    assert w.permit.status()["dropped"].get("before_states", 0) >= 1
+
+
+def test_a_wheel_frozen_as_its_duty_goes_to_zero_holds():
+    """The interval's duty is either end's: counts that stop in the interval the duty went to 0 hold too."""
+    w = DWorld()
+    w.dstep(25)
+    w.dstep(10, speed=0.1, duty=(800, 800))
+    assert w.permit.status()["hold"] is False
+    w.frozen = {0}
+    w.dstep(1, speed=0.1, duty=(0, 0))
+    assert w.permit.status()["hold"] is True

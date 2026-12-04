@@ -112,6 +112,8 @@ class MtTracker:
                 self.w[w].restart(t)
             self._last_t, self._zero_since, self._both_since = None, None, None
             self._hist.clear()
+        elif self._last_t is not None and t <= self._last_t:
+            return  # a STATE already taken (the CLI feeds it twice) or an older one
         arming = (s.boot_id, s.arm_gen)
         if arming != self._arming:
             self._arming = arming

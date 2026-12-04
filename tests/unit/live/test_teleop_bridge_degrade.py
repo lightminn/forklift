@@ -249,3 +249,133 @@ def test_no_escape_is_offered_in_a_degrade_session():
     r.run(20, teleop=FWD)
     assert r.recs[-1].get("direction_cut") is not None  # held by the unasked direction, as the escape's case
     assert r.bridge.offer is None and r.bridge.offer_view() is None
+
+
+# --- the floor permit that cannot be judged (plan 2.6, 2.8, 3.5) --------------------------------------------------
+class Floor:
+    def __init__(self, reason="ok", limit=1.0):
+        self.reason, self.limit = reason, limit
+
+    def __call__(self, curvatures, direction, check):
+        return self.limit, self.reason
+
+
+def top_wheel(r, since):
+    nz = r.nonzero_sent(since)
+    return max(max(abs(m.left_wheel_rad_s), abs(m.right_wheel_rad_s)) for m in nz) if nz else 0.0
+
+
+def held(released):
+    return {"speed_ratio": 1.0, "curvature_ratio": 0.0, "extra": {"drive_input_released": released}}
+
+
+def test_no_scan_source_drives_under_the_operators_cap():
+    """A DEGRADE session without a scan: the permit's 'cannot judge' gives the operator's cap, not 0."""
+    floor = Floor("no_scan", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    n = len(r.sent)
+    r.run(40, teleop=FWD)
+    assert 0.0 < top_wheel(r, n) <= 0.10 / KFF + 1e-6
+    assert r.bridge.permit_view()["reason"] == "unjudgeable:no_scan"
+
+
+def test_without_degrade_no_scan_still_moves_nothing():
+    r = Rig(floor=Floor("no_scan", 0.0))
+    r.to_teleop()
+    r.arm()
+    r.run(30, teleop=FWD)
+    assert not r.nonzero_sent()
+
+
+def test_a_layer_zero_turning_unjudgeable_halves_the_cap_until_the_input_is_released():
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    r.run(20, teleop=held(False))
+    assert not r.nonzero_sent()
+    floor.reason = "scan_stale"  # the scan went stale while the key is still down
+    n = len(r.sent)
+    r.run(40, teleop=held(False))
+    top = top_wheel(r, n)
+    assert 0.0 < top <= 0.5 * 0.10 / KFF + 1e-6
+    v = r.bridge.permit_view()
+    assert v["latched"] == {"1": "blocked"} and v["reason"].startswith("unjudgeable:scan_stale")
+    assert any(e.get("kind") == "lidar_unjudgeable" and e["from"] == "blocked"
+               for rec in r.recs for e in rec.get("permit_events", ()))
+    # the keys go up: the latch ends; pressed again, the operator's full cap
+    r.run(10, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0, "extra": {"drive_input_released": True}})
+    n = len(r.sent)
+    r.run(60, teleop=held(False))
+    assert top_wheel(r, n) > 0.5 * 0.10 / KFF + 1e-3
+    assert r.bridge.permit_view()["latched"] == {}
+
+
+def test_a_delay_zero_in_between_does_not_clear_the_obstacle():
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    r.run(20, teleop=held(False))
+    floor.reason = "state_delay_over_budget"
+    r.run(5, teleop=held(False))
+    floor.reason = "scan_stale"
+    n = len(r.sent)
+    r.run(40, teleop=held(False))
+    assert 0.0 < top_wheel(r, n) <= 0.5 * 0.10 / KFF + 1e-6
+
+
+@pytest.mark.parametrize("released", [None, False])
+def test_an_unknown_or_unreleased_input_keeps_the_half_cap(released):
+    """W held and S pressed and let go (speed_ratio 1 -> 0 -> 1) never releases it: only the console's own
+    'released' does; unknown (null) keeps the lower cap while the permit cannot be judged."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    r.run(20, teleop=held(released))
+    floor.reason = "scan_stale"
+    r.run(10, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0, "extra": {"drive_input_released": released}})
+    n = len(r.sent)
+    r.run(40, teleop=held(released))
+    assert 0.0 < top_wheel(r, n) <= 0.5 * 0.10 / KFF + 1e-6
+
+
+def test_the_half_cap_bounds_a_turns_outer_wheel():
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    turn = {"speed_ratio": 1.0, "curvature_ratio": 0.9, "extra": {"drive_input_released": False}}
+    r.run(20, teleop=turn)
+    floor.reason = "scan_stale"
+    n = len(r.sent)
+    r.run(60, teleop=turn)
+    nz = r.nonzero_sent(n)
+    assert nz and any(abs(m.left_wheel_rad_s - m.right_wheel_rad_s) > 1e-3 for m in nz)  # it does turn
+    assert top_wheel(r, n) <= 0.5 * 0.10 / KFF + 1e-6
+
+
+# --- the safety watch (plan 2.5) ----------------------------------------------------------------------------------
+def test_the_wheel_watch_is_off_in_a_degrade_session_and_the_current_watch_stays():
+    from forklift_core.safety.real_watch import SafetyWatch, load_watch_config
+
+    def watch():
+        return SafetyWatch(load_watch_config(REPO / "config" / "real" / "safety_watch.yaml"),
+                           wheel_radius_m=VEH.wheel_radius_m)
+
+    r = armed(drig(watch=watch()))
+    r.mcu.stuck = 0  # one wheel does not turn at all: open loop makes target and measurement differ anyway
+    r.run(60, teleop=FWD)
+    assert "watch_wheel" not in stops(r) and r.bridge.phase == rt.READY
+    r.mcu.current_ma = (4000, 0, 0, 0)
+    r.run(40, teleop=FWD)
+    assert "watch_current" in stops(r)
+
+
+def test_the_scan_parts_name_the_steering_and_the_missing_encoders():
+    r = drig(cfg={"mt_installed": (True, False)})
+    r.mcu.q_nan = True
+    r.run(3)
+    st = r.host.state
+    parts = r.bridge.observe_state(st)
+    assert parts == {"steering_unknown": True, "mt_missing": (False, True)}
+
+
+def test_a_steering_flagged_invalid_with_an_angle_is_still_unknown_to_the_scan():
+    r = drig()
+    r.mcu.faults = FaultFlag.STEER_SENSOR_INVALID  # a cut axis keeps reporting some angle
+    r.run(3)
+    assert r.bridge.observe_state(r.host.state)["steering_unknown"] is True

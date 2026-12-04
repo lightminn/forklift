@@ -185,7 +185,7 @@ class Rig:
                                                "echo": {"state_seq": self.tick["state_seq"],
                                                         "token": self.tick["token"]}})
 
-    def teleop(self, speed_ratio=1.0, curvature_ratio=0.0, deadman=True, client=None):
+    def teleop(self, speed_ratio=1.0, curvature_ratio=0.0, deadman=True, client=None, extra=None):
         a = self.arbiter
         msg = {
             "t": "teleop", "session_epoch": EPOCH, "lease_id": self.lease, "control_gen": a.control_gen,
@@ -194,6 +194,7 @@ class Rig:
             "echo": {"state_seq": self.tick["state_seq"], "token": self.tick["token"]}}
         if client is not None:
             msg["client"] = client
+        msg.update(extra or {})
         self.channels.message("c1", "op", msg)
 
     def cycle(self, *, echo=True, transmit=True, teleop=None, before=None):

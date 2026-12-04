@@ -756,7 +756,11 @@ class Arbiter:
                        deadline < sent + self.config.command_max_age_s else "expired",
                        # diagnostics only, never a decision input (R2-3 (b)): when it came and what the console said
                        # of its own page -- its send gap and whether it was visible and focused
-                       "rx_mono": now_mono, "client": _client(msg.get("client"))}
+                       "rx_mono": now_mono, "client": _client(msg.get("client")),
+                       # teleop degraded parts (plan 2.8): the console's own report of its drive input -- every key or
+                       # stick back at rest (True), still held (False), unknown (None); the bridge's latch reads it
+                       "drive_input_released": msg.get("drive_input_released")
+                       if isinstance(msg.get("drive_input_released"), bool) else None}
         return None
 
     def _check_deadline(self, now_mono: float) -> None:

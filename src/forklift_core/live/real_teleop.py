@@ -27,7 +27,7 @@ from forklift_core.safety.arbiter import Feedback
 from forklift_core.safety.teleop_drive import TeleopLimits, bundle
 from forklift_core.safety.truth_access import SafetySpeed
 
-from forklift_core.live.teleop_parts import MtTracker, TeleopParts
+from forklift_core.live.teleop_parts import MISSING, MtTracker, TeleopParts
 
 SCHEMA = "teleop_bridge/1"
 STANDING_MPS = 0.01  # the stop confirmation's speed (MissionCore.STANDING_MPS)
@@ -42,6 +42,15 @@ DUTY_CAP_DEFAULT = 0.30
 DUTY_CAP_RANGE = (0.05, 0.80)
 FRESHNESS_REASONS = ("no_state", "stale", "no_delay_bound")  # a DEGRADE session keeps stopping on these
 UNMEASURED = "unmeasured"
+# plan 2.6: the floor permit's reasons that say it cannot judge (no scan source, none yet, stale, slow, no layer, the
+# odometry under it invalid): a DEGRADE session takes the operator's cap on them instead of 0
+UNJUDGEABLE = ("no_scan", "scan_unconfigured", "no_scan_yet", "scan_stale", "no_snapshot", "scan_period")
+UNJUDGEABLE_PREFIX = ("odometry_invalid", "sensor_silent:")
+LATCH_CAP_FACTOR = 0.5  # plan 2.8: after a layer zero turns unjudgeable under the same input, half the cap
+
+
+def unjudgeable(reason: str) -> bool:
+    return reason in UNJUDGEABLE or reason.startswith(UNJUDGEABLE_PREFIX)
 
 
 def open_loop_kff(vehicle) -> float:
@@ -667,6 +676,10 @@ class TeleopBridge:
         self.part_off = {"steering": False, "lift": False, "mt_left": False, "mt_right": False}
         self.duty_cap = DUTY_CAP_DEFAULT
         self.set_duty_cap(duty_cap)
+        self._obstacle_zero: dict[int, str] = {}  # per direction, the layer's last zero reason (plan 2.8)
+        self._latch: dict[int, str] = {}  # per direction, the obstacle zero an unjudgeable permit followed
+        self._permit_last: str | None = None
+        self.permit_events: list[dict] = []  # transitions for the record (drained by the cycle)
 
     # ------------------------------------------------------------------ inputs
     def add_sample(self, sample: Sample) -> None:
@@ -765,6 +778,62 @@ class TeleopBridge:
         return EncoderReading(replace(_INVALID, age_s=reading.age_s), None, UNMEASURED, age_s=reading.age_s,
                               steering_rad=q if known else 0.0, steering_known=known, estimate=est)
 
+    def _cap_axle_mps(self) -> float:
+        """The axle speed the operator's duty cap allows straight ahead (kff x wheel rate <= cap)."""
+        return self.duty_cap / self.kff * min(self.params.radius_m) * self._cap_factor()
+
+    def _cap_factor(self) -> float:
+        return LATCH_CAP_FACTOR if self._latch else 1.0
+
+    def _input_released(self) -> bool:
+        t = self.arbiter.teleop
+        return t is None or t.get("drive_input_released") is True
+
+    def _permit(self, curvatures, direction, check_speed):
+        """The floor permit as the session reads it: unchanged without DEGRADE; in DEGRADE (plan 2.6, 2.8) a permit
+        that cannot be judged gives the operator's cap -- half of it, and the obstacle's reason kept, when it
+        follows a layer zero in that direction while the same drive input is still held."""
+        lim, why = self.floor_permit(curvatures, direction, check_speed)
+        if not self.degrade:
+            return lim, why
+        if self._input_released():
+            self._latch.clear()
+            self._obstacle_zero.clear()
+        if why in ("synthetic_scan", "state_delay_over_budget"):
+            self._permit_last = why
+            return lim, why  # above the cap in priority; an obstacle remembered stays remembered
+        if unjudgeable(why):
+            ob = self._obstacle_zero.get(direction)
+            if ob is not None and direction not in self._latch and not self._input_released():
+                self._latch[direction] = ob
+                self.permit_events.append({"kind": "lidar_unjudgeable", "direction": direction, "from": ob,
+                                           "to": why, "cap_factor": LATCH_CAP_FACTOR})
+            self._permit_last = f"unjudgeable:{why}" + (f":after:{self._latch[direction]}"
+                                                         if direction in self._latch else "")
+            return self._cap_axle_mps(), self._permit_last
+        self._latch.pop(direction, None)
+        if lim <= 0.0:
+            self._obstacle_zero[direction] = why
+        else:
+            self._obstacle_zero.pop(direction, None)
+        self._permit_last = why
+        return lim, why
+
+    def permit_view(self) -> dict:
+        return {"reason": self._permit_last, "latched": {str(d): r for d, r in self._latch.items()},
+                "cap_mps": None if not self.degrade else self._cap_axle_mps()}
+
+    def observe_state(self, state) -> dict:
+        """DEGRADE (plan 2.6's order): take this STATE into the MT reading and say what the scan permit's odometry
+        may rest on -- the steering (cut, off, flagged invalid or unreadable) and each MT (missing)."""
+        self.mt.on_state(state)
+        q = float(state.steering_rad)
+        unknown = (self.host.steering_zeroed or self.part_off["steering"]
+                   or bool(state.fault_flags & FaultFlag.STEER_SENSOR_INVALID)
+                   or not (math.isfinite(q) and self._steering_ok(q)))
+        return {"steering_unknown": unknown,
+                "mt_missing": tuple(self.mt.status(w).state == MISSING for w in (0, 1))}
+
     def _unmeasured(self, reading: EncoderReading) -> bool:
         return self.degrade and reading.reason == UNMEASURED
 
@@ -845,7 +914,7 @@ class TeleopBridge:
                 error = 0.0  # plan 2.2: the steering held at 0 is all there is -- no creep waiting for it
             drive = {"measured_mps": reading.speed.signed_mps if reading.speed.valid else None,
                      "measured_kappa": 0.0 if kappa is None else kappa, "steering_error_rad": error,
-                     "permit": self.floor_permit}
+                     "permit": self._permit}
         out = self.link.end(now, [], safety, (0.0, 0.0), drive)
         # a boundary the arbiter took this cycle (an operator STOP, a lease or feedback loss, a disarm): it outranks
         # an MCU STOPPING first seen in the same cycle (Codex impl P1-3)
@@ -859,6 +928,7 @@ class TeleopBridge:
         if self.degrade:
             rec["speed_estimate"] = reading.estimate
             rec["parts"] = self.parts_view()
+            rec["permit"] = self.permit_view()
         # design 3/4: an invalid speed while driving, or a bound over the limit, is a STOP (not only the latch); a
         # DEGRADE session's unmeasured speed is neither (plan 2.2: only a measured overspeed stops)
         if was_driving and not reading.speed.valid and not self._unmeasured(reading):
@@ -898,6 +968,8 @@ class TeleopBridge:
             self._tail_step(now_ns, applied, rec)
         if self._events_out:
             rec["escape_events"], self._events_out = self._events_out, []
+        if self.permit_events:
+            rec["permit_events"], self.permit_events = self.permit_events, []
         a.last_applied = applied  # what was put on the port, not the arbiter's target (Codex P1-3)
         rec["applied_mps"] = applied
         rec["phase"] = self.phase
@@ -924,7 +996,10 @@ class TeleopBridge:
         res = self.watch.step(
             now_ns / 1e9, armed=self.arbiter.armed, fresh=self.host.health(now_ns).fresh, new_state=new,
             currents_a=None if st is None else st.current_a, wheel_targets_rad_s=target,
-            wheel_rates_rad_s=None if st is None else (st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s))
+            wheel_rates_rad_s=None if st is None else (st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s),
+            # plan 2.5: open-loop wheels differ from their targets by design -- the wheel watch is not judged in a
+            # DEGRADE session (the current watch is)
+            **({"skip": frozenset({"watch_wheel"})} if self.degrade else {}))
         if res.values:
             rec["watch"] = dict(res.values)
         if res.trip is not None:
@@ -1126,7 +1201,7 @@ class TeleopBridge:
             k_cmd = self.kin.held_curvature(q_cmd)
             ends = [k for k in (k_meas, k_cmd, float(out.curvature_inv_m)) if k is not None]
             curvs = bundle(min(ends), max(ends), a.config.teleop_limits.curvature_margin_inv_m)
-            limit_fn = lambda d, v: self.floor_permit(curvs, d, v)  # noqa: E731
+            limit_fn = lambda d, v: self._permit(curvs, d, v)  # noqa: E731
             commanded = self._commanded(now_ns)
             out_speed = speed
             speed, why = output_direction_check(limit_fn, reading.speed, requested, speed, commanded)
@@ -1149,7 +1224,7 @@ class TeleopBridge:
             raw = self.kin.command(speed, kappa)
             if self.degrade and not isinstance(raw, DriveRefusal):
                 # plan 2.4: every wheel's open-loop duty (kff x target) within the operator's cap
-                lim = self.duty_cap / self.kff
+                lim = self.duty_cap * self._cap_factor() / self.kff
                 top = max(abs(float(w)) for w in raw.wheel_rates_rad_s)
                 if top > lim:
                     speed *= lim / top
