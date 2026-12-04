@@ -67,6 +67,10 @@ STOP_FILES = ("layer", "budget", "odometry_age", "vehicle", "watch")
 PROVENANCE_FILES = ("vehicle", "budget", "watch", "layer")
 # entries the autonomy never reads as a C12/C13 precondition: the teleop bridge's own, and the IMU watch (C7, runtime)
 NOT_C12_C13 = {("vehicle", "teleop_speed_limit"), ("watch", "tilt"), ("watch", "imu")}
+# vehicle.yaml's lift section (lift multi-turn plan 2.7) is judged as a whole by lift_build_flags, not item by item: an
+# approved phase exception leaves floor_phase unmeasured by design, and the lift's operating gate is L3's
+# lift_not_operating (plan 4) -- L1 does not change the lift's control
+NOT_C12_C13_PREFIX = {("vehicle", "lift.")}
 # entries that must carry a provenance at all (a deleted or null provenance is not a pass)
 REQUIRED_PROVENANCE = {
     "vehicle": ("wheel_counts.left", "wheel_counts.right", "wheel_radius", "steering_map", "wheel_rate_limit",
@@ -429,7 +433,8 @@ def _provenance_reasons(f: Facts) -> list:
         found = set()
         for key, prov in f.provenance.get(name, ()):
             found.add(key)
-            if (name, key) in NOT_C12_C13 or (name, key) in exc:
+            if (name, key) in NOT_C12_C13 or (name, key) in exc or \
+                    any(name == n and str(key).startswith(pre) for n, pre in NOT_C12_C13_PREFIX):
                 continue
             if not isinstance(prov, dict) or prov.get("measured") is not True:
                 out.append(f"precondition:{c}:{name}:{key or '-'}:unmeasured")

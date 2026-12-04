@@ -175,6 +175,18 @@ if(FW_MCU_MODEL)
         message(FATAL_ERROR "chassis model ${FW_CHASSIS_YAML} named by ${FW_VEHICLE_YAML} not found")
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${FW_VEHICLE_YAML})
+    # the lift exception record the config names is an input too (lift multi-turn plan 2.7, Codex lift r19 P2-1)
+    execute_process(
+        COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${FW_REPO}/src
+                ${FW_PYTHON} ${FW_REPO}/tools/real_vehicle_header.py --config ${FW_VEHICLE_YAML} --print-lift-record
+        OUTPUT_VARIABLE FW_LIFT_RECORD OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _fw_rc)
+    if(NOT _fw_rc EQUAL 0)
+        message(FATAL_ERROR "could not read the lift exception record named by ${FW_VEHICLE_YAML}")
+    endif()
+    set(FW_LIFT_DEPENDS "")
+    if(NOT FW_LIFT_RECORD STREQUAL "")
+        set(FW_LIFT_DEPENDS ${FW_REPO}/${FW_LIFT_RECORD})
+    endif()
     add_custom_command(
         OUTPUT ${FW_VEHICLE_HEADER}
         COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${FW_REPO}/src
@@ -184,6 +196,8 @@ if(FW_MCU_MODEL)
                 ${FW_CHASSIS_YAML}
                 ${FW_REPO}/tools/real_vehicle_header.py
                 ${FW_REPO}/src/forklift_core/plant/real_vehicle.py
+                ${FW_REPO}/src/forklift_core/plant/real_lift.py
+                ${FW_LIFT_DEPENDS}
         COMMENT "Generating vehicle_config.h from ${FW_VEHICLE_YAML}")
     add_executable(mcu_model ${CMAKE_CURRENT_SOURCE_DIR}/tools/mcu_model.c ${FW_VEHICLE_HEADER})
     target_include_directories(mcu_model PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
