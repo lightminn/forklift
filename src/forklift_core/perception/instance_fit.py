@@ -899,6 +899,10 @@ def fit_instance(scene: SceneInput, proposal: InstanceProposal, *, specs: dict, 
             hyps += known_hypotheses(specs, fi, u, pts[face.index, 2], rays_f, params, h_lo, shifts)
         if raised and first_pass is None:
             first_pass = {(h.face, h.label): (float(h.placement.u_centre), float(h.placement.support_z)) for h in hyps}
+            if len(first_pass) != len(hyps):
+                # two specs of one name give one label: the table would keep the other spec's placement (Codex A2b-1
+                # review P3); known_specs() names are unique, so only a hand-built specs dict can get here
+                raise ValueError("raised fit: hypothesis labels must be unique (two specs share a name)")
         best, rivals, geometry, reasons = _decide(hyps, faces, evidence, pts, scene, setup, load_for, params, lift_m)
         hyp = best[0]
         face = faces[hyp.face]

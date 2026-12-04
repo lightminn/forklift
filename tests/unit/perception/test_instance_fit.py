@@ -1,6 +1,7 @@
 # tests/unit/perception/test_instance_fit.py
 import math
 from pathlib import Path
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -580,6 +581,56 @@ def test_an_origin_height_error_moves_the_raw_reference_by_the_same_amount():
     assert moved[0][2] - nominal[0][2] == pytest.approx(0.005, abs=1e-6)
 
 
+class _TiltedCamera:
+    """The perception camera on a chassis pitched by ``pitch`` (right-handed about base y, R_y) whose origin sits
+    ``dz`` above the floor: the render sees the world from there while the fit gets the nominal mount."""
+
+    def __init__(self, pitch, dz):
+        self.pitch, self.dz = pitch, dz
+
+    def base_from_optical(self):
+        from forklift_core.geometry import RigidTransform
+        t = instance_rig.PERCEPTION_CAMERA.base_from_optical()
+        c, s = math.cos(self.pitch), math.sin(self.pitch)
+        r = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+        return RigidTransform(t.source_frame, t.target_frame, r @ np.asarray(t.rotation),
+                              r @ np.asarray(t.translation_m) + np.array((0.0, 0.0, self.dz)))
+
+
+def _level_z(p, pitch, base_z):
+    """Plan 2.4's levelling with roll 0: z = base_z - x sin(pitch) + z_b cos(pitch)."""
+    return base_z - p[0] * math.sin(pitch) + p[2] * math.cos(pitch)
+
+
+@pytest.mark.parametrize("pitch_deg", [-0.5, 0.5])
+@pytest.mark.parametrize("dz", [-0.005, 0.005])
+def test_the_levelled_entry_point_keeps_the_vertical_residual_under_pitch_and_origin_errors(pitch_deg, dz):
+    """Codex A2b-1 review P2-2: under chassis pitch +-0.5 deg and origin height +-5 mm the raw entry height is 16-25 mm
+    off the support, and the entry-face point levelled with the capture's pitch and origin height comes back within
+    one 5 mm search cell of it (the level capture reads +2.25 mm); levelling the body centre at the same raw z (the
+    wrong point, plan 2.2) moves the residual by depth/2 sin(pitch) = 2.6 mm."""
+    pitch = math.radians(pitch_deg)
+    boxes = rt.placed_boxes(rt.instance_boxes(EPAL, ()), rt.Placement(2.8, 0.0, 0.0, 0.13))
+    lo = min(b.centre_m[0] - b.size_m[0] / 2 for b in boxes)
+    hi = max(b.centre_m[0] + b.size_m[0] / 2 for b in boxes)
+    support = scene_rig.Box(((lo + 0.10 + hi + 0.3) / 2, 0.0, 0.065), (hi + 0.3 - lo - 0.10, 1.4, 0.13), 0.0)
+
+    def fit(camera):
+        out = instance_rig.render_instances([boxes], distractors=[support], camera=camera)
+        scene = replace(out.scene, base_from_optical=instance_rig.PERCEPTION_CAMERA.base_from_optical())
+        return _fit_raised(scene, out.instance_ids == 0, lift_m=PICK_M, raised=True)
+
+    level = fit(_TiltedCamera(0.0, 0.0))
+    tilted = fit(_TiltedCamera(pitch, dz))
+    entry, body = tilted.placement_raw_m
+    residual = _level_z(entry, pitch, dz) - 0.13
+    assert abs(level.placement_raw_m[0][2] - 0.13) < 0.005
+    assert abs(entry[2] - 0.13) > 0.015 and abs(residual) < 0.005
+    assert tilted.support_state == level.support_state == "physical_edge"
+    wrong = _level_z((body[0], body[1], entry[2]), pitch, dz) - 0.13
+    assert abs(wrong - residual) == pytest.approx(0.30 * abs(math.sin(pitch)), abs=2e-4)
+
+
 @pytest.mark.parametrize("z_pallet", [0.13, 0.16])
 def test_support_pixels_bled_into_the_mask_leave_the_support_unseen(z_pallet):
     """Plan 8 (parent): support pixels bleeding into the pallet mask must not turn into a pass. The support reading
@@ -604,3 +655,15 @@ def test_the_raw_reference_follows_the_finally_chosen_face_from_the_first_pass()
     assert entry[2] == pytest.approx(0.0057, abs=0.002)
     assert entry[:2] == pytest.approx(cand.face_centre_m[:2], abs=0.02)
     assert np.hypot(body[0] - entry[0], body[1] - entry[1]) == pytest.approx(F.face_layout(T11, "y").depth_m / 2, abs=1e-6)
+
+
+def test_a_raised_fit_refuses_two_specs_of_one_name():
+    """Codex A2b-1 review P3: the first-pass table is keyed by label, which carries the spec's name."""
+    scene, ids, _ = _raised(0.13)
+    twin = {"a": EPAL, "b": replace(EPAL, deck_bottom_m=EPAL.deck_bottom_m + 0.015)}
+    proposal = InstanceProposal("p0", ids == 0, 1.0, "oracle")
+    with pytest.raises(ValueError, match="unique"):
+        F.fit_instance(scene, proposal, specs=twin, setup=ForkSetup(0.3725), load_for=_load, lift_m=PICK_M,
+                       raised=True)
+    # a floor fit keeps its old behaviour
+    F.fit_instance(scene, proposal, specs=twin, setup=ForkSetup(0.3725), load_for=_load)

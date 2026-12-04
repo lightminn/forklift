@@ -27,12 +27,17 @@ CAMERA = scene_rig.Camera((0.75, 0.0, 0.27))  # the lift-0 perception camera hei
 SUPPORT_M = 0.13
 
 
-def _scene(x_m, support_m):
-    """EPAL 6 at x on a box support whose front edge is 0.10 m behind the entry face (SUPPORT_SETBACK_M)."""
+T11 = load_pallet_geometry(ROOT / "config/pallet_geometry_t11_06.yaml")
+T11_PRIOR = load_pallet_prior(ROOT / "config/pallet_prior_t11_06.yaml")
+
+
+def _scene(x_m, support_m, geometry=GEOMETRY):
+    """A pallet (EPAL 6 unless given) at x on a box support whose front edge is 0.10 m behind the entry face
+    (SUPPORT_SETBACK_M)."""
     boxes = [scene_rig.Box((b.centre_m[0], b.centre_m[1], b.centre_m[2] + support_m), b.size_m, b.yaw_rad)
-             for b in scene_rig.place(scene_rig.pallet(GEOMETRY), x_m=x_m)]
+             for b in scene_rig.place(scene_rig.pallet(geometry), x_m=x_m)]
     if support_m > 0:
-        half = GEOMETRY.overall_depth_m / 2
+        half = geometry.overall_depth_m / 2
         x0, x1 = x_m - half + 0.10, x_m + half + 0.3
         boxes.append(scene_rig.Box(((x0 + x1) / 2, 0.0, support_m / 2), (x1 - x0, 1.4, support_m)))
     return scene_rig.render(boxes, camera=CAMERA, quantize=False)
@@ -108,3 +113,21 @@ def test_raising_an_observation_without_pockets_passes_it_through():
     detection = detect_pockets(scene, PRIOR, PARAMS)
     assert detection.observation.left is None
     assert support_frame.raised(detection, SUPPORT_M) == detection
+
+
+@pytest.mark.parametrize("x_m", [2.15, 2.95])
+def test_a_t11_on_a_raised_support_is_detected_in_support_coordinates(x_m):
+    """Codex A2b-1 review P2-3: the T11 x 0.6 face too. The same rig reads T11 at 4 of x = 1.4-3.2 m (0.05 m steps)
+    on the floor and 4 on the support (2.15, 2.9, 2.95, 3.2), none with the plain input; the Isaac scenes are EPAL 6,
+    so this is the T11 case's only check."""
+    params = DetectorParams.derived_for(T11_PRIOR)
+    scene = _scene(x_m, SUPPORT_M, T11)
+    assert detect_pockets(scene, T11_PRIOR, params).observation.status != "valid"
+    found = support_frame.raised(detect_pockets(support_frame.lowered(scene, SUPPORT_M), T11_PRIOR, params),
+                                 SUPPORT_M)
+    obs = found.observation
+    assert obs.status == "valid", obs.reason
+    truth = scene_rig.true_pockets(T11, x_m=x_m) + (0.0, 0.0, SUPPORT_M)
+    pockets = sorted((obs.left.center_m, obs.right.center_m), key=lambda p: -p[1])
+    for got, want in zip(pockets, truth):
+        assert math.dist(got, want) <= 0.02
