@@ -310,6 +310,12 @@
             <div class="bar"><span>곡률 명령</span><div class="track"><div class="fill" id="b-s"></div></div><span class="mono" id="b-s-t">—</span></div>
           </div>
           <div class="permit"><span class="hint" id="limits">상한 —</span><span class="chip" id="permit-chip">—</span></div>
+          <div class="parts" id="parts" hidden>
+            <div class="parts-cap"><b id="parts-cap">—</b>
+              <label>duty 상한 <input id="duty-cap" type="number" min="0.05" max="0.80" step="0.05" inputmode="decimal"></label>
+              <span class="hint" id="parts-input">—</span></div>
+            <table class="parts-table" id="parts-table" aria-label="부품 상태"></table>
+          </div>
           <div class="inputs">
             <div>입력: <span id="input-src">—</span> · 게임패드: <span id="gp">버튼을 한 번 누르세요</span></div>
             <div class="notice" id="gp-note" hidden>게임패드는 localhost(ssh -L) 접속에서만 확실히 동작합니다.</div>

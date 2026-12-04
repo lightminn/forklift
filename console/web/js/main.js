@@ -6,6 +6,7 @@ import { createFrameTracker } from "./frames.js";
 import { chooseClientId, createTeleopGate, shouldReclaim } from "./gate.js";
 import { createInputs, hiddenEdge, padSnapshot } from "./inputs.js";
 import { bindHold } from "./hold.js";
+import { offRequest } from "./parts.js";
 import { drawMap, palletAt } from "./map.js";
 import { createMapView, panBy, zoomAt, zoomPercent } from "./mapview.js";
 import { decodeScan, parseFrame } from "./media.js";
@@ -511,8 +512,11 @@ function joyMove(e) {
   inputs.setTouch({ x: dx, y: -dy });
   knob.style.transform = `translate(${dx * r}px, ${dy * r}px)`;
 }
-const joyOwner = bindHold(joy, joyMove, () => {
-  inputs.setTouch({ x: 0, y: 0 });
+const joyOwner = bindHold(joy, (e) => {
+  inputs.setTouch({ stick: true }); // a finger on the stick: the drive input is held (plan 2.8), even at its centre
+  joyMove(e);
+}, () => {
+  inputs.setTouch({ x: 0, y: 0, stick: false });
   knob.style.transform = "";
 });
 joy.addEventListener("pointermove", (e) => {
@@ -570,6 +574,24 @@ $("lease").onclick = () => {
 };
 $("stop").onclick = $("stop2").onclick = () => pressStop("console");
 $("rearm").onclick = () => req("rearm");
+// the DEGRADE parts (teleop degraded parts plan 2.4, 2.7): the operator's off per part and the duty cap -- applied at
+// once, no confirmation step; the cap's edit hands the keys back to the controls (plan 2.8)
+$("parts-table").addEventListener("click", (e) => {
+  const part = e.target?.dataset?.part;
+  const fields = part ? offRequest(m.session.state?.parts ?? null, part) : null;
+  if (fields) req("parts_set", fields);
+  e.target?.blur?.();
+});
+const dutyCap = $("duty-cap");
+dutyCap.addEventListener("change", () => {
+  const value = Number(dutyCap.value);
+  if (Number.isFinite(value)) req("duty_cap_set", { value });
+  dutyCap.blur(); // W/S drive again at once
+});
+dutyCap.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") dutyCap.blur(); // blur fires the change
+});
+
 // the wall escape (standing-direction-rule design 4.2): approves exactly the offer the last state showed
 $("escape").onclick = () => {
   const fields = escapeRequest(m.session.state);
@@ -1030,6 +1052,7 @@ function frame(now) {
     const cmd = m.session.teleopCommand({
       mode: m.teleop.gate.mode,
       deadman: r.active, // the contract field: the operator's input is live (no deadman button since 2026-12-04)
+      driveInputReleased: read.driveReleased, // the real controls, even while this page zeroes them for a disarm
       speedRatio: r.speedRatio,
       curvatureRatio: r.curvatureRatio,
       liftDir: r.liftDir,

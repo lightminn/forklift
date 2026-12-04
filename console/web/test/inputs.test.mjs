@@ -343,3 +343,59 @@ test("a pad waiting for neutral does not hide the keyboard or the touch stick", 
   i.setTouch({ x: 0, y: 0.5 });
   assert.equal(i.read().source, "touch"); assert.equal(i.read().speedRatio, 0.5);
 });
+
+// Teleop degraded parts plan 2.8: the fore-aft controls' real release, per device -- the console sends it as
+// drive_input_released (true / false / null) so a DEGRADE bridge's halved cap ends only when the operator let go.
+test("drive released: W held while S goes down and up stays held; both up is released", () => {
+  const i = createInputs({ onRelease: () => {} });
+  assert.equal(i.read().driveReleased, true);
+  i.setKeys({ w: true });
+  i.setKeys({ s: true });
+  assert.equal(i.read().speedRatio, 0); // W+S cancel out ...
+  assert.equal(i.read().driveReleased, false); // ... but nothing was let go
+  i.setKeys({ s: false });
+  assert.equal(i.read().driveReleased, false);
+  i.setKeys({ w: false });
+  assert.equal(i.read().driveReleased, true);
+});
+
+test("drive released: steering or forks alone do not count as the drive input", () => {
+  const i = createInputs({ onRelease: () => {} });
+  i.setKeys({ a: true, r: true });
+  assert.equal(i.read().active, true);
+  assert.equal(i.read().driveReleased, true);
+});
+
+test("drive released: a trigger in its deadzone is released, past it is held, a latched pad still counts", () => {
+  const i = createInputs({ onRelease: () => {} });
+  i.setPad(pad({ triggers: { r2: 0.6, l2: 0 } })); // appears pressed: latched, not driving
+  assert.equal(i.read().active, false);
+  assert.equal(i.read().driveReleased, false);
+  i.setPad(pad({ triggers: { r2: 0.03, l2: 0.02 } }));
+  assert.equal(i.read().driveReleased, true);
+  i.setPad(pad({ triggers: { r2: 0, l2: 0.4 } }));
+  assert.equal(i.read().driveReleased, false);
+});
+
+test("drive released: a finger on the stick is held even at its centre", () => {
+  const i = createInputs({ onRelease: () => {} });
+  i.setTouch({ stick: true, x: 0, y: 0 });
+  assert.equal(i.read().driveReleased, false);
+  i.setTouch({ stick: false, x: 0, y: 0 });
+  assert.equal(i.read().driveReleased, true);
+});
+
+test("drive released: unknown while the page is not live and after a release took W held", () => {
+  const i = createInputs({ onRelease: () => {} });
+  i.setKeys({ w: true });
+  i.focus(false);
+  assert.equal(i.read().driveReleased, null); // the page is not live: its keys are unknown
+  i.focus(true);
+  i.setPage(true);
+  assert.equal(i.read().driveReleased, null); // W's keyup may have been lost while blurred
+  i.setKeys({ w: true }, { repeat: true }); // an auto-repeat this page did not see begin: W is physically down
+  assert.equal(i.read().active, false);
+  assert.equal(i.read().driveReleased, false);
+  i.setKeys({ w: false });
+  assert.equal(i.read().driveReleased, true);
+});

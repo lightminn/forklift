@@ -195,7 +195,7 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
     benchState = null; // nothing of the old connection's bench stream opens a button on the next one
   }
 
-  function teleopCommand({ mode, deadman, speedRatio, curvatureRatio, liftDir, frameId, client }) {
+  function teleopCommand({ mode, deadman, speedRatio, curvatureRatio, liftDir, frameId, client, driveInputReleased }) {
     if (!armed || lastTick === null || armGen === null || leaseId === null) return null;
     if (seqArmGen !== armGen) {
       seqArmGen = armGen;
@@ -217,6 +217,10 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
       lift_dir: liftDir > 0 ? 1 : liftDir < 0 ? -1 : 0,
     };
     if (mode === "video" && Number.isInteger(frameId)) msg.frame_echo = { frame_id: frameId };
+    // teleop degraded parts plan 2.8: the fore-aft controls' real release (true / false / null = unknown)
+    if (driveInputReleased === true || driveInputReleased === false || driveInputReleased === null) {
+      msg.drive_input_released = driveInputReleased;
+    }
     if (client) msg.client = client; // the page's own report (send gap, visible, focused): recorded, never a decision
     return msg;
   }
