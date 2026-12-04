@@ -17,7 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from forklift_core.mcu_link.messages import FaultFlag, Mode, StateFlag
+from forklift_core.mcu_link.messages import (BenchCountState, BenchDriveState, BenchRunFlag, FaultFlag, Mode,
+                                             StateFlag)
 from forklift_core.plant.mcu_host import HostEvent
 
 REPO = Path(__file__).resolve().parents[2]
@@ -916,7 +917,86 @@ def _homing_by_time(monkeypatch):
     return bh
 
 
-def test_a_homing_finds_a_plastic_bottom_that_slows_the_lift_without_stopping_it(rig):
+def model_stall_before_kth_loss(rows: list, run_id: int) -> str | None:
+    """Why a homing's KTH loss is the host's and not the code's, from its record alone (lead 2026-12-04), or None.
+
+    The MCU model runs on the wall clock; a stall of its process over BENCH_KTH_GAP_US (3 ms) leaves a gap between
+    KTH frames that the firmware rightly counts as a loss -- the run is marked UNCLEAN and the console ends the homing
+    as lost feedback 0.3 s on (ws1 24225, 24229: STATE ``cycle_overruns`` up by one in the very STATE whose pair first
+    carried the mark, while another session's -n 8 job shared the node). Only this run's driving pairs on the lift's
+    KTH count (its run id, axis H, source KTH, before the console's stop), and only an overrun counted between the
+    last clean pair and the first marked one (both ends' STATEs, same boot and arming): an older overrun, another
+    run's mark or one during the stop's cleanup is no excuse (Codex flake r2 P2); both pairs must be ARMED and
+    DRIVING with the clean one's count VALID and not 0x0000 -- a mark in PREP, or a count lost before the overrun,
+    is no excuse either (r3 P2). The board counts an overrun from
+    2 ms, so the counter names a stall in that window, not its exact length."""
+    end = next((k for k, r in enumerate(rows) if r.get("t") == "stop"), len(rows))
+    pairs = [r for r in rows[:end] if r.get("t") == "bench_pair" and r.get("run_id") == run_id
+             and r.get("axis") == 3 and r.get("source") == 1]
+    k = next((k for k, r in enumerate(pairs) if int(r["run_flags"]) & int(BenchRunFlag.UNCLEAN)), None)
+    if not k:  # none marked, or the first pair already marked (no clean pair before it to bound the window)
+        return None
+    clean, loss = pairs[k - 1], pairs[k]
+
+    def driving(p: dict) -> bool:  # the firmware sends the run's id from PREP on (Codex flake r3 P2)
+        return p.get("mode") == Mode.ARMED.name and (int(p["drive"]) & 0x3) == int(BenchDriveState.DRIVING)
+
+    if not (driving(clean) and driving(loss) and clean["count_state"] == int(BenchCountState.VALID)
+            and clean["raw_angle"] != 0):
+        return None  # the mark not while driving, or the count already unusable before it (a 0x0000 frame)
+    ident = (loss["boot_id"], loss["arm_gen"])
+    states = {int(r["mcu_time_us"]): r for r in rows[:end] if r.get("t") == "state"
+              and (r.get("boot_id"), r.get("arm_gen")) == ident}
+    a, b = states.get(int(clean["mcu_time_us"])), states.get(int(loss["mcu_time_us"]))
+    if (clean["boot_id"], clean["arm_gen"]) != ident or a is None or b is None:
+        return None
+    if int(b["cycle_overruns"]) <= int(a["cycle_overruns"]):
+        return None
+    return (f"MCU model stalled on the host: cycle_overruns {a['cycle_overruns']} -> {b['cycle_overruns']} between "
+            f"the STATEs at mcu_time_us {a['mcu_time_us']} (last clean KTH pair) and {b['mcu_time_us']} (the run's "
+            f"first KTH loss mark)")
+
+
+def _stall_rows(overrun_at_us: int | None, loss_at_us: int | None, *, loss_run: int = 7,
+                stop_before_us: int | None = None, driving_from_us: int = 0, zero_at_us: int | None = None) -> list:
+    rows = []
+    for k in range(10):
+        t = 10_000 * k
+        if stop_before_us is not None and t == stop_before_us:
+            rows.append({"t": "stop", "why": "home_feedback_lost"})
+        lost = loss_at_us is not None and t >= loss_at_us
+        rows.append({"t": "state", "mcu_time_us": t, "boot_id": 5, "arm_gen": 2,
+                     "cycle_overruns": 1 if overrun_at_us is not None and t >= overrun_at_us else 0})
+        rows.append({"t": "bench_pair", "mcu_time_us": t, "boot_id": 5, "arm_gen": 2, "axis": 3, "source": 1,
+                     "run_id": loss_run if lost else 7, "run_flags": 1 if lost else 0,
+                     "mode": "ARMED", "drive": int(BenchDriveState.DRIVING if t >= driving_from_us
+                                                   else BenchDriveState.PREP),
+                     "count_state": int(BenchCountState.VALID), "raw_angle": 0 if t == zero_at_us else 1234})
+    return rows
+
+
+@pytest.mark.parametrize(("rows", "skips"), [
+    (_stall_rows(None, 50_000), False),                          # a loss with no overrun: a real failure
+    (_stall_rows(50_000, 50_000), True),                         # the overrun in the very STATE of the mark
+    (_stall_rows(40_001, 50_000), True),                         # between the last clean pair and the mark
+    (_stall_rows(30_000, 50_000), False),                        # an older overrun, before the last clean pair
+    (_stall_rows(0, 50_000), False),                             # one before the run's driving even began
+    (_stall_rows(60_000, 50_000), False),                        # only after the mark
+    (_stall_rows(30_000, None), False),                          # an overrun but no loss: nothing to excuse
+    (_stall_rows(50_000, 50_000, loss_run=8), False),            # the mark on another run's pairs
+    (_stall_rows(50_000, 50_000, stop_before_us=50_000), False),  # both only after the console's stop
+    (_stall_rows(50_000, 50_000, driving_from_us=60_000), False),  # the overrun and the mark both in PREP
+    (_stall_rows(50_000, 50_000, zero_at_us=40_000), False),     # the last pair before the mark already 0x0000
+])
+def test_only_a_model_overrun_at_the_kth_loss_excuses_a_lost_homing(rows, skips):
+    why = model_stall_before_kth_loss(rows, 7)
+    assert (why is not None) == skips, why
+    if skips:
+        assert "cycle_overruns 0 -> 1 between the STATEs at mcu_time_us 40000" in why, why
+        assert "and 50000 (the run's first KTH loss mark)" in why, why
+
+
+def test_a_homing_finds_a_plastic_bottom_that_slows_the_lift_without_stopping_it(rig, monkeypatch):
     """User 2026-12-03: the lift's plastic bottom does not stop it dead, the resistance grows and the count goes on
     moving a little. The model's lift meets such a floor 250 counts down (softness 8 counts, 15 % of the travel never
     taken away, the current rising toward 4 A per unit duty): the real judgement -- the motion under 20 % of this
@@ -926,6 +1006,16 @@ def test_a_homing_finds_a_plastic_bottom_that_slows_the_lift_without_stopping_it
     at it, and a 40-count back-off. (At 350 counts down the pressed lift came to rest about 386 counts down, at the
     model's raw angle 0: a 0x0000 frame, no usable count -- the documented stand-still at raw 0 -- in about one batch
     run in five; 250 keeps it well clear of that.)"""
+    # the judgement's own ratio, before the report rounds it to 3 places (ws1 24052/24091/24117/24164: a judged
+    # 0.1995..0.2 reads 0.2, so the reported value cannot be held to the rule's strict "< 0.2")
+    made = []
+
+    class Kept(bench_console.bh.HomeController):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            made.append(self)
+
+    monkeypatch.setattr(bench_console.bh, "HomeController", Kept)
     c, b, run_until = rig(*HOME_KTH, "--lift-soft-floor", "250:8:4:0.15")
     rid = b.send("bench_run", axis="H", mode="home", seconds=8.0,
                  home={"rps": 0.05, "cap": 0.3, "still_s": 0.6, "backoff_turns": 40 / 4096, "bottom_a": 1.0, "kp": 1.0, "ki": 10.0},
@@ -934,8 +1024,17 @@ def test_a_homing_finds_a_plastic_bottom_that_slows_the_lift_without_stopping_it
     assert b.replies[rid]["t"] == "ack"
     res = b.results[-1]
     h = res["home"]
+    if h["outcome"] != "homed" and res.get("aborted") == "home_feedback_lost":
+        # a homing that ended (homed) is judged whatever the host did; one lost to the model's own stall is skipped,
+        # named (lead 2026-12-04) -- without an overrun at or before the KTH loss it fails below
+        rows = [json.loads(x) for x in Path(res["record"], "run.jsonl").read_text().splitlines() if x.strip()]
+        why = model_stall_before_kth_loss(rows, res["run_id"])
+        if why is not None:
+            pytest.skip(why)
     assert res["stop_reason"] == "end_zero" and h["outcome"] == "homed", (h, res.get("aborted"))
-    assert h["bottom_rule"] == "slowed" and h["bottom_speed_ratio"] < 0.2 and h["bottom_window_a"] >= 1.0, h
+    assert h["bottom_rule"] == "slowed" and h["bottom_window_a"] >= 1.0, h
+    (ctl,) = {id(m): m for m in made if m.bottom_rule == "slowed"}.values()
+    assert ctl.bottom_ratio < ctl.s.slow_ratio == 0.2 and h["bottom_speed_ratio"] == round(ctl.bottom_ratio, 3), h
     # the count still moving at the bottom: past the old rule's 8 counts over the judgement's window
     assert h["bottom_window_counts"] > 8, h
     assert h["travel_counts"] >= 250 and h["origin_count"] == res["rest"]["cumulative"], (h, res["rest"])
