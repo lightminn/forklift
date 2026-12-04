@@ -784,8 +784,7 @@ def main(argv=None) -> int:
             if bridge._gc_cb in gc.callbacks:
                 gc.callbacks.remove(bridge._gc_cb)
             if getattr(bridge.dev, "link", None) is not None:
-                bridge.dev.link.close()
-                bridge.dev.link = None
+                bridge.dev.close("exit")  # the one release path (P4b-1 1-5)
         if started:
             server.stop()
         if survey is not None:

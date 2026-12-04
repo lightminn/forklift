@@ -640,3 +640,31 @@ def test_a_bench_load_record_without_a_scope_reads_broken(paths):
     _write(paths, {**_open(), "grant": {"kind": "bench_load", "run": "r", "consumed": False,
                                         "detail": {"scope": "t"}}})
     assert rr.read_record(paths).status == "broken"  # nor without the claim it was opened under
+
+
+# --- the preview (P4b-1 1-4): what this claim's guard would answer, for an operator's display -----------------------
+
+def test_the_preview_reads_the_claim_s_own_view(paths, device):
+    _write(paths, _closed())
+    own = _own(paths, device)
+    assert own.motion_refusal("teleop") is None
+    rid = own.open_record("insert")
+    assert own.motion_refusal("teleop") == "recovery_open"
+    own.close_record(rid, "field_recovery")
+    assert own.motion_refusal("bench") is None
+    _own(paths, device, "run-2")  # another claim took the record
+    assert own.motion_refusal("teleop") == "recovery_owner_lost"
+
+
+def test_the_preview_with_the_lock_held_says_busy(paths, device):
+    _write(paths, _closed())
+    own = _own(paths, device)
+    ready, release = FORK.Event(), FORK.Event()
+    holder = FORK.Process(target=_hold_lock, args=(str(paths.lock), ready, release))
+    holder.start()
+    try:
+        assert ready.wait(5)
+        assert own.motion_refusal("teleop", timeout_s=0.01) == "recovery_busy"
+    finally:
+        release.set()
+        holder.join(5)

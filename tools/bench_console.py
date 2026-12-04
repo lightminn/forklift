@@ -2566,7 +2566,7 @@ def main(argv=None) -> int:
         if isinstance(dev, ModelDevice):
             dev.close()
         elif dev is not None and dev.link is not None:
-            dev.link.close()
+            dev.close("exit")  # the one release path (P4b-1 1-5)
     return 0
 
 

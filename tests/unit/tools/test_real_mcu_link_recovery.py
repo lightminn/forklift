@@ -1,0 +1,401 @@
+"""P4b-1 1-4 / 1-5 (docs/design/2026-12-04-p4b-executor-wiring.md): the links of the teleop bridge, the bench console
+and bring-up carry the durable recovery record's send guard at their last write, and one release path.
+
+Without a claim nothing changes (the guard is not asked, closing is ``os.close``). With one: a motion frame's every
+piece is written only inside an ``ok`` guard; a first piece refused is not written (busy: handed back; a refusal:
+refused with its reason); a later piece refused is abandoned and the poison goes before the next frame; ``not_owner``
+ends the link for good. ``ReconnectingLink`` claims right after the executor lock on every opening, releases before
+it closes, and stops for good when a release times out twice (``abandoned``: nothing read, written or reopened)."""
+
+import contextlib
+import os
+import sys
+import tty
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from forklift_core.live import recovery_record as rec
+from forklift_core.plant.mcu_host import Outgoing
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+import real_mcu_link as rml  # noqa: E402
+
+
+class FakeOwnership:
+    def __init__(self, *answers, release_timeouts=0):
+        self.answers, self.calls, self.released = list(answers) or ["ok"], [], 0
+        self.release_timeouts, self.inside = release_timeouts, False
+
+    @contextlib.contextmanager
+    def send_guard(self, actor, **kw):
+        reason = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        self.calls.append((actor, kw, reason))
+        self.inside = True
+        try:
+            yield SimpleNamespace(reason=reason, ok=reason == "ok")
+        finally:
+            self.inside = False
+
+    def release(self, timeout_s=1.0):
+        if self.release_timeouts:
+            self.release_timeouts -= 1
+            raise rec.LockTimeout("held")
+        self.released += 1
+
+
+class Host:
+    def __init__(self, frames):
+        self.queue, self.log = list(frames), []
+
+    def next_frame(self, now_ns):
+        return self.queue.pop(0) if self.queue else None
+
+    def unsent(self, f, now_ns):
+        self.log.append(("unsent", f.kind))
+        self.queue.insert(0, f)
+
+    def frame_written(self, f, t):
+        self.log.append(("written", f.kind))
+
+    def frame_refused(self, f, now_ns, why):
+        self.log.append(("refused", f.kind, why))
+
+    def frame_abandoned(self, f, n, now_ns):
+        self.log.append(("abandoned", f.kind, n))
+
+
+def frame(kind="DRIVE", seq=1, size=20):
+    return Outgoing(kind, seq, bytes([0x11]) * (size - 1) + b"\x00", None, 0, nonzero=True)
+
+
+def motion(actor):
+    return lambda f: (actor, {}) if f.kind in ("ARM", "DRIVE") else None
+
+
+def _pty():
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    os.set_blocking(master, False)
+    os.set_blocking(slave, False)
+    return master, slave
+
+
+def _drain(fd):
+    out = b""
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except BlockingIOError:
+            return out
+        if not chunk:
+            return out
+        out += chunk
+
+
+@pytest.fixture
+def pty():
+    master, slave = _pty()
+    yield master, slave
+    for fd in (master, slave):
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def tty_link(fd, own=None, guard=None):
+    lk = rml.TtyLink(fd)
+    lk._poison_at = None  # the opening's poison already out
+    lk.ownership, lk.guard_args = own, guard
+    return lk
+
+
+# --- TtyLink's write boundary ----------------------------------------------------------------------------------------
+
+def test_without_a_claim_the_link_writes_as_before(pty):
+    master, slave = pty
+    host = Host([frame()])
+    tty_link(master, None, motion("teleop")).pump_writes(host, 0)
+    assert host.log == [("written", "DRIVE")] and _drain(slave) == frame().data
+
+
+def test_a_motion_frame_is_written_inside_an_ok_guard_and_others_outside(pty):
+    master, slave = pty
+    own = FakeOwnership("ok")
+    host = Host([frame("DRIVE", 1), frame("DISARM", 2)])
+    tty_link(master, own, motion("teleop")).pump_writes(host, 0)
+    assert host.log == [("written", "DRIVE"), ("written", "DISARM")]
+    assert [c[0] for c in own.calls] == ["teleop"]  # the DISARM never asked
+
+
+def test_a_first_piece_the_record_refuses_is_not_written_and_refused_with_its_reason(pty):
+    master, slave = pty
+    host = Host([frame()])
+    tty_link(master, FakeOwnership("recovery_open"), motion("teleop")).pump_writes(host, 0)
+    assert host.log == [("refused", "DRIVE", "recovery:recovery_open")] and _drain(slave) == b""
+
+
+def test_a_first_piece_with_the_record_busy_goes_back_unsent(pty):
+    master, slave = pty
+    host = Host([frame()])
+    tty_link(master, FakeOwnership("busy"), motion("teleop")).pump_writes(host, 0)
+    assert host.log == [("unsent", "DRIVE")] and len(host.queue) == 1 and _drain(slave) == b""
+
+
+def test_a_lost_claim_ends_the_link_before_a_byte(pty):
+    master, slave = pty
+    host = Host([frame()])
+    with pytest.raises(rml.OwnerLost):
+        tty_link(master, FakeOwnership("not_owner"), motion("teleop")).pump_writes(host, 0)
+    assert host.log == [("refused", "DRIVE", "recovery_owner_lost")] and _drain(slave) == b""
+
+
+class Writes:
+    """os.write stand-in: per-call byte limits (0 = EAGAIN), afterwards everything."""
+
+    def __init__(self, plan=()):
+        self.plan, self.out = list(plan), bytearray()
+
+    def __call__(self, fd, data):
+        if self.plan:
+            n = self.plan.pop(0)
+            if n == 0:
+                raise BlockingIOError
+            data = data[:n]
+        self.out += data
+        return len(data)
+
+
+def test_a_later_piece_refused_is_abandoned_and_the_poison_precedes_the_next_frame(monkeypatch):
+    w = Writes([5, 0])
+    monkeypatch.setattr(rml.os, "write", w)
+    own = FakeOwnership("ok")
+    host = Host([frame("DRIVE", 1), frame("DISARM", 2)])
+    lk = tty_link(-1, own, motion("teleop"))
+    lk.pump_writes(host, 0)  # 5 bytes, then EAGAIN
+    assert bytes(w.out) == bytes([0x11]) * 5
+    own.answers = ["recovery_open"]
+    lk.pump_writes(host, 0)
+    assert host.log == [("abandoned", "DRIVE", 5), ("written", "DISARM")]
+    assert bytes(w.out) == bytes([0x11]) * 5 + rml.POISON + frame("DISARM", 2).data
+
+
+def test_every_piece_is_written_while_the_guard_is_held(monkeypatch):
+    own = FakeOwnership("ok")
+    seen = []
+
+    def write(fd, data):
+        seen.append(own.inside)
+        return min(len(data), 7)
+
+    monkeypatch.setattr(rml.os, "write", write)
+    host = Host([frame("DRIVE", 1, size=20)])
+    tty_link(-1, own, motion("teleop")).pump_writes(host, 0)
+    assert seen == [True, True, True] and len(own.calls) == 3
+
+
+# --- BenchTtyLink ---------------------------------------------------------------------------------------------------
+
+def allow(f, write):
+    write()
+    return True
+
+
+def bench(own, guard, writer, gate=allow):
+    lk = rml.BenchTtyLink(-1, gate=gate, writer=writer)
+    lk._poison_at = None
+    lk.ownership, lk.guard_args = own, guard
+    return lk
+
+
+def test_the_bench_link_asks_the_record_before_its_gate():
+    order = []
+    own = FakeOwnership("ok")
+
+    def gate(f, write):
+        order.append(("gate", own.inside))
+        write()
+        return True
+
+    host = Host([frame("COMMISSION")])
+    bench(own, lambda f: ("bench", {"scope": "t1"}), Writes(), gate).pump_writes(host, 0)
+    assert order == [("gate", True)] and own.calls[0][:2] == ("bench", {"scope": "t1"})
+    assert host.log == [("written", "COMMISSION")]
+
+
+def test_the_bench_link_refusal_busy_and_lost_claim():
+    w = Writes()
+    host = Host([frame("COMMISSION")])
+    bench(FakeOwnership("busy"), lambda f: ("bench", {}), w).pump_writes(host, 0)
+    assert host.log == [("unsent", "COMMISSION")] and w.out == b""
+    host = Host([frame("COMMISSION")])
+    bench(FakeOwnership("recovery_open"), lambda f: ("bench", {}), w).pump_writes(host, 0)
+    assert host.log == [("refused", "COMMISSION", "recovery:recovery_open")] and w.out == b""
+    host = Host([frame("COMMISSION")])
+    with pytest.raises(rml.OwnerLost):
+        bench(FakeOwnership("not_owner"), lambda f: ("bench", {}), w).pump_writes(host, 0)
+    assert host.log == [("refused", "COMMISSION", "recovery_owner_lost")] and w.out == b""
+
+
+def test_the_bench_link_later_piece_refused_is_abandoned_with_the_poison():
+    w = Writes([5])
+    own = FakeOwnership("ok")
+    host = Host([frame("COMMISSION", size=20)])
+    lk = bench(own, lambda f: ("bench", {}), w)
+    w.plan = [5, 0]
+    lk.pump_writes(host, 0)
+    own.answers = ["recovery_open"]
+    lk.pump_writes(host, 0)
+    assert host.log[0] == ("abandoned", "COMMISSION", 5) and bytes(w.out).endswith(rml.POISON)
+
+
+# --- ReconnectingLink: claim, ownership, one release path ------------------------------------------------------------
+
+class Claims:
+    def __init__(self, fail=None, release_timeouts=0):
+        self.made, self.fail, self.release_timeouts, self.order = [], fail, release_timeouts, []
+
+    def __call__(self, run_id, mcu_lock, paths=None):
+        self.order.append("claim")
+        if self.fail is not None:
+            raise self.fail
+        own = FakeOwnership("ok", release_timeouts=self.release_timeouts)
+        own.run_id = run_id
+        self.made.append(own)
+        return own
+
+
+def reconnecting(monkeypatch, path, claims, **kw):
+    order = claims.order
+    monkeypatch.setattr(rec, "claim_ownership", claims)
+    monkeypatch.setattr(rec, "mcu_lock_of", lambda fd, p: ("lock", fd, p))
+    monkeypatch.setattr(rml, "lock_fd", lambda fd, p: order.append("lock"))
+    return rml.ReconnectingLink(path, exclusive=True, product_reader=lambda fd: "MCU", claim="run-1",
+                                guard_args=motion("teleop"), **kw)
+
+
+class NullHost:
+    def __init__(self):
+        self.disconnects = 0
+
+    def link_identity(self, product):
+        return []
+
+    def on_bytes(self, data, now_ns):
+        return []
+
+    def tick(self, now_ns):
+        return []
+
+    def next_frame(self, now_ns):
+        return None
+
+    def disconnected(self, now_ns):
+        self.disconnects += 1
+        return []
+
+
+def test_a_reconnecting_link_without_a_claim_has_no_ownership(pty, monkeypatch):
+    master, slave = pty
+    link = rml.ReconnectingLink(os.ttyname(slave), exclusive=False, product_reader=lambda fd: "MCU")
+    link.service(NullHost(), 0)
+    assert link.link is not None and link.ownership is None
+    assert link.close("exit") is True and link.link is None
+
+
+def test_a_claim_is_taken_right_after_the_lock_and_published_on_the_link(pty, monkeypatch):
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    link.service(NullHost(), 0)
+    assert claims.order == ["lock", "claim"]
+    assert link.ownership is claims.made[0] and link.link.ownership is claims.made[0]
+    assert link.link.guard_args is link.guard_args
+
+
+def test_a_claim_needs_the_executor_lock():
+    with pytest.raises(ValueError):
+        rml.ReconnectingLink("/dev/null", exclusive=False, claim="run-1")
+
+
+def test_a_failed_claim_fails_the_opening_and_is_tried_again(pty, monkeypatch):
+    master, slave = pty
+    claims = Claims(fail=rec.NotOwner("moved"))
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    events = link.service(NullHost(), 0)
+    assert link.link is None and any(e.kind == "claim_failed" for e in events)
+    claims.fail = None
+    link.service(NullHost(), link.retry_ns + 1)
+    assert link.link is not None and link.ownership is claims.made[0]
+
+
+def test_a_construction_failure_after_the_claim_releases_before_the_fd_closes(pty, monkeypatch):
+    master, slave = pty
+    claims = Claims()
+
+    def broken(fd):
+        raise OSError("no link")
+
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims, link_factory=broken)
+    link.service(NullHost(), 0)
+    assert link.link is None and claims.made[0].released == 1
+
+
+def test_a_lost_device_releases_then_reopens_with_a_new_claim(pty, monkeypatch):
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    host = NullHost()
+    link.service(host, 0)
+    first = claims.made[0]
+
+    def lost(*a, **k):
+        raise rml.LinkLost("gone")
+
+    link.link.read_available = lost
+    link.service(host, 1)
+    assert first.released == 1 and link.link is None and host.disconnects == 1
+    link.service(host, link.retry_ns + 2)
+    assert len(claims.made) == 2 and link.ownership is claims.made[1]
+
+
+def test_a_lost_claim_ends_the_link_for_good(pty, monkeypatch):
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    host = NullHost()
+    link.service(host, 0)
+
+    def owner_lost(*a, **k):
+        raise rml.OwnerLost("recovery_owner_lost")
+
+    link.link.pump_writes = owner_lost
+    events = link.service(host, 1)
+    assert link.link is None and link.ended == "recovery_owner_lost" and claims.made[0].released == 1
+    assert any(e.kind == "link_ended" for e in events)
+    link.service(host, link.retry_ns * 10)
+    assert len(claims.made) == 1  # never reopened
+
+
+def test_a_release_timing_out_twice_is_terminal(pty, monkeypatch):
+    master, slave = pty
+    claims = Claims(release_timeouts=2)
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    host = NullHost()
+    link.service(host, 0)
+    fd = link.link.fd
+    assert link.close("exit") is False
+    assert link.abandoned and link.ended == "release_timeout"
+    os.fstat(fd)  # the fd kept: a guard already passed may still be writing through it
+    assert link.close("exit") is False  # a second call does nothing more
+    link.service(host, link.retry_ns * 10)
+    assert len(claims.made) == 1
+
+
+def test_closing_twice_after_a_release_is_a_no_op(pty, monkeypatch):
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    link.service(NullHost(), 0)
+    assert link.close("exit") is True and link.close("exit") is True
+    assert claims.made[0].released == 1

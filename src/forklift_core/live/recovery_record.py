@@ -448,6 +448,25 @@ class Ownership:
         finally:
             _release(self._paths, fd)
 
+    def motion_refusal(self, actor: str, *, scope: str | None = None, timeout_s: float = 0.05) -> str | None:
+        """What this claim's guard would answer for ``actor`` now, for an operator's display only (P4b-1 1-4: the
+        bench queue, the teleop preview) -- the write boundary's guard is what refuses. None = may move; else the
+        refusal code, ``recovery_owner_lost`` when the record is no longer this claim's, ``recovery_busy`` when the
+        lock was not had within ``timeout_s``."""
+        if actor not in ACTORS:
+            raise ValueError(f"unknown actor {actor!r}")
+        try:
+            fd = _acquire(self._paths, timeout_s)
+        except LockTimeout:
+            return "recovery_busy"
+        try:
+            current, rec = self._judge_locked()
+            if not current:
+                return "recovery_owner_lost"
+            return motion_refusal(rec, actor, run_id=self._run_id, scope=scope)
+        finally:
+            _release(self._paths, fd)
+
     @contextlib.contextmanager
     def send_guard(self, actor: str, *, run_id: str | None = None, recovery_id: str | None = None,
                    mission_id: str | None = None, scope: str | None = None,
