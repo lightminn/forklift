@@ -153,9 +153,9 @@ export function createInputs({ onRelease }) {
     read() {
       const pr = pad ? padRatios(pad) : null;
       let source, held, speedRatio, curvatureRatio, liftDir;
-      if (pr && pr.held) {
+      if (pr && pr.held && !latched.gamepad) { // a pad waiting for neutral does not hide the keys or the touch stick
         source = "gamepad";
-        held = !latched.gamepad;
+        held = true;
         speedRatio = pr.speed;
         curvatureRatio = -pr.steer;
         liftDir = pr.lift;

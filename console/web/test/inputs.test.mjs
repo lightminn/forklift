@@ -70,8 +70,9 @@ test("gamepad: R2 forward, L2 back, analog R2 - L2; left stick X steers; R1/L1 a
 test("gamepad disconnect releases", () => {
   const released = [];
   const i = createInputs({ onRelease: (r) => released.push(r) });
+  i.setPad(pad());
   i.setPad(pad({ triggers: { r2: 1, l2: 0 } }));
-  assert.equal(i.read().source, "gamepad");
+  assert.equal(i.read().source, "gamepad"); assert.equal(i.read().speedRatio, 1); // driving
   i.setPad(null);
   assert.deepEqual(released, ["gamepad_lost"]);
   assert.equal(i.read().speedRatio, 0);
@@ -173,8 +174,11 @@ test("padSnapshot keeps the gamepad index", () => {
 test("a disconnect event for the pad in use releases even if it reconnects before the next poll", () => {
   const released = [];
   const i = createInputs({ onRelease: (r) => released.push(r) });
+  i.setPad(pad({ id: "pad A", index: 0 }));
   i.setPad(pad({ id: "pad A", index: 0, triggers: { r2: 1, l2: 0 } }));
+  assert.equal(i.read().speedRatio, 1); // driving
   i.padDisconnected(0);
+  assert.equal(i.read().speedRatio, 0);
   assert.deepEqual(released, ["gamepad_lost"]);
   i.setPad(pad({ id: "pad A", index: 0, triggers: { r2: 1, l2: 0 } })); // same index again
   assert.equal(i.read().active, false);
@@ -328,4 +332,14 @@ test("a pad that appears already pressed, or whose trigger was pulled since its 
   i.setPad(pad());
   i.setPad(pad({ triggers: { r2: 0.8, l2: 0 } }));
   assert.equal(i.read().active, true);
+});
+
+test("a pad waiting for neutral does not hide the keyboard or the touch stick", () => {
+  const i = createInputs({ onRelease: () => {} });
+  i.setPad(pad({ axes: [0.09, 0, 0, 0] })); // connected with the stick just past its deadzone
+  i.setKeys({ w: true });
+  assert.equal(i.read().source, "keyboard"); assert.equal(i.read().speedRatio, 1);
+  i.setKeys({ w: false });
+  i.setTouch({ x: 0, y: 0.5 });
+  assert.equal(i.read().source, "touch"); assert.equal(i.read().speedRatio, 0.5);
 });
