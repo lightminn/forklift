@@ -453,6 +453,8 @@ select { border: 1px solid var(--line-2); background: var(--panel-2); border-rad
 .real-panel .rp-pre.pass, .real-panel .rp-pre.note { color: var(--muted); }
 .real-panel .rp-pre.blocked { color: var(--crit); }
 .real-panel .rp-pre.bypassed { color: var(--warn); }
+.real-panel .rp-cand { display: flex; gap: 8px; align-items: center; }
+.real-panel .rp-cand.off { color: var(--muted); }
 .real-panel .rp-checks { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
 .real-panel .rp-checks input { width: auto; }
 /* the panel under both STOP places in the stacking (desktop top bar 25, phone bottom bar 40; 5c-1b r2-r3 P1), and on
