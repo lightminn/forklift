@@ -121,6 +121,8 @@ test("the duty in force is the host's: half the effective cap while latched, the
   assert.equal(op.text, "개루프(DEGRADE) · duty 상한 0.30 → 지금 0 (정지: STOP)");
   const blk = capView(parts(), false, { latched: { "-1": "blocked" }, duty_now: 0, stopped: "blocked" });
   assert.equal(blk.text, "개루프(DEGRADE) · duty 상한 0.30 → 지금 0 (정지: 진행 방향 허가 0)");
+  const rw = capView(parts(), false, { latched: { "1": "blocked" }, duty_now: 0, stopped: "reverse_wait" });
+  assert.equal(rw.text, "개루프(DEGRADE) · duty 상한 0.30 → 지금 0 (정지: 방향 전환 대기)");
   const dis = capView(parts(), false, { latched: {}, duty_now: 0, stopped: "disarmed" });
   assert.equal(dis.text, "개루프(DEGRADE) · duty 상한 0.30 → 지금 0 (정지: 무장 해제)");
 });

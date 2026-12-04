@@ -1071,6 +1071,59 @@ def test_an_obstacle_seen_after_driving_unjudged_cuts_the_nonzero_drives_pending
         r.host.frame_written(g, r.now)
 
 
+def test_a_permit_lowered_below_the_pending_drives_cuts_the_faster_ones():
+    """Codex impl review round 29 P1-1: driving at the cap unjudged, the first valid scan lowers the permit (not to
+    0) -- the DRIVEs made faster than it (one being written, one queued) never reach the board; what goes out after
+    is under the new permit."""
+    floor = Floor("no_scan", 0.0)
+    r = armed(drig(floor=floor))
+    r.run(30, teleop=FWD)
+    f = _in_flight(r, teleop=FWD)
+    assert f.nonzero
+    r.cycle(teleop=FWD, transmit=False)  # one queued behind
+    lim = 0.02
+    floor.reason, floor.limit = "ok", lim
+    r.cycle(teleop=FWD, transmit=False)
+    assert r.host.voided(f), r.recs[-1]
+    top = lim / min(r.bridge.params.radius_m) + 1e-6  # straight: both wheels at v / r
+    while (g := r.host.next_frame(r.now)) is not None:
+        if g.kind == "DRIVE":
+            (m,) = [x.message for x in r.dec.feed(g.data, r.now)]
+            assert max(abs(m.left_wheel_rad_s), abs(m.right_wheel_rad_s)) <= top, m
+        r.host.frame_written(g, r.now)
+
+
+def test_the_record_of_the_cycle_that_blocks_says_blocked():
+    """Codex impl review round 29 P2-2: the cycle's record carries the view after its own output -- the first cycle
+    held at 0 by the permit says blocked, the first one driving again says nothing."""
+    floor = Floor("ok", 1.0)
+    r = armed(drig(floor=floor))
+    r.run(30, teleop=FWD)
+    floor.reason, floor.limit = "blocked", 0.0
+    r.cycle(teleop=FWD)
+    assert r.recs[-1]["permit"]["stopped"] == "blocked", r.recs[-1]["permit"]
+    floor.reason, floor.limit = "ok", 1.0
+    r.cycle(teleop=FWD)
+    assert r.recs[-1]["permit"]["stopped"] is None, r.recs[-1]["permit"]
+
+
+def test_a_reversal_wait_shows_the_output_held():
+    """Codex impl review round 29 P2-3: a reverse asked while the open-loop forward output stands waits
+    (REVERSE_HOLD_S) -- the view says the output is held for it, latched or not."""
+    floor = Floor("no_scan", 0.0)
+    mcu = DegradeMcu()
+    mcu.frozen = {0, 1}  # both MTs unmeasured: the open loop's reversal waits
+    r = armed(drig(floor=floor, mcu=mcu))
+    r.run(30, teleop=FWD)
+    back = {"speed_ratio": -1.0, "curvature_ratio": 0.0}
+    seen = []
+    for _ in range(40):
+        r.cycle(teleop=back)
+        if r.arbiter.drive.reverse_wait:
+            seen.append(r.recs[-1]["permit"]["stopped"])
+    assert seen and all(x == "reverse_wait" for x in seen), seen
+
+
 def test_a_lowered_duty_cap_cuts_the_drives_made_under_the_old_one():
     """Codex impl review round 13 P1-2 (plan 2.4: the cap takes effect with no delay): lowering the cap voids the
     nonzero DRIVE being written and drops the queued ones made under the old cap; what goes out after is under the

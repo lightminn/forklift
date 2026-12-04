@@ -50,7 +50,8 @@ LATCH_CAP_FACTOR = 0.5  # plan 2.8: after a layer zero turns unjudgeable under t
 STOPS_ABOVE_CAP = ("synthetic_scan", "state_delay_over_budget")  # permits above the DEGRADE cap in priority
 # what holds a DEGRADE output at 0 as the notes say it (console/web/js/parts.js STOPPED says the same)
 STOP_NOTES = {"state_delay_over_budget": "상위 정지: 상태 지연 초과", "synthetic_scan": "상위 정지: 모형 스캔",
-              "stop": "정지: STOP", "disarmed": "정지: 무장 해제", "blocked": "정지: 진행 방향 허가 0"}
+              "stop": "정지: STOP", "disarmed": "정지: 무장 해제", "blocked": "정지: 진행 방향 허가 0",
+              "reverse_wait": "정지: 방향 전환 대기"}
 
 
 def unjudgeable(reason: str) -> bool:
@@ -700,12 +701,13 @@ class TeleopBridge:
         self._out_dir = 1  # its direction (forward before any; the console's cap, Codex impl review round 26 P2-1)
         self._out_moving = False  # the last DRIVE queued was nonzero (a zero after it cuts what is pending, round 28)
         self._dir_cut = None  # this cycle's output held at 0 by the asked direction's permit (round 28 P2-2)
+        self._perm_lim = None  # this cycle's arbiter permit limit (round 29 P1-1)
         self._held_zeros: deque = deque(maxlen=8)  # the zero frames held cycles queued (kept by later cuts)
         # the arbiter's (control_gen, arm_gen, armed) the last DRIVE was made under: a DEGRADE cycle that finds them
         # changed cuts what is still on its way (Codex impl review round 12 P1-1)
         self._made_under: tuple | None = None
         # the nonzero DRIVEs made lately with their largest wheel target: a lowered cap cuts the ones over it
-        self._made_nonzero: deque = deque(maxlen=32)
+        self._made_nonzero: deque = deque(maxlen=32)  # (Outgoing, top wheel rate, axle speed)
         self._fd_rx = 0  # the receive number up to which the STATEs were checked for a latch's first duty
 
     # ------------------------------------------------------------------ inputs
@@ -912,7 +914,10 @@ class TeleopBridge:
             return self._permit_last
         # the asked direction's permit cut this cycle's output to 0 -- a latch the other way says nothing of it
         # (Codex impl review round 28 P2-2)
-        return "blocked" if self._dir_cut is not None else None
+        if self._dir_cut is not None:
+            return "blocked"
+        # the open-loop direction change waits REVERSE_HOLD_S at 0 (round 29 P2-3)
+        return "reverse_wait" if getattr(a.drive, "reverse_wait", False) else None
 
     def _cut_pending(self, now_ns: int, why: str) -> None:
         """The DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the adapter is
@@ -935,7 +940,7 @@ class TeleopBridge:
         already under it go on (Codex impl review round 13 P1-2, round 14 P1-1: a needless void spends the link's
         room on the poison). The halved cap of a latch applies to both sides of the comparison alike."""
         lim = self.duty_cap / self.kff * self._cap_factor() + 1e-9
-        over = tuple(o for o, top in self._made_nonzero if top > lim)
+        over = tuple(o for o, top, _v in self._made_nonzero if top > lim)
         if over:
             self.host.drop_frames(("DRIVE",), "duty_cap", keep_arming_zero=True, only=over)
             self.host.void_inflight_drive(int(now_ns), "duty_cap", only=over)
@@ -1172,6 +1177,8 @@ class TeleopBridge:
         self._arm_machine(now_ns, reading, rec)
         self._ping(now_ns, rec)
         applied = self._output(now_ns, out, reading, rec)
+        if self.degrade:
+            rec["permit"] = self.permit_view()  # after this cycle's own output (Codex impl review round 29 P2-2)
         if self._tail is not None and self.escape is None:
             self._tail_step(now_ns, applied, rec)
         if self._events_out:
@@ -1378,6 +1385,7 @@ class TeleopBridge:
     def _output(self, now_ns: int, out, reading: EncoderReading, rec: dict) -> float:
         a = self.arbiter
         self._dir_cut = None
+        self._perm_lim = None  # this cycle's arbiter permit limit (m/s), None without one
         if self.escape is not None and self._escape_lost(now_ns, rec):
             return 0.0
         if self.phase != READY or not self.host.ready:
@@ -1395,6 +1403,8 @@ class TeleopBridge:
                   and (reading.speed.valid or self._unmeasured(reading)))
         requested = a.drive.target(a.teleop, loaded=out.policy.loaded)[0] if a.teleop is not None else 0.0
         perm = getattr(out, "permit", None)
+        if perm is not None and math.isfinite(float(perm[0])):
+            self._perm_lim = max(0.0, float(perm[0]))
         if requested != 0.0 and perm is not None and float(perm[0]) <= 0.0:
             self._dir_cut = perm[1]  # the asked direction's permit holds the output at 0 (round 28 P2-2)
         if self.escape is not None:
@@ -1459,12 +1469,20 @@ class TeleopBridge:
                 # the open-loop output turns to 0 (a permit zero, a stop above the cap, the keys let go): the nonzero
                 # DRIVEs made before never reach the board ahead of it -- queued ones dropped, the one being written
                 # voided, zeros left alone (Codex impl review rounds 27-28 P1-1)
-                made = tuple(o for o, _top in self._made_nonzero)
+                made = tuple(o for o, _top, _v in self._made_nonzero)
                 self.host.drop_frames(("DRIVE",), "zero_output", keep_arming_zero=True, nonzero_only=True)
                 if made:
                     self.host.void_inflight_drive(int(now_ns), "zero_output", only=made)
             drive = self.kin.stopped(q_cmd)
         else:
+            if self.degrade and self._perm_lim is not None:
+                # the permit fell below DRIVEs made before (the first valid scan after an unjudged drive): those
+                # faster than it never reach the board -- queued dropped, the one being written voided (Codex impl
+                # review round 29 P1-1); a slew down under an unchanged permit cuts nothing
+                over = tuple(o for o, _top, v in self._made_nonzero if v > self._perm_lim + 1e-6)
+                if over:
+                    self.host.drop_frames(("DRIVE",), "permit", keep_arming_zero=True, only=over)
+                    self.host.void_inflight_drive(int(now_ns), "permit", only=over)
             kappa = self.kin.held_curvature(q_cmd) or 0.0
             raw = self.kin.command(speed, kappa)
             if self.degrade and not isinstance(raw, DriveRefusal):
@@ -1510,7 +1528,8 @@ class TeleopBridge:
         a = self.arbiter
         self._made_under = (a.control_gen, a.arm_gen, a.armed)
         if speed != 0.0:
-            self._made_nonzero.append((self.host.last_queued, max(abs(float(w)) for w in drive.wheel_rates_rad_s)))
+            self._made_nonzero.append((self.host.last_queued, max(abs(float(w)) for w in drive.wheel_rates_rad_s),
+                                       abs(float(speed))))
         self._out_moving = speed != 0.0
         if speed != 0.0:
             self._out_kappa = self.kin.held_curvature(q_cmd) or 0.0  # the console's cap at the turn driven

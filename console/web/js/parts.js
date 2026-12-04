@@ -6,7 +6,8 @@ const UNCONFIRMED = { still_under_duty: "구동 중 정지", other_moved: "좌�
 // a STOP, no arming or a stop above the cap holds the output at 0 whatever the latch (Codex impl review rounds
 // 26-27 P2-2)
 const STOPPED = { state_delay_over_budget: "상위 정지: 상태 지연 초과", synthetic_scan: "상위 정지: 모형 스캔",
-  stop: "정지: STOP", disarmed: "정지: 무장 해제", blocked: "정지: 진행 방향 허가 0" };
+  stop: "정지: STOP", disarmed: "정지: 무장 해제", blocked: "정지: 진행 방향 허가 0",
+  reverse_wait: "정지: 방향 전환 대기" };
 const OFFABLE = ["steering", "lift", "mt_left", "mt_right"];
 
 // ``sign``: the wheel's duty_sign in force (parts.mt.duty_sign); the evidence names the one it was seen under
