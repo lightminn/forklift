@@ -365,7 +365,8 @@ def test_a_b_submit_overtaken_by_an_a_registration_in_its_batch_is_refused():
     r.tick()
     got = {m.get("of"): m for m in r.console_out if m.get("t") in ("ack", "reject")}
     assert [m for m in r.console_out if m.get("request_id") == rid][0]["t"] == "ack"
-    assert got["mission_submit"]["reason"] == "registration_changed"
+    # judged at receipt (Codex 10b-1 round 1 P1-1): the origin was B and the serial B's -- never an A submit
+    assert got["mission_submit"]["reason"] == "recognition_mission_not_ready"
     assert r.core.targets.revision == reg["targets_revision"]  # the same pose: the revision did not move
 
 
@@ -407,3 +408,146 @@ def test_the_still_span_ends_on_a_move_within_it_with_recognition_on():
     r.loop._span_base["pose"] = (x - 0.02, y, h)
     r.tick()
     assert r.loop._still_serial != serial or r.loop.still_since_ns is None
+
+
+# --- Codex 10b-1 review round 1 ----------------------------------------------------------------------------------------
+def test_a_serial_less_submit_is_classified_at_receipt_not_after_its_batchs_a_registration():
+    """Round 1 P1-1: a submit without a serial while the origin is B, then an A registration at the same pose in the
+    same batch -- the submit is judged by the origin it was sent under."""
+    r = rig()
+    b_registered(r)
+    pose = r.core.targets.pallets[PID].pose
+    sid = r.say("mission_submit", pallet_id=PID, destination_id="D-S10", targets_revision=r.core.targets.revision)
+    rid = r.say("pallet_register", pallet_id=PID, pose=[pose.x_m, pose.y_m, pose.yaw_rad])
+    r.tick()
+    assert [m for m in r.console_out if m.get("request_id") == rid][0]["t"] == "ack"
+    sub = [m for m in r.console_out if m.get("request_id") == sid][0]
+    assert sub["t"] == "reject" and sub["reason"] == "registration_changed", sub
+    assert r.core.commands.status not in ("accepted", "preparing")
+
+
+def test_a_b_confirmation_is_not_used_by_another_pallets_mission():
+    """Round 1 P1-2: P2 registered by A, then P1's B registration confirmed (scope approach); a submit of P2 does not
+    take P1's confirmation."""
+    r = rig()
+    r.core.targets.add_pallet("P2", r.core.targets.pallets[PID].kind, TargetPose(*PALLET))
+    a, _ = ask(r, "pallet_register", pallet_id="P2", pose=list(PALLET))
+    assert a["t"] == "ack", a
+    reg = b_registered(r)
+    still = r.loop.real_status(r.now)["still_serial"]
+    ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
+                register_serial=reg["register_serial"], still_serial=still)
+    assert ok["t"] == "ack" and ok["scope"] == "approach", ok
+    r.say("mission_submit", pallet_id="P2", destination_id="D-S10", targets_revision=r.core.targets.revision)
+    r.tick()
+    cmds = r.core.commands
+    assert r.loop.frozen is None and cmds.end_reason == "operator_start_unconfirmed", (cmds.status, cmds.end_reason)
+    assert r.loop.operator_start.binding is not None  # not used up by the other pallet's mission
+
+
+def test_an_invalid_b_registration_gets_no_confirmation():
+    """Round 1 P2-3: the registration gone invalid (the camera token) -- the server does not confirm it."""
+    r = rig()
+    reg = b_registered(r)
+    r.ring.valid = False
+    assert status(r)["registration"]["valid"] is False
+    still = r.loop.real_status(r.now)["still_serial"]
+    no, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
+                register_serial=reg["register_serial"], still_serial=still)
+    assert no["reason"] == "camera_changed", no
+    assert not r.loop.operator_start.ok(r.lease)
+
+
+def test_a_range_revision_moved_while_computing_drops_the_result():
+    """Round 1 P2-4: the range's revision checked inside the commit."""
+    r = rig()
+
+    def bump():
+        rng, rev, rear = r.ranges.rows[PID]
+        r.ranges.rows[PID] = (rng, rev + 1, rear)
+
+    r.reads.hook = bump
+    _, st = observe(r)
+    assert st["observe"]["status"] == "range_revision_changed" and st["candidates"] == []
+
+
+def test_a_range_revision_moved_inside_the_lock_refuses_the_registration_and_voids_a_registration():
+    """Round 1 P2-4: the revision checked again under the ring's lock, and in the registration's validity."""
+    r = rig()
+    c = candidate(r)
+    commit_ = r.ring.commit_if_valid
+
+    def bump_then(token, now_ns, commit):
+        rng, rev, rear = r.ranges.rows[PID]
+        r.ranges.rows[PID] = (rng, rev + 1, rear)
+        return commit_(token, now_ns, commit)
+
+    r.ring.commit_if_valid = bump_then
+    rev0, serial0 = r.core.targets.revision, r.loop._register_serial
+    assert ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])[0]["reason"] == \
+        "range_revision_changed"
+    assert r.core.targets.revision == rev0 and r.loop._register_serial == serial0
+    r2 = rig()
+    b_registered(r2)
+    rng, rev, rear = r2.ranges.rows[PID]
+    r2.ranges.rows[PID] = (rng, rev + 1, rear)
+    reg = status(r2)["registration"]
+    assert reg["valid"] is False and reg["why"] == "range_revision_changed"
+
+
+def test_a_new_observation_drops_the_pallets_old_candidates():
+    """Round 1 P2-5: observing the pallet again discards what the last observation found."""
+    r = rig()
+    c = candidate(r)
+    r.ring.on = False
+    assert ask(r, "recognize", stage="B", pallet_id=PID)[0]["t"] == "ack"
+    assert status(r)["candidates"] == []
+    assert ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])[0]["reason"] == \
+        "candidate_unknown"
+
+
+def test_a_lease_change_and_a_field_recovery_drop_the_candidates_and_the_open_observation():
+    """Round 1 P2-5: a new console lease is a new operator; the candidate table and an open observation go."""
+    import dataclasses
+
+    r = rig()
+    candidate(r)
+    r.ring.on = False
+    assert ask(r, "recognize", stage="B", pallet_id="P-S10")[0]["t"] == "ack"
+    r.arbiter.lease = dataclasses.replace(r.arbiter.lease, lease_id="another")
+    r.loop.recognition.boundary("another")
+    st = status(r)
+    assert st["candidates"] == [] and st["observe"]["status"] == "lease_changed"
+    assert not r.loop.recognition.busy()
+    r2 = rig()
+    candidate(r2)
+    r2.loop.recognition.discard("field_recovery")
+    assert status(r2)["candidates"] == []
+
+
+def test_the_candidate_row_says_what_the_registration_would():
+    """Round 1 P2-6: the status's registrable is the registration's own check (camera, range revision, centre)."""
+    r = rig()
+    candidate(r)
+    r.ring.valid = False
+    (c,) = status(r)["candidates"]
+    assert not c["registrable"] and c["why"] == "camera_changed"
+    r.ring.valid = True
+    rng, rev, rear = r.ranges.rows[PID]
+    r.ranges.rows[PID] = (rng, rev + 1, rear)
+    (c,) = status(r)["candidates"]
+    assert not c["registrable"] and c["why"] == "range_revision_changed"
+
+
+def test_recognition_off_keeps_the_confirmation_reply_and_binding_shape():
+    """Round 1 P3: no stage/scope in the D5 run's confirmation when recognition is off."""
+    import test_real_loop_u3b2 as u  # noqa: PLC0415
+
+    r = u.rig()
+    pid, rev = u.register(r)
+    reply, _ = ask(r, "operator_start", pallet_id=pid, targets_revision=rev, register_serial=r.serial,
+                   still_serial=u.still(r))
+    assert reply["t"] == "ack" and r.loop.recognition is None, reply
+    assert "stage" not in reply and "scope" not in reply
+    assert "stage" not in r.loop.real_status(r.now)["operator_start_binding"]
+    assert "stage" not in r.loop.operator_start.binding and "scope" not in r.loop.operator_start.binding

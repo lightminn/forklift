@@ -30,6 +30,7 @@ from forklift_core.live.stop_window import StopWindowTracker
 from forklift_core.perception import bundled_decision as bd
 
 SCOPE = {"A": "insert", "B": "approach", "C": "insert"}  # design 4.2: what a confirmation of each stage covers
+_UNSEEN = object()
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,7 @@ class Recognition:
         self._results: dict[str, rw.Result] = {}
         self.origin: dict[str, Origin] = {}
         self.registration: Registration | None = None
+        self._boundary: Any = _UNSEEN  # the console lease the table was made under (Codex 10b-1 round 1 P2-5)
 
     # --- the tick ------------------------------------------------------------------------------------------------
     def tick(self, view: View, still_serial: int | None) -> None:
@@ -191,6 +193,8 @@ class Recognition:
             why = rw.commit_check(res, covers=self.tracker.covers(fz.stop_id, fz.t_first_ns, fz.t_last_ns),
                                   reloc_key=view.reloc_key, mount_record=self.s.mount_now(),
                                   correction=view.correction)
+            if why is None and not self._range_current(fz):
+                why = "range_revision_changed"  # Codex 10b-1 round 1 P2-4: the range moved while it computed
             out["why"] = why
             if why is None:
                 for c in res.candidates:
@@ -211,6 +215,27 @@ class Recognition:
         if self.observe is not None:
             self.observe.update(status=status, reason=reason)
 
+    def _range_current(self, fz) -> bool:
+        rng = self.s.ranges.recognition_range(fz.pallet_id)
+        return rng is not None and int(rng[1]) == int(fz.range_revision)
+
+    def discard(self, reason: str, pallet_id: str | None = None) -> None:
+        """Codex 10b-1 round 1 P2-5: the candidates (of ``pallet_id``, or all) and, for all, an open observation go.
+        Origins and the registration stay: a recognition pose already registered keeps blocking its submit."""
+        for cid, (c, _) in list(self.table._rows.items()):  # noqa: SLF001
+            if pallet_id is None or c.pallet_id == pallet_id:
+                del self.table._rows[cid]  # noqa: SLF001
+                self._results.pop(cid, None)
+        if pallet_id is None and self.busy():
+            self._collector, self._job = None, None  # a result handed over later is not this observation's
+            self._end(reason)
+
+    def boundary(self, lease_id) -> None:
+        """The console lease each tick: a new operator (another lease, or none) does not inherit the candidates."""
+        if self._boundary is not _UNSEEN and lease_id != self._boundary:
+            self.discard("lease_changed")
+        self._boundary = lease_id
+
     # --- the requests --------------------------------------------------------------------------------------------
     def busy(self) -> bool:
         return self._collector is not None or self._job is not None
@@ -228,6 +253,7 @@ class Recognition:
         if stop is None:
             return "not_still", {}
         n = self.s.n_b
+        self.discard("observe_again", msg["pallet_id"])  # Codex 10b-1 round 1 P2-5: the last observation's go
         self._collector = rw.Collector(stage="B", stop_id=stop, t_start_ns=self.tracker.t_start(stop),
                                        requested_ns=int(now_ns), n=n, timeout_ns=self.s.timeout_ns)
         observe_id = next(self._ids)
@@ -253,8 +279,7 @@ class Recognition:
         res = self._results[cand.candidate_id]
         if res.status != "candidate":
             return "candidate_not_registrable", {}  # several faces: the operator clears the scene and observes again
-        rng = self.s.ranges.recognition_range(cand.pallet_id)
-        if rng is None or int(rng[1]) != int(res.frozen.range_revision):
+        if not self._range_current(res.frozen):
             return "range_revision_changed", {}
         if view.correction is None:
             return "relocalized", {}
@@ -268,15 +293,10 @@ class Recognition:
 
     def _register_locked(self, cand, res, view: View, register) -> tuple:
         fz = res.frozen
-        stale = self.currency(cand, res, view)
+        stale = self.candidate_why(cand, res, view)  # the status's own check, under the lock (round 1 P2-4, P2-6)
         if stale is not None:
             return stale, {}
-        face_map = rw.compose(view.correction, cand.face_odom)
-        # plan 3.2 (re-review P2-4): the very pallet centre to be registered, not only the re-vote, inside the range
-        out_of = bd.range_check_c(face_map, fz.range_map, deck_depth_m=fz.deck_depth_m)
-        if out_of is not None:
-            return out_of, {}
-        pose = bd.pallet_centre(face_map, fz.deck_depth_m)
+        pose = bd.pallet_centre(rw.compose(view.correction, cand.face_odom), fz.deck_depth_m)
         refused, fields = register(cand.pallet_id, pose, cand.stage, cand.candidate_id)
         if refused is not None:
             return refused, {}
@@ -284,6 +304,26 @@ class Recognition:
                                          int(fields["targets_revision"]), tuple(view.correction), tuple(pose),
                                          int(fz.range_revision))
         return None, {**fields, "stage": cand.stage, "scope": SCOPE[cand.stage], "candidate_id": cand.candidate_id}
+
+    def candidate_why(self, cand, res, view: View) -> str | None:
+        """Why a stored candidate cannot be registered now (None: it can) -- the registration's checks after the
+        table, shared with real_status so a row shown registrable is one the server registers (round 1 P2-6)."""
+        if res.status != "candidate":
+            return "candidate_not_registrable"
+        if not self._range_current(res.frozen):
+            return "range_revision_changed"
+        if view.correction is None:
+            return "relocalized"
+        if not self.s.ring.token_valid(cand.token, view.now_ns):
+            return "camera_changed"
+        stale = self.currency(cand, res, view)
+        if stale is not None:
+            return stale
+        # plan 3.2 (re-review P2-4): the very pallet centre to be registered, not only the re-vote, inside the range
+        fz = res.frozen
+        out_of = bd.range_check_c(rw.compose(view.correction, cand.face_odom), fz.range_map,
+                                  deck_depth_m=fz.deck_depth_m)
+        return out_of
 
     def currency(self, cand, res, view: View) -> str | None:
         """The stored candidate still current (plan 3.2 step 1; not ``commit_check``: a correction moved within the
@@ -306,6 +346,8 @@ class Recognition:
         if view.correction is None:
             return "relocalized"
         fz = reg.result.frozen
+        if not self._range_current(fz):
+            return "range_revision_changed"  # round 1 P2-4
         why = self.currency(reg.candidate, reg.result, view)
         if why is not None:
             return why
@@ -355,10 +397,8 @@ class Recognition:
             why = None
             if isinstance(got, str):
                 why = got
-            elif res is not None and res.status != "candidate":
-                why = "candidate_not_registrable"
-            elif res is not None and view.correction is not None:
-                why = self.currency(c, res, view)
+            elif res is not None:
+                why = self.candidate_why(c, res, view)
             expires = max(0.0, (self.table._rows[c.candidate_id][1] - view.now_ns) / 1e9)  # noqa: SLF001
             cands.append({"candidate_id": c.candidate_id, "stage": c.stage, "pallet_id": c.pallet_id,
                           "face_map": face_map, "face": 42, "identity": "confirmed_shape", "votes": int(c.votes),

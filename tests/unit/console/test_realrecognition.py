@@ -60,6 +60,9 @@ out.sig = [sig === P.statusSig(JSON.parse(JSON.stringify(st))),
            sig !== P.statusSig({...st, recognition: {...rec, candidates: rec.candidates.slice(0, 1)}}),
            sig !== P.statusSig({...st, recognition: {...rec, registration: {...rec.registration, register_serial: 9}}})];
 out.observeKeys = Object.keys(R.OBSERVE_TEXT);
+out.regWhy = [R.registrationWhy(st), R.registrationWhy({...st, recognition: {...rec, registration: {
+  ...rec.registration, valid: false, why: "camera_changed"}}}), R.registrationWhy({...base, recognition: null})];
+out.candText = R.observeText({...st, recognition: {...rec, observe: {...rec.observe, status: "candidate"}}});
 console.log(JSON.stringify(out));
 """
 
@@ -125,8 +128,17 @@ def test_every_observe_state_has_a_text(out):
     """Plan 3.5: every status the loop can put in real_status.recognition.observe.status."""
     src = (ROOT / "src/forklift_core/live/real_recognition.py").read_text()
     made = set(re.findall(r'_end\("([a-z_]+)"', src)) | {"observing", "computing"}
+    made |= set(re.findall(r'discard\("([a-z_]+)"', src))  # an open observation dropped (round 1 P2-5)
+    made |= set(re.findall(r'discard\("([a-z_]+)"', (ROOT / "src/forklift_core/live/real_loop.py").read_text()))
+    made.discard("observe_again")  # the pallet's own candidates only: never an observation's end
     from forklift_core.live import recognition_worker as rw  # noqa: F401 -- the worker's result statuses
     results = {"candidate", "several", "none", "b_unresolved", "b_distance_out", "c_result", "c_unresolved",
                "c_ambiguous", "stop_changed", "relocalized", "mount_changed", "correction_moved", "range_changed",
-               "outside_recognition_range", "face_direction"}
+               "outside_recognition_range", "face_direction", "range_revision_changed"}
     assert made | results <= set(out["observeKeys"])
+
+
+def test_an_invalid_registration_blocks_the_confirmation_and_the_submit(out):
+    """Codex 10b-1 round 1 P2-3: the vehicle's valid flag is read; P2-6: a result line never promises registration."""
+    assert out["regWhy"] == [None, "camera_changed", None]
+    assert "등록할 수" not in out["candText"]

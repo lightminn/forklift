@@ -70,7 +70,14 @@ FLOWS = {
      "self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)"): (
         "direct", None, [(REC, frozenset({"register"}))]),
     (REC, "out['why']"): ("direct", None, [(REC, frozenset({"_register_locked"}))]),
-    (REC, "stale"): ("call", "currency", [(REC, frozenset({"currency"}))]),
+    (REC, "stale"): [("call", "currency", [(REC, frozenset({"currency"}))]),
+                     ("call", "candidate_why", [(REC, frozenset({"candidate_why"}))])],
+    (REC, "why"): ("call", "currency", [(REC, frozenset({"currency"}))]),
+    # Codex 10b-1 round 1: the submit judged at receipt, and an invalid recognition registration's confirmation
+    (ARBITER, "admit"): ("call", "submit_admit", [("src/forklift_core/live/real_loop.py",
+                                                   frozenset({"_submit_admit"}))]),
+    ("src/forklift_core/live/real_loop.py", "invalid"): (
+        "call", "registration_why", [(REC, frozenset({"registration_why"}))]),
     (REC, "out_of"): ("call", "range_check_c", [(BD, frozenset({"range_check_c"}))]),
     (BD, "_face_check(pallet_centre(face, deck_depth_m), rng)"): ("direct", None, [(BD, frozenset({"_face_check"}))]),
     (REC, "refused"): ("call", "register", [("src/forklift_core/live/real_loop.py",

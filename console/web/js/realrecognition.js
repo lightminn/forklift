@@ -6,12 +6,12 @@
 export const OBSERVE_TEXT = {
   observing: "프레임을 모으는 중",
   computing: "판정하는 중",
-  candidate: "후보 하나 · 등록할 수 있습니다",
+  candidate: "후보 하나를 찾았습니다",  // registrable or not: the candidate table says (Codex 10b-1 round 1 P2-6)
   several: "후보가 여럿입니다 · 장면을 정리하고 다시 관측하세요",
   none: "팔레트를 찾지 못했습니다",
   b_unresolved: "범위 안에 판정할 수 없는 물체가 있습니다",
   b_distance_out: "관측 거리가 승인 구간 밖입니다",
-  c_result: "후보 하나 · 등록할 수 있습니다",
+  c_result: "후보 하나를 찾았습니다",
   c_unresolved: "팔레트를 찾지 못했습니다",
   c_ambiguous: "후보가 모호합니다 · 다시 관측하세요",
   stop_ended: "관측 중 차가 움직였습니다",
@@ -25,6 +25,9 @@ export const OBSERVE_TEXT = {
   worker_failed: "판정 중 오류가 났습니다",
   outside_recognition_range: "팔레트 중심이 인식 범위 밖입니다",
   face_direction: "팔레트 앞면이 접근 방향과 맞지 않습니다",
+  range_revision_changed: "관측 중 인식 범위가 바뀌었습니다",
+  lease_changed: "조종 권한이 바뀌어 관측과 후보를 버렸습니다",
+  field_recovery: "현장 복구로 관측과 후보를 버렸습니다",
 };
 
 export const OBSERVE_ONLY_NOTICE = "관측만 — 인식 승인 전이라 등록·구동은 막혀 있음";
@@ -100,6 +103,12 @@ export function recognitionCurrent(registered, status) {
   return Boolean(r && registered && registered.session_epoch === status.session_epoch && r.pallet_id === registered.pallet
     && r.targets_revision === registered.revision && r.register_serial === registered.serial
     && r.candidate_id === registered.candidate_id);
+}
+
+// Why the vehicle's recognition registration is no longer valid (Codex 10b-1 round 1 P2-3), or null.
+export function registrationWhy(status) {
+  const r = recognitionOf(status)?.registration;
+  return r && r.valid === false ? (r.why ?? "invalid") : null;
 }
 
 // The third line of the six by the registration's stage (plan 5.3; scope cannot tell C from A).

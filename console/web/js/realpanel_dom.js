@@ -6,7 +6,8 @@ import { answerKey, answerStillOpen, bypassButtons, checksKey, confirmRegion, co
   panelShown, poseOf, preconditionRows, regionText, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, statusIsMine,
   statusSig, submitClosedWhy, submitRevision, toggleShown } from "./realpanel.js";
 import { candidateRegisterFields, candidateRows, isRecognitionRegistered, observeOnlyNotice, observeText,
-  recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, submitFields } from "./realrecognition.js";
+  recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWhy, submitFields }
+  from "./realrecognition.js";
 
 const $ = (id) => document.getElementById(id);
 const TOGGLE_WAIT_MS = 2000; // a toggle not seen in real_status by then: told it did not apply
@@ -148,6 +149,9 @@ export function bindRealPanel(m, rejectText, clientId) {
       if (recog && (reg.pose === null || !recognitionCurrent(reg, st))) {
         return say(reg.pose === null ? "등록 자세를 받는 중입니다" : "인식 등록이 바뀌었습니다 · 다시 등록하세요");
       }
+      if (recog && registrationWhy(st) !== null) {
+        return say(`인식 등록이 무효입니다 · ${rejectText(registrationWhy(st))}`); // (Codex 10b-1 round 1 P2-3)
+      }
       if (!confirmRegion(reg, st, m.session.targets)) return say("확인할 영역이 아직 오지 않았습니다 · 잠시 뒤 다시 보세요");
       const box = $("rp-checks");
       const boxes = [...box.querySelectorAll("input[type=checkbox]")];
@@ -180,6 +184,8 @@ export function bindRealPanel(m, rejectText, clientId) {
       // plan 5.2: the vehicle's current recognition registration, its pose received
       if (reg.pose === null) return say("등록 자세를 받는 중입니다");
       if (!recognitionCurrent(reg, m.session.realStatus)) return say("인식 등록이 바뀌었습니다 · 다시 등록하세요");
+      const invalid = registrationWhy(m.session.realStatus);
+      if (invalid !== null) return say(`인식 등록이 무효입니다 · ${rejectText(invalid)}`);
     } else if ($("rp-pallet").value !== reg.pallet || !pose || pose.some((v, i) => Math.abs(v - reg.pose[i]) > 1e-9)) {
       return say("등록한 뒤 팔레트나 자세를 바꿨습니다 · 다시 등록하세요");
     }

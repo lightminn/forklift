@@ -188,6 +188,8 @@ class Arbiter:
         self.bench_request = None
         # the real survey (plan 2026-12-03 2.1): (kind, msg, now) -> (refusal reason or None, reply fields)
         self.survey_request = None
+        # 10b-1 (Codex round 1 P1-1): (msg) -> refusal reason or None, a submit judged at receipt (recognition on)
+        self.submit_admit = None
         self.on_rearmed = None
         # docs/design/2026-11-19-real-loop.md 2.1 (the real executor; None: unused): stop_evidence(now) -> (fresh,
         # standing) read inside observe() when config.external_stop; on_disarm(now) told of every DISARM taken
@@ -1160,6 +1162,10 @@ class Arbiter:
         refused = self._needs_stand("mission_submit", request_id)
         if refused is not None:
             return refused
+        if self.submit_admit is not None:
+            admit = self.submit_admit(msg)
+            if admit is not None:
+                return self._reply("mission_submit", request_id, admit)
         return self._mission_request(client_id, request_id, "mission_submit", Submit(
             msg.get("pallet_id"), msg.get("destination_id"), msg.get("targets_revision"), request_id=request_id,
             register_serial=msg.get("register_serial")))  # 10b plan 3.4: the registration the console showed
