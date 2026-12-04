@@ -709,9 +709,10 @@ def test_a_zero_drive_is_neither_voided_nor_dropped_by_a_nonzero_cut():
     assert left == [False]
 
 
-def test_a_cut_that_keeps_only_given_seqs():
-    """Codex impl review round 9 P1-3: a held cycle keeps only the zeros held cycles made (their seqs) -- a DRIVE
-    with zero wheels that moves the steering is cut, queued or in flight."""
+def test_a_cut_that_keeps_only_given_frames():
+    """Codex impl review rounds 9-10 P1-3/P1-1: a held cycle keeps only the zeros held cycles made (the frames
+    themselves, not their seqs) -- a DRIVE with zero wheels that moves the steering is cut, queued or in flight, and so
+    is a nonzero DRIVE whose seq came round to a kept zero's."""
     r = Rig()
     r.ready()
     steer = RearDrive(0.0, 0.0, 0.0, 0.0, 0.2, False)
@@ -719,11 +720,17 @@ def test_a_cut_that_keeps_only_given_seqs():
     assert r.host.drive(steer, 0.0, True, r.now + 100 * MS, r.now) is None
     f = r.host.next_frame(r.now)
     assert not f.nonzero
-    assert r.host.void_inflight_drive(r.now, "motion_held", keep_seqs=()) is True
+    assert r.host.void_inflight_drive(r.now, "motion_held", keep=()) is True
     r.host.frame_abandoned(f, 5, r.now)
     assert r.host.drive(steer, 0.0, True, r.now + 100 * MS, r.now) is None
     assert r.host.drive(zero, 0.0, True, r.now + 100 * MS, r.now) is None
-    kept = r.host.last_queued_seq
-    r.host.drop_frames(("DRIVE",), "motion_held", keep_arming_zero=True, keep_seqs=(kept,))
+    kept = r.host.last_queued
+    r.host.drop_frames(("DRIVE",), "motion_held", keep_arming_zero=True, keep=(kept,))
     g = r.host.next_frame(r.now)
-    assert g.seq == kept and r.host.void_inflight_drive(r.now, "motion_held", keep_seqs=(kept,)) is False
+    assert g is kept and r.host.void_inflight_drive(r.now, "motion_held", keep=(kept,)) is False
+    r.host.frame_written(g, r.now)
+    r.host._seq = kept.seq  # noqa: SLF001 -- the seq has come round
+    assert r.host.drive(drive_cmd(), 0.0, True, r.now + 100 * MS, r.now) is None
+    assert r.host.last_queued.seq == kept.seq and r.host.last_queued is not kept
+    r.host.drop_frames(("DRIVE",), "motion_held", keep_arming_zero=True, keep=(kept,))
+    assert r.host.next_frame(r.now) is None

@@ -520,31 +520,46 @@ class Arbiter:
         reply.update(fields)
         return reply
 
-    def request_problem(self, client_id: str, msg: dict) -> str | None:
+    def request_problem(self, client_id: str, msg: dict, conn_id: str | None = None) -> str | None:
         """The checks a request meets before it runs -- answered before or stale (the ledger), a lease release's lease,
         the generation checks ``_run`` gives it (epoch, lease, control generation; a closing session) -- without
         running it: the S6 link asks it before a held request holds the motion (teleop degraded parts, Codex
         impl review round 8 P1-3). None: they pass."""
+        # handle()'s own door first: the shape, the client's current connection (an old socket's request is
+        # ignored), a request id, an observe-only client (round 10 P1-2)
+        if problem(msg) is not None:
+            return "invalid"
         kind = msg.get("t")
+        if client_id not in self.clients:
+            return "not_connected"
+        if conn_id is not None and self.conns.get(client_id) != conn_id:
+            return "old_connection"
+        request_id = msg.get("request_id")
+        if not isinstance(request_id, str) or not request_id:
+            return "invalid"
+        if not self.clients[client_id]:
+            return "unsupported"
         # answered before (a resend gets its stored answer, never runs again) or stale (round 9 P1-2)
         if self.config.request_tokens or "request_token" in msg:
             token, seq = msg.get("request_token"), msg.get("request_seq")
-            if not (isinstance(token, int) and isinstance(seq, int)):
+            if not (isinstance(token, int) and isinstance(seq, int)) or isinstance(token, bool) \
+                    or isinstance(seq, bool):
                 return "invalid"
-            verdict, _ = self.ledger.admit(token, client_id, self.conns.get(client_id), seq)
+            conn = conn_id if conn_id is not None else self.conns.get(client_id)
+            verdict, _ = self.ledger.admit(token, client_id, conn, seq)
             if verdict != "run":
                 return verdict
-        elif self.requests.get(client_id, msg.get("request_id")) is not None:
+        elif self.requests.get(client_id, request_id) is not None:
             return "stored"
         if kind == "lease_release" and (self.lease is None or self.lease.client_id != client_id
                                         or msg.get("lease_id") != self.lease.lease_id):
             return "no_lease"  # its handler's own check (round 9 P1-1)
-        problem = self._generation_problem(
+        found = self._generation_problem(
             client_id, msg, lease=kind in self._leased(),
             control=not (kind == "disarm" and self.config.disarm_ignores_control_gen))
-        if problem is None and kind in self._leased() and self.session_request is not None:
+        if found is None and kind in self._leased() and self.session_request is not None:
             return "session_ending"
-        return problem
+        return found
 
     def _generation_problem(self, client_id: str, msg: dict, *, lease: bool, control: bool = True) -> str | None:
         if msg.get("session_epoch") != self.session_epoch:

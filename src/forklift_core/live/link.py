@@ -244,18 +244,18 @@ class Link:
                 return (early, rest), kept
 
             conns, stops, (early, ordered), latest = self.ch.take_cycle(split)
-            # a request that takes motion away waits with them: the motion is held for this cycle meanwhile (the
-            # core's output is a hard zero), so the wait costs no motion (Codex impl review rounds 5-6 P1-1)
-            # -- only the lease holder's own (its lease id): another connection's would be refused, and never stops
-            # the driver (round 7 P1-2)
-            # -- and only one the arbiter would take (its generation checks pass, round 8 P1-3)
-            lease = self.a.lease
-            self.motion_held = lease is not None and any(
-                takes_away(x[3]) and x[2] == lease.client_id and self.a.request_problem(x[2], x[3]) is None
-                for x in self._kept)
             for kind, conn_id, client_id, extra in conns:
                 self._conn_event(kind, conn_id, client_id, extra, now, "cycle")
             conns = []
+            # a request that takes motion away waits with the kept ones: the motion is held for this cycle meanwhile
+            # (the core's output is a hard zero), so the wait costs no motion (Codex impl review rounds 5-6 P1-1) --
+            # only the lease holder's own, and only one the arbiter would take (Arbiter.request_problem: its door,
+            # ledger and generation checks; rounds 7-10); decided after the connection events, so the arbiter
+            # knows the client
+            lease = self.a.lease
+            self.motion_held = lease is not None and any(
+                takes_away(x[3]) and x[2] == lease.client_id and self.a.request_problem(x[2], x[3], x[1]) is None
+                for x in self._kept)
             for _, conn_id, client_id, msg in early:
                 self._handle(conn_id, client_id, msg, now, "cycle")
             self.a.observe(now, feedback())

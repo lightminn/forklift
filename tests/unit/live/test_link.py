@@ -369,6 +369,26 @@ def test_a_stale_release_or_an_answered_disarm_holds_no_motion():
         assert link.motion_held is False, msg
 
 
+def test_a_request_from_an_old_socket_or_without_a_request_id_holds_no_motion():
+    """Codex impl review round 10 P1-2: the lease holder's disarm sent on an old socket of the same client (ignored
+    when handled) or without a request_id (refused invalid) holds nothing."""
+    from forklift_core.safety.arbiter import Lease
+
+    ch, link, order, feedback = order_rig()
+    link.a.lease = Lease("op", "L1", 0.0)
+    first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
+    gen = link.a.control_gen
+    ok = {"t": "disarm", "session_epoch": EPOCH, "lease_id": "L1", "control_gen": gen}
+    ch.connect("A2", "op")  # the client's new connection: A is now an old socket
+    link.begin(0.005, feedback, first=first)
+    for k, (conn, msg) in enumerate((("A", {**ok, "request_id": "d1"}), ("A2", dict(ok)))):
+        link.handle_first(0.01 * (k + 1), first)
+        ch.message(conn, "op", {"t": "parts_set", "request_id": f"p{k}", "session_epoch": EPOCH})
+        ch.message(conn, "op", msg)
+        link.begin(0.01 * (k + 1), feedback, first=first)
+        assert link.motion_held is False, (conn, msg)
+
+
 def test_a_held_back_parts_request_alone_holds_no_motion():
     ch, link, order, feedback = order_rig()
     first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
