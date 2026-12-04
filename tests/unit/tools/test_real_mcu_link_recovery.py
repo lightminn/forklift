@@ -531,3 +531,84 @@ def test_an_abandoned_inner_link_keeps_its_fd_on_a_direct_close(pty, monkeypatch
     assert link.close("exit") is False
     inner.close()
     os.fstat(inner.fd)  # still open: a guard already passed may hold it
+
+
+# --- Codex P4b-1 round 4 ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["tty", "bench"])
+def test_a_close_from_another_thread_waits_for_the_write_in_progress(kind):
+    """P2-1: the fd is closed only between pumps -- a write in progress finishes on its own fd, never on a number
+    another file took after the close."""
+    import threading
+
+    rd, wr = os.pipe()  # the bytes stay readable after the writer's close
+    os.set_blocking(rd, False)
+    inside, go = threading.Event(), threading.Event()
+
+    class SlowHost(Host):
+        def next_frame(self, now_ns):
+            f = super().next_frame(now_ns)
+            if f is not None:
+                inside.set()
+                go.wait(2)
+            return f
+
+    host = SlowHost([frame("DISARM", 2)])
+    if kind == "tty":
+        lk = rml.TtyLink(wr)
+    else:
+        lk = rml.BenchTtyLink(wr, gate=allow)
+    pump = threading.Thread(target=lk.pump_writes, args=(host, 0))
+    pump.start()
+    assert inside.wait(2)
+    closed = threading.Event()
+    closer = threading.Thread(target=lambda: (lk.close(), closed.set()))
+    closer.start()
+    assert not closed.wait(0.1)  # the close waits for the pump
+    go.set()
+    pump.join(2)
+    closer.join(2)
+    try:
+        assert closed.is_set() and _drain(rd) == rml.POISON + frame("DISARM", 2).data
+    finally:
+        os.close(rd)
+
+
+def test_a_disarm_never_reaches_the_mapping_or_the_guard(pty):
+    """P2-2: a tool's mapping that names an actor for everything still leaves a DISARM outside the guard."""
+    master, slave = pty
+    own = FakeOwnership("recovery_open")
+    host = Host([frame("DISARM", 2)])
+    tty_link(master, own, lambda f: ("bench", {})).pump_writes(host, 0)
+    assert host.log == [("written", "DISARM")] and own.calls == []
+    w = Writes()
+    host = Host([frame("DISARM", 3)])
+    bench(own, lambda f: ("bench", {}), w).pump_writes(host, 0)
+    assert host.log == [("written", "DISARM")] and own.calls == []
+
+
+def test_a_claim_the_state_lock_refuses_is_a_claim_failure(pty, monkeypatch):
+    """P3: an OS error while claiming (the state lock unopenable) says claim_failed, not a plain open failure."""
+    master, slave = pty
+    claims = Claims(fail=PermissionError(13, "state.lock"))
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    events = link.service(NullHost(), 0)
+    assert link.link is None and any(e.kind == "claim_failed" and "PermissionError" in e.detail["why"]
+                                     for e in events)
+
+
+def test_every_cleanup_step_runs_and_the_first_error_goes_on():
+    """P2-3: a step that raises does not skip the ones after it."""
+    ran = []
+
+    def boom(tag):
+        def step():
+            ran.append(tag)
+            raise RuntimeError(tag)
+        return step
+
+    with pytest.raises(RuntimeError, match="a"):
+        rml.run_all(boom("a"), lambda: ran.append("b"), boom("c"), lambda: ran.append("d"))
+    assert ran == ["a", "b", "c", "d"]
+    rml.run_all(lambda: ran.append("e"))
+    assert ran[-1] == "e"

@@ -2571,16 +2571,23 @@ def _main(argv, box: dict) -> int:
         finally:
             shutdown(console)
     finally:
-        if server is not None:
-            server.stop()
-        if isinstance(dev, ModelDevice):
-            dev.close()
-        elif dev is not None:
-            if dev.link is not None and not dev.close("exit"):  # the one release path (P4b-1 1-5)
-                print(json.dumps({"t": "release_timeout", "device": args.device}), file=sys.stderr, flush=True)
-            if getattr(dev, "ended", None) is not None:
-                print(json.dumps({"t": "link_ended", "why": dev.ended}), file=sys.stderr, flush=True)
-                box["release_failed"] = True  # main() exits 1
+        def stop_server():
+            if server is not None:
+                server.stop()
+
+        def release():
+            if isinstance(dev, ModelDevice):
+                dev.close()
+            elif dev is not None:
+                if dev.link is not None and not dev.close("exit"):  # the one release path (P4b-1 1-5)
+                    print(json.dumps({"t": "release_timeout", "device": args.device}), file=sys.stderr, flush=True)
+                if getattr(dev, "ended", None) is not None:
+                    print(json.dumps({"t": "link_ended", "why": dev.ended}), file=sys.stderr, flush=True)
+                    box["release_failed"] = True  # main() exits 1
+
+        from real_mcu_link import run_all
+
+        run_all(stop_server, release)  # the release runs even when the server's stop failed (round 4 P2-3)
     return 0
 
 

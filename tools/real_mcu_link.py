@@ -21,6 +21,7 @@ import select
 import stat
 import sys
 import termios
+import threading
 import time
 from pathlib import Path
 
@@ -42,7 +43,25 @@ class OwnerLost(LinkLost):
     """The durable recovery record is no longer this link's claim (P4b-1 1-4): the link ends for good."""
 
 
-_CLAIM_ERRORS = (_rec.NotOwner, _rec.LockTimeout, _rec.RecordWriteError)
+class ClaimFailed(Exception):
+    """An OS error while claiming (the state lock unopenable, say): told apart from a device that did not open."""
+
+
+_CLAIM_ERRORS = (_rec.NotOwner, _rec.LockTimeout, _rec.RecordWriteError, ClaimFailed)
+
+
+def run_all(*steps) -> None:
+    """A tool's cleanup (P4b-1 1-5, Codex round 4 P2-3): every step runs whatever the earlier ones raised; the first
+    error goes on after the last step."""
+    first = None
+    for step in steps:
+        try:
+            step()
+        except BaseException as exc:  # noqa: BLE001 -- kept and raised after the remaining steps
+            if first is None:
+                first = exc
+    if first is not None:
+        raise first
 
 
 GUARDED_KINDS = ("ARM", "BENCH_ARM", "DRIVE", "COMMISSION", "BENCH_HOLD")  # what arms or moves an axis
@@ -195,16 +214,23 @@ class TtyLink:
 
     def __init__(self, fd: int) -> None:
         self.fd = fd
+        # the fd's I/O and its close, one at a time (Codex round 4 P2-1): a close from another thread waits for the
+        # pump in progress, so no byte goes to a number another file took after the close
+        self._io = threading.RLock()
         self._cur: Outgoing | None = None
         self._off = 0
         self._cur_t = 0  # the current frame's write time (taken before its first byte)
         self._poison_at: int | None = 0  # the poison's next byte on this opening (None: out)
 
     def read_available(self) -> bytes:
+        with self._io:
+            if self.discarded:
+                return b""  # its fd number may belong to the next opening (Codex P4b-1 round 2 P2-3)
+            return self._read_available()
+
+    def _read_available(self) -> bytes:
         """Whatever is waiting. An empty read is "nothing yet" on a raw tty (VMIN=0), not end of file;
         a hangup shows as POLLHUP/POLLERR or as EIO/ENODEV on read (Codex P0-7 round 2 P1)."""
-        if self.discarded:
-            return b""  # its fd number may belong to the next opening (Codex P4b-1 round 2 P2-3)
         poller = select.poll()
         poller.register(self.fd, select.POLLIN | select.POLLHUP | select.POLLERR)
         hung = 0
@@ -230,10 +256,14 @@ class TtyLink:
         return b"".join(chunks)
 
     def pump_writes(self, host: McuLinkHost, now_ns: int, clock=None) -> None:
+        with self._io:
+            if self.discarded:
+                return  # not one byte -- frame, continuation or poison (Codex P4b-1 round 2 P2-3)
+            self._pump(host, now_ns, clock)
+
+    def _pump(self, host: McuLinkHost, now_ns: int, clock=None) -> None:
         """``clock``: the D5 write time (design 3.3b) -- each frame's time is taken just before its first byte is
         written (earlier than the send: a round trip from it is never under-estimated); None: ``now_ns``."""
-        if self.discarded:
-            return  # not one byte -- frame, continuation or poison (Codex P4b-1 round 2 P2-3)
         while True:
             if self._cur is None:
                 self._cur, self._off = host.next_frame(now_ns), 0
@@ -293,12 +323,12 @@ class TtyLink:
     def _guard_of(self, out: Outgoing):
         """(actor, kwargs) when ``out`` goes under the recovery record's guard, else None (no claim, or not a frame
         the tool's ``guard_args`` covers -- a DISARM never is)."""
-        if self.ownership is None:
+        if self.ownership is None or getattr(out, "kind", None) not in GUARDED_KINDS:
+            # DISARM, STOP and every frame that neither arms nor moves stay outside the guard, whatever a tool's
+            # mapping says (Codex round 4 P2-2)
             return None
         args = None if self.guard_args is None else self.guard_args(out)
-        if args is None and getattr(out, "kind", None) in GUARDED_KINDS:
-            return _UNMAPPED  # Codex round 3 P1: with a claim every frame that arms or moves goes under the guard
-        return args
+        return _UNMAPPED if args is None else args  # round 3 P1: never written unguarded
 
     def _under_guard(self, out: Outgoing, write) -> str:
         """``"ok"`` once ``write`` ran -- inside the claim's guard for a covered frame (the record's lock held over
@@ -351,13 +381,14 @@ class TtyLink:
     def close(self) -> None:
         """Close the fd once. A link already discarded -- closed, or abandoned with its fd kept for a guard that may
         still hold it -- closes nothing (its number may be another file's now; Codex round 3 P2-5)."""
-        if self.discarded:
-            return
-        self.discarded = True
-        try:
-            os.close(self.fd)
-        except OSError:
-            pass
+        with self._io:
+            if self.discarded:
+                return
+            self.discarded = True
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
 
 
 class ObserveTtyLink(TtyLink):
@@ -464,9 +495,7 @@ class BenchTtyLink(TtyLink):
         self._poison_at, self._poison_due, self._poison_since = 0, True, int(self.clock())
         self.abandoned += 1
 
-    def pump_writes(self, host: McuLinkHost, now_ns: int, clock=None) -> None:  # noqa: ARG002 -- own clock
-        if self.discarded:
-            return
+    def _pump(self, host: McuLinkHost, now_ns: int, clock=None) -> None:  # noqa: ARG002 -- own clock
         while True:
             if self._poison_due:
                 if not self._poison(self._poison_since + int(self.POISON_DEADLINE_S * 1e9)):
@@ -614,7 +643,11 @@ class ReconnectingLink:
                 held["fd"] = fd_
                 lock_fd(fd_, self.path)
                 if self.claim is not None:  # P4b-1 1-1: right after the lock, before anything is set on the port
-                    held["own"] = _rec.claim_ownership(self.claim, _rec.mcu_lock_of(fd_, self.path), self.recovery_paths)
+                    try:
+                        held["own"] = _rec.claim_ownership(self.claim, _rec.mcu_lock_of(fd_, self.path),
+                                                           self.recovery_paths)
+                    except OSError as exc:  # the state lock or record unreachable: a claim failure (round 4 P3)
+                        raise ClaimFailed(f"{type(exc).__name__}: {exc}") from exc
 
             try:
                 if self.exclusive and self.claim is not None:

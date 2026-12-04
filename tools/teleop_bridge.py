@@ -55,7 +55,7 @@ from forklift_core.safety.real_watch import SafetyWatch, load_watch_config  # no
 from forklift_core.safety.arbiter import Arbiter, ArbiterConfig  # noqa: E402
 from forklift_core.safety.state import state_message  # noqa: E402
 from forklift_core.safety.teleop_drive import TeleopLimits  # noqa: E402
-from real_mcu_link import _BAUDS, ReconnectingLink, open_raw  # noqa: E402
+from real_mcu_link import run_all, _BAUDS, ReconnectingLink, open_raw  # noqa: E402
 
 CYCLE_S = 0.02
 
@@ -784,41 +784,58 @@ def main(argv=None) -> int:
                 record.put_row({"t": "refused", "why": "device_busy", "holder": busy.holder})
             code = 2
     finally:
-        if scan_sock is not None:
-            scan_sock.close()
-        released = True
-        if bridge is not None and getattr(bridge, "looped", False):
-            released = bridge.close(time.monotonic_ns())
-            out["overruns"] = bridge.overruns
-        elif bridge is not None:
-            # no control cycle ran (the console failed to start, or --duration-s 0): nothing of ours to stop, so no
-            # DISARM -- it would cut short a stop the previous run left -- and the fd is closed, releasing the lock
-            # (Codex executor-lock impl rounds 3-4)
-            if bridge._gc_cb in gc.callbacks:
-                gc.callbacks.remove(bridge._gc_cb)
-            if getattr(bridge.dev, "link", None) is not None and hasattr(bridge.dev, "close"):
-                released = bridge.dev.close("exit")  # the one release path (P4b-1 1-5)
-        if bridge is not None and getattr(bridge.dev, "abandoned", False):
-            released = False  # a release that timed out, the first opening's included (round 3 P3)
-        if bridge is not None and getattr(bridge.dev, "ended", None) is not None:
-            out["link_ended"] = bridge.dev.ended
-            code = code or 1
-        if not released:
-            out["release_timeout"] = True  # the recovery claim could not be released: the fd was kept (1-5)
+        st = {"released": True}
+
+        def close_scan():
+            if scan_sock is not None:
+                scan_sock.close()
+
+        def release():
+            if bridge is not None and getattr(bridge, "looped", False):
+                out["overruns"] = bridge.overruns
+                st["released"] = bridge.close(time.monotonic_ns())
+            elif bridge is not None:
+                # no control cycle ran (the console failed to start, or --duration-s 0): nothing of ours to stop, so
+                # no DISARM -- it would cut short a stop the previous run left -- and the fd is closed, releasing the
+                # lock (Codex executor-lock impl rounds 3-4)
+                if bridge._gc_cb in gc.callbacks:
+                    gc.callbacks.remove(bridge._gc_cb)
+                if getattr(bridge.dev, "link", None) is not None and hasattr(bridge.dev, "close"):
+                    st["released"] = bridge.dev.close("exit")  # the one release path (P4b-1 1-5)
+
+        def link_rows():
+            if bridge is not None and getattr(bridge.dev, "abandoned", False):
+                st["released"] = False  # a release that timed out, the first opening's included (round 3 P3)
+            if bridge is not None and getattr(bridge.dev, "ended", None) is not None:
+                out["link_ended"] = bridge.dev.ended
+            if not st["released"]:
+                out["release_timeout"] = True  # the recovery claim could not be released: the fd was kept (1-5)
+                if record is not None:
+                    record.put_row({"t": "release_timeout", "host_ns": time.monotonic_ns()})
+            if record is not None and out.get("link_ended") is not None:
+                record.put_row({"t": "link_ended", "why": out["link_ended"], "host_ns": time.monotonic_ns()})
+
+        def stop_server():
+            if started:
+                server.stop()
+
+        def close_survey():
+            if survey is not None:
+                out["survey"] = survey.close(time.monotonic_ns())  # an unfinished survey ends without its end row
+
+        def close_record():
             if record is not None:
-                record.put_row({"t": "release_timeout", "host_ns": time.monotonic_ns()})
-            code = code or 1
-        if record is not None and out.get("link_ended") is not None:
-            record.put_row({"t": "link_ended", "why": out["link_ended"], "host_ns": time.monotonic_ns()})
-        if started:
-            server.stop()
-        if survey is not None:
-            out["survey"] = survey.close(time.monotonic_ns())  # an unfinished survey ends without its end row
-        if record is not None:
-            out["record"] = record.close({"overruns": out.get("overruns"),
-                                          "markers": 0 if bridge is None else bridge._markers,
-                                          "end_mono_ns": time.monotonic_ns()})
-        print(json.dumps(out), flush=True)
+                out["record"] = record.close({"overruns": out.get("overruns"),
+                                              "markers": 0 if bridge is None else bridge._markers,
+                                              "end_mono_ns": time.monotonic_ns()})
+
+        try:
+            # every step runs whatever an earlier one raised (Codex P4b-1 round 4 P2-3)
+            run_all(close_scan, release, link_rows, stop_server, close_survey, close_record,
+                    lambda: print(json.dumps(out), flush=True))
+        finally:
+            if out.get("link_ended") is not None or out.get("release_timeout"):
+                code = code or 1
     return code
 
 
