@@ -44,4 +44,7 @@ imu:
   level_ref: [0.0, 0.0, 1.0] # gravity in the IMU frame on the level floor: placeholder until the D435i mount is
                              # measured (S7) -- the camera is pitched, so the real value is not straight down
   level_tol_deg: 5.0         # the stand's baseline within this of level_ref, or the ARM is refused (imu_not_level)
+  # the device and mount level_ref was measured on: depth.yaml mount.record's serial and sha12 when imu-level ran
+  # (tools/real_calibrate.py); a remount (a new mount.record) leaves it stale until imu-level is run again
+  level_ref_for: {serial: null, mount_record: null}
   provenance: {source: d435i_accel_200hz_and_flat_floor_assumption, measured: false, until: S8}
