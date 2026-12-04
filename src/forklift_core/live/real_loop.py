@@ -58,7 +58,45 @@ WRITE_ALLOWANCE_S = 0.001
 HOLD_SAMPLE_MAX_AGE_S = 0.070  # one 20 ms read period + link delay headroom 10 ms + W 35 ms + the 5 ms lookahead
 WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
-HOLDING_KINDS = ("hold", "stop")  # the book's position-holding frames (a wait's control stop and holds, S10's stop)
+HOLDING_KINDS = ("hold", "stop")
+OWNER_LOST = "send:recovery_owner_lost"  # the recovery guard's not_owner as the gate's ① (P4b §1-3 ⓑ)
+
+
+def recovery_verdict(reason: str, *, kind: str, booked_kind: str | None, booked_speed: float | None,
+                     continuing: bool) -> tuple | None:
+    """The durable recovery record's send guard result for one piece as the gate's (reason, class), or None to pass
+    (docs/design/2026-12-04-p4b-executor-wiring.md §1-3 ⓑ, ⓔ). ``not_owner`` is ① whatever the frame; a continuation
+    refused or busy is not written (the gate's ``link_stuck``); a first piece busy stays queued (``keep``, judged again --
+    a normal clash with the run's own record write must not become a DISARM); a first piece refused by its record:
+    S10's stop drops (its DISARM follows), a hold or a zero DRIVE (it may carry a lift target) is ①, a moving DRIVE
+    waits, an ARM or the host's arming zero takes the ARM wait rule (①)."""
+    if reason == "ok":
+        return None
+    if reason == "not_owner":
+        return OWNER_LOST, "alarm"
+    if continuing:
+        return ("recovery_busy" if reason == "busy" else str(reason)), "wait"
+    if reason == "busy":
+        return "recovery_busy", "keep"
+    if booked_kind == "stop":
+        return "recovery_refused", "drop"
+    if booked_kind == "hold" or (booked_kind == "drive" and float(booked_speed or 0.0) == 0.0):
+        return "send:recovery_refused", "alarm"
+    if kind == "ARM" or booked_kind is None:
+        return "arm_wait:wait:recovery_record", "alarm"
+    return "wait:recovery_record", "wait"
+
+
+def _ranked(judged: tuple, reason: str, **frame) -> tuple:
+    """The gate's own judgement ranked with the guard's result (§1-3): ⓐ the gate's alarm, ⓑ ``not_owner``, ⓒ the
+    gate's keep, ⓓ its cancel / drop / wait, ⓔ the guard's other results on a frame the gate passed."""
+    if judged[1] == "alarm":
+        return judged
+    if reason == "not_owner":
+        return OWNER_LOST, "alarm"
+    if judged[0] is not None:
+        return judged
+    return recovery_verdict(reason, **frame) or (None, None)  # the book's position-holding frames (a wait's control stop and holds, S10's stop)
 # 5c-2 (docs/design/2026-11-19-real-safety-wiring.md 6): relocalization
 RELOCALIZE_WAIT_S = 3.0  # an attempt's limit from its acceptance (provisional)
 # PR 7 design 6.1, 2: a declaration on a source with seed end states waits for its seed's end state (the executor's 20 s
@@ -3135,14 +3173,31 @@ class RealLoop:
                 ok = False
             else:
                 verdict = None
+                own = getattr(self.transport, "ownership", None)
+                gargs = None if own is None else self.transport._guard_args(frame)
+                guard = None
 
                 def check() -> bool:
                     nonlocal verdict
                     verdict = judge(frame)
+                    if guard is not None:
+                        # P4b §1-3: read under the record's lock (taken first), judged after the gate's own checks
+                        booked_ = next((b for b in self.book.frames if b.seq == (int(frame.seq) & 0xFFFF)), None)
+                        verdict = _ranked(verdict, guard.reason, kind=frame.kind,
+                                          booked_kind=None if booked_ is None else booked_.kind,
+                                          booked_speed=None if booked_ is None else booked_.speed_mps,
+                                          continuing=continuing)
                     return verdict[0] is None
 
                 # 6a (design 6 ②): the write carries the clock value the judgement compared (keyword only)
-                ok = send_boundary(self.channels, self.serial, lambda: write(judged_ns=self._judged_ns), check=check)
+                if gargs is None:
+                    ok = send_boundary(self.channels, self.serial, lambda: write(judged_ns=self._judged_ns),
+                                       check=check)
+                else:
+                    # the record's lock, then the channels' lock (send_boundary): never the other way round
+                    with own.send_guard(gargs[0], **gargs[1]) as guard:
+                        ok = send_boundary(self.channels, self.serial, lambda: write(judged_ns=self._judged_ns),
+                                           check=check)
                 if not ok and (verdict is None or verdict[0] is None or self.channels.serial() != self.serial):
                     # a STOP, DISARM or (re)connect since the batch (round 4 P2-3), also one taken during the check --
                     # whatever else the check found (round 7 P2-1)
@@ -3157,6 +3212,8 @@ class RealLoop:
                 refused.append((frame.kind, frame.seq))
                 why, cls = verdict
                 if continuing:
+                    if why == OWNER_LOST:
+                        alarm.append(why)  # P4b §1-3 ⓑ first: the run's reason (Codex P4b-1 round 1 P2-3)
                     alarm.append("link_stuck")  # a half frame not finished: the transport abandons it (link reset)
                     rec_c = getattr(self, "_rec", None)
                     if rec_c is not None:
@@ -3244,15 +3301,17 @@ class RealLoop:
         if rec_ is not None and refused:
             gone_ = {int(q) & 0xFFFF for _, q in refused}
             rec_.seqs = [q for q in rec_.seqs if (int(q) & 0xFFFF) not in gone_]  # the record keeps written seqs only
+        owner_lost = OWNER_LOST in alarm  # P4b §1-3 ⓑ: S10's own discard never hides it (round 1 P2-3)
         for kind, seq in refused:
             if kind == "DRIVE":
                 self.book.discarded(seq)
-                permit.stop_discarded(now_ns, seq)
+                if not owner_lost:
+                    permit.stop_discarded(now_ns, seq)
                 self.steering_command = None  # an unwritten candidate is never the next slew's start
         if "link_stuck" in alarm and not stuck:
             permit.link_reset(now_ns)
         if alarm and not stuck:
-            escalate_now(alarm[0])
+            escalate_now(OWNER_LOST if owner_lost else alarm[0])
         elif waits and can_escalate and permit.state in (ra.READY, ra.DRIVING):
             # ③ in place of the normal candidate: the wait frame (a new generation drops the old queue), once
             rec = getattr(self, "_rec", None)

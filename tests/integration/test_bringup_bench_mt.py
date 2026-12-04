@@ -3,6 +3,7 @@ wrong way and a frozen encoder stopped by the board's watch, a wheel lost from b
 on its motor shaft CPR. The model's plant is a first-order wheel: these check the count handling and the state
 transitions, not a real MT6701 (plan 4.5 decision 14)."""
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 
 import bringup  # noqa: E402
+from forklift_core.plant import bench_session  # noqa: E402
 from test_bringup_commission_tool import _typed, args, kinds_written, model  # noqa: E402,F401
 from test_bringup_tool import mcu_model  # noqa: E402,F401
 
@@ -19,7 +21,21 @@ def rows(b):
     return [json.loads(x) for x in b.out.getvalue().splitlines()]
 
 
-def test_an_mt_distance_run_on_l_stops_at_its_counts(model):
+# The rest watch this test waits for, from the model's wheel (firmware/plant/plant.c: first order, PLANT_WHEEL_TAU_S
+# 0.05 s), not the bench's 1.0 s (REST_OBSERVE_MT_S, kept; its rule is pinned in tests/unit/plant/test_bench_mt_rules.py).
+# After the stop at duty 0.1 the count's remaining travel is down to one count about 0.26 s after the first DISARMED pair
+# (31 unloaded runs, 2026-12-04); the last count then lands TAU * ln(1/f) later, f the count's fractional place at that
+# moment (uniform), so it lands after 0.26 + x s with probability exp(-x / TAU): 0.55 s (ws1 24191's not_settled, and
+# 1 in the 31) is x = 0.29, e^-5.8. Taking x = TAU * ln(1e6) = 0.69 s puts the last count by 0.95 s; the rule wants
+# 0.5 s still after it, and one 10 ms pair more: 1.46 s, rounded up.
+MODEL_ONE_COUNT_S = 0.26
+MODEL_TAIL_S = 0.05 * math.log(1e6)
+MT_REST_WAIT_S = 1.5
+assert MT_REST_WAIT_S >= MODEL_ONE_COUNT_S + MODEL_TAIL_S + bench_session.REST_SETTLE_US / 1e6 + 0.01
+
+
+def test_an_mt_distance_run_on_l_stops_at_its_counts(model, monkeypatch):
+    monkeypatch.setattr(bench_session, "REST_OBSERVE_MT_S", MT_REST_WAIT_S)  # this test's wait only (see above)
     b = model("--bench", "1")
     res = bringup.execute(args(axis="L", duty=0.1, seconds=1.0, stop_counts=2000, count_sign=1, observed="none", wheels_lifted=True), b)
     run = res["bench_run"]
@@ -30,7 +46,7 @@ def test_an_mt_distance_run_on_l_stops_at_its_counts(model):
     (cond,) = [r for r in rows(b) if r["t"] == "run_conditions"]
     assert cond["bench"]["source"] == 2 and cond["bench"]["units"]["motor_cpr"] == 4096  # the units fixed
     rest = [r for r in rows(b) if r["t"] == "bench_rest_position"]
-    assert rest and rest[-1]["result"] == "unchanged_at_100hz", rest  # 1.0 s window; never "settled" for MT
+    assert rest and rest[-1]["result"] == "unchanged_at_100hz", rest  # never "settled" for MT
     pairs = [r for r in rows(b) if r["t"] == "bench_pair"]
     assert pairs and "result_source" in pairs[-1] and "result_axis" in pairs[-1]
 
