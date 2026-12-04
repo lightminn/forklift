@@ -269,6 +269,17 @@ def test_the_parts_carry_the_applied_duty_the_board_identity_and_the_reverse_wai
     b.arbiter.drive.reverse_wait = True
     cycles(5)
     assert c.states[-1]["parts"]["reverse_wait"] is True
+    # the board's own reversal wait holding the output shows the same (Codex impl review round 33 P2)
+    b.arbiter.drive.reverse_wait = False
+    out = b.core._output  # noqa: SLF001
+
+    def held(*a, **k):
+        v = out(*a, **k)
+        b.core._board_hold = True  # noqa: SLF001
+        return v
+    b.core._output = held  # noqa: SLF001
+    cycles(5)
+    assert c.states[-1]["parts"]["reverse_wait"] is True
 
 
 class Revoking(NoDevice):

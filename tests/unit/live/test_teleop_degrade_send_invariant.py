@@ -22,17 +22,23 @@ from test_teleop_bridge_degrade import KFF, DegradeMcu, armed, drig, tokened
 
 FLOORS = [("ok", 1.0), ("ok", 1.0), ("ok", 0.08), ("ok", 0.03), ("blocked", 0.0), ("no_scan", 0.0),
           ("scan_stale", 0.0), ("state_delay_over_budget", 0.0), ("synthetic_scan", 0.0)]
-INPUTS = [(1.0, 0.0), (1.0, 0.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 0.0), (-1.0, 1.0), (0.4, 0.0), (0.0, 0.0)]
+INPUTS = [(1.0, 0.0), (1.0, 0.0), (1.0, 1.0), (1.0, -1.0), (1.0, 0.5), (-1.0, 0.0), (-1.0, 1.0), (0.4, 0.0),
+          (0.0, 0.0)]
+KMAX = [float("inf"), float("inf"), 0.05, 0.15, 0.3]
 EPS = 1e-6
 
 
 class DirFloor:
-    """The floor permit per direction (the oracle reads the same values)."""
+    """The floor permit per direction, and an obstacle on any arc tighter than ``kmax`` (Codex impl review round 33
+    P1-1: a frame made at another curvature than the permit judged); the oracle reads the same values."""
 
     def __init__(self):
         self.by_dir = {1: ("ok", 1.0), -1: ("ok", 1.0)}
+        self.kmax = float("inf")
 
     def __call__(self, curvatures, direction, check):
+        if max(abs(float(k)) for k in curvatures) > self.kmax:
+            return 0.0, "blocked"
         why, lim = self.by_dir[1 if direction > 0 else -1]
         return lim, why
 
@@ -52,6 +58,10 @@ def violation(r, floor, m, cap):
         return f"nonzero while {a.mode} armed={a.armed}"
     v = axle_speed(r, m)
     d = 1 if v > 0 else -1
+    # the arcs a DRIVE's own permit covers: its curvature grown by the teleop margin, as the bridge bundles them
+    kappa = r.bridge.kin.held_curvature((m.steering_rad,)) or 0.0
+    if abs(kappa) + r.arbiter.config.teleop_limits.curvature_margin_inv_m > floor.kmax + EPS:
+        return f"curvature {kappa:.4f} with its margin beyond the arcs allowed ({floor.kmax})"
     why, lim = floor.by_dir[d]
     if why in rt.STOPS_ABOVE_CAP:
         return f"nonzero under {why}"
@@ -68,7 +78,7 @@ def decode(r, f):
     return [x.message for x in r.dec.feed(f.data, r.now)]
 
 
-@pytest.mark.parametrize("seed", range(12))
+@pytest.mark.parametrize("seed", [*range(12), 76])  # 76: an old turning frame past a moved arc bundle (round 33)
 def test_a_drive_reaching_the_board_is_within_the_permit_and_cap_of_that_moment(seed):
     rnd = random.Random(seed)
     floor = DirFloor()
@@ -101,6 +111,8 @@ def test_a_drive_reaching_the_board_is_within_the_permit_and_cap_of_that_moment(
     for i in range(260):
         if rnd.random() < 0.2:
             floor.by_dir[rnd.choice((1, -1))] = rnd.choice(FLOORS)
+        if rnd.random() < 0.1:
+            floor.kmax = rnd.choice(KMAX)
         sp, cu = rnd.choice(INPUTS)
         teleop = {"speed_ratio": sp, "curvature_ratio": cu,
                   "extra": {"drive_input_released": sp == 0.0 or rnd.random() < 0.1}}
@@ -115,9 +127,12 @@ def test_a_drive_reaching_the_board_is_within_the_permit_and_cap_of_that_moment(
             def before(rr):
                 rr.say("stop")
         elif i < stop_at and not r.arbiter.armed and i % 10 == 0:
-            def before(rr):  # the link lost its DRIVEs long enough to disarm: arm again
-                rr.say("mode_request", to="TELEOP")
-                rr.say("arm")
+            def before(rr):  # the link lost its DRIVEs long enough to disarm (or the MCU stopped): arm again
+                if rr.arbiter.mode == "STOPPED":
+                    rr.say("rearm")
+                else:
+                    rr.say("mode_request", to="TELEOP")
+                    rr.say("arm")
         r.cycle(teleop=teleop, before=before, transmit=False)
         cap = r.bridge.duty_cap
         st = r.host.state

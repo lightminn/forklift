@@ -702,6 +702,9 @@ class TeleopBridge:
         self._out_moving = False  # the last DRIVE queued was nonzero (a zero after it cuts what is pending, round 28)
         self._dir_cut = None  # this cycle's output held at 0 by the asked direction's permit (round 28 P2-2)
         self._perm_lim = None  # this cycle's arbiter permit limit (round 29 P1-1)
+        # the arcs (lowest, highest curvature) this cycle's permit was judged over in the output's direction: a
+        # DRIVE whose own arcs reach past them is not covered (Codex impl review round 33 P1-1)
+        self._perm_arcs: tuple | None = None
         self._held_zeros: deque = deque(maxlen=8)  # the zero frames held cycles queued (kept by later cuts)
         # the arbiter's (control_gen, arm_gen, armed) the last DRIVE was made under: a DEGRADE cycle that finds them
         # changed cuts what is still on its way (Codex impl review round 12 P1-1)
@@ -717,6 +720,9 @@ class TeleopBridge:
         self._board_dir = 0
         self._board_zero_us: tuple | None = None  # (boot id, MCU time)
         self._board_hold = False
+        # the seq of the last nonzero DRIVE the gate let through: the board may have applied it, so a STATE naming an
+        # earlier receipt says nothing of the board's direction (Codex impl review round 33 P1-2)
+        self._zero_after_seq: int | None = None
         self._speed_valid = False  # the last cycle's speed reading was valid (measured)
         if self.degrade:
             host.drive_gate = self._drive_gate
@@ -1011,7 +1017,12 @@ class TeleopBridge:
 
     def _board_duty(self, st) -> None:
         """The direction the board drives in (its applied duty, vehicle-forward by duty_sign) and since when, in its
-        own time, it has applied none."""
+        own time, it has applied none. A STATE from before the board received the last nonzero DRIVE let through is
+        not read: that DRIVE may run there whatever the STATE shows."""
+        if self._zero_after_seq is not None:
+            if ((st.last_rx_seq - self._zero_after_seq) & 0xFFFF) >= 0x8000:
+                return
+            self._zero_after_seq = None
         sign = self.parts.config.duty_sign
         signed = [st.duty_e4[w] * sign[w] for w in (0, 1) if st.duty_e4[w]]
         if signed:
@@ -1038,7 +1049,7 @@ class TeleopBridge:
         """The last check on a DRIVE before the board (lead 2026-12-05; the host asks it when handing the frame to
         the adapter and again while the adapter is writing it): made under the arming and control in force; a
         nonzero one only while nothing holds the output at 0, in the direction last driven, within this moment's
-        permit and cap, and -- with no measured speed -- not the other way before the board has applied 0 for
+        permit (over arcs covering its own) and cap, and -- with no measured speed -- not the other way before the board has applied 0 for
         REVERSE_HOLD_S. The queue-time cuts stay; safety rests on this one."""
         meta = next((m for m in reversed(self._made_all) if m[0] is o), None)
         if meta is None:
@@ -1057,10 +1068,17 @@ class TeleopBridge:
             return "direction"
         if self._perm_lim is not None and abs(v) > self._perm_lim + 1e-6:
             return "permit"
+        if self._perm_arcs is None:
+            return "no_permit"
+        own = bundle(kappa, kappa, self.arbiter.config.teleop_limits.curvature_margin_inv_m)
+        if own[0] < self._perm_arcs[0] - 1e-9 or own[-1] > self._perm_arcs[1] + 1e-9:
+            return "curvature"
         if top > self._wheel_cap(d, kappa) + 1e-9:
             return "duty_cap"
         if self._board_reverse_wait(d):
             return "reverse_hold"
+        # let through: from now the board may drive this way, and no earlier STATE says otherwise (round 33 P1-2)
+        self._board_dir, self._board_zero_us, self._zero_after_seq = d, None, int(o.seq) & 0xFFFF
         return None
 
     def _board_reverse_wait(self, d: int) -> bool:
@@ -1464,6 +1482,7 @@ class TeleopBridge:
         self._dir_cut = None
         self._perm_lim = None  # this cycle's arbiter permit limit (m/s), None without one
         self._board_hold = False  # this cycle's output held at 0 for the board's reversal wait
+        self._perm_arcs = None
         self._speed_valid = bool(reading.speed.valid)
         if self.escape is not None and self._escape_lost(now_ns, rec):
             return 0.0
@@ -1526,6 +1545,8 @@ class TeleopBridge:
 
             def limit_fn(d, v):
                 lim, why = self._permit(curvs, d, v)
+                if d == out_dir:
+                    self._perm_arcs = (min(curvs), max(curvs))
                 if d == out_dir and math.isfinite(float(lim)):
                     # the final check's permit in the output's own direction bounds the DRIVEs pending too (Codex
                     # impl review round 30 P1-1)

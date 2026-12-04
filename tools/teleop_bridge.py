@@ -441,7 +441,7 @@ class Bridge:
                     applied_duty=[duty[0] / 1e4, duty[1] / 1e4],  # what the board applied (open loop: kff x target)
                     identity={"usb_product": self.usb_product, "host_commit": self.host_commit,
                               "calibration_id": self.vehicle.calibration_id},
-                    reverse_wait=bool(self.arbiter.drive.reverse_wait))
+                    reverse_wait=bool(self.arbiter.drive.reverse_wait or self.core._board_hold))
             notes = self.notes(now_ns)
             if notes:
                 msg["notes"] = notes

@@ -1207,6 +1207,58 @@ def test_a_reversal_with_an_invalid_speed_waits_on_the_board_though_the_mts_are_
     assert seen["rev_us"] - seen["zero_us"] >= rt.REVERSE_HOLD_S * 1e6, (seen["rev_us"] - seen["zero_us"]) / 1e6
 
 
+def test_a_forward_never_seen_in_a_state_still_waits_on_the_board_before_reversing():
+    """Codex impl review round 33 P1-2: both MTs frozen, from a stand one forward cycle whose duty no received STATE
+    shows, then back with the zero 20 ms late -- the forward DRIVE that went out may have been applied: the reversal
+    waits REVERSE_HOLD_S after the board reports no duty having received it (the board's own receipt times)."""
+    from test_teleop_bridge_cycle import MS, encode
+    mcu = DegradeMcu()
+    mcu.frozen = {0, 1}
+    r = armed(drig(floor=Floor("ok", 1.0), mcu=mcu))
+    r.run(10, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0})
+    seen = {"fwd_us": None, "zero_us": None, "rev_us": None}
+    recv = r.mcu.receive
+
+    def receive(msg, seq):
+        recv(msg, seq)
+        if isinstance(msg, Drive):
+            if msg.left_wheel_rad_s > 0 and seen["fwd_us"] is None:
+                seen["fwd_us"] = r.mcu.t_us
+            elif msg.left_wheel_rad_s == 0.0 and seen["fwd_us"] is not None and seen["zero_us"] is None:
+                seen["zero_us"] = r.mcu.t_us
+            elif msg.left_wheel_rad_s < 0 and seen["rev_us"] is None:
+                seen["rev_us"] = r.mcu.t_us
+    r.mcu.receive = receive
+
+    def cycle(teleop, *, hide=False, transmit=True):
+        for _ in range(2):
+            r.now += 10 * MS
+            r.mcu.advance(10_000)
+            st = r.mcu.state()
+            if hide:  # a STATE taken before the forward DRIVE reached the board (the ones after it lost)
+                st = replace(st, duty_e4=(0, 0, 0, 0), last_rx_seq=rx0)
+            r.host.on_bytes(encode(st, 1), r.now)
+        r.host.tick(r.now)
+        r._pump()  # noqa: SLF001
+        r.echo()
+        r.teleop(**teleop)
+        r.recs.append(r.bridge.cycle(r.now))
+        if transmit:
+            while (f := r.host.next_frame(r.now)) is not None:
+                _deliver(r, f)
+
+    back = {"speed_ratio": -1.0, "curvature_ratio": 0.0}
+    rx0 = r.mcu.rx
+    cycle(FWD)  # the forward DRIVE goes out
+    assert seen["fwd_us"] is not None
+    cycle(back, hide=True, transmit=False)  # no STATE shows its duty; the zero waits
+    cycle(back, hide=True)  # still none; the zero goes out 20 ms late
+    for _ in range(60):
+        cycle(back)
+    assert seen["zero_us"] is not None and seen["rev_us"] is not None, seen
+    assert seen["rev_us"] - seen["zero_us"] >= rt.REVERSE_HOLD_S * 1e6, (seen["rev_us"] - seen["zero_us"]) / 1e6
+
+
 def test_the_record_of_the_cycle_that_blocks_says_blocked():
     """Codex impl review round 29 P2-2: the cycle's record carries the view after its own output -- the first cycle
     held at 0 by the permit says blocked, the first one driving again says nothing."""
