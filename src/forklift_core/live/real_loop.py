@@ -756,9 +756,13 @@ class RealLoop:
             if msg["pallet_id"] not in core.targets.pallets:
                 return "unknown_pallet", {}
             self._rec_boundary()
+            bound = None if self.operator_start is None else self.operator_start.binding
             observe_why, fields = self.recognition.request(msg, now_ns)
-            if observe_why is None and self.operator_start is not None:
-                self.operator_start.void("observed_again")  # Codex 10b-1 round 2 P2-2: the eyes are asked again
+            if (observe_why is None and bound is not None and bound.get("pallet_id") == msg["pallet_id"]
+                    and bound.get("stage") in ("B", "C")):
+                # Codex 10b-1 round 2 P2-2: the confirmation of the recognition registration this observation voids
+                # (round 3 P2-1: only that one -- another pallet's, or an A one, stays)
+                self.operator_start.void("observed_again")
             return observe_why, {**fields}
         if kind == "operator_start":
             if core.relocalize_generation() is not None:
@@ -2287,6 +2291,8 @@ class RealLoop:
         b = self.operator_start.binding
         if not self._pallet_confirm_required():
             return self.operator_start.ok(lease)
+        if self._rec_current() and self.recognition.registration_why(self._rec_view(int(self.clock()))) is not None:
+            return False  # Codex 10b-1 round 3 P2-3: an invalid recognition registration's confirmation counts for nothing
         return b is not None and self.operator_start.ok_for(
             lease, (b.get("pallet_id"), int(self.core.targets.revision), self.reloc_gen))
 

@@ -619,3 +619,47 @@ def test_a_result_without_candidates_is_checked_before_it_is_shown():
     r2.reads.hook = lambda: setattr(r2.ring, "valid", False)
     _, st = observe(r2)
     assert st["observe"]["status"] == "camera_changed"
+
+
+
+# --- Codex 10b-1 review round 3 ----------------------------------------------------------------------------------------
+def test_observing_another_pallet_keeps_an_a_confirmation():
+    """Round 3 P2-1: the confirmation goes only when it is bound to the recognition registration the observation voids."""
+    import test_real_loop_u3b2 as u  # noqa: PLC0415
+
+    s, ring, ranges, reads, mount = setup_()
+    r = u.rig(recognition=s)
+    r.core.targets.add_pallet("P2", r.core.targets.pallets[PID].kind, TargetPose(*PALLET))
+    pid, rev = u.register(r)
+    ranges.rows["P2"] = (bd.Range(0.0, 0.0, 0.0, 0.15, 15.0), 1, r.loop.odom_pose)
+    ok, _ = ask(r, "operator_start", pallet_id=pid, targets_revision=int(r.core.targets.revision),
+                register_serial=r.serial, still_serial=u.still(r))
+    assert ok["t"] == "ack", ok
+    ring.on = False
+    assert ask(r, "recognize", stage="B", pallet_id="P2")[0]["t"] == "ack"
+    assert r.loop.operator_start.ok(r.lease)
+
+
+def test_a_result_without_candidates_is_judged_again_under_the_current_correction():
+    """Round 3 P2-2: a B 'none' whose conclusion the current correction changes is range_changed, not shown."""
+    r = rig()
+    rng, rev, rear = r.ranges.rows[PID]
+    # the centre 0.151 m beyond the range's edge along x at the freeze: 'none' (outside); 4 mm back at the apply
+    r.ranges.rows[PID] = (bd.Range(rng.x - 0.151, rng.y, rng.yaw, 0.15, 15.0), rev, rear)
+    r.reads.hook = lambda: set_correction(r, (-0.004, 0.0, 0.0))
+    set_correction(r, (0.0, 0.0, 0.0))
+    _, st = observe(r)
+    assert st["observe"]["status"] == "range_changed", st["observe"]
+
+
+def test_the_confirmation_shown_follows_the_registrations_validity():
+    """Round 3 P2-3: an invalid recognition registration's confirmation is not shown as given."""
+    r = rig()
+    reg = b_registered(r)
+    still = r.loop.real_status(r.now)["still_serial"]
+    ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
+                register_serial=reg["register_serial"], still_serial=still)
+    assert ok["t"] == "ack" and r.loop.real_status(r.now)["operator_start"] is True
+    r.ring.valid = False
+    st = r.loop.real_status(r.now)
+    assert st["recognition"]["registration"]["valid"] is False and st["operator_start"] is False

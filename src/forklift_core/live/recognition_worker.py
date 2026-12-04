@@ -248,6 +248,10 @@ def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correcti
     pos, yaw = projection_drift(points, fz.correction, correction)
     if pos > D5_STILL_M + 1e-12 or yaw > D5_STILL_RAD + 1e-12:
         return "correction_moved"
+    if fz.stage == "B":
+        # B's conclusion once under the correction, whatever it found -- 'none' too (Codex 10b-1 round 3 P2-2)
+        return None if same_conclusion(res, rerun_range(res, correction, fz.range_map, fz.decision),
+                                       correction) else "range_changed"
     for c in res.candidates:
         why = recheck(c, res, correction)
         if why is not None:
