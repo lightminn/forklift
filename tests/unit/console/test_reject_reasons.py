@@ -308,3 +308,20 @@ def test_unpacked_arguments_and_a_pattern_capture_are_caught():
     unknown, pending = [], []
     replies(ARBITER, tree, unknown, pending)
     assert len(unknown) == 3 and (ARBITER, "problem") in unknown and not pending
+
+
+def close_result_reasons():
+    """Reasons ``RealLoop._close_result`` assigns itself after ``_close_outcome`` -- the scan stops at that call."""
+    tree = parse("src/forklift_core/live/real_loop.py")
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_close_result")
+    return {n.value.value for n in ast.walk(fn)
+            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "reason" for t in n.targets)
+            and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)}
+
+
+def test_the_reasons_the_record_close_sets_after_the_scan_have_texts():
+    """P4b-2b-3a Codex round 4 P3: record_closed_core_failed is set after the scanned call, so it is pinned here."""
+    found = close_result_reasons()
+    assert "record_closed_core_failed" in found, found
+    missing = sorted(r for r in found if not explained(r, table()))
+    assert not missing, missing

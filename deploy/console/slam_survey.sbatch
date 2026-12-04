@@ -69,6 +69,14 @@ case "$GYRO" in
       [ -f "$ROOT/$f" ] || { echo "GYRO_MODEL / GYRO_LAYER: no $f in $ROOT"; exit 2; }
     done ;;
   *) echo "GYRO must be off or measured"; exit 2;; esac
+# A2b-2 (lead approval 2026-12-04): the raised-job failure injection is test only, never in this launcher's runs (a
+# unique prefix too, as the runner's parser takes it)
+for ri_w in $(IFS=$' \t\n'; set -f; printf '%s\n' ${EXTRA_ARGS:-}); do
+  ri_o=${ri_w%%=*}
+  if [ ${#ri_o} -ge 4 ] && [[ --raised-inject == "$ri_o"* ]]; then
+    echo "EXTRA_ARGS $ri_o: --raised-inject is test only (deploy/riibotics/raised_inject.sbatch)"; exit 2
+  fi
+done
 # gyro plan v5 A5 (Codex A5 P2): the gyro heading comes from GYRO only, never from EXTRA_ARGS (a unique prefix too, as
 # the runner's parser reads it), so the env file records what ran; a gyro run's layer comes from GYRO_LAYER
 for g_w in $(IFS=$' \t\n'; set -f; printf '%s\n' ${EXTRA_ARGS:-}); do

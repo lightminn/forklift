@@ -3,17 +3,20 @@
 # `tools/real_survey_build.py all` on one reserved build folder; it reads only the build's copies of the settings.
 #   real_survey_build.sh BUILD SURVEY FINAL_BUNDLE
 #   environment: VEHICLE LIDAR LAYER PARAMS (the copies under BUILD/inputs/), VENV_PY, [IMAGE] [GRAPH_DUMP_CACHE]
-#   (default ~/.cache/forklift/slam_graph_dump; ws1's sbatch passes the shared cache)
-# Steps: the first mapping on the taped start (BUILD/first), the fit of its marks (BUILD/fit.json), the final mapping on
-# the fitted start (BUILD/final, its bundle FINAL_BUNDLE beside the survey folder), the final map's site check
+#   (default ~/.cache/forklift/slam_graph_dump; ws1's sbatch passes the shared cache), [NO_AUTO_ERASE=1] (hand
+#   rectangles only; BUILD/mask_edit.json, copied by `all`, holds them)
+# Steps: the first mapping on the taped start (BUILD/first), the fit of its marks (BUILD/fit.json), the mask
+# (BUILD/mask.json, plan 2.3-1..3: what the final mapping does not let in), when it is not empty the control mapping on
+# the fitted start without it (BUILD/control: the erase check's alignment reference), the final mapping on the fitted
+# start with the mask (BUILD/final, its bundle FINAL_BUNDLE beside the survey folder), the final map's site check
 # (BUILD/site_check.json), and the L4 start check on the final bundle (BUILD/l4.json: the pre-check, then -- when it
 # goes on -- a real-mode bridge container on the bundle and the check against it). Each mapping is slam_toolbox
 # (the copied slam_toolbox_real_survey.yaml) + forklift_ros.isaac_slam_bridge in one container, the survey's chosen
 # scans sent by `real_survey_build.py drive`, the graph read back in a fresh container (tools/slam_bundle_container.sh,
 # its slam_graph_dump kept in GRAPH_DUMP_CACHE by source and image). Every container mounts the copies read-only.
 # Exit: 0 every step ran to its verdict (the files say which passed); 1 a mapping or the fit failed (no final map);
-# 2 the survey refused; 3 the environment (no image, a container that would not start, no bridge). On 2 and 3,
-# BUILD/runner_reason names the step.
+# 2 the survey refused; 3 the environment (no image, a container that would not start, no bridge); 4 the mask touches
+# the zone (BUILD/mask_refusal.json). On 2, 3 and 4, BUILD/runner_reason names the step.
 set -u
 BUILD=$(realpath "$1"); SURVEY=$(realpath "$2"); FINAL=$(realpath -m "$3")
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -93,8 +96,8 @@ map_pass() {
   fi
   "${TOOL[@]}" bundle "$SURVEY" --drive "$D/drive" --bridge "$D/bridge" \
     --container-exit "$D/bridge_container_exit" --readback "$D/readback" --slam-params "$PARAMS" \
-    --image "$IMAGE_ID" "${SETTINGS[@]}" --out "$OUTB" --report "$D/build_report.json"
-  PASS_RC=$?; PASS_WHY="bundle_exit $PASS_RC"
+    --image "$IMAGE_ID" "${SETTINGS[@]}" --out "$OUTB" --report "$D/build_report.json" > "$D/bundle.log" 2>&1
+  PASS_RC=$?; PASS_WHY="bundle_exit $PASS_RC: $(tail -1 "$D/bundle.log")"
 }
 
 # plan 2.2-6: the first mapping on the taped start, the fit of its marks, the second mapping on the fitted start
@@ -104,7 +107,33 @@ case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "first: $PASS_WHY" ;; *) echo "BUI
 "${TOOL[@]}" fit "$BUILD/first/build_report.json" --survey "$SURVEY" --out "$BUILD/fit.json" "${SETTINGS[@]}"
 FRC=$?
 case "$FRC" in 0) ;; 2) stop 2 "fit_refused" ;; *) echo "BUILD_EXIT 1 fit"; exit 1 ;; esac
-map_pass final "$FINAL" --fit "$BUILD/fit.json" --first-report "$BUILD/first/build_report.json"
+# plan 2.3-1..3: the mask from the first map (auto) and the hand edit `all` copied; touching the zone stops the build
+MASKARGS=()
+[ "${NO_AUTO_ERASE:-}" = 1 ] && MASKARGS+=(--no-auto-erase)
+"${TOOL[@]}" mask "$BUILD" --slam-params "$PARAMS" "${SETTINGS[@]}" "${MASKARGS[@]}" > "$BUILD/mask.log" 2>&1
+MRC=$?
+echo "mask exit $MRC $(date -Is)"
+case "$MRC" in
+  0) ;;
+  4) stop 4 "mask_inside_zone" ;;
+  2) stop 2 "mask_refused: $(tail -1 "$BUILD/mask.log")" ;;
+  *) stop 3 "mask_exit $MRC: $(tail -1 "$BUILD/mask.log")" ;;
+esac
+# the hash of the bytes the mask step published: mask-empty and the final drive take only that mask (Codex C3c-2 code
+# round 2 P2-1); the drive records it and the erase check reads mask.json against it
+MSHA=$(tail -1 "$BUILD/mask.log" | grep -oE '"sha256": "[0-9a-f]{64}"' | grep -oE '[0-9a-f]{64}') \
+  || stop 3 "mask_hash_unread"
+FITARGS=(--fit "$BUILD/fit.json" --first-report "$BUILD/first/build_report.json")
+"${TOOL[@]}" mask-empty "$BUILD/mask.json" --sha256 "$MSHA" > /dev/null
+case "$?" in
+  0) ;;
+  1) # the same scans on the same fitted start without the mask: the erase check's alignment reference
+     map_pass control "$BUILD/control/bundle" "${FITARGS[@]}"
+     echo "control BUILD $PASS_RC $(date -Is)"
+     case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "control: $PASS_WHY" ;; *) echo "BUILD_EXIT 1 control"; exit 1 ;; esac ;;
+  *) stop 3 "mask_unreadable" ;;
+esac
+map_pass final "$FINAL" "${FITARGS[@]}" --mask "$BUILD/mask.json" --mask-sha256 "$MSHA" --slam-params "$PARAMS"
 echo "final BUILD $PASS_RC $(date -Is)"
 case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "final: $PASS_WHY" ;; *) echo "BUILD_EXIT 1 final"; exit 1 ;; esac
 # plan 2.2-7: the final map's marks (leave-one-out, direct) and its start -- a failed check still goes on to L4, so the

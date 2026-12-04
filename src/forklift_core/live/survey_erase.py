@@ -98,8 +98,9 @@ def _valid(grid: KartoGrid, cx: int, cy: int) -> bool:
     return 0 <= cx < grid.width and 0 <= cy < grid.height
 
 
-def recount(grid: KartoGrid, scans: Iterable[Scan], laser: KartoLaser) -> Counts:
-    """Karto's pass and hit counts of ``scans`` on ``grid``."""
+def recount_reference(grid: KartoGrid, scans: Iterable[Scan], laser: KartoLaser) -> Counts:
+    """Karto's pass and hit counts of ``scans`` on ``grid``, beam by beam (the reference ``recount`` is checked
+    against)."""
     passes = np.zeros((grid.height, grid.width), np.int64)
     hits = np.zeros_like(passes)
     for scan in scans:
@@ -123,6 +124,110 @@ def recount(grid: KartoGrid, scans: Iterable[Scan], laser: KartoLaser) -> Counts
                 passes[g1[1], g1[0]] += 1
                 hits[g1[1], g1[0]] += 1
     return Counts(passes=passes, hits=hits)
+
+
+def _karto_round_array(v: np.ndarray) -> np.ndarray:
+    return np.where(v >= 0.0, np.floor(v + 0.5), np.ceil(v - 0.5)).astype(np.int64)
+
+
+def trace_cells(x0, y0, x1, y1) -> tuple[np.ndarray, np.ndarray]:
+    """``trace_line`` of many lines at once, concatenated line after line in Karto's order: after Karto's swaps (steep
+    -> x and y exchanged; x0 > x1 -> the ends exchanged) the k-th cell of a line is ``(x0 + k, y0 + ystep * m_k)`` with
+    ``m_k = floor((2 k dy + dx) / (2 dx))`` -- Karto's ``error += dy; if 2 * error >= dx: y += ystep, error -= dx``,
+    which steps y at most once a column since ``dy <= dx`` (C3c-2 D2)."""
+    x0, y0, x1, y1 = (np.atleast_1d(np.asarray(v, np.int64)) for v in (x0, y0, x1, y1))
+    steep = np.abs(y1 - y0) > np.abs(x1 - x0)
+    ax0, ay0 = np.where(steep, y0, x0), np.where(steep, x0, y0)
+    ax1, ay1 = np.where(steep, y1, x1), np.where(steep, x1, y1)
+    swap = ax0 > ax1
+    sx0, sx1 = np.where(swap, ax1, ax0), np.where(swap, ax0, ax1)
+    sy0, sy1 = np.where(swap, ay1, ay0), np.where(swap, ay0, ay1)
+    dx, dy = sx1 - sx0, np.abs(sy1 - sy0)
+    ystep = np.where(sy0 < sy1, 1, -1)
+    n = dx + 1
+    line = np.repeat(np.arange(len(n)), n)
+    k = np.arange(int(n.sum()), dtype=np.int64) - np.repeat(np.cumsum(n) - n, n)
+    d = dx[line]
+    m = (2 * k * dy[line] + d) // (2 * np.maximum(d, 1))
+    a, b = sx0[line] + k, sy0[line] + ystep[line] * m
+    st = steep[line]
+    return np.where(st, b, a), np.where(st, a, b)
+
+
+def recount(grid: KartoGrid, scans: Iterable[Scan], laser: KartoLaser) -> Counts:
+    """Karto's pass and hit counts of ``scans`` on ``grid`` -- ``recount_reference``'s, one scan's beams at a time
+    (a ten-minute survey is thousands of scans of over a thousand beams; C3c-2 D2)."""
+    passes = np.zeros((grid.height, grid.width), np.int64)
+    hits = np.zeros_like(passes)
+    scale = 1.0 / grid.resolution
+    for scan in scans:
+        sx, sy, heading = (float(v) for v in scan.pose)
+        g0 = world_to_grid(grid, sx, sy)
+        r = np.asarray(scan.ranges, float)
+        keep = ~np.isnan(r) & (r > laser.range_min) & (r < laser.range_max)
+        idx = np.flatnonzero(keep)
+        if not len(idx):
+            continue
+        rr = r[idx]
+        valid_end = rr < laser.threshold - KT_TOLERANCE
+        angle = (heading + scan.angle_min) + idx * scan.angle_increment
+        px, py = sx + rr * np.cos(angle), sy + rr * np.sin(angle)
+        over = rr >= laser.threshold
+        ratio = np.where(over, laser.threshold / np.where(over, rr, 1.0), 1.0)
+        px = np.where(over, sx + ratio * (px - sx), px)
+        py = np.where(over, sy + ratio * (py - sy), py)
+        ex = _karto_round_array((px - grid.offset[0]) * scale) - grid.shift[0]
+        ey = _karto_round_array((py - grid.offset[1]) * scale) - grid.shift[1]
+        cx, cy = trace_cells(np.full(len(ex), g0[0]), np.full(len(ey), g0[1]), ex, ey)
+        inside = (cx >= 0) & (cx < grid.width) & (cy >= 0) & (cy < grid.height)
+        np.add.at(passes, (cy[inside], cx[inside]), 1)
+        end = valid_end & (ex >= 0) & (ex < grid.width) & (ey >= 0) & (ey < grid.height)
+        np.add.at(passes, (ey[end], ex[end]), 1)
+        np.add.at(hits, (ey[end], ex[end]), 1)
+    return Counts(passes=passes, hits=hits)
+
+
+def laser_model(range_min: float, range_max: float, max_laser_range: float) -> KartoLaser:
+    """The Karto laser slam_toolbox 2.8.5 makes from the first LaserScan it gets (``laser_utils.cpp`` ``makeLaser``):
+    the message's float32 range limits; ``max_laser_range`` above ``range_max`` taken as ``range_max``, then clipped
+    into ``[range_min, range_max]`` (Karto.h:3946 ``SetRangeThreshold``) -- the threshold (Codex C3c-2 round 1 P2-3)."""
+    lo, hi = float(np.float32(range_min)), float(np.float32(range_max))
+    t = float(max_laser_range)
+    if t <= 0.0 or t > hi:
+        t = hi
+    return KartoLaser(range_min=lo, range_max=hi, threshold=min(max(t, lo), hi))
+
+
+def karto_scan(pose, ranges, angle_min: float, angle_increment: float) -> Scan:
+    """A scan as Karto holds it: the LaserScan's float32 ranges and angles, read back as doubles."""
+    r = np.asarray(np.asarray(ranges, float).astype(np.float32), float)
+    return Scan(pose=tuple(float(v) for v in pose), ranges=r, angle_min=float(np.float32(angle_min)),
+                angle_increment=float(np.float32(angle_increment)))
+
+
+def karto_dims(scans: Iterable[Scan], laser: KartoLaser, resolution: float) -> KartoGrid:
+    """The grid slam_toolbox's map of ``scans`` has (Karto.h:6090 ``ComputeDimensions``): the bounding box of each
+    scan's sensor position and its readings with ``range_min <= r <= threshold`` (``LocalizedRangeScan::Update``,
+    5644; ``InRange`` takes both ends), offset its minimum, ``Round(size / resolution)`` cells each way."""
+    lo = np.array([np.inf, np.inf])
+    hi = -lo
+    for scan in scans:
+        sx, sy, heading = (float(v) for v in scan.pose)
+        lo, hi = np.minimum(lo, (sx, sy)), np.maximum(hi, (sx, sy))
+        r = np.asarray(scan.ranges, float)
+        idx = np.flatnonzero((r >= laser.range_min) & (r <= laser.threshold))  # NaN compares false
+        if not len(idx):
+            continue
+        rr = r[idx]
+        angle = (heading + scan.angle_min) + idx * scan.angle_increment
+        px, py = sx + rr * np.cos(angle), sy + rr * np.sin(angle)
+        lo = np.minimum(lo, (px.min(), py.min()))
+        hi = np.maximum(hi, (px.max(), py.max()))
+    if not np.isfinite(lo).all():
+        raise ValueError("no scans")
+    scale = 1.0 / resolution
+    return KartoGrid(offset=(float(lo[0]), float(lo[1])), resolution=resolution,
+                     width=karto_round((hi[0] - lo[0]) * scale), height=karto_round((hi[1] - lo[1]) * scale))
 
 
 def occupancy(counts: Counts, min_pass: int, threshold: float) -> np.ndarray:
@@ -173,14 +278,15 @@ class Lattice:
         return cls(res, i0, j0, i1 - i0 + 1, j1 - j0 + 1, (px, py))
 
     @classmethod
-    def around(cls, grid: KartoGrid, zone, margin: int = 1):
-        """The final Karto grid's own lattice (its offset the phase, its cell boundaries) over the grid and the zone."""
+    def around(cls, grid: KartoGrid, zone, margin: int = 1, also=()):
+        """The final Karto grid's own lattice (its offset the phase, its cell boundaries) over the grid, the zone and
+        each box ``(x_min, x_max, y_min, y_max)`` of ``also`` -- the reference maps compared with it (Codex C3c-2
+        round 5: a final grid the mask made smaller must not cut the reference's cells off the count)."""
         if grid.shift != (0, 0):
             raise ValueError("around() takes a map's own grid, not a widened one")
-        x1 = grid.offset[0] + (grid.width - 1) * grid.resolution
-        y1 = grid.offset[1] + (grid.height - 1) * grid.resolution
-        return cls.covering(grid.resolution, min(zone[0], grid.offset[0]), max(zone[1], x1),
-                            min(zone[2], grid.offset[1]), max(zone[3], y1), margin, phase=grid.offset)
+        boxes = [grid_box(grid), tuple(zone), *(tuple(b) for b in also)]
+        return cls.covering(grid.resolution, min(b[0] for b in boxes), max(b[1] for b in boxes),
+                            min(b[2] for b in boxes), max(b[3] for b in boxes), margin, phase=grid.offset)
 
     def index(self, x: float, y: float) -> tuple[int, int]:
         """(row, column) of the cell holding the site point (x, y)."""
@@ -206,6 +312,22 @@ class Lattice:
 
     def empty(self) -> np.ndarray:
         return np.zeros((self.height, self.width), bool)
+
+
+def grid_box(grid: KartoGrid) -> tuple:
+    """``(x_min, x_max, y_min, y_max)`` of a map's own grid's cell centres."""
+    x0, y0 = grid.offset
+    return x0, x0 + (grid.width - 1) * grid.resolution, y0, y0 + (grid.height - 1) * grid.resolution
+
+
+def carried_box(grid: KartoGrid, transform) -> tuple:
+    """The box of a map's own grid's corner cell centres carried through ``transform`` (site <- map)."""
+    x0, x1, y0, y1 = grid_box(grid)
+    tx, ty, yaw = (float(v) for v in transform)
+    c, s_ = math.cos(yaw), math.sin(yaw)
+    xs = [tx + c * x - s_ * y for x in (x0, x1) for y in (y0, y1)]
+    ys = [ty + s_ * x + c * y for x in (x0, x1) for y in (y0, y1)]
+    return min(xs), max(xs), min(ys), max(ys)
 
 
 def on_lattice(values: np.ndarray, grid: KartoGrid, lat: Lattice, outside: int = UNKNOWN) -> np.ndarray:
@@ -354,10 +476,22 @@ PERSON_MIN_M, PERSON_MAX_M = 0.2, 0.8
 
 def auto_candidates(first_values: np.ndarray, counts: Counts, zone: np.ndarray, res: float) -> list[np.ndarray]:
     """The first map's occupied cells outside the zone that the 0.25 s samples passed at least 10 times with a hit
-    ratio of at most 0.2, in person-sized (0.2-0.8 m) 8-connected components -- each component's cells."""
+    ratio of at most 0.2, in person-sized (0.2-0.8 m) 8-connected components standing apart -- each component's cells.
+
+    Standing apart (Codex C3c-2 round 4 (a); ws1 took a grazing corner wall): the component's 8-neighbour ring of one
+    cell holds no other occupied cell of the first map."""
     p, h = counts.passes, counts.hits
-    cand = occupied(first_values) & ~np.asarray(zone, bool) & (p >= AUTO_MIN_PASSES) & (h <= AUTO_MAX_HIT_RATIO * p)
-    return [c for c in components(cand) if PERSON_MIN_M <= diameter_m(c, res) <= PERSON_MAX_M]
+    occ = occupied(first_values)
+    cand = occ & ~np.asarray(zone, bool) & (p >= AUTO_MIN_PASSES) & (h <= AUTO_MAX_HIT_RATIO * p)
+    out = []
+    for c in components(cand):
+        if not PERSON_MIN_M <= diameter_m(c, res) <= PERSON_MAX_M:
+            continue
+        own = np.zeros(occ.shape, bool)
+        own[c[:, 0], c[:, 1]] = True
+        if not (dilate(own) & ~own & occ).any():
+            out.append(c)
+    return out
 
 
 # --- the final map's checks (plan 2.3-4) ----------------------------------------------------------------------------
@@ -398,15 +532,53 @@ def zone_metrics(ref_occ: np.ndarray, ref_known: np.ndarray, final_values: np.nd
     return out
 
 
+def one_to_one_metrics(ref_occ: np.ndarray, ref_known: np.ndarray, final_values: np.ndarray, mask: np.ndarray,
+                       zone: np.ndarray, lat: Lattice, objects=()) -> dict:
+    """A diagnostic beside ``zone_metrics``, never a reason (Codex C3c-2 round 4 (b)): the same comparison with a cell
+    of slack, one to one (``match_cover``) -- reference occupied cells outside the mask no final occupied cell covers
+    (a fixed object's cells only by its own), and reference known cells no final known cell covers, with their ratio
+    to the reference's known cells; in the zone and outside it apart. On ws1 a 5 mm refit alone left 127 cells newly
+    unknown cell for cell; these figures say how much of that a cell's shift explains."""
+    ref_occ, ref_known, mask, zone = (np.asarray(a, bool) for a in (ref_occ, ref_known, mask, zone))
+    f_occ, f_known = occupied(final_values), known(final_values)
+    # one matching each over zone and outside together, split afterwards (Codex C3c-2 round 5: matched apart, a final
+    # cell on the zone's edge held a reference cell on each side), the zone covered first (round 6: of the maximum
+    # matchings which side kept the loss followed the cells' order)
+    wall = match_cover(ref_occ, f_occ, lat, exclude=mask, objects=objects, first=zone)
+    kn = match_cover(ref_known, f_known, lat, first=zone)
+    out = {}
+    for name, part in (("zone", zone), ("outside", ~zone)):
+        n = int((ref_known & part).sum())
+        k = int(part[kn[:, 0], kn[:, 1]].sum())
+        out.update({f"{name}_wall_uncovered": int(part[wall[:, 0], wall[:, 1]].sum()), f"{name}_known_uncovered": k,
+                    f"{name}_known_ref": n, f"{name}_known_uncovered_ratio": k / n if n else 0.0})
+    return out
+
+
+def own_grid_occupied(scans, laser: KartoLaser, resolution: float, min_pass: int, threshold: float,
+                      lat: Lattice) -> np.ndarray:
+    """The cells occupied in the grid Karto itself makes of ``scans`` (``karto_dims``, its own origin), carried onto
+    ``lat`` by cell centre -- a cell outside that grid is not occupied, whatever a recount on ``lat`` finds."""
+    scans = list(scans)
+    own = karto_dims(scans, laser, resolution)
+    occ = occupancy(recount(own, scans, laser), min_pass, threshold)
+    return occupied(on_lattice(occ, own, lat))
+
+
 def zone_occupancy_lost(before: Counts, after: Counts, zone: np.ndarray, min_pass: int, threshold: float,
-                        final_cover: np.ndarray) -> np.ndarray:
-    """(row, col) of the zone cells occupied in the recount without the mask and not with it -- the same scans at
-    the same final poses, so only the mask's effect is left (plan 2.3-4). A cell outside the actual final grid
-    (``final_cover``) is not occupied on the masked side: Karto sizes its grid by the scans' endpoints, so a mask
-    that takes the outer endpoints shrinks it (plan 2.3-4, Codex 10th round P2; C3c-1 code round 1 P2)."""
+                        final_cover: np.ndarray, before_own_occ: np.ndarray) -> np.ndarray:
+    """(row, col) of the zone cells occupied without the mask and not with it (plan 2.3-4). Inside the actual final
+    grid (``final_cover``) the same scans at the same final poses are recounted on one lattice with and without the
+    mask (``before`` / ``after``): only the mask's effect is left, cell for cell. Outside it the masked side holds
+    nothing, and the evidence of what was there is ``before_own_occ`` -- the unmasked scans' own Karto grid
+    (``own_grid_occupied``): a cell Karto drops at its far edge either way, or one a mask moving the origin brings
+    onto another lattice cell, is no loss (Codex C3c-2 rounds 1-2 P2-1); one the shrunk grid cut off is (plan 2.3-4,
+    Codex 10th round P2; C3c-1 code round 1 P2)."""
+    inside = np.asarray(final_cover, bool)
     was = occupancy(before, min_pass, threshold) == OCC
-    now = (occupancy(after, min_pass, threshold) == OCC) & np.asarray(final_cover, bool)
-    return np.argwhere(was & ~now & np.asarray(zone, bool))
+    now = occupancy(after, min_pass, threshold) == OCC
+    lost = (inside & was & ~now) | (~inside & np.asarray(before_own_occ, bool))
+    return np.argwhere(lost & np.asarray(zone, bool))
 
 
 # --- fixed objects and the one-to-one cover (plan 2.3-4/6) ----------------------------------------------------------
@@ -441,15 +613,21 @@ def _groups(lat: Lattice, objects) -> dict:
     return out
 
 
-def match_cover(ref: np.ndarray, final: np.ndarray, lat: Lattice, *, exclude=None, objects=()) -> np.ndarray:
+def match_cover(ref: np.ndarray, final: np.ndarray, lat: Lattice, *, exclude=None, objects=(),
+                first=None) -> np.ndarray:
     """(row, col) of the reference cells a one-to-one matching cannot cover (Hopcroft-Karp): a reference cell pairs
     with a final cell within one cell, each final cell holding one reference cell (Codex 11th round P2). A cell in a
     fixed object's footprint pairs only with a cell of the same footprint, both ways (Codex 12th round P2).
-    ``exclude``: reference cells that need no cover (the supplement's allowed-clear cells)."""
+    ``exclude``: reference cells that need no cover (the supplement's allowed-clear cells). ``first``: reference
+    cells covered as many as can be before the rest (Codex C3c-2 round 6): the matching is grown from a maximum one of
+    those alone, and an augmenting path never unmatches a matched cell, so it stays maximum on them and overall."""
     need = np.asarray(ref, bool) & ~(np.zeros_like(ref, bool) if exclude is None else np.asarray(exclude, bool))
     fin = np.asarray(final, bool)
     groups = _groups(lat, objects)
-    left = [(int(r), int(c)) for r, c in np.argwhere(need)]
+    pri = np.zeros_like(need) if first is None else np.asarray(first, bool)
+    left = [(int(r), int(c)) for r, c in np.argwhere(need & pri)] + \
+        [(int(r), int(c)) for r, c in np.argwhere(need & ~pri)]
+    k = int((need & pri).sum())
     h, w = fin.shape
     adj = []
     for r, c in left:
@@ -463,15 +641,19 @@ def match_cover(ref: np.ndarray, final: np.ndarray, lat: Lattice, *, exclude=Non
                     if (not ga and not gb) or (ga & gb):
                         nb.append((rr, cc))
         adj.append(nb)
-    match_l = _hopcroft_karp(adj)
+    match_l = _hopcroft_karp(adj, _hopcroft_karp(adj[:k]) if k else None)
     return np.array([left[i] for i, m in enumerate(match_l) if m is None], int).reshape(-1, 2)
 
 
-def _hopcroft_karp(adj: list) -> list:
-    """Maximum matching of left vertices 0..n-1 to hashable right vertices; returns each left vertex's partner."""
+def _hopcroft_karp(adj: list, start=None) -> list:
+    """Maximum matching of left vertices 0..n-1 to hashable right vertices; returns each left vertex's partner.
+    ``start``: a matching of the first vertices to grow from (their partners, in order)."""
     n = len(adj)
     match_l: list = [None] * n
     match_r: dict = {}
+    for u, v in enumerate(start or ()):
+        if v is not None:
+            match_l[u], match_r[v] = v, u
     inf = float("inf")
     while True:
         dist = [inf] * n
@@ -526,7 +708,9 @@ def _hopcroft_karp(adj: list) -> list:
 def suspects(final_values: np.ndarray, zone: np.ndarray, lat: Lattice, objects) -> list[dict]:
     """Person-sized (0.2-0.8 m) 8-connected occupied components of the final map with a cell in the zone, judged
     whole across the zone edge (Codex C3c round 2 P2-5). ``exempt`` is the id of the one fixed object whose circle
-    holds every cell centre of the blob, else None (a person_suspected)."""
+    every cell's square meets (``footprint``, as ``match_cover`` groups cells), else None (a person_suspected). Not
+    the cell centres: a surface hit lies up to half a cell diagonal from its cell's centre, and ws1 24624 left pillar
+    P2's own cells 0.255 m from its centre against r + 0.05 = 0.25 (Codex C3c-2 code round 1b (ii))."""
     zone = np.asarray(zone, bool)
     objects = sorted(objects, key=lambda o: o.id)
     out = []
@@ -537,8 +721,7 @@ def suspects(final_values: np.ndarray, zone: np.ndarray, lat: Lattice, objects) 
         if not PERSON_MIN_M <= d <= PERSON_MAX_M:
             continue
         pts = np.array([lat.centre(r, c) for r, c in comp])
-        exempt = next((o.id for o in objects
-                       if (np.hypot(pts[:, 0] - o.xy[0], pts[:, 1] - o.xy[1]) <= _radius(o) + _EPS).all()), None)
+        exempt = next((o.id for o in objects if footprint(lat, o)[comp[:, 0], comp[:, 1]].all()), None)
         out.append({"cells": [[round(float(x), 6), round(float(y), 6)] for x, y in pts],
                     "centre": [round(float(v), 6) for v in pts.mean(0)], "diameter_m": round(d, 6),
                     "exempt": exempt})

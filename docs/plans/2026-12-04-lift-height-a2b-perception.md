@@ -135,7 +135,9 @@
 
 **0 단계 Isaac 탐침**(짧은 단독 잡, 스모크 전): (1) `overlap_box` 를 `anyHit=False` 로 불러 필터 전 모든 적중의 `collision`·`rigid_body`·AABB 상면을 기록 — 대상: 정적 판(4 mm), 운동학 판, 기본 무대의 바닥 데칼·바닥 타일, `/World/Supports/*`, `/World/ScenePallets` 정적 팔레트, `/World/Pallet`. 기대: 표준 무대가 무대 전제(restOffset·시간 표본)를 통과하고(최대 restOffset·위반 수 기록), 정적·운동학 판·데칼·받침·정적 팔레트가 적중으로 나오고, 표준 무대의 바닥 평면·타일이 (i)–(iii) 으로 바닥 판별되며(빈 범위가 아님), 운동학 판을 옮긴 뒤 그 판이 정적이 아니라 바닥에서 빠지고, `/World/Forklift`·`/World/Pallet` 이 제외 규칙에 걸림. 하나라도 어긋나면 2.8 을 다시 정한다. (2) 2.3 의 픽셀 지연 측정(정지 강제 렌더 캡처 루프와 주행 프레임 경로) — **시각을 새긴 표지**로 수락 픽셀의 출처 틱을 직접 읽는다(후속 9 P2: 표지가 처음 보인 틱은 이미 수락한 픽셀의 나이 상한이 아니다 — 틱 −600 깊이를 틱 9 에 수락하고 표지는 틱 12 에 보이는 반례). 표지는 깊이 카메라 프림의 **자식**으로 붙인 얇은 상자(카메라 광축에 수직인 앞면)라 렌더되는 순간의 카메라 자세를 그대로 따른다(주행 중에도 렌더 시각의 카메라 기준 거리가 성립 — 후속 10 P2). 코드는 **보이는 앞면의 광축 z** 로 정의한다(상자 중심이 아니라 앞면; USD 카메라의 광축은 로컬 −Z 이므로 앞면 로컬 z = −코드, 중심은 그보다 두께/2 뒤). 측정은 범주(정지 캡처 10 회, 근접 캡처 10 회, 주행 프레임 100 개 이상)마다 **별도 Isaac 실행**으로 하고, 한 실행 안에서는 **하나의 단조 코드**만 쓴다(후속 11 P2 — 묶음을 나누면 예열이 앞 묶음과 겹치고, 기준 거리 교대는 직전 묶음만 구별해 두 묶음 전 픽셀을 나이 0 으로 읽는다): 실행의 첫 측정 960 틱 전을 t0 로 두고 매 물리 스텝 전에 코드 = 1.5 m + 0.001 m × (틱 − t0) — 하한 1.5 m 는 인식 카메라의 기본 근평면 1.0 m(높은 작업은 0.28 m 로 낮추는 `bottom_deck_check` 를 거부하므로 그대로, `run_transport.py` 4778) 밖이다(후속 13 P2). 실행 길이는 3,600 틱 이하로 잡아 코드가 5.1 m 를 넘지 않게 한다(주행 100 프레임은 24 틱 간격으로 2,376 틱 + 예열 960 틱 = 3,336 틱; 정지·근접 10 회는 회당 시도 한도 200 틱 안). 수락한 깊이 영상에서 표지 영역의 중앙 깊이로 출처 틱 = t0 + 반올림((깊이 − 1.5)/0.001) 을 얻고 픽셀 나이 = 수락 틱 − 출처 틱으로 적는다(시뮬 깊이는 1 mm 를 구별한다; 코드가 실행 전체에서 단조라 어떤 과거 픽셀도 다른 틱으로 읽히지 않는다). 표지 영역을 못 찾거나, 출처 틱이 [t0, 수락 틱] 밖이거나, 등간격 값에서 0.3 mm 넘게 벗어나면 '측정 못 함'. 앞면 깊이 = 코드 확인은 **측정 대역 밖의 고정 깊이 6.0 m** 로 t0 전에 정지 상태에서 몇 프레임 읽어 한다(차이 ≤ 0.3 mm; 0.5 m 는 근평면 1.0 m 에 잘린다 — 후속 13 P2) — 확인용 깊이가 측정 대역 [1.5, 5.1] m 안이면 늦게 수락된 확인 픽셀이 측정 코드로 읽힌다(후속 12 P2: 고정 1.960 m 를 틱 969 에 수락하면 나이 9 틱으로 오독). 측정 중 표지 깊이가 대역 밖(6.0 m 근처 포함)으로 읽히면 '측정 못 함'. 탐침은 카메라의 실제 클리핑 범위(근평면 < 1.5 m, 원평면 > 6.0 m)를 기록·확인하고, 표지가 1.5–6.0 m 내내 장면 물체에 가리지 않는 방향으로 차를 두고, 표지는 앞면의 광축 깊이를 유지한 채 **영상 위쪽**에 둔다 — 표준 마운트는 0.10 rad 아래를 향해 광축 중앙의 6.0 m 지점이 카메라보다 약 0.60 m 낮아 바닥에 가릴 수 있다(후속 14 참고; 표지 영역 픽셀 수를 매 프레임 기록). 정지 캡처·근접 캡처 각 10 회, 주행 프레임 100 개 이상. 최대 나이가 W/2(240 틱)를 넘거나 '측정 못 함'이 있으면 W 를 다시 정한다. 결과는 검증 문서에 원자료 경로와 함께 적는다.
 
-상위 7 절 2: 두 장면 MODE=slam seed 0–2, 영상, `aisle_rack_level` 은 KEEPOUT 0.15·SHORT_CUSP_ARC 0.6,1.0 을 명시(상위 4.2; slam 의 EXIT_EXEMPT 기본 on). GPU 시간은 총괄에 묻는다. 판정은 상위 7 절과 같고, 받침 증거의 잔차·상태·승계 기록과 원거리 `used_error.height_m`(받침 z 를 넘긴 값)을 결과에 남긴다. slam 높은 작업이 받침 증거로 멈추면 원인(마스크 번짐 등, 상위 8 절)을 적는다.
+**0 단계 탐침의 변경(총괄 결정 2026-12-05)**: 위 탐침은 A2b-2 에서 돌리지 않고 **A2b-3 로 떼어 보류**한다. 근거: A2b-2 Isaac 의 받침 위 집기 세 seed 가 모두 `coplanar`(잔차 2.1–2.3 mm)였고, 원거리 주행 프레임의 기울기 제외가 시작 정착 구간(틱 0–360)뿐이었다. A2b-2 검증 범위에는 "0 단계 탐침 미실행 — 겹침 질의 분류 범위와 픽셀 나이 미검증, W=480 은 계획값"으로 적는다. 재개 조건: 실차나 다른 장면에서 겹침 분류나 픽셀 나이가 문제 될 때, 또는 A2b 다음 단계가 W 에 기대게 될 때 총괄이 배정한다.
+
+상위 7 절 2: 두 장면 MODE=slam seed 0–2, 영상. 묶음은 런처 운영 기본값을 쓴다 — `aisle_rack_level`: KEEPOUT 0.15 명시, SHORT_CUSP_ARC off(riib 허용 목록은 최종 NAME `aisle_rack` 만이고, 한 장면은 자기 짝 비교로만 들어간다 — `riib_scene.sbatch` 127–135; slam 의 EXIT_EXEMPT 기본 on). 이 절의 첫 판은 SHORT_CUSP_ARC 0.6,1.0 명시를 요구했으나 그 규칙과 충돌해 고쳤다(총괄 2026-12-05). A2b-2 의 aisle_rack_level 3/3 은 off 설정의 결과다. 허용 목록에 넣는 일은 짝 비교가 먼저인 별건이다. GPU 시간은 총괄에 묻는다. 판정은 상위 7 절과 같고, 받침 증거의 잔차·상태·승계 기록과 원거리 `used_error.height_m`(받침 z 를 넘긴 값)을 결과에 남긴다. slam 높은 작업이 받침 증거로 멈추면 원인(마스크 번짐 등, 상위 8 절)을 적는다.
 
 ## 6. 자체 검토
 
@@ -393,3 +395,54 @@ agy(Gemini 4 Neon High)가 한도 소진(429)으로 실패해 `agents/agy.md` �
 | P2-2 시험 ② 가 피치 보정 뒤 수직 잔차를 고정하지 않음 | 피치 ±0.5°·원점 ±5 mm 네 조합: 원시 입구면 z 는 16–25 mm 어긋나고, 2.4 의 식으로 보정한 입구면 잔차는 5 mm 탐색 칸 안(수평 캡처 +2.25 mm), 같은 z 를 몸체 중심에서 보정하면 깊이/2·sin(피치) = 2.6 mm 달라짐을 시험에 고정 |
 | P2-3 T11 높은 면 합성 검출 사례 없음 | 탐색을 넓혀 T11 양성 자리를 찾음(2.6), 2.15·2.95 m 를 시험에 고정 |
 | P3 같은 이름의 두 사양이면 첫 패스 표가 덮어씀 | 높은 맞춤에서 표의 키 수가 가설 수와 다르면 `ValueError`(바닥 맞춤은 그대로), 시험 |
+
+**2 차**(c8dedb1a): P1 없음, P2-2·P2-3·P3 닫힘(Codex 가 보정 부호 반전·원점 항 삭제·받침 이동 생략으로 새 시험이 실패함을 재현). P2-1 은 남음 — 잡 24261 이 `--record-boundary` 만 붙여 형식 1 로 기록 중이었고 재생기는 형식 2 만 읽는다(러너 기본값 1, `replay.check_format`). 24261 을 취소하고 `--record-boundary-format 2` 로 24267 을 다시 냈다. 덧붙인 P3 성격의 제안(중복 이름 시험의 바닥 분기도 결과를 단언)은 반영: 쌍둥이 사양의 바닥 맞춤이 단일 사양의 결과와 같고 원시 기준이 없음을 단언.
+
+### A2b-2 구현에서 계획과 달라진 점
+
+- **근접 캡처의 기울기 창**: 계획은 캡처 응답에 창을 싣는다고 적었으나, 바닥 캡처 응답의 바이트를 바꾸지 않으려고 코어가 별도 훅 `raised_tilt_window` 로 읽는다. 러너는 이 훅을 기록 포트(`SimTruth.tilt_window`, 응답 = 창 + 그 틱 + 초과 여부)로 감싸고, 캡처별 기록(`state["raised_tilt_captures"]`)은 포트 밖에서 남겨 재생이 같은 기록을 만든다. 물리 스텝이 쓰는 계수(`state["raised_tilt"]`: 주행 프레임 수·제외 수·실행 최대)는 스텝 감시 키다.
+- **원거리 주행 프레임 제외**: `FarRuntime.drive_frame(…, tilt=)` 를 높은 작업만 넘긴다(기록 `tilt_max_rad`, 초과면 `skipped: "tilt"`). 바닥 프레임 기록은 키가 그대로다.
+- **원거리 요약**: 높은 작업만 `lift_m`·`raised` 를 남기고 `recompute_far_recognition` 이 그것으로 맞춤을 다시 만든다. `diagnose_detection` 은 계획대로 실행 단위 `lift_surfaces` 로 높은 기록을 깊이 파일을 열기 전에 거부하고 그 입력만 건너뛴다(첫 구현은 시도별 `support_frame_m` 으로 깊이 로드 뒤에 거부해 계획과 어긋났다 — Codex A2b-2 1 차 P2-2).
+- **A2a 높은 truth 기록**: 2.8 의 겹침 질의·`fork_load_state` 포트·접촉 감시 키가 높은 truth 작업에도 붙으므로 A2a 의 높은 truth 기록(`la2a_smoke_83387ee6*`)은 A2b 러너로 재생되지 않는다(새 포트 호출이 기록에 없음). runs29 와 바닥 기록은 해당 없음. A2b 의 높은 작업 재생 근거는 A2b 스냅숏으로 찍은 형식 2 Isaac 기록이다.
+
+### A2b-2 구현 리뷰 (Codex)
+
+**1 차**(8794a9e4): P1 — 러너의 `FarRuntime` 생성에 `lift_m`·`raised` 가 빠짐 → 6a26435f 에서 고침(바닥 작업은 인자 없음, Codex 가 바닥 응답·요약 바이트 일치 확인). 이어진 검토의 지적과 처리:
+
+| 지적 | 처리 |
+|---|---|
+| P2-1 무대 순회가 인스턴스 프록시를 안 봄, 원점 z 0 의 경사 `Plane` 이 바닥으로 분류됨 | `Usd.TraverseInstanceProxies()`, 평면은 축과 월드 변환으로 법선이 +z 일 때만 상면 z(아니면 None → 바닥 아님), restOffset 은 속성 이름으로 읽음; `tests/unit/sim/test_support_overlap.py`(메모리 무대, pxr 없으면 건너뜀) |
+| P2-2 `diagnose_detection` 이 깊이 로드 뒤 시도별로 거부 | 실행 단위 `lift_surfaces` 로 깊이 로드 전에 거부, CLI 는 다음 입력 계속; 집기 0·캡처 실패 기록까지 시험 |
+| P2-3 형식 2 실패 재생 통합시험 없음 | 러너와 같은 순서(물리 스텝이 창을 채움 → `tilt_window` 포트 → 포트 밖 계수 → `fork_load_state` → `support_overlap` → 거부)를 기록·재생해 정상·기울기 초과·놓기 막힘에서 상태와 종료 사유가 같음(`tests/unit/test_replay_raised_ports.py`), 러너 배선 문자열 확인. 실제 러너 전체의 형식 2 재생은 A2b 스냅숏의 Isaac 기록으로 |
+| P3 `run_max_rad` 가 정착 표본을 뺌 | 정착 행의 최대로 시작 |
+
+**2 차**(5a8a4b20·271e138d): 새 P2 — 전단이 든 평면은 축 방향이 법선이 아님 → e7b39c05(선형부의 역으로 법선을 옮김, 전단 0.2 는 None). P2-3(실제 러너 실패 경로의 형식 2 재생)은 미해결로 남아 아래 주입 인자로 닫는다.
+
+### A2b-2 실패 주입 (`--raised-inject`, 총괄 승인 2026-12-04)
+
+러너의 실패 분기를 Isaac 형식 2 기록으로 보이고 재생하려고 시험 전용 인자 `--raised-inject` 를 둔다(CPU 로 `drive()` 를 돌리는 틀보다 작다). 총괄 조건 넷과 구현:
+
+1. **기본 off·시험 전용**: 운영 런처(`riib_scene.sbatch`·`isaac_live.sbatch`·`slam_survey.sbatch`)는 EXTRA_ARGS 의 `--raised-inject`(고유 접두어 포함)를 거부한다. 들어가는 길은 `deploy/riibotics/raised_inject.sbatch` 하나 — 종류를 확인하고 형식 2 경계 기록과 VIDEO=off 를 붙여 riib 런처를 **source** 한다. riib 는 `RIIB_RAISED_INJECT` 를 자기를 source 한 파일(`BASH_SOURCE[1]`)이 스냅숏의 래퍼와 바이트까지 같을 때만 받는다(호출자가 정하는 변수만으로는 안 됨 — Codex 3 차 P2-1). 근접 계약은 `near_inject` 처럼 `RUN_SPECIFIC_ARGUMENTS` 에 등록했다.
+2. **이름이 남음**: `riib_defaults.txt` 의 `RAISED_INJECT=…`, `result.json` 의 `raised_inject`(이름·실제로 걸린 것 `fired`)·`arguments.raised_inject`(주었을 때만)·`raised_end.inject`, 기울기 주입이 걸린 캡처 기록의 `injected`.
+3. **off 바이트 동일**: 주입이 꺼지면 바뀐 값이 없다(훅은 그대로 `lambda: ppos[2]`, 캡처 기록·인자 기록에 키 없음). 재생 게이트 runs29 와 바닥 기록 재생으로 확인한다.
+4. **Isaac**: 측정 잡이 없을 때 순차, 결정 모드라 큐가 빌 때까지 기다리지 않음, 기동 실패는 `--retries 2`, 예약은 실측만큼.
+
+러너는 주입이 켜져야 하는 조건을 Isaac 전에 거부한다: 형식 2 경계 기록이 없으면(파서), 높은 작업이 아니면, 기울기 종류인데 `--use-perception` 이 아니면(계획 동결 뒤). 각 주입은 기록 포트 **밖**에서 값을 바꾸거나 러너가 스스로 끝내므로 재생이 기록의 인자로 같은 분기를 탄다.
+
+| 종류 | 바꾸는 곳 | 경계 기록 종료(`ending.message`, 재생이 비교) | `result.json` `failure_reason` | 함께 볼 것 |
+|---|---|---|---|---|
+| `pick_obstacle` | 집기 겹침 질의의 적중에 정적 장애물(`/World/RaisedInject/Obstacle`, 면 + 0.2 m) 추가 | `surface_unsupported:footprint_obstructed` | 같음 | 첫 기록 틱 −1 에서 코어 생성 전 종료: `raised_end`·주행 명령 없음 |
+| `drop_obstacle` | 놓기 겹침 질의에 같은 장애물 | `surface:drop_obstructed` | 같음 | 하역 뒤 판정, 겹침 기록 `support_overlap.drop` |
+| `far_tilt` | 첫 원거리 캡처의 기울기 창을 초과로(측정값은 그대로) | `surface:support_unverified` | 같음 | `support_evidence.stops[0].why == "tilt"`, 표적 채택 전 |
+| `near_tilt` | 첫 근접 캡처의 창을 초과로 | `surface:support_unverified` | 같음 | 근접 검출 전 종료 |
+| `loaded_core` | 들기 단계에서만 팔레트 높이를 집기 면으로 읽음 | `recovery_required:pallet_not_lifted` | 같음 | `raised_end`: `load == "loaded"`, `applied.wheels_zero`, `applied.lift_hold_m` = 유지 명령 |
+| `loaded_runner` | 첫 운반 틱에 러너가 끝냄 | `raised_inject:loaded_runner` | `recovery_required:raised_inject:loaded_runner` | `raised_end`: `boundary == "runner"`, `load == "loaded"`, 바퀴 0·유지 명령 |
+| `contacts_unreadable` | 첫 운반 물리 스텝의 접촉 보고를 판독 불가로(스텝 안 — 스텝 감시 키 `support_contacts`·`raised_inject` 로 재생에 전달) | `contacts_unreadable` | `recovery_required:contacts_unreadable` | 하역 뒤 판정: `support_contacts.unreadable_steps == 1`, `raised_end.load == "empty"` |
+
+모든 주입 실행에서 `raised_inject.fired == [<종류>]` 를 확인하고(걸리지 않은 주입은 무효), 재생은 종료와 `final_state` 가 기록과 같아야 한다. `main()` 은 `surface…`·`recovery_required:` 로 시작하지 않는 높은 작업의 사유에 `recovery_required:` 를 붙이므로 두 기록의 기대값이 다를 수 있다(Codex 4 차 P2).
+
+3 차 Codex 지적과 처리: P2-1 위 source 확인. P2-2 래퍼에 번들 사전 검사가 찾는 `DRY_RUN`·`RUNNER_ARGS` 주석. P2-3 실패 사유 등록(`raised_inject:` 접두어, 겹침·무대 거부와 주입 거부의 동적 사유, `test_failures` KNOWN). P2-4 계획 ⑥ 의 접촉 판독 실패 형식 2 재생이 빠짐 → `contacts_unreadable` 추가(Isaac 13 회), `raised_end.inject` 를 `drive()` 의 종료 경계에서 붙여 경계 종료 상태에 들어가게. 재생 판정은 종료 사유와 함께 `raised_end`(적재 `loaded`·바퀴 0·유지 명령), `support_contacts` 를 본다. 집기 막힘은 첫 틱 −1 에서 코어 생성 전에 끝나므로 `raised_end`·주행 명령이 없는 것을 본다.
+
+### A2b-2 범위 밖: conveyor 장면 배달 접근 구간의 SLAM 오정합 (총괄 2026-12-04)
+
+A2b-2 Isaac(잡 24342)의 conveyor_raised SLAM 실행 다섯 회(정상 seed 0–2, 주입 `contacts_unreadable`·`drop_obstacle`)가 모두 운반 끝 같은 자리에서 처리한 스캔 하나에 0.30–0.36 m 튀어 실패하거나 내림이 막혔다. 받침과 A2b 가 없는 바닥 대조(main feac5fee 의 바닥 `conveyor`, 받침만 뺀 같은 장면, seed 0·1, 잡 24362)에서도 같은 구간의 큰 SLAM 보정(0.41·0.36 m)이 재현됐다. 바닥과 높은 작업의 튐이 같은 촉발 조건인지는 미확정이다(Codex 결과 검토 1·2 차). 재현 조건: 자리 진실 기준 (−7.5, −2.8)(conveyor_b 로 도는 구간), t ≈ 86–93 s, 0.30–0.41 m, 온라인 매핑(Riibotics 장면에 승인된 조사 지도 묶음 없음). A2b-2 범위 밖으로 분리하고, 원인 조사·해결(예: conveyor 장면 조사 지도 묶음을 만들어 위치추정으로 돌리기)은 A2b-2 머지 뒤 총괄이 따로 배정한다. A2b-2 의 받침 위 정상 증거는 aisle_rack_level 정상 3 회와 A2b 스냅숏의 진실 위치추정 conveyor_raised 1 회(잡 24466)로, SLAM 튐에 가려진 두 주입은 진실 위치추정으로 다시 돌린 결과로 판정한다(24342 의 두 회는 주입 판정상 미판정이며 실행 결과상 실패다). 결과: `docs/validation/2026-12-04-lift-height-a2b2-isaac.md`.
