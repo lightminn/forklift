@@ -81,13 +81,15 @@ def hello(deadline_ms=21_000, start=A, map_id="m1"):
     return rl.Hello(7, map_id, 1, start, deadline_ms * MS)
 
 
-def bootstrap(core, io, k, pose_given, pose_true=None, *, with_map=True, map_grid=GRID, sid0=0):
-    """Seven start scans of the scene at ``pose_true``; slam_toolbox answers 1, 5, 6, 7 at ``pose_given``."""
+def bootstrap(core, io, k, pose_given, pose_true=None, *, with_map=True, map_grid=GRID, sid0=0, scan_of=None):
+    """Seven start scans of the scene at ``pose_true``; slam_toolbox answers 1, 5, 6, 7 at ``pose_given``.
+    ``scan_of(sid, stamp_ns)``: the scans instead of ``GRID``'s at ``pose_true``."""
     pose_true = pose_given if pose_true is None else pose_true
     core.on_instance_ready(k)
     for i in range(1, 8):
         io.ns += 50 * MS
-        core.on_frame(rl.RealScan(scan_at(sid0 + i, pose_true, io.ns), io.ns))
+        scan = scan_at(sid0 + i, pose_true, io.ns) if scan_of is None else scan_of(sid0 + i, io.ns)
+        core.on_frame(rl.RealScan(scan, io.ns))
         if i in (1, 5, 6, 7):
             core.on_pose(k, io.ns, pose_given)
             if i == 1 and with_map:
@@ -140,6 +142,68 @@ def test_scans_off_the_walls_are_not_localized_and_no_fault():
     core = BridgeCore(io, BUNDLE, (0.0, 0.0, 0.0, 0.0))
     core.on_frame(hello())
     bootstrap(core, io, 1, A, pose_true=(1.2, 3.6, 1.0))  # slam answers at A, the scans were taken elsewhere
+    assert io.states()[-1] == (1, "not_localized") and not core.closed
+
+
+# --- the grid's +x / +y edge (Karto) ------------------------------------------------------------------------------------
+def karto_room(*, far_walls=False) -> slam_map.Grid:
+    """What slam_toolbox 2.8.5's Karto makes of a rectangular room: its grid is round(extent / res) cells from the
+    nearest hit and a hit goes into cell round((x - min) / res), so the walls at the +x / +y extremes fall outside it --
+    only the -x / -y walls (row 0, column 0) are in the 5 m x 5 m grid. ``far_walls``: TEST ONLY, walls at 4.9 m too
+    (row and column 98), for a room whose -x / -y walls are the ones outside."""
+    data = np.zeros((100, 100), np.int8)
+    data[0, :] = data[:, 0] = 100
+    if far_walls:
+        data[98, :] = data[:, 98] = 100
+    return slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+
+
+def rect_scan_of(pose, x0, x1, y0, y1, noise_m=0.005, beams=360):
+    """Scans from ``pose`` into the rectangle's walls with uniform range error +-``noise_m`` (Codex C3a round 19's
+    counterexample: a rectangle, 5 cm cells, +-5 mm)."""
+    def scan_of(sid, stamp_ns):
+        x, y, yaw = pose
+        a = yaw - math.pi + np.arange(beams) * (2 * math.pi / beams)
+        c, s = np.cos(a), np.sin(a)
+        best = np.full(beams, np.inf)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            for p, d, edges in ((x, c, (x0, x1)), (y, s, (y0, y1))):
+                for e in edges:
+                    t = (e - p) / d
+                    best = np.where((t > 0) & (t < best), t, best)
+        r = best + np.random.default_rng(sid).uniform(-noise_m, noise_m, beams)
+        return slam_link.Scan(sid, stamp_ns / 1e9, (0.0, 0.0, 0.0), r.astype(np.float32), -math.pi,
+                              2 * math.pi / beams, 0.1, 8.0)
+    return scan_of
+
+
+def edge_start(x0, x1, y0, y1, *, far_walls=False):
+    io = IO()
+    grid = karto_room(far_walls=far_walls)
+    core = BridgeCore(io, SimpleNamespace(map_id="m1", grid=grid), (0.0, 0.0, 0.0, 0.0))
+    core.on_frame(hello())
+    bootstrap(core, io, 1, A, map_grid=grid, scan_of=rect_scan_of(A, x0, x1, y0, y1))
+    return io, core
+
+
+def test_the_walls_karto_left_just_past_the_grid_s_x_y_edge_count_as_walls():
+    """ws1 jobs 24085 / 24089 (C3a real stack): the far walls lie in the last rounding bucket, outside the grid; the
+    shared score read about half the endpoints on walls. The start check counts endpoints within one cell past the
+    +x / +y edges as on the wall the survey's farthest hits made (lead decision (a), 2026-12-04)."""
+    shared = slam_map.endpoint_fraction(karto_room(), A, rect_scan_of(A, 0.02, 5.01, 0.02, 5.01)(1, 0).ranges_m,
+                                        -math.pi, 2 * math.pi / 360, 0.1, 8.0)
+    assert shared < 0.65  # the shared score is unchanged (sim L4)
+    io, core = edge_start(0.02, 5.01, 0.02, 5.01)
+    assert io.states()[-1] == (1, "ready"), io.frames[-1]
+
+
+@pytest.mark.parametrize("walls, far", [((0.02, 5.5, 0.02, 5.5), False),     # an open door / an object outside the map
+                                        ((0.02, 5.08, 0.02, 5.08), False),   # more than one cell past the edge
+                                        ((-0.03, 4.92, -0.03, 4.92), True)])  # past -x / -y, which Karto keeps
+def test_endpoints_further_out_or_past_the_other_edges_are_not_walls(walls, far):
+    """실차-전체-파이프라인 (2026-12-04): only the one-cell band past +x / +y counts, so ends beyond it -- an open door,
+    an object outside the map -- or past the -x / -y edges do not make ready."""
+    io, core = edge_start(*walls, far_walls=far)
     assert io.states()[-1] == (1, "not_localized") and not core.closed
 
 

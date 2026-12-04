@@ -32,6 +32,10 @@ Rules (design 6.1, 2):
 
 from __future__ import annotations
 
+import math
+
+import numpy as np
+
 from forklift_core.localization import slam_link, slam_map
 from forklift_core.localization import slam_real_link as rl
 from forklift_core.localization.slam_pose import compose, invert
@@ -40,6 +44,33 @@ STARTUP_SCANS = 7
 EXPECT = (1, 5, 6, 7)
 CHECK = (5, 6, 7)  # the bootstrap scans the localization check reads (L4)
 WARMUP_S = 0.5  # how long a start scan that expects no /pose waits before it is answered skipped
+
+
+def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad: float, angle_increment_rad: float,
+                         range_min_m: float, range_max_m: float) -> float:
+    """The start check's endpoint fraction: ``slam_map.endpoint_fraction`` (the survey's occupied cells dilated by one)
+    plus the endpoints within one cell past the grid's +x / +y edges. slam_toolbox 2.8.5's Karto sizes its grid as
+    round(extent / resolution) cells from the nearest hit and puts a hit into cell round((x - min) / resolution), so the
+    hits in the last rounding bucket at the +x / +y extremes -- the survey's farthest walls -- fall outside both the
+    bundle's grid and /map (upstream Jazzy adds a cell; the image does not; plan 2026-12-03-real-survey-map 5, lead
+    decision (a) 2026-12-04). Only that band counts: an endpoint further out (an open door, an object outside the map)
+    or past the -x / -y edges, which Karto keeps, is no wall. The shared score (sim L4) is unchanged."""
+    r = np.asarray(ranges, float)
+    angles = laser_pose[2] + angle_min_rad + angle_increment_rad * np.arange(len(r))
+    measured = np.isfinite(r) & (r >= range_min_m) & (r <= range_max_m)
+    if not measured.any():
+        return math.nan
+    points = np.column_stack((laser_pose[0] + r[measured] * np.cos(angles[measured]),
+                              laser_pose[1] + r[measured] * np.sin(angles[measured])))
+    rows, cols, inside = grid.cells_of(points)
+    on_wall = inside & slam_map.dilated(grid.occupied(), 1)[rows, cols]
+    dx, dy = points[:, 0] - grid.origin[0], points[:, 1] - grid.origin[1]
+    c, s = math.cos(grid.origin[2]), math.sin(grid.origin[2])
+    col = np.floor((c * dx + s * dy) / grid.resolution_m)
+    row = np.floor((-s * dx + c * dy) / grid.resolution_m)
+    h, w = grid.data.shape
+    band = ((col == w) & (row >= -1) & (row <= h)) | ((row == h) & (col >= -1) & (col <= w))
+    return float((on_wall | band).sum()) / len(points)
 
 
 class BridgeCore:
@@ -192,7 +223,7 @@ class BridgeCore:
             if aw["index"] in CHECK:
                 x, y, _z, yaw = self.laser
                 laser_pose = compose(pose, (x, y, yaw))
-                cur["fractions"].append(slam_map.endpoint_fraction(
+                cur["fractions"].append(start_check_fraction(
                     self.bundle.grid, laser_pose, scan.ranges_m, scan.angle_min_rad, scan.angle_increment_rad,
                     scan.range_min_m, scan.range_max_m))
                 cur["poses"].append(pose)
@@ -257,4 +288,4 @@ class BridgeCore:
         self._state(cur["id"], "ready")
 
 
-__all__ = ["BridgeCore", "CHECK", "EXPECT", "STARTUP_SCANS", "WARMUP_S"]
+__all__ = ["BridgeCore", "CHECK", "EXPECT", "STARTUP_SCANS", "WARMUP_S", "start_check_fraction"]
