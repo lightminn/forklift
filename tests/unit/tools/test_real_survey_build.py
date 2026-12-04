@@ -1602,7 +1602,9 @@ def _pass(pass_dir, settings, folder, *, fit=None, mask=None, out=None, keep_mas
     if mask is not None:
         masker, sha = rsb.rse.load_masker(mask, first_report_sha256=view["report_sha256"], fit_sha256=view["sha256"],
                                           slam_params=PARAMS, laser_xyz_yaw=settings.laser_xyz_yaw,
-                                          origin_cur=view["origin_rear"], zone=_zone_of(folder))
+                                          origin_cur=view["origin_rear"], zone=_zone_of(folder),
+                                          mask_sha256=hashlib.sha256(Path(mask).read_bytes()).hexdigest(),
+                                          transform=json.loads(Path(fit[0]).read_text())["transform"])
     origin = view["origin_rear"] if view else (0.0, 0.0, 0.0)
     bridge = FakeBridge()
     rsb.drive(rsb.make_inputs(paths, settings, origin_rear=origin), bridge, pass_dir / "drive", records=records,
@@ -1715,7 +1717,8 @@ def test_the_mask_takes_a_person_seen_and_then_seen_through(person_build):
     assert chain["files"] == {f"b1/first/{k}": hashlib.sha256((b / "first" / k).read_bytes()).hexdigest()
                               for k in (*rsb.rse.PASS_FILES, "build_report.json")}
     assert mask["fit_sha256"] == hashlib.sha256((b / "fit.json").read_bytes()).hexdigest()
-    assert rsb.main(["mask-empty", str(b / "mask.json")]) == 1
+    assert rsb.main(["mask-empty", str(b / "mask.json"), "--sha256",
+                     hashlib.sha256((b / "mask.json").read_bytes()).hexdigest()]) == 1
 
 
 def test_the_final_drive_sends_the_masked_beams_as_nan(person_build, settings):
@@ -1758,7 +1761,8 @@ def test_a_person_there_the_whole_time_is_not_auto_erased(tmp_path, settings):
     assert _mask(b) == 0
     mask = json.loads((b / "mask.json").read_text())
     assert mask["empty"] and mask["entries"] == [] and mask["chains"] == {} and mask["dilated"] == {}
-    assert rsb.main(["mask-empty", str(b / "mask.json")]) == 0
+    assert rsb.main(["mask-empty", str(b / "mask.json"), "--sha256",
+                     hashlib.sha256((b / "mask.json").read_bytes()).hexdigest()]) == 0
 
 
 def test_no_auto_erase_leaves_the_person_and_a_second_mask_is_refused(tmp_path, settings):
@@ -1803,7 +1807,8 @@ def test_a_mask_not_of_these_files_refuses_the_final_drive(person_build, setting
     with pytest.raises(rsb.rse.Refused) as e:
         rsb.rse.load_masker(b / "mask.json", first_report_sha256=view["report_sha256"], fit_sha256=view["sha256"],
                             slam_params=params, laser_xyz_yaw=settings.laser_xyz_yaw, origin_cur=view["origin_rear"],
-                            zone=_zone_of(folder))
+                            zone=_zone_of(folder), mask_sha256=hashlib.sha256((b / "mask.json").read_bytes()).hexdigest(),
+                            transform=json.loads((b / "fit.json").read_text())["transform"])
     assert e.value.reason == why
 
 
@@ -1816,7 +1821,7 @@ def test_the_drive_command_refuses_a_mask_before_connecting(person_build, settin
     rc = rsb.main(["drive", str(sock), str(folder), str(tmp_path / "d"), "--laser=" + rsb.laser_arg(settings),
                    "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--fit", str(b / "fit.json"),
                    "--first-report", str(b / "first" / "build_report.json"), "--mask", str(other),
-                   "--slam-params", str(PARAMS)])
+                   "--mask-sha256", hashlib.sha256(other.read_bytes()).hexdigest(), "--slam-params", str(PARAMS)])
     assert rc == 2
     assert json.loads((tmp_path / "d" / "drive.json").read_text())["problems"][0][1] == "mask_not_this_build"
 
@@ -2129,13 +2134,16 @@ def _zone(b):
     return tuple(float(v) for v in sr.load_site_record(b / "survey" / "site_record.yaml").zone)
 
 
-def _masker_of(b, folder, settings, mask=None):
+def _masker_of(b, folder, settings, mask=None, sha=None):
     _p, records = rsb.check_records(rsb.survey_paths(folder), settings)
     view, _ = rsb.read_fit(b / "fit.json", records=records, settings=settings,
                            first_report=b / "first" / "build_report.json")
-    return rsb.rse.load_masker(b / "mask.json" if mask is None else mask, first_report_sha256=view["report_sha256"],
-                               fit_sha256=view["sha256"], slam_params=PARAMS, laser_xyz_yaw=settings.laser_xyz_yaw,
-                               origin_cur=view["origin_rear"], zone=_zone(b))
+    path = b / "mask.json" if mask is None else mask
+    return rsb.rse.load_masker(path, first_report_sha256=view["report_sha256"], fit_sha256=view["sha256"],
+                               slam_params=PARAMS, laser_xyz_yaw=settings.laser_xyz_yaw,
+                               origin_cur=view["origin_rear"], zone=_zone(b),
+                               mask_sha256=sha or hashlib.sha256(path.read_bytes()).hexdigest(),
+                               transform=json.loads((b / "fit.json").read_text())["transform"])
 
 
 @pytest.mark.parametrize("edit", ["zone_cell", "not_the_dilation", "unknown_chain"])
@@ -2288,13 +2296,15 @@ def test_a_pass_file_changed_under_the_bundle_is_an_environment_exit(tmp_path, s
 
 def test_with_a_mask_the_two_percent_rule_reads_the_control_and_then_what_the_mask_changed(person_build, settings,
                                                                                            monkeypatch):
-    """Codex C3c-2 code round 1b (i): with a mask the 2 % rule is two -- the first map carried by the fit against the
-    unmasked control (the refit), and the control against the final (what the mask changed: its pose change too, ws1
-    24624 b2) -- each recorded; a zone cell the control knew and the final does not fails the second."""
+    """Codex C3c-2 code rounds 1b (i) and 2: the 2 % rule on the net change (the first map carried by the fit against
+    the final) always, and with a mask on each step too -- the refit (first carried against the unmasked control, on
+    the control's own lattice) and what the mask changed (the control against the final: its pose change too, ws1
+    24624 b2); a zone cell the control knew and the final does not fails the net and the mask step."""
     folder, b, _ = person_build
     block = _erase(b, settings, folder)
     assert block["verdict"] == "pass"
-    assert block["metrics"]["against"] == "control" and block["metrics_control"]["against"] == "final"
+    assert block["metrics"]["against"] == "final" and block["metrics_refit"]["against"] == "control"
+    assert block["metrics_control"]["against"] == "final"
     real = rsb.survey_erase.on_lattice
     calls = []
 
@@ -2312,4 +2322,83 @@ def test_with_a_mask_the_two_percent_rule_reads_the_control_and_then_what_the_ma
     monkeypatch.setattr(rsb.survey_erase, "_over", lambda count, n: count > 0)  # one cell is over here
     block = _erase(b, settings, folder)
     assert "zone_unknown_new" in block["reasons"] and block["metrics_control"]["zone_unknown_new"] == 1
-    assert block["metrics"]["zone_unknown_new"] == 0
+    assert block["metrics"]["zone_unknown_new"] == 1 and block["metrics_refit"]["zone_unknown_new"] == 0
+
+
+def test_the_refit_step_is_read_on_the_controls_own_lattice(person_build, settings):
+    """Codex C3c-2 code round 2 P2-2: the refit's metrics do not depend on where the masked final's grid lies."""
+    from forklift_core.live import site_record as sr
+
+    folder, b, _ = person_build
+    block = _erase(b, settings, folder)
+    params = rsb.rse.karto_params(PARAMS)
+    res = params["resolution"]
+    fit = json.loads((b / "fit.json").read_text())
+    first = rsb.rse.read_pass(b / "first")
+    control = rsb.rse.read_pass(b / "control")
+    fb = rsb.rse.read_bundle(b / "first" / "bundle", first.report["map_id"])
+    cb = rsb.rse.read_bundle(b / "control" / "bundle", control.report["map_id"])
+    zone = tuple(float(v) for v in sr.load_site_record(b / "survey" / "site_record.yaml").zone)
+    se = rsb.survey_erase
+    lat = se.Lattice.around(cb.karto_grid(res), zone)
+    ref = se.carry(fb.values, fb.karto_grid(res), tuple(fit["transform"]), lat)
+    zl = se.zone_cells(lat, zone)
+    want = se.zone_metrics(se.occupied(ref), se.known(ref), se.on_lattice(cb.values, cb.karto_grid(res), lat),
+                           np.zeros(zl.shape, bool), zl)
+    assert {k: v for k, v in block["metrics_refit"].items() if k != "against"} == want
+
+
+@pytest.mark.parametrize("edit", ["first_P", "first_origin", "max_laser_range"])
+def test_a_mask_whose_chain_placement_is_not_the_fits_refuses(person_build, settings, tmp_path, edit):
+    """Codex C3c-2 code round 2 P2-1: a chain's transform and origin come from the fit and the passes the mask was
+    made from (first: the fit's transform, origin 0; b<j>: identity, b<j>'s fitted start), its laser range from the
+    parameters -- an edited mask is refused by the drive and gives no erase block."""
+    folder, b = _tree(person_build, tmp_path)
+    m = json.loads((b / "mask.json").read_text())
+    if edit == "first_P":
+        m["chains"]["first"]["P"] = [0.0, 0.3, 0.0]
+    elif edit == "first_origin":
+        m["chains"]["first"]["origin"] = [0.1, 0.0, 0.0]
+    else:
+        m["max_laser_range"] = 6.0
+    (b / "mask.json").write_text(json.dumps(m))
+    with pytest.raises(rsb.rse.Refused) as e:
+        _masker_of(b, folder, settings)
+    assert e.value.reason in ("mask_not_this_build", "mask_source_mismatch")
+    with pytest.raises(rsb.rse.Refused) as e:
+        _erase(b, settings, folder)
+    assert e.value.reason == "erase_inputs_mismatch"
+
+
+def test_the_drive_takes_only_the_mask_the_mask_step_published(person_build, settings, tmp_path):
+    """Codex C3c-2 code round 2 P2-1: the runner passes the hash ``mask`` printed; a mask.json of other bytes (even
+    one that passes every check) is refused before connecting, and ``mask-empty`` refuses it too (exit 3)."""
+    folder, b, _ = person_build
+    raw = (b / "mask.json").read_bytes()
+    other = tmp_path / "mask.json"
+    other.write_bytes(raw + b"\n")
+    sha = hashlib.sha256(raw).hexdigest()
+    with pytest.raises(rsb.rse.Refused) as e:
+        _masker_of(b, folder, settings, mask=other, sha=sha)
+    assert e.value.reason == "mask_not_this_build"
+    _masker_of(b, folder, settings, sha=sha)
+    assert rsb.main(["mask-empty", str(b / "mask.json"), "--sha256", sha]) == 1  # not empty, the one published
+    assert rsb.main(["mask-empty", str(other), "--sha256", sha]) == 3
+
+
+def test_the_runner_hands_the_published_mask_hash_to_mask_empty_and_the_final_drive(tmp_path):
+    """Codex C3c-2 code round 2 P2-1: the runner reads the hash from the mask step's last line and passes it on."""
+    import subprocess
+
+    src = (REPO / "deploy/survey/real_survey_build.sh").read_text()
+    assert '"${TOOL[@]}" mask-empty "$BUILD/mask.json" --sha256 "$MSHA"' in src
+    assert '--mask "$BUILD/mask.json" --mask-sha256 "$MSHA"' in src
+    line = src[src.index("MSHA=$("):src.index('|| stop 3 "mask_hash_unread"')].rstrip(" \\\n")
+    log = tmp_path / "mask.log"
+    sha = "ab" * 32
+    log.write_text("noise\n" + json.dumps({"ok": True, "mask": "x", "empty": False, "sha256": sha}) + "\n")
+    got = subprocess.run(["bash", "-c", f'BUILD={tmp_path}; {line} && printf %s "$MSHA"'.replace(
+        '"$BUILD/mask.log"', str(log))], capture_output=True, text=True)
+    assert got.returncode == 0 and got.stdout == sha
+    log.write_text(json.dumps({"ok": True}) + "\n")
+    assert subprocess.run(["bash", "-c", f"{line}".replace('"$BUILD/mask.log"', str(log))]).returncode != 0

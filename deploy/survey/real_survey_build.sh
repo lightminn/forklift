@@ -119,8 +119,12 @@ case "$MRC" in
   2) stop 2 "mask_refused: $(tail -1 "$BUILD/mask.log")" ;;
   *) stop 3 "mask_exit $MRC: $(tail -1 "$BUILD/mask.log")" ;;
 esac
+# the hash of the bytes the mask step published: mask-empty and the final drive take only that mask (Codex C3c-2 code
+# round 2 P2-1); the drive records it and the erase check reads mask.json against it
+MSHA=$(tail -1 "$BUILD/mask.log" | grep -oE '"sha256": "[0-9a-f]{64}"' | grep -oE '[0-9a-f]{64}') \
+  || stop 3 "mask_hash_unread"
 FITARGS=(--fit "$BUILD/fit.json" --first-report "$BUILD/first/build_report.json")
-"${TOOL[@]}" mask-empty "$BUILD/mask.json" > /dev/null
+"${TOOL[@]}" mask-empty "$BUILD/mask.json" --sha256 "$MSHA" > /dev/null
 case "$?" in
   0) ;;
   1) # the same scans on the same fitted start without the mask: the erase check's alignment reference
@@ -129,7 +133,7 @@ case "$?" in
      case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "control: $PASS_WHY" ;; *) echo "BUILD_EXIT 1 control"; exit 1 ;; esac ;;
   *) stop 3 "mask_unreadable" ;;
 esac
-map_pass final "$FINAL" "${FITARGS[@]}" --mask "$BUILD/mask.json" --slam-params "$PARAMS"
+map_pass final "$FINAL" "${FITARGS[@]}" --mask "$BUILD/mask.json" --mask-sha256 "$MSHA" --slam-params "$PARAMS"
 echo "final BUILD $PASS_RC $(date -Is)"
 case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "final: $PASS_WHY" ;; *) echo "BUILD_EXIT 1 final"; exit 1 ;; esac
 # plan 2.2-7: the final map's marks (leave-one-out, direct) and its start -- a failed check still goes on to L4, so the

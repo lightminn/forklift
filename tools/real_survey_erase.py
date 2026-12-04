@@ -419,17 +419,33 @@ def chain_files(survey: Path, folder: str, data: PassData, *, fit: Path | None =
     return out
 
 
-def read_chains(survey: Path, mask: dict) -> dict:
-    """The mask's chains from their files, each read once and required to be the files the mask was made from."""
+def read_chains(survey: Path, mask: dict, transform) -> dict:
+    """The mask's chains from their files, each read once and required to be the files the mask was made from, and
+    placed as those files say (Codex C3c-2 code round 2 P2-1), not as the mask says: ``first`` is b<k>'s first pass,
+    origin 0, P the verified fit's ``transform``; ``b<j>`` is b<j>'s final pass, origin its report's fitted start, P
+    identity, map its report's ``map_id`` -- a mask saying otherwise is ``mask_source_mismatch``."""
     out = {}
+    k = mask.get("build")
     for name, info in (mask.get("chains") or {}).items():
-        data = read_pass(Path(survey) / info["folder"], reason="mask_source_mismatch")
-        fit = None
-        if name != "first":
-            fit = Path(survey) / Path(info["folder"]).parent / "fit.json"
-        if chain_files(Path(survey), info["folder"], data, fit=fit) != info["files"]:
+        if name == "first":
+            folder, fit = f"b{k}/first", None
+        elif name.startswith("b") and name[1:].isdigit() and 1 <= int(name[1:]) < k:
+            folder, fit = f"{name}/final", Path(survey) / name / "fit.json"
+        else:
+            raise Refused("mask_source_mismatch", f"chain {name}")
+        if info.get("folder") != folder:
+            raise Refused("mask_source_mismatch", f"chain {name}: folder {info.get('folder')!r}")
+        data = read_pass(Path(survey) / folder, reason="mask_source_mismatch")
+        if chain_files(Path(survey), folder, data, fit=fit) != info["files"]:
             raise Refused("mask_source_mismatch", f"chain {name}: its files are not the mask's")
-        out[name] = Chain.of(name, data.rows, data.nodes, origin=info["origin"], P=info["P"])
+        if name == "first":
+            origin, P = IDENTITY, tuple(float(v) for v in transform)
+        else:
+            origin, P = tuple(float(v) for v in (data.report.get("fit") or {}).get("origin_rear")), IDENTITY
+        if [float(v) for v in info["origin"]] != list(origin) or [float(v) for v in info["P"]] != list(P) or \
+                info.get("map_id") != data.report.get("map_id"):
+            raise Refused("mask_source_mismatch", f"chain {name}: not placed as its files place it")
+        out[name] = Chain.of(name, data.rows, data.nodes, origin=origin, P=P)
     return out
 
 
@@ -461,11 +477,13 @@ def mask_cells_problem(mask: dict, *, zone, res: float) -> str | None:
 
 
 def load_masker(path: Path, *, first_report_sha256: str, fit_sha256: str, slam_params: Path, laser_xyz_yaw,
-                origin_cur, zone) -> tuple[Masker, str]:
+                origin_cur, zone, mask_sha256: str, transform) -> tuple[Masker, str]:
     """The drive's masker from ``b<k>/mask.json`` (C3c-2 D5): refused (exit 2, before connecting) unless the mask was
     made from this first report, this fit and these SLAM parameters, and every chain file is the one it was made
     from. ``(masker, the mask's sha256)``."""
     raw = _read(path, "mask_unreadable")
+    if sha256_bytes(raw) != mask_sha256:  # the bytes the mask step published (Codex C3c-2 code round 2 P2-1)
+        raise Refused("mask_not_this_build", f"{path} is not the mask published as {mask_sha256}")
     try:
         mask = json.loads(raw)
         ok = mask.get("kind") == MASK_KIND
@@ -475,17 +493,18 @@ def load_masker(path: Path, *, first_report_sha256: str, fit_sha256: str, slam_p
         raise Refused("mask_unreadable", str(path))
     params = karto_params(slam_params)
     if (mask.get("first_report_sha256") != first_report_sha256 or mask.get("fit_sha256") != fit_sha256
-            or mask.get("slam_params_sha256") != params["sha256"]):
+            or mask.get("slam_params_sha256") != params["sha256"]
+            or mask.get("max_laser_range") != params["max_laser_range"]):
         raise Refused("mask_not_this_build", str(path))
     why = mask_cells_problem(mask, zone=zone, res=params["resolution"])
     if why:
         raise Refused(why.split(":")[0], f"{path}: {why}")
     survey = Path(path).resolve().parent.parent
-    chains = read_chains(survey, mask)
+    chains = read_chains(survey, mask, transform)  # ``transform``: the verified fit's (the drive's ``--fit``)
     dilated = {n: np.asarray(c, np.int64).reshape(-1, 2) for n, c in (mask.get("dilated") or {}).items()}
     lx, ly, _z, lyaw = (float(v) for v in laser_xyz_yaw)
     return Masker(chains, dilated, float(mask["res"]), laser=(lx, ly, lyaw),
-                  max_laser_range=float(mask["max_laser_range"]), origin_cur=origin_cur), sha256_bytes(raw)
+                  max_laser_range=params["max_laser_range"], origin_cur=origin_cur), sha256_bytes(raw)
 
 
 # --- the erase check (C3c-2 D6) -----------------------------------------------------------------------------------------
@@ -572,8 +591,10 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
                      and (cr.get("fit") or {}).get("sha256") == fit_sha and cr.get("mask_sha256") is None)
     if not ok:
         raise _fail("the passes, the fit and the mask are not one build's")
+    if mask.get("max_laser_range") != params["max_laser_range"]:
+        raise _fail("the mask was made with another laser range")
     try:
-        chains = read_chains(survey, mask)
+        chains = read_chains(survey, mask, fit["transform"])
     except Refused as exc:
         raise _fail(str(exc)) from exc
     for info in (mask.get("chains") or {}).values():
@@ -592,7 +613,7 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
     origin = tuple(float(v) for v in fit["origin_rear"])
     lx, ly, _z, lyaw = (float(v) for v in settings.laser_xyz_yaw)
     dilated = {n: np.asarray(c, np.int64).reshape(-1, 2) for n, c in (mask.get("dilated") or {}).items()}
-    masker = Masker(chains, dilated, res, laser=(lx, ly, lyaw), max_laser_range=float(mask["max_laser_range"]),
+    masker = Masker(chains, dilated, res, laser=(lx, ly, lyaw), max_laser_range=params["max_laser_range"],
                     origin_cur=origin)
     with record_snapshot(raws) as paths:
         sends = list(make_inputs(paths, settings, origin_rear=origin).sends())
@@ -608,7 +629,7 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
             raise _fail(f"final row {r.get('scan_id')} is not the scan the records and the mask give")
         regenerated.append((s, nan))
     lim = final.drive.get("laser") or {}
-    laser = se.laser_model(lim.get("range_min_m"), lim.get("range_max_m"), float(mask["max_laser_range"]))
+    laser = se.laser_model(lim.get("range_min_m"), lim.get("range_max_m"), params["max_laser_range"])
     if masker.laser is not None and masker.laser != laser:
         raise _fail("the final's laser limits are not its first scan's")
 
@@ -651,16 +672,21 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
     final_v = se.on_lattice(final_b.values, grid, lat)
     F = tuple(float(v) for v in fit["transform"])
     ref = se.carry(fb.values, fb.karto_grid(res), F, lat)
-    ref_c = None if empty else se.on_lattice(cb.values, cb.karto_grid(res), lat)
-    # the 2 % rule (Codex C3c-2 code round 1b (i)): with no mask the first map carried by the fit against the final;
-    # with one, against the unmasked control (the refit), and the control against the final -- what the mask changed,
-    # its pose change included (ws1 24624 b2: nodes moved 5-12 mm when 82 beams went, zone cells turned unknown)
-    if empty:
-        metrics, metrics_control = se.zone_metrics(se.occupied(ref), se.known(ref), final_v, mask_l, zone_l), None
-        metrics["against"] = "final"
-    else:
-        metrics = se.zone_metrics(se.occupied(ref), se.known(ref), ref_c, np.zeros_like(mask_l), zone_l)
-        metrics["against"] = "control"
+    # the 2 % rule (Codex C3c-2 code rounds 1b (i) and 2): the net change -- the first map carried by the fit against
+    # the final -- always; with a mask each step too: the refit (first carried against the unmasked control, on the
+    # control's own lattice, so the masked final's grid cannot move it) and what the mask changed (the control against
+    # the final, its pose change included: ws1 24624 b2, nodes moved 5-12 mm when 82 beams went)
+    metrics = se.zone_metrics(se.occupied(ref), se.known(ref), final_v, mask_l, zone_l)
+    metrics["against"] = "final"
+    metrics_refit = metrics_control = ref_c = None
+    if not empty:
+        clat = se.Lattice.around(cb.karto_grid(res), zone)
+        cref = se.carry(fb.values, fb.karto_grid(res), F, clat)
+        czone = se.zone_cells(clat, zone)
+        metrics_refit = se.zone_metrics(se.occupied(cref), se.known(cref),
+                                        se.on_lattice(cb.values, cb.karto_grid(res), clat), np.zeros_like(czone), czone)
+        metrics_refit["against"] = "control"
+        ref_c = se.on_lattice(cb.values, cb.karto_grid(res), lat)
         metrics_control = se.zone_metrics(se.occupied(ref_c), se.known(ref_c), final_v, mask_l, zone_l)
         metrics_control["against"] = "final"
     kg = lat.karto_grid()
@@ -676,7 +702,8 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
         uncovered = se.match_cover(se.occupied(ref_c) & zone_l, se.occupied(final_v), lat, objects=objects)
         alignment = {"uncovered": _xy(lat, uncovered)}
     found = se.suspects(final_v, zone_l, lat, objects)
-    reasons = [*metrics["reasons"], *(metrics_control or {}).get("reasons", [])]
+    reasons = [*metrics["reasons"], *(metrics_refit or {}).get("reasons", []),
+               *(metrics_control or {}).get("reasons", [])]
     if len(lost):
         reasons.append("zone_occupancy_lost")
     if alignment is not None and alignment["uncovered"]:
@@ -688,7 +715,7 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
             "fixed_objects_sha256": sr.fixed_objects_sha256(layout),
             "mask": {"sha256": mask_sha, "empty": empty,
                      "entries": [{k_: v for k_, v in e.items() if k_ != "cells"} for e in mask.get("entries") or []]},
-            "metrics": metrics, "metrics_control": metrics_control, "zone_occupancy_lost": _xy(lat, lost), "alignment": alignment, "suspects": found,
+            "metrics": metrics, "metrics_refit": metrics_refit, "metrics_control": metrics_control, "zone_occupancy_lost": _xy(lat, lost), "alignment": alignment, "suspects": found,
             "evidence": {"mask_sha256": mask_sha, "final_map_id": final_b.map_id, "inputs": dict(sorted(inputs.items())),
                          "two_percent": {"kind": "first_fit", "map_id": fb.map_id},
                          "alignment": None if empty else {"kind": "control", "map_id": cb.map_id},

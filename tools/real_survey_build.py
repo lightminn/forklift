@@ -1351,7 +1351,8 @@ def mask_build(build: Path, *, settings: Settings, slam_params: Path, no_auto: b
     except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
         return 2, {"ok": False, "reason": "mask_inputs_unreadable", "error": f"{type(exc).__name__}: {exc}"}
     out = build / ("mask.json" if refusal is None else "mask_refusal.json")
-    tmp = _write_new(out, json.dumps(mask if refusal is None else refusal, indent=1))
+    raw = json.dumps(mask if refusal is None else refusal, indent=1).encode()
+    tmp = _write_new(out, raw.decode())
     try:
         os.link(tmp, out)
     except FileExistsError:
@@ -1366,7 +1367,7 @@ def mask_build(build: Path, *, settings: Settings, slam_params: Path, no_auto: b
         return 4, {"ok": False, "reason": "mask_inside_zone", "refusal": str(out),
                    "touching": len(refusal["touching"])}
     return 0, {"ok": True, "mask": str(out), "empty": mask["empty"], "entries": len(mask["entries"]),
-               "chains": sorted(mask["chains"])}
+               "chains": sorted(mask["chains"]), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
 INPUT_REASONS = ("input_changed", "records_changed", "settings_changed", "site_record_changed",
@@ -1565,12 +1566,14 @@ def main(argv=None) -> int:
             p.add_argument("--pass-id", default=None, help="the pass's token (SLAM_PASS_ID of its containers)")
             p.add_argument("--mask", type=Path, default=None, help="with --fit: the build's mask.json (the final)")
             p.add_argument("--slam-params", type=Path, default=None, help="with --mask: the mapping parameters")
+            p.add_argument("--mask-sha256", default=None, help="with --mask: the hash the mask step printed")
         if name == "mask":
             p.add_argument("build", type=Path, help="the build folder b<k> (its first pass, fit and survey copy)")
             p.add_argument("--slam-params", type=Path, required=True)
             p.add_argument("--no-auto-erase", action="store_true", help="hand rectangles only")
         if name == "mask-empty":
             p.add_argument("mask_file", type=Path)
+            p.add_argument("--sha256", required=True, help="the hash the mask step printed")
         if name == "recount-check":  # a ws1 diagnostic, not part of `all`
             p.add_argument("build", type=Path, help="a finished build folder b<k>")
             p.add_argument("--slam-params", type=Path, required=True)
@@ -1620,8 +1623,11 @@ def main(argv=None) -> int:
         return 0 if got else 3
     if a.cmd == "mask-empty":  # 0 empty, 1 not (the runner's control pass), 3 unreadable
         try:
-            m = json.loads(a.mask_file.read_bytes())
+            raw = a.mask_file.read_bytes()
+            m = json.loads(raw)
             empty = m["empty"] if m.get("kind") == rse.MASK_KIND else None
+            if hashlib.sha256(raw).hexdigest() != a.sha256:  # not the mask published (Codex C3c-2 code r2 P2-1)
+                empty = None
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             empty = None
         print(json.dumps({"empty": empty}))
@@ -1746,10 +1752,16 @@ def main(argv=None) -> int:
                 from forklift_core.live import site_record as sr
 
                 zone = tuple(float(v) for v in sr.load_site_record(a.survey / "site_record.yaml").zone)
+                fit_raw = a.fit.read_bytes()  # the transform of the fit read_fit verified, by its hash
+                if hashlib.sha256(fit_raw).hexdigest() != fit["sha256"]:
+                    raise rse.Refused("mask_not_this_build", f"{a.fit} changed")
+                if not a.mask_sha256:
+                    raise rse.Refused("mask_not_this_build", "no --mask-sha256 (the hash the mask step printed)")
                 masker, mask_sha = rse.load_masker(a.mask, first_report_sha256=fit["report_sha256"],
                                                    fit_sha256=fit["sha256"], slam_params=a.slam_params,
                                                    laser_xyz_yaw=settings.laser_xyz_yaw, origin_cur=fit["origin_rear"],
-                                                   zone=zone)
+                                                   zone=zone, mask_sha256=a.mask_sha256,
+                                                   transform=json.loads(fit_raw)["transform"])
             except (OSError, ValueError, yaml.YAMLError) as exc:
                 bad = [*bad, (0, "mask_unreadable", f"{type(exc).__name__}: {exc}")]
             except rse.Refused as exc:
