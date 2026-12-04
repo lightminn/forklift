@@ -386,3 +386,27 @@ def test_an_unreadable_parts_file_stops_before_the_record_is_made(tmp_path, monk
     assert code == 2 and "cannot be identified" in capsys.readouterr().err
     assert not rec.exists()
 
+
+def test_a_parts_file_that_does_not_parse_stops_before_the_record_is_made(tmp_path, monkeypatch, capsys):
+    """Codex impl review round 22 P2: the parts file is read and checked once, before the record exists -- a file
+    that does not parse stops the start with its reason and no half-made record; the bridge takes that same
+    parse (no second read)."""
+    bad = tmp_path / "parts.yaml"
+    bad.write_text((REPO / "config" / "real" / "teleop_parts.yaml").read_text().replace("right: true", "right: fasle")
+                   .replace("right: false", "right: fasle"))
+    monkeypatch.setattr(tb, "TELEOP_PARTS_YAML", bad)
+    rec = tmp_path / "run.jsonl"
+    code = tb.main(["--device", "/dev/null", "--port", "0", "--record", str(rec), "--duration-s", "0.1",
+                    "--empty-forks", "--forks-clear", "--lift-low", "--no-open-recovery"])
+    assert code == 2 and "cannot be identified" in capsys.readouterr().err
+    assert not rec.exists()
+
+
+def test_the_bridge_takes_the_parts_it_is_given():
+    """The parts the CLI read once go to the bridge as they are: the file is not read again."""
+    good = tb.load_parts(tb.TELEOP_PARTS_YAML, duty_sign=tb.load_real_vehicle(tb.VEHICLE_YAML).wheel_duty_sign)
+    b = tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, degrade=True, parts=good)
+    assert b.parts is good and b.core.parts is good
+    ident = tb.teleop_identity(True, 0.3, None, parts=good)
+    assert ident["parts"]["sha256"] == good.sha256
+

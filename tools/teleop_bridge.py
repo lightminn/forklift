@@ -163,7 +163,7 @@ class Bridge:
 
     def __init__(self, device_link, *, confirmed, floor_permit=no_scan, session_epoch=None, record=None,
                  profile=None, rate_rho=rt.RATE_RHO_MAX, clock=None, scan_permit=None, safety_watch=True,
-                 survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None):
+                 survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None, parts=None):
         """``rate_rho``: the MCU clock rate bound the arm waits for (D5 3.11; tests widen it to verify quickly).
         ``clock``: the CLI's monotonic clock -- the decision time is taken after the receive (the D5 read time is
         later than the cycle start) and each cycle's stage times and GC pauses are recorded; None keeps the cycle
@@ -174,7 +174,8 @@ class Bridge:
         ``degrade`` (docs/plans/2026-12-04-teleop-degraded-parts.md): the session goes on with parts missing --
         config/real/teleop_parts.yaml read, the arm DEGRADE, the speed unmeasured where the MTs do not stand behind
         it, the open-loop duty under the operator's ``duty_cap``, the console's parts_set / duty_cap_set open.
-        ``lidar_note``: why the session has no lidar (shown on the console). A ``profile`` session is never DEGRADE:
+        ``parts``: the parts file as the CLI read it once (None: read here). ``lidar_note``: why the session has no
+        lidar (shown on the console). A ``profile`` session is never DEGRADE:
         its trials rest on the measured speed and steering (Codex impl review rounds 14-17; ``session_degrade``)."""
         if profile is not None and degrade:
             raise ValueError("a profile session runs without DEGRADE (its trials rest on the measured speed and "
@@ -195,7 +196,9 @@ class Bridge:
         self.survey = survey
         self.degrade = bool(degrade)
         self.lidar_note = lidar_note
-        self.parts = load_parts(TELEOP_PARTS_YAML, duty_sign=self.vehicle.wheel_duty_sign) if self.degrade else None
+        self.parts = ((parts if parts is not None else load_parts(TELEOP_PARTS_YAML,
+                                                                  duty_sign=self.vehicle.wheel_duty_sign))
+                      if self.degrade else None)
         self.arbiter = Arbiter(self.epoch, ArbiterConfig(tick_s=CYCLE_S, teleop_limits=limits, request_tokens=True,
                                                          survey_requests=survey is not None,
                                                          speed_unmeasured_ok=self.degrade,
@@ -590,13 +593,16 @@ TELEOP_PARTS_YAML = REPO / "config" / "real" / "teleop_parts.yaml"
 LIDAR_NOTES = {"not_given": "스캔 소켓 없음", "mount_unmeasured": "장착 미측정", "socket_bind_failed": "소켓 바인딩 실패"}
 
 
+def _file_identity_path(path) -> dict:
+    try:
+        return {"path": str(Path(path).resolve().relative_to(REPO))}
+    except ValueError:
+        return {"path": str(path)}
+
+
 def _file_identity(path: Path) -> dict:
     data = Path(path).read_bytes()
-    try:
-        shown = str(Path(path).resolve().relative_to(REPO))
-    except ValueError:
-        shown = str(path)
-    return {"path": shown, "sha256": hashlib.sha256(data).hexdigest()}
+    return {**_file_identity_path(path), "sha256": hashlib.sha256(data).hexdigest()}
 
 
 def lidar_setup(scan_socket, lidar_mount, lidar_mask, *, degrade: bool):
@@ -663,11 +669,13 @@ def arm_failed_text(detail: dict, after: str = "request") -> str:
     return f"ARM 실패 · {why}"
 
 
-def teleop_identity(degrade: bool, duty_cap: float, lidar_note: str | None) -> dict:
+def teleop_identity(degrade: bool, duty_cap: float, lidar_note: str | None, parts=None) -> dict:
     """The record header's teleop part (plan 2.8): DEGRADE or not, the cap at start, the parts file, the host commit
     and why there is no lidar."""
     return {"degrade": degrade, "duty_cap": rt.clamp_duty_cap(duty_cap) if degrade else None,
-            "parts": _file_identity(TELEOP_PARTS_YAML) if degrade else None, "host_commit": host_commit(),
+            "parts": (None if not degrade else _file_identity(TELEOP_PARTS_YAML) if parts is None
+                      else {**_file_identity_path(parts.path), "sha256": parts.sha256}),  # the bytes the session parsed
+            "host_commit": host_commit(),
             "lidar": lidar_note}
 
 
@@ -828,14 +836,24 @@ def main(argv=None) -> int:
         except (OSError, yaml.YAMLError) as e:
             print(f"the profile {args.profile} cannot be read: {e}", file=sys.stderr)
             return 2
+    parts = None
+    if degrade:
+        # read and checked once, before anything is made: the header and the bridge take this parse (Codex impl review
+        # rounds 21-22 P2)
+        import yaml
+
+        try:
+            parts = load_parts(TELEOP_PARTS_YAML, duty_sign=load_real_vehicle(VEHICLE_YAML).wheel_duty_sign)
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            print(f"the configuration cannot be identified: {e}", file=sys.stderr)
+            return 2
     record = None
     identity = None
     if args.record or surveying:
         # computed before the record exists: a file that cannot be read stops here, leaving no half-made record
         try:
             identity = config_identity(args.profile, profile_bytes if args.profile else None)
-            # the parts file too, before the record exists (Codex impl review round 21 P2)
-            teleop_head = teleop_identity(degrade, args.duty_cap, lidar_note) if args.record else None
+            teleop_head = teleop_identity(degrade, args.duty_cap, lidar_note, parts=parts) if args.record else None
         except (OSError, ValueError) as e:
             print(f"the configuration cannot be identified: {e}", file=sys.stderr)
             return 2
@@ -922,7 +940,7 @@ def main(argv=None) -> int:
         bridge = Bridge(link, confirmed=confirmed, record=record, clock=time.monotonic_ns,
                         safety_watch=not args.no_safety_watch,
                         profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey,
-                        degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note)
+                        degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts)
         if identity is not None:
             # the configuration the bridge loaded is the one the header names (Codex #530 P2: the files are read by
             # the header and by the bridge at two moments)
