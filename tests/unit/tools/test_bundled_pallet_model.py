@@ -12,6 +12,16 @@ def template() -> dict:
     return yaml.safe_load(TEMPLATE.read_text())
 
 
+def trial_value(**over) -> dict:
+    """A fork trial (sheet item 12, row 10b): blades at +-0.095 m, 55 mm wide, top 52.5 mm; the smallest move 44.5 mm."""
+    t = {"pallet_id": "P1", "depth_line_mm": 223.0, "lift_height_m": 0.0,
+         "fork": {"y_m": [0.095, -0.095], "width_m": [0.055, 0.055], "top_m": 0.0525},
+         "faces": {"A": {"fit": "in", "moves_mm": [44.5, 45.0, 44.5, 45.0], "retreat_mm": [0.5, 0.5]},
+                   "B": {"fit": "in", "moves_mm": [44.5, 44.5, 45.0, 45.0], "retreat_mm": [0.5, 0.5]}}}
+    t.update(over)
+    return t
+
+
 def measured(**over) -> dict:
     """The template with the hardware-day items filled (values in cm / kg, as the team sends them)."""
     m = template()
@@ -21,18 +31,12 @@ def measured(**over) -> dict:
     m["deck_thickness_cm"] = {"value": 2.4, "source": src}
     m["deck_outline_cm"] = {"value": [42.0, 30.0], "source": src}
     m["mass_kg"] = {"value": 0.9, "source": src}
-    m["face_42"]["leg_width_mid_cm"] = {"value": 4.6, "source": src}
     m["face_42"]["leg_setback_cm"] = {"value": [1.2, 1.5, 1.1], "source": src}
-    # caliper sections of the two 42-face pockets along the depth (cm from the face, lateral bounds from the centre
-    # line, + left; at most 10 cm apart, each past the face with its ceiling): the front one as the face gap (widest
-    # leg 4.6), narrower 2 mm on the right at 15 cm
-    m["pocket_sections"] = {"value": {"face_42": [
-        {"depth_cm": 0.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]},
-        {"depth_cm": 8.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3], "ceiling_cm": 6.2},
-        {"depth_cm": 15.0, "left_cm": [2.3, 16.7], "right_cm": [-16.5, -2.3], "ceiling_cm": 6.2},
-        {"depth_cm": 20.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3], "ceiling_cm": 6.2},
-        {"depth_cm": 28.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3], "ceiling_cm": 6.2}], "face_30": None},
-        "source": src}
+    # item 11 (a): the 42 face's pocket walls from the deck's left outer edge -- pockets 14.4 cm wide, the middle leg
+    # 4.6 cm (the mid width the tool computes), centres 19 cm apart; (b) the lowest ceiling and where it is
+    m["front_row_walls_cm"] = {"value": [4.3, 18.7, 23.3, 37.7], "source": src}
+    m["pocket_ceiling_cm"] = {"value": [6.2, 15.0], "source": src}
+    m["fork_trial"] = {"value": trial_value(), "source": src}
     for key, value in over.items():
         m[key] = {"value": value, "source": src}
     return m
@@ -88,10 +92,9 @@ def test_entry_on_the_30_face_uses_the_42_depth():
 
 
 def test_per_side_clearance_takes_the_widest_measured_leg():
-    # 42 face: gap 190 - 46 (mid-height 4.6 is the widest) = 144 mm; (144 - 55) / 2 = 44.5 mm (face only, no sections)
-    m = measured()
-    m["pocket_sections"] = {"value": None, "source": None}
-    out = B.build(m)
+    # 42 face: gap 190 - 46 (mid width 4.6 from the walls is the widest) = 144 mm; (144 - 55) / 2 = 44.5 mm (face only,
+    # no trial)
+    out = B.build(measured(fork_trial=None))
     assert out["lateral"]["opening_gap_m"] == pytest.approx(0.144)
     assert out["lateral"]["clearance_per_side_m"] == pytest.approx(0.0445)
     # template: widest is the 4.5 cm top width -> (145 - 55) / 2 = 45 mm
@@ -101,7 +104,7 @@ def test_per_side_clearance_takes_the_widest_measured_leg():
 
 
 def test_the_recognition_fork_fit_still_refuses_it_and_the_tool_reports_that_without_changing_it():
-    lat = B.build(measured())["lateral"]
+    lat = B.build(measured(), **OP)["lateral"]
     assert lat["fork_fit_m_req_m"] == pytest.approx(0.066)
     assert lat["fork_fit_refuses"] is True
 
@@ -117,13 +120,16 @@ def test_vertical_fit_under_the_deck():
     assert low["reason"] == "entry_too_low"
 
 
-def test_budget_gives_the_placement_tolerance_left_after_the_measured_errors():
-    errors = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.010, "heading_deg": 1.0}
-    budget = B.build(measured(), errors=errors, place_yaw_deg=2.0)["budget"]
-    # 42.5 (the right pocket's 15 cm section) - 10 - 10 - 180 tan 1deg (3.142) - 180 tan 2deg (6.286) = 13.07 mm
-    assert budget["place_lateral_tol_m"] == pytest.approx(0.0425 - 0.020 - 0.18 * math.tan(math.radians(1.0))
-                                                          - 0.18 * math.tan(math.radians(2.0)), abs=1e-9)
-    assert budget["place_lateral_tol_m"] == pytest.approx(0.01307, abs=5e-5)
+def test_budget_without_a_trial_takes_the_face_gap_over_the_insertion():
+    # the tracking lateral measured at the tips holds the SLAM's (row 12b; Codex P8a-2b round 5 P2): 20 mm total
+    errors = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.020, "heading_deg": 1.0, "stop_m": 0.01}
+    out = B.build(measured(fork_trial=None), errors=errors, place_yaw_deg=2.0, place_along_m=0.0)
+    budget = out["budget"]
+    assert out["longitudinal"]["feasible"] is True
+    # face gap 44.5 - 20 - the tips' 190 mm (180 + the 10 mm stop error) to the face x tan(1 + 2 deg) (round 6 P1,
+    # round 7 P2-1) - 190 mm x tan(1 + 2 deg) (the lever: the insertion and its error)
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.0445 - 0.020 - 2 * 0.19 * math.tan(math.radians(3.0)))
+    assert budget["clearance_source"] == "face_only" and budget["lever_m"] == pytest.approx(0.19)
     assert budget["place_yaw_tol_deg"] == 2.0
     assert budget["current"] == {"place_tol_m": 0.10, "place_tol_deg": 5.0, "corridor_half_m": 0.10}
     assert budget["feasible"] is True
@@ -132,16 +138,11 @@ def test_budget_gives_the_placement_tolerance_left_after_the_measured_errors():
 def test_budget_without_measured_errors_names_what_is_missing():
     budget = B.build(measured())["budget"]
     assert budget["place_lateral_tol_m"] is None
-    assert budget["missing"] == ["slam_lateral_m", "tracking_lateral_m", "heading_deg"]
+    # the distance to the front-face plane needs the error along the insertion too (round 7 P2-1)
+    assert budget["missing"] == ["tracking_lateral_m", "heading_deg", "stop_m"]
+    rear = B.build(measured(), error_reference="rear_axle")["budget"]
+    assert rear["missing"] == ["slam_lateral_m", "tracking_lateral_m", "heading_deg", "stop_m", "slam_along_m"]
     assert budget["feasible"] is None
-
-
-def test_budget_that_leaves_nothing_is_infeasible_not_negative_tolerance():
-    errors = {"slam_lateral_m": 0.030, "tracking_lateral_m": 0.020, "heading_deg": 1.0}
-    budget = B.build(measured(), errors=errors, place_yaw_deg=5.0)["budget"]
-    assert budget["feasible"] is False
-    assert budget["place_lateral_tol_m"] is None
-    assert budget["shortfall_m"] > 0
 
 
 def test_unknown_keys_and_bad_values_are_refused():
@@ -187,9 +188,10 @@ def test_spec_file_carries_provenance(tmp_path):
     assert "estimate" in spec["note"]
 
 
-def test_template_asks_for_the_side_face_shape():
-    assert template()["side_faces"] == {"value": None, "source": None}
-    assert template()["pocket_sections"] == {"value": None, "source": None}
+def test_template_asks_for_the_side_face_shape_the_walls_the_ceiling_and_the_trial():
+    for key in ("side_faces", "front_row_walls_cm", "pocket_ceiling_cm", "fork_trial"):
+        assert template()[key] == {"value": None, "source": None}, key
+    assert "pocket_sections" not in template()
 
 
 OPEN4 = {"face_42_a": "open", "face_42_b": "open", "face_30_a": "open", "face_30_b": "open"}
@@ -240,59 +242,14 @@ def test_side_face_values_are_checked(bad):
         B.build(measured(side_faces=bad))
 
 
-SECTIONS_BLADES = [(0.095, 0.055), (-0.095, 0.055)]
-
-
 def test_measured_blades_use_the_smaller_clearance_of_the_two():
     # face-only (no sections): openings centred at +-0.095 m, gap 0.144 m: left [0.023, 0.167], right [-0.167, -0.023]
-    m = measured()
-    m["pocket_sections"] = {"value": None, "source": None}
-    lat = B.build(m, blades=[(0.097, 0.055), (-0.094, 0.058)])["lateral"]
+    lat = B.build(measured(fork_trial=None), blades=[(0.097, 0.055), (-0.094, 0.058)])["lateral"]
     # left blade [0.0695, 0.1245] -> 0.0465 inboard / 0.0425 outboard
     # right blade [-0.123, -0.065] -> 0.044 outboard / 0.042 inboard
     assert lat["per_blade_m"] == [pytest.approx([0.0465, 0.0425]), pytest.approx([0.044, 0.042])]
     assert lat["clearance_per_side_m"] == pytest.approx(0.042)
-    assert lat["blades_provenance"] == "measured" and lat["sections"] == "face_only"
-
-
-def test_a_pocket_narrowing_inside_the_depth_sets_the_clearance():
-    # the right pocket is 2 mm narrower at 15 cm: reached at insertion 0.18 m, so the right blade's outboard side
-    # (-0.1225 against -0.165) has 0.0425, not the face's 0.0445
-    lat = B.build(measured(), blades=SECTIONS_BLADES)["lateral"]
-    assert lat["sections"] == "measured"
-    assert lat["clearance_per_side_m"] == pytest.approx(0.0425)
-    assert lat["limiting"] == {"blade": "right", "side": "-y", "depth_m": pytest.approx(0.15)}
-
-
-def test_sections_beyond_the_one_closing_the_reach_do_not_count():
-    # reach 0.20 (insertion 0.18 + stop 0.02 + SLAM 0, placement along the insertion left out: stop and SLAM only
-    # known) -- the 20 cm section closes it; straight boundaries between sections, so the 28 cm one is past the tips
-    m = measured()
-    m["pocket_sections"]["value"]["face_42"][4]["right_cm"] = [-12.0, -2.3]  # very narrow at 28 cm
-    out = B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.02})
-    assert out["longitudinal"]["feasible"] is None  # slam_along_m missing: the reach is the forward limit
-    # the reach is then the forward limit (the back): the narrow 28 cm section counts, the right blade outside it
-    assert out["lateral"]["clearance_per_side_m"] == pytest.approx(-0.0025)
-    lat = B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.02, "slam_along_m": 0.0},
-                  place_along_m=0.0)["lateral"]
-    assert lat["reach_m"] == pytest.approx(0.20)
-    assert lat["clearance_per_side_m"] == pytest.approx(0.0425)
-    # the section closing the reach counts: narrow at 20 cm is reached
-    m["pocket_sections"]["value"]["face_42"][3]["right_cm"] = [-16.0, -2.3]
-    lat = B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.02, "slam_along_m": 0.0},
-                  place_along_m=0.0)["lateral"]
-    assert lat["clearance_per_side_m"] == pytest.approx(0.0375)
-
-
-def test_a_measured_section_near_the_back_is_not_skipped_for_the_one_before_it():
-    # the reach unknown (the back, 0.30): the 28 cm section stands for the back only when it is the last one; a
-    # narrower 29 cm section measured after it counts (Codex P8a r4 P3)
-    m = measured()
-    m["pocket_sections"]["value"]["face_42"].append(
-        {"depth_cm": 29.0, "left_cm": [2.3, 16.7], "right_cm": [-15.0, -2.3], "ceiling_cm": 5.0})
-    out = B.build(m, blades=SECTIONS_BLADES)
-    assert out["lateral"]["clearance_per_side_m"] == pytest.approx(0.0275)  # right blade -0.1225 vs -0.15 at 29 cm
-    assert out["vertical"]["ceiling_m"] == pytest.approx(0.05)
+    assert lat["blades_provenance"] == "measured" and lat["source"] == "face_only"
 
 
 def test_the_30_face_takes_one_or_three_setbacks():
@@ -306,48 +263,6 @@ def test_the_30_face_takes_one_or_three_setbacks():
         B.validate(m)
 
 
-def test_sections_too_far_apart_leave_the_clearance_unknown():
-    # what lies between two sections is taken as straight; more than 10 cm apart is not measured (Codex plan r12 5)
-    m = measured()
-    del m["pocket_sections"]["value"]["face_42"][1]  # 0 -> 15 cm
-    out = B.build(m, blades=SECTIONS_BLADES)
-    assert out["lateral"]["coverage"]["max_gap_m"] == pytest.approx(0.15)
-    assert out["lateral"]["coverage"]["covered"] is False and out["lateral"]["clearance_per_side_m"] is None
-    assert "pocket_sections do not span the reach" in out["not_ready"]
-
-
-def test_a_section_without_its_ceiling_leaves_the_vertical_fit_unknown():
-    m = measured()
-    del m["pocket_sections"]["value"]["face_42"][2]["ceiling_cm"]
-    out = B.build(m, blades=SECTIONS_BLADES)
-    assert out["vertical"]["fits"] is None and out["vertical"]["ceiling_unmeasured_at_m"] == [pytest.approx(0.15)]
-    assert "vertical ceiling unmeasured" in out["not_ready"]
-
-
-def test_sections_that_do_not_span_the_reach_leave_the_clearance_unknown():
-    # only one section, deeper than the face: nothing is known about the entry (Codex P8a r2 P2-1)
-    m = measured()
-    m["pocket_sections"]["value"]["face_42"] = [{"depth_cm": 25.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]}]
-    out = B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.01, "slam_lateral_m": 0.0,
-                                                     "tracking_lateral_m": 0.0, "heading_deg": 0.0})
-    lat = out["lateral"]
-    assert lat["clearance_per_side_m"] is None and lat["coverage"]["entry"] is False
-    assert lat["fork_fit_refuses"] is None
-    assert out["budget"]["feasible"] is None and out["ready"] is False
-    assert "pocket_sections do not span the reach" in out["not_ready"]
-    # an entry section but the deepest one short of the reach (stop unknown: the whole depth) is not enough either
-    m["pocket_sections"]["value"]["face_42"] = [
-        {"depth_cm": 0.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]},
-        {"depth_cm": 15.0, "left_cm": [2.3, 16.7], "right_cm": [-16.7, -2.3]}]
-    lat = B.build(m, blades=SECTIONS_BLADES)["lateral"]
-    assert lat["coverage"] == {"entry": True, "deepest_m": 0.15, "max_gap_m": 0.15, "past_reach": False,
-                               "covered": False}
-    # with the stop error known the reach is 0.18 + 0.01 = 0.19, still past the 15 cm section
-    assert B.build(m, blades=SECTIONS_BLADES, errors={"stop_m": 0.01})["lateral"]["clearance_per_side_m"] is None
-    # a section 2 cm from the back stands for the back
-    assert B.build(measured(), blades=SECTIONS_BLADES)["lateral"]["coverage"]["covered"] is True
-
-
 def test_without_measured_blades_the_symmetric_spacing_is_assumed_and_labelled():
     lat = B.build(measured())["lateral"]
     assert lat["blades_provenance"] == "assumed"
@@ -355,9 +270,9 @@ def test_without_measured_blades_the_symmetric_spacing_is_assumed_and_labelled()
 
 def test_a_blade_outside_its_opening_leaves_no_budget():
     blades = [(0.150, 0.055), (-0.095, 0.055)]
-    assert B.build(measured(), blades=blades)["lateral"]["clearance_per_side_m"] < 0
+    assert B.build(measured(fork_trial=None), blades=blades)["lateral"]["clearance_per_side_m"] < 0
     zero = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.0, "stop_m": 0.0}
-    budget = B.build(measured(), blades=blades, errors=zero, place_yaw_deg=0.0)["budget"]
+    budget = B.build(measured(fork_trial=None), blades=blades, errors=zero, place_yaw_deg=0.0)["budget"]
     assert budget["feasible"] is False
 
 
@@ -371,25 +286,35 @@ def test_angles_must_be_finite_and_under_90_degrees(key, bad):
     else:
         kwargs["place_yaw_deg"] = bad
     with pytest.raises(ValueError, match="deg"):
-        B.build(measured(), blades=SECTIONS_BLADES, errors=errors, **kwargs)
+        B.build(measured(), blades=BLADES, errors=errors, **kwargs)
+
+
+STILL = {"heading_deg": 0.0}
 
 
 def test_the_errors_along_the_insertion_must_fit_between_the_lift_minimum_and_the_forward_limit():
     # 42 entry: depth 0.30, target 0.18; lift only past depth / 2 = 0.15 (the proxy); forward limit min(0.346, 0.30).
-    # The error along the insertion is stop + SLAM along + the placement along the insertion (Codex plan r12 5)
-    lon = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.01}, place_along_m=0.0)["longitudinal"]
+    # The error along the insertion is stop + SLAM along + the placement along the insertion (Codex plan r12 5); no
+    # yaw here (STILL), so the blade corners do not swing. A rear-axle stop residual takes the SLAM error apart (a
+    # stop measured at the tips holds it, Codex P8a-2b round 4 P2-3)
+    rear = {"error_reference": "rear_axle", "axle_to_tip": 1.29}
+    lon = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.01, **STILL}, place_along_m=0.0, place_yaw_deg=0.0, **rear)["longitudinal"]
     assert lon["target_m"] == pytest.approx(0.18)
     assert lon["min_before_lift_m"] == pytest.approx(0.15) and lon["max_forward_m"] == pytest.approx(0.30)
     assert lon["error_m"] == pytest.approx(0.03)
     assert lon["feasible"] is True and lon["stop_margin_m"] == pytest.approx(0.0)
-    short = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.011}, place_along_m=0.0)["longitudinal"]
+    short = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.011, **STILL}, place_along_m=0.0,
+                    place_yaw_deg=0.0, **rear)["longitudinal"]
     assert short["feasible"] is False and short["reason"] == "short_of_lift_minimum"
-    placed = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.0}, place_along_m=0.011)["longitudinal"]
+    placed = B.build(measured(), errors={"stop_m": 0.02, "slam_along_m": 0.0, **STILL}, place_along_m=0.011,
+                     place_yaw_deg=0.0, **rear)["longitudinal"]
     assert placed["feasible"] is False and placed["reason"] == "short_of_lift_minimum"
     # without a placement figure the tool gives the placement tolerance along the insertion that is left
-    left = B.build(measured(), errors={"stop_m": 0.01, "slam_along_m": 0.005})["longitudinal"]
+    left = B.build(measured(), errors={"stop_m": 0.01, "slam_along_m": 0.005, **STILL}, place_yaw_deg=0.0, **rear)["longitudinal"]
     assert left["place_along_tol_m"] == pytest.approx(0.015) and left["feasible"] is True
-    assert B.build(measured())["longitudinal"]["missing"] == ["stop_m", "slam_along_m"]
+    # the yaw swings the blade corners along the insertion too: without the heading it is not judged
+    assert B.build(measured(), **rear)["longitudinal"]["missing"] == ["stop_m", "slam_along_m", "heading_deg"]
+    assert B.build(measured())["longitudinal"]["missing"] == ["stop_m", "heading_deg"]
 
 
 def test_a_measured_blade_top_replaces_the_model_value():
@@ -398,23 +323,504 @@ def test_a_measured_blade_top_replaces_the_model_value():
     assert v["fits"] is False  # entry 6.2 cm - 5.8 cm = 4 mm < 5 mm
 
 
-def test_a_section_ceiling_lower_than_the_entry_height_counts():
+# --- P8a-2b: the front row walls, the lowest ceiling and the fork trial (docs/design/2026-12-04-p8a2b-...) -------------
+BLADES = [(0.095, 0.055), (-0.095, 0.055)]
+TOP = 0.0525
+# the operating configuration: the measured forks, the entry lift and its tolerance, and the prior bounds the depth
+# line was drawn from (row 10b)
+OP = {"blades": BLADES, "blade_top_m": TOP, "lift_height_m": 0.0, "lift_tol_m": 0.003, "along_prior_m": 0.03,
+      "yaw_prior_deg": 3.0}
+ERR = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.020, "heading_deg": 1.0, "stop_m": 0.01, "slam_along_m": 0.0}
+
+
+def test_the_old_pocket_sections_key_is_refused_and_names_its_replacement():
     m = measured()
-    m["pocket_sections"]["value"]["face_42"][1]["ceiling_cm"] = 5.6  # a rib under the deck at 15 cm
-    v = B.build(m)["vertical"]
-    assert v["ceiling_m"] == pytest.approx(0.056) and v["fits"] is False
+    m["pocket_sections"] = {"value": None, "source": None}
+    with pytest.raises(ValueError, match="front_row_walls_cm"):
+        B.validate(m)
 
 
-def test_ready_needs_the_entry_shape_sections_blades_blade_top_and_a_budget():
-    errors = {"slam_lateral_m": 0.010, "tracking_lateral_m": 0.010, "heading_deg": 1.0, "stop_m": 0.01,
-              "slam_along_m": 0.0}
-    est = B.build(template(), blades=SECTIONS_BLADES, errors=errors, place_yaw_deg=2.0, blade_top_m=0.0525)
+@pytest.mark.parametrize("walls", [[4.3, 23.3, 18.7, 37.7], [4.3, 18.7, 23.3], [4.3, 4.3, 23.3, 37.7]])
+def test_the_front_row_walls_are_four_increasing_positions(walls):
+    with pytest.raises(ValueError, match="front_row_walls_cm"):
+        B.validate(measured(front_row_walls_cm=walls))
+
+
+def test_the_mid_leg_width_comes_from_the_walls_when_not_measured_itself():
+    spec = B.make_spec(measured())
+    assert spec["face_42"]["leg_width_mid_m"] == {"value": pytest.approx(0.046), "provenance": "measured",
+                                                  "from": "front_row_walls"}
+    m = measured()
+    m["face_42"]["leg_width_mid_cm"] = {"value": 4.4, "source": "caliper"}  # measured itself: kept
+    assert B.make_spec(m)["face_42"]["leg_width_mid_m"] == {"value": 0.044, "provenance": "measured"}
+    assert B.make_spec(template())["face_42"]["leg_width_mid_m"]["provenance"] == "unmeasured"
+
+
+def test_the_lowest_pocket_ceiling_counts_over_the_whole_depth():
+    v = B.build(measured(pocket_ceiling_cm=[5.6, 15.0]), **OP)["vertical"]
+    assert v["ceiling_m"] == pytest.approx(0.056) and v["fits"] is False and v["reason"] == "entry_too_low"
+    # a reading above the entry height: the lower of the two is used, nothing refused
+    v = B.build(measured(pocket_ceiling_cm=[7.0, 15.0]), **OP)["vertical"]
+    assert v["ceiling_m"] == pytest.approx(0.062) and v["fits"] is True
+    assert v["pocket_ceiling_depth_m"] == pytest.approx(0.15)
+
+
+def test_the_fork_trial_sets_the_clearance():
+    lat = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)["lateral"]
+    assert lat["source"] == "fork_trial"
+    # the smallest of eight moves (44.5 mm) less the ruler's 2 mm; symmetric blades, so m_eff = m
+    assert lat["clearance_per_side_m"] == pytest.approx(0.0425)
+    fit = lat["fork_trial"]
+    assert fit["m_m"] == pytest.approx(0.0425) and fit["d_c_m"] == pytest.approx(0.0)
+    assert fit["usable_depth_m"] == pytest.approx(0.223 - 0.0005 - 0.002)
+    assert fit["pallet_id"] == "P1" and len(fit["fork_sha12"]) == 12 and fit["not_ready"] == []
+
+
+def test_without_a_trial_the_face_gap_stands_in_and_says_so():
+    lat = B.build(measured(fork_trial=None), **OP)["lateral"]
+    assert lat["source"] == "face_only" and lat["fork_trial"] is None
+
+
+def test_a_malformed_fork_trial_is_refused():
+    t = trial_value()
+    del t["faces"]["B"]
+    with pytest.raises(ValueError, match="fork_trial"):
+        B.validate(measured(fork_trial=t))
+
+
+def test_the_depth_line_from_the_prior_bounds():
+    d = B.build(measured(), **OP)["depth_line"]
+    # target 0.18 + along prior 0.03 + (the outermost corner 0.1225 + the face gap's clearance, the largest lateral
+    # offset the gate lets through before a trial -- Codex P8a-2b round 5 P1) x sin 3 deg, + 4 mm, drawn at the next
+    # whole millimetre (rounded up: a line drawn short would refuse its own exact bound, Codex r1 P3)
+    raw = 220.411 + 1000 * d["lateral_bound_m"] * math.sin(math.radians(3.0))
+    # with a trial, its m_eff (42.5 mm) bounds the offset the gate lets through (Codex P8a-2b round 6 P3)
+    assert d["lateral_bound_m"] == pytest.approx(0.0425) and d["depth_line_raw_mm"] == pytest.approx(raw, abs=1e-3)
+    assert d["depth_line_mm"] == math.ceil(raw)
+    assert d["along_error_prior_m"] == 0.03 and d["yaw_prior_deg"] == 3.0
+    none = B.build(measured(), **{**OP, "along_prior_m": None})["depth_line"]
+    assert none["depth_line_mm"] is None and none["missing"] == ["along_error_prior_m"]
+
+
+def test_errors_past_the_prior_bounds_make_the_depth_line_stale():
+    out = B.build(measured(), errors={**ERR, "heading_deg": 2.0}, place_yaw_deg=2.0, **OP)  # 4 deg > the 3 deg prior
+    assert out["depth_line"]["stale"] is True and "depth_line_stale" in out["not_ready"]
+    ok = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)
+    assert ok["depth_line"]["stale"] is False
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    (lambda t: t["faces"]["A"].update(fit="stuck"), "fork_trial stuck:A"),
+    (lambda t: t.update(lift_height_m=0.02), "fork_trial lift_height"),
+    (lambda t: t["fork"].update(y_m=[0.100, -0.095]), "fork_trial fork_changed"),
+    (lambda t: t.update(depth_line_mm=210.0), "fork_trial depth_short"),
+])
+def test_a_trial_that_does_not_hold_names_why(change, reason):
+    t = trial_value()
+    change(t)
+    out = B.build(measured(fork_trial=t), errors=ERR, place_yaw_deg=2.0, **OP)
+    assert reason in out["not_ready"] and out["ready"] is False
+
+
+def test_entering_the_30_face_is_untried():
+    out = B.build(measured(), entry_face="30", errors=ERR, place_yaw_deg=2.0, **OP)
+    assert "face_30_untried" in out["not_ready"]
+
+
+def test_budget_uses_m_eff_and_the_trial_depth_line():
+    out = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)
+    budget, lon = out["budget"], out["longitudinal"]
+    # the tips stand the insertion plus its error -- the stop and the placement tolerance left -- inside the face
+    # (round 7 P2-1)
+    tip = 0.18 + lon["error_m"] + lon["place_along_tol_m"]
+    # m_eff 42.5 - 20 (the tip lateral) - (180 mm to the face + 223 mm) x tan(1 + 2 deg) (the operating check's form)
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.0425 - 0.020 - (tip + 0.223) * math.tan(math.radians(3.0)),
+                                                          abs=1e-7)
+    assert budget["lever_m"] == pytest.approx(0.223) and budget["clearance_source"] == "fork_trial"
+    assert budget["feasible"] is True
+
+
+def test_budget_that_leaves_nothing_is_infeasible_not_negative_tolerance():
+    errors = {**ERR, "tracking_lateral_m": 0.050}
+    budget = B.build(measured(), errors=errors, place_yaw_deg=2.0, **OP)["budget"]
+    assert budget["feasible"] is False and budget["place_lateral_tol_m"] is None and budget["shortfall_m"] > 0
+
+
+def test_ready_needs_the_entry_shape_walls_ceiling_a_holding_trial_and_a_budget():
+    est = B.build(template(), errors=ERR, place_yaw_deg=2.0, **OP)
     assert est["ready"] is False
-    assert "entry_height_m estimate" in est["not_ready"] and "pocket_sections unmeasured" in est["not_ready"]
-    assumed = B.build(measured(), errors=errors, place_yaw_deg=2.0)
-    assert assumed["not_ready"] == ["blades assumed", "blade_top model"]
-    no_budget = B.build(measured(), blades=SECTIONS_BLADES, blade_top_m=0.0525)
-    assert no_budget["not_ready"] == ["budget missing slam_lateral_m, tracking_lateral_m, heading_deg",
-                                      "longitudinal missing stop_m, slam_along_m"]
-    ok = B.build(measured(), blades=SECTIONS_BLADES, errors=errors, place_yaw_deg=2.0, blade_top_m=0.0525)
+    for item in ("entry_height_m estimate", "front_row_walls_cm unmeasured", "pocket_ceiling_cm unmeasured",
+                 "fork_trial missing"):
+        assert item in est["not_ready"], item
+    assumed = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **{**OP, "blades": None, "blade_top_m": None})
+    assert "blades assumed" in assumed["not_ready"] and "blade_top model" in assumed["not_ready"]
+    assert "fork_trial fork_unknown" in assumed["not_ready"]
+    no_budget = B.build(measured(), **OP)
+    assert no_budget["not_ready"] == ["budget missing tracking_lateral_m, heading_deg, stop_m",
+                                      "longitudinal missing stop_m, heading_deg",
+                                      "fork_trial depth_unknown"]
+    ok = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **OP)
     assert ok["ready"] is True and ok["not_ready"] == []
+
+
+def test_the_recognitions_spec_keys_are_unchanged():
+    """The real-recognition session's spec_from_model reads these; P8a-2b only adds a 'from' to a computed mid width."""
+    spec = B.make_spec(measured())
+    for face in ("face_42", "face_30"):
+        assert set(spec[face]) == {"leg_width_top_m", "leg_width_bottom_m", "leg_width_mid_m", "leg_spacing_m",
+                                   "leg_setback_m"}
+    for key in ("deck_outline_m", "deck_thickness_m", "entry_height_m"):
+        assert set(spec[key]) == {"value", "provenance"}
+
+
+
+# --- Codex P8a-2b round 1 ---------------------------------------------------------------------------------------------
+def test_a_combined_yaw_out_of_range_is_refused():
+    """P1-2: heading 89 + placement 89 passed each angle check; tan of their 178 deg sum is negative."""
+    with pytest.raises(ValueError, match="heading_deg"):
+        B.build(measured(), errors={**ERR, "heading_deg": 40.0}, place_yaw_deg=10.0, **OP)
+
+
+def test_without_the_prior_bounds_it_is_not_ready():
+    """P2-1: the depth line the trial was drawn to is unchecked without the prior bounds."""
+    out = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **{**OP, "along_prior_m": None, "yaw_prior_deg": None})
+    assert out["ready"] is False and "depth_line missing along_error_prior_m, yaw_prior_deg" in out["not_ready"]
+
+
+def test_a_depth_line_past_the_forward_limit_cannot_be_drawn():
+    """P2-1: an along prior of 160 mm puts the line at 350 mm, past the pallet's 300 mm depth (the forward limit)."""
+    out = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **{**OP, "along_prior_m": 0.16})
+    assert out["depth_line"]["unreachable"] is True and "depth_line_unreachable" in out["not_ready"]
+
+
+def test_the_ceiling_is_held_against_the_highest_top_the_lift_range_allows():
+    """P2-2: blade top 52.5 mm at the homed bottom, entry lift 6 mm +- 6 mm: 64.5 mm against a 58 mm ceiling."""
+    out = B.build(measured(pocket_ceiling_cm=[5.8, 15.0]), errors=ERR, place_yaw_deg=2.0,
+                  **{**OP, "lift_height_m": 0.006, "lift_tol_m": 0.006})
+    v = out["vertical"]
+    assert v["operating_top_m"] == pytest.approx(0.0645) and v["fits"] is False
+    assert "vertical entry_too_low" in out["not_ready"]
+
+
+def test_the_shallowest_blade_under_the_yaw_must_reach_the_lift_minimum():
+    """P2-3: target 180, along error 30, so the centre is at exactly 150 = depth/2; 1 deg swings the shallow corner
+    0.1225 x sin 1 deg = 2.1 mm shallower."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 1.0, "stop_m": 0.03, "slam_along_m": 0.0}
+    lon = B.build(measured(), errors=errors, place_yaw_deg=0.0, place_along_m=0.0, **OP)["longitudinal"]
+    assert lon["feasible"] is False and lon["reason"] == "short_of_lift_minimum"
+    lon0 = B.build(measured(), errors={**errors, "heading_deg": 0.0}, place_yaw_deg=0.0, place_along_m=0.0,
+                   **OP)["longitudinal"]
+    assert lon0["feasible"] is True
+
+
+def test_the_reported_tolerance_passes_the_operating_check_it_came_from():
+    """P2-4: computed on the raw m_eff (42.5006 mm), not one rounded up to 42.501 mm."""
+    t = trial_value()
+    for f in ("A", "B"):
+        t["faces"][f]["moves_mm"] = [44.5006, 44.6, 44.6, 44.6] if f == "A" else [44.6, 44.6, 44.6, 44.6]
+    out = B.build(measured(fork_trial=t), errors=ERR, place_yaw_deg=2.0, **OP)
+    tol = out["budget"]["place_lateral_tol_m"]
+    from forklift_core.live import fork_trial as ft
+
+    fit = ft.judge(ft.parse(t), blades=BLADES, top_m=TOP, lift_height_m=0.0, lift_tol_m=0.003, max_reach_m=0.2,
+                   required_line_m=0.223, forward_limit_m=0.3)
+    assert ft.lateral_fits(fit, offset_m=tol, yaw_deg=ERR["heading_deg"] + 2.0, budget_m=ERR["tracking_lateral_m"])
+
+
+def test_a_trial_stuck_before_its_moves_reads_and_is_not_ready():
+    """P2-5: the sheet stops at a stuck face; the model tool reports it rather than refusing the file."""
+    t = trial_value()
+    t["faces"]["A"] = {"fit": "stuck", "moves_mm": None, "retreat_mm": None}
+    out = B.build(measured(fork_trial=t), errors=ERR, place_yaw_deg=2.0, **OP)
+    assert "fork_trial stuck:A" in out["not_ready"] and out["lateral"]["source"] == "face_only"
+    assert out["lateral"]["fork_trial"]["m_eff_m"] is None
+
+
+def test_the_budget_takes_m_eff_with_the_trial_centre_off():
+    """P3: a right blade 60 mm wide puts the trial centre 5 mm right (d_c -5 mm): m 12, m_eff 7 mm."""
+    blades = [(0.095, 0.040), (-0.095, 0.060)]
+    t = trial_value(fork={"y_m": [0.095, -0.095], "width_m": [0.040, 0.060], "top_m": TOP},
+                    faces={f: {"fit": "in", "moves_mm": [14.0] * 4, "retreat_mm": [0.5, 0.5]} for f in "AB"})
+    errors = {**ERR, "slam_lateral_m": 0.001, "tracking_lateral_m": 0.001, "heading_deg": 0.1}
+    out = B.build(measured(fork_trial=t), errors=errors, place_yaw_deg=0.1, **{**OP, "blades": blades})
+    budget, lon = out["budget"], out["longitudinal"]
+    tip = 0.18 + lon["error_m"] + lon["place_along_tol_m"]
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.007 - 0.001 - (tip + 0.223) * math.tan(math.radians(0.2)),
+                                                          abs=1e-7)
+
+
+def test_the_yawed_axle_carries_the_blade_tips_shallower_before_the_lift():
+    """Codex P8a-2b round 2 P2-1: a pose yawed 3 deg about the rear axle brings tips 1.29 m ahead back by
+    1.29 x (1 - cos 3 deg) = 1.77 mm; with the centre 1.6 mm above depth/2 after the corner swing it falls short."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 3.0, "slam_along_m": 0.0}
+    corner = 0.095 + 0.055 / 2
+    y = math.radians(3.0)
+    swing = corner * math.sin(y)
+    couple = 0.0425 * math.sin(y)  # the trial's m_eff turned into depth (round 5 P1, round 6 P3)
+    # leaves 1.6 mm above the lift minimum without the axle term
+    stop = 0.180 - (0.150 + 0.0016 + swing + couple) / math.cos(y)
+    out = B.build(measured(), errors={**errors, "stop_m": stop}, place_yaw_deg=0.0, place_along_m=0.0,
+                  axle_to_tip=1.29, error_reference="rear_axle", **OP)
+    lon = out["longitudinal"]
+    assert lon["axle_yaw_shortening_m"] == pytest.approx(1.29 * (1 - math.cos(math.radians(3.0))), abs=1e-6)
+    assert lon["feasible"] is False and lon["reason"] == "short_of_lift_minimum"
+    near = B.build(measured(), errors={**errors, "stop_m": stop}, place_yaw_deg=0.0, place_along_m=0.0,
+                   axle_to_tip=0.0, error_reference="rear_axle", **OP)["longitudinal"]
+    assert near["feasible"] is True
+    # row 12b measures the stop at the blade tips (external reference): the yaw's pull-back is already in it
+    tip = B.build(measured(), errors={**errors, "stop_m": stop}, place_yaw_deg=0.0, place_along_m=0.0,
+                  axle_to_tip=1.29, **OP)["longitudinal"]
+    assert tip["error_reference"] == "fork_tip" and tip["axle_yaw_shortening_m"] == 0.0 and tip["feasible"] is True
+
+
+def test_a_trial_drawn_shorter_than_todays_line_is_not_ready():
+    """Codex P8a-2b round 2 P2-2: the yaw prior raised from 3 to 4 deg asks for a longer line than the 221 mm the
+    trial was drawn to; the old trial no longer verifies that depth."""
+    out = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **{**OP, "yaw_prior_deg": 4.0})
+    assert out["depth_line"]["depth_line_mm"] > 221.0
+    assert "fork_trial depth_line_short" in out["not_ready"]
+
+
+def test_a_trial_line_past_the_forward_limit_is_not_ready():
+    """Codex P8a-2b round 2 P2-2: a recorded line of 351 mm lies past the 300 mm the blades can reach in this
+    pallet; such a trial was not drawn on this pallet and fork."""
+    out = B.build(measured(fork_trial=trial_value(depth_line_mm=351.0)), errors=ERR, place_yaw_deg=2.0, **OP)
+    assert "fork_trial depth_line_unreachable" in out["not_ready"]
+
+
+def test_the_pallets_placement_yaw_projects_the_tips_onto_its_own_axis():
+    """Codex P8a-2b round 4 P2-1: truck yaw 0, the pallet yawed 5 deg on its tape, target 180, stop 19 mm: along the
+    pallet's axis the shallow corner is 161 cos 5 - 122.5 sin 5 = 149.71 mm, under the 150 mm minimum."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.0, "stop_m": 0.019,
+              "slam_along_m": 0.0}
+    lon = B.build(measured(), errors=errors, place_yaw_deg=5.0, place_along_m=0.0, **OP)["longitudinal"]
+    assert lon["feasible"] is False and lon["reason"] == "short_of_lift_minimum"
+
+
+def test_a_stop_error_measured_at_the_tips_already_holds_the_slam_error():
+    """Codex P8a-2b round 4 P2-3: row 12b runs on the real SLAM and measures the tips against an external reference:
+    24 mm there already holds the SLAM's 7 mm, so it is not added again; a rear-axle stop residual is."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.0, "stop_m": 0.024,
+              "slam_along_m": 0.007}
+    tip = B.build(measured(), errors=errors, place_yaw_deg=0.0, place_along_m=0.0, **OP)["longitudinal"]
+    assert tip["feasible"] is True and tip["error_m"] == pytest.approx(0.024) and tip["slam_along_in_stop"] is True
+    axle = B.build(measured(), errors=errors, place_yaw_deg=0.0, place_along_m=0.0, axle_to_tip=0.0,
+                   error_reference="rear_axle", **OP)["longitudinal"]
+    assert axle["feasible"] is False and axle["error_m"] == pytest.approx(0.031)
+    no_slam = B.build(measured(), errors={k: v for k, v in errors.items() if k != "slam_along_m"},
+                      place_yaw_deg=0.0, place_along_m=0.0, **OP)["longitudinal"]
+    assert no_slam["feasible"] is True
+
+
+def _m_eff_trial():
+    t = trial_value()
+    for f in ("A", "B"):
+        t["faces"][f]["moves_mm"] = [44.5] * 4  # m 42.5 mm, symmetric forks: m_eff 42.5 mm
+    return t
+
+
+def test_a_lateral_offset_the_gate_allows_turns_into_depth_through_the_yaw():
+    """Codex P8a-2b round 5 P1: the lateral gate lets an offset up to m_eff through; with the placement yaw that
+    offset moves the blade corners along the pallet's axis by offset x sin(yaw), deeper on one side and shallower on
+    the other -- both depth bounds and the operating reach carry it."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.0, "stop_m": 0.010}
+    out = B.build(measured(fork_trial=_m_eff_trial()), errors=errors, place_yaw_deg=3.0, place_along_m=0.0, **OP)
+    lon = out["longitudinal"]
+    y = math.radians(3.0)
+    # the trial's m_eff (42.5 mm): the gate holds |offset| + budget within it (round 6 P3; the face gap only without one)
+    lat = 0.0425
+    assert lon["lateral_bound_m"] == pytest.approx(lat)
+    assert lon["lateral_depth_coupling_m"] == pytest.approx(lat * math.sin(y), abs=1e-6)
+    corner = 0.095 + 0.055 / 2
+    short = (0.180 - 0.010) * math.cos(y) - corner * math.sin(y) - lat * math.sin(y) - 0.150
+    past = 0.300 - (0.180 + 0.010 + corner * math.sin(y) + lat * math.sin(y))
+    assert lon["stop_margin_m"] == pytest.approx(min(short, past), abs=1e-6)
+    reach = out["lateral"]["fork_trial"]["max_reach_m"]
+    assert reach == pytest.approx(0.180 + 0.010 + (corner + lat) * math.sin(y), abs=1e-6)
+
+
+def test_a_lateral_error_measured_at_the_tips_already_holds_the_slam_error():
+    """Codex P8a-2b round 5 P2: row 12b's external lateral at the tips (30 mm) holds the run's SLAM lateral (15 mm):
+    taken once, m_eff 42.5 mm leaves 12.5 mm for the placement; a tracking residual takes the SLAM apart."""
+    errors = {"slam_lateral_m": 0.015, "tracking_lateral_m": 0.030, "heading_deg": 0.0, "stop_m": 0.010}
+    tip = B.build(measured(fork_trial=_m_eff_trial()), errors=errors, place_yaw_deg=0.0, place_along_m=0.0, **OP)
+    assert tip["budget"]["feasible"] is True
+    assert tip["budget"]["place_lateral_tol_m"] == pytest.approx(0.0125)
+    assert tip["budget"]["slam_lateral_in_tracking"] is True
+    axle = B.build(measured(fork_trial=_m_eff_trial()), errors={**errors, "slam_along_m": 0.0}, place_yaw_deg=0.0,
+                   place_along_m=0.0, error_reference="rear_axle", axle_to_tip=0.0, **OP)
+    assert axle["budget"]["feasible"] is False
+    no_slam = B.build(measured(fork_trial=_m_eff_trial()), errors={k: v for k, v in errors.items()
+                                                                   if k != "slam_lateral_m"},
+                      place_yaw_deg=0.0, place_along_m=0.0, **OP)
+    assert no_slam["budget"]["feasible"] is True
+
+
+def _trial_with_m(moves_mm, depth_line_mm=223.0):
+    t = trial_value(depth_line_mm=depth_line_mm)
+    for f in ("A", "B"):
+        t["faces"][f]["moves_mm"] = [moves_mm] * 4
+    return t
+
+
+def test_the_lateral_budget_carries_the_measured_point_to_the_front_face_plane():
+    """Codex P8a-2b round 6 P1: the gate reads offsets at the pallet's front-face plane. A rear-axle error 1.11 m
+    behind that plane, yawed 1 deg, is 19.4 mm off there -- more than an m_eff of 12 mm -- and a tip error taken
+    180 mm inside, yawed 2 deg, is 6.3 mm off at the face."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 1.0, "stop_m": 0.0,
+              "slam_along_m": 0.0}
+    axle = B.build(measured(fork_trial=_trial_with_m(14.0)), errors=errors, place_yaw_deg=0.0, place_along_m=0.0,
+                   axle_to_tip=1.29, error_reference="rear_axle", **OP)["budget"]
+    assert axle["terms_m"]["to_face_m"] == pytest.approx(1.398 * math.tan(math.radians(1.0)), abs=1e-6)
+    assert axle["feasible"] is False
+    tip = B.build(measured(fork_trial=_trial_with_m(14.0)), errors={**errors, "heading_deg": 2.0},
+                  place_yaw_deg=0.0, place_along_m=0.0, **OP)["budget"]
+    assert tip["terms_m"]["to_face_m"] == pytest.approx(0.18 * math.tan(math.radians(2.0)), abs=1e-6)
+
+
+def test_after_the_trial_the_line_is_drawn_with_the_lateral_bound_in_use():
+    """Codex P8a-2b round 6 P2: a trial m_eff of 52 mm (more than the 44.5 mm face gap) lets a larger offset through,
+    so the line to redraw grows with it; a trial drawn at the face gap's line is short."""
+    out = B.build(measured(fork_trial=_trial_with_m(54.0, depth_line_mm=221.0)), errors=ERR, place_yaw_deg=2.0, **OP)
+    d = out["depth_line"]
+    assert d["lateral_bound_m"] == pytest.approx(0.052)
+    raw = 220.411 + 1000 * 0.052 * math.sin(math.radians(3.0))
+    assert d["depth_line_raw_mm"] == pytest.approx(raw, abs=1e-3) and d["depth_line_mm"] == math.ceil(raw)
+    assert "fork_trial depth_line_short" in out["not_ready"]
+
+
+def test_the_distance_to_the_front_face_takes_the_error_along_the_insertion():
+    """Codex P8a-2b round 7 P2-1: tips that stop 20 mm past the 180 mm target are 200 mm inside the face, so a 3 deg
+    yaw carries their lateral 200 mm x tan 3 deg there, not 180; a rear axle that stopped 20 mm short is 20 mm
+    further behind it."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 3.0, "stop_m": 0.02,
+              "slam_along_m": 0.0}
+    tip = B.build(measured(fork_trial=_trial_with_m(14.0)), errors=errors, place_yaw_deg=0.0, place_along_m=0.0,
+                  **OP)["budget"]
+    assert tip["terms_m"]["to_face_m"] == pytest.approx(0.20 * math.tan(math.radians(3.0)), abs=1e-6)
+    axle = B.build(measured(fork_trial=_trial_with_m(14.0)), errors=errors, place_yaw_deg=0.0, place_along_m=0.0,
+                   axle_to_tip=1.29, error_reference="rear_axle", **OP)["budget"]
+    # the axle starts the insertion 1.29 + 0.10 m (the approach gap) behind the face and the gate holds on every
+    # insertion send from there (round 8 P2): the farther of that and the stop's 1.13 m
+    # ... and the 20 mm along error on the start too: a face that far off moves the start with it (round 10 P2-2)
+    assert axle["terms_m"]["to_face_m"] == pytest.approx((1.29 + 0.10 + 0.008 + 0.02) * math.tan(math.radians(3.0)),
+                                                          abs=1e-6)
+
+
+def test_the_distance_to_the_front_face_covers_the_whole_gated_insertion():
+    """Codex P8a-2b round 8 P2: the insertion gate holds on every send from the approach pose, where the axle stands
+    axle-to-tip + the approach gap behind the face. With 0.5 deg and m_eff 12 mm the rear-axle budget taken at the
+    stop's 1.11 m was ready while the insertion's start was not."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.5, "stop_m": 0.0,
+              "slam_along_m": 0.0}
+    out = B.build(measured(fork_trial=_trial_with_m(14.0)), errors=errors, place_yaw_deg=0.0, place_along_m=0.0,
+                  axle_to_tip=1.29, error_reference="rear_axle", **OP)
+    b = out["budget"]
+    assert b["to_face_distance_m"] == pytest.approx(1.398)
+    assert b["feasible"] is False
+    # tips: the farther of the stop inside the face and a start gap in front of it (given here larger than 180 mm)
+    tip = B.build(measured(fork_trial=_trial_with_m(14.0)), errors=errors, place_yaw_deg=0.0, place_along_m=0.0,
+                  approach_gap=0.30, **OP)["budget"]
+    assert tip["to_face_distance_m"] == pytest.approx(0.308)
+    with pytest.raises(ValueError):
+        B.build(measured(), approach_gap=-0.1)
+
+
+def test_the_insertion_start_takes_the_approach_arrival_tolerance():
+    """Codex P8a-2b round 9 P2: the approach tracker counts a pose 8 mm short as arrived and the mission inserts from
+    there, so the axle may start 1.398 m behind the face. At 0.5 deg an m_eff of 14.1 mm holds the nominal 1.39 m
+    (14.08 mm) but not the 1.398 m start (14.15 mm)."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.5, "stop_m": 0.0,
+              "slam_along_m": 0.0}
+    kw = dict(errors=errors, place_yaw_deg=0.0, place_along_m=0.0, axle_to_tip=1.29, error_reference="rear_axle",
+              **OP)
+    out = B.build(measured(fork_trial=_trial_with_m(16.1)), **kw)
+    assert out["lateral"]["clearance_per_side_m"] == pytest.approx(0.0141)
+    assert out["budget"]["feasible"] is False
+    assert B.build(measured(fork_trial=_trial_with_m(16.1)), approach_arrive=0.0, **kw)["budget"]["feasible"] is True
+    with pytest.raises(ValueError):
+        B.build(measured(), approach_arrive=-0.001)
+
+
+def test_the_arrival_tolerance_is_the_mission_cores_tracker_tolerance():
+    """APPROACH_ARRIVE_M copies the mission core's non-observe tracker tolerance; a change there must show here."""
+    import forklift_core.mission.core as core
+
+    with open(core.__file__, encoding="utf-8") as f:
+        src = f.read()
+    assert f'0.03 if name == "observe" else {B.APPROACH_ARRIVE_M}' in " ".join(src.split())
+
+
+def test_the_insertion_start_moves_with_the_placement_along_the_insertion():
+    """Codex P8a-2b round 10 P2-2: a face 20 mm farther than registered puts the start 20 mm farther from it too.
+    At 0.5 deg an m_eff of 14.2 mm holds the 1.398 m start (14.15 mm) but not the 1.418 m one (14.32 mm)."""
+    errors = {"slam_lateral_m": 0.0, "tracking_lateral_m": 0.0, "heading_deg": 0.5, "stop_m": 0.0,
+              "slam_along_m": 0.0}
+    kw = dict(errors=errors, place_yaw_deg=0.0, axle_to_tip=1.29, error_reference="rear_axle", **OP)
+    far = B.build(measured(fork_trial=_trial_with_m(16.2)), place_along_m=0.02, **kw)["budget"]
+    assert far["to_face_distance_m"] == pytest.approx(1.418) and far["feasible"] is False
+    assert B.build(measured(fork_trial=_trial_with_m(16.2)), place_along_m=0.0, **kw)["budget"]["feasible"] is True
+
+
+def test_the_start_check_reports_whether_the_trackers_arrival_tolerance_fits():
+    """Codex P8a-2b round 10 P2-1: the approach tracker counts a pose within 8 mm and 0.02 rad as arrived; P5b's
+    first insertion send judges that actual pose with lateral_fits. The tool reports the arrival yaw the budget leaves
+    there, so the team sees before the run whether the tracker's tolerance alone would pass. The tracker's yaw is the
+    SLAM's estimate, so its heading error comes off the room too (round 11 P2-3)."""
+    errors = {"slam_lateral_m": 0.002, "tracking_lateral_m": 0.0, "heading_deg": 0.5, "stop_m": 0.0,
+              "slam_along_m": 0.0, "slam_heading_deg": 0.1}
+    out = B.build(measured(fork_trial=_trial_with_m(54.0, depth_line_mm=221.0)), errors=errors, place_yaw_deg=0.0,
+                  place_along_m=0.0, axle_to_tip=1.29, error_reference="rear_axle", **OP)
+    b = out["budget"]
+    sc = b["start_check"]
+    assert sc["tracker_position_tol_m"] == 0.008 and sc["tracker_yaw_tol_rad"] == 0.02
+    d = 1.29 + 0.10 + 0.008
+    room = 0.052 - 0.002 - 0.008 - b["place_lateral_tol_m"]
+    lever = b["lever_m"]
+    assert sc["distance_m"] == pytest.approx(d) and sc["place_lateral_basis"] == "budget_left"
+    assert sc["arrival_yaw_room_rad"] == pytest.approx(math.atan(room / (d + lever)) - math.radians(0.1), abs=1e-6)
+    assert sc["tracker_tolerance_fits"] is (sc["arrival_yaw_room_rad"] >= 0.02)
+    for drop in ("slam_lateral_m", "slam_heading_deg"):
+        no = B.build(measured(fork_trial=_trial_with_m(54.0, depth_line_mm=221.0)),
+                     errors={k: v for k, v in errors.items() if k != drop}, place_yaw_deg=0.0,
+                     place_along_m=0.0, **OP)["budget"]
+        assert no["start_check"]["missing"] == [drop]
+
+
+def test_the_start_check_takes_the_placement_yaw_either_way():
+    """Codex P8a-2b round 11 P2-1: a placement yaw of -1 deg narrows the arrival room as +1 deg does."""
+    errors = {"slam_lateral_m": 0.002, "tracking_lateral_m": 0.0, "heading_deg": 0.2, "stop_m": 0.0,
+              "slam_along_m": 0.0, "slam_heading_deg": 0.0}
+    kw = dict(errors=errors, place_along_m=0.0, place_lateral_m=0.002, **OP)
+    t = _trial_with_m(54.0, depth_line_mm=230.0)
+    plus = B.build(measured(fork_trial=t), place_yaw_deg=1.0, **kw)["budget"]["start_check"]
+    minus = B.build(measured(fork_trial=t), place_yaw_deg=-1.0, **kw)["budget"]["start_check"]
+    assert minus["arrival_yaw_room_rad"] == pytest.approx(plus["arrival_yaw_room_rad"])
+
+
+def test_an_adopted_placement_lateral_binds_the_start_room():
+    """Codex P8a-2b round 11 P2-2: D7 adopts a placement lateral tolerance; the start room is computed with that
+    value, not with whatever the budget left, and an adopted value over what is left is infeasible."""
+    errors = {"slam_lateral_m": 0.002, "tracking_lateral_m": 0.0, "heading_deg": 0.2, "stop_m": 0.0,
+              "slam_along_m": 0.0, "slam_heading_deg": 0.0}
+    t = _trial_with_m(54.0, depth_line_mm=230.0)
+    kw = dict(errors=errors, place_yaw_deg=0.0, place_along_m=0.0, **OP)
+    free = B.build(measured(fork_trial=t), **kw)["budget"]
+    adopted = B.build(measured(fork_trial=t), place_lateral_m=0.005, **kw)["budget"]
+    assert adopted["start_check"]["place_lateral_basis"] == "adopted"
+    assert adopted["place_lateral_adopted_m"] == 0.005 and adopted["feasible"] is True
+    d, lever = adopted["start_check"]["distance_m"], adopted["lever_m"]
+    room = 0.052 - 0.002 - 0.008 - 0.005
+    assert adopted["start_check"]["arrival_yaw_room_rad"] == pytest.approx(math.atan(room / (d + lever)), abs=1e-6)
+    over = B.build(measured(fork_trial=t), place_lateral_m=free["place_lateral_tol_m"] + 0.001, **kw)["budget"]
+    assert over["feasible"] is False and over["reason"] == "place_lateral_over_budget"
+    with pytest.raises(ValueError):
+        B.build(measured(), place_lateral_m=-0.001)
+
+
+def test_the_arrival_yaw_tolerance_is_the_mission_cores_approach_tracker_tolerance():
+    import forklift_core.mission.core as core
+
+    with open(core.__file__, encoding="utf-8") as f:
+        src = " ".join(f.read().split())
+    assert f'else 0.03 if name == "return_home" else {B.APPROACH_ARRIVE_YAW_RAD}' in src

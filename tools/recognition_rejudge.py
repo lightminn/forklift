@@ -643,6 +643,9 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if str(REPO) not in sys.path:  # run as a script: ``tools`` is the repository's folder, not an installed package
         sys.path.insert(0, str(REPO))
+        # and this checkout's own core ahead of whatever forklift_core the interpreter has installed (another tree:
+        # the bundled model's fork-trial import is not in it)
+        sys.path.insert(0, str(REPO / "src"))
     if a.cmd == "run":
         run_far(a.data, a.out, a.arms or [DEFAULT_ARM], a.only, a.jobs, a.measurements)
         return 0
