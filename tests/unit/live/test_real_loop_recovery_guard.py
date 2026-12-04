@@ -18,6 +18,12 @@ from real_loop_rig import Rig
 class FakeOwnership:
     """A claim whose guard answers from a script (the last answer repeats)."""
 
+    # a real claim also holds its record as read at the claim and opens the insert record (P4b-2b-2)
+    record = SimpleNamespace(status="closed", recovery_id=None, opened=None)
+
+    def open_record(self, reason, *, recovery_id=None, context=None, grant_scope=None):
+        return "rid-insert"
+
     def __init__(self, *answers):
         self.answers, self.calls = list(answers) or ["ok"], []
         self.decide = None  # () -> reason or None: overrides the script while it answers
