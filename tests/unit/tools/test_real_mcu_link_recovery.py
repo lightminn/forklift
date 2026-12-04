@@ -1285,3 +1285,42 @@ def test_a_service_from_inside_a_loss_s_settling_waits_for_it(pty, monkeypatch):
     link.service(host, 10**12)
     assert link.link is not None and len(claims.made) == 2 and host.queue == []
     link.close("exit")
+
+
+# --- Codex P4b-1 round 16 --------------------------------------------------------------------------------------------
+
+def test_two_first_calls_at_once_leave_exactly_one_owner(pty, monkeypatch):
+    """P3: two threads make a new link's first call at once -- one owns it, the other gets WrongThread (the owner is
+    registered under a lock, never overwritten)."""
+    import threading
+
+    master, slave = pty
+    link = reconnecting(monkeypatch, os.ttyname(slave), Claims())
+    second_done = threading.Event()
+    first_name = "first-caller"
+
+    class Paused(type(link)):
+        def __setattr__(self, name, value):
+            if name == "_thread" and value is not None and threading.current_thread().name == first_name:
+                second_done.wait(0.3)  # the first caller pauses between its check and its registration
+            super().__setattr__(name, value)
+
+    link.__class__ = Paused
+    refused = []
+
+    def call(done=None):
+        try:
+            link.close("first")  # opens nothing
+        except rml.WrongThread:
+            refused.append(threading.current_thread().name)
+        finally:
+            if done is not None:
+                done.set()
+
+    a = threading.Thread(target=call, name=first_name)
+    b = threading.Thread(target=call, kwargs={"done": second_done}, name="second-caller")
+    a.start()
+    b.start()
+    a.join(2)
+    b.join(2)
+    assert len(refused) == 1

@@ -672,6 +672,7 @@ class ReconnectingLink:
         # before the next opening its frame in hand is settled and the host disconnected
         self._unsettled: TtyLink | None = None
         self._thread: threading.Thread | None = None  # the one thread that drives this link (set by the first call)
+        self._owner_lock = threading.Lock()  # two first calls at once: one registers, the other is refused (round 16)
         # inside an inner link's pump or a settling's host callbacks: no settling or reopening from a callback until
         # they end (round 13 P2-3, round 14 P2)
         self._pumping = 0
@@ -711,8 +712,10 @@ class ReconnectingLink:
         # the Thread object, not its ident -- a later thread may be given the same number (round 13 P3)
         me = threading.current_thread()
         if self._thread is None:
-            self._thread = me
-        elif self._thread is not me:
+            with self._owner_lock:
+                if self._thread is None:
+                    self._thread = me
+        if self._thread is not me:
             raise WrongThread(f"{self.path}: driven from {self._thread.name}, called from {me.name}")
 
     def open_first(self, host: McuLinkHost, now_ns: int) -> None:
