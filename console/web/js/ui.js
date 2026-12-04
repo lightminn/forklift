@@ -431,11 +431,9 @@ export function render(m) {
   const arm = $("arm-chip");
   if (!inTele) chip(arm, "", "해제됨");
   else if (!st.armed) chip(arm, "warn", "준비 안 됨");
-  else if (m.teleop.lastRead?.deadman) chip(arm, "tel", "조종 중");
+  else if (m.teleop.lastRead?.active) chip(arm, "tel", "조종 중");
   else chip(arm, "acc", "준비됨");
   const live = inTele && st.armed && lease; // an observer never drives
-  $("deadman").disabled = !live;
-  $("deadman").dataset.on = String(Boolean(live && m.teleop.lastRead?.deadman));
   $("joy").setAttribute("aria-disabled", String(!live));
   const lc = liftControls(st); // plan D14: each direction on its own
   $("lift-up").disabled = !live || !prof.lift || !lc.up;
