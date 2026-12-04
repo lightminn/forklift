@@ -868,3 +868,33 @@ def test_an_invalid_reading_in_a_lift_stage_leaves_the_command_as_it_was(phase):
     with pytest.raises(RuntimeError, match="recovery_required:lift_reading_invalid"):
         ramp(core, ms, 10.0, 0.01)
     assert ms.lift_command == 0.15
+
+
+@pytest.mark.parametrize("phase, load, sag", [("transport", "loaded", "sag_loaded_m"),
+                                              ("approach", None, "sag_empty_m"),
+                                              # after the drop (Codex A2a r2 P2-5): empty by the phase
+                                              ("return_home", None, "sag_empty_m"),
+                                              ("home_settle", None, "sag_empty_m"),
+                                              ("complete", None, "sag_empty_m")])
+def test_the_runner_end_boundary_records_and_sets_the_hold_without_raising(phase, load, sag):
+    # plan 2.5 (Codex A2a r1 P1): a failure the core did not end itself -- a scene check, the loop's budget -- gets
+    # the same record and hold command, returned for the runner to apply before any further physics step
+    plan = raised()
+    core, ms, state, _, truth = make(phase, plan=plan)
+    truth.update(lift=plan.carry_joint_m, load=load or "unknown")
+    end = core.raised_end_hold(12.5, "Mission exceeded simulation time budget")
+    assert end is state["raised_end"] and end["boundary"] == "runner" and end["time_s"] == 12.5
+    assert end["cause"] == "Mission exceeded simulation time budget" and end["phase"] == phase
+    assert end["hold_command_m"] == pytest.approx(plan.carry_joint_m + getattr(plan, sag))
+    assert ms.lift_command == pytest.approx(end["hold_command_m"])
+
+
+def test_the_runner_end_boundary_keeps_the_cores_own_record_and_an_unknown_load_holds_nothing():
+    plan = raised()
+    core, ms, state, _, truth = make("lift", plan=plan)
+    ms.lift_command = 0.123
+    truth.update(lift=plan.carry_joint_m - 0.01, load="unknown")
+    end = core.raised_end_hold(11.0, "Truck body over support")
+    assert end["load"] == "unknown" and end["hold_command_m"] is None and ms.lift_command == 0.123
+    state["raised_end"] = {"cause": "lift_timeout", "hold_command_m": 0.2}
+    assert core.raised_end_hold(13.0, "anything") == {"cause": "lift_timeout", "hold_command_m": 0.2}

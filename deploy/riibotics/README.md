@@ -29,6 +29,13 @@ Write the scene files with the marker and rack copies first:
 
     python tools/riibotics_isaac_scenes.py --output <scene dir> --slot-markers --rack --side-room
 
+`--surfaces` adds the lift-height scenes `conveyor_raised` (both conveyor cells on 0.13 m supports) and
+`aisle_rack_level` (floor pick, 0.13 m rack deck drop) of `docs/plans/2026-12-03-lift-height-surfaces.md` 4. Stage 1
+runs them in batch only, `MODE=truth` until the perception support evidence (A2b) lands; the runner freezes the job's
+lift plan from the scene's supports and refuses its unsupported combinations before Isaac (plan 7). The per-scene
+defaults key on `aisle_rack`, so `aisle_rack_level` names them: `KEEPOUT=0.15` (and `SHORT_CUSP_ARC=0.6,1.0` once it
+runs in the slam mode).
+
 `--side-room` adds the line / random side-room copies (`<scene>[_m]_side.json`, the hall box grown on +y only) that
 `BOTTOM_DECK=auto` (an option, off by default) runs the bottom-deck `structure` check on (`docs/plans/2026-11-18-bottom-deck-structure-default.md`);
 a folder without them keeps the originals and the check off (`auto_off:no_side_copy_file` in `riib_defaults.txt`).
