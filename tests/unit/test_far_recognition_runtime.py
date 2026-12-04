@@ -545,3 +545,14 @@ def test_a_deterministic_run_ends_on_a_learned_model_failure_instead_of_falling_
         assert determinism.broken() == ["learned_failure:RuntimeError"]
     finally:
         determinism.configure(False)
+
+
+def test_a_raised_runtime_hands_its_lift_and_record_flag_to_the_recognition_and_a_floor_one_does_not():
+    """A2b plan 2.1: only a raised job passes the planned insertion lift (LiftPlan.pick_m) and the record flag."""
+    floor = _runtime()
+    assert (floor.far.lift_m, floor.far.raised) == (0.0, False)
+    raised = _runtime(lift_m=0.130, raised=True)
+    assert (raised.far.lift_m, raised.far.raised) == (0.130, True)
+    import pytest as _pytest
+    with _pytest.raises(ValueError):
+        _runtime(lift_m=0.130)  # a lift without the raised flag is a wiring error
