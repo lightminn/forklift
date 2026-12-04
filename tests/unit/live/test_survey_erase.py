@@ -327,6 +327,35 @@ def test_one_to_one_metrics_are_the_cover_with_a_cell_of_slack_and_never_a_reaso
     assert one["outside_wall_uncovered"] == 0 and one["outside_known_ref"] == 0
 
 
+def test_one_to_one_matches_the_zone_and_outside_in_one_matching():
+    """Codex C3c-2 round 5: matched apart, a final cell on the zone's edge held a reference cell on each side; in one
+    matching it holds one, so two reference cells across the edge over one final cell leave one uncovered."""
+    zone = se.zone_cells(LAT, ZONE)
+    ref = _cells(LAT, [(2.0, 1.0), (2.05, 1.0)])  # 2.0 is on the zone's closed edge, 2.05 outside
+    assert zone[LAT.index(2.0, 1.0)] and not zone[LAT.index(2.05, 1.0)]
+    final = np.full(ref.shape, se.UNKNOWN, np.int8)
+    final[LAT.index(2.0, 1.0)] = se.OCC
+    one = se.one_to_one_metrics(ref, ref, final, np.zeros_like(ref), zone, LAT)
+    assert one["zone_wall_uncovered"] + one["outside_wall_uncovered"] == 1
+    assert one["zone_known_uncovered"] + one["outside_known_uncovered"] == 1
+
+
+def test_the_check_lattice_also_spans_the_references_it_is_given():
+    """Codex C3c-2 round 5: the final grid's lattice (its phase) widened over the reference maps too, so a reference
+    cell beyond a final grid the mask made smaller is counted, not cut."""
+    g = _grid(10, 10, offset=(0.013, -0.02))
+    lat = se.Lattice.around(g, ZONE, also=[(-3.0, -2.5, 4.0, 4.5)])
+    assert lat.phase == g.offset and lat.covers(-3.0, 4.5) and lat.covers(*ZONE[1::2])
+    narrow = se.Lattice.around(g, ZONE)
+    for p in ((0.013, -0.02), (1.21, 0.37)):  # the same cell boundaries as the grid's own lattice
+        assert lat.centre(*lat.index(*p)) == pytest.approx(narrow.centre(*narrow.index(*p)))
+    assert lat.centre(*lat.index(0.013, -0.02)) == pytest.approx((0.013, -0.02))
+    box = se.carried_box(g, (1.0, 2.0, math.pi / 2))
+    x1, y1 = 0.013 + 9 * RES, -0.02 + 9 * RES
+    assert box == pytest.approx((1.0 - y1, 1.0 + 0.02, 2.0 + 0.013, 2.0 + x1))
+    assert se.grid_box(g) == pytest.approx((0.013, x1, -0.02, y1))
+
+
 def test_the_first_map_is_carried_by_the_fit_with_its_rotation():
     """Codex C3c-1 code round 1 P2: the first map is in its own frame; F = (x, y, yaw) site <- first moves each cell
     centre (rotation included) onto the lattice; occupied wins over free over unknown where cells land together."""

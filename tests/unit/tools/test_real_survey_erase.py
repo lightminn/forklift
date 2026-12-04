@@ -201,6 +201,24 @@ def alone_site(grid, F):
                                min(p[1] for p in corners), max(p[1] for p in corners), margin=2)
 
 
+def test_the_check_lattices_span_the_references_beyond_a_small_final_grid():
+    """Codex C3c-2 round 5 P2: a mask can make the final grid smaller than the first map carried by the fit or the
+    control; the check's lattice (the final grid's phase) spans both, the refit's (the control's phase) the first."""
+    final = se.KartoGrid(offset=(0.0, 0.0), resolution=RES, width=20, height=20)      # 1 x 1 m
+    first = se.KartoGrid(offset=(-3.0, -2.0), resolution=RES, width=160, height=100)   # 8 x 5 m
+    control = se.KartoGrid(offset=(-1.02, -0.97), resolution=RES, width=80, height=60)
+    F = (0.4, -0.3, 0.2)
+    zone = (0.2, 0.6, 0.2, 0.6)
+    lat, clat = rse.check_lattices(final, zone, first, F, control)
+    first_corners = [(x, y) for x in se.carried_box(first, F)[:2] for y in se.carried_box(first, F)[2:]]
+    ctl = se.grid_box(control)
+    assert all(lat.covers(*p) for p in first_corners + [(x, y) for x in ctl[:2] for y in ctl[2:]])
+    assert all(clat.covers(*p) for p in first_corners)
+    assert lat.phase == final.offset and clat.phase == control.offset
+    lat, clat = rse.check_lattices(final, zone, first, F, None)  # no mask: no control
+    assert clat is None and all(lat.covers(*p) for p in first_corners)
+
+
 # --- hand entries and the assembly ------------------------------------------------------------------------------------
 def test_a_hand_rectangle_is_every_site_cell_its_square_meets():
     edit = {"kind": rse.MASK_EDIT_KIND, "rects": [{"build": 1, "rect": [0.0, 0.1, 0.0, 0.05], "at": "2026-12-05T00:00"}]}

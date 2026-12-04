@@ -278,14 +278,15 @@ class Lattice:
         return cls(res, i0, j0, i1 - i0 + 1, j1 - j0 + 1, (px, py))
 
     @classmethod
-    def around(cls, grid: KartoGrid, zone, margin: int = 1):
-        """The final Karto grid's own lattice (its offset the phase, its cell boundaries) over the grid and the zone."""
+    def around(cls, grid: KartoGrid, zone, margin: int = 1, also=()):
+        """The final Karto grid's own lattice (its offset the phase, its cell boundaries) over the grid, the zone and
+        each box ``(x_min, x_max, y_min, y_max)`` of ``also`` -- the reference maps compared with it (Codex C3c-2
+        round 5: a final grid the mask made smaller must not cut the reference's cells off the count)."""
         if grid.shift != (0, 0):
             raise ValueError("around() takes a map's own grid, not a widened one")
-        x1 = grid.offset[0] + (grid.width - 1) * grid.resolution
-        y1 = grid.offset[1] + (grid.height - 1) * grid.resolution
-        return cls.covering(grid.resolution, min(zone[0], grid.offset[0]), max(zone[1], x1),
-                            min(zone[2], grid.offset[1]), max(zone[3], y1), margin, phase=grid.offset)
+        boxes = [grid_box(grid), tuple(zone), *(tuple(b) for b in also)]
+        return cls.covering(grid.resolution, min(b[0] for b in boxes), max(b[1] for b in boxes),
+                            min(b[2] for b in boxes), max(b[3] for b in boxes), margin, phase=grid.offset)
 
     def index(self, x: float, y: float) -> tuple[int, int]:
         """(row, column) of the cell holding the site point (x, y)."""
@@ -311,6 +312,22 @@ class Lattice:
 
     def empty(self) -> np.ndarray:
         return np.zeros((self.height, self.width), bool)
+
+
+def grid_box(grid: KartoGrid) -> tuple:
+    """``(x_min, x_max, y_min, y_max)`` of a map's own grid's cell centres."""
+    x0, y0 = grid.offset
+    return x0, x0 + (grid.width - 1) * grid.resolution, y0, y0 + (grid.height - 1) * grid.resolution
+
+
+def carried_box(grid: KartoGrid, transform) -> tuple:
+    """The box of a map's own grid's corner cell centres carried through ``transform`` (site <- map)."""
+    x0, x1, y0, y1 = grid_box(grid)
+    tx, ty, yaw = (float(v) for v in transform)
+    c, s_ = math.cos(yaw), math.sin(yaw)
+    xs = [tx + c * x - s_ * y for x in (x0, x1) for y in (y0, y1)]
+    ys = [ty + s_ * x + c * y for x in (x0, x1) for y in (y0, y1)]
+    return min(xs), max(xs), min(ys), max(ys)
 
 
 def on_lattice(values: np.ndarray, grid: KartoGrid, lat: Lattice, outside: int = UNKNOWN) -> np.ndarray:
@@ -524,13 +541,16 @@ def one_to_one_metrics(ref_occ: np.ndarray, ref_known: np.ndarray, final_values:
     unknown cell for cell; these figures say how much of that a cell's shift explains."""
     ref_occ, ref_known, mask, zone = (np.asarray(a, bool) for a in (ref_occ, ref_known, mask, zone))
     f_occ, f_known = occupied(final_values), known(final_values)
+    # one matching each over zone and outside together, split afterwards (Codex C3c-2 round 5: matched apart, a final
+    # cell on the zone's edge held a reference cell on each side)
+    wall = match_cover(ref_occ, f_occ, lat, exclude=mask, objects=objects)
+    kn = match_cover(ref_known, f_known, lat)
     out = {}
     for name, part in (("zone", zone), ("outside", ~zone)):
-        wall = match_cover(ref_occ & part, f_occ, lat, exclude=mask, objects=objects)
-        kn = match_cover(ref_known & part, f_known, lat)
         n = int((ref_known & part).sum())
-        out.update({f"{name}_wall_uncovered": len(wall), f"{name}_known_uncovered": len(kn),
-                    f"{name}_known_ref": n, f"{name}_known_uncovered_ratio": len(kn) / n if n else 0.0})
+        k = int(part[kn[:, 0], kn[:, 1]].sum())
+        out.update({f"{name}_wall_uncovered": int(part[wall[:, 0], wall[:, 1]].sum()), f"{name}_known_uncovered": k,
+                    f"{name}_known_ref": n, f"{name}_known_uncovered_ratio": k / n if n else 0.0})
     return out
 
 

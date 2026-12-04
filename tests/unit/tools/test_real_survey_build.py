@@ -2358,12 +2358,36 @@ def test_the_refit_step_is_read_on_the_controls_own_lattice(person_build, settin
     cb = rsb.rse.read_bundle(b / "control" / "bundle", control.report["map_id"])
     zone = tuple(float(v) for v in sr.load_site_record(b / "survey" / "site_record.yaml").zone)
     se = rsb.survey_erase
-    lat = se.Lattice.around(cb.karto_grid(res), zone)
-    ref = se.carry(fb.values, fb.karto_grid(res), tuple(fit["transform"]), lat)
+    F = tuple(fit["transform"])
+    lat = se.Lattice.around(cb.karto_grid(res), zone, also=[se.carried_box(fb.karto_grid(res), F)])
+    ref = se.carry(fb.values, fb.karto_grid(res), F, lat)
     zl = se.zone_cells(lat, zone)
     want = se.zone_metrics(se.occupied(ref), se.known(ref), se.on_lattice(cb.values, cb.karto_grid(res), lat),
                            np.zeros(zl.shape, bool), zl)
     assert {k: v for k, v in block["metrics_refit"].items() if k != "against"} == want
+
+
+def test_the_check_counts_every_reference_cell_of_the_first_map_and_the_control(person_build, settings):
+    """Codex C3c-2 round 5 P2: the outside counts are those of a lattice covering everything (the lattices are made
+    by ``check_lattices``, which spans the references beyond a final grid the mask made smaller)."""
+    from forklift_core.live import site_record as sr
+
+    folder, b, _ = person_build
+    se = rsb.survey_erase
+    block = _erase(b, settings, folder)
+    res = rsb.rse.karto_params(PARAMS)["resolution"]
+    fit = json.loads((b / "fit.json").read_text())
+    first, control, final = (rsb.rse.read_pass(b / n) for n in ("first", "control", "final"))
+    fb = rsb.rse.read_bundle(b / "first" / "bundle", first.report["map_id"])
+    cb = rsb.rse.read_bundle(b / "control" / "bundle", control.report["map_id"])
+    fin = rsb.rse.read_bundle(b.parent.parent / f"{b.parent.name}{b.name}", final.report["map_id"])
+    zone = tuple(float(v) for v in sr.load_site_record(b / "survey" / "site_record.yaml").zone)
+    big = se.Lattice.covering(res, -40.0, 40.0, -40.0, 40.0, phase=fin.karto_grid(res).offset)
+    outside = ~se.zone_cells(big, zone)
+    ref = se.carry(fb.values, fb.karto_grid(res), tuple(fit["transform"]), big)
+    assert block["one_to_one"]["metrics"]["outside_known_ref"] == int((se.known(ref) & outside).sum()) > 0
+    ctl = se.on_lattice(cb.values, cb.karto_grid(res), big)
+    assert block["one_to_one"]["metrics_control"]["outside_known_ref"] == int((se.known(ctl) & outside).sum())
 
 
 @pytest.mark.parametrize("edit", ["first_P", "first_origin", "max_laser_range"])

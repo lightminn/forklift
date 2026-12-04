@@ -668,7 +668,8 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
         raise Refused("erase_recount_mismatch", f"the masked scans give {n} cells other than the final grid's")
 
     # the checks on the final grid's own lattice
-    lat = se.Lattice.around(grid, zone)
+    F = tuple(float(v) for v in fit["transform"])
+    lat, clat = check_lattices(grid, zone, fb.karto_grid(res), F, None if empty else cb.karto_grid(res))
     x, y = lat.centres()
     keys = cell_keys(np.stack([*site_cell(x.ravel(), y.ravel(), res)], axis=1))
     mask_l = np.zeros(x.size, bool)
@@ -677,7 +678,6 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
     mask_l = mask_l.reshape(x.shape)
     zone_l = se.zone_cells(lat, zone)
     final_v = se.on_lattice(final_b.values, grid, lat)
-    F = tuple(float(v) for v in fit["transform"])
     ref = se.carry(fb.values, fb.karto_grid(res), F, lat)
     # the 2 % rule (Codex C3c-2 code rounds 1b (i) and 2): the net change -- the first map carried by the fit against
     # the final -- always; with a mask each step too: the refit (first carried against the unmasked control, on the
@@ -689,7 +689,6 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
     one = {"metrics": se.one_to_one_metrics(se.occupied(ref), se.known(ref), final_v, mask_l, zone_l, lat, objects)}
     metrics_refit = metrics_control = ref_c = None
     if not empty:
-        clat = se.Lattice.around(cb.karto_grid(res), zone)
         cref = se.carry(fb.values, fb.karto_grid(res), F, clat)
         czone = se.zone_cells(clat, zone)
         metrics_refit = se.zone_metrics(se.occupied(cref), se.known(cref),
@@ -734,6 +733,18 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
                          "two_percent": {"kind": "first_fit", "map_id": fb.map_id},
                          "alignment": None if empty else {"kind": "control", "map_id": cb.map_id},
                          "supplement": None}}
+
+
+def check_lattices(final_grid: se.KartoGrid, zone, first_grid: se.KartoGrid, F, control_grid):
+    """The erase check's lattices: the final grid's own (its phase) over the zone, the first map carried by F and the
+    control; and, with a control, the control's own over the zone and the first carried -- for the refit. Codex
+    C3c-2 round 5 P2: a final grid the mask made smaller must not cut reference cells off the outside counts (the
+    zone's cells are the same on either lattice)."""
+    first_box = se.carried_box(first_grid, F)
+    if control_grid is None:
+        return se.Lattice.around(final_grid, zone, also=[first_box]), None
+    return (se.Lattice.around(final_grid, zone, also=[first_box, se.grid_box(control_grid)]),
+            se.Lattice.around(control_grid, zone, also=[first_box]))
 
 
 def recount_diagnostic(build: Path, *, final_bundle: Path, settings, slam_params: Path, make_inputs) -> dict:
