@@ -1,0 +1,736 @@
+#!/usr/bin/env python3
+"""The real truck's mount and wheel calibration (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.4).
+
+Every subcommand keeps its raw input and the computation in a measurement record
+(``<records>/calib_<command>_<stamp>.json``, raw data beside it, hashed in the record) and writes only what the
+operating loader takes, as one atomic value-token replacement (``station/config_patch``); a provenance's ``source``
+is ``real_calibrate:<command>:<first 12 hex of the record's sha256>``. The candidate file is read by its operating
+loader before it replaces the old one. What the write voids (S10 items, C12, survey maps, the IMU level reference)
+is printed one line each -- nothing to confirm.
+
+Planned remount order: ``invalidate-mount`` (under the device lock, before taking the camera off) -> remount ->
+``camera-mount`` -> ``imu-level``. Until both succeed the depth mount record and the level reference disagree and
+C7 stays closed.
+
+  python tools/real_calibrate.py camera-mount --xy X Y --yaw-deg Y --nominal-pitch-deg P --rides-lift no
+  python tools/real_calibrate.py imu-level --deck-level-deg 0.2
+  python tools/real_calibrate.py lidar-mount --scans S.json --xyz X Y Z --yaw-deg Y --wall-side front \\
+      --wall-dist-m D1 D2 --corner-span-m L --wall-sector A B
+  python tools/real_calibrate.py wheel-radius --vehicle-at-record V.yaml --trial REC START END DIST (x3)
+  python tools/real_calibrate.py invalidate-mount --serial SN
+  python tools/real_calibrate.py check
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import hashlib
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+import numpy as np
+import yaml
+
+REPO = Path(__file__).resolve().parents[1]
+
+from forklift_core.plant.real_vehicle import (  # noqa: E402
+    chassis_path_from,
+    load_real_vehicle,
+    real_vehicle_from_mapping,
+)
+from forklift_core.safety.real_watch import (  # noqa: E402
+    imu_config_from,
+    imu_level_ref_for,
+    load_watch_config,
+)
+from forklift_core.sensors.depth_cfg import (  # noqa: E402
+    load_depth_config,
+    mount_record,
+)
+from forklift_core.sensors.lidar_cfg import lidar_config_from  # noqa: E402
+from forklift_core.station import calibration as cal  # noqa: E402
+from forklift_core.station.calibration import CalibrationRefused  # noqa: E402
+from forklift_core.station.config_patch import patch_config  # noqa: E402
+from forklift_core.station.invalidation import invalidated_by  # noqa: E402
+
+SCHEMA = "real_calibrate/1"
+CHECK_IMU_DEG = 1.0          # check: provisional limits against the recorded calibration
+CHECK_HEIGHT_M = 0.02
+CHECK_ANGLE_DEG = 1.0
+IMU_LEVEL_S = 5.0            # imu-level: one unbroken stand this long in device time ...
+IMU_LEVEL_SHARE = 0.9        # ... with at least this share of what the opened accel rate gives in it
+CAMERA_FRAMES = 15
+
+
+class Paths(NamedTuple):
+    depth: Path
+    watch: Path
+    lidar: Path
+    vehicle: Path
+    s10: Path
+    records: Path
+
+
+def default_paths(records: Path | None = None) -> Paths:
+    c = REPO / "config" / "real"
+    return Paths(depth=c / "depth.yaml", watch=c / "safety_watch.yaml", lidar=c / "lidar.yaml",
+                 vehicle=c / "vehicle.yaml", s10=c / "s10_preconditions.yaml",
+                 records=records or REPO / "records" / "calibration")
+
+
+class Outcome(NamedTuple):
+    sha12: str
+    record: Path
+    status: str                  # config_patch's: written | written_durability_unknown
+    invalidated: list
+    report_error: str | None = None  # the write landed but what it voids could not be worked out
+
+
+class CheckOutcome(NamedTuple):
+    code: int                    # 0 matches, 1 differs, 3 unknown
+    lines: list
+
+
+class TrialArg(NamedTuple):
+    record: str
+    start_marker: int
+    end_marker: int
+    distance_m: float
+
+
+# --- shared ---------------------------------------------------------------------------------------------------------
+def _read(path: Path) -> dict:
+    return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _on_temp(path: Path, data: bytes, loader):
+    """Run a path loader on candidate bytes in a temporary file beside ``path`` (relative references still resolve)."""
+    fd, tmp = tempfile.mkstemp(dir=Path(path).parent, prefix=".calib-check-", suffix=Path(path).suffix)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        return loader(tmp)
+    finally:
+        os.unlink(tmp)
+
+
+def _fsync_path(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _owned(path: Path) -> bool:
+    return os.stat(path).st_uid == os.getuid()
+
+
+def _parse_mountinfo(data: bytes) -> set:
+    """The mount points in a ``/proc/<pid>/mountinfo`` table (field 5): split on the kernel's own ASCII separators
+    (newline, space), octal escapes (``\\040``) undone, decoded as the filesystem encoding does -- a no-break space
+    or a byte that is not UTF-8 is still part of a path (Codex 5a round 8 P2-2)."""
+    out = set()
+    for line in data.split(b"\n"):
+        fields = line.split(b" ")
+        if len(fields) > 4:
+            out.add(os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]), fields[4])))
+    return out
+
+
+def _mount_points() -> set | None:
+    """The mount table's mount points, or None where it cannot be read."""
+    try:
+        return _parse_mountinfo(Path("/proc/self/mountinfo").read_bytes())
+    except OSError:
+        return None
+
+
+def _is_mount(path: Path, points: set | None) -> bool:
+    """A mount root: in the kernel's mount table (which names a bind mount of a folder from the same filesystem,
+    where ``os.path.ismount`` sees the same device and says no -- Codex 5a round 7 P2); ``os.path.ismount`` only
+    where the table cannot be read (``points`` None)."""
+    return os.path.ismount(path) if points is None else str(path) in points
+
+
+def _make_synced(folder: Path) -> Path:
+    """Make ``folder`` (and any missing folder above it) and sync every folder's entry into its parent -- whoever
+    made them: another calibration may have made one and stopped before syncing its parent (a folder's entry is on
+    disk only once its parent is synced). The records folder, every folder this call made and every folder this
+    user owns (which this user's tools may have made) has its entry synced into its parent, whoever owns the parent
+    (a group-writable shared folder, Codex 5a round 5 P2). The walk ends at a mount root (the container's
+    bind-mounted checkout, a session mount under a 0711 folder: its entry lives on the filesystem above, round 6 P2)
+    and at the first folder another user owns and this call did not make (``/home``): whoever prepared those synced
+    their entries; this tool does not answer for them. Every sync the walk needs must succeed or the calibration is
+    refused before anything is written (round 4 P2-2). Returns the real path, which the writes then use (round 9
+    P2: ``pending/../calibration`` with ``pending`` missing is made at its real path, so it must be written there)."""
+    folder = Path(os.path.realpath(folder))  # the table records real paths: walk the real one (round 8 P2-1)
+    made, d = set(), folder
+    while not d.exists():
+        made.add(d)
+        d = d.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    points = _mount_points()
+    for d in (folder, *folder.parents):
+        if d.parent == d or _is_mount(d, points) or (d != folder and d not in made and not _owned(d)):
+            break
+        try:
+            _fsync_path(d.parent)
+        except OSError as e:
+            raise CalibrationRefused("records_not_durable", f"{d.parent}: {e}") from e
+    return folder
+
+
+def _r6(values) -> list:
+    return [round(float(v), 6) for v in values]
+
+
+def _provenance(command: str, sha12: str) -> dict:
+    return {"source": f"real_calibrate:{command}:{sha12}", "measured": True, "until": None}
+
+
+def _write_record(paths: Paths, command: str, body: dict, raw: dict | None) -> tuple[Path, str]:
+    """The raw arrays (npz) and the record (JSON) under a new stamp; never over an existing file."""
+    records = _make_synced(paths.records)  # the real path: made, written and synced at one place
+    stamp = time.strftime("%Y%m%dT%H%M%S") + f"_{time.time_ns() % 10**9:09d}"
+    base = records / f"calib_{command}_{stamp}"
+    doc = {"schema": SCHEMA, "command": command, "taken_wall": time.time(), **body}
+    if raw:
+        raw_path = base.with_name(base.name + "_raw.npz")
+        with open(raw_path, "xb") as f:
+            np.savez_compressed(f, **{k: np.asarray(v) for k, v in raw.items()})
+            f.flush()
+            os.fsync(f.fileno())
+        doc["raw"] = {"file": raw_path.name, "sha256": _sha(raw_path)}
+    data = (json.dumps(doc, indent=1, sort_keys=True, default=_jsonable) + "\n").encode()
+    path = base.with_suffix(".json")
+    with open(path, "xb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    _fsync_path(records)  # the evidence on disk before the configuration names it
+    return path, hashlib.sha256(data).hexdigest()[:12]
+
+
+def _jsonable(x):
+    if dataclasses.is_dataclass(x):
+        return dataclasses.asdict(x)
+    if isinstance(x, (np.floating, np.integer)):
+        return x.item()
+    if isinstance(x, (Path, np.ndarray)):
+        return str(x) if isinstance(x, Path) else x.tolist()
+    raise TypeError(type(x).__name__)
+
+
+def _s10(paths: Paths) -> dict:
+    return _read(paths.s10) if Path(paths.s10).exists() else {}
+
+
+def _outcome(paths: Paths, kind: str, sha12: str, rec: Path, patch, extra=None) -> Outcome:
+    """What the write voids, from the bytes it replaced and wrote (read under the file lock). The write has landed:
+    a failure here is reported apart (``report_error``, exit 5), never as a refusal."""
+    try:
+        kw = extra(patch) if extra is not None else {}
+        lines = invalidated_by(kind, old_sha=patch.before_sha256, new_sha=patch.after_sha256, s10=_s10(paths), **kw)
+    except Exception as e:  # noqa: BLE001 -- anything: the configuration is already replaced
+        return Outcome(sha12, rec, patch.status, [], f"{type(e).__name__}: {e}")
+    return Outcome(sha12, rec, patch.status, lines)
+
+
+def chassis_frame(paths: Paths) -> dict:
+    """The chassis model ``vehicle.yaml`` names: base_link's offset ahead of the rear axle and its height above the
+    floor (the real path's own readings, ``real_run.chassis_reference`` / ``real_depth.base_z_from_urdf``)."""
+    from forklift_core.live.real_depth import base_z_from_urdf
+    from forklift_core.live.real_run import chassis_reference
+    from forklift_core.plant.real_vehicle import chassis_model_path
+
+    urdf = chassis_model_path(paths.vehicle).parent / "forklift.urdf"
+    return {"urdf": str(urdf), "urdf_sha256": _sha(urdf), "rear_axle_offset_m": float(chassis_reference(urdf)[1]),
+            "base_z_m": float(base_z_from_urdf(urdf))}
+
+
+# --- validators: the operating loaders on the candidate bytes -------------------------------------------------------
+def _check_depth(path: Path):
+    def check(data: bytes):
+        _on_temp(path, data, load_depth_config)
+        mount = yaml.safe_load(data)["mount"]
+        if mount["base_from_optical"] is not None:
+            cal.to_rotation_translation(mount["base_from_optical"])
+    return check
+
+
+def _check_watch(path: Path):
+    def check(data: bytes):
+        _on_temp(path, data, load_watch_config)
+        imu_config_from(yaml.safe_load(data))
+    return check
+
+
+def _check_lidar(data: bytes):
+    lidar_config_from(yaml.safe_load(data))
+
+
+def _check_vehicle(path: Path):
+    return lambda data: _on_temp(path, data, load_real_vehicle)
+
+
+# --- camera-mount / imu-level / invalidate-mount --------------------------------------------------------------------
+def run_camera_mount(paths: Paths, *, frames, intr: dict, depth_scale: float, serial: str, xy, yaw_deg: float,
+                     nominal_pitch_deg: float, rides_lift: bool, lift_at_bottom: bool) -> Outcome:
+    if rides_lift and not lift_at_bottom:
+        raise CalibrationRefused("lift_not_at_bottom", "a camera riding the lift is measured at its lower stop")
+    frame = chassis_frame(paths)
+    res = cal.camera_mount(frames, intr, depth_scale=depth_scale, xy=xy, yaw_deg=yaw_deg,
+                           nominal_pitch_deg=nominal_pitch_deg, rear_axle_offset_m=frame["rear_axle_offset_m"],
+                           base_z_m=frame["base_z_m"])
+    old = _sha(paths.depth)
+    rec, sha12 = _write_record(paths, "camera-mount", {
+        "serial": serial, "inputs": {"xy": list(xy), "yaw_deg": yaw_deg, "nominal_pitch_deg": nominal_pitch_deg,
+                                     "rides_lift": rides_lift, "lift_at_bottom": lift_at_bottom,
+                                     "intrinsics": intr, "depth_scale": depth_scale},
+        "frame": frame, "result": res, "config": {"path": str(paths.depth), "sha256_before": old}},
+        {"depth_z16": np.stack([np.asarray(f) for f in frames])})
+    patch = patch_config(paths.depth, {
+        ("mount", "base_from_optical"): _r6(res.base_from_optical), ("mount", "rides_lift"): bool(rides_lift),
+        ("mount", "measured"): True, ("mount", "record"): {"serial": serial, "sha12": sha12}},
+        validate=_check_depth(paths.depth), expect_sha256=old)
+    return _outcome(paths, "depth", sha12, rec, patch)
+
+
+def _mount_record(paths: Paths) -> dict:
+    raw = _read(paths.depth)
+    record = mount_record(raw)
+    if (raw.get("mount") or {}).get("measured") is not True or record is None:
+        raise CalibrationRefused("mount_not_measured", "run camera-mount first (depth.yaml mount.record)")
+    return {"serial": record[0], "sha12": record[1]}
+
+
+def run_imu_level(paths: Paths, *, samples, serial: str, deck_level_deg: float, window: dict | None = None) -> Outcome:
+    """``window``: how the stand was taken (device-time span, opened accel rate, count), kept in the record."""
+    record = _mount_record(paths)
+    if record["serial"] != serial:
+        raise CalibrationRefused("mount_other_device", f"opened {serial}, mount measured on {record['serial']}")
+    watch_data = paths.watch.read_bytes()  # one read: the tolerance judged with and the bytes the patch expects
+    tol = float(yaml.safe_load(watch_data.decode("utf-8"))["imu"]["level_tol_deg"])
+    res = cal.level_reference(samples, deck_level_deg=deck_level_deg, level_tol_deg=tol)
+    old = hashlib.sha256(watch_data).hexdigest()
+    rec, sha12 = _write_record(paths, "imu-level", {
+        "serial": serial, "mount_record": record["sha12"], "window": window,
+        "inputs": {"deck_level_deg": deck_level_deg, "level_tol_deg": tol},
+        "result": res, "config": {"path": str(paths.watch), "sha256_before": old}},
+        {"accel_mps2": np.asarray(samples, float)})
+    patch = patch_config(paths.watch, {
+        ("imu", "level_ref"): _r6(res.ref), ("imu", "level_ref_for"): {"serial": serial, "mount_record": record["sha12"]},
+        ("imu", "provenance"): _provenance("imu-level", sha12)}, validate=_check_watch(paths.watch),
+        expect_sha256=old)
+    return _outcome(paths, "watch", sha12, rec, patch)
+
+
+def run_invalidate_mount(paths: Paths, *, serial: str | None = None) -> Outcome:
+    """Before a planned remount (the caller holds the lock of ``serial``): the mount record cleared, so the level
+    reference matches nothing until camera-mount and imu-level have both run again. Only ``written`` lets the remount
+    start. A mount record naming another camera than ``serial`` is refused (its lock is not the one held); read here,
+    under that lock, and the patch refused if depth.yaml changed after this read (another camera's camera-mount
+    under its own lock)."""
+    data = paths.depth.read_bytes()  # one read: decided on, hashed, and checked again under the file lock
+    raw = yaml.safe_load(data.decode("utf-8"))
+    current = mount_record(raw)
+    if current is not None and serial is not None and current[0] != serial:
+        raise CalibrationRefused("mount_other_device", f"locked {serial}, mount measured on {current[0]}")
+    old = hashlib.sha256(data).hexdigest()
+    rec, sha12 = _write_record(paths, "invalidate-mount", {
+        "serial": serial, "previous": raw.get("mount"), "config": {"path": str(paths.depth), "sha256_before": old}},
+        None)
+    patch = patch_config(paths.depth, {("mount", "measured"): False,
+                                       ("mount", "record"): {"serial": None, "sha12": None}},
+                         validate=_check_depth(paths.depth), expect_sha256=old)
+    return _outcome(paths, "depth", sha12, rec, patch)
+
+
+# --- lidar-mount ----------------------------------------------------------------------------------------------------
+def run_lidar_mount(paths: Paths, *, scans, xyz, tape_yaw_deg: float, wall_side: str, wall_dist_m,
+                    corner_span_m: float, wall_sector_deg) -> Outcome:
+    if len(xyz) != 3 or not all(math.isfinite(float(v)) for v in xyz):
+        raise CalibrationRefused("xyz", repr(xyz))
+    res = cal.lidar_mount_yaw(scans, wall_side=wall_side, wall_dist_m=wall_dist_m, corner_span_m=corner_span_m,
+                              wall_sector_deg=wall_sector_deg, tape_yaw_deg=tape_yaw_deg)
+    old = _sha(paths.lidar)
+    rec, sha12 = _write_record(paths, "lidar-mount", {
+        "inputs": {"xyz": list(xyz), "tape_yaw_deg": tape_yaw_deg, "wall_side": wall_side,
+                   "wall_dist_m": list(wall_dist_m), "corner_span_m": corner_span_m,
+                   "wall_sector_deg": list(wall_sector_deg)},
+        "result": res, "not_checked_by_the_scan": ["xyz", "tilt"],
+        "config": {"path": str(paths.lidar), "sha256_before": old}},
+        {f"scan{i}": np.asarray(s, float) for i, s in enumerate(scans)})
+    patch = patch_config(paths.lidar, {("mount", "xyz"): _r6(xyz), ("mount", "yaw_deg"): round(res.yaw_deg, 6),
+                                       ("mount", "measured"): True}, validate=_check_lidar,
+                         expect_sha256=old)
+    return _outcome(paths, "lidar", sha12, rec, patch)
+
+
+# --- wheel-radius ---------------------------------------------------------------------------------------------------
+def _read_record(path: Path, data: bytes | None = None) -> tuple[dict, list, dict]:
+    """A teleop record (``tools/teleop_bridge.py``): the header, the STATE rows and the markers by index, parsed from
+    ``data`` (the bytes the caller read and hashed) or one read of ``path``. Only a record whose header says
+    ``synthetic: null`` explicitly is the real truck's (the model MCU writes ``{bench}``), and only one closed by its
+    footer with nothing dropped or failed to write."""
+    header, states, markers, last = None, [], {}, None
+    if data is None:
+        data = Path(path).read_bytes()
+    for line in data.decode("utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        last = row
+        t = row.get("t")
+        if t == "header" and header is None:
+            header = row
+        elif t == "state":
+            states.append(row)
+        elif t == "marker":
+            if row["index"] in markers:
+                raise CalibrationRefused("marker_repeated", f"{path}: {row['index']}")
+            markers[row["index"]] = int(row["host_ns"])
+    if header is None or "synthetic" not in header or header["synthetic"] is not None:
+        raise CalibrationRefused("record_not_real", f"{path}: header synthetic {None if header is None else header.get('synthetic', '<missing>')!r}")
+    if last is None or last.get("t") != "footer":
+        raise CalibrationRefused("record_unclosed", f"{path}: no footer as the last row")
+    if last.get("dropped") != 0 or last.get("write_errors") != 0:
+        raise CalibrationRefused("record_lossy", f"{path}: dropped {last.get('dropped')!r}, write errors "
+                                 f"{last.get('write_errors')!r}")
+    return header, states, markers
+
+
+def _measured_counts(raw: dict) -> None:
+    counts = (raw or {}).get("wheel_counts") or {}
+    for side in ("left", "right"):
+        prov = (counts.get(side) or {}).get("provenance") or {}
+        if prov.get("measured") is not True:
+            raise CalibrationRefused("cpr_not_measured", f"wheel_counts.{side} is not an S2 measurement")
+
+
+def run_wheel_radius(paths: Paths, *, trials, vehicle_at_record: Path) -> Outcome:
+    # one read of each input: the hash, the parse and the loader all see those bytes (Codex 5a round 2 P2-5)
+    at_data = Path(vehicle_at_record).read_bytes()
+    at_sha = hashlib.sha256(at_data).hexdigest()
+    at_raw = yaml.safe_load(at_data.decode("utf-8"))
+    _measured_counts(at_raw)
+    chassis_path = chassis_path_from(vehicle_at_record, at_raw)  # relative to the file it really is, as the loader
+    chassis_data = chassis_path.read_bytes()
+    chassis_sha = hashlib.sha256(chassis_data).hexdigest()
+    chassis = yaml.safe_load(chassis_data.decode("utf-8"))
+    veh_at = real_vehicle_from_mapping(at_raw, chassis)
+    model_radius = float(chassis["dimensions"]["wheel_radius_m"])
+    if not veh_at.teleop_speed_limit_mps > 0:
+        raise CalibrationRefused("no_speed_limit", "vehicle teleop_speed_limit_mps")
+    cache, wheel_trials, sources = {}, [], {}
+    for t in trials:
+        if t.record not in cache:
+            data = Path(t.record).read_bytes()
+            cache[t.record] = _read_record(Path(t.record), data)
+            sources[t.record] = hashlib.sha256(data).hexdigest()
+        header, states, markers = cache[t.record]
+        recorded_vehicle = ((header.get("config") or {}).get("vehicle")) or {}
+        recorded = recorded_vehicle.get("sha256")
+        if recorded != at_sha:
+            raise CalibrationRefused("vehicle_not_the_recorded_one", f"{t.record}: header {recorded}, file {at_sha}")
+        # the chassis model too: its radius is the 10 % band's centre, and vehicle.yaml names it only by path
+        # (Codex 5a round 4 P2-1); a header without it (before teleop_bridge wrote it) is not this vehicle's either
+        recorded_model = (recorded_vehicle.get("chassis_model") or {}).get("sha256")
+        if recorded_model != chassis_sha:
+            raise CalibrationRefused("chassis_model_not_the_recorded_one",
+                                     f"{t.record}: header {recorded_model}, {chassis_path} {chassis_sha}")
+        if t.start_marker not in markers or t.end_marker not in markers:
+            raise CalibrationRefused("marker_missing", f"{t.record}: {t.start_marker} / {t.end_marker}")
+        # one segment of one record is used once: the record is named by its content, not its path
+        wheel_trials.append(cal.WheelTrial(record=sources[t.record], states=states, start_ns=markers[t.start_marker],
+                                           end_ns=markers[t.end_marker], distance_m=float(t.distance_m)))
+    res = cal.wheel_radius(wheel_trials, counts_per_rev=veh_at.counts_per_wheel_rev,
+                           speed_max_mps=veh_at.teleop_speed_limit_mps, nominal_radius_m=max(veh_at.wheel_radius_m),
+                           model_radius_m=model_radius)
+    old = _sha(paths.vehicle)
+    rec, sha12 = _write_record(paths, "wheel-radius", {
+        "inputs": {"trials": [t._asdict() for t in trials], "records_sha256": sources,
+                   "vehicle_at_record": {"path": str(vehicle_at_record), "sha256": at_sha,
+                                         "counts_per_wheel_rev": list(veh_at.counts_per_wheel_rev),
+                                         "chassis_model": {"path": str(chassis_path),
+                                                           "sha256": chassis_sha,
+                                                           "wheel_radius_m": model_radius}}},
+        "result": res, "config": {"path": str(paths.vehicle), "sha256_before": old}}, None)
+    patch = patch_config(paths.vehicle, {("wheel_radius", "left"): round(res.left, 6),
+                                         ("wheel_radius", "right"): round(res.right, 6),
+                                         ("wheel_radius", "provenance"): _provenance("wheel-radius", sha12)},
+                         validate=_check_vehicle(paths.vehicle), expect_sha256=old)
+
+    def ids(pt):
+        def cid(data):
+            return _on_temp(paths.vehicle, data, load_real_vehicle).calibration_id
+        return {"old_calibration_id": cid(pt.before), "new_calibration_id": cid(pt.after)}
+
+    return _outcome(paths, "vehicle", sha12, rec, patch, ids)
+
+
+# --- check ----------------------------------------------------------------------------------------------------------
+def _angles_of(up) -> tuple[float, float]:
+    n = np.asarray(up, float)
+    return math.degrees(math.atan2(-n[2], -n[1])), math.degrees(math.atan2(n[0], -n[1]))
+
+
+def run_check(paths: Paths, *, samples, frames, intr: dict, depth_scale: float, serial: str) -> CheckOutcome:
+    """A short stand against the recorded calibration: 0 matches, 1 differs, 3 unknown (missing calibration, another
+    device or mount record, a floor the check cannot read). Writes nothing."""
+    depth_raw, watch_raw = _read(paths.depth), _read(paths.watch)
+    mount = depth_raw.get("mount") or {}
+    try:
+        record, level_for = mount_record(depth_raw), imu_level_ref_for(watch_raw)
+        imu_cfg = imu_config_from(watch_raw)  # the stored settings as the watch reads them (a zero level_ref refuses)
+    except ValueError as e:
+        return CheckOutcome(3, [str(e)])
+    if mount.get("measured") is not True or mount.get("base_from_optical") is None or record is None:
+        return CheckOutcome(3, ["camera mount not measured"])
+    if level_for is None:
+        return CheckOutcome(3, ["IMU level reference not taken on this mount: run imu-level"])
+    if record[0] != serial or level_for[0] != serial:
+        return CheckOutcome(3, [f"opened {serial}; mount on {record[0]}, level on {level_for[0]}"])
+    if level_for[1] != record[1]:
+        return CheckOutcome(3, ["the IMU level reference was taken on another mount record: run imu-level"])
+    lines, code = [], 0
+    a = np.asarray(samples, float)
+    if a.ndim != 2 or a.shape[1:] != (3,) or not len(a) or not np.isfinite(a).all():
+        return CheckOutcome(3, ["accelerometer stand unusable: shape or non-finite sample"])
+    norms = np.linalg.norm(a, axis=1)
+    if np.abs(norms - cal.G).max() > cal.LEVEL_NORM_TOL:  # every sample, not the mean: one zero hides in 300
+        return CheckOutcome(3, ["accelerometer stand unusable: a sample's magnitude is not gravity"])
+    mean = (a / norms[:, None]).mean(axis=0)
+    if not np.linalg.norm(mean) > 0.9:
+        return CheckOutcome(3, ["accelerometer stand unusable: the directions disagree"])
+    mean /= np.linalg.norm(mean)
+    ref = np.asarray(imu_cfg.level_ref, float)
+    off = math.degrees(math.acos(max(-1.0, min(1.0, float(mean @ (ref / np.linalg.norm(ref)))))))
+    lines.append(f"imu: {off:.2f} deg from level_ref (limit {CHECK_IMU_DEG})")
+    code = max(code, int(off > CHECK_IMU_DEG))
+    m = np.asarray(mount["base_from_optical"], float).reshape(4, 4)
+    pitch0, roll0 = _angles_of(m[2, :3])
+    try:
+        base_z = chassis_frame(paths)["base_z_m"]
+        res = cal.camera_mount(frames, intr, depth_scale=depth_scale, xy=(0.0, 0.0), yaw_deg=0.0,
+                               nominal_pitch_deg=pitch0, rear_axle_offset_m=0.0, base_z_m=base_z)
+    except CalibrationRefused as e:
+        return CheckOutcome(3, lines + [f"camera: floor unreadable ({e.code})"])
+    dh, dp, dr = res.height_m - (m[2, 3] + base_z), res.pitch_deg - pitch0, res.roll_deg - roll0
+    lines.append(f"camera: height {dh * 100:+.1f} cm, pitch {dp:+.2f} deg, roll {dr:+.2f} deg")
+    code = max(code, int(abs(dh) > CHECK_HEIGHT_M or abs(dp) > CHECK_ANGLE_DEG or abs(dr) > CHECK_ANGLE_DEG))
+    return CheckOutcome(code, lines)
+
+
+# --- the command line: the device under one lock over the take and the write ---------------------------------------
+def _first_serial(rs) -> str:
+    devices = rs.context().query_devices()
+    if len(devices) == 0:
+        raise CalibrationRefused("camera_open_failed", "no RealSense device found")
+    return str(devices[0].get_info(rs.camera_info.serial_number))
+
+
+def _take(paths: Paths, rs, *, takes, then):
+    """Lock the device by serial, open the owner, ``takes(owner)`` (the stationary samples), close, then
+    ``then(take)`` -- the configuration write -- still under the lock. The lock is released exactly when nothing can
+    be streaming: before the owner exists, or after a close that returned; a close that raised keeps it (the process
+    end releases it), whatever happened before."""
+    from d435i_owner import D435iOwner
+
+    from forklift_core.sensors.device_lock import DeviceLock
+
+    depth_cfg = load_depth_config(paths.depth)
+    gap = float(_read(paths.watch)["imu"]["gap_max_s"])
+    lock = DeviceLock(_first_serial(rs)).acquire()
+    quiet = True  # nothing streams
+    try:
+        owner = D435iOwner(depth_cfg=depth_cfg, rs=rs, lock=lock, accel_gap_s=gap,
+                           depth_gap_s=depth_cfg.receive_gap_s)
+        quiet = False
+        try:
+            owner.start()
+            take = {"serial": owner.serial, **takes(owner)}
+        finally:
+            owner.close()  # raises on a failed stop / close: quiet stays False and the lock is kept
+            quiet = True
+        return then(take)
+    finally:
+        if quiet:
+            lock.release()
+
+
+def _depth_take(n: int, fps: float):
+    def takes(owner) -> dict:
+        frames = owner.stationary_samples("depth", n, timeout_s=n / fps + 3.0)
+        return {"depth": frames, "intr": owner.depth_intrinsics, "depth_scale": owner.depth_scale}
+    return takes
+
+
+def _level_take(owner) -> dict:
+    """``IMU_LEVEL_S`` of device time unbroken, at least ``IMU_LEVEL_SHARE`` of what the opened accel rate gives."""
+    accel, span = owner.stationary_window("accel", span_s=IMU_LEVEL_S, min_share=IMU_LEVEL_SHARE,
+                                          timeout_s=IMU_LEVEL_S / IMU_LEVEL_SHARE + 2.0)
+    return {"accel": accel, "window": {"span_s": float(span), "accel_hz": owner.accel_hz, "samples": len(accel),
+                                       "need_s": IMU_LEVEL_S, "share": IMU_LEVEL_SHARE}}
+
+
+def _scans_from(path: Path, count: int = 3) -> list:
+    """The last ``count`` scans a fresh feed accepts from a record's ``survey_scan`` rows (the teleop bridge's survey
+    record), as (angle rad, range m) pairs; invalid beams dropped."""
+    import base64
+
+    from forklift_core.live.survey_scans import iter_rows
+    from forklift_core.sensors.scan_feed import ScanFeed
+
+    feed, kept = ScanFeed(), []
+    for row in iter_rows(path):
+        if row.get("t") != "survey_scan":
+            continue
+        try:
+            data = base64.b64decode(row["frame"], validate=True)
+        except (KeyError, TypeError, ValueError):
+            continue
+        scan, _ = feed.judge(data, int(row.get("host_recv_ns") or 0))
+        if scan is not None:
+            kept.append([(float(a), float(r)) for a, r in zip(scan.angles, scan.ranges, strict=True)
+                         if math.isfinite(r)])
+    if len(kept) < count:
+        raise CalibrationRefused("need_three_scans", f"{path}: {len(kept)} accepted scans")
+    return kept[-count:]
+
+
+def _print_outcome(out: Outcome) -> int:
+    print(f"record {out.record} (sha12 {out.sha12}); config {out.status}")
+    for line in out.invalidated:
+        print(f"  voids: {line}")
+    if out.status != "written":
+        print("the file was replaced but its folder sync failed: check it before going on")
+        return 4
+    if out.report_error is not None:
+        print(f"the file was written; what it voids could not be worked out ({out.report_error}): S10 items, C12 "
+              "and survey maps bound to the old file must be checked by hand")
+        return 5
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--records", type=Path, default=None, help="measurement record folder (default records/calibration)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("camera-mount", help="the depth mount from the empty floor in front of the truck")
+    c.add_argument("--xy", type=float, nargs=2, required=True, metavar=("X", "Y"), help="tape, rear-axle frame (m)")
+    c.add_argument("--yaw-deg", type=float, required=True)
+    c.add_argument("--nominal-pitch-deg", type=float, required=True,
+                   help="the mount's designed downward pitch; the floor normal must lie within 15 deg of it")
+    c.add_argument("--rides-lift", choices=("yes", "no"), required=True)
+    c.add_argument("--lift-at-bottom", action="store_true", help="seen at its lower mechanical stop (rides-lift yes)")
+    i = sub.add_parser("imu-level", help="the IMU level reference on the start tape (after camera-mount)")
+    i.add_argument("--deck-level-deg", type=float, required=True, help="spirit level on the deck (<= 0.5)")
+    lm = sub.add_parser("lidar-mount", help="the scan's yaw against a straight wall, with the tape position")
+    src = lm.add_mutually_exclusive_group(required=True)
+    src.add_argument("--scans", type=Path, help="JSON: three scans of [angle rad, range m] pairs")
+    src.add_argument("--scans-from", type=Path, help="a record with survey_scan rows: its last three accepted scans")
+    lm.add_argument("--xyz", type=float, nargs=3, required=True)
+    lm.add_argument("--yaw-deg", type=float, required=True, help="the tape yaw")
+    lm.add_argument("--wall-side", choices=sorted(cal.WALL_SIDES), required=True)
+    lm.add_argument("--wall-dist-m", type=float, nargs=2, required=True, metavar=("D1", "D2"))
+    lm.add_argument("--corner-span-m", type=float, required=True)
+    lm.add_argument("--wall-sector", type=float, nargs=2, required=True, metavar=("A", "B"))
+    w = sub.add_parser("wheel-radius", help="rolling radii from three straight teleop runs between tape marks")
+    w.add_argument("--vehicle-at-record", type=Path, required=True)
+    w.add_argument("--trial", nargs=4, action="append", required=True, metavar=("RECORD", "START", "END", "DIST_M"))
+    inv = sub.add_parser("invalidate-mount", help="before a planned remount: clear the depth mount record")
+    inv.add_argument("--serial", help="the camera's serial (default: depth.yaml mount.record.serial)")
+    sub.add_parser("check", help="a short stand against the recorded calibration (0 / 1 / 3)")
+    return ap
+
+
+def _invalidate(paths: Paths, serial) -> int:
+    from forklift_core.sensors.device_lock import DeviceLock
+
+    current = mount_record(_read(paths.depth))
+    if current is not None and serial is not None and serial != current[0]:
+        raise CalibrationRefused("mount_other_device", f"--serial {serial}, mount measured on {current[0]}")
+    serial = serial or (current[0] if current is not None else None)
+    if not serial:
+        raise CalibrationRefused("no_serial", "give --serial: depth.yaml names no measured camera")
+    lock = DeviceLock(str(serial)).acquire()  # busy while anything streams from that camera
+    try:
+        code = _print_outcome(run_invalidate_mount(paths, serial=str(serial)))  # the record read again under the lock
+    finally:
+        lock.release()
+    if code == 0:
+        print("the mount record is cleared: remount, then camera-mount and imu-level")
+    return code
+
+
+def _check_report(paths: Paths, t: dict) -> int:
+    out = run_check(paths, samples=t["accel"], frames=t["depth"], intr=t["intr"], depth_scale=t["depth_scale"],
+                    serial=t["serial"])
+    for line in out.lines:
+        print(line)
+    print({0: "matches", 1: "differs", 3: "unknown"}[out.code])
+    return out.code
+
+
+def main(argv=None, *, paths: Paths | None = None, rs=None) -> int:
+    """Exit 0 written (check: matches), 1 check differs, 2 refused (nothing written), 3 check unknown, 4 written but
+    the folder sync failed, 5 written but what it voids could not be worked out."""
+    a = _parser().parse_args(argv)
+    paths = paths or default_paths(a.records)
+    if a.records is not None:
+        paths = paths._replace(records=a.records)
+    try:
+        if a.cmd == "wheel-radius":
+            trials = [TrialArg(r, int(s), int(e), float(d)) for r, s, e, d in a.trial]
+            return _print_outcome(run_wheel_radius(paths, trials=trials, vehicle_at_record=a.vehicle_at_record))
+        if a.cmd == "lidar-mount":
+            scans = json.loads(a.scans.read_text()) if a.scans is not None else _scans_from(a.scans_from)
+            return _print_outcome(run_lidar_mount(paths, scans=scans, xyz=a.xyz, tape_yaw_deg=a.yaw_deg,
+                                                  wall_side=a.wall_side, wall_dist_m=a.wall_dist_m,
+                                                  corner_span_m=a.corner_span_m, wall_sector_deg=a.wall_sector))
+        if a.cmd == "invalidate-mount":
+            return _invalidate(paths, a.serial)
+        if rs is None:
+            import pyrealsense2 as rs
+        fps = load_depth_config(paths.depth).fps
+        if a.cmd == "camera-mount":
+            return _take(paths, rs, takes=_depth_take(CAMERA_FRAMES, fps),
+                         then=lambda t: _print_outcome(run_camera_mount(
+                             paths, frames=t["depth"], intr=t["intr"], depth_scale=t["depth_scale"],
+                             serial=t["serial"], xy=a.xy, yaw_deg=a.yaw_deg, nominal_pitch_deg=a.nominal_pitch_deg,
+                             rides_lift=a.rides_lift == "yes", lift_at_bottom=a.lift_at_bottom)))
+        if a.cmd == "imu-level":
+            return _take(paths, rs, takes=_level_take,
+                         then=lambda t: _print_outcome(run_imu_level(paths, samples=t["accel"], serial=t["serial"],
+                                                                     deck_level_deg=a.deck_level_deg,
+                                                                     window=t["window"])))
+        depth_take = _depth_take(3, fps)
+        return _take(paths, rs, takes=lambda o: {"accel": o.stationary_samples("accel", 300, timeout_s=3.5),
+                                                 **depth_take(o)},
+                     then=lambda t: _check_report(paths, t))
+    except Exception as e:  # noqa: BLE001 -- a lock, take, loader or write refusal: its code; nothing written
+        code = getattr(e, "code", type(e).__name__)
+        print(f"refused: {code}: {e}", file=sys.stderr)
+        return 3 if a.cmd == "check" else 2
+
+
+__all__ = ["Paths", "Outcome", "CheckOutcome", "TrialArg", "default_paths", "run_camera_mount", "run_imu_level",
+           "run_invalidate_mount", "run_lidar_mount", "run_wheel_radius", "run_check", "main"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

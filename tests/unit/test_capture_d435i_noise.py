@@ -51,6 +51,140 @@ def test_post_processing_must_be_off():
         cap.write_capture("unused", _frames(), {**DEVICE, "post_processing": ["spatial"]}, SETUP, warmup_s=300.0)
 
 
+# --- the device lock before the start (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.1) -------------------------
+class _FakeRs:
+    """Just enough of pyrealsense2 to see the order: the device chosen, then the pipeline started on that serial."""
+
+    def __init__(self, serial="SN7", *, start_ok=False, stop_ok=True, others=()):
+        self.serial, self.events = serial, []
+        self.serials = [serial, *others]  # connected devices, in query order
+        self.start_ok, self.stop_ok = start_ok, stop_ok
+        rs = self
+
+        class Dev:
+            def __init__(self, serial):
+                self.sn = serial
+
+            def get_info(self, key):
+                return self.sn if key == "serial" else "x"
+
+        class Ctx:
+            def query_devices(self):
+                return [Dev(s) for s in rs.serials]
+
+        class Config:
+            def enable_stream(self, *a):
+                rs.events.append(("enable_stream",))
+
+            def enable_device(self, serial):
+                rs.events.append(("enable_device", serial))
+
+        class Pipeline:
+            def start(self, config):
+                from forklift_core.sensors.device_lock import CameraBusy, DeviceLock
+
+                try:
+                    DeviceLock(rs.serial).acquire().release()
+                    held = False
+                except CameraBusy:
+                    held = True
+                rs.events.append(("start", held))
+                if rs.start_ok:  # started; the capture body then breaks on the profile
+                    return type("profile", (), {"get_device": lambda self: (_ for _ in ()).throw(
+                        RuntimeError("capture broke"))})()
+                raise RuntimeError("stop here")  # the rest of the capture needs a camera
+
+            def stop(self):
+                rs.events.append(("stop",))
+                if not rs.stop_ok:
+                    raise RuntimeError("stop failed")
+
+        self.context, self.config, self.pipeline = Ctx, Config, Pipeline
+        self.camera_info = type("ci", (), {"serial_number": "serial"})
+        self.stream = type("st", (), {"depth": "depth"})
+        self.format = type("fm", (), {"z16": "z16"})
+
+
+def _args(serial=None):
+    import argparse
+
+    return argparse.Namespace(width=640, height=480, fps=30, color=False, serial=serial)
+
+
+def test_the_capture_locks_the_serial_before_it_starts_that_device():
+    from forklift_core.sensors.device_lock import CameraBusy, DeviceLock
+
+    rs = _FakeRs()
+    with pytest.raises(RuntimeError, match="stop here"):
+        cap.capture(_args(), rs=rs)
+    assert ("enable_device", "SN7") in rs.events
+    assert ("start", True) in rs.events  # started under the lock, on the serial it locked
+    DeviceLock("SN7").acquire().release()  # released once the pipeline is stopped
+    held = DeviceLock("SN7").acquire()
+    try:
+        rs2 = _FakeRs()
+        with pytest.raises(CameraBusy):
+            cap.capture(_args(), rs=rs2)
+        assert not any(e[0] == "start" for e in rs2.events)  # never started while another holds it
+    finally:
+        held.release()
+
+
+
+def _locked(serial="SN7"):
+    from forklift_core.sensors.device_lock import CameraBusy, DeviceLock
+
+    try:
+        DeviceLock(serial).acquire().release()
+    except CameraBusy:
+        return True
+    return False
+
+
+def test_several_cameras_without_a_serial_are_refused_before_any_lock_or_start():
+    """Codex ⑤a r11 P2: the first device is not chosen blindly when more than one is connected."""
+    rs = _FakeRs(others=("SN8",))
+    with pytest.raises(RuntimeError, match="--serial"):
+        cap.capture(_args(), rs=rs)
+    assert rs.events == [] and not _locked("SN7") and not _locked("SN8")
+
+
+def test_the_serial_given_is_the_device_locked_and_started():
+    rs = _FakeRs("SN7", others=("SN8",))
+    rs.serial = "SN8"  # the fake's start checks the lock of rs.serial
+    with pytest.raises(RuntimeError, match="stop here"):
+        cap.capture(_args(serial="SN8"), rs=rs)
+    assert ("enable_device", "SN8") in rs.events and ("start", True) in rs.events  # SN8 held while it started
+    assert not _locked("SN8") and not _locked("SN7")  # released after the clean stop; SN7 never taken
+
+
+def test_a_serial_that_is_not_connected_is_refused():
+    rs = _FakeRs("SN7")
+    with pytest.raises(RuntimeError, match="SN9"):
+        cap.capture(_args(serial="SN9"), rs=rs)
+    assert rs.events == []
+
+
+def test_a_start_that_fails_and_a_stop_that_fails_keep_the_lock():
+    """Codex round 1 P2-1: a partial start then a failed stop may still stream -- the lock is not released."""
+    with pytest.raises(RuntimeError):
+        cap.capture(_args(), rs=_FakeRs(stop_ok=False))
+    assert _locked()
+
+
+def test_a_capture_that_fails_after_a_clean_stop_releases_the_lock():
+    rs = _FakeRs(start_ok=True)
+    with pytest.raises(RuntimeError, match="capture broke"):
+        cap.capture(_args(), rs=rs)
+    assert ("stop",) in rs.events and not _locked()
+
+
+def test_a_capture_that_fails_and_a_stop_that_fails_keep_the_lock():
+    with pytest.raises(RuntimeError):
+        cap.capture(_args(), rs=_FakeRs(start_ok=True, stop_ok=False))
+    assert _locked()
+
+
 # body-mounted recognition captures (plan 2026-12-03-real-full-pipeline 3.12 P8a 2b)
 MOUNT = {"xyz_m": [0.619, 0.0, 0.27], "rpy_rad": [0.0, 0.10, 0.0]}
 TRUTH = {"x_m": 1.512, "y_m": -0.004, "yaw_deg": 1.5}

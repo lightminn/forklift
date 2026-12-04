@@ -246,11 +246,12 @@ def add_path(name: str, poses, colour) -> None:
     _log_display(name, _items[name], "path")
 
 
-def add_ring(name: str, x_m: float, y_m: float, colour) -> None:
-    """A destination ring at (x, y), drawn as its middle circle, twice as wide as a path."""
+def add_ring(name: str, x_m: float, y_m: float, colour, lift_m: float = 0.0) -> None:
+    """A destination ring at (x, y), drawn as its middle circle, twice as wide as a path (``lift_m`` above the
+    floor: a raised drop's surface)."""
     a = np.linspace(0.0, 2 * np.pi, RING_SEGMENTS, endpoint=False)
     points = np.column_stack([x_m + RING_RADIUS_M * np.cos(a), y_m + RING_RADIUS_M * np.sin(a),
-                              np.full(len(a), RING_Z_M)])
+                              np.full(len(a), RING_Z_M + float(lift_m))])
     _items[name] = {"points": points, "colour": _colour255(colour), "closed": True, "width": 2.0}
     _log_display(name, _items[name], "ring")
 
