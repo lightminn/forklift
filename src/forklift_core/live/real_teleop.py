@@ -716,6 +716,8 @@ class TeleopBridge:
         # went to 0 (a reversal waits REVERSE_HOLD_S of the board's zero, Codex impl review round 31 P1-1)
         self._board_dir = 0
         self._board_zero_us: tuple | None = None  # (boot id, MCU time)
+        self._board_hold = False
+        self._speed_valid = False  # the last cycle's speed reading was valid (measured)
         if self.degrade:
             host.drive_gate = self._drive_gate
 
@@ -928,7 +930,8 @@ class TeleopBridge:
             return "blocked"
         # the open-loop direction change waits REVERSE_HOLD_S at 0 (round 29 P2-3) -- once the old direction's output
         # has slowed to 0 (round 30 P2-2)
-        return "reverse_wait" if getattr(a.drive, "reverse_wait", False) and not self._out_moving else None
+        waiting = getattr(a.drive, "reverse_wait", False) or self._board_hold
+        return "reverse_wait" if waiting and not self._out_moving else None
 
     def _cut_pending(self, now_ns: int, why: str) -> None:
         """The DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the adapter is
@@ -1056,11 +1059,18 @@ class TeleopBridge:
             return "permit"
         if top > self._wheel_cap(d, kappa) + 1e-9:
             return "duty_cap"
-        if self._board_dir and d != self._board_dir and not self.mt.measured():
-            z, st = self._board_zero_us, self.host.state
-            if z is None or st is None or st.boot_id != z[0] or st.mcu_time_us - z[1] < REVERSE_HOLD_S * 1e6:
-                return "reverse_hold"
+        if self._board_reverse_wait(d):
+            return "reverse_hold"
         return None
+
+    def _board_reverse_wait(self, d: int) -> bool:
+        """A DRIVE in direction ``d`` would reverse the board before it has reported no duty for REVERSE_HOLD_S of
+        its own time -- unless the last cycle's speed was measured and valid (Codex impl review rounds 31-32: a late
+        zero, an invalid reading over sound MTs)."""
+        if not self._board_dir or d == self._board_dir or (self._speed_valid and self.mt.measured()):
+            return False
+        z, st = self._board_zero_us, self.host.state
+        return z is None or st is None or st.boot_id != z[0] or st.mcu_time_us - z[1] < REVERSE_HOLD_S * 1e6
 
     def observe_state(self, state) -> dict:
         """DEGRADE (plan 2.6's order): take this STATE into the MT reading and say what the scan permit's odometry
@@ -1453,6 +1463,8 @@ class TeleopBridge:
         a = self.arbiter
         self._dir_cut = None
         self._perm_lim = None  # this cycle's arbiter permit limit (m/s), None without one
+        self._board_hold = False  # this cycle's output held at 0 for the board's reversal wait
+        self._speed_valid = bool(reading.speed.valid)
         if self.escape is not None and self._escape_lost(now_ns, rec):
             return 0.0
         if self.phase != READY or not self.host.ready:
@@ -1549,6 +1561,13 @@ class TeleopBridge:
                 self.host.drop_frames(("DRIVE",), "zero_output", keep_arming_zero=True, nonzero_only=True)
                 if made:
                     self.host.void_inflight_drive(int(now_ns), "zero_output", only=made)
+            drive = self.kin.stopped(q_cmd)
+        elif self.degrade and self._board_reverse_wait(1 if speed > 0 else -1):
+            # the board has not yet stood REVERSE_HOLD_S: a zero goes instead, so its command never runs out while
+            # the gate would refuse the other way (Codex impl review round 32)
+            self._board_hold = True
+            rec["board_reverse_hold"] = True
+            speed = 0.0
             drive = self.kin.stopped(q_cmd)
         else:
             if self.degrade and self._perm_lim is not None:

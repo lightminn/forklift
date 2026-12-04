@@ -1152,14 +1152,59 @@ def test_a_late_zero_does_not_shorten_the_boards_reversal_wait():
     for _ in range(80):
         r.cycle(teleop=back, transmit=False)
         watch()
-        if r.recs[-1]["applied"]["speed_mps"] == 0.0 and held < 3:
-            held += 1  # the zero (and the next two cycles' frames) wait 60 ms in the host
+        if r.recs[-1]["applied"]["speed_mps"] == 0.0 and held < 4:
+            held += 1  # the zero (and the next cycles' frames) wait 80 ms in the host
             continue
         pump()
-    assert held == 3
+        # round 32: while the gate holds the reversal the board keeps getting zeros -- its command never expires
+        assert r.mcu.mode == Mode.ARMED and not r.recs[-1].get("stop"), (r.mcu.mode, r.recs[-1].get("stop"))
+    assert held == 4
     first = next(t for t, m in r.sent[n:] if isinstance(m, Drive) and m.left_wheel_rad_s < 0)
     z = seen["last"]
     assert z is not None and first - z >= (rt.REVERSE_HOLD_S - 0.010) * 1e9, (first - z) / 1e9
+
+
+def test_a_reversal_with_an_invalid_speed_waits_on_the_board_though_the_mts_are_sound():
+    """Codex impl review round 32: the MTs sound, but the STATEs 30 ms apart (no_interval) make the speed reading
+    invalid -- with the zero 60 ms late, a reversal still waits REVERSE_HOLD_S of the board's own zero (its time),
+    as with no MT."""
+    from test_teleop_bridge_cycle import MS, encode
+    r = armed(drig(floor=Floor("ok", 1.0)))
+    r.run(30, teleop=FWD)
+    seen = {"zero_us": None, "rev_us": None}
+    recv = r.mcu.receive
+
+    def receive(msg, seq):
+        before = getattr(r.mcu, "cmd", None)
+        recv(msg, seq)
+        if isinstance(msg, Drive):
+            if msg.left_wheel_rad_s == 0.0 and msg.right_wheel_rad_s == 0.0:
+                if before and any(before) and seen["zero_us"] is None:
+                    seen["zero_us"] = r.mcu.t_us
+            elif msg.left_wheel_rad_s < 0 and seen["rev_us"] is None:
+                seen["rev_us"] = r.mcu.t_us
+    r.mcu.receive = receive
+    back = {"speed_ratio": -1.0, "curvature_ratio": 0.0}
+    invalid = held = 0
+    for _ in range(60):  # one STATE every 30 ms
+        r.now += 30 * MS
+        r.mcu.advance(30_000)
+        r.host.on_bytes(encode(r.mcu.state(), 1), r.now)
+        r.host.tick(r.now)
+        r._pump()  # noqa: SLF001
+        r.echo()
+        r.teleop(**back)
+        rec = r.bridge.cycle(r.now)
+        r.recs.append(rec)
+        invalid += rec.get("speed") is None
+        if rec["applied"]["speed_mps"] == 0.0 and held < 2:
+            held += 1  # the zero waits 60 ms in the host
+            continue
+        while (f := r.host.next_frame(r.now)) is not None:
+            _deliver(r, f)
+    assert invalid > 10 and held == 2
+    assert seen["zero_us"] is not None and seen["rev_us"] is not None, seen
+    assert seen["rev_us"] - seen["zero_us"] >= rt.REVERSE_HOLD_S * 1e6, (seen["rev_us"] - seen["zero_us"]) / 1e6
 
 
 def test_the_record_of_the_cycle_that_blocks_says_blocked():
