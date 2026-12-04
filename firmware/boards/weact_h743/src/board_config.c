@@ -79,6 +79,12 @@ static drive_config make(void)
     c.adc_vref_v = 3.3f;      /* VREF+ = VDDA (WeAct R9) */
     c.adc_full_scale = 65535; /* 16-bit ADC */
     c.overcurrent_hold_ms = 20;
+    /* lift multi-turn plan 2.1/2.7: the counter's bounds from vehicle.yaml lift; the late-consumption bound is
+       its own 3 ms (plan 2.4), whatever the gap */
+    c.lift_turns = (kth_turns_config){.step_per_ms = FW_LIFT_STEP_PER_MS, .gap_us = FW_LIFT_GAP_US,
+                                      .zero_near = FW_LIFT_ZERO_NEAR, .late_us = 3000u,
+                                      .bundle_max_us = FW_LIFT_BUNDLE_MAX_US};
+    c.vehicle_calibration = FW_VEHICLE_CALIBRATION_ID_U32; /* mcu-link v4 STATE */
     /* Build identity (board design 2.2). Outputs locked: IPROPI reaches the ADC pins without
        protection on schematic V1.0 (plan 5 precondition); opening them is the user's decision. */
     c.commission_build = BOARD_COMMISSION;

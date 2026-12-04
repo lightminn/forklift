@@ -43,6 +43,63 @@ def test_header_carries_the_rounded_counts_limits_and_calibration_id():
     assert gen.render_header(cfg) == text  # deterministic
 
 
+def test_header_carries_the_lift_section_and_its_flags():
+    """Lift multi-turn plan 2.7: the provisional section, nothing measured, so neither flag is set."""
+    text = gen.render_header(load_real_vehicle(VEHICLE_YAML))
+    assert define(text, "FW_LIFT_COUNTS_PER_M") == "16384.0f"
+    assert define(text, "FW_LIFT_COUNT_SIGN") == "1"
+    assert define(text, "FW_LIFT_DUTY_SIGN") == "1"
+    assert define(text, "FW_LIFT_MIN_M") == "-0.01f"
+    assert define(text, "FW_LIFT_MAX_M") == "0.25f"
+    assert define(text, "FW_LIFT_MAX_MOTOR_RPS") == "125.0f"
+    assert define(text, "FW_LIFT_MAX_DUTY") == "2000u"
+    assert define(text, "FW_LIFT_GAP_US") == "3000u"
+    assert define(text, "FW_LIFT_STEP_PER_MS") == "512u"
+    assert define(text, "FW_LIFT_ZERO_NEAR") == "512u"
+    assert define(text, "FW_LIFT_BUNDLE_MAX_US") == "200u"
+    assert define(text, "FW_LIFT_HOME_BOTTOM_MA_MIN") == "300u"
+    assert define(text, "FW_LIFT_HOME_PROFILE_COUNT") == "0u"
+    assert define(text, "FW_LIFT_PHASE_CHECK") == "0"
+    assert "FW_LIFT_FLOOR_PHASE " not in text
+    assert define(text, "FW_LIFT_MEASURED") == "0"
+    assert define(text, "FW_LIFT_OPERATING") == "0"
+
+
+def test_header_lift_profiles_phase_and_flags(tmp_path):
+    from forklift_core.plant.real_lift import MEASURED_ITEMS, provisional_section
+
+    sec = provisional_section()
+    done = {"source": "rec", "measured": True, "until": "done"}
+    for k in MEASURED_ITEMS:
+        sec[k]["provenance"] = dict(done)
+    sec["home_profiles"]["value"] = [[600, 1500], [600, 400]]
+    sec["home_bottom_a_min"]["value"] = 0.3004  # rounds to whole mA
+    sec["floor_phase"] = {"value": 2048, "provenance": dict(done)}
+    sec["floor_phase_tol"] = {"value": 200, "provenance": dict(done)}
+    text = gen.render_header(real_vehicle_from_mapping(mapping(lift=sec), CHASSIS), tmp_path)
+    assert define(text, "FW_LIFT_HOME_PROFILE_COUNT") == "2u"
+    assert define(text, "FW_LIFT_HOME_PROFILES") == "{{600u, 1500u}, {600u, 400u}}"
+    assert define(text, "FW_LIFT_HOME_BOTTOM_MA_MIN") == "300u"
+    assert define(text, "FW_LIFT_PHASE_CHECK") == "1"
+    assert define(text, "FW_LIFT_FLOOR_PHASE") == "2048u"
+    assert define(text, "FW_LIFT_FLOOR_PHASE_TOL") == "200u"
+    assert define(text, "FW_LIFT_MEASURED") == "1"
+    assert define(text, "FW_LIFT_OPERATING") == "1"
+
+
+def test_a_named_exception_that_does_not_hold_stops_the_header(tmp_path):
+    """Codex lift r19 P2-1: one calibration ID builds one way -- no header rather than OPERATING 0."""
+    from forklift_core.plant.real_lift import MEASURED_ITEMS, provisional_section
+
+    sec = provisional_section()
+    for k in MEASURED_ITEMS:
+        sec[k]["provenance"] = {"source": "rec", "measured": True, "until": "done"}
+    sec["operating_exception"] = {"record": "docs/missing.md", "sha256": "0" * 64}
+    cfg = real_vehicle_from_mapping(mapping(lift=sec), CHASSIS)
+    with pytest.raises(ValueError):
+        gen.render_header(cfg, tmp_path)
+
+
 def test_fractional_counts_are_rounded_with_the_error_stated():
     counts = {side: {"counts_per_wheel_rev": 326041.6, "provenance": PROV} for side in ("left", "right")}
     text = gen.render_header(real_vehicle_from_mapping(mapping(wheel_counts=counts), CHASSIS))

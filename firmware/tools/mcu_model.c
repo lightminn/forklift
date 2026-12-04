@@ -391,6 +391,12 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
     c.adc_vref_v = 3.3f;
     c.adc_full_scale = 65535;
     c.overcurrent_hold_ms = 20;
+    /* lift multi-turn plan 2.1/2.7: the counter's bounds from vehicle.yaml lift; the late-consumption bound is
+       its own 3 ms (plan 2.4), whatever the gap */
+    c.lift_turns = (kth_turns_config){.step_per_ms = FW_LIFT_STEP_PER_MS, .gap_us = FW_LIFT_GAP_US,
+                                      .zero_near = FW_LIFT_ZERO_NEAR, .late_us = 3000u,
+                                      .bundle_max_us = FW_LIFT_BUNDLE_MAX_US};
+    c.vehicle_calibration = FW_VEHICLE_CALIBRATION_ID_U32; /* mcu-link v4 STATE */
     /* mcu-link/2: a normal build with an e-stop input (the model's --estop-at-ms); no slew in
        effect and encoder limits loose enough for the model's own motion. The read-gap limit is
        the longest the 16-bit step stays unambiguous at the model's top speed (design 5). */
@@ -729,7 +735,10 @@ int main(int argc, char **argv)
             B.short_write_at_ms = -1; /* the injection ends with the cut */
         }
         if (!ss && B.was_state_silent && B.resync_after_cut) {
-            static const size_t POISON_LEN = 97u;
+            /* LINK_WIRE_MAX - 1 bytes of 0x01 before the delimiter: longer than any encoded frame (LINK_WIRE_MAX - 2),
+               so a head of any length left in the host's decoder overflows with it (Codex lift r18 P2-2: v4's longer
+               STATE outgrew the old 96) */
+            static const size_t POISON_LEN = LINK_WIRE_MAX;
             if (B.tx_len + POISON_LEN <= TX_CAP) {
                 memmove(B.tx + POISON_LEN, B.tx, B.tx_len);
                 memset(B.tx, 0x01, POISON_LEN - 1u);
