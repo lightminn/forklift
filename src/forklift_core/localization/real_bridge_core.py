@@ -72,7 +72,7 @@ def scan_surface_normal(points: np.ndarray, i: int) -> np.ndarray | None:
     return vectors[:, 0]
 
 
-def matched_wall_normal_eig(grid: slam_map.Grid, points, on_wall) -> float:
+def matched_wall_normal_eig(grid: slam_map.Grid, points, on_wall, band=None) -> float:
     """How well the map walls the scan's hits matched face both directions: the smaller eigenvalue of the mean n n^T
     over the hits' wall normals, over every hit (0: all one way -- one wall, or a corridor's parallel walls, blind
     along them; 0.5: evenly two ways). ``points``: the scan's endpoints in beam order; ``on_wall``: which are hits.
@@ -83,7 +83,9 @@ def matched_wall_normal_eig(grid: slam_map.Grid, points, on_wall) -> float:
     consecutive endpoints within ``EDGE_SURFACE_HALF_M`` of the hit, only where they span ``EDGE_SURFACE_SPAN_M`` and
     lie along a line (smaller / larger eigenvalue at most ``EDGE_NORMAL_LINEAR``): a dense scan close to a wall puts
     neighbouring endpoints millimetres apart, where the range error turns a chord through them any way. A hit with no
-    normal adds nothing but still counts, so a few normals do not speak for every hit. Codex edge rounds 2-6."""
+    normal adds nothing but still counts, so a few normals do not speak for every hit. ``band``: endpoints in
+    ``karto_edge_band``; one there that is a hit only through the dilation (its own cell free) gives no normal -- the
+    map shows no wall where it ended. Codex edge rounds 2-7."""
     points = np.asarray(points, float).reshape(-1, 2)
     on_wall = np.asarray(on_wall, bool)
     if not on_wall.any():
@@ -91,11 +93,14 @@ def matched_wall_normal_eig(grid: slam_map.Grid, points, on_wall) -> float:
     occupied = grid.occupied()
     h, w = occupied.shape
     rows, cols, inside = grid.cells_of(points)
+    evidence = on_wall & inside
+    if band is not None:
+        evidence[inside] &= ~np.asarray(band, bool)[inside] | occupied[rows[inside], cols[inside]]
     c0s, s0s = math.cos(grid.origin[2]), math.sin(grid.origin[2])
     agree = math.cos(math.radians(EDGE_SURFACE_DEG))
     k = EDGE_NORMAL_CELLS
     m = np.zeros((2, 2))
-    for i in np.nonzero(on_wall & inside)[0]:
+    for i in np.nonzero(evidence)[0]:
         seen = scan_surface_normal(points, i)
         if seen is None:
             continue  # no surface seen around it
@@ -140,9 +145,10 @@ def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad:
     dilated by one) with the endpoints in ``karto_edge_band`` left out of the denominator unless they are on a wall
     anyway. The band is no evidence of a match (Codex edge rounds 1-3): it never takes more than half of the scan out of
     the denominator, and it is left out only when the map walls the hits matched face both directions
-    (``matched_wall_normal_eig`` at least ``EDGE_MIN_NORMAL_EIG``) -- one wall, or two parallel ones, cannot tell a
-    slide along them; otherwise the score is the shared one. An endpoint further out (an open door, an object outside
-    the map) or past the -x / -y edges is a miss. The shared score (sim L4) is unchanged."""
+    (``matched_wall_normal_eig`` at least ``EDGE_MIN_NORMAL_EIG``, a band endpoint matched only through the dilation
+    giving no direction) -- one wall, or two parallel ones, cannot tell a slide along them; otherwise the score is the
+    shared one. An endpoint further out (an open door, an object outside the map) or past the -x / -y edges is a miss.
+    The shared score (sim L4) is unchanged."""
     r = np.asarray(ranges, float)
     angles = laser_pose[2] + angle_min_rad + angle_increment_rad * np.arange(len(r))
     measured = np.isfinite(r) & (r >= range_min_m) & (r <= range_max_m)
@@ -153,9 +159,10 @@ def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad:
     rows, cols, inside = grid.cells_of(points)
     on_wall = inside & slam_map.dilated(grid.occupied(), 1)[rows, cols]
     shared = float(on_wall.sum()) / len(points)
-    if on_wall.sum() < 3 or matched_wall_normal_eig(grid, points, on_wall) < EDGE_MIN_NORMAL_EIG:
+    band = karto_edge_band(grid, points)
+    if on_wall.sum() < 3 or matched_wall_normal_eig(grid, points, on_wall, band) < EDGE_MIN_NORMAL_EIG:
         return shared
-    judged = on_wall | ~karto_edge_band(grid, points)
+    judged = on_wall | ~band
     return float(on_wall.sum()) / max(float(judged.sum()), len(points) / 2)
 
 

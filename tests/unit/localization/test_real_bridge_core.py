@@ -320,6 +320,23 @@ def test_the_scan_surface_is_fitted_over_a_span_longer_than_the_range_error():
     assert eig_of(grid, lead_in, cut_end, thin) < EDGE_MIN_NORMAL_EIG
 
 
+def test_band_hits_matched_only_through_the_dilation_give_no_direction():
+    """Codex edge round 7 P1: an endpoint in the band that is a hit only because the occupied cells are dilated by one
+    (its own cell free) gave a map normal the walls it matched did not show, and the band was then left out. Such an
+    endpoint still counts as a hit but gives no normal: here the -y wall's hits alone face one way."""
+    data = np.zeros((100, 100), np.int8)
+    data[0, :] = 100  # the -y wall
+    data[:, 98] = 100  # a wall along y, one cell inside the +x edge
+    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+    on_minus_y = run(1.0, 0.03, 3.0, 0.03, 40)
+    band = run(4.98, 1.0, 4.98, 3.0, 40)  # column 99, free: a hit through column 98's dilation
+    assert karto_edge_band(grid, band).all()
+    points = np.vstack((on_minus_y, band))
+    hits = np.ones(len(points), bool)
+    assert matched_wall_normal_eig(grid, points, hits) >= EDGE_MIN_NORMAL_EIG  # every hit's normal
+    assert matched_wall_normal_eig(grid, points, hits, karto_edge_band(grid, points)) < EDGE_MIN_NORMAL_EIG
+
+
 def test_the_band_stops_at_the_other_axis_minus_edges():
     """Codex edge round 1 P2: Karto's dropped bucket is grid x in [w - 0.5, w + 0.5) cells; grid-local (5.01, -0.03)
     and (-0.03, 5.01) are past a -x / -y edge, which Karto keeps -- not band. Also with a yawed origin."""
