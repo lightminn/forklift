@@ -623,6 +623,10 @@ class ReconnectingLink:
         # writing through it)
         self.ended: str | None = None
         self.abandoned = False
+        # Codex P4b-1 round 8: opening, closing and a loss's handling are one at a time -- a close or a loss judged on
+        # one inner link never releases, closes or forgets another opened meanwhile. Reentrant: a host callback inside
+        # one of them (on the same thread) may close.
+        self._life = threading.RLock()
         # One executor per device (docs/design/2026-11-19-real-safety-wiring.md 8): an exclusive flock on every fd this
         # link opens, a reconnect included; held elsewhere, the opening is refused (a ``device_busy`` event naming the
         # holder) and tried again later. Off by default (tests and rigs open one pty more than once); every tool that
@@ -662,6 +666,10 @@ class ReconnectingLink:
             self._pending += self._open(host, now_ns)
 
     def _open(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
+        with self._life:
+            return self._open_locked(host, now_ns)
+
+    def _open_locked(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
         events: list[HostEvent] = []
         if self.link is None and self.ended is None and now_ns >= self._next_try:
             held = {}
@@ -736,6 +744,10 @@ class ReconnectingLink:
         False when it timed out twice: the terminal ``abandoned`` (``ended = "release_timeout"``), the fd kept and
         nothing read, written or reopened after it; the tool ends with a failure. Without a claim it closes at once,
         as before. Once closed (or abandoned) another call does nothing more."""
+        with self._life:
+            return self._close_locked(why)
+
+    def _close_locked(self, why: str) -> bool:
         if self.abandoned:
             return False
         lk = self.link
@@ -755,11 +767,16 @@ class ReconnectingLink:
         """The device lost (or the record's claim lost) on ``lk``, the inner link the read or write ran on: its frame in
         hand abandoned, the claim released and the fd closed; reopened after ``retry_s`` unless the link ended. ``lk``
         may already be closed by a host callback or another thread (Codex round 6 P2); if a new link has replaced it
-        meanwhile, that one is left alone -- the old loss is over (round 7 P2)."""
+        meanwhile, that one is left alone -- the old loss is over (round 7 P2); the whole handling holds the lifecycle
+        lock, so no swap lands between that check and the close (round 8 P2-1)."""
+        with self._life:
+            return self._lost_locked(host, now_ns, exc, lk)
+
+    def _lost_locked(self, host: McuLinkHost, now_ns: int, exc: LinkLost, lk: TtyLink) -> list[HostEvent]:
         lk.abandon(host, now_ns)
         if self.link is not None and self.link is not lk:
             return []
-        closed = self.close("recovery_owner_lost" if isinstance(exc, OwnerLost) else "lost")
+        closed = self._close_locked("recovery_owner_lost" if isinstance(exc, OwnerLost) else "lost")
         events, self._pending = self._pending, []
         self._next_try = now_ns + self.retry_ns
         events += host.disconnected(now_ns)

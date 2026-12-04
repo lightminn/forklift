@@ -818,3 +818,61 @@ def test_a_close_from_the_tick_callback_skips_the_writes(pty, monkeypatch):
     host.armed = True
     link.service(host, 1)  # the tick closes it: no pump, no AttributeError
     assert link.link is None and claims.made[0].released == 1
+
+
+# --- Codex P4b-1 round 8 ---------------------------------------------------------------------------------------------
+
+def _swap_during_release(link, own, host):
+    """While ``own`` is being released, another thread tries to close the link and reopen it under a new claim; it is
+    given 0.3 s (with the lifecycle serialized it waits for the release in hand to finish)."""
+    import threading
+
+    real = own.release
+    box = {}
+
+    def release(timeout_s=1.0):
+        real(timeout_s)
+        if "t" not in box:
+            def swap():
+                link.close("swap")
+                link.service(host, 10**12)  # past retry_s
+            box["t"] = threading.Thread(target=swap)
+            box["t"].start()
+            box["t"].join(0.3)
+
+    own.release = release
+    return box
+
+
+def test_a_swap_during_close_keeps_the_new_link(pty, monkeypatch):
+    """P2-2: a close stuck in its release while another thread closes and reopens -- the late close never drops the
+    new link's reference (its fd and claim would be orphaned and the next opening hit our own lock)."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    host = NullHost()
+    link.service(host, 0)
+    box = _swap_during_release(link, claims.made[0], host)
+    link.close("exit")
+    box["t"].join(2)
+    assert link.link is not None and len(claims.made) == 2 and claims.made[1].released == 0
+    assert link.link.ownership is claims.made[1]
+    link.close("exit")
+
+
+def test_a_swap_during_a_loss_does_not_close_the_new_link(pty, monkeypatch):
+    """P2-1: the old link's loss passes its identity check, then another thread closes and reopens while the loss is
+    releasing -- the new claim and fd are never released by the old loss."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    host = NullHost()
+    link.service(host, 0)
+    old = link.link
+    box = _swap_during_release(link, claims.made[0], host)
+    link._lost(host, 1, rml.LinkLost("gone"), old)
+    box["t"].join(2)
+    assert all(own.released <= 1 for own in claims.made)
+    assert len(claims.made) == 2  # the swap ran after the loss and reopened
+    assert link.link is not None and link.link.ownership is claims.made[1] and claims.made[1].released == 0
+    link.close("exit")
