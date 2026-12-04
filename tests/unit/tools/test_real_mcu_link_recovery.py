@@ -1324,3 +1324,25 @@ def test_two_first_calls_at_once_leave_exactly_one_owner(pty, monkeypatch):
     a.join(2)
     b.join(2)
     assert len(refused) == 1
+
+
+# --- P4b-2a (design 22nd edition §2): the tool links take no verify hook ----------------------------------------------
+
+def test_a_tool_link_refuses_a_mapping_with_a_verify_hook(pty):
+    """A third value (verify) from guard_args is refused, never run and never ignored: the hook is the autonomy
+    gate's only (Codex P4b round 14)."""
+    master, slave = pty
+    own = FakeOwnership("ok")
+    ran = []
+    host = Host([frame("DRIVE", 1), frame("DISARM", 2)])
+    tty_link(master, own, lambda f: ("teleop", {}, lambda g: ran.append(g))).pump_writes(host, 0)
+    assert host.log == [("refused", "DRIVE", "recovery:verify_unsupported"), ("written", "DISARM")]
+    assert ran == [] and own.calls == [] and _drain(slave) == frame("DISARM", 2).data
+
+
+def test_the_bench_link_refuses_a_mapping_with_a_verify_hook():
+    w = Writes()
+    ran = []
+    host = Host([frame("COMMISSION")])
+    bench(FakeOwnership("ok"), lambda f: ("bench", {}, lambda g: ran.append(g)), w).pump_writes(host, 0)
+    assert host.log == [("refused", "COMMISSION", "recovery:verify_unsupported")] and w.out == b"" and ran == []
