@@ -65,14 +65,12 @@ export function createInputs({ onRelease }) {
   // that was neutral counts at its next use (a keyboard reports only on key events, so latching
   // it while idle swallowed its whole first press).
   const latched = { touch: false, gamepad: false };
-  // Keys held at a release: a blur can swallow their keyup, so they are dropped from ``keys`` and only
-  // the auto-repeat of a key still held is ignored. Its keyup or a fresh press (not a repeat) counts
-  // again, and other keys are never blocked by it (Codex no-deadman review P3).
-  const latchedKeys = new Set();
+  // Keys: a release drops them all (a blur can swallow their keyup) and an auto-repeat never starts a key
+  // that is not down here, so a key held through a release, or pressed in a text field, drives only from
+  // a fresh press; other keys and the touch stick are never blocked by it (Codex no-deadman review P2/P3).
 
   function latchHeld(reason) {
     latched.touch = latched.touch || touchHeld(touch);
-    for (const c of KEY_CONTROLS) if (keys[c]) latchedKeys.add(c);
     keys = {};
     // a lost or replaced pad's controls are unknown: it must show neutral again
     latched.gamepad = latched.gamepad || reason === "gamepad_lost" || Boolean(pad && padRatios(pad).held);
@@ -95,17 +93,20 @@ export function createInputs({ onRelease }) {
     // ``repeat``: the browser's auto-repeat of a key that is still down (KeyboardEvent.repeat)
     setKeys(partial, { repeat = false } = {}) {
       for (const [c, down] of Object.entries(partial)) {
-        if (down && repeat && latchedKeys.has(c)) continue; // still the press that was held at the release
-        latchedKeys.delete(c);
+        if (down && repeat && !keys[c]) continue; // a press this page did not see begin
         keys = { ...keys, [c]: down };
       }
     },
     // Visible and focused (document.visibilityState, document.hasFocus()). While not, nothing drives and
     // whatever is held then is latched, so a trigger pressed before an arm reply or a blur event is not
     // taken when the page comes back (Codex no-deadman review P2).
+    // Coming back, the pad must show neutral once: it is not polled while the page is hidden, so a
+    // trigger pressed meanwhile would otherwise count at the first frame (Codex no-deadman review r2 P2).
     setPage(live) {
+      const back = !pageLive && Boolean(live);
       pageLive = Boolean(live);
       if (!pageLive) latchHeld("page");
+      if (back && pad !== null) latched.gamepad = true;
     },
     setPad(snapshot) {
       if (snapshot === null) {
@@ -132,10 +133,16 @@ export function createInputs({ onRelease }) {
       }
     },
     visibility(hidden) {
-      if (hidden) release("hidden");
+      if (hidden) {
+        pageLive = false; // until a frame finds the page visible and focused again (setPage)
+        release("hidden");
+      }
     },
     focus(focused) {
-      if (!focused) release("blur");
+      if (!focused) {
+        pageLive = false;
+        release("blur");
+      }
     },
     // the teleop controls and their feedback left the screen (tab switch)
     controlsHidden() {

@@ -26,6 +26,7 @@ test("held touch stays released until let go", () => {
   i.setTouch({ x: 0, y: 0.8 });
   i.focus(false);
   i.focus(true);
+  i.setPage(true); // the next frame finds the page visible and focused
   i.setTouch({ x: 0, y: 0.8 });   // same push reported again
   assert.equal(i.read().active, false);
   i.setTouch({ x: 0, y: 0 });
@@ -230,6 +231,7 @@ test("a release latches only what is held: the next press after letting everythi
   // still latched when it was held at the release (a blur can swallow the keyup)
   i.focus(false);
   assert.equal(i.read().active, false);
+  i.setPage(true); // focus back, seen by the next frame
   i.setKeys({ w: false });
   i.setKeys({ s: true });
   assert.equal(i.read().active, true);
@@ -257,6 +259,7 @@ test("a key held at a release ignores only its own auto-repeat; its keyup or a f
   const i = createInputs({ onRelease: () => {} });
   i.setKeys({ w: true });
   i.focus(false); // the keyup of W may never come
+  i.setPage(true); // focus back, seen by the next frame
   i.setKeys({ w: true }, { repeat: true }); // W still down: its auto-repeat
   assert.equal(i.read().active, false);
   i.setTouch({ x: 0, y: 0.5 }); // the touch stick is not hidden behind the latched W
@@ -267,4 +270,28 @@ test("a key held at a release ignores only its own auto-repeat; its keyup or a f
   i.setKeys({ s: false });
   i.setKeys({ w: true }); // a fresh press of W (not a repeat): it was let go meanwhile
   assert.equal(i.read().active, true); assert.equal(i.read().speedRatio, 1);
+});
+
+test("back from a hidden tab the pad must show neutral once, though no frame polled it while hidden", () => {
+  // a hidden tab runs no frames: the trigger pressed meanwhile is first seen on the frame that comes back
+  // (Codex no-deadman review r2 P2)
+  const i = createInputs({ onRelease: () => {} });
+  i.setPage(true);
+  i.setPad(pad());
+  i.visibility(true); // last sample neutral: nothing latched by the release itself
+  i.setPage(true); // the first frame back
+  i.setPad(pad({ triggers: { r2: 0.8, l2: 0 } }));
+  assert.equal(i.read().active, false);
+  i.setPad(pad());
+  i.setPad(pad({ triggers: { r2: 0.8, l2: 0 } }));
+  assert.equal(i.read().active, true);
+});
+
+test("an auto-repeat never starts a key this page did not see go down (pressed in a text field, then focus moved)", () => {
+  const i = createInputs({ onRelease: () => {} });
+  i.setKeys({ w: true }, { repeat: true });
+  assert.equal(i.read().active, false);
+  i.setKeys({ w: true }); // its own fresh press
+  i.setKeys({ w: true }, { repeat: true }); // and that press's repeats keep it
+  assert.equal(i.read().speedRatio, 1);
 });

@@ -506,7 +506,9 @@ joy.addEventListener("pointermove", (e) => {
 bindHold($("lift-up"), () => inputs.setTouch({ lift: 1 }), () => inputs.setTouch({ lift: 0 }));
 bindHold($("lift-dn"), () => inputs.setTouch({ lift: -1 }), () => inputs.setTouch({ lift: 0 }));
 
-const KEYMAP = { w: "w", a: "a", s: "s", d: "d", r: "r", f: "f" }; // no deadman key (2026-12-04): letting go is zero
+// By physical key (KeyboardEvent.code): a Korean IME or AltGr changes ``key`` between keydown and keyup, which
+// left a key down (Codex no-deadman review r2 P2). No deadman key (2026-12-04): letting go is zero.
+const KEYMAP = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d", KeyR: "r", KeyF: "f" };
 const typing = (e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
 addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -514,11 +516,11 @@ addEventListener("keydown", (e) => {
     return;
   }
   if (typing(e)) return;
-  const k = KEYMAP[e.key.toLowerCase()];
+  const k = KEYMAP[e.code];
   if (k) inputs.setKeys({ [k]: true }, { repeat: e.repeat });
 });
 addEventListener("keyup", (e) => {
-  const k = KEYMAP[e.key.toLowerCase()];
+  const k = KEYMAP[e.code];
   if (k) inputs.setKeys({ [k]: false });
 });
 document.addEventListener("visibilitychange", () => inputs.visibility(document.hidden));
@@ -977,20 +979,31 @@ $("dest").addEventListener("change", () => {
 // or a width change that hides them releases every input (C1 rule), whatever caused it.
 let teleShown = null; // unknown until the first frame: opening on another tab hides nothing
 let hiddenDisarmSent = false;
+let hiddenDisarmAt = -Infinity;
+const HIDDEN_DISARM_RETRY_MS = 1000;
 function checkTeleVisible() {
   const shown = $("pane-tele").getClientRects().length > 0;
   if (hiddenEdge(teleShown, shown)) inputs.controlsHidden();
   teleShown = shown;
   const live = document.visibilityState === "visible" && document.hasFocus();
   inputs.setPage(live);
-  // an arm answered after the controls were hidden or the page lost focus (a late ack) is asked back at once
-  if ((!shown || !live) && m.session.armed && !hiddenDisarmSent) {
-    hiddenDisarmSent = true;
+  // an arm answered after the controls were hidden or the page lost focus (a late ack) is asked back at once,
+  // and again each second while it stays armed (a refused or lost disarm, Codex no-deadman review r2 P2)
+  const now = performance.now();
+  if ((!shown || !live) && m.session.armed && now - hiddenDisarmAt >= HIDDEN_DISARM_RETRY_MS) {
+    hiddenDisarmAt = now;
     askDisarm();
-    log(`조종 준비 해제 요청 · ${shown ? "창이 가려졌거나 포커스를 잃음" : "조종판이 화면에 없음"}`, "warn");
+    if (!hiddenDisarmSent) log(`조종 준비 해제 요청 · ${shown ? "창이 가려졌거나 포커스를 잃음" : "조종판이 화면에 없음"}`, "warn");
+    hiddenDisarmSent = true;
   }
-  if (!m.session.armed) hiddenDisarmSent = false;
+  if (!m.session.armed) {
+    hiddenDisarmSent = false;
+    hiddenDisarmAt = -Infinity;
+  }
 }
+// also off the frame loop: a hidden tab runs no frames, but its timers still run (throttled to about 1 Hz),
+// so an arm answered while it is hidden is asked back then, not when the page comes back
+setInterval(checkTeleVisible, 250);
 
 function frame(now) {
   checkTeleVisible();
