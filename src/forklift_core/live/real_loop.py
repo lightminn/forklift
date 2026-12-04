@@ -635,6 +635,8 @@ class RealLoop:
                 return "mission_active", {}
             if msg["pallet_id"] not in core.targets.pallets:
                 return "unknown_pallet", {}
+            if "candidate_id" in msg:
+                return "recognition_off", {}  # 10b plan 3.2: the B/C form needs a run with recognition on
             rev_ = register_pallet(core, msg["pallet_id"], msg["pose"])
             if not self._d5_confirm_required():
                 return None, {"targets_revision": rev_}

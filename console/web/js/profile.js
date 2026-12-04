@@ -267,6 +267,7 @@ export const REJECT = {
   operator_start_needs_registration: "시작 확인에 화면의 팔레트와 등록 번호가 없습니다 · 팔레트를 고르고 다시 확인하세요",
   targets_changed: "팔레트 등록이 바뀌었습니다 · 화면을 다시 보고 확인하세요",
   pallet_not_registered: "운전자가 등록한 팔레트 위치가 없습니다",
+  recognition_off: "이 실행은 팔레트 인식이 꺼져 있습니다",
   "d5_pocket:no_depth_source": "깊이 카메라가 없어 D5 포켓 우회를 켜야 제출할 수 있습니다",
   "operator_start:unconfirmed": "이 팔레트·등록 번호의 시작 확인이 없습니다 · 화면을 보고 다시 확인하세요",
   "not_ready:operator_start:unconfirmed": "시작 확인이 없습니다 · 화면을 보고 확인한 뒤 제출하세요",
