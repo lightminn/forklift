@@ -1,0 +1,44 @@
+# PRELIMINARY (pre-G4) model for the gyro plan v5 stage C run the user asked for before G4 (2026-12-03, "걍 C 내봐"):
+# docs/plans/2026-12-03-gyro-c-prelim.md. Its results are "G4 전 예비 C" and do not count as the 9.5 verdict; the
+# verdict runs again on the G4 model. Not an adoption of gyro heading.
+# Numbers: config/gyro_model_d435i_static_20261023.yaml unchanged (the 10-27 static desk fit, below). Added: the v5 arm's
+# four fields (plan 9.4): pose_delta input (A1), the saturating warm-up from t_on 0 on the 10-27 fit's A and tau (A2;
+# the 10-27 fit was exponential), and E2, the A4 screen's preliminary pick on the 10-27 model
+# (docs/validation/2026-12-03-gyro-a4-screen-1027.md). Its age table: config/obstacle_odometry_age_team_spec_gyro_v5_prelim_c.json.
+#
+# The D435i gyro fitted to the team unit's static desk record (2026-10-23, serial 261822074539, firmware 5.15.1.55,
+# 2.2 h, gyro 400 Hz, motion correction off, no factory IMU calibration; ws1 /home/projects/forklift/data/d435i_imu_static/2026-10-23/d435i_imu_static_20261023/run1) by tools/fit_gyro_static.py.
+# A static desk measurement: no driving vibration, mast lift or temperature reading, so it does not complete the gyro
+# plan's G4 list (docs/design/2026-10-22-d435i-imu-desk-review.md 5).
+format: gyro_model/1
+# scale: not measured (a static record has no rotation); kept from gyro_model_spec_typical
+scale: 0.01
+# initial_bias_dps: measured: the largest |settled mean| over the axes (/home/projects/forklift/data/d435i_imu_static/2026-10-23/d435i_imu_static_20261023/run1); each run draws U(-x, x)
+initial_bias_dps: 0.2473
+# temperature_dps: measured: |A| of the warm-up fit b(t) = settled + A exp(-t/tau) on the minute means, the axis with the steepest cold-start slope |A|/tau (y); here the saturating warm-up's A, on the vertical
+temperature_dps: 0.0318
+# temperature_s: measured: tau of that fit (axis y); here the saturating warm-up's tau
+temperature_s: 451.4
+# random_walk_dps_rts: measured conservative bound: max over tau >= the Allan minimum of sigma sqrt(3/tau), the worst axis (z), settled part; it also stands in for the bias instability (no flicker field)
+random_walk_dps_rts: 0.000177
+# noise_dps_rthz: measured: sigma(tau) sqrt(tau) on tau 0.5-5 s, the worst axis (y), settled part
+noise_dps_rthz: 0.01177
+# lsb_dps: measured: the smallest step between sample values (motion_xyz32f output)
+lsb_dps: 0.1
+# range_dps: datasheet (D400 series 337029-017 4.11), not measured
+range_dps: 1000.0
+# mount_error_deg: assumption kept from gyro_model_spec_typical (no mount measurement)
+mount_error_deg: 1.0
+# zupt_s: algorithm setting kept from gyro_model_spec_typical
+zupt_s: 0.5
+# zupt_k: algorithm setting kept from gyro_model_spec_typical
+zupt_k: 4.0
+# gap_s: algorithm setting kept from gyro_model_spec_typical
+gap_s: 0.05
+# gyro plan v5 A1: the body rate from consecutive attitudes
+rate_source: pose_delta
+# gyro plan v5 A2: saturating warm-up on the vertical, cold start (t_on 0, the stage C main condition)
+warm_up: exponential
+warm_up_powered_s: 0.0
+# gyro plan v5 A3/A4: E2 (approximate 1-D Kalman mean), the A4 screen's preliminary pick on the 10-27 model
+bias_estimator: E2
