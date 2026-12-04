@@ -542,9 +542,10 @@ def one_to_one_metrics(ref_occ: np.ndarray, ref_known: np.ndarray, final_values:
     ref_occ, ref_known, mask, zone = (np.asarray(a, bool) for a in (ref_occ, ref_known, mask, zone))
     f_occ, f_known = occupied(final_values), known(final_values)
     # one matching each over zone and outside together, split afterwards (Codex C3c-2 round 5: matched apart, a final
-    # cell on the zone's edge held a reference cell on each side)
-    wall = match_cover(ref_occ, f_occ, lat, exclude=mask, objects=objects)
-    kn = match_cover(ref_known, f_known, lat)
+    # cell on the zone's edge held a reference cell on each side), the zone covered first (round 6: of the maximum
+    # matchings which side kept the loss followed the cells' order)
+    wall = match_cover(ref_occ, f_occ, lat, exclude=mask, objects=objects, first=zone)
+    kn = match_cover(ref_known, f_known, lat, first=zone)
     out = {}
     for name, part in (("zone", zone), ("outside", ~zone)):
         n = int((ref_known & part).sum())
@@ -612,15 +613,21 @@ def _groups(lat: Lattice, objects) -> dict:
     return out
 
 
-def match_cover(ref: np.ndarray, final: np.ndarray, lat: Lattice, *, exclude=None, objects=()) -> np.ndarray:
+def match_cover(ref: np.ndarray, final: np.ndarray, lat: Lattice, *, exclude=None, objects=(),
+                first=None) -> np.ndarray:
     """(row, col) of the reference cells a one-to-one matching cannot cover (Hopcroft-Karp): a reference cell pairs
     with a final cell within one cell, each final cell holding one reference cell (Codex 11th round P2). A cell in a
     fixed object's footprint pairs only with a cell of the same footprint, both ways (Codex 12th round P2).
-    ``exclude``: reference cells that need no cover (the supplement's allowed-clear cells)."""
+    ``exclude``: reference cells that need no cover (the supplement's allowed-clear cells). ``first``: reference
+    cells covered as many as can be before the rest (Codex C3c-2 round 6): the matching is grown from a maximum one of
+    those alone, and an augmenting path never unmatches a matched cell, so it stays maximum on them and overall."""
     need = np.asarray(ref, bool) & ~(np.zeros_like(ref, bool) if exclude is None else np.asarray(exclude, bool))
     fin = np.asarray(final, bool)
     groups = _groups(lat, objects)
-    left = [(int(r), int(c)) for r, c in np.argwhere(need)]
+    pri = np.zeros_like(need) if first is None else np.asarray(first, bool)
+    left = [(int(r), int(c)) for r, c in np.argwhere(need & pri)] + \
+        [(int(r), int(c)) for r, c in np.argwhere(need & ~pri)]
+    k = int((need & pri).sum())
     h, w = fin.shape
     adj = []
     for r, c in left:
@@ -634,15 +641,19 @@ def match_cover(ref: np.ndarray, final: np.ndarray, lat: Lattice, *, exclude=Non
                     if (not ga and not gb) or (ga & gb):
                         nb.append((rr, cc))
         adj.append(nb)
-    match_l = _hopcroft_karp(adj)
+    match_l = _hopcroft_karp(adj, _hopcroft_karp(adj[:k]) if k else None)
     return np.array([left[i] for i, m in enumerate(match_l) if m is None], int).reshape(-1, 2)
 
 
-def _hopcroft_karp(adj: list) -> list:
-    """Maximum matching of left vertices 0..n-1 to hashable right vertices; returns each left vertex's partner."""
+def _hopcroft_karp(adj: list, start=None) -> list:
+    """Maximum matching of left vertices 0..n-1 to hashable right vertices; returns each left vertex's partner.
+    ``start``: a matching of the first vertices to grow from (their partners, in order)."""
     n = len(adj)
     match_l: list = [None] * n
     match_r: dict = {}
+    for u, v in enumerate(start or ()):
+        if v is not None:
+            match_l[u], match_r[v] = v, u
     inf = float("inf")
     while True:
         dist = [inf] * n

@@ -327,17 +327,35 @@ def test_one_to_one_metrics_are_the_cover_with_a_cell_of_slack_and_never_a_reaso
     assert one["outside_wall_uncovered"] == 0 and one["outside_known_ref"] == 0
 
 
-def test_one_to_one_matches_the_zone_and_outside_in_one_matching():
-    """Codex C3c-2 round 5: matched apart, a final cell on the zone's edge held a reference cell on each side; in one
-    matching it holds one, so two reference cells across the edge over one final cell leave one uncovered."""
+@pytest.mark.parametrize("inside, outside, kept", [
+    ((2.0, 1.0), (2.05, 1.0), (2.0, 1.0)),     # right edge, the final cell on the zone's side
+    ((2.0, 1.0), (2.05, 1.0), (2.05, 1.0)),    # right edge, the final cell outside
+    ((0.0, 1.0), (-0.05, 1.0), (0.0, 1.0)),    # the same mirrored
+    ((0.0, 1.0), (-0.05, 1.0), (-0.05, 1.0)),
+])
+def test_one_to_one_matches_the_zone_first_and_then_everything_in_one_matching(inside, outside, kept):
+    """Codex C3c-2 rounds 5-6: two reference cells across the zone's edge over one final cell leave one uncovered
+    (matched apart, the final cell held both); of the maximum matchings the one that covers the zone most is taken,
+    so the loss is the outside's however the scene is turned (round 6: mirrored, it moved from zone to outside)."""
     zone = se.zone_cells(LAT, ZONE)
-    ref = _cells(LAT, [(2.0, 1.0), (2.05, 1.0)])  # 2.0 is on the zone's closed edge, 2.05 outside
-    assert zone[LAT.index(2.0, 1.0)] and not zone[LAT.index(2.05, 1.0)]
+    ref = _cells(LAT, [inside, outside])
+    assert zone[LAT.index(*inside)] and not zone[LAT.index(*outside)]
     final = np.full(ref.shape, se.UNKNOWN, np.int8)
-    final[LAT.index(2.0, 1.0)] = se.OCC
+    final[LAT.index(*kept)] = se.OCC
     one = se.one_to_one_metrics(ref, ref, final, np.zeros_like(ref), zone, LAT)
-    assert one["zone_wall_uncovered"] + one["outside_wall_uncovered"] == 1
-    assert one["zone_known_uncovered"] + one["outside_known_uncovered"] == 1
+    assert (one["zone_wall_uncovered"], one["outside_wall_uncovered"]) == (0, 1)
+    assert (one["zone_known_uncovered"], one["outside_known_uncovered"]) == (0, 1)
+
+
+def test_a_zone_first_matching_keeps_the_maximum_size():
+    """Covering the zone first costs no match elsewhere: the zone cell (2.0) reaches the final cells 1.95 and 2.05,
+    the outside cell (2.10) only 2.05; if the zone took 2.05 first, the augmenting path moves it to 1.95."""
+    zone = se.zone_cells(LAT, ZONE)
+    ref = _cells(LAT, [(2.0, 1.0), (2.10, 1.0)])
+    final = np.full(ref.shape, se.UNKNOWN, np.int8)
+    final[LAT.index(1.95, 1.0)] = final[LAT.index(2.05, 1.0)] = se.OCC
+    one = se.one_to_one_metrics(ref, ref, final, np.zeros_like(ref), zone, LAT)
+    assert (one["zone_wall_uncovered"], one["outside_wall_uncovered"]) == (0, 0)
 
 
 def test_the_check_lattice_also_spans_the_references_it_is_given():
