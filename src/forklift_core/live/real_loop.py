@@ -867,8 +867,14 @@ class RealLoop:
     def real_status(self, now_ns: int) -> dict:
         """real_status (design 5): what the console needs beyond the arbiter's tick."""
         a, core, permit = self.link.a, self.core, self.permit
+        rec_view, reg_why = None, None
         if self.recognition is not None:
             self._rec_boundary()  # round 2 P2-3: the lease this status is published under
+            # Codex 10b-1 round 4 P2: the registration judged once for this status -- its validity and the
+            # confirmation shown come from the same judgement
+            rec_view = self._rec_view(int(self.clock()))
+            if self.recognition.registration is not None:
+                reg_why = self.recognition.registration_why(rec_view)
         recovery = getattr(core, "field_recovery", None)
         start = self.operator_start
         return {
@@ -879,7 +885,7 @@ class RealLoop:
             "operator_request": core.operator_open(),
             "field_recovery": None if recovery is None else recovery.get("id"),
             "relocalize_generation": core.relocalize_generation(),
-            "operator_start": None if start is None else self._start_shown(a),
+            "operator_start": None if start is None else self._start_shown(a, reg_why=reg_why),
             # U3b-2: what the D5 confirmation bound (pallet, revision, relocalization generation, region), or None
             "operator_start_binding": None if start is None or start.binding is None else dict(start.binding),
             "register_serial": self._register_serial
@@ -892,7 +898,7 @@ class RealLoop:
             else {**self._register_region, "region": list(self._register_region["region"] or [])},
             # 10b-1 (plan 4): the observation, the candidates and the recognition registration; None: recognition off
             "recognition": None if self.recognition is None else self.recognition.status(
-                self._rec_view(int(self.clock())), observe_only=self.operating and not self.recognition.approved),
+                rec_view, observe_only=self.operating and not self.recognition.approved, reg_why=reg_why),
             "targets_revision": core.targets.revision,
             "last_refusal": self.last_refusal,
             "restart_required": self.session.collect_failed,  # 6a: a mission collection raised (restart the executor)
@@ -2284,14 +2290,16 @@ class RealLoop:
         lift = float(self.samples[-1].state.lift_m) if self.samples else None
         return self._d5_moved(lift)
 
-    def _start_shown(self, a) -> bool:
+    def _start_shown(self, a, *, reg_why: str | None | bool = False) -> bool:
         """The start check as the console shows it: given under this lease and, on a D5 confirmation, still for the
         current registration revision and relocalization generation (Codex U3b-2 round 1 P2-3)."""
         lease = None if a.lease is None else a.lease.lease_id
         b = self.operator_start.binding
         if not self._pallet_confirm_required():
             return self.operator_start.ok(lease)
-        if self._rec_current() and self.recognition.registration_why(self._rec_view(int(self.clock()))) is not None:
+        if reg_why is False and self._rec_current():  # not judged by the caller: judged here
+            reg_why = self.recognition.registration_why(self._rec_view(int(self.clock())))
+        if self._rec_current() and reg_why not in (None, False):
             return False  # Codex 10b-1 round 3 P2-3: an invalid recognition registration's confirmation counts for nothing
         return b is not None and self.operator_start.ok_for(
             lease, (b.get("pallet_id"), int(self.core.targets.revision), self.reloc_gen))

@@ -394,7 +394,8 @@ class Recognition:
         return reg is not None and (pallet_id is None or reg.pallet_id == pallet_id)
 
     # --- real_status ---------------------------------------------------------------------------------------------
-    def status(self, view: View, *, observe_only: bool) -> dict:
+    def status(self, view: View, *, observe_only: bool, reg_why: str | None | bool = False) -> dict:
+        """``reg_why``: the registration's validity as the caller judged it for the same message (False: judge it)."""
         cands = []
         for c in self.table:
             got = self.table.get(c.candidate_id, now_ns=view.now_ns)
@@ -414,7 +415,7 @@ class Recognition:
         reg = self.registration
         registration = None
         if reg is not None:
-            why = self.registration_why(view)
+            why = self.registration_why(view) if reg_why is False else reg_why
             registration = {"pallet_id": reg.pallet_id, "stage": reg.stage,
                             "candidate_id": reg.candidate.candidate_id, "register_serial": reg.register_serial,
                             "targets_revision": reg.targets_revision, "scope": SCOPE[reg.stage],

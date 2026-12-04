@@ -663,3 +663,25 @@ def test_the_confirmation_shown_follows_the_registrations_validity():
     r.ring.valid = False
     st = r.loop.real_status(r.now)
     assert st["recognition"]["registration"]["valid"] is False and st["operator_start"] is False
+
+
+
+def test_one_status_judges_the_registration_once():
+    """Codex round 4 P2: the token lapsing between the two reads of one status cannot show 'confirmed' and 'invalid'
+    together -- the registration is judged once per status."""
+    r = rig()
+    reg = b_registered(r)
+    still = r.loop.real_status(r.now)["still_serial"]
+    ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
+                register_serial=reg["register_serial"], still_serial=still)
+    assert ok["t"] == "ack", ok
+    calls = []
+    valid_ = r.ring.token_valid
+
+    def lapse(token, now_ns):
+        calls.append(now_ns)
+        return valid_(token, now_ns) and len(calls) == 1  # valid at the first read only
+
+    r.ring.token_valid = lapse
+    st = r.loop.real_status(r.now)
+    assert st["operator_start"] is True and st["recognition"]["registration"]["valid"] is True
