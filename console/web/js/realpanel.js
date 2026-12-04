@@ -3,6 +3,7 @@
 // drawn, the bypass buttons and why one is closed. The wiring lives in main.js.
 
 import { CHECK_LABELS } from "./realstatus.js";
+import { recognitionSig, thirdLine } from "./realrecognition.js";
 
 // the checks the operator may bypass (the vehicle's BYPASSABLE, real_loop.py)
 export const BYPASSABLE = ["measurement", "odometry", "slam", "layer_timing", "operator_start", "snapshot", "imu",
@@ -107,7 +108,8 @@ export function statusSig(status) {
     status.mission?.status, status.mode, req ? [req.kind, req.serial] : null, status.field_recovery ?? null,
     status.bypassed ?? [], status.targets_revision ?? null,
     status.relocalize_generation ?? null,  // 5c-2: a press is bound to the generation drawn (design 6, 9)
-    status.register_serial ?? null]);  // U3c: a pallet confirmation is bound to the registration drawn
+    status.register_serial ?? null,  // U3c: a pallet confirmation is bound to the registration drawn
+    recognitionSig(status)]);  // 10b-1 (plan 4): the observation, the candidate ids and the recognition registration
 }
 
 // 5c-2 (design 6, 8-9): the relocalization row. Shown while a generation is open or a last attempt is to be told.
@@ -186,7 +188,7 @@ export function preconditionRows(status, rejectText = (r) => r) {
 // U3c (plan 2.6): the six lines the operator checks before the pallet confirmation, or null when this run needs no
 // per-pallet confirmation (register_serial is set only on the operating run without depth). The fourth shows the lift
 // target and the sixth the C11 test pallet and mass from the record the assembly judged ("—" where it gave none).
-export function palletConfirmTexts(status) {
+export function palletConfirmTexts(status, registered = null) {
   if (!status || !Number.isInteger(status.register_serial)) return null;
   const load = (status.preconditions && status.preconditions.load) || {};
   // the approved values exactly as the record gives them -- a rounded mass or height is another limit (round 1 P2-1)
@@ -194,7 +196,8 @@ export function palletConfirmTexts(status) {
   return [
     "포크가 포켓 밖에 있음",
     "포켓 둘이 비어 있음",
-    "팔레트 윗면과 등록 사각형 안에 다른 물체 없음",
+    // 10b-1 (plan 5.3): the third line by the registration's stage (B, C; A as before)
+    thirdLine(registered ? registered.stage : "A", registered ? registered.pallet : ""),
     `승강 목표 ${num(load.lift_target_m)} m + 팔레트 높이까지 위 공간 비어 있음`,
     "빈 포크·승강 내림",
     `C11 에서 승인한 시험 팔레트 ${load.test_pallet ? String(load.test_pallet) : "—"}, 질량 ${num(load.pallet_mass_kg)} kg 이하`,
