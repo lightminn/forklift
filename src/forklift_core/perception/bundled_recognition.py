@@ -589,7 +589,8 @@ def bundled_candidates(scene, spec: BundledPalletSpec, *, stage: str, b_openings
 
 DECISION_KEYS = ("n_b_frames", "b_cluster_m", "b_cluster_deg", "b_vote_share", "n_c_frames", "c_cluster_m",
                  "c_cluster_deg", "c_vote_share", "c_spread_lateral_m", "c_spread_along_m", "c_spread_deg",
-                 "c_ambiguous_share", "c_search_half_m", "c_search_half_deg", "range_half_m", "range_half_deg")
+                 "c_ambiguous_share", "c_search_half_m", "c_search_half_deg", "range_half_m", "range_half_deg",
+                 "b_distance_min_m", "b_distance_max_m")
 
 
 def load_recognition_config(path) -> dict:
@@ -611,6 +612,9 @@ def load_recognition_config(path) -> dict:
         raise ValueError(f"{path}: C stops nearer than B observes")
     if set(raw["decision"]) != set(DECISION_KEYS):
         raise ValueError(f"{path}: decision keys must be {list(DECISION_KEYS)}")
+    lo, hi = raw["decision"]["b_distance_min_m"], raw["decision"]["b_distance_max_m"]
+    if not lo <= raw["b_observe_distance_m"] <= hi:
+        raise ValueError(f"{path}: B observes inside its distance cells [{lo}, {hi}] m")
     fp = raw["format_params"]
     if not isinstance(fp, dict) or set(fp) != {"bundled"}:
         raise ValueError(f"{path}: format_params holds the bundled format only (EPAL 6 / T11 are not touched)")
