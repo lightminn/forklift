@@ -1,10 +1,10 @@
-# 승강 높이 A2b — SLAM 높은 작업의 받침 증거 (계획 4 판)
+# 승강 높이 A2b — SLAM 높은 작업의 받침 증거 (계획 5 판)
 
 상위 계획: `docs/plans/2026-12-03-lift-height-surfaces.md`(이하 "상위") 3.3·7·8 절. A1(#723)·A2a(#726, truth 연결)는 머지됐다. A2b 는 상위 계획이 이미 수렴시킨 설계(3.3 의 받침 증거·근접 승계, 7 절의 조합 거부)를 **지금 코드에 어떻게 넣는지**와 시험·PR 순서를 정한다. 설계를 새로 바꾸지 않는다. 코드에서 새로 드러난 것(1.3 의 `lift_alignment_needed`, 2.4 의 받침 사각형과 입구면)과 상위가 "합성 시험으로 먼저 본다"고 남긴 것(8 절 카메라 높이)은 따로 적는다.
 
 지시: 총괄(2026-12-04) — A2b 를 계획 → Codex → 구현 순서로, 러너를 건드리면 재생 게이트.
 
-판 이력: 1 판(21529892) → 2 판(15851e52) = Codex 1 차(P1 3·P2 7) 반영 → 3 판(366fd244) = Codex 2 차(P1 2·P2 4) 반영 → 4 판 = Codex 3 차(P1 1·P2 4) 반영, 6 절.
+판 이력: 1 판(21529892) → 2 판(15851e52) = Codex 1 차(P1 3·P2 7) 반영 → 3 판(366fd244) = Codex 2 차(P1 2·P2 4) 반영 → 4 판(00208b8b) = Codex 3 차(P1 1·P2 4) 반영 → 5 판 = Codex 4 차(P2 2) 반영, 6 절.
 
 ## 0. 목표와 끝
 
@@ -53,7 +53,7 @@
 - 원거리 판정은 정지 프레임에서 하므로(1.6), **배치 훅**(`far_recognition_hook`)이 **높은 작업일 때만** 그 자리의 `robot.get_world_pose()` 쿼터니언에서 롤·피치(오른손 `R_z R_y R_x`, Isaac 참값 = 모의 IMU 입력, 상위 3.3)를 읽어 `FarRuntime.stop(..., raised_capture=...)` 로 넘긴다. 정지의 근거는 훅 시점 선속도가 아니라 **캡처의 자세 검사**다: 배치의 `SensorCapture`(`perception_adapter.py` 432)는 시작 자세 대비 매 렌더 스텝의 이동·회전을 검사해 넘은 캡처를 버리고, 받아들인 캡처의 끝 자세가 `accepted_pose` 다(Codex 2 차 P2). 그래서 롤·피치는 그 검사를 통과한 캡처 직후의 한 표본이고, 선속도는 보조 기록으로만 둔다. 라이브 경로(`far_recognition_submit_hook`)는 수락 프레임을 다음 틱에 넘겨 훅 자세가 프레임과 같은 표본이라는 보장이 없지만, 높은 라이브 작업은 이미 `surface_unsupported:live` 로 사전 거부되므로(`raised_job.py` 130) 연결하지 않는다.
 - 원점 높이 기준 `{"base_z_m": 0.0, "source": "chassis_model:<모델 디렉터리> base_link on the floor plane"}`. 차체 모델 디렉터리가 `dls08_measured` 가 아니거나 `base_link` 원점이 바퀴 축 반지름만큼 아래가 아니면(URDF 앞바퀴 관절 z = 바퀴 반지름) 기준 없음 → `support_unverified`. 평탄 장면의 정지 모델 기준임을 기록에 남긴다.
 - 저장 위치(Codex 1 차 P2-2): `FarRuntime.stop_apply` 가 원거리 응답에 `raised_capture = {stamp_ns, roll_rad, pitch_rad, speed_mps, base_z_m, source, control_base, odom_base}` 를 붙이고(`control_base` = 그 정지의 제어 자세 x·y·yaw, 지도 xy 변환용; `odom_base` = 같은 정지 요청의 odom 자세, 2.5 의 원거리 기준 고정용), 코어 `_far_adopt` 는 **키가 있을 때만** `attempt["recognition"]["raised_capture"]` 로 옮긴다(키 목록 튜플에 넣지 않음 — 바닥 기록에 `None` 키가 생기지 않게).
-- 진단(Codex 1 차 P2-6): 높은 작업에서만 `truth_face(..., support_z_m=받침 상면)` 을 넘겨 `used_error.height_m` 의 가짜 오차를 없앤다.
+- 진단(Codex 1 차 P2-6, 4 차 P2): 높은 작업에서만 `truth_face(..., support_z_m=)` 에 **캡처 당시 Isaac 팔레트의 `base_link` 기준 바닥 높이**(참값)를 넘겨 `used_error.height_m`·`detector_error.height_m` 의 가짜 오차를 없앤다. 공칭 받침 상면(0.13)을 넘기면 팔레트가 10 mm 높아 포켓 z 가 0.201 인 경우에도 오차 0 으로 기록되므로 쓰지 않는다. 기존 오차 키는 실제 참값 기준 그대로다.
 
 ### 2.4 받침 증거 (순수 함수 + 코어 호출 자리 그대로)
 
@@ -102,7 +102,7 @@
 ③ `support_frame.lowered` + 검출기: 0.13 받침 위 EPAL 6·T11 합성 깊이(카메라 0.27, 근접 거리)에서 검출되는지, 띠·광선 판정·`_column_grid`·`lower_band_is_clipped` 가 받침 기준인지, 원거리 기준 검출부터 `waive_far_confirmed` 재호출이 열리는 데까지가 같은 받침 좌표로 이어지는지. `s=0` 은 결과가 바이트 그대로. `diagnose_detection` 이 높은 기록을 같은 관측으로 재현하고 참값 라벨도 같은 좌표에서 맞으며 바닥 기록은 지금과 같음, `recompute_far_recognition` 이 높은 기록의 `used` 를 재현.
 ④ 추적: 융합 결과가 바뀌어도(다른 관측의 z 이동 −2 mm) 원시점과 그 캡처 자세가 그대로 복사되어 잔차가 유지된다.
 ⑤ 증거 함수: 명목 장면(몸체 중심이 받침 위, 입구면은 받침 밖)에서 두 조건 통과, 사각형 밖, `TOL + 1 mm`, `uncertain`, 원시점 없음, 원점 기준 없음, 비유한, 롤·피치 회전의 부호(오른손 `R_z R_y R_x` 의 손 계산 값과 대조), **피치 ±0.5° 에서 문턱 양쪽**(입구면 잔차 `TOL ± 1 mm` 가 몸체 중심으로 계산했다면 뒤집히는 사례 — 입구면 점을 쓰는지 고정).
-⑥ 코어 승계(상위 3.3 목록): 같은 팔레트 자세 보정(유지), 같은 앞면 중복 패턴(한 성분), 사슬 0.11·0.15·0.19(한 성분), 폭 0.10 초과 성분(불확인), 0.15 m 안 하나·0.20 m 안 둘(거부 — **새 `planning_pickup`·접근 경로가 설치되지 않음**까지 확인), 행 0.18·0.22·0.26 의 성분이 안에 듦, 채택 행 식별 실패(불확인), 하단 면제 재호출 채택 때 그 호출의 행으로 판정, 두 번째 재캡처의 **미검출·기하 거부**(같은 세대면 첫 판정 유지, 세대가 바뀌었으면 폐기)와 **다중 + 기하 통과 → 멈춤**, **다중 + 기하 거부 → 첫 경로 재개**, 멈춤의 최종 사유 `surface:support_unverified`·마지막 출력(바퀴 0·승강 유지)·종료 기록·재생 비교, 두 번째가 원거리 기준에 대조, 원거리–근접 사이 SLAM 보정만 0.16 m 바꾼 회귀(세대 유지, `waive` 0.15 의 첫 필터와 0.20 승계 양쪽이 통과 — 기준이 odom 이라), odom 연속성 토큰을 바꿔 주입한 세대 변경(폐기).
+⑥ 코어 승계(상위 3.3 목록): 같은 팔레트 자세 보정(유지), 같은 앞면 중복 패턴(한 성분), 사슬 0.11·0.15·0.19(한 성분), 폭 0.10 초과 성분(불확인), 0.15 m 안 하나·0.20 m 안 둘(거부 — **새 `planning_pickup`·접근 경로가 설치되지 않음**까지 확인), 행 0.18·0.22·0.26 의 성분이 안에 듦, 채택 행 식별 실패(불확인), 하단 면제 재호출 채택 때 그 호출의 행으로 판정, 두 번째 재캡처의 **미검출·기하 거부**(같은 세대면 첫 판정 유지, 세대가 바뀌었으면 폐기)와 **다중 + 기하 통과 → 멈춤**, **다중 + 기하 거부 → 첫 경로 재개**, 멈춤의 최종 사유 `surface:support_unverified`·마지막 출력(바퀴 0·승강 유지)·종료 기록·재생 비교(받침 접촉 판독 실패를 주입한 **형식 2** 경계 기록 포함 — 아래 감시 키), 두 번째가 원거리 기준에 대조, 원거리–근접 사이 SLAM 보정만 0.16 m 바꾼 회귀(세대 유지, `waive` 0.15 의 첫 필터와 0.20 승계 양쪽이 통과 — 기준이 odom 이라), odom 연속성 토큰을 바꿔 주입한 세대 변경(폐기).
 ⑦ 조합 거부: slam 높은 작업 통과, `near_capture_expected off`·`recognition off`·slam 없는 인식·`--repeat-captures` 거부.
 ⑧ 바닥 불변: 바닥 slam 실행의 원거리 생성 인자, `FarRecognition.stop` 의 해시 요청·응답·감시 목록, `detect_pockets_expected` 의 후보 응답, 실제 기록 객체(`_candidate_record()` 의 dict, 코어가 `asdict()` 하는 `ExpectedCandidate`·`PocketObservation`)와 최종 기록이 그대로(4 절).
 
@@ -111,9 +111,10 @@
 | PR | 내용 | 검증 |
 |---|---|---|
 | A2b-1 인식 | 2.1·2.2(맞춤·첫 패스 표·추적 복사·기록 플래그)·2.6 의 `support_frame`, 시험 ①–④ | 단위, ws1 해당 파일, 바닥 far/near 기록 재생(아래), Codex 리뷰 |
-| A2b-2 연결 | 2.3·2.4·2.5·2.6 의 코어 사용·2.7, 시험 ⑤–⑧, (필요하면 근접 생략 분기) | 재생 게이트 runs29, 바닥 far/near 기록 재생, ws1 전체 pytest, Isaac(5 절), Codex 리뷰 |
+| A2b-2 연결 | 2.3·2.4·2.5·2.6 의 코어 사용·2.7, 높은 작업의 `step_watch` 에 `support_contacts`, 시험 ⑤–⑧, (필요하면 근접 생략 분기) | 재생 게이트 runs29, 바닥 far/near 기록 재생, ws1 전체 pytest, Isaac(5 절), Codex 리뷰 |
 
-- **재생 경계**(Codex 1 차 P2-7, 2 차 P2): `PocketCandidate` 를 직접 `asdict()` 하면 새 필드가 `None` 으로 들어가지만(`record_omit_default` 는 경계 codec 에만 적용, `replay_codec.py` 57), 지금 원거리 기록은 `_candidate_record()` 가 키를 고르고(`recognition_bridge.py` 102) 코어의 직접 `asdict()` 대상은 `ExpectedCandidate`·`PocketObservation` 이다(`core.py` 5321). 시험은 이 실제 기록 객체와 최종 기록을 비교한다. runs29 에는 far 인식 기록이 없으므로(`docs/validation/2026-10-29-replay-riib-scene.md` 32), A2b-1 부터 **기존 바닥 far/near 기록 하나의 재생과 새 코드의 바닥 응답 비교**를 따로 돌린다(대상 기록은 구현 때 ws1 에서 고르고 결과 문서에 적는다).
+- **재생 경계**(Codex 1 차 P2-7, 2 차 P2): `PocketCandidate` 를 직접 `asdict()` 하면 새 필드가 `None` 으로 들어가지만(`record_omit_default` 는 경계 codec 에만 적용, `replay_codec.py` 57), 지금 원거리 기록은 `_candidate_record()` 가 키를 고르고(`recognition_bridge.py` 102) 코어의 직접 `asdict()` 대상은 `ExpectedCandidate`·`PocketObservation` 이다(`core.py` 5321). 시험은 이 실제 기록 객체와 최종 기록을 비교한다.
+- **물리 스텝 감시 키**(Codex 4 차 P2): 물리 스텝은 `state["support_contacts"]` 에 받침 접촉과 판독 실패를 누적하지만(`run_transport.py` 8522), `Vehicle.step`·`Capture.capture` 가 공유하는 `step_watch`(9433·9470)에는 이 키가 없다. 그래서 캡처 중 접촉이나 판독 실패가 한 건이라도 기록되면 높은 작업 종료 재생의 최종 상태가 달라진다(A2a truth 에도 있던 빈틈). 높은 작업에서만 이 키를 `step_watch` 에 넣고(바닥은 그대로), `--record-boundary` 형식 2(기본은 1, 1659)로 판독 실패를 주입한 기록의 재생을 시험한다. runs29 에는 far 인식 기록이 없으므로(`docs/validation/2026-10-29-replay-riib-scene.md` 32), A2b-1 부터 **기존 바닥 far/near 기록 하나의 재생과 새 코드의 바닥 응답 비교**를 따로 돌린다(대상 기록은 구현 때 ws1 에서 고르고 결과 문서에 적는다).
 
 ## 5. Isaac
 
@@ -166,6 +167,17 @@ Codex 2 차가 확인한 것: 1 차 P1-2 의 원시점 복사는 fused stop 의 
 | P2 | 인식 허용 재조정이 A2a truth 문턱을 같이 움직임 | 2.4 `PERCEPTION_SUPPORT_TOL_M` 분리 |
 
 Codex 3 차가 확인한 것: 입구면/몸체 중심 분리, 첫 근접의 표적 갱신 전 검사, 구성 행 기준 유일성, 하단 면제 재호출의 행 사용.
+
+### ② Codex 재검토 4 차 (계획 4 판)
+
+새 P1 없음, P2 2.
+
+| 지적 | 내용 | 처리 |
+|---|---|---|
+| P2 | `step_watch` 에 `support_contacts` 가 없어 높은 작업 종료 재생의 최종 상태가 달라질 수 있음 | 4 절 감시 키(높은 작업만), ⑥ 형식 2 판독 실패 주입 |
+| P2 | `truth_face` 에 공칭 0.13 을 넘기면 10 mm 높은 팔레트도 오차 0 | 2.3 캡처 당시 팔레트 참값 높이 |
+
+Codex 4 차가 확인한 것: 원거리 기준 검출의 전달 순서(높인 관측 → `detector_reference`·`FarRecognition.stop`, 학습 적합은 원본), `far_link` 는 xy·yaw 라 z 복원과 무관, 재생에서 `detect_pockets` 응답 → 코어 z 복원 → 해시 요청 일치, 첫 근접 정지의 `hooks.require` 경로, 두 번째 근접 검사 위치, 진단 참값 z 이동, 허용값 분리.
 
 ### ③ 독립 검토 ("적히지 않은 전제")
 
