@@ -1090,6 +1090,9 @@ RUN_SPECIFIC_ARGUMENTS = (
     "adoption_zone_margin_m",
     # B-P2b: the start relocalization's epoch folder (the supervisor's); the condition is start_pose/start_relocalize
     "reloc_dir",
+    # A2b-2 (lead approval 2026-12-04): the test-only raised-job injection, checked on its own as near_inject is;
+    # recorded only when given, and its result names it (raised_inject)
+    "raised_inject",
 )
 # Arguments added after the measurement runs, each at the value that reproduces them: a run
 # holding that value matches measurement records that predate the argument, any other value

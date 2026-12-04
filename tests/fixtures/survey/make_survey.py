@@ -82,6 +82,7 @@ def _state(host_ns: int, k: int, counts: int, *, boot: int = 7, faults=0):
 
 # TEST ONLY: a room for scans that a scan matcher can follow -- walls (x from -2 to 9 m, y from -3 to 3 m) and three
 # pillars (x, y, radius) off the drive's line
+# the pillars are synth_room_layout.yaml's fixed objects P1-P3 (size_m = 2 r): keep the two in step
 ROOM = {"x": (-2.0, 9.0), "y": (-3.0, 3.0), "pillars": ((2.5, 1.6, 0.15), (5.0, -1.8, 0.2), (0.5, -2.2, 0.1))}
 # the room survey's range noise (Gaussian, m): slam_toolbox (Karto) puts a hit in the cell round((x - min) / res) of a
 # grid round((max - min) / res) cells wide, so the hits nearest the far extreme fall outside it; noise-free far walls
@@ -140,7 +141,8 @@ def _frames(firsts, *, span_s: float = 0.098, arrive_s: float = 0.010, ranges_of
 def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: bool = False, scan_hz: float = 10.0,
                  delay_bound_s: float = 0.004, after_end: bool = True, state_edit=None, header=None,
                  scan_lead_s: float = -0.02, room=None, beams: int = 16, mount=(0.1, 0.0, 0.0),
-                 footer=None, ok_marker: bool = False, mark_ids=("M1", "M2", "M3"), range_noise_m: float = 0.0) -> dict:
+                 footer=None, ok_marker: bool = False, mark_ids=("M1", "M2", "M3"), range_noise_m: float = 0.0,
+                 people=()) -> dict:
     """``buttons``: over ``BUTTONS`` (seconds from the first STATE; ``None`` removes one); a supplement has no marks.
     ``state_edit(k, t_s, row)``: TEST ONLY, change a STATE row (an encoder cut, another boot). ``after_end``: the
     STATEs after the end button run until one is measured after it (``host - delay > button``). ``scan_lead_s``: the
@@ -150,7 +152,9 @@ def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: 
     ``footer``: over the clean footer; ``ok_marker``: the record's ``.ok`` (its sha256), as a clean close writes it.
     ``mark_ids``: the site record's mark each press names, by press order (``None``: a press naming none).
     ``range_noise_m``: Gaussian noise on the room's ranges, seeded by each scan's first beam -- the same ranges each
-    run (the file still differs: the adapter's generation does)."""
+    run (the file still differs: the adapter's generation does). ``people``: ``(x, y, radius, from_s, to_s)``
+    cylinders in the room only while ``from_s <= t < to_s`` (seconds from the first STATE) -- a person who stood and
+    left, or stood throughout (C3c-2's erase runs)."""
     v = vehicle()
     b = {**BUTTONS, **(buttons or {})}
     if supplement:
@@ -195,8 +199,11 @@ def write_survey(path, *, legs=LEGS, buttons=None, t0_ns: int = T0, supplement: 
     ranges_of = None
     if room is not None:
         def ranges_of(first):
-            x = x_at(legs, (first - t0_ns) / 1e9)
-            r = room_ranges((x + mount[0], mount[1], mount[2]), beams, room)
+            t = (first - t0_ns) / 1e9
+            x = x_at(legs, t)
+            here = tuple((px, py, pr) for px, py, pr, a, b in people if a <= t < b)
+            scene = {**room, "pillars": tuple(room["pillars"]) + here} if here else room
+            r = room_ranges((x + mount[0], mount[1], mount[2]), beams, scene)
             if range_noise_m:
                 r = r + np.random.default_rng(first).normal(0.0, range_noise_m, len(r))
             return r
@@ -238,11 +245,16 @@ tape_tolerance_cm: 2.0
 """
 
 
-def write_room_survey(folder, *, beams: int = 400) -> Path:
+# the room widened to y in (-4, 4) (the zone unchanged): space outside the zone for a person apart from the walls
+ROOM_WIDE = {**ROOM, "y": (-4.0, 4.0)}
+
+
+def write_room_survey(folder, *, beams: int = 400, room=None, people=()) -> Path:
     """TEST ONLY: a survey folder for the real mapping stack (deploy/slurm/real_survey_build.sbatch): the straight
     survey in ``ROOM`` stopping on three marks, its header naming ``config/real/vehicle.yaml``'s settings,
     ``lidar_test.yaml`` (the build is run with ``LIDAR=tests/fixtures/replay/lidar_test.yaml``) and ``ROOM_SITE``,
-    copied beside it as the recorder does; the presses name M1-M3."""
+    copied beside it as the recorder does; the presses name M1-M3. ``room`` (``ROOM`` by default) and ``people``
+    (``write_survey``'s) for the erase runs."""
     sys.path.insert(0, str(REPO / "tools"))
     import real_survey_build as rsb
 
@@ -252,7 +264,8 @@ def write_room_survey(folder, *, beams: int = 400) -> Path:
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "site_record.yaml").write_text(ROOM_SITE)
     site_sha = hashlib.sha256(ROOM_SITE.encode()).hexdigest()
-    write_survey(folder / "survey.jsonl", legs=ROOM_LEGS, buttons=ROOM_BUTTONS, scan_lead_s=1.5, room=ROOM,
+    write_survey(folder / "survey.jsonl", legs=ROOM_LEGS, buttons=ROOM_BUTTONS, scan_lead_s=1.5,
+                 room=ROOM if room is None else room, people=tuple(people),
                  beams=beams, ok_marker=True, range_noise_m=ROOM_RANGE_NOISE_M, mount=(float(mount[0]), float(mount[1]), float(mount[-1])),
                  header={"lidar": {"sha256": s.lidar_sha256}, "chassis_urdf": {"sha256": s.chassis_sha256},
                          "config": {"vehicle": {"calibration_id": s.calibration_id}},
@@ -260,8 +273,19 @@ def write_room_survey(folder, *, beams: int = 400) -> Path:
     return folder
 
 
-__all__ = ["BUTTONS", "LEGS", "ROOM", "ROOM_BUTTONS", "ROOM_LEGS", "ROOM_SITE", "encoder_params", "room_ranges", "vehicle", "write_room_survey", "write_survey",
+__all__ = ["BUTTONS", "LEGS", "ROOM", "ROOM_BUTTONS", "ROOM_WIDE", "ROOM_LEGS", "ROOM_SITE", "encoder_params", "room_ranges", "vehicle", "write_room_survey", "write_survey",
            "x_at"]
 
 if __name__ == "__main__":
-    print(write_room_survey(sys.argv[1]))
+    import argparse
+
+    ap = argparse.ArgumentParser(description="TEST ONLY: the synthetic room survey folder")
+    ap.add_argument("folder")
+    ap.add_argument("--wide", action="store_true", help="the room widened to y in (-4, 4)")
+    ap.add_argument("--beams", type=int, default=400,
+                    help="beams per scan (1600: the A2M12 catalogue's 16 K sample/s at 10 Hz, not a measured value)")
+    ap.add_argument("--person", action="append", default=[], metavar="X,Y,R,FROM_S,TO_S",
+                    help="a cylinder in the room from FROM_S to TO_S (seconds from the first STATE)")
+    a = ap.parse_args()
+    print(write_room_survey(a.folder, room=ROOM_WIDE if a.wide else ROOM, beams=a.beams,
+                            people=[tuple(float(v) for v in p.split(",")) for p in a.person]))
