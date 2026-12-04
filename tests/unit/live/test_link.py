@@ -163,3 +163,33 @@ def test_a_targets_request_gets_the_current_list():
     cycle(m, link, 0.01)
     kinds = [r["t"] for c, r in ch.take_out() if c == "A"]
     assert kinds == ["ack", "targets"]
+
+
+def test_first_requests_are_handled_before_the_observe_and_the_feedback_is_read_after_them():
+    """Teleop degraded parts (Codex impl review round 2 P1-1): with ``first``, the picked requests go before the
+    arbiter observes, the feedback is read after them, and the rest keep their order after the observe."""
+    m, a, ch, link = rig()
+    order = []
+    observe, handle = a.observe, link._handle  # noqa: SLF001
+
+    def obs(now, fb):
+        order.append("observe")
+        return observe(now, fb)
+
+    def hdl(conn_id, client_id, msg, now, where):
+        order.append(msg["t"])
+        return handle(conn_id, client_id, msg, now, where)
+    a.observe, link._handle = obs, hdl  # noqa: SLF001
+    ch.connect("A", "op")
+    for k, t in enumerate(("lease_request", "parts_set", "mode_request")):
+        ch.message("A", "op", {"t": t, "request_id": f"r{k}", "session_epoch": EPOCH})
+
+    def feedback():
+        order.append("read")
+        return Feedback(0.01, 0.0)
+    link.begin(0.01, feedback, first=lambda msg: msg.get("t") == "parts_set")
+    assert order == ["parts_set", "read", "observe", "lease_request", "mode_request"]
+    order.clear()
+    ch.message("A", "op", {"t": "parts_set", "request_id": "r9", "session_epoch": EPOCH})
+    link.begin(0.02, Feedback(0.02, 0.0))  # without first: as before
+    assert order == ["observe", "parts_set"]

@@ -59,8 +59,8 @@ def parts(**cfg):
     return TeleopParts(PartsConfig(**cfg), (None, None), "0" * 64, "test")
 
 
-def drig(*, cfg=None, duty_cap=0.30, mcu=None, **kw):
-    return Rig(mcu=mcu or DegradeMcu(), arbiter_kw={"speed_unmeasured_ok": True},
+def drig(*, cfg=None, duty_cap=0.30, mcu=None, arbiter_kw_extra=None, **kw):
+    return Rig(mcu=mcu or DegradeMcu(), arbiter_kw={"speed_unmeasured_ok": True, **(arbiter_kw_extra or {})},
                bridge_kw={"parts": parts(**(cfg or {})), "kff": KFF, "duty_cap": duty_cap}, **kw)
 
 
@@ -410,23 +410,19 @@ def first_overspeed_cycle():
 
 
 def test_an_mt_switched_off_in_the_cycle_of_its_overspeed_is_no_stop():
-    """P1-2: a parts_set handled in the arbiter's begin of the very cycle whose reading shows an overspeed -- the speed
-    read before the request no longer has both MTs behind it, so no overspeed stop (the stop itself stays:
+    """P1-2: the console's parts_set arriving in the very cycle whose STATEs show an overspeed -- the request is
+    taken first and the speed it no longer stands behind is unmeasured, so no overspeed stop (the stop itself stays:
     first_overspeed_cycle finds it in the same run untouched)."""
     k = first_overspeed_cycle()
-    r = armed(drig())
+    r = drig(arbiter_kw_extra={"parts_requests": True})
+    tok = tokened(r)
+    armed(r)
     r.run(30, teleop=FWD)
     r.mcu.extra_rate = 6.0
     for _ in range(k):
         r.cycle(teleop=FWD)
-    begin = r.link.begin
-
-    def begin_with_request(now, feedback):  # the console's parts_set, as the arbiter's callback applies it
-        r.bridge.set_part_off("mt_left", True)
-        return begin(now, feedback)
-    r.link.begin = begin_with_request
-    r.cycle(teleop=FWD)
-    r.link.begin = begin
+    r.cycle(teleop=FWD, before=lambda rr: rr.say("parts_set", part="mt_left", off=True, request_token=tok,
+                                                 request_seq=1))
     r.run(5, teleop=FWD)
     assert "overspeed" not in stops(r) and r.bridge.phase == rt.READY
     assert r.recs[-1]["parts"]["mt"]["wheels"][0]["reason"] == "off"
@@ -544,3 +540,106 @@ def test_the_permit_view_names_the_duty_in_force_straight_ahead():
     floor.reason = "scan_stale"
     r.run(5, teleop=held(False))
     assert r.bridge.permit_view()["duty_now"] == pytest.approx(0.5 * eff)
+
+
+def tokened(r):
+    """The Rig's console with a request token (the parts requests go through the ledger, as in the CLI)."""
+    tok = r.channels.issue_token()
+    r.channels.connect("c1", "op", control=True, token=tok)
+
+    def hook(kind, msg, now_mono):  # the CLI's callback (tools/teleop_bridge.py Bridge._parts_request)
+        if kind == "parts_set":
+            r.bridge.set_part_off(msg["part"], msg["off"])
+        else:
+            r.bridge.set_duty_cap(msg["value"])
+        return None, {"parts": r.bridge.parts_view()}
+    r.arbiter.parts_request = hook
+    return tok
+
+
+def test_an_mt_off_and_a_rearm_in_one_cycle_take_the_off_first():
+    """Codex impl review round 2 P1-1: the parts requests of a cycle go before the arbiter reads the speed -- an MT
+    switched off in the same cycle as a rearm over an unconfirmed stand makes the speed unmeasured for that rearm."""
+    r = drig(arbiter_kw_extra={"parts_requests": True})
+    tok = tokened(r)
+    armed(r)
+    r.run(30, teleop=FWD)
+    r.say("stop")
+    r.run(2)
+    assert r.arbiter.mode == "STOPPED" and not r.arbiter.stop_confirmed
+    r._replies()
+
+    def both(rr):
+        rr.say("parts_set", part="mt_left", off=True, request_token=tok, request_seq=1)
+        rr.say("rearm")
+    r.cycle(before=both)
+    r.run(1)
+    got = {x.get("of"): (x["t"], x.get("reason")) for x in r._replies()}
+    assert got["parts_set"][0] == "ack" and got["rearm"] == ("ack", None), got
+
+
+def test_the_lowest_cap_halved_still_drives_over_the_measured_speeds_uncertainty():
+    """Codex impl review round 2 P1-2: duty cap 0.05, measured MTs at a stand, an obstacle zero ahead and W held,
+    then the scan goes stale -- the halved cap (below the stand's speed bound) still opens a slow drive: a permit
+    that cannot judge never cuts the measured motion's own check, the output is capped at the wheels."""
+    floor = Floor("ok", 1.0)
+    r = armed(drig(floor=floor, duty_cap=0.05))
+    r.run(30, teleop=FWD)  # the MTs turn: measured from here
+    r.run(120, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0})
+    floor.reason, floor.limit = "blocked", 0.0
+    r.run(20, teleop=held(False))
+    assert r.recs[-1]["speed_invalid"] is None
+    floor.reason = "scan_stale"
+    n = len(r.sent)
+    r.run(60, teleop=held(False))
+    assert 0.0 < top_wheel(r, n) <= 0.5 * r.bridge._duty_now() / 0.5 / KFF + 1e-6  # noqa: SLF001
+    assert not stops(r)
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_a_permit_that_cannot_judge_passes_a_motion_check_above_the_halved_cap(direction):
+    """P1-2's mechanism: the stand's speed bound (0.035 m/s on the real link) above the halved cap (0.031 m/s at duty
+    0.05) is asked of both directions by the direction rule; with no obstacle judgement it passes, the wheels' cap
+    bounds the output."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.05))
+    r.run(20, teleop=held(False))
+    floor.reason = "scan_stale"
+    r.run(2, teleop=held(False))
+    assert r.bridge.permit_view()["latched"]
+    cap = r.bridge._cap_axle_mps(direction)  # noqa: SLF001
+    lim, why = r.bridge._permit((0.0,), direction, cap + 0.01)  # noqa: SLF001
+    assert lim >= cap + 0.01 and why.startswith("unjudgeable:scan_stale")
+
+
+def test_an_obstacle_seen_with_the_keys_up_does_not_latch_a_new_press():
+    """Codex impl review round 2 P2-3: the obstacle zero held while the controls were let go belongs to no input; W
+    pressed anew in the cycle the scan goes stale drives at the operator's full cap."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    r.run(20, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0, "extra": {"drive_input_released": True}})
+    floor.reason = "scan_stale"
+    n = len(r.sent)
+    r.run(60, teleop=held(False))
+    assert r.bridge.permit_view()["latched"] == {}
+    assert top_wheel(r, n) > 0.5 * 0.10 / KFF + 1e-3
+
+
+def test_the_first_duty_is_not_tied_to_a_latch_that_ended():
+    """Codex impl review round 2 P2-4: a latch formed while disarmed and ended by the lidar's recovery leaves no
+    'first duty' for the drive that follows under a judged permit."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    r.run(20, teleop=held(False))
+    r.say("disarm")
+    r.run(10, teleop=held(False))
+    floor.reason = "scan_stale"
+    r.run(10, teleop=held(False))
+    floor.reason, floor.limit = "ok", 1.0
+    r.run(5, teleop=held(False))
+    r.say("arm")
+    r.run(15)
+    r.run(40, teleop=held(False))
+    assert r.nonzero_sent()
+    evs = [e for rec in r.recs for e in rec.get("permit_events", ())]
+    assert not [e for e in evs if e["kind"] == "lidar_unjudgeable_first_duty"], evs

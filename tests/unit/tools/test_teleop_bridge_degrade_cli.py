@@ -267,3 +267,31 @@ def test_the_parts_carry_the_applied_duty_the_board_identity_and_the_reverse_wai
     b.arbiter.drive.reverse_wait = True
     cycles(5)
     assert c.states[-1]["parts"]["reverse_wait"] is True
+
+
+class Revoking(NoDevice):
+    def __init__(self, details):
+        self.details = list(details)
+
+    def receive(self, host, now_ns):
+        from forklift_core.plant.mcu_host import HostEvent
+
+        return [HostEvent("authorization_revoked", self.details.pop(0))] if self.details else []
+
+
+def test_an_armed_board_that_never_confirms_the_zero_is_named_too():
+    """Codex impl review round 2 P2-5: the MCU answered ARMED but the first zero DRIVE was never seen -- the host
+    revokes with arm_timeout; the console and the record say so (other revokes stay as they were)."""
+    import io
+    import json
+
+    b = tb.Bridge(Revoking([{"reason": "arm_timeout"}, {"reason": "disarm"}]), confirmed=set(), safety_watch=False,
+                  degrade=True, record=io.StringIO())
+    c = EvConsole(b)
+    for k in range(3):
+        b.cycle(1_000_000_000 + k * 20_000_000)
+        c.pump()
+    texts = [e["reason"] for e in c.events if e.get("kind") == "arm_failed"]
+    assert len(texts) == 1 and "정지 명령 확인 없음" in texts[0]
+    rows = [json.loads(x) for x in b.record.sink.getvalue().splitlines()]
+    assert [(r["after"], r["reason"]) for r in rows if r.get("t") == "arm_failed"] == [("armed", "arm_timeout")]

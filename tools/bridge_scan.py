@@ -142,6 +142,7 @@ class ScanPermit:
         self.hold = False  # a driven wheel's counts stood: no scan goes into the layer (the session long)
         self.holds = 0
         self._hold_wheels: set[int] = set()  # the wheels whose counts stood under duty in this hold
+        self._hold_counted: set[int] = set()  # of those, the ones that counted again since they last stood
         self.last_used_s: float | None = None  # the newest scan taken into any layer (kept across layer restarts)
         self.odo_reason: str | None = None  # the odometry's last invalid step (DEGRADE: the unjudgeable reason)
         self.scans_seen = 0  # every scan polled, used or not
@@ -237,14 +238,18 @@ class ScanPermit:
         if not self.hold:
             if stood:
                 self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
+                self._hold_counted = set()
             return None
         self._hold_wheels |= standing
-        if not stood and all(dc[w] != 0 for w in self._hold_wheels):
+        # a wheel that stood is back once it counts again, in any interval since (L and R may come back in turn,
+        # Codex impl review round 2 P2-2); standing under duty again takes it back out
+        self._hold_counted = (self._hold_counted | {w for w in (0, 1) if dc[w] != 0}) - standing
+        if not stood and self._hold_wheels <= self._hold_counted:
             # every wheel that stood counts again -- not the other wheel's coasting alone (Codex impl review P2-1)
-            self.hold, self._hold_wheels = False, set()
+            self.hold, self._hold_wheels, self._hold_counted = False, set(), set()
             return "moved"
         if self._zero_since_us is not None and int(s.mcu_time_us) - self._zero_since_us >= self.t_coast_s * 1e6 - 1:
-            self.hold, self._hold_wheels = False, set()
+            self.hold, self._hold_wheels, self._hold_counted = False, set(), set()
             return "coast"
         return None
 

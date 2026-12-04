@@ -215,6 +215,21 @@ class McuLinkHost:
         """A DEGRADE arming whose steering is cut, off or NaN: its DRIVEs carry steering 0 (plan 2.1)."""
         return self._steer_zero
 
+    def steering_unknown(self, s: McuState) -> bool:
+        """For the parts reading of ``s`` -- asked from the on_state callback, before this STATE advances the arming
+        (Codex impl review round 2 P2-1): the DEGRADE arming ``s`` belongs to has an unknown steering -- the arming in
+        force with its steering cut, or the first ARMED STATE answering a DEGRADE ARM whose steering will be zeroed.
+        False outside a DEGRADE arming of this boot (the STATE's own bits are the caller's)."""
+        a = self._arm
+        if a is None or not (a.get("flags") or 0) & ARM_DEGRADE or s.boot_id != a["boot"]:
+            return False
+        if self._auth in (_ZERO_PENDING, _READY) and s.arm_gen == a.get("gen") \
+                and s.mode in (Mode.ARMED, Mode.STOPPING):
+            return self._steer_zero or _steer_unknown(s, a["flags"])
+        if self._auth == _ARM_PENDING and s.mode == Mode.ARMED and s.arm_gen not in (0, a["prev_gen"]):
+            return _steer_unknown(s, a["flags"])
+        return False
+
     @property
     def arm_flags(self) -> int | None:
         """The teleop flags of the ARM in force (authorized), None outside one."""

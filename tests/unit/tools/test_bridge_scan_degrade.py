@@ -219,3 +219,21 @@ def test_a_stale_lidar_stays_stale_across_a_layer_restart():
     while w.host / 1e9 <= w.permit.last_used_s + timeout + 0.02:
         w.dstep(1, scans=False)
     assert w.ask() == (0.0, "scan_stale")
+
+
+def test_wheels_that_count_again_in_turn_release_the_hold():
+    """Codex impl review round 2 P2-2: both wheels stood; L counts in one interval and R in the next -- both came
+    back, the hold is released ('moved') and the layer kept."""
+    w = DWorld()
+    w.dstep(25)
+    gen = w.permit.status()["generation"]
+    w.frozen = {0, 1}
+    w.dstep(5, speed=0.1, duty=(400, 400))
+    assert w.permit.status()["hold"] is True
+    w.frozen = {1}
+    w.dstep(1, speed=0.05, duty=(0, 0))  # L counts, R still
+    assert w.permit.status()["hold"] is True
+    w.frozen = {0}
+    w.dstep(1, speed=0.05, duty=(0, 0))  # R counts, L still (coasting out)
+    s = w.permit.status()
+    assert s["hold"] is False and s["generation"] == gen

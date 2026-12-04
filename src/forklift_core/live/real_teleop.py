@@ -23,7 +23,7 @@ from forklift_core.mcu_link.messages import (
 )
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.real_vehicle import DriveRefusal
-from forklift_core.safety.arbiter import Feedback
+from forklift_core.safety.arbiter import PARTS_LEASED, Feedback
 from forklift_core.safety.teleop_drive import TeleopLimits, bundle
 from forklift_core.safety.truth_access import SafetySpeed
 
@@ -810,7 +810,8 @@ class TeleopBridge:
         lim, why = self.floor_permit(curvatures, direction, check_speed)
         if not self.degrade:
             return lim, why
-        if self._input_released():
+        released = self._input_released()
+        if released:
             self._latch.clear()
             self._obstacle_zero.clear()
         if why in ("synthetic_scan", "state_delay_over_budget"):
@@ -818,7 +819,7 @@ class TeleopBridge:
             return lim, why  # above the cap in priority; an obstacle remembered stays remembered
         if unjudgeable(why):
             ob = self._obstacle_zero.get(direction)
-            if ob is not None and direction not in self._latch and not self._input_released():
+            if ob is not None and direction not in self._latch and not released:
                 self._latch[direction] = ob
                 event = {"kind": "lidar_unjudgeable", "direction": direction, "from": ob, "to": why,
                          "cap_factor": LATCH_CAP_FACTOR}
@@ -826,9 +827,14 @@ class TeleopBridge:
                 self._first_duty_after = event  # its record is followed by the duty actually applied (P2-4)
             self._permit_last = f"unjudgeable:{why}" + (f":after:{self._latch[direction]}"
                                                          if direction in self._latch else "")
-            return self._cap_axle_mps(direction), self._permit_last
+            # the cap bounds the output at the wheels (_submit); a permit that cannot judge never cuts a motion check
+            # below its own speed -- a stand's speed bound above the halved cap would hold the truck at 0 for good
+            # (Codex impl review round 2 P1-2)
+            return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
         self._latch.pop(direction, None)
-        if lim <= 0.0:
+        if lim <= 0.0 and not released:
+            # an obstacle zero belongs to the input held while it is seen: with the controls let go there is none
+            # (Codex impl review round 2 P2-3)
             self._obstacle_zero[direction] = why
         else:
             self._obstacle_zero.pop(direction, None)
@@ -853,10 +859,9 @@ class TeleopBridge:
         may rest on -- the steering (cut, off, flagged invalid or unreadable) and each MT (missing)."""
         self.mt.on_state(state)
         q = float(state.steering_rad)
-        # the host's cut belongs to the arming it was taken in (Codex impl review P1-3); the operator's off to the
-        # next ARM (P1-4)
-        in_arming = state.mode in (Mode.ARMED, Mode.STOPPING)
-        unknown = ((self.host.steering_zeroed and in_arming)
+        # the host's cut belongs to the DEGRADE arming this STATE is in, its first ARMED STATE included (Codex impl
+        # review P1-3, round 2 P2-1); the operator's off goes with the next ARM (P1-4)
+        unknown = (self.host.steering_unknown(state)
                    or bool(state.fault_flags & FaultFlag.STEER_SENSOR_INVALID)
                    or not (math.isfinite(q) and self._steering_ok(q)))
         return {"steering_unknown": unknown,
@@ -902,6 +907,24 @@ class TeleopBridge:
         return speed if now_ns < expires else 0.0
 
     # ------------------------------------------------------------------ the cycle
+    def _read(self, now_ns: int, delay, lift):
+        """The cycle's speed reading (kept as ``self.reading``) and the arbiter's feedback from it."""
+        if self.degrade:
+            unknown = self._steering_unknown()
+            ok = (lambda q: False) if unknown else self._steering_ok
+            reading = self._degrade_reading(encoder_speed(self.samples, now_ns, self.params, ok, delay,
+                                                          steering_unknown_zero=True))
+        else:
+            reading = encoder_speed(self.samples, now_ns, self.params, self._steering_ok, delay)
+        self.reading = reading
+        if reading.speed.valid:
+            return Feedback(self.samples[-1].host_ns / 1e9, reading.speed.signed_mps, reading.yaw_rate or 0.0,
+                            lift_m=lift, steering_rad=abs(reading.steering_rad))
+        if self._unmeasured(reading):
+            return Feedback(self.samples[-1].host_ns / 1e9, None, 0.0, lift_m=lift,
+                            steering_rad=abs(reading.steering_rad), speed_measured=False)
+        return None
+
     def cycle(self, now_ns: int) -> dict:
         a, now = self.arbiter, now_ns / 1e9
         rec: dict = {"now_ns": now_ns}
@@ -919,30 +942,25 @@ class TeleopBridge:
             self.delays.restart_check()  # a lost link: check the session again before any anchor
             self._step_b = None
         delay = self.delays.delay_s(self.samples[-1]) if self.samples else None
-        if self.degrade:
-            unknown = self._steering_unknown()
-            ok = (lambda q: False) if unknown else self._steering_ok
-            reading = self._degrade_reading(encoder_speed(self.samples, now_ns, self.params, ok, delay,
-                                                          steering_unknown_zero=True))
-        else:
-            reading = encoder_speed(self.samples, now_ns, self.params, self._steering_ok, delay)
         rec["delay_s"] = delay
         if delay is not None:
             rec["delay_terms"] = self.delays.terms(self.samples[-1])
-        self.reading = reading
         st = self.host.state
         was_driving = a.mode == "TELEOP" and a.armed  # before observe can disarm it (design 4)
         lift = st.lift_m if st is not None and math.isfinite(st.lift_m) else None
-        feedback = None
-        if reading.speed.valid:
-            feedback = Feedback(self.samples[-1].host_ns / 1e9, reading.speed.signed_mps, reading.yaw_rate or 0.0,
-                                lift_m=lift, steering_rad=abs(reading.steering_rad))
-        elif self._unmeasured(reading):
-            feedback = Feedback(self.samples[-1].host_ns / 1e9, None, 0.0, lift_m=lift,
-                                steering_rad=abs(reading.steering_rad), speed_measured=False)
         gen_before = a.control_gen
-        self.link.gate(now)
-        self.link.begin(now, feedback)
+        if self.degrade:
+            # the cycle's parts requests first, then the reading they change, then the arbiter's observe and the
+            # other requests on it (Codex impl review round 2 P1-1)
+            self.link.gate(now)
+            self.link.begin(now, lambda: self._read(now_ns, delay, lift),
+                            first=lambda msg: msg.get("t") in PARTS_LEASED)
+            reading = self.reading
+        else:
+            feedback = self._read(now_ns, delay, lift)
+            reading = self.reading
+            self.link.gate(now)
+            self.link.begin(now, feedback)
         safety = enforce_real(self.safety_provider(now))
         drive = None
         if reading.speed.valid or self._unmeasured(reading):
@@ -1011,6 +1029,8 @@ class TeleopBridge:
             self._tail_step(now_ns, applied, rec)
         if self._events_out:
             rec["escape_events"], self._events_out = self._events_out, []
+        if self._first_duty_after is not None and self._latch.get(self._first_duty_after["direction"]) is None:
+            self._first_duty_after = None  # its latch ended (released, the lidar judged again): nothing to tie
         if self._first_duty_after is not None and st is not None and st.mode == Mode.ARMED \
                 and (st.duty_e4[0] or st.duty_e4[1]):
             ev = self._first_duty_after

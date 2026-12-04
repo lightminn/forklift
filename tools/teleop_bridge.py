@@ -456,14 +456,17 @@ class Bridge:
                 self.usb_product = e.detail.get("product")
                 if self.record is not None:
                     self.record.put_row({"t": "usb_product", "host_ns": now_ns, "product": self.usb_product})
-            if e.kind == "arm_failed" and self.degrade:
+            armed_timeout = e.kind == "authorization_revoked" and e.detail.get("reason") == "arm_timeout"
+            if self.degrade and (e.kind == "arm_failed" or armed_timeout):
                 # plan 1.1-1.2 (Codex impl review P2-3): the ARM's outcome as the host saw it -- a timeout names the
-                # board's last refusal, or says the cause is unknown (an old board drops the 13-byte ARM silently)
+                # board's last refusal, or says the cause is unknown (an old board drops the 13-byte ARM silently);
+                # an ARMED board whose first zero DRIVE was never confirmed too (round 2 P2-5)
                 d = e.detail
-                self.channels.put(None, {"t": "event", "kind": "arm_failed", "reason": arm_failed_text(d)})
+                after = "armed" if armed_timeout else "request"
+                self.channels.put(None, {"t": "event", "kind": "arm_failed", "reason": arm_failed_text(d, after)})
                 if self.record is not None:
-                    self.record.put_row({"t": "arm_failed", "host_ns": now_ns, "reason": d.get("reason"),
-                                         "last_reject": d.get("last_reject")})
+                    self.record.put_row({"t": "arm_failed", "host_ns": now_ns, "after": after,
+                                         "reason": d.get("reason"), "last_reject": d.get("last_reject")})
             if e.kind == "device_busy":
                 # one executor per device (real safety wiring design 8): shown with its holder, the opening retried
                 h = e.detail.get("holder") or {}
@@ -629,9 +632,12 @@ def host_commit() -> str | None:
     return out.stdout.strip() or None
 
 
-def arm_failed_text(detail: dict) -> str:
-    """The console's line for an ARM that failed in a DEGRADE session (plan 1.1-1.2)."""
+def arm_failed_text(detail: dict, after: str = "request") -> str:
+    """The console's line for an ARM that failed in a DEGRADE session (plan 1.1-1.2); ``after`` "armed": the MCU
+    answered ARMED and the first zero DRIVE was never confirmed."""
     why = str(detail.get("reason") or "")
+    if after == "armed":
+        return "무장 뒤 첫 정지 명령 확인 없음(시간 초과) · 다시 무장하세요"
     if why == "arm_timeout":
         last = detail.get("last_reject")
         if last in (None, "none"):

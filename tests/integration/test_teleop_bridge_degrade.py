@@ -62,7 +62,10 @@ def test_no_kth_and_frozen_encoders_arm_drive_both_ways_and_stop(run, tmp_path):
     n2 = len(r.dev.sent)
     r.cycles(100, teleop={"speed_ratio": -1.0})  # the open-loop direction change waits REVERSE_HOLD_S first
     back = r.nonzero(n2)
-    assert back and all(m.left_wheel_rad_s < 0 for m in back)
+    # the forward output brakes on the slew (never rising), then the reverse after the wait
+    fwd_tail = [m.left_wheel_rad_s for m in back if m.left_wheel_rad_s > 0]
+    assert all(b <= a + 1e-9 for a, b in zip(fwd_tail, fwd_tail[1:]))
+    assert back[-1].left_wheel_rad_s < 0 and any(m.left_wheel_rad_s < 0 for m in back)
     assert wheel_peak(r, n) * KFF <= r.b.core.duty_cap + 1e-9
     assert not stops(r), stops(r)
     r.c.stop()
@@ -97,14 +100,24 @@ def test_a_wall_behind_offers_no_escape_and_the_forward_request_drives(run):
 
 
 def test_an_obstacle_ahead_right_after_the_degrade_arm_gives_no_forward_duty(run):
-    """P2-6 (plan 3.3 (a)): sound parts, the floor permit's obstacle zero ahead from the start -- the first forward
-    requests after the DEGRADE ARM move nothing; the arming stays."""
-    r = run(floor=lambda c, d, v: (0.0, "blocked") if d > 0 else (1.0, "ok"), degrade=True)
+    """P2-6 (plan 3.3 (a)), through the real scan permit (scans cast from its own odometry, the layer built across
+    the ARM): the wheels never turned since the boot (both MTs unobserved), a box ahead -- the first forward requests
+    after the DEGRADE ARM move nothing, on the layer's judgement (not an unjudgeable reason); the arming stays."""
+    from test_teleop_bridge import CastFeed, bscan_t
+
+    feed = CastFeed([bscan_t.BOX_AHEAD])
+    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+                                   v_max_mps=bscan_t.VEH.teleop_speed_limit_mps, degrade=True)
+    feed.permit = permit
+    r = run(scan_permit=permit, degrade=True)
     r.to_ready()
     n = len(r.dev.sent)
     r.cycles(40, teleop={"speed_ratio": 1.0})
     assert r.nonzero(n) == [] and r.b.host.state.mode == Mode.ARMED
-    assert r.b.core.permit_view()["reason"] == "blocked"
+    assert [w["state"] for w in r.recs[-1]["parts"]["mt"]["wheels"]] == ["unobserved", "unobserved"]
+    why = r.b.core.permit_view()["reason"]
+    assert not why.startswith("unjudgeable"), (why, permit.status())
+    assert permit.status()["scans_used"] > 10
 
 
 FREEZE_MS = 60_000  # the model's time the MT counts stop at, past any to_ready seen (ws1 under load: ~50 s)

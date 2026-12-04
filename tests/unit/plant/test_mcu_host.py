@@ -590,3 +590,37 @@ def test_the_part_and_stop_fault_sets():
     for f in STOP_BITS:
         expect |= f
     assert STOP_FAULTS == expect  # exactly the plan's list: no bit added or dropped
+
+
+def test_the_parts_reading_of_the_first_armed_state_sees_the_arm_it_answers():
+    """Codex impl review round 2 P2-1: the on_state callback runs before the host takes the STATE's arming; asked of
+    that first ARMED STATE, the host names the DEGRADE ARM it answers (an operator off is unknown steering already),
+    and nothing outside a DEGRADE arming of this boot."""
+    seen = []
+    host = None
+
+    def cb(s, ns):
+        seen.append((s.mode, host.steering_unknown(s)))
+    r = Rig()
+    host = r.host = McuLinkHost(CFG, log=lambda *a: None, on_state=cb)
+    r.feed(steering=0.042)
+    assert r.host.request_arm(r.now, teleop_flags=ARM_DEGRADE | ARM_STEER_OFF) is None
+    r.sent()
+    r.feed(mode=Mode.ARMED, gen=1, steering=0.042)
+    assert seen[-1] == (Mode.ARMED, True)
+    r.sent()
+    r.feed(mode=Mode.ARMED, gen=1, flags=StateFlag.DRIVERS_READY | StateFlag.ZERO_SEEN, steering=0.042)
+    assert seen[-1] == (Mode.ARMED, True)
+    r.host.request_disarm(r.now)
+    r.feed(mode=Mode.DISARMED, gen=1, steering=0.042)
+    assert seen[-1] == (Mode.DISARMED, False)
+    # a DEGRADE arming with a working steering, and a plain one
+    for flags in (ARM_DEGRADE, None):
+        q = Rig()
+        seen.clear()
+        host = q.host = McuLinkHost(CFG, log=lambda *a: None, on_state=cb)
+        q.feed(steering=0.042)
+        assert q.host.request_arm(q.now, **({} if flags is None else {"teleop_flags": flags})) is None
+        q.sent()
+        q.feed(mode=Mode.ARMED, gen=1, steering=0.042)
+        assert seen[-1] == (Mode.ARMED, False)

@@ -166,10 +166,26 @@ class Link:
         self.stops(now, "gate")
         return self.a.gate(now)
 
-    def begin(self, now: float, feedback) -> str:
-        """The cycle's start; returns the stop kind to give the mission."""
-        self.a.observe(now, feedback)
-        conns, stops, ordered, latest = self.ch.take_cycle()
+    def begin(self, now: float, feedback, *, first=None) -> str:
+        """The cycle's start; returns the stop kind to give the mission.
+
+        ``first`` (the S6 bridge's DEGRADE session, teleop degraded parts plan 2.7; Codex impl review round 2 P1-1):
+        a predicate on a request -- the ordered requests it picks are handled before the arbiter observes, after the
+        connection events, and ``feedback`` is then a callable read after them (a part switched off changes what the
+        speed reading rests on, and the cycle's other requests are judged on the new reading). None: as before."""
+        if first is None:
+            self.a.observe(now, feedback)
+            conns, stops, ordered, latest = self.ch.take_cycle()
+        else:
+            conns, stops, ordered, latest = self.ch.take_cycle()
+            for kind, conn_id, client_id, extra in conns:
+                self._conn_event(kind, conn_id, client_id, extra, now, "cycle")
+            conns = []
+            early = [x for x in ordered if first(x[3])]
+            ordered = [x for x in ordered if not first(x[3])]
+            for _, conn_id, client_id, msg in early:
+                self._handle(conn_id, client_id, msg, now, "cycle")
+            self.a.observe(now, feedback())
         for kind, conn_id, client_id, extra in conns:
             self._conn_event(kind, conn_id, client_id, extra, now, "cycle")
         for conn_id, client_id, msg in stops:
