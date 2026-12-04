@@ -8,7 +8,8 @@ face_42:                          # the 42 cm face (default entry face)
   leg_width_bottom_cm: {value: 4.0, source: "measured 2026-10-16 tape"}
   leg_width_mid_cm: {value: null, source: null}     # item 6: once more at mid height (depth image reads ~6)
   leg_spacing_cm: {value: 19.0, source: "measured 2026-10-16 tape"}   # leg centre to leg centre
-  leg_setback_cm: {value: null, source: null}       # item 1: [centre, left end, right end] leg front behind deck edge
+  leg_setback_cm: {value: null, source: null}       # item 1: [A centre, left, right, B centre, left, right] leg front
+                                                    # behind deck edge, left/right facing that face (A alone: 3)
 face_30:
   leg_width_top_cm: {value: 3.5, source: "measured 2026-10-16 tape"}
   leg_width_bottom_cm: {value: 3.0, source: "measured 2026-10-16 tape"}
@@ -26,12 +27,16 @@ side_faces: {value: null, source: null}             # item 10 (lead, 2026-12-03)
                                                     # {face_42_a, face_42_b, face_30_a, face_30_b} (_a / _b the two of
                                                     # a size, opposite each other) -- closed = no gap between the legs
                                                     # along the face (a skirt or a continuous side); a photo of each
-pocket_sections: {value: null, source: null}        # item 11 (Codex plan round 11): caliper sections of the two pockets
-                                                    # of each entry face along the depth, {face_42: [...], face_30:
-                                                    # [...]} (a face null if not measured); a section is {depth_cm (from
-                                                    # the face), left_cm: [low, high], right_cm: [low, high] (lateral
-                                                    # bounds from the face's centre line, + left), ceiling_cm (optional:
-                                                    # deck underside or rib above the pocket there; needed on every
-                                                    # section past the face)}; from the face to the far end, at most
-                                                    # 10 cm apart and at each leg row, more where the pocket narrows
-                                                    # (straight lines are assumed between sections)
+front_row_walls_cm: {value: null, source: null}     # item 11 (a): the 42 face's four pocket walls at the face, from
+                                                    # the deck's left outer edge, increasing: [left pocket left, left
+                                                    # pocket right, right pocket left, right pocket right] (the middle
+                                                    # leg's width = the 3rd - the 2nd when not measured itself)
+pocket_ceiling_cm: {value: null, source: null}      # item 11 (b): [the lowest ceiling over the pockets anywhere along
+                                                    # the depth (deck underside or a rib), its depth from the face]
+fork_trial: {value: null, source: null}             # item 12, row 10b: the real forks pushed into both 42 faces to the
+                                                    # depth line, then sideways until they touch -- {pallet_id,
+                                                    # depth_line_mm, lift_height_m, fork: {y_m: [left, right], width_m:
+                                                    # [left, right], top_m}, faces: {A: {fit: in|stuck, moves_mm: [left
+                                                    # front, left back, right front, right back], retreat_mm: [left,
+                                                    # right]}, B: {...}}} (docs/design/2026-12-04-p8a2b-fork-trial-
+                                                    # input.md 3)

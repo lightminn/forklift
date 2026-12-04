@@ -93,6 +93,9 @@ KNOWN = {
         # the layer latency budget (plan 2026-11-11): setup checks before Isaac, and the watchdog's end each tick
         "--latency-layer declared is not combined with a layer latency budget (the budget declares)",
         "--layer-worker-k ", "sensor_timeout_s ", "layer_latency_exceeded",
+        # lift-height plan 4.1, 3.2: a raised job's body over a support; Isaac's read of the scene against the
+        # frozen one
+        "Truck body over support ", "surface:scene_changed", "surface:sag_calibration", "support_sweep_close",
         "",
     },
     "src/forklift_core/mission/core.py": {
@@ -108,6 +111,7 @@ KNOWN = {
         "obstacle_live_plan_failed in ", "planning_wait_moving", "async_plan_discarded:", "near_field_",
         "withdraw_not_certified:no_pallet_estimate", "withdraw_not_certified:", "pocket_stop in ",
         "pocket_stop in approach: pocket_first_frame", "pocket_check_missing_at_insert",
+        "surface:", "recovery_required:", "surface_unsupported:live", "surface_unsupported:real",  # lift height plan 3.3 / 2.5: the support evidence, a raised job's end
         "obstacle_replan_failed in ", "transport_recovery_after_docking", "stall_replan_failed:",
         "observe_replan_failed:", "obstacle_blocked in ", "obstacle_replan_limit in ", "async_near_no_fresh_depth",
         "plan_worker_dead: ",
@@ -158,7 +162,7 @@ def test_the_scene_checks_are_scene_class_and_go_through_the_latch():
     assert scene == {"Excessive body tilt in ", "Actual truck/load footprint overlap in ",
                      "Measured pallet footprint overlap in ", "Measured pallet solid overlap in ",
                      "Pallet dropped during transport", "Pallet slipped off forks: ", "Pallet displaced before pickup",
-                     "Forbidden fork/pallet contact in ", "Session pallet displaced: "}
+                     "Forbidden fork/pallet contact in ", "Session pallet displaced: ", "Truck body over support "}
     assert all(classify(r) == "scene" for r in scene)
 
 

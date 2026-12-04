@@ -420,3 +420,23 @@ def test_the_motor_shaft_speed_is_copied_whatever_each_sides_encoder_resolution(
     with pytest.raises(ValueError, match="motor-shaft rate"):
         real_vehicle_from_mapping(mapping(wheel_counts=counts, encoder_jump_limit={
             "left": left, "right": {"rad_s": 28.4, "provenance": PROV}}), CHASSIS)
+
+
+def test_an_encoder_cut_on_a_boots_first_sample_is_not_a_reference():
+    """Codex C2a review P2: the first sample of a boot carrying an encoder cut breaks continuity too, and the next
+    sample only re-references (nothing integrated from counts the MCU says are not continuous)."""
+    from forklift_core.plant.real_vehicle import RealOdometry, load_real_vehicle
+
+    cfg = load_real_vehicle(Path(__file__).resolve().parents[3] / "config" / "real" / "vehicle.yaml")
+    for boots in ((1,), (1, 2)):
+        odo = RealOdometry(cfg, max_gap_s=0.5)
+        t = 0
+        for b in boots[:-1]:
+            odo.update(t, b, 0, 0, 0.0)
+            t += 10_000
+        first = odo.update(t, boots[-1], 900_000, 900_000, 0.0, encoder_cut=True)
+        why = "encoder_continuity" if len(boots) == 1 else "boot_changed"  # a new boot breaks it anyway
+        assert first.continuity_broken and not first.integrated and first.reason == why
+        re = odo.update(t + 10_000, boots[-1], 901_000, 901_000, 0.0)
+        assert not re.integrated and re.reason == "rereference" and odo.pose == (0.0, 0.0, 0.0)
+        assert odo.update(t + 20_000, boots[-1], 902_000, 902_000, 0.0).integrated

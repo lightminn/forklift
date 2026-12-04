@@ -16,6 +16,7 @@ export const REASONS = {
   "Pallet slipped off forks": "팔레트가 포크에서 미끄러졌습니다(장면 손상)",
   "Pallet displaced before pickup": "집기 전에 팔레트가 밀렸습니다(장면 손상)",
   "Forbidden fork/pallet contact": "포크가 팔레트의 닿으면 안 되는 곳에 닿았습니다(장면 손상)",
+  "Truck body over support": "차체가 받침 위로 들어갔습니다(장면 손상)",
   // the session's own (contracts, localisation, sensors, the body, the setup)
   "near_field_contract": "근접 추적 계약을 어겼습니다",
   "near_field_without_capture": "근접 추적이 촬영 없이 시작됐습니다",
@@ -85,6 +86,7 @@ export const REASONS = {
   "Delivered pallet is not grounded": "내려놓은 팔레트가 바닥에 닿지 않았습니다",
   "Fork still inside delivered pallet": "내려놓은 뒤에도 포크가 팔레트 안에 남았습니다",
   "Session pallet displaced": "작업하지 않는 팔레트가 밀렸습니다(장면 손상)",
+  "Delivered pallet is tilted": "내려놓은 팔레트가 2° 넘게 기울었습니다",
   // the mission's own work
   "session_anchor_unaligned:": "하역 칸 정합 없이 옆 팔레트에 막혀 하역 직선 전에 멈췄습니다",
   "scene_replan_exhausted:": "멈춘 자리에서 다시 계획하는 횟수를 다 써서 멈췄습니다",
@@ -163,6 +165,16 @@ export const REASONS = {
   "s10_lifted": "운반 높이 도달 · 현장 복구 필요",
   "insert_end:": "삽입 끝 확인(정지·자세·포켓 깊이)에 실패해 들지 않았습니다 · 현장 복구 필요",
   "prepare:": "첫 구간을 준비하지 못했습니다",
+  // lift-height surfaces (docs/plans/2026-12-03-lift-height-surfaces.md): refused before the start, or held raised
+  "surface_too_high": "집는 면이나 놓는 면이 승강 상한보다 높아 시작하지 않았습니다",
+  "surface_invalid": "집는 면이나 놓는 면의 높이가 올바르지 않아 시작하지 않았습니다",
+  "lift_target_exceeds_stroke": "운반 높이가 승강 행정을 넘어 시작하지 않았습니다",
+  "surface_unsupported:sag_calibration": "승강 처짐 보정이 이 차체 모델과 맞지 않아 시작하지 않았습니다",
+  "surface_unsupported:": "이 실행 경로에서는 높은 면 작업을 아직 하지 않습니다",
+  "surface:sag_calibration": "승강 처짐 보정이 이 차체 구성과 맞지 않아 시작하지 않았습니다",
+  "surface:": "팔레트가 놓인 받침 면을 확인하지 못해 멈췄습니다",
+  "support_sweep_close": "승강하는 포크 날이 받침에 너무 가까워져 멈췄습니다",
+  "recovery_required:": "높은 면 작업이 승강 높이를 유지한 채 멈췄습니다 — 수동 복구가 필요합니다",
   // the recovery of a mission that ended with the forks in a pocket
   "recovery:clear_out:budget": "물러나기 거리(1.0 m)를 다 썼습니다 — 수동 복구가 필요합니다",
   "recovery:clear_out:no_start_within_budget": "1.0 m 안에 다음 출발 자리가 없습니다 — 수동 복구가 필요합니다",

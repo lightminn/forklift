@@ -1,0 +1,1335 @@
+"""The real survey build's mapping run without a mask (docs/plans/2026-12-03-real-survey-map.md 2.2 steps 4-5, PR-C2b):
+the settings read once, the record checked against them, the choice sent to the mapping bridge one scan at a time with
+each reply recorded, and the bundle written only when the run finished clean and every forced node is in the read-back
+graph. The bridge and slam_toolbox are fakes here; the real stack runs on ws1 (deploy/slurm/real_survey_build.sbatch)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from tools import real_survey_build as rsb
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tests" / "fixtures" / "survey"))
+import make_survey as ms  # noqa: E402
+
+VEHICLE = REPO / "config" / "real" / "vehicle.yaml"
+LIDAR = ms.mr.LIDAR_YAML  # TEST ONLY: its mount is the fixture's
+
+
+@pytest.fixture(scope="module")
+def settings():
+    return rsb.load_settings(VEHICLE, LIDAR)
+
+
+def _header(settings):
+    return {"lidar": {"sha256": settings.lidar_sha256}, "chassis_urdf": {"sha256": settings.chassis_sha256},
+            "config": {"vehicle": {"calibration_id": settings.calibration_id}}}
+
+
+SITE_RECORD = REPO / "config" / "real" / "site" / "example_site_record.yaml"
+SITE_SHA = hashlib.sha256(SITE_RECORD.read_bytes()).hexdigest()
+
+
+def _survey(tmp_path, settings, **kw):
+    """A survey folder as the recorder leaves it: the site record copied beside the record, its hash in the header,
+    each press naming its mark (``mark_ids``)."""
+    folder = tmp_path / "hall-a_s1"
+    folder.mkdir(parents=True, exist_ok=True)
+    kw.setdefault("header", {**_header(settings),
+                             "survey": {"name": "hall-a", "drive": 1, "site_record_sha256": SITE_SHA}})
+    kw.setdefault("ok_marker", True)
+    ms.write_survey(folder / "survey.jsonl", scan_lead_s=1.5, room=ms.ROOM, beams=90, **kw)
+    (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes())
+    return folder
+
+
+def _drive(tmp_path, settings, folder, bridge=None, name="drive", fit=None, pass_id=None):
+    """``fit``: ``(fit path, first report path)`` for a second mapping."""
+    paths = rsb.survey_paths(folder)
+    problems, records = rsb.check_records(paths, settings)
+    assert problems == []
+    if fit is not None:
+        fit, why = rsb.read_fit(fit[0], records=records, settings=settings, first_report=fit[1])
+        assert why is None
+    origin = fit["origin_rear"] if fit else (0.0, 0.0, 0.0)
+    return rsb.drive(rsb.make_inputs(paths, settings, origin_rear=origin), bridge or FakeBridge(), tmp_path / name,
+                     records=records, settings=settings, fit=fit, pass_id=pass_id)
+
+
+class FakeBridge:
+    """slam_toolbox's answers as the bridge gives them: start-up scans 2-4 skipped, every other processed (its pose the
+    odometry sent), or ``failed`` / ``skipped`` where told."""
+
+    def __init__(self, fail_at=None, skip=()):
+        self.n = 0
+        self.fail_at, self.skip = fail_at, set(skip)
+        self.got = []
+
+    def __call__(self, scan):
+        from forklift_core.localization import slam_link
+
+        self.n += 1
+        self.got.append(scan)
+        if self.n == self.fail_at:
+            raise slam_link.SlamLinkFailure(f"scan {scan.scan_id}: slam_toolbox_stalled", "slam_toolbox_stalled")
+        status = "skipped" if self.n in (2, 3, 4) or self.n in self.skip else "processed"
+        return slam_link.Reply(scan.scan_id, scan.stamp_s, status, (0.0, 0.0, 0.0), self.n, 0.01)
+
+
+def test_the_settings_are_read_once_and_give_the_bridges_laser(settings):
+    from forklift_core.live.real_run import bridge_laser_xyz_yaw
+
+    assert settings.lidar_sha256 == hashlib.sha256(LIDAR.read_bytes()).hexdigest()
+    assert settings.laser_xyz_yaw == bridge_laser_xyz_yaw(settings.lidar_cfg, settings.rear_offset_m)
+    assert settings.rear_offset_m > 0 and len(settings.calibration_id) == 16
+    assert rsb.laser_arg(settings) == ",".join(repr(float(v)) for v in settings.laser_xyz_yaw)
+
+
+def test_a_record_made_under_other_settings_is_not_built(tmp_path, settings):
+    """The record's header names the lidar file, chassis URDF and calibration it was made with: the build uses those
+    (a mount or gear changed since would place every scan wrongly)."""
+    import hashlib
+
+    ok = _survey(tmp_path, settings)
+    problems, records = rsb.check_records(rsb.survey_paths(ok), settings)
+    assert problems == [] and records == [
+        {"name": "survey.jsonl", "sha256": hashlib.sha256((ok / "survey.jsonl").read_bytes()).hexdigest()}]
+    other = _survey(tmp_path / "o", settings, header={"lidar": {"sha256": "0" * 64}})
+    assert rsb.check_records(rsb.survey_paths(other), settings)[0] == [
+        (0, "settings_lidar_file"), (0, "settings_chassis_urdf"), (0, "settings_vehicle_calibration")]
+
+
+@pytest.mark.parametrize("over", [dict(ok_marker=False), dict(footer={"dropped": 1}), dict(footer={"ended": False})])
+def test_a_record_that_did_not_close_cleanly_is_not_built(tmp_path, settings, over):
+    """Codex C2b review P2 (plan 2.1): the build's input is a record its ``.ok`` names, with a clean footer -- a
+    record whose marker never came (a failed sync) or that dropped a row is not one."""
+    folder = _survey(tmp_path, settings, **over)
+    assert rsb.check_records(rsb.survey_paths(folder), settings) == ([(0, "record_incomplete")], [])
+
+
+def test_the_command_refuses_before_any_bridge_is_started(tmp_path, settings):
+    """Codex C2b review P3 and P2: ``check`` runs before the bridge's container (a refused record never leaves it
+    waiting on its socket), and the laser the bridge was given must be the settings' own."""
+    folder = _survey(tmp_path, settings)
+    args = ["--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]
+    assert rsb.main(["check", str(folder), "--laser=" + rsb.laser_arg(settings), *args]) == 0
+    assert rsb.main(["check", str(folder), "--laser=0.0,0.0,0.3,0.0", *args]) == 2
+    assert rsb.main(["drive", str(tmp_path / "no.sock"), str(folder), str(tmp_path / "d"),
+                     "--laser=0.0,0.0,0.3,0.0", *args]) == 2
+    assert json.loads((tmp_path / "d" / "drive.json").read_text())["problems"] == [[0, "laser_not_the_settings"]]
+    bad = _survey(tmp_path / "b", settings, ok_marker=False)
+    assert rsb.main(["check", str(bad), "--laser=" + rsb.laser_arg(settings), *args]) == 2
+
+
+@pytest.mark.parametrize("case, why", [(("M1", "M1", "M3"), "mark_ids"), ((None, None, None), "mark_ids"),
+                                       ("index_twice", "mark_ids"), ("no_site_record", "site_record_unreadable"),
+                                       ("site_record_edited", "site_record_changed")])
+def test_a_survey_whose_marks_cannot_be_matched_is_refused_before_any_bridge(tmp_path, settings, case, why):
+    """Codex C2c review 2 P3: the presses name each of the folder's site record marks once, in rows indexed 1-3, and
+    the site record is the one the record was made with -- else ``check`` refuses before the first container (an old
+    record without ids too)."""
+    folder = _survey(tmp_path, settings, mark_ids=case if isinstance(case, tuple) else ("M1", "M2", "M3"))
+    if case == "index_twice":
+        rows = (folder / "survey.jsonl").read_text().splitlines()
+        rows = [r.replace('"index": 3', '"index": 2') for r in rows]
+        (folder / "survey.jsonl").write_text("\n".join(rows) + "\n")
+        ok = hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest()
+        (folder / "survey.jsonl.ok").write_text(ok + "\n")  # a record that closed cleanly with these rows
+    elif case == "no_site_record":
+        (folder / "site_record.yaml").unlink()
+    elif case == "site_record_edited":
+        (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes() + b"# edited\n")
+    rc = rsb.main(["check", str(folder), "--laser=" + rsb.laser_arg(settings), "--vehicle", str(VEHICLE), "--lidar",
+                   str(LIDAR)])
+    assert rc == 2
+    assert why in [p[1] for p in rsb.check_site(folder)]
+
+
+def test_the_supplement_is_the_folders_second_record(tmp_path, settings):
+    folder = _survey(tmp_path, settings)
+    assert rsb.survey_paths(folder) == [folder / "survey.jsonl"]
+    ms.write_survey(folder / "survey_sup1.jsonl", supplement=True, t0_ns=ms.T0 + 60 * 10**9, header=_header(settings))
+    assert rsb.survey_paths(folder) == [folder / "survey.jsonl", folder / "survey_sup1.jsonl"]
+
+
+def test_the_drive_sends_the_choice_and_records_every_reply(tmp_path, settings):
+    folder = _survey(tmp_path, settings)
+    bridge = FakeBridge()
+    out = _drive(tmp_path, settings, folder, bridge)
+    rows = [json.loads(x) for x in (tmp_path / "drive" / "sends.jsonl").read_text().splitlines()]
+    assert out["ok"] and out["complete"] and out["sent"] == len(rows) == bridge.n
+    assert [r["status"] for r in rows[:5]] == ["processed", "skipped", "skipped", "skipped", "processed"]
+    assert [r["scan_id"] for r in rows] == list(range(1, len(rows) + 1))
+    forced = {f["role"]: f for f in out["forced"]}
+    assert set(forced) == {"start", "mark_1", "mark_2", "mark_3", "end"}
+    assert all(f["status"] == "processed" for f in forced.values())
+    assert rows[-1]["roles"] == ["end"] and json.loads((tmp_path / "drive" / "drive.json").read_text()) == out
+    assert out["records"] == rsb.check_records(rsb.survey_paths(folder), settings)[1]
+    assert out["settings"] == rsb.settings_view(settings)
+    # what went out is the scan the choice made: its odometry, stamp and ranges
+    assert bridge.got[0].stamp_s == rows[0]["stamp_s"] and len(bridge.got[0].ranges_m) == 90
+
+
+def test_a_failed_reply_ends_the_drive(tmp_path, settings):
+    folder = _survey(tmp_path, settings)
+    out = _drive(tmp_path, settings, folder, FakeBridge(fail_at=7))
+    assert not out["ok"] and not out["complete"] and out["sent"] == 7
+    assert out["failed"] == {"scan_id": 7, "reason": "slam_toolbox_stalled"}
+
+
+def test_a_forced_node_slam_toolbox_did_not_process_fails_the_drive(tmp_path, settings):
+    folder = _survey(tmp_path, settings)
+    _drive(tmp_path, settings, folder, FakeBridge(), "d1")
+    rows = [json.loads(x) for x in (tmp_path / "d1" / "sends.jsonl").read_text().splitlines()]
+    k = next(i for i, r in enumerate(rows) if "mark_2" in r["roles"]) + 1
+    out = _drive(tmp_path, settings, folder, FakeBridge(skip={k}), "d2")
+    assert not out["ok"] and out["complete"] and (0, "mark_2_not_processed") in map(tuple, out["problems"])
+
+
+def test_the_choices_problems_fail_the_drive_but_it_still_runs(tmp_path, settings):
+    """A survey with a broken window still maps (the operator sees the map), but is not ok."""
+    folder = _survey(tmp_path, settings, buttons={"mark_2": 10.0})  # two marks in one still
+    out = _drive(tmp_path, settings, folder)
+    assert out["complete"] and not out["ok"] and [0, "marks_share_a_still"] in out["problems"]
+
+
+def test_an_end_that_is_not_still_fails_only_a_supplement(tmp_path, settings):
+    """Codex C2b review P2 (plan 2.2-4): the end still blocks a supplement only -- the main drive alone still builds,
+    its end problem reported apart."""
+    folder = _survey(tmp_path, settings, buttons={"survey_end": 32.0})  # pressed while driving back
+    out = _drive(tmp_path, settings, folder)
+    assert out["ok"] and out["problems"] == [] and out["end_problems"] == [[0, "end_not_still"]]
+    ms.write_survey(folder / "survey_sup1.jsonl", supplement=True, t0_ns=ms.T0 + 60 * 10**9, header=_header(settings),
+                    ok_marker=True)
+    out = _drive(tmp_path, settings, folder, name="d2")
+    assert not out["ok"] and [0, "end_not_still"] in out["problems"] and [1, "supplement_unjoinable"] in out["problems"]
+
+
+# --- the bundle -------------------------------------------------------------------------------------------------------
+def _epoch(tmp_path, settings, *, drop_node=None, serialize="result=0\nserialize exit 0\n", folder=None, fit=None,
+           pass_id="p" * 32):
+    """A finished drive with a fake bridge's outputs and read-back: the graph's nodes are the processed scans; the
+    bridge, the drive and the read-back name one pass token, as the sbatch's containers do."""
+    folder = folder or _survey(tmp_path, settings)
+    _drive(tmp_path, settings, folder, fit=fit, pass_id=pass_id)
+    rows = [json.loads(x) for x in (tmp_path / "drive" / "sends.jsonl").read_text().splitlines()]
+    bridge, rb = tmp_path / "bridge", tmp_path / "readback"
+    (bridge / "bundle").mkdir(parents=True)
+    (bridge / "bundle" / "map.posegraph").write_bytes(b"graph")
+    (bridge / "bundle" / "map.data").write_bytes(b"data")
+    (rb / "dump").mkdir(parents=True)
+    (bridge / "pass_id").write_text(pass_id + "\n")
+    (rb / "pass_id").write_text(pass_id + "\n")
+    (rb / "input_sha256.txt").write_text("".join(f"{hashlib.sha256(b).hexdigest()}  /bundle/map.{ext}\n"
+                                                 for b, ext in ((b"graph", "posegraph"), (b"data", "data"))))
+    (bridge / "bridge_status.json").write_text(json.dumps({"ok": True, "pending": 0}))
+    (bridge / "serialize.log").write_text(serialize)
+    (tmp_path / "bridge_container_exit").write_text("0\n")
+    cells = np.zeros((4, 5), np.uint8)
+    (rb / "dump" / "grid.u8").write_bytes(cells.tobytes())
+    (rb / "dump" / "graph.json").write_text(json.dumps({"width": 5, "height": 4, "origin": [-1.0, -2.0],
+                                                        "resolution_m": 0.05, "scans": 3, "vertices": 3, "edges": 2}))
+    np.savez(rb / "map.npz", data=rsb.ssb.karto_to_map(cells), origin=np.array([-1.0, -2.0, 0.0]), resolution_m=0.05)
+    (rb / "map_grab.json").write_text(json.dumps({"settled": True}))
+    (rb / "slam_toolbox_version.txt").write_text("2.8.5\n")
+    done = [r for r in rows if r["status"] == "processed" and r["scan_id"] != drop_node]
+    lines = ["unique_id,state_id,stamp_s,x,y,yaw,odom_x,odom_y,odom_yaw"]
+    lines += [f"{i},{i},{r['stamp_s']!r},{r['odom'][0]},{r['odom'][1]},{r['odom'][2]},{r['odom'][0]},{r['odom'][1]},"
+              f"{r['odom'][2]}" for i, r in enumerate(done)]
+    (rb / "dump" / "nodes.csv").write_text("\n".join(lines) + "\n")
+    return folder, rows
+
+
+def _bundle(tmp_path, folder, settings, out=None):
+    params = REPO / "ros2" / "src" / "forklift_bringup" / "config" / "slam_toolbox_real_survey.yaml"
+    return rsb.bundle(survey=folder, drive_dir=tmp_path / "drive", bridge_dir=tmp_path / "bridge",
+                      container_exit=tmp_path / "bridge_container_exit", readback=tmp_path / "readback",
+                      slam_params=params, image="sha256:" + "b" * 64, settings=settings,
+                      out=out or tmp_path / "bundle")
+
+
+def test_a_clean_run_is_bundled_with_its_forced_nodes(tmp_path, settings):
+    folder, rows = _epoch(tmp_path, settings)
+    report = _bundle(tmp_path, folder, settings)
+    assert report["ok"] and report["bundle_written"]
+    man = json.loads((tmp_path / "bundle" / "manifest.json").read_text())
+    assert man["format"] == "slam_map_bundle/1" and man["map_id"] == report["map_id"]
+    assert set(man["files"]) == {"map.posegraph", "map.data", "grid.npz"}
+    assert man["survey"]["records"][0]["sha256"] == hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest()
+    assert man["settings"] == {"lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
+                               "calibration_id": settings.calibration_id,
+                               "laser_xyz_yaw": list(settings.laser_xyz_yaw)}
+    forced = report["forced"]["nodes"]
+    assert set(forced) == {"start", "mark_1", "mark_2", "mark_3", "end"}
+    end = next(r for r in rows if "end" in r["roles"])
+    assert forced["end"]["stamp_s"] == end["stamp_s"] and forced["end"]["graph_pose"] == pytest.approx(end["odom"])
+    assert report["frame"] == "odometry_from_site_start_unfitted" and report["fit"] is None  # a first mapping
+    assert report["records"] == man["survey"]["records"] and report["settings"] == rsb.settings_view(settings)
+
+
+def test_a_second_mapping_is_bundled_as_site_fitted_with_its_fit(tmp_path, settings):
+    """Codex C2c review 1 P2: the final report and manifest name the fit the drive placed the start with."""
+    folder, _ = _epoch(tmp_path, settings)
+    d = json.loads((tmp_path / "drive" / "drive.json").read_text())
+    d["fit"] = {"origin_rear": [0.03, 0.0, 0.01], "sha256": "f" * 64}
+    (tmp_path / "drive" / "drive.json").write_text(json.dumps(d))
+    report = _bundle(tmp_path, folder, settings)
+    assert report["ok"] and report["frame"] == "site_fitted" and report["fit"] == d["fit"]
+    assert json.loads((tmp_path / "bundle" / "manifest.json").read_text())["frame"] == "site_fitted"
+
+
+def test_the_bundle_summary_line_names_the_fit(tmp_path, settings, capsys):
+    """The job log's one line: a second mapping's fit is shown by its sha256 (ws1 23710 printed ``"fit": null`` for a
+    report that carried it, a dict without ``ok``)."""
+    folder, _ = _epoch(tmp_path, settings)
+    d = json.loads((tmp_path / "drive" / "drive.json").read_text())
+    d["fit"] = {"origin_rear": [0.03, 0.0, 0.01], "sha256": "f" * 64}
+    (tmp_path / "drive" / "drive.json").write_text(json.dumps(d))
+    assert rsb.main(_bundle_args(tmp_path, folder)) == 0
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert line["frame"] == "site_fitted" and line["fit"] == "f" * 64 and line["ok"] is True
+
+
+@pytest.mark.parametrize("case", ["missing_forced_node", "not_serialized", "drive_incomplete", "records_changed",
+                                  "settings_changed", "graph_of_another_pass", "readback_of_other_files",
+                                  "bridge_of_another_pass", "nan_odometry"])
+def test_no_bundle_unless_the_run_and_its_graph_are_whole(tmp_path, settings, case):
+    """Besides the run itself, Codex C2b review P2: the manifest names what was mapped -- a supplement added after the
+    drive, or settings other than those the drive used, are no bundle of this run."""
+    import dataclasses
+
+    if case == "missing_forced_node":
+        folder, rows = _epoch(tmp_path, settings, drop_node=None)
+        mark = next(r for r in rows if "mark_1" in r["roles"])
+        nodes = tmp_path / "readback" / "dump" / "nodes.csv"
+        nodes.write_text("\n".join(x for x in nodes.read_text().splitlines() if repr(mark["stamp_s"]) not in x) + "\n")
+    elif case == "not_serialized":
+        folder, _ = _epoch(tmp_path, settings, serialize="result=1\nserialize exit 0\n")
+    elif case == "drive_incomplete":
+        folder, _ = _epoch(tmp_path, settings)
+        d = json.loads((tmp_path / "drive" / "drive.json").read_text())
+        (tmp_path / "drive" / "drive.json").write_text(json.dumps({**d, "complete": False, "ok": False}))
+    elif case == "graph_of_another_pass":
+        # Codex C2c review 2 P2: the same record mapped on another start -- its stamps match, its odometry does not
+        folder, _ = _epoch(tmp_path, settings)
+        nodes = tmp_path / "readback" / "dump" / "nodes.csv"
+        head, *lines = nodes.read_text().splitlines()
+        moved = [",".join(c if i != 6 else repr(float(c) + 0.03) for i, c in enumerate(x.split(","))) for x in lines]
+        nodes.write_text("\n".join([head, *moved]) + "\n")
+    elif case == "bridge_of_another_pass":
+        # Codex C2c review 3 P2: with no correction two passes send the same odometry -- the token tells them apart
+        folder, _ = _epoch(tmp_path, settings)
+        (tmp_path / "bridge" / "pass_id").write_text("q" * 32 + "\n")
+    elif case == "nan_odometry":
+        folder, _ = _epoch(tmp_path, settings)
+        nodes = tmp_path / "readback" / "dump" / "nodes.csv"
+        head, first, *lines = nodes.read_text().splitlines()
+        first = ",".join(c if i != 6 else "nan" for i, c in enumerate(first.split(",")))
+        nodes.write_text("\n".join([head, first, *lines]) + "\n")
+    elif case == "readback_of_other_files":
+        folder, _ = _epoch(tmp_path, settings)
+        (tmp_path / "bridge" / "bundle" / "map.data").write_bytes(b"other data")
+    elif case == "records_changed":
+        folder, _ = _epoch(tmp_path, settings)
+        ms.write_survey(folder / "survey_sup1.jsonl", supplement=True, t0_ns=ms.T0 + 60 * 10**9,
+                        header=_header(settings), ok_marker=True)
+    else:
+        folder, _ = _epoch(tmp_path, settings)
+        settings = dataclasses.replace(settings, laser_xyz_yaw=(0.0, 0.0, 0.3, 0.0))
+    report = _bundle(tmp_path, folder, settings)
+    assert not report["ok"] and not report["bundle_written"] and not (tmp_path / "bundle").exists()
+
+
+def test_a_pass_is_recognised_on_nanosecond_stamps(tmp_path):
+    """Codex C2c review 3 P2: the SDK's first-beam stamps keep their nanoseconds -- the pass check matches them as
+    nodes_check does (no rounding)."""
+    for d in ("bridge/bundle", "readback"):
+        (tmp_path / d).mkdir(parents=True)
+    (tmp_path / "bridge" / "bundle" / "map.posegraph").write_bytes(b"g")
+    (tmp_path / "bridge" / "bundle" / "map.data").write_bytes(b"d")
+    (tmp_path / "readback" / "input_sha256.txt").write_text(
+        f"{hashlib.sha256(b'g').hexdigest()}  /bundle/map.posegraph\n{hashlib.sha256(b'd').hexdigest()}  /bundle/map.data\n")
+    for d in ("bridge", "readback"):
+        (tmp_path / d / "pass_id").write_text("p" * 32 + "\n")
+    stamps = [812.123456789, 812.223456789]
+    rows = [{"status": "processed", "stamp_s": t, "odom": [0.1 * i, 0.0, 0.0]} for i, t in enumerate(stamps)]
+    nodes = {"stamp_s": np.array(stamps), "odom_x": np.array([0.0, 0.1]), "odom_y": np.zeros(2),
+             "odom_yaw": np.zeros(2)}
+    got = rsb._graph_is_this_pass(nodes, rows, tmp_path / "bridge", tmp_path / "readback", "p" * 32)
+    assert got["ok"] and got["unmatched"] == 0
+
+
+def test_an_existing_bundle_is_never_replaced(tmp_path, settings):
+    """Codex C2b review P2: a bundle folder that exists (a candidate) is left as it is; a new one appears whole or
+    not at all."""
+    folder, _ = _epoch(tmp_path, settings)
+    old = tmp_path / "bundle"
+    old.mkdir()
+    (old / "manifest.json").write_text("{}")
+    report = _bundle(tmp_path, folder, settings)
+    assert not report["ok"] and report["out_exists"] and (old / "manifest.json").read_text() == "{}"
+    report = _bundle(tmp_path, folder, settings, out=tmp_path / "bundle2")
+    assert report["ok"] and sorted(p.name for p in (tmp_path / "bundle2").iterdir()) == [
+        "grid.npz", "manifest.json", "map.data", "map.posegraph"]
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".bundle2")]
+
+
+def test_the_drive_sends_the_copies_it_hashed(tmp_path, settings, monkeypatch):
+    """Codex C2b review 2 P2: the drive copies the records into its folder, hashes the copies and sends from them --
+    a record changed in the survey folder once the drive started is not what was sent, and drive.json names the
+    bytes that were (the bundle then sees the folder's change as records_changed)."""
+    from forklift_core.localization import slam_link
+
+    folder = _survey(tmp_path, settings)
+    original = (folder / "survey.jsonl").read_bytes()
+    sent = []
+
+    class Client:
+        def __init__(self, path, timeout_s):
+            self.bridge = FakeBridge()
+            (folder / "survey.jsonl").write_bytes(original + b"\n")  # changed after the copy
+
+        def exchange(self, scan):
+            sent.append(scan.scan_id)
+            return self.bridge(scan)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(slam_link, "SlamLinkClient", Client)
+    sock = tmp_path / "slam.sock"
+    sock.touch()
+    out = tmp_path / "drive"
+    assert rsb.main(["drive", str(sock), str(folder), str(out), "--laser=" + rsb.laser_arg(settings),
+                     "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 0
+    d = json.loads((out / "drive.json").read_text())
+    assert d["ok"] and d["sent"] == len(sent) > 0
+    assert d["records"] == [{"name": "survey.jsonl", "sha256": hashlib.sha256(original).hexdigest()}]
+    assert (out / "records" / "survey.jsonl").read_bytes() == original
+    assert (out / "records" / "survey.jsonl.ok").exists()
+    assert rsb.check_records(rsb.survey_paths(folder), settings)[0] == [(0, "record_incomplete")]
+
+
+def test_a_report_that_exists_is_never_replaced(tmp_path, settings):
+    """Codex C2b review 2 P2: running ``bundle`` again with the same report leaves the first one (and its bundle)."""
+    folder, _ = _epoch(tmp_path, settings)
+    params = REPO / "ros2" / "src" / "forklift_bringup" / "config" / "slam_toolbox_real_survey.yaml"
+    args = ["bundle", str(folder), "--drive", str(tmp_path / "drive"), "--bridge", str(tmp_path / "bridge"),
+            "--container-exit", str(tmp_path / "bridge_container_exit"), "--readback", str(tmp_path / "readback"),
+            "--slam-params", str(params), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR),
+            "--out", str(tmp_path / "bundle"), "--report", str(tmp_path / "report.json")]
+    assert rsb.main(args) == 0
+    first = (tmp_path / "report.json").read_text()
+    assert json.loads(first)["ok"]
+    assert rsb.main(args) == 2
+    assert (tmp_path / "report.json").read_text() == first
+
+
+def _bundle_args(tmp_path, folder):
+    params = REPO / "ros2" / "src" / "forklift_bringup" / "config" / "slam_toolbox_real_survey.yaml"
+    return ["bundle", str(folder), "--drive", str(tmp_path / "drive"), "--bridge", str(tmp_path / "bridge"),
+            "--container-exit", str(tmp_path / "bridge_container_exit"), "--readback", str(tmp_path / "readback"),
+            "--slam-params", str(params), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR),
+            "--out", str(tmp_path / "bundle"), "--report", str(tmp_path / "report.json")]
+
+
+def test_a_report_that_appears_meanwhile_is_not_replaced(tmp_path, settings, monkeypatch):
+    """Codex C2b reviews 3-5: two runs naming one report -- the one that finds it taken leaves it, and the bundle it
+    published still says what it is (its manifest carries the verdict)."""
+    folder, _ = _epoch(tmp_path, settings)
+    real = rsb._write_bundle
+
+    def racing(*args, **kw):
+        (tmp_path / "report.json").write_text("other")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(rsb, "_write_bundle", racing)
+    assert rsb.main(_bundle_args(tmp_path, folder)) == 2
+    assert (tmp_path / "report.json").read_text() == "other"
+    manifest = json.loads((tmp_path / "bundle" / "manifest.json").read_text())
+    assert manifest["build"] == {"ok": True, "drive_ok": True, "forced_missing": [], "end_problems": []}
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
+
+
+def test_a_report_that_cannot_be_written_publishes_no_bundle(tmp_path, settings, monkeypatch):
+    """Codex C2b reviews 4-5: the report is written whole (synced, closed) before the bundle is published, so a full
+    disk while writing it leaves neither, and the same command can run again."""
+    folder, _ = _epoch(tmp_path, settings)
+    real_dumps = json.dumps
+
+    def full_disk(obj, **kw):
+        if isinstance(obj, dict) and "bundle_written" in obj:
+            raise OSError(28, "No space left on device")
+        return real_dumps(obj, **kw)
+
+    monkeypatch.setattr(rsb.json, "dumps", full_disk)
+    with pytest.raises(OSError):
+        rsb.main(_bundle_args(tmp_path, folder))
+    assert not (tmp_path / "bundle").exists() and not (tmp_path / "report.json").exists()
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
+    monkeypatch.setattr(rsb.json, "dumps", real_dumps)
+    assert rsb.main(_bundle_args(tmp_path, folder)) == 0
+    assert json.loads((tmp_path / "report.json").read_text())["ok"]
+
+
+def test_a_report_inside_the_bundle_is_refused(tmp_path, settings):
+    """Codex C2b review 6 P3: the report beside the bundle, never in it (the bundle's folder must not exist)."""
+    folder, _ = _epoch(tmp_path, settings)
+    args = _bundle_args(tmp_path, folder)
+    args[args.index("--report") + 1] = str(tmp_path / "bundle" / "report.json")
+    assert rsb.main(args) == 2
+    assert not (tmp_path / "bundle").exists()
+
+
+def _site_survey(tmp_path, settings, mark_ids=("M1", "M2", "M3")):
+    return _survey(tmp_path, settings, mark_ids=mark_ids)
+
+
+def _forced_from(tape: dict, placement, rear_offset):
+    """Forced nodes as a first build reports them: the odometry placed on the taped start, the truck set down at
+    ``placement`` off it -- the graph's start is the tape's, each mark (reached exactly) is the tape's moved by the
+    placement's inverse; poses are base_link."""
+    from forklift_core.live import survey_site as ss
+
+    inv = ss.invert(placement)
+    out = {}
+    for k, rear in tape.items():
+        g = rear if k == "start" else ss.compose(inv, rear)
+        base = [g[0] + rear_offset * np.cos(g[2]), g[1] + rear_offset * np.sin(g[2]), g[2]]
+        out[k] = {"node": len(out), "graph_pose": base, "odom": base}
+    return out
+
+
+def _first_report(folder, settings, placement, **over):
+    from forklift_core.live import site_record as sr
+
+    record = sr.load_site_record(folder / "site_record.yaml")
+    try:
+        tape = rsb.tape_points(record, rsb.record_mark_ids(folder / "survey.jsonl"))
+    except ValueError:  # a record whose presses do not name the marks: its nodes as if they had
+        tape = rsb.tape_points(record, {f"mark_{k}": m.id for k, m in enumerate(record.marks, start=1)})
+    records = rsb.check_records(rsb.survey_paths(folder), settings)[1]
+    report = {"ok": True, "bundle_written": True, "frame": "odometry_from_site_start_unfitted", "fit": None,
+              "records": records, "settings": rsb.settings_view(settings),
+              "forced": {"ok": True, "nodes": _forced_from(tape, placement, settings.rear_offset_m), "missing": []}}
+    return {**report, **over}
+
+
+def _fit(tmp_path, folder, settings, report, name="fit.json"):
+    (tmp_path / f"{name}.report").write_text(json.dumps(report))
+    rc = rsb.main(["fit", str(tmp_path / f"{name}.report"), "--survey", str(folder), "--out", str(tmp_path / name),
+                   "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)])
+    return rc, json.loads((tmp_path / name).read_text())
+
+
+def test_each_mark_is_matched_by_the_id_its_press_named(tmp_path, settings):
+    """Codex C2c review 1 P2: the operator names the mark at the press -- the tape side of ``mark_<k>`` is the site
+    record's mark of that id, in whatever order they were visited; the graph side is the forced node at the rear
+    axle (``O_mark = O_node``: the node's scan lies in the mark's still)."""
+    from forklift_core.live import site_record as sr
+
+    folder = _site_survey(tmp_path, settings, mark_ids=("M3", "M1", "M2"))
+    ids = rsb.record_mark_ids(folder / "survey.jsonl")
+    assert ids == {"mark_1": "M3", "mark_2": "M1", "mark_3": "M2"}
+    record = sr.load_site_record(SITE_RECORD)
+    tape = rsb.tape_points(record, ids)
+    by_id = {m.id: m.pose for m in record.marks}
+    assert list(tape) == ["start", "mark_1", "mark_2", "mark_3"] and tape["mark_1"] == by_id["M3"]
+    forced = _forced_from(tape, (0.0, 0.0, 0.0), settings.rear_offset_m)
+    graph = rsb.graph_points(forced, settings.rear_offset_m, keys=tuple(tape))
+    for k in tape:
+        assert graph[k] == pytest.approx(tape[k], abs=1e-9)
+    with pytest.raises(ValueError, match="mark_3"):
+        rsb.graph_points({k: v for k, v in forced.items() if k != "mark_3"}, settings.rear_offset_m, keys=tuple(tape))
+
+
+def test_the_fit_gives_the_start_for_the_second_mapping(tmp_path, settings):
+    """Plan 2.2-6: a start set down 2 deg and 3 cm off -- the fit on the three marks returns that placement, ok within
+    the operating start tolerance, and it is the rear-axle origin the second mapping starts the odometry from. The fit
+    names what it was made from (Codex C2c review 1 P2): the records, the settings, the site record, the report."""
+    import math
+
+    folder = _site_survey(tmp_path, settings)
+    placement = (0.03, 0.0, math.radians(2.0))
+    report = _first_report(folder, settings, placement)
+    rc, fit = _fit(tmp_path, folder, settings, report)
+    assert rc == 0 and fit["ok"] and fit["problems"] == []
+    assert fit["origin_rear"] == pytest.approx(list(placement), abs=1e-9)
+    assert fit["transform"] == pytest.approx(list(placement), abs=1e-9)
+    assert fit["site_record_sha256"] == hashlib.sha256(SITE_RECORD.read_bytes()).hexdigest()
+    assert fit["records"] == report["records"] and fit["settings"] == rsb.settings_view(settings)
+    assert fit["marks"] == {"mark_1": "M1", "mark_2": "M2", "mark_3": "M3"}
+    assert fit["report_sha256"] == hashlib.sha256((tmp_path / "fit.json.report").read_bytes()).hexdigest()
+    rc, fit = _fit(tmp_path, folder, settings, _first_report(folder, settings, (0.12, 0.0, 0.0)), name="fit2.json")
+    assert rc == 1 and not fit["ok"] and fit["problems"] == [] and fit["transform"][0] == pytest.approx(0.12)
+    assert rsb.main(["fit", str(tmp_path / "fit.json.report"), "--survey", str(folder), "--out",
+                     str(tmp_path / "fit.json"), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 2  # exists
+
+
+@pytest.mark.parametrize("what", ["first_build_not_ok", "not_a_first_build", "records_changed", "settings_changed",
+                                  "site_record_changed", "mark_ids", "forced_nodes"])
+def test_a_fit_is_made_only_from_a_good_first_build_of_this_survey(tmp_path, settings, what):
+    folder = _site_survey(tmp_path, settings, mark_ids=("M1", "M1", "M3") if what == "mark_ids" else ("M1", "M2", "M3"))
+    report = _first_report(folder, settings, (0.0, 0.0, 0.0))
+    if what == "first_build_not_ok":
+        report["ok"] = False
+    elif what == "not_a_first_build":
+        report["fit"] = {"origin_rear": [0, 0, 0], "sha256": "0" * 64}
+    elif what == "records_changed":
+        report["records"] = [{"name": "survey.jsonl", "sha256": "0" * 64}]
+    elif what == "settings_changed":
+        report["settings"] = {**report["settings"], "lidar_sha256": "0" * 64}
+    elif what == "site_record_changed":
+        (folder / "site_record.yaml").write_bytes(SITE_RECORD.read_bytes() + b"# edited\n")
+    elif what == "forced_nodes":
+        del report["forced"]["nodes"]["mark_2"]
+    rc, fit = _fit(tmp_path, folder, settings, report)
+    assert rc == 2 and not fit["ok"] and what in [p[0] for p in fit["problems"]]
+    assert "origin_rear" not in fit
+
+
+def _final_report(folder, settings, fit_path, graph_moves=None, **over):
+    """A second build's report: placed on the fit's start, its marks where the tape says unless ``graph_moves``
+    (``{key: (dx, dy, dyaw)}``) moves them."""
+    from forklift_core.live import site_record as sr
+
+    fit = json.loads(fit_path.read_text())
+    record = sr.load_site_record(folder / "site_record.yaml")
+    tape = rsb.tape_points(record, rsb.record_mark_ids(folder / "survey.jsonl"))
+    tape = dict(tape, start=tuple(fit["origin_rear"]))  # the final start is the fitted one
+    for k, (dx, dy, dyaw) in (graph_moves or {}).items():
+        tape[k] = (tape[k][0] + dx, tape[k][1] + dy, tape[k][2] + dyaw)
+    nodes = _forced_from(tape, (0.0, 0.0, 0.0), settings.rear_offset_m)
+    report = {"ok": True, "bundle_written": True, "frame": "site_fitted",
+              "fit": {"origin_rear": fit["origin_rear"], "sha256": hashlib.sha256(fit_path.read_bytes()).hexdigest()},
+              "records": fit["records"], "settings": fit["settings"],
+              "forced": {"ok": True, "nodes": nodes, "missing": []}, "map_id": "m" * 16}
+    return {**report, **over}
+
+
+def _site_check(tmp_path, folder, report, fit_path, name="check.json"):
+    (tmp_path / f"{name}.report").write_text(json.dumps(report))
+    rc = rsb.main(["site-check", str(tmp_path / f"{name}.report"), "--survey", str(folder), "--fit", str(fit_path),
+                   "--out", str(tmp_path / name), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)])
+    return rc, json.loads((tmp_path / name).read_text())
+
+
+def _fitted(tmp_path, settings, placement):
+    folder = _site_survey(tmp_path, settings)
+    rc, _ = _fit(tmp_path, folder, settings, _first_report(folder, settings, placement))
+    assert rc == 0
+    return folder, tmp_path / "fit.json"
+
+
+def test_the_final_map_is_checked_on_its_marks_and_its_start(tmp_path, settings):
+    """Plan 2.2-7 with Codex C2c review 1: the second build's marks leave-one-out and directly (0.10 m / 3 deg), its
+    start against the site record's at the operating start tolerance; the report names the map, the fit and how."""
+    import math
+
+    folder, fit = _fitted(tmp_path, settings, (0.05, 0.05, math.radians(4.0)))
+    report = _final_report(folder, settings, fit)
+    rc, check = _site_check(tmp_path, folder, report, fit)
+    assert rc == 0 and check["ok"] and check["problems"] == []
+    assert check["loo"]["method"] == "graph_pose_loo" and check["loo"]["ok"] and check["loo"]["points"] == 3
+    assert check["direct"]["method"] == "graph_pose_direct" and check["direct"]["ok"]
+    assert check["start"]["ok"] and check["start"]["position_m"] == pytest.approx(math.hypot(0.05, 0.05))
+    assert check["map_id"] == "m" * 16 and check["marks"] == {"mark_1": "M1", "mark_2": "M2", "mark_3": "M3"}
+    for k in ("mark_1", "mark_2", "mark_3"):
+        for how in ("loo", "direct"):
+            assert check[how]["marks"][k]["node"] == report["forced"]["nodes"][k]["node"]
+            assert check[how]["marks"][k]["id"] == check["marks"][k]
+
+
+@pytest.mark.parametrize("move, failing", [({"mark_2": (0.12, 0.0, 0.0)}, "loo"),
+                                           ({"mark_1": (0.0, 0.0, 0.06)}, "direct")])
+def test_a_final_map_off_the_tape_fails_its_site_check(tmp_path, settings, move, failing):
+    folder, fit = _fitted(tmp_path, settings, (0.0, 0.0, 0.0))
+    rc, check = _site_check(tmp_path, folder, _final_report(folder, settings, fit, graph_moves=move), fit)
+    assert rc == 1 and not check["ok"] and not check[failing]["ok"] and check["problems"] == []
+
+
+@pytest.mark.parametrize("what", ["final_build_not_ok", "not_this_fit", "records_changed", "settings_changed",
+                                  "forced_nodes"])
+def test_a_site_check_is_made_only_on_a_good_second_build_with_this_fit(tmp_path, settings, what):
+    folder, fit = _fitted(tmp_path, settings, (0.0, 0.0, 0.0))
+    report = _final_report(folder, settings, fit)
+    if what == "final_build_not_ok":
+        report["ok"] = False
+    elif what == "not_this_fit":
+        report["fit"] = {**report["fit"], "sha256": "0" * 64}
+    elif what == "records_changed":
+        report["records"] = [{"name": "survey.jsonl", "sha256": "0" * 64}]
+    elif what == "settings_changed":
+        report["settings"] = {**report["settings"], "laser_xyz_yaw": [0.0, 0.0, 0.0, 0.0]}
+    elif what == "forced_nodes":
+        del report["forced"]["nodes"]["start"]
+    rc, check = _site_check(tmp_path, folder, report, fit)
+    assert rc == 2 and not check["ok"] and what in [p[0] for p in check["problems"]]
+
+
+def test_the_room_survey_goes_through_both_mappings_and_its_site_check(tmp_path, settings):
+    """The sbatch's order with the fake bridge (the graph is the odometry sent): the room survey ws1 runs on the real
+    stack, mapped on the taped start, fitted, mapped again on the fitted start, checked -- every step ok."""
+    room = ms.write_room_survey(tmp_path / "synth-room_s1", beams=90)
+    out = {}
+    for name, fit in (("first", None), ("final", (tmp_path / "fit.json", tmp_path / "first" / "report.json"))):
+        (tmp_path / name).mkdir()
+        _epoch(tmp_path / name, settings, folder=room, fit=fit)
+        out[name] = _bundle(tmp_path / name, room, settings)
+        assert out[name]["ok"], out[name]
+        (tmp_path / name / "report.json").write_text(json.dumps(out[name]))
+        if name == "first":
+            assert rsb.main(["fit", str(tmp_path / "first" / "report.json"), "--survey", str(room), "--out",
+                             str(tmp_path / "fit.json"), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 0
+    assert out["final"]["frame"] == "site_fitted"
+    fit = json.loads((tmp_path / "fit.json").read_text())
+    assert out["final"]["fit"]["first_map_id"] == out["first"]["map_id"] == fit["first_map_id"]
+    assert out["final"]["fit"]["report_sha256"] == hashlib.sha256((tmp_path / "first" / "report.json").read_bytes()
+                                                                  ).hexdigest()
+    man = json.loads((tmp_path / "final" / "bundle" / "manifest.json").read_text())
+    assert man["frame"] == "site_fitted" and man["fit"] == out["final"]["fit"]
+    assert rsb.main(["site-check", str(tmp_path / "final" / "report.json"), "--survey", str(room), "--fit",
+                     str(tmp_path / "fit.json"), "--out", str(tmp_path / "check.json"), "--vehicle", str(VEHICLE),
+                     "--lidar", str(LIDAR)]) == 0
+    check = json.loads((tmp_path / "check.json").read_text())
+    assert check["loo"]["position_max_m"] < 0.02 and check["direct"]["position_max_m"] < 0.02
+
+
+def test_the_second_mapping_starts_the_odometry_on_the_fitted_start(tmp_path, settings, monkeypatch):
+    """Plan 2.2-6: ``drive --fit FIT --first-report REPORT`` places the main record's start on the fit's
+    ``origin_rear`` and names the fit in drive.json; a fit that is not ok, not of these records and settings, or not
+    made from that first report (Codex C2c review 2 P2) is refused before connecting (exit 2)."""
+    import math
+
+    from forklift_core.localization import slam_link
+    from forklift_core.localization.start_reloc import base_from_rear
+
+    folder = _site_survey(tmp_path, settings)
+
+    class Client:
+        def __init__(self, path, timeout_s):
+            self.bridge = FakeBridge()
+
+        def exchange(self, scan):
+            return self.bridge(scan)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(slam_link, "SlamLinkClient", Client)
+    sock = tmp_path / "slam.sock"
+    sock.touch()
+    origin = [0.03, -0.01, math.radians(2.0)]
+    records = rsb.check_records(rsb.survey_paths(folder), settings)[1]
+    first = tmp_path / "first_report.json"
+    first.write_text(json.dumps({"ok": True, "map_id": "f" * 16}))
+    site_sha = hashlib.sha256(SITE_RECORD.read_bytes()).hexdigest()
+    marks = {"mark_1": "M1", "mark_2": "M2", "mark_3": "M3"}
+    good = {"ok": True, "problems": [], "origin_rear": origin, "records": records,
+            "settings": rsb.settings_view(settings), "report_sha256": hashlib.sha256(first.read_bytes()).hexdigest(),
+            "first_map_id": "f" * 16, "site_record_sha256": site_sha, "marks": marks}
+    fit = tmp_path / "fit.json"
+    fit.write_text(json.dumps(good))
+    args = ["--laser=" + rsb.laser_arg(settings), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--fit", str(fit),
+            "--first-report", str(first)]
+    assert rsb.main(["drive", str(sock), str(folder), str(tmp_path / "d"), *args]) == 0
+    d = json.loads((tmp_path / "d" / "drive.json").read_text())
+    assert d["ok"] and d["fit"] == {"origin_rear": origin, "sha256": hashlib.sha256(fit.read_bytes()).hexdigest(),
+                                    "report_sha256": good["report_sha256"], "first_map_id": "f" * 16,
+                                    "site_record_sha256": site_sha, "marks": marks}
+    rows = [json.loads(r) for r in (tmp_path / "d" / "sends.jsonl").read_text().splitlines()]
+    start = next(r for r in rows if "start" in r["roles"])
+    assert start["odom"] == pytest.approx(list(base_from_rear(origin, settings.rear_offset_m)), abs=1e-6)
+    for n, (bad, why) in enumerate([({**good, "ok": False}, "fit_not_ok"),
+                                    ({**good, "records": []}, "fit_not_this_survey"),
+                                    ({**good, "settings": {}}, "fit_not_this_survey"),
+                                    ({**good, "report_sha256": "0" * 64}, "fit_not_this_first_build"),
+                                    ({**good, "first_map_id": "e" * 16}, "fit_not_this_first_build"),
+                                    ({k: v for k, v in good.items() if k != "marks"}, "fit_unreadable")]):
+        fit.write_text(json.dumps(bad))
+        assert rsb.main(["drive", str(sock), str(folder), str(tmp_path / f"d{n}"), *args]) == 2
+        assert json.loads((tmp_path / f"d{n}" / "drive.json").read_text())["problems"] == [[0, why]]
+
+
+def test_a_drive_that_cannot_copy_its_records_refuses_before_connecting(tmp_path, settings):
+    """Codex C2b review 3 P3: a record gone (or a full disk) between the check and the drive is a refusal (exit 2,
+    no connection), so the batch does not wait on the bridge."""
+    folder = tmp_path / "gone"
+    folder.mkdir()
+    out = tmp_path / "drive"
+    assert rsb.main(["drive", str(tmp_path / "no.sock"), str(folder), str(out), "--laser=" + rsb.laser_arg(settings),
+                     "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 2
+    assert json.loads((out / "drive.json").read_text())["problems"][0][1] == "records_unreadable"
+
+
+# --- the site_survey/1 report (plan 2.2-9, 2.7-5) ----------------------------------------------------------------------
+LAYOUT = REPO / "config" / "real" / "site" / "example_site_layout.yaml"
+
+
+def _report_parts(tmp_path, settings, *, graph_end=None, drop_ok=False, lidar=None):
+    """A finished build's parts: the final report (with an ``end`` node at ``graph_end``, rear axle, when given), its
+    fit, its site check, and the build's input copies (``copy_inputs`` of the operating settings)."""
+    folder, fit = _fitted(tmp_path, settings, (0.0, 0.0, 0.0))
+    final = _final_report(folder, settings, fit, map_id="c" * 64)  # a full map id (the registry's shared verdicts)
+    if graph_end is not None:
+        end = _forced_from({"start": tuple(graph_end)}, (0.0, 0.0, 0.0), settings.rear_offset_m)["start"]
+        final["forced"]["nodes"]["end"] = {**end, "node": 99}
+    (tmp_path / "final.json").write_text(json.dumps(final))
+    rc, _check = _site_check(tmp_path, folder, final, fit)
+    assert rc == 0
+    (tmp_path / "b1").mkdir()
+    rsb.copy_inputs(tmp_path / "b1", vehicle=VEHICLE, lidar=lidar or LIDAR, layer=rsb.LAYER,
+                    slam_params=rsb.SLAM_PARAMS, site_layout=LAYOUT)
+    if drop_ok:
+        (folder / "survey.jsonl.ok").unlink()
+    return folder, fit, final
+
+
+def _fixed_sha():
+    from forklift_core.live import site_record as sr
+
+    return sr.fixed_objects_sha256(sr.load_site_layout(LAYOUT))
+
+
+def _l4_pass(folder, build, settings, map_id, image="sha256:img", **over):
+    """An L4 pass bound to the build: its main record, its layer and SLAM parameter copies, its image and laser."""
+    from forklift_core.live import site_record as sr
+
+    kinds = json.loads((build / "inputs.json").read_text())["kinds"]
+    block = {"verdict": "pass", "map_id": map_id,
+             "record_sha256": hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest(),
+             "layer_sha256": hashlib.sha256((build / "inputs" / kinds["layer"]).read_bytes()).hexdigest(),
+             "slam_params_sha256": hashlib.sha256((build / "inputs" / kinds["slam_params"]).read_bytes()).hexdigest(),
+             "image": image, "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw],
+             "lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
+             "calibration_id": settings.calibration_id, "bundle": str((build.parent / "bundle").resolve()),
+             "bridge_token": "t" * 32, "socket": str((build / "l4_sock" / "slam.sock").resolve()),
+             "code_sha256": rsb.code_sha256(), "client_pycache_prefix": str((build / "l4_pycache").resolve()),
+             "start_rear": [float(v) for v in sr.load_site_record(folder / "site_record.yaml").start_rear]}
+    return {**block, **over}
+
+
+def bridge_params(params: Path, out: Path, pose, k: int = 1, edit=None, graph="/bundle/map") -> Path:
+    """TEST ONLY: the ``params_<k>.yaml`` a real bridge writes from its mapping parameters (instance_params)."""
+    import yaml
+    from slam_localization_params import localization_params
+
+    mapping = yaml.safe_load(params.read_text())
+    p = dict(localization_params(mapping, graph, [float(v) for v in pose])["slam_toolbox"]["ros__parameters"])
+    p.update(scan_topic=f"/slam_{k}/scan", map_name=f"/slam_{k}/map", transform_publish_period=0.0, use_sim_time=True)
+    if edit:
+        p.update(edit)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"params_{k}.yaml").write_text(yaml.safe_dump({"/**": {"ros__parameters": p}}))
+    return out
+
+
+def _old_out(tmp_path, l4):
+    """TEST ONLY: a container whose /out mount is an earlier run's folder (with a correct params file in it)."""
+    c = _container(tmp_path / "b1", l4, out_dir=tmp_path / "old_run" / "l4_bridge")
+    for m in c[0]["Mounts"]:
+        if m["Destination"] == "/out":
+            m["Source"] = str((tmp_path / "old_run" / "l4_bridge").resolve())
+    import shutil
+
+    shutil.rmtree(tmp_path / "b1" / "l4_bridge", ignore_errors=True)
+    return c
+
+
+def _extra_mount(container):
+    container[0]["Mounts"].append({"Destination": "/workspace/ros2/src/forklift_ros", "Source": "/old/forklift_ros"})
+    return container
+
+
+def _remount(container, dest, source):
+    for m in container[0]["Mounts"]:
+        if m["Destination"] == dest:
+            m["Source"] = source
+    return container
+
+
+def _stray(container, out):
+    (out / "params_backup.yaml").write_text((out / "params_1.yaml").read_text())
+    return container
+
+
+def _l4_start(l4):
+    from forklift_core.localization.start_reloc import base_from_rear
+
+    return base_from_rear(tuple(l4.get("start_rear") or (0.0, 0.0, 0.0)), rsb.load_settings(VEHICLE, LIDAR).rear_offset_m)
+
+
+def _container(build, l4, *, params_edit=None, pose=None, graph="/bundle/map", cmd=None, out_dir=None, **over):
+    """TEST ONLY: the ``docker inspect`` record of the L4 bridge container the runner started, and its output folder
+    with the instance parameters the bridge wrote."""
+    kinds = json.loads((build / "inputs.json").read_text())["kinds"]
+    params = (build / "inputs" / kinds["slam_params"]).resolve()
+    out = bridge_params(params, out_dir or build / "l4_bridge", _l4_start(l4) if pose is None else pose,
+                        edit=params_edit, graph=graph)
+    c = {"Image": "sha256:img", "Config": {"Labels": {"forklift.l4_token": l4.get("bridge_token")},
+                                           "Cmd": ["bash", "-c", rsb.L4_BRIDGE_SCRIPT if cmd is None else cmd]},
+         "Mounts": [{"Destination": "/params/slam.yaml", "Source": str(params)},
+                    {"Destination": "/workspace", "Source": str(rsb.ROOT)},
+                    {"Destination": "/bundle", "Source": l4.get("bundle")},
+                    {"Destination": "/run/slam", "Source": str(Path(l4.get("socket") or "/none/s").parent)},
+                    {"Destination": "/out", "Source": str(out.resolve())}]}
+    return [{**c, **over}]
+
+
+def _write_report(tmp_path, folder, fit, final, *, l4=None, erase="pass", out="site_survey_b1.json",
+                  container=None, layout=LAYOUT):
+    from tools.real_survey_build import load_settings
+
+    m = final["map_id"]
+    settings = load_settings(VEHICLE, LIDAR)
+    l4 = l4 if l4 is not None else _l4_pass(folder, tmp_path / "b1", settings, m)
+    (tmp_path / "l4.json").write_text(json.dumps(l4))
+    if container is None:
+        container = _container(tmp_path / "b1", l4)
+    text = '[{"Image": "sha256:img", "Con' if container == "TRUNCATED" else json.dumps(container)
+    (tmp_path / "l4_container.json").write_text(text)
+    args = ["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit", str(fit),
+            "--site-check", str(tmp_path / "check.json"), "--l4", str(tmp_path / "l4.json"),
+            "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(layout),
+            "--out", str(folder / out), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--image", "sha256:img",
+            "--l4-container", str(tmp_path / "l4_container.json")]
+    if erase is not None:
+        e = erase if isinstance(erase, dict) else {"verdict": erase, "map_id": m, "reasons": [],
+                                                   "fixed_objects_sha256": _fixed_sha()}
+        (tmp_path / "erase.json").write_text(json.dumps(e))
+        args += ["--erase", str(tmp_path / "erase.json")]
+    rc = rsb.main(args)
+    path = folder / out
+    return rc, (json.loads(path.read_text()) if path.exists() else None)
+
+
+def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_path, settings):
+    """Plan 2.7-5: the report binds the final map, its checks (each naming the map it read), the records as they are
+    now, the settings and layout the build used and the copies' hashes; the registry's shared verdicts find nothing."""
+    import slam_bundle_registry as reg
+
+    from forklift_core.live import site_record as sr
+
+    folder, fit, final = _report_parts(tmp_path, settings)
+    rc, rep = _write_report(tmp_path, folder, fit, final)
+    assert rc == 0 and rep["ok"] and rep["reasons"] == [], rep["reasons"]
+    assert rep["kind"] == "site_survey/1" and rep["map_id"] == final["map_id"]
+    assert rep["encoder_model"] == "real_wheel_odometry/1" and rep["site_record_sha256"] == SITE_SHA
+    assert rep["start_pose"] == final["forced"]["nodes"]["start"]["graph_pose"]
+    assert rep["fixed_objects_sha256"] == sr.fixed_objects_sha256(sr.load_site_layout(LAYOUT))
+    assert [r["path"] for r in rep["raw"]] == ["survey.jsonl", "survey.jsonl.ok"]
+    assert rep["raw"][0]["sha256"] == hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest()
+    assert rep["site_check"]["points"] == 3 and rep["site_check"]["map_id"] == final["map_id"]
+    assert rep["site_check"]["position_max_m"] >= rep["site_check"]["loo"]["position_max_m"]
+    assert rep["inputs"]["files"][LIDAR.relative_to(REPO).as_posix()] == hashlib.sha256(
+        LIDAR.read_bytes()).hexdigest() and rep["inputs"]["bridge_image"] == "sha256:img"
+    assert rep["inputs"]["changed"] == [] and len(rep["inputs"]["files"]) == 6
+    assert rep["fit"]["sha256"] == hashlib.sha256(fit.read_bytes()).hexdigest()
+    assert reg.site_verdicts(rep, final["map_id"]) == []
+    assert rsb.main(["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit",
+                     str(fit), "--site-check", str(tmp_path / "check.json"), "--l4", str(tmp_path / "l4.json"),
+                     "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(LAYOUT), "--out",
+                     str(folder / "site_survey_b1.json"), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 2
+
+
+@pytest.mark.parametrize("case, reason", [("erase_not_run", "erase_not_passed"), ("l4_unjudged", "l4_not_passed"),
+                                          ("l4_other_map", "check_map_mismatch"),
+                                          ("input_changed", "input_changed"), ("copy_gone", "input_changed"),
+                                          ("copy_added", "input_changed"), ("no_list", "input_changed"),
+                                          ("erase_other_layout", "check_layout_mismatch"),
+                                          ("l4_other_record", "l4_inputs_mismatch"),
+                                          ("l4_other_layer", "l4_inputs_mismatch"),
+                                          ("l4_other_image", "l4_inputs_mismatch"),
+                                          ("l4_other_lidar", "l4_inputs_mismatch"),
+                                          ("l4_other_code", "l4_inputs_mismatch"),
+                                          ("l4_shared_pycache", "l4_inputs_mismatch"),
+                                          ("layout_changed", "input_changed"),
+                                          ("container_other_image", "l4_inputs_mismatch"),
+                                          ("container_other_params", "l4_inputs_mismatch"),
+                                          ("container_other_token", "l4_inputs_mismatch"),
+                                          ("no_container", "l4_inputs_mismatch"),
+                                          ("report_other_layout", "site_layout_changed"),
+                                          ("bridge_other_params", "l4_inputs_mismatch"),
+                                          ("bridge_other_socket", "l4_inputs_mismatch"),
+                                          ("copies_other_lidar", "settings_changed"),  # the report reads the copies
+                                          ("bridge_old_out", "l4_inputs_mismatch"),
+                                          ("bridge_other_pose", "l4_inputs_mismatch"),
+                                          ("bridge_other_graph", "l4_inputs_mismatch"),
+                                          ("bridge_other_args", "l4_inputs_mismatch"),
+                                          ("bridge_longer_path", "l4_inputs_mismatch"),
+                                          ("bridge_second_value", "l4_inputs_mismatch"),
+                                          ("bridge_nan_pose", "l4_inputs_mismatch"),
+                                          ("bridge_stray_file", "l4_inputs_mismatch"),
+                                          ("bridge_huge_pose", "l4_inputs_mismatch"),
+                                          ("bridge_other_checkout", "l4_inputs_mismatch"),
+                                          ("bridge_extra_mount", "l4_inputs_mismatch"),
+                                          ("container_wrong_types", "l4_inputs_mismatch"),
+                                          ("container_truncated", "l4_inputs_mismatch"),
+                                          ("vehicle_copy_broken", "input_changed")])
+def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, settings, case, reason):
+    """Before C3c the erase check has not run: no report is registrable (plan 2.7). An L4 that could not judge, a check
+    of another map, a copy whose operating original changed during the build: not ok, each by name."""
+    import slam_bundle_registry as reg
+
+    folder, fit, final = _report_parts(tmp_path, settings, lidar=(REPO / "config/real/lidar.yaml"
+                                                                  if case == "copies_other_lidar" else None))
+    m = final["map_id"]
+    kw = {}
+    if case == "erase_not_run":
+        kw["erase"] = None
+    elif case == "l4_unjudged":
+        kw["l4"] = {"verdict": "unjudged", "reason": "too_few_scene_scans", "map_id": m}
+    elif case == "l4_other_map":
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, "n" * 16)
+    elif case.startswith("l4_other_"):  # Codex C3a round 3 P1: a pass of another record or other inputs, same map
+        key = {"record": "record_sha256", "layer": "layer_sha256", "image": "image",
+               "lidar": "lidar_sha256", "code": "code_sha256"}[case[len("l4_other_"):]]
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, **{key: "0" * 64})
+    elif case == "l4_shared_pycache":  # Codex C3a round 16 P1: the client read the checkout's own bytecode cache
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, client_pycache_prefix=None)
+    elif case == "input_changed":
+        (tmp_path / "b1" / "inputs" / LIDAR.relative_to(REPO)).write_text("edited: true\n")
+    elif case == "copy_gone":
+        (tmp_path / "b1" / "inputs" / LIDAR.relative_to(REPO)).unlink()
+    elif case == "copy_added":
+        (tmp_path / "b1" / "inputs" / "config" / "real" / "extra.yaml").write_text("x: 1\n")
+    elif case == "no_list":
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m)  # made from the list before it goes
+        kw["container"] = _container(tmp_path / "b1", kw["l4"])
+        (tmp_path / "b1" / "inputs.json").unlink()
+    elif case == "container_truncated":  # Codex C3a round 11 P2: an inspect file cut short
+        kw["container"] = "TRUNCATED"
+    elif case == "container_wrong_types":  # Codex C3a round 12 P2: JSON of the wrong shape
+        kw["container"] = [{"Image": "sha256:img", "Config": "bash", "Mounts": 7}]
+    elif case.startswith("container_") or case == "no_container":  # Codex C3a round 5 P1: not the runner's bridge
+        l4 = _l4_pass(folder, tmp_path / "b1", settings, m)
+        over = {"container_other_image": {"Image": "sha256:other"},
+                "container_other_params": {"Mounts": [{"Destination": "/params/slam.yaml", "Source": "/elsewhere"},
+                                                      {"Destination": "/bundle", "Source": l4["bundle"]}]},
+                "container_other_token": {"Config": {"Labels": {"forklift.l4_token": "u" * 32}}},
+                "no_container": None}[case]
+        kw["container"] = {} if over is None else _container(tmp_path / "b1", l4, **over)
+    elif case == "bridge_other_params":  # Codex C3a round 6 P1: the answering bridge read other mapping parameters
+        kw["container"] = _container(tmp_path / "b1", _l4_pass(folder, tmp_path / "b1", settings, m),
+                                     params_edit={"minimum_travel_distance": 9.0})
+    elif case == "bridge_other_socket":  # Codex C3a round 6 P1: L4 talked to a socket outside this container
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, socket=str(tmp_path / "elsewhere" / "slam.sock"))
+        l4c = _l4_pass(folder, tmp_path / "b1", settings, m)
+        kw["container"] = _container(tmp_path / "b1", l4c)
+    elif case.startswith("bridge_") and case not in ("bridge_other_params", "bridge_other_socket"):
+        # Codex C3a round 7 P1: an earlier run's output folder, or instance files on another start or graph, or a
+        # bridge started on other paths than the mounts
+        l4 = _l4_pass(folder, tmp_path / "b1", settings, m)
+        kw["container"] = {
+            "bridge_old_out": lambda: _old_out(tmp_path, l4),
+            "bridge_other_pose": lambda: _container(tmp_path / "b1", l4, pose=(0.3, 0.0, 0.0)),
+            "bridge_other_graph": lambda: _container(tmp_path / "b1", l4, graph="/elsewhere/map"),
+            "bridge_other_args": lambda: _container(tmp_path / "b1", l4,
+                                                    cmd="-p mapping_params:=/workspace/other.yaml -p output_dir:=/o"),
+            # Codex C3a round 8: a path that only starts with the mounted one, a second value after the right one,
+            # a start pose of NaN, a stray file beside the instance files
+            "bridge_longer_path": lambda: _container(tmp_path / "b1", l4, cmd=rsb.L4_BRIDGE_SCRIPT.replace(
+                "output_dir:=/out", "output_dir:=/out-archive")),
+            "bridge_second_value": lambda: _container(tmp_path / "b1", l4, cmd=rsb.L4_BRIDGE_SCRIPT.replace(
+                "-p output_dir:=/out", "-p output_dir:=/o --param output_dir:=/elsewhere # -p output_dir:=/out")),
+            "bridge_huge_pose": lambda: _container(tmp_path / "b1", l4, params_edit={"map_start_pose": [10 ** 400] * 3}),
+            "bridge_nan_pose": lambda: _container(tmp_path / "b1", l4, pose=(float("nan"),) * 3),
+            "bridge_stray_file": lambda: _stray(_container(tmp_path / "b1", l4), tmp_path / "b1" / "l4_bridge"),
+            # Codex C3a round 11 P1: the bridge's code from another checkout
+            "bridge_other_checkout": lambda: _remount(_container(tmp_path / "b1", l4), "/workspace", "/other/repo"),
+            # Codex C3a round 12 P1: a mount under /workspace shadowing the bridge's package
+            "bridge_extra_mount": lambda: _extra_mount(_container(tmp_path / "b1", l4)),
+        }[case]()
+    elif case == "vehicle_copy_broken":  # Codex C3a round 8 P2: a truncated copy is input_changed, not a crash
+        kinds = json.loads((tmp_path / "b1" / "inputs.json").read_text())["kinds"]
+        (tmp_path / "b1" / "inputs" / kinds["vehicle"]).write_text("chassis_model: [unclosed\n")
+    elif case == "report_other_layout":  # Codex C3a round 5 P2: the layout parsed must be the one the build copied
+        other = tmp_path / "other_layout.yaml"
+        other.write_text(LAYOUT.read_text() + "\n")
+        kw["layout"] = other
+    elif case == "layout_changed":  # Codex C3a round 4 P2: the build's layout copy is not what it copied
+        (tmp_path / "b1" / "site_layout.yaml").write_text((tmp_path / "b1" / "site_layout.yaml").read_text() + "\n")
+    else:  # Codex C3a round 2 P1: an erase pass judged on another layout's fixed objects
+        kw["erase"] = {"verdict": "pass", "map_id": m, "reasons": [], "fixed_objects_sha256": "f" * 64}
+    rc, rep = _write_report(tmp_path, folder, fit, final, **kw)
+    assert rc == (2 if reason in rsb.INPUT_REASONS else 1), rep["reasons"]  # plan 2.7-3: a changed input is 2
+    assert not rep["ok"] and reason in rep["reasons"], rep["reasons"]
+    if case == "erase_not_run":
+        assert rep["erase"] == {"verdict": "not_run", "map_id": None}
+        assert "erase_not_passed" in reg.site_verdicts(rep, m)
+    if case in ("input_changed", "copy_gone"):
+        assert rep["inputs"]["changed"] == [LIDAR.relative_to(REPO).as_posix()]
+    if case == "copy_added":
+        assert rep["inputs"]["changed"] == ["config/real/extra.yaml"]
+    if case == "no_list":
+        assert rep["inputs"]["changed"] == ["inputs.json"]
+    if case == "layout_changed":
+        assert rep["inputs"]["changed"] == ["site_layout.yaml"]
+
+
+def test_a_record_replaced_while_the_report_is_written_is_not_published(tmp_path, settings, monkeypatch):
+    """Codex C3a round 2 P1: the checks, the scan summary and ``raw`` read one copy of the records; a record (with a
+    matching .ok) put in place between the copy and the end of the writing is ``records_changed``."""
+    folder, fit, final = _report_parts(tmp_path, settings)
+    inner = rsb._site_survey_report
+
+    def swap(**kw):
+        out = inner(**kw)
+        rec = folder / "survey.jsonl"
+        rec.write_bytes(rec.read_bytes() + b"\n")
+        return out
+
+    monkeypatch.setattr(rsb, "_site_survey_report", swap)
+    rc, rep = _write_report(tmp_path, folder, fit, final)
+    assert rc == 2 and not rep["ok"] and rep["reasons"][0] == "records_changed", rep["reasons"]
+    assert rep["raw"][0]["sha256"] != hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest()
+
+
+def test_an_ok_withdrawn_while_the_report_is_written_closes_the_supplement(tmp_path, settings, monkeypatch):
+    """Codex C3a round 3 P2: the final comparison covers each record's .ok (there or not, and its hash)."""
+    folder, fit, final = _report_parts(tmp_path, settings, graph_end=(0.02, 0.0, 0.0))
+    inner = rsb._site_survey_report
+
+    def withdraw(**kw):
+        out = inner(**kw)
+        (folder / "survey.jsonl.ok").unlink()
+        return out
+
+    monkeypatch.setattr(rsb, "_site_survey_report", withdraw)
+    erase = {"verdict": "fail", "map_id": final["map_id"], "reasons": ["person_suspected"],
+             "fixed_objects_sha256": _fixed_sha()}
+    rc, rep = _write_report(tmp_path, folder, fit, final, erase=erase)
+    assert rc == 2 and rep["reasons"][0] == "records_changed" and rep["supplement_possible"] is False
+
+
+@pytest.mark.parametrize("end, drop_ok, expect", [((0.02, 0.0, 0.0), False, True), ((0.20, 0.0, 0.0), False, False),
+                                                  ((0.02, 0.0, 0.0), True, False), (None, False, False)])
+def test_a_supplement_is_offered_only_for_a_person_on_a_drive_that_ended_on_its_start(tmp_path, settings, end, drop_ok,
+                                                                                     expect):
+    """Plan 2.2-9 (Codex 16th round P2): [보충 주행] only when the erase check's person_suspected is the one reason, the
+    main drive's end node stopped within the start tolerance of the taped start (not 0.20 m off), and its .ok is
+    there."""
+    folder, fit, final = _report_parts(tmp_path, settings, graph_end=end, drop_ok=drop_ok)
+    erase = {"verdict": "fail", "map_id": final["map_id"], "reasons": ["person_suspected"],
+             "fixed_objects_sha256": _fixed_sha()}
+    rc, rep = _write_report(tmp_path, folder, fit, final, erase=erase)
+    # plan 2.7-3: 5 a supplement drive is needed; a record without its .ok is an input refusal (2)
+    assert rc == (5 if expect else 2 if drop_ok else 1) and not rep["ok"], rep["reasons"]
+    assert rep["supplement_possible"] is expect, rep["reasons"]
+
+
+# --- `all`: the build folder, the input copies, the runner and the report (plan 2.7-1/2) -------------------------------
+FAKE_RUNNER = """#!/bin/bash
+# TEST ONLY: stands in for deploy/survey/real_survey_build.sh -- leaves the parts FAKE_SRC holds in the build folder
+BUILD=$1; SURVEY=$2; FINAL=$3
+printf '%s\\n' "$VEHICLE" "$LIDAR" "$LAYER" "$PARAMS" "$SURVEY" "$FINAL" > "$BUILD/runner_args"
+[ -n "${FAKE_RC:-}" ] && { printf 'fake_reason\\n' > "$BUILD/runner_reason"; exit "$FAKE_RC"; }
+mkdir -p "$BUILD/final"
+cp "$FAKE_SRC/final.json" "$BUILD/final/build_report.json"
+cp "$FAKE_SRC/fit.json" "$BUILD/fit.json"
+cp "$FAKE_SRC/check.json" "$BUILD/site_check.json"
+[ -n "${FAKE_L4:-}" ] && "$VENV_PY" "$FAKE_SRC/l4.py" "$BUILD" "$SURVEY" "$FINAL" "$FAKE_SRC/l4_bridge" > "$BUILD/l4.json"
+printf 'sha256:fake\\n' > "$BUILD/image_id"
+exit 0
+"""
+
+
+def _all(tmp_path, folder, fit, final, *, l4=True, rc=None):
+    src = tmp_path / "src"
+    src.mkdir(exist_ok=True)
+    (src / "final.json").write_text(json.dumps(final))
+    (src / "fit.json").write_bytes(fit.read_bytes())
+    (src / "check.json").write_bytes((tmp_path / "check.json").read_bytes())
+    runner = tmp_path / "runner.sh"
+    runner.write_text(FAKE_RUNNER)
+    # the L4 pass the runner leaves: bound to the build's own copies (as the real l4 command writes it)
+    st = rsb.load_settings(VEHICLE, LIDAR)
+    (src / "l4.py").write_text(
+        "import hashlib, json, sys\nfrom pathlib import Path\n"
+        "build, survey = Path(sys.argv[1]), Path(sys.argv[2])\n"
+        "k = json.loads((build / 'inputs.json').read_text())['kinds']\n"
+        "h = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()\n"
+        f"print(json.dumps({{'verdict': 'pass', 'map_id': {final['map_id']!r}, "
+        "'record_sha256': h(survey / 'survey.jsonl'), 'layer_sha256': h(build / 'inputs' / k['layer']), "
+        "'slam_params_sha256': h(build / 'inputs' / k['slam_params']), 'image': 'sha256:fake', "
+        "'bundle': str(Path(sys.argv[3]).resolve()), 'bridge_token': 'tok', "
+        f"'code_sha256': {rsb.code_sha256()!r}, 'client_pycache_prefix': str((build / 'l4_pycache').resolve()), "
+        "'socket': str((build / 'l4_sock' / 'slam.sock').resolve()), "
+        f"'laser_xyz_yaw': {[float(v) for v in st.laser_xyz_yaw]!r}, 'lidar_sha256': {st.lidar_sha256!r}, "
+        f"'chassis_sha256': {st.chassis_sha256!r}, 'calibration_id': {st.calibration_id!r}}}))\n"
+        "(build / 'l4_container.json').write_text(json.dumps([{'Image': 'sha256:fake', "
+        "'Config': {'Labels': {'forklift.l4_token': 'tok'}, 'Cmd': ['bash', '-c', "
+        f"{rsb.L4_BRIDGE_SCRIPT!r}]}}, 'Mounts': ["
+        "{'Destination': '/params/slam.yaml', 'Source': str((build / 'inputs' / k['slam_params']).resolve())}, "
+        "{'Destination': '/bundle', 'Source': str(Path(sys.argv[3]).resolve())}, "
+        "{'Destination': '/run/slam', 'Source': str((build / 'l4_sock').resolve())}, "
+        f"{{'Destination': '/workspace', 'Source': {str(rsb.ROOT)!r}}}, "
+        "{'Destination': '/out', 'Source': str((build / 'l4_bridge').resolve())}]}]))\n"
+        "import shutil\n(build / 'l4_bridge').mkdir(exist_ok=True)\n"
+        "shutil.copyfile(Path(sys.argv[4]) / 'params_1.yaml', build / 'l4_bridge' / 'params_1.yaml')\n")
+    from forklift_core.live import site_record as sr
+
+    start = _l4_start({"start_rear": sr.load_site_record(folder / "site_record.yaml").start_rear})
+    bridge_params(rsb.SLAM_PARAMS, src / "l4_bridge", start)  # what a bridge on the build's copy (same bytes) writes
+    env = {"FAKE_SRC": str(src), "VENV_PY": sys.executable, **({"FAKE_L4": "1"} if l4 else {}),
+           **({"FAKE_RC": str(rc)} if rc is not None else {})}
+    return rsb.build_all(folder, site_layout=LAYOUT, vehicle=VEHICLE, lidar=LIDAR, runner=runner, env=env)
+
+
+def test_all_reserves_a_build_copies_the_inputs_and_writes_the_report(tmp_path, settings):
+    """Plan 2.7-1/2: ``b<k>/`` is taken by making it, the settings are copied under ``b<k>/inputs/`` at their
+    repository paths and the runner gets the copies; the final bundle is ``<folder>b<k>`` beside the folder; the
+    report is ``site_survey_b<k>.json`` (before C3c the erase check has not run: not registrable)."""
+    folder, fit, final = _report_parts(tmp_path, settings)
+    rc, line = _all(tmp_path, folder, fit, final)
+    build = folder / "b1"
+    assert line["build"] == str(build) and line["report"] == str(folder / "site_survey_b1.json")
+    args = (build / "runner_args").read_text().splitlines()
+    rel = LIDAR.relative_to(REPO)
+    assert args[:4] == [str(build / "inputs" / "config/real/vehicle.yaml"), str(build / "inputs" / rel),
+                        str(build / "inputs" / "config/real/obstacle_layer_real.yaml"),
+                        str(build / "inputs" / rsb.SLAM_PARAMS.relative_to(REPO))]
+    assert args[4:] == [str(build / "survey"), str(folder.parent / f"{folder.name}b1")]  # the build's own copy
+    assert sorted(f.name for f in (build / "survey").iterdir()) == ["site_record.yaml", "survey.jsonl",
+                                                                  "survey.jsonl.ok"]
+    rep = json.loads((folder / "site_survey_b1.json").read_text())
+    assert rc == 1 and rep["reasons"] == ["erase_not_passed"], rep["reasons"]
+    assert rep["inputs"]["changed"] == [] and rep["inputs"]["bridge_image"] == "sha256:fake"
+    assert json.loads((build / "inputs.json").read_text())["kinds"]["lidar"] == rel.as_posix()
+    _rc2, line2 = _all(tmp_path, folder, fit, final)  # the next build is b2, the first left as it was
+    assert line2["build"] == str(folder / "b2") and (folder / "site_survey_b2.json").exists()
+
+
+@pytest.mark.parametrize("rc, l4, expect, reason", [(3, True, 3, "fake_reason"), (2, True, 2, "fake_reason"),
+                                                    (None, False, 1, "build_incomplete: l4")])
+def test_all_reports_a_runner_that_stopped_or_left_a_part_out(tmp_path, settings, rc, l4, expect, reason):
+    folder, fit, final = _report_parts(tmp_path, settings)
+    got, line = _all(tmp_path, folder, fit, final, l4=l4, rc=rc)
+    assert got == expect and line["reason"] == reason and line["report"] is None
+    assert not (folder / "site_survey_b1.json").exists()
+
+
+def test_all_refuses_a_settings_file_outside_the_repository(tmp_path, settings):
+    folder, fit, final = _report_parts(tmp_path, settings)
+    outside = tmp_path / "lidar.yaml"
+    outside.write_bytes(LIDAR.read_bytes())
+    rc, line = rsb.build_all(folder, site_layout=LAYOUT, vehicle=VEHICLE, lidar=outside, runner=tmp_path / "none.sh")
+    assert rc == 2 and line["reason"].startswith("input_refused: ValueError: input_outside_repo")
+
+
+def test_all_refuses_a_folder_that_is_not_a_survey_with_its_line(tmp_path):
+    """Codex C3a round 4 P2: exit 2 and the JSON line, no b<k>/ made."""
+    rc, line = rsb.build_all(tmp_path / "nowhere", site_layout=LAYOUT, vehicle=VEHICLE, lidar=LIDAR)
+    assert rc == 2 and line["reason"].startswith("input_refused: not a survey folder") and line["build"] is None
+
+
+def test_a_vehicle_naming_its_chassis_by_an_absolute_path_is_refused(tmp_path):
+    """Codex C3a round 4 P2: the copied vehicle.yaml would still read the original chassis files."""
+    import yaml
+
+    data = yaml.safe_load(VEHICLE.read_text())
+    data["chassis_model"] = str((VEHICLE.parent / data["chassis_model"]).resolve())
+    vehicle = tmp_path / "vehicle.yaml"
+    vehicle.write_text(yaml.safe_dump(data))
+    (tmp_path / "b1").mkdir()
+    with pytest.raises(ValueError, match="input_chassis_absolute"):
+        rsb.copy_inputs(tmp_path / "b1", vehicle=vehicle, lidar=LIDAR, layer=rsb.LAYER, slam_params=rsb.SLAM_PARAMS,
+                        site_layout=LAYOUT)
+
+
+def test_all_reports_a_build_folder_it_cannot_make_with_its_line(tmp_path, settings, monkeypatch):
+    """Codex C3a round 5 P2: the folder reads but takes no b<k>/ -- exit 3 and the JSON line."""
+    folder, _fit, _final = _report_parts(tmp_path, settings)
+
+    def refuse(folder):
+        raise PermissionError(13, "Permission denied", str(folder / "b1"))
+
+    monkeypatch.setattr(rsb, "reserve_build", refuse)
+    rc, line = rsb.build_all(folder, site_layout=LAYOUT, vehicle=VEHICLE, lidar=LIDAR)
+    assert rc == 3 and line["reason"].startswith("environment: cannot reserve a build") and line["build"] is None
+
+
+def test_the_instance_keys_are_the_bridge_s():
+    """The keys the report leaves out of the bridge's parameter check are the ones real_slam_bridge.instance_params
+    puts over the mapping parameters (read from its source: the module needs ROS)."""
+    import ast
+
+    src = (REPO / "ros2/src/forklift_ros/forklift_ros/real_slam_bridge.py").read_text()
+    fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "instance_params")
+    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "update"]
+    assert len(calls) == 1 and tuple(k.arg for k in calls[0].keywords) == rsb.INSTANCE_KEYS
+
+
+def test_a_report_judged_with_settings_other_than_the_copies_is_refused(tmp_path, settings):
+    """Codex C3a round 7 P2: the vehicle calibration read back from the build's copies must be the one judged with
+    (the report command now reads the copies itself; the writer still checks a caller that passes others)."""
+    import dataclasses
+
+    folder, fit, final = _report_parts(tmp_path, settings)
+    l4 = _l4_pass(folder, tmp_path / "b1", settings, final["map_id"])
+    rep = rsb.site_survey_report(
+        survey=folder, final_raw=json.dumps(final).encode(), fit_raw=fit.read_bytes(),
+        site_check=json.loads((tmp_path / "check.json").read_text()), l4=l4, erase=None,
+        inputs=rsb.input_block(tmp_path / "b1" / "inputs", "sha256:img"),
+        settings=dataclasses.replace(settings, calibration_id="other"), layout_path=LAYOUT,
+        l4_container=_container(tmp_path / "b1", l4))
+    assert "settings_not_the_copies" in rep["reasons"] and rsb.report_exit(rep) == 2
+
+
+def test_the_runner_starts_the_l4_bridge_with_the_command_the_report_checks(tmp_path):
+    """Codex C3a round 9 P1: the runner passes the tool's script unchanged (command substitution keeps its final
+    newline through the x guard) and the report accepts only that exact command."""
+    import subprocess
+
+    src = (REPO / "deploy/survey/real_survey_build.sh").read_text()
+    assert '"$IMAGE_ID" bash -c "$L4SCRIPT"' in src and '--entrypoint ""' in src
+    import re
+
+    block = src[src.index('docker run -d --name "$L4N"'):src.index('bash -c "$L4SCRIPT"')]
+    dests = [m.split(":")[1] for m in re.findall(r'-v "([^"]+)"', block)]
+    assert sorted(dests) == sorted(rsb.L4_MOUNTS)  # the runner mounts exactly what the report checks
+    capture = 'L4SCRIPT=$("$@" && printf x) || exit 3; L4SCRIPT=${L4SCRIPT%x}; printf %s "$L4SCRIPT"'
+    assert 'L4SCRIPT=$("${TOOL[@]}" l4-script && printf x) || stop 3' in src
+    got = subprocess.run(["bash", "-c", capture, "_", sys.executable, str(REPO / "tools/real_survey_build.py"),
+                          "l4-script"], capture_output=True, text=True, check=True).stdout
+    ok = {"Cmd": ["bash", "-c", got], "Entrypoint": None}
+    assert got == rsb.L4_BRIDGE_SCRIPT and rsb._bridge_command_is_the_runner_s(ok)
+    assert not rsb._bridge_command_is_the_runner_s({**ok, "Cmd": ["bash", "-c", got + "# -p output_dir:=/out\n"]})
+    # Codex C3a round 10: an image entrypoint in front of the command; a tool that fails is not an empty script
+    assert not rsb._bridge_command_is_the_runner_s({**ok, "Entrypoint": ["/ros_entrypoint.sh"]})
+    failed = subprocess.run(["bash", "-c", capture, "_", "false"], capture_output=True, text=True, check=False)
+    assert failed.returncode == 3 and failed.stdout == ""
+    # Codex C3a rounds 16-17: every l4 call (the pre-check and the check) reads an empty bytecode cache the runner
+    # made for it with mkdir (which fails on an existing folder), not the checkout's older .pyc
+    calls = [ln for ln in src.splitlines() if '"${L4ARGS[@]}"' in ln]
+    assert len(calls) == 2
+    for ln in calls:
+        cache = re.match(r'PYTHONPYCACHEPREFIX="\$BUILD/(\w+)" "\$\{TOOL\[@\]\}" "\$\{L4ARGS\[@\]\}"', ln)
+        assert cache, ln
+        made = [m for m in re.findall(r'^mkdir ([^|]+)\|\|', src, re.M) if f'"$BUILD/{cache[1]}"' in m]
+        assert made and src.index(made[0]) < src.index(ln)
+    assert len({re.match(r'PYTHONPYCACHEPREFIX="([^"]+)"', ln)[1] for ln in calls}) == 2
+
+
+def test_the_code_hash_follows_the_code_l4_runs(tmp_path):
+    """Codex C3a round 13 P1: a change to any file of the judged code changes the hash L4 records."""
+    import shutil
+
+    root = tmp_path / "root"
+    for t in rsb.CODE_TREES:
+        shutil.copytree(REPO / t, root / t, ignore=shutil.ignore_patterns("__pycache__"))
+    for f in rsb.CODE_FILES:
+        (root / f).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / f, root / f)
+    before = rsb.code_sha256(root)
+    assert before == rsb.code_sha256(REPO)
+    f = root / "src/forklift_core/localization/slam_map.py"
+    f.write_text(f.read_text() + "\n# changed\n")
+    assert rsb.code_sha256(root) != before

@@ -288,7 +288,9 @@ def _zero_share(frames, mask) -> dict | None:
 def _legs_mask(meta: dict, spec: dict, face: str, height: float,
                deck: float) -> tuple[np.ndarray, str] | tuple[None, None]:
     """The three legs of the face (centre and +-spacing) below the deck, at the narrowest measured leg width, each
-    pushed back by its measured setback (``leg_setback_m``: [centre, left end, right end], or [centre] alone).
+    pushed back by its measured setback (``leg_setback_m``: [centre, left end, right end], or [centre] alone; six
+    on the 42 face are faces A then B, and face A's three are used -- as with three alone, the captures do not say
+    which 42 face they saw).
     Returns the mask and how the setbacks were set: ``measured`` (every leg), ``partial`` (the centre's used for the
     ends) or ``approximate`` (none measured: the legs drawn on the deck's face plane, so near or turned captures can
     mix pocket or background pixels in)."""
@@ -303,7 +305,7 @@ def _legs_mask(meta: dict, spec: dict, face: str, height: float,
     back = (body.get("leg_setback_m") or {}).get("value")
     if back is None:
         setbacks, how = (0.0, 0.0, 0.0), "approximate"
-    elif len(back) == 3:
+    elif len(back) in (3, 6):
         setbacks, how = (back[2], back[0], back[1]), "measured"  # offsets -spacing (right), 0, +spacing (left)
     else:
         setbacks, how = (back[0], back[0], back[0]), "partial"
@@ -641,6 +643,9 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if str(REPO) not in sys.path:  # run as a script: ``tools`` is the repository's folder, not an installed package
         sys.path.insert(0, str(REPO))
+        # and this checkout's own core ahead of whatever forklift_core the interpreter has installed (another tree:
+        # the bundled model's fork-trial import is not in it)
+        sys.path.insert(0, str(REPO / "src"))
     if a.cmd == "run":
         run_far(a.data, a.out, a.arms or [DEFAULT_ARM], a.only, a.jobs, a.measurements)
         return 0

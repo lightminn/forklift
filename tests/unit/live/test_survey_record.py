@@ -18,7 +18,7 @@ import pytest
 from forklift_core.live import survey_record as sv
 from forklift_core.plant.bringup import Sample
 
-SITE = b"kind: site_record/1\nsite: hall-a\n"
+SITE = (Path(__file__).resolve().parents[3] / "config" / "real" / "site" / "example_site_record.yaml").read_bytes()
 
 
 def _rows(path):
@@ -89,10 +89,10 @@ def test_the_request_order_start_marks_end(tmp_path, site):
     assert rec.request("survey_end", 1)[0] == "survey_not_started"
     assert rec.request("survey_start", 5)[0] is None
     assert rec.request("survey_start", 6)[0] == "survey_started"
-    for i in range(sv.MARKS):
-        why, fields = rec.request("survey_mark", 10 + i)
+    for i, mark in enumerate(("M2", "M1", "M3")):  # any order: the operator names the mark at the press
+        why, fields = rec.request("survey_mark", 10 + i, mark=mark)
         assert why is None and fields["survey"]["marks"] == i + 1
-    assert rec.request("survey_mark", 20)[0] == "survey_marks_full"
+    assert rec.request("survey_mark", 20, mark="M1")[0] == "survey_marks_full"
     why, fields = rec.request("survey_end", 30)
     assert why is None and fields["survey"]["state"] in ("ending", "ended")  # closed off the control loop
     assert rec.wait_closed(5.0)["record"]["finished"] is True
@@ -102,6 +102,7 @@ def test_the_request_order_start_marks_end(tmp_path, site):
     kinds = [r["t"] for r in rows]
     assert kinds == ["header", "survey_start", "survey_mark", "survey_mark", "survey_mark", "survey_end", "footer"]
     assert [r.get("index") for r in rows if r["t"] == "survey_mark"] == [1, 2, 3]
+    assert [r.get("id") for r in rows if r["t"] == "survey_mark"] == ["M2", "M1", "M3"]
     assert rows[-1]["dropped"] == 0 and rows[-1]["write_errors"] == 0 and rows[-1]["end_ns"] == 30
     assert rows[-1]["after_end_states"] == 0 and rows[-1]["measured_after_end"] is False  # no STATE came: unjudged
 
@@ -139,6 +140,26 @@ def test_the_after_end_wait_is_bounded(tmp_path, site, monkeypatch):
     rec.put_state(Sample(20_000_000, None), read_ns=None, conn=1, delay_bound_s=0.0)  # after the close: ignored
     foot = _rows(rec.path)[-1]
     assert foot["after_end_states"] == 1 and foot["measured_after_end"] is False and foot["dropped"] == 0
+
+
+def test_a_mark_press_names_one_of_the_site_records_marks_once(tmp_path, site):
+    """Codex C2c review 1 P2: the press names the mark (``M2 도착``) -- an id the site record does not hold, none, or one
+    pressed already is refused and nothing is recorded; the view lists the marks pressed."""
+    rec = _open(tmp_path, site)
+    rec.request("survey_start", 1)
+    assert rec.request("survey_mark", 2)[0] == "survey_mark_unknown"
+    assert rec.request("survey_mark", 3, mark="M9")[0] == "survey_mark_unknown"
+    assert rec.request("survey_mark", 4, mark="M3")[0] is None
+    why, fields = rec.request("survey_mark", 5, mark="M3")
+    assert why == "survey_mark_repeated" and fields["survey"]["marked"] == ["M3"] and fields["survey"]["marks"] == 1
+
+
+def test_a_site_record_that_does_not_load_starts_no_survey(tmp_path):
+    bad = tmp_path / "bad.yaml"
+    bad.write_bytes(b"kind: site_record/1\nsite: hall-a\n")
+    with pytest.raises(ValueError):
+        _open(tmp_path, bad)
+    assert not (tmp_path / "bundles" / "hall-a_s1" / "survey.jsonl").exists()
 
 
 def test_an_unknown_request_is_refused():

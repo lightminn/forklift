@@ -1,0 +1,542 @@
+{
+ "preliminary": "G4 \uc804 \uc608\ube44 C",
+ "cb": {
+  "judged_pairs": 15,
+  "excluded": [],
+  "excluded_over_cap": false,
+  "pending": [],
+  "reruns_left": 6,
+  "notes": [],
+  "items": {
+   "Cb1": false,
+   "Cb2": true,
+   "Cb3": false,
+   "Cb4": true
+  },
+  "items_detail": {
+   "Cb1": {
+    "pass": false,
+    "drop": {
+     "pairs": 15,
+     "gyro_smaller": 7,
+     "gyro_larger": 6,
+     "ties": 2,
+     "p_gyro_smaller": 0.5,
+     "p_gyro_larger": 0.70947265625,
+     "pass": false,
+     "worse": false
+    },
+    "fill": {
+     "pairs": 15,
+     "gyro_smaller": 7,
+     "gyro_larger": 6,
+     "ties": 2,
+     "p_gyro_smaller": 0.5,
+     "p_gyro_larger": 0.70947265625,
+     "pass": false,
+     "worse": false
+    },
+    "worse": false
+   },
+   "Cb1_failures_inf": {
+    "drop": {
+     "pairs": 15,
+     "gyro_smaller": 7,
+     "gyro_larger": 6,
+     "ties": 2,
+     "p_gyro_smaller": 0.5,
+     "p_gyro_larger": 0.70947265625
+    },
+    "fill": {
+     "pairs": 15,
+     "gyro_smaller": 7,
+     "gyro_larger": 6,
+     "ties": 2,
+     "p_gyro_smaller": 0.5,
+     "p_gyro_larger": 0.70947265625
+    }
+   },
+   "Cb2": {
+    "pass": true,
+    "drop": {
+     "complete_steer": 15,
+     "complete_gyro": 15,
+     "pass": true
+    },
+    "fill": {
+     "complete_steer": 15,
+     "complete_gyro": 15,
+     "pass": true
+    }
+   },
+   "Cb3": {
+    "pass": false,
+    "drop": {
+     "pairs": 15,
+     "forbidden_steer": 0,
+     "forbidden_gyro": 0,
+     "not_inserted_steer": 0,
+     "not_inserted_gyro": 0,
+     "median_diff_mm": 1.7359555619971,
+     "gyro_max_mm": 23.01012900461696,
+     "steer_max_mm": 3.76933397295564,
+     "pass": false
+    },
+    "fill": {
+     "pairs": 15,
+     "forbidden_steer": 0,
+     "forbidden_gyro": 0,
+     "not_inserted_steer": 0,
+     "not_inserted_gyro": 0,
+     "median_diff_mm": 1.7359555619971,
+     "gyro_max_mm": 23.01012900461696,
+     "steer_max_mm": 3.76933397295564,
+     "pass": false
+    }
+   },
+   "Cb4": {
+    "pass": true,
+    "drop": {
+     "slam_steer": 0,
+     "slam_gyro": 0,
+     "pass": true
+    },
+    "fill": {
+     "slam_steer": 0,
+     "slam_gyro": 0,
+     "pass": true
+    }
+   },
+   "expected_refusals": {
+    "drop": {
+     "steer": 0,
+     "gyro": 0
+    },
+    "fill": {
+     "steer": 0,
+     "gyro": 0
+    }
+   }
+  },
+  "per_scene": {
+   "line_1_m": {
+    "pairs": 5,
+    "complete_steer": 5,
+    "complete_gyro": 5,
+    "cb1": {
+     "pairs": 5,
+     "gyro_smaller": 4,
+     "gyro_larger": 0,
+     "ties": 1,
+     "p_gyro_smaller": 0.0625,
+     "p_gyro_larger": 1.0
+    }
+   },
+   "line_2_m": {
+    "pairs": 5,
+    "complete_steer": 5,
+    "complete_gyro": 5,
+    "cb1": {
+     "pairs": 5,
+     "gyro_smaller": 2,
+     "gyro_larger": 3,
+     "ties": 0,
+     "p_gyro_smaller": 0.8125,
+     "p_gyro_larger": 0.5
+    }
+   },
+   "aisle_rack": {
+    "pairs": 5,
+    "complete_steer": 5,
+    "complete_gyro": 5,
+    "cb1": {
+     "pairs": 5,
+     "gyro_smaller": 1,
+     "gyro_larger": 3,
+     "ties": 1,
+     "p_gyro_smaller": 0.9375,
+     "p_gyro_larger": 0.3125
+    }
+   }
+  },
+  "runs": [
+   {
+    "pair": "line_1_m_s30",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.049750531890539476,
+    "loss_mm": 1.64741102608445,
+    "cycle_s": 228.48334524966776,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "line_1_m_s30",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.03664607260795643,
+    "loss_mm": 2.84904320480008,
+    "cycle_s": 217.72501135524362,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "line_1_m_s31",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.039123446400023416,
+    "loss_mm": 2.97998624345038,
+    "cycle_s": 227.6833452079445,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "line_1_m_s31",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.03506720147137769,
+    "loss_mm": 3.20212924106971,
+    "cycle_s": 219.95001147128642,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "line_1_m_s32",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.04481546267297718,
+    "loss_mm": 1.57127104107262,
+    "cycle_s": 227.75001187808812,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "line_1_m_s32",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.03874450095078138,
+    "loss_mm": 12.08064364372096,
+    "cycle_s": 226.85001183114946,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "line_1_m_s33",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.040648857476117316,
+    "loss_mm": 2.13162911722691,
+    "cycle_s": 218.9916780879721,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "line_1_m_s33",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.04090934525581948,
+    "loss_mm": 3.68539725016766,
+    "cycle_s": 227.17501184809953,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "line_1_m_s34",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.049105712417577156,
+    "loss_mm": 0.46987473866025,
+    "cycle_s": 228.3916785782203,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "line_1_m_s34",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.04733114362896539,
+    "loss_mm": 2.70221499901731,
+    "cycle_s": 225.89167844783515,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "line_2_m_s35",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.02898871944099293,
+    "loss_mm": 2.42620358274603,
+    "cycle_s": 228.63334525749087,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "line_2_m_s35",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.034154207352427184,
+    "loss_mm": 23.01012900461696,
+    "cycle_s": 235.55001228488982,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "line_2_m_s36",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.04062057664977287,
+    "loss_mm": 2.86708518084335,
+    "cycle_s": 228.69167859386653,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "line_2_m_s36",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.03887053430199215,
+    "loss_mm": 1.71441046077141,
+    "cycle_s": 240.00834585074335,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "line_2_m_s37",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.03811603198945175,
+    "loss_mm": 3.76933397295564,
+    "cycle_s": 232.80001214146614,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "line_2_m_s37",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.04003676118006712,
+    "loss_mm": 15.57047145906786,
+    "cycle_s": 236.51667900197208,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "line_2_m_s38",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.03836249821624255,
+    "loss_mm": 2.69513673036694,
+    "cycle_s": 232.45001212321222,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "line_2_m_s38",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.030275555284546375,
+    "loss_mm": 3.27540122899276,
+    "cycle_s": 242.03334595635533,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "line_2_m_s39",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.03315411069383955,
+    "loss_mm": 2.36215770096265,
+    "cycle_s": 230.80834537092596,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "line_2_m_s39",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.0437885914505194,
+    "loss_mm": 0.51347448762647,
+    "cycle_s": 235.70001229271293,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "aisle_rack_s40",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.06425878000673552,
+    "loss_mm": 1.73175223403867,
+    "cycle_s": 290.4250151468441,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "aisle_rack_s40",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.06348144971109942,
+    "loss_mm": 10.84314391735618,
+    "cycle_s": 261.59168030973524,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "aisle_rack_s41",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.09004293912270882,
+    "loss_mm": 0.82917587814412,
+    "cycle_s": 268.56668067350984,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "aisle_rack_s41",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.04001409494556912,
+    "loss_mm": 16.61128789115165,
+    "cycle_s": 282.22501471918076,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "aisle_rack_s42",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.05755419621671455,
+    "loss_mm": 2.45337354062621,
+    "cycle_s": 274.68334765918553,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "aisle_rack_s42",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.08766857661879186,
+    "loss_mm": 4.18932910262331,
+    "cycle_s": 269.0083473632112,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "aisle_rack_s43",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.05344615114255898,
+    "loss_mm": 2.44997381173403,
+    "cycle_s": 254.85001329146326,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "aisle_rack_s43",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.05469266234706733,
+    "loss_mm": 17.44876179188911,
+    "cycle_s": 279.70001458749175,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   },
+   {
+    "pair": "aisle_rack_s44",
+    "arm": "steer",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.0537473337247141,
+    "loss_mm": 0.78739892503498,
+    "cycle_s": 259.6250135404989,
+    "gyro_prewarm": null
+   },
+   {
+    "pair": "aisle_rack_s44",
+    "arm": "gyro",
+    "outcome": "complete",
+    "failure_reason": null,
+    "position_m": 0.07288826344744993,
+    "loss_mm": 1.00256928499159,
+    "cycle_s": 363.216685609892,
+    "gyro_prewarm": {
+     "blocks_tried": 1,
+     "blocks_accepted": 1,
+     "first_bias_s": 0.5000000260770321,
+     "ready_s": 0.5000000260770321
+    }
+   }
+  ],
+  "status": "\uacc4\uc0b0\ub428"
+ },
+ "ca_attempts": []
+}

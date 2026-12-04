@@ -164,5 +164,30 @@ def frame_sha256(z16) -> str:
     return hashlib.sha256(a.tobytes()).hexdigest()
 
 
+_HEX12 = frozenset("0123456789abcdef")
+
+
+def _pair(value, keys: tuple[str, str], name: str):
+    """``{serial, <record>}``: both null (None) or a serial and 12 lower-case hex (the pair); else ``ValueError``."""
+    if not isinstance(value, dict) or set(value) != set(keys):
+        raise ValueError(f"{name}: expected {{{', '.join(keys)}}}, got {value!r}")
+    serial, sha = value[keys[0]], value[keys[1]]
+    if serial is None and sha is None:
+        return None
+    if not (isinstance(serial, str) and serial and isinstance(sha, str) and len(sha) == 12 and set(sha) <= _HEX12):
+        raise ValueError(f"{name}: a serial and 12 hex digits, or both null; got {value!r}")
+    return serial, sha
+
+
+def mount_record(raw: dict):
+    """``depth.yaml mount.record`` (P3 design 2.4): ``(serial, sha12)`` of the camera-mount measurement the mount
+    came from, or None (unmeasured, cleared by invalidate-mount, or an older file without the key)."""
+    mount = (raw or {}).get("mount") or {}
+    if "record" not in mount:
+        return None
+    return _pair(mount["record"], ("serial", "sha12"), "mount.record")
+
+
 __all__ = ["APPLIES_KEYS", "DEPTH_YAML", "DepthConfig", "SCHEMA", "SENSOR_KEYS", "calib_id", "frame_sha256",
+           "mount_record",
            "load_depth_config"]
