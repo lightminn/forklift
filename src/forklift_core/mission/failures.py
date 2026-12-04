@@ -97,6 +97,8 @@ PREFIXES = {
     # recovery_from_<phase>)
     "surface_too_high": MISSION, "surface_invalid": MISSION, "lift_target_exceeds_stroke": MISSION,
     "surface_unsupported:": MISSION, "surface:": MISSION, "recovery_required:": MISSION,
+    # A2b-2: the test-only --raised-inject loaded_runner end (a batch run's; the operating launchers refuse it)
+    "raised_inject:": MISSION,
 }
 
 # The require sites whose reason is made at run time, by (file, expression), with what their values are.
@@ -109,6 +111,10 @@ DYNAMIC_SITES = {
     ("sim/isaac/run_transport.py", "contacts_why_ or ''"): MISSION,
     # lift-height plan 7: a raised job refused before Isaac ("surface_unsupported:*", "surface_too_high", ...)
     ("sim/isaac/run_transport.py", "str(refused_)"): MISSION,
+    # A2b plan 2.8: the stage prerequisites ("surface_unsupported:stage_offsets", "...:stage_time_sampled")
+    ("sim/isaac/run_transport.py", "'' if refusal_ is None else refusal_[0]"): MISSION,
+    # A2b-2: a test-only injection refused before Isaac ("--raised-inject <kind> needs ...")
+    ("sim/isaac/run_transport.py", "why_ or ''"): MISSION,
     ("sim/isaac/run_transport.py", "f"): SESSION,  # f-strings with no fixed head (setup messages)
     ("sim/isaac/run_transport.py", "slam_reason_"): SESSION,  # an L4 reason (slam_map_*, slam_not_localized) or the link's
     ("sim/isaac/run_transport.py", "reason_"): SCENE,  # scene_require's own raise: the truth checks' reasons

@@ -286,7 +286,7 @@ def test_the_raised_injection_needs_a_format_2_record_a_raised_job_and_for_tilt_
     assert p.returncode == 2 and "needs --use-perception" in p.stderr, p.stderr
     p = _check(*raised, *RECORD2, "--raised-inject", "nope")
     assert p.returncode == 2 and "invalid choice" in p.stderr
-    for kind in ("pick_obstacle", "drop_obstacle", "loaded_core", "loaded_runner"):
+    for kind in ("pick_obstacle", "drop_obstacle", "loaded_core", "loaded_runner", "contacts_unreadable"):
         p = _check(*raised, *RECORD2, "--raised-inject", kind)
         assert p.returncode == 0, (kind, p.stderr)
 

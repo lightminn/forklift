@@ -1362,12 +1362,14 @@ def arguments() -> argparse.Namespace:
                         "a wrong jump would be; with ,hold not before the tracker is holding, so the jump comes out "
                         "at the release. Unattended relocalization batches with the check on or shadow.")
     parser.add_argument("--raised-inject", choices=("pick_obstacle", "drop_obstacle", "far_tilt", "near_tilt",
-                                                    "loaded_core", "loaded_runner"), default=None,
+                                                    "loaded_core", "loaded_runner", "contacts_unreadable"),
+                        default=None,
                         help="Test only (A2b-2, docs/plans/2026-12-04-lift-height-a2b-perception.md): one raised-job "
                         "failure forced outside the recorded ports, so its boundary record replays the branch -- an "
                         "obstacle in the pick or drop overlap, the first far or near capture's tilt window over the "
-                        "limit, the pallet read at the pick surface during the lift (the core's hold), or the run "
-                        "ended at the first transport tick (the runner's end boundary). A raised job with "
+                        "limit, the pallet read at the pick surface during the lift (the core's hold), the run "
+                        "ended at the first transport tick (the runner's end boundary), or the first transport physics "
+                        "step's contact report unreadable (the delivery verdict). A raised job with "
                         "--record-boundary --record-boundary-format 2; the tilt kinds need --use-perception. The "
                         "operating launchers refuse it; the result records its name. Off by default.")
     parser.add_argument("--pose-diag-capture", action="store_true",
@@ -8684,6 +8686,11 @@ def drive(S, isaac) -> None:
                 # lift-height plan 2.5, 4.1: this step's contact report -- the forks' load (bearing contacts, the
                 # event and impulse kept), and any support the truck meets, a row per contiguous run of steps
                 raised_io_["pairs"] = raised_job_.read_contacts()
+                if getattr(args, "raised_inject", None) == "contacts_unreadable":
+                    # A2b-2 test only: one unreadable report inside the step (its record reaches a replay through the
+                    # step watch: support_contacts, raised_inject)
+                    raised_io_["pairs"] = raised_job_.inject_contacts(raised_io_["pairs"], args.raised_inject,
+                                                                      ms.phase, state["raised_inject"]["fired"])
                 raised_job_.note_support_contacts(state["support_contacts"], raised_io_["pairs"], tick=tick,
                                                   t=float(world.current_time - initial_time), phase=ms.phase)
             if near_loose_watch_ is not None and near_loose_watch_.active:
@@ -9612,7 +9619,9 @@ def drive(S, isaac) -> None:
                                     *(("near_loose_watch",) if near_loose_watch_ is not None else ()),
                                     # A2b plan 4: a raised job's contacts and tilt counts, written by the steps
                                     *(("support_contacts",) if raised_plan_ is not None else ()),
-                                    *(("raised_tilt",) if raised_tilt_ is not None else ())]}
+                                    *(("raised_tilt",) if raised_tilt_ is not None else ()),
+                                    # A2b-2: an injection's record, changed inside a step (contacts_unreadable)
+                                    *(("raised_inject",) if getattr(args, "raised_inject", None) else ())]}
                          if early_ports else {}),
                       **({"recognition": list(FAR_SUMMARY_LISTS)} if far_lists_ is not None else {})},
                 append_only={"records", "scans", *(slam_log if watched_log_ else ()),
@@ -12018,6 +12027,9 @@ def drive(S, isaac) -> None:
             # lift-height plan 2.5 (Codex A2a r1 P1): a raised job's failure, whatever raised it, stops the wheels and
             # applies the hold before any further physics step; a floor job passes straight through
             raised_job_.end_boundary(core, plant, state, lambda: world.current_time - initial_time, str(exc_))
+            if isinstance(state.get("raised_inject"), dict):
+                # A2b-2: the injected end names its injection before the boundary's end state is taken (compared)
+                state["raised_end"]["inject"] = state["raised_inject"]["name"]
         raise
     finally:
         try:
@@ -12856,8 +12868,8 @@ def main() -> None:
                 state.setdefault("raised_end", {"cause": reason_, "boundary": "runner"})
                 reason_ = f"recovery_required:{reason_}"
             if isinstance(state.get("raised_inject"), dict) and isinstance(state.get("raised_end"), dict):
-                # A2b-2: an injected end names its injection, so it never reads as a normal failure
-                state["raised_end"]["inject"] = state["raised_inject"]["name"]
+                # A2b-2: an injected end names its injection (drive() already did when it ended there)
+                state["raised_end"].setdefault("inject", state["raised_inject"]["name"])
             state["failure_reason"] = reason_
             traceback.print_exc()
     finally:

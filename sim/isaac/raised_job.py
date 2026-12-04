@@ -1028,7 +1028,8 @@ def perception_evidence(state: dict, attempts: list, final_centre_xy, support_re
 # value outside the recorded port it follows -- the overlap hits, a capture's tilt window, the pallet height the lift
 # verdict reads -- or ends the run at the first transport tick, so a replay with the record's arguments takes the same
 # branch. Off (None), every function returns its input unchanged.
-RAISED_INJECTS = ("pick_obstacle", "drop_obstacle", "far_tilt", "near_tilt", "loaded_core", "loaded_runner")
+RAISED_INJECTS = ("pick_obstacle", "drop_obstacle", "far_tilt", "near_tilt", "loaded_core", "loaded_runner",
+                  "contacts_unreadable")
 INJECT_OBSTACLE_PATH = "/World/RaisedInject/Obstacle"
 INJECT_OBSTACLE_HEIGHT_M = 0.2
 
@@ -1062,6 +1063,16 @@ def inject_tilt(window: dict, inject: str | None, kind: str, fired: list) -> dic
         return window
     fired.append(name)
     return {**window, "exceeded": True, "injected": name}
+
+
+def inject_contacts(contacts, inject: str | None, phase: str, fired: list):
+    """``contacts_unreadable``: the first transport physics step's contact report read as unreadable (None), so the
+    support-contact record counts one unreadable step and the delivery verdict ends the run as contacts_unreadable
+    (plan 3 item 6: a format-2 record with a contact-read failure, replayed through the step watch)."""
+    if inject != "contacts_unreadable" or phase != "transport" or inject in fired:
+        return contacts
+    fired.append(inject)
+    return None
 
 
 def inject_pallet_z(z: float, inject: str | None, phase: str, pick_m: float) -> float:

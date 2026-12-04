@@ -150,7 +150,8 @@
 # with its video holds 4.15-4.47 GB). The runner goes in the background so that a TERM reaches the trap at once.
 # DRY_RUN=1 prints the runner's arguments, one per line, and starts nothing.
 # The raised-job failure injection (run_transport.py --raised-inject, A2b-2, lead approval 2026-12-04) is test only:
-# EXTRA_ARGS refuses it; deploy/riibotics/raised_inject.sbatch alone passes it in (RIIB_RAISED_INJECT), and
+# EXTRA_ARGS refuses it, and RIIB_RAISED_INJECT counts only when the file sourcing this launcher is the snapshot's own
+# deploy/riibotics/raised_inject.sbatch (byte for byte: a variable a caller sets is not enough -- Codex A2b-2 r3 P2-1);
 # riib_defaults.txt then records RAISED_INJECT.
 #
 # Usage (paths of this machine come from the caller, nothing host-specific is kept here):
@@ -159,6 +160,8 @@
 #   [MODE=slam|truth] [NEAR=on|off] [NEAR_REDRAW_LATERAL=0.10] [VIDEO=on|off] [VIEWS=quarter,chase|none|...] [MARKERS=on|off] [RACK=on|off] [KEEPOUT=0] [NOISE=const|a2] [START_BAND=off|on] [START_BAND_M=0.03] [ESCAPE_PRESTEER=off|on] [ESCAPE_START=off|on] [D7_HOLD=on|off] [EXIT_EXEMPT=on|off] [RETURN_START=on|boxed|off] [NEAR_END_STAND=on|shadow|off] [NEAR_OBSERVE_ARRIVAL=0.05,0.05|off] [RETURN_CUSP_REPLANS=2] [DOCKING_DEGENERATE_CONTINUE=on|off] [SHORT_CUSP_ARC=0.6,1.0|off] [TYRE_CONTACT=f2|off] [GOAL_CREEP_BAND=on|off] [GYRO=off|measured] [GYRO_MODEL=<repo yaml>] [GYRO_LAYER=<repo yaml>] [SEED=0] [MAX_SIM=1500] [EXTRA_ARGS=...] \
 #   sbatch --output=<dir>/riib-%j.log deploy/riibotics/riib_scene.sbatch OUT
 set -u
+# A2b-2: the file sourcing this launcher, resolved before any cd (empty when it runs as itself)
+RI_SOURCED_BY=${BASH_SOURCE[1]:+$(realpath -m -- "${BASH_SOURCE[1]}")}
 OUT=${1:?the run directory}
 : "${SNAP:?the code checkout to run}" "${SCENE_DIR:?the scene files}" "${SCENE:?the scene name}"
 # Every path absolute before the cd into SNAP below (a relative one would name another directory there).
@@ -417,9 +420,10 @@ for w in ${EXTRA[@]+"${EXTRA[@]}"}; do
     [ "$EXIT_EXEMPT" = off ] || { echo "--near-tracking needs EXIT_EXEMPT=off (the runner refuses the exemption with it)"; exit 2; };; esac
 done
 set +f
-# A2b-2: the injection only from its test wrapper, which sets both variables
-if [ -n "${RIIB_RAISED_INJECT:-}" ] && [ "${RIIB_RAISED_INJECT_FROM:-}" != raised_inject.sbatch ]; then
-  echo "RIIB_RAISED_INJECT is set by deploy/riibotics/raised_inject.sbatch only (test only)"; exit 2
+# A2b-2: the injection only when the snapshot's test wrapper sources this launcher
+if [ -n "${RIIB_RAISED_INJECT:-}" ] && ! { [ -n "$RI_SOURCED_BY" ] \
+    && cmp -s -- "$RI_SOURCED_BY" "$SNAP/deploy/riibotics/raised_inject.sbatch"; }; then
+  echo "RIIB_RAISED_INJECT counts only under deploy/riibotics/raised_inject.sbatch (test only)"; exit 2
 fi
 # the bottom-deck check (docs/plans/2026-11-18-bottom-deck-structure-default.md 3-2): what blocks it here, then the value
 BD_BLOCK=""
@@ -530,8 +534,8 @@ printf 'TYRE_CONTACT=%s TYRE_CONTACT_FROM=%s\n' "$TYRE_CONTACT" "$TYRE_CONTACT_F
 printf 'GOAL_CREEP_BAND=%s GOAL_CREEP_BAND_FROM=%s\n' "$GOAL_CREEP_BAND" "$GOAL_CREEP_BAND_FROM" >> "$OUT/riib_defaults.txt"
 printf 'SIDE=%s\n' "$SIDE" >> "$OUT/riib_defaults.txt"
 # A2b-2: a test-only injection's name, so the run never reads as a normal one (only when set: every other run as before)
-[ -n "${RIIB_RAISED_INJECT:-}" ] && printf 'RAISED_INJECT=%s RAISED_INJECT_FROM=%s\n' "$RIIB_RAISED_INJECT" \
-  "$RIIB_RAISED_INJECT_FROM" >> "$OUT/riib_defaults.txt"
+[ -n "${RIIB_RAISED_INJECT:-}" ] && printf 'RAISED_INJECT=%s RAISED_INJECT_FROM=raised_inject.sbatch\n' \
+  "$RIIB_RAISED_INJECT" >> "$OUT/riib_defaults.txt"
 # gyro plan v5 A5: the gyro arm's model, layer and age table, by hash (only with GYRO=measured: an off record as before)
 if [ "$GYRO" = measured ]; then  # the model by the runner's own hash (GyroModel.load), the layer and age table by bytes
   GYRO_REC=$("$VENV_PY" -c 'import shlex, sys

@@ -420,7 +420,7 @@ agy(Gemini 4 Neon High)가 한도 소진(429)으로 실패해 `agents/agy.md` �
 
 러너의 실패 분기를 Isaac 형식 2 기록으로 보이고 재생하려고 시험 전용 인자 `--raised-inject` 를 둔다(CPU 로 `drive()` 를 돌리는 틀보다 작다). 총괄 조건 넷과 구현:
 
-1. **기본 off·시험 전용**: 운영 런처(`riib_scene.sbatch`·`isaac_live.sbatch`·`slam_survey.sbatch`)는 EXTRA_ARGS 의 `--raised-inject`(고유 접두어 포함)를 거부한다. 들어가는 길은 `deploy/riibotics/raised_inject.sbatch` 하나 — 종류를 확인하고 형식 2 경계 기록과 VIDEO=off 를 붙여 riib 런처에 전용 변수(`RIIB_RAISED_INJECT`, 래퍼 이름과 함께가 아니면 riib 가 거부)로 넘긴다. 근접 계약은 `near_inject` 처럼 `RUN_SPECIFIC_ARGUMENTS` 에 등록했다.
+1. **기본 off·시험 전용**: 운영 런처(`riib_scene.sbatch`·`isaac_live.sbatch`·`slam_survey.sbatch`)는 EXTRA_ARGS 의 `--raised-inject`(고유 접두어 포함)를 거부한다. 들어가는 길은 `deploy/riibotics/raised_inject.sbatch` 하나 — 종류를 확인하고 형식 2 경계 기록과 VIDEO=off 를 붙여 riib 런처를 **source** 한다. riib 는 `RIIB_RAISED_INJECT` 를 자기를 source 한 파일(`BASH_SOURCE[1]`)이 스냅숏의 래퍼와 바이트까지 같을 때만 받는다(호출자가 정하는 변수만으로는 안 됨 — Codex 3 차 P2-1). 근접 계약은 `near_inject` 처럼 `RUN_SPECIFIC_ARGUMENTS` 에 등록했다.
 2. **이름이 남음**: `riib_defaults.txt` 의 `RAISED_INJECT=…`, `result.json` 의 `raised_inject`(이름·실제로 걸린 것 `fired`)·`arguments.raised_inject`(주었을 때만)·`raised_end.inject`, 기울기 주입이 걸린 캡처 기록의 `injected`.
 3. **off 바이트 동일**: 주입이 꺼지면 바뀐 값이 없다(훅은 그대로 `lambda: ppos[2]`, 캡처 기록·인자 기록에 키 없음). 재생 게이트 runs29 와 바닥 기록 재생으로 확인한다.
 4. **Isaac**: 측정 잡이 없을 때 순차, 결정 모드라 큐가 빌 때까지 기다리지 않음, 기동 실패는 `--retries 2`, 예약은 실측만큼.
@@ -435,3 +435,6 @@ agy(Gemini 4 Neon High)가 한도 소진(429)으로 실패해 `agents/agy.md` �
 | `near_tilt` | 첫 근접 캡처의 창을 초과로 | `surface:support_unverified` |
 | `loaded_core` | 들기 단계에서만 팔레트 높이를 집기 면으로 읽음 | 코어의 `recovery_required:pallet_not_lifted`(적재 상태 유지 명령) |
 | `loaded_runner` | 첫 운반 틱에 러너가 끝냄 | 러너 종료 경계 `recovery_required:raised_inject:loaded_runner`(적재 유지 명령) |
+| `contacts_unreadable` | 첫 운반 물리 스텝의 접촉 보고를 판독 불가로(스텝 안 — 스텝 감시 키 `support_contacts`·`raised_inject` 로 재생에 전달) | 하역 판정 `surface:contacts_unreadable` |
+
+3 차 Codex 지적과 처리: P2-1 위 source 확인. P2-2 래퍼에 번들 사전 검사가 찾는 `DRY_RUN`·`RUNNER_ARGS` 주석. P2-3 실패 사유 등록(`raised_inject:` 접두어, 겹침·무대 거부와 주입 거부의 동적 사유, `test_failures` KNOWN). P2-4 계획 ⑥ 의 접촉 판독 실패 형식 2 재생이 빠짐 → `contacts_unreadable` 추가(Isaac 13 회), `raised_end.inject` 를 `drive()` 의 종료 경계에서 붙여 경계 종료 상태에 들어가게. 재생 판정은 종료 사유와 함께 `raised_end`(적재 `loaded`·바퀴 0·유지 명령), `support_contacts` 를 본다. 집기 막힘은 첫 틱 −1 에서 코어 생성 전에 끝나므로 `raised_end`·주행 명령이 없는 것을 본다.

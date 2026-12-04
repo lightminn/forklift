@@ -17,7 +17,7 @@ import raised_job as RJ  # noqa: E402
 
 def test_the_injection_kinds_are_the_six_approved():
     assert RJ.RAISED_INJECTS == ("pick_obstacle", "drop_obstacle", "far_tilt", "near_tilt", "loaded_core",
-                                 "loaded_runner")
+                                 "loaded_runner", "contacts_unreadable")
 
 
 @pytest.mark.parametrize("inject, raised, perception, why", [
@@ -84,6 +84,18 @@ def test_the_loaded_core_injection_reads_the_pallet_at_the_pick_surface_during_t
     assert RJ.inject_pallet_z(0.31, "loaded_core", "lift", 0.13) == 0.13
 
 
+def test_the_contact_injection_reads_the_first_transport_step_unreadable_once():
+    fired, pairs = [], [("a", "b")]
+    assert RJ.inject_contacts(pairs, None, "transport", fired) is pairs
+    assert RJ.inject_contacts(pairs, "contacts_unreadable", "lift", fired) is pairs and fired == []
+    assert RJ.inject_contacts(pairs, "contacts_unreadable", "transport", fired) is None
+    assert fired == ["contacts_unreadable"]
+    assert RJ.inject_contacts(pairs, "contacts_unreadable", "transport", fired) is pairs
+    record = {"pairs": [], "unreadable_steps": 0}
+    RJ.note_support_contacts(record, None, tick=5, t=0.1, phase="transport")
+    assert RJ.contact_verdict(record) == "contacts_unreadable"
+
+
 def test_the_runner_injects_outside_the_recorded_ports_and_leaves_the_off_path_as_it_was():
     src = (ROOT / "sim/isaac/run_transport.py").read_text()
     # the overlap: after the port's hits, before the blockers are judged
@@ -100,6 +112,12 @@ def test_the_runner_injects_outside_the_recorded_ports_and_leaves_the_off_path_a
             "                      else raised_inject_pallet_z)") in src
     # the runner's own end at the first transport tick
     assert 'require(False, "raised_inject:loaded_runner")' in src
-    # the end record and the result name it
-    assert 'state["raised_end"]["inject"] = state["raised_inject"]["name"]' in src
+    # the contact report: inside the physics step, its record reaching a replay through the step watch
+    read_ = src.index('raised_io_["pairs"] = raised_job_.read_contacts()')
+    assert read_ < src.index("raised_job_.inject_contacts(") < src.index("raised_job_.note_support_contacts(", read_)
+    assert '*(("raised_inject",) if getattr(args, "raised_inject", None) else ())' in src
+    # the end record names it in drive() before the boundary's end state, and the result
+    drive_end_ = src.index("raised_job_.end_boundary(core, plant, state, lambda: world.current_time - initial_time")
+    named_ = src.index('state["raised_end"]["inject"] = state["raised_inject"]["name"]')
+    assert drive_end_ < named_ < src.index("close_boundary_record(", drive_end_)
     assert '{"raised_inject": {"name": args.raised_inject, "fired": []}}' in src

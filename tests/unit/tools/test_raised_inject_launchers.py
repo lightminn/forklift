@@ -29,7 +29,7 @@ def test_the_riib_launcher_refuses_the_injection_in_extra_args(tmp_path, words):
 
 def test_the_riib_launcher_takes_the_variable_only_from_the_wrapper(tmp_path):
     out = dry_run(tmp_path, scene="aisle_rack", RIIB_RAISED_INJECT="pick_obstacle")
-    assert out.returncode == 2 and "raised_inject.sbatch only" in out.stdout
+    assert out.returncode == 2 and "counts only under deploy/riibotics/raised_inject.sbatch" in out.stdout
     plain = dry_run(tmp_path, scene="aisle_rack", out=tmp_path / "plain")
     assert plain.returncode == 0, plain.stderr
     assert not any(a.startswith("--raised") for a in args_of(plain))
@@ -47,11 +47,12 @@ def _wrapper(tmp_path, out, **env):
             "FORKLIFT_URDF": str(ROOT / "sim/models/dls08_measured/forklift.urdf"), "VENV_PY": sys.executable,
             "ONNX": str(tmp_path / "weights.onnx"), "LEARNED_PY": sys.executable, "DRY_RUN": "1", "DRY_RUN_CHECK": "0",
             "PATH": os.environ["PATH"]}
+    script = env.pop("_SCRIPT", str(WRAPPER))
     base.update(env)
-    return subprocess.run(["bash", str(WRAPPER), str(out)], env=base, capture_output=True, text=True)
+    return subprocess.run(["bash", script, str(out)], env=base, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("kind", ["pick_obstacle", "loaded_runner"])
+@pytest.mark.parametrize("kind", ["pick_obstacle", "loaded_runner", "contacts_unreadable"])
 def test_the_wrapper_passes_one_injection_with_the_format_2_record_and_names_it(tmp_path, kind):
     out = _wrapper(tmp_path, tmp_path / "w", RAISED_INJECT=kind, EXTRA_ARGS="--seed 3")
     assert out.returncode == 0, (out.stdout, out.stderr)
@@ -62,6 +63,19 @@ def test_the_wrapper_passes_one_injection_with_the_format_2_record_and_names_it(
     defaults = (tmp_path / "w/riib_defaults.txt").read_text()
     assert f"RAISED_INJECT={kind} RAISED_INJECT_FROM=raised_inject.sbatch" in defaults
     assert "VIDEO=off" in defaults
+
+
+def test_the_variable_counts_only_when_the_snapshot_wrapper_itself_sources_the_launcher(tmp_path):
+    """Codex A2b-2 r3 P2-1: a caller's variable, or another file sourcing the launcher (an edited copy of the wrapper
+    included), is refused; only the snapshot's wrapper, byte for byte."""
+    copy = tmp_path / "raised_inject.sbatch"
+    copy.write_text(WRAPPER.read_text().replace("set -u\n", "set -u\n# edited\n", 1))
+    out = _wrapper(tmp_path, tmp_path / "w", RAISED_INJECT="pick_obstacle", _SCRIPT=str(copy))
+    assert out.returncode == 2 and "counts only under" in out.stdout, (out.stdout, out.stderr)
+    other = tmp_path / "other.sh"
+    other.write_text('export RIIB_RAISED_INJECT=pick_obstacle\nsource "$SNAP/deploy/riibotics/riib_scene.sbatch" "$@"\n')
+    out = _wrapper(tmp_path, tmp_path / "w2", _SCRIPT=str(other))
+    assert out.returncode == 2 and "counts only under" in out.stdout, (out.stdout, out.stderr)
 
 
 @pytest.mark.parametrize("env, why", [({}, "RAISED_INJECT="), ({"RAISED_INJECT": "tilt"}, "RAISED_INJECT="),
