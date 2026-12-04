@@ -1181,19 +1181,23 @@ def test_a_reopening_from_inside_the_pump_waits_for_the_pump_to_end(pty, monkeyp
 
 
 def test_a_thread_reusing_the_first_one_s_ident_is_still_refused(pty, monkeypatch):
-    """P3: the owner is the first caller's Thread object, not its ident (which a later thread may be given): an owner
-    with this very thread's ident but another object is still refused."""
+    """P3 (round 13, test redone in round 15): the owner is the first caller's Thread object, not its ident -- inside
+    the link module both threads are made to show the same number; a later thread is still refused."""
     import threading
     from types import SimpleNamespace as NS
 
+    monkeypatch.setattr(rml, "threading", NS(get_ident=lambda: 1, current_thread=threading.current_thread,
+                                             RLock=threading.RLock, Lock=threading.Lock, Thread=threading.Thread))
     master, slave = pty
     link = reconnecting(monkeypatch, os.ttyname(slave), Claims())
+    first = threading.Thread(target=lambda: link.close("first"))  # the owner; nothing opened, no fd left
+    first.start()
+    first.join(2)
     got = {}
 
     def later():
-        link._thread = NS(ident=threading.get_ident(), name="ended-first-thread")  # same number, another thread
         try:
-            link.close("later")  # nothing opened: no fd to leave behind
+            link.close("later")
         except rml.WrongThread as exc:
             got["exc"] = exc
 
@@ -1249,4 +1253,35 @@ def test_open_first_twice_does_not_repeat_the_first_connection_s_events(pty, mon
     link.open_first(host, 1)
     names = [(e.kind, e.detail.get("n")) for e in link.service(host, 2) if e.kind == "identity"]
     assert names == [("identity", 1), ("identity", 2)]
+    link.close("exit")
+
+
+# --- Codex P4b-1 round 15 --------------------------------------------------------------------------------------------
+
+def test_a_service_from_inside_a_loss_s_settling_waits_for_it(pty, monkeypatch):
+    """P2: the pump's callback closes the link and the device is then lost -- the loss settles the closed link, and
+    a service re-entered from ``host.disconnected`` neither settles nor reopens until that settling returns."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    seen = {}
+
+    class Host2(QueueHost):
+        def disconnected(self, now_ns):
+            if "inner" not in seen:
+                seen["inner"] = True
+                link.service(self, 10**12)
+                seen["claims"] = len(claims.made)
+            return super().disconnected(now_ns)
+
+    def inside():
+        link.close("callback")
+        raise rml.LinkLost("gone")
+
+    host = Host2([frame("ARM", 3)], on_next=inside)
+    link.service(NullHost(), 0)
+    link.transmit(host, 1)
+    assert seen["claims"] == 1 and link.link is None
+    link.service(host, 10**12)
+    assert link.link is not None and len(claims.made) == 2 and host.queue == []
     link.close("exit")

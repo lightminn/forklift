@@ -757,11 +757,7 @@ class ReconnectingLink:
             events: list[HostEvent] = []
             if self._unsettled is not None:
                 lk, self._unsettled = self._unsettled, None
-                self._pumping += 1
-                try:
-                    events += self._settled(host, now_ns, lk)
-                finally:
-                    self._pumping -= 1
+                events += self._settled(host, now_ns, lk)
             return events + self._open_locked(host, now_ns)
 
     def _pump(self, lk: TtyLink, host: McuLinkHost, now_ns: int) -> None:
@@ -915,7 +911,10 @@ class ReconnectingLink:
     def _settled(self, host: McuLinkHost, now_ns: int, lk: TtyLink) -> list[HostEvent]:
         """The host told the connection on ``lk`` is over: its frame in hand abandoned, then ``disconnected`` (the
         host forgets its queue and receive state). If either callback raises, the host may still hold the old
-        connection's frames: the link ends (``disconnect_failed``) rather than reopen into it (round 11 P2-1)."""
+        connection's frames: the link ends (``disconnect_failed``) rather than reopen into it (round 11 P2-1). The
+        callbacks count like a pump: a ``service`` re-entered from them neither settles nor reopens -- for a close's
+        settling and a loss's alike (rounds 14-15 P2)."""
+        self._pumping += 1
         try:
             lk.abandon(host, now_ns)
             events, self._pending = self._pending, []
@@ -924,6 +923,8 @@ class ReconnectingLink:
             if self.ended is None:
                 self.ended = "disconnect_failed"
             raise
+        finally:
+            self._pumping -= 1
 
 
     def service(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
