@@ -685,6 +685,9 @@ class TeleopBridge:
         self._first_duty_seq: int | None = None  # the first nonzero DRIVE made after that transition
         self._out_kappa = 0.0  # the curvature of the last nonzero DRIVE (the shown permit's cap)
         self._held_zeros: deque = deque(maxlen=8)  # the zero frames held cycles queued (kept by later cuts)
+        # the arbiter's (control_gen, arm_gen, armed) the last DRIVE was made under: a DEGRADE cycle that finds them
+        # changed cuts what is still on its way (Codex impl review round 12 P1-1)
+        self._made_under: tuple | None = None
 
     # ------------------------------------------------------------------ inputs
     def add_sample(self, sample: Sample) -> None:
@@ -863,11 +866,12 @@ class TeleopBridge:
     def _cut_pending(self, now_ns: int, why: str) -> None:
         """The DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the adapter is
         writing voided -- abandoned with the poison (Codex impl review rounds 4, 6, 7); the arming zero goes on. At
-        the latch and at a boundary only the nonzero ones (a zero is under any cap); in a held cycle every DRIVE but the zeros held
-        cycles made, by identity (round 8 P1-1: kept across held cycles; round 9 P1-3: a zero-wheel DRIVE may turn the
+        the latch only the nonzero ones (a zero is under any cap); at a boundary every one (round 12 P1-2: a zero-wheel
+        DRIVE of the old control may still turn the steering); in a held cycle every DRIVE but the zeros held cycles
+        made, by identity (round 8 P1-1: kept across held cycles; round 9 P1-3: a zero-wheel DRIVE may turn the
         steering; round 10 P1-1: a seq comes round)."""
-        if why == "motion_held":
-            keep = tuple(self._held_zeros)
+        if why in ("motion_held", "boundary"):
+            keep = tuple(self._held_zeros) if why == "motion_held" else ()
             self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True, keep=keep)
             self.host.void_inflight_drive(int(now_ns), why, keep=keep)
         else:
@@ -999,7 +1003,7 @@ class TeleopBridge:
         st = self.host.state
         was_driving = a.mode == "TELEOP" and a.armed  # before observe can disarm it (design 4)
         lift = st.lift_m if st is not None and math.isfinite(st.lift_m) else None
-        gen_before, armed_before = a.control_gen, a.armed
+        gen_before = a.control_gen
         if self.degrade:
             # the cycle's parts requests first, then the reading they change, then the arbiter's observe and the
             # other requests on it (Codex impl review round 2 P1-1)
@@ -1012,10 +1016,12 @@ class TeleopBridge:
                 # the held cycle's cut, before anything this cycle may return on (an arming change, a disarm):
                 # nothing made before it reaches the board (Codex impl review rounds 7-8 P1-1/P1-2)
                 self._cut_pending(now_ns, "motion_held")
-            elif a.control_gen != gen_before or (armed_before and not a.armed):
-                # a boundary this cycle's requests took (a disarm, a reconnect taking the lease): the nonzero DRIVEs
-                # still on their way go too -- queued and in flight (Codex impl review round 11 P1-1)
+            elif self._made_under is not None and self._made_under != (a.control_gen, a.arm_gen, a.armed):
+                # a boundary since the last DRIVE was made (a disarm, a STOP, a reconnect taking the lease, a new
+                # arming -- this cycle's requests or the CLI's handle_first before it): the DRIVEs still on their way
+                # go, queued and in flight (Codex impl review rounds 11-12 P1-1)
                 self._cut_pending(now_ns, "boundary")
+                self._made_under = None
         else:
             feedback = self._read(now_ns, delay, lift)
             reading = self.reading
@@ -1398,6 +1404,8 @@ class TeleopBridge:
             self._disarm(now_ns, "port_not_queued", rec)
             return 0.0
         self._wheel_target = (tuple(float(w) for w in drive.wheel_rates_rad_s), expires)
+        a = self.arbiter
+        self._made_under = (a.control_gen, a.arm_gen, a.armed)
         if speed != 0.0:
             self._out_kappa = self.kin.held_curvature(q_cmd) or 0.0  # the console's cap at the turn driven
         if speed != 0.0 and self._first_duty_after is not None and self._first_duty_seq is None:

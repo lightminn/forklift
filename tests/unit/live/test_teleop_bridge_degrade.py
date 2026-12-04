@@ -861,3 +861,56 @@ def test_a_boundary_in_a_degrade_cycle_cuts_the_nonzero_drives_on_their_way():
     r.host.void_inflight_drive = lambda now_ns, why, **kw: cuts.append(why) or void(now_ns, why, **kw)
     r.cycle(teleop=FWD, before=lambda rr: rr.say("disarm"))
     assert cuts == ["boundary"]
+
+
+def _in_flight(r, **cycle):
+    """A DRIVE made this cycle and handed to the adapter, its writing not finished."""
+    r.cycle(transmit=False, **cycle)
+    f = r.host.next_frame(r.now)
+    assert f is not None and f.kind == "DRIVE", f
+    return f
+
+
+def test_a_stop_taken_before_the_cycle_still_voids_the_drive_in_flight():
+    """Codex impl review round 12 P1-1: the CLI's handle_first takes the cycle's STOP (or a reconnect) before the
+    core's cycle reads the arbiter -- the boundary is judged against the state the pending DRIVEs were made under,
+    so the forward DRIVE being written is still voided."""
+    r = armed(drig())
+    r.run(30, teleop=FWD)
+    f = _in_flight(r, teleop=FWD)
+    assert f.nonzero
+
+    def stop_first(rr):
+        rr.say("stop")
+        rr.link.handle_first(rr.now / 1e9, lambda msg: msg.get("t") in rt.PARTS_LEASED)
+    r.cycle(before=stop_first, transmit=False)
+    assert not r.arbiter.armed
+    assert r.host.voided(f), r.recs[-1]
+
+
+def test_a_disarm_then_arm_in_one_cycle_voids_the_drive_in_flight():
+    """Codex impl review round 12 P1-1: a disarm and a new arm handled in the same cycle leave ``armed`` true and the
+    control generation as it was, but the arming generation moves -- the old arming's DRIVE being written is voided."""
+    r = armed(drig())
+    r.run(30, teleop=FWD)
+    f = _in_flight(r, teleop=FWD)
+    g = r.arbiter.arm_gen
+
+    def both(rr):
+        rr.say("disarm")
+        rr.say("arm")
+    r.cycle(before=both, transmit=False)
+    assert r.arbiter.armed and r.arbiter.arm_gen != g, (r.arbiter.armed, r.arbiter.arm_gen, g)
+    assert r.host.voided(f), r.recs[-1]
+
+
+def test_a_boundary_voids_a_steering_only_drive_in_flight():
+    """Codex impl review round 12 P1-2: at a boundary a DRIVE with the wheels at zero that turns the steering is not
+    a stop -- it is voided like a nonzero one (the arming zero alone goes on)."""
+    r = armed(drig())
+    r.run(10)
+    f = _in_flight(r, teleop={"speed_ratio": 0.0, "curvature_ratio": 1.0,
+                              "extra": {"drive_input_released": False}})
+    assert not f.nonzero
+    r.cycle(before=lambda rr: rr.say("disarm"), transmit=False)
+    assert r.host.voided(f), r.recs[-1]
