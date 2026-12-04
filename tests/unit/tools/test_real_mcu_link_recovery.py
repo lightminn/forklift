@@ -726,7 +726,10 @@ def test_a_close_from_the_callback_never_opens_the_guard(kind):
             lk.close()
             return f
 
-    lk.pump_writes(Closing([frame("DRIVE", 4)]), 0)  # no AssertionError, no OwnerLost
+    f = frame("DRIVE", 4)
+    host = Closing([f])
+    lk.pump_writes(host, 0)  # no AssertionError, no OwnerLost
+    assert host.log == [("unsent", "DRIVE")] and host.queue == [f] and lk._cur is None  # round 7 P3
     os.close(r0)
 
 
@@ -737,8 +740,9 @@ def test_a_loss_after_the_link_was_closed_is_handled(pty, monkeypatch):
     link = reconnecting(monkeypatch, os.ttyname(slave), claims)
     host = NullHost()
     link.service(host, 0)
+    old = link.link
     link.close("exit")
-    link._lost(host, 1, rml.OwnerLost("recovery_owner_lost"))
+    link._lost(host, 1, rml.OwnerLost("recovery_owner_lost"), old)
     assert host.disconnects == 1
 
 
@@ -766,3 +770,51 @@ def test_closing_a_discarded_inner_link_does_not_wait_for_its_lock():
     finally:
         done.set()
         th.join(2)
+
+
+# --- Codex P4b-1 round 7 ---------------------------------------------------------------------------------------------
+
+def test_a_stale_loss_leaves_the_reopened_link_alone(pty, monkeypatch):
+    """P2: the old link's loss handled after another thread closed it and a new claim reopened the device -- the new
+    link keeps its fd and claim, nothing ends, no disconnect is reported for it."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    host = NullHost()
+    link.service(host, 0)
+    old = link.link
+    assert link.close("exit")
+    link.service(host, 1)
+    new = link.link
+    assert new is not None and new is not old and len(claims.made) == 2
+    link._lost(host, 2, rml.OwnerLost("recovery_owner_lost"), old)
+    assert link.link is new and not new.discarded and claims.made[1].released == 0
+    assert link.ended is None and host.disconnects == 0
+    link.close("exit")
+
+
+def test_a_close_from_the_tick_callback_skips_the_writes(pty, monkeypatch):
+    """P2: ``host.tick`` closes the link inside ``service`` -- no write is pumped on it afterwards, no AttributeError."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+
+    class TickClosing(NullHost):
+        armed = False
+
+        def tick(self, now_ns):
+            if self.armed:
+                link.close("exit")
+            return []
+
+        def next_frame(self, now_ns):
+            if self.armed:
+                raise AssertionError("pumped after the close")
+            return None
+
+    host = TickClosing()
+    link.service(host, 0)  # opens
+    assert link.link is not None
+    host.armed = True
+    link.service(host, 1)  # the tick closes it: no pump, no AttributeError
+    assert link.link is None and claims.made[0].released == 1

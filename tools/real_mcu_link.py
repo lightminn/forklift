@@ -751,12 +751,14 @@ class ReconnectingLink:
         self.link = None
         return True
 
-    def _lost(self, host: McuLinkHost, now_ns: int, exc: LinkLost) -> list[HostEvent]:
-        """The device lost (or the record's claim lost): the frame in hand abandoned, the claim released and the fd
-        closed; reopened after ``retry_s`` unless the link ended. The link may already be closed by a host callback
-        (Codex round 6 P2): nothing is left to abandon then."""
-        if self.link is not None:
-            self.link.abandon(host, now_ns)
+    def _lost(self, host: McuLinkHost, now_ns: int, exc: LinkLost, lk: TtyLink) -> list[HostEvent]:
+        """The device lost (or the record's claim lost) on ``lk``, the inner link the read or write ran on: its frame in
+        hand abandoned, the claim released and the fd closed; reopened after ``retry_s`` unless the link ended. ``lk``
+        may already be closed by a host callback or another thread (Codex round 6 P2); if a new link has replaced it
+        meanwhile, that one is left alone -- the old loss is over (round 7 P2)."""
+        lk.abandon(host, now_ns)
+        if self.link is not None and self.link is not lk:
+            return []
         closed = self.close("recovery_owner_lost" if isinstance(exc, OwnerLost) else "lost")
         events, self._pending = self._pending, []
         self._next_try = now_ns + self.retry_ns
@@ -771,19 +773,20 @@ class ReconnectingLink:
         if self.refused is not None or self.ended is not None:
             return events + host.tick(now_ns)
         events += self._open(host, now_ns)
-        if self.link is not None:
+        lk = self.link
+        if lk is not None:
             try:
-                data = self.link.read_available()
+                data = lk.read_available()
                 if data:
                     self.last_read_ns = time.monotonic_ns() if self.clock is None else self.clock()
                     events += host.on_bytes(data, now_ns if self.clock is None else self.last_read_ns)
                 t = now_ns if self.clock is None else self.clock()
                 events += host.tick(t)
-                if self.tx_enabled:
-                    self.link.pump_writes(host, now_ns, self.clock)
+                if self.tx_enabled and self.link is lk:  # a callback may have closed it (round 7 P2)
+                    lk.pump_writes(host, now_ns, self.clock)
                 return events
             except LinkLost as exc:
-                return events + self._lost(host, now_ns, exc)
+                return events + self._lost(host, now_ns, exc, lk)
         events += host.tick(now_ns)
         return events
 
@@ -799,13 +802,14 @@ class ReconnectingLink:
 
     def transmit(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
         """The writes only (a lost device is handled as in ``service``)."""
-        if self.link is None or not self.tx_enabled or self.ended is not None:
+        lk = self.link
+        if lk is None or not self.tx_enabled or self.ended is not None:
             return []
         try:
-            self.link.pump_writes(host, now_ns, self.clock)
+            lk.pump_writes(host, now_ns, self.clock)
             return []
         except LinkLost as exc:
-            return self._lost(host, now_ns, exc)
+            return self._lost(host, now_ns, exc, lk)
 
 
 def service_fd(link: TtyLink, host: McuLinkHost, now_ns: int, *, tx_enabled: bool = True) -> list[HostEvent]:
