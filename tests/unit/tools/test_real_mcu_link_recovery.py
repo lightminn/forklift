@@ -634,9 +634,12 @@ def test_a_close_from_the_pump_s_own_callback_writes_nothing_after_it(kind):
         def next_frame(self, now_ns):
             f = super().next_frame(now_ns)
             if f is not None and "pipe" not in got:
+                r1, w1 = os.pipe()  # opened first, so neither end takes w0's number
                 lk.close()
-                got["pipe"] = os.pipe()  # likely w0's number again
-                os.set_blocking(got["pipe"][0], False)
+                os.dup2(w1, w0)  # a writable file on the old number (Codex round 6 P3)
+                os.close(w1)
+                os.set_blocking(r1, False)
+                got["pipe"] = (r1, w0)
             return f
 
     host = Closing([frame("DISARM", 2)])
@@ -693,6 +696,73 @@ def test_a_discarded_link_answers_without_waiting_for_its_lock():
         assert lk.read_available() == b""
         lk.pump_writes(Host([frame()]), 0)
         assert __import__("time").monotonic() - t0 < 0.5
+    finally:
+        done.set()
+        th.join(2)
+
+
+# --- Codex P4b-1 round 6 ---------------------------------------------------------------------------------------------
+
+class Released(FakeOwnership):
+    """A claim already released: any guard opened on it is the caller's mistake."""
+
+    @contextlib.contextmanager
+    def send_guard(self, actor, **kw):
+        raise AssertionError("a guard opened on a discarded link")
+        yield  # pragma: no cover
+
+
+@pytest.mark.parametrize("kind", ["tty", "bench"])
+def test_a_close_from_the_callback_never_opens_the_guard(kind):
+    """P2: closed in the host's callback, then handed a DRIVE -- the pump ends quietly, before the guard."""
+    r0, w0 = os.pipe()
+    lk = _link_of(kind, w0)
+    lk._poison_at = None
+    lk.ownership, lk.guard_args = Released(), rml.motion_guard("teleop")
+
+    class Closing(Host):
+        def next_frame(self, now_ns):
+            f = super().next_frame(now_ns)
+            lk.close()
+            return f
+
+    lk.pump_writes(Closing([frame("DRIVE", 4)]), 0)  # no AssertionError, no OwnerLost
+    os.close(r0)
+
+
+def test_a_loss_after_the_link_was_closed_is_handled(pty, monkeypatch):
+    """P2: the loss path on a link the tool already closed (self.link None) -- disconnected, no AttributeError."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    host = NullHost()
+    link.service(host, 0)
+    link.close("exit")
+    link._lost(host, 1, rml.OwnerLost("recovery_owner_lost"))
+    assert host.disconnects == 1
+
+
+def test_closing_a_discarded_inner_link_does_not_wait_for_its_lock():
+    """P3: an abandoned link's direct close returns at once, even with a stuck pump holding the lock."""
+    import threading
+    import time as time_
+
+    lk = rml.TtyLink(-1)
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with lk._io:
+            held.set()
+            done.wait(2)
+
+    th = threading.Thread(target=hold)
+    th.start()
+    assert held.wait(2)
+    lk.discarded = True
+    try:
+        t0 = time_.monotonic()
+        lk.close()
+        assert time_.monotonic() - t0 < 0.5
     finally:
         done.set()
         th.join(2)

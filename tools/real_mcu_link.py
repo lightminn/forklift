@@ -287,6 +287,7 @@ class TtyLink:
                 self._cur, self._off = host.next_frame(now_ns), 0
                 if self._cur is None:
                     return
+                self._handed_back_if_discarded(host, now_ns)
                 if not self._allowed(self._cur):
                     # refused before its first byte -- and before the opening's poison (ObserveTtyLink)
                     host.frame_refused(self._cur, now_ns, "not_allowed_on_this_link")
@@ -396,9 +397,20 @@ class TtyLink:
             host.frame_abandoned(self._cur, self._off, now_ns)
             self._cur = None
 
+    def _handed_back_if_discarded(self, host: McuLinkHost, now_ns: int) -> None:
+        """Right after ``next_frame``: a host callback may have closed the link (Codex round 6 P2). The frame goes back
+        untouched and the pump ends before any guard is opened on a released claim."""
+        if self.discarded:
+            frame, self._cur = self._cur, None
+            host.unsent(frame, now_ns)
+            raise _Discarded
+
     def close(self) -> None:
         """Close the fd once. A link already discarded -- closed, or abandoned with its fd kept for a guard that may
-        still hold it -- closes nothing (its number may be another file's now; Codex round 3 P2-5)."""
+        still hold it -- closes nothing (its number may be another file's now; Codex round 3 P2-5), and returns
+        before the lock a stuck pump may hold (round 6 P3)."""
+        if self.discarded:
+            return
         with self._io:
             if self.discarded:
                 return
@@ -555,6 +567,7 @@ class BenchTtyLink(TtyLink):
                 self._cur, self._off = host.next_frame(now_ns), 0
                 if self._cur is None:
                     return
+                self._handed_back_if_discarded(host, now_ns)
             if self._poison_at is not None:
                 # the opening's poison, right before its first frame; the frame goes back untouched meanwhile
                 if not self._poison():
@@ -740,8 +753,10 @@ class ReconnectingLink:
 
     def _lost(self, host: McuLinkHost, now_ns: int, exc: LinkLost) -> list[HostEvent]:
         """The device lost (or the record's claim lost): the frame in hand abandoned, the claim released and the fd
-        closed; reopened after ``retry_s`` unless the link ended."""
-        self.link.abandon(host, now_ns)
+        closed; reopened after ``retry_s`` unless the link ended. The link may already be closed by a host callback
+        (Codex round 6 P2): nothing is left to abandon then."""
+        if self.link is not None:
+            self.link.abandon(host, now_ns)
         closed = self.close("recovery_owner_lost" if isinstance(exc, OwnerLost) else "lost")
         events, self._pending = self._pending, []
         self._next_try = now_ns + self.retry_ns
