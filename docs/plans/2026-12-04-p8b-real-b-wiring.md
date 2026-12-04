@@ -94,7 +94,7 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
 - **거부 결과(경로별, Codex 5·6 회차 P2).** 사유 `parent_invalid` 는 verdict 의 **alarm 등급**으로 들어가 `self._cause` 에 남는다. 순위: 기존 alarm 이 OWNER_LOST 보다 앞이고, `verify` 거부는 기존 판정이 통과한 뒤에만 나오는 alarm 이다(P4b-2 20판).
   - **자율 경로, 첫 조각:** 지금 transport 는 `gate` 가 거짓이면 그 ARM 을 `host.unsent` 로 큐에 되돌린다(`real_loop_transport.py` 203). 그래서 `verify` 거부는 '보류'가 아니라 alarm 이고, alarm 은 루프를 기존 비상 정지 경로로 보낸다. 되돌려진 ARM·DRIVE 는 그 경로가 버린다. 그 전까지는 아래 차단이 다시 나가지 못하게 막는다.
   - **자율 경로, 이어 쓰기 조각:** 기존대로 alarm `parent_invalid` + `link_stuck` 이고 `continuation_refused:parent_invalid` 가 기록된다(`real_loop.py` 3214–3219). 반쪽 프레임은 전송 계층이 poison 으로 버린다.
-  - **도구 링크 경로:** 첫 조각이면 `frame_refused(recovery:parent_invalid)`, 뒤 조각이면 `frame_abandoned` + poison 이다(P4b-1 `_refused_by_record`). `not_owner` 만 링크를 끝낸다(`OwnerLost`).
+  - **도구 링크 경로:** `verify` 는 자율 gate 에만 있다(P4b-2 22판). 텔레옵·벤치·bringup 링크는 셋째 값을 받으면 그 조각을 `recovery:verify_unsupported` 로 거부한다(텔레옵에는 STOP 직렬화가 없고 ARM 리스를 쓰기 직전에 다시 보지 않으므로). B·C 인식 미션은 자율 경로로만 보낸다.
 - **차단은 정지·DISARM 경로가 넘겨받을 때까지 유지한다**(Codex 6 회차 P2). 같은 송신 호출에만 두지 않는다.
   - 거부한 순간 `gate` 가 그 미션 ID·프레임 종류·사유를 루프의 `_handoff_refusal` 에 남긴다.
   - 그 값이 있는 동안 `gate` 는 그 미션의 모든 ARM·DRIVE 를 거짓으로 돌려준다. 되돌려진 ARM 도 포함한다. 바퀴 0 정지 프레임과 DISARM 은 막지 않는다.
@@ -288,7 +288,7 @@ send_guard(...) -> GuardResult  (P4b-2 에서 곁 파일 b_handoff.json 을 같�
   - 자율 경로 첫 조각에서 P4 잠금이 `busy`(`recovery_busy / keep`)이면 `verify` 를 부르지 않고 경보·DISARM 없이 다음 송신에서 다시 시도함. 잠금이 풀리고 행이 유효하면 그 ARM 이 나감.
   - 자율 경로 첫 조각에서 `verify` 가 거부하면 alarm `parent_invalid`. 되돌려진 ARM 이 다음 틱·다음 송신 호출에서도 나가지 않음.
   - 자율 경로에서 첫 조각 뒤 인계 행을 무효 본문으로 바꾸면 뒤 조각이 나가지 않음. alarm `parent_invalid` + `link_stuck`, `continuation_refused:parent_invalid` 기록, 반쪽 프레임 poison.
-  - 도구 링크 경로는 `frame_refused` / `frame_abandoned` + poison(P4b-2 쪽 시험).
+  - 도구 링크에 `verify` 를 넘기면 `recovery:verify_unsupported`(P4b-2 쪽 시험). ⑩ 쪽은 인식 미션이 도구 링크로 나가지 않음만 본다.
   - 인계 파일이 깨진 경우(`beside_error`)와 `handoff_gen` 불일치도 같음.
   - 어느 경우든 C 미션이 `parent_invalid` 로 끝남. 시험은 자율 송신 경로(가짜 전송 + `RealLoop`)에서 다음을 함께 본다:
     - poison(뒤 조각 거부 때).
