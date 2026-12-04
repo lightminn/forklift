@@ -45,6 +45,15 @@ wheel_rate_limit:
   rad_s: 8.0
   provenance: {source: simulation_assumption_wheel_speed_limit_radps, measured: false, until: S3}
 
+wheel_duty_sign:
+  # Per driven wheel: +1 = a positive duty drives the truck forward. The firmware header and the teleop's MT
+  # polarity check (docs/plans/2026-12-04-teleop-degraded-parts.md 2.2/2.8) both read these. Only L has been seen
+  # driving forward on a positive duty (2026-11-26 bench); R is the board's old default until the first
+  # forward/back record shows it. A change is a measured physical value: the user's decision.
+  left: 1
+  right: 1
+  provenance: {source: board_config_default, measured: false, until: S3}
+
 encoder_jump_limit:
   # The firmware's wheel-encoder bounds (rad/s at the wheel), the larger side for both wheels: a tick's MT step
   # implying a faster wheel is dropped as a jump (enc_jump_rad_s), and the same figure is the physical maximum the

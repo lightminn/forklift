@@ -1,0 +1,262 @@
+"""The teleop's per-wheel MT reading in a DEGRADE arming (docs/plans/2026-12-04-teleop-degraded-parts.md 2.2, 3.5):
+missing (diagnosis bits, host polarity, not installed, off), moving-unconfirmed (a), (b), (c) and their release,
+unobserved, and the rule that a speed is measured only when both MT readings are ok."""
+
+import pytest
+
+from forklift_core.live.teleop_parts import MtTracker, PartsConfig
+from forklift_core.mcu_link.messages import FaultFlag, McuState, Mode, RejectReason, StateFlag
+
+
+def state(t_ms, cl, cr, dl=0, dr=0, *, boot=7, gen=1, faults=FaultFlag(0)):
+    """A STATE at MCU time ``t_ms`` with the wheel counts and the raw L/R duty (x1e4, after duty_sign)."""
+    return McuState(int(round(t_ms * 1000)), boot, gen, 0, Mode.ARMED, RejectReason.NONE, faults, cl, cr, 0.0, 0.0,
+                    0.0, 0.0, (0,) * 4, (dl, dr, 0, 0), (0xC0,) * 4, 0, 0, StateFlag(0))
+
+
+def drive(tr, t0_ms, t1_ms, step_l, step_r, dl, dr, c=(0, 0), **kw):
+    """STATEs every 10 ms from t0 to t1 (inclusive) with counts advancing by step_l/step_r per STATE."""
+    cl, cr = c
+    t = t0_ms
+    while t <= t1_ms + 1e-9:
+        tr.on_state(state(t, cl, cr, dl, dr, **kw))
+        cl += step_l
+        cr += step_r
+        t += 10
+    return cl - step_l, cr - step_r
+
+
+def observed(tr, t_ms=0):
+    """Both wheels have produced counts once (out of unobserved), then stand still with zero duty."""
+    tr.on_state(state(t_ms, 0, 0))
+    tr.on_state(state(t_ms + 10, 1, -1))
+    tr.on_state(state(t_ms + 20, 1, -1))
+    return (1, -1)
+
+
+def test_fresh_wheels_are_unobserved_and_the_speed_unmeasured():
+    tr = MtTracker(PartsConfig())
+    tr.on_state(state(0, 5, 5))
+    tr.on_state(state(10, 5, 5))
+    assert [tr.status(w).state for w in (0, 1)] == ["unobserved", "unobserved"]
+    assert not tr.measured()
+
+
+def test_both_ok_after_counts_moved_is_measured():
+    tr = MtTracker(PartsConfig())
+    observed(tr)
+    assert [tr.status(w).state for w in (0, 1)] == ["ok", "ok"]
+    assert tr.measured()
+
+
+def test_one_unobserved_wheel_keeps_the_speed_unmeasured():
+    tr = MtTracker(PartsConfig())
+    tr.on_state(state(0, 0, 0))
+    tr.on_state(state(10, 3, 0))
+    assert tr.status(0).state == "ok" and tr.status(1).state == "unobserved"
+    assert not tr.measured() and tr.single() == 0
+
+
+@pytest.mark.parametrize("bits, missing", [
+    (FaultFlag.ENCODER_GAP, (True, True)),
+    (FaultFlag.ENCODER_JUMP_L, (True, False)),
+    (FaultFlag.ENCODER_JUMP_R, (False, True)),
+    (FaultFlag.ENCODER_STUCK_R, (False, True)),
+    (FaultFlag.ENCODER_POLARITY_L, (True, False)),
+])
+def test_diagnosis_bits_make_the_wheel_missing_for_the_arming(bits, missing):
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    tr.on_state(state(30, *c, faults=bits))
+    assert tuple(tr.status(w).state == "missing" for w in (0, 1)) == missing
+    assert not tr.measured()  # the STATE that carried the anomaly is not judged either
+    tr.on_state(state(40, c[0] + 5, c[1] + 5))  # the bit gone, the counts moving: still missing this arming
+    assert tuple(tr.status(w).state == "missing" for w in (0, 1)) == missing
+    tr.on_state(state(50, c[0] + 9, c[1] + 9, gen=2))  # the next arming starts afresh
+    assert tr.measured()
+
+
+def test_not_installed_and_off_wheels_are_missing_even_when_counts_wobble():
+    tr = MtTracker(PartsConfig(mt_installed=(True, False)))
+    observed(tr)
+    assert tr.status(1).state == "missing" and tr.status(1).reason == "not_installed"
+    assert not tr.measured() and tr.single() == 0
+    tr2 = MtTracker(PartsConfig())
+    tr2.set_off((True, False))
+    observed(tr2)
+    assert tr2.status(0).reason == "off" and not tr2.measured()
+
+
+def test_a_still_wheel_under_duty_is_unconfirmed_after_half_a_second():
+    """(a): |duty| >= 0.05 with the counts unchanged for 0.5 s; not before."""
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    cl, cr = drive(tr, 30, 520, 0, 0, 600, 0, c=c)  # only L driven; duty since 30 ms, 0.49 s
+    assert tr.status(0).state == "ok"
+    tr.on_state(state(540, cl, cr, 600, 0))
+    assert tr.status(0).state == "unconfirmed" and tr.status(0).reason == "still_under_duty"
+    assert tr.status(1).state == "ok" and not tr.measured()
+
+
+def test_a_small_duty_alone_does_not_unconfirm_one_wheel():
+    """Below 0.05 the wheel may be standing in stiction (0.039-0.045): (a) does not apply."""
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    drive(tr, 30, 1030, 0, 0, 400, 0, c=c)
+    assert tr.status(0).state == "ok"
+
+
+def test_the_other_wheel_moving_unconfirms_the_still_one():
+    """(b): the other wheel moves >= 200 counts in 0.3 s under same-sign duty while this one stays."""
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    drive(tr, 30, 340, 0, 7, 420, 420, c=c)  # R: 7 counts / 10 ms -> 217 in 0.31 s; L under 0.05
+    assert tr.status(0).state == "unconfirmed" and tr.status(0).reason == "other_moved"
+    assert tr.status(1).state == "ok"
+
+
+def test_the_other_wheel_moving_under_opposite_duty_is_not_b():
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    drive(tr, 30, 340, 0, 7, -420, 420, c=c)
+    assert tr.status(0).state == "ok"
+
+
+def test_both_still_under_duty_is_c():
+    """(c): both duties nonzero, both counts unchanged for 0.5 s (small duty: (a) does not apply)."""
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    drive(tr, 30, 540, 0, 0, 400, 400, c=c)
+    assert [tr.status(w).reason for w in (0, 1)] == ["both_still", "both_still"]
+    assert not tr.measured()
+
+
+def test_unconfirmed_is_released_when_the_count_moves_again():
+    """A slow turn's inner wheel stood, then turns again: unconfirmed, then ok (never missing)."""
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    cl, cr = drive(tr, 30, 340, 0, 7, 420, 420, c=c)
+    assert tr.status(0).state == "unconfirmed"
+    tr.on_state(state(350, cl + 3, cr + 7, 420, 420))
+    assert tr.status(0).state == "ok" and tr.measured()
+
+
+def test_unconfirmed_is_released_after_t_coast_of_zero_duty_not_at_once():
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    cl, cr = drive(tr, 30, 540, 0, 0, 400, 400, c=c)
+    assert tr.status(0).state == "unconfirmed"
+    drive(tr, 550, 1540, 0, 0, 0, 0, c=(cl, cr))  # 0.99 s of zero duty
+    assert tr.status(0).state == "unconfirmed"
+    tr.on_state(state(1560, cl, cr))  # 1.01 s
+    assert [tr.status(w).state for w in (0, 1)] == ["ok", "ok"]
+
+
+def test_polarity_is_judged_in_vehicle_forward_terms_with_duty_sign():
+    """duty_sign -1 on R: a raw negative duty is the vehicle's forward; R counting forward is no polarity fault."""
+    tr = MtTracker(PartsConfig(duty_sign=(1, -1)))
+    c = observed(tr)
+    drive(tr, 30, 1530, 30, 30, 800, -800, c=c)
+    assert [tr.status(w).state for w in (0, 1)] == ["ok", "ok"]
+    assert tr.view()["duty_sign"] == [1, -1]
+
+
+def test_a_reversed_wheel_is_missing_after_k_pol_counts_past_the_settle_time():
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    # R counts backwards under a forward duty; within the 0.5 s settle nothing is judged
+    cl, cr = drive(tr, 30, 530, 30, -30, 800, 800, c=c)
+    assert tr.status(1).state == "ok"
+    tr.on_state(state(540, cl + 30, cr - 30, 800, 800))  # the first pair after 30 ms + 0.5 s: 30 counts >= 20
+    assert tr.status(1).state == "missing" and tr.status(1).reason == "polarity"
+    assert tr.status(0).state == "ok"
+    assert tr.view()["wheels"][1]["opposite_counts"] >= 20
+
+
+def test_coasting_after_a_reversal_is_not_a_polarity_fault():
+    """Forward 0.10 m/s, then a reverse duty: the wheel rolls on forward (about 89 counts in the second 10 ms in the
+    model) and turns over well inside 0.5 s."""
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    cl, cr = drive(tr, 30, 1030, 260, 260, 800, 800, c=c)
+    steps = [200, 89, 40, 10, 0, -20, -60, -120, -200, -250] + [-260] * 60
+    t = 1040
+    for s in steps:
+        cl += s
+        cr += s
+        tr.on_state(state(t, cl, cr, -800, -800))
+        t += 10
+    assert [tr.status(w).state for w in (0, 1)] == ["ok", "ok"]
+
+
+def test_a_continuity_break_restarts_the_settle_time():
+    tr = MtTracker(PartsConfig())
+    c = observed(tr)
+    cl, cr = drive(tr, 30, 600, 0, 0, 800, 800, c=c)  # the duty settled (0.57 s)
+    # 300 ms without a STATE: the duty's history restarts; one backwards step right after is not judged
+    tr.on_state(state(900, cl, cr - 30, 800, 800))
+    assert tr.status(1).state != "missing"
+
+
+def test_a_new_boot_starts_unobserved():
+    tr = MtTracker(PartsConfig())
+    observed(tr)
+    tr.on_state(state(5, 0, 0, boot=8))
+    assert [tr.status(w).state for w in (0, 1)] == ["unobserved", "unobserved"]
+
+
+def test_the_view_names_the_raw_counts_and_states():
+    tr = MtTracker(PartsConfig())
+    observed(tr)
+    v = tr.view()
+    assert v["measured"] is True
+    assert [w["state"] for w in v["wheels"]] == ["ok", "ok"]
+    assert [w["count"] for w in v["wheels"]] == [1, -1]
+
+
+# ------------------------------------------------------------------ the parts file (plan 2.8)
+from pathlib import Path  # noqa: E402
+
+from forklift_core.live.teleop_parts import load_parts  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+def write(tmp_path, body):
+    p = tmp_path / "teleop_parts.yaml"
+    p.write_text(body)
+    return p
+
+
+GOOD = """schema: teleop_parts/1
+mt_installed: {left: true, right: false}
+wheel_direction_evidence:
+  left: {record: docs/x.md, date: 2026-11-26}
+  right: null
+"""
+
+
+def test_the_parts_file_gives_mt_installed_evidence_and_its_hash(tmp_path):
+    parts = load_parts(write(tmp_path, GOOD), duty_sign=(1, -1))
+    assert parts.config.mt_installed == (True, False) and parts.config.duty_sign == (1, -1)
+    assert parts.direction_evidence == ({"record": "docs/x.md", "date": "2026-11-26"}, None)
+    assert len(parts.sha256) == 64
+
+
+@pytest.mark.parametrize("body", [
+    GOOD.replace("teleop_parts/1", "teleop_parts/2"),
+    GOOD.replace("right: false", "right: 0"),
+    GOOD.replace("mt_installed: {left: true, right: false}", "mt_installed: {left: true}"),
+    GOOD + "extra: 1\n",
+    GOOD.replace("{record: docs/x.md, date: 2026-11-26}", "{record: docs/x.md}"),
+])
+def test_a_malformed_parts_file_is_refused(tmp_path, body):
+    with pytest.raises(ValueError):
+        load_parts(write(tmp_path, body), duty_sign=(1, 1))
+
+
+def test_the_committed_parts_file_loads_and_records_only_l_direction():
+    parts = load_parts(REPO / "config" / "real" / "teleop_parts.yaml", duty_sign=(1, 1))
+    assert parts.config.mt_installed == (True, True)
+    assert parts.direction_evidence[0] is not None and parts.direction_evidence[1] is None
+    assert (REPO / parts.direction_evidence[0]["record"]).is_file()

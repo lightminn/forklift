@@ -68,10 +68,13 @@ static drive_config make(void)
     c.lift_rate_max = 0.02f; /* m/s, S4 실측 대기 */
     c.max_wheel_rad_s = FW_MAX_WHEEL_RAD_S;
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
-        c.duty_sign[ch] = 1;        /* S3 실측 대기 */
+        c.duty_sign[ch] = 1;        /* M, H: S3 실측 대기; L, R below */
         c.safe_brake[ch] = false;   /* idle = cut; S4/S5 decide per axis */
         c.overcurrent_a[ch] = 5.0f; /* below the 10 A stall figure; S3 실측 대기 */
     }
+    /* the wheels' duty_sign from vehicle.yaml (the host's teleop polarity check reads the same values) */
+    c.duty_sign[DRIVE_CH_L] = FW_WHEEL_DUTY_SIGN_L;
+    c.duty_sign[DRIVE_CH_R] = FW_WHEEL_DUTY_SIGN_R;
     c.drv_config3 = 0x40; /* DRV8244 CONFIG3/4 as the core tests; S2 확인 */
     c.drv_config4 = 0x04;
     c.ipropi_ohm = 1000.0f;   /* schematic V1.0 R5/R6/R15/R12 */

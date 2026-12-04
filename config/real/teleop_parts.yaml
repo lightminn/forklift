@@ -1,0 +1,16 @@
+# The S6 teleop's own part premises (docs/plans/2026-12-04-teleop-degraded-parts.md 2.8). Read by
+# tools/teleop_bridge.py only; kept out of vehicle.yaml so that editing it does not change the file hash the S10
+# stop evidence binds. The teleop record carries this file's sha256.
+schema: teleop_parts/1
+
+mt_installed:
+  # false: the wheel's MT is not fitted (a missing magnet still wobbles a count or two at rest and can look sound);
+  # its speed counts as unmeasured and it is left out of the odometry.
+  left: true
+  right: true
+
+wheel_direction_evidence:
+  # Where a positive duty was seen driving the truck forward, per wheel (record and date); null = not yet recorded
+  # (the console shows "실차 방향 미기록"). Fill from the first forward/back record.
+  left: {record: docs/validation/2026-11-26-bench-l-real-motor.md, date: 2026-11-26}
+  right: null
