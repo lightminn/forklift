@@ -835,9 +835,7 @@ class Arbiter:
                        # teleop degraded parts (plan 2.8): the console's own report of its drive input -- every key or
                        # stick back at rest (True), still held (False), unknown (None); the bridge's latch reads it
                        "drive_input_released": msg.get("drive_input_released")
-                       if isinstance(msg.get("drive_input_released"), bool) else None,
-                       # the channel's mark: a release report replaced by this message in the same cycle (Link)
-                       "released_between": msg.get("released_between") is True}
+                       if isinstance(msg.get("drive_input_released"), bool) else None}
         return None
 
     def _check_deadline(self, now_mono: float) -> None:

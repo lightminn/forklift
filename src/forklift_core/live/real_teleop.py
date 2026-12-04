@@ -828,8 +828,10 @@ class TeleopBridge:
         """Only the console's own report of the controls let go ends the latch: no command (a disarm in between)
         says nothing of the keys (Codex impl review P1-5)."""
         t = self.arbiter.teleop
-        # a release replaced by the next press in the same cycle counts too (Codex impl review round 18 P2-1)
-        return t is not None and (t.get("drive_input_released") is True or t.get("released_between") is True)
+        # a release report replaced by the next press within one cycle is not seen: the console sends at most every
+        # 33 ms against the 20 ms cycle, and the halved cap then stays to the next release -- the safe side (Codex
+        # impl review round 18 P2-1, argued; the channel merge tried in round 19 let an expired report end the latch)
+        return t is not None and t.get("drive_input_released") is True
 
     def _permit(self, curvatures, direction, check_speed):
         """The floor permit as the session reads it: unchanged without DEGRADE; in DEGRADE (plan 2.6, 2.8) a permit

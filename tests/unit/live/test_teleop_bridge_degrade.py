@@ -478,19 +478,6 @@ def test_the_latched_cap_is_half_the_effective_cap_when_the_teleop_cap_is_lower(
     assert 0.0 < top_wheel(r, n) <= 0.5 * eff + 1e-6
 
 
-def test_a_release_and_the_next_press_in_one_cycle_end_the_latch():
-    """Codex impl review round 18 P2-1: the release report and the next press arrive in the same cycle (the channel
-    keeps the newest message) -- the latch still ends: the controls were let go in between."""
-    floor = Floor("blocked", 0.0)
-    r = armed(drig(floor=floor, duty_cap=0.10))
-    r.run(20, teleop=held(False))
-    floor.reason = "scan_stale"
-    r.run(10, teleop=held(False))
-    assert r.bridge.permit_view()["latched"] == {"1": "blocked"}
-    r.cycle(teleop=held(True), before=lambda rr: rr.teleop(**held(False)))
-    assert r.bridge.permit_view()["latched"] == {}
-
-
 def test_a_disarm_in_between_does_not_release_the_latch():
     """P1-5: no command (a disarm with the key still down) is no report of the controls let go."""
     floor = Floor("blocked", 0.0)
