@@ -34,7 +34,8 @@ class DepthSettingsMismatch(RuntimeError):
 
 class RealSenseDepthSource(RealSenseSource):
     def __init__(self, *, depth, motion: bool = True, gyro_hz: int = 200, accel_hz: int = 200,
-                 global_time: bool = False, rs=None, lock=None) -> None:
+                 global_time: bool = False, rs=None, lock=None, color: dict | None = None,
+                 entry_clock=None) -> None:
         super().__init__(gyro_hz=gyro_hz, accel_hz=accel_hz, global_time=global_time, rs=rs, lock=lock)
         if self.stereo is None:
             raise RuntimeError("the device has no stereo (depth) module")
@@ -45,6 +46,21 @@ class RealSenseDepthSource(RealSenseSource):
         self.depth_open_state = self.depth_start_state = None
         self.depth_cb_errors = 0
         self._on_lost = None
+        # 5b-1 (P3 design 2.1-2.2): the colour stream on the same device object (``color``: width, height, fps,
+        # format), and ``entry_clock``: each depth / colour callback reads it first, before the copy, and hands the
+        # value on as ``t1_ns`` (the frame ring's t1); without it the callbacks are as before
+        self.color_cfg, self._entry_clock = color, entry_clock
+        self.rgb = None
+        if color is not None:
+            name = self.rs.camera_info.name
+            self.rgb = next((s for s in self.dev.query_sensors() if "RGB" in s.get_info(name)), None)
+            if self.rgb is None:
+                raise RuntimeError("the device has no RGB (colour) module")
+        self.color_profile = None
+        self.color_intr: dict | None = None
+        self.color_extr: dict | None = None
+        self.color_open_state = self.color_start_state = None
+        self.color_cb_errors = 0
 
     # --- options and profile --------------------------------------------------------------------------------------------
     def _depth_options(self) -> dict:
@@ -78,7 +94,97 @@ class RealSenseDepthSource(RealSenseSource):
                 "model": str(i.model).rsplit(".", 1)[-1], "coeffs": [float(x) for x in i.coeffs]}
 
     # --- start / stop ---------------------------------------------------------------------------------------------------
-    def start(self, on_sample=None, on_depth=None, on_lost=None) -> None:
+    COLOR_OPTIONS = {"global_time_enabled": 0}  # the device's own clock, as the stereo and motion modules
+
+    def _color_options(self) -> dict:
+        out = {}
+        for name, want in self.COLOR_OPTIONS.items():
+            opt = getattr(self.rs.option, name, None)
+            sup = opt is not None and bool(self.rgb.supports(opt))
+            out[name] = {"supported": sup, "set": want if sup else None,
+                         "read_back": float(self.rgb.get_option(opt)) if sup else None}
+        return out
+
+    def _start_color(self, on_color) -> None:
+        """The colour stream after depth (5b-1): its options, the exact profile (no fallback), a callback that reads
+        the entry clock first and copies the pixels, then the options read back (a difference refuses)."""
+        rs, c = self.rs, self.color_cfg
+        for name, want in self.COLOR_OPTIONS.items():
+            opt = getattr(rs.option, name, None)
+            if opt is not None and self.rgb.supports(opt):
+                self.rgb.set_option(opt, float(want))
+        fmt = getattr(rs.format, c["format"], None)
+        sp, offered = None, []
+        for p in self.rgb.get_stream_profiles():
+            if p.stream_type() != rs.stream.color or p.format() != fmt:
+                continue
+            v = p.as_video_stream_profile()
+            offered.append((v.width(), v.height(), p.fps()))
+            if (v.width(), v.height(), p.fps()) == (c["width"], c["height"], c["fps"]):
+                sp = p
+                break
+        if sp is None:
+            raise RuntimeError(f"no {c['format']} {c['width']}x{c['height']}@{c['fps']} colour profile "
+                               f"(offered {sorted(set(offered))})")
+        self.color_profile = sp
+        intr = self._intrinsics(sp)
+        intr["stream"] = "color"
+        self.color_intr = intr
+        e = self.depth_profile.get_extrinsics_to(sp)
+        self.color_extr = {"rotation": [float(x) for x in e.rotation], "translation": [float(x) for x in e.translation]}
+        clock, extr = self._entry_clock, dict(self.color_extr)
+
+        def cb(f):
+            try:
+                t1 = None if clock is None else int(clock())
+                vf = f.as_video_frame()
+                pixels = np.array(np.asanyarray(vf.get_data()), copy=True)
+                dom = str(f.get_frame_timestamp_domain()).rsplit(".", 1)[-1]
+                on_color(int(f.get_frame_number()), float(f.get_timestamp()), dom, dict(intr), extr, pixels,
+                         t1_ns=t1)
+            except Exception:  # noqa: BLE001 -- never raised into the SDK's thread; counted
+                self.color_cb_errors += 1
+
+        self.color_open_state = "calling"
+        try:
+            self.rgb.open(sp)
+        except RuntimeError:
+            self.color_open_state = "failed"
+            raise
+        self.color_open_state = "done"
+        self.color_start_state = "calling"
+        self.rgb.start(cb)
+        self.color_start_state = "done"
+        bad = {n: o for n, o in self._color_options().items()
+               if o["set"] is not None and o["read_back"] != float(o["set"])}
+        if bad:
+            raise DepthSettingsMismatch(f"colour options read back differently: {bad}")
+
+    def _stop_color(self, errors: list) -> None:
+        if self.rgb is None:
+            return
+        stop_error = None
+        if self.color_start_state in ("calling", "done"):
+            try:
+                self.rgb.stop()
+                self.color_start_state = None
+            except RuntimeError as e:
+                stop_error = f"colour stop ({self.color_start_state}): {e}"
+        may_close = self.color_start_state in (None, "failed") or (self.color_start_state == "calling"
+                                                                    and stop_error is not None)
+        if self.color_open_state in ("calling", "done") and may_close:
+            try:
+                self.rgb.close()
+                self.color_open_state = None
+                if self.color_start_state == "calling":
+                    self.color_start_state = None
+                    stop_error = None
+            except RuntimeError as e:
+                errors.append(f"colour close ({self.color_open_state}): {e}")
+        if stop_error is not None:
+            errors.append(stop_error)
+
+    def start(self, on_sample=None, on_depth=None, on_lost=None, on_color=None) -> None:
         rs = self.rs
         self._take_lock()  # before any option of either sensor (P3 design 2.1)
         self._on_lost = on_lost
@@ -102,15 +208,21 @@ class RealSenseDepthSource(RealSenseSource):
             meta_keys = [(n, getattr(rs.frame_metadata_value, n)) for n in META_KEYS
                          if hasattr(rs.frame_metadata_value, n)]
             intr = dict(self.depth_intr)
+            clock = self._entry_clock
 
             def cb(f):
                 try:
+                    t1 = None if clock is None else int(clock())  # on entry, before the copy (5b-1)
                     df = f.as_depth_frame()
                     pixels = np.array(np.asanyarray(df.get_data()), dtype=np.uint16, copy=True)
                     meta = {n: int(f.get_frame_metadata(k)) for n, k in meta_keys if f.supports_frame_metadata(k)}
                     dom = str(f.get_frame_timestamp_domain()).rsplit(".", 1)[-1]
-                    on_depth(int(f.get_frame_number()), float(f.get_timestamp()), dom, meta, float(df.get_units()),
-                             intr, pixels)
+                    args = (int(f.get_frame_number()), float(f.get_timestamp()), dom, meta, float(df.get_units()),
+                            intr, pixels)
+                    if t1 is None:
+                        on_depth(*args)
+                    else:
+                        on_depth(*args, t1_ns=t1)
                 except Exception:  # noqa: BLE001 -- never raised into the SDK's thread; counted
                     self.depth_cb_errors += 1
 
@@ -130,6 +242,8 @@ class RealSenseDepthSource(RealSenseSource):
                    if o["set"] is not None and o["read_back"] != float(o["set"])}
             if bad:
                 raise DepthSettingsMismatch(f"depth options read back differently: {bad}")
+            if self.rgb is not None:
+                self._start_color(on_color)
         except BaseException:
             try:
                 self.stop()  # a single sensor never runs alone (plan 1)
@@ -147,7 +261,8 @@ class RealSenseDepthSource(RealSenseSource):
             fn("device_removed")
 
     def _others_streaming(self) -> bool:
-        return self.depth_start_state in ("calling", "done") or self.depth_open_state in ("calling", "done")
+        return (self.depth_start_state in ("calling", "done") or self.depth_open_state in ("calling", "done")
+                or self.color_start_state in ("calling", "done") or self.color_open_state in ("calling", "done"))
 
     def depth_profile_info(self) -> dict:
         opts = self._depth_options()
@@ -182,6 +297,7 @@ class RealSenseDepthSource(RealSenseSource):
 
     def stop(self) -> None:
         errors = []
+        self._stop_color(errors)  # the colour stream first (it started last)
         stop_error = None
         if self.depth_start_state in ("calling", "done"):
             try:

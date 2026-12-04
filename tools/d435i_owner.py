@@ -11,19 +11,24 @@ sample was taken, so no delay bound is needed -- but the take must be unbroken: 
 back, repeating or changing domain, or the device lost throws it away (``StationaryRefused``; ``sensors/stationary``).
 A sample is handed to a take, a loss is decided and a take's result is read under one lock, so a take never succeeds
 after the loss was decided; closing ends every running take (``owner_closed``). The colour stream, the frame ring and
-the operating faces come in 5b.
+the operating faces come in 5b-2. 5b-1: given camera_owner.yaml's config (``camera``), the owner opens the
+colour stream beside depth (``colour``), stamps t1 on each callback's entry, fingerprints what it opened
+(``profile_sha256``) and feeds the frame ring (``ring``) -- diagnostic only unless that capture is approved.
 """
 
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 
 import numpy as np
 from depth_device import RealSenseDepthSource
 
+from forklift_core.sensors.camera_owner_cfg import color_bound_ns, depth_bound_ns, profile_sha256
 from forklift_core.sensors.device_lock import CameraLockRefused
+from forklift_core.sensors.frame_ring import FrameRing
 from forklift_core.sensors.stationary import StationaryCollector, StationaryRefused
 
 STREAMS = ("accel", "depth")
@@ -31,9 +36,21 @@ STREAMS = ("accel", "depth")
 
 class D435iOwner:
     def __init__(self, *, depth_cfg, accel_gap_s: float, depth_gap_s: float, gyro_hz: int = 200,
-                 accel_hz: int = 200, rs=None, lock=None, now_ns=time.monotonic_ns) -> None:
+                 accel_hz: int = 200, rs=None, lock=None, now_ns=time.monotonic_ns, camera=None,
+                 colour: bool = False, host_id: str | None = None, image_id: str | None = None,
+                 mount_record: str | None = None) -> None:
+        # 5b-1: ``camera`` (camera_owner.yaml's config) builds the frame ring after the start; ``colour`` opens its
+        # colour profile beside depth. Without ``camera`` the owner is the 5a one (no ring, no colour)
+        if colour and camera is None:
+            raise ValueError("the colour stream needs camera_owner.yaml's config")
+        self.camera, self.depth_cfg = camera, depth_cfg
         self.src = RealSenseDepthSource(depth=depth_cfg, motion=True, gyro_hz=gyro_hz, accel_hz=accel_hz, rs=rs,
-                                        lock=lock)
+                                        lock=lock, color=camera.color if colour else None,
+                                        entry_clock=now_ns if camera is not None else None)
+        self.host_id, self.image_id, self.mount_record = host_id, image_id, mount_record
+        self.ring: FrameRing | None = None
+        self.profile_sha256: str | None = None
+        self.before_ring = 0  # ring frames that arrived during the start, before the ring existed
         self.gap_s = {"accel": float(accel_gap_s), "depth": float(depth_gap_s)}
         self._now = now_ns
         self._guard = threading.Lock()
@@ -66,15 +83,32 @@ class D435iOwner:
         if stream == "a":
             self._route("accel", ts_ms / 1000.0, tuple(float(v) for v in xyz), str(dom))
 
-    def _on_depth(self, n, ts_ms, dom, meta, units, intr, pixels) -> None:
+    def _on_depth(self, n, ts_ms, dom, meta, units, intr, pixels, t1_ns=None) -> None:
         self.depth_scale = float(units)
         self._route("depth", ts_ms / 1000.0, pixels, str(dom))
+        if t1_ns is not None:
+            self._to_ring("depth", t1_ns, n, ts_ms, dom, {"z16": pixels, "depth_scale": float(units),
+                                                          "intrinsics": intr, "meta": meta})
+
+    def _on_color(self, n, ts_ms, dom, intr, extr, pixels, t1_ns=None) -> None:
+        if t1_ns is not None:
+            self._to_ring("color", t1_ns, n, ts_ms, dom, {"pixels": pixels, "intrinsics": intr, "extrinsics": extr})
+
+    def _to_ring(self, stream, t1_ns, n, ts_ms, dom, payload) -> None:
+        ring = self.ring
+        if ring is None:
+            self.before_ring += 1
+            return
+        ring.push(stream, t1_ns, n, ts_ms, str(dom), payload)
 
     def _on_lost(self, reason: str) -> None:
         with self._guard:
             self._lost = self._lost or reason
             for c in self._active.values():
                 c.lost(reason)
+        ring = self.ring
+        if ring is not None:
+            ring.lost(reason, int(self._now()))
 
     # --- life -----------------------------------------------------------------------------------------------------------
     def start(self) -> None:
@@ -82,15 +116,62 @@ class D435iOwner:
             raise RuntimeError("the owner is started once per run")
         self._running = True
         try:
-            self.src.start(self._on_sample, on_depth=self._on_depth, on_lost=self._on_lost)
+            self.src.start(self._on_sample, on_depth=self._on_depth, on_lost=self._on_lost,
+                           on_color=self._on_color if self.src.rgb is not None else None)
         except BaseException:
             self._running = False
             raise
+        if self.camera is not None:
+            self._build_ring()
         if self.depth_scale is None:
             try:
                 self.depth_scale = float(self.src.stereo.as_depth_sensor().get_depth_scale())
             except (RuntimeError, AttributeError):
                 pass
+
+    # --- 5b-1: the capture's fingerprint and the ring ------------------------------------------------------------------
+    def capture_facts(self) -> dict:
+        """What was actually opened (design 2.1): every stream's profile, the device, every option read back,
+        librealsense, the host and the image."""
+        src, rs = self.src, self.src.rs
+        info = src.depth_profile_info()
+        a = info["actual"]
+        streams = {"depth": {"width": a["width"], "height": a["height"], "fps": a["fps"], "format": "z16"}}
+        for sp in src.chosen or ():
+            streams[str(sp.stream_type()).rsplit(".", 1)[-1]] = {"fps": int(sp.fps()),
+                                                                 "format": str(sp.format()).rsplit(".", 1)[-1]}
+        options = {"stereo": {n: o["read_back"] for n, o in info["options"].items()},
+                   "motion": {n: o["read_back"] for n, o in src._options().items()}}
+        if src.color_profile is not None:
+            v = src.color_profile.as_video_stream_profile()
+            streams["color"] = {"width": int(v.width()), "height": int(v.height()),
+                                "fps": int(src.color_profile.fps()),
+                                "format": str(src.color_profile.format()).rsplit(".", 1)[-1]}
+            options["rgb"] = {n: o["read_back"] for n, o in src._color_options().items()}
+        cap = info["capture"]
+        return {"streams": streams, "device": {k: cap[k] for k in ("serial", "firmware", "usb", "backend")},
+                "options": options, "librealsense": getattr(rs, "__version__", None),
+                "host": self.host_id if self.host_id is not None else _machine_id(),
+                "image": self.image_id if self.image_id is not None else os.environ.get("FORKLIFT_IMAGE_ID")}
+
+    def depth_capture(self) -> dict:
+        """The six facts depth.yaml timing.applies_to names, as opened."""
+        info = self.src.depth_profile_info()
+        a, cap = info["actual"], info["capture"]
+        return {"serial": cap["serial"], "firmware": cap["firmware"], "usb": cap["usb"], "backend": cap["backend"],
+                "profile": f"{a['width']}x{a['height']}@{a['fps']}", "settings_sha256": info["settings_sha256"]}
+
+    def _build_ring(self) -> None:
+        cam = self.camera
+        self.profile_sha256 = profile_sha256(self.capture_facts())
+        self.ring = FrameRing(
+            depth_bound_ns=depth_bound_ns(self.depth_cfg, cam, self.depth_capture(), self.profile_sha256),
+            color_bound_ns=color_bound_ns(cam, self.profile_sha256) if self.src.rgb is not None else None,
+            receive_gap_ns=int(round(self.depth_cfg.receive_gap_s * 1e9)), capacity=cam.ring_capacity,
+            queue_max=cam.queue_max, color_pair_max_ns=int(round(cam.color_pair_max_s * 1e9)),
+            camera_generation=1, profile_sha256=self.profile_sha256, mount_record=self.mount_record)
+        if self._lost is not None:
+            self.ring.lost(self._lost, int(self._now()))
 
     def close(self) -> None:
         """Stop and close both streams; a failure is raised and the lock stays (something may still stream)."""
@@ -137,6 +218,14 @@ class D435iOwner:
         if lost is not None:  # decided before the result is read: refused even if the take had filled
             c.lost(lost)
         return c.result(), c.span
+
+
+def _machine_id() -> str | None:
+    try:
+        with open("/etc/machine-id", encoding="ascii") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
 
 
 __all__ = ["CameraLockRefused", "D435iOwner", "STREAMS", "StationaryRefused"]
