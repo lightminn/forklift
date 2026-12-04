@@ -29,10 +29,6 @@
      DRIVE_FAULT_ENCODER_STUCK(0) | DRIVE_FAULT_ENCODER_STUCK(1) |                                 \
      DRIVE_FAULT_ENCODER_POLARITY(0) | DRIVE_FAULT_ENCODER_POLARITY(1))
 
-/* Teleop degraded parts (plan 2026-12-04-teleop-degraded-parts 1.2, lead condition (c)): the latched bits a DEGRADE
-   ARM may take a FAULT with -- the MT gap (both wheels) and jumps, nothing else. */
-#define PART_FAULTS (DRIVE_FAULT_ENCODER_GAP | DRIVE_FAULT_ENCODER_JUMP(0) | DRIVE_FAULT_ENCODER_JUMP(1))
-
 static bool finite_pos(float x)
 {
     return isfinite(x) && x > 0.0f;
@@ -1567,7 +1563,7 @@ static bool arm_degrade(const link_arm *a)
     return a->flags_present && (a->teleop_flags & LINK_ARM_DEGRADE) != 0u;
 }
 
-/* degrade (plan 1.2): a normal build only; a FAULT with nothing but PART_FAULTS latched is taken once the drivers
+/* degrade (plan 1.2): a normal build only; a FAULT with nothing but DRIVE_PART_FAULTS latched is taken once the drivers
    are ready; the current sense is the only sensor condition. */
 static uint8_t arm_check(const drive *d, const link_arm *a, bool degrade)
 {
@@ -1588,7 +1584,7 @@ static uint8_t arm_check(const drive *d, const link_arm *a, bool degrade)
     case DRIVE_MODE_ARMED:
         return DRIVE_REJECT_NOT_DISARMED;
     case DRIVE_MODE_FAULT:
-        if (degrade && (d->latched & ~PART_FAULTS) == 0u && d->drivers_ready) {
+        if (degrade && (d->latched & ~DRIVE_PART_FAULTS) == 0u && d->drivers_ready) {
             break;
         }
         return DRIVE_REJECT_LATCHED;
@@ -1628,8 +1624,8 @@ static void degrade_begin(drive *d, uint8_t flags)
     d->degrade = true;
     d->steer_cut = !axis_ok(&d->steer) || (flags & LINK_ARM_STEER_OFF) != 0u;
     d->lift_cut = !axis_ok(&d->lift) || (flags & LINK_ARM_LIFT_OFF) != 0u;
-    d->mt_diag = d->latched & PART_FAULTS;
-    d->latched &= ~PART_FAULTS;
+    d->mt_diag = d->latched & DRIVE_PART_FAULTS;
+    d->latched &= ~DRIVE_PART_FAULTS;
 }
 
 #if defined(FW_CORE_BENCH)

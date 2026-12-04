@@ -117,6 +117,16 @@ class FaultFlag(IntFlag):
     COMMISSION_TIME_LIMIT = 1 << 24  # v2: a nonzero commissioning duty held past its limit (kept until ARM)
 
 
+# Teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 1.2): the latched bits a DEGRADE ARM may take
+# a FAULT with (drive.h DRIVE_PART_FAULTS, checked by the contract test), and the stop class -- any of them latched and
+# the host sends no DEGRADE ARM (overcurrent, nFAULT, e-stop, cycle overrun, current sense, command expiry).
+PART_FAULTS = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
+STOP_FAULTS = (FaultFlag.OVERCURRENT_L | FaultFlag.OVERCURRENT_R | FaultFlag.OVERCURRENT_M | FaultFlag.OVERCURRENT_H
+               | FaultFlag.DRIVER_FAULT_L | FaultFlag.DRIVER_FAULT_R | FaultFlag.DRIVER_FAULT_M
+               | FaultFlag.DRIVER_FAULT_H | FaultFlag.ESTOP_INPUT | FaultFlag.CYCLE_OVERRUN
+               | FaultFlag.CURRENT_SENSE_INVALID | FaultFlag.COMMAND_TIMEOUT)
+
+
 class LiftStatus(IntFlag):
     """v4: STATE.lift_status bits 0-5 (lift multi-turn plan 2.6); bits 6-7 are :class:`LiftLossCause`."""
 

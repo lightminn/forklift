@@ -52,7 +52,8 @@
    --encoder-sign-flip W: wheel W's counts run against its motion (a wrong encoder sign for the
    commissioning tool's tests). --encoder-frozen W[:MS]: wheel W's counts never move (a wheel with no encoder
    fitted, design 2026-11-25-bench-commission-limits 4); with MS they stop at their value at MS ms (an encoder lost
-   mid-drive); repeatable, so both wheels may freeze (teleop degraded parts plan 3.3). --encoder-test-thresholds 1: stuck/polarity judged from duty 0.05
+   mid-drive); repeatable, so both wheels may freeze (teleop degraded parts plan 3.3).
+   --encoder-test-thresholds 1: stuck/polarity judged from duty 0.05
    within 100-300 ms, so a commissioning-limited duty can raise the bits. --stop-grace-ms: the
    STOPPING length and so the commissioning re-arm hold (default 100; the board's is 300).
    Real HIL 6a (docs/design/2026-11-20-real-hil-6a.md 1, 6): --hil-plant 1 sets the hil_plant and outputs_locked

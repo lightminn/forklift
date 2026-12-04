@@ -464,3 +464,121 @@ def test_a_disconnect_drops_the_half_frame_of_the_old_connection():
     assert r.host.state is None  # the tail did not make a STATE
     r.host.on_bytes(state(2_010_000), r.now + 2 * MS)
     assert r.host.state is not None and r.host.state.mcu_time_us == 2_010_000
+
+
+# ---- teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 1.2, 2.1) ----------------------------
+from forklift_core.mcu_link.messages import ARM_DEGRADE, ARM_STEER_OFF, PART_FAULTS, STOP_FAULTS  # noqa: E402
+
+NAN = float("nan")
+
+
+def test_a_degrade_arm_carries_its_flags_and_a_plain_arm_stays_12_bytes():
+    r = Rig()
+    r.feed()
+    assert r.host.request_arm(r.now, teleop_flags=ARM_DEGRADE) is None
+    (arm,) = r.sent()
+    assert arm == Arm(BOOT, r.t_us, ARM_DEGRADE)
+    p = Rig()
+    p.feed()
+    assert p.host.request_arm(p.now) is None
+    (plain,) = p.sent()
+    assert plain.teleop_flags is None
+
+
+@pytest.mark.parametrize("steering,faults,flags", [
+    (NAN, FaultFlag.STEER_SENSOR_INVALID, ARM_DEGRADE),  # no KTH: the MCU cut the axis
+    (0.042, FaultFlag(0), ARM_DEGRADE | ARM_STEER_OFF),  # switched off by the operator
+    (0.042, FaultFlag.STEER_SENSOR_INVALID, ARM_DEGRADE),  # cut while the last frame still reads
+])
+def test_a_degrade_arming_drives_steering_zero_when_the_steering_is_unknown(steering, faults, flags):
+    r = Rig()
+    r.feed(steering=steering, faults=faults)
+    assert r.host.request_arm(r.now, teleop_flags=flags) is None
+    r.sent()
+    ev = r.feed(mode=Mode.ARMED, gen=1, steering=steering, faults=faults)
+    assert "zero_sent" in kinds(ev)
+    (zero,) = r.sent()
+    assert zero.steering_rad == 0.0 and (zero.left_wheel_rad_s, zero.right_wheel_rad_s) == (0.0, 0.0)
+    r.feed(mode=Mode.ARMED, gen=1, flags=StateFlag.DRIVERS_READY | StateFlag.ZERO_SEEN, steering=steering,
+           faults=faults)
+    assert r.host.ready and r.host.degrade_arming == (BOOT, 1)
+    assert r.host.drive(RearDrive(0.1, 0.5, 1.0, 1.2, 0.3, False), 0.0, True, r.now + 100 * MS, r.now) is None
+    (d,) = r.sent()
+    assert d.steering_rad == 0.0 and (d.left_wheel_rad_s, d.right_wheel_rad_s) == pytest.approx((1.0, 1.2))
+
+
+def test_a_degrade_arming_with_a_working_steering_keeps_its_angle():
+    r = Rig()
+    r.feed(steering=0.042)
+    assert r.host.request_arm(r.now, teleop_flags=ARM_DEGRADE) is None
+    r.sent()
+    r.feed(mode=Mode.ARMED, gen=1, steering=0.042)
+    (zero,) = r.sent()
+    assert zero.steering_rad == pytest.approx(0.042)
+    r.feed(mode=Mode.ARMED, gen=1, flags=StateFlag.DRIVERS_READY | StateFlag.ZERO_SEEN, steering=0.042)
+    r.host.drive(RearDrive(0.1, 0.5, 1.0, 1.2, 0.3, False), 0.0, True, r.now + 100 * MS, r.now)
+    (d,) = r.sent()
+    assert d.steering_rad == pytest.approx(0.3)
+    # the cut seen later in the same arming: steering 0 from then on
+    r.feed(mode=Mode.ARMED, gen=1, flags=StateFlag.DRIVERS_READY | StateFlag.ZERO_SEEN, steering=NAN,
+           faults=FaultFlag.STEER_SENSOR_INVALID)
+    r.host.drive(RearDrive(0.1, 0.5, 1.0, 1.2, 0.3, False), 0.0, True, r.now + 100 * MS, r.now)
+    (d,) = r.sent()
+    assert d.steering_rad == 0.0
+
+
+def test_a_plain_arming_still_refuses_an_unknown_steering():
+    r = Rig()
+    r.feed(steering=NAN)
+    assert r.host.request_arm(r.now) is None
+    r.sent()
+    ev = r.feed(mode=Mode.ARMED, gen=1, steering=NAN)
+    assert "arm_failed" in kinds(ev) and r.host.degrade_arming is None
+    assert [type(m) for m in r.sent()] == [Disarm]
+
+
+def test_a_degrade_arm_may_start_from_a_fault_without_stop_bits():
+    r = Rig()
+    r.feed(mode=Mode.FAULT, faults=FaultFlag.ENCODER_JUMP_L, reject=RejectReason.LATCHED)
+    assert r.host.request_arm(r.now) == Blocked("latched")  # a plain ARM as before
+    assert r.host.request_arm(r.now, teleop_flags=ARM_DEGRADE) is None
+    assert r.sent() == [Arm(BOOT, r.t_us, ARM_DEGRADE)]
+    # a latch outside the part faults is the MCU's to refuse: the host still sends
+    s = Rig()
+    s.feed(mode=Mode.FAULT, faults=FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_GAP)
+    assert s.host.request_arm(s.now, teleop_flags=ARM_DEGRADE) is None
+
+
+@pytest.mark.parametrize("bit", list(STOP_FAULTS))
+def test_a_degrade_arm_is_not_sent_over_a_stop_bit(bit):
+    r = Rig()
+    r.feed(mode=Mode.FAULT, faults=FaultFlag.ENCODER_JUMP_R | bit)
+    assert r.host.request_arm(r.now, teleop_flags=ARM_DEGRADE) == Blocked("latched")
+    assert r.sent() == []
+
+
+def test_a_degrade_arm_is_not_sent_in_estop():
+    r = Rig()
+    r.feed(mode=Mode.ESTOP, faults=FaultFlag.ESTOP_INPUT)
+    assert r.host.request_arm(r.now, teleop_flags=ARM_DEGRADE) == Blocked("latched")
+
+
+def test_a_degrade_arm_timeout_names_the_last_reject_reason():
+    r = Rig()
+    r.feed(mode=Mode.FAULT, faults=FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L, reject=RejectReason.LATCHED)
+    assert r.host.request_arm(r.now, teleop_flags=ARM_DEGRADE) is None
+    r.sent()
+    ev = []
+    for _ in range(40):  # the MCU refuses with the reason it already had: no new answer reaches the host
+        ev += r.feed(mode=Mode.FAULT, faults=FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L,
+                     reject=RejectReason.LATCHED)
+    (failed,) = [e for e in ev if e.kind == "arm_failed"]
+    assert failed.detail == {"reason": "arm_timeout", "last_reject": "latched"}
+
+
+def test_the_part_and_stop_fault_sets():
+    assert PART_FAULTS == FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
+    assert not PART_FAULTS & STOP_FAULTS
+    for f in (FaultFlag.OVERCURRENT_L, FaultFlag.OVERCURRENT_H, FaultFlag.DRIVER_FAULT_R, FaultFlag.ESTOP_INPUT,
+              FaultFlag.CYCLE_OVERRUN, FaultFlag.CURRENT_SENSE_INVALID, FaultFlag.COMMAND_TIMEOUT):
+        assert f in STOP_FAULTS
