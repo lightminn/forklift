@@ -128,8 +128,9 @@ def lift_body_masses_kg(forklift_urdf: Path) -> dict[str, float | None]:
 
 
 def combination_refusal(args) -> str | None:
-    """Plan 7: the first stage-1 combination a raised job refuses before Isaac, else None. A perception pose waits for
-    A2b's support evidence (``surface_unsupported:perception``) -- stage 1 runs it only after that lands."""
+    """Plan 7: the first stage-1 combination a raised job refuses before Isaac, else None. A perception pose runs with
+    A2b's support evidence (docs/plans/2026-12-04-lift-height-a2b-perception.md 2.7): far recognition with the near
+    capture expected, without repeated captures (2.6) or the near recapture (2.5)."""
     if getattr(args, "live", False):
         return "surface_unsupported:live"
     if getattr(args, "session", False):
@@ -147,7 +148,10 @@ def combination_refusal(args) -> str | None:
             return "surface_unsupported:no_far_recognition"
         if getattr(args, "slam_feedback", None) is not None and getattr(args, "near_capture_expected", "off") != "on":
             return "surface_unsupported:near_unexpected"
-        return "surface_unsupported:perception"
+        if getattr(args, "repeat_captures", 0):
+            return "surface_unsupported:repeat_captures"
+        if getattr(args, "near_recapture_gap_m", None) is not None:
+            return "surface_unsupported:near_recapture"
     return None
 
 
@@ -773,3 +777,307 @@ def loaded_on_forks(pallet_z: float, lift_m: float, contact_offset_m: float) -> 
     """Plan 2.4 (transport, raised): the pallet's bottom where the blade tops hold it -- ``lift - (c - t0)`` -- within
     0.02 (the floor's check, ``pallet_z > 0.04``, cannot see a pallet left on a 0.14 support)."""
     return abs(float(pallet_z) - (float(lift_m) - float(contact_offset_m))) < LOADED_REL_Z_TOL_M
+
+
+# ---- A2b: a raised slam job's perception evidence (docs/plans/2026-12-04-lift-height-a2b-perception.md) ----
+
+PERCEPTION_SUPPORT_TOL_M = 0.02  # plan 2.4: its own constant -- retuning it leaves A2a's SUPPORT_EVIDENCE_TOL_M alone
+# Plan 2.3: the chassis tilt above which a raised job's frame is not read as level. 0.05 deg is a value measured in the
+# Isaac scenes (A2a runs: at most 0.035 deg), a simulation value, NOT a real-truck threshold (lead condition 1).
+TILT_LIMIT_RAD = math.radians(0.05)
+TILT_WINDOW_TICKS = 480  # 4 s at 120 Hz: covers a pixel age up to W (the stage-0 probe checks the age stays <= W/2)
+
+
+def roll_pitch(q_wxyz) -> tuple[float, float]:
+    """Roll and pitch of a body whose world rotation is R_z(yaw) R_y(pitch) R_x(roll) (right-handed)."""
+    r = _rotation_wxyz(q_wxyz)
+    return float(math.atan2(r[2, 1], r[2, 2])), float(math.asin(max(-1.0, min(1.0, -r[2, 0]))))
+
+
+def level_point(p, roll: float, pitch: float, base_z_m: float) -> np.ndarray:
+    """A base_link point in the level frame over the base origin: R_y(pitch) R_x(roll) p + (0, 0, base_z). Its z is
+    ``base_z - x sin(pitch) + (y sin(roll) + z cos(roll)) cos(pitch)`` (plan 2.4)."""
+    x, y, z = (float(v) for v in p)
+    cr, sr, cp, sp = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch)
+    y1, z1 = y * cr - z * sr, y * sr + z * cr
+    return np.array((x * cp + z1 * sp, y1, -x * sp + z1 * cp + float(base_z_m)))
+
+
+def _on_rect(xy, rect) -> bool:
+    c, s_ = math.cos(rect.yaw_rad), math.sin(rect.yaw_rad)
+    u = (xy[0] - rect.x_m) * c + (xy[1] - rect.y_m) * s_
+    v = -(xy[0] - rect.x_m) * s_ + (xy[1] - rect.y_m) * c
+    return bool(abs(u) <= rect.length_m / 2 and abs(v) <= rect.width_m / 2)
+
+
+def _finite(*values) -> bool:
+    return all(math.isfinite(float(v)) for v in values)
+
+
+def perception_support_evidence(entry_xyz, centre_xyz, tilt_samples, end_tilt, origin, control_base, support_rect,
+                                surface_m: float, state, *, final_centre_xy=None) -> tuple[str | None, dict]:
+    """Plan 2.4: the perception support evidence of a raised slam job at the insertion entry.
+
+    ``entry_xyz`` / ``centre_xyz`` are the far fit's raw first-pass entry-face point and body centre in the capture's
+    base_link (``placement_raw_m``), ``tilt_samples`` the capture window's ``(roll, pitch)`` samples, ``end_tilt`` the
+    accepted pose's, ``origin`` the base origin's height reference (``{"base_z_m", "source"}``) or None,
+    ``control_base`` the stop's control pose ``(x, y, yaw)`` in the map, ``support_rect`` the pick support (None on
+    the floor), ``final_centre_xy`` the adopted target's body centre in the map (``planning_pickup``).
+
+    The entry point carries the vertical residual -- the worst over every window sample, so a pose change inside the
+    window cannot read a real offset as level -- and the body centre and the final target the rectangle check (with
+    the end pose). Returns ``(None, detail)``, ``("support_mismatch", detail)`` or ``("support_unverified", detail)``.
+    """
+    detail = {"state": state, "surface_m": float(surface_m), "origin": origin}
+
+    def unverified(why):
+        return "support_unverified", {**detail, "why": why}
+
+    if state == "uncertain" or state is None:
+        return unverified("support_uncertain")
+    if entry_xyz is None or centre_xyz is None:
+        return unverified("no_raw_reference")
+    if origin is None:
+        return unverified("no_origin_reference")
+    samples = [tuple(s_) for s_ in tilt_samples]
+    if not samples:
+        return unverified("no_tilt_samples")
+    numbers = [*entry_xyz, *centre_xyz, *end_tilt, *control_base, origin["base_z_m"], *(v for s_ in samples for v in s_)]
+    if final_centre_xy is not None:
+        numbers += list(final_centre_xy)
+    if not _finite(*numbers):
+        return unverified("nonfinite")
+    base_z = float(origin["base_z_m"])
+    residuals = [float(level_point(entry_xyz, r, p, base_z)[2]) - float(surface_m) for r, p in samples]
+    worst = max(residuals, key=abs)
+    cx, cy, cyaw = (float(v) for v in control_base)
+    level_centre = level_point(centre_xyz, end_tilt[0], end_tilt[1], base_z)
+    centre_map = (float(cx + level_centre[0] * math.cos(cyaw) - level_centre[1] * math.sin(cyaw)),
+                  float(cy + level_centre[0] * math.sin(cyaw) + level_centre[1] * math.cos(cyaw)))
+    detail.update(residual_m=worst, residuals_m=residuals, tilt_samples=[list(s_) for s_ in samples],
+                  end_tilt=list(end_tilt), centre_map_xy=list(centre_map),
+                  final_centre_xy=None if final_centre_xy is None else [float(v) for v in final_centre_xy])
+    if support_rect is not None:
+        detail["centre_on_support"] = _on_rect(centre_map, support_rect)
+        if not detail["centre_on_support"]:
+            return "support_mismatch", {**detail, "why": "centre_off_support"}
+        if final_centre_xy is not None and not _on_rect(final_centre_xy, support_rect):
+            return "support_mismatch", {**detail, "why": "final_target_off_support"}
+    if not abs(worst) <= PERCEPTION_SUPPORT_TOL_M:
+        return "support_mismatch", {**detail, "why": "vertical_residual"}
+    return None, detail
+
+
+class TiltWindow:
+    """Plan 2.3: every physics step's chassis roll and pitch from the first one (settle ticks are negative), and the
+    sliding window [t - W, t] a frame processed at tick t is judged on -- no phases, no resets."""
+
+    def __init__(self, width_ticks: int = TILT_WINDOW_TICKS):
+        self.width = int(width_ticks)
+        self._ticks, self._samples = [], []
+
+    def push(self, tick: int, roll: float, pitch: float) -> None:
+        if self._ticks and tick <= self._ticks[-1]:
+            raise ValueError("tilt samples must come in increasing ticks")
+        self._ticks.append(int(tick))
+        self._samples.append((float(roll), float(pitch)))
+        # samples older than any later window can reach are dropped
+        cut = 0
+        while cut < len(self._ticks) and self._ticks[cut] < tick - self.width:
+            cut += 1
+        if cut:
+            del self._ticks[:cut], self._samples[:cut]
+
+    def window(self, tick: int) -> dict:
+        """``{max_abs_roll, max_abs_pitch, max_tilt_rad, samples, ticks}`` over [tick - W, tick]."""
+        rows = [(t, s_) for t, s_ in zip(self._ticks, self._samples) if tick - self.width <= t <= tick]
+        samples = [s_ for _, s_ in rows]
+        return {"max_abs_roll": max((abs(r) for r, _ in samples), default=0.0),
+                "max_abs_pitch": max((abs(p) for _, p in samples), default=0.0),
+                "max_tilt_rad": max((math.acos(max(-1.0, min(1.0, math.cos(r) * math.cos(p)))) for r, p in samples),
+                                    default=0.0),
+                "samples": [[r, p] for r, p in samples],
+                "ticks": [rows[0][0], rows[-1][0]] if rows else None}
+
+
+def tilt_exceeds(window: dict) -> bool:
+    return float(window["max_tilt_rad"]) > TILT_LIMIT_RAD
+
+
+OVERLAP_MARGIN_M = 0.02  # plan 2.8: the footprint grown by this on every side, and the box's top above the bottom
+OVERLAP_BELOW_SURFACE_M = 0.05
+FLOOR_TOP_MAX_M = 0.001
+FLOOR_REST_OFFSET_MAX_M = 0.001
+
+
+def overlap_box(pallet_xy, pallet_yaw: float, *, length_m: float, width_m: float, surface_m: float,
+                pallet_bottom_m: float) -> dict:
+    """Plan 2.8: the rotated query box under a pallet -- its footprint + 0.02 m a side, z from the surface - 0.05 m to
+    the pallet's bottom + 0.02 m."""
+    lo, hi = float(surface_m) - OVERLAP_BELOW_SURFACE_M, float(pallet_bottom_m) + OVERLAP_MARGIN_M
+    return {"centre_m": [float(pallet_xy[0]), float(pallet_xy[1]), (lo + hi) / 2],
+            "half_extent_m": [length_m / 2 + OVERLAP_MARGIN_M, width_m / 2 + OVERLAP_MARGIN_M, (hi - lo) / 2],
+            "yaw_rad": float(pallet_yaw)}
+
+
+def _is_floor(hit: dict) -> bool:
+    """Plan 2.8 (i)-(iii): a static collider (no moving body) whose world top is within 1 mm of z 0 and whose
+    effective rest offset is at most 1 mm. An empty bound (``top_z_m`` None) is not the floor."""
+    top = hit.get("top_z_m")
+    return (bool(hit.get("static")) and top is not None and math.isfinite(float(top))
+            and float(top) <= FLOOR_TOP_MAX_M and float(hit.get("rest_offset_m") or 0.0) <= FLOOR_REST_OFFSET_MAX_M)
+
+
+def overlap_blockers(hits, *, surface_is_floor: bool, robot_root: str = ROBOT_ROOT, pallet_root: str = PALLET_ROOT,
+                     support: str | None = None) -> list[str]:
+    """The sorted prim paths among the overlap hits that could bear the pallet other than its named support: the
+    robot, the pallet and the named support are excluded, and the floor too when the surface is the floor."""
+    out = set()
+    for hit in hits:
+        path = hit["path"]
+        if _under(path, robot_root) or _under(path, pallet_root) or (support is not None and _under(path, support)):
+            continue
+        if surface_is_floor and _is_floor(hit):
+            continue
+        out.add(path)
+    return sorted(out)
+
+
+def stage_refusal(colliders) -> tuple[str, dict] | None:
+    """Plan 2.8's stage prerequisites for a raised job, from every collider outside the robot and the pallet:
+    a rest offset above 1 mm (``stage_offsets``) or a time-sampled transform on the prim or an ancestor
+    (``stage_time_sampled``) refuses before start."""
+    rows = [c for c in colliders if not (_under(c["path"], ROBOT_ROOT) or _under(c["path"], PALLET_ROOT))]
+    offsets = sorted([c["path"], float(c["rest_offset_m"])] for c in rows
+                     if float(c.get("rest_offset_m") or 0.0) > FLOOR_REST_OFFSET_MAX_M)
+    if offsets:
+        return "surface_unsupported:stage_offsets", {"prims": offsets}
+    sampled = sorted(c["path"] for c in rows if c.get("time_sampled"))
+    if sampled:
+        return "surface_unsupported:stage_time_sampled", {"prims": sampled}
+    return None
+
+
+def _urdf_transform(origin) -> np.ndarray:
+    xyz = [float(v) for v in (origin.get("xyz", "0 0 0") if origin is not None else "0 0 0").split()]
+    rpy = [float(v) for v in (origin.get("rpy", "0 0 0") if origin is not None else "0 0 0").split()]
+    cr, sr, cp, sp, cy, sy = (math.cos(rpy[0]), math.sin(rpy[0]), math.cos(rpy[1]), math.sin(rpy[1]),
+                              math.cos(rpy[2]), math.sin(rpy[2]))
+    t = np.eye(4)
+    t[:3, :3] = (np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]]) @ np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]])
+                 @ np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]]))
+    t[:3, 3] = xyz
+    return t
+
+
+ORIGIN_MODEL = "dls08_measured"
+ORIGIN_WHEEL_LINK = "front_left_wheel"
+
+
+def origin_reference(forklift_urdf: Path) -> dict | None:
+    """Plan 2.3: the base origin's height reference -- 0 on the floor plane when the chassis model is the measured one
+    and its base_link sits a wheel radius below the front wheel's centre (the URDF's joint chain at rest, the wheel's
+    collision cylinder), else None (the evidence is then ``support_unverified``). A flat scene's standing model: the
+    A2a smoke read z -0.0002 m."""
+    import xml.etree.ElementTree as ET
+
+    path = Path(forklift_urdf)
+    if path.parent.name != ORIGIN_MODEL:
+        return None
+    root = ET.parse(path).getroot()
+    parent_of = {j.find("child").get("link"): j for j in root.findall("joint")}
+    t, link = np.eye(4), ORIGIN_WHEEL_LINK
+    while link in parent_of:
+        joint = parent_of[link]
+        t = _urdf_transform(joint.find("origin")) @ t
+        link = joint.find("parent").get("link")
+    wheel = root.find(f"link[@name='{ORIGIN_WHEEL_LINK}']")
+    cylinder = None if wheel is None else wheel.find("collision/geometry/cylinder")
+    if link != "base_link" or cylinder is None:
+        return None
+    if abs(float(t[2, 3]) - float(cylinder.get("radius"))) > 0.001:
+        return None
+    return {"base_z_m": 0.0, "source": f"chassis_model:{ORIGIN_MODEL} base_link on the floor plane"}
+
+
+def perception_evidence(state: dict, attempts: list, final_centre_xy, support_rect, surface_m: float):
+    """Plan 2.4 at the insertion entry, from the core's records: the adopted far attempt's raw reference, support
+    reading and capture (``state["support_evidence"]["far_attempt"]``), the near inheritance entries, and the final
+    target's centre. Returns ``(verdict, detail)`` and leaves the detail in ``state["support_evidence"]["entry"]``."""
+    ev = state.get("support_evidence") or {}
+    n = ev.get("far_attempt")
+    rec = (attempts[n - 1].get("recognition") or {}) if n is not None and 0 < n <= len(attempts) else {}
+    used, capture = rec.get("used") or {}, rec.get("raised_capture")
+    if n is None or capture is None:
+        verdict, detail = "support_unverified", {"why": "no_far_evidence"}
+    elif any(not e.get("applied") for e in ev.get("near", [])):
+        verdict, detail = "support_unverified", {"why": "near_not_inherited"}
+    else:
+        raw = used.get("placement_raw_m")
+        window = capture.get("tilt_window") or {}
+        verdict, detail = perception_support_evidence(
+            None if raw is None else raw[0], None if raw is None else raw[1], window.get("samples") or [],
+            (capture["roll_rad"], capture["pitch_rad"]), capture.get("origin"), capture["control_base"],
+            support_rect, surface_m, used.get("support_state"), final_centre_xy=final_centre_xy)
+    ev = state.setdefault("support_evidence", {"near": []})
+    ev["entry"] = {"verdict": verdict, **detail}
+    return verdict, detail
+
+
+# Test-only failure injections (--raised-inject; A2b-2 Codex r2 P2-3, the lead's approval 2026-12-04). Each changes a
+# value outside the recorded port it follows -- the overlap hits, a capture's tilt window, the pallet height the lift
+# verdict reads -- or ends the run at the first transport tick, so a replay with the record's arguments takes the same
+# branch. Off (None), every function returns its input unchanged.
+RAISED_INJECTS = ("pick_obstacle", "drop_obstacle", "far_tilt", "near_tilt", "loaded_core", "loaded_runner",
+                  "contacts_unreadable")
+INJECT_OBSTACLE_PATH = "/World/RaisedInject/Obstacle"
+INJECT_OBSTACLE_HEIGHT_M = 0.2
+
+
+def inject_refusal(inject: str | None, *, raised: bool, perception: bool) -> str | None:
+    """Why the run cannot take this injection (None: it can): every kind needs a raised job, the tilt kinds a
+    perception run (their windows are the captures')."""
+    if inject is None:
+        return None
+    if not raised:
+        return f"--raised-inject {inject} needs a raised job (a scene support under the pick or the drop)"
+    if inject in ("far_tilt", "near_tilt") and not perception:
+        return f"--raised-inject {inject} needs --use-perception (the tilt window is a capture's)"
+    return None
+
+
+def inject_hits(hits: list, inject: str | None, which: str, surface_m: float) -> list:
+    """The overlap hits with one static obstacle standing on the surface added when the injection is this check's
+    (``pick_obstacle`` / ``drop_obstacle``); the port's own list is left as it was."""
+    if inject != f"{which}_obstacle":
+        return hits
+    return [*hits, {"path": INJECT_OBSTACLE_PATH, "rigid_body": "", "static": True,
+                    "top_z_m": float(surface_m) + INJECT_OBSTACLE_HEIGHT_M, "rest_offset_m": 0.0, "injected": inject}]
+
+
+def inject_tilt(window: dict, inject: str | None, kind: str, fired: list) -> dict:
+    """The first ``kind`` capture's window (far / near) marked exceeded when the injection is that kind's tilt; the
+    measured values are kept. ``fired`` (the run's record) takes the injection's name once."""
+    name = f"{kind}_tilt"
+    if inject != name or name in fired:
+        return window
+    fired.append(name)
+    return {**window, "exceeded": True, "injected": name}
+
+
+def inject_contacts(contacts, inject: str | None, phase: str, fired: list):
+    """``contacts_unreadable``: the first transport physics step's contact report read as unreadable (None), so the
+    support-contact record counts one unreadable step and the delivery verdict ends the run as contacts_unreadable
+    (plan 3 item 6: a format-2 record with a contact-read failure, replayed through the step watch)."""
+    if inject != "contacts_unreadable" or phase != "transport" or inject in fired:
+        return contacts
+    fired.append(inject)
+    return None
+
+
+def inject_pallet_z(z: float, inject: str | None, phase: str, pick_m: float) -> float:
+    """``loaded_core``: during the lift the pallet reads at the pick surface, so the lift verdict fails as not lifted
+    with the load on the forks (the core's own end, recovery_required:pallet_not_lifted)."""
+    if inject == "loaded_core" and phase == "lift":
+        return float(pick_m)
+    return z
