@@ -65,8 +65,10 @@ def make_site(tmp_path, *, report_over=None, row_over=None, rows=None):
               "map_id": map_id, "encoder_model": REAL_ENCODER_MODEL, "start_pose": start_base,
               "config_sha256": {"lidar": sha(REPO / "config/real/lidar.yaml"), "chassis": sha(urdf)},
               "vehicle_calibration_id": load_real_vehicle(vehicle).calibration_id, "raw": [],
-              "site_check": {"points": 3}, "zone": list(d["bounds"])}
+              "site_check": {"points": 3, "map_id": map_id}, "zone": list(d["bounds"]),
+              "l4": {"verdict": "pass", "map_id": map_id}, "erase": {"verdict": "pass", "map_id": map_id}}
     report.update(report_over or {})
+    report = {k: v for k, v in report.items() if not (k in ("l4", "erase") and v is None)}  # None: field left out
     rpath = folder / "site_survey_report.json"
     rpath.write_text(json.dumps(report))
     row = {"name": "hall", "site": "test hall", "site_record_sha256": sha(record),
@@ -178,6 +180,19 @@ def test_a_surveyed_start_off_the_taped_one_is_refused(tmp_path, dx_m, dyaw_deg)
 
 def test_a_start_within_the_tolerance_is_taken(tmp_path):
     assert prepare(_moved_start(tmp_path, 0.09, 4.0)).site is not None
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"l4": None}, ["l4_not_passed", "check_map_mismatch"]),  # left out: no verdict, no map either
+    ({"l4": {"verdict": "unjudged"}}, ["l4_not_passed", "check_map_mismatch"]),
+    ({"erase": {"verdict": "not_run"}}, ["erase_not_passed", "check_map_mismatch"]),
+    ({"erase": None}, ["erase_not_passed", "check_map_mismatch"]),
+    ({"site_check": {"points": 3}}, ["check_map_mismatch"]),
+])
+def test_c6_needs_l4_and_erase_passed_on_this_map(tmp_path, over, why):
+    """Real survey plan 2.7-5: the operating C6 runs add-site's verdict check (an older ok report is refused)."""
+    paths, _ = make_site(tmp_path, report_over=over)
+    assert refused(paths) == [f"precondition:site_bundle:{w}" for w in why]
 
 
 def test_a_report_not_accepted_is_refused(tmp_path):

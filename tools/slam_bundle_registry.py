@@ -59,7 +59,13 @@ The site survey report (JSON, written by the survey build, never by this tool)::
             # its .ok; kinds are checked against the files' own headers
      "scan_source": {...},                                           # survey_scans.scan_summary of those records
      "site_check": {"points": 3, "position_max_m": m, "yaw_max_rad": r,
-                    "limits": {"position_m": m, "yaw_rad": r}}}
+                    "limits": {"position_m": m, "yaw_rad": r}, "map_id": "<the map it read>"},
+     "l4": {"verdict": "pass" | "fail" | "unjudged", "map_id": "<the map it read>", ...},
+     "erase": {"verdict": "pass" | "fail" | "not_run", "map_id": "<the map it read>", ...}}
+
+``add-site`` (``site_verdicts``) and the operating C6 both require ``ok``, ``l4.verdict == "pass"``,
+``erase.verdict == "pass"`` and each of the three checks' ``map_id`` to be the registered bundle's (real survey plan
+2.7-5).
 """
 
 from __future__ import annotations
@@ -196,6 +202,23 @@ def _same4(a, b) -> bool:
         abs(x - y) <= 1e-9 for x, y in zip(a, b, strict=True))
 
 
+def site_verdicts(report: dict, map_id) -> list[str]:
+    """The verdicts add-site and the operating C6 (``real_site.check_site``) both demand of a site survey report
+    (real survey plan 2.7-5), as reasons; empty when they hold. L4 and the erase check must have passed, explicitly
+    -- a report without the fields (an older ``ok`` one) is refused -- and the site check, the erase check and L4 must
+    each have read the very map being registered (``map_id``): a check of an earlier map is no evidence for this one
+    (Codex C3 round 2 P1: the masked re-map changes the graph and the grid)."""
+    out = []
+    l4, erase, check = (report.get(k) if isinstance(report.get(k), dict) else {} for k in ("l4", "erase", "site_check"))
+    if l4.get("verdict") != "pass":
+        out.append("l4_not_passed")
+    if erase.get("verdict") != "pass":
+        out.append("erase_not_passed")
+    if not (_hex64(map_id) and all(part.get("map_id") == map_id for part in (l4, erase, check))):
+        out.append("check_map_mismatch")
+    return out
+
+
 def site_entry(manifest: dict, report: dict, *, name: str, folder: str, report_name: str, report_sha256: str,
                site_record_sha256: str, s10a_map_id, s10a_start_rear, rear_offset_m: float, tol_m: float,
                tol_rad: float, s10a_bounds, site_zone, fixed_objects_sha256: str) -> dict:
@@ -217,6 +240,10 @@ def site_entry(manifest: dict, report: dict, *, name: str, folder: str, report_n
     if s10a_map_id != manifest["map_id"]:
         raise ValueError(f"{name}: the S10-A settings name map {str(s10a_map_id)[:12]}, not the bundle's "
                          f"{manifest['map_id'][:12]}")
+    verdicts = site_verdicts(report, manifest["map_id"])
+    if verdicts:
+        raise ValueError(f"{name}: {', '.join(verdicts)} -- the report's L4 / erase / site checks do not pass on this "
+                         "map (real survey plan 2.7-5)")
     model = report.get("encoder_model")
     bundle_model = ((manifest.get("run") or {}).get("arguments") or {}).get("encoder_model")
     if not (isinstance(model, str) and model.strip()) or (bundle_model is not None and bundle_model != model):

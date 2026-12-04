@@ -467,3 +467,22 @@ def test_the_path_end_slack_reaches_the_permission_after_the_layers_own_checks()
     n = len(seen)
     assert lay.limit(1.0, evidence_s=1.0 + lay.scan_max_age_s + 0.01, path_end_slack_m=0.008, **kw)[1] == "scan_stale"
     assert len(seen) == n
+
+
+def test_the_intake_check_is_the_layers_own_refusal():
+    """Real survey plan 2.7-4: the offline L4 start check takes the layer's immediate intake through the same function
+    the layer calls, so a scan the operating layer would refuse (and SLAM then never sees) is not sent there either."""
+    from forklift_core.live.real_layer import intake_refusal
+
+    lay = layer()
+    few = np.zeros(len(ANGLES), bool)
+    few[:100] = True
+    no_limit = wall(1.0)
+    no_limit.limit_m = None
+    other = wall(1.0)
+    other.sensor = "front"
+    cases = [(wall(1.0), None), (wall(1.0, valid=few), "too_few_valid_beams"), (no_limit, "no_beam_limit"),
+             (other, "unknown_sensor")]
+    for scan, why in cases:
+        assert intake_refusal(scan, lay.sensors, lay.valid_fraction_min) == why
+        assert layer().add_scan(scan, 1.0) == why

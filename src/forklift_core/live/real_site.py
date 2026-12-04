@@ -200,6 +200,8 @@ def check_site(site: SiteBundle, *, encoder_model: str, lidar_sha256, chassis_sh
         bad("vehicle_calibration")
     if not map_id or r.get("map_id") != map_id or row.get("map_id") != map_id:
         bad("map_id")
+    for what in _registry_module().site_verdicts(r, map_id):  # add-site's own check (real survey plan 2.7-5)
+        bad(what)
     start = r.get("start_pose")
     ok_start = _pose3(start)
     if not ok_start:
