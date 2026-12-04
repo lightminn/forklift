@@ -9,9 +9,16 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from forklift_core.localization import slam_link, slam_map
+from forklift_core.localization import real_bridge_core, slam_link, slam_map
 from forklift_core.localization import slam_real_link as rl
-from forklift_core.localization.real_bridge_core import WARMUP_S, BridgeCore
+from forklift_core.localization.real_bridge_core import (
+    EDGE_MIN_NORMAL_EIG,
+    WARMUP_S,
+    BridgeCore,
+    karto_edge_band,
+    matched_wall_normal_eig,
+    start_check_fraction,
+)
 
 MS = 1_000_000
 RES = 0.05
@@ -81,13 +88,15 @@ def hello(deadline_ms=21_000, start=A, map_id="m1"):
     return rl.Hello(7, map_id, 1, start, deadline_ms * MS)
 
 
-def bootstrap(core, io, k, pose_given, pose_true=None, *, with_map=True, map_grid=GRID, sid0=0):
-    """Seven start scans of the scene at ``pose_true``; slam_toolbox answers 1, 5, 6, 7 at ``pose_given``."""
+def bootstrap(core, io, k, pose_given, pose_true=None, *, with_map=True, map_grid=GRID, sid0=0, scan_of=None):
+    """Seven start scans of the scene at ``pose_true``; slam_toolbox answers 1, 5, 6, 7 at ``pose_given``.
+    ``scan_of(sid, stamp_ns)``: the scans instead of ``GRID``'s at ``pose_true``."""
     pose_true = pose_given if pose_true is None else pose_true
     core.on_instance_ready(k)
     for i in range(1, 8):
         io.ns += 50 * MS
-        core.on_frame(rl.RealScan(scan_at(sid0 + i, pose_true, io.ns), io.ns))
+        scan = scan_at(sid0 + i, pose_true, io.ns) if scan_of is None else scan_of(sid0 + i, io.ns)
+        core.on_frame(rl.RealScan(scan, io.ns))
         if i in (1, 5, 6, 7):
             core.on_pose(k, io.ns, pose_given)
             if i == 1 and with_map:
@@ -140,6 +149,233 @@ def test_scans_off_the_walls_are_not_localized_and_no_fault():
     core = BridgeCore(io, BUNDLE, (0.0, 0.0, 0.0, 0.0))
     core.on_frame(hello())
     bootstrap(core, io, 1, A, pose_true=(1.2, 3.6, 1.0))  # slam answers at A, the scans were taken elsewhere
+    assert io.states()[-1] == (1, "not_localized") and not core.closed
+
+
+# --- the grid's +x / +y edge (Karto) ------------------------------------------------------------------------------------
+def karto_room(*, far_walls=False, corridor=False) -> slam_map.Grid:
+    """What slam_toolbox 2.8.5's Karto makes of a rectangular room: its grid is round(extent / res) cells from the
+    nearest hit and a hit goes into cell round((x - min) / res), so the walls at the +x / +y extremes fall outside it --
+    only the -x / -y walls (row 0, column 0) are in the 5 m x 5 m grid. ``far_walls``: TEST ONLY, walls at 4.9 m too
+    (row and column 98), for a room whose -x / -y walls are the ones outside. ``corridor``: TEST ONLY, only the two
+    walls along x (rows 0 and 98)."""
+    data = np.zeros((100, 100), np.int8)
+    if corridor:
+        data[0, :] = data[98, :] = 100
+        return slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+    data[0, :] = data[:, 0] = 100
+    if far_walls:
+        data[98, :] = data[:, 98] = 100
+    return slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+
+
+def rect_scan_of(pose, x0, x1, y0, y1, noise_m=0.005, beams=360):
+    """Scans from ``pose`` into the rectangle's walls with uniform range error +-``noise_m`` (Codex C3a round 19's
+    counterexample: a rectangle, 5 cm cells, +-5 mm)."""
+    def scan_of(sid, stamp_ns):
+        x, y, yaw = pose
+        a = yaw - math.pi + np.arange(beams) * (2 * math.pi / beams)
+        c, s = np.cos(a), np.sin(a)
+        best = np.full(beams, np.inf)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            for p, d, edges in ((x, c, (x0, x1)), (y, s, (y0, y1))):
+                for e in edges:
+                    t = (e - p) / d
+                    best = np.where((t > 0) & (t < best), t, best)
+        r = best + np.random.default_rng(sid).uniform(-noise_m, noise_m, beams)
+        return slam_link.Scan(sid, stamp_ns / 1e9, (0.0, 0.0, 0.0), r.astype(np.float32), -math.pi,
+                              2 * math.pi / beams, 0.1, 8.0)
+    return scan_of
+
+
+def edge_start(x0, x1, y0, y1, *, far_walls=False, corridor=False, pose=A):
+    io = IO()
+    grid = karto_room(far_walls=far_walls, corridor=corridor)
+    core = BridgeCore(io, SimpleNamespace(map_id="m1", grid=grid), (0.0, 0.0, 0.0, 0.0))
+    core.on_frame(hello(start=pose))
+    bootstrap(core, io, 1, pose, map_grid=grid, scan_of=rect_scan_of(pose, x0, x1, y0, y1))
+    return io, core
+
+
+def test_the_walls_karto_dropped_past_the_grid_s_x_y_edge_are_not_judged():
+    """ws1 jobs 24085 / 24089 (C3a real stack): the far walls lie in the last rounding bucket, outside the grid; the
+    shared score read about half the endpoints on walls. The start check leaves the endpoints of that bucket past the
+    +x / +y edges unjudged (lead decision (a), 2026-12-04)."""
+    shared = slam_map.endpoint_fraction(karto_room(), A, rect_scan_of(A, 0.02, 5.01, 0.02, 5.01)(1, 0).ranges_m,
+                                        -math.pi, 2 * math.pi / 360, 0.1, 8.0)
+    assert shared < 0.65  # the shared score is unchanged (sim L4)
+    io, core = edge_start(0.02, 5.01, 0.02, 5.01)
+    assert io.states()[-1] == (1, "ready"), io.frames[-1]
+
+
+def test_a_wall_karto_dropped_from_inside_the_last_cell_is_not_judged_either():
+    """Codex edge round 1 P2: Karto drops the hits of grid x in [w - 0.5, w + 0.5) cells (round), so a far wall at
+    4.98 m of a 5 m grid is gone although it lies inside the last floor cell."""
+    io, core = edge_start(0.02, 4.98, 0.02, 4.98)
+    assert io.states()[-1] == (1, "ready"), io.frames[-1]
+
+
+def test_endpoints_in_the_band_are_no_evidence_of_a_match():
+    """Codex edge round 1 P1: the band's endpoints are left unjudged, not counted on a wall -- a scan whose other
+    endpoints are on no wall (here walls at 1 m, inside the grid's free space) is not localized, and the band never
+    takes more than half of the scan out of the score."""
+    io, core = edge_start(1.0, 5.01, 1.0, 5.01)
+    assert io.states()[-1] == (1, "not_localized") and not core.closed
+    grid = karto_room(far_walls=True)
+    # a forward fan of 360 beams from x = 4.0: 359 end at x = 5.01 (the +x band), one on the wall at 4.9 m -- the one
+    # judged endpoint cannot carry the scan
+    pose = (4.0, 2.5, 0.0)
+    a0, inc = -0.3, 0.6 / 359
+    r = 1.01 / np.cos(a0 + inc * np.arange(360))
+    r[0] = 0.92 / math.cos(a0)
+    frac = start_check_fraction(grid, pose, r, a0, inc, 0.1, 8.0)
+    assert frac <= 1 / 180  # one hit: at most one over half the scan
+
+
+@pytest.mark.parametrize("walls, kw", [((0.02, 5.01, -3.0, 5.01), {"pose": (0.34, 4.60, 0.0)}),  # one wall
+                                       ((-3.0, 5.01, 0.02, 4.92), {"corridor": True})])  # two parallel walls
+def test_the_band_needs_matched_walls_facing_two_ways(walls, kw):
+    """Codex edge rounds 2-3 P1: the hits on one wall (the -y wall 3 m out of the map; at the round-2 counterexample's
+    pose the band took 0.40 past 0.80) or on two parallel walls (a corridor: spread out, but blind along it) cannot
+    tell a slide along them. The band is left out only when the matched map walls' normals span both directions
+    (the smaller eigenvalue of their mean n n^T >= EDGE_MIN_NORMAL_EIG); otherwise the score is the shared one."""
+    io, core = edge_start(*walls, **kw)
+    assert io.states()[-1] == (1, "not_localized") and not core.closed
+    pose = kw.get("pose", A)
+    grid = karto_room(corridor=kw.get("corridor", False))
+    ranges = rect_scan_of(pose, *walls)(5, 0).ranges_m
+    shared = slam_map.endpoint_fraction(grid, pose, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0)
+    assert start_check_fraction(grid, pose, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0) == pytest.approx(shared)
+
+
+def eig_of(grid, *runs):
+    """``matched_wall_normal_eig`` over runs of endpoints in beam order, every endpoint a hit."""
+    points = np.vstack(runs)
+    return matched_wall_normal_eig(grid, points, np.ones(len(points), bool))
+
+
+def run(x0, y0, x1, y1, n):
+    return np.column_stack((np.linspace(x0, x1, n), np.linspace(y0, y1, n)))
+
+
+def test_a_few_normals_do_not_speak_for_every_hit():
+    """Codex edge round 4 P1: 138 hits on a wall too sparse for a normal and a few hits on walls facing two ways -- the
+    mean is over every hit, so the few do not make the walls face both directions."""
+    data = np.zeros((100, 100), np.int8)
+    data[::6, 0] = 100  # the -x wall, one cell in six: no normal from its neighbourhood
+    data[50, 38:47] = 100  # a short wall along x
+    data[58:67, 70] = 100  # a short wall along y
+    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+    sparse = run(0.01, 0.0, 0.01, 4.9, 138)
+    along_x, along_y = run(2.0, 2.51, 2.2, 2.51, 5), run(3.51, 3.0, 3.51, 3.2, 5)
+    assert eig_of(grid, along_x, along_y) >= 0.25  # alone they face both ways (each run's two ends have no normal)
+    assert eig_of(grid, sparse, along_x, along_y) < EDGE_MIN_NORMAL_EIG
+
+
+def test_thick_walls_give_no_normal_where_their_cells_fill_the_window():
+    """Codex edge round 4 P1: a neighbourhood full of occupied cells has no least-spread direction; only a linear one
+    (smaller / larger eigenvalue <= EDGE_NORMAL_LINEAR) gives a normal. Two parallel walls of different thickness stay
+    one-way."""
+    data = np.zeros((100, 100), np.int8)
+    data[0:5, :] = 100  # 25 cm thick
+    data[96:99, :] = 100  # 15 cm thick
+    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+    # hits inside the thick wall (row 2: its window is all occupied) and on the thin one (row 97)
+    assert eig_of(grid, run(0.15, 0.12, 4.85, 0.12, 100), run(0.15, 4.87, 4.85, 4.87, 100)) < EDGE_MIN_NORMAL_EIG
+
+
+def stub_grid() -> slam_map.Grid:
+    """A thin wall along y ending at row 10 (column 50: its end cell's window is linear, normal x) and a thin wall
+    along x (row 97, normal y)."""
+    data = np.zeros((100, 100), np.int8)
+    data[0:11, 50] = 100
+    data[97, :] = 100
+    return slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+
+
+def test_a_map_normal_must_agree_with_the_surface_the_scan_saw():
+    """Codex edge round 5 P1: at a wall's end the occupied cells can be linear across the face the beams hit (here a
+    wall along y, normal x, while the scan runs along x past its end cell). A map normal counts only within 30 degrees
+    of the scan's own surface normal there (fitted to the consecutive endpoints)."""
+    grid = stub_grid()
+    lead_in = run(2.35, 0.50, 2.47, 0.50, 20)  # along x, in free cells (no normal)
+    on_end = run(2.48, 0.50, 2.52, 0.50, 15)  # in the wall's end cell (row 10, column 50: centre (2.50, 0.50))
+    thin = run(2.0, 4.87, 2.7, 4.87, 15)
+    assert eig_of(grid, lead_in, on_end, thin) < EDGE_MIN_NORMAL_EIG
+    with pytest.MonkeyPatch.context() as mp:  # 91 degrees: any direction -- the end cell's normal comes back
+        mp.setattr(real_bridge_core, "EDGE_SURFACE_DEG", 91.0)
+        assert eig_of(grid, lead_in, on_end, thin) >= EDGE_MIN_NORMAL_EIG
+    # a lone endpoint has no surface to compare with: no normal
+    assert eig_of(grid, np.array([[3.53, 4.87]]), np.array([[2.50, 0.50]])) == 0.0
+
+
+def test_the_scan_surface_is_fitted_over_a_span_longer_than_the_range_error():
+    """Codex edge round 6 P1: a dense scan close to a wall (1440 beams, 0.10 m minimum range) puts its neighbouring
+    endpoints a millimetre or two apart, so +-5 mm of range error turns the chord through them any way -- the end
+    cell's normal across the face passed again. The scan's surface is the line fitted to the consecutive endpoints
+    within EDGE_SURFACE_HALF_M of the hit, only where they span EDGE_SURFACE_SPAN_M and lie along a line."""
+    grid = stub_grid()
+    lead_in = run(2.35, 0.50, 2.47, 0.50, 20)
+    on_end = run(2.4801, 0.50, 2.5199, 0.50, 97)  # 0.4 mm apart in the end cell, +-5 mm across the face
+    on_end[:, 1] += np.random.default_rng(6).uniform(-0.005, 0.005, len(on_end))
+    thin = run(2.0, 4.87, 2.5, 4.87, 50)
+    assert eig_of(grid, lead_in, on_end, thin) < EDGE_MIN_NORMAL_EIG  # the chord of fbd22a23 gave 0.287
+
+
+@pytest.mark.parametrize("x", [4.98, 4.96])  # in the band; just inside it (Codex edge round 8)
+def test_hits_matched_only_through_the_dilation_give_no_direction(x):
+    """Codex edge rounds 7-8 P1: an endpoint that is a hit only because the occupied cells are dilated by one (its own
+    cell free) gave a map normal the walls it matched did not show, and the band was then left out -- in the band and
+    just inside it alike. Such an endpoint still counts as a hit but gives no normal: here the -y wall's hits alone
+    face one way."""
+    data = np.zeros((100, 100), np.int8)
+    data[0, :] = 100  # the -y wall
+    data[:, 98] = 100  # a wall along y, one cell inside the +x edge
+    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+    on_minus_y = run(1.0, 0.01, 3.0, 0.01, 40)
+    beside = run(x, 1.0, x, 3.0, 40)  # column 99, free: a hit through column 98's dilation
+    points = np.vstack((on_minus_y, beside))
+    hits = np.ones(len(points), bool)
+    assert matched_wall_normal_eig(grid, points, hits) < EDGE_MIN_NORMAL_EIG
+    on_column = run(4.91, 1.0, 4.91, 3.0, 40)  # on column 98 itself: its normal counts
+    assert matched_wall_normal_eig(grid, np.vstack((on_minus_y, on_column)), hits) >= EDGE_MIN_NORMAL_EIG
+
+
+def test_a_hit_s_own_cell_is_the_one_karto_put_it_in():
+    """Codex edge round 9 P2: Karto puts a hit into cell round((x - origin) / resolution) -- the cells are centred on
+    origin + i * resolution -- so walls 3 cm in from the origin are stored in row / column 1, while floor() reads the
+    free cell 0. The own-cell test for a wall normal rounds as Karto does: at the exact pose the room is ready."""
+    data = np.zeros((100, 100), np.int8)
+    data[1, :] = data[:, 1] = 100  # walls at 3 cm, as Karto stores them
+    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+    ranges = rect_scan_of(A, 0.03, 5.01, 0.03, 5.01)(5, 0).ranges_m
+    assert start_check_fraction(grid, A, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0) >= 0.8
+    io = IO()
+    core = BridgeCore(io, SimpleNamespace(map_id="m1", grid=grid), (0.0, 0.0, 0.0, 0.0))
+    core.on_frame(hello(start=A))
+    bootstrap(core, io, 1, A, map_grid=grid, scan_of=rect_scan_of(A, 0.03, 5.01, 0.03, 5.01))
+    assert io.states()[-1] == (1, "ready"), io.frames[-1]
+
+
+def test_the_band_stops_at_the_other_axis_minus_edges():
+    """Codex edge round 1 P2: Karto's dropped bucket is grid x in [w - 0.5, w + 0.5) cells; grid-local (5.01, -0.03)
+    and (-0.03, 5.01) are past a -x / -y edge, which Karto keeps -- not band. Also with a yawed origin."""
+    for yaw in (0.0, 0.5):
+        grid = slam_map.Grid(karto_room().data, (1.0, -2.0, yaw), RES)
+        c, s = math.cos(yaw), math.sin(yaw)
+        local = np.array([(5.01, 2.5), (4.98, 2.5), (2.5, 5.01), (5.04, 2.5), (4.96, 2.5), (5.01, -0.03),
+                          (-0.03, 5.01), (5.01, 5.01), (5.03, 5.03)])
+        world = np.column_stack((1.0 + c * local[:, 0] - s * local[:, 1], -2.0 + s * local[:, 0] + c * local[:, 1]))
+        assert karto_edge_band(grid, world).tolist() == [True, True, True, False, False, False, False, True, False]
+
+
+@pytest.mark.parametrize("walls, far", [((0.02, 5.5, 0.02, 5.5), False),     # an open door / an object outside the map
+                                        ((0.02, 5.08, 0.02, 5.08), False),   # more than one cell past the edge
+                                        ((-0.03, 4.92, -0.03, 4.92), True)])  # past -x / -y, which Karto keeps
+def test_endpoints_further_out_or_past_the_other_edges_are_not_walls(walls, far):
+    """실차-전체-파이프라인 (2026-12-04): only the one-cell band past +x / +y counts, so ends beyond it -- an open door,
+    an object outside the map -- or past the -x / -y edges do not make ready."""
+    io, core = edge_start(*walls, far_walls=far)
     assert io.states()[-1] == (1, "not_localized") and not core.closed
 
 
