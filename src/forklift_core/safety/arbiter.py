@@ -19,6 +19,10 @@ from forklift_core.localization.slam_pose import StopDetector
 from forklift_core.mission.commands import ACTIVE, FINAL, Cancel, HoldOff, HoldOn, Resume, Submit
 
 from .generations import PENDING, RequestBook, RequestLedger
+
+# P4b-2b-3 (docs/design/2026-12-04-p4b-executor-wiring.md §2 item 10): a real request answered later -- the loop
+# returns (DEFERRED, {"defer_key": key}) and calls settle_deferred(key, reason) when its work finished
+DEFERRED = "__deferred__"
 from .ledger import FrameLedger, TickLedger
 from .teleop_drive import TeleopDrive, TeleopLift, TeleopLimits
 from .teleop_policy import Policy, teleop_policy
@@ -175,6 +179,7 @@ class Arbiter:
         self.last_applied = 0.0  # the speed applied last cycle (the stop detector's command input)
         self.last_safety: dict | None = None  # the mission's safety state from the last step
         self.pending: list[dict] = []  # mission requests waiting for this cycle's lifecycle verdict (B3)
+        self.deferred: dict = {}  # P4b-2b-3: key -> the real requests waiting for the loop's work (any cycles)
         self.session_request: str | None = None  # "end" / "reset": the runner leaves its loop (console plan D7/D9)
         self.sim_reset_allowed = False  # a simulation back end resets its scene on request (welcome sim_reset)
         # Design 2026-11-19-real-assembly 7 (the real executor sets them; None: the simulation's rearm as before):
@@ -397,13 +402,19 @@ class Arbiter:
                 + (BENCH_LEASED if self.config.bench_requests else ())
                 + (SURVEY_LEASED if self.config.survey_requests else ()))
 
-    def _real(self, kind, request_id, msg, now_mono):
+    def _real(self, kind, request_id, msg, now_mono, client_id=None):
         """5c-1: the payload checked here (real_requests only -- the shared validate is unchanged), then the loop."""
         if not _real_payload_ok(kind, msg):
             return self._reply(kind, request_id, "invalid")
         if self.real_request is None:
             return self._reply(kind, request_id, "unsupported")
         reason, fields = self.real_request(kind, msg, now_mono)
+        if reason == DEFERRED and client_id is not None:
+            # P4b-2b-3: stored PENDING (a resend gets nothing yet), answered by settle_deferred where it was admitted
+            self.deferred.setdefault((fields or {})["defer_key"], []).append(
+                {"client_id": client_id, "conn_id": self._handling_conn, "request_id": request_id, "kind": kind,
+                 "ledger_key": self._ledger_key})
+            return None
         reply = self._reply(kind, request_id, reason)
         reply.update(fields or {})  # not unpacked into _reply: the reasons stay readable by the console's scan
         return reply
@@ -598,7 +609,7 @@ class Arbiter:
 
     def _on_recovery(self, client_id, request_id, msg, now_mono):
         if self.config.real_requests:
-            return self._real("recovery", request_id, msg, now_mono)  # 5c-1: the field recovery's "done"
+            return self._real("recovery", request_id, msg, now_mono, client_id=client_id)  # 5c-1: the field recovery's "done"
         return self._reply("recovery", request_id, "unsupported")  # plan section 1: not this slice
 
     def _gate(self):
@@ -962,6 +973,16 @@ class Arbiter:
         self.provisional_auto = False
         replies, self.outbox = self.outbox, []
         return replies
+
+    def settle_deferred(self, key, answer: str | None = None, **fields) -> int:
+        """P4b-2b-3: every request waiting on ``key`` answered (sent with the next resolve's replies); how many.
+        ``answer`` is the reason (None: done) -- its own name, so the console's reason scan follows it to the loop."""
+        waiting = self.deferred.pop(key, [])
+        for p in waiting:
+            reply = self._reply(p["kind"], p["request_id"], answer)
+            reply.update(fields)
+            self._settle(p, reply)
+        return len(waiting)
 
     def _settle(self, p: dict, reply: dict) -> None:
         p["settled"] = True

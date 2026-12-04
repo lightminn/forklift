@@ -29,6 +29,7 @@ from forklift_core.live.output_book import Frame, OutputBook
 from forklift_core.live.real_assembly import freeze_submit, known_request
 from forklift_core.live.real_channels import send_boundary
 from forklift_core.live.real_teleop import counts_still, encoder_speed, real_auto_refusal
+from forklift_core.live import recovery_record as rrec
 from forklift_core.live.recovery_writer import RecoveryWriter
 from forklift_core.localization.slam_pose import SlamPoseTracker, compose, invert
 from forklift_core.localization.start_reloc import base_from_rear, rear_from_base
@@ -37,7 +38,7 @@ from forklift_core.mcu_link.messages import FaultFlag, Mode
 from forklift_core.mission.commands import FINAL
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
-from forklift_core.safety.arbiter import Feedback
+from forklift_core.safety.arbiter import DEFERRED, Feedback
 from forklift_core.safety.truth_access import SafetySpeed
 
 TICK_S = 1 / 50
@@ -87,6 +88,24 @@ def recovery_verdict(reason: str, *, kind: str, booked_kind: str | None, booked_
     if kind == "ARM" or booked_kind is None:
         return "arm_wait:wait:recovery_record", "alarm"
     return "wait:recovery_record", "wait"
+
+
+RECORD_CLOSE_SHOWN_NS = 1_000_000_000  # P4b-2b-3 (§2 item 10): a close this long shows as pending on real_status
+
+
+def _close_reason(err) -> str:
+    """P4b-2b-3 (§2 item 10): the record close's failure as the console's final answer."""
+    if isinstance(err, rrec.LockTimeout):
+        return "record_close_busy"
+    if isinstance(err, rrec.RecordUncertain):
+        return "record_close_uncertain"
+    if isinstance(err, rrec.RecordWriteError):
+        return "record_close_failed"
+    if isinstance(err, rrec.NotOwner):
+        return "record_close_owner_lost"
+    if isinstance(err, rrec.StaleRecovery):
+        return "record_close_boot_changed" if str(err) == "boot_changed" else "record_close_stale"
+    return "record_close_failed"
 
 
 def _ranked(judged: tuple, reason: str, **frame) -> tuple:
@@ -310,6 +329,7 @@ class RealLoop:
         self._record_own = None  # the claim the restore was judged for
         self._insert_record = None  # this claim's insert record: mission_id, job, state (pending|durable|failed)
         self._frame_mission: dict = {}  # seq -> the mission a loop frame was queued for (Codex round 1 P2-3)
+        self._closes: dict = {}  # P4b-2b-3: record id -> the close under way (job, core id, accepted at)
         # the operating REAL run (unlock U3a, named by the assembly -- not inferred from the client, which the 4c rigs
         # share): its non-bypassable checks, its scan source's events judged at the tick head before any install, and
         # an IMU that did not qualify (C7: no watch, no source; readiness refuses imu:unqualified until bypassed)
@@ -596,6 +616,9 @@ class RealLoop:
             ir["job"] = self.recovery_writer.submit(
                 "open_insert", lambda own=own, context=context: own.open_record("insert", context=context))
         for job, kind, value, error in self.recovery_writer.poll():
+            if kind == "close_record":
+                self._close_result(job, error, t)
+                continue
             ir = self._insert_record
             if kind != "open_insert" or ir is None or ir["job"] != job:
                 continue  # a former claim's or mission's write: its answer changes nothing now
@@ -606,6 +629,104 @@ class RealLoop:
             self._emit({"t": "recovery_record", "event": f"insert_{ir['state']}", "mission_id": ir["mission_id"],
                         "recovery_id": ir["recovery_id"], "error": ir["error"]})
         self._pair_recovery()
+
+    def _record_close_request(self, msg: dict, now_ns: int):
+        """§2 item 10 (P4b-2b-3): 'recovery done' with a claim. A press while this claim's close of this recovery is
+        under way joins it (it only waits for that close's answer); else the core's acceptance, then the record's
+        close on the writer thread, bound to this claim and to the link's boot it was accepted under (the transport's
+        own revocation and last boot, read on the writer thread right before the rename -- Codex P4b-2b-3a round 1
+        P1). Answered when the close finished (the arbiter's deferred reply)."""
+        own = self.transport.ownership
+        cid = int(msg["recovery_id"])
+        rid = self.recovery_ids.get(cid)
+        key = None if rid is None else (id(own), rid)
+        if key is not None and key in self._closes:
+            return DEFERRED, {"defer_key": ("record_close",) + key}
+        tr = self.transport
+        if getattr(tr, "revoked", None) is not None or getattr(tr, "lost", None) is not None:
+            return "record_close_link_revoked", {}  # the run is ending: no new close (round 2 P2-2)
+        why = self.core.field_recovery_refusal(cid, disarmed=self._disarm_confirmed(now_ns),
+                                               outstanding=self.port.outstanding(now_ns)[0] != "settled")
+        if why is not None:
+            return why, {}
+        if rid is None:
+            return "record_unpaired", {}  # never closed blind (fail closed)
+        still_valid = self._close_still_valid()
+        if self.recovery_writer is None:
+            self.recovery_writer = RecoveryWriter()
+        job = self.recovery_writer.submit(
+            "close_record", lambda: own.close_record(rid, "field_recovery", still_valid=still_valid))
+        self._closes[key] = {"job": job, "cid": cid, "since_ns": int(now_ns), "own": own, "rid": rid}
+        self._emit({"t": "recovery_record", "event": "close_asked", "recovery_id": rid, "field_recovery": cid})
+        return DEFERRED, {"defer_key": ("record_close",) + key}
+
+    def _close_still_valid(self):
+        """The close's check right before its rename: the link not revoked or lost and its boot the one now (the
+        transport's ``last_boot`` when it keeps one, else the host's state)."""
+        tr = self.transport
+
+        def boot_now():
+            if hasattr(tr, "last_boot"):
+                return tr.last_boot
+            st = self.host.state
+            return None if st is None else int(st.boot_id)
+
+        boot = boot_now()
+
+        def still_valid() -> bool:
+            if getattr(tr, "revoked", None) is not None or getattr(tr, "lost", None) is not None:
+                return False
+            now = boot_now()
+            return boot is not None and now is not None and int(now) == int(boot)
+
+        return still_valid
+
+    def _close_outcome(self, close, error):
+        """A close's answer before the core's change: None on a close (or the same id already closed), else the
+        failure's reason; a close that landed for a claim no longer current is ``record_close_claim_changed`` (the
+        core's recovery is the new claim's now, round 2 P2-1)."""
+        if error is not None and not isinstance(error, rrec.AlreadyClosed):
+            return _close_reason(error)
+        if (close["own"] is not getattr(self.transport, "ownership", None)
+                or self.recovery_ids.get(close["cid"]) != close["rid"]):
+            return "record_close_claim_changed"
+        return None
+
+    def _close_result(self, job, error, t: float) -> None:
+        """A close's answer at a tick head: the core's change once on a close (or the same id already closed); the
+        waiting requests are answered either way and sent at once (an emergency tick never reaches Link.end --
+        round 1 P2-1); a failure leaves the record and the core's recovery open. ``NotOwner`` revokes the link (the
+        run ends through the one release path, round 1 P2-2). A core change that raises after the record closed is
+        answered and asks the executor's restart (round 1 P2-3)."""
+        key = next((k for k, c in self._closes.items() if c["job"] == job), None)
+        if key is None:
+            return
+        close = self._closes.pop(key)
+        reason = self._close_outcome(close, error)
+        try:
+            if reason is None:
+                fr = self.core.field_recovery
+                if fr is not None and fr["id"] == close["cid"]:
+                    self.core.field_recovery_apply(t)
+                    if self.operator_start is not None:
+                        self.operator_start.void("field_recovery")
+                self.recovery_ids.pop(close["cid"], None)
+        except Exception as exc:  # noqa: BLE001 -- the record closed, the core part-changed: restart the executor
+            reason = "record_closed_core_failed"
+            self.session.collect_failed = f"record_close_apply:{type(exc).__name__}:{exc}"
+        finally:
+            if reason is not None:
+                self.last_refusal = {"kind": "recovery", "reason": reason}
+            self.link.a.settle_deferred(("record_close",) + key, reason)
+            deliver = getattr(self.link, "deliver_settled", None)
+            if deliver is not None:
+                deliver()
+        if isinstance(error, rrec.NotOwner) and close["own"] is getattr(self.transport, "ownership", None):
+            revoke = getattr(self.transport, "revoke", None)
+            if revoke is not None:
+                revoke("record_owner_lost")
+        self._emit({"t": "recovery_record", "event": "closed" if reason is None else "close_failed",
+                    "recovery_id": close["rid"], "reason": reason})
 
     def _pair_recovery(self) -> None:
         """§2 item 11: the field recovery S10's lifted end opens keeps this claim's durable insert record (paired)."""
@@ -808,7 +929,7 @@ class RealLoop:
     def _real_request(self, kind: str, msg: dict, now_mono: float):
         """The arbiter's real requests after its checks (design 5): (refusal reason or None, reply fields)."""
         reason, fields = self._real_request_(kind, msg)
-        if reason is not None:
+        if reason is not None and reason != DEFERRED:  # a deferred one is not a refusal (P4b-2b-3a round 1 P3-1)
             self.last_refusal = {"kind": kind, "reason": reason}
         return reason, fields
 
@@ -932,7 +1053,7 @@ class RealLoop:
             return self._attempt_request(kind, msg, now_ns)
         if kind == "recovery":
             if getattr(self.transport, "ownership", None) is not None:
-                return "record_close_unsupported", {}  # P4b-2b-3 closes the record first (design §2 item 10)
+                return self._record_close_request(msg, now_ns)  # P4b-2b-3: the record first (design §2 item 10)
             done = core.field_recovery_done(self._t(now_ns), int(msg["recovery_id"]),
                                             disarmed=self._disarm_confirmed(now_ns),
                                             outstanding=self.port.outstanding(now_ns)[0] != "settled")
@@ -989,6 +1110,9 @@ class RealLoop:
             "mission": {"status": core.commands.status, "mission_id": core.commands.mission_id},
             "operator_request": core.operator_open(),
             "field_recovery": None if recovery is None else recovery.get("id"),
+            # P4b-2b-3: a close still under way after 1.0 s (not a failure: it may still close)
+            "record_close_pending": sorted(c["cid"] for c in self._closes.values()
+                                           if int(now_ns) - c["since_ns"] >= RECORD_CLOSE_SHOWN_NS),
             "relocalize_generation": core.relocalize_generation(),
             "operator_start": None if start is None else self._start_shown(a, reg_why=reg_why),
             # U3b-2: what the D5 confirmation bound (pallet, revision, relocalization generation, region), or None
