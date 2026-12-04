@@ -40,7 +40,7 @@ MCU 는 받은 시각만으로 명령의 나이를 알 수 없다. 전송로에 
 | type | 이름 | 방향 | payload |
 |---|---|---|---|
 | 0x01 | `DRIVE` | 호스트 → MCU | 33 바이트 `<ffffHBHIQ` |
-| 0x02 | `ARM` | 호스트 → MCU | 12 바이트 `<IQ`: `boot_id`, `echo_mcu_time_us` |
+| 0x02 | `ARM` | 호스트 → MCU | 12 바이트 `<IQ`: `boot_id`, `echo_mcu_time_us`, 또는 13 바이트 `<IQB`: 그 뒤에 `teleop_flags`(bit0 `DEGRADE`, bit1 조향 끔, bit2 승강 끔, 나머지 비트는 `BAD_VALUE` 거부; 12 바이트는 플래그 0). 원격조종 부품 축소 계획 `docs/plans/2026-12-04-teleop-degraded-parts.md` 1.1 — 옛 MCU 는 13 바이트를 길이 오류로 버린다 |
 | 0x03 | `DISARM` | 호스트 → MCU | 없음(언제나 받아들인다 — 멈추는 쪽이라 신선도 검사를 하지 않는다) |
 | 0x04 | `CLEAR_FAULTS` | 호스트 → MCU | 4 바이트 `<I`: `boot_id` |
 | 0x05 | `COMMISSION` | 호스트 → MCU | 19 바이트 `<BhHHIQ` (3.4, `FW_COMMISSION` 빌드만) |
@@ -205,6 +205,8 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 
 - `arm_1234` — `ARM`, seq 0x1234, boot_id 0xDEADBEEF, echo 0x0000000501020304:
   `0e04023412efbeadde0403020105010103806d00`
+- `arm_flags_1235` — 13 바이트 `ARM`, seq 0x1235, boot_id 0xDEADBEEF, echo 0x0000000501020304, teleop_flags 0x07:
+  `0e04023512efbeadde04030201050101040710e300`
 - `drive_0007` — `DRIVE`, seq 7, left 1.5, right −2.25, steer 0.125, lift 0.3, valid_after_echo_ms 150, flags 1, arm_gen 0x0203, boot_id 0xDEADBEEF, echo 0x0000000100ABCDEF:
   `04040107010103c03f010310c00101073e9a99993e960b010302efbeaddeefcdab02010101038cab00`
 - `clear_0008` — `CLEAR_FAULTS`, seq 8, boot_id 0xDEADBEEF: `0404040807efbeaddebc0600`
