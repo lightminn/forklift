@@ -37,6 +37,14 @@ int main(void)
     CHECK(c->enc_jump_rad_s == FW_ENC_JUMP_RAD_S && c->enc_phys_max_rad_s == FW_ENC_JUMP_RAD_S);
     CHECK(c->enc_jump_rad_s > FW_MAX_WHEEL_RAD_S);
     CHECK(c->enc_gap_max_us == FW_ENC_GAP_MAX_US && c->enc_gap_max_us >= 2u * c->period_us);
+    /* lift multi-turn plan 2.1/2.7: the counter's bounds are vehicle.yaml lift's, inside half a turn less the zero
+       band in one gap (step bound and the motor's top speed), the late bound its own 3 ms; STATE's short id */
+    CHECK(c->lift_turns.step_per_ms == FW_LIFT_STEP_PER_MS && c->lift_turns.gap_us == FW_LIFT_GAP_US);
+    CHECK(c->lift_turns.zero_near == FW_LIFT_ZERO_NEAR && c->lift_turns.late_us == 3000u);
+    CHECK(c->lift_turns.bundle_max_us == FW_LIFT_BUNDLE_MAX_US && 2u * FW_LIFT_BUNDLE_MAX_US < 1000u);
+    CHECK((uint64_t)FW_LIFT_STEP_PER_MS * FW_LIFT_GAP_US <= (uint64_t)(2048u - FW_LIFT_ZERO_NEAR) * 1000u);
+    CHECK((double)FW_LIFT_MAX_MOTOR_RPS * 4096.0 * FW_LIFT_GAP_US / 1e6 <= 2048.0 - FW_LIFT_ZERO_NEAR);
+    CHECK(c->vehicle_calibration == FW_VEHICLE_CALIBRATION_ID_U32);
     /* IPROPI on the ADC pins is unprotected on schematic V1.0: outputs stay locked by default
        (plan 5 precondition, lead decision Q6); only the gated commissioning build opens them
        (motor output design 2). */
