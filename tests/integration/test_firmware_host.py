@@ -129,6 +129,17 @@ def _random_messages(rng: random.Random) -> list[tuple[str, int, object, list[st
             ResetCause(rng.randint(0, 4)),
             # v3: six distinct nonzero KTH counters, edges included (Codex v3 design P2-3: zeros would pass blind)
             *_kth_counters(rng),
+            # v4: the lift tail, every field random over its range (lift multi-turn plan 2.6)
+            rng.randint(-(2**31), 2**31 - 1),
+            rng.randint(-(2**31), 2**31 - 1),
+            rng.randint(0, 0xFFFF),
+            rng.randint(0, 0xFF),
+            rng.randint(0, 0xFFFF),
+            rng.randint(0, 0xFFFF),
+            rng.randint(0, 2**32 - 1),
+            rng.randint(0, 0xFFFF),
+            rng.randint(0, 0xFFFF),
+            rng.randint(0, 0xFFFF),
         )
         values = [
             state.mcu_time_us,
@@ -157,6 +168,9 @@ def _random_messages(rng: random.Random) -> list[tuple[str, int, object, list[st
         # v3 order after flags: reset_cause, kth_frames (M, H), kth_crc_errors (M, H), kth_alt_crc_errors (M, H)
         args += [str(int(state.reset_cause)), *(str(v) for v in (*state.kth_frames, *state.kth_crc_errors,
                                                                  *state.kth_alt_crc_errors))]
+        args += [str(v) for v in (state.lift_count, state.lift_origin_count, state.lift_epoch, state.lift_status,
+                                  state.lift_zero_frames, state.lift_peak_step, state.vehicle_calibration,
+                                  state.state_slot, state.lift_interval_max_us, state.lift_count_age_us)]
         cases.append(("state", rng.randint(0, 0xFFFF), state, args))
     return cases
 
@@ -207,7 +221,9 @@ def _parse_c_line(line: str):
             tuple(tail[16:18]),
             tuple(tail[18:20]),
             tuple(tail[20:22]),
+            *tail[22:32],  # v4 lift tail
         )
+        assert len(tail) == 32, line
     else:
         raise AssertionError(line)
     return kind, seq, message
