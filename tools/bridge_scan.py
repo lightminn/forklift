@@ -216,6 +216,8 @@ class ScanPermit:
             # impl review P2-2)
             self.hist.clear()
             return
+        if self.degrade and self.hold:
+            return  # plan 2.6: held, no new position goes into the history either (Codex impl review round 13 P2-4)
         self.hist.append((t, new))
         while self.hist and self.hist[0][0] < t - HISTORY_S:
             self.hist.popleft()

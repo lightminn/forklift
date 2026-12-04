@@ -152,8 +152,8 @@ class ProfileChannels(Channels):
         super().__init__(*args, **kwargs)
         self.runner = runner
 
-    def take_cycle(self):
-        conns, stops, ordered, latest = super().take_cycle()
+    def take_cycle(self, split=None):
+        conns, stops, ordered, latest = super().take_cycle(split)  # a DEGRADE session's split (Link.begin first=)
         return conns, stops, ordered, [(c, cl, self.runner.rewrite(m)) for c, cl, m in latest]
 
 

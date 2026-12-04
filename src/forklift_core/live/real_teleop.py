@@ -674,15 +674,16 @@ class TeleopBridge:
         self.kff = None if kff is None else float(kff)
         self.mt = MtTracker(parts.config) if self.degrade else None
         self.part_off = {"steering": False, "lift": False, "mt_left": False, "mt_right": False}
-        self.duty_cap = DUTY_CAP_DEFAULT
-        self.set_duty_cap(duty_cap)
+        self.duty_cap = self._clamp_cap(duty_cap)  # the start's cap: nothing made yet to cut
         self._obstacle_zero: dict[int, str] = {}  # per direction, the layer's last zero reason (plan 2.8)
         self._latch: dict[int, str] = {}  # per direction, the obstacle zero an unjudgeable permit followed
         self._lift_cut: tuple[int, int] | None = None  # (boot, arm_gen) of the arming whose lift KTH was cut
         self._permit_last: str | None = None
         self.permit_events: list[dict] = []  # transitions for the record (drained by the cycle)
-        self._first_duty_after: dict | None = None  # a latch's transition waiting for the board's first nonzero duty
-        self._first_duty_seq: int | None = None  # the first nonzero DRIVE made after that transition
+        # per direction, a latch's transition waiting for the board's first nonzero duty: {"event", "seq"} -- seq the
+        # first nonzero DRIVE in that direction made after it (Codex impl review round 13 P2-5: both directions may
+        # latch in one cycle)
+        self._first_duty: dict[int, dict] = {}
         self._out_kappa = 0.0  # the curvature of the last nonzero DRIVE (the shown permit's cap)
         self._held_zeros: deque = deque(maxlen=8)  # the zero frames held cycles queued (kept by later cuts)
         # the arbiter's (control_gen, arm_gen, armed) the last DRIVE was made under: a DEGRADE cycle that finds them
@@ -747,11 +748,19 @@ class TeleopBridge:
         return self.kin.cfg.steering.curvature(q) is not None
 
     # ------------------------------------------------------------------ teleop degraded parts
-    def set_duty_cap(self, value: float) -> float:
-        """The operator's open-loop duty cap (plan 2.4), clamped to DUTY_CAP_RANGE; no confirmation step."""
+    @staticmethod
+    def _clamp_cap(value: float) -> float:
         lo, hi = DUTY_CAP_RANGE
         v = float(value)
-        self.duty_cap = min(hi, max(lo, v)) if math.isfinite(v) else DUTY_CAP_DEFAULT
+        return min(hi, max(lo, v)) if math.isfinite(v) else DUTY_CAP_DEFAULT
+
+    def set_duty_cap(self, value: float) -> float:
+        """The operator's open-loop duty cap (plan 2.4), clamped to DUTY_CAP_RANGE; no confirmation step."""
+        old, self.duty_cap = self.duty_cap, self._clamp_cap(value)
+        if self.degrade and self.duty_cap < old:
+            # with no delay (plan 2.4): a nonzero DRIVE made under the old cap never reaches the board after it --
+            # queued or being written (Codex impl review round 13 P1-2); this cycle's output is under the new one
+            self._cut_pending(self._last_cycle_ns or 0, "duty_cap")
         return self.duty_cap
 
     def set_part_off(self, part: str, off: bool) -> None:
@@ -837,8 +846,7 @@ class TeleopBridge:
                 event = {"kind": "lidar_unjudgeable", "direction": direction, "from": ob, "to": why,
                          "cap_factor": LATCH_CAP_FACTOR}
                 self.permit_events.append(event)
-                self._first_duty_after = event  # its record is followed by the duty actually applied (P2-4)
-                self._first_duty_seq = None
+                self._first_duty[direction] = {"event": event, "seq": None}  # followed by the duty applied (P2-4)
                 # a DRIVE made before the latch never goes out after it (Codex impl review round 4 P1-2): this
                 # cycle's output queues one under the halved cap
                 self._cut_pending(self._last_cycle_ns or 0, "latch")
@@ -882,7 +890,8 @@ class TeleopBridge:
         """The STATE shows a duty the board applied from a DRIVE made after the latch (its last received frame
         reached that one) and in the latch's direction (Codex impl review round 3 P2-4): the duty in hand when the
         latch formed -- a reverse braking before a forward press -- is not its first."""
-        if self._first_duty_seq is None or (int(st.last_rx_seq) - self._first_duty_seq) & 0xFFFF >= 0x8000:
+        seq = self._first_duty[direction]["seq"]
+        if seq is None or (int(st.last_rx_seq) - seq) & 0xFFFF >= 0x8000:
             return False
         sign = self.parts.config.duty_sign
         signed = [st.duty_e4[w] * sign[w] for w in (0, 1) if st.duty_e4[w]]
@@ -1095,15 +1104,14 @@ class TeleopBridge:
             self._tail_step(now_ns, applied, rec)
         if self._events_out:
             rec["escape_events"], self._events_out = self._events_out, []
-        if self._first_duty_after is not None and self._latch.get(self._first_duty_after["direction"]) is None:
-            self._first_duty_after = None  # its latch ended (released, the lidar judged again): nothing to tie
-        if self._first_duty_after is not None and st is not None and st.mode == Mode.ARMED \
-                and self._duty_after_latch(st, self._first_duty_after["direction"]):
-            ev = self._first_duty_after
-            self.permit_events.append({"kind": "lidar_unjudgeable_first_duty", "direction": ev["direction"],
-                                       "from": ev["from"], "to": ev["to"], "mcu_time_us": int(st.mcu_time_us),
-                                       "duty": [st.duty_e4[0] / 1e4, st.duty_e4[1] / 1e4]})
-            self._first_duty_after = None
+        for d in list(self._first_duty):
+            if self._latch.get(d) is None:
+                del self._first_duty[d]  # its latch ended (released, the lidar judged again): nothing to tie
+            elif st is not None and st.mode == Mode.ARMED and self._duty_after_latch(st, d):
+                ev = self._first_duty.pop(d)["event"]
+                self.permit_events.append({"kind": "lidar_unjudgeable_first_duty", "direction": ev["direction"],
+                                           "from": ev["from"], "to": ev["to"], "mcu_time_us": int(st.mcu_time_us),
+                                           "duty": [st.duty_e4[0] / 1e4, st.duty_e4[1] / 1e4]})
         if self.permit_events:
             rec["permit_events"], self.permit_events = self.permit_events, []
         a.last_applied = applied  # what was put on the port, not the arbiter's target (Codex P1-3)
@@ -1171,6 +1179,11 @@ class TeleopBridge:
         self.seen_control_gen = self.arbiter.control_gen  # our own boundary: the port's generation follows below
         self.port.new_control_generation()
         rec.setdefault("stop", why)
+        if self.degrade:
+            # a stop the core takes itself (overspeed, the watch, the MCU's own end, ...) comes after the cycle's
+            # boundary check: what is still on its way goes now (Codex impl review round 13 P1-1)
+            self._cut_pending(now_ns, "boundary")
+            self._made_under = None
 
     def _arm_machine(self, now_ns: int, reading: EncoderReading, rec: dict) -> None:
         a, h = self.arbiter, self.host
@@ -1408,10 +1421,11 @@ class TeleopBridge:
         self._made_under = (a.control_gen, a.arm_gen, a.armed)
         if speed != 0.0:
             self._out_kappa = self.kin.held_curvature(q_cmd) or 0.0  # the console's cap at the turn driven
-        if speed != 0.0 and self._first_duty_after is not None and self._first_duty_seq is None:
-            # the first nonzero DRIVE made after the latch (round 4 P1-2: made, not written -- the ones made before it
-            # were dropped); a STATE that has received it shows a duty decided under the latch
-            self._first_duty_seq = int(self.host.last_queued_seq)
+        wait = self._first_duty.get(1 if speed > 0 else -1) if speed != 0.0 else None
+        if wait is not None and wait["seq"] is None:
+            # the first nonzero DRIVE in the latch's direction made after it (round 4 P1-2: made, not written -- the
+            # ones made before it were dropped); a STATE that has received it shows a duty decided under the latch
+            wait["seq"] = int(self.host.last_queued_seq)
         if speed != 0.0:
             self.last_cmd = (speed, expires)  # a nonzero DRIVE may act until its expiry, whatever follows it
             if self.escape is not None:

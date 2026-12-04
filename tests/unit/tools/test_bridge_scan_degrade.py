@@ -259,3 +259,17 @@ def test_a_reboot_drops_the_count_evidence_and_the_hold_stays():
     w.frozen = set()
     w.dstep(1, speed=0.05, duty=(0, 0))  # both count in the new boot
     assert w.permit.status()["hold"] is False
+
+
+def test_the_history_does_not_grow_while_held():
+    """Codex impl review round 13 P2-4 (plan 2.6): while the scans are held, no new position goes into the history
+    either."""
+    w = DWorld()
+    w.dstep(25)
+    w.frozen = {0, 1}
+    w.dstep(3, speed=0.1, duty=(400, 400))
+    assert w.permit.status()["hold"] is True
+    n = len(w.permit.hist)
+    w.dstep(10, speed=0.1, duty=(400, 400))
+    assert w.permit.status()["hold"] is True and len(w.permit.hist) == n
+

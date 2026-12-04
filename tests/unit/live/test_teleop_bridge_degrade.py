@@ -914,3 +914,65 @@ def test_a_boundary_voids_a_steering_only_drive_in_flight():
     assert not f.nonzero
     r.cycle(before=lambda rr: rr.say("disarm"), transmit=False)
     assert r.host.voided(f), r.recs[-1]
+
+
+def _deliver(r, f):
+    """The adapter finishes writing ``f`` and the stand-in MCU takes it (the rig's own transmit, one frame)."""
+    r.host.frame_written(f, r.now)
+    for m in r.dec.feed(f.data, r.now):
+        r.sent.append((r.now, m.message))
+        r.mcu.receive(m.message, f.seq)
+
+
+def test_an_overspeed_stop_voids_the_drive_in_flight():
+    """Codex impl review round 13 P1-1: the overspeed STOP is decided after the cycle's boundary check -- a stop the
+    core takes itself cuts what is still on its way in the same cycle (the forward DRIVE being written is voided)."""
+    r = armed(drig())
+    r.run(30, teleop=FWD)
+    f = _in_flight(r, teleop=FWD)  # a forward DRIVE being written
+    assert f.nonzero
+    r.mcu.extra_rate = 6.0
+    rec = r.cycle(teleop=FWD, transmit=False)
+    assert rec.get("stop") == "overspeed", rec.get("stop")
+    assert r.host.voided(f), rec
+
+
+def test_a_lowered_duty_cap_cuts_the_drives_made_under_the_old_one():
+    """Codex impl review round 13 P1-2 (plan 2.4: the cap takes effect with no delay): lowering the cap voids the
+    nonzero DRIVE being written and drops the queued ones made under the old cap; what goes out after is under the
+    new cap."""
+    r = drig(arbiter_kw_extra={"parts_requests": True})
+    tok = tokened(r)
+    armed(r)
+    r.run(30, teleop=FWD)
+    r.cycle(teleop=FWD, transmit=False)  # one queued behind
+    f = r.host.next_frame(r.now)
+    assert f is not None and f.nonzero
+    r.cycle(teleop=FWD, transmit=False,
+            before=lambda rr: rr.say("duty_cap_set", value=0.05, request_token=tok, request_seq=1))
+    assert r.bridge.duty_cap == 0.05
+    assert r.host.voided(f), r.recs[-1]
+    n = len(r.sent)
+    r.run(5, teleop=FWD)
+    out = r.nonzero_sent(n)
+    assert out and all(KFF * max(abs(m.left_wheel_rad_s), abs(m.right_wheel_rad_s)) <= 0.05 + 1e-9 for m in out), \
+        [(m.left_wheel_rad_s, m.right_wheel_rad_s) for m in out]
+
+
+def test_latches_of_both_directions_in_one_cycle_each_get_their_first_duty():
+    """Codex impl review round 13 P2-5: still rolling forward with reverse asked, both directions' obstacle zeros
+    turn unjudgeable in the same cycle -- the reverse latch's first applied duty is recorded too (the second latch
+    does not overwrite the first one's wait)."""
+    floor = DirFloor({1: (1.0, "ok"), -1: (1.0, "ok")})
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    rev = {"speed_ratio": -1.0, "curvature_ratio": 0.0, "extra": {"drive_input_released": False}}
+    r.run(40, teleop={**rev, "speed_ratio": 1.0})
+    floor.table[1], floor.table[-1] = (0.0, "blocked"), (0.0, "blocked")
+    r.run(2, teleop=rev)
+    floor.table[1], floor.table[-1] = (0.0, "scan_stale"), (0.0, "scan_stale")
+    r.run(150, teleop=rev)
+    evs = [e for rec in r.recs for e in rec.get("permit_events", ())]
+    latched = {e["direction"] for e in evs if e["kind"] == "lidar_unjudgeable"}
+    assert latched == {1, -1}, evs
+    first = [e for e in evs if e["kind"] == "lidar_unjudgeable_first_duty"]
+    assert any(e["direction"] == -1 and max(e["duty"]) < 0 for e in first), evs

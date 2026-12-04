@@ -341,3 +341,16 @@ def test_an_mt_switched_off_reaches_the_scan_with_the_state_of_the_same_cycle():
     dev.pending.append(_state(5_000_000))
     cycle()
     assert permit.calls and permit.calls[-1]["mt_missing"] == (True, False), permit.calls
+
+
+def test_a_profile_channel_takes_the_degrade_split():
+    """Codex impl review round 13 P1-3: a DEGRADE session's Link.begin hands the channels its split -- the drive
+    profile's channels take it (and still rewrite the latest values)."""
+    class Runner:
+        def rewrite(self, m):
+            return {**m, "profiled": True}
+    ch = tb.ProfileChannels(Runner())
+    seen = []
+    out = ch.take_cycle(lambda ordered: (seen.append(list(ordered)) or ordered, []))
+    assert seen == [[]] and len(out) == 4
+
