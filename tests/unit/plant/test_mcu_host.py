@@ -734,3 +734,24 @@ def test_a_cut_that_keeps_only_given_frames():
     assert r.host.last_queued.seq == kept.seq and r.host.last_queued is not kept
     r.host.drop_frames(("DRIVE",), "motion_held", keep_arming_zero=True, keep=(kept,))
     assert r.host.next_frame(r.now) is None
+
+
+def test_the_drive_gate_is_asked_at_hand_out_and_while_writing_but_never_for_the_arming_zero():
+    """The DEGRADE session's last check before the board (lead 2026-12-05): a DRIVE the gate refuses when the
+    adapter asks for the next frame is dropped unsent; one it refuses while the adapter is writing it reads as voided
+    (abandoned with the poison); the arming zero never goes through it."""
+    r = Rig()
+    asked = []
+    r.host.drive_gate = lambda o: asked.append(o.seq) or "refused"
+    r.ready()  # the arming zero went out although the gate refuses everything
+    assert asked == []
+    assert r.host.drive(drive_cmd(), 0.0, True, r.now + 100 * MS, r.now) is None
+    assert r.sent() == [] and len(asked) == 1
+    assert any(e[0] == "dropped" and (e[-1] or {}).get("why") == "gate:refused" for e in r.log if len(e) > 1)
+    verdict = {"why": None}
+    r.host.drive_gate = lambda o: verdict["why"]
+    assert r.host.drive(drive_cmd(), 0.0, True, r.now + 100 * MS, r.now) is None
+    f = r.host.next_frame(r.now)
+    assert f is not None and f.kind == "DRIVE" and not r.host.voided(f)
+    verdict["why"] = "permit"  # decided while the adapter writes it
+    assert r.host.voided(f)

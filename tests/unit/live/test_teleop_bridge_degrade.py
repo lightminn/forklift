@@ -1125,6 +1125,43 @@ def test_the_final_checks_lower_permit_cuts_the_faster_drives_pending(monkeypatc
         r.host.frame_written(g, r.now)
 
 
+def test_a_late_zero_does_not_shorten_the_boards_reversal_wait():
+    """Codex impl review round 31 P1-1 (plan 2.3): both MTs unmeasured, forward, then back -- the zero DRIVE leaves
+    the host 60 ms late; the first DRIVE the other way reaches the board only REVERSE_HOLD_S after the board reports
+    no duty (its own time), not after the host queued the zero."""
+    mcu = DegradeMcu()
+    mcu.frozen = {0, 1}
+    r = armed(drig(floor=Floor("ok", 1.0), mcu=mcu))
+    r.run(30, teleop=FWD)
+    back = {"speed_ratio": -1.0, "curvature_ratio": 0.0}
+    seen = {"zero_ns": None, "last": None}
+
+    def watch():  # the board's own report: since when it applies no duty (the last such stretch kept)
+        if any(r.host.state.duty_e4):
+            if seen["zero_ns"] is not None:
+                seen["last"] = seen["zero_ns"]
+            seen["zero_ns"] = None
+        elif seen["zero_ns"] is None:
+            seen["zero_ns"] = r.now
+
+    def pump():
+        while (f := r.host.next_frame(r.now)) is not None:
+            _deliver(r, f)
+    held = 0
+    n = len(r.sent)
+    for _ in range(80):
+        r.cycle(teleop=back, transmit=False)
+        watch()
+        if r.recs[-1]["applied"]["speed_mps"] == 0.0 and held < 3:
+            held += 1  # the zero (and the next two cycles' frames) wait 60 ms in the host
+            continue
+        pump()
+    assert held == 3
+    first = next(t for t, m in r.sent[n:] if isinstance(m, Drive) and m.left_wheel_rad_s < 0)
+    z = seen["last"]
+    assert z is not None and first - z >= (rt.REVERSE_HOLD_S - 0.010) * 1e9, (first - z) / 1e9
+
+
 def test_the_record_of_the_cycle_that_blocks_says_blocked():
     """Codex impl review round 29 P2-2: the cycle's record carries the view after its own output -- the first cycle
     held at 0 by the permit says blocked, the first one driving again says nothing."""

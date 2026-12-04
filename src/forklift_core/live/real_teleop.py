@@ -24,7 +24,7 @@ from forklift_core.mcu_link.messages import (
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.real_vehicle import DriveRefusal
 from forklift_core.safety.arbiter import PARTS_LEASED, Feedback
-from forklift_core.safety.teleop_drive import TeleopLimits, bundle
+from forklift_core.safety.teleop_drive import REVERSE_HOLD_S, TeleopLimits, bundle
 from forklift_core.safety.truth_access import SafetySpeed
 
 from forklift_core.live.teleop_parts import MISSING, MtTracker, TeleopParts
@@ -709,6 +709,15 @@ class TeleopBridge:
         # the nonzero DRIVEs made lately with their largest wheel target: a lowered cap cuts the ones over it
         self._made_nonzero: deque = deque(maxlen=32)  # (Outgoing, top wheel rate, axle speed)
         self._fd_rx = 0  # the receive number up to which the STATEs were checked for a latch's first duty
+        # every DRIVE made lately: (Outgoing, made under, signed axle speed, top wheel rate, curvature) -- the send
+        # gate's record of what each frame is (lead 2026-12-05)
+        self._made_all: deque = deque(maxlen=64)
+        # the board's own direction: the sign of the duty its STATEs report applied, and the MCU time its applied duty
+        # went to 0 (a reversal waits REVERSE_HOLD_S of the board's zero, Codex impl review round 31 P1-1)
+        self._board_dir = 0
+        self._board_zero_us: tuple | None = None  # (boot id, MCU time)
+        if self.degrade:
+            host.drive_gate = self._drive_gate
 
     # ------------------------------------------------------------------ inputs
     def add_sample(self, sample: Sample) -> None:
@@ -730,6 +739,7 @@ class TeleopBridge:
         self.samples.append(sample)
         self.rx_count += 1
         if self.mt is not None:
+            self._board_duty(st)
             self.mt.on_state(st)  # before its counts reach any odometry (plan 2.6's order)
             if st.mode == Mode.ARMED and st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID:
                 self._lift_cut = (st.boot_id, st.arm_gen)  # the firmware keeps the axis cut for this arming (1.3)
@@ -995,6 +1005,62 @@ class TeleopBridge:
         teleop = math.inf if isinstance(ref, DriveRefusal) else \
             self.kff * max(abs(float(w)) for w in ref.wheel_rates_rad_s)
         return min(self.duty_cap, teleop) * self._cap_factor()
+
+    def _board_duty(self, st) -> None:
+        """The direction the board drives in (its applied duty, vehicle-forward by duty_sign) and since when, in its
+        own time, it has applied none."""
+        sign = self.parts.config.duty_sign
+        signed = [st.duty_e4[w] * sign[w] for w in (0, 1) if st.duty_e4[w]]
+        if signed:
+            if all(d > 0 for d in signed):
+                self._board_dir = 1
+            elif all(d < 0 for d in signed):
+                self._board_dir = -1
+            self._board_zero_us = None
+        elif self._board_zero_us is None or self._board_zero_us[0] != st.boot_id:
+            self._board_zero_us = (st.boot_id, st.mcu_time_us)
+
+    def _wheel_cap(self, direction: int, kappa: float) -> float:
+        """The largest wheel rate a DRIVE may ask (plan 2.4): the operator's duty cap; latched (2.8), half the
+        effective cap -- the lower of the duty cap and the teleop command cap at this curvature."""
+        lim = self.duty_cap / self.kff
+        if self._cap_factor() < 1.0:
+            ref = self.kin.command(direction * self._teleop_cap_mps(direction), kappa)
+            if not isinstance(ref, DriveRefusal):
+                lim = min(lim, max(abs(float(w)) for w in ref.wheel_rates_rad_s))
+            lim *= self._cap_factor()
+        return lim
+
+    def _drive_gate(self, o) -> str | None:
+        """The last check on a DRIVE before the board (lead 2026-12-05; the host asks it when handing the frame to
+        the adapter and again while the adapter is writing it): made under the arming and control in force; a
+        nonzero one only while nothing holds the output at 0, in the direction last driven, within this moment's
+        permit and cap, and -- with no measured speed -- not the other way before the board has applied 0 for
+        REVERSE_HOLD_S. The queue-time cuts stay; safety rests on this one."""
+        meta = next((m for m in reversed(self._made_all) if m[0] is o), None)
+        if meta is None:
+            return "unknown" if o.nonzero else None
+        _o, made, v, top, kappa = meta
+        a = self.arbiter
+        if made != (a.control_gen, a.arm_gen, a.armed):
+            return "generation"
+        if not o.nonzero:
+            return None
+        stopped = self._stopped_above()
+        if stopped is not None:
+            return stopped
+        d = 1 if v > 0 else -1
+        if not self._out_moving or d != self._out_dir:
+            return "direction"
+        if self._perm_lim is not None and abs(v) > self._perm_lim + 1e-6:
+            return "permit"
+        if top > self._wheel_cap(d, kappa) + 1e-9:
+            return "duty_cap"
+        if self._board_dir and d != self._board_dir and not self.mt.measured():
+            z, st = self._board_zero_us, self.host.state
+            if z is None or st is None or st.boot_id != z[0] or st.mcu_time_us - z[1] < REVERSE_HOLD_S * 1e6:
+                return "reverse_hold"
+        return None
 
     def observe_state(self, state) -> dict:
         """DEGRADE (plan 2.6's order): take this STATE into the MT reading and say what the scan permit's odometry
@@ -1498,12 +1564,7 @@ class TeleopBridge:
             if self.degrade and not isinstance(raw, DriveRefusal):
                 # plan 2.4: every wheel's open-loop duty (kff x target) within the operator's cap; latched (2.8), half
                 # the effective cap -- the lower of the duty cap and the teleop command cap at this curvature
-                lim = self.duty_cap / self.kff
-                if self._cap_factor() < 1.0:
-                    ref = self.kin.command(math.copysign(self._teleop_cap_mps(1 if speed > 0 else -1), speed), kappa)
-                    if not isinstance(ref, DriveRefusal):
-                        lim = min(lim, max(abs(float(w)) for w in ref.wheel_rates_rad_s))
-                    lim *= self._cap_factor()
+                lim = self._wheel_cap(1 if speed > 0 else -1, kappa)
                 top = max(abs(float(w)) for w in raw.wheel_rates_rad_s)
                 if top > lim:
                     speed *= lim / top
@@ -1540,6 +1601,8 @@ class TeleopBridge:
         if speed != 0.0:
             self._made_nonzero.append((self.host.last_queued, max(abs(float(w)) for w in drive.wheel_rates_rad_s),
                                        abs(float(speed))))
+        self._made_all.append((self.host.last_queued, self._made_under, float(speed),
+                               max(abs(float(w)) for w in drive.wheel_rates_rad_s), self.kin.held_curvature(q_cmd) or 0.0))
         self._out_moving = speed != 0.0
         if speed != 0.0:
             self._out_kappa = self.kin.held_curvature(q_cmd) or 0.0  # the console's cap at the turn driven

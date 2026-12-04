@@ -144,6 +144,10 @@ def _steer_unknown(s: McuState, flags: int) -> bool:
 
 class McuLinkHost:
     pre_bench_arm = None  # bench tools: called right before a BENCH_ARM's first byte; False drops it
+    # a DEGRADE teleop session's last check on a DRIVE before the adapter writes it, and again while the adapter is
+    # still writing it (lead 2026-12-05): (Outgoing) -> why it may not reach the board now, or None. The arming
+    # zero never goes through it.
+    drive_gate = None
     on_accepted = None  # bench tools: (STATE, received ns) for every STATE this host accepted, in order
     on_pair = None  # bench tools: (STATE, BENCH_STATE, received ns) for every pair whose STATE it accepted
 
@@ -305,7 +309,14 @@ class McuLinkHost:
         return True
 
     def voided(self, out: Outgoing) -> bool:
-        return out is not None and out is self._void
+        """The adapter abandons ``out`` before its next piece: voided by the host, or refused by the drive gate now."""
+        return out is not None and (out is self._void or self._gate_refuses(out) is not None)
+
+    def _gate_refuses(self, o: Outgoing) -> str | None:
+        if self.drive_gate is None or o.kind != "DRIVE" or o.echo is not None \
+                or (self.arming_zero_seq is not None and o.seq == self.arming_zero_seq):
+            return None
+        return self.drive_gate(o)
 
     def drop_frames(self, kinds, reason: str, *, keep_arming_zero: bool = False, nonzero_only: bool = False,
                     keep=None, only=None) -> None:
@@ -923,6 +934,10 @@ class McuLinkHost:
                     # plain arming's stays silent as before
                     degrade = bool(((self._arm or {}).get("flags") or 0) & ARM_DEGRADE)
                     self._revoke("zero_expired", self._later if degrade else [])
+                continue
+            why = self._gate_refuses(o)
+            if why is not None:
+                self._log("dropped", now_ns, o.data, {"kind": o.kind, "seq": o.seq, "why": f"gate:{why}"})
                 continue
             self._inflight = o
             return o
