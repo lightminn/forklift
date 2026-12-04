@@ -331,3 +331,96 @@ def test_the_mount_record_comes_from_depth_yaml_when_not_given(tmp_path):
     o.start()
     assert o.ring.mount_record == "abcdef012345"
     o.close()
+
+
+# --- Codex 5b-1 round 2 -------------------------------------------------------------------------------------------
+
+
+class BadFrame(Frame):
+    def as_depth_frame(self):
+        raise RuntimeError("copy failed")
+
+
+def test_a_failed_depth_copy_is_no_reception_for_the_ring():
+    """P2-1: the callback that entered and failed tells the ring at once; the gap counts from the last reception."""
+    rs, stereo, motion, rgb = rig()
+    clock = Clock()
+    o = make_owner(rs, clock)
+    o.start()
+    stereo.cb(Frame(0, np.zeros((4, 4), np.uint16)))
+    token = o.ring.token
+    clock.t += 100 * MS
+    stereo.cb(BadFrame(1, None))
+    clock.t += o.ring.gap_ns - 50 * MS  # 50 ms past the gap from the last reception, inside the failed entry's
+    assert o.src.depth_cb_errors == 1
+    assert o.ring.still_valid(token, clock.t) is False
+    o.close()
+
+
+def test_a_depth_copy_longer_than_the_receive_gap_is_left_out():
+    rs, stereo, motion, rgb = rig()
+    clock = Clock()
+
+    class SlowFrame(Frame):
+        def get_data(self):
+            clock.t += 301 * MS
+            return self.buf
+
+    o = make_owner(rs, clock)
+    o.start()
+    stereo.cb(SlowFrame(0, np.zeros((4, 4), np.uint16)))
+    assert o.ring.counts["late_copy"] == 1
+    o.close()
+
+
+def test_a_frame_entered_while_the_ring_was_being_published_is_left_out(monkeypatch):
+    """P3: the ring's start is read after it is published, so an entry before that is never in it."""
+    rs, stereo, motion, rgb = rig()
+    clock = Clock()
+    o = make_owner(rs, clock)
+    seen, real = {}, own.FrameRing
+
+    def building(**kw):
+        clock.t += 1 * MS
+        seen["t1"] = o._entry("depth")
+        clock.t += 1 * MS
+        return real(**kw)
+
+    monkeypatch.setattr(own, "FrameRing", building)
+    o.start()
+    o._on_depth(7, 1000.0, "hardware_clock", {}, 0.001, {}, np.zeros((2, 2), np.uint16), t1_ns=seen["t1"])
+    assert o.before_ring == 1 and o.ring.counts["frames"] == 0
+    o.close()
+
+
+def test_manual_colour_exposure_is_in_the_fingerprint_and_auto_exposure_values_are_not():
+    """P2-3: with auto exposure off the exposure and gain read back decide the capture; with it on they move with
+    the light and are left out (the frame rate is held by auto_exposure_priority = 0)."""
+    def print_of(ae, exposure):
+        rs, stereo, motion, rgb = rig()
+        rs.option.exposure, rs.option.gain = "option.exposure", "option.gain"
+        rgb.readback.update({"enable_auto_exposure": ae, "exposure": exposure})
+        o = make_owner(rs, Clock())
+        o.start()
+        p = o.profile_sha256
+        o.close()
+        return p
+
+    assert print_of(0.0, 100.0) != print_of(0.0, 200.0)
+    assert print_of(1.0, 100.0) == print_of(1.0, 200.0)
+
+
+def test_outside_a_container_the_image_is_the_host_install_whatever_the_environment(monkeypatch):
+    """P3: each run kind has one source for the image; an inherited FORKLIFT_IMAGE_ID does not name a host run."""
+    monkeypatch.setattr(own, "in_container", lambda: False)
+    monkeypatch.setenv("FORKLIFT_IMAGE_ID", "sha256:abc")
+    assert own._image_id() == "host"
+
+
+def test_in_a_container_an_unknown_launcher_id_is_no_identity(monkeypatch):
+    monkeypatch.setattr(own, "in_container", lambda: True)
+    monkeypatch.setenv("FORKLIFT_HOST_ID", "unknown/boot")
+    monkeypatch.setenv("FORKLIFT_IMAGE_ID", "unknown")
+    assert own._host_id() is None and own._image_id() is None
+    monkeypatch.setenv("FORKLIFT_IMAGE_ID", "sha256:abc")
+    assert own._image_id() == "sha256:abc"

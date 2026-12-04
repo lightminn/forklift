@@ -12,7 +12,10 @@ boundary and opens a new ``frame_gen``; the device time going back or missing, a
 check broken, frames dropped from a full queue before they were judged, or the device lost are **final** -- nothing is
 given again in this run. After a boundary a frame whose ``t0`` is before it is not kept. A quiet callback is found by
 the query: ``now - last t1 > receive_gap_ns`` cuts the generation at ``last t1 + receive_gap_ns`` (not at the query's
-time, so a frame's verdict does not depend on when it was asked about).
+time, so a frame's verdict does not depend on when it was asked about). A depth callback announces its entry
+(``begin``) before its copy: while it is in flight, entered no later than ``last t1 + receive_gap_ns`` and for at most
+``receive_gap_ns``, the query leaves the gap to its push; a callback that failed (``abort``), never finished, or whose
+copy took longer than ``receive_gap_ns`` (``push(done_ns=)``, counted ``late_copy``) is no reception.
 
 ``window(ta, tb, n, now)`` gives the most recent ``n`` depth frames of the current generation with consecutive frame
 numbers and ``[t0, t1]`` inside ``[ta, tb]``, oldest first, each with at most one colour frame (inside the window too,
@@ -23,6 +26,7 @@ stream ends the whole ring (conservative); a colour stream without an approved b
 are not judged. ``window.token`` = (camera generation, frame generation); a consumer carries it
 with its request and applies the result through ``commit_if_valid(token, now, commit)``, which checks it and calls
 ``commit()`` (a short in-memory step) under the ring's lock, so a loss judged after the check cannot slip in between.
+``commit`` must not call back into the ring or its owner, nor wait for an SDK callback: a loss notice waits for it.
 """
 
 from __future__ import annotations
@@ -75,33 +79,51 @@ class FrameRing:
         self._queue: deque = deque()
         self._nq = 0
         self._dropped = 0
-        self._entered_depth: int | None = None  # the latest depth callback entry (begin): a copy still in flight
+        self._entering: list = []  # depth callback entries (begin) not yet pushed or aborted: copies in flight
         self.frame_gen = 1
         self.final: str | None = None
         self._boundary_ns: int | None = None
         self._last_t1: int | None = None
         self._gap_marked: int | None = None
         self.counts = {"frames": 0, "kept": 0, "expired": 0, "lost": 0, "diagnostic": 0, "dup": 0,
-                       "before_boundary": 0, "after_final": 0, "generations": 0}
+                       "before_boundary": 0, "after_final": 0, "generations": 0, "late_copy": 0}
 
     # --- the callback side --------------------------------------------------------------------------------------------
-    def push(self, stream: str, t1_ns: int, frame_number, device_time_ms, domain, payload: dict) -> None:
+    def push(self, stream: str, t1_ns: int, frame_number, device_time_ms, domain, payload: dict, *,
+             done_ns: int | None = None) -> None:
+        """A frame entered at ``t1_ns`` whose copy finished at ``done_ns`` (None: at once)."""
         if stream not in self._streams:
             raise ValueError(f"frame_ring: unknown stream {stream!r}")
+        t1 = int(t1_ns)
+        done = t1 if done_ns is None else int(done_ns)
         with self._qlock:
+            if stream == "depth":
+                self._forget(t1)
             if self._nq >= self.queue_max:
                 self._drop_oldest()
-            self._queue.append(("f", stream, int(t1_ns), frame_number, device_time_ms, domain, payload))
+            self._queue.append(("f", stream, t1, frame_number, device_time_ms, domain, payload, done))
             self._nq += 1
         self._judge_if_free()
 
     def begin(self, stream: str, t1_ns: int) -> None:
-        """A callback entered at ``t1_ns`` (before its copy): a depth frame in flight holds off a query's gap
-        (Codex 5b-1 round 1 P2-1)."""
+        """A callback entered at ``t1_ns`` (before its copy). A depth entry in flight holds a query's gap off only
+        while it could still prove the stream unbroken: entered no later than one receive gap after the last
+        reception, and for at most one receive gap (Codex 5b-1 round 2 P2-1)."""
         if stream == "depth":
             with self._qlock:
-                t = int(t1_ns)
-                self._entered_depth = t if self._entered_depth is None else max(self._entered_depth, t)
+                self._entering.append(int(t1_ns))
+
+    def abort(self, stream: str, t1_ns: int) -> None:
+        """The callback entered at ``t1_ns`` failed before its push: no reception, it holds nothing off."""
+        if stream == "depth":
+            with self._qlock:
+                self._forget(int(t1_ns))
+
+    def _forget(self, t1: int) -> None:  # under _qlock
+        try:
+            self._entering.remove(t1)
+        except ValueError:
+            pass
 
     def lost(self, why: str, at_ns: int) -> None:
         """The device gone: queued and judged under the ring's lock before it returns -- so a commit either was
@@ -147,10 +169,8 @@ class FrameRing:
             except Exception as exc:  # noqa: BLE001 -- a frame that cannot be judged ends the ring, never the batch
                 self._boundary(f"judge_error:{type(exc).__name__}", e[2], final=True)
 
-    def _gap_before(self, at_ns: int, in_flight: int | None = None) -> None:
+    def _gap_before(self, at_ns: int) -> None:
         last = self._last_t1
-        if in_flight is not None:
-            last = in_flight if last is None else max(last, in_flight)
         if last is not None and self._gap_marked != last and at_ns > last + self.gap_ns:
             self._gap_marked = last
             self._boundary("receive_gap", last + self.gap_ns, final=False)
@@ -169,10 +189,13 @@ class FrameRing:
         if final:
             self.final = why
 
-    def _frame(self, stream, t1, frame_number, device_time_ms, domain, payload) -> None:
+    def _frame(self, stream, t1, frame_number, device_time_ms, domain, payload, done) -> None:
         self.counts["frames"] += 1
         s = self._streams[stream]
         if stream == "depth":
+            if done - t1 > self.gap_ns:  # its entry stopped holding the gap off: a failed reception, as an abort
+                self.counts["late_copy"] += 1
+                return
             self._gap_before(t1)
             self._last_t1 = t1 if self._last_t1 is None else max(self._last_t1, t1)
         if self.final is not None:
@@ -225,9 +248,12 @@ class FrameRing:
 
     def _settle(self, now_ns: int) -> None:
         self._drain()
+        now, last = int(now_ns), self._last_t1
         with self._qlock:
-            in_flight = self._entered_depth
-        self._gap_before(int(now_ns), in_flight)
+            self._entering = [e for e in self._entering if now <= e + self.gap_ns]  # older: failed receptions
+            held = last is not None and any(e <= last + self.gap_ns for e in self._entering)
+        if not held:  # a copy in flight that would prove the stream unbroken: its push or its expiry decides
+            self._gap_before(now)
 
     # --- queries -------------------------------------------------------------------------------------------------------
     @property

@@ -32,10 +32,35 @@ class DepthSettingsMismatch(RuntimeError):
     pass
 
 
+def add_note(exc: BaseException, note: str) -> None:
+    """``exc.add_note(note)`` on Python 3.10 too (the method is 3.11): the same ``__notes__`` list."""
+    notes = getattr(exc, "__notes__", None)
+    if not isinstance(notes, list):
+        notes = []
+        try:
+            exc.__notes__ = notes
+        except AttributeError:
+            return
+    notes.append(str(note))
+
+
+def error_text(exc: BaseException) -> str:
+    """``Type: message`` with the notes that rode with it (a failed cleanup), for a record row."""
+    return "; ".join([f"{type(exc).__name__}: {exc}", *map(str, getattr(exc, "__notes__", None) or ())])
+
+
+def _abort(abort, stream: str, t1) -> None:
+    if abort is not None and t1 is not None:
+        try:
+            abort(stream, t1)
+        except Exception:  # noqa: BLE001 -- never raised into the SDK's thread
+            pass
+
+
 class RealSenseDepthSource(RealSenseSource):
     def __init__(self, *, depth, motion: bool = True, gyro_hz: int = 200, accel_hz: int = 200,
                  global_time: bool = False, rs=None, lock=None, color: dict | None = None,
-                 entry_clock=None) -> None:
+                 entry_clock=None, entry_abort=None) -> None:
         super().__init__(gyro_hz=gyro_hz, accel_hz=accel_hz, global_time=global_time, rs=rs, lock=lock)
         if self.stereo is None:
             raise RuntimeError("the device has no stereo (depth) module")
@@ -48,8 +73,9 @@ class RealSenseDepthSource(RealSenseSource):
         self._on_lost = None
         # 5b-1 (P3 design 2.1-2.2): the colour stream on the same device object (``color``: width, height, fps,
         # format), and ``entry_clock(stream)``: each depth / colour callback calls it first ("depth" / "color"), before
-        # the copy, and hands the value on as ``t1_ns`` (the frame ring's t1); without it the callbacks are as before
-        self.color_cfg, self._entry_clock = color, entry_clock
+        # the copy, and hands the value on as ``t1_ns`` (the frame ring's t1); without it the callbacks are as before.
+        # ``entry_abort(stream, t1)``: a callback that read its entry and then failed says so (no reception)
+        self.color_cfg, self._entry_clock, self._entry_abort = color, entry_clock, entry_abort
         self.rgb = None
         if color is not None:
             name = self.rs.camera_info.name
@@ -97,11 +123,19 @@ class RealSenseDepthSource(RealSenseSource):
     # the device's own clock, as the stereo and motion modules; a fixed frame rate (auto exposure may not lower it)
     COLOR_OPTIONS = {"global_time_enabled": 0, "auto_exposure_priority": 0}
     # read back into the fingerprint even when not written: what decides the colour module's exposure and timing
-    COLOR_READ = ("enable_auto_exposure", "auto_exposure_priority", "power_line_frequency", "global_time_enabled")
+    COLOR_READ = ("enable_auto_exposure", "auto_exposure_priority", "auto_exposure_limit", "power_line_frequency",
+                  "global_time_enabled")
+    # with auto exposure off these are the capture's own settings; with it on they follow the light (not a capture
+    # fact -- the frame rate is held by auto_exposure_priority = 0)
+    COLOR_MANUAL_READ = ("exposure", "gain")
 
     def _color_options(self) -> dict:
         out = {}
-        for name in dict.fromkeys((*self.COLOR_OPTIONS, *self.COLOR_READ)):
+        names = [*self.COLOR_OPTIONS, *self.COLOR_READ]
+        ae = getattr(self.rs.option, "enable_auto_exposure", None)
+        if ae is not None and self.rgb.supports(ae) and float(self.rgb.get_option(ae)) == 0.0:
+            names += self.COLOR_MANUAL_READ
+        for name in dict.fromkeys(names):
             opt = getattr(self.rs.option, name, None)
             sup = opt is not None and bool(self.rgb.supports(opt))
             want = self.COLOR_OPTIONS.get(name)
@@ -136,9 +170,10 @@ class RealSenseDepthSource(RealSenseSource):
         self.color_intr = intr
         e = self.depth_profile.get_extrinsics_to(sp)
         self.color_extr = {"rotation": [float(x) for x in e.rotation], "translation": [float(x) for x in e.translation]}
-        clock, extr = self._entry_clock, dict(self.color_extr)
+        clock, extr, abort = self._entry_clock, dict(self.color_extr), self._entry_abort
 
         def cb(f):
+            t1 = None
             try:
                 t1 = None if clock is None else int(clock("color"))
                 vf = f.as_video_frame()
@@ -148,6 +183,7 @@ class RealSenseDepthSource(RealSenseSource):
                          t1_ns=t1)
             except Exception:  # noqa: BLE001 -- never raised into the SDK's thread; counted
                 self.color_cb_errors += 1
+                _abort(abort, "color", t1)
 
         self.color_open_state = "calling"
         try:
@@ -212,9 +248,10 @@ class RealSenseDepthSource(RealSenseSource):
             meta_keys = [(n, getattr(rs.frame_metadata_value, n)) for n in META_KEYS
                          if hasattr(rs.frame_metadata_value, n)]
             intr = dict(self.depth_intr)
-            clock = self._entry_clock
+            clock, abort = self._entry_clock, self._entry_abort
 
             def cb(f):
+                t1 = None
                 try:
                     t1 = None if clock is None else int(clock("depth"))  # on entry, before the copy (5b-1)
                     df = f.as_depth_frame()
@@ -229,6 +266,7 @@ class RealSenseDepthSource(RealSenseSource):
                         on_depth(*args, t1_ns=t1)
                 except Exception:  # noqa: BLE001 -- never raised into the SDK's thread; counted
                     self.depth_cb_errors += 1
+                    _abort(abort, "depth", t1)
 
             self.depth_open_state = "calling"
             try:
@@ -252,7 +290,7 @@ class RealSenseDepthSource(RealSenseSource):
             try:
                 self.stop()  # a single sensor never runs alone (plan 1)
             except RuntimeError as e:  # the start error stays the one raised; the failed cleanup rides with it
-                exc.add_note(f"camera_close_failed: {e}")
+                add_note(exc, f"camera_close_failed: {e}")
             raise
 
     def _devices_changed(self, info) -> None:

@@ -24,7 +24,7 @@ import threading
 import time
 
 import numpy as np
-from depth_device import RealSenseDepthSource
+from depth_device import RealSenseDepthSource, add_note
 
 from forklift_core.sensors.camera_owner_cfg import color_bound_ns, depth_bound_ns, profile_sha256
 from forklift_core.sensors.depth_cfg import mount_record as depth_mount_record
@@ -47,7 +47,8 @@ class D435iOwner:
         self.camera, self.depth_cfg = camera, depth_cfg
         self.src = RealSenseDepthSource(depth=depth_cfg, motion=True, gyro_hz=gyro_hz, accel_hz=accel_hz, rs=rs,
                                         lock=lock, color=camera.color if colour else None,
-                                        entry_clock=self._entry if camera is not None else None)
+                                        entry_clock=self._entry if camera is not None else None,
+                                        entry_abort=self._entry_abort if camera is not None else None)
         if mount_record is None:  # the window's mount record: depth.yaml mount.record (Codex 5b-1 round 1 P3)
             rec = depth_mount_record({"mount": getattr(depth_cfg, "mount", None) or {}})
             mount_record = None if rec is None else rec[1]
@@ -109,12 +110,20 @@ class D435iOwner:
             ring.begin(stream, t)
         return t
 
+    def _entry_abort(self, stream: str, t1_ns: int) -> None:
+        """The callback entered at ``t1_ns`` failed before it reached the ring (Codex 5b-1 round 2 P2-1)."""
+        ring = self.ring
+        if ring is not None:
+            ring.abort(stream, t1_ns)
+
     def _to_ring(self, stream, t1_ns, n, ts_ms, dom, payload) -> None:
         ring, start = self.ring, self.ring_start_ns
         if ring is None or start is None or t1_ns < start:  # entered before the ring existed: judged by entry
             self.before_ring += 1
+            if ring is not None:
+                ring.abort(stream, t1_ns)
             return
-        ring.push(stream, t1_ns, n, ts_ms, str(dom), payload)
+        ring.push(stream, t1_ns, n, ts_ms, str(dom), payload, done_ns=int(self._now()))
 
     def _on_lost(self, reason: str) -> None:
         with self._guard:
@@ -144,7 +153,7 @@ class D435iOwner:
                 try:
                     self.src.stop()
                 except Exception as e:  # noqa: BLE001 -- the start error stays the one raised; the lock stays
-                    exc.add_note(f"camera_close_failed: {e}")
+                    add_note(exc, f"camera_close_failed: {e}")
                 raise
         if self.depth_scale is None:
             try:
@@ -191,14 +200,16 @@ class D435iOwner:
         # an unknown SDK, host or image is a capture nobody can have approved: the ring stays diagnostic
         self.approvable = all(facts[k] is not None for k in ("librealsense", "host", "image"))
         ok = self.approvable
-        self.ring_start_ns = int(self._now())
-        self.ring = FrameRing(
+        ring = FrameRing(
             depth_bound_ns=depth_bound_ns(self.depth_cfg, cam, self.depth_capture(), self.profile_sha256)
             if ok else None,
             color_bound_ns=color_bound_ns(cam, self.profile_sha256) if ok and self.src.rgb is not None else None,
             receive_gap_ns=int(round(self.depth_cfg.receive_gap_s * 1e9)), capacity=cam.ring_capacity,
             queue_max=cam.queue_max, color_pair_max_ns=int(round(cam.color_pair_max_s * 1e9)),
             camera_generation=1, profile_sha256=self.profile_sha256, mount_record=self.mount_record)
+        self.ring = ring
+        # read after the ring is published: a callback entered before this cannot reach it (Codex 5b-1 round 2 P3)
+        self.ring_start_ns = int(self._now())
         if self._lost is not None:
             self.ring.lost(self._lost, int(self._now()))
 
@@ -265,17 +276,22 @@ def _host_id() -> str | None:
     """The host: in a container the launcher's verified ``FORKLIFT_HOST_ID`` (machine part; the container's own
     machine-id names the image, not the computer), else /etc/machine-id."""
     if in_container():
-        hid = os.environ.get("FORKLIFT_HOST_ID", "").split("/")[0].strip()
-        return hid or None
+        return _known(os.environ.get("FORKLIFT_HOST_ID", "").split("/")[0])
     return _machine_id()
 
 
 def _image_id() -> str | None:
-    """The image: ``FORKLIFT_IMAGE_ID`` when set; outside a container the host install itself (``host``)."""
-    img = os.environ.get("FORKLIFT_IMAGE_ID")
-    if img:
-        return img
-    return None if in_container() else "host"
+    """The image, one source per run kind (Codex 5b-1 round 2 P3): in a container the launcher's
+    ``FORKLIFT_IMAGE_ID`` (set by the operating launcher, 5b-2; absent or ``unknown`` -- unapprovable); outside one
+    the host install itself (``host``), whatever an inherited environment says."""
+    if in_container():
+        return _known(os.environ.get("FORKLIFT_IMAGE_ID", ""))
+    return "host"
+
+
+def _known(value: str) -> str | None:
+    v = value.strip()
+    return None if not v or v.startswith("unknown") else v
 
 
 __all__ = ["CameraLockRefused", "D435iOwner", "STREAMS", "StationaryRefused"]

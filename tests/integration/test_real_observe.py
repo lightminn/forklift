@@ -847,6 +847,25 @@ def test_settings_read_back_differently_refuse_the_start_and_still_end_with_a_co
     assert [r for r in rows if r["t"] == "depth_error"][0]["stage"] == "settings" and dev.stopped
 
 
+def test_a_start_error_records_the_failed_cleanup_that_rode_with_it(model, tmp_path, monkeypatch, capsys):
+    """Codex 5b-1 round 2 P2-2: the start's cleanup failure (a note on the start error) reaches the record."""
+    from depth_device import add_note
+
+    class Stuck(FakeDepthDevice):
+        def start(self, on_sample=None, on_depth=None, on_lost=None):
+            self.started = True
+            exc = RuntimeError("depth sensor busy")
+            add_note(exc, "camera_close_failed: stereo stuck")
+            raise exc
+
+    code, out = _depth_cli(model, tmp_path, monkeypatch, Stuck())
+    capsys.readouterr()
+    rows = [json.loads(x) for x in out.read_text().splitlines()]
+    err = [r for r in rows if r["t"] == "depth_error"][0]
+    assert err["stage"] == "start" and "depth sensor busy" in err["error"]
+    assert "camera_close_failed: stereo stuck" in err["error"]
+
+
 def test_a_device_loss_reaches_both_sources(model, tmp_path, monkeypatch, capsys):
     dev = FakeDepthDevice(motion=True, lose_after=5)
     code, out = _depth_cli(model, tmp_path, monkeypatch, dev, extra=("--imu",))

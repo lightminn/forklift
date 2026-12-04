@@ -334,7 +334,7 @@ def test_a_non_finite_device_time_is_final_and_does_not_hide_a_later_loss():
     feed(r, 0, 2)
     t = (1000 + 2 * 67) * MS
     with r._qlock:
-        r._queue.append(("f", "depth", t, 102, float("nan"), HW, depth_payload(2)))
+        r._queue.append(("f", "depth", t, 102, float("nan"), HW, depth_payload(2), t))
         r._queue.append(("l", "usb", t + 1))
         r._nq += 1
     assert r.window(0, 10**13, 1, t + 2) is None
@@ -351,3 +351,74 @@ def test_a_window_pairs_each_colour_frame_once_within_that_window_only():
     b = r.window(0, now, 3, now)  # depth 101 is nearer: it takes the colour frame here
     assert a.frames[0]["color"]["frame_number"] == 500
     assert [f["frame_number"] for f in b.frames if f["color"]] == [101]
+
+
+# --- Codex 5b-1 round 2 -------------------------------------------------------------------------------------------
+
+
+def _gen_and_kept(r, now):
+    r.window(0, 10**13, 1, now)
+    return r.frame_gen, [f["frame_number"] for f in r._streams["depth"].kept]
+
+
+def test_a_failed_depth_copy_does_not_hide_the_gap_and_a_query_does_not_move_it():
+    """P2-1: a callback that entered and failed is no reception. 1000 received, 1150 failed, 1470 received: the
+    boundary is 1300 whether or not anyone asked at 1350 or 1460."""
+    answers = []
+    for q in (None, 1350, 1460):
+        r = ring()
+        r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+        r.begin("depth", 1150 * MS)
+        r.abort("depth", 1150 * MS)
+        if q is not None:
+            r.window(0, 10**13, 1, q * MS)
+        r.push("depth", 1470 * MS, 101, 1470.0, HW, depth_payload(1))
+        answers.append((_gen_and_kept(r, 1470 * MS), r._boundary_ns))
+    assert answers == [((2, [101]), 1300 * MS)] * 3
+
+
+def test_failed_copies_without_a_notice_cannot_keep_an_old_token():
+    """P2-1: entries that never finish stop holding the gap off one receive gap after they entered."""
+    r = ring()
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    token = r.window(0, 10**13, 1, 1000 * MS).token
+    for k in range(1, 7):
+        r.begin("depth", (1000 + 200 * k) * MS)
+    assert r.commit_if_valid(token, 2200 * MS, lambda: None) is False
+
+
+def test_a_callback_entering_after_the_gap_does_not_hold_the_old_token():
+    """P2-1: entered at 1400, the gap from 1000 already passed at 1300: the old token is refused at once."""
+    r = ring()
+    r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+    token = r.window(0, 10**13, 1, 1000 * MS).token
+    r.begin("depth", 1400 * MS)
+    assert r.commit_if_valid(token, 1400 * MS, lambda: None) is False
+
+
+def test_a_copy_longer_than_the_receive_gap_is_a_failed_reception():
+    """P2-1: entered at 1100, copied until 1450 (more than the 300 ms gap): not kept, and the same answer with or
+    without a query once its entry had expired."""
+    answers = []
+    for q in (None, 1420):
+        r = ring()
+        r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+        r.begin("depth", 1100 * MS)
+        if q is not None:
+            r.window(0, 10**13, 1, q * MS)
+        r.push("depth", 1100 * MS, 101, 1100.0, HW, depth_payload(1), done_ns=1450 * MS)
+        answers.append((_gen_and_kept(r, 1450 * MS), r.counts["late_copy"]))
+    assert answers == [((2, []), 1)] * 2
+
+
+def test_a_copy_inside_the_gap_is_kept_with_or_without_a_query():
+    answers = []
+    for q in (None, 1350):
+        r = ring()
+        r.push("depth", 1000 * MS, 100, 1000.0, HW, depth_payload(0))
+        r.begin("depth", 1250 * MS)
+        if q is not None:
+            r.window(0, 10**13, 1, q * MS)
+        r.push("depth", 1250 * MS, 101, 1250.0, HW, depth_payload(1), done_ns=1360 * MS)
+        answers.append(_gen_and_kept(r, 1360 * MS))
+    assert answers == [(1, [100, 101])] * 2
