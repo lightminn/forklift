@@ -469,15 +469,27 @@ $("nostop").onclick = () => {
 const inputs = createInputs({
   onRelease(reason) {
     send({ t: "input_state", visible: reason !== "hidden", focused: reason !== "blur", gamepad_lost: reason === "gamepad_lost" });
-    if (m.session.armed) {
-      askDisarm();
-      log(`조종 준비 해제 요청 · ${reason}`, "warn");
-    } else {
-      // not armed yet: an arm answered after this release is asked back when it lands (Codex no-deadman r3 P2)
-      m.teleop.releasedBeforeArm = true;
-    }
+    // armed now or by an arm answered later: zeros and a disarm until it lands (Codex no-deadman r3/r4 P2)
+    m.teleop.mustDisarm = true;
+    if (m.session.armed) pageDisarm(reason);
   },
 });
+
+// The page's own disarm (a release, hidden or unfocused, an arm that landed after a release): one request in
+// flight; a refused or lost one is asked again a second after its answer, for as long as the arm stands.
+const PAGE_DISARM_RETRY_MS = 1000;
+const pageDisarmState = { pending: false, answeredAt: -Infinity, logged: false };
+function pageDisarm(why) {
+  const st = pageDisarmState;
+  if (st.pending || performance.now() - st.answeredAt < PAGE_DISARM_RETRY_MS) return;
+  st.pending = true;
+  if (!st.logged) log(`조종 준비 해제 요청 · ${why}`, "warn");
+  st.logged = true;
+  askDisarm().finally(() => {
+    st.pending = false;
+    st.answeredAt = performance.now();
+  });
+}
 
 function report(r) {
   if (r && r.t === "reject") log(`거부 · ${rejectText(r.reason, r.detail)}`, "warn");
@@ -722,7 +734,7 @@ $("t-exit").onclick = () => {
 };
 $("t-arm").onclick = () => {
   if (m.session.armed) return askDisarm();
-  m.teleop.releasedBeforeArm = false; // only a release after this press undoes the arm
+  m.teleop.mustDisarm = false; // only a release after this press undoes the arm
   return req("arm");
 };
 $("m-direct").onclick = () => m.teleop.gate.setMode("direct");
@@ -985,39 +997,19 @@ $("dest").addEventListener("change", () => {
 // The teleop controls and their feedback must be on screen to drive: a tab switch, a view
 // or a width change that hides them releases every input (C1 rule), whatever caused it.
 let teleShown = null; // unknown until the first frame: opening on another tab hides nothing
-let hiddenDisarmSent = false;
-let hiddenDisarmAt = -Infinity;
-let hiddenDisarmPending = false; // one disarm of this check in flight at a time (protocol.js resends it until answered)
-const HIDDEN_DISARM_RETRY_MS = 1000;
 function checkTeleVisible() {
   const shown = $("pane-tele").getClientRects().length > 0;
   if (hiddenEdge(teleShown, shown)) inputs.controlsHidden();
   teleShown = shown;
   const live = document.visibilityState === "visible" && document.hasFocus();
   inputs.setPage(live);
-  // an arm answered after the controls were hidden or the page lost focus (a late ack) is asked back at once,
-  // and again each second while it stays armed (a refused or lost disarm, Codex no-deadman review r2 P2)
-  const now = performance.now();
-  // an arm that landed after a release this page made while it was still unarmed (hidden, blur, pad lost)
-  const releasedBeforeArm = m.session.armed && m.teleop.releasedBeforeArm;
-  if ((!shown || !live || releasedBeforeArm) && m.session.armed && !hiddenDisarmPending
-      && now - hiddenDisarmAt >= HIDDEN_DISARM_RETRY_MS) {
-    hiddenDisarmAt = now;
-    hiddenDisarmPending = true;
-    m.teleop.releasedBeforeArm = false;
-    askDisarm().finally(() => {
-      hiddenDisarmPending = false;
-    });
-    if (!hiddenDisarmSent) {
-      const why = !shown ? "조종판이 화면에 없음" : !live ? "창이 가려졌거나 포커스를 잃음" : "무장 응답 전에 입력이 풀림";
-      log(`조종 준비 해제 요청 · ${why}`, "warn");
-    }
-    hiddenDisarmSent = true;
+  // armed while the controls are hidden or the page is not live, or an arm that landed after a release (a late
+  // ack): asked back, and again while it stands (a refused disarm, Codex no-deadman review r2-r4 P2)
+  if (m.session.armed && (!shown || !live)) m.teleop.mustDisarm = true;
+  if (m.session.armed && m.teleop.mustDisarm) {
+    pageDisarm(!shown ? "조종판이 화면에 없음" : !live ? "창이 가려졌거나 포커스를 잃음" : "무장 응답 전에 입력이 풀림");
   }
-  if (!m.session.armed) {
-    hiddenDisarmSent = false;
-    hiddenDisarmAt = -Infinity;
-  }
+  if (!m.session.armed) pageDisarmState.logged = false;
 }
 // also off the frame loop: a hidden tab runs no frames, but its timers still run (throttled to about 1 Hz),
 // so an arm answered while it is hidden is asked back then, not when the page comes back
@@ -1029,8 +1021,8 @@ function frame(now) {
   const snap = readPad();
   inputs.setPad(snap);
   const read = inputs.read();
-  // a disarm this page is asking for (hidden, unfocused, released before the arm landed): zeros until it lands
-  const r = hiddenDisarmPending ? { ...read, active: false, speedRatio: 0, curvatureRatio: 0, liftDir: 0 } : read;
+  // a disarm this page is asking for (a release, hidden, unfocused, an arm after a release): zeros until it lands
+  const r = m.teleop.mustDisarm ? { ...read, active: false, speedRatio: 0, curvatureRatio: 0, liftDir: 0 } : read;
   m.teleop.lastRead = r;
   const allowed = m.teleop.gate.canSend() && m.session.hasLease && teleShown; // hidden controls never drive
   if (!m.session.armed) sendGap.reset(); // a gap across a disarm says nothing of this page's pace
