@@ -264,7 +264,9 @@ class Bridge:
         reading = self.core.reading
         valid = reading is not None and reading.speed.valid
         speed = reading.speed.signed_mps if valid else 0.0
-        if valid and abs(speed) < self.limits.stop_speed_mps:
+        if (valid and abs(speed) < self.limits.stop_speed_mps) or (not valid and self.core.unmeasured_stand()):
+            # DEGRADE: an MT not counting yet leaves the speed unmeasured -- the counts and the applied duty show the
+            # stand (Codex impl review round 14 P1-2)
             self._still_since = now_ns if self._still_since is None else self._still_since
         else:
             self._still_since = None

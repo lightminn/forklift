@@ -689,6 +689,8 @@ class TeleopBridge:
         # the arbiter's (control_gen, arm_gen, armed) the last DRIVE was made under: a DEGRADE cycle that finds them
         # changed cuts what is still on its way (Codex impl review round 12 P1-1)
         self._made_under: tuple | None = None
+        # the nonzero DRIVEs made lately with their largest wheel target: a lowered cap cuts the ones over it
+        self._made_nonzero: deque = deque(maxlen=32)
 
     # ------------------------------------------------------------------ inputs
     def add_sample(self, sample: Sample) -> None:
@@ -760,7 +762,7 @@ class TeleopBridge:
         if self.degrade and self.duty_cap < old:
             # with no delay (plan 2.4): a nonzero DRIVE made under the old cap never reaches the board after it --
             # queued or being written (Codex impl review round 13 P1-2); this cycle's output is under the new one
-            self._cut_pending(self._last_cycle_ns or 0, "duty_cap")
+            self._cut_cap(self._last_cycle_ns or 0)
         return self.duty_cap
 
     def set_part_off(self, part: str, off: bool) -> None:
@@ -885,6 +887,25 @@ class TeleopBridge:
         else:
             self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True, nonzero_only=True)
             self.host.void_inflight_drive(int(now_ns), why)
+
+    def _cut_cap(self, now_ns: int) -> None:
+        """A lowered cap (plan 2.4, no delay): the nonzero DRIVEs made over it go -- queued and in flight; the ones
+        already under it go on (Codex impl review round 13 P1-2, round 14 P1-1: a needless void spends the link's
+        room on the poison). The halved cap of a latch applies to both sides of the comparison alike."""
+        lim = self.duty_cap / self.kff * self._cap_factor() + 1e-9
+        over = tuple(o for o, top in self._made_nonzero if top > lim)
+        if over:
+            self.host.drop_frames(("DRIVE",), "duty_cap", keep_arming_zero=True, only=over)
+            self.host.void_inflight_drive(int(now_ns), "duty_cap", only=over)
+
+    def unmeasured_stand(self) -> bool:
+        """DEGRADE: the speed unmeasured (an MT not counting yet), the board applying no duty and the counts standing
+        over the stand window -- a stand as the counts show it (Codex impl review round 14 P1-2: a profile's start
+        from a stand never driven)."""
+        if not self.degrade or self.reading is None or not self._unmeasured(self.reading) or not self.samples:
+            return False
+        st = self.samples[-1].state
+        return st.duty_e4[0] == 0 and st.duty_e4[1] == 0 and counts_still(self.samples, self.params)
 
     def _duty_after_latch(self, st, direction: int) -> bool:
         """The STATE shows a duty the board applied from a DRIVE made after the latch (its last received frame
@@ -1105,13 +1126,14 @@ class TeleopBridge:
         if self._events_out:
             rec["escape_events"], self._events_out = self._events_out, []
         for d in list(self._first_duty):
-            if self._latch.get(d) is None:
-                del self._first_duty[d]  # its latch ended (released, the lidar judged again): nothing to tie
-            elif st is not None and st.mode == Mode.ARMED and self._duty_after_latch(st, d):
+            if st is not None and st.mode == Mode.ARMED and self._duty_after_latch(st, d):
+                # the STATE in hand first: it may show the first duty in the cycle its latch ends (round 14 P2-3)
                 ev = self._first_duty.pop(d)["event"]
                 self.permit_events.append({"kind": "lidar_unjudgeable_first_duty", "direction": ev["direction"],
                                            "from": ev["from"], "to": ev["to"], "mcu_time_us": int(st.mcu_time_us),
                                            "duty": [st.duty_e4[0] / 1e4, st.duty_e4[1] / 1e4]})
+            elif self._latch.get(d) is None:
+                del self._first_duty[d]  # its latch ended (released, the lidar judged again): nothing to tie
         if self.permit_events:
             rec["permit_events"], self.permit_events = self.permit_events, []
         a.last_applied = applied  # what was put on the port, not the arbiter's target (Codex P1-3)
@@ -1419,6 +1441,8 @@ class TeleopBridge:
         self._wheel_target = (tuple(float(w) for w in drive.wheel_rates_rad_s), expires)
         a = self.arbiter
         self._made_under = (a.control_gen, a.arm_gen, a.armed)
+        if speed != 0.0:
+            self._made_nonzero.append((self.host.last_queued, max(abs(float(w)) for w in drive.wheel_rates_rad_s)))
         if speed != 0.0:
             self._out_kappa = self.kin.held_curvature(q_cmd) or 0.0  # the console's cap at the turn driven
         wait = self._first_duty.get(1 if speed > 0 else -1) if speed != 0.0 else None

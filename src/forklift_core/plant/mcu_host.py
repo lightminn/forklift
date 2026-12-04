@@ -283,18 +283,22 @@ class McuLinkHost:
         the adapter and tracked when written: cutting it is not a cancel (4a' design D4)."""
         self._drop(lambda o: o.kind in _MOTION, reason)
 
-    def void_inflight_drive(self, now_ns: int, reason: str, *, keep=None) -> bool:
+    def void_inflight_drive(self, now_ns: int, reason: str, *, keep=None, only=None) -> bool:
         """Mark the nonzero DRIVE the adapter is writing as void (the DEGRADE latch, teleop degraded parts Codex impl review
         round 6 P1-2): the adapter abandons it before its next piece and writes the poison, so the board drops what
         it has of it. True when there was one. ``keep`` None: a zero DRIVE goes on (round 8 P1-1); given: only those
         frames go on, by identity -- a seq comes round (round 9 P1-3: a zero-wheel DRIVE can still turn the steering;
-        round 10 P1-1). The arming zero and every
-        other frame in flight are finished as before (4a' design D4)."""
+        round 10 P1-1). ``only`` given: that frame alone may be voided, by identity (round 14 P1-1: a lowered cap
+        cuts what it forbids). The arming zero and every other frame in flight are finished as before (4a' design
+        D4)."""
         o = self._inflight
         if o is None or o.kind != "DRIVE" or o.echo is not None \
                 or (self.arming_zero_seq is not None and o.seq == self.arming_zero_seq):
             return False  # the zero an ARM waits on is finished (round 7 P1-3)
-        if (not o.nonzero) if keep is None else any(o is k for k in keep):
+        if only is not None:
+            if not any(o is k for k in only):
+                return False
+        elif (not o.nonzero) if keep is None else any(o is k for k in keep):
             return False  # kept: a zero (keep None), or one of the given frames (round 9 P1-3, round 10 P1-1)
         self._void = o
         self._log("voided", now_ns, o.data, {"kind": o.kind, "seq": o.seq, "why": reason})
@@ -304,13 +308,14 @@ class McuLinkHost:
         return out is not None and out is self._void
 
     def drop_frames(self, kinds, reason: str, *, keep_arming_zero: bool = False, nonzero_only: bool = False,
-                    keep=None) -> None:
+                    keep=None, only=None) -> None:
         """Drop the queued frames of these kinds (the bench console's cancelled run, plan 2026-11-27 3.1: its
         BENCH_SET, BENCH_ARM or motion frames handed back unsent never go out later). ``keep_arming_zero``: the zero
         this host made for an ARM already answered stays (it closes the arming exchange). The arming exchange is left as
-        it is: ``cancel_arm`` ends that."""
+        it is: ``cancel_arm`` ends that. ``only``: those frames alone may go, by identity (round 14 P1-1)."""
         kinds, keep = tuple(kinds), tuple(keep or ())  # ``keep``: frames that stay, by identity (round 10 P1-1)
         self._drop(lambda o: o.kind in kinds and not (nonzero_only and not o.nonzero)
+                   and (only is None or any(o is k for k in only))
                    and not any(o is k for k in keep) and not (
             keep_arming_zero and o.kind in _MOTION and (
                 o.echo is not None or (self.arming_zero_seq is not None and o.seq == self.arming_zero_seq))), reason)

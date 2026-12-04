@@ -959,6 +959,47 @@ def test_a_lowered_duty_cap_cuts_the_drives_made_under_the_old_one():
         [(m.left_wheel_rad_s, m.right_wheel_rad_s) for m in out]
 
 
+def test_a_slightly_lowered_cap_keeps_the_drives_already_under_it():
+    """Codex impl review round 14 P1-1: only what the new cap forbids is cut -- a DRIVE in flight and one queued that
+    are already under the lowered cap go on (a void spends the link's room on the poison, and a needless one let the
+    MCU's command expire)."""
+    r = drig(arbiter_kw_extra={"parts_requests": True})
+    tok = tokened(r)
+    armed(r)
+    r.run(30, teleop=FWD)
+    r.cycle(teleop=FWD, transmit=False)
+    r.cycle(teleop=FWD, transmit=False)  # two behind: one in flight, one queued
+    f = r.host.next_frame(r.now)
+    assert f is not None and f.nonzero
+    queued = [o for o in r.host._outbox if o.kind == "DRIVE"]  # noqa: SLF001
+    assert queued
+    r.cycle(teleop=FWD, transmit=False,
+            before=lambda rr: rr.say("duty_cap_set", value=0.29, request_token=tok, request_seq=1))
+    assert r.bridge.duty_cap == 0.29
+    assert not r.host.voided(f)
+    left = [o for o in r.host._outbox if o.kind == "DRIVE"]  # noqa: SLF001
+    assert all(any(o is q for q in left) for o in queued)
+
+
+def test_the_first_duty_shown_in_the_cycle_the_latch_ends_is_still_recorded():
+    """Codex impl review round 14 P2-3: the STATE that shows the latch's first applied duty arrives in the cycle the
+    controls are let go (the latch ends there) -- the STATE in hand is checked before the wait is dropped."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    r.run(20, teleop=held(False))
+    floor.reason = "scan_stale"
+    for _ in range(80):
+        r.cycle(teleop=held(False))
+        if r.bridge._first_duty.get(1, {}).get("seq") is not None:  # noqa: SLF001 -- the first DRIVE after it made
+            break  # and written at the cycle's end: the board takes it, its STATE comes in the next cycle
+    else:
+        raise AssertionError("no DRIVE after the latch")
+    r.cycle(teleop=held(True))  # the controls let go: the latch ends in the cycle that STATE is read
+    evs = [e for rec in r.recs for e in rec.get("permit_events", ())]
+    first = [e for e in evs if e["kind"] == "lidar_unjudgeable_first_duty"]
+    assert len(first) == 1 and max(first[0]["duty"]) > 0, evs
+
+
 def test_latches_of_both_directions_in_one_cycle_each_get_their_first_duty():
     """Codex impl review round 13 P2-5: still rolling forward with reverse asked, both directions' obstacle zeros
     turn unjudgeable in the same cycle -- the reverse latch's first applied duty is recorded too (the second latch
