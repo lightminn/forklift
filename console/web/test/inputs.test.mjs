@@ -235,3 +235,36 @@ test("a release latches only what is held: the next press after letting everythi
   assert.equal(i.read().active, true);
   assert.equal(i.read().speedRatio, -1);
 });
+
+test("while the page is not visible and focused nothing drives, and a trigger pressed meanwhile waits for a release", () => {
+  // an arm reply can land after a blur (Codex no-deadman review P2): the pad's last sample was neutral at the blur
+  const i = createInputs({ onRelease: () => {} });
+  i.setPad(pad());
+  i.setPage(false);
+  i.setPad(pad({ triggers: { r2: 0.9, l2: 0 } }));
+  let r = i.read();
+  assert.equal(r.active, false); assert.equal(r.speedRatio, 0);
+  i.setPage(true);
+  i.setPad(pad({ triggers: { r2: 0.9, l2: 0 } })); // still held when the page is back
+  assert.equal(i.read().active, false);
+  i.setPad(pad());
+  i.setPad(pad({ triggers: { r2: 0.7, l2: 0 } })); // a new press
+  r = i.read();
+  assert.equal(r.active, true); assert.equal(r.speedRatio, 0.7);
+});
+
+test("a key held at a release ignores only its own auto-repeat; its keyup or a fresh press counts, other keys and touch are not blocked", () => {
+  const i = createInputs({ onRelease: () => {} });
+  i.setKeys({ w: true });
+  i.focus(false); // the keyup of W may never come
+  i.setKeys({ w: true }, { repeat: true }); // W still down: its auto-repeat
+  assert.equal(i.read().active, false);
+  i.setTouch({ x: 0, y: 0.5 }); // the touch stick is not hidden behind the latched W
+  assert.equal(i.read().source, "touch"); assert.equal(i.read().speedRatio, 0.5);
+  i.setTouch({ x: 0, y: 0 });
+  i.setKeys({ s: true }); // another key drives at once
+  assert.equal(i.read().speedRatio, -1);
+  i.setKeys({ s: false });
+  i.setKeys({ w: true }); // a fresh press of W (not a repeat): it was let go meanwhile
+  assert.equal(i.read().active, true); assert.equal(i.read().speedRatio, 1);
+});

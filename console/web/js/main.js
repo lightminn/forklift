@@ -5,6 +5,7 @@ import { drawCamera } from "./camera.js";
 import { createFrameTracker } from "./frames.js";
 import { chooseClientId, createTeleopGate, shouldReclaim } from "./gate.js";
 import { createInputs, hiddenEdge, padSnapshot } from "./inputs.js";
+import { bindHold } from "./hold.js";
 import { drawMap, palletAt } from "./map.js";
 import { createMapView, panBy, zoomAt, zoomPercent } from "./mapview.js";
 import { decodeScan, parseFrame } from "./media.js";
@@ -480,16 +481,6 @@ function report(r) {
   return r;
 }
 
-function bindHold(el, onDown, onUp) {
-  el.addEventListener("pointerdown", (e) => {
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") return;
-    el.setPointerCapture(e.pointerId);
-    onDown(e);
-    e.preventDefault();
-  });
-  for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) el.addEventListener(t, onUp);
-  el.addEventListener("contextmenu", (e) => e.preventDefault());
-}
 const joy = $("joy");
 const knob = $("knob");
 function joyMove(e) {
@@ -505,12 +496,12 @@ function joyMove(e) {
   inputs.setTouch({ x: dx, y: -dy });
   knob.style.transform = `translate(${dx * r}px, ${dy * r}px)`;
 }
-bindHold(joy, joyMove, () => {
+const joyOwner = bindHold(joy, joyMove, () => {
   inputs.setTouch({ x: 0, y: 0 });
   knob.style.transform = "";
 });
 joy.addEventListener("pointermove", (e) => {
-  if (joy.hasPointerCapture(e.pointerId)) joyMove(e);
+  if (e.pointerId === joyOwner() && joy.hasPointerCapture(e.pointerId)) joyMove(e);
 });
 bindHold($("lift-up"), () => inputs.setTouch({ lift: 1 }), () => inputs.setTouch({ lift: 0 }));
 bindHold($("lift-dn"), () => inputs.setTouch({ lift: -1 }), () => inputs.setTouch({ lift: 0 }));
@@ -524,7 +515,7 @@ addEventListener("keydown", (e) => {
   }
   if (typing(e)) return;
   const k = KEYMAP[e.key.toLowerCase()];
-  if (k) inputs.setKeys({ [k]: true });
+  if (k) inputs.setKeys({ [k]: true }, { repeat: e.repeat });
 });
 addEventListener("keyup", (e) => {
   const k = KEYMAP[e.key.toLowerCase()];
@@ -990,11 +981,13 @@ function checkTeleVisible() {
   const shown = $("pane-tele").getClientRects().length > 0;
   if (hiddenEdge(teleShown, shown)) inputs.controlsHidden();
   teleShown = shown;
-  // an arm answered after the controls were hidden (a late ack) is asked back at once
-  if (!shown && m.session.armed && !hiddenDisarmSent) {
+  const live = document.visibilityState === "visible" && document.hasFocus();
+  inputs.setPage(live);
+  // an arm answered after the controls were hidden or the page lost focus (a late ack) is asked back at once
+  if ((!shown || !live) && m.session.armed && !hiddenDisarmSent) {
     hiddenDisarmSent = true;
     askDisarm();
-    log("조종 준비 해제 요청 · 조종판이 화면에 없음", "warn");
+    log(`조종 준비 해제 요청 · ${shown ? "창이 가려졌거나 포커스를 잃음" : "조종판이 화면에 없음"}`, "warn");
   }
   if (!m.session.armed) hiddenDisarmSent = false;
 }

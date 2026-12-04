@@ -60,16 +60,26 @@ export function createInputs({ onRelease }) {
   let touch = { x: 0, y: 0, lift: 0 };
   let keys = {};
   let pad = null;
+  let pageLive = true; // the page is visible and focused (main.js reports it every frame)
   // After a release a source that was held must go neutral once before it counts again; one
   // that was neutral counts at its next use (a keyboard reports only on key events, so latching
   // it while idle swallowed its whole first press).
-  const latched = { touch: false, keyboard: false, gamepad: false };
+  const latched = { touch: false, gamepad: false };
+  // Keys held at a release: a blur can swallow their keyup, so they are dropped from ``keys`` and only
+  // the auto-repeat of a key still held is ignored. Its keyup or a fresh press (not a repeat) counts
+  // again, and other keys are never blocked by it (Codex no-deadman review P3).
+  const latchedKeys = new Set();
 
-  function release(reason) {
+  function latchHeld(reason) {
     latched.touch = latched.touch || touchHeld(touch);
-    latched.keyboard = latched.keyboard || keysHeld(keys);
+    for (const c of KEY_CONTROLS) if (keys[c]) latchedKeys.add(c);
+    keys = {};
     // a lost or replaced pad's controls are unknown: it must show neutral again
     latched.gamepad = latched.gamepad || reason === "gamepad_lost" || Boolean(pad && padRatios(pad).held);
+  }
+
+  function release(reason) {
+    latchHeld(reason);
     onRelease(reason);
   }
 
@@ -82,9 +92,20 @@ export function createInputs({ onRelease }) {
       touch = { ...touch, ...partial };
       unlatch("touch", touchHeld(touch));
     },
-    setKeys(partial) {
-      keys = { ...keys, ...partial };
-      unlatch("keyboard", keysHeld(keys));
+    // ``repeat``: the browser's auto-repeat of a key that is still down (KeyboardEvent.repeat)
+    setKeys(partial, { repeat = false } = {}) {
+      for (const [c, down] of Object.entries(partial)) {
+        if (down && repeat && latchedKeys.has(c)) continue; // still the press that was held at the release
+        latchedKeys.delete(c);
+        keys = { ...keys, [c]: down };
+      }
+    },
+    // Visible and focused (document.visibilityState, document.hasFocus()). While not, nothing drives and
+    // whatever is held then is latched, so a trigger pressed before an arm reply or a blur event is not
+    // taken when the page comes back (Codex no-deadman review P2).
+    setPage(live) {
+      pageLive = Boolean(live);
+      if (!pageLive) latchHeld("page");
     },
     setPad(snapshot) {
       if (snapshot === null) {
@@ -131,7 +152,7 @@ export function createInputs({ onRelease }) {
         liftDir = pr.lift;
       } else if (keysHeld(keys)) {
         source = "keyboard";
-        held = !latched.keyboard;
+        held = true;
         speedRatio = (keys.w ? 1 : 0) - (keys.s ? 1 : 0);
         curvatureRatio = (keys.a ? 1 : 0) - (keys.d ? 1 : 0);
         liftDir = keys.r ? 1 : keys.f ? -1 : 0;
@@ -141,6 +162,10 @@ export function createInputs({ onRelease }) {
         speedRatio = Math.abs(touch.y) > DEADZONE ? touch.y : 0;
         curvatureRatio = Math.abs(touch.x) > DEADZONE ? -touch.x : 0;
         liftDir = touch.lift;
+      }
+      if (!pageLive) {
+        latchHeld("page");
+        held = false;
       }
       if (!held) {
         speedRatio = 0;

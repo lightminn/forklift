@@ -269,14 +269,18 @@ class ProfileRunner:
 
     def rewrite(self, msg: dict) -> dict:
         """The operator's teleop message with the profile's two ratios (idle: untouched; ended: zeros until the
-        deadman is let go). Never makes a message."""
+        hold is let go). Never makes a message.
+
+        The hold: the console has had no deadman button since 2026-12-04 and sends ``deadman`` for "a control is
+        held", steering or the forks alone included. Under a profile only a held speed input (either sign) is the
+        hold, so the accepted command the bridge reads carries ``deadman`` true only then (Codex no-deadman P2)."""
         if msg.get("t") != "teleop" or self.state == "idle":
             return msg
-        if self.state == "idle":
-            return msg
+        speed = msg.get("speed_ratio")
+        hold = msg.get("deadman") is True and isinstance(speed, (int, float)) and speed != 0
         if self.state == "zeroing":
-            return {**msg, "speed_ratio": 0.0, "curvature_ratio": 0.0}
-        return {**msg, "speed_ratio": self.req_mps / self.limits.cap_mps,
+            return {**msg, "deadman": hold, "speed_ratio": 0.0, "curvature_ratio": 0.0}
+        return {**msg, "deadman": hold, "speed_ratio": self.req_mps / self.limits.cap_mps,
                 "curvature_ratio": self.req_kappa / self.limits.kappa_max}
 
     def _presteer_check(self, q: float | None, target: float) -> bool:

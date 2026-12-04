@@ -256,6 +256,26 @@ def test_only_the_accepted_deadman_releases_the_zeros_never_a_messages_own():
     assert rig.r.state == "zeroing"
 
 
+def test_while_a_profile_runs_only_a_held_drive_input_is_the_hold_not_steering_or_lift_alone():
+    # no deadman button since 2026-12-04: the console's ``deadman`` is "some control is held", so steering or the
+    # forks alone would start or keep a drive; under a profile the hold is a held speed input (trigger, W/S, stick)
+    # of either sign, which is what the bridge hands the runner through the accepted command (Codex no-deadman P2)
+    rig = Rig()
+    idle = {"t": "teleop", "deadman": True, "speed_ratio": 0.0, "curvature_ratio": 0.4, "lift_dir": 1}
+    assert rig.r.rewrite(idle) == idle  # idle: steering and the forks drive the truck as always
+    rig.start()
+    for speed, held in ((0.0, False), (0.6, True), (-0.4, True)):
+        out = rig.r.rewrite({"t": "teleop", "deadman": True, "speed_ratio": speed, "curvature_ratio": 0.4,
+                             "lift_dir": 1})
+        assert out["deadman"] is held
+    assert rig.r.rewrite({"t": "teleop", "deadman": False, "speed_ratio": 0.6, "curvature_ratio": 0.0})[
+        "deadman"] is False
+    rig.tick(300)
+    assert rig.r.state == "zeroing"  # the end's zeros: let go of the speed input to hand the truck back
+    assert rig.r.rewrite({"t": "teleop", "deadman": True, "speed_ratio": 0.0, "curvature_ratio": 0.4})[
+        "deadman"] is False
+
+
 def test_the_drop_to_zero_is_flagged_at_the_end_of_a_drive_and_on_a_void():
     rig = Rig()
     rig.start()
