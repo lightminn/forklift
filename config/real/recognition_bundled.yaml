@@ -3,8 +3,10 @@
 # until the dev band is tuned on the measured shape (9-2); the eval band is read once after that.
 
 # Both distances: lens to the pallet's front face centre, along the insertion (the capture-cell convention). The
-# body's stop pose comes from them through the measured camera mount (camera-mount), in 8 / 10.
-b_observe_distance_m: 1.5
+# body's stop pose comes from them through the measured camera mount (camera-mount), in 8 / 10. B observes at 1.75 m so
+# the range's half width (0.15 m) and the start tolerance (0.10 m) keep the actual distance inside the B cells
+# (b_distance_min_m .. b_distance_max_m, the row 0 pairs' 1.5 / 2.0 m; design 2026-12-04-real-recognition-bc 1, 3.3).
+b_observe_distance_m: 1.75
 c_stop_distance_m: 0.8
 
 # Design 5. The C window's half sizes are fixed from the dev data before row 0 and never widened past the B cluster
@@ -26,6 +28,8 @@ decision:
   c_search_half_deg: 10.0
   range_half_m: 0.15
   range_half_deg: 15.0
+  b_distance_min_m: 1.5
+  b_distance_max_m: 2.0
 
 # Design 3.2-3.5: BundledParams fields; a key here that BundledParams does not have is refused.
 format_params:
