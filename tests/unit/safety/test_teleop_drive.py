@@ -341,3 +341,48 @@ def test_the_creep_threshold_is_a_limit_and_defaults_to_the_simulations():
     assert TeleopLimits().creep_threshold_rad == CREEP_STEERING_ERROR_RAD
     with pytest.raises(ValueError):
         TeleopLimits(creep_threshold_rad=0.0)
+
+
+# ---- teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.3): no measured speed --------------
+def test_without_a_measured_speed_the_directions_are_the_applied_and_the_asked_ones():
+    permit, asked = permit_on(snapshot())
+    run(drive(), cmd(speed=-1.0), permit, last=0.0, measured=None)
+    assert {a[1] for a in asked} == {-1} and asked[-1][2] == pytest.approx(0.25)
+    permit, asked = permit_on(snapshot())
+    run(drive(), cmd(speed=0.0, deadman=False), permit, last=0.2, measured=None)
+    assert {a[1] for a in asked} == {1} and asked[-1][2] == pytest.approx(0.2)
+    permit, asked = permit_on(snapshot())  # the reverse asked while the output still runs forward is held at 0
+    speed, _, _ = run(drive(), cmd(speed=-1.0), permit, last=0.2, measured=None)
+    assert {a[1] for a in asked} == {1} and speed == pytest.approx(0.2 - 1.5 * DT)
+
+
+def test_without_a_measured_speed_a_reversal_waits_after_the_output_reached_zero():
+    permit, _ = permit_on(snapshot())
+    d = drive()
+    last = 0.2
+    for _ in range(400):  # forward 0.2 m/s, then reverse asked: through zero, then 0.5 s at zero
+        last, _, _ = run(d, cmd(speed=-1.0), permit, last=last, measured=None)
+        if last == 0.0:
+            break
+    assert last == 0.0 and d.reverse_wait
+    held = 0
+    while last == 0.0 and held < 200:
+        last, _, _ = run(d, cmd(speed=-1.0), permit, last=last, measured=None)
+        held += 1
+    assert held == pytest.approx(0.5 / DT, abs=2) and last < 0.0 and not d.reverse_wait
+
+
+def test_with_a_measured_speed_a_reversal_does_not_wait():
+    permit, _ = permit_on(snapshot())
+    d = drive()
+    last = 0.0
+    last, _, _ = run(d, cmd(speed=-1.0), permit, last=last, measured=0.0)
+    assert last < 0.0 and not d.reverse_wait
+
+
+def test_without_a_measured_speed_the_same_direction_does_not_wait():
+    permit, _ = permit_on(snapshot())
+    d = drive()
+    run(d, cmd(speed=1.0), permit, last=0.2, measured=None)
+    last, _, _ = run(d, cmd(speed=1.0), permit, last=0.0, measured=None)
+    assert last > 0.0

@@ -94,6 +94,10 @@ class ArbiterConfig:
     bench_requests: bool = False
     # the teleop bridge's survey (real survey plan 2.1): the survey requests go to ``survey_request``; off: as before
     survey_requests: bool = False
+    # Teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.3; the bridge's DEGRADE only): a fresh
+    # feedback whose speed is not measured is feedback -- never a confirmed stand, no no_feedback preempt, no
+    # not_stopped fault -- and the entry and the rearm take the ``speed_unmeasured`` waiver. Off: as before.
+    speed_unmeasured_ok: bool = False
 
     def __post_init__(self):
         if self.auto_lease_loss not in ("continue", "stop"):
@@ -120,6 +124,9 @@ class Feedback:
     # from where the last stand was confirmed, gaps in the feedback included. None: the speeds are integrated, and a
     # gap leaves the travel unknown until a confirmed stand.
     odom_xy: tuple[float, float] | None = None
+    # Teleop degraded parts (plan 2.3): False when the vehicle cannot measure its speed now (rear_axle_speed_mps None);
+    # only an arbiter with ``speed_unmeasured_ok`` takes such a sample as feedback.
+    speed_measured: bool = True
 
 
 @dataclass
@@ -224,6 +231,7 @@ class Arbiter:
         # speeds, to judge that; the drive then waits for a confirmed stand.
         self._recent_speeds: list = []  # (stamp, speed) of the last second's fresh feedback
         self._stand_unconfirmed = False
+        self.speed_unmeasured = False  # this cycle's feedback is fresh but its speed is not measured (plan 2.3)
         self._creep_m = 0.0  # the net measured travel since the stop detector last confirmed a stand (inf: unknown)
         self._stand_xy = None  # the odometry position at that stand
         self.steering_rad: float | None = None
@@ -825,8 +833,11 @@ class Arbiter:
         if external:
             ev_fresh, ev_standing = self.stop_evidence(now_mono)
             fresh = bool(fresh and ev_fresh)  # the loop's unique samples decide freshness too
-        self.feedback_ok = fresh
-        self.lift_m = _finite(getattr(feedback, "lift_m", None)) if fresh else None
+        unmeasured = (not fresh and not external and self.config.speed_unmeasured_ok
+                      and _unmeasured_feedback(feedback, now_mono, self.config.feedback_max_age_s))
+        self.speed_unmeasured = unmeasured
+        self.feedback_ok = fresh or unmeasured
+        self.lift_m = _finite(getattr(feedback, "lift_m", None)) if self.feedback_ok else None
         if fresh:
             samples = self._recent_speeds + [(now_mono, float(feedback.rear_axle_speed_mps))]
             # keep the newest sample at or before the window's start (its speed covers the start) and every later one
@@ -835,8 +846,13 @@ class Arbiter:
             self._recent_speeds = samples[first:]
         else:
             self._recent_speeds = []
-        self.steering_rad = _finite(getattr(feedback, "steering_rad", None)) if fresh else None
-        if fresh:
+        self.steering_rad = _finite(getattr(feedback, "steering_rad", None)) if self.feedback_ok else None
+        if unmeasured:
+            # plan 2.3: nothing to judge a stand on; a returning measurement starts the stop history anew
+            self._creep_m = math.inf
+            self.detector = StopDetector(tick_s=self.config.tick_s)
+            self.stop_confirmed = False
+        elif fresh:
             if external:
                 self.stop_confirmed = bool(ev_standing)  # unique samples, outputs settled: the loop's (design 2.1)
             else:
@@ -861,13 +877,13 @@ class Arbiter:
             self.events.append({"t": now_mono, "event": "latch_released", "reason": self.preempt_latch,
                                 **({} if self.stop_confirmed else {"stand_waiver": waived})})
             self.preempt_latch = None
-            if not self.stop_confirmed and self.mode == "TELEOP":
+            if not self.stop_confirmed and self.mode == "TELEOP" and waived == "lower_only":
                 self._stand_unconfirmed = True
                 self.events.append({"t": now_mono, "event": "stand_unconfirmed", "reason": "latch_lower_only"})
         must_stand = self.mode in ("PAUSED", "STOPPED") or self.preempt_latch is not None
         # A still truck in a lower-only state is not a stop that failed (Codex review of 8f4a799 P2): faulting it
         # would lock out the lowering that ends the rocking.
-        if must_stand and not self.stop_confirmed:
+        if must_stand and not self.stop_confirmed and not unmeasured:
             if self.stopping_since is None:
                 self.stopping_since = now_mono
             elif (now_mono - self.stopping_since >= self.config.not_stopped_s and self.mode != "STOPPED"
@@ -1066,7 +1082,10 @@ class Arbiter:
     def stand_waiver(self) -> str | None:
         """``lower_only`` when a request that waits for a confirmed stand (TELEOP entry, rearm) is taken without one:
         the policy only lowers (no wheel speed), the truck is still and the stop detector has not confirmed (main
-        session 2026-10-19). The state carries it so the console can offer the entry."""
+        session 2026-10-19). The state carries it so the console can offer the entry. ``speed_unmeasured`` (teleop
+        degraded parts, plan 2.3): the speed is not measured, so no stand can be confirmed at all."""
+        if self.speed_unmeasured and self.feedback_ok:
+            return "speed_unmeasured"
         if not self.feedback_ok or self.stop_confirmed or not self._still_enough():
             return None
         if abs(self._creep_m) > STILL_CREEP_M:
@@ -1107,7 +1126,9 @@ class Arbiter:
         self._set_mode("PAUSED", now_mono, "rearm")
         if self.on_rearmed is not None:
             self.on_rearmed(now_mono, self.control_gen)
-        if waived:
+        if waived == "speed_unmeasured":
+            self.events.append({"t": now_mono, "event": "stand_unmeasured", "reason": "rearm"})
+        elif waived:
             self.events.append({"t": now_mono, "event": "stand_unconfirmed", "reason": "rearm_lower_only"})
         return self._reply("rearm", request_id, control_gen=self.control_gen)
 
@@ -1130,14 +1151,18 @@ class Arbiter:
         if self.mode != "PAUSED":
             return self._reply("mode_request", request_id, "invalid")  # no AUTO -> TELEOP: PAUSED first
         policy = self._policy(self.last_safety)
-        unconfirmed = self.stand_waiver() is not None
+        waived = self.stand_waiver()
+        unconfirmed = waived is not None
         refused = None if unconfirmed else self._needs_stand("mode_request", request_id)
         if refused is not None:
             return refused
         if not policy.teleop_allowed:
             return self._reply("mode_request", request_id, "state_forbids_teleop", detail=policy.reason)
         self._set_mode("TELEOP", now_mono, "mode_request")  # the hold follows in mission_context
-        if unconfirmed:
+        if waived == "speed_unmeasured":
+            # plan 2.3: no measured speed (DEGRADE) -- entered without the lower-only drive hold
+            self.events.append({"t": now_mono, "event": "stand_unmeasured", "reason": "mode_request"})
+        elif unconfirmed:
             # Main 2026-10-19: lower only (the drive refused, its command held at 0), the truck still enough but not
             # confirmed standing; the drive waits for the stop detector's confirmation (in _policy).
             self._stand_unconfirmed = True
@@ -1244,6 +1269,16 @@ def _valid_feedback(feedback, now_mono: float, max_age_s: float) -> bool:
     if feedback is None or feedback.rear_axle_speed_mps is None:
         return False
     values = (feedback.stamp_mono, feedback.rear_axle_speed_mps, feedback.yaw_rate_radps)
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
+        return False
+    return 0.0 <= now_mono - feedback.stamp_mono <= max_age_s
+
+
+def _unmeasured_feedback(feedback, now_mono: float, max_age_s: float) -> bool:
+    """Plan 2.3: a fresh sample that says its speed is not measured (finite stamp and yaw rate, recent past)."""
+    if feedback is None or getattr(feedback, "speed_measured", True) or feedback.rear_axle_speed_mps is not None:
+        return False
+    values = (feedback.stamp_mono, feedback.yaw_rate_radps)
     if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
         return False
     return 0.0 <= now_mono - feedback.stamp_mono <= max_age_s
