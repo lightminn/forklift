@@ -425,6 +425,11 @@ class Ownership:
         current, rec = self._judge_locked()
         return rec if current else None
 
+    def held_here(self) -> bool:
+        """This thread holds the state lock (inside a ``send_guard``): a release here would self-block, so a link's
+        close refuses it (Codex P4b-1 round 9 P3)."""
+        return str(self._paths.lock) in _held_set()
+
     def release(self, timeout_s: float = 1.0) -> None:
         """End this handle before its link fd is closed (link swap, reconnect, boot change, exit).
 

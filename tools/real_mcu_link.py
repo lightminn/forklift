@@ -47,6 +47,11 @@ class _Discarded(Exception):
     """A write reached a discarded link (closed, or abandoned meanwhile): the pump stops, nothing is written."""
 
 
+class CloseInsideGuard(RuntimeError):
+    """A link closed from inside a send guard on this thread (a gate callback): the release would take the state lock
+    again, which is not reentrant. Refused before anything changes (Codex P4b-1 round 9 P3)."""
+
+
 class ClaimFailed(Exception):
     """An OS error while claiming (the state lock unopenable, say): told apart from a device that did not open."""
 
@@ -221,6 +226,9 @@ class TtyLink:
         # the fd's I/O and its close, one at a time (Codex round 4 P2-1): a close from another thread waits for the
         # pump in progress, so no byte goes to a number another file took after the close
         self._io = threading.RLock()
+        # ``discarded`` set once (round 9 P2): the one ``detach`` that sets it owns the fd's close; never held while
+        # waiting on anything
+        self._flag = threading.Lock()
         self._cur: Outgoing | None = None
         self._off = 0
         self._cur_t = 0  # the current frame's write time (taken before its first byte)
@@ -405,20 +413,30 @@ class TtyLink:
             host.unsent(frame, now_ns)
             raise _Discarded
 
-    def close(self) -> None:
-        """Close the fd once. A link already discarded -- closed, or abandoned with its fd kept for a guard that may
-        still hold it -- closes nothing (its number may be another file's now; Codex round 3 P2-5), and returns
-        before the lock a stuck pump may hold (round 6 P3)."""
-        if self.discarded:
-            return
-        with self._io:
+    def detach(self) -> bool:
+        """Stop every read and write through this link at once, without waiting on its I/O lock (a pump in progress
+        ends at its next check). True for the one call that set it: that caller owns the fd's close (``close_fd``);
+        False when already discarded -- closed, or abandoned with its fd kept for a guard that may still hold it."""
+        with self._flag:
             if self.discarded:
-                return
+                return False
             self.discarded = True
+            return True
+
+    def close_fd(self) -> None:
+        """After a ``detach`` that returned True: close the fd once the pump in progress (if any) has let go of it, so
+        no byte goes to a number another file took (Codex round 4 P2-1)."""
+        with self._io:
             try:
                 os.close(self.fd)
             except OSError:
                 pass
+
+    def close(self) -> None:
+        """Close the fd once. A link already discarded closes nothing (its number may be another file's now; Codex
+        round 3 P2-5) and returns before the lock a stuck pump may hold (round 6 P3)."""
+        if self.detach():
+            self.close_fd()
 
 
 class ObserveTtyLink(TtyLink):
@@ -627,6 +645,9 @@ class ReconnectingLink:
         # one inner link never releases, closes or forgets another opened meanwhile. Reentrant: a host callback inside
         # one of them (on the same thread) may close.
         self._life = threading.RLock()
+        # inner links detached under ``_life`` whose fd is still being closed outside it (round 9 P2): no reopening
+        # meanwhile -- the old fd still holds the executor lock and its pump may still be finishing
+        self._closing = 0
         # One executor per device (docs/design/2026-11-19-real-safety-wiring.md 8): an exclusive flock on every fd this
         # link opens, a reconnect included; held elsewhere, the opening is refused (a ``device_busy`` event naming the
         # holder) and tried again later. Off by default (tests and rigs open one pty more than once); every tool that
@@ -671,7 +692,7 @@ class ReconnectingLink:
 
     def _open_locked(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
         events: list[HostEvent] = []
-        if self.link is None and self.ended is None and now_ns >= self._next_try:
+        if self.link is None and self.ended is None and not self._closing and now_ns >= self._next_try:
             held = {}
 
             def give_back(_fd=None) -> bool:
@@ -743,25 +764,47 @@ class ReconnectingLink:
         """The one release path (P4b-1 1-5): the claim released (one retry on a timeout) before the fd is closed.
         False when it timed out twice: the terminal ``abandoned`` (``ended = "release_timeout"``), the fd kept and
         nothing read, written or reopened after it; the tool ends with a failure. Without a claim it closes at once,
-        as before. Once closed (or abandoned) another call does nothing more."""
-        with self._life:
-            return self._close_locked(why)
+        as before. Once closed (or abandoned) another call does nothing more.
 
-    def _close_locked(self, why: str) -> bool:
+        The release and the detaching happen under the lifecycle lock; the fd's close waits for the inner link's I/O
+        lock outside it (Codex round 9 P2: a pump holding that lock may itself call ``close`` from a host callback,
+        which then finds the link already detached and returns at once). Raises ``CloseInsideGuard`` when called from
+        inside a send guard on this thread, before anything changes."""
+        with self._life:
+            ok, pending = self._detach_locked(why)
+        self._finish_close(pending)
+        return ok
+
+    def _detach_locked(self, why: str) -> tuple[bool, TtyLink | None]:
         if self.abandoned:
-            return False
+            return False, None
         lk = self.link
         if lk is None:
-            return True
+            return True, None
         own = lk.ownership
+        held_here = getattr(own, "held_here", None)
+        if held_here is not None and held_here():
+            raise CloseInsideGuard(f"{self.path}: close called inside a send guard ({why})")
         if own is not None and not release_twice(own, 1.0):
             self.ended, self.abandoned = "release_timeout", True
-            lk.discarded = True  # the fd kept, nothing more through it (round 2 P2-3)
+            lk.detach()  # the fd kept, nothing more through it (round 2 P2-3)
             self._pending.append(HostEvent("release_timeout", {"path": self.path, "why": str(why)}))
-            return False
-        lk.close()
+            return False, None
+        owns = lk.detach()
         self.link = None
-        return True
+        if not owns:
+            return True, None
+        self._closing += 1
+        return True, lk
+
+    def _finish_close(self, lk: TtyLink | None) -> None:
+        if lk is None:
+            return
+        try:
+            lk.close_fd()
+        finally:
+            with self._life:
+                self._closing -= 1
 
     def _lost(self, host: McuLinkHost, now_ns: int, exc: LinkLost, lk: TtyLink) -> list[HostEvent]:
         """The device lost (or the record's claim lost) on ``lk``, the inner link the read or write ran on: its frame in
@@ -770,20 +813,23 @@ class ReconnectingLink:
         meanwhile, that one is left alone -- the old loss is over (round 7 P2); the whole handling holds the lifecycle
         lock, so no swap lands between that check and the close (round 8 P2-1)."""
         with self._life:
-            return self._lost_locked(host, now_ns, exc, lk)
+            events, pending = self._lost_locked(host, now_ns, exc, lk)
+        self._finish_close(pending)
+        return events
 
-    def _lost_locked(self, host: McuLinkHost, now_ns: int, exc: LinkLost, lk: TtyLink) -> list[HostEvent]:
+    def _lost_locked(self, host: McuLinkHost, now_ns: int, exc: LinkLost,
+                     lk: TtyLink) -> tuple[list[HostEvent], TtyLink | None]:
         lk.abandon(host, now_ns)
         if self.link is not None and self.link is not lk:
-            return []
-        closed = self._close_locked("recovery_owner_lost" if isinstance(exc, OwnerLost) else "lost")
+            return [], None
+        closed, pending = self._detach_locked("recovery_owner_lost" if isinstance(exc, OwnerLost) else "lost")
         events, self._pending = self._pending, []
         self._next_try = now_ns + self.retry_ns
         events += host.disconnected(now_ns)
         if closed and isinstance(exc, OwnerLost):
             self.ended = "recovery_owner_lost"
             events.append(HostEvent("link_ended", {"path": self.path, "why": self.ended}))
-        return events
+        return events, pending
 
     def service(self, host: McuLinkHost, now_ns: int) -> list[HostEvent]:
         events, self._pending = self._pending, []

@@ -668,3 +668,18 @@ def test_the_preview_with_the_lock_held_says_busy(paths, device):
     finally:
         release.set()
         holder.join(5)
+
+
+def test_held_here_is_true_only_inside_this_thread_s_guard(paths, device):
+    """Codex P4b-1 round 9 P3: a link refuses a close from inside a guard (the state lock is not reentrant)."""
+    _write(paths, _closed())
+    own = _own(paths, device)
+    assert not own.held_here()
+    with own.send_guard("home"):
+        assert own.held_here()
+        seen = {}
+        t = threading.Thread(target=lambda: seen.setdefault("other", own.held_here()))
+        t.start()
+        t.join(2)
+        assert seen["other"] is False
+    assert not own.held_here()

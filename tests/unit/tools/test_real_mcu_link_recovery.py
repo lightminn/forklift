@@ -38,6 +38,9 @@ class FakeOwnership:
         finally:
             self.inside = False
 
+    def held_here(self):
+        return self.inside
+
     def release(self, timeout_s=1.0):
         if self.release_timeouts:
             self.release_timeouts -= 1
@@ -537,8 +540,8 @@ def test_an_abandoned_inner_link_keeps_its_fd_on_a_direct_close(pty, monkeypatch
 
 @pytest.mark.parametrize("kind", ["tty", "bench"])
 def test_a_close_from_another_thread_waits_for_the_write_in_progress(kind):
-    """P2-1: the fd is closed only between pumps -- a write in progress finishes on its own fd, never on a number
-    another file took after the close."""
+    """P2-1: the fd is closed only between pumps -- the close waits for the pump in progress, never writing to a number
+    another file took. Since round 9 the close detaches first: the pump writes nothing more and hands its frame back."""
     import threading
 
     rd, wr = os.pipe()  # the bytes stay readable after the writer's close
@@ -569,7 +572,7 @@ def test_a_close_from_another_thread_waits_for_the_write_in_progress(kind):
     pump.join(2)
     closer.join(2)
     try:
-        assert closed.is_set() and _drain(rd) == rml.POISON + frame("DISARM", 2).data
+        assert closed.is_set() and _drain(rd) == b"" and host.log == [("unsent", "DISARM")]
     finally:
         os.close(rd)
 
@@ -876,3 +879,78 @@ def test_a_swap_during_a_loss_does_not_close_the_new_link(pty, monkeypatch):
     assert len(claims.made) == 2  # the swap ran after the loss and reopened
     assert link.link is not None and link.link.ownership is claims.made[1] and claims.made[1].released == 0
     link.close("exit")
+
+
+# --- Codex P4b-1 round 9 ---------------------------------------------------------------------------------------------
+
+def test_a_close_racing_a_pump_s_callback_close_never_deadlocks(pty, monkeypatch):
+    """P2: thread A closes (lifecycle lock, then the inner fd's I/O lock) while thread B's pump holds that I/O lock and,
+    from ``next_frame``, closes too -- both return, the claim released once, no link left."""
+    import threading
+    import time as time_
+
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    link.service(NullHost(), 0)
+    inside, go, out = threading.Event(), threading.Event(), {}
+
+    class CallbackClosing(NullHost):
+        def next_frame(self, now_ns):
+            if "b" not in out:
+                out["b"] = None
+                inside.set()
+                go.wait(2)
+                out["b"] = link.close("callback")
+            return None
+
+    b = threading.Thread(target=lambda: link.transmit(CallbackClosing(), 1), daemon=True)
+    b.start()
+    assert inside.wait(2)
+    a = threading.Thread(target=lambda: out.__setitem__("a", link.close("exit")), daemon=True)
+    a.start()
+    time_.sleep(0.2)  # A is past its release, waiting for the pump's I/O lock (with the bug: holding the lifecycle lock)
+    go.set()
+    a.join(3)
+    b.join(3)
+    assert not a.is_alive() and not b.is_alive(), "deadlocked"
+    assert out["a"] is True and out["b"] is True and link.link is None and claims.made[0].released == 1
+
+
+def test_no_reopening_while_the_old_fd_is_still_being_closed(pty, monkeypatch):
+    """P2: between the release and the old fd's close (done outside the lifecycle lock) a service never opens the
+    device again -- the old fd still holds the executor lock and the old pump may still be writing."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    host = NullHost()
+    link.service(host, 0)
+    lk = link.link
+    real = lk.close_fd
+    seen = {}
+
+    def close_fd():
+        link.service(host, 10**12)  # past retry_s
+        seen["opened"] = len(claims.made)
+        real()
+
+    lk.close_fd = close_fd
+    assert link.close("exit")
+    assert seen["opened"] == 1
+    link.service(host, 2 * 10**12)
+    assert len(claims.made) == 2 and link.link is not None
+    link.close("exit")
+
+
+def test_a_close_inside_a_send_guard_is_refused_before_anything_changes(pty, monkeypatch):
+    """P3: closing from inside a guard on this thread (a bench gate callback) would take the state lock again -- refused
+    as such, the claim not voided, the link still open."""
+    master, slave = pty
+    claims = Claims()
+    link = reconnecting(monkeypatch, os.ttyname(slave), claims)
+    link.service(NullHost(), 0)
+    with claims.made[0].send_guard("bench"):
+        with pytest.raises(rml.CloseInsideGuard):
+            link.close("gate")
+    assert link.link is not None and not link.link.discarded and claims.made[0].released == 0
+    assert link.close("exit") and claims.made[0].released == 1
