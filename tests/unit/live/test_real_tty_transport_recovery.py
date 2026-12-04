@@ -39,7 +39,7 @@ def opened(tmp_path, *, claim="run-1", product_reader=None, order=None):
 
     record = tmp_path / "recovery.json"
 
-    def opener(path, before_config=None):
+    def opener(path, before_config=None, before_close=None):
         order.append("open")
         before_config(s)
         order.append(("configured", "claimed" if record.exists() else "no record"))
@@ -86,7 +86,7 @@ def test_a_failure_after_the_claim_releases_the_claim_before_closing_the_fd(tmp_
                                                                              real_release(self, timeout_s))[1])
     monkeypatch.setattr(rlt.os, "close", lambda fd: (fd == s and order.append(("close", fd)), real_close(fd))[1])
 
-    def opener(path, before_config=None):
+    def opener(path, before_config=None, before_close=None):
         before_config(s)
         return s
 
@@ -222,3 +222,96 @@ def test_guard_arguments_name_the_motion_purpose_for_arm_and_drive_only(tmp_path
     assert t._guard_args(drive) == ("home", {})
     os.close(m)
     os.close(s)
+
+
+# --- Codex P4b-1 round 1 ---------------------------------------------------------------------------------------------
+
+import contextlib  # noqa: E402
+
+import real_mcu_link as rml  # noqa: E402
+
+
+class TimingOut:
+    """A claim whose release times out ``n`` times first."""
+
+    def __init__(self, n):
+        self.n, self.released = n, 0
+
+    def release(self, timeout_s=1.0):
+        if self.n:
+            self.n -= 1
+            raise rec.LockTimeout("held")
+        self.released += 1
+
+
+class EmptyHost:
+    def next_frame(self, now_ns):
+        return None
+
+def test_an_opening_whose_release_times_out_twice_says_so(monkeypatch, tmp_path):
+    """P2-1: a failure after the claim whose release times out twice keeps the fd and raises ClaimReleaseTimeout, so
+    the executor can end with release_timeout (it never got a transport to ask)."""
+    own = TimingOut(2)
+    monkeypatch.setattr(rec, "claim_ownership", lambda run_id, lock, paths=None: own)
+    monkeypatch.setattr(rec, "mcu_lock_of", lambda fd, path: ("lock", fd))
+    master, slave = os.openpty()
+    try:
+        def broken_product(fd):
+            raise OSError("no product")
+
+        with pytest.raises(rlt.ClaimReleaseTimeout):
+            rlt.RealTtyTransport.open(os.ttyname(slave), lock=lambda fd: None, allow_pty=True, claim="run-1",
+                                      product_reader=broken_product, serial_reader=lambda fd: None)
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_an_opening_whose_port_setting_fails_and_release_times_out_says_so(monkeypatch):
+    own = TimingOut(2)
+    monkeypatch.setattr(rec, "claim_ownership", lambda run_id, lock, paths=None: own)
+    monkeypatch.setattr(rec, "mcu_lock_of", lambda fd, path: ("lock", fd))
+    monkeypatch.setattr(rml, "_configure", lambda fd, baud, strict=False: (_ for _ in ()).throw(OSError("termios")))
+    master, slave = os.openpty()
+    try:
+        with pytest.raises(rlt.ClaimReleaseTimeout):
+            rlt.RealTtyTransport.open(os.ttyname(slave), lock=lambda fd: None, allow_pty=True, claim="run-1")
+    finally:
+        os.close(master)
+
+
+def test_an_injected_opener_is_given_the_release_before_close(monkeypatch):
+    """P3-1: with a claim the opener is handed ``before_close`` too, so an injected one can release before closing."""
+    got = {}
+
+    def opener(path, before_config=None, before_close=None):
+        got["before_close"] = before_close
+        fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        before_config(fd)
+        return fd
+
+    monkeypatch.setattr(rec, "claim_ownership", lambda run_id, lock, paths=None: TimingOut(0))
+    monkeypatch.setattr(rec, "mcu_lock_of", lambda fd, path: ("lock", fd))
+    master, slave = os.openpty()
+    try:
+        t = rlt.RealTtyTransport.open(os.ttyname(slave), opener=opener, lock=lambda fd: None, allow_pty=True,
+                                      claim="run-1", product_reader=lambda fd: None, serial_reader=lambda fd: None)
+        assert callable(got["before_close"])
+        t.discard_fd("test")
+    finally:
+        os.close(master)
+
+
+@pytest.mark.parametrize("times_out", [0, 2])
+def test_nothing_reaches_the_fd_after_discard(times_out):
+    """P2-2: after discard_fd -- released and closed, or abandoned -- not one byte more, the poison included."""
+    writes = []
+    t = rlt.RealTtyTransport(-1, writer=lambda fd, data: writes.append(bytes(data)) or len(data),
+                             usb_product=None, usb_serial=None, locked=True)
+    t._ownership = TimingOut(times_out)
+    t._poison_at = 0  # an opening's poison still due
+    with contextlib.suppress(OSError):
+        t.discard_fd("test")
+    host = EmptyHost()
+    t.transmit(host, 0, lambda f, write: write() or True)
+    assert writes == []

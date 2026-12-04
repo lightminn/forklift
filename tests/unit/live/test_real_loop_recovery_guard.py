@@ -20,10 +20,13 @@ class FakeOwnership:
 
     def __init__(self, *answers):
         self.answers, self.calls = list(answers) or ["ok"], []
+        self.decide = None  # () -> reason or None: overrides the script while it answers
 
     @contextlib.contextmanager
     def send_guard(self, actor, **kw):
-        reason = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        reason = None if self.decide is None else self.decide()
+        if reason is None:
+            reason = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         self.calls.append((actor, reason))
         yield SimpleNamespace(reason=reason, ok=reason == "ok")
 
@@ -135,5 +138,43 @@ def test_the_gate_s_own_judgement_ranked_against_the_guard(judged, reason, expec
 def test_a_disarm_is_never_guarded():
     r, own, _seen = claimed("not_owner")
     r.transport._guard_args = lambda f: None if f.kind == "DISARM" else ("autonomy", {})
+    r.start()  # the session's DISARMs only: nothing for the guard
+    assert [kind for _, kind, _, _ in r.transport.sent if kind == "DISARM"]
+    assert own.calls == []
+
+
+def test_a_lost_claim_on_s10_s_stop_frame_is_the_stop_reason():
+    """Codex P4b-1 round 1 P2-3: S10's own discard of its stop frame must not hide the ① the guard chose."""
+    r, own, _seen = claimed("ok")
+    r2 = Rig(frames=True, operator=[(1, "confirm")])
+    r2.transport.ownership, r2.transport._guard_args = own, r.transport._guard_args
+    r = r2
+    own.decide = lambda: "not_owner" if r.permit.state == ra.STOP_PENDING else None
     r.start()
-    assert all(a == "autonomy" for a, _ in own.calls)
+    r.submit()
+    run_until(r, lambda rec: r.permit.state in (ra.DISARMING, ra.LATCHED))
+    assert "recovery_owner_lost" in r.loop.disarm_decisions[-1][1], r.loop.disarm_decisions[-1]
+    assert [kind for _, kind, _, _ in r.transport.sent if kind == "DISARM"]
+
+
+def test_a_lost_claim_on_a_continuation_is_the_stop_reason_and_resyncs():
+    """Codex P4b-1 round 1 P2-3: a half frame refused for not_owner -- the link reset and the ① reason both."""
+    r, own, _seen = claimed("ok")
+    orig = r.loop._book
+
+    def book(now_ns, seq, speed, *a, **k):
+        if speed != 0.0 and k.get("steer") is not None and not getattr(r, "_st", False) \
+                and r.permit.state == ra.DRIVING:
+            r._st = True
+            r.transport.stall = True  # a moving DRIVE gets only its first bytes out
+        return orig(now_ns, seq, speed, *a, **k)
+
+    r.loop._book = book
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.transport.partial_frame is not None and getattr(r, "_st", False), 8000)
+    r.transport.stall = False
+    own.answers = ["not_owner"]
+    rec = r.tick()
+    assert "recovery_owner_lost" in (rec.reason or ""), rec
+    assert r.transport.resyncs == 1

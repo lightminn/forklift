@@ -59,6 +59,7 @@ HOLD_SAMPLE_MAX_AGE_S = 0.070  # one 20 ms read period + link delay headroom 10 
 WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 HOLDING_KINDS = ("hold", "stop")
+OWNER_LOST = "send:recovery_owner_lost"  # the recovery guard's not_owner as the gate's ① (P4b §1-3 ⓑ)
 
 
 def recovery_verdict(reason: str, *, kind: str, booked_kind: str | None, booked_speed: float | None,
@@ -72,7 +73,7 @@ def recovery_verdict(reason: str, *, kind: str, booked_kind: str | None, booked_
     if reason == "ok":
         return None
     if reason == "not_owner":
-        return "send:recovery_owner_lost", "alarm"
+        return OWNER_LOST, "alarm"
     if continuing:
         return ("recovery_busy" if reason == "busy" else str(reason)), "wait"
     if reason == "busy":
@@ -92,7 +93,7 @@ def _ranked(judged: tuple, reason: str, **frame) -> tuple:
     if judged[1] == "alarm":
         return judged
     if reason == "not_owner":
-        return "send:recovery_owner_lost", "alarm"
+        return OWNER_LOST, "alarm"
     if judged[0] is not None:
         return judged
     return recovery_verdict(reason, **frame) or (None, None)  # the book's position-holding frames (a wait's control stop and holds, S10's stop)
@@ -3211,6 +3212,8 @@ class RealLoop:
                 refused.append((frame.kind, frame.seq))
                 why, cls = verdict
                 if continuing:
+                    if why == OWNER_LOST:
+                        alarm.append(why)  # P4b §1-3 ⓑ first: the run's reason (Codex P4b-1 round 1 P2-3)
                     alarm.append("link_stuck")  # a half frame not finished: the transport abandons it (link reset)
                     rec_c = getattr(self, "_rec", None)
                     if rec_c is not None:
@@ -3298,15 +3301,17 @@ class RealLoop:
         if rec_ is not None and refused:
             gone_ = {int(q) & 0xFFFF for _, q in refused}
             rec_.seqs = [q for q in rec_.seqs if (int(q) & 0xFFFF) not in gone_]  # the record keeps written seqs only
+        owner_lost = OWNER_LOST in alarm  # P4b §1-3 ⓑ: S10's own discard never hides it (round 1 P2-3)
         for kind, seq in refused:
             if kind == "DRIVE":
                 self.book.discarded(seq)
-                permit.stop_discarded(now_ns, seq)
+                if not owner_lost:
+                    permit.stop_discarded(now_ns, seq)
                 self.steering_command = None  # an unwritten candidate is never the next slew's start
         if "link_stuck" in alarm and not stuck:
             permit.link_reset(now_ns)
         if alarm and not stuck:
-            escalate_now(alarm[0])
+            escalate_now(OWNER_LOST if owner_lost else alarm[0])
         elif waits and can_escalate and permit.state in (ra.READY, ra.DRIVING):
             # ③ in place of the normal candidate: the wait frame (a new generation drops the old queue), once
             rec = getattr(self, "_rec", None)

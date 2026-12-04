@@ -597,3 +597,25 @@ def test_the_device_goes_through_the_transports_one_release_path():
     held2 = SimpleNamespace(tr=stuck, fd_closed=False)
     tool._release_device(held2, "closing")
     assert held2.release_timeout is True and held2.fd_closed is False
+
+
+def test_an_opening_whose_claim_release_timed_out_ends_with_release_timeout():
+    """Codex P4b-1 round 1 P2-1: no transport came back, the fd was kept -- the end row says release_timeout and the
+    exit is a failure; the other opening failures keep their refusals."""
+    import real_loop_transport as rlt
+
+    def raising(exc):
+        def factory(device):
+            raise exc
+        return factory
+
+    held, end = SimpleNamespace(), {"reason": None}
+    assert tool._open_board(raising(rlt.ClaimReleaseTimeout("/dev/x")), "/dev/x", rlt, held, end) == tool.EXIT_FAILED
+    assert end["release_timeout"] is True and end["reason"].startswith("release_timeout:open")
+    assert held.release_timeout is True
+    end = {"reason": None}
+    assert tool._open_board(raising(OSError("gone")), "/dev/x", rlt, SimpleNamespace(), end) == 2
+    assert end["reason"].startswith("device_unopenable")
+    tr = object()
+    held = SimpleNamespace()
+    assert tool._open_board(lambda d: tr, "/dev/x", rlt, held, {"reason": None}) is None and held.tr is tr

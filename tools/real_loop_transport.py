@@ -409,11 +409,13 @@ class RealTtyTransport(LoopTtyTransport):
 
         def give_back(_fd=None) -> bool:
             own = held.pop("own", None)
-            return own is None or _release_twice(own, 1.0)
+            if own is None or _release_twice(own, 1.0):
+                return True
+            held["release_timeout"] = True
+            return False
 
-        opener = (lambda p, before_config=None: rml.open_raw(p, before_config=before_config, strict=True,
-                                                             before_close=give_back)) \
-            if opener is None else opener
+        opener = (lambda p, before_config=None, before_close=None: rml.open_raw(
+            p, before_config=before_config, strict=True, before_close=before_close)) if opener is None else opener
         lock = (lambda fd: lock_fd(fd, path)) if lock is None else lock
 
         def before_config(fd):
@@ -423,7 +425,14 @@ class RealTtyTransport(LoopTtyTransport):
 
                 held["own"] = rec.claim_ownership(claim, rec.mcu_lock_of(fd, path), recovery_paths)
 
-        fd = opener(path, before_config=before_config)
+        try:
+            # with a claim the opener is handed the release too (round 1 P3): a port setting that fails after the
+            # claim releases it before the fd closes, whichever opener runs
+            fd = opener(path, before_config=before_config, **({} if claim is None else {"before_close": give_back}))
+        except BaseException as exc:
+            if held.get("release_timeout"):
+                raise ClaimReleaseTimeout(f"{path}: the claim's release timed out after the opening failed") from exc
+            raise
         try:
             st = os.fstat(fd)
             if not allow_pty and stat_.S_ISCHR(st.st_mode) and os.major(st.st_rdev) in PTY_SLAVE_MAJORS:
@@ -431,10 +440,11 @@ class RealTtyTransport(LoopTtyTransport):
             product = (rml.usb_product_of_fd if product_reader is None else product_reader)(fd)
             serial = (rml.usb_serial_of_fd if serial_reader is None else serial_reader)(fd)
             t = cls(fd, usb_product=product, usb_serial=serial, locked=True, **kw)
-        except BaseException:
+        except BaseException as exc:
             if give_back():
                 os.close(fd)
-            raise
+                raise
+            raise ClaimReleaseTimeout(f"{path}: the claim's release timed out after the opening failed") from exc
         t._ownership = held.pop("own", None)
         return t
 
@@ -451,9 +461,11 @@ class RealTtyTransport(LoopTtyTransport):
         own = self._ownership
         if own is not None and not _release_twice(own, timeout_s):
             self.abandoned = True
+            self._read = _nothing_read
             self._event({"t": "release_timeout", "why": str(why), "ns": int(self.clock())})
             return False
         self._fd_closed = True
+        self._read = _nothing_read  # the number may be reused by the next opening: never read through it again
         try:
             os.close(self.fd)
         except OSError:
@@ -513,6 +525,13 @@ class RealTtyTransport(LoopTtyTransport):
             return self.motion_purpose, {}
         return None
 
+    def _os_write(self, data: bytes, path: str, frame=None) -> int | None:
+        """No byte -- frame, continuation or poison -- once the transport was discarded (round 1 P2-2): abandoned, the
+        fd kept for a guard that already passed; closed, its number free for the next opening."""
+        if self.abandoned or self._fd_closed:
+            return None
+        return super()._os_write(data, path, frame)
+
     def _write_first(self, f, judged_ns) -> str:
         if self.abandoned:
             return "eagain"  # not one byte through an abandoned transport (P4b-1 1-5)
@@ -532,6 +551,12 @@ class RealTtyTransport(LoopTtyTransport):
         super()._lose(path)
 
 
+class ClaimReleaseTimeout(Exception):
+    """An opening failed after its recovery claim and the claim's release timed out twice (P4b-1 1-1 / 1-5, Codex
+    round 1 P2-1): the fd was kept open (a guard may still hold it) and no transport came back -- the executor ends
+    with ``release_timeout`` and a failure code."""
+
+
 def _release_twice(own, timeout_s: float) -> bool:
     """``Ownership.release`` with one retry on ``LockTimeout`` (P4b-1 1-5): True once released."""
     from forklift_core.live.recovery_record import LockTimeout
@@ -543,6 +568,11 @@ def _release_twice(own, timeout_s: float) -> bool:
         except LockTimeout:
             continue
     return False
+
+
+def _nothing_read(fd: int, n: int) -> bytes:
+    """A discarded transport's reads: nothing (an empty read is "nothing yet")."""
+    return b""
 
 
 # --- the runner's own pty and model ---------------------------------------------------------------------------------
