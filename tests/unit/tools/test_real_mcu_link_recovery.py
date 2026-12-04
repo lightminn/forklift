@@ -612,3 +612,87 @@ def test_every_cleanup_step_runs_and_the_first_error_goes_on():
     assert ran == ["a", "b", "c", "d"]
     rml.run_all(lambda: ran.append("e"))
     assert ran[-1] == "e"
+
+
+# --- Codex P4b-1 round 5 ---------------------------------------------------------------------------------------------
+
+def _link_of(kind, fd):
+    return rml.TtyLink(fd) if kind == "tty" else rml.BenchTtyLink(fd, gate=allow)
+
+
+@pytest.mark.parametrize("kind", ["tty", "bench"])
+def test_a_close_from_the_pump_s_own_callback_writes_nothing_after_it(kind):
+    """P2-2: closed from inside the pump (a host callback on the same thread), its number taken by a pipe at once --
+    the pump writes nothing more, to either."""
+    r0, w0 = os.pipe()
+    os.set_blocking(r0, False)
+    lk = _link_of(kind, w0)
+    lk._poison_at = None
+    got = {}
+
+    class Closing(Host):
+        def next_frame(self, now_ns):
+            f = super().next_frame(now_ns)
+            if f is not None and "pipe" not in got:
+                lk.close()
+                got["pipe"] = os.pipe()  # likely w0's number again
+                os.set_blocking(got["pipe"][0], False)
+            return f
+
+    host = Closing([frame("DISARM", 2)])
+    lk.pump_writes(host, 0)
+    r1, w1 = got["pipe"]
+    try:
+        assert _drain(r1) == b"" and _drain(r0) == b""
+    finally:
+        for fd in (r0, r1, w1):
+            os.close(fd)
+
+
+@pytest.mark.parametrize("kind", ["tty", "bench"])
+def test_an_abandonment_during_a_pump_stops_it_after_the_piece_in_hand(kind):
+    """P2-1: abandoned from another thread while a pump runs (here: right after its first frame) -- the next frame is
+    never written."""
+    r0, w0 = os.pipe()
+    os.set_blocking(r0, False)
+    lk = _link_of(kind, w0)
+    lk._poison_at = None
+
+    class Abandoning(Host):
+        def frame_written(self, f, t):
+            super().frame_written(f, t)
+            lk.discarded = True  # what ReconnectingLink.close does on a release that timed out twice
+
+    host = Abandoning([frame("DISARM", 2), frame("DISARM", 3)])
+    lk.pump_writes(host, 0)
+    try:
+        assert _drain(r0) == frame("DISARM", 2).data
+    finally:
+        os.close(r0)
+        os.close(w0)
+
+
+def test_a_discarded_link_answers_without_waiting_for_its_lock():
+    """P2-1: a new read or pump on a discarded link returns at once, even while a stuck pump holds the lock."""
+    import threading
+
+    lk = rml.TtyLink(-1)
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with lk._io:
+            held.set()
+            done.wait(2)
+
+    th = threading.Thread(target=hold)
+    th.start()
+    assert held.wait(2)
+    lk.discarded = True
+    try:
+        t0 = __import__("time").monotonic()
+        assert lk.read_available() == b""
+        lk.pump_writes(Host([frame()]), 0)
+        assert __import__("time").monotonic() - t0 < 0.5
+    finally:
+        done.set()
+        th.join(2)

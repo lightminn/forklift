@@ -43,6 +43,10 @@ class OwnerLost(LinkLost):
     """The durable recovery record is no longer this link's claim (P4b-1 1-4): the link ends for good."""
 
 
+class _Discarded(Exception):
+    """A write reached a discarded link (closed, or abandoned meanwhile): the pump stops, nothing is written."""
+
+
 class ClaimFailed(Exception):
     """An OS error while claiming (the state lock unopenable, say): told apart from a device that did not open."""
 
@@ -223,10 +227,19 @@ class TtyLink:
         self._poison_at: int | None = 0  # the poison's next byte on this opening (None: out)
 
     def read_available(self) -> bytes:
+        if self.discarded:
+            return b""  # at once, never behind a stuck pump's lock (Codex round 5 P2-1)
         with self._io:
             if self.discarded:
                 return b""  # its fd number may belong to the next opening (Codex P4b-1 round 2 P2-3)
             return self._read_available()
+
+    def _fd_write(self, data: bytes) -> int:
+        """Every byte this link writes goes through here (Codex round 5): a link discarded meanwhile -- closed from a
+        host callback on this very thread, or abandoned from another -- writes nothing more."""
+        if self.discarded:
+            raise _Discarded
+        return os.write(self.fd, data)
 
     def _read_available(self) -> bytes:
         """Whatever is waiting. An empty read is "nothing yet" on a raw tty (VMIN=0), not end of file;
@@ -256,10 +269,15 @@ class TtyLink:
         return b"".join(chunks)
 
     def pump_writes(self, host: McuLinkHost, now_ns: int, clock=None) -> None:
+        if self.discarded:
+            return  # at once, never behind a stuck pump's lock (Codex round 5 P2-1)
         with self._io:
             if self.discarded:
                 return  # not one byte -- frame, continuation or poison (Codex P4b-1 round 2 P2-3)
-            self._pump(host, now_ns, clock)
+            try:
+                self._pump(host, now_ns, clock)
+            except _Discarded:
+                return  # discarded part-way: the piece already written stays, nothing after it
 
     def _pump(self, host: McuLinkHost, now_ns: int, clock=None) -> None:
         """``clock``: the D5 write time (design 3.3b) -- each frame's time is taken just before its first byte is
@@ -278,7 +296,7 @@ class TtyLink:
                 # the opening's poison, right before its first frame; until it is all out the frame is handed back
                 # untouched, so a DISARM, a revoke or its expiry can still drop it before the next attempt
                 try:
-                    n = os.write(self.fd, POISON[self._poison_at:])
+                    n = self._fd_write(POISON[self._poison_at:])
                 except (BlockingIOError, InterruptedError):
                     n = 0
                 except OSError as exc:
@@ -296,7 +314,7 @@ class TtyLink:
             got = {}
             try:
                 reason = self._under_guard(self._cur,
-                                           lambda: got.__setitem__("n", os.write(self.fd, self._cur.data[self._off:])))
+                                           lambda: got.__setitem__("n", self._fd_write(self._cur.data[self._off:])))
             except BlockingIOError:
                 if self._off == 0:
                     # Nothing of it is out yet: hand it back so a DISARM, a revoke or its expiry can still
@@ -444,8 +462,11 @@ class BenchTtyLink(TtyLink):
             self.on_event(ev)
 
     def _os_write(self, data: bytes) -> int | None:
-        """Bytes written, None on EAGAIN; a lost device raises LinkLost."""
+        """Bytes written, None on EAGAIN; a lost device raises LinkLost; a link discarded meanwhile writes nothing
+        (``_Discarded``, Codex round 5)."""
         while True:
+            if self.discarded:
+                raise _Discarded
             try:
                 return self._write(self.fd, data)
             except BlockingIOError:
