@@ -490,7 +490,6 @@ function bindHold(el, onDown, onUp) {
   for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) el.addEventListener(t, onUp);
   el.addEventListener("contextmenu", (e) => e.preventDefault());
 }
-bindHold($("deadman"), () => inputs.setTouch({ deadman: true }), () => inputs.setTouch({ deadman: false }));
 const joy = $("joy");
 const knob = $("knob");
 function joyMove(e) {
@@ -516,7 +515,7 @@ joy.addEventListener("pointermove", (e) => {
 bindHold($("lift-up"), () => inputs.setTouch({ lift: 1 }), () => inputs.setTouch({ lift: 0 }));
 bindHold($("lift-dn"), () => inputs.setTouch({ lift: -1 }), () => inputs.setTouch({ lift: 0 }));
 
-const KEYMAP = { " ": "deadman", w: "w", a: "a", s: "s", d: "d", r: "r", f: "f" };
+const KEYMAP = { w: "w", a: "a", s: "s", d: "d", r: "r", f: "f" }; // no deadman key (2026-12-04): letting go is zero
 const typing = (e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
 addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -525,17 +524,11 @@ addEventListener("keydown", (e) => {
   }
   if (typing(e)) return;
   const k = KEYMAP[e.key.toLowerCase()];
-  if (k) {
-    inputs.setKeys({ [k]: true });
-    if (k === "deadman") e.preventDefault();
-  }
+  if (k) inputs.setKeys({ [k]: true });
 });
 addEventListener("keyup", (e) => {
   const k = KEYMAP[e.key.toLowerCase()];
-  if (k) {
-    inputs.setKeys({ [k]: false });
-    if (k === "deadman") e.preventDefault();
-  }
+  if (k) inputs.setKeys({ [k]: false });
 });
 document.addEventListener("visibilitychange", () => inputs.visibility(document.hidden));
 addEventListener("gamepaddisconnected", (e) => inputs.padDisconnected(e.gamepad.index));
@@ -554,7 +547,7 @@ function readPad() {
   const raw = same ?? pads.find((g) => g && g.connected);
   m.padIndex = raw ? raw.index : null;
   const snap = padSnapshot(raw ?? null);
-  $("gp").textContent = raw ? (snap ? `${snap.id.slice(0, 28)} · RB 누르고 있기` : "표준 매핑이 아닌 게임패드 · 사용 안 함") : "버튼을 한 번 누르세요";
+  $("gp").textContent = raw ? (snap ? `${snap.id.slice(0, 28)} · R2 전진 · L2 후진 · 왼쪽 스틱 조향` : "표준 매핑이 아닌 게임패드 · 사용 안 함") : "버튼을 한 번 누르세요";
   if (snap?.buttons.stop && !m.padStopHeld) pressStop("gamepad");
   m.padStopHeld = Boolean(snap?.buttons.stop);
   return snap;
@@ -1018,7 +1011,7 @@ function frame(now) {
   if (st && st.mode === "TELEOP" && m.session.armed && allowed && now - m.teleop.lastSentAt >= TELEOP_MIN_INTERVAL_MS) {
     const cmd = m.session.teleopCommand({
       mode: m.teleop.gate.mode,
-      deadman: r.deadman,
+      deadman: r.active, // the contract field: the operator's input is live (no deadman button since 2026-12-04)
       speedRatio: r.speedRatio,
       curvatureRatio: r.curvatureRatio,
       liftDir: r.liftDir,

@@ -214,11 +214,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .modes button { border: 0; background: transparent; padding: 4px 10px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--muted); }
 .modes button[aria-pressed="true"] { background: var(--teleop); color: #160d33; font-weight: 600; }
 .confirm { display: grid; gap: 6px; }
-.pads { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: stretch; }
-.deadman { border: 2px solid var(--line-2); background: var(--panel-2); border-radius: 12px; min-height: 140px; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 8px; text-align: center; }
-.deadman b { font-size: 14px; } .deadman small { font-size: 11px; color: var(--muted); }
-.deadman[data-on="true"] { border-color: var(--teleop); background: var(--teleop-soft); box-shadow: 0 0 18px rgb(167 139 250 / 0.25); }
-.deadman:disabled { opacity: 0.4; cursor: not-allowed; }
+.pads { display: grid; grid-template-columns: minmax(0, 240px); justify-content: center; gap: 10px; }
 .joy { position: relative; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle at center, var(--panel-2) 0 58%, var(--panel-3) 58% 100%); border: 1px solid var(--line-2); touch-action: none; user-select: none; -webkit-user-select: none; }
 .joy::before, .joy::after { content: ""; position: absolute; background: var(--line-2); }
 .joy::before { left: 50%; top: 10%; bottom: 10%; width: 1px; } .joy::after { top: 50%; left: 10%; right: 10%; height: 1px; }

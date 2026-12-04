@@ -2,20 +2,35 @@
 // Pure module: main.js feeds it events and reads it once per animation frame.
 
 const DEADZONE = 0.08;
+const TRIGGER_DEADZONE = 0.05;
 
-// Raw Gamepad API object -> booleans; null for a missing or non-standard pad
+// No deadman since 2026-12-04 (user: "데드맨은 없애. 조종 불편함 … 트리거로 앞뒤 움직이고 스틱으로 조향하고").
+// Any non-neutral control drives and letting go is zero. A source counts as ``active`` while it is not neutral and
+// not latched by a release; ``active`` is what main.js sends in the teleop message's ``deadman`` field, so the
+// server, the arbiter, the profile drive and every record keep their meaning ("the operator's input is live").
+
+// Raw Gamepad API object -> numbers and booleans; null for a missing or non-standard pad
 // (axis indices differ on non-standard layouts, which could command full speed).
+// Game mapping (standard layout): R2 (7) forward, L2 (6) back, analog; left stick X (axes[0]) steers;
+// R1 (5) or d-pad up (12) raises the forks, L1 (4) or d-pad down (13) lowers them; circle/B (1) is STOP.
 export function padSnapshot(gamepad) {
   if (!gamepad || gamepad.mapping !== "standard") return null;
   const pressed = (i) => {
     const b = gamepad.buttons?.[i];
     return Boolean(b && (b.pressed === true || (typeof b.value === "number" && b.value > 0.5)));
   };
+  const value = (i) => {
+    const b = gamepad.buttons?.[i];
+    if (!b) return 0;
+    if (typeof b.value === "number" && Number.isFinite(b.value)) return Math.max(0, Math.min(1, b.value));
+    return 0;
+  };
   return {
     id: String(gamepad.id ?? "gamepad"),
     index: Number.isInteger(gamepad.index) ? gamepad.index : -1,
     axes: Array.from(gamepad.axes ?? [], (a) => (Number.isFinite(a) ? a : 0)),
-    buttons: { deadman: pressed(5) || pressed(7), liftUp: pressed(12), liftDown: pressed(13), stop: pressed(1) },
+    triggers: { r2: value(7), l2: value(6) },
+    buttons: { liftUp: pressed(5) || pressed(12), liftDown: pressed(4) || pressed(13), stop: pressed(1) },
   };
 }
 
@@ -25,35 +40,51 @@ export function hiddenEdge(wasShown, shown) {
   return wasShown === true && !shown;
 }
 
+function padRatios(pad) {
+  const r2 = pad.triggers?.r2 ?? 0, l2 = pad.triggers?.l2 ?? 0;
+  const speed = (r2 > TRIGGER_DEADZONE ? r2 : 0) - (l2 > TRIGGER_DEADZONE ? l2 : 0);
+  const steer = pad.axes[0] ?? 0;
+  return {
+    speed,
+    steer: Math.abs(steer) > DEADZONE ? steer : 0,
+    lift: pad.buttons.liftUp ? 1 : pad.buttons.liftDown ? -1 : 0,
+    held: r2 > TRIGGER_DEADZONE || l2 > TRIGGER_DEADZONE || Math.abs(steer) > DEADZONE || pad.buttons.liftUp || pad.buttons.liftDown,
+  };
+}
+
+const KEY_CONTROLS = ["w", "a", "s", "d", "r", "f"];
+const touchHeld = (t) => Math.abs(t.x) > DEADZONE || Math.abs(t.y) > DEADZONE || t.lift !== 0;
+const keysHeld = (k) => KEY_CONTROLS.some((c) => k[c]);
+
 export function createInputs({ onRelease }) {
-  let touch = { deadman: false, x: 0, y: 0, lift: 0 };
+  let touch = { x: 0, y: 0, lift: 0 };
   let keys = {};
   let pad = null;
-  // After a release a source that was held must report "not pressed" once before it
-  // counts again; one that was not held counts at its next press (a keyboard reports only
-  // on key events, so latching it while idle swallowed its whole first press).
+  // After a release a source that was held must go neutral once before it counts again; one
+  // that was neutral counts at its next use (a keyboard reports only on key events, so latching
+  // it while idle swallowed its whole first press).
   const latched = { touch: false, keyboard: false, gamepad: false };
 
   function release(reason) {
-    latched.touch = latched.touch || Boolean(touch.deadman);
-    latched.keyboard = latched.keyboard || Boolean(keys.deadman);
-    // a lost or replaced pad's buttons are unknown: it must show "not pressed" again
-    latched.gamepad = latched.gamepad || reason === "gamepad_lost" || Boolean(pad?.buttons.deadman);
+    latched.touch = latched.touch || touchHeld(touch);
+    latched.keyboard = latched.keyboard || keysHeld(keys);
+    // a lost or replaced pad's controls are unknown: it must show neutral again
+    latched.gamepad = latched.gamepad || reason === "gamepad_lost" || Boolean(pad && padRatios(pad).held);
     onRelease(reason);
   }
 
-  function unlatch(source, pressed) {
-    if (latched[source] && !pressed) latched[source] = false;
+  function unlatch(source, held) {
+    if (latched[source] && !held) latched[source] = false;
   }
 
   return {
     setTouch(partial) {
       touch = { ...touch, ...partial };
-      unlatch("touch", touch.deadman);
+      unlatch("touch", touchHeld(touch));
     },
     setKeys(partial) {
       keys = { ...keys, ...partial };
-      unlatch("keyboard", Boolean(keys.deadman));
+      unlatch("keyboard", keysHeld(keys));
     },
     setPad(snapshot) {
       if (snapshot === null) {
@@ -69,7 +100,7 @@ export function createInputs({ onRelease }) {
         return;
       }
       pad = snapshot;
-      unlatch("gamepad", pad.buttons.deadman);
+      unlatch("gamepad", padRatios(pad).held);
     },
     // gamepaddisconnected for the pad in use: release at once, even if the same index
     // is back before the next poll (the Gamepad API may reuse indices)
@@ -90,38 +121,34 @@ export function createInputs({ onRelease }) {
       release("controls_hidden");
     },
     read() {
-      const ax = pad ? pad.axes : [];
-      const steer = ax.length > 2 ? ax[2] : (ax[0] ?? 0);
-      const padSpeed = -(ax[1] ?? 0);
-      const padActive = pad !== null && (Math.abs(padSpeed) > DEADZONE || Math.abs(steer) > DEADZONE || pad.buttons.deadman);
-      const keyActive = ["w", "a", "s", "d", "r", "f", "deadman"].some((k) => keys[k]);
-      let source, deadman, speedRatio, curvatureRatio, liftDir;
-      if (padActive) {
+      const pr = pad ? padRatios(pad) : null;
+      let source, held, speedRatio, curvatureRatio, liftDir;
+      if (pr && pr.held) {
         source = "gamepad";
-        deadman = pad.buttons.deadman && !latched.gamepad;
-        speedRatio = Math.abs(padSpeed) > DEADZONE ? padSpeed : 0;
-        curvatureRatio = Math.abs(steer) > DEADZONE ? -steer : 0;
-        liftDir = pad.buttons.liftUp ? 1 : pad.buttons.liftDown ? -1 : 0;
-      } else if (keyActive) {
+        held = !latched.gamepad;
+        speedRatio = pr.speed;
+        curvatureRatio = -pr.steer;
+        liftDir = pr.lift;
+      } else if (keysHeld(keys)) {
         source = "keyboard";
-        deadman = Boolean(keys.deadman) && !latched.keyboard;
+        held = !latched.keyboard;
         speedRatio = (keys.w ? 1 : 0) - (keys.s ? 1 : 0);
         curvatureRatio = (keys.a ? 1 : 0) - (keys.d ? 1 : 0);
         liftDir = keys.r ? 1 : keys.f ? -1 : 0;
       } else {
-        source = "touch";
-        deadman = Boolean(touch.deadman) && !latched.touch;
-        speedRatio = touch.y;
-        curvatureRatio = -touch.x;
+        source = touchHeld(touch) ? "touch" : pad ? "gamepad" : "touch";
+        held = touchHeld(touch) && !latched.touch;
+        speedRatio = Math.abs(touch.y) > DEADZONE ? touch.y : 0;
+        curvatureRatio = Math.abs(touch.x) > DEADZONE ? -touch.x : 0;
         liftDir = touch.lift;
       }
-      if (!deadman) {
+      if (!held) {
         speedRatio = 0;
         curvatureRatio = 0;
         liftDir = 0;
       }
       const clamp = (v) => Math.max(-1, Math.min(1, Number.isFinite(v) ? v : 0));
-      return { deadman, speedRatio: clamp(speedRatio), curvatureRatio: clamp(curvatureRatio), liftDir, source, padId: pad?.id ?? null };
+      return { active: held, speedRatio: clamp(speedRatio), curvatureRatio: clamp(curvatureRatio), liftDir, source, padId: pad?.id ?? null };
     },
   };
 }
