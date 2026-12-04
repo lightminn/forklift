@@ -284,57 +284,61 @@ def test_thick_walls_give_no_normal_where_their_cells_fill_the_window():
     assert eig_of(grid, run(0.15, 0.12, 4.85, 0.12, 100), run(0.15, 4.87, 4.85, 4.87, 100)) < EDGE_MIN_NORMAL_EIG
 
 
-def test_a_map_normal_must_agree_with_the_surface_the_scan_saw():
-    """Codex edge round 5 P1: a thick wall cut short of the grid's end leaves a 5 x 2 window at its end that passes the
-    linearity test with a normal along x, across the face the beams hit (along x, normal y). A map normal counts only
-    within 30 degrees of the scan's own surface normal there (fitted to the consecutive endpoints)."""
+def stub_grid() -> slam_map.Grid:
+    """A thin wall along y ending at row 10 (column 50: its end cell's window is linear, normal x) and a thin wall
+    along x (row 97, normal y)."""
     data = np.zeros((100, 100), np.int8)
-    data[0:5, :99] = 100  # 25 cm thick, ending one column short
-    data[97, :] = 100  # a thin parallel wall
-    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
-    lead_in = run(4.85, 0.12, 4.946, 0.12, 25)  # along the thick wall, short of its cut end (no map normal)
-    cut_end = run(4.956, 0.12, 4.996, 0.12, 15)  # ... and at its cut end (column 99)
+    data[0:11, 50] = 100
+    data[97, :] = 100
+    return slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+
+
+def test_a_map_normal_must_agree_with_the_surface_the_scan_saw():
+    """Codex edge round 5 P1: at a wall's end the occupied cells can be linear across the face the beams hit (here a
+    wall along y, normal x, while the scan runs along x past its end cell). A map normal counts only within 30 degrees
+    of the scan's own surface normal there (fitted to the consecutive endpoints)."""
+    grid = stub_grid()
+    lead_in = run(2.40, 0.525, 2.495, 0.525, 20)  # along x, in free cells (no normal)
+    on_end = run(2.505, 0.525, 2.545, 0.525, 15)  # in the wall's end cell (row 10, column 50)
     thin = run(2.0, 4.87, 2.7, 4.87, 15)
-    assert eig_of(grid, lead_in, cut_end, thin) < EDGE_MIN_NORMAL_EIG
-    with pytest.MonkeyPatch.context() as mp:  # 91 degrees: any direction -- the cut end's normal comes back
+    assert eig_of(grid, lead_in, on_end, thin) < EDGE_MIN_NORMAL_EIG
+    with pytest.MonkeyPatch.context() as mp:  # 91 degrees: any direction -- the end cell's normal comes back
         mp.setattr(real_bridge_core, "EDGE_SURFACE_DEG", 91.0)
-        assert eig_of(grid, lead_in, cut_end, thin) >= EDGE_MIN_NORMAL_EIG
+        assert eig_of(grid, lead_in, on_end, thin) >= EDGE_MIN_NORMAL_EIG
     # a lone endpoint has no surface to compare with: no normal
-    assert eig_of(grid, np.array([[3.53, 3.11]]), np.array([[2.11, 2.53]])) == 0.0
+    assert eig_of(grid, np.array([[3.53, 4.87]]), np.array([[2.52, 0.525]])) == 0.0
 
 
 def test_the_scan_surface_is_fitted_over_a_span_longer_than_the_range_error():
     """Codex edge round 6 P1: a dense scan close to a wall (1440 beams, 0.10 m minimum range) puts its neighbouring
-    endpoints a millimetre or two apart, so +-5 mm of range error turns the chord through them any way -- the cut end's
-    normal across the face passed again. The scan's surface is the line fitted to the consecutive endpoints within
-    EDGE_SURFACE_HALF_M of the hit, only where they span EDGE_SURFACE_SPAN_M and lie along a line."""
-    data = np.zeros((100, 100), np.int8)
-    data[0:5, :99] = 100  # 25 cm thick, ending one column short
-    data[97, :] = 100  # a thin parallel wall
-    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
-    rng = np.random.default_rng(6)
-    lead_in = run(4.85, 0.12, 4.945, 0.12, 20)  # along the thick wall, short of its cut end (no map normal)
-    cut_end = run(4.951, 0.12, 4.999, 0.12, 97)  # 0.5 mm apart at the cut end (column 99)
-    cut_end[:, 1] += rng.uniform(-0.005, 0.005, len(cut_end))
+    endpoints a millimetre or two apart, so +-5 mm of range error turns the chord through them any way -- the end
+    cell's normal across the face passed again. The scan's surface is the line fitted to the consecutive endpoints
+    within EDGE_SURFACE_HALF_M of the hit, only where they span EDGE_SURFACE_SPAN_M and lie along a line."""
+    grid = stub_grid()
+    lead_in = run(2.40, 0.525, 2.495, 0.525, 20)
+    on_end = run(2.501, 0.525, 2.549, 0.525, 97)  # 0.5 mm apart in the end cell, +-5 mm across the face
+    on_end[:, 1] += np.random.default_rng(6).uniform(-0.005, 0.005, len(on_end))
     thin = run(2.0, 4.87, 2.5, 4.87, 50)
-    assert eig_of(grid, lead_in, cut_end, thin) < EDGE_MIN_NORMAL_EIG
+    assert eig_of(grid, lead_in, on_end, thin) < EDGE_MIN_NORMAL_EIG  # the chord of fbd22a23 gave 0.287
 
 
-def test_band_hits_matched_only_through_the_dilation_give_no_direction():
-    """Codex edge round 7 P1: an endpoint in the band that is a hit only because the occupied cells are dilated by one
-    (its own cell free) gave a map normal the walls it matched did not show, and the band was then left out. Such an
-    endpoint still counts as a hit but gives no normal: here the -y wall's hits alone face one way."""
+@pytest.mark.parametrize("x", [4.98, 4.96])  # in the band; just inside it (Codex edge round 8)
+def test_hits_matched_only_through_the_dilation_give_no_direction(x):
+    """Codex edge rounds 7-8 P1: an endpoint that is a hit only because the occupied cells are dilated by one (its own
+    cell free) gave a map normal the walls it matched did not show, and the band was then left out -- in the band and
+    just inside it alike. Such an endpoint still counts as a hit but gives no normal: here the -y wall's hits alone
+    face one way."""
     data = np.zeros((100, 100), np.int8)
     data[0, :] = 100  # the -y wall
     data[:, 98] = 100  # a wall along y, one cell inside the +x edge
     grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
     on_minus_y = run(1.0, 0.03, 3.0, 0.03, 40)
-    band = run(4.98, 1.0, 4.98, 3.0, 40)  # column 99, free: a hit through column 98's dilation
-    assert karto_edge_band(grid, band).all()
-    points = np.vstack((on_minus_y, band))
+    beside = run(x, 1.0, x, 3.0, 40)  # column 99, free: a hit through column 98's dilation
+    points = np.vstack((on_minus_y, beside))
     hits = np.ones(len(points), bool)
-    assert matched_wall_normal_eig(grid, points, hits) >= EDGE_MIN_NORMAL_EIG  # every hit's normal
-    assert matched_wall_normal_eig(grid, points, hits, karto_edge_band(grid, points)) < EDGE_MIN_NORMAL_EIG
+    assert matched_wall_normal_eig(grid, points, hits) < EDGE_MIN_NORMAL_EIG
+    on_column = run(4.93, 1.0, 4.93, 3.0, 40)  # on column 98 itself: its normal counts
+    assert matched_wall_normal_eig(grid, np.vstack((on_minus_y, on_column)), hits) >= EDGE_MIN_NORMAL_EIG
 
 
 def test_the_band_stops_at_the_other_axis_minus_edges():
