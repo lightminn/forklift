@@ -45,6 +45,14 @@ class PtyLink:
     def service(self, host, now_ns):
         return service_fd(self.tty, host, now_ns, tx_enabled=self.tx_enabled)
 
+    # the tool's one release path (P4b-1 1-5): no recovery claim here, so it always succeeds; the pty itself is the
+    # fixture's to close
+    ended = None
+    abandoned = False
+
+    def close(self, why: str = "exit") -> bool:
+        return True
+
 
 @pytest.fixture
 def bench(mcu_model):

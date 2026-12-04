@@ -425,6 +425,11 @@ class Ownership:
         current, rec = self._judge_locked()
         return rec if current else None
 
+    def held_here(self) -> bool:
+        """This thread holds the state lock (inside a ``send_guard``): a release here would self-block, so a link's
+        close refuses it (Codex P4b-1 round 9 P3)."""
+        return str(self._paths.lock) in _held_set()
+
     def release(self, timeout_s: float = 1.0) -> None:
         """End this handle before its link fd is closed (link swap, reconnect, boot change, exit).
 
@@ -445,6 +450,25 @@ class Ownership:
             return False
         try:
             return self._current_locked() is not None
+        finally:
+            _release(self._paths, fd)
+
+    def motion_refusal(self, actor: str, *, scope: str | None = None, timeout_s: float = 0.05) -> str | None:
+        """What this claim's guard would answer for ``actor`` now, for an operator's display only (P4b-1 1-4: the
+        bench queue, the teleop preview) -- the write boundary's guard is what refuses. None = may move; else the
+        refusal code, ``recovery_owner_lost`` when the record is no longer this claim's, ``recovery_busy`` when the
+        lock was not had within ``timeout_s``."""
+        if actor not in ACTORS:
+            raise ValueError(f"unknown actor {actor!r}")
+        try:
+            fd = _acquire(self._paths, timeout_s)
+        except LockTimeout:
+            return "recovery_busy"
+        try:
+            current, rec = self._judge_locked()
+            if not current:
+                return "recovery_owner_lost"
+            return motion_refusal(rec, actor, run_id=self._run_id, scope=scope)
         finally:
             _release(self._paths, fd)
 
