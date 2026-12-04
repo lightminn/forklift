@@ -43,6 +43,21 @@ test("a wheel seen turning the other way says the sign is not applied yet (plan 
   assert.equal(row(rows, "mt_right").cls, "warn");
 });
 
+test("a reversed wheel whose sign has since been changed reads as applied; a same one changed since warns", () => {
+  // Codex impl review round 25 P2-2: the evidence names the duty_sign it was seen under
+  const ev = [{ record: "x.md", date: "2026-11-26", observed: "same", duty_sign: 1 },
+    { record: "y.md", date: "2026-12-05", observed: "reversed", duty_sign: 1 }];
+  const before = partsRows(parts({ direction_evidence: ev }));
+  assert.match(row(before, "mt_right").text, /실차 방향 반대 관측 · 부호 미반영/);
+  const mt = { measured: false, wheels: [wheel("ok"), wheel("ok")], duty_sign: [-1, -1] };
+  const after = partsRows(parts({ direction_evidence: ev, mt }));
+  assert.match(row(after, "mt_right").text, /실차 방향 반대 관측 · 부호 반영\(−1\)/);
+  assert.doesNotMatch(row(after, "mt_right").text, /미반영/);
+  assert.equal(row(after, "mt_right").cls, "ok");
+  assert.match(row(after, "mt_left").text, /관측 뒤 부호 바뀜 · 방향 재확인 필요/);
+  assert.equal(row(after, "mt_left").cls, "warn");
+});
+
 test("each state reads as what it takes away", () => {
   const rows = partsRows(parts({
     steering: "unknown", lift: "missing",
@@ -94,6 +109,9 @@ test("the duty in force is the host's: half the effective cap while latched, the
   assert.match(half.text, /→ 지금 0\.05 /);
   const lower = capView(parts(), true, { latched: {}, duty_now: 0.106 });
   assert.equal(lower.text, "개루프(DEGRADE) · duty 상한 0.30 (직진 실효 0.11)");
+  // Codex impl review round 25 P2-1: taken at a turn, it is the outer wheel's
+  const turn = capView(parts(), true, { latched: {}, duty_now: 0.12, duty_turning: true });
+  assert.equal(turn.text, "개루프(DEGRADE) · duty 상한 0.30 (선회 바깥 바퀴 실효 0.12)");
 });
 
 test("an off for the next arming reads as such, and so does an on", () => {

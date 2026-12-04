@@ -490,6 +490,17 @@ def test_the_duty_now_shown_follows_the_turn():
     r.run(80, teleop=turn)
     top = KFF * top_wheel(r, n)
     assert top > 0 and r.bridge.permit_view()["duty_now"] == pytest.approx(top, rel=1e-3), top
+    assert r.bridge.permit_view()["duty_turning"] is True
+
+
+def test_the_duty_now_says_whether_it_is_taken_at_a_turn():
+    """Codex impl review round 25 P2-1: unlatched, after a turn the 'now' duty is the outer wheel's -- the view says
+    it is a turn's so the console does not call it the straight-ahead cap; before any turn it is straight."""
+    r = armed(drig(floor=Floor("ok", 1.0), duty_cap=0.30))
+    assert r.bridge.permit_view()["duty_turning"] is False
+    r.run(20, teleop={"speed_ratio": 1.0, "curvature_ratio": 1.0, "extra": {"drive_input_released": False}})
+    v = r.bridge.permit_view()
+    assert v["duty_turning"] is True and not v["latched"]
 
 
 def test_a_disarm_in_between_does_not_release_the_latch():

@@ -248,7 +248,7 @@ PARTS_SCHEMA = "teleop_parts/1"
 @dataclass(frozen=True)
 class TeleopParts:
     config: PartsConfig
-    direction_evidence: tuple  # per wheel {"record", "date"} or None (not recorded)
+    direction_evidence: tuple  # per wheel {"record", "date", "observed", "duty_sign"} or None (not recorded)
     sha256: str  # of the file's bytes (the teleop record carries it)
     path: str
 
@@ -278,13 +278,20 @@ def load_parts(path, *, duty_sign: tuple[int, int]) -> TeleopParts:
         if e is None:
             evidence.append(None)
             continue
-        if not isinstance(e, dict) or set(e) - {"observed"} != {"record", "date"} or not isinstance(e["record"], str):
+        if not isinstance(e, dict) or set(e) - {"observed", "duty_sign"} != {"record", "date"} \
+                or not isinstance(e["record"], str):
             raise ValueError(f"wheel_direction_evidence.{side} must be null or hold record and date")
         # plan 2.8: a record that shows the wheel turning the other way ("reversed") stands until the user decides
         # the sign (Codex impl review round 24 P2-2); the same way is the default
         observed = e.get("observed", "same")
         if observed not in ("same", "reversed"):
             raise ValueError(f"wheel_direction_evidence.{side}.observed must be same or reversed")
-        evidence.append({"record": e["record"], "date": str(e["date"]), "observed": observed})
+        # the duty_sign the wheel was seen under: the console tells a reversal not yet applied from one applied
+        # (Codex impl review round 25 P2-2); a reversed record must name it
+        seen = e.get("duty_sign")
+        if (seen is None and observed == "reversed") or (seen is not None and (isinstance(seen, bool)
+                                                                                or seen not in (1, -1))):
+            raise ValueError(f"wheel_direction_evidence.{side}.duty_sign must be +1 or -1 (required when reversed)")
+        evidence.append({"record": e["record"], "date": str(e["date"]), "observed": observed, "duty_sign": seen})
     cfg = PartsConfig(duty_sign=tuple(duty_sign), mt_installed=(mt["left"], mt["right"]))
     return TeleopParts(cfg, tuple(evidence), hashlib.sha256(raw).hexdigest(), str(path))

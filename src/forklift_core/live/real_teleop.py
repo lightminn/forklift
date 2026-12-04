@@ -877,7 +877,8 @@ class TeleopBridge:
     def permit_view(self) -> dict:
         return {"reason": self._permit_last, "latched": {str(d): r for d, r in self._latch.items()},
                 "cap_mps": None if not self.degrade else self._cap_axle_mps(),
-                "duty_now": None if not self.degrade else self._duty_now()}
+                "duty_now": None if not self.degrade else self._duty_now(),
+                "duty_turning": None if not self.degrade else self._duty_at_turn()}
 
     def _cut_pending(self, now_ns: int, why: str) -> None:
         """The DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the adapter is
@@ -928,16 +929,27 @@ class TeleopBridge:
             return permit  # no limit to show (a STOP): none is made up from the last reason (round 4 P2-2)
         return {**permit, "limit_mps": min(float(lim), self._cap_axle_mps(direction, self._out_kappa))}
 
-    def _duty_now(self) -> float:
-        """The open-loop duty the effective cap allows the fastest wheel at the turn last driven (straight ahead
-        before any): the operator's duty cap or the teleop command cap's wheel duty, the lower, halved while latched
-        (the console's cap line; Codex impl review round 24 P2-1: the outer wheel of a turn)."""
+    def _turn_duty(self) -> float | None:
+        """The fastest wheel's duty at the turn last driven under the effective cap; None straight or before any."""
         k = self._out_kappa
         if k:
             v = self._cap_axle_mps(1, k)
             ref = self.kin.command(v, k)
             if not isinstance(ref, DriveRefusal) and v > 0:
                 return self.kff * max(abs(float(w)) for w in ref.wheel_rates_rad_s)
+        return None
+
+    def _duty_at_turn(self) -> bool:
+        """Whether _duty_now is a turn's outer wheel (the console then does not call it straight; round 25 P2-1)."""
+        return self._turn_duty() is not None
+
+    def _duty_now(self) -> float:
+        """The open-loop duty the effective cap allows the fastest wheel at the turn last driven (straight ahead
+        before any): the operator's duty cap or the teleop command cap's wheel duty, the lower, halved while latched
+        (the console's cap line; Codex impl review round 24 P2-1: the outer wheel of a turn)."""
+        turn = self._turn_duty()
+        if turn is not None:
+            return turn
         ref = self.kin.command(self._teleop_cap_mps(1), 0.0)
         teleop = math.inf if isinstance(ref, DriveRefusal) else \
             self.kff * max(abs(float(w)) for w in ref.wheel_rates_rad_s)

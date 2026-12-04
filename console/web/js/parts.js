@@ -5,7 +5,20 @@ const LIDAR_WHY = { not_given: "스캔 소켓 없음", mount_unmeasured: "장착
 const UNCONFIRMED = { still_under_duty: "구동 중 정지", other_moved: "좌우 불일치", both_still: "둘 다" };
 const OFFABLE = ["steering", "lift", "mt_left", "mt_right"];
 
-function mtText(w, evidence, estimate) {
+// ``sign``: the wheel's duty_sign in force (parts.mt.duty_sign); the evidence names the one it was seen under
+// (Codex impl review round 25 P2-2), so a reversal applied since reads as applied and a sign changed after a
+// same-way record warns.
+function dirText(evidence, sign) {
+  if (!evidence) return " · 실차 방향 미기록";
+  const seen = evidence.duty_sign;
+  const changed = (seen === 1 || seen === -1) && (sign === 1 || sign === -1) && seen !== sign;
+  if (evidence.observed === "reversed") {
+    return changed ? ` · 실차 방향 반대 관측 · 부호 반영(${sign < 0 ? "−1" : "+1"})` : " · 실차 방향 반대 관측 · 부호 미반영";
+  }
+  return changed ? " · 관측 뒤 부호 바뀜 · 방향 재확인 필요" : "";
+}
+
+function mtText(w, evidence, estimate, sign) {
   const base = !w ? "—"
     : w.state === "ok" ? "정상 · 제어 미사용(개루프)"
     : w.state === "unobserved" ? "미관측 → 속도 미측정"
@@ -15,14 +28,12 @@ function mtText(w, evidence, estimate) {
     : w.reason === "polarity" ? "없음 · MT 극성 이상 → 속도·위치 제외"
     : "없음 · MT 이상 관측(상세 원인 미확인) → 속도·위치 제외";
   const est = estimate ? ` · 속도 추정 ${estimate.mps.toFixed(2)} m/s · 판정엔 미측정` : "";
-  const dir = !evidence ? " · 실차 방향 미기록"
-    : evidence.observed === "reversed" ? " · 실차 방향 반대 관측 · 부호 미반영" : "";
-  return base + est + dir;
+  return base + est + dirText(evidence, sign);
 }
 
 function cls(text) {
   // a wheel seen turning the other way warns whatever its MT reads (plan 2.8)
-  return /반대 관측/.test(text) ? "warn" : /^정상|^미사용/.test(text) ? "ok" : /^끔/.test(text) ? "muted" : "warn";
+  return /부호 미반영|방향 재확인 필요/.test(text) ? "warn" : /^정상|^미사용/.test(text) ? "ok" : /^끔/.test(text) ? "muted" : "warn";
 }
 
 export function partsRows(parts, estimate = null) {
@@ -30,6 +41,7 @@ export function partsRows(parts, estimate = null) {
   const off = parts.off ?? {};
   const wheels = parts.mt?.wheels ?? [];
   const ev = parts.direction_evidence ?? [null, null];
+  const sign = parts.mt?.duty_sign ?? [null, null];
   // the operator's off goes out with the next ARM (plan 2.7): "off_next" / "on_next" while an arming runs without
   // it or with it
   const steer = parts.steering === "off_next" ? "정상 · 끔 예약(다음 무장부터)"
@@ -47,8 +59,8 @@ export function partsRows(parts, estimate = null) {
   const rows = [
     ["steering", "조향 KTH", steer],
     ["lift", "승강 KTH", lift],
-    ["mt_left", "MT L", mtText(wheels[0], ev[0], estimate?.wheel === 0 ? estimate : null)],
-    ["mt_right", "MT R", mtText(wheels[1], ev[1], estimate?.wheel === 1 ? estimate : null)],
+    ["mt_left", "MT L", mtText(wheels[0], ev[0], estimate?.wheel === 0 ? estimate : null, sign[0])],
+    ["mt_right", "MT R", mtText(wheels[1], ev[1], estimate?.wheel === 1 ? estimate : null, sign[1])],
     ["lidar", "라이다", lidar],
     ["imu", "IMU", "미사용"],
     ["camera", "카메라", "미사용"],
@@ -60,8 +72,9 @@ export function partsRows(parts, estimate = null) {
 
 // The cap line (always shown while DEGRADE, the lead's condition (a)) and the fore-aft input's real state
 // (``released`` true / false / null, inputs.js driveReleased).
-// ``permit``: the session's degrade_permit (its duty_now is the duty the effective cap allows straight ahead, halved
-// while latched -- the teleop command cap may be the lower one).
+// ``permit``: the session's degrade_permit (its duty_now is the duty the effective cap allows the fastest wheel,
+// halved while latched -- the teleop command cap may be the lower one; duty_turning: taken at the last turn, the
+// outer wheel's, round 25 P2-1).
 export function capView(parts, released, permit = null) {
   if (!parts || parts.degrade !== true) return null;
   const cap = Number(parts.duty_cap);
@@ -69,7 +82,7 @@ export function capView(parts, released, permit = null) {
   const now = Number.isFinite(permit?.duty_now) ? permit.duty_now : cap * (latched ? 0.5 : 1);
   const text = `개루프(DEGRADE) · duty 상한 ${cap.toFixed(2)}`
     + (latched ? ` → 지금 ${now.toFixed(2)} (장애물 정지 해제 · 현재 키 입력으로 주행 가능)`
-      : now < cap - 1e-9 ? ` (직진 실효 ${now.toFixed(2)})` : "");
+      : now < cap - 1e-9 ? ` (${permit?.duty_turning === true ? "선회 바깥 바퀴" : "직진"} 실효 ${now.toFixed(2)})` : "");
   const input = `전후 입력: ${released === true ? "놓음" : released === false ? "누름" : "알 수 없음"}`;
   return { text, input, value: cap };
 }
