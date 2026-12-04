@@ -1,0 +1,251 @@
+"""The teleop bridge in a DEGRADE session (docs/plans/2026-12-04-teleop-degraded-parts.md 2.2, 2.4, 3.3, 3.5): parts
+missing or invalid never refuse the arm and never stop the truck; they only take away what rests on them. The overspeed
+stop stays, judged only when both MT readings are valid (the lead's condition)."""
+
+import math
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from forklift_core.live import real_teleop as rt
+from forklift_core.live.teleop_parts import TeleopParts, PartsConfig
+from forklift_core.mcu_link.messages import (
+    ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, STOP_FAULTS, Arm, Drive, FaultFlag, Mode,
+)
+from test_teleop_bridge_cycle import VEH, FakeMcu, Rig
+
+REPO = Path(__file__).resolve().parents[3]
+KFF = rt.open_loop_kff(VEH)
+
+
+class DegradeMcu(FakeMcu):
+    """The stand-in MCU with a DEGRADE arming: the duty it reports is kff x target (open loop, duty_sign +1), a wheel
+    whose counts are frozen still turns, the steering may be NaN."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.frozen: set[int] = set()
+        self.q_nan = False
+        self.arm_flags = []
+        self.count_jump = [0, 0]  # added to a wheel's counts once, in the next STATE
+
+    def receive(self, msg, seq):
+        if isinstance(msg, Arm) and not self.deaf:
+            self.arm_flags.append(msg.teleop_flags)
+            # a DEGRADE ARM from a FAULT whose latch is MT parts only (plan 1.2)
+            if self.mode == Mode.FAULT and (msg.teleop_flags or 0) & ARM_DEGRADE \
+                    and not (self.faults & STOP_FAULTS):
+                self.mode, self.faults = Mode.DISARMED, FaultFlag(0)
+        super().receive(msg, seq)
+
+    def advance(self, dt_us):
+        before = list(self.counts)
+        super().advance(dt_us)
+        for w in self.frozen:
+            self.counts[w] = before[w]
+        for w in (0, 1):
+            self.counts[w] += self.count_jump[w]
+            self.count_jump[w] = 0
+
+    def state(self):
+        s = super().state()
+        duty = tuple(int(round(KFF * c * 1e4)) for c in self.cmd) if self.mode == Mode.ARMED else (0, 0)
+        return replace(s, duty_e4=(duty[0], duty[1], 0, 0), steering_rad=math.nan if self.q_nan else s.steering_rad)
+
+
+def parts(**cfg):
+    return TeleopParts(PartsConfig(**cfg), (None, None), "0" * 64, "test")
+
+
+def drig(*, cfg=None, duty_cap=0.30, mcu=None, **kw):
+    return Rig(mcu=mcu or DegradeMcu(), arbiter_kw={"speed_unmeasured_ok": True},
+               bridge_kw={"parts": parts(**(cfg or {})), "kff": KFF, "duty_cap": duty_cap}, **kw)
+
+
+def armed(r):
+    r.to_teleop()
+    r.arm()
+    assert r.bridge.phase == rt.READY and r.host.ready, (r.bridge.phase, r.recs[-1])
+    return r
+
+
+FWD = {"speed_ratio": 1.0, "curvature_ratio": 0.0}
+
+
+def stops(r):
+    return [rec.get("stop") for rec in r.recs if rec.get("stop")]
+
+
+# --- the kff the host assumes is the board's ---------------------------------------------------------------------
+def test_the_hosts_kff_is_the_boards_expression():
+    src = (REPO / "firmware" / "boards" / "weact_h743" / "src" / "board_config.c").read_text()
+    m = re.search(r"\.kff = 1\.0f / \(FW_MAX_WHEEL_RAD_S \* ([0-9.]+)f\)", src)
+    assert m and float(m.group(1)) == rt.KFF_HEADROOM
+    assert KFF == pytest.approx(1.0 / (VEH.wheel_rate_limit_rad_s * rt.KFF_HEADROOM))
+
+
+# --- arming ------------------------------------------------------------------------------------------------------
+def test_unobserved_encoders_enter_teleop_arm_with_degrade_and_drive():
+    """A truck whose wheels never turned since the boot: the speed is unmeasured, the stand waiver opens the entry,
+    the ARM carries DEGRADE and the truck drives (no not_standing wait)."""
+    r = armed(drig())
+    assert r.mcu.arm_flags[-1] == ARM_DEGRADE
+    assert r.recs[-1]["parts"]["mt"]["wheels"][0]["state"] == "unobserved"
+    n = len(r.sent)
+    r.run(20, teleop=FWD)
+    assert r.nonzero_sent(n) and not stops(r)
+
+
+def test_a_degrade_session_reports_open_loop_and_the_cap():
+    r = armed(drig(duty_cap=0.25))
+    p = r.recs[-1]["parts"]
+    assert p["degrade"] is True and p["duty_cap"] == 0.25
+
+
+def test_operator_off_parts_go_on_the_next_arm():
+    r = drig()
+    r.bridge.set_part_off("steering", True)
+    r.bridge.set_part_off("lift", True)
+    armed(r)
+    assert r.mcu.arm_flags[-1] == ARM_DEGRADE | ARM_STEER_OFF | ARM_LIFT_OFF
+
+
+def test_a_fault_with_only_an_encoder_part_latched_arms_with_degrade():
+    r = drig()
+    r.mcu.mode, r.mcu.faults = Mode.FAULT, FaultFlag.ENCODER_JUMP_L
+    armed(r)
+    assert r.mcu.arm_flags[-1] == ARM_DEGRADE
+
+
+def test_a_fault_with_a_stop_bit_latched_is_never_armed():
+    r = drig()
+    r.mcu.mode, r.mcu.faults = Mode.FAULT, FaultFlag.ENCODER_JUMP_L | FaultFlag.OVERCURRENT_L
+    r.to_teleop()
+    r.arm()
+    assert r.bridge.phase != rt.READY and not r.mcu.arm_flags
+    # the bridge waits with the reason on the record (no ARM asked, so no arm-refused stop)
+    assert r.recs[-1]["arm_wait"] == "mcu_fault" and not stops(r)
+
+
+def test_without_parts_the_arm_is_the_12_byte_one():
+    r = Rig()
+    r.to_teleop()
+    r.arm()
+    assert r.bridge.phase == rt.READY
+    arms = [m for _, m in r.sent if isinstance(m, Arm)]
+    assert arms and all(m.teleop_flags is None for m in arms)
+
+
+# --- the MT reading ----------------------------------------------------------------------------------------------
+def test_a_frozen_encoder_while_driving_neither_stops_nor_disarms():
+    r = armed(drig())
+    r.run(30, teleop=FWD)
+    assert r.recs[-1]["speed_invalid"] is None  # both wheels turned: measured
+    r.mcu.frozen = {0}
+    n = len(r.sent)
+    r.run(40, teleop=FWD)
+    assert not stops(r) and r.bridge.phase == rt.READY and r.nonzero_sent(n)
+    rec = r.recs[-1]
+    assert rec["speed_invalid"] == "unmeasured"
+    assert rec["parts"]["mt"]["wheels"][0]["state"] == "unconfirmed"
+    assert rec["speed_estimate"]["wheel"] == 1
+
+
+def test_an_encoder_diagnosis_bit_while_driving_is_no_stop():
+    r = armed(drig())
+    r.run(30, teleop=FWD)
+    r.mcu.faults = FaultFlag.ENCODER_JUMP_L
+    r.run(20, teleop=FWD)
+    assert not stops(r) and r.bridge.phase == rt.READY
+    assert r.recs[-1]["parts"]["mt"]["wheels"][0]["state"] == "missing"
+
+
+def test_a_jump_carrying_a_huge_count_is_no_overspeed():
+    """The lead's condition: an MT anomaly's fake speed never stops the truck -- the STATE carrying it included."""
+    r = armed(drig())
+    r.run(30, teleop=FWD)
+    r.mcu.faults = FaultFlag.ENCODER_JUMP_L
+    r.mcu.count_jump = [400_000, 0]
+    r.run(20, teleop=FWD)
+    assert "overspeed" not in stops(r) and r.bridge.phase == rt.READY
+
+
+def test_an_uninstalled_encoders_wobble_is_no_overspeed():
+    r = armed(drig(cfg={"mt_installed": (True, False)}))
+    r.run(30, teleop=FWD)
+    r.mcu.count_jump = [0, 400_000]
+    r.run(5, teleop=FWD)
+    assert "overspeed" not in stops(r)
+    assert r.recs[-1]["parts"]["mt"]["wheels"][1]["reason"] == "not_installed"
+
+
+def test_a_real_overspeed_on_two_valid_encoders_still_stops():
+    r = armed(drig())
+    r.run(30, teleop=FWD)
+    r.mcu.extra_rate = 6.0
+    r.run(10, teleop=FWD)
+    assert "overspeed" in stops(r)
+
+
+# --- the steering ------------------------------------------------------------------------------------------------
+def test_an_unknown_steering_drives_straight_with_steering_zero():
+    r = drig()
+    r.mcu.q_nan = True
+    armed(r)
+    n = len(r.sent)
+    r.run(20, teleop={"speed_ratio": 1.0, "curvature_ratio": 0.8})
+    assert not stops(r) and r.bridge.phase == rt.READY
+    drives = [m for _, m in r.sent[n:] if isinstance(m, Drive)]
+    assert drives and all(m.steering_rad == 0.0 for m in drives)
+    nz = r.nonzero_sent(n)
+    assert nz and all(m.left_wheel_rad_s == pytest.approx(m.right_wheel_rad_s) for m in nz)
+    assert r.recs[-1]["parts"]["steering"] == "unknown"
+
+
+def test_an_unknown_steering_does_not_creep_for_the_steering():
+    """The steering error is not judged without a steering (plan 2.2): a turn request drives as fast as straight."""
+    tops = []
+    for curv in (0.0, 0.8):
+        r = drig()
+        r.mcu.q_nan = True
+        armed(r)
+        n = len(r.sent)
+        r.run(40, teleop={"speed_ratio": 1.0, "curvature_ratio": curv})
+        tops.append(max(abs(m.left_wheel_rad_s) for m in r.nonzero_sent(n)))
+    assert tops[1] == pytest.approx(tops[0], rel=1e-6)
+
+
+# --- the operator's duty cap -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("curv", [0.0, 0.8])
+def test_the_duty_cap_bounds_each_wheel_target(curv):
+    cap = 0.05
+    r = armed(drig(duty_cap=cap))
+    n = len(r.sent)
+    r.run(30, teleop={"speed_ratio": 1.0, "curvature_ratio": curv})
+    nz = r.nonzero_sent(n)
+    assert nz
+    assert max(max(abs(m.left_wheel_rad_s), abs(m.right_wheel_rad_s)) for m in nz) <= cap / KFF + 1e-6
+    assert max(abs(c) for c in r.mcu.cmd) * KFF <= cap + 1e-6
+
+
+def test_the_duty_cap_is_clamped_to_its_range():
+    r = drig()
+    assert r.bridge.set_duty_cap(2.0) == 0.80 and r.bridge.set_duty_cap(0.0) == 0.05
+
+
+# --- the wall escape ---------------------------------------------------------------------------------------------
+WALL = lambda c, d, v: (1.0, "ok") if d > 0 else (0.0, "blocked_behind")  # noqa: E731
+
+
+def test_no_escape_is_offered_in_a_degrade_session():
+    """A measured stand with a wall behind (the escape's case, test_teleop_bridge_escape): no offer in DEGRADE."""
+    r = armed(drig())
+    r.run(30, teleop=FWD)
+    r.run(120, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0})
+    assert r.recs[-1]["speed_invalid"] is None and r.arbiter.stop_confirmed  # measured, standing
+    r.bridge.floor_permit = WALL
+    r.run(20, teleop=FWD)
+    assert r.recs[-1].get("direction_cut") is not None  # held by the unasked direction, as the escape's case
+    assert r.bridge.offer is None and r.bridge.offer_view() is None

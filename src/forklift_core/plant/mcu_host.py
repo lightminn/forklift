@@ -211,6 +211,11 @@ class McuLinkHost:
 
     # ---------------------------------------------------------------- state
     @property
+    def steering_zeroed(self) -> bool:
+        """A DEGRADE arming whose steering is cut, off or NaN: its DRIVEs carry steering 0 (plan 2.1)."""
+        return self._steer_zero
+
+    @property
     def authorized(self) -> bool:
         return self._auth in (_ZERO_PENDING, _READY)
 
