@@ -84,14 +84,15 @@ def matched_wall_normal_eig(grid: slam_map.Grid, points, on_wall) -> float:
     lie along a line (smaller / larger eigenvalue at most ``EDGE_NORMAL_LINEAR``): a dense scan close to a wall puts
     neighbouring endpoints millimetres apart, where the range error turns a chord through them any way. A hit with no
     normal adds nothing but still counts, so a few normals do not speak for every hit. A hit only through the dilation
-    (its own cell free) gives none: the map shows no wall where it ended. Codex edge rounds 2-8."""
+    (its own cell free, as ``karto_cells`` finds it) gives none: the map shows no wall where it ended. Codex edge
+    rounds 2-9."""
     points = np.asarray(points, float).reshape(-1, 2)
     on_wall = np.asarray(on_wall, bool)
     if not on_wall.any():
         return 0.0
     occupied = grid.occupied()
     h, w = occupied.shape
-    rows, cols, inside = grid.cells_of(points)
+    rows, cols, inside = karto_cells(grid, points)
     evidence = on_wall & inside
     evidence[inside] &= occupied[rows[inside], cols[inside]]
     c0s, s0s = math.cos(grid.origin[2]), math.sin(grid.origin[2])
@@ -120,6 +121,26 @@ def matched_wall_normal_eig(grid: slam_map.Grid, points, on_wall) -> float:
     return float(np.linalg.eigvalsh(m / int(on_wall.sum()))[0])
 
 
+def _grid_local(grid: slam_map.Grid, points) -> tuple[np.ndarray, np.ndarray]:
+    """World ``points`` in grid-local cell units (as ``Grid.cells_of``, before rounding)."""
+    points = np.asarray(points, float).reshape(-1, 2)
+    dx, dy = points[:, 0] - grid.origin[0], points[:, 1] - grid.origin[1]
+    c, s = math.cos(grid.origin[2]), math.sin(grid.origin[2])
+    return (c * dx + s * dy) / grid.resolution_m, (-s * dx + c * dy) / grid.resolution_m
+
+
+def karto_cells(grid: slam_map.Grid, points) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(rows, cols, inside) of world ``points`` as Karto files a hit: cell round((x - origin) / resolution), the cells
+    centred on origin + i * resolution (Karto.h WorldToGrid) -- a wall 3 cm in from the origin is in cell 1 of a 5 cm
+    grid, where ``Grid.cells_of`` (floor) reads cell 0 (Codex edge round 9 P2)."""
+    gx, gy = _grid_local(grid, points)
+    with np.errstate(invalid="ignore"):
+        cols, rows = np.floor(gx + 0.5), np.floor(gy + 0.5)
+    h, w = grid.data.shape
+    inside = np.isfinite(cols) & np.isfinite(rows) & (rows >= 0) & (rows < h) & (cols >= 0) & (cols < w)
+    return np.where(inside, rows, 0).astype(int), np.where(inside, cols, 0).astype(int), inside
+
+
 def karto_edge_band(grid: slam_map.Grid, points) -> np.ndarray:
     """Which world ``points`` lie in the bucket slam_toolbox 2.8.5's Karto drops at the grid's +x / +y edges. Karto
     sizes its grid as round(extent / resolution) cells from the nearest hit and puts a hit into cell
@@ -127,11 +148,7 @@ def karto_edge_band(grid: slam_map.Grid, points) -> np.ndarray:
     survey's farthest walls -- are in neither the bundle's grid nor /map (upstream Jazzy adds a cell; the image does
     not; plan 2026-12-03-real-survey-map 5, lead decision (a) 2026-12-04). The band stays on the inner side of the
     other axis's far edge and short of its -x / -y edge, which Karto keeps."""
-    points = np.asarray(points, float).reshape(-1, 2)
-    dx, dy = points[:, 0] - grid.origin[0], points[:, 1] - grid.origin[1]
-    c, s = math.cos(grid.origin[2]), math.sin(grid.origin[2])
-    gx = (c * dx + s * dy) / grid.resolution_m  # grid-local, in cells (as Grid.cells_of)
-    gy = (-s * dx + c * dy) / grid.resolution_m
+    gx, gy = _grid_local(grid, points)
     h, w = grid.data.shape
     return (((gx >= w - 0.5) & (gx < w + 0.5) & (gy >= 0) & (gy < h + 0.5))
             | ((gy >= h - 0.5) & (gy < h + 0.5) & (gx >= 0) & (gx < w + 0.5)))
@@ -380,6 +397,6 @@ class BridgeCore:
 
 
 __all__ = ["BridgeCore", "CHECK", "EDGE_MIN_NORMAL_EIG", "EDGE_NORMAL_CELLS", "EDGE_NORMAL_LINEAR", "EDGE_SURFACE_DEG",
-           "EDGE_SURFACE_HALF_M", "EDGE_SURFACE_SPAN_M", "EXPECT", "STARTUP_SCANS", "WARMUP_S", "karto_edge_band",
+           "EDGE_SURFACE_HALF_M", "EDGE_SURFACE_SPAN_M", "EXPECT", "STARTUP_SCANS", "WARMUP_S", "karto_cells", "karto_edge_band",
            "matched_wall_normal_eig", "scan_surface_normal",
            "start_check_fraction"]

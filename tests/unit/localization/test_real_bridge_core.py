@@ -266,8 +266,8 @@ def test_a_few_normals_do_not_speak_for_every_hit():
     data[50, 38:47] = 100  # a short wall along x
     data[58:67, 70] = 100  # a short wall along y
     grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
-    sparse = run(0.03, 0.0, 0.03, 4.9, 138)
-    along_x, along_y = run(2.0, 2.53, 2.2, 2.53, 5), run(3.53, 3.0, 3.53, 3.2, 5)
+    sparse = run(0.01, 0.0, 0.01, 4.9, 138)
+    along_x, along_y = run(2.0, 2.51, 2.2, 2.51, 5), run(3.51, 3.0, 3.51, 3.2, 5)
     assert eig_of(grid, along_x, along_y) >= 0.25  # alone they face both ways (each run's two ends have no normal)
     assert eig_of(grid, sparse, along_x, along_y) < EDGE_MIN_NORMAL_EIG
 
@@ -298,15 +298,15 @@ def test_a_map_normal_must_agree_with_the_surface_the_scan_saw():
     wall along y, normal x, while the scan runs along x past its end cell). A map normal counts only within 30 degrees
     of the scan's own surface normal there (fitted to the consecutive endpoints)."""
     grid = stub_grid()
-    lead_in = run(2.40, 0.525, 2.495, 0.525, 20)  # along x, in free cells (no normal)
-    on_end = run(2.505, 0.525, 2.545, 0.525, 15)  # in the wall's end cell (row 10, column 50)
+    lead_in = run(2.35, 0.50, 2.47, 0.50, 20)  # along x, in free cells (no normal)
+    on_end = run(2.48, 0.50, 2.52, 0.50, 15)  # in the wall's end cell (row 10, column 50: centre (2.50, 0.50))
     thin = run(2.0, 4.87, 2.7, 4.87, 15)
     assert eig_of(grid, lead_in, on_end, thin) < EDGE_MIN_NORMAL_EIG
     with pytest.MonkeyPatch.context() as mp:  # 91 degrees: any direction -- the end cell's normal comes back
         mp.setattr(real_bridge_core, "EDGE_SURFACE_DEG", 91.0)
         assert eig_of(grid, lead_in, on_end, thin) >= EDGE_MIN_NORMAL_EIG
     # a lone endpoint has no surface to compare with: no normal
-    assert eig_of(grid, np.array([[3.53, 4.87]]), np.array([[2.52, 0.525]])) == 0.0
+    assert eig_of(grid, np.array([[3.53, 4.87]]), np.array([[2.50, 0.50]])) == 0.0
 
 
 def test_the_scan_surface_is_fitted_over_a_span_longer_than_the_range_error():
@@ -315,8 +315,8 @@ def test_the_scan_surface_is_fitted_over_a_span_longer_than_the_range_error():
     cell's normal across the face passed again. The scan's surface is the line fitted to the consecutive endpoints
     within EDGE_SURFACE_HALF_M of the hit, only where they span EDGE_SURFACE_SPAN_M and lie along a line."""
     grid = stub_grid()
-    lead_in = run(2.40, 0.525, 2.495, 0.525, 20)
-    on_end = run(2.501, 0.525, 2.549, 0.525, 97)  # 0.5 mm apart in the end cell, +-5 mm across the face
+    lead_in = run(2.35, 0.50, 2.47, 0.50, 20)
+    on_end = run(2.4801, 0.50, 2.5199, 0.50, 97)  # 0.4 mm apart in the end cell, +-5 mm across the face
     on_end[:, 1] += np.random.default_rng(6).uniform(-0.005, 0.005, len(on_end))
     thin = run(2.0, 4.87, 2.5, 4.87, 50)
     assert eig_of(grid, lead_in, on_end, thin) < EDGE_MIN_NORMAL_EIG  # the chord of fbd22a23 gave 0.287
@@ -332,13 +332,29 @@ def test_hits_matched_only_through_the_dilation_give_no_direction(x):
     data[0, :] = 100  # the -y wall
     data[:, 98] = 100  # a wall along y, one cell inside the +x edge
     grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
-    on_minus_y = run(1.0, 0.03, 3.0, 0.03, 40)
+    on_minus_y = run(1.0, 0.01, 3.0, 0.01, 40)
     beside = run(x, 1.0, x, 3.0, 40)  # column 99, free: a hit through column 98's dilation
     points = np.vstack((on_minus_y, beside))
     hits = np.ones(len(points), bool)
     assert matched_wall_normal_eig(grid, points, hits) < EDGE_MIN_NORMAL_EIG
-    on_column = run(4.93, 1.0, 4.93, 3.0, 40)  # on column 98 itself: its normal counts
+    on_column = run(4.91, 1.0, 4.91, 3.0, 40)  # on column 98 itself: its normal counts
     assert matched_wall_normal_eig(grid, np.vstack((on_minus_y, on_column)), hits) >= EDGE_MIN_NORMAL_EIG
+
+
+def test_a_hit_s_own_cell_is_the_one_karto_put_it_in():
+    """Codex edge round 9 P2: Karto puts a hit into cell round((x - origin) / resolution) -- the cells are centred on
+    origin + i * resolution -- so walls 3 cm in from the origin are stored in row / column 1, while floor() reads the
+    free cell 0. The own-cell test for a wall normal rounds as Karto does: at the exact pose the room is ready."""
+    data = np.zeros((100, 100), np.int8)
+    data[1, :] = data[:, 1] = 100  # walls at 3 cm, as Karto stores them
+    grid = slam_map.Grid(data, (0.0, 0.0, 0.0), RES)
+    ranges = rect_scan_of(A, 0.03, 5.01, 0.03, 5.01)(5, 0).ranges_m
+    assert start_check_fraction(grid, A, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0) >= 0.8
+    io = IO()
+    core = BridgeCore(io, SimpleNamespace(map_id="m1", grid=grid), (0.0, 0.0, 0.0, 0.0))
+    core.on_frame(hello(start=A))
+    bootstrap(core, io, 1, A, map_grid=grid, scan_of=rect_scan_of(A, 0.03, 5.01, 0.03, 5.01))
+    assert io.states()[-1] == (1, "ready"), io.frames[-1]
 
 
 def test_the_band_stops_at_the_other_axis_minus_edges():
