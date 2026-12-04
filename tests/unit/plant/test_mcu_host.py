@@ -686,3 +686,24 @@ def test_the_arming_zero_in_flight_is_never_voided():
     f = r.host.next_frame(r.now)
     assert f.kind == "DRIVE" and f.echo is not None
     assert r.host.void_inflight_drive(r.now, "latch") is False and not r.host.voided(f)
+
+
+def test_a_zero_drive_is_neither_voided_nor_dropped_by_a_nonzero_cut():
+    """Codex impl review round 8 P1-1: a held cycle cuts only the nonzero DRIVEs -- the zero a previous held cycle
+    queued, in flight or queued, still reaches the board."""
+    r = Rig()
+    r.ready()
+    zero = RearDrive(0.0, 0.0, 0.0, 0.0, 0.0, False)
+    assert r.host.drive(zero, 0.0, True, r.now + 100 * MS, r.now) is None
+    f = r.host.next_frame(r.now)
+    assert f.kind == "DRIVE" and not f.nonzero
+    assert r.host.void_inflight_drive(r.now, "motion_held") is False
+    assert r.host.drive(zero, 0.0, True, r.now + 100 * MS, r.now) is None
+    assert r.host.drive(drive_cmd(), 0.0, True, r.now + 100 * MS, r.now) is None
+    r.host.drop_frames(("DRIVE",), "motion_held", keep_arming_zero=True, nonzero_only=True)
+    r.host.frame_written(f, r.now)
+    left = []
+    while (g := r.host.next_frame(r.now)) is not None:
+        r.host.frame_written(g, r.now)
+        left.append(g.nonzero)
+    assert left == [False]

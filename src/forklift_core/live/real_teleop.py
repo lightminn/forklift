@@ -860,9 +860,10 @@ class TeleopBridge:
                 "duty_now": None if not self.degrade else self._duty_now()}
 
     def _cut_pending(self, now_ns: int, why: str) -> None:
-        """The DRIVEs made before this cycle never reach the board: the queued ones dropped (the arming zero kept),
-        the one the adapter is writing voided -- abandoned with the poison (Codex impl review rounds 4, 6, 7)."""
-        self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True)
+        """The nonzero DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the
+        adapter is writing voided -- abandoned with the poison (Codex impl review rounds 4, 6, 7). A zero DRIVE (a
+        held cycle's stop on its way) and the arming zero go on (round 8 P1-1)."""
+        self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True, nonzero_only=True)
         self.host.void_inflight_drive(int(now_ns), why)
 
     def _duty_after_latch(self, st, direction: int) -> bool:
@@ -998,6 +999,11 @@ class TeleopBridge:
             self.link.begin(now, lambda: self._read(now_ns, delay, lift),
                             first=lambda msg: msg.get("t") in PARTS_LEASED)
             reading = self.reading
+            if self.link.motion_held:
+                rec["motion_held"] = True
+                # the held cycle's cut, before anything this cycle may return on (an arming change, a disarm):
+                # nothing made before it reaches the board (Codex impl review rounds 7-8 P1-1/P1-2)
+                self._cut_pending(now_ns, "motion_held")
         else:
             feedback = self._read(now_ns, delay, lift)
             reading = self.reading
@@ -1276,9 +1282,6 @@ class TeleopBridge:
         # a request that takes motion away waits behind a parts request for the next cycle's reading: the motion is
         # held now -- a hard zero, the steering kept (Link.motion_held, Codex impl review rounds 5-6 P1-1)
         held = self.degrade and bool(getattr(self.link, "motion_held", False))
-        if held:
-            rec["motion_held"] = True
-            self._cut_pending(now_ns, "motion_held")  # nothing made before it reaches the board (round 7 P1-1)
         follow = (out.source == "teleop" and out.policy.drive_allowed and a.armed and a.preempt_latch is None
                   and active and bool(a.teleop.get("deadman")) and not held
                   and (reading.speed.valid or self._unmeasured(reading)))

@@ -19,12 +19,11 @@ LATEST = ("teleop", "echo", "input_state")
 
 
 def takes_away(msg: dict) -> bool:
-    """A request that only takes motion away (a disarm, a lease release, a pause, a cancel, the session's end, a
-    mode change to PAUSED): no reading decides it -- held back behind a parts request, it holds the motion at once
-    (Link.motion_held)."""
+    """A teleop request that takes motion away whatever the truck does (a disarm, a lease release, a mode change to
+    PAUSED): no reading decides it -- held back behind a parts request, it holds the motion at once
+    (Link.motion_held). The session's end is refused while moving, so it is not one (round 8 P1-3)."""
     t = msg.get("t")
-    return t in ("disarm", "lease_release", "mission_pause", "mission_cancel", "session_end") \
-        or (t == "mode_request" and msg.get("to") == "PAUSED")
+    return t in ("disarm", "lease_release") or (t == "mode_request" and msg.get("to") == "PAUSED")
 
 
 class Channels:
@@ -249,9 +248,10 @@ class Link:
             # core's output is a hard zero), so the wait costs no motion (Codex impl review rounds 5-6 P1-1)
             # -- only the lease holder's own (its lease id): another connection's would be refused, and never stops
             # the driver (round 7 P1-2)
+            # -- and only one the arbiter would take (its generation checks pass, round 8 P1-3)
             lease = self.a.lease
             self.motion_held = lease is not None and any(
-                takes_away(x[3]) and x[2] == lease.client_id and x[3].get("lease_id") == lease.lease_id
+                takes_away(x[3]) and x[2] == lease.client_id and self.a.request_problem(x[2], x[3]) is None
                 for x in self._kept)
             for kind, conn_id, client_id, extra in conns:
                 self._conn_event(kind, conn_id, client_id, extra, now, "cycle")

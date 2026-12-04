@@ -802,3 +802,22 @@ def test_a_held_cycle_cuts_the_drives_still_pending():
     assert f is not None
     (m,) = [x.message for x in r.dec.feed(f.data, r.now)]
     assert isinstance(m, Drive) and m.left_wheel_rad_s == 0.0 and m.right_wheel_rad_s == 0.0, m
+
+
+def test_a_held_cycle_cuts_even_when_the_output_returns_early():
+    """Codex impl review round 8 P1-2: the cut belongs to the held cycle itself, not to the output stage -- an
+    arming change (DISARMING) that returns before the output still leaves no old nonzero DRIVE pending."""
+    r = drig(arbiter_kw_extra={"parts_requests": True})
+    tok = tokened(r)
+    armed(r)
+    r.run(30, teleop=FWD)
+    cuts = []
+    r.host.void_inflight_drive = lambda now_ns, why: cuts.append(why) or False
+    r.bridge._output = lambda *a, **k: 0.0  # noqa: SLF001 -- the early return of a non-READY phase
+
+    def three(rr):
+        rr.say("targets_request")
+        rr.say("parts_set", part="mt_left", off=True, request_token=tok, request_seq=1)
+        rr.say("disarm")
+    rec = r.cycle(teleop=FWD, before=three)
+    assert rec.get("motion_held") is True and cuts == ["motion_held"]

@@ -520,6 +520,18 @@ class Arbiter:
         reply.update(fields)
         return reply
 
+    def request_problem(self, client_id: str, msg: dict) -> str | None:
+        """The generation checks ``_run`` gives a request (epoch, lease, control generation; a closing session),
+        without running it: the S6 link asks it before a held request holds the motion (teleop degraded parts, Codex
+        impl review round 8 P1-3). None: they pass."""
+        kind = msg.get("t")
+        problem = self._generation_problem(
+            client_id, msg, lease=kind in self._leased(),
+            control=not (kind == "disarm" and self.config.disarm_ignores_control_gen))
+        if problem is None and kind in self._leased() and self.session_request is not None:
+            return "session_ending"
+        return problem
+
     def _generation_problem(self, client_id: str, msg: dict, *, lease: bool, control: bool = True) -> str | None:
         if msg.get("session_epoch") != self.session_epoch:
             return "stale_epoch"

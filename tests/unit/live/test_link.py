@@ -292,7 +292,9 @@ def test_a_request_that_takes_motion_away_waits_in_order_and_holds_the_motion(cu
         ch.message("A", "op", {"t": "targets_request", "request_id": "r0", "session_epoch": EPOCH})
     ch.message("A", "op", {"t": "parts_set", "request_id": "r1", "session_epoch": EPOCH})
     ch.message("B", "op2", {"t": "arm", "request_id": "r2", "session_epoch": EPOCH})
-    ch.message("A", "op", {"t": "disarm", "request_id": "r3", "session_epoch": EPOCH, "lease_id": "L1"})
+    gen = link.a.control_gen
+    ch.message("A", "op", {"t": "disarm", "request_id": "r3", "session_epoch": EPOCH, "lease_id": "L1",
+                           "control_gen": gen})
     ch.message("A", "op", {"t": "lease_release", "request_id": "r4", "session_epoch": EPOCH, "lease_id": "L1"})
     link.begin(0.01, feedback, first=first)
     assert order == ["read", "observe"] + ([] if cut == "handle_first" else ["targets_request"])
@@ -322,6 +324,26 @@ def test_a_request_without_the_lease_holds_no_motion():
                                   **({} if lease is None else {"lease_id": lease})})
         link.begin(0.01 * (k + 1), feedback, first=first)
         assert link.motion_held is False, (client, lease)
+
+
+@pytest.mark.parametrize("msg", [
+    {"t": "disarm", "lease_id": "L1", "control_gen": -1},  # a stale control generation: refused (stale_control)
+    {"t": "session_end", "lease_id": "L1"},  # refused while moving (not_stopped): it takes no motion away
+    {"t": "lease_release", "lease_id": "L1", "session_epoch": EPOCH + 1},  # a stale epoch
+])
+def test_a_request_the_arbiter_would_refuse_holds_no_motion(msg):
+    """Codex impl review round 8 P1-3: the lease holder's request holds the motion only when the arbiter would take
+    it -- its generation checks pass and it is one that takes motion away."""
+    from forklift_core.safety.arbiter import Lease
+
+    ch, link, order, feedback = order_rig()
+    link.a.lease = Lease("op", "L1", 0.0)
+    first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
+    link.handle_first(0.01, first)
+    ch.message("A", "op", {"t": "parts_set", "request_id": "p", "session_epoch": EPOCH})
+    ch.message("A", "op", {"request_id": "d", "session_epoch": EPOCH, **msg})
+    link.begin(0.01, feedback, first=first)
+    assert link.motion_held is False
 
 
 def test_a_held_back_parts_request_alone_holds_no_motion():
