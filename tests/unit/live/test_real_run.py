@@ -815,3 +815,23 @@ def test_the_run_record_carries_the_process_pauses(monkeypatch):
     assert probe._gc_installed  # noqa: SLF001
     assert [(p["kind"], p["ms"], p["generation"]) for p in pauses if p["kind"] == "gc"] == [("gc", 41.5, 2)]
     assert any(p["kind"] == "loop_gap" and p["ms"] >= 60 for p in pauses)  # the 45 ms tick's next start
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_the_pauses_left_at_the_runs_end_go_into_the_record_at_the_closing(monkeypatch, lost):
+    """Codex transport round 42 P2: a pause in the last sleep (a collection, the start gap) is noted after the run's
+    last drain; the closing puts what is left into the record once its DISARM is handled, on every way out of it."""
+    from forklift_core.plant import record_sync as rs
+
+    probe = rs.PauseProbe()
+    monkeypatch.setattr(rs, "PROBE", probe)
+    probe.note("gc", 5, 41.5, {"generation": 2})
+    rows = []
+    record = SimpleNamespace(put=rows.append, failed=None)
+    loop = SimpleNamespace(closing_confirmed_ns=1, closing_started_ns=0, begin_closing=lambda now, why: None)
+    run = rr.RealRun.__new__(rr.RealRun)
+    run.loop, run.end_reason = loop, "deadline"
+    run.sources = SimpleNamespace(transport=SimpleNamespace(lost="gone" if lost else None))
+    run.clock = lambda: 0
+    run.close(record=record, sleep=lambda s: None)
+    assert [(r["kind"], r["ms"]) for r in rows if r.get("t") == "pause"] == [("gc", 41.5)]

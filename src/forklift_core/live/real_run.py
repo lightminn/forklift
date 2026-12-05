@@ -2047,7 +2047,20 @@ class RealRun:
 
     def close(self, *, record=None, sleep=None, confirm_s: float = CLOSING_CONFIRM_S) -> str:
         """The closing (10.3): DISARM only, ticks on until a closing DISARM is confirmed or ``confirm_s`` passed --
-        ``confirmed`` or ``disarm_unconfirmed`` (``link_lost`` when the device is gone)."""
+        ``confirmed`` or ``disarm_unconfirmed`` (``link_lost`` when the device is gone). The pauses left since the
+        run's last drain (its last sleep's) go into the record once the closing is handled, on every way out of it
+        (Codex transport round 42 P2)."""
+        try:
+            return self._close(record=record, sleep=sleep, confirm_s=confirm_s)
+        finally:
+            if record is not None:
+                from forklift_core.plant import record_sync as rs_
+
+                if rs_.PROBE.pending():
+                    for p_ in rs_.PROBE.drain():
+                        record.put(p_)
+
+    def _close(self, *, record, sleep, confirm_s: float) -> str:
         loop, tr = self.loop, self.sources.transport
         if getattr(tr, "lost", None) is not None:
             return "link_lost"
