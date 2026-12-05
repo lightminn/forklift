@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -230,6 +231,19 @@ def _refuse(jpath: Path, jr: dict, code: int, reason: str, fix: str | None = Non
     raise Stop(code, reason, state="refused", fix=fix)
 
 
+@contextlib.contextmanager
+def _settings_held(a):
+    """The lidar and vehicle settings held against ``patch_config`` (the calibration tool's writer takes the same
+    ``<file>.lock``) from the last settings check to the end of the commit (Codex code round 2 P1: a calibration
+    replacing a file between the check and the registry write). Shared: two registrations do not block each other.
+    The chassis URDF and model are written by no tool."""
+    with contextlib.ExitStack() as stack:
+        for path in sorted({os.path.realpath(a.lidar), os.path.realpath(a.vehicle)}):
+            f = stack.enter_context(open(f"{path}.lock", "a+"))  # noqa: PTH123
+            fcntl.flock(f, fcntl.LOCK_SH)
+        yield
+
+
 def _settings_moved(a, body: dict, s10a: Path) -> bool:
     """The lidar settings, the chassis URDF or the vehicle calibration now are not the report's: read again in the lock
     just before the commit, after the candidate check and ``prepare_run`` (Codex code round 1 P1-4). A file that cannot
@@ -237,7 +251,7 @@ def _settings_moved(a, body: dict, s10a: Path) -> bool:
     try:
         start = reg._s10a_start(s10a, a.vehicle)
         now = (reg.sha256(a.lidar), start["chassis_sha256"], start["calibration_id"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):  # round 2 P2: a broken file
         return True
     cfg = body.get("config_sha256") if isinstance(body.get("config_sha256"), dict) else {}
     return now != (cfg.get("lidar"), cfg.get("chassis"), body.get("vehicle_calibration_id"))
@@ -457,6 +471,8 @@ def register(a, res: dict) -> int:
                            state="committed")
                 if outcome is not None:
                     raise Stop(6, f"prepare_run:{outcome}", state="committed")
+                if _settings_moved(a, body, s10a_path):  # round 2 P2: changed after this check's prepare_run
+                    raise Stop(6, "settings_changed_while_registering", state="committed", fix="reregister")
                 return 0
         # replaced meanwhile: a new registration
 
@@ -519,9 +535,16 @@ def register(a, res: dict) -> int:
             except FileNotFoundError:
                 now = None
             if now == src:
-                if _settings_moved(a, body, s10a_path):
-                    _refuse(jpath, jr, 6, "settings_changed_while_registering", fix="reregister")
-                return _commit(res, root=root, registry=registry, jpath=jpath, jr=jr, row=row, cand=cand)
+                held = contextlib.ExitStack()
+                try:
+                    held.enter_context(_settings_held(a))
+                except OSError as err:
+                    held.close()
+                    _refuse(jpath, jr, 3, f"settings_lock:{err}")
+                with held:  # the settings checked are the settings committed with
+                    if _settings_moved(a, body, s10a_path):
+                        _refuse(jpath, jr, 6, "settings_changed_while_registering", fix="reregister")
+                    return _commit(res, root=root, registry=registry, jpath=jpath, jr=jr, row=row, cand=cand)
     _refuse(jpath, jr, 6, "registry_contended")
     return 6  # not reached
 

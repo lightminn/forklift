@@ -221,7 +221,8 @@ def test_the_judgement_does_not_change_the_report():
     lambda f, c: f.update(transform=[float("nan"), 0.0, 0.0]), lambda f, c: f.pop("limits"),
     lambda f, c: c.pop("loo"), lambda f, c: c["direct"].update(ok=None), lambda f, c: c["loo"].pop("position_max_m"),
     lambda f, c: c["start"].update(yaw_rad="0.1"), lambda f, c: c["start"].pop("limits"),
-    lambda f, c: c.update(limits={"position_m": 0.0, "yaw_rad": 0.05}), lambda f, c: c.pop("yaw_max_rad")])
+    lambda f, c: c.update(limits={"position_m": 0.0, "yaw_rad": 0.05}), lambda f, c: c.pop("yaw_max_rad"),
+    lambda f, c: c["direct"].update(position_max_m=0.12)])  # the summary is not the worst of the two (round 2 P2)
 def test_a_fit_or_site_check_block_missing_its_verdict_or_figures_is_unreadable(change):
     """Codex code round 1 P1-1: a broken block is no verdict to warn with."""
     r = report()
@@ -232,7 +233,7 @@ def test_a_fit_or_site_check_block_missing_its_verdict_or_figures_is_unreadable(
 @pytest.mark.parametrize("change, what", [
     (lambda f, c: f.update(transform=[0.12, 0.0, 0.0]), "fit_not_ok"),  # ok True, placement over the limit
     (lambda f, c: (c.update(position_max_m=0.12), c["loo"].update(position_max_m=0.12)), "site_check_not_ok"),
-    (lambda f, c: c["direct"].update(yaw_max_rad=0.06), "site_check_not_ok"),
+    (lambda f, c: (c.update(yaw_max_rad=0.06), c["direct"].update(yaw_max_rad=0.06)), "site_check_not_ok"),
     (lambda f, c: c["start"].update(position_m=0.11), "site_check_not_ok")])
 def test_a_figure_over_its_limit_warns_whatever_the_verdict_says(change, what):
     r = report()
@@ -270,3 +271,18 @@ def test_malformed_warnings_are_dropped_not_raised():
     rs.merge_warnings(have, ["x", {"what": 3}, {"what": "config_changed", "which": 5},
                              {"what": "config_changed", "which": "lidar", "source": "c6"}])
     assert [(w["what"], w.get("which")) for w in have] == [("start", None), ("config_changed", "lidar")]
+
+
+def test_the_build_names_an_erase_reason_it_does_not_know():
+    """Codex code round 2 P2: the build replaces a broken block by ``unbound`` and lists the unknown reasons."""
+    r = report(ok=False, reasons=["erase_unbound"])
+    r["erase"] = {"verdict": "unbound", "map_id": None, "unknown_reasons": ["brand_new"]}
+    assert whats(judge(r)[0]) == ["erase_unbound", "report_reason_unknown:brand_new"]
+
+
+def test_the_check_warning_carries_the_figures_that_raised_it():
+    r = report()
+    r["site_check"].update(position_max_m=0.12)
+    r["site_check"]["direct"].update(position_max_m=0.12)
+    _, warnings = judge(r)
+    assert warnings[0]["position_max_m"] == 0.12

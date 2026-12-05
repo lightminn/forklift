@@ -339,6 +339,59 @@ def test_a_settings_file_changed_after_prepare_run_refuses_before_the_commit(tmp
     assert jread(journal(p, 1, 1))["state"] == "refused"
 
 
+def test_the_settings_are_held_against_the_calibration_writer_through_the_commit(tmp_path, adapter_frames, capsys,
+                                                                                 monkeypatch):
+    """Codex code round 2 P1: patch_config's lock (``<file>.lock``) cannot be taken while the commit writes."""
+    import fcntl
+
+    a, p = _setup(tmp_path, adapter_frames)
+    lidar = tmp_path / "lidar_copy.yaml"
+    lidar.write_bytes(Path(p["lidar"]).read_bytes())
+    a[a.index("--lidar") + 1] = str(lidar)
+    real, seen = rsr._commit, []
+
+    def commit(*args, **kw):
+        with open(f"{lidar}.lock", "a+") as f:  # noqa: PTH123
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append("taken")
+            except BlockingIOError:
+                seen.append("held")
+        return real(*args, **kw)
+    monkeypatch.setattr(rsr, "_commit", commit)
+    code, out = run(a, capsys)
+    assert code == 0 and seen == ["held"], (out, seen)
+
+
+def test_a_broken_settings_file_at_the_last_check_counts_as_moved(tmp_path):
+    import argparse
+
+    vehicle = tmp_path / "vehicle.yaml"
+    vehicle.write_text("chassis_model: [unclosed\n")
+    a = argparse.Namespace(lidar=LIDAR_TEST, vehicle=vehicle)
+    assert rsr._settings_moved(a, {"config_sha256": {}}, tmp_path / "s10a.yaml") is True
+
+
+def test_a_rerun_refuses_when_the_settings_moved_after_its_prepare_run(tmp_path, adapter_frames, capsys, monkeypatch):
+    """Codex code round 2 P2: the rerun of a finished registration reads the settings again in the lock."""
+    a, p = _setup(tmp_path, adapter_frames)
+    lidar = tmp_path / "lidar_copy.yaml"
+    lidar.write_bytes(Path(p["lidar"]).read_bytes())
+    a[a.index("--lidar") + 1] = str(lidar)
+    code, _first = run(a, capsys)
+    assert code == 0
+    real = rsr.prepare_run
+
+    def prepare_then_edit(*args, **kw):
+        prep = real(*args, **kw)
+        lidar.write_bytes(lidar.read_bytes() + b"\n# edited during the rerun\n")
+        return prep
+    monkeypatch.setattr(rsr, "prepare_run", prepare_then_edit)
+    code, out = run(a, capsys)
+    assert code == 6 and out["reason"] == "settings_changed_while_registering" and out["fix"] == "reregister", out
+    assert out["state"] == "committed"
+
+
 def test_an_older_reports_registration_reruns_and_restores_as_it_was(tmp_path, adapter_frames, capsys):
     """Independent review P2-12: a judgement-1 report (no ``judgement``), its row and journal without ``warnings``
     stay usable byte for byte -- the rerun returns it and a restore registers it again."""

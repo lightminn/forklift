@@ -846,7 +846,7 @@ def _l4_pass(folder, build, settings, map_id, image="sha256:img", **over):
              "code_sha256": rsb.code_sha256(), "client_pycache_prefix": str((build / "l4_pycache").resolve()),
              "start_rear": [float(v) for v in sr.load_site_record(folder / "site_record.yaml").start_rear]}
     if over.pop("bridge", over.get("stage", "run") != "precheck") is False:  # the runner's pre-check: no bridge yet
-        block.update(bridge_token=None, socket=None)
+        block.update(bridge_token=None, socket=None, client_pycache_prefix=str((build / "l4_pre_pycache").resolve()))
     return {**block, **over}
 
 
@@ -987,7 +987,11 @@ def test_an_inconsistent_erase_block_is_unbound_and_opens_no_supplement(tmp_path
     rc, rep = _write_report(tmp_path, folder, fit, final, erase=e)
     assert rc == 2 and not rep["ok"] and rep["supplement_possible"] is False and rep["registrable"] is False
     assert "erase_unbound" in rep["reasons"] and "person_suspected" not in rep["reasons"], rep["reasons"]
-    assert rep["erase"] == {"verdict": "unbound", "map_id": None}
+    if "unheard_of" in block["reasons"]:  # Codex code round 2 P2: an unknown reason is named, not only unbound
+        assert rep["erase"] == {"verdict": "unbound", "map_id": None, "unknown_reasons": ["unheard_of"]}
+        assert "report_reason_unknown:unheard_of" in [r["what"] for r in rep["refusals"]]
+    else:
+        assert rep["erase"] == {"verdict": "unbound", "map_id": None}
 
 
 def test_an_erase_block_of_the_wrong_type_is_unbound_not_a_crash(tmp_path, settings):
@@ -1036,6 +1040,7 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("l4_unjudged_other_record", "l4_inputs_mismatch"),
                                           ("l4_precheck_pass", "report_unreadable"),
                                           ("l4_run_relabelled_precheck", "l4_inputs_mismatch"),
+                                          ("l4_run_relabelled_no_token", "l4_inputs_mismatch"),
                                           ("l4_other_map", "check_map_mismatch"),
                                           ("input_changed", "input_changed"), ("copy_gone", "input_changed"),
                                           ("copy_added", "input_changed"), ("no_list", "input_changed"),
@@ -1091,6 +1096,11 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, verdict="fail", stage="precheck",
                             reason="not_localized", bridge=True)
         kw["container"] = _container(tmp_path / "b1", kw["l4"], Config={"Labels": {"forklift.l4_token": "u" * 32}})
+    elif case == "l4_run_relabelled_no_token":  # Codex code round 2 P1: token and socket cleared, the run's cache
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, verdict="fail", stage="precheck",
+                            reason="not_localized", bridge=True, bridge_token=None, socket=None)
+        kw["container"] = _container(tmp_path / "b1", _l4_pass(folder, tmp_path / "b1", settings, m),
+                                     Config={"Labels": {"forklift.l4_token": "u" * 32}})
     elif case == "l4_precheck_pass":  # a combination L4 never writes: the bridge binding would be skipped
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, stage="precheck")
     elif case == "l4_other_map":
@@ -3116,3 +3126,33 @@ def test_all_turns_an_unreadable_step_file_into_an_environment_line(tmp_path, mo
     monkeypatch.setattr(rsb, "_build_all", broken)
     rc, line = rsb.build_all(tmp_path, site_layout=LAYOUT, vehicle=VEHICLE, lidar=LIDAR)
     assert rc == 3 and line["registrable"] is False and line["reason"].startswith("environment: ValueError")
+
+
+
+@pytest.mark.parametrize("bad", ["final", "fit", "site_check", "l4"])
+def test_a_step_file_that_is_not_a_json_object_is_an_input_line(tmp_path, settings, capsys, bad):
+    """Codex code round 2 P2: ``[]`` where a step's result belongs is a refusal line, not a traceback."""
+    folder, fit, final = _report_parts(tmp_path, settings)
+    path = {"final": tmp_path / "final.json", "fit": fit, "site_check": tmp_path / "check.json",
+            "l4": tmp_path / "l4.json"}[bad]
+    (tmp_path / "l4.json").write_text(json.dumps(_l4_pass(folder, tmp_path / "b1", settings, final["map_id"])))
+    path.write_text("[]")
+    rc = rsb.main(["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit", str(fit),
+                   "--site-check", str(tmp_path / "check.json"), "--l4", str(tmp_path / "l4.json"),
+                   "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(LAYOUT),
+                   "--out", str(folder / "site_survey_b1.json"), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)])
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == 2 and line["reason"] == f"input_unreadable: ValueError: {bad}: not a JSON object"
+    assert line["registrable"] is False and line["fix"] == "rebuild"
+
+
+def test_the_report_command_with_unreadable_fallback_settings_prints_its_line(tmp_path, capsys):
+    folder = tmp_path / "survey"
+    folder.mkdir()
+    rc = rsb.main(["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"),
+                   "--fit", str(tmp_path / "fit.json"), "--site-check", str(tmp_path / "check.json"),
+                   "--l4", str(tmp_path / "l4.json"), "--inputs", str(tmp_path / "inputs"),
+                   "--site-layout", str(LAYOUT), "--out", str(folder / "site_survey_b1.json"),
+                   "--vehicle", str(VEHICLE), "--lidar", str(tmp_path / "no_lidar.yaml")])
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == 2 and line["reason"].startswith("input_unreadable:") and line["fix"] == "rebuild"

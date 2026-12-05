@@ -881,7 +881,22 @@ L4_GRAPH = "/bundle/map"  # slam_map.MapBundle.graph_prefix of the bundle mounte
 L4_MOUNTS = ("/workspace", "/bundle", "/params/slam.yaml", "/run/slam", "/out")
 
 
-L4_RUN_KEYS = ("bridge_token", "socket")  # None in a pre-check made before the runner starts the bridge
+def json_object(raw, what: str) -> dict:
+    """One step file's JSON, which must be an object: ``ValueError`` naming the file otherwise (Codex code round 2
+    P2: a list or a number is no step result, and never reaches ``.get``)."""
+    out = json.loads(raw)
+    if not isinstance(out, dict):
+        raise ValueError(f"{what}: not a JSON object")
+    return out
+
+
+def _precheck_without_bridge(l4: dict, inputs: dict) -> bool:
+    """The runner's first l4 call, before any bridge: a pre-check with no socket and no bridge token, run from its own
+    empty bytecode cache ``b<k>/l4_pre_pycache`` (the bridge's client uses ``l4_pycache``). Only such a block is bound
+    without the bridge container (Codex code rounds 1-2 P1: a run's block relabelled ``precheck`` is not)."""
+    base = inputs.get("dir")
+    return (l4.get("stage") == "precheck" and l4.get("socket") is None and l4.get("bridge_token") is None
+            and base is not None and l4.get("client_pycache_prefix") == str(Path(base).parent / "l4_pre_pycache"))
 
 
 def _container_bound(l4: dict, container, inputs: dict, start_pose) -> bool:
@@ -1061,16 +1076,18 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
             erase, survey, build_k, fit_raw, final_raw,
             copies=None if not sp else {f"inputs/{sp}", "site_layout.yaml"})
     if unbound:  # a block of the wrong form is not taken at all: not its verdict, map, layout or reasons
+        given = erase.get("reasons") if isinstance(erase, dict) else None
+        unknown = sorted({r for r in given if isinstance(r, str)} - survey_erase.ERASE_REASONS) \
+            if isinstance(given, list) else []
         erase = {"verdict": "unbound", "map_id": None}
+        if unknown:  # named for the judgement (Codex code round 2 P2): a new reason is refused by its name
+            erase["unknown_reasons"] = unknown
     ran = erase is not None and not unbound
     erase = {"verdict": "not_run", "map_id": None} if erase is None else erase
     # the L4 block is bound to this build whatever its verdict (Codex plan round 3 P1-1): a pre-check by its inputs, a
     # run by its inputs and its bridge
     l4_bound = _l4_bound(l4, record_sha=_sha(paths[0]), inputs=inputs, settings=settings)
-    # the runner's first l4 call (no socket, no bridge) writes a pre-check with both None: a block naming a bridge or
-    # socket came after the bridge started and is bound by its container whatever its stage says (Codex code round 1
-    # P1-3)
-    if l4.get("stage") != "precheck" or any(l4.get(k) is not None for k in L4_RUN_KEYS):
+    if not _precheck_without_bridge(l4, inputs):
         l4_bound = l4_bound and _container_bound(
             l4, l4_container, inputs, base_from_rear(tuple(float(v) for v in record.start_rear), settings.rear_offset_m))
     if not l4_bound:
@@ -1358,9 +1375,12 @@ def _build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, l
     image = (build / "image_id").read_text().strip() if (build / "image_id").exists() else None
     cpath = build / "l4_container.json"
     container = _read_container(cpath) if cpath.exists() else None  # none when L4 stopped at its pre-check
-    final_raw = parts["final"].read_bytes()
+    final_raw, fit_raw = parts["final"].read_bytes(), parts["fit"].read_bytes()
+    json_object(fit_raw, "fit")
+    site_check = json_object(parts["site_check"].read_text(), "site_check")
+    l4 = json_object(parts["l4"].read_text(), "l4")
     block = None
-    if json.loads(final_raw).get("bundle_written") is True:  # plan 2.3-4 on the final bundle (C3c-2 D6)
+    if json_object(final_raw, "final").get("bundle_written") is True:  # plan 2.3-4 on the final bundle (C3c-2 D6)
         check = erase if erase is not None else rse.erase_check
         try:
             block = check(build, final_bundle=final_bundle, settings=settings, slam_params=copies["slam_params"],
@@ -1375,8 +1395,7 @@ def _build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, l
                 line["reason"] = f"environment: report_not_durable: {exc}"
                 return 3, line
     report = site_survey_report(
-        survey=folder, final_raw=final_raw, fit_raw=parts["fit"].read_bytes(),
-        site_check=json.loads(parts["site_check"].read_text()), l4=json.loads(parts["l4"].read_text()),
+        survey=folder, final_raw=final_raw, fit_raw=fit_raw, site_check=site_check, l4=l4,
         erase=block, inputs=input_block(build / "inputs", image), settings=settings,
         layout_path=copies["site_layout"], l4_container=container, build_k=k)
     out = folder / f"site_survey_b{k}.json"
@@ -1641,6 +1660,17 @@ def select_build(build: Path, *, settings: Settings, slam_params: Path, layout_p
 
 
 NO_MAP = ("final_build_not_ok", "no_scans")
+
+
+def _input_unreadable(exc: Exception) -> int:
+    """The ``report`` command's line for a step file or settings file it cannot read: a refusal with its fix, exit 2."""
+    from forklift_core.live import real_site as rs
+
+    line = {**NO_JUDGEMENT, "refusals": [{"what": "input_unreadable", "fix": "rebuild"}], "fix": "rebuild",
+            "hint": rs.FIX_HINT["rebuild"]}
+    print(json.dumps({**line, "ok": False, "reason": f"input_unreadable: {type(exc).__name__}: {exc}",
+                      "report": None}))
+    return 2
 
 
 def report_exit(report: dict) -> int:
@@ -1928,7 +1958,10 @@ def main(argv=None) -> int:
         try:
             settings = load_settings(Path(a.inputs) / kinds["vehicle"], Path(a.inputs) / kinds["lidar"])
         except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):  # no usable copies: input_changed
-            settings = load_settings(a.vehicle, a.lidar)
+            try:
+                settings = load_settings(a.vehicle, a.lidar)
+            except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:  # Codex code round 2 P2
+                return _input_unreadable(exc)
     else:
         settings = load_settings(a.vehicle, a.lidar)
     if a.cmd == "laser":
@@ -1998,15 +2031,11 @@ def main(argv=None) -> int:
             return 2
         try:
             final_raw, fit_raw = a.final_report.read_bytes(), a.fit.read_bytes()
-            site_check, l4 = json.loads(a.site_check.read_text()), json.loads(a.l4.read_text())
+            json_object(final_raw, "final"), json_object(fit_raw, "fit")
+            site_check = json_object(a.site_check.read_text(), "site_check")
+            l4 = json_object(a.l4.read_text(), "l4")
         except (OSError, ValueError) as exc:  # Codex code round 1 P2: the line is still a judgement line
-            from forklift_core.live import real_site as rs
-
-            line = {**NO_JUDGEMENT, "refusals": [{"what": "input_unreadable", "fix": "rebuild"}], "fix": "rebuild",
-                    "hint": rs.FIX_HINT["rebuild"]}
-            print(json.dumps({**line, "ok": False, "reason": f"input_unreadable: {type(exc).__name__}: {exc}",
-                              "report": None}))
-            return 2
+            return _input_unreadable(exc)
         inputs = input_block(a.inputs, a.image)
         result = site_survey_report(
             survey=a.survey, final_raw=final_raw, fit_raw=fit_raw, site_check=site_check, l4=l4,

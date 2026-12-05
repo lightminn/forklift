@@ -186,6 +186,9 @@ def _check_form(chk: dict) -> bool:
                 for b in (loo, direct))
             and isinstance(start.get("ok"), bool) and _nonneg(start.get("position_m")) and _nonneg(start.get("yaw_rad"))
             and _nonneg(chk.get("position_max_m")) and _nonneg(chk.get("yaw_max_rad"))
+            # the summary the row keeps is the worst of the two checks, as the build writes it (Codex code round 2 P2)
+            and chk["position_max_m"] == max(loo["position_max_m"], direct["position_max_m"])
+            and chk["yaw_max_rad"] == max(loo["yaw_max_rad"], direct["yaw_max_rad"])
             and all(_pos(d.get(k)) for d in (lim, slim) for k in ("position_m", "yaw_rad")))
 
 
@@ -194,8 +197,7 @@ def _check_failed(chk: dict) -> bool:
     loo, direct, start = _sub(chk, "loo"), _sub(chk, "direct"), _sub(chk, "start")
     lim, slim = _sub(chk, "limits"), _sub(start, "limits")
     return (not all(b["ok"] for b in (loo, direct, start))
-            or max(chk["position_max_m"], loo["position_max_m"], direct["position_max_m"]) > lim["position_m"]
-            or max(chk["yaw_max_rad"], loo["yaw_max_rad"], direct["yaw_max_rad"]) > lim["yaw_rad"]
+            or chk["position_max_m"] > lim["position_m"] or chk["yaw_max_rad"] > lim["yaw_rad"]
             or start["position_m"] > slim["position_m"] or start["yaw_rad"] > slim["yaw_rad"])
 
 
@@ -334,7 +336,11 @@ def survey_judgement(report, map_id) -> tuple[list, list]:
     elif verdict == "not_run":
         refuse("erase_not_run")
     elif verdict == "unbound":
+        named = erase.get("unknown_reasons")
         refuse("erase_unbound")
+        for r in named if isinstance(named, list) else []:  # the build names the reasons it does not know
+            if isinstance(r, str):
+                refuse(f"report_reason_unknown:{r}")
     else:
         unknown = [r for r in erase.get("reasons") or [] if isinstance(r, str) and r not in ERASE_REASONS] \
             if isinstance(erase.get("reasons"), list) else []
