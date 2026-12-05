@@ -557,6 +557,11 @@ def _run_session(run, sources, duration_s, stop, record, held, end):
         except Exception as err:  # noqa: BLE001
             closing = f"closing_exception:{type(err).__name__}:{err}"
         end["closing"] = closing
+        try:  # the IMU delay spread's final row, after the closing (5b-2 plan step 6)
+            pace = getattr(run, "imu_delay", None) or rr_imu_pace()
+            pace.tick(getattr(sources, "imu", None), record, time.monotonic_ns(), final=True)
+        except Exception as err:  # noqa: BLE001 -- the check then reads the record as undecidable
+            end.setdefault("end_fields_error", f"imu_delay_diag:{type(err).__name__}:{err}")
         try:  # the DISARM evidence first, on its own (impl round 6 P3)
             loop = run.loop
             end.update(closing_started_ns=loop.closing_started_ns, closing_confirmed_ns=loop.closing_confirmed_ns,
@@ -572,6 +577,12 @@ def _run_session(run, sources, duration_s, stop, record, held, end):
         except Exception as err:  # noqa: BLE001
             end.setdefault("end_fields_error", f"summary:{type(err).__name__}:{err}")
     return reason, closing
+
+
+def rr_imu_pace():
+    from forklift_core.live.real_run import ImuDelayPace
+
+    return ImuDelayPace()
 
 
 def _settle_closes(run, end, reason, held=None):

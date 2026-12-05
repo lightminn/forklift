@@ -212,3 +212,44 @@ def test_an_observation_source_records_through_the_loss_without_raising():
     probe.reason = "device_removed"
     assert len(s.samples(clock.ns, 64)) == 3  # the samples before the loss are still recorded
     assert s.generation() == 2
+
+
+# --- the withdrawal input: imu_delay_diag (5b-2 plan step 6) ---------------------------------------------------------
+def _jittered(s, jitter_ms):
+    for k, j in enumerate(jitter_ms):
+        s.push(int((100 + 5 * k + j) * MS), "a", k * 5000, "hardware_clock", G)
+
+
+def test_the_delay_spread_is_kept_against_half_the_bound():
+    s, clock, _ = operating()
+    _jittered(s, [0, 2, 4, 1, 3, 0])
+    clock.ns = 200 * MS
+    s.samples(clock.ns, 64)
+    d = s.delay_diag()
+    assert d["n"] == 5 and d["bound_ns"] == 30 * MS  # the first sample of the clock has none before it and d["half_bound_ns"] == 15 * MS
+    assert d["max_ns"] == pytest.approx(4 * MS, abs=0.01 * MS) and d["p99_ns"] <= 4.1 * MS
+    assert d["exceeded"] is False and d["mismatch_ns"] is None
+
+
+def test_a_spread_over_half_the_bound_is_exceeded_while_the_source_still_stands():
+    s, clock, _ = operating()
+    _jittered(s, [0, 20, 20])
+    clock.ns = 200 * MS
+    assert len(s.samples(clock.ns, 64)) == 3 and s.stopped is None
+    assert s.delay_diag()["exceeded"] is True
+
+
+def test_a_clock_mismatch_is_itself_withdrawal_evidence_with_its_spread():
+    s, clock, _ = operating()
+    _jittered(s, [0, 35])
+    clock.ns = 200 * MS
+    s.samples(clock.ns, 64)
+    d = s.delay_diag()
+    assert s.stopped == "clock_mismatch" and d["exceeded"] is True
+    assert d["mismatch_ns"] == pytest.approx(35 * MS, abs=0.01 * MS) and d["stopped"] == "clock_mismatch"
+
+
+def test_no_judged_sample_leaves_the_spread_unknown():
+    s, _, _ = operating()
+    d = s.delay_diag()
+    assert d["n"] == 0 and d["max_ns"] is None and d["p99_ns"] is None and d["exceeded"] is None

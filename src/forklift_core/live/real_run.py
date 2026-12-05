@@ -411,6 +411,25 @@ def _hashed_files(paths) -> tuple:
 
 
 OWNER_FILES = ("depth", "camera_owner", "watch", "imu")
+IMU_DIAG_EVERY_NS = 10_000_000_000  # the operating run's imu_delay_diag rows (5b-2 plan step 6)
+
+
+class ImuDelayPace:
+    """The operating run's ``imu_delay_diag`` rows: the IMU source's ``delay_diag()`` every 10 s of the run and once
+    more at its end (``final``) -- the withdrawal input ``tools/imu_delay_check.py`` reads. A source without it (no
+    owner IMU, a HIL source) records nothing."""
+
+    def __init__(self) -> None:
+        self._next: int | None = None
+
+    def tick(self, src, record, now_ns: int, *, final: bool = False) -> None:
+        diag = getattr(src, "delay_diag", None)
+        if diag is None or record is None:
+            return
+        if not final and self._next is not None and now_ns < self._next:
+            return
+        self._next = int(now_ns) + IMU_DIAG_EVERY_NS
+        record.put({"t": "imu_delay_diag", "ns": int(now_ns), "final": bool(final), **diag()})
 
 
 def _owner_paths(paths) -> dict:
@@ -1811,6 +1830,8 @@ class RealRun:
         self.loop.run_stopping = (lambda: stop.is_set()) if stop is not None else None
         nxt = first
         self._permit_seen = getattr(self, "_permit_seen", 0)
+        if getattr(self, "imu_delay", None) is None:
+            self.imu_delay = ImuDelayPace()
         while True:
             now = int(self.clock())
             why = self.stop_reason(now, deadline, stop, model_exit, record)
@@ -1834,6 +1855,7 @@ class RealRun:
                            overdue_since=getattr(self.layer, "_overdue_since", None))
                 record.put(row)
                 self.permit_events(record)
+                self.imu_delay.tick(getattr(self.sources, "imu", None), record, now)
             nxt += TICK_NS
             after = int(self.clock())
             if after >= nxt:

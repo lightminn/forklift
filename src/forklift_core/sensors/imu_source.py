@@ -53,6 +53,7 @@ WRAP_US = 1 << 32
 MISMATCH_SLACK_NS = 1_000_000  # the delay spread allowed between two samples: the bound + 1 ms + DRIFT x their
 DRIFT = 1e-4  # device time apart (100 ppm of device clock drift against the host's)
 MARKS_PER_CALL = 64  # boundaries applied by one generation() call
+DIAG_BIN_NS = 100_000  # the delay spread's histogram bin (0.1 ms): p99 is read from it in bounded memory
 
 
 @dataclass(frozen=True)
@@ -264,6 +265,9 @@ class ImuSource:
                        "lost": 0, "generations": 0}
         self._record = record
         self._rows: list = []
+        # 5b-2b withdrawal input (design 2.3): each judged sample's delay spread against the earlier samples of its
+        # device clock -- the quantity the mismatch judgement holds to the bound -- as a max and a bounded histogram
+        self._diag_n, self._diag_max, self._diag_hist, self._diag_mismatch = 0, None, {}, None
 
     @property
     def bound_broken(self) -> bool:
@@ -501,6 +505,8 @@ class ImuSource:
         off10 = 10 * (host - 1000 * ext)
         b, a = off10 - ext, off10 + ext
         tol10 = 10 * (self.bound_ns + MISMATCH_SLACK_NS)
+        if self._min_b is not None:
+            self._note_spread(max(b - self._min_b, self._max_a - a, 0) // 10, tol10)
         if self._min_b is not None and (b - self._min_b > tol10 or self._max_a - a > tol10):
             # the delays of this clock's samples spread wider than the bound allows: the bound is broken (or a
             # restart the step cannot see). Nothing is given from here on (design 3.1; round 1 P1-3)
@@ -514,6 +520,31 @@ class ImuSource:
             # round 2 P1-2): not counted toward the new generation
             return "before_boundary"
         return "ok"
+
+    def _note_spread(self, spread_ns: int, tol10: int) -> None:
+        self._diag_n += 1
+        self._diag_max = spread_ns if self._diag_max is None else max(self._diag_max, spread_ns)
+        k = spread_ns // DIAG_BIN_NS
+        self._diag_hist[k] = self._diag_hist.get(k, 0) + 1
+        if 10 * spread_ns > tol10 and self._diag_mismatch is None:
+            self._diag_mismatch = spread_ns  # the clock_mismatch's own sample: withdrawal evidence (plan step 6)
+
+    def delay_diag(self) -> dict:
+        """The withdrawal input (design 2.3, 5b-2 plan step 6): over the judged samples of this device clock, the
+        delay spread's max and p99 (bin upper edge) against half the bound, the mismatch's own spread if the bound
+        broke, and why the source stopped. ``exceeded`` None: no sample judged yet (undecidable). Loop side only."""
+        half = self.bound_ns // 2
+        p99 = None
+        if self._diag_n:
+            need, seen = 0.99 * self._diag_n, 0
+            for k in sorted(self._diag_hist):
+                seen += self._diag_hist[k]
+                if seen >= need:
+                    p99 = min((k + 1) * DIAG_BIN_NS, self._diag_max)
+                    break
+        exceeded = None if not self._diag_n else bool(self._diag_max > half or self._diag_mismatch is not None)
+        return {"n": self._diag_n, "bound_ns": self.bound_ns, "half_bound_ns": half, "max_ns": self._diag_max,
+                "p99_ns": p99, "exceeded": exceeded, "mismatch_ns": self._diag_mismatch, "stopped": self.stopped}
 
     def drain_rows(self) -> list:
         rows, self._rows = self._rows, []

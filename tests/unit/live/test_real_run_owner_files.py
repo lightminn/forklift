@@ -89,3 +89,34 @@ def test_the_parsed_owner_configs_come_from_the_kept_bytes(tmp_path):
     cfgs = rr.owner_configs(files)
     assert cfgs.imu.accel_hz == 200 and cfgs.approval is None and cfgs.camera is not None
     assert cfgs.gap_max_s == pytest.approx(0.05) and cfgs.depth.receive_gap_s > 0
+
+
+# --- imu_delay_diag rows (5b-2 plan step 6) ---------------------------------------------------------------------------
+class _Src:
+    def delay_diag(self):
+        return {"n": 3, "exceeded": False}
+
+
+class _Rec:
+    def __init__(self):
+        self.rows = []
+
+    def put(self, row):
+        self.rows.append(row)
+
+
+def test_the_delay_diag_is_recorded_every_10_s_and_once_more_at_the_end():
+    rec, pace = _Rec(), rr.ImuDelayPace()
+    for t_s in (0.0, 0.02, 5.0, 9.99, 10.0, 15.0, 20.01):
+        pace.tick(_Src(), rec, int(t_s * 1e9))
+    pace.tick(_Src(), rec, int(21e9), final=True)
+    assert [(r["ns"], r["final"]) for r in rec.rows] == [(0, False), (int(10e9), False), (int(20.01e9), False),
+                                                         (int(21e9), True)]
+    assert all(r["t"] == "imu_delay_diag" and r["n"] == 3 for r in rec.rows)
+
+
+def test_no_owner_source_records_no_delay_diag():
+    rec, pace = _Rec(), rr.ImuDelayPace()
+    pace.tick(None, rec, 0, final=True)
+    pace.tick(object(), rec, 0, final=True)
+    assert rec.rows == []
