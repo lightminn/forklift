@@ -801,6 +801,19 @@ static void steer_command_margin(void)
     send(drive_msg(85, 0, 0, 0.46f, 150, echo_now())); /* inward is free */
     CHECK(!d.limited);
     CHECK_NEAR(d.steer_target, 0.46, 1e-6);
+    /* only a still frame (both wheels 0) holds in the band: a driving frame keeps the fixed margin, so the target
+       it stores is never the measured angle the next sample could read one count inside of (Codex steer r2 P2) */
+    send(drive_msg(86, 1.0f, 1.0f, here, 150, echo_now()));
+    CHECK(d.limited);
+    CHECK_NEAR(d.steer_target, 0.45, 1e-6);
+    /* and only on a fresh good sample: a held position through a failed sample is not a hold target */
+    in.abs_fresh[0] = false;
+    tick();
+    CHECK(d.steer.valid && d.steer.bad_streak > 0);
+    send(drive_msg(87, 0, 0, here, 150, echo_now()));
+    CHECK(d.limited);
+    CHECK_NEAR(d.steer_target, 0.45, 1e-6);
+    in.abs_fresh[0] = true;
     set_steer(0.52);
     tick();
     CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);
