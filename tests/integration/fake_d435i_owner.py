@@ -21,6 +21,18 @@ import time
 class _Log:
     def __init__(self, path):
         self.path = path
+        self._later = []  # lines kept in memory on the control thread, written by the owner's thread (Codex r4 P2)
+        self._guard = threading.Lock()
+
+    def later(self, event, ns, **kw):
+        with self._guard:
+            self._later.append((event, ns, kw))
+
+    def flush(self):
+        with self._guard:
+            rows, self._later = self._later, []
+        for event, ns, kw in rows:
+            self.put(event, ns=ns, **kw)
 
     def put(self, event, ns=None, **kw):
         ns = time.monotonic_ns() if ns is None else ns  # an instant taken by the caller: before it acted
@@ -82,10 +94,13 @@ class FakeOwner:
     def loss_probe(self):
         return self.lost
 
-    def _lose(self, reason):
+    def _lose(self, reason, *, on_control_thread=False):
         ns = time.monotonic_ns()
         self.lost = self.lost or reason  # the probe first, as the real owner
-        self.log.put("lost", ns=ns, reason=reason)  # the instant before the probe was set
+        if on_control_thread:  # no file I/O inside the loop's read: the gate's budget is the run's, not the fake's
+            self.log.later("lost", ns, reason=reason)
+        else:
+            self.log.put("lost", ns=ns, reason=reason)  # the instant before the probe was set
         c = self.consumer
         if c is not None and c[1] is not None:
             c[1](reason)
@@ -110,8 +125,8 @@ class FakeOwner:
             count["n"] += 1
             if self._cap_armed and count["n"] == 64:
                 self._cap_armed = False
-                self.log.put("cap_reached", items=count["n"])
-                self._lose("device_removed")
+                self.log.later("cap_reached", time.monotonic_ns(), items=count["n"])
+                self._lose("device_removed", on_control_thread=True)
             return item
 
         src.samples, src._take = samples, take  # noqa: SLF001
@@ -139,6 +154,7 @@ class FakeOwner:
         period = 1.0 / self.hz
         nxt = time.monotonic()
         while not self._halt.is_set():
+            self.log.flush()
             if self.lose_file and self.lost is None and not self._cap_armed and os.path.exists(self.lose_file):
                 if self.lose_at == "cap":
                     self._arm_cap()
@@ -164,6 +180,7 @@ class FakeOwner:
         self._halt.set()
         if self._thread is not None:
             self._thread.join(5)
+        self.log.flush()
         self.running = False
 
 

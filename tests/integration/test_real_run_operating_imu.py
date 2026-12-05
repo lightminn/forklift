@@ -237,13 +237,19 @@ def test_the_owner_lost_while_driving_stops_the_motion_and_disarms(mcu_model, tm
         if lose_at == "lock":
             released = [e["ns"] for e in oev if e["event"] == "lock_released"][0]
             assert d["ns"] < released, (d, released)
+        if lose_at == "cap":
+            # raised inside a read of the tick that decides: that same tick stops (its start before the loss), not
+            # the next one after a ``wait:imu_backlog`` (Codex r4 P2)
+            assert d["tick_ns"] <= lost_ns, (d, lost_ns)
         closing = _events(rows, "end")[-1].get("closing_started_ns")
         assert closing is not None and closing > d["ns"], closing
         its_disarm(rows, d, closing)
         speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"}
+        # nothing moving written once the stop is decided -- with the cap, once the loss is raised in that tick's read
+        after = lost_ns if lose_at == "cap" else d["ns"]
         late = [w for w in _events(rows, "frame_written") if w["kind"] == "DRIVE"
-                and speed.get(w["seq"]) not in (None, 0.0) and w["written_ns"] > d["ns"]]
-        assert late == [], late[:3]  # nothing moving written once the stop is decided
+                and speed.get(w["seq"]) not in (None, 0.0) and w["written_ns"] > after]
+        assert late == [], late[:3]
 
 
 def _refused_c7_run(mcu_model, tmp_path, site, fake_cfg):
