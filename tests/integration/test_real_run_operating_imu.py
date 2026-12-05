@@ -64,10 +64,17 @@ def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], leve
         if watch_gap is not None:
             watch["imu"]["gap_max_s"] = watch_gap
         (cfg / "safety_watch.yaml").write_text(yaml.safe_dump(watch, sort_keys=False))
-        depth = yaml.safe_load((REAL / "depth.yaml").read_text())
-        depth["mount"]["record"] = {"serial": serial, "sha12": MOUNT[1]}
-        depth["mount"]["measured"] = measured
-        (cfg / "depth.yaml").write_text(yaml.safe_dump(depth, sort_keys=False))
+        # edited as text: the shipped one-line values stay one-line, so real_calibrate's patch_config can rewrite
+        # them (invalidate-mount refuses a block mapping with not_a_line_value)
+        text = (REAL / "depth.yaml").read_text()
+        for old, new in (("  measured: false\n  # the camera-mount", f"  measured: {str(measured).lower()}\n"
+                          "  # the camera-mount"),
+                         ("  record: {serial: null, sha12: null}", f"  record: {{serial: {serial}, sha12: '{MOUNT[1]}'}}")):
+            assert text.count(old) == 1, old
+            text = text.replace(old, new)
+        (cfg / "depth.yaml").write_text(text)
+        depth = yaml.safe_load(text)["mount"]
+        assert depth["measured"] is measured and depth["record"] == {"serial": serial, "sha12": MOUNT[1]}
         shutil.copy(REAL / "camera_owner.yaml", cfg / "camera_owner.yaml")
 
     return Site(root, cfg_over=over)
@@ -305,7 +312,7 @@ def _calibrate_paths(site, tmp_path):
                     vehicle=site.cfg / "vehicle.yaml", s10=site.record, records=tmp_path / "records")
 
 
-def test_invalidate_mount_while_the_run_holds_the_camera_is_refused(mcu_model, tmp_path):
+def test_invalidate_mount_while_the_run_holds_the_camera_is_refused(mcu_model, tmp_path, capsys):
     import real_calibrate as rc
 
     serial = f"SN-E2E-{os.getpid()}"  # its own lock file: parallel workers do not share it
@@ -313,9 +320,15 @@ def test_invalidate_mount_while_the_run_holds_the_camera_is_refused(mcu_model, t
     with operating(mcu_model, tmp_path, site, duration_s=60, extra_argv=owner_argv(site),
                    fake_owner=fake(tmp_path, serial=serial, real_lock=True)) as run:
         assert run.wait_console() is not None, _explain(run)
+        give_up = time.monotonic() + 60  # the camera is held at step 5b, after the console is up
+        while "attached" not in [e["event"] for e in owner_events(tmp_path)]:
+            assert time.monotonic() < give_up, (owner_events(tmp_path), _explain(run))
+            time.sleep(0.1)
         before = (site.cfg / "depth.yaml").read_bytes()
         try:
+            capsys.readouterr()
             assert rc.main(["invalidate-mount", "--serial", serial], paths=_calibrate_paths(site, tmp_path)) == 2
+            assert "refused: camera_busy" in capsys.readouterr().err  # refused by the run's lock, nothing else
             assert (site.cfg / "depth.yaml").read_bytes() == before
         finally:
             run.bridge.closing()
