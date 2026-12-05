@@ -778,3 +778,40 @@ def test_the_site_warnings_go_into_the_head_row_and_one_line_each():
     for site in (None, SimpleNamespace()):
         p = _prep_with_site(site)
         assert rr.header_row(p, synthetic=True)["site_warnings"] == [] and rr.site_warning_lines(p) == []
+
+
+def test_the_run_record_carries_the_process_pauses(monkeypatch):
+    """HIL full transport (ws1 job 24841): one transport tick of 44.7 ms in 8497 (p99 1.7 ms) and the next start 60 ms
+    on -- loop_slow. The record could not say what stopped the process; the run puts the pause probe's rows (garbage
+    collections past 5 ms, loop gaps past 30 ms, record_sync's PauseProbe) into the run record, the gc callback
+    installed and the earlier pauses dropped at the start."""
+    from forklift_core.plant import record_sync as rs
+
+    probe = rs.PauseProbe()
+    probe.note("gc", 1, 9.0, {"generation": 2})  # before the run: not this record's
+    monkeypatch.setattr(rs, "PROBE", probe)
+    loop = FakeClockLoop([1, 1, 45, 1, 1])
+    loop.odom_pose, loop.permit = (0.0, 0.0, 0.0), SimpleNamespace(events=[])
+    cycle_ = loop.cycle
+
+    def cycle(now):
+        out = cycle_(now)
+        if len(loop.starts) == 3:
+            probe.note("gc", now + 2 * MS, 41.5, {"generation": 2, "collected": 7})
+        return out
+    loop.cycle = cycle
+    run = rr.RealRun.__new__(rr.RealRun)
+    run.loop, run.sources, run.end_reason, run.ticks = loop, SimpleNamespace(transport=SimpleNamespace(lost=None)), \
+        None, 0
+    run.layer = None
+    run.clock = lambda: loop.now
+    rows = []
+    record = SimpleNamespace(put=rows.append, failed=None)
+
+    def sleep(s):
+        loop.now += int(round(s * 1e9))
+    run.run(0.12, record=record, sleep=sleep)
+    pauses = [r for r in rows if r.get("t") == "pause"]
+    assert probe._gc_installed  # noqa: SLF001
+    assert [(p["kind"], p["ms"], p["generation"]) for p in pauses if p["kind"] == "gc"] == [("gc", 41.5, 2)]
+    assert any(p["kind"] == "loop_gap" and p["ms"] >= 60 for p in pauses)  # the 45 ms tick's next start

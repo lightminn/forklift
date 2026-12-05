@@ -1988,8 +1988,19 @@ class RealRun:
         self._permit_seen = getattr(self, "_permit_seen", 0)
         if getattr(self, "imu_delay", None) is None:
             self.imu_delay = ImuDelayPace()
+        from forklift_core.plant import record_sync as rs_
+
+        probe = rs_.PROBE if record is not None else None
+        if probe is not None:
+            # what stopped the process, in the record (HIL ws1 job 24841: a 44.7 ms transport tick among p99 1.7 ms,
+            # the next start 60 ms on): garbage collections past SLOW_GC_MS and loop gaps past LOOP_GAP_MS
+            probe.install_gc()
+            probe.drain()  # nothing from before this run
+            probe.loop_start(first)
         while True:
             now = int(self.clock())
+            if probe is not None:
+                probe.loop_tick(now)
             why = self.stop_reason(now, deadline, stop, model_exit, record)
             if why is not None:
                 self.end_reason = why
@@ -2012,6 +2023,9 @@ class RealRun:
                 record.put(row)
                 self.permit_events(record)
                 self.imu_delay.tick(getattr(self.sources, "imu", None), record, now)
+                if probe is not None and probe.pending():
+                    for p_ in probe.drain():
+                        record.put(p_)
             nxt += TICK_NS
             after = int(self.clock())
             if after >= nxt:
