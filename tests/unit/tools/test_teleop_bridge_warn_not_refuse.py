@@ -209,3 +209,27 @@ def test_a_survey_without_its_own_teleop_record_refuses_a_changed_configuration_
                     "--survey", "hall-a", "--site-record", str(site), "--survey-socket", str(tmp_path / "s.sock")])
     err = capsys.readouterr().err
     assert code == 2 and "configuration changed" in err and "start again" in err, err
+
+
+def test_the_one_read_parses_and_hashes_the_same_bytes(monkeypatch):
+    """Codex r3 P3: each file is read once, as bytes, and those bytes are both parsed and hashed -- no second read
+    (read_text or another read_bytes) that could see a file changed in between."""
+    import hashlib
+
+    reads = []
+    real_bytes, real_text = Path.read_bytes, Path.read_text
+
+    def read_bytes(self):
+        data = real_bytes(self)
+        reads.append((self.name, hashlib.sha256(data).hexdigest()))
+        return data
+
+    def read_text(self, *a, **k):
+        raise AssertionError(f"second read of {self}")
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(Path, "read_text", read_text)
+    got = tb.load_config_once()
+    names = [n for n, _h in reads]
+    assert len(names) == 3 and len(set(names)) == 3
+    assert [h for _n, h in reads] == [got.hashes["vehicle"], got.hashes["chassis_model"], got.hashes["bridge_params"]]
