@@ -70,6 +70,7 @@ def test_a_final_row_with_a_malformed_verdict_is_undecidable(tmp_path):
 @pytest.mark.parametrize("final_kw, periodic_kw", [
     ({"n": "unknown"}, {}),        # Codex 5b-2b round 2 P3: a truthy non-count is no judged sample count
     ({"n": True}, {}),
+    ({"n": -1}, {}),               # r3 P3: a sample count is not negative
     ({}, {"exceeded": 1}),        # 1 == True: a non-boolean verdict is malformed, not "not exceeded"
     ({}, {"exceeded": 0}),
 ])

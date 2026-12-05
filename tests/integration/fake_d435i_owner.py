@@ -22,9 +22,10 @@ class _Log:
     def __init__(self, path):
         self.path = path
 
-    def put(self, event, **kw):
+    def put(self, event, ns=None, **kw):
+        ns = time.monotonic_ns() if ns is None else ns  # an instant taken by the caller: before it acted
         with open(self.path, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"event": event, "ns": time.monotonic_ns(), **kw}) + "\n")
+            f.write(json.dumps({"event": event, "ns": ns, **kw}) + "\n")
 
 
 class FakeFace:
@@ -65,7 +66,8 @@ class FakeOwner:
         self.serial, self.profile = cfg["serial"], cfg["profile"]
         self.approvable, self.hz = bool(cfg.get("approvable", True)), int(cfg.get("hz", 200))
         self.lose_file = cfg.get("lose_file")
-        self.lose_burst = int(cfg.get("lose_burst", 0))
+        self.lose_at = cfg.get("lose_at")  # None: between samples; "cap": after a read's 64th item; "lock": queue lock held
+        self._cap_armed = False
         self.log = log
         self.guard = threading.Lock()
         self.consumer = None
@@ -81,31 +83,69 @@ class FakeOwner:
         return self.lost
 
     def _lose(self, reason):
+        ns = time.monotonic_ns()
         self.lost = self.lost or reason  # the probe first, as the real owner
-        self.log.put("lost", reason=reason)
+        self.log.put("lost", ns=ns, reason=reason)  # the instant before the probe was set
         c = self.consumer
         if c is not None and c[1] is not None:
             c[1](reason)
 
-    def _burst(self):
-        """``lose_burst`` samples back to back before the loss, the probe set half way while the callback still
-        delivers: the loss lands behind more than one read's worth (IMU_BATCH) with the queue lock busy."""
+    def _source(self):
         c = self.consumer
-        for i in range(self.lose_burst):
-            if i == self.lose_burst // 2:
-                self.lost = "device_removed"
-                self.log.put("probe_set")
-            if c is not None:
-                dev_us = (time.monotonic_ns() // 1000) % (1 << 32)
-                c[0]("a", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 9.81))
+        return getattr(c[0], "__self__", None) if c is not None else None  # ImuSource.on_sample's instance
+
+    def _arm_cap(self):
+        """The loss raised inside the loop's next full read, right after its 64th item (IMU_BATCH, the read's cap):
+        200 samples queued first, the source's ``samples``/``_take`` wrapped on this instance (TEST ONLY)."""
+        src = self._source()
+        orig_samples, orig_take = src.samples, src._take  # noqa: SLF001
+        count = {"n": 0}
+
+        def samples(upto_ns, limit):
+            count["n"] = 0
+            return orig_samples(upto_ns, limit)
+
+        def take(*a):
+            item = orig_take(*a)
+            count["n"] += 1
+            if self._cap_armed and count["n"] == 64:
+                self._cap_armed = False
+                self.log.put("cap_reached", items=count["n"])
+                self._lose("device_removed")
+            return item
+
+        src.samples, src._take = samples, take  # noqa: SLF001
+        self._cap_armed = True
+        on_sample = self.consumer[0]
+        for _ in range(200):
+            dev_us = (time.monotonic_ns() // 1000) % (1 << 32)
+            on_sample("a", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 9.81))
+
+    def _lose_under_lock(self):
+        """The probe set while this thread holds the source's queue lock for 600 ms: the loop's reads must answer the
+        loss without waiting for it; the consumer's loss call after the release (TEST ONLY)."""
+        src = self._source()
+        with src._lock:  # noqa: SLF001
+            ns = time.monotonic_ns()
+            self.lost = "device_removed"
+            self.log.put("lost", ns=ns, reason="device_removed", under_lock=True)
+            time.sleep(0.6)
+        self.log.put("lock_released")
+        c = self.consumer
+        if c is not None and c[1] is not None:
+            c[1]("device_removed")
 
     def _run(self):
         period = 1.0 / self.hz
         nxt = time.monotonic()
         while not self._halt.is_set():
-            if self.lose_file and self.lost is None and os.path.exists(self.lose_file):
-                self._burst()
-                self._lose("device_removed")
+            if self.lose_file and self.lost is None and not self._cap_armed and os.path.exists(self.lose_file):
+                if self.lose_at == "cap":
+                    self._arm_cap()
+                elif self.lose_at == "lock":
+                    self._lose_under_lock()
+                else:
+                    self._lose("device_removed")
             with self.guard:
                 c = self.consumer if self.lost is None else None
                 if c is not None:

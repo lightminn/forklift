@@ -13,8 +13,8 @@ its face streaming level 200 Hz samples.
 - C7 refusals end to end (Codex 5b-2b r1 P2-4, r2): a remount, the opened device another, the level reference
   missing, the mount unmeasured, a bound over the 50 ms budget behind a widened watch, the opened profile's readback
   another or not approvable -> the reason recorded, 0 bytes;
-- the loss also behind a burst (probe set mid-burst, the read capped, the queue lock busy): the watch's own stop and
-  its DISARM written before the closing;
+- the loss also raised right after the read's 64th item (its cap) and with the queue lock held by the owner's
+  thread: the watch's own stop (before the lock is released) and its DISARM written before the closing;
 - the real ``invalidate-mount`` while the run holds the camera -> camera_busy, depth.yaml unchanged; run after prep and
   before the lock -> ``config_changed_since_prep:depth``.
 
@@ -199,14 +199,15 @@ def test_sources_refused_after_the_owner_started_close_it_then_release(mcu_model
     assert [e["event"] for e in owner_events(tmp_path)] == ["locked", "started", "closed", "released"]
 
 
-@pytest.mark.parametrize("burst", [0, 200])
-def test_the_owner_lost_while_driving_stops_the_motion_and_disarms(mcu_model, tmp_path, burst):
-    """``burst``: 200 samples back to back with the probe set half way (the read capped at IMU_BATCH = 64, the queue
-    lock busy with the callback) before the loss (Codex 5b-2b r2 P2)."""
+@pytest.mark.parametrize("lose_at", [None, "cap", "lock"])
+def test_the_owner_lost_while_driving_stops_the_motion_and_disarms(mcu_model, tmp_path, lose_at):
+    """``lose_at``: None between two samples; "cap" inside the loop's read right after its 64th item (the read's cap,
+    200 samples queued); "lock" with the source's queue lock held for 600 ms by the owner's thread -- the stop must
+    come without waiting for it (Codex 5b-2b r2-r3 P2)."""
     site = owner_site(tmp_path / "site")
     lose = tmp_path / "lose"
     with operating(mcu_model, tmp_path, site, duration_s=150, extra_argv=owner_argv(site),
-                   fake_owner=fake(tmp_path, lose_file=str(lose), lose_burst=burst)) as run:
+                   fake_owner=fake(tmp_path, lose_file=str(lose), lose_at=lose_at)) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         try:
@@ -225,13 +226,20 @@ def test_the_owner_lost_while_driving_stops_the_motion_and_disarms(mcu_model, tm
             run.finish(signal.SIGINT, timeout=60)
         rows = run.rows()
         oev = owner_events(tmp_path)
-        lost_ns = min(e["ns"] for e in oev if e["event"] in ("lost", "probe_set"))  # the probe set: the loss begins
+        if lose_at == "cap":
+            assert [e["items"] for e in oev if e["event"] == "cap_reached"] == [64], oev[-5:]
+        lost_ns = [e["ns"] for e in oev if e["event"] == "lost"][0]  # taken before the probe was set
         # the watch's own stop on the loss (``watch:`` at the tick start, ``first_byte:send:watch:`` at the gate),
-        # decided within 200 ms of the probe, and the DISARM that stop asked written before the closing's signal
+        # and the DISARM that stop asked written before the closing began (end.closing_started_ns)
         d = first_stop(rows, r"watch_imu_gap", lost_ns)
-        assert d["ns"] - lost_ns < 200_000_000, (d, lost_ns)
-        closing = [x["ns"] for x in _events(rows, "stop_decision") if x["reason"] == "signal"]
-        its_disarm(rows, d, min(closing) if closing else float("inf"))
+        # within 300 ms of the probe: with the lock held for 600 ms, a read that waited on it could not be in time
+        assert d["ns"] - lost_ns < 300_000_000, (d, lost_ns)
+        if lose_at == "lock":
+            released = [e["ns"] for e in oev if e["event"] == "lock_released"][0]
+            assert d["ns"] < released, (d, released)
+        closing = _events(rows, "end")[-1].get("closing_started_ns")
+        assert closing is not None and closing > d["ns"], closing
+        its_disarm(rows, d, closing)
         speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"}
         late = [w for w in _events(rows, "frame_written") if w["kind"] == "DRIVE"
                 and speed.get(w["seq"]) not in (None, 0.0) and w["written_ns"] > d["ns"]]
