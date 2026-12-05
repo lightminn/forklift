@@ -211,7 +211,7 @@ def test_an_unmeasured_mount_with_the_nominal_one_recognises_through_it():
     assert np.allclose(m.transform[:3, 2], [math.cos(0.10), 0.0, -math.sin(0.10)])  # looking forward, pitched down
     r = m.transform[:3, :3]
     assert np.allclose(r @ r.T, np.eye(3)) and np.linalg.det(r) > 0
-    real = yaml.safe_load(open("config/real/depth.yaml"))
+    real = yaml.safe_load(Path(__file__).resolve().parents[3].joinpath("config/real/depth.yaml").read_text())
     assert feed.mount_from_depth(real, base_z_m=BASE_Z).nominal  # the repository's file: unmeasured, nominal
     measured = feed.mount_from_depth({"mount": {"base_from_optical": _level_mount(0.25).ravel().tolist(),
                                                 "rides_lift": False, "measured": True, "nominal": nom,

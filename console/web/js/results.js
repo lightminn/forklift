@@ -5,6 +5,13 @@
 // (failures.classify): a preparation, a recovery or a delivery verdict ends one mission and the session goes on.
 // tests/unit/console/test_results_reasons.py checks that every reason a result can carry has a head here.
 export const REASONS = {
+  // 10b-2: the B approach-only mission's ends
+  "approach_only_done": "B 접근을 마치고 정지 지점에 섰습니다(접근만)",
+  "b_off_path": "B 경로에서 허용보다 벗어나 멈췄습니다",
+  "b_fork_clearance": "계획 끝에서 포크 끝이 배치 범위에 너무 가까워 시작하지 않았습니다",
+  "b_plan_changed": "계획 경로가 확인한 영역을 벗어나 시작하지 않았습니다 · 미리보기를 보고 다시 확인하세요",
+  "stop_ended": "첫 주행 명령이 적용된 것을 확인하지 못해 끝냈습니다",
+  "first_drive_unproven": "첫 주행 명령의 적용 확인 전에 정지 명령이 나가 끝냈습니다",
   // the real truck's tick failed while the mission's command was being applied (6a design 5): ended, not resumed
   "tick_failed": "차 쪽 처리 중 오류로 임무를 끝냈습니다 · 정지 상태를 확인하세요",
   // the truth checks (simulation only): the scene is damaged, latched until it is reset

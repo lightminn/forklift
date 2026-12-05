@@ -24,6 +24,7 @@ DYNAMIC = {
     ("sim/isaac/live_runtime.py", "cmds.end_reason"): "a reason one of these calls already made",
     ("sim/isaac/live_runtime.py", "reason"): "end_mission's own argument, or the delivery verdict's reason",
     ("src/forklift_core/mission/core.py", "self.cargo.relation"): "recovery:<relation> -- under the recovery: head",
+    ("src/forklift_core/mission/core.py", "why_b"): "_b_adoption_refusal: b_fork_clearance or b_plan_changed (10b-2)",
 }
 
 
