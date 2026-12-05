@@ -262,7 +262,7 @@ def main(argv=None) -> int:
     ap.add_argument("--run-id", help="sdk: the launcher's run id (the node's forklift_run_id); v2 scans of another "
                                      "run, or any v2 scan without it, are dropped")
     ap.add_argument("--image-id", help="sdk: the docker image ID the launcher ran (a source fact of every v2 frame)")
-    ap.add_argument("--usb-id", help="sdk: the LiDAR's USB adapter, vendor:product:serial from udev (a source fact)")
+    ap.add_argument("--usb-id", help="sdk: the LiDAR's USB adapter, vendor:product:serial or vendor:product:path=<ID_PATH> from udev (a source fact)")
     ap.add_argument("--host", help="sdk: the host the launcher ran on (a source fact)")
     args, ros_args = ap.parse_known_args(argv)
 

@@ -59,15 +59,24 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
     # digit is a-f, so the ROS parameter parser never reads it as a number (an all-digit id would be an integer)
     run_id="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
     run_id="$(printf '%x' $(( 10 + 0x${run_id:0:2} % 6 )))${run_id:1}"
-    # the LiDAR's USB adapter as udev names it (vendor:product:serial; empty when udev cannot say) and this host
+    # the LiDAR's USB adapter as udev names it and this host (④a Task 2): vendor:product:serial, or
+    # vendor:product:path=<ID_PATH> -- the port -- when the adapter has no serial or the device is given by its
+    # /dev/serial/by-path link (two adapters with one serial); empty when udev cannot say (lidar_cfg.USB_FACT)
     usb_id=""
     if command -v udevadm >/dev/null 2>&1; then
         props="$(udevadm info --query=property --name="${device}" 2>/dev/null || true)"
         vid="$(sed -n 's/^ID_VENDOR_ID=//p' <<<"${props}")"
         pid="$(sed -n 's/^ID_MODEL_ID=//p' <<<"${props}")"
         serial="$(sed -n 's/^ID_SERIAL_SHORT=//p' <<<"${props}")"
-        if [[ -n "${vid}" && -n "${pid}" && -n "${serial}" ]]; then
-            usb_id="${vid}:${pid}:${serial}"  # no serial, no identity: adapters share vendor and product ids
+        port="$(sed -n 's/^ID_PATH=//p' <<<"${props}")"
+        [[ "${port}" =~ ^[A-Za-z0-9._:+-]+$ ]] || port=""
+        [[ "${serial}" =~ ^[A-Za-z0-9._-]+$ ]] || serial=""
+        if [[ "${vid}" =~ ^[0-9a-f]{4}$ && "${pid}" =~ ^[0-9a-f]{4}$ ]]; then
+            if [[ -n "${port}" && ( -z "${serial}" || "${device}" == */serial/by-path/* ) ]]; then
+                usb_id="${vid}:${pid}:path=${port}"
+            elif [[ -n "${serial}" ]]; then
+                usb_id="${vid}:${pid}:${serial}"
+            fi
         fi
     fi
     host_name="$(hostname)"

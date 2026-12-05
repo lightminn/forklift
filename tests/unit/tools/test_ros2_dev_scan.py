@@ -13,9 +13,10 @@ PINNED = "34300099fadfc772965962dec837bf436706188f"  # Slamtec/sllidar_ros2 2024
 
 
 IMAGE_ID = "sha256:" + "c" * 64
+PORT = "platform-3610000.usb-usb-0:2.1:1.0"
 
 
-def run_launcher(tmp_path, *args, env=None, image=True, udev_serial=True):
+def run_launcher(tmp_path, *args, env=None, image=True, udev_serial=True, udev_path=PORT):
     """The launcher with a fake docker that prints its arguments (and answers ``image inspect`` with an ID when the
     image is there) and a fake udevadm."""
     fake = tmp_path / "bin"
@@ -25,6 +26,7 @@ def run_launcher(tmp_path, *args, env=None, image=True, udev_serial=True):
                                  + '; fi\nprintf "%s\\n" "$@"\n')
     (fake / "docker").chmod(0o755)
     serial = "ID_SERIAL_SHORT=0001\\n" if udev_serial else ""
+    serial += f"ID_PATH={udev_path}\\n" if udev_path else ""
     (fake / "udevadm").write_text('#!/bin/sh\nprintf "ID_VENDOR_ID=10c4\\nID_MODEL_ID=ea60\\n' + serial + '"\n')
     (fake / "udevadm").chmod(0o755)
     full = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", **(env or {})}
@@ -163,10 +165,38 @@ def test_a_leading_zero_delay_is_read_as_decimal(tmp_path):
     assert "held 999 ms" in res.stderr
 
 
-def test_a_usb_adapter_without_a_serial_gives_no_usb_fact(tmp_path):
-    """Codex 7a-3a round 1 P2-3: adapters share vendor and product ids -- no serial, no identity."""
+def test_a_usb_adapter_without_a_serial_is_named_by_its_port(tmp_path):
+    """④a Task 2 (was Codex 7a-3a round 1 P2-3): adapters share vendor and product ids -- without a serial the
+    adapter is told by its udev ID_PATH (the USB port)."""
     res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
                        env={"FORKLIFT_SCAN_SOURCE": "sdk"}, udev_serial=False)
+    assert res.returncode == 0 and f"--usb-id 10c4:ea60:path={PORT}" in res.stdout.splitlines()[-1]
+
+
+def test_no_serial_and_no_port_gives_no_usb_fact(tmp_path):
+    res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
+                       env={"FORKLIFT_SCAN_SOURCE": "sdk"}, udev_serial=False, udev_path=None)
+    assert res.returncode == 0 and "--usb-id" not in res.stdout and "usb unknown" in res.stderr
+
+
+def test_a_by_path_device_is_named_by_its_port_even_with_a_serial(tmp_path):
+    """Two adapters with the same serial: the operator names the LiDAR by its /dev/serial/by-path link, and the fact
+    is the port, so another port is another source."""
+    link = tmp_path / "serial" / "by-path" / "platform-usb-0:2.1:1.0-port0"
+    link.parent.mkdir(parents=True)
+    link.write_text("")
+    res = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s"), env={"FORKLIFT_SCAN_SOURCE": "sdk"})
+    assert res.returncode == 0, res.stderr
+    assert f"--usb-id 10c4:ea60:path={PORT}" in res.stdout.splitlines()[-1]
+    other = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s"), env={"FORKLIFT_SCAN_SOURCE": "sdk"},
+                         udev_path="platform-3610000.usb-usb-0:2.2:1.0")
+    assert "--usb-id 10c4:ea60:path=platform-3610000.usb-usb-0:2.2:1.0" in other.stdout.splitlines()[-1]
+
+
+@pytest.mark.parametrize("bad", ["platform usb", "a/b", "x;y"])
+def test_a_port_outside_the_fact_alphabet_gives_no_usb_fact(tmp_path, bad):
+    res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
+                       env={"FORKLIFT_SCAN_SOURCE": "sdk"}, udev_serial=False, udev_path=bad)
     assert res.returncode == 0 and "--usb-id" not in res.stdout and "usb unknown" in res.stderr
 
 
