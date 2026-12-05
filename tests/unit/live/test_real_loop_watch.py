@@ -77,7 +77,7 @@ def test_the_safety_watch_runs_on_each_state_and_its_trip_is_the_emergency():
 
 
 def test_a_slow_tick_while_a_moving_drive_may_still_act_stays_the_emergency():
-    """Codex transport round 33 P1-1: the aged-STATE drop (test_real_loop_transport) is for a standing truck only.
+    """Codex transport round 33 P1-1: the aged-STATE drop (test_real_loop_full_transport) is for a standing truck only.
     While an older moving DRIVE may still act, a STATE aged past its limit at the write is ① as before -- a hold not
     written would leave that command running."""
     r = driving()

@@ -1,525 +1,392 @@
-"""Transport plan PR-a (docs/plans/2026-12-03-real-full-pipeline.md): the full transport mission on the fake truck --
-S10's stop at the carry height off, the operator's lifted / settled / withdrawn answers, to complete."""
+"""PR 6a-2 (docs/design/2026-11-20-real-hil-6a.md 1-3, 8): the loop TTY transport on a pty pair -- the poison first
+on every opening, a refused continuation abandoned on the same fd then the poison then the DISARM, the poison resumed
+from its offset after EAGAIN, 0 bytes out back to the queue, only whole frames reported, the 4096-byte read cap with the
+actual read time, the HIL check over every STATE of a boot, a lost device's reason, and the runner's pty (lock,
+drain, refusals)."""
+
+import errno
+import os
+import sys
+import time
+import tty
+from collections import deque
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from forklift_core.live import real_autonomy as ra
-from forklift_core.live.real_loop import mission_done
-from forklift_core.mcu_link.messages import Disarm, Drive, Mode
+from forklift_core.mcu_link.messages import Disarm, LinkDecoder, McuState, Mode, RejectReason, StateFlag, encode
+from forklift_core.plant.mcu_host import Outgoing
 
-from real_loop_rig import Rig
-
-
-def run_until(r, cond, limit=20000):
-    for _ in range(limit):
-        rec = r.tick()
-        if cond(rec):
-            return rec
-    raise AssertionError(f"not reached: phase {r.core.ms.phase} status {r.core.commands.status} "
-                         f"end {r.core.commands.end_reason} permit {r.permit.state} last {r.loop.records[-1]}")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+import real_loop_transport as rlt  # noqa: E402
 
 
-def transport_rig(**kw):
-    r = Rig(frames=True, operator="confirm_all", full_transport=True, **kw)
-    r.start()
-    r.submit()
-    return r
+class Host:
+    def __init__(self):
+        self.out, self.events, self.rx = deque(), [], []
+
+    def queue(self, kind, seq, data=None):
+        self.out.append(Outgoing(kind, seq, data or encode(Disarm(), seq), None, 0))
+
+    def next_frame(self, now_ns):
+        return self.out.popleft() if self.out else None
+
+    def unsent(self, f, now_ns):
+        self.out.appendleft(f)
+        self.events.append(("unsent", f.seq))
+
+    def frame_written(self, f, now_ns):
+        self.events.append(("written", f.seq))
+
+    def frame_abandoned(self, f, n, now_ns):
+        self.events.append(("abandoned", f.seq, n))
+
+    def drop_drives(self, why):
+        self.events.append(("drop", why))
+
+    def on_bytes(self, data, now_ns):
+        self.rx.append((len(data), now_ns))
 
 
-def stages(r):
-    return [e["to"] for e in r.core.state["transitions"]]
+def pair():
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    os.set_blocking(master, False)
+    os.set_blocking(slave, False)
+    return master, slave
 
 
-def test_the_full_transport_mission_runs_to_complete_and_ends_done_through_the_latch():
-    """PR-a 8: complete ends the mission ``done`` in the same tick -- wheels 0 from then on, collected once, the
-    authority left through the common latch (DISARM), the result ``mission_done``."""
-    r = transport_rig()
-    run_until(r, lambda rec: r.core.ms.phase == "complete")
-    k = len(r.transport.sent)
-    assert r.core.commands.status == "done" and r.core.commands.end_reason == "complete"
-    assert stages(r) == ["approach", "insert", "lift", "extract", "transport", "lower", "withdraw", "settle",
-                         "return_home", "home_settle", "complete"]
-    assert [kind for kind, _ in r.asked] == ["lifted", "settled", "withdrawn"]
-    run_until(r, lambda rec: r.permit.state == ra.LATCHED)
-    sent = [m for _, _, _, m in r.transport.sent[k - 1:]]
-    drives = [m for m in sent if isinstance(m, Drive)]
-    assert all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in drives)  # nothing moving after complete
-    assert any(isinstance(m, Disarm) for m in sent) and r.mcu.mode == Mode.DISARMED
-    results = r.loop.session.results
-    assert [(e["outcome"], e["reason"]) for e in results] == [("done", "complete")]
-    assert mission_done(results)
-    assert r.core.field_recovery is None  # a delivered pallet opens no field recovery
-
-
-def test_mission_done_is_a_done_result_whose_collection_held():
-    assert mission_done([{"outcome": "done", "reason": "complete"}])
-    assert not mission_done([])
-    assert not mission_done([{"outcome": "recovery_required", "reason": "s10_lifted"}])
-    assert not mission_done([{"outcome": "done", "reason": "complete", "collect_failed": "RuntimeError:x"}])
-    # the session's last mission decides (an earlier done does not stand for a later failure)
-    assert not mission_done([{"outcome": "done", "reason": "complete"}, {"outcome": "failed", "reason": "x"}])
-
-
-# --- PR-a 3: the real cusp monitor on the loop ------------------------------------------------------------------------
-from real_loop_rig import CuspPath  # noqa: E402
-
-
-def test_a_normal_cusp_in_the_transport_and_the_return_passes_to_complete():
-    r = Rig(frames=True, operator="confirm_all", full_transport=True)
-    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 1.4, 1.5, -1),
-                   "return_home": lambda rear: CuspPath(float(rear[0]), -0.1, 0.0, -1)}
-    r.start()
-    r.submit()
-    run_until(r, lambda rec: r.core.commands.status in ("done", "failed", "cancelled", "recovery_required"))
-    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
-    assert r.core.hooks.cusp_monitor().records == []
-
-
-def test_a_heading_miss_at_a_transport_cusp_stands_on_sent_zero_frames_then_ends_cusp_off_tolerance():
-    """0.2 rad asked at the cusp, about 0.12 left on arrival (the tracker's cusp tolerance 0.05; a smaller miss the
-    tracker steers out before the cusp): the tracker fails, the monitor holds; the loop
-    sends wait frames (wheels 0), counts 5 s of a measured stand from the first one written, warns and ends -- no
-    exception, no emergency."""
-    r = Rig(frames=True, operator="confirm_all", full_transport=True)
-    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 1.4, 1.5, -1, yaw_c=0.2)}
-    events = []
-    r.loop.events = events.append
-    r.start()
-    r.submit()
-    run_until(r, lambda rec: r.core.hooks.cusp_monitor().stop is not None)
-    stop = r.core.hooks.cusp_monitor().stop
-    assert stop["reason"] == "failed" and stop["phase"] == "transport" and stop["yaw_error_rad"] > 0.05
-    k, t0 = len(r.transport.sent), r.loop._t(r.now)  # noqa: SLF001
-    run_until(r, lambda rec: r.core.commands.status != "running")
-    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "cusp_off_tolerance")
-    assert 5.0 <= r.loop._t(r.now) - t0 <= 6.0  # noqa: SLF001 -- the stand from the first zero frame written
-    drives = [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)]
-    assert drives and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in drives)
-    warn = [e for e in events if e.get("t") == "warning"]
-    assert [w["kind"] for w in warn] == ["cusp_off_tolerance"] and warn[0]["yaw_error_rad"] == stop["yaw_error_rad"]
-    assert not any(rec.branch == "emergency" for rec in r.loop.records)
-    run_until(r, lambda rec: r.permit.state == ra.LATCHED)
-    assert [(e["outcome"], e["reason"]) for e in r.loop.session.results] == [("failed", "cusp_off_tolerance")]
-
-
-def test_a_creeping_stall_before_a_transport_cusp_stands_on_zero_then_ends_cusp_off_tolerance():
-    """PR-a 2: the wheels stop turning 4 cm before a cusp while the tracker keeps asking a creep -- after 2 s without
-    1 cm of progress the monitor holds (``no_progress``), the loop sends wheels 0 at once, stands 5 s on sent zero
-    frames and ends ``cusp_off_tolerance`` -- no exception, no emergency."""
-    r = Rig(frames=True, operator="confirm_all", full_transport=True)
-    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 1.4, 1.5, -1)}
-    frozen = {"on": False}
-    orig = r.mcu.advance
-
-    def advance(dt_us):  # both wheels held (as against a kerb): the counts and rates do not move
-        counts = list(r.mcu.counts)
-        orig(dt_us)
-        if frozen["on"]:
-            r.mcu.counts, r.mcu.rate = counts, [0.0, 0.0]
-    r.mcu.advance = advance
-    events = []
-    r.loop.events = events.append
-    r.start()
-    r.submit()
-
-    def near(rec):
-        tr = r.core.trackers.get("transport") if r.core.ms.phase == "transport" else None
-        return tr is not None and int(tr.leg_end_index) != len(tr.path_arrays()[0]) - 1 \
-            and tr.leg_remaining_m() < 0.04
-    run_until(r, near)
-    frozen["on"] = True
-    k, t0 = len(r.transport.sent), r.loop._t(r.now)  # noqa: SLF001
-    for _ in range(400):
-        k_tick = len(r.transport.sent)
-        r.tick()
-        if r.core.hooks.cusp_monitor().stop is not None:
+def drain(fd):
+    out = b""
+    while True:
+        try:
+            chunk = os.read(fd, 65536)
+        except (BlockingIOError, OSError):
             break
-    stop = r.core.hooks.cusp_monitor().stop
-    assert stop is not None and stop["reason"] == "no_progress" and stop["phase"] == "transport"
-    # the detection tick's own output: wheels 0 on both sides (Codex transport round 23 P1)
-    on_tick = [m for _, _, _, m in r.transport.sent[k_tick:] if isinstance(m, Drive)]
-    assert on_tick and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in on_tick), on_tick
-    t_stop, k_stop = r.loop._t(r.now), k_tick  # noqa: SLF001
-    # the 2 s window may already hold the last millimetres of the slow approach before the freeze
-    assert 1.5 <= t_stop - t0 <= 2.5
-    creep = [m for _, _, _, m in r.transport.sent[k:k_stop] if isinstance(m, Drive) and m.left_wheel_rad_s]  # before
-    assert creep, "the tracker kept asking while held"
-    run_until(r, lambda rec: r.core.commands.status != "running")
-    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "cusp_off_tolerance")
-    assert 5.0 <= r.loop._t(r.now) - t_stop <= 6.0  # noqa: SLF001
-    drives = [m for _, _, _, m in r.transport.sent[k_stop:] if isinstance(m, Drive)]
-    assert drives and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in drives)
-    assert [e["kind"] for e in events if e.get("t") == "warning"] == ["cusp_off_tolerance"]
-    assert not any(rec.branch == "emergency" for rec in r.loop.records)
+        if not chunk:
+            break
+        out += chunk
+    return out
 
 
-LOADED_PHASES = ("lift", "extract", "transport", "lower")  # the core's _refresh_for_new_leg list
+def gate_all(frame, write):
+    write(judged_ns=123)
+    return True
 
 
-def test_one_loaded_state_reaches_every_permit_layer_and_slam_site_and_matches_the_core_phase_list():
-    """PR-a 4: the loop's ``loaded()`` (the cargo's permit outline) is the one value the permission, its watch, the
-    paused tick, the live leg, the stall step, the SLAM replies, the layer refresh and the core's ``hooks.loaded`` see;
-    on the normal path it is the core's own phase list."""
-    r = transport_rig()
-    core, seen = r.core, []
-
-    def spy(name, pos):
-        fn = getattr(core, name)
-
-        def wrapped(*a, **k):
-            seen.append((name, core.ms.phase, bool(a[pos])))
-            return fn(*a, **k)
-        setattr(core, name, wrapped)
-
-    for name, pos in (("permission", 4), ("permission_watch", 3), ("paused_tick", 3), ("live_leg", 2),
-                      ("docking_and_stall", 5), ("slam_replies", 2)):
-        spy(name, pos)
-    # the layer key's loaded part (the rig's full run has no real layer: its synthetic scan would see the carried
-    # pallet -- the HIL completion test keeps the pallet out of the scan plane)
-    layer_ctx = r.loop._layer_context
-    r.loop._layer_context = lambda: (lambda c: (seen.append(("layer", core.ms.phase, bool(c[2]))), c)[1])(layer_ctx())
-    hooks_loaded = []
-
-    def step(rec):
-        hooks_loaded.append((core.ms.phase, bool(core.hooks.loaded())))
-        r.loop._layer_context()
-        return core.ms.phase == "complete"
-    run_until(r, step)
-    wrong = [s for s in seen if s[2] != (s[1] in LOADED_PHASES)]
-    assert not wrong, wrong[:5]
-    assert all(v == (p in LOADED_PHASES) for p, v in hooks_loaded)
-    assert {("permission", "transport", True), ("live_leg", "transport", True), ("layer", "transport", True)} \
-        <= set(seen)
-    assert r.loop.loaded() is False  # complete: the forks are empty
+def state(**kw):
+    s = McuState(1000, 7, 0, 0, Mode.DISARMED, RejectReason.NONE, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, (0,) * 4, (0,) * 4,
+                 (0,) * 4, 0, 0, StateFlag.HIL_PLANT | StateFlag.OUTPUTS_LOCKED)
+    return replace(s, **kw)
 
 
-def test_a_live_leg_plan_wait_stays_open_until_its_answer_and_leaves_the_work_time():
-    """PR-a 12 (transport plan 13th round P2-2): the loop closes only the ARM wait it opened when the permit is ready;
-    the core's plan wait (a live leg's request) stays open until the answer is adopted, so it is out of
-    ``work_elapsed``."""
-    r = transport_rig()
-    r.live_leg_hold_ticks = 50  # 1 s at the 20 ms tick
-    cmds = r.core.commands
-    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.core.pending is not None)
-    begin = cmds.waits[-1][0]
-    run_until(r, lambda rec: r.core.pending is None)
-    span = cmds.waits[-1]
-    assert span[0] == begin and span[1] is not None and span[1] - begin >= 0.99
-    assert cmds.work_elapsed(begin, span[1]) == 0.0
-    # the ARM wait of the first adoption closed once the permit was ready
-    assert r.permit.state in (ra.READY, ra.DRIVING)
+def test_the_first_bytes_are_the_poison_then_the_frame():
+    m, s = pair()
+    t = rlt.LoopTtyTransport(s)
+    h = Host()
+    h.queue("DISARM", 5)
+    out = t.transmit(h, 0, gate_all)
+    data = drain(m)
+    assert data.startswith(rlt.POISON) and data[len(rlt.POISON):] == encode(Disarm(), 5)
+    assert out == [("DISARM", 5, t.written_ns[5])] and t.judged[5] == 123
 
 
-def hold_rig():
-    """A 1.34 m hold (approach 0.69 m + insert 0.65 m) and a 0.65 m extract on the real SLAM tracker."""
-    from real_loop_rig import Plan
+class Chunky:
+    """A writer that takes ``k`` bytes per call, then EAGAIN on every other call."""
 
-    return transport_rig(reloc=True, plan=Plan(0.69, 1.34))
+    def __init__(self, k):
+        self.k, self.calls, self.sent = k, 0, b""
 
-
-def test_the_hold_limit_covers_the_extract_until_the_release_then_returns_to_the_base():
-    """PR-a 5: past the extract entry the hold's limit is max(1.5, h0 + L_extract + 0.05) for that hold -- the tracker
-    and every readiness check read it, no hold_too_long over a 1.34 m + 0.65 m hold; the release gives the base back;
-    the first extension past the base is one record line."""
-    r = hold_rig()
-    seen, keys = [], {}
-
-    def step(rec):
-        if r.core.ms.phase == "extract":
-            keys.setdefault("extract", r.loop._hold_key())
-            seen.append((r.loop.hold_limit_now(), r.tracker.hold_limit_m, r.tracker.hold_travel_m))
-        return "extract" in keys and r.loop._hold_key() != keys["extract"]  # released (a new hold may follow)
-    run_until(r, step)
-    r.tick()  # the tracker takes the limit at its next read
-    assert r.core.commands.end_reason is None and r.permit.state in (ra.READY, ra.DRIVING)
-    lim = seen[-1][0]
-    assert lim == pytest.approx(1.33 + 0.65 + 0.05, abs=0.03) and all(a == b for a, b, _ in seen)
-    assert max(h for _, _, h in seen) > ra.HOLD_MAX_M
-    rows = [w for w in r.loop.warnings if w["kind"] == "hold_extract_allowance"]
-    assert len(rows) == 1 and rows[0]["limit_m"] == pytest.approx(lim)
-    assert rows[0]["extract_m"] == pytest.approx(0.65, abs=1e-6) and rows[0]["h0_m"] == pytest.approx(1.33, abs=0.03)
-    assert r.loop.hold_limit_now() == ra.HOLD_MAX_M == r.tracker.hold_limit_m
+    def __call__(self, fd, data):
+        self.calls += 1
+        if self.calls % 2 == 0:
+            raise BlockingIOError(errno.EAGAIN, "again")
+        n = min(self.k, len(data))
+        self.sent += bytes(data[:n])
+        return n
 
 
-def test_an_authority_stop_in_the_extract_gives_the_hold_its_base_limit_back():
-    r = hold_rig()
-    run_until(r, lambda rec: r.core.ms.phase == "extract" and r.loop.hold_limit_now() > ra.HOLD_MAX_M)
-    r.permit.latch(r.now, "test_stop")
-    assert r.loop.hold_limit_now() == ra.HOLD_MAX_M
+def test_the_poison_resumes_from_its_offset_after_eagain():
+    w = Chunky(32)
+    t = rlt.LoopTtyTransport(-1, writer=w)
+    h = Host()
+    h.queue("DISARM", 9)
+    for _ in range(20):
+        t.transmit(h, 0, gate_all)
+    assert w.sent == rlt.POISON + encode(Disarm(), 9)  # never restarted: 32-byte pieces add up to it once
 
 
-def test_a_new_hold_at_the_same_pose_after_the_release_does_not_get_the_old_allowance():
-    """PR-a 5 (Codex transport plan round 17 P1): the hold's key carries the tracker's release count -- a hold begun
-    again at the very pose the extended one began at is a new hold, at the base limit."""
-    r = hold_rig()
-    keys = {}
+def test_a_refused_continuation_is_abandoned_on_the_same_fd_then_poison_then_disarm():
+    w = Chunky(4)
+    t = rlt.LoopTtyTransport(-1, writer=w)
+    t._poison_at = None  # noqa: SLF001 -- past the opening's poison
+    h = Host()
+    h.queue("DRIVE", 1, encode(Disarm(), 1) + b"")
+    t.transmit(h, 0, gate_all)
+    assert t.partial_frame is not None
+    w.k = 1000
+    h.queue("DISARM", 2)
+    calls = {"n": 0}
 
-    def step(rec):
-        if r.core.ms.phase == "extract":
-            keys.setdefault("extract", r.loop._hold_key())
-        return "extract" in keys and r.loop._hold_key() != keys["extract"]
-    run_until(r, step)
-    assert r.tracker.mode == "holding"  # the delivery's hold, begun in the transport
-    r.tracker._hold_start = keys["extract"][-1]  # as if it began where the extended one did
-    assert r.loop.hold_limit_now() == ra.HOLD_MAX_M
+    def gate(frame, write):
+        calls["n"] += 1
+        if frame.seq == 1:
+            return False  # the continuation refused
+        write(judged_ns=None)
+        return True
 
-
-def test_the_release_wait_ticks_are_wait_frames_and_keep_the_allowance():
-    """PR-a 5 (Codex transport plan round 17 P2): the hold's deferred release stands on wait frames (wheels 0 at once,
-    the old queue dropped: no continuation of an earlier moving DRIVE) while the extract's allowance holds."""
-    r = hold_rig()
-    orig, seen = r.core.release_gate, []
-
-    def gate(t, rear):
-        res = orig(t, rear)
-        seen.append(bool(res.releasing))
-        return res
-    r.core.release_gate = gate
-    rows = []
-
-    def step(rec):
-        if seen and seen[-1]:
-            rows.append((r.loop._wait_reason, r.loop.hold_limit_now(), [b for b in rec.seqs]))
-        return r.core.ms.phase == "lower"
-    run_until(r, step)
-    assert len(rows) >= 2
-    assert all(w == "slam_release" for w, _, _ in rows)
-    assert all(lim > ra.HOLD_MAX_M for _, lim, _ in rows[:-1])
+    while not any(e[0] == "written" and e[1] == 2 for e in h.events):
+        t.transmit(h, 0, gate)
+    assert ("abandoned", 1, 4) in h.events and t.fd == -1 and t.resyncs == 1
+    tail = w.sent[4:]
+    assert tail == rlt.POISON + encode(Disarm(), 2)
 
 
-def test_the_tick_that_schedules_the_release_already_stands_on_a_wait_frame():
-    """PR-a 5 (Codex transport plan round 18 P2): the extract -> transport transition schedules the release late in
-    its tick; that very tick's output is the wait frame too (wheels 0 in what it writes, no earlier DRIVE continued)."""
-    r = hold_rig()
-    hits = []
+def test_zero_bytes_out_goes_back_to_the_queue_head():
+    def never(fd, data):
+        raise BlockingIOError(errno.EAGAIN, "again")
 
-    def step(rec):
-        before = step.pending
-        step.pending = (r.core.slam or {}).get("pending_release")
-        if before is None and step.pending is not None:
-            sent = {seq: m for _, _, seq, m in r.transport.sent}
-            hits.append((r.loop._wait_reason, [sent.get(s) for s in rec.seqs]))
-        return bool(hits)
-    step.pending = None
-    run_until(r, step)
-    why, frames = hits[0]
-    assert why == "slam_release"
-    drives = [m for m in frames if isinstance(m, Drive)]
-    assert drives, frames  # a DRIVE really written on that tick (Codex round 19 P2: not vacuously all-zero)
-    assert all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in drives)
+    t = rlt.LoopTtyTransport(-1, writer=never)
+    t._poison_at = None  # noqa: SLF001
+    h = Host()
+    h.queue("DISARM", 3)
+    assert t.transmit(h, 0, gate_all) == []
+    assert ("unsent", 3) in h.events and t.partial_frame is None and h.out[0].seq == 3
 
 
-def test_a_half_moving_drive_before_the_release_is_never_finished_by_its_wait_frames():
-    """PR-a 5 (Codex transport plan round 19 P2): the extract's last moving DRIVE left half written (its first bytes
-    only) is not finished by what follows -- the extract's end brakes on zero DRIVEs and the release's wait frames
-    drop the old queue, so the half frame either is abandoned (the link reset, the stop side) or never completes."""
-    def last_moving_tick():
-        r = hold_rig()
-        n, pending, last = 0, None, None
-        while True:
-            k = len(r.transport.sent)
-            r.tick()
-            n += 1
-            if any(isinstance(m, Drive) and m.left_wheel_rad_s for _, _, _, m in r.transport.sent[k:]):
-                last = n
-            before, pending = pending, (r.core.slam or {}).get("pending_release")
-            if before is None and pending is not None:
-                return last, n
-            assert n < 8000
-    m, n = last_moving_tick()
-    assert m is not None and m < n
-    r = hold_rig()
-    for _ in range(m - 1):
-        r.tick()
-    r.transport.stall = True  # the extract's last moving DRIVE: only its first bytes out
-    r.tick()
-    half = r.transport.partial_frame
-    assert half is not None and getattr(half, "nonzero", False), half
-    r.transport.stall = False
-    k = len(r.transport.sent)
-    for _ in range(n - m + 5):
-        r.tick()
-    finished = [seq for _, _, seq, _m in r.transport.sent[k:] if seq == (int(half.seq) & 0xFFFF)]
-    assert not finished, (finished, r.loop.records[-1])
-    assert r.transport.resyncs >= 1, r.loop.records[-1]  # abandoned with the link reset (the stop side)
+def test_a_read_takes_at_most_4096_bytes_with_the_actual_read_time():
+    m, s = pair()
+    os.write(m, encode(state(), 1) * 120)
+    clock = iter([5_000_000_000, 5_000_000_001])
+    t = rlt.LoopTtyTransport(s, clock=lambda: next(clock))
+    h = Host()
+    t.receive(h, 4_990_000_000)
+    assert h.rx[0][0] <= rlt.READ_CAP and h.rx[0][1] == 5_000_000_000
 
 
-def _standing_until_the_adoption_tick(r):
-    """Standing in a live leg's plan wait, up to the tick whose job_hold takes the answer (the rig answers after the
-    tick that held it ``live_leg_hold_ticks`` times; the next tick adopts it)."""
-    r.live_leg_hold_ticks = 50
-    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.core.pending is not None)
-    job = r.core.pending.job
-    run_until(r, lambda rec: job in r.jobs.answers)
-    assert r.core.pending is not None and r.loop.stand_since_ns is not None
-    assert not r.port.older_nonzero_may_act(r.now)
+def test_the_hil_check_needs_both_bits_on_every_state_of_the_boot():
+    m, s = pair()
+    t = rlt.LoopTtyTransport(s)
+    h = Host()
+    os.write(m, encode(state(), 1))
+    t.receive(h, 0)
+    assert t.hil_plant is True
+    assert t.hil_losses == 0
+    os.write(m, encode(state(mcu_time_us=2000, flags=StateFlag.HIL_PLANT), 2))  # OUTPUTS_LOCKED missing
+    t.receive(h, 0)
+    assert t.hil_plant is False and t.hil_losses == 1
+    os.write(m, encode(state(mcu_time_us=3000), 3))  # same boot, bits back: still refused
+    t.receive(h, 0)
+    assert t.hil_plant is False and t.hil_losses == 1  # one loss of the boot
+    os.write(m, encode(state(boot_id=8, mcu_time_us=10), 4))  # a new boot starts over
+    t.receive(h, 0)
+    assert t.hil_plant is True
+    os.write(m, encode(state(boot_id=9, flags=StateFlag.HIL_PLANT | StateFlag.OUTPUTS_LOCKED
+                             | StateFlag.COMMISSION_BUILD), 5))
+    t.receive(h, 0)
+    assert t.hil_plant is False
 
 
-@pytest.mark.parametrize("cost_ms", [47, 52])  # aged at the gate only (47 + its 5 ms read); already at the send (52)
-def test_a_slow_adoption_tick_while_standing_drops_its_hold_without_a_latch(cost_ms):
-    """HIL full transport (ws1 job 24833): standing in a live leg's plan wait, the tick that took the answer ran 45 ms
-    and its STATE, fresh at the decision, was over its age at the hold's first byte -- the gate latched
-    measurement_stale. In that very tick the plan is taken, its hold dropped: nothing written, no latch, and the next
-    ticks drive on to the end."""
-    MS = 1_000_000
-    r = transport_rig()
-    _standing_until_the_adoption_tick(r)
-    k, seen = len(r.transport.sent), []
-    r.loop.events = seen.append
-    r.tick_cost_ns = cost_ms * MS  # under LATE_TICK_S (60 ms), past the 50 ms STATE age at the write
-    rec = r.tick()
-    r.tick_cost_ns = 0
-    r.loop.events = None
-    assert r.core.pending is None  # the plan taken in this tick
-    assert rec.branch != "emergency" and r.permit.state in (ra.READY, ra.DRIVING), (rec.branch, rec.reason)
-    assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, (Drive, Disarm))]
-    gates = [e for e in seen if e.get("t") == "gate"][-1:]
-    assert gates and gates[0]["verdict"] == "measurement_aged:drop"
-    run_until(r, lambda rec: r.core.ms.phase == "complete")
-    assert r.core.commands.end_reason is not None
+def test_a_lost_device_names_its_first_path_and_a_left_half_frame():
+    w = Chunky(4)
+    t = rlt.LoopTtyTransport(-1, writer=w)
+    t._poison_at = None  # noqa: SLF001
+    h = Host()
+    h.queue("DRIVE", 1)
+    t.transmit(h, 0, gate_all)
+
+    def dead(fd, data):
+        raise OSError(errno.EIO, "gone")
+
+    t._write = dead  # noqa: SLF001
+    with pytest.raises(rlt.DeviceLost):
+        t.transmit(h, 0, gate_all)
+    assert t.lost["first"] == "write_eio" and t.lost["stream_tainted"] is True and t.hil_plant is False
+    with pytest.raises(rlt.DeviceLost):
+        t.receive(h, 0)
 
 
-def test_a_slow_adoption_tick_with_a_zero_wheel_frame_still_unconfirmed_stays_the_emergency():
-    """Codex transport round 34 P1: a frame with zero wheels may still move the lift or the steering; with one not yet
-    replaced at the MCU, the truck is not standing on a hold, so the aged STATE is ① as before."""
-    from forklift_core.live.output_book import Frame
-
-    MS = 1_000_000
-    r = transport_rig()
-    _standing_until_the_adoption_tick(r)
-    c = r.loop.book.confirmed
-    r.loop.book.frames.append(Frame(0x7FFE, c.boot_id, c.arm_gen, r.now + 90 * MS, 0.0, 0.0, tuple(c.steering),
-                                    float(c.lift_m) + 0.002, True, "drive", queued_ns=r.now - 10 * MS,
-                                    written_ns=r.now - 9 * MS))
-    r.tick_cost_ns = 52 * MS
-    rec = r.tick()
-    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
+# --- the runner's pty ---------------------------------------------------------------------------------------------
+def fake_model(tmp_path):
+    p = tmp_path / "fake_model.py"
+    p.write_text("import os, sys, time\nfd = int(sys.argv[sys.argv.index('--link-fd') + 1])\n"
+                 "os.set_blocking(fd, False)\ntime.sleep(0.2)\n"
+                 "try:\n    seen = os.read(fd, 4096)\nexcept OSError:\n    seen = b''\n"
+                 "open(sys.argv[0] + '.seen', 'wb').write(seen)\n"
+                 "open(sys.argv[0] + '.args', 'w').write(' '.join(sys.argv[1:]))\n"
+                 "time.sleep(30)\n")
+    exe = tmp_path / "fake_model"
+    exe.write_text(f"#!{sys.executable}\nexec(open({str(p)!r}).read())\n")
+    exe.chmod(0o755)
+    return exe
 
 
-def test_a_slow_adoption_tick_while_the_steering_still_moves_toward_its_hold_stays_the_emergency():
-    """Codex transport round 35 P1: the stand judges the wheels and the lift; the MCU's steering reference follows a
-    hold's target at its rate limit. Steering measured away from the confirmed hold's target over the stand: ①."""
-    MS = 1_000_000
-    r = transport_rig()
-    _standing_until_the_adoption_tick(r)
-    from dataclasses import replace
-
-    state_ = r.mcu.state
-    r.mcu.state = lambda: (lambda st: replace(st, steering_rad=float(st.steering_rad) + 0.006))(state_())
-    r.tick_cost_ns = 52 * MS  # the STATE read at this tick's start shows the steering 6 mrad on
-    rec = r.tick()
-    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
-
-
-def _creeping(r, field, start, step):
-    """From now on every STATE the MCU sends reports ``field`` moved on by ``step`` more than the one before."""
-    from dataclasses import replace
-
-    state_, n = r.mcu.state, [0]
-
-    def state():
-        st = state_()
-        n[0] += 1
-        return replace(st, **{field: float(getattr(st, field)) + start + step * n[0]})
-    r.mcu.state = state
-    return state_
+def test_the_runner_pty_locks_drains_and_owns_the_model(tmp_path):
+    exe = fake_model(tmp_path)
+    hp = rlt.HilPty(exe, 3.0, before_spawn=lambda master, slave: os.write(slave, b"early"))
+    try:
+        path = os.ttyname(hp.slave)
+        with pytest.raises(OSError) as e:
+            os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        assert e.value.errno == errno.EBUSY or os.geteuid() == 0
+        for _ in range(100):
+            if Path(str(exe) + ".args").exists():
+                break
+            time.sleep(0.02)
+        args = Path(str(exe) + ".args").read_text().split()
+        assert args[:2] == ["--link-fd", args[1]] and "--hil-plant" in args
+        assert args[args.index("--duration-ms") + 1] == "14000"  # 3 s + HIL_MODEL_EXTRA_S (11 s, 6a-2b)
+        assert b"early" not in Path(str(exe) + ".seen").read_bytes()  # written before the lock: drained
+    finally:
+        rc = hp.close()
+    assert rc is not None  # reaped
 
 
-@pytest.mark.parametrize("field,start,step", [("steering_rad", 0.0, 0.001534), ("lift_m", -0.0009, 0.0003),
-                                              ("lift_m", 0.0, 0.0001534)])  # one real lift count a STATE (round 37)
-def test_a_slow_adoption_tick_while_an_axis_still_creeps_at_its_hold_stays_the_emergency(field, start, step):
-    """Codex transport round 36 P1: the steering one KTH count a STATE, or the lift creeping from under its hold's
-    target to over it -- the newest STATEs do not show the axis settled at the confirmed hold: ①."""
-    MS = 1_000_000
-    r = transport_rig()
-    _standing_until_the_adoption_tick(r)
-    _creeping(r, field, start, step)
-    r.tick_cost_ns = 52 * MS
-    rec = r.tick()
-    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
+def test_the_runner_pty_refuses_reserved_model_arguments_and_a_shared_slave(tmp_path):
+    exe = fake_model(tmp_path)
+    with pytest.raises(rlt.HilRefused, match="hil_model_arg_reserved"):
+        rlt.HilPty(exe, 3.0, ["--duration-ms"])
+    with pytest.raises(rlt.HilRefused, match="duration_s"):
+        rlt.HilPty(exe, 0)
+    held = {}
+
+    def opener(master, slave):
+        held["fd"] = os.open(os.ttyname(slave), os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+
+    try:
+        with pytest.raises(rlt.HilRefused, match="device_shared"):
+            rlt.HilPty(exe, 3.0, before_spawn=opener)
+    finally:
+        if "fd" in held:
+            os.close(held["fd"])
 
 
-def test_a_steering_blip_long_settled_does_not_stop_a_slow_adoption_tick():
-    """Codex transport round 36 P2: a 6 mrad steering change for one tick early in the plan wait, settled again for
-    most of a second before the adoption -- only the newest STATEs count, so the adoption tick's hold is dropped."""
-    from dataclasses import replace
-
-    MS = 1_000_000
-    r = transport_rig()
-    r.live_leg_hold_ticks = 50
-    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.core.pending is not None)
-    state_ = r.mcu.state
-    r.mcu.state = lambda: (lambda st: replace(st, steering_rad=float(st.steering_rad) + 0.006))(state_())
-    r.tick()
-    r.mcu.state = state_
-    job = r.core.pending.job
-    run_until(r, lambda rec: job in r.jobs.answers)
-    assert r.core.pending is not None
-    r.tick_cost_ns = 52 * MS
-    rec = r.tick()
-    r.tick_cost_ns = 0
-    assert r.core.pending is None and rec.branch != "emergency", (rec.branch, rec.reason)
-    assert r.permit.state in (ra.READY, ra.DRIVING)
+# --- Codex 6a-2a impl round 1 ------------------------------------------------------------------------------------
+def raw_pair():
+    master, slave = os.openpty()
+    rlt._raw(slave)  # noqa: SLF001 -- the runner's own settings (VMIN 0, VTIME 0)
+    os.set_blocking(master, False)
+    os.set_blocking(slave, False)
+    return master, slave
 
 
-def test_a_hold_target_moved_one_count_just_before_a_slow_adoption_tick_stays_the_emergency():
-    """Codex transport round 38 P1: the steering one KTH count on in the tick before the adoption -- the holds now
-    target the new count, and the STATE first naming that target was measured before the MCU took it. Within the
-    newest STATEs the target changed, so the evidence starts again: ①."""
-    import math
-    from dataclasses import replace
-
-    MS = 1_000_000
-    r = transport_rig()
-    r.live_leg_hold_ticks = 50
-    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.core.pending is not None)
-    job = r.core.pending.job
-    run_until(r, lambda rec: r._leg_held.get(job, 0) >= 50)  # noqa: SLF001 -- the next tick sets the answer
-    state_ = r.mcu.state
-    r.mcu.state = lambda: (lambda st: replace(st, steering_rad=float(st.steering_rad) + 2 * math.pi / 4096))(state_())
-    r.tick()
-    assert job in r.jobs.answers and r.core.pending is not None
-    r.tick_cost_ns = 52 * MS
-    rec = r.tick()
-    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
+def test_an_empty_read_on_the_runners_pty_is_nothing_yet_and_a_hangup_is_lost():
+    m, s = raw_pair()
+    t = rlt.LoopTtyTransport(s)
+    h = Host()
+    t.receive(h, 0)  # nothing yet: not lost
+    assert t.lost is None
+    os.write(m, encode(state(), 1))
+    t.receive(h, 0)
+    assert t.lost is None and h.rx and t.hil_plant
+    os.close(m)
+    with pytest.raises(rlt.DeviceLost):
+        t.receive(h, 0)
+    assert t.lost["first"] in ("read_hup", "read_eio")
 
 
-def test_a_later_hold_with_another_target_still_unconfirmed_stays_the_emergency():
-    """Codex transport round 39 P1: the newest STATEs all name one target, but a hold already written after them with
-    another (one count on) may reach the MCU right after this tick's read: ①."""
-    import math
+class Pieces:
+    def __init__(self, k):
+        self.k = k
 
-    from forklift_core.live.output_book import Frame
-
-    MS = 1_000_000
-    r = transport_rig()
-    _standing_until_the_adoption_tick(r)
-    c = r.loop.book.confirmed
-    r.loop.book.frames.append(Frame(0x7FFD, c.boot_id, c.arm_gen, r.now + 90 * MS, 0.0, 0.0,
-                                    (float(c.steering[0]) + 2 * math.pi / 4096,), float(c.lift_m), False, "hold",
-                                    queued_ns=r.now - 10 * MS, written_ns=r.now - 9 * MS))
-    r.tick_cost_ns = 52 * MS
-    rec = r.tick()
-    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
+    def __call__(self, fd, data):
+        return min(self.k, len(data))
 
 
-def test_an_older_hold_never_written_does_not_stop_a_slow_adoption_tick():
-    """Codex transport round 40 P2: a hold of another target that met EAGAIN at its first byte and was replaced in the
-    queue stays in the book unwritten; a hold goes out only in the tick that made it, so it never reaches the MCU and
-    the adoption tick's hold is dropped without a latch."""
-    import math
+def test_each_piece_of_a_frame_passes_the_gate_again():
+    w = Pieces(3)
+    t = rlt.LoopTtyTransport(-1, writer=w)
+    t._poison_at = None  # noqa: SLF001
+    h = Host()
+    h.queue("DISARM", 4)
+    gates = []
 
-    from forklift_core.live.output_book import Frame
+    def gate(frame, write):
+        gates.append(frame.seq)
+        write(judged_ns=len(gates))
+        return True
 
-    MS = 1_000_000
-    r = transport_rig()
-    _standing_until_the_adoption_tick(r)
-    c = r.loop.book.confirmed
-    r.loop.book.frames.append(Frame(0x7FFC, c.boot_id, c.arm_gen, r.now + 90 * MS, 0.0, 0.0,
-                                    (float(c.steering[0]) + 2 * math.pi / 4096,), float(c.lift_m), False, "hold",
-                                    queued_ns=r.now - 10 * MS))
-    r.tick_cost_ns = 52 * MS
-    rec = r.tick()
-    r.tick_cost_ns = 0
-    assert r.core.pending is None and rec.branch != "emergency", (rec.branch, rec.reason)
-    assert r.permit.state in (ra.READY, ra.DRIVING)
+    for _ in range(40):
+        t.transmit(h, 0, gate)
+        if 4 in t.written_ns:
+            break
+    pieces = -(-len(encode(Disarm(), 4)) // 3)
+    assert len(gates) == pieces  # one os.write per gate pass
+    assert t.judged[4] == pieces and t.last_write_ns[4] <= t.written_ns[4]
+
+
+def test_a_boot_id_zero_state_neither_opens_nor_resets_the_hil_check():
+    m, s = pair()
+    t = rlt.LoopTtyTransport(s)
+    h = Host()
+    os.write(m, encode(state(boot_id=0), 1))
+    t.receive(h, 0)
+    assert t.hil_plant is False
+    os.write(m, encode(state(flags=StateFlag.HIL_PLANT), 2))  # boot 7, a bit missing
+    t.receive(h, 0)
+    os.write(m, encode(state(boot_id=0, mcu_time_us=5000), 3))
+    os.write(m, encode(state(mcu_time_us=6000), 4))  # boot 7 again: still refused
+    t.receive(h, 0)
+    assert t.hil_plant is False
+
+
+class LossHost(Host):
+    def __init__(self):
+        super().__init__()
+        self.disconnects = 0
+
+    def disconnected(self, now_ns):
+        self.disconnects += 1
+
+
+def test_a_loss_tells_the_host_once_and_returns_the_frames_finished_before_it():
+    calls = {"n": 0}
+
+    def writer(fd, data):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise OSError(errno.EIO, "gone")
+        return len(data)
+
+    t = rlt.LoopTtyTransport(-1, writer=writer)
+    t._poison_at = None  # noqa: SLF001
+    h = LossHost()
+    h.queue("DISARM", 1)
+    h.queue("DISARM", 2)
+    out = t.transmit(h, 0, gate_all)
+    assert [o[1] for o in out] == [1] and h.disconnects == 1
+    with pytest.raises(rlt.DeviceLost):
+        t.transmit(h, 0, gate_all)
+    with pytest.raises(rlt.DeviceLost):
+        t.receive(h, 0)
+    assert h.disconnects == 1
+
+
+def test_closing_the_runner_pty_twice_never_closes_a_reused_number(tmp_path):
+    exe = fake_model(tmp_path)
+    hp = rlt.HilPty(exe, 3.0)
+    n = hp.slave
+    hp.close()
+    reused = os.open(os.devnull, os.O_RDONLY)
+    try:
+        hp.close()
+        os.fstat(reused)  # still open
+    finally:
+        os.close(reused)
+    assert n >= 0 and hp.slave == -1
+
+
+def test_a_loss_and_a_new_boot_in_one_read_are_counted():
+    """Codex 7r-2 round 1 P1: boot 7 good, boot 7 without the bits, boot 8 good -- in one read the check ends held on
+    boot 8 and only the loss count shows the loss in between."""
+    m, s = pair()
+    t = rlt.LoopTtyTransport(s)
+    h = Host()
+    os.write(m, encode(state(), 1))
+    t.receive(h, 0)
+    assert (t.hil_plant, t.hil_losses) == (True, 0)
+    os.write(m, encode(state(mcu_time_us=2000, flags=StateFlag.HIL_PLANT), 2)
+             + encode(state(boot_id=8, mcu_time_us=10), 3))
+    t.receive(h, 0)
+    assert (t.hil_plant, t.hil_boot, t.hil_losses) == (True, 8, 1)
