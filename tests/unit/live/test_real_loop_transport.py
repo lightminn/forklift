@@ -102,6 +102,50 @@ def test_a_heading_miss_at_a_transport_cusp_stands_on_sent_zero_frames_then_ends
     assert [(e["outcome"], e["reason"]) for e in r.loop.session.results] == [("failed", "cusp_off_tolerance")]
 
 
+def test_a_creeping_stall_before_a_transport_cusp_stands_on_zero_then_ends_cusp_off_tolerance():
+    """PR-a 2: the wheels stop turning 4 cm before a cusp while the tracker keeps asking a creep -- after 2 s without
+    1 cm of progress the monitor holds (``no_progress``), the loop sends wheels 0 at once, stands 5 s on sent zero
+    frames and ends ``cusp_off_tolerance`` -- no exception, no emergency."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True)
+    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 1.4, 1.5, -1)}
+    frozen = {"on": False}
+    orig = r.mcu.advance
+
+    def advance(dt_us):  # both wheels held (as against a kerb): the counts and rates do not move
+        counts = list(r.mcu.counts)
+        orig(dt_us)
+        if frozen["on"]:
+            r.mcu.counts, r.mcu.rate = counts, [0.0, 0.0]
+    r.mcu.advance = advance
+    events = []
+    r.loop.events = events.append
+    r.start()
+    r.submit()
+
+    def near(rec):
+        tr = r.core.trackers.get("transport") if r.core.ms.phase == "transport" else None
+        return tr is not None and int(tr.leg_end_index) != len(tr.path_arrays()[0]) - 1 \
+            and tr.leg_remaining_m() < 0.04
+    run_until(r, near)
+    frozen["on"] = True
+    k, t0 = len(r.transport.sent), r.loop._t(r.now)  # noqa: SLF001
+    run_until(r, lambda rec: r.core.hooks.cusp_monitor().stop is not None)
+    stop = r.core.hooks.cusp_monitor().stop
+    assert stop["reason"] == "no_progress" and stop["phase"] == "transport"
+    t_stop, k_stop = r.loop._t(r.now), len(r.transport.sent)  # noqa: SLF001
+    # the 2 s window may already hold the last millimetres of the slow approach before the freeze
+    assert 1.5 <= t_stop - t0 <= 2.5
+    creep = [m for _, _, _, m in r.transport.sent[k:k_stop] if isinstance(m, Drive) and m.left_wheel_rad_s]
+    assert creep, "the tracker kept asking while held"
+    run_until(r, lambda rec: r.core.commands.status != "running")
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "cusp_off_tolerance")
+    assert 5.0 <= r.loop._t(r.now) - t_stop <= 6.0  # noqa: SLF001
+    drives = [m for _, _, _, m in r.transport.sent[k_stop:] if isinstance(m, Drive)]
+    assert drives and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in drives)
+    assert [e["kind"] for e in events if e.get("t") == "warning"] == ["cusp_off_tolerance"]
+    assert not any(rec.branch == "emergency" for rec in r.loop.records)
+
+
 LOADED_PHASES = ("lift", "extract", "transport", "lower")  # the core's _refresh_for_new_leg list
 
 
