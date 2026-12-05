@@ -215,13 +215,21 @@ def geometry_key(hull, area, stand) -> str:
     return hashlib.sha256(json.dumps(vals).encode()).hexdigest()[:16]
 
 
-def widened_area(area, poses, footprint):
+def widened_area(area, poses, footprint, grow_m: float = 0.0):
     """The confirmed area of a plan adopted on a confirmed preview: ``area`` (a Rectangle) widened, along its own
-    axes, to the outline of every pose of the preview (one rectangle, drawn with the preview)."""
-    pts = np.vstack([_corners(p, footprint) for p in np.asarray(poses, float)] + [_rect_corners(area)])
+    axes, to the outline of every pose of the preview grown by ``grow_m`` -- the transmit gate's stopping reach, so a
+    path that visits its own extremum still clears the per-piece sweep (Codex 10b-2 impl round 2 P2-4) -- one
+    rectangle, drawn with the preview."""
+    g = max(0.0, float(grow_m))
+    pts = np.vstack([_corners(p, footprint) for p in np.asarray(poses, float)])
     c, s = math.cos(area.yaw_rad), math.sin(area.yaw_rad)
-    a = (pts[:, 0] - area.x_m) * c + (pts[:, 1] - area.y_m) * s
-    l_ = -(pts[:, 0] - area.x_m) * s + (pts[:, 1] - area.y_m) * c
+    a_p = (pts[:, 0] - area.x_m) * c + (pts[:, 1] - area.y_m) * s
+    l_p = -(pts[:, 0] - area.x_m) * s + (pts[:, 1] - area.y_m) * c
+    box = _rect_corners(area)
+    a_b = (box[:, 0] - area.x_m) * c + (box[:, 1] - area.y_m) * s
+    l_b = -(box[:, 0] - area.x_m) * s + (box[:, 1] - area.y_m) * c
+    a = np.concatenate([a_p - g, a_p + g, a_b])
+    l_ = np.concatenate([l_p - g, l_p + g, l_b])
     ma, ml = (a.min() + a.max()) / 2, (l_.min() + l_.max()) / 2
     return Rectangle(area.x_m + c * ma - s * ml, area.y_m + s * ma + c * ml, a.max() - a.min(), l_.max() - l_.min(),
                      area.yaw_rad)
@@ -233,6 +241,16 @@ def plan_hash(poses) -> str:
     return hashlib.sha256(q.tobytes()).hexdigest()[:16]
 
 
+def sweep_reach(footprint, *, speed_mps: float, latency_s: float, decel_mps2: float, kappa_max_inv_m: float,
+                margin_m: float = 0.0) -> float:
+    """How far any outline point may move through the full stop (``b_sweep_refusal``'s bound): ``s (1 + r kappa)``
+    with ``s = v latency + v^2 / (2 a) + margin`` and ``r`` the farthest outline corner from the rear axle."""
+    v = abs(float(speed_mps))
+    s = v * float(latency_s) + (v * v / (2.0 * float(decel_mps2)) if v > 0.0 else 0.0) + max(0.0, float(margin_m))
+    r_max = max(float(np.hypot(q[0], q[1])) for q in _corners((0.0, 0.0, 0.0), footprint))
+    return s * (1.0 + r_max * abs(float(kappa_max_inv_m)))
+
+
 def b_sweep_refusal(rear, footprint, hull: Rectangle, area: Rectangle, *, speed_mps: float, latency_s: float,
                     decel_mps2: float, kappa_max_inv_m: float, margin_m: float = 0.0) -> str | None:
     """Both blades (the whole outline) through the full stop (plan 10b-2, Codex rounds 10-18): the rear axle may
@@ -240,12 +258,10 @@ def b_sweep_refusal(rear, footprint, hull: Rectangle, area: Rectangle, *, speed_
     seeded at the mechanical limits), so every outline point moves at most ``s (1 + r kappa)`` with ``r`` its
     distance from the rear axle. Refused (``b_sweep_bound``) when that reach meets the target rectangle or leaves the
     confirmed area."""
-    v = abs(float(speed_mps))
-    s = v * float(latency_s) + (v * v / (2.0 * float(decel_mps2)) if v > 0.0 else 0.0) + max(0.0, float(margin_m))
     corners = _corners(rear, footprint)
     x0 = (rear.x_m, rear.y_m) if hasattr(rear, "x_m") else (float(rear[0]), float(rear[1]))
-    r_max = max(float(np.hypot(q[0] - x0[0], q[1] - x0[1])) for q in corners)
-    reach = s * (1.0 + r_max * abs(float(kappa_max_inv_m)))
+    reach = sweep_reach(footprint, speed_mps=speed_mps, latency_s=latency_s, decel_mps2=decel_mps2,
+                        kappa_max_inv_m=kappa_max_inv_m, margin_m=margin_m)
     if not polygon_distance(corners, _rect_corners(hull)) > reach:
         return "b_sweep_bound"
     if not path_inside([(x0[0], x0[1], rear.yaw_rad if hasattr(rear, "yaw_rad") else float(rear[2]))], footprint,

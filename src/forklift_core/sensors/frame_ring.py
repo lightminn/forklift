@@ -345,6 +345,8 @@ class FrameRing:
         copy still in flight could show the stream unbroken: the cut waits for it, a commit does not
         (Codex 5b-1 round 3 P2-2)."""
         self._settled_entering = []
+        # one absolute deadline for every queue acquisition of this settle (Codex 10b-2 impl round 2 P2-2)
+        dl = None if qtimeout is None else time.monotonic() + float(qtimeout)
         if self.final is not None:  # an ended ring answers without the clock (round 6 P3); late frames are counted
             self._drain(qtimeout=qtimeout)
             return False
@@ -357,8 +359,16 @@ class FrameRing:
         last = self._last_t1
         live = [e for e in entering if now <= e + self.gap_ns]  # older: failed receptions
         self._settled_entering = live  # read with the queue: a copy pushed after the snapshot still counts in flight
-        with self._qlock:
-            self._entering = [e for e in self._entering if now <= e + self.gap_ns]
+        if dl is None:
+            with self._qlock:
+                self._entering = [e for e in self._entering if now <= e + self.gap_ns]
+        elif self._qlock.acquire(timeout=max(0.0, dl - time.monotonic())):
+            try:
+                self._entering = [e for e in self._entering if now <= e + self.gap_ns]
+            finally:
+                self._qlock.release()
+        # else: the queue is busy past the deadline -- the pruning is housekeeping only (``live`` above is the
+        # judgement's snapshot); it is left for the next settle
         held = last is not None and any(e <= last + self.gap_ns for e in live)
         if not held:  # a copy in flight that would prove the stream unbroken: its push or its expiry decides
             self._gap_before(now)
@@ -478,6 +488,8 @@ class FrameRing:
                 return False
             if self._lost_probed() or self.final is not None or pending or tuple(token) != self.token:
                 return False
+            if time.monotonic() > deadline:
+                return False  # the read itself ran past its bound (round 2 P2-2): fail closed
             last = self._last_t1
             h = int(now_ns if horizon_ns is None else max(int(now_ns), int(horizon_ns)))
             return last is None or h <= int(last) + int(self.gap_ns)

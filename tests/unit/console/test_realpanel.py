@@ -160,6 +160,11 @@ out.bKeys = [P.checksKey({...d5, b_confirm: bc}, {lease_id: "L"}, reg, ["t"]) ==
              P.statusSig({...d5, b_preview: prev}) === P.statusSig({...d5, b_preview: {...prev, hash: "x"}})];
 out.bText = [P.bStartText({...d5, b_confirm: bc, b_start_warnings: ["slam_bound_unqualified", "mount_unmeasured"], b_preview: prev}),
              P.bStartText({...d5, b_start_warnings: []}), P.bStartText(null)];
+// round 2 P3: the mission line says why an ended mission ended, not while it runs
+const ex = (c) => ({text: `T(${c})`, code: c});
+out.mLine = [P.missionLine({mission: {status: "cancelled", end_reason: "b_geometry_changed"}}, ex),
+             P.missionLine({mission: {status: "running", end_reason: "b_geometry_changed"}}, ex),
+             P.missionLine({mission: {status: "idle", end_reason: null}}, ex), P.missionLine(null, ex)];
 out.newerList = [P.startFields(reg, d5, {targets_revision: 6}), P.startFields(reg, d5, {targets_revision: 5})];
 const rr = {pallet_id: "P-S10", register_serial: 2, targets_revision: 5, region: [1, 2, 1.8, 0.8, 0]};
 const d5r = {...d5, register_region: rr};
@@ -219,6 +224,7 @@ def test_the_u3c_precondition_rows_and_pallet_confirmation(tmp_path):
     assert out["bKeys"] == [False, False]  # a new geometry or preview unticks and voids a press
     assert "계획값" in out["bText"][0] and "공칭값" in out["bText"][0] and "abcdef01" in out["bText"][0]
     assert out["bText"][1:] == ["", ""]
+    assert out["mLine"] == ["미션 cancelled · T(b_geometry_changed)", "미션 running", "미션 idle", "미션 —"]
     assert out["state"][0] == "확인됨 · P-S10 · 등록 #2 · 영역 중심 (1.00, 2.00) m · 1.80×0.80 m · 90.0°"
     assert out["state"][1:] == ["확인됨", ""]
     assert out["sig"] is False  # a press drawn for one registration is not taken for the next

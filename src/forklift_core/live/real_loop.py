@@ -1222,7 +1222,9 @@ class RealLoop:
             "t": "real_status", "session_epoch": a.session_epoch, "control_gen": a.control_gen,
             "lease": {"holder": None if a.lease is None else a.lease.client_id},
             "permit": {"state": permit.state, "reason": permit.reason},
-            "mission": {"status": core.commands.status, "mission_id": core.commands.mission_id},
+            "mission": {"status": core.commands.status, "mission_id": core.commands.mission_id,
+                        # 10b-2 (Codex impl round 2 P3): why the last mission ended, for the real panel
+                        "end_reason": getattr(core.commands, "end_reason", None)},
             "operator_request": core.operator_open(),
             "field_recovery": None if recovery is None else recovery.get("id"),
             # P4b-2b-3: a close still under way after 1.0 s (not a failure: it may still close)
@@ -1248,14 +1250,17 @@ class RealLoop:
             "recognition_handoff": None if self.recognition is None or self.recognition.handoff is None
             else dict(self.recognition.handoff),
             # Codex 10b-2 impl round 1 P1-2: the geometry a B confirmation binds (drawn; named by its key)
-            "b_confirm": self._b_confirm_status(),
+            "b_confirm": (b_conf_ := self._b_confirm_status()),
             # 10b-2 (lead 2026-12-06): the B start's warnings, shown on the existing start confirmation
             "b_start_warnings": [] if self.recognition is None else self.recognition.b_start_warnings(),
             # 10b-2: the last B plan refused outside the confirmed area -- the operator's next confirmation may name it
-            "b_preview": None if core.b_preview is None else {"hash": core.b_preview["hash"],
-                                                              "pallet_id": core.b_preview["pallet_id"],
-                                                              "poses": list(core.b_preview["poses"]),
-                                                              "area": list(core.b_preview["area"])},
+            # only a preview made for the current B registration and its geometry (Codex 10b-2 impl round 2
+            # P2-3): the console draws and sends this same object, never a stale one by pallet
+            "b_preview": None if (core.b_preview is None or b_conf_ is None or b_conf_.get("key") is None
+                                  or core.b_preview["pallet_id"] != b_conf_["pallet_id"]
+                                  or core.b_preview.get("b_key") != b_conf_["key"])
+            else {"hash": core.b_preview["hash"], "pallet_id": core.b_preview["pallet_id"],
+                  "poses": list(core.b_preview["poses"]), "area": list(core.b_preview["area"])},
             "targets_revision": core.targets.revision,
             "last_refusal": self.last_refusal,
             "restart_required": self.session.collect_failed,  # 6a: a mission collection raised (restart the executor)
@@ -1727,21 +1732,29 @@ class RealLoop:
             return "b_sweep_bound"
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
         v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
+        area = Rectangle(*(float(x) for x in (b["preview_area"] if b.get("preview_area") is not None
+                                              else b["area"])))
+        return ba.b_sweep_refusal(Pose2D(*(float(x) for x in rear)), self.core.geometry.unloaded_footprint,
+                                  Rectangle(*(float(x) for x in b["hull"])), area, speed_mps=v, **self._b_stop_model())
+
+    # the preview's speed above the cap: the standing reading's error width (about 0.021 m/s at a 27.8 ms delay
+    # bound, U3e-1b) with room -- the speed the preview's area is grown for (Codex 10b-2 impl round 2 P2-4)
+    B_PREVIEW_SPEED_SLACK_MPS = 0.03
+
+    def _b_stop_model(self) -> dict:
+        """The B sweep's stopping model: the link's own latency and the drive deceleration, never shorter than the
+        operating permission's stop (latency, deceleration, margin; Codex 10b-2 impl round 1 P2-2), over the whole
+        mechanical steering range."""
         latency = float(self.host.cfg.cap_ms) / 1000.0 + float(self.host.cfg.state_max_age_s)
         decel = float(self.core.settings.get("drive_acceleration_mps2", 0.3))
         margin = 0.0
         perm_ = getattr(getattr(self.real_layer, "permission", None), "config", None)
         if perm_ is not None:
-            # Codex 10b-2 impl round 1 P2-2: never shorter than the operating permission's own stop
             stop_ = perm_.stopping
             latency, decel = max(latency, float(stop_.latency_s)), min(decel, float(stop_.decel_mps2))
             margin = float(stop_.margin_m)
         kappa = max(abs(float(k)) for k in self.kin.cfg.steering.curvature_range)
-        area = Rectangle(*(float(x) for x in (b["preview_area"] if b.get("preview_area") is not None
-                                              else b["area"])))
-        return ba.b_sweep_refusal(Pose2D(*(float(x) for x in rear)), self.core.geometry.unloaded_footprint,
-                                  Rectangle(*(float(x) for x in b["hull"])), area, speed_mps=v, latency_s=latency,
-                                  decel_mps2=decel, kappa_max_inv_m=kappa, margin_m=margin)
+        return {"latency_s": latency, "decel_mps2": decel, "kappa_max_inv_m": kappa, "margin_m": margin}
 
     def _recognition_write_check(self, frame, limit_ns) -> tuple | None:
         """10b-2 (plan decision 2): the identity checks at a B/C mission's ARM and its first moving DRIVE (every
@@ -1758,6 +1771,9 @@ class RealLoop:
             booked = next((b for b in self.book.frames if b.seq == (int(frame.seq) & 0xFFFF)), None)
             if booked is None or booked.kind != "drive" or float(booked.speed_mps) == 0.0:
                 return None
+        # every B/C ARM or moving piece past here is followed by a fresh final verdict, the proven frames' hold
+        # check included (Codex 10b-2 impl round 2 P1-1)
+        self._rec_checked = True
         latch = self._rec_write_latch
         if latch is not None and latch[0] == mid:
             return latch[1], "alarm"
@@ -1782,14 +1798,18 @@ class RealLoop:
                 # 10b-2 impl round 1 P2-1: a wait frame would supersede the first and end the attempt)
                 return "first_drive_wait", "drop"
             base = fd
-        elif booked is not None and pend is not None and pend["seq"] == booked.seq:
-            base = pend  # the same frame again (no byte went out last time)
-        self._rec_checked = True
+        elif booked is not None and pend is not None:
+            # the same frame again, or its replacement after no byte of it went out (Codex 10b-2 impl round 2
+            # P2-1): the pre-write baseline stays, under the same continuity checks; the pending row follows the frame
+            base = pend
+            if pend["seq"] != booked.seq:
+                pend.update(seq=booked.seq, boot=booked.boot_id, arm_gen=booked.arm_gen,
+                            expires_ns=int(booked.expires_ns), speed_mps=abs(float(booked.speed_mps)))
         why = self._recognition_identity(fz, limit_ns, base=base)
         if why is not None:
             self._rec_write_latch = (mid, why)
             return why, "alarm"
-        if booked is not None and fd is None and (pend is None or pend["seq"] != booked.seq):
+        if booked is not None and fd is None and pend is None:
             # the first moving frame's first pass: the identity baseline (the truck still stands in the window
             # just checked); the watch itself starts at its first byte (``_first_drive_started``)
             self._fd_pending = {"mission_id": mid, "seq": booked.seq, "boot": booked.boot_id,
@@ -1802,7 +1822,12 @@ class RealLoop:
         return {"odom": tuple(float(v) for v in self.odom_pose), "lift": None if lift_ is None else float(lift_),
                 "odom_gen": self.odom_gen}
 
-    FD_LIFT_TOL_M = 0.01  # the lift's still tolerance before the first DRIVE's proof (as the D5 still watch)
+    def _fd_lift_tol(self) -> float:
+        """The lift's still tolerance before the first DRIVE's proof: the port's, as the D5 still watch (Codex 10b-2
+        impl round 2 P1-2)."""
+        from forklift_core.plant.port import LIFT_STILL_M
+
+        return float(getattr(self.port, "lift_still_m", LIFT_STILL_M) or LIFT_STILL_M)
 
     def _fd_moved(self, base) -> bool:
         """The truck off the frozen baseline (position, heading, lift) or its odometry broken since."""
@@ -1813,7 +1838,7 @@ class RealLoop:
         o, b = self.odom_pose, base["odom"]
         dyaw = abs((float(o[2]) - float(b[2]) + math.pi) % (2 * math.pi) - math.pi)
         lift_ = self.samples[-1].state.lift_m if self.samples else None
-        lift_off = base["lift"] is not None and lift_ is not None and abs(float(lift_) - base["lift"]) > self.FD_LIFT_TOL_M
+        lift_off = base["lift"] is not None and lift_ is not None and abs(float(lift_) - base["lift"]) > self._fd_lift_tol()
         return math.hypot(o[0] - b[0], o[1] - b[1]) > D5_STILL_M or dyaw > D5_STILL_RAD or lift_off
 
     def _first_drive_started(self) -> None:
@@ -1822,22 +1847,48 @@ class RealLoop:
         pend = self._fd_pending
         if pend is None or self._first_drive is not None:
             return
-        fb = getattr(self.transport, "first_byte_ns", None)
-        out = (fb is not None and int(pend["seq"]) in fb) or int(pend["seq"]) in self._written_now
-        if not out:
+        seq = int(pend["seq"])
+        if not self._bytes_out(seq):
             return
+        fb = getattr(self.transport, "first_byte_ns", None) or {}
         self._fd_pending = None
-        self._first_drive = {**pend, **self._fd_snapshot(), "first_byte_ns": None if fb is None else fb.get(
-            int(pend["seq"])), "proven": False, "superseded": False, "violated": None, "proven_ns": None}
+        self._first_drive = {**pend, **self._fd_snapshot(), "first_byte_ns": int(fb.get(seq, self.clock())),
+                             "proven": False, "superseded": False, "violated": None, "proven_ns": None}
 
-    def _fd_on_state(self, state, rx_ns: int) -> None:
+    def _bytes_out(self, seq: int) -> bool:
+        """At least one byte of ``seq`` reached the device (Codex 10b-2 impl round 2 P2-1): the transport's
+        ``last_write_ns`` (set only on a positive write -- ``first_byte_ns`` is taken before the write, an EAGAIN
+        included), the frame being written, or one written whole this tick."""
+        lw = getattr(self.transport, "last_write_ns", None)
+        if lw is not None and seq in lw:
+            return True
+        pf = getattr(self.transport, "partial_frame", None)
+        if pf is not None and (int(pf.seq) & 0xFFFF) == seq:
+            return True
+        return seq in self._written_now
+
+    def _fd_on_state(self, state, rx_ns: int, broken: bool = False) -> None:
         """Every STATE before the proof: the lift kept within its still tolerance of the baseline -- a violation is
         latched, a later in-tolerance sample never clears it (Codex 10b-2 impl round 1 P1-4)."""
+        from forklift_core.live.recognition_worker import D5_STILL_M
+
         fd = self._first_drive
-        if fd is None or fd["proven"] or fd["violated"] is not None or fd["lift"] is None:
+        if fd is None or fd["proven"] or fd["violated"] is not None:
             return
-        if abs(float(state.lift_m) - fd["lift"]) > self.FD_LIFT_TOL_M:
+        if fd["lift"] is not None and abs(float(state.lift_m) - fd["lift"]) > self._fd_lift_tol():
             fd["violated"] = "lift_moved"
+            return
+        if broken or self.odom_gen != fd["odom_gen"]:
+            fd["violated"] = "odometry_broken"
+            return
+        # position and heading (Codex 10b-2 impl round 2 P1-2): within the still tolerance plus what the frame could
+        # have moved since its first byte at its own speed -- before that byte, nothing
+        travel = fd["speed_mps"] * max(0.0, (int(rx_ns) - int(fd["first_byte_ns"])) / 1e9 + 0.1)
+        o, b = self.odom_pose, fd["odom"]
+        dyaw = abs((float(o[2]) - float(b[2]) + math.pi) % (2 * math.pi) - math.pi)
+        kappa = max(abs(float(k)) for k in self.kin.cfg.steering.curvature_range)
+        if math.hypot(o[0] - b[0], o[1] - b[1]) > D5_STILL_M + travel or dyaw > math.radians(0.5) + kappa * travel:
+            fd["violated"] = "pose_moved"
 
     def _recognition_identity(self, fz, limit_ns, base=None) -> str | None:
         rec_ = self.recognition
@@ -1876,12 +1927,14 @@ class RealLoop:
         if fd["violated"] is not None:
             return "stop_ended"  # an intervening STATE left the baseline (latched)
         c = self.book.confirmed
-        last_rx = self.samples[-1].host_ns if self.samples else None
         if (c is not None and c.seq == fd["seq"] and (c.boot_id, c.arm_gen) == (fd["boot"], fd["arm_gen"])
                 and c.confirmed_ns is not None and c.confirmed_ns <= fd["expires_ns"]):
-            if last_rx is None or int(last_rx) <= int(c.confirmed_ns):
-                # a fresh sample measured after the application is still to come (round 1 P1-4)
+            # a fresh sample measured after the application and before the expiry (round 1 P1-4, round 2 P1-2)
+            fresh = [int(s.host_ns) for s in self.samples
+                     if int(c.confirmed_ns) < int(s.host_ns) <= int(fd["expires_ns"])]
+            if not fresh:
                 return "stop_ended" if int(now_ns) > int(fd["expires_ns"]) else None
+            last_rx = max(fresh)
             o, b = self.odom_pose, fd["odom"]
             travel = fd["speed_mps"] * max(0.0, (int(last_rx) - int(c.confirmed_ns)) / 1e9 + 0.1)
             dyaw = abs((float(o[2]) - float(b[2]) + math.pi) % (2 * math.pi) - math.pi)
@@ -1911,7 +1964,9 @@ class RealLoop:
                         "b_register_serial": reg.register_serial, "b_candidate_id": reg.candidate.candidate_id,
                         "arrival_odom_rear": list(end),
                         "b_openings_through": bool(reg.candidate.openings_through), "odom_gen": self.odom_gen,
-                        "handoff_gen": rec_.handoff_gen, "t": float(t)}
+                        "handoff_gen": rec_.handoff_gen, "t": float(t),
+                        # the relocalization it was made under (Codex 10b-2 impl round 2 P2-5)
+                        "reloc_key": list(self._rec_view(int(self.clock())).reloc_key)}
 
     def _b_handoff_tick(self, now_ns: int) -> None:
         """The first tick with the DISARM confirmed, the hold released and the stand open builds the in-memory row
@@ -1937,13 +1992,14 @@ class RealLoop:
         if d is None:
             return
         if self.odom_gen != d["odom_gen"] or not self.odom_continuous or rec_.handoff_gen != d["handoff_gen"] \
-                or getattr(self.core, "field_recovery", None) is not None:
-            self._b_done = None
+                or getattr(self.core, "field_recovery", None) is not None \
+                or list(self._rec_view(now_ns).reloc_key) != list(d["reloc_key"]):
+            self._b_done = None  # round 2 P2-5: never across a relocalization
             return
         if not self._disarm_confirmed(now_ns):
             return
-        if self.core.slam is not None and self.evidence.slam(now_ns).mode == "holding":
-            return
+        if self.core.slam is not None and self.evidence.slam(now_ns).mode != "tracking":
+            return  # the hold released by tracking again, not by any other mode (round 2 P2-5)
         stop = rec_.tracker.current()
         if stop is None or rec_.registration is None:
             return
@@ -1954,9 +2010,12 @@ class RealLoop:
             self._b_done = None
             return
         view = self._rec_view(now_ns)
+        # the face in base_link at the settled pose, not in the rear-axle frame (round 2 P2-5)
+        off_ = float(self.rear_offset_m if self.rear_offset_m is not None else rec_.s.rear_offset_m)
+        base_ = rw.base_pose(end, off_)
         rec_.handoff = {**{k: v for k, v in d.items() if k not in ("mission_id", "arrival_odom_rear")},
                         "end_odom_rear": list(end),
-                        "b_face_base": list(rw.compose(rw.inverse(end), tuple(rec_.registration.candidate.face_odom))),
+                        "b_face_base": list(rw.compose(rw.inverse(base_), tuple(rec_.registration.candidate.face_odom))),
                         "run_id": getattr(self.session, "run_id", None), "stand_since_ns": rec_.tracker.t_start(stop),
                         "reloc_key": list(view.reloc_key), "warnings": ["handoff_not_durable"]}
         self._b_done = None
@@ -2131,7 +2190,6 @@ class RealLoop:
         self._last_seen = (state.boot_id, state.mcu_time_us)
         sample_ = Sample(int(rx_ns), state)
         self.samples.append(sample_)
-        self._fd_on_state(state, rx_ns)  # 10b-2: the first DRIVE's watch reads every STATE before its proof
         if self.delay_bound is not None:
             # every STATE's delay bound, kept by (boot, MCU time) -- a read's STATEs share one receipt time (6a design 2)
             self.delay_bound.add(sample_)
@@ -2163,6 +2221,8 @@ class RealLoop:
         # a later sample of the same read never hides an earlier one past the tolerance (a broken odometry too)
         self._span_note(float(state.lift_m), bool(step.continuity_broken))
         self._d5_watch(float(state.lift_m), bool(step.continuity_broken))
+        # 10b-2: the first DRIVE's watch reads every STATE before its proof, after its odometry step (round 2 P1-2)
+        self._fd_on_state(state, rx_ns, bool(step.continuity_broken))
         if step.integrated:
             self.odom_travel += math.hypot(self.odom_pose[0] - before[0], self.odom_pose[1] - before[1])
         if step.continuity_broken:
@@ -3263,7 +3323,7 @@ class RealLoop:
             if kind_ == "B":
                 b_in_ = self._b_inputs_for(cmds.mission.pallet_id)
                 if isinstance(b_in_, str):
-                    cmds.terminate("cancelled", t, b_in_)
+                    cmds.terminate("cancelled", t, f"b_inputs:{b_in_}")  # round 2 P3: a head with a text
                     return
             # 10b-2 (plan 1.4): a B or C submit takes the operator's bound confirmation whatever the bypass says
             if self.operator_start is not None and (not self._bypassed("operator_start") or kind_ in ("B", "C")):
@@ -3298,7 +3358,13 @@ class RealLoop:
                     # round 1 P1-2: only the geometry the operator was shown and confirmed
                     cmds.terminate("cancelled", t, "b_geometry_changed")
                     return
-                b_in_ = {**b_in_, "preview_ok": used_.get("b_preview"), "preview_area": used_.get("b_preview_area")}
+                from forklift_core.planning import b_approach as ba_
+
+                b_in_ = {**b_in_, "preview_ok": used_.get("b_preview"), "preview_area": used_.get("b_preview_area"),
+                         # a later preview's area is grown by this reach (round 2 P2-4)
+                         "stop_reach_m": ba_.sweep_reach(core.geometry.unloaded_footprint,
+                                                         speed_mps=self._speed_cap() + self.B_PREVIEW_SPEED_SLACK_MPS,
+                                                         **self._b_stop_model())}
             self.frozen = freeze_submit(core, kind=kind_, start_rear=start_ref_,
                                         register_serial=getattr(cmds.mission, "register_serial", None), b=b_in_)
             if kind_ == "B":

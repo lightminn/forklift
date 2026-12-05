@@ -239,3 +239,23 @@ def test_path_deviation_is_against_the_local_segment():
     assert ct == pytest.approx(0.12) and hd == pytest.approx(0.1)
     ct, hd = ba.path_deviation(poses, Pose2D(0.5, -0.03, -0.2))
     assert ct == pytest.approx(0.03) and hd == pytest.approx(0.2)
+
+
+def test_the_widened_area_grows_by_the_stopping_reach():
+    """Codex 10b-2 impl round 2 P2-4."""
+    import numpy as np
+
+    from forklift_core.planning import b_approach as ba_
+    from forklift_core.planning.geometry import Rectangle as Rect_
+
+    fp = type("FP", (), {"front_m": 0.9, "rear_m": 0.3, "half_width_m": 0.3})()
+    area = Rect_(1.0, 0.0, 2.0, 1.0, 0.0)
+    poses = np.array([[0.0, 0.4, 0.0], [1.0, 0.4, 0.0]])
+    bare = ba_.widened_area(area, poses, fp)
+    wide = ba_.widened_area(area, poses, fp, grow_m=0.1)
+    assert wide.width_m == pytest.approx(bare.width_m + 0.1) or wide.width_m >= bare.width_m + 0.1 - 1e-9
+    assert ba_.path_inside(poses, fp, wide, margin_m=0.1 - 1e-9)
+    assert not ba_.path_inside(poses, fp, bare, margin_m=0.05)
+    reach = ba_.sweep_reach(fp, speed_mps=0.09, latency_s=0.1, decel_mps2=0.3, kappa_max_inv_m=2.0, margin_m=0.05)
+    s_ = 0.09 * 0.1 + 0.09 ** 2 / 0.6 + 0.05
+    assert reach == pytest.approx(s_ * (1.0 + float(np.hypot(0.9, 0.3)) * 2.0))

@@ -192,7 +192,7 @@ def test_missing_b_clearance_refuses_the_preparation():
     reg = b_registered(r)
     confirm(r, reg)
     r.loop.recognition.s.b_bounds = None
-    assert say_submit(r, reg) == "clearance_unknown"
+    assert say_submit(r, reg) == "b_inputs:clearance_unknown"  # round 2 P3: under the head with a text
 
 
 # --- 10b-2 bounds in the loop -------------------------------------------------------------------------------------------
@@ -463,3 +463,137 @@ def test_b_arrives_under_the_real_permission_layer():
     run_until(r, lambda: ended(r), limit=8000)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
     assert asked and set(asked) == {"approach"}  # the layer was given the end allowance on B's approach
+
+
+def test_a_stop_asserted_during_a_later_pieces_check_keeps_that_piece_back():
+    """Codex 10b-2 impl round 2 P1-1: after the first DRIVE's proof every moving B piece still gets a fresh final
+    verdict after its recognition check (the hold check takes time too)."""
+    r = b_rig()
+    events = []
+    r.loop.events = events.append
+    b_submitted(r)
+    run_until(r, lambda: (r.loop._first_drive or {}).get("proven"))  # noqa: SLF001
+    k = len(r.transport.sent)
+    check_ = r.loop._recognition_write_check  # noqa: SLF001
+
+    def checking(frame, limit_ns):
+        out = check_(frame, limit_ns)
+        if frame.kind == "DRIVE":
+            r.loop._lease_valid = lambda ns: False  # noqa: SLF001 -- the lease runs out while the check ran
+        return out
+
+    r.loop._recognition_write_check = checking  # noqa: SLF001
+    run_until(r, lambda: gate_refused(events, "lease_expired") or ended(r), 600)
+    assert gate_refused(events, "lease_expired"), [e["verdict"] for e in events if e.get("t") == "gate"]
+    assert not moving_drives(r, k)
+
+
+def test_an_intervening_pose_excursion_before_the_proof_ends_the_attempt():
+    """Codex 10b-2 impl round 2 P1-2: position and heading are latched per STATE too, not only the lift."""
+    from types import SimpleNamespace
+
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    loop = r.loop
+    fd = loop._first_drive  # noqa: SLF001
+    fd["proven"] = False
+    pose_ = loop.odom_pose
+    loop.odom_pose = (pose_[0] + 0.04, pose_[1], pose_[2] + 0.04)  # one STATE 40 mm and 40 mrad off
+    loop._fd_on_state(SimpleNamespace(lift_m=fd["lift"]), int(fd["first_byte_ns"]))  # noqa: SLF001
+    loop.odom_pose = pose_  # the next one back in tolerance
+    loop._fd_on_state(SimpleNamespace(lift_m=fd["lift"]), int(fd["first_byte_ns"]))  # noqa: SLF001
+    assert fd["violated"] == "pose_moved"
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "stop_ended")
+
+
+def test_the_lift_still_tolerance_is_the_ports():
+    r = b_rig()
+    from forklift_core.plant.port import LIFT_STILL_M
+
+    assert r.loop._fd_lift_tol() == float(getattr(r.loop.port, "lift_still_m", LIFT_STILL_M) or LIFT_STILL_M)  # noqa: SLF001
+    assert r.loop._fd_lift_tol() <= 0.003  # noqa: SLF001
+
+
+def test_one_eagain_on_the_first_moving_frame_does_not_end_b():
+    """Codex 10b-2 impl round 2 P2-1: a first moving frame that met EAGAIN (no byte out) and its replacement are
+    judged against the pre-write baseline; the watch starts only when a byte goes out."""
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop.frozen is not None)
+    # after the ARM and its arming zero went out: only the first moving frame meets the EAGAIN
+    run_until(r, lambda: any(k_ == "ARM" for _, k_, _, _ in r.transport.sent)
+              and any(isinstance(m, Drive) for _, _, _, m in r.transport.sent))
+    r.transport.eagain = {"DRIVE"}
+    run_until(r, lambda: r.loop._fd_pending is not None)  # noqa: SLF001
+    assert r.loop._first_drive is None and not moving_drives(r)  # noqa: SLF001
+    r.tick()
+    r.transport.eagain = set()
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+
+
+def test_a_preview_of_other_geometry_is_not_published():
+    """Codex 10b-2 impl round 2 P2-3: only a preview made for the current B registration and its geometry is in the
+    status -- a stale one (geometry changed since, or an A registration now) never reaches the console."""
+    r = b_rig()
+    r.plan = Detour(r.stand_x)
+    assert say_submit(r, b_ready(r), ticks=8) == "b_plan_changed"
+    st = r.loop.real_status(r.now)
+    assert st["b_preview"] is not None and r.core.b_preview["b_key"] == st["b_confirm"]["key"]
+    r.core.b_preview["b_key"] = "0" * 16  # the registration's geometry moved on since the preview was made
+    assert r.loop.real_status(r.now)["b_preview"] is None
+
+
+def test_the_preview_area_is_grown_by_the_transmit_stopping_reach():
+    """Codex 10b-2 impl round 2 P2-4: the frozen preview area covers the planned outline plus the reach the per-piece
+    sweep uses at the B speed (cap plus slack), so a confirmed preview never meets b_sweep_bound at its extremum."""
+    from forklift_core.planning import b_approach as ba
+    from forklift_core.planning.geometry import Rectangle
+
+    r = b_rig()
+    r.plan = Detour(r.stand_x)
+    assert say_submit(r, b_ready(r), ticks=8) == "b_plan_changed"
+    reach = ba.sweep_reach(r.core.geometry.unloaded_footprint,
+                           speed_mps=r.loop._speed_cap() + r.loop.B_PREVIEW_SPEED_SLACK_MPS,  # noqa: SLF001
+                           **r.loop._b_stop_model())  # noqa: SLF001
+    assert reach > 0.0
+    area = Rectangle(*r.loop.real_status(r.now)["b_confirm"]["area"])
+    poses = r.plan.approach.poses
+    bare = ba.widened_area(area, poses, r.core.geometry.unloaded_footprint)
+    wide = Rectangle(*r.core.b_preview["area"])
+    fp = r.core.geometry.unloaded_footprint
+    assert ba.path_inside(poses, fp, wide, margin_m=reach - 1e-6)  # the outline plus the reach, everywhere
+    assert not ba.path_inside(poses, fp, bare, margin_m=reach - 1e-6)  # the bare widening fell short at the detour
+
+
+def test_a_relocalization_before_the_publish_drops_the_pending_b_end():
+    """Codex 10b-2 impl round 2 P2-5: the pending row is bound to the relocalization it was made under."""
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: ended(r))
+    assert r.loop._b_done is not None  # noqa: SLF001
+    import dataclasses
+
+    view_ = r.loop._rec_view  # noqa: SLF001
+    r.loop._rec_view = lambda ns: dataclasses.replace(view_(ns), reloc_key=("moved", 1))  # noqa: SLF001 -- relocalized
+    r.tick(300)
+    assert r.loop.real_status(r.now)["recognition_handoff"] is None and r.loop._b_done is None  # noqa: SLF001
+
+
+def test_the_handoff_face_is_in_base_link_at_the_settled_pose():
+    """Codex 10b-2 impl round 2 P2-5: the face is transformed by the base_link pose, not the rear axle's."""
+    from forklift_core.live import recognition_worker as rw
+
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop.real_status(r.now)["recognition_handoff"] is not None)
+    h = r.loop.real_status(r.now)["recognition_handoff"]
+    off = r.loop.rear_offset_m if r.loop.rear_offset_m is not None else r.loop.recognition.s.rear_offset_m
+    assert off != 0.0
+    face = tuple(r.loop.recognition.registration.candidate.face_odom)
+    want = rw.compose(rw.inverse(rw.base_pose(h["end_odom_rear"], off)), face)
+    assert h["b_face_base"] == pytest.approx(list(want))
+    wrong = rw.compose(rw.inverse(tuple(h["end_odom_rear"])), face)
+    assert abs(h["b_face_base"][0] - wrong[0]) > 0.05

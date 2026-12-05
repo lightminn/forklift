@@ -173,6 +173,39 @@ def test_the_bounded_read_judges_at_the_write_horizon_and_never_waits_on_a_held_
     assert r.still_valid_bounded(w.token, now)
 
 
+def test_the_bounded_read_has_one_deadline_for_both_queue_acquisitions():
+    """Codex 10b-2 impl round 2 P2-2: the queue lock taken by someone else between the drain and the settle's own
+    pruning never stretches the read past its bound; the read answers not valid."""
+    import threading
+    import time as time_
+
+    r = ring()
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 2, now)
+    drain_ = r._drain  # noqa: SLF001
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        with r._qlock:  # noqa: SLF001
+            held.set()
+            release.wait(1.0)
+
+    def draining(**kw):
+        out = drain_(**kw)
+        threading.Thread(target=holder, daemon=True).start()
+        held.wait(1.0)
+        return out
+
+    r._drain = draining  # noqa: SLF001
+    began = time_.monotonic()
+    try:
+        ok = r.still_valid_bounded(w.token, now, timeout_s=0.002)
+    finally:
+        release.set()
+    assert not ok and time_.monotonic() - began < 0.03
+
+
 def test_a_loss_after_the_request_was_queued_refuses_the_commit():
     r = ring()
     feed(r, 0, 3)

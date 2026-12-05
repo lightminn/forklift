@@ -9592,7 +9592,8 @@ class MissionCore:
         if h == b.get("preview_ok") and b.get("preview_area") is not None \
                 and ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["preview_area"]))):
             return None  # the confirmed preview itself, inside the area drawn with it
-        wide = ba.widened_area(Rectangle(*(float(v) for v in b["area"])), poses, fp)
+        wide = ba.widened_area(Rectangle(*(float(v) for v in b["area"])), poses, fp,
+                               grow_m=float(b.get("stop_reach_m", 0.0)))
         self.b_preview = {"hash": h, "poses": [[float(v) for v in q] for q in poses[:: max(1, len(poses) // 50)]],
                           "pallet_id": (self.commands.mission.pallet_id if self.commands.mission else None),
                           # the area the gate allows once confirmed, drawn with the preview (round 1 P1-2)

@@ -14,7 +14,9 @@ from forklift_core.mission.failures import PREFIXES
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCES = ("src/forklift_core/mission/core.py", "src/forklift_core/mission/commands.py",
-           "sim/isaac/run_transport.py", "sim/isaac/live_runtime.py")
+           "sim/isaac/run_transport.py", "sim/isaac/live_runtime.py",
+           # 10b-2 (Codex impl round 2 P3): the real loop ends missions too (B preparation, first drive, off path)
+           "src/forklift_core/live/real_loop.py")
 # the call, which argument is the reason, and what the call puts before it
 CALLS = {"terminate": (2, ""), "recovery_failed": (1, "recovery:"), "end_mission": (2, "")}
 # reasons made at run time, by (file, expression): where their values come from (each covered below)
@@ -25,6 +27,7 @@ DYNAMIC = {
     ("sim/isaac/live_runtime.py", "reason"): "end_mission's own argument, or the delivery verdict's reason",
     ("src/forklift_core/mission/core.py", "self.cargo.relation"): "recovery:<relation> -- under the recovery: head",
     ("src/forklift_core/mission/core.py", "why_b"): "_b_adoption_refusal: b_fork_clearance or b_plan_changed (10b-2)",
+    ("src/forklift_core/live/real_loop.py", "fd_end_"): "_first_drive_end: stop_ended or first_drive_unproven (10b-2)",
 }
 
 

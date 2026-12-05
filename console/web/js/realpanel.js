@@ -34,6 +34,14 @@ export function statusIsMine(status, generations, clientId) {
     && generations.lease_id !== null && status.lease && status.lease.holder === clientId);
 }
 
+// The real panel's mission line: its status and, once ended, the reason in words (10b-2, Codex impl round 2 P3).
+export function missionLine(st, explain) {
+  const m = st?.mission;
+  if (!m) return "미션 —";
+  const ended = m.end_reason && !ACTIVE.includes(m.status);
+  return ended ? `미션 ${m.status ?? "—"} · ${explain(m.end_reason).text}` : `미션 ${m.status ?? "—"}`;
+}
+
 // Why the operator may not toggle a bypass now (null: may): the lease, the permit off or latched, no mission.
 export function closedWhy(status, hasLease) {
   if (!hasLease) return "조종 권한이 없습니다";
