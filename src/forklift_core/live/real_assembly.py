@@ -49,7 +49,7 @@ TICK_HOOKS = frozenset({
     "plan_return_leg", "plan_observation_leg", "safety_speed", "steering_position", "dump_tracking", "path_stats",
     "path_record", "wall", "lift_position", "save_npz", "known_pocket_frame", "build_pocket_check", "operator_check",
     "echo", "record_json", "snapshot", "write_paths", "show_path", "add_path_display", "now_s",
-    "build_bypass_pocket_check",
+    "build_bypass_pocket_check", "grid_ready",
 })
 
 # the pocket check's exemption bands (sim/isaac/pocket_check.py PocketConfig band_along_m / band_across_m): the D5
@@ -122,7 +122,8 @@ class RealHooks:
 
     def __init__(self, *, lift_m, odom_base, ready, started, record, geometry, occupancy=None,
                  pocket_frame=None, pocket_check=None, operator=None, tick=None, layer=None,
-                 confirmed_region=None) -> None:
+                 confirmed_region=None, grid_ready=None) -> None:
+        self._grid_ready = grid_ready  # () -> the planning grid of the applied correction is installed (PR-b 3)
         self._confirmed_region = confirmed_region  # () -> the region this mission's D5 confirmation named (U3b-2)
         self._lift_m, self._odom_base, self._ready, self._started = lift_m, odom_base, ready, started
         self._record, self._occupancy, self._geometry = record, occupancy, geometry
@@ -230,6 +231,11 @@ class RealHooks:
 
     def slam_odom_base(self):
         return self._odom_base()
+
+    def grid_ready(self) -> bool:
+        """Transport plan PR-b 3: the planning grid of the correction applied now is installed (a plan asked now sees
+        it); no source (no grid at all): True."""
+        return True if self._grid_ready is None else bool(self._grid_ready())
 
     def grid_world(self, scenario):
         return replace(scenario, props=())  # a grid plan sees no prior props (the plan audit table)

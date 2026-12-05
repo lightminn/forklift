@@ -1953,6 +1953,11 @@ class RealLoop:
             raise RealRequireFailed("planning_grid_not_ready")
         return grid
 
+    def planning_ready(self) -> bool:
+        """The planning grid of the frozen pallet and the applied correction generation is installed (transport plan
+        PR-b 3: the core asks its plans on it)."""
+        return self._planning_ready()
+
     def _planning_ready(self) -> bool:
         if self.real_layer is None:
             return True

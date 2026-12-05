@@ -340,6 +340,10 @@ class MissionCore:
         self.jobs = None
         self.pending: SimpleNamespace | None = None  # the plan being waited for
         self.release_replan_needed: dict | None = None  # a discarded release replan to ask again when running
+        # transport plan PR-b 3 (real_transport_core): a plan waiting for the planning grid of the applied correction
+        # (``site``, ``submit(t, rear)``, ``undo()``) and the first need's time of the wait it belongs to
+        self.grid_need = None
+        self.grid_since: float | None = None
         self.observe_failed_needed: dict | None = None  # a discarded re-observation plan (live) to ask again
         self.capture_live = None  # D9c: the capture running over control ticks
         self.observation_live = None  # D9c: a finished capture's observation, handled on the next tick
@@ -1352,20 +1356,28 @@ class MissionCore:
             if worker_:
                 # Real-time plan D8b: the worker plans (the tight retry with it, under the same deadline); the leg
                 # stands until the plan is taken. Plan D11: a return turnaround goes too, with its arc check frozen.
-                if ms.phase == "transport":
-                    sc_ = slam.get("transport_scenario", scenario) if slam is not None else scenario
-                    payload = self._leg_payload("transport", grid_world(sc_), start, grid_kwargs(None),
-                                                retry_on=("invalid_start", "no_path"))
-                else:
-                    sc_ = scenario if slam is None else slam.get("return_scenario", slam.get("transport_scenario", scenario))
-                    payload = self._leg_payload("return", grid_world(sc_), start,
-                                                {**grid_kwargs("return", sc_.destination),
-                                                 **return_turnaround_kwargs(frozen=True)},
-                                                retry_on=("invalid_start", "no_path"),
-                                                extra_kw=self._return_backoff_kwargs(grid_world(sc_)))
-                obstacle["deadline"] = None
-                self._request("live_leg", "leg", payload, t, rear, self._applied_now(),
-                              ctx={"turnaround": bool(options.return_turnaround and ms.phase == "return_home")})
+                def submit_(t_, rear_):
+                    # transport plan PR-b 3: the start and the grid of the instant it is asked (now, off the core)
+                    start_ = start if rear_ is rear else PlanningPose(float(rear_[0]), float(rear_[1]), float(rear_[2]))
+                    if ms.phase == "transport":
+                        sc_ = slam.get("transport_scenario", scenario) if slam is not None else scenario
+                        payload = self._leg_payload("transport", grid_world(sc_), start_, grid_kwargs(None),
+                                                    retry_on=("invalid_start", "no_path"))
+                    else:
+                        sc_ = scenario if slam is None else slam.get("return_scenario", slam.get("transport_scenario", scenario))
+                        payload = self._leg_payload("return", grid_world(sc_), start_,
+                                                    {**grid_kwargs("return", sc_.destination),
+                                                     **return_turnaround_kwargs(frozen=True)},
+                                                    retry_on=("invalid_start", "no_path"),
+                                                    extra_kw=self._return_backoff_kwargs(grid_world(sc_)))
+                    obstacle["deadline"] = None
+                    self._request("live_leg", "leg", payload, t_, rear_, self._applied_now(),
+                                  ctx={"turnaround": bool(options.return_turnaround and ms.phase == "return_home")})
+                phase_ = ms.phase
+
+                def undo_():
+                    obstacle.setdefault("live_replanned", {})[phase_] = False
+                self._ask("live_leg", submit_, undo_, t, rear)
                 return True
             if ms.phase == "transport":
                 sc_ = slam.get("transport_scenario", scenario) if slam is not None else scenario
@@ -9153,6 +9165,55 @@ class MissionCore:
     ASYNC_MAX_DISCARDS = 3
     ASYNC_FRESH_DEPTH_S = 2.0
     ASYNC_STAND_CONFIRM_S = 2.0  # how long a finished plan waits for the stop detector before it is dropped
+    GRID_WAIT_S = 10.0  # transport plan PR-b 3: the planning grid's wait from the first need (as the release wait)
+    GRID_SITES = ("live_leg", "release")  # the real truck's plans asked on the applied correction's grid
+
+    def real_transport_core(self) -> bool:
+        """Transport plan PR-b: the real truck's transport core behaviour (off: every call as before)."""
+        return bool(getattr(self.options, "real_transport_core", False))
+
+    def _wait_open(self) -> bool:
+        waits = self.commands.waits
+        return bool(waits) and waits[-1][1] is None
+
+    def _grid_ok(self) -> bool:
+        """The planning grid the worker would see is the applied correction's: the obstacle block's correction is the
+        one applied now and its grid is installed (transport plan PR-b 3)."""
+        applied_ = self._applied_now() or (0.0, 0.0, 0.0)
+        return (tuple(float(v) for v in self.obstacle["applied"]) == tuple(applied_)
+                and bool(getattr(self.hooks, "grid_ready", lambda: True)()))
+
+    def _ask(self, site: str, submit, undo, t: float, rear) -> None:
+        """A plan for ``site``: ``submit(t, rear)`` asks the worker, building its start and grid at that instant. Off
+        the transport core it is asked now (every call as before). On it, it waits -- the plan wait open, one wait
+        from the first need through drops and re-asks -- until the applied correction's grid is installed, at most
+        ``GRID_WAIT_S`` from the first need (transport plan PR-b 3)."""
+        if not self.real_transport_core():
+            submit(t, rear)
+            return
+        if self.grid_since is None:
+            self.grid_since = float(t)
+        if not self._wait_open():
+            self.commands.begin_wait(t)
+        self.grid_need = SimpleNamespace(site=site, submit=submit, undo=undo)
+        self._grid_try(t, rear)
+
+    def _grid_try(self, t: float, rear) -> None:
+        need = self.grid_need
+        if self._grid_ok():
+            self.grid_need = None
+            need.submit(t, rear)
+            return
+        self.hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{need.site}")
+
+    def _grid_drop(self, t: float) -> None:
+        """A pause, a cancel or the mission's end while a plan waits for its grid: the wait closes, the site's own
+        undo asks it again when the mission runs."""
+        need, self.grid_need, self.grid_since = self.grid_need, None, None
+        if need is not None:
+            if self._wait_open():
+                self.commands.end_wait(t)
+            need.undo()
 
     def loaded_planner_configs(self):
         """docs/plans/2026-11-14-loaded-curvature-rule.md 3: the (planner, travel) configs for a path driven loaded in
@@ -9324,7 +9385,7 @@ class MissionCore:
         slam["control"][-1][1:4] = rear_.tolist()
 
     def job_pending(self) -> bool:
-        return self.pending is not None
+        return self.pending is not None or self.grid_need is not None
 
     def _applied_now(self):
         slam = self.slam
@@ -9338,7 +9399,8 @@ class MissionCore:
         if self.pending is not None:  # one plan waited for at a time (Codex D8 implementation P1)
             self._drop(self.pending, t, "superseded", count=False)
         job = self.jobs.submit(name, payload)
-        self.commands.begin_wait(t)
+        if not (self.real_transport_core() and self._wait_open()):  # PR-b 3: the grid wait's own wait goes on
+            self.commands.begin_wait(t)
         self.pending = SimpleNamespace(
             site=site, job=job, t=float(t), rear=tuple(float(v) for v in rear), applied=applied,
             mode=slam["tracker"].mode if slam is not None else None, hold=self.hold_count(),
@@ -9398,6 +9460,12 @@ class MissionCore:
             # A pause or a cancel: the plan belongs to the mission as it was; drop it, ask again when running.
             self._drop(p, t, "paused", count=False)
             return SimpleNamespace(hold=False)
+        if p is None and self.grid_need is not None:  # transport plan PR-b 3
+            if paused or self.commands.status != "running":
+                self._grid_drop(t)
+                return SimpleNamespace(hold=False)
+            self._grid_try(t, rear)
+            return SimpleNamespace(hold=True)
         if p is None:
             if self.fresh_depth_wait is not None:
                 since, stamp = self.fresh_depth_wait
@@ -9411,7 +9479,8 @@ class MissionCore:
                     hooks.require(t - since <= self.ASYNC_FRESH_DEPTH_S, "async_near_no_fresh_depth")
             if self.release_replan_needed is not None and not paused and self.commands.status == "running":
                 need, self.release_replan_needed = self.release_replan_needed, None
-                self._release_request(t, need)
+                self._ask("release", lambda t_, rear_, need_=need: self._release_request(t_, need_),
+                          lambda need_=need: setattr(self, "release_replan_needed", need_), t, rear)
                 return SimpleNamespace(hold=True)
             if self.observe_failed_needed is not None and not paused and self.commands.status == "running":
                 ctx, self.observe_failed_needed = self.observe_failed_needed, None
@@ -9441,7 +9510,11 @@ class MissionCore:
             # No worker any more (its restart failed): not the plan's failure, the session's (Codex D6 P2-4).
             hooks.require(False, f"plan_worker_dead: {self.jobs._dead}")
         self.pending = None
-        self.commands.end_wait(t)
+        # transport plan PR-b 3: a correction drop of a grid plan keeps the wait (re-asked on the new grid inside it)
+        keep_wait_ = self.real_transport_core() and why == "correction" and p.site in self.GRID_SITES
+        if not keep_wait_:
+            self.commands.end_wait(t)
+            self.grid_since = None
         record = state["async_plans"][-1]
         record.update(finished_s=float(t), wall_s=hooks.wall() - p.wall, ok=bool(ok), dropped=why,
                       taken=self._plan_context(rear, self._applied_now()))
@@ -9473,6 +9546,8 @@ class MissionCore:
             self.state.setdefault("return_correction_drops", []).append(
                 {"time_s": float(t), "phase": p.phase, "count": self.return_correction_drops[key]})
             count = False
+        if count and why == "correction" and self.real_transport_core() and p.site in self.GRID_SITES:
+            count = False  # transport plan PR-b 3: bounded by the grid wait's limit, not the drop count
         if p.site == "scene_replan":
             # Scene-mode replan plan 2.1 (Codex round 2 P2-3): the device asks again and bounds its own drops (3 per
             # request, 4 requests); outside the shared per-site count.
@@ -10719,6 +10794,11 @@ class MissionCore:
             self.commands.end_wait(t)
             self.state["async_plans"][-1].update(finished_s=float(t), dropped="abandoned")
             self.pending = None
+        if self.grid_need is not None:
+            self.grid_need = None
+            if self._wait_open():
+                self.commands.end_wait(t)
+        self.grid_since = None
         self.release_replan_needed = None
         self.observe_failed_needed = None
         self.fresh_depth_wait = None

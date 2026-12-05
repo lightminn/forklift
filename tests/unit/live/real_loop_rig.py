@@ -338,7 +338,7 @@ class Rig:
     def __init__(self, *, cfg=None, plan=None, frames=None, check=None, operator=None, direction_evidence=True,
                  initial_seq=None, watch=None, real_layer=False, imu=False, real_requests=False, reloc=False,
                  check_builder=True, operating=False, imu_unqualified=False, no_depth=False, scan_period_s=0.10,
-                 recognition=None, full_transport=False):
+                 recognition=None, full_transport=False, core_options=None, grid_ready=None):
         self.direction_evidence = direction_evidence
         self.now = 10_000 * MS
         # the executor's host; its first seq set so the run after the session check crosses the u16 wrap
@@ -448,6 +448,9 @@ class Rig:
                               operator=((lambda r: loop_box["loop"].operator_check(r)) if real_requests
                                         else self._operator), tick=tick, layer=self.layer,
                               occupancy=(lambda: loop_box["loop"].planning_occupancy()) if real_layer else None,
+                              # transport plan PR-b 3: the planning grid of the applied correction is installed
+                              grid_ready=grid_ready if grid_ready is not None
+                              else ((lambda: loop_box["loop"].planning_ready()) if real_layer else None),
                               # U3b-2: the operating run without a depth source checks the D5 confirmation's region
                               confirmed_region=(lambda: loop_box["loop"].confirmed_region())
                               if operating and no_depth else None)
@@ -472,7 +475,8 @@ class Rig:
                            "max_cusp_replans": 0, "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05,
                            "cusp_heading_hold_position_m": 0.03, "observe_replans_per_leg": 0,
                            "drive_geometry": None, "rear_axle_offset_m": 0.0, "initial_time": 0.0,
-                           "dwell_d_end_m": 0.0, "observe_arrival_m": 0.03, "observe_arrival_yaw_rad": 0.05})
+                           "dwell_d_end_m": 0.0, "observe_arrival_m": 0.03, "observe_arrival_yaw_rad": 0.05,
+                           **(core_options or {})})
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         self.plan = plan or Plan()
         tokens = itertools.count(1)

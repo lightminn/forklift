@@ -42,7 +42,7 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     "bicycle_rollout": (_C, False), "plan_observation_leg": (_C, False), "plan_transport_leg": (_C, False),
     "plan_return_leg": (_C, False), "plan_transport": (_C, False), "plan_docking_reapproach": (_C, False),
     "final_straight_prefix": (_C, False), "straight_from_pose": (_C, False), "same_path": (_C, False),
-    "grid_kwargs": (_C, False), "grid_world": (_C, False), "correction_grid": (_C, False),
+    "grid_kwargs": (_C, False), "grid_world": (_C, False), "grid_ready": (_C, True), "correction_grid": (_C, False),
     "redraw_docking": (_C, False), "redraw_docking_traced": (_C, False), "dock": (_C, False),
     "exit_prefix": (_C, True), "session_neighbour_rects": (_C, False), "unaligned_delivery_refusal": (_C, True),
     "prepare_start_ok": (_C, True), "planning_target": (_C, False),
