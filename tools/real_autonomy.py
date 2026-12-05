@@ -236,8 +236,6 @@ def real_run_refused(args) -> list:
         out.append("duration_s")
     if args.out_dir is not None and os.path.lexists(args.out_dir):
         out.append("out_dir_exists")  # a run's record is never written over an earlier one
-    if args.scan_socket is not None and os.path.lexists(args.scan_socket):
-        out.append("scan_socket_exists")  # never replaced: another run's receiver may be on it
     out += _inputs_refused(real_inputs(args))
     if args.vehicle is not None and not any(r.endswith(":vehicle") for r in out):
         out += _vehicle_files_refused(args.vehicle)
@@ -308,7 +306,7 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
             return 2
         end = {"t": "end", "reason": None, "opened": []}
         held = SimpleNamespace(tr=None, fd_closed=False, server=None, run=None, sources=None, scan_path=None,
-                               scan_ino=None, scan_keep=None, prep=None, trace=None, owner_hold=None, owner_face=None)
+                               scan_receiver=None, prep=None, trace=None, owner_hold=None, owner_face=None)
         code = EXIT_FAILED
         try:
             code = _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
@@ -447,6 +445,23 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     record.put(rr.header_row(prep, synthetic=False, extra={"client": "real", "device": str(args.device),
                                                            "duration_s": float(args.duration_s),
                                                            "console_lan": bool(args.console_lan)}))
+    # step 3b: the scan socket, this run's own under the receiver's lifetime lock (④a Task 1), claimed before the
+    # board (Codex ④a impl round 1 P2): a live receiver's name is refused with nothing opened, a stale one replaced
+    # inside the lock, and only the inode bound here is removed at the end -- an ending run's cleanup never unlinks a
+    # newer run's receiver (impl round 1 P2-2)
+    from forklift_core.sensors.scan_receiver import ReceiverBusy
+
+    try:
+        _claim_scan_socket(args.scan_socket, held)
+    except ReceiverBusy as busy:
+        end["reason"] = _scan_busy_reason(busy)
+        return 2
+    except OSError as err:
+        end["reason"] = f"scan_socket:{type(err).__name__}:{err}"
+        return 2
+    if stop is not None and stop.is_set():  # a signal during the claim: the board is never opened (round 2 P2)
+        end["reason"] = "signal"
+        return EXIT_FAILED
     # step 4: the board, its lock taken on the opened fd, its identity read from that fd
     code = _open_board(factory, args.device, rlt, held, end)
     if code is not None:
@@ -480,11 +495,9 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         if stop.is_set() or _remaining(deadline) <= 0:
             end["reason"] = "signal" if stop.is_set() else "real_startup_slow:camera"
             return EXIT_FAILED
-    # step 6: the sources. The scan socket is this run's own: an existing path is refused (never replaced -- an ending
-    # run's cleanup must not unlink a newer run's receiver, impl round 1 P2-2), and only the inode bound here is
-    # removed at the end
+    # step 6: the sources, on a copy of the receiver claimed in step 3b
     try:
-        sock = _bind_own_socket(args.scan_socket, held)
+        sock = _scan_copy(held)
     except OSError as err:
         end["reason"] = f"scan_socket:{type(err).__name__}:{err}"
         return 2
@@ -623,31 +636,25 @@ def _settle_closes(run, end, reason, held=None):
     return reason
 
 
-def _bind_own_socket(path, held):
-    """The operating run's scan receiver (plan 6.1 step 6, Codex U3e-1 impl rounds 2-3): a non-blocking Unix datagram
-    socket bound at ``path`` only when nothing is there -- ``bind`` itself fails on an existing name, so no stale or
-    live receiver is ever replaced -- group-writable for the container's user, as ``scan_feed.bind_socket``. From the
-    bind on, ``held`` owns the name: its inode, and a duplicate of the socket kept open until the cleanup has removed
-    the name (the sources may close their own copy first, and a closed socket's name could be taken over as stale)."""
-    import socket as socket_
+def _claim_scan_socket(path, held) -> None:
+    """The operating run's scan receiver (plan 6.1; ④a Task 1): ``scan_receiver.claim`` at ``path`` -- the lifetime
+    lock first, a live receiver refused (``ReceiverBusy``), a stale name replaced inside the lock -- registered on
+    ``held`` at once, so the cleanup owns the name, the receiving socket and the lock from the claim on. Taken before
+    the board opens (Codex ④a impl round 1 P2): a busy name ends the run with nothing opened."""
+    from forklift_core.sensors.scan_receiver import claim
 
-    s = socket_.socket(socket_.AF_UNIX, socket_.SOCK_DGRAM)
-    keep = None
-    try:
-        s.setsockopt(socket_.SOL_SOCKET, socket_.SO_RCVBUF, 1 << 20)
-        keep = s.dup()  # before the bind: nothing after it can fail before the name is owned (impl round 4 P2-1)
-        s.bind(str(path))  # EADDRINUSE on any existing name
-        held.scan_path, held.scan_keep, keep = str(path), keep, None
-        st = _lstat_retried(path)  # impl round 5 P2: a transient failure retried while the socket is held
-        held.scan_ino = (st.st_dev, st.st_ino)
-        os.chmod(path, 0o660)
-        s.setblocking(False)
-        return s
-    except BaseException:
-        if keep is not None:
-            keep.close()
-        s.close()  # the name, if bound, is removed by the cleanup while held.scan_keep still holds it
-        raise
+    held.scan_receiver, held.scan_path = claim(path), str(path)
+
+
+def _scan_copy(held):
+    """Step 6: the sources' non-blocking copy of the claimed receiver. They may close it first (a failure in
+    ``make_real_sources``) while the receiver still holds the name until the cleanup removes it."""
+    return held.scan_receiver.sock.dup()
+
+
+def _scan_busy_reason(busy) -> str:
+    holder = busy.holder
+    return "scan_socket_busy:unlocked" if holder is None else f"scan_socket_busy:pid={holder.get('pid')}"
 
 
 def _drain(tr, host, deadline: float, stop, rlt) -> str | None:
@@ -727,40 +734,12 @@ def _real_cleanup(held, record, end) -> bool:
     return ok
 
 
-def _lstat_retried(path, tries: int = 3, gap_s: float = 0.05):
-    for i in range(tries):
-        try:
-            return os.lstat(path)
-        except OSError:
-            if i == tries - 1:
-                raise
-            time.sleep(gap_s)
-    raise AssertionError("unreachable")
-
-
 def _remove_scan_path(held) -> str | None:
-    """This run's scan socket name removed while the run still holds the socket (``scan_keep``), only when it is still
-    this run's inode; then the held copy closed (Codex U3e-1 impl rounds 1-3). A name this run bound but could not
-    remove -- its inode never read, or the unlink refused -- is returned so the end row names it (impl round 5 P2):
-    the next run would refuse it as ``scan_socket_exists``, and the operator has to know why."""
-    left = None
-    try:
-        if held.scan_path is not None:
-            try:
-                st = _lstat_retried(held.scan_path)
-            except FileNotFoundError:
-                return None
-            if held.scan_ino is None:
-                left = "inode_unknown"
-            elif (st.st_dev, st.st_ino) == held.scan_ino:
-                os.unlink(held.scan_path)
-    except OSError as err:
-        left = f"{type(err).__name__}:{err}"
-    finally:
-        if held.scan_keep is not None:
-            held.scan_keep.close()
-            held.scan_keep = None
-    return left
+    """This run's scan receiver ended (``Receiver.close``: its name removed only while it is still this run's inode,
+    then its socket closed, then its lock released). A name it bound but could not remove is returned so the end row
+    names it (impl round 5 P2). The second call does nothing."""
+    r, held.scan_receiver = getattr(held, "scan_receiver", None), None
+    return None if r is None else r.close()
 
 
 def _plain_output(out: Path, device: str | None) -> bool:

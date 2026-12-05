@@ -109,9 +109,10 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     Path(args.socket).parent.mkdir(parents=True, exist_ok=True)
     sock = bind_socket(args.socket)
-    record = open(args.record, "w", encoding="utf-8") if args.record else None  # noqa: SIM115
+    record = None
     scans = []
-    try:
+    try:  # from the bind on: an early failure gives the receiver back (its close() is not called by GC)
+        record = open(args.record, "w", encoding="utf-8") if args.record else None  # noqa: SIM115
         feed = ScanFeed(sock=sock, record=record)
         end = time.monotonic() + args.seconds
         while time.monotonic() < end:
@@ -119,8 +120,7 @@ def main(argv=None) -> int:
             time.sleep(0.005)
         scans += feed.poll()
     finally:
-        sock.close()
-        Path(args.socket).unlink(missing_ok=True)
+        sock.close()  # its own name only, then the lock (④a Task 1)
         if record is not None:
             record.close()
     summary = summarize(scans, feed)
