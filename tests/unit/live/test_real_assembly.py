@@ -275,3 +275,19 @@ def test_the_docking_grid_clears_only_the_registered_pallets_own_cells():
     assert out["occupancy"] is grid and out["occupancy"].occupied[39, 24]  # the approach still sees it
     dock = out["docking_occupancy"].occupied
     assert not dock[38:42, 23:27].any() and dock[10, 10] and dock[34, 25] and dock[36, 25]  # the separate ones stay
+
+
+def test_the_cusp_heading_pending_settings_are_their_own_and_fall_back_to_the_hold_ones():
+    """Transport plan PR-b 4: the tracker's cusp pending angle comes from ``cusp_heading_pending_phases`` /
+    ``cusp_heading_pending_rad`` when given (the real truck: transport and return at 0.08 rad while the hold phases stay
+    empty, so ``follow()``'s watch and the synchronous cusp candidates stay closed); absent, the hold settings as before
+    (Isaac unchanged)."""
+    core, _, _ = build(extra_options={"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (),
+                                      "cusp_heading_pending_phases": ("transport", "return_home"),
+                                      "cusp_heading_pending_rad": 0.08, "tracker_profile": None})
+    assert core.tracker_config("transport").cusp_heading_pending_rad == 0.08
+    assert core.tracker_config("return_home").cusp_heading_pending_rad == 0.08
+    assert core.tracker_config("extract").cusp_heading_pending_rad is None
+    old, _, _ = build()
+    assert old.tracker_config("return_home").cusp_heading_pending_rad == 0.05
+    assert old.tracker_config("transport").cusp_heading_pending_rad is None

@@ -4721,6 +4721,13 @@ class MissionCore:
         settings, speeds = self.settings, self.options.speeds
         CUSP_HEADING_HOLD_RAD, CUSP_HEADING_HOLD_PHASES = (self.options.cusp_heading_hold_rad,
                                                            self.options.cusp_heading_hold_phases)
+        # transport plan PR-b 4: the tracker's pending angle may have its own phases and angle (the real truck holds a
+        # transport or return cusp miss for its stop replan while the hold phases -- follow()'s watch, the synchronous
+        # candidates -- stay empty); absent, the hold settings (Isaac unchanged)
+        pending_phases_ = getattr(self.options, "cusp_heading_pending_phases", None)
+        if pending_phases_ is not None:
+            CUSP_HEADING_HOLD_RAD, CUSP_HEADING_HOLD_PHASES = (float(self.options.cusp_heading_pending_rad),
+                                                               tuple(pending_phases_))
         return TrackerConfig(
             cruise_speed_mps=speeds[name],
             max_curvature_inv_m=settings[
