@@ -58,7 +58,8 @@ def _drive(tmp_path, settings, folder, bridge=None, name="drive", fit=None, pass
     problems, records = rsb.check_records(paths, settings)
     assert problems == []
     if fit is not None:
-        fit, why = rsb.read_fit(fit[0], records=records, settings=settings, first_report=fit[1])
+        fit, why = rsb.read_fit(fit[0], records=records, settings=settings, first_report=fit[1],
+                                site_record=folder / "site_record.yaml")
         assert why is None
     origin = fit["origin_rear"] if fit else (0.0, 0.0, 0.0)
     return rsb.drive(rsb.make_inputs(paths, settings, origin_rear=origin), bridge or FakeBridge(), tmp_path / name,
@@ -641,10 +642,10 @@ def _site_check(tmp_path, folder, report, fit_path, name="check.json"):
     return rc, json.loads((tmp_path / name).read_text())
 
 
-def _fitted(tmp_path, settings, placement):
+def _fitted(tmp_path, settings, placement, fit_rc=0):
     folder = _site_survey(tmp_path, settings)
     rc, _ = _fit(tmp_path, folder, settings, _first_report(folder, settings, placement))
-    assert rc == 0
+    assert rc == fit_rc
     return folder, tmp_path / "fit.json"
 
 
@@ -752,7 +753,12 @@ def test_the_second_mapping_starts_the_odometry_on_the_fitted_start(tmp_path, se
     first.write_text(json.dumps({"ok": True, "map_id": "f" * 16}))
     site_sha = hashlib.sha256(SITE_RECORD.read_bytes()).hexdigest()
     marks = {"mark_1": "M1", "mark_2": "M2", "mark_3": "M3"}
-    good = {"ok": True, "problems": [], "origin_rear": origin, "records": records,
+    from forklift_core.live import site_record as sr
+    from forklift_core.live import survey_site
+
+    tape_start = sr.load_site_record(folder / "site_record.yaml").start_rear
+    transform = list(survey_site.compose(origin, survey_site.invert(tape_start)))  # origin = transform ∘ tape start
+    good = {"ok": True, "problems": [], "origin_rear": origin, "transform": transform, "records": records,
             "settings": rsb.settings_view(settings), "report_sha256": hashlib.sha256(first.read_bytes()).hexdigest(),
             "first_map_id": "f" * 16, "site_record_sha256": site_sha, "marks": marks}
     fit = tmp_path / "fit.json"
@@ -767,7 +773,12 @@ def test_the_second_mapping_starts_the_odometry_on_the_fitted_start(tmp_path, se
     rows = [json.loads(r) for r in (tmp_path / "d" / "sends.jsonl").read_text().splitlines()]
     start = next(r for r in rows if "start" in r["roles"])
     assert start["odom"] == pytest.approx(list(base_from_rear(origin, settings.rear_offset_m)), abs=1e-6)
-    for n, (bad, why) in enumerate([({**good, "ok": False}, "fit_not_ok"),
+    fit.write_text(json.dumps({**good, "ok": False}))  # past the start tolerance: used, the report warns
+    assert rsb.main(["drive", str(sock), str(folder), str(tmp_path / "d_warn"), *args]) == 0
+    for n, (bad, why) in enumerate([({**good, "origin_rear": [0.5, 0.0, 0.0]}, "fit_not_usable"),
+                                    ({**good, "problems": [["mark_ids"]]}, "fit_not_usable"),
+                                    ({**good, "transform": [float("nan"), 0.0, 0.0]}, "fit_not_usable"),
+                                    ({**good, "site_record_sha256": "0" * 64}, "fit_not_this_survey"),
                                     ({**good, "records": []}, "fit_not_this_survey"),
                                     ({**good, "settings": {}}, "fit_not_this_survey"),
                                     ({**good, "report_sha256": "0" * 64}, "fit_not_this_first_build"),
@@ -793,17 +804,18 @@ def test_a_drive_that_cannot_copy_its_records_refuses_before_connecting(tmp_path
 LAYOUT = REPO / "config" / "real" / "site" / "example_site_layout.yaml"
 
 
-def _report_parts(tmp_path, settings, *, graph_end=None, drop_ok=False, lidar=None):
+def _report_parts(tmp_path, settings, *, graph_end=None, drop_ok=False, lidar=None, placement=(0.0, 0.0, 0.0),
+                  fit_rc=0, check_rc=0):
     """A finished build's parts: the final report (with an ``end`` node at ``graph_end``, rear axle, when given), its
     fit, its site check, and the build's input copies (``copy_inputs`` of the operating settings)."""
-    folder, fit = _fitted(tmp_path, settings, (0.0, 0.0, 0.0))
+    folder, fit = _fitted(tmp_path, settings, placement, fit_rc=fit_rc)
     final = _final_report(folder, settings, fit, map_id="c" * 64)  # a full map id (the registry's shared verdicts)
     if graph_end is not None:
         end = _forced_from({"start": tuple(graph_end)}, (0.0, 0.0, 0.0), settings.rear_offset_m)["start"]
         final["forced"]["nodes"]["end"] = {**end, "node": 99}
     (tmp_path / "final.json").write_text(json.dumps(final))
     rc, _check = _site_check(tmp_path, folder, final, fit)
-    assert rc == 0
+    assert rc == check_rc
     (tmp_path / "b1").mkdir()
     rsb.copy_inputs(tmp_path / "b1", vehicle=VEHICLE, lidar=lidar or LIDAR, layer=rsb.LAYER,
                     slam_params=rsb.SLAM_PARAMS, site_layout=LAYOUT)
@@ -823,7 +835,7 @@ def _l4_pass(folder, build, settings, map_id, image="sha256:img", **over):
     from forklift_core.live import site_record as sr
 
     kinds = json.loads((build / "inputs.json").read_text())["kinds"]
-    block = {"verdict": "pass", "map_id": map_id,
+    block = {"verdict": "pass", "stage": "run", "reason": None, "map_id": map_id,
              "record_sha256": hashlib.sha256((folder / "survey.jsonl").read_bytes()).hexdigest(),
              "layer_sha256": hashlib.sha256((build / "inputs" / kinds["layer"]).read_bytes()).hexdigest(),
              "slam_params_sha256": hashlib.sha256((build / "inputs" / kinds["slam_params"]).read_bytes()).hexdigest(),
@@ -948,7 +960,8 @@ def test_the_report_command_takes_no_erase_block(tmp_path, settings, capsys):
     error, and a report the command writes says ``not_run``."""
     folder, fit, final = _report_parts(tmp_path, settings)
     rc, rep = _write_report(tmp_path, folder, fit, final, erase=None)
-    assert rc == 1 and rep["erase"] == {"verdict": "not_run", "map_id": None} and "erase_not_passed" in rep["reasons"]
+    assert rc == 2 and rep["erase"] == {"verdict": "not_run", "map_id": None} and "erase_not_run" in rep["reasons"]
+    assert rep["registrable"] is False and rep["refusals"] == [{"what": "erase_not_run", "fix": "rebuild"}]
     (tmp_path / "erase.json").write_text("{}")
     with pytest.raises(SystemExit) as e:
         rsb.main(["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit", str(fit),
@@ -970,7 +983,7 @@ def test_an_inconsistent_erase_block_is_unbound_and_opens_no_supplement(tmp_path
     folder, fit, final = _report_parts(tmp_path, settings, graph_end=(0.02, 0.0, 0.0))
     e = {"map_id": final["map_id"], "fixed_objects_sha256": _fixed_sha(), **block}
     rc, rep = _write_report(tmp_path, folder, fit, final, erase=e)
-    assert rc == 1 and not rep["ok"] and rep["supplement_possible"] is False
+    assert rc == 2 and not rep["ok"] and rep["supplement_possible"] is False and rep["registrable"] is False
     assert "erase_unbound" in rep["reasons"] and "person_suspected" not in rep["reasons"], rep["reasons"]
     assert rep["erase"] == {"verdict": "unbound", "map_id": None}
 
@@ -989,9 +1002,8 @@ def test_an_erase_block_of_the_wrong_type_is_unbound_not_a_crash(tmp_path, setti
 
 def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_path, settings):
     """Plan 2.7-5: the report binds the final map, its checks (each naming the map it read), the records as they are
-    now, the settings and layout the build used and the copies' hashes; the registry's shared verdicts find nothing."""
-    import slam_bundle_registry as reg
-
+    now, the settings and layout the build used and the copies' hashes; the shared judgement finds nothing."""
+    from forklift_core.live import real_site as rs
     from forklift_core.live import site_record as sr
 
     folder, fit, final = _report_parts(tmp_path, settings)
@@ -1009,14 +1021,18 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
         LIDAR.read_bytes()).hexdigest() and rep["inputs"]["bridge_image"] == "sha256:img"
     assert rep["inputs"]["changed"] == [] and len(rep["inputs"]["files"]) == 6
     assert rep["fit"]["sha256"] == hashlib.sha256(fit.read_bytes()).hexdigest()
-    assert reg.site_verdicts(rep, final["map_id"]) == []
+    assert rep["judgement"] == 2 and rep["registrable"] and rep["refusals"] == [] and rep["warnings"] == []
+    assert rep["site_check"]["problems"] == [] and rep["fit"]["limits"]["position_m"] == pytest.approx(0.10)
+    assert rs.survey_judgement(rep, final["map_id"]) == ([], [])
     assert rsb.main(["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit",
                      str(fit), "--site-check", str(tmp_path / "check.json"), "--l4", str(tmp_path / "l4.json"),
                      "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(LAYOUT), "--out",
                      str(folder / "site_survey_b1.json"), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)]) == 2
 
 
-@pytest.mark.parametrize("case, reason", [("erase_not_run", "erase_not_passed"), ("l4_unjudged", "l4_not_passed"),
+@pytest.mark.parametrize("case, reason", [("erase_not_run", "erase_not_run"), ("l4_unjudged", "l4_not_passed"),
+                                          ("l4_unjudged_other_record", "l4_inputs_mismatch"),
+                                          ("l4_precheck_pass", "report_unreadable"),
                                           ("l4_other_map", "check_map_mismatch"),
                                           ("input_changed", "input_changed"), ("copy_gone", "input_changed"),
                                           ("copy_added", "input_changed"), ("no_list", "input_changed"),
@@ -1051,9 +1067,10 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("container_truncated", "l4_inputs_mismatch"),
                                           ("vehicle_copy_broken", "input_changed")])
 def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, settings, case, reason):
-    """Before C3c the erase check has not run: no report is registrable (plan 2.7). An L4 that could not judge, a check
-    of another map, a copy whose operating original changed during the build: not ok, each by name."""
-    import slam_bundle_registry as reg
+    """An L4 that could not judge, a check of another map, a copy whose operating original changed during the build:
+    not ok, each by name. Warn-not-refuse plan 1.1: a quality verdict bound to this build is a warning (registrable,
+    exit 1); a check not bound to this build, not run, or a changed input refuses (exit 2)."""
+    from forklift_core.live import real_site as rs
 
     folder, fit, final = _report_parts(tmp_path, settings, lidar=(REPO / "config/real/lidar.yaml"
                                                                   if case == "copies_other_lidar" else None))
@@ -1061,8 +1078,14 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
     kw = {}
     if case == "erase_not_run":
         kw["erase"] = None
-    elif case == "l4_unjudged":
-        kw["l4"] = {"verdict": "unjudged", "reason": "too_few_scene_scans", "map_id": m}
+    elif case == "l4_unjudged":  # the pre-check on this build's inputs could not judge (no bridge): a warning
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, verdict="unjudged", stage="precheck",
+                            reason="too_few_scene_scans")
+    elif case == "l4_unjudged_other_record":  # Codex plan round 3 P1-1: bound whatever the verdict
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, verdict="unjudged", stage="precheck",
+                            reason="too_few_scene_scans", record_sha256="0" * 64)
+    elif case == "l4_precheck_pass":  # a combination L4 never writes: the bridge binding would be skipped
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, stage="precheck")
     elif case == "l4_other_map":
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, "n" * 16)
     elif case.startswith("l4_other_"):  # Codex C3a round 3 P1: a pass of another record or other inputs, same map
@@ -1136,11 +1159,16 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
     else:  # Codex C3a round 2 P1: an erase pass judged on another layout's fixed objects
         kw["erase"] = {"verdict": "pass", "map_id": m, "reasons": [], "fixed_objects_sha256": "f" * 64}
     rc, rep = _write_report(tmp_path, folder, fit, final, **kw)
-    assert rc == (2 if reason in rsb.INPUT_REASONS else 1), rep["reasons"]  # plan 2.7-3: a changed input is 2
-    assert not rep["ok"] and reason in rep["reasons"], rep["reasons"]
+    refused = reason in rs.SURVEY_REFUSE or reason == "report_unreadable"
+    assert rc == (2 if refused else 1), rep["reasons"]
+    # report_unreadable is the shared judgement's own (a block of a form the check never writes), not a build reason
+    assert not rep["ok"] and rep["registrable"] is (not refused), rep["reasons"]
+    assert reason in rep["reasons"] or reason == "report_unreadable", rep["reasons"]
+    assert (reason in [r["what"] for r in rep["refusals"]]) is refused
+    if case == "l4_unjudged":
+        assert [w["what"] for w in rep["warnings"]] == ["l4_unjudged"]
     if case == "erase_not_run":
         assert rep["erase"] == {"verdict": "not_run", "map_id": None}
-        assert "erase_not_passed" in reg.site_verdicts(rep, m)
     if case in ("input_changed", "copy_gone"):
         assert rep["inputs"]["changed"] == [LIDAR.relative_to(REPO).as_posix()]
     if case == "copy_added":
@@ -1149,6 +1177,97 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
         assert rep["inputs"]["changed"] == ["inputs.json"]
     if case == "layout_changed":
         assert rep["inputs"]["changed"] == ["site_layout.yaml"]
+
+
+def test_a_fit_past_the_start_tolerance_places_the_build_and_warns_with_its_figures(tmp_path, settings):
+    """Warn-not-refuse plan 1.1 / 2.2: a start placed 0.12 m off the tape (fit exit 1, written, no problems) is used by
+    the later passes; the report is registrable with ``fit_not_ok`` (and the start check's ``site_check_not_ok``)."""
+    from forklift_core.live import site_record as sr
+
+    folder, fit, final = _report_parts(tmp_path, settings, placement=(0.12, 0.0, 0.0), fit_rc=1, check_rc=1)
+    fitd = json.loads(fit.read_text())
+    assert fitd["ok"] is False and rsb.usable_fit(fitd, sr.load_site_record(folder / "site_record.yaml").start_rear)
+    rc, rep = _write_report(tmp_path, folder, fit, final)
+    assert rc == 1 and not rep["ok"] and rep["registrable"] and rep["refusals"] == [], rep["reasons"]
+    assert rep["reasons"] == ["fit_not_ok", "site_check_not_ok"]
+    w = {x["what"]: x for x in rep["warnings"]}
+    assert list(w) == ["fit_not_ok", "site_check_not_ok"]
+    assert w["fit_not_ok"]["placement_m"] == pytest.approx(math.hypot(*fitd["transform"][:2]))
+    assert w["fit_not_ok"]["limits"] == {"placement_m": pytest.approx(0.10), "placement_rad": pytest.approx(math.radians(5))}
+    assert w["site_check_not_ok"]["start_m"] == pytest.approx(rep["site_check"]["start"]["position_m"])
+
+
+def test_usable_fit_takes_a_fit_that_is_not_ok_but_never_a_broken_one():
+    from forklift_core.live import survey_site
+
+    tape = (0.0, 0.5, 0.1)
+    t = [0.12, 0.0, 0.02]
+    good = {"ok": False, "problems": [], "transform": t, "origin_rear": list(survey_site.compose(t, tape))}
+    assert rsb.usable_fit(good, tape)
+    for bad in ({**good, "problems": [["mark_ids", "x"]]}, {**good, "problems": None},
+                {**good, "transform": [0.12, 0.0]}, {**good, "transform": [float("inf"), 0.0, 0.0]},
+                {**good, "origin_rear": [0.0, 0.0, 0.0]}, {k: v for k, v in good.items() if k != "transform"}):
+        assert not rsb.usable_fit(bad, tape), bad
+
+
+@pytest.mark.parametrize("rep, code", [
+    ({"ok": True}, 0),
+    ({"ok": False, "registrable": True, "refusals": [], "supplement_possible": False}, 1),
+    ({"ok": False, "registrable": True, "refusals": [], "supplement_possible": True}, 5),
+    ({"ok": False, "registrable": False, "refusals": [{"what": "check_map_mismatch", "fix": "rebuild"}]}, 2),
+    ({"ok": False, "registrable": False, "refusals": [{"what": "final_build_not_ok", "fix": "rebuild"},
+                                                      {"what": "check_map_mismatch", "fix": "rebuild"}]}, 1),
+    ({"ok": False, "registrable": False, "refusals": [{"what": "no_scans", "fix": "resurvey"}],
+      "supplement_possible": True}, 1),
+])
+def test_the_report_exit_follows_the_judgement(rep, code):
+    """Warn-not-refuse plan 2.3: 0 all passed; 1 no map or warnings only; 2 any other refusal; 5 warnings + supplement."""
+    assert rsb.report_exit(rep) == code
+
+
+def test_a_site_check_not_made_on_this_fit_refuses_with_the_rebuild(tmp_path, settings, capsys):
+    """Warn-not-refuse plan 1.1: the site check's own problems (or another fit's hash) are no verdict to warn with."""
+    folder, fit, final = _report_parts(tmp_path, settings)
+    check = json.loads((tmp_path / "check.json").read_text())
+    (tmp_path / "check.json").write_text(json.dumps({**check, "problems": [["records_changed"]]}))
+    capsys.readouterr()
+    rc, rep = _write_report(tmp_path, folder, fit, final)
+    assert rc == 2 and "site_check_unbound" in rep["reasons"] and not rep["registrable"]
+    assert rep["site_check"]["problems"] == [["records_changed"]]
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert line["registrable"] is False and line["fix"] == "rebuild" and line["hint"] == rs_hint("rebuild")
+    assert {"what": "site_check_unbound", "fix": "rebuild"} in line["refusals"]
+
+
+def test_a_record_made_under_other_settings_refuses_with_restore_settings(tmp_path, settings, monkeypatch):
+    """Codex plan round 5 P2-1: a record header naming other settings is not fixed by rebuilding on these."""
+    folder, fit, final = _report_parts(tmp_path, settings)
+    real = rsb.check_records
+    monkeypatch.setattr(rsb, "check_records", lambda paths, st: ([(0, "settings_lidar_file")], real(paths, st)[1]))
+    rc, rep = _write_report(tmp_path, folder, fit, final)
+    assert rc == 2 and "records_settings_mismatch" in rep["reasons"] and "records_changed" not in rep["reasons"]
+    assert {"what": "records_settings_mismatch", "fix": "restore_settings"} in rep["refusals"]
+
+
+def test_the_runner_goes_on_from_a_fit_that_is_not_ok_only_when_it_was_written(tmp_path):
+    """Warn-not-refuse plan 2.3: fit exit 1 with fit.json goes on (a warning); without it fit_error; 2 fit_refused."""
+    import subprocess
+
+    src = (REPO / "deploy/survey/real_survey_build.sh").read_text()
+    stop = src[src.index("stop() {"):src.index("\n", src.index("stop() {"))]
+    step = src[src.index("FRC=$?"):src.index("esac", src.index("FRC=$?")) + 4]
+    for rc, have, code, why in [(0, True, 0, None), (1, True, 0, None), (1, False, 3, "fit_error"),
+                                (2, True, 2, "fit_refused"), (7, True, 3, "fit_error")]:
+        build = tmp_path / f"b{rc}{int(have)}"
+        build.mkdir()
+        if have:
+            (build / "fit.json").write_text("{}")
+        got = subprocess.run(["bash", "-c", f"BUILD={build}\n{stop}\n(exit {rc})\n{step}\necho WENT_ON"],
+                             capture_output=True, text=True)
+        assert got.returncode == code, (rc, have, got.stdout, got.stderr)
+        assert ("WENT_ON" in got.stdout) is (code == 0)
+        if why:
+            assert (build / "runner_reason").read_text().strip() == why
 
 
 def test_a_record_replaced_while_the_report_is_written_is_not_published(tmp_path, settings, monkeypatch):
@@ -1203,6 +1322,12 @@ def test_a_supplement_is_offered_only_for_a_person_on_a_drive_that_ended_on_its_
     assert rep["supplement_possible"] is expect, rep["reasons"]
 
 
+def rs_hint(fix):
+    from forklift_core.live import real_site as rs
+
+    return rs.FIX_HINT[fix]
+
+
 # --- `all`: the build folder, the input copies, the runner and the report (plan 2.7-1/2) -------------------------------
 FAKE_RUNNER = """#!/bin/bash
 # TEST ONLY: stands in for deploy/survey/real_survey_build.sh -- leaves the parts FAKE_SRC holds in the build folder
@@ -1236,7 +1361,7 @@ def _all(tmp_path, folder, fit, final, *, l4=True, rc=None, erase=None, **kw):
         "build, survey = Path(sys.argv[1]), Path(sys.argv[2])\n"
         "k = json.loads((build / 'inputs.json').read_text())['kinds']\n"
         "h = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()\n"
-        f"print(json.dumps({{'verdict': 'pass', 'map_id': {final['map_id']!r}, "
+        f"print(json.dumps({{'verdict': 'pass', 'stage': 'run', 'map_id': {final['map_id']!r}, "
         "'record_sha256': h(survey / 'survey.jsonl'), 'layer_sha256': h(build / 'inputs' / k['layer']), "
         "'slam_params_sha256': h(build / 'inputs' / k['slam_params']), 'image': 'sha256:fake', "
         "'bundle': str(Path(sys.argv[3]).resolve()), 'bridge_token': 'tok', "
@@ -1282,7 +1407,8 @@ def test_all_reserves_a_build_copies_the_inputs_and_writes_the_report(tmp_path, 
     assert sorted(f.name for f in (build / "survey").iterdir()) == ["site_record.yaml", "survey.jsonl",
                                                                   "survey.jsonl.ok"]
     rep = json.loads((folder / "site_survey_b1.json").read_text())
-    assert rc == 1 and rep["reasons"] == ["erase_not_passed"], rep["reasons"]
+    assert rc == 2 and rep["reasons"] == ["erase_not_run"], rep["reasons"]  # the fake passes give no erase block
+    assert line["registrable"] is False and line["fix"] == "rebuild" and line["hint"] == rs_hint("rebuild")
     assert rep["inputs"]["changed"] == [] and rep["inputs"]["bridge_image"] == "sha256:fake"
     assert json.loads((build / "inputs.json").read_text())["kinds"]["lidar"] == rel.as_posix()
     _rc2, line2 = _all(tmp_path, folder, fit, final)  # the next build is b2, the first left as it was
@@ -1295,6 +1421,7 @@ def test_all_reports_a_runner_that_stopped_or_left_a_part_out(tmp_path, settings
     folder, fit, final = _report_parts(tmp_path, settings)
     got, line = _all(tmp_path, folder, fit, final, l4=l4, rc=rc)
     assert got == expect and line["reason"] == reason and line["report"] is None
+    assert line["registrable"] is False and line["refusals"] == [] and line["fix"] is None  # no report, no verdict
     assert not (folder / "site_survey_b1.json").exists()
 
 
@@ -1598,7 +1725,8 @@ def _pass(pass_dir, settings, folder, *, fit=None, mask=None, out=None, keep_mas
     _p, records = rsb.check_records(paths, settings)
     view = None
     if fit is not None:
-        view, why = rsb.read_fit(fit[0], records=records, settings=settings, first_report=fit[1])
+        view, why = rsb.read_fit(fit[0], records=records, settings=settings, first_report=fit[1],
+                                 site_record=folder / "site_record.yaml")
         assert why is None
     keys = sent = None
     if send_all is not None:
@@ -1815,7 +1943,7 @@ def test_a_mask_not_of_these_files_refuses_the_final_drive(person_build, setting
         why = "mask_not_this_build"
     _p, records = rsb.check_records(rsb.survey_paths(folder), settings)
     view, _ = rsb.read_fit(b / "fit.json", records=records, settings=settings,
-                           first_report=b / "first" / "build_report.json")
+                           first_report=b / "first" / "build_report.json", site_record=b / "survey" / "site_record.yaml")
     with pytest.raises(rsb.rse.Refused) as e:
         rsb.rse.load_masker(b / "mask.json", first_report_sha256=view["report_sha256"], fit_sha256=view["sha256"],
                             slam_params=params, laser_xyz_yaw=settings.laser_xyz_yaw, origin_cur=view["origin_rear"],
@@ -2166,7 +2294,7 @@ def _zone(b):
 def _masker_of(b, folder, settings, mask=None, sha=None):
     _p, records = rsb.check_records(rsb.survey_paths(folder), settings)
     view, _ = rsb.read_fit(b / "fit.json", records=records, settings=settings,
-                           first_report=b / "first" / "build_report.json")
+                           first_report=b / "first" / "build_report.json", site_record=b / "survey" / "site_record.yaml")
     path = b / "mask.json" if mask is None else mask
     return rsb.rse.load_masker(path, first_report_sha256=view["report_sha256"], fit_sha256=view["sha256"],
                                slam_params=PARAMS, laser_xyz_yaw=settings.laser_xyz_yaw,

@@ -51,6 +51,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import math
 import os
 import shutil
 import sys
@@ -237,22 +238,52 @@ def fit_records_ok(fit_records, records) -> bool:
                                       and isinstance(records[1], dict) and records[1].get("name") == SUPPLEMENT)
 
 
-def read_fit(path: Path, *, records, settings: Settings, first_report: Path) -> tuple[dict | None, str | None]:
+def _finite3(v) -> bool:
+    return isinstance(v, list) and len(v) == 3 and all(
+        isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v)
+
+
+def usable_fit(fit, start_rear) -> bool:
+    """A fit the later passes may place a build with (warn-not-refuse plan 2.3), whether or not it is ``ok`` (a
+    placement past the start tolerance is a warning in the report): no ``problems``, a finite transform and start, and
+    the start the transform applied to the taped start ``start_rear`` of the same site record bytes -- mask uses the
+    transform, drive and select the start (Codex plan round 2 P2-4)."""
+    if not isinstance(fit, dict) or fit.get("problems") != [] or not isinstance(fit.get("problems"), list):
+        return False
+    t, origin = fit.get("transform"), fit.get("origin_rear")
+    if not (_finite3(t) and _finite3(origin)):
+        return False
+    want = survey_site.compose(tuple(float(v) for v in t), tuple(float(v) for v in start_rear))
+    return all(abs(float(a) - float(b)) <= 1e-9 for a, b in zip(origin, want, strict=True))
+
+
+def _site_record_of(path: Path, data: bytes | None = None):
+    from forklift_core.live.site_record import load_site_record
+
+    path = Path(path)
+    return load_site_record(path, path.read_bytes() if data is None else data)
+
+
+def read_fit(path: Path, *, records, settings: Settings, first_report: Path,
+             site_record: Path) -> tuple[dict | None, str | None]:
     """A fit (``fit``'s output) for the second mapping: what the drive and the final report name of it, or the reason
-    it is not used -- unreadable or without what it was made from, not ok, made from other records or settings than
-    these (Codex C2c review 1 P2), or not from ``first_report`` (review 2 P2: another first build of the same record
-    and settings)."""
+    it is not used -- unreadable or without what it was made from, not usable (``usable_fit`` on ``site_record``'s
+    taped start; a fit past the start tolerance is used, with a warning in the report), made from other records,
+    settings or site record than these (Codex C2c review 1 P2), or not from ``first_report`` (review 2 P2: another
+    first build of the same record and settings)."""
     try:
         raw = Path(path).read_bytes()
         fit = json.loads(raw)
         origin = [float(v) for v in fit["origin_rear"]]
         view = {"origin_rear": origin, "sha256": hashlib.sha256(raw).hexdigest(),
                 **{k: fit[k] for k in ("report_sha256", "first_map_id", "site_record_sha256", "marks")}}
+        record = _site_record_of(site_record)
     except (OSError, ValueError, KeyError, TypeError):
         return None, "fit_unreadable"
-    if fit.get("ok") is not True or fit.get("problems") != [] or len(origin) != 3:
-        return None, "fit_not_ok"
-    if not fit_records_ok(fit.get("records"), records) or fit.get("settings") != settings_view(settings):
+    if not usable_fit(fit, record.start_rear):
+        return None, "fit_not_usable"
+    if not fit_records_ok(fit.get("records"), records) or fit.get("settings") != settings_view(settings) \
+            or fit.get("site_record_sha256") != record.sha256:
         return None, "fit_not_this_survey"
     try:
         first_raw = Path(first_report).read_bytes()
@@ -762,10 +793,38 @@ def site_survey_report(*, survey: Path, final_raw: bytes, fit_raw: bytes, site_c
                                   site_check=site_check, l4=l4, erase=erase, inputs=inputs, settings=settings,
                                   layout_path=layout_copy, l4_container=l4_container, build_k=build_k)
         if _snapshot(survey_paths(survey)) != _snapshot(staged):
-            out["reasons"].insert(0, "records_changed")  # replaced while the report was written
+            if "records_changed" not in out["reasons"]:
+                out["reasons"].insert(0, "records_changed")  # replaced while the report was written
             out["ok"] = False
             out["supplement_possible"] = False
-    return out
+    return finalize_judgement(out)  # after the last change check (Codex plan round 1 P2-5)
+
+
+def finalize_judgement(report: dict) -> dict:
+    """``registrable``, ``refusals`` and ``warnings`` of the shared judgement (``real_site.survey_judgement``, the
+    report against its own map), and ``ok`` only with no reason, refusal or warning (warn-not-refuse plan 2.3)."""
+    from forklift_core.live import real_site as rs
+
+    refusals, warnings = rs.survey_judgement(report, report.get("map_id"))
+    refusals = [r for r in refusals if r["what"] != "map_id"]  # a report without a map says so in its blocks
+    report.update(registrable=not refusals, refusals=refusals, warnings=warnings)
+    report["ok"] = bool(report["ok"] and not report["reasons"] and not refusals and not warnings)
+    if not report["registrable"]:
+        report["supplement_possible"] = False
+    return report
+
+
+NO_JUDGEMENT = {"registrable": False, "refusals": [], "warnings": [], "fix": None, "hint": None}
+
+
+def judgement_line(report: dict) -> dict:
+    """The result line's view of a report's judgement: ``fix`` and ``hint`` of the refusal one line shows."""
+    from forklift_core.live import real_site as rs
+
+    first = rs.refusal_first(report.get("refusals") or [])
+    return {"registrable": bool(report.get("registrable")), "refusals": list(report.get("refusals") or []),
+            "warnings": [w["what"] for w in report.get("warnings") or []],
+            "fix": None if first is None else first["fix"], "hint": None if first is None else rs.FIX_HINT[first["fix"]]}
 
 
 def _snapshot(paths) -> list:
@@ -927,7 +986,7 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
                         erase: dict | None, inputs: dict, settings: Settings, layout_path: Path,
                         l4_container=None, build_k: int | None = None) -> dict:
     from forklift_core.live import site_record as sr
-    from forklift_core.live.real_site import REAL_ENCODER_MODEL, SITE_REPORT_KIND
+    from forklift_core.live.real_site import JUDGEMENT, REAL_ENCODER_MODEL, SITE_REPORT_KIND
     from forklift_core.live.survey_scans import iter_rows, scan_summary
 
     final = json.loads(final_raw)
@@ -942,8 +1001,11 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
         reasons.append("fit_not_ok")  # the start placed past the operating start tolerance (2.2-6)
     paths = staged
     bad, records = check_records(paths, settings)
-    if bad or records != final.get("records") or not fit_records_ok(fit.get("records"), records):
+    other = [b for b in bad if not str(b[1]).startswith("settings_")]
+    if other or records != final.get("records") or not fit_records_ok(fit.get("records"), records):
         reasons.append("records_changed")
+    if len(other) != len(bad):  # a record made under other settings: rebuilding on these never helps (plan 1.1)
+        reasons.append("records_settings_mismatch")
     if not (settings_view(settings) == final.get("settings") == fit.get("settings")):
         reasons.append("settings_changed")
     files, kinds = inputs.get("files") or {}, inputs.get("kinds") or {}
@@ -979,8 +1041,10 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
                                    default=None),
              "yaw_max_rad": max((c["yaw_max_rad"] for c in (loo, direct) if "yaw_max_rad" in c), default=None),
              "limits": loo.get("limits"), "map_id": site_check.get("map_id"), "fit_sha256": site_check.get("fit_sha256"),
-             "loo": loo, "direct": direct, "start": site_check.get("start")}
-    if site_check.get("ok") is not True or site_check.get("problems") or site_check.get("fit_sha256") != fit_sha:
+             "problems": site_check.get("problems"), "loo": loo, "direct": direct, "start": site_check.get("start")}
+    if site_check.get("problems") != [] or site_check.get("fit_sha256") != fit_sha:
+        reasons.append("site_check_unbound")  # not judged on this fit: no verdict to warn with (plan 1.1)
+    elif site_check.get("ok") is not True:
         reasons.append("site_check_not_ok")
     fixed_sha = sr.fixed_objects_sha256(layout)
     unbound = None if erase is None else survey_erase.erase_block_problem(erase)  # Codex C3c round 1 P1, 2 P2
@@ -993,16 +1057,21 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
         erase = {"verdict": "unbound", "map_id": None}
     ran = erase is not None and not unbound
     erase = {"verdict": "not_run", "map_id": None} if erase is None else erase
-    l4_ok, erase_ok = l4.get("verdict") == "pass", erase.get("verdict") == "pass"
-    if not l4_ok:
-        reasons.append("l4_not_passed")
-    elif not (_l4_bound(l4, record_sha=_sha(paths[0]), inputs=inputs, settings=settings)
-              and _container_bound(l4, l4_container, inputs,
-                                   base_from_rear(tuple(float(v) for v in record.start_rear), settings.rear_offset_m))):
+    # the L4 block is bound to this build whatever its verdict (Codex plan round 3 P1-1): a pre-check by its inputs, a
+    # run by its inputs and its bridge
+    l4_bound = _l4_bound(l4, record_sha=_sha(paths[0]), inputs=inputs, settings=settings)
+    if l4.get("stage") != "precheck":
+        l4_bound = l4_bound and _container_bound(
+            l4, l4_container, inputs, base_from_rear(tuple(float(v) for v in record.start_rear), settings.rear_offset_m))
+    if not l4_bound:
         reasons.append("l4_inputs_mismatch")
+    if l4.get("verdict") != "pass":
+        reasons.append("l4_not_passed")
     if unbound:
         reasons.append(unbound)  # an inconsistent block: its verdict and reasons are not taken
-    if not erase_ok:
+    elif not ran:
+        reasons.append("erase_not_run")  # the standalone report: no erase check, so no grid binding either
+    elif erase.get("verdict") != "pass":
         reasons.append("erase_not_passed")
     if not all(_same_map(b, map_id) for b in (check, l4, *((erase,) if ran else ()))):  # a check not run has no map
         reasons.append("check_map_mismatch")
@@ -1017,7 +1086,7 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
         end_ok = survey_site.start_check(end, tuple(float(v) for v in record.start_rear))["ok"]
     supplement_possible = bool(SUPPLEMENT_BUILDS and len(paths) == 1 and Path(str(paths[0]) + ".ok").is_file()
                                and end_ok and reasons == ["erase_not_passed"] and erase_reasons == ["person_suspected"])
-    return {"kind": SITE_REPORT_KIND, "ok": not reasons, "reasons": reasons + erase_reasons,
+    return {"kind": SITE_REPORT_KIND, "judgement": JUDGEMENT, "ok": not reasons, "reasons": reasons,
             "site": record.site, "site_record_sha256": record.sha256, "map_id": map_id,
             "encoder_model": REAL_ENCODER_MODEL, "start_pose": None if start is None else [float(v) for v in start],
             "zone": [float(v) for v in record.zone], "fixed_objects_sha256": fixed_sha,
@@ -1025,7 +1094,8 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
             "vehicle_calibration_id": settings.calibration_id, "raw": raw, "scan_source": scans,
             "site_check": check, "l4": l4, "erase": erase,
             "fit": {"sha256": fit_sha, "ok": fit.get("ok"), "transform": fit.get("transform"),
-                    "origin_rear": fit.get("origin_rear"), "first_map_id": fit.get("first_map_id")},
+                    "origin_rear": fit.get("origin_rear"), "first_map_id": fit.get("first_map_id"),
+                    "limits": fit.get("limits")},
             "final_build_sha256": hashlib.sha256(final_raw).hexdigest(), "inputs": inputs,
             "supplement_possible": supplement_possible, "supplement_end_ok": bool(end_ok)}
 
@@ -1157,9 +1227,16 @@ def copy_inputs(build: Path, *, vehicle: Path, lidar: Path, layer: Path, slam_pa
     return out
 
 
-def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, layer: Path = LAYER,
-              slam_params: Path = SLAM_PARAMS, runner: Path = RUNNER, env: dict | None = None,
-              manual: Path | None = None, no_auto_erase: bool = False, erase=None) -> tuple[int, dict]:
+def build_all(folder: Path, **kw) -> tuple[int, dict]:
+    """``_build_all`` with the judgement on every line (warn-not-refuse plan 2.3): a line without a report is
+    ``registrable: false`` with the reason it stopped."""
+    rc, line = _build_all(folder, **kw)
+    return rc, {**NO_JUDGEMENT, **line}
+
+
+def _build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, layer: Path = LAYER,
+               slam_params: Path = SLAM_PARAMS, runner: Path = RUNNER, env: dict | None = None,
+               manual: Path | None = None, no_auto_erase: bool = False, erase=None) -> tuple[int, dict]:
     """Plan 2.7-2 ``all``: reserve ``b<k>/``, copy the inputs, run the mapping steps on the copies (``runner``: the
     first mapping, the fit, the final mapping into ``<name>b<k>/`` beside the folder, its site check and the L4 start
     check), then write ``site_survey_b<k>.json`` from what they left. The survey's records, their ``.ok`` and the site
@@ -1294,7 +1371,8 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
     except NotDurable as exc:
         line.update(reason=f"environment: report_not_durable: {exc}", report=str(out))
         return 3, line
-    line.update(ok=report["ok"], reason=None if report["ok"] else ",".join(report["reasons"]), report=str(out))
+    line.update(ok=report["ok"], reason=None if report["ok"] else ",".join(report["reasons"]), report=str(out),
+                **judgement_line(report))
     return report_exit(report), line
 
 
@@ -1321,11 +1399,12 @@ def mask_build(build: Path, *, settings: Settings, slam_params: Path, no_auto: b
         fbundle = rse.read_bundle(build / "first" / "bundle", rep.get("map_id"))
         fit_raw = (build / "fit.json").read_bytes()
         fit = json.loads(fit_raw)
-        if not (fit.get("ok") is True and fit.get("report_sha256") == first.report_sha256
-                and fit.get("first_map_id") == fbundle.map_id):
+        site = _site_record_of(build / "survey" / "site_record.yaml")  # one read: its start and its zone
+        if not (usable_fit(fit, site.start_rear) and fit.get("site_record_sha256") == site.sha256
+                and fit.get("report_sha256") == first.report_sha256 and fit.get("first_map_id") == fbundle.map_id):
             raise rse.Refused("fit_not_this_first_build", str(build / "fit.json"))
         F = tuple(float(v) for v in fit["transform"])
-        zone = tuple(float(v) for v in sr.load_site_record(build / "survey" / "site_record.yaml").zone)
+        zone = tuple(float(v) for v in site.zone)
         # the auto entries replay the first pass's records (the main record alone); a hand rectangle's source is
         # checked against the build's whole survey snapshot, both records with a supplement (Codex C3c-2b sketch
         # round 2 P2-3)
@@ -1489,8 +1568,10 @@ def select_build(build: Path, *, settings: Settings, slam_params: Path, layout_p
         fit_raw = take(build / "fit.json")
         fit = json.loads(fit_raw)
         fit_sha = hashlib.sha256(fit_raw).hexdigest()
-        if not (fit.get("ok") is True and fit_records_ok(fit.get("records"), records)
-                and fit.get("settings") == settings_view(settings)):
+        record = sr.load_site_record(build / "survey" / "site_record.yaml",
+                                     data=take(build / "survey" / "site_record.yaml"))
+        if not (usable_fit(fit, record.start_rear) and fit.get("site_record_sha256") == record.sha256
+                and fit_records_ok(fit.get("records"), records) and fit.get("settings") == settings_view(settings)):
             raise rse.Refused("fit_not_this_survey", str(build / "fit.json"))
         mask_sha = hashlib.sha256(take(build / "mask.json")).hexdigest()
         main = rse.read_pass(build / "main")
@@ -1503,8 +1584,6 @@ def select_build(build: Path, *, settings: Settings, slam_params: Path, layout_p
                 and (main.drive.get("mask") or {}).get("sha256") == mask_sha
                 and (main.drive.get("fit") or {}).get("sha256") == fit_sha and main.drive.get("records") == records[:1]):
             raise rse.Refused("main_build_not_ok", str(build / "main"))
-        record = sr.load_site_record(build / "survey" / "site_record.yaml",
-                                     data=take(build / "survey" / "site_record.yaml"))
         why, end = main_end_problem(main.drive, main.rows, main.nodes, settings, record.start_rear)
         if why is not None:
             return 1, {"ok": False, "reason": why, "end": end}
@@ -1549,18 +1628,21 @@ def select_build(build: Path, *, settings: Settings, slam_params: Path, layout_p
                "sha256": hashlib.sha256(raw).hexdigest()}
 
 
-INPUT_REASONS = ("input_changed", "records_changed", "settings_changed", "site_record_changed",
-                 "site_layout_changed", "settings_not_the_copies")
+NO_MAP = ("final_build_not_ok", "no_scans")
 
 
 def report_exit(report: dict) -> int:
-    """Plan 2.7-3: 0 registrable; 2 an input changed under the build (records, settings, copies, site record); 5 the
-    erase check's person the one reason and a supplement possible; 1 any other check failed."""
+    """Warn-not-refuse plan 2.3: 0 every check passed; 1 no map (``registrable`` false), or warnings only
+    (``registrable`` true); 2 a refusal other than no map (an input changed, a check not bound to this build or not
+    run: the line's ``fix``); 5 warnings only and a supplement drive possible."""
     if report.get("ok"):
         return 0
-    if any(r in INPUT_REASONS for r in report.get("reasons") or []):
+    whats = [r["what"] for r in report.get("refusals") or []]
+    if any(w in NO_MAP for w in whats):
+        return 1  # the checks after a missing map refuse as a consequence: the map is what to fix
+    if whats:
         return 2
-    return 5 if report.get("supplement_possible") else 1
+    return 5 if report.get("supplement_possible") and report.get("registrable") else 1
 
 
 def _publish(dest: Path, raw: bytes) -> None:
@@ -1900,7 +1982,7 @@ def main(argv=None) -> int:
         return 0 if block["verdict"] == "pass" else 1
     if a.cmd == "report":
         if a.out.exists():
-            print(json.dumps({"ok": False, "reason": "report_exists", "report": str(a.out)}))
+            print(json.dumps({**NO_JUDGEMENT, "ok": False, "reason": "report_exists", "report": str(a.out)}))
             return 2
         inputs = input_block(a.inputs, a.image)
         result = site_survey_report(
@@ -1913,12 +1995,13 @@ def main(argv=None) -> int:
         try:
             os.link(tmp, a.out)  # never over a report that appeared meanwhile
         except FileExistsError:
-            print(json.dumps({"ok": False, "reason": "report_exists", "report": str(a.out)}))
+            print(json.dumps({**NO_JUDGEMENT, "ok": False, "reason": "report_exists", "report": str(a.out)}))
             return 2
         finally:
             tmp.unlink(missing_ok=True)
         print(json.dumps({"ok": result["ok"], "reasons": result["reasons"], "report": str(a.out),
-                          "map_id": result["map_id"], "supplement_possible": result["supplement_possible"]}))
+                          "map_id": result["map_id"], "supplement_possible": result["supplement_possible"],
+                          **judgement_line(result)}))
         return report_exit(result)
     paths = survey_paths(a.survey)
     if a.cmd in ("check", "drive"):
@@ -1935,7 +2018,8 @@ def main(argv=None) -> int:
             bad = [*bad, (0, "laser_not_the_settings")]
         bad = [*bad, *check_site(a.survey)]
         if a.cmd == "drive" and a.fit is not None and not bad:
-            fit, why = read_fit(a.fit, records=records, settings=settings, first_report=a.first_report)
+            fit, why = read_fit(a.fit, records=records, settings=settings, first_report=a.first_report,
+                                site_record=a.survey / "site_record.yaml")
             if why:
                 bad = [*bad, (0, why)]
         send_all = keys = None
@@ -2051,7 +2135,7 @@ def report_files_changed(report: dict) -> list:
             *[f"bridge/bundle/{n}" for n in report.get("graph_not_the_readbacks", [])]]
 
 
-__all__ = ["INPUT_REASONS", "Settings", "build_all", "mask_build", "code_sha256", "bundle", "check_records", "copy_inputs", "drive", "graph_points", "input_block", "l4_check", "laser_arg", "load_settings",
+__all__ = ["NO_MAP", "Settings", "finalize_judgement", "judgement_line", "usable_fit", "build_all", "mask_build", "code_sha256", "bundle", "check_records", "copy_inputs", "drive", "graph_points", "input_block", "l4_check", "laser_arg", "load_settings",
            "make_inputs", "check_site", "read_fit", "record_mark_ids", "report_exit", "settings_view", "site_check_report", "site_fit_report",
            "reserve_build", "site_survey_report", "stage_records",
            "survey_paths", "tape_points"]
