@@ -344,26 +344,53 @@ def test_a_half_moving_drive_before_the_release_is_never_finished_by_its_wait_fr
     assert r.transport.resyncs >= 1, r.loop.records[-1]  # abandoned with the link reset (the stop side)
 
 
-@pytest.mark.parametrize("cost_ms", [47, 52])  # aged at the gate only (47 + its 5 ms read); already at the send (52)
-def test_a_slow_tick_while_standing_for_a_live_leg_drops_its_hold_without_a_latch(cost_ms):
-    """HIL full transport (ws1 job 24833): standing in a live leg's plan wait, the tick that took the answer ran 45 ms
-    and its STATE, fresh at the decision, was over its age at the hold's first byte -- the gate latched
-    measurement_stale. A hold made this tick on a settled zero, its STATE aged only by the tick's own time, is dropped:
-    nothing written, no latch, and the next ticks hold and drive on to the end."""
-    MS = 1_000_000
-    r = transport_rig()
+def _standing_until_the_adoption_tick(r):
+    """Standing in a live leg's plan wait, up to the tick whose job_hold takes the answer (the rig answers after the
+    tick that held it ``live_leg_hold_ticks`` times; the next tick adopts it)."""
     r.live_leg_hold_ticks = 50
     run_until(r, lambda rec: r.core.ms.phase == "transport" and r.core.pending is not None)
-    run_until(r, lambda rec: not r.port.older_nonzero_may_act(r.now) and rec.branch == "wait")
+    job = r.core.pending.job
+    run_until(r, lambda rec: job in r.jobs.answers)
+    assert r.core.pending is not None and r.loop.stand_since_ns is not None
+    assert not r.port.older_nonzero_may_act(r.now)
+
+
+@pytest.mark.parametrize("cost_ms", [47, 52])  # aged at the gate only (47 + its 5 ms read); already at the send (52)
+def test_a_slow_adoption_tick_while_standing_drops_its_hold_without_a_latch(cost_ms):
+    """HIL full transport (ws1 job 24833): standing in a live leg's plan wait, the tick that took the answer ran 45 ms
+    and its STATE, fresh at the decision, was over its age at the hold's first byte -- the gate latched
+    measurement_stale. In that very tick the plan is taken, its hold dropped: nothing written, no latch, and the next
+    ticks drive on to the end."""
+    MS = 1_000_000
+    r = transport_rig()
+    _standing_until_the_adoption_tick(r)
     k, seen = len(r.transport.sent), []
     r.loop.events = seen.append
     r.tick_cost_ns = cost_ms * MS  # under LATE_TICK_S (60 ms), past the 50 ms STATE age at the write
     rec = r.tick()
     r.tick_cost_ns = 0
+    r.loop.events = None
+    assert r.core.pending is None  # the plan taken in this tick
     assert rec.branch != "emergency" and r.permit.state in (ra.READY, ra.DRIVING), (rec.branch, rec.reason)
     assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, (Drive, Disarm))]
-    r.loop.events = None
     gates = [e for e in seen if e.get("t") == "gate"][-1:]
     assert gates and gates[0]["verdict"] == "measurement_aged:drop"
     run_until(r, lambda rec: r.core.ms.phase == "complete")
     assert r.core.commands.end_reason is not None
+
+
+def test_a_slow_adoption_tick_with_a_zero_wheel_frame_still_unconfirmed_stays_the_emergency():
+    """Codex transport round 34 P1: a frame with zero wheels may still move the lift or the steering; with one not yet
+    replaced at the MCU, the truck is not standing on a hold, so the aged STATE is ① as before."""
+    from forklift_core.live.output_book import Frame
+
+    MS = 1_000_000
+    r = transport_rig()
+    _standing_until_the_adoption_tick(r)
+    c = r.loop.book.confirmed
+    r.loop.book.frames.append(Frame(0x7FFE, c.boot_id, c.arm_gen, r.now + 90 * MS, 0.0, 0.0, tuple(c.steering),
+                                    float(c.lift_m) + 0.002, True, "drive", queued_ns=r.now - 10 * MS,
+                                    written_ns=r.now - 9 * MS))
+    r.tick_cost_ns = 52 * MS
+    rec = r.tick()
+    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
