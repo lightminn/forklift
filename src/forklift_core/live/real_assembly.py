@@ -9,6 +9,7 @@ No device is opened here.
 
 from __future__ import annotations
 
+import collections
 import json
 import math
 import time
@@ -197,6 +198,14 @@ class RealHooks:
     def dump_tracking(self, reason, tracking):
         self._record("tracking_dump", {"reason": reason})
 
+    def time_module(self):
+        return time  # the core's monotonic reads past the lift (transport plan PR-a 2)
+
+    def final_straight_prefix(self, path, keep_m):
+        from forklift_core.planning import pallet_mission as pm
+
+        return pm.final_straight_prefix(path, keep_m)
+
     def path_stats(self, path):
         return {"length_m": float(getattr(path, "length_m", 0.0) or 0.0)}
 
@@ -312,6 +321,9 @@ class RealHooks:
 # be told from a separate obstacle (Codex 4b round 4), so it stays -- a pallet placed off its registered pose blocks
 # the docking plan instead (the safe failure: the operator measures and registers it again).
 DOCKING_CLEAR_MARGIN_M = 0.0
+# the SLAM replies the core appends to slam["records"]: nothing on the real path reads them back, so only the newest
+# (about 100 s at 10 Hz) are kept, out of every garbage collection's walk (Codex transport round 45)
+SLAM_RECORDS_KEPT = 1000
 
 
 def docking_occupancy(occupancy, target, geometry, margin_m: float = DOCKING_CLEAR_MARGIN_M):
@@ -387,8 +399,10 @@ def scenario_of(cfg: ra.S10AConfig) -> TransportScenario:
 
 def assemble(*, cfg: ra.S10AConfig, loaded_map_id, geometry, pallet_geometry, kinematics, settings: dict,
              planner_config, travel_config, speeds: dict, mission_stages, curvatures: dict, layer, applied,
-             slam_tracker, jobs, hooks: RealHooks, extra_options: dict | None = None) -> MissionCore:
-    """The assembled core (design 4b 4-5), or ``AssemblyRefused`` with every structural reason."""
+             slam_tracker, jobs, hooks: RealHooks, extra_options: dict | None = None, stop_at_lift: bool = True,
+             full_transport_allowed: bool = False) -> MissionCore:
+    """The assembled core (design 4b 4-5), or ``AssemblyRefused`` with every structural reason. ``stop_at_lift``
+    False: the full transport mission, refused unless ``full_transport_allowed`` (the HIL run, transport plan PR-a)."""
     refusals = ra.s10a_refusal(cfg, loaded_map_id)
     if cfg.check_pallet_pose is None:
         refusals.append("check_pallet_pose_unset")
@@ -401,17 +415,20 @@ def assemble(*, cfg: ra.S10AConfig, loaded_map_id, geometry, pallet_geometry, ki
     scenario = scenario_of(cfg)
     options = ra.real_options(kinematics=kinematics, planner_config=planner_config, travel_config=travel_config,
                               scenario=scenario, speeds=speeds, mission_stages=mission_stages,
-                              **(extra_options or {}))
+                              stop_at_lift=stop_at_lift, **(extra_options or {}))
     refusals = ra.real_option_refusal(options, tracker_curvature_inv_m=settings["tracker_curvature_inv_m"],
                                       preview_curvature_inv_m=curvatures.get("preview"),
-                                      max_speed_mps=cfg.max_speed_mps)
+                                      max_speed_mps=cfg.max_speed_mps, full_transport_allowed=full_transport_allowed)
     if refusals:
         raise AssemblyRefused(refusals)
-    state = {"transitions": [], "planning_wall_s": 0.0, "paths": {}}
+    # the keys the core reads directly past the lift, initialised as the Isaac runner does (transport plan PR-a 2)
+    state = {"transitions": [], "planning_wall_s": 0.0, "paths": {}, "cusp_replans": [], "stall_replans": [],
+             "observe_replans": [], "cusp_stalls": [], "cusp_heading_watch": None}
     pocket = {"check": None, "frames_read": 0}
     obstacle = {"layer": layer, "applied": tuple(float(v) for v in applied), "version": 0, "ticks": {},
                 "min_allowed": {}, "slowed": {}, "reasons": {}}
-    slam = {"tracker": slam_tracker, "records": [], "docking": {}, "stop_now": False, "holds": [], "control": []}
+    slam = {"tracker": slam_tracker, "records": collections.deque(maxlen=SLAM_RECORDS_KEPT), "docking": {"status": "off"}, "stop_now": False, "holds": [],
+            "control": []}
     core = MissionCore(MissionState(phase="idle", phase_started=0.0), state=state, obstacle=obstacle, slam=slam,
                        pocket=pocket, paths={}, trackers={}, geometry=geometry, settings=dict(settings),
                        pallet_geometry=pallet_geometry, hooks=fail_closed_hooks(hooks), near=None, options=options)
@@ -548,6 +565,7 @@ def assembly_record(core: MissionCore, cfg: ra.S10AConfig, curvatures: dict) -> 
                                "travel": opts["travel_config"].curvature_limit_inv_m,
                                "tracker": core.settings.get("tracker_curvature_inv_m"), **dict(curvatures)},
             "steering_curvature_range": [low, high],
+            "steering_command_curvature_range": list(kin.cfg.command_curvature_range),
             "steering_rate_rad_s": kin.steering_rate_rad_s, "s10a": {k: v for k, v in vars(cfg).items()}}
 
 

@@ -135,7 +135,8 @@ def test_no_adopted_mission_clears_the_latch():
 
 def test_the_creep_threshold_is_the_kinematics_own():
     sc = {"steering_rate_rad_s": 1.0, "creep_threshold_rad": 0.2, "presteer_threshold_rad": 0.02,
-          "straight_threshold_rad": 0.01, "provenance": {"source": "t", "measured": False, "until": "S4"}}
+          "straight_threshold_rad": 0.01, "command_margin_rad": 0.0031,
+          "provenance": {"source": "t", "measured": False, "until": "S4"}}
     loose = RealKinematics(real_vehicle_from_mapping(mapping(steering_control=sc), CHASSIS))
     target_q = math.atan(0.66 * 0.2)
     for kin, creeps in ((REAL, True), (loose, False)):
@@ -199,3 +200,18 @@ def test_a_refusal_while_already_paused_releases_on_that_pauses_resume():
     cmds.resumed(11.0)
     cmds.status = "running"
     assert assemble(core, np.array([0.1]), curvature=0.1, t=11.01).drive.speed_mps > 0.0
+
+
+def test_a_dwell_on_a_measured_steering_past_the_command_range_brakes_without_a_refusal():
+    """The core brakes a dwell on the held steering's curvature through ``command()`` (Codex transport round 30 P1):
+    a measured q between the command range's end and the joint limit is a curvature inside the map, so neither the
+    hold nor its braking is refused and the steering stays held."""
+    lo, hi = REAL.cfg.steering.angle_range
+    q = hi - REAL.cfg.steering_control["command_margin_rad"] / 2
+    core, _ = make(kinematics=REAL, steering=(q,))
+    steer = np.array([q])
+    kappa = REAL.cfg.steering.curvature(q)
+    for i, holds in enumerate(((False, False, True, False, False), (False, False, False, True, False))):
+        out = assemble(core, steer, speed=0.2, curvature=kappa, kappa=kappa, t=10.0 + i, holds=holds)
+        assert core.refusal_events == [] and core._refusal is None  # noqa: SLF001
+        assert steer[0] == pytest.approx(q) and out.drive.steering_rad[0] == pytest.approx(q)
