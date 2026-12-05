@@ -498,3 +498,108 @@ def test_the_main_record_is_checked_on_one_read(tmp_path, site, monkeypatch):
     assert reads == [str(main.folder / "survey.jsonl")]
     monkeypatch.undo()
     sup.close(9)
+
+
+# --- a survey record and its supplement as one pair (C3c-2b, Codex sketch rounds 1-2) ---------------------------------
+def _room_pair(tmp_path):
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "survey"))
+    import make_survey as ms
+
+    return ms.write_room_survey(tmp_path / "synth-room_s1", beams=16, supplement_people=[])
+
+
+def _edit(path: Path, change) -> None:
+    """TEST ONLY: change rows of a record and write its ``.ok`` again (a record that still ends cleanly)."""
+    import hashlib
+
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows = [change(r) for r in rows]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    Path(str(path) + ".ok").write_text(hashlib.sha256(path.read_bytes()).hexdigest() + "\n")
+
+
+def test_a_supplement_recorded_after_its_survey_on_the_same_boot_is_its_pair(tmp_path):
+    folder = _room_pair(tmp_path)
+    assert sv.record_pair_problem(folder / "survey.jsonl", folder / "survey_sup1.jsonl") is None
+
+
+def _head_edit(**survey):
+    def change(r):
+        if r.get("t") == "header":
+            r = {**r, "survey": {**r["survey"], **survey}}
+        return r
+    return change
+
+
+@pytest.mark.parametrize("change, reason", [
+    (_head_edit(supplement=None), "supplement_not_marked"),
+    (_head_edit(name="other-room"), "supplement_other_survey"),
+    (_head_edit(drive=2), "supplement_other_survey"),
+    (_head_edit(site_record_sha256="1" * 64), "supplement_other_settings"),
+    (lambda r: {**r, "lidar": {"sha256": "2" * 64}} if r.get("t") == "header" else r, "supplement_other_settings"),
+    (lambda r: {**r, "chassis_urdf": {"sha256": "3" * 64}} if r.get("t") == "header" else r,
+     "supplement_other_settings"),
+    (lambda r: {**r, "config": {"vehicle": {"calibration_id": "x"}}} if r.get("t") == "header" else r,
+     "supplement_other_settings"),
+    (lambda r: {**r, "host_boot_id": "boot-2"} if r.get("t") == "header" else r, "supplement_other_boot"),
+    (lambda r: {**r, "host_ns": 1} if r.get("t") == "survey_start" else r, "supplement_before_end"),
+])
+def test_a_supplement_that_is_not_its_surveys_is_refused(tmp_path, change, reason):
+    """Codex C3c-2b sketch round 2 P2-5: the same site, settings and boot are not enough -- a second survey's supplement
+    copied beside the first passes them; the survey's name and drive name the pair, and the supplement's start button
+    follows the survey's end button."""
+    folder = _room_pair(tmp_path)
+    _edit(folder / "survey_sup1.jsonl", change)
+    assert sv.record_pair_problem(folder / "survey.jsonl", folder / "survey_sup1.jsonl") == reason
+
+
+def test_a_pair_with_a_record_not_ended_cleanly_is_refused(tmp_path):
+    folder = _room_pair(tmp_path)
+    (folder / "survey_sup1.jsonl.ok").write_text("0" * 64 + "\n")
+    assert sv.record_pair_problem(folder / "survey.jsonl", folder / "survey_sup1.jsonl") == "record_incomplete"
+    folder2 = _room_pair(tmp_path / "b")
+    _edit(folder2 / "survey.jsonl", _head_edit(supplement=1))
+    assert sv.record_pair_problem(folder2 / "survey.jsonl", folder2 / "survey_sup1.jsonl") == "survey_is_a_supplement"
+
+
+def _heads():
+    survey = {"name": "room", "drive": 1, "site_record_sha256": "a" * 64}
+    common = {"host_boot_id": "b", "lidar": {"sha256": "l"}, "chassis_urdf": {"sha256": "u"},
+              "config": {"vehicle": {"calibration_id": "c"}}}
+    return {**common, "survey": survey}, {**common, "survey": {**survey, "supplement": 1}}
+
+
+@pytest.mark.parametrize("main_s, sup_s, reason", [
+    ({"supplement": 0}, {}, "survey_is_a_supplement"),
+    ({}, {"supplement": True}, "supplement_not_marked"),
+    ({}, {"supplement": 1.0}, "supplement_not_marked"),
+    ({"drive": None}, {"drive": None}, "supplement_other_survey"),
+    ({"drive": True}, {"drive": True}, "supplement_other_survey"),
+    ({"name": ""}, {"name": ""}, "supplement_other_survey"),
+    ({"drive": 0}, {"drive": 0}, "supplement_other_survey"),
+])
+def test_the_pair_marks_are_exact(main_s, sup_s, reason):
+    """Codex C3c-2b-1 code round 1 P2-4: no drive on either side, a supplement marked True, a main record marked 0
+    are not a pair."""
+    main, sup = _heads()
+    main = {**main, "survey": {**main["survey"], **main_s}}
+    sup = {**sup, "survey": {**sup["survey"], **sup_s}}
+    assert sv.pair_problem(main, 5, sup, 10) == reason
+
+
+def test_a_record_with_two_end_buttons_is_no_pair(tmp_path):
+    """Codex C3c-2b-1 code round 1 P2-4: ends at 5 and 15 with the supplement starting at 10 -- the build judged the
+    first end; it now judges only a record with one such row, as the registration does."""
+    folder = _room_pair(tmp_path)
+    main = folder / "survey.jsonl"
+    rows = [json.loads(x) for x in main.read_text().splitlines()]
+    sup_start = next(json.loads(x) for x in (folder / "survey_sup1.jsonl").read_text().splitlines()
+                     if json.loads(x).get("t") == "survey_start")["host_ns"]
+    end = next(i for i, r in enumerate(rows) if r.get("t") == "survey_end")
+    rows.insert(end + 1, {"t": "survey_end", "host_ns": sup_start + 1})
+    _edit(main, lambda r: r)  # TEST ONLY: the .ok of the edited rows below
+    main.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    _edit(main, lambda r: r)
+    assert sv.record_pair_problem(main, folder / "survey_sup1.jsonl") == "supplement_before_end"
