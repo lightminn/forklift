@@ -545,12 +545,15 @@ class RealLoop:
         # U3c (Codex round 1 P1-2): the bypass region of the newest registration, shown before the eyes check it
         self._register_region: dict | None = None
         # 10b-1 (plan 2-4): the still-observation path, None when the run has recognition off (nothing of it runs).
-        # It opens by the run kind only: a rig, HIL or replay run registers; an operating run observes only until 10b-4
+        # Bundle 3 (plan docs/plans/2026-12-05-recognition-attempt.md 1): a run given a recognition Setup registers B
+        # -- an operating one too, its feed on (#758) -- with the warning evidence_pending (10b-4's evidence not yet
+        # in); the B/C missions stay refused until 10b-2/3 and recognition_cases_approved() stays False
         self.recognition = None
         if recognition is not None:
             from forklift_core.live.real_recognition import Recognition
 
-            self.recognition = Recognition(recognition, session=f"run-{int(start_ns)}", approved=not operating)
+            self.recognition = Recognition(recognition, session=f"run-{int(start_ns)}", approved=True,
+                                           emit=self._emit, evidence_pending=bool(operating))
             # Codex 10b-1 round 1 P1-1: a submit is classified by the origin it was sent under, before it is queued
             link.a.submit_admit = self._submit_admit
         # U3c (Codex round 2 P1): every still span (standing, continuous odometry, fresh SLAM) gets a number; the
@@ -1228,7 +1231,8 @@ class RealLoop:
             else {**self._register_region, "region": list(self._register_region["region"] or [])},
             # 10b-1 (plan 4): the observation, the candidates and the recognition registration; None: recognition off
             "recognition": None if self.recognition is None else self.recognition.status(
-                rec_view, observe_only=self.operating and not self.recognition.approved, reg_why=reg_why),
+                rec_view, observe_only=self.operating and not self.recognition.approved, reg_why=reg_why,
+                register_block="mission_active" if self.core.commands.status in self.MISSION_ACTIVE else None),
             "targets_revision": core.targets.revision,
             "last_refusal": self.last_refusal,
             "restart_required": self.session.collect_failed,  # 6a: a mission collection raised (restart the executor)

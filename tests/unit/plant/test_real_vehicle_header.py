@@ -209,3 +209,16 @@ def test_a_chassis_name_cmake_would_carry_differently_is_refused(tmp_path, name,
     cfg = tmp_path / "vehicle.yaml"
     cfg.write_text(yaml.safe_dump(data), encoding="utf-8")
     assert gen.main(["--config", str(cfg), "--print-chassis-as-written"]) == code
+
+
+def test_header_carries_the_wheel_duty_signs():
+    cfg = real_vehicle_from_mapping(mapping(wheel_duty_sign={"left": 1, "right": -1, "provenance": PROV}), CHASSIS)
+    text = gen.render_header(cfg)
+    assert define(text, "FW_WHEEL_DUTY_SIGN_L") == "1"
+    assert define(text, "FW_WHEEL_DUTY_SIGN_R") == "(-1)"
+
+
+def test_the_board_takes_the_wheel_duty_signs_from_the_header():
+    src = (REPO / "firmware" / "boards" / "weact_h743" / "src" / "board_config.c").read_text()
+    assert "c.duty_sign[DRIVE_CH_L] = FW_WHEEL_DUTY_SIGN_L;" in src
+    assert "c.duty_sign[DRIVE_CH_R] = FW_WHEEL_DUTY_SIGN_R;" in src

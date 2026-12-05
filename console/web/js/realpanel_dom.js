@@ -6,7 +6,7 @@ import { answerKey, answerStillOpen, bypassButtons, checksKey, confirmRegion, co
   panelShown, poseOf, preconditionRows, regionText, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, statusIsMine,
   statusSig, submitClosedWhy, submitRevision, toggleShown } from "./realpanel.js";
 import { candidateRegisterFields, candidateRows, isRecognitionRegistered, observeOnlyNotice, observeText,
-  recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWhy, submitFields }
+  recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWarnings, registrationWhy, submitFields, warnText }
   from "./realrecognition.js";
 
 const $ = (id) => document.getElementById(id);
@@ -215,6 +215,9 @@ export function bindRealPanel(m, rejectText, clientId) {
           if (reg) {
             panel.registered = reg;
             m.session.request("targets_request", {}); // the pallet's registered pose (plan 5.2)
+            // bundle 3 (plan 3): the registration's warnings are shown, never blocking
+            const w = (r.warnings ?? []).map(warnText);
+            if (w.length) say(`인식 후보를 등록했습니다 · 경고: ${w.join(", ")} · 등록 자세를 받는 중`);
           }
         });
     }, btn.id)(ev);
@@ -395,7 +398,8 @@ export function renderRealPanel(m, clientId) {
     const notice = observeOnlyNotice(st);
     $("rp-rec-notice").hidden = notice === "";
     $("rp-rec-notice").textContent = notice;
-    $("rp-rec-observe").textContent = observeText(st);
+    const rw = registrationWarnings(st); // the registration's warnings now (a correction moving after the ack)
+    $("rp-rec-observe").textContent = observeText(st) + (rw.length ? ` · 등록 경고: ${rw.join(", ")}` : "");
     $("rp-observe").disabled = why !== null;
     const crows = candidateRows(st, panel.rejectText ?? ((r) => r));
     const csig = JSON.stringify([crows, why, mine]);
@@ -404,7 +408,9 @@ export function renderRealPanel(m, clientId) {
       cands.replaceChildren(...crows.map((c) => {
         const row = document.createElement("div");
         row.className = `rp-cand${c.registrable ? "" : " off"}`; // a candidate that cannot be registered: grey
-        row.textContent = `${c.id} · ${c.stage} · ${c.where} · ${c.votes}표 · 남은 ${c.expires}${c.why ? ` · ${c.why}` : ""} `;
+        row.textContent = `${c.suggested ? "★추천 " : ""}${c.pallet} · ${c.id} · ${c.stage} · ${c.where} · ${c.votes}표 · 신뢰도 `
+          + `${c.confidence} · 남은 ${c.expires}${c.warnings.length ? ` · 경고: ${c.warnings.join(", ")}` : ""}`
+          + `${c.why ? ` · ${c.why}` : ""} `;
         const b = document.createElement("button");
         b.className = "btn";
         b.type = "button";

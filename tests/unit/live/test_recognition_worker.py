@@ -73,7 +73,7 @@ def test_projection_drift_sees_a_rotation_far_from_the_origin():
     (dict(covers=False), "stop_changed"),
     (dict(reloc_key=(2, 0)), "relocalized"),
     (dict(mount_record="m2"), "mount_changed"),
-    (dict(correction=(0.0, 0.0, math.radians(0.4))), "correction_moved"),
+    (dict(correction=(0.0, 0.0, math.radians(0.4))), None),  # B: drift is a warning (plan 2026-12-05 1)
     (dict(correction=(0.0, 0.009, 0.0)), None),
 ])
 def test_commit_checks(change, why):
@@ -84,14 +84,14 @@ def test_commit_checks(change, why):
     assert rw.commit_check(res, **now) == why
 
 
-def test_commit_refuses_when_the_range_conclusion_flips_within_the_drift_tolerance():
+def test_commit_does_not_rerun_b_when_the_range_conclusion_would_flip():
+    # plan 2026-12-05 1: B's conclusion is frozen with the observation; range_changed is no longer computed
     fz = _frozen()
     edge = bd.Oversize(4.09 + 0.148, 1.0, 0.3)  # odom: just inside the range's far edge
     res = rw.compute(fz, read=lambda *a: [bd.FrameRead((_e(1.75),), ())] * 3)
     res = rw.Result(**{**res.__dict__, "proposals_odom": tuple(
         bd.FrameRead(r.entries, (edge,)) for r in res.proposals_odom)})
-    assert rw.commit_check(res, covers=True, reloc_key=(1, 0), mount_record="m1",
-                           correction=(0.0, 0.0, 0.0)) == "range_changed"
+    assert rw.commit_check(res, covers=True, reloc_key=(1, 0), mount_record="m1", correction=(0.0, 0.0, 0.0)) is None
 
 
 def test_c_uses_the_handed_over_b_face_and_stores_in_odom():
@@ -110,16 +110,18 @@ def test_c_face_outside_the_range_now_is_refused():
     assert res.status == "outside_recognition_range" and not res.candidates
 
 
-def test_wrong_direction_reads_never_become_candidates():
+def test_wrong_direction_reads_are_shown_but_never_registrable():
     fz = _frozen()
     res = rw.compute(fz, read=_reads(*[[_e(1.75, yaw=math.pi)]] * 3))
-    assert res.status == "none" and res.dropped["face_direction"] == 3
+    assert res.status == "low_confidence" and res.dropped["face_direction"] == 3
+    (c,) = res.candidates
+    assert rw.b_gate(c, res, fz.correction) == "face_direction"
 
 
 def test_collector_freezes_when_n_frames_are_in_and_waits_otherwise():
     got = []
 
-    def ring(t0, t1, n):
+    def ring(t0, t1, n, min_n=None):
         got.append((t0, t1, n))
         return list(range(min(n, (t1 - t0) // 10)))
 
@@ -132,7 +134,7 @@ def test_collector_freezes_when_n_frames_are_in_and_waits_otherwise():
 @pytest.mark.parametrize("covers, now, want", [(False, 120, "stop_ended"), (True, 1_200, "frames_short")])
 def test_collector_gives_up(covers, now, want):
     col = rw.Collector(stage="B", stop_id=SID, t_start_ns=100, requested_ns=100, n=3, timeout_ns=1_000)
-    assert col.tick(now_ns=now, covers=lambda *a: covers, frames_in=lambda *a: []) == ("failed", want)
+    assert col.tick(now_ns=now, covers=lambda *a: covers, frames_in=lambda *a, **k: []) == ("failed", want)
 
 
 def test_candidate_table_expires_and_clears():
@@ -174,7 +176,8 @@ def test_a_second_cluster_entering_under_a_new_correction_changes_the_conclusion
     rng = bd.Range(fz.range_map.x, fz.range_map.y + 0.012, 0.0, 0.15, 15.0)
     fz2 = rw.Frozen(**{**fz.__dict__, "range_map": rng})
     res2 = rw.Result(**{**res.__dict__, "frozen": fz2})
-    assert rw.recheck(res.candidates[0], res2, (0.0, 0.0, 0.0)) == "range_changed"  # candidate -> several
+    # plan 2026-12-05 1: nothing is re-clustered -- the stored candidate stays, its own gates decide
+    assert rw.recheck(res.candidates[0], res2, (0.0, 0.0, 0.0)) is None
 
 
 def test_the_drift_includes_the_pallet_centre_and_the_rear_axle():
@@ -192,9 +195,16 @@ def test_the_drift_includes_the_pallet_centre_and_the_rear_axle():
 def test_the_collector_deadline_runs_from_the_request():
     col = rw.Collector(stage="B", stop_id=SID, t_start_ns=100, requested_ns=10_000, n=3, timeout_ns=1_000)
     # standing for 10 s before the request: the first tick without frames is not already late
-    assert col.tick(now_ns=10_100, covers=lambda *a: True, frames_in=lambda *a: []) is None
-    # past the deadline even N frames do not count
-    assert col.tick(now_ns=11_100, covers=lambda *a: True, frames_in=lambda *a: [1, 2, 3]) == ("failed", "frames_short")
+    assert col.tick(now_ns=10_100, covers=lambda *a, **k: True, frames_in=lambda *a, **k: []) is None
+    # past the deadline: one query over the fixed span from the request to the deadline (plan 2026-12-05 1)
+    asked = []
+
+    def ring(t0, t1, n, min_n=None):
+        asked.append((t0, t1, n, min_n))
+        return [1, 2]
+
+    assert col.tick(now_ns=11_100, covers=lambda *a: True, frames_in=ring) == ("frames", [1, 2])
+    assert asked == [(10_000, 11_000, 3, 1)]
 
 
 def test_the_frozen_decision_is_a_copy():

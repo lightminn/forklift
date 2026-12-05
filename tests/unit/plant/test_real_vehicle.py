@@ -501,3 +501,28 @@ def test_a_table_map_keeps_straight_ahead_inside_the_command_range():
     ok = mapping(steering_map={"kind": "table", "points": [[-0.2, -0.3], [0.0, 0.0], [0.2, 0.3]], "provenance": PROV})
     lo, hi = real_vehicle_from_mapping(ok, CHASSIS).command_curvature_range
     assert lo < 0 < hi
+
+
+def test_wheel_duty_sign_is_one_source_for_firmware_and_host(cfg):
+    """Teleop degraded parts plan 2.2/2.8: the wheels' duty_sign lives in vehicle.yaml (the firmware header and the
+    host's polarity check read it); absent is (+1, +1), the old default, and leaves the calibration id as it was, a
+    sign that differs from it enters the id (the driving direction changed)."""
+    assert cfg.wheel_duty_sign == (1, 1)
+    same = real_vehicle_from_mapping(mapping(wheel_duty_sign={"left": 1, "right": 1, "provenance": PROV}), CHASSIS)
+    assert same.wheel_duty_sign == (1, 1) and same.calibration_id == cfg.calibration_id
+    assert same.provenance["wheel_duty_sign"] == PROV
+    flipped = real_vehicle_from_mapping(mapping(wheel_duty_sign={"left": 1, "right": -1, "provenance": PROV}),
+                                        CHASSIS)
+    assert flipped.wheel_duty_sign == (1, -1) and flipped.calibration_id != cfg.calibration_id
+
+
+@pytest.mark.parametrize("bad", [
+    {"left": 1, "right": 0, "provenance": PROV},
+    {"left": 1, "right": 2, "provenance": PROV},
+    {"left": True, "right": 1, "provenance": PROV},
+    {"left": 1, "right": 1},
+    {"left": 1, "provenance": PROV},
+])
+def test_wheel_duty_sign_must_be_plus_or_minus_one_with_provenance(bad):
+    with pytest.raises(ValueError):
+        real_vehicle_from_mapping(mapping(wheel_duty_sign=bad), CHASSIS)

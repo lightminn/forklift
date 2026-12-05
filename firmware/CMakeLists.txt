@@ -116,6 +116,18 @@ if(FW_PYTHON)
     fw_vehicle_header(test_weact_h743_motor_out_e2e ${CMAKE_CURRENT_BINARY_DIR}/generated_e2e)
     add_test(NAME test_weact_h743_motor_out_e2e COMMAND test_weact_h743_motor_out_e2e)
 
+    # Non-DEGRADE arming byte-identical to the merge base (teleop degraded-parts plan 3.4 (2)).
+    add_executable(test_weact_h743_teleop_golden
+        ${W}/test/test_teleop_golden.c ${W}/src/board_config.c ${W}/src/board_rules.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/plant/plant.c)
+    target_include_directories(test_weact_h743_teleop_golden PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/test ${CMAKE_CURRENT_SOURCE_DIR}/plant)
+    target_compile_definitions(test_weact_h743_teleop_golden PRIVATE FW_BUILD_normal=1
+        FW_GOLDEN_FILE="${W}/test/golden/teleop_nondegrade_frames.txt")
+    target_link_libraries(test_weact_h743_teleop_golden PRIVATE weact_h743_regmodel)
+    fw_vehicle_header(test_weact_h743_teleop_golden ${CMAKE_CURRENT_BINARY_DIR}/generated_golden)
+    add_test(NAME test_weact_h743_teleop_golden COMMAND test_weact_h743_teleop_golden)
+
     # One configuration test per build kind (board design 2.2, 9).
     foreach(kind normal commission hil iwdg_stall commission_open normal_waived commission_single commission_bench)
         set(t test_weact_h743_board_config_${kind})

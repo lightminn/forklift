@@ -229,6 +229,14 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .bar .track { height: 6px; border-radius: 3px; background: var(--panel-3); position: relative; overflow: hidden; }
 .bar .fill { position: absolute; top: 0; bottom: 0; background: var(--teleop); }
 .bar .mono { text-align: right; color: var(--fg); }
+.parts { font-size: 12.5px; margin-top: 6px; }
+.parts-cap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.parts-cap input { width: 5em; }
+.parts-table { width: 100%; border-collapse: collapse; }
+.parts-table td:first-child { white-space: nowrap; }
+.parts-table td { padding: 2px 4px; border-top: 1px solid var(--line-2); vertical-align: top; }
+.parts-table td.warn { color: var(--warn); }
+.parts-table td.muted { color: var(--muted); }
 .permit { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12.5px; }
 .inputs { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
 .inputs kbd { font-family: var(--f-mono); font-size: 11px; border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--fg); background: var(--panel-2); }
