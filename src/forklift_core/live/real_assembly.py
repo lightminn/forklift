@@ -9,6 +9,7 @@ No device is opened here.
 
 from __future__ import annotations
 
+import collections
 import json
 import math
 import time
@@ -320,6 +321,9 @@ class RealHooks:
 # be told from a separate obstacle (Codex 4b round 4), so it stays -- a pallet placed off its registered pose blocks
 # the docking plan instead (the safe failure: the operator measures and registers it again).
 DOCKING_CLEAR_MARGIN_M = 0.0
+# the SLAM replies the core appends to slam["records"]: nothing on the real path reads them back, so only the newest
+# (about 100 s at 10 Hz) are kept, out of every garbage collection's walk (Codex transport round 45)
+SLAM_RECORDS_KEPT = 1000
 
 
 def docking_occupancy(occupancy, target, geometry, margin_m: float = DOCKING_CLEAR_MARGIN_M):
@@ -423,7 +427,7 @@ def assemble(*, cfg: ra.S10AConfig, loaded_map_id, geometry, pallet_geometry, ki
     pocket = {"check": None, "frames_read": 0}
     obstacle = {"layer": layer, "applied": tuple(float(v) for v in applied), "version": 0, "ticks": {},
                 "min_allowed": {}, "slowed": {}, "reasons": {}}
-    slam = {"tracker": slam_tracker, "records": [], "docking": {"status": "off"}, "stop_now": False, "holds": [],
+    slam = {"tracker": slam_tracker, "records": collections.deque(maxlen=SLAM_RECORDS_KEPT), "docking": {"status": "off"}, "stop_now": False, "holds": [],
             "control": []}
     core = MissionCore(MissionState(phase="idle", phase_started=0.0), state=state, obstacle=obstacle, slam=slam,
                        pocket=pocket, paths={}, trackers={}, geometry=geometry, settings=dict(settings),

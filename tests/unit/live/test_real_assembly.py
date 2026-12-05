@@ -78,6 +78,15 @@ def test_the_boot_inputs_have_their_values_and_meaning():
     assert type(core.hooks).__name__ == "FailClosedHooks"
 
 
+def test_the_slam_reply_record_keeps_only_the_newest_replies():
+    # nothing on the real path reads it back; unbounded it grows every collection's walk (Codex transport round 45)
+    core, _, _ = build()
+    for i in range(asm.SLAM_RECORDS_KEPT + 5):
+        core.slam["records"].append({"scan_id": i})
+    assert len(core.slam["records"]) == asm.SLAM_RECORDS_KEPT
+    assert core.slam["records"][0]["scan_id"] == 5 and core.slam["records"][-1]["scan_id"] == asm.SLAM_RECORDS_KEPT + 4
+
+
 def test_the_pallet_is_no_pick_until_the_operator_registers_its_map_pose():
     core, hooks, _ = build()
     p = core.targets.pallets["P-S10"]
