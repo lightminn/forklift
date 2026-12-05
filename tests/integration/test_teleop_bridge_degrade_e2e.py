@@ -1,0 +1,216 @@
+"""The S6 teleop bridge in a DEGRADE session end to end (docs/plans/2026-12-04-teleop-degraded-parts.md 3.3 (a)): the
+CLI's Bridge against the firmware core built as the MCU model over a pty, with the model's part injections -- the KTHs
+invalid, the MT counts frozen from the boot or from a given time, a burst of counts before the arm. What it proves: a
+missing part takes away only what rests on it -- the truck arms, drives both ways under the operator's cap and stops on
+STOP; not a real motor's direction or stopping (the model's plant is synthetic)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from forklift_core.live import real_teleop as rt
+from forklift_core.mcu_link.messages import Drive, Mode
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tests" / "integration"))
+from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
+from test_teleop_bridge import run, tb  # noqa: E402,F401 -- the end-to-end harness and its fixture
+
+KFF = rt.open_loop_kff(tb.load_real_vehicle(tb.VEHICLE_YAML))
+
+
+def stops(r, since=0):
+    return [x.get("stop") for x in r.recs[since:] if x.get("stop")]
+
+
+def wheel_peak(r, since=0):
+    """The largest wheel target of the nonzero DRIVEs sent since ``since``."""
+    return max((max(abs(m.left_wheel_rad_s), abs(m.right_wheel_rad_s)) for m in r.nonzero(since)), default=0.0)
+
+
+def axis_wheels(path):
+    """The model plant's own wheel rates (rad/s) per tick from --axis-log."""
+    out = []
+    for line in Path(path).read_text().splitlines():
+        f = line.split()
+        if len(f) >= 7:
+            out.append((float(f[5]), float(f[6])))
+    return out
+
+
+def test_no_kth_and_frozen_encoders_arm_drive_both_ways_and_stop(run, tmp_path):
+    """Both KTHs invalid from the boot and both MT counts frozen: the DEGRADE ARM is accepted, the first zero DRIVE
+    goes with steering 0, the model's wheels turn forward and then back under the cap, the parts table shows the
+    steering and the lift missing and the MTs moving-unconfirmed, and STOP disarms."""
+    axis = tmp_path / "axis.log"
+    r = run("--kth-invalid-at-ms", "M:0", "--kth-invalid-at-ms", "H:0", "--encoder-frozen", "0",
+            "--encoder-frozen", "1", "--axis-log", str(axis), floor=tb.no_scan, degrade=True)
+    r.to_ready()
+    assert r.b.host.state.mode == Mode.ARMED and r.b.host.steering_zeroed
+    first = next(m for _t, m in r.dev.sent if isinstance(m, Drive))
+    assert first.steering_rad == 0.0
+    n = len(r.dev.sent)
+    r.cycles(60, teleop={"speed_ratio": 1.0})
+    parts = r.recs[-1]["parts"]
+    assert parts["steering"] == "unknown" and parts["lift"] == "missing", parts
+    assert [w["state"] for w in parts["mt"]["wheels"]] == ["unconfirmed", "unconfirmed"], parts["mt"]
+    fwd = r.nonzero(n)
+    assert fwd and all(m.left_wheel_rad_s > 0 and m.steering_rad == 0.0 for m in fwd)
+    n2 = len(r.dev.sent)
+    r.cycles(100, teleop={"speed_ratio": -1.0})  # the open-loop direction change waits REVERSE_HOLD_S first
+    back = r.nonzero(n2)
+    # the forward output brakes on the slew (never rising), then the reverse after the wait
+    fwd_tail = [m.left_wheel_rad_s for m in back if m.left_wheel_rad_s > 0]
+    assert all(b <= a + 1e-9 for a, b in zip(fwd_tail, fwd_tail[1:]))
+    assert back[-1].left_wheel_rad_s < 0 and any(m.left_wheel_rad_s < 0 for m in back)
+    assert wheel_peak(r, n) * KFF <= r.b.core.duty_cap + 1e-9
+    assert not stops(r), stops(r)
+    r.c.stop()
+    r.cycles(30)
+    assert r.b.arbiter.mode == "STOPPED" and r.b.host.state.mode == Mode.DISARMED
+    rates = axis_wheels(axis)
+    assert max(w for w, _ in rates) > 0.5 and min(w for w, _ in rates) < -0.5  # the plant turned both ways
+
+
+def test_no_scan_drives_under_the_cap_and_no_escape_is_offered(run):
+    """A DEGRADE session with no scan source drives at the operator's cap (no_scan is unjudgeable); a wall behind
+    at a stand offers no escape."""
+    r = run(floor=tb.no_scan, degrade=True)
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(40, teleop={"speed_ratio": 1.0})
+    assert r.nonzero(n) and wheel_peak(r, n) * KFF <= r.b.core.duty_cap + 1e-9
+    assert r.b.core.offer is None and r.b.core.offer_view() is None
+    assert any("개루프(DEGRADE)" in x for x in r.b.notes(r.recs[-1]["now_ns"]))
+
+
+def test_a_wall_behind_offers_no_escape_and_the_forward_request_drives(run):
+    """Codex impl review P2-6: the escape's own case -- a wall behind the truck at a stand (test_teleop_bridge's
+    wall escape) -- in a DEGRADE session: no offer is made and none reaches the console; the forward request is
+    not held by the unasked direction and drives under the cap."""
+    r = run(floor=lambda c, d, v: (1.0, "ok") if d > 0 else (0.0, "blocked_behind"), degrade=True)
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(60, teleop={"speed_ratio": 1.0})
+    assert r.b.core.offer is None and r.b.core.offer_view() is None
+    assert r.nonzero(n) and wheel_peak(r, n) * KFF <= r.b.core.duty_cap + 1e-9
+
+
+def test_an_obstacle_ahead_right_after_the_degrade_arm_gives_no_forward_duty(run):
+    """P2-6 (plan 3.3 (a)), through the real scan permit (scans cast from its own odometry, the layer built across
+    the ARM): the wheels never turned since the boot (both MTs unobserved), a box ahead -- the first forward requests
+    after the DEGRADE ARM move nothing, on the layer's judgement (not an unjudgeable reason); the arming stays."""
+    from test_teleop_bridge import CastFeed, bscan_t
+
+    feed = CastFeed([bscan_t.BOX_AHEAD])
+    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+                                   v_max_mps=bscan_t.VEH.teleop_speed_limit_mps, degrade=True)
+    feed.permit = permit
+    r = run(scan_permit=permit, degrade=True)
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(40, teleop={"speed_ratio": 1.0})
+    assert r.nonzero(n) == [] and r.b.host.state.mode == Mode.ARMED
+    assert [w["state"] for w in r.recs[-1]["parts"]["mt"]["wheels"]] == ["unobserved", "unobserved"]
+    why = r.b.core.permit_view()["reason"]
+    assert not why.startswith("unjudgeable"), (why, permit.status())
+    assert permit.status()["scans_used"] > 10
+
+
+FREEZE_MS = 60_000  # the model's time the MT counts stop at, past any to_ready seen (ws1 under load: ~50 s)
+
+
+def test_an_encoder_lost_mid_drive_keeps_driving_and_the_next_arm(run):
+    """The MT counts stop while the truck drives: no stop, still armed, the speed unmeasured; after STOP, the next
+    DEGRADE ARM is accepted."""
+    r = run("--encoder-frozen", f"0:{FREEZE_MS}", "--encoder-frozen", f"1:{FREEZE_MS}", floor=tb.no_scan,
+            degrade=True)
+    r.to_ready()
+    assert r.b.host.state.mcu_time_us < (FREEZE_MS - 5_000) * 1_000, "to_ready ran past the freeze: raise FREEZE_MS"
+    r.cycles(5000, teleop={"speed_ratio": 0.5},
+             until=lambda rec: r.b.host.state.mcu_time_us > (FREEZE_MS + 1_500) * 1_000)
+    assert r.b.host.state.mcu_time_us > FREEZE_MS * 1_000
+    assert not stops(r) and r.b.host.state.mode == Mode.ARMED
+    wheels = r.recs[-1]["parts"]["mt"]["wheels"]
+    assert all(w["state"] == "unconfirmed" for w in wheels), wheels
+    assert r.recs[-1]["speed"] is None and r.recs[-1]["speed_invalid"], r.recs[-1].get("speed_invalid")  # unmeasured
+    r.c.stop()
+    r.cycles(30)
+    assert r.b.host.state.mode == Mode.DISARMED
+    r.cycles(60)  # the stop's latch clears on the unmeasured stand
+    r.c.request("rearm")  # STOPPED -> PAUSED on the unmeasured stand's waiver
+    r.cycles(5)
+    assert r.b.arbiter.mode == "PAUSED", r.b.arbiter.mode
+    r.c.request("mode_request", to="TELEOP")
+    r.cycles(5)
+    r.c.request("arm")
+    r.cycles(120, until=lambda rec: rec["phase"] == "ready")
+    assert r.b.core.phase == "ready" and r.b.host.state.mode == Mode.ARMED
+
+
+def test_a_count_burst_before_the_arm_latches_a_fault_and_degrade_arms_from_it(run):
+    """A burst of counts on one wheel before the arm (the model's hand turn, fast): the core latches an MT part
+    fault; the DEGRADE ARM is taken from it and the wheel shows missing."""
+    r = run("--hand-turn-wheel", "0", "--hand-turn-revs", "20", "--hand-turn-ms", "300", "--hand-turn-duration-ms",
+            "5", floor=tb.no_scan, degrade=True)
+    r.cycles(40)
+    assert r.b.host.state.mode == Mode.FAULT, r.b.host.state
+    r.to_ready()
+    assert r.b.host.state.mode == Mode.ARMED
+    wheels = r.recs[-1]["parts"]["mt"]["wheels"]
+    assert wheels[0]["state"] == "missing", wheels
+
+
+@pytest.mark.parametrize("opt", ["--encoder-frozen", "--wheel-current-at-ms", "--kth-invalid-at-ms",
+                                 "--kth-invalid-armed"])
+def test_an_injection_option_given_last_with_no_value_refuses_to_start(mcu_model, opt):
+    """Codex impl review P3: the model never starts as a plain one when an injection lost its value."""
+    import os
+    import pty
+    import subprocess
+
+    master, slave = pty.openpty()
+    try:
+        p = subprocess.run([str(mcu_model), "--link", os.ttyname(slave), opt], capture_output=True, text=True,
+                           timeout=10)
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert p.returncode == 2, (p.returncode, p.stderr)
+
+
+def test_a_parts_file_changed_while_starting_refuses(mcu_model, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """Codex impl review round 20 P2: the header and the bridge read config/real/teleop_parts.yaml at two moments --
+    a header naming another parts file than the one the bridge loaded refuses the start, as the vehicle file does."""
+    import json
+
+    from test_teleop_bridge import ALL, Model, PtyDevice
+
+    m = Model(mcu_model)
+    try:
+        dev = PtyDevice(m.master)
+        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, **kw: dev)
+        real = tb.teleop_identity
+
+        def stale(*a, **kw):
+            out = real(*a, **kw)
+            out["parts"] = {**out["parts"], "sha256": "0" * 64}  # the header saw another parts file
+            return out
+
+        monkeypatch.setattr(tb, "teleop_identity", stale)
+        rec = tmp_path / "run.jsonl"
+        code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0",
+                        *[f"--{n.replace('_', '-')}" for n in ALL]])
+        err = capsys.readouterr().err
+        assert code == 2 and "configuration changed" in err and "teleop_parts" in err, err
+        rows = [json.loads(x) for x in rec.read_text().splitlines()]
+        assert any(r.get("t") == "refused" and "teleop_parts" in r.get("what", ()) for r in rows)
+    finally:
+        m.close()
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q"]))

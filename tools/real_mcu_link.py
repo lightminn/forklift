@@ -315,6 +315,12 @@ class TtyLink:
                     host.frame_refused(self._cur, now_ns, "not_allowed_on_this_link")
                     self._cur = None
                     continue
+            if self._off > 0 and getattr(host, "voided", None) is not None and host.voided(self._cur):
+                # the host voided this DRIVE mid-write (the DEGRADE latch): never finished -- abandoned, and the
+                # poison makes the board drop the piece it has (teleop degraded parts Codex impl review round 6 P1-2)
+                host.frame_abandoned(self._cur, self._off, now_ns)
+                self._cur, self._off, self._poison_at = None, 0, 0
+                continue
             if self._poison_at is not None:
                 # the opening's poison, right before its first frame; until it is all out the frame is handed back
                 # untouched, so a DISARM, a revoke or its expiry can still drop it before the next attempt

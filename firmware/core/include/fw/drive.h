@@ -61,6 +61,9 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_FAULT_ENCODER_POLARITY(w) (1u << (20 + (w))) /* v2 */
 #define DRIVE_FAULT_ENCODER_JUMP(w) (1u << (22 + (w)))     /* v2 */
 #define DRIVE_FAULT_COMMISSION_TIME_LIMIT (1u << 24)       /* v2 */
+/* Teleop degraded parts (plan 2026-12-04-teleop-degraded-parts 1.2, lead condition (c)): the latched bits a DEGRADE
+   ARM may take a FAULT with -- the MT gap (both wheels) and jumps, nothing else (mcu_link PART_FAULTS). */
+#define DRIVE_PART_FAULTS (DRIVE_FAULT_ENCODER_GAP | DRIVE_FAULT_ENCODER_JUMP(0) | DRIVE_FAULT_ENCODER_JUMP(1))
 
 /* Bench extension (contract section 8, bench console plan A1): the checks a BENCH_SET may turn off for one
    run. The stopping side (overcurrent, current sense, driver SPI faults, STOP/DISARM, command expiry, IWDG,
@@ -318,6 +321,13 @@ typedef struct drive {
     bool zero_seen, have_drive_seq, limited;
     uint16_t last_drive_seq;
     float wheel_duty[2]; /* applied wheel duty, control coordinates, after the slew limit */
+    /* Teleop degraded parts (plan 2026-12-04-teleop-degraded-parts 1.2-1.3): set by an ARM with LINK_ARM_DEGRADE
+       and kept for that arming only (ARMED -> STOPPING), cleared when it ends. The wheels run open loop, an axis
+       without its KTH (or switched off by the operator) is cut until the arming ends, and the MT gaps and jumps
+       seen in it are reported, not latched. */
+    bool degrade;
+    bool steer_cut, lift_cut;
+    uint32_t mt_diag; /* DRIVE_FAULT_ENCODER_GAP / _JUMP(w) seen in this arming (and carried in by its ARM) */
     /* COMMISSION (commission builds). */
     uint8_t cm_axis;
     float cm_duty; /* control coordinates */

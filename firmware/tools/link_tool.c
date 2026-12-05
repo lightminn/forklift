@@ -2,7 +2,7 @@
  *
  *   link_tool encode drive <seq> <left> <right> <steer> <lift> <valid_after_echo_ms> <flags>
  *                          <arm_gen> <boot_id> <echo>
- *   link_tool encode arm <seq> <boot_id> <echo>
+ *   link_tool encode arm <seq> <boot_id> <echo> [teleop_flags]
  *   link_tool encode disarm <seq>
  *   link_tool encode clear <seq> <boot_id>
  *   link_tool encode state <seq> <45 values in contract 3.3 order, arrays flattened>
@@ -45,9 +45,10 @@ static int encode(int argc, char **argv)
         m.u.drive = (link_drive){flt(a[0]),           flt(a[1]),           flt(a[2]),
                                  flt(a[3]),           (uint16_t)num(a[4]), (uint8_t)num(a[5]),
                                  (uint16_t)num(a[6]), (uint32_t)num(a[7]), (uint64_t)num(a[8])};
-    } else if (strcmp(kind, "arm") == 0 && n == 2) {
+    } else if (strcmp(kind, "arm") == 0 && (n == 2 || n == 3)) { /* a third value: the 13-byte ARM's flags */
         m.type = LINK_ARM;
-        m.u.arm = (link_arm){(uint32_t)num(a[0]), (uint64_t)num(a[1])};
+        m.u.arm = (link_arm){.boot_id = (uint32_t)num(a[0]), .echo_mcu_time_us = (uint64_t)num(a[1]),
+                             .teleop_flags = n == 3 ? (uint8_t)num(a[2]) : 0u, .flags_present = n == 3};
     } else if (strcmp(kind, "disarm") == 0 && n == 0) {
         m.type = LINK_DISARM;
     } else if (strcmp(kind, "clear") == 0 && n == 1) {
@@ -119,8 +120,13 @@ static void print_msg(const link_msg *m)
         break;
     }
     case LINK_ARM:
-        printf("arm %u %lu %llu\n", m->seq, (unsigned long)m->u.arm.boot_id,
-               (unsigned long long)m->u.arm.echo_mcu_time_us);
+        if (m->u.arm.flags_present) {
+            printf("arm %u %lu %llu %u\n", m->seq, (unsigned long)m->u.arm.boot_id,
+                   (unsigned long long)m->u.arm.echo_mcu_time_us, (unsigned)m->u.arm.teleop_flags);
+        } else {
+            printf("arm %u %lu %llu\n", m->seq, (unsigned long)m->u.arm.boot_id,
+                   (unsigned long long)m->u.arm.echo_mcu_time_us);
+        }
         break;
     case LINK_DISARM:
         printf("disarm %u\n", m->seq);

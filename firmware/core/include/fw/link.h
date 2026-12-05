@@ -36,9 +36,17 @@ typedef struct {
     uint64_t echo_mcu_time_us;
 } link_drive;
 
+/* ARM teleop_flags (13-byte ARM, teleop degraded-parts plan 1.1) */
+#define LINK_ARM_DEGRADE 0x01u
+#define LINK_ARM_STEER_OFF 0x02u
+#define LINK_ARM_LIFT_OFF 0x04u
+#define LINK_ARM_FLAGS_DEFINED 0x07u
+
 typedef struct {
     uint32_t boot_id;
     uint64_t echo_mcu_time_us;
+    uint8_t teleop_flags; /* 0 for the 12-byte ARM */
+    bool flags_present;   /* the 13-byte ARM: encode sends the byte, decode saw it */
 } link_arm;
 
 typedef struct {

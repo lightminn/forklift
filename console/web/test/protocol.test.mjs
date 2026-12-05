@@ -167,3 +167,15 @@ test("a forgotten request is not resent and its late answer settles nothing", as
   s.onMessage({ t: "ack", request_id: otherId });
   assert.equal((await other).t, "ack");
 });
+
+test("the teleop command carries drive_input_released when given (true, false or null)", () => {
+  const { s, sent } = setup();
+  withLease(s, sent);
+  s.onMessage({ t: "state", state_seq: 2, session_epoch: 3, control_gen: 7, arm_gen: 4, armed: true, mode: "TELEOP" });
+  s.onMessage({ t: "tick", session_epoch: 3, state_seq: 9, token: "k9" });
+  const base = { mode: "direct", deadman: true, speedRatio: 0.5, curvatureRatio: 0, liftDir: 0 };
+  assert.equal(s.teleopCommand({ ...base, driveInputReleased: false }).drive_input_released, false);
+  assert.equal(s.teleopCommand({ ...base, driveInputReleased: true }).drive_input_released, true);
+  assert.equal(s.teleopCommand({ ...base, driveInputReleased: null }).drive_input_released, null);
+  assert.equal("drive_input_released" in s.teleopCommand(base), false);
+});

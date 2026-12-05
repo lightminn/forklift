@@ -167,10 +167,11 @@ def test_every_reopening_gets_the_observe_link_and_its_own_poison():
 
 def test_the_teleop_bridge_takes_the_mount_from_the_lidar_file_only_once_measured(capsys, monkeypatch):
     """PR 7 design 4: config/real/lidar.yaml is the mount's one source -- unmeasured, the bridge still asks for
-    --lidar-mount."""
+    --lidar-mount (a non-DEGRADE session; a DEGRADE one, the default since teleop degraded parts plan 2.8, starts
+    without the lidar instead)."""
     import teleop_bridge
 
-    code = teleop_bridge.main(["--device", "/dev/null", "--scan-socket", "/tmp/nowhere.sock"])
+    code = teleop_bridge.main(["--device", "/dev/null", "--scan-socket", "/tmp/nowhere.sock", "--no-degrade"])
     assert code == 2 and "lidar.yaml" in capsys.readouterr().err
 
 

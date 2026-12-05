@@ -45,6 +45,10 @@ BENCH_LEASED = ("bench_run", "bench_stop", "bench_disarm", "clear_faults")
 # docs/plans/2026-12-03-real-survey-map.md 2.1: the teleop bridge's survey requests, leased and reliable only with
 # ArbiterConfig.survey_requests (off: not reliable -- no answer, nothing recorded), answered by ``survey_request``
 SURVEY_LEASED = ("survey_start", "survey_mark", "survey_end")
+# ArbiterConfig.parts_requests (teleop degraded parts plan 2.4, 2.7; off: not reliable), answered by ``parts_request``:
+# an operator's off per part (steering, lift, the two MTs) and the open-loop duty cap -- no confirmation step
+PARTS_LEASED = ("parts_set", "duty_cap_set")
+PARTS = ("steering", "lift", "mt_left", "mt_right")
 # B-P2c (start relocalization plan 1.2 step 4): while the start is unknown nothing may move the truck or replace the
 # session's scene; mode_request is refused for AUTO and TELEOP (its other targets do not move the truck)
 RELOC_REFUSED = ("arm", "mission_submit", "mission_resume", "recovery", "sim_reset")
@@ -98,6 +102,13 @@ class ArbiterConfig:
     bench_requests: bool = False
     # the teleop bridge's survey (real survey plan 2.1): the survey requests go to ``survey_request``; off: as before
     survey_requests: bool = False
+    # the teleop bridge's DEGRADE session (teleop degraded parts plan 2.7): parts_set / duty_cap_set go to
+    # ``parts_request``; off: as before
+    parts_requests: bool = False
+    # Teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.3; the bridge's DEGRADE only): a fresh
+    # feedback whose speed is not measured is feedback -- never a confirmed stand, no no_feedback preempt, no
+    # not_stopped fault -- and the entry and the rearm take the ``speed_unmeasured`` waiver. Off: as before.
+    speed_unmeasured_ok: bool = False
 
     def __post_init__(self):
         if self.auto_lease_loss not in ("continue", "stop"):
@@ -124,6 +135,9 @@ class Feedback:
     # from where the last stand was confirmed, gaps in the feedback included. None: the speeds are integrated, and a
     # gap leaves the travel unknown until a confirmed stand.
     odom_xy: tuple[float, float] | None = None
+    # Teleop degraded parts (plan 2.3): False when the vehicle cannot measure its speed now (rear_axle_speed_mps None);
+    # only an arbiter with ``speed_unmeasured_ok`` takes such a sample as feedback.
+    speed_measured: bool = True
 
 
 @dataclass
@@ -193,6 +207,7 @@ class Arbiter:
         self.bench_request = None
         # the real survey (plan 2026-12-03 2.1): (kind, msg, now) -> (refusal reason or None, reply fields)
         self.survey_request = None
+        self.parts_request = None
         # 10b-1 (Codex round 1 P1-1): (msg) -> refusal reason or None, a submit judged at receipt (recognition on)
         self.submit_admit = None
         self.on_rearmed = None
@@ -229,6 +244,7 @@ class Arbiter:
         # speeds, to judge that; the drive then waits for a confirmed stand.
         self._recent_speeds: list = []  # (stamp, speed) of the last second's fresh feedback
         self._stand_unconfirmed = False
+        self.speed_unmeasured = False  # this cycle's feedback is fresh but its speed is not measured (plan 2.3)
         self._creep_m = 0.0  # the net measured travel since the stop detector last confirmed a stand (inf: unknown)
         self._stand_xy = None  # the odometry position at that stand
         self.steering_rad: float | None = None
@@ -355,6 +371,8 @@ class Arbiter:
             return self._reply(kind, request_id, "token_required")  # one run per request: the ledger only
         if self.config.survey_requests and kind in SURVEY_LEASED and "request_token" not in msg:
             return self._reply(kind, request_id, "token_required")  # one mark per request: the ledger only
+        if self.config.parts_requests and kind in PARTS_LEASED and "request_token" not in msg:
+            return self._reply(kind, request_id, "token_required")
         if self.config.request_tokens or "request_token" in msg:
             return self._handle_ledger(client_id, kind, msg, now_mono, conn_id)
         # 1. Handled before: its original answer, without running it again or checking generations.
@@ -395,12 +413,14 @@ class Arbiter:
     def _reliable(self) -> tuple:
         return (RELIABLE + (REAL_LEASED if self.config.real_requests else ())
                 + (BENCH_LEASED if self.config.bench_requests else ())
-                + (SURVEY_LEASED if self.config.survey_requests else ()))
+                + (SURVEY_LEASED if self.config.survey_requests else ())
+                + (PARTS_LEASED if self.config.parts_requests else ()))
 
     def _leased(self) -> tuple:
         return (LEASED + (REAL_LEASED if self.config.real_requests else ())
                 + (BENCH_LEASED if self.config.bench_requests else ())
-                + (SURVEY_LEASED if self.config.survey_requests else ()))
+                + (SURVEY_LEASED if self.config.survey_requests else ())
+                + (PARTS_LEASED if self.config.parts_requests else ()))
 
     def _real(self, kind, request_id, msg, now_mono, client_id=None):
         """5c-1: the payload checked here (real_requests only -- the shared validate is unchanged), then the loop."""
@@ -436,6 +456,28 @@ class Arbiter:
         reply = self._reply(kind, request_id, reason)
         reply.update(fields or {})
         return reply
+
+    def _parts(self, kind, request_id, msg, now_mono):
+        """Teleop degraded parts (plan 2.4, 2.7): the payload checked here, then the bridge applies it."""
+        if kind == "parts_set":
+            ok = msg.get("part") in PARTS and isinstance(msg.get("off"), bool)
+        else:
+            v = msg.get("value")
+            ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        if not ok:
+            return self._reply(kind, request_id, "invalid")
+        if self.parts_request is None:
+            return self._reply(kind, request_id, "unsupported")
+        reason, fields = self.parts_request(kind, msg, now_mono)
+        reply = self._reply(kind, request_id, reason)
+        reply.update(fields or {})
+        return reply
+
+    def _on_parts_set(self, client_id, request_id, msg, now_mono):
+        return self._parts("parts_set", request_id, msg, now_mono)
+
+    def _on_duty_cap_set(self, client_id, request_id, msg, now_mono):
+        return self._parts("duty_cap_set", request_id, msg, now_mono)
 
     def _on_survey_start(self, client_id, request_id, msg, now_mono):
         return self._survey("survey_start", request_id, msg, now_mono)
@@ -488,6 +530,47 @@ class Arbiter:
             reply["reason"] = reason
         reply.update(fields)
         return reply
+
+    def request_problem(self, client_id: str, msg: dict, conn_id: str | None = None) -> str | None:
+        """The checks a request meets before it runs -- answered before or stale (the ledger), a lease release's lease,
+        the generation checks ``_run`` gives it (epoch, lease, control generation; a closing session) -- without
+        running it: the S6 link asks it before a held request holds the motion (teleop degraded parts, Codex
+        impl review round 8 P1-3). None: they pass."""
+        # handle()'s own door first: the shape, the client's current connection (an old socket's request is
+        # ignored), a request id, an observe-only client (round 10 P1-2)
+        if problem(msg) is not None:
+            return "invalid"
+        kind = msg.get("t")
+        if client_id not in self.clients:
+            return "not_connected"
+        if conn_id is not None and self.conns.get(client_id) != conn_id:
+            return "old_connection"
+        request_id = msg.get("request_id")
+        if not isinstance(request_id, str) or not request_id:
+            return "invalid"
+        if not self.clients[client_id]:
+            return "unsupported"
+        # answered before (a resend gets its stored answer, never runs again) or stale (round 9 P1-2)
+        if self.config.request_tokens or "request_token" in msg:
+            token, seq = msg.get("request_token"), msg.get("request_seq")
+            if not (isinstance(token, int) and isinstance(seq, int)) or isinstance(token, bool) \
+                    or isinstance(seq, bool):
+                return "invalid"
+            conn = conn_id if conn_id is not None else self.conns.get(client_id)
+            verdict, _ = self.ledger.admit(token, client_id, conn, seq)
+            if verdict != "run":
+                return verdict
+        elif self.requests.get(client_id, request_id) is not None:
+            return "stored"
+        if kind == "lease_release" and (self.lease is None or self.lease.client_id != client_id
+                                        or msg.get("lease_id") != self.lease.lease_id):
+            return "no_lease"  # its handler's own check (round 9 P1-1)
+        found = self._generation_problem(
+            client_id, msg, lease=kind in self._leased(),
+            control=not (kind == "disarm" and self.config.disarm_ignores_control_gen))
+        if found is None and kind in self._leased() and self.session_request is not None:
+            return "session_ending"
+        return found
 
     def _generation_problem(self, client_id: str, msg: dict, *, lease: bool, control: bool = True) -> str | None:
         if msg.get("session_epoch") != self.session_epoch:
@@ -759,7 +842,11 @@ class Arbiter:
                        deadline < sent + self.config.command_max_age_s else "expired",
                        # diagnostics only, never a decision input (R2-3 (b)): when it came and what the console said
                        # of its own page -- its send gap and whether it was visible and focused
-                       "rx_mono": now_mono, "client": _client(msg.get("client"))}
+                       "rx_mono": now_mono, "client": _client(msg.get("client")),
+                       # teleop degraded parts (plan 2.8): the console's own report of its drive input -- every key or
+                       # stick back at rest (True), still held (False), unknown (None); the bridge's latch reads it
+                       "drive_input_released": msg.get("drive_input_released")
+                       if isinstance(msg.get("drive_input_released"), bool) else None}
         return None
 
     def _check_deadline(self, now_mono: float) -> None:
@@ -836,8 +923,11 @@ class Arbiter:
         if external:
             ev_fresh, ev_standing = self.stop_evidence(now_mono)
             fresh = bool(fresh and ev_fresh)  # the loop's unique samples decide freshness too
-        self.feedback_ok = fresh
-        self.lift_m = _finite(getattr(feedback, "lift_m", None)) if fresh else None
+        unmeasured = (not fresh and not external and self.config.speed_unmeasured_ok
+                      and _unmeasured_feedback(feedback, now_mono, self.config.feedback_max_age_s))
+        self.speed_unmeasured = unmeasured
+        self.feedback_ok = fresh or unmeasured
+        self.lift_m = _finite(getattr(feedback, "lift_m", None)) if self.feedback_ok else None
         if fresh:
             samples = self._recent_speeds + [(now_mono, float(feedback.rear_axle_speed_mps))]
             # keep the newest sample at or before the window's start (its speed covers the start) and every later one
@@ -846,8 +936,13 @@ class Arbiter:
             self._recent_speeds = samples[first:]
         else:
             self._recent_speeds = []
-        self.steering_rad = _finite(getattr(feedback, "steering_rad", None)) if fresh else None
-        if fresh:
+        self.steering_rad = _finite(getattr(feedback, "steering_rad", None)) if self.feedback_ok else None
+        if unmeasured:
+            # plan 2.3: nothing to judge a stand on; a returning measurement starts the stop history anew
+            self._creep_m = math.inf
+            self.detector = StopDetector(tick_s=self.config.tick_s)
+            self.stop_confirmed = False
+        elif fresh:
             if external:
                 self.stop_confirmed = bool(ev_standing)  # unique samples, outputs settled: the loop's (design 2.1)
             else:
@@ -872,13 +967,13 @@ class Arbiter:
             self.events.append({"t": now_mono, "event": "latch_released", "reason": self.preempt_latch,
                                 **({} if self.stop_confirmed else {"stand_waiver": waived})})
             self.preempt_latch = None
-            if not self.stop_confirmed and self.mode == "TELEOP":
+            if not self.stop_confirmed and self.mode == "TELEOP" and waived == "lower_only":
                 self._stand_unconfirmed = True
                 self.events.append({"t": now_mono, "event": "stand_unconfirmed", "reason": "latch_lower_only"})
         must_stand = self.mode in ("PAUSED", "STOPPED") or self.preempt_latch is not None
         # A still truck in a lower-only state is not a stop that failed (Codex review of 8f4a799 P2): faulting it
         # would lock out the lowering that ends the rocking.
-        if must_stand and not self.stop_confirmed:
+        if must_stand and not self.stop_confirmed and not unmeasured:
             if self.stopping_since is None:
                 self.stopping_since = now_mono
             elif (now_mono - self.stopping_since >= self.config.not_stopped_s and self.mode != "STOPPED"
@@ -1087,7 +1182,10 @@ class Arbiter:
     def stand_waiver(self) -> str | None:
         """``lower_only`` when a request that waits for a confirmed stand (TELEOP entry, rearm) is taken without one:
         the policy only lowers (no wheel speed), the truck is still and the stop detector has not confirmed (main
-        session 2026-10-19). The state carries it so the console can offer the entry."""
+        session 2026-10-19). The state carries it so the console can offer the entry. ``speed_unmeasured`` (teleop
+        degraded parts, plan 2.3): the speed is not measured, so no stand can be confirmed at all."""
+        if self.speed_unmeasured and self.feedback_ok:
+            return "speed_unmeasured"
         if not self.feedback_ok or self.stop_confirmed or not self._still_enough():
             return None
         if abs(self._creep_m) > STILL_CREEP_M:
@@ -1128,7 +1226,9 @@ class Arbiter:
         self._set_mode("PAUSED", now_mono, "rearm")
         if self.on_rearmed is not None:
             self.on_rearmed(now_mono, self.control_gen)
-        if waived:
+        if waived == "speed_unmeasured":
+            self.events.append({"t": now_mono, "event": "stand_unmeasured", "reason": "rearm"})
+        elif waived:
             self.events.append({"t": now_mono, "event": "stand_unconfirmed", "reason": "rearm_lower_only"})
         return self._reply("rearm", request_id, control_gen=self.control_gen)
 
@@ -1151,14 +1251,18 @@ class Arbiter:
         if self.mode != "PAUSED":
             return self._reply("mode_request", request_id, "invalid")  # no AUTO -> TELEOP: PAUSED first
         policy = self._policy(self.last_safety)
-        unconfirmed = self.stand_waiver() is not None
+        waived = self.stand_waiver()
+        unconfirmed = waived is not None
         refused = None if unconfirmed else self._needs_stand("mode_request", request_id)
         if refused is not None:
             return refused
         if not policy.teleop_allowed:
             return self._reply("mode_request", request_id, "state_forbids_teleop", detail=policy.reason)
         self._set_mode("TELEOP", now_mono, "mode_request")  # the hold follows in mission_context
-        if unconfirmed:
+        if waived == "speed_unmeasured":
+            # plan 2.3: no measured speed (DEGRADE) -- entered without the lower-only drive hold
+            self.events.append({"t": now_mono, "event": "stand_unmeasured", "reason": "mode_request"})
+        elif unconfirmed:
             # Main 2026-10-19: lower only (the drive refused, its command held at 0), the truck still enough but not
             # confirmed standing; the drive waits for the stop detector's confirmation (in _policy).
             self._stand_unconfirmed = True
@@ -1265,6 +1369,16 @@ def _valid_feedback(feedback, now_mono: float, max_age_s: float) -> bool:
     if feedback is None or feedback.rear_axle_speed_mps is None:
         return False
     values = (feedback.stamp_mono, feedback.rear_axle_speed_mps, feedback.yaw_rate_radps)
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
+        return False
+    return 0.0 <= now_mono - feedback.stamp_mono <= max_age_s
+
+
+def _unmeasured_feedback(feedback, now_mono: float, max_age_s: float) -> bool:
+    """Plan 2.3: a fresh sample that says its speed is not measured (finite stamp and yaw rate, recent past)."""
+    if feedback is None or getattr(feedback, "speed_measured", True) or feedback.rear_axle_speed_mps is not None:
+        return False
+    values = (feedback.stamp_mono, feedback.yaw_rate_radps)
     if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
         return False
     return 0.0 <= now_mono - feedback.stamp_mono <= max_age_s

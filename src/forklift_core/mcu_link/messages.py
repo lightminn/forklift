@@ -21,6 +21,7 @@ U64_MAX = 2**64 - 1
 _HEADER = struct.Struct("<BBH")
 _DRIVE = struct.Struct("<ffffHBHIQ")
 _ARM = struct.Struct("<IQ")
+_ARM13 = struct.Struct("<IQB")  # teleop degraded-parts plan 1.1: the ARM with its teleop_flags byte
 _CLEAR = struct.Struct("<I")
 _STATE = struct.Struct("<QIHHBBIiiffff4h4h4BHHBB6HiiHBHHIHHH")  # v3: the KTH counters; v4: the lift multi-turn tail
 _COMMISSION = struct.Struct("<BhHHIQ")
@@ -36,6 +37,11 @@ _BENCH_STATE = struct.Struct("<HIIBBBBHiiiiBBHHHHBBBBBBHB")
 
 TYPE_DRIVE = 0x01
 TYPE_ARM = 0x02
+# ARM teleop_flags (13-byte ARM, teleop degraded-parts plan 1.1)
+ARM_DEGRADE = 1 << 0  # parts may be missing: wheels open-loop, a missing axis cut instead of refused
+ARM_STEER_OFF = 1 << 1  # the operator turned steering off
+ARM_LIFT_OFF = 1 << 2  # the operator turned the lift off
+ARM_FLAGS_DEFINED = ARM_DEGRADE | ARM_STEER_OFF | ARM_LIFT_OFF
 TYPE_DISARM = 0x03
 TYPE_CLEAR_FAULTS = 0x04
 TYPE_COMMISSION = 0x05
@@ -109,6 +115,16 @@ class FaultFlag(IntFlag):
     ENCODER_JUMP_L = 1 << 22
     ENCODER_JUMP_R = 1 << 23
     COMMISSION_TIME_LIMIT = 1 << 24  # v2: a nonzero commissioning duty held past its limit (kept until ARM)
+
+
+# Teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 1.2): the latched bits a DEGRADE ARM may take
+# a FAULT with (drive.h DRIVE_PART_FAULTS, checked by the contract test), and the stop class -- any of them latched and
+# the host sends no DEGRADE ARM (overcurrent, nFAULT, e-stop, cycle overrun, current sense, command expiry).
+PART_FAULTS = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
+STOP_FAULTS = (FaultFlag.OVERCURRENT_L | FaultFlag.OVERCURRENT_R | FaultFlag.OVERCURRENT_M | FaultFlag.OVERCURRENT_H
+               | FaultFlag.DRIVER_FAULT_L | FaultFlag.DRIVER_FAULT_R | FaultFlag.DRIVER_FAULT_M
+               | FaultFlag.DRIVER_FAULT_H | FaultFlag.ESTOP_INPUT | FaultFlag.CYCLE_OVERRUN
+               | FaultFlag.CURRENT_SENSE_INVALID | FaultFlag.COMMAND_TIMEOUT)
 
 
 class LiftStatus(IntFlag):
@@ -321,10 +337,15 @@ class Commission:
 class Arm:
     boot_id: int
     echo_mcu_time_us: int
+    # teleop degraded-parts plan 1.1: None is the 12-byte ARM (no flags, read as 0); a byte is the 13-byte ARM.
+    # Bits: ARM_DEGRADE, ARM_STEER_OFF, ARM_LIFT_OFF; any other bit is the firmware's BAD_VALUE, not a codec error.
+    teleop_flags: int | None = None
 
     def __post_init__(self) -> None:
         _check_range("boot_id", self.boot_id, 1, U32_MAX)
         _check_range("echo_mcu_time_us", self.echo_mcu_time_us, 0, U64_MAX)
+        if self.teleop_flags is not None:
+            _check_range("teleop_flags", self.teleop_flags, 0, 0xFF)
 
 
 @dataclass(frozen=True)
@@ -643,6 +664,8 @@ def _payload(message: Message) -> tuple[int, bytes]:
             message.mcu_bypass, message.drive, message.conn_gen, message.run_flags, message.result_axis,
             message.result_source, message.deadband_entries, message.result_bypass)
     if isinstance(message, Arm):
+        if message.teleop_flags is not None:
+            return TYPE_ARM, _ARM13.pack(message.boot_id, message.echo_mcu_time_us, message.teleop_flags)
         return TYPE_ARM, _ARM.pack(message.boot_id, message.echo_mcu_time_us)
     if isinstance(message, Disarm):
         return TYPE_DISARM, b""
@@ -765,6 +788,8 @@ def decode(body: bytes) -> tuple[int, Message]:
     layout = layouts.get(type_)
     if layout is None:
         raise LinkError(f"unknown message type 0x{type_:02x}")
+    if type_ == TYPE_ARM and len(payload) == _ARM13.size:
+        return seq, Arm(*_ARM13.unpack(payload))
     if len(payload) != layout.size:
         raise LinkError(f"type 0x{type_:02x} needs {layout.size} payload bytes")
     fields = layout.unpack(payload)
