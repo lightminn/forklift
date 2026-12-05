@@ -562,6 +562,27 @@ def load_masker(path: Path, *, first_report_sha256: str, fit_sha256: str, slam_p
 
 
 # --- the erase check (C3c-2 D6) -----------------------------------------------------------------------------------------
+SELECT_INPUTS = ("fit.json", "mask.json", "survey/site_record.yaml")  # with the SLAM parameter and layout copies
+
+
+def _select_bound(sel, inputs: dict, k: int) -> bool:
+    """The supplement selection's main pass and inputs, each list the one this check requires, not the one select.json
+    names (Codex C3c-2b-2 code round 2 P2): the main bundle's files (manifest and ``BUNDLE_FILES``), the main pass's
+    files (``PASS_FILES`` and its report), and what select read -- the fit, the mask, the site record and the same SLAM
+    parameter and layout copies (``b<k>/inputs/``) as this check -- each with the hash in ``inputs``."""
+    try:
+        sm, si = sel["main"], sel["inputs"]
+        copies = {r[len(f"b{k}/"):] for r in inputs if r.startswith(f"b{k}/inputs/")}
+        return (set(sm["bundle"]) == {"manifest.json", *ssb.BUNDLE_FILES}
+                and set(sm["pass_files"]) == {*PASS_FILES, "build_report.json"}
+                and len(copies) == 2 and set(si) == {*SELECT_INPUTS, *copies}
+                and all(inputs.get(f"b{k}/main/bundle/{r}") == d for r, d in sm["bundle"].items())
+                and all(inputs.get(f"b{k}/main/{r}") == d for r, d in sm["pass_files"].items())
+                and all(inputs.get(f"b{k}/{r}") == d for r, d in si.items()))
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def _fail(detail: str) -> Refused:
     return Refused("erase_inputs_mismatch", detail)
 
@@ -668,7 +689,7 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
                      and sel.get("fit_sha256") == fit_sha and sel.get("mask_sha256") == mask_sha
                      and sm.get("report_sha256") == main_p.report_sha256 and sm.get("map_id") == main_b.map_id
                      and sm.get("bundle") == main_b.files and sm.get("pass_files") == main_p.files
-                     and all(inputs.get(f"b{k}/{rel}") == d for rel, d in sel["inputs"].items())
+                     and _select_bound(sel, inputs, k)
                      and (final.drive.get("send_all") or {}).get("sha256") == sel_sha)
         if not empty:
             ok = ok and ((passes["control"].drive.get("send_all") or {}).get("sha256") == sel_sha
@@ -1046,9 +1067,7 @@ def erase_evidence_problem(block: dict, survey: Path, k: int, fit_raw: bytes, fi
                   and sel.get("records") == final.get("records") and main.get("records") == final["records"][:1]
                   and (fdrive.get("send_all") or {}).get("sha256") == sha256_bytes(raws[srel])
                   # the main pass's files and bundle, and every file the selection read, as this check read them
-                  and all(inputs.get(f"b{k}/main/{r}") == d for r, d in sm["pass_files"].items())
-                  and sm["bundle"] and all(inputs.get(f"b{k}/main/bundle/{r}") == d for r, d in sm["bundle"].items())
-                  and all(inputs.get(f"b{k}/{r}") == d for r, d in sel["inputs"].items()))
+                  and _select_bound(sel, inputs, k))
         except (KeyError, TypeError, AttributeError, ValueError):
             return "erase_unbound"
         if not ok:

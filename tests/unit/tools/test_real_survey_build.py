@@ -2884,6 +2884,13 @@ def test_the_erase_check_takes_a_supplement_that_cleared_the_suspect(tmp_path, s
                 {**ev, "inputs": {r: d for r, d in ev["inputs"].items() if r != "b1/survey/site_record.yaml"}}):
         assert rsb.rse.erase_evidence_problem({**block, "evidence": bad}, survey, 1, fit_raw, final_raw) \
             == "erase_unbound"
+    # Codex C3c-2b-2 code round 2 P2: the lists are this check's, not select.json's -- a selection naming a part of
+    # the main bundle, no main pass files or no inputs (the final sent it, so its hash agrees) is not taken
+    sel = json.loads((b / "select.json").read_text())
+    for cut in ({**sel, "main": {**sel["main"], "bundle": {"grid.npz": sel["main"]["bundle"]["grid.npz"]}}},
+                {**sel, "main": {**sel["main"], "pass_files": {}}}, {**sel, "inputs": {}}):
+        assert not rsb.rse._select_bound(cut, ev["inputs"], 1)
+    assert rsb.rse._select_bound(sel, ev["inputs"], 1)
 
 
 def test_a_supplement_that_cleared_more_than_its_suspect_fails(tmp_path, settings):

@@ -149,7 +149,8 @@ if [ "$SUP" = 1 ]; then
   case "$SRC" in
     0) ;;
     1)  # survey again: nothing to place the supplement on -- only when select said so (Codex round 1 P2-5)
-      if tail -1 "$BUILD/select.log" | grep -q '"reason": "supplement_end_not_at_start"'; then
+      if tail -1 "$BUILD/select.log" | "$VENV_PY" -c 'import json, sys
+sys.exit(json.loads(sys.stdin.read()).get("reason") != "supplement_end_not_at_start")' 2>/dev/null; then
         stop 1 "supplement_end_not_at_start"
       fi
       stop 3 "select_exit 1: $(tail -1 "$BUILD/select.log")" ;;
