@@ -988,3 +988,52 @@ def test_a_widened_watch_does_not_widen_the_approval_budget(tmp_path):
     log = []
     src = _owner_sources(tmp_path, _owner_prep(tmp_path, bound=0.05, gap=0.06), _face(log))
     assert src.imu_qualified is False and src.imu_reason == "imu_profile_unfit" and log == ["start", "stop"]
+
+
+def test_make_real_sources_builds_the_recognition_feed_on_the_owners_ring(tmp_path):
+    """The recognition feed (docs/plans/2026-12-05-recognition-feed.md): an owner with a ring and a measured mount ->
+    the loop's Setup on the real sources, its worker on the closers; without an owner nothing of it starts."""
+    import numpy as np
+    import yaml
+
+    from forklift_core.live import real_run as rr
+    from forklift_core.sensors.frame_ring import FrameRing
+
+    path = tmp_path / "slam.sock"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(path))
+    srv.listen(2)
+    depth = yaml.safe_load((REPO / "config/real/depth.yaml").read_text())
+    m = np.eye(4)
+    m[:3, :3] = ((0.0, 0.0, 1.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0))
+    m[:3, 3] = (0.4, 0.0, 0.2)
+    depth["mount"].update(base_from_optical=m.ravel().tolist(), rides_lift=False, measured=True,
+                          record={"serial": "123", "sha12": "0123456789ab"})
+    ring = FrameRing(depth_bound_ns=None, color_bound_ns=None, receive_gap_ns=300_000_000, capacity=16, queue_max=32,
+                     color_pair_max_ns=67_000_000, camera_generation=1, profile_sha256=None,
+                     mount_record="0123456789ab", provisional_depth_bound_ns=50_000_000)
+    owner = SimpleNamespace(ring=ring, serial="123")
+    sys.path.insert(0, str(REPO / "tests" / "unit" / "perception"))
+    from test_bundled_layered_front import _spec
+
+    try:
+        for with_owner in (True, False):
+            tx, rx = pair()
+            prep = _prep(tmp_path)
+            prep.owner_files = {"depth": yaml.safe_dump(depth).encode()}
+            prep.base_z_m = 0.05
+            prep.cfg = SimpleNamespace(start_rear=(0.0, 0.0, 0.0), pallet_id="P-S10", check_pallet_pose=(3.0, 0.0, 0.0))
+            src = rr.make_real_sources(prep, SimpleNamespace(state=None), SimpleNamespace(), scan_sock=rx,
+                                       slam_socket=str(path), owner=owner if with_owner else None,
+                                       recognition_spec=(_spec(), "sh") if with_owner else None)
+            if with_owner:
+                assert src.recognition is not None and src.recognition_reason is None
+                assert src.recognition.ranges.recognition_range("P-S10")[0].x == 3.0
+                assert src.recognition.warnings()["ring_bound_provisional"] == {"depth_bound_s": 0.05}
+            else:
+                assert src.recognition is None and src.recognition_reason == "no_ring"
+            for fn in src.closers:
+                fn()
+            tx.close()
+    finally:
+        srv.close()

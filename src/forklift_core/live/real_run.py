@@ -378,6 +378,9 @@ class RunPrep:
     judgement: list | None = None
     # 5b-2b: the owner's files as prep read them once (``read_owner_files``), None without ``paths.imu_owner``
     owner_files: dict | None = None
+    # the floor -> base_link height from the URDF bytes prep judged (the recognition feed's scenes; 2026-12-05 feed
+    # plan; Codex feed round 3 P2-4: not the path opened again), None when it could not be read
+    base_z_m: float | None = None
 
 
 class _Handover:
@@ -753,7 +756,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         owner_files, owner_hashes = read_owner_files(paths, hashes)
         hashes.update(owner_hashes)
     epoch = secrets.randbelow(0x7FFFFFFE) + 1 if epoch is None else int(epoch)
-    prep = RunPrep(paths=paths, cfg=cfg, data=data, vehicle=vehicle, kin=kin, settings=settings, planner=planner,
+    prep = RunPrep(base_z_m=_base_z_or_none(urdf_src), paths=paths, cfg=cfg, data=data, vehicle=vehicle, kin=kin,
+                   settings=settings, planner=planner,
                    cap=cap, geometry=geometry, rear_offset_m=rear_offset, body_front_m=axle_to_tip - carriage,
                    map_id=map_id, occupancy=occupancy, obstacles=obstacles, watches=watches, layer_cfg=layer_cfg,
                    budget_s=budget_s, overdue_end_s=overdue_end_s, channels=RealChannels(), epoch=epoch,
@@ -806,6 +810,10 @@ class RunSources:
     # the operating run (unlock U2a): whether the IMU qualified (C7, plan 2.7 -- None: not judged, a HIL run)
     imu_qualified: bool | None = None
     imu_reason: str | None = None  # 5b-2b: why C7 left the owner's IMU unqualified (a run event), None when it stands
+    # the recognition feed (docs/plans/2026-12-05-recognition-feed.md): the loop's ``Setup`` or None, and why it is off
+    recognition: object = None
+    recognition_reason: str | None = None
+    recognition_feed: object = None  # real_recognition_feed.Feed (its warnings' run events)
     replay: object = None  # replay_assembly.ReplayControl (7r): the run's EOF, drain and read-failure step
 
 
@@ -862,7 +870,8 @@ def make_run_sources(prep: RunPrep, host, transport, *, slam_socket: str | None 
 
 
 def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket: str, imu_device=None,
-                      clock=time.monotonic_ns, connect_timeout_s: float = 5.0) -> RunSources:
+                      clock=time.monotonic_ns, connect_timeout_s: float = 5.0, owner=None,
+                      recognition_spec=None) -> RunSources:
     """The operating REAL run's sources (docs/plans/2026-11-26-real-operating-assembly.md 2.2, unlock U2a). This call
     owns ``scan_sock`` (the scan container's socket, bound by the caller): it is closed on any failure here and by the
     run's closers afterwards.
@@ -877,7 +886,11 @@ def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket:
       watch. An unqualified IMU leaves ``imu`` None and ``imu_qualified`` False (the runtime readiness judges it, U3);
       a device started and found unfit is stopped again (a failed stop stays on the closers to be tried again).
 
-    No depth source (7e-2b on hold)."""
+    - with ``owner`` (the held D435i owner) and its frame ring, the recognition feed (2026-12-05 feed plan): the loop's
+      still-observation ``Setup`` on the ring, the measured mount and the S10-A placement; ``recognition_spec`` is
+      ``(spec, spec_hash)`` of the bundled pallet. Recognition off (``recognition_reason``) never refuses the run.
+
+    No D5 depth source (7e-2b on hold)."""
     from forklift_core.live.real_sources import RealScanSource, start_real_imu
 
     closers: list = [lambda: _close_quietly(scan_sock)]
@@ -895,14 +908,71 @@ def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket:
             qualified, imu, imu_reason = _owner_imu(prep, imu_device, closers, start_real_imu)
         elif imu_device is not None:
             qualified, imu = _real_imu(prep, imu_device, closers, start_real_imu)
+        # the feed inside the closers' scope: whatever it starts is closed with the rest on a failure (round 3 P2-3)
+        feed_made, recognition_reason = _real_recognition(prep, owner, recognition_spec, closers, clock, box)
     except BaseException:
         _run_closers(closers)
         raise
     sources.scans, sources.imu, sources.imu_qualified, sources.imu_reason = scan, imu, qualified, imu_reason
+    sources.recognition = None if feed_made is None else feed_made.setup
+    sources.recognition_feed, sources.recognition_reason = feed_made, recognition_reason
     sources.slam_feed = scan.offer_for
     sources.closers = closers
     sources.on_assembled.append(lambda loop: box.__setitem__("loop", loop))
     return sources
+
+
+RECOGNITION_CONFIG = REPO / "config/real/recognition_bundled.yaml"
+
+
+def _base_z_or_none(urdf_src):
+    """The floor -> base_link height of the URDF (path or the bytes prep judged), None when it cannot be read."""
+    from forklift_core.live.real_depth import base_z_from_urdf
+
+    try:
+        return float(base_z_from_urdf(io.BytesIO(urdf_src) if isinstance(urdf_src, bytes) else urdf_src))
+    except Exception:  # noqa: BLE001 -- the recognition feed's input only: off with a reason, never the run
+        return None
+
+
+def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
+    """(Feed or None, reason or None): the feed on the owner's ring (module text of ``make_real_sources``). Optional:
+    every failure here is a reason, never a refusal of the run."""
+    ring = getattr(owner, "ring", None)
+    if owner is None or ring is None:
+        return None, "no_ring"
+    try:
+        from forklift_core.live import real_recognition_feed as feed
+    except Exception as err:  # noqa: BLE001 -- optional (Codex feed round 4 P2-2)
+        return None, f"setup_failed:{type(err).__name__}"
+    try:
+        import yaml
+
+        from forklift_core.perception.bundled_recognition import load_recognition_config
+
+        if spec_pair is None:
+            raise feed.FeedRefused("no_spec")
+        files = getattr(prep, "owner_files", None) or {}
+        if files.get("depth") is None:
+            raise feed.FeedRefused("no_depth_config")
+        if getattr(prep, "base_z_m", None) is None:
+            raise feed.FeedRefused("no_base_z")
+        depth_raw = yaml.safe_load(files["depth"].decode("utf-8"))
+        mount = feed.mount_from_depth(depth_raw, base_z_m=prep.base_z_m, opened_serial=getattr(owner, "serial", None))
+        cfg_bytes = RECOGNITION_CONFIG.read_bytes()  # one read: hashed and parsed (round 3 P2-4)
+        recognition = load_recognition_config(RECOGNITION_CONFIG, data=cfg_bytes)
+        spec, spec_hash = spec_pair
+        made = feed.build_setup(ring=ring, mount=mount, spec=spec, spec_hash=str(spec_hash),
+                                recognition=recognition, config_hash=hashlib.sha256(cfg_bytes).hexdigest(),
+                                pallet_id=prep.cfg.pallet_id, check_pallet_pose=prep.cfg.check_pallet_pose,
+                                map_id=prep.map_id, rear_offset_m=prep.rear_offset_m, clock=clock,
+                                lift_now=lambda: box["loop"]._measured_lift() if "loop" in box else None,  # noqa: SLF001
+                                closers=closers)
+    except feed.FeedRefused as err:
+        return None, err.reason
+    except Exception as err:  # noqa: BLE001 -- a config that does not parse, a worker thread that did not start
+        return None, f"setup_failed:{type(err).__name__}"
+    return made, None
 
 
 def _close_quietly(sock) -> None:
@@ -1656,7 +1726,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                         imu_source=None if sources.imu is None or imu_unqualified else _ImuGuard(sources.imu, mark),
                         scan_feed=scan_feed, events=events, operating=operating,
                         scan_events=scan_events if operating else None, imu_unqualified=imu_unqualified,
-                        d5_region=hooks.bypass_region)
+                        d5_region=hooks.bypass_region, recognition=getattr(sources, "recognition", None))
+        made_feed = getattr(sources, "recognition_feed", None)
+        if made_feed is not None:
+            made_feed.events = events  # the feed's warnings, a run row whenever they change (Codex feed round 3 P2-6)
         loop.scan_refusal = lambda: getattr(scans, "last_refusal", None)
         if operating:
             # U3b-1 (plan 2.2, 2.4): the approved placement and the run-time margins (the run sets its deadline)

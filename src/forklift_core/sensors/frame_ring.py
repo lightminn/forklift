@@ -35,6 +35,11 @@ the frame is queued, and a query judges the gap at the ring's own time when it h
 then unused). The clock must be fast and non-blocking (it is read under the queue lock the callbacks share;
 ``time.monotonic_ns`` is). Without a clock (synchronous input, tests) a push is taken as copied at once unless ``done_ns`` says
 otherwise; asynchronous copies need the clock or ``done_ns`` to be judged the same with or without a query.
+
+A depth stream without an approved bound but with ``provisional_depth_bound_ns`` (docs/plans/
+2026-12-05-recognition-feed.md 7) is judged the same way under that bound and its frames are kept marked
+``provisional``; ``window`` gives them only to a caller that passes ``provisional_ok=True`` (the recognition's still
+observation, which records the bound as a warning), and to everyone else answers as for a diagnostic stream.
 """
 
 from __future__ import annotations
@@ -61,7 +66,11 @@ class FrameWindow:
 
 
 class _Stream:
-    def __init__(self, bound_ns, capacity: int) -> None:
+    def __init__(self, bound_ns, capacity: int, provisional_ns=None) -> None:
+        # no approved bound: the provisional one, if given, keeps the frames marked ``provisional`` (2026-12-05 feed
+        # plan 7) -- only a caller that asks for them (``window(provisional_ok=True)``) gets them
+        self.provisional = bound_ns is None and provisional_ns is not None
+        bound_ns = provisional_ns if bound_ns is None else bound_ns
         self.bound_ns = None if bound_ns is None else int(bound_ns)
         self.capacity = capacity
         self.kept: deque = deque()
@@ -74,14 +83,14 @@ class _Stream:
 class FrameRing:
     def __init__(self, *, depth_bound_ns, color_bound_ns, receive_gap_ns: int, capacity: int, queue_max: int,
                  color_pair_max_ns: int, camera_generation: int, profile_sha256: str | None,
-                 mount_record: str | None, clock=None, loss_probe=None) -> None:
+                 mount_record: str | None, clock=None, loss_probe=None, provisional_depth_bound_ns=None) -> None:
         if int(capacity) <= 0 or int(queue_max) <= 0 or int(receive_gap_ns) <= 0 or int(color_pair_max_ns) < 0:
             raise ValueError("frame_ring: capacity, queue_max and receive_gap_ns must be positive")
         self.capacity, self.queue_max = int(capacity), int(queue_max)
         self.gap_ns, self.pair_ns = int(receive_gap_ns), int(color_pair_max_ns)
         self.camera_generation = int(camera_generation)
         self.profile_sha256, self.mount_record = profile_sha256, mount_record
-        self._streams = {"depth": _Stream(depth_bound_ns, self.capacity),
+        self._streams = {"depth": _Stream(depth_bound_ns, self.capacity, provisional_depth_bound_ns),
                          "color": _Stream(color_bound_ns, self.capacity)}
         self._lock = threading.Lock()  # the ring's state; held by a query and by commit_if_valid's commit
         self._qlock = threading.Lock()  # the queue only: a callback never waits for a query
@@ -101,8 +110,9 @@ class FrameRing:
         self._boundary_ns: int | None = None
         self._last_t1: int | None = None
         self._gap_marked: int | None = None
+        self.provisional_excess_ns = 0  # the largest delay spread past the provisional bound (recorded, feed plan 7)
         self.counts = {"frames": 0, "kept": 0, "expired": 0, "lost": 0, "diagnostic": 0, "dup": 0,
-                       "before_boundary": 0, "after_final": 0, "generations": 0, "late_copy": 0}
+                       "before_boundary": 0, "after_final": 0, "generations": 0, "late_copy": 0, "provisional": 0}
 
     # --- the callback side --------------------------------------------------------------------------------------------
     def push(self, stream: str, t1_ns: int, frame_number, device_time_ms, domain, payload: dict, *,
@@ -293,7 +303,16 @@ class FrameRing:
         a, b = off - drift, off + drift
         limit = s.bound_ns + SLACK_NS
         if s.env_lo is not None and (a - s.env_lo > limit or s.env_hi - b > limit):
-            self._boundary("clock_mismatch", t1, final=True)
+            if not s.provisional:
+                self._boundary("clock_mismatch", t1, final=True)
+                return
+            # a provisional bound is a guess: going past it cuts the generation (the window gathers again in the next
+            # one) and is recorded, never final (feed plan 7, Codex feed round 2 P2-3)
+            excess = max(a - s.env_lo, s.env_hi - b) - s.bound_ns
+            self.provisional_excess_ns = max(self.provisional_excess_ns, int(excess))
+            self.counts["provisional_mismatch"] = self.counts.get("provisional_mismatch", 0) + 1
+            self._boundary("provisional_clock_mismatch", t1, final=False)
+            s.env_lo, s.env_hi, s.last_dev = a, b, dev
             return
         s.env_lo = a if s.env_lo is None else min(s.env_lo, a)
         s.env_hi = b if s.env_hi is None else max(s.env_hi, b)
@@ -306,8 +325,10 @@ class FrameRing:
             s.kept.popleft()
             self.counts["expired"] += 1
         s.kept.append({"frame_number": frame_number, "t0_ns": t0, "t1_ns": t1, "device_time_ms": device_time_ms,
-                       "domain": domain, "payload": payload})
+                       "domain": domain, "payload": payload, "provisional": s.provisional})
         self.counts["kept"] += 1
+        if s.provisional:
+            self.counts["provisional"] += 1
 
     def _settle(self, now_ns: int) -> bool:
         """Judge the queue and the gap at ``now_ns``. True while the gap from the last reception has passed and only a
@@ -337,7 +358,13 @@ class FrameRing:
     def token(self) -> tuple:
         return (self.camera_generation, self.frame_gen)
 
-    def window(self, ta_ns: int, tb_ns: int, n: int, now_ns: int) -> FrameWindow | None:
+    @property
+    def depth_provisional_bound_ns(self) -> int | None:
+        """The depth stream's bound when it is the provisional one (no approved bound), else None."""
+        s = self._streams["depth"]
+        return s.bound_ns if s.provisional else None
+
+    def window(self, ta_ns: int, tb_ns: int, n: int, now_ns: int, *, provisional_ok: bool = False) -> FrameWindow | None:
         if n > self.capacity:
             raise ValueError(f"frame_ring: n {n} above the capacity {self.capacity}")
         with self._lock:
@@ -346,6 +373,8 @@ class FrameRing:
             self._settle(now_ns)
             if self._lost_probed() or self.final is not None or n <= 0 or ta_ns > tb_ns:
                 return None
+            if self._streams["depth"].provisional and not provisional_ok:
+                return None  # as a diagnostic stream: only the recognition's still observation takes these
             inside = [f for f in self._streams["depth"].kept if f["t0_ns"] >= ta_ns and f["t1_ns"] <= tb_ns]
             run = self._recent_run(inside, n)
             if run is None:
@@ -387,7 +416,8 @@ class FrameRing:
         out = {"frame_number": f["frame_number"], "t0_ns": f["t0_ns"], "t1_ns": f["t1_ns"],
                "device_time_ms": f["device_time_ms"], "domain": f["domain"], "z16": p.get("z16"),
                "depth_scale": p.get("depth_scale"), "intrinsics": p.get("intrinsics"),
-               "emitter": (p.get("meta") or {}).get("frame_emitter_mode"), "color": None}
+               "emitter": (p.get("meta") or {}).get("frame_emitter_mode"), "color": None,
+               "provisional": bool(f.get("provisional"))}
         if c is not None:
             q = c["payload"]
             out["color"] = {"frame_number": c["frame_number"], "t0_ns": c["t0_ns"], "t1_ns": c["t1_ns"],
