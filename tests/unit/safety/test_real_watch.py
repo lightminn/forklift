@@ -254,11 +254,15 @@ def test_a_warned_check_is_judged_and_counted_but_never_trips():
         warns.append(res.warn)
         trips.append(res.trip)
     assert set(trips) == {None} and "watch_wheel" in warns and w.counts["watch_wheel"] >= 1
+    # both holds (0.5 s each) reached on the same STATE: the current trips and the wheel warns, each counted once
+    assert CFG.current_hold_s == CFG.wheel_hold_s
     w2 = SafetyWatch(CFG, wheel_radius_m=(0.05, 0.05))
     got = []
     for k in range(40):
         res = w2.step(k * 0.02, armed=True, fresh=True, new_state=True, currents_a=(9.0, 9.0, 0.0, 0.0),
                       wheel_targets_rad_s=(10.0, 10.0), wheel_rates_rad_s=(0.0, 0.0), warn={"watch_wheel"})
         got.append((res.trip, res.warn))
-    assert any(t == "watch_current" for t, _w in got)
-    assert all(t in (None, "watch_current") for t, _w in got)
+        if res.trip is not None:
+            break
+    assert got[-1] == ("watch_current", "watch_wheel") and set(got[:-1]) == {(None, None)}
+    assert w2.counts == {"watch_current": 1, "watch_wheel": 1}

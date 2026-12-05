@@ -648,6 +648,8 @@ def lidar_setup(scan_socket, lidar_mount, lidar_mask, *, degrade: bool):
 
         lid = load_lidar_config()
         if not lid.mount_measured:
+            if lidar_mask:
+                bridge_scan.parse_mask(lidar_mask)  # a mask given is checked even when the lidar is left out
             print("teleop_bridge: config/real/lidar.yaml's mount is not measured (S7): no lidar"
                   + ("" if degrade else " -- a non-DEGRADE session does not drive without it (give --lidar-mount)"),
                   file=sys.stderr)
@@ -697,6 +699,17 @@ def teleop_identity(degrade: bool, duty_cap: float, lidar_note: str | None, part
                       else {**_file_identity_path(parts.path), "sha256": parts.sha256}),  # the bytes the session parsed
             "host_commit": host_commit(),
             "lidar": lidar_note}
+
+
+def loaded_files() -> dict | None:
+    """The content hashes of the files the scan permit and the bridge load (vehicle, its chassis model, the bridge
+    parameters), None when one cannot be read. Taken before and after they load: equal, both loaded these bytes."""
+    try:
+        return {"vehicle": _file_identity(VEHICLE_YAML)["sha256"],
+                "chassis_model": _file_identity(chassis_model_path(VEHICLE_YAML))["sha256"],
+                "bridge_params": _file_identity(BRIDGE_PARAMS_YAML)["sha256"]}
+    except Exception:  # noqa: BLE001 -- any failure to read them: what was loaded is not known (the start stops)
+        return None
 
 
 def config_identity(profile_path: str | None, profile_bytes: bytes | None = None) -> dict:
@@ -931,6 +944,7 @@ def main(argv=None) -> int:
             print(json.dumps({"survey": str(survey.path)}), flush=True)
         floor = SyntheticPermit(args.device, synthetic["bench"]) if args.synthetic_permit else no_scan
         scan_permit = None
+        before = loaded_files()  # the files as the scan permit and the bridge are about to load them
         if scan_args is not None:
             from forklift_core.sensors.scan_feed import bind_socket
 
@@ -948,10 +962,11 @@ def main(argv=None) -> int:
 
             from forklift_core.sensors.scan_feed import ScanFeed
 
+            scan_vehicle = load_real_vehicle(VEHICLE_YAML)  # one read for the permit's vehicle and its speed limit
             scan_permit = bridge_scan.ScanPermit(
                 ScanFeed(sock=scan_sock), mount=scan_args[0], mask_deg=scan_args[1],
                 config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
-                vehicle=load_real_vehicle(VEHICLE_YAML), v_max_mps=load_real_vehicle(VEHICLE_YAML).teleop_speed_limit_mps,
+                vehicle=scan_vehicle, v_max_mps=scan_vehicle.teleop_speed_limit_mps,
                 allow_synthetic=synthetic is not None, degrade=degrade)
         link = (ReconnectingLink(args.device, baud=args.baud, clock=time.monotonic_ns, exclusive=True)
                 if synthetic is None
@@ -961,37 +976,43 @@ def main(argv=None) -> int:
                         safety_watch=not args.no_safety_watch,
                         profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey,
                         degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts)
+        after = loaded_files()
+        if before is None or before != after:
+            # the files changed while the scan permit and the bridge were loading them: which bytes each took is not
+            # known (they may disagree on the speed limit) -- not a quality judgement, so this one still stops
+            print("the configuration files changed while the bridge was loading them: start again", file=sys.stderr)
+            if record is not None:
+                record.put_row({"t": "refused", "why": "config_changing", "before": before, "after": after})
+            return 2
         if identity is not None:
             # the configuration the bridge loaded is the one the header names (Codex #530 P2: the files are read by
-            # the header and by the bridge at two moments)
+            # the header and by the bridge at two moments); ``before`` is what both loaded
             changed = [what for what, then, now in (
-                ("vehicle", identity["vehicle"]["sha256"], _file_identity(VEHICLE_YAML)["sha256"]),
-                ("chassis_model", identity["vehicle"]["chassis_model"]["sha256"],
-                 _file_identity(chassis_model_path(VEHICLE_YAML))["sha256"]),
-                ("bridge_params", identity["bridge_params"]["sha256"], _file_identity(BRIDGE_PARAMS_YAML)["sha256"]))
+                ("vehicle", identity["vehicle"]["sha256"], before["vehicle"]),
+                ("chassis_model", identity["vehicle"]["chassis_model"]["sha256"], before["chassis_model"]),
+                ("bridge_params", identity["bridge_params"]["sha256"], before["bridge_params"]))
                 if then != now]
             if bridge.vehicle.calibration_id != identity["vehicle"]["calibration_id"]:
                 changed.append("calibration_id")
             parts_head = None if teleop_head is None else teleop_head["parts"]
             if parts_head is not None and (bridge.parts is None or parts_head["sha256"] != bridge.parts.sha256):
                 changed.append("teleop_parts")  # the parts file the core loaded is the header's (Codex impl r20 P2)
-            if changed and (survey is not None or profile is not None):
+            if changed and (survey is not None or args.profile):
                 # a survey's or a profile's header is what its build or analysis reads the settings from: a header
                 # that no longer names the files loaded stays refused there
                 print(f"the configuration changed while starting ({', '.join(changed)}): start again (a survey or "
                       "profile record's header must name the files it ran with)", file=sys.stderr)
-                record.put_row({"t": "refused", "why": "config_changed", "what": changed})
+                if record is not None:  # a survey may run on its own record only (Codex warn r1 P1-3)
+                    record.put_row({"t": "refused", "why": "config_changed", "what": changed})
                 return 2
             if changed:
                 # user 2026-12-05: warn, record the files as the bridge loaded them, and go on (was a refusal)
-                now = {"vehicle": _file_identity(VEHICLE_YAML)["sha256"],
-                       "chassis_model": _file_identity(chassis_model_path(VEHICLE_YAML))["sha256"],
-                       "bridge_params": _file_identity(BRIDGE_PARAMS_YAML)["sha256"],
-                       "calibration_id": bridge.vehicle.calibration_id,
+                now = {**before, "calibration_id": bridge.vehicle.calibration_id,
                        "teleop_parts": None if bridge.parts is None else bridge.parts.sha256}
                 print(f"teleop_bridge: the configuration changed while starting ({', '.join(changed)}): going on with "
                       "the files as now loaded (recorded)", file=sys.stderr, flush=True)
-                record.put_row({"t": "config_changed", "what": changed, "now": {k: now[k] for k in changed}})
+                if record is not None:
+                    record.put_row({"t": "config_changed", "what": changed, "now": {k: now[k] for k in changed}})
                 bridge.start_notes.append(f"시작 중 설정 파일이 바뀌었습니다({', '.join(changed)}) — 지금 파일로 계속, "
                                           "기록에 새 해시")
         try:
