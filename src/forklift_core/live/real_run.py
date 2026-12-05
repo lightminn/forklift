@@ -2074,8 +2074,21 @@ class RealRun:
         return late
 
 
+def _site_warnings(prep) -> list:
+    """The site bundle's warnings (lead 2026-12-05: a survey map short of a quality check is used with a warning; the
+    map session's ``SiteBundle.warnings``, each ``{"what", "source", figures...}``); none without a site or the field."""
+    return [dict(w) for w in (getattr(getattr(prep, "site", None), "warnings", None) or ())]
+
+
+def site_warning_lines(prep) -> list:
+    """One screen line per site warning: ``site_warning:<what>[:<which>]`` (the record keeps the figures)."""
+    return [":".join(["site_warning", str(w.get("what"))] + ([str(w["which"])] if w.get("which") else []))
+            for w in _site_warnings(prep)]
+
+
 def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(), extra=None) -> dict:
     return {"t": "head", "synthetic": bool(synthetic), "uninspected": list(uninspected), "start_ns": prep.start_ns,
+            "site_warnings": _site_warnings(prep),
             "hashes": dict(prep.hashes), "map_id": prep.map_id, "model_args": [str(a) for a in model_args],
             "session_epoch": prep.epoch, "check_plan": prep.check_plan, "kernels": dict(prep.kernels),
             "state_rule": "host_receipt",
@@ -2089,4 +2102,4 @@ __all__ = ["EXIT_NOT_DONE", "EXIT_OK", "exit_verdict", "EXIT_RECORD", "EXIT_REFU
            "check_plan", "core_options", "header_row", "lidar_mount", "make_hil_sources", "make_run_sources",
            "map_occupancy", "measurement_view", "mission_geometry",
            "motion_allowed", "pallet_box", "planning_settings", "prepare_run", "read_hil_scene", "read_map",
-           "read_settings", "read_vehicle", "run_welcome", "scene_occupancy", "tick_row"]
+           "read_settings", "read_vehicle", "run_welcome", "scene_occupancy", "site_warning_lines", "tick_row"]

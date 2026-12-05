@@ -759,3 +759,22 @@ def test_the_full_transport_run_ends_itself_once_its_mission_is_done(full):
     assert RealRun.stop_reason(run, 0, 10**12, None) == ("mission_done" if full else None)
     ok = ("deadline", "signal", "mission_done")
     assert rr.exit_verdict("confirmed", "mission_done", results, ok, full_transport=True) == (rr.EXIT_OK, "mission_done")
+
+
+def _prep_with_site(site):
+    return SimpleNamespace(start_ns=1, hashes={}, map_id="m", epoch=1, check_plan={}, kernels={}, site=site)
+
+
+def test_the_site_warnings_go_into_the_head_row_and_one_line_each():
+    """A survey map judged short of a quality check is used with a warning (lead 2026-12-05, the map session's split:
+    ``SiteBundle.warnings``, each ``{"what", "source", figures...}``): the head row keeps them whole and the CLI shows
+    ``site_warning:<what>[:<which>]`` once each. A bundle without the field (before that split) has none."""
+    ws = [{"what": "fit_not_ok", "source": "survey", "position_max_m": 0.07},
+          {"what": "config_changed", "source": "c6", "which": "lidar", "survey": "abc", "now": "def"}]
+    prep = _prep_with_site(SimpleNamespace(warnings=ws))
+    row = rr.header_row(prep, synthetic=False)
+    assert row["site_warnings"] == ws and row["site_warnings"] is not ws
+    assert rr.site_warning_lines(prep) == ["site_warning:fit_not_ok", "site_warning:config_changed:lidar"]
+    for site in (None, SimpleNamespace()):
+        p = _prep_with_site(site)
+        assert rr.header_row(p, synthetic=True)["site_warnings"] == [] and rr.site_warning_lines(p) == []

@@ -464,6 +464,8 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                            "run_id": getattr(held, "run_id", None),
                                                            "duration_s": float(args.duration_s),
                                                            "console_lan": bool(args.console_lan)}))
+    for line in rr.site_warning_lines(prep):  # a warned survey map: one screen line each, the head row keeps figures
+        print(line, file=sys.stderr, flush=True)
     # step 4: the board, its lock taken on the opened fd, its identity read from that fd
     code = _open_board(factory, args.device, rlt, held, end)
     if code is not None:
@@ -1086,6 +1088,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                                     "duration_s": float(args.duration_s), "injections": injections,
                                     # 7r plan 4: what was replayed and the output marks
                                     **({} if prep.replay is None else prep.replay.head())}))
+    for line in rr.site_warning_lines(prep):
+        print(line, file=sys.stderr, flush=True)
     # ④ the host and the transport: the first STATE of a verified HIL board
     host = real_host(rr.RUN_HOST_CFG, client=Client.HIL)
     transport = rlt.LoopTtyTransport(held.pty.slave)
