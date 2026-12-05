@@ -501,3 +501,25 @@ def test_a_later_hold_with_another_target_still_unconfirmed_stays_the_emergency(
     r.tick_cost_ns = 52 * MS
     rec = r.tick()
     assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
+
+
+def test_an_older_hold_never_written_does_not_stop_a_slow_adoption_tick():
+    """Codex transport round 40 P2: a hold of another target that met EAGAIN at its first byte and was replaced in the
+    queue stays in the book unwritten; a hold goes out only in the tick that made it, so it never reaches the MCU and
+    the adoption tick's hold is dropped without a latch."""
+    import math
+
+    from forklift_core.live.output_book import Frame
+
+    MS = 1_000_000
+    r = transport_rig()
+    _standing_until_the_adoption_tick(r)
+    c = r.loop.book.confirmed
+    r.loop.book.frames.append(Frame(0x7FFC, c.boot_id, c.arm_gen, r.now + 90 * MS, 0.0, 0.0,
+                                    (float(c.steering[0]) + 2 * math.pi / 4096,), float(c.lift_m), False, "hold",
+                                    queued_ns=r.now - 10 * MS))
+    r.tick_cost_ns = 52 * MS
+    rec = r.tick()
+    r.tick_cost_ns = 0
+    assert r.core.pending is None and rec.branch != "emergency", (rec.branch, rec.reason)
+    assert r.permit.state in (ra.READY, ra.DRIVING)
