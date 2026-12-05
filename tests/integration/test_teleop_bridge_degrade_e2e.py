@@ -136,7 +136,7 @@ def test_an_encoder_lost_mid_drive_keeps_driving_and_the_next_arm(run):
     assert not stops(r) and r.b.host.state.mode == Mode.ARMED
     wheels = r.recs[-1]["parts"]["mt"]["wheels"]
     assert all(w["state"] == "unconfirmed" for w in wheels), wheels
-    assert r.recs[-1]["speed"]["valid"] is False
+    assert r.recs[-1]["speed"] is None and r.recs[-1]["speed_invalid"], r.recs[-1].get("speed_invalid")  # unmeasured
     r.c.stop()
     r.cycles(30)
     assert r.b.host.state.mode == Mode.DISARMED
