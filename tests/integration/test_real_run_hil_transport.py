@@ -39,8 +39,9 @@ STANDING = ("lift", "lower", "settle", "home_settle")
 
 @contextlib.contextmanager
 def session(run: Runner):
-    """The console on the runner, and the runner always reclaimed whatever fails (Codex round 24 P2): the console's own
-    close may fail or time out, the runner is then signalled and, failing that, killed."""
+    """The console on the runner, and the runner and its MCU model always reclaimed whatever fails (Codex rounds 24-26
+    P2): the console's close may fail or time out; the runner is signalled and, failing that, killed; the model is
+    checked and ended whether the runner ended first or not; the runner's pipes closed."""
     c = None
     try:
         c = Console(run.port)
@@ -50,31 +51,75 @@ def session(run: Runner):
             with contextlib.suppress(Exception):
                 c.close()
         if run.proc.returncode is None:  # not reaped by the test itself
-            try:
-                run.finish(signal.SIGTERM)
-            except Exception:  # noqa: BLE001 -- a runner that will not end is killed, with this run's MCU model
-                run.kill()
-                kill_model_of(run)
+            with contextlib.suppress(Exception):
+                run.proc.send_signal(signal.SIGTERM)
+                run.proc.wait(30)
+            if run.proc.poll() is None:
+                run.proc.kill()
+                run.proc.wait(10)
+        kill_model_of(run)  # independent of the runner's end: a model may outlive it
+        for pipe in (run.proc.stdout, run.proc.stderr):
+            with contextlib.suppress(Exception):
+                pipe.close()
 
 
-def kill_model_of(run: Runner) -> None:
-    """This run's MCU model (its own session: the runner's kill does not reach it; Codex round 24-25 P2) -- found by
-    this run's own accept-log path as one argument of its command line, this user's processes only."""
+def _pidfd_open(pid: int) -> int:
     import os
 
-    mark = str(run.out / "accept.log").encode()
-    for pid in os.listdir("/proc"):
-        if not pid.isdigit():
-            continue
-        try:
-            if os.stat(f"/proc/{pid}").st_uid != os.getuid():
-                continue
-            with open(f"/proc/{pid}/cmdline", "rb") as f:
-                if mark not in f.read().split(b"\0"):  # one whole argument, not a prefix of another path
-                    continue
-            os.kill(int(pid), signal.SIGKILL)
-        except (OSError, ProcessLookupError):
-            continue
+    if hasattr(os, "pidfd_open"):
+        return os.pidfd_open(pid)
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.syscall(434, int(pid), 0)  # pidfd_open: one number on every architecture (Linux 5.3)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), "pidfd_open")
+    return fd
+
+
+def _pidfd_signal(pidfd: int, sig: int) -> None:
+    if hasattr(signal, "pidfd_send_signal"):
+        signal.pidfd_send_signal(pidfd, sig)
+        return
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.syscall(424, int(pidfd), int(sig), None, 0) < 0:  # pidfd_send_signal (Linux 5.1)
+        raise OSError(ctypes.get_errno(), "pidfd_send_signal")
+
+
+def kill_model_of(run: Runner) -> bool:
+    """This run's MCU model, ended if it still runs: its pid from the run's own head row, held by a pidfd; the process
+    must be the model binary the head names with ``--accept-log <this run's accept.log>`` -- read between two liveness
+    checks on the pidfd (a live process's pid is never reused) -- and is signalled through the pidfd. True when it was
+    ended here (Codex round 26 P2: a log path alone also names a reader of that log)."""
+    import os
+
+    try:
+        head = next(r for r in run.rows() if r.get("t") == "head")
+        pid, model = int(head["model_pid"]), Path(head["model"]).resolve()
+    except (OSError, ValueError, KeyError, StopIteration):
+        return False
+    try:
+        pidfd = _pidfd_open(pid)
+    except OSError:  # gone already
+        return False
+    try:
+        _pidfd_signal(pidfd, 0)
+        exe = Path(os.readlink(f"/proc/{pid}/exe")).resolve()
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = f.read().split(b"\0")
+        _pidfd_signal(pidfd, 0)  # still the same live process: what was read was its own
+        mark = str(run.out / "accept.log").encode()
+        pairs = list(zip(argv, argv[1:]))
+        if exe != model or (b"--accept-log", mark) not in pairs:
+            return False
+        _pidfd_signal(pidfd, signal.SIGKILL)
+        return True
+    except OSError:  # it ended meanwhile
+        return False
+    finally:
+        os.close(pidfd)
 
 
 def closed_record(state: Path) -> None:
