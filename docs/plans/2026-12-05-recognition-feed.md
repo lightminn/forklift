@@ -124,3 +124,13 @@ here. The option must not touch the IMU timing approval / C7 path (5b-2b). The o
   the opened camera's serial; a spread past the provisional bound must not end the ring; the distortion exception and
   where the warnings go), P3 1 (C's stop distance in the revision). Taken: items 3, 4, 5, 7; the lift reference stays a
   warning until the calibration tool records it (follow-up).
+- Codex implementation round 3: no new P1; P2 6 (another token inside a commit waited on the ring lock; the
+  provisional ring changed every owner's diagnostic counts, so only the operating run's owner turns it on; the optional
+  feed's failures and imports could refuse the run, and its setup sat outside the closers' scope; the config hash and
+  the base height re-read files prep had judged; an all-zero mount projected onto a rotation; the warnings never reached
+  the run log), P3 2 (one `sys.path` place; an operating-path test). All taken except the `sys.path` note (conditional,
+  kept).
+- Codex implementation round 4: no new P1; P2 2 (an earlier observation's frame warnings on a later one without
+  frames; import failures outside the handled scope), P3 1 (the loop test on the operating run). All taken.
+- Codex implementation round 5: no new P1/P2. P3 1 left as a follow-up: an observation that ends (`stop_ended`)
+  before its first window still shows the previous one's `lift_unknown`; candidates are not affected.
