@@ -1003,3 +1003,21 @@ def test_the_session_runs_with_the_garbage_collector_frozen_after_its_start_up()
     tool._run_session(Done(None), SimpleNamespace(counts={}), 1.0, None, _Rec(),  # noqa: SLF001
                       SimpleNamespace(trace=None), end)
     assert seen == [True]
+
+
+def test_the_hil_run_prepares_with_the_layer_and_budget_files_it_was_given(tmp_path, monkeypatch):
+    """Codex flaky-tests round 1 P2: ``--layer`` and ``--budget`` reach the HIL run's preparation (the operating run
+    already passed them; the HIL one fell back to the shipped files)."""
+    from forklift_core.live import real_run as rr
+
+    seen = {}
+
+    def prepare_run(paths, stop=None):
+        seen["paths"] = paths
+        raise rr.RunCancelled()
+    monkeypatch.setattr(rr, "prepare_run", prepare_run)
+    layer, budget = tmp_path / "layer.yaml", tmp_path / "budget.yaml"
+    args = tool.build_parser().parse_args(["--run", "--hil", "--layer", str(layer), "--budget", str(budget),
+                                           "--out-dir", str(tmp_path / "rec"), "--duration-s", "1"])
+    assert tool._run_hil(args, None, None, (), ()) == tool.EXIT_FAILED  # noqa: SLF001
+    assert seen["paths"].layer == layer and seen["paths"].budget == budget

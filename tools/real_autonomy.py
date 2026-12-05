@@ -1032,6 +1032,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
     from forklift_core.live.real_assembly import AssemblyRefused
 
     paths = rr.RunPaths(s10a=args.s10a, settings=args.settings, vehicle=args.vehicle, watch=args.watch,
+                        layer=args.layer, budget=args.budget,  # as the operating run (Codex flaky-tests round 1 P2)
                         map_bundle=args.map_bundle, hil=True, replay=args.replay, lidar_config=args.lidar_config,
                         imu_config=args.imu_config, allow_synthetic=bool(args.allow_synthetic),
                         full_transport=bool(getattr(args, "full_transport", False)))
@@ -1378,9 +1379,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--vehicle", type=Path, default=REPO / "config/real/vehicle.yaml")
     ap.add_argument("--watch", type=Path, default=REPO / "config/real/safety_watch.yaml")
     ap.add_argument("--layer", type=Path, default=REPO / "config/real/obstacle_layer_real.yaml",
-                    help="--client real: the operating obstacle layer (its stop model is C13's)")
+                    help="the obstacle layer (its stop model is C13's; --client real and --hil)")
     ap.add_argument("--budget", type=Path, default=REPO / "config/real/obstacle_layer.yaml",
-                    help="--client real: the layer latency budget file")
+                    help="the layer latency budget file (--client real and --hil)")
     ap.add_argument("--map-bundle", type=Path, default=None,
                     help="the surveyed map bundle (verified by its manifest; its map id must be s10a.yaml's)")
     ap.add_argument("--out", type=Path, default=None)
