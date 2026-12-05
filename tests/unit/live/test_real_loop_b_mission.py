@@ -254,3 +254,102 @@ def test_leaving_bs_cross_track_bound_ends_the_mission_b_off_path():
     r.core.paths["approach"].poses[:, 1] += 0.15  # the truck now 0.15 m beside the path it follows
     run_until(r, lambda: ended(r))
     assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "b_off_path")
+
+
+# --- 10b-2 decision 2: the per-write identity check, the first-drive proof and the in-memory handoff ------------------
+def gate_refused(events, prefix):
+    return [e for e in events if e.get("t") == "gate" and str(e.get("verdict", "")).startswith(prefix)]
+
+
+def moving_drives(r, k=0):
+    return [m for _, _, _, m in r.transport.sent[k:]
+            if isinstance(m, Drive) and (m.left_wheel_rad_s != 0.0 or m.right_wheel_rad_s != 0.0)]
+
+
+def test_a_camera_lost_after_the_preparation_refuses_the_arm_and_nothing_moves():
+    r = b_rig()
+    events = []
+    r.loop.events = events.append
+    b_submitted(r)
+    run_until(r, lambda: r.loop.frozen is not None)
+    r.ring.valid = False  # the camera generation ended between the preparation and the ARM
+    run_until(r, lambda: r.permit.state == ra.LATCHED)
+    assert gate_refused(events, "rec_write:camera_changed"), [e["verdict"] for e in events if e.get("t") == "gate"]
+    assert "rec_write:camera_changed" in str(r.core.commands.end_reason)
+    assert not moving_drives(r)
+
+
+def test_a_geometry_failing_at_the_write_refuses_at_the_gate():
+    r = b_rig()
+    events = []
+    r.loop.events = events.append
+    b_submitted(r)
+    run_until(r, lambda: r.loop.frozen is not None)
+    rec_ = r.loop.recognition
+    full = rec_.registration_why
+    # the geometry fails only at the write's own instant (the readiness, judged earlier, still passed it)
+    rec_.registration_why = lambda view, token=True: full(view) if token else "b_range_out"
+    run_until(r, lambda: r.permit.state == ra.LATCHED)
+    assert gate_refused(events, "rec_write:b_range_out"), [e["verdict"] for e in events if e.get("t") == "gate"]
+    assert not moving_drives(r)
+
+
+def test_the_second_moving_frame_waits_for_the_first_ones_state_proof():
+    r = b_rig()
+    events = []
+    r.loop.events = events.append
+    b_submitted(r)
+    run_until(r, lambda: ended(r))
+    fd = r.loop._first_drive  # noqa: SLF001
+    assert fd is not None and fd["proven"] is True and fd["mission_id"] == r.core.commands.mission_id
+    moving = [(ns, seq) for ns, kind, seq, m in r.transport.sent
+              if isinstance(m, Drive) and (m.left_wheel_rad_s != 0.0 or m.right_wheel_rad_s != 0.0)]
+    assert moving[0][1] == fd["seq"] and moving[1][0] >= fd["proven_ns"]
+
+
+def test_a_first_drive_never_proven_before_its_expiry_ends_the_mission_stop_ended():
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    fd = r.loop._first_drive  # noqa: SLF001
+    # no STATE ever names it (a sequence the MCU never applied) and its validity has passed
+    fd.update(proven=False, seq=0xFFFF, expires_ns=r.now - 1)
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "stop_ended")
+
+
+def test_a_zero_frame_before_the_first_drives_proof_ends_the_mission_first_drive_unproven():
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    fd = r.loop._first_drive  # noqa: SLF001
+    fd["proven"], fd["superseded"] = False, True  # a HOLD or a safety stop went out before the STATE proof
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "first_drive_unproven")
+
+
+def test_the_b_end_leaves_an_in_memory_handoff_after_disarm_and_a_new_registration_clears_it():
+    r = b_rig()
+    reg = b_submitted(r)
+    run_until(r, lambda: ended(r))
+    assert r.loop.real_status(r.now)["recognition_handoff"] is None  # not before the DISARM is confirmed
+    run_until(r, lambda: r.loop.real_status(r.now)["recognition_handoff"] is not None)
+    h = r.loop.real_status(r.now)["recognition_handoff"]
+    assert h["pallet_id"] == PID and h["b_register_serial"] == reg["register_serial"]
+    assert h["warnings"] == ["handoff_not_durable"] and len(h["end_odom_rear"]) == 3 and len(h["b_face_base"]) == 3
+    gen = h["handoff_gen"]
+    r.loop.recognition.note_origin(PID, "A", reg["register_serial"] + 1, reg["targets_revision"])
+    r.tick()
+    assert r.loop.real_status(r.now)["recognition_handoff"] is None
+    assert r.loop.recognition.handoff_gen > gen
+
+
+def test_a_failed_b_leaves_no_handoff():
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and "approach" in r.core.paths)
+    r.core.paths["approach"].poses[:, 1] += 0.15
+    run_until(r, lambda: ended(r))
+    run_until(r, lambda: r.permit.state == ra.LATCHED)
+    r.tick(50)
+    assert r.loop.real_status(r.now)["recognition_handoff"] is None

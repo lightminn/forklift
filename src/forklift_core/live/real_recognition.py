@@ -153,6 +153,10 @@ class Recognition:
         self._results: dict[str, rw.Result] = {}
         self.origin: dict[str, Origin] = {}
         self.registration: Registration | None = None
+        # 10b-2 (plan decision 2, handoff): the B end's row, in memory (handoff_not_durable); every new registration
+        # and every invalidation bumps the generation and drops it
+        self.handoff: dict | None = None
+        self.handoff_gen = 0
         self._boundary: Any = _UNSEEN  # the console lease the table was made under (Codex 10b-1 round 1 P2-5)
 
     # --- the tick ------------------------------------------------------------------------------------------------
@@ -444,8 +448,20 @@ class Recognition:
             return "mount_changed"
         return rw.recheck(cand, res, view.correction)
 
-    def registration_why(self, view: View) -> str | None:
-        """Design 4.3's five conditions on the current recognition registration (None: valid)."""
+    def invalidate_handoff(self, why: str) -> None:
+        if self.handoff is not None and self._emit is not None:
+            self._emit({"t": "handoff_cleared", "why": str(why), "handoff_gen": self.handoff_gen})
+        self.handoff = None
+        self.handoff_gen += 1
+
+    def token_ok(self, token, now_ns: int) -> bool:
+        """The camera token at the transmit gate: the bounded read where the ring has one."""
+        bounded = getattr(self.s.ring, "token_valid_bounded", None)
+        return bool(bounded(token, now_ns) if bounded is not None else self.s.ring.token_valid(token, now_ns))
+
+    def registration_why(self, view: View, *, token: bool = True) -> str | None:
+        """Design 4.3's five conditions on the current recognition registration (None: valid). ``token=False``: the
+        geometry only (the transmit gate reads the camera token itself, last)."""
         reg = self.registration
         if reg is None:
             return "pallet_not_registered"
@@ -459,7 +475,7 @@ class Recognition:
         why = self.currency(reg.candidate, reg.result, view)
         if why is not None:
             return why
-        if not self.s.ring.token_valid(reg.candidate.token, view.now_ns):
+        if token and not self.s.ring.token_valid(reg.candidate.token, view.now_ns):
             return "camera_changed"
         # round 2 P2-1: the registered centre itself (the candidate's face under the current correction) inside the
         # range, and its members' blockage (plan 2026-12-05 1). The drift is a warning (``registration_warnings``).
@@ -482,6 +498,7 @@ class Recognition:
     def note_origin(self, pallet_id: str, stage: str, register_serial: int, targets_revision: int,
                     candidate_id: str | None = None) -> None:
         self.origin[pallet_id] = Origin(stage, int(register_serial), int(targets_revision), candidate_id)
+        self.invalidate_handoff(f"registered:{stage}")  # 10b-2: any new registration ends the B handoff
         if stage == "A" and self.registration is not None and self.registration.pallet_id == pallet_id:
             self.registration = None  # an A pose replaces the recognition registration of that pallet
 

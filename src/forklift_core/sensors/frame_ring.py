@@ -450,6 +450,19 @@ class FrameRing:
             pending = self._settle(now_ns)
             return not self._lost_probed() and self.final is None and not pending and tuple(token) == self.token
 
+    def still_valid_bounded(self, token, now_ns: int, timeout_s: float = 0.002) -> bool:
+        """``still_valid`` for the transmit gate (plan 2026-12-06 decision 2): the ring's lock waited for at most
+        ``timeout_s`` -- busy longer, the token counts as not valid (fail closed, never a stalled write)."""
+        if not self._lock.acquire(timeout=float(timeout_s)):
+            return False
+        try:
+            if self._lost_probed():
+                return False
+            pending = self._settle(now_ns)
+            return not self._lost_probed() and self.final is None and not pending and tuple(token) == self.token
+        finally:
+            self._lock.release()
+
     def commit_if_valid(self, token, now_ns: int, commit) -> bool:
         """Check the token and, only if it is still current, call ``commit()`` -- both under the ring's lock, which a
         loss notice takes too: a loss is judged either before the check or after the commit returned. Refused while a
