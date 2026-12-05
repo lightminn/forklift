@@ -2058,7 +2058,9 @@ def main(argv=None) -> int:
                 survey=a.survey, final_raw=final_raw, fit_raw=fit_raw, site_check=site_check, l4=l4,
                 erase=None, inputs=inputs, settings=settings,  # only `all` makes an erase block (C3c-2)
                 layout_path=a.site_layout,
-                l4_container=None if a.l4_container is None else (_read_container(a.l4_container) or {}))
+                # without a record given, the build's own trace decides as in `all` (Codex code round 5 P2)
+                l4_container=l4_container_record(Path(a.inputs).parent) if a.l4_container is None
+                else (_read_container(a.l4_container) or {}))
         except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:  # round 3 P2: a file gone or a
             return _input_unreadable(exc)  # value of the wrong shape inside a step file
         tmp = _write_new(a.out, json.dumps(result, indent=1))

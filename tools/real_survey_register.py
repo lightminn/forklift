@@ -231,6 +231,19 @@ def _refuse(jpath: Path, jr: dict, code: int, reason: str, fix: str | None = Non
     raise Stop(code, reason, state="refused", fix=fix)
 
 
+def _link_chain(path) -> set:
+    """Every name a writer may lock the file by: the path as given, each link it goes through (a writer replaces the
+    link it was given) and the file at the end (Codex code rounds 3-5 P1)."""
+    names, cur = set(), os.path.abspath(path)
+    for _ in range(40):  # the kernel's own limit on links followed
+        names.add(cur)
+        if not os.path.islink(cur):
+            break
+        cur = os.path.abspath(os.path.join(os.path.dirname(cur), os.readlink(cur)))
+    names.add(os.path.realpath(path))
+    return names
+
+
 @contextlib.contextmanager
 def _settings_held(a):
     """The lidar and vehicle settings held against ``patch_config`` (the calibration tool's writer takes the same
@@ -238,8 +251,7 @@ def _settings_held(a):
     replacing a file between the check and the registry write). Shared: two registrations do not block each other.
     The chassis URDF is written only by the model generator on a development checkout (plan 5)."""
     with contextlib.ExitStack() as stack:
-        # the path as given and the file it names, so a writer given either name is held (rounds 3-4 P1)
-        for path in sorted({f(q) for q in (a.lidar, a.vehicle) for f in (os.path.abspath, os.path.realpath)}):
+        for path in sorted(_link_chain(a.lidar) | _link_chain(a.vehicle)):  # whichever name a writer was given
             f = stack.enter_context(open(f"{path}.lock", "a+"))  # noqa: PTH123
             fcntl.flock(f, fcntl.LOCK_SH)
         yield

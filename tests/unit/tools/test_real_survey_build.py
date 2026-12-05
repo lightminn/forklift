@@ -1045,6 +1045,7 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("l4_run_relabelled_no_token", "l4_inputs_mismatch"),
                                           ("l4_precheck_with_a_container", "l4_inputs_mismatch"),
                                           ("l4_precheck_truncated_container", "l4_inputs_mismatch"),
+                                          ("l4_precheck_bridge_folder", "l4_inputs_mismatch"),
                                           ("l4_other_map", "check_map_mismatch"),
                                           ("input_changed", "input_changed"), ("copy_gone", "input_changed"),
                                           ("copy_added", "input_changed"), ("no_list", "input_changed"),
@@ -1112,6 +1113,10 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
         kw["container"] = "TRUNCATED" if case.endswith("truncated_container") else _container(
             tmp_path / "b1", _l4_pass(folder, tmp_path / "b1", settings, m),
             Config={"Labels": {"forklift.l4_token": "u" * 32}})
+    elif case == "l4_precheck_bridge_folder":  # round 5 P2: no record given, the build's bridge folder decides
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, verdict="fail", stage="precheck",
+                            reason="not_localized")
+        (tmp_path / "b1" / "l4_bridge").mkdir()
     elif case == "l4_precheck_pass":  # a combination L4 never writes: the bridge binding would be skipped
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, stage="precheck")
     elif case == "l4_other_map":

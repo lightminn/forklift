@@ -815,11 +815,14 @@ def test_a_symlinked_settings_file_is_held_by_its_link_and_its_target_name(tmp_p
     import argparse
     import fcntl
 
-    target, link, vehicle = tmp_path / "lidar.yaml", tmp_path / "active_lidar.yaml", tmp_path / "vehicle.yaml"
+    target, middle = tmp_path / "profile" / "lidar.yaml", tmp_path / "lidar.yaml"
+    link, vehicle = tmp_path / "active_lidar.yaml", tmp_path / "vehicle.yaml"
+    target.parent.mkdir()
     target.write_text("a: 1\n")
     vehicle.write_text("b: 1\n")
-    link.symlink_to(target)
+    middle.symlink_to(Path("profile") / "lidar.yaml")  # relative, as a link in the repository would be
+    link.symlink_to(middle)  # two links: round 5 P1, a writer given the middle one replaces it
     with rsr._settings_held(argparse.Namespace(lidar=link, vehicle=vehicle)):
-        for name in (target, link, vehicle):
+        for name in (target, middle, link, vehicle):
             with open(f"{name}.lock", "a+") as f, pytest.raises(BlockingIOError):  # noqa: PTH123
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
