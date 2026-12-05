@@ -697,6 +697,57 @@ class RealLoop:
         self._emit({"t": "recovery_record", "event": "close_asked", "recovery_id": rid, "field_recovery": cid})
         return DEFERRED, {"defer_key": ("record_close",) + key}
 
+    def _withdrawn_close(self, now_ns: int, mission_id) -> None:
+        """Transport plan PR-a 7: the operator's withdrawn answer was applied (``cargo.confirm_out``) in this mission --
+        this claim's durable insert record of the same mission closes as ``withdrawn`` on the writer thread, bound to
+        this claim and to the link's boot now (``_close_still_valid``, rechecked right before the rename). Registered
+        in ``_closes`` (the end path waits for it), answered by ``_close_result`` without a console request. Nothing
+        without a claim, a durable record of this mission or with the link already revoked."""
+        own = getattr(self.transport, "ownership", None)
+        ir = self._insert_record
+        if own is None or own is not self._record_own or ir is None or ir["state"] != "durable" \
+                or ir["mission_id"] != mission_id:
+            return
+        tr = self.transport
+        if getattr(tr, "revoked", None) is not None or getattr(tr, "lost", None) is not None:
+            return
+        rid = ir["recovery_id"]
+        key = (id(own), rid)
+        if key in self._closes:
+            return
+        still_valid = self._close_still_valid()
+        if self.recovery_writer is None:
+            self.recovery_writer = RecoveryWriter()
+        job = self.recovery_writer.submit(
+            "close_record", lambda: own.close_record(rid, "withdrawn", still_valid=still_valid))
+        self._closes[key] = {"job": job, "cid": None, "since_ns": int(now_ns), "own": own, "rid": rid,
+                             "auto": "withdrawn", "mission_id": mission_id}
+        self._emit({"t": "recovery_record", "event": "close_asked", "recovery_id": rid, "how": "withdrawn",
+                    "mission_id": mission_id})
+
+    def _withdrawn_close_result(self, key, close, error, t: float) -> None:
+        """The withdrawn close's answer: the insert record is closed (frames stop carrying it), or it stays open --
+        the next claim restores a field recovery -- with one warning; ``NotOwner`` revokes the link as for a console
+        close. No console request waits on it."""
+        if error is not None and not isinstance(error, rrec.AlreadyClosed):
+            reason = _close_reason(error)
+        elif close["own"] is not getattr(self.transport, "ownership", None):
+            reason = "record_close_claim_changed"
+        else:
+            reason = None
+        ir = self._insert_record
+        if reason is None and ir is not None and ir["recovery_id"] == close["rid"]:
+            ir["state"] = "closed"
+        if isinstance(error, rrec.NotOwner) and close["own"] is getattr(self.transport, "ownership", None):
+            revoke = getattr(self.transport, "revoke", None)
+            if revoke is not None:
+                revoke("record_owner_lost")
+        if reason is not None:
+            self.warn(t, "record_close_failed", {"how": "withdrawn", "recovery_id": close["rid"], "reason": reason})
+        self.close_results.append({"recovery_id": close["rid"], "reason": reason, "how": "withdrawn"})
+        self._emit({"t": "recovery_record", "event": "closed" if reason is None else "close_failed",
+                    "recovery_id": close["rid"], "reason": reason, "how": "withdrawn"})
+
     def _close_still_valid(self):
         """The close's check right before its rename: the link not revoked or lost and its boot the one now (the
         transport's ``last_boot`` when it keeps one, else the host's state)."""
@@ -739,6 +790,9 @@ class RealLoop:
         if key is None:
             return
         close = self._closes.pop(key)
+        if close.get("auto") == "withdrawn":
+            self._withdrawn_close_result(key, close, error, t)
+            return
         reason = self._close_outcome(close, error)
         try:
             if reason is None:
@@ -2989,6 +3043,7 @@ class RealLoop:
         self._lift_before = float(ms.lift_command)  # undone if the output turns into a wait at the first byte
         ramp_hold = layer_stop is not None or (
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
+        out_before = (bool(core.cargo.pocket_entered), cmds.mission_id)  # PR-a 7: the withdrawn answer's edge
         if not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait()) \
                 and core.lift_and_timers(t, TICK_S):
             # the full transport reached complete (transport plan PR-a 8): the mission ends done in this tick -- no
@@ -2997,6 +3052,8 @@ class RealLoop:
             if ms.phase == "complete" and cmds.terminate("done", t, "complete"):
                 self._mark_stop()
                 requested_speed, curvature, dwell_hold = 0.0, 0.0, True
+        if out_before[0] and not core.cargo.pocket_entered and cmds.mission_id == out_before[1]:
+            self._withdrawn_close(now_ns, out_before[1])
         if core.take_s10_stop() is not None:
             rec.branch = "s10"
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
