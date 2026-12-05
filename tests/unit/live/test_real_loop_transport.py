@@ -394,3 +394,18 @@ def test_a_slow_adoption_tick_with_a_zero_wheel_frame_still_unconfirmed_stays_th
     r.tick_cost_ns = 52 * MS
     rec = r.tick()
     assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
+
+
+def test_a_slow_adoption_tick_while_the_steering_still_moves_toward_its_hold_stays_the_emergency():
+    """Codex transport round 35 P1: the stand judges the wheels and the lift; the MCU's steering reference follows a
+    hold's target at its rate limit. Steering measured away from the confirmed hold's target over the stand: ①."""
+    MS = 1_000_000
+    r = transport_rig()
+    _standing_until_the_adoption_tick(r)
+    from dataclasses import replace
+
+    state_ = r.mcu.state
+    r.mcu.state = lambda: (lambda st: replace(st, steering_rad=float(st.steering_rad) + 0.006))(state_())
+    r.tick_cost_ns = 52 * MS  # the STATE read at this tick's start shows the steering 6 mrad on
+    rec = r.tick()
+    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)

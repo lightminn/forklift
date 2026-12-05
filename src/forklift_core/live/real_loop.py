@@ -63,6 +63,10 @@ HOLD_SAMPLE_MAX_AGE_S = 0.070  # one 20 ms read period + link delay headroom 10 
 WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 HOLDING_KINDS = ("hold", "stop")
+# the aged-STATE wait's steering stand (``_standing_aged``, Codex transport round 35 P1): over the measured stand, the
+# steering's spread and its distance from the confirmed hold's target within 2 KTH counts (2 x 2*pi/4096 rad)
+AGED_STEER_STILL_RAD = 0.0031
+AGED_STAND_SAMPLES = 3  # STATEs (20 ms apart) the steering stand is judged over, at the least
 OWNER_LOST = "send:recovery_owner_lost"  # the recovery guard's not_owner as the gate's ① (P4b §1-3 ⓑ)
 
 
@@ -3476,8 +3480,17 @@ class RealLoop:
         if self.port.older_nonzero_may_act(now_ns):
             return False
         c = self.book.confirmed
-        return c is not None and c.kind in HOLDING_KINDS and int(c.expires_ns) > int(now_ns) \
-            and all(f.kind in HOLDING_KINDS for f in self.book.frames)
+        if c is None or c.kind not in HOLDING_KINDS or int(c.expires_ns) <= int(now_ns) \
+                or not all(f.kind in HOLDING_KINDS for f in self.book.frames):
+            return False
+        # the steering too (round 35 P1: the MCU's steering reference follows a new target at its rate limit, and the
+        # stand judges only the wheels and the lift): steady over the stand's STATEs and at the confirmed hold's target
+        after = [x for x in self.samples if int(x.host_ns) >= int(self.stand_since_ns)]
+        qs = [float(x.state.steering_rad) for x in after]
+        if len(qs) < AGED_STAND_SAMPLES or not all(math.isfinite(q) for q in qs) or not c.steering:
+            return False
+        q0 = float(c.steering[0])
+        return max(qs) - min(qs) <= AGED_STEER_STILL_RAD and all(abs(q - q0) <= AGED_STEER_STILL_RAD for q in qs)
 
     def _aged_by_tick(self, frame, now_ns: int, ns: int) -> bool:
         """The gate's case of ``_standing_aged`` at the write's instant ``ns``: a hold made in this tick, its first
