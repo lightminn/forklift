@@ -556,12 +556,13 @@ def enforce_real(safety: dict | None) -> dict | None:
 
 
 # ------------------------------------------------------------------------------------------------------ config file
-def load_bridge_params(path: str | Path, vehicle) -> EncoderSpeedParams:
+def load_bridge_params(path: str | Path, vehicle, *, text: str | None = None) -> EncoderSpeedParams:
     """``config/real/teleop_bridge.yaml`` (strict: exactly its keys, each block with a provenance) with the vehicle's
-    radii, counts per revolution, track and steering map."""
+    radii, counts per revolution, track and steering map. ``text``: the file's content already read (the caller
+    hashed those bytes); None reads ``path``."""
     import yaml
 
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8") if text is None else text)
     if not isinstance(data, dict) or set(data) != {"schema", "encoder_speed"} or data["schema"] != SCHEMA:
         raise ValueError(f"teleop bridge config must hold schema {SCHEMA!r} and encoder_speed only")
     es = data["encoder_speed"]
@@ -1319,7 +1320,9 @@ class TeleopBridge:
 
     def _watch_step(self, now_ns: int, st, rec: dict) -> None:
         """The safety watch on this cycle's newest STATE against the wheels of the DRIVE last queued (judged only
-        on a fresh, newly received STATE); a trip is an arbiter STOP like ``overspeed`` (STOPPED, disarmed)."""
+        on a fresh, newly received STATE); a trip is an arbiter STOP like ``overspeed`` (STOPPED, disarmed). The wheel
+        watch only warns (recorded and counted, no stop; user 2026-12-05: try to the end instead of stopping on
+        quality) -- the current watch still stops."""
         rx = self.host.state_rx_ns
         new = st is not None and rx is not None and rx != self._watch_rx
         self._watch_rx = rx
@@ -1330,10 +1333,12 @@ class TeleopBridge:
             currents_a=None if st is None else st.current_a, wheel_targets_rad_s=target,
             wheel_rates_rad_s=None if st is None else (st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s),
             # plan 2.5: open-loop wheels differ from their targets by design -- the wheel watch is not judged in a
-            # DEGRADE session (the current watch is)
-            **({"skip": frozenset({"watch_wheel"})} if self.degrade else {}))
+            # DEGRADE session (the current watch is); elsewhere it is judged and only warns
+            **({"skip": frozenset({"watch_wheel"})} if self.degrade else {"warn": frozenset({"watch_wheel"})}))
         if res.values:
             rec["watch"] = dict(res.values)
+        if res.warn is not None:
+            rec.setdefault("watch", {}).update(warn=res.warn, counts=dict(self.watch.counts))
         if res.trip is not None:
             rec.setdefault("watch", {}).update(trip=res.trip, counts=dict(self.watch.counts))
             self._stop(now_ns, res.trip, rec)

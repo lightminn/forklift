@@ -24,6 +24,7 @@ import numpy as np
 
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_case_a as rca
+from forklift_core.live.real_hold import HoldAllowance
 from forklift_core.live.odom_history import ENCODER_CUT, odom_entry, odometry_step
 from forklift_core.live.output_book import Frame, OutputBook
 from forklift_core.live.real_assembly import freeze_submit, known_request
@@ -255,6 +256,13 @@ def _excluded(bypassed) -> dict:
     return {"excluded_counts": ["f1", "validation"]} if bypassed is not None and "f1" in bypassed else {}
 
 
+def mission_done(results) -> bool:
+    """The full transport's success (transport plan PR-a 8): the session's last mission ended ``done`` and its
+    collection held (a ``collect_failed`` entry is no success)."""
+    rows = list(results)
+    return bool(rows) and rows[-1].get("outcome") == "done" and not rows[-1].get("collect_failed")
+
+
 def mission_counts(results) -> dict:
     """The session's missions for the F1 and validation figures: all, those counted, those left out (f1 bypassed)."""
     rows = list(results)
@@ -417,6 +425,8 @@ class RealLoop:
         self.d5_region = d5_region
         self.pallet_size = pallet_size  # (depth, width) of the S10-A pallet (s10a.yaml): the planning grid's split
         self.odom_history: deque = deque(maxlen=256)  # (lo_s, hi_s, pose, continuous, included, speed_ok, yaw_ok)
+        self._arm_wait = None  # the ARM's open wait (the commands' list entry), None when none
+        self.hold_allowance = HoldAllowance(ra.HOLD_MAX_M)  # transport plan PR-a 5: the hold's limit over the extract
         self._layer_asked = None  # the last (mission gen, path id, loaded) a refresh was asked for
         self._planning_gen = None  # the correction generation the planning request used (design 1.2, round 3 P2-3)
         # the watches as build_watches assembled them, whole (5b, safety wiring design 4: the policy travels with
@@ -520,6 +530,11 @@ class RealLoop:
                                   "start_pose_m": None, "start_pose_deg": None}
         self.declared_epoch = None  # the session epoch carrying a declaration's mark (7b)
         self.stand_since_ns: int | None = None  # the MCU sample stand, no SLAM term (design 6, 3)
+        # transport plan PR-a 3: the cusp stall being stood out (its first zero frame written, the stand after it)
+        self._cusp_wait: dict | None = None
+        # the user's 2026-12-05 rule: accuracy shortfalls are a warning (a record row, the last few on the status)
+        self.warnings: list = []
+        self._warned: set = set()
         self._moved_for = None  # the mission whose first moving DRIVE has been written whole (design 6, 6)
         # U3b-2: (mission id, odometry pose, lift) when the D5 confirmation was used, and the mission whose first ARM
         # has been written; between the two the truck must not move (Codex round 2 P1)
@@ -685,6 +700,66 @@ class RealLoop:
         self._emit({"t": "recovery_record", "event": "close_asked", "recovery_id": rid, "field_recovery": cid})
         return DEFERRED, {"defer_key": ("record_close",) + key}
 
+    def _release_scheduled(self) -> bool:
+        """The hold's release scheduled in this tick after the gate read it (the extract -> transport or withdraw ->
+        settle transition; Codex transport plan round 18 P2): the core's own reading (``release_gate``)."""
+        core = self.core
+        slam = core.slam
+        if slam is None or slam.get("pending_release") is None:
+            return False
+        return not (core.ms.phase == "settle" and core._raised_settle_on())  # noqa: SLF001 -- release_gate's rule
+
+    def _withdrawn_close(self, now_ns: int, mission_id) -> None:
+        """Transport plan PR-a 7: the operator's withdrawn answer was applied (``cargo.confirm_out``) in this mission --
+        this claim's durable insert record of the same mission closes as ``withdrawn`` on the writer thread, bound to
+        this claim and to the link's boot now (``_close_still_valid``, rechecked right before the rename). Registered
+        in ``_closes`` (the end path waits for it), answered by ``_close_result`` without a console request. Nothing
+        without a claim, a durable record of this mission or with the link already revoked."""
+        own = getattr(self.transport, "ownership", None)
+        ir = self._insert_record
+        if own is None or own is not self._record_own or ir is None or ir["state"] != "durable" \
+                or ir["mission_id"] != mission_id:
+            return
+        tr = self.transport
+        if getattr(tr, "revoked", None) is not None or getattr(tr, "lost", None) is not None:
+            return
+        rid = ir["recovery_id"]
+        key = (id(own), rid)
+        if key in self._closes:
+            return
+        still_valid = self._close_still_valid()
+        if self.recovery_writer is None:
+            self.recovery_writer = RecoveryWriter()
+        job = self.recovery_writer.submit(
+            "close_record", lambda: own.close_record(rid, "withdrawn", still_valid=still_valid))
+        self._closes[key] = {"job": job, "cid": None, "since_ns": int(now_ns), "own": own, "rid": rid,
+                             "auto": "withdrawn", "mission_id": mission_id}
+        self._emit({"t": "recovery_record", "event": "close_asked", "recovery_id": rid, "how": "withdrawn",
+                    "mission_id": mission_id})
+
+    def _withdrawn_close_result(self, key, close, error, t: float) -> None:
+        """The withdrawn close's answer: the insert record is closed (frames stop carrying it), or it stays open --
+        the next claim restores a field recovery -- with one warning; ``NotOwner`` revokes the link as for a console
+        close. No console request waits on it."""
+        if error is not None and not isinstance(error, rrec.AlreadyClosed):
+            reason = _close_reason(error)
+        elif close["own"] is not getattr(self.transport, "ownership", None):
+            reason = "record_close_claim_changed"
+        else:
+            reason = None
+        ir = self._insert_record
+        if reason is None and ir is not None and ir["recovery_id"] == close["rid"]:
+            ir["state"] = "closed"
+        if isinstance(error, rrec.NotOwner) and close["own"] is getattr(self.transport, "ownership", None):
+            revoke = getattr(self.transport, "revoke", None)
+            if revoke is not None:
+                revoke("record_owner_lost")
+        if reason is not None:
+            self.warn(t, "record_close_failed", {"how": "withdrawn", "recovery_id": close["rid"], "reason": reason})
+        self.close_results.append({"recovery_id": close["rid"], "reason": reason, "how": "withdrawn"})
+        self._emit({"t": "recovery_record", "event": "closed" if reason is None else "close_failed",
+                    "recovery_id": close["rid"], "reason": reason, "how": "withdrawn"})
+
     def _close_still_valid(self):
         """The close's check right before its rename: the link not revoked or lost and its boot the one now (the
         transport's ``last_boot`` when it keeps one, else the host's state)."""
@@ -727,6 +802,9 @@ class RealLoop:
         if key is None:
             return
         close = self._closes.pop(key)
+        if close.get("auto") == "withdrawn":
+            self._withdrawn_close_result(key, close, error, t)
+            return
         reason = self._close_outcome(close, error)
         try:
             if reason is None:
@@ -1245,6 +1323,41 @@ class RealLoop:
 
     def _tracker(self):
         return None if self.core.slam is None else self.core.slam.get("tracker")
+
+    def _hold_key(self):
+        """The running hold's key -- (mission id, the tracker's releases so far, hold start) -- or None when not
+        holding. The release count makes a hold begun again at the same pose a new hold (Codex transport plan round
+        17 P1: the start is an odometry pose, not a time)."""
+        tr = self._tracker()
+        if tr is None or getattr(tr, "mode", None) != "holding":
+            return None
+        start = getattr(tr, "_hold_start", None)
+        mid = getattr(self.core, "hold_mission_id", None)
+        return (self.core.commands.mission_id if mid is None else mid, len(getattr(tr, "release_log", ()) or ()),
+                None if start is None else tuple(float(v) for v in start))
+
+    def hold_limit_now(self) -> float:
+        """Transport plan PR-a 5: the hold's travel limit now -- ``HOLD_MAX_M``, or this hold's extract allowance. The
+        tracker (``slam_rear``), the readiness's SLAM view and the loop's three hold checks all read this one value."""
+        key = self._hold_key()
+        if self.outputs_closed or (self.hold_allowance.key is not None and key != self.hold_allowance.key):
+            self.hold_allowance.discard()  # closed outputs, a release, another mission or a new hold end it
+        return self.hold_allowance.limit(key)
+
+    def _hold_extract_grant(self, t: float) -> None:
+        """At the extract's first tick under a hold: h0 (the hold's travel so far) and the extract path's length give
+        the allowance; its first extension past the base is one record line."""
+        core = self.core
+        tracker = core.trackers.get("extract") if core.ms.phase == "extract" and core.trackers else None
+        key = self._hold_key()
+        if tracker is None or key is None or self.outputs_closed:
+            return
+        h0 = float(getattr(self._tracker(), "hold_travel_m", 0.0))
+        poses = np.asarray(tracker.path_arrays()[0], dtype=float)
+        length = float(np.hypot(*np.diff(poses[:, :2], axis=0).T).sum()) if len(poses) > 1 else 0.0
+        value = self.hold_allowance.grant(key, h0, length)
+        if value is not None and value > self.hold_allowance.base_m:
+            self.warn(t, "hold_extract_allowance", {"h0_m": h0, "extract_m": length, "limit_m": value})
 
     def _new_epoch(self, t: float) -> None:
         self.epoch += 1
@@ -1785,6 +1898,13 @@ class RealLoop:
         for listener in self.odom_listeners:
             listener(entry)
 
+    def loaded(self) -> bool:
+        """Transport plan PR-a 4: the one loaded state -- the cargo's permit outline (the load's while it is carried,
+        acquired or released) -- that the permission, its watch, the paused tick, the live leg, the stall step, the SLAM
+        replies, the layer key and the core's ``hooks.loaded`` all read. On the normal path it is the core's own phase
+        list (lift, extract, transport, lower: ``_refresh_for_new_leg``)."""
+        return bool(self.core.cargo.loaded_outline())
+
     def _layer_context(self):
         core = self.core
         tracker = core.trackers.get(core.ms.phase) if getattr(core, "trackers", None) else None
@@ -1792,7 +1912,7 @@ class RealLoop:
         leg = leg() if callable(leg) else leg
         path_id = (core.ms.phase,) if tracker is None else (
             core.ms.phase, (getattr(tracker, "_book", None) or {}).get("serial", id(tracker)), int(leg or 0))
-        return core.commands.mission_gen, path_id, bool(core.cargo.relation == "carrying")
+        return core.commands.mission_gen, path_id, self.loaded()
 
     def _layer_tick(self, t: float, rear) -> None:
         """5a (design 1.2 (c)): the key's parts this tick; when they changed, a refresh with the current path; the
@@ -2644,6 +2764,7 @@ class RealLoop:
     def _on_stop_decided(self, reason) -> None:
         """The permit decided a stop (a latch or a DISARM): kept with the evidence instant and reason that led to it in
         this tick -- the readiness's, the send's or the gate's own instant; else this tick's start (6a-2b round 5)."""
+        self.hold_allowance.discard()  # PR-a 5: only a real authority stop ends the extract's allowance
         now_c = int(self.clock())
         self.disarm_decisions.append((now_c, str(reason)))
         cause = self._cause
@@ -2680,18 +2801,63 @@ class RealLoop:
                                               or self.core.cargo.relation != "free") else "cancelled"
             cmds.terminate(outcome, self._t(now_ns), f"real:{reason}")
 
+    CUSP_STAND_S = 5.0  # transport plan PR-a 3: the stand at a cusp stall before the mission ends
+
+    def _cusp_stand(self, now_ns: int, t: float) -> str | None:
+        """Transport plan PR-a 3: the real cusp monitor's stall stood out -- ``"cusp_stop"`` (this tick waits, wheels
+        0) while it holds; after ``CUSP_STAND_S`` of a measured stand that began once its first zero frame was written
+        (never an earlier stand), a ``cusp_off_tolerance`` warning and the mission's end. None: no stall held."""
+        stop = getattr(self.core.hooks.cusp_monitor(), "stop", None)
+        if stop is None:
+            self._cusp_wait = None
+            return None
+        key = (self.core.commands.mission_gen, stop["phase"], stop["leg"], stop["t"])
+        w = self._cusp_wait
+        if w is None or w["key"] != key:
+            w = self._cusp_wait = {"key": key, "seqs": set(), "sent_ns": None, "since_ns": None}
+            self._emit({"t": "cusp_stall", "ns": int(now_ns), **{k: v for k, v in stop.items() if k != "t"},
+                        "time_s": float(stop["t"])})
+        stand = self.stand_since_ns
+        if w["sent_ns"] is None or stand is None:
+            w["since_ns"] = None
+        elif w["since_ns"] is None:
+            w["since_ns"] = max(int(w["sent_ns"]), int(stand))
+        if w["since_ns"] is not None and now_ns - w["since_ns"] >= self.CUSP_STAND_S * 1e9:
+            self.warn(t, "cusp_off_tolerance", {k: stop[k] for k in (
+                "phase", "leg", "reason", "failure", "remaining_m", "position_error_m", "yaw_error_rad")})
+            self.core.commands.terminate("failed", t, "cusp_off_tolerance")
+            self._mark_stop()
+        return "cusp_stop"
+
     # --- control and output ---------------------------------------------------------------------------------------
+    CONTROL_ROWS = 500  # the recent control rows kept (10 s at 50 Hz): the core only rewrites the last one
+
+    def _control_row(self, t: float, rear) -> None:
+        """This tick's ``slam["control"]`` row, the Isaac runner's columns (t, rear x y yaw, truth x y yaw) with no
+        truth on the real truck (NaN): the core rewrites the last row's rear after a re-read past the lift (transport
+        plan PR-a 2); only the recent rows are kept."""
+        slam = self.core.slam
+        if slam is None:
+            return
+        rows = slam.setdefault("control", [])
+        rows.append([float(t), *(float(v) for v in rear), math.nan, math.nan, math.nan])
+        if len(rows) > 2 * self.CONTROL_ROWS:
+            del rows[:-self.CONTROL_ROWS]
+
     def _control_and_output(self, now_ns: int, t: float, rec: TickRecord) -> None:
         core, permit, cmds, ms = self.core, self.permit, self.core.commands, self.core.ms
-        self._slam_step(now_ns, t, ms.phase in ("lift", "extract", "transport", "lower"))
+        self._slam_step(now_ns, t, self.loaded())
+        self._hold_extract_grant(t)
         rear = np.asarray(core.hooks.slam_rear(t), dtype=float)
         core.hooks.set_rear(rear)
         self._rear_now = tuple(float(v) for v in rear)
+        self._control_row(t, rear)
         if self.outputs_closed and core.slam is not None:
             # 5c-2 (6, 2b; round 9 P2-2, round 10 P2-4): the hold's travel over its limit while the outputs are
             # closed opens a generation, whether or not a release is deferred (the read raised nothing)
             sl_ = self.evidence.slam(now_ns)
-            if sl_.mode == "holding" and sl_.hold_travel_m > ra.HOLD_MAX_M and core.relocalize_generation() is None:
+            if sl_.mode == "holding" and sl_.hold_travel_m > self.hold_limit_now() \
+                    and core.relocalize_generation() is None:
                 core.require_relocalization(t, "hold_too_long")
             self._sync_relocalization(now_ns, t)
         lift_ = self._measured_lift()
@@ -2751,7 +2917,7 @@ class RealLoop:
                 known_request(core, t, rear, self.frozen, base_scenario=self.base_scenario, wait_pose=self.wait_pose)
         if core.end_release_due is not None:
             sl = self.evidence.slam(now_ns)
-            if sl.mode == "holding" and sl.hold_travel_m > ra.HOLD_MAX_M:
+            if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
                 # a deferred release re-checks the hold's travel each tick, not only at the collection (Codex 4c impl
                 # P1-10): too long a hold is not released -- a relocalization instead
                 core.require_relocalization(t, "hold_too_long")
@@ -2818,6 +2984,7 @@ class RealLoop:
                 if self.imu_watch is not None and why is None and gate_imu[1] is not None:
                     self.imu_watch.arm(gate_imu[1])  # frozen before the ARM is asked (design 4)
                 cmds.begin_wait(t)
+                self._arm_wait = cmds.waits[-1]  # the ARM's own wait: the one the ready permit closes (PR-a 12)
                 a_ = self.link.a
                 # 6a (premise review round 2 P1-3): the authority the ARM and its zero are written under
                 self._arm_binding = (None if a_.lease is None else a_.lease.lease_id, a_.control_gen)
@@ -2842,11 +3009,15 @@ class RealLoop:
             rec.branch = "none"  # no loop DRIVE while arming (the host's own zero only)
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
             return
-        if permit.state in (ra.READY, ra.DRIVING) and cmds.waits and cmds.waits[-1][1] is None:
-            cmds.end_wait(t)
+        if permit.state in (ra.READY, ra.DRIVING) and self._arm_wait is not None:
+            # transport plan PR-a 12: only the ARM's wait closes here; a plan wait the core opened (a live leg's
+            # request) stays open until the core adopts or discards its answer, so it stays out of work_elapsed
+            if cmds.waits and cmds.waits[-1] is self._arm_wait and self._arm_wait[1] is None:
+                cmds.end_wait(t)
+            self._arm_wait = None
         requested_speed, curvature, dwell_hold, cusp_hold, safety_hold = 0.0, 0.0, False, False, False
         tracking = None
-        arrival_wait = None
+        arrival_wait = cusp_wait_ = None
         if (ms.phase in core.trackers and not gate_.releasing and not gate_.warming and not paused_
                 and not plan_wait_ and permit.state in (ra.READY, ra.DRIVING)):
             follow_ = core.follow(t, rear, self.speed.signed_mps, TICK_S)
@@ -2855,53 +3026,77 @@ class RealLoop:
                 self._emergency(now_ns, "unsupported:scene_raised")
                 return
             tracking, cusp_hold = follow_.tracking, follow_.cusp_hold
-            stall_ = core.docking_and_stall(t, rear, tracking, self.speed.signed_mps, TICK_S, False)
-            tracking, rear = stall_.tracking, stall_.rear
-            recover_ = core.cusp_and_observe_recovery(t, rear, tracking, self.speed.signed_mps, TICK_S,
-                                                      stall_.d7_docking_, stall_.d7_owned, 0)
-            tracking, rear = recover_.tracking, recover_.rear
-            command_ = core.command(t, rear, None, tracking, self.speed.signed_mps, dwell_hold, False, safety_hold)
-            requested_speed, curvature, tracking, rear = (command_.requested_speed, command_.curvature,
-                                                          command_.tracking, command_.rear)
-            dwell_hold, safety_hold = command_.dwell_hold, command_.safety_hold
-            if (tracking.status == "arrived" and self.operating and ms.phase == "approach"
-                    and rca.remaining_s(self.run_deadline_ns, int(self.clock())) < self.insert_time_min_s):
-                # U3b-1 (plan 2.2): too little run time for the insert -- its entry is withheld, a wait frame instead
-                arrival_wait = "run_time_short:insert"
-            elif tracking.status == "arrived":
-                arrival_ = core.arrive(t, tracking)
-                if arrival_.rear is not None:
-                    rear = arrival_.rear
-                arrival_wait = getattr(arrival_, "wait", None)
+            cusp_wait_ = self._cusp_stand(now_ns, t)
+            if cusp_wait_ is not None:
+                # PR-a 3: a cusp stall stands -- no stall branch, command or arrival this tick (the core's command
+                # would raise on the tracker's failure); a wait frame (wheels 0) instead
+                arrival_wait = cusp_wait_
+            else:
+                stall_ = core.docking_and_stall(t, rear, tracking, self.speed.signed_mps, TICK_S, self.loaded())
+                tracking, rear = stall_.tracking, stall_.rear
+                recover_ = core.cusp_and_observe_recovery(t, rear, tracking, self.speed.signed_mps, TICK_S,
+                                                          stall_.d7_docking_, stall_.d7_owned, 0)
+                tracking, rear = recover_.tracking, recover_.rear
+                command_ = core.command(t, rear, None, tracking, self.speed.signed_mps, dwell_hold, False,
+                                        safety_hold)
+                requested_speed, curvature, tracking, rear = (command_.requested_speed, command_.curvature,
+                                                              command_.tracking, command_.rear)
+                dwell_hold, safety_hold = command_.dwell_hold, command_.safety_hold
+                if (tracking.status == "arrived" and self.operating and ms.phase == "approach"
+                        and rca.remaining_s(self.run_deadline_ns, int(self.clock())) < self.insert_time_min_s):
+                    # U3b-1 (plan 2.2): too little run time for the insert -- its entry is withheld, a wait frame
+                    arrival_wait = "run_time_short:insert"
+                elif tracking.status == "arrived":
+                    arrival_ = core.arrive(t, tracking)
+                    if arrival_.rear is not None:
+                        rear = arrival_.rear
+                    arrival_wait = getattr(arrival_, "wait", None)
         if core.jobs is not None and not plan_wait_ and core.job_pending():
             plan_wait_ = True
         self._lift_before = float(ms.lift_command)  # undone if the output turns into a wait at the first byte
         ramp_hold = layer_stop is not None or (
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
-        if not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait()) \
-                and core.lift_and_timers(t, TICK_S):
-            pass  # S10-A never delivers: a delivery verdict is not built here
+        out_before = (bool(core.cargo.pocket_entered), cmds.mission_id)  # PR-a 7: the withdrawn answer's edge
+        stepped_ = not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait())
+        if not stepped_:
+            core.operator_watch(t)  # an open check whose precondition broke goes now, not when the step resumes
+        elif core.lift_and_timers(t, TICK_S):
+            # the full transport reached complete (transport plan PR-a 8): the mission ends done in this tick -- no
+            # moving candidate, no older frame finished after it; the collection below takes it through the common
+            # latch. (S10 never gets here: it ends at the lift.)
+            if ms.phase == "complete" and cmds.terminate("done", t, "complete"):
+                self._mark_stop()
+                requested_speed, curvature, dwell_hold = 0.0, 0.0, True
+        if out_before[0] and not core.cargo.pocket_entered and cmds.mission_id == out_before[1]:
+            self._withdrawn_close(now_ns, out_before[1])
         if core.take_s10_stop() is not None:
             rec.branch = "s10"
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
             return
         kappa = float(self.kin.held_curvature((self._measured_steering() or 0.0,)) or 0.0)
-        obstacle_hold = False
+        obstacle_hold = obstacle_zero_ = False
         if (not paused_ and core.obstacle is not None and ms.phase in core.trackers and not plan_wait_
                 and self._permission_needed(requested_speed)):
-            perm_ = core.permission(t, rear, kappa, requested_speed, False, None)
+            perm_ = core.permission(t, rear, kappa, requested_speed, self.loaded(), None)
             requested_speed, obstacle_hold = perm_.requested_speed, perm_.obstacle_hold
+            obstacle_zero_ = float(getattr(perm_, "allowed", 1.0)) == 0.0
         elif (plan_wait_ or paused_) and core.obstacle is not None and not paused_:
-            watch_ = core.permission_watch(t, rear, kappa, False)
+            watch_ = core.permission_watch(t, rear, kappa, self.loaded())
             obstacle_hold = watch_.obstacle_hold
         if paused_:
-            pt_ = core.paused_tick(t, rear, kappa, False)
+            pt_ = core.paused_tick(t, rear, kappa, self.loaded())
             rear, obstacle_hold = pt_.rear, pt_.obstacle_hold
             requested_speed, curvature, dwell_hold = 0.0, 0.0, True
         elif plan_wait_:
             requested_speed, curvature, dwell_hold = 0.0, 0.0, True
-        elif core.live_leg(t, rear, False):
+        elif core.live_leg(t, rear, self.loaded()):
             requested_speed = 0.0
+        note_ = getattr(core.hooks.cusp_monitor(), "note_obstacle", None) if hasattr(core.hooks, "cusp_monitor") \
+            else None
+        if note_ is not None:
+            # the next tick's cusp watch: a stand the obstacle side holds is the layer's (Codex PR-a ind. round 1 P2-2;
+            # after the permission's branches, round 3 P2-1)
+            note_(bool(obstacle_hold or obstacle_zero_ or layer_stop is not None))
         self._wait_reason = None
         if permit.state in (ra.READY, ra.DRIVING):
             if layer_stop is not None:
@@ -2910,6 +3105,11 @@ class RealLoop:
             elif arrival_wait is not None:
                 requested_speed, curvature, dwell_hold = 0.0, 0.0, True
                 self._wait_reason = arrival_wait  # the wait frame: wheels 0 at once, the old queue dropped
+            elif gate_.releasing or self._release_scheduled():
+                # transport plan PR-a 5 (Codex round 17 P2): the hold's deferred release stands on wait frames -- no
+                # continuation of an earlier moving DRIVE while the release waits (the extract's allowance holds)
+                requested_speed, curvature, dwell_hold = 0.0, 0.0, True
+                self._wait_reason = "slam_release"
             elif plan_wait_:
                 self._wait_reason = "plan_wait"
         self._assemble_and_arbitrate(now_ns, t, rear, requested_speed, curvature, dwell_hold, rec,
@@ -3115,6 +3315,20 @@ class RealLoop:
         self.record(rec)
         return rec
 
+    WARNINGS_KEPT = 8
+
+    def warn(self, t: float, kind: str, values: dict, key=None) -> None:
+        """A warning (the user's 2026-12-05 rule: an accuracy or quality shortfall is shown and recorded, the run goes
+        on or ends by its own rule): one record row and the status's last few, once per (mission, kind, key)."""
+        mid = self.core.commands.mission_id
+        if (mid, kind, key) in self._warned:
+            return
+        self._warned.add((mid, kind, key))
+        row = {"t": "warning", "kind": str(kind), "time_s": float(t), "mission_id": mid, **dict(values)}
+        self.warnings.append(row)
+        del self.warnings[:-self.WARNINGS_KEPT]
+        self._emit(row)
+
     def _emit(self, event: dict) -> None:
         if self.events is not None:
             try:
@@ -3167,7 +3381,7 @@ class RealLoop:
 
     def _release_allowed(self, now_ns: int):
         sl = self.evidence.slam(now_ns)
-        if sl.mode == "holding" and sl.hold_travel_m > ra.HOLD_MAX_M:
+        if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
             return "relocalize"
         fresh = sl.pose_reply_ns is not None and now_ns - sl.pose_reply_ns <= ra.SLAM_MAX_AGE_S * 1e9
         return bool(fresh and self.odom_continuous and self.core.slam.get("stop_now"))
@@ -3314,6 +3528,8 @@ class RealLoop:
             return
         self._book(now_ns, r.seq, 0.0, 0.0, (q,), lift, False, "hold", steer=(q,))
         self._hold_acq[int(r.seq) & 0xFFFF] = acq
+        if self._cusp_wait is not None:
+            self._cusp_wait["seqs"].add(int(r.seq) & 0xFFFF)  # PR-a 3: a zero frame of the cusp stand
         if rec is not None:
             rec.seqs.append(r.seq)
 
@@ -3332,11 +3548,11 @@ class RealLoop:
         speed = float(drive.speed_mps)
         cap_ = self._speed_cap()  # 5c-2 (6, 7b): 0.06 m/s while slam is bypassed or a start was declared
         if abs(speed) > cap_:  # the rear-axle command cap (design 2.5 4)
-            drive = self.kin.command(math.copysign(cap_, speed), float(drive.curvature_inv_m))
+            drive = self._redrive(math.copysign(cap_, speed), drive, steer)
             speed = float(drive.speed_mps)
         may = self.book.may_act(now_ns)
         if speed != 0.0 and may.get(-1 if speed > 0 else 1, 0.0) > 0.0:
-            drive = self.kin.command(0.0, float(drive.curvature_inv_m))  # the turn waits for the other way to settle
+            drive = self._redrive(0.0, drive, steer)  # the turn waits for the other way to settle
             speed = 0.0
         if speed == 0.0:
             self._mark_stop()  # 5d (7.1 6): a zero DRIVE is this tick's stop
@@ -3352,6 +3568,16 @@ class RealLoop:
                    tuple(float(v) for v in np.asarray(drive.steering_rad)), lift, movable, "drive", steer=steer)
         permit.drove(now_ns)
         rec.seqs.append(r.seq)
+
+    def _redrive(self, speed: float, drive, steer):
+        """The tick's DRIVE at another speed, on the steering it already slewed: re-finalized so the wheels, the sent
+        q and the record agree -- ``command()`` alone would draw a q past the command range back in while the
+        wheels stayed on the held curvature (Codex transport round 31 P2)."""
+        from forklift_core.plant.real_vehicle import DriveRefusal
+
+        held = np.asarray(steer, dtype=float)
+        d = self.kin.command(float(speed), float(drive.curvature_inv_m))
+        return self.kin.stopped(held) if isinstance(d, DriveRefusal) else self.kin.finalize(d, held)
 
     def _book(self, now_ns, seq, speed, kappa, steering, lift, movable, kind, *, steer=None) -> None:
         s = self.host.state
@@ -3716,6 +3942,9 @@ class RealLoop:
         for kind, seq, written_ns in self.transport.transmit(self.host, now_ns, gate):
             if kind == "DRIVE":
                 self._written_now.append(int(seq) & 0xFFFF)  # the record's DRIVEs (a DISARM is not one)
+                cw_ = self._cusp_wait
+                if cw_ is not None and cw_["sent_ns"] is None and (int(seq) & 0xFFFF) in cw_["seqs"]:
+                    cw_["sent_ns"] = int(written_ns)  # PR-a 3: the stand counts from the first zero frame written
             permit.written(kind, seq, written_ns)
             if kind == "ARM":
                 self._d5_armed_for = self.core.commands.mission_id  # U3b-2: the eyes' span ends at the ARM written

@@ -10,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import contextlib
+
 import pytest
 import yaml
 
@@ -393,7 +395,8 @@ def test_a_busy_scan_socket_is_refused_before_the_board_is_opened(tmp_path):
     opened = []
     rr = SimpleNamespace(RunPaths=lambda **kw: kw, prepare_run=lambda paths, stop: SimpleNamespace(data={}),
                          run_time_setting=lambda data, key, default: default,
-                         header_row=lambda prep, synthetic, extra: {"t": "header"})
+                         header_row=lambda prep, synthetic, extra: {"t": "header"},
+                         site_warning_lines=lambda prep: [])
     args = tool.build_parser().parse_args(["--run", "--client", "real", "--device", str(tmp_path / "tty"),
                                            "--scan-socket", str(path), "--out-dir", str(tmp_path / "rec"),
                                            "--duration-s", "1"])
@@ -425,7 +428,8 @@ def test_a_stop_during_the_scan_claim_never_opens_the_board(tmp_path, monkeypatc
     monkeypatch.setattr(sr, "claim", claim_then_signal)
     rr = SimpleNamespace(RunPaths=lambda **kw: kw, prepare_run=lambda paths, stop: SimpleNamespace(data={}),
                          run_time_setting=lambda data, key, default: default,
-                         header_row=lambda prep, synthetic, extra: {"t": "header"})
+                         header_row=lambda prep, synthetic, extra: {"t": "header"},
+                         site_warning_lines=lambda prep: [])
     args = tool.build_parser().parse_args(["--run", "--client", "real", "--device", str(tmp_path / "tty"),
                                            "--scan-socket", str(path), "--out-dir", str(tmp_path / "rec"),
                                            "--duration-s", "1"])
@@ -723,3 +727,297 @@ def test_the_imu_device_names_one_device(tmp_path, capsys):
     with pytest.raises(SystemExit):
         tool.main(_real_args(tmp_path, "--imu-device", "d455"))
     capsys.readouterr()
+
+
+# --- transport plan PR-a 1: --full-transport on the HIL run only (PR-c opens it on the operating run) ---------------
+@pytest.mark.parametrize("argv", [
+    ["--dry-assemble"],
+    ["--run", "--client", "real", "--precheck", "--device", "/dev/null"],
+    ["--run", "--client", "real", "--device", "/dev/null"],
+])
+def test_full_transport_is_refused_outside_the_hil_run(tmp_path, capsys, argv):
+    assert tool.main([*argv, "--full-transport"]) == 2
+    rec = json.loads(capsys.readouterr().out)
+    assert rec["refused"] == ["real_full_transport_before_pr_c"] and rec["opened"] == []
+
+
+def test_full_transport_parses_off_by_default():
+    assert tool.build_parser().parse_args(["--dry-assemble"]).full_transport is False
+    assert tool.build_parser().parse_args(["--run", "--hil", "--full-transport"]).full_transport is True
+
+
+def test_the_operating_board_opens_with_the_runs_recovery_claim(monkeypatch):
+    """Transport plan PR-a 6: the operating factory opens the board with this run's claim on the durable recovery
+    record (one run id per executor start, default state directory) -- without it ``ownership`` is None and the
+    loop's recovery tick, insert record and record close all stay inert."""
+    import real_loop_transport as rlt
+
+    calls = []
+    monkeypatch.setattr(rlt.RealTtyTransport, "open",
+                        classmethod(lambda cls, path, **kw: calls.append((path, kw)) or "TR"))
+    factory = tool._operating_factory(rlt, "run-7")
+    assert factory("/dev/serial/by-id/x") == "TR"
+    assert calls == [("/dev/serial/by-id/x", {"claim": "run-7"})]
+    a, b = tool.new_run_id(), tool.new_run_id()
+    assert isinstance(a, str) and a and a != b
+
+
+# --- transport plan PR-a 6: the HIL run's opt-in recovery claim ----------------------------------------------------
+@pytest.mark.parametrize("argv", [
+    ["--dry-assemble"],
+    ["--run", "--client", "real", "--device", "/dev/null"],
+])
+def test_recovery_state_is_refused_outside_the_hil_run(tmp_path, capsys, argv):
+    assert tool.main([*argv, "--recovery-state", str(tmp_path / "state")]) == 2
+    rec = json.loads(capsys.readouterr().out)
+    assert rec["refused"] == ["recovery_state_hil_only"] and rec["opened"] == []
+
+
+def test_the_hil_claim_is_taken_in_the_runs_state_directory_and_released_before_the_pty_closes(tmp_path):
+    import os
+    import tty
+
+    import real_loop_transport as rlt
+
+    from forklift_core.live import recovery_record as rec
+
+    assert tool.build_parser().parse_args(["--run", "--hil"]).recovery_state is None
+    m, s = os.openpty()
+    tty.setraw(s)
+    order = []
+    try:
+        tr = rlt.LoopTtyTransport(s)
+        own, dfd = tool._hil_claim(tr, s, tmp_path / "state", "run-h")
+        assert tr.ownership is own and (tmp_path / "state" / rec.RECORD_NAME).exists()
+        assert own.record.opened["unconfirmed"] is True  # a fresh state directory: the record opens unconfirmed
+        held = SimpleNamespace(claimed=tr, pty=SimpleNamespace(close=lambda keep_fd=False: order.append(
+            ("pty_close", tr.ownership is None, keep_fd)) or 0), server=None, run=None, sources=None,
+            claim_dir_fd=dfd)
+        end = {}
+        record = SimpleNamespace(put=lambda row: None, close=lambda end: True)
+        tool._cleanup(held, SimpleNamespace(jobs=None), record, end)
+        assert order == [("pty_close", True, False)] and end["claim_released"] is True
+        assert held.claim_dir_fd is None  # closed after the release
+        assert own._void  # the handle ended (its pinned directory fd is closed, so no read through it)
+    finally:
+        os.close(m)
+        os.close(s)
+
+
+@pytest.mark.parametrize("how", ["same", "symlinked_dir", "symlinked_record", "hardlinked_record", "tilde"])
+def test_the_hil_claim_refuses_the_vehicles_state_directory(tmp_path, monkeypatch, how):
+    """Codex round 19 P1: a HIL claim on the vehicle's record would replace its generation and claim and could close
+    it on the model's DISARM -- the vehicle's directory, an alias of it or a link to its record is refused before
+    anything is written."""
+    import os
+    import tty
+
+    import real_loop_transport as rlt
+
+    from forklift_core.live import recovery_record as rec
+
+    vehicle = tmp_path / "vehicle"
+    vehicle.mkdir()
+    (vehicle / rec.RECORD_NAME).write_text("kept")
+    monkeypatch.setenv(rec.STATE_DIR_ENV, str(vehicle))
+    if how == "same":
+        target = vehicle
+    elif how == "symlinked_dir":
+        target = tmp_path / "alias"
+        target.symlink_to(vehicle)
+    elif how == "symlinked_record":
+        target = tmp_path / "run_state"
+        target.mkdir()
+        (target / rec.RECORD_NAME).symlink_to(vehicle / rec.RECORD_NAME)
+    elif how == "hardlinked_record":  # an alias no resolve() sees (as a bind mount): the same file object
+        target = tmp_path / "run_state"
+        target.mkdir()
+        os.link(vehicle / rec.RECORD_NAME, target / rec.RECORD_NAME)
+    else:  # the check and the claim read the same expanded path (Codex round 20 P1)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        target = Path("~/vehicle")
+    m, s = os.openpty()
+    tty.setraw(s)
+    try:
+        tr = rlt.LoopTtyTransport(s)
+        with pytest.raises(ValueError, match="recovery_state_is_vehicle"):
+            tool._hil_claim(tr, s, target, "run-h")
+        assert tr.ownership is None
+        assert (vehicle / rec.RECORD_NAME).read_text() == "kept"
+        assert not (vehicle / rec.LOCK_NAME).exists()
+    finally:
+        os.close(m)
+        os.close(s)
+
+
+def test_a_hil_claim_whose_release_fails_keeps_the_fd_and_fails_the_run(tmp_path):
+    """Codex round 19 P2: as the vehicle's discard_fd, a release that timed out twice keeps the claimed fd (the model
+    still ends) and the run is a failure whatever the closing said."""
+    closed = []
+    tr = SimpleNamespace(release_claim=lambda: False)
+    held = SimpleNamespace(claimed=tr, pty=SimpleNamespace(close=lambda keep_fd=False: closed.append(keep_fd) or 0),
+                           server=None, run=None, sources=None)
+    end = {"reason": "deadline"}
+    rows = []
+    record = SimpleNamespace(put=rows.append, close=lambda end: rows.append(dict(end)) or True)
+    assert tool._cleanup(held, SimpleNamespace(jobs=None), record, end) is True
+    assert closed == [True] and end["claim_released"] is False
+    assert tool._hil_exit(end, True, 0) == tool.EXIT_FAILED  # 0: the closing's own verdict was ok
+    end["claim_released"] = True
+    assert tool._hil_exit(end, True, 0) == 0
+
+
+def test_the_hil_claim_stays_on_the_directory_it_checked(tmp_path):
+    """Codex transport round 21 P1: the claim pins the directory it checked (an fd) -- a name swapped afterwards, as
+    an alias of the vehicle's directory would be, never receives the record's writes."""
+    import os
+    import tty
+
+    import real_loop_transport as rlt
+
+    from forklift_core.live import recovery_record as rec
+
+    state = tmp_path / "state"
+    m, s = os.openpty()
+    tty.setraw(s)
+    try:
+        tr = rlt.LoopTtyTransport(s)
+        own, dfd = tool._hil_claim(tr, s, state, "run-h")
+        moved = tmp_path / "moved"
+        state.rename(moved)
+        state.mkdir()  # another directory now holds the checked name
+        assert tr.release_claim() is True
+        assert sorted(p.name for p in state.iterdir()) == []
+        assert (moved / rec.RECORD_NAME).exists()
+        os.fstat(dfd)  # still open: the caller closes it after the release
+        os.close(dfd)
+    finally:
+        os.close(m)
+        os.close(s)
+
+
+@pytest.mark.parametrize("reason", ["deadline", "signal", "replay_eof", "mission_done"])
+def test_a_revocation_during_the_close_wait_outranks_a_clean_end(reason):
+    """Transport plan PR-a 8: ``mission_done`` is a clean end like the deadline -- a claimed link the close wait revoked
+    ends the run as that revocation instead (P4b-2b-3b's rule)."""
+    tr = SimpleNamespace(ownership=object(), revoked="not_owner")
+    run = SimpleNamespace(settle_record_closes=lambda **k: {"closed": []}, sources=SimpleNamespace(transport=tr))
+    end = {}
+    assert tool._settle_closes(run, end, reason) == "revoked:not_owner" == end["reason"]
+    tr.revoked = None
+    assert tool._settle_closes(run, {}, reason) == reason
+
+
+def test_the_pinned_state_directory_outlives_the_record_writer(tmp_path):
+    """Codex transport round 22 P2: the claim is released before the pty closes, but a queued record write may still
+    start -- the pinned directory's fd stays open until the workers (the recovery writer among them) have stopped."""
+    import os
+
+    dfd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    seen = []
+
+    def close_workers():
+        os.fstat(dfd)  # raises if already closed
+        seen.append("workers")
+        return []  # nothing late (RealRun.close_workers' list)
+    held = SimpleNamespace(claimed=SimpleNamespace(release_claim=lambda: True),
+                           pty=SimpleNamespace(close=lambda keep_fd=False: 0), server=None,
+                           run=SimpleNamespace(close_workers=close_workers, sources=SimpleNamespace(transport=None)),
+                           sources=None, claim_dir_fd=dfd)
+    record = SimpleNamespace(put=lambda row: None, close=lambda end: True)
+    tool._cleanup(held, SimpleNamespace(jobs=None), record, {})
+    assert seen == ["workers"] and held.claim_dir_fd is None
+    with pytest.raises(OSError):
+        os.fstat(dfd)
+
+
+@pytest.mark.parametrize("late", [["recovery_writer"], ["recovery_writer:RuntimeError"], "raise"])
+def test_a_record_writer_still_alive_keeps_the_pinned_state_directory(tmp_path, late):
+    """Codex transport round 23 P2: ``close_workers`` names a writer still alive after its timeout (or fails) -- a late
+    job may still open ``/proc/self/fd/<fd>``, so the fd is kept open (the process end closes it)."""
+    import os
+
+    dfd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+
+    def close_workers():
+        if late == "raise":
+            raise RuntimeError("workers")
+        return late
+    held = SimpleNamespace(claimed=SimpleNamespace(release_claim=lambda: True),
+                           pty=SimpleNamespace(close=lambda keep_fd=False: 0), server=None,
+                           run=SimpleNamespace(close_workers=close_workers, sources=SimpleNamespace(transport=None)),
+                           sources=None, claim_dir_fd=dfd)
+    record = SimpleNamespace(put=lambda row: None, close=lambda end: True)
+    try:
+        with contextlib.suppress(RuntimeError):
+            tool._cleanup(held, SimpleNamespace(jobs=None), record, {})
+        assert held.claim_dir_fd == dfd
+        os.fstat(dfd)
+    finally:
+        os.close(dfd)
+
+
+def test_a_hil_close_losing_its_owner_ends_the_run_as_the_revocation(tmp_path):
+    """Codex transport round 23 P2: on the HIL link the withdrawn close's ``NotOwner`` revokes the link (as on the
+    vehicle's) -- the run's stop reason and the close wait's clean-end override both see it, ``mission_done`` included."""
+    import os
+    import tty
+
+    import real_loop_transport as rlt
+
+    from forklift_core.live.real_run import RealRun
+
+    m, s = os.openpty()
+    tty.setraw(s)
+    try:
+        tr = rlt.LoopTtyTransport(s)
+        own, dfd = tool._hil_claim(tr, s, tmp_path / "state", "run-h")
+        assert tr.revoked is None
+        run = SimpleNamespace(sources=SimpleNamespace(transport=tr, replay=None),
+                              loop=SimpleNamespace(fatal_source=None, session=SimpleNamespace(results=[])),
+                              settle_record_closes=lambda **k: None)
+        assert RealRun.stop_reason(run, 0, 10**12, None) is None
+        tr.revoke("record_owner_lost")
+        tr.revoke("later")  # the first reason stays
+        assert RealRun.stop_reason(run, 0, 10**12, None) == "revoked:record_owner_lost"
+        end = {}
+        assert tool._settle_closes(run, end, "mission_done") == "revoked:record_owner_lost" == end["reason"]
+        assert tr.release_claim() is True
+        os.close(dfd)
+    finally:
+        os.close(m)
+        os.close(s)
+
+
+def test_the_session_runs_with_the_garbage_collector_frozen_after_its_start_up():
+    """HIL pytest-62: each slow tick was a generation-2 collection (24-45 ms); the run asks RealRun.run to collect and
+    freeze once before its first tick (``freeze_gc``)."""
+    seen = []
+
+    class Done(_Run):
+        def run(self, duration_s, stop, record):
+            seen.append(getattr(self, "freeze_gc", None))
+            return "deadline"
+
+    end = {"reason": None}
+    tool._run_session(Done(None), SimpleNamespace(counts={}), 1.0, None, _Rec(),  # noqa: SLF001
+                      SimpleNamespace(trace=None), end)
+    assert seen == [True]
+
+
+def test_the_hil_run_prepares_with_the_layer_and_budget_files_it_was_given(tmp_path, monkeypatch):
+    """Codex flaky-tests round 1 P2: ``--layer`` and ``--budget`` reach the HIL run's preparation (the operating run
+    already passed them; the HIL one fell back to the shipped files)."""
+    from forklift_core.live import real_run as rr
+
+    seen = {}
+
+    def prepare_run(paths, stop=None):
+        seen["paths"] = paths
+        raise rr.RunCancelled()
+    monkeypatch.setattr(rr, "prepare_run", prepare_run)
+    layer, budget = tmp_path / "layer.yaml", tmp_path / "budget.yaml"
+    args = tool.build_parser().parse_args(["--run", "--hil", "--layer", str(layer), "--budget", str(budget),
+                                           "--out-dir", str(tmp_path / "rec"), "--duration-s", "1"])
+    assert tool._run_hil(args, None, None, (), ()) == tool.EXIT_FAILED  # noqa: SLF001
+    assert seen["paths"].layer == layer and seen["paths"].budget == budget

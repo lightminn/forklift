@@ -74,3 +74,27 @@ def test_the_safety_watch_runs_on_each_state_and_its_trip_is_the_emergency():
             break
     assert rec.reason.startswith("watch:") and r.permit.state in (ra.DISARMING, ra.LATCHED)
     assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive) and m.left_wheel_rad_s]
+
+
+def test_a_slow_tick_while_a_moving_drive_may_still_act_stays_the_emergency():
+    """Codex transport round 33 P1-1: a slow tick is the emergency.
+    While an older moving DRIVE may still act, a STATE aged past its limit at the write is ① as before -- a hold not
+    written would leave that command running."""
+    r = driving()
+    assert r.port.older_nonzero_may_act(r.now)
+    r.tick_cost_ns = 52 * MS  # under LATE_TICK_S (60 ms); 52 + the 5 ms read window is past the 50 ms STATE age
+    rec = r.tick()
+    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
+    assert r.permit.state in (ra.DISARMING, ra.LATCHED)
+
+
+def test_a_link_that_stops_sending_states_still_latches():
+    """The aged-STATE wait above never covers a link gone quiet: no STATE at a tick's start is the link's own stale
+    latch within a few ticks, nothing written meanwhile."""
+    r = driving()
+    r.transport.silent = True  # no STATE from here on
+    for _ in range(10):
+        r.tick()
+        if r.permit.state in (ra.DISARMING, ra.LATCHED):
+            break
+    assert r.permit.state in (ra.DISARMING, ra.LATCHED) and "stale" in str(r.loop._cause[1])  # noqa: SLF001

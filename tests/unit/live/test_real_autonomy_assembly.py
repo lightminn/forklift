@@ -13,7 +13,7 @@ from test_teleop_bridge_cycle import VEH
 
 ROOT = Path(__file__).resolve().parents[3]
 KIN = RealKinematics(VEH)
-LOW, HIGH = KIN.cfg.steering.curvature_range
+LOW, HIGH = KIN.cfg.command_curvature_range  # the caps' bound: the map's ends drawn in by the command margin
 CAP = min(-LOW, HIGH)
 
 
@@ -45,7 +45,8 @@ def test_the_real_options_pass_and_name_every_switch():
     ({"real_vehicle": False}, "real_vehicle_not_True"),
     ({"obstacle_act": False}, "obstacle_act_not_True"),
     ({"pocket_check": False}, "pocket_check_not_True"),
-    ({"s10_stop_at_lift": False}, "s10_stop_at_lift_not_True"),
+    ({"s10_stop_at_lift": False}, "real_full_transport_before_pr_c"),
+    ({"s10_stop_at_lift": None}, "s10_stop_at_lift_not_bool"),
     ({"grid_planning": False}, "grid_planning_not_True"),
     ({"near_tracking": object()}, "near_tracking_on"),
     ({"bottom_deck_check": "structure"}, "bottom_deck_check_on"),
@@ -53,6 +54,19 @@ def test_the_real_options_pass_and_name_every_switch():
 ])
 def test_each_required_value_missing_or_wrong_refuses(over, why):
     assert why in refusal(options(**over))
+
+
+def test_full_transport_is_the_stop_at_lift_off_and_refused_unless_the_run_allows_it():
+    """Transport plan PR-a 1: S10's stop at the carry height is set in one place (``stop_at_lift``, default on); off
+    -- the full transport mission -- is refused until the caller allows it (the HIL run before PR-c)."""
+    o = ra.real_options(kinematics=KIN, planner_config=PLAN, travel_config=PLAN, scenario="SC",
+                        speeds={name: 0.05 for name in ra.S10A_STAGES}, mission_stages=ra.S10A_STAGES,
+                        stop_at_lift=False)
+    assert o.s10_stop_at_lift is False and "s10_stop_at_lift" not in ra.REQUIRED_ON
+    assert refusal(o) == ["real_full_transport_before_pr_c"]
+    assert ra.real_option_refusal(o, tracker_curvature_inv_m=CAP, preview_curvature_inv_m=CAP, max_speed_mps=0.15,
+                                  full_transport_allowed=True) == []
+    assert options().s10_stop_at_lift is True
 
 
 def test_the_curvature_caps_are_read_from_the_real_configs_and_must_agree_inside_the_steering_map():
@@ -201,3 +215,13 @@ def test_an_unqualified_imu_refuses_both_stages_until_the_imu_bypass(stage):
     assert ra.auto_ready_refusal(NOW, stage, ev) == "imu:unqualified"
     assert ra.auto_ready_refusal(NOW, stage, ev, bypass=frozenset({"imu"})) is None
     assert ra.auto_ready_refusal(NOW, stage, evidence()) is None  # off the operating run: no such check
+
+
+def test_a_cap_on_the_steering_maps_own_end_is_beyond_the_command_range():
+    """A cap at the map's end puts the target on the joint limit (the firmware's STEER_OUT_OF_RANGE one count past
+    it, ws1 job 24830): refused as beyond the steering's command range."""
+    plo, phi = KIN.cfg.steering.curvature_range
+    edge = min(-plo, phi)
+    wide = SimpleNamespace(curvature_limit_inv_m=edge)
+    assert any(r.startswith("curvature_beyond_steering") for r in refusal(
+        options(planner_config=wide, travel_config=wide), tracker=edge, preview=edge))

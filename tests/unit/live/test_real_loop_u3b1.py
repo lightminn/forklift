@@ -39,6 +39,18 @@ def test_a_straight_forward_plan_passes_and_extract_is_not_judged():
     assert SEG == ((0.0, 0.0), (2.0, 0.0)) and rca.path_refusal(plan, SEG) is None
 
 
+def test_the_full_transport_stages_are_not_judged_by_case_a():
+    """Transport plan PR-a 9 (no code change): only approach and insert are case A's driven stages -- a reversing or
+    off-corridor extract, transport, withdraw or return leg (planned live later) is no refusal, and a missing one is
+    none either (the 2026-12-05 decision: no new refusals; path_refusal itself stays as the user's held item)."""
+    off = _stage([(2.0, 0.0), (2.0, 1.0), (0.0, 1.5)], [-1, -1, 1])
+    plan = SimpleNamespace(approach=_stage([(0.0, 0.0), (1.0, 0.0)]), insert=_stage([(1.0, 0.0), (2.0, 0.0)]),
+                           extract=off, transport=off, withdraw=off, return_home=off)
+    assert rca.DRIVEN_STAGES == ("approach", "insert") and rca.path_refusal(plan, SEG) is None
+    bare = SimpleNamespace(approach=plan.approach, insert=plan.insert)
+    assert rca.path_refusal(bare, SEG) is None
+
+
 @pytest.mark.parametrize("approach, insert, why", [
     ([(0.0, 0.0), (1.0, 0.11)], [(1.0, 0.0), (2.0, 0.0)], "case_a:approach_outside_corridor"),  # an S within 15 deg
     ([(0.0, 0.0), (1.0, 0.0)], [(1.0, 0.0), (2.2, 0.0)], "case_a:insert_outside_corridor"),  # past the insert end
@@ -289,3 +301,17 @@ def test_a_start_left_while_the_plan_is_pending_writes_no_arm():
     assert r.core.commands.end_reason == "not_at_start", r.core.commands.end_reason
     _r, control = _pending_run(0.0)
     assert {"ARMING", "DRIVING"} <= control, sorted(control)
+
+
+def test_the_full_transport_budget_adds_the_carry_and_return_legs_the_lowering_and_three_answers():
+    """Transport plan PR-a 10: the submit's run-time margin with the full transport -- the S10 budget plus three times
+    the reference plan's extract, transport, withdraw and return legs at their stage speeds and the lowering at the
+    lift rate, plus a minute for each of the lifted, settled and withdrawn answers."""
+    lengths = {"extract": 0.65, "transport": 5.0, "withdraw": 0.65, "return_home": 4.0}
+    speeds = {"extract": 0.06, "transport": 0.12, "withdraw": 0.06, "return_home": 0.12}
+    got = rca.full_transport_budget_s(300.0, lengths, speeds, lift_target_m=0.20, lift_rate_mps=0.06)
+    want = 300.0 + 3 * (0.65 / 0.06 + 5.0 / 0.12 + 0.65 / 0.06 + 4.0 / 0.12 + 0.20 / 0.06) + 3 * 60.0
+    assert got == pytest.approx(want)
+    with pytest.raises(ValueError, match="return_home"):
+        rca.full_transport_budget_s(300.0, {k: v for k, v in lengths.items() if k != "return_home"}, speeds,
+                                    lift_target_m=0.20, lift_rate_mps=0.06)

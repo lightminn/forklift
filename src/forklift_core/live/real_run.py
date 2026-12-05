@@ -12,6 +12,7 @@ the model and the console server."""
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import importlib.util
 import io
@@ -56,6 +57,27 @@ SLAM_REPLIES_PER_CALL = 8
 RECORD_QUEUE = 8192
 PLAN_READY_TIMEOUT_S = 30.0
 EXIT_OK, EXIT_REFUSED, EXIT_RECORD = 0, 2, 3
+EXIT_NOT_DONE = 1  # the CLI's EXIT_FAILED
+
+
+def exit_verdict(closing, reason, results, ok_reasons, *, full_transport: bool, insert_record=None,
+                 closes_under_way=()) -> tuple:
+    """The run's exit code and end reason (transport plan PR-a 8): a confirmed closing and a clean reason as before;
+    the full transport also needs its session's last mission done (``mission_done``), else ``deadline_before_done``,
+    and this claim's insert record closed (``insert_record``: the loop's, after the end's close wait), else
+    ``insert_record_open`` -- the next claim would restore it as a field recovery (Codex PR-a independent round 1) --
+    or ``record_close_unresolved`` while its close is still under way (``closes_under_way``: the record ids, round 3)."""
+    from forklift_core.live.real_loop import mission_done
+
+    if closing != "confirmed" or reason not in ok_reasons:
+        return EXIT_NOT_DONE, reason
+    if full_transport and not mission_done(results):
+        return EXIT_NOT_DONE, "deadline_before_done"
+    if full_transport and insert_record is not None and insert_record.get("state") != "closed":
+        if insert_record.get("recovery_id") in set(closes_under_way):
+            return EXIT_NOT_DONE, "record_close_unresolved"
+        return EXIT_NOT_DONE, "insert_record_open"
+    return EXIT_OK, reason
 
 
 class SourceFatal(RuntimeError):
@@ -190,10 +212,11 @@ def read_map(bundle, cfg) -> tuple:
 
 
 def planning_settings(data: dict, kin) -> tuple:
-    """(settings, planner config, curvature cap): every cap is the steering's own range."""
+    """(settings, planner config, curvature cap): every cap is the steering's command range (the map's ends drawn in
+    by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a)."""
     from forklift_core.planning import pallet_mission as pm
 
-    low, high = kin.cfg.steering.curvature_range
+    low, high = kin.cfg.command_curvature_range
     cap = min(-float(low), float(high))
     settings = {k: data[k] for k in ("lift_target_m", "lift_rate_mps", "drive_acceleration_mps2",
                                      "withdraw_speed_mps")}
@@ -208,7 +231,9 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
     arrival bounds are the Isaac runner's (unused while observation is off); the rear-axle offset is the chassis
     model's."""
     accel = float(settings["drive_acceleration_mps2"])
-    return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": ("return_home",), "tracker_profile": None,
+    # cusp_heading_hold_phases (): no phase holds a cusp heading miss for the Isaac watch, whose candidate checks the
+    # real layer has not (transport plan PR-a 3 -- the real cusp monitor judges the stall instead)
+    return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,
             "observe_replans_per_leg": 0, "drive_geometry": None, "rear_axle_offset_m": float(rear_offset_m),
@@ -319,6 +344,8 @@ class RunPaths:
     depth: Path = REPO / "config/real/depth.yaml"
     camera_owner: Path = REPO / "config/real/camera_owner.yaml"
     imu_owner: bool = False
+    # transport plan PR-a 1: the full transport mission (S10's stop at the carry height off) -- HIL only until PR-c
+    full_transport: bool = False
 
 
 @dataclass
@@ -348,6 +375,8 @@ class RunPrep:
     hashes: dict
     check_plan: str
     kernels: dict = field(default_factory=dict)
+    # transport plan PR-a 10: the reference plan's leg lengths (m) by stage, the full transport's run-time margin
+    check_legs_m: dict = field(default_factory=dict)
     jobs: object = None
     replay: object = None  # replay_assembly.ReplayPlan (7r), None for every other run
     site: object = None  # real_site.SiteBundle of the operating run (U2b), None for every other run
@@ -550,6 +579,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     except (OSError, ValueError, TypeError, yaml.YAMLError):
         pass  # the vehicle loader below refuses it with its own reason (vehicle_unreadable)
     operating_ = paths.replay is None and not paths.hil
+    if paths.full_transport and not paths.hil:
+        raise AssemblyRefused([ra.FULL_TRANSPORT_REFUSAL])  # transport plan PR-a 1: PR-c opens it on the operating run
     chassis_p = None  # the operating run: the chassis path its vehicle bytes named, kept for the URDF and the end
     if not operating_:
         try:
@@ -740,6 +771,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    map_id=map_id, occupancy=occupancy, obstacles=obstacles, watches=watches, layer_cfg=layer_cfg,
                    budget_s=budget_s, overdue_end_s=overdue_end_s, channels=RealChannels(), epoch=epoch,
                    welcome=run_welcome(epoch), start_ns=int(clock()), hashes=hashes, check_plan=plan.status,
+                   check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
                    kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
                    lidar=real_lidar, site=site, owner_files=owner_files)
     if jobs_factory is None:
@@ -806,7 +838,20 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
     from forklift_core.localization.start_reloc import base_from_rear
 
     box: dict = {}
-    boxes = list(prep.obstacles) + [pallet_box(prep.cfg)]
+    fixed, pallet = list(prep.obstacles), pallet_box(prep.cfg)
+    if getattr(prep.paths, "full_transport", False):
+        # transport plan PR-a 11: the box is fixed, and at the extract's end the carried pallet's front stands 5 cm
+        # short of it -- in the full transport it leaves the scan when the mission enters the extract (only after its
+        # ``lifted`` answer; ``loaded()`` is no cue: it holds while lifting and after a recovery restore, Codex round
+        # 21 P2) and stays out after the lowering: the pallet out of the scan plane, PR-c 5's completion condition
+        # (PR-c's moving model replaces this; its reflection and occlusion stops are PR-c's tests)
+        def boxes():
+            loop = box.get("loop")
+            if loop is not None and not box.get("pallet_gone") and loop.core.ms.phase == "extract":
+                box["pallet_gone"] = True
+            return fixed if box.get("pallet_gone") else fixed + [pallet]
+    else:
+        boxes = fixed + [pallet]
     scan = ss.SyntheticScan(transport, Client.HIL, prep.start_ns, odom_pose=lambda: box["loop"].odom_pose,
                             boxes=boxes, mount=lidar_mount(prep),
                             active=lambda: "loop" in box and bool(box["loop"].permit.session_started))
@@ -1323,6 +1368,37 @@ def assembly_refusal(prep: RunPrep, sources: RunSources) -> list:
     return out
 
 
+def _plan_stages(plan) -> list:
+    """The stages the reference plan has (a stage not planned is left out)."""
+    from forklift_core.live import real_case_a as rca
+
+    return [name for name in ("approach", "insert", *rca.FULL_TRANSPORT_LEGS) if getattr(plan, name, None) is not None]
+
+
+def run_time_budget_s(prep) -> float:
+    """The operating submit's run-time margin (U3b-1; transport plan PR-a 10): autonomy.yaml's
+    ``mission_time_budget_s``, and with the full transport that plus the reference plan's carry and return legs
+    (``real_case_a.full_transport_budget_s``) at the slower of each stage speed and the declared (bypass) speed -- a
+    leg missing refuses the run."""
+    from forklift_core.live import real_case_a as rca
+
+    base = run_time_setting(prep.data, "mission_time_budget_s", rca.MISSION_TIME_BUDGET_S)
+    if not prep.paths.full_transport:
+        return base
+    from forklift_core.live.real_loop import DECLARED_SPEED_MPS
+
+    d = prep.data
+    # the operating run's bypasses (d5_pocket without a depth source, slam, f1) cap every leg at the declared speed:
+    # reckoned at the slower of the stage speed and that cap (Codex transport plan round 16 P2)
+    speeds = {k: min(float(v), DECLARED_SPEED_MPS) for k, v in (d.get("speeds") or {}).items()}
+    try:
+        return rca.full_transport_budget_s(base, prep.check_legs_m, speeds,
+                                           lift_target_m=run_time_setting(d, "lift_target_m", 0.0),
+                                           lift_rate_mps=run_time_setting(d, "lift_rate_mps", 0.0))
+    except ValueError as err:
+        raise AssemblyRefused([str(err)]) from err
+
+
 def run_time_setting(data: dict, key: str, default: float) -> float:
     """A run-time margin from autonomy.yaml (U3b-1): a finite positive number, else the run is refused -- a NaN would
     leave every comparison open (Codex U3b-1 round 1 P2-4)."""
@@ -1459,7 +1535,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     from forklift_core.planning.geometry import Footprint
     from forklift_core.plant.port import RealPlantPort
     from forklift_core.plant.real_vehicle import RealOdometry
-    from forklift_core.control.cusp_stall import CuspStallMonitor
+    from forklift_core.live.real_cusp import RealCuspMonitor
     from forklift_core.safety.arbiter import Arbiter, ArbiterConfig
 
     refused = assembly_refusal(prep, sources)
@@ -1493,6 +1569,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     def slam_rear(t):
         from forklift_core.localization.start_reloc import rear_from_base
 
+        tracker.hold_limit_m = box["loop"].hold_limit_now()  # PR-a 5: the tracker reads the loop's one limit
         base = tracker.map_from_base(t, odom_base(), closed=box["loop"].outputs_closed)
         return np.asarray(rear_from_base(base, prep.rear_offset_m), dtype=float)
 
@@ -1501,7 +1578,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         return (0.0 if q is None else q,)
 
     tick = SimpleNamespace(slam_rear=slam_rear, speed=lambda: box["loop"].speed, steering=steering, kinematics=kin,
-                           loaded=lambda: False, cusp_holds=_NullHolds(), cusp_monitor=CuspStallMonitor([]),
+                           loaded=lambda: box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=RealCuspMonitor(),
                            standing=lambda: bool(box["loop"].core.slam.get("stop_now")),
                            now_s=lambda: (int(clock()) - prep.start_ns) / 1e9)
     # the real layer from the configuration files (10.9: the budget, the overdue end, the scan period, the state
@@ -1556,7 +1633,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             settings=prep.settings, planner_config=prep.planner, travel_config=prep.planner,
             speeds=prep.data["speeds"], mission_stages=prep.data["mission_stages"],
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
-            jobs=prep.jobs, hooks=hooks, extra_options=core_options(prep.settings, prep.rear_offset_m))
+            jobs=prep.jobs, hooks=hooks, extra_options=core_options(prep.settings, prep.rear_offset_m),
+            stop_at_lift=not prep.paths.full_transport, full_transport_allowed=prep.paths.hil)
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
         token_prefix = secrets.token_hex(4)
@@ -1568,8 +1646,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                stop_since=lambda n: box["loop"].rearm_stand(n))
         arbiter.rearm_refusal, arbiter.on_rearmed = permit.arbiter_callbacks()  # seconds -> ns (10.1)
         params = EncoderSpeedParams(radius_m=vehicle.wheel_radius_m, counts_per_rev=vehicle.counts_per_wheel_rev,
-                                    track_m=vehicle.track_m, kappa_max=prep.cap, axle_accel_mps2=0.5, max_age_s=0.1,
-                                    dt_min_s=0.02, dt_max_s=0.2)
+                                    track_m=vehicle.track_m,  # the physical range: a measurement, not a command
+                                    kappa_max=max(abs(k) for k in vehicle.steering.curvature_range),
+                                    axle_accel_mps2=0.5, max_age_s=0.1, dt_min_s=0.02, dt_max_s=0.2)
 
         def t_of(n):
             return (int(n) - prep.start_ns) / 1e9
@@ -1609,7 +1688,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             # ids in the generation fields (4b: "a hold must be this mission's"; a pause or a wait moves the control
             # generation within one mission; round 1 P2)
             slam=lambda n: ra.SlamView(tracker.mode, None, float(getattr(tracker, "hold_travel_m", 0.0)),
-                                       getattr(core, "hold_mission_id", None) if tracker.mode == "holding" else None),
+                                       getattr(core, "hold_mission_id", None) if tracker.mode == "holding" else None,
+                                       box["loop"].hold_limit_now()),
             snapshot=snapshot_view,
             operator_start_ok=lambda n: box["loop"].operator_start.ok(
                 None if arbiter.lease is None else arbiter.lease.lease_id),
@@ -1663,13 +1743,16 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         if operating:
             # U3b-1 (plan 2.2, 2.4): the approved placement and the run-time margins (the run sets its deadline)
             loop.check_pallet_pose = None if cfg.check_pallet_pose is None else tuple(cfg.check_pallet_pose)
-            for key in ("mission_time_budget_s", "insert_time_min_s"):
-                setattr(loop, key, run_time_setting(prep.data, key, getattr(loop, key)))
+            loop.mission_time_budget_s = run_time_budget_s(prep)
+            loop.insert_time_min_s = run_time_setting(prep.data, "insert_time_min_s", loop.insert_time_min_s)
             # U3c (plan 2.9): an assembled operating run passed every assembly precondition; the confirmation's load
             from forklift_core.live.real_preconditions import ASSEMBLY_CHECKS
 
             loop.preconditions_passed = ASSEMBLY_CHECKS
             loop.operator_load = prep.operator_load
+        # the newest ticks' records only (HIL pytest-62: every tick's record kept, the generation-2 collections grew
+        # 27 -> 45 ms over 500 s); the run's record file holds every tick
+        loop.records = collections.deque(loop.records, maxlen=RUN_RECORDS_KEPT)
         box["loop"] = loop
         arbiter.stop_evidence = lambda now: loop.physical_stop(now)
         if real_slam:
@@ -1846,6 +1929,7 @@ def tick_row(rec, now_ns: int) -> dict:
 
 
 # --- the run (design 10.3) -------------------------------------------------------------------------------------------
+RUN_RECORDS_KEPT = 3000  # the loop's in-memory tick records in a run: the newest 60 s (the record file keeps them all)
 RECORD_CLOSE_END_WAIT_S = 1.0  # P4b-2b-3b: the end path's wait for a close under way (design §2 item 10)
 RECORD_CLOSE_SEND_S = 0.5  # and the console server's chance to send the answers that came
 
@@ -1894,6 +1978,12 @@ class RealRun:
             return f"record_failed:{record.failed}"
         if why is not None:
             return why  # replay_eof: the normal closing (7r plan 2)
+        paths = getattr(getattr(self, "prep", None), "paths", None)
+        if getattr(paths, "full_transport", False):
+            from forklift_core.live.real_loop import mission_done
+
+            if mission_done(loop.session.results):
+                return "mission_done"  # transport plan PR-a 8: the full transport's own end, through the closing
         if now_ns >= deadline_ns:
             return "deadline"
         return None
@@ -1902,6 +1992,14 @@ class RealRun:
         """Ticks at 50 Hz until a stop reason: each sleep to the next boundary of ``first + k * 20 ms`` (missed
         boundaries skipped), ``cycle`` given the clock read just after waking (design 1)."""
         sleep = sleep or (lambda s: (stop.wait(s) if stop is not None else time.sleep(s)))
+        if getattr(self, "freeze_gc", False):
+            # the start-up's objects out of every later collection's traversal, once before the first tick (Codex
+            # transport round 42; HIL pytest-62: each slow tick was a generation-2 collection, 24-45 ms); before the
+            # run's time base, so the collection spends none of its budget (round 44)
+            import gc
+
+            gc.collect()
+            gc.freeze()
         first = int(self.clock())
         deadline = first + int(float(duration_s) * 1e9)
         # U3b-1 (plan 2.2): the one deadline the submit, the insert and every write read, and the stop flag
@@ -1911,8 +2009,19 @@ class RealRun:
         self._permit_seen = getattr(self, "_permit_seen", 0)
         if getattr(self, "imu_delay", None) is None:
             self.imu_delay = ImuDelayPace()
+        from forklift_core.plant import record_sync as rs_
+
+        probe = rs_.PROBE if record is not None else None
+        if probe is not None:
+            # what stopped the process, in the record (HIL ws1 job 24841: a 44.7 ms transport tick among p99 1.7 ms,
+            # the next start 60 ms on): garbage collections past SLOW_GC_MS and loop gaps past LOOP_GAP_MS
+            probe.install_gc()
+            probe.drain()  # nothing from before this run
+            probe.loop_start(first)
         while True:
             now = int(self.clock())
+            if probe is not None:
+                probe.loop_tick(now)
             why = self.stop_reason(now, deadline, stop, model_exit, record)
             if why is not None:
                 self.end_reason = why
@@ -1935,6 +2044,9 @@ class RealRun:
                 record.put(row)
                 self.permit_events(record)
                 self.imu_delay.tick(getattr(self.sources, "imu", None), record, now)
+                if probe is not None and probe.pending():
+                    for p_ in probe.drain():
+                        record.put(p_)
             nxt += TICK_NS
             after = int(self.clock())
             if after >= nxt:
@@ -1956,7 +2068,20 @@ class RealRun:
 
     def close(self, *, record=None, sleep=None, confirm_s: float = CLOSING_CONFIRM_S) -> str:
         """The closing (10.3): DISARM only, ticks on until a closing DISARM is confirmed or ``confirm_s`` passed --
-        ``confirmed`` or ``disarm_unconfirmed`` (``link_lost`` when the device is gone)."""
+        ``confirmed`` or ``disarm_unconfirmed`` (``link_lost`` when the device is gone). The pauses left since the
+        run's last drain (its last sleep's) go into the record once the closing is handled, on every way out of it
+        (Codex transport round 42 P2)."""
+        try:
+            return self._close(record=record, sleep=sleep, confirm_s=confirm_s)
+        finally:
+            if record is not None:
+                from forklift_core.plant import record_sync as rs_
+
+                if rs_.PROBE.pending():
+                    for p_ in rs_.PROBE.drain():
+                        record.put(p_)
+
+    def _close(self, *, record, sleep, confirm_s: float) -> str:
         loop, tr = self.loop, self.sources.transport
         if getattr(tr, "lost", None) is not None:
             return "link_lost"
@@ -2070,8 +2195,21 @@ class RealRun:
         return late
 
 
+def _site_warnings(prep) -> list:
+    """The site bundle's warnings (lead 2026-12-05: a survey map short of a quality check is used with a warning; the
+    map session's ``SiteBundle.warnings``, each ``{"what", "source", figures...}``); none without a site or the field."""
+    return [dict(w) for w in (getattr(getattr(prep, "site", None), "warnings", None) or ())]
+
+
+def site_warning_lines(prep) -> list:
+    """One screen line per site warning: ``site_warning:<what>[:<which>]`` (the record keeps the figures)."""
+    return [":".join(["site_warning", str(w.get("what"))] + ([str(w["which"])] if w.get("which") else []))
+            for w in _site_warnings(prep)]
+
+
 def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(), extra=None) -> dict:
     return {"t": "head", "synthetic": bool(synthetic), "uninspected": list(uninspected), "start_ns": prep.start_ns,
+            "site_warnings": _site_warnings(prep),
             "hashes": dict(prep.hashes), "map_id": prep.map_id, "model_args": [str(a) for a in model_args],
             "session_epoch": prep.epoch, "check_plan": prep.check_plan, "kernels": dict(prep.kernels),
             "state_rule": "host_receipt",
@@ -2080,9 +2218,9 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
                      "load, real sensor delay or USB timing)", **(extra or {})}
 
 
-__all__ = ["EXIT_OK", "EXIT_RECORD", "EXIT_REFUSED", "RUN_HOST_CFG", "RealRun", "RunCancelled", "RunPaths", "RunPrep",
+__all__ = ["EXIT_NOT_DONE", "EXIT_OK", "exit_verdict", "EXIT_RECORD", "EXIT_REFUSED", "RUN_HOST_CFG", "RealRun", "RunCancelled", "RunPaths", "RunPrep",
            "RunRecord", "RunSources", "SourceFatal", "assemble_run", "assembly_refusal", "chassis_reference",
            "check_plan", "core_options", "header_row", "lidar_mount", "make_hil_sources", "make_run_sources",
            "map_occupancy", "measurement_view", "mission_geometry",
            "motion_allowed", "pallet_box", "planning_settings", "prepare_run", "read_hil_scene", "read_map",
-           "read_settings", "read_vehicle", "run_welcome", "scene_occupancy", "tick_row"]
+           "read_settings", "read_vehicle", "run_welcome", "scene_occupancy", "site_warning_lines", "tick_row"]

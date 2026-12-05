@@ -5,6 +5,7 @@ synchronous -- the only things replaced), plus the record and the scheduler."""
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import itertools
 import pickle
@@ -654,3 +655,249 @@ def test_an_unparsable_vehicle_file_is_still_a_structured_refusal(tmp_path):
     bad.write_text("chassis_model: [unclosed\n")
     with pytest.raises(AssemblyRefused):
         rr.prepare_run(rr.RunPaths(s10a=HIL_YAML, vehicle=bad), jobs_factory=InlineJobs)
+
+
+def test_full_transport_is_a_hil_choice_and_reaches_the_core_options(base_prep):
+    """Transport plan PR-a 1: ``RunPaths.full_transport`` turns S10's stop at the carry height off on the HIL run;
+    the operating run refuses it (PR-c opens it there); off by default."""
+    assert Run(base_prep).loop.core.options.s10_stop_at_lift is True
+    full = dataclasses.replace(base_prep, paths=dataclasses.replace(base_prep.paths, full_transport=True))
+    assert Run(full).loop.core.options.s10_stop_at_lift is False
+    with pytest.raises(AssemblyRefused) as err:
+        rr.prepare_run(rr.RunPaths(s10a=HIL_YAML, hil=False, full_transport=True), jobs_factory=InlineJobs)
+    assert err.value.reasons == [ra.FULL_TRANSPORT_REFUSAL]
+
+
+def test_the_reference_plan_legs_set_the_full_transport_run_time_margin(base_prep):
+    """Transport plan PR-a 10: prep keeps the reference plan's leg lengths; the submit margin is S10's without the
+    full transport and ``full_transport_budget_s`` of those legs with it."""
+    from forklift_core.live import real_case_a as rca
+
+    legs = base_prep.check_legs_m
+    assert set(rca.FULL_TRANSPORT_LEGS) <= set(legs) and all(legs[k] > 0 for k in rca.FULL_TRANSPORT_LEGS)
+    assert rr.run_time_budget_s(base_prep) == 300.0
+    full = dataclasses.replace(base_prep, paths=dataclasses.replace(base_prep.paths, full_transport=True))
+    d = base_prep.data
+    # the operating run's bypasses (d5_pocket without a depth source, slam, f1) cap every leg at the declared speed:
+    # the margin is reckoned at the slower of the stage speed and that cap (Codex transport plan round 16 P2)
+    from forklift_core.live.real_loop import DECLARED_SPEED_MPS
+
+    slow = {k: min(float(v), DECLARED_SPEED_MPS) for k, v in d["speeds"].items()}
+    assert rr.run_time_budget_s(full) == pytest.approx(rca.full_transport_budget_s(
+        300.0, legs, slow, lift_target_m=d["lift_target_m"], lift_rate_mps=d["lift_rate_mps"]))
+    assert rr.run_time_budget_s(full) > 300.0 + 3 * 60.0
+
+
+def test_the_full_transport_exit_needs_the_mission_done():
+    """Transport plan PR-a 8: S10's rule unchanged (a confirmed closing at the deadline or a signal); the full transport
+    also needs its last mission done, else ``deadline_before_done``."""
+    done = [{"outcome": "done", "reason": "complete"}]
+    ok = ("deadline", "signal")
+    assert rr.exit_verdict("confirmed", "deadline", [], ok, full_transport=False) == (rr.EXIT_OK, "deadline")
+    assert rr.exit_verdict("confirmed", "deadline", done, ok, full_transport=True) == (rr.EXIT_OK, "deadline")
+    assert rr.exit_verdict("confirmed", "deadline", [], ok, full_transport=True) == (1, "deadline_before_done")
+    assert rr.exit_verdict("confirmed", "signal", [{"outcome": "failed"}], ok,
+                           full_transport=True) == (1, "deadline_before_done")
+    assert rr.exit_verdict("disarm_unconfirmed", "deadline", done, ok, full_transport=True)[0] == 1
+    assert rr.exit_verdict("confirmed", "exception:X", done, ok, full_transport=True) == (1, "exception:X")
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_the_full_transport_hil_scan_leaves_the_pallet_out_from_the_extract(base_prep, full):
+    """Transport plan PR-a 11 (the completion condition of PR-c 5 brought forward; Codex round 21 P2): the synthetic
+    LiDAR's pallet box is fixed, and the carried pallet's front stops 5 cm short of it at the extract's end -- so in
+    the full transport the box leaves the scan when the mission enters the extract (after its ``lifted`` answer) and
+    stays out after the lowering. ``loaded()`` alone is no cue: it holds while lifting and after a recovery restore.
+    S10 casts it as before. Judged on the cast beams, not only the box list."""
+    prep = dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs(),
+                               paths=dataclasses.replace(base_prep.paths, full_transport=full))
+    host = real_host(rr.RUN_HOST_CFG, client=Client.HIL)
+    sources = rr.make_hil_sources(prep, host, HilFake(FreshMcu(flags=HIL_FLAGS)))
+    x, y, _ = prep.cfg.check_pallet_pose
+    loop = SimpleNamespace(loaded=lambda: loop.is_loaded, is_loaded=False, odom_pose=(0.0, 0.0, 0.0),
+                           core=SimpleNamespace(ms=SimpleNamespace(phase="approach")))
+    for fn in sources.on_assembled:
+        fn(loop)
+    face = float(x) - prep.cfg.pallet_depth_m / 2 - rr.lidar_mount(prep)[0]
+
+    import numpy as np
+
+    def pallet_seen() -> bool:
+        scan = sources.scans._cast(0.0, 0.1)
+        ahead = int(np.argmin(np.abs(scan.angles_rad)))
+        return bool(abs(scan.ranges_m[ahead] - face) < 0.02)
+
+    assert pallet_seen()
+    for phase, loaded in (("lift", True), ("approach", True)):  # lifting; a recovery restore's unknown outline
+        loop.core.ms.phase, loop.is_loaded = phase, loaded
+        assert pallet_seen(), phase
+    loop.core.ms.phase = "extract"
+    assert pallet_seen() is (not full)
+    for phase, loaded in (("transport", True), ("lower", True), ("withdraw", False), ("return_home", False)):
+        loop.core.ms.phase, loop.is_loaded = phase, loaded
+        assert pallet_seen() is (not full), phase
+    assert all(tuple(b) in sources.scans.boxes for b in prep.obstacles)
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_the_full_transport_run_ends_itself_once_its_mission_is_done(full):
+    """Transport plan PR-a 8 (Codex round 22 P1): the full transport's run ends on its own (``mission_done``, the
+    closing DISARM path) once its last mission's ``done`` was collected; S10 keeps running to its deadline. A failed
+    or uncollected end does not end it."""
+    from forklift_core.live.real_run import RealRun
+
+    results: list = []
+    tr = SimpleNamespace(lost=None, revoked=None, ownership=None)
+    run = SimpleNamespace(sources=SimpleNamespace(transport=tr, replay=None),
+                          loop=SimpleNamespace(fatal_source=None, session=SimpleNamespace(results=results)),
+                          prep=SimpleNamespace(paths=SimpleNamespace(full_transport=full)))
+    assert RealRun.stop_reason(run, 0, 10**12, None) is None
+    results.append({"outcome": "done", "reason": "complete", "collect_failed": "x"})
+    assert RealRun.stop_reason(run, 0, 10**12, None) is None
+    results.append({"outcome": "failed", "reason": "cusp_off_tolerance"})
+    assert RealRun.stop_reason(run, 0, 10**12, None) is None
+    results.append({"outcome": "done", "reason": "complete"})
+    assert RealRun.stop_reason(run, 0, 10**12, None) == ("mission_done" if full else None)
+    ok = ("deadline", "signal", "mission_done")
+    assert rr.exit_verdict("confirmed", "mission_done", results, ok, full_transport=True) == (rr.EXIT_OK, "mission_done")
+
+
+@pytest.mark.parametrize("state, want", [("closed", (0, "mission_done")), ("durable", (1, "insert_record_open")),
+                                         ("pending", (1, "insert_record_open"))])
+def test_a_full_transport_whose_insert_record_stayed_open_is_not_done(state, want):
+    """Codex PR-a independent round 1 P2-1: the withdrawn close failed, so the record stays open and the next claim
+    restores it as a field recovery -- the run is not done, whatever the mission said."""
+    done, ok = [{"outcome": "done", "reason": "complete"}], ("deadline", "signal", "mission_done")
+    ir = {"recovery_id": "r1", "mission_id": "m1", "state": state}
+    assert rr.exit_verdict("confirmed", "mission_done", done, ok, full_transport=True, insert_record=ir) == want
+    assert rr.exit_verdict("confirmed", "mission_done", done, ok, full_transport=True, insert_record=None) \
+        == (0, "mission_done")  # no insert record of this claim: nothing to close
+
+
+def test_a_full_transport_whose_withdrawn_close_is_still_unanswered_says_so():
+    """Codex PR-a independent round 3 P2-2: the close's answer not read within the end's wait is not an open record --
+    exit 1 all the same, under ``record_close_unresolved``."""
+    done, ok = [{"outcome": "done", "reason": "complete"}], ("deadline", "signal", "mission_done")
+    ir = {"recovery_id": "r1", "mission_id": "m1", "state": "durable"}
+    assert rr.exit_verdict("confirmed", "mission_done", done, ok, full_transport=True, insert_record=ir,
+                           closes_under_way=["r1"]) == (1, "record_close_unresolved")
+    assert rr.exit_verdict("confirmed", "mission_done", done, ok, full_transport=True, insert_record=ir,
+                           closes_under_way=["r0"]) == (1, "insert_record_open")
+
+
+def _prep_with_site(site):
+    return SimpleNamespace(start_ns=1, hashes={}, map_id="m", epoch=1, check_plan={}, kernels={}, site=site)
+
+
+def test_the_site_warnings_go_into_the_head_row_and_one_line_each():
+    """A survey map judged short of a quality check is used with a warning (lead 2026-12-05, the map session's split:
+    ``SiteBundle.warnings``, each ``{"what", "source", figures...}``): the head row keeps them whole and the CLI shows
+    ``site_warning:<what>[:<which>]`` once each. A bundle without the field (before that split) has none."""
+    ws = [{"what": "fit_not_ok", "source": "survey", "position_max_m": 0.07},
+          {"what": "config_changed", "source": "c6", "which": "lidar", "survey": "abc", "now": "def"}]
+    prep = _prep_with_site(SimpleNamespace(warnings=ws))
+    row = rr.header_row(prep, synthetic=False)
+    assert row["site_warnings"] == ws and row["site_warnings"] is not ws
+    assert rr.site_warning_lines(prep) == ["site_warning:fit_not_ok", "site_warning:config_changed:lidar"]
+    for site in (None, SimpleNamespace()):
+        p = _prep_with_site(site)
+        assert rr.header_row(p, synthetic=True)["site_warnings"] == [] and rr.site_warning_lines(p) == []
+
+
+def test_the_run_record_carries_the_process_pauses(monkeypatch):
+    """HIL full transport (ws1 job 24841): one transport tick of 44.7 ms in 8497 (p99 1.7 ms) and the next start 60 ms
+    on -- loop_slow. The record could not say what stopped the process; the run puts the pause probe's rows (garbage
+    collections past 5 ms, loop gaps past 30 ms, record_sync's PauseProbe) into the run record, the gc callback
+    installed and the earlier pauses dropped at the start."""
+    from forklift_core.plant import record_sync as rs
+
+    probe = rs.PauseProbe()
+    probe.note("gc", 1, 9.0, {"generation": 2})  # before the run: not this record's
+    monkeypatch.setattr(rs, "PROBE", probe)
+    loop = FakeClockLoop([1, 1, 45, 1, 1])
+    loop.odom_pose, loop.permit = (0.0, 0.0, 0.0), SimpleNamespace(events=[])
+    cycle_ = loop.cycle
+
+    def cycle(now):
+        out = cycle_(now)
+        if len(loop.starts) == 3:
+            probe.note("gc", now + 2 * MS, 41.5, {"generation": 2, "collected": 7})
+        return out
+    loop.cycle = cycle
+    run = rr.RealRun.__new__(rr.RealRun)
+    run.loop, run.sources, run.end_reason, run.ticks = loop, SimpleNamespace(transport=SimpleNamespace(lost=None)), \
+        None, 0
+    run.layer = None
+    run.clock = lambda: loop.now
+    rows = []
+    record = SimpleNamespace(put=rows.append, failed=None)
+
+    def sleep(s):
+        loop.now += int(round(s * 1e9))
+    run.run(0.12, record=record, sleep=sleep)
+    pauses = [r for r in rows if r.get("t") == "pause"]
+    assert probe._gc_installed  # noqa: SLF001
+    assert [(p["kind"], p["ms"], p["generation"]) for p in pauses if p["kind"] == "gc"] == [("gc", 41.5, 2)]
+    assert any(p["kind"] == "loop_gap" and p["ms"] >= 60 for p in pauses)  # the 45 ms tick's next start
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_the_pauses_left_at_the_runs_end_go_into_the_record_at_the_closing(monkeypatch, lost):
+    """Codex transport round 42 P2: a pause in the last sleep (a collection, the start gap) is noted after the run's
+    last drain; the closing puts what is left into the record once its DISARM is handled, on every way out of it."""
+    from forklift_core.plant import record_sync as rs
+
+    probe = rs.PauseProbe()
+    monkeypatch.setattr(rs, "PROBE", probe)
+    probe.note("gc", 5, 41.5, {"generation": 2})
+    rows = []
+    record = SimpleNamespace(put=rows.append, failed=None)
+    loop = SimpleNamespace(closing_confirmed_ns=1, closing_started_ns=0, begin_closing=lambda now, why: None)
+    run = rr.RealRun.__new__(rr.RealRun)
+    run.loop, run.end_reason = loop, "deadline"
+    run.sources = SimpleNamespace(transport=SimpleNamespace(lost="gone" if lost else None))
+    run.clock = lambda: 0
+    run.close(record=record, sleep=lambda s: None)
+    assert [(r["kind"], r["ms"]) for r in rows if r.get("t") == "pause"] == [("gc", 41.5)]
+
+
+def test_the_runs_loop_keeps_a_bounded_tick_record(base_prep):
+    """HIL full transport (ws1 job pytest-62): the generation-2 collections grew 27 -> 45 ms over 500 s, the last
+    one past the STATE's age at a first byte. The loop kept every tick's record (3 objects a tick, 50 a second); the
+    run's loop keeps the newest RUN_RECORDS_KEPT."""
+    r = Run(base_prep)
+    assert isinstance(r.loop.records, collections.deque) and r.loop.records.maxlen == rr.RUN_RECORDS_KEPT == 3000
+
+
+def test_a_run_asked_to_freeze_collects_and_freezes_before_its_first_tick(monkeypatch):
+    """The start-up's objects out of every later collection's traversal (Codex transport round 42: once, after the
+    warm-up, before the first tick): gc.collect() then gc.freeze(), only when the tool asks (``freeze_gc``)."""
+    import gc
+
+    calls = []
+    loop = FakeClockLoop([1, 1])
+
+    def collect(*a):
+        calls.append("collect")
+        loop.now += 45 * MS  # a start-up collection of 45 ms (Codex transport round 44 P2)
+        return 0
+    monkeypatch.setattr(gc, "collect", collect)
+    monkeypatch.setattr(gc, "freeze", lambda: calls.append("freeze"))
+    cycle_ = loop.cycle
+    loop.cycle = lambda now: (calls.append("tick"), cycle_(now))[1]
+    run = rr.RealRun.__new__(rr.RealRun)
+    run.loop, run.sources, run.end_reason, run.ticks = loop, SimpleNamespace(transport=SimpleNamespace(lost=None)), \
+        None, 0
+    run.clock = lambda: loop.now
+
+    def sleep(s):
+        loop.now += int(round(s * 1e9))
+    run.freeze_gc = True
+    run.run(0.03, sleep=sleep)
+    assert calls[:3] == ["collect", "freeze", "tick"]
+    assert loop.starts[0] == 45 * MS and len(loop.starts) == 2  # the run's time and boundaries after the collection
+    calls.clear()
+    run.freeze_gc = False
+    loop.now = 0
+    run.run(0.03, sleep=sleep)
+    assert "freeze" not in calls

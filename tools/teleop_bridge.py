@@ -58,7 +58,11 @@ from forklift_core.plant.markers import marker_input_state, marker_reader  # noq
 from forklift_core.plant.port import RealPlantPort  # noqa: E402
 from forklift_core.plant.record_rows import state_row  # noqa: E402
 from forklift_core.plant.record_writer import InlineRecord, RecordWriter, host_boot_id  # noqa: E402
-from forklift_core.plant.real_vehicle import chassis_model_path, load_real_vehicle  # noqa: E402
+from forklift_core.plant.real_vehicle import (  # noqa: E402
+    chassis_model_path,
+    load_real_vehicle,
+    real_vehicle_from_mapping,
+)
 from forklift_core.safety.real_watch import SafetyWatch, load_watch_config  # noqa: E402
 from forklift_core.safety.arbiter import PARTS_LEASED, Arbiter, ArbiterConfig  # noqa: E402
 from forklift_core.safety.state import state_message  # noqa: E402
@@ -164,7 +168,8 @@ class Bridge:
 
     def __init__(self, device_link, *, confirmed, floor_permit=no_scan, session_epoch=None, record=None,
                  profile=None, rate_rho=rt.RATE_RHO_MAX, clock=None, scan_permit=None, safety_watch=True,
-                 survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None, parts=None):
+                 survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None, parts=None,
+                 loaded=None):
         """``rate_rho``: the MCU clock rate bound the arm waits for (D5 3.11; tests widen it to verify quickly).
         ``clock``: the CLI's monotonic clock -- the decision time is taken after the receive (the D5 read time is
         later than the cycle start) and each cycle's stage times and GC pauses are recorded; None keeps the cycle
@@ -187,8 +192,13 @@ class Bridge:
         self.scan_permit = scan_permit
         if scan_permit is not None:
             floor_permit = scan_permit
-        self.vehicle = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
-        self.params = rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", self.vehicle)
+        # ``loaded``: the CLI's one read of the vehicle, chassis and bridge parameter files (LoadedConfig) -- the
+        # scan permit gets the same vehicle and the record the hashes of those bytes; None reads them here
+        if loaded is not None:
+            self.vehicle, self.params = loaded.vehicle, loaded.params
+        else:
+            self.vehicle = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
+            self.params = rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", self.vehicle)
         self.cap = rt.command_cap_mps(self.vehicle.teleop_speed_limit_mps, self.params)
         self.kin = RealKinematics(self.vehicle)
         limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
@@ -197,6 +207,7 @@ class Bridge:
         self.survey = survey
         self.degrade = bool(degrade)
         self.lidar_note = lidar_note
+        self.start_notes: list[str] = []  # what the start went on past (a configuration changed while starting)
         if parts is not None and tuple(parts.config.duty_sign) != tuple(self.vehicle.wheel_duty_sign):
             # the duty sign is the vehicle's, as this bridge loaded it (one source, plan 2.2; Codex impl review round
             # 23 P1): the parse the CLI made earlier keeps its file hash, not a sign read from an older vehicle file
@@ -536,8 +547,15 @@ class Bridge:
             prog = rate.progress_s()
             notes.append("MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다" if prog is None else
                          f"MCU 시계 확인 중 {prog[0]:.0f}/{max(prog[1], prog[0]):.0f} s — 확인 뒤 무장할 수 있습니다")
+        notes += self.start_notes
         if self.degrade:
             notes += self.degrade_notes()
+        else:
+            notes += self.no_lidar_notes()
+        watch = self.core.watch
+        warned = 0 if watch is None or self.degrade else watch.counts.get("watch_wheel", 0)
+        if warned:
+            notes.append(f"바퀴 감시 경고 {warned} 회(목표와 실제 바퀴 속도 차) — 멈추지 않고 계속, 기록됨")
         if self.profile is not None:
             p = self.profile
             seg = p.segment
@@ -556,6 +574,17 @@ class Bridge:
                     else {"state": "synthetic", "reason": None})  # the rehearsal's model-only permit
         why = self.scan_permit.health()
         return {"state": "ok", "reason": None} if why is None else {"state": "unjudgeable", "reason": why}
+
+    def no_lidar_notes(self) -> list[str]:
+        """A non-DEGRADE session started without its lidar (user 2026-12-05: warn and go on instead of refusing): the
+        floor permit has no scan, so it does not drive -- the line says so and what to do next (lead 2026-12-06)."""
+        if self.lidar_note is None:
+            return []
+        why = LIDAR_NOTES.get(self.lidar_note, self.lidar_note)
+        if self.survey is not None or self.profile is not None:  # always non-DEGRADE (plan 2.8)
+            return [f"라이다 없음({why}) — 조사·일정표 세션은 라이다 없이 주행 불가 · 라이다를 고친 뒤 다시 시작"]
+        return [f"라이다 없음({why}) — 이 세션(비DEGRADE)에서는 주행 불가 · --no-degrade 없이 다시 시작하면 "
+                "DEGRADE 로 주행 가능"]
 
     def degrade_notes(self) -> list[str]:
         """The DEGRADE session's lines (plan 2.7, 2.8): open loop and the cap always, then what is switched off."""
@@ -610,8 +639,9 @@ def _file_identity(path: Path) -> dict:
 def lidar_setup(scan_socket, lidar_mount, lidar_mask, *, degrade: bool):
     """The lidar's mount and mask for the scan permit: ``(scan_args, note)`` -- ``scan_args`` None for no lidar, with
     ``note`` saying why when the session goes on without one -- or 2 when the start is refused. A mount config/real/
-    lidar.yaml has not measured refuses the start, unless the session is DEGRADE (plan 2.8): it starts without the
-    lidar. A mount or mask given and malformed is refused either way."""
+    lidar.yaml has not measured starts the session without the lidar, DEGRADE (plan 2.8) or not (user 2026-12-05:
+    warn and go on; a non-DEGRADE session then has no scan and does not drive, and the console says so). A mount or
+    mask given and malformed is refused either way."""
     if scan_socket is None and lidar_mount is not None:
         print("--lidar-mount needs --scan-socket", file=sys.stderr)
         return 2
@@ -628,12 +658,12 @@ def lidar_setup(scan_socket, lidar_mount, lidar_mask, *, degrade: bool):
 
         lid = load_lidar_config()
         if not lid.mount_measured:
-            if degrade:
-                print("teleop_bridge: config/real/lidar.yaml's mount is not measured (S7): no lidar", file=sys.stderr)
-                return None, "mount_unmeasured"
-            print("--scan-socket needs --lidar-mount until config/real/lidar.yaml's mount is measured (S7)",
+            if lidar_mask:
+                bridge_scan.parse_mask(lidar_mask)  # a mask given is checked even when the lidar is left out
+            print("teleop_bridge: config/real/lidar.yaml's mount is not measured (S7): no lidar"
+                  + ("" if degrade else " -- a non-DEGRADE session does not drive without it (give --lidar-mount)"),
                   file=sys.stderr)
-            return 2
+            return None, "mount_unmeasured"
         mask = bridge_scan.parse_mask(lidar_mask) if lidar_mask else [
             (math.degrees(a), math.degrees(b)) for a, b in lid.mask_rad]
         return (lid.mount, mask), None
@@ -679,6 +709,34 @@ def teleop_identity(degrade: bool, duty_cap: float, lidar_note: str | None, part
                       else {**_file_identity_path(parts.path), "sha256": parts.sha256}),  # the bytes the session parsed
             "host_commit": host_commit(),
             "lidar": lidar_note}
+
+
+@dataclasses.dataclass(frozen=True)
+class LoadedConfig:
+    """The vehicle (with its chassis model) and the bridge parameters as parsed from one read of each file, with the
+    content hashes of exactly those bytes (Codex warn r2 P1: a file read again could differ from what was parsed)."""
+    vehicle: object
+    params: object
+    hashes: dict  # vehicle, chassis_model, bridge_params -> sha256
+
+
+def load_config_once() -> LoadedConfig:
+    """Read vehicle.yaml, the chassis model it names and teleop_bridge.yaml once each; parse and hash those bytes.
+    Raises OSError / ValueError / yaml.YAMLError when one cannot be read or parsed."""
+    import yaml
+
+    vpath = Path(VEHICLE_YAML).resolve()
+    vbytes = vpath.read_bytes()
+    vdata = yaml.safe_load(vbytes.decode("utf-8"))
+    if not isinstance(vdata, dict) or not isinstance(vdata.get("chassis_model"), str):
+        raise ValueError("vehicle config must name its chassis_model file")
+    cbytes = (vpath.parent / vdata["chassis_model"]).resolve().read_bytes()
+    vehicle = real_vehicle_from_mapping(vdata, yaml.safe_load(cbytes.decode("utf-8")))
+    pbytes = Path(BRIDGE_PARAMS_YAML).read_bytes()
+    params = rt.load_bridge_params(BRIDGE_PARAMS_YAML, vehicle, text=pbytes.decode("utf-8"))
+    return LoadedConfig(vehicle, params, {"vehicle": hashlib.sha256(vbytes).hexdigest(),
+                                          "chassis_model": hashlib.sha256(cbytes).hexdigest(),
+                                          "bridge_params": hashlib.sha256(pbytes).hexdigest()})
 
 
 def config_identity(profile_path: str | None, profile_bytes: bytes | None = None) -> dict:
@@ -913,15 +971,21 @@ def main(argv=None) -> int:
             print(json.dumps({"survey": str(survey.path)}), flush=True)
         floor = SyntheticPermit(args.device, synthetic["bench"]) if args.synthetic_permit else no_scan
         scan_permit = None
+        try:
+            loaded = load_config_once()  # one read: the scan permit and the bridge take the same parse
+        except Exception as exc:  # noqa: BLE001 -- unreadable or malformed: nothing to run with (not a quality call)
+            print(f"the configuration cannot be loaded: {exc}", file=sys.stderr)
+            if record is not None:
+                record.put_row({"t": "refused", "why": "config_unreadable", "detail": str(exc)})
+            return 2
         if scan_args is not None:
             from forklift_core.sensors.scan_feed import bind_socket
 
             try:
                 scan_sock = bind_socket(args.scan_socket)
             except OSError as exc:
-                if not degrade:
-                    raise
-                # plan 2.8: a DEGRADE session starts without the lidar and says why
+                # plan 2.8: the session starts without the lidar and says why (DEGRADE or not since the user's
+                # 2026-12-05 decision; a non-DEGRADE one then does not drive and the console says so)
                 print(f"teleop_bridge: the scan socket cannot be bound ({exc}): no lidar", file=sys.stderr, flush=True)
                 lidar_note = "socket_bind_failed"
                 if record is not None:
@@ -931,10 +995,11 @@ def main(argv=None) -> int:
 
             from forklift_core.sensors.scan_feed import ScanFeed
 
+            scan_vehicle = loaded.vehicle  # the bridge's own vehicle parse (Codex warn r1/r2 P1)
             scan_permit = bridge_scan.ScanPermit(
                 ScanFeed(sock=scan_sock), mount=scan_args[0], mask_deg=scan_args[1],
                 config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
-                vehicle=load_real_vehicle(VEHICLE_YAML), v_max_mps=load_real_vehicle(VEHICLE_YAML).teleop_speed_limit_mps,
+                vehicle=scan_vehicle, v_max_mps=scan_vehicle.teleop_speed_limit_mps,
                 allow_synthetic=synthetic is not None, degrade=degrade)
         link = (ReconnectingLink(args.device, baud=args.baud, clock=time.monotonic_ns, exclusive=True)
                 if synthetic is None
@@ -943,25 +1008,39 @@ def main(argv=None) -> int:
         bridge = Bridge(link, confirmed=confirmed, record=record, clock=time.monotonic_ns,
                         safety_watch=not args.no_safety_watch,
                         profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey,
-                        degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts)
+                        degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded)
+        before = loaded.hashes  # the bytes the scan permit and the bridge parsed
         if identity is not None:
             # the configuration the bridge loaded is the one the header names (Codex #530 P2: the files are read by
-            # the header and by the bridge at two moments)
+            # the header and by the bridge at two moments); ``before`` hashes the bytes both parsed
             changed = [what for what, then, now in (
-                ("vehicle", identity["vehicle"]["sha256"], _file_identity(VEHICLE_YAML)["sha256"]),
-                ("chassis_model", identity["vehicle"]["chassis_model"]["sha256"],
-                 _file_identity(chassis_model_path(VEHICLE_YAML))["sha256"]),
-                ("bridge_params", identity["bridge_params"]["sha256"], _file_identity(BRIDGE_PARAMS_YAML)["sha256"]))
+                ("vehicle", identity["vehicle"]["sha256"], before["vehicle"]),
+                ("chassis_model", identity["vehicle"]["chassis_model"]["sha256"], before["chassis_model"]),
+                ("bridge_params", identity["bridge_params"]["sha256"], before["bridge_params"]))
                 if then != now]
             if bridge.vehicle.calibration_id != identity["vehicle"]["calibration_id"]:
                 changed.append("calibration_id")
             parts_head = None if teleop_head is None else teleop_head["parts"]
             if parts_head is not None and (bridge.parts is None or parts_head["sha256"] != bridge.parts.sha256):
                 changed.append("teleop_parts")  # the parts file the core loaded is the header's (Codex impl r20 P2)
-            if changed:
-                print(f"the configuration changed while starting ({', '.join(changed)}): start again", file=sys.stderr)
-                record.put_row({"t": "refused", "why": "config_changed", "what": changed})
+            if changed and (survey is not None or args.profile):
+                # a survey's or a profile's header is what its build or analysis reads the settings from: a header
+                # that no longer names the files loaded stays refused there
+                print(f"the configuration changed while starting ({', '.join(changed)}): start again (a survey or "
+                      "profile record's header must name the files it ran with)", file=sys.stderr)
+                if record is not None:  # a survey may run on its own record only (Codex warn r1 P1-3)
+                    record.put_row({"t": "refused", "why": "config_changed", "what": changed})
                 return 2
+            if changed:
+                # user 2026-12-05: warn, record the files as the bridge loaded them, and go on (was a refusal)
+                now = {**before, "calibration_id": bridge.vehicle.calibration_id,
+                       "teleop_parts": None if bridge.parts is None else bridge.parts.sha256}
+                print(f"teleop_bridge: the configuration changed while starting ({', '.join(changed)}): going on with "
+                      "the files as now loaded (recorded)", file=sys.stderr, flush=True)
+                if record is not None:
+                    record.put_row({"t": "config_changed", "what": changed, "now": {k: now[k] for k in changed}})
+                bridge.start_notes.append(f"시작 중 설정 파일이 바뀌었습니다({', '.join(changed)}) — 지금 파일로 계속, "
+                                          "기록에 새 해시")
         try:
             # the first opening before anything else starts: a device held by another executor is refused first,
             # whatever else fails later (design 8.1, Codex executor-lock impl round 2 P2)

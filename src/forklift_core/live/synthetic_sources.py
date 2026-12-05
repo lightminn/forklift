@@ -63,8 +63,8 @@ class SyntheticScan(_Gated):
         self.client = client
         self.start_ns, self.odom_pose, self.sensor = int(start_ns), odom_pose, sensor
         self.mount = tuple(float(v) for v in mount)  # the sensor in the rear-axle frame (the layer's lidar mount)
-        # (x, y, half length, half width[, yaw]) in the odometry frame
-        self.boxes = [tuple(float(v) for v in b) + ((0.0,) if len(b) == 4 else ()) for b in boxes]
+        # (x, y, half length, half width[, yaw]) in the odometry frame; a callable is read at every revolution
+        self._boxes = boxes
         # () -> bool: acquisitions start only once it holds (the session check, design 10.5); None: always
         self.active = active
         self.stop_delivery = False
@@ -77,12 +77,17 @@ class SyntheticScan(_Gated):
     def _drop(self) -> None:
         self._queue, self._next_ns = [], None
 
+    @property
+    def boxes(self) -> list:
+        src = self._boxes() if callable(self._boxes) else self._boxes
+        return [tuple(float(v) for v in b) + ((0.0,) if len(b) == 4 else ()) for b in src]
+
     def _cast(self, first_s: float, last_s: float) -> RealScan:
         x, y, yaw = (float(v) for v in compose(tuple(float(v) for v in self.odom_pose()), self.mount))
         angles = np.linspace(-math.pi, math.pi, BEAMS, endpoint=False)
         ranges = np.full(BEAMS, np.inf)
         edges = []
-        for bx, by, hl, hw, byaw in self.boxes:
+        for bx, by, hl, hw, byaw in self.boxes:  # one read per revolution
             cy, sy = math.cos(byaw), math.sin(byaw)
             c = [(bx + cy * u - sy * v, by + sy * u + cy * v) for u, v in ((hl, hw), (hl, -hw), (-hl, -hw), (-hl, hw))]
             edges += list(zip(c, c[1:] + c[:1]))
