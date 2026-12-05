@@ -78,10 +78,11 @@
     |---|---|---|
     | `resurvey` | `no_scans` | 주행을 다시 한다 |
     | `restore_settings` | `settings_changed`, `settings_not_the_copies`, `records_settings_mismatch` | 조사 때의 lidar·vehicle 설정으로 되돌린 뒤 [다시 만들기]. 새 설정을 쓰려면 다시 주행 |
+    | `restore_record` | `site_record_changed` | 현장 기록(`site_record.yaml`) 원본을 되돌린 뒤 [다시 만들기]. 원본이 없으면 다시 주행. 원자료 머리의 해시와 다르므로 같은 파일로 다시 만들어도 풀리지 않는다(독립 검토 P2-3) |
     | `rebuild` | 그 밖의 입력 변경, 결속, `erase_not_run`, `final_build_not_ok`, 판정 형식(`judgement_*`, `report_unreadable`), 모르는 사유 | [다시 만들기](재주행 없음, 약 2 분) |
     | `reregister` | `settings_changed_while_registering` | 조사 때 설정(보고서의 lidar·chassis 해시, 보정 ID)을 확인·복원한 뒤 등록을 다시. 후보 검사는 조사 때 설정과 비교하므로, 바뀐 설정 그대로는 다시 거부된다 |
 
-  - 거부가 여럿이면 한 줄 안내는 `resurvey` > `restore_settings` > `rebuild` > `reregister` 순으로 가장 앞선 것을 쓴다. 재주행이 필요한 사유가 `rebuild` 에 가려지지 않게 하려는 것이다.
+  - 거부가 여럿이면 한 줄 안내는 `resurvey` > `restore_settings` > `restore_record` > `rebuild` > `reregister` 순으로 가장 앞선 것을 쓴다. 재주행이 필요한 사유가 `rebuild` 에 가려지지 않게 하려는 것이다.
   - 전달 형식(Codex 4 회차 P2-3):
     - 공용 판정은 `(refusals: list[{"what", "fix"}], warnings: list[dict])` 를 돌려준다.
     - 보고서의 `refusals` 도 같은 목록이다.
@@ -174,6 +175,7 @@ def survey_judgement(report: dict, map_id) -> tuple[list[dict], list[dict]]:
   - `fit` 종료 2(`problems`)는 지금처럼 멈춘다(결속).
 - 보충 빌드의 `supplement_end_not_at_start` 는 그 보충 빌드만 멈춘다(지금 그대로). 앞 빌드는 경고 등록할 수 있다.
 - `mask_inside_zone`(종료 4)도 지금 그대로 거부다.
+- Slurm 래퍼(`deploy/slurm/real_survey_build.sbatch`)의 머리 주석을 새 종료 코드 뜻(1 = 지도 없음 또는 경고만, 5 = 등록 가능 + 보충 가능)으로 고치고, `SITE_LAYOUT` 누락 때 내는 자체 결과 줄에도 `registrable: false`·`refusals`·`fix`·`hint` 를 싣는다. 현장 작업표(`docs/plans/2026-12-03-real-survey-field-sheet.md`)의 빌드 결과 읽는 법도 같이 고친다(독립 검토 P2-4). 보고서 없는 결과는 지금 싣는 원인(`mark_ids`, `mark_*_no_scan`, `startup_short` 등)을 그대로 둔다(독립 검토 P2-2).
 
 ### 2.4 등록부 (`slam_bundle_registry`)
 
@@ -195,7 +197,9 @@ def survey_judgement(report: dict, map_id) -> tuple[list[dict], list[dict]]:
   - 후보 검사와 `prepare_run` 사이에 설정 파일이 바뀌면, C6 이 그것을 `config_changed` 경고로만 받아 등록될 수 있다(Codex 3 회차 P2-6). 그래서 등록·복원·멱등 재실행은 후보가 확인한 lidar·chassis 해시와 보정 ID 를 `prepare_run` 결과(`prep.hashes`·차량 보정)와 대조한다. 다르면 `settings_changed_while_registering` 으로 거부하고(`fix: reregister`), 등록할 때는 `config_changed` 경고가 생기지 않는다.
   - 멱등 재실행의 결과 줄도 지금 검사로 다시 계산한다. 기존 저널·보고서의 해시는 그대로 둔다.
 - 후보 검사(`candidate_site_row`)도 같은 규칙이고, 행에 `warnings` 가 실린다. `warnings` 가 없는 기존 행·저널은 빈 목록으로 읽는다.
-- `current_site.json` 포인터 형식은 바꾸지 않는다. 경고는 행에서 읽는다.
+- `current_site.json` 포인터 형식은 바꾸지 않는다.
+- **경고를 읽는 곳은 둘이고 값이 다를 수 있다**(독립 검토 P2-9). 등록 화면은 등록 결과 줄·저널·행의 `warnings`(등록 시점 값)를 읽는다. 운영 화면·기록은 그 실행의 `SiteBundle.warnings`(보고서와 지금 설정에서 다시 계산한 값)를 읽는다. 등록 뒤 LiDAR 설정을 바꾸면 `config_changed` 는 운영 쪽에만 붙는다.
+- `registrable: true` 는 "등록을 시도할 수 있다"는 뜻이다. 등록 완료는 등록 도구의 `committed` 결과다(팔레트·하역 슬롯, 후보 `prepare_run` 의 `check_plan` 은 그 뒤에 따로 본다, 독립 검토 P2-5).
 
 ### 2.6 운영 (`real_site`)
 
@@ -240,6 +244,7 @@ def survey_judgement(report: dict, map_id) -> tuple[list[dict], list[dict]]:
 - 운영:
   - `resolve_site` 가 경고 보고서는 통과(`SiteBundle.warnings`)시키고, 거부 사유 보고서는 `report_not_accepted:<r>:fix=<f>` 로 막는다.
   - `check_site` 가 시작·설정 해시 차이를 경고로 돌리고, 결속 차이(`s10a`, `site_record`, `encoder_model`, `map_id`, `row_start`, `bounds`)는 거부한다. 두 번 불러도 경고가 한 번만 쌓인다. `which` 는 문자열이다.
+- 판 1(옛) 보고서·행·저널을 바이트 그대로 둔 채 멱등 재실행·복원이 되는지 본다(독립 검토 P2-12).
 - 지금 거부를 고정하던 시험들(`report_not_accepted`, `l4_not_passed`, `erase_not_passed`, `start`, `lidar` …)은 새 규칙으로 바꾼다. 바꾼 목록은 PR 본문에 적는다.
 
 ## 4. 범위 밖
@@ -251,7 +256,12 @@ def survey_judgement(report: dict, map_id) -> tuple[list[dict], list[dict]]:
 
 ## 5. 남는 위험
 
-- 경고 지도로 운영하면 위치 추정 오차가 커질 수 있다. 정지는 운영의 기존 보호(시작 판정, 위치 상실, 감시)가 맡는다. 이 전환은 그 보호를 바꾸지 않는다.
+- 경고 지도로 운영하면 위치 추정 오차가 커질 수 있다. 이 전환은 운영 보호를 바꾸지 않는다. 기존 보호가 무엇을 잡고 무엇을 못 잡는지는 다음과 같다(독립 검토 P1-7·P1-8·P2-6). 하드웨어 날 인수 시험으로 확인할 일이고 이 PR 범위 밖이다(총괄에 넘김).
+  - `start` 경고 지도: 등록은 되지만 실행의 재위치 판정(테이프 시작 0.10 m·5°)이나 임무 제출 검사에서 `not_at_start` 로 멈출 수 있다. 경고 문구에 이것을 적는다(콘솔은 파이프라인 몫).
+  - `fit_not_ok`·`l4_failed`·장착 변경(`config_changed`) 지도: 위치 상실 감시는 보정의 신선도와 시작 자세를 본다. 좌표가 틀린 보정이 정상 주기로 들어오면 잡지 못한다. 테이프와 독립 기준점으로 위치 오차를 재는 인수 시험이 필요하다.
+  - `zone_wall_lost`·`zone_unknown_new` 지도: 실시간 장애물 레이어는 지금 스캔이 보는 범위만 보완한다. 조사 격자에서 빠진 고정물을 되살리는 경로는 없다. 등록 전 `check_plan` 은 조사 격자의 점유 칸만 본다.
+- 첫 조사(`lidar.yaml` 미확정)는 SDK 취득 시각이 있는 스캔이면 매핑·경고 등록까지 간다. L4 는 `unjudged` 경고가 될 수 있다. 파일이 없거나 SDK 취득 시각이 없으면 그 앞에서 멈춘다(독립 검토 P2-1, 현장 절차는 조사 카드·작업표 몫).
+- 보정 확정 뒤에는 C5·C13 의 운행 증빙도 새 해시에 맞아야 하고, 확정 뒤 처음 등록·복원하면 후보 검사가 조사 때 설정을 요구한다. 순서는 첫 등록 → 보정 확정 → 운행 증빙 갱신이다(독립 검토 P2-3).
 - 사유가 하나 새로 생기면 1.1 목록에 넣기 전까지 거부된다(의도된 실패 방향).
 
 ## 6. 자체 검토
@@ -266,3 +276,4 @@ def survey_judgement(report: dict, map_id) -> tuple[list[dict], list[dict]]:
 | ⑥ Codex 적대적 4 회차 | P1 `precheck`/`pass` 조합이 브리지 결속을 건너뜀. P2-2 `fix` 가 원인과 안 맞음(설정 변경은 다시 만들기로 안 풀림, 여러 거부의 우선순위). P2-3 `fix` 전달 형식 미정(공용 반환형·`Stop`·`SiteRefused`). P2-4 지우기 결속을 2 로 옮기면 `_read` 의 IO 오류도 2. P2-5 판 2 의 fit 해시 둘 다 없으면 `None == None` 통과, `problems` 필수 아님. P3 시험 문구·`input_changed` | 1.1 `stage`·`verdict` 조합 검사. `fix` 원인별 표(`resurvey`·`restore_settings`·`rebuild`·`reregister`)와 우선순위, 범위는 보고서 거부와 등록 중 설정 변경만. 전달 형식(공용 반환형·결과 줄 `fix`·`hint`·`Stop.fix`·`report_not_accepted:<r>:fix=<f>`). 2.3 지우기 단계 종료 코드는 바꾸지 않음(보고서 없는 결과는 `registrable: false`). 판 2 해시 필수·`problems` 필수. 문구 정리 |
 | ⑦ Codex 적대적 5 회차 | P1 없음. P2-1 등록 중 설정 변경 안내("그대로 재등록")는 다시 거부됨, 원자료 머리의 설정 불일치가 `records_changed` 로 합쳐져 `rebuild` 안내. P2-2 판 2 의 지우기 블록 형식 검사가 등록·운영에서 빠짐. P3 반환형·운영 형식 문구 | `reregister` 안내를 조사 때 설정 확인·복원 뒤 재등록으로, `records_settings_mismatch` 를 따로(`restore_settings`). 공용 판정이 `erase_block_problem` 을 다시 적용. 반환형 `list[{what, fix}]`, 운영 `report_not_accepted:<r>:fix=<f>` 로 통일 |
 | ⑧ Codex 적대적 6 회차 | **새 P1/P2 없음**. P3 문구 두 곳(운영 거부의 사유 선택, 종료 2 의 고치는 길) | 문구 정리 |
+| ⑨ Codex 새 스레드 "적히지 않은 전제"(독립) | P1-7 경고 지도의 틀린 위치를 신선도 감시가 못 잡음. P1-8 실시간 레이어가 빠진 고정물을 되살리지 못함. P1-11 PR-a 와 `real_autonomy.py` 경고 출력·스캔 소켓 구간 충돌, 실행 본문이 보드 열기 전 `current_site_refusal` 을 안 부름. P2-1 첫 조사 전제. P2-2 보고서 없는 결과의 원인 유지. P2-3 `site_record_changed` 는 다시 만들기로 안 풀림, 보정 확정 순서. P2-4 Slurm 래퍼·작업표. P2-5 `registrable` ≠ 등록 완료. P2-6 `start` 경고의 운영 결과. P2-9 경고를 읽는 두 곳. P2-10 태블릿 표시. P2-12 판 1 호환 시험 | `restore_record` fix 추가. 2.3 래퍼·작업표. 2.5 읽는 곳 둘·`registrable` 뜻. 3 판 1 시험. 5 보호 범위와 첫 조사·보정 순서를 적음. P1-7·P1-8 은 이 PR 이 바꾸지 않는 운영 보호의 한계라 5 에 적고 하드웨어 날 인수 시험으로 총괄에 넘김. P1-11·P2-10 은 파이프라인 파일(`real_autonomy.py`, PR-c/④b)이라 파이프라인·총괄에 전달 |
