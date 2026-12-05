@@ -76,31 +76,16 @@ def test_the_safety_watch_runs_on_each_state_and_its_trip_is_the_emergency():
     assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive) and m.left_wheel_rad_s]
 
 
-def test_a_slow_tick_that_ages_a_fresh_state_past_its_limit_at_the_write_waits_instead_of_latching():
-    """HIL full transport (ws1 job 24833): a tick that took a finished plan ran 45 ms; the STATE fresh at its start was
-    over the 50 ms age at the first byte, and the gate's freshness alarm latched a run the tick-slow rule (design 3:
-    over 30 ms, a wait) meant to keep. Fresh at the decision and aged only by the tick's own time: nothing is written,
-    no latch; the next tick reads a new STATE and drives."""
+def test_a_slow_tick_while_a_moving_drive_may_still_act_stays_the_emergency():
+    """Codex transport round 33 P1-1: the aged-STATE drop (test_real_loop_transport) is for a standing truck only.
+    While an older moving DRIVE may still act, a STATE aged past its limit at the write is ① as before -- a hold not
+    written would leave that command running."""
     r = driving()
-    r.tick_cost_ns = 47 * MS  # under LATE_TICK_S (60 ms); 47 + the 5 ms read window is past the 50 ms STATE age
-    k = len(r.transport.sent)
+    assert r.port.older_nonzero_may_act(r.now)
+    r.tick_cost_ns = 52 * MS  # under LATE_TICK_S (60 ms); 52 + the 5 ms read window is past the 50 ms STATE age
     rec = r.tick()
-    assert rec.branch == "wait" and r.permit.state == ra.DRIVING, (rec.branch, rec.reason)
-    assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)]
-    r.tick_cost_ns = 0
-    rec = r.tick()
-    assert rec.branch != "emergency" and r.permit.state == ra.DRIVING
-    assert [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive) and m.left_wheel_rad_s]
-
-
-def test_a_hold_frame_aged_the_same_way_is_dropped_without_a_latch():
-    r = Rig(frames=True)
-    r.start()
-    r.submit()
-    run_until(r, lambda rec: r.permit.state == ra.DRIVING and rec.branch == "wait")
-    r.tick_cost_ns = 47 * MS
-    rec = r.tick()
-    assert rec.branch != "emergency" and r.permit.state == ra.DRIVING, (rec.branch, rec.reason)
+    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
+    assert r.permit.state in (ra.DISARMING, ra.LATCHED)
 
 
 def test_a_link_that_stops_sending_states_still_latches():

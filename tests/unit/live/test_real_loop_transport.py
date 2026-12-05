@@ -342,3 +342,28 @@ def test_a_half_moving_drive_before_the_release_is_never_finished_by_its_wait_fr
     finished = [seq for _, _, seq, _m in r.transport.sent[k:] if seq == (int(half.seq) & 0xFFFF)]
     assert not finished, (finished, r.loop.records[-1])
     assert r.transport.resyncs >= 1, r.loop.records[-1]  # abandoned with the link reset (the stop side)
+
+
+@pytest.mark.parametrize("cost_ms", [47, 52])  # aged at the gate only (47 + its 5 ms read); already at the send (52)
+def test_a_slow_tick_while_standing_for_a_live_leg_drops_its_hold_without_a_latch(cost_ms):
+    """HIL full transport (ws1 job 24833): standing in a live leg's plan wait, the tick that took the answer ran 45 ms
+    and its STATE, fresh at the decision, was over its age at the hold's first byte -- the gate latched
+    measurement_stale. A hold made this tick on a settled zero, its STATE aged only by the tick's own time, is dropped:
+    nothing written, no latch, and the next ticks hold and drive on to the end."""
+    MS = 1_000_000
+    r = transport_rig()
+    r.live_leg_hold_ticks = 50
+    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.core.pending is not None)
+    run_until(r, lambda rec: not r.port.older_nonzero_may_act(r.now) and rec.branch == "wait")
+    k, seen = len(r.transport.sent), []
+    r.loop.events = seen.append
+    r.tick_cost_ns = cost_ms * MS  # under LATE_TICK_S (60 ms), past the 50 ms STATE age at the write
+    rec = r.tick()
+    r.tick_cost_ns = 0
+    assert rec.branch != "emergency" and r.permit.state in (ra.READY, ra.DRIVING), (rec.branch, rec.reason)
+    assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, (Drive, Disarm))]
+    r.loop.events = None
+    gates = [e for e in seen if e.get("t") == "gate"][-1:]
+    assert gates and gates[0]["verdict"] == "measurement_aged:drop"
+    run_until(r, lambda rec: r.core.ms.phase == "complete")
+    assert r.core.commands.end_reason is not None
