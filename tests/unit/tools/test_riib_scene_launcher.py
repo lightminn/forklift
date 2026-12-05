@@ -160,7 +160,9 @@ def test_the_sparse_scan_gate_is_a_conveyor_allow_list_in_the_slam_mode(tmp_path
 
 
 @pytest.mark.parametrize("env", [{"SPARSE_MIN_RETURNS": "-1"}, {"SPARSE_MIN_RETURNS": "1.5"},
-                                 {"SPARSE_MIN_RETURNS": "abc"}, {"SPARSE_MIN_RETURNS": "150", "MODE": "truth"}])
+                                 {"SPARSE_MIN_RETURNS": "abc"}, {"SPARSE_MIN_RETURNS": "150", "MODE": "truth"},
+                                 {"SPARSE_MIN_RETURNS": "18446744073709551616", "MODE": "truth"},
+                                 {"SPARSE_MIN_RETURNS": "9223372036854775808"}])
 def test_the_sparse_scan_gate_takes_a_count_and_needs_the_bridge(tmp_path, env):
     out = dry_run(tmp_path, scene="conveyor", **env)
     assert out.returncode == 2 and "SPARSE_MIN_RETURNS" in out.stdout + out.stderr

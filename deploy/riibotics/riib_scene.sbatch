@@ -302,7 +302,8 @@ SHORT_CUSP_ARC_FROM=launcher  # or EXTRA_ARGS (the runner takes the last --short
 # conveyor_raised, slam only (the bridge's parameter; the runner's arguments do not change)
 case "$MODE:$BASE_NAME" in slam:conveyor|slam:conveyor_raised) SMR_DEFAULT=150 ;; *) SMR_DEFAULT=0 ;; esac
 SPARSE_MIN_RETURNS=${SPARSE_MIN_RETURNS:-$SMR_DEFAULT}
-[[ "$SPARSE_MIN_RETURNS" =~ ^[0-9]+$ ]] || { echo "SPARSE_MIN_RETURNS must be 0 (off) or a count of returns"; exit 2; }
+# at most five digits (a scan has 1600 beams): a longer number would wrap in the shell arithmetic below
+[[ "$SPARSE_MIN_RETURNS" =~ ^[0-9]{1,5}$ ]] || { echo "SPARSE_MIN_RETURNS must be 0 (off) or a count of returns"; exit 2; }
 SPARSE_MIN_RETURNS=$((10#$SPARSE_MIN_RETURNS))
 [ "$MODE" = slam ] || [ "$SPARSE_MIN_RETURNS" = 0 ] \
   || { echo "SPARSE_MIN_RETURNS needs MODE=slam (MODE=truth runs no SLAM bridge)"; exit 2; }
