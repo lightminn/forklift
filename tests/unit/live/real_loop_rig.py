@@ -459,6 +459,7 @@ class Rig:
         # the real planner config (a dataclass: the core's leg payload replaces its clearance past the lift)
         planner = pm.make_transport_planner_config(curvature_limit_inv_m=CAP)
         self.jobs = FakeJobs()
+        self._leg_held = {}  # live-leg job -> ticks held so far
         core = asm.assemble(
             cfg=base_cfg, loaded_map_id="hall-1", geometry=geometry, pallet_geometry=None, kinematics=KIN,
             settings=settings, planner_config=planner, travel_config=planner,
@@ -673,11 +674,18 @@ class Rig:
                     and pend.job not in self.jobs.answers:
                 self.jobs.answers[pend.job] = (True, {"result": self.plan, "trace": []})
             elif pend is not None and pend.site == "live_leg" and pend.job not in self.jobs.answers:
-                # the full transport (transport plan PR-a): a live leg from where it was asked to the stage's end
-                self.jobs.answers[pend.job] = (True, {"result": self.live_leg(pend.phase, pend.rear), "trace": []})
+                # the full transport (transport plan PR-a): a live leg from where it was asked to the stage's end,
+                # answered after ``live_leg_hold_ticks`` ticks (a worker that takes its time)
+                held = self._leg_held.get(pend.job, 0)
+                if held < self.live_leg_hold_ticks:
+                    self._leg_held[pend.job] = held + 1
+                else:
+                    self.jobs.answers[pend.job] = (True, {"result": self.live_leg(pend.phase, pend.rear),
+                                                          "trace": []})
         return rec
 
     live_legs: dict = {}  # tests: phase -> rear -> path, instead of the plan's straight stage path
+    live_leg_hold_ticks = 0  # tests: the ticks a live leg's answer is held back
 
     def live_leg(self, phase, rear):
         """The worker's live leg (the full transport): the plan's stage path, from the asking pose's x."""

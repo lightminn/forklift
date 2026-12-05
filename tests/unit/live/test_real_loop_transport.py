@@ -138,3 +138,20 @@ def test_one_loaded_state_reaches_every_permit_layer_and_slam_site_and_matches_t
     assert {("permission", "transport", True), ("live_leg", "transport", True), ("layer", "transport", True)} \
         <= set(seen)
     assert r.loop.loaded() is False  # complete: the forks are empty
+
+
+def test_a_live_leg_plan_wait_stays_open_until_its_answer_and_leaves_the_work_time():
+    """PR-a 12 (transport plan 13th round P2-2): the loop closes only the ARM wait it opened when the permit is ready;
+    the core's plan wait (a live leg's request) stays open until the answer is adopted, so it is out of
+    ``work_elapsed``."""
+    r = transport_rig()
+    r.live_leg_hold_ticks = 50  # 1 s at the 20 ms tick
+    cmds = r.core.commands
+    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.core.pending is not None)
+    begin = cmds.waits[-1][0]
+    run_until(r, lambda rec: r.core.pending is None)
+    span = cmds.waits[-1]
+    assert span[0] == begin and span[1] is not None and span[1] - begin >= 0.99
+    assert cmds.work_elapsed(begin, span[1]) == 0.0
+    # the ARM wait of the first adoption closed once the permit was ready
+    assert r.permit.state in (ra.READY, ra.DRIVING)

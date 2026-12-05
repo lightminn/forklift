@@ -424,6 +424,7 @@ class RealLoop:
         self.d5_region = d5_region
         self.pallet_size = pallet_size  # (depth, width) of the S10-A pallet (s10a.yaml): the planning grid's split
         self.odom_history: deque = deque(maxlen=256)  # (lo_s, hi_s, pose, continuous, included, speed_ok, yaw_ok)
+        self._arm_wait = None  # the ARM's open wait (the commands' list entry), None when none
         self._layer_asked = None  # the last (mission gen, path id, loaded) a refresh was asked for
         self._planning_gen = None  # the correction generation the planning request used (design 1.2, round 3 P2-3)
         # the watches as build_watches assembled them, whole (5b, safety wiring design 4: the policy travels with
@@ -2876,6 +2877,7 @@ class RealLoop:
                 if self.imu_watch is not None and why is None and gate_imu[1] is not None:
                     self.imu_watch.arm(gate_imu[1])  # frozen before the ARM is asked (design 4)
                 cmds.begin_wait(t)
+                self._arm_wait = cmds.waits[-1]  # the ARM's own wait: the one the ready permit closes (PR-a 12)
                 a_ = self.link.a
                 # 6a (premise review round 2 P1-3): the authority the ARM and its zero are written under
                 self._arm_binding = (None if a_.lease is None else a_.lease.lease_id, a_.control_gen)
@@ -2900,8 +2902,12 @@ class RealLoop:
             rec.branch = "none"  # no loop DRIVE while arming (the host's own zero only)
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
             return
-        if permit.state in (ra.READY, ra.DRIVING) and cmds.waits and cmds.waits[-1][1] is None:
-            cmds.end_wait(t)
+        if permit.state in (ra.READY, ra.DRIVING) and self._arm_wait is not None:
+            # transport plan PR-a 12: only the ARM's wait closes here; a plan wait the core opened (a live leg's
+            # request) stays open until the core adopts or discards its answer, so it stays out of work_elapsed
+            if cmds.waits and cmds.waits[-1] is self._arm_wait and self._arm_wait[1] is None:
+                cmds.end_wait(t)
+            self._arm_wait = None
         requested_speed, curvature, dwell_hold, cusp_hold, safety_hold = 0.0, 0.0, False, False, False
         tracking = None
         arrival_wait = cusp_wait_ = None
