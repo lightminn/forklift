@@ -336,8 +336,10 @@ def on_lattice(values: np.ndarray, grid: KartoGrid, lat: Lattice, outside: int =
         raise ValueError(f"resolution {grid.resolution} is not the lattice's {lat.res}")
     out = np.full((lat.height, lat.width), outside, np.int8)
     h, w = np.asarray(values).shape
-    dc = _snap((grid.cell0[0] - lat.phase[0]) / lat.res) - lat.i0
-    dr = _snap((grid.cell0[1] - lat.phase[1]) / lat.res) - lat.j0
+    # only the origins' difference is rounded, the integer indices kept apart (``lattice_shift``: a half-cell
+    # difference rounds the same way for a map's values, cells and fixed-object ids)
+    dc = grid.shift[0] + _snap((grid.offset[0] - lat.phase[0]) / lat.res) - lat.i0
+    dr = grid.shift[1] + _snap((grid.offset[1] - lat.phase[1]) / lat.res) - lat.j0
     r0, r1 = max(0, -dr), min(h, lat.height - dr)
     c0, c1 = max(0, -dc), min(w, lat.width - dc)
     if r0 < r1 and c0 < c1:
@@ -613,17 +615,57 @@ def _groups(lat: Lattice, objects) -> dict:
     return out
 
 
+def lattice_shift(lat_from: Lattice, lat_to: Lattice) -> tuple[int, int]:
+    """(rows, cols) a cell of ``lat_from`` moves by onto ``lat_to``: ``on_lattice``'s one rounding of the origins'
+    difference (cell (0, 0)'s centre), never one per cell -- at a half-cell phase difference a per-cell rounding can send
+    a map's occupancy and its fixed-object ids to different cells (Codex C3c-2b-2 code round 1 P2-1)."""
+    if abs(lat_from.res - lat_to.res) > 1e-9 * lat_to.res:
+        raise ValueError(f"resolution {lat_from.res} is not the lattice's {lat_to.res}")
+    return (lat_from.j0 + _snap((lat_from.phase[1] - lat_to.phase[1]) / lat_to.res) - lat_to.j0,
+            lat_from.i0 + _snap((lat_from.phase[0] - lat_to.phase[0]) / lat_to.res) - lat_to.i0)
+
+
+def carry_cells(cells: np.ndarray, lat_from: Lattice, lat_to: Lattice) -> np.ndarray:
+    """Cells of ``lat_from`` carried onto ``lat_to`` by ``lattice_shift`` (as ``on_lattice`` carries a map's values);
+    a cell landing outside ``lat_to`` is dropped. Two maps' own lattices differ by their grids' origins (ws1:
+    0.022 m)."""
+    out = lat_to.empty()
+    dr, dc = lattice_shift(lat_from, lat_to)
+    for r, c in np.argwhere(np.asarray(cells, bool)):
+        rr, cc = int(r) + dr, int(c) + dc
+        if 0 <= rr < lat_to.height and 0 <= cc < lat_to.width:
+            out[rr, cc] = True
+    return out
+
+
+def carry_groups(lat_from: Lattice, lat_to: Lattice, objects) -> dict:
+    """Each cell's fixed-object ids judged on a map's own lattice (``footprint`` there) and carried onto ``lat_to``
+    by cell centre (Codex C3c-2b sketch round 2 P2-6: judged again on the comparison lattice, a pillar's edge cell
+    0.022 m off could change its group)."""
+    out: dict = {}
+    dr, dc = lattice_shift(lat_from, lat_to)  # the shift the map's occupancy takes (``on_lattice``)
+    for (r, c), ids in _groups(lat_from, objects).items():
+        rr, cc = r + dr, c + dc
+        if 0 <= rr < lat_to.height and 0 <= cc < lat_to.width:
+            out.setdefault((rr, cc), set()).update(ids)
+    return out
+
+
 def match_cover(ref: np.ndarray, final: np.ndarray, lat: Lattice, *, exclude=None, objects=(),
-                first=None) -> np.ndarray:
+                first=None, ref_groups: dict | None = None, final_groups: dict | None = None) -> np.ndarray:
     """(row, col) of the reference cells a one-to-one matching cannot cover (Hopcroft-Karp): a reference cell pairs
     with a final cell within one cell, each final cell holding one reference cell (Codex 11th round P2). A cell in a
     fixed object's footprint pairs only with a cell of the same footprint, both ways (Codex 12th round P2).
     ``exclude``: reference cells that need no cover (the supplement's allowed-clear cells). ``first``: reference
     cells covered as many as can be before the rest (Codex C3c-2 round 6): the matching is grown from a maximum one of
-    those alone, and an augmenting path never unmatches a matched cell, so it stays maximum on them and overall."""
+    those alone, and an augmenting path never unmatches a matched cell, so it stays maximum on them and overall.
+    ``ref_groups`` / ``final_groups``: each side's fixed-object ids judged on its own map's lattice and carried
+    (``carry_groups``); otherwise both are judged on ``lat``."""
     need = np.asarray(ref, bool) & ~(np.zeros_like(ref, bool) if exclude is None else np.asarray(exclude, bool))
     fin = np.asarray(final, bool)
     groups = _groups(lat, objects)
+    rg = groups if ref_groups is None else ref_groups
+    fg = groups if final_groups is None else final_groups
     pri = np.zeros_like(need) if first is None else np.asarray(first, bool)
     left = [(int(r), int(c)) for r, c in np.argwhere(need & pri)] + \
         [(int(r), int(c)) for r, c in np.argwhere(need & ~pri)]
@@ -631,13 +673,13 @@ def match_cover(ref: np.ndarray, final: np.ndarray, lat: Lattice, *, exclude=Non
     h, w = fin.shape
     adj = []
     for r, c in left:
-        ga = groups.get((r, c), set())
+        ga = rg.get((r, c), set())
         nb = []
         for dr in (-1, 0, 1):
             for dc in (-1, 0, 1):
                 rr, cc = r + dr, c + dc
                 if 0 <= rr < h and 0 <= cc < w and fin[rr, cc]:
-                    gb = groups.get((rr, cc), set())
+                    gb = fg.get((rr, cc), set())
                     if (not ga and not gb) or (ga & gb):
                         nb.append((rr, cc))
         adj.append(nb)
@@ -737,12 +779,21 @@ def allowed_clear(suspect_cells: np.ndarray, lat: Lattice, objects) -> np.ndarra
     return out
 
 
-def supplement_cleared_other(main_occ: np.ndarray, all_occ: np.ndarray, suspect_cells: np.ndarray, lat: Lattice,
-                             objects) -> np.ndarray:
-    """(row, col) of the cells occupied in the main-only recount and not in the all-records recount (the same final
-    poses) outside ``allowed_clear`` -- ``supplement_cleared_other``."""
-    gone = np.asarray(main_occ, bool) & ~np.asarray(all_occ, bool)
-    return np.argwhere(gone & ~allowed_clear(suspect_cells, lat, objects))
+def supplement_cleared_other(main_only: Counts, both: Counts, allowed: np.ndarray, min_pass: int, threshold: float,
+                             final_cover: np.ndarray, main_own_occ: np.ndarray) -> np.ndarray:
+    """(row, col) of the cells the supplement cleared outside ``allowed`` -- ``supplement_cleared_other`` (plan 2.3-6,
+    Codex C3c-2b sketch rounds 3-4). Inside the actual final grid (``final_cover``) the main record's masked scans and
+    all the masked scans at the same final poses are recounted on one lattice (``main_only`` / ``both``): a cell
+    occupied by the first and not the second. Outside it the final holds nothing, and the evidence is
+    ``main_own_occ``, the grid Karto makes of the main record's scans there (``own_grid_occupied``): a cell the
+    supplement's scans pushed off the final grid is lost, one Karto drops at the edge either way is not. Zone and
+    outside alike (the supplement's keyframes realign the whole graph); ``allowed``: the main map's suspect cells
+    dilated less its fixed objects' cells, carried, less the recount lattice's own footprints."""
+    inside = np.asarray(final_cover, bool)
+    was = occupancy(main_only, min_pass, threshold) == OCC
+    now = occupancy(both, min_pass, threshold) == OCC
+    lost = (inside & was & ~now) | (~inside & np.asarray(main_own_occ, bool))
+    return np.argwhere(lost & ~np.asarray(allowed, bool))
 
 
 # --- the erase block the report accepts (Codex C3c rounds 1-3) ------------------------------------------------------

@@ -2,7 +2,7 @@
 # The real survey build's container steps (docs/plans/2026-12-03-real-survey-map.md 2.2 steps 4-8, 2.7-2/4), run by
 # `tools/real_survey_build.py all` on one reserved build folder; it reads only the build's copies of the settings.
 #   real_survey_build.sh BUILD SURVEY FINAL_BUNDLE
-#   environment: VEHICLE LIDAR LAYER PARAMS (the copies under BUILD/inputs/), VENV_PY, [IMAGE] [GRAPH_DUMP_CACHE]
+#   environment: VEHICLE LIDAR LAYER PARAMS LAYOUT (the copies under BUILD/inputs/), VENV_PY, [IMAGE] [GRAPH_DUMP_CACHE]
 #   (default ~/.cache/forklift/slam_graph_dump; ws1's sbatch passes the shared cache), [NO_AUTO_ERASE=1] (hand
 #   rectangles only; BUILD/mask_edit.json, copied by `all`, holds them)
 # Steps: the first mapping on the taped start (BUILD/first), the fit of its marks (BUILD/fit.json), the mask
@@ -14,11 +14,21 @@
 # (the copied slam_toolbox_real_survey.yaml) + forklift_ros.isaac_slam_bridge in one container, the survey's chosen
 # scans sent by `real_survey_build.py drive`, the graph read back in a fresh container (tools/slam_bundle_container.sh,
 # its slam_graph_dump kept in GRAPH_DUMP_CACHE by source and image). Every container mounts the copies read-only.
-# Exit: 0 every step ran to its verdict (the files say which passed); 1 a mapping or the fit failed (no final map);
-# 2 the survey refused; 3 the environment (no image, a container that would not start, no bridge); 4 the mask touches
-# the zone (BUILD/mask_refusal.json). On 2, 3 and 4, BUILD/runner_reason names the step.
+# With a supplement (SURVEY/survey_sup1.jsonl, plan 2.3-6 / 2.9): the passes of the main record alone (first, fit,
+# and the main mapping: fitted, masked, BUILD/main) read BUILD/survey_main (the main record's copy `all` made), then
+# `select` picks the supplement scans near the main map's suspects (BUILD/select.json) and the control and final
+# mappings send both records with that selection (--send-all), the final's mask placing the supplement through the
+# control pass (--fallback-pass) when the mask is not empty.
+# Exit: 0 every step ran to its verdict (the files say which passed); 1 a mapping or the fit failed (no final map), or
+# the main drive did not end on its start (select: supplement_end_not_at_start, in BUILD/runner_reason); 2 the survey
+# refused; 3 the environment (no image, a container that would not start, no bridge); 4 the mask touches the zone
+# (BUILD/mask_refusal.json). On 2, 3 and 4, BUILD/runner_reason names the step.
 set -u
 BUILD=$(realpath "$1"); SURVEY=$(realpath "$2"); FINAL=$(realpath -m "$3")
+# the main record alone for the main-only passes: the survey copy itself without a supplement
+MAINS=$SURVEY
+SUP=0
+if [ -e "$SURVEY/survey_sup1.jsonl" ]; then SUP=1; MAINS=$BUILD/survey_main; fi
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 VENV_PY=${VENV_PY:-python3}
 IMAGE=${IMAGE:-forklift/ros2-dev:jazzy}
@@ -38,6 +48,7 @@ LASER=$("${TOOL[@]}" laser "${SETTINGS[@]}") || stop 3 "settings_unreadable"
 echo "laser_xyz_yaw=$LASER"
 "${TOOL[@]}" check "$SURVEY" --laser="$LASER" "${SETTINGS[@]}" > "$BUILD/check.json" \
   || stop 2 "survey_refused: $(cat "$BUILD/check.json")"
+[ "$SUP" = 0 ] || [ -f "$MAINS/survey.jsonl" ] || stop 2 "survey_refused: no main record copy $MAINS"
 IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$IMAGE") || stop 3 "no_image $IMAGE"
 printf '%s\n' "$IMAGE_ID" > "$BUILD/image_id"
 # the read-back's dumper, built once per (source, image)
@@ -45,11 +56,11 @@ KEY=$(cat "$ROOT/tools/slam_graph_dump.cpp" <(printf '%s' "$IMAGE_ID") | sha256s
 DUMPDIR=${GRAPH_DUMP_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/forklift/slam_graph_dump}/$KEY
 { mkdir -p "$DUMPDIR" && [ -w "$DUMPDIR" ]; } || stop 3 "graph_dump_cache_not_writable $DUMPDIR"
 
-# one mapping of the survey into $BUILD/$1, its bundle into $2 (bridge, drive, read-back, bundle, build_report.json);
-# $3...: drive arguments (the second mapping's --fit). Sets PASS_RC: the bundle step's exit, 2 the drive's refusal,
-# 3 the environment
+# one mapping of the survey folder $3 into $BUILD/$1, its bundle into $2 (bridge, drive, read-back, bundle,
+# build_report.json); $4...: drive arguments (the second mapping's --fit). Sets PASS_RC: the bundle step's exit, 2 the
+# drive's refusal, 3 the environment
 map_pass() {
-  local D=$BUILD/$1 OUTB=$2; shift 2
+  local D=$BUILD/$1 OUTB=$2 PS=$3; shift 3
   mkdir "$D" "$D/bridge" "$D/sock" "$D/readback" || { PASS_RC=3; PASS_WHY="cannot_make $D"; return; }
   # the names are reused between the passes: one left behind is reported here, not as a later name clash
   if docker container inspect "$NAME" >/dev/null 2>&1 || docker container inspect "$RB" >/dev/null 2>&1; then
@@ -64,7 +75,7 @@ map_pass() {
     -v "$ROOT:/workspace:ro" -v "$PARAMS:/params/slam.yaml:ro" -v "$D/bridge:/out" -v "$D/sock:/run/slam" \
     "$IMAGE_ID" bash /workspace/tools/slam_bridge_container.sh /run/slam/slam.sock /out "$LASER" persistent \
     >/dev/null || { PASS_RC=3; PASS_WHY="bridge_container_not_started"; return; }
-  "${TOOL[@]}" drive "$D/sock/slam.sock" "$SURVEY" "$D/drive" --laser="$LASER" \
+  "${TOOL[@]}" drive "$D/sock/slam.sock" "$PS" "$D/drive" --laser="$LASER" \
     --pass-id "$PASS_ID" "${SETTINGS[@]}" "$@" > "$D/drive.log" 2>&1
   local DRC=$?
   echo "$(basename "$D") drive exit $DRC $(date -Is)"
@@ -94,23 +105,23 @@ map_pass() {
       "$IMAGE_ID" bash /workspace/tools/slam_bundle_container.sh /bundle/map /out /params.yaml
     echo "$(basename "$D") readback exit $? ($(head -1 "$D/readback/dump_build.log" 2>/dev/null)) $(date -Is)"
   fi
-  "${TOOL[@]}" bundle "$SURVEY" --drive "$D/drive" --bridge "$D/bridge" \
+  "${TOOL[@]}" bundle "$PS" --drive "$D/drive" --bridge "$D/bridge" \
     --container-exit "$D/bridge_container_exit" --readback "$D/readback" --slam-params "$PARAMS" \
     --image "$IMAGE_ID" "${SETTINGS[@]}" --out "$OUTB" --report "$D/build_report.json" > "$D/bundle.log" 2>&1
   PASS_RC=$?; PASS_WHY="bundle_exit $PASS_RC: $(tail -1 "$D/bundle.log")"
 }
 
 # plan 2.2-6: the first mapping on the taped start, the fit of its marks, the second mapping on the fitted start
-map_pass first "$BUILD/first/bundle"
+map_pass first "$BUILD/first/bundle" "$MAINS"
 echo "first BUILD $PASS_RC $(date -Is)"
 case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "first: $PASS_WHY" ;; *) echo "BUILD_EXIT 1 first"; exit 1 ;; esac
-"${TOOL[@]}" fit "$BUILD/first/build_report.json" --survey "$SURVEY" --out "$BUILD/fit.json" "${SETTINGS[@]}"
+"${TOOL[@]}" fit "$BUILD/first/build_report.json" --survey "$MAINS" --out "$BUILD/fit.json" "${SETTINGS[@]}"
 FRC=$?
 case "$FRC" in 0) ;; 2) stop 2 "fit_refused" ;; *) echo "BUILD_EXIT 1 fit"; exit 1 ;; esac
 # plan 2.3-1..3: the mask from the first map (auto) and the hand edit `all` copied; touching the zone stops the build
-MASKARGS=()
-[ "${NO_AUTO_ERASE:-}" = 1 ] && MASKARGS+=(--no-auto-erase)
-"${TOOL[@]}" mask "$BUILD" --slam-params "$PARAMS" "${SETTINGS[@]}" "${MASKARGS[@]}" > "$BUILD/mask.log" 2>&1
+MASKSTEP=()
+[ "${NO_AUTO_ERASE:-}" = 1 ] && MASKSTEP+=(--no-auto-erase)
+"${TOOL[@]}" mask "$BUILD" --slam-params "$PARAMS" "${SETTINGS[@]}" "${MASKSTEP[@]}" > "$BUILD/mask.log" 2>&1
 MRC=$?
 echo "mask exit $MRC $(date -Is)"
 case "$MRC" in
@@ -124,16 +135,45 @@ esac
 MSHA=$(tail -1 "$BUILD/mask.log" | grep -oE '"sha256": "[0-9a-f]{64}"' | grep -oE '[0-9a-f]{64}') \
   || stop 3 "mask_hash_unread"
 FITARGS=(--fit "$BUILD/fit.json" --first-report "$BUILD/first/build_report.json")
+MASKARGS=(--mask "$BUILD/mask.json" --mask-sha256 "$MSHA" --slam-params "$PARAMS")
+SENDARGS=()
+if [ "$SUP" = 1 ]; then
+  # plan 2.3-6 / 2.9: the main record alone, fitted and masked -- the main map whose suspects the supplement revisits
+  map_pass main "$BUILD/main/bundle" "$MAINS" "${FITARGS[@]}" "${MASKARGS[@]}"
+  echo "main BUILD $PASS_RC $(date -Is)"
+  case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "main: $PASS_WHY" ;; *) echo "BUILD_EXIT 1 main"; exit 1 ;; esac
+  "${TOOL[@]}" select "$BUILD" --slam-params "$PARAMS" --site-layout "$LAYOUT" "${SETTINGS[@]}" \
+    > "$BUILD/select.log" 2>&1
+  SRC=$?
+  echo "select exit $SRC $(date -Is)"
+  case "$SRC" in
+    0) ;;
+    1)  # survey again: nothing to place the supplement on -- only when select said so (Codex round 1 P2-5)
+      if tail -1 "$BUILD/select.log" | "$VENV_PY" -c 'import json, sys
+sys.exit(json.loads(sys.stdin.read()).get("reason") != "supplement_end_not_at_start")' 2>/dev/null; then
+        stop 1 "supplement_end_not_at_start"
+      fi
+      stop 3 "select_exit 1: $(tail -1 "$BUILD/select.log")" ;;
+    2) stop 2 "select_refused: $(tail -1 "$BUILD/select.log")" ;;
+    *) stop 3 "select_exit $SRC: $(tail -1 "$BUILD/select.log")" ;;
+  esac
+  SSHA=$(tail -1 "$BUILD/select.log" | grep -oE '"sha256": "[0-9a-f]{64}"' | grep -oE '[0-9a-f]{64}') \
+    || stop 3 "select_hash_unread"
+  SENDARGS=(--send-all "$BUILD/select.json" --send-all-sha256 "$SSHA")
+fi
+FALLBACK=()
 "${TOOL[@]}" mask-empty "$BUILD/mask.json" --sha256 "$MSHA" > /dev/null
 case "$?" in
   0) ;;
   1) # the same scans on the same fitted start without the mask: the erase check's alignment reference
-     map_pass control "$BUILD/control/bundle" "${FITARGS[@]}"
+     map_pass control "$BUILD/control/bundle" "$SURVEY" "${FITARGS[@]}" "${SENDARGS[@]}"
      echo "control BUILD $PASS_RC $(date -Is)"
-     case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "control: $PASS_WHY" ;; *) echo "BUILD_EXIT 1 control"; exit 1 ;; esac ;;
+     case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "control: $PASS_WHY" ;; *) echo "BUILD_EXIT 1 control"; exit 1 ;; esac
+     # the supplement's scans are placed for the mask through the control pass's graph (plan 2.9)
+     [ "$SUP" = 1 ] && FALLBACK=(--fallback-pass "$BUILD/control") ;;
   *) stop 3 "mask_unreadable" ;;
 esac
-map_pass final "$FINAL" "${FITARGS[@]}" --mask "$BUILD/mask.json" --mask-sha256 "$MSHA" --slam-params "$PARAMS"
+map_pass final "$FINAL" "$SURVEY" "${FITARGS[@]}" "${MASKARGS[@]}" "${SENDARGS[@]}" "${FALLBACK[@]}"
 echo "final BUILD $PASS_RC $(date -Is)"
 case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "final: $PASS_WHY" ;; *) echo "BUILD_EXIT 1 final"; exit 1 ;; esac
 # plan 2.2-7: the final map's marks (leave-one-out, direct) and its start -- a failed check still goes on to L4, so the
