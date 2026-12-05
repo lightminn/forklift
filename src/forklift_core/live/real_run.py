@@ -823,11 +823,13 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
     fixed, pallet = list(prep.obstacles), pallet_box(prep.cfg)
     if getattr(prep.paths, "full_transport", False):
         # transport plan PR-a 11: the box is fixed, and at the extract's end the carried pallet's front stands 5 cm
-        # short of it -- in the full transport it leaves the scan once loaded and stays out after the lowering (the
-        # pallet out of the scan plane, PR-c 5's completion condition; PR-c's moving model replaces this)
+        # short of it -- in the full transport it leaves the scan when the mission enters the extract (only after its
+        # ``lifted`` answer; ``loaded()`` is no cue: it holds while lifting and after a recovery restore, Codex round
+        # 21 P2) and stays out after the lowering: the pallet out of the scan plane, PR-c 5's completion condition
+        # (PR-c's moving model replaces this; its reflection and occlusion stops are PR-c's tests)
         def boxes():
             loop = box.get("loop")
-            if loop is not None and not box.get("pallet_gone") and loop.loaded():
+            if loop is not None and not box.get("pallet_gone") and loop.core.ms.phase == "extract":
                 box["pallet_gone"] = True
             return fixed if box.get("pallet_gone") else fixed + [pallet]
     else:

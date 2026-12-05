@@ -1039,7 +1039,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
         prep.jobs.close()
         _write({"run": False, "end": f"record_unopenable:{err}"}, None)
         return rr.EXIT_RECORD
-    held = SimpleNamespace(pty=None, server=None, run=None, sources=None, claimed=None)
+    held = SimpleNamespace(pty=None, server=None, run=None, sources=None, claimed=None, claim_dir_fd=None)
     end = {"t": "end", "reason": None}
     code = EXIT_FAILED
     try:
@@ -1095,7 +1095,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
         try:
             held.claimed = transport
             run_id = new_run_id()
-            own = _hil_claim(transport, held.pty.slave, Path(args.recovery_state), run_id)
+            own, held.claim_dir_fd = _hil_claim(transport, held.pty.slave, Path(args.recovery_state), run_id)
             record.put({"t": "recovery_claim", "run_id": run_id, "status": own.record.status,
                         "unconfirmed": bool((own.record.opened or {}).get("unconfirmed"))})
         except Exception as err:  # noqa: BLE001 -- a failed claim fails the opening (stop side)
@@ -1198,15 +1198,23 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
 
 def _hil_claim(transport, slave: int, state_dir: Path, run_id: str):
     """Transport plan PR-a 6: the HIL link's recovery claim on its pty, the record in ``state_dir`` (this run's own
-    directory, never the vehicle's state directory)."""
+    directory, never the vehicle's state directory). Returns (ownership, directory fd): the directory checked is
+    pinned by that fd and every record operation goes through ``/proc/self/fd/<fd>`` (Codex transport round 21 P1:
+    a name swapped after the check never receives the writes). The caller closes the fd after the release."""
     from forklift_core.live import recovery_record as rec
 
     state_dir = Path(state_dir).expanduser().absolute()  # the one path the check and the claim both use
     _refuse_vehicle_state(state_dir, rec)
     state_dir.mkdir(parents=True, exist_ok=True)
-    _refuse_vehicle_state(state_dir, rec)  # again on the directory as it now exists (an alias made meanwhile)
-    paths = rec.RecordPaths(record=state_dir / rec.RECORD_NAME, lock=state_dir / rec.LOCK_NAME)
-    return transport.claim(run_id, os.ttyname(slave), paths)
+    dfd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        pinned = Path(f"/proc/self/fd/{dfd}")
+        _refuse_vehicle_state(pinned, rec)  # again, on the directory object the claim will use
+        paths = rec.RecordPaths(record=pinned / rec.RECORD_NAME, lock=pinned / rec.LOCK_NAME)
+        return transport.claim(run_id, os.ttyname(slave), paths), dfd
+    except BaseException:
+        os.close(dfd)
+        raise
 
 
 def _refuse_vehicle_state(state_dir: Path, rec) -> None:
@@ -1242,6 +1250,10 @@ def _cleanup(held, prep, record, end) -> bool:
     claimed = getattr(held, "claimed", None)
     if claimed is not None:
         end["claim_released"] = claimed.release_claim()  # PR-a 6: released before the pty's fd closes
+    dfd = getattr(held, "claim_dir_fd", None)
+    if dfd is not None and end.get("claim_released") is not False:
+        held.claim_dir_fd = None
+        os.close(dfd)  # the pinned state directory, once nothing is held in it (kept with a claim still held)
     try:
         if held.pty is not None:
             # Codex round 19 P2: a release timed out twice keeps the claimed fd (the vehicle's discard_fd); the model

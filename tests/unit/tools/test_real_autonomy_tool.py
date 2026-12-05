@@ -700,16 +700,18 @@ def test_the_hil_claim_is_taken_in_the_runs_state_directory_and_released_before_
     order = []
     try:
         tr = rlt.LoopTtyTransport(s)
-        own = tool._hil_claim(tr, s, tmp_path / "state", "run-h")
+        own, dfd = tool._hil_claim(tr, s, tmp_path / "state", "run-h")
         assert tr.ownership is own and (tmp_path / "state" / rec.RECORD_NAME).exists()
         assert own.record.opened["unconfirmed"] is True  # a fresh state directory: the record opens unconfirmed
         held = SimpleNamespace(claimed=tr, pty=SimpleNamespace(close=lambda keep_fd=False: order.append(
-            ("pty_close", tr.ownership is None, keep_fd)) or 0), server=None, run=None, sources=None)
+            ("pty_close", tr.ownership is None, keep_fd)) or 0), server=None, run=None, sources=None,
+            claim_dir_fd=dfd)
         end = {}
         record = SimpleNamespace(put=lambda row: None, close=lambda end: True)
         tool._cleanup(held, SimpleNamespace(jobs=None), record, end)
         assert order == [("pty_close", True, False)] and end["claim_released"] is True
-        assert not own.still_current()
+        assert held.claim_dir_fd is None  # closed after the release
+        assert own._void  # the handle ended (its pinned directory fd is closed, so no read through it)
     finally:
         os.close(m)
         os.close(s)
@@ -776,3 +778,32 @@ def test_a_hil_claim_whose_release_fails_keeps_the_fd_and_fails_the_run(tmp_path
     assert tool._hil_exit(end, True, 0) == tool.EXIT_FAILED  # 0: the closing's own verdict was ok
     end["claim_released"] = True
     assert tool._hil_exit(end, True, 0) == 0
+
+
+def test_the_hil_claim_stays_on_the_directory_it_checked(tmp_path):
+    """Codex transport round 21 P1: the claim pins the directory it checked (an fd) -- a name swapped afterwards, as
+    an alias of the vehicle's directory would be, never receives the record's writes."""
+    import os
+    import tty
+
+    import real_loop_transport as rlt
+
+    from forklift_core.live import recovery_record as rec
+
+    state = tmp_path / "state"
+    m, s = os.openpty()
+    tty.setraw(s)
+    try:
+        tr = rlt.LoopTtyTransport(s)
+        own, dfd = tool._hil_claim(tr, s, state, "run-h")
+        moved = tmp_path / "moved"
+        state.rename(moved)
+        state.mkdir()  # another directory now holds the checked name
+        assert tr.release_claim() is True
+        assert sorted(p.name for p in state.iterdir()) == []
+        assert (moved / rec.RECORD_NAME).exists()
+        os.fstat(dfd)  # still open: the caller closes it after the release
+        os.close(dfd)
+    finally:
+        os.close(m)
+        os.close(s)

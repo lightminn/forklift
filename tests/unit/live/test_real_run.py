@@ -702,22 +702,37 @@ def test_the_full_transport_exit_needs_the_mission_done():
 
 
 @pytest.mark.parametrize("full", [False, True])
-def test_the_full_transport_hil_scan_leaves_the_pallet_out_once_loaded(base_prep, full):
-    """Transport plan PR-a 11 (the completion condition of PR-c 5 brought forward): the synthetic LiDAR's pallet box
-    is fixed, and the carried pallet's front stops 5 cm short of it at the extract's end -- so in the full transport
-    the box leaves the scan once the pallet is loaded and stays out after the lowering (the pallet out of the scan
-    plane; PR-c's moving model replaces this). S10 casts it as before."""
+def test_the_full_transport_hil_scan_leaves_the_pallet_out_from_the_extract(base_prep, full):
+    """Transport plan PR-a 11 (the completion condition of PR-c 5 brought forward; Codex round 21 P2): the synthetic
+    LiDAR's pallet box is fixed, and the carried pallet's front stops 5 cm short of it at the extract's end -- so in
+    the full transport the box leaves the scan when the mission enters the extract (after its ``lifted`` answer) and
+    stays out after the lowering. ``loaded()`` alone is no cue: it holds while lifting and after a recovery restore.
+    S10 casts it as before. Judged on the cast beams, not only the box list."""
     prep = dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs(),
                                paths=dataclasses.replace(base_prep.paths, full_transport=full))
     host = real_host(rr.RUN_HOST_CFG, client=Client.HIL)
     sources = rr.make_hil_sources(prep, host, HilFake(FreshMcu(flags=HIL_FLAGS)))
-    loop = SimpleNamespace(loaded=lambda: loop.is_loaded, is_loaded=False)
+    x, y, _ = prep.cfg.check_pallet_pose
+    loop = SimpleNamespace(loaded=lambda: loop.is_loaded, is_loaded=False, odom_pose=(0.0, 0.0, 0.0),
+                           core=SimpleNamespace(ms=SimpleNamespace(phase="approach")))
     for fn in sources.on_assembled:
         fn(loop)
-    pallet = rr.pallet_box(prep.cfg)
-    assert pallet in sources.scans.boxes
-    loop.is_loaded = True
-    assert (pallet in sources.scans.boxes) is (not full)
-    loop.is_loaded = False  # lowered: the pallet stays out of the scan plane
-    assert (pallet in sources.scans.boxes) is (not full)
+    face = float(x) - prep.cfg.pallet_depth_m / 2 - rr.lidar_mount(prep)[0]
+
+    import numpy as np
+
+    def pallet_seen() -> bool:
+        scan = sources.scans._cast(0.0, 0.1)
+        ahead = int(np.argmin(np.abs(scan.angles_rad)))
+        return bool(abs(scan.ranges_m[ahead] - face) < 0.02)
+
+    assert pallet_seen()
+    for phase, loaded in (("lift", True), ("approach", True)):  # lifting; a recovery restore's unknown outline
+        loop.core.ms.phase, loop.is_loaded = phase, loaded
+        assert pallet_seen(), phase
+    loop.core.ms.phase = "extract"
+    assert pallet_seen() is (not full)
+    for phase, loaded in (("transport", True), ("lower", True), ("withdraw", False), ("return_home", False)):
+        loop.core.ms.phase, loop.is_loaded = phase, loaded
+        assert pallet_seen() is (not full), phase
     assert all(tuple(b) in sources.scans.boxes for b in prep.obstacles)
