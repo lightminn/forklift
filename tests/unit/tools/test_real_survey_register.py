@@ -826,3 +826,19 @@ def test_a_symlinked_settings_file_is_held_by_its_link_and_its_target_name(tmp_p
         for name in (target, middle, link, vehicle):
             with open(f"{name}.lock", "a+") as f, pytest.raises(BlockingIOError):  # noqa: PTH123
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+
+def test_a_relative_link_under_a_linked_directory_is_held_where_the_kernel_resolves_it(tmp_path):
+    """Codex code round 6 P1: ``run -> deploy/real/profiles`` and ``active.yaml -> ../lidar.yaml``: the middle entry is
+    ``deploy/real/lidar.yaml`` (itself a link), not ``run/../lidar.yaml`` folded by hand."""
+    real = tmp_path / "deploy" / "real"
+    (real / "profiles").mkdir(parents=True)
+    (real / "store").mkdir()
+    (real / "store" / "lidar.yaml").write_text("a: 1\n")
+    (real / "lidar.yaml").symlink_to(Path("store") / "lidar.yaml")
+    (real / "profiles" / "active.yaml").symlink_to(Path("..") / "lidar.yaml")
+    (tmp_path / "run").symlink_to(real / "profiles")
+    names = rsr._link_chain(tmp_path / "run" / "active.yaml")
+    assert str(real / "lidar.yaml") in names and str(real / "store" / "lidar.yaml") in names
+    assert str(real / "profiles" / "active.yaml") in names and str(tmp_path / "lidar.yaml") not in names

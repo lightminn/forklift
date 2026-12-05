@@ -232,14 +232,20 @@ def _refuse(jpath: Path, jr: dict, code: int, reason: str, fix: str | None = Non
 
 
 def _link_chain(path) -> set:
-    """Every name a writer may lock the file by: the path as given, each link it goes through (a writer replaces the
-    link it was given) and the file at the end (Codex code rounds 3-5 P1)."""
-    names, cur = set(), os.path.abspath(path)
+    """Every directory entry a writer may lock the file by, each as its real directory plus its own name (whatever
+    spelling a writer was given, ``<name>.lock`` opens in that directory): the path as given, each link it goes
+    through (a writer replaces the link it was given) and the file at the end. A relative link is read from its own
+    real directory, so ``..`` under a linked directory goes where the kernel goes (Codex code rounds 3-6 P1)."""
+    def entry(p):
+        return os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+
+    names, cur = set(), os.path.join(os.getcwd(), os.fspath(path))
     for _ in range(40):  # the kernel's own limit on links followed
-        names.add(cur)
+        names.add(entry(cur))
         if not os.path.islink(cur):
             break
-        cur = os.path.abspath(os.path.join(os.path.dirname(cur), os.readlink(cur)))
+        target = os.readlink(cur)
+        cur = target if os.path.isabs(target) else os.path.join(os.path.realpath(os.path.dirname(cur)), target)
     names.add(os.path.realpath(path))
     return names
 
