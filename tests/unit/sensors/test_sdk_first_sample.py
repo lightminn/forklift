@@ -306,6 +306,7 @@ def test_the_teleop_bridge_drops_a_v2_frame_before_its_stamp_history():
         obj = bs.ScanPermit.__new__(bs.ScanPermit)
         obj.feed = SimpleNamespace(poll=lambda scan=scan: [scan])
         obj.stamps, obj.dropped, obj.max_lag_ns = [], {}, 10**12
+        obj.scans_seen, obj.hold = 0, False  # the DEGRADE scan hold (teleop degraded parts plan 2.6), not held
         try:
             obj.poll(2 * 10**9)
         except AttributeError:  # only the stamp rule is exercised; what follows the scans needs a whole permit

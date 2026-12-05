@@ -141,6 +141,9 @@ def test_an_encoder_lost_mid_drive_keeps_driving_and_the_next_arm(run):
     r.cycles(30)
     assert r.b.host.state.mode == Mode.DISARMED
     r.cycles(60)  # the stop's latch clears on the unmeasured stand
+    r.c.request("rearm")  # STOPPED -> PAUSED on the unmeasured stand's waiver
+    r.cycles(5)
+    assert r.b.arbiter.mode == "PAUSED", r.b.arbiter.mode
     r.c.request("mode_request", to="TELEOP")
     r.cycles(5)
     r.c.request("arm")
