@@ -3057,8 +3057,10 @@ class RealLoop:
         ramp_hold = layer_stop is not None or (
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
         out_before = (bool(core.cargo.pocket_entered), cmds.mission_id)  # PR-a 7: the withdrawn answer's edge
-        if not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait()) \
-                and core.lift_and_timers(t, TICK_S):
+        stepped_ = not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait())
+        if not stepped_:
+            core.operator_watch(t)  # an open check whose precondition broke goes now, not when the step resumes
+        elif core.lift_and_timers(t, TICK_S):
             # the full transport reached complete (transport plan PR-a 8): the mission ends done in this tick -- no
             # moving candidate, no older frame finished after it; the collection below takes it through the common
             # latch. (S10 never gets here: it ends at the lift.)

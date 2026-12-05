@@ -1224,8 +1224,7 @@ class MissionCore:
         if ms.phase == "lift" and self.commands.work_elapsed(ms.phase_started, t) > 4.5:
             if self._real_vehicle():
                 # 4d-2b-1: the lift at its target, then the operator says the pallet came up (no truth height)
-                reached_ = abs(float(hooks.lift_position()) - float(settings["lift_target_m"])) <= self.LIFT_REACH_M
-                verdict_ = self._operator_gate(t, "lifted", reached_)
+                verdict_ = self._operator_gate(t, "lifted", self._operator_reached("lifted"))
                 hooks.require(verdict_ != "timeout", "Lift did not reach its position")
                 if verdict_ == "reject":
                     hooks.require(False, "Pallet was not lifted (operator)")
@@ -1239,7 +1238,7 @@ class MissionCore:
                 transition("extract", t)
         if ms.phase == "lower" and self.commands.work_elapsed(ms.phase_started, t) > 4.5:
             if self._real_vehicle():
-                verdict_ = self._operator_gate(t, "settled", float(hooks.lift_position()) < 0.012)
+                verdict_ = self._operator_gate(t, "settled", self._operator_reached("settled"))
                 hooks.require(verdict_ != "timeout", "Lift did not reach its position")
                 if verdict_ == "reject":
                     hooks.require(False, "Pallet did not settle onto destination floor (operator)")
@@ -1261,14 +1260,7 @@ class MissionCore:
             if self._real_vehicle():
                 # 4d-2b-2: the withdraw straight ran out by the tracker only -- the operator confirms the forks out
                 # its precondition: standing with the forks down (a request is dropped when either goes)
-                # standing as the SLAM-off standing reads it (4d-1): the measured stand when a SLAM hold runs -- the
-                # encoder bound alone never falls under STANDING_MPS once the STATE's age is past ~8 ms (HIL full
-                # transport 2026-12-06: the check never asked and the run stood in settle)
-                slam_ = self.slam
-                standing_ = (bool(slam_["stop_now"]) if slam_ is not None
-                             else self.safety_speed().standing(self.STANDING_MPS))
-                down_ = float(hooks.lift_position()) < 0.012 and standing_
-                verdict_ = self._operator_gate(t, "withdrawn", down_)
+                verdict_ = self._operator_gate(t, "withdrawn", self._operator_reached("withdrawn"))
                 if verdict_ == "reject":
                     hooks.require(False, "Forks are not out (operator)")
                 if verdict_ != "confirm":
@@ -7129,6 +7121,34 @@ class MissionCore:
     def _operator_key(self, kind: str) -> tuple:
         ms, cmds = self.ms, self.commands
         return (kind, cmds.mission_id, cmds.mission_gen, ms.phase, float(ms.phase_started))
+
+    def _operator_reached(self, kind: str) -> bool:
+        """The precondition of the real truck's operator check ``kind`` (4d-2b-1): ``lifted`` the lift at its target,
+        ``settled`` the forks down, ``withdrawn`` the forks down and standing -- standing as the SLAM-off standing reads
+        it (4d-1): the measured stand when a SLAM hold runs; the encoder bound alone never falls under STANDING_MPS
+        once the STATE's age is past ~8 ms (HIL full transport 2026-12-06: the check never asked, the run stood in
+        settle)."""
+        lift_ = float(self.hooks.lift_position())
+        if kind == "lifted":
+            return abs(lift_ - float(self.settings["lift_target_m"])) <= self.LIFT_REACH_M
+        if kind == "settled":
+            return lift_ < 0.012
+        if kind == "withdrawn":
+            slam_ = self.slam
+            return lift_ < 0.012 and (bool(slam_["stop_now"]) if slam_ is not None
+                                      else self.safety_speed().standing(self.STANDING_MPS))
+        raise ValueError(f"operator check kind {kind!r}")
+
+    def operator_watch(self, t: float) -> bool:
+        """The open operator check's precondition, judged on a tick that skips the lift and timer step (a layer wait,
+        a pause, a plan wait; Codex PR-a independent round 5 P2): broken, the request goes with its answer, as the gate
+        drops it, and the next gate asks again. True when one was dropped."""
+        req_ = self._operator["request"]
+        if req_ is None or req_["key"] != self._operator_key(req_["kind"]) or self._operator_reached(req_["kind"]):
+            return False
+        self._operator_record(t, req_, "dropped:precondition")
+        self._operator["request"], self._operator["answer"] = None, None
+        return True
 
     def _operator_gate(self, t: float, kind: str, reached: bool) -> str:
         """The real truck's operator check for ``kind`` (4d-2b-1, truth audit 4-3): ``"motion"`` while the lift has

@@ -123,3 +123,38 @@ def test_the_close_holding_the_record_lock_makes_the_first_return_drive_wait_not
     w.run_all()
     run_until(r, lambda rec: r.core.ms.phase in ("home_settle", "complete"))
     assert rr.read_record(paths).status == "closed" and r.core.commands.end_reason in (None, "complete")
+
+
+def test_a_stand_broken_during_a_layer_wait_drops_the_open_withdrawn_request(monkeypatch):
+    """Codex PR-a independent round 5 P2: a layer wait skips the core's lift and timer step, where the operator checks
+    are judged. The withdrawn check's stand broke during it (the truck moved), so its open request -- and an answer to
+    it -- must go: the answer that arrives after the wait is for a request that no longer holds, a new one is asked."""
+    from real_loop_rig import Rig as RigCls
+
+    held_answer = {}
+
+    def operator(self, request):
+        if request["kind"] != "withdrawn":
+            return request["serial"], "confirm"
+        self.asked.append((request["kind"], request["serial"]))
+        return held_answer.get(request["serial"])
+    monkeypatch.setattr(RigCls, "_operator", operator)
+    r = RigCls(frames=True, operator="confirm_all", full_transport=True)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: any(k == "withdrawn" for k, _ in r.asked))
+    first = r.asked[-1][1]
+    layer = r.core.obstacle["layer"]
+    still = r.loop._still
+    monkeypatch.setattr(layer, "watchdog", lambda t: "layer_overdue")
+    monkeypatch.setattr(r.loop, "_still", lambda now_ns: False)  # the truck moved while the layer was late
+    for _ in range(5):
+        r.tick()
+    monkeypatch.setattr(r.loop, "_still", still)
+    monkeypatch.undo()
+    monkeypatch.setattr(RigCls, "_operator", operator)
+    held_answer[first] = (first, "confirm")  # the answer to the first request arrives once the wait is over
+    for _ in range(40):
+        r.tick()
+    assert r.core.cargo.pocket_entered and r.core.ms.phase == "settle"  # the stale answer was not applied
+    assert r.core.operator_open() is not None and r.core.operator_open()["serial"] != first
