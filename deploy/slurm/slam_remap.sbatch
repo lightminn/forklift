@@ -9,6 +9,7 @@
 #   sbatch deploy/slurm/slam_remap.sbatch OUT RUN_DIR "key=value ..." [driver args]
 #   ODOM_ARGS="--arm gyro --bundle A+ --seed 1000" (environment): build OUT/odom.npz with tools/gyro_heading_offline.py
 #   first and replay with it. Writes OUT/status.json (exit codes, serialize, the driver's sent count) and OUT/v2.json.
+#   SPARSE_MIN_RETURNS=N (environment, default 0 = off): the bridge's sparse-scan gate (slam_link.KeyframeGate).
 # Run from the repository root (a snapshot); docker image forklift/ros2-dev:jazzy.
 set -u
 OUT=$(realpath -m "$1"); RUN=$(realpath "$2"); SETS=$3; shift 3
@@ -39,9 +40,9 @@ if [ -n "${ODOM_ARGS:-}" ]; then
 fi
 NAME=slam_remap_${JOB}
 trap 'docker rm -f "$NAME" >/dev/null 2>&1' EXIT
-echo "job=$JOB run=$RUN sets=[$SETS] odom=[${ODOM_ARGS:-}] start $(date -Is)"
+echo "job=$JOB run=$RUN sets=[$SETS] odom=[${ODOM_ARGS:-}] sparse_min_returns=${SPARSE_MIN_RETURNS:-0} start $(date -Is)"
 docker run -d --name "$NAME" --network none --cpuset-cpus "$CPU0" --memory 4g --group-add 2000 \
-  -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:/workspace:ro" -v "$YAML:/params.yaml:ro" -v "$OUT/bridge:/out" \
+  -u "$(id -u):$(id -g)" -e HOME=/tmp -e SPARSE_MIN_RETURNS="${SPARSE_MIN_RETURNS:-0}" -v "$ROOT:/workspace:ro" -v "$YAML:/params.yaml:ro" -v "$OUT/bridge:/out" \
   -v "$OUT/sock:/run/slam" forklift/ros2-dev:jazzy bash /workspace/tools/slam_remap_container.sh /run/slam/slam.sock /out /params.yaml >/dev/null
 taskset -c "$DRV_CPU" "$PY" "$ROOT/tools/slam_remap_drive.py" "$RUN" "$OUT/sock/slam.sock" "$OUT/drive.jsonl" "${ODOM[@]}" "$@" \
   > "$OUT/drive.log" 2>&1
