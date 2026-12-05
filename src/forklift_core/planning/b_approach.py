@@ -161,6 +161,13 @@ def fork_clearance(rear, footprint, hull: Rectangle) -> float:
     return polygon_distance(_corners(rear, footprint), _rect_corners(hull))
 
 
+def hull_clear_of_reach(poses, footprint, hull: Rectangle, reach_m: float) -> bool:
+    """Every pose's outline farther from the target rectangle than ``reach_m`` (the transmit sweep's hull test at
+    each pose; Codex 10b-2 impl round 4 P2)."""
+    rc = _rect_corners(hull)
+    return all(polygon_distance(_corners(p, footprint), rc) > float(reach_m) for p in np.asarray(poses, float))
+
+
 def b_envelope(start, stand, footprint, *, start_tol_m: float, grow_m: float) -> Rectangle:
     """The confirmation's conservative swept area without the planner (plan 10b-2 "Before confirmation"): in the
     stand's heading frame, from behind the start (its tolerance) to in front of the stand, as wide as the truck

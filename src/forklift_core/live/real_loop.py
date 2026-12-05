@@ -509,6 +509,7 @@ class RealLoop:
         # rear) come from the S10-A config and the chassis model; None only in rigs built without them
         self.start_rear = None if start_rear is None else tuple(float(v) for v in start_rear)
         self.rear_offset_m = None if rear_offset_m is None else float(rear_offset_m)
+        self.run_id: str | None = None  # the executor's run id (set by tools/real_autonomy.py; Codex round 4 P3)
         self.declared_speed_mps = float(declared_speed_mps)
         tracker_ = (core.slam or {}).get("tracker") if core.slam is not None else None
         if isinstance(tracker_, SlamPoseTracker) and abs(float(tracker_.max_age_s) - ra.SLAM_MAX_AGE_S) > 1e-12:
@@ -1808,7 +1809,7 @@ class RealLoop:
             if pend["seq"] != booked.seq:
                 pend.update(seq=booked.seq, boot=booked.boot_id, arm_gen=booked.arm_gen,
                             expires_ns=int(booked.expires_ns), speed_mps=abs(float(booked.speed_mps)),
-                            lw_before=self._last_write_of(booked.seq))
+                            lw_before=self._last_write_of(booked.seq), wn_before=self._written_of(booked.seq))
         why = self._recognition_identity(fz, limit_ns, base=base)
         if why is not None:
             self._rec_write_latch = (mid, why)
@@ -1821,7 +1822,8 @@ class RealLoop:
                                 "speed_mps": abs(float(booked.speed_mps)), "violated": None,
                                 # the transport's entry for this sequence before this frame (round 3 P2: a reused
                                 # sequence's old write is not this frame's progress)
-                                "lw_before": self._last_write_of(booked.seq), **self._fd_snapshot()}
+                                "lw_before": self._last_write_of(booked.seq),
+                                "wn_before": self._written_of(booked.seq), **self._fd_snapshot()}
         return None
 
     def _fd_snapshot(self) -> dict:
@@ -1853,6 +1855,10 @@ class RealLoop:
     def _first_drive_started(self) -> None:
         """After the transmit: the pending first frame whose first byte went out starts the watch, its baseline
         frozen now (Codex 10b-2 impl round 1 P1-4: at the byte, not at the gate)."""
+        fd_ = self._first_drive
+        if fd_ is not None and fd_.get("whole_ns") is None and not fd_["proven"] \
+                and self._written_whole(int(fd_["seq"]), fd_.get("wn_before")):
+            fd_["whole_ns"] = int(self.clock())  # its motion allowance starts now (Codex round 4 P1)
         pend = self._fd_pending
         if pend is None or self._first_drive is not None:
             return
@@ -1861,9 +1867,26 @@ class RealLoop:
             return
         fb = getattr(self.transport, "first_byte_ns", None) or {}
         self._fd_pending = None
-        self._first_drive = {**pend, **self._fd_snapshot(), "first_byte_ns": int(fb.get(seq, self.clock())),
+        # the baseline stays the pre-write one (a STATE between the gate and this byte was judged against it)
+        self._first_drive = {**self._fd_snapshot(), **pend, "first_byte_ns": int(fb.get(seq, self.clock())),
+                             "whole_ns": int(self.clock()) if self._written_whole(seq, pend.get("wn_before")) else None,
                              "proven": False, "superseded": False, "violated": pend.get("violated"),
                              "proven_ns": None}
+
+    def _written_of(self, seq: int):
+        wn = getattr(self.transport, "written_ns", None)
+        return None if wn is None else wn.get(int(seq) & 0xFFFF)
+
+    def _written_whole(self, seq: int, before=None) -> bool:
+        """This frame written whole (Codex 10b-2 impl round 4 P1): the transport's ``written_ns`` entry newer than
+        the one before it was queued, or written whole this tick; a frame still being written is not."""
+        pf = getattr(self.transport, "partial_frame", None)
+        if pf is not None and (int(pf.seq) & 0xFFFF) == int(seq):
+            return False
+        wn = getattr(self.transport, "written_ns", None)
+        if wn is not None and int(seq) in wn and wn[int(seq)] != before:
+            return True
+        return int(seq) in self._written_now
 
     def _last_write_of(self, seq: int):
         lw = getattr(self.transport, "last_write_ns", None)
@@ -1909,8 +1932,10 @@ class RealLoop:
             fd["violated"] = "odometry_broken"
             return
         # position and heading (Codex 10b-2 impl round 2 P1-2): within the still tolerance plus what the frame could
-        # have moved since its first byte at its own speed -- before that byte, nothing
-        travel = fd["speed_mps"] * max(0.0, (int(rx_ns) - int(fd["first_byte_ns"])) / 1e9 + 0.1)
+        # have moved since it was written whole at its own speed -- before that, nothing (the MCU cannot act on a part
+        # of a frame; round 4 P1)
+        whole = fd.get("whole_ns")
+        travel = 0.0 if whole is None else fd["speed_mps"] * max(0.0, (int(rx_ns) - int(whole)) / 1e9 + 0.1)
         o, b = self.odom_pose, fd["odom"]
         dyaw = abs((float(o[2]) - float(b[2]) + math.pi) % (2 * math.pi) - math.pi)
         kappa = max(abs(float(k)) for k in self.kin.cfg.steering.curvature_range)
@@ -2043,8 +2068,9 @@ class RealLoop:
         rec_.handoff = {**{k: v for k, v in d.items() if k not in ("mission_id", "arrival_odom_rear")},
                         "end_odom_rear": list(end),
                         "b_face_base": list(rw.compose(rw.inverse(base_), tuple(rec_.registration.candidate.face_odom))),
-                        # the run's identity: its session epoch (Codex 10b-2 impl round 3 P3)
-                        "run_id": int(self.link.a.session_epoch), "stand_since_ns": rec_.tracker.t_start(stop),
+                        # the executor's run id, as in the run record, and the session epoch apart (round 4 P3)
+                        "run_id": self.run_id, "session_epoch": int(self.link.a.session_epoch),
+                        "stand_since_ns": rec_.tracker.t_start(stop),
                         "reloc_key": list(view.reloc_key), "warnings": ["handoff_not_durable"]}
         self._b_done = None
         self._emit({"t": "b_handoff", **rec_.handoff})
@@ -3057,7 +3083,20 @@ class RealLoop:
             pallet_id, core.geometry,
             core.targets.shapes.get(getattr(pal_, "kind", None),
                                     (core.geometry.pallet_depth_m, core.geometry.pallet_width_m)),
-            (pal_.pose.x_m, pal_.pose.y_m, pal_.pose.yaw_rad), START_TOL_M, stop_reach_m=self._b_preview_reach())
+            (pal_.pose.x_m, pal_.pose.y_m, pal_.pose.yaw_rad), START_TOL_M, stop_reach_m=self._b_preview_reach(),
+            hull_reach_m=self._b_hull_reach(), fork_margin_m=core.B_FORK_MARGIN_M)
+
+    # the possible-motion bound a standing or creeping truck may carry: 0.054 m/s seen on real parts (Codex 10b-2 impl
+    # round 3) with room; near the hull the booked speed is at most the cap, so the sweep's speed there is the larger
+    B_STAND_SPEED_FLOOR_MPS = 0.06
+
+    def _b_hull_reach(self) -> float:
+        """The sweep's reach against the hull near the stand (Codex 10b-2 impl round 4 P2): at the larger of the cap
+        and the standing bound -- the speed the truck carries there while the path-end deceleration holds it."""
+        from forklift_core.planning import b_approach as ba
+
+        return ba.sweep_reach(self.core.geometry.unloaded_footprint,
+                              speed_mps=max(self._speed_cap(), self.B_STAND_SPEED_FLOOR_MPS), **self._b_stop_model())
 
     def _b_preview_reach(self) -> float:
         """The stopping reach B's confirmed area and previews are grown by: the sweep's model at the cap plus the
@@ -3081,7 +3120,8 @@ class RealLoop:
         if isinstance(got, str):
             return {**base, "refusal": got}
         return {**base, "hull": list(got["hull"]), "area": list(got["area"]), "stand": list(got["stand"]),
-                "key": got["key"]}
+                "key": got["key"], "warnings": list(got.get("warnings", [])),
+                "stand_moved_back_m": float(got.get("stand_moved_back_m", 0.0))}
 
     def _d5_moved(self, lift, broken: bool = False) -> bool:
         """This odometry pose and this lift against the baseline the D5 confirmation was used at, and the range of the

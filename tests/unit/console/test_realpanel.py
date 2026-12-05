@@ -159,7 +159,8 @@ out.bFields = [P.startFields(reg, {...d5, b_confirm: bc, b_preview: prev}),
 out.bKeys = [P.checksKey({...d5, b_confirm: bc}, {lease_id: "L"}, reg, ["t"]) === P.checksKey({...d5, b_confirm: {...bc, key: "other"}}, {lease_id: "L"}, reg, ["t"]),
              P.statusSig({...d5, b_preview: prev}) === P.statusSig({...d5, b_preview: {...prev, hash: "x"}})];
 out.bText = [P.bStartText({...d5, b_confirm: bc, b_start_warnings: ["slam_bound_unqualified", "mount_unmeasured"], b_preview: prev}),
-             P.bStartText({...d5, b_start_warnings: []}), P.bStartText(null)];
+             P.bStartText({...d5, b_start_warnings: []}), P.bStartText(null),
+             P.bStartText({...d5, b_confirm: {...bc, stand_moved_back_m: 0.0421}, b_start_warnings: []})];
 // round 2 P3: the mission line says why an ended mission ended, not while it runs
 const ex = (c) => ({text: `T(${c})`, code: c});
 out.mLine = [P.missionLine({mission: {status: "cancelled", end_reason: "b_geometry_changed"}}, ex),
@@ -223,7 +224,7 @@ def test_the_u3c_precondition_rows_and_pallet_confirmation(tmp_path):
     assert "b_key" not in out["bFields"][3] and "b_preview" not in out["bFields"][3]
     assert out["bKeys"] == [False, False]  # a new geometry or preview unticks and voids a press
     assert "계획값" in out["bText"][0] and "공칭값" in out["bText"][0] and "abcdef01" in out["bText"][0]
-    assert out["bText"][1:] == ["", ""]
+    assert out["bText"][1:3] == ["", ""] and "42 mm 뒤로" in out["bText"][3]
     assert out["mLine"] == ["미션 cancelled · T(b_geometry_changed) (b_geometry_changed)", "미션 running", "미션 idle",
                             "미션 —"]
     assert out["state"][0] == "확인됨 · P-S10 · 등록 #2 · 영역 중심 (1.00, 2.00) m · 1.80×0.80 m · 90.0°"

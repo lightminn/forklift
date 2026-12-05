@@ -555,6 +555,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                     else sources.recognition.warnings()})
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
         held.run = run = rr.assemble_run(prep, sources, events=record.put)
+        run.loop.run_id = held.run_id  # 10b-2 (Codex round 4 P3): the handoff joins the run record by it
     except AssemblyRefused as err:
         end["reason"] = f"refused:{err.reasons}"
         end["refused"] = list(err.reasons)

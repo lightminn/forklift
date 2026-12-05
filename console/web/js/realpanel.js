@@ -251,6 +251,9 @@ export function bStartText(status) {
   if (status.b_confirm && typeof status.b_confirm.refusal === "string") parts.push(`B 확인 불가: ${status.b_confirm.refusal}`);
   if (w.includes("slam_bound_unqualified")) parts.push("위치 오차 값이 현장 측정 전 계획값입니다");
   if (w.includes("mount_unmeasured")) parts.push("카메라 장착이 측정 전이라 모델 공칭값으로 인식합니다");
+  // Codex 10b-2 impl round 4 P2: the stand moved back so the forks clear the placement range by the stopping reach
+  const back = status.b_confirm && Number(status.b_confirm.stand_moved_back_m);
+  if (back > 0) parts.push(`정지 지점을 ${Math.round(back * 1000)} mm 뒤로 옮겼습니다(정지 거리 여유)`);
   const p = status.b_preview;
   if (p && typeof p.hash === "string") {
     parts.push(`확인 영역 밖 새 경로 ${p.hash.slice(0, 8)} (${Array.isArray(p.poses) ? p.poses.length : 0} 점) · 확인하면 이 경로로 다시 제출됩니다`);

@@ -459,7 +459,13 @@ def test_b_arrives_under_the_real_permission_layer():
         return slack_(tracker, rear)
 
     r.core._end_slack = asking  # noqa: SLF001
-    b_submitted(r)
+    reg = b_registered(r)
+    got = r.loop._b_inputs_for(PID)  # noqa: SLF001
+    # the real stop model's reach moves the stand back (round 4 P2): the rig's planner aims at the moved stand
+    assert "b_stand_moved_back" in got["warnings"] and got["stand_moved_back_m"] > 0.0
+    r.plan = Plan(approach_to=got["stand"][0])
+    confirm(r, reg)
+    assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["t"] == "ack"
     run_until(r, lambda: ended(r), limit=8000)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
     assert asked and set(asked) == {"approach"}  # the layer was given the end allowance on B's approach
@@ -721,11 +727,61 @@ def test_the_camera_is_judged_at_the_latest_permitted_byte_time():
 
 
 def test_the_handoff_names_the_run_and_the_result_keeps_the_b_record():
-    """Codex 10b-2 impl round 3 P3."""
+    """Codex 10b-2 impl round 3 P3, round 4 P3: the executor's run id (as in the run record) and the epoch apart."""
     r = b_rig()
+    r.loop.run_id = "run-7"  # set by tools/real_autonomy.py after the assembly
     b_submitted(r)
     run_until(r, lambda: r.loop.real_status(r.now)["recognition_handoff"] is not None)
     h = r.loop.real_status(r.now)["recognition_handoff"]
-    assert h["run_id"] == r.loop.link.a.session_epoch
+    assert h["run_id"] == "run-7" and h["session_epoch"] == r.loop.link.a.session_epoch
     res = r.loop.session.results[-1]
     assert res["b_approach"]["kind"] == "B" and "arrival" in res["b_approach"]
+
+
+def test_a_partial_first_frame_keeps_the_still_tolerance_until_written_whole():
+    """Codex 10b-2 impl round 4 P1: the MCU cannot act on a part of a frame -- before it is written whole every STATE
+    is judged at the still tolerances (no motion allowance), and a violation is latched through its continuation."""
+    from types import SimpleNamespace
+
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop.frozen is not None)
+    run_until(r, lambda: any(k_ == "ARM" for _, k_, _, _ in r.transport.sent)
+              and any(isinstance(m, Drive) for _, _, _, m in r.transport.sent))
+    r.transport.stall = True  # the next frame's first bytes only
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    fd = r.loop._first_drive  # noqa: SLF001
+    assert fd["whole_ns"] is None
+    pose_ = r.loop.odom_pose
+    r.loop.odom_pose = (pose_[0] + 0.0105, pose_[1], pose_[2])  # 10.5 mm out, within a motion allowance
+    r.loop._fd_on_state(SimpleNamespace(lift_m=fd["lift"]), int(fd["first_byte_ns"]) + 50_000_000)  # noqa: SLF001
+    r.loop.odom_pose = pose_
+    assert fd["violated"] == "pose_moved"
+    assert r.loop._fd_moved(fd)  # noqa: SLF001 -- the continuation is judged against the latch
+
+
+def test_the_stand_moves_back_to_clear_the_hull_by_the_standing_reach():
+    """Codex 10b-2 impl round 4 P2: the fork clearance at the stand covers the sweep's reach at the standing bound
+    (warned, never refused), and adoption checks every pose against the hull at that reach."""
+    import numpy as np
+    from types import SimpleNamespace
+
+    from forklift_core.planning import b_approach as ba
+    from forklift_core.planning.geometry import Pose2D, Rectangle
+
+    r = b_rig()
+    b_registered(r)
+    loop = r.loop
+    loop._b_hull_reach = lambda: 0.0  # noqa: SLF001
+    plain = loop._b_inputs_for(PID)  # noqa: SLF001
+    loop._b_hull_reach = lambda: 0.30  # noqa: SLF001
+    moved = loop._b_inputs_for(PID)  # noqa: SLF001
+    fp = r.core.geometry.unloaded_footprint
+    hull = Rectangle(*moved["hull"])
+    assert "b_stand_moved_back" in moved["warnings"] and "b_stand_moved_back" not in plain["warnings"]
+    assert ba.fork_clearance(Pose2D(*moved["stand"]), fp, hull) >= 0.30
+    assert moved["stand"][0] < plain["stand"][0] and moved["key"] != plain["key"]
+    poses = np.array([[plain["stand"][0] - 0.5, 0.0, 0.0], list(plain["stand"])])
+    b = {**plain, "hull_reach_m": 0.30}
+    plan = SimpleNamespace(approach=SimpleNamespace(poses=poses))
+    assert r.core._b_adoption_refusal(plan, {"b": b}) == "b_fork_clearance"  # noqa: SLF001
