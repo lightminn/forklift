@@ -44,6 +44,23 @@ def _bundle(root):
     return folder, map_id
 
 
+FIT_SHA = "b" * 64
+
+
+def bound_blocks(map_id) -> dict:
+    """A judgement-2 report's checks, every one passed on ``map_id`` and bound to the report's fit."""
+    return {"judgement": 2, "reasons": [],
+            "fit": {"sha256": FIT_SHA, "ok": True, "transform": [0.0, 0.0, 0.0], "origin_rear": [0.0, 0.0, 0.0],
+                    "limits": {"position_m": 0.10, "yaw_rad": 0.0873}},
+            "site_check": {"points": 3, "map_id": map_id, "fit_sha256": FIT_SHA, "problems": [],
+                           "loo": {"ok": True}, "direct": {"ok": True}, "start": {"ok": True}},
+            "l4": {"verdict": "pass", "stage": "run", "reason": None, "map_id": map_id},
+            "erase": {"verdict": "pass", "reasons": [], "map_id": map_id, "fixed_objects_sha256": "c" * 64,
+                      "evidence": {"mask_sha256": "d" * 64, "final_map_id": map_id, "inputs": {"mask.json": "e" * 64},
+                                   "two_percent": {"kind": "first_fit", "map_id": "f" * 64}, "alignment": None,
+                                   "supplement": None}}}
+
+
 def make_site(tmp_path, *, report_over=None, row_over=None, rows=None):
     """A registered site: (RunPaths for the operating run, the pieces)."""
     root = tmp_path / "bundles"
@@ -65,8 +82,7 @@ def make_site(tmp_path, *, report_over=None, row_over=None, rows=None):
               "map_id": map_id, "encoder_model": REAL_ENCODER_MODEL, "start_pose": start_base,
               "config_sha256": {"lidar": sha(REPO / "config/real/lidar.yaml"), "chassis": sha(urdf)},
               "vehicle_calibration_id": load_real_vehicle(vehicle).calibration_id, "raw": [],
-              "site_check": {"points": 3, "map_id": map_id}, "zone": list(d["bounds"]),
-              "l4": {"verdict": "pass", "map_id": map_id}, "erase": {"verdict": "pass", "map_id": map_id}}
+              "zone": list(d["bounds"]), **bound_blocks(map_id)}
     report.update(report_over or {})
     report = {k: v for k, v in report.items() if not (k in ("l4", "erase") and v is None)}  # None: field left out
     rpath = folder / "site_survey_report.json"
@@ -143,12 +159,26 @@ def test_the_row_points_only_inside_the_bundle_root_at_the_report_it_hashed(tmp_
     assert refused(paths) == [f"precondition:site_bundle:{why}"]
 
 
-@pytest.mark.parametrize("over, why", [
+@pytest.mark.parametrize("over, which", [
     ({"config_sha256": {"lidar": "0" * 64, "chassis": None}}, ["lidar", "chassis"]),
     ({"vehicle_calibration_id": "0" * 16}, ["vehicle_calibration"]),
+])
+def test_settings_changed_since_the_survey_are_warnings(tmp_path, over, which):
+    """Warn-not-refuse plan 1.2: the map opens on changed lidar / chassis / calibration files; only its error grows."""
+    paths, _ = make_site(tmp_path, report_over=over)
+    warnings = prepare(paths).site.warnings
+    assert [(w["what"], w["which"], w["source"]) for w in warnings] == [("config_changed", w, "c6") for w in which]
+    assert all(isinstance(w["which"], str) and (w["now"] is None or isinstance(w["now"], str)) for w in warnings)
+    if which == ["vehicle_calibration"]:
+        assert warnings[0]["survey"] == "0" * 16
+    else:
+        assert warnings[0]["survey"] == "0" * 12 and len(warnings[0]["now"]) == 12 and warnings[1]["survey"] is None
+
+
+@pytest.mark.parametrize("over, why", [
     ({"encoder_model": "team_spec_quantized"}, ["encoder_model"]),
     ({"site_record_sha256": "0" * 64}, ["site_record"]),
-    ({"map_id": "f" * 64}, ["map_id"]),
+    ({"map_id": "f" * 64, **bound_blocks("f" * 64)}, ["map_id"]),  # a whole report of another map
     ({"start_pose": "here"}, ["start_pose"]),
     # real survey plan 2.6 (Codex plan round 9): S10-A bounds wider than the surveyed zone, or no zone at all
     ({"zone": [-1.0, 9.0, -3.0, 3.0]}, ["bounds_mismatch"]),
@@ -173,9 +203,23 @@ def _moved_start(tmp_path, dx_m, dyaw_deg):
 
 
 @pytest.mark.parametrize("dx_m, dyaw_deg", [(0.11, 0.0), (0.0, 5.5)])
-def test_a_surveyed_start_off_the_taped_one_is_refused(tmp_path, dx_m, dyaw_deg):
-    """Plan 5 (C6): a start 0.11 m (or 5.5 deg) from S10-A's taped start at the rear axle."""
-    assert refused(_moved_start(tmp_path, dx_m, dyaw_deg)) == ["precondition:site_bundle:start"]
+def test_a_surveyed_start_off_the_taped_one_is_a_warning(tmp_path, monkeypatch, dx_m, dyaw_deg):
+    """Warn-not-refuse plan 1.2 (C6): a start 0.11 m (or 5.5 deg) from S10-A's taped start at the rear axle opens the
+    map with a ``start`` warning (relocalization and the mission's start check still judge the truck itself)."""
+    from forklift_core.live import real_site as rs_
+
+    calls, real = [], rs_.check_site
+    monkeypatch.setattr(rs_, "check_site", lambda site, **kw: calls.append(kw) or real(site, **kw))
+    paths = _moved_start(tmp_path, dx_m, dyaw_deg)
+    prep = prepare(paths)
+    [w] = prep.site.warnings
+    assert w["what"] == "start" and w["source"] == "c6" and w["tol_m"] == pytest.approx(0.10)
+    if dx_m:
+        assert w["start_m"] == pytest.approx(dx_m, abs=1e-6) and w["start_rad"] == pytest.approx(0.0, abs=1e-9)
+    else:  # turning about the base moves the rear axle too
+        assert w["start_rad"] == pytest.approx(math.radians(dyaw_deg)) and w["tol_rad"] > 0
+    before = list(prep.site.warnings)
+    assert real(prep.site, **calls[-1]) == [] and prep.site.warnings == before  # a second call adds nothing
 
 
 def test_a_start_within_the_tolerance_is_taken(tmp_path):
@@ -183,16 +227,88 @@ def test_a_start_within_the_tolerance_is_taken(tmp_path):
 
 
 @pytest.mark.parametrize("over, why", [
-    ({"l4": None}, ["l4_not_passed", "check_map_mismatch"]),  # left out: no verdict, no map either
-    ({"l4": {"verdict": "unjudged"}}, ["l4_not_passed", "check_map_mismatch"]),
-    ({"erase": {"verdict": "not_run"}}, ["erase_not_passed", "check_map_mismatch"]),
-    ({"erase": None}, ["erase_not_passed", "check_map_mismatch"]),
-    ({"site_check": {"points": 3}}, ["check_map_mismatch"]),
+    ({"l4": None}, "report_unreadable:fix=rebuild"),  # left out: no verdict to read
+    ({"erase": {"verdict": "not_run", "map_id": None}}, "erase_not_run:fix=rebuild"),
+    ({"erase": None}, "report_unreadable:fix=rebuild"),
+    ({"reasons": ["l4_inputs_mismatch", "no_scans"]}, "no_scans:fix=resurvey"),  # a resurvey before a rebuild
+    ({"reasons": ["site_record_changed"]}, "site_record_changed:fix=restore_record"),
+    ({"judgement": None}, "judgement_unsupported:fix=rebuild"),
 ])
-def test_c6_needs_l4_and_erase_passed_on_this_map(tmp_path, over, why):
-    """Real survey plan 2.7-5: the operating C6 runs add-site's verdict check (an older ok report is refused)."""
+def test_a_report_without_a_map_bound_to_its_checks_is_refused_with_the_fix(tmp_path, over, why):
+    """Warn-not-refuse plan 1.1 / 2.6: the shared judgement refuses at ``resolve_site``, naming one reason and the way
+    to fix it."""
     paths, _ = make_site(tmp_path, report_over=over)
-    assert refused(paths) == [f"precondition:site_bundle:{w}" for w in why]
+    assert refused(paths) == [f"precondition:site_bundle:report_not_accepted:{why}"]
+
+
+@pytest.mark.parametrize("block", ["l4", "site_check"])
+def test_a_check_of_another_map_is_refused(tmp_path, block):
+    paths, p = make_site(tmp_path)
+    assert refused(_rewrite(paths, p, lambda r: r[block].update(map_id="9" * 64))) == [
+        "precondition:site_bundle:report_not_accepted:check_map_mismatch:fix=rebuild"]
+
+
+@pytest.mark.parametrize("over", [{}, {"l4": {"verdict": "unjudged", "map_id": None}}, {"erase": None},
+                                  {"site_check": {"points": 3}}, {"ok": False}])
+def test_an_older_report_is_taken_only_under_the_older_rule(tmp_path, over):
+    """No ``judgement``: ok, L4 and the erase check passed, the three checks on this map -- or refused."""
+    paths, p = make_site(tmp_path)
+
+    def older(r):
+        for k in ("judgement", "reasons", "fit"):
+            r.pop(k)
+        r.update(site_check={"points": 3, "map_id": p["map_id"]}, l4={"verdict": "pass", "map_id": p["map_id"]},
+                 erase={"verdict": "pass", "map_id": p["map_id"]})
+        r.update(over)
+    _rewrite(paths, p, older)
+    if not over:
+        assert prepare(paths).site.warnings == []
+    else:
+        [why] = refused(paths)
+        assert why.startswith("precondition:site_bundle:report_not_accepted:legacy:") and why.endswith(":fix=rebuild")
+
+
+def test_quality_failures_open_the_map_with_survey_warnings(tmp_path):
+    """Warn-not-refuse plan 1.1: L4 failed, the erase check failed, the fit past the start tolerance -- warnings."""
+    paths, p = make_site(tmp_path)
+
+    def failed(r):
+        r["reasons"] = ["fit_not_ok", "l4_not_passed", "erase_not_passed"]
+        r["fit"].update(ok=False, transform=[0.2, 0.0, 0.0])
+        r["l4"].update(verdict="fail", reason="not_localized")
+        r["erase"].update(verdict="fail", reasons=["person_suspected"])
+    _rewrite(paths, p, failed)
+    warnings = prepare(paths).site.warnings
+    assert [w["what"] for w in warnings] == ["fit_not_ok", "l4_failed", "erase_not_passed"]
+    assert all(w["source"] == "survey" for w in warnings)
+
+
+def test_the_rows_registry_warnings_come_before_c6s_own(tmp_path):
+    """Plan 2.2: survey -> registry -> c6, one per (what, which); the registry's start stays."""
+    paths, p = make_site(tmp_path)
+    p["row"]["warnings"] = [{"what": "start", "source": "registry", "start_m": 0.2},
+                            {"what": "l4_failed", "source": "survey"}]  # survey ones are recomputed, not read
+    paths = _moved_start_row(paths, p, 0.11)
+    warnings = prepare(paths).site.warnings
+    assert [(w["what"], w["source"]) for w in warnings] == [("start", "registry")]
+
+
+def _rewrite(paths, p, change):
+    change(p["report"])
+    rpath = p["folder"] / "site_survey_report.json"
+    rpath.write_text(json.dumps(p["report"]))
+    p["row"]["survey_report"]["sha256"] = sha(rpath)
+    paths.registry.write_text(yaml.safe_dump({"bundles": [p["row"]]}))
+    return paths
+
+
+def _moved_start_row(paths, p, dx_m):
+    def move(r):
+        x, y, yaw = r["start_pose"]
+        r["start_pose"] = [x + dx_m, y, yaw]
+        p["row"]["start_pose"] = list(r["start_pose"])
+    return _rewrite(paths, p, move)
+
 
 
 def test_c6_runs_the_s10a_the_row_was_registered_with(tmp_path):
@@ -211,8 +327,10 @@ def test_c6_runs_the_s10a_the_row_was_registered_with(tmp_path):
 
 
 def test_a_report_not_accepted_is_refused(tmp_path):
-    paths, _ = make_site(tmp_path, report_over={"ok": False})
-    assert refused(paths) == ["precondition:site_bundle:report_not_accepted"]
+    paths, _ = make_site(tmp_path, report_over={"kind": "site_survey/0"})
+    assert refused(paths) == ["precondition:site_bundle:report_not_accepted:report_kind:fix=rebuild"]
+    paths, _ = make_site(tmp_path / "b", report_over={"ok": False})  # the report's flag is not trusted
+    assert prepare(paths).site.warnings == []
 
 
 def test_the_operating_lidar_file_is_parsed_from_the_bytes_hashed_at_the_start(tmp_path, monkeypatch):
@@ -358,9 +476,8 @@ def test_a_rotated_grid_origin_is_a_structured_refusal(tmp_path):
     d = yaml.safe_load(paths.s10a.read_text())
     d["map_id"] = map_id
     paths.s10a.write_text(yaml.safe_dump(d))
-    for key in ("map_id",):
-        p["report"][key] = map_id
-        p["row"][key] = map_id
+    p["report"].update(map_id=map_id, **bound_blocks(map_id))
+    p["row"]["map_id"] = map_id
     rpath = folder / "site_survey_report.json"
     rpath.write_text(json.dumps(p["report"]))
     p["row"]["survey_report"]["sha256"] = sha(rpath)
