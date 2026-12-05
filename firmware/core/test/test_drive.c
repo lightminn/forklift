@@ -806,14 +806,18 @@ static void steer_command_margin(void)
     send(drive_msg(86, 1.0f, 1.0f, here, 150, echo_now()));
     CHECK(d.limited);
     CHECK_NEAR(d.steer_target, 0.45, 1e-6);
-    /* and only on a fresh good sample: a held position through a failed sample is not a hold target */
+    /* a still frame on a tick whose sample failed (the axis still valid) holds the last good position: a single
+       failed read does not turn the stop frame into an inward steering command (Codex steer r3 P2) */
     in.abs_fresh[0] = false;
     tick();
     CHECK(d.steer.valid && d.steer.bad_streak > 0);
     send(drive_msg(87, 0, 0, here, 150, echo_now()));
+    CHECK(!d.limited);
+    CHECK_NEAR(d.steer_target, here, 1e-6);
+    in.abs_fresh[0] = true; /* before the third failed read invalidates the axis */
+    send(drive_msg(88, 1.0f, 0, here, 150, echo_now())); /* one wheel moving: a driving frame */
     CHECK(d.limited);
     CHECK_NEAR(d.steer_target, 0.45, 1e-6);
-    in.abs_fresh[0] = true;
     set_steer(0.52);
     tick();
     CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);
