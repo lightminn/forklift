@@ -162,7 +162,7 @@ class RingAdapter:
         self._local = threading.local()
         self._lift_missing = False
 
-    def window(self, t0_ns: int, t1_ns: int, n: int):
+    def window(self, t0_ns: int, t1_ns: int, n: int, min_n: int | None = None):
         lift = 0.0
         if self.rides_lift:
             got = None if self._lift_now is None else self._lift_now()
@@ -170,7 +170,7 @@ class RingAdapter:
                 self._lift_missing = True
                 return None
             self._lift_missing, lift = False, float(got)
-        w = self.ring.window(int(t0_ns), int(t1_ns), int(n), int(self._clock()), provisional_ok=True)
+        w = self.ring.window(int(t0_ns), int(t1_ns), int(n), int(self._clock()), provisional_ok=True, min_n=min_n)
         if w is None or not w.frames:
             return None
         from forklift_core.live.real_recognition import Window
@@ -306,6 +306,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     setup = Setup(ring=adapter, ranges=ranges, spec=spec, spec_hash=spec_hash, config_hash=config_hash,
                   decision=decision, rear_offset_m=float(rear_offset_m), mount_now=lambda: mount.record,
                   params=recognition["params"], worker=worker, n_b=n_b, n_c=n_c,
+                  copy_grace_ns=int(ring.gap_ns),  # a copy in flight expires within one receive gap
                   warnings=lambda frames=None: feed.warnings(frames))
     feed = Feed(setup, adapter)
     return feed

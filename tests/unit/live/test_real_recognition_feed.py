@@ -307,8 +307,12 @@ def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed(opera
     assert st["observe"]["status"] == "candidate", st
     (c,) = st["candidates"]
     assert abs(c["face_map"][0] - (base[0] + 1.75)) < 0.03 and abs(c["face_map"][1] - base[1]) < 0.03
-    assert st["observe_only"] is operating and st["approved"] is not operating
+    # bundle 3 (plan 2026-12-05 1): a run with the feed registers B; an operating one warns evidence_pending
+    assert st["observe_only"] is False and st["approved"] is True and st["evidence_pending"] is operating
     assert st["observe"]["warnings"]["distortion_px"] > 0
+    assert c["registrable"] and ("evidence_pending" in c["warnings"]) is operating
+    reg, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reg["t"] == "ack" and ("evidence_pending" in reg["warnings"]) is operating, reg
     # Codex feed round 4 P2-1: a second observation that gets no frame carries none of the first one's frame warnings
     reply, _ = ask(r, "recognize", stage="B", pallet_id=PID)
     assert reply["t"] == "ack", reply

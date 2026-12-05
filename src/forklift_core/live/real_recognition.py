@@ -17,6 +17,12 @@ The two protocols the loop is given (plan 2.1, 2.2; the camera ring comes with 5
 
 10b-1 opens observation and the B registration only; C registration is ``recognition_stage_not_ready`` and every
 submit of a recognition registration is refused by the loop (plan 3.4). Nothing here reads a clock.
+
+Bundle 3 (plan docs/plans/2026-12-05-recognition-attempt.md): the attempt instead of the refusal. A low-confidence
+result makes candidates too; several are chosen by the operator by ID (the first registrable one by rank is only
+suggested); the range and face gates are judged on each candidate's frozen face projected with the current
+correction, and a blocked member refuses it; drift, the low-confidence flags and ``frames_short`` are warnings on the
+row and the registration. Refusals and warnings travel as separate values everywhere.
 """
 
 from __future__ import annotations
@@ -59,6 +65,7 @@ class Setup:
     n_b: int = 10
     n_c: int = 15
     timeout_ns: int = 5_000_000_000      # observe_timeout_s (provisional 5 s)
+    copy_grace_ns: int = 0               # past the deadline, how long a frame still copying is waited for (the ring's gap)
     ttl_ns: int = 60_000_000_000         # candidate_ttl_s (provisional 60 s)
     # the feed's quality warnings (2026-12-05 feed plan), given this observation's frame warnings; shown as they are
     warnings: Callable[..., dict] | None = None
@@ -115,10 +122,19 @@ class Registration:
     extra: dict = field(default_factory=dict)
 
 
+ACCURACY_GATES = rw.B_GATES_PROJECTED + ("opening_blocked",)
+
+
 class Recognition:
-    def __init__(self, setup: Setup, *, session: str, approved: bool):
+    def __init__(self, setup: Setup, *, session: str, approved: bool, emit: Callable | None = None,
+                 evidence_pending: bool = False):
         self.s = setup
-        self.approved = bool(approved)  # 10b-1: the run kind decides (rigs open it; an operating run observes only)
+        # bundle 3 (plan 1): a run given a recognition Setup registers B; the B/C missions stay refused until 10b-2/3
+        self.approved = bool(approved)
+        self._emit = emit
+        self.evidence_pending = bool(evidence_pending)  # an operating run: 10b-4's evidence not yet in (a warning)
+        self._result_warnings: dict[str, list] = {}  # candidate_id -> the result's warnings at its commit
+        self._observe_of: dict[str, int] = {}  # candidate_id -> the observation that made it (round 1 P3)
         self.tracker = StopWindowTracker(session)
         self.table = rw.CandidateTable(ttl_ns=setup.ttl_ns)
         self.worker = setup.worker if setup.worker is not None else rw.Worker()
@@ -148,8 +164,10 @@ class Recognition:
     def _collect(self, view: View) -> None:
         kept: dict = {}
 
-        def frames_in(t0, t1, n):
-            w = self.s.ring.window(int(t0), int(t1), int(n))
+        def frames_in(t0, t1, n, min_n=None):
+            # the deadline's one query (plan 2026-12-05 1) asks for the longest run; the rigs' rings take no min_n
+            w = (self.s.ring.window(int(t0), int(t1), int(n)) if min_n is None
+                 else self.s.ring.window(int(t0), int(t1), int(n), min_n=int(min_n)))
             kept["w"] = w
             return () if w is None else tuple(w.frames)
 
@@ -165,6 +183,7 @@ class Recognition:
             self._end("relocalized")
             return
         rng, revision, b_observe_rear = ctx["range"]
+        short = len(got[1]) < self.s.n_b  # the deadline's longest run (plan 1): the frames got are the denominator
         try:
             fz = rw.Frozen(
                 stage=ctx["stage"], pallet_id=ctx["pallet_id"], stop_id=ctx["stop_id"], frames=tuple(got[1]),
@@ -174,7 +193,8 @@ class Recognition:
                 spec=self.s.spec, spec_hash=self.s.spec_hash, config_hash=self.s.config_hash, range_map=rng,
                 range_revision=int(revision), decision=self.s.decision, params=self.s.params,
                 # plan 2.2: B's start reference is the observe tape carried into odom by the freeze's correction
-                start_ref_odom=rw.compose(rw.inverse(view.correction), b_observe_rear))
+                start_ref_odom=rw.compose(rw.inverse(view.correction), b_observe_rear),
+                frames_wanted=self.s.n_b if short else None)
         except (ValueError, TypeError) as exc:
             self._end("worker_failed", reason=f"error:{type(exc).__name__}")
             return
@@ -198,25 +218,76 @@ class Recognition:
                 why = "range_revision_changed"  # Codex 10b-1 round 1 P2-4: the range moved while it computed
             out["why"] = why
             if why is None:
+                warn = rw.drift_warnings(res, view.correction) if fz.stage == "B" else []
+                out["warnings"] = warn
                 for c in res.candidates:
                     self.table.add(c, now_ns=view.now_ns)
                     self._results[c.candidate_id] = res
+                    self._result_warnings[c.candidate_id] = list(warn)
+                    self._observe_of[c.candidate_id] = (self._ctx or {}).get("observe_id")
 
         if view.correction is None:
-            self._end("relocalized")
+            self._end("relocalized", res=res)
         elif not self.s.ring.commit_if_valid(fz.token, view.now_ns, commit):
-            self._end("camera_changed")
+            self._end("camera_changed", res=res)
         elif out.get("why") is not None:
-            self._end(out["why"])
+            self._end(out["why"], res=res)
         else:
-            self._end(res.status)
+            self._end(res.status, res=res, view=view, result_warnings=out.get("warnings") or [])
 
-    def _end(self, status: str, *, reason: str | None = None) -> None:
-        self._ctx = None
+    def _end(self, status: str, *, reason: str | None = None, res: rw.Result | None = None, view: View | None = None,
+             result_warnings: list = ()) -> None:
+        ctx, self._ctx = self._ctx, None
         if self.observe is not None:
             self.observe.update(status=status, reason=reason)
+            # the result's own warnings (plan 2): beside the status, apart from the feed's quality warnings below
+            self.observe["result_warnings"] = list(result_warnings)
+            if res is not None and res.frames and view is not None:
+                self.observe["frames"] = list(res.frames)
             if self.s.warnings is not None:  # the feed's quality warnings as the observation ended (2026-12-05)
                 self.observe["warnings"] = dict(self.s.warnings(self._frame_warnings))
+            self._record_observed(status, ctx, res, view, list(result_warnings))
+
+    def _record_observed(self, status, ctx, res, view, result_warnings) -> None:
+        """Plan 2: one ``recognition_observed`` event per observation end."""
+        if self._emit is None or self.observe is None:
+            return
+        o = self.observe
+        clusters = []
+        committed = res is not None and view is not None and view.correction is not None
+        if res is not None:
+            # a result lost at the apply is recorded with what it found, under the correction it was frozen with,
+            # none of it registrable (Codex bundle-3 impl round 2 P2-3)
+            corr = view.correction if committed else res.frozen.correction
+            ranks = rw.b_ranked(res, corr) if res.frozen.stage == "B" else {}
+            for c in res.candidates:
+                gate = rw.b_gate(c, res, corr) if c.stage == "B" else None
+                rank, sug = ranks.get(c.candidate_id, (c.rank, False))
+                clusters.append({"candidate_id": c.candidate_id if committed else None,
+                                 "face_map": [float(v) for v in rw.compose(corr, c.face_odom)],
+                                 "votes": int(c.votes), "confidence": c.confidence, "flags": list(c.flags),
+                                 "rank": int(rank), "suggested": bool(sug and committed),
+                                 "registrable": committed and gate is None,
+                                 "why": gate if committed else status, "blocked": int(c.blocked), "range_votes": dict(c.range_votes),
+                                 "reasons": dict(c.reasons), "members": int(c.members)})
+        fz = None if res is None else res.frozen
+        rng = None if ctx is None else ctx.get("range")
+        oversize = []
+        if res is not None:  # the oversize outlines the range check used, in the frame of the read (odom)
+            for k, fr in enumerate(res.proposals_odom):
+                for ov in fr.oversize:
+                    oversize.append({"frame": k, "x": float(ov.x), "y": float(ov.y), "extent_m": float(ov.extent_m),
+                                     "cells": [[float(a), float(b)] for a, b in ov.cells]})
+        self._emit({"t": "recognition_observed", "observe_id": o.get("observe_id"), "pallet_id": o.get("pallet_id"),
+                    "stage": o.get("stage"),
+                    "range_revision": int(fz.range_revision) if fz is not None
+                    else (None if rng is None else int(rng[1])),
+                    "frames": None if res is None or not res.frames else list(res.frames),
+                    "oversize_odom": oversize,
+                    "status": status, "reason": o.get("reason"), "clusters": clusters,
+                    "counts": {} if res is None else dict(res.counts),
+                    "dropped": {} if res is None else dict(res.dropped),
+                    "warnings": list(result_warnings)})
 
     def _range_current(self, fz) -> bool:
         rng = self.s.ranges.recognition_range(fz.pallet_id)
@@ -260,9 +331,11 @@ class Recognition:
         if self.registration is not None and self.registration.pallet_id == msg["pallet_id"]:
             self.registration.extra["observed_again"] = True  # round 2 P2-2: what it saw may have moved
         self._collector = rw.Collector(stage="B", stop_id=stop, t_start_ns=self.tracker.t_start(stop),
-                                       requested_ns=int(now_ns), n=n, timeout_ns=self.s.timeout_ns)
+                                       requested_ns=int(now_ns), n=n, timeout_ns=self.s.timeout_ns,
+                                       grace_ns=self.s.copy_grace_ns)
         observe_id = next(self._ids)
-        self._ctx = {"stage": "B", "pallet_id": msg["pallet_id"], "stop_id": stop, "range": tuple(rng)}
+        self._ctx = {"stage": "B", "pallet_id": msg["pallet_id"], "stop_id": stop, "range": tuple(rng),
+                     "observe_id": observe_id}
         self._frame_warnings = {}  # this observation's frames' warnings only (Codex feed round 4 P2-1)
         self.observe = {"observe_id": observe_id, "stage": "B", "pallet_id": msg["pallet_id"],
                         "stop_id": [stop.session, stop.serial], "n": n, "have": 0, "status": "observing",
@@ -283,8 +356,8 @@ class Recognition:
         if cand.stage != "B":
             return "recognition_stage_not_ready", {}
         res = self._results[cand.candidate_id]
-        if res.status != "candidate":
-            return "candidate_not_registrable", {}  # several faces: the operator clears the scene and observes again
+        if res.status not in rw.B_STATUSES:
+            return "candidate_not_registrable", {}
         if not self._range_current(res.frozen):
             return "range_revision_changed", {}
         if view.correction is None:
@@ -306,15 +379,38 @@ class Recognition:
         refused, fields = register(cand.pallet_id, pose, cand.stage, cand.candidate_id)
         if refused is not None:
             return refused, {}
+        warnings = self.candidate_warnings(cand, res, view)
         self.registration = Registration(cand.pallet_id, cand.stage, cand, res, int(fields["register_serial"]),
                                          int(fields["targets_revision"]), tuple(view.correction), tuple(pose),
                                          int(fz.range_revision))
-        return None, {**fields, "stage": cand.stage, "scope": SCOPE[cand.stage], "candidate_id": cand.candidate_id}
+        if self._emit is not None:
+            ranks = rw.b_ranked(res, view.correction)
+            pos, yaw = rw.projection_drift([cand.face_odom], fz.correction, view.correction)
+            self._emit({"t": "recognition_registered", "observe_id": self._observe_of.get(cand.candidate_id),
+                        "register_serial": int(fields["register_serial"]),
+                        "stage": cand.stage, "candidate_id": cand.candidate_id, "pallet_id": cand.pallet_id,
+                        "pose": [float(v) for v in pose], "rank": int(ranks.get(cand.candidate_id, (cand.rank,))[0]),
+                        "votes": int(cand.votes), "reasons": dict(cand.reasons), "counts": dict(res.counts),
+                        "range_votes": dict(cand.range_votes),
+                        "confidence": cand.confidence, "flags": list(cand.flags), "warnings": warnings,
+                        "drift": {"pos_m": float(pos), "yaw_rad": float(yaw)}})
+        return None, {**fields, "stage": cand.stage, "scope": SCOPE[cand.stage], "candidate_id": cand.candidate_id,
+                      "confidence": cand.confidence, "flags": list(cand.flags), "warnings": warnings}
+
+    def candidate_warnings(self, cand, res, view: View) -> list:
+        """The row's and the registration's warnings (plan 1): its accuracy flags, the drift now, ``evidence_pending``
+        -- never a refusal."""
+        out = [f for f in cand.flags if f not in ACCURACY_GATES]
+        if view.correction is not None and cand.stage == "B":
+            out += [w for w in rw.drift_warnings(res, view.correction) if w not in out]
+        if self.evidence_pending:
+            out.append("evidence_pending")
+        return out
 
     def candidate_why(self, cand, res, view: View) -> str | None:
         """Why a stored candidate cannot be registered now (None: it can) -- the registration's checks after the
         table, shared with real_status so a row shown registrable is one the server registers (round 1 P2-6)."""
-        if res.status != "candidate":
+        if res.status not in rw.B_STATUSES:
             return "candidate_not_registrable"
         if not self._range_current(res.frozen):
             return "range_revision_changed"
@@ -325,11 +421,9 @@ class Recognition:
         stale = self.currency(cand, res, view)
         if stale is not None:
             return stale
-        # plan 3.2 (re-review P2-4): the very pallet centre to be registered, not only the re-vote, inside the range
-        fz = res.frozen
-        out_of = bd.range_check_c(rw.compose(view.correction, cand.face_odom), fz.range_map,
-                                  deck_depth_m=fz.deck_depth_m)
-        return out_of
+        # the pick gates on the very pallet centre to be registered (the frozen face projected now) and the
+        # registration blockage of its members (plan 2026-12-05 1)
+        return rw.b_gate(cand, res, view.correction)
 
     def currency(self, cand, res, view: View) -> str | None:
         """The stored candidate still current (plan 3.2 step 1; not ``commit_check``: a correction moved within the
@@ -361,17 +455,22 @@ class Recognition:
             return why
         if not self.s.ring.token_valid(reg.candidate.token, view.now_ns):
             return "camera_changed"
-        # round 2 P2-1: the registered centre itself (the candidate's face under the current correction), not only
-        # the re-vote, inside the range
-        out_of = bd.range_check_c(rw.compose(view.correction, reg.candidate.face_odom), fz.range_map,
-                                  deck_depth_m=fz.deck_depth_m)
-        if out_of is not None:
-            return out_of
-        points = [reg.candidate.face_odom, rw.compose(rw.inverse(reg.correction), reg.pose), fz.start_ref_odom]
-        pos, yaw = rw.projection_drift(points, reg.correction, view.correction)
-        if pos > rw.D5_STILL_M + 1e-12 or yaw > rw.D5_STILL_RAD + 1e-12:
-            return "correction_moved"
-        return None
+        # round 2 P2-1: the registered centre itself (the candidate's face under the current correction) inside the
+        # range, and its members' blockage (plan 2026-12-05 1). The drift is a warning (``registration_warnings``).
+        return rw.b_gate(reg.candidate, reg.result, view.correction)
+
+    def registration_warnings(self, view: View) -> list:
+        reg = self.registration
+        if reg is None:
+            return []
+        out = self.candidate_warnings(reg.candidate, reg.result, view)
+        if view.correction is not None:
+            fz = reg.result.frozen
+            points = [reg.candidate.face_odom, rw.compose(rw.inverse(reg.correction), reg.pose), fz.start_ref_odom]
+            pos, yaw = rw.projection_drift(points, reg.correction, view.correction)
+            if (pos > rw.D5_STILL_M + 1e-12 or yaw > rw.D5_STILL_RAD + 1e-12) and "correction_moved" not in out:
+                out.append("correction_moved")
+        return out
 
     # --- the origins ---------------------------------------------------------------------------------------------
     def note_origin(self, pallet_id: str, stage: str, register_serial: int, targets_revision: int,
@@ -401,9 +500,11 @@ class Recognition:
         return reg is not None and (pallet_id is None or reg.pallet_id == pallet_id)
 
     # --- real_status ---------------------------------------------------------------------------------------------
-    def status(self, view: View, *, observe_only: bool, reg_why: str | None | bool = False) -> dict:
+    def status(self, view: View, *, observe_only: bool, reg_why: str | None | bool = False,
+               register_block: str | None = None) -> dict:
         """``reg_why``: the registration's validity as the caller judged it for the same message (False: judge it)."""
         cands = []
+        ranks: dict = {}
         for c in self.table:
             got = self.table.get(c.candidate_id, now_ns=view.now_ns)
             res = self._results.get(c.candidate_id)
@@ -414,10 +515,21 @@ class Recognition:
                 why = got
             elif res is not None:
                 why = self.candidate_why(c, res, view)
+            if res is not None and view.correction is not None and id(res) not in ranks and c.stage == "B":
+                ranks[id(res)] = rw.b_ranked(res, view.correction)
+            rank, suggested = ranks.get(id(res), {}).get(c.candidate_id, (c.rank, False))
+            if why is None and register_block is not None:
+                why = register_block  # the loop's own refusal of a register now (round 1 P3): no star it refuses
+            registrable = why is None and self.approved
             expires = max(0.0, (self.table._rows[c.candidate_id][1] - view.now_ns) / 1e9)  # noqa: SLF001
             cands.append({"candidate_id": c.candidate_id, "stage": c.stage, "pallet_id": c.pallet_id,
-                          "face_map": face_map, "face": 42, "identity": "confirmed_shape", "votes": int(c.votes),
-                          "registrable": why is None and self.approved, "why": why,
+                          "face_map": face_map, "face": 42,
+                          # the candidate's real evidence (plan 3), not a fixed confirmed_shape
+                          "identity": "confirmed_shape" if c.confidence == "high" else "low_confidence",
+                          "confidence": c.confidence, "flags": list(c.flags), "votes": int(c.votes),
+                          "warnings": [] if res is None else self.candidate_warnings(c, res, view),
+                          "rank": int(rank), "suggested": bool(suggested and registrable),
+                          "registrable": registrable, "why": why,
                           "expires_in_s": round(expires, 1), "stop_id": [c.stop_id.session, c.stop_id.serial]})
         reg = self.registration
         registration = None
@@ -426,8 +538,10 @@ class Recognition:
             registration = {"pallet_id": reg.pallet_id, "stage": reg.stage,
                             "candidate_id": reg.candidate.candidate_id, "register_serial": reg.register_serial,
                             "targets_revision": reg.targets_revision, "scope": SCOPE[reg.stage],
-                            "valid": why is None, "why": why}
+                            "valid": why is None, "why": why, "confidence": reg.candidate.confidence,
+                            "flags": list(reg.candidate.flags), "warnings": self.registration_warnings(view)}
         return {"enabled": True, "approved": self.approved, "observe_only": bool(observe_only),
+                "evidence_pending": self.evidence_pending,
                 "warnings": {} if self.s.warnings is None else dict(self.s.warnings(self._frame_warnings)),
                 "observe": None if self.observe is None else dict(self.observe), "candidates": cands,
                 "registration": registration}
