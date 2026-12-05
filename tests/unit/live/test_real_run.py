@@ -677,8 +677,13 @@ def test_the_reference_plan_legs_set_the_full_transport_run_time_margin(base_pre
     assert rr.run_time_budget_s(base_prep) == 300.0
     full = dataclasses.replace(base_prep, paths=dataclasses.replace(base_prep.paths, full_transport=True))
     d = base_prep.data
+    # the operating run's bypasses (d5_pocket without a depth source, slam, f1) cap every leg at the declared speed:
+    # the margin is reckoned at the slower of the stage speed and that cap (Codex transport plan round 16 P2)
+    from forklift_core.live.real_loop import DECLARED_SPEED_MPS
+
+    slow = {k: min(float(v), DECLARED_SPEED_MPS) for k, v in d["speeds"].items()}
     assert rr.run_time_budget_s(full) == pytest.approx(rca.full_transport_budget_s(
-        300.0, legs, d["speeds"], lift_target_m=d["lift_target_m"], lift_rate_mps=d["lift_rate_mps"]))
+        300.0, legs, slow, lift_target_m=d["lift_target_m"], lift_rate_mps=d["lift_rate_mps"]))
     assert rr.run_time_budget_s(full) > 300.0 + 3 * 60.0
 
 

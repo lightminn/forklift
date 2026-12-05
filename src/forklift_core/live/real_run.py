@@ -1285,15 +1285,21 @@ def _plan_stages(plan) -> list:
 def run_time_budget_s(prep) -> float:
     """The operating submit's run-time margin (U3b-1; transport plan PR-a 10): autonomy.yaml's
     ``mission_time_budget_s``, and with the full transport that plus the reference plan's carry and return legs
-    (``real_case_a.full_transport_budget_s``) -- a leg missing refuses the run."""
+    (``real_case_a.full_transport_budget_s``) at the slower of each stage speed and the declared (bypass) speed -- a
+    leg missing refuses the run."""
     from forklift_core.live import real_case_a as rca
 
     base = run_time_setting(prep.data, "mission_time_budget_s", rca.MISSION_TIME_BUDGET_S)
     if not prep.paths.full_transport:
         return base
+    from forklift_core.live.real_loop import DECLARED_SPEED_MPS
+
     d = prep.data
+    # the operating run's bypasses (d5_pocket without a depth source, slam, f1) cap every leg at the declared speed:
+    # reckoned at the slower of the stage speed and that cap (Codex transport plan round 16 P2)
+    speeds = {k: min(float(v), DECLARED_SPEED_MPS) for k, v in (d.get("speeds") or {}).items()}
     try:
-        return rca.full_transport_budget_s(base, prep.check_legs_m, d.get("speeds") or {},
+        return rca.full_transport_budget_s(base, prep.check_legs_m, speeds,
                                            lift_target_m=run_time_setting(d, "lift_target_m", 0.0),
                                            lift_rate_mps=run_time_setting(d, "lift_rate_mps", 0.0))
     except ValueError as err:
