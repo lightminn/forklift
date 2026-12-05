@@ -1,0 +1,211 @@
+"""Transport plan PR-a 11 (docs/plans/2026-12-03-real-full-pipeline.md): the full transport mission through the HIL
+command line -- ``tools/real_autonomy.py --run --hil --full-transport --recovery-state DIR`` on the MCU model behind
+the runner's own pty, with the recovery claim on that pty. One run from the start to ``complete``: the operator's
+answers (lifted, settled, withdrawn), every stage judged on what was written (the driving legs on moving DRIVEs, lift
+and lower on wheels 0 with the lift target changing, settle and home_settle on wheels 0), the insert record opened
+before the insertion and closed as ``withdrawn``, the closing's DISARM answered, ``done`` and exit 0. Then the three
+record cases the claim meets: a run stopped with its insert record open leaves it open for the next claim (no
+motion), and a missing or a broken record opens unconfirmed (no motion).
+
+The synthetic LiDAR's pallet box is fixed: in the full transport it leaves the scan once the pallet is loaded
+(``make_hil_sources``; PR-c's moving model replaces this). The synthetic scan and the identity SLAM come from the same
+pose, so nothing here is evidence of position accuracy or pocket contact.
+CPU: 4 CPUs or more, as test_real_run_hil.py."""
+
+from __future__ import annotations
+
+import json
+import signal
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("websockets")
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tests" / "integration"))
+from test_real_run_hil import (  # noqa: E402,F401 -- mcu_model is the module's fixture
+    Console, Runner, complete, end_of, events, explained, frame_purpose, mcu_model, start_s10)
+
+from forklift_core.live import recovery_record as rec  # noqa: E402
+
+FULL_DURATION_S = 900  # the HIL run's own deadline: the full transport's legs at HIL speed fit well inside
+DRIVING = ("extract", "transport", "withdraw", "return_home")
+STANDING = ("lift", "lower", "settle", "home_settle")
+
+
+def closed_record(state: Path) -> None:
+    state.mkdir(parents=True, exist_ok=True)
+    (state / rec.RECORD_NAME).write_text(json.dumps({
+        "schema": 1, "status": "closed", "generation": "run-0", "recovery_id": None, "opened": None, "grant": None,
+        "closed": {"time_unix": 1.0, "how": "field_recovery", "by": "run-0"}}))
+
+
+def record_status(state: Path) -> str | None:
+    """The record file read without its lock while a run goes on (a test holding the lock would make the run's guard
+    read ``busy`` -- on a half-sent DRIVE a stop). Writes are atomic renames, so a plain read sees a whole file."""
+    try:
+        return json.loads((state / rec.RECORD_NAME).read_text()).get("status")
+    except (OSError, ValueError):
+        return None
+
+
+def try_start(c: Console) -> None:
+    """The S10 start steps where the record may refuse any of them: a refusal is the expected outcome, not a failure."""
+    try:
+        start_s10(c, answer=False)
+    except AssertionError:
+        pass
+    time.sleep(10)
+
+
+def args_for(state: Path) -> list:
+    return ["--full-transport", "--recovery-state", str(state)]
+
+
+def answer_until_latched(c: Console, timeout_s: float) -> list:
+    """Every operator request answered ``confirm`` until the permit latches (the mission's end); the kinds answered."""
+    answered, seen = [], set()
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        s = c.status
+        if s is not None and s["permit"]["state"] == "LATCHED":
+            return answered
+        op = None if s is None else s.get("operator_request")
+        if op is not None and op["serial"] not in seen:
+            seen.add(op["serial"])
+            r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+            assert r["t"] == "ack", r
+            answered.append(op["kind"])
+        time.sleep(0.05)
+    raise AssertionError(f"not latched in {timeout_s} s; answered {answered}; status {c.status}")
+
+
+def stage_of_frames(rows) -> dict:
+    """Each written DRIVE (by seq) with the mission stage of the tick that queued it."""
+    phase_at, out = [], {}
+    for r in rows:
+        if r.get("t") == "tick":
+            phase_at.append((r["ns"], r.get("phase")))
+    queued = frame_purpose(rows)
+    for w in events(rows, "frame_written"):
+        if w["kind"] != "DRIVE" or w["seq"] not in queued:
+            continue
+        q = queued[w["seq"]]
+        ph = None
+        for ns, p in phase_at:
+            if ns > q["decided_ns"]:
+                break
+            ph = p
+        out[w["seq"]] = (ph, q)
+    return out
+
+
+def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn(mcu_model, tmp_path):
+    out, state = tmp_path / "run", tmp_path / "state"
+    out.mkdir()
+    closed_record(state)
+    run = Runner(mcu_model, out, duration_s=FULL_DURATION_S, extra_args=args_for(state))
+    c = Console(run.port)
+    opened_seen = False
+    try:
+        with explained(run):
+            start_s10(c, answer=False)
+            # the insert record opens before the insertion (read while the run goes on)
+            t_end = time.monotonic() + 120
+            while time.monotonic() < t_end and not opened_seen:
+                opened_seen = record_status(state) == "open"
+                if c.status is not None and c.status.get("operator_request") is not None:
+                    break
+                time.sleep(0.05)
+            answered = answer_until_latched(c, FULL_DURATION_S - 60)
+    finally:
+        c.close()
+        code = run.finish(signal.SIGTERM)
+    rows = run.rows()
+    end = complete(rows, code)
+    assert [(e["outcome"], e["reason"]) for e in end["results"]][-1:] == [("done", "complete")], end["results"]
+    assert end["closing"] == "confirmed"
+    claim = events(rows, "recovery_claim")
+    assert len(claim) == 1 and claim[0]["status"] == "closed" and not claim[0]["unconfirmed"], claim
+    assert end.get("claim_released") is True
+    assert opened_seen, "the insert record was never seen open"
+    final = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
+    assert final.status == "closed" and final.closed["how"] == "withdrawn", final
+    assert {"lifted", "settled", "withdrawn"} <= set(answered), answered
+    # every stage on what was written
+    by_stage: dict = {}
+    for _seq, (ph, q) in stage_of_frames(rows).items():
+        by_stage.setdefault(ph, []).append(q)
+    for leg in DRIVING:
+        assert any(q["speed_mps"] != 0.0 for q in by_stage.get(leg, [])), (leg, sorted(by_stage))
+    for st in STANDING:
+        assert all(q["speed_mps"] == 0.0 for q in by_stage.get(st, [])), st
+    lifts = {st: {round(q["lift_m"], 3) for q in by_stage.get(st, [])} for st in ("lift", "lower")}
+    assert len(lifts["lift"]) >= 1 and len(lifts["lower"]) >= 1 and lifts["lift"] != lifts["lower"], lifts
+    # the closing's DISARM answered (complete() read closing == confirmed); the withdrawn close asked once
+    assert end["closing_disarms"], end
+    assert len([e for e in events(rows, "recovery_record") if e.get("event") == "close_asked"
+                and e.get("how") == "withdrawn"]) == 1
+
+
+def test_a_run_stopped_with_its_insert_record_open_leaves_it_for_the_next_claim(mcu_model, tmp_path):
+    state = tmp_path / "state"
+    closed_record(state)
+    paths = rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME)
+    out1 = tmp_path / "run1"
+    out1.mkdir()
+    run = Runner(mcu_model, out1, duration_s=FULL_DURATION_S, extra_args=args_for(state))
+    c = Console(run.port)
+    try:
+        with explained(run):
+            start_s10(c, answer=False)
+            t_end = time.monotonic() + 180
+            while time.monotonic() < t_end and record_status(state) != "open":
+                time.sleep(0.05)
+            assert record_status(state) == "open", "the insert record never opened"
+    finally:
+        c.close()
+        run.finish(signal.SIGTERM)
+    held = rec.read_record(paths)
+    assert held.status == "open" and held.opened.get("unconfirmed") is not True, held
+    # the next run claims the open record and moves nothing
+    out2 = tmp_path / "run2"
+    out2.mkdir()
+    run2 = Runner(mcu_model, out2, duration_s=40, extra_args=args_for(state))
+    c2 = Console(run2.port)
+    try:
+        try_start(c2)
+    finally:
+        c2.close()
+        run2.finish(signal.SIGTERM)
+    rows = run2.rows()
+    claim = events(rows, "recovery_claim")
+    assert len(claim) == 1 and claim[0]["status"] == "open", claim
+    assert not [q for q in events(rows, "frame_queued") if q["speed_mps"] != 0.0]
+    assert rec.read_record(paths).status == "open"
+
+
+@pytest.mark.parametrize("case", ["missing", "broken"])
+def test_a_missing_or_broken_record_opens_unconfirmed_and_nothing_moves(mcu_model, tmp_path, case):
+    state, out = tmp_path / "state", tmp_path / "run"
+    state.mkdir()
+    out.mkdir()
+    if case == "broken":
+        (state / rec.RECORD_NAME).write_text("{not json")
+    run = Runner(mcu_model, out, duration_s=40, extra_args=args_for(state))
+    c = Console(run.port)
+    try:
+        try_start(c)
+    finally:
+        c.close()
+        run.finish(signal.SIGTERM)
+    rows = run.rows()
+    claim = events(rows, "recovery_claim")
+    assert len(claim) == 1 and claim[0]["status"] == "open" and claim[0]["unconfirmed"] is True, claim
+    assert not [q for q in events(rows, "frame_queued") if q["speed_mps"] != 0.0]
+    after = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
+    assert after.status == "open" and after.opened["previous"] == case, after
+    assert end_of(rows)["claim_released"] is True
