@@ -45,10 +45,16 @@ import imu_delay_check  # noqa: E402
 
 PROFILE = "ab" * 32
 MOUNT = ("SN-D435I-E2E", "0123456789ab")
+# The rig's IMU watch limits (the watch itself unchanged): a sample's interval is [receipt - B, receipt], so under the
+# shipped gap_max_s 0.05 and B 0.03 two receipts 20 ms apart trip watch_imu_gap. The fake owner's thread shares the
+# run's CPUs on the wall clock and, in a loaded full run, delivered one late in every run since #754 (lead
+# 2026-12-06). gap_max_s <= max_age_s and hold_s 0.3 > gap_max_s, as ImuConfig requires.
+RIG_IMU_GAP_MAX_S = 0.2
+RIG_IMU_MAX_AGE_S = 0.25
 
 
 def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], level=True, measured=True, bound=0.03,
-               watch_gap=None):
+               watch_gap=RIG_IMU_GAP_MAX_S):
     def over(cfg):
         imu = yaml.safe_load((cfg / "imu.yaml").read_text())
         imu["timing"].update(delay_bound_s=bound, measured=False)
@@ -61,8 +67,8 @@ def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], leve
             watch["imu"]["level_ref_for"] = {"serial": serial, "mount_record": level_sha}
         else:
             watch["imu"].pop("level_ref_for", None)
-        if watch_gap is not None:
-            watch["imu"]["gap_max_s"] = watch_gap
+        watch["imu"]["max_age_s"] = RIG_IMU_MAX_AGE_S
+        watch["imu"]["gap_max_s"] = watch_gap
         (cfg / "safety_watch.yaml").write_text(yaml.safe_dump(watch, sort_keys=False))
         # edited as text: the shipped one-line values stay one-line, so real_calibrate's patch_config can rewrite
         # them (invalidate-mount refuses a block mapping with not_a_line_value)
