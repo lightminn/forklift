@@ -1793,6 +1793,13 @@ class RealLoop:
         for listener in self.odom_listeners:
             listener(entry)
 
+    def loaded(self) -> bool:
+        """Transport plan PR-a 4: the one loaded state -- the cargo's permit outline (the load's while it is carried,
+        acquired or released) -- that the permission, its watch, the paused tick, the live leg, the stall step, the SLAM
+        replies, the layer key and the core's ``hooks.loaded`` all read. On the normal path it is the core's own phase
+        list (lift, extract, transport, lower: ``_refresh_for_new_leg``)."""
+        return bool(self.core.cargo.loaded_outline())
+
     def _layer_context(self):
         core = self.core
         tracker = core.trackers.get(core.ms.phase) if getattr(core, "trackers", None) else None
@@ -1800,7 +1807,7 @@ class RealLoop:
         leg = leg() if callable(leg) else leg
         path_id = (core.ms.phase,) if tracker is None else (
             core.ms.phase, (getattr(tracker, "_book", None) or {}).get("serial", id(tracker)), int(leg or 0))
-        return core.commands.mission_gen, path_id, bool(core.cargo.relation == "carrying")
+        return core.commands.mission_gen, path_id, self.loaded()
 
     def _layer_tick(self, t: float, rear) -> None:
         """5a (design 1.2 (c)): the key's parts this tick; when they changed, a refresh with the current path; the
@@ -2733,7 +2740,7 @@ class RealLoop:
 
     def _control_and_output(self, now_ns: int, t: float, rec: TickRecord) -> None:
         core, permit, cmds, ms = self.core, self.permit, self.core.commands, self.core.ms
-        self._slam_step(now_ns, t, ms.phase in ("lift", "extract", "transport", "lower"))
+        self._slam_step(now_ns, t, self.loaded())
         rear = np.asarray(core.hooks.slam_rear(t), dtype=float)
         core.hooks.set_rear(rear)
         self._rear_now = tuple(float(v) for v in rear)
@@ -2912,7 +2919,7 @@ class RealLoop:
                 # would raise on the tracker's failure); a wait frame (wheels 0) instead
                 arrival_wait = cusp_wait_
             else:
-                stall_ = core.docking_and_stall(t, rear, tracking, self.speed.signed_mps, TICK_S, False)
+                stall_ = core.docking_and_stall(t, rear, tracking, self.speed.signed_mps, TICK_S, self.loaded())
                 tracking, rear = stall_.tracking, stall_.rear
                 recover_ = core.cusp_and_observe_recovery(t, rear, tracking, self.speed.signed_mps, TICK_S,
                                                           stall_.d7_docking_, stall_.d7_owned, 0)
@@ -2952,18 +2959,18 @@ class RealLoop:
         obstacle_hold = False
         if (not paused_ and core.obstacle is not None and ms.phase in core.trackers and not plan_wait_
                 and self._permission_needed(requested_speed)):
-            perm_ = core.permission(t, rear, kappa, requested_speed, False, None)
+            perm_ = core.permission(t, rear, kappa, requested_speed, self.loaded(), None)
             requested_speed, obstacle_hold = perm_.requested_speed, perm_.obstacle_hold
         elif (plan_wait_ or paused_) and core.obstacle is not None and not paused_:
-            watch_ = core.permission_watch(t, rear, kappa, False)
+            watch_ = core.permission_watch(t, rear, kappa, self.loaded())
             obstacle_hold = watch_.obstacle_hold
         if paused_:
-            pt_ = core.paused_tick(t, rear, kappa, False)
+            pt_ = core.paused_tick(t, rear, kappa, self.loaded())
             rear, obstacle_hold = pt_.rear, pt_.obstacle_hold
             requested_speed, curvature, dwell_hold = 0.0, 0.0, True
         elif plan_wait_:
             requested_speed, curvature, dwell_hold = 0.0, 0.0, True
-        elif core.live_leg(t, rear, False):
+        elif core.live_leg(t, rear, self.loaded()):
             requested_speed = 0.0
         self._wait_reason = None
         if permit.state in (ra.READY, ra.DRIVING):

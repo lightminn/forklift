@@ -390,7 +390,7 @@ class Rig:
 
         tick = SimpleNamespace(
             slam_rear=slam_rear, speed=speed, steering=steering,
-            kinematics=KIN, loaded=lambda: False, cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(),
+            kinematics=KIN, loaded=lambda: loop_box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(),
             standing=lambda: bool(loop_box["loop"].core.slam.get("stop_now")),
             now_s=lambda: (self.now - 10_000 * MS) / 1e9)
         built = {}

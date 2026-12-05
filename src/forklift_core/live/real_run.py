@@ -1450,7 +1450,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         return (0.0 if q is None else q,)
 
     tick = SimpleNamespace(slam_rear=slam_rear, speed=lambda: box["loop"].speed, steering=steering, kinematics=kin,
-                           loaded=lambda: False, cusp_holds=_NullHolds(), cusp_monitor=RealCuspMonitor(),
+                           loaded=lambda: box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=RealCuspMonitor(),
                            standing=lambda: bool(box["loop"].core.slam.get("stop_now")),
                            now_s=lambda: (int(clock()) - prep.start_ns) / 1e9)
     # the real layer from the configuration files (10.9: the budget, the overdue end, the scan period, the state

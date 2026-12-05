@@ -98,3 +98,43 @@ def test_a_heading_miss_at_a_transport_cusp_stands_on_sent_zero_frames_then_ends
     assert not any(rec.branch == "emergency" for rec in r.loop.records)
     run_until(r, lambda rec: r.permit.state == ra.LATCHED)
     assert [(e["outcome"], e["reason"]) for e in r.loop.session.results] == [("failed", "cusp_off_tolerance")]
+
+
+LOADED_PHASES = ("lift", "extract", "transport", "lower")  # the core's _refresh_for_new_leg list
+
+
+def test_one_loaded_state_reaches_every_permit_layer_and_slam_site_and_matches_the_core_phase_list():
+    """PR-a 4: the loop's ``loaded()`` (the cargo's permit outline) is the one value the permission, its watch, the
+    paused tick, the live leg, the stall step, the SLAM replies, the layer refresh and the core's ``hooks.loaded`` see;
+    on the normal path it is the core's own phase list."""
+    r = transport_rig()
+    core, seen = r.core, []
+
+    def spy(name, pos):
+        fn = getattr(core, name)
+
+        def wrapped(*a, **k):
+            seen.append((name, core.ms.phase, bool(a[pos])))
+            return fn(*a, **k)
+        setattr(core, name, wrapped)
+
+    for name, pos in (("permission", 4), ("permission_watch", 3), ("paused_tick", 3), ("live_leg", 2),
+                      ("docking_and_stall", 5), ("slam_replies", 2)):
+        spy(name, pos)
+    # the layer key's loaded part (the rig's full run has no real layer: its synthetic scan would see the carried
+    # pallet -- the HIL completion test keeps the pallet out of the scan plane)
+    layer_ctx = r.loop._layer_context
+    r.loop._layer_context = lambda: (lambda c: (seen.append(("layer", core.ms.phase, bool(c[2]))), c)[1])(layer_ctx())
+    hooks_loaded = []
+
+    def step(rec):
+        hooks_loaded.append((core.ms.phase, bool(core.hooks.loaded())))
+        r.loop._layer_context()
+        return core.ms.phase == "complete"
+    run_until(r, step)
+    wrong = [s for s in seen if s[2] != (s[1] in LOADED_PHASES)]
+    assert not wrong, wrong[:5]
+    assert all(v == (p in LOADED_PHASES) for p, v in hooks_loaded)
+    assert {("permission", "transport", True), ("live_leg", "transport", True), ("layer", "transport", True)} \
+        <= set(seen)
+    assert r.loop.loaded() is False  # complete: the forks are empty
