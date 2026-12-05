@@ -180,8 +180,10 @@ def _blocks(m):
                     "limits": {"position_m": 0.10, "yaw_rad": 0.0873}},
             "site_check": {"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02,
                            "limits": {"position_m": 0.10, "yaw_rad": 0.05}, "map_id": m, "fit_sha256": FIT,
-                           "problems": [], "loo": {"ok": True}, "direct": {"ok": True},
-                           "start": {"ok": True, "position_m": 0.0, "yaw_rad": 0.0}},
+                           "problems": [], "loo": {"ok": True, "position_max_m": 0.05, "yaw_max_rad": 0.02},
+                           "direct": {"ok": True, "position_max_m": 0.03, "yaw_max_rad": 0.01},
+                           "start": {"ok": True, "position_m": 0.0, "yaw_rad": 0.0,
+                                     "limits": {"position_m": 0.10, "yaw_rad": 0.0873}}},
             "l4": {"verdict": "pass", "stage": "run", "reason": None, "map_id": m},
             "erase": {"verdict": "pass", "reasons": [], "map_id": m, "fixed_objects_sha256": "5" * 64,
                       "evidence": {"mask_sha256": "6" * 64, "final_map_id": m, "inputs": {"grid.npz": "7" * 64},
@@ -196,7 +198,10 @@ def _site_report(**kw):
             "config_sha256": {"lidar": "2" * 64, "chassis": "3" * 64}, "zone": list(ZONE),
             "fixed_objects_sha256": "5" * 64,
             "raw": [{"path": "survey.jsonl", "sha256": "4" * 64}], **_blocks(m)}
-    return {**base, **kw}
+    out = {**base, **kw}
+    if isinstance(out.get("erase"), dict) and isinstance(out.get("fixed_objects_sha256"), str):
+        out["erase"] = {**out["erase"], "fixed_objects_sha256": out["fixed_objects_sha256"]}  # judged on these objects
+    return out
 
 
 def _site(report=None, manifest=None, **kw):
@@ -234,7 +239,8 @@ def test_quality_failures_and_figures_over_the_limits_are_row_warnings():
     rep = _site_report(reasons=["l4_not_passed", "erase_not_passed"])
     rep["l4"] = {**rep["l4"], "verdict": "fail", "reason": "not_localized"}
     rep["erase"] = {**rep["erase"], "verdict": "fail", "reasons": ["zone_wall_lost"]}
-    rep["site_check"] = {**rep["site_check"], "position_max_m": 0.12, "loo": {"ok": False}}
+    rep["site_check"] = {**rep["site_check"], "position_max_m": 0.12,
+                         "loo": {**rep["site_check"]["loo"], "position_max_m": 0.12}}  # over the limit, ok as written
     row = _site(report=rep)
     assert [(w["what"], w["source"]) for w in row["warnings"]] == [
         ("site_check_not_ok", "survey"), ("l4_failed", "survey"), ("erase_not_passed", "survey")]
@@ -252,7 +258,7 @@ def test_quality_failures_and_figures_over_the_limits_are_row_warnings():
     (dict(report=_site_report(kind="survey")), "site_survey/1"),
     (dict(report=_site_report(site_check={**_blocks("a" * 64)["site_check"], "points": 2})), "marks"),
     (dict(report=_site_report(site_check={k: v for k, v in _blocks("a" * 64)["site_check"].items() if k != "limits"})),
-     "limits are not"),
+     "report_not_accepted:report_unreadable"),  # the shared judgement reads the limits first
     (dict(report=_site_report(raw=[])), "survey records"),
     (dict(report=_site_report(config_sha256={"lidar": "2" * 64})), "settings hashes"),
     (dict(report=_site_report(start_pose=[0.3, float("nan"), 0.0])), "three finite"),
@@ -263,7 +269,7 @@ def test_quality_failures_and_figures_over_the_limits_are_row_warnings():
     (dict(site_zone=(-1.0, 9.0, -2.5, 2.5)), "not the site record's"),
     (dict(report=_site_report(zone=None)), "not the site record's"),
     (dict(fixed_objects_sha256="6" * 64), "fixed objects"),
-    (dict(report=_site_report(fixed_objects_sha256=None)), "fixed objects"),
+    (dict(report=_site_report(fixed_objects_sha256=None)), "check_layout_mismatch"),  # the erase judged other objects
 ])
 def test_a_site_row_is_refused_when_its_parts_disagree(change, why):
     with pytest.raises(ValueError, match=why):

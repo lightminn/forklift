@@ -49,11 +49,15 @@ FIT_SHA = "b" * 64
 
 def bound_blocks(map_id) -> dict:
     """A judgement-2 report's checks, every one passed on ``map_id`` and bound to the report's fit."""
-    return {"judgement": 2, "reasons": [],
+    return {"judgement": 2, "reasons": [], "fixed_objects_sha256": "c" * 64,
             "fit": {"sha256": FIT_SHA, "ok": True, "transform": [0.0, 0.0, 0.0], "origin_rear": [0.0, 0.0, 0.0],
                     "limits": {"position_m": 0.10, "yaw_rad": 0.0873}},
             "site_check": {"points": 3, "map_id": map_id, "fit_sha256": FIT_SHA, "problems": [],
-                           "loo": {"ok": True}, "direct": {"ok": True}, "start": {"ok": True}},
+                           "position_max_m": 0.02, "yaw_max_rad": 0.01, "limits": {"position_m": 0.10, "yaw_rad": 0.05},
+                           "loo": {"ok": True, "position_max_m": 0.02, "yaw_max_rad": 0.01},
+                           "direct": {"ok": True, "position_max_m": 0.01, "yaw_max_rad": 0.01},
+                           "start": {"ok": True, "position_m": 0.0, "yaw_rad": 0.0,
+                                     "limits": {"position_m": 0.10, "yaw_rad": 0.0873}}},
             "l4": {"verdict": "pass", "stage": "run", "reason": None, "map_id": map_id},
             "erase": {"verdict": "pass", "reasons": [], "map_id": map_id, "fixed_objects_sha256": "c" * 64,
                       "evidence": {"mask_sha256": "d" * 64, "final_map_id": map_id, "inputs": {"mask.json": "e" * 64},

@@ -142,15 +142,80 @@ def refusal_first(refusals: list):
     return min(refusals, key=lambda r: FIX_ORDER.index(r["fix"]) if r["fix"] in FIX_ORDER else len(FIX_ORDER))
 
 
+def _warning_key(w):
+    """``(what, which)`` of a well-formed warning (``what`` a string, ``which`` a string or absent), else None."""
+    if not isinstance(w, dict) or not isinstance(w.get("what"), str):
+        return None
+    which = w.get("which")
+    return (w["what"], which) if which is None or isinstance(which, str) else None
+
+
 def merge_warnings(target: list, new) -> list:
-    """Append each of ``new`` whose (what, which) ``target`` does not hold yet (the first source stays)."""
-    have = {(w.get("what"), w.get("which")) for w in target}
+    """Append each well-formed warning of ``new`` whose (what, which) ``target`` does not hold yet (the first source
+    stays); a malformed one (a row edited by hand) is dropped, never a crash (Codex code round 1 P2)."""
+    have = {_warning_key(w) for w in target}
     for w in new:
-        key = (w.get("what"), w.get("which"))
-        if key not in have:
+        key = _warning_key(w)
+        if key is not None and key not in have:
             target.append(dict(w))
             have.add(key)
     return target
+
+
+def _nonneg(v) -> bool:
+    return _num(v) is not None and v >= 0
+
+
+def _pos(v) -> bool:
+    return _num(v) is not None and v > 0
+
+
+def _fit_form(fit: dict) -> bool:
+    """The fit block as the build writes it: ``ok`` a bool, a finite transform, its limits set."""
+    t, lim = fit.get("transform"), _sub(fit, "limits")
+    return (isinstance(fit.get("ok"), bool) and isinstance(t, list) and len(t) == 3
+            and all(_num(v) is not None for v in t) and _pos(lim.get("position_m")) and _pos(lim.get("yaw_rad")))
+
+
+def _check_form(chk: dict) -> bool:
+    """A site check made on its fit (no problems): the leave-one-out and direct checks and the start check, each with
+    its verdict and figures, and the limits (Codex code round 1 P1-1: a block missing one is no verdict to warn with)."""
+    loo, direct, start = _sub(chk, "loo"), _sub(chk, "direct"), _sub(chk, "start")
+    lim, slim = _sub(chk, "limits"), _sub(start, "limits")
+    return (all(isinstance(b.get("ok"), bool) and _nonneg(b.get("position_max_m")) and _nonneg(b.get("yaw_max_rad"))
+                for b in (loo, direct))
+            and isinstance(start.get("ok"), bool) and _nonneg(start.get("position_m")) and _nonneg(start.get("yaw_rad"))
+            and _nonneg(chk.get("position_max_m")) and _nonneg(chk.get("yaw_max_rad"))
+            and all(_pos(d.get(k)) for d in (lim, slim) for k in ("position_m", "yaw_rad")))
+
+
+def _check_failed(chk: dict) -> bool:
+    """Any verdict false, or a figure over its limit whatever the verdict says (the figures are what the row keeps)."""
+    loo, direct, start = _sub(chk, "loo"), _sub(chk, "direct"), _sub(chk, "start")
+    lim, slim = _sub(chk, "limits"), _sub(start, "limits")
+    return (not all(b["ok"] for b in (loo, direct, start))
+            or max(chk["position_max_m"], loo["position_max_m"], direct["position_max_m"]) > lim["position_m"]
+            or max(chk["yaw_max_rad"], loo["yaw_max_rad"], direct["yaw_max_rad"]) > lim["yaw_rad"]
+            or start["position_m"] > slim["position_m"] or start["yaw_rad"] > slim["yaw_rad"])
+
+
+def _erase_cells(erase: dict) -> dict:
+    """How many cells (or suspects) each erase finding names: a summary for the line; the cells stay in the report."""
+    def n(v):
+        return len(v) if isinstance(v, list) else None
+
+    def uncovered(key):
+        return n(_sub(erase, key).get("uncovered")) if isinstance(erase.get(key), dict) else None
+
+    al = [v for v in (uncovered("alignment"), uncovered("alignment_main")) if v is not None]
+    sus = erase.get("suspects")
+    metrics = _sub(erase, "metrics")
+    return {"zone_occupancy_lost": n(erase.get("zone_occupancy_lost")),
+            "alignment_uncovered": sum(al) if al else None,
+            "suspects": (sum(1 for f in sus if isinstance(f, dict) and f.get("exempt") is None)
+                         if isinstance(sus, list) else None),
+            "supplement_cleared_other": n(erase.get("supplement_cleared_other")),
+            "mask_residual": metrics.get("mask_residual") if type(metrics.get("mask_residual")) is int else None}
 
 
 def _fit_warning(fit: dict) -> dict:
@@ -191,7 +256,7 @@ def survey_judgement(report, map_id) -> tuple[list, list]:
     """``(refusals, warnings)`` of a site survey report expected to be of the map ``map_id`` (plan 1.1-1.2): each
     refusal ``{"what", "fix"}``, each warning ``{"what", "source": "survey", ...figures}``. The report's own ``ok``,
     ``registrable``, ``refusals`` and ``warnings`` are not read: the top ``reasons`` and the blocks speak."""
-    from forklift_core.live.survey_erase import erase_block_problem
+    from forklift_core.live.survey_erase import ERASE_REASONS, erase_block_problem
 
     refusals: list = []
 
@@ -230,11 +295,14 @@ def survey_judgement(report, map_id) -> tuple[list, list]:
         return _hex64(built) and block.get("map_id") == built
 
     fit = report.get("fit")
-    if not isinstance(fit, dict):
+    if not isinstance(fit, dict) or not _fit_form(fit):
         refuse("report_unreadable")
-        fit = {}
-    elif fit.get("ok") is not True or "fit_not_ok" in listed:
-        warnings.append(_fit_warning(fit))
+        fit = fit if isinstance(fit, dict) else {}
+    else:
+        w = _fit_warning(fit)
+        if (fit["ok"] is not True or "fit_not_ok" in listed or w["placement_m"] > w["limits"]["placement_m"]
+                or w["placement_rad"] > w["limits"]["placement_rad"]):
+            warnings.append(w)
     chk = report.get("site_check")
     if not isinstance(chk, dict):
         refuse("site_check_unbound")
@@ -245,12 +313,13 @@ def survey_judgement(report, map_id) -> tuple[list, list]:
             refuse("site_check_unbound")
         if not same_map(chk):
             refuse("check_map_mismatch")
-        if bound and same_map(chk) and (
-                "site_check_not_ok" in listed or not all(_sub(chk, k).get("ok") is True
-                                                         for k in ("loo", "direct", "start"))):
+        if bound and not _check_form(chk):
+            refuse("report_unreadable")
+        elif bound and same_map(chk) and ("site_check_not_ok" in listed or _check_failed(chk)):
             warnings.append(_check_warning(chk))
     l4 = report.get("l4")
-    if not isinstance(l4, dict) or (l4.get("stage"), l4.get("verdict")) not in L4_COMBOS:
+    stage, l4v = (l4.get("stage"), l4.get("verdict")) if isinstance(l4, dict) else (None, None)
+    if not (isinstance(stage, str) and isinstance(l4v, str) and (stage, l4v) in L4_COMBOS):
         refuse("report_unreadable")
     elif not same_map(l4):
         refuse("check_map_mismatch")
@@ -264,12 +333,22 @@ def survey_judgement(report, map_id) -> tuple[list, list]:
         refuse("report_unreadable")
     elif verdict == "not_run":
         refuse("erase_not_run")
-    elif verdict == "unbound" or erase_block_problem(erase):
+    elif verdict == "unbound":
         refuse("erase_unbound")
-    elif not same_map(erase):
-        refuse("check_map_mismatch")
-    elif verdict == "fail" or "erase_not_passed" in listed:
-        warnings.append({"what": "erase_not_passed", "source": "survey", "reasons": list(erase["reasons"])})
+    else:
+        unknown = [r for r in erase.get("reasons") or [] if isinstance(r, str) and r not in ERASE_REASONS] \
+            if isinstance(erase.get("reasons"), list) else []
+        for r in unknown:  # plan 1.1: a new erase reason is refused by name, never read as a warning
+            refuse(f"report_reason_unknown:{r}")
+        if not unknown and erase_block_problem(erase):
+            refuse("erase_unbound")
+        elif not unknown and not same_map(erase):
+            refuse("check_map_mismatch")
+        elif not unknown and erase.get("fixed_objects_sha256") != report.get("fixed_objects_sha256"):
+            refuse("check_layout_mismatch")  # judged people against other fixed objects (Codex code round 1 P1-2)
+        elif not unknown and (verdict == "fail" or "erase_not_passed" in listed):
+            warnings.append({"what": "erase_not_passed", "source": "survey", "reasons": list(erase["reasons"]),
+                             "cells": _erase_cells(erase)})
     return refusals, warnings
 
 
@@ -326,8 +405,9 @@ def resolve_site(*, site_record, registry, bundle_root, encoder_model: str) -> S
     if refusals:  # one stable reason, then the way to fix it (real_run passes the reason string alone)
         first = refusal_first(refusals)
         raise SiteRefused(f"report_not_accepted:{first['what']}:fix={first['fix']}")
-    registry_warnings = [w for w in row.get("warnings") or []
-                         if isinstance(w, dict) and isinstance(w.get("what"), str) and w.get("source") == "registry"]
+    rw = row.get("warnings")
+    registry_warnings = [w for w in rw if isinstance(w, dict) and w.get("source") == "registry"] \
+        if isinstance(rw, list) else []
     return SiteBundle(row=row, bundle=bundle, report=report,
                       hashes={"site_record": rec_sha, "registry": hashlib.sha256(raw).hexdigest(),
                               "site_report": rep["sha256"]},

@@ -21,11 +21,13 @@ def report(**over) -> dict:
                           "two_percent": {"kind": "first_fit", "map_id": "f" * 64}, "alignment": None,
                           "supplement": None}}
     out = {"kind": rs.SITE_REPORT_KIND, "judgement": 2, "ok": True, "reasons": [], "map_id": MAP,
+           "fixed_objects_sha256": "c" * 64,
            "fit": {"sha256": FIT, "ok": True, "transform": [0.01, 0.0, 0.0], "origin_rear": [0.0, 0.0, 0.0],
                    "limits": {"position_m": 0.10, "yaw_rad": 0.0873}},
            "site_check": {"map_id": MAP, "fit_sha256": FIT, "problems": [], "position_max_m": 0.02,
                           "yaw_max_rad": 0.01, "limits": {"position_m": 0.10, "yaw_rad": 0.0524},
-                          "loo": {"ok": True}, "direct": {"ok": True},
+                          "loo": {"ok": True, "position_max_m": 0.02, "yaw_max_rad": 0.01},
+                          "direct": {"ok": True, "position_max_m": 0.015, "yaw_max_rad": 0.005},
                           "start": {"ok": True, "position_m": 0.01, "yaw_rad": 0.0,
                                     "limits": {"position_m": 0.10, "yaw_rad": 0.0873}}},
            "l4": {"verdict": "pass", "stage": "run", "reason": None, "map_id": MAP},
@@ -131,7 +133,6 @@ def test_an_erase_check_not_run_or_unbound_is_refused(verdict, what):
 
 @pytest.mark.parametrize("change", [
     lambda e: e.update(verdict="pass", reasons=["person_suspected"]),  # a pass with reasons
-    lambda e: e.update(verdict="fail", reasons=["not_an_erase_reason"]),
     lambda e: e.update(verdict="sometimes"),
     lambda e: e["evidence"].update(final_map_id="9" * 64)])
 def test_a_broken_erase_block_is_refused_by_the_shared_form_check(change):
@@ -213,3 +214,59 @@ def test_the_judgement_does_not_change_the_report():
     before = copy.deepcopy(r)
     judge(r)
     assert r == before
+
+
+@pytest.mark.parametrize("change", [
+    lambda f, c: f.pop("ok"), lambda f, c: f.update(ok="yes"), lambda f, c: f.update(transform=[0.1, 0.0]),
+    lambda f, c: f.update(transform=[float("nan"), 0.0, 0.0]), lambda f, c: f.pop("limits"),
+    lambda f, c: c.pop("loo"), lambda f, c: c["direct"].update(ok=None), lambda f, c: c["loo"].pop("position_max_m"),
+    lambda f, c: c["start"].update(yaw_rad="0.1"), lambda f, c: c["start"].pop("limits"),
+    lambda f, c: c.update(limits={"position_m": 0.0, "yaw_rad": 0.05}), lambda f, c: c.pop("yaw_max_rad")])
+def test_a_fit_or_site_check_block_missing_its_verdict_or_figures_is_unreadable(change):
+    """Codex code round 1 P1-1: a broken block is no verdict to warn with."""
+    r = report()
+    change(r["fit"], r["site_check"])
+    assert "report_unreadable" in whats(judge(r)[0])
+
+
+@pytest.mark.parametrize("change, what", [
+    (lambda f, c: f.update(transform=[0.12, 0.0, 0.0]), "fit_not_ok"),  # ok True, placement over the limit
+    (lambda f, c: (c.update(position_max_m=0.12), c["loo"].update(position_max_m=0.12)), "site_check_not_ok"),
+    (lambda f, c: c["direct"].update(yaw_max_rad=0.06), "site_check_not_ok"),
+    (lambda f, c: c["start"].update(position_m=0.11), "site_check_not_ok")])
+def test_a_figure_over_its_limit_warns_whatever_the_verdict_says(change, what):
+    r = report()
+    change(r["fit"], r["site_check"])
+    refusals, warnings = judge(r)
+    assert refusals == [] and whats(warnings) == [what]
+
+
+def test_an_erase_judged_on_other_fixed_objects_is_refused():
+    """Codex code round 1 P1-2."""
+    r = report()
+    r["erase"]["fixed_objects_sha256"] = "9" * 64
+    assert whats(judge(r)[0]) == ["check_layout_mismatch"]
+
+
+def test_an_unknown_erase_reason_is_refused_by_name():
+    r = report()
+    r["erase"].update(verdict="fail", reasons=["person_suspected", "brand_new"])
+    assert whats(judge(r)[0]) == ["report_reason_unknown:brand_new"]
+
+
+def test_the_erase_warning_counts_what_each_finding_names():
+    r = report()
+    r["erase"].update(verdict="fail", reasons=["zone_occupancy_lost", "person_suspected"],
+                      zone_occupancy_lost=[[1, 2], [3, 4]], suspects=[{"exempt": None}, {"exempt": "marked"}],
+                      metrics={"mask_residual": 7})
+    _, warnings = judge(r)
+    cells = warnings[0]["cells"]
+    assert cells["zone_occupancy_lost"] == 2 and cells["suspects"] == 1 and cells["mask_residual"] == 7
+    assert cells["alignment_uncovered"] is None and cells["supplement_cleared_other"] is None
+
+
+def test_malformed_warnings_are_dropped_not_raised():
+    have = [{"what": "start", "source": "registry"}]
+    rs.merge_warnings(have, ["x", {"what": 3}, {"what": "config_changed", "which": 5},
+                             {"what": "config_changed", "which": "lidar", "source": "c6"}])
+    assert [(w["what"], w.get("which")) for w in have] == [("start", None), ("config_changed", "lidar")]
