@@ -52,8 +52,29 @@ def session(run: Runner):
         if run.proc.returncode is None:  # not reaped by the test itself
             try:
                 run.finish(signal.SIGTERM)
-            except Exception:  # noqa: BLE001 -- a runner that will not end is killed
+            except Exception:  # noqa: BLE001 -- a runner that will not end is killed, with this run's MCU model
                 run.kill()
+                kill_model_of(run)
+
+
+def kill_model_of(run: Runner) -> None:
+    """This run's MCU model (its own session: the runner's kill does not reach it; Codex round 24-25 P2) -- found by
+    this run's own accept-log path as one argument of its command line, this user's processes only."""
+    import os
+
+    mark = str(run.out / "accept.log").encode()
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != os.getuid():
+                continue
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                if mark not in f.read().split(b"\0"):  # one whole argument, not a prefix of another path
+                    continue
+            os.kill(int(pid), signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            continue
 
 
 def closed_record(state: Path) -> None:
