@@ -223,6 +223,13 @@ def factory(cfg: dict):
     a file appended under the lock when ``mutate_on_lock`` names one (a re-mount between prep and the open)."""
     log = _Log(cfg["owner_log"])
 
+    if cfg.get("lock_root"):
+        from forklift_core.sensors import device_lock
+
+        # the test process's lock directory, as tests/conftest.py sets it there (a tmp root, not in a container)
+        device_lock.RUN_USER_ROOT = cfg["lock_root"]
+        device_lock.in_container = lambda: False
+
     def make(cfgs):
         if cfg.get("busy"):
             from forklift_core.sensors.device_lock import CameraBusy

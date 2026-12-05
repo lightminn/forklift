@@ -86,8 +86,10 @@ def owner_argv(site):
 
 
 def fake(tmp_path, **kw):
+    from forklift_core.sensors import device_lock
+
     return {"serial": MOUNT[0], "profile": PROFILE, "approvable": True, "hz": 200,
-            "owner_log": str(tmp_path / "owner.jsonl"), **kw}
+            "owner_log": str(tmp_path / "owner.jsonl"), "lock_root": device_lock.RUN_USER_ROOT, **kw}
 
 
 def owner_events(tmp_path):
