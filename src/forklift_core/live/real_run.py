@@ -902,15 +902,18 @@ def _base_z_or_none(urdf_src):
 def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
     """(Feed or None, reason or None): the feed on the owner's ring (module text of ``make_real_sources``). Optional:
     every failure here is a reason, never a refusal of the run."""
-    import yaml
-
-    from forklift_core.live import real_recognition_feed as feed
-    from forklift_core.perception.bundled_recognition import load_recognition_config
-
     ring = getattr(owner, "ring", None)
     if owner is None or ring is None:
         return None, "no_ring"
     try:
+        from forklift_core.live import real_recognition_feed as feed
+    except Exception as err:  # noqa: BLE001 -- optional (Codex feed round 4 P2-2)
+        return None, f"setup_failed:{type(err).__name__}"
+    try:
+        import yaml
+
+        from forklift_core.perception.bundled_recognition import load_recognition_config
+
         if spec_pair is None:
             raise feed.FeedRefused("no_spec")
         files = getattr(prep, "owner_files", None) or {}

@@ -131,9 +131,14 @@ def scene_from_frame(frame: dict, mount: Mount):
     return scene, warn
 
 
-def make_read(mount: Mount, sink: dict | None = None):
-    """The worker's ``read(frames, spec, stage, params, through)`` on ring frames; the frames' warnings go to
-    ``sink`` (the worker thread writes it before the result is queued; the loop reads it after the poll)."""
+class Reads(list):
+    """A read's frame reads with their quality warnings (``warnings``), carried on the worker's result."""
+    warnings: dict = {}
+
+
+def make_read(mount: Mount):
+    """The worker's ``read(frames, spec, stage, params, through)`` on ring frames: a ``Reads`` whose ``warnings`` are
+    these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1)."""
     def read(frames, spec, stage, params, through):
         kw = {} if params is None else {"params": params}
         out, warn = [], {}
@@ -142,9 +147,9 @@ def make_read(mount: Mount, sink: dict | None = None):
             for key, val in w.items():
                 warn[key] = max(warn.get(key, val), val) if isinstance(val, (int, float)) else val
             out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
-        if sink is not None:
-            sink["frames"] = warn  # one assignment: the loop never reads a half-written set
-        return out
+        got = Reads(out)
+        got.warnings = warn
+        return got
 
     return read
 
@@ -248,17 +253,18 @@ def camera_xy(mount: Mount) -> tuple:
 
 
 class Feed:
-    """What the assembly made: the ``Setup``, the adapter and the read's warnings. ``events`` (the run log's sink,
-    set by the assembly) gets one ``recognition_warnings`` row whenever the set changes (Codex feed round 3 P2-6)."""
+    """What the assembly made: the ``Setup`` and the adapter. ``warnings(frames)``: the adapter's and the given
+    observation's frame warnings; ``events`` (the run log's sink, set by the assembly) gets one
+    ``recognition_warnings`` row whenever the set changes (Codex feed round 3 P2-6)."""
 
-    def __init__(self, setup, adapter: RingAdapter, sink: dict) -> None:
-        self.setup, self.adapter, self._sink = setup, adapter, sink
+    def __init__(self, setup, adapter: RingAdapter) -> None:
+        self.setup, self.adapter = setup, adapter
         self.events = None
         self._last: dict | None = None
         self._lock = threading.Lock()
 
-    def warnings(self) -> dict:
-        now = {**self.adapter.warnings(), **self._sink.get("frames", {})}
+    def warnings(self, frames: dict | None = None) -> dict:
+        now = {**self.adapter.warnings(), **(frames or {})}
         with self._lock:
             changed = now != self._last
             self._last = now
@@ -281,9 +287,8 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     n_b, n_c = check_counts(decision, capacity=int(getattr(ring, "capacity", max(decision["n_b_frames"],
                                                                                  decision["n_c_frames"]))))
     adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now)
-    sink: dict = {}
     if worker is None:
-        worker = rw.Worker(read=make_read(mount, sink))
+        worker = rw.Worker(read=make_read(mount))
         if closers is not None:
             def close_worker(w=worker):
                 w.close()
@@ -301,8 +306,8 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     setup = Setup(ring=adapter, ranges=ranges, spec=spec, spec_hash=spec_hash, config_hash=config_hash,
                   decision=decision, rear_offset_m=float(rear_offset_m), mount_now=lambda: mount.record,
                   params=recognition["params"], worker=worker, n_b=n_b, n_c=n_c,
-                  warnings=lambda: feed.warnings())
-    feed = Feed(setup, adapter, sink)
+                  warnings=lambda frames=None: feed.warnings(frames))
+    feed = Feed(setup, adapter)
     return feed
 
 

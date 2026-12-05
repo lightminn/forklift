@@ -366,13 +366,13 @@ def _bundled_spec():
     (recognition then stays off as ``no_spec``; the run goes on)."""
     import hashlib
 
-    import yaml
-
-    if str(REPO) not in sys.path:
-        sys.path.insert(0, str(REPO))  # tools.bundled_spec imports tools.bundled_pallet_model
-    from tools.bundled_spec import DEFAULT_MEASUREMENTS, build
-
     try:
+        import yaml
+
+        if str(REPO) not in sys.path:
+            sys.path.insert(0, str(REPO))  # tools.bundled_spec imports tools.bundled_pallet_model
+        from tools.bundled_spec import DEFAULT_MEASUREMENTS, build
+
         raw = Path(DEFAULT_MEASUREMENTS).read_bytes()
         return build(yaml.safe_load(raw.decode("utf-8"))), hashlib.sha256(raw).hexdigest()
     except Exception:  # noqa: BLE001 -- optional: an unreadable file turns recognition off, never the run (r3 P2-3)

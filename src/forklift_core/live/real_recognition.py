@@ -60,7 +60,8 @@ class Setup:
     n_c: int = 15
     timeout_ns: int = 5_000_000_000      # observe_timeout_s (provisional 5 s)
     ttl_ns: int = 60_000_000_000         # candidate_ttl_s (provisional 60 s)
-    warnings: Callable[[], dict] | None = None  # the feed's quality warnings (2026-12-05 feed plan), shown as they are
+    # the feed's quality warnings (2026-12-05 feed plan), given this observation's frame warnings; shown as they are
+    warnings: Callable[..., dict] | None = None
 
 
 class SyncWorker:
@@ -122,6 +123,7 @@ class Recognition:
         self.table = rw.CandidateTable(ttl_ns=setup.ttl_ns)
         self.worker = setup.worker if setup.worker is not None else rw.Worker()
         self._ids = itertools.count(1)
+        self._frame_warnings: dict = {}  # the current observation's frame warnings (the recognition feed)
         self._collector: rw.Collector | None = None
         self._ctx: dict | None = None           # the open observation's own inputs (pallet, range, revision)
         self._job: rw.Frozen | None = None      # the frozen inputs handed to the worker, its result awaited
@@ -185,6 +187,7 @@ class Recognition:
             self._end("worker_failed", reason=res.status)
             return
         fz = res.frozen  # a result without candidates is checked too before it is shown (Codex round 2 P2-4)
+        self._frame_warnings = dict(getattr(res, "warnings", None) or {})
         out: dict = {}
 
         def commit():
@@ -213,7 +216,7 @@ class Recognition:
         if self.observe is not None:
             self.observe.update(status=status, reason=reason)
             if self.s.warnings is not None:  # the feed's quality warnings as the observation ended (2026-12-05)
-                self.observe["warnings"] = dict(self.s.warnings())
+                self.observe["warnings"] = dict(self.s.warnings(self._frame_warnings))
 
     def _range_current(self, fz) -> bool:
         rng = self.s.ranges.recognition_range(fz.pallet_id)
@@ -260,6 +263,7 @@ class Recognition:
                                        requested_ns=int(now_ns), n=n, timeout_ns=self.s.timeout_ns)
         observe_id = next(self._ids)
         self._ctx = {"stage": "B", "pallet_id": msg["pallet_id"], "stop_id": stop, "range": tuple(rng)}
+        self._frame_warnings = {}  # this observation's frames' warnings only (Codex feed round 4 P2-1)
         self.observe = {"observe_id": observe_id, "stage": "B", "pallet_id": msg["pallet_id"],
                         "stop_id": [stop.session, stop.serial], "n": n, "have": 0, "status": "observing",
                         "reason": None}
@@ -424,7 +428,7 @@ class Recognition:
                             "targets_revision": reg.targets_revision, "scope": SCOPE[reg.stage],
                             "valid": why is None, "why": why}
         return {"enabled": True, "approved": self.approved, "observe_only": bool(observe_only),
-                "warnings": {} if self.s.warnings is None else dict(self.s.warnings()),
+                "warnings": {} if self.s.warnings is None else dict(self.s.warnings(self._frame_warnings)),
                 "observe": None if self.observe is None else dict(self.observe), "candidates": cands,
                 "registration": registration}
 

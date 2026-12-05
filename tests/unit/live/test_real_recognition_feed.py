@@ -266,7 +266,8 @@ def test_a_spread_past_the_provisional_bound_cuts_the_generation_and_is_recorded
 
 
 # --- the loop on the real ring (Codex feed round 1 P1-1: the real FrameRing from recognize to the status) ------------
-def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed():
+@pytest.mark.parametrize("operating", [False, True])
+def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed(operating):
     from test_bundled_layered_front import _spec
     from test_real_loop_recognition import DEC, PID, REAR, ask
 
@@ -276,6 +277,7 @@ def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed():
 
     spec = _spec()
     frames = _z16_frames(spec, 3, face_x=1.75)
+    frames = [(z, dict(intr, coeffs=[0.01, 0.0, 0.0, 0.0, 0.0]), m) for z, intr, m in frames]  # a distortion warning
     mount = feed.Mount(transform=frames[0][2], record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
     box = {}
     ring = _ring(clock=lambda: box["r"].now)
@@ -284,9 +286,11 @@ def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed():
                             config_hash="ch", pallet_id=PID, check_pallet_pose=(0.0, 0.0, 0.0), map_id="m",
                             rear_offset_m=REAR, clock=lambda: box["r"].now,
                             worker=rec.SyncWorker(read=feed.make_read(mount)))
-    r = Rig(real_requests=True, recognition=made.setup)
+    r = Rig(real_requests=True, recognition=made.setup, operating=operating, **({"no_depth": True} if operating else {}))
     box["r"] = r
     r.start()
+    if operating:
+        r.loop.run_deadline_ns = r.now + int(1000 * 1e9)
     r.tick(30)  # stands
     base = rw.base_pose(r.loop.odom_pose, REAR)
     # the placement where the rendered pallet stands (rendered in base_link: face 1.75 m ahead)
@@ -303,7 +307,14 @@ def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed():
     assert st["observe"]["status"] == "candidate", st
     (c,) = st["candidates"]
     assert abs(c["face_map"][0] - (base[0] + 1.75)) < 0.03 and abs(c["face_map"][1] - base[1]) < 0.03
-    assert st["observe_only"] is False and "warnings" in st
+    assert st["observe_only"] is operating and st["approved"] is not operating
+    assert st["observe"]["warnings"]["distortion_px"] > 0
+    # Codex feed round 4 P2-1: a second observation that gets no frame carries none of the first one's frame warnings
+    reply, _ = ask(r, "recognize", stage="B", pallet_id=PID)
+    assert reply["t"] == "ack", reply
+    r.tick(400)  # past the observation's deadline, no frame pushed
+    st = r.loop.real_status(r.now)["recognition"]
+    assert st["observe"]["status"] == "frames_short" and "distortion_px" not in st["observe"]["warnings"], st
 
 
 # --- the real assembly's part (make_real_sources -> _real_recognition) ----------------------------------------------
@@ -403,14 +414,12 @@ def test_the_warnings_go_to_the_run_log_when_they_change():
     now = _now(2)
     rows = []
     a = feed.RingAdapter(r, clock=lambda: now)
-    sink = {}
-    f = feed.Feed(None, a, sink)
+    f = feed.Feed(None, a)
     f.events = rows.append
     f.warnings()
     f.warnings()
     assert rows == [{"t": "recognition_warnings", "warnings": {"ring_bound_provisional": {"depth_bound_s": 0.05}}}]
-    sink["frames"] = {"distortion_px": 0.7}
-    f.warnings()
+    f.warnings({"distortion_px": 0.7})
     assert len(rows) == 2 and rows[-1]["warnings"]["distortion_px"] == 0.7
 
 
