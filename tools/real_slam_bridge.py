@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""The operating SLAM bridge on its own, for a check (docs/plans/2026-12-05-real-slam-bridge-launcher.md 4).
+
+    python tools/real_slam_bridge.py --bundle-root $SLAM_BUNDLE_ROOT --out <new folder> [--timeout-s 30]
+        [--vehicle ...] [--lidar ...] [--image TAG]
+
+The current site (``$SLAM_BUNDLE_ROOT/current_site.json``) names the S10-A, site record and registry; ``prepare_run``
+(REAL, no board) prepares them as an autonomy run would, and ``real_slam_launch.start`` launches the bridge on that
+run's bundle, parameters and laser. Once it listens one JSON line goes to stdout -- ``{ok, socket, map_id,
+registration_id, bundle, params_sha256, image_id, container, warnings}`` -- and the tool waits until the bridge ends
+(its one client closed) or SIGTERM / SIGINT, then closes it and prints the close result as a last line.
+
+Not the operating path (``real_autonomy`` starts its own bridge): a way to see the bridge come up on the Jetson's image
+and to attach a client by hand. It holds the operating bridge lock while it runs, so an autonomy run meanwhile is
+``slam_launch:busy``. Exit 0: the bridge ended and the close was clean (not a judged SLAM session -- the close line
+carries the bridge's own failures); 2 an input refused (prepare_run, parameters, output); 3 environment (docker, image,
+lock, runtime folder, a daemon not this machine's); 4 the bridge did not come up (``bridge_exited``, ``not_ready``);
+5 it came up but the close was not clean, or the ready line could not be written (the bridge is then closed at once).
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import math
+import os
+import signal
+import sys
+import threading
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+
+from forklift_core.live import real_slam_launch as rsl  # noqa: E402
+from forklift_core.live import site_pointer as sp  # noqa: E402
+from forklift_core.live.real_assembly import AssemblyRefused  # noqa: E402
+from forklift_core.live.real_run import RunPaths, prepare_run  # noqa: E402
+
+INPUT = ("no_site", "timeout_invalid", "params_unbound", "params_missing", "params_changed", "laser_invalid", "out_exists",
+         "out_unwritable", "socket_path_too_long", "internal")
+NOT_UP = ("bridge_exited", "not_ready", "stopped", "watcher_lost")
+
+
+class _NoJobs:
+    """``prepare_run``'s plan worker for a check: none is started."""
+
+    alive = True
+
+    def close(self) -> None:
+        pass
+
+
+def _seconds(text: str) -> float:
+    v = float(text)
+    if not (math.isfinite(v) and v > 0):
+        raise argparse.ArgumentTypeError(f"a positive finite number of seconds, not {text!r}")
+    return v
+
+
+def exit_code(reason: str) -> int:
+    what = reason.split(":", 2)[1] if reason.count(":") else reason
+    if what in INPUT:
+        return 2
+    if what in NOT_UP:
+        return 4
+    return 3
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--bundle-root", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True, help="a new folder for launch.json and the bridge's output")
+    ap.add_argument("--timeout-s", type=_seconds, default=30.0)
+    ap.add_argument("--vehicle", type=Path, default=REPO / "config/real/vehicle.yaml")
+    ap.add_argument("--lidar", type=Path, default=REPO / "config/real/lidar.yaml")
+    ap.add_argument("--settings", type=Path, default=REPO / "config/real/autonomy.yaml")
+    ap.add_argument("--image", default=None)
+    ap.add_argument("--cpuset", default=None, help="pin the container to these CPUs (a Slurm job) instead of --cpus 2")
+    ap.add_argument("--docker", default="docker", help=argparse.SUPPRESS)  # the tests' stand-in
+    a = ap.parse_args(argv)
+
+    def say(body: dict) -> bool:
+        try:
+            print(json.dumps(body, sort_keys=True), flush=True)
+            return True
+        except (BrokenPipeError, ValueError):  # the reader went away (or stdout is closed)
+            try:  # the interpreter's last flush must not fail too, or the exit code is 120, not ours (round 3 P3)
+                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            except (OSError, ValueError, AttributeError, io.UnsupportedOperation):
+                pass
+            return False
+
+    try:
+        ptr = sp.read_pointer(a.bundle_root)
+        prep = prepare_run(RunPaths(s10a=Path(ptr["s10a"]), hil=False, site_record=Path(ptr["site_record"]),
+                                    registry=Path(ptr["registry"]), bundle_root=Path(ptr["bundle_root"]),
+                                    vehicle=a.vehicle, lidar_config=a.lidar, settings=a.settings),
+                           jobs_factory=_NoJobs)
+    except AssemblyRefused as err:
+        say({"ok": False, "reason": f"prepare_run:{';'.join(err.reasons)}"})
+        return 2
+    except (ValueError, OSError) as err:
+        say({"ok": False, "reason": f"input:{type(err).__name__}: {err}"})
+        return 2
+    try:
+        a.out.mkdir(parents=True, exist_ok=False)
+    except OSError as err:
+        say({"ok": False, "reason": f"{rsl.PREFIX}:out_exists", "detail": str(err)})
+        return 2
+
+    stop = threading.Event()
+    if threading.current_thread() is threading.main_thread():  # (a test drives main() from a thread)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: stop.set())
+    kw = {"cpuset": a.cpuset, "cpus": None} if a.cpuset else {}
+    kw["docker"] = a.docker
+    try:
+        launch = rsl.start(prep, out_dir=a.out, timeout_s=a.timeout_s, stop=stop, image=a.image, **kw)
+    except rsl.LaunchRefused as err:
+        say({"ok": False, "reason": err.reason, "detail": err.detail})
+        return exit_code(err.reason)
+    told = False
+    try:  # from here on the bridge is closed whatever happens, the ready line included (Codex launcher round 2 P2-5)
+        body = launch.body
+        told = say({"ok": True, "socket": launch.socket, "map_id": body.get("map_id"),
+                    "registration_id": body.get("registration_id"), "bundle": body.get("bundle"),
+                    "params_sha256": body["params"]["sha256"], "image_id": body.get("image_id"),
+                    "container": launch.container, "warnings": launch.warnings, "record": str(launch.record)})
+        while told and launch.proc.poll() is None and not stop.wait(0.2):  # nobody to attach: close at once
+            pass
+    finally:
+        res = rsl.close(launch)
+    say({"close": res})
+    return 0 if res.get("ok") and told else 5
+
+
+if __name__ == "__main__":
+    sys.exit(main())

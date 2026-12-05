@@ -55,6 +55,14 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
     sock = bind_socket(args.socket)
+    try:  # from the bind on: an early failure gives the receiver back (its close() is not called by GC)
+        _check(args, veh, sock)
+    finally:
+        sock.close()  # its own name only, then the lock (④a Task 1)
+    return 0
+
+
+def _check(args, veh, sock) -> None:
     feed = ScanFeed(sock=sock)
     permit = bridge_scan.ScanPermit(feed, mount=bridge_scan.parse_mount(args.mount),
                                     mask_deg=bridge_scan.parse_mask(args.mask),
@@ -81,10 +89,7 @@ def main(argv=None) -> int:
                     next_log += 1_000_000_000
                 time.sleep(0.02)
         finally:
-            sock.close()
-            Path(args.socket).unlink(missing_ok=True)
             out.write(json.dumps({"t": "footer", "status": permit.status(), "refused": dict(feed.refused)}) + "\n")
-    return 0
 
 
 if __name__ == "__main__":

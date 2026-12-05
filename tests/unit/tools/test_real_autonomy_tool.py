@@ -4,6 +4,7 @@ sound assembly whose reference plan succeeds on the surveyed map; the record nam
 and the files' hashes. No device is opened."""
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -372,47 +373,182 @@ def test_the_precheck_refuses_a_fifo_input_before_the_device(tmp_path, capsys, m
     assert rec["refused"] == ["input_not_regular:layer"] and rec["opened"] == [] and not opened
 
 
-def test_the_operating_scan_socket_never_replaces_an_existing_name(tmp_path):
-    """Codex U3e-1 implementation round 2 P2-2: a stale socket left at the name is not replaced (bind fails)."""
+def _held():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(scan_path=None, scan_receiver=None)
+
+
+def _bind(path, held):
+    """The run's two steps on the scan name: the claim (before the board) and the sources' copy (step 6)."""
+    tool._claim_scan_socket(path, held)  # noqa: SLF001
+    return tool._scan_copy(held)  # noqa: SLF001
+
+
+def test_a_busy_scan_socket_is_refused_before_the_board_is_opened(tmp_path):
+    """Codex ④a impl round 1 P2: the receiver is claimed before the MCU opens, so a name another receiver holds ends
+    the run with nothing opened -- never a board opened, armed-ready, and then let go for a socket."""
+    from forklift_core.sensors import scan_receiver as sr
+
+    path = tmp_path / "scan.sock"
+    other = sr.claim(path)
+    opened = []
+    rr = SimpleNamespace(RunPaths=lambda **kw: kw, prepare_run=lambda paths, stop: SimpleNamespace(data={}),
+                         run_time_setting=lambda data, key, default: default,
+                         header_row=lambda prep, synthetic, extra: {"t": "header"})
+    args = tool.build_parser().parse_args(["--run", "--client", "real", "--device", str(tmp_path / "tty"),
+                                           "--scan-socket", str(path), "--out-dir", str(tmp_path / "rec"),
+                                           "--duration-s", "1"])
+    held, end = SimpleNamespace(scan_path=None, scan_receiver=None, tr=None), {"reason": None, "opened": []}
+    try:
+        code = tool._real_body(args, None, rr, RuntimeError, _Rec(), held, end, None,  # noqa: SLF001
+                               lambda device: opened.append(device), None)
+        assert code == 2 and end["reason"] == f"scan_socket_busy:pid={os.getpid()}"
+        assert opened == [] and end["opened"] == [] and held.scan_receiver is None
+    finally:
+        other.close()
+
+
+def test_a_stop_during_the_scan_claim_never_opens_the_board(tmp_path, monkeypatch):
+    """Codex ④a impl round 2 P2: a signal that arrived while the scan socket was claimed ends the run before the MCU."""
+    import threading
+
+    from forklift_core.sensors import scan_receiver as sr
+
+    path = tmp_path / "scan.sock"
+    opened, stop = [], threading.Event()
+    real_claim = sr.claim
+
+    def claim_then_signal(*a, **kw):
+        r = real_claim(*a, **kw)
+        stop.set()  # the signal lands while the claim is being taken
+        return r
+
+    monkeypatch.setattr(sr, "claim", claim_then_signal)
+    rr = SimpleNamespace(RunPaths=lambda **kw: kw, prepare_run=lambda paths, stop: SimpleNamespace(data={}),
+                         run_time_setting=lambda data, key, default: default,
+                         header_row=lambda prep, synthetic, extra: {"t": "header"})
+    args = tool.build_parser().parse_args(["--run", "--client", "real", "--device", str(tmp_path / "tty"),
+                                           "--scan-socket", str(path), "--out-dir", str(tmp_path / "rec"),
+                                           "--duration-s", "1"])
+    held, end = SimpleNamespace(scan_path=None, scan_receiver=None, tr=None), {"reason": None, "opened": []}
+    code = tool._real_body(args, None, rr, RuntimeError, _Rec(), held, end, stop,  # noqa: SLF001
+                           lambda device: opened.append(device), None)
+    try:
+        assert code == tool.EXIT_FAILED and end["reason"] == "signal" and opened == []
+    finally:
+        tool._remove_scan_path(held)  # noqa: SLF001
+
+
+def test_the_operating_scan_socket_replaces_a_stale_name_and_refuses_a_live_one(tmp_path):
+    """④a Task 1: the run's receiver under the lifetime lock -- a name a crash left is replaced, a live receiver's
+    (locked or not) is refused as busy and never touched."""
     import socket
+
+    from forklift_core.sensors import scan_receiver as sr
 
     path = tmp_path / "scan.sock"
     stale = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     stale.bind(str(path))
-    stale.close()  # nobody holds it now: scan_feed.bind_socket would replace it
-    ino = path.lstat().st_ino
-    from types import SimpleNamespace
-
-    held = SimpleNamespace(scan_path=None, scan_ino=None, scan_keep=None)
-    with pytest.raises(OSError):
-        tool._bind_own_socket(path, held)  # noqa: SLF001
-    assert path.lstat().st_ino == ino and held.scan_path is None  # not this run's name: never removed by it
-    path.unlink()
-    s = tool._bind_own_socket(path, held)  # noqa: SLF001
+    stale.close()  # nobody holds it now
+    held = _held()
+    s = _bind(path, held)
     try:
         assert oct(path.stat().st_mode & 0o777) == oct(0o660) and s.getblocking() is False
+        other = _held()
+        with pytest.raises(sr.ReceiverBusy) as busy:
+            _bind(path, other)
+        assert other.scan_receiver is None and path.exists()
+        assert tool._scan_busy_reason(busy.value) == f"scan_socket_busy:pid={os.getpid()}"  # noqa: SLF001
     finally:
         s.close()
-        tool._remove_scan_path(held)  # noqa: SLF001
+        assert tool._remove_scan_path(held) is None and not path.exists()  # noqa: SLF001
+    live = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    live.bind(str(path))  # a receiver that knows no lock
+    try:
+        with pytest.raises(sr.ReceiverBusy) as busy:
+            _bind(path, _held())
+        assert tool._scan_busy_reason(busy.value) == "scan_socket_busy:unlocked"  # noqa: SLF001
+    finally:
+        live.close()
 
 
-def test_a_bound_scan_name_is_owned_from_the_bind_and_removed_while_held(tmp_path):
-    """Codex U3e-1 implementation round 3 P2-1: the name is the run's from the bind on (its inode and a kept copy);
-    the cleanup removes it while that copy still holds the socket, then closes the copy."""
+def test_a_bound_scan_name_is_owned_until_the_cleanup_even_after_the_sources_copy_closed(tmp_path):
+    """The receiver is registered before the copy the sources get: their copy closed first (make_real_sources on a
+    failure) leaves the name live and locked until the cleanup removes it."""
     import socket
-    from types import SimpleNamespace
+
+    from forklift_core.sensors import scan_receiver as sr
 
     path = tmp_path / "scan.sock"
-    held = SimpleNamespace(scan_path=None, scan_ino=None, scan_keep=None)
-    s = tool._bind_own_socket(path, held)  # noqa: SLF001
-    s.close()  # the sources' copy closed first (as make_real_sources on a failure)
+    held = _held()
+    s = _bind(path, held)
+    s.close()
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     try:
-        probe.connect(str(path))  # still live: no receiver could take the name over as stale
+        probe.connect(str(path))  # still live
     finally:
         probe.close()
-    tool._remove_scan_path(held)  # noqa: SLF001
-    assert not path.exists() and held.scan_keep is None
+    assert sr.holder(path)["pid"] == os.getpid()
+    assert tool._remove_scan_path(held) is None  # noqa: SLF001
+    assert not path.exists() and held.scan_receiver is None and sr.holder(path) is None
+    assert tool._remove_scan_path(held) is None  # noqa: SLF001 -- the finally's second call does nothing
+
+
+def test_after_the_sources_failed_the_name_stays_locked_until_the_device_is_released(tmp_path, monkeypatch):
+    """Codex ④a impl round 1 (missing test): the sources closed their copy on a failure; the receiver -- name and
+    lock -- is still the run's while the cleanup releases the device, and given back right after it."""
+    from forklift_core.sensors import scan_receiver as sr
+
+    path = tmp_path / "scan.sock"
+    held = SimpleNamespace(tr=None, fd_closed=False, server=None, run=None, sources=None, scan_path=None,
+                           scan_receiver=None, prep=None, trace=None, owner_hold=None, owner_face=None)
+    _bind(path, held).close()  # make_real_sources failed and closed its copy
+    seen = []
+    monkeypatch.setattr(tool, "_release_device", lambda h, why: seen.append((why, sr.holder(path), path.exists())))
+    monkeypatch.setattr(tool, "_write", lambda *a, **k: None)
+    rec = SimpleNamespace(close=lambda end: True)
+    assert tool._real_cleanup(held, rec, {"reason": "refused", "opened": []}) is True  # noqa: SLF001
+    assert seen == [("run_end", {"pid": os.getpid(), "cmd": seen[0][1]["cmd"]}, True)]
+    assert not path.exists() and sr.holder(path) is None
+
+
+def test_a_copy_that_fails_after_the_claim_leaves_the_name_to_the_cleanup(tmp_path, monkeypatch):
+    """A ``dup()`` that fails (EMFILE) after the claim: the receiver is already the run's, so the cleanup removes the
+    name and releases the lock."""
+    import socket
+
+    from forklift_core.sensors import scan_receiver as sr
+
+    def no_dup(self):
+        raise OSError(24, "Too many open files")
+
+    path = tmp_path / "scan.sock"
+    held = _held()
+    monkeypatch.setattr(socket.socket, "dup", no_dup)
+    with pytest.raises(OSError):
+        _bind(path, held)
+    monkeypatch.undo()
+    assert held.scan_receiver is not None and path.exists()
+    assert tool._remove_scan_path(held) is None  # noqa: SLF001
+    assert not path.exists() and sr.holder(path) is None
+
+
+def test_a_name_the_cleanup_could_not_remove_is_reported(tmp_path, monkeypatch):
+    from forklift_core.sensors import scan_receiver as sr
+
+    path = tmp_path / "scan.sock"
+    held = _held()
+    _bind(path, held).close()
+
+    def refused(p, *a, **k):
+        raise PermissionError("refused")
+
+    monkeypatch.setattr(sr.os, "unlink", refused)
+    left = tool._remove_scan_path(held)  # noqa: SLF001
+    monkeypatch.undo()
+    assert left.startswith("PermissionError") and path.exists() and sr.holder(path) is None
+    path.unlink()
 
 
 def test_the_precheck_refuses_a_fifo_the_vehicle_file_names(tmp_path, capsys, monkeypatch):
@@ -432,65 +568,12 @@ def test_the_precheck_refuses_a_fifo_the_vehicle_file_names(tmp_path, capsys, mo
     assert "input_not_regular:chassis_model" in rec["refused"] and rec["opened"] == []
 
 
-def test_a_failed_copy_before_the_bind_leaves_no_name(tmp_path, monkeypatch):
-    """Codex U3e-1 implementation round 4 P2-1: the kept copy is made before the bind, so a copy that fails (EMFILE)
-    leaves no bound name behind and nothing in ``held``."""
-    import socket
-    from types import SimpleNamespace
-
-    def no_dup(self):
-        raise OSError(24, "Too many open files")
-
-    monkeypatch.setattr(socket.socket, "dup", no_dup)
-    path = tmp_path / "scan.sock"
-    held = SimpleNamespace(scan_path=None, scan_ino=None, scan_keep=None)
-    with pytest.raises(OSError):
-        tool._bind_own_socket(path, held)  # noqa: SLF001
-    assert not path.exists() and held.scan_path is None and held.scan_keep is None
-
-
 def test_a_broken_vehicle_file_is_a_refusal_not_a_traceback(tmp_path):
     """Codex U3e-1 implementation round 4 P3: a vehicle.yaml that does not parse is refused by name."""
     veh = tmp_path / "vehicle.yaml"
     veh.write_text("chassis_model: [unclosed\n")
     out = tool._vehicle_files_refused(veh)  # noqa: SLF001
     assert len(out) == 1 and out[0].startswith("input_unreadable:vehicle:")
-
-
-def test_a_transient_inode_read_after_the_bind_is_retried_and_the_name_removed(tmp_path, monkeypatch):
-    """Codex U3e-1 implementation round 5 P2: the first lstat after the bind failing (ESTALE) is retried while held."""
-    import errno
-    import os
-    from types import SimpleNamespace
-
-    path = tmp_path / "scan.sock"
-    real_lstat, calls = os.lstat, []
-
-    def flaky(p, *a, **k):
-        if str(p) == str(path) and not calls:
-            calls.append(p)
-            raise OSError(errno.ESTALE, "Stale file handle")
-        return real_lstat(p, *a, **k)
-
-    monkeypatch.setattr(tool.os, "lstat", flaky)
-    held = SimpleNamespace(scan_path=None, scan_ino=None, scan_keep=None)
-    s = tool._bind_own_socket(path, held)  # noqa: SLF001
-    s.close()
-    assert calls and held.scan_ino is not None
-    assert tool._remove_scan_path(held) is None and not path.exists()  # noqa: SLF001
-
-
-def test_a_name_whose_inode_was_never_read_is_reported_not_removed_blind(tmp_path):
-    """Codex U3e-1 implementation round 5 P2: without the inode the name is left and named for the end row."""
-    import socket
-    from types import SimpleNamespace
-
-    path = tmp_path / "scan.sock"
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-    s.bind(str(path))
-    held = SimpleNamespace(scan_path=str(path), scan_ino=None, scan_keep=s)
-    assert tool._remove_scan_path(held) == "inode_unknown"  # noqa: SLF001
-    assert path.exists() and held.scan_keep is None
 
 
 class _Loop:

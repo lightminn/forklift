@@ -13,9 +13,10 @@ PINNED = "34300099fadfc772965962dec837bf436706188f"  # Slamtec/sllidar_ros2 2024
 
 
 IMAGE_ID = "sha256:" + "c" * 64
+PORT = "platform-3610000.usb-usb-0:2.1:1.0"
 
 
-def run_launcher(tmp_path, *args, env=None, image=True, udev_serial=True):
+def run_launcher(tmp_path, *args, env=None, image=True, udev_serial=True, udev_path=PORT):
     """The launcher with a fake docker that prints its arguments (and answers ``image inspect`` with an ID when the
     image is there) and a fake udevadm."""
     fake = tmp_path / "bin"
@@ -25,6 +26,7 @@ def run_launcher(tmp_path, *args, env=None, image=True, udev_serial=True):
                                  + '; fi\nprintf "%s\\n" "$@"\n')
     (fake / "docker").chmod(0o755)
     serial = "ID_SERIAL_SHORT=0001\\n" if udev_serial else ""
+    serial += f"ID_PATH={udev_path}\\n" if udev_path else ""
     (fake / "udevadm").write_text('#!/bin/sh\nprintf "ID_VENDOR_ID=10c4\\nID_MODEL_ID=ea60\\n' + serial + '"\n')
     (fake / "udevadm").chmod(0o755)
     full = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", **(env or {})}
@@ -75,7 +77,7 @@ def test_a_device_given_by_link_passes_the_real_devices_group(tmp_path):
     link.symlink_to(dev)
     argv = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s")).stdout.splitlines()
     assert argv[argv.index("--group-add") + 1] == str(os.stat(link).st_gid)  # followed
-    assert "stat -L" in (REPO / "tools/ros2_dev.sh").read_text()
+    assert argv[argv.index("--device") + 1] == f"{dev}:{dev}"  # the node itself (Codex ④a impl round 1 P1)
 
 
 # --- 7a-3a: the run id, the source facts and the bench arguments ---
@@ -163,10 +165,102 @@ def test_a_leading_zero_delay_is_read_as_decimal(tmp_path):
     assert "held 999 ms" in res.stderr
 
 
-def test_a_usb_adapter_without_a_serial_gives_no_usb_fact(tmp_path):
-    """Codex 7a-3a round 1 P2-3: adapters share vendor and product ids -- no serial, no identity."""
+def test_a_usb_adapter_without_a_serial_is_named_by_its_port(tmp_path):
+    """④a Task 2 (was Codex 7a-3a round 1 P2-3): adapters share vendor and product ids -- without a serial the
+    adapter is told by its udev ID_PATH (the USB port)."""
     res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
                        env={"FORKLIFT_SCAN_SOURCE": "sdk"}, udev_serial=False)
+    assert res.returncode == 0 and f"--usb-id 10c4:ea60:path={PORT}" in res.stdout.splitlines()[-1]
+
+
+def test_no_serial_and_no_port_gives_no_usb_fact(tmp_path):
+    res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
+                       env={"FORKLIFT_SCAN_SOURCE": "sdk"}, udev_serial=False, udev_path=None)
+    assert res.returncode == 0 and "--usb-id" not in res.stdout and "usb unknown" in res.stderr
+
+
+def test_a_by_path_device_is_named_by_its_port_even_with_a_serial(tmp_path):
+    """Two adapters with the same serial: the operator names the LiDAR by its /dev/serial/by-path link, and the fact
+    is the port, so another port is another source."""
+    link = tmp_path / "serial" / "by-path" / "platform-usb-0:2.1:1.0-port0"
+    link.parent.mkdir(parents=True)
+    link.write_text("")
+    res = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s"), env={"FORKLIFT_SCAN_SOURCE": "sdk"})
+    assert res.returncode == 0, res.stderr
+    assert f"--usb-id 10c4:ea60:path={PORT}" in res.stdout.splitlines()[-1]
+    other = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s"), env={"FORKLIFT_SCAN_SOURCE": "sdk"},
+                         udev_path="platform-3610000.usb-usb-0:2.2:1.0")
+    assert "--usb-id 10c4:ea60:path=platform-3610000.usb-usb-0:2.2:1.0" in other.stdout.splitlines()[-1]
+
+
+def test_a_by_path_link_maps_the_node_it_names_not_the_link(tmp_path):
+    """Codex ④a impl round 1 P1: a by-path name holds colons, and docker's --device takes host:container[:perms], so
+    the link itself is refused. The node the link names goes into --device and the driver; udev still reads the link."""
+    dev = tmp_path / "ttyUSB3"
+    dev.write_text("")
+    link = tmp_path / "serial" / "by-path" / "platform-3610000.usb-usb-0:2.1:1.0-port0"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(dev)
+    res = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s"), env={"FORKLIFT_SCAN_SOURCE": "sdk"})
+    assert res.returncode == 0, res.stderr
+    argv = res.stdout.splitlines()
+    assert argv[argv.index("--device") + 1] == f"{dev}:{dev}"
+    assert f"serial_port:={dev} " in argv[-1] and str(link) not in argv[-1]
+    assert f"--usb-id 10c4:ea60:path={PORT}" in argv[-1]
+
+
+def test_a_re_enumerated_device_is_mapped_anew_on_the_next_start(tmp_path):
+    """Codex ④a impl round 1 (missing test): after a USB loss the kernel may give the adapter another node; the stable
+    link then names it, and the service's next start maps that node -- never the one a container held."""
+    link = tmp_path / "serial" / "by-id" / "usb-Silicon_Labs_CP2102N-if00-port0"
+    link.parent.mkdir(parents=True)
+    first, second = tmp_path / "ttyUSB0", tmp_path / "ttyUSB1"
+    for d in (first, second):
+        d.write_text("")
+    link.symlink_to(first)
+    argv = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s")).stdout.splitlines()
+    assert argv[argv.index("--device") + 1] == f"{first}:{first}"
+    link.unlink()
+    link.symlink_to(second)  # re-enumerated
+    argv = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s")).stdout.splitlines()
+    assert argv[argv.index("--device") + 1] == f"{second}:{second}" and f"serial_port:={second} " in argv[-1]
+
+
+def test_udev_is_asked_about_the_same_node_docker_gets(tmp_path):
+    """Codex ④a impl round 2 P2: one resolution of the link for both the udev facts and the mapping, so a link that
+    moves in between cannot pair one device's facts with another's scans."""
+    dev = tmp_path / "ttyUSB4"
+    dev.write_text("")
+    link = tmp_path / "serial" / "by-path" / "platform-usb-0:2.1:1.0-port0"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(dev)
+    run_launcher(tmp_path, "--help")  # writes the fakes
+    asked = tmp_path / "udev_args"
+    (tmp_path / "bin" / "udevadm").write_text(f'#!/bin/sh\necho "$@" >> {asked}\n'
+                                              'printf "ID_VENDOR_ID=10c4\\nID_MODEL_ID=ea60\\nID_PATH=p-1\\n"\n')
+    full = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FORKLIFT_SCAN_SOURCE": "sdk"}
+    res = subprocess.run(["bash", str(REPO / "tools/ros2_dev.sh"), "scan-a2m12", str(link), str(tmp_path / "s")],
+                         env=full, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    assert f"--name={dev}" in asked.read_text() and str(link) not in asked.read_text()
+    assert "--usb-id 10c4:ea60:path=p-1" in res.stdout.splitlines()[-1]  # still judged by-path from the link's name
+
+
+def test_a_by_path_device_without_a_port_gives_no_usb_fact_not_the_serial(tmp_path):
+    """Codex ④a impl round 1 P2: by-path was chosen because the serial does not tell the adapters apart, so falling
+    back to it would name the wrong source."""
+    link = tmp_path / "serial" / "by-path" / "platform-usb-0:2.1:1.0-port0"
+    link.parent.mkdir(parents=True)
+    link.write_text("")
+    res = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s"), env={"FORKLIFT_SCAN_SOURCE": "sdk"},
+                       udev_path=None)
+    assert res.returncode == 0 and "--usb-id" not in res.stdout and "usb unknown" in res.stderr
+
+
+@pytest.mark.parametrize("bad", ["platform usb", "a/b", "x;y"])
+def test_a_port_outside_the_fact_alphabet_gives_no_usb_fact(tmp_path, bad):
+    res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
+                       env={"FORKLIFT_SCAN_SOURCE": "sdk"}, udev_serial=False, udev_path=bad)
     assert res.returncode == 0 and "--usb-id" not in res.stdout and "usb unknown" in res.stderr
 
 
@@ -321,3 +415,33 @@ def test_the_scan_launcher_inspects_its_image_once(tmp_path):
                          env=full, capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     assert count.read_text().count("x") == 1
+
+
+SERVICE_RUN = "b" + "0123456789abcdef0123456789abcde"
+
+
+def test_the_scan_service_run_id_reaches_the_node_both_adapters_and_the_raw_status(tmp_path):
+    """④a Task 3: the wrapper decides the run id; the node stamps it, the SDK adapter checks frames against it, and
+    the raw adapter writes it only into its status file (--status-run-id, never --run-id)."""
+    res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
+                       env={"FORKLIFT_SCAN_RUN_ID": SERVICE_RUN, "FORKLIFT_SURVEY_SOCKET": "scan_sdk.sock"})
+    assert res.returncode == 0, res.stderr
+    cmd = res.stdout.splitlines()[-1]
+    assert f"forklift_run_id:={SERVICE_RUN}" in cmd
+    survey = cmd[cmd.index("--socket /run/forklift-scan/scan_sdk.sock"):cmd.index("__node:=real_scan_adapter_survey")]
+    assert f"--run-id {SERVICE_RUN}" in survey
+    first = cmd[cmd.rindex("real_scan_adapter.py --socket /run/forklift-scan/scan.sock"):]
+    assert f"--status-run-id {SERVICE_RUN}" in first and "--source raw" in first and " --run-id" not in first
+
+
+def test_without_a_service_run_id_the_raw_status_names_the_launchers_own(tmp_path):
+    cmd = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s")).stdout.splitlines()[-1]
+    run = re.search(r"forklift_run_id:=([0-9a-f]{16})\b", cmd).group(1)
+    assert f"--status-run-id {run}" in cmd
+
+
+@pytest.mark.parametrize("bad", ["0123456789abcdef0123456789abcdef", "abc", "B" + "0" * 31, "b" + "0" * 32, "b0 1"])
+def test_a_service_run_id_that_is_not_one_is_refused(tmp_path, bad):
+    res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
+                       env={"FORKLIFT_SCAN_RUN_ID": bad})
+    assert res.returncode == 2 and "FORKLIFT_SCAN_RUN_ID" in res.stderr

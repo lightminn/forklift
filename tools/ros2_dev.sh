@@ -57,27 +57,50 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
     image="${image_id}"  # run what was inspected: a tag moved in between never runs under the recorded ID
     # this run's id: the node stamps it into every v2 scan (patch 0002), the adapter drops any other run's. Its first
     # digit is a-f, so the ROS parameter parser never reads it as a number (an all-digit id would be an integer)
-    run_id="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-    run_id="$(printf '%x' $(( 10 + 0x${run_id:0:2} % 6 )))${run_id:1}"
-    # the LiDAR's USB adapter as udev names it (vendor:product:serial; empty when udev cannot say) and this host
+    if [[ -n "${FORKLIFT_SCAN_RUN_ID:-}" ]]; then
+        # the scan service's wrapper decides it (④a Task 3) and checks both adapters' status files against it
+        if ! [[ "${FORKLIFT_SCAN_RUN_ID}" =~ ^[a-f][0-9a-f]{7,31}$ ]]; then
+            echo "FORKLIFT_SCAN_RUN_ID must be 8-32 lowercase hex starting a-f, not '${FORKLIFT_SCAN_RUN_ID}'" >&2
+            exit 2
+        fi
+        run_id="${FORKLIFT_SCAN_RUN_ID}"
+    else
+        run_id="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+        run_id="$(printf '%x' $(( 10 + 0x${run_id:0:2} % 6 )))${run_id:1}"
+    fi
+    # the LiDAR's USB adapter as udev names it and this host (④a Task 2): vendor:product:serial, or
+    # vendor:product:path=<ID_PATH> -- the port -- when the adapter has no serial or the device is given by its
+    # /dev/serial/by-path link (two adapters with one serial); empty when udev cannot say (lidar_cfg.USB_FACT)
+    # the node the link names, resolved once (Codex ④a impl round 1 P1, round 2 P2): docker's --device is
+    # host:container[:perms] and a by-path name holds colons; udev is asked about the same node, so a link that moves
+    # in between cannot pair one adapter's facts with another's scans. by-path is judged from the link's own name
+    dev_node="$(readlink -f -- "${device}")"
     usb_id=""
     if command -v udevadm >/dev/null 2>&1; then
-        props="$(udevadm info --query=property --name="${device}" 2>/dev/null || true)"
+        props="$(udevadm info --query=property --name="${dev_node}" 2>/dev/null || true)"
         vid="$(sed -n 's/^ID_VENDOR_ID=//p' <<<"${props}")"
         pid="$(sed -n 's/^ID_MODEL_ID=//p' <<<"${props}")"
         serial="$(sed -n 's/^ID_SERIAL_SHORT=//p' <<<"${props}")"
-        if [[ -n "${vid}" && -n "${pid}" && -n "${serial}" ]]; then
-            usb_id="${vid}:${pid}:${serial}"  # no serial, no identity: adapters share vendor and product ids
+        port="$(sed -n 's/^ID_PATH=//p' <<<"${props}")"
+        [[ "${port}" =~ ^[A-Za-z0-9._:+-]+$ ]] || port=""
+        [[ "${serial}" =~ ^[A-Za-z0-9._-]+$ ]] || serial=""
+        if [[ "${vid}" =~ ^[0-9a-f]{4}$ && "${pid}" =~ ^[0-9a-f]{4}$ ]]; then
+            if [[ -n "${port}" && ( -z "${serial}" || "${device}" == */serial/by-path/* ) ]]; then
+                usb_id="${vid}:${pid}:path=${port}"
+            elif [[ -n "${serial}" && "${device}" != */serial/by-path/* ]]; then
+                # a by-path name was chosen because the serial does not tell the adapters apart: no port, no fact
+                usb_id="${vid}:${pid}:${serial}"
+            fi
         fi
     fi
     host_name="$(hostname)"
     echo "scan run ${run_id}: image ${image_tag} id ${image_id}, usb ${usb_id:-unknown}, host ${host_name}" >&2
     docker_args+=(
-        --device "${device}:${device}"
-        --group-add "$(stat -L -c %g "${device}")"  # the device's own group, through a by-id link
+        --device "${dev_node}:${dev_node}"
+        --group-add "$(stat -c %g "${dev_node}")"  # the device's own group, not a by-id link's
         --mount "type=bind,src=${sock_dir},dst=/run/forklift-scan"
     )
-    driver="ros2 run sllidar_ros2 sllidar_node --ros-args -p serial_port:=${device} -p serial_baudrate:=256000"
+    driver="ros2 run sllidar_ros2 sllidar_node --ros-args -p serial_port:=${dev_node} -p serial_baudrate:=256000"
     driver+=" -p frame_id:=laser -p angle_compensate:=true -p scan_mode:=Sensitivity -r scan:=/sensors/lidar/scan_raw"
     driver+=" -r scan_sdk:=/sensors/lidar/scan_raw_sdk"  # forklift patch 0001 (PR 7a-2)
     driver+=" -r scan_sdk_info:=/sensors/lidar/scan_sdk_info -p forklift_run_id:=${run_id}"  # patch 0002 (7a-3)
@@ -110,6 +133,9 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
         exit 2
     fi
     adapter+=" --source ${source}"
+    if [[ "${source}" == "raw" ]]; then
+        adapter+=" --status-run-id ${run_id}"  # the status file only: raw frames keep their call-start form
+    fi
     # the source facts every v2 frame carries (the host compares them with lidar.yaml timing.applies_to)
     sdk_facts=" --run-id ${run_id} --image-id $(printf '%q' "${image_id}") --host $(printf '%q' "${host_name}")"
     if [[ -n "${usb_id}" ]]; then
