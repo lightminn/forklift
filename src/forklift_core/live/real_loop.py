@@ -1954,9 +1954,11 @@ class RealLoop:
         return grid
 
     def planning_ready(self) -> bool:
-        """The planning grid of the frozen pallet and the applied correction generation is installed, and the layer's
-        installed result is the current key's -- mission, path, exemption and load too (transport plan PR-b 3, Codex
-        PR-b round 1 P2-4): the core asks its plans on it."""
+        """The planning grid of the frozen pallet and the applied correction generation is installed, and the layer is
+        not installing a newer result (transport plan PR-b 3, Codex PR-b round 1 P2-4): the core asks its plans on it.
+        The layer's last job can still carry the previous phase's path on a transition tick (Codex PR-b round 2): the
+        planning occupancy does not read the path or the exemption (``real_layer._compute``: the raw snapshot at the
+        job's correction generation with the frozen pallet suppressed), so it is the one this key names."""
         return self._planning_ready() and (self.real_layer is None or not self.real_layer.installing())
 
     def _planning_ready(self) -> bool:

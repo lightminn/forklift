@@ -58,6 +58,7 @@ import hashlib
 import json
 import math
 import time
+import copy
 import dataclasses
 from dataclasses import asdict, dataclass, replace
 from types import SimpleNamespace
@@ -343,6 +344,7 @@ class MissionCore:
         # transport plan PR-b 3 (real_transport_core): a plan waiting for the planning grid of the applied correction
         # (``site``, ``submit(t, rear)``, ``undo()``) and the first need's time of the wait it belongs to
         self.grid_need = None
+        self.endpoint_stop_t = None  # transport plan PR-b 1: the tick a final goal miss stopped the wheels on
         self.grid_since: float | None = None
         self._asking = None  # the grid need being submitted now (its pending plan keeps it for a correction re-ask)
         self.observe_failed_needed: dict | None = None  # a discarded re-observation plan (live) to ask again
@@ -521,6 +523,8 @@ class MissionCore:
         state["transitions"].append({"from": ms.phase, "to": next_phase, "time_s": t})
         mission_ = self.commands.mission
         self.cargo.on_transition(ms.phase, next_phase, None if mission_ is None else mission_.pallet_id)
+        if next_phase == "withdraw" and self.real_transport_core():
+            self._withdraw_from_stop(t)  # PR-b 1: before the known-pallet certificate, which makes its own from the stop
         if obstacle is not None and obstacle["layer"].known_enabled:
             self.known_transition(ms.phase, next_phase, t)
         hooks.echo("TRANSITION " + hooks.record_json(state["transitions"][-1]))
@@ -727,6 +731,32 @@ class MissionCore:
         elif ms.phase == "return_home":
             transition("home_settle", t)
         return SimpleNamespace(stop=False, rear=rear)
+
+    def _withdraw_from_stop(self, t: float) -> None:
+        """Transport plan PR-b 1: the withdraw straight made again where the truck stands as the withdraw begins (after
+        the lower) -- back along its own heading, the planned length -- so a stop off the planned goal (an
+        endpoint_off_tolerance arrival, or inside the tolerance) never steers the forks inside the pallet toward the
+        planned line."""
+        paths, trackers, state, hooks = self.paths, self.trackers, self.state, self.hooks
+        rear_ = np.asarray(hooks.rear(), dtype=float)
+        length_ = float(paths["withdraw"].length_m)
+        count_ = max(2, int(math.ceil(length_ / 0.02)) + 1)
+        s_ = np.linspace(0.0, length_, count_)
+        straight_ = np.column_stack((rear_[0] - s_ * math.cos(rear_[2]), rear_[1] - s_ * math.sin(rear_[2]),
+                                     np.full(count_, rear_[2])))
+        fields_ = {"poses": straight_, "directions": np.full(count_, -1, dtype=np.int8),
+                   "curvatures_inv_m": np.zeros(count_)}
+        if dataclasses.is_dataclass(paths["withdraw"]):
+            paths["withdraw"] = replace(paths["withdraw"], **fields_)
+        else:  # a path stand-in without dataclass fields (test rigs): a shallow copy, the planned path untouched
+            paths["withdraw"] = copy.copy(paths["withdraw"])
+            for key_, value_ in fields_.items():
+                setattr(paths["withdraw"], key_, value_)
+        state.setdefault("paths", {})["withdraw"] = hooks.path_record(paths["withdraw"])
+        trackers["withdraw"] = RearAxlePathTracker(straight_, paths["withdraw"].directions,
+                                                   paths["withdraw"].curvatures_inv_m, trackers["withdraw"].config)
+        state.setdefault("withdraw_from_stop", []).append(
+            {"time_s": float(t), "rear": [float(v) for v in rear_], "length_m": length_})
 
     def _s10_end(self, t: float) -> None:
         """S10 case A's end at the carry height (design 2026-11-19-known-pallet-start 3): the forks carry the pallet
@@ -3114,10 +3144,13 @@ class MissionCore:
                     ms.last_tracking = tracking
         else:
             ms.dock_stop_ticks = 0
+        # transport plan PR-b 1: with real_transport_core the withdraw's end is a final goal like the legs' (its miss is
+        # warned and taken where the truck stands below, never a stall replan inside the pallet)
+        endpoint_phases_ = ("transport", "return_home") + (("withdraw",) if self.real_transport_core() else ())
         goal_heading_miss = (
             slam is not None
             and not dock_stop
-            and ms.phase in ("transport", "return_home")
+            and ms.phase in endpoint_phases_
             and tracking.status == "failed"
             and tracking.failure == "endpoint_heading"
             and not tracking.at_cusp
@@ -3141,7 +3174,8 @@ class MissionCore:
             tracking = replace(tracking, status="braking", speed_mps=0.0)
         stalled = (
             slam is not None
-            and ms.phase in ("transport", "return_home")
+            and ms.phase in endpoint_phases_
+            and not (ms.phase == "withdraw" and (tracking.at_cusp or tracking.off_path))
             and tracking.speed_mps == 0.0
             and slam["stop_now"]
             and (
@@ -3160,10 +3194,31 @@ class MissionCore:
                 )
             )
         )
-        if stalled and goal_heading_miss:
+        real_end_ = self.real_transport_core() and not d7_owned and ms.phase in endpoint_phases_
+        if real_end_ and (stalled or goal_heading_miss):
+            # transport plan PR-b 1 (Codex PR-b round 3 P1-2): the miss's wheels 0 from the tick it is seen, as a step
+            # (the e-stop's), not the braking ramp's last steps. Not the real loop's wait frame: it holds the steering
+            # where it is and its axis watch latches the run while the steering still settles on the last command.
+            self.endpoint_stop_t = float(t)
+        if stalled and goal_heading_miss and not real_end_:
+            # (on the transport core the stand is a whole second from the first stop, Codex PR-b round 3 P2-1)
             ms.slam_stall_ticks = max(ms.slam_stall_ticks, ticks_for(1.0, dt) - 1)
         ms.slam_stall_ticks = ms.slam_stall_ticks + 1 if stalled else 0
-        if ms.slam_stall_ticks >= ticks_for(1.0, dt) and d7_owned:
+        if (ms.slam_stall_ticks >= ticks_for(1.0, dt) and self.real_transport_core() and not d7_owned
+                and not tracking.at_cusp and not tracking.off_path):
+            # transport plan PR-b 1: stood 1 s at the final goal outside its tolerance -- a warning and a record, and
+            # the mission goes on from where the truck stands (the return arrives here, the transport lowers here); no
+            # synchronous stall replan (the user's 2026-12-05 rule: an accuracy shortfall is shown, not refused)
+            ms.slam_stall_ticks = 0
+            row_ = {"phase": ms.phase, "position_error_m": float(tracking.position_error_m),
+                    "yaw_error_rad": float(tracking.yaw_error_rad), "failure": tracking.failure,
+                    "rear": [float(v) for v in rear]}
+            state.setdefault("endpoint_off_tolerance", []).append({"time_s": float(t), **row_})
+            warn_ = getattr(hooks, "warn", None)
+            if warn_ is not None:
+                warn_(t, "endpoint_off_tolerance", row_, key=ms.phase)  # one per stage (Codex PR-b round 3 P2-2)
+            tracking = replace(tracking, status="arrived", speed_mps=0.0)
+        elif ms.slam_stall_ticks >= ticks_for(1.0, dt) and d7_owned:
             # Plan D7c (c)/(d): after a docked straight or during a
             # re-approach, a retry instead of transport_recovery_after_docking.
             ms.slam_stall_ticks = 0
@@ -7616,6 +7671,9 @@ class MissionCore:
         escape_stop_ = (getattr(options, "escape_start_release", "off") == "on"
                         and getattr(self, "_escape_guard_stop_t", None) == float(t))
         obstacle_hold = obstacle_hold or escape_stop_  # a released escape stopped: a hold, then a step to zero
+        # transport plan PR-b 1: a final goal missed -- the wheels stepped to zero below, the steering free (a hold
+        # would make the real loop's wait frame, whose axis watch latches while the steering settles)
+        endpoint_stop_ = self.endpoint_stop_t is not None and self.endpoint_stop_t == float(t)
         field_open_ = getattr(self, "field_recovery", None) is not None
         if field_open_:
             # 4d-2b-2: an open field recovery holds the wheels whatever is asked (the steering held; the vehicle side's
@@ -7678,6 +7736,8 @@ class MissionCore:
                 wheel_speed = 0.0  # the start backoff's guard stopped it: the same step as the e-stop's
             if escape_stop_:
                 wheel_speed = 0.0  # a released escape's guard stopped it: the same step as the e-stop's
+            if endpoint_stop_:
+                wheel_speed = 0.0  # transport plan PR-b 1: a final goal missed -- the same step as the e-stop's
             state["command_speed"] = wheel_speed
         elif getattr(options, "low_clearance_guard", "off") == "on":
             # no slew without the obstacle layer: the guard's cap as a step (plan D4)
@@ -9418,7 +9478,9 @@ class MissionCore:
             site=site, job=job, t=float(t), rear=tuple(float(v) for v in rear), applied=applied,
             mode=slam["tracker"].mode if slam is not None else None, hold=self.hold_count(),
             gen=self.commands.mission_gen, phase=self.ms.phase, ctx=ctx, wall=self.hooks.wall(), moving_since=None,
-            answer=None, answered_s=None, grid=self._asking)
+            answer=None, answered_s=None, grid=self._asking,
+            # PR-b 3 (Codex PR-b round 2 P2): the grid generation a grid plan was asked on
+            version=None if self.obstacle is None else self.obstacle.get("version"))
         self.state.setdefault("async_plans", []).append(
             {"site": site, "job": job, "requested_s": float(t), "phase": self.ms.phase,
              "asked": self._plan_context(rear, applied)})
@@ -9448,6 +9510,11 @@ class MissionCore:
         elif self.ms.phase != p.phase:
             return "phase"
         if self._applied_now() != p.applied:
+            return "correction"
+        if (getattr(p, "grid", None) is not None and self.obstacle is not None
+                and self.obstacle.get("version") != getattr(p, "version", None)):
+            # transport plan PR-b 3 (Codex PR-b round 2 P2): a correction A -> B -> A while the worker computed leaves
+            # the applied correction as asked but the grid two generations old -- asked again on the grid of now
             return "correction"
         if (p.site == "live_leg" and (p.ctx or {}).get("turnaround")
                 and getattr(self.hooks, "test_return_correction_drops", 0) > 0):

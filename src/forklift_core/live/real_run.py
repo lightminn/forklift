@@ -1628,7 +1628,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                   lambda *a: _register_check(box, sources.depth, a)),
                               operator=lambda r: box["loop"].operator_check(r), tick=tick, layer=layer,
                               occupancy=lambda: box["loop"].planning_occupancy(),
-                              grid_ready=lambda: box["loop"].planning_ready())  # PR-b 3 (read with the option on)
+                              grid_ready=lambda: box["loop"].planning_ready(),  # PR-b 3 (read with the option on)
+                              warn=lambda t, kind, values, key=None: box["loop"].warn(t, kind, values, key))  # PR-b 1
         core = asm.assemble(
             cfg=cfg, loaded_map_id=prep.map_id, geometry=prep.geometry, pallet_geometry=None, kinematics=kin,
             settings=prep.settings, planner_config=prep.planner, travel_config=prep.planner,

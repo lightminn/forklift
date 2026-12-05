@@ -451,6 +451,8 @@ class Rig:
                               # transport plan PR-b 3: the planning grid of the applied correction is installed
                               grid_ready=grid_ready if grid_ready is not None
                               else ((lambda: loop_box["loop"].planning_ready()) if real_layer else None),
+                              # transport plan PR-b: accuracy shortfalls the core goes on past (the loop's warning)
+                              warn=lambda t, kind, values, key=None: loop_box["loop"].warn(t, kind, values, key),
                               # U3b-2: the operating run without a depth source checks the D5 confirmation's region
                               confirmed_region=(lambda: loop_box["loop"].confirmed_region())
                               if operating and no_depth else None)

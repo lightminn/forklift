@@ -49,7 +49,7 @@ TICK_HOOKS = frozenset({
     "plan_return_leg", "plan_observation_leg", "safety_speed", "steering_position", "dump_tracking", "path_stats",
     "path_record", "wall", "lift_position", "save_npz", "known_pocket_frame", "build_pocket_check", "operator_check",
     "echo", "record_json", "snapshot", "write_paths", "show_path", "add_path_display", "now_s",
-    "build_bypass_pocket_check", "grid_ready",
+    "build_bypass_pocket_check", "grid_ready", "warn",
 })
 
 # the pocket check's exemption bands (sim/isaac/pocket_check.py PocketConfig band_along_m / band_across_m): the D5
@@ -122,7 +122,8 @@ class RealHooks:
 
     def __init__(self, *, lift_m, odom_base, ready, started, record, geometry, occupancy=None,
                  pocket_frame=None, pocket_check=None, operator=None, tick=None, layer=None,
-                 confirmed_region=None, grid_ready=None) -> None:
+                 confirmed_region=None, grid_ready=None, warn=None) -> None:
+        self._warn = warn  # (t, kind, values, key) -> the real loop's warning row (PR-b 1)
         self._grid_ready = grid_ready  # () -> the planning grid of the applied correction is installed (PR-b 3)
         self._confirmed_region = confirmed_region  # () -> the region this mission's D5 confirmation named (U3b-2)
         self._lift_m, self._odom_base, self._ready, self._started = lift_m, odom_base, ready, started
@@ -231,6 +232,12 @@ class RealHooks:
 
     def slam_odom_base(self):
         return self._odom_base()
+
+    def warn(self, t: float, kind: str, values: dict, key=None) -> None:
+        """Transport plan PR-b: an accuracy shortfall the core goes on past, shown and recorded (the loop's warning,
+        once per mission, kind and ``key``)."""
+        if self._warn is not None:
+            self._warn(t, kind, values, key)
 
     def grid_ready(self) -> bool:
         """Transport plan PR-b 3: the planning grid of the correction applied now is installed (a plan asked now sees

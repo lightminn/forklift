@@ -62,6 +62,7 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     "operator_check": (_C, False),  # the operator's answer to a confirmation request (4d-2b-1; the console in 4e-2)
     # records and displays
     "path_record": (_R, False), "write_paths": (_R, False), "record_json": (_R, False), "save_npz": (_R, False),
+    "warn": (_R, True),  # transport plan PR-b: an accuracy shortfall shown and recorded (the real loop's warning)
     "save_capture": (_R, False), "dump_tracking": (_R, False), "path_stats": (_R, False), "echo": (_R, False),
     "show_path": (_R, False), "add_path_display": (_R, False), "set_inset": (_R, False),
     "set_inset_estimate": (_R, False), "set_inset_status": (_R, False), "snapshot": (_R, False),

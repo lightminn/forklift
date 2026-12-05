@@ -176,3 +176,26 @@ def test_the_planning_grid_is_ready_only_when_the_layers_result_is_the_current_k
     assert r.loop.planning_ready() is False
     monkeypatch.setattr(r.loop.real_layer, "installing", lambda *a, **k: False)
     assert r.loop.planning_ready() is True
+
+
+def test_a_plan_asked_on_an_older_grid_generation_is_dropped_even_when_the_correction_returns(monkeypatch):
+    """Codex PR-b round 2 P2: a correction A -> B -> A while the worker computes leaves the applied correction equal to
+    the asked one, but the grid it was asked on is two generations old. On the transport core the plan is dropped as a
+    correction and asked again on the grid installed now."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=CORE)
+    core = r.core
+    orig = core._request
+    bumped = []
+
+    def request(site, name, payload, t, rear, applied, ctx):
+        orig(site, name, payload, t, rear, applied, ctx)
+        if site == "live_leg" and core.ms.phase == "transport" and not bumped:
+            core.obstacle["version"] += 2  # A -> B -> A: two re-projections, the same correction in the end
+            bumped.append((core.pending.job, core.state["async_plans"]))  # its rows (the run's end clears the state)
+    monkeypatch.setattr(core, "_request", request)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: core.commands.status in ("done", "failed", "cancelled", "recovery_required"))
+    assert (core.commands.status, core.commands.end_reason) == ("done", "complete")
+    job, plans = bumped[0]
+    assert {row["job"]: row for row in plans}[job].get("dropped") == "correction"

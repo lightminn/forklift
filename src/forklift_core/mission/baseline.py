@@ -33,6 +33,7 @@ MISSION_KEYS = {
         "adoption_zone",  # plan 2026-10-28-adoption-zone-check: each adoption's check, the refusal
         "cusp_replans", "stall_replans", "docking_retries", "cusp_heading_watch", "cusp_stalls", "cusp_heading_hold",
         "async_plans", "async_plan_drops",
+        "endpoint_off_tolerance", "withdraw_from_stop",  # transport plan PR-b 1 (Codex PR-b round 3 P3)
         "delivery_docking", "insertion_error", "insertion_measured", "insertion_truth_yaw_rad",
         "withdraw_certificate", "withdraw_tracking", "lift_tilt_peak", "slam_error_insert_end", "return_home_error",
         "tracking_failure", "handoff", "recoveries",
