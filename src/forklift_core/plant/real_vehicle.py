@@ -37,7 +37,8 @@ _TOP = {"schema", "chassis_model", "wheel_counts", "wheel_radius", "steering_map
 _OPTIONAL = {"chassis_model", "lift"}  # lift: absent or null is the provisional section (lift multi-turn plan 2.7)
 FOLD_MARGIN_COUNTS = 16000  # the firmware's fold check takes 16383 (drive_config_valid); the gap is set under it
 ENC_GAP_MAX_US_CEIL = 20000  # the read-gap limit before the measured bound (plan 3.3), never raised by the derivation
-_STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad")
+_STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad",
+                     "command_margin_rad")
 _PROV_KEYS = {"source", "measured", "until"}
 
 
@@ -144,6 +145,15 @@ class RealVehicleConfig:
     lift: LiftConfig = field(default_factory=lambda: lift_from_mapping(None))  # in the calibration id (plan 2.7)
 
     @property
+    def command_curvature_range(self) -> tuple[float, float]:
+        """The curvatures a command may ask for: the steering map's ends drawn in by ``command_margin_rad`` on q, so a
+        target never sits on the joint limit the firmware latches STEER_OUT_OF_RANGE beyond (one KTH count past it,
+        transport plan PR-a, ws1 job 24830). The map's own range stays the physical one the measurements read."""
+        lo, hi = self.steering.angle_range
+        m = float(self.steering_control["command_margin_rad"])
+        return self.steering.curvature(lo + m), self.steering.curvature(hi - m)
+
+    @property
     def enc_gap_max_us(self) -> int:
         """The longest wheel-read gap the firmware allows: the largest step at the encoder bound inside it stays
         within the fold check's margin (FOLD_MARGIN_COUNTS), in whole ms, at most ENC_GAP_MAX_US_CEIL."""
@@ -219,6 +229,9 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
     if not isinstance(sc, dict) or set(sc) != {*_STEERING_CONTROL, "provenance"}:
         raise ValueError(f"steering_control must hold {list(_STEERING_CONTROL)} and provenance")
     control = {k: _positive(sc[k], f"steering_control.{k}") for k in _STEERING_CONTROL}
+    q_lo, q_hi = steering.angle_range
+    if not q_lo + control["command_margin_rad"] < 0 < q_hi - control["command_margin_rad"]:
+        raise ValueError("steering_control.command_margin_rad must leave both sides of straight ahead")
     prov["steering_control"] = _provenance(sc, "steering_control")
     tl = data["teleop_speed_limit"]
     if not isinstance(tl, dict) or set(tl) != {"mps", "provenance"}:
@@ -307,11 +320,13 @@ class DriveRefusal:
     curvature_range: tuple[float, float]
 
 
-def rear_drive_command(speed_mps: float, curvature_inv_m: float, cfg: RealVehicleConfig) -> RearDrive | DriveRefusal:
-    """Rear-axle speed and curvature (+ = left when moving forward) -> rear wheel rates and q."""
+def rear_drive_command(speed_mps: float, curvature_inv_m: float, cfg: RealVehicleConfig,
+                       curvature_range: tuple[float, float] | None = None) -> RearDrive | DriveRefusal:
+    """Rear-axle speed and curvature (+ = left when moving forward) -> rear wheel rates and q. ``curvature_range``
+    (default the map's own) bounds the request: a new command passes ``cfg.command_curvature_range``."""
     if not math.isfinite(speed_mps) or not math.isfinite(curvature_inv_m):
         raise ValueError("speed and curvature must be finite")
-    low, high = cfg.steering.curvature_range
+    low, high = cfg.steering.curvature_range if curvature_range is None else curvature_range
     kappa = curvature_inv_m
     if kappa > high:
         if kappa - high > CURVATURE_EDGE_TOL:

@@ -13,7 +13,7 @@ from test_teleop_bridge_cycle import VEH
 
 ROOT = Path(__file__).resolve().parents[3]
 KIN = RealKinematics(VEH)
-LOW, HIGH = KIN.cfg.steering.curvature_range
+LOW, HIGH = KIN.cfg.command_curvature_range  # the caps' bound: the map's ends drawn in by the command margin
 CAP = min(-LOW, HIGH)
 
 
@@ -215,3 +215,13 @@ def test_an_unqualified_imu_refuses_both_stages_until_the_imu_bypass(stage):
     assert ra.auto_ready_refusal(NOW, stage, ev) == "imu:unqualified"
     assert ra.auto_ready_refusal(NOW, stage, ev, bypass=frozenset({"imu"})) is None
     assert ra.auto_ready_refusal(NOW, stage, evidence()) is None  # off the operating run: no such check
+
+
+def test_a_cap_on_the_steering_maps_own_end_is_beyond_the_command_range():
+    """A cap at the map's end puts the target on the joint limit (the firmware's STEER_OUT_OF_RANGE one count past
+    it, ws1 job 24830): refused as beyond the steering's command range."""
+    plo, phi = KIN.cfg.steering.curvature_range
+    edge = min(-plo, phi)
+    wide = SimpleNamespace(curvature_limit_inv_m=edge)
+    assert any(r.startswith("curvature_beyond_steering") for r in refusal(
+        options(planner_config=wide, travel_config=wide), tracker=edge, preview=edge))

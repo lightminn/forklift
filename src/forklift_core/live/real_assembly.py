@@ -561,6 +561,7 @@ def assembly_record(core: MissionCore, cfg: ra.S10AConfig, curvatures: dict) -> 
                                "travel": opts["travel_config"].curvature_limit_inv_m,
                                "tracker": core.settings.get("tracker_curvature_inv_m"), **dict(curvatures)},
             "steering_curvature_range": [low, high],
+            "steering_command_curvature_range": list(kin.cfg.command_curvature_range),
             "steering_rate_rad_s": kin.steering_rate_rad_s, "s10a": {k: v for k, v in vars(cfg).items()}}
 
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import json
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -256,7 +257,10 @@ def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn
                 break
             time.sleep(0.05)
         answered = answer_until_ended(c, run, FULL_DURATION_S - 60)
-        code = run.finish(timeout=60)  # no signal: the run ends itself on mission_done (PR-a 8)
+        try:
+            code = run.finish(timeout=60)  # no signal: the run ends itself on mission_done (PR-a 8)
+        except subprocess.TimeoutExpired:  # latched and waiting (a FAULT's DISARM never reads DISARMED): judged
+            code = run.finish(signal.SIGTERM, timeout=30)  # after a signal, so the message tells the story
     rows = run.rows()
     try:
         judge_full(rows, code, state, opened_seen, answered)

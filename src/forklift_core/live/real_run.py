@@ -203,10 +203,11 @@ def read_map(bundle, cfg) -> tuple:
 
 
 def planning_settings(data: dict, kin) -> tuple:
-    """(settings, planner config, curvature cap): every cap is the steering's own range."""
+    """(settings, planner config, curvature cap): every cap is the steering's command range (the map's ends drawn in
+    by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a)."""
     from forklift_core.planning import pallet_mission as pm
 
-    low, high = kin.cfg.steering.curvature_range
+    low, high = kin.cfg.command_curvature_range
     cap = min(-float(low), float(high))
     settings = {k: data[k] for k in ("lift_target_m", "lift_rate_mps", "drive_acceleration_mps2",
                                      "withdraw_speed_mps")}
@@ -1566,8 +1567,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                stop_since=lambda n: box["loop"].rearm_stand(n))
         arbiter.rearm_refusal, arbiter.on_rearmed = permit.arbiter_callbacks()  # seconds -> ns (10.1)
         params = EncoderSpeedParams(radius_m=vehicle.wheel_radius_m, counts_per_rev=vehicle.counts_per_wheel_rev,
-                                    track_m=vehicle.track_m, kappa_max=prep.cap, axle_accel_mps2=0.5, max_age_s=0.1,
-                                    dt_min_s=0.02, dt_max_s=0.2)
+                                    track_m=vehicle.track_m,  # the physical range: a measurement, not a command
+                                    kappa_max=max(abs(k) for k in vehicle.steering.curvature_range),
+                                    axle_accel_mps2=0.5, max_age_s=0.1, dt_min_s=0.02, dt_max_s=0.2)
 
         def t_of(n):
             return (int(n) - prep.start_ns) / 1e9

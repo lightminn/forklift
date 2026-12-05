@@ -135,7 +135,8 @@ def test_no_adopted_mission_clears_the_latch():
 
 def test_the_creep_threshold_is_the_kinematics_own():
     sc = {"steering_rate_rad_s": 1.0, "creep_threshold_rad": 0.2, "presteer_threshold_rad": 0.02,
-          "straight_threshold_rad": 0.01, "provenance": {"source": "t", "measured": False, "until": "S4"}}
+          "straight_threshold_rad": 0.01, "command_margin_rad": 0.0031,
+          "provenance": {"source": "t", "measured": False, "until": "S4"}}
     loose = RealKinematics(real_vehicle_from_mapping(mapping(steering_control=sc), CHASSIS))
     target_q = math.atan(0.66 * 0.2)
     for kin, creeps in ((REAL, True), (loose, False)):

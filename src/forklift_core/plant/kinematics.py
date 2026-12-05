@@ -120,7 +120,7 @@ class RealKinematics:
         self.straight_threshold_rad = sc["straight_threshold_rad"]
 
     def command(self, speed_mps: float, curvature_inv_m: float) -> RealDrive | DriveRefusal:
-        out = rear_drive_command(speed_mps, curvature_inv_m, self.cfg)
+        out = rear_drive_command(speed_mps, curvature_inv_m, self.cfg, self.cfg.command_curvature_range)
         return out if isinstance(out, DriveRefusal) else RealDrive.of(out)
 
     def steering_targets(self, curvature_inv_m: float):

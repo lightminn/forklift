@@ -35,7 +35,7 @@ from test_core_async_plan import FakeJobs  # noqa: E402
 
 EPOCH = 9
 KIN = RealKinematics(VEH)
-CAP = min(-KIN.cfg.steering.curvature_range[0], KIN.cfg.steering.curvature_range[1])
+CAP = min(-KIN.cfg.command_curvature_range[0], KIN.cfg.command_curvature_range[1])  # the command range (PR-a)
 STAGES = ra.S10A_STAGES
 PALLET = (3.0, 0.0, 0.0)
 

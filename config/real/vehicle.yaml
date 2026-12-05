@@ -69,10 +69,15 @@ steering_control:
   # at, the creep / presteer / straight-ahead tolerances. Provisional copies of the simulation's settings on the
   # front wheel angle (steering_command_rate_rad_s 1.0, creep 0.05, presteer 0.02, recovery straight 0.01);
   # q is a different angle, so each is measured in S4 before it is trusted.
+  # command_margin_rad: a new command's q stays this far inside each end of the steering map (planner, tracker and
+  # RealKinematics.command read the curvature there), so a target never sits on the joint limit the firmware
+  # latches STEER_OUT_OF_RANGE beyond: 2 KTH7801 counts (12 bit, 1.534 mrad each; HIL full transport 2026-12-05
+  # latched on one count past the limit). Covers quantisation only; overshoot, zero error and noise come from S4.
   steering_rate_rad_s: 1.0
   creep_threshold_rad: 0.05
   presteer_threshold_rad: 0.02
   straight_threshold_rad: 0.01
+  command_margin_rad: 0.0031
   provenance: {source: simulation_settings_on_front_wheel_angle, measured: false, until: S4}
 
 teleop_speed_limit:
