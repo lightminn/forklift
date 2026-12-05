@@ -115,7 +115,9 @@ def test_a_b_submit_is_accepted_planned_approach_only_and_ends_done_once():
     assert set(r.core.paths) == {"approach"} and set(r.core.trackers) == {"approach"}
     assert b_state["kind"] == "B" and "arrival" in b_state
     (ev,) = [e for e in events if e.get("t") == "b_mission"]
-    assert ev["register_serial"] == reg["register_serial"] and ev["b"]["c_stop_distance_m"] == pytest.approx(0.8)
+    assert ev["register_serial"] == reg["register_serial"] and ev["b"]["c_stop_nominal_m"] == pytest.approx(0.8)
+    # the planner stops the lens as far out as the (possibly moved) stand puts it (round 5 P2)
+    assert ev["b"]["c_stop_distance_m"] == pytest.approx(0.8 + ev["b"]["stand_moved_back_m"])
     run_until(r, lambda: r.permit.state == ra.LATCHED)
     results = r.loop.session.results
     assert [(e["outcome"], e["reason"]) for e in results] == [("done", "approach_only_done")]
@@ -785,3 +787,49 @@ def test_the_stand_moves_back_to_clear_the_hull_by_the_standing_reach():
     b = {**plain, "hull_reach_m": 0.30}
     plan = SimpleNamespace(approach=SimpleNamespace(poses=poses))
     assert r.core._b_adoption_refusal(plan, {"b": b}) == "b_fork_clearance"  # noqa: SLF001
+
+
+def test_a_state_acquired_before_the_frame_was_whole_keeps_the_still_tolerance_even_if_delivered_after():
+    """Codex 10b-2 impl round 5 P1: a buffered STATE whose earliest acquisition (receipt less its delay bound) is not
+    past the write's completion is judged at the still tolerance."""
+    from types import SimpleNamespace
+
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    fd = r.loop._first_drive  # noqa: SLF001
+    fd["proven"], fd["violated"] = False, None
+    fd["whole_ns"] = whole = int(fd["first_byte_ns"]) + 5_000_000
+    st = SimpleNamespace(lift_m=fd["lift"], boot_id=1, mcu_time_us=123)
+    r.loop._sample_delay[(1, 123)] = (whole + 20_000_000, 0.045)  # noqa: SLF001 -- delivered 20 ms after, 45 ms bound
+    pose_ = r.loop.odom_pose
+    r.loop.odom_pose = (fd["odom"][0] + 0.0105, fd["odom"][1], fd["odom"][2])
+    r.loop._fd_on_state(st, whole + 20_000_000)  # noqa: SLF001
+    assert fd["violated"] == "pose_moved"
+    fd["violated"] = None  # the same excursion on a sample surely taken after the write: within the allowance
+    r.loop._sample_delay[(1, 124)] = (whole + 80_000_000, 0.045)  # noqa: SLF001
+    r.loop._fd_on_state(SimpleNamespace(lift_m=fd["lift"], boot_id=1, mcu_time_us=124), whole + 80_000_000)  # noqa: SLF001
+    r.loop.odom_pose = pose_
+    assert fd["violated"] is None
+
+
+def test_the_planner_stop_is_the_moved_stands():
+    """Codex 10b-2 impl round 5 P2: the effective lens stop the planner gets puts its end on the confirmed stand."""
+    r = b_rig()
+    b_registered(r)
+    loop = r.loop
+    loop._b_hull_reach = lambda: 0.30  # noqa: SLF001
+    got = loop._b_inputs_for(PID)  # noqa: SLF001
+    assert got["stand_moved_back_m"] > 0.0
+    assert got["c_stop_distance_m"] == pytest.approx(got["c_stop_nominal_m"] + got["stand_moved_back_m"])
+    g = r.core.geometry
+    stand_off = g.axle_to_fork_tip_m + 0.30 / 2 + got["c_stop_distance_m"] - got["lens_to_fork_tip_m"]
+    pal = r.core.targets.pallets[PID].pose
+    assert got["stand"][0] == pytest.approx(pal.x_m - stand_off, abs=1e-6)
+
+
+def test_the_hull_reach_is_sized_for_a_valid_moving_reading():
+    """Codex 10b-2 impl round 5 P2: the cap plus the slack (0.081 m/s seen at a 45 ms delay bound is under it)."""
+    r = b_rig()
+    assert r.loop._b_hull_reach() == pytest.approx(r.loop._b_preview_reach())  # noqa: SLF001
+    assert r.loop._speed_cap() + r.loop.B_PREVIEW_SPEED_SLACK_MPS >= 0.081  # noqa: SLF001

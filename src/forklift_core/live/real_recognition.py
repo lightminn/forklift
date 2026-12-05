@@ -604,7 +604,9 @@ class Recognition:
         hull_t = (hull.x_m, hull.y_m, hull.length_m, hull.width_m, hull.yaw_rad)
         area_t = (area.x_m, area.y_m, area.length_m, area.width_m, area.yaw_rad)
         stand_t = (stand.x_m, stand.y_m, stand.yaw_rad)
-        return {"c_stop_distance_m": float(s.c_stop_distance_m), "lens_to_fork_tip_m": lens_to_tip,
+        # the planner's stop is the moved stand's (Codex 10b-2 impl round 5 P2): the lens that much farther out
+        return {"c_stop_distance_m": float(s.c_stop_distance_m) + back, "c_stop_nominal_m": float(s.c_stop_distance_m),
+                "lens_to_fork_tip_m": lens_to_tip,
                 "hull": hull_t, "area": area_t, "stand": stand_t, "key": ba.geometry_key(hull_t, area_t, stand_t),
                 "bounds": dict(s.b_bounds), "stop_reach_m": reach, "hull_reach_m": float(hull_reach_m),
                 "stand_moved_back_m": back, "warnings": warnings}

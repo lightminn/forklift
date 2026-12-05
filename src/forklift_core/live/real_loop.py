@@ -1935,7 +1935,16 @@ class RealLoop:
         # have moved since it was written whole at its own speed -- before that, nothing (the MCU cannot act on a part
         # of a frame; round 4 P1)
         whole = fd.get("whole_ns")
-        travel = 0.0 if whole is None else fd["speed_mps"] * max(0.0, (int(rx_ns) - int(whole)) / 1e9 + 0.1)
+        # a STATE only counts as taken after the frame was whole when its earliest acquisition -- the receipt less its
+        # delay bound (the STATE age limit when there is none) -- is past that instant: a buffered sample delivered
+        # after the write still has the still tolerance (Codex 10b-2 impl round 5 P1)
+        key_ = (int(getattr(state, "boot_id", -1)), int(getattr(state, "mcu_time_us", -1)))
+        d_ = (self._sample_delay.get(key_) or (None, None))[1]
+        if d_ is None or not math.isfinite(float(d_)):
+            d_ = float(self.host.cfg.state_max_age_s)
+        acquired_lo = int(rx_ns) - int(float(d_) * 1e9)
+        travel = 0.0 if (whole is None or acquired_lo <= int(whole)) \
+            else fd["speed_mps"] * max(0.0, (int(rx_ns) - int(whole)) / 1e9 + 0.1)
         o, b = self.odom_pose, fd["odom"]
         dyaw = abs((float(o[2]) - float(b[2]) + math.pi) % (2 * math.pi) - math.pi)
         kappa = max(abs(float(k)) for k in self.kin.cfg.steering.curvature_range)
@@ -3086,17 +3095,11 @@ class RealLoop:
             (pal_.pose.x_m, pal_.pose.y_m, pal_.pose.yaw_rad), START_TOL_M, stop_reach_m=self._b_preview_reach(),
             hull_reach_m=self._b_hull_reach(), fork_margin_m=core.B_FORK_MARGIN_M)
 
-    # the possible-motion bound a standing or creeping truck may carry: 0.054 m/s seen on real parts (Codex 10b-2 impl
-    # round 3) with room; near the hull the booked speed is at most the cap, so the sweep's speed there is the larger
-    B_STAND_SPEED_FLOOR_MPS = 0.06
-
     def _b_hull_reach(self) -> float:
-        """The sweep's reach against the hull near the stand (Codex 10b-2 impl round 4 P2): at the larger of the cap
-        and the standing bound -- the speed the truck carries there while the path-end deceleration holds it."""
-        from forklift_core.planning import b_approach as ba
-
-        return ba.sweep_reach(self.core.geometry.unloaded_footprint,
-                              speed_mps=max(self._speed_cap(), self.B_STAND_SPEED_FLOOR_MPS), **self._b_stop_model())
+        """The sweep's reach against the hull near the stand (Codex 10b-2 impl rounds 4-5 P2): at the cap plus the
+        possible-motion slack, the bound a valid moving reading stays under (0.081 m/s seen at a 45 ms delay bound
+        with the 0.06 cap) -- the same speed the confirmed area is drawn for."""
+        return self._b_preview_reach()
 
     def _b_preview_reach(self) -> float:
         """The stopping reach B's confirmed area and previews are grown by: the sweep's model at the cap plus the

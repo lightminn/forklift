@@ -259,3 +259,16 @@ def test_the_widened_area_grows_by_the_stopping_reach():
     reach = ba_.sweep_reach(fp, speed_mps=0.09, latency_s=0.1, decel_mps2=0.3, kappa_max_inv_m=2.0, margin_m=0.05)
     s_ = 0.09 * 0.1 + 0.09 ** 2 / 0.6 + 0.05
     assert reach == pytest.approx(s_ * (1.0 + float(np.hypot(0.9, 0.3)) * 2.0))
+
+
+def test_the_planner_ends_on_a_moved_back_stand():
+    """Codex 10b-2 impl round 5 P2: the loop moves the stand back by giving the planner a longer lens stop -- the plan's
+    end moves back by exactly that much along the pallet's heading."""
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=G.alignment_straight_m)
+    start = _start_at(2.0, geo)
+    kw = dict(geometry=G, target_pickup=PAL, start_rear=start, lens_to_fork_tip_m=LENS_TO_TIP)
+    plain = ba.plan_approach(_scenario(start), c_stop_distance_m=C_STOP, **kw)
+    moved = ba.plan_approach(_scenario(start), c_stop_distance_m=C_STOP + 0.05, **kw)
+    assert plain.plan.success and moved.plan.success
+    a, b = plain.plan.approach.poses[-1], moved.plan.approach.poses[-1]
+    assert float(a[0] - b[0]) == pytest.approx(0.05, abs=1e-6) and float(a[1] - b[1]) == pytest.approx(0.0, abs=1e-6)
