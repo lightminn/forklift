@@ -7,8 +7,10 @@ import fcntl
 import hashlib
 import json
 import os
+import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -51,15 +53,19 @@ def env(tmp_path, monkeypatch):
                            map_id=MAP_ID)
     out = tmp_path / "run_out"
     out.mkdir()
-    runtime = tmp_path / "rt"
     daemon = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # a socket file standing for the local daemon's
     daemon.bind(str(tmp_path / "d.sock"))
     monkeypatch.setenv("DOCKER_HOST", f"unix://{tmp_path / 'd.sock'}")
     monkeypatch.setenv("DOCKER_CONTEXT", "some-remote-context")  # never consulted: every call names -H
-    yield SimpleNamespace(tmp=tmp_path, state=state, docker=str(exe), prep=prep, params=params, out=out,
+    # the runtime_dir under a short folder: tmp_path under xdist on ws1 is long enough that
+    # <tmp>/sticky/rt/slam_<12hex>/slam.sock passes the 107-byte socket limit
+    short = Path(tempfile.mkdtemp(prefix="rsl", dir="/tmp"))
+    runtime = short / "rt"
+    yield SimpleNamespace(tmp=tmp_path, short=short, state=state, docker=str(exe), prep=prep, params=params, out=out,
                           runtime=runtime, locks=tmp_path / "locks", monkeypatch=monkeypatch,
                           endpoint=f"unix://{tmp_path / 'd.sock'}")
     daemon.close()
+    shutil.rmtree(short, ignore_errors=True)
 
 
 def mode(env, *names):
@@ -727,7 +733,7 @@ def test_a_runtime_dir_below_a_folder_others_can_write_is_refused(env):
 
 
 def test_a_runtime_dir_below_a_sticky_folder_is_accepted(env):
-    shared = env.tmp / "sticky"
+    shared = env.short / "sticky"
     shared.mkdir()
     shared.chmod(0o1777)
     env.runtime = shared / "rt"
@@ -770,7 +776,7 @@ def test_close_judges_by_the_id_even_if_the_name_changed(env):
 
 
 def test_a_runtime_dir_reached_through_a_link_is_used_by_its_real_path(env):
-    real = env.tmp / "real_rt"
+    real = env.short / "real_rt"
     real.mkdir(mode=0o700)
     link = env.tmp / "rt_link"
     link.symlink_to(real)
@@ -783,7 +789,7 @@ def test_a_runtime_dir_reached_through_a_link_is_used_by_its_real_path(env):
 
 
 def test_a_long_link_to_a_short_runtime_dir_is_accepted(env):
-    real = env.tmp / "rt"
+    real = env.short / "rt2"
     real.mkdir(mode=0o700)
     deep = env.tmp / ("l" * 100)
     deep.mkdir(mode=0o700)
