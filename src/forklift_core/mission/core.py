@@ -2135,8 +2135,12 @@ class MissionCore:
         # U3e-1b (plan 3): the possible motion may stop within the arrival tolerance past the path end in the D5 stages
         # only (approach and insert with a pocket check) -- elsewhere the layer's 0 may not reach the output
         end_slack_ = (self._end_slack(trackers.get(ms.phase), rear)
-                      if (self._real_vehicle() and bool(options.pocket_check) and ms.phase in ("approach", "insert")
-                          and pocket.get("check") is not None) else {})
+                      if (self._real_vehicle() and ((bool(options.pocket_check) and ms.phase in ("approach", "insert")
+                                                     and pocket.get("check") is not None)
+                                                    # 10b-2 (Codex impl round 1 P2-4): B's approach has no pocket
+                                                    # check yet ends on the same tracker tolerance
+                                                    or (self.mission_kind == "B" and ms.phase == "approach")))
+                      else {})
         allowed, why, motion_hold_, directions_, unsure_ = self._direction_limits(
             layer_fn_, speed_, direction, max(abs(requested_speed), speed_.bound_mps), end_slack_)
         if direction is None:

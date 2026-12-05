@@ -104,11 +104,12 @@ def setup_(ring=None, ranges=None, reads=None, mount=None):
     return s, ring, ranges, reads, mount
 
 
-def rig(*, operating=False, started_of=None, **kw):
+def rig(*, operating=False, started_of=None, rig_kw=None, **kw):
     s, ring, ranges, reads, mount = setup_(**kw)
     extra = {"no_depth": True} if operating else {}
     if started_of is not None:
         extra["started_of"] = started_of
+    extra.update(rig_kw or {})
     r = Rig(real_requests=True, operating=operating, recognition=s, **extra)
     r.start()
     r.console_out.clear()

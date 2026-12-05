@@ -435,12 +435,12 @@ class Recognition:
         # registration blockage of its members (plan 2026-12-05 1)
         return rw.b_gate(cand, res, view.correction)
 
-    def currency(self, cand, res, view: View) -> str | None:
+    def currency(self, cand, res, view: View, *, stop: bool = True) -> str | None:
         """The stored candidate still current (plan 3.2 step 1; not ``commit_check``: a correction moved within the
         tolerance registers again under the current one): its window open, the same relocalization and mount, and
         the range conclusion unchanged under the current correction."""
         fz = res.frozen
-        if not self.tracker.covers(cand.stop_id, fz.t_first_ns, fz.t_last_ns):
+        if stop and not self.tracker.covers(cand.stop_id, fz.t_first_ns, fz.t_last_ns):
             return "stop_changed"
         if tuple(view.reloc_key) != tuple(cand.reloc_key):
             return "relocalized"
@@ -478,7 +478,7 @@ class Recognition:
             return bool(bounded(token, now_ns, horizon_ns))
         return bool(self.s.ring.token_valid(token, now_ns if horizon_ns is None else max(now_ns, horizon_ns)))
 
-    def registration_why(self, view: View, *, token: bool = True) -> str | None:
+    def registration_why(self, view: View, *, token: bool = True, stop: bool = True) -> str | None:
         """Design 4.3's five conditions on the current recognition registration (None: valid). ``token=False``: the
         geometry only (the transmit gate reads the camera token itself, last)."""
         reg = self.registration
@@ -491,7 +491,7 @@ class Recognition:
             return "observed_again"  # round 2 P2-2
         if not self._range_current(fz):
             return "range_revision_changed"  # round 1 P2-4
-        why = self.currency(reg.candidate, reg.result, view)
+        why = self.currency(reg.candidate, reg.result, view, stop=stop)
         if why is not None:
             return why
         if token and not self.s.ring.token_valid(reg.candidate.token, view.now_ns):

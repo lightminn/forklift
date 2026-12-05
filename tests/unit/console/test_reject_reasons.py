@@ -54,6 +54,9 @@ FLOWS = {
         "direct", None, [("tools/bench_console.py", frozenset({"_start_clear"}))]),
     ("src/forklift_core/live/real_loop.py", "refusal"): (
         "call", "_bypass_refusal", [("src/forklift_core/live/real_loop.py", frozenset({"_bypass_refusal"}))]),
+    # 10b-2 (Codex impl round 1 P1-2): a B confirmation naming geometry or a preview that changed since
+    ("src/forklift_core/live/real_loop.py", "why_b"): (
+        "call", "_b_confirm_refusal", [("src/forklift_core/live/real_loop.py", frozenset({"_b_confirm_refusal"}))]),
     # 5c-2 (design 6, 5): the relocalization attempt's refusals
     ("src/forklift_core/live/real_loop.py", "self._attempt_request(kind, msg, now_ns)"): (
         "direct", None, [("src/forklift_core/live/real_loop.py", frozenset({"_attempt_request"}))]),

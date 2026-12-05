@@ -234,14 +234,14 @@ def plan_hash(poses) -> str:
 
 
 def b_sweep_refusal(rear, footprint, hull: Rectangle, area: Rectangle, *, speed_mps: float, latency_s: float,
-                    decel_mps2: float, kappa_max_inv_m: float) -> str | None:
+                    decel_mps2: float, kappa_max_inv_m: float, margin_m: float = 0.0) -> str | None:
     """Both blades (the whole outline) through the full stop (plan 10b-2, Codex rounds 10-18): the rear axle may
     travel ``s = v * latency + v^2 / (2 a)`` along an arc of curvature at most ``kappa_max`` (the steering interval,
     seeded at the mechanical limits), so every outline point moves at most ``s (1 + r kappa)`` with ``r`` its
     distance from the rear axle. Refused (``b_sweep_bound``) when that reach meets the target rectangle or leaves the
     confirmed area."""
     v = abs(float(speed_mps))
-    s = v * float(latency_s) + (v * v / (2.0 * float(decel_mps2)) if v > 0.0 else 0.0)
+    s = v * float(latency_s) + (v * v / (2.0 * float(decel_mps2)) if v > 0.0 else 0.0) + max(0.0, float(margin_m))
     corners = _corners(rear, footprint)
     x0 = (rear.x_m, rear.y_m) if hasattr(rear, "x_m") else (float(rear[0]), float(rear[1]))
     r_max = max(float(np.hypot(q[0] - x0[0], q[1] - x0[1])) for q in corners)

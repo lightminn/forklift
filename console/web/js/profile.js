@@ -306,6 +306,9 @@ export const REJECT = {
   recognition_mission_not_ready: "인식으로 등록한 팔레트의 작업은 아직 열리지 않았습니다",
   // 10b-2: the B approach-only mission
   c_mission_not_open: "C 작업은 아직 열리지 않았습니다 · B 접근까지만 됩니다",
+  b_inputs_unknown: "B 확인에 필요한 값이 없습니다(화면의 B 확인 불가 사유를 보세요)",
+  b_geometry_changed: "화면에 그려진 B 영역이 지금과 다릅니다 · 새로 그려진 영역을 보고 다시 확인하세요",
+  b_preview_changed: "화면의 새 경로 미리보기가 지금과 다릅니다 · 새 미리보기를 보고 다시 확인하세요",
   "b:start_unknown": "B 출발 위치를 모릅니다",
   "b:not_at_start": "B 관측 위치에 서 있지 않습니다 · 관측한 자리로 돌아가세요",
   b_range_unknown: "이 팔레트의 배치 범위가 없습니다",

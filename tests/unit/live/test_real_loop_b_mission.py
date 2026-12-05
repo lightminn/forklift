@@ -94,15 +94,26 @@ def test_a_b_submit_is_accepted_planned_approach_only_and_ends_done_once():
     r = b_rig()
     events = []
     r.loop.events = events.append
+    kept = []
+    restore_ = r.core.baseline.restore
+
+    def keeping(core):  # the mission's keys handed to the record at its end (reset after: Codex round 1 P3)
+        out = restore_(core)
+        kept.append(out)
+        return out
+
+    r.core.baseline.restore = keeping
     reg = b_submitted(r)
     run_until(r, lambda: ended(r))
+    b_state = next(k["state"]["b_approach"] for k in kept if "b_approach" in k.get("state", {}))
+    assert "b_approach" not in r.core.state
     cmds = r.core.commands
     assert (cmds.status, cmds.end_reason) == ("done", "approach_only_done"), (cmds.status, cmds.end_reason)
     assert stages(r) == ["approach", "approach_stopped"]
     jobs = [name for name, _ in r.jobs.submitted]
     assert "plan_approach" in jobs and "plan_transport" not in jobs
     assert set(r.core.paths) == {"approach"} and set(r.core.trackers) == {"approach"}
-    assert r.core.state["b_approach"]["kind"] == "B" and "arrival" in r.core.state["b_approach"]
+    assert b_state["kind"] == "B" and "arrival" in b_state
     (ev,) = [e for e in events if e.get("t") == "b_mission"]
     assert ev["register_serial"] == reg["register_serial"] and ev["b"]["c_stop_distance_m"] == pytest.approx(0.8)
     run_until(r, lambda: r.permit.state == ra.LATCHED)
@@ -295,7 +306,7 @@ def test_a_geometry_failing_at_the_write_refuses_at_the_gate():
     rec_ = r.loop.recognition
     full = rec_.registration_why
     # the geometry fails only at the write's own instant (the readiness, judged earlier, still passed it)
-    rec_.registration_why = lambda view, token=True: full(view) if token else "b_range_out"
+    rec_.registration_why = lambda view, token=True, stop=True: full(view) if token else "b_range_out"
     run_until(r, lambda: r.permit.state == ra.LATCHED)
     assert gate_refused(events, "rec_write:b_range_out"), [e["verdict"] for e in events if e.get("t") == "gate"]
     assert not moving_drives(r)
@@ -383,3 +394,72 @@ def test_a_lease_lost_during_the_recognition_check_keeps_the_frame_back():
     assert [e["kind"] for e in events if e.get("t") == "gate" and e["verdict"].startswith("lease_expired")][0] \
         == "DRIVE"
     assert not moving_drives(r)
+
+
+def test_a_lift_excursion_before_the_proof_ends_the_attempt_even_if_a_later_sample_is_back():
+    """Codex 10b-2 impl round 1 P1-4: every STATE before the proof is judged; a violation is latched."""
+    from types import SimpleNamespace
+
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    fd = r.loop._first_drive  # noqa: SLF001
+    fd["proven"] = False
+    r.loop._fd_on_state(SimpleNamespace(lift_m=fd["lift"] + 0.04), r.now)  # noqa: SLF001
+    r.loop._fd_on_state(SimpleNamespace(lift_m=fd["lift"]), r.now)  # noqa: SLF001 -- back in tolerance
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "stop_ended")
+
+
+def test_a_first_frame_that_never_left_does_not_start_the_watch():
+    """Codex 10b-2 impl round 1 P2-1: a gate pass with no byte out (EAGAIN) is no first DRIVE."""
+    r = b_rig()
+    loop = r.loop
+    loop._fd_pending = {"mission_id": "m", "seq": 4242, "boot": 1, "arm_gen": 1, "expires_ns": 0,  # noqa: SLF001
+                        "speed_mps": 0.06, **loop._fd_snapshot()}  # noqa: SLF001
+    loop._written_now = []  # noqa: SLF001
+    if hasattr(loop.transport, "first_byte_ns"):
+        loop.transport.first_byte_ns.pop(4242, None)
+    loop._first_drive_started()  # noqa: SLF001
+    assert loop._first_drive is None and loop._fd_pending is not None  # noqa: SLF001
+    loop._written_now = [4242]  # noqa: SLF001 -- now it went out
+    loop._first_drive_started()  # noqa: SLF001
+    assert loop._first_drive["seq"] == 4242 and loop._fd_pending is None  # noqa: SLF001
+
+
+def test_the_second_frame_is_deferred_without_a_hold_frame():
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: ended(r))
+    fd = r.loop._first_drive  # noqa: SLF001
+    assert fd["proven"] and not fd["superseded"] and fd["violated"] is None
+    assert not any(str(getattr(rec, "reason", "")) == "first_drive_wait" for rec in r.loop.records)
+
+
+def test_a_published_handoff_ends_with_an_odometry_break():
+    """Codex 10b-2 impl round 1 P2-3: the row lives only while the odometry it was taken in lasts."""
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop.real_status(r.now)["recognition_handoff"] is not None)
+    gen = r.loop.recognition.handoff_gen
+    r.loop.odom_gen += 1  # a reboot or a lost sample stream
+    r.tick()
+    assert r.loop.real_status(r.now)["recognition_handoff"] is None and r.loop.recognition.handoff_gen > gen
+
+
+def test_b_arrives_under_the_real_permission_layer():
+    """Codex 10b-2 impl round 1 P2-4: the clear-path end allowance reaches B (no pocket check), so the layer's stop at
+    the path end does not hold the truck short of the tracker's arrival tolerance."""
+    r = b_rig(rig_kw={"real_layer": True})
+    asked = []
+    slack_ = r.core._end_slack  # noqa: SLF001
+
+    def asking(tracker, rear):
+        asked.append(r.core.ms.phase)
+        return slack_(tracker, rear)
+
+    r.core._end_slack = asking  # noqa: SLF001
+    b_submitted(r)
+    run_until(r, lambda: ended(r), limit=8000)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+    assert asked and set(asked) == {"approach"}  # the layer was given the end allowance on B's approach
