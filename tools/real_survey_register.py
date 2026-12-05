@@ -60,11 +60,11 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools"))
 import slam_bundle_registry as reg  # noqa: E402
 
+from forklift_core.live import real_site as rs  # noqa: E402
 from forklift_core.live import site_pointer as sp  # noqa: E402
 from forklift_core.live import site_record as sr  # noqa: E402
 from forklift_core.live.real_assembly import AssemblyRefused  # noqa: E402
 from forklift_core.live.real_run import RunPaths, prepare_run  # noqa: E402
-from forklift_core.live import real_site as rs  # noqa: E402
 from forklift_core.live.real_site import REAL_ENCODER_MODEL  # noqa: E402
 from forklift_core.localization import slam_map as sm  # noqa: E402
 
@@ -228,6 +228,19 @@ def _refuse(jpath: Path, jr: dict, code: int, reason: str, fix: str | None = Non
     with contextlib.suppress(OSError):
         reg.durable_write(jpath, jbytes(jr))
     raise Stop(code, reason, state="refused", fix=fix)
+
+
+def _settings_moved(a, body: dict, s10a: Path) -> bool:
+    """The lidar settings, the chassis URDF or the vehicle calibration now are not the report's: read again in the lock
+    just before the commit, after the candidate check and ``prepare_run`` (Codex code round 1 P1-4). A file that cannot
+    be read counts as moved."""
+    try:
+        start = reg._s10a_start(s10a, a.vehicle)
+        now = (reg.sha256(a.lidar), start["chassis_sha256"], start["calibration_id"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+    cfg = body.get("config_sha256") if isinstance(body.get("config_sha256"), dict) else {}
+    return now != (cfg.get("lidar"), cfg.get("chassis"), body.get("vehicle_calibration_id"))
 
 
 def _commit(res: dict, *, root: Path, registry: Path, jpath: Path, jr: dict, row: dict, cand: bytes) -> int:
@@ -506,6 +519,8 @@ def register(a, res: dict) -> int:
             except FileNotFoundError:
                 now = None
             if now == src:
+                if _settings_moved(a, body, s10a_path):
+                    _refuse(jpath, jr, 6, "settings_changed_while_registering", fix="reregister")
                 return _commit(res, root=root, registry=registry, jpath=jpath, jr=jr, row=row, cand=cand)
     _refuse(jpath, jr, 6, "registry_contended")
     return 6  # not reached

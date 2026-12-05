@@ -319,6 +319,26 @@ def test_settings_changed_while_registering_refuses_with_reregister(tmp_path, ad
     assert jread(journal(p, 1, 1))["state"] == "refused"
 
 
+def test_a_settings_file_changed_after_prepare_run_refuses_before_the_commit(tmp_path, adapter_frames, capsys,
+                                                                             monkeypatch):
+    """Codex code round 1 P1-4: the lidar file changed after the candidate check and prepare_run passed, before the
+    commit -- read again in the lock, it refuses; the registry and the pointer left as they were."""
+    a, p = _setup(tmp_path, adapter_frames)
+    lidar = tmp_path / "lidar_copy.yaml"
+    lidar.write_bytes(Path(p["lidar"]).read_bytes())
+    a[a.index("--lidar") + 1] = str(lidar)
+    real = rsr._sync_inputs
+
+    def sync_then_edit(*args, **kw):
+        real(*args, **kw)
+        lidar.write_bytes(lidar.read_bytes() + b"\n# edited during the registration\n")
+    monkeypatch.setattr(rsr, "_sync_inputs", sync_then_edit)
+    code, out = run(a, capsys)
+    assert code == 6 and out["reason"] == "settings_changed_while_registering" and out["fix"] == "reregister", out
+    assert not p["registry"].exists() and not (p["root"] / sp.POINTER).exists()
+    assert jread(journal(p, 1, 1))["state"] == "refused"
+
+
 def test_an_older_reports_registration_reruns_and_restores_as_it_was(tmp_path, adapter_frames, capsys):
     """Independent review P2-12: a judgement-1 report (no ``judgement``), its row and journal without ``warnings``
     stay usable byte for byte -- the rerun returns it and a restore registers it again."""
