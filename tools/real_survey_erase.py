@@ -39,6 +39,7 @@ from forklift_core.live.survey_site import compose, invert
 MASK_KIND = "survey_mask/1"
 MASK_EDIT_KIND = "survey_mask_edit/1"
 REFUSAL_KIND = "survey_mask_refusal/1"
+SELECT_KIND = "survey_supplement_select/1"  # the supplement selection (real_survey_build select, plan 2.9)
 PASS_FILES = ("drive/sends.jsonl", "drive/drive.json", "readback/dump/nodes.csv")
 SAMPLE_S = 0.25  # plan 2.3-1: the auto candidates' samples
 _EPS = 1e-9
@@ -191,6 +192,9 @@ class Chain:
             by_record[n] = (np.array([e[0] for e in items]), [e[1] for e in items], [e[2] for e in items])
         return cls(name, by_record, origin, P)
 
+    def maps(self, record: int) -> bool:
+        return record in self._by_record
+
     def map_base(self, record: int, stamp_s: float, base_cur, origin_cur) -> tuple:
         """The base pose in the chain's map frame of the current pass's scan at ``stamp_s``."""
         if record not in self._by_record:
@@ -248,12 +252,17 @@ class Masker:
     """The beams of the current pass's scans that end in their chain's dilated cells. The Karto laser is the first
     scan's (``laser_model``: slam_toolbox makes it from the first LaserScan; Codex C3c-2 round 1 P2-3)."""
 
-    def __init__(self, chains: dict, dilated: dict, res: float, *, laser, max_laser_range: float, origin_cur) -> None:
+    def __init__(self, chains: dict, dilated: dict, res: float, *, laser, max_laser_range: float, origin_cur,
+                 fallback: "Chain | None" = None) -> None:
         self.chains = {n: chains[n] for n in dilated}
+        # a record a chain did not map (the supplement, on a chain of the main record alone) is placed through this
+        # build's control pass (plan 2.9, Codex C3c rounds agreement 5): the same scans and selection, no mask
+        self.fallback = fallback
         self.keys = {n: np.sort(cell_keys(dilated[n])) for n in dilated}
         self.res, self.mount = float(res), (float(laser[0]), float(laser[1]), float(laser[2]))
         self.max_laser_range, self.origin_cur = float(max_laser_range), tuple(float(v) for v in origin_cur)
         self.laser: se.KartoLaser | None = None
+        self.fallback_info: dict | None = None  # load_masker: the control pass placing unmapped records
 
     def beams(self, scan, record: int) -> list:
         """Indices of ``scan``'s beams (a ``slam_link.Scan``) to send as NaN."""
@@ -269,6 +278,8 @@ class Masker:
         if not len(idx):
             return []
         for name, chain in self.chains.items():
+            if not chain.maps(record) and self.fallback is not None:
+                chain = self.fallback
             base = chain.site_base(record, float(scan.stamp_s), scan.odom_from_base, self.origin_cur)
             lx, ly, lyaw = compose(base, self.mount)
             angle = (lyaw + k.angle_min) + idx * k.angle_increment
@@ -483,11 +494,32 @@ def mask_cells_problem(mask: dict, *, zone, res: float) -> str | None:
     return None
 
 
+def fallback_chain(folder: Path, *, records: list, fit_sha256: str, send_all_sha256: str | None,
+                   origin_cur) -> tuple[Chain, dict]:
+    """This build's control pass as the placement of the records a mask chain did not map (plan 2.9, Codex C3c-2b
+    sketch round 2 P2-4): its files the ones its report bound, the report ok with its bundle, site-fitted on this fit,
+    of these records, without a mask and with the same selection (``send_all``). ``(chain, {report_sha256, map_id})``
+    or ``Refused("mask_fallback_mismatch")``."""
+    data = read_pass(Path(folder), reason="mask_fallback_mismatch")
+    rep, drv = data.report, data.drive
+    if not (rep.get("ok") is True and rep.get("bundle_written") is True and rep.get("frame") == "site_fitted"
+            and (rep.get("fit") or {}).get("sha256") == fit_sha256 and (drv.get("fit") or {}).get("sha256") == fit_sha256
+            and rep.get("records") == records == drv.get("records") and rep.get("mask_sha256") is None
+            and drv.get("mask") is None and isinstance(rep.get("map_id"), str)
+            and (drv.get("send_all") or {}).get("sha256") == send_all_sha256):
+        raise Refused("mask_fallback_mismatch", f"{folder} is not this build's control pass")
+    chain = Chain.of("control", data.rows, data.nodes, origin=tuple(float(v) for v in origin_cur), P=IDENTITY)
+    return chain, {"report_sha256": data.report_sha256, "map_id": rep["map_id"]}
+
+
 def load_masker(path: Path, *, first_report_sha256: str, fit_sha256: str, slam_params: Path, laser_xyz_yaw,
-                origin_cur, zone, mask_sha256: str, transform) -> tuple[Masker, str]:
+                origin_cur, zone, mask_sha256: str, transform, records: list | None = None,
+                fallback_pass: Path | None = None, send_all_sha256: str | None = None) -> tuple[Masker, str]:
     """The drive's masker from ``b<k>/mask.json`` (C3c-2 D5): refused (exit 2, before connecting) unless the mask was
     made from this first report, this fit and these SLAM parameters, and every chain file is the one it was made
-    from. ``(masker, the mask's sha256)``."""
+    from. ``(masker, the mask's sha256)``. ``records`` (the drive's): a record some chain did not map needs
+    ``fallback_pass`` (``fallback_chain``; ``mask_fallback_missing`` without it), and the masker's ``fallback_info``
+    names it."""
     raw = _read(path, "mask_unreadable")
     if sha256_bytes(raw) != mask_sha256:  # the bytes the mask step published (Codex C3c-2 code round 2 P2-1)
         raise Refused("mask_not_this_build", f"{path} is not the mask published as {mask_sha256}")
@@ -510,11 +542,56 @@ def load_masker(path: Path, *, first_report_sha256: str, fit_sha256: str, slam_p
     chains = read_chains(survey, mask, transform)  # ``transform``: the verified fit's (the drive's ``--fit``)
     dilated = {n: np.asarray(c, np.int64).reshape(-1, 2) for n, c in (mask.get("dilated") or {}).items()}
     lx, ly, _z, lyaw = (float(v) for v in laser_xyz_yaw)
-    return Masker(chains, dilated, float(mask["res"]), laser=(lx, ly, lyaw),
-                  max_laser_range=params["max_laser_range"], origin_cur=origin_cur), sha256_bytes(raw)
+    fallback = info = None
+    unmapped = sorted({n for n in range(len(records or [])) for c in chains.values() if not c.maps(n)})
+    if fallback_pass is not None:
+        # this mask's build's own control pass (Codex C3c-2b-2 code round 1 P2-3), placing every record it must
+        if Path(fallback_pass).resolve() != Path(path).resolve().parent / "control":
+            raise Refused("mask_fallback_mismatch", f"{fallback_pass} is not this build's control pass")
+        fallback, info = fallback_chain(fallback_pass, records=list(records or []), fit_sha256=fit_sha256,
+                                        send_all_sha256=send_all_sha256, origin_cur=origin_cur)
+        missing = [n for n in unmapped if not fallback.maps(n)]
+        if missing:
+            raise Refused("mask_fallback_mismatch", f"records {missing} have no node in {fallback_pass}")
+    elif unmapped:
+        raise Refused("mask_fallback_missing", f"records {sorted(set(unmapped))} have no node in a mask chain")
+    masker = Masker(chains, dilated, float(mask["res"]), laser=(lx, ly, lyaw),
+                    max_laser_range=params["max_laser_range"], origin_cur=origin_cur, fallback=fallback)
+    masker.fallback_info = info
+    return masker, sha256_bytes(raw)
 
 
 # --- the erase check (C3c-2 D6) -----------------------------------------------------------------------------------------
+SELECT_INPUTS = ("fit.json", "mask.json", "survey/site_record.yaml")  # with the SLAM parameter and layout copies
+
+
+def _select_bound(sel, inputs: dict, k: int, copies: set | None = None) -> bool:
+    """The supplement selection's main pass and inputs, each list the one this check requires, not the one select.json
+    names (Codex C3c-2b-2 code round 2 P2): the main bundle's files (manifest and ``BUNDLE_FILES``), the main pass's
+    files (``PASS_FILES`` and its report), and what select read -- the fit, the mask, the site record and the SLAM
+    parameter and layout copies -- each path in ``inputs`` with that hash (a hash, never a missing path against a null:
+    Codex round 4 P2-1). ``copies``: those two copies' paths from the build folder (``all``: ``inputs/<parameters>``
+    and ``site_layout.yaml``; Codex rounds 3-4) -- required."""
+    def has(rel: str, digest) -> bool:
+        return isinstance(digest, str) and rel in inputs and inputs[rel] == digest
+
+    try:
+        sm, si = sel["main"], sel["inputs"]
+        return (bool(copies) and None not in copies and set(sm["bundle"]) == {"manifest.json", *ssb.BUNDLE_FILES}
+                and set(sm["pass_files"]) == {*PASS_FILES, "build_report.json"}
+                and set(si) == {*SELECT_INPUTS, *copies}
+                and all(has(f"b{k}/main/bundle/{r}", d) for r, d in sm["bundle"].items())
+                and all(has(f"b{k}/main/{r}", d) for r, d in sm["pass_files"].items())
+                and all(has(f"b{k}/{r}", d) for r, d in si.items()))
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def _from_build(build: Path, path: Path) -> str | None:
+    p = Path(path).resolve()
+    return str(p.relative_to(build)) if p.is_relative_to(build) else None
+
+
 def _fail(detail: str) -> Refused:
     return Refused("erase_inputs_mismatch", detail)
 
@@ -579,6 +656,22 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
     fb = read_bundle(build / "first" / "bundle", first.report.get("map_id"), reason="erase_inputs_mismatch")
     bind(f"b{k}/first/bundle", fb.files)
     final_b = read_bundle(final_bundle, final.report.get("map_id"), reason="erase_inputs_mismatch")
+    # a supplement build (plan 2.9): the main-only pass and the selection its control and final sent
+    sup = len(final.report.get("records") or []) == 2
+    main_p = main_b = sel = sel_sha = None
+    if sup:
+        main_p = read_pass(build / "main", reason="erase_inputs_mismatch")
+        bind(f"b{k}/main", main_p.files)
+        main_b = read_bundle(build / "main" / "bundle", main_p.report.get("map_id"), reason="erase_inputs_mismatch")
+        bind(f"b{k}/main/bundle", main_b.files)
+        sel_raw = take(build / "select.json")
+        try:
+            sel = json.loads(sel_raw)
+        except ValueError as exc:
+            raise _fail(f"select.json: {exc}") from exc
+        sel_sha = sha256_bytes(sel_raw)
+        if not isinstance(sel, dict) or not isinstance(sel.get("inputs"), dict):
+            raise _fail("select.json is not an object")
     cb = None
     if not empty:
         cb = read_bundle(build / "control" / "bundle", passes["control"].report.get("map_id"),
@@ -596,6 +689,23 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
         cr = passes["control"].report
         ok = ok and (cr.get("bundle_written") is True and cr.get("frame") == "site_fitted"
                      and (cr.get("fit") or {}).get("sha256") == fit_sha and cr.get("mask_sha256") is None)
+    if sup:
+        mr, recs, sm = main_p.report, fr.get("records") or [], sel.get("main") or {}
+        ok = ok and (mr.get("bundle_written") is True and mr.get("frame") == "site_fitted"
+                     and (mr.get("fit") or {}).get("sha256") == fit_sha and mr.get("mask_sha256") == mask_sha
+                     and mr.get("records") == recs[:1]
+                     and sel.get("kind") == SELECT_KIND and sel.get("build") == k and sel.get("records") == recs
+                     and sel.get("fit_sha256") == fit_sha and sel.get("mask_sha256") == mask_sha
+                     and sm.get("report_sha256") == main_p.report_sha256 and sm.get("map_id") == main_b.map_id
+                     and sm.get("bundle") == main_b.files and sm.get("pass_files") == main_p.files
+                     and _select_bound(sel, inputs, k, copies={_from_build(build, slam_params),
+                                                                 _from_build(build, layout_path)})
+                     and (final.drive.get("send_all") or {}).get("sha256") == sel_sha)
+        if not empty:
+            ok = ok and ((passes["control"].drive.get("send_all") or {}).get("sha256") == sel_sha
+                         and passes["control"].report.get("records") == recs)
+    else:
+        ok = ok and final.drive.get("send_all") is None and final.drive.get("fallback") is None
     if not ok:
         raise _fail("the passes, the fit and the mask are not one build's")
     if mask.get("max_laser_range") != params["max_laser_range"]:
@@ -620,10 +730,23 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
     origin = tuple(float(v) for v in fit["origin_rear"])
     lx, ly, _z, lyaw = (float(v) for v in settings.laser_xyz_yaw)
     dilated = {n: np.asarray(c, np.int64).reshape(-1, 2) for n, c in (mask.get("dilated") or {}).items()}
+    fallback = None
+    fb_info = final.drive.get("fallback")
+    if fb_info is not None:  # the final placed the records its chains did not map through the control (plan 2.9)
+        cp = passes.get("control")
+        if cp is None or fb_info != {"report_sha256": cp.report_sha256, "map_id": cp.report.get("map_id")}:
+            raise _fail("the final's fallback is not this build's control pass")
+        fallback = Chain.of("control", cp.rows, cp.nodes, origin=origin, P=IDENTITY)
     masker = Masker(chains, dilated, res, laser=(lx, ly, lyaw), max_laser_range=params["max_laser_range"],
-                    origin_cur=origin)
+                    origin_cur=origin, fallback=fallback)
+    keys = None
+    if sup:
+        try:
+            keys = [(int(n), int(t)) for n, t in sel["keys"]]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise _fail(f"select.json keys: {exc}") from exc
     with record_snapshot(raws) as paths:
-        sends = list(make_inputs(paths, settings, origin_rear=origin).sends())
+        sends = list(make_inputs(paths, settings, origin_rear=origin, send_all=keys).sends())
     rows = final.rows
     if len(sends) != len(rows):
         raise _fail(f"the records give {len(sends)} scans, the final sent {len(rows)}")
@@ -642,7 +765,7 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
 
     # the masked scans at the final graph's poses give the final grid (Karto's own dims) -- else no block
     stamps = np.asarray(final.nodes["stamp_s"], float)
-    unmasked, masked = [], []
+    unmasked, masked, main_masked = [], [], []
     for (s, nan), r in zip(regenerated, rows, strict=True):
         if r.get("status") != "processed":
             continue
@@ -655,6 +778,8 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
                              s.scan.angle_increment_rad)
         unmasked.append(scan)
         masked.append(se.with_nan(scan, nan) if nan else scan)
+        if s.candidate.n == 0:
+            main_masked.append(masked[-1])
     grid = final_b.karto_grid(res)
     dims = se.karto_dims(masked, laser, res)
     if (dims.width, dims.height) != (grid.width, grid.height) or \
@@ -669,13 +794,18 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
 
     # the checks on the final grid's own lattice
     F = tuple(float(v) for v in fit["transform"])
-    lat, clat = check_lattices(grid, zone, fb.karto_grid(res), F, None if empty else cb.karto_grid(res))
-    x, y = lat.centres()
-    keys = cell_keys(np.stack([*site_cell(x.ravel(), y.ravel(), res)], axis=1))
-    mask_l = np.zeros(x.size, bool)
-    for cells in dilated.values():
-        mask_l |= np.isin(keys, cell_keys(cells))
-    mask_l = mask_l.reshape(x.shape)
+    mgrid = None if not sup else main_b.karto_grid(res)
+    lat, clat = check_lattices(grid, zone, fb.karto_grid(res), F, None if empty else cb.karto_grid(res), mgrid)
+
+    def mask_on(L: se.Lattice) -> np.ndarray:
+        x, y = L.centres()
+        keys = cell_keys(np.stack([*site_cell(x.ravel(), y.ravel(), res)], axis=1))
+        out = np.zeros(x.size, bool)
+        for cells in dilated.values():
+            out |= np.isin(keys, cell_keys(cells))
+        return out.reshape(x.shape)
+
+    mask_l = mask_on(lat)
     zone_l = se.zone_cells(lat, zone)
     final_v = se.on_lattice(final_b.values, grid, lat)
     ref = se.carry(fb.values, fb.karto_grid(res), F, lat)
@@ -683,12 +813,40 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
     # the final -- always; with a mask each step too: the refit (first carried against the unmasked control, on the
     # control's own lattice, so the masked final's grid cannot move it) and what the mask changed (the control against
     # the final, its pose change included: ws1 24624 b2, nodes moved 5-12 mm when 82 beams went)
-    metrics = se.zone_metrics(se.occupied(ref), se.known(ref), final_v, mask_l, zone_l)
-    metrics["against"] = "final"
     objects = list(layout.fixed_objects)
-    one = {"metrics": se.one_to_one_metrics(se.occupied(ref), se.known(ref), final_v, mask_l, zone_l, lat, objects)}
     metrics_refit = metrics_control = ref_c = None
-    if not empty:
+    if sup:
+        # a supplement build (plan 2.9): the 2 % rule on the main record alone -- the first map carried by the fit
+        # against the main-only map, on its own lattice (the supplement may clear a suspect; the main map holds it,
+        # and what the supplement cleared is supplement_cleared_other's); no refit (the control holds the supplement)
+        lat_s = se.Lattice.around(mgrid, zone)
+        found_m = se.suspects(se.on_lattice(main_b.values, mgrid, lat_s), se.zone_cells(lat_s, zone), lat_s, objects)
+        before = [f for f in found_m if f["exempt"] is None]
+        if before != sel.get("suspects"):
+            raise _fail("select.json's suspects are not the main map's")
+        lat_m = se.Lattice.around(mgrid, zone, also=[se.carried_box(fb.karto_grid(res), F)])
+        mref = se.carry(fb.values, fb.karto_grid(res), F, lat_m)
+        main_m, mzone, mmask = se.on_lattice(main_b.values, mgrid, lat_m), se.zone_cells(lat_m, zone), mask_on(lat_m)
+        metrics = se.zone_metrics(se.occupied(mref), se.known(mref), main_m, mmask, mzone)
+        metrics["reasons"] = [r for r in metrics["reasons"] if r != "mask_residual"]
+        metrics["against"] = "main"
+        one = {"metrics": se.one_to_one_metrics(se.occupied(mref), se.known(mref), main_m, mmask, mzone, lat_m,
+                                                objects)}
+        # where the supplement may clear: the suspects' cells on the main map's lattice, dilated, less the fixed
+        # objects there, carried by cell centre, less the final lattice's own footprints
+        sus = lat_s.empty()
+        for f in before:
+            for cx, cy in f["cells"]:
+                sus[lat_s.index(cx, cy)] = True
+        allowed_l = se.carry_cells(se.allowed_clear(sus, lat_s, objects), lat_s, lat)
+        for obj in objects:
+            allowed_l &= ~se.footprint(lat, obj)
+    else:
+        metrics = se.zone_metrics(se.occupied(ref), se.known(ref), final_v, mask_l, zone_l)
+        metrics["against"] = "final"
+        one = {"metrics": se.one_to_one_metrics(se.occupied(ref), se.known(ref), final_v, mask_l, zone_l, lat,
+                                                objects)}
+    if not empty and not sup:
         cref = se.carry(fb.values, fb.karto_grid(res), F, clat)
         czone = se.zone_cells(clat, zone)
         metrics_refit = se.zone_metrics(se.occupied(cref), se.known(cref),
@@ -697,6 +855,7 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
         one["metrics_refit"] = se.one_to_one_metrics(se.occupied(cref), se.known(cref),
                                                      se.on_lattice(cb.values, cb.karto_grid(res), clat),
                                                      np.zeros_like(czone), czone, clat, objects)
+    if not empty:
         ref_c = se.on_lattice(cb.values, cb.karto_grid(res), lat)
         metrics_control = se.zone_metrics(se.occupied(ref_c), se.known(ref_c), final_v, mask_l, zone_l)
         metrics_control["against"] = "final"
@@ -713,6 +872,25 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
             raise _fail("the control pass did not send the final's scans")
         uncovered = se.match_cover(se.occupied(ref_c) & zone_l, se.occupied(final_v), lat, objects=objects)
         alignment = {"uncovered": _xy(lat, uncovered)}
+    metrics_supplement = cleared = alignment_main = None
+    if sup:
+        # what the supplement changed: the main-only map against the final (a diagnostic: the allowed cells left out
+        # of the wall loss), the cells it cleared outside the allowed ones (the same final poses recounted with the
+        # main record's masked scans and with all of them), and the main map covered one to one by the final
+        main_l = se.on_lattice(main_b.values, mgrid, lat)
+        metrics_supplement = se.zone_metrics(se.occupied(main_l), se.known(main_l), final_v, mask_l | allowed_l,
+                                             zone_l)  # allowed cells out of the wall loss only (Codex round 1 P3)
+        metrics_supplement["mask_residual"] = int((mask_l & se.occupied(final_v)).sum())
+        metrics_supplement["against"] = "final"
+        metrics_supplement["reasons"] = []
+        cleared = se.supplement_cleared_other(se.recount(kg, main_masked, laser), se.recount(kg, masked, laser),
+                                              allowed_l, mp, thr, se.grid_cover(grid, lat),
+                                              se.own_grid_occupied(main_masked, laser, res, mp, thr, lat))
+        uncovered_m = se.match_cover(se.occupied(main_l) & zone_l, se.occupied(final_v), lat,
+                                     exclude=allowed_l | mask_l, objects=objects,
+                                     ref_groups=se.carry_groups(lat_m, lat, objects),
+                                     final_groups=se.carry_groups(se.Lattice.around(grid, zone), lat, objects))
+        alignment_main = {"uncovered": _xy(lat, uncovered_m)}
     found = se.suspects(final_v, zone_l, lat, objects)
     reasons = [*metrics["reasons"], *(metrics_refit or {}).get("reasons", []),
                *(metrics_control or {}).get("reasons", [])]
@@ -720,6 +898,10 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
         reasons.append("zone_occupancy_lost")
     if alignment is not None and alignment["uncovered"]:
         reasons.append("alignment_lost")
+    if alignment_main is not None and alignment_main["uncovered"]:
+        reasons.append("alignment_lost")
+    if cleared is not None and len(cleared):
+        reasons.append("supplement_cleared_other")
     if any(f["exempt"] is None for f in found):
         reasons.append("person_suspected")
     reasons = sorted(set(reasons))
@@ -729,28 +911,34 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
                      "entries": [{k_: v for k_, v in e.items() if k_ != "cells"} for e in mask.get("entries") or []]},
             "metrics": metrics, "metrics_refit": metrics_refit, "metrics_control": metrics_control,
             "one_to_one": one, "zone_occupancy_lost": _xy(lat, lost), "alignment": alignment, "suspects": found,
+            "metrics_supplement": metrics_supplement, "alignment_main": alignment_main,
+            "supplement_cleared_other": None if cleared is None else _xy(lat, cleared),
+            "suspects_before": None if not sup else before,
             "evidence": {"mask_sha256": mask_sha, "final_map_id": final_b.map_id, "inputs": dict(sorted(inputs.items())),
                          "two_percent": {"kind": "first_fit", "map_id": fb.map_id},
                          "alignment": None if empty else {"kind": "control", "map_id": cb.map_id},
-                         "supplement": None}}
+                         "supplement": None if not sup else {"kind": "main_only_final", "map_id": main_b.map_id}}}
 
 
-def check_lattices(final_grid: se.KartoGrid, zone, first_grid: se.KartoGrid, F, control_grid):
+def check_lattices(final_grid: se.KartoGrid, zone, first_grid: se.KartoGrid, F, control_grid, main_grid=None):
     """The erase check's lattices: the final grid's own (its phase) over the zone, the first map carried by F and the
     control; and, with a control, the control's own over the zone and the first carried -- for the refit. Codex
     C3c-2 round 5 P2: a final grid the mask made smaller must not cut reference cells off the outside counts (the
-    zone's cells are the same on either lattice)."""
+    zone's cells are the same on either lattice). A supplement build's main-only map (``main_grid``) is covered by the
+    final's lattice too."""
     first_box = se.carried_box(first_grid, F)
+    extra = [] if main_grid is None else [se.grid_box(main_grid)]
     if control_grid is None:
-        return se.Lattice.around(final_grid, zone, also=[first_box]), None
-    return (se.Lattice.around(final_grid, zone, also=[first_box, se.grid_box(control_grid)]),
+        return se.Lattice.around(final_grid, zone, also=[first_box, *extra]), None
+    return (se.Lattice.around(final_grid, zone, also=[first_box, se.grid_box(control_grid), *extra]),
             se.Lattice.around(control_grid, zone, also=[first_box]))
 
 
 def recount_diagnostic(build: Path, *, final_bundle: Path, settings, slam_params: Path, make_inputs) -> dict:
     """A diagnostic for the ws1 runs (not part of ``all`` and not a verdict): how faithful the erase check's recount
-    is and how large the 2 % noise is without a mask. For each pass of b<k> (first, control when the mask is not
-    empty, final): its sent scans (the records given again, each row's NaN beams) at its graph's poses, recounted on
+    is and how large the 2 % noise is without a mask. For each pass of b<k> (first, a supplement build's main,
+    control when the mask is not empty, final): its sent scans (the records given again with the selection a pass
+    sent, each row's NaN beams) at its graph's poses, recounted on
     its own grid, against the grid Karto made -- ``dims_match`` and ``cells_differ``. ``first_fit_vs_control``: the
     zone metrics of the first map carried by the fit against the unmasked control (the final when there is none),
     with an empty mask, on the reference's lattice."""
@@ -762,7 +950,11 @@ def recount_diagnostic(build: Path, *, final_bundle: Path, settings, slam_params
     fit = json.loads(_read(build / "fit.json", "settings_unreadable"))
     zone = tuple(float(v) for v in sr.load_site_record(build / "survey" / "site_record.yaml").zone)
     lx, ly, _z, lyaw = (float(v) for v in settings.laser_xyz_yaw)
-    folders = {"first": build / "first" / "bundle", "control": build / "control" / "bundle", "final": final_bundle}
+    folders = {"first": build / "first" / "bundle", "main": build / "main" / "bundle",
+               "control": build / "control" / "bundle", "final": final_bundle}
+    keys = None  # a supplement build's selection (plan 2.9), for the passes that sent it
+    if (build / "select.json").exists():
+        keys = [(int(n), int(t)) for n, t in json.loads(_read(build / "select.json", "settings_unreadable"))["keys"]]
     out, bundles = {}, {}
     for name, bfolder in folders.items():
         if not (build / name).exists():
@@ -773,8 +965,9 @@ def recount_diagnostic(build: Path, *, final_bundle: Path, settings, slam_params
         origin = IDENTITY if name == "first" else tuple(float(v) for v in fit["origin_rear"])
         raws = {r["name"]: _read(build / "survey" / r["name"], "records_changed")
                 for r in data.report.get("records") or []}
+        sent = keys if data.drive.get("send_all") is not None else None
         with record_snapshot(raws) as paths:
-            sends = list(make_inputs(paths, settings, origin_rear=origin).sends())
+            sends = list(make_inputs(paths, settings, origin_rear=origin, send_all=sent).sends())
         if [s.scan.scan_id for s in sends] != [r.get("scan_id") for r in data.rows]:
             raise Refused("erase_inputs_mismatch", f"{name}: the records do not give its rows")
         lim = data.drive.get("laser") or {}
@@ -817,13 +1010,16 @@ def recount_diagnostic(build: Path, *, final_bundle: Path, settings, slam_params
     return {"passes": out, "first_fit_vs_control": m}
 
 
-def erase_evidence_problem(block: dict, survey: Path, k: int, fit_raw: bytes, final_raw: bytes) -> str | None:
+def erase_evidence_problem(block: dict, survey: Path, k: int, fit_raw: bytes, final_raw: bytes,
+                           copies: set | None = None) -> str | None:
     """C3c-2 D7: ``erase_unbound`` unless the block's evidence is this build's, read again now -- every input file
     has its hash, every build report's pass files theirs (exactly ``PASS_FILES``, each inside its pass folder and the
     survey folder: Codex C3c-2 code round 1 P2-4); the final build report the report took (``final_raw``) is the one
     the evidence bound (P2-5); the mask is b<k>'s on this fit and is the final's; the 2 %
-    reference is the fit's first map; the alignment is the control's exactly when the mask is not empty; no
-    supplement (C3c-2a)."""
+    reference is the fit's first map; the alignment is the control's exactly when the mask is not empty; the
+    supplement map is the main pass's exactly when the final mapped two records, with the selection its final sent
+    (C3c-2b, plan 2.9); ``copies``: the build's SLAM parameter and layout copies from b<k>/ (the report's inputs
+    manifest), which a supplement's selection must have read (Codex C3c-2b-2 code round 4 P2-2)."""
     survey = Path(survey)
     ev = block.get("evidence") or {}
     inputs = ev.get("inputs") or {}
@@ -865,7 +1061,42 @@ def erase_evidence_problem(block: dict, survey: Path, k: int, fit_raw: bytes, fi
         return "erase_unbound"
     if ev.get("two_percent") != {"kind": "first_fit", "map_id": fit.get("first_map_id")}:
         return "erase_unbound"
-    if ev.get("supplement") is not None:
+    if len(final.get("records") or []) == 2:
+        rel, srel = f"b{k}/main/build_report.json", f"b{k}/select.json"
+        if rel not in raws or srel not in raws:
+            return "erase_unbound"
+        try:
+            main = json.loads(raws[rel])
+            sel = json.loads(raws[srel])
+        except ValueError:
+            return "erase_unbound"
+        try:
+            fdrive = json.loads(raws[f"b{k}/final/drive/drive.json"])
+            sm = sel["main"]
+            ok = (isinstance(main, dict) and isinstance(fdrive, dict)
+                  and ev.get("supplement") == {"kind": "main_only_final", "map_id": main.get("map_id")}
+                  and sm["report_sha256"] == sha256_bytes(raws[rel]) and sm["map_id"] == main.get("map_id")
+                  and sel.get("records") == final.get("records") and main.get("records") == final["records"][:1]
+                  and (fdrive.get("send_all") or {}).get("sha256") == sha256_bytes(raws[srel])
+                  # the main pass's files and bundle, and every file the selection read, as this check read them
+                  and _select_bound(sel, inputs, k, copies=copies))
+        except (KeyError, TypeError, AttributeError, ValueError):
+            return "erase_unbound"
+        if not ok:
+            return "erase_unbound"
+        if mask.get("empty") is not True:
+            try:
+                cdrive = json.loads(raws[f"b{k}/control/drive/drive.json"])
+                crel = f"b{k}/control/build_report.json"
+                fb = fdrive.get("fallback")
+                ok = ((cdrive.get("send_all") or {}).get("sha256") == sha256_bytes(raws[srel])
+                      and (fb is None or fb == {"report_sha256": sha256_bytes(raws[crel]),
+                                                "map_id": json.loads(raws[crel]).get("map_id")}))
+            except (KeyError, TypeError, AttributeError, ValueError):
+                return "erase_unbound"
+            if not ok:
+                return "erase_unbound"
+    elif ev.get("supplement") is not None:
         return "erase_unbound"
     if mask.get("empty") is True:
         if ev.get("alignment") is not None:
@@ -885,6 +1116,6 @@ def erase_evidence_problem(block: dict, survey: Path, k: int, fit_raw: bytes, fi
 
 __all__ = ["Bundle", "Chain", "MASK_EDIT_KIND", "MASK_KIND", "Masker", "PASS_FILES", "PassData", "REFUSAL_KIND",
            "Refused", "SAMPLE_S", "assemble", "auto_entries", "cell_keys", "cells_touching_zone", "chain_files",
-           "compose", "dilate_cells", "erase_check", "erase_evidence_problem", "invert", "karto_params", "laser_scans", "load_masker", "manual_entries", "mask_cells_problem",
+           "compose", "dilate_cells", "erase_check", "erase_evidence_problem", "fallback_chain", "invert", "karto_params", "laser_scans", "load_masker", "manual_entries", "mask_cells_problem",
            "nodes_from_bytes", "read_bundle", "read_chains", "read_mask_edit", "read_pass", "recount_diagnostic", "record_snapshot", "sample_indices",
            "sample_scans", "sha256_bytes", "site_cell"]
