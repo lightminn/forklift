@@ -807,3 +807,19 @@ def test_bad_arguments_still_end_with_the_result_line(capsys, bad):
     code = rsr.main(["x", *bad, "--site-layout", "l", "--registry", "r", "--vehicle", "v", "--lidar", "l"])
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert code == 2 and out["ok"] is False and out["reason"].startswith("arguments:")
+
+
+def test_a_symlinked_settings_file_is_held_by_its_link_and_its_target_name(tmp_path):
+    """Codex code round 4 P1: the register tool given a link, the calibration tool given its target (or the other way
+    round), both writers wait."""
+    import argparse
+    import fcntl
+
+    target, link, vehicle = tmp_path / "lidar.yaml", tmp_path / "active_lidar.yaml", tmp_path / "vehicle.yaml"
+    target.write_text("a: 1\n")
+    vehicle.write_text("b: 1\n")
+    link.symlink_to(target)
+    with rsr._settings_held(argparse.Namespace(lidar=link, vehicle=vehicle)):
+        for name in (target, link, vehicle):
+            with open(f"{name}.lock", "a+") as f, pytest.raises(BlockingIOError):  # noqa: PTH123
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)

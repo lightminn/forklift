@@ -3186,3 +3186,32 @@ def test_a_wrong_value_inside_a_step_file_or_a_layout_gone_is_an_input_line(tmp_
                    "--out", str(folder / "site_survey_b1.json"), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)])
     line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert rc == 2 and line["reason"].startswith("input_unreadable:") and line["fix"] == "rebuild", line
+
+
+def test_a_missing_container_record_beside_the_bridge_folders_is_a_bridge_that_started(tmp_path):
+    """Codex code round 4 P1: ``docker inspect`` failed after the bridge started -- no record, but not a pre-check."""
+    b = tmp_path / "b1"
+    b.mkdir()
+    assert rsb.l4_container_record(b) is None  # the runner stopped at its pre-check
+    (b / "l4_bridge").mkdir()
+    assert rsb.l4_container_record(b) == {}
+    (b / "l4_container.json").write_text('[{"Image": "sha256:img", "Con')
+    assert rsb.l4_container_record(b) == {}  # truncated
+    (b / "l4_container.json").write_text('[{"Image": "sha256:img"}]')
+    assert rsb.l4_container_record(b) == [{"Image": "sha256:img"}]
+
+
+def test_the_report_command_with_a_broken_input_manifest_prints_its_line(tmp_path, capsys):
+    """Codex code round 4 P2: the first read of ``inputs.json`` is inside the input line too."""
+    folder, inputs = tmp_path / "survey", tmp_path / "inputs"
+    folder.mkdir()
+    inputs.mkdir()
+    kinds = {**{k: f"config/{k}.yaml" for k in rsb.INPUT_KINDS}, "lidar": []}  # every kind, one of the wrong type
+    (tmp_path / "inputs.json").write_text(json.dumps({"kinds": kinds, "files": {}, "site_layout": {}}))
+    rc = rsb.main(["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"),
+                   "--fit", str(tmp_path / "fit.json"), "--site-check", str(tmp_path / "check.json"),
+                   "--l4", str(tmp_path / "l4.json"), "--inputs", str(inputs),
+                   "--site-layout", str(LAYOUT), "--out", str(folder / "site_survey_b1.json"),
+                   "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)])
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == 2 and line["reason"].startswith("input_unreadable: TypeError") and line["fix"] == "rebuild", line

@@ -858,6 +858,17 @@ CODE_FILES = real_slam_launch.CODE_FILES
 code_sha256 = real_slam_launch.code_sha256
 
 
+def l4_container_record(build: Path):
+    """``b<k>``'s bridge container record for the report: None only when L4 stopped at its pre-check (no record and
+    none of the folders the runner makes just before starting the bridge); a record there but unreadable, or missing
+    beside those folders (``docker inspect`` failed), is ``{}`` -- a bridge that started, never bound (Codex code
+    rounds 3-4 P1)."""
+    cpath = Path(build) / "l4_container.json"
+    if cpath.exists():
+        return _read_container(cpath) or {}
+    return {} if any((Path(build) / d).exists() for d in ("l4_bridge", "l4_sock", "l4_pycache")) else None
+
+
 def _read_container(path: Path):
     """A ``docker inspect`` record, or None when it cannot be read (Codex C3a round 11 P2: a truncated file is an
     unbound L4, not a stopped report)."""
@@ -1376,9 +1387,7 @@ def _build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, l
         line["reason"] = f"build_incomplete: {','.join(missing)}"
         return 1, line
     image = (build / "image_id").read_text().strip() if (build / "image_id").exists() else None
-    cpath = build / "l4_container.json"
-    # none when L4 stopped at its pre-check; a record there but unreadable is still a bridge that started
-    container = (_read_container(cpath) or {}) if cpath.exists() else None
+    container = l4_container_record(build)
     final_raw, fit_raw = parts["final"].read_bytes(), parts["fit"].read_bytes()
     json_object(fit_raw, "fit")
     site_check = json_object(parts["site_check"].read_text(), "site_check")
@@ -1958,7 +1967,10 @@ def main(argv=None) -> int:
         print(json.dumps(line))
         return rc
     if a.cmd == "report":  # the build's copies, not the command line's settings (Codex C3a round 7 P2)
-        kinds = input_block(a.inputs, None).get("kinds") or {}
+        try:
+            kinds = input_block(a.inputs, None).get("kinds") or {}
+        except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:  # Codex code round 4 P2
+            return _input_unreadable(exc)
         try:
             settings = load_settings(Path(a.inputs) / kinds["vehicle"], Path(a.inputs) / kinds["lidar"])
         except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):  # no usable copies: input_changed

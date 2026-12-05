@@ -238,8 +238,8 @@ def _settings_held(a):
     replacing a file between the check and the registry write). Shared: two registrations do not block each other.
     The chassis URDF is written only by the model generator on a development checkout (plan 5)."""
     with contextlib.ExitStack() as stack:
-        # the path as given, as patch_config locks it (a symlinked settings file is replaced at the link; round 3 P1)
-        for path in sorted({os.path.abspath(a.lidar), os.path.abspath(a.vehicle)}):
+        # the path as given and the file it names, so a writer given either name is held (rounds 3-4 P1)
+        for path in sorted({f(q) for q in (a.lidar, a.vehicle) for f in (os.path.abspath, os.path.realpath)}):
             f = stack.enter_context(open(f"{path}.lock", "a+"))  # noqa: PTH123
             fcntl.flock(f, fcntl.LOCK_SH)
         yield
