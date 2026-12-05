@@ -852,9 +852,14 @@ def test_a_run_asked_to_freeze_collects_and_freezes_before_its_first_tick(monkey
     import gc
 
     calls = []
-    monkeypatch.setattr(gc, "collect", lambda *a: calls.append("collect") or 0)
-    monkeypatch.setattr(gc, "freeze", lambda: calls.append("freeze"))
     loop = FakeClockLoop([1, 1])
+
+    def collect(*a):
+        calls.append("collect")
+        loop.now += 45 * MS  # a start-up collection of 45 ms (Codex transport round 44 P2)
+        return 0
+    monkeypatch.setattr(gc, "collect", collect)
+    monkeypatch.setattr(gc, "freeze", lambda: calls.append("freeze"))
     cycle_ = loop.cycle
     loop.cycle = lambda now: (calls.append("tick"), cycle_(now))[1]
     run = rr.RealRun.__new__(rr.RealRun)
@@ -867,6 +872,7 @@ def test_a_run_asked_to_freeze_collects_and_freezes_before_its_first_tick(monkey
     run.freeze_gc = True
     run.run(0.03, sleep=sleep)
     assert calls[:3] == ["collect", "freeze", "tick"]
+    assert loop.starts[0] == 45 * MS and len(loop.starts) == 2  # the run's time and boundaries after the collection
     calls.clear()
     run.freeze_gc = False
     loop.now = 0

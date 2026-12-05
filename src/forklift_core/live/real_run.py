@@ -1984,6 +1984,14 @@ class RealRun:
         """Ticks at 50 Hz until a stop reason: each sleep to the next boundary of ``first + k * 20 ms`` (missed
         boundaries skipped), ``cycle`` given the clock read just after waking (design 1)."""
         sleep = sleep or (lambda s: (stop.wait(s) if stop is not None else time.sleep(s)))
+        if getattr(self, "freeze_gc", False):
+            # the start-up's objects out of every later collection's traversal, once before the first tick (Codex
+            # transport round 42; HIL pytest-62: each slow tick was a generation-2 collection, 24-45 ms); before the
+            # run's time base, so the collection spends none of its budget (round 44)
+            import gc
+
+            gc.collect()
+            gc.freeze()
         first = int(self.clock())
         deadline = first + int(float(duration_s) * 1e9)
         # U3b-1 (plan 2.2): the one deadline the submit, the insert and every write read, and the stop flag
@@ -1995,13 +2003,6 @@ class RealRun:
             self.imu_delay = ImuDelayPace()
         from forklift_core.plant import record_sync as rs_
 
-        if getattr(self, "freeze_gc", False):
-            # the start-up's objects out of every later collection's traversal, once before the first tick (Codex
-            # transport round 42; HIL pytest-62: each slow tick was a generation-2 collection, 24-45 ms)
-            import gc
-
-            gc.collect()
-            gc.freeze()
         probe = rs_.PROBE if record is not None else None
         if probe is not None:
             # what stopped the process, in the record (HIL ws1 job 24841: a 44.7 ms transport tick among p99 1.7 ms,
