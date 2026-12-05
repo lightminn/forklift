@@ -48,7 +48,8 @@ MOUNT = ("SN-D435I-E2E", "0123456789ab")
 # The rig's IMU watch limits (the watch itself unchanged): a sample's interval is [receipt - B, receipt], so under the
 # shipped gap_max_s 0.05 and B 0.03 two receipts 20 ms apart trip watch_imu_gap. The fake owner's thread shares the
 # run's CPUs on the wall clock and, in a loaded full run, delivered one late in every run since #754 (lead
-# 2026-12-06). gap_max_s <= max_age_s and hold_s 0.3 > gap_max_s, as ImuConfig requires.
+# 2026-12-06). gap_max_s <= max_age_s and hold_s 0.3 > gap_max_s, as ImuConfig requires. Not covered: a receipt gap
+# past the source's own receive_gap_s (config/real/imu.yaml) starts a new generation, which is watch_imu_gap at once.
 RIG_IMU_GAP_MAX_S = 0.2
 RIG_IMU_MAX_AGE_S = 0.25
 
