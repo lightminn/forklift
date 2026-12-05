@@ -236,9 +236,10 @@ def _settings_held(a):
     """The lidar and vehicle settings held against ``patch_config`` (the calibration tool's writer takes the same
     ``<file>.lock``) from the last settings check to the end of the commit (Codex code round 2 P1: a calibration
     replacing a file between the check and the registry write). Shared: two registrations do not block each other.
-    The chassis URDF and model are written by no tool."""
+    The chassis URDF is written only by the model generator on a development checkout (plan 5)."""
     with contextlib.ExitStack() as stack:
-        for path in sorted({os.path.realpath(a.lidar), os.path.realpath(a.vehicle)}):
+        # the path as given, as patch_config locks it (a symlinked settings file is replaced at the link; round 3 P1)
+        for path in sorted({os.path.abspath(a.lidar), os.path.abspath(a.vehicle)}):
             f = stack.enter_context(open(f"{path}.lock", "a+"))  # noqa: PTH123
             fcntl.flock(f, fcntl.LOCK_SH)
         yield

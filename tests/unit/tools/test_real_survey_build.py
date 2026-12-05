@@ -925,15 +925,17 @@ def _write_report(tmp_path, folder, fit, final, *, l4=None, erase="pass", out="s
     settings = load_settings(VEHICLE, LIDAR)
     l4 = l4 if l4 is not None else _l4_pass(folder, tmp_path / "b1", settings, m)
     (tmp_path / "l4.json").write_text(json.dumps(l4))
-    if container is None:
-        container = _container(tmp_path / "b1", l4)
+    if container is None:  # the runner's pre-check starts no bridge and leaves no container record
+        container = "ABSENT" if l4.get("stage") == "precheck" and l4.get("socket") is None else \
+            _container(tmp_path / "b1", l4)
     text = '[{"Image": "sha256:img", "Con' if container == "TRUNCATED" else json.dumps(container)
-    (tmp_path / "l4_container.json").write_text(text)
+    if container != "ABSENT":
+        (tmp_path / "l4_container.json").write_text(text)
     args = ["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit", str(fit),
             "--site-check", str(tmp_path / "check.json"), "--l4", str(tmp_path / "l4.json"),
             "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(layout),
             "--out", str(folder / out), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR), "--image", "sha256:img",
-            "--l4-container", str(tmp_path / "l4_container.json")]
+            *([] if container == "ABSENT" else ["--l4-container", str(tmp_path / "l4_container.json")])]
     with pytest.MonkeyPatch.context() as mp:
         if erase is not None:
             # Codex C3c round 1 P1: the CLI takes no erase block (only `all` makes one, C3c-2); the test hands the
@@ -1041,6 +1043,8 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("l4_precheck_pass", "report_unreadable"),
                                           ("l4_run_relabelled_precheck", "l4_inputs_mismatch"),
                                           ("l4_run_relabelled_no_token", "l4_inputs_mismatch"),
+                                          ("l4_precheck_with_a_container", "l4_inputs_mismatch"),
+                                          ("l4_precheck_truncated_container", "l4_inputs_mismatch"),
                                           ("l4_other_map", "check_map_mismatch"),
                                           ("input_changed", "input_changed"), ("copy_gone", "input_changed"),
                                           ("copy_added", "input_changed"), ("no_list", "input_changed"),
@@ -1101,6 +1105,13 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
                             reason="not_localized", bridge=True, bridge_token=None, socket=None)
         kw["container"] = _container(tmp_path / "b1", _l4_pass(folder, tmp_path / "b1", settings, m),
                                      Config={"Labels": {"forklift.l4_token": "u" * 32}})
+    elif case in ("l4_precheck_with_a_container", "l4_precheck_truncated_container"):  # round 3 P1: a container
+        # record beside the block means the bridge started, whatever the block's own fields say
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, verdict="fail", stage="precheck",
+                            reason="not_localized")
+        kw["container"] = "TRUNCATED" if case.endswith("truncated_container") else _container(
+            tmp_path / "b1", _l4_pass(folder, tmp_path / "b1", settings, m),
+            Config={"Labels": {"forklift.l4_token": "u" * 32}})
     elif case == "l4_precheck_pass":  # a combination L4 never writes: the bridge binding would be skipped
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, stage="precheck")
     elif case == "l4_other_map":
@@ -3156,3 +3167,22 @@ def test_the_report_command_with_unreadable_fallback_settings_prints_its_line(tm
                    "--vehicle", str(VEHICLE), "--lidar", str(tmp_path / "no_lidar.yaml")])
     line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert rc == 2 and line["reason"].startswith("input_unreadable:") and line["fix"] == "rebuild"
+
+
+@pytest.mark.parametrize("bad", ["final_fit_list", "layout_gone"])
+def test_a_wrong_value_inside_a_step_file_or_a_layout_gone_is_an_input_line(tmp_path, settings, capsys, bad):
+    """Codex code round 3 P2: past the object check, a list where the final's fit belongs or the layout removed after
+    the step files were read still ends in the refusal line."""
+    folder, fit, final = _report_parts(tmp_path, settings)
+    (tmp_path / "l4.json").write_text(json.dumps(_l4_pass(folder, tmp_path / "b1", settings, final["map_id"])))
+    layout = LAYOUT
+    if bad == "final_fit_list":
+        (tmp_path / "final.json").write_text(json.dumps({**final, "fit": [1]}))
+    else:
+        layout = tmp_path / "gone_layout.yaml"
+    rc = rsb.main(["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"), "--fit", str(fit),
+                   "--site-check", str(tmp_path / "check.json"), "--l4", str(tmp_path / "l4.json"),
+                   "--inputs", str(tmp_path / "b1" / "inputs"), "--site-layout", str(layout),
+                   "--out", str(folder / "site_survey_b1.json"), "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)])
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == 2 and line["reason"].startswith("input_unreadable:") and line["fix"] == "rebuild", line

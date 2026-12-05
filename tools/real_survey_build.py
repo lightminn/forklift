@@ -890,12 +890,14 @@ def json_object(raw, what: str) -> dict:
     return out
 
 
-def _precheck_without_bridge(l4: dict, inputs: dict) -> bool:
+def _precheck_without_bridge(l4: dict, inputs: dict, container) -> bool:
     """The runner's first l4 call, before any bridge: a pre-check with no socket and no bridge token, run from its own
-    empty bytecode cache ``b<k>/l4_pre_pycache`` (the bridge's client uses ``l4_pycache``). Only such a block is bound
-    without the bridge container (Codex code rounds 1-2 P1: a run's block relabelled ``precheck`` is not)."""
+    empty bytecode cache ``b<k>/l4_pre_pycache`` (the bridge's client uses ``l4_pycache``), and no bridge container
+    record beside it (the runner writes ``l4_container.json`` only after starting the bridge). Only such a block is
+    bound without the bridge container (Codex code rounds 1-3 P1: a run's block relabelled ``precheck`` is not)."""
     base = inputs.get("dir")
-    return (l4.get("stage") == "precheck" and l4.get("socket") is None and l4.get("bridge_token") is None
+    return (container is None and l4.get("stage") == "precheck" and l4.get("socket") is None
+            and l4.get("bridge_token") is None
             and base is not None and l4.get("client_pycache_prefix") == str(Path(base).parent / "l4_pre_pycache"))
 
 
@@ -1087,7 +1089,7 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     # the L4 block is bound to this build whatever its verdict (Codex plan round 3 P1-1): a pre-check by its inputs, a
     # run by its inputs and its bridge
     l4_bound = _l4_bound(l4, record_sha=_sha(paths[0]), inputs=inputs, settings=settings)
-    if not _precheck_without_bridge(l4, inputs):
+    if not _precheck_without_bridge(l4, inputs, l4_container):
         l4_bound = l4_bound and _container_bound(
             l4, l4_container, inputs, base_from_rear(tuple(float(v) for v in record.start_rear), settings.rear_offset_m))
     if not l4_bound:
@@ -1259,7 +1261,8 @@ def build_all(folder: Path, **kw) -> tuple[int, dict]:
     ``registrable: false`` with the reason it stopped."""
     try:
         rc, line = _build_all(folder, **kw)
-    except (OSError, ValueError) as exc:  # Codex code round 1 P2: a file the steps left unreadable still gets a line
+    except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:  # Codex code rounds 1-3 P2: a step
+        # file the steps left unreadable or of the wrong shape inside still gets a line
         return 3, {**NO_JUDGEMENT, "ok": False, "reason": f"environment: {type(exc).__name__}: {exc}", "report": None,
                    "build": None}
     return rc, {**NO_JUDGEMENT, **line}
@@ -1374,7 +1377,8 @@ def _build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, l
         return 1, line
     image = (build / "image_id").read_text().strip() if (build / "image_id").exists() else None
     cpath = build / "l4_container.json"
-    container = _read_container(cpath) if cpath.exists() else None  # none when L4 stopped at its pre-check
+    # none when L4 stopped at its pre-check; a record there but unreadable is still a bridge that started
+    container = (_read_container(cpath) or {}) if cpath.exists() else None
     final_raw, fit_raw = parts["final"].read_bytes(), parts["fit"].read_bytes()
     json_object(fit_raw, "fit")
     site_check = json_object(parts["site_check"].read_text(), "site_check")
@@ -2036,12 +2040,15 @@ def main(argv=None) -> int:
             l4 = json_object(a.l4.read_text(), "l4")
         except (OSError, ValueError) as exc:  # Codex code round 1 P2: the line is still a judgement line
             return _input_unreadable(exc)
-        inputs = input_block(a.inputs, a.image)
-        result = site_survey_report(
-            survey=a.survey, final_raw=final_raw, fit_raw=fit_raw, site_check=site_check, l4=l4,
-            erase=None, inputs=inputs, settings=settings,  # only `all` makes an erase block (C3c-2)
-            layout_path=a.site_layout,
-            l4_container=None if a.l4_container is None else _read_container(a.l4_container))
+        try:
+            inputs = input_block(a.inputs, a.image)
+            result = site_survey_report(
+                survey=a.survey, final_raw=final_raw, fit_raw=fit_raw, site_check=site_check, l4=l4,
+                erase=None, inputs=inputs, settings=settings,  # only `all` makes an erase block (C3c-2)
+                layout_path=a.site_layout,
+                l4_container=None if a.l4_container is None else (_read_container(a.l4_container) or {}))
+        except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:  # round 3 P2: a file gone or a
+            return _input_unreadable(exc)  # value of the wrong shape inside a step file
         tmp = _write_new(a.out, json.dumps(result, indent=1))
         try:
             os.link(tmp, a.out)  # never over a report that appeared meanwhile

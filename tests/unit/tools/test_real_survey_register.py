@@ -368,8 +368,11 @@ def test_a_broken_settings_file_at_the_last_check_counts_as_moved(tmp_path):
 
     vehicle = tmp_path / "vehicle.yaml"
     vehicle.write_text("chassis_model: [unclosed\n")
+    s10a = Path(rsr.__file__).resolve().parents[1] / "config/real/s10a.yaml"  # a valid S10-A: the vehicle is read
     a = argparse.Namespace(lidar=LIDAR_TEST, vehicle=vehicle)
-    assert rsr._settings_moved(a, {"config_sha256": {}}, tmp_path / "s10a.yaml") is True
+    with pytest.raises(yaml.YAMLError):  # the branch under test: the vehicle file is parsed and refused
+        rsr.reg._s10a_start(s10a, vehicle)
+    assert rsr._settings_moved(a, {"config_sha256": {}}, s10a) is True
 
 
 def test_a_rerun_refuses_when_the_settings_moved_after_its_prepare_run(tmp_path, adapter_frames, capsys, monkeypatch):
