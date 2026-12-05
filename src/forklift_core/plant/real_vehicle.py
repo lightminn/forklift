@@ -230,7 +230,9 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
         raise ValueError(f"steering_control must hold {list(_STEERING_CONTROL)} and provenance")
     control = {k: _positive(sc[k], f"steering_control.{k}") for k in _STEERING_CONTROL}
     q_lo, q_hi = steering.angle_range
-    if not q_lo + control["command_margin_rad"] < 0 < q_hi - control["command_margin_rad"]:
+    q_straight = steering.angle(0.0)  # a table need not put straight ahead at q = 0 (Codex transport round 30 P2)
+    margin = control["command_margin_rad"]
+    if q_straight is None or not q_lo + margin < q_straight < q_hi - margin:
         raise ValueError("steering_control.command_margin_rad must leave both sides of straight ahead")
     prov["steering_control"] = _provenance(sc, "steering_control")
     tl = data["teleop_speed_limit"]
@@ -320,13 +322,11 @@ class DriveRefusal:
     curvature_range: tuple[float, float]
 
 
-def rear_drive_command(speed_mps: float, curvature_inv_m: float, cfg: RealVehicleConfig,
-                       curvature_range: tuple[float, float] | None = None) -> RearDrive | DriveRefusal:
-    """Rear-axle speed and curvature (+ = left when moving forward) -> rear wheel rates and q. ``curvature_range``
-    (default the map's own) bounds the request: a new command passes ``cfg.command_curvature_range``."""
+def rear_drive_command(speed_mps: float, curvature_inv_m: float, cfg: RealVehicleConfig) -> RearDrive | DriveRefusal:
+    """Rear-axle speed and curvature (+ = left when moving forward) -> rear wheel rates and q."""
     if not math.isfinite(speed_mps) or not math.isfinite(curvature_inv_m):
         raise ValueError("speed and curvature must be finite")
-    low, high = cfg.steering.curvature_range if curvature_range is None else curvature_range
+    low, high = cfg.steering.curvature_range
     kappa = curvature_inv_m
     if kappa > high:
         if kappa - high > CURVATURE_EDGE_TOL:

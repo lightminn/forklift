@@ -132,19 +132,25 @@ def test_teleop_limits_take_the_real_kinematics_tolerances(ack):
     assert creep(0.4, 0.1, lim.creep_threshold_rad) == 0.4 and creep(0.4, 0.1) == 0.1  # AUTO uses the same rule
 
 
-def test_real_commands_stay_inside_the_command_range(real):
-    """The core slews the q ``command()`` gives and ``finalize()`` sets the wheels on it (Codex transport round 29
-    P1): a request at the map's end is held to the command range's end, beyond it by more than the edge tolerance it
-    is refused; ``finalize`` on a measured q past the command range (a stop holding the steering) still sets wheels."""
+def test_real_new_steering_targets_stay_inside_the_command_range(real):
+    """A new steering target never sits on the joint limit the firmware latches beyond (transport plan PR-a, ws1 job
+    24830): ``command()`` and ``steering_targets()`` hold q to ``command_margin_rad`` inside each end; a request inside
+    the map is not refused for it -- a dwell's braking on a measured q past the command range still gets its wheels
+    (Codex transport round 30 P1) -- and only one beyond the map is; ``finalize`` keeps the slewed q it is given."""
     cfg = real.cfg
     lo, hi = cfg.steering.angle_range
     m = cfg.steering_control["command_margin_rad"]
-    klo, khi = cfg.command_curvature_range
-    d = real.command(0.2, khi)
-    assert d.steering_rad[0] == pytest.approx(hi - m)
-    assert real.command(0.2, klo).steering_rad[0] == pytest.approx(lo + m)
-    out = real.command(0.2, cfg.steering.curvature_range[1])
-    assert isinstance(out, DriveRefusal) and out.reason == "curvature_infeasible"
-    assert out.curvature_range == pytest.approx((klo, khi))
-    fin = real.finalize(d, np.array([hi - m / 2]))
-    assert fin.wheel_rates_rad_s != (0.0, 0.0) and fin.steering_rad == (hi - m / 2,)
+    plo, phi = cfg.steering.curvature_range
+    cases = ((cfg.command_curvature_range[1], hi - m), (phi, hi - m), (plo, lo + m), (0.1, cfg.steering.angle(0.1)))
+    for k, q in cases:
+        d = real.command(0.2, k)
+        assert not isinstance(d, DriveRefusal) and d.steering_rad[0] == pytest.approx(q), k
+        assert real.steering_targets(k) == pytest.approx((q,)), k
+    beyond = real.command(0.2, phi + 0.01)
+    assert isinstance(beyond, DriveRefusal) and beyond.reason == "curvature_infeasible"
+    assert real.steering_targets(phi + 0.01) is None
+    held = cfg.steering.curvature(hi - m / 2)  # a measured q between the command range and the limit
+    out = real.command(0.0, held)
+    assert not isinstance(out, DriveRefusal) and out.wheel_rates_rad_s == (0.0, 0.0)
+    fin = real.finalize(real.command(0.1, held), np.array([hi - m / 2]))
+    assert fin.steering_rad == (hi - m / 2,) and fin.wheel_rates_rad_s != (0.0, 0.0)

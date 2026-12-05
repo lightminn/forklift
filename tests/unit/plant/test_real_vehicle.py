@@ -490,3 +490,14 @@ def test_steering_control_names_the_command_margin():
     del data["steering_control"]["command_margin_rad"]
     with pytest.raises(ValueError, match="command_margin_rad"):
         real_vehicle_from_mapping(data, CHASSIS)
+
+
+def test_a_table_map_keeps_straight_ahead_inside_the_command_range():
+    """A table need not hold curvature(0) = 0 (Codex transport round 30 P2): the margin must leave q = 0's curvature's
+    angle inside the command angles and a command curvature range with both signs."""
+    data = mapping(steering_map={"kind": "table", "points": [[-0.02, -0.001], [0.02, 0.1]], "provenance": PROV})
+    with pytest.raises(ValueError, match="command_margin_rad"):
+        real_vehicle_from_mapping(data, CHASSIS)
+    ok = mapping(steering_map={"kind": "table", "points": [[-0.2, -0.3], [0.0, 0.0], [0.2, 0.3]], "provenance": PROV})
+    lo, hi = real_vehicle_from_mapping(ok, CHASSIS).command_curvature_range
+    assert lo < 0 < hi
