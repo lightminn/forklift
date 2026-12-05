@@ -39,7 +39,7 @@ def mapping(**over):
         "steering_map": {"kind": "ideal_bicycle", "provenance": PROV},
         "wheel_rate_limit": {"rad_s": 8.0, "provenance": PROV},
         "steering_control": {"steering_rate_rad_s": 1.0, "creep_threshold_rad": 0.05, "presteer_threshold_rad": 0.02,
-                             "straight_threshold_rad": 0.01, "provenance": PROV},
+                             "straight_threshold_rad": 0.01, "command_margin_rad": 0.0031, "provenance": PROV},
         "teleop_speed_limit": {"mps": 0.2, "provenance": PROV},
         "encoder_jump_limit": {side: {"rad_s": 21.3, "provenance": PROV} for side in ("left", "right")},
     }
@@ -461,6 +461,46 @@ def test_an_encoder_cut_on_a_boots_first_sample_is_not_a_reference():
         re = odo.update(t + 10_000, boots[-1], 901_000, 901_000, 0.0)
         assert not re.integrated and re.reason == "rereference" and odo.pose == (0.0, 0.0, 0.0)
         assert odo.update(t + 20_000, boots[-1], 902_000, 902_000, 0.0).integrated
+
+
+def test_the_command_range_keeps_the_steering_margin_inside_the_map():
+    """Transport plan PR-a (HIL full transport, ws1 job 24830): a target on the joint limit itself read one KTH
+    count beyond it and the firmware latched STEER_OUT_OF_RANGE. Commands stay ``command_margin_rad`` inside each end;
+    the map's own range stays the physical one (odometry, the encoder-speed watch)."""
+    c = load_real_vehicle(VEHICLE_YAML)
+    lo, hi = c.steering.angle_range
+    m = c.steering_control["command_margin_rad"]
+    assert m == pytest.approx(0.0031)
+    klo, khi = c.command_curvature_range
+    assert (klo, khi) == pytest.approx((c.steering.curvature(lo + m), c.steering.curvature(hi - m)))
+    plo, phi = c.steering.curvature_range
+    assert plo < klo < 0 < khi < phi
+
+
+@pytest.mark.parametrize("margin", [0.0, -0.001, float("nan"), 0.3])
+def test_a_command_margin_must_be_positive_and_leave_both_sides(margin):
+    data = mapping()
+    data["steering_control"] = {**data["steering_control"], "command_margin_rad": margin}
+    with pytest.raises(ValueError):
+        real_vehicle_from_mapping(data, CHASSIS)
+
+
+def test_steering_control_names_the_command_margin():
+    data = mapping()
+    del data["steering_control"]["command_margin_rad"]
+    with pytest.raises(ValueError, match="command_margin_rad"):
+        real_vehicle_from_mapping(data, CHASSIS)
+
+
+def test_a_table_map_keeps_straight_ahead_inside_the_command_range():
+    """A table need not hold curvature(0) = 0 (Codex transport round 30 P2): the margin must leave q = 0's curvature's
+    angle inside the command angles and a command curvature range with both signs."""
+    data = mapping(steering_map={"kind": "table", "points": [[-0.02, -0.001], [0.02, 0.1]], "provenance": PROV})
+    with pytest.raises(ValueError, match="command_margin_rad"):
+        real_vehicle_from_mapping(data, CHASSIS)
+    ok = mapping(steering_map={"kind": "table", "points": [[-0.2, -0.3], [0.0, 0.0], [0.2, 0.3]], "provenance": PROV})
+    lo, hi = real_vehicle_from_mapping(ok, CHASSIS).command_curvature_range
+    assert lo < 0 < hi
 
 
 def test_wheel_duty_sign_is_one_source_for_firmware_and_host(cfg):

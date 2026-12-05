@@ -24,7 +24,7 @@ from test_core_async_plan import FakeJobs  # noqa: E402
 from test_core_known_pallet import STAGES, MissionPlan, Tracker  # noqa: E402
 
 KIN = RealKinematics(VEH)
-CAP = min(-KIN.cfg.steering.curvature_range[0], KIN.cfg.steering.curvature_range[1])
+CAP = min(-KIN.cfg.command_curvature_range[0], KIN.cfg.command_curvature_range[1])  # the command range (PR-a)
 SETTINGS = {"drive_acceleration_mps2": 0.3, "lift_rate_mps": 0.05, "lift_target_m": 0.08,
             "steering_command_rate_rad_s": 1.0, "withdraw_speed_mps": 0.05, "tracker_curvature_inv_m": CAP}
 PALLET = (3.0, 0.2, 0.0)
@@ -73,9 +73,18 @@ def test_the_boot_inputs_have_their_values_and_meaning():
     assert core.ms.phase == "idle" and core.near is None and core.paths == {} and core.trackers == {}
     assert core.state["transitions"] == [] and core.pocket == {"check": None, "frames_read": 0}
     assert core.obstacle["version"] == 0 and core.obstacle["applied"] == (0.0, 0.0, 0.0)
-    assert core.slam["stop_now"] is False and core.slam["docking"] == {}
+    assert core.slam["stop_now"] is False and core.slam["docking"] == {"status": "off"}  # read past the lift (PR-a 2)
     assert core.options.dt == 1 / 50 and core.options.real_vehicle and core.baseline is not None
     assert type(core.hooks).__name__ == "FailClosedHooks"
+
+
+def test_the_slam_reply_record_keeps_only_the_newest_replies():
+    # nothing on the real path reads it back; unbounded it grows every collection's walk (Codex transport round 45)
+    core, _, _ = build()
+    for i in range(asm.SLAM_RECORDS_KEPT + 5):
+        core.slam["records"].append({"scan_id": i})
+    assert len(core.slam["records"]) == asm.SLAM_RECORDS_KEPT
+    assert core.slam["records"][0]["scan_id"] == 5 and core.slam["records"][-1]["scan_id"] == asm.SLAM_RECORDS_KEPT + 4
 
 
 def test_the_pallet_is_no_pick_until_the_operator_registers_its_map_pose():

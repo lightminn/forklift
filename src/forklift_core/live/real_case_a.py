@@ -9,6 +9,7 @@ approved placement and path.
   corridor -- the segment from S10-A's taped start (rear axle) to the insert end fixed by the approved placement and
   the geometry's ``inserted_offset_m`` (never taken back from the adopted plan's own end).
 - ``remaining_s``: the run's time left on its single deadline.
+- ``full_transport_budget_s``: the submit's margin when the run carries the pallet on (transport plan PR-a 10).
 
 The start check (the rear axle within the loop's start tolerance) is the loop's own ``_off_start``, which the operating
 run applies whatever the ``start_pose`` bypass says."""
@@ -76,10 +77,31 @@ def path_refusal(plan, segment) -> str | None:
     return None
 
 
+FULL_TRANSPORT_LEGS = ("extract", "transport", "withdraw", "return_home")
+FULL_TRANSPORT_ANSWERS = 3  # lifted, settled, withdrawn
+ANSWER_S = 60.0
+LEG_TIME_FACTOR = 3.0
+
+
+def full_transport_budget_s(base_s: float, lengths_m: dict, speeds_mps: dict, *, lift_target_m: float,
+                            lift_rate_mps: float) -> float:
+    """The submit's run-time margin with the full transport (transport plan PR-a 10): ``base_s`` (S10's: approach,
+    insert, lift) plus ``LEG_TIME_FACTOR`` times the reference plan's carry and return legs at their stage speeds and
+    the lowering at the lift rate, plus ``ANSWER_S`` for each operator answer. A leg the reference plan lacks is a
+    ``ValueError`` naming it. A time limit stays a stop-side protection (the 2026-12-05 decision keeps it)."""
+    missing = [name for name in FULL_TRANSPORT_LEGS if name not in lengths_m or name not in speeds_mps]
+    if missing:
+        raise ValueError(f"full_transport_budget:{','.join(missing)}")
+    drive_s = sum(float(lengths_m[name]) / float(speeds_mps[name]) for name in FULL_TRANSPORT_LEGS)
+    lower_s = float(lift_target_m) / float(lift_rate_mps)
+    return float(base_s) + LEG_TIME_FACTOR * (drive_s + lower_s) + FULL_TRANSPORT_ANSWERS * ANSWER_S
+
+
 def remaining_s(deadline_ns, now_ns: int) -> float:
     """Seconds left before the run's deadline (infinite with none)."""
     return math.inf if deadline_ns is None else (int(deadline_ns) - int(now_ns)) / 1e9
 
 
-__all__ = ["CORRIDOR_HALF_M", "DRIVEN_STAGES", "INSERT_TIME_MIN_S", "MISSION_TIME_BUDGET_S", "PLACE_TOL_M",
-           "PLACE_TOL_RAD", "corridor", "path_refusal", "placement_refusal", "remaining_s"]
+__all__ = ["ANSWER_S", "CORRIDOR_HALF_M", "DRIVEN_STAGES", "FULL_TRANSPORT_ANSWERS", "FULL_TRANSPORT_LEGS",
+           "INSERT_TIME_MIN_S", "LEG_TIME_FACTOR", "MISSION_TIME_BUDGET_S", "PLACE_TOL_M", "PLACE_TOL_RAD", "corridor",
+           "full_transport_budget_s", "path_refusal", "placement_refusal", "remaining_s"]
