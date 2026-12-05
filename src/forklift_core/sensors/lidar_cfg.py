@@ -25,6 +25,7 @@ adapter in the frame itself -- equal ``timing.applies_to``. With the bound:
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -92,7 +93,14 @@ def _finite(v, name):
     return f
 
 
+# the LiDAR's USB adapter as tools/ros2_dev.sh names it (④a Task 2): vendor:product:serial, or
+# vendor:product:path=<udev ID_PATH> for an adapter without a serial or one named by its /dev/serial/by-path link
+USB_FACT = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{4}:(path=[A-Za-z0-9._:+-]+|[A-Za-z0-9._-]+)$")
+
+
 def _fact_ok(key: str, v) -> bool:
+    if key == "usb":
+        return isinstance(v, str) and USB_FACT.fullmatch(v) is not None
     if key in ("ans_type", "baudrate"):
         return isinstance(v, int) and not isinstance(v, bool) and v > 0
     if key == "sample_period_us":

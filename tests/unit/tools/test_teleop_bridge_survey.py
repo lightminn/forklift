@@ -177,3 +177,30 @@ def test_the_cli_refuses_a_malformed_site_record_before_making_anything(tmp_path
                     "--site-record", str(site), "--survey-socket", str(tmp_path / "s.sock")])
     assert code == 2 and "missing_key" in capsys.readouterr().err
     assert list(root.iterdir()) == []
+
+
+def test_a_failure_right_after_the_survey_opened_still_closes_it(tmp_path, monkeypatch):
+    """Codex ④a impl round 1 P2: the survey's start line (stdout gone: BrokenPipeError) is inside the cleanup, so the
+    survey socket's receiver -- name and lock -- is given back."""
+    from forklift_core.sensors import scan_receiver as sr
+
+    site = tmp_path / "site_record.yaml"
+    site.write_bytes((REPO / "config" / "real" / "site" / "example_site_record.yaml").read_bytes())
+    root = tmp_path / "root"
+    root.mkdir()
+    sock = tmp_path / "s.sock"
+    tried = []
+
+    def broken(*a, **kw):
+        if a and isinstance(a[0], str) and a[0].startswith('{"survey"'):
+            tried.append(a[0])
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(tb, "print", broken, raising=False)
+    try:
+        tb.main(["--device", "/dev/null", "--bundle-root", str(root), "--survey", "hall-a",
+                 "--site-record", str(site), "--survey-socket", str(sock), "--duration-s", "0"])
+    except BrokenPipeError:
+        pass
+    assert tried  # the survey had opened: its start line was being written
+    assert not sock.exists() and sr.holder(sock) is None

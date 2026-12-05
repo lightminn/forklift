@@ -697,7 +697,6 @@ def main(argv=None) -> int:
             if record is not None:
                 record.close({"refused": "survey"})
             return 2
-        print(json.dumps({"survey": str(survey.path)}), flush=True)
     # from the record's creation on, every exit path closes it (Codex code review P2-3: a failed start left the writer
     # and the sink open)
     bridge = server = scan_sock = None
@@ -705,6 +704,8 @@ def main(argv=None) -> int:
     out: dict = {}
     code = 0
     try:
+        if survey is not None:  # inside the cleanup: a failed print still closes the survey (Codex ④a impl r1 P2)
+            print(json.dumps({"survey": str(survey.path)}), flush=True)
         floor = SyntheticPermit(args.device, synthetic["bench"]) if args.synthetic_permit else no_scan
         scan_permit = None
         if scan_args is not None:

@@ -14,9 +14,7 @@ from __future__ import annotations
 import base64
 import json
 import math
-import os
 import socket
-import stat
 import struct
 import time
 from collections import Counter
@@ -364,28 +362,15 @@ def _replace_gen(scan: RealScan, feed_gen: int) -> RealScan:
 
 
 def bind_socket(path: str | Path, *, rcvbuf: int = 1 << 20) -> socket.socket:
-    """The receiving end the adapter sends to: a non-blocking Unix datagram socket bound at ``path`` (a stale path a
-    crash left behind is replaced), group-writable so the container's user can send. A datagram is a whole frame or
-    none -- a full receiver makes the adapter drop, never block (design 1.2)."""
-    p = Path(path)
-    if p.is_symlink() or (p.exists() and not stat.S_ISSOCK(p.stat().st_mode)):
-        raise FileExistsError(f"{p} exists and is not a socket")  # never delete a file given by mistake
-    if p.exists():
-        probe = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-        try:
-            probe.connect(str(p))
-        except ConnectionRefusedError:
-            p.unlink()  # a socket nobody holds: a crash left it behind
-        else:
-            raise FileExistsError(f"{p} is held by a running receiver")  # never steal a live one's path
-        finally:
-            probe.close()
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, int(rcvbuf))
-    s.bind(str(p))
-    os.chmod(p, 0o660)
-    s.setblocking(False)
-    return s
+    """The receiving end the adapter sends to: a non-blocking Unix datagram socket bound at ``path`` under the
+    receiver's lifetime lock (``scan_receiver.claim``: a stale name a crash left behind is replaced, a live receiver's
+    is refused with ``ReceiverBusy``, a ``FileExistsError``), group-writable so the container's user can send. The
+    socket is a ``HeldSocket``: its ``close()`` removes only its own name, then releases the lock -- call it in
+    ``finally``, garbage collection does not. A datagram is a whole frame or none -- a full receiver makes the adapter
+    drop, never block (design 1.2)."""
+    from forklift_core.sensors.scan_receiver import HeldSocket, claim
+
+    return claim(path, rcvbuf=rcvbuf, cls=HeldSocket).sock
 
 
 def replay(path: str | Path) -> dict:
