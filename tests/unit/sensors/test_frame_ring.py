@@ -656,11 +656,12 @@ class Probe:
 
     def __call__(self):
         self.reads += 1
-        if self.first_read is not None:
-            self.first_read.set()
         if self.set_at is not None and self.reads >= self.set_at:
             self.reason = "device_removed"
-        return self.reason
+        why = self.reason  # read before the event: a waiter woken by it cannot change this read's answer
+        if self.first_read is not None:
+            self.first_read.set()
+        return why
 
 
 def _probed_ring():
@@ -697,6 +698,16 @@ def test_a_probe_set_during_the_settle_refuses_the_judgement(name):
     done = []
     assert JUDGEMENTS[name](r, now, w, done) is False and done == []
     assert r.final == "lost:device_removed"
+
+
+def test_a_probe_set_during_the_settle_stops_the_window_before_it_pairs(monkeypatch):
+    """Codex 5b-2a round 3 P3: the second read sits right after the settle -- nothing is paired once it is set."""
+    p, r, now, w = _probed_ring()
+    paired = []
+    real = r._pair
+    monkeypatch.setattr(r, "_pair", lambda run, colors: paired.append(1) or real(run, colors))
+    p.arm(2)
+    assert r.window(0, now, 2, now) is None and paired == []
 
 
 def test_a_probe_set_while_the_window_pairs_colour_refuses_the_window():

@@ -1181,6 +1181,7 @@ def test_a_held_board_lets_the_camera_go_even_if_the_slam_socket_close_fails(mod
     assert code == 2 and hold.closed and not hold.started
     end = [json.loads(x) for x in out.read_text().splitlines()][-1]
     assert end["t"] == "end" and end["result"] == "refused" and end["complete"] is False
+    assert end["slam_close_error"] == "OSError: socket close failed"
 
 
 def test_the_imu_config_hash_is_of_the_bytes_parsed(model, tmp_path, monkeypatch, capsys):
