@@ -204,7 +204,18 @@ def real_inputs(args) -> dict:
     return {"s10a": args.s10a or REPO / "config/real/s10a.yaml", "settings": args.settings, "vehicle": args.vehicle,
             "watch": args.watch, "layer": args.layer, "budget": args.budget, "lidar_config": args.lidar_config,
             "imu_config": args.imu_config,
-            "preconditions": args.preconditions, "site_record": args.site_record, "registry": args.registry}
+            "preconditions": args.preconditions, "site_record": args.site_record, "registry": args.registry,
+            **_owner_inputs(args)}
+
+
+def _owner_inputs(args) -> dict:
+    """With --imu-device: depth.yaml, and camera_owner.yaml when it exists (optional: absent is the diagnostic owner)."""
+    if getattr(args, "imu_device", None) is None:
+        return {}
+    out = {"depth_config": args.depth_config}
+    if os.path.lexists(args.camera_owner_config):
+        out["camera_owner_config"] = args.camera_owner_config
+    return out
 
 
 def real_run_refused(args) -> list:
@@ -415,7 +426,8 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                         layer=args.layer, budget=args.budget, hil=False,
                         lidar_config=args.lidar_config, imu_config=args.imu_config, preconditions=args.preconditions,
                         site_record=args.site_record, registry=args.registry, bundle_root=args.bundle_root,
-                        imu_owner=args.imu_device is not None)
+                        imu_owner=args.imu_device is not None, depth=args.depth_config,
+                        camera_owner=args.camera_owner_config)
     try:
         held.prep = prep = rr.prepare_run(paths, stop=stop)
     except AssemblyRefused as err:
@@ -1216,6 +1228,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--slam-bridge", default=None, help="--client real: the real-mode SLAM bridge's Unix socket")
     ap.add_argument("--imu-device", choices=("d435i",), default=None,
                     help="--run --client real only: the operating IMU from the D435i owner (5b-2b); C7 qualifies it")
+    ap.add_argument("--depth-config", type=Path, default=REPO / "config/real/depth.yaml",
+                    help="with --imu-device: the owner's depth.yaml (its mount.record ties the level reference)")
+    ap.add_argument("--camera-owner-config", type=Path, default=REPO / "config/real/camera_owner.yaml",
+                    help="with --imu-device: camera_owner.yaml (absent: the owner's ring diagnostic only)")
     ap.add_argument("--site-record", type=Path, default=None, help="--client real: the site record (plan 2.8)")
     ap.add_argument("--bundle-root", type=Path, default=None, help="--client real: SLAM_BUNDLE_ROOT (plan 2.8)")
     ap.add_argument("--registry", type=Path, default=REPO / "config/slam_map_bundles.yaml",
