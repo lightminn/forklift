@@ -514,7 +514,7 @@ def _start_depth(dev, imu, depth, imu_cfg, depth_cfg, gap_max_s, rec) -> str | N
     """Start the one device for the depth stream (and the motion module with --imu) and record their profiles; the
     failing stage (``start``/``settings``/``profile``) is recorded and returned. A device loss reaches both
     sources (plan 1)."""
-    from depth_device import DepthSettingsMismatch
+    from depth_device import DepthSettingsMismatch, error_text
 
     def lost(why):
         if imu is not None:
@@ -528,12 +528,12 @@ def _start_depth(dev, imu, depth, imu_cfg, depth_cfg, gap_max_s, rec) -> str | N
         dprof = dev.depth_profile_info()
         iprof = dev.profile_info() if imu is not None else None
     except DepthSettingsMismatch as exc:
-        rec.put({"t": "depth_error", "stage": "settings", "error": str(exc), "host_ns": time.monotonic_ns()})
+        rec.put({"t": "depth_error", "stage": "settings", "error": error_text(exc, with_type=False),
+                 "host_ns": time.monotonic_ns()})
         lost("start_failed")  # nothing the device gave after this is of a started stream (Codex 7e-1 P2-5)
         return "settings"
     except (RuntimeError, OSError) as exc:
-        rec.put({"t": "depth_error", "stage": stage, "error": f"{type(exc).__name__}: {exc}",
-                 "host_ns": time.monotonic_ns()})
+        rec.put({"t": "depth_error", "stage": stage, "error": error_text(exc), "host_ns": time.monotonic_ns()})
         lost("start_failed")
         return stage
     rec.put({"t": "depth_profile", "host_ns": time.monotonic_ns(), **dprof})
