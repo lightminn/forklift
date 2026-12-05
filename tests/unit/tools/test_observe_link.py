@@ -166,13 +166,18 @@ def test_every_reopening_gets_the_observe_link_and_its_own_poison():
 
 
 def test_the_teleop_bridge_takes_the_mount_from_the_lidar_file_only_once_measured(capsys, monkeypatch):
-    """PR 7 design 4: config/real/lidar.yaml is the mount's one source -- unmeasured, the bridge still asks for
-    --lidar-mount (a non-DEGRADE session; a DEGRADE one, the default since teleop degraded parts plan 2.8, starts
-    without the lidar instead)."""
+    """PR 7 design 4: config/real/lidar.yaml is the mount's one source -- unmeasured, the bridge starts without the
+    lidar and says to give --lidar-mount (user 2026-12-05: a non-DEGRADE session goes on too, without the scan)."""
+    from dataclasses import replace
+
     import teleop_bridge
 
-    code = teleop_bridge.main(["--device", "/dev/null", "--scan-socket", "/tmp/nowhere.sock", "--no-degrade"])
-    assert code == 2 and "lidar.yaml" in capsys.readouterr().err
+    from forklift_core.sensors import lidar_cfg
+
+    real = lidar_cfg.load_lidar_config
+    monkeypatch.setattr(lidar_cfg, "load_lidar_config", lambda *a, **k: replace(real(*a, **k), mount_measured=False))
+    got = teleop_bridge.lidar_setup("/tmp/nowhere.sock", None, None, degrade=False)
+    assert got == (None, "mount_unmeasured") and "--lidar-mount" in capsys.readouterr().err
 
 
 def test_the_observe_tool_wires_the_observe_link_on_every_opening():

@@ -66,6 +66,7 @@ def load_watch_config(path) -> WatchConfig:
 class WatchResult:
     trip: str | None
     values: dict = field(default_factory=dict)
+    warn: str | None = None  # a check in ``warn`` that reached its hold: counted, told, not a stop
 
 
 def _unit(v):
@@ -101,11 +102,13 @@ class SafetyWatch:
 
     def step(self, t_s: float, *, armed: bool, fresh: bool, new_state: bool, currents_a=None,
              wheel_targets_rad_s=None, wheel_rates_rad_s=None, accel=None, accel_t_s=None,
-             imu_expected: bool = False, skip=frozenset()) -> WatchResult:
+             imu_expected: bool = False, skip=frozenset(), warn=frozenset()) -> WatchResult:
         """One judgement. ``accel``: the newest acceleration sample (x, y, z in m/s^2) and ``accel_t_s`` its time on
         the same clock as ``t_s`` (None: now); ``imu_expected``: an IMU owner promised samples. ``skip``: checks the
         operator bypassed (``watch_current`` / ``watch_wheel``; real safety wiring design 5) -- not judged at all, so
-        the other check's hold is untouched (empty by default: the teleop bridge unchanged)."""
+        the other check's hold is untouched (empty by default: the teleop bridge unchanged). ``warn``: checks judged
+        and counted as before whose hold reached comes back as ``warn`` instead of ``trip`` (``watch_wheel`` in a
+        teleop session; user 2026-12-05: try to the end instead of stopping on quality)."""
         values: dict = {}
         if "watch_current" in skip:
             currents_a = None
@@ -126,7 +129,7 @@ class SafetyWatch:
         if not self._armed:
             self._armed = True
             self._clear(*REASONS)
-        trip = None
+        trip = warned = None
         c = self.cfg
         if not fresh:
             self._clear("watch_current", "watch_wheel")
@@ -154,7 +157,10 @@ class SafetyWatch:
                 values.update(wheel_error_mps=errs[wi], wheel=wi)
                 bad = any(j and e > c.wheel_tol_mps for j, e in zip(judged, errs))
                 if self._hold("watch_wheel", bad, t_s, c.wheel_hold_s):
-                    trip = trip or "watch_wheel"
+                    if "watch_wheel" in warn:
+                        warned = "watch_wheel"
+                    else:
+                        trip = trip or "watch_wheel"
         if accel is not None or imu_expected:
             sample_t = t_s if accel_t_s is None else float(accel_t_s)
             stale = imu_expected and (t_s - sample_t > c.imu_max_age_s)
@@ -175,7 +181,7 @@ class SafetyWatch:
         pending = [r for r, since in self._since.items() if since is not None]
         if pending:
             values["pending"] = pending  # a condition met, its hold not yet reached: recorded, not told
-        return WatchResult(trip, values)
+        return WatchResult(trip, values, warned)
 
 
 # --- the IMU watch of the real autonomy (docs/design/2026-11-19-real-safety-wiring.md 4, stage 5b) -----------------
