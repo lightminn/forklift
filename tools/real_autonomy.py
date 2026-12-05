@@ -459,6 +459,9 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     except OSError as err:
         end["reason"] = f"scan_socket:{type(err).__name__}:{err}"
         return 2
+    if stop is not None and stop.is_set():  # a signal during the claim: the board is never opened (round 2 P2)
+        end["reason"] = "signal"
+        return EXIT_FAILED
     # step 4: the board, its lock taken on the opened fd, its identity read from that fd
     code = _open_board(factory, args.device, rlt, held, end)
     if code is not None:

@@ -407,6 +407,28 @@ def test_a_busy_scan_socket_is_refused_before_the_board_is_opened(tmp_path):
         other.close()
 
 
+def test_a_stop_during_the_scan_claim_never_opens_the_board(tmp_path):
+    """Codex ④a impl round 2 P2: a signal that arrived while the scan socket was claimed ends the run before the MCU."""
+    import threading
+
+    path = tmp_path / "scan.sock"
+    opened, stop = [], threading.Event()
+    stop.set()
+    rr = SimpleNamespace(RunPaths=lambda **kw: kw, prepare_run=lambda paths, stop: SimpleNamespace(data={}),
+                         run_time_setting=lambda data, key, default: default,
+                         header_row=lambda prep, synthetic, extra: {"t": "header"})
+    args = tool.build_parser().parse_args(["--run", "--client", "real", "--device", str(tmp_path / "tty"),
+                                           "--scan-socket", str(path), "--out-dir", str(tmp_path / "rec"),
+                                           "--duration-s", "1"])
+    held, end = SimpleNamespace(scan_path=None, scan_receiver=None, tr=None), {"reason": None, "opened": []}
+    code = tool._real_body(args, None, rr, RuntimeError, _Rec(), held, end, stop,  # noqa: SLF001
+                           lambda device: opened.append(device), None)
+    try:
+        assert code == tool.EXIT_FAILED and end["reason"] == "signal" and opened == []
+    finally:
+        tool._remove_scan_path(held)  # noqa: SLF001
+
+
 def test_the_operating_scan_socket_replaces_a_stale_name_and_refuses_a_live_one(tmp_path):
     """④a Task 1: the run's receiver under the lifetime lock -- a name a crash left is replaced, a live receiver's
     (locked or not) is refused as busy and never touched."""

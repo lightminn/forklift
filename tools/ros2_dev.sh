@@ -71,9 +71,13 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
     # the LiDAR's USB adapter as udev names it and this host (④a Task 2): vendor:product:serial, or
     # vendor:product:path=<ID_PATH> -- the port -- when the adapter has no serial or the device is given by its
     # /dev/serial/by-path link (two adapters with one serial); empty when udev cannot say (lidar_cfg.USB_FACT)
+    # the node the link names, resolved once (Codex ④a impl round 1 P1, round 2 P2): docker's --device is
+    # host:container[:perms] and a by-path name holds colons; udev is asked about the same node, so a link that moves
+    # in between cannot pair one adapter's facts with another's scans. by-path is judged from the link's own name
+    dev_node="$(readlink -f -- "${device}")"
     usb_id=""
     if command -v udevadm >/dev/null 2>&1; then
-        props="$(udevadm info --query=property --name="${device}" 2>/dev/null || true)"
+        props="$(udevadm info --query=property --name="${dev_node}" 2>/dev/null || true)"
         vid="$(sed -n 's/^ID_VENDOR_ID=//p' <<<"${props}")"
         pid="$(sed -n 's/^ID_MODEL_ID=//p' <<<"${props}")"
         serial="$(sed -n 's/^ID_SERIAL_SHORT=//p' <<<"${props}")"
@@ -89,9 +93,6 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
             fi
         fi
     fi
-    # the node a by-id / by-path link names: docker's --device is host:container[:perms] and a by-path name holds
-    # colons (Codex ④a impl round 1 P1); udev above still reads the link the operator chose
-    dev_node="$(readlink -f -- "${device}")"
     host_name="$(hostname)"
     echo "scan run ${run_id}: image ${image_tag} id ${image_id}, usb ${usb_id:-unknown}, host ${host_name}" >&2
     docker_args+=(

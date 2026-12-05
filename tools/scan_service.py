@@ -88,13 +88,16 @@ class Watch:
             if st is not None and st.get("run_id") != self.run_id:
                 v.exit = v.exit or f"run_id:{name}"
                 continue
-            if st is None and name not in self._seen:
+            if name not in self._seen:
+                # the start window holds until this socket's first file with a valid seq (Codex ④a impl round 2 P2)
                 if not early:
                     v.exit = v.exit or f"no_status:{name}"
-                continue
+                    continue
+                if st is None or _count(st.get("seq")) is None:
+                    continue
+                self._seen.add(name)
             st = st or {}
             if st:
-                self._seen.add(name)
                 v.seen.append(name)
             _seq, seq_t = self._rose(name, "seq", st.get("seq"), now)
             if self._stale(seq_t, now):
@@ -112,17 +115,29 @@ class Watch:
                 v.warnings.append("sdk_quality")
             if drv_fresh and self._stale(passed_t, now):
                 v.warnings.append(f"filtering:{name}")
-            for i, snd in enumerate(st.get("senders") or []):
+            senders = st.get("senders")
+            for i, snd in enumerate(senders if isinstance(senders, list) else ()):  # diagnostics: never a crash
                 if not isinstance(snd, dict):
                     continue
                 key = str(snd.get("path", i))
                 _s, sent_t = self._rose(name, f"sent:{key}", snd.get("sent"), now)
                 dropped, dropped_t = self._rose(name, f"dropped:{key}", snd.get("dropped"), now)
-                # drops still rising while nothing was sent for the stall window (Codex ④a impl round 1 P3)
+                # drops still rising while nothing was sent for the stall window (Codex ④a impl round 1 P3): nobody
+                # bound (ENOENT / ECONNREFUSED) or a live receiver falling behind (a full queue; round 2 P3)
                 if dropped and not self._stale(dropped_t, now) and self._stale(sent_t, now):
-                    v.warnings.append(f"no_receiver:{name}")
-                    break
+                    gone = snd.get("last_error") in ("ENOENT", "ECONNREFUSED")
+                    w = f"{'no_receiver' if gone else 'send_stalled'}:{name}"
+                    if w not in v.warnings:
+                        v.warnings.append(w)
         return v
+
+
+def _say(line: str) -> None:
+    """A journal line; a journal that cannot be written is never a watch reason (Codex ④a impl round 2 P2)."""
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 def _read(path: Path) -> dict | None:
@@ -164,7 +179,7 @@ class Service:
             tmp.write_text(json.dumps(row) + "\n", encoding="utf-8")
             os.replace(tmp, self.scan_dir / "service_status.json")
         except OSError as err:
-            print(f"scan service: status not written: {err}", file=sys.stderr)
+            _say(f"scan service: status not written: {err}")
             try:
                 tmp.unlink(missing_ok=True)
             except OSError:
@@ -223,6 +238,8 @@ class Service:
         if not self._wait("waiting:device", lambda: os.path.exists(self.device)):
             return "signal", 0
         self._clear()  # docker answers now: this removal counts (Codex ④a impl round 1 P2)
+        if self.stop:  # a signal during the waits' last step: no launcher started (round 2 P2)
+            return "signal", 0
         self.run_id = new_run_id()
         env = {**os.environ, "FORKLIFT_DOCKER_NAME": CONTAINER, "FORKLIFT_SCAN_SOURCE": "raw",
                "FORKLIFT_SURVEY_SOCKET": "scan_sdk.sock", "FORKLIFT_SCAN_RUN_ID": self.run_id}
@@ -240,9 +257,9 @@ class Service:
                 return v.exit, 1
             now = set(v.warnings)
             for w in sorted(now - shown):
-                print(f"scan service: warning on: {w}", file=sys.stderr, flush=True)
+                _say(f"scan service: warning on: {w}")
             for w in sorted(shown - now):
-                print(f"scan service: warning off: {w}", file=sys.stderr, flush=True)
+                _say(f"scan service: warning off: {w}")
             shown = now
             self.state("running", warnings=v.warnings, seen=v.seen)
             time.sleep(self.args.poll_s)
@@ -267,8 +284,7 @@ class Service:
                     pass
         left = self._docker("rm", "-f", CONTAINER, timeout_s=RM_TIMEOUT_S) != 0
         self.state("exited", reason=reason, container_left=left)
-        print(f"scan service: {reason}" + (" (container forklift-scan not removed)" if left else ""),
-              file=sys.stderr)
+        _say(f"scan service: {reason}" + (" (container forklift-scan not removed)" if left else ""))
         return code
 
 

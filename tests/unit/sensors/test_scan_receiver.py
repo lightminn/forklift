@@ -311,3 +311,27 @@ def test_a_transient_inode_read_after_the_bind_is_retried(tmp_path, monkeypatch)
     a = sr.claim(path)
     assert calls and a.ino is not None
     assert a.close() is None and not path.exists()
+
+
+def test_a_bound_name_whose_inode_cannot_be_read_is_left_to_the_next_claim(tmp_path, monkeypatch):
+    """Codex ④a impl round 2 P2: without the inode the give-back cannot tell its name from a replacement, so it removes
+    nothing; the next claim judges what is there (a stale socket is replaced, anything else refused)."""
+    import errno as errno_
+
+    path = tmp_path / "scan.sock"
+    other = tmp_path / "other"
+    other.write_text("theirs")
+    real_lstat = os.lstat
+
+    def lstat(p, *a, **kw):
+        if str(p) == str(path):
+            if other.exists():
+                os.replace(other, p)  # replaced right after the bind
+            raise OSError(errno_.ESTALE, "stale")
+        return real_lstat(p, *a, **kw)
+
+    monkeypatch.setattr(sr.os, "lstat", lstat)
+    with pytest.raises(OSError):
+        sr.claim(path)
+    monkeypatch.undo()
+    assert path.read_text() == "theirs" and sr.holder(path) is None

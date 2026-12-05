@@ -188,9 +188,10 @@ def claim(path, *, rcvbuf: int = 1 << 20, cls=socket.socket) -> Receiver:
             return r
         except BaseException:
             # the name first, by the inode bound, while the socket still holds it; then the socket (Codex ④a impl
-            # round 1 P2). An inode never read is the name bound inside the lock: no lock-aware receiver owns it yet
+            # round 1 P2). An inode never read cannot tell this name from a replacement: nothing is removed, and the
+            # next claim judges what is there (a stale socket replaced, anything else refused; round 2 P2)
             try:
-                if bound and (ino is None or _inode(p) == ino):
+                if bound and ino is not None and _inode(p) == ino:
                     os.unlink(p)
             except OSError:
                 pass

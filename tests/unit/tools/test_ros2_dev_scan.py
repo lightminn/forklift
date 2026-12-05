@@ -226,6 +226,26 @@ def test_a_re_enumerated_device_is_mapped_anew_on_the_next_start(tmp_path):
     assert argv[argv.index("--device") + 1] == f"{second}:{second}" and f"serial_port:={second} " in argv[-1]
 
 
+def test_udev_is_asked_about_the_same_node_docker_gets(tmp_path):
+    """Codex ④a impl round 2 P2: one resolution of the link for both the udev facts and the mapping, so a link that
+    moves in between cannot pair one device's facts with another's scans."""
+    dev = tmp_path / "ttyUSB4"
+    dev.write_text("")
+    link = tmp_path / "serial" / "by-path" / "platform-usb-0:2.1:1.0-port0"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(dev)
+    run_launcher(tmp_path, "--help")  # writes the fakes
+    asked = tmp_path / "udev_args"
+    (tmp_path / "bin" / "udevadm").write_text(f'#!/bin/sh\necho "$@" >> {asked}\n'
+                                              'printf "ID_VENDOR_ID=10c4\\nID_MODEL_ID=ea60\\nID_PATH=p-1\\n"\n')
+    full = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FORKLIFT_SCAN_SOURCE": "sdk"}
+    res = subprocess.run(["bash", str(REPO / "tools/ros2_dev.sh"), "scan-a2m12", str(link), str(tmp_path / "s")],
+                         env=full, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    assert f"--name={dev}" in asked.read_text() and str(link) not in asked.read_text()
+    assert "--usb-id 10c4:ea60:path=p-1" in res.stdout.splitlines()[-1]  # still judged by-path from the link's name
+
+
 def test_a_by_path_device_without_a_port_gives_no_usb_fact_not_the_serial(tmp_path):
     """Codex ④a impl round 1 P2: by-path was chosen because the serial does not tell the adapters apart, so falling
     back to it would name the wrong source."""

@@ -30,8 +30,8 @@ def watch(**kw):
 
 def test_no_status_file_within_the_first_window_is_a_restart():
     w = watch()
-    assert w.judge(10.0, None, None).exit is None
-    assert w.judge(31.0, status(1, driver=1), None).exit == "no_status:sdk"
+    assert w.judge(10.0, status(1, driver=1), None).exit is None
+    assert w.judge(31.0, status(2, driver=2), None).exit == "no_status:sdk"
 
 
 def test_a_status_file_of_another_run_is_a_restart():
@@ -134,7 +134,7 @@ log = os.environ["FAKE_LOG"]
 with open(log, "a") as f:
     f.write(json.dumps({"launcher": sys.argv[1:], "env": {k: os.environ.get(k) for k in (
         "FORKLIFT_DOCKER_NAME", "FORKLIFT_SCAN_SOURCE", "FORKLIFT_SURVEY_SOCKET", "FORKLIFT_SCAN_RUN_ID")}}) + "\n")
-run = os.environ["FORKLIFT_SCAN_RUN_ID"]
+run = os.environ.get("FAKE_RUN_ID") or os.environ["FORKLIFT_SCAN_RUN_ID"]
 stop_raw_after = int(os.environ.get("FAKE_RAW_DRIVER_STOP", "1000000"))
 stop_sdk_after = int(os.environ.get("FAKE_SDK_DRIVER_STOP", "1000000"))
 k = 0
@@ -332,3 +332,100 @@ def test_an_error_in_the_watch_still_ends_the_launcher_and_the_container(rig, mo
     final = _service_state(rig)
     assert code == 1 and final["state"] == "exited" and final["reason"].startswith("exception:RuntimeError")
     assert (rig["tmp"] / "log.docker").read_text().splitlines()[-1] == "docker rm -f forklift-scan"
+
+
+def test_until_the_first_valid_seq_the_start_window_applies_both_ways():
+    """Codex ④a impl round 2 P2: a first file with a malformed seq is not yet a start (no immediate stall), and a first
+    valid file read after the window is too late."""
+    w = watch()
+    bad = {**status(1, driver=1), "seq": "x"}
+    assert w.judge(1.0, bad, status(1, driver=1)).exit is None
+    assert w.judge(10.0, bad, status(10, driver=10)).exit is None  # still waiting for raw's first valid seq
+    late = watch()
+    assert late.judge(30.1, status(1, driver=1), status(1, driver=1)).exit == "no_status:raw"
+
+
+def test_malformed_diagnostics_never_restart_a_working_scan():
+    w = watch()
+    for k in range(1, 9):
+        v = w.judge(float(k), {**status(k, driver=k, passed=k), "senders": 1},
+                    {**status(k, driver=k, passed=k), "senders": ["x", {"sent": None}]})
+        assert v.exit is None
+
+
+def test_drops_with_the_receiver_alive_but_full_are_send_stalled_not_no_receiver():
+    """Codex ④a impl round 2 P3: a full queue (EAGAIN) is a live receiver falling behind."""
+    w = watch()
+    v = None
+    for k in range(1, 10):
+        full = [{"path": "/run/forklift-scan/scan.sock", "sent": 5, "dropped": 9 * k, "last_error": "EAGAIN"}]
+        v = w.judge(float(k), status(k, driver=10 * k, passed=k, senders=full), status(k, driver=10 * k, passed=k))
+    assert "send_stalled:raw" in v.warnings and "no_receiver:raw" not in v.warnings
+
+
+def test_a_stop_while_clearing_before_the_launch_never_starts_the_launcher(rig, monkeypatch):
+    """Codex ④a impl round 2 P2: SIGTERM during the last removal ends the start; no launcher is started."""
+    _ready(rig)
+    for k, v in rig["env"].items():
+        monkeypatch.setenv(k, v)
+    real_clear = ss.Service._clear
+    calls = []
+
+    def clear(self):
+        calls.append(1)
+        if len(calls) == 2:  # the removal just before the launch
+            self.stop = True
+        return real_clear(self)
+
+    started = []
+    real_popen = ss.subprocess.Popen
+
+    def popen(cmd, *a, **kw):
+        if "scan-a2m12" in cmd:
+            started.append(cmd)
+        return real_popen(cmd, *a, **kw)
+
+    monkeypatch.setattr(ss.Service, "_clear", clear)
+    monkeypatch.setattr(ss.subprocess, "Popen", popen)
+    code = ss.main(["--station", str(rig["station"]), "--launcher", str(rig["launcher"]), "--poll-s", "0.05",
+                    "--wait-s", "0.05"])
+    assert code == 0 and _service_state(rig)["reason"] == "signal"
+    assert started == []  # the launcher never started
+
+
+def test_a_journal_that_cannot_be_written_does_not_restart_the_scan(rig, monkeypatch):
+    """Codex ④a impl round 2 P2: a warning line failing (stderr gone) is not a watch reason."""
+    _ready(rig)
+    for k, v in rig["env"].items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("FAKE_SDK_DRIVER_STOP", "3")
+
+    class Gone:
+        def write(self, s):
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self):
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(ss.sys, "stderr", Gone())
+    real_state = ss.Service.state
+    seen = []
+
+    def state(self, st, **kw):
+        real_state(self, st, **kw)
+        if "sdk_quality" in (kw.get("warnings") or []):
+            seen.append(1)
+            if len(seen) > 5:
+                self.stop = True
+
+    monkeypatch.setattr(ss.Service, "state", state)
+    code = ss.main(["--station", str(rig["station"]), "--launcher", str(rig["launcher"]), "--poll-s", "0.05",
+                    "--wait-s", "0.05", "--stall-s", "0.8"])
+    assert code == 0 and _service_state(rig)["reason"] == "signal"
+
+
+def test_adapters_publishing_an_old_run_id_after_the_launch_are_a_restart(rig):
+    """Codex ④a impl round 2 P3: the files' run id is checked against this start's after the launch too."""
+    _ready(rig)
+    code, _out, err = run_wrapper(rig, extra_env={"FAKE_RUN_ID": "e" + "0" * 31})
+    assert code == 1 and _service_state(rig)["reason"] == "run_id:raw", err
