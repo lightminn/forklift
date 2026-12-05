@@ -448,6 +448,22 @@ class Recognition:
             return "mount_changed"
         return rw.recheck(cand, res, view.correction)
 
+    def b_start_warnings(self) -> list:
+        """10b-2 (lead 2026-12-06): what the existing start confirmation shows for a B -- no button, no step:
+        ``slam_bound_unqualified`` while the localization bound is a planning value, ``mount_unmeasured`` while the
+        camera mount is the model's nominal one."""
+        out = []
+        bb = self.s.b_bounds or {}
+        if not bb.get("slam_pose_error_qualified"):
+            out.append("slam_bound_unqualified")
+        warn = getattr(self.s, "warnings", None)
+        try:
+            if callable(warn) and (warn() or {}).get("mount_unmeasured"):
+                out.append("mount_unmeasured")
+        except Exception:  # noqa: BLE001 -- a feed that cannot say: nothing added
+            pass
+        return out
+
     def invalidate_handoff(self, why: str) -> None:
         if self.handoff is not None and self._emit is not None:
             self._emit({"t": "handoff_cleared", "why": str(why), "handoff_gen": self.handoff_gen})

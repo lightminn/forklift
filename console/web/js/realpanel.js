@@ -216,8 +216,26 @@ export function startFields(registered, status, targets = null) {
   if (targets && Number.isInteger(targets.targets_revision) && targets.targets_revision > registered.revision) return null;
   // the still span the six lines were ticked in (Codex round 2 P1): none while not still -- nothing to confirm
   if (!Number.isInteger(status.still_serial)) return null;
-  return { pallet_id: registered.pallet, targets_revision: registered.revision, register_serial: registered.serial,
+  const out = { pallet_id: registered.pallet, targets_revision: registered.revision, register_serial: registered.serial,
     still_serial: status.still_serial };
+  // 10b-2: a B plan refused outside the confirmed area is shown (bPreviewText); this confirmation binds it
+  const p = status.b_preview;
+  if (p && p.pallet_id === registered.pallet && typeof p.hash === "string") out.b_preview = p.hash;
+  return out;
+}
+
+// 10b-2: the B start's warnings and the shown no-ARM preview, on the existing start confirmation (no new step)
+export function bStartText(status) {
+  if (!status) return "";
+  const parts = [];
+  const w = Array.isArray(status.b_start_warnings) ? status.b_start_warnings : [];
+  if (w.includes("slam_bound_unqualified")) parts.push("위치 오차 값이 현장 측정 전 계획값입니다");
+  if (w.includes("mount_unmeasured")) parts.push("카메라 장착이 측정 전이라 모델 공칭값으로 인식합니다");
+  const p = status.b_preview;
+  if (p && typeof p.hash === "string") {
+    parts.push(`확인 영역 밖 새 경로 ${p.hash.slice(0, 8)} (${Array.isArray(p.poses) ? p.poses.length : 0} 점) · 확인하면 이 경로로 다시 제출됩니다`);
+  }
+  return parts.join(" · ");
 }
 
 // U3c: the start check's state line -- what the vehicle bound (pallet, register serial, the bypass region), or the

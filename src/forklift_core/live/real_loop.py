@@ -1241,6 +1241,8 @@ class RealLoop:
             # 10b-2 (plan decision 2): the B end's handoff, in memory (handoff_not_durable); None: none valid
             "recognition_handoff": None if self.recognition is None or self.recognition.handoff is None
             else dict(self.recognition.handoff),
+            # 10b-2 (lead 2026-12-06): the B start's warnings, shown on the existing start confirmation
+            "b_start_warnings": [] if self.recognition is None else self.recognition.b_start_warnings(),
             # 10b-2: the last B plan refused outside the confirmed area -- the operator's next confirmation may name it
             "b_preview": None if core.b_preview is None else {"hash": core.b_preview["hash"],
                                                               "pallet_id": core.b_preview["pallet_id"],

@@ -3,7 +3,7 @@
 // pressed, finish a field recovery, bypass checks, rearm. The decisions are realpanel.js's; this file draws and sends.
 
 import { answerKey, answerStillOpen, bypassButtons, checksKey, confirmRegion, confirmWaitText, manualOnlyNotice, palletConfirmTexts,
-  panelShown, poseOf, preconditionRows, regionText, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, statusIsMine,
+  panelShown, poseOf, preconditionRows, regionText, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, bStartText, statusIsMine,
   statusSig, submitClosedWhy, submitRevision, toggleShown } from "./realpanel.js";
 import { candidateRegisterFields, candidateRows, isRecognitionRegistered, observeOnlyNotice, observeText,
   recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWarnings, registrationWhy, submitFields, warnText }
@@ -374,7 +374,7 @@ export function renderRealPanel(m, clientId) {
   for (const id of ["rp-register", "rp-start", "rp-submit"]) $(id).disabled = why !== null;
   $("rp-why").textContent = why ?? "";
   $("rp-rearm").hidden = !(mine && (st.permit?.state === "LATCHED" || st.mode === "STOPPED"));
-  $("rp-start-state").textContent = startStateText(st);
+  $("rp-start-state").textContent = [startStateText(st), bStartText(st)].filter(Boolean).join(" · ");
   // U3c (plan 2.9): the precondition rows -- pass grey, blocked red, bypassed orange
   const rows = preconditionRows(st, panel.rejectText ?? ((r) => r));
   const pre = $("rp-pre");
