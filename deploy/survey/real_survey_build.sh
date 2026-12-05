@@ -148,7 +148,11 @@ if [ "$SUP" = 1 ]; then
   echo "select exit $SRC $(date -Is)"
   case "$SRC" in
     0) ;;
-    1) stop 1 "supplement_end_not_at_start" ;;  # survey again: nothing to place the supplement on
+    1)  # survey again: nothing to place the supplement on -- only when select said so (Codex round 1 P2-5)
+      if tail -1 "$BUILD/select.log" | grep -q '"reason": "supplement_end_not_at_start"'; then
+        stop 1 "supplement_end_not_at_start"
+      fi
+      stop 3 "select_exit 1: $(tail -1 "$BUILD/select.log")" ;;
     2) stop 2 "select_refused: $(tail -1 "$BUILD/select.log")" ;;
     *) stop 3 "select_exit $SRC: $(tail -1 "$BUILD/select.log")" ;;
   esac

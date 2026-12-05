@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import shutil
 import sys
 from pathlib import Path
 
@@ -2021,6 +2022,17 @@ def test_all_builds_a_supplement_folder_on_its_main_record_copy(tmp_path, settin
     assert (b / "runner_layout").read_text().strip() == str(b / "site_layout.yaml")
 
 
+def test_all_refuses_a_supplement_folder_whose_main_record_has_no_ok(tmp_path, settings):
+    """Codex C3c-2b-2 code round 1 P2-4: the main record without its .ok in a supplement folder is an input refusal
+    (2) before the main record's copy, not the environment (3)."""
+    folder, fit, final = _report_parts(tmp_path, settings)
+    ms.write_survey(folder / "survey_sup1.jsonl", supplement=True, t0_ns=ms.T0 + 60 * 10**9, header=_sup_header(settings),
+                    ok_marker=True)
+    (folder / "survey.jsonl.ok").unlink()
+    rc, line = _all(tmp_path, folder, fit, final)
+    assert rc == 2 and line["reason"].startswith("input_refused") and not (folder / "b1" / "survey_main").exists()
+
+
 def test_all_reports_the_runners_reason_for_a_main_drive_off_its_start(tmp_path, settings):
     """C3c-2b-2 (Codex C3c-2b sketch round 3 item 3): the runner's exit 1 with a reason (select:
     supplement_end_not_at_start) is reported as that reason, code 1 (survey again), before the parts check."""
@@ -2814,6 +2826,10 @@ def test_the_final_drive_places_the_supplement_through_the_control_pass(tmp_path
     assert json.loads((tmp_path / "none" / "drive.json").read_text())["problems"][0][1] == "mask_fallback_missing"
     assert run("main", "--fallback-pass", str(b / "main")) == 2  # masked, of the main record alone
     assert json.loads((tmp_path / "main" / "drive.json").read_text())["problems"][0][1] == "mask_fallback_mismatch"
+    # Codex C3c-2b-2 code round 1 P2-3: the same control's files in another folder are not this build's control
+    shutil.copytree(b / "control", tmp_path / "elsewhere" / "control")
+    assert run("other", "--fallback-pass", str(tmp_path / "elsewhere" / "control")) == 2
+    assert json.loads((tmp_path / "other" / "drive.json").read_text())["problems"][0][1] == "mask_fallback_mismatch"
     assert run("ok", "--fallback-pass", str(b / "control")) == 0
     d = json.loads((tmp_path / "ok" / "drive.json").read_text())
     control = json.loads((b / "control" / "build_report.json").read_text())
@@ -2862,7 +2878,10 @@ def test_the_erase_check_takes_a_supplement_that_cleared_the_suspect(tmp_path, s
     assert rsb.survey_erase.erase_block_problem(block) is None
     fit_raw, final_raw = (b / "fit.json").read_bytes(), (b / "final" / "build_report.json").read_bytes()
     assert rsb.rse.erase_evidence_problem(block, survey, 1, fit_raw, final_raw) is None
-    for bad in ({**ev, "supplement": None}, {**ev, "supplement": {**ev["supplement"], "map_id": "0" * 64}}):
+    for bad in ({**ev, "supplement": None}, {**ev, "supplement": {**ev["supplement"], "map_id": "0" * 64}},
+                # Codex C3c-2b-2 code round 1 P2-2: the main bundle and the files the selection read are required
+                {**ev, "inputs": {r: d for r, d in ev["inputs"].items() if not r.startswith("b1/main/bundle/")}},
+                {**ev, "inputs": {r: d for r, d in ev["inputs"].items() if r != "b1/survey/site_record.yaml"}}):
         assert rsb.rse.erase_evidence_problem({**block, "evidence": bad}, survey, 1, fit_raw, final_raw) \
             == "erase_unbound"
 

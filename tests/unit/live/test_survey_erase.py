@@ -621,6 +621,27 @@ def test_cells_and_fixed_object_ids_are_carried_from_their_own_lattice(phase_a, 
     assert len(se.match_cover(ref & other, other, b, ref_groups=ga, final_groups={})) == int((ref & other).sum())
 
 
+@pytest.mark.parametrize("phase_b", [(0.025, 0.025), (-0.025, 0.0), (0.0249999999, 0.0250000001)])
+def test_occupancy_cells_and_ids_take_one_shift_at_a_half_cell(phase_b):
+    """Codex C3c-2b-2 code round 1 P2-1: at a half-cell phase difference a map's occupancy (``on_lattice``), cells
+    (``carry_cells``) and fixed-object ids (``carry_groups``) all land on the same cells -- one shift, not one
+    rounding per cell."""
+    grid = se.KartoGrid(offset=(0.0, 0.0), resolution=RES, width=60, height=60)
+    a = se.Lattice.around(grid, (0.5, 2.5, 0.5, 2.5))
+    b = se.Lattice.covering(RES, -1.0, 4.0, -1.0, 4.0, phase=phase_b)
+    post = se.FixedObjectFootprint("P1", (1.5, 1.5), 0.2)
+    occ = np.full((60, 60), se.FREE, np.int8)
+    fp = se.footprint(a, post)
+    cells = np.argwhere(fp)
+    for r, c in cells:
+        x, y = a.centre(r, c)
+        occ[int(round(y / RES)), int(round(x / RES))] = se.OCC
+    on = se.occupied(se.on_lattice(occ, grid, b))
+    carried = se.carry_cells(fp, a, b)
+    groups = se.carry_groups(a, b, [post])
+    assert np.array_equal(on, carried) and set(map(tuple, np.argwhere(carried))) == set(groups)
+
+
 # --- the erase block the report accepts (Codex C3c rounds 1-3 P1/P2) ----------------------------------------------
 M, F = "d" * 64, "e" * 64
 GOOD_EVIDENCE = {"mask_sha256": "a" * 64, "final_map_id": M, "inputs": {"grid.npz": "b" * 64},

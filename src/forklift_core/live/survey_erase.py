@@ -336,8 +336,10 @@ def on_lattice(values: np.ndarray, grid: KartoGrid, lat: Lattice, outside: int =
         raise ValueError(f"resolution {grid.resolution} is not the lattice's {lat.res}")
     out = np.full((lat.height, lat.width), outside, np.int8)
     h, w = np.asarray(values).shape
-    dc = _snap((grid.cell0[0] - lat.phase[0]) / lat.res) - lat.i0
-    dr = _snap((grid.cell0[1] - lat.phase[1]) / lat.res) - lat.j0
+    # only the origins' difference is rounded, the integer indices kept apart (``lattice_shift``: a half-cell
+    # difference rounds the same way for a map's values, cells and fixed-object ids)
+    dc = grid.shift[0] + _snap((grid.offset[0] - lat.phase[0]) / lat.res) - lat.i0
+    dr = grid.shift[1] + _snap((grid.offset[1] - lat.phase[1]) / lat.res) - lat.j0
     r0, r1 = max(0, -dr), min(h, lat.height - dr)
     c0, c1 = max(0, -dc), min(w, lat.width - dc)
     if r0 < r1 and c0 < c1:
@@ -613,13 +615,24 @@ def _groups(lat: Lattice, objects) -> dict:
     return out
 
 
+def lattice_shift(lat_from: Lattice, lat_to: Lattice) -> tuple[int, int]:
+    """(rows, cols) a cell of ``lat_from`` moves by onto ``lat_to``: ``on_lattice``'s one rounding of the origins'
+    difference (cell (0, 0)'s centre), never one per cell -- at a half-cell phase difference a per-cell rounding can send
+    a map's occupancy and its fixed-object ids to different cells (Codex C3c-2b-2 code round 1 P2-1)."""
+    if abs(lat_from.res - lat_to.res) > 1e-9 * lat_to.res:
+        raise ValueError(f"resolution {lat_from.res} is not the lattice's {lat_to.res}")
+    return (lat_from.j0 + _snap((lat_from.phase[1] - lat_to.phase[1]) / lat_to.res) - lat_to.j0,
+            lat_from.i0 + _snap((lat_from.phase[0] - lat_to.phase[0]) / lat_to.res) - lat_to.i0)
+
+
 def carry_cells(cells: np.ndarray, lat_from: Lattice, lat_to: Lattice) -> np.ndarray:
-    """Cells of ``lat_from`` carried onto ``lat_to`` by cell centre (the cell of ``lat_to`` holding each centre);
-    a centre outside ``lat_to`` is dropped. Two maps' own lattices differ by their grids' origins (ws1: 0.022 m)."""
+    """Cells of ``lat_from`` carried onto ``lat_to`` by ``lattice_shift`` (as ``on_lattice`` carries a map's values);
+    a cell landing outside ``lat_to`` is dropped. Two maps' own lattices differ by their grids' origins (ws1:
+    0.022 m)."""
     out = lat_to.empty()
+    dr, dc = lattice_shift(lat_from, lat_to)
     for r, c in np.argwhere(np.asarray(cells, bool)):
-        x, y = lat_from.centre(r, c)
-        rr, cc = lat_to.index(x, y)
+        rr, cc = int(r) + dr, int(c) + dc
         if 0 <= rr < lat_to.height and 0 <= cc < lat_to.width:
             out[rr, cc] = True
     return out
@@ -630,9 +643,9 @@ def carry_groups(lat_from: Lattice, lat_to: Lattice, objects) -> dict:
     by cell centre (Codex C3c-2b sketch round 2 P2-6: judged again on the comparison lattice, a pillar's edge cell
     0.022 m off could change its group)."""
     out: dict = {}
+    dr, dc = lattice_shift(lat_from, lat_to)  # the shift the map's occupancy takes (``on_lattice``)
     for (r, c), ids in _groups(lat_from, objects).items():
-        x, y = lat_from.centre(r, c)
-        rr, cc = lat_to.index(x, y)
+        rr, cc = r + dr, c + dc
         if 0 <= rr < lat_to.height and 0 <= cc < lat_to.width:
             out.setdefault((rr, cc), set()).update(ids)
     return out

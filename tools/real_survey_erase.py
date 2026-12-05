@@ -543,10 +543,16 @@ def load_masker(path: Path, *, first_report_sha256: str, fit_sha256: str, slam_p
     dilated = {n: np.asarray(c, np.int64).reshape(-1, 2) for n, c in (mask.get("dilated") or {}).items()}
     lx, ly, _z, lyaw = (float(v) for v in laser_xyz_yaw)
     fallback = info = None
-    unmapped = [n for n in range(len(records or [])) for c in chains.values() if not c.maps(n)]
+    unmapped = sorted({n for n in range(len(records or [])) for c in chains.values() if not c.maps(n)})
     if fallback_pass is not None:
+        # this mask's build's own control pass (Codex C3c-2b-2 code round 1 P2-3), placing every record it must
+        if Path(fallback_pass).resolve() != Path(path).resolve().parent / "control":
+            raise Refused("mask_fallback_mismatch", f"{fallback_pass} is not this build's control pass")
         fallback, info = fallback_chain(fallback_pass, records=list(records or []), fit_sha256=fit_sha256,
                                         send_all_sha256=send_all_sha256, origin_cur=origin_cur)
+        missing = [n for n in unmapped if not fallback.maps(n)]
+        if missing:
+            raise Refused("mask_fallback_mismatch", f"records {missing} have no node in {fallback_pass}")
     elif unmapped:
         raise Refused("mask_fallback_missing", f"records {sorted(set(unmapped))} have no node in a mask chain")
     masker = Masker(chains, dilated, float(mask["res"]), laser=(lx, ly, lyaw),
@@ -634,7 +640,7 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
         except ValueError as exc:
             raise _fail(f"select.json: {exc}") from exc
         sel_sha = sha256_bytes(sel_raw)
-        if not isinstance(sel, dict):
+        if not isinstance(sel, dict) or not isinstance(sel.get("inputs"), dict):
             raise _fail("select.json is not an object")
     cb = None
     if not empty:
@@ -662,6 +668,7 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
                      and sel.get("fit_sha256") == fit_sha and sel.get("mask_sha256") == mask_sha
                      and sm.get("report_sha256") == main_p.report_sha256 and sm.get("map_id") == main_b.map_id
                      and sm.get("bundle") == main_b.files and sm.get("pass_files") == main_p.files
+                     and all(inputs.get(f"b{k}/{rel}") == d for rel, d in sel["inputs"].items())
                      and (final.drive.get("send_all") or {}).get("sha256") == sel_sha)
         if not empty:
             ok = ok and ((passes["control"].drive.get("send_all") or {}).get("sha256") == sel_sha
@@ -840,8 +847,9 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
         # of the wall loss), the cells it cleared outside the allowed ones (the same final poses recounted with the
         # main record's masked scans and with all of them), and the main map covered one to one by the final
         main_l = se.on_lattice(main_b.values, mgrid, lat)
-        metrics_supplement = se.zone_metrics(se.occupied(main_l) & ~allowed_l, se.known(main_l), final_v, mask_l,
-                                             zone_l)
+        metrics_supplement = se.zone_metrics(se.occupied(main_l), se.known(main_l), final_v, mask_l | allowed_l,
+                                             zone_l)  # allowed cells out of the wall loss only (Codex round 1 P3)
+        metrics_supplement["mask_residual"] = int((mask_l & se.occupied(final_v)).sum())
         metrics_supplement["against"] = "final"
         metrics_supplement["reasons"] = []
         cleared = se.supplement_cleared_other(se.recount(kg, main_masked, laser), se.recount(kg, masked, laser),
@@ -1029,11 +1037,34 @@ def erase_evidence_problem(block: dict, survey: Path, k: int, fit_raw: bytes, fi
             sel = json.loads(raws[srel])
         except ValueError:
             return "erase_unbound"
-        if not (isinstance(main, dict) and isinstance(sel, dict)
-                and ev.get("supplement") == {"kind": "main_only_final", "map_id": main.get("map_id")}
-                and (sel.get("main") or {}).get("report_sha256") == sha256_bytes(raws[rel])
-                and sel.get("records") == final.get("records") and main.get("records") == final["records"][:1]):
+        try:
+            fdrive = json.loads(raws[f"b{k}/final/drive/drive.json"])
+            sm = sel["main"]
+            ok = (isinstance(main, dict) and isinstance(fdrive, dict)
+                  and ev.get("supplement") == {"kind": "main_only_final", "map_id": main.get("map_id")}
+                  and sm["report_sha256"] == sha256_bytes(raws[rel]) and sm["map_id"] == main.get("map_id")
+                  and sel.get("records") == final.get("records") and main.get("records") == final["records"][:1]
+                  and (fdrive.get("send_all") or {}).get("sha256") == sha256_bytes(raws[srel])
+                  # the main pass's files and bundle, and every file the selection read, as this check read them
+                  and all(inputs.get(f"b{k}/main/{r}") == d for r, d in sm["pass_files"].items())
+                  and sm["bundle"] and all(inputs.get(f"b{k}/main/bundle/{r}") == d for r, d in sm["bundle"].items())
+                  and all(inputs.get(f"b{k}/{r}") == d for r, d in sel["inputs"].items()))
+        except (KeyError, TypeError, AttributeError, ValueError):
             return "erase_unbound"
+        if not ok:
+            return "erase_unbound"
+        if mask.get("empty") is not True:
+            try:
+                cdrive = json.loads(raws[f"b{k}/control/drive/drive.json"])
+                crel = f"b{k}/control/build_report.json"
+                fb = fdrive.get("fallback")
+                ok = ((cdrive.get("send_all") or {}).get("sha256") == sha256_bytes(raws[srel])
+                      and (fb is None or fb == {"report_sha256": sha256_bytes(raws[crel]),
+                                                "map_id": json.loads(raws[crel]).get("map_id")}))
+            except (KeyError, TypeError, AttributeError, ValueError):
+                return "erase_unbound"
+            if not ok:
+                return "erase_unbound"
     elif ev.get("supplement") is not None:
         return "erase_unbound"
     if mask.get("empty") is True:

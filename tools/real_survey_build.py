@@ -1235,7 +1235,12 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
         return 2, line
     if len(staged) > 1:
         # the main-only passes (first, fit, main) read the main record's copy, made from this snapshot, never the
-        # folder again (plan 2.9, Codex C3c-2b sketch round 2 P2-1)
+        # folder again (plan 2.9, Codex C3c-2b sketch round 2 P2-1); a record refused is an input refusal, not the
+        # environment (Codex C3c-2b-2 code round 1 P2-4)
+        bad, _records = check_records(staged, settings)
+        if bad:
+            line["reason"] = f"input_refused: {json.dumps([list(b) for b in bad])}"
+            return 2, line
         try:
             (build / "survey_main").mkdir()
             for n in ("survey.jsonl", "survey.jsonl.ok", "site_record.yaml"):
