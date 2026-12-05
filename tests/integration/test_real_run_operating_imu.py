@@ -249,6 +249,10 @@ def test_the_owner_lost_while_driving_stops_the_motion_and_disarms(mcu_model, tm
         closing = end_row.get("closing_started_ns")
         assert closing is not None and closing > d["ns"], closing
         its_disarm(rows, d, closing)
+        # asked in the deciding tick itself, not a tick later (the permit notes the ask at its tick's start; r6 P2)
+        asks = [p for p in _events(rows, "permit") if p["event"] == "disarm_asked" and p["reason"] == d["reason"]
+                and p["ns"] >= d["tick_ns"]]
+        assert asks[0]["ns"] == d["tick_ns"], (asks[0], d)
         speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued")}  # every booked DRIVE, any purpose
         # nothing moving written from the first tick after the loss on -- with the cap, from the loss in that tick's
         # read; a DRIVE whose speed the record does not give counts as moving
