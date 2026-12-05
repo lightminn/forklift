@@ -24,10 +24,10 @@ container and status files an earlier start left (again once docker answers), th
 comes (30 s), names another run, is not rewritten for 5 s, or the raw driver stops sending for 5 s (a USB loss; the
 next start maps the node the stable link names then). After the first file, a missed read is no progress, not a new
 30 s. An SDK-only stop (or an SDK driver that never starts) is a `sdk_quality` warning, and frames failing their checks
-(`filtering`) or drops still rising with nothing sent (`no_receiver` when nobody is bound, `send_stalled` when the receiver's queue is full) are shown, never restarted; each warning turning
+(`filtering`) or drops still rising with nothing sent (`no_receiver` when nobody is bound — `ENOENT`/`ECONNREFUSED` — `send_stalled` for any other send error, a full queue among them) are shown, never restarted; each warning turning
 on or off is a journal line. `<scan_dir>/service_status.json` holds the state, the run id, the warnings, why it last
 exited and whether the container was left (`container_left`). The device goes into the container as the node the link
-names (`readlink -f`: a by-path name holds colons docker's `--device` cannot take); udev still reads the link.
+names (`readlink -f`, once: a by-path name holds colons docker's `--device` cannot take); udev is asked about that same node, and by-path is judged from the link's name.
 
 ## Install (once per Jetson)
 

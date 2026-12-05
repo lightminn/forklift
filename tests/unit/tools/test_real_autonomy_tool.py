@@ -407,13 +407,22 @@ def test_a_busy_scan_socket_is_refused_before_the_board_is_opened(tmp_path):
         other.close()
 
 
-def test_a_stop_during_the_scan_claim_never_opens_the_board(tmp_path):
+def test_a_stop_during_the_scan_claim_never_opens_the_board(tmp_path, monkeypatch):
     """Codex ④a impl round 2 P2: a signal that arrived while the scan socket was claimed ends the run before the MCU."""
     import threading
 
+    from forklift_core.sensors import scan_receiver as sr
+
     path = tmp_path / "scan.sock"
     opened, stop = [], threading.Event()
-    stop.set()
+    real_claim = sr.claim
+
+    def claim_then_signal(*a, **kw):
+        r = real_claim(*a, **kw)
+        stop.set()  # the signal lands while the claim is being taken
+        return r
+
+    monkeypatch.setattr(sr, "claim", claim_then_signal)
     rr = SimpleNamespace(RunPaths=lambda **kw: kw, prepare_run=lambda paths, stop: SimpleNamespace(data={}),
                          run_time_setting=lambda data, key, default: default,
                          header_row=lambda prep, synthetic, extra: {"t": "header"})
