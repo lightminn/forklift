@@ -1585,6 +1585,10 @@ def tick_row(rec, now_ns: int) -> dict:
 
 
 # --- the run (design 10.3) -------------------------------------------------------------------------------------------
+RECORD_CLOSE_END_WAIT_S = 1.0  # P4b-2b-3b: the end path's wait for a close under way (design §2 item 10)
+RECORD_CLOSE_SEND_S = 0.5  # and the console server's chance to send the answers that came
+
+
 class RealRun:
     """The assembled loop with its wall-clock schedule and its end."""
 
@@ -1716,6 +1720,57 @@ class RealRun:
             return "confirmed"
         return "link_lost" if getattr(tr, "lost", None) is not None else "disarm_unconfirmed"
 
+    def settle_record_closes(self, *, wait_s: float = RECORD_CLOSE_END_WAIT_S, send_s: float = RECORD_CLOSE_SEND_S,
+                             sent=None, sleep=None, step_s: float = 0.005) -> dict | None:
+        """P4b-2b-3b (design §2 item 10): after the closing, a record close still under way waited for at most
+        ``wait_s``, the board's STATEs taken meanwhile (``poll_recovery``). The deadline is checked before each read:
+        an answer first read past it counts as unresolved. The answers that came are settled (the waiting requests
+        answered and put out) and given at most ``send_s`` until ``sent(timeout_s)`` -- called with the time left
+        of ``send_s`` (the runner passes the server's own check; else the Channels queue taken) before the server is stopped; the closes still under way are named
+        ``record_close_unresolved`` and left running (one may still land) -- the wait does not hold the release. An
+        exception ends the wait with ``error`` beside what was settled. None when no close was under way; else the
+        end row's ``record_close``."""
+        loop = self.loop
+        if not loop.closes_under_way():
+            return None
+        sleep = sleep or time.sleep
+        first = len(loop.close_results)
+        end = int(self.clock()) + int(wait_s * 1e9)
+        out = {}
+        try:
+            while True:
+                if end - int(self.clock()) <= 0:
+                    break
+                loop.poll_recovery(int(self.clock()), in_time=lambda: int(self.clock()) < end)
+                left = end - int(self.clock())
+                if not loop.closes_under_way() or left <= 0:
+                    break
+                sleep(min(step_s, left / 1e9))
+        except Exception as err:  # noqa: BLE001 -- the release goes on; what was settled is kept
+            out["error"] = f"{type(err).__name__}:{err}"
+        settled = [dict(r) for r in loop.close_results[first:]]
+        if settled:
+            out["settled"] = settled
+            if "error" not in out:
+                ch = loop.link.ch
+                check = sent if sent is not None else (lambda timeout_s: not ch.has_out())
+                send_end = int(self.clock()) + int(send_s * 1e9)
+                try:
+                    while True:
+                        left = send_end - int(self.clock())
+                        if left <= 0 or check(left / 1e9):  # the check gets only the time left (3b round 3 P2)
+                            break
+                        left = send_end - int(self.clock())
+                        if left <= 0:
+                            break
+                        sleep(min(step_s, left / 1e9))
+                except Exception as err:  # noqa: BLE001
+                    out["error"] = f"send:{type(err).__name__}:{err}"
+        unresolved = loop.closes_under_way()
+        if unresolved:
+            out["record_close_unresolved"] = unresolved
+        return out
+
     def close_workers(self, timeout_s: float = 2.0) -> list:
         """The layer worker and the plan worker closed (the plan worker last); what did not end in time."""
         late = []
@@ -1739,6 +1794,15 @@ class RealRun:
                 jobs.close()
             except Exception as err:  # noqa: BLE001
                 late.append(f"plan_worker:{err}")
+        writer = getattr(getattr(self, "loop", None), "recovery_writer", None)  # P4b-2 (Codex round 1 P3-2)
+        if writer is not None:
+            try:
+                writer.close(timeout_s)
+                th = getattr(writer, "_thread", None)
+                if th is not None and th.is_alive():
+                    late.append("recovery_writer")
+            except Exception as err:  # noqa: BLE001
+                late.append(f"recovery_writer:{err}")
         return late
 
 

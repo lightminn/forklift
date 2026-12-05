@@ -75,6 +75,11 @@ class Channels:
             self._ordered.append(("request", conn_id, client_id, msg))
             return None
 
+    def has_out(self) -> bool:
+        """Something put out that the server has not taken yet (P4b-2b-3b: the end path's send chance)."""
+        with self._lock:
+            return bool(self._out)
+
     def take_out(self) -> list:
         with self._lock:
             out, self._out = list(self._out), deque()
@@ -179,6 +184,15 @@ class Link:
         for conn_id, client_id, msg in latest:
             self._handle(conn_id, client_id, msg, now, "cycle")
         return self.a.mission_context(now)
+
+    def deliver_settled(self) -> None:
+        """P4b-2b-3: the replies settled outside a cycle's resolve (the arbiter's deferred real requests) sent now --
+        to the asking connection if it is still the client's; else a resend gets the stored result."""
+        replies, self.a.outbox = self.a.outbox, []
+        for reply in replies:
+            client_id, conn_id = reply.pop("client_id", None), reply.pop("conn_id", None)
+            if conn_id is not None and self.conn_of.get(client_id) == conn_id:
+                self.ch.put(conn_id, reply)
 
     def end(self, now: float, records: list, safety, candidate, drive=None):
         """After the mission's tick: the mission replies, the output, and the tick/state due."""
