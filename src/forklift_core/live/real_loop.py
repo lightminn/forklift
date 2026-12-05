@@ -63,10 +63,13 @@ HOLD_SAMPLE_MAX_AGE_S = 0.070  # one 20 ms read period + link delay headroom 10 
 WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 HOLDING_KINDS = ("hold", "stop")
-# the aged-STATE wait's steering stand (``_standing_aged``, Codex transport round 35 P1): over the measured stand, the
-# steering's spread and its distance from the confirmed hold's target within 2 KTH counts (2 x 2*pi/4096 rad)
-AGED_STEER_STILL_RAD = 0.0031
-AGED_STAND_SAMPLES = 3  # STATEs (20 ms apart) the steering stand is judged over, at the least
+# the aged-STATE wait's settled hold (``_standing_aged``, Codex transport rounds 35-36): the newest STATEs, consecutive
+# on the MCU's clock, each naming a confirmed hold of one target, the steering and the lift measured settled at it
+AGED_SETTLED_STATES = 4  # the newest STATEs judged (10 ms apart: 30 ms of the MCU executing the hold)
+AGED_STATE_GAP_US = 25_000  # consecutive: no MCU-time gap over this between them
+AGED_STEER_TOL_RAD = 0.0016  # one KTH count (2*pi/4096 rad): from the target and the spread alike
+AGED_LIFT_TOL_M = 0.001  # the lift from the target
+AGED_LIFT_SPREAD_M = 0.0005  # and its spread over the STATEs
 OWNER_LOST = "send:recovery_owner_lost"  # the recovery guard's not_owner as the gate's ① (P4b §1-3 ⓑ)
 
 
@@ -382,6 +385,7 @@ class RealLoop:
         self.record = record or (lambda rec: None)
         self.book = OutputBook()
         self.samples: deque = deque(maxlen=SAMPLES_KEPT)
+        self._settle_trace: deque = deque(maxlen=AGED_SETTLED_STATES)  # (boot, MCU us, hold target, q, lift)
         self.odom_pose = (0.0, 0.0, 0.0)
         self.odom_travel = 0.0  # the raw odometry's path length (both directions), for the layer's verified distance
         self._travel_ticked = 0.0  # the path length the layer was last told about
@@ -1882,6 +1886,14 @@ class RealLoop:
                     b == state.boot_id and q == seq_ and int(rx_ns) > int(w) for b, q, w in self.closing_disarms):
                 self.closing_confirmed_ns = int(self.clock())
         self.book.on_state(state, int(rx_ns))
+        c_ = self.book.confirmed
+        held_ = state.mode == Mode.ARMED and c_ is not None and c_.kind in HOLDING_KINDS and bool(c_.steering) \
+            and (int(c_.seq) & 0xFFFF) == (int(state.last_rx_seq) & 0xFFFF)
+        # the aged-STATE wait's evidence (``_standing_aged``): what this STATE says the MCU executes and where it is
+        self._settle_trace.append((int(state.boot_id), int(state.mcu_time_us),
+                                   (float(c_.steering[0]), float(c_.lift_m)) if held_ else None,
+                                   float(state.steering_rad),
+                                   float("nan") if state.lift_m is None else float(state.lift_m)))
         self._axis_end(state, int(rx_ns))
         self.permit.on_state(state, int(rx_ns))
         if self.real_layer is not None:
@@ -3483,14 +3495,24 @@ class RealLoop:
         if c is None or c.kind not in HOLDING_KINDS or int(c.expires_ns) <= int(now_ns) \
                 or not all(f.kind in HOLDING_KINDS for f in self.book.frames):
             return False
-        # the steering too (round 35 P1: the MCU's steering reference follows a new target at its rate limit, and the
-        # stand judges only the wheels and the lift): steady over the stand's STATEs and at the confirmed hold's target
-        after = [x for x in self.samples if int(x.host_ns) >= int(self.stand_since_ns)]
-        qs = [float(x.state.steering_rad) for x in after]
-        if len(qs) < AGED_STAND_SAMPLES or not all(math.isfinite(q) for q in qs) or not c.steering:
+        # the steering and the lift settled at that hold (rounds 35 P1, 36 P1-P2: the MCU's references follow a new
+        # target at their rate limits, and the stand judges the wheels and only the lift's spread): the newest STATEs,
+        # consecutive on the MCU's clock, each naming a confirmed hold of the confirmed one's target, both axes at it
+        tr = list(self._settle_trace)
+        if len(tr) < AGED_SETTLED_STATES or not c.steering:
             return False
-        q0 = float(c.steering[0])
-        return max(qs) - min(qs) <= AGED_STEER_STILL_RAD and all(abs(q - q0) <= AGED_STEER_STILL_RAD for q in qs)
+        q0, l0 = float(c.steering[0]), float(c.lift_m)
+        if any(e[0] != tr[-1][0] for e in tr) \
+                or not all(0 < b[1] - a[1] <= AGED_STATE_GAP_US for a, b in zip(tr, tr[1:])):
+            return False
+        if any(e[2] is None or abs(e[2][0] - q0) > AGED_STEER_TOL_RAD or abs(e[2][1] - l0) > AGED_LIFT_TOL_M
+               for e in tr):
+            return False
+        qs, lifts = [e[3] for e in tr], [e[4] for e in tr]
+        if not all(math.isfinite(v) for v in qs + lifts):
+            return False
+        return max(qs) - min(qs) <= AGED_STEER_TOL_RAD and all(abs(q - q0) <= AGED_STEER_TOL_RAD for q in qs) \
+            and max(lifts) - min(lifts) <= AGED_LIFT_SPREAD_M and all(abs(v - l0) <= AGED_LIFT_TOL_M for v in lifts)
 
     def _aged_by_tick(self, frame, now_ns: int, ns: int) -> bool:
         """The gate's case of ``_standing_aged`` at the write's instant ``ns``: a hold made in this tick, its first

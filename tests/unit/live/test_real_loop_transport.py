@@ -409,3 +409,53 @@ def test_a_slow_adoption_tick_while_the_steering_still_moves_toward_its_hold_sta
     r.tick_cost_ns = 52 * MS  # the STATE read at this tick's start shows the steering 6 mrad on
     rec = r.tick()
     assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
+
+
+def _creeping(r, field, start, step):
+    """From now on every STATE the MCU sends reports ``field`` moved on by ``step`` more than the one before."""
+    from dataclasses import replace
+
+    state_, n = r.mcu.state, [0]
+
+    def state():
+        st = state_()
+        n[0] += 1
+        return replace(st, **{field: float(getattr(st, field)) + start + step * n[0]})
+    r.mcu.state = state
+    return state_
+
+
+@pytest.mark.parametrize("field,start,step", [("steering_rad", 0.0, 0.001534), ("lift_m", -0.0009, 0.0003)])
+def test_a_slow_adoption_tick_while_an_axis_still_creeps_at_its_hold_stays_the_emergency(field, start, step):
+    """Codex transport round 36 P1: the steering one KTH count a STATE, or the lift creeping from under its hold's
+    target to over it -- the newest STATEs do not show the axis settled at the confirmed hold: ①."""
+    MS = 1_000_000
+    r = transport_rig()
+    _standing_until_the_adoption_tick(r)
+    _creeping(r, field, start, step)
+    r.tick_cost_ns = 52 * MS
+    rec = r.tick()
+    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
+
+
+def test_a_steering_blip_long_settled_does_not_stop_a_slow_adoption_tick():
+    """Codex transport round 36 P2: a 6 mrad steering change for one tick early in the plan wait, settled again for
+    most of a second before the adoption -- only the newest STATEs count, so the adoption tick's hold is dropped."""
+    from dataclasses import replace
+
+    MS = 1_000_000
+    r = transport_rig()
+    r.live_leg_hold_ticks = 50
+    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.core.pending is not None)
+    state_ = r.mcu.state
+    r.mcu.state = lambda: (lambda st: replace(st, steering_rad=float(st.steering_rad) + 0.006))(state_())
+    r.tick()
+    r.mcu.state = state_
+    job = r.core.pending.job
+    run_until(r, lambda rec: job in r.jobs.answers)
+    assert r.core.pending is not None
+    r.tick_cost_ns = 52 * MS
+    rec = r.tick()
+    r.tick_cost_ns = 0
+    assert r.core.pending is None and rec.branch != "emergency", (rec.branch, rec.reason)
+    assert r.permit.state in (ra.READY, ra.DRIVING)
