@@ -1954,9 +1954,10 @@ class RealLoop:
         return grid
 
     def planning_ready(self) -> bool:
-        """The planning grid of the frozen pallet and the applied correction generation is installed (transport plan
-        PR-b 3: the core asks its plans on it)."""
-        return self._planning_ready()
+        """The planning grid of the frozen pallet and the applied correction generation is installed, and the layer's
+        installed result is the current key's -- mission, path, exemption and load too (transport plan PR-b 3, Codex
+        PR-b round 1 P2-4): the core asks its plans on it."""
+        return self._planning_ready() and (self.real_layer is None or not self.real_layer.installing())
 
     def _planning_ready(self) -> bool:
         if self.real_layer is None:
@@ -3096,6 +3097,8 @@ class RealLoop:
             requested_speed, curvature, dwell_hold = 0.0, 0.0, True
         elif core.live_leg(t, rear, self.loaded()):
             requested_speed = 0.0
+            if core.jobs is not None and core.real_transport_core() and core.job_pending():
+                plan_wait_ = True  # PR-b 3 (Codex PR-b round 1 P2-2): the plan asked this tick waits from this tick
         note_ = getattr(core.hooks.cusp_monitor(), "note_obstacle", None) if hasattr(core.hooks, "cusp_monitor") \
             else None
         if note_ is not None:

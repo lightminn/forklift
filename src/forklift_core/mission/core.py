@@ -344,6 +344,7 @@ class MissionCore:
         # (``site``, ``submit(t, rear)``, ``undo()``) and the first need's time of the wait it belongs to
         self.grid_need = None
         self.grid_since: float | None = None
+        self._asking = None  # the grid need being submitted now (its pending plan keeps it for a correction re-ask)
         self.observe_failed_needed: dict | None = None  # a discarded re-observation plan (live) to ask again
         self.capture_live = None  # D9c: the capture running over control ticks
         self.observation_live = None  # D9c: a finished capture's observation, handled on the next tick
@@ -4737,7 +4738,7 @@ class MissionCore:
         # transport or return cusp miss for its stop replan while the hold phases -- follow()'s watch, the synchronous
         # candidates -- stay empty); absent, the hold settings (Isaac unchanged)
         pending_phases_ = getattr(self.options, "cusp_heading_pending_phases", None)
-        if pending_phases_ is not None:
+        if pending_phases_ is not None and self.real_transport_core():
             CUSP_HEADING_HOLD_RAD, CUSP_HEADING_HOLD_PHASES = (float(self.options.cusp_heading_pending_rad),
                                                                tuple(pending_phases_))
         return TrackerConfig(
@@ -8977,8 +8978,16 @@ class MissionCore:
                     )
                     event["pallet_frame_change"] = list(frame_change)
                     slam["return_scenario"] = return_scenario
-            self._release_request(t, {"leg": leg, "event": event, "after": tuple(float(v) for v in after),
-                                      "return_scenario": return_scenario, "redo": False})
+            need_ = {"leg": leg, "event": event, "after": tuple(float(v) for v in after),
+                     "return_scenario": return_scenario, "redo": False}
+            if self.real_transport_core():
+                # transport plan PR-b 3 (Codex PR-b round 1 P1): on the released correction's grid, from where the
+                # truck stands when it is asked
+                need_["redo"] = True
+                self._ask("release", lambda t_, rear_, n_=need_: self._release_request(t_, n_),
+                          lambda n_=need_: setattr(self, "release_replan_needed", n_), t, after)
+            else:
+                self._release_request(t, need_)
             return
         if leg == "transport":
             lcfg_, ltravel_ = self.loaded_planner_configs()  # loaded curvature rule (the run's own when off)
@@ -9200,11 +9209,15 @@ class MissionCore:
 
     def _grid_try(self, t: float, rear) -> None:
         need = self.grid_need
+        # the limit first (Codex PR-b round 1 P2-3): a grid ready only past it, or a re-ask after a late drop, ends too
+        self.hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{need.site}")
         if self._grid_ok():
             self.grid_need = None
-            need.submit(t, rear)
-            return
-        self.hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{need.site}")
+            self._asking = need
+            try:
+                need.submit(t, rear)
+            finally:
+                self._asking = None
 
     def _grid_drop(self, t: float) -> None:
         """A pause, a cancel or the mission's end while a plan waits for its grid: the wait closes, the site's own
@@ -9405,7 +9418,7 @@ class MissionCore:
             site=site, job=job, t=float(t), rear=tuple(float(v) for v in rear), applied=applied,
             mode=slam["tracker"].mode if slam is not None else None, hold=self.hold_count(),
             gen=self.commands.mission_gen, phase=self.ms.phase, ctx=ctx, wall=self.hooks.wall(), moving_since=None,
-            answer=None, answered_s=None)
+            answer=None, answered_s=None, grid=self._asking)
         self.state.setdefault("async_plans", []).append(
             {"site": site, "job": job, "requested_s": float(t), "phase": self.ms.phase,
              "asked": self._plan_context(rear, applied)})
@@ -9522,6 +9535,13 @@ class MissionCore:
             self._prepare_answer(p, why, ok, value, t)
             return SimpleNamespace(hold=True)
         if why is not None:
+            if keep_wait_ and getattr(p, "grid", None) is not None:
+                # transport plan PR-b 3 (Codex PR-b round 1 P2-2): asked again on the new correction's grid from this
+                # tick -- the plan wait stays visible, no tracker tick runs between the drop and the re-ask
+                record["dropped"] = why
+                self.grid_need = p.grid
+                self._grid_try(t, rear)
+                return SimpleNamespace(hold=True)
             self._drop(p, t, why, count=True)
             return SimpleNamespace(hold=True)
         if not ok and p.site == "scene_replan":
@@ -9536,6 +9556,7 @@ class MissionCore:
         if self.pending is p:
             self.pending = None
             self.commands.end_wait(t)
+            self.grid_since = None  # the wait closed: a later need starts its own limit (Codex PR-b round 1 P2-5)
             self.jobs.discard(p.job)
             self.state["async_plans"][-1].update(finished_s=float(t), dropped=why)
         if (count and why == "correction" and p.site == "live_leg" and (p.ctx or {}).get("turnaround")):

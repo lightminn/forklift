@@ -87,3 +87,92 @@ def test_four_correction_drops_inside_the_limit_keep_one_wait_and_the_fifth_plan
     assert len([p for p in legs(r)]) >= 5
     assert not core.state.get("async_plan_drops", {}).get("live_leg")
     assert len({n for n, _ in dropped}) == 1 and all(open_ for _, open_ in dropped)  # one wait, open throughout
+
+
+def test_the_first_release_replan_is_asked_on_the_released_corrections_grid(monkeypatch):
+    """Codex PR-b round 1 P1: the release's first replan went to the worker right at the release -- the new pose with
+    the old correction's grid (the re-projection came later in the tick). On the transport core it waits until the
+    obstacle block carries the released correction, and starts from where the truck stands then."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=CORE)
+    released = {}
+
+    def release(odom_from_base=None):
+        r.tracker.mode = "tracking"
+        r.tracker.applied = ((0.03, 0.0, 0.0), 1)  # a 3 cm correction at the release
+        released["t"] = r.now
+        return 0.03, 0.0
+    monkeypatch.setattr(r.tracker, "release", release)
+    seen = []
+    orig = r.core._request
+
+    def request(site, name, payload, t, rear, applied, ctx):
+        if site == "release":
+            seen.append((tuple(r.core.obstacle["applied"]), applied))
+        return orig(site, name, payload, t, rear, applied, ctx)
+    monkeypatch.setattr(r.core, "_request", request)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: bool(seen) or r.core.commands.status not in ("running", "preparing", "idle"))
+    assert seen and released
+    assert seen[0] == ((0.03, 0.0, 0.0), (0.03, 0.0, 0.0))  # the grid's correction is the released one
+
+
+def test_the_tick_that_asks_the_leg_already_sends_the_plan_wait():
+    """Codex PR-b round 1 P2-2: the need is born after the tick's plan-wait verdict; that tick goes out as a wait
+    frame too, not as the tracker's command."""
+    r, box = gated(ready_after_s=1.0)
+    run_until(r, lambda rec: r.core.grid_need is not None)
+    assert r.loop._wait_reason == "plan_wait"
+
+
+def test_a_correction_drop_is_asked_again_in_the_same_tick_so_the_plan_wait_never_lapses(monkeypatch):
+    r, box = gated(ready_after_s=0.0)
+    core = r.core
+    orig = MissionCore._job_invalid
+    dropped = []
+
+    def invalid(self, p, t, rear):
+        if p.site == "live_leg" and p.phase == "transport" and not dropped:
+            dropped.append(t)
+            return "correction"
+        return orig(self, p, t, rear)
+    monkeypatch.setattr(MissionCore, "_job_invalid", invalid)
+    run_until(r, lambda rec: bool(dropped))
+    assert core.job_pending()  # asked again at once (on the new grid) -- no tick of the tracker in between
+
+
+def test_a_grid_ready_only_past_the_limit_still_ends_the_wait():
+    """Codex PR-b round 1 P2-3: the limit is judged before the readiness -- a late grid does not submit."""
+    import pytest
+    from types import SimpleNamespace
+
+    from forklift_core.live.real_assembly import RealRequireFailed
+
+    r, box = gated(ready_after_s=0.0)
+    run_until(r, lambda rec: r.core.ms.phase == "transport")
+    asked = []
+    r.core.grid_since = 0.0
+    r.core.grid_need = SimpleNamespace(site="live_leg", submit=lambda t, rear: asked.append(t), undo=lambda: None)
+    with pytest.raises(RealRequireFailed, match="grid_wait_timeout"):
+        r.core._grid_try(MissionCore.GRID_WAIT_S + 0.01, (0.0, 0.0, 0.0))
+    assert asked == []
+
+
+def test_a_pause_after_the_submit_clears_the_waits_limit():
+    """Codex PR-b round 1 P2-5: the dropped plan's closed wait leaves no first-need time for the next ask."""
+    r, box = gated(ready_after_s=0.0)
+    run_until(r, lambda rec: r.core.pending is not None and r.core.pending.site == "live_leg")
+    assert r.core.grid_since is not None
+    r.core.job_hold(r.core.pending.t + 0.02, r.core.pending.rear, 0.0, True)
+    assert r.core.pending is None and r.core.grid_since is None
+
+
+def test_the_planning_grid_is_ready_only_when_the_layers_result_is_the_current_keys(monkeypatch):
+    """Codex PR-b round 1 P2-4: the planning grid's own key has the pallet and the correction generation only; a
+    changed exemption, mission, path or load leaves the installed result not the current key's -- not ready."""
+    r = Rig(frames=True, real_layer=True)
+    monkeypatch.setattr(r.loop, "_planning_ready", lambda: True)
+    monkeypatch.setattr(r.loop.real_layer, "installing", lambda *a, **k: True)
+    assert r.loop.planning_ready() is False
+    monkeypatch.setattr(r.loop.real_layer, "installing", lambda *a, **k: False)
+    assert r.loop.planning_ready() is True

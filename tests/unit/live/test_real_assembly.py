@@ -282,9 +282,12 @@ def test_the_cusp_heading_pending_settings_are_their_own_and_fall_back_to_the_ho
     ``cusp_heading_pending_rad`` when given (the real truck: transport and return at 0.08 rad while the hold phases stay
     empty, so ``follow()``'s watch and the synchronous cusp candidates stay closed); absent, the hold settings as before
     (Isaac unchanged)."""
-    core, _, _ = build(extra_options={"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (),
-                                      "cusp_heading_pending_phases": ("transport", "return_home"),
-                                      "cusp_heading_pending_rad": 0.08, "tracker_profile": None})
+    pending = {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (),
+               "cusp_heading_pending_phases": ("transport", "return_home"), "cusp_heading_pending_rad": 0.08,
+               "tracker_profile": None}
+    off, _, _ = build(extra_options={**pending, "real_transport_core": False})  # the option's contract (round 1)
+    assert off.tracker_config("transport").cusp_heading_pending_rad is None
+    core, _, _ = build(extra_options={**pending, "real_transport_core": True})
     assert core.tracker_config("transport").cusp_heading_pending_rad == 0.08
     assert core.tracker_config("return_home").cusp_heading_pending_rad == 0.08
     assert core.tracker_config("extract").cusp_heading_pending_rad is None
