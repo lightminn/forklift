@@ -182,9 +182,12 @@ def test_an_injection_option_given_last_with_no_value_refuses_to_start(mcu_model
     assert p.returncode == 2, (p.returncode, p.stderr)
 
 
-def test_a_parts_file_changed_while_starting_refuses(mcu_model, tmp_path, monkeypatch, capsys):  # noqa: F811
+def test_a_parts_file_changed_while_starting_is_recorded_and_the_drive_goes_on(mcu_model, tmp_path, monkeypatch,  # noqa: F811
+                                                                               capsys):
     """Codex impl review round 20 P2: the header and the bridge read config/real/teleop_parts.yaml at two moments --
-    a header naming another parts file than the one the bridge loaded refuses the start, as the vehicle file does."""
+    a header naming another parts file than the one the bridge loaded is recorded with the loaded file's hash, and
+    a plain drive goes on (user 2026-12-05; a survey or profile still refuses)."""
+    import hashlib
     import json
 
     from test_teleop_bridge import ALL, Model, PtyDevice
@@ -205,9 +208,12 @@ def test_a_parts_file_changed_while_starting_refuses(mcu_model, tmp_path, monkey
         code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0",
                         *[f"--{n.replace('_', '-')}" for n in ALL]])
         err = capsys.readouterr().err
-        assert code == 2 and "configuration changed" in err and "teleop_parts" in err, err
+        assert code == 0 and "configuration changed" in err and "teleop_parts" in err, err
         rows = [json.loads(x) for x in rec.read_text().splitlines()]
-        assert any(r.get("t") == "refused" and "teleop_parts" in r.get("what", ()) for r in rows)
+        row = next(r for r in rows if r.get("t") == "config_changed")
+        assert row["what"] == ["teleop_parts"]
+        assert row["now"]["teleop_parts"] == hashlib.sha256(tb.TELEOP_PARTS_YAML.read_bytes()).hexdigest()
+        assert not any(r.get("t") == "refused" for r in rows)
     finally:
         m.close()
 
