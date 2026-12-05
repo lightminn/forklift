@@ -21,10 +21,12 @@ def run_until(r, cond, limit=4000):
                          f"end {r.core.commands.end_reason} permit {r.permit.state}")
 
 
-def confirm(r, reg):
-    still = r.loop.real_status(r.now)["still_serial"]
+def confirm(r, reg, **extra):
+    st = r.loop.real_status(r.now)
+    bc = st["b_confirm"]
+    assert bc and bc["pallet_id"] == PID and isinstance(bc["key"], str), bc
     ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
-                register_serial=reg["register_serial"], still_serial=still)
+                register_serial=reg["register_serial"], still_serial=st["still_serial"], b_key=bc["key"], **extra)
     assert ok["t"] == "ack" and ok["scope"] == "approach", ok
     return ok
 
@@ -35,6 +37,13 @@ LENS_TO_TIP = 0.33  # the measured chassis with the nominal mount (fork tip 0.95
 def b_rig(**kw):
     """The recognition rig with the bundled shape (0.30 x 0.42 m) and the lens 0.33 m behind the fork tip; the fake
     worker answers B with a straight approach to the stand of the registered pose."""
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run as rr
+
+    # the production adoption hook of an operating run (Codex 10b-2 impl round 1 P1-1), not the rig's no-op
+    kw.setdefault("started_of", lambda geometry: rr._case_a_started(SimpleNamespace(  # noqa: SLF001
+        cfg=SimpleNamespace(start_rear=(0.0, 0.0, 0.0), check_pallet_pose=(3.0, 0.0, 0.0)), geometry=geometry)))
     r = rig(**kw)
     g = r.core.geometry
     r.loop.recognition.s.camera_xy = (g.axle_to_fork_tip_m - 0.2 - LENS_TO_TIP, 0.0)
@@ -211,10 +220,7 @@ def test_a_plan_outside_the_confirmed_area_is_refused_then_runs_once_its_preview
     assert prev and prev["pallet_id"] == PID and len(prev["hash"]) == 16
     # the operator reviews the shown plan and confirms it by its hash; the resubmit adopts and ends done
     reg = b_registered(r)
-    still = r.loop.real_status(r.now)["still_serial"]
-    ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
-                register_serial=reg["register_serial"], still_serial=still, b_preview=prev["hash"])
-    assert ok["t"] == "ack", ok
+    confirm(r, reg, b_preview=prev["hash"])
     assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["t"] == "ack"
     run_until(r, lambda: ended(r))
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
@@ -225,10 +231,11 @@ def test_a_preview_confirmed_for_another_plan_does_not_open_this_one():
     r.plan = Detour(r.stand_x)
     assert say_submit(r, b_ready(r), ticks=8) == "b_plan_changed"
     reg = b_registered(r)
-    still = r.loop.real_status(r.now)["still_serial"]
-    ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
-        register_serial=reg["register_serial"], still_serial=still, b_preview="0" * 16)
-    assert say_submit(r, reg, ticks=8) == "b_plan_changed"
+    st = r.loop.real_status(r.now)
+    ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
+                register_serial=reg["register_serial"], still_serial=st["still_serial"],
+                b_key=st["b_confirm"]["key"], b_preview="0" * 16)
+    assert ok["t"] == "reject" and ok["reason"] == "b_preview_changed", ok
 
 
 def test_a_sweep_reaching_the_rectangle_stops_the_moving_frame():
@@ -353,3 +360,26 @@ def test_a_failed_b_leaves_no_handoff():
     run_until(r, lambda: r.permit.state == ra.LATCHED)
     r.tick(50)
     assert r.loop.real_status(r.now)["recognition_handoff"] is None
+
+
+def test_a_lease_lost_during_the_recognition_check_keeps_the_frame_back():
+    """Codex 10b-2 impl round 1 P1-3: the stop, deadline, lease and expiry are judged again after the hook."""
+    r = b_rig()
+    events = []
+    r.loop.events = events.append
+    b_submitted(r)
+    run_until(r, lambda: r.loop.frozen is not None)
+    valid_ = r.ring.token_valid
+
+    def stops_while_reading(token, now_ns):
+        if r.loop._rec_checked:  # noqa: SLF001 -- the gate's own read (the readiness reads the token too)
+            r.loop._lease_valid = lambda ns: False  # noqa: SLF001 -- the lease runs out while the gate reads it
+        return valid_(token, now_ns)
+
+    r.ring.token_valid = stops_while_reading
+    run_until(r, lambda: gate_refused(events, "lease_expired") or ended(r) or r.permit.state == ra.LATCHED, 600)
+    assert gate_refused(events, "lease_expired"), [e["verdict"] for e in events if e.get("t") == "gate"]
+    # the piece whose check saw the lease go is the one refused: the first moving DRIVE never went out
+    assert [e["kind"] for e in events if e.get("t") == "gate" and e["verdict"].startswith("lease_expired")][0] \
+        == "DRIVE"
+    assert not moving_drives(r)

@@ -47,12 +47,17 @@ from __future__ import annotations
 import contextlib
 import math
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
 
 SUPPORTED_DOMAIN = "hardware_clock"
 SLACK_NS = 1_000_000  # 1 ms, as DepthSource
 DRIFT_DIV = 10_000  # 100 ppm of a device time in ns
+
+
+class RingBusy(RuntimeError):
+    """A bounded read found a ring lock held past its budget."""
 
 
 @dataclass(frozen=True)
@@ -209,11 +214,13 @@ class FrameRing:
             self._drain()
 
     # --- judgement (under self._lock) -----------------------------------------------------------------------------------
-    def _drain(self, *, read_clock: bool = False) -> tuple:
+    def _drain(self, *, read_clock: bool = False, qtimeout: float | None = None) -> tuple:
         """Judge what is queued; returns the depth entries in flight and, for a query (``read_clock``), the ring's
         clock (None otherwise), both read in the same step as the queue. A push or a loss never reads the clock
-        here (Codex 5b-1 round 5)."""
-        with self._qlock:
+        here (Codex 5b-1 round 5). ``qtimeout``: the queue lock waited for at most that long (``RingBusy``)."""
+        if not self._qlock.acquire(timeout=-1 if qtimeout is None else max(0.0, float(qtimeout))):
+            raise RingBusy("queue")
+        try:
             killed = self._killed  # read with the queue: a loss is never missed by a check made in this step
             now_q = int(self._clock()) if read_clock and killed is None and self._clock is not None else None
             items = list(self._queue)
@@ -223,6 +230,8 @@ class FrameRing:
             late, self._late = self._late, 0
             after_kill, self._after_kill = self._after_kill, 0
             entering = list(self._entering)
+        finally:
+            self._qlock.release()
         self.counts["frames"] += late + after_kill
         self.counts["late_copy"] += late
         self.counts["after_final"] += after_kill
@@ -331,15 +340,15 @@ class FrameRing:
         if s.provisional:
             self.counts["provisional"] += 1
 
-    def _settle(self, now_ns: int) -> bool:
+    def _settle(self, now_ns: int, qtimeout: float | None = None) -> bool:
         """Judge the queue and the gap at ``now_ns``. True while the gap from the last reception has passed and only a
         copy still in flight could show the stream unbroken: the cut waits for it, a commit does not
         (Codex 5b-1 round 3 P2-2)."""
         self._settled_entering = []
         if self.final is not None:  # an ended ring answers without the clock (round 6 P3); late frames are counted
-            self._drain()
+            self._drain(qtimeout=qtimeout)
             return False
-        entering, now_q = self._drain(read_clock=True)  # read in the same step as the queue (round 3 P2-1)
+        entering, now_q = self._drain(read_clock=True, qtimeout=qtimeout)  # read in the same step as the queue (round 3 P2-1)
         if self.final is not None:  # a loss mark among them (no clock was read)
             return False
         # with a clock the gap is judged on the ring's own time when it is held, never on the caller's (round 4 P2-2,
@@ -450,16 +459,28 @@ class FrameRing:
             pending = self._settle(now_ns)
             return not self._lost_probed() and self.final is None and not pending and tuple(token) == self.token
 
-    def still_valid_bounded(self, token, now_ns: int, timeout_s: float = 0.002) -> bool:
-        """``still_valid`` for the transmit gate (plan 2026-12-06 decision 2): the ring's lock waited for at most
-        ``timeout_s`` -- busy longer, the token counts as not valid (fail closed, never a stalled write)."""
+    def still_valid_bounded(self, token, now_ns: int, horizon_ns: int | None = None,
+                            timeout_s: float = 0.002) -> bool:
+        """``still_valid`` for the transmit gate (plan 2026-12-06 decision 2): both of the ring's locks waited for at
+        most ``timeout_s`` together -- busy longer, the token counts as not valid (fail closed, never a stalled
+        write) -- and the stream judged at ``horizon_ns``, the latest instant the write may happen: a receive gap
+        that would have run out by then is not valid either (Codex 10b-2 impl round 1 P1-3). The settle itself keeps
+        the ring's own clock (round 4 P2-2)."""
+        deadline = time.monotonic() + float(timeout_s)
         if not self._lock.acquire(timeout=float(timeout_s)):
             return False
         try:
             if self._lost_probed():
                 return False
-            pending = self._settle(now_ns)
-            return not self._lost_probed() and self.final is None and not pending and tuple(token) == self.token
+            try:
+                pending = self._settle(now_ns, qtimeout=deadline - time.monotonic())
+            except RingBusy:
+                return False
+            if self._lost_probed() or self.final is not None or pending or tuple(token) != self.token:
+                return False
+            last = self._last_t1
+            h = int(now_ns if horizon_ns is None else max(int(now_ns), int(horizon_ns)))
+            return last is None or h <= int(last) + int(self.gap_ns)
         finally:
             self._lock.release()
 

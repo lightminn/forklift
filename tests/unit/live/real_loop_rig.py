@@ -338,7 +338,7 @@ class Rig:
     def __init__(self, *, cfg=None, plan=None, frames=None, check=None, operator=None, direction_evidence=True,
                  initial_seq=None, watch=None, real_layer=False, imu=False, real_requests=False, reloc=False,
                  check_builder=True, operating=False, imu_unqualified=False, no_depth=False, scan_period_s=0.10,
-                 recognition=None, full_transport=False):
+                 recognition=None, full_transport=False, started_of=None):
         self.direction_evidence = direction_evidence
         self.now = 10_000 * MS
         # the executor's host; its first seq set so the run after the session check crosses the u16 wrap
@@ -442,7 +442,10 @@ class Rig:
         self._loop_box = loop_box
         hooks = asm.RealHooks(lift_m=lambda: self.mcu.state().lift_m,
                               odom_base=self.odom_base if reloc else (lambda: (0.0, 0.0, 0.0)),
-                              ready=lambda t, inputs: None, started=lambda *a: None, record=lambda *a: None,
+                              ready=lambda t, inputs: None,
+                              # the operating run's adoption hook when given (``started_of(geometry)``), else none
+                              started=(lambda *a: None) if started_of is None else started_of(geometry),
+                              record=lambda *a: None,
                               geometry=geometry, pocket_frame=self._frame,
                               pocket_check=build_check if check_builder else None,  # 5d: no builder (PR 7)
                               operator=((lambda r: loop_box["loop"].operator_check(r)) if real_requests

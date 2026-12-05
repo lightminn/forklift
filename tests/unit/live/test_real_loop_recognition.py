@@ -14,7 +14,17 @@ from forklift_core.mission.targets import Pose as TargetPose
 from forklift_core.perception import bundled_decision as bd
 
 from real_loop_rig import PALLET, Rig
-from test_real_loop_console import ask
+from test_real_loop_console import ask as console_ask
+
+
+def ask(r, kind, **kw):
+    """The console's ask; a pallet confirmation of a B registration names the geometry the status drew (Codex 10b-2
+    impl round 1 P1-2), as the console does."""
+    if kind == "operator_start" and "pallet_id" in kw and "b_key" not in kw and r.loop.recognition is not None:
+        bc = r.loop.real_status(r.now).get("b_confirm")
+        if bc and bc.get("pallet_id") == kw["pallet_id"] and isinstance(bc.get("key"), str):
+            kw["b_key"] = bc["key"]
+    return console_ask(r, kind, **kw)
 
 MS = 1_000_000
 PERIOD = 33 * MS
@@ -94,9 +104,11 @@ def setup_(ring=None, ranges=None, reads=None, mount=None):
     return s, ring, ranges, reads, mount
 
 
-def rig(*, operating=False, **kw):
+def rig(*, operating=False, started_of=None, **kw):
     s, ring, ranges, reads, mount = setup_(**kw)
     extra = {"no_depth": True} if operating else {}
+    if started_of is not None:
+        extra["started_of"] = started_of
     r = Rig(real_requests=True, operating=operating, recognition=s, **extra)
     r.start()
     r.console_out.clear()

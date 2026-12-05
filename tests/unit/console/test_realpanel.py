@@ -150,8 +150,15 @@ out.state = [P.startStateText({...d5, operator_start: true, operator_start_bindi
 out.sig = P.statusSig(d5) === P.statusSig({...d5, register_serial: 3});
 // 10b-2: the refused B plan's preview bound by the next confirmation (this pallet's only), its line and warnings
 const prev = {hash: "abcdef0123456789", pallet_id: "P-S10", poses: [[0, 0, 0], [1, 0, 0]]};
-out.bFields = [P.startFields(reg, {...d5, b_preview: prev}), P.startFields(reg, {...d5, b_preview: {...prev, pallet_id: "Q"}})];
-out.bText = [P.bStartText({...d5, b_start_warnings: ["slam_bound_unqualified", "mount_unmeasured"], b_preview: prev}),
+const bc = {pallet_id: "P-S10", register_serial: 2, key: "k0123456789abcde", hull: [3, 0, 0.5, 0.6, 0],
+            area: [1.5, 0, 2, 1, 0], stand: [1, 0, 0]};
+out.bFields = [P.startFields(reg, {...d5, b_confirm: bc, b_preview: prev}),
+               P.startFields(reg, {...d5, b_confirm: bc, b_preview: {...prev, pallet_id: "Q"}}),
+               P.startFields(reg, {...d5, b_confirm: {pallet_id: "P-S10", register_serial: 2, refusal: "b_range_unknown"}}),
+               P.startFields(reg, {...d5, b_preview: prev})];  // an A registration: nothing of B's
+out.bKeys = [P.checksKey({...d5, b_confirm: bc}, {lease_id: "L"}, reg, ["t"]) === P.checksKey({...d5, b_confirm: {...bc, key: "other"}}, {lease_id: "L"}, reg, ["t"]),
+             P.statusSig({...d5, b_preview: prev}) === P.statusSig({...d5, b_preview: {...prev, hash: "x"}})];
+out.bText = [P.bStartText({...d5, b_confirm: bc, b_start_warnings: ["slam_bound_unqualified", "mount_unmeasured"], b_preview: prev}),
              P.bStartText({...d5, b_start_warnings: []}), P.bStartText(null)];
 out.newerList = [P.startFields(reg, d5, {targets_revision: 6}), P.startFields(reg, d5, {targets_revision: 5})];
 const rr = {pallet_id: "P-S10", register_serial: 2, targets_revision: 5, region: [1, 2, 1.8, 0.8, 0]};
@@ -205,7 +212,11 @@ def test_the_u3c_precondition_rows_and_pallet_confirmation(tmp_path):
     assert out["fields"][0] == {"pallet_id": "P-S10", "targets_revision": 5, "register_serial": 2, "still_serial": 7}
     assert out["fields"][1] == {} and out["fields"][2] == {}  # no per-pallet confirmation: as before
     assert out["fields"][3:] == [None] * 7  # another serial, revision or session, none registered, no status, moving
-    assert out["bFields"][0]["b_preview"] == "abcdef0123456789" and "b_preview" not in out["bFields"][1]
+    assert out["bFields"][0]["b_preview"] == "abcdef0123456789" and out["bFields"][0]["b_key"] == "k0123456789abcde"
+    assert "b_preview" not in out["bFields"][1] and out["bFields"][1]["b_key"] == "k0123456789abcde"
+    assert out["bFields"][2] is None  # no drawn geometry: nothing to confirm
+    assert "b_key" not in out["bFields"][3] and "b_preview" not in out["bFields"][3]
+    assert out["bKeys"] == [False, False]  # a new geometry or preview unticks and voids a press
     assert "계획값" in out["bText"][0] and "공칭값" in out["bText"][0] and "abcdef01" in out["bText"][0]
     assert out["bText"][1:] == ["", ""]
     assert out["state"][0] == "확인됨 · P-S10 · 등록 #2 · 영역 중심 (1.00, 2.00) m · 1.80×0.80 m · 90.0°"

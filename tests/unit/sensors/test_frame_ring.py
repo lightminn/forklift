@@ -154,6 +154,25 @@ def test_still_valid_and_commit_if_valid_follow_the_token():
     assert not r.still_valid(w.token, now + 301 * MS)
 
 
+def test_the_bounded_read_judges_at_the_write_horizon_and_never_waits_on_a_held_lock():
+    """10b-2 (Codex impl round 1 P1-3): the transmit gate's token read -- valid up to the receive gap after the last
+    frame, not past it; either lock held past the budget answers not valid."""
+    r = ring()
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 2, now)
+    assert r.still_valid_bounded(w.token, now, now + 299 * MS)
+    assert not r.still_valid_bounded(w.token, now, now + 301 * MS)  # the gap would have run out by the write
+    assert r.still_valid(w.token, now)  # a horizon judged nothing into the ring
+    for lock in (r._lock, r._qlock):  # noqa: SLF001
+        lock.acquire()
+        try:
+            assert not r.still_valid_bounded(w.token, now, timeout_s=0.001)
+        finally:
+            lock.release()
+    assert r.still_valid_bounded(w.token, now)
+
+
 def test_a_loss_after_the_request_was_queued_refuses_the_commit():
     r = ring()
     feed(r, 0, 3)

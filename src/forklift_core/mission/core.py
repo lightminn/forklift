@@ -9583,10 +9583,17 @@ class MissionCore:
         if ba.fork_clearance(poses[-1], fp, hull) < need:
             return "b_fork_clearance"
         h = ba.plan_hash(poses)
-        if ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["area"]))) or h == b.get("preview_ok"):
+        if ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["area"]))):
             return None
+        if h == b.get("preview_ok") and b.get("preview_area") is not None \
+                and ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["preview_area"]))):
+            return None  # the confirmed preview itself, inside the area drawn with it
+        wide = ba.widened_area(Rectangle(*(float(v) for v in b["area"])), poses, fp)
         self.b_preview = {"hash": h, "poses": [[float(v) for v in q] for q in poses[:: max(1, len(poses) // 50)]],
-                          "pallet_id": (self.commands.mission.pallet_id if self.commands.mission else None)}
+                          "pallet_id": (self.commands.mission.pallet_id if self.commands.mission else None),
+                          # the area the gate allows once confirmed, drawn with the preview (round 1 P1-2)
+                          "area": [wide.x_m, wide.y_m, wide.length_m, wide.width_m, wide.yaw_rad],
+                          "b_key": b.get("key")}
         return "b_plan_changed"
 
     def b_approach_request(self, t: float, rear, inputs: dict, pickup, targets_revision: int | None, b: dict) -> str | None:

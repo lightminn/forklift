@@ -570,6 +570,7 @@ class RealLoop:
         # 10b-2 (plan decision 2): a B/C mission's first moving DRIVE until a STATE proves it applied, the per-write
         # refusal latched for its mission, and the B end kept until the DISARM and the hold release (the handoff)
         self._first_drive: dict | None = None
+        self._rec_checked = False  # the last gate piece ran the recognition identity check (final_check again)
         self._rec_write_latch: tuple | None = None
         self._b_done: dict | None = None
         self.reloc_events: list = []
@@ -1123,6 +1124,10 @@ class RealLoop:
                     if invalid is not None:
                         return invalid, {}
                 binding = self._d5_binding(msg)
+                if binding.get("stage") == "B":
+                    why_b = self._b_confirm_refusal(msg, binding)
+                    if why_b is not None:
+                        return why_b, {}
             if not self.operator_start.confirm(int(msg["session_epoch"]), lease.lease_id, binding):
                 return "stale_epoch", {}
             if binding is None:
@@ -1241,12 +1246,15 @@ class RealLoop:
             # 10b-2 (plan decision 2): the B end's handoff, in memory (handoff_not_durable); None: none valid
             "recognition_handoff": None if self.recognition is None or self.recognition.handoff is None
             else dict(self.recognition.handoff),
+            # Codex 10b-2 impl round 1 P1-2: the geometry a B confirmation binds (drawn; named by its key)
+            "b_confirm": self._b_confirm_status(),
             # 10b-2 (lead 2026-12-06): the B start's warnings, shown on the existing start confirmation
             "b_start_warnings": [] if self.recognition is None else self.recognition.b_start_warnings(),
             # 10b-2: the last B plan refused outside the confirmed area -- the operator's next confirmation may name it
             "b_preview": None if core.b_preview is None else {"hash": core.b_preview["hash"],
                                                               "pallet_id": core.b_preview["pallet_id"],
-                                                              "poses": list(core.b_preview["poses"])},
+                                                              "poses": list(core.b_preview["poses"]),
+                                                              "area": list(core.b_preview["area"])},
             "targets_revision": core.targets.revision,
             "last_refusal": self.last_refusal,
             "restart_required": self.session.collect_failed,  # 6a: a mission collection raised (restart the executor)
@@ -1721,36 +1729,18 @@ class RealLoop:
         latency = float(self.host.cfg.cap_ms) / 1000.0 + float(self.host.cfg.state_max_age_s)
         decel = float(self.core.settings.get("drive_acceleration_mps2", 0.3))
         kappa = max(abs(float(k)) for k in self.kin.cfg.steering.curvature_range)
-        area = Rectangle(*(float(x) for x in b["area"]))
-        if b.get("preview_ok") is not None:
-            area = self._b_preview_area(area)
+        area = Rectangle(*(float(x) for x in (b["preview_area"] if b.get("preview_area") is not None
+                                              else b["area"])))
         return ba.b_sweep_refusal(Pose2D(*(float(x) for x in rear)), self.core.geometry.unloaded_footprint,
                                   Rectangle(*(float(x) for x in b["hull"])), area, speed_mps=v, latency_s=latency,
                                   decel_mps2=decel, kappa_max_inv_m=kappa)
-
-    def _b_preview_area(self, area):
-        """The confirmed area of a mission adopted on a confirmed preview: the envelope widened to the adopted
-        path's outline (both were shown to the operator)."""
-        from forklift_core.planning import b_approach as ba
-        from forklift_core.planning.geometry import Rectangle
-
-        poses = self.core.paths.get("approach")
-        if poses is None:
-            return area
-        pts = np.vstack([ba._corners(p, self.core.geometry.unloaded_footprint)  # noqa: SLF001
-                         for p in np.asarray(poses.poses, float)] + [ba._rect_corners(area)])  # noqa: SLF001
-        c, s = math.cos(area.yaw_rad), math.sin(area.yaw_rad)
-        a = (pts[:, 0] - area.x_m) * c + (pts[:, 1] - area.y_m) * s
-        l_ = -(pts[:, 0] - area.x_m) * s + (pts[:, 1] - area.y_m) * c
-        ma, ml = (a.min() + a.max()) / 2, (l_.min() + l_.max()) / 2
-        return Rectangle(area.x_m + c * ma - s * ml, area.y_m + s * ma + c * ml, a.max() - a.min(),
-                         l_.max() - l_.min(), area.yaw_rad)
 
     def _recognition_write_check(self, frame, limit_ns) -> tuple | None:
         """10b-2 (plan decision 2): the identity checks at a B/C mission's ARM and its first moving DRIVE (every
         piece): the latch, the SLAM hold, the registration it was prepared on, the geometry under the current
         correction, then the camera token last, judged at the latest permitted write time. A second moving frame
         waits for the first one's STATE proof."""
+        self._rec_checked = False
         fz, rec_ = self.frozen, self.recognition
         mid = self.core.commands.mission_id
         if fz is None or fz.kind not in ("B", "C") or rec_ is None or frame.kind not in ("ARM", "DRIVE"):
@@ -1770,6 +1760,7 @@ class RealLoop:
                     return None  # later frames after the proof; a piece of the first one already checked
             else:
                 return "first_drive_wait", "wait"  # no second moving frame before the first one is applied
+        self._rec_checked = True
         why = self._recognition_identity(fz, limit_ns)
         if why is not None:
             self._rec_write_latch = (mid, why)
@@ -1796,7 +1787,8 @@ class RealLoop:
         why = rec_.registration_why(self._rec_view(at), token=False)
         if why is not None:
             return f"rec_write:{why}"
-        if not rec_.token_ok(reg.candidate.token, max(int(self.clock()), int(limit_ns))):
+        now_ = int(self.clock())
+        if not rec_.token_ok(reg.candidate.token, now_, max(now_, int(limit_ns))):
             return "rec_write:camera_changed"  # read last (plan decision 2, Codex round 6 P1-2)
         return None
 
@@ -2840,8 +2832,54 @@ class RealLoop:
         out = {**binding, "stage": stage, "scope": SCOPE[stage]}
         prev = self.core.b_preview
         if stage == "B" and prev is not None and msg.get("b_preview") == prev["hash"] and prev["pallet_id"] == pid:
-            out["b_preview"] = prev["hash"]  # 10b-2: the operator confirmed the refused plan shown on screen
+            # 10b-2: the operator confirmed the refused plan shown on screen, and the area drawn with it
+            out["b_preview"], out["b_preview_area"] = prev["hash"], list(prev["area"])
+        if stage == "B":
+            out["b_key"] = msg.get("b_key")
         return out
+
+    def _b_confirm_refusal(self, msg, binding) -> str | None:
+        """Codex 10b-2 impl round 1 P1-2: a B confirmation names the geometry the console drew (``b_key``: hull,
+        area, stand) and, if any, the preview drawn (``b_preview``); either changed since is refused."""
+        got = self._b_inputs_for(binding["pallet_id"])
+        if isinstance(got, str):
+            return got
+        if msg.get("b_key") != got["key"]:
+            return "b_geometry_changed"
+        prev = self.core.b_preview
+        if msg.get("b_preview") is not None and (prev is None or msg["b_preview"] != prev["hash"]
+                                                 or prev["pallet_id"] != binding["pallet_id"]
+                                                 or prev.get("b_key") != got["key"]):
+            return "b_preview_changed"
+        return None
+
+    def _b_inputs_for(self, pallet_id):
+        """B's plan inputs for that pallet's registered pose (the preparation's and the confirmation's)."""
+        core = self.core
+        pal_ = core.targets.pallets.get(pallet_id)
+        if pal_ is None or pal_.pose is None or self.recognition is None:
+            return "pallet_not_registered"
+        return self.recognition.b_plan_inputs(
+            pallet_id, core.geometry,
+            core.targets.shapes.get(getattr(pal_, "kind", None),
+                                    (core.geometry.pallet_depth_m, core.geometry.pallet_width_m)),
+            (pal_.pose.x_m, pal_.pose.y_m, pal_.pose.yaw_rad), START_TOL_M)
+
+    def _b_confirm_status(self):
+        """real_status.b_confirm: the geometry a B confirmation would bind, for the newest registration when it is
+        a B one -- drawn by the console and named by its key."""
+        reg, rec_ = self._register_region, self.recognition
+        if rec_ is None or reg is None:
+            return None
+        o = rec_.origin.get(reg["pallet_id"])
+        if o is None or o.stage != "B" or o.register_serial != reg["register_serial"]:
+            return None
+        got = self._b_inputs_for(reg["pallet_id"])
+        base = {"pallet_id": reg["pallet_id"], "register_serial": reg["register_serial"]}
+        if isinstance(got, str):
+            return {**base, "refusal": got}
+        return {**base, "hull": list(got["hull"]), "area": list(got["area"]), "stand": list(got["stand"]),
+                "key": got["key"]}
 
     def _d5_moved(self, lift, broken: bool = False) -> bool:
         """This odometry pose and this lift against the baseline the D5 confirmation was used at, and the range of the
@@ -3117,14 +3155,7 @@ class RealLoop:
         if cmds.status == "accepted" and self.frozen is None:
             b_in_ = None
             if kind_ == "B":
-                pal_ = core.targets.pallets.get(cmds.mission.pallet_id)
-                pose_ = None if pal_ is None or pal_.pose is None else (pal_.pose.x_m, pal_.pose.y_m,
-                                                                        pal_.pose.yaw_rad)
-                b_in_ = "pallet_not_registered" if pose_ is None else self.recognition.b_plan_inputs(
-                    cmds.mission.pallet_id, core.geometry,
-                    core.targets.shapes.get(getattr(pal_, "kind", None),
-                                            (core.geometry.pallet_depth_m, core.geometry.pallet_width_m)),
-                    pose_, START_TOL_M)
+                b_in_ = self._b_inputs_for(cmds.mission.pallet_id)
                 if isinstance(b_in_, str):
                     cmds.terminate("cancelled", t, b_in_)
                     return
@@ -3155,8 +3186,13 @@ class RealLoop:
                     lift_ = float(self.samples[-1].state.lift_m) if self.samples else None
                     self._d5_base = (cmds.mission_id, tuple(float(v) for v in self.odom_pose), lift_)
                     self._d5_used_span = self._span_base  # the same notes go on, until the first ARM is written
-            if kind_ == "B" and self.operator_start is not None and self.operator_start.used is not None:
-                b_in_ = {**b_in_, "preview_ok": self.operator_start.used.get("b_preview")}
+            if kind_ == "B":
+                used_ = None if self.operator_start is None else self.operator_start.used
+                if used_ is None or used_.get("b_key") != b_in_["key"]:
+                    # round 1 P1-2: only the geometry the operator was shown and confirmed
+                    cmds.terminate("cancelled", t, "b_geometry_changed")
+                    return
+                b_in_ = {**b_in_, "preview_ok": used_.get("b_preview"), "preview_area": used_.get("b_preview_area")}
             self.frozen = freeze_submit(core, kind=kind_, start_rear=start_ref_,
                                         register_serial=getattr(cmds.mission, "register_serial", None), b=b_in_)
             if kind_ == "B":
@@ -4172,6 +4208,10 @@ class RealLoop:
                         got_ = self._recognition_write_check(frame, judge.fin[1])
                         if got_ is not None:
                             verdict = got_
+                        elif self._rec_checked:
+                            # round 1 P1-3: the hook took time -- the stop, deadline, lease and expiry on a fresh
+                            # clock, as after the P4 verify
+                            verdict = final_check(judge.fin, True)
                     return verdict[0] is None
 
                 # 6a (design 6 ②): the write carries the clock value the judgement compared (keyword only)

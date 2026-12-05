@@ -109,6 +109,7 @@ export function statusSig(status) {
     status.bypassed ?? [], status.targets_revision ?? null,
     status.relocalize_generation ?? null,  // 5c-2: a press is bound to the generation drawn (design 6, 9)
     status.register_serial ?? null,  // U3c: a pallet confirmation is bound to the registration drawn
+    status.b_confirm?.key ?? null, status.b_preview?.hash ?? null,  // 10b-2: and to the B geometry drawn
     recognitionSig(status)]);  // 10b-1 (plan 4): the observation, the candidate ids and the recognition registration
 }
 
@@ -218,9 +219,15 @@ export function startFields(registered, status, targets = null) {
   if (!Number.isInteger(status.still_serial)) return null;
   const out = { pallet_id: registered.pallet, targets_revision: registered.revision, register_serial: registered.serial,
     still_serial: status.still_serial };
-  // 10b-2: a B plan refused outside the confirmed area is shown (bPreviewText); this confirmation binds it
-  const p = status.b_preview;
-  if (p && p.pallet_id === registered.pallet && typeof p.hash === "string") out.b_preview = p.hash;
+  // 10b-2 (Codex impl round 1 P1-2): a B confirmation names the geometry drawn on the map (b_confirm.key) and the
+  // refused plan drawn with its area (b_preview); a B registration without drawn geometry has nothing to confirm
+  const bc = status.b_confirm;
+  if (bc && bc.pallet_id === registered.pallet && bc.register_serial === registered.serial) {
+    if (typeof bc.key !== "string") return null;
+    out.b_key = bc.key;
+    const p = status.b_preview;
+    if (p && p.pallet_id === registered.pallet && typeof p.hash === "string") out.b_preview = p.hash;
+  }
   return out;
 }
 
@@ -228,7 +235,8 @@ export function startFields(registered, status, targets = null) {
 export function bStartText(status) {
   if (!status) return "";
   const parts = [];
-  const w = Array.isArray(status.b_start_warnings) ? status.b_start_warnings : [];
+  const w = Array.isArray(status.b_start_warnings) && status.b_confirm ? status.b_start_warnings : [];
+  if (status.b_confirm && typeof status.b_confirm.refusal === "string") parts.push(`B 확인 불가: ${status.b_confirm.refusal}`);
   if (w.includes("slam_bound_unqualified")) parts.push("위치 오차 값이 현장 측정 전 계획값입니다");
   if (w.includes("mount_unmeasured")) parts.push("카메라 장착이 측정 전이라 모델 공칭값으로 인식합니다");
   const p = status.b_preview;
@@ -282,7 +290,8 @@ export function checksKey(status, generations, registered, texts) {
   if (!status || !texts || !registered) return "";
   return JSON.stringify([status.session_epoch, generations ? generations.lease_id : null, registered.pallet,
     registered.pose, registered.revision, registered.serial, status.register_serial,
-    status.relocalize_generation ?? null, status.still_serial ?? null, texts]);  // a move unticks (round 2 P1)
+    status.relocalize_generation ?? null, status.still_serial ?? null, texts,  // a move unticks (round 2 P1)
+    status.b_confirm?.key ?? null, status.b_preview?.hash ?? null]);  // 10b-2: a new B geometry or preview unticks
 }
 
 // Why the six lines are not shown now (Codex round 4 P3): the registration kept, only the moment not right -- or

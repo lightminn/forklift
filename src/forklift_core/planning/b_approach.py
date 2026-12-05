@@ -14,6 +14,8 @@ samples plus the sagitta) and is checked by the planner's rectangle collision as
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from dataclasses import dataclass, replace
 
@@ -206,10 +208,27 @@ def path_deviation(poses, rear) -> tuple[float, float]:
     return best
 
 
+def geometry_key(hull, area, stand) -> str:
+    """The B confirmation's geometry version (Codex 10b-2 impl round 1 P1-2): what the console drew and the operator
+    confirmed, mm / mrad rounded."""
+    vals = [round(float(v) * 1000) for v in (*hull, *area, *stand)]
+    return hashlib.sha256(json.dumps(vals).encode()).hexdigest()[:16]
+
+
+def widened_area(area, poses, footprint):
+    """The confirmed area of a plan adopted on a confirmed preview: ``area`` (a Rectangle) widened, along its own
+    axes, to the outline of every pose of the preview (one rectangle, drawn with the preview)."""
+    pts = np.vstack([_corners(p, footprint) for p in np.asarray(poses, float)] + [_rect_corners(area)])
+    c, s = math.cos(area.yaw_rad), math.sin(area.yaw_rad)
+    a = (pts[:, 0] - area.x_m) * c + (pts[:, 1] - area.y_m) * s
+    l_ = -(pts[:, 0] - area.x_m) * s + (pts[:, 1] - area.y_m) * c
+    ma, ml = (a.min() + a.max()) / 2, (l_.min() + l_.max()) / 2
+    return Rectangle(area.x_m + c * ma - s * ml, area.y_m + s * ma + c * ml, a.max() - a.min(), l_.max() - l_.min(),
+                     area.yaw_rad)
+
+
 def plan_hash(poses) -> str:
     """A plan's identity for the operator's preview (mm / mrad rounding)."""
-    import hashlib
-
     q = np.round(np.asarray(poses, float) * 1000.0).astype(np.int64)
     return hashlib.sha256(q.tobytes()).hexdigest()[:16]
 

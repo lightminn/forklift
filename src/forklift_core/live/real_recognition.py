@@ -470,10 +470,13 @@ class Recognition:
         self.handoff = None
         self.handoff_gen += 1
 
-    def token_ok(self, token, now_ns: int) -> bool:
-        """The camera token at the transmit gate: the bounded read where the ring has one."""
+    def token_ok(self, token, now_ns: int, horizon_ns: int | None = None) -> bool:
+        """The camera token at the transmit gate: the bounded read where the ring has one, judged at the write
+        horizon (the latest instant the write may happen)."""
         bounded = getattr(self.s.ring, "token_valid_bounded", None)
-        return bool(bounded(token, now_ns) if bounded is not None else self.s.ring.token_valid(token, now_ns))
+        if bounded is not None:
+            return bool(bounded(token, now_ns, horizon_ns))
+        return bool(self.s.ring.token_valid(token, now_ns if horizon_ns is None else max(now_ns, horizon_ns)))
 
     def registration_why(self, view: View, *, token: bool = True) -> str | None:
         """Design 4.3's five conditions on the current recognition registration (None: valid). ``token=False``: the
@@ -581,10 +584,12 @@ class Recognition:
         start = Pose2D(*(float(v) for v in got[2]))
         area = ba.b_envelope(start, stand, geometry.unloaded_footprint, start_tol_m=float(start_tol_m),
                              grow_m=lateral)
+        hull_t = (hull.x_m, hull.y_m, hull.length_m, hull.width_m, hull.yaw_rad)
+        area_t = (area.x_m, area.y_m, area.length_m, area.width_m, area.yaw_rad)
+        stand_t = (stand.x_m, stand.y_m, stand.yaw_rad)
         return {"c_stop_distance_m": float(s.c_stop_distance_m), "lens_to_fork_tip_m": lens_to_tip,
-                "hull": (hull.x_m, hull.y_m, hull.length_m, hull.width_m, hull.yaw_rad),
-                "area": (area.x_m, area.y_m, area.length_m, area.width_m, area.yaw_rad),
-                "stand": (stand.x_m, stand.y_m, stand.yaw_rad), "bounds": dict(s.b_bounds),
+                "hull": hull_t, "area": area_t, "stand": stand_t, "key": ba.geometry_key(hull_t, area_t, stand_t),
+                "bounds": dict(s.b_bounds),
                 "warnings": [] if s.b_bounds.get("slam_pose_error_qualified") else ["slam_bound_unqualified"]}
 
     def recognition_current(self, pallet_id: str | None = None) -> bool:

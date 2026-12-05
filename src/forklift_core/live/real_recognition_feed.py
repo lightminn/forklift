@@ -215,12 +215,15 @@ class RingAdapter:
             return inside == tuple(token)
         return bool(self.ring.still_valid(token, int(now_ns)))
 
-    def token_valid_bounded(self, token, now_ns: int) -> bool:
-        """The transmit gate's token read (plan 2026-12-06 decision 2): the ring's lock waited for briefly only."""
+    def token_valid_bounded(self, token, now_ns: int, horizon_ns: int | None = None) -> bool:
+        """The transmit gate's token read (plan 2026-12-06 decision 2): the ring's locks waited for briefly only, the
+        stream judged at the write horizon."""
         if getattr(self._local, "inside", None) is not None:
             return self.token_valid(token, now_ns)
         bounded = getattr(self.ring, "still_valid_bounded", None)
-        return bool(bounded(token, int(now_ns)) if bounded is not None else self.ring.still_valid(token, int(now_ns)))
+        if bounded is None:
+            return bool(self.ring.still_valid(token, int(now_ns)))
+        return bool(bounded(token, int(now_ns), None if horizon_ns is None else int(horizon_ns)))
 
     def commit_if_valid(self, token, now_ns: int, commit) -> bool:
         def inner():
