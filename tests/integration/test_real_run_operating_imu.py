@@ -9,7 +9,11 @@ its face streaming level 200 Hz samples.
 - a file the owner reads changed while the run holds the camera -> ``config_changed_since_prep``, 0 bytes;
 - the camera held elsewhere -> ``camera_busy``, 0 bytes;
 - the owner lost while driving -> no further moving DRIVE, DISARM;
-- the sources refused after the owner started -> the owner closed, then its lock released.
+- the sources refused after the owner started -> the owner closed, then its lock released;
+- C7 refusals end to end (Codex 5b-2b r1 P2-4): a remount, the opened device another, the level reference missing,
+  the mount unmeasured, a bound over the 50 ms budget behind a widened watch -> the reason recorded, 0 bytes;
+- the real ``invalidate-mount`` while the run holds the camera -> camera_busy, depth.yaml unchanged; run after prep and
+  before the lock -> ``config_changed_since_prep:depth``.
 
 CPU: as the other operating runs, 4 CPUs or more."""
 
@@ -17,11 +21,11 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import shutil
 import signal
 import sys
 import time
-from pathlib import Path
 
 import pytest
 import yaml
@@ -40,19 +44,26 @@ PROFILE = "ab" * 32
 MOUNT = ("SN-D435I-E2E", "0123456789ab")
 
 
-def owner_site(root, *, approval=True):
+def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], level=True, measured=True, bound=0.03,
+               watch_gap=None):
     def over(cfg):
         imu = yaml.safe_load((cfg / "imu.yaml").read_text())
-        imu["timing"].update(delay_bound_s=0.03, measured=False)
+        imu["timing"].update(delay_bound_s=bound, measured=False)
         if approval:
             imu["timing"].update(basis="engineering", decision_id="D-IMU-E2E", basis_doc=BOUND,
                                  applies_to={"profile_sha256": PROFILE})
         (cfg / "imu.yaml").write_text(yaml.safe_dump(imu, sort_keys=False))
         watch = yaml.safe_load((cfg / "safety_watch.yaml").read_text())
-        watch["imu"]["level_ref_for"] = {"serial": MOUNT[0], "mount_record": MOUNT[1]}
+        if level:
+            watch["imu"]["level_ref_for"] = {"serial": serial, "mount_record": level_sha}
+        else:
+            watch["imu"].pop("level_ref_for", None)
+        if watch_gap is not None:
+            watch["imu"]["gap_max_s"] = watch_gap
         (cfg / "safety_watch.yaml").write_text(yaml.safe_dump(watch, sort_keys=False))
         depth = yaml.safe_load((REAL / "depth.yaml").read_text())
-        depth["mount"]["record"] = {"serial": MOUNT[0], "sha12": MOUNT[1]}
+        depth["mount"]["record"] = {"serial": serial, "sha12": MOUNT[1]}
+        depth["mount"]["measured"] = measured
         (cfg / "depth.yaml").write_text(yaml.safe_dump(depth, sort_keys=False))
         shutil.copy(REAL / "camera_owner.yaml", cfg / "camera_owner.yaml")
 
@@ -210,8 +221,84 @@ def test_the_owner_lost_while_driving_stops_the_motion_and_disarms(mcu_model, tm
         lost_ns = [e["ns"] for e in owner_events(tmp_path) if e["event"] == "lost"][0]
         speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"}
         late = [w for w in _events(rows, "frame_written") if w["kind"] == "DRIVE"
-                and speed.get(w["seq"]) not in (None, 0.0) and w["written_ns"] > lost_ns + 100_000_000]
-        assert late == [], late[:3]  # one tick of slack: nothing moving written after the next ticks
-        disarms = [p for p in _events(rows, "permit") if p["event"] in ("disarm", "disarm_asked", "disarmed", "latched")
-                   and p["ns"] >= lost_ns]
-        assert disarms, _events(rows, "permit")[-6:]
+                and speed.get(w["seq"]) not in (None, 0.0) and w["written_ns"] > lost_ns + 40_000_000]
+        assert late == [], late[:3]  # a tick of slack (25 Hz): nothing moving written once the loss is seen
+        gap = [p for p in _events(rows, "permit") if p.get("reason") == "watch_imu_gap" and p["ns"] >= lost_ns]
+        assert gap, _events(rows, "permit")[-6:]  # the watch saw the loss itself, not only the run's stop
+
+
+def _refused_c7_run(mcu_model, tmp_path, site, fake_cfg):
+    with operating(mcu_model, tmp_path, site, duration_s=60, extra_argv=owner_argv(site), fake_owner=fake_cfg) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        try:
+            reg = _ready_without_imu_bypass(c)
+            _submit(c, reg)
+            time.sleep(3.0)
+            s = c.status
+            assert s.get("imu_unqualified") is True and "imu" not in s["bypassed"], s
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+            run.bridge.closing()
+            run.finish(signal.SIGINT, timeout=60)
+    return run
+
+
+@pytest.mark.parametrize("case, site_kw, fake_kw, reason", [
+    ("remount", {"level_sha": "ffffffffffff"}, {}, "imu_level_ref_not_for_device"),
+    ("another_device", {}, {"serial": "SN-D435I-OTHER"}, "imu_level_ref_not_for_device"),
+    ("level_missing", {"level": False}, {}, "imu_level_ref_not_for_device"),
+    ("mount_unmeasured", {"measured": False}, {}, "imu_level_ref_not_for_device"),
+    ("over_budget", {"bound": 0.046, "watch_gap": 0.06}, {}, "imu_profile_unfit"),
+])
+def test_a_c7_refusal_is_recorded_and_nothing_moves(mcu_model, tmp_path, case, site_kw, fake_kw, reason):
+    site = owner_site(tmp_path / "site", **site_kw)
+    run = _refused_c7_run(mcu_model, tmp_path, site, fake(tmp_path, **fake_kw))
+    rows = run.rows()
+    assert _c7(rows) == {"t": "imu_c7", "qualified": False, "reason": reason}, case
+    assert _motion_bytes(run.writes()) == 0
+    assert [e["event"] for e in owner_events(tmp_path)][-2:] == ["closed", "released"]
+
+
+def _calibrate_paths(site, tmp_path):
+    import real_calibrate as rc
+
+    return rc.Paths(depth=site.cfg / "depth.yaml", watch=site.cfg / "safety_watch.yaml", lidar=site.cfg / "lidar.yaml",
+                    vehicle=site.cfg / "vehicle.yaml", s10=site.record, records=tmp_path / "records")
+
+
+def test_invalidate_mount_while_the_run_holds_the_camera_is_refused(mcu_model, tmp_path):
+    import real_calibrate as rc
+
+    serial = f"SN-E2E-{os.getpid()}"  # its own lock file: parallel workers do not share it
+    site = owner_site(tmp_path / "site", serial=serial)
+    with operating(mcu_model, tmp_path, site, duration_s=60, extra_argv=owner_argv(site),
+                   fake_owner=fake(tmp_path, serial=serial, real_lock=True)) as run:
+        assert run.wait_console() is not None, _explain(run)
+        before = (site.cfg / "depth.yaml").read_bytes()
+        try:
+            assert rc.main(["invalidate-mount", "--serial", serial], paths=_calibrate_paths(site, tmp_path)) == 2
+            assert (site.cfg / "depth.yaml").read_bytes() == before
+        finally:
+            run.bridge.closing()
+            run.finish(signal.SIGINT, timeout=60)
+    assert _c7(run.rows()) == {"t": "imu_c7", "qualified": True, "reason": None}
+    assert [e["event"] for e in owner_events(tmp_path)][-1] == "released"
+    assert rc.main(["invalidate-mount", "--serial", serial], paths=_calibrate_paths(site, tmp_path)) == 0  # free now
+
+
+def test_invalidate_mount_between_prep_and_the_lock_refuses_the_start(mcu_model, tmp_path):
+    serial = f"SN-E2E-{os.getpid()}"
+    site = owner_site(tmp_path / "site", serial=serial)
+    inv = {"cfg": str(site.cfg), "s10": str(site.record), "records": str(tmp_path / "records")}
+    with operating(mcu_model, tmp_path, site, duration_s=30, extra_argv=owner_argv(site),
+                   fake_owner=fake(tmp_path, serial=serial, real_lock=True, invalidate_before_lock=inv)) as run:
+        code = run.finish(timeout=60)
+        end = run.end()
+    ev = owner_events(tmp_path)
+    assert [e.get("code") for e in ev if e["event"] == "invalidated"] == [0], ev
+    assert code == 2, _explain(run)
+    assert end["end"]["refused"] == ["config_changed_since_prep:depth"], end
+    assert _motion_bytes(run.writes()) == 0
+    assert [e["event"] for e in ev] == ["invalidated", "locked", "released"]

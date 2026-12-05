@@ -412,6 +412,9 @@ def _hashed_files(paths) -> tuple:
 
 OWNER_FILES = ("depth", "camera_owner", "watch", "imu")
 IMU_DIAG_EVERY_NS = 10_000_000_000  # the operating run's imu_delay_diag rows (5b-2 plan step 6)
+# the approval's watch budget (design 2.3): B + one accel period <= 50 ms -- B <= 45 ms at 200 Hz -- whatever a
+# widened safety_watch.yaml imu.gap_max_s says (Codex 5b-2b round 1 P2-2)
+IMU_APPROVAL_GAP_BUDGET_S = 0.05
 
 
 class ImuDelayPace:
@@ -969,8 +972,11 @@ def _owner_imu(prep, face, closers, start_real_imu) -> tuple:
     if owner.get("approvable") is not True or owner.get("profile_sha256") != approval.profile_sha256:
         return False, None, "imu_delay_bound_not_for_profile"
     try:
-        mount = mount_record(yaml.safe_load(files["depth"].decode("utf-8")))
+        depth_raw = yaml.safe_load(files["depth"].decode("utf-8"))
+        mount = mount_record(depth_raw)
         level = imu_level_ref_for(cfgs.watch_data)
+        if ((depth_raw or {}).get("mount") or {}).get("measured") is not True:
+            mount = None  # an old pair left behind an unmeasured mount is no mount (imu-level refuses it too: r1 P2-3)
     except (ValueError, TypeError, AttributeError):
         mount = level = None
     serial = owner.get("serial")
@@ -989,7 +995,7 @@ def _owner_imu(prep, face, closers, start_real_imu) -> tuple:
             stopped["done"] = True
 
     closers.append(stop)
-    source, fits, _profile = start_real_imu(cfgs.imu, face, gap, approval=approval,
+    source, fits, _profile = start_real_imu(cfgs.imu, face, min(gap, IMU_APPROVAL_GAP_BUDGET_S), approval=approval,
                                             loss_probe=getattr(face, "loss_probe", None))
     if not fits:
         try:

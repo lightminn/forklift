@@ -328,8 +328,8 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
                     pass
         if not ok:
             return rr.EXIT_RECORD
-        if getattr(held, "release_timeout", False):
-            return EXIT_FAILED
+        if getattr(held, "release_timeout", False) or "camera_close_failed" in end:
+            return EXIT_FAILED  # a camera that would not close keeps its lock: never a clean run (Codex 5b-2b r1 P3)
         return code
     finally:
         for s, h in old.items():

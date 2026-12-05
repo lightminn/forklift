@@ -401,7 +401,10 @@ class ImuSource:
         now = int(self._now())
         self.last_generation_ns = now  # a record keeps it: a gap seen with no sample after it replays (round 5 P2)
         marks = []
-        with self._lock:
+        early = self._enter()
+        if early is not None:
+            return early
+        try:
             self._probed_locked()
             self._mark_gap(now)
             while self._queue and self._queue[0][0] == "m" and len(marks) < MARKS_PER_CALL:
@@ -409,13 +412,32 @@ class ImuSource:
                 self._npend -= m[4]
                 marks.append(m)
             pending = self._npend
+        finally:
+            self._lock.release()
         for m in marks:
             self._apply_mark(m)
-        if self._probe is not None:
-            with self._lock:  # read again right before the answer: a loss raised while this read waited (5b-2b)
+        if self._probe is not None:  # read again right before the answer: a loss raised while this read ran (5b-2b)
+            early = self._enter()
+            if early is not None:
+                return early
+            try:
                 self._probed_locked()
                 pending = self._npend
+            finally:
+                self._lock.release()
         return self._gen + pending
+
+    def _enter(self) -> int | None:
+        """Take the queue lock -- or, with the owner's probe set while a callback holds it, answer the final
+        generation at once (the loss's boundary counted as queued; the same number once the lock is free and the
+        boundary is queued), so the tick that sees the loss never waits on the lock (Codex 5b-2b round 1 P2-1)."""
+        p = self._probe
+        if p is not None and p() is not None:
+            if self._lock.acquire(blocking=False):
+                return None
+            return self._gen + self._npend + (0 if (self._probe_seen or self._lost_open) else 1)
+        self._lock.acquire()
+        return None
 
     def samples(self, upto_ns: int, limit: int) -> list:
         """``(gen, lo, hi, accel)`` of the accel samples received up to ``upto_ns``, oldest first. At most ``limit``
@@ -453,10 +475,15 @@ class ImuSource:
         through the loss marker instead (5b-2 plan round 10 P3)."""
         if not self.operating or self._probe is None:
             return
-        with self._lock:
-            why = self._probed_locked()
-        if why is not None:
-            raise ImuSourceLost(why)
+        why = self._probe()  # lock-free: a set probe raises whoever holds the queue lock (Codex 5b-2b r1 P2-1)
+        if why is None:
+            return
+        if self._lock.acquire(blocking=False):
+            try:
+                self._probed_locked()  # the loss queued now when the lock is free; else at the next generation()
+            finally:
+                self._lock.release()
+        raise ImuSourceLost(str(why))
 
     def _take(self, host, dev_us, ts_ms, dom, xyz):
         dev, dev_src = _device_us(dev_us, ts_ms, dom)
@@ -506,7 +533,7 @@ class ImuSource:
         b, a = off10 - ext, off10 + ext
         tol10 = 10 * (self.bound_ns + MISMATCH_SLACK_NS)
         if self._min_b is not None:
-            self._note_spread(max(b - self._min_b, self._max_a - a, 0) // 10, tol10)
+            self._note_spread(max(b - self._min_b, self._max_a - a, 0), tol10)
         if self._min_b is not None and (b - self._min_b > tol10 or self._max_a - a > tol10):
             # the delays of this clock's samples spread wider than the bound allows: the bound is broken (or a
             # restart the step cannot see). Nothing is given from here on (design 3.1; round 1 P1-3)
@@ -521,12 +548,14 @@ class ImuSource:
             return "before_boundary"
         return "ok"
 
-    def _note_spread(self, spread_ns: int, tol10: int) -> None:
+    def _note_spread(self, spread10: int, tol10: int) -> None:
+        """``spread10``: the spread in the judgement's own units (10 x ns), compared there; kept rounded up in ns."""
+        spread_ns = -(-spread10 // 10)
         self._diag_n += 1
         self._diag_max = spread_ns if self._diag_max is None else max(self._diag_max, spread_ns)
         k = spread_ns // DIAG_BIN_NS
         self._diag_hist[k] = self._diag_hist.get(k, 0) + 1
-        if 10 * spread_ns > tol10 and self._diag_mismatch is None:
+        if spread10 > tol10 and self._diag_mismatch is None:
             self._diag_mismatch = spread_ns  # the clock_mismatch's own sample: withdrawal evidence (plan step 6)
 
     def delay_diag(self) -> dict:

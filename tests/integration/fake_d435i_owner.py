@@ -4,7 +4,11 @@
 The face streams level accelerometer samples (gravity on +z, as the shipped ``level_ref``) at 200 Hz with the host's
 monotonic clock as the device time while a consumer is attached; a ``lose`` file named in the config makes the owner
 report ``device_removed`` the way the real owner does (probe first, then the consumer). Every holder step is logged to
-``owner_log`` (one JSON line each) so the test can see the lock, the start, the close and the release."""
+``owner_log`` (one JSON line each) so the test can see the lock, the start, the close and the release.
+
+``real_lock`` takes the real per-serial camera lock (``device_lock.DeviceLock``) for the hold, released after the close,
+so ``real_calibrate invalidate-mount`` racing the run is refused as on the vehicle; ``invalidate_before_lock`` runs the
+real ``invalidate-mount`` on the run's depth.yaml after prep has read it and before the lock (Codex 5b-2b r1 P2-4)."""
 
 from __future__ import annotations
 
@@ -110,8 +114,8 @@ class FakeOwner:
 
 
 class FakeHold:
-    def __init__(self, owner, log):
-        self.owner, self.log = owner, log
+    def __init__(self, owner, log, lock=None):
+        self.owner, self.log, self.lock = owner, log, lock
         self.started = False
 
     def start(self):
@@ -123,7 +127,24 @@ class FakeHold:
         if self.started:
             self.owner.close()
             self.log.put("closed")
+        if self.lock is not None:
+            self.lock.release()
         self.log.put("released")
+
+
+def _invalidate(inv: dict, serial: str, log) -> None:
+    import sys
+    from pathlib import Path
+
+    tools = str(Path(__file__).resolve().parents[2] / "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import real_calibrate as rc
+
+    cfg = Path(inv["cfg"])
+    paths = rc.Paths(depth=cfg / "depth.yaml", watch=cfg / "safety_watch.yaml", lidar=cfg / "lidar.yaml",
+                     vehicle=cfg / "vehicle.yaml", s10=Path(inv["s10"]), records=Path(inv["records"]))
+    log.put("invalidated", code=rc.main(["invalidate-mount", "--serial", serial], paths=paths))
 
 
 def factory(cfg: dict):
@@ -137,11 +158,18 @@ def factory(cfg: dict):
 
             log.put("busy")
             raise CameraBusy(cfg["serial"], 4242)
+        if cfg.get("invalidate_before_lock"):
+            _invalidate(cfg["invalidate_before_lock"], cfg["serial"], log)
+        lock = None
+        if cfg.get("real_lock"):
+            from forklift_core.sensors.device_lock import DeviceLock
+
+            lock = DeviceLock(cfg["serial"]).acquire()  # CameraBusy propagates as from the real holder
         log.put("locked", approval=None if cfgs.approval is None else cfgs.approval.decision_id,
                 accel_hz=cfgs.imu.accel_hz, gap_max_s=cfgs.gap_max_s)
         if cfg.get("mutate_on_lock"):
             with open(cfg["mutate_on_lock"], "a", encoding="utf-8") as f:
                 f.write("\n# changed while the run held the camera\n")
-        return FakeHold(FakeOwner(cfg, log), log)
+        return FakeHold(FakeOwner(cfg, log), log, lock)
 
     return make

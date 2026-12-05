@@ -54,6 +54,8 @@ def check(path) -> dict:
         return {"verdict": "exceeded", "why": None, "final": final}
     if final.get("exceeded") is None or not final.get("n"):
         return {"verdict": "undecidable", "why": "no_judged_sample", "final": final}
+    if final.get("exceeded") is not False or any(r.get("exceeded") not in (True, False, None) for r in diags):
+        return {"verdict": "undecidable", "why": "malformed_diag", "final": final}  # Codex 5b-2b round 1 P3
     return {"verdict": "not_exceeded", "why": None, "final": final}
 
 

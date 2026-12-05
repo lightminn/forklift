@@ -253,3 +253,40 @@ def test_no_judged_sample_leaves_the_spread_unknown():
     s, _, _ = operating()
     d = s.delay_diag()
     assert d["n"] == 0 and d["max_ns"] is None and d["p99_ns"] is None and d["exceeded"] is None
+
+
+# --- Codex 5b-2b review round 1 P2-1: a set probe is answered without waiting for the queue lock ---------------------
+def test_a_set_probe_is_answered_while_the_callback_holds_the_queue_lock():
+    s, clock, probe = operating()
+    feed(s, 100, 0, 3)
+    clock.ns = 120 * MS
+    assert len(s.samples(clock.ns, 64)) == 3 and s.generation() == 1
+    out = {}
+    with s._lock:  # noqa: SLF001 -- a callback holding the queue lock; the probe already set
+        probe.reason = "device_removed"
+
+        def read():
+            try:
+                s.samples(clock.ns, 64)
+            except ImuSourceLost as err:
+                out["lost"] = err.reason
+            out["gen"] = s.generation()
+
+        t = threading.Thread(target=read)
+        t.start()
+        t.join(2)
+        assert out == {"lost": "device_removed", "gen": 2}  # answered before the lock is released
+    assert s.generation() == 2 and s.stopped == "lost:device_removed"  # the same final generation once it is free
+
+
+def test_a_mismatch_just_over_the_tolerance_keeps_its_spread():
+    """Codex 5b-2b round 1 P3: compared in the judgement's own units, so a stop always names its spread."""
+    s, clock, _ = operating()
+    # the second sample 5003 us of device time later and its receipt the bound + 1 ms + 501 ns later than that: its
+    # spread is the tolerance + 0.7 ns in the judgement's 10 x ns units (5003 of them the 100 ppm drift allowance)
+    s.push(100 * MS, "a", 0, "hardware_clock", G)
+    s.push(100 * MS + 5_003_000 + 31_000_501, "a", 5003, "hardware_clock", G)
+    clock.ns = 300 * MS
+    s.samples(clock.ns, 64)
+    d = s.delay_diag()
+    assert s.stopped == "clock_mismatch" and d["mismatch_ns"] is not None and d["exceeded"] is True

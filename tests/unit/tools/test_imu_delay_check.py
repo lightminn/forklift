@@ -60,3 +60,8 @@ def test_the_cli_prints_the_verdict_and_exits_by_it(tmp_path, capsys):
     capsys.readouterr()
     assert chk.main([str(tmp_path / "missing.jsonl")]) == 2
     assert json.loads(capsys.readouterr().out)["why"] == "unreadable_record"
+
+
+def test_a_final_row_with_a_malformed_verdict_is_undecidable(tmp_path):
+    got = chk.check(write(tmp_path, [{**diag(True), "exceeded": "unknown"}, END]))
+    assert (got["verdict"], got["why"]) == ("undecidable", "malformed_diag")

@@ -890,7 +890,7 @@ MOUNT = ("SN1", "0123456789ab")
 
 
 def _owner_prep(tmp_path, *, approval=True, measured=False, bound=0.03, level_measured=True, mount=MOUNT,
-                level=MOUNT):
+                level=MOUNT, mount_measured=True, gap=None):
     """The operating prep with --imu-device: the owner's four files written under tmp_path, read once by prep."""
     import shutil
 
@@ -907,8 +907,11 @@ def _owner_prep(tmp_path, *, approval=True, measured=False, bound=0.03, level_me
                              applies_to={"profile_sha256": OWNER_PROFILE})
     depth = yaml.safe_load((REPO / "config/real/depth.yaml").read_text())
     depth["mount"]["record"] = {"serial": mount[0], "sha12": mount[1]} if mount else {"serial": None, "sha12": None}
+    depth["mount"]["measured"] = mount_measured
     watch = yaml.safe_load((REPO / "config/real/safety_watch.yaml").read_text())
     watch["imu"]["provenance"]["measured"] = level_measured
+    if gap is not None:
+        watch["imu"]["gap_max_s"] = gap
     watch["imu"]["level_ref_for"] = ({"serial": level[0], "mount_record": level[1]} if level
                                      else {"serial": None, "mount_record": None})
     for name, doc in (("imu.yaml", imu), ("depth.yaml", depth), ("safety_watch.yaml", watch)):
@@ -965,6 +968,7 @@ def test_the_owner_face_qualifies_on_an_approval_for_its_capture_and_level_refer
     ({"mount": None}, {}, "imu_level_ref_not_for_device"),  # invalidate-mount, camera-mount not redone
     ({"level": None}, {}, "imu_level_ref_not_for_device"),
     ({"level_measured": False}, {}, "imu_watch_unqualified"),
+    ({"mount_measured": False}, {}, "imu_level_ref_not_for_device"),  # Codex 5b-2b r1 P2-3: an old pair left behind
 ])
 def test_the_owner_face_is_refused_before_it_starts(tmp_path, prep_kw, face_kw, reason):
     log = []
@@ -977,3 +981,10 @@ def test_a_bound_outside_the_watch_budget_is_stopped_again(tmp_path):
     src = _owner_sources(tmp_path, _owner_prep(tmp_path, bound=0.046), _face(log))  # 46 ms + 5 ms > 50 ms
     assert src.imu_qualified is False and src.imu is None and src.imu_reason == "imu_profile_unfit"
     assert log == ["start", "stop"]
+
+
+def test_a_widened_watch_does_not_widen_the_approval_budget(tmp_path):
+    """Codex 5b-2b round 1 P2-2: B + one accel period within 50 ms whatever the watch's own gap limit says."""
+    log = []
+    src = _owner_sources(tmp_path, _owner_prep(tmp_path, bound=0.05, gap=0.06), _face(log))
+    assert src.imu_qualified is False and src.imu_reason == "imu_profile_unfit" and log == ["start", "stop"]
