@@ -74,6 +74,14 @@ def _run(name: str, payload: dict):
         trace = kwargs.get("trace")
         result = pm.plan_transport(*payload["args"], **kwargs)
         return {"result": result, "trace": trace}
+    if name == "plan_approach":  # 10b-2: B's approach alone
+        from forklift_core.planning import b_approach as ba
+
+        kwargs = dict(payload["kwargs"])
+        trace = kwargs.get("trace")
+        got = ba.plan_approach(*payload["args"], **kwargs)
+        return {"result": got.plan, "trace": trace,
+                "b": {"straight_m": got.straight_m, "warnings": list(got.warnings), "d_now_m": got.d_now_m}}
     if name == "leg":
         fn = {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg}[payload["kind"]]
         result = fn(*payload["args"], **payload["kwargs"])

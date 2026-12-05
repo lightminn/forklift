@@ -67,6 +67,11 @@ class Setup:
     timeout_ns: int = 5_000_000_000      # observe_timeout_s (provisional 5 s)
     copy_grace_ns: int = 0               # past the deadline, how long a frame still copying is waited for (the ring's gap)
     ttl_ns: int = 60_000_000_000         # candidate_ttl_s (provisional 60 s)
+    # 10b-2: B's approach-only plan -- the lens's stop distance from the face, the lens's base_link (x, y) and the
+    # clearance the range rectangle grows by (tape, localization, cross-track and braking; None: clearance_unknown)
+    c_stop_distance_m: float | None = None
+    camera_xy: tuple | None = None
+    b_clearance_m: float | None = None
     # the feed's quality warnings (2026-12-05 feed plan), given this observation's frame warnings; shown as they are
     warnings: Callable[..., dict] | None = None
 
@@ -489,10 +494,49 @@ class Recognition:
         if o.stage in ("B", "C"):
             if serial is None or serial != o.register_serial:
                 return "registration_changed"
-            return "recognition_mission_not_ready"  # 10b-2 opens B as approach_only, 10b-3 C
+            # 10b-2 (plan 1.1): B opens as an approach-only mission with evidence_pending; C waits for 10b-3b
+            return "c_mission_not_open" if o.stage == "C" else None
         if serial is not None and serial != o.register_serial:
             return "registration_changed"
         return None
+
+    def kind_of(self, sub) -> str:
+        """10b-2: a submit's mission kind from its pallet's registration origin and the serial it names ("A" unless
+        both are a recognition registration's)."""
+        o = self.origin.get(getattr(sub, "pallet_id", None))
+        serial = getattr(sub, "register_serial", None)
+        if serial is not None and (o is None or serial != o.register_serial):
+            return "stale"  # it names a registration no longer current: never read as another kind's submit
+        if o is None or o.stage not in ("B", "C") or serial != o.register_serial:
+            return "A"
+        return o.stage
+
+    def b_start_rear(self, pallet_id) -> tuple | None:
+        """B's start reference in the map: the range's ``b_observe_rear`` (plan 10b-2, START_TOL)."""
+        got = self.s.ranges.recognition_range(pallet_id)
+        return None if got is None else tuple(float(v) for v in got[2])
+
+    def b_plan_inputs(self, pallet_id, geometry, footprint) -> dict | str:
+        """B's ``plan_approach`` inputs or the refusal: the lens's stop, the lens-to-fork-tip distance and the range
+        rectangle grown by the clearance (``footprint``: the pallet's (depth, width))."""
+        from forklift_core.planning.b_approach import range_rectangle
+
+        s = self.s
+        got = s.ranges.recognition_range(pallet_id)
+        if got is None:
+            return "b_range_unknown"
+        if s.c_stop_distance_m is None or s.camera_xy is None:
+            return "b_stop_unknown"
+        if s.b_clearance_m is None:
+            return "clearance_unknown"
+        rng = got[0]
+        lens_to_tip = float(geometry.axle_to_fork_tip_m) - float(s.camera_xy[0]) - float(s.rear_offset_m)
+        if not lens_to_tip < float(s.c_stop_distance_m):
+            return "b_stop_inside_forks"
+        hull = range_rectangle((rng.x, rng.y, rng.yaw), rng.half_m, rng.half_deg, float(footprint[0]),
+                               float(footprint[1]), grow_m=float(s.b_clearance_m))
+        return {"c_stop_distance_m": float(s.c_stop_distance_m), "lens_to_fork_tip_m": lens_to_tip,
+                "hull": (hull.x_m, hull.y_m, hull.length_m, hull.width_m, hull.yaw_rad)}
 
     def recognition_current(self, pallet_id: str | None = None) -> bool:
         """Whether the newest registration (of ``pallet_id``, or any) is a recognition one."""

@@ -1317,7 +1317,7 @@ class RealLoop:
         """The rear-axle command cap: 0.06 m/s while slam, d5_pocket or f1 is bypassed or the session carries a
         declaration (6, 7b; f1: 7c-2b, lead #623 decision 2)."""
         if ("slam" in self._tick_bypass or "d5_pocket" in self._tick_bypass or "f1" in self._tick_bypass
-                or self._declared()):
+                or self._declared() or self.core.mission_kind == "B"):  # 10b-2: B at A's supervised cap
             return min(self.max_speed_mps, self.declared_speed_mps)  # 5d: the D5 bypass keeps the insertion's low speed
         return self.max_speed_mps
 
@@ -1678,6 +1678,30 @@ class RealLoop:
         sx, sy, syaw = self.start_rear
         return (math.hypot(float(rear[0]) - sx, float(rear[1]) - sy),
                 abs(math.atan2(math.sin(float(rear[2]) - syaw), math.cos(float(rear[2]) - syaw))))
+
+    def _mission_start(self):
+        """10b-2 (plan 1.12): (kind, start reference) of the accepted or frozen mission -- A: ("A", None), the tape
+        start; B: the range's b_observe_rear in the map."""
+        fz = self.frozen
+        if fz is not None:
+            return fz.kind, fz.start_rear
+        m_ = self.core.commands.mission
+        if self.recognition is None or m_ is None or self.core.commands.status not in ("accepted", "preparing"):
+            return "A", None
+        kind = self.recognition.kind_of(m_)
+        return kind, (self.recognition.b_start_rear(m_.pallet_id) if kind == "B" else None)
+
+    def _off_mission_start(self, rear) -> bool:
+        """The start check of the mission's own reference: A's tape start as ``_off_start``; B's b_observe_rear
+        whatever the start_pose bypass (a missing reference or pose is off)."""
+        kind, ref = self._mission_start()
+        if kind in ("A", "stale"):  # a stale one ends at the preparation; until then the tape start
+            return self._off_start(rear)
+        if ref is None or rear is None:
+            return True
+        d = math.hypot(float(rear[0]) - ref[0], float(rear[1]) - ref[1])
+        yaw = abs(math.atan2(math.sin(float(rear[2]) - ref[2]), math.cos(float(rear[2]) - ref[2])))
+        return d > START_TOL_M or yaw > START_TOL_RAD
 
     def _off_start(self, rear) -> bool:
         # the operating run checks the start whatever the start_pose bypass says (plan 2.4, U3b-1)
@@ -2707,6 +2731,15 @@ class RealLoop:
             rear = tuple(float(v) for v in self.core.hooks.slam_rear(self._t(judged)))
         except Exception:  # noqa: BLE001 -- no pose now: no submit
             rear = None
+        subs_ = [c for c in queued if getattr(c, "kind", None) == "submit"]
+        if self.recognition is not None and subs_ and self.recognition.kind_of(subs_[0]) == "B":
+            # 10b-2 (plan 1.12): B at the range's b_observe_rear; placement_refusal and D5 are A's
+            ref = self.recognition.b_start_rear(subs_[0].pallet_id)
+            if ref is None or rear is None:
+                return "b:start_unknown"
+            d = math.hypot(rear[0] - ref[0], rear[1] - ref[1])
+            yaw = abs(math.atan2(math.sin(rear[2] - ref[2]), math.cos(rear[2] - ref[2])))
+            return "b:not_at_start" if d > START_TOL_M or yaw > START_TOL_RAD else None
         if self.start_rear is None or rear is None:
             return "case_a:start_unknown"
         if self._off_start(rear):
@@ -2881,17 +2914,30 @@ class RealLoop:
                     self._end_now(now_ns, rec.reason)
                     return
         self._attempt_judge(now_ns, t)  # 5c-2 (6, 5): after this tick's replies and installs
-        if self._before_arm() and self._off_start(rear):
+        kind_, start_ref_ = self._mission_start()
+        if cmds.status == "accepted" and self.frozen is None and kind_ in ("C", "stale"):
+            # 10b-2: C opens in 10b-3b; a submit naming a registration replaced since (an A one in its batch) is
+            # never run as the new registration's kind (plan 3.4) -- judged before the start check, which has no
+            # reference for either
+            cmds.terminate("cancelled", t, "c_mission_not_open" if kind_ == "C" else "registration_changed")
+            return
+        if self._before_arm() and self._off_mission_start(rear):
             cmds.terminate("cancelled", t, "not_at_start")  # 5c-2 (6, 6): the start held until the first move
             return
         # the preparation (design 2.2 5)
-        if cmds.status == "accepted" and self.frozen is None and self.recognition is not None:
-            o = self.recognition.origin.get(getattr(cmds.mission, "pallet_id", None))
-            if o is not None and o.stage in ("B", "C"):
-                cmds.terminate("cancelled", t, "recognition_mission_not_ready")  # 10b plan 3.4: a second defence
-                return
         if cmds.status == "accepted" and self.frozen is None:
-            if self.operator_start is not None and not self._bypassed("operator_start"):
+            b_in_ = None
+            if kind_ == "B":
+                pal_ = core.targets.pallets.get(cmds.mission.pallet_id)
+                b_in_ = self.recognition.b_plan_inputs(cmds.mission.pallet_id, core.geometry,
+                                                       core.targets.shapes.get(getattr(pal_, "kind", None),
+                                                                               (core.geometry.pallet_depth_m,
+                                                                                core.geometry.pallet_width_m)))
+                if isinstance(b_in_, str):
+                    cmds.terminate("cancelled", t, b_in_)
+                    return
+            # 10b-2 (plan 1.4): a B or C submit takes the operator's bound confirmation whatever the bypass says
+            if self.operator_start is not None and (not self._bypassed("operator_start") or kind_ in ("B", "C")):
                 lease = self.link.a.lease
                 m_ = cmds.mission
                 key = None
@@ -2900,8 +2946,15 @@ class RealLoop:
                     # never None here; with recognition on a bound confirmation is that registration's only (Codex
                     # 10b-1 round 1 P1-2: P1's B confirmation is not P2's A mission's)
                     key = ("", None, None) if m_ is None else self._d5_key(m_)
-                if self.recognition is not None and bound is not None and bound.get("scope", "insert") != "insert":
-                    key = ("", None, None)  # an approach-only confirmation never starts an insertion mission
+                from forklift_core.live.real_recognition import SCOPE as SCOPE_
+
+                if self.recognition is not None and bound is not None and (
+                        bound.get("scope", "insert") != SCOPE_[kind_]
+                        or (kind_ != "A" and bound.get("register_serial") != getattr(m_, "register_serial", None))):
+                    key = ("", None, None)  # an approach-only confirmation never starts an insertion mission (nor
+                    # an insertion one an approach); a B/C one only the registration it was given for
+                if kind_ != "A" and bound is None:
+                    key = ("", None, None)  # 10b-2: B/C never start on an unbound check
                 if not self.operator_start.take(None if lease is None else lease.lease_id, key, cmds.mission_id):
                     cmds.terminate("cancelled", t, "operator_start_unconfirmed")  # its check was used or voided
                     return
@@ -2910,7 +2963,13 @@ class RealLoop:
                     lift_ = float(self.samples[-1].state.lift_m) if self.samples else None
                     self._d5_base = (cmds.mission_id, tuple(float(v) for v in self.odom_pose), lift_)
                     self._d5_used_span = self._span_base  # the same notes go on, until the first ARM is written
-            self.frozen = freeze_submit(core)
+            self.frozen = freeze_submit(core, kind=kind_, start_rear=start_ref_,
+                                        register_serial=getattr(cmds.mission, "register_serial", None), b=b_in_)
+            if kind_ == "B":
+                self._emit({"t": "b_mission", "ns": int(now_ns), "mission_id": cmds.mission_id,
+                            "pallet_id": cmds.mission.pallet_id, "register_serial": self.frozen.register_serial,
+                            "start_rear": list(start_ref_), "b": dict(b_in_),
+                            "warnings": ["evidence_pending"] if self.recognition.evidence_pending else []})
         if cmds.status in ("accepted", "preparing") and not core.job_pending():
             if self.frozen is not None and self._planning_ready():
                 self._planning_gen = int(core.obstacle["version"]) if self.real_layer is not None else None
@@ -3043,6 +3102,7 @@ class RealLoop:
                                                               command_.tracking, command_.rear)
                 dwell_hold, safety_hold = command_.dwell_hold, command_.safety_hold
                 if (tracking.status == "arrived" and self.operating and ms.phase == "approach"
+                        and core.mission_kind != "B"  # 10b-2: B ends here, no insert
                         and rca.remaining_s(self.run_deadline_ns, int(self.clock())) < self.insert_time_min_s):
                     # U3b-1 (plan 2.2): too little run time for the insert -- its entry is withheld, a wait frame
                     arrival_wait = "run_time_short:insert"
@@ -3051,6 +3111,11 @@ class RealLoop:
                     if arrival_.rear is not None:
                         rear = arrival_.rear
                     arrival_wait = getattr(arrival_, "wait", None)
+                    if ms.phase == "approach_stopped" and cmds.terminate("done", t, "approach_only_done"):
+                        # 10b-2: B's normal end, once -- no motion in this tick (a pending moving frame's
+                        # continuation is refused by the stop); the collection below takes the common latch
+                        self._mark_stop()
+                        requested_speed, curvature, dwell_hold = 0.0, 0.0, True
         if core.jobs is not None and not plan_wait_ and core.job_pending():
             plan_wait_ = True
         self._lift_before = float(ms.lift_command)  # undone if the output turns into a wait at the first byte
@@ -3697,7 +3762,7 @@ class RealLoop:
                     return "run_deadline", "alarm"
                 if self.run_stopping is not None and self.run_stopping():
                     return "run_stopping", "alarm"
-                if frame.kind == "ARM" and (self._rear_now is None or self._off_start(self._rear_now)):
+                if frame.kind == "ARM" and (self._rear_now is None or self._off_mission_start(self._rear_now)):
                     return "not_at_start", "alarm"
                 if frame.kind == "ARM" and self._d5_confirm_required() and self._d5_disturbed():
                     return "operator_start_moved", "alarm"  # U3b-2: at every ARM written, until the first one
@@ -3761,7 +3826,8 @@ class RealLoop:
                 if acq is None or ns - int(acq) > int(HOLD_SAMPLE_MAX_AGE_S * 1e9):
                     return "hold_sample_old", "drop"
             if (booked is not None and booked.kind == "drive" and float(booked.speed_mps) != 0.0
-                    and self._moved_for != self.core.commands.mission_id and self._off_start(self._rear_now)):
+                    and self._moved_for != self.core.commands.mission_id
+                    and self._off_mission_start(self._rear_now)):
                 return "not_at_start", "alarm"  # 5c-2 (6, 6): at the first byte and a continuation alike
             if self.operating and booked is not None and (
                     booked.kind in HOLDING_KINDS or (booked.kind == "drive" and float(booked.speed_mps) == 0.0)):
