@@ -2879,20 +2879,29 @@ def test_the_erase_check_takes_a_supplement_that_cleared_the_suspect(tmp_path, s
     assert {"b1/select.json", "b1/main/build_report.json", "b1/survey/survey_sup1.jsonl"} <= set(ev["inputs"])
     assert rsb.survey_erase.erase_block_problem(block) is None
     fit_raw, final_raw = (b / "fit.json").read_bytes(), (b / "final" / "build_report.json").read_bytes()
-    assert rsb.rse.erase_evidence_problem(block, survey, 1, fit_raw, final_raw) is None
+    copies = {f"inputs/{PARAMS.name}", "site_layout.yaml"}
+    assert rsb.rse.erase_evidence_problem(block, survey, 1, fit_raw, final_raw, copies=copies) is None
+    # the copies are required by path: none given, or other files than the parameter and layout copies
+    assert rsb.rse.erase_evidence_problem(block, survey, 1, fit_raw, final_raw) == "erase_unbound"
+    assert rsb.rse.erase_evidence_problem(block, survey, 1, fit_raw, final_raw,
+                                          copies={"inputs/vehicle.yaml", "site_layout.yaml"}) == "erase_unbound"
     for bad in ({**ev, "supplement": None}, {**ev, "supplement": {**ev["supplement"], "map_id": "0" * 64}},
                 # Codex C3c-2b-2 code round 1 P2-2: the main bundle and the files the selection read are required
                 {**ev, "inputs": {r: d for r, d in ev["inputs"].items() if not r.startswith("b1/main/bundle/")}},
                 {**ev, "inputs": {r: d for r, d in ev["inputs"].items() if r != "b1/survey/site_record.yaml"}}):
-        assert rsb.rse.erase_evidence_problem({**block, "evidence": bad}, survey, 1, fit_raw, final_raw) \
-            == "erase_unbound"
+        assert rsb.rse.erase_evidence_problem({**block, "evidence": bad}, survey, 1, fit_raw, final_raw,
+                                              copies=copies) == "erase_unbound"
     # Codex C3c-2b-2 code round 2 P2: the lists are this check's, not select.json's -- a selection naming a part of
     # the main bundle, no main pass files or no inputs (the final sent it, so its hash agrees) is not taken
     sel = json.loads((b / "select.json").read_text())
     for cut in ({**sel, "main": {**sel["main"], "bundle": {"grid.npz": sel["main"]["bundle"]["grid.npz"]}}},
                 {**sel, "main": {**sel["main"], "pass_files": {}}}, {**sel, "inputs": {}}):
-        assert not rsb.rse._select_bound(cut, ev["inputs"], 1)
-    assert rsb.rse._select_bound(sel, ev["inputs"], 1)
+        assert not rsb.rse._select_bound(cut, ev["inputs"], 1, copies=copies)
+    assert rsb.rse._select_bound(sel, ev["inputs"], 1, copies=copies)
+    # Codex round 4 P2-1: a path missing from the evidence never matches a null hash in the selection
+    nulled = {**sel, "inputs": {**sel["inputs"], "survey/site_record.yaml": None}}
+    gone = {r: d for r, d in ev["inputs"].items() if r != "b1/survey/site_record.yaml"}
+    assert not rsb.rse._select_bound(nulled, gone, 1, copies=copies)
 
 
 def test_a_supplement_that_cleared_more_than_its_suspect_fails(tmp_path, settings):
@@ -2925,7 +2934,8 @@ def test_a_supplement_that_cleared_more_than_its_suspect_fails(tmp_path, setting
     d = json.loads((b / "final" / "drive" / "drive.json").read_text())
     assert d["fallback"]["map_id"] == control["map_id"]
     assert rsb.rse.erase_evidence_problem(block, survey, 1, (b / "fit.json").read_bytes(),
-                                          (b / "final" / "build_report.json").read_bytes()) is None
+                                          (b / "final" / "build_report.json").read_bytes(),
+                                          copies={f"inputs/{PARAMS.name}", "site_layout.yaml"}) is None
 
 
 def test_the_erase_check_refuses_a_final_not_sent_the_selection(tmp_path, settings):

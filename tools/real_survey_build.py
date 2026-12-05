@@ -1006,8 +1006,10 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     fixed_sha = sr.fixed_objects_sha256(layout)
     unbound = None if erase is None else survey_erase.erase_block_problem(erase)  # Codex C3c round 1 P1, 2 P2
     if erase is not None and unbound is None:  # C3c-2 D7: the evidence is this build's, read again now
-        unbound = "erase_unbound" if build_k is None else rse.erase_evidence_problem(erase, survey, build_k, fit_raw,
-                                                                                         final_raw)
+        sp = kinds.get("slam_params")  # the build's copies select read (a supplement build, Codex round 4 P2-2)
+        unbound = "erase_unbound" if build_k is None else rse.erase_evidence_problem(
+            erase, survey, build_k, fit_raw, final_raw,
+            copies=None if not sp else {f"inputs/{sp}", "site_layout.yaml"})
     if unbound:  # a block of the wrong form is not taken at all: not its verdict, map, layout or reasons
         erase = {"verdict": "unbound", "map_id": None}
     ran = erase is not None and not unbound

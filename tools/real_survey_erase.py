@@ -569,18 +569,20 @@ def _select_bound(sel, inputs: dict, k: int, copies: set | None = None) -> bool:
     """The supplement selection's main pass and inputs, each list the one this check requires, not the one select.json
     names (Codex C3c-2b-2 code round 2 P2): the main bundle's files (manifest and ``BUNDLE_FILES``), the main pass's
     files (``PASS_FILES`` and its report), and what select read -- the fit, the mask, the site record and the SLAM
-    parameter and layout copies -- each with the hash in ``inputs``. ``copies``: those two copies' paths from the build
-    folder as the erase check read them (``all``: ``inputs/<parameters>`` and ``site_layout.yaml``, Codex round 3);
-    None (the publish check, which does not know them): two further files, each one the erase check read."""
+    parameter and layout copies -- each path in ``inputs`` with that hash (a hash, never a missing path against a null:
+    Codex round 4 P2-1). ``copies``: those two copies' paths from the build folder (``all``: ``inputs/<parameters>``
+    and ``site_layout.yaml``; Codex rounds 3-4) -- required."""
+    def has(rel: str, digest) -> bool:
+        return isinstance(digest, str) and rel in inputs and inputs[rel] == digest
+
     try:
         sm, si = sel["main"], sel["inputs"]
-        extra = set(si) - set(SELECT_INPUTS)
-        return (set(sm["bundle"]) == {"manifest.json", *ssb.BUNDLE_FILES}
+        return (bool(copies) and None not in copies and set(sm["bundle"]) == {"manifest.json", *ssb.BUNDLE_FILES}
                 and set(sm["pass_files"]) == {*PASS_FILES, "build_report.json"}
-                and set(SELECT_INPUTS) <= set(si) and len(extra) == 2 and (copies is None or extra == copies)
-                and all(inputs.get(f"b{k}/main/bundle/{r}") == d for r, d in sm["bundle"].items())
-                and all(inputs.get(f"b{k}/main/{r}") == d for r, d in sm["pass_files"].items())
-                and all(inputs.get(f"b{k}/{r}") == d for r, d in si.items()))
+                and set(si) == {*SELECT_INPUTS, *copies}
+                and all(has(f"b{k}/main/bundle/{r}", d) for r, d in sm["bundle"].items())
+                and all(has(f"b{k}/main/{r}", d) for r, d in sm["pass_files"].items())
+                and all(has(f"b{k}/{r}", d) for r, d in si.items()))
     except (KeyError, TypeError, AttributeError):
         return False
 
@@ -1008,14 +1010,16 @@ def recount_diagnostic(build: Path, *, final_bundle: Path, settings, slam_params
     return {"passes": out, "first_fit_vs_control": m}
 
 
-def erase_evidence_problem(block: dict, survey: Path, k: int, fit_raw: bytes, final_raw: bytes) -> str | None:
+def erase_evidence_problem(block: dict, survey: Path, k: int, fit_raw: bytes, final_raw: bytes,
+                           copies: set | None = None) -> str | None:
     """C3c-2 D7: ``erase_unbound`` unless the block's evidence is this build's, read again now -- every input file
     has its hash, every build report's pass files theirs (exactly ``PASS_FILES``, each inside its pass folder and the
     survey folder: Codex C3c-2 code round 1 P2-4); the final build report the report took (``final_raw``) is the one
     the evidence bound (P2-5); the mask is b<k>'s on this fit and is the final's; the 2 %
     reference is the fit's first map; the alignment is the control's exactly when the mask is not empty; the
     supplement map is the main pass's exactly when the final mapped two records, with the selection its final sent
-    (C3c-2b, plan 2.9)."""
+    (C3c-2b, plan 2.9); ``copies``: the build's SLAM parameter and layout copies from b<k>/ (the report's inputs
+    manifest), which a supplement's selection must have read (Codex C3c-2b-2 code round 4 P2-2)."""
     survey = Path(survey)
     ev = block.get("evidence") or {}
     inputs = ev.get("inputs") or {}
@@ -1075,7 +1079,7 @@ def erase_evidence_problem(block: dict, survey: Path, k: int, fit_raw: bytes, fi
                   and sel.get("records") == final.get("records") and main.get("records") == final["records"][:1]
                   and (fdrive.get("send_all") or {}).get("sha256") == sha256_bytes(raws[srel])
                   # the main pass's files and bundle, and every file the selection read, as this check read them
-                  and _select_bound(sel, inputs, k))
+                  and _select_bound(sel, inputs, k, copies=copies))
         except (KeyError, TypeError, AttributeError, ValueError):
             return "erase_unbound"
         if not ok:
