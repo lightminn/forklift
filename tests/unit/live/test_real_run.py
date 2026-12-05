@@ -736,3 +736,26 @@ def test_the_full_transport_hil_scan_leaves_the_pallet_out_from_the_extract(base
         loop.core.ms.phase, loop.is_loaded = phase, loaded
         assert pallet_seen() is (not full), phase
     assert all(tuple(b) in sources.scans.boxes for b in prep.obstacles)
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_the_full_transport_run_ends_itself_once_its_mission_is_done(full):
+    """Transport plan PR-a 8 (Codex round 22 P1): the full transport's run ends on its own (``mission_done``, the
+    closing DISARM path) once its last mission's ``done`` was collected; S10 keeps running to its deadline. A failed
+    or uncollected end does not end it."""
+    from forklift_core.live.real_run import RealRun
+
+    results: list = []
+    tr = SimpleNamespace(lost=None, revoked=None, ownership=None)
+    run = SimpleNamespace(sources=SimpleNamespace(transport=tr, replay=None),
+                          loop=SimpleNamespace(fatal_source=None, session=SimpleNamespace(results=results)),
+                          prep=SimpleNamespace(paths=SimpleNamespace(full_transport=full)))
+    assert RealRun.stop_reason(run, 0, 10**12, None) is None
+    results.append({"outcome": "done", "reason": "complete", "collect_failed": "x"})
+    assert RealRun.stop_reason(run, 0, 10**12, None) is None
+    results.append({"outcome": "failed", "reason": "cusp_off_tolerance"})
+    assert RealRun.stop_reason(run, 0, 10**12, None) is None
+    results.append({"outcome": "done", "reason": "complete"})
+    assert RealRun.stop_reason(run, 0, 10**12, None) == ("mission_done" if full else None)
+    ok = ("deadline", "signal", "mission_done")
+    assert rr.exit_verdict("confirmed", "mission_done", results, ok, full_transport=True) == (rr.EXIT_OK, "mission_done")

@@ -1890,6 +1890,12 @@ class RealRun:
             return f"record_failed:{record.failed}"
         if why is not None:
             return why  # replay_eof: the normal closing (7r plan 2)
+        paths = getattr(getattr(self, "prep", None), "paths", None)
+        if getattr(paths, "full_transport", False):
+            from forklift_core.live.real_loop import mission_done
+
+            if mission_done(loop.session.results):
+                return "mission_done"  # transport plan PR-a 8: the full transport's own end, through the closing
         if now_ns >= deadline_ns:
             return "deadline"
         return None

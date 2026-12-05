@@ -52,13 +52,31 @@ def record_status(state: Path) -> str | None:
         return None
 
 
-def try_start(c: Console) -> None:
-    """The S10 start steps where the record may refuse any of them: a refusal is the expected outcome, not a failure."""
-    try:
-        start_s10(c, answer=False)
-    except AssertionError:
-        pass
-    time.sleep(10)
+def attempt_submit(c: Console) -> dict:
+    """The S10 start steps on a run whose claim restored a field recovery, each reply kept (none of them is required to
+    pass but the lease): the submit's reply is what the recovery guard answered (Codex round 22 P2)."""
+    c.wait(lambda s: s["permit"]["state"] == "OFF" and s.get("standing"), 15)
+    lease = c.ask("lease_request")
+    assert lease["t"] == "ack", lease
+    c.lease = lease["lease_id"]
+    replies = {"bypass": c.ask("check_bypass", check="d5_pocket", on=True),
+               "register": c.ask("pallet_register", pallet_id="P-S10", pose=[2.6, 0.0, 0.0])}
+    time.sleep(0.8)
+    replies["start"] = c.ask("operator_start")
+    replies["submit"] = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
+                              targets_revision=c.status["targets_revision"])
+    replies["status"] = dict(c.status)
+    time.sleep(5)
+    return replies
+
+
+def assert_restored_and_held(rows, replies) -> None:
+    """The claim restored the field recovery (its event, the console's ``field_recovery``), the submit was refused and
+    nothing moved."""
+    assert [e for e in events(rows, "recovery_record") if e.get("event") == "restored"], "no restore"
+    assert replies["status"]["field_recovery"] is not None, replies["status"]
+    assert replies["submit"]["t"] != "ack", replies["submit"]
+    assert not [q for q in events(rows, "frame_queued") if q["speed_mps"] != 0.0]
 
 
 def args_for(state: Path) -> list:
@@ -123,15 +141,27 @@ def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn
             answered = answer_until_latched(c, FULL_DURATION_S - 60)
     finally:
         c.close()
-        code = run.finish(signal.SIGTERM)
+    try:
+        code = run.finish(timeout=60)  # no signal: the run ends itself on mission_done (PR-a 8, Codex round 22 P1)
+    except Exception:
+        run.finish(signal.SIGTERM)
+        raise
     rows = run.rows()
     end = complete(rows, code)
+    assert end["reason"] == "mission_done", end["reason"]
     assert [(e["outcome"], e["reason"]) for e in end["results"]][-1:] == [("done", "complete")], end["results"]
     assert end["closing"] == "confirmed"
     claim = events(rows, "recovery_claim")
     assert len(claim) == 1 and claim[0]["status"] == "closed" and not claim[0]["unconfirmed"], claim
     assert end.get("claim_released") is True
     assert opened_seen, "the insert record was never seen open"
+    # the insert record durable before the first moving insert DRIVE was written (rows are in record order)
+    durable = next(i for i, r in enumerate(rows) if r.get("t") == "recovery_record"
+                   and r.get("event") == "insert_durable")
+    stages = stage_of_frames(rows)
+    first_insert = next(i for i, r in enumerate(rows) if r.get("t") == "frame_written" and r["kind"] == "DRIVE"
+                        and stages.get(r["seq"], (None, {}))[0] == "insert" and stages[r["seq"]][1]["speed_mps"] != 0)
+    assert durable < first_insert, (durable, first_insert)
     final = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
     assert final.status == "closed" and final.closed["how"] == "withdrawn", final
     assert {"lifted", "settled", "withdrawn"} <= set(answered), answered
@@ -177,14 +207,14 @@ def test_a_run_stopped_with_its_insert_record_open_leaves_it_for_the_next_claim(
     run2 = Runner(mcu_model, out2, duration_s=40, extra_args=args_for(state))
     c2 = Console(run2.port)
     try:
-        try_start(c2)
+        replies = attempt_submit(c2)
     finally:
         c2.close()
         run2.finish(signal.SIGTERM)
     rows = run2.rows()
     claim = events(rows, "recovery_claim")
     assert len(claim) == 1 and claim[0]["status"] == "open", claim
-    assert not [q for q in events(rows, "frame_queued") if q["speed_mps"] != 0.0]
+    assert_restored_and_held(rows, replies)
     assert rec.read_record(paths).status == "open"
 
 
@@ -198,14 +228,14 @@ def test_a_missing_or_broken_record_opens_unconfirmed_and_nothing_moves(mcu_mode
     run = Runner(mcu_model, out, duration_s=40, extra_args=args_for(state))
     c = Console(run.port)
     try:
-        try_start(c)
+        replies = attempt_submit(c)
     finally:
         c.close()
         run.finish(signal.SIGTERM)
     rows = run.rows()
     claim = events(rows, "recovery_claim")
     assert len(claim) == 1 and claim[0]["status"] == "open" and claim[0]["unconfirmed"] is True, claim
-    assert not [q for q in events(rows, "frame_queued") if q["speed_mps"] != 0.0]
+    assert_restored_and_held(rows, replies)
     after = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
     assert after.status == "open" and after.opened["previous"] == case, after
     assert end_of(rows)["claim_released"] is True

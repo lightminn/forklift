@@ -633,7 +633,7 @@ def _settle_closes(run, end, reason, held=None):
     if got is not None:
         end["record_close"] = got
     tr = getattr(getattr(run, "sources", None), "transport", None)
-    if (reason in ("deadline", "signal", "replay_eof") and tr is not None
+    if (reason in ("deadline", "signal", "replay_eof", "mission_done") and tr is not None
             and getattr(tr, "ownership", None) is not None and getattr(tr, "revoked", None) is not None):
         reason = f"revoked:{tr.revoked}"
         end["reason"] = reason
@@ -1187,7 +1187,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     if sources.replay is not None:
         end["replay"] = sources.replay.summary()  # 7r plan 4: the replay's counts
         end["replay"]["layer"] = dict(getattr(run.layer, "counts", {}) or {})  # scans taken, dropped, installs
-    ok_reasons = ("deadline", "signal", "replay_eof")
+    ok_reasons = ("deadline", "signal", "replay_eof", "mission_done")  # PR-a 8: the full transport's own end
     # transport plan PR-a 8: the full transport also needs its last mission done (else deadline_before_done)
     code, verdict = rr.exit_verdict(closing, reason, loop.session.results, ok_reasons,
                                     full_transport=bool(getattr(args, "full_transport", False)))
@@ -1250,10 +1250,6 @@ def _cleanup(held, prep, record, end) -> bool:
     claimed = getattr(held, "claimed", None)
     if claimed is not None:
         end["claim_released"] = claimed.release_claim()  # PR-a 6: released before the pty's fd closes
-    dfd = getattr(held, "claim_dir_fd", None)
-    if dfd is not None and end.get("claim_released") is not False:
-        held.claim_dir_fd = None
-        os.close(dfd)  # the pinned state directory, once nothing is held in it (kept with a claim still held)
     try:
         if held.pty is not None:
             # Codex round 19 P2: a release timed out twice keeps the claimed fd (the vehicle's discard_fd); the model
@@ -1277,6 +1273,12 @@ def _cleanup(held, prep, record, end) -> bool:
                     if prep.jobs is not None:
                         prep.jobs.close()
             finally:
+                dfd = getattr(held, "claim_dir_fd", None)
+                if dfd is not None and end.get("claim_released") is not False:
+                    # the pinned state directory, once the workers (the recovery writer among them) stopped and
+                    # nothing is held in it (Codex transport round 22 P2); kept with a claim still held
+                    held.claim_dir_fd = None
+                    os.close(dfd)
                 tr = None if held.run is None else held.run.sources.transport
                 lost = None if tr is None else tr.lost
                 if lost is not None:

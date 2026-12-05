@@ -807,3 +807,38 @@ def test_the_hil_claim_stays_on_the_directory_it_checked(tmp_path):
     finally:
         os.close(m)
         os.close(s)
+
+
+@pytest.mark.parametrize("reason", ["deadline", "signal", "replay_eof", "mission_done"])
+def test_a_revocation_during_the_close_wait_outranks_a_clean_end(reason):
+    """Transport plan PR-a 8: ``mission_done`` is a clean end like the deadline -- a claimed link the close wait revoked
+    ends the run as that revocation instead (P4b-2b-3b's rule)."""
+    tr = SimpleNamespace(ownership=object(), revoked="not_owner")
+    run = SimpleNamespace(settle_record_closes=lambda **k: {"closed": []}, sources=SimpleNamespace(transport=tr))
+    end = {}
+    assert tool._settle_closes(run, end, reason) == "revoked:not_owner" == end["reason"]
+    tr.revoked = None
+    assert tool._settle_closes(run, {}, reason) == reason
+
+
+def test_the_pinned_state_directory_outlives_the_record_writer(tmp_path):
+    """Codex transport round 22 P2: the claim is released before the pty closes, but a queued record write may still
+    start -- the pinned directory's fd stays open until the workers (the recovery writer among them) have stopped."""
+    import os
+
+    dfd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    seen = []
+
+    def close_workers():
+        os.fstat(dfd)  # raises if already closed
+        seen.append("workers")
+        return None
+    held = SimpleNamespace(claimed=SimpleNamespace(release_claim=lambda: True),
+                           pty=SimpleNamespace(close=lambda keep_fd=False: 0), server=None,
+                           run=SimpleNamespace(close_workers=close_workers, sources=SimpleNamespace(transport=None)),
+                           sources=None, claim_dir_fd=dfd)
+    record = SimpleNamespace(put=lambda row: None, close=lambda end: True)
+    tool._cleanup(held, SimpleNamespace(jobs=None), record, {})
+    assert seen == ["workers"] and held.claim_dir_fd is None
+    with pytest.raises(OSError):
+        os.fstat(dfd)
