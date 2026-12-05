@@ -576,6 +576,9 @@ class IsaacSlamBridge(Node):
                     "slam_pose": list(pose) if pose else None,
                     "wall_s": elapsed,
                     **({"reason": reason} if reason is not None else {}),
+                    # the sparse-scan gate on: the scan's valid returns, and whether it held a keyframe back
+                    **({"valid_returns": count} if count is not None else {}),
+                    **({"sparse_held": True} if gate.last_sparse_held else {}),
                 }
                 try:
                     conn.sendall(slam_link.encode_reply(reply))

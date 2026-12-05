@@ -102,6 +102,18 @@ def test_a_sparse_keyframe_stays_local_and_the_next_dense_scan_goes_at_once():
     assert gate.classify(1.3, (0.60, 0.0, 0.0), valid_returns=600) == "local"  # the usual rule after it
 
 
+def test_the_gate_says_which_scan_it_held_for_sparseness():
+    # the bridge records it (sparse_held), so a closed-loop run shows the held keyframes and the first one let through
+    gate = slam_link.KeyframeGate(min_valid_returns=150)
+    for k in range(5):
+        if gate.classify(0.1 * k, (0.0, 0.0, 0.0), valid_returns=0) == "expect_pose":
+            gate.processed(0.1 * k, (0.0, 0.0, 0.0))
+        assert not gate.last_sparse_held
+    assert gate.classify(0.6, (0.10, 0.0, 0.0), valid_returns=10) == "local" and not gate.last_sparse_held  # travel
+    assert gate.classify(1.0, (0.45, 0.0, 0.0), valid_returns=149) == "local" and gate.last_sparse_held
+    assert gate.classify(1.1, (0.50, 0.0, 0.0), valid_returns=150) == "expect_pose" and not gate.last_sparse_held
+
+
 def test_a_scan_without_a_count_is_not_gated():
     gate = slam_link.KeyframeGate(min_valid_returns=100)
     for k in range(5):

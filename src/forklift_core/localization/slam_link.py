@@ -88,10 +88,12 @@ class KeyframeGate:
         self.previous = None  # pose of the previous scan seen
         self.travel_m = 0.0  # summed since the last processed keyframe
         self.turn_rad = 0.0
+        self.last_sparse_held = False  # the last classify() kept a keyframe local for sparseness (the bridge records it)
 
     def classify(self, stamp_s: float, odom_from_base, valid_returns: int | None = None) -> str:
         """'expect_pose', 'startup_drop' (sent, no /pose expected) or 'local'."""
         pose = tuple(float(v) for v in odom_from_base)
+        self.last_sparse_held = False
         if self.previous is not None:
             turn = pose[2] - self.previous[2]
             self.travel_m += math.hypot(pose[0] - self.previous[0], pose[1] - self.previous[1])
@@ -106,6 +108,7 @@ class KeyframeGate:
         if self.travel_m * self.travel_m < self.min_distance2 and self.turn_rad < self.min_heading:
             return "local"
         if self.min_valid_returns and valid_returns is not None and int(valid_returns) < self.min_valid_returns:
+            self.last_sparse_held = True
             return "local"  # too sparse to match: the previous correction holds
         self.sent += 1
         return "expect_pose"
