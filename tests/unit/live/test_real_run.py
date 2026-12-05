@@ -762,6 +762,18 @@ def test_the_full_transport_run_ends_itself_once_its_mission_is_done(full):
     assert rr.exit_verdict("confirmed", "mission_done", results, ok, full_transport=True) == (rr.EXIT_OK, "mission_done")
 
 
+@pytest.mark.parametrize("state, want", [("closed", (0, "mission_done")), ("durable", (1, "insert_record_open")),
+                                         ("pending", (1, "insert_record_open"))])
+def test_a_full_transport_whose_insert_record_stayed_open_is_not_done(state, want):
+    """Codex PR-a independent round 1 P2-1: the withdrawn close failed, so the record stays open and the next claim
+    restores it as a field recovery -- the run is not done, whatever the mission said."""
+    done, ok = [{"outcome": "done", "reason": "complete"}], ("deadline", "signal", "mission_done")
+    ir = {"recovery_id": "r1", "mission_id": "m1", "state": state}
+    assert rr.exit_verdict("confirmed", "mission_done", done, ok, full_transport=True, insert_record=ir) == want
+    assert rr.exit_verdict("confirmed", "mission_done", done, ok, full_transport=True, insert_record=None) \
+        == (0, "mission_done")  # no insert record of this claim: nothing to close
+
+
 def _prep_with_site(site):
     return SimpleNamespace(start_ns=1, hashes={}, map_id="m", epoch=1, check_plan={}, kernels={}, site=site)
 

@@ -1204,8 +1204,10 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
         end["replay"]["layer"] = dict(getattr(run.layer, "counts", {}) or {})  # scans taken, dropped, installs
     ok_reasons = ("deadline", "signal", "replay_eof", "mission_done")  # PR-a 8: the full transport's own end
     # transport plan PR-a 8: the full transport also needs its last mission done (else deadline_before_done)
+    ir = getattr(loop, "_insert_record", None)
+    end["insert_record"] = None if ir is None else {k: ir.get(k) for k in ("recovery_id", "mission_id", "state")}
     code, verdict = rr.exit_verdict(closing, reason, loop.session.results, ok_reasons,
-                                    full_transport=bool(getattr(args, "full_transport", False)))
+                                    full_transport=bool(getattr(args, "full_transport", False)), insert_record=ir)
     if verdict != reason:
         end["reason"] = verdict
     return code
