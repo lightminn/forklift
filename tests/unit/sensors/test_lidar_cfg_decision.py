@@ -21,3 +21,25 @@ def engineering(decision):
 def test_a_blank_decision_is_none(blank):
     with pytest.raises(ValueError, match="decision_id"):
         lidar_config_from(engineering(blank))
+
+
+def _with_usb(usb):
+    d = engineering("D-1")
+    d["timing"]["applies_to"] = {"image_id": "sha256:" + "a" * 64, "usb": usb, "host": "jetson", "ans_type": 132,
+                                 "sample_period_us": 31.25, "baudrate": 256000}
+    return d
+
+
+@pytest.mark.parametrize("usb", ["10c4:ea60:0001", "10c4:ea60:path=platform-3610000.usb-usb-0:2.1:1.0",
+                                 "1a86:7523:path=pci-0000:00:14.0-usb-0:1:1.0"])
+def test_the_usb_fact_is_a_serial_or_a_port_path(usb):
+    """④a Task 2: an adapter without a serial (or with a duplicated one, named by its by-path link) is told by its
+    udev ID_PATH; the bound's usb fact takes either form."""
+    assert dict(lidar_config_from(_with_usb(usb)).applies_to)["usb"] == usb
+
+
+@pytest.mark.parametrize("usb", ["x", "10c4:ea60:", "10C4:ea60:0001", "10c4:ea60:a b", "10c4:ea60:path=",
+                                 "10c4:ea60:path=a/b", "10c4:ea60:0001:extra/"])
+def test_a_malformed_usb_fact_is_refused(usb):
+    with pytest.raises(ValueError, match="applies_to.usb"):
+        lidar_config_from(_with_usb(usb))

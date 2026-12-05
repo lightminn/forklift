@@ -311,3 +311,25 @@ def test_the_teleop_bridge_drops_a_v2_frame_before_its_stamp_history():
         except AttributeError:  # only the stamp rule is exercised; what follows the scans needs a whole permit
             pass
         assert obj.dropped == {"stamp_kind": 1} and obj.stamps == []
+
+
+@pytest.mark.parametrize("framed, ok", [("10c4:ea60:path=platform-3610000.usb-usb-0:2.1:1.0", True),
+                                        ("10c4:ea60:path=platform-3610000.usb-usb-0:2.2:1.0", False)])
+def test_a_port_named_adapter_holds_the_bound_only_on_its_own_port(framed, ok):
+    """④a Task 2: an adapter told by its udev ID_PATH -- a bound taken on one port does not hold for a frame from
+    another (same vendor, product and serial-less), through lidar.yaml's own loader."""
+    import yaml
+
+    d = yaml.safe_load((REPO / "config/real/lidar.yaml").read_text())
+    d["mount"].update(xyz=[0.1, 0.0, 0.3], measured=True)
+    port = {**LAUNCH, "usb": "10c4:ea60:path=platform-3610000.usb-usb-0:2.1:1.0"}
+    d["timing"].update(first_beam_err_s=0.005, basis="measured", applies_to={**port, **SDK_INFO})
+    cfg = lc.lidar_config_from(d)
+    st = _adapter().SdkStream(RUN, {**LAUNCH, "usb": framed})
+    assert st.on_info(info()) is None
+    feed = settled_sdk(v2=st)
+    t = 20_000 * MS
+    s, why = feed.judge(sdk_frame(sf.ESTABLISH_COUNT, first=t, span_s=0.098, recv=t + 110 * MS, v2=st), 0)
+    assert why is None
+    bound, why = lc.frame_bound(s, cfg)
+    assert (bound == 0.005 and why is None) if ok else (bound is None and why == "source_mismatch")

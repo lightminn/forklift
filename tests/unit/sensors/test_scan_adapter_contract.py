@@ -97,9 +97,10 @@ def test_a_full_receiver_drops_and_a_reader_gets_whole_frames(tmp_path):
 
 def test_bind_socket_replaces_a_stale_path_and_is_non_blocking(tmp_path):
     path = tmp_path / "scan.sock"
-    first = sf.bind_socket(str(path))
-    first.close()
-    assert path.exists()  # a crash leaves the path behind
+    crashed = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    crashed.bind(str(path))
+    crashed.close()
+    assert path.exists()  # a crash leaves the path behind (a clean close removes it: ④a Task 1)
     rx = sf.bind_socket(str(path))
     try:
         with pytest.raises(BlockingIOError):
@@ -107,4 +108,3 @@ def test_bind_socket_replaces_a_stale_path_and_is_non_blocking(tmp_path):
         assert os.stat(path).st_mode & 0o777 == 0o660
     finally:
         rx.close()
-        assert socket  # (the module is used)

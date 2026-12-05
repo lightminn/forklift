@@ -68,7 +68,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import slam_survey_bundle as ssb  # noqa: E402
 import real_survey_erase as rse  # noqa: E402
 
-from forklift_core.live import survey_erase, survey_site  # noqa: E402
+from forklift_core.live import real_slam_launch, survey_erase, survey_site  # noqa: E402
 from forklift_core.localization.start_reloc import base_from_rear  # noqa: E402
 
 FORCED = ("start", "end")  # with every mark_<k>
@@ -785,35 +785,14 @@ L4_TOKEN_LABEL = "forklift.l4_token"
 # --param): the runner takes it from `real_survey_build.py l4-script` and the report requires the container's
 # Config.Cmd to be ["bash", "-c", L4_BRIDGE_SCRIPT] byte for byte. Each path is one of the mounts checked; the laser
 # comes from the container's LASER variable and the bridge compares it with the client's hello.
-L4_BRIDGE_SCRIPT = (
-    "source /opt/ros/jazzy/setup.bash\n"
-    "export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=79\n"
-    "export PYTHONPATH=/workspace/ros2/src/forklift_ros:/workspace/src:${PYTHONPATH:-}\n"
-    "export PYTHONPYCACHEPREFIX=/tmp/l4_pycache\n"
-    "exec python3 -m forklift_ros.real_slam_bridge --ros-args -p socket_path:=/run/slam/slam.sock "
-    "-p localization_bundle:=/bundle -p \"laser_xyz_yaw:=$LASER\" -p mapping_params:=/params/slam.yaml "
-    "-p output_dir:=/out\n")
+L4_BRIDGE_SCRIPT = real_slam_launch.BRIDGE_SCRIPT  # the operating launcher runs the same bytes
 
 
 # the code an L4 verdict depends on: the client (survey_l4, real_run, the layer), the bridge and its core, the
 # localization keys -- every Python file of forklift_core and forklift_ros and the two tools
-CODE_TREES = ("src/forklift_core", "ros2/src/forklift_ros/forklift_ros")
-CODE_FILES = ("tools/slam_localization_params.py", "tools/real_survey_build.py")
-
-
-def code_sha256(root: Path = ROOT) -> str | None:
-    """Codex C3a round 13 P1: one hash of the code L4 ran (paths and bytes), recorded with the verdict and compared
-    when the report is written, so a checkout updated after L4 does not carry the old verdict. None when a file
-    cannot be read (round 14 P2: an unbound L4, not a stopped report)."""
-    h = hashlib.sha256()
-    try:
-        files = sorted({f for t in CODE_TREES for f in (Path(root) / t).rglob("*.py")}
-                       | {Path(root) / f for f in CODE_FILES})
-        for f in files:
-            h.update(f.relative_to(root).as_posix().encode() + b"\0" + f.read_bytes() + b"\0")
-    except OSError:
-        return None
-    return h.hexdigest()
+CODE_TREES = real_slam_launch.CODE_TREES  # one definition, the operating launcher compares with it too
+CODE_FILES = real_slam_launch.CODE_FILES
+code_sha256 = real_slam_launch.code_sha256
 
 
 def _read_container(path: Path):

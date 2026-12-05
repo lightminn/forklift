@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import re
 import secrets
 import socket
 import struct
 import time
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
 
 import numpy as np
 
@@ -243,10 +244,74 @@ class DatagramSender:
         self.sock.close()
 
 
+STATUS_KIND = "scan_status/1"
+GAP_WINDOW_NS = 5_000_000_000
+
+
+class StatusFile:
+    """The adapter's status beside its socket (④a Task 3): ``status_<socket name>.json``, rewritten whole (written
+    aside, renamed) at each ``write``. ``driver_msgs`` counts the driver topic's messages before any check (the device
+    alive), ``passed`` the frames that became scans; ``seq`` grows by one per write (the adapter alive) and ``run_id``
+    is the launcher's for this start, so the scan service's wrapper never reads an older start's file as this one's.
+    A write that fails is counted, never raised: the scans go on."""
+
+    def __init__(self, socket_path: str, *, run_id: str | None, source: str, facts: dict | None = None) -> None:
+        if run_id is not None and not RUN_ID.fullmatch(run_id):
+            raise ValueError(f"status run id must be 8-32 lowercase hex, not {run_id!r}")
+        folder, name = os.path.split(socket_path)
+        self.path = os.path.join(folder, f"status_{name}.json")
+        self.run_id, self.source, self.facts = run_id, source, facts
+        self.seq = self.driver_msgs = self.passed = self.write_errors = 0
+        self.last_msg_mono_ns: int | None = None
+        self._passed_ns: deque = deque()
+
+    def on_driver_msg(self, now_ns: int) -> None:
+        self.driver_msgs += 1
+        self.last_msg_mono_ns = now_ns
+
+    def on_passed(self, now_ns: int) -> None:
+        self.passed += 1
+        self._passed_ns.append(now_ns)
+
+    def _gap_max_ms(self, now_ns: int) -> float | None:
+        """The largest interval between consecutive passed frames whose later frame is within the last 5 s."""
+        q, lo = self._passed_ns, now_ns - GAP_WINDOW_NS
+        while len(q) > 1 and q[1] < lo:
+            q.popleft()
+        gaps = [(b - a) / 1e6 for a, b in zip(q, list(q)[1:], strict=False) if b >= lo]
+        return max(gaps) if gaps else None
+
+    def write(self, now_ns: int, senders) -> bool:
+        self.seq += 1
+        row = {"kind": STATUS_KIND, "seq": self.seq, "run_id": self.run_id, "source": self.source,
+               "driver_msgs": self.driver_msgs, "passed": self.passed, "last_msg_mono_ns": self.last_msg_mono_ns,
+               "gap_max_ms_5s": self._gap_max_ms(now_ns), "write_errors": self.write_errors,
+               "senders": [{"path": s.path, "sent": s.sent, "dropped": s.dropped, "last_error": s.last_error}
+                           for s in senders]}
+        if self.facts is not None:
+            row["facts"] = dict(self.facts)
+        folder, name = os.path.split(self.path)
+        tmp = os.path.join(folder, f".{name}.{os.getpid()}.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, self.path)
+        except OSError:
+            self.write_errors += 1
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return False
+        return True
+
+
 def main(argv=None) -> int:
     import argparse
 
     import rclpy
+    from rclpy.clock import Clock, ClockType
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
     from sensor_msgs.msg import LaserScan
@@ -262,8 +327,10 @@ def main(argv=None) -> int:
     ap.add_argument("--run-id", help="sdk: the launcher's run id (the node's forklift_run_id); v2 scans of another "
                                      "run, or any v2 scan without it, are dropped")
     ap.add_argument("--image-id", help="sdk: the docker image ID the launcher ran (a source fact of every v2 frame)")
-    ap.add_argument("--usb-id", help="sdk: the LiDAR's USB adapter, vendor:product:serial from udev (a source fact)")
+    ap.add_argument("--usb-id", help="sdk: the LiDAR's USB adapter, vendor:product:serial or vendor:product:path=<ID_PATH> from udev (a source fact)")
     ap.add_argument("--host", help="sdk: the host the launcher ran on (a source fact)")
+    ap.add_argument("--status-run-id", help="raw: the launcher's run id, written only into the status file (the scan "
+                                            "service's wrapper checks it); sdk uses --run-id")
     args, ros_args = ap.parse_known_args(argv)
 
     class Adapter(Node):
@@ -273,16 +340,22 @@ def main(argv=None) -> int:
             self.gen = secrets.randbits(62) + 1  # this start's nonce: a restart is a new producer generation
             self.scan_id = 0
             self.topic, self.stamp_kind = SOURCES[args.source]
-            self.stream = SdkStream(args.run_id, {"image_id": args.image_id, "usb": args.usb_id, "host": args.host})
+            facts = {"image_id": args.image_id, "usb": args.usb_id, "host": args.host}
+            self.stream = SdkStream(args.run_id, facts)
+            self.status = StatusFile(args.socket[0], run_id=args.run_id if args.source == "sdk" else args.status_run_id,
+                                     source=args.source, facts=facts if args.source == "sdk" else None)
             self.create_subscription(LaserScan, self.topic, self.on_scan, qos_profile_sensor_data)
             if self.stamp_kind == "sdk":
                 latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                                      durability=DurabilityPolicy.TRANSIENT_LOCAL)
                 self.create_subscription(String, INFO_TOPIC, lambda m: self.stream.on_info(m.data), latched)
             self.create_timer(5.0, self.report)
+            steady = Clock(clock_type=ClockType.STEADY_TIME)  # the wrapper's liveness signal: never sim time
+            self.create_timer(1.0, lambda: self.status.write(time.monotonic_ns(), self.senders), clock=steady)
 
         def on_scan(self, msg) -> None:
             recv, pair = clock_pair()
+            self.status.on_driver_msg(recv)
             sdk, gen, kind = None, self.gen, self.stamp_kind
             if self.stamp_kind == "sdk":
                 stamp_ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
@@ -295,6 +368,7 @@ def main(argv=None) -> int:
             # one frame, the same bytes to every receiver: each path keeps its own sent/dropped count
             frame = make_frame(msg, scan_id=self.scan_id, recv_mono_ns=recv, sys_minus_mono_ns=pair, gen=gen,
                                stamp_kind=kind, sdk=sdk)
+            self.status.on_passed(recv)
             for s in self.senders:
                 s.send(frame)
 
