@@ -757,6 +757,43 @@ static void control_directions_and_limits(void)
     CHECK_NEAR(d.steer_ref - before, cfg.steer_rate_max * 0.001, 1e-6);
 }
 
+static void steer_command_margin(void)
+{
+    /* The steering command clip stays steer_command_margin inside the joint limits, so a target never sits on the
+       limit one KTH count past which STEER_OUT_OF_RANGE latches; the fault boundary stays the joint range. */
+    drive_config c = make_config();
+    CHECK(drive_config_valid(&c)); /* 0: the old clip at the joint limits */
+    c.steer_command_margin = 0.0031f;
+    CHECK(drive_config_valid(&c));
+    c.steer_command_margin = -0.001f;
+    CHECK(!drive_config_valid(&c));
+    c.steer_command_margin = NAN;
+    CHECK(!drive_config_valid(&c));
+    c.steer_command_margin = 0.5f; /* nothing left between the two clipped ends */
+    CHECK(!drive_config_valid(&c));
+
+    boot(0);
+    cfg.steer_command_margin = 0.05f;
+    arm_and_zero();
+    send(drive_msg(80, 0, 0, 0.9f, 150, echo_now()));
+    CHECK(d.limited);
+    CHECK_NEAR(d.steer_target, 0.45, 1e-6);
+    send(drive_msg(81, 0, 0, -0.5f, 150, echo_now())); /* at the joint limit itself */
+    CHECK(d.limited);
+    CHECK_NEAR(d.steer_target, -0.45, 1e-6);
+    send(drive_msg(82, 0, 0, 0.44f, 150, echo_now()));
+    CHECK(!d.limited);
+    CHECK_NEAR(d.steer_target, 0.44, 1e-6);
+    set_steer(0.49); /* past the command limit, inside the joint range: not a fault */
+    tick();
+    CHECK(!(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE));
+    CHECK(d.mode != DRIVE_MODE_FAULT);
+    set_steer(0.52);
+    tick();
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    cfg.steer_command_margin = 0.0f;
+}
+
 static void state_report(void)
 {
     boot(0);
@@ -5729,6 +5766,7 @@ int main(void)
     overruns();
     config_validation();
     control_directions_and_limits();
+    steer_command_margin();
     state_report();
     kth_counters_in_state();
     lift_turns_in_state();

@@ -197,6 +197,9 @@ typedef struct {
     float steer_rate_max;        /* rad/s */
     float lift_rate_max;         /* m/s */
     float max_wheel_rad_s;       /* DRIVE wheel targets are clipped to this */
+    float steer_command_margin;  /* rad: DRIVE steering targets are clipped this far inside steer.min/max_joint, so a
+                                    target never sits on the limit STEER_OUT_OF_RANGE latches past (FW_STEER_COMMAND_
+                                    MARGIN_RAD; 0: at the limits). The fault boundary stays min/max_joint. */
     int8_t duty_sign[DRIVE_CH_COUNT];
     bool safe_brake[DRIVE_CH_COUNT]; /* idle output: true = brake (DRVOFF low, EN 0) */
     uint8_t drv_config3, drv_config4;

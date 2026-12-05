@@ -81,6 +81,8 @@ bool drive_config_valid(const drive_config *c)
         !abs_axis_config_valid(&c->steer) || !abs_axis_config_valid(&c->lift) ||
         !finite_pos(c->steer_rate_max) || !finite_pos(c->lift_rate_max) ||
         !finite_pos(c->max_wheel_rad_s) || !drv8244_config3_valid(c->drv_config3) ||
+        !(c->steer_command_margin >= 0.0f) || !isfinite(c->steer_command_margin) ||
+        !(c->steer.min_joint + c->steer_command_margin < c->steer.max_joint - c->steer_command_margin) ||
         !finite_pos(c->ipropi_ohm) || !finite_pos(c->ipropi_gain) || !finite_pos(c->adc_vref_v) ||
         c->adc_full_scale == 0) {
         return false;
@@ -1957,7 +1959,9 @@ static void handle_drive(drive *d, const link_msg *m)
     d->wheel_target[0] = clip(c->left_wheel_rad_s, -w, w, &limited);
     d->wheel_target[1] = clip(c->right_wheel_rad_s, -w, w, &limited);
     if (!d->steer_cut) { /* a cut axis's command is checked above and ignored (plan 1.3) */
-        d->steer_target = clip(c->steering_rad, cfg->steer.min_joint, cfg->steer.max_joint, &limited);
+        /* inside the joint limits by the command margin: a target never sits on the limit (fault stays there) */
+        d->steer_target = clip(c->steering_rad, cfg->steer.min_joint + cfg->steer_command_margin,
+                               cfg->steer.max_joint - cfg->steer_command_margin, &limited);
     }
     if (!(c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) && !d->lift_cut) {
         d->lift_target = clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited);
