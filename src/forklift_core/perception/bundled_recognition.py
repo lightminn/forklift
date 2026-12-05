@@ -593,15 +593,19 @@ DECISION_KEYS = ("n_b_frames", "b_cluster_m", "b_cluster_deg", "b_vote_share", "
                  "b_distance_min_m", "b_distance_max_m")
 
 
-def load_recognition_config(path) -> dict:
+def load_recognition_config(path, *, data: bytes | None = None) -> dict:
     """``config/real/recognition_bundled.yaml``: the two distances, the decision rules and BundledParams. Unknown or
-    missing keys are refused (the file and the code must not drift apart)."""
+    missing keys are refused (the file and the code must not drift apart). ``data``: the file's bytes already read
+    (hashed by the caller), parsed instead of opening ``path`` again."""
     import dataclasses
 
     import yaml
 
-    with open(path) as fh:
-        raw = yaml.safe_load(fh)
+    if data is not None:
+        raw = yaml.safe_load(data.decode("utf-8"))
+    else:
+        with open(path) as fh:
+            raw = yaml.safe_load(fh)
     want = {"b_observe_distance_m", "c_stop_distance_m", "decision", "format_params"}
     if not isinstance(raw, dict) or set(raw) != want:
         raise ValueError(f"{path}: keys must be {sorted(want)}")
