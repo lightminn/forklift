@@ -565,22 +565,29 @@ def load_masker(path: Path, *, first_report_sha256: str, fit_sha256: str, slam_p
 SELECT_INPUTS = ("fit.json", "mask.json", "survey/site_record.yaml")  # with the SLAM parameter and layout copies
 
 
-def _select_bound(sel, inputs: dict, k: int) -> bool:
+def _select_bound(sel, inputs: dict, k: int, copies: set | None = None) -> bool:
     """The supplement selection's main pass and inputs, each list the one this check requires, not the one select.json
     names (Codex C3c-2b-2 code round 2 P2): the main bundle's files (manifest and ``BUNDLE_FILES``), the main pass's
-    files (``PASS_FILES`` and its report), and what select read -- the fit, the mask, the site record and the same SLAM
-    parameter and layout copies (``b<k>/inputs/``) as this check -- each with the hash in ``inputs``."""
+    files (``PASS_FILES`` and its report), and what select read -- the fit, the mask, the site record and the SLAM
+    parameter and layout copies -- each with the hash in ``inputs``. ``copies``: those two copies' paths from the build
+    folder as the erase check read them (``all``: ``inputs/<parameters>`` and ``site_layout.yaml``, Codex round 3);
+    None (the publish check, which does not know them): two further files, each one the erase check read."""
     try:
         sm, si = sel["main"], sel["inputs"]
-        copies = {r[len(f"b{k}/"):] for r in inputs if r.startswith(f"b{k}/inputs/")}
+        extra = set(si) - set(SELECT_INPUTS)
         return (set(sm["bundle"]) == {"manifest.json", *ssb.BUNDLE_FILES}
                 and set(sm["pass_files"]) == {*PASS_FILES, "build_report.json"}
-                and len(copies) == 2 and set(si) == {*SELECT_INPUTS, *copies}
+                and set(SELECT_INPUTS) <= set(si) and len(extra) == 2 and (copies is None or extra == copies)
                 and all(inputs.get(f"b{k}/main/bundle/{r}") == d for r, d in sm["bundle"].items())
                 and all(inputs.get(f"b{k}/main/{r}") == d for r, d in sm["pass_files"].items())
                 and all(inputs.get(f"b{k}/{r}") == d for r, d in si.items()))
     except (KeyError, TypeError, AttributeError):
         return False
+
+
+def _from_build(build: Path, path: Path) -> str | None:
+    p = Path(path).resolve()
+    return str(p.relative_to(build)) if p.is_relative_to(build) else None
 
 
 def _fail(detail: str) -> Refused:
@@ -689,7 +696,8 @@ def erase_check(build: Path, *, final_bundle: Path, settings, slam_params: Path,
                      and sel.get("fit_sha256") == fit_sha and sel.get("mask_sha256") == mask_sha
                      and sm.get("report_sha256") == main_p.report_sha256 and sm.get("map_id") == main_b.map_id
                      and sm.get("bundle") == main_b.files and sm.get("pass_files") == main_p.files
-                     and _select_bound(sel, inputs, k)
+                     and _select_bound(sel, inputs, k, copies={_from_build(build, slam_params),
+                                                                 _from_build(build, layout_path)})
                      and (final.drive.get("send_all") or {}).get("sha256") == sel_sha)
         if not empty:
             ok = ok and ((passes["control"].drive.get("send_all") or {}).get("sha256") == sel_sha

@@ -1684,12 +1684,14 @@ SYNTH_LAYOUT = REPO / "tests" / "fixtures" / "survey" / "synth_room_layout.yaml"
 
 
 def _copies(b):
-    """The build's copies of the SLAM parameters and the layout (``all`` makes them under b<k>/inputs/)."""
+    """The build's copies of the SLAM parameters and the layout where ``all`` makes them (``copy_inputs``:
+    b<k>/inputs/<parameters> and b<k>/site_layout.yaml -- Codex C3c-2b-2 code round 3)."""
     (b / "inputs").mkdir(exist_ok=True)
-    for src in (PARAMS, SYNTH_LAYOUT):
-        if not (b / "inputs" / src.name).exists():
-            (b / "inputs" / src.name).write_bytes(src.read_bytes())
-    return b / "inputs" / PARAMS.name, b / "inputs" / SYNTH_LAYOUT.name
+    params, layout = b / "inputs" / PARAMS.name, b / "site_layout.yaml"
+    for src, dest in ((PARAMS, params), (SYNTH_LAYOUT, layout)):
+        if not dest.exists():
+            dest.write_bytes(src.read_bytes())
+    return params, layout
 
 
 def _erase(b, settings, folder):
@@ -2634,7 +2636,7 @@ def test_select_binds_the_main_pass_to_this_builds_mask(tmp_path, settings, caps
     sel = json.loads((b / "select.json").read_text())
     assert sel["mask_sha256"] == hashlib.sha256((b / "mask.json").read_bytes()).hexdigest()
     assert set(sel["inputs"]) == {"fit.json", "mask.json", "survey/site_record.yaml", f"inputs/{PARAMS.name}",
-                                  f"inputs/{SYNTH_LAYOUT.name}"}
+                                  "site_layout.yaml"}
     assert set(sel["main"]["pass_files"]) == {*rsb.rse.PASS_FILES, "build_report.json"}
 
 
