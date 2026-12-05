@@ -237,18 +237,24 @@ def test_the_owner_lost_while_driving_stops_the_motion_and_disarms(mcu_model, tm
         if lose_at == "lock":
             released = [e["ns"] for e in oev if e["event"] == "lock_released"][0]
             assert d["ns"] < released, (d, released)
+        end_row = _events(rows, "end")[-1]
+        assert end_row.get("record_incomplete") is None, end_row  # judged on a whole record only (Codex r5 P2)
+        # the first tick started after the loss decides the stop -- with the cap, the very tick whose read raised it
+        # (its start before the loss), not the next one after a ``wait:imu_backlog`` (Codex r4-r5 P2)
+        nxt = min(t["ns"] for t in _events(rows, "tick") if t["ns"] >= lost_ns)
         if lose_at == "cap":
-            # raised inside a read of the tick that decides: that same tick stops (its start before the loss), not
-            # the next one after a ``wait:imu_backlog`` (Codex r4 P2)
             assert d["tick_ns"] <= lost_ns, (d, lost_ns)
-        closing = _events(rows, "end")[-1].get("closing_started_ns")
+        else:
+            assert d["tick_ns"] <= nxt, (d, lost_ns, nxt)
+        closing = end_row.get("closing_started_ns")
         assert closing is not None and closing > d["ns"], closing
         its_disarm(rows, d, closing)
-        speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"}
-        # nothing moving written once the stop is decided -- with the cap, once the loss is raised in that tick's read
-        after = lost_ns if lose_at == "cap" else d["ns"]
+        speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued")}  # every booked DRIVE, any purpose
+        # nothing moving written from the first tick after the loss on -- with the cap, from the loss in that tick's
+        # read; a DRIVE whose speed the record does not give counts as moving
+        after = lost_ns if lose_at == "cap" else nxt
         late = [w for w in _events(rows, "frame_written") if w["kind"] == "DRIVE"
-                and speed.get(w["seq"]) not in (None, 0.0) and w["written_ns"] > after]
+                and speed.get(w["seq"]) != 0.0 and w["written_ns"] >= after]
         assert late == [], late[:3]
 
 
