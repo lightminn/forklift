@@ -170,16 +170,32 @@ H = "f" * 64
 ZONE = [-1.0, 6.0, -2.5, 2.5]
 
 
+FIT = "e" * 64
+
+
+def _blocks(m):
+    """A judgement-2 report's checks, all passed on ``m`` and bound to the report's fit."""
+    return {"judgement": 2, "reasons": [],
+            "fit": {"sha256": FIT, "ok": True, "transform": [0.0, 0.0, 0.0], "origin_rear": [0.0, 0.0, 0.0],
+                    "limits": {"position_m": 0.10, "yaw_rad": 0.0873}},
+            "site_check": {"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02,
+                           "limits": {"position_m": 0.10, "yaw_rad": 0.05}, "map_id": m, "fit_sha256": FIT,
+                           "problems": [], "loo": {"ok": True}, "direct": {"ok": True},
+                           "start": {"ok": True, "position_m": 0.0, "yaw_rad": 0.0}},
+            "l4": {"verdict": "pass", "stage": "run", "reason": None, "map_id": m},
+            "erase": {"verdict": "pass", "reasons": [], "map_id": m, "fixed_objects_sha256": "5" * 64,
+                      "evidence": {"mask_sha256": "6" * 64, "final_map_id": m, "inputs": {"grid.npz": "7" * 64},
+                                   "two_percent": {"kind": "first_fit", "map_id": "8" * 64}, "alignment": None,
+                                   "supplement": None}}}
+
+
 def _site_report(**kw):
     m = kw.get("map_id", "a" * 64)  # the three checks read the report's own map unless a test says otherwise
     base = {"kind": "site_survey/1", "ok": True, "site": "hall", "site_record_sha256": "1" * 64, "map_id": "a" * 64,
             "encoder_model": "team_spec_quantized", "start_pose": [0.33, 0.0, 0.0],
             "config_sha256": {"lidar": "2" * 64, "chassis": "3" * 64}, "zone": list(ZONE),
             "fixed_objects_sha256": "5" * 64,
-            "raw": [{"path": "survey.jsonl", "sha256": "4" * 64}],
-            "site_check": {"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02,
-                           "limits": {"position_m": 0.10, "yaw_rad": 0.05}, "map_id": m},
-            "l4": {"verdict": "pass", "map_id": m}, "erase": {"verdict": "pass", "map_id": m}}
+            "raw": [{"path": "survey.jsonl", "sha256": "4" * 64}], **_blocks(m)}
     return {**base, **kw}
 
 
@@ -197,26 +213,46 @@ def test_a_site_row_binds_its_record_report_bundle_and_start():
     assert row["site_record_sha256"] == "1" * 64 and row["survey_report"] == {"path": "site_report.json", "sha256": H}
     assert row["map_id"] == "a" * 64 and row["start_pose"] == [0.33, 0.0, 0.0] and row["zone"] == ZONE
     assert row["v2"] == {"position_max_m": 0.05, "yaw_max_rad": 0.02} and row["start_relocalizable"] is False
-    assert row["site_check_limits"] == {"position_m": 0.10, "yaw_rad": 0.05}
+    assert row["site_check_limits"] == {"position_m": 0.10, "yaw_rad": 0.05} and row["warnings"] == []
+
+
+@pytest.mark.parametrize("change, what", [
+    (dict(s10a_start_rear=(0.12, 0.0, 0.0)), "start"),          # start_rear disagrees (0.13 m)
+    (dict(s10a_start_rear=(0.0, 0.0, 0.1)), "start"),           # 5.7 deg
+    # Codex 7c-2a round 1: 9.9 cm / 4.9 deg at base_link is 12.8 cm at the rear axle the loop compares
+    (dict(report=_site_report(start_pose=[0.34, -0.099, math.radians(4.9)])), "start"),
+])
+def test_a_start_off_the_tape_is_a_registry_warning(change, what):
+    """Warn-not-refuse plan 2.4: the row is written; relocalization and the mission's start check judge the truck."""
+    row = _site(**change)
+    [w] = row["warnings"]
+    assert w["what"] == what and w["source"] == "registry" and w["tol_m"] == pytest.approx(0.10)
+    assert w["start_m"] > 0.10 or w["start_rad"] > math.radians(5.0)
+
+
+def test_quality_failures_and_figures_over_the_limits_are_row_warnings():
+    rep = _site_report(reasons=["l4_not_passed", "erase_not_passed"])
+    rep["l4"] = {**rep["l4"], "verdict": "fail", "reason": "not_localized"}
+    rep["erase"] = {**rep["erase"], "verdict": "fail", "reasons": ["zone_wall_lost"]}
+    rep["site_check"] = {**rep["site_check"], "position_max_m": 0.12, "loo": {"ok": False}}
+    row = _site(report=rep)
+    assert [(w["what"], w["source"]) for w in row["warnings"]] == [
+        ("site_check_not_ok", "survey"), ("l4_failed", "survey"), ("erase_not_passed", "survey")]
+    assert row["v2"]["position_max_m"] == pytest.approx(0.12)  # the observed figures, over the limit as they are
 
 
 @pytest.mark.parametrize("change, why", [
     (dict(site_record_sha256="9" * 64), "not the report's"),            # A's report, another site record
     (dict(s10a_map_id="b" * 64), "S10-A settings name map"),            # the S10-A file of another map
     (dict(manifest={"map_id": "b" * 64}), "not the bundle's"),          # A's report, B's bundle
-    (dict(s10a_start_rear=(0.12, 0.0, 0.0)), "from the S10-A"),         # start_rear disagrees (0.13 m)
-    (dict(s10a_start_rear=(0.0, 0.0, 0.1)), "from the S10-A"),          # 5.7 deg
-    # Codex 7c-2a round 1: 9.9 cm / 4.9 deg at base_link is 12.8 cm at the rear axle the loop compares
-    (dict(report=_site_report(start_pose=[0.34, -0.099, math.radians(4.9)])), "at the rear axle"),
     (dict(report=_site_report(encoder_model=7)), "encoder model"),
     (dict(report=_site_report(encoder_model="  ")), "encoder model"),
-    (dict(report=_site_report(ok=False)), "not accepted"),
+    (dict(report=_site_report(reasons=["no_scans"])), "report_not_accepted:no_scans:fix=resurvey"),
+    (dict(report=_site_report(reasons=["site_record_changed"])), "report_not_accepted:site_record_changed:fix=restore_record"),
     (dict(report=_site_report(kind="survey")), "site_survey/1"),
-    (dict(report=_site_report(site_check={"map_id": "a" * 64, "points": 2, "position_max_m": 0.05, "yaw_max_rad": 0.02,
-                                          "limits": {"position_m": 0.1, "yaw_rad": 0.05}})), "marks"),
-    (dict(report=_site_report(site_check={"map_id": "a" * 64, "points": 3, "position_max_m": 0.12, "yaw_max_rad": 0.02,
-                                          "limits": {"position_m": 0.1, "yaw_rad": 0.05}})), "over its limits"),
-    (dict(report=_site_report(site_check={"map_id": "a" * 64, "points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02})), "limits are not"),
+    (dict(report=_site_report(site_check={**_blocks("a" * 64)["site_check"], "points": 2})), "marks"),
+    (dict(report=_site_report(site_check={k: v for k, v in _blocks("a" * 64)["site_check"].items() if k != "limits"})),
+     "limits are not"),
     (dict(report=_site_report(raw=[])), "survey records"),
     (dict(report=_site_report(config_sha256={"lidar": "2" * 64})), "settings hashes"),
     (dict(report=_site_report(start_pose=[0.3, float("nan"), 0.0])), "three finite"),
@@ -234,36 +270,38 @@ def test_a_site_row_is_refused_when_its_parts_disagree(change, why):
         _site(**change)
 
 
-# real survey plan 2.7-5 (Codex C3 rounds 1-2): add-site and C6 share one verdict check -- L4 and the erase check
-# passed, explicitly (an older ok report without the fields is refused), each on the very map being registered
-_PASS = {"verdict": "pass", "map_id": "a" * 64}
-_CHECK = {"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02, "limits": {"position_m": 0.10, "yaw_rad": 0.05}}
-
-
+# warn-not-refuse plan 1.1: add-site and C6 share one judgement -- a check not bound to this map or not run refuses,
+# and an older report (no judgement) is taken only under the older rule (L4 and erase passed on this very map)
 @pytest.mark.parametrize("over, why", [
-    ({"l4": None}, "l4_not_passed"),
-    ({"l4": {"verdict": "unjudged", "map_id": "a" * 64}}, "l4_not_passed"),
-    ({"l4": {"verdict": "fail", "map_id": "a" * 64}}, "l4_not_passed"),
-    ({"l4": {"verdict": True, "map_id": "a" * 64}}, "l4_not_passed"),
-    ({"erase": None}, "erase_not_passed"),
-    ({"erase": {"verdict": "not_run", "map_id": "a" * 64}}, "erase_not_passed"),
-    ({"erase": "pass"}, "erase_not_passed"),
-    ({"l4": {"verdict": "pass", "map_id": "b" * 64}}, "check_map_mismatch"),
-    ({"l4": {"verdict": "pass"}}, "check_map_mismatch"),
-    ({"erase": {"verdict": "pass", "map_id": "b" * 64}}, "check_map_mismatch"),
-    ({"site_check": _CHECK}, "check_map_mismatch"),
-    ({"site_check": {**_CHECK, "map_id": "b" * 64}}, "check_map_mismatch"),
+    ({"l4": None}, "report_unreadable"),
+    ({"l4": {"verdict": True, "stage": "run", "map_id": "a" * 64}}, "report_unreadable"),
+    ({"erase": {"verdict": "not_run", "map_id": None}}, "erase_not_run"),
+    ({"erase": "pass"}, "report_unreadable"),
+    ({"l4": {"verdict": "pass", "stage": "run", "map_id": "b" * 64}}, "check_map_mismatch"),
+    ({"site_check": {**_blocks("b" * 64)["site_check"]}}, "check_map_mismatch"),
+    ({"site_check": {**_blocks("a" * 64)["site_check"], "fit_sha256": "0" * 64}}, "site_check_unbound"),
 ])
-def test_a_site_row_needs_l4_and_erase_passed_on_this_map(over, why):
+def test_a_site_row_needs_its_checks_bound_to_this_map(over, why):
     report = {k: v for k, v in _site_report(**over).items() if v is not None}
-    assert why in reg.site_verdicts(report, "a" * 64)
-    with pytest.raises(ValueError, match=why):
+    with pytest.raises(ValueError, match=f"report_not_accepted:.*{why}"):
         _site(report=report)
 
 
-def test_the_shared_verdicts_are_empty_for_a_passed_report():
-    assert reg.site_verdicts(_site_report(), "a" * 64) == []
-    assert reg.site_verdicts(_site_report(l4=_PASS, erase=_PASS), None) == ["check_map_mismatch"]  # no map to bind
+@pytest.mark.parametrize("over", [{}, {"l4": {"verdict": "unjudged", "map_id": "a" * 64}},
+                                  {"erase": {"verdict": "pass", "map_id": "b" * 64}}, {"ok": False}])
+def test_an_older_report_is_taken_only_under_the_older_rule(over):
+    older = {k: v for k, v in _site_report().items() if k not in ("judgement", "reasons", "fit")}
+    older.update(l4={"verdict": "pass", "map_id": "a" * 64}, erase={"verdict": "pass", "map_id": "a" * 64},
+                 site_check={**_CHECK, "map_id": "a" * 64})
+    older.update(over)
+    if not over:
+        assert _site(report=older)["warnings"] == []
+    else:
+        with pytest.raises(ValueError, match="report_not_accepted:legacy:"):
+            _site(report=older)
+
+
+_CHECK = {"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02, "limits": {"position_m": 0.10, "yaw_rad": 0.05}}
 
 
 def test_three_marks_are_the_site_check():

@@ -252,14 +252,101 @@ def test_a_layout_without_a_pallet_or_a_drop_slot_is_refused(tmp_path, adapter_f
     assert code == 6 and out["reason"] == why and not journal(p, 1, 1).exists()
 
 
-def test_a_report_whose_verdicts_do_not_pass_is_refused_before_a_journal(tmp_path, adapter_frames, capsys):
-    a, p = _setup(tmp_path, adapter_frames)
-    rpath = p["survey"] / "site_survey_b1.json"
+def _edit_report(p, change, k=1):
+    rpath = p["survey"] / f"site_survey_b{k}.json"
     body = json.loads(rpath.read_text())
-    body["erase"] = {"verdict": "not_run", "map_id": p["map_id"]}
+    change(body)
     rpath.write_text(json.dumps(body))
+
+
+def test_a_report_the_judgement_refuses_is_refused_before_a_journal_with_its_fix(tmp_path, adapter_frames, capsys):
+    """Warn-not-refuse plan 2.5: exit 6 names the reason, the way to fix it and the hint (lead 12-05)."""
+    a, p = _setup(tmp_path, adapter_frames)
+    _edit_report(p, lambda b: b.update(erase={"verdict": "not_run", "map_id": None}))
     code, out = run(a, capsys)
-    assert code == 6 and "erase_not_passed" in out["reason"] and not journal(p, 1, 1).exists()
+    assert code == 6 and out["reason"] == "report_not_accepted:erase_not_run" and not journal(p, 1, 1).exists()
+    assert out["fix"] == "rebuild" and out["hint"] == rsr.rs.FIX_HINT["rebuild"]
+    _edit_report(p, lambda b: b.update(reasons=["records_changed", "no_scans"]))
+    code, out = run(a, capsys)
+    assert code == 6 and out["reason"] == "report_not_accepted:no_scans" and out["fix"] == "resurvey"
+
+
+def test_a_report_with_failed_checks_registers_with_its_warnings(tmp_path, adapter_frames, capsys):
+    """Warn-not-refuse plan 2.5: L4 failed and the erase check failed on this build -- registered; the row, the
+    journal, the line and the operating run's preparation carry the warnings; a rerun returns them again."""
+    a, p = _setup(tmp_path, adapter_frames)
+
+    def failed(b):
+        b["reasons"] = ["l4_not_passed", "erase_not_passed"]
+        b["l4"] = {**b["l4"], "verdict": "fail", "reason": "not_localized"}
+        b["erase"] = {**b["erase"], "verdict": "fail", "reasons": ["person_suspected"]}
+    _edit_report(p, failed)
+    code, out = run(a, capsys)
+    assert code == 0 and out["state"] == "committed", out
+    want = [("l4_failed", "survey"), ("erase_not_passed", "survey")]
+    assert [(w["what"], w["source"]) for w in out["warnings"]] == want
+    assert [(w["what"], w["source"]) for w in live_row(p)["warnings"]] == want
+    assert [(w["what"], w["source"]) for w in jread(out["journal"])["warnings"]] == want
+    assert [(w["what"], w["source"]) for w in prepared(p).site.warnings] == want
+    code, again = run(a, capsys)
+    assert code == 0 and again["journal"] == out["journal"] and again["warnings"] == out["warnings"]
+
+
+def test_a_start_off_the_tape_registers_with_the_registrys_start_warning(tmp_path, adapter_frames, capsys):
+    a, p = _setup(tmp_path, adapter_frames)
+    x, y, yaw = p["start"]
+    _edit_report(p, lambda b: b.update(start_pose=[x + 0.12, y, yaw]))
+    code, out = run(a, capsys)
+    assert code == 0, out
+    assert [(w["what"], w["source"]) for w in out["warnings"]] == [("start", "registry")]  # not again from C6
+
+
+def test_settings_changed_while_registering_refuses_with_reregister(tmp_path, adapter_frames, capsys, monkeypatch):
+    """Codex plan round 3 P2-6: a settings file changed between the candidate check and prepare_run is no
+    ``config_changed`` warning at registration -- it refuses, the registry and the pointer left as they were."""
+    a, p = _setup(tmp_path, adapter_frames)
+    real = rsr.prepare_run
+
+    def changed(*args, **kw):
+        prep = real(*args, **kw)
+        prep.site.warnings.append({"what": "config_changed", "source": "c6", "which": "lidar", "survey": "0" * 12,
+                                   "now": "1" * 12})
+        return prep
+    monkeypatch.setattr(rsr, "prepare_run", changed)
+    code, out = run(a, capsys)
+    assert code == 6 and out["reason"] == "settings_changed_while_registering" and out["fix"] == "reregister"
+    assert out["state"] == "refused" and not p["registry"].exists() and not (p["root"] / sp.POINTER).exists()
+    assert jread(journal(p, 1, 1))["state"] == "refused"
+
+
+def test_an_older_reports_registration_reruns_and_restores_as_it_was(tmp_path, adapter_frames, capsys):
+    """Independent review P2-12: a judgement-1 report (no ``judgement``), its row and journal without ``warnings``
+    stay usable byte for byte -- the rerun returns it and a restore registers it again."""
+    a, p = _setup(tmp_path, adapter_frames)
+
+    def older(b):
+        for key in ("judgement", "reasons", "fit"):
+            b.pop(key)
+        b.update(l4={"verdict": "pass", "map_id": p["map_id"]}, erase={"verdict": "pass", "map_id": p["map_id"]},
+                 site_check={"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02,
+                             "limits": {"position_m": 0.10, "yaw_rad": 0.05}, "map_id": p["map_id"]})
+    _edit_report(p, older)
+    code, first = run(a, capsys)
+    assert code == 0 and first["warnings"] == [], first
+    # the row and journal as an older tool wrote them: no warnings field
+    book = yaml.safe_load(p["registry"].read_text())
+    for row in book["bundles"]:
+        row.pop("warnings", None)
+    p["registry"].write_text(yaml.safe_dump(book, sort_keys=False))
+    j = jread(first["journal"])
+    j.pop("warnings", None)
+    Path(first["journal"]).write_text(json.dumps(j, indent=1))
+    code, again = run(a, capsys)
+    assert code == 0 and again["journal"] == first["journal"], again
+    p["build"](2)
+    assert run(argv(p, 2), capsys)[0] == 0
+    code, back = run(restore_argv(p, first["journal"]), capsys)
+    assert code == 0 and back["map_id"] == p["map_id"] and back["warnings"] == [], back
 
 
 def test_a_refused_candidate_leaves_the_registry_and_the_pointer(tmp_path, adapter_frames, capsys, monkeypatch):
