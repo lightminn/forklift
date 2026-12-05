@@ -24,6 +24,7 @@ import numpy as np
 
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_case_a as rca
+from forklift_core.live.real_hold import HoldAllowance
 from forklift_core.live.odom_history import ENCODER_CUT, odom_entry, odometry_step
 from forklift_core.live.output_book import Frame, OutputBook
 from forklift_core.live.real_assembly import freeze_submit, known_request
@@ -425,6 +426,7 @@ class RealLoop:
         self.pallet_size = pallet_size  # (depth, width) of the S10-A pallet (s10a.yaml): the planning grid's split
         self.odom_history: deque = deque(maxlen=256)  # (lo_s, hi_s, pose, continuous, included, speed_ok, yaw_ok)
         self._arm_wait = None  # the ARM's open wait (the commands' list entry), None when none
+        self.hold_allowance = HoldAllowance(ra.HOLD_MAX_M)  # transport plan PR-a 5: the hold's limit over the extract
         self._layer_asked = None  # the last (mission gen, path id, loaded) a refresh was asked for
         self._planning_gen = None  # the correction generation the planning request used (design 1.2, round 3 P2-3)
         # the watches as build_watches assembled them, whole (5b, safety wiring design 4: the policy travels with
@@ -1254,6 +1256,38 @@ class RealLoop:
 
     def _tracker(self):
         return None if self.core.slam is None else self.core.slam.get("tracker")
+
+    def _hold_key(self):
+        """The running hold's key -- (mission id, hold start) -- or None when not holding."""
+        tr = self._tracker()
+        if tr is None or getattr(tr, "mode", None) != "holding":
+            return None
+        start = getattr(tr, "_hold_start", None)
+        mid = getattr(self.core, "hold_mission_id", None)
+        return (self.core.commands.mission_id if mid is None else mid,
+                None if start is None else tuple(float(v) for v in start))
+
+    def hold_limit_now(self) -> float:
+        """Transport plan PR-a 5: the hold's travel limit now -- ``HOLD_MAX_M``, or this hold's extract allowance. The
+        tracker (``slam_rear``), the readiness's SLAM view and the loop's three hold checks all read this one value."""
+        if self.outputs_closed:
+            self.hold_allowance.discard()
+        return self.hold_allowance.limit(self._hold_key())
+
+    def _hold_extract_grant(self, t: float) -> None:
+        """At the extract's first tick under a hold: h0 (the hold's travel so far) and the extract path's length give
+        the allowance; its first extension past the base is one record line."""
+        core = self.core
+        tracker = core.trackers.get("extract") if core.ms.phase == "extract" and core.trackers else None
+        key = self._hold_key()
+        if tracker is None or key is None or self.outputs_closed:
+            return
+        h0 = float(getattr(self._tracker(), "hold_travel_m", 0.0))
+        poses = np.asarray(tracker.path_arrays()[0], dtype=float)
+        length = float(np.hypot(*np.diff(poses[:, :2], axis=0).T).sum()) if len(poses) > 1 else 0.0
+        value = self.hold_allowance.grant(key, h0, length)
+        if value is not None and value > self.hold_allowance.base_m:
+            self.warn(t, "hold_extract_allowance", {"h0_m": h0, "extract_m": length, "limit_m": value})
 
     def _new_epoch(self, t: float) -> None:
         self.epoch += 1
@@ -2660,6 +2694,7 @@ class RealLoop:
     def _on_stop_decided(self, reason) -> None:
         """The permit decided a stop (a latch or a DISARM): kept with the evidence instant and reason that led to it in
         this tick -- the readiness's, the send's or the gate's own instant; else this tick's start (6a-2b round 5)."""
+        self.hold_allowance.discard()  # PR-a 5: only a real authority stop ends the extract's allowance
         now_c = int(self.clock())
         self.disarm_decisions.append((now_c, str(reason)))
         cause = self._cause
@@ -2742,6 +2777,7 @@ class RealLoop:
     def _control_and_output(self, now_ns: int, t: float, rec: TickRecord) -> None:
         core, permit, cmds, ms = self.core, self.permit, self.core.commands, self.core.ms
         self._slam_step(now_ns, t, self.loaded())
+        self._hold_extract_grant(t)
         rear = np.asarray(core.hooks.slam_rear(t), dtype=float)
         core.hooks.set_rear(rear)
         self._rear_now = tuple(float(v) for v in rear)
@@ -2750,7 +2786,8 @@ class RealLoop:
             # 5c-2 (6, 2b; round 9 P2-2, round 10 P2-4): the hold's travel over its limit while the outputs are
             # closed opens a generation, whether or not a release is deferred (the read raised nothing)
             sl_ = self.evidence.slam(now_ns)
-            if sl_.mode == "holding" and sl_.hold_travel_m > ra.HOLD_MAX_M and core.relocalize_generation() is None:
+            if sl_.mode == "holding" and sl_.hold_travel_m > self.hold_limit_now() \
+                    and core.relocalize_generation() is None:
                 core.require_relocalization(t, "hold_too_long")
             self._sync_relocalization(now_ns, t)
         lift_ = self._measured_lift()
@@ -2810,7 +2847,7 @@ class RealLoop:
                 known_request(core, t, rear, self.frozen, base_scenario=self.base_scenario, wait_pose=self.wait_pose)
         if core.end_release_due is not None:
             sl = self.evidence.slam(now_ns)
-            if sl.mode == "holding" and sl.hold_travel_m > ra.HOLD_MAX_M:
+            if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
                 # a deferred release re-checks the hold's travel each tick, not only at the collection (Codex 4c impl
                 # P1-10): too long a hold is not released -- a relocalization instead
                 core.require_relocalization(t, "hold_too_long")
@@ -3257,7 +3294,7 @@ class RealLoop:
 
     def _release_allowed(self, now_ns: int):
         sl = self.evidence.slam(now_ns)
-        if sl.mode == "holding" and sl.hold_travel_m > ra.HOLD_MAX_M:
+        if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
             return "relocalize"
         fresh = sl.pose_reply_ns is not None and now_ns - sl.pose_reply_ns <= ra.SLAM_MAX_AGE_S * 1e9
         return bool(fresh and self.odom_continuous and self.core.slam.get("stop_now"))

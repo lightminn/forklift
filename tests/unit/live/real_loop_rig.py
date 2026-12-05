@@ -385,6 +385,7 @@ class Rig:
             from forklift_core.localization.start_reloc import rear_from_base
 
             # the real hooks' contract (design 6, 2b): the age and the hold limit not read while the outputs are closed
+            self.tracker.hold_limit_m = loop_box["loop"].hold_limit_now()  # as real_run's slam_rear (PR-a 5)
             base = self.tracker.map_from_base(t, self.odom_base(), closed=loop_box["loop"].outputs_closed)
             return np.asarray(rear_from_base(base, REAR_OFFSET_M), dtype=float)
 
@@ -513,7 +514,7 @@ class Rig:
             measurement=lambda n: ra.MeasurementView(True, True, True, True),
             odometry_continuous=lambda n: loop_box["loop"].odom_continuous,
             slam=lambda n: ra.SlamView(self.tracker.mode, n, float(getattr(self.tracker, "hold_travel_m", 0.0)),
-                                       core.commands.mission_gen),
+                                       core.commands.mission_gen, loop_box["loop"].hold_limit_now()),
             snapshot=snapshot_view,
             operator_start_ok=(lambda n: self.loop.operator_start.ok(self.lease)) if real_requests
             else (lambda n: True), core_refusal=lambda n: real_auto_refusal(core.safety_state(None)),

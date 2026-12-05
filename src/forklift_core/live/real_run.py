@@ -1470,6 +1470,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     def slam_rear(t):
         from forklift_core.localization.start_reloc import rear_from_base
 
+        tracker.hold_limit_m = box["loop"].hold_limit_now()  # PR-a 5: the tracker reads the loop's one limit
         base = tracker.map_from_base(t, odom_base(), closed=box["loop"].outputs_closed)
         return np.asarray(rear_from_base(base, prep.rear_offset_m), dtype=float)
 
@@ -1587,7 +1588,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             # ids in the generation fields (4b: "a hold must be this mission's"; a pause or a wait moves the control
             # generation within one mission; round 1 P2)
             slam=lambda n: ra.SlamView(tracker.mode, None, float(getattr(tracker, "hold_travel_m", 0.0)),
-                                       getattr(core, "hold_mission_id", None) if tracker.mode == "holding" else None),
+                                       getattr(core, "hold_mission_id", None) if tracker.mode == "holding" else None,
+                                       box["loop"].hold_limit_now()),
             snapshot=snapshot_view,
             operator_start_ok=lambda n: box["loop"].operator_start.ok(
                 None if arbiter.lease is None else arbiter.lease.lease_id),

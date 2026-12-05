@@ -607,6 +607,7 @@ class SlamView:
     # mission the hold began in, 6a-2b round 1-2; a pause moves the control generation within a mission), the rigs
     # the generation -- any hashable value, the same kind on both sides
     hold_mission_gen: object = None
+    hold_limit_m: float = HOLD_MAX_M  # transport plan PR-a 5: the hold's limit now (the loop's hold_limit_now)
 
 
 @dataclass(frozen=True)
@@ -691,7 +692,7 @@ def auto_ready_refusal(now_ns: int, stage: str, ev: Evidence, bypass=frozenset()
         if sl.mode == "holding":
             if ev.mission_gen is None or sl.hold_mission_gen is None or sl.hold_mission_gen != ev.mission_gen(now_ns):
                 return "slam:hold_not_this_missions"
-            if sl.hold_travel_m > HOLD_MAX_M:
+            if sl.hold_travel_m > sl.hold_limit_m:
                 return "slam:hold_too_long"
     sn = ev.snapshot(now_ns)
     timing = "layer_timing" not in bypass

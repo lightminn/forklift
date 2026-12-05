@@ -1,6 +1,8 @@
 """Transport plan PR-a (docs/plans/2026-12-03-real-full-pipeline.md): the full transport mission on the fake truck --
 S10's stop at the carry height off, the operator's lifted / settled / withdrawn answers, to complete."""
 
+import pytest
+
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live.real_loop import mission_done
 from forklift_core.mcu_link.messages import Disarm, Drive, Mode
@@ -155,3 +157,41 @@ def test_a_live_leg_plan_wait_stays_open_until_its_answer_and_leaves_the_work_ti
     assert cmds.work_elapsed(begin, span[1]) == 0.0
     # the ARM wait of the first adoption closed once the permit was ready
     assert r.permit.state in (ra.READY, ra.DRIVING)
+
+
+def hold_rig():
+    """A 1.34 m hold (approach 0.69 m + insert 0.65 m) and a 0.65 m extract on the real SLAM tracker."""
+    from real_loop_rig import Plan
+
+    return transport_rig(reloc=True, plan=Plan(0.69, 1.34))
+
+
+def test_the_hold_limit_covers_the_extract_until_the_release_then_returns_to_the_base():
+    """PR-a 5: past the extract entry the hold's limit is max(1.5, h0 + L_extract + 0.05) for that hold -- the tracker
+    and every readiness check read it, no hold_too_long over a 1.34 m + 0.65 m hold; the release gives the base back;
+    the first extension past the base is one record line."""
+    r = hold_rig()
+    seen, keys = [], {}
+
+    def step(rec):
+        if r.core.ms.phase == "extract":
+            keys.setdefault("extract", r.loop._hold_key())
+            seen.append((r.loop.hold_limit_now(), r.tracker.hold_limit_m, r.tracker.hold_travel_m))
+        return "extract" in keys and r.loop._hold_key() != keys["extract"]  # released (a new hold may follow)
+    run_until(r, step)
+    r.tick()  # the tracker takes the limit at its next read
+    assert r.core.commands.end_reason is None and r.permit.state in (ra.READY, ra.DRIVING)
+    lim = seen[-1][0]
+    assert lim == pytest.approx(1.33 + 0.65 + 0.05, abs=0.03) and all(a == b for a, b, _ in seen)
+    assert max(h for _, _, h in seen) > ra.HOLD_MAX_M
+    rows = [w for w in r.loop.warnings if w["kind"] == "hold_extract_allowance"]
+    assert len(rows) == 1 and rows[0]["limit_m"] == pytest.approx(lim)
+    assert rows[0]["extract_m"] == pytest.approx(0.65, abs=1e-6) and rows[0]["h0_m"] == pytest.approx(1.33, abs=0.03)
+    assert r.loop.hold_limit_now() == ra.HOLD_MAX_M == r.tracker.hold_limit_m
+
+
+def test_an_authority_stop_in_the_extract_gives_the_hold_its_base_limit_back():
+    r = hold_rig()
+    run_until(r, lambda rec: r.core.ms.phase == "extract" and r.loop.hold_limit_now() > ra.HOLD_MAX_M)
+    r.permit.latch(r.now, "test_stop")
+    assert r.loop.hold_limit_now() == ra.HOLD_MAX_M
