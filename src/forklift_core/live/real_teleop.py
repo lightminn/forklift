@@ -556,12 +556,13 @@ def enforce_real(safety: dict | None) -> dict | None:
 
 
 # ------------------------------------------------------------------------------------------------------ config file
-def load_bridge_params(path: str | Path, vehicle) -> EncoderSpeedParams:
+def load_bridge_params(path: str | Path, vehicle, *, text: str | None = None) -> EncoderSpeedParams:
     """``config/real/teleop_bridge.yaml`` (strict: exactly its keys, each block with a provenance) with the vehicle's
-    radii, counts per revolution, track and steering map."""
+    radii, counts per revolution, track and steering map. ``text``: the file's content already read (the caller
+    hashed those bytes); None reads ``path``."""
     import yaml
 
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8") if text is None else text)
     if not isinstance(data, dict) or set(data) != {"schema", "encoder_speed"} or data["schema"] != SCHEMA:
         raise ValueError(f"teleop bridge config must hold schema {SCHEMA!r} and encoder_speed only")
     es = data["encoder_speed"]

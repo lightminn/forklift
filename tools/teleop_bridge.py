@@ -58,7 +58,11 @@ from forklift_core.plant.markers import marker_input_state, marker_reader  # noq
 from forklift_core.plant.port import RealPlantPort  # noqa: E402
 from forklift_core.plant.record_rows import state_row  # noqa: E402
 from forklift_core.plant.record_writer import InlineRecord, RecordWriter, host_boot_id  # noqa: E402
-from forklift_core.plant.real_vehicle import chassis_model_path, load_real_vehicle  # noqa: E402
+from forklift_core.plant.real_vehicle import (  # noqa: E402
+    chassis_model_path,
+    load_real_vehicle,
+    real_vehicle_from_mapping,
+)
 from forklift_core.safety.real_watch import SafetyWatch, load_watch_config  # noqa: E402
 from forklift_core.safety.arbiter import PARTS_LEASED, Arbiter, ArbiterConfig  # noqa: E402
 from forklift_core.safety.state import state_message  # noqa: E402
@@ -164,7 +168,8 @@ class Bridge:
 
     def __init__(self, device_link, *, confirmed, floor_permit=no_scan, session_epoch=None, record=None,
                  profile=None, rate_rho=rt.RATE_RHO_MAX, clock=None, scan_permit=None, safety_watch=True,
-                 survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None, parts=None):
+                 survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None, parts=None,
+                 loaded=None):
         """``rate_rho``: the MCU clock rate bound the arm waits for (D5 3.11; tests widen it to verify quickly).
         ``clock``: the CLI's monotonic clock -- the decision time is taken after the receive (the D5 read time is
         later than the cycle start) and each cycle's stage times and GC pauses are recorded; None keeps the cycle
@@ -187,8 +192,13 @@ class Bridge:
         self.scan_permit = scan_permit
         if scan_permit is not None:
             floor_permit = scan_permit
-        self.vehicle = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
-        self.params = rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", self.vehicle)
+        # ``loaded``: the CLI's one read of the vehicle, chassis and bridge parameter files (LoadedConfig) -- the
+        # scan permit gets the same vehicle and the record the hashes of those bytes; None reads them here
+        if loaded is not None:
+            self.vehicle, self.params = loaded.vehicle, loaded.params
+        else:
+            self.vehicle = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
+            self.params = rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", self.vehicle)
         self.cap = rt.command_cap_mps(self.vehicle.teleop_speed_limit_mps, self.params)
         self.kin = RealKinematics(self.vehicle)
         limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
@@ -701,15 +711,32 @@ def teleop_identity(degrade: bool, duty_cap: float, lidar_note: str | None, part
             "lidar": lidar_note}
 
 
-def loaded_files() -> dict | None:
-    """The content hashes of the files the scan permit and the bridge load (vehicle, its chassis model, the bridge
-    parameters), None when one cannot be read. Taken before and after they load: equal, both loaded these bytes."""
-    try:
-        return {"vehicle": _file_identity(VEHICLE_YAML)["sha256"],
-                "chassis_model": _file_identity(chassis_model_path(VEHICLE_YAML))["sha256"],
-                "bridge_params": _file_identity(BRIDGE_PARAMS_YAML)["sha256"]}
-    except Exception:  # noqa: BLE001 -- any failure to read them: what was loaded is not known (the start stops)
-        return None
+@dataclasses.dataclass(frozen=True)
+class LoadedConfig:
+    """The vehicle (with its chassis model) and the bridge parameters as parsed from one read of each file, with the
+    content hashes of exactly those bytes (Codex warn r2 P1: a file read again could differ from what was parsed)."""
+    vehicle: object
+    params: object
+    hashes: dict  # vehicle, chassis_model, bridge_params -> sha256
+
+
+def load_config_once() -> LoadedConfig:
+    """Read vehicle.yaml, the chassis model it names and teleop_bridge.yaml once each; parse and hash those bytes.
+    Raises OSError / ValueError / yaml.YAMLError when one cannot be read or parsed."""
+    import yaml
+
+    vpath = Path(VEHICLE_YAML).resolve()
+    vbytes = vpath.read_bytes()
+    vdata = yaml.safe_load(vbytes.decode("utf-8"))
+    if not isinstance(vdata, dict) or not isinstance(vdata.get("chassis_model"), str):
+        raise ValueError("vehicle config must name its chassis_model file")
+    cbytes = (vpath.parent / vdata["chassis_model"]).resolve().read_bytes()
+    vehicle = real_vehicle_from_mapping(vdata, yaml.safe_load(cbytes.decode("utf-8")))
+    pbytes = Path(BRIDGE_PARAMS_YAML).read_bytes()
+    params = rt.load_bridge_params(BRIDGE_PARAMS_YAML, vehicle, text=pbytes.decode("utf-8"))
+    return LoadedConfig(vehicle, params, {"vehicle": hashlib.sha256(vbytes).hexdigest(),
+                                          "chassis_model": hashlib.sha256(cbytes).hexdigest(),
+                                          "bridge_params": hashlib.sha256(pbytes).hexdigest()})
 
 
 def config_identity(profile_path: str | None, profile_bytes: bytes | None = None) -> dict:
@@ -944,7 +971,13 @@ def main(argv=None) -> int:
             print(json.dumps({"survey": str(survey.path)}), flush=True)
         floor = SyntheticPermit(args.device, synthetic["bench"]) if args.synthetic_permit else no_scan
         scan_permit = None
-        before = loaded_files()  # the files as the scan permit and the bridge are about to load them
+        try:
+            loaded = load_config_once()  # one read: the scan permit and the bridge take the same parse
+        except Exception as exc:  # noqa: BLE001 -- unreadable or malformed: nothing to run with (not a quality call)
+            print(f"the configuration cannot be loaded: {exc}", file=sys.stderr)
+            if record is not None:
+                record.put_row({"t": "refused", "why": "config_unreadable", "detail": str(exc)})
+            return 2
         if scan_args is not None:
             from forklift_core.sensors.scan_feed import bind_socket
 
@@ -962,7 +995,7 @@ def main(argv=None) -> int:
 
             from forklift_core.sensors.scan_feed import ScanFeed
 
-            scan_vehicle = load_real_vehicle(VEHICLE_YAML)  # one read for the permit's vehicle and its speed limit
+            scan_vehicle = loaded.vehicle  # the bridge's own vehicle parse (Codex warn r1/r2 P1)
             scan_permit = bridge_scan.ScanPermit(
                 ScanFeed(sock=scan_sock), mount=scan_args[0], mask_deg=scan_args[1],
                 config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
@@ -975,18 +1008,11 @@ def main(argv=None) -> int:
         bridge = Bridge(link, confirmed=confirmed, record=record, clock=time.monotonic_ns,
                         safety_watch=not args.no_safety_watch,
                         profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey,
-                        degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts)
-        after = loaded_files()
-        if before is None or before != after:
-            # the files changed while the scan permit and the bridge were loading them: which bytes each took is not
-            # known (they may disagree on the speed limit) -- not a quality judgement, so this one still stops
-            print("the configuration files changed while the bridge was loading them: start again", file=sys.stderr)
-            if record is not None:
-                record.put_row({"t": "refused", "why": "config_changing", "before": before, "after": after})
-            return 2
+                        degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded)
+        before = loaded.hashes  # the bytes the scan permit and the bridge parsed
         if identity is not None:
             # the configuration the bridge loaded is the one the header names (Codex #530 P2: the files are read by
-            # the header and by the bridge at two moments); ``before`` is what both loaded
+            # the header and by the bridge at two moments); ``before`` hashes the bytes both parsed
             changed = [what for what, then, now in (
                 ("vehicle", identity["vehicle"]["sha256"], before["vehicle"]),
                 ("chassis_model", identity["vehicle"]["chassis_model"]["sha256"], before["chassis_model"]),

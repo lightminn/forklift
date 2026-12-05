@@ -2,6 +2,7 @@
 2026-12-05, lead items 1, 2, 5, 6): an unmeasured lidar mount and a scan socket that cannot be bound start a
 non-DEGRADE session without the lidar, with the console naming what to do next; the wheel watch's warnings reach the
 console; a configuration changed while starting is recorded with its new hashes and the session goes on."""
+import dataclasses
 import json
 from pathlib import Path
 
@@ -115,10 +116,11 @@ def test_a_configuration_changed_while_starting_is_recorded_and_the_session_goes
         return out
 
     monkeypatch.setattr(tb, "config_identity", stale)
-    # the hashes the files had while the scan permit and the bridge loaded them (equal before and after): the
-    # record's "now" is those, not a read after the check (Codex r1 P1-2)
-    loaded = {**tb.loaded_files(), "bridge_params": "b" * 64}
-    monkeypatch.setattr(tb, "loaded_files", lambda: dict(loaded))
+    # the hashes of the bytes the bridge parsed (one read, LoadedConfig): the record's "now" is those, not a read
+    # after the check (Codex r1 P1-2, r2 P1)
+    one = tb.load_config_once()
+    loaded = {**one.hashes, "bridge_params": "b" * 64}
+    monkeypatch.setattr(tb, "load_config_once", lambda: dataclasses.replace(one, hashes=dict(loaded)))
     made = _capture(monkeypatch)
     code, rows = _run(tmp_path)
     assert code == 0
@@ -152,16 +154,39 @@ def test_a_profile_session_still_refuses_a_configuration_changed_while_starting(
         assert not any(r.get("t") == "config_changed" for r in rows)
 
 
-def test_files_that_change_while_the_bridge_loads_them_stop_the_start(tmp_path, monkeypatch, capsys):
-    """Codex r1 P1-1: the scan permit and the bridge read the vehicle file at two moments -- a file that changed
-    between them (or cannot be read) leaves which bytes each took unknown, so the start stops whatever the session."""
-    seq = iter([{"vehicle": "a" * 64, "chassis_model": "c" * 64, "bridge_params": "p" * 64},
-                {"vehicle": "b" * 64, "chassis_model": "c" * 64, "bridge_params": "p" * 64}])
-    monkeypatch.setattr(tb, "loaded_files", lambda: next(seq))
+def test_the_scan_permit_and_the_bridge_take_the_one_parse_of_the_files(tmp_path, monkeypatch):
+    """Codex r1/r2 P1: the vehicle, chassis and bridge parameter files are read once; the scan permit and the bridge
+    get that same vehicle (one speed limit), and the bridge those parameters."""
+    import bridge_scan
+
+    got = []
+    real = tb.load_config_once
+    monkeypatch.setattr(tb, "load_config_once", lambda: got.append(real()) or got[-1])
+    seen = {}
+    orig = bridge_scan.ScanPermit.__init__
+
+    def init(self, *a, **k):
+        seen.update(k)
+        orig(self, *a, **k)
+
+    monkeypatch.setattr(bridge_scan.ScanPermit, "__init__", init)
+    made = _capture(monkeypatch)
+    code, _rows = _run(tmp_path, "--scan-socket", str(tmp_path / "s.sock"), "--lidar-mount", "0.9,0,1.05,0")
+    assert code == 0 and len(got) == 1
+    assert seen["vehicle"] is got[0].vehicle and seen["v_max_mps"] == got[0].vehicle.teleop_speed_limit_mps
+    assert made[0].vehicle is got[0].vehicle and made[0].params is got[0].params
+
+
+def test_files_that_cannot_be_loaded_stop_the_start_with_a_record(tmp_path, monkeypatch, capsys):
+    """Codex r2 P2: a file gone or malformed at the bridge's one read stops the start with 2 and a refused row."""
+    def gone():
+        raise FileNotFoundError("config/real/teleop_bridge.yaml")
+
+    monkeypatch.setattr(tb, "load_config_once", gone)
     code, rows = _run(tmp_path)
-    assert code == 2 and "while the bridge was loading" in capsys.readouterr().err
+    assert code == 2 and "cannot be loaded" in capsys.readouterr().err
     row = next(r for r in rows if r.get("t") == "refused")
-    assert row["why"] == "config_changing" and row["before"]["vehicle"] != row["after"]["vehicle"]
+    assert row["why"] == "config_unreadable" and "teleop_bridge.yaml" in row["detail"]
 
 
 def test_a_survey_without_its_own_teleop_record_refuses_a_changed_configuration_without_failing(tmp_path, monkeypatch,
