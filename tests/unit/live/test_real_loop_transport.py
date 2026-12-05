@@ -482,3 +482,22 @@ def test_a_hold_target_moved_one_count_just_before_a_slow_adoption_tick_stays_th
     r.tick_cost_ns = 52 * MS
     rec = r.tick()
     assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
+
+
+def test_a_later_hold_with_another_target_still_unconfirmed_stays_the_emergency():
+    """Codex transport round 39 P1: the newest STATEs all name one target, but a hold already written after them with
+    another (one count on) may reach the MCU right after this tick's read: ①."""
+    import math
+
+    from forklift_core.live.output_book import Frame
+
+    MS = 1_000_000
+    r = transport_rig()
+    _standing_until_the_adoption_tick(r)
+    c = r.loop.book.confirmed
+    r.loop.book.frames.append(Frame(0x7FFD, c.boot_id, c.arm_gen, r.now + 90 * MS, 0.0, 0.0,
+                                    (float(c.steering[0]) + 2 * math.pi / 4096,), float(c.lift_m), False, "hold",
+                                    queued_ns=r.now - 10 * MS, written_ns=r.now - 9 * MS))
+    r.tick_cost_ns = 52 * MS
+    rec = r.tick()
+    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)

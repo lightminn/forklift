@@ -3512,6 +3512,11 @@ class RealLoop:
         # naming it was measured before the MCU took it
         if any(e[2] is None or e[2] != (q0, l0) for e in tr):
             return False
+        # every later hold that may still reach the MCU carries that target too (round 39 P1: one written after the
+        # newest STATE could change it right after that read); this tick's own hold is the one not written
+        if any(int(f.queued_ns) != int(now_ns) and (not f.steering or (float(f.steering[0]), float(f.lift_m)) != (q0, l0))
+               for f in self.book.frames):
+            return False
         qs, lifts = [e[3] for e in tr], [e[4] for e in tr]
         if not all(math.isfinite(v) for v in qs + lifts):
             return False
