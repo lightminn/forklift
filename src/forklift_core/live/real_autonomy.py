@@ -444,35 +444,45 @@ FEATURES_OFF = {
     "occupied_dumps": False, "low_clearance_guard": "off", "escape_start_release": "off", "start_band_release": "off",
     "return_start_backoff_m": 0.0, "return_start_backoff_boxed": False, "restart_confirm_scans": 0,
     "near_end_stand": "off", "near_capture_lower": "off", "cusp_replan_retry": "off", "adoption_zone": None,
-    "adoption_zone_check": "off", "return_stall_budget": None, "return_cusp_replans": 0, "permit_stop_replan": "off",
+    "adoption_zone_check": "off", "return_stall_budget": 2, "return_cusp_replans": 0, "permit_stop_replan": "off",
     "observe_start_backoff": "off", "near_recapture_gap_m": None, "near_observe_arrival": "off",
     "near_capture_refit": "off", "near_capture_redraw": "off", "near_capture_expected": "off",
     "far_capture_expected": "off", "inject_round1_degenerate": False, "exit_prefix_exempt": "off",
     "escape_presteer": "off", "docking_degenerate_continue": False, "d7_reapproach_hold": "off",
     "d7_docking": None, "dwells": None, "safety_stops": None, "near_inject": None, "repeat_captures": 0,
     "repeat_at_attempt": None, "extra_views": False, "goal_creep_band": "off",
+    # the full transport mission (transport plan PR-a 2): read directly by the core past the lift -- no return
+    # turnaround; the return stall budget is the core's own STALL_REPLANS (2), an int as its comparison needs
+    "return_turnaround": False,
 }
 S10A_STAGES = ("approach", "insert", "extract", "transport", "withdraw", "return_home")  # what plan_transport plans
-REQUIRED_ON = {"real_vehicle": True, "grid_planning": True, "obstacle_act": True, "pocket_check": True,
-               "s10_stop_at_lift": True}
+REQUIRED_ON = {"real_vehicle": True, "grid_planning": True, "obstacle_act": True, "pocket_check": True}
+# the full transport mission (docs/plans/2026-12-03-real-full-pipeline.md, transport plan PR-a 1): S10's stop at the
+# carry height off. Refused unless the caller allows it -- the HIL run only, until PR-c opens it on the operating CLI
+FULL_TRANSPORT_REFUSAL = "real_full_transport_before_pr_c"
 
 
-def real_options(*, kinematics, planner_config, travel_config, scenario, speeds: dict, mission_stages, **extra):
-    """The real truck's options, every one named (design 3): dt 1/50, the S10-A switches on, the rest off."""
+def real_options(*, kinematics, planner_config, travel_config, scenario, speeds: dict, mission_stages,
+                 stop_at_lift: bool = True, **extra):
+    """The real truck's options, every one named (design 3): dt 1/50, the S10-A switches on, the rest off.
+    ``stop_at_lift`` False: the full transport mission (S10's stop at the carry height off) -- the one place it is
+    set."""
     from types import SimpleNamespace
 
     return SimpleNamespace(dt=REAL_DT, kinematics=kinematics, planner_config=planner_config,
                            travel_config=travel_config, scenario=scenario, speeds=dict(speeds),
                            mission_stages=tuple(mission_stages), observation_waypoints=[], pickup_bounds=None,
                            observe_bounds=None, pickup_zone=None, return_to_pose=None, home_rear=None,
-                           **REQUIRED_ON, **FEATURES_OFF, **extra)
+                           s10_stop_at_lift=stop_at_lift, **REQUIRED_ON, **FEATURES_OFF, **extra)
 
 
-def real_option_refusal(options, *, tracker_curvature_inv_m, preview_curvature_inv_m, max_speed_mps: float) -> list[str]:
+def real_option_refusal(options, *, tracker_curvature_inv_m, preview_curvature_inv_m, max_speed_mps: float,
+                        full_transport_allowed: bool = False) -> list[str]:
     """Why these options may not run on the real truck (empty: they may). The curvature caps are the ones actually
     handed over -- the planner's and the travel planner's ``curvature_limit_inv_m`` read from their configs, the
     tracker's setting and the preview's -- and must be positive, equal and inside the steering map's symmetric range
-    min(-kmin, kmax). ``max_speed_mps``: S10-A's approved rear-axle cap; every phase speed finite and within it."""
+    min(-kmin, kmax). ``max_speed_mps``: S10-A's approved rear-axle cap; every phase speed finite and within it.
+    ``full_transport_allowed``: whether S10's stop at the carry height may be off (the HIL run, transport plan PR-a)."""
     import math
 
     def finite_pos(v):
@@ -484,6 +494,11 @@ def real_option_refusal(options, *, tracker_curvature_inv_m, preview_curvature_i
     for name, value in REQUIRED_ON.items():
         if getattr(options, name, None) is not value:
             out.append(f"{name}_not_{value}")
+    stop_at_lift = getattr(options, "s10_stop_at_lift", None)
+    if not isinstance(stop_at_lift, bool):
+        out.append("s10_stop_at_lift_not_bool")
+    elif not stop_at_lift and not full_transport_allowed:
+        out.append(FULL_TRANSPORT_REFUSAL)
     if getattr(options, "near_tracking", None) is not None:
         out.append("near_tracking_on")
     if getattr(options, "bottom_deck_check", "off") != "off":
@@ -707,5 +722,5 @@ def latches(reason: str | None) -> bool:
     return reason is not None and not reason.startswith("wait:")
 
 
-__all__ = ["S10A_STAGES", "ARMING", "AutoPermit", "Evidence", "MeasurementView", "SlamView", "SnapshotView", "latches", "FEATURES_OFF", "REAL_DT", "REQUIRED_ON", "S10AConfig", "auto_ready_refusal",
+__all__ = ["S10A_STAGES", "ARMING", "AutoPermit", "Evidence", "MeasurementView", "SlamView", "SnapshotView", "latches", "FEATURES_OFF", "FULL_TRANSPORT_REFUSAL", "REAL_DT", "REQUIRED_ON", "S10AConfig", "auto_ready_refusal",
            "load_s10a", "real_option_refusal", "real_options", "s10a_refusal", "DISARMING", "DRIVING", "LATCHED", "OFF", "READY", "STOP_ACK_S", "STOP_PENDING"]

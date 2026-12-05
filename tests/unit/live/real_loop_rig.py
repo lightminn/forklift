@@ -323,7 +323,7 @@ class Rig:
     def __init__(self, *, cfg=None, plan=None, frames=None, check=None, operator=None, direction_evidence=True,
                  initial_seq=None, watch=None, real_layer=False, imu=False, real_requests=False, reloc=False,
                  check_builder=True, operating=False, imu_unqualified=False, no_depth=False, scan_period_s=0.10,
-                 recognition=None):
+                 recognition=None, full_transport=False):
         self.direction_evidence = direction_evidence
         self.now = 10_000 * MS
         # the executor's host; its first seq set so the run after the session check crosses the u16 wrap
@@ -342,7 +342,8 @@ class Rig:
             self.tracker.receive(0, -1.0, "processed", (0.0, 0.0, 0.0))
         else:
             self.tracker = Tracker()
-        self.answers = list(operator or [])
+        self.answers = ["confirm_all"] if operator == "confirm_all" else list(operator or [])
+        self.asked = []
         self.frames = frames
         geometry = SyntheticMissionGeometry()
         loop_box = {}
@@ -438,14 +439,17 @@ class Rig:
                                   pallet_width_m=0.4, check_pallet_pose=PALLET)
         settings = {"drive_acceleration_mps2": 0.3, "lift_rate_mps": 0.05, "lift_target_m": 0.08,
                     "steering_command_rate_rad_s": 1.0, "withdraw_speed_mps": 0.05, "tracker_curvature_inv_m": CAP}
-        planner = SimpleNamespace(curvature_limit_inv_m=CAP)
+        from forklift_core.planning import pallet_mission as pm
+
+        # the real planner config (a dataclass: the core's leg payload replaces its clearance past the lift)
+        planner = pm.make_transport_planner_config(curvature_limit_inv_m=CAP)
         self.jobs = FakeJobs()
         core = asm.assemble(
             cfg=base_cfg, loaded_map_id="hall-1", geometry=geometry, pallet_geometry=None, kinematics=KIN,
             settings=settings, planner_config=planner, travel_config=planner,
             speeds={name: 0.1 for name in STAGES}, mission_stages=STAGES, curvatures={"preview": CAP},
             layer=self.layer if real_layer else Layer(), applied=(0.0, 0.0, 0.0), slam_tracker=self.tracker,
-            jobs=self.jobs, hooks=hooks,
+            jobs=self.jobs, hooks=hooks, stop_at_lift=not full_transport, full_transport_allowed=full_transport,
             extra_options={"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": ("return_home",),
                            "tracker_profile": None, "command_accel_mps2": 0.3, "mid_still_decel_mps2": 0.3,
                            "max_cusp_replans": 0, "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05,
@@ -570,7 +574,14 @@ class Rig:
         return [SimpleNamespace(stamp_s=f.stamp_s, depth=None, mission_gen=f.mission_gen, phase=f.phase,
                                 correction=f.correction)]
 
+    asked: list  # the operator requests' kinds in order (``operator="confirm_all"``)
+
     def _operator(self, request):
+        if self.answers == ["confirm_all"]:
+            # the full transport (transport plan PR-a): the operator confirms each request as it comes
+            if not self.asked or self.asked[-1] != (request["kind"], request["serial"]):
+                self.asked.append((request["kind"], request["serial"]))
+            return request["serial"], "confirm"
         return self.answers.pop(0) if self.answers else None
 
     # --- driving --------------------------------------------------------------------------------------------------
@@ -642,10 +653,19 @@ class Rig:
                 last = ticks[-1]
                 self.channels.message("c1", "op", {"t": "echo", "session_epoch": EPOCH, "lease_id": self.lease,
                                                    "echo": {"state_seq": last["state_seq"], "token": last["token"]}})
-            if self.core.commands.status == "preparing" and self.jobs.submitted and self.core.pending is not None \
-                    and self.core.pending.job not in self.jobs.answers:
-                self.jobs.answers[self.core.pending.job] = (True, {"result": self.plan, "trace": []})
+            pend = self.core.pending
+            if self.core.commands.status == "preparing" and self.jobs.submitted and pend is not None \
+                    and pend.job not in self.jobs.answers:
+                self.jobs.answers[pend.job] = (True, {"result": self.plan, "trace": []})
+            elif pend is not None and pend.site == "live_leg" and pend.job not in self.jobs.answers:
+                # the full transport (transport plan PR-a): a live leg from where it was asked to the stage's end
+                self.jobs.answers[pend.job] = (True, {"result": self.live_leg(pend.phase, pend.rear), "trace": []})
         return rec
+
+    def live_leg(self, phase, rear):
+        """The worker's live leg (the full transport): the plan's stage path, from the asking pose's x."""
+        leg = getattr(self.plan, phase)
+        return Path_(float(rear[0]), float(leg.poses[-1, 0]), int(leg.directions[-1]))
 
     def say(self, kind_, /, **fields):
         kind = kind_  # positional only: a request may carry its own ``kind`` field (operator_answer)

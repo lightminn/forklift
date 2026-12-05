@@ -654,3 +654,28 @@ def test_an_unparsable_vehicle_file_is_still_a_structured_refusal(tmp_path):
     bad.write_text("chassis_model: [unclosed\n")
     with pytest.raises(AssemblyRefused):
         rr.prepare_run(rr.RunPaths(s10a=HIL_YAML, vehicle=bad), jobs_factory=InlineJobs)
+
+
+def test_full_transport_is_a_hil_choice_and_reaches_the_core_options(base_prep):
+    """Transport plan PR-a 1: ``RunPaths.full_transport`` turns S10's stop at the carry height off on the HIL run;
+    the operating run refuses it (PR-c opens it there); off by default."""
+    assert Run(base_prep).loop.core.options.s10_stop_at_lift is True
+    full = dataclasses.replace(base_prep, paths=dataclasses.replace(base_prep.paths, full_transport=True))
+    assert Run(full).loop.core.options.s10_stop_at_lift is False
+    with pytest.raises(AssemblyRefused) as err:
+        rr.prepare_run(rr.RunPaths(s10a=HIL_YAML, hil=False, full_transport=True), jobs_factory=InlineJobs)
+    assert err.value.reasons == [ra.FULL_TRANSPORT_REFUSAL]
+
+
+def test_the_full_transport_exit_needs_the_mission_done():
+    """Transport plan PR-a 8: S10's rule unchanged (a confirmed closing at the deadline or a signal); the full transport
+    also needs its last mission done, else ``deadline_before_done``."""
+    done = [{"outcome": "done", "reason": "complete"}]
+    ok = ("deadline", "signal")
+    assert rr.exit_verdict("confirmed", "deadline", [], ok, full_transport=False) == (rr.EXIT_OK, "deadline")
+    assert rr.exit_verdict("confirmed", "deadline", done, ok, full_transport=True) == (rr.EXIT_OK, "deadline")
+    assert rr.exit_verdict("confirmed", "deadline", [], ok, full_transport=True) == (1, "deadline_before_done")
+    assert rr.exit_verdict("confirmed", "signal", [{"outcome": "failed"}], ok,
+                           full_transport=True) == (1, "deadline_before_done")
+    assert rr.exit_verdict("disarm_unconfirmed", "deadline", done, ok, full_transport=True)[0] == 1
+    assert rr.exit_verdict("confirmed", "exception:X", done, ok, full_transport=True) == (1, "exception:X")

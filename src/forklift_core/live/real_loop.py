@@ -255,6 +255,13 @@ def _excluded(bypassed) -> dict:
     return {"excluded_counts": ["f1", "validation"]} if bypassed is not None and "f1" in bypassed else {}
 
 
+def mission_done(results) -> bool:
+    """The full transport's success (transport plan PR-a 8): the session's last mission ended ``done`` and its
+    collection held (a ``collect_failed`` entry is no success)."""
+    rows = list(results)
+    return bool(rows) and rows[-1].get("outcome") == "done" and not rows[-1].get("collect_failed")
+
+
 def mission_counts(results) -> dict:
     """The session's missions for the F1 and validation figures: all, those counted, those left out (f1 bypassed)."""
     rows = list(results)
@@ -2677,12 +2684,27 @@ class RealLoop:
             cmds.terminate(outcome, self._t(now_ns), f"real:{reason}")
 
     # --- control and output ---------------------------------------------------------------------------------------
+    CONTROL_ROWS = 500  # the recent control rows kept (10 s at 50 Hz): the core only rewrites the last one
+
+    def _control_row(self, t: float, rear) -> None:
+        """This tick's ``slam["control"]`` row, the Isaac runner's columns (t, rear x y yaw, truth x y yaw) with no
+        truth on the real truck (NaN): the core rewrites the last row's rear after a re-read past the lift (transport
+        plan PR-a 2); only the recent rows are kept."""
+        slam = self.core.slam
+        if slam is None:
+            return
+        rows = slam.setdefault("control", [])
+        rows.append([float(t), *(float(v) for v in rear), math.nan, math.nan, math.nan])
+        if len(rows) > 2 * self.CONTROL_ROWS:
+            del rows[:-self.CONTROL_ROWS]
+
     def _control_and_output(self, now_ns: int, t: float, rec: TickRecord) -> None:
         core, permit, cmds, ms = self.core, self.permit, self.core.commands, self.core.ms
         self._slam_step(now_ns, t, ms.phase in ("lift", "extract", "transport", "lower"))
         rear = np.asarray(core.hooks.slam_rear(t), dtype=float)
         core.hooks.set_rear(rear)
         self._rear_now = tuple(float(v) for v in rear)
+        self._control_row(t, rear)
         if self.outputs_closed and core.slam is not None:
             # 5c-2 (6, 2b; round 9 P2-2, round 10 P2-4): the hold's travel over its limit while the outputs are
             # closed opens a generation, whether or not a release is deferred (the read raised nothing)
@@ -2876,7 +2898,12 @@ class RealLoop:
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
         if not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait()) \
                 and core.lift_and_timers(t, TICK_S):
-            pass  # S10-A never delivers: a delivery verdict is not built here
+            # the full transport reached complete (transport plan PR-a 8): the mission ends done in this tick -- no
+            # moving candidate, no older frame finished after it; the collection below takes it through the common
+            # latch. (S10 never gets here: it ends at the lift.)
+            if ms.phase == "complete" and cmds.terminate("done", t, "complete"):
+                self._mark_stop()
+                requested_speed, curvature, dwell_hold = 0.0, 0.0, True
         if core.take_s10_stop() is not None:
             rec.branch = "s10"
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)

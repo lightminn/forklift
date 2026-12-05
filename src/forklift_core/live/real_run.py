@@ -56,6 +56,19 @@ SLAM_REPLIES_PER_CALL = 8
 RECORD_QUEUE = 8192
 PLAN_READY_TIMEOUT_S = 30.0
 EXIT_OK, EXIT_REFUSED, EXIT_RECORD = 0, 2, 3
+EXIT_NOT_DONE = 1  # the CLI's EXIT_FAILED
+
+
+def exit_verdict(closing, reason, results, ok_reasons, *, full_transport: bool) -> tuple:
+    """The run's exit code and end reason (transport plan PR-a 8): a confirmed closing and a clean reason as before;
+    the full transport also needs its session's last mission done (``mission_done``), else ``deadline_before_done``."""
+    from forklift_core.live.real_loop import mission_done
+
+    if closing != "confirmed" or reason not in ok_reasons:
+        return EXIT_NOT_DONE, reason
+    if full_transport and not mission_done(results):
+        return EXIT_NOT_DONE, "deadline_before_done"
+    return EXIT_OK, reason
 
 
 class SourceFatal(RuntimeError):
@@ -319,6 +332,8 @@ class RunPaths:
     depth: Path = REPO / "config/real/depth.yaml"
     camera_owner: Path = REPO / "config/real/camera_owner.yaml"
     imu_owner: bool = False
+    # transport plan PR-a 1: the full transport mission (S10's stop at the carry height off) -- HIL only until PR-c
+    full_transport: bool = False
 
 
 @dataclass
@@ -547,6 +562,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     except (OSError, ValueError, TypeError, yaml.YAMLError):
         pass  # the vehicle loader below refuses it with its own reason (vehicle_unreadable)
     operating_ = paths.replay is None and not paths.hil
+    if paths.full_transport and not paths.hil:
+        raise AssemblyRefused([ra.FULL_TRANSPORT_REFUSAL])  # transport plan PR-a 1: PR-c opens it on the operating run
     chassis_p = None  # the operating run: the chassis path its vehicle bytes named, kept for the URDF and the end
     if not operating_:
         try:
@@ -1486,7 +1503,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             settings=prep.settings, planner_config=prep.planner, travel_config=prep.planner,
             speeds=prep.data["speeds"], mission_stages=prep.data["mission_stages"],
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
-            jobs=prep.jobs, hooks=hooks, extra_options=core_options(prep.settings, prep.rear_offset_m))
+            jobs=prep.jobs, hooks=hooks, extra_options=core_options(prep.settings, prep.rear_offset_m),
+            stop_at_lift=not prep.paths.full_transport, full_transport_allowed=prep.paths.hil)
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
         token_prefix = secrets.token_hex(4)
@@ -2007,7 +2025,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
                      "load, real sensor delay or USB timing)", **(extra or {})}
 
 
-__all__ = ["EXIT_OK", "EXIT_RECORD", "EXIT_REFUSED", "RUN_HOST_CFG", "RealRun", "RunCancelled", "RunPaths", "RunPrep",
+__all__ = ["EXIT_NOT_DONE", "EXIT_OK", "exit_verdict", "EXIT_RECORD", "EXIT_REFUSED", "RUN_HOST_CFG", "RealRun", "RunCancelled", "RunPaths", "RunPrep",
            "RunRecord", "RunSources", "SourceFatal", "assemble_run", "assembly_refusal", "chassis_reference",
            "check_plan", "core_options", "header_row", "lidar_mount", "make_hil_sources", "make_run_sources",
            "map_occupancy", "measurement_view", "mission_geometry",

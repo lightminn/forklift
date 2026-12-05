@@ -1004,7 +1004,8 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
 
     paths = rr.RunPaths(s10a=args.s10a, settings=args.settings, vehicle=args.vehicle, watch=args.watch,
                         map_bundle=args.map_bundle, hil=True, replay=args.replay, lidar_config=args.lidar_config,
-                        imu_config=args.imu_config, allow_synthetic=bool(args.allow_synthetic))
+                        imu_config=args.imu_config, allow_synthetic=bool(args.allow_synthetic),
+                        full_transport=bool(getattr(args, "full_transport", False)))
     try:
         prep = rr.prepare_run(paths, stop=stop)
     except AssemblyRefused as err:
@@ -1149,7 +1150,12 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
         end["replay"] = sources.replay.summary()  # 7r plan 4: the replay's counts
         end["replay"]["layer"] = dict(getattr(run.layer, "counts", {}) or {})  # scans taken, dropped, installs
     ok_reasons = ("deadline", "signal", "replay_eof")
-    return rr.EXIT_OK if closing == "confirmed" and reason in ok_reasons else EXIT_FAILED
+    # transport plan PR-a 8: the full transport also needs its last mission done (else deadline_before_done)
+    code, verdict = rr.exit_verdict(closing, reason, loop.session.results, ok_reasons,
+                                    full_transport=bool(getattr(args, "full_transport", False)))
+    if verdict != reason:
+        end["reason"] = verdict
+    return code
 
 
 def _cleanup(held, prep, record, end) -> bool:
@@ -1218,6 +1224,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--allow-synthetic", action="store_true",
                     help="--replay: a synthetic record may be replayed (the output is marked not_for_judgement)")
     ap.add_argument("--duration-s", type=float, default=None, help="--hil: required, 0 < s <= 3600")
+    ap.add_argument("--full-transport", action="store_true",
+                    help="--run --hil: the full transport mission (S10's stop at the carry height off; transport plan "
+                         "PR-a -- refused elsewhere until PR-c)")
     ap.add_argument("--device", default=None, help="--run --client real: the real board's tty")
     ap.add_argument("--client", choices=("hil", "real"), default=None,
                     help="--run --client real: the operating run (unlock U3e-1); with --precheck: open the real board "
@@ -1263,6 +1272,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.full_transport and not (args.run and args.hil and args.client != "real"):
+        # printed only, before any branch can write --out or open a device (transport plan PR-a 1)
+        from forklift_core.live.real_autonomy import FULL_TRANSPORT_REFUSAL
+
+        _write({"run": False, "refused": [FULL_TRANSPORT_REFUSAL], "opened": []}, None)
+        return 2
     if args.imu_device is not None and not (args.run and args.client == "real" and not args.precheck):
         # printed only, before any branch can write --out or open a device (5b-2 plan step 4)
         _write({"run": False, "refused": ["imu_device_only_on_the_operating_run"], "opened": []}, None)

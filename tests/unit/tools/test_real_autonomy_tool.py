@@ -640,3 +640,20 @@ def test_the_imu_device_names_one_device(tmp_path, capsys):
     with pytest.raises(SystemExit):
         tool.main(_real_args(tmp_path, "--imu-device", "d455"))
     capsys.readouterr()
+
+
+# --- transport plan PR-a 1: --full-transport on the HIL run only (PR-c opens it on the operating run) ---------------
+@pytest.mark.parametrize("argv", [
+    ["--dry-assemble"],
+    ["--run", "--client", "real", "--precheck", "--device", "/dev/null"],
+    ["--run", "--client", "real", "--device", "/dev/null"],
+])
+def test_full_transport_is_refused_outside_the_hil_run(tmp_path, capsys, argv):
+    assert tool.main([*argv, "--full-transport"]) == 2
+    rec = json.loads(capsys.readouterr().out)
+    assert rec["refused"] == ["real_full_transport_before_pr_c"] and rec["opened"] == []
+
+
+def test_full_transport_parses_off_by_default():
+    assert tool.build_parser().parse_args(["--dry-assemble"]).full_transport is False
+    assert tool.build_parser().parse_args(["--run", "--hil", "--full-transport"]).full_transport is True
