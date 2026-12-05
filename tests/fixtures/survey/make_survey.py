@@ -249,12 +249,20 @@ tape_tolerance_cm: 2.0
 ROOM_WIDE = {**ROOM, "y": (-4.0, 4.0)}
 
 
-def write_room_survey(folder, *, beams: int = 400, room=None, people=()) -> Path:
+# the supplement drive (plan 2.3-6): from the start mark out past the suspected spot and back to the start mark, no
+# marks; recorded SUP_GAP_S after the main drive's last STATE, on the same boot
+SUP_LEGS = [(3.0, 0.0), (25.0, 0.2), (2.0, 0.0), (20.0, -0.25), (5.0, 0.0)]
+SUP_BUTTONS = {"survey_start": 0.5, "survey_end": 52.5}
+SUP_GAP_S = 30.0
+
+
+def write_room_survey(folder, *, beams: int = 400, room=None, people=(), supplement_people=None) -> Path:
     """TEST ONLY: a survey folder for the real mapping stack (deploy/slurm/real_survey_build.sbatch): the straight
     survey in ``ROOM`` stopping on three marks, its header naming ``config/real/vehicle.yaml``'s settings,
     ``lidar_test.yaml`` (the build is run with ``LIDAR=tests/fixtures/replay/lidar_test.yaml``) and ``ROOM_SITE``,
     copied beside it as the recorder does; the presses name M1-M3. ``room`` (``ROOM`` by default) and ``people``
-    (``write_survey``'s) for the erase runs."""
+    (``write_survey``'s) for the erase runs. ``supplement_people`` (``None``: no supplement): the supplement drive
+    ``survey_sup1.jsonl`` (``SUP_LEGS``) with these people in the room (its own seconds), with its ``.ok``."""
     sys.path.insert(0, str(REPO / "tools"))
     import real_survey_build as rsb
 
@@ -264,16 +272,21 @@ def write_room_survey(folder, *, beams: int = 400, room=None, people=()) -> Path
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "site_record.yaml").write_text(ROOM_SITE)
     site_sha = hashlib.sha256(ROOM_SITE.encode()).hexdigest()
-    write_survey(folder / "survey.jsonl", legs=ROOM_LEGS, buttons=ROOM_BUTTONS, scan_lead_s=1.5,
-                 room=ROOM if room is None else room, people=tuple(people),
-                 beams=beams, ok_marker=True, range_noise_m=ROOM_RANGE_NOISE_M, mount=(float(mount[0]), float(mount[1]), float(mount[-1])),
-                 header={"lidar": {"sha256": s.lidar_sha256}, "chassis_urdf": {"sha256": s.chassis_sha256},
-                         "config": {"vehicle": {"calibration_id": s.calibration_id}},
-                         "survey": {"name": "synth-room", "drive": 1, "site_record_sha256": site_sha}})
+    common = dict(room=ROOM if room is None else room, beams=beams, ok_marker=True, range_noise_m=ROOM_RANGE_NOISE_M,
+                  mount=(float(mount[0]), float(mount[1]), float(mount[-1])), scan_lead_s=1.5)
+    head = {"lidar": {"sha256": s.lidar_sha256}, "chassis_urdf": {"sha256": s.chassis_sha256},
+            "config": {"vehicle": {"calibration_id": s.calibration_id}}}
+    survey = {"name": "synth-room", "drive": 1, "site_record_sha256": site_sha}
+    main = write_survey(folder / "survey.jsonl", legs=ROOM_LEGS, buttons=ROOM_BUTTONS, people=tuple(people),
+                        header={**head, "survey": survey}, **common)
+    if supplement_people is not None:
+        t0 = main["t0_ns"] + int((sum(d for d, _ in ROOM_LEGS) + SUP_GAP_S) * 1e9)
+        write_survey(folder / "survey_sup1.jsonl", legs=SUP_LEGS, buttons=SUP_BUTTONS, t0_ns=t0, supplement=True,
+                     people=tuple(supplement_people), header={**head, "survey": {**survey, "supplement": 1}}, **common)
     return folder
 
 
-__all__ = ["BUTTONS", "LEGS", "ROOM", "ROOM_BUTTONS", "ROOM_WIDE", "ROOM_LEGS", "ROOM_SITE", "encoder_params", "room_ranges", "vehicle", "write_room_survey", "write_survey",
+__all__ = ["BUTTONS", "LEGS", "ROOM", "ROOM_BUTTONS", "ROOM_WIDE", "ROOM_LEGS", "ROOM_SITE", "SUP_BUTTONS", "SUP_LEGS", "encoder_params", "room_ranges", "vehicle", "write_room_survey", "write_survey",
            "x_at"]
 
 if __name__ == "__main__":
@@ -286,6 +299,11 @@ if __name__ == "__main__":
                     help="beams per scan (1600: the A2M12 catalogue's 16 K sample/s at 10 Hz, not a measured value)")
     ap.add_argument("--person", action="append", default=[], metavar="X,Y,R,FROM_S,TO_S",
                     help="a cylinder in the room from FROM_S to TO_S (seconds from the first STATE)")
+    ap.add_argument("--supplement", action="store_true", help="also the supplement drive (survey_sup1.jsonl)")
+    ap.add_argument("--sup-person", action="append", default=[], metavar="X,Y,R,FROM_S,TO_S",
+                    help="a cylinder in the supplement drive's room (its own seconds)")
     a = ap.parse_args()
     print(write_room_survey(a.folder, room=ROOM_WIDE if a.wide else ROOM, beams=a.beams,
-                            people=[tuple(float(v) for v in p.split(",")) for p in a.person]))
+                            people=[tuple(float(v) for v in p.split(",")) for p in a.person],
+                            supplement_people=[tuple(float(v) for v in p.split(",")) for p in a.sup_person]
+                            if a.supplement else None))

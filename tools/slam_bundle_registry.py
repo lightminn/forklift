@@ -371,6 +371,18 @@ class _Pass:
                 yield row
 
 
+PAIR_TEXT = {
+    "survey_is_a_supplement": "the survey record is marked a supplement",
+    "supplement_not_marked": "the supplement record is not marked survey.supplement 1",
+    "supplement_other_survey": "the supplement belongs to another survey (its survey name or drive differs)",
+    "supplement_other_settings": "the supplement was made with other settings than its survey (site record, vehicle "
+                                 "calibration, lidar file or chassis URDF)",
+    "supplement_other_boot": "the supplement was recorded on another boot than its survey",
+    # the supplement follows its survey on the same boot: the build feeds them in that order (Codex re-review 5)
+    "supplement_before_end": "the supplement's survey_start is not after its survey's survey_end",
+}
+
+
 def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, chassis_sha256: str,
                        calibration_id: str, site_record_sha256: str, lidar_cfg) -> None:
     """The report binds one real survey drive (real survey plan 2.6, after design 6.1 item 5 and Codex 7c-2a rounds
@@ -384,7 +396,7 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
     report's lidar and chassis hashes and its vehicle calibration are those of the files this registration reads.
     ValueError naming the first problem."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-    from forklift_core.live.survey_record import MARKS, footer_clean  # noqa: PLC0415
+    from forklift_core.live.survey_record import MARKS, footer_clean, pair_problem  # noqa: PLC0415
     from forklift_core.live.survey_scans import scan_summary  # noqa: PLC0415
     from forklift_core.live.synthetic import (  # noqa: PLC0415
         SyntheticRefused,
@@ -452,8 +464,6 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
             raise ValueError(f"the survey record {f.name} was made with another lidar file")
         if (head.get("chassis_urdf") or {}).get("sha256") != chassis_sha256:
             raise ValueError(f"the survey record {f.name} was driven with another chassis URDF")
-    if sups and (heads[0].get("host_boot_id") is None or heads[1].get("host_boot_id") != heads[0]["host_boot_id"]):
-        raise ValueError("the supplement was recorded on another boot than its survey")
     for p in passes:
         digest = p.h.hexdigest()
         name = p.path.name
@@ -475,14 +485,19 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
         want = list(range(1, MARKS + 1)) if p.path == main else []
         if p.marks != want:
             raise ValueError(f"the survey record {name} has marks {p.marks}, not {want}")
+    if sups:
+        # after each record's own checks (one survey_start and one survey_end each), so the pair is judged on the rows
+        # the build judges (Codex C3c-2b-1 code round 1 P2-4) and with the build's rule (survey_record.pair_problem,
+        # sketch round 2 P2-5): a second survey's supplement copied beside the first agrees on site, settings and
+        # boot, not on name, drive or start
+        why = pair_problem(heads[0], passes[0].end_ns, heads[1], passes[1].start_ns)
+        if why is not None:
+            raise ValueError(PAIR_TEXT.get(why, why))
     if summary.get("accepted", 0) < 1:
         raise ValueError("the survey records hold no scan the feed accepts")
     if summary.get("synthetic_frames"):
         raise ValueError(f"the survey records hold {summary['synthetic_frames']} frames a rehearsal sender marked "
                          "synthetic")
-    if len(passes) == 2 and not passes[1].start_ns > passes[0].end_ns:
-        # the supplement follows its survey on the same boot: the build feeds them in that order (Codex re-review 5)
-        raise ValueError("the supplement's survey_start is not after its survey's survey_end")
     in_window = summary.get("slam_input_in_window") or []
     if len(in_window) != len(passes) or min(in_window) < 1:
         # the receiver records from the bridge's start: frames before [survey start] are no survey (Codex re-review 4);
