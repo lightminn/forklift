@@ -3,6 +3,9 @@
 # approval, every ring frame is diagnostic only (window() gives nothing), whatever depth.yaml's own bound says.
 schema: camera_owner/1
 color:
+  # whether the owner opens colour at all: read by every owner entry point (the observation and the operating run),
+  # so an approval observed with one setting is never applied to a run with the other (the fingerprint differs too)
+  enabled: false
   # the colour profile the owner opens beside depth and the motion module (no fallback: another is refused)
   width: 640
   height: 480

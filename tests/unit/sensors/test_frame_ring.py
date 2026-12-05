@@ -636,3 +636,115 @@ def test_a_late_copy_takes_no_queue_place():
         r.push("depth", 1100 * MS, 101, 1100.0, HW, depth_payload(1), done_ns=1450 * MS)
     r.window(0, 10**13, 1, 1450 * MS)
     assert r.final is None and r.counts["late_copy"] == 1 and r.counts["lost"] == 0
+
+
+# --- 5b-2a: the owner's lock-free loss probe (Codex 5b-2a review round 1 P1) ----------------------------------------
+
+
+class Probe:
+    """The owner's probe: unset until it is read the ``arm(k)``-th time after arming, set from that read on -- the
+    loss arriving between one read and the next."""
+
+    def __init__(self):
+        self.reason, self.reads, self.set_at = None, 0, None
+        self.first_read = None
+
+    def arm(self, k):
+        import threading
+
+        self.reads, self.set_at, self.first_read = 0, k, threading.Event()
+
+    def __call__(self):
+        self.reads += 1
+        if self.set_at is not None and self.reads >= self.set_at:
+            self.reason = "device_removed"
+        why = self.reason  # read before the event: a waiter woken by it cannot change this read's answer
+        if self.first_read is not None:
+            self.first_read.set()
+        return why
+
+
+def _probed_ring():
+    p = Probe()
+    r = ring(loss_probe=p)
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 2, now)
+    assert w is not None
+    return p, r, now, w
+
+
+JUDGEMENTS = {
+    "window": lambda r, now, w, done: r.window(0, now, 2, now) is not None,
+    "still_valid": lambda r, now, w, done: r.still_valid(w.token, now),
+    "commit_if_valid": lambda r, now, w, done: r.commit_if_valid(w.token, now, lambda: done.append(1)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(JUDGEMENTS))
+def test_a_probe_set_before_a_judgement_refuses_it_and_makes_the_ring_final(name):
+    p, r, now, w = _probed_ring()
+    p.arm(1)
+    done = []
+    assert JUDGEMENTS[name](r, now, w, done) is False and done == []
+    assert r.final == "lost:device_removed"
+
+
+@pytest.mark.parametrize("name", sorted(JUDGEMENTS))
+def test_a_probe_set_during_the_settle_refuses_the_judgement(name):
+    """Codex 5b-2a round 2 P3: each judgement reads the probe again after its settle (the second read)."""
+    p, r, now, w = _probed_ring()
+    p.arm(2)
+    done = []
+    assert JUDGEMENTS[name](r, now, w, done) is False and done == []
+    assert r.final == "lost:device_removed"
+
+
+def test_a_probe_set_during_the_settle_stops_the_window_before_it_pairs(monkeypatch):
+    """Codex 5b-2a round 3 P3: the second read sits right after the settle -- nothing is paired once it is set."""
+    p, r, now, w = _probed_ring()
+    paired = []
+    real = r._pair
+    monkeypatch.setattr(r, "_pair", lambda run, colors: paired.append(1) or real(run, colors))
+    p.arm(2)
+    assert r.window(0, now, 2, now) is None and paired == []
+
+
+def test_a_probe_set_while_the_window_pairs_colour_refuses_the_window():
+    """Codex 5b-2a round 2 P3: read once more after the pairing and the frames' assembly (the third read)."""
+    p, r, now, w = _probed_ring()
+    p.arm(3)
+    assert r.window(0, now, 2, now) is None and r.final == "lost:device_removed"
+
+
+def test_a_loss_raised_while_a_commit_waits_for_the_queue_lock_refuses_it():
+    import threading
+
+    p, r, now, w = _probed_ring()
+    p.arm(None)  # counted, never set by itself
+    done, out = [], {}
+    with r._qlock:  # noqa: SLF001 -- a push holding the queue lock while the commit waits for it
+        t = threading.Thread(target=lambda: out.setdefault("ok", r.commit_if_valid(w.token, now,
+                                                                                    lambda: done.append(1))))
+        t.start()
+        assert p.first_read.wait(5)  # the first read is past; the second waits behind the queue lock
+        p.reason = "device_removed"
+    t.join(5)
+    assert out["ok"] is False and done == [] and r.final == "lost:device_removed"
+
+
+def test_a_set_probe_refuses_without_waiting_for_the_queue_lock():
+    import threading
+
+    p = Probe()
+    r = ring(loss_probe=p)
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 2, now)
+    p.reason = "device_removed"
+    out = {}
+    with r._qlock:  # noqa: SLF001
+        t = threading.Thread(target=lambda: out.setdefault("ok", r.commit_if_valid(w.token, now, lambda: None)))
+        t.start()
+        t.join(2)
+        assert out == {"ok": False}  # answered while the queue lock is still held

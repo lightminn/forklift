@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import base64
 import dataclasses
+import hashlib
 import json
 import os
 import random
@@ -66,10 +67,12 @@ from forklift_core.plant.bringup import Sample  # noqa: E402
 from forklift_core.plant.mcu_host import HostConfig, McuLinkHost  # noqa: E402
 from forklift_core.plant.record_rows import state_row  # noqa: E402
 from forklift_core.safety.real_watch import load_imu_config  # noqa: E402
-from forklift_core.sensors.depth_cfg import DEPTH_YAML, load_depth_config  # noqa: E402
+from forklift_core.sensors.camera_owner_cfg import CAMERA_OWNER_YAML, camera_owner_from  # noqa: E402
+from forklift_core.sensors.depth_cfg import DEPTH_YAML, depth_config_from, load_depth_config  # noqa: E402
+from forklift_core.sensors.device_lock import CameraLockRefused  # noqa: E402
 from forklift_core.sensors.depth_record import DepthRecorder, side_folder  # noqa: E402
 from forklift_core.sensors.depth_source import DepthSource  # noqa: E402
-from forklift_core.sensors.imu_source import IMU_YAML, ImuSource, fits_watch, load_imu_source_config  # noqa: E402
+from forklift_core.sensors.imu_source import IMU_YAML, ImuSource, fits_watch, imu_source_config_from  # noqa: E402
 from forklift_core.sensors.lidar_cfg import LIDAR_YAML, load_lidar_config, to_layer_scan  # noqa: E402
 from forklift_core.sensors.scan_feed import RECV_BYTES, ScanFeed, bind_socket  # noqa: E402
 
@@ -83,6 +86,8 @@ SCAN_GAP_NS = 350_000_000  # a scan receive gap past the layer's sensor timeout 
 SAFETY_YAML = REPO / "config" / "real" / "safety_watch.yaml"  # the IMU watch's gap limit, for the profile's fit
 IMU_READ_PER_CYCLE = 64  # the loop's IMU_BATCH: 200 Hz accel, 50 Hz cycles -- four a cycle
 DEPTH_READ_PER_CYCLE = 4  # depth frames taken per cycle: 15 Hz frames, 50 Hz cycles -- ample
+OWNER_STREAMS_EVERY_S = 5.0  # the owner's per-stream receipts and the host load, recorded this often (5b-2a)
+LOAD_PROCESSES = ("slam", "sllidar", "real_scan", "cartographer", "rviz")  # names whose presence is the load
 HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100, outbox_max=16)
 
 
@@ -551,6 +556,92 @@ def _start_depth(dev, imu, depth, imu_cfg, depth_cfg, gap_max_s, rec) -> str | N
     return None
 
 
+def _start_owner(hold, imu, cfg, gap_max_s, rec):
+    """5b-2a: start the owner its holder locked, attach the recorded IMU source to its face (samples **and** the loss,
+    as the operating source takes them) and record the capture the samples are taken on. Returns (failing stage or
+    None, the face)."""
+    stage, face = "start", None
+    try:
+        hold.start()
+        face = hold.owner.imu_face()
+        face.start(imu.on_sample, on_lost=imu.lost)
+        stage = "profile"
+        prof = face.profile_info()
+    except (RuntimeError, OSError, ValueError) as exc:
+        rec.put({"t": "imu_error", "stage": stage, "error": f"{type(exc).__name__}: {exc}",
+                 "host_ns": time.monotonic_ns()})
+        return stage, face
+    o = hold.owner
+    # the very facts the fingerprint was computed from (kept by the owner at its start), and what an approval needs
+    rec.put({"t": "owner_profile", "host_ns": time.monotonic_ns(), "serial": o.serial,
+             "profile_sha256": o.profile_sha256, "approvable": o.approvable, "mount_record": o.mount_record,
+             "facts": o.facts})
+    hz = (prof.get("actual") or {}).get("accel_hz")
+    bound = imu.bound_ns / 1e9
+    rec.put({"t": "imu_profile", "host_ns": time.monotonic_ns(), **prof,
+             "fits_watch": {"gap_max_s": gap_max_s, "accel_hz": hz, "interval_bound_s": bound,
+                            "ok": fits_watch(cfg, gap_max_s, bound_s=bound, accel_hz=hz)}})
+    return None, face
+
+
+def _load_facts() -> dict:
+    """The host's load beside the samples (an approval's basis document needs the load it was observed under)."""
+    names = set()
+    try:
+        for d in os.listdir("/proc"):
+            if d.isdigit():
+                try:
+                    with open(f"/proc/{d}/comm", encoding="utf-8") as f:
+                        comm = f.read().strip()
+                except OSError:
+                    continue
+                names.update(n for n in LOAD_PROCESSES if n in comm)
+    except OSError:
+        pass
+    return {"loadavg": list(os.getloadavg()), "processes": sorted(names)}
+
+
+def _owner_streams(hold, *, final: bool) -> dict:
+    o = hold.owner
+    ring = getattr(o, "ring", None)
+    return {"t": "owner_streams", "host_ns": time.monotonic_ns(), "final": final, "streams": o.stream_counts(),
+            "ring": None if ring is None else dict(ring.counts), "load": _load_facts()}
+
+
+def _hold_owner(imu_cfg, depth_cfg, cam, gap_max_s):
+    from d435i_owner import hold_d435i  # locks the serial, builds the owner; writes nothing to the device yet
+
+    return hold_d435i(depth_cfg, cam, accel_hz=imu_cfg.accel_hz, gyro_hz=imu_cfg.gyro_hz, accel_gap_s=gap_max_s)
+
+
+def _yaml_load(data: bytes):
+    import yaml
+
+    return yaml.safe_load(data.decode("utf-8"))
+
+
+def _close_slam(slam) -> dict:
+    """A refusal's bridge close: flushed and closed; a close that raises is named in the end row, never in place of
+    the refusal (Codex 5b-2a review round 2 P2)."""
+    if slam is None:
+        return {}
+    try:
+        slam.flush()
+        slam.src.link.sock.close()
+    except OSError as exc:
+        return {"slam_close_error": f"{type(exc).__name__}: {exc}"}
+    return {}
+
+
+def _let_go(hold) -> None:
+    """A refusal before the owner started: the lock goes (nothing was written or streamed)."""
+    if hold is not None:
+        try:
+            hold.close()
+        except Exception:  # noqa: BLE001 -- never started: nothing to stop; the process end frees the lock anyway
+            pass
+
+
 def _realsense_depth(imu_cfg, depth_cfg):
     from depth_device import RealSenseDepthSource  # the motion module and the depth sensor of one device (7e-1)
 
@@ -657,7 +748,7 @@ def _slam_start(args, parts, rec, lidar):
                        v_scan_mps=parts["v_scan_mps"], kappa_max=parts["kappa"])
 
 
-def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth) -> int:
+def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, owner_factory=_hold_owner) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--device", required=True)
     ap.add_argument("--out", required=True, type=Path)
@@ -670,6 +761,10 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth) 
     ap.add_argument("--imu-config", type=Path, default=IMU_YAML)
     ap.add_argument("--depth", action="store_true", help="record the D435i depth stream (PR 7 7e-1)")
     ap.add_argument("--depth-config", type=Path, default=DEPTH_YAML)
+    ap.add_argument("--owner", choices=["d435i"],
+                    help="with --imu: the samples through the D435i owner (depth and, per camera_owner.yaml, colour "
+                         "streaming beside them) -- the operating run's path; 5b-2a")
+    ap.add_argument("--camera-owner-config", type=Path, default=CAMERA_OWNER_YAML)
     ap.add_argument("--slam", help="the real-mode SLAM bridge's socket: record the real SLAM source (7c-1c)")
     ap.add_argument("--slam-bundle", type=Path, help="with --slam: the survey bundle the bridge runs on")
     ap.add_argument("--s10a", type=Path, default=REPO / "config" / "real" / "s10a.yaml",
@@ -680,13 +775,34 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth) 
     if not 0 < args.seconds <= MAX_SECONDS:
         print(json.dumps({"result": "refused", "why": f"--seconds must be in (0, {MAX_SECONDS:g}]"}))
         return 2
+    if args.owner and not args.imu:
+        print(json.dumps({"result": "refused", "why": "--owner needs --imu (the owner's IMU face is what is recorded)"}))
+        return 2
+    if args.owner and args.depth:
+        print(json.dumps({"result": "refused", "why": "--owner opens depth itself; --depth (its pixels recorded) is "
+                                                      "not taken through the owner"}))
+        return 2
+    owner_cfgs = None
     try:
         synthetic = writer_marker(args.device, args.bench)
         lidar = load_lidar_config(args.lidar_config)
-        imu_cfg = load_imu_source_config(args.imu_config) if args.imu else None
+        # parsed and hashed from one read: the header's hash names the very values judged (Codex 5b-2a review 1 P2)
+        imu_bytes = Path(args.imu_config).read_bytes() if args.imu else None
+        imu_cfg = None if imu_bytes is None else imu_source_config_from(_yaml_load(imu_bytes))
         imu_gap_max_s = load_imu_config(SAFETY_YAML).gap_max_s if args.imu else None
         depth_cfg = load_depth_config(args.depth_config) if args.depth else None
         slam_parts = _slam_parts(args, lidar) if args.slam else None
+        if args.owner:
+            import yaml
+
+            # each file read once: parsed and hashed from the same bytes (Codex 5b-2 plan round 1 P3)
+            dbytes = Path(args.depth_config).read_bytes()
+            cpath = Path(args.camera_owner_config)
+            cbytes = cpath.read_bytes() if cpath.exists() else None  # no file: diagnostic only
+            owner_cfgs = {"depth": depth_config_from(yaml.safe_load(dbytes.decode("utf-8"))),
+                          "camera": None if cbytes is None else camera_owner_from(yaml.safe_load(cbytes.decode("utf-8"))),
+                          "depth_sha256": hashlib.sha256(dbytes).hexdigest(),
+                          "camera_sha256": None if cbytes is None else hashlib.sha256(cbytes).hexdigest()}
     except (SyntheticRefused, OSError, ValueError, KeyError, TypeError, AttributeError, _yaml_error(),
             _xml_error()) as exc:
         print(json.dumps({"result": "refused", "why": str(exc)}))
@@ -706,13 +822,14 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth) 
             return 2
     imu_dev = None
     depth_dev = None
+    hold = None
     if depth_cfg is not None:
         try:
             depth_dev = device_factory(imu_cfg, depth_cfg)  # one device for both (plan 1); finds it only
         except (RuntimeError, ImportError, OSError) as exc:
             print(json.dumps({"result": "refused", "why": f"depth: {exc}"}))
             return 2
-    elif imu_cfg is not None:
+    elif imu_cfg is not None and owner_cfgs is None:  # the owner path locks its camera next to the link
         try:
             imu_dev = imu_factory(imu_cfg)  # finds the device only (no option written before the executor lock); no
             # device, no SDK: refused before anything is opened or written
@@ -736,10 +853,15 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth) 
                  "imu": None if imu_cfg is None else {
                      # the whole source config and its file's hash: a replay judges the record's samples with the very
                      # values they were judged with (PR 7 7r plan 2 -- the gap and restart limits decide verdicts too)
-                     "config": dataclasses.asdict(imu_cfg), "config_sha256": _sha256(args.imu_config),
+                     "config": dataclasses.asdict(imu_cfg), "config_sha256": hashlib.sha256(imu_bytes).hexdigest(),
                      "path": str(args.imu_config), "measured": imu_cfg.measured, "delay_bound_s": imu_cfg.delay_bound_s,
                      "interval_bound_s": imu_cfg.delay_bound_s if imu_cfg.delay_bound_s is not None
-                     else imu_cfg.provisional_delay_bound_s, "operating": False},
+                     else imu_cfg.provisional_delay_bound_s, "operating": False,
+                     "owner": None if owner_cfgs is None else {
+                         "device": "d435i",
+                         "colour": bool(owner_cfgs["camera"] is not None and owner_cfgs["camera"].color_enabled),
+                         "camera_owner_sha256": owner_cfgs["camera_sha256"],
+                         "depth_config_sha256": owner_cfgs["depth_sha256"]}},
                  "depth": None if depth_cfg is None else {
                      # the whole config and its file's hash: a replay re-judges the frames with these values (plan 4.2)
                      "config": dataclasses.asdict(depth_cfg), "config_sha256": _sha256(args.depth_config),
@@ -754,34 +876,61 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth) 
             try:
                 slam = _slam_start(args, slam_parts, rec, lidar)
             except OSError as exc:
+                _let_go(hold)
                 rec.put({"t": "end", "result": "refused", "why": f"slam_bridge: {exc}", "complete": False})
                 print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), "result": "refused",
                                   "why": f"slam_bridge: {exc}"}))
                 return 2
-        obs = Observer(link, rec, openings=openings, scan_sock=scan_sock, lidar=lidar, imu=imu, slam=slam,
-                       depth=depth, depth_rec=depth_rec)
+        if owner_cfgs is not None:
+            # the camera locked last before the board link opens: from here every path lets it go (Codex 5b-2a review
+            # round 1 P2) -- a refusal now, the run's own cleanup once it runs
+            try:
+                hold = owner_factory(imu_cfg, owner_cfgs["depth"], owner_cfgs["camera"], imu_gap_max_s)
+            except (CameraLockRefused, RuntimeError, ImportError, OSError) as exc:
+                closed = _close_slam(slam)
+                rec.put({"t": "end", "result": "refused", "why": f"camera: {exc}", "complete": False,
+                         "slam": None if slam is None else slam.summary(), **closed})  # nothing written to the device
+                print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), "result": "refused", "why": f"camera: {exc}"}))
+                return 2
+        try:
+            obs = Observer(link, rec, openings=openings, scan_sock=scan_sock, lidar=lidar, imu=imu, slam=slam,
+                           depth=depth, depth_rec=depth_rec)
+        except BaseException:
+            _let_go(hold)
+            raise
         try:
             link.open_first(obs.host, time.monotonic_ns())
         except DeviceBusy as busy:
-            if slam is not None:  # the bridge was connected first: closed here, its state in the end row (P3-1)
-                slam.flush()
-                slam.src.link.sock.close()
+            try:  # the bridge was connected first: closed here, its state in the end row (P3-1)
+                closed = _close_slam(slam)
+            finally:  # the camera goes whatever the bridge's close does (Codex 5b-2a review round 2 P2)
+                _let_go(hold)
             rec.put({"t": "end", "result": "refused", "why": str(busy), "holder": busy.holder, "complete": False,
-                     "slam": None if slam is None else slam.summary()})
+                     "slam": None if slam is None else slam.summary(), **closed})
             print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), "result": "refused", "why": str(busy)}))
             return 2
+        except BaseException:
+            _let_go(hold)
+            raise
         result = "aborted"
         imu_started = False
+        owner_face = None
+        streams_next = 0.0
         try:
             imu_error = None
             end = time.monotonic() + args.seconds
             while time.monotonic() < end:
                 t0 = time.monotonic()
-                if (imu_dev is not None or depth_dev is not None) and not imu_started and link.link is not None:
+                if (imu_dev is not None or depth_dev is not None or hold is not None) and not imu_started \
+                        and link.link is not None:
                     # the D435i starts (its options written) only once the locked board link is actually open --
                     # open_first may only have scheduled a retry (Codex 7b round 2 P2)
                     imu_started = True  # set first: a start interrupted inside the SDK is stopped too
-                    if depth_dev is not None:
+                    if hold is not None:
+                        imu_error, owner_face = _start_owner(hold, imu, imu_cfg, imu_gap_max_s, rec)
+                        imu_error = None if imu_error is None else f"imu_{imu_error}"
+                        streams_next = time.monotonic() + OWNER_STREAMS_EVERY_S
+                    elif depth_dev is not None:
                         depth_error = _start_depth(depth_dev, imu, depth, imu_cfg, depth_cfg, imu_gap_max_s, rec)
                         imu_error = None if depth_error is None else f"depth_{depth_error}"
                     else:
@@ -791,10 +940,13 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth) 
                         break
                     end = time.monotonic() + args.seconds  # --seconds of sensor observation, from its start
                 obs.cycle()
+                if hold is not None and imu_started and time.monotonic() >= streams_next:
+                    rec.put(_owner_streams(hold, final=False))
+                    streams_next = time.monotonic() + OWNER_STREAMS_EVERY_S
                 time.sleep(max(0.0, CYCLE_S - (time.monotonic() - t0)))
             if imu_error is not None:
                 result = f"{imu_error}_failed"
-            elif (imu_dev is not None or depth_dev is not None) and not imu_started:
+            elif (imu_dev is not None or depth_dev is not None or hold is not None) and not imu_started:
                 result = "depth_not_started" if depth_dev is not None else "imu_not_started"  # the link never opened
             else:
                 result = "ok"
@@ -813,7 +965,21 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth) 
             imu_stopped = True
             sensor_dev = depth_dev if depth_dev is not None else imu_dev
             obs.depth_end_ns = time.monotonic_ns()  # the sensors' stop: the receipt gaps end here (round 3 P2-2)
-            if imu_started:
+            if hold is not None:
+                try:
+                    if owner_face is not None:
+                        owner_face.stop()
+                    hold.close()  # the owner closed (its callbacks ended), then the lock let go; a failed close keeps it
+                except Exception as exc:  # noqa: BLE001 -- callbacks may still run: the record cannot be complete
+                    imu_stopped = False
+                    rec.put({"t": "imu_error", "stage": "stop", "error": f"{type(exc).__name__}: {exc}",
+                             "host_ns": time.monotonic_ns()})
+                    if result == "ok":
+                        result = "imu_stop_failed"
+                obs.drain_imu()
+                if imu_started:
+                    rec.put(_owner_streams(hold, final=True))
+            elif imu_started:
                 try:
                     sensor_dev.stop()  # its callbacks have ended when it returns; the last samples are read below
                 except Exception as exc:  # noqa: BLE001 -- callbacks may still run: the record cannot be complete
