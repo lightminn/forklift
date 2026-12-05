@@ -699,3 +699,25 @@ def test_the_full_transport_exit_needs_the_mission_done():
                            full_transport=True) == (1, "deadline_before_done")
     assert rr.exit_verdict("disarm_unconfirmed", "deadline", done, ok, full_transport=True)[0] == 1
     assert rr.exit_verdict("confirmed", "exception:X", done, ok, full_transport=True) == (1, "exception:X")
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_the_full_transport_hil_scan_leaves_the_pallet_out_once_loaded(base_prep, full):
+    """Transport plan PR-a 11 (the completion condition of PR-c 5 brought forward): the synthetic LiDAR's pallet box
+    is fixed, and the carried pallet's front stops 5 cm short of it at the extract's end -- so in the full transport
+    the box leaves the scan once the pallet is loaded and stays out after the lowering (the pallet out of the scan
+    plane; PR-c's moving model replaces this). S10 casts it as before."""
+    prep = dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs(),
+                               paths=dataclasses.replace(base_prep.paths, full_transport=full))
+    host = real_host(rr.RUN_HOST_CFG, client=Client.HIL)
+    sources = rr.make_hil_sources(prep, host, HilFake(FreshMcu(flags=HIL_FLAGS)))
+    loop = SimpleNamespace(loaded=lambda: loop.is_loaded, is_loaded=False)
+    for fn in sources.on_assembled:
+        fn(loop)
+    pallet = rr.pallet_box(prep.cfg)
+    assert pallet in sources.scans.boxes
+    loop.is_loaded = True
+    assert (pallet in sources.scans.boxes) is (not full)
+    loop.is_loaded = False  # lowered: the pallet stays out of the scan plane
+    assert (pallet in sources.scans.boxes) is (not full)
+    assert all(tuple(b) in sources.scans.boxes for b in prep.obstacles)

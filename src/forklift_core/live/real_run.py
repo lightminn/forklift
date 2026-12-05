@@ -820,7 +820,18 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
     from forklift_core.localization.start_reloc import base_from_rear
 
     box: dict = {}
-    boxes = list(prep.obstacles) + [pallet_box(prep.cfg)]
+    fixed, pallet = list(prep.obstacles), pallet_box(prep.cfg)
+    if getattr(prep.paths, "full_transport", False):
+        # transport plan PR-a 11: the box is fixed, and at the extract's end the carried pallet's front stands 5 cm
+        # short of it -- in the full transport it leaves the scan once loaded and stays out after the lowering (the
+        # pallet out of the scan plane, PR-c 5's completion condition; PR-c's moving model replaces this)
+        def boxes():
+            loop = box.get("loop")
+            if loop is not None and not box.get("pallet_gone") and loop.loaded():
+                box["pallet_gone"] = True
+            return fixed if box.get("pallet_gone") else fixed + [pallet]
+    else:
+        boxes = fixed + [pallet]
     scan = ss.SyntheticScan(transport, Client.HIL, prep.start_ns, odom_pose=lambda: box["loop"].odom_pose,
                             boxes=boxes, mount=lidar_mount(prep),
                             active=lambda: "loop" in box and bool(box["loop"].permit.session_started))
