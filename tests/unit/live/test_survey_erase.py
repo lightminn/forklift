@@ -564,16 +564,82 @@ def test_a_blob_is_judged_whole_across_the_zone_edge():
 
 
 def test_the_supplement_may_clear_the_suspect_blob_and_nothing_else():
-    """Plan 2.3-6 (Codex 10/11th round P2): allowed = the suspect cells dilated minus fixed-object footprints."""
+    """Plan 2.3-6 (Codex 10/11th round P2, C3c-2b sketch rounds 3-4): allowed = the suspect cells dilated minus
+    fixed-object footprints; inside the final grid a cell occupied by the main record's recount and not by both
+    records' is cleared, outside it the main record's own Karto cell is lost; allowed cells are not counted."""
     person = _cells(LAT, _blob(1.0, 1.0, 6))
     leg = _cells(LAT, [(1.45, 1.1)])  # 0.15 m past the person's dilated edge
     main = person | leg
-    assert se.supplement_cleared_other(main, leg, person, LAT, []).size == 0
-    assert _at(LAT, se.supplement_cleared_other(main, np.zeros_like(main), person, LAT, [])) == [(1.45, 1.1)]
+    allowed = se.allowed_clear(person, LAT, [])
+    everywhere, nowhere = np.ones_like(main), np.zeros_like(main)
+
+    def counts(occ):
+        return _counts_on(occ, 10, 10)
+
+    assert se.supplement_cleared_other(counts(main), counts(leg), allowed, 2, 0.1, everywhere, nowhere).size == 0
+    assert _at(LAT, se.supplement_cleared_other(counts(main), counts(nowhere), allowed, 2, 0.1, everywhere,
+                                                nowhere)) == [(1.45, 1.1)]
     post = se.FixedObjectFootprint("post", (0.97, 0.97), 0.0)  # the person's corner cell is a measured post
-    assert _at(LAT, se.supplement_cleared_other(main, leg, person, LAT, [post])) == [(1.0, 1.0)]
-    allowed = se.allowed_clear(person, LAT, [post])
-    assert not allowed[LAT.index(1.0, 1.0)] and allowed[LAT.index(1.05, 1.0)] and allowed[LAT.index(1.30, 1.30)]
+    with_post = se.allowed_clear(person, LAT, [post])
+    assert _at(LAT, se.supplement_cleared_other(counts(main), counts(leg), with_post, 2, 0.1, everywhere,
+                                                nowhere)) == [(1.0, 1.0)]
+    assert not with_post[LAT.index(1.0, 1.0)] and with_post[LAT.index(1.05, 1.0)] and \
+        with_post[LAT.index(1.30, 1.30)]
+    # Codex C3c-2b sketch round 3 P2: the leg's cell cut off the final grid (outside final_cover) is lost when the
+    # main record's own Karto grid held it; a cell Karto drops at the edge either way is not
+    cover = ~leg
+    assert _at(LAT, se.supplement_cleared_other(counts(main), counts(main), allowed, 2, 0.1, cover,
+                                                leg)) == [(1.45, 1.1)]
+    assert se.supplement_cleared_other(counts(main), counts(main), allowed, 2, 0.1, cover, nowhere).size == 0
+
+
+@pytest.mark.parametrize("phase_a, phase_b", [((0.173, 0.0), (0.195, 0.0)), ((0.195, 0.0), (0.173, 0.0))])
+def test_cells_and_fixed_object_ids_are_carried_from_their_own_lattice(phase_a, phase_b):
+    """Codex C3c-2b sketch rounds 2-3 P2-6: two maps' own lattices 0.022 m apart either way -- a cell is carried to
+    the cell holding its centre (within half a cell), and the post's cells keep the post's id judged on their own
+    lattice, so a post cell pairs only with a post cell."""
+    a = se.Lattice.covering(RES, -1.0, 3.0, -1.0, 3.0, phase=phase_a)
+    b = se.Lattice.covering(RES, -1.0, 3.0, -1.0, 3.0, phase=phase_b)
+    cells = a.empty()
+    cells[a.index(1.0, 1.0)] = True
+    got = np.argwhere(se.carry_cells(cells, a, b))
+    assert len(got) == 1
+    (xa, ya), (xb, yb) = a.centre(*a.index(1.0, 1.0)), b.centre(*got[0])
+    assert abs(xa - xb) <= RES / 2 + 1e-9 and abs(ya - yb) <= 1e-9
+    post = se.FixedObjectFootprint("P2", (1.2, 0.5), 0.3)
+    ga, gb = se.carry_groups(a, b, [post]), se.carry_groups(b, b, [post])
+    assert ga and all(ids == {"P2"} for ids in ga.values())
+    ref = b.empty()
+    for r, c in ga:
+        ref[r, c] = True
+    fin = b.empty()
+    for r, c in gb:
+        fin[r, c] = True
+    assert len(se.match_cover(ref, fin, b, ref_groups=ga, final_groups=gb)) <= abs(len(ga) - len(gb))
+    other = b.empty()
+    other[b.index(1.2, 0.5)] = True  # an ordinary cell where the post's centre is: not a post cell
+    assert len(se.match_cover(ref & other, other, b, ref_groups=ga, final_groups={})) == int((ref & other).sum())
+
+
+@pytest.mark.parametrize("phase_b", [(0.025, 0.025), (-0.025, 0.0), (0.0249999999, 0.0250000001)])
+def test_occupancy_cells_and_ids_take_one_shift_at_a_half_cell(phase_b):
+    """Codex C3c-2b-2 code round 1 P2-1: at a half-cell phase difference a map's occupancy (``on_lattice``), cells
+    (``carry_cells``) and fixed-object ids (``carry_groups``) all land on the same cells -- one shift, not one
+    rounding per cell."""
+    grid = se.KartoGrid(offset=(0.0, 0.0), resolution=RES, width=60, height=60)
+    a = se.Lattice.around(grid, (0.5, 2.5, 0.5, 2.5))
+    b = se.Lattice.covering(RES, -1.0, 4.0, -1.0, 4.0, phase=phase_b)
+    post = se.FixedObjectFootprint("P1", (1.5, 1.5), 0.2)
+    occ = np.full((60, 60), se.FREE, np.int8)
+    fp = se.footprint(a, post)
+    cells = np.argwhere(fp)
+    for r, c in cells:
+        x, y = a.centre(r, c)
+        occ[int(round(y / RES)), int(round(x / RES))] = se.OCC
+    on = se.occupied(se.on_lattice(occ, grid, b))
+    carried = se.carry_cells(fp, a, b)
+    groups = se.carry_groups(a, b, [post])
+    assert np.array_equal(on, carried) and set(map(tuple, np.argwhere(carried))) == set(groups)
 
 
 # --- the erase block the report accepts (Codex C3c rounds 1-3 P1/P2) ----------------------------------------------

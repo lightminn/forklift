@@ -349,7 +349,8 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
               "forced": forced, "records": list(records or []),
               "settings": settings_view(settings) if settings is not None else None, "fit": fit,
               "pass_id": pass_id, "sends_sha256": digest.hexdigest(), "laser": laser,
-              "mask": None if masker is None else {"sha256": mask_sha256, **masked}, "send_all": send_all}
+              "mask": None if masker is None else {"sha256": mask_sha256, **masked}, "send_all": send_all,
+              "fallback": None if masker is None else masker.fallback_info}
     (out / "drive.json").write_text(json.dumps(result, indent=1))
     return result
 
@@ -749,8 +750,8 @@ def site_survey_report(*, survey: Path, final_raw: bytes, fit_raw: bytes, site_c
     and the erase check's ``person_suspected`` the only reason; the erase check must name the layout's fixed objects.
     The records are copied once and every check, hash and scan summary reads the copy; a record replaced meanwhile is
     ``records_changed``. An erase block is taken only with its evidence re-read now as build ``build_k``'s
-    (``real_survey_erase.erase_evidence_problem``, C3c-2 D7); until the supplement build (C3c-2b) a supplement is
-    never offered (``SUPPLEMENT_BUILDS``), ``supplement_end_ok`` shows the end condition alone."""
+    (``real_survey_erase.erase_evidence_problem``, C3c-2 D7). A supplement build (two records) never offers another
+    supplement; ``supplement_end_ok`` shows the end condition alone."""
     survey = Path(survey)
     with tempfile.TemporaryDirectory(prefix="site_survey_") as snap:
         # every reading below is of one copy of the records: the hashes published in ``raw`` are of the bytes checked
@@ -940,7 +941,7 @@ def _l4_bound(l4: dict, *, record_sha: str, inputs: dict, settings: Settings) ->
     return all(v is not None for v in want.values()) and all(l4.get(k) == v for k, v in want.items())
 
 
-SUPPLEMENT_BUILDS = False  # C3c-2b: the supplement build; until then no report offers a supplement (exit 5)
+SUPPLEMENT_BUILDS = True  # C3c-2b-2: ``all`` builds a supplement folder (plan 2.9); a main-only report may offer one
 
 
 def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw: bytes, site_check: dict, l4: dict,
@@ -1005,8 +1006,10 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     fixed_sha = sr.fixed_objects_sha256(layout)
     unbound = None if erase is None else survey_erase.erase_block_problem(erase)  # Codex C3c round 1 P1, 2 P2
     if erase is not None and unbound is None:  # C3c-2 D7: the evidence is this build's, read again now
-        unbound = "erase_unbound" if build_k is None else rse.erase_evidence_problem(erase, survey, build_k, fit_raw,
-                                                                                         final_raw)
+        sp = kinds.get("slam_params")  # the build's copies select read (a supplement build, Codex round 4 P2-2)
+        unbound = "erase_unbound" if build_k is None else rse.erase_evidence_problem(
+            erase, survey, build_k, fit_raw, final_raw,
+            copies=None if not sp else {f"inputs/{sp}", "site_layout.yaml"})
     if unbound:  # a block of the wrong form is not taken at all: not its verdict, map, layout or reasons
         erase = {"verdict": "unbound", "map_id": None}
     ran = erase is not None and not unbound
@@ -1187,7 +1190,8 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
 
     C3c-2a: ``manual`` (a ``survey_mask_edit/1``) is read once and checked before ``b<k>/`` is reserved (a rectangle
     meeting the zone: ``mask_inside_zone``), its bytes copied to ``b<k>/mask_edit.json`` for the runner's mask step;
-    ``no_auto_erase`` leaves the auto entries out. A folder with a supplement record is refused until C3c-2b. After
+    ``no_auto_erase`` leaves the auto entries out. A folder with its supplement record (plan 2.9) also gets
+    ``b<k>/survey_main/``, the main record's copy for the main-only passes. After
     the runner the erase check (``erase``: ``real_survey_erase.erase_check`` with the build's paths) runs on the final
     bundle and its block, written to ``b<k>/erase.json``, goes in the report; a mask touching the zone (runner 4) is
     exit 2 with ``b<k>/mask_refusal.json``; inputs the erase check finds changed are exit 3. The folder is synced after
@@ -1198,8 +1202,6 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
     if not (folder / "survey.jsonl").is_file() or not (folder / "site_record.yaml").is_file():
         return 2, {"ok": False, "reason": f"input_refused: not a survey folder {folder}", "report": None,
                    "build": None}
-    if len(survey_paths(folder)) > 1:
-        return 2, {"ok": False, "reason": "input_refused: supplement build (C3c-2b)", "report": None, "build": None}
     edit_raw = None
     if manual is not None:
         from forklift_core.live import site_record as sr
@@ -1233,9 +1235,21 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
     except (OSError, ValueError, KeyError) as exc:
         line["reason"] = f"input_refused: {type(exc).__name__}: {exc}"
         return 2, line
-    if len(staged) > 1:  # a supplement added after the first look (Codex C3c-2 round 2 P2-4: the staged list)
-        line["reason"] = "input_refused: supplement build (C3c-2b)"
-        return 2, line
+    if len(staged) > 1:
+        # the main-only passes (first, fit, main) read the main record's copy, made from this snapshot, never the
+        # folder again (plan 2.9, Codex C3c-2b sketch round 2 P2-1); a record refused is an input refusal, not the
+        # environment (Codex C3c-2b-2 code round 1 P2-4)
+        bad, _records = check_records(staged, settings)
+        if bad:
+            line["reason"] = f"input_refused: {json.dumps([list(b) for b in bad])}"
+            return 2, line
+        try:
+            (build / "survey_main").mkdir()
+            for n in ("survey.jsonl", "survey.jsonl.ok", "site_record.yaml"):
+                shutil.copyfile(snap / n, build / "survey_main" / n)
+        except OSError as exc:
+            line["reason"] = f"environment: cannot copy the main record: {type(exc).__name__}: {exc}"
+            return 3, line
     if edit_raw is not None:
         _edit, why = rse.read_mask_edit(edit_raw, zone=record.zone, k=k)
         if why:
@@ -1249,6 +1263,7 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
     final_bundle = folder.parent / f"{folder.name}b{k}"
     run_env = {**os.environ, **(env or {}), "VEHICLE": str(copies["vehicle"]), "LIDAR": str(copies["lidar"]),
                "LAYER": str(copies["layer"]), "PARAMS": str(copies["slam_params"]),
+               "LAYOUT": str(copies["site_layout"]),
                "NO_AUTO_ERASE": "1" if no_auto_erase else ""}
     rc = subprocess.run(["bash", str(runner), str(build), str(snap), str(final_bundle)], env=run_env, stdout=sys.stderr,
                         check=False).returncode
@@ -1259,6 +1274,11 @@ def build_all(folder: Path, *, site_layout: Path, vehicle: Path, lidar: Path, la
         line["reason"] = (build / "runner_reason").read_text().strip() if (build / "runner_reason").exists() \
             else ("refused" if rc == 2 else "environment")
         return rc, line
+    if rc == 1 and (build / "runner_reason").exists():
+        # a verdict with its reason (select: supplement_end_not_at_start -- survey again), before the parts check
+        # (Codex C3c-2b sketch round 3 item 3)
+        line["reason"] = (build / "runner_reason").read_text().strip()
+        return 1, line
     parts = {n: build / f for n, f in (("final", "final/build_report.json"), ("fit", "fit.json"),
                                         ("site_check", "site_check.json"), ("l4", "l4.json"))}
     missing = [n for n, p in parts.items() if not p.exists()]
@@ -1327,12 +1347,19 @@ def mask_build(build: Path, *, settings: Settings, slam_params: Path, no_auto: b
             raise rse.Refused("fit_not_this_first_build", str(build / "fit.json"))
         F = tuple(float(v) for v in fit["transform"])
         zone = tuple(float(v) for v in sr.load_site_record(build / "survey" / "site_record.yaml").zone)
-        current = {r["name"]: r["sha256"] for r in rep.get("records") or []}
+        # the auto entries replay the first pass's records (the main record alone); a hand rectangle's source is
+        # checked against the build's whole survey snapshot, both records with a supplement (Codex C3c-2b sketch
+        # round 2 P2-3)
+        replay = {r["name"]: r["sha256"] for r in rep.get("records") or []}
+        bad, snapshot = check_records(survey_paths(build / "survey"), settings)
+        if bad:
+            raise rse.Refused("records_changed", json.dumps([list(p) for p in bad]))
+        current = {r["name"]: r["sha256"] for r in snapshot}
         entries, chains = [], {}
         if not no_auto:
             grid = fbundle.karto_grid(res)
             raws = {}
-            for name, digest in current.items():
+            for name, digest in replay.items():
                 raws[name] = (build / "survey" / name).read_bytes()
                 if hashlib.sha256(raws[name]).hexdigest() != digest:
                     raise rse.Refused("records_changed", name)
@@ -1403,7 +1430,7 @@ def mask_build(build: Path, *, settings: Settings, slam_params: Path, no_auto: b
                "chains": sorted(mask["chains"]), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
-SELECT_KIND = "survey_supplement_select/1"
+SELECT_KIND = rse.SELECT_KIND
 SELECT_RADIUS_M = 3.0  # plan 2.3-6: a supplement scan within 3 m of a suspect's centre is sent whatever the gate says
 
 
@@ -1743,6 +1770,8 @@ def main(argv=None) -> int:
             p.add_argument("--send-all", type=Path, default=None,
                            help="with --fit: the build's select.json (both records: the supplement scans it chose)")
             p.add_argument("--send-all-sha256", default=None, help="with --send-all: the hash the select step printed")
+            p.add_argument("--fallback-pass", type=Path, default=None,
+                           help="with --mask: the build's control pass, placing the records a mask chain did not map")
         if name == "mask":
             p.add_argument("build", type=Path, help="the build folder b<k> (its first pass, fit and survey copy)")
             p.add_argument("--slam-params", type=Path, required=True)
@@ -1930,26 +1959,6 @@ def main(argv=None) -> int:
             fit, why = read_fit(a.fit, records=records, settings=settings, first_report=a.first_report)
             if why:
                 bad = [*bad, (0, why)]
-        masker = mask_sha = None
-        if a.cmd == "drive" and a.mask is not None and not bad:
-            try:
-                from forklift_core.live import site_record as sr
-
-                zone = tuple(float(v) for v in sr.load_site_record(a.survey / "site_record.yaml").zone)
-                fit_raw = a.fit.read_bytes()  # the transform of the fit read_fit verified, by its hash
-                if hashlib.sha256(fit_raw).hexdigest() != fit["sha256"]:
-                    raise rse.Refused("mask_not_this_build", f"{a.fit} changed")
-                if not a.mask_sha256:
-                    raise rse.Refused("mask_not_this_build", "no --mask-sha256 (the hash the mask step printed)")
-                masker, mask_sha = rse.load_masker(a.mask, first_report_sha256=fit["report_sha256"],
-                                                   fit_sha256=fit["sha256"], slam_params=a.slam_params,
-                                                   laser_xyz_yaw=settings.laser_xyz_yaw, origin_cur=fit["origin_rear"],
-                                                   zone=zone, mask_sha256=a.mask_sha256,
-                                                   transform=json.loads(fit_raw)["transform"])
-            except (OSError, ValueError, yaml.YAMLError) as exc:
-                bad = [*bad, (0, "mask_unreadable", f"{type(exc).__name__}: {exc}")]
-            except rse.Refused as exc:
-                bad = [*bad, (0, exc.reason, str(exc))]
         send_all = keys = None
         if a.cmd == "drive" and a.send_all is not None and not bad:
             why = None
@@ -1973,6 +1982,28 @@ def main(argv=None) -> int:
                 why = f"{type(exc).__name__}: {exc}"
             if why is not None:
                 bad = [*bad, (0, "select_not_this_build", why)]
+        masker = mask_sha = None
+        if a.cmd == "drive" and a.mask is not None and not bad:
+            try:
+                from forklift_core.live import site_record as sr
+
+                zone = tuple(float(v) for v in sr.load_site_record(a.survey / "site_record.yaml").zone)
+                fit_raw = a.fit.read_bytes()  # the transform of the fit read_fit verified, by its hash
+                if hashlib.sha256(fit_raw).hexdigest() != fit["sha256"]:
+                    raise rse.Refused("mask_not_this_build", f"{a.fit} changed")
+                if not a.mask_sha256:
+                    raise rse.Refused("mask_not_this_build", "no --mask-sha256 (the hash the mask step printed)")
+                masker, mask_sha = rse.load_masker(a.mask, first_report_sha256=fit["report_sha256"],
+                                                   fit_sha256=fit["sha256"], slam_params=a.slam_params,
+                                                   laser_xyz_yaw=settings.laser_xyz_yaw, origin_cur=fit["origin_rear"],
+                                                   zone=zone, mask_sha256=a.mask_sha256,
+                                                   transform=json.loads(fit_raw)["transform"], records=records,
+                                                   fallback_pass=a.fallback_pass,
+                                                   send_all_sha256=(send_all or {}).get("sha256"))
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                bad = [*bad, (0, "mask_unreadable", f"{type(exc).__name__}: {exc}")]
+            except rse.Refused as exc:
+                bad = [*bad, (0, exc.reason, str(exc))]
         if not bad and a.cmd == "drive":
             try:
                 inputs = make_inputs(paths, settings, origin_rear=fit["origin_rear"] if fit else (0.0, 0.0, 0.0),
