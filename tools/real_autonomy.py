@@ -1274,7 +1274,11 @@ def _cleanup(held, prep, record, end) -> bool:
                         prep.jobs.close()
             finally:
                 dfd = getattr(held, "claim_dir_fd", None)
-                if dfd is not None and end.get("claim_released") is not False:
+                # the writer confirmed stopped (no run: none was started); a writer still alive or a failed close
+                # may still reach /proc/self/fd/<fd> -- kept, the process end closes it (Codex round 23 P2)
+                writer_done = held.run is None or (late is not None and not any(
+                    str(x).startswith("recovery_writer") for x in late))
+                if dfd is not None and end.get("claim_released") is not False and writer_done:
                     # the pinned state directory, once the workers (the recovery writer among them) stopped and
                     # nothing is held in it (Codex transport round 22 P2); kept with a claim still held
                     held.claim_dir_fd = None

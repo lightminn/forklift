@@ -61,7 +61,9 @@ class RealCuspMonitor:
             return TickResult(tracking)
         now_s = float(now_s)
         self._progress.append((now_s, float(raw.progress_m)))
-        while self._progress and now_s - self._progress[0][0] > STALL_WINDOW_S:
+        # the window's old end is the newest sample at least STALL_WINDOW_S old (the ticks are wake-up times and never
+        # land on the boundary exactly: Codex transport round 23 P1)
+        while len(self._progress) > 1 and now_s - self._progress[1][0] >= STALL_WINDOW_S - 1e-9:
             self._progress.popleft()
         reason = None
         if raw.status == "failed":

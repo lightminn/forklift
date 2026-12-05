@@ -129,13 +129,20 @@ def test_a_creeping_stall_before_a_transport_cusp_stands_on_zero_then_ends_cusp_
     run_until(r, near)
     frozen["on"] = True
     k, t0 = len(r.transport.sent), r.loop._t(r.now)  # noqa: SLF001
-    run_until(r, lambda rec: r.core.hooks.cusp_monitor().stop is not None)
+    for _ in range(400):
+        k_tick = len(r.transport.sent)
+        r.tick()
+        if r.core.hooks.cusp_monitor().stop is not None:
+            break
     stop = r.core.hooks.cusp_monitor().stop
-    assert stop["reason"] == "no_progress" and stop["phase"] == "transport"
-    t_stop, k_stop = r.loop._t(r.now), len(r.transport.sent)  # noqa: SLF001
+    assert stop is not None and stop["reason"] == "no_progress" and stop["phase"] == "transport"
+    # the detection tick's own output: wheels 0 on both sides (Codex transport round 23 P1)
+    on_tick = [m for _, _, _, m in r.transport.sent[k_tick:] if isinstance(m, Drive)]
+    assert on_tick and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in on_tick), on_tick
+    t_stop, k_stop = r.loop._t(r.now), k_tick  # noqa: SLF001
     # the 2 s window may already hold the last millimetres of the slow approach before the freeze
     assert 1.5 <= t_stop - t0 <= 2.5
-    creep = [m for _, _, _, m in r.transport.sent[k:k_stop] if isinstance(m, Drive) and m.left_wheel_rad_s]
+    creep = [m for _, _, _, m in r.transport.sent[k:k_stop] if isinstance(m, Drive) and m.left_wheel_rad_s]  # before
     assert creep, "the tracker kept asking while held"
     run_until(r, lambda rec: r.core.commands.status != "running")
     assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "cusp_off_tolerance")

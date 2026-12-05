@@ -75,7 +75,8 @@ def assert_restored_and_held(rows, replies) -> None:
     nothing moved."""
     assert [e for e in events(rows, "recovery_record") if e.get("event") == "restored"], "no restore"
     assert replies["status"]["field_recovery"] is not None, replies["status"]
-    assert replies["submit"]["t"] != "ack", replies["submit"]
+    # the submit reached the mission guard and was refused for the recovery (Codex round 23 P2), not for anything else
+    assert replies["submit"]["t"] != "ack" and "recovery_required" in json.dumps(replies["submit"]), replies
     assert not [q for q in events(rows, "frame_queued") if q["speed_mps"] != 0.0]
 
 
@@ -83,22 +84,31 @@ def args_for(state: Path) -> list:
     return ["--full-transport", "--recovery-state", str(state)]
 
 
-def answer_until_latched(c: Console, timeout_s: float) -> list:
-    """Every operator request answered ``confirm`` until the permit latches (the mission's end); the kinds answered."""
+def answer_until_ended(c: Console, run: Runner, timeout_s: float) -> list:
+    """Every operator request answered ``confirm`` until the runner process ends by itself (``mission_done`` through
+    the closing -- whose ticks publish no status, so the console's LATCHED may never be seen; Codex round 23 P2) or
+    the permit latches; the kinds answered."""
     answered, seen = [], set()
     end = time.monotonic() + timeout_s
     while time.monotonic() < end:
+        if run.proc.poll() is not None:
+            return answered
         s = c.status
         if s is not None and s["permit"]["state"] == "LATCHED":
             return answered
         op = None if s is None else s.get("operator_request")
         if op is not None and op["serial"] not in seen:
             seen.add(op["serial"])
-            r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+            try:
+                r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+            except AssertionError:
+                if run.proc.poll() is not None:
+                    return answered  # the run ended while asking
+                raise
             assert r["t"] == "ack", r
             answered.append(op["kind"])
         time.sleep(0.05)
-    raise AssertionError(f"not latched in {timeout_s} s; answered {answered}; status {c.status}")
+    raise AssertionError(f"not ended in {timeout_s} s; answered {answered}; status {c.status}")
 
 
 def stage_of_frames(rows) -> dict:
@@ -127,7 +137,7 @@ def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn
     closed_record(state)
     run = Runner(mcu_model, out, duration_s=FULL_DURATION_S, extra_args=args_for(state))
     c = Console(run.port)
-    opened_seen = False
+    opened_seen, code = False, None
     try:
         with explained(run):
             start_s10(c, answer=False)
@@ -138,14 +148,12 @@ def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn
                 if c.status is not None and c.status.get("operator_request") is not None:
                     break
                 time.sleep(0.05)
-            answered = answer_until_latched(c, FULL_DURATION_S - 60)
+            answered = answer_until_ended(c, run, FULL_DURATION_S - 60)
+            code = run.finish(timeout=60)  # no signal: the run ends itself on mission_done (PR-a 8)
     finally:
         c.close()
-    try:
-        code = run.finish(timeout=60)  # no signal: the run ends itself on mission_done (PR-a 8, Codex round 22 P1)
-    except Exception:
-        run.finish(signal.SIGTERM)
-        raise
+        if code is None:  # any failure above: the runner still ends and its pipes close
+            run.finish(signal.SIGTERM)
     rows = run.rows()
     end = complete(rows, code)
     assert end["reason"] == "mission_done", end["reason"]

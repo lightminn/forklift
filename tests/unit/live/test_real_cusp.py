@@ -76,3 +76,35 @@ def test_a_new_leg_tracker_or_phase_resets_the_stop():
     assert not tick(m, 1.06, trk, cmd(), phase="return_home").hold and m.stop is None
     m.reset()
     assert m.stop is None
+
+
+def test_a_stall_on_ticks_that_never_land_on_the_two_second_boundary_is_still_caught():
+    """Codex transport round 23 P1: the loop's ticks are wake-up times (20.1 ms apart here) -- the window keeps the
+    newest sample at least 2 s old, so a held stall is caught within one tick of 2 s, whatever the spacing."""
+    m, trk = RealCuspMonitor(), Trk(remaining=0.04)
+    t, caught = 1.0, None
+    for k in range(200):
+        r = tick(m, t, trk, cmd(progress=0.58))
+        if r.hold:
+            caught = t
+            break
+        t += 0.0201
+    assert caught is not None and 2.0 <= caught - 1.0 <= 2.0 + 0.0201 + 1e-9
+    assert m.stop["reason"] == "no_progress"
+
+
+def test_a_window_with_progress_older_than_two_seconds_is_not_a_stall():
+    """The sample kept at the window's old end is the newest at least 2 s old: progress made before it does not count
+    against a stall, progress inside it does."""
+    m, trk = RealCuspMonitor(), Trk(remaining=0.04)
+    t = 1.0
+    for k in range(120):  # 2.4 s, the first 0.3 s moving 2 cm, then held
+        tick(m, t, trk, cmd(progress=0.58 + min(k, 15) * 0.0013))
+        t += 0.0201
+    assert m.stop is not None and m.stop["reason"] == "no_progress"
+    m2 = RealCuspMonitor()
+    t = 1.0
+    for k in range(100):  # 2.01 s moving 1.5 cm in all: never a stall
+        r = tick(m2, t, trk, cmd(progress=0.58 + k * 0.00015))
+        assert not r.hold
+        t += 0.0201

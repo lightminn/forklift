@@ -115,6 +115,9 @@ class LoopTtyTransport:
         self.resyncs = 0
         self.read_done_ns: int | None = None
         self._ownership = None  # the recovery claim (RealTtyTransport.open, or ``claim`` on a HIL pty; PR-a 6)
+        # a claimed HIL link's revocation (a record close that lost its owner, Codex transport round 23 P2): the run's
+        # stop reason reads it with a claim held; nothing else here changes (RealTtyTransport keeps its own)
+        self.revoked: str | None = None
 
     # --- the durable recovery record's claim (P4b-1; the HIL link's opt-in claim, transport plan PR-a 6) ----------
     @property
@@ -131,6 +134,11 @@ class LoopTtyTransport:
             raise ValueError("this link already holds a claim")
         self._ownership = rec.claim_ownership(run_id, rec.mcu_lock_of(self.fd, path), recovery_paths)
         return self._ownership
+
+    def revoke(self, reason: str) -> None:
+        """The first reason only (RealTtyTransport overrides this with its permission's own revocation)."""
+        if self.revoked is None:
+            self.revoked = str(reason)
 
     def release_claim(self, timeout_s: float = 1.0) -> bool:
         """Release the claim (twice at most) before the caller closes the fd; True when released or none held."""

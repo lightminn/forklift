@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import contextlib
+
 import pytest
 import yaml
 
@@ -832,7 +834,7 @@ def test_the_pinned_state_directory_outlives_the_record_writer(tmp_path):
     def close_workers():
         os.fstat(dfd)  # raises if already closed
         seen.append("workers")
-        return None
+        return []  # nothing late (RealRun.close_workers' list)
     held = SimpleNamespace(claimed=SimpleNamespace(release_claim=lambda: True),
                            pty=SimpleNamespace(close=lambda keep_fd=False: 0), server=None,
                            run=SimpleNamespace(close_workers=close_workers, sources=SimpleNamespace(transport=None)),
@@ -842,3 +844,61 @@ def test_the_pinned_state_directory_outlives_the_record_writer(tmp_path):
     assert seen == ["workers"] and held.claim_dir_fd is None
     with pytest.raises(OSError):
         os.fstat(dfd)
+
+
+@pytest.mark.parametrize("late", [["recovery_writer"], ["recovery_writer:RuntimeError"], "raise"])
+def test_a_record_writer_still_alive_keeps_the_pinned_state_directory(tmp_path, late):
+    """Codex transport round 23 P2: ``close_workers`` names a writer still alive after its timeout (or fails) -- a late
+    job may still open ``/proc/self/fd/<fd>``, so the fd is kept open (the process end closes it)."""
+    import os
+
+    dfd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+
+    def close_workers():
+        if late == "raise":
+            raise RuntimeError("workers")
+        return late
+    held = SimpleNamespace(claimed=SimpleNamespace(release_claim=lambda: True),
+                           pty=SimpleNamespace(close=lambda keep_fd=False: 0), server=None,
+                           run=SimpleNamespace(close_workers=close_workers, sources=SimpleNamespace(transport=None)),
+                           sources=None, claim_dir_fd=dfd)
+    record = SimpleNamespace(put=lambda row: None, close=lambda end: True)
+    try:
+        with contextlib.suppress(RuntimeError):
+            tool._cleanup(held, SimpleNamespace(jobs=None), record, {})
+        assert held.claim_dir_fd == dfd
+        os.fstat(dfd)
+    finally:
+        os.close(dfd)
+
+
+def test_a_hil_close_losing_its_owner_ends_the_run_as_the_revocation(tmp_path):
+    """Codex transport round 23 P2: on the HIL link the withdrawn close's ``NotOwner`` revokes the link (as on the
+    vehicle's) -- the run's stop reason and the close wait's clean-end override both see it, ``mission_done`` included."""
+    import os
+    import tty
+
+    import real_loop_transport as rlt
+
+    from forklift_core.live.real_run import RealRun
+
+    m, s = os.openpty()
+    tty.setraw(s)
+    try:
+        tr = rlt.LoopTtyTransport(s)
+        own, dfd = tool._hil_claim(tr, s, tmp_path / "state", "run-h")
+        assert tr.revoked is None
+        run = SimpleNamespace(sources=SimpleNamespace(transport=tr, replay=None),
+                              loop=SimpleNamespace(fatal_source=None, session=SimpleNamespace(results=[])),
+                              settle_record_closes=lambda **k: None)
+        assert RealRun.stop_reason(run, 0, 10**12, None) is None
+        tr.revoke("record_owner_lost")
+        tr.revoke("later")  # the first reason stays
+        assert RealRun.stop_reason(run, 0, 10**12, None) == "revoked:record_owner_lost"
+        end = {}
+        assert tool._settle_closes(run, end, "mission_done") == "revoked:record_owner_lost" == end["reason"]
+        assert tr.release_claim() is True
+        os.close(dfd)
+    finally:
+        os.close(m)
+        os.close(s)
