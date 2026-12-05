@@ -703,8 +703,9 @@ class HilPty:
     def poll(self):
         return self.proc.poll()
 
-    def close(self, wait_s: float = 1.0) -> int | None:
-        if self.slave >= 0:
+    def close(self, wait_s: float = 1.0, *, keep_fd: bool = False) -> int | None:
+        """The model ended; the slave closed unless ``keep_fd`` (a claim whose release timed out keeps it)."""
+        if self.slave >= 0 and not keep_fd:
             fd, self.slave = self.slave, -1  # released once: a second close never closes a reused number
             try:
                 os.close(fd)

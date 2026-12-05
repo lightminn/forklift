@@ -703,13 +703,69 @@ def test_the_hil_claim_is_taken_in_the_runs_state_directory_and_released_before_
         own = tool._hil_claim(tr, s, tmp_path / "state", "run-h")
         assert tr.ownership is own and (tmp_path / "state" / rec.RECORD_NAME).exists()
         assert own.record.opened["unconfirmed"] is True  # a fresh state directory: the record opens unconfirmed
-        held = SimpleNamespace(claimed=tr, pty=SimpleNamespace(close=lambda: order.append(
-            ("pty_close", tr.ownership is None)) or 0), server=None, run=None, sources=None)
+        held = SimpleNamespace(claimed=tr, pty=SimpleNamespace(close=lambda keep_fd=False: order.append(
+            ("pty_close", tr.ownership is None, keep_fd)) or 0), server=None, run=None, sources=None)
         end = {}
         record = SimpleNamespace(put=lambda row: None, close=lambda end: True)
         tool._cleanup(held, SimpleNamespace(jobs=None), record, end)
-        assert order == [("pty_close", True)] and end["claim_released"] is True
+        assert order == [("pty_close", True, False)] and end["claim_released"] is True
         assert not own.still_current()
     finally:
         os.close(m)
         os.close(s)
+
+
+@pytest.mark.parametrize("how", ["same", "symlinked_dir", "symlinked_record"])
+def test_the_hil_claim_refuses_the_vehicles_state_directory(tmp_path, monkeypatch, how):
+    """Codex round 19 P1: a HIL claim on the vehicle's record would replace its generation and claim and could close
+    it on the model's DISARM -- the vehicle's directory, an alias of it or a link to its record is refused before
+    anything is written."""
+    import os
+    import tty
+
+    import real_loop_transport as rlt
+
+    from forklift_core.live import recovery_record as rec
+
+    vehicle = tmp_path / "vehicle"
+    vehicle.mkdir()
+    (vehicle / rec.RECORD_NAME).write_text("kept")
+    monkeypatch.setenv(rec.STATE_DIR_ENV, str(vehicle))
+    if how == "same":
+        target = vehicle
+    elif how == "symlinked_dir":
+        target = tmp_path / "alias"
+        target.symlink_to(vehicle)
+    else:
+        target = tmp_path / "run_state"
+        target.mkdir()
+        (target / rec.RECORD_NAME).symlink_to(vehicle / rec.RECORD_NAME)
+    m, s = os.openpty()
+    tty.setraw(s)
+    try:
+        tr = rlt.LoopTtyTransport(s)
+        with pytest.raises(ValueError, match="recovery_state_is_vehicle"):
+            tool._hil_claim(tr, s, target, "run-h")
+        assert tr.ownership is None
+        assert (vehicle / rec.RECORD_NAME).read_text() == "kept"
+        assert not (vehicle / rec.LOCK_NAME).exists()
+    finally:
+        os.close(m)
+        os.close(s)
+
+
+def test_a_hil_claim_whose_release_fails_keeps_the_fd_and_fails_the_run(tmp_path):
+    """Codex round 19 P2: as the vehicle's discard_fd, a release that timed out twice keeps the claimed fd (the model
+    still ends) and the run is a failure whatever the closing said."""
+    closed = []
+    tr = SimpleNamespace(release_claim=lambda: False)
+    held = SimpleNamespace(claimed=tr, pty=SimpleNamespace(close=lambda keep_fd=False: closed.append(keep_fd) or 0),
+                           server=None, run=None, sources=None)
+    end = {"reason": "deadline"}
+    rows = []
+    record = SimpleNamespace(put=rows.append, close=lambda end: rows.append(dict(end)) or True)
+    assert tool._cleanup(held, SimpleNamespace(jobs=None), record, end) is True
+    assert closed == [True] and end["claim_released"] is False
+    assert tool._hil_exit(end, True, 0) == tool.EXIT_FAILED  # 0: the closing's own verdict was ok
+    end["claim_released"] = True
+    assert tool._hil_exit(end, True, 0) == 0

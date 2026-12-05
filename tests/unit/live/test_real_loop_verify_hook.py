@@ -393,3 +393,21 @@ def test_without_a_hook_the_real_transport_is_as_before():
     t._motion_frame = lambda f: f.kind in ("ARM", "DRIVE")
     assert t.send_verify is None
     assert t._guard_args(SimpleNamespace(kind="DRIVE")) == ("autonomy", {})
+
+
+def test_a_busy_record_lock_on_a_continuation_discards_the_half_frame():
+    """Codex transport round 19 P2: a close holding the record's lock is only a wait for a first piece
+    (``recovery_busy:keep``, test_real_loop_withdrawn_close); for a half-sent DRIVE the same ``busy`` refuses the
+    continuation -- the half frame is discarded (link_stuck, the link reset) and the run stops, as before."""
+    v = Verify()
+    r, own, seen = rig_with(v, which=moving_frame)
+    half_drive(r)
+    k = len(r.transport.sent)
+    own.answers = ["busy"]
+    rec = r.tick()
+    assert r.transport.resyncs == 1
+    assert "continuation_refused:recovery_busy" in rec.notes, rec
+    assert "link_stuck" in (rec.reason or ""), rec
+    assert not any(kind == "DRIVE" and isinstance(m, Drive) and m.left_wheel_rad_s
+                   for _, kind, _, m in r.transport.sent[k:])
+    assert any(kind == "DISARM" for _, kind, _, _ in r.transport.sent[k:])

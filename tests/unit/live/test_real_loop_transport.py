@@ -254,4 +254,40 @@ def test_the_tick_that_schedules_the_release_already_stands_on_a_wait_frame():
     why, frames = hits[0]
     assert why == "slam_release"
     drives = [m for m in frames if isinstance(m, Drive)]
+    assert drives, frames  # a DRIVE really written on that tick (Codex round 19 P2: not vacuously all-zero)
     assert all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in drives)
+
+
+def test_a_half_moving_drive_before_the_release_is_never_finished_by_its_wait_frames():
+    """PR-a 5 (Codex transport plan round 19 P2): the extract's last moving DRIVE left half written (its first bytes
+    only) is not finished by what follows -- the extract's end brakes on zero DRIVEs and the release's wait frames
+    drop the old queue, so the half frame either is abandoned (the link reset, the stop side) or never completes."""
+    def last_moving_tick():
+        r = hold_rig()
+        n, pending, last = 0, None, None
+        while True:
+            k = len(r.transport.sent)
+            r.tick()
+            n += 1
+            if any(isinstance(m, Drive) and m.left_wheel_rad_s for _, _, _, m in r.transport.sent[k:]):
+                last = n
+            before, pending = pending, (r.core.slam or {}).get("pending_release")
+            if before is None and pending is not None:
+                return last, n
+            assert n < 8000
+    m, n = last_moving_tick()
+    assert m is not None and m < n
+    r = hold_rig()
+    for _ in range(m - 1):
+        r.tick()
+    r.transport.stall = True  # the extract's last moving DRIVE: only its first bytes out
+    r.tick()
+    half = r.transport.partial_frame
+    assert half is not None and getattr(half, "nonzero", False), half
+    r.transport.stall = False
+    k = len(r.transport.sent)
+    for _ in range(n - m + 5):
+        r.tick()
+    finished = [seq for _, _, seq, _m in r.transport.sent[k:] if seq == (int(half.seq) & 0xFFFF)]
+    assert not finished, (finished, r.loop.records[-1])
+    assert r.transport.resyncs >= 1, r.loop.records[-1]  # abandoned with the link reset (the stop side)

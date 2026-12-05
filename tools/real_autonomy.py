@@ -1052,8 +1052,17 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
         code = EXIT_FAILED
     finally:
         ok = _cleanup(held, prep, record, end)
+    return _hil_exit(end, ok, code)
+
+
+def _hil_exit(end: dict, ok: bool, code: int) -> int:
+    """The HIL run's exit code from its end row, the record's completeness and the body's verdict."""
+    from forklift_core.live import real_run as rr
+
     if not ok or end.get("model_exit") == 4:
         return rr.EXIT_RECORD  # the host's record or the model's log is not complete (round 1 P2)
+    if end.get("claim_released") is False:
+        return EXIT_FAILED  # Codex round 19 P2: the claim still held (its fd kept)
     if code == rr.EXIT_OK and end.get("model_exit") != 0:
         return EXIT_FAILED  # the model ended other than by the closing's own stop
     return code
@@ -1193,9 +1202,23 @@ def _hil_claim(transport, slave: int, state_dir: Path, run_id: str):
     from forklift_core.live import recovery_record as rec
 
     state_dir = Path(state_dir)
+    _refuse_vehicle_state(state_dir, rec)
     state_dir.mkdir(parents=True, exist_ok=True)
     paths = rec.RecordPaths(record=state_dir / rec.RECORD_NAME, lock=state_dir / rec.LOCK_NAME)
     return transport.claim(run_id, os.ttyname(slave), paths)
+
+
+def _refuse_vehicle_state(state_dir: Path, rec) -> None:
+    """Codex round 19 P1: the HIL claim never touches the vehicle's record -- its state directory (the env's and the
+    default), an alias of it, or a record / lock name that is a link, is refused (``ValueError``) before anything is
+    written."""
+    mine = state_dir.expanduser().resolve()
+    vehicles = {Path(p).expanduser().resolve() for p in (rec.default_paths().record.parent, rec.DEFAULT_STATE_DIR)}
+    if mine in vehicles:
+        raise ValueError(f"recovery_state_is_vehicle:{state_dir}")
+    for name in (rec.RECORD_NAME, rec.LOCK_NAME):
+        if (state_dir / name).is_symlink():
+            raise ValueError(f"recovery_state_is_vehicle:{state_dir / name} is a link")
 
 
 def _cleanup(held, prep, record, end) -> bool:
@@ -1207,7 +1230,9 @@ def _cleanup(held, prep, record, end) -> bool:
         end["claim_released"] = claimed.release_claim()  # PR-a 6: released before the pty's fd closes
     try:
         if held.pty is not None:
-            model_code = held.pty.close()
+            # Codex round 19 P2: a release timed out twice keeps the claimed fd (the vehicle's discard_fd); the model
+            # still ends, and the run fails (_hil_exit)
+            model_code = held.pty.close(keep_fd=end.get("claim_released") is False)
     finally:
         try:
             if held.server is not None:
