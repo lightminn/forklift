@@ -365,6 +365,8 @@ class RunPrep:
     hashes: dict
     check_plan: str
     kernels: dict = field(default_factory=dict)
+    # transport plan PR-a 10: the reference plan's leg lengths (m) by stage, the full transport's run-time margin
+    check_legs_m: dict = field(default_factory=dict)
     jobs: object = None
     replay: object = None  # replay_assembly.ReplayPlan (7r), None for every other run
     site: object = None  # real_site.SiteBundle of the operating run (U2b), None for every other run
@@ -755,6 +757,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    map_id=map_id, occupancy=occupancy, obstacles=obstacles, watches=watches, layer_cfg=layer_cfg,
                    budget_s=budget_s, overdue_end_s=overdue_end_s, channels=RealChannels(), epoch=epoch,
                    welcome=run_welcome(epoch), start_ns=int(clock()), hashes=hashes, check_plan=plan.status,
+                   check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
                    kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
                    lidar=real_lidar, site=site, owner_files=owner_files)
     if jobs_factory is None:
@@ -1272,6 +1275,31 @@ def assembly_refusal(prep: RunPrep, sources: RunSources) -> list:
     return out
 
 
+def _plan_stages(plan) -> list:
+    """The stages the reference plan has (a stage not planned is left out)."""
+    from forklift_core.live import real_case_a as rca
+
+    return [name for name in ("approach", "insert", *rca.FULL_TRANSPORT_LEGS) if getattr(plan, name, None) is not None]
+
+
+def run_time_budget_s(prep) -> float:
+    """The operating submit's run-time margin (U3b-1; transport plan PR-a 10): autonomy.yaml's
+    ``mission_time_budget_s``, and with the full transport that plus the reference plan's carry and return legs
+    (``real_case_a.full_transport_budget_s``) -- a leg missing refuses the run."""
+    from forklift_core.live import real_case_a as rca
+
+    base = run_time_setting(prep.data, "mission_time_budget_s", rca.MISSION_TIME_BUDGET_S)
+    if not prep.paths.full_transport:
+        return base
+    d = prep.data
+    try:
+        return rca.full_transport_budget_s(base, prep.check_legs_m, d.get("speeds") or {},
+                                           lift_target_m=run_time_setting(d, "lift_target_m", 0.0),
+                                           lift_rate_mps=run_time_setting(d, "lift_rate_mps", 0.0))
+    except ValueError as err:
+        raise AssemblyRefused([str(err)]) from err
+
+
 def run_time_setting(data: dict, key: str, default: float) -> float:
     """A run-time margin from autonomy.yaml (U3b-1): a finite positive number, else the run is refused -- a NaN would
     leave every comparison open (Codex U3b-1 round 1 P2-4)."""
@@ -1610,8 +1638,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         if operating:
             # U3b-1 (plan 2.2, 2.4): the approved placement and the run-time margins (the run sets its deadline)
             loop.check_pallet_pose = None if cfg.check_pallet_pose is None else tuple(cfg.check_pallet_pose)
-            for key in ("mission_time_budget_s", "insert_time_min_s"):
-                setattr(loop, key, run_time_setting(prep.data, key, getattr(loop, key)))
+            loop.mission_time_budget_s = run_time_budget_s(prep)
+            loop.insert_time_min_s = run_time_setting(prep.data, "insert_time_min_s", loop.insert_time_min_s)
             # U3c (plan 2.9): an assembled operating run passed every assembly precondition; the confirmation's load
             from forklift_core.live.real_preconditions import ASSEMBLY_CHECKS
 

@@ -667,6 +667,21 @@ def test_full_transport_is_a_hil_choice_and_reaches_the_core_options(base_prep):
     assert err.value.reasons == [ra.FULL_TRANSPORT_REFUSAL]
 
 
+def test_the_reference_plan_legs_set_the_full_transport_run_time_margin(base_prep):
+    """Transport plan PR-a 10: prep keeps the reference plan's leg lengths; the submit margin is S10's without the
+    full transport and ``full_transport_budget_s`` of those legs with it."""
+    from forklift_core.live import real_case_a as rca
+
+    legs = base_prep.check_legs_m
+    assert set(rca.FULL_TRANSPORT_LEGS) <= set(legs) and all(legs[k] > 0 for k in rca.FULL_TRANSPORT_LEGS)
+    assert rr.run_time_budget_s(base_prep) == 300.0
+    full = dataclasses.replace(base_prep, paths=dataclasses.replace(base_prep.paths, full_transport=True))
+    d = base_prep.data
+    assert rr.run_time_budget_s(full) == pytest.approx(rca.full_transport_budget_s(
+        300.0, legs, d["speeds"], lift_target_m=d["lift_target_m"], lift_rate_mps=d["lift_rate_mps"]))
+    assert rr.run_time_budget_s(full) > 300.0 + 3 * 60.0
+
+
 def test_the_full_transport_exit_needs_the_mission_done():
     """Transport plan PR-a 8: S10's rule unchanged (a confirmed closing at the deadline or a signal); the full transport
     also needs its last mission done, else ``deadline_before_done``."""

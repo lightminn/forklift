@@ -301,3 +301,17 @@ def test_a_start_left_while_the_plan_is_pending_writes_no_arm():
     assert r.core.commands.end_reason == "not_at_start", r.core.commands.end_reason
     _r, control = _pending_run(0.0)
     assert {"ARMING", "DRIVING"} <= control, sorted(control)
+
+
+def test_the_full_transport_budget_adds_the_carry_and_return_legs_the_lowering_and_three_answers():
+    """Transport plan PR-a 10: the submit's run-time margin with the full transport -- the S10 budget plus three times
+    the reference plan's extract, transport, withdraw and return legs at their stage speeds and the lowering at the
+    lift rate, plus a minute for each of the lifted, settled and withdrawn answers."""
+    lengths = {"extract": 0.65, "transport": 5.0, "withdraw": 0.65, "return_home": 4.0}
+    speeds = {"extract": 0.06, "transport": 0.12, "withdraw": 0.06, "return_home": 0.12}
+    got = rca.full_transport_budget_s(300.0, lengths, speeds, lift_target_m=0.20, lift_rate_mps=0.06)
+    want = 300.0 + 3 * (0.65 / 0.06 + 5.0 / 0.12 + 0.65 / 0.06 + 4.0 / 0.12 + 0.20 / 0.06) + 3 * 60.0
+    assert got == pytest.approx(want)
+    with pytest.raises(ValueError, match="return_home"):
+        rca.full_transport_budget_s(300.0, {k: v for k, v in lengths.items() if k != "return_home"}, speeds,
+                                    lift_target_m=0.20, lift_rate_mps=0.06)
