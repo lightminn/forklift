@@ -161,6 +161,7 @@ def survey_judgement(report: dict, map_id) -> tuple[list[dict], list[dict]]:
   - 0: `ok`.
   - 2: 거부 사유 중 지도 없음(`final_build_not_ok`·`no_scans`)이 아닌 것이 있을 때. 입력 변경, 결속, `erase_not_run`, 모르는 사유가 해당한다. 원인별 `fix` 를 따른다.
   - 1: 지도 없음이거나 경고만 있을 때. 출력 줄의 `registrable` 이 둘을 가른다.
+  - 지도 없음과 다른 거부가 같이 있으면 1 이다(구현 때 정함). 지도가 없으면 블록의 `map_id` 비교가 늘 `check_map_mismatch` 를 따라 내므로, 2 로 보내면 지도 없음이 가려진다. 고치는 길은 결과 줄의 `fix`(우선순위)가 알린다.
   - 5: 경고만 있고(`registrable`) 보충 주행 후보일 때만.
   - `report`·`all` 의 출력 줄에는 늘 `registrable` 이 있다. 보고서를 내지 않고 끝나는 `all` 경로(`build_incomplete`, `supplement_end_not_at_start`, 러너 정지)와 단독 `report` 의 `report_exists` 도 `registrable: false` 를 적는다.
   - **`all` 의 공개 코드**(Codex 3·4 회차 P2-5·P2-4): 보고서를 낸 결과는 위 `report_exit` 다. 보고서를 내지 못하고 멈춘 결과는 지금 코드 그대로 둔다(러너 정지·`mask_inside_zone` 2, 지우기 단계의 `erase_inputs_mismatch`·`erase_recount_mismatch`·IO 3 등). 그 경우 모두 결과 줄에 `registrable: false` 와 멈춘 사유가 있다.
