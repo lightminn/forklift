@@ -66,8 +66,14 @@ def main() -> int:
                                     serial_reader=lambda _fd: cfg["serial"])
 
     args = tool.build_parser().parse_args(cfg["argv"])
+    owner_factory = None
+    if cfg.get("fake_owner") is not None:  # 5b-2b: the D435i owner faked (tests/integration/fake_d435i_owner.py)
+        sys.path.insert(0, str(REPO / "tests" / "integration"))
+        import fake_d435i_owner
+
+        owner_factory = fake_d435i_owner.factory(cfg["fake_owner"])
     try:
-        return tool.run_real(args, transport_factory=factory)
+        return tool.run_real(args, transport_factory=factory, owner_factory=owner_factory)
     finally:
         log.close()
 

@@ -115,6 +115,19 @@ def _wrap(a: float) -> float:
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
+def _rotation(q_wxyz) -> np.ndarray:
+    w, x, y, z = (float(v) for v in q_wxyz)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
+def facing_3d(direction, face_centre, camera) -> bool:
+    """A face is seen when its outward normal (minus the insertion direction) points at the camera, in 3D (A2b plan
+    2.3, Codex r7 P2: the xy projection drops the height term and can flip the sign under roll)."""
+    return float(-np.asarray(direction, float) @ (np.asarray(camera, float) - np.asarray(face_centre, float))) > 0
+
+
 def planar(x: float, y: float, yaw: float, *, source="base_link", target="odom") -> RigidTransform:
     c, s = math.cos(yaw), math.sin(yaw)
     return RigidTransform(source, target, ((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0)), (float(x), float(y), 0.0))
@@ -282,14 +295,14 @@ class FarRuntime:
         return B.instruction_from_zone(self.zone_centre_xy, self.zone_radius_m, map_from_base)
 
     def drive_frame(self, tick: int, t_meta_s: float, rgb, depth_m, instance_ids, intrinsics, base_from_optical,
-                    map_from_odom=(0.0, 0.0, 0.0)) -> dict:
+                    map_from_odom=(0.0, 0.0, 0.0), *, tilt=None) -> dict:
         """One driving frame: pose at the pixels' time, the decision and the tracker. Returns its record."""
         job = self.drive_submit(tick, t_meta_s, rgb, depth_m, instance_ids, intrinsics, base_from_optical,
-                                map_from_odom)
+                                map_from_odom, tilt=tilt)
         return self.drive_apply(job, self.compute(job))
 
     def drive_submit(self, tick: int, t_meta_s: float, rgb, depth_m, instance_ids, intrinsics, base_from_optical,
-                     map_from_odom=(0.0, 0.0, 0.0)) -> dict:
+                     map_from_odom=(0.0, 0.0, 0.0), *, tilt=None) -> dict:
         """A driving frame's part before its work, on the tick it was rendered: the pose at the pixels' time (taken
         now: the step log is short), the scene and the instruction from this leg's zone. A frame without a pose or
         ready pixels is a job without a scene (no work, recorded as skipped when applied)."""
@@ -297,6 +310,13 @@ class FarRuntime:
         row = self.pose_at(pixel_t)
         record = {"leg": self.leg, "kind": "drive", "tick": int(tick), "t_meta_s": float(t_meta_s), "pixel_t_s": pixel_t}
         job = {"kind": "drive", "leg": self.leg, "record": record, "scene": None}
+        if tilt is not None:
+            # A2b plan 2.3 (a), a raised job only: the chassis tilt window at this tick; over the limit (an Isaac-scene
+            # value, not a real-truck threshold) the frame is skipped before the fit and the tracker
+            record["tilt_max_rad"] = float(tilt["max_tilt_rad"])
+            if tilt["exceeded"]:
+                record["skipped"] = "tilt"
+                return job
         if row is None or instance_ids is None or depth_m is None:
             record["skipped"] = ("no_pose" if row is None else "depth_not_ready" if depth_m is None
                                  else "semantic_not_ready")
@@ -373,24 +393,59 @@ class FarRuntime:
         f = min(faces, key=lambda f: abs(_wrap(f[2] - used_yaw)))
         return {"left_m": f[3], "right_m": f[4], "insertion_yaw_rad": f[2], "axis": f[0], "sign": f[1]}
 
+    def raised_truth_face(self, base_pq, pallet_pq, used_yaw: float, camera_xyz):
+        """A raised job's truth face (A2b plan 2.3, diagnostics only): the pocket pair chosen in the pallet's own
+        frame at height 0, its two pocket centres, face centre and insertion direction moved by the capture's 6-DOF
+        pallet and truck poses into base_link -- negative heights (a floor pick seen pitched) and a tilted pose stay as
+        they are. The facing test uses the 3D insertion direction and the capture's camera origin; the face choice and
+        the yaw use the direction's xy projection. ``*_pq`` are ``(position, quaternion wxyz)`` in the world."""
+        from tools import recognition_truth as rt  # noqa: PLC0415
+
+        spec = self.specs[self.pallet_shape]
+        rb, pb = _rotation(base_pq[1]), np.asarray(base_pq[0], float)
+        rp, pp = _rotation(pallet_pq[1]), np.asarray(pallet_pq[0], float)
+
+        def to_base(local):
+            return rb.T @ (rp @ np.asarray(local, float) + pp - pb)
+
+        camera = np.asarray(camera_xyz, float)
+        faces = []
+        for axis, sign, yaw, left, right, _w, _h, centre, _fit in rt.face_poses(
+                spec, rt.Placement(0.0, 0.0, 0.0, 0.0), self.setup, self.site.get(spec.name)):
+            a3 = rb.T @ rp @ np.array([math.cos(yaw), math.sin(yaw), 0.0])
+            c3 = to_base(centre)
+            faces.append((axis, sign, float(math.atan2(a3[1], a3[0])), to_base(left), to_base(right),
+                          facing_3d(a3, c3, camera)))
+        faces = [f for f in faces if f[5]] or faces
+        f = min(faces, key=lambda f: abs(_wrap(f[2] - used_yaw)))
+        return {"left_m": tuple(float(v) for v in f[3]), "right_m": tuple(float(v) for v in f[4]),
+                "insertion_yaw_rad": f[2], "axis": f[0], "sign": f[1]}
+
     def stop(self, scene_input, instance_ids, *, initial_time_s: float, control_base, odom_base, truth_base,
-             truth_pallet, detector_observation=None):
-        """The stop capture's decision: (PocketObservation for the mission, record). Starts the next leg."""
+             truth_pallet, detector_observation=None, **raised):
+        """The stop capture's decision: (PocketObservation for the mission, record). Starts the next leg. A raised
+        job alone passes ``raised_capture`` (A2b plan 2.3: the record's capture pose and tilt window) and
+        ``raised_truth`` (the 6-DOF truth poses and the camera origin for the diagnostic error)."""
         job = self.stop_submit(scene_input, instance_ids, initial_time_s=initial_time_s, control_base=control_base,
                                odom_base=odom_base, truth_base=truth_base, truth_pallet=truth_pallet,
-                               detector_observation=detector_observation)
+                               detector_observation=detector_observation, **raised)
         return self.stop_apply(job, self.compute(job))
 
     def stop_submit(self, scene_input, instance_ids, *, initial_time_s: float, control_base, odom_base, truth_base,
-                    truth_pallet, detector_observation=None) -> dict:
+                    truth_pallet, detector_observation=None, raised_capture=None, raised_truth=None) -> dict:
         """The stop capture's part before its work: everything it rests on, fixed at the capture."""
         rel_ns = int(scene_input.stamp_ns) - int(round(initial_time_s * 1e9))
         scene = replace(scene_input, stamp_ns=rel_ns)
         ids = instance_ids if instance_ids is not None else np.full(np.asarray(scene.depth_m).shape, -1)
-        return {"kind": "stop", "leg": self.leg, "scene": scene, "ids": ids, "scene_input": scene_input,
-                "rel_ns": rel_ns, "control_base": control_base, "odom_base": odom_base, "truth_base": truth_base,
-                "truth_pallet": truth_pallet, "detector_observation": detector_observation,
-                "instruction": self.instruction(control_base)}
+        job = {"kind": "stop", "leg": self.leg, "scene": scene, "ids": ids, "scene_input": scene_input,
+               "rel_ns": rel_ns, "control_base": control_base, "odom_base": odom_base, "truth_base": truth_base,
+               "truth_pallet": truth_pallet, "detector_observation": detector_observation,
+               "instruction": self.instruction(control_base)}
+        if raised_capture is not None:
+            job["raised_capture"] = raised_capture
+        if raised_truth is not None:
+            job["raised_truth"] = raised_truth
+        return job
 
     def stop_apply(self, job, work):
         """The stop's work taken in, on the tick: the decision, the records and files, and the next leg."""
@@ -413,7 +468,14 @@ class FarRuntime:
         rec["leg"], rec["drive_frames"] = self.leg, sum(1 for r in self.frame_records if r["leg"] == self.leg
                                                         and "skipped" not in r and r.get("kind") != "stop")
         used_yaw = rec["used"]["insertion_yaw_rad"] if rec.get("used") else 0.0
-        face = self.truth_face(truth_base, truth_pallet, used_yaw)
+        raised_truth = job.get("raised_truth")
+        if raised_truth is None:
+            face = self.truth_face(truth_base, truth_pallet, used_yaw)
+        else:
+            face = self.raised_truth_face(raised_truth["base_pq"], raised_truth["pallet_pq"], used_yaw,
+                                          raised_truth["camera_xyz"])
+        if job.get("raised_capture") is not None:
+            rec["raised_capture"] = job["raised_capture"]
         rec["truth_face"] = {k: (list(v) if isinstance(v, tuple) else v) for k, v in face.items()}
         for key in ("used", "single"):
             if rec.get(key):
@@ -494,6 +556,8 @@ class FarRuntime:
                 # the occupancy exclusion's margin, only when on: a run with it off keeps the earlier records' form
                 **({"occupancy_margin_m": self.far.occupancy_margin_m} if self.far.occupancy_margin_m is not None
                    else {}),
+                # a raised job's planned lift (A2b plan 2.1), only then: a floor run keeps the earlier records' form
+                **({"lift_m": self.far.lift_m, "raised": True} if self.far.raised else {}),
                 "proposer": {**(self.proposer_record or {"kind": "oracle"}),
                              **({"fallbacks": len(self.source.fallbacks), "fallback_reasons": self.source.fallbacks[:5],
                                  "model_ms": self.source.timing()} if self.source is not None else {})}}

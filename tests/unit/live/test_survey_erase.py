@@ -229,6 +229,25 @@ def test_auto_candidates_are_person_sized_outside_the_zone_and_often_passed(n, p
         assert len(found) == 1 and len(found[0]) == n * n
 
 
+@pytest.mark.parametrize("other, expect", [
+    ([(-0.65, 0.5 + j * RES) for j in range(-4, 10)], False),  # a wall along the blob's side: a corner, not a person
+    ([(-0.65, 0.45)], False),                                     # one cell touching a corner of the blob
+    ([(-0.70, 0.5 + j * RES) for j in range(-4, 10)], True),   # the wall one free cell away: isolated
+])
+def test_an_auto_candidate_must_have_no_other_occupied_cell_in_its_ring(other, expect):
+    """Codex C3c-2 round 4 (a): on ws1 the auto mask took a grazing corner wall; a candidate whose 8-neighbour ring
+    of one cell in the first map holds any other occupied cell (here a wall seen every pass, never a candidate) is
+    not a person standing apart."""
+    blob = _cells(LAT, _blob(-0.6, 0.5, 6))
+    wall = _cells(LAT, other)
+    counts = se.Counts(passes=np.where(blob | wall, 12, 0).astype(np.int64),
+                       hits=np.where(blob, 2, np.where(wall, 12, 0)).astype(np.int64))
+    found = se.auto_candidates(_occ(blob | wall), counts, se.zone_cells(LAT, ZONE), RES)
+    assert bool(found) is expect
+    if expect:
+        assert len(found) == 1 and len(found[0]) == 36
+
+
 def test_a_dilated_mask_touching_the_zone_is_reported_cell_by_cell():
     """Codex C3c round 2 P2-3: nothing is dropped silently -- the touching cells are named."""
     near = _cells(LAT, _blob(-0.35, 0.5, 6))  # ends at x = -0.10: dilated to -0.05, whose square ends at -0.025
@@ -275,6 +294,84 @@ def test_one_of_two_adjacent_wall_rows_gone_is_wall_loss():
     m = se.zone_metrics(ref, zone, final, np.zeros_like(ref), zone)
     assert m["zone_wall_lost"] == 41 and m["zone_unknown_new"] == 41
     assert m["reasons"] == ["zone_wall_lost", "zone_unknown_new"]
+
+
+def test_one_to_one_metrics_are_the_cover_with_a_cell_of_slack_and_never_a_reason():
+    """Codex C3c-2 round 4 (b), a diagnostic beside the cell-for-cell rule: a whole wall shifted by one cell loses
+    every cell cell for cell and none one to one; one of two adjacent rows gone is still lost one to one (the
+    remaining row holds one cell each); known cells likewise, with their ratio to the reference's known cells."""
+    zone, ref = _walls()
+    known_ref = zone.copy()
+    shifted = np.where(zone, se.FREE, se.UNKNOWN).astype(np.int8)
+    shifted[np.roll(ref, 1, axis=0) & zone] = se.OCC
+    cell = se.zone_metrics(ref, known_ref, shifted, np.zeros_like(ref), zone)
+    one = se.one_to_one_metrics(ref, known_ref, shifted, np.zeros_like(ref), zone, LAT)
+    assert cell["zone_wall_lost"] == 123 and one["zone_wall_uncovered"] == 0
+    assert "reasons" not in one and one["zone_known_ref"] == int(zone.sum())
+    # a band of known cells gone where every cell was known: a cell of slack cannot cover a count that is missing
+    gone = shifted.copy()
+    band = _cells(LAT, [(i * RES, y) for i in range(41) for y in (1.2, 1.25, 1.3)]) & zone
+    gone[band] = se.UNKNOWN
+    one = se.one_to_one_metrics(ref, known_ref, gone, np.zeros_like(ref), zone, LAT)
+    assert one["zone_known_uncovered"] == int(band.sum()) == 123
+    assert one["zone_known_uncovered_ratio"] == pytest.approx(one["zone_known_uncovered"] / one["zone_known_ref"])
+    # adjacent rows: one gone, one kept
+    zone2 = se.zone_cells(LAT, ZONE)
+    two = _cells(LAT, [(i * RES, y) for i in range(41) for y in (1.0, 1.05)]) & zone2
+    final = np.where(zone2, se.FREE, se.UNKNOWN).astype(np.int8)
+    final[_cells(LAT, [(i * RES, 1.0) for i in range(41)]) & zone2] = se.OCC
+    one = se.one_to_one_metrics(two, zone2, final, np.zeros_like(two), zone2, LAT)
+    assert one["zone_wall_uncovered"] == 41
+    # masked reference cells need no cover; outside the zone is counted apart
+    assert se.one_to_one_metrics(two, zone2, final, two, zone2, LAT)["zone_wall_uncovered"] == 0
+    assert one["outside_wall_uncovered"] == 0 and one["outside_known_ref"] == 0
+
+
+@pytest.mark.parametrize("inside, outside, kept", [
+    ((2.0, 1.0), (2.05, 1.0), (2.0, 1.0)),     # right edge, the final cell on the zone's side
+    ((2.0, 1.0), (2.05, 1.0), (2.05, 1.0)),    # right edge, the final cell outside
+    ((0.0, 1.0), (-0.05, 1.0), (0.0, 1.0)),    # the same mirrored
+    ((0.0, 1.0), (-0.05, 1.0), (-0.05, 1.0)),
+])
+def test_one_to_one_matches_the_zone_first_and_then_everything_in_one_matching(inside, outside, kept):
+    """Codex C3c-2 rounds 5-6: two reference cells across the zone's edge over one final cell leave one uncovered
+    (matched apart, the final cell held both); of the maximum matchings the one that covers the zone most is taken,
+    so the loss is the outside's however the scene is turned (round 6: mirrored, it moved from zone to outside)."""
+    zone = se.zone_cells(LAT, ZONE)
+    ref = _cells(LAT, [inside, outside])
+    assert zone[LAT.index(*inside)] and not zone[LAT.index(*outside)]
+    final = np.full(ref.shape, se.UNKNOWN, np.int8)
+    final[LAT.index(*kept)] = se.OCC
+    one = se.one_to_one_metrics(ref, ref, final, np.zeros_like(ref), zone, LAT)
+    assert (one["zone_wall_uncovered"], one["outside_wall_uncovered"]) == (0, 1)
+    assert (one["zone_known_uncovered"], one["outside_known_uncovered"]) == (0, 1)
+
+
+def test_a_zone_first_matching_keeps_the_maximum_size():
+    """Covering the zone first costs no match elsewhere: the zone cell (2.0) reaches the final cells 1.95 and 2.05,
+    the outside cell (2.10) only 2.05; if the zone took 2.05 first, the augmenting path moves it to 1.95."""
+    zone = se.zone_cells(LAT, ZONE)
+    ref = _cells(LAT, [(2.0, 1.0), (2.10, 1.0)])
+    final = np.full(ref.shape, se.UNKNOWN, np.int8)
+    final[LAT.index(1.95, 1.0)] = final[LAT.index(2.05, 1.0)] = se.OCC
+    one = se.one_to_one_metrics(ref, ref, final, np.zeros_like(ref), zone, LAT)
+    assert (one["zone_wall_uncovered"], one["outside_wall_uncovered"]) == (0, 0)
+
+
+def test_the_check_lattice_also_spans_the_references_it_is_given():
+    """Codex C3c-2 round 5: the final grid's lattice (its phase) widened over the reference maps too, so a reference
+    cell beyond a final grid the mask made smaller is counted, not cut."""
+    g = _grid(10, 10, offset=(0.013, -0.02))
+    lat = se.Lattice.around(g, ZONE, also=[(-3.0, -2.5, 4.0, 4.5)])
+    assert lat.phase == g.offset and lat.covers(-3.0, 4.5) and lat.covers(*ZONE[1::2])
+    narrow = se.Lattice.around(g, ZONE)
+    for p in ((0.013, -0.02), (1.21, 0.37)):  # the same cell boundaries as the grid's own lattice
+        assert lat.centre(*lat.index(*p)) == pytest.approx(narrow.centre(*narrow.index(*p)))
+    assert lat.centre(*lat.index(0.013, -0.02)) == pytest.approx((0.013, -0.02))
+    box = se.carried_box(g, (1.0, 2.0, math.pi / 2))
+    x1, y1 = 0.013 + 9 * RES, -0.02 + 9 * RES
+    assert box == pytest.approx((1.0 - y1, 1.0 + 0.02, 2.0 + 0.013, 2.0 + x1))
+    assert se.grid_box(g) == pytest.approx((0.013, x1, -0.02, y1))
 
 
 def test_the_first_map_is_carried_by_the_fit_with_its_rotation():
@@ -331,8 +428,10 @@ def test_a_mask_outside_the_zone_that_takes_a_pass_from_a_zone_cell_is_zone_occu
     cover = np.ones_like(zone)
     before = se.recount(g, [hit, through, through], SHORT)
     assert se.occupancy(before, 2, 0.1)[LAT.index(0.5, 1.0)] == se.OCC
-    assert se.zone_occupancy_lost(before, se.recount(g, [hit, through, gone], SHORT), zone, 2, 0.1, cover).size == 0
-    lost = se.zone_occupancy_lost(before, se.recount(g, [hit, gone, gone], SHORT), zone, 2, 0.1, cover)
+    none = np.zeros_like(zone)
+    assert se.zone_occupancy_lost(before, se.recount(g, [hit, through, gone], SHORT), zone, 2, 0.1, cover,
+                                  none).size == 0
+    lost = se.zone_occupancy_lost(before, se.recount(g, [hit, gone, gone], SHORT), zone, 2, 0.1, cover, none)
     assert _at(LAT, lost) == [(0.5, 1.0)]
 
 
@@ -347,11 +446,12 @@ def test_the_fixed_pose_recount_keeps_the_final_grids_cell_boundaries():
     assert lat.phase == (0.0, 0.012) and lat.covers(*ZONE[::2]) and lat.covers(ZONE[1], ZONE[3])
     g, zone, cover = lat.karto_grid(), se.zone_cells(lat, ZONE), se.grid_cover(final, lat)
     lost = se.zone_occupancy_lost(se.recount(g, [hit, through], SHORT), se.recount(g, [hit, gone], SHORT), zone, 2,
-                                  0.1, cover)
+                                  0.1, cover, np.zeros_like(cover))
     assert _at(lat, lost) == [(0.5, 0.012)]
     site = LAT.karto_grid()  # the same scans on the site-origin lattice: no loss to see
+    every = np.ones_like(LAT.empty())
     assert se.zone_occupancy_lost(se.recount(site, [hit, through], SHORT), se.recount(site, [hit, gone], SHORT),
-                                  se.zone_cells(LAT, ZONE), 2, 0.1, np.ones_like(LAT.empty())).size == 0
+                                  se.zone_cells(LAT, ZONE), 2, 0.1, every, ~every).size == 0
 
 
 @pytest.mark.parametrize("phase", [(0.0, 0.075), (0.012, -0.0375), (-0.3, 0.6)])
@@ -379,12 +479,15 @@ def test_a_zone_cell_outside_the_shrunk_final_grid_is_lost():
     ends short of a zone cell the masked recount still finds occupied -- on the final side it is not occupied."""
     g, zone = LAT.karto_grid(), se.zone_cells(LAT, ZONE)
     hits = [_scan((0.0, 1.0, 0.0), [0.94])] * 3  # pass 6, hit 3 at (0.95, 1.0)
+    far = _scan((0.0, 1.0, 0.0), [1.4, 0.5], inc=math.pi / 2)  # the unmasked grid's far edge (and a reading up)
     final = se.KartoGrid(offset=(0.0, 0.5), resolution=RES, width=18, height=20)  # x 0 .. 0.85: ends short
     cover = se.grid_cover(final, LAT)
     assert cover[LAT.index(0.85, 1.0)] and not cover[LAT.index(0.90, 1.0)]
-    before = se.recount(g, hits, LASER)
-    lost = se.zone_occupancy_lost(before, before, zone, 2, 0.1, cover)
-    assert _at(LAT, lost) == [(0.95, 1.0)]
+    before = se.recount(g, hits + [far], LASER)
+    own = se.own_grid_occupied(hits + [far], LASER, RES, 2, 0.1, LAT)
+    assert own[LAT.index(0.95, 1.0)]
+    lost = se.zone_occupancy_lost(before, se.recount(g, hits, LASER), zone, 2, 0.1, cover, own)
+    assert (0.95, 1.0) in _at(LAT, lost)
 
 
 def test_with_nan_sets_exactly_the_given_beams_on_a_copy():
@@ -461,16 +564,82 @@ def test_a_blob_is_judged_whole_across_the_zone_edge():
 
 
 def test_the_supplement_may_clear_the_suspect_blob_and_nothing_else():
-    """Plan 2.3-6 (Codex 10/11th round P2): allowed = the suspect cells dilated minus fixed-object footprints."""
+    """Plan 2.3-6 (Codex 10/11th round P2, C3c-2b sketch rounds 3-4): allowed = the suspect cells dilated minus
+    fixed-object footprints; inside the final grid a cell occupied by the main record's recount and not by both
+    records' is cleared, outside it the main record's own Karto cell is lost; allowed cells are not counted."""
     person = _cells(LAT, _blob(1.0, 1.0, 6))
     leg = _cells(LAT, [(1.45, 1.1)])  # 0.15 m past the person's dilated edge
     main = person | leg
-    assert se.supplement_cleared_other(main, leg, person, LAT, []).size == 0
-    assert _at(LAT, se.supplement_cleared_other(main, np.zeros_like(main), person, LAT, [])) == [(1.45, 1.1)]
+    allowed = se.allowed_clear(person, LAT, [])
+    everywhere, nowhere = np.ones_like(main), np.zeros_like(main)
+
+    def counts(occ):
+        return _counts_on(occ, 10, 10)
+
+    assert se.supplement_cleared_other(counts(main), counts(leg), allowed, 2, 0.1, everywhere, nowhere).size == 0
+    assert _at(LAT, se.supplement_cleared_other(counts(main), counts(nowhere), allowed, 2, 0.1, everywhere,
+                                                nowhere)) == [(1.45, 1.1)]
     post = se.FixedObjectFootprint("post", (0.97, 0.97), 0.0)  # the person's corner cell is a measured post
-    assert _at(LAT, se.supplement_cleared_other(main, leg, person, LAT, [post])) == [(1.0, 1.0)]
-    allowed = se.allowed_clear(person, LAT, [post])
-    assert not allowed[LAT.index(1.0, 1.0)] and allowed[LAT.index(1.05, 1.0)] and allowed[LAT.index(1.30, 1.30)]
+    with_post = se.allowed_clear(person, LAT, [post])
+    assert _at(LAT, se.supplement_cleared_other(counts(main), counts(leg), with_post, 2, 0.1, everywhere,
+                                                nowhere)) == [(1.0, 1.0)]
+    assert not with_post[LAT.index(1.0, 1.0)] and with_post[LAT.index(1.05, 1.0)] and \
+        with_post[LAT.index(1.30, 1.30)]
+    # Codex C3c-2b sketch round 3 P2: the leg's cell cut off the final grid (outside final_cover) is lost when the
+    # main record's own Karto grid held it; a cell Karto drops at the edge either way is not
+    cover = ~leg
+    assert _at(LAT, se.supplement_cleared_other(counts(main), counts(main), allowed, 2, 0.1, cover,
+                                                leg)) == [(1.45, 1.1)]
+    assert se.supplement_cleared_other(counts(main), counts(main), allowed, 2, 0.1, cover, nowhere).size == 0
+
+
+@pytest.mark.parametrize("phase_a, phase_b", [((0.173, 0.0), (0.195, 0.0)), ((0.195, 0.0), (0.173, 0.0))])
+def test_cells_and_fixed_object_ids_are_carried_from_their_own_lattice(phase_a, phase_b):
+    """Codex C3c-2b sketch rounds 2-3 P2-6: two maps' own lattices 0.022 m apart either way -- a cell is carried to
+    the cell holding its centre (within half a cell), and the post's cells keep the post's id judged on their own
+    lattice, so a post cell pairs only with a post cell."""
+    a = se.Lattice.covering(RES, -1.0, 3.0, -1.0, 3.0, phase=phase_a)
+    b = se.Lattice.covering(RES, -1.0, 3.0, -1.0, 3.0, phase=phase_b)
+    cells = a.empty()
+    cells[a.index(1.0, 1.0)] = True
+    got = np.argwhere(se.carry_cells(cells, a, b))
+    assert len(got) == 1
+    (xa, ya), (xb, yb) = a.centre(*a.index(1.0, 1.0)), b.centre(*got[0])
+    assert abs(xa - xb) <= RES / 2 + 1e-9 and abs(ya - yb) <= 1e-9
+    post = se.FixedObjectFootprint("P2", (1.2, 0.5), 0.3)
+    ga, gb = se.carry_groups(a, b, [post]), se.carry_groups(b, b, [post])
+    assert ga and all(ids == {"P2"} for ids in ga.values())
+    ref = b.empty()
+    for r, c in ga:
+        ref[r, c] = True
+    fin = b.empty()
+    for r, c in gb:
+        fin[r, c] = True
+    assert len(se.match_cover(ref, fin, b, ref_groups=ga, final_groups=gb)) <= abs(len(ga) - len(gb))
+    other = b.empty()
+    other[b.index(1.2, 0.5)] = True  # an ordinary cell where the post's centre is: not a post cell
+    assert len(se.match_cover(ref & other, other, b, ref_groups=ga, final_groups={})) == int((ref & other).sum())
+
+
+@pytest.mark.parametrize("phase_b", [(0.025, 0.025), (-0.025, 0.0), (0.0249999999, 0.0250000001)])
+def test_occupancy_cells_and_ids_take_one_shift_at_a_half_cell(phase_b):
+    """Codex C3c-2b-2 code round 1 P2-1: at a half-cell phase difference a map's occupancy (``on_lattice``), cells
+    (``carry_cells``) and fixed-object ids (``carry_groups``) all land on the same cells -- one shift, not one
+    rounding per cell."""
+    grid = se.KartoGrid(offset=(0.0, 0.0), resolution=RES, width=60, height=60)
+    a = se.Lattice.around(grid, (0.5, 2.5, 0.5, 2.5))
+    b = se.Lattice.covering(RES, -1.0, 4.0, -1.0, 4.0, phase=phase_b)
+    post = se.FixedObjectFootprint("P1", (1.5, 1.5), 0.2)
+    occ = np.full((60, 60), se.FREE, np.int8)
+    fp = se.footprint(a, post)
+    cells = np.argwhere(fp)
+    for r, c in cells:
+        x, y = a.centre(r, c)
+        occ[int(round(y / RES)), int(round(x / RES))] = se.OCC
+    on = se.occupied(se.on_lattice(occ, grid, b))
+    carried = se.carry_cells(fp, a, b)
+    groups = se.carry_groups(a, b, [post])
+    assert np.array_equal(on, carried) and set(map(tuple, np.argwhere(carried))) == set(groups)
 
 
 # --- the erase block the report accepts (Codex C3c rounds 1-3 P1/P2) ----------------------------------------------
@@ -507,3 +676,179 @@ def test_an_erase_block_is_consistent_or_unbound(block, problem):
     assert se.erase_block_problem({**b, "map_id": "m"}) == "erase_unbound"
     assert se.erase_block_problem({**b, "fixed_objects_sha256": None}) == "erase_unbound"
     assert se.erase_block_problem([b]) == se.erase_block_problem("pass") == "erase_unbound"
+
+
+
+# --- the fast recount (C3c-2 D2) ------------------------------------------------------------------------------------
+@pytest.mark.parametrize("seed", range(6))
+def test_the_vectorized_recount_counts_what_the_reference_loop_counts(seed):
+    """``recount`` (numpy, one scan's beams at once: Karto's Bresenham in closed form after its swaps) gives the
+    reference loop's counts cell for cell -- origins on and off half-cell points, steep and shallow beams both ways,
+    ends past the grid, readings at the sensor limits and past the threshold, NaN, and a shifted (widened) grid."""
+    rng = np.random.default_rng(seed)
+    laser = se.KartoLaser(range_min=0.2, range_max=6.0, threshold=4.0)
+    grid = se.KartoGrid(offset=(-0.0125 * seed, 0.025 * (seed % 3)), resolution=RES, width=61, height=47,
+                        shift=(seed - 3, 2 - seed))
+    scans = []
+    for k in range(5):
+        x, y = rng.uniform(-0.3, 3.3), rng.uniform(-0.3, 2.5)
+        if k == 0:
+            x, y = 1.025, 0.975  # half-cell points: Karto's Round decides
+        n = 181
+        r = rng.uniform(0.0, 7.0, n)
+        r[rng.integers(0, n, 12)] = np.nan
+        r[0], r[1], r[2], r[3] = 0.2, 6.0, 4.0, 4.0 - 5e-7  # range_min, range_max, threshold, inside the tolerance
+        scans.append(se.Scan(pose=(x, y, rng.uniform(-math.pi, math.pi)), ranges=r,
+                             angle_min=-math.pi, angle_increment=2 * math.pi / n))
+    fast = se.recount(grid, scans, laser)
+    ref = se.recount_reference(grid, scans, laser)
+    assert np.array_equal(fast.passes, ref.passes)
+    assert np.array_equal(fast.hits, ref.hits)
+    assert fast.passes.sum() > 1000  # the scans did cross the grid
+
+
+@pytest.mark.parametrize("a, b", [((0, 0), (7, 3)), ((7, 3), (0, 0)), ((0, 0), (3, 7)), ((3, 7), (0, 0)),
+                                  ((0, 0), (-5, 5)), ((2, -4), (2, 6)), ((-3, 1), (6, 1)), ((4, 4), (4, 4)),
+                                  ((0, 0), (8, 4)), ((8, 4), (0, 0)), ((0, 0), (-8, -3))])
+def test_the_closed_form_trace_is_trace_line(a, b):
+    """The closed form visits Karto's cells in its order, ties (2 * error == dx) included."""
+    xs, ys = se.trace_cells(np.array([a[0]]), np.array([a[1]]), np.array([b[0]]), np.array([b[1]]))
+    assert list(zip(xs.tolist(), ys.tolist())) == se.trace_line(*a, *b)
+
+
+
+# --- Karto's grid dimensions and laser model (C3c-2 round 1 P2-1, P2-3) -------------------------------------------
+def test_karto_dims_bound_the_sensor_and_the_readings_from_range_min_to_the_threshold():
+    """Karto.h:6090 ``ComputeDimensions`` over ``LocalizedRangeScan::Update``'s box (5644): the sensor position and
+    each reading with ``range_min <= r <= threshold`` (``InRange``, both ends in; NaN out); offset = the minimum,
+    width / height = Round(size / resolution)."""
+    laser = se.KartoLaser(range_min=0.2, range_max=6.0, threshold=4.0)
+    a = _scan((1.0, 1.0, 0.0), [0.2, 4.0, 4.1, np.nan, 0.19], angle_min=0.0, inc=math.pi / 2)
+    # beam 0 at +x 0.2 (kept), beam 1 at +y 4.0 (kept: the threshold itself), beam 2 at -x 4.1 (out), beam 4 (out)
+    g = se.karto_dims([a], laser, RES)
+    assert g.offset == pytest.approx((1.0, 1.0)) and g.shift == (0, 0)
+    assert (g.width, g.height) == (se.karto_round(0.2 / RES), se.karto_round(4.0 / RES))
+    b = _scan((0.0, 0.5, 0.0), [np.nan])  # a scan with no reading still adds its sensor position
+    g2 = se.karto_dims([a, b], laser, RES)
+    assert g2.offset == pytest.approx((0.0, 0.5))
+    assert (g2.width, g2.height) == (se.karto_round(1.2 / RES), se.karto_round(4.5 / RES))
+
+
+def test_a_cell_karto_drops_at_its_far_edge_is_no_loss_when_the_mask_changes_nothing():
+    """Codex C3c-2 round 1 P2-1: Karto's grid is Round(size / res) cells, so endpoints in the last rounding bucket fall
+    outside it with or without the mask. With the unmasked scans' own dims on the before side, no loss is counted."""
+    laser = se.KartoLaser(range_min=0.2, range_max=12.0, threshold=12.0)
+    # hits at (1.0, 0) and (0, 0.5) from the origin: x 0 .. 1.0, y 0 .. 0.5 -- 20 by 10 cells
+    scans = [_scan((0.0, 0.0, 0.0), [1.0, 0.5], inc=math.pi / 2)] * 3
+    dims = se.karto_dims(scans, laser, RES)
+    assert (dims.width, dims.height) == (20, 10)
+    zone = (0.5, 1.5, -0.5, 0.5)
+    lat = se.Lattice.covering(RES, -0.5, 1.5, -0.5, 0.5)
+    g = lat.karto_grid()
+    counts = se.recount(g, scans, laser)
+    assert se.occupancy(counts, 2, 0.1)[lat.index(1.0, 0.0)] == se.OCC  # the widened recount does see it
+    cover = se.grid_cover(dims, lat)
+    assert not cover[lat.index(1.0, 0.0)]
+    own = se.own_grid_occupied(scans, laser, RES, 2, 0.1, lat)
+    lost = se.zone_occupancy_lost(counts, counts, se.zone_cells(lat, zone), 2, 0.1, cover, own)
+    assert lost.size == 0
+
+
+def test_a_masked_outer_endpoint_that_shrinks_the_grid_loses_only_the_newly_cut_cell():
+    """The mask takes the farthest readings: Karto's grid ends sooner, and a zone cell the unmasked grid held is lost;
+    the cell Karto never held is not."""
+    laser = se.KartoLaser(range_min=0.2, range_max=12.0, threshold=12.0)
+    hit = _scan((0.0, 0.0, 0.0), [0.8, 0.5], inc=math.pi / 2)  # the zone cell at 0.8 (and a reading up at y 0.5)
+    far = _scan((0.0, 0.0, 0.0), [1.6])  # the outermost endpoint, masked below
+    lat = se.Lattice.covering(RES, -0.5, 2.0, -0.5, 0.5)
+    zone = se.zone_cells(lat, (0.5, 1.9, -0.5, 0.5))
+    g = lat.karto_grid()
+    unmasked, masked = [hit, hit, hit, far], [hit, hit, hit, se.with_nan(far, [0])]
+    d0, d1 = se.karto_dims(unmasked, laser, RES), se.karto_dims(masked, laser, RES)
+    assert d0.width == 32 and d1.width == 16  # 1.6 / 0.05 and 0.8 / 0.05
+    c1 = se.grid_cover(d1, lat)
+    own = se.own_grid_occupied(unmasked, laser, RES, 2, 0.1, lat)
+    lost = se.zone_occupancy_lost(se.recount(g, unmasked, laser), se.recount(g, masked, laser), zone, 2, 0.1, c1, own)
+    assert _at(lat, lost) == [(0.8, 0.0)]  # held before (cell 16 < 32), cut after (16 >= 16); 1.6 was never held
+
+
+def test_the_laser_model_is_the_first_scans_float32_limits_and_the_clipped_threshold():
+    """laser_utils.cpp ``makeLaser`` (2.8.5): range limits from the first LaserScan (float32); ``max_laser_range`` above
+    range_max becomes range_max, then ``SetRangeThreshold`` clips it into [range_min, range_max]."""
+    m = se.laser_model(range_min=0.1, range_max=12.0, max_laser_range=25.0)
+    assert m.range_min == float(np.float32(0.1)) and m.range_max == 12.0 and m.threshold == 12.0
+    assert se.laser_model(range_min=0.1, range_max=12.0, max_laser_range=8.0).threshold == 8.0
+    assert se.laser_model(range_min=0.3, range_max=12.0, max_laser_range=0.2).threshold == float(np.float32(0.3))
+
+
+def test_a_karto_scan_carries_float32_ranges_and_angles():
+    """The LaserScan carries float32: a range a double would put just below a half cell lands where Karto puts it."""
+    r = 0.0749999999  # float32 -> 0.075 exactly representable? it rounds to the nearest float32
+    s_ = se.karto_scan((0.0, 0.0, 0.0), [r], angle_min=0.1, angle_increment=0.01)
+    assert s_.ranges[0] == float(np.float32(r)) and s_.angle_min == float(np.float32(0.1))
+    assert s_.angle_increment == float(np.float32(0.01)) and s_.ranges.dtype == np.float64
+
+
+
+def test_a_mask_moving_the_grid_origin_does_not_lose_a_cell_karto_never_held():
+    """Codex C3c-2 round 2 P2-1: unmasked, the grid runs x 0 .. 0.99 (20 cells) and the hit at 0.99 is past its far
+    edge; the mask takes the reading at x 0, the origin moves to 0.02 (19 cells) and on the final lattice the 0.99 hit
+    lands in the cell at 0.97 -- outside the final grid. It was never in Karto's grid: no loss."""
+    laser = se.KartoLaser(range_min=0.2, range_max=12.0, threshold=12.0)
+    hit = _scan((0.5, 0.0, 0.0), [0.49, 0.5], inc=math.pi / 2)  # (0.99, 0) and (0.5, 0.5)
+    left = _scan((0.5, 0.0, math.pi), [0.5])  # (0, 0): masked
+    edge = _scan((0.02, 0.0, 0.0), [np.nan])  # a sensor position at x 0.02
+    unmasked, masked = [hit, hit, hit, left, edge], [hit, hit, hit, se.with_nan(left, [0]), edge]
+    d0, d1 = se.karto_dims(unmasked, laser, RES), se.karto_dims(masked, laser, RES)
+    assert d0.offset[0] == pytest.approx(0.0) and d0.width == 20
+    assert d1.offset[0] == pytest.approx(0.02) and d1.width == 19
+    lat = se.Lattice.around(d1, (0.9, 1.0, -0.1, 0.1))
+    g, zone = lat.karto_grid(), se.zone_cells(lat, (0.9, 1.0, -0.1, 0.1))
+    after = se.recount(g, masked, laser)
+    assert se.occupancy(after, 2, 0.1)[lat.index(0.97, 0.0)] == se.OCC  # the lattice recount does see it
+    own = se.own_grid_occupied(unmasked, laser, RES, 2, 0.1, lat)
+    lost = se.zone_occupancy_lost(se.recount(g, unmasked, laser), after, zone, 2, 0.1, se.grid_cover(d1, lat), own)
+    assert lost.size == 0
+
+
+def test_the_resolution_is_the_double_karto_was_given():
+    """Codex C3c-2 round 2 P2-2: Karto rounds with the parameter's double 0.05; /map carries it as float32. x 0.125 is
+    cell 3 with the double (2.5 rounds away from zero) -- the checks take the parameter, not grid.npz's value."""
+    assert se.world_to_grid(se.KartoGrid((0.0, 0.0), 0.05, 10, 10), 0.125, 0.0)[0] == 3
+    f32 = float(np.float32(0.05))
+    assert se.world_to_grid(se.KartoGrid((0.0, 0.0), f32, 10, 10), 0.125, 0.0)[0] == 2
+
+
+@pytest.mark.parametrize("max_range", [0.0, -1.0])
+def test_a_max_laser_range_at_or_below_zero_is_the_scans_range_max(max_range):
+    """laser_utils.cpp 2.8.5: ``max_laser_range <= 0`` becomes the scan's ``range_max`` before the clip."""
+    assert se.laser_model(range_min=0.1, range_max=12.0, max_laser_range=max_range).threshold == 12.0
+
+
+# ws1 24624 (b1, b2): pillar P2 (5.0, -1.8, size 0.4) seen from the drive's side -- its cells, as the final map held
+# them on the final grid's lattice; three centres lie past r + 0.05 = 0.25 m (cell quantisation, 2 cm range noise)
+P2_GRID = se.KartoGrid(offset=(-2.068870729372165, -4.070608488036478), resolution=RES, width=223, height=163)
+P2_CELLS = [(4.881129, -1.970608), (4.831129, -1.920608), (4.831129, -1.870608), (4.781129, -1.820608),
+            (4.831129, -1.820608), (4.781129, -1.770608), (4.831129, -1.770608), (4.781129, -1.720608),
+            (4.831129, -1.720608), (4.781129, -1.670608), (4.831129, -1.670608), (4.881129, -1.670608),
+            (4.931129, -1.670608), (4.831129, -1.620608), (4.881129, -1.620608), (4.931129, -1.620608),
+            (4.981129, -1.620608), (5.031129, -1.620608)]
+P2 = se.FixedObjectFootprint("P2", (5.0, -1.8), 0.4)
+
+
+def test_a_fixed_object_exempts_a_blob_whose_every_cell_square_meets_its_circle():
+    """Codex C3c-2 code round 1b (ii): exempt when every cell's square meets the object's circle (``footprint``, the
+    same test ``match_cover`` groups by) -- the ws1 P2 blob is exempt, a person beside the pillar is not, and a cell
+    whose square misses the circle (0.28 m out along an axis: 0.255 m to its nearest point) leaves the blob suspect."""
+    lat = se.Lattice.around(P2_GRID, (-1.5, 8.5, -2.5, 2.5))
+    zone = se.zone_cells(lat, (-1.5, 8.5, -2.5, 2.5))
+    pts = np.array([(x, y) for x, y in P2_CELLS])
+    assert np.hypot(pts[:, 0] - 5.0, pts[:, 1] + 1.8).max() > 0.25  # the centre rule refused it
+    pillar = _cells(lat, P2_CELLS)
+    assert [s["exempt"] for s in se.suspects(_occ(pillar), zone, lat, [P2])] == ["P2"]
+    person = _cells(lat, [(5.481129 + 0.05 * i, -1.920608 + 0.05 * j) for i in range(6) for j in range(6)])
+    found = se.suspects(_occ(pillar | person), zone, lat, [P2])
+    assert sorted((s["exempt"] is None, round(s["centre"][0], 2)) for s in found) == [(False, 4.86), (True, 5.61)]
+    past = _cells(lat, [*P2_CELLS, (5.281129, -1.770608), (5.231129, -1.770608), (5.181129, -1.720608),
+                        (5.131129, -1.670608), (5.081129, -1.620608)])  # (5.28, -1.77): 0.28 m out along x
+    assert se.suspects(_occ(past), zone, lat, [P2])[0]["exempt"] is None

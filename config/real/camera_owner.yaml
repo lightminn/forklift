@@ -1,0 +1,30 @@
+# The D435i owner's colour stream and frame ring (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.2, 2.5).
+# Read by sensors/camera_owner_cfg.py. Nothing here is approved yet: with colour timing null and no concurrent
+# approval, every ring frame is diagnostic only (window() gives nothing), whatever depth.yaml's own bound says.
+schema: camera_owner/1
+color:
+  # whether the owner opens colour at all: read by every owner entry point (the observation and the operating run),
+  # so an approval observed with one setting is never applied to a run with the other (the fingerprint differs too)
+  enabled: false
+  # the colour profile the owner opens beside depth and the motion module (no fallback: another is refused)
+  width: 640
+  height: 480
+  fps: 15
+  format: rgb8
+  timing:
+    # a colour frame was taken in [callback entry - delay_bound_s, callback entry]: null until a decision on its
+    # basis (measured, or engineering with its decision and document -- as depth.yaml). applies_to: exactly
+    # {profile_sha256}, the whole concurrent capture the bound was taken on (camera_owner_cfg.profile_sha256)
+    delay_bound_s: null
+    measured: false
+    basis: null
+    decision_id: null
+    basis_doc: null
+    applies_to: null
+# the depth bound (depth.yaml timing) is used in the ring only for the concurrent capture it was reviewed on:
+# {profile_sha256: <the opened capture's fingerprint>, depth_timing_sha256: <depth.yaml timing's bound, basis,
+# decision, document and applies_to>} -- a changed depth bound or basis does not inherit an older approval
+concurrent_applies_to: null
+color_pair_max_s: 0.067    # the largest skew of a depth and a colour interval paired (about one depth period at 15 Hz)
+ring_capacity: 30          # frames kept per stream (2 s at 15 Hz)
+queue_max: 8               # frames waiting to be judged while the ring is held; more is final (overflow)

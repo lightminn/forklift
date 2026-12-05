@@ -22,7 +22,7 @@ import itertools
 import math
 import queue
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
 from forklift_core.perception import bundled_decision as bd
@@ -140,6 +140,7 @@ class Result:
     candidates: tuple
     proposals_odom: tuple        # B: the frame reads in odom (the range stage's input); C: ()
     dropped: dict = field(default_factory=dict)
+    warnings: dict = field(default_factory=dict)  # the read's own (its frames'), this observation's only
 
 
 # --- the computation (off the tick) ----------------------------------------------------------------------------------
@@ -152,6 +153,21 @@ _ids = itertools.count(1)
 
 
 def compute(fz: Frozen, *, read=_default_read) -> Result:
+    """``read`` may hand back its frames' quality warnings as the returned list's ``warnings`` (the recognition feed):
+    they ride on this result alone (Codex feed round 4 P2-1)."""
+    seen: dict = {}
+
+    def reading(*args):
+        out = read(*args)
+        seen["w"] = getattr(out, "warnings", None)
+        return out
+
+    res = _compute(fz, read=reading)
+    w = seen.get("w")
+    return replace(res, warnings=dict(w)) if w else res
+
+
+def _compute(fz: Frozen, *, read) -> Result:
     if fz.stage not in ("B", "C"):
         raise ValueError(f"stage: 'B' or 'C', got {fz.stage!r}")
     base = base_pose(fz.odom_rear, fz.rear_offset_m)

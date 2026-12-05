@@ -554,6 +554,19 @@ def test_a_supplement_must_be_its_surveys_one_on_its_boot(tmp_path, adapter_fram
         reg.main(argv)
 
 
+@pytest.mark.parametrize("survey, why", [({"name": "other-hall"}, "another survey"), ({"drive": 2}, "another survey"),
+                                         ({"supplement": 2}, "not marked")])
+def test_a_supplement_names_its_survey(tmp_path, adapter_frames, survey, why):
+    """Codex C3c-2b sketch round 2 P2-5: the registration and the build share one pair rule (survey_record.pair_problem);
+    another survey's supplement, on the same site, settings and boot, is not this survey's."""
+    argv, p = _site_setup(tmp_path, adapter_frames[:12])
+    names = ["survey.jsonl", "survey.jsonl.ok", "survey_sup1.jsonl", "survey_sup1.jsonl.ok"]
+    sup_head = _survey_head(p, survey={**_survey_head(p)["survey"], "supplement": 1, **survey})
+    _rewrite(p, _survey_rows(sup_head, adapter_frames[12:], supplement=True), name="survey_sup1.jsonl", raw=names)
+    with pytest.raises(ValueError, match=why):
+        reg.main(argv)
+
+
 def test_the_site_files_bind_the_zone_and_the_fixed_objects(tmp_path, adapter_frames):
     """Plan 2.6: S10-A bounds = the report's zone = the site record's; the layout's fixed objects = the judged ones (a
     pallet moved keeps the row; a fixed object moved needs a new build)."""

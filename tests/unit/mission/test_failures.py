@@ -96,6 +96,8 @@ KNOWN = {
         # lift-height plan 4.1, 3.2: a raised job's body over a support; Isaac's read of the scene against the
         # frozen one
         "Truck body over support ", "surface:scene_changed", "surface:sag_calibration", "support_sweep_close",
+        # A2b plan 2.8: the overlap checks under a raised job's pallet; A2b-2: the test-only runner end
+        "surface_unsupported:footprint_obstructed", "surface:drop_obstructed", "raised_inject:loaded_runner",
         "",
     },
     "src/forklift_core/mission/core.py": {

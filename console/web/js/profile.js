@@ -251,6 +251,19 @@ export const REJECT = {
   commands_outstanding: "아직 처리되지 않은 명령이 남아 있습니다",
   lease_changed: "조종 권한이 바뀌어 우회 변경을 적용하지 않았습니다",
   no_open_recovery: "열린 현장 복구가 없습니다",
+  // P4b-2b-2: with a durable record claimed, the console's 'recovery done' waits for the record's close (P4b-2b-3)
+  record_close_unsupported: "이 실행은 복구 기록을 닫을 수 없어 '복구 끝' 을 받지 않습니다",
+  // P4b-2b-3 (executor wiring design §2 item 10): 'recovery done' closes the durable record first
+  record_unpaired: "이 현장 복구에 짝지어진 복구 기록이 없어 닫지 않았습니다 · 실행을 다시 시작하세요",
+  record_close_busy: "복구 기록이 다른 작업에 잠겨 있습니다 · 잠시 뒤 다시 누르세요",
+  record_close_failed: "복구 기록을 닫지 못했습니다(쓰기 실패) · 기록은 열린 채입니다, 다시 누르세요",
+  record_close_uncertain: "저장 장치 오류로 복구 기록이 닫혔는지 확정하지 못했습니다 · 이 실행은 더 무장하지 않습니다, 실행을 다시 시작하세요",
+  record_close_owner_lost: "이 실행이 장치 소유권을 잃어 복구 기록을 닫지 못했습니다 · 실행을 다시 시작하세요",
+  record_close_boot_changed: "보드 연결이 끊기거나 바뀌어 복구 기록을 닫지 않았습니다 · 실행을 다시 시작하세요",
+  record_close_stale: "열린 복구 기록이 이 현장 복구와 맞지 않아 닫지 않았습니다 · 화면을 다시 확인하고, 반복되면 실행을 다시 시작하세요",
+  record_close_claim_changed: "닫는 사이 복구 상태가 바뀌어 이 결과를 적용하지 않았습니다 · 화면에 현장 복구가 남아 있으면 다시 누르세요",
+  record_close_link_revoked: "실행이 끝나는 중이라 복구 기록을 닫지 않습니다",
+  record_closed_core_failed: "복구 기록은 닫혔지만 차 쪽 상태 변경에 실패했습니다 · 실행을 다시 시작하세요",
   emergency_pending: "정지·DISARM 이 처리되는 중입니다 · 잠시 뒤 다시 보내세요",
   // 6a (real HIL design 5): a second unsettled request with the same id; a request refused by a failed vehicle tick
   duplicate_request: "같은 요청 번호가 아직 처리 중입니다 · 새 요청으로 다시 보내세요",

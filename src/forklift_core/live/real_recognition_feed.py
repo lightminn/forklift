@@ -1,0 +1,315 @@
+# src/forklift_core/live/real_recognition_feed.py
+"""The recognition feed on the operating real run (docs/plans/2026-12-05-recognition-feed.md).
+
+The D435i owner's ``FrameRing`` (5b-1) adapted to the 10b-1 still-observation path (``real_recognition.Setup``):
+
+* ``RingAdapter``: the 10b-1 ring protocol -- ``window(t0, t1, n)`` with the tick's clock and the window's times,
+  ``token_valid`` (the ring's ``still_valid``), ``commit_if_valid`` -- taking the ring's provisional frames (no approved
+  delay bound; plan 7) and, for a camera riding the lift, stamping the tick's lift height on every frame. Inside a
+  ``commit_if_valid`` a ``token_valid`` answers True without taking the ring's lock again: the outer call has just
+  checked the same token under that lock (Codex feed round 1 P1-3 -- the registration path asks again inside).
+* ``scene_from_frame`` / ``make_read``: ring frames -> perception scenes through ``depth.yaml``'s measured mount
+  (base_link <- optical at the lift's lower stop, used as it is; z moved to the floor by the URDF's base height).
+* ``PlacementRanges``: the B range from the S10-A approved placement, the observe pose as a guide, an int revision
+  over every input of both.
+* ``build_setup``: the ``Setup`` the loop takes, with the thread worker closed by the run's closers.
+
+Warnings (quality shortfalls; the observation goes on, the user's 2026-12-05 rule) are kept in ``Feed.warnings()``:
+``ring_bound_provisional`` (the bound used and the largest spread past it), ``lift_unknown``, ``lift_reference``,
+``distortion_px`` / ``distortion_model``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import threading
+from dataclasses import dataclass
+
+import numpy as np
+
+from forklift_core.perception import bundled_decision as bd
+
+
+class FeedRefused(Exception):
+    """Recognition stays off for the run (the run itself goes on); ``reason`` goes to the run log."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+# --- the mount -----------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Mount:
+    """``transform``: 4x4 base_link <- optical at the lift's lower stop (``depth.yaml mount.base_from_optical``);
+    ``record``: the camera-mount record's sha12 (what the ring stamps and ``mount_now`` returns); ``base_z_m``: the
+    URDF base_link's height over the floor; ``lift_ref_m``: the STATE lift reading the mount was measured at (None:
+    not recorded -- taken as 0 with a warning)."""
+    transform: np.ndarray
+    record: str
+    rides_lift: bool
+    base_z_m: float
+    serial: str | None = None
+    lift_ref_m: float | None = None
+
+
+def mount_from_depth(raw: dict, *, base_z_m: float, opened_serial: str | None = None) -> Mount:
+    """The measured mount from ``depth.yaml`` (parsed), checked against the camera actually opened (Codex feed round 2
+    P2-2: a camera swapped under an unchanged file would be read through the old camera's mount)."""
+    mount = (raw or {}).get("mount") or {}
+    rec = mount.get("record") or {}
+    if mount.get("measured") is not True or mount.get("base_from_optical") is None or not rec.get("sha12"):
+        raise FeedRefused("mount_unmeasured")
+    if opened_serial is not None and str(rec.get("serial")) != str(opened_serial):
+        raise FeedRefused("mount_other_device")
+    m = np.asarray(mount["base_from_optical"], float).reshape(4, 4)
+    if not np.all(np.isfinite(m)):
+        raise FeedRefused("mount_not_finite")
+    r = m[:3, :3]
+    # a rigid transform, its rotation off by the file's six-decimal rounding at most (Codex feed round 3 P2-5: an
+    # all-zero matrix must not be projected onto a rotation and pass as a measured mount)
+    if not np.allclose(m[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6) or not np.allclose(r @ r.T, np.eye(3), atol=1e-5) \
+            or not np.linalg.det(r) > 0:
+        raise FeedRefused("mount_not_rigid")
+    ref = mount.get("lift_at_measure_m")
+    return Mount(transform=m, record=str(rec["sha12"]), rides_lift=bool(mount.get("rides_lift")),
+                 base_z_m=float(base_z_m), serial=None if rec.get("serial") is None else str(rec["serial"]),
+                 lift_ref_m=None if ref is None else float(ref))
+
+
+def _orthonormal(r: np.ndarray) -> np.ndarray:
+    """The nearest rotation (the file keeps six decimals; the transform type checks 1e-6)."""
+    u, _s, vt = np.linalg.svd(r)
+    out = u @ vt
+    if np.linalg.det(out) < 0:
+        u[:, -1] *= -1
+        out = u @ vt
+    return out
+
+
+# --- frames -> scenes ----------------------------------------------------------------------------------------------
+def _distortion(intr: dict) -> dict:
+    coeffs = [float(c) for c in intr.get("coeffs") or ()]
+    if not any(coeffs):
+        return {}
+    from forklift_core.live.real_depth import PocketRefused, distortion_shift_px
+
+    try:
+        return {"distortion_px": round(distortion_shift_px(intr), 3)}
+    except PocketRefused:
+        return {"distortion_model": str(intr.get("model", ""))}  # read as a pinhole; the shift cannot be computed
+    except (KeyError, TypeError, ValueError):
+        return {"distortion_model": str(intr.get("model", ""))}
+
+
+def scene_from_frame(frame: dict, mount: Mount):
+    """(SceneInput, warnings) for one ring frame: z16 x depth_scale (0 -> NaN), the frame's intrinsics as a pinhole,
+    the mount as it is with z from the floor (+ base_z, + the frame's lift above the reference for a riding camera)."""
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception.scene_dataset import SceneInput
+    from forklift_core.sensors.rgbd import PinholeIntrinsics
+
+    z = np.asarray(frame["z16"])
+    depth = z.astype(float) * float(frame["depth_scale"])
+    depth[z == 0] = np.nan
+    h, w = depth.shape
+    i = frame["intrinsics"]
+    warn = _distortion(i)
+    t = np.array(mount.transform[:3, 3], float)
+    t[2] += mount.base_z_m
+    if mount.rides_lift:
+        t[2] += float(frame.get("lift_m") or 0.0) - (mount.lift_ref_m or 0.0)
+        if mount.lift_ref_m is None:
+            warn["lift_reference"] = "unrecorded"
+    k = PinholeIntrinsics(int(w), int(h), float(i["fx"]), float(i["fy"]), float(i["ppx"]), float(i["ppy"]),
+                          "camera_optical_frame")
+    tf = RigidTransform("camera_optical_frame", "base_link", _orthonormal(mount.transform[:3, :3]), t)
+    scene = SceneInput(np.zeros((h, w, 3), np.uint8), depth, k, tf, int(frame.get("t1_ns") or 0), "host_monotonic",
+                       "d435i_ring")
+    return scene, warn
+
+
+class Reads(list):
+    """A read's frame reads with their quality warnings (``warnings``), carried on the worker's result."""
+    warnings: dict = {}
+
+
+def make_read(mount: Mount):
+    """The worker's ``read(frames, spec, stage, params, through)`` on ring frames: a ``Reads`` whose ``warnings`` are
+    these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1)."""
+    def read(frames, spec, stage, params, through):
+        kw = {} if params is None else {"params": params}
+        out, warn = [], {}
+        for f in frames:
+            scene, w = scene_from_frame(f, mount)
+            for key, val in w.items():
+                warn[key] = max(warn.get(key, val), val) if isinstance(val, (int, float)) else val
+            out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+        got = Reads(out)
+        got.warnings = warn
+        return got
+
+    return read
+
+
+# --- the ring ------------------------------------------------------------------------------------------------------
+class RingAdapter:
+    def __init__(self, ring, *, clock, rides_lift: bool = False, lift_now=None) -> None:
+        self.ring, self._clock = ring, clock
+        self.rides_lift, self._lift_now = bool(rides_lift), lift_now
+        self._local = threading.local()
+        self._lift_missing = False
+
+    def window(self, t0_ns: int, t1_ns: int, n: int):
+        lift = 0.0
+        if self.rides_lift:
+            got = None if self._lift_now is None else self._lift_now()
+            if got is None or not math.isfinite(float(got)):
+                self._lift_missing = True
+                return None
+            self._lift_missing, lift = False, float(got)
+        w = self.ring.window(int(t0_ns), int(t1_ns), int(n), int(self._clock()), provisional_ok=True)
+        if w is None or not w.frames:
+            return None
+        from forklift_core.live.real_recognition import Window
+
+        frames = tuple(dict(f, lift_m=lift) for f in w.frames)
+        return Window(frames, tuple(w.token), int(frames[0]["t0_ns"]), int(frames[-1]["t1_ns"]), w.mount_record)
+
+    def token_valid(self, token, now_ns: int) -> bool:
+        inside = getattr(self._local, "inside", None)
+        if inside is not None:
+            # inside a commit on this thread: the ring's lock is held and its token was just checked -- another token
+            # is not current (asking the ring would wait on the lock this thread holds; Codex feed round 3 P2-1)
+            return inside == tuple(token)
+        return bool(self.ring.still_valid(token, int(now_ns)))
+
+    def commit_if_valid(self, token, now_ns: int, commit) -> bool:
+        def inner():
+            self._local.inside = tuple(token)
+            try:
+                commit()
+            finally:
+                self._local.inside = None
+
+        return bool(self.ring.commit_if_valid(token, int(now_ns), inner))
+
+    def warnings(self) -> dict:
+        out: dict = {}
+        bound = getattr(self.ring, "depth_provisional_bound_ns", None)
+        if bound is not None:
+            row = {"depth_bound_s": round(bound / 1e9, 6)}
+            excess = int(getattr(self.ring, "provisional_excess_ns", 0) or 0)
+            if excess > 0:
+                row["excess_s"] = round(excess / 1e9, 6)
+            out["ring_bound_provisional"] = row
+        if self._lift_missing:
+            out["lift_unknown"] = True
+        return out
+
+
+# --- the range -----------------------------------------------------------------------------------------------------
+class PlacementRanges:
+    """The B range of the S10-A approved placement (``check_pallet_pose``: the pallet centre, its insertion yaw) for
+    ``pallet_id`` only, built once at assembly. ``b_observe_rear`` is a guide (the worker checks the measured lens to
+    face distance): the centre moved back along the yaw by half the deck, the lens distance, the lens's base_link x
+    and the rear -> base_link offset, and sideways by the lens's base_link y. The revision is an int over every input
+    of both, C's stop distance included (Codex feed round 2 P3)."""
+
+    def __init__(self, *, pallet_id: str, centre, half_m: float, half_deg: float, deck_depth_m: float,
+                 b_observe_distance_m: float, camera_xy, rear_offset_m: float, map_id, c_stop_distance_m=None):
+        cx, cy, yaw = (float(v) for v in centre)
+        self.pallet_id = str(pallet_id)
+        self.range = bd.Range(cx, cy, yaw, float(half_m), float(half_deg))
+        back = float(deck_depth_m) / 2 + float(b_observe_distance_m) + float(camera_xy[0]) + float(rear_offset_m)
+        lat = float(camera_xy[1])
+        c, s = math.cos(yaw), math.sin(yaw)
+        self.b_observe_rear = (cx - back * c + lat * s, cy - back * s - lat * c, yaw)
+        key = json.dumps({"map": map_id, "pallet": self.pallet_id, "range": [cx, cy, yaw, float(half_m), float(half_deg)],
+                          "rear": list(self.b_observe_rear), "c_stop": c_stop_distance_m,
+                          "inputs": [float(deck_depth_m), float(b_observe_distance_m), [float(v) for v in camera_xy],
+                                     float(rear_offset_m)]}, sort_keys=True)
+        self.revision = int(hashlib.sha256(key.encode()).hexdigest()[:12], 16)
+
+    def recognition_range(self, pallet_id):
+        if str(pallet_id) != self.pallet_id:
+            return None
+        return self.range, self.revision, self.b_observe_rear
+
+
+# --- the setup -----------------------------------------------------------------------------------------------------
+def check_counts(decision: dict, *, capacity: int) -> tuple:
+    n_b, n_c = int(decision["n_b_frames"]), int(decision["n_c_frames"])
+    if max(n_b, n_c) > int(capacity):
+        raise FeedRefused("ring_capacity")
+    return n_b, n_c
+
+
+def camera_xy(mount: Mount) -> tuple:
+    """The lens's base_link (x, y)."""
+    return float(mount.transform[0, 3]), float(mount.transform[1, 3])
+
+
+class Feed:
+    """What the assembly made: the ``Setup`` and the adapter. ``warnings(frames)``: the adapter's and the given
+    observation's frame warnings; ``events`` (the run log's sink, set by the assembly) gets one
+    ``recognition_warnings`` row whenever the set changes (Codex feed round 3 P2-6)."""
+
+    def __init__(self, setup, adapter: RingAdapter) -> None:
+        self.setup, self.adapter = setup, adapter
+        self.events = None
+        self._last: dict | None = None
+        self._lock = threading.Lock()
+
+    def warnings(self, frames: dict | None = None) -> dict:
+        now = {**self.adapter.warnings(), **(frames or {})}
+        with self._lock:
+            changed = now != self._last
+            self._last = now
+        if changed and self.events is not None:
+            self.events({"t": "recognition_warnings", "warnings": now})
+        return now
+
+
+def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
+                check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, worker=None,
+                closers: list | None = None) -> Feed:
+    """``recognition``: ``bundled_recognition.load_recognition_config``'s dict. The thread worker (unless one is
+    given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's)."""
+    from forklift_core.live import recognition_worker as rw
+    from forklift_core.live.real_recognition import Setup
+
+    if check_pallet_pose is None:
+        raise FeedRefused("no_placement")
+    decision = dict(recognition["decision"])
+    n_b, n_c = check_counts(decision, capacity=int(getattr(ring, "capacity", max(decision["n_b_frames"],
+                                                                                 decision["n_c_frames"]))))
+    adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now)
+    if worker is None:
+        worker = rw.Worker(read=make_read(mount))
+        if closers is not None:
+            def close_worker(w=worker):
+                w.close()
+                th = getattr(w, "_thread", None)
+                if th is not None and th.is_alive():
+                    raise RuntimeError("recognition_worker")  # -> the run's workers_late (Codex feed round 1 P2-4)
+
+            closers.append(close_worker)
+    ranges = PlacementRanges(pallet_id=pallet_id, centre=check_pallet_pose, half_m=decision["range_half_m"],
+                             half_deg=decision["range_half_deg"], deck_depth_m=spec.deck_depth_m,
+                             b_observe_distance_m=recognition["b_observe_distance_m"], camera_xy=camera_xy(mount),
+                             rear_offset_m=rear_offset_m, map_id=map_id,
+                             c_stop_distance_m=recognition["c_stop_distance_m"])
+    feed: Feed | None = None
+    setup = Setup(ring=adapter, ranges=ranges, spec=spec, spec_hash=spec_hash, config_hash=config_hash,
+                  decision=decision, rear_offset_m=float(rear_offset_m), mount_now=lambda: mount.record,
+                  params=recognition["params"], worker=worker, n_b=n_b, n_c=n_c,
+                  warnings=lambda frames=None: feed.warnings(frames))
+    feed = Feed(setup, adapter)
+    return feed
+
+
+__all__ = ["Feed", "FeedRefused", "Mount", "PlacementRanges", "RingAdapter", "build_setup", "camera_xy",
+           "check_counts", "make_read", "mount_from_depth", "scene_from_frame"]

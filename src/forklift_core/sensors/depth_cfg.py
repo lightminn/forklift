@@ -72,7 +72,11 @@ def _int(v, name):
 
 
 def load_depth_config(path: str | Path = DEPTH_YAML) -> DepthConfig:
-    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    return depth_config_from(yaml.safe_load(Path(path).read_text(encoding="utf-8")))
+
+
+def depth_config_from(raw) -> DepthConfig:
+    """The parsed ``depth.yaml`` (a caller that hashed the bytes it parsed: the judged bytes are the used bytes)."""
     if not isinstance(raw, dict) or raw.get("schema") != SCHEMA:
         raise ValueError("depth config: schema")
     s, t, g, r = raw["stream"], raw["timing"], raw["generation"], raw["record"]

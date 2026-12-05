@@ -33,15 +33,18 @@ class RealSenseSource:
     the device; the options are written in ``start`` (the observe run starts it after taking the executor lock --
     Codex PR 7b round 1 P2)."""
 
-    def __init__(self, *, gyro_hz: int, accel_hz: int, global_time: bool, rs=None, lock=None) -> None:
+    def __init__(self, *, gyro_hz: int, accel_hz: int, global_time: bool, rs=None, lock=None, device=None) -> None:
         if rs is None:
             import pyrealsense2 as rs  # here, so that the module loads without the SDK (tests, ws1)
         self.rs = rs
         self.gyro_hz, self.accel_hz, self.global_time = gyro_hz, accel_hz, global_time
-        devices = rs.context().query_devices()
-        if len(devices) == 0:
-            raise RuntimeError("no RealSense device found")
-        self.dev = devices[0]
+        if device is not None:
+            self.dev = device  # the device object the caller selected and locked (5b-2a: no second enumeration)
+        else:
+            devices = rs.context().query_devices()
+            if len(devices) == 0:
+                raise RuntimeError("no RealSense device found")
+            self.dev = devices[0]
         name = rs.camera_info.name
         sensors = list(self.dev.query_sensors())
         self.motion = next((s for s in sensors if "Motion" in s.get_info(name)), None)

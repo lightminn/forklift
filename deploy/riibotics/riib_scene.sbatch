@@ -67,11 +67,16 @@
 #   D7_HOLD=on    --d7-reapproach-hold: the SLAM corrections held over a D7 re-approach until its retry match
 #                  (docs/plans/2026-10-25-reapproach-slam-hold.md); on: its registered V5 batch passed
 #                  (docs/validation/2026-10-25-reapproach-slam-hold.md); D7_HOLD=off as before
-#   EXIT_EXEMPT=on (MODE=slam; off for MODE=truth) --exit-prefix-exempt: the transport's exit prefix driven under the
-#                  extract rules (docs/plans/2026-10-28-exit-prefix-extract-rules.md); on: its registered batch passed
-#                  rule ① in the slam mode (docs/validation/2026-10-31-riib-default-batch2.md); MODE=truth was not in
-#                  that batch and keeps it off unless asked; EXIT_EXEMPT=off as before. The runner refuses it with
-#                  --near-tracking, so EXTRA_ARGS=--near-tracking needs EXIT_EXEMPT=off.
+#   EXIT_EXEMPT=on (MODE=slam, every scene; MODE=truth only for the final NAME aisle_rack / aisle_rack_level, an allow
+#                  list; off for every other truth scene) --exit-prefix-exempt: the transport's exit prefix driven under
+#                  the extract rules (docs/plans/2026-10-28-exit-prefix-extract-rules.md); on: its registered batch
+#                  passed rule ① in the slam mode (docs/validation/2026-10-31-riib-default-batch2.md); in MODE=truth the
+#                  aisle_rack scenes' exit is blocked as occupied with it off and finishes with it on (paired runs,
+#                  docs/validation/2026-12-05-truth-exit-exempt-aisle-rack.md, lead decision 2026-12-05; other truth
+#                  scenes unvalidated). A scene joins only with its own paired comparison. EXIT_EXEMPT=off as before;
+#                  rerunning an older truth aisle_rack record's conditions names EXIT_EXEMPT=off, and comparisons name
+#                  both arms' value. The runner refuses it with --near-tracking, so EXTRA_ARGS=--near-tracking needs
+#                  EXIT_EXEMPT=off.
 #   RETURN_START=boxed (MODE=slam; off for MODE=truth) --return-start-backoff: a return planned from a stop the planner
 #                  refuses (invalid_start, or a start boxed in at its root) backs off straight first and plans again
 #                  (docs/plans/2026-11-02-return-start-backoff-boxed.md); boxed: its registered F2'' batch passed in the
@@ -133,6 +138,15 @@
 #                  L,P; an explicit --short-cusp-arc in EXTRA_ARGS wins (the launcher then adds none of its own) and
 #                  riib_defaults.txt records the value applied. Earlier riib aisle_rack batches ran off: name both arms'
 #                  value in every comparison and never pool off results with on results.
+#   SPARSE_MIN_RETURNS=150 only for MODE=slam with the final scene NAME conveyor / conveyor_raised (an allow list; 0 =
+#                  off for every other scene; MODE=truth has no bridge and refuses a count): the SLAM bridge's
+#                  sparse_min_returns -- a keyframe whose scan holds fewer finite in-range beams stays local and the
+#                  previous correction holds (the conveyor delivery approach saw 8-29 of 1600 on one far wall and jumped
+#                  0.30-0.52 m; offline replays of the five conveyor records: docs/validation/2026-12-05-conveyor-sparse-
+#                  scan-gate.md; lead decision 2026-12-05: scene-limited). Passed to the bridge container as
+#                  SLAM_SPARSE_MIN_RETURNS; the runner's arguments do not change and riib_defaults.txt records the value.
+#                  A scene joins only with its own paired comparison; earlier riib conveyor batches ran 0: name both
+#                  arms' value in every comparison and never pool 0 results with 150 ones.
 #   GOAL_CREEP_BAND=on for MODE=slam (off for MODE=truth) --goal-creep-band: the goal creep watch's R2 also takes a stand
 #                  in the leg end filter's bend band, latching only at 1/20 of the commanded travel
 #                  (docs/plans/2026-11-17-goal-band-and-cusp-retry.md A); on: its deterministic pair turned random_1 s24's
@@ -149,13 +163,19 @@
 # sets SESSION_ID (this run's bridge container name) and BRIDGE_CPU (its cpuset); sizes riib = 3 runs per GPU (a run
 # with its video holds 4.15-4.47 GB). The runner goes in the background so that a TERM reaches the trap at once.
 # DRY_RUN=1 prints the runner's arguments, one per line, and starts nothing.
+# The raised-job failure injection (run_transport.py --raised-inject, A2b-2, lead approval 2026-12-04) is test only:
+# EXTRA_ARGS refuses it, and RIIB_RAISED_INJECT counts only when the file sourcing this launcher is the snapshot's own
+# deploy/riibotics/raised_inject.sbatch (byte for byte: a variable a caller sets is not enough -- Codex A2b-2 r3 P2-1);
+# riib_defaults.txt then records RAISED_INJECT.
 #
 # Usage (paths of this machine come from the caller, nothing host-specific is kept here):
 #   SNAP=<code checkout> SCENE_DIR=<scene files> SCENE=<name> BASE_SCENE=<scene.usda> FORKLIFT_URDF=<urdf> \
 #   VENV_PY=<python> [ONNX=<proposal weights> LEARNED_PY=<python with onnxruntime> BRIDGE_IMAGE=<ros2 image>] \
-#   [MODE=slam|truth] [NEAR=on|off] [NEAR_REDRAW_LATERAL=0.10] [VIDEO=on|off] [VIEWS=quarter,chase|none|...] [MARKERS=on|off] [RACK=on|off] [KEEPOUT=0] [NOISE=const|a2] [START_BAND=off|on] [START_BAND_M=0.03] [ESCAPE_PRESTEER=off|on] [ESCAPE_START=off|on] [D7_HOLD=on|off] [EXIT_EXEMPT=on|off] [RETURN_START=on|boxed|off] [NEAR_END_STAND=on|shadow|off] [NEAR_OBSERVE_ARRIVAL=0.05,0.05|off] [RETURN_CUSP_REPLANS=2] [DOCKING_DEGENERATE_CONTINUE=on|off] [SHORT_CUSP_ARC=0.6,1.0|off] [TYRE_CONTACT=f2|off] [GOAL_CREEP_BAND=on|off] [GYRO=off|measured] [GYRO_MODEL=<repo yaml>] [GYRO_LAYER=<repo yaml>] [SEED=0] [MAX_SIM=1500] [EXTRA_ARGS=...] \
+#   [MODE=slam|truth] [NEAR=on|off] [NEAR_REDRAW_LATERAL=0.10] [VIDEO=on|off] [VIEWS=quarter,chase|none|...] [MARKERS=on|off] [RACK=on|off] [KEEPOUT=0] [NOISE=const|a2] [START_BAND=off|on] [START_BAND_M=0.03] [ESCAPE_PRESTEER=off|on] [ESCAPE_START=off|on] [D7_HOLD=on|off] [EXIT_EXEMPT=on|off] [RETURN_START=on|boxed|off] [NEAR_END_STAND=on|shadow|off] [NEAR_OBSERVE_ARRIVAL=0.05,0.05|off] [RETURN_CUSP_REPLANS=2] [DOCKING_DEGENERATE_CONTINUE=on|off] [SHORT_CUSP_ARC=0.6,1.0|off] [SPARSE_MIN_RETURNS=150|0] [TYRE_CONTACT=f2|off] [GOAL_CREEP_BAND=on|off] [GYRO=off|measured] [GYRO_MODEL=<repo yaml>] [GYRO_LAYER=<repo yaml>] [SEED=0] [MAX_SIM=1500] [EXTRA_ARGS=...] \
 #   sbatch --output=<dir>/riib-%j.log deploy/riibotics/riib_scene.sbatch OUT
 set -u
+# A2b-2: the file sourcing this launcher, resolved before any cd (empty when it runs as itself)
+RI_SOURCED_BY=${BASH_SOURCE[1]:+$(realpath -m -- "${BASH_SOURCE[1]}")}
 OUT=${1:?the run directory}
 : "${SNAP:?the code checkout to run}" "${SCENE_DIR:?the scene files}" "${SCENE:?the scene name}"
 # Every path absolute before the cd into SNAP below (a relative one would name another directory there).
@@ -228,8 +248,6 @@ case "$ESCAPE_PRESTEER" in on|off) ;; *) echo "ESCAPE_PRESTEER must be on or off
 case "$ESCAPE_START" in on|off) ;; *) echo "ESCAPE_START must be on or off"; exit 2;; esac
 case "$LOW_CLEARANCE" in on|off) ;; *) echo "LOW_CLEARANCE must be on or off"; exit 2;; esac
 case "$D7_HOLD" in on|off) ;; *) echo "D7_HOLD must be on or off"; exit 2;; esac
-if [ "$MODE" = slam ]; then EXIT_EXEMPT=${EXIT_EXEMPT:-on}; else EXIT_EXEMPT=${EXIT_EXEMPT:-off}; fi
-case "$EXIT_EXEMPT" in on|off) ;; *) echo "EXIT_EXEMPT must be on or off"; exit 2;; esac
 if [ "$MODE" = slam ]; then RETURN_START=${RETURN_START:-boxed}; else RETURN_START=${RETURN_START:-off}; fi
 case "$RETURN_START" in on|boxed|off) ;; *) echo "RETURN_START must be on, boxed or off"; exit 2;; esac
 if [ "$MODE" = slam ]; then NEAR_END_STAND=${NEAR_END_STAND:-on}; else NEAR_END_STAND=${NEAR_END_STAND:-off}; fi
@@ -264,6 +282,13 @@ esac
 # the per-scene allow lists below read the scene without its side-room suffix (the copy moves nothing but the hall box);
 # the suffix itself is added once the bottom-deck check is decided, after EXTRA_ARGS
 BASE_NAME=$NAME
+# the exit prefix exemption: on in the slam mode (every scene); in MODE=truth an allow list on the final NAME
+# (aisle_rack, aisle_rack_level -- docs/validation/2026-12-05-truth-exit-exempt-aisle-rack.md), off elsewhere
+case "$MODE:$BASE_NAME" in
+  slam:*|truth:aisle_rack|truth:aisle_rack_level) EXIT_EXEMPT=${EXIT_EXEMPT:-on} ;;
+  *) EXIT_EXEMPT=${EXIT_EXEMPT:-off} ;;
+esac
+case "$EXIT_EXEMPT" in on|off) ;; *) echo "EXIT_EXEMPT must be on or off"; exit 2;; esac
 # the degenerate-continue allow list is on the final NAME (line_2 with its marker copy), in the slam mode only
 if [ "$MODE" = slam ] && [ "$BASE_NAME" = line_2_m ]; then DDC_DEFAULT=on; else DDC_DEFAULT=off; fi
 DOCKING_DEGENERATE_CONTINUE=${DOCKING_DEGENERATE_CONTINUE:-$DDC_DEFAULT}
@@ -273,6 +298,15 @@ DOCKING_DEGENERATE_CONTINUE_FROM=launcher  # or EXTRA_ARGS (the runner takes the
 if [ "$MODE" = slam ] && [ "$BASE_NAME" = aisle_rack ]; then SCA_DEFAULT=0.6,1.0; else SCA_DEFAULT=off; fi
 SHORT_CUSP_ARC=${SHORT_CUSP_ARC:-$SCA_DEFAULT}
 SHORT_CUSP_ARC_FROM=launcher  # or EXTRA_ARGS (the runner takes the last --short-cusp-arc)
+# the sparse-scan gate allow list (docs/validation/2026-12-05-conveyor-sparse-scan-gate.md): the final NAME conveyor /
+# conveyor_raised, slam only (the bridge's parameter; the runner's arguments do not change)
+case "$MODE:$BASE_NAME" in slam:conveyor|slam:conveyor_raised) SMR_DEFAULT=150 ;; *) SMR_DEFAULT=0 ;; esac
+SPARSE_MIN_RETURNS=${SPARSE_MIN_RETURNS:-$SMR_DEFAULT}
+# at most five digits (a scan has 1600 beams): a longer number would wrap in the shell arithmetic below
+[[ "$SPARSE_MIN_RETURNS" =~ ^[0-9]{1,5}$ ]] || { echo "SPARSE_MIN_RETURNS must be 0 (off) or a count of returns"; exit 2; }
+SPARSE_MIN_RETURNS=$((10#$SPARSE_MIN_RETURNS))
+[ "$MODE" = slam ] || [ "$SPARSE_MIN_RETURNS" = 0 ] \
+  || { echo "SPARSE_MIN_RETURNS needs MODE=slam (MODE=truth runs no SLAM bridge)"; exit 2; }
 # the goal creep band (docs/validation/2026-11-17-goal-band-cusp-retry.md): on in the slam mode, every scene
 if [ "$MODE" = slam ]; then GCB_DEFAULT=on; else GCB_DEFAULT=off; fi
 GOAL_CREEP_BAND=${GOAL_CREEP_BAND:-$GCB_DEFAULT}
@@ -397,6 +431,8 @@ for w in ${EXTRA[@]+"${EXTRA[@]}"}; do
       echo "GYRO=off|measured with GYRO_MODEL sets the gyro heading, not EXTRA_ARGS's $opt"; exit 2 ;;
     --obstacle-layer)
       [ "$GYRO" = measured ] && { echo "GYRO_LAYER sets a gyro run's obstacle layer, not EXTRA_ARGS"; exit 2; } ;;
+    --raised-inject)  # A2b-2: test only, never in this launcher's runs (lead approval 2026-12-04)
+      echo "EXTRA_ARGS $opt: test only -- deploy/riibotics/raised_inject.sbatch, never in this launcher's runs"; exit 2 ;;
     --bottom-deck-check)
       echo "BOTTOM_DECK=auto|structure|on|off sets the bottom-deck check, not EXTRA_ARGS (riib_defaults.txt records it)"; exit 2 ;;
     --pocket-check) EXTRA_POCKET=1 ;;
@@ -412,6 +448,11 @@ for w in ${EXTRA[@]+"${EXTRA[@]}"}; do
     [ "$EXIT_EXEMPT" = off ] || { echo "--near-tracking needs EXIT_EXEMPT=off (the runner refuses the exemption with it)"; exit 2; };; esac
 done
 set +f
+# A2b-2: the injection only when the snapshot's test wrapper sources this launcher
+if [ -n "${RIIB_RAISED_INJECT:-}" ] && ! { [ -n "$RI_SOURCED_BY" ] \
+    && cmp -s -- "$RI_SOURCED_BY" "$SNAP/deploy/riibotics/raised_inject.sbatch"; }; then
+  echo "RIIB_RAISED_INJECT counts only under deploy/riibotics/raised_inject.sbatch (test only)"; exit 2
+fi
 # the bottom-deck check (docs/plans/2026-11-18-bottom-deck-structure-default.md 3-2): what blocks it here, then the value
 BD_BLOCK=""
 if [ "$MODE" != slam ]; then BD_BLOCK=mode_truth
@@ -517,9 +558,13 @@ printf 'RETURN_CUSP_REPLANS=%s RETURN_CUSP_REPLANS_FROM=%s\n' "$RETURN_CUSP_REPL
 printf 'DOCKING_DEGENERATE_CONTINUE=%s DOCKING_DEGENERATE_CONTINUE_FROM=%s\n' "$DOCKING_DEGENERATE_CONTINUE" \
   "$DOCKING_DEGENERATE_CONTINUE_FROM" >> "$OUT/riib_defaults.txt"
 printf 'SHORT_CUSP_ARC=%s SHORT_CUSP_ARC_FROM=%s\n' "$SHORT_CUSP_ARC" "$SHORT_CUSP_ARC_FROM" >> "$OUT/riib_defaults.txt"
+printf 'SPARSE_MIN_RETURNS=%s\n' "$SPARSE_MIN_RETURNS" >> "$OUT/riib_defaults.txt"
 printf 'TYRE_CONTACT=%s TYRE_CONTACT_FROM=%s\n' "$TYRE_CONTACT" "$TYRE_CONTACT_FROM" >> "$OUT/riib_defaults.txt"
 printf 'GOAL_CREEP_BAND=%s GOAL_CREEP_BAND_FROM=%s\n' "$GOAL_CREEP_BAND" "$GOAL_CREEP_BAND_FROM" >> "$OUT/riib_defaults.txt"
 printf 'SIDE=%s\n' "$SIDE" >> "$OUT/riib_defaults.txt"
+# A2b-2: a test-only injection's name, so the run never reads as a normal one (only when set: every other run as before)
+[ -n "${RIIB_RAISED_INJECT:-}" ] && printf 'RAISED_INJECT=%s RAISED_INJECT_FROM=raised_inject.sbatch\n' \
+  "$RIIB_RAISED_INJECT" >> "$OUT/riib_defaults.txt"
 # gyro plan v5 A5: the gyro arm's model, layer and age table, by hash (only with GYRO=measured: an off record as before)
 if [ "$GYRO" = measured ]; then  # the model by the runner's own hash (GyroModel.load), the layer and age table by bytes
   GYRO_REC=$("$VENV_PY" -c 'import shlex, sys
@@ -557,6 +602,8 @@ COMMON=(--base-scene "$BASE_SCENE"
   --exit-prefix-exempt "$EXIT_EXEMPT" --return-start-backoff "$RETURN_START")
 # C2: the launcher's value only when EXTRA_ARGS names none, so the runner's arguments read one --near-end-stand
 [ "$NEAR_END_STAND_FROM" = launcher ] && COMMON+=(--near-end-stand "$NEAR_END_STAND")
+# A2b-2: the test wrapper's injection (checked above)
+[ -n "${RIIB_RAISED_INJECT:-}" ] && COMMON+=(--raised-inject "$RIIB_RAISED_INJECT")
 # K1: the launcher's value only when EXTRA_ARGS names none, and nothing when off (the runner has no off value)
 [ "$NEAR_OBSERVE_ARRIVAL_FROM" = launcher ] && [ "$NEAR_OBSERVE_ARRIVAL" != off ] \
   && COMMON+=(--near-observe-arrival "$NEAR_OBSERVE_ARRIVAL")
@@ -636,7 +683,7 @@ if [ "$MODE" != truth ]; then
   NAME_B=slam_bridge_${SESSION_ID:-${SLURM_JOB_ID:-$$}}_riib
   CPU0=${BRIDGE_CPU:-$(taskset -cp $$ | awk -F': ' '{print $2}' | cut -d, -f1 | cut -d- -f1)}
   docker run -d --name "$NAME_B" --network none --cpuset-cpus "$CPU0" --memory 4g --group-add 2000 -u "$(id -u):$(id -g)" \
-    -e HOME=/tmp -v "$SNAP":/workspace:ro -v "$OUT/bridge":/out -v "$OUT/sock":/run/slam \
+    -e HOME=/tmp -e SLAM_SPARSE_MIN_RETURNS="$SPARSE_MIN_RETURNS" -v "$SNAP":/workspace:ro -v "$OUT/bridge":/out -v "$OUT/sock":/run/slam \
     "${BRIDGE_IMAGE:-forklift/ros2-dev:jazzy}" bash /workspace/tools/slam_bridge_container.sh /run/slam/slam.sock /out "-0.12,0.0,1.05,0.0" >/dev/null \
     || { echo "bridge container did not start"; exit 1; }
   # The bridge saves its records after the runner disconnects: stop it with time to do so before removing it.

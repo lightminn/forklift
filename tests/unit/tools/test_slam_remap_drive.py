@@ -248,3 +248,18 @@ def test_the_fixed_feed_queues_scans_on_time_behind_a_slow_bridge_and_records_ev
     finally:
         ours.close()
         theirs.close()
+
+
+def test_a_batch_run_without_a_spool_reads_its_slam_records_json(tmp_path):
+    # conveyor SLAM investigation (2026-12-05): batch runs keep run/slam_records.json and slam_log.npz, no spool
+    import json
+
+    stamps = np.array([0.0, 0.1, 0.2])
+    np.savez(tmp_path / "slam_log.npz", scan_stamps_s=stamps, scan_ranges_m=np.full((3, 1600), 5.0, np.float32),
+             silenced_scan_stamps_s=np.zeros(0))
+    recs = [{"scan_id": i, "stamp_s": float(s), "status": "skipped", "odom_base": [0.1 * i, 0.0, 0.0],
+             "truth_base": [0.1 * i, 0.01, 0.0]} for i, s in enumerate(stamps)]
+    (tmp_path / "slam_records.json").write_text(json.dumps(recs))
+    records, _, src = rd.load_source(tmp_path, allow_tail=0)
+    assert [r["scan_id"] for r in records] == [0, 1, 2]
+    assert src.odom == [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.2, 0.0, 0.0]] and src.truth[2] == (0.2, 0.01, 0.0)

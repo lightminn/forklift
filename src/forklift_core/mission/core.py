@@ -86,6 +86,8 @@ from forklift_core.mission import adoption_zone as ADOPTION
 from forklift_core.mission import lift_plan as LIFT_PLAN
 from forklift_core.mission.stand_window import StandWindow
 from forklift_core.perception import bottom_deck_evidence, bottom_deck_permit
+from forklift_core.perception import near_inheritance as NEAR_INHERIT
+from forklift_core.perception import support_frame as SUPPORT_FRAME
 from forklift_core.perception.bottom_deck_evidence import BottomDeckTarget
 from forklift_core.perception.pocket_detector import DetectorParams, ExpectedSite
 from forklift_core.localization.scan_docking import laser_points
@@ -782,6 +784,64 @@ class MissionCore:
         """The job's lift plan when a surface is above the floor; None for a floor job or no plan (today's branch)."""
         plan_ = getattr(self.options, "lift_plan", None)
         return None if plan_ is None or plan_.floor else plan_
+
+    # --- A2b: a raised slam job's perception evidence (docs/plans/2026-12-04-lift-height-a2b-perception.md) ---
+    def _raised_perception(self):
+        """The lift plan of a raised job that adopts the far recognition's estimate, else None (floor jobs and truth
+        runs never reach anything below)."""
+        plan_ = self._raised_plan()
+        return plan_ if plan_ is not None and getattr(self.hooks, "far_recognition", None) is not None else None
+
+    def _support_frame_m(self) -> float:
+        """Plan 2.6: the height the near detector reads from -- the pick surface (0 on a floor pick)."""
+        return float(self._raised_plan().pick_m)
+
+    def _raised_stop(self, entry: dict, why: str = "support_unverified") -> None:
+        """Plan 2.5: record the refused step and end the mission the insertion entry's way (``hooks.require``)."""
+        ev_ = self.state.setdefault("support_evidence", {"near": []})
+        ev_.setdefault("stops", []).append(entry)
+        ev_["verdict"] = why
+        self.hooks.require(False, f"surface:{why}")
+
+    def _raised_far_adopted(self, attempt: dict, attempt_number: int, observation) -> None:
+        """Plan 2.3, 2.5: a far stop's tilt over the limit ends the mission before the target is adopted; a valid one
+        fixes the far reference (the used pallet centre and yaw, in odom at the stop) with the odometry generation."""
+        rec_ = attempt.get("recognition") or {}
+        capture_ = rec_.get("raised_capture")
+        if capture_ is None:
+            self._raised_stop({"far_attempt": attempt_number, "why": "no_raised_capture"})
+            return
+        if capture_.get("tilt_exceeded"):
+            self._raised_stop({"far_attempt": attempt_number, "why": "tilt", "tilt_window": capture_.get("tilt_window")})
+            return
+        used_ = rec_.get("used")
+        if observation.status != "valid" or not used_:
+            return
+        cx_, cy_ = (float(v) for v in used_["pallet_centre_m"][:2])
+        ref_ = compose(capture_["odom_base"], (cx_, cy_, float(used_["insertion_yaw_rad"])))
+        self.state["support_evidence"] = {
+            "far_attempt": int(attempt_number), "far_ref_odom": [float(v) for v in ref_],
+            "generation": int(self.slam.get("odom_generation", 0)) if self.slam is not None else 0,
+            "near": [], "verdict": None}
+
+    def _raised_near_site(self, attempt: dict, attempt_number: int) -> tuple:
+        """Plan 2.3, 2.5: the near capture's tilt window (over the limit: the mission ends before detection), the
+        odometry generation (changed: the far evidence is dropped) and the far reference moved into this capture's
+        base_link as the expected site's centre. Returns (site, reference in base)."""
+        ev_ = self.state.get("support_evidence") or {}
+        window_ = self.hooks.raised_tilt_window()
+        attempt["raised_tilt"] = window_
+        if window_.get("exceeded"):
+            self._raised_stop({"near_attempt": attempt_number, "why": "tilt", "tilt_window": window_})
+        if ev_.get("far_ref_odom") is None:
+            self._raised_stop({"near_attempt": attempt_number, "why": "no_far_reference"})
+        generation_ = int(self.slam.get("odom_generation", 0)) if self.slam is not None else 0
+        if generation_ != ev_["generation"]:
+            self._raised_stop({"near_attempt": attempt_number, "why": "generation",
+                               "generation": [ev_["generation"], generation_]})
+        x_, y_, yaw_ = compose(invert(self.hooks.slam_odom_base()), ev_["far_ref_odom"])
+        yaw_ = math.atan2(math.sin(yaw_), math.cos(yaw_))
+        return ExpectedSite(x_, y_, yaw_, NEAR_EXPECTED_RADIUS_M, NEAR_EXPECTED_AXIS_RAD), (x_, y_, yaw_)
 
     @staticmethod
     def _raised_lift_target(plan_, phase: str) -> float:
@@ -4505,6 +4565,15 @@ class MissionCore:
             attempt["acceptance_simulation_time_s"] = (
                 hooks.now_s()
             )
+        inherit_ = attempt.get("near_inheritance")
+        if inherit_ is not None:
+            # A2b plan 2.5 (Codex r2 P1-2): judged before the near pose replaces the target, so a refused inheritance
+            # installs no new planning pickup or approach path
+            entry_ = {"near_attempt": int(attempt_number), "why": inherit_["why"], "adopted_row": inherit_["adopted_row"],
+                      "components": inherit_["components"], "within": inherit_["within"], "applied": inherit_["kept"]}
+            state["support_evidence"]["near"].append(entry_)
+            if not inherit_["kept"]:
+                self._raised_stop(entry_)
         state["perception"] = attempt.copy()
         # Plan D8 S4c-1: a capture before the first tracker is biased once --
         # correction: its target only; mismatch: its observation (so its target
@@ -6217,7 +6286,15 @@ class MissionCore:
             # Plan 2026-10-22 task A: the near capture looks for the pallet the mission is approaching -- the
             # planned pickup in the control base this capture was placed with -- not for the strongest pattern in
             # view (aisle_out picked the neighbour 0.94 m away). Continuity of the far choice, not identity.
-            site = self._near_expected_site(base, yaw)
+            raised_ = self._raised_perception()
+            raised_ref_ = None
+            if raised_ is None:
+                site = self._near_expected_site(base, yaw)
+            else:
+                site, raised_ref_ = self._raised_near_site(attempt, attempt_number)
+                support_m_ = self._support_frame_m()
+                attempt["support_frame_m"] = support_m_
+                detector_input = SUPPORT_FRAME.lowered(detector_input, support_m_)
             if self._near_lower_waived():
                 # Plan 2026-10-27 section 2.1 c/c': the lower band off from the first call, in the site narrowed to
                 # 0.15 m / 15 deg (call and record alike), no far condition; recorded on success and failure.
@@ -6234,10 +6311,26 @@ class MissionCore:
             if not waive_kw and detection.observation.status != "valid" and self._near_waiver_on():
                 detection = self._near_lower_waiver(attempt, detection, site, detector_input, prior, near_params_,
                                                     **plane_kw_)
+            if raised_ is not None:
+                detection = SUPPORT_FRAME.raised(detection, attempt["support_frame_m"])
+                if detection.observation.status == "valid":
+                    # plan 2.5: the rows of the call whose result was adopted (the waiver's when it applied)
+                    from forklift_core.perception.pocket_detector import ExpectedCandidate as _EC
+                    rows_ = [_EC(**{**r_, "centre_m": tuple(r_["centre_m"])}) for r_ in attempt["expected"]["candidates"]]
+                    attempt["near_inheritance"] = NEAR_INHERIT.inherit(
+                        rows_, detection.observation, float(prior.overall_depth_m), raised_ref_)
         elif self._far_expected_on(far_hook):
             detection = self._far_expected_detection(attempt, detector_input, prior, params, base, yaw, waive_kw)
         else:
-            detection = detect_pockets(detector_input, prior, params, **waive_kw)
+            if far_capture and self._raised_perception() is not None and self._support_frame_m() > 0.0:
+                # plan 2.6 (Codex r3 P2): the far reference detection the lower waiver later rests on, read on the
+                # support; the learned far fit still gets the original scene_input
+                attempt["support_frame_m"] = self._support_frame_m()
+                detection = SUPPORT_FRAME.raised(
+                    detect_pockets(SUPPORT_FRAME.lowered(detector_input, attempt["support_frame_m"]), prior, params,
+                                   **waive_kw), attempt["support_frame_m"])
+            else:
+                detection = detect_pockets(detector_input, prior, params, **waive_kw)
             if self._near_waiver_on() and detection.observation.status == "valid":
                 # Plan 2026-10-22 task C condition 1: the pallet this capture's own detector saw, in the control
                 # frame of this capture -- a far capture's adopted estimate may be the learned recognition's.
@@ -6261,6 +6354,8 @@ class MissionCore:
             else:
                 observation, far_record = far_hook(scene_input, base, yaw, reference)
                 self._far_adopt(attempt, far_record)
+                if self._raised_perception() is not None:
+                    self._raised_far_adopted(attempt, attempt_number, observation)
         if near is not None and near.get("retry_stand"):
             # Plan D8 S4c-2 / S4c-3: the re-observation must see the pallet; no
             # candidate moves on old estimates.
@@ -6295,6 +6390,8 @@ class MissionCore:
             "status", "reasons", "reason", "source", "observations", "selected_track", "frames", "drive_frames",
             "used_error", "single_error", "detector_error", "lag_fit", "leg",
             "used", "decided")}  # the candidate read: its id, hypothesis, axis and support are the side evidence's target
+        if "raised_capture" in far_record:  # A2b plan 2.3: a raised job's only (no None key on a floor record)
+            attempt["recognition"]["raised_capture"] = far_record["raised_capture"]
 
     # --- M-a3: the paused tick and the resume (docs/plans/2026-10-16-m-a3-mission-commands.md E3-E6) ---
     def _note_release_standing(self, rear, standing=None) -> None:
@@ -7099,25 +7196,55 @@ class MissionCore:
                                "relation": cargo.relation}
         self.state.setdefault("field_recoveries", []).append({**self.field_recovery, "event": "opened"})
 
+    def restore_field_recovery(self, t: float, *, mission_id=None, pallet_id=None) -> int:
+        """P4b-2 (docs/design/2026-12-04-p4b-executor-wiring.md §2 item 8): the durable record was open at the claim --
+        a restart, or another run left it -- so the core starts in the field recovery whatever its own cargo state
+        says (the forks' state is unknown: the submit and teleop refusals follow). An already open recovery is kept
+        and its id returned. The record's string id stays with the real loop."""
+        if not self.cargo.field_recovery:
+            raise RuntimeError("restore_field_recovery: the field recovery is the real truck's")
+        if self.field_recovery is not None:
+            return self.field_recovery["id"]
+        self.cargo.relation, self.cargo.load = "unknown", "unknown"
+        self._field_recovery_serial += 1
+        self.field_recovery = {"id": self._field_recovery_serial, "since_s": float(t), "mission_id": mission_id,
+                               "pallet_id": pallet_id, "relation": "unknown"}
+        self.state.setdefault("field_recoveries", []).append({**self.field_recovery, "event": "restored"})
+        return self._field_recovery_serial
+
     def field_recovery_done(self, t: float, recovery_id: int, *, disarmed: bool, outstanding: bool):
         """The operator's 'recovery done' after the field procedure (audit 4-3 decision 1: DISARM, motor power off, the
         truck lifted away or the pallet taken off, the forks seen out). Accepted only for the open recovery's id, with
         no active mission, a fresh DISARM and no command outstanding (both given by the vehicle side, 4e-2). In order:
         the relocalization block, the pending work dropped, the pallet unlocated, then the forks free. No resume.
         Returns (accepted, refusal reason)."""
+        why = self.field_recovery_refusal(recovery_id, disarmed=disarmed, outstanding=outstanding)
+        if why is not None:
+            return False, why
+        self.field_recovery_apply(t)
+        return True, None
+
+    def field_recovery_refusal(self, recovery_id: int, *, disarmed: bool, outstanding: bool) -> str | None:
+        """'recovery done''s acceptance alone (P4b-2b-3: the real loop closes the durable record between it and
+        ``field_recovery_apply``)."""
         open_ = self.field_recovery
         if open_ is None:
-            return False, "no_open_recovery"
+            return "no_open_recovery"
         if type(recovery_id) is not int or recovery_id != open_["id"]:
-            return False, "stale_recovery"
+            return "stale_recovery"
         if type(disarmed) is not bool or type(outstanding) is not bool:
-            return False, "state_unknown"  # an unknown DISARM or outstanding state is not a yes
+            return "state_unknown"  # an unknown DISARM or outstanding state is not a yes
         if self.commands.status not in ("idle", "done", "failed", "cancelled", "recovery_required"):
-            return False, "mission_active"
+            return "mission_active"
         if not disarmed:
-            return False, "not_disarmed"
+            return "not_disarmed"
         if outstanding:
-            return False, "commands_outstanding"
+            return "commands_outstanding"
+        return None
+
+    def field_recovery_apply(self, t: float) -> None:
+        """'recovery done''s change, once accepted (and, on the real truck with a claim, once the record closed)."""
+        open_ = self.field_recovery
         # 1: the truck may have been carried away -- no submit before a relocalization of this generation (one asked
         # before it, answering late, does not count; 4e-2 voids the SLAM, pose and match evidence from before)
         self._relocalize_serial += 1
@@ -7131,7 +7258,6 @@ class MissionCore:
         self.cargo.recovery_context = None
         self.state.setdefault("field_recoveries", []).append({**open_, "event": "done", "time_s": float(t)})
         self.field_recovery = None
-        return True, None
 
     def require_relocalization(self, t: float, reason: str) -> int:
         """The real truck's relocalization lock without a field recovery (docs/design/2026-11-19-real-loop.md 2.2): a

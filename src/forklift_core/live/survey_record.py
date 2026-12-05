@@ -81,13 +81,74 @@ def clean_record(path) -> tuple | None:
     """``(header, footer, sha256)`` of a record that ended cleanly by its ``.ok``, from one read of the record: the hash
     the marker names, the header and the footer are the same bytes (a record replaced between two reads cannot pass
     with another's header -- Codex code re-review 4 P2); else None. The build records the hash it mapped (PR-C2b)."""
+    r = clean_record_buttons(path)
+    return None if r is None else r[:3]
+
+
+def clean_record_buttons(path) -> tuple | None:
+    """``clean_record`` and, from the same read, the first ``host_ns`` of ``survey_start`` / ``survey_end``
+    (``pair_problem``'s times, ``button_ns``): ``(header, footer, sha256, buttons)``."""
     p = Path(path)
     try:
         want = Path(str(p) + ".ok").read_text(encoding="ascii").strip()
-        head, last, ended, digest = _main_record(p)
+        head, last, ended, digest, buttons = _main_record(p)
     except (OSError, UnicodeDecodeError):
         return None
-    return (head, last, digest) if digest == want and footer_clean(last, ended) else None
+    return (head, last, digest, buttons) if digest == want and footer_clean(last, ended) else None
+
+
+PAIR_SETTINGS = (("survey", "site_record_sha256"), ("config", "vehicle", "calibration_id"), ("lidar", "sha256"),
+                 ("chassis_urdf", "sha256"))
+
+
+def pair_problem(main_head: dict, main_end_ns, sup_head: dict, sup_start_ns) -> str | None:
+    """Why a supplement record is not its survey record's pair (plan 2.3-6, Codex C3c-2b sketch rounds 2-3), from the
+    two headers and the two button times: the main record is not a supplement; the supplement is marked one
+    (``survey.supplement == 1``) of the same survey (``survey.name`` / ``survey.drive``); the same site record, vehicle
+    calibration, lidar file and chassis URDF; the same boot; and its ``survey_start`` after the main record's
+    ``survey_end`` (host clock, one boot). A second survey's supplement copied beside the first agrees on site,
+    settings and boot; its name, drive or start does not. The registration and the build call this one rule.
+    ``main_end_ns`` / ``sup_start_ns``: the time of the record's one such button row, None when it has none or more
+    than one (``button_ns``; Codex C3c-2b-1 code round 1 P2-4: the build and the registration judge the same row).
+    The marks are exact: the main record has no ``survey.supplement`` (absent or null), the supplement the integer 1;
+    the name a non-empty string and the drive a positive integer, the same in both."""
+    ms, ss = main_head.get("survey") or {}, sup_head.get("survey") or {}
+    if not isinstance(ms, dict) or not isinstance(ss, dict) or ms.get("supplement") is not None:
+        return "survey_is_a_supplement"
+    if not _int(ss.get("supplement")) or ss["supplement"] != 1:
+        return "supplement_not_marked"
+    name, drive = ms.get("name"), ms.get("drive")
+    if not (isinstance(name, str) and name and _int(drive) and drive >= 1) \
+            or ss.get("name") != name or not _int(ss.get("drive")) or ss["drive"] != drive:
+        return "supplement_other_survey"
+    if any(_field(sup_head, k) != _field(main_head, k) or _field(main_head, k) is None for k in PAIR_SETTINGS):
+        return "supplement_other_settings"
+    if main_head.get("host_boot_id") is None or sup_head.get("host_boot_id") != main_head["host_boot_id"]:
+        return "supplement_other_boot"
+    if not (_int(main_end_ns) and _int(sup_start_ns)) or sup_start_ns <= main_end_ns:
+        return "supplement_before_end"
+    return None
+
+
+def _int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def button_ns(buttons: dict, kind: str):
+    """The ``host_ns`` of a record's one ``kind`` button row, an integer (not a bool); None when it has none or more
+    than one, or its time is not an integer (Codex C3c-2b-1 code round 3 P2: 11.5 or true passed the build)."""
+    seen = buttons.get(kind) or []
+    return seen[0] if len(seen) == 1 and _int(seen[0]) else None
+
+
+def record_pair_problem(main_path, sup_path) -> str | None:
+    """``pair_problem`` of two record files, each read once and judged clean on that read (its ``.ok`` naming that
+    read's hash, ``survey_end`` and a clean footer) -- else ``record_incomplete``."""
+    seen = [clean_record_buttons(p) for p in (main_path, sup_path)]
+    if None in seen:
+        return "record_incomplete"
+    (mh, _, _, mb), (sh, _, _, sb) = seen
+    return pair_problem(mh, button_ns(mb, "survey_end"), sh, button_ns(sb, "survey_start"))
 
 
 def _clean_record(path) -> tuple | None:
@@ -311,14 +372,25 @@ class SurveyRecorder:
             sink = open(path, "x", encoding="utf-8")  # noqa: SIM115 -- the writer thread owns it
         except BaseException:
             if sock is not None:
-                sock.close()
-                Path(scan_socket).unlink(missing_ok=True)
+                sock.close()  # its own name only: a newer receiver's name is never removed (④a Task 1)
             raise
-        writer = RecordWriter(sink, max_rows=MAX_ROWS, fsync=True)
-        writer.put_row({"t": "header", "schema": SCHEMA, **header,
-                        "survey": {**survey, "scan_socket": None if scan_socket is None else str(scan_socket)}})
-        return cls(path, writer, state_row=state_row, sock=sock, sock_path=scan_socket, clock=clock,
-                   mark_ids=mark_ids)
+        writer = None
+        try:  # the writer or the scan thread failing to start gives the record and the receiver back (Codex ④a impl r1)
+            writer = RecordWriter(sink, max_rows=MAX_ROWS, fsync=True)
+            writer.put_row({"t": "header", "schema": SCHEMA, **header,
+                            "survey": {**survey, "scan_socket": None if scan_socket is None else str(scan_socket)}})
+            return cls(path, writer, state_row=state_row, sock=sock, sock_path=scan_socket, clock=clock,
+                       mark_ids=mark_ids)
+        except BaseException:
+            try:
+                if writer is not None:
+                    writer.close()
+                else:
+                    sink.close()
+            finally:
+                if sock is not None:
+                    sock.close()
+            raise
 
     # --- the loop's side: queue puts only ---------------------------------------------------------------------------
     def put_state(self, sample, *, read_ns, conn, delay_bound_s) -> None:
@@ -435,11 +507,7 @@ class SurveyRecorder:
         if self._rx is not None:
             self._rx.join(1.0)
         if self._sock is not None:
-            self._sock.close()
-            try:
-                Path(self._sock_path).unlink()
-            except OSError:
-                pass
+            self._sock.close()  # removes its own name only, then releases the receiver's lock (④a Task 1)
         foot = {"ended": ended, "end_ns": now_ns, "scans": self.scans, "marks": self.marks,
                 "scan_rx_error": self.rx_error}
         if ended:
@@ -507,9 +575,10 @@ class SurveyRecorder:
 
 
 def _main_record(path: Path) -> tuple:
-    """``(header, last row, survey_end seen, sha256)`` of a survey record, all from one read (in lines: a survey is
-    about 150 MB). A torn line leaves the hash whole and the record not clean (no last row, no end)."""
-    head, last, ended, torn = {}, {}, False, False
+    """``(header, last row, survey_end seen, sha256, buttons)`` of a survey record, all from one read (in lines: a
+    survey is about 150 MB); ``buttons`` every ``host_ns`` of ``survey_start`` / ``survey_end`` rows. A torn line leaves
+    the hash whole and the record not clean (no last row, no end)."""
+    head, last, ended, torn, buttons = {}, {}, False, False, {}
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for i, raw in enumerate(f):
@@ -527,5 +596,7 @@ def _main_record(path: Path) -> tuple:
             if i == 0:
                 head = row
             ended = ended or row.get("t") == "survey_end"
+            if row.get("t") in ("survey_start", "survey_end"):
+                buttons.setdefault(row["t"], []).append(row.get("host_ns"))
             last = row
-    return (head, {}, False, h.hexdigest()) if torn else (head, last, ended, h.hexdigest())
+    return (head, {}, False, h.hexdigest(), {}) if torn else (head, last, ended, h.hexdigest(), buttons)

@@ -24,7 +24,8 @@ timing:
   basis: null
   decision_id: null
   basis_doc: null
-  # with a basis: exactly image_id (docker image ID), usb (udev vendor:product:serial), host, ans_type,
+  # with a basis: exactly image_id (docker image ID), usb (udev vendor:product:serial, or vendor:product:path=<ID_PATH>
+  # for a serial-less adapter or a by-path device -- tools/ros2_dev.sh), host, ans_type,
   # sample_period_us, baudrate (the node's scan_sdk_info) -- the source the bound was taken on
   applies_to: null
 # the A2M12 driver image (7a-3 plan 5): the one place its tag is written. tools/scan_image.py computes it from the

@@ -62,7 +62,8 @@ class Site:
         from forklift_core.sensors.lidar_cfg import APPLIES_KEYS
 
         applies = {k: f"v-{k}" for k in APPLIES_KEYS}
-        applies.update(image_id="img", ans_type=129, sample_period_us=250, baudrate=256000)
+        # usb as tools/ros2_dev.sh names it (vendor:product:serial, lidar_cfg.USB_FACT -- 4a Task 2)
+        applies.update(image_id="img", usb="10c4:ea60:0001", ans_type=129, sample_period_us=250, baudrate=256000)
         lidar["timing"].update(first_beam_err_s=0.002, basis="engineering", decision_id="D-1", basis_doc="docs/bound.md",
                                applies_to=applies)
         lidar["mount"]["measured"] = True

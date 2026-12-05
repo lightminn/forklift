@@ -162,3 +162,34 @@ def test_synthetic_frames_are_counted_and_recorded():
     flags = [json.loads(x).get("synthetic", False) for x in buf.getvalue().splitlines()]
     assert flags == [False, True, False] and mixed.synthetic_frames == 1
 
+
+
+def test_a_record_that_cannot_be_opened_gives_the_socket_back(tmp_path):
+    """④a Task 1: an early failure after the bind closes the receiver, so the same process can bind again."""
+    sock = tmp_path / "scan.sock"
+    with pytest.raises(OSError):
+        sc.main(["--socket", str(sock), "--seconds", "0.01", "--record", str(tmp_path / "no" / "such" / "rec")])
+    again = sf.bind_socket(sock)
+    again.close()
+
+
+def test_the_end_never_removes_a_newer_receivers_name(tmp_path, monkeypatch):
+    from forklift_core.sensors import scan_receiver as sr
+
+    sock = tmp_path / "scan.sock"
+    newer = []
+    orig = sr.HeldSocket.close
+
+    def close(self):
+        mine = self._receiver is not None and not newer
+        orig(self)
+        if mine:
+            newer.append(sr.claim(sock))  # a newer receiver right after this one's close
+
+    monkeypatch.setattr(sr.HeldSocket, "close", close)
+    assert sc.main(["--socket", str(sock), "--seconds", "0.01", "--out", str(tmp_path / "o.json")]) == 0
+    try:
+        assert newer and sock.exists()
+    finally:
+        for r in newer:
+            r.close()

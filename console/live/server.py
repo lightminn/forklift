@@ -154,17 +154,21 @@ class LiveHandle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
         while True:
             await self._wake.wait()
             self._wake.clear()
-            for conn_id, msg in self.channels.take_out():
-                if conn_id is None:
-                    await self._broadcast_control(msg)
-                else:
-                    self._send_control(conn_id, msg)
-                    if msg.get("t") == "reject" and msg.get("of") == "hello":
-                        # refused by the request ledger (no room, plan D7): closed once the reject is out
-                        ws, _ = self.control.get(conn_id, (None, None))
-                        if ws is not None:
-                            asyncio.get_running_loop().call_later(
-                                0.2, lambda ws_=ws: asyncio.ensure_future(ws_.close(1013, "busy")))
+            self._control_pumping = True  # before take_out: no instant shows nothing out and nothing queued (3b)
+            try:
+                for conn_id, msg in self.channels.take_out():
+                    if conn_id is None:
+                        await self._broadcast_control(msg)
+                    else:
+                        self._send_control(conn_id, msg)
+                        if msg.get("t") == "reject" and msg.get("of") == "hello":
+                            # refused by the request ledger (no room, plan D7): closed once the reject is out
+                            ws, _ = self.control.get(conn_id, (None, None))
+                            if ws is not None:
+                                asyncio.get_running_loop().call_later(
+                                    0.2, lambda ws_=ws: asyncio.ensure_future(ws_.close(1013, "busy")))
+            finally:
+                self._control_pumping = False
 
     def wake(self) -> None:
         self._wake.set()
@@ -222,6 +226,29 @@ class LiveServer:
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
         self._error: BaseException | None = None
+
+    def control_drained(self, timeout_s: float = 0.05) -> bool:
+        """P4b-2b-3b (Codex round 2 P2-1): nothing put out untaken, queued for a control connection or being sent --
+        checked in one step on the server's own loop thread, where a writer's take and its in-flight mark cannot be
+        split. A server not running is drained (nothing can send); no answer within ``timeout_s`` is not."""
+        import concurrent.futures
+
+        h, loop, th = self.handle, self.loop, self._thread
+        if h is None or loop is None or th is None or not th.is_alive():
+            return True
+        fut: concurrent.futures.Future = concurrent.futures.Future()
+
+        def check():
+            try:
+                fut.set_result((not self.channels.has_out()) and h.control_drained())
+            except BaseException as exc:  # noqa: BLE001
+                fut.set_exception(exc)
+
+        try:
+            loop.call_soon_threadsafe(check)
+            return bool(fut.result(timeout_s))
+        except (concurrent.futures.TimeoutError, RuntimeError):
+            return False
 
     def start(self, timeout_s: float = 10.0) -> int:
         self._thread = threading.Thread(target=self._run, name="live-console", daemon=True)

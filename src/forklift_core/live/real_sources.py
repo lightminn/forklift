@@ -278,16 +278,17 @@ class RealScanSource:
                 self.last_delivered_s = float(layer.last_s)
 
 
-def start_real_imu(cfg, device, gap_max_s: float):
+def start_real_imu(cfg, device, gap_max_s: float, *, approval=None, loss_probe=None):
     """``(source, fits, profile)``: an operating ``ImuSource`` fed by ``device`` -- started here with the sample callback
     and the removal callback (``device.start(on_sample, on_lost=...)``: a removed device is the source's final
     boundary at once, not a wait for the watch's age -- Codex U2a round 1 P2-4) -- whether the profile actually opened
     fits the watch (``fits_watch`` with the opened accel rate; a profile that does not say its rate never fits), and
     that profile. Raises what the device raises on start (the run refuses then); the source refuses an unmeasured
-    config (``imu_source:delay_unmeasured``)."""
+    config (``imu_source:delay_unmeasured``) unless ``approval`` (5b-2b: a verified engineering approval for this
+    bound) stands for it; ``loss_probe``: the D435i owner's lock-free probe the source's reads check."""
     from forklift_core.sensors.imu_source import ImuSource, fits_watch
 
-    source = ImuSource(cfg, operating=True)
+    source = ImuSource(cfg, operating=True, approval=approval, loss_probe=loss_probe)
     device.start(source.on_sample, on_lost=source.lost)
     profile = device.profile_info()
     hz = (profile.get("actual") or {}).get("accel_hz")

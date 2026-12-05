@@ -140,6 +140,30 @@ def test_the_occupancy_margin_is_recorded_and_the_recompute_uses_it(tmp_path):
     assert runtime.far.occupancy_margin_m is None
 
 
+def test_a_raised_run_records_its_lift_and_the_recompute_uses_it(tmp_path):
+    """A2b plan test 3: a raised run's summary names its planned lift and flag (a floor run's has neither), the recompute
+    rebuilds the raised fit (its used candidate carries the raw reference) and a tilt-skipped frame is not expected
+    among the saved frames."""
+    from tools import recompute_far_recognition as RC
+
+    xs = _leg()
+    run = _runtime(lag_steps=11, out_dir=tmp_path / "recognition", lift_m=0.0, raised=True)
+    _drive(run, 11, xs)
+    scene, ids = _render((float(xs[-1]), 0.0, 0.0))
+    run.drive_frame(len(xs), len(xs) * DT, scene.rgb, scene.depth_m, ids, scene.intrinsics, scene.base_from_optical,
+                    tilt={"max_tilt_rad": 0.01, "exceeded": True})
+    _stop(run, xs)
+    summary = run.summary()
+    assert (summary["lift_m"], summary["raised"]) == (0.0, True)
+    assert "lift_m" not in _runtime().summary() and "raised" not in _runtime().summary()
+    assert sum(1 for f in summary["frames"] if f.get("skipped") == "tilt") == 1
+    pairs = RC.recompute(tmp_path, recognition=summary)
+    assert len(pairs) == 1 and RC.differences(*pairs[0]) == []
+    assert pairs[0][0]["used"]["placement_raw_m"] is not None
+    floor = {k: v for k, v in summary.items() if k not in ("lift_m", "raised")}
+    assert "used" in RC.differences(*RC.recompute(tmp_path, recognition=floor)[0])  # the raw reference is not rebuilt
+
+
 def test_the_recompute_closes_every_saved_frame(tmp_path, monkeypatch):
     """ws1 full suite 2026-10-24: an unclosed frame file surfaced as a ResourceWarning (an error under -W error)
     whenever the garbage collector happened to run inside another test."""

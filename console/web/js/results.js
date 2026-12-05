@@ -175,6 +175,8 @@ export const REASONS = {
   "surface:": "팔레트가 놓인 받침 면을 확인하지 못해 멈췄습니다",
   "support_sweep_close": "승강하는 포크 날이 받침에 너무 가까워져 멈췄습니다",
   "recovery_required:": "높은 면 작업이 승강 높이를 유지한 채 멈췄습니다 — 수동 복구가 필요합니다",
+  // A2b-2: the test-only --raised-inject end of a batch run (the operating launchers refuse the argument)
+  "raised_inject:": "시험용 실패 주입으로 멈췄습니다 (운영 실행에는 없는 시험 인자입니다)",
   // the recovery of a mission that ended with the forks in a pocket
   "recovery:clear_out:budget": "물러나기 거리(1.0 m)를 다 썼습니다 — 수동 복구가 필요합니다",
   "recovery:clear_out:no_start_within_budget": "1.0 m 안에 다음 출발 자리가 없습니다 — 수동 복구가 필요합니다",
