@@ -74,3 +74,42 @@ def test_the_safety_watch_runs_on_each_state_and_its_trip_is_the_emergency():
             break
     assert rec.reason.startswith("watch:") and r.permit.state in (ra.DISARMING, ra.LATCHED)
     assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive) and m.left_wheel_rad_s]
+
+
+def test_a_slow_tick_that_ages_a_fresh_state_past_its_limit_at_the_write_waits_instead_of_latching():
+    """HIL full transport (ws1 job 24833): a tick that took a finished plan ran 45 ms; the STATE fresh at its start was
+    over the 50 ms age at the first byte, and the gate's freshness alarm latched a run the tick-slow rule (design 3:
+    over 30 ms, a wait) meant to keep. Fresh at the decision and aged only by the tick's own time: nothing is written,
+    no latch; the next tick reads a new STATE and drives."""
+    r = driving()
+    r.tick_cost_ns = 47 * MS  # under LATE_TICK_S (60 ms); 47 + the 5 ms read window is past the 50 ms STATE age
+    k = len(r.transport.sent)
+    rec = r.tick()
+    assert rec.branch == "wait" and r.permit.state == ra.DRIVING, (rec.branch, rec.reason)
+    assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)]
+    r.tick_cost_ns = 0
+    rec = r.tick()
+    assert rec.branch != "emergency" and r.permit.state == ra.DRIVING
+    assert [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive) and m.left_wheel_rad_s]
+
+
+def test_a_hold_frame_aged_the_same_way_is_dropped_without_a_latch():
+    r = Rig(frames=True)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING and rec.branch == "wait")
+    r.tick_cost_ns = 47 * MS
+    rec = r.tick()
+    assert rec.branch != "emergency" and r.permit.state == ra.DRIVING, (rec.branch, rec.reason)
+
+
+def test_a_link_that_stops_sending_states_still_latches():
+    """The aged-STATE wait above never covers a link gone quiet: no STATE at a tick's start is the link's own stale
+    latch within a few ticks, nothing written meanwhile."""
+    r = driving()
+    r.transport.silent = True  # no STATE from here on
+    for _ in range(10):
+        r.tick()
+        if r.permit.state in (ra.DISARMING, ra.LATCHED):
+            break
+    assert r.permit.state in (ra.DISARMING, ra.LATCHED) and "stale" in str(r.loop._cause[1])  # noqa: SLF001
