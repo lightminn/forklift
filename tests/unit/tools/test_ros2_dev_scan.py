@@ -351,3 +351,33 @@ def test_the_scan_launcher_inspects_its_image_once(tmp_path):
                          env=full, capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     assert count.read_text().count("x") == 1
+
+
+SERVICE_RUN = "b" + "0123456789abcdef0123456789abcde"
+
+
+def test_the_scan_service_run_id_reaches_the_node_both_adapters_and_the_raw_status(tmp_path):
+    """④a Task 3: the wrapper decides the run id; the node stamps it, the SDK adapter checks frames against it, and
+    the raw adapter writes it only into its status file (--status-run-id, never --run-id)."""
+    res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
+                       env={"FORKLIFT_SCAN_RUN_ID": SERVICE_RUN, "FORKLIFT_SURVEY_SOCKET": "scan_sdk.sock"})
+    assert res.returncode == 0, res.stderr
+    cmd = res.stdout.splitlines()[-1]
+    assert f"forklift_run_id:={SERVICE_RUN}" in cmd
+    survey = cmd[cmd.index("--socket /run/forklift-scan/scan_sdk.sock"):cmd.index("__node:=real_scan_adapter_survey")]
+    assert f"--run-id {SERVICE_RUN}" in survey
+    first = cmd[cmd.rindex("real_scan_adapter.py --socket /run/forklift-scan/scan.sock"):]
+    assert f"--status-run-id {SERVICE_RUN}" in first and "--source raw" in first and " --run-id" not in first
+
+
+def test_without_a_service_run_id_the_raw_status_names_the_launchers_own(tmp_path):
+    cmd = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s")).stdout.splitlines()[-1]
+    run = re.search(r"forklift_run_id:=([0-9a-f]{16})\b", cmd).group(1)
+    assert f"--status-run-id {run}" in cmd
+
+
+@pytest.mark.parametrize("bad", ["0123456789abcdef0123456789abcdef", "abc", "B" + "0" * 31, "b" + "0" * 32, "b0 1"])
+def test_a_service_run_id_that_is_not_one_is_refused(tmp_path, bad):
+    res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
+                       env={"FORKLIFT_SCAN_RUN_ID": bad})
+    assert res.returncode == 2 and "FORKLIFT_SCAN_RUN_ID" in res.stderr

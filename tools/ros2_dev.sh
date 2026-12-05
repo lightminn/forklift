@@ -57,8 +57,17 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
     image="${image_id}"  # run what was inspected: a tag moved in between never runs under the recorded ID
     # this run's id: the node stamps it into every v2 scan (patch 0002), the adapter drops any other run's. Its first
     # digit is a-f, so the ROS parameter parser never reads it as a number (an all-digit id would be an integer)
-    run_id="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-    run_id="$(printf '%x' $(( 10 + 0x${run_id:0:2} % 6 )))${run_id:1}"
+    if [[ -n "${FORKLIFT_SCAN_RUN_ID:-}" ]]; then
+        # the scan service's wrapper decides it (④a Task 3) and checks both adapters' status files against it
+        if ! [[ "${FORKLIFT_SCAN_RUN_ID}" =~ ^[a-f][0-9a-f]{7,31}$ ]]; then
+            echo "FORKLIFT_SCAN_RUN_ID must be 8-32 lowercase hex starting a-f, not '${FORKLIFT_SCAN_RUN_ID}'" >&2
+            exit 2
+        fi
+        run_id="${FORKLIFT_SCAN_RUN_ID}"
+    else
+        run_id="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+        run_id="$(printf '%x' $(( 10 + 0x${run_id:0:2} % 6 )))${run_id:1}"
+    fi
     # the LiDAR's USB adapter as udev names it and this host (④a Task 2): vendor:product:serial, or
     # vendor:product:path=<ID_PATH> -- the port -- when the adapter has no serial or the device is given by its
     # /dev/serial/by-path link (two adapters with one serial); empty when udev cannot say (lidar_cfg.USB_FACT)
@@ -119,6 +128,9 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
         exit 2
     fi
     adapter+=" --source ${source}"
+    if [[ "${source}" == "raw" ]]; then
+        adapter+=" --status-run-id ${run_id}"  # the status file only: raw frames keep their call-start form
+    fi
     # the source facts every v2 frame carries (the host compares them with lidar.yaml timing.applies_to)
     sdk_facts=" --run-id ${run_id} --image-id $(printf '%q' "${image_id}") --host $(printf '%q' "${host_name}")"
     if [[ -n "${usb_id}" ]]; then
