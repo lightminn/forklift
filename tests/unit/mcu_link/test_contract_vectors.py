@@ -28,7 +28,7 @@ BENCH = _vectors("### 8.6 고정 시험 벡터", "### 8.7")
 
 
 def test_every_vector_of_the_document_is_found():
-    assert set(OPERATING) == {"arm_1234", "drive_0007", "clear_0008", "disarm_0009", "commission_000a",
+    assert set(OPERATING) == {"arm_1234", "arm_flags_1235", "drive_0007", "clear_0008", "disarm_0009", "commission_000a",
                               "state_0102", "state_0103", "state_0104", "state_0105", "state_0106"}
     assert len(BENCH) == 10
 

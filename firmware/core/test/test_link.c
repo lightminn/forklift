@@ -8,6 +8,10 @@
 static const uint8_t ARM_1234[] = {
     0x0e, 0x04, 0x02, 0x34, 0x12, 0xef, 0xbe, 0xad, 0xde, 0x04, 0x03, 0x02, 0x01, 0x05, 0x01, 0x01,
     0x03, 0x80, 0x6d, 0x00};
+/* teleop degraded-parts plan 1.1: the 13-byte ARM, teleop_flags 0x07 */
+static const uint8_t ARM_FLAGS_1235[] = {
+    0x0e, 0x04, 0x02, 0x35, 0x12, 0xef, 0xbe, 0xad, 0xde, 0x04, 0x03, 0x02, 0x01, 0x05, 0x01, 0x01,
+    0x04, 0x07, 0x10, 0xe3, 0x00};
 static const uint8_t DRIVE_0007[] = {
     0x04, 0x04, 0x01, 0x07, 0x01, 0x01, 0x03, 0xc0, 0x3f, 0x01, 0x03, 0x10, 0xc0, 0x01, 0x01, 0x07,
     0x3e, 0x9a, 0x99, 0x99, 0x3e, 0x96, 0x0b, 0x01, 0x03, 0x02, 0xef, 0xbe, 0xad, 0xde, 0xef, 0xcd,
@@ -434,9 +438,36 @@ static void lift_tail_vectors(void)
     }
 }
 
+/* 12 B decodes with no flags (present false, flags 0); 13 B carries the byte as sent and encodes back to the
+   vector; only a flags-present ARM is 13 B on the wire (plan 1.1). */
+static void arm_teleop_flags(void)
+{
+    link_msg m;
+    link_rx rx;
+    link_rx_init(&rx);
+    CHECK_EQ_I(feed_all(&rx, ARM_1234, sizeof ARM_1234, &m), 1);
+    CHECK(!m.u.arm.flags_present);
+    CHECK_EQ_U(m.u.arm.teleop_flags, 0);
+    CHECK_EQ_I(feed_all(&rx, ARM_FLAGS_1235, sizeof ARM_FLAGS_1235, &m), 1);
+    CHECK_EQ_U(m.type, LINK_ARM);
+    CHECK_EQ_U(m.seq, 0x1235);
+    CHECK(m.u.arm.flags_present);
+    CHECK_EQ_U(m.u.arm.teleop_flags, 0x07);
+    CHECK_EQ_U(m.u.arm.boot_id, 0xDEADBEEFu);
+    CHECK_EQ_U(m.u.arm.echo_mcu_time_us, 0x0000000501020304ull);
+    link_msg arm = {.type = LINK_ARM, .seq = 0x1235};
+    arm.u.arm = (link_arm){.boot_id = 0xDEADBEEFu, .echo_mcu_time_us = 0x0000000501020304ull,
+                           .teleop_flags = 0x07, .flags_present = true};
+    CHECK(encodes_to(&arm, ARM_FLAGS_1235, sizeof ARM_FLAGS_1235));
+    arm.seq = 0x1234;
+    arm.u.arm.flags_present = false; /* the byte is not sent */
+    CHECK(encodes_to(&arm, ARM_1234, sizeof ARM_1234));
+}
+
 int main(void)
 {
     golden_vectors_encode();
+    arm_teleop_flags();
     golden_vectors_decode();
     lift_tail_vectors();
     stream_resynchronises();

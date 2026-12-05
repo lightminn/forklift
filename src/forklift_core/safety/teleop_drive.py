@@ -30,6 +30,10 @@ REFRESH_M = 0.25  # BundlePermit installs again after this much driving
 # 3 m lookahead walked four times as far for nothing and, with the margin's extra arcs, cost the live runner its
 # pacing at f 0.08 (job 3889).
 WALK_SPEED_MPS = 1.0
+# Teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.3): without a measured speed, a request the
+# other way waits this long after the applied speed reached 0 -- an open-loop truck may still be rolling. A rule, not
+# a confirmation step.
+REVERSE_HOLD_S = 0.5
 
 
 def walk_m(config, check_speed_mps: float) -> float:
@@ -179,6 +183,9 @@ class TeleopDrive:
     def __init__(self, limits: TeleopLimits, decel_mps2: float, dt: float) -> None:
         self.limits, self.decel_mps2, self.dt = limits, float(decel_mps2), float(dt)
         self.kappa = 0.0  # the output curvature (rate limited)
+        self.reverse_wait = False  # this cycle's request the other way is held at 0 (no measured speed, plan 2.3)
+        self._moving_dir = 0  # the last applied direction while no speed is measured (0: none to wait for)
+        self._zero_s = 0.0  # how long the applied speed has been 0 since
 
     def target(self, teleop: dict | None, *, loaded: bool) -> tuple[float, float]:
         """(speed, curvature) the ratios ask for, before the dead-man switch and the chain."""
@@ -195,12 +202,14 @@ class TeleopDrive:
         return ratio * cap, teleop["curvature_ratio"] * lim.curvature_inv_m
 
     def step(self, teleop: dict | None, *, armed: bool, drive_allowed: bool, loaded: bool, preempt: bool,
-             last_applied_mps: float, measured_mps: float, measured_kappa: float, steering_error_rad: float,
+             last_applied_mps: float, measured_mps: float | None, measured_kappa: float, steering_error_rad: float,
              permit, mode: str = "normal", steering_rad: float | None = 0.0) -> tuple[float, float, tuple[float, str]]:
         """(speed, curvature, (limit, reason)) for this cycle. ``permit(curvatures, direction, check_speed)`` asks
         the arc bundle; ``steering_error_rad`` is how far the measured steering is from this cycle's target.
         ``mode`` "reverse_straight" (plan D14): curvature 0, backward only, at most recovery_reverse_mps, and no
-        speed at all this cycle while the measured steering (``steering_rad``) is off zero."""
+        speed at all this cycle while the measured steering (``steering_rad``) is off zero. ``measured_mps`` None
+        (teleop degraded parts, plan 2.3): no measured speed -- the directions are the applied and the asked ones, and
+        a request the other way waits REVERSE_HOLD_S after the applied speed reached 0."""
         lim = self.limits
         speed_target, kappa_target = self.target(teleop, loaded=loaded)
         straight = mode == "reverse_straight"
@@ -210,12 +219,21 @@ class TeleopDrive:
         self.kappa += float(np.clip(kappa_target - self.kappa, -step_k, step_k))
         if teleop is None or not armed or not teleop["deadman"]:
             speed_target = 0.0
+        # the applied direction and its time at zero are followed every cycle, measured or not: a speed reading lost
+        # right after the output reached 0 still waits the rest of REVERSE_HOLD_S (Codex impl review P1-6)
+        held = self._reverse_hold(last_applied_mps, speed_target)
+        if measured_mps is None:
+            speed_target = held
+            measured = 0.0
+        else:
+            self.reverse_wait = False  # a measured speed: the directions below carry the truck's own motion
+            measured = measured_mps
         # Every direction the truck may move this cycle (design 4.4): the measured one when it moves, the last
         # applied one (the slew keeps its sign until zero) and the request's. A sign change is checked both ways
         # (Codex M-b review P1: forward checked while the output still ran -0.24 m/s).
-        directions = {1 if v > 0 else -1 for v in (measured_mps if abs(measured_mps) > lim.stop_speed_mps else 0.0,
+        directions = {1 if v > 0 else -1 for v in (measured if abs(measured) > lim.stop_speed_mps else 0.0,
                                                     last_applied_mps, speed_target) if v != 0.0} or {1}
-        check = max(abs(measured_mps), abs(last_applied_mps), abs(speed_target))
+        check = max(abs(measured), abs(last_applied_mps), abs(speed_target))
         if not drive_allowed:
             # The cap is 0 whatever the arcs say: they are not asked (the live runner spent about 1.7 wall s per sim
             # s on them while pacing forbade every drive, console session profile 2026-10-17).
@@ -230,6 +248,16 @@ class TeleopDrive:
         speed = slew_cap_stop(last_applied_mps, creep(speed_target, steering_error_rad, lim.creep_threshold_rad), decel_mps2=self.decel_mps2,
                               accel_mps2=lim.accel_mps2, dt=self.dt, cap_mps=max(0.0, limit), stop=preempt)
         return speed, self.kappa, (limit, why)
+
+    def _reverse_hold(self, last_applied_mps: float, speed_target: float) -> float:
+        if last_applied_mps != 0.0:
+            self._moving_dir, self._zero_s = (1 if last_applied_mps > 0 else -1), 0.0
+        elif self._moving_dir:
+            self._zero_s += self.dt
+            if self._zero_s >= REVERSE_HOLD_S - 1e-9:
+                self._moving_dir = 0
+        self.reverse_wait = self._moving_dir != 0 and speed_target * self._moving_dir < 0
+        return 0.0 if self.reverse_wait else speed_target
 
 
 class BundlePermit:

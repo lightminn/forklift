@@ -56,8 +56,19 @@ const KEY_CONTROLS = ["w", "a", "s", "d", "r", "f"];
 const touchHeld = (t) => Math.abs(t.x) > DEADZONE || Math.abs(t.y) > DEADZONE || t.lift !== 0;
 const keysHeld = (k) => KEY_CONTROLS.some((c) => k[c]);
 
+// The fore-aft controls' real release (teleop degraded parts plan 2.8): keyboard W and S both up, the pad's triggers
+// both in their deadzone, no finger on the stick; null while it cannot be known. Steering and forks are not the
+// drive input. It is sent as drive_input_released: a DEGRADE bridge keeps its halved cap until it reads true.
+function combineReleased(parts) {
+  if (parts.includes(false)) return false;
+  return parts.includes(null) ? null : true;
+}
+
 export function createInputs({ onRelease }) {
-  let touch = { x: 0, y: 0, lift: 0 };
+  let touch = { x: 0, y: 0, lift: 0, stick: false };
+  // W / S whose keyup a release may have swallowed (true), or seen physically down by an auto-repeat this page did
+  // not see begin ("held"); cleared by the key's next own event
+  const keyUnknown = { w: false, s: false };
   let keys = {};
   let pad = null;
   let pageLive = true; // the page is visible and focused (main.js reports it every frame)
@@ -71,6 +82,7 @@ export function createInputs({ onRelease }) {
 
   function latchHeld(reason) {
     latched.touch = latched.touch || touchHeld(touch);
+    for (const c of ["w", "s"]) keyUnknown[c] = keyUnknown[c] || Boolean(keys[c]);
     keys = {};
     // the pad is sampled once a frame, so a trigger pulled since its last sample is unknown here: it must
     // show neutral once after any release (a neutral sample unlatches it at once; Codex no-deadman r5 P2)
@@ -94,7 +106,11 @@ export function createInputs({ onRelease }) {
     // ``repeat``: the browser's auto-repeat of a key that is still down (KeyboardEvent.repeat)
     setKeys(partial, { repeat = false } = {}) {
       for (const [c, down] of Object.entries(partial)) {
-        if (down && repeat && !keys[c]) continue; // a press this page did not see begin
+        if (down && repeat && !keys[c]) { // a press this page did not see begin
+          if (c in keyUnknown) keyUnknown[c] = "held"; // but the key is down: the drive input is not released
+          continue;
+        }
+        if (c in keyUnknown) keyUnknown[c] = false;
         keys = { ...keys, [c]: down };
       }
     },
@@ -152,6 +168,14 @@ export function createInputs({ onRelease }) {
     },
     read() {
       const pr = pad ? padRatios(pad) : null;
+      const driveReleased = () => {
+        if (!pageLive) return null;
+        const kb = keys.w || keys.s || keyUnknown.w === "held" || keyUnknown.s === "held" ? false
+          : keyUnknown.w || keyUnknown.s ? null : true;
+        const gp = pad === null ? true
+          : !((pad.triggers?.r2 ?? 0) > TRIGGER_DEADZONE || (pad.triggers?.l2 ?? 0) > TRIGGER_DEADZONE);
+        return combineReleased([kb, gp, !touch.stick]);
+      };
       let source, held, speedRatio, curvatureRatio, liftDir;
       if (pr && pr.held && !latched.gamepad) { // a pad waiting for neutral does not hide the keys or the touch stick
         source = "gamepad";
@@ -185,7 +209,7 @@ export function createInputs({ onRelease }) {
         liftDir = 0;
       }
       const clamp = (v) => Math.max(-1, Math.min(1, Number.isFinite(v) ? v : 0));
-      return { active: held, speedRatio: clamp(speedRatio), curvatureRatio: clamp(curvatureRatio), liftDir, source, padId: pad?.id ?? null };
+      return { active: held, driveReleased: driveReleased(), speedRatio: clamp(speedRatio), curvatureRatio: clamp(curvatureRatio), liftDir, source, padId: pad?.id ?? null };
     },
   };
 }

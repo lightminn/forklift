@@ -1346,3 +1346,41 @@ def test_the_bench_link_refuses_a_mapping_with_a_verify_hook():
     host = Host([frame("COMMISSION")])
     bench(FakeOwnership("ok"), lambda f: ("bench", {}, lambda g: ran.append(g)), w).pump_writes(host, 0)
     assert host.log == [("refused", "COMMISSION", "recovery:verify_unsupported")] and w.out == b"" and ran == []
+
+
+class VoidHost(Host):
+    """A host whose in-flight DRIVE was voided (the DEGRADE latch, teleop degraded parts Codex impl review round 6)."""
+
+    def __init__(self, frames):
+        super().__init__(frames)
+        self.void = None
+
+    def voided(self, f):
+        return f is self.void
+
+
+def test_a_voided_frame_partly_written_is_abandoned_with_the_poison_before_the_next(monkeypatch):
+    """Codex impl review round 6 P1-2: a DRIVE 5 bytes out when the latch voids it is not finished -- the next pump
+    abandons it, writes the poison (the board drops the piece) and then the next frame."""
+    w = Writes([5, 0])
+    monkeypatch.setattr(rml.os, "write", w)
+    old, new = frame("DRIVE", 1), frame("DRIVE", 2)
+    host = VoidHost([old])
+    lk = tty_link(-1)
+    lk.pump_writes(host, 0)  # 5 bytes, then EAGAIN
+    host.void = old
+    host.queue.append(new)
+    lk.pump_writes(host, 0)
+    assert host.log == [("abandoned", "DRIVE", 5), ("written", "DRIVE")]
+    assert bytes(w.out) == old.data[:5] + rml.POISON + new.data
+
+
+def test_a_frame_not_voided_is_finished_as_before(monkeypatch):
+    w = Writes([5, 0])
+    monkeypatch.setattr(rml.os, "write", w)
+    old = frame("DRIVE", 1)
+    host = VoidHost([old])
+    lk = tty_link(-1)
+    lk.pump_writes(host, 0)
+    lk.pump_writes(host, 0)
+    assert host.log == [("written", "DRIVE")] and bytes(w.out) == old.data

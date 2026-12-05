@@ -43,7 +43,9 @@ FLOWS = {
                           ("call", "bench_request", [("tools/bench_console.py",
                                                       frozenset({"_on_request", "_start_clear"}))]),
                           # the real survey (plan 2026-12-03 2.1): the teleop bridge's recorder answers
-                          ("call", "survey_request", [("tools/teleop_bridge.py", frozenset({"_survey_request"}))])],
+                          ("call", "survey_request", [("tools/teleop_bridge.py", frozenset({"_survey_request"}))]),
+                          # teleop degraded parts (plan 2.4, 2.7): parts_set / duty_cap_set, applied by the bridge
+                          ("call", "parts_request", [("tools/teleop_bridge.py", frozenset({"_parts_request"}))])],
     ("tools/teleop_bridge.py", "self.survey.request(kind, now_ns, mark=msg.get('mark'))"): (
         "direct", None, [("src/forklift_core/live/survey_record.py", frozenset({"request"}))]),
     ("src/forklift_core/live/survey_record.py", "why"): (
