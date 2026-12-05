@@ -143,11 +143,12 @@ def survey_judgement(report: dict, map_id) -> tuple[list[dict], list[dict]]:
 | `site_check_not_ok` | survey | `position_max_m`, `yaw_max_rad`, `start_m`, `start_rad`, `limits {position_m, yaw_rad, start_m, start_rad}` |
 | `l4_failed` | survey | `reason`(`not_localized`, 원천 fatal …), `stage` |
 | `l4_unjudged` | survey | `reason`(`too_few_scene_scans`, `input_left` …), `stage` — L4 가 이 빌드의 입력으로 돌았지만 판정할 만큼 자료가 없음("판정 없음" 경고, 총괄) |
-| `erase_not_passed` | survey | `reasons`(지우기 사유 목록), 보고서 블록에 있는 칸 수 요약. 칸 목록 자체는 보고서에 남는다(행이 해시로 묶음) |
+| `erase_not_passed` | survey | `reasons`(지우기 사유 목록), `cells {zone_occupancy_lost, alignment_uncovered, suspects, supplement_cleared_other, mask_residual}`(보고서 블록의 칸·후보 개수, 블록에 없으면 null). 칸 목록 자체는 보고서에 남는다(행이 해시로 묶음) |
 | `start` | registry, c6 | `start_m`, `start_rad`, `tol_m`, `tol_rad` |
 | `config_changed` | c6 | `which`(`lidar`·`chassis`·`vehicle_calibration`), `survey`·`now`(해시 앞 12 자 또는 보정 ID) |
 
 - 경고는 중복 없이 이 순서로 쌓는다. 운영 기록에 남길 한 줄 요약은 `site_warning:<what>[:<which>]` 이다.
+- `fit_not_ok`·`site_check_not_ok` 는 판정이 `false` 이거나 수치가 한도를 넘으면 난다(판정만 믿지 않는다). 판정·수치·한도가 빠지거나 유한한 수가 아니면 `report_unreadable` 거부다(Codex 코드 1 회차 P1-1).
 - `l4_not_passed` 는 `l4.verdict` 에 따라 `l4_failed` 나 `l4_unjudged` 로 갈린다. `pass` 가 아닌데 둘 다 아닌 값(형식 오류)은 `report_unreadable` 거부다.
 
 ### 2.3 조사 빌드 (`real_survey_build`, 러너)
@@ -278,3 +279,4 @@ def survey_judgement(report: dict, map_id) -> tuple[list[dict], list[dict]]:
 | ⑦ Codex 적대적 5 회차 | P1 없음. P2-1 등록 중 설정 변경 안내("그대로 재등록")는 다시 거부됨, 원자료 머리의 설정 불일치가 `records_changed` 로 합쳐져 `rebuild` 안내. P2-2 판 2 의 지우기 블록 형식 검사가 등록·운영에서 빠짐. P3 반환형·운영 형식 문구 | `reregister` 안내를 조사 때 설정 확인·복원 뒤 재등록으로, `records_settings_mismatch` 를 따로(`restore_settings`). 공용 판정이 `erase_block_problem` 을 다시 적용. 반환형 `list[{what, fix}]`, 운영 `report_not_accepted:<r>:fix=<f>` 로 통일 |
 | ⑧ Codex 적대적 6 회차 | **새 P1/P2 없음**. P3 문구 두 곳(운영 거부의 사유 선택, 종료 2 의 고치는 길) | 문구 정리 |
 | ⑨ Codex 새 스레드 "적히지 않은 전제"(독립) | P1-7 경고 지도의 틀린 위치를 신선도 감시가 못 잡음. P1-8 실시간 레이어가 빠진 고정물을 되살리지 못함. P1-11 PR-a 와 `real_autonomy.py` 경고 출력·스캔 소켓 구간 충돌, 실행 본문이 보드 열기 전 `current_site_refusal` 을 안 부름. P2-1 첫 조사 전제. P2-2 보고서 없는 결과의 원인 유지. P2-3 `site_record_changed` 는 다시 만들기로 안 풀림, 보정 확정 순서. P2-4 Slurm 래퍼·작업표. P2-5 `registrable` ≠ 등록 완료. P2-6 `start` 경고의 운영 결과. P2-9 경고를 읽는 두 곳. P2-10 태블릿 표시. P2-12 판 1 호환 시험 | `restore_record` fix 추가. 2.3 래퍼·작업표. 2.5 읽는 곳 둘·`registrable` 뜻. 3 판 1 시험. 5 보호 범위와 첫 조사·보정 순서를 적음. P1-7·P1-8 은 이 PR 이 바꾸지 않는 운영 보호의 한계라 5 에 적고 하드웨어 날 인수 시험으로 총괄에 넘김. P1-11·P2-10 은 파이프라인 파일(`real_autonomy.py`, PR-c/④b)이라 파이프라인·총괄에 전달 |
+| ⑩ Codex 코드 검토 1 회차 | P1-1 깨진 fit·표시 검사 블록이 품질 경고로 통과, 한도를 넘은 수치에 `ok: true` 면 경고 없음. P1-2 지우기 블록의 `fixed_objects_sha256` 를 보고서 값과 대조 안 함. P1-3 `stage` 를 `precheck` 로 바꾸면 컨테이너 결속을 건너뜀. P1-4 `prepare_run` 뒤·커밋 전 설정 변경을 못 잡음. P2 형 안전(`stage`·`verdict`·경고 키), `report`·`all` 의 파일 읽기 예외, 모르는 지우기 사유, 지우기 경고 요약, 마스크 단계 연쇄 시험. P3 빌드 CLI 설명·작업표 시작 검사 줄 | 공용 판정이 fit(`ok` 불·유한 변환·한도)과 표시 검사(세 하위 블록의 판정·수치·한도) 형식을 먼저 보고 어긋나면 `report_unreadable`, 수치가 한도를 넘으면 판정과 무관하게 경고. 지우기 배치 해시 불일치 `check_layout_mismatch`. 빌드는 `socket`·`bridge_token` 중 하나라도 있으면 `precheck` 라도 컨테이너 결속. 등록 도구가 잠금 안 커밋 직전 라이다·섀시·보정을 다시 읽어 `settings_changed_while_registering`. 모르는 지우기 사유 `report_reason_unknown:<r>`, 지우기 경고에 `cells` 개수 요약, 잘못된 경고 항목은 버림, `report` 의 `input_unreadable`(2)·`all` 의 `environment`(3) 결과 줄. 시험 추가 |
