@@ -21,7 +21,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from forklift_core.mcu_link.messages import FaultFlag
+from forklift_core.live.teleop_parts import PartsConfig
+from forklift_core.mcu_link.messages import FaultFlag, wheel_count_delta
 from forklift_core.perception.obstacle_grid import AgeErrorTable, ObstacleScan
 from forklift_core.planning.geometry import Footprint
 from forklift_core.plant.real_vehicle import RealOdometry
@@ -32,6 +33,7 @@ REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
 ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
 HISTORY_S = 2.0
+T_COAST_S = PartsConfig().t_coast_s  # DEGRADE: both duties zero this long ends a scan hold (plan 2.6)
 MAX_GAP_S = 0.1  # an MCU-clock gap past this breaks the odometry (the bridge's STATEs come every 20 ms)
 
 
@@ -78,7 +80,7 @@ class ScanPermit:
     their beams are self hits -- never marked or cleared, so what they cover stays unknown."""
 
     def __init__(self, feed, *, mount, config_path, vehicle, v_max_mps: float, mask_deg=None,
-                 allow_synthetic: bool = False) -> None:
+                 allow_synthetic: bool = False, degrade: bool = False, t_coast_s: float = T_COAST_S) -> None:
         import yaml
 
         self.mount = tuple(float(v) for v in mount)
@@ -134,6 +136,18 @@ class ScanPermit:
         self.breaks = 0
         self.driven_m = 0.0
         self.generation = 0
+        # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.6): False keeps everything as it was
+        self.degrade = bool(degrade)
+        self.t_coast_s = float(t_coast_s)
+        self.hold = False  # a driven wheel's counts stood: no scan goes into the layer (the session long)
+        self.holds = 0
+        self._hold_wheels: set[int] = set()  # the wheels whose counts stood under duty in this hold
+        self._hold_counted: set[int] = set()  # of those, the ones that counted again since they last stood
+        self.last_used_s: float | None = None  # the newest scan taken into any layer (kept across layer restarts)
+        self.odo_reason: str | None = None  # the odometry's last invalid step (DEGRADE: the unjudgeable reason)
+        self.scans_seen = 0  # every scan polled, used or not
+        self._prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the previous STATE
+        self._zero_since_us: int | None = None
         self._new_layer()
 
     # ------------------------------------------------------------------ parts
@@ -154,20 +168,36 @@ class ScanPermit:
         return float(np.median(np.diff(np.asarray(self.stamps, dtype=np.int64)))) / 1e9
 
     # ------------------------------------------------------------------ inputs
-    def on_state(self, sample, delay_s: float) -> None:
+    def on_state(self, sample, delay_s: float, parts: dict | None = None) -> None:
         """One STATE: the odometry, its pose at the STATE's measurement time (receipt minus the delay bound), the
-        distance driven for the bundle; a continuity break starts a new layer and permission (memo 3')."""
+        distance driven for the bundle; a continuity break starts a new layer and permission (memo 3').
+
+        DEGRADE (plan 2.6): ``parts`` is the bridge's reading of this STATE (``steering_unknown``, ``mt_missing``
+        per wheel), decided before this call: an unknown steering or a missing MT makes the step invalid (no
+        position from counts that cannot be trusted); a driven wheel whose counts stand starts the scan hold."""
         s = sample.state
-        step = self.odo.update(s.mcu_time_us, s.boot_id, s.wheel_count_left, s.wheel_count_right, s.steering_rad,
-                               encoder_cut=bool(int(s.fault_flags) & int(ENCODER_CUT)))
+        cut = bool(int(s.fault_flags) & int(ENCODER_CUT))
+        steer = s.steering_rad
+        if self.degrade and parts is not None:
+            if parts.get("steering_unknown"):
+                steer = math.nan
+            cut = cut or any(parts.get("mt_missing") or ())
+        step = self.odo.update(s.mcu_time_us, s.boot_id, s.wheel_count_left, s.wheel_count_right, steer,
+                               encoder_cut=cut)
         if step.reason == "time_not_increasing":
             return
+        if self.degrade:
+            self.odo_reason = step.reason if step.continuity_broken or step.reason in (
+                "steering_invalid", "encoder_continuity") else None
+            restart = self._hold_step(s)
+        else:
+            restart = False
         # the STATE's measurement time is known within the delay bound only while it stays inside the budget the
         # timing uncertainty dt assumed (or there is no bound at all): otherwise the permit closes until it is back
         self.delay_over = delay_s is None or float(delay_s) > float(self.bcfg["state_delay_s"])
         if delay_s is None:
             delay_s = float(self.bcfg["state_delay_s"])
-        if step.continuity_broken:
+        if step.continuity_broken or restart == "coast":
             self.breaks += 1
             self.hist.clear()
             self._new_layer()
@@ -179,15 +209,65 @@ class ScanPermit:
                 self.bundle.advance(d)
                 self.driven_m += d
         self.pose = new
+        if restart == "moved":
+            self.hist.clear()  # the history starts again at the pose the counts came back at (plan 2.6 (i))
+        if self.degrade and self.odo_reason is not None:
+            # plan 2.6: an invalid step's position never goes into the history, so no scan is placed on it (Codex
+            # impl review P2-2)
+            self.hist.clear()
+            return
+        if self.degrade and self.hold:
+            return  # plan 2.6: held, no new position goes into the history either (Codex impl review round 13 P2-4)
         self.hist.append((t, new))
         while self.hist and self.hist[0][0] < t - HISTORY_S:
             self.hist.popleft()
+
+    def _hold_step(self, s) -> str | None:
+        """Plan 2.6's scan hold, judged on every STATE interval: a wheel with a nonzero applied duty and no count
+        increment holds the scans; the counts moving again release it ("moved": the layer stays, the history starts
+        again), both duties zero for ``t_coast_s`` release it with a new layer ("coast")."""
+        counts = (int(s.wheel_count_left), int(s.wheel_count_right))
+        duty = (int(s.duty_e4[0]), int(s.duty_e4[1]))
+        prev, self._prev = self._prev, (s.boot_id, int(s.mcu_time_us), counts, duty)
+        if prev is not None and prev[0] != s.boot_id:
+            # a reboot: the old boot's count evidence and its MCU clock do not carry over; a hold stays until the
+            # wheels count in the new boot or t_coast on its own clock (Codex impl review round 3 P2-7)
+            self._hold_counted, self._zero_since_us = set(), None
+        zero = duty == (0, 0)
+        self._zero_since_us = (self._zero_since_us if self._zero_since_us is not None else int(s.mcu_time_us)) \
+            if zero else None
+        if prev is None or prev[0] != s.boot_id:
+            return None
+        dc = [wheel_count_delta(counts[w], prev[2][w]) for w in (0, 1)]
+        stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in (0, 1))
+        standing = {w for w in (0, 1) if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
+        if not self.hold:
+            if stood:
+                self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
+                self._hold_counted = set()
+            return None
+        self._hold_wheels |= standing
+        # a wheel that stood is back once it counts again, in any interval since (L and R may come back in turn,
+        # Codex impl review round 2 P2-2); standing under duty again takes it back out
+        self._hold_counted = (self._hold_counted | {w for w in (0, 1) if dc[w] != 0}) - standing
+        if not stood and self._hold_wheels <= self._hold_counted:
+            # every wheel that stood counts again -- not the other wheel's coasting alone (Codex impl review P2-1)
+            self.hold, self._hold_wheels, self._hold_counted = False, set(), set()
+            return "moved"
+        if self._zero_since_us is not None and int(s.mcu_time_us) - self._zero_since_us >= self.t_coast_s * 1e6 - 1:
+            self.hold, self._hold_wheels, self._hold_counted = False, set(), set()
+            return "coast"
+        return None
 
     def poll(self, now_ns: int) -> None:
         """The scans received since the last cycle, each into the grid at its pose, then a new snapshot."""
         self.now_ns = int(now_ns)
         added = False
         for scan in self.feed.poll():
+            self.scans_seen += 1
+            if self.hold:
+                self._drop("hold")  # DEGRADE: a driven wheel's counts stand -- where the truck is is unknown
+                continue
             if scan.meta.get("stamp_kind") not in (None, "call_start"):
                 # first, before anything reads it into the stamp history: the bridge places a scan at (stamp -
                 # period), a call-start stamp only -- a first-sample stamp would put it a rotation early and shift
@@ -220,6 +300,7 @@ class ScanPermit:
                 t_scan, SENSOR, pose, (mx, my, myaw), angles, ranges, self_hit, True,
                 (own.front_m, own.rear_m, own.half_width_m), np.full(len(angles), self.limit_m)))
             self.layer.last_scan_s[SENSOR] = t_scan
+            self.last_used_s = t_scan
             self.scans_used += 1
             added = True
         if added:
@@ -233,22 +314,42 @@ class ScanPermit:
             return 0.0, "synthetic_scan"  # a rehearsal sender's frames never open a real bridge (arrival-day D6)
         if self.delay_over:
             return 0.0, "state_delay_over_budget"
+        why = self.health()
+        if why is not None:
+            return 0.0, why
         snap = self.layer.snapshot
-        if snap is None:
-            return 0.0, "no_snapshot"
-        period = self.period_s()
-        if period is not None and period > 1.5 * self.period_nominal:
-            return 0.0, "scan_period"
         key = (id(snap), float(snap.stamp_s), self.generation)
         fp, own = self.layer.footprints(False, direction)
         return self.bundle.limit(snap, key, self.now_ns / 1e9, self.layer.last_scan_s, pose=self.pose,
                                  curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,
                                  footprint=fp, own_footprint=own)
 
+    def health(self) -> str | None:
+        """Why the layer cannot judge a permit now, None when it can: in DEGRADE (plan 2.6) the odometry's reason,
+        no_scan_yet and scan_stale first; then no_snapshot and a slow scan period. The console's lidar row reads it
+        before any drive asks."""
+        if self.degrade:
+            if self.odo_reason is not None:
+                return f"odometry_invalid:{self.odo_reason}"
+            last = self.last_used_s  # across layer restarts: a stale lidar stays scan_stale (Codex P2-2)
+            if last is None and self.scans_seen == 0:
+                return "no_scan_yet"
+            if last is not None and self.now_ns / 1e9 - last > self.layer.permission.config.sensor_timeout_s:
+                return "scan_stale"
+        if self.layer.snapshot is None:
+            return "no_snapshot"
+        period = self.period_s()
+        if period is not None and period > 1.5 * self.period_nominal:
+            return "scan_period"
+        return None
+
     def status(self) -> dict:
-        return {"scans_used": self.scans_used, "dropped": dict(self.dropped), "breaks": self.breaks,
-                "last_scan_s": self.layer.last_scan_s.get(SENSOR), "driven_m": self.driven_m,
-                "period_s": self.period_s(), "generation": self.generation, "delay_over": self.delay_over}
+        out = {"scans_used": self.scans_used, "dropped": dict(self.dropped), "breaks": self.breaks,
+               "last_scan_s": self.layer.last_scan_s.get(SENSOR), "driven_m": self.driven_m,
+               "period_s": self.period_s(), "generation": self.generation, "delay_over": self.delay_over}
+        if self.degrade:
+            out.update(hold=self.hold, holds=self.holds, odometry_invalid=self.odo_reason)
+        return out
 
     def record_view(self) -> dict:
         """What each cycle record carries (small): scans used, the newest scan time and the drops so far."""

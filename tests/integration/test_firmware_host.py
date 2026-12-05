@@ -102,6 +102,10 @@ def _random_messages(rng: random.Random) -> list[tuple[str, int, object, list[st
         arm = Arm(rng.randint(1, 2**32 - 1), rng.randint(0, 2**64 - 1))
         args = [str(arm.boot_id), str(arm.echo_mcu_time_us)]
         cases.append(("arm", rng.randint(0, 0xFFFF), arm, args))
+        # the 13-byte ARM (teleop degraded-parts plan 1.1): any flags byte crosses both codecs
+        arm13 = Arm(rng.randint(1, 2**32 - 1), rng.randint(0, 2**64 - 1), rng.randint(0, 0xFF))
+        args = [str(arm13.boot_id), str(arm13.echo_mcu_time_us), str(arm13.teleop_flags)]
+        cases.append(("arm", rng.randint(0, 0xFFFF), arm13, args))
         clear = ClearFaults(rng.randint(1, 2**32 - 1))
         cases.append(("clear", rng.randint(0, 0xFFFF), clear, [str(clear.boot_id)]))
         cases.append(("disarm", rng.randint(0, 0xFFFF), Disarm(), []))
@@ -194,7 +198,7 @@ def _parse_c_line(line: str):
         ints = [int(v) for v in rest[4:]]
         message = Drive(*floats, ints[0], bool(ints[1]), *ints[2:])
     elif kind == "arm":
-        message = Arm(int(rest[0]), int(rest[1]))
+        message = Arm(int(rest[0]), int(rest[1]), int(rest[2]) if len(rest) > 2 else None)
     elif kind == "clear":
         message = ClearFaults(int(rest[0]))
     elif kind == "disarm":

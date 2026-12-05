@@ -561,6 +561,24 @@ def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: Bundled
     return tuple(out), shape, False
 
 
+def registration_blocked(ev: dict | None, params: BundledParams = BundledParams()) -> bool:
+    """A registration blockage from the same evidence as ``judge_evidence``, read for every opening on its own (plan
+    docs/plans/2026-12-05-recognition-attempt.md 1): an unobserved opening never hides a blocked other one. The dense
+    rule (``lane_blocked_cluster`` returns in one 2 x 2 cm block) holds however few rays the opening returned; the share
+    rules need their samples -- the opening share ``opening_min_pixels`` rays, a lane bin ``lane_bin_min_px`` -- so one
+    stray return cannot refuse a registration. ``judge_evidence`` is not changed by this."""
+    if ev is None:
+        return False
+    for o in ev["openings"]:
+        if o["blocked_cluster"] >= params.lane_blocked_cluster:
+            return True
+        if o["observed"] >= params.opening_min_pixels and o["blocked"] > params.opening_blocked_max:
+            return True
+        if any(u >= params.lane_bin_min_px and b > params.lane_blocked_max * u for _, u, b, *_ in o["lane"]):
+            return True
+    return False
+
+
 def bundled_candidates(scene, spec: BundledPalletSpec, *, stage: str, b_openings_through: bool | None = None,
                        params: BundledParams = BundledParams(), proposals=None) -> list[BundledCandidate]:
     """Every geometric proposal of one frame read as the bundled pallet under ``stage``'s rules. No truth, no ROI:

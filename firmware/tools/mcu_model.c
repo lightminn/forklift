@@ -38,7 +38,10 @@
   --kth-invalid-at-ms AXIS:MS[:N] (AXIS M or H; bench9, plan 4.6 decision 7): from MS on, for N ms (every ms after
   when N is left out), that axis's KTH frames are not fresh -- the core's absolute axis turns invalid after its
   invalid_limit ticks (a sensor gone, not the stuck-low 0x0000 of --kth-zero-at-ms, which is a valid frame).
-  --kth-invalid-armed AXIS:MS[:N]: the same, MS after the first accepted BENCH_ARM.
+  --kth-invalid-armed AXIS:MS[:N]: the same, MS after the first accepted BENCH_ARM. Both may be given more than once
+  (up to 4 in all, e.g. M and H together; teleop degraded parts plan 3.3).
+  --wheel-current-at-ms CH:MS:A (CH L, R, M or H; repeatable, up to 4): from MS on, that channel's current sense reads
+  A amperes (the plant's own is 0) -- an overcurrent injection for the stop paths (teleop degraded parts plan 3.3).
   --lift-soft-floor BELOW:SOFT:STALL[:CREEP] (the lift homing's plastic bottom, user 2026-12-03): the lift starts at
   0.1 m (room to descend) and BELOW lift-KTH counts under it meets a resistance growing with the press x (counts past
   it): going down it moves only CREEP + (1 - CREEP) x exp(-x/SOFT) of the duty's travel (slowing toward CREEP, 0 by
@@ -47,8 +50,10 @@
   --encoder-read-fail W:MS:N (bench image): wheel W's stable reads fail for N ticks from MS on -- the core sees
   the board's read report with that wheel not fresh and the last good value (bench console plan 4.5 A1c decision 4).
    --encoder-sign-flip W: wheel W's counts run against its motion (a wrong encoder sign for the
-   commissioning tool's tests). --encoder-frozen W: wheel W's counts never move (a wheel with no encoder
-   fitted, design 2026-11-25-bench-commission-limits 4). --encoder-test-thresholds 1: stuck/polarity judged from duty 0.05
+   commissioning tool's tests). --encoder-frozen W[:MS]: wheel W's counts never move (a wheel with no encoder
+   fitted, design 2026-11-25-bench-commission-limits 4); with MS they stop at their value at MS ms (an encoder lost
+   mid-drive); repeatable, so both wheels may freeze (teleop degraded parts plan 3.3).
+   --encoder-test-thresholds 1: stuck/polarity judged from duty 0.05
    within 100-300 ms, so a commissioning-limited duty can raise the bits. --stop-grace-ms: the
    STOPPING length and so the commissioning re-arm hold (default 100; the board's is 300).
    Real HIL 6a (docs/design/2026-11-20-real-hil-6a.md 1, 6): --hil-plant 1 sets the hil_plant and outputs_locked
@@ -110,9 +115,17 @@ typedef struct {
     long read_fail_at_ms, read_fail_ticks;
     bool read_fail_armed; /* --encoder-read-fail-armed: MS counts from the first bench arming, not the start */
     long armed_at_ms;     /* the first BENCH_ARM accepted, -1 none yet */
-    int kinv_axis;        /* bench9 --kth-invalid-at-ms / -armed: 0 M, 1 H, -1 none */
-    long kinv_at_ms, kinv_ms; /* from, for (-1: on and on) */
-    bool kinv_armed;
+    int kinv_n;           /* bench9 --kth-invalid-at-ms / -armed entries (repeatable) */
+    int kinv_axis[4];     /* 0 M, 1 H */
+    long kinv_at_ms[4], kinv_ms[4]; /* from, for (-1: on and on) */
+    bool kinv_armed[4];
+    long frozen_at_ms[2]; /* --encoder-frozen W[:MS]: wheel W's counts stop at MS (-1 never) */
+    bool frozen_have[2];
+    uint16_t frozen_hw[2];
+    int cur_n;            /* --wheel-current-at-ms entries */
+    int cur_ch[4];
+    long cur_at_ms[4];
+    double cur_a[4];
     drive_outputs applied; /* what that rule wrote: the plant moves on it */
     bool soft_on;          /* --lift-soft-floor */
     double soft_floor_m, soft_m, soft_stall; /* the floor (lift m), the softness (m), A per unit duty at full press */
@@ -188,12 +201,27 @@ static void hal_read(void *ctx, drive_inputs *in)
     if (B.kth_zero_axis >= 0 && t >= B.kth_zero_at_ms) {
         in->abs_frame[B.kth_zero_axis] = 0x0000u; /* stuck low: the plant moves on, the frame says 0 */
     }
-    if (B.kinv_axis >= 0) {
+    for (int k = 0; k < B.kinv_n; k++) {
         /* elapsed times only, never a sum of two user values (Codex A2 impl r2-r3 P3) */
-        long base = B.kinv_armed ? B.armed_at_ms : 0;
+        long base = B.kinv_armed[k] ? B.armed_at_ms : 0;
         long since = base < 0 ? -1 : t - base;
-        if (since >= B.kinv_at_ms && (B.kinv_ms < 0 || since - B.kinv_at_ms < B.kinv_ms)) {
-            in->abs_fresh[B.kinv_axis] = false; /* no fresh frame: the sensor gone (plan 4.6 decision 7) */
+        if (since >= B.kinv_at_ms[k] && (B.kinv_ms[k] < 0 || since - B.kinv_at_ms[k] < B.kinv_ms[k])) {
+            in->abs_fresh[B.kinv_axis[k]] = false; /* no fresh frame: the sensor gone (plan 4.6 decision 7) */
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        if (B.frozen_at_ms[i] >= 0 && t >= B.frozen_at_ms[i]) {
+            if (!B.frozen_have[i]) {
+                B.frozen_have[i] = true;
+                B.frozen_hw[i] = B.frozen_at_ms[i] == 0 ? 0u : in->wheel_hw[i]; /* W alone: 0 from the start */
+            }
+            in->wheel_hw[i] = B.frozen_hw[i];
+        }
+    }
+    for (int k = 0; k < B.cur_n; k++) {
+        if (t >= B.cur_at_ms[k]) {
+            double raw = B.cur_a[k] / 4750.0 * 1000.0 / 3.3 * 65535.0; /* make_config's IPROPI gain, resistor, ADC */
+            in->adc_raw[B.cur_ch[k]] = (uint16_t)fmin(65535.0, raw);
         }
     }
     in->estop_active = B.estop_at_ms >= 0 && t >= B.estop_at_ms &&
@@ -462,6 +490,27 @@ static const char *arg_str(int argc, char **argv, const char *name)
     return NULL;
 }
 
+/* Every value of a repeatable option, in order; the count, or -1 past cap or for the option given last with no
+ * value (a test whose injection lost its value never starts as a plain model). */
+static int arg_all(int argc, char **argv, const char *name, const char **vals, int cap)
+{
+    int n = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], name) == 0) {
+            if (n == cap || i + 1 >= argc) {
+                return -1;
+            }
+            vals[n++] = argv[++i];
+        }
+    }
+    return n;
+}
+
+static int axis_letter(char c)
+{
+    return c == 'L' ? DRIVE_CH_L : c == 'R' ? DRIVE_CH_R : c == 'M' ? DRIVE_CH_M : c == 'H' ? DRIVE_CH_H : -1;
+}
+
 static void frame_handled(void *ctx, const link_msg *m, uint8_t prior_mode, int64_t prior_expiry_us,
                           const drive *after);
 
@@ -552,7 +601,6 @@ int main(int argc, char **argv)
     B.hand_at_ms = arg_long(argc, argv, "--hand-turn-ms", 0);
     B.hand_duration_ms = arg_long(argc, argv, "--hand-turn-duration-ms", 0);
     long enc_flip = arg_long(argc, argv, "--encoder-sign-flip", -1);
-    long enc_frozen = arg_long(argc, argv, "--encoder-frozen", -1);
     bool commission = arg_long(argc, argv, "--commission-build", 0) != 0;
     long commission_time_ms = arg_long(argc, argv, "--commission-time-ms", -1); /* -1: build default */
     long stop_grace_ms = arg_long(argc, argv, "--stop-grace-ms", 100);
@@ -611,26 +659,68 @@ int main(int argc, char **argv)
         B.read_fail_at_ms = at;
         B.read_fail_ticks = n;
     }
-    B.kinv_axis = -1;
-    const char *kinv = arg_str(argc, argv, "--kth-invalid-at-ms");
-    if (kinv == NULL && arg_str(argc, argv, "--kth-invalid-armed") != NULL) {
-        kinv = arg_str(argc, argv, "--kth-invalid-armed");
-        B.kinv_armed = true;
-    }
-    if (kinv != NULL) {
-        char ax = 0;
-        long at = -1, n = -1;
-        int used = 0, used3 = 0;
-        int got = sscanf(kinv, "%c:%ld%n:%ld%n", &ax, &at, &used, &n, &used3);
-        size_t len = strlen(kinv);
-        bool whole = (got == 2 && (size_t)used == len) || (got == 3 && (size_t)used3 == len);
-        if (!whole || (ax != 'M' && ax != 'H') || at < 0 || (got == 3 && n < 1)) {
-            fprintf(stderr, "--kth-invalid-at-ms AXIS:MS[:N]: AXIS M or H, MS >= 0, N >= 1 ms\n");
+    {
+        const char *vals[5];
+        int n_at = arg_all(argc, argv, "--kth-invalid-at-ms", vals, 4);
+        int n_armed = n_at < 0 ? -1 : arg_all(argc, argv, "--kth-invalid-armed", vals + n_at, 4 - n_at);
+        if (n_at < 0 || n_armed < 0) {
+            fprintf(stderr, "--kth-invalid-at-ms / --kth-invalid-armed: at most 4 in all, each with a value\n");
             return 2;
         }
-        B.kinv_axis = ax == 'M' ? 0 : 1;
-        B.kinv_at_ms = at;
-        B.kinv_ms = got == 3 ? n : -1;
+        for (int k = 0; k < n_at + n_armed; k++) {
+            const char *kinv = vals[k];
+            char ax = 0;
+            long at = -1, n = -1;
+            int used = 0, used3 = 0;
+            int got = sscanf(kinv, "%c:%ld%n:%ld%n", &ax, &at, &used, &n, &used3);
+            size_t len = strlen(kinv);
+            bool whole = (got == 2 && (size_t)used == len) || (got == 3 && (size_t)used3 == len);
+            if (!whole || (ax != 'M' && ax != 'H') || at < 0 || (got == 3 && n < 1)) {
+                fprintf(stderr, "--kth-invalid-at-ms AXIS:MS[:N]: AXIS M or H, MS >= 0, N >= 1 ms\n");
+                return 2;
+            }
+            B.kinv_axis[k] = ax == 'M' ? 0 : 1;
+            B.kinv_at_ms[k] = at;
+            B.kinv_ms[k] = got == 3 ? n : -1;
+            B.kinv_armed[k] = k >= n_at;
+        }
+        B.kinv_n = n_at + n_armed;
+    }
+    B.frozen_at_ms[0] = B.frozen_at_ms[1] = -1;
+    {
+        const char *vals[2];
+        int n = arg_all(argc, argv, "--encoder-frozen", vals, 2);
+        for (int k = 0; k < (n < 0 ? 1 : n); k++) {
+            long w = -1, at = 0;
+            int used = 0, used2 = 0;
+            int got = n < 0 ? 0 : sscanf(vals[k], "%ld%n:%ld%n", &w, &used, &at, &used2);
+            size_t len = n < 0 ? 0 : strlen(vals[k]);
+            bool whole = (got == 1 && (size_t)used == len) || (got == 2 && (size_t)used2 == len);
+            if (!whole || w < 0 || w > 1 || at < 0 || B.frozen_at_ms[w] >= 0) {
+                fprintf(stderr, "--encoder-frozen W[:MS]: wheel 0 or 1 (each at most once), MS >= 0\n");
+                return 2;
+            }
+            B.frozen_at_ms[w] = at;
+        }
+    }
+    {
+        const char *vals[4];
+        int n = arg_all(argc, argv, "--wheel-current-at-ms", vals, 4);
+        for (int k = 0; k < (n < 0 ? 1 : n); k++) {
+            char ch = 0;
+            long at = -1;
+            double a = -1.0;
+            int used = 0;
+            int got = n < 0 ? 0 : sscanf(vals[k], "%c:%ld:%lf%n", &ch, &at, &a, &used);
+            if (got != 3 || (size_t)used != strlen(vals[k]) || axis_letter(ch) < 0 || at < 0 || !(a >= 0.0)) {
+                fprintf(stderr, "--wheel-current-at-ms CH:MS:A: CH L, R, M or H, MS >= 0, A >= 0 (at most 4)\n");
+                return 2;
+            }
+            B.cur_ch[k] = axis_letter(ch);
+            B.cur_at_ms[k] = at;
+            B.cur_a[k] = a;
+        }
+        B.cur_n = n < 0 ? 0 : n;
     }
     const char *kth_start = arg_str(argc, argv, "--kth-start-raw");
     if (kth_start) {
@@ -677,7 +767,6 @@ int main(int argc, char **argv)
         B.applied.drvoff[ch] = true;
     }
     B.p.enc_flip = (int)enc_flip;
-    B.p.enc_frozen = (int)enc_frozen;
     B.t0_ns = B.now_ns = mono_ns();
     if (!fw_app_init(&app, &HAL, &cfg, 10, boot_id, DRIVE_RESET_POWER)) {
         fprintf(stderr, "fw_app_init refused the configuration\n");

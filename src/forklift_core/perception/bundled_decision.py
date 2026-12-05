@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from forklift_core.perception.bundled_pallet import BundledPalletSpec
-from forklift_core.perception.bundled_recognition import BundledParams, bundled_candidates
+from forklift_core.perception.bundled_recognition import BundledParams, bundled_candidates, registration_blocked
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,8 @@ class Entry:
     reasons: tuple
     openings_through: bool
     lens_to_face_m: float
+    blocked: bool = False        # the registration blockage of this read (``registration_blocked``)
+    evidence_only: bool = False  # a failed fit with a finite face pose: never a vote, only a member's evidence
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,7 @@ class Oversize:
 class FrameRead:
     entries: tuple
     oversize: tuple = ()
+    counts: dict = field(default_factory=dict)  # per-reason counts of reads that are no entry or only evidence
 
 
 @dataclass(frozen=True)
@@ -69,13 +72,25 @@ class Cluster:
     yaw: float
     votes: int
     openings_through: bool
+    confidence: str = "high"     # high: the strict pass; low: the low-confidence pass or a short window
+    flags: tuple = ()            # missed accuracy rules (warnings) and pick gates, sorted
+    rank: int = 0
+    shape: bool = True           # a confirmed or spec-only vote
+    blocked: int = 0             # members with a registration blockage
+    registrable: bool = True     # no pick gate: outside_recognition_range, face_direction, opening_blocked
+    suggested: bool = False      # the first registrable row by rank; never registered by itself
+    range_votes: tuple = ()      # (gate, member count) for the record
+    members: int = 0
+    reasons: tuple = ()          # (reason, count) over the members, evidence-only and blocked counted too
 
 
 @dataclass(frozen=True)
 class BDecision:
-    status: str          # candidate | several | none | b_unresolved | b_distance_out
+    status: str          # candidate | several | low_confidence | none
     clusters: tuple
     dropped: dict = field(default_factory=dict)
+    counts: dict = field(default_factory=dict)  # fit failures, evidence-only reads, oversize (and in the range)
+    frames: tuple = ()   # (got, wanted)
 
 
 @dataclass(frozen=True)
@@ -108,7 +123,7 @@ def moved(read: FrameRead, pose) -> FrameRead:
     for o in read.oversize:
         x, y = _apply(pose, o.x, o.y)
         over.append(replace(o, x=x, y=y, cells=tuple(_apply(pose, cx, cy) for cx, cy in o.cells)))
-    return FrameRead(tuple(ents), tuple(over))
+    return FrameRead(tuple(ents), tuple(over), dict(read.counts))
 
 
 def _oversize_hits(rng: Range, o: Oversize) -> bool:
@@ -187,49 +202,206 @@ def _cluster(votes, cluster_m: float, cluster_deg: float):
 
 
 def _median(group, axes: Range):
-    """The cluster's median along ``axes`` (the range's insertion and lateral axes, the yaw from its approach), carried
-    back: the same votes give the same pose whatever frame they are expressed in (Codex 10a round 1 P2-4)."""
+    """The cluster's median along ``axes`` (the range's insertion and lateral axes), carried back: the same votes give
+    the same pose whatever frame they are expressed in (Codex 10a round 1 P2-4). The yaw is taken around the
+    cluster's first vote, not the range's yaw: votes at +179 and -179 deg give 180, not 0 (plan 2026-12-05 1)."""
     loc = [_local(axes, e.x, e.y) for _, e in group]
     a = float(np.median([v[0] for v in loc]))
     b = float(np.median([v[1] for v in loc]))
-    d = float(np.median([_wrap(e.yaw - axes.yaw) for _, e in group]))
+    ref = group[0][1].yaw
+    d = float(np.median([_wrap(e.yaw - ref) for _, e in group]))
     c, s = math.cos(axes.yaw), math.sin(axes.yaw)
-    return axes.x + c * a - s * b, axes.y + s * a + c * b, _wrap(axes.yaw + d)
+    return axes.x + c * a - s * b, axes.y + s * a + c * b, _wrap(ref + d)
 
 
-def range_stage(reads, rng: Range, decision: dict, *, deck_depth_m: float) -> BDecision:
-    """② of ``judge_b``: the reads (already in the range's frame) -> the B decision; an entry is in the range by its
-    pallet centre (``range_check_c``)."""
-    n = _frames(reads, decision, "n_b_frames")
-    lo, hi = float(decision["b_distance_min_m"]), float(decision["b_distance_max_m"])
-    dropped = {"unconfirmed": 0, "outside_range": 0, "face_direction": 0, "distance": 0}
-    # an oversize object reaching into the range (its extent, not only its centre; P8b design 3.5)
-    if any(_oversize_hits(rng, o) for r in reads for o in r.oversize):
-        return BDecision("b_unresolved", (), dropped)
-    votes = []
-    for k, r in enumerate(reads):
-        for e in r.entries:
-            if e.identity != "confirmed_shape":
-                dropped["unconfirmed"] += 1
-                continue
-            why = range_check_c((e.x, e.y, e.yaw), rng, deck_depth_m=deck_depth_m)
-            if why == "face_direction":
-                dropped["face_direction"] += 1
-                continue
-            if why is not None:
-                dropped["outside_range"] += 1
-                continue
+GATES = ("outside_recognition_range", "face_direction", "opening_blocked")
+
+
+def _near_entry(a, b, cluster_m, cluster_deg) -> bool:
+    return (math.hypot(a.x - b.x, a.y - b.y) <= cluster_m + 1e-12
+            and abs(math.degrees(_wrap(a.yaw - b.yaw))) <= cluster_deg + 1e-9)
+
+
+def _group_all(entries, cluster_m, cluster_deg):
+    """[(frame, Entry)] -> [[(frame, Entry)]] keeping every entry (the members), seeded like ``_cluster``."""
+    groups: list[list] = []
+    for k, e in entries:
+        for g in groups:
+            if _near_entry(e, g[0][1], cluster_m, cluster_deg):
+                g.append((k, e))
+                break
+        else:
+            groups.append([(k, e)])
+    return groups
+
+
+def _accepted(votes, groups, cluster_m, cluster_deg) -> list:
+    """Per group of ``_cluster``, every vote it accepted before one vote per frame: the first group whose seed is
+    within the bounds, as ``_cluster`` assigns them (Codex bundle-3 impl round 1 P1 / round 2 P2-2)."""
+    out = [[] for _ in groups]
+    for k, e in votes:
+        for i, g in enumerate(groups):
+            if _near_entry(e, g[0][1], cluster_m, cluster_deg):
+                out[i].append((k, e))
+                break
+    return out
+
+
+def _members(core, every, cluster_m, cluster_deg):
+    """The cluster's accepted entries plus every other entry (evidence-only too) within the bounds of one of them --
+    one hop: an entry added as evidence never carries the link further, so a neighbour's blockage stays its own."""
+    out = list(core)
+    seen = {(k, id(e)) for k, e in core}
+    for k, e in every:
+        if (k, id(e)) not in seen and any(_near_entry(e, m, cluster_m, cluster_deg) for _, m in core):
+            out.append((k, e))
+            seen.add((k, id(e)))
+    return out
+
+
+def _shape(e) -> bool:
+    return e.identity == "confirmed_shape" or tuple(e.reasons) == ("spec_provisional",)
+
+
+def _cluster_of(votes, members, rng: Range, *, n, share, lo, hi, deck_depth_m, low, extra=()):
+    confirmed = [v for v in votes if v[1].identity == "confirmed_shape"]
+    pose = _median(confirmed or votes, rng)
+    flags = set(extra)
+    if low:
+        for _, e in votes:
+            rs = set(e.reasons)
+            if e.identity != "confirmed_shape" and rs - {"spec_provisional"}:
+                flags.add("unconfirmed")
+            flags.update(rs & {"opening_unobserved", "spec_provisional"})
             if not lo - 1e-9 <= e.lens_to_face_m <= hi + 1e-9:
-                dropped["distance"] += 1
-                continue
-            votes.append((k, e))
+                flags.add("distance")
+        if len(votes) / n < share - SHARE_TOL:
+            flags.add("vote_short")
+    gate = range_check_c(pose, rng, deck_depth_m=deck_depth_m)
+    if gate is not None:
+        flags.add(gate)
+    blocked = sum(1 for _, e in members if e.blocked)
+    if blocked:
+        flags.add("opening_blocked")
+    rv: dict = {}
+    reasons: dict = {}  # the chosen cluster's own per-reason counts (plan 2: the registration record)
+    for _, e in members:
+        for r in (("evidence_only",) if e.evidence_only else ()) + tuple(e.reasons) + (
+                ("blocked",) if e.blocked else ()):
+            reasons[r] = reasons.get(r, 0) + 1
+        if not e.evidence_only:
+            why = range_check_c((e.x, e.y, e.yaw), rng, deck_depth_m=deck_depth_m)
+            if why is not None:
+                rv[why] = rv.get(why, 0) + 1
+    return Cluster(*pose, len(votes), all(e.openings_through for _, e in votes),
+                   confidence="low" if low else "high", flags=tuple(sorted(flags)),
+                   shape=any(_shape(e) for _, e in votes), blocked=blocked,
+                   registrable=not flags & set(GATES), range_votes=tuple(sorted(rv.items())), members=len(members),
+                   reasons=tuple(sorted(reasons.items())))
+
+
+def rank_clusters(clusters, rng: Range, deck_depth_m: float) -> tuple:
+    """① shape evidence, ② pallet-centre distance to the range centre, ③ votes, ④ the order given; the first
+    registrable row is suggested (never a non-registrable one)."""
+    def key(item):
+        i, c = item
+        px, py, _ = pallet_centre((c.x, c.y, c.yaw), deck_depth_m)
+        return (not c.shape, math.hypot(px - rng.x, py - rng.y), -c.votes, i)
+
+    order = [c for _, c in sorted(enumerate(clusters), key=key)]
+    out, suggested = [], False
+    for r, c in enumerate(order):
+        sug = c.registrable and not suggested
+        suggested = suggested or sug
+        out.append(replace(c, rank=r, suggested=sug))
+    return tuple(out)
+
+
+def _counts(reads, rng: Range) -> dict:
+    out: dict = {}
+    for r in reads:
+        for k, v in r.counts.items():
+            out[k] = out.get(k, 0) + int(v)
+        for e in r.entries:
+            if e.evidence_only:
+                out["evidence_only"] = out.get("evidence_only", 0) + 1
+            for why in e.reasons:  # every read's own reasons, in a cluster or not (Codex round 2 P2-3)
+                out[f"reason:{why}"] = out.get(f"reason:{why}", 0) + 1
+        for o in r.oversize:
+            out["oversize"] = out.get("oversize", 0) + 1
+            if _oversize_hits(rng, o):
+                out["oversize_in_range"] = out.get("oversize_in_range", 0) + 1
+    return out
+
+
+def range_stage(reads, rng: Range, decision: dict, *, deck_depth_m: float, frames_wanted: int | None = None
+                ) -> BDecision:
+    """② of ``judge_b``: the reads (already in the range's frame) -> the B decision; an entry is in the range by its
+    pallet centre (``range_check_c``). Plan docs/plans/2026-12-05-recognition-attempt.md 1: the strict pass first and
+    unchanged; only when it gives nothing, a low-confidence pass over every entry with a finite pose. Both passes flag
+    the registration blockage of any member. ``frames_wanted``: a window cut short at the deadline -- the frames got
+    are the denominator, every candidate is low confidence with ``frames_short``."""
+    if frames_wanted is None:
+        n = _frames(reads, decision, "n_b_frames")
+        wanted = n
+    else:
+        n, wanted = len(reads), int(frames_wanted)
+        if not 0 < n <= wanted:
+            raise ValueError(f"{n} frames of {wanted} wanted")
+    short = n < wanted
+    lo, hi = float(decision["b_distance_min_m"]), float(decision["b_distance_max_m"])
     share = float(decision["b_vote_share"])
-    groups = [g for g in _cluster(votes, float(decision["b_cluster_m"]), float(decision["b_cluster_deg"]))
-              if len(g) / n >= share - SHARE_TOL]
-    clusters = tuple(Cluster(*_median(g, rng), len(g), all(e.openings_through for _, e in g)) for g in groups)
+    cm, cdeg = float(decision["b_cluster_m"]), float(decision["b_cluster_deg"])
+    counts = _counts(reads, rng)
+    every = [(k, e) for k, r in enumerate(reads) for e in r.entries
+             if all(math.isfinite(v) for v in (e.x, e.y, e.yaw))]
+    kw = dict(n=n, share=share, lo=lo, hi=hi, deck_depth_m=deck_depth_m)
+    # the strict pass, unchanged (an oversize object reaching into the range gives nothing here)
+    dropped = {"unconfirmed": 0, "outside_range": 0, "face_direction": 0, "distance": 0}
+    groups = []
+    if not counts.get("oversize_in_range"):
+        votes = []
+        for k, r in enumerate(reads):
+            for e in r.entries:
+                if e.identity != "confirmed_shape":
+                    dropped["unconfirmed"] += 1
+                    continue
+                why = range_check_c((e.x, e.y, e.yaw), rng, deck_depth_m=deck_depth_m)
+                if why == "face_direction":
+                    dropped["face_direction"] += 1
+                    continue
+                if why is not None:
+                    dropped["outside_range"] += 1
+                    continue
+                if not lo - 1e-9 <= e.lens_to_face_m <= hi + 1e-9:
+                    dropped["distance"] += 1
+                    continue
+                votes.append((k, e))
+        found = _cluster(votes, cm, cdeg)
+        taken = _accepted(votes, found, cm, cdeg)
+        groups = [(g, a) for g, a in zip(found, taken) if len(g) / n >= share - SHARE_TOL]
+    if groups:
+        clusters = [_cluster_of(g, _members(a, every, cm, cdeg), rng, low=short,
+                                extra=("frames_short",) if short else (), **kw) for g, a in groups]
+        clusters = rank_clusters(clusters, rng, deck_depth_m)
+        status = "low_confidence" if short else ("candidate" if len(clusters) == 1 else "several")
+        return BDecision(status, clusters, dropped, counts, (n, wanted))
+    # the low-confidence pass: one vote per frame per cluster, the fewest reasons first (a confirmed one first)
+    pool = sorted((v for v in every if not v[1].evidence_only),
+                  key=lambda v: (v[0], v[1].identity != "confirmed_shape", len(v[1].reasons)))
+    extra = tuple(f for f, on in (("frames_short", short), ("oversize_in_range", counts.get("oversize_in_range")))
+                  if on)
+    clusters = []
+    for g in _group_all(pool, cm, cdeg):
+        firsts, frames = [], set()
+        for k, e in g:
+            if k not in frames:
+                frames.add(k)
+                firsts.append((k, e))
+        clusters.append(_cluster_of(firsts, _members(g, every, cm, cdeg), rng, low=True, extra=extra, **kw))
     if not clusters:
-        return BDecision("b_distance_out" if dropped["distance"] and not votes else "none", (), dropped)
-    return BDecision("candidate" if len(clusters) == 1 else "several", clusters, dropped)
+        return BDecision("none", (), dropped, counts, (n, wanted))
+    return BDecision("low_confidence", rank_clusters(clusters, rng, deck_depth_m), dropped, counts, (n, wanted))
 
 
 def c_decide(reads, b_face, window, decision: dict) -> CDecision:
@@ -273,19 +445,26 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
     cands = bundled_candidates(scene, spec, stage=stage, b_openings_through=b_openings_through, params=params,
                                proposals=found.proposals)
     cam = np.asarray(camera_xyz(scene), float)
-    ents = []
+    ents, counts = [], {}
     for c in cands:
         f = c.fit
-        if math.isnan(f.yaw_rad):
+        if not f.ok:
+            # a failed fit is counted, never a vote (plan 2026-12-05 1); one with a finite face pose and evidence stays
+            # as an evidence-only entry for its neighbours' blockage check
+            key = f"fit:{f.reason}"
+            counts[key] = counts.get(key, 0) + 1
+        if math.isnan(f.yaw_rad) or (not f.ok and c.evidence is None):
             continue
         fx, fy = (float(v) for v in f.face_centre_xy)
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            continue
         along = (fx - cam[0]) * math.cos(f.yaw_rad) + (fy - cam[1]) * math.sin(f.yaw_rad)
         ents.append(Entry(fx, fy, float(f.yaw_rad), c.identity, tuple(c.reasons), bool(c.openings_through),
-                          float(along)))
+                          float(along), blocked=registration_blocked(c.evidence, params), evidence_only=not f.ok))
     over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m),
                           _outline(scene, o.centre_xy))
                  for o in found.failures if o.reason == "oversize" and o.centre_xy is not None)
-    return FrameRead(tuple(ents), over)
+    return FrameRead(tuple(ents), over, counts)
 
 
 def _outline(scene, centre_xy) -> tuple:

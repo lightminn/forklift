@@ -308,3 +308,24 @@ def test_the_stale_terms_change_no_event_and_no_decision():
         return [(e.kind, {k: v for k, v in e.detail.items() if k != "terms"}) for e in ev], r.host.ready, \
             r.host.authorized
     assert run(FakeFreshness) == run(NoTermsFreshness)
+
+
+@pytest.mark.parametrize("delay_ms, expect", [(5.0, True), (60.0, False)])
+def test_the_parts_reading_anticipates_only_an_arming_its_state_can_take(delay_ms, expect):
+    """Codex impl review round 3 P2-6: the first ARMED STATE answering a DEGRADE ARM with the steering off reads as
+    unknown steering only when its own delay bound lets the host take it; one past the age (60 ms > 50 ms) is not
+    the arming's -- the reading stays the STATE's own and the arm fails stale."""
+    from forklift_core.mcu_link.messages import ARM_DEGRADE, ARM_STEER_OFF
+
+    seen = []
+    r = McuRig()
+    r.host = McuLinkHost(MCU_CFG, freshness=r.fresh, on_state=lambda s, ns: seen.append(r.host.steering_unknown(s)))
+    r.feed(steering=0.042)
+    assert r.host.request_arm(r.now, teleop_flags=ARM_DEGRADE | ARM_STEER_OFF) is None
+    r.sent()
+    r.fresh.delay_ms = delay_ms
+    ev = r.feed(mode=Mode.ARMED, gen=1, steering=0.042)
+    assert seen[-1] is expect
+    assert r.host.authorized is expect
+    if not expect:
+        assert "arm_failed" in kinds(ev)

@@ -461,3 +461,28 @@ def test_an_encoder_cut_on_a_boots_first_sample_is_not_a_reference():
         re = odo.update(t + 10_000, boots[-1], 901_000, 901_000, 0.0)
         assert not re.integrated and re.reason == "rereference" and odo.pose == (0.0, 0.0, 0.0)
         assert odo.update(t + 20_000, boots[-1], 902_000, 902_000, 0.0).integrated
+
+
+def test_wheel_duty_sign_is_one_source_for_firmware_and_host(cfg):
+    """Teleop degraded parts plan 2.2/2.8: the wheels' duty_sign lives in vehicle.yaml (the firmware header and the
+    host's polarity check read it); absent is (+1, +1), the old default, and leaves the calibration id as it was, a
+    sign that differs from it enters the id (the driving direction changed)."""
+    assert cfg.wheel_duty_sign == (1, 1)
+    same = real_vehicle_from_mapping(mapping(wheel_duty_sign={"left": 1, "right": 1, "provenance": PROV}), CHASSIS)
+    assert same.wheel_duty_sign == (1, 1) and same.calibration_id == cfg.calibration_id
+    assert same.provenance["wheel_duty_sign"] == PROV
+    flipped = real_vehicle_from_mapping(mapping(wheel_duty_sign={"left": 1, "right": -1, "provenance": PROV}),
+                                        CHASSIS)
+    assert flipped.wheel_duty_sign == (1, -1) and flipped.calibration_id != cfg.calibration_id
+
+
+@pytest.mark.parametrize("bad", [
+    {"left": 1, "right": 0, "provenance": PROV},
+    {"left": 1, "right": 2, "provenance": PROV},
+    {"left": True, "right": 1, "provenance": PROV},
+    {"left": 1, "right": 1},
+    {"left": 1, "provenance": PROV},
+])
+def test_wheel_duty_sign_must_be_plus_or_minus_one_with_provenance(bad):
+    with pytest.raises(ValueError):
+        real_vehicle_from_mapping(mapping(wheel_duty_sign=bad), CHASSIS)

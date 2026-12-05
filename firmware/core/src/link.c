@@ -10,6 +10,7 @@
 
 #define DRIVE_LEN 33u
 #define ARM_LEN 12u
+#define ARM_FLAGS_LEN 13u /* the ARM with its teleop_flags byte (plan 1.1) */
 #define CLEAR_LEN 4u
 #define COMMISSION_LEN 19u
 #define STATE_LEN 109u /* v4: + the lift multi-turn tail */
@@ -137,6 +138,9 @@ static void put_payload(wr *w, const link_msg *m)
     case LINK_ARM:
         put_u32(w, m->u.arm.boot_id);
         put_u64(w, m->u.arm.echo_mcu_time_us);
+        if (m->u.arm.flags_present) {
+            put_u8(w, m->u.arm.teleop_flags);
+        }
         break;
     case LINK_CLEAR_FAULTS:
         put_u32(w, m->u.clear.boot_id);
@@ -307,6 +311,8 @@ static void get_payload(rd *r, link_msg *m)
     case LINK_ARM:
         m->u.arm.boot_id = get_u32(r);
         m->u.arm.echo_mcu_time_us = get_u64(r);
+        m->u.arm.teleop_flags = 0; /* the 12-byte ARM: no flags (plan 1.1) */
+        m->u.arm.flags_present = false;
         break;
     case LINK_CLEAR_FAULTS:
         m->u.clear.boot_id = get_u32(r);
@@ -464,6 +470,9 @@ size_t link_encode(const link_msg *msg, uint8_t *wire, size_t cap)
     if (plen == SIZE_MAX) {
         return 0;
     }
+    if (msg->type == LINK_ARM && msg->u.arm.flags_present) {
+        plen = ARM_FLAGS_LEN;
+    }
     uint8_t body[LINK_BODY_MAX];
     wr w = {body};
     put_u8(&w, LINK_VERSION);
@@ -503,13 +512,18 @@ link_status link_decode_body(const uint8_t *body, size_t len, link_msg *out)
     if (plen == SIZE_MAX) {
         return LINK_BAD_TYPE;
     }
-    if (len != HEADER_LEN + plen + CRC_LEN) {
+    bool arm_flags = body[1] == LINK_ARM && len == HEADER_LEN + ARM_FLAGS_LEN + CRC_LEN;
+    if (len != HEADER_LEN + plen + CRC_LEN && !arm_flags) {
         return LINK_BAD_LENGTH;
     }
     rd r = {body + 1}; /* past the version byte */
     out->type = get_u8(&r);
     out->seq = get_u16(&r);
     get_payload(&r, out);
+    if (arm_flags) {
+        out->u.arm.teleop_flags = get_u8(&r);
+        out->u.arm.flags_present = true;
+    }
     return LINK_OK;
 }
 

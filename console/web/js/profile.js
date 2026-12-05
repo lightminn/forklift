@@ -69,9 +69,11 @@ export function resumeSteps(steps) {
 // Rearm, entering TELEOP, a mission submit and a resume are refused (not_stopped) until the
 // vehicle says the truck stands; a vehicle that does not report it judges the request.
 // waivable: rearm and TELEOP entry, which the vehicle takes unconfirmed while it waives the stand
-// (stand_waiver "lower_only": only lowering is allowed and the truck is still, plan D14).
+// (stand_waiver "lower_only": only lowering is allowed and the truck is still, plan D14; "speed_unmeasured":
+// a DEGRADE session whose speed is not measured, so no stand can be confirmed at all -- teleop degraded parts 2.3).
+const STAND_WAIVERS = ["lower_only", "speed_unmeasured"];
 export function standWhy(st, { waivable = false } = {}) {
-  if (waivable && st?.stand_waiver === "lower_only") return null;
+  if (waivable && STAND_WAIVERS.includes(st?.stand_waiver)) return null;
   return st?.stopped_confirmed === false ? "정지 확인을 기다리는 중" : null;
 }
 
@@ -288,12 +290,13 @@ export const REJECT = {
   no_recognition_range: "이 팔레트에는 인식 범위가 없습니다",
   candidate_unknown: "그 후보가 없습니다 · 다시 관측하세요",
   candidate_expired: "후보의 기한이 지났습니다 · 다시 관측하세요",
-  candidate_not_registrable: "등록할 수 없는 후보입니다(후보가 여럿이거나 형상이 확정되지 않음)",
+  candidate_not_registrable: "등록할 수 없는 관측 결과입니다 · 다시 관측하세요",
   candidate_pallet_mismatch: "그 후보는 다른 팔레트를 관측한 것입니다",
   range_revision_changed: "인식 범위가 바뀌었습니다 · 다시 관측하세요",
   range_changed: "지금 위치 보정으로 다시 보니 범위 판정이 달라졌습니다 · 다시 관측하세요",
   outside_recognition_range: "팔레트 중심이 인식 범위 밖입니다",
   face_direction: "팔레트 앞면이 접근 방향과 맞지 않습니다",
+  opening_blocked: "포크 구멍이 막혀 있어 등록할 수 없습니다",
   stop_changed: "관측 뒤 차가 움직였습니다 · 다시 관측하세요",
   camera_changed: "관측 뒤 카메라 연결이 바뀌었습니다 · 다시 관측하세요",
   correction_moved: "관측 뒤 위치 보정이 허용보다 크게 바뀌었습니다 · 다시 관측하세요",

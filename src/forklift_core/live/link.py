@@ -18,6 +18,14 @@ from forklift_core.safety.validate import problem
 LATEST = ("teleop", "echo", "input_state")
 
 
+def takes_away(msg: dict) -> bool:
+    """A teleop request that takes motion away whatever the truck does (a disarm, a lease release, a mode change to
+    PAUSED): no reading decides it -- held back behind a parts request, it holds the motion at once
+    (Link.motion_held). The session's end is refused while moving, so it is not one (round 8 P1-3)."""
+    t = msg.get("t")
+    return t in ("disarm", "lease_release") or (t == "mode_request" and msg.get("to") == "PAUSED")
+
+
 class Channels:
     def __init__(self, capacity: int = 256, notify: Callable[[], None] | None = None) -> None:
         self.capacity = capacity
@@ -94,12 +102,33 @@ class Channels:
             stops, self._stops = list(self._stops.items()), OrderedDict()
         return conns, [(conn_id, client_id, msg) for (conn_id, _), (client_id, msg) in stops]
 
-    def take_cycle(self) -> tuple[list, list, list, list]:
-        """Everything for a cycle's start: connection events, STOPs, ordered requests, latest values."""
+    def take_first(self, pick) -> list:
+        """The ordered requests ``pick`` picks that nothing earlier from their connection stays behind (Link.begin's
+        ``first`` rule), taken out ahead of the cycle; the rest keep their order."""
+        with self._lock:
+            early, rest, behind = [], deque(), set()
+            for x in self._ordered:
+                if pick(x[3]) and x[1] not in behind:
+                    early.append(x)
+                else:
+                    rest.append(x)
+                    behind.add(x[1])
+            self._ordered = rest
+        return early
+
+    def take_cycle(self, split=None) -> tuple[list, list, list, list]:
+        """Everything for a cycle's start: connection events, STOPs, ordered requests, latest values.
+
+        ``split`` (Link.begin's ``first`` rule): ``split(ordered) -> (taken, kept)`` under the lock -- the kept
+        requests never leave the queue, so what arrives meanwhile meets the capacity with them counted (Codex impl
+        review round 5 P2-1); ``taken`` comes back in place of the ordered list."""
         with self._lock:
             conns, self._conns = list(self._conns), deque()
             stops, self._stops = list(self._stops.items()), OrderedDict()
             ordered, self._ordered = list(self._ordered), deque()
+            if split is not None:
+                ordered, kept = split(ordered)
+                self._ordered = deque(kept)
             latest, self._latest = list(self._latest.items()), {}
         return (conns, [(c, cl, m) for (c, _), (cl, m) in stops], ordered,
                 [(conn_id, client_id, msg) for (conn_id, _), (client_id, msg) in latest])
@@ -121,6 +150,9 @@ class Link:
         self._next_tick = self._next_state = None
         self.log: list[dict] = []  # every message handled with when (mono), for live_log.jsonl
         self.conn_of: dict[str, str] = {}  # client_id -> current conn_id, for the mission replies
+        self._first_handled = False  # handle_first ran in this cycle (begin then takes no picked request)
+        self.motion_held = False  # this cycle left a request that takes motion away for the next one
+        self._kept: list = []
         self.pick = None  # CT-2 D5: a PickService answers pick_request after the arbiter's ack (None: unsupported)
 
     def _handle(self, conn_id, client_id, msg, now, where):
@@ -171,10 +203,67 @@ class Link:
         self.stops(now, "gate")
         return self.a.gate(now)
 
-    def begin(self, now: float, feedback) -> str:
-        """The cycle's start; returns the stop kind to give the mission."""
-        self.a.observe(now, feedback)
-        conns, stops, ordered, latest = self.ch.take_cycle()
+    def handle_first(self, now: float, pick) -> None:
+        """The S6 DEGRADE session's parts requests before the cycle's receive (Codex impl review round 3 P2-2): the
+        connection events and STOPs, then the picked requests (Channels.take_first), so the STATEs received after
+        them -- the scan permit's odometry among them -- already read the parts as switched."""
+        self.stops(now, "first")
+        self._first_handled = True
+        for _, conn_id, client_id, msg in self.ch.take_first(pick):
+            self._handle(conn_id, client_id, msg, now, "first")
+
+    def begin(self, now: float, feedback, *, first=None) -> str:
+        """The cycle's start; returns the stop kind to give the mission.
+
+        ``first`` (the S6 bridge's DEGRADE session, teleop degraded parts plan 2.7; Codex impl review round 2 P1-1):
+        a predicate on a request -- the ordered requests it picks are handled before the arbiter observes, after the
+        connection events, and ``feedback`` is then a callable read after them (a part switched off changes what the
+        speed reading rests on, and the cycle's other requests are judged on the new reading). A picked request that
+        cannot go first -- an earlier request of its connection stays behind, or handle_first already ran this cycle
+        and the request came after it -- is not handled after the observe: it and every ordered request after it
+        wait for the next cycle, where it goes first (Codex impl review round 4 P1-1, P2-1). A request that only takes
+        motion away (``takes_away``: a disarm, a lease release, ...) waits with them in its place, and
+        ``motion_held`` says so for this cycle: the core then outputs a hard zero (rounds 5-6 P1-1). None: as
+        before."""
+        handled_first, self._first_handled = self._first_handled, False
+        self.motion_held, self._kept = False, []
+        if first is None:
+            self.a.observe(now, feedback)
+            conns, stops, ordered, latest = self.ch.take_cycle()
+        else:
+            def split(ordered):
+                # a picked request goes first only when nothing its connection sent before it stays behind -- a
+                # lease_release then a duty_cap_set keep their order (Codex impl review round 3 P2-1)
+                early, rest, kept, behind = [], [], [], set()
+                for k, x in enumerate(ordered):
+                    if first(x[3]) and (handled_first or x[1] in behind):
+                        # the reading this cycle observes would not include it: it and what follows wait, in order
+                        kept = ordered[k:]
+                        break
+                    if first(x[3]):
+                        early.append(x)
+                    else:
+                        rest.append(x)
+                        behind.add(x[1])
+                self._kept = kept
+                return (early, rest), kept
+
+            conns, stops, (early, ordered), latest = self.ch.take_cycle(split)
+            for kind, conn_id, client_id, extra in conns:
+                self._conn_event(kind, conn_id, client_id, extra, now, "cycle")
+            conns = []
+            # a request that takes motion away waits with the kept ones: the motion is held for this cycle meanwhile
+            # (the core's output is a hard zero), so the wait costs no motion (Codex impl review rounds 5-6 P1-1) --
+            # only the lease holder's own, and only one the arbiter would take (Arbiter.request_problem: its door,
+            # ledger and generation checks; rounds 7-10); decided after the connection events, so the arbiter
+            # knows the client
+            lease = self.a.lease
+            self.motion_held = lease is not None and any(
+                takes_away(x[3]) and x[2] == lease.client_id and self.a.request_problem(x[2], x[3], x[1]) is None
+                for x in self._kept)
+            for _, conn_id, client_id, msg in early:
+                self._handle(conn_id, client_id, msg, now, "cycle")
+            self.a.observe(now, feedback())
         for kind, conn_id, client_id, extra in conns:
             self._conn_event(kind, conn_id, client_id, extra, now, "cycle")
         for conn_id, client_id, msg in stops:

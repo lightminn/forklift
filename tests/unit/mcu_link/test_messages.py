@@ -27,6 +27,8 @@ from forklift_core.mcu_link.messages import (
 # mcu-link/4 contract section 6 golden vectors (v4: every vector remade, the version is in every CRC; STATE grows the
 # lift multi-turn tail, zero in 0102/0103).
 ARM_1234 = "0e04023412efbeadde0403020105010103806d00"
+# teleop degraded-parts plan 1.1: the 13-byte ARM, teleop_flags 0x07 (DEGRADE, steering off, lift off)
+ARM_FLAGS_1235 = "0e04023512efbeadde04030201050101040710e300"
 DRIVE_0007 = (
     "04040107010103c03f010310c00101073e9a99993e960b010302efbeaddeefcdab0201"
     "0101038cab00"
@@ -130,6 +132,7 @@ STATE_V4_SLOT = McuState(**{**STATE.__dict__, **LIFT_0104, "state_slot": 0x0001}
 
 GOLDEN = [
     (Arm(boot_id=0xDEADBEEF, echo_mcu_time_us=0x00000005_01020304), 0x1234, ARM_1234),
+    (Arm(boot_id=0xDEADBEEF, echo_mcu_time_us=0x00000005_01020304, teleop_flags=0x07), 0x1235, ARM_FLAGS_1235),
     (DRIVE, 7, DRIVE_0007),
     (ClearFaults(boot_id=0xDEADBEEF), 8, CLEAR_0008),
     (Disarm(), 9, DISARM_0009),
@@ -184,6 +187,8 @@ def test_drive_rejects_bad_values():
             Drive(**kwargs)
     with pytest.raises(ValueError):
         Arm(boot_id=0, echo_mcu_time_us=0)
+    with pytest.raises(ValueError):
+        Arm(boot_id=1, echo_mcu_time_us=0, teleop_flags=256)
     with pytest.raises(ValueError):
         ClearFaults(boot_id=2**32)
 
@@ -372,3 +377,18 @@ def test_the_lift_tail_round_trips_at_its_bounds():
                       state_slot=0, lift_interval_max_us=0xFFFF, lift_count_age_us=0xFFFF)):
         st = McuState(**{**STATE.__dict__, **tail})
         assert decode(body_of(encode(st, 1).hex())) == (1, st)
+
+
+def test_the_twelve_byte_arm_has_no_teleop_flags_and_the_thirteen_byte_one_carries_any_byte():
+    # teleop degraded-parts plan 1.1: 12 B decodes with no flags (None, i.e. 0); 13 B carries the byte as sent --
+    # unknown bits are the firmware's BAD_VALUE, not a codec error
+    from forklift_core.mcu_link.messages import LinkDecoder
+
+    (frame,) = LinkDecoder().feed(bytes.fromhex(ARM_1234), received_ns=0)
+    assert frame.message.teleop_flags is None
+    (frame,) = LinkDecoder().feed(bytes.fromhex(ARM_FLAGS_1235), received_ns=0)
+    assert frame.message.teleop_flags == 0x07
+    body = _body(0x02, struct.pack("<IQB", 1, 0, 0xF8))
+    assert decode(body)[1].teleop_flags == 0xF8
+    with pytest.raises(LinkError):
+        decode(_body(0x02, struct.pack("<IQH", 1, 0, 0)))  # 14 bytes
