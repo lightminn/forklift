@@ -63,15 +63,6 @@ HOLD_SAMPLE_MAX_AGE_S = 0.070  # one 20 ms read period + link delay headroom 10 
 WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 HOLDING_KINDS = ("hold", "stop")
-# the aged-STATE wait's settled hold (``_standing_aged``, Codex transport rounds 35-36): the newest STATEs, consecutive
-# on the MCU's clock, each naming a confirmed hold of one target, the steering and the lift measured settled at it
-AGED_SETTLED_STATES = 4  # the newest STATEs judged (10 ms apart: 30 ms of the MCU executing the hold)
-AGED_STATE_GAP_US = 25_000  # consecutive: no MCU-time gap over this between them
-AGED_STEER_TOL_RAD = 0.0016  # one KTH count (2*pi/4096 rad): from the target and the spread alike
-AGED_LIFT_TOL_M = 0.001  # the lift from the target
-# and its spread over the STATEs: one lift count (about 0.153 mm on the real board) and no more -- a lift still creeping
-# a count each STATE (15 mm/s) spreads three over four STATEs (Codex transport round 37 P1)
-AGED_LIFT_SPREAD_M = 0.0002
 OWNER_LOST = "send:recovery_owner_lost"  # the recovery guard's not_owner as the gate's ① (P4b §1-3 ⓑ)
 
 
@@ -387,7 +378,6 @@ class RealLoop:
         self.record = record or (lambda rec: None)
         self.book = OutputBook()
         self.samples: deque = deque(maxlen=SAMPLES_KEPT)
-        self._settle_trace: deque = deque(maxlen=AGED_SETTLED_STATES)  # (boot, MCU us, hold target, q, lift)
         self.odom_pose = (0.0, 0.0, 0.0)
         self.odom_travel = 0.0  # the raw odometry's path length (both directions), for the layer's verified distance
         self._travel_ticked = 0.0  # the path length the layer was last told about
@@ -593,14 +583,8 @@ class RealLoop:
                 src_(n), pose_reply_ns=self._fresh_ns))
 
     # --- 5c-1: the real console requests, the bypass, real_status (design 5) --------------------------------------
-    def _ready(self, now_ns: int, stage: str, link_ns: int | None = None):
-        """``link_ns``: the link's own evidence (freshness, build) judged at that instant instead -- the gate's
-        aged-by-tick case (``_aged_by_tick``), where the tick's decision instant is the one its STATE was fresh at."""
-        ev = self.evidence
-        if link_ns is not None:
-            link_ = ev.link_reason
-            ev = dataclasses.replace(ev, link_reason=lambda _n: link_(int(link_ns)))
-        why = ra.auto_ready_refusal(now_ns, stage, ev, bypass=self._tick_bypass)
+    def _ready(self, now_ns: int, stage: str):
+        why = ra.auto_ready_refusal(now_ns, stage, self.evidence, bypass=self._tick_bypass)
         if stage == "drive" and not ra.latches(why):
             # P4b-2 §2 item 9 (None without a claim): a failed record latches ahead of an ordinary wait (Codex
             # P4b-2b-2 round 1 P2-2); its own wait only when nothing else is in the way
@@ -1888,14 +1872,6 @@ class RealLoop:
                     b == state.boot_id and q == seq_ and int(rx_ns) > int(w) for b, q, w in self.closing_disarms):
                 self.closing_confirmed_ns = int(self.clock())
         self.book.on_state(state, int(rx_ns))
-        c_ = self.book.confirmed
-        held_ = state.mode == Mode.ARMED and c_ is not None and c_.kind in HOLDING_KINDS and bool(c_.steering) \
-            and (int(c_.seq) & 0xFFFF) == (int(state.last_rx_seq) & 0xFFFF)
-        # the aged-STATE wait's evidence (``_standing_aged``): what this STATE says the MCU executes and where it is
-        self._settle_trace.append((int(state.boot_id), int(state.mcu_time_us),
-                                   (float(c_.steering[0]), float(c_.lift_m)) if held_ else None,
-                                   float(state.steering_rad),
-                                   float("nan") if state.lift_m is None else float(state.lift_m)))
         self._axis_end(state, int(rx_ns))
         self.permit.on_state(state, int(rx_ns))
         if self.real_layer is not None:
@@ -3129,7 +3105,6 @@ class RealLoop:
                 self._wait_reason = "slam_release"
             elif plan_wait_:
                 self._wait_reason = "plan_wait"
-                self._plan_wait_ns = int(now_ns)  # this tick's plan wait (``_standing_aged``)
         self._assemble_and_arbitrate(now_ns, t, rear, requested_speed, curvature, dwell_hold, rec,
                                      obstacle_hold=obstacle_hold, cusp_hold=cusp_hold, safety_hold=safety_hold)
 
@@ -3410,11 +3385,9 @@ class RealLoop:
         elapsed = max(0.0, (send_ns - now_ns) / 1e9)  # the tick's own time before its first write (design 3)
         rec.elapsed_s = elapsed
         late = None
-        # S10's stop is never one: it is the stop itself (``_standing_aged``)
-        aged = rec.branch != "s10" and self._standing_aged(now_ns, send_ns)
         if rec.branch != "emergency" and permit.state in (ra.READY, ra.DRIVING) \
                 and (rec.branch == "s10" or getattr(self, "_candidate", None) is not None):
-            late = self._send_refusal(now_ns, send_ns, elapsed, aged)
+            late = self._send_refusal(now_ns, send_ns, elapsed)
         if rec.branch == "emergency":
             pass  # the latch queued the DISARM
         elif late is not None:
@@ -3442,9 +3415,7 @@ class RealLoop:
                     rec.seqs.append(r.seq)
         elif permit.state in (ra.READY, ra.DRIVING) and getattr(self, "_candidate", None) is not None:
             command_, steer, out, sink = self._candidate
-            wait = self._wait_reason_now(send_ns, out, link_ns=now_ns if aged else None)
-            if wait is None and aged:
-                wait = "measurement_aged"  # standing, its STATE aged by this tick's own time: the hold, then dropped
+            wait = self._wait_reason_now(send_ns, out)
             if wait is not None or elapsed > SLOW_TICK_S:
                 rec.branch, rec.reason = "wait", wait or "tick_slow"
                 self._wait_frame(now_ns, rec)
@@ -3485,80 +3456,25 @@ class RealLoop:
         lease = a.lease
         return lease is not None and ns / 1e9 <= lease.renewed_mono + a.config.lease_timeout_s
 
-    def _standing_aged(self, now_ns: int, at_ns: int) -> bool:
-        """The STATE over its age at ``at_ns`` but fresh at this tick's decision ``now_ns`` -- only the tick's own time
-        aged it (a plan's adoption, HIL full transport ws1 job 24833) -- in a plan wait on a truck that stands: the
-        measured stand (``stand_since_ns``, every earlier command settled), no older non-zero DRIVE, the MCU's confirmed
-        command a hold still in force and nothing but holds after it (Codex transport rounds 33 P1-1, 34 P1: a zero
-        wheel frame may still move the lift or the steering). Then this tick waits and writes nothing instead of ①; the
-        MCU keeps that hold until its deadline and the next tick reads a new STATE. A link gone quiet is the link's own
-        stale latch."""
-        if self.host.health(at_ns).fresh or not self.host.health(now_ns).fresh:
-            return False
-        if getattr(self, "_plan_wait_ns", None) != int(now_ns) or self.stand_since_ns is None:
-            return False
-        if self.port.older_nonzero_may_act(now_ns):
-            return False
-        c = self.book.confirmed
-        if c is None or c.kind not in HOLDING_KINDS or int(c.expires_ns) <= int(now_ns) \
-                or not all(f.kind in HOLDING_KINDS for f in self.book.frames):
-            return False
-        # the steering and the lift settled at that hold (rounds 35 P1, 36 P1-P2: the MCU's references follow a new
-        # target at their rate limits, and the stand judges the wheels and only the lift's spread): the newest STATEs,
-        # consecutive on the MCU's clock, each naming a confirmed hold of the confirmed one's target, both axes at it
-        tr = list(self._settle_trace)
-        if len(tr) < AGED_SETTLED_STATES or not c.steering:
-            return False
-        q0, l0 = float(c.steering[0]), float(c.lift_m)
-        if any(e[0] != tr[-1][0] for e in tr) \
-                or not all(0 < b[1] - a[1] <= AGED_STATE_GAP_US for a, b in zip(tr, tr[1:])):
-            return False
-        # one target throughout, the very one confirmed (round 38 P1): a hold re-sent with the same measured target
-        # carries the evidence on; a changed target -- even by one count -- starts it again, since the STATE first
-        # naming it was measured before the MCU took it
-        if any(e[2] is None or e[2] != (q0, l0) for e in tr):
-            return False
-        # every later hold that may still reach the MCU carries that target too (round 39 P1: one written after the
-        # newest STATE could change it right after that read). A hold never written is not one (round 40 P2: a hold
-        # goes out only in the tick that made it, ``hold_carried``) -- this tick's own hold among them
-        if any(f.written_ns is not None and int(f.queued_ns) != int(now_ns)
-               and (not f.steering or (float(f.steering[0]), float(f.lift_m)) != (q0, l0)) for f in self.book.frames):
-            return False
-        qs, lifts = [e[3] for e in tr], [e[4] for e in tr]
-        if not all(math.isfinite(v) for v in qs + lifts):
-            return False
-        return max(qs) - min(qs) <= AGED_STEER_TOL_RAD and all(abs(q - q0) <= AGED_STEER_TOL_RAD for q in qs) \
-            and max(lifts) - min(lifts) <= AGED_LIFT_SPREAD_M and all(abs(v - l0) <= AGED_LIFT_TOL_M for v in lifts)
-
-    def _aged_by_tick(self, frame, now_ns: int, ns: int) -> bool:
-        """The gate's case of ``_standing_aged`` at the write's instant ``ns``: a hold made in this tick, its first
-        byte. A moving frame, an ARM, the host's zero and S10's stop stay ①."""
-        if frame is getattr(self.transport, "partial_frame", None):
-            return False
-        seq = int(frame.seq) & 0xFFFF
-        booked = next((f for f in self.book.frames if f.seq == seq), None)
-        return booked is not None and booked.kind == "hold" and int(booked.queued_ns) == int(now_ns) \
-            and self._standing_aged(now_ns, ns)
-
-    def _send_refusal(self, now_ns: int, send_ns: int, elapsed: float, aged: bool = False) -> str | None:
+    def _send_refusal(self, now_ns: int, send_ns: int, elapsed: float) -> str | None:
         """Read on the clock just before the first write (design 3): the tick's own time, the measurement, the
         readiness evidence (a scan or a SLAM answer that aged during the tick) and the lease -- any is ①."""
         if elapsed > LATE_TICK_S:
             return "tick_late"
-        if not self.host.health(send_ns).fresh and not aged:  # aged: ``_standing_aged``, the tick waits instead
+        if not self.host.health(send_ns).fresh:
             self._emit({"t": "cause", "ns": int(send_ns), "why": "measurement_stale", "where": "send"})
             self._cause = (int(send_ns), "measurement_stale")
             return "measurement_stale"
-        why = self._ready(send_ns, "drive", link_ns=now_ns if aged else None)
+        why = self._ready(send_ns, "drive")
         if why is not None and ra.latches(why):
             return f"send:{why}"
         if not self._lease_valid(send_ns):
             return "lease_expired"
         return None
 
-    def _wait_reason_now(self, now_ns, out, link_ns: int | None = None) -> str | None:
+    def _wait_reason_now(self, now_ns, out) -> str | None:
         hold = self.core.state.pop("motion_hold", None)  # this tick's, consumed whichever reason is returned
-        why = self._ready(now_ns, "drive", link_ns=link_ns)
+        why = self._ready(now_ns, "drive")
         if why is not None and ra.latches(why):
             self._emergency(now_ns, why)
             return "latched"
@@ -3733,10 +3649,7 @@ class RealLoop:
             ns0 = int(self.clock())
             ns = ns0 + int(EVIDENCE_READ_MAX_S * 1e9)
             self._gate_at = (ns0, ns)  # 6a-2b (design 10.7): the gate event's instants
-            # a standing hold whose STATE was fresh at the decision and aged past its limit only by the tick's own time:
-            # the link's evidence at the decision, the frame not written (below); every other evidence at ``ns``
-            aged = self._aged_by_tick(frame, now_ns, ns)
-            why = self._ready(ns, "drive", link_ns=now_ns if aged else None)
+            why = self._ready(ns, "drive")
             imu_trip = None
             if self.imu_watch is not None and not self._bypassed("imu"):
                 # the IMU read and judged inside the same budget, at the write's latest instant (design 4)
@@ -3756,7 +3669,7 @@ class RealLoop:
                 why = "wait:imu_backlog" if self.imu_backlog else "wait:imu_generation"
             if (ns - now_ns) / 1e9 > LATE_TICK_S:
                 return "tick_late", "alarm"  # a late tick is ① whatever its frame (design 3)
-            if not self.host.health(ns).fresh and not aged:
+            if not self.host.health(ns).fresh:
                 return "measurement_stale", "alarm"
             if self.real_layer is not None:
                 # the layer's watchdog at the write too (Codex 5a impl P1-1): a deadline passed since the decision
@@ -3832,10 +3745,6 @@ class RealLoop:
                 # 5d (7.1 6), 6a premise review P1-1: this tick stops -- no older normal DRIVE (a lift- or steering-only
                 # one too) is finished first
                 return "stop_decided", "wait"
-            if aged:
-                # a standing hold aged only by the tick's own time (``_aged_by_tick``), every alarm above judged first:
-                # not written; a link gone quiet is the link's own stale latch
-                return "measurement_aged", "drop"
             if booked is not None and booked.kind in HOLDING_KINDS:
                 # 6a (design 2, rounds 11-14 and premise review): a position-holding frame goes out only in the tick
                 # that made it, its sample still within the age bound at the write
