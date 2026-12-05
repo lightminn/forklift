@@ -102,6 +102,37 @@ def test_a_heading_miss_at_a_transport_cusp_stands_on_sent_zero_frames_then_ends
     assert [(e["outcome"], e["reason"]) for e in r.loop.session.results] == [("failed", "cusp_off_tolerance")]
 
 
+def test_an_obstacle_stop_just_before_a_transport_cusp_is_the_layers_and_the_transport_completes_after_it():
+    """Codex PR-a independent round 1 P2-2: 4 cm before a cusp the obstacle permission holds the truck at zero for
+    4 s (its own stop, not a cusp stall); once it lets go the transport goes on through the cusp to complete."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True)
+    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 1.4, 1.5, -1)}
+    blocked = {"on": False}
+    perm = r.core.permission
+
+    def permission(*a, **k):
+        res = perm(*a, **k)
+        if blocked["on"]:
+            res.allowed, res.why, res.requested_speed = 0.0, "occupied", 0.0
+        return res
+    r.core.permission = permission
+    r.start()
+    r.submit()
+
+    def near(rec):
+        tr = r.core.trackers.get("transport") if r.core.ms.phase == "transport" else None
+        return tr is not None and int(tr.leg_end_index) != len(tr.path_arrays()[0]) - 1 \
+            and tr.leg_remaining_m() < 0.04
+    run_until(r, near)
+    blocked["on"] = True
+    r.tick(200)
+    assert r.core.hooks.cusp_monitor().stop is None
+    blocked["on"] = False
+    run_until(r, lambda rec: r.core.commands.status in ("done", "failed", "cancelled", "recovery_required"))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert r.core.hooks.cusp_monitor().records == []
+
+
 def test_a_creeping_stall_before_a_transport_cusp_stands_on_zero_then_ends_cusp_off_tolerance():
     """PR-a 2: the wheels stop turning 4 cm before a cusp while the tracker keeps asking a creep -- after 2 s without
     1 cm of progress the monitor holds (``no_progress``), the loop sends wheels 0 at once, stands 5 s on sent zero

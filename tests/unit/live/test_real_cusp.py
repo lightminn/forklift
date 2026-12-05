@@ -59,6 +59,25 @@ def test_no_progress_for_two_seconds_near_the_cusp_is_a_stall():
     assert r.hold and m.stop["reason"] == "no_progress"
 
 
+def test_a_stand_the_obstacle_layer_owns_is_not_a_stall_and_the_window_restarts_after_it():
+    """Codex PR-a independent round 1 P2-2: the obstacle permission holding the truck at zero near a cusp owns that
+    stop (as the Isaac monitor's ownership branch); the watch restarts its 2 s once the layer lets go."""
+    m, trk = RealCuspMonitor(), Trk(remaining=0.04)
+    m.note_obstacle(True)
+    for k in range(200):  # 4 s held by the layer, no progress
+        assert not tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.58)).hold
+    m.note_obstacle(False)
+    for k in range(100):  # the layer let go: a fresh 2 s window before any stall
+        assert not tick(m, 5.0 + 0.02 * k, trk, cmd(progress=0.58)).hold
+    assert tick(m, 7.02, trk, cmd(progress=0.58)).hold and m.stop["reason"] == "no_progress"
+
+
+def test_a_tracker_failure_is_held_even_while_the_obstacle_layer_holds():
+    m, trk = RealCuspMonitor(), Trk()
+    m.note_obstacle(True)
+    assert tick(m, 1.0, trk, cmd("failed", failure="endpoint_heading", speed=0.0)).hold
+
+
 def test_progress_far_from_a_cusp_or_at_the_final_goal_is_not_watched():
     m = RealCuspMonitor()
     for k in range(200):

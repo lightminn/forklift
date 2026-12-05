@@ -5,7 +5,8 @@ obstacle layer for ownership and candidate checks the real layer does not have, 
 reason the core raises as an exception, which on the real loop is the emergency DISARM. This monitor keeps the core's
 contract (``tick`` -> ``TickResult``, ``latch``, ``holds_observe``, ``handed``, ``shift_time``) and only judges a
 **cusp stall**: the current gear leg ends at a real cusp (not the final goal), at most ``CUSP_NEAR_M`` is left to it,
-and either the tracker failed or the progress stayed under ``STALL_PROGRESS_M`` for ``STALL_WINDOW_S``. A stall is
+and either the tracker failed or the progress stayed under ``STALL_PROGRESS_M`` for ``STALL_WINDOW_S``
+(a stand the obstacle side holds at zero is not counted: ``note_obstacle``). A stall is
 held at zero (``braking``, steering held) and published as ``stop``; the loop then stands, counts the stand on frames
 actually sent and ends the mission as ``cusp_off_tolerance`` (PR-b replaces that end with a replan). ``end`` and
 ``force_replan`` are never set."""
@@ -30,6 +31,13 @@ class RealCuspMonitor:
         self.records: list = []
         self._key = None
         self._progress: deque = deque()
+        self._obstacle_owned = False
+
+    def note_obstacle(self, owned: bool) -> None:
+        """The loop's last tick: the obstacle side held the truck at zero (the permission's zero limit, its hold, or a
+        layer stop). That stop is the layer's, not a cusp stall (the Isaac monitor's ownership branch): the progress
+        window restarts after it (Codex PR-a independent round 1 P2-2). A tracker failure is still a stall."""
+        self._obstacle_owned = bool(owned)
 
     # --- the core's contract ----------------------------------------------------------------------------------------
     def holds_observe(self) -> bool:
@@ -56,7 +64,7 @@ class RealCuspMonitor:
         poses = tracker.path_arrays()[0]
         at_cusp = int(tracker.leg_end_index) != len(poses) - 1
         remaining = float(tracker.leg_remaining_m())
-        if not at_cusp or remaining > CUSP_NEAR_M:
+        if not at_cusp or remaining > CUSP_NEAR_M or (self._obstacle_owned and raw.status != "failed"):
             self._progress.clear()
             return TickResult(tracking)
         now_s = float(now_s)
