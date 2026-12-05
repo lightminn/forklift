@@ -527,6 +527,11 @@ class RealLoop:
                                   "start_pose_m": None, "start_pose_deg": None}
         self.declared_epoch = None  # the session epoch carrying a declaration's mark (7b)
         self.stand_since_ns: int | None = None  # the MCU sample stand, no SLAM term (design 6, 3)
+        # transport plan PR-a 3: the cusp stall being stood out (its first zero frame written, the stand after it)
+        self._cusp_wait: dict | None = None
+        # the user's 2026-12-05 rule: accuracy shortfalls are a warning (a record row, the last few on the status)
+        self.warnings: list = []
+        self._warned: set = set()
         self._moved_for = None  # the mission whose first moving DRIVE has been written whole (design 6, 6)
         # U3b-2: (mission id, odometry pose, lift) when the D5 confirmation was used, and the mission whose first ARM
         # has been written; between the two the truck must not move (Codex round 2 P1)
@@ -2683,6 +2688,34 @@ class RealLoop:
                                               or self.core.cargo.relation != "free") else "cancelled"
             cmds.terminate(outcome, self._t(now_ns), f"real:{reason}")
 
+    CUSP_STAND_S = 5.0  # transport plan PR-a 3: the stand at a cusp stall before the mission ends
+
+    def _cusp_stand(self, now_ns: int, t: float) -> str | None:
+        """Transport plan PR-a 3: the real cusp monitor's stall stood out -- ``"cusp_stop"`` (this tick waits, wheels
+        0) while it holds; after ``CUSP_STAND_S`` of a measured stand that began once its first zero frame was written
+        (never an earlier stand), a ``cusp_off_tolerance`` warning and the mission's end. None: no stall held."""
+        stop = getattr(self.core.hooks.cusp_monitor(), "stop", None)
+        if stop is None:
+            self._cusp_wait = None
+            return None
+        key = (self.core.commands.mission_gen, stop["phase"], stop["leg"], stop["t"])
+        w = self._cusp_wait
+        if w is None or w["key"] != key:
+            w = self._cusp_wait = {"key": key, "seqs": set(), "sent_ns": None, "since_ns": None}
+            self._emit({"t": "cusp_stall", "ns": int(now_ns), **{k: v for k, v in stop.items() if k != "t"},
+                        "time_s": float(stop["t"])})
+        stand = self.stand_since_ns
+        if w["sent_ns"] is None or stand is None:
+            w["since_ns"] = None
+        elif w["since_ns"] is None:
+            w["since_ns"] = max(int(w["sent_ns"]), int(stand))
+        if w["since_ns"] is not None and now_ns - w["since_ns"] >= self.CUSP_STAND_S * 1e9:
+            self.warn(t, "cusp_off_tolerance", {k: stop[k] for k in (
+                "phase", "leg", "reason", "failure", "remaining_m", "position_error_m", "yaw_error_rad")})
+            self.core.commands.terminate("failed", t, "cusp_off_tolerance")
+            self._mark_stop()
+        return "cusp_stop"
+
     # --- control and output ---------------------------------------------------------------------------------------
     CONTROL_ROWS = 500  # the recent control rows kept (10 s at 50 Hz): the core only rewrites the last one
 
@@ -2864,7 +2897,7 @@ class RealLoop:
             cmds.end_wait(t)
         requested_speed, curvature, dwell_hold, cusp_hold, safety_hold = 0.0, 0.0, False, False, False
         tracking = None
-        arrival_wait = None
+        arrival_wait = cusp_wait_ = None
         if (ms.phase in core.trackers and not gate_.releasing and not gate_.warming and not paused_
                 and not plan_wait_ and permit.state in (ra.READY, ra.DRIVING)):
             follow_ = core.follow(t, rear, self.speed.signed_mps, TICK_S)
@@ -2873,24 +2906,31 @@ class RealLoop:
                 self._emergency(now_ns, "unsupported:scene_raised")
                 return
             tracking, cusp_hold = follow_.tracking, follow_.cusp_hold
-            stall_ = core.docking_and_stall(t, rear, tracking, self.speed.signed_mps, TICK_S, False)
-            tracking, rear = stall_.tracking, stall_.rear
-            recover_ = core.cusp_and_observe_recovery(t, rear, tracking, self.speed.signed_mps, TICK_S,
-                                                      stall_.d7_docking_, stall_.d7_owned, 0)
-            tracking, rear = recover_.tracking, recover_.rear
-            command_ = core.command(t, rear, None, tracking, self.speed.signed_mps, dwell_hold, False, safety_hold)
-            requested_speed, curvature, tracking, rear = (command_.requested_speed, command_.curvature,
-                                                          command_.tracking, command_.rear)
-            dwell_hold, safety_hold = command_.dwell_hold, command_.safety_hold
-            if (tracking.status == "arrived" and self.operating and ms.phase == "approach"
-                    and rca.remaining_s(self.run_deadline_ns, int(self.clock())) < self.insert_time_min_s):
-                # U3b-1 (plan 2.2): too little run time for the insert -- its entry is withheld, a wait frame instead
-                arrival_wait = "run_time_short:insert"
-            elif tracking.status == "arrived":
-                arrival_ = core.arrive(t, tracking)
-                if arrival_.rear is not None:
-                    rear = arrival_.rear
-                arrival_wait = getattr(arrival_, "wait", None)
+            cusp_wait_ = self._cusp_stand(now_ns, t)
+            if cusp_wait_ is not None:
+                # PR-a 3: a cusp stall stands -- no stall branch, command or arrival this tick (the core's command
+                # would raise on the tracker's failure); a wait frame (wheels 0) instead
+                arrival_wait = cusp_wait_
+            else:
+                stall_ = core.docking_and_stall(t, rear, tracking, self.speed.signed_mps, TICK_S, False)
+                tracking, rear = stall_.tracking, stall_.rear
+                recover_ = core.cusp_and_observe_recovery(t, rear, tracking, self.speed.signed_mps, TICK_S,
+                                                          stall_.d7_docking_, stall_.d7_owned, 0)
+                tracking, rear = recover_.tracking, recover_.rear
+                command_ = core.command(t, rear, None, tracking, self.speed.signed_mps, dwell_hold, False,
+                                        safety_hold)
+                requested_speed, curvature, tracking, rear = (command_.requested_speed, command_.curvature,
+                                                              command_.tracking, command_.rear)
+                dwell_hold, safety_hold = command_.dwell_hold, command_.safety_hold
+                if (tracking.status == "arrived" and self.operating and ms.phase == "approach"
+                        and rca.remaining_s(self.run_deadline_ns, int(self.clock())) < self.insert_time_min_s):
+                    # U3b-1 (plan 2.2): too little run time for the insert -- its entry is withheld, a wait frame
+                    arrival_wait = "run_time_short:insert"
+                elif tracking.status == "arrived":
+                    arrival_ = core.arrive(t, tracking)
+                    if arrival_.rear is not None:
+                        rear = arrival_.rear
+                    arrival_wait = getattr(arrival_, "wait", None)
         if core.jobs is not None and not plan_wait_ and core.job_pending():
             plan_wait_ = True
         self._lift_before = float(ms.lift_command)  # undone if the output turns into a wait at the first byte
@@ -3138,6 +3178,20 @@ class RealLoop:
         self.record(rec)
         return rec
 
+    WARNINGS_KEPT = 8
+
+    def warn(self, t: float, kind: str, values: dict, key=None) -> None:
+        """A warning (the user's 2026-12-05 rule: an accuracy or quality shortfall is shown and recorded, the run goes
+        on or ends by its own rule): one record row and the status's last few, once per (mission, kind, key)."""
+        mid = self.core.commands.mission_id
+        if (mid, kind, key) in self._warned:
+            return
+        self._warned.add((mid, kind, key))
+        row = {"t": "warning", "kind": str(kind), "time_s": float(t), "mission_id": mid, **dict(values)}
+        self.warnings.append(row)
+        del self.warnings[:-self.WARNINGS_KEPT]
+        self._emit(row)
+
     def _emit(self, event: dict) -> None:
         if self.events is not None:
             try:
@@ -3337,6 +3391,8 @@ class RealLoop:
             return
         self._book(now_ns, r.seq, 0.0, 0.0, (q,), lift, False, "hold", steer=(q,))
         self._hold_acq[int(r.seq) & 0xFFFF] = acq
+        if self._cusp_wait is not None:
+            self._cusp_wait["seqs"].add(int(r.seq) & 0xFFFF)  # PR-a 3: a zero frame of the cusp stand
         if rec is not None:
             rec.seqs.append(r.seq)
 
@@ -3739,6 +3795,9 @@ class RealLoop:
         for kind, seq, written_ns in self.transport.transmit(self.host, now_ns, gate):
             if kind == "DRIVE":
                 self._written_now.append(int(seq) & 0xFFFF)  # the record's DRIVEs (a DISARM is not one)
+                cw_ = self._cusp_wait
+                if cw_ is not None and cw_["sent_ns"] is None and (int(seq) & 0xFFFF) in cw_["seqs"]:
+                    cw_["sent_ns"] = int(written_ns)  # PR-a 3: the stand counts from the first zero frame written
             permit.written(kind, seq, written_ns)
             if kind == "ARM":
                 self._d5_armed_for = self.core.commands.mission_id  # U3b-2: the eyes' span ends at the ARM written

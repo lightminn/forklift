@@ -53,6 +53,21 @@ class Path_:
         return self.status == "success"
 
 
+class CuspPath(Path_):
+    """Two gear legs on the x axis: ``x0`` -> ``xc`` in ``direction``, a cusp, ``xc`` -> ``x1`` the other way;
+    ``yaw_c`` the cusp sample's heading (a heading miss there, the truck staying at yaw 0)."""
+
+    def __init__(self, x0, xc, x1, direction, yaw_c=0.0):
+        n1, n2 = max(int(abs(xc - x0) / 0.02) + 1, 2), max(int(abs(x1 - xc) / 0.02) + 1, 2)
+        xs = np.concatenate((np.linspace(x0, xc, n1), np.linspace(xc, x1, n2)[1:]))
+        self.poses = np.column_stack((xs, np.zeros(len(xs)), np.zeros(len(xs))))
+        self.poses[n1 - 1, 2] = yaw_c
+        self.directions = np.concatenate((np.full(n1, direction), np.full(n2 - 1, -direction)))
+        self.curvatures_inv_m = np.zeros(len(xs))
+        self.length_m = abs(xc - x0) + abs(x1 - xc)
+        self.expanded_nodes, self.status, self.turnaround = 1, "success", None
+
+
 class Plan:
     def __init__(self, approach_to=2.0, insert_to=2.3):
         self.status = "success"
@@ -450,7 +465,7 @@ class Rig:
             speeds={name: 0.1 for name in STAGES}, mission_stages=STAGES, curvatures={"preview": CAP},
             layer=self.layer if real_layer else Layer(), applied=(0.0, 0.0, 0.0), slam_tracker=self.tracker,
             jobs=self.jobs, hooks=hooks, stop_at_lift=not full_transport, full_transport_allowed=full_transport,
-            extra_options={"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": ("return_home",),
+            extra_options={"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (),
                            "tracker_profile": None, "command_accel_mps2": 0.3, "mid_still_decel_mps2": 0.3,
                            "max_cusp_replans": 0, "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05,
                            "cusp_heading_hold_position_m": 0.03, "observe_replans_per_leg": 0,
@@ -662,8 +677,12 @@ class Rig:
                 self.jobs.answers[pend.job] = (True, {"result": self.live_leg(pend.phase, pend.rear), "trace": []})
         return rec
 
+    live_legs: dict = {}  # tests: phase -> rear -> path, instead of the plan's straight stage path
+
     def live_leg(self, phase, rear):
         """The worker's live leg (the full transport): the plan's stage path, from the asking pose's x."""
+        if phase in self.live_legs:
+            return self.live_legs[phase](rear)
         leg = getattr(self.plan, phase)
         return Path_(float(rear[0]), float(leg.poses[-1, 0]), int(leg.directions[-1]))
 
@@ -730,9 +749,9 @@ class _NullHolds:
 
 
 def _cusp_monitor():
-    from forklift_core.control.cusp_stall import CuspStallMonitor
+    from forklift_core.live.real_cusp import RealCuspMonitor
 
-    return CuspStallMonitor([])
+    return RealCuspMonitor()  # the real assembly's (transport plan PR-a 3)
 
 
 class _OkCheck:

@@ -221,7 +221,9 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
     arrival bounds are the Isaac runner's (unused while observation is off); the rear-axle offset is the chassis
     model's."""
     accel = float(settings["drive_acceleration_mps2"])
-    return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": ("return_home",), "tracker_profile": None,
+    # cusp_heading_hold_phases (): no phase holds a cusp heading miss for the Isaac watch, whose candidate checks the
+    # real layer has not (transport plan PR-a 3 -- the real cusp monitor judges the stall instead)
+    return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,
             "observe_replans_per_leg": 0, "drive_geometry": None, "rear_axle_offset_m": float(rear_offset_m),
@@ -1406,7 +1408,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     from forklift_core.planning.geometry import Footprint
     from forklift_core.plant.port import RealPlantPort
     from forklift_core.plant.real_vehicle import RealOdometry
-    from forklift_core.control.cusp_stall import CuspStallMonitor
+    from forklift_core.live.real_cusp import RealCuspMonitor
     from forklift_core.safety.arbiter import Arbiter, ArbiterConfig
 
     refused = assembly_refusal(prep, sources)
@@ -1448,7 +1450,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         return (0.0 if q is None else q,)
 
     tick = SimpleNamespace(slam_rear=slam_rear, speed=lambda: box["loop"].speed, steering=steering, kinematics=kin,
-                           loaded=lambda: False, cusp_holds=_NullHolds(), cusp_monitor=CuspStallMonitor([]),
+                           loaded=lambda: False, cusp_holds=_NullHolds(), cusp_monitor=RealCuspMonitor(),
                            standing=lambda: bool(box["loop"].core.slam.get("stop_now")),
                            now_s=lambda: (int(clock()) - prep.start_ns) / 1e9)
     # the real layer from the configuration files (10.9: the budget, the overdue end, the scan period, the state

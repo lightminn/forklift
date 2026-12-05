@@ -1,0 +1,81 @@
+"""The real truck's cusp watch (docs/plans/2026-12-03-real-full-pipeline.md, transport plan PR-a 3).
+
+The core's ``cusp_tick`` calls its monitor every following tick. The Isaac monitor (``control.cusp_stall``) asks the
+obstacle layer for ownership and candidate checks the real layer does not have, and ends a stall through ``end`` -- a
+reason the core raises as an exception, which on the real loop is the emergency DISARM. This monitor keeps the core's
+contract (``tick`` -> ``TickResult``, ``latch``, ``holds_observe``, ``handed``, ``shift_time``) and only judges a
+**cusp stall**: the current gear leg ends at a real cusp (not the final goal), at most ``CUSP_NEAR_M`` is left to it,
+and either the tracker failed or the progress stayed under ``STALL_PROGRESS_M`` for ``STALL_WINDOW_S``. A stall is
+held at zero (``braking``, steering held) and published as ``stop``; the loop then stands, counts the stand on frames
+actually sent and ends the mission as ``cusp_off_tolerance`` (PR-b replaces that end with a replan). ``end`` and
+``force_replan`` are never set."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import replace
+
+from forklift_core.control.cusp_stall import TickResult
+
+CUSP_NEAR_M = 0.05  # the watch's reach before a cusp: wider than the tracker's 8 mm brake window (a 2 cm stall too)
+STALL_WINDOW_S = 2.0
+STALL_PROGRESS_M = 0.01
+
+
+class RealCuspMonitor:
+    latch = None  # no Isaac latch: the core's latch reads stay off
+
+    def __init__(self) -> None:
+        self.stop: dict | None = None  # the stall being held (reason, errors), None when none
+        self.records: list = []
+        self._key = None
+        self._progress: deque = deque()
+
+    # --- the core's contract ----------------------------------------------------------------------------------------
+    def holds_observe(self) -> bool:
+        return False
+
+    def handed(self, phase: str):
+        return None
+
+    def shift_time(self, length_s: float) -> None:
+        """A mission pause ended: the progress window's times move by it (no stall is judged across a pause)."""
+        self._progress = deque((t + float(length_s), p) for t, p in self._progress)
+
+    def reset(self) -> None:
+        self.stop, self._key = None, None
+        self._progress.clear()
+
+    def tick(self, now_s, phase, tracker, raw, tracking, **_) -> TickResult:
+        key = (phase, id(tracker), int(tracker.leg_index))
+        if key != self._key:
+            self.reset()
+            self._key = key
+        if self.stop is not None:
+            return TickResult(replace(tracking, status="braking", speed_mps=0.0), hold=True)
+        poses = tracker.path_arrays()[0]
+        at_cusp = int(tracker.leg_end_index) != len(poses) - 1
+        remaining = float(tracker.leg_remaining_m())
+        if not at_cusp or remaining > CUSP_NEAR_M:
+            self._progress.clear()
+            return TickResult(tracking)
+        now_s = float(now_s)
+        self._progress.append((now_s, float(raw.progress_m)))
+        while self._progress and now_s - self._progress[0][0] > STALL_WINDOW_S:
+            self._progress.popleft()
+        reason = None
+        if raw.status == "failed":
+            reason = "failed"
+        elif (len(self._progress) > 1 and now_s - self._progress[0][0] >= STALL_WINDOW_S - 1e-9
+              and self._progress[-1][1] - self._progress[0][1] < STALL_PROGRESS_M):
+            reason = "no_progress"
+        if reason is None:
+            return TickResult(tracking)
+        self.stop = {"reason": reason, "phase": phase, "leg": int(tracker.leg_index), "t": now_s,
+                     "remaining_m": remaining, "failure": raw.failure,
+                     "position_error_m": float(raw.position_error_m), "yaw_error_rad": float(raw.yaw_error_rad)}
+        self.records.append(dict(self.stop))
+        return TickResult(replace(tracking, status="braking", speed_mps=0.0), hold=True)
+
+
+__all__ = ["CUSP_NEAR_M", "STALL_PROGRESS_M", "STALL_WINDOW_S", "RealCuspMonitor"]

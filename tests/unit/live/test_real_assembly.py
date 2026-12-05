@@ -73,7 +73,7 @@ def test_the_boot_inputs_have_their_values_and_meaning():
     assert core.ms.phase == "idle" and core.near is None and core.paths == {} and core.trackers == {}
     assert core.state["transitions"] == [] and core.pocket == {"check": None, "frames_read": 0}
     assert core.obstacle["version"] == 0 and core.obstacle["applied"] == (0.0, 0.0, 0.0)
-    assert core.slam["stop_now"] is False and core.slam["docking"] == {}
+    assert core.slam["stop_now"] is False and core.slam["docking"] == {"status": "off"}  # read past the lift (PR-a 2)
     assert core.options.dt == 1 / 50 and core.options.real_vehicle and core.baseline is not None
     assert type(core.hooks).__name__ == "FailClosedHooks"
 

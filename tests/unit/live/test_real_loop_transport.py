@@ -56,3 +56,45 @@ def test_mission_done_is_a_done_result_whose_collection_held():
     assert not mission_done([{"outcome": "done", "reason": "complete", "collect_failed": "RuntimeError:x"}])
     # the session's last mission decides (an earlier done does not stand for a later failure)
     assert not mission_done([{"outcome": "done", "reason": "complete"}, {"outcome": "failed", "reason": "x"}])
+
+
+# --- PR-a 3: the real cusp monitor on the loop ------------------------------------------------------------------------
+from real_loop_rig import CuspPath  # noqa: E402
+
+
+def test_a_normal_cusp_in_the_transport_and_the_return_passes_to_complete():
+    r = Rig(frames=True, operator="confirm_all", full_transport=True)
+    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 1.4, 1.5, -1),
+                   "return_home": lambda rear: CuspPath(float(rear[0]), -0.1, 0.0, -1)}
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.core.commands.status in ("done", "failed", "cancelled", "recovery_required"))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert r.core.hooks.cusp_monitor().records == []
+
+
+def test_a_heading_miss_at_a_transport_cusp_stands_on_sent_zero_frames_then_ends_cusp_off_tolerance():
+    """0.2 rad asked at the cusp, about 0.12 left on arrival (the tracker's cusp tolerance 0.05; a smaller miss the
+    tracker steers out before the cusp): the tracker fails, the monitor holds; the loop
+    sends wait frames (wheels 0), counts 5 s of a measured stand from the first one written, warns and ends -- no
+    exception, no emergency."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True)
+    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 1.4, 1.5, -1, yaw_c=0.2)}
+    events = []
+    r.loop.events = events.append
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.core.hooks.cusp_monitor().stop is not None)
+    stop = r.core.hooks.cusp_monitor().stop
+    assert stop["reason"] == "failed" and stop["phase"] == "transport" and stop["yaw_error_rad"] > 0.05
+    k, t0 = len(r.transport.sent), r.loop._t(r.now)  # noqa: SLF001
+    run_until(r, lambda rec: r.core.commands.status != "running")
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "cusp_off_tolerance")
+    assert 5.0 <= r.loop._t(r.now) - t0 <= 6.0  # noqa: SLF001 -- the stand from the first zero frame written
+    drives = [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)]
+    assert drives and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in drives)
+    warn = [e for e in events if e.get("t") == "warning"]
+    assert [w["kind"] for w in warn] == ["cusp_off_tolerance"] and warn[0]["yaw_error_rad"] == stop["yaw_error_rad"]
+    assert not any(rec.branch == "emergency" for rec in r.loop.records)
+    run_until(r, lambda rec: r.permit.state == ra.LATCHED)
+    assert [(e["outcome"], e["reason"]) for e in r.loop.session.results] == [("failed", "cusp_off_tolerance")]
