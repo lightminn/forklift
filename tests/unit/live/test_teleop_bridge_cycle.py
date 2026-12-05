@@ -910,14 +910,29 @@ def test_a_current_under_the_limit_never_stops():
     assert r.arbiter.mode == "TELEOP" and not any(x.get("stop") for x in r.recs)
 
 
-def test_one_wheel_that_does_not_turn_stops_on_the_wheel_watch():
+def test_one_wheel_that_does_not_turn_warns_on_the_wheel_watch_and_keeps_driving():
+    """User 2026-12-05 (lead item 5): the wheel watch warns and records, it does not stop the truck."""
     r = armed_rig(watch=_watch())
     r.mcu.stuck = 0
-    for _ in range(80):
+    r.run(80, teleop={"speed_ratio": 1.0})
+    warned = [x for x in r.recs if (x.get("watch") or {}).get("warn") == "watch_wheel"]
+    assert warned and warned[0]["watch"]["wheel"] == 0 and warned[0]["watch"]["counts"]["watch_wheel"] >= 1
+    assert not any(x.get("stop") for x in r.recs) and r.arbiter.mode == "TELEOP"
+    n = len(r.sent)
+    r.run(5, teleop={"speed_ratio": 1.0})
+    assert r.nonzero_sent(n)
+
+
+def test_a_stuck_wheel_with_a_held_overcurrent_still_stops_on_the_current_watch():
+    r = armed_rig(watch=_watch())
+    r.mcu.stuck = 0
+    r.run(10, teleop={"speed_ratio": 1.0})
+    r.mcu.current_ma = (3500, 500, 200, 0)
+    for _ in range(60):
         rec = r.cycle(teleop={"speed_ratio": 1.0})
         if rec.get("stop"):
             break
-    assert rec["stop"] == "watch_wheel" and rec["watch"]["wheel"] == 0
+    assert rec["stop"] == "watch_current" and r.arbiter.mode == "STOPPED"
 
 
 def test_without_a_watch_nothing_is_recorded():

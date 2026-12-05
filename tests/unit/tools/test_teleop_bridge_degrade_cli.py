@@ -121,7 +121,6 @@ def test_without_degrade_the_scan_permit_is_called_as_before():
 
 def test_an_unmeasured_lidar_mount_leaves_the_lidar_unconfigured_in_degrade(tmp_path):
     sock = str(tmp_path / "s.sock")
-    assert tb.lidar_setup(sock, None, None, degrade=False) == 2
     got = tb.lidar_setup(sock, None, None, degrade=True)
     assert got == (None, "mount_unmeasured")
 

@@ -22,6 +22,7 @@
 ## 2. 넘으면
 
 - 중재기 정지(`TeleopBridge._stop(now, "watch_…")`)로 바퀴 목표를 0 으로 둔다. 지금 `overspeed`·`loop_slow` 와 같은 길이다. 결과: 큐에 있던 DRIVE 는 버려지고(제어 세대 경계), 중재기 정지는 무장도 푼다(`Arbiter.stop`: STOPPED, disarmed). 그래서 브리지가 MCU 에 DISARM 을 보낸다. 과속 정지와 같다. 펌웨어 FAULT·만료·ESTOP 은 그대로 MCU 래치다. 다시 달리려면 운용자가 다시 무장하고 요청해야 한다. 감시가 따로 래치를 두지는 않는다.
+- **2026-12-06 변경(사용자 2026-12-05 결정, 총괄 승인):** 텔레옵(S6)의 `watch_wheel` 은 정지하지 않는다. 지속 시간을 넘기면 그 주기 기록의 `watch.warn` 과 횟수(`counts`)에 남고 콘솔에 "바퀴 감시 경고 N 회 — 멈추지 않고 계속"이 보인다(`SafetyWatch.step(warn=...)`). `watch_current` 는 그대로 정지한다. DEGRADE 세션은 전처럼 바퀴 감시를 판정하지 않는다. 자율 실행(`real_loop`)은 바뀌지 않았다.
 - 같은 주기에 다른 정지가 겹치면 기록의 `stop` 은 먼저 걸린 것이다(`rec.setdefault`). 감시는 속도·loop_slow 판정 뒤에 부르므로 그보다 뒤 순서다. 감시가 넘은 사실은 `stop` 과 별도로 `rec["watch"]` 에 늘 남긴다.
 - 콘솔에 사건으로 알린다: `{"t": "event", "kind": "watch_stop", "reason": "watch_current"}` 처럼 kind 는 `watch_stop` 하나, 사유는 reason 에 둔다. 콘솔은 kind 에 "stop" 이 든 사건을 빨간색으로 보이므로 콘솔을 고치지 않아도 된다(콘솔 세션 확인, `console/web/js/main.js`). 알리는 자리는 지금 `loop_slow`·`clock_rate` 를 알리는 Bridge.cycle 의 사건 목록이다.
 - 기록 행(`rec`)에 감시 값(채널별 전류 최대, 바퀴 차, 기울기)과 넘은 조건을 남긴다. 넘기 전 '경고'(조건은 맞았지만 시간 미달)는 기록만 하고 알리지 않는다. 원인이 계속되면(예: 막힌 바퀴) 재무장 직후 다시 서므로, 사유별로 넘은 횟수를 세션 동안 세어 기록에 남긴다(콘솔 세션 제안).
