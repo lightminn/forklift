@@ -43,9 +43,18 @@ def _capture(monkeypatch):
     return made
 
 
+def _device(tmp_path):
+    """A device of this test's own: the bridge takes the executor lock (flock) on the file it opens, and /dev/null is
+    one inode for every xdist worker -- two sessions at once in two workers met each other's lock (ws1 2026-12-06,
+    device_busy, exit 2). An empty regular file reads like /dev/null (EOF, not a tty: left unconfigured)."""
+    dev = tmp_path / "dev"
+    dev.touch()
+    return str(dev)
+
+
 def _run(tmp_path, *extra):
     rec = tmp_path / "run.jsonl"
-    code = tb.main(["--device", "/dev/null", "--port", "0", "--record", str(rec), "--duration-s", "0.2", *FLAGS,
+    code = tb.main(["--device", _device(tmp_path), "--port", "0", "--record", str(rec), "--duration-s", "0.2", *FLAGS,
                     *extra])
     return code, [json.loads(x) for x in rec.read_text().splitlines()]
 
@@ -205,7 +214,8 @@ def test_a_survey_without_its_own_teleop_record_refuses_a_changed_configuration_
     site.write_bytes((tb.REPO / "config" / "real" / "site" / "example_site_record.yaml").read_bytes())
     root = tmp_path / "root"
     root.mkdir()
-    code = tb.main(["--device", "/dev/null", "--port", "0", "--duration-s", "0.2", *FLAGS, "--bundle-root", str(root),
+    code = tb.main(["--device", _device(tmp_path), "--port", "0", "--duration-s", "0.2", *FLAGS,
+                    "--bundle-root", str(root),
                     "--survey", "hall-a", "--site-record", str(site), "--survey-socket", str(tmp_path / "s.sock")])
     err = capsys.readouterr().err
     assert code == 2 and "configuration changed" in err and "start again" in err, err
