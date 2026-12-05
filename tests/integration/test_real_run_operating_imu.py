@@ -322,7 +322,7 @@ def test_invalidate_mount_while_the_run_holds_the_camera_is_refused(mcu_model, t
     with operating(mcu_model, tmp_path, site, duration_s=60, extra_argv=owner_argv(site),
                    fake_owner=fake(tmp_path, serial=serial, real_lock=True)) as run:
         assert run.wait_console() is not None, _explain(run)
-        give_up = time.monotonic() + 60  # the camera is held at step 5b, after the console is up
+        give_up = time.monotonic() + 60  # the console line follows the 5b hold; the owner's log says so explicitly
         while "attached" not in [e["event"] for e in owner_events(tmp_path)]:
             assert time.monotonic() < give_up, (owner_events(tmp_path), _explain(run))
             time.sleep(0.1)
