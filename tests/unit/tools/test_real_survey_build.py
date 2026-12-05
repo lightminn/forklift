@@ -845,6 +845,8 @@ def _l4_pass(folder, build, settings, map_id, image="sha256:img", **over):
              "bridge_token": "t" * 32, "socket": str((build / "l4_sock" / "slam.sock").resolve()),
              "code_sha256": rsb.code_sha256(), "client_pycache_prefix": str((build / "l4_pycache").resolve()),
              "start_rear": [float(v) for v in sr.load_site_record(folder / "site_record.yaml").start_rear]}
+    if over.pop("bridge", over.get("stage", "run") != "precheck") is False:  # the runner's pre-check: no bridge yet
+        block.update(bridge_token=None, socket=None)
     return {**block, **over}
 
 
@@ -1033,6 +1035,7 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
 @pytest.mark.parametrize("case, reason", [("erase_not_run", "erase_not_run"), ("l4_unjudged", "l4_not_passed"),
                                           ("l4_unjudged_other_record", "l4_inputs_mismatch"),
                                           ("l4_precheck_pass", "report_unreadable"),
+                                          ("l4_run_relabelled_precheck", "l4_inputs_mismatch"),
                                           ("l4_other_map", "check_map_mismatch"),
                                           ("input_changed", "input_changed"), ("copy_gone", "input_changed"),
                                           ("copy_added", "input_changed"), ("no_list", "input_changed"),
@@ -1084,6 +1087,10 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
     elif case == "l4_unjudged_other_record":  # Codex plan round 3 P1-1: bound whatever the verdict
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, verdict="unjudged", stage="precheck",
                             reason="too_few_scene_scans", record_sha256="0" * 64)
+    elif case == "l4_run_relabelled_precheck":  # Codex code round 1 P1-3: a run's block, its stage set to precheck
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, verdict="fail", stage="precheck",
+                            reason="not_localized", bridge=True)
+        kw["container"] = _container(tmp_path / "b1", kw["l4"], Config={"Labels": {"forklift.l4_token": "u" * 32}})
     elif case == "l4_precheck_pass":  # a combination L4 never writes: the bridge binding would be skipped
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, stage="precheck")
     elif case == "l4_other_map":
@@ -1903,6 +1910,15 @@ def test_a_person_there_the_whole_time_is_not_auto_erased(tmp_path, settings):
     assert mask["empty"] and mask["entries"] == [] and mask["chains"] == {} and mask["dilated"] == {}
     assert rsb.main(["mask-empty", str(b / "mask.json"), "--sha256",
                      hashlib.sha256((b / "mask.json").read_bytes()).hexdigest()]) == 0
+
+
+def test_the_mask_step_runs_on_a_fit_past_the_start_tolerance(tmp_path, settings):
+    """Codex code round 1 P2: the chain past a placement warning -- the mask places with the fit as the drive does."""
+    folder = _person_survey(tmp_path, settings, [(*PERSON, 0.0, 600.0)])
+    b = _build(folder, settings, 1, F=(0.12, 0.0, 0.0))
+    fit = json.loads((b / "fit.json").read_text())
+    (b / "fit.json").write_text(json.dumps({**fit, "ok": False}))
+    assert _mask(b, "--no-auto-erase") == 0 and (b / "mask.json").is_file()
 
 
 def test_no_auto_erase_leaves_the_person_and_a_second_mask_is_refused(tmp_path, settings):
@@ -3076,3 +3092,27 @@ def test_the_erase_check_refuses_a_final_not_sent_the_selection(tmp_path, settin
     with pytest.raises(rsb.rse.Refused) as exc:
         _erase(b, settings, survey)
     assert exc.value.reason == "erase_inputs_mismatch"
+
+
+def test_the_report_command_reading_a_missing_file_prints_a_judgement_line(tmp_path, capsys):
+    """Codex code round 1 P2: an unreadable step file is a refusal line with its fix, not a traceback."""
+    folder = tmp_path / "survey"
+    folder.mkdir()
+    rc = rsb.main(["report", "--survey", str(folder), "--final-report", str(tmp_path / "final.json"),
+                   "--fit", str(tmp_path / "fit.json"), "--site-check", str(tmp_path / "check.json"),
+                   "--l4", str(tmp_path / "l4.json"), "--inputs", str(tmp_path / "inputs"),
+                   "--site-layout", str(LAYOUT), "--out", str(folder / "site_survey_b1.json"),
+                   "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)])
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == 2 and line["registrable"] is False and line["fix"] == "rebuild" and line["hint"]
+    assert line["refusals"] == [{"what": "input_unreadable", "fix": "rebuild"}]
+    assert line["reason"].startswith("input_unreadable: FileNotFoundError")
+
+
+def test_all_turns_an_unreadable_step_file_into_an_environment_line(tmp_path, monkeypatch):
+    def broken(folder, **kw):
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    monkeypatch.setattr(rsb, "_build_all", broken)
+    rc, line = rsb.build_all(tmp_path, site_layout=LAYOUT, vehicle=VEHICLE, lidar=LIDAR)
+    assert rc == 3 and line["registrable"] is False and line["reason"].startswith("environment: ValueError")

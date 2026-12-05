@@ -3,13 +3,16 @@
 its supplement) mapped by slam_toolbox through the mapping bridge (``forklift_ros.isaac_slam_bridge`` with
 ``keyframe_gate every``), its pose graph read back in a fresh container and written as a map bundle; mapped twice
 (the taped start, then the start the marks' fit places), the final map checked on its marks and its start, the L4 start
-check run on it with the operating code, and the ``site_survey/1`` report written. ``all`` does every step on one
-reserved ``b<k>/`` with copies of the settings (``deploy/survey/real_survey_build.sh`` runs the container steps); the
-people mask and the erase check (2.3, C3c) come next, so no report is registrable yet.
+check run on it with the operating code, the people mask and the erase check (2.3, C3c) made, and the
+``site_survey/1`` report written with its judgement (docs/plans/2026-12-05-survey-map-warn-not-refuse.md: a failed
+quality check bound to this build is a warning, no map or a changed input a refusal with its fix). ``all`` does every
+step on one reserved ``b<k>/`` with copies of the settings (``deploy/survey/real_survey_build.sh`` runs the container
+steps).
 
     real_survey_build.py all SURVEY_DIR --site-layout YAML [--vehicle V --lidar L --layer YAML --slam-params YAML]
-        exit 0 a registrable report, 1 a check failed, 2 refused, 3 the environment; the last line
-        ``{ok, reason, report, build}``
+        exit 0 every check passed, 1 no map or warnings only, 2 another refusal, 3 the environment, 5 warnings only
+        and a supplement drive possible; the last line ``{ok, reason, report, build, registrable, refusals,
+        warnings, fix, hint}``
 
     real_survey_build.py laser --vehicle V --lidar L
         the bridge's ``laser_xyz_yaw`` (base_link <- laser) from the settings, as ``x,y,z,yaw``
@@ -24,7 +27,8 @@ people mask and the erase check (2.3, C3c) come next, so no report is registrabl
         verdict in ``OUT/drive.json`` (with the records' hashes, the settings it was made with and the pass token);
         exit 0 when ok. TOKEN: the pass's, the same value given as ``SLAM_PASS_ID`` to that pass's bridge and read-back
         containers -- ``bundle`` refuses a pass whose three do not agree. With ``--fit`` (a second mapping) the start is the fit's ``origin_rear``; a fit
-        that is not ok, or not made from these records and settings and that first report, is refused (exit 2)
+        past the start tolerance drives on (a warning in the report), one not usable (``usable_fit``) or not made from
+        these records, settings, site record and that first report is refused (exit 2)
     real_survey_build.py fit REPORT --survey SURVEY_DIR --out FIT --vehicle V --lidar L
         plan 2.2-6 on a good first build's report of this survey: the rigid fit of the forced marks (rear axle) on the
         folder's site record (each mark by the id its press named), the placement verdict and the start for the
@@ -877,6 +881,9 @@ L4_GRAPH = "/bundle/map"  # slam_map.MapBundle.graph_prefix of the bundle mounte
 L4_MOUNTS = ("/workspace", "/bundle", "/params/slam.yaml", "/run/slam", "/out")
 
 
+L4_RUN_KEYS = ("bridge_token", "socket")  # None in a pre-check made before the runner starts the bridge
+
+
 def _container_bound(l4: dict, container, inputs: dict, start_pose) -> bool:
     """The L4 pass came from the bridge container the build's runner started (Codex C3a round 5 P1: the client cannot
     see what the bridge read): ``container`` is that container's ``docker inspect`` record, its label the token the
@@ -1060,7 +1067,10 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
     # the L4 block is bound to this build whatever its verdict (Codex plan round 3 P1-1): a pre-check by its inputs, a
     # run by its inputs and its bridge
     l4_bound = _l4_bound(l4, record_sha=_sha(paths[0]), inputs=inputs, settings=settings)
-    if l4.get("stage") != "precheck":
+    # the runner's first l4 call (no socket, no bridge) writes a pre-check with both None: a block naming a bridge or
+    # socket came after the bridge started and is bound by its container whatever its stage says (Codex code round 1
+    # P1-3)
+    if l4.get("stage") != "precheck" or any(l4.get(k) is not None for k in L4_RUN_KEYS):
         l4_bound = l4_bound and _container_bound(
             l4, l4_container, inputs, base_from_rear(tuple(float(v) for v in record.start_rear), settings.rear_offset_m))
     if not l4_bound:
@@ -1230,7 +1240,11 @@ def copy_inputs(build: Path, *, vehicle: Path, lidar: Path, layer: Path, slam_pa
 def build_all(folder: Path, **kw) -> tuple[int, dict]:
     """``_build_all`` with the judgement on every line (warn-not-refuse plan 2.3): a line without a report is
     ``registrable: false`` with the reason it stopped."""
-    rc, line = _build_all(folder, **kw)
+    try:
+        rc, line = _build_all(folder, **kw)
+    except (OSError, ValueError) as exc:  # Codex code round 1 P2: a file the steps left unreadable still gets a line
+        return 3, {**NO_JUDGEMENT, "ok": False, "reason": f"environment: {type(exc).__name__}: {exc}", "report": None,
+                   "build": None}
     return rc, {**NO_JUDGEMENT, **line}
 
 
@@ -1381,8 +1395,6 @@ def mask_build(build: Path, *, settings: Settings, slam_params: Path, no_auto: b
     2.3-1) and ``b<k>/mask_edit.json`` when the build has one (hand rectangles on earlier builds' final maps), each
     file read once and bound to the hashes it was made with. A chain's dilated cells touching the zone write
     ``b<k>/mask_refusal.json`` instead: exit 4. ``(exit, line)``: 0 written, 2 an input refused, 3 not durable."""
-    from forklift_core.live import site_record as sr
-
     build = Path(build).resolve()
     survey, k = build.parent, int(build.name[1:])
     try:
@@ -1984,10 +1996,20 @@ def main(argv=None) -> int:
         if a.out.exists():
             print(json.dumps({**NO_JUDGEMENT, "ok": False, "reason": "report_exists", "report": str(a.out)}))
             return 2
+        try:
+            final_raw, fit_raw = a.final_report.read_bytes(), a.fit.read_bytes()
+            site_check, l4 = json.loads(a.site_check.read_text()), json.loads(a.l4.read_text())
+        except (OSError, ValueError) as exc:  # Codex code round 1 P2: the line is still a judgement line
+            from forklift_core.live import real_site as rs
+
+            line = {**NO_JUDGEMENT, "refusals": [{"what": "input_unreadable", "fix": "rebuild"}], "fix": "rebuild",
+                    "hint": rs.FIX_HINT["rebuild"]}
+            print(json.dumps({**line, "ok": False, "reason": f"input_unreadable: {type(exc).__name__}: {exc}",
+                              "report": None}))
+            return 2
         inputs = input_block(a.inputs, a.image)
         result = site_survey_report(
-            survey=a.survey, final_raw=a.final_report.read_bytes(), fit_raw=a.fit.read_bytes(),
-            site_check=json.loads(a.site_check.read_text()), l4=json.loads(a.l4.read_text()),
+            survey=a.survey, final_raw=final_raw, fit_raw=fit_raw, site_check=site_check, l4=l4,
             erase=None, inputs=inputs, settings=settings,  # only `all` makes an erase block (C3c-2)
             layout_path=a.site_layout,
             l4_container=None if a.l4_container is None else _read_container(a.l4_container))
