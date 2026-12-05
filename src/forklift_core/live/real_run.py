@@ -314,6 +314,11 @@ class RunPaths:
     site_record: Path | None = None
     registry: Path = REPO / "config/slam_map_bundles.yaml"
     bundle_root: Path | None = None
+    # 5b-2b: the operating run's IMU through the D435i owner (``--imu-device d435i``): only then are the owner's files
+    # read at prep (depth.yaml, camera_owner.yaml -- optional -- with the watch and IMU files), bytes kept and hashed
+    depth: Path = REPO / "config/real/depth.yaml"
+    camera_owner: Path = REPO / "config/real/camera_owner.yaml"
+    imu_owner: bool = False
 
 
 @dataclass
@@ -351,6 +356,8 @@ class RunPrep:
     operator_load: dict | None = None
     # U3e-1 (plan 6.1): the operating preconditions' list as the assembly judged it (None: not judged -- HIL, replay)
     judgement: list | None = None
+    # 5b-2b: the owner's files as prep read them once (``read_owner_files``), None without ``paths.imu_owner``
+    owner_files: dict | None = None
 
 
 class _Handover:
@@ -401,6 +408,122 @@ def _hashed_files(paths) -> tuple:
     return (("s10a", paths.s10a), ("settings", paths.settings), ("vehicle", paths.vehicle), ("watch", paths.watch),
             ("layer", paths.layer), ("budget", paths.budget), ("lidar", paths.lidar_config),
             ("imu", paths.imu_config))
+
+
+OWNER_FILES = ("depth", "camera_owner", "watch", "imu")
+IMU_DIAG_EVERY_NS = 10_000_000_000  # the operating run's imu_delay_diag rows (5b-2 plan step 6)
+# the approval's watch budget (design 2.3): B + one accel period <= 50 ms -- B <= 45 ms at 200 Hz -- whatever a
+# widened safety_watch.yaml imu.gap_max_s says (Codex 5b-2b round 1 P2-2)
+IMU_APPROVAL_GAP_BUDGET_S = 0.05
+
+
+class ImuDelayPace:
+    """The operating run's ``imu_delay_diag`` rows: the IMU source's ``delay_diag()`` every 10 s of the run and once
+    more at its end (``final``) -- the withdrawal input ``tools/imu_delay_check.py`` reads. A source without it (no
+    owner IMU, a HIL source) records nothing."""
+
+    def __init__(self) -> None:
+        self._next: int | None = None
+
+    def tick(self, src, record, now_ns: int, *, final: bool = False) -> None:
+        diag = getattr(src, "delay_diag", None)
+        if diag is None or record is None:
+            return
+        if not final and self._next is not None and now_ns < self._next:
+            return
+        self._next = int(now_ns) + IMU_DIAG_EVERY_NS
+        record.put({"t": "imu_delay_diag", "ns": int(now_ns), "final": bool(final), **diag()})
+
+
+def _owner_paths(paths) -> dict:
+    return {"depth": paths.depth, "camera_owner": paths.camera_owner, "watch": paths.watch, "imu": paths.imu_config}
+
+
+def read_owner_files(paths, hashes: dict) -> tuple:
+    """5b-2b (5b-2 plan step 3): the owner's files read once -- ``(bytes by name, the new hashes)``. The watch and
+    IMU files must be the bytes prep already hashed (``files_changed_while_preparing``); ``camera_owner.yaml`` absent
+    stays absent (None: the owner runs without its ring, diagnostic only). Each is parsed here once, so a malformed
+    file is a structural refusal before any device (``owner_config:<name>:<why>``)."""
+    files, new = {}, {}
+    for name, path in _owner_paths(paths).items():
+        try:
+            files[name] = Path(path).read_bytes()
+        except FileNotFoundError:
+            if name != "camera_owner":
+                raise AssemblyRefused([f"owner_config:{name}:missing"]) from None
+            files[name] = None
+        except OSError as err:
+            raise AssemblyRefused([f"owner_config:{name}:{type(err).__name__}"]) from err
+    for name in ("watch", "imu"):
+        if hashlib.sha256(files[name]).hexdigest() != hashes.get(name):
+            raise AssemblyRefused([f"files_changed_while_preparing:{name}"])
+    for name in ("depth", "camera_owner"):
+        new[name] = None if files[name] is None else hashlib.sha256(files[name]).hexdigest()
+    try:
+        owner_configs(files)
+    except (ValueError, KeyError, TypeError) as err:
+        raise AssemblyRefused([f"owner_config:{_owner_part(err)}:{err}"]) from err
+    return files, new
+
+
+class _OwnerConfigError(ValueError):
+    def __init__(self, name: str, err: Exception) -> None:
+        super().__init__(f"{type(err).__name__}: {err}")
+        self.name = name
+
+
+def _owner_part(err) -> str:
+    return getattr(err, "name", "unknown")
+
+
+def owner_configs(files: dict) -> SimpleNamespace:
+    """The owner's configs parsed from the bytes prep kept: ``depth``, ``camera`` (None without the file), ``imu``
+    (``ImuSourceConfig``), ``approval`` (``imu_timing_approval``), ``watch_data`` and ``gap_max_s`` (the watch's IMU
+    gap limit -- the owner's accel receive gap)."""
+    import yaml
+
+    from forklift_core.safety.real_watch import imu_config_from
+    from forklift_core.sensors.camera_owner_cfg import camera_owner_from
+    from forklift_core.sensors.depth_cfg import depth_config_from
+    from forklift_core.sensors.imu_source import imu_source_config_from, imu_timing_approval
+
+    def parsed(name, fn):
+        try:
+            return fn(yaml.safe_load(files[name].decode("utf-8")))
+        except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError, yaml.YAMLError) as err:
+            raise _OwnerConfigError(name, err) from err
+
+    imu_raw = parsed("imu", lambda raw: raw)
+    watch_data = parsed("watch", lambda raw: raw)
+    try:
+        imu, approval = imu_source_config_from(imu_raw), imu_timing_approval(imu_raw)
+    except (ValueError, KeyError, TypeError) as err:
+        raise _OwnerConfigError("imu", err) from err
+    try:
+        gap = float(imu_config_from(watch_data).gap_max_s)
+    except (ValueError, KeyError, TypeError) as err:
+        raise _OwnerConfigError("watch", err) from err
+    return SimpleNamespace(depth=parsed("depth", depth_config_from),
+                           camera=None if files["camera_owner"] is None else parsed("camera_owner", camera_owner_from),
+                           imu=imu, approval=approval, watch_data=watch_data, gap_max_s=gap)
+
+
+def owner_config_changed(paths, hashes: dict) -> list:
+    """Under the camera lock (5b-2 plan step 4): the owner's four files read again and compared with the hashes prep
+    kept -- ``config_changed_since_prep:<name>`` for each that differs (a camera_owner.yaml absent at prep must still
+    be absent). ``invalidate-mount`` / ``camera-mount`` / ``imu-level`` write under the same lock, so a re-mount
+    between prep and the open is seen here."""
+    out = []
+    for name, path in _owner_paths(paths).items():
+        try:
+            sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        except FileNotFoundError:
+            sha = None
+        except OSError:
+            sha = "unreadable"
+        if sha != hashes.get(name):
+            out.append(f"config_changed_since_prep:{name}")
+    return out
 
 
 def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Event | None = None,
@@ -603,6 +726,10 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     if replay is not None:
         hashes.update(replay_record=replay.record.sha256,
                       **{f"{k}_config": v["sha256"] for k, v in replay.configs.items() if v is not None})
+    owner_files = None
+    if paths.imu_owner:
+        owner_files, owner_hashes = read_owner_files(paths, hashes)
+        hashes.update(owner_hashes)
     epoch = secrets.randbelow(0x7FFFFFFE) + 1 if epoch is None else int(epoch)
     prep = RunPrep(paths=paths, cfg=cfg, data=data, vehicle=vehicle, kin=kin, settings=settings, planner=planner,
                    cap=cap, geometry=geometry, rear_offset_m=rear_offset, body_front_m=axle_to_tip - carriage,
@@ -610,7 +737,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    budget_s=budget_s, overdue_end_s=overdue_end_s, channels=RealChannels(), epoch=epoch,
                    welcome=run_welcome(epoch), start_ns=int(clock()), hashes=hashes, check_plan=plan.status,
                    kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
-                   lidar=real_lidar, site=site)
+                   lidar=real_lidar, site=site, owner_files=owner_files)
     if jobs_factory is None:
         from forklift_core.planning.plan_worker import PlanWorker
 
@@ -655,6 +782,7 @@ class RunSources:
     closers: list = field(default_factory=list)  # called once when the run's workers close (sockets the sources hold)
     # the operating run (unlock U2a): whether the IMU qualified (C7, plan 2.7 -- None: not judged, a HIL run)
     imu_qualified: bool | None = None
+    imu_reason: str | None = None  # 5b-2b: why C7 left the owner's IMU unqualified (a run event), None when it stands
     replay: object = None  # replay_assembly.ReplayControl (7r): the run's EOF, drain and read-failure step
 
 
@@ -726,13 +854,15 @@ def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket:
         sources = _real_slam_operating(prep, host, transport, box, slam_socket, connect_timeout_s)
         closers += sources.closers
         scan = RealScanSource(scan_sock, prep.lidar, prep.start_ns, slam=sources.slam, clock=clock)
-        imu, qualified = None, False
-        if imu_device is not None:
+        imu, qualified, imu_reason = None, False, None
+        if imu_device is not None and getattr(prep, "owner_files", None) is not None:
+            qualified, imu, imu_reason = _owner_imu(prep, imu_device, closers, start_real_imu)
+        elif imu_device is not None:
             qualified, imu = _real_imu(prep, imu_device, closers, start_real_imu)
     except BaseException:
         _run_closers(closers)
         raise
-    sources.scans, sources.imu, sources.imu_qualified = scan, imu, qualified
+    sources.scans, sources.imu, sources.imu_qualified, sources.imu_reason = scan, imu, qualified, imu_reason
     sources.slam_feed = scan.offer_for
     sources.closers = closers
     sources.on_assembled.append(lambda loop: box.__setitem__("loop", loop))
@@ -816,6 +946,64 @@ def _real_imu(prep, device, closers, start_real_imu) -> tuple:
             pass
         return False, None
     return True, source
+
+
+def _owner_imu(prep, face, closers, start_real_imu) -> tuple:
+    """C7 for the D435i owner's IMU face (design 2.3, 5b-2 plan step 5): ``(qualified, source or None, reason)``,
+    judged on the bytes prep kept (``prep.owner_files``, compared with the disk under the camera lock). In order:
+    (a) a verified approval with a basis -- a measured bound alone does not qualify the owner face
+    (``imu_delay_bound_unapproved``); (b) the opened owner approvable and its fingerprint the approval's
+    (``imu_delay_bound_not_for_profile``); (c) the opened serial = ``depth.yaml mount.record``'s serial =
+    ``safety_watch.yaml imu.level_ref_for``'s serial, and the two mount records equal (``imu_level_ref_not_for_device``);
+    (d) the watch side as for every IMU (measured level provenance, the running watch the judged one:
+    ``imu_watch_unqualified``); (e) started, then ``fits_watch`` at the opened accel rate (``imu_profile_unfit``: stopped
+    again). The source reads the owner's loss probe."""
+    import yaml
+
+    from forklift_core.safety.real_watch import imu_level_ref_for
+    from forklift_core.sensors.depth_cfg import mount_record
+
+    files = prep.owner_files
+    cfgs = owner_configs(files)
+    approval = cfgs.approval
+    if approval is None:
+        return False, None, "imu_delay_bound_unapproved"
+    owner = (face.profile_info() or {}).get("owner") or {}
+    if owner.get("approvable") is not True or owner.get("profile_sha256") != approval.profile_sha256:
+        return False, None, "imu_delay_bound_not_for_profile"
+    try:
+        depth_raw = yaml.safe_load(files["depth"].decode("utf-8"))
+        mount = mount_record(depth_raw)
+        level = imu_level_ref_for(cfgs.watch_data)
+        if ((depth_raw or {}).get("mount") or {}).get("measured") is not True:
+            mount = None  # an old pair left behind an unmeasured mount is no mount (imu-level refuses it too: r1 P2-3)
+    except (ValueError, TypeError, AttributeError):
+        mount = level = None
+    serial = owner.get("serial")
+    if mount is None or level is None or not (serial == mount[0] == level[0] and mount[1] == level[1]):
+        return False, None, "imu_level_ref_not_for_device"
+    hashes = getattr(prep, "hashes", None) or {}
+    gap = _watch_imu_on_hashed_bytes(prep.paths.watch, hashes.get("watch"),
+                                     getattr(getattr(prep.watches, "imu", None), "cfg", None))
+    if gap is None:
+        return False, None, "imu_watch_unqualified"
+    stopped = {"done": False}
+
+    def stop():
+        if not stopped["done"]:
+            face.stop()  # detaches the consumer; the owner itself is the holder's to close
+            stopped["done"] = True
+
+    closers.append(stop)
+    source, fits, _profile = start_real_imu(cfgs.imu, face, min(gap, IMU_APPROVAL_GAP_BUDGET_S), approval=approval,
+                                            loss_probe=getattr(face, "loss_probe", None))
+    if not fits:
+        try:
+            stop()
+        except Exception:  # noqa: BLE001 -- left on the closers for the next try
+            pass
+        return False, None, "imu_profile_unfit"
+    return True, source, None
 
 
 def bridge_laser_xyz_yaw(lidar, rear_offset_m: float) -> tuple:
@@ -1648,6 +1836,8 @@ class RealRun:
         self.loop.run_stopping = (lambda: stop.is_set()) if stop is not None else None
         nxt = first
         self._permit_seen = getattr(self, "_permit_seen", 0)
+        if getattr(self, "imu_delay", None) is None:
+            self.imu_delay = ImuDelayPace()
         while True:
             now = int(self.clock())
             why = self.stop_reason(now, deadline, stop, model_exit, record)
@@ -1671,6 +1861,7 @@ class RealRun:
                            overdue_since=getattr(self.layer, "_overdue_since", None))
                 record.put(row)
                 self.permit_events(record)
+                self.imu_delay.tick(getattr(self.sources, "imu", None), record, now)
             nxt += TICK_NS
             after = int(self.clock())
             if after >= nxt:

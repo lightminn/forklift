@@ -112,6 +112,17 @@ def test_the_face_profile_names_the_owner_capture():
 # --- loss: the probe first, then every party ------------------------------------------------------------------------
 
 
+def test_the_face_reads_the_owners_loss_probe():
+    rs, *_ = rig()
+    o = make_owner(rs, Clock())
+    o.start()
+    face = o.imu_face()
+    assert face.loss_probe() is None
+    rs.context.cb(REMOVED)
+    assert face.loss_probe() == "device_removed"
+    o.close()
+
+
 def test_a_face_attached_to_a_lost_owner_is_told_at_once():
     rs, *_ = rig()
     o = make_owner(rs, Clock())

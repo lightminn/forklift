@@ -218,8 +218,9 @@ def test_every_slam_release_goes_through_the_one_counting_method():
     import forklift_core
 
     root = pathlib.Path(forklift_core.__file__).parent
+    # a lock's release (imu_source.py's queue lock, 5b-2b) is not a SLAM release
     sites = [(path.name, m.start()) for path in sorted(root.rglob("*.py")) if path.name != "slam_pose.py"
-             for m in re.finditer(r"\.release\s*\(", path.read_text())]
+             for m in re.finditer(r"(?<!_lock)\.release\s*\(", path.read_text())]
     assert [name for name, _ in sites] == ["core.py"]
     source = (root / "mission" / "core.py").read_text()
     body = source[source.index("    def release_slam("):source.index("    def refresh_targets(")]

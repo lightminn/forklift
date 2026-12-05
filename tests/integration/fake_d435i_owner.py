@@ -1,0 +1,253 @@
+"""TEST ONLY: a D435i owner hold with the shape ``d435i_owner.hold_d435i`` returns, for the operating HIL run
+(tests/integration/test_real_run_operating_imu.py through real_operating_child.py; 5b-2b, design 3).
+
+The face streams level accelerometer samples (gravity on +z, as the shipped ``level_ref``) at 200 Hz with the host's
+monotonic clock as the device time while a consumer is attached; a ``lose`` file named in the config makes the owner
+report ``device_removed`` the way the real owner does (probe first, then the consumer). Every holder step is logged to
+``owner_log`` (one JSON line each) so the test can see the lock, the start, the close and the release.
+
+``real_lock`` takes the real per-serial camera lock (``device_lock.DeviceLock``) for the hold, released after the close,
+so ``real_calibrate invalidate-mount`` racing the run is refused as on the vehicle; ``invalidate_before_lock`` runs the
+real ``invalidate-mount`` on the run's depth.yaml after prep has read it and before the lock (Codex 5b-2b r1 P2-4)."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+
+
+class _Log:
+    def __init__(self, path):
+        self.path = path
+        self._later = []  # lines kept in memory on the control thread, written by the owner's thread (Codex r4 P2)
+        self._guard = threading.Lock()
+
+    def later(self, event, ns, **kw):
+        with self._guard:
+            self._later.append((event, ns, kw))
+
+    def flush(self):
+        with self._guard:
+            rows, self._later = self._later, []
+        for event, ns, kw in rows:
+            self.put(event, ns=ns, **kw)
+
+    def put(self, event, ns=None, **kw):
+        ns = time.monotonic_ns() if ns is None else ns  # an instant taken by the caller: before it acted
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"event": event, "ns": ns, **kw}) + "\n")
+
+
+class FakeFace:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def start(self, on_sample, on_lost=None):
+        o = self.owner
+        with o.guard:
+            if not o.running:
+                raise RuntimeError("the owner is not started (its holder starts it)")
+            o.consumer = (on_sample, on_lost)
+            lost = o.lost
+        o.log.put("attached")
+        if lost is not None and on_lost is not None:
+            on_lost(lost)
+
+    def stop(self):
+        o = self.owner
+        with o.guard:
+            c, o.consumer = o.consumer, None
+            lost = o.lost
+        o.log.put("detached")
+        if lost is not None and c is not None and c[1] is not None:
+            c[1](lost)
+
+    def loss_probe(self):
+        return self.owner.lost
+
+    def profile_info(self):
+        o = self.owner
+        return {"actual": {"gyro_hz": 200, "accel_hz": o.hz}, "rate_fallback": None,
+                "owner": {"serial": o.serial, "profile_sha256": o.profile, "approvable": o.approvable}}
+
+
+class FakeOwner:
+    def __init__(self, cfg, log):
+        self.serial, self.profile = cfg["serial"], cfg["profile"]
+        self.approvable, self.hz = bool(cfg.get("approvable", True)), int(cfg.get("hz", 200))
+        self.lose_file = cfg.get("lose_file")
+        self.lose_at = cfg.get("lose_at")  # None: between samples; "cap": after a read's 64th item; "lock": queue lock held
+        self._cap_armed = False
+        self.log = log
+        self.guard = threading.Lock()
+        self.consumer = None
+        self.running = False
+        self.lost = None
+        self._halt = threading.Event()
+        self._thread = None
+
+    def imu_face(self):
+        return FakeFace(self)
+
+    def loss_probe(self):
+        return self.lost
+
+    def _lose(self, reason, *, on_control_thread=False):
+        ns = time.monotonic_ns()
+        self.lost = self.lost or reason  # the probe first, as the real owner
+        if on_control_thread:  # no file I/O inside the loop's read: the gate's budget is the run's, not the fake's
+            self.log.later("lost", ns, reason=reason)
+        else:
+            self.log.put("lost", ns=ns, reason=reason)  # the instant before the probe was set
+        c = self.consumer
+        if c is not None and c[1] is not None:
+            c[1](reason)
+
+    def _source(self):
+        c = self.consumer
+        return getattr(c[0], "__self__", None) if c is not None else None  # ImuSource.on_sample's instance
+
+    def _arm_cap(self):
+        """The loss raised inside the loop's next full read, right after its 64th item (IMU_BATCH, the read's cap):
+        200 samples queued first, the source's ``samples``/``_take`` wrapped on this instance (TEST ONLY)."""
+        src = self._source()
+        orig_samples, orig_take = src.samples, src._take  # noqa: SLF001
+        count = {"n": 0}
+
+        def samples(upto_ns, limit):
+            count["n"] = 0
+            return orig_samples(upto_ns, limit)
+
+        def take(*a):
+            item = orig_take(*a)
+            count["n"] += 1
+            if self._cap_armed and count["n"] == 64:
+                self._cap_armed = False
+                self.log.later("cap_reached", time.monotonic_ns(), items=count["n"])
+                self._lose("device_removed", on_control_thread=True)
+            return item
+
+        src.samples, src._take = samples, take  # noqa: SLF001
+        self._cap_armed = True
+        on_sample = self.consumer[0]
+        for _ in range(200):
+            dev_us = (time.monotonic_ns() // 1000) % (1 << 32)
+            on_sample("a", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 9.81))
+
+    def _lose_under_lock(self):
+        """The probe set while this thread holds the source's queue lock for 600 ms: the loop's reads must answer the
+        loss without waiting for it; the consumer's loss call after the release (TEST ONLY)."""
+        src = self._source()
+        with src._lock:  # noqa: SLF001
+            ns = time.monotonic_ns()
+            self.lost = "device_removed"
+            self.log.put("lost", ns=ns, reason="device_removed", under_lock=True)
+            time.sleep(0.6)
+        self.log.put("lock_released")
+        c = self.consumer
+        if c is not None and c[1] is not None:
+            c[1]("device_removed")
+
+    def _run(self):
+        period = 1.0 / self.hz
+        nxt = time.monotonic()
+        while not self._halt.is_set():
+            self.log.flush()
+            if self.lose_file and self.lost is None and not self._cap_armed and os.path.exists(self.lose_file):
+                if self.lose_at == "cap":
+                    self._arm_cap()
+                elif self.lose_at == "lock":
+                    self._lose_under_lock()
+                else:
+                    self._lose("device_removed")
+            with self.guard:
+                c = self.consumer if self.lost is None else None
+                if c is not None:
+                    dev_us = (time.monotonic_ns() // 1000) % (1 << 32)
+                    c[0]("a", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 9.81))
+                    c[0]("g", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 0.0))
+            nxt += period
+            self._halt.wait(max(0.0, nxt - time.monotonic()))
+
+    def start(self):
+        self.running = True
+        self._thread = threading.Thread(target=self._run, name="fake-d435i", daemon=True)
+        self._thread.start()
+
+    def close(self):
+        self._halt.set()
+        if self._thread is not None:
+            self._thread.join(5)
+        self.log.flush()
+        self.running = False
+
+
+class FakeHold:
+    def __init__(self, owner, log, lock=None):
+        self.owner, self.log, self.lock = owner, log, lock
+        self.started = False
+
+    def start(self):
+        self.started = True
+        self.log.put("started")
+        self.owner.start()
+
+    def close(self):
+        if self.started:
+            self.owner.close()
+            self.log.put("closed")
+        if self.lock is not None:
+            self.lock.release()
+        self.log.put("released")
+
+
+def _invalidate(inv: dict, serial: str, log) -> None:
+    import sys
+    from pathlib import Path
+
+    tools = str(Path(__file__).resolve().parents[2] / "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import real_calibrate as rc
+
+    cfg = Path(inv["cfg"])
+    paths = rc.Paths(depth=cfg / "depth.yaml", watch=cfg / "safety_watch.yaml", lidar=cfg / "lidar.yaml",
+                     vehicle=cfg / "vehicle.yaml", s10=Path(inv["s10"]), records=Path(inv["records"]))
+    log.put("invalidated", code=rc.main(["invalidate-mount", "--serial", serial], paths=paths))
+
+
+def factory(cfg: dict):
+    """``owner_factory(cfgs)`` for ``run_real``: the camera lock (refused when ``busy``), the configs prep kept logged,
+    a file appended under the lock when ``mutate_on_lock`` names one (a re-mount between prep and the open)."""
+    log = _Log(cfg["owner_log"])
+
+    if cfg.get("lock_root"):
+        from forklift_core.sensors import device_lock
+
+        # the test process's lock directory, as tests/conftest.py sets it there (a tmp root, not in a container)
+        device_lock.RUN_USER_ROOT = cfg["lock_root"]
+        device_lock.in_container = lambda: False
+
+    def make(cfgs):
+        if cfg.get("busy"):
+            from forklift_core.sensors.device_lock import CameraBusy
+
+            log.put("busy")
+            raise CameraBusy(cfg["serial"], 4242)
+        if cfg.get("invalidate_before_lock"):
+            _invalidate(cfg["invalidate_before_lock"], cfg["serial"], log)
+        lock = None
+        if cfg.get("real_lock"):
+            from forklift_core.sensors.device_lock import DeviceLock
+
+            lock = DeviceLock(cfg["serial"]).acquire()  # CameraBusy propagates as from the real holder
+        log.put("locked", approval=None if cfgs.approval is None else cfgs.approval.decision_id,
+                accel_hz=cfgs.imu.accel_hz, gap_max_s=cfgs.gap_max_s)
+        if cfg.get("mutate_on_lock"):
+            with open(cfg["mutate_on_lock"], "a", encoding="utf-8") as f:
+                f.write("\n# changed while the run held the camera\n")
+        return FakeHold(FakeOwner(cfg, log), log, lock)
+
+    return make
