@@ -222,6 +222,24 @@ def stage_of_frames(rows) -> dict:
     return out
 
 
+def transport_story(rows) -> str:
+    """The full transport's own account for a failed judgement: the mission stages in their order, the results, the
+    permit's first latch, the warnings by kind and the end row's reason -- the rows themselves stay on the node."""
+    phases = []
+    for r in events(rows, "tick"):
+        if not phases or phases[-1] != r.get("phase"):
+            phases.append(r.get("phase"))
+    latched = next((p for p in events(rows, "permit") if p.get("event") == "latched"), None)
+    warns = {}
+    for w in events(rows, "warning"):
+        warns[w.get("kind")] = warns.get(w.get("kind"), 0) + 1
+    ends = events(rows, "end")
+    end = ends[-1] if ends else {}
+    return (f"phases {phases[-12:]}; results {end.get('results')}; latch "
+            f"{None if latched is None else (latched.get('reason'), latched.get('phase'))}; warnings {warns}; "
+            f"end {end.get('reason')} closing {end.get('closing')} model_exit {end.get('model_exit')}")
+
+
 def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn(mcu_model, tmp_path):
     out, state = tmp_path / "run", tmp_path / "state"
     out.mkdir()
@@ -240,6 +258,13 @@ def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn
         answered = answer_until_ended(c, run, FULL_DURATION_S - 60)
         code = run.finish(timeout=60)  # no signal: the run ends itself on mission_done (PR-a 8)
     rows = run.rows()
+    try:
+        judge_full(rows, code, state, opened_seen, answered)
+    except AssertionError as exc:
+        raise AssertionError(f"{exc}\n-- the transport: {transport_story(rows)}") from exc
+
+
+def judge_full(rows, code, state, opened_seen, answered) -> None:
     end = complete(rows, code)
     assert end["reason"] == "mission_done", end["reason"]
     assert [(e["outcome"], e["reason"]) for e in end["results"]][-1:] == [("done", "complete")], end["results"]
