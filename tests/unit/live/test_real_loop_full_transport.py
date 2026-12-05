@@ -375,6 +375,22 @@ def test_a_half_moving_drive_before_the_release_is_never_finished_by_its_wait_fr
     assert r.transport.resyncs >= 1, r.loop.records[-1]  # abandoned with the link reset (the stop side)
 
 
+def test_a_live_legs_plan_wait_keeps_the_obstacle_watch_each_tick():
+    """Codex PR-a independent round 3 P2-1: the cusp watch's obstacle note must not cut the permission's plan-wait
+    branch -- standing in a live leg's plan wait, the watch is asked every tick (the console's limit and reason)."""
+    r = transport_rig()
+    r.live_leg_hold_ticks = 50
+    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.core.pending is not None)
+    calls, watch = [], r.core.permission_watch
+
+    def permission_watch(*a, **k):
+        calls.append(r.now)
+        return watch(*a, **k)
+    r.core.permission_watch = permission_watch
+    r.tick(3)
+    assert r.core.pending is not None and len(calls) == 3
+
+
 def test_a_slow_adoption_tick_while_standing_is_the_emergency():
     """HIL full transport (ws1 job 24833): standing in a live leg's plan wait, the tick that took the answer ran past
     the STATE's 50 ms age at the hold's first byte. That stays ① (the stop side, Codex PR-a independent round 1: a

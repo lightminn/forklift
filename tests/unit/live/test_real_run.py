@@ -774,6 +774,17 @@ def test_a_full_transport_whose_insert_record_stayed_open_is_not_done(state, wan
         == (0, "mission_done")  # no insert record of this claim: nothing to close
 
 
+def test_a_full_transport_whose_withdrawn_close_is_still_unanswered_says_so():
+    """Codex PR-a independent round 3 P2-2: the close's answer not read within the end's wait is not an open record --
+    exit 1 all the same, under ``record_close_unresolved``."""
+    done, ok = [{"outcome": "done", "reason": "complete"}], ("deadline", "signal", "mission_done")
+    ir = {"recovery_id": "r1", "mission_id": "m1", "state": "durable"}
+    assert rr.exit_verdict("confirmed", "mission_done", done, ok, full_transport=True, insert_record=ir,
+                           closes_under_way=["r1"]) == (1, "record_close_unresolved")
+    assert rr.exit_verdict("confirmed", "mission_done", done, ok, full_transport=True, insert_record=ir,
+                           closes_under_way=["r0"]) == (1, "insert_record_open")
+
+
 def _prep_with_site(site):
     return SimpleNamespace(start_ns=1, hashes={}, map_id="m", epoch=1, check_plan={}, kernels={}, site=site)
 

@@ -60,11 +60,13 @@ EXIT_OK, EXIT_REFUSED, EXIT_RECORD = 0, 2, 3
 EXIT_NOT_DONE = 1  # the CLI's EXIT_FAILED
 
 
-def exit_verdict(closing, reason, results, ok_reasons, *, full_transport: bool, insert_record=None) -> tuple:
+def exit_verdict(closing, reason, results, ok_reasons, *, full_transport: bool, insert_record=None,
+                 closes_under_way=()) -> tuple:
     """The run's exit code and end reason (transport plan PR-a 8): a confirmed closing and a clean reason as before;
     the full transport also needs its session's last mission done (``mission_done``), else ``deadline_before_done``,
     and this claim's insert record closed (``insert_record``: the loop's, after the end's close wait), else
-    ``insert_record_open`` -- the next claim would restore it as a field recovery (Codex PR-a independent round 1)."""
+    ``insert_record_open`` -- the next claim would restore it as a field recovery (Codex PR-a independent round 1) --
+    or ``record_close_unresolved`` while its close is still under way (``closes_under_way``: the record ids, round 3)."""
     from forklift_core.live.real_loop import mission_done
 
     if closing != "confirmed" or reason not in ok_reasons:
@@ -72,6 +74,8 @@ def exit_verdict(closing, reason, results, ok_reasons, *, full_transport: bool, 
     if full_transport and not mission_done(results):
         return EXIT_NOT_DONE, "deadline_before_done"
     if full_transport and insert_record is not None and insert_record.get("state") != "closed":
+        if insert_record.get("recovery_id") in set(closes_under_way):
+            return EXIT_NOT_DONE, "record_close_unresolved"
         return EXIT_NOT_DONE, "insert_record_open"
     return EXIT_OK, reason
 

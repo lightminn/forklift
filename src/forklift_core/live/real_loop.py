@@ -3074,11 +3074,6 @@ class RealLoop:
             perm_ = core.permission(t, rear, kappa, requested_speed, self.loaded(), None)
             requested_speed, obstacle_hold = perm_.requested_speed, perm_.obstacle_hold
             obstacle_zero_ = float(getattr(perm_, "allowed", 1.0)) == 0.0
-        note_ = getattr(core.hooks.cusp_monitor(), "note_obstacle", None) if hasattr(core.hooks, "cusp_monitor") \
-            else None
-        if note_ is not None:
-            # the next tick's cusp watch: a stand the obstacle side holds is the layer's (Codex PR-a ind. round 1 P2-2)
-            note_(bool(obstacle_hold or obstacle_zero_ or layer_stop is not None))
         elif (plan_wait_ or paused_) and core.obstacle is not None and not paused_:
             watch_ = core.permission_watch(t, rear, kappa, self.loaded())
             obstacle_hold = watch_.obstacle_hold
@@ -3090,6 +3085,12 @@ class RealLoop:
             requested_speed, curvature, dwell_hold = 0.0, 0.0, True
         elif core.live_leg(t, rear, self.loaded()):
             requested_speed = 0.0
+        note_ = getattr(core.hooks.cusp_monitor(), "note_obstacle", None) if hasattr(core.hooks, "cusp_monitor") \
+            else None
+        if note_ is not None:
+            # the next tick's cusp watch: a stand the obstacle side holds is the layer's (Codex PR-a ind. round 1 P2-2;
+            # after the permission's branches, round 3 P2-1)
+            note_(bool(obstacle_hold or obstacle_zero_ or layer_stop is not None))
         self._wait_reason = None
         if permit.state in (ra.READY, ra.DRIVING):
             if layer_stop is not None:

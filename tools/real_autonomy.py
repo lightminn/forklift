@@ -1207,7 +1207,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     ir = getattr(loop, "_insert_record", None)
     end["insert_record"] = None if ir is None else {k: ir.get(k) for k in ("recovery_id", "mission_id", "state")}
     code, verdict = rr.exit_verdict(closing, reason, loop.session.results, ok_reasons,
-                                    full_transport=bool(getattr(args, "full_transport", False)), insert_record=ir)
+                                    full_transport=bool(getattr(args, "full_transport", False)), insert_record=ir,
+                                    closes_under_way=loop.closes_under_way())
     if verdict != reason:
         end["reason"] = verdict
     return code
