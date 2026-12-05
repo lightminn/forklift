@@ -1258,21 +1258,24 @@ class RealLoop:
         return None if self.core.slam is None else self.core.slam.get("tracker")
 
     def _hold_key(self):
-        """The running hold's key -- (mission id, hold start) -- or None when not holding."""
+        """The running hold's key -- (mission id, the tracker's releases so far, hold start) -- or None when not
+        holding. The release count makes a hold begun again at the same pose a new hold (Codex transport plan round
+        17 P1: the start is an odometry pose, not a time)."""
         tr = self._tracker()
         if tr is None or getattr(tr, "mode", None) != "holding":
             return None
         start = getattr(tr, "_hold_start", None)
         mid = getattr(self.core, "hold_mission_id", None)
-        return (self.core.commands.mission_id if mid is None else mid,
+        return (self.core.commands.mission_id if mid is None else mid, len(getattr(tr, "release_log", ()) or ()),
                 None if start is None else tuple(float(v) for v in start))
 
     def hold_limit_now(self) -> float:
         """Transport plan PR-a 5: the hold's travel limit now -- ``HOLD_MAX_M``, or this hold's extract allowance. The
         tracker (``slam_rear``), the readiness's SLAM view and the loop's three hold checks all read this one value."""
-        if self.outputs_closed:
-            self.hold_allowance.discard()
-        return self.hold_allowance.limit(self._hold_key())
+        key = self._hold_key()
+        if self.outputs_closed or (self.hold_allowance.key is not None and key != self.hold_allowance.key):
+            self.hold_allowance.discard()  # closed outputs, a release, another mission or a new hold end it
+        return self.hold_allowance.limit(key)
 
     def _hold_extract_grant(self, t: float) -> None:
         """At the extract's first tick under a hold: h0 (the hold's travel so far) and the extract path's length give
@@ -3023,6 +3026,11 @@ class RealLoop:
             elif arrival_wait is not None:
                 requested_speed, curvature, dwell_hold = 0.0, 0.0, True
                 self._wait_reason = arrival_wait  # the wait frame: wheels 0 at once, the old queue dropped
+            elif gate_.releasing:
+                # transport plan PR-a 5 (Codex round 17 P2): the hold's deferred release stands on wait frames -- no
+                # continuation of an earlier moving DRIVE while the release waits (the extract's allowance holds)
+                requested_speed, curvature, dwell_hold = 0.0, 0.0, True
+                self._wait_reason = "slam_release"
             elif plan_wait_:
                 self._wait_reason = "plan_wait"
         self._assemble_and_arbitrate(now_ns, t, rear, requested_speed, curvature, dwell_hold, rec,

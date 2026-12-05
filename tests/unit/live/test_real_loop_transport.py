@@ -195,3 +195,42 @@ def test_an_authority_stop_in_the_extract_gives_the_hold_its_base_limit_back():
     run_until(r, lambda rec: r.core.ms.phase == "extract" and r.loop.hold_limit_now() > ra.HOLD_MAX_M)
     r.permit.latch(r.now, "test_stop")
     assert r.loop.hold_limit_now() == ra.HOLD_MAX_M
+
+
+def test_a_new_hold_at_the_same_pose_after_the_release_does_not_get_the_old_allowance():
+    """PR-a 5 (Codex transport plan round 17 P1): the hold's key carries the tracker's release count -- a hold begun
+    again at the very pose the extended one began at is a new hold, at the base limit."""
+    r = hold_rig()
+    keys = {}
+
+    def step(rec):
+        if r.core.ms.phase == "extract":
+            keys.setdefault("extract", r.loop._hold_key())
+        return "extract" in keys and r.loop._hold_key() != keys["extract"]
+    run_until(r, step)
+    assert r.tracker.mode == "holding"  # the delivery's hold, begun in the transport
+    r.tracker._hold_start = keys["extract"][-1]  # as if it began where the extended one did
+    assert r.loop.hold_limit_now() == ra.HOLD_MAX_M
+
+
+def test_the_release_wait_ticks_are_wait_frames_and_keep_the_allowance():
+    """PR-a 5 (Codex transport plan round 17 P2): the hold's deferred release stands on wait frames (wheels 0 at once,
+    the old queue dropped: no continuation of an earlier moving DRIVE) while the extract's allowance holds."""
+    r = hold_rig()
+    orig, seen = r.core.release_gate, []
+
+    def gate(t, rear):
+        res = orig(t, rear)
+        seen.append(bool(res.releasing))
+        return res
+    r.core.release_gate = gate
+    rows = []
+
+    def step(rec):
+        if seen and seen[-1]:
+            rows.append((r.loop._wait_reason, r.loop.hold_limit_now(), [b for b in rec.seqs]))
+        return r.core.ms.phase == "lower"
+    run_until(r, step)
+    assert len(rows) >= 2
+    assert all(w == "slam_release" for w, _, _ in rows)
+    assert all(lim > ra.HOLD_MAX_M for _, lim, _ in rows[:-1])
