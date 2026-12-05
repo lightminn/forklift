@@ -353,6 +353,8 @@ class FrameRing:
             colors = [c for c in self._streams["color"].kept if c["t0_ns"] >= ta_ns and c["t1_ns"] <= tb_ns]
             paired = self._pair(run, colors)
             frames = tuple(self._depth_out(f, paired.get(i)) for i, f in enumerate(run))
+            if self._lost_probed():  # a loss raised while the window was assembled (Codex 5b-2a round 2 P3)
+                return None
             return FrameWindow(token=self.token, frame_gen=self.frame_gen, camera_generation=self.camera_generation,
                                profile_sha256=self.profile_sha256, mount_record=self.mount_record, frames=frames)
 

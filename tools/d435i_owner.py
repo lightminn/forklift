@@ -198,8 +198,17 @@ class D435iOwner:
             on_lost(lost)  # attached to a lost owner: final from the start
 
     def _detach(self) -> None:
+        """The consumer removed. A loss whose probe is already set is told to the consumer removed here: the loss
+        reads the consumer after it sets the probe, so a detach in between would otherwise drop the notice (Codex
+        5b-2a round 2 P2). The notice is at least once -- ``ImuSource.lost`` counts a repeat as the same loss."""
         with self._guard:
-            self._consumer = None
+            c, self._consumer = self._consumer, None
+            lost = self._lost_flag
+        if lost is not None and c is not None and c[1] is not None:
+            try:
+                c[1](lost)
+            except Exception:  # noqa: BLE001 -- as in the loss itself: the consumer's failure stops nothing
+                pass
 
     # --- life -----------------------------------------------------------------------------------------------------------
     def start(self) -> None:

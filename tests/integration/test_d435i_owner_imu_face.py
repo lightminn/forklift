@@ -17,7 +17,7 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 import d435i_owner as own  # noqa: E402
 from test_d435i_owner import MotionFrame  # noqa: E402
-from test_d435i_owner_ring import (MS, REPO as _R, Clock, depth_cfg_bound, make_owner, owner_cfg, rig,  # noqa: E402
+from test_d435i_owner_ring import (REPO as _R, Clock, depth_cfg_bound, make_owner, owner_cfg, rig,  # noqa: E402
                                    stream)
 from test_depth_device import Frame, Profile  # noqa: E402
 
@@ -133,6 +133,35 @@ def test_a_raising_loss_consumer_still_ends_the_ring():
     o.imu_face().start(lambda *a: None, on_lost=bad)
     rs.context.cb(REMOVED)
     assert o.ring.final == "lost:device_removed"
+    o.close()
+
+
+def test_a_consumer_detached_between_the_probe_and_the_notice_is_still_told(monkeypatch):
+    """Codex 5b-2a round 2 P2: the face stopped after the probe was set but before the loss read the consumer -- the
+    detach itself tells the consumer it removes, so a reported loss never ends a record without its lost row."""
+    rs, *_ = rig()
+    o = make_owner(rs, Clock())
+    o.start()
+    lost = []
+    face = o.imu_face()
+    face.start(lambda *a: None, on_lost=lost.append)
+    real = o._loss_time
+    monkeypatch.setattr(o, "_loss_time", lambda: (face.stop(), real())[1])
+    rs.context.cb(REMOVED)
+    assert lost == ["device_removed"]
+    o.close()
+
+
+def test_a_detach_without_a_loss_tells_nothing():
+    rs, *_ = rig()
+    o = make_owner(rs, Clock())
+    o.start()
+    lost = []
+    face = o.imu_face()
+    face.start(lambda *a: None, on_lost=lost.append)
+    face.stop()
+    rs.context.cb(REMOVED)
+    assert lost == []
     o.close()
 
 

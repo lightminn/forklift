@@ -1151,6 +1151,38 @@ def test_a_failure_after_the_camera_lock_lets_it_go(model, tmp_path, monkeypatch
     assert hold.closed and not hold.started
 
 
+def test_a_held_board_lets_the_camera_go_even_if_the_slam_socket_close_fails(model, tmp_path, monkeypatch, capsys):
+    """Codex 5b-2a review round 2 P2: the board held at the first opening -- the camera is let go and the refusal
+    written whatever the SLAM bridge's close raises."""
+    from forklift_core.live.executor_lock import DeviceBusy
+
+    class Sock:
+        def close(self):
+            raise OSError("socket close failed")
+
+    class FakeSlam:
+        src = type("src", (), {"link": type("link", (), {"sock": Sock()})()})()
+
+        def flush(self):
+            pass
+
+        def summary(self):
+            return {"fake": True}
+
+    monkeypatch.setattr(ro, "_slam_parts", lambda args, lidar: {})
+    monkeypatch.setattr(ro, "_slam_start", lambda args, parts, rec, lidar: FakeSlam())
+
+    def held(self, *a):
+        raise DeviceBusy("/dev/model", {"pid": 4242, "tool": "teleop_bridge"})
+
+    monkeypatch.setattr(ReconnectingLink, "open_first", held)
+    hold = FakeOwnerHold()
+    code, out = _owner_cli(model, tmp_path, monkeypatch, hold, extra=("--slam", str(tmp_path / "slam.sock")))
+    assert code == 2 and hold.closed and not hold.started
+    end = [json.loads(x) for x in out.read_text().splitlines()][-1]
+    assert end["t"] == "end" and end["result"] == "refused" and end["complete"] is False
+
+
 def test_the_imu_config_hash_is_of_the_bytes_parsed(model, tmp_path, monkeypatch, capsys):
     """Codex 5b-2a review round 1 P2: parsed and hashed from one read, whatever happens to the file afterwards."""
     import hashlib

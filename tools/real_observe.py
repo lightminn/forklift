@@ -72,8 +72,7 @@ from forklift_core.sensors.depth_cfg import DEPTH_YAML, depth_config_from, load_
 from forklift_core.sensors.device_lock import CameraLockRefused  # noqa: E402
 from forklift_core.sensors.depth_record import DepthRecorder, side_folder  # noqa: E402
 from forklift_core.sensors.depth_source import DepthSource  # noqa: E402
-from forklift_core.sensors.imu_source import (IMU_YAML, ImuSource, fits_watch, imu_source_config_from,  # noqa: E402
-                                              load_imu_source_config)
+from forklift_core.sensors.imu_source import IMU_YAML, ImuSource, fits_watch, imu_source_config_from  # noqa: E402
 from forklift_core.sensors.lidar_cfg import LIDAR_YAML, load_lidar_config, to_layer_scan  # noqa: E402
 from forklift_core.sensors.scan_feed import RECV_BYTES, ScanFeed, bind_socket  # noqa: E402
 
@@ -621,6 +620,19 @@ def _yaml_load(data: bytes):
     return yaml.safe_load(data.decode("utf-8"))
 
 
+def _close_slam(slam) -> dict:
+    """A refusal's bridge close: flushed and closed; a close that raises is named in the end row, never in place of
+    the refusal (Codex 5b-2a review round 2 P2)."""
+    if slam is None:
+        return {}
+    try:
+        slam.flush()
+        slam.src.link.sock.close()
+    except OSError as exc:
+        return {"slam_close_error": f"{type(exc).__name__}: {exc}"}
+    return {}
+
+
 def _let_go(hold) -> None:
     """A refusal before the owner started: the lock goes (nothing was written or streamed)."""
     if hold is not None:
@@ -875,11 +887,9 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
             try:
                 hold = owner_factory(imu_cfg, owner_cfgs["depth"], owner_cfgs["camera"], imu_gap_max_s)
             except (CameraLockRefused, RuntimeError, ImportError, OSError) as exc:
-                if slam is not None:
-                    slam.flush()
-                    slam.src.link.sock.close()
+                closed = _close_slam(slam)
                 rec.put({"t": "end", "result": "refused", "why": f"camera: {exc}", "complete": False,
-                         "slam": None if slam is None else slam.summary()})  # nothing written to the device
+                         "slam": None if slam is None else slam.summary(), **closed})  # nothing written to the device
                 print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), "result": "refused", "why": f"camera: {exc}"}))
                 return 2
         try:
@@ -891,12 +901,12 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
         try:
             link.open_first(obs.host, time.monotonic_ns())
         except DeviceBusy as busy:
-            if slam is not None:  # the bridge was connected first: closed here, its state in the end row (P3-1)
-                slam.flush()
-                slam.src.link.sock.close()
-            _let_go(hold)
+            try:  # the bridge was connected first: closed here, its state in the end row (P3-1)
+                closed = _close_slam(slam)
+            finally:  # the camera goes whatever the bridge's close does (Codex 5b-2a review round 2 P2)
+                _let_go(hold)
             rec.put({"t": "end", "result": "refused", "why": str(busy), "holder": busy.holder, "complete": False,
-                     "slam": None if slam is None else slam.summary()})
+                     "slam": None if slam is None else slam.summary(), **closed})
             print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), "result": "refused", "why": str(busy)}))
             return 2
         except BaseException:
