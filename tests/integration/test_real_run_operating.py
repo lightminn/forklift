@@ -104,7 +104,7 @@ class Site:
     """A valid temporary operating site (plan 6.1): configs measured, lidar.yaml first, the survey and registry bound
     to it, the S10 precondition record bound to the board this test gives."""
 
-    def __init__(self, root: Path, *, record_over=None, layer_over=None):
+    def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None):
         self.root = root
         cfg = self.cfg = root / "cfg"
         cfg.mkdir(parents=True)
@@ -125,6 +125,8 @@ class Site:
                                                                     "sample_period_us", "baudrate")})
         lidar["mount"]["measured"] = True
         (cfg / "lidar.yaml").write_text(yaml.safe_dump(lidar, sort_keys=False))
+        if cfg_over is not None:
+            cfg_over(cfg)  # 5b-2b: the owner's files, before the survey and the precondition record bind the configs
         # the survey: its report hashes this lidar.yaml (made first) and the chassis
         bundles = root / "bundles"
         bundles.mkdir()
@@ -286,7 +288,7 @@ class Operating:
     """The model on the test's pty, the scan producer, the fake bridge and the run's child."""
 
     def __init__(self, model, tmp_path: Path, site: Site, *, duration_s=120, model_args=(),
-                 product=PRODUCT):
+                 product=PRODUCT, extra_argv=(), fake_owner=None, slam_path=None):
         self.tmp, self.site = tmp_path, site
         self.out = tmp_path / "run"
         self.writes_log = tmp_path / "writes.jsonl"
@@ -305,8 +307,9 @@ class Operating:
         self.scan.start()
         cfg = tmp_path / "child.json"
         cfg.write_text(json.dumps({"argv": site.argv(self.slave_name, self.out, duration_s, tmp_path / "scan.sock",
-                                                     self.bridge.path), "product": product, "serial": SERIAL,
-                                   "writes_log": str(self.writes_log),
+                                                     slam_path or self.bridge.path, *extra_argv),
+                                   "product": product, "serial": SERIAL,
+                                   "writes_log": str(self.writes_log), "fake_owner": fake_owner,
                                    "fd": slave}))
         self.proc = subprocess.Popen([sys.executable, str(REPO / "tests/integration/real_operating_child.py"),
                                       str(cfg)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

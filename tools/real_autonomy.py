@@ -204,7 +204,18 @@ def real_inputs(args) -> dict:
     return {"s10a": args.s10a or REPO / "config/real/s10a.yaml", "settings": args.settings, "vehicle": args.vehicle,
             "watch": args.watch, "layer": args.layer, "budget": args.budget, "lidar_config": args.lidar_config,
             "imu_config": args.imu_config,
-            "preconditions": args.preconditions, "site_record": args.site_record, "registry": args.registry}
+            "preconditions": args.preconditions, "site_record": args.site_record, "registry": args.registry,
+            **_owner_inputs(args)}
+
+
+def _owner_inputs(args) -> dict:
+    """With --imu-device: depth.yaml, and camera_owner.yaml when it exists (optional: absent is the diagnostic owner)."""
+    if getattr(args, "imu_device", None) is None:
+        return {}
+    out = {"depth_config": args.depth_config}
+    if os.path.lexists(args.camera_owner_config):
+        out["camera_owner_config"] = args.camera_owner_config
+    return out
 
 
 def real_run_refused(args) -> list:
@@ -274,7 +285,7 @@ def real_origin_hosts(args) -> tuple:
     return hosts + ((str(args.console_origin_host),) if args.console_lan else ())
 
 
-def run_real(args, *, transport_factory=None) -> int:
+def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
     """The operating run (plan 6.1 steps 2-12). ``transport_factory(device)`` opens the board -- the real
     ``RealTtyTransport.open`` unless a test hands one in (the end-to-end test's pty; the CLI never does). The judgement
     is the assembly's own: nothing here can make it empty."""
@@ -297,10 +308,11 @@ def run_real(args, *, transport_factory=None) -> int:
             return 2
         end = {"t": "end", "reason": None, "opened": []}
         held = SimpleNamespace(tr=None, fd_closed=False, server=None, run=None, sources=None, scan_path=None,
-                               scan_ino=None, scan_keep=None, prep=None, trace=None)
+                               scan_ino=None, scan_keep=None, prep=None, trace=None, owner_hold=None, owner_face=None)
         code = EXIT_FAILED
         try:
-            code = _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory)
+            code = _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
+                              owner_factory or _hold_d435i_owner)
         except Exception as err:  # noqa: BLE001 -- recorded as the end; the cleanup below still runs
             import traceback
 
@@ -316,8 +328,8 @@ def run_real(args, *, transport_factory=None) -> int:
                     pass
         if not ok:
             return rr.EXIT_RECORD
-        if getattr(held, "release_timeout", False):
-            return EXIT_FAILED
+        if getattr(held, "release_timeout", False) or "camera_close_failed" in end:
+            return EXIT_FAILED  # a camera that would not close keeps its lock: never a clean run (Codex 5b-2b r1 P3)
         return code
     finally:
         for s, h in old.items():
@@ -349,7 +361,58 @@ def _open_board(factory, device, rlt, held, end) -> int | None:
     return None
 
 
-def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory) -> int:
+def _hold_d435i_owner(cfgs):
+    """The D435i owner from the configs prep kept (5b-2b): its serial locked, the owner built with that lock; nothing
+    written to the device until the holder starts it."""
+    from d435i_owner import hold_d435i
+
+    return hold_d435i(cfgs.depth, cfgs.camera, accel_hz=cfgs.imu.accel_hz, gyro_hz=cfgs.imu.gyro_hz,
+                      accel_gap_s=cfgs.gap_max_s)
+
+
+def _hold_camera(rr, prep, held, end, owner_factory) -> int | None:
+    """Step 5b (5b-2 plan step 4): the camera's lock and owner, then -- under that lock -- the owner's files compared
+    with prep's bytes (``config_changed_since_prep``), then the owner started and its IMU face kept for the sources.
+    From the lock on, the run's cleanup owns it (``_close_camera``): released if never started, closed then released
+    once a start was tried. None, or the exit code with the end row's reason; no byte has gone to the board."""
+    from forklift_core.sensors.device_lock import CameraLockRefused
+
+    def refuse(reasons):
+        end["reason"] = f"refused:{reasons}"
+        end["refused"] = list(reasons)
+        return 2
+
+    cfgs = rr.owner_configs(prep.owner_files)
+    try:
+        held.owner_hold = hold = owner_factory(cfgs)
+    except CameraLockRefused as err:
+        return refuse([f"camera:{err}"])
+    except (RuntimeError, ImportError, OSError) as err:
+        return refuse([f"camera_unopenable:{type(err).__name__}:{err}"])
+    changed = rr.owner_config_changed(prep.paths, prep.hashes)
+    if changed:
+        return refuse(changed)
+    try:
+        hold.start()
+        held.owner_face = hold.owner.imu_face()
+    except (RuntimeError, OSError, ValueError) as err:
+        return refuse([f"camera_start_failed:{type(err).__name__}:{err}"])
+    return None
+
+
+def _close_camera(held, end) -> None:
+    """The owner closed after the sources (the IMU face detached first), then its lock released; a failed close keeps
+    the lock (the process end frees it) and is named in the end row."""
+    hold = getattr(held, "owner_hold", None)
+    if hold is None:
+        return
+    try:
+        hold.close()
+    except Exception as err:  # noqa: BLE001 -- the record still closes
+        end["camera_close_failed"] = f"{type(err).__name__}: {err}"
+
+
+def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory, owner_factory) -> int:
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))  # console.live, as tools/teleop_bridge.py
     from console.live.server import LiveServer, MediaStore  # noqa: F401 -- imported before the device opens
@@ -362,7 +425,9 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory)
     paths = rr.RunPaths(s10a=inputs["s10a"], settings=args.settings, vehicle=args.vehicle, watch=args.watch,
                         layer=args.layer, budget=args.budget, hil=False,
                         lidar_config=args.lidar_config, imu_config=args.imu_config, preconditions=args.preconditions,
-                        site_record=args.site_record, registry=args.registry, bundle_root=args.bundle_root)
+                        site_record=args.site_record, registry=args.registry, bundle_root=args.bundle_root,
+                        imu_owner=args.imu_device is not None, depth=args.depth_config,
+                        camera_owner=args.camera_owner_config)
     try:
         held.prep = prep = rr.prepare_run(paths, stop=stop)
     except AssemblyRefused as err:
@@ -407,6 +472,14 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory)
             return EXIT_FAILED
         time.sleep(0.005)
     boot = int(tr.first_state.boot_id)
+    # step 5b (5b-2b): the camera, locked after the board and before the sources; its files judged under its lock
+    if args.imu_device is not None:
+        code = _hold_camera(rr, prep, held, end, owner_factory)
+        if code is not None:
+            return code
+        if stop.is_set() or _remaining(deadline) <= 0:
+            end["reason"] = "signal" if stop.is_set() else "real_startup_slow:camera"
+            return EXIT_FAILED
     # step 6: the sources. The scan socket is this run's own: an existing path is refused (never replaced -- an ending
     # run's cleanup must not unlink a newer run's receiver, impl round 1 P2-2), and only the inode bound here is
     # removed at the end
@@ -417,7 +490,10 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory)
         return 2
     try:
         held.sources = sources = rr.make_real_sources(prep, host, tr, scan_sock=sock, slam_socket=args.slam_bridge,
+                                                      imu_device=held.owner_face,
                                                       connect_timeout_s=max(0.001, _remaining(deadline)))
+        if args.imu_device is not None:  # C7's answer for the owner's IMU, with its reason (5b-2 plan step 5)
+            record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified), "reason": sources.imu_reason})
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
         held.run = run = rr.assemble_run(prep, sources, events=record.put)
     except AssemblyRefused as err:
@@ -493,6 +569,11 @@ def _run_session(run, sources, duration_s, stop, record, held, end):
         except Exception as err:  # noqa: BLE001
             closing = f"closing_exception:{type(err).__name__}:{err}"
         end["closing"] = closing
+        try:  # the IMU delay spread's final row, after the closing (5b-2 plan step 6)
+            pace = getattr(run, "imu_delay", None) or rr_imu_pace()
+            pace.tick(getattr(sources, "imu", None), record, time.monotonic_ns(), final=True)
+        except Exception as err:  # noqa: BLE001 -- the check then reads the record as undecidable
+            end.setdefault("end_fields_error", f"imu_delay_diag:{type(err).__name__}:{err}")
         try:  # the DISARM evidence first, on its own (impl round 6 P3)
             loop = run.loop
             end.update(closing_started_ns=loop.closing_started_ns, closing_confirmed_ns=loop.closing_confirmed_ns,
@@ -508,6 +589,12 @@ def _run_session(run, sources, duration_s, stop, record, held, end):
         except Exception as err:  # noqa: BLE001
             end.setdefault("end_fields_error", f"summary:{type(err).__name__}:{err}")
     return reason, closing
+
+
+def rr_imu_pace():
+    from forklift_core.live.real_run import ImuDelayPace
+
+    return ImuDelayPace()
 
 
 def _settle_closes(run, end, reason, held=None):
@@ -627,7 +714,10 @@ def _real_cleanup(held, record, end) -> bool:
                     if held.prep is not None and held.prep.jobs is not None:
                         held.prep.jobs.close()
             finally:
-                lost = None if held.tr is None else held.tr.lost
+                try:
+                    _close_camera(held, end)  # after the sources: the IMU face is detached by their closer first
+                finally:
+                    lost = None if held.tr is None else held.tr.lost
                 if lost is not None:
                     end["device_lost"] = dict(lost)
                 if getattr(held, "release_timeout", False):
@@ -1136,6 +1226,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="--run --client real: judge the preconditions on the board's first STATE, write nothing, exit")
     ap.add_argument("--scan-socket", default=None, help="--client real: the scan container's datagram socket path")
     ap.add_argument("--slam-bridge", default=None, help="--client real: the real-mode SLAM bridge's Unix socket")
+    ap.add_argument("--imu-device", choices=("d435i",), default=None,
+                    help="--run --client real only: the operating IMU from the D435i owner (5b-2b); C7 qualifies it")
+    ap.add_argument("--depth-config", type=Path, default=REPO / "config/real/depth.yaml",
+                    help="with --imu-device: the owner's depth.yaml (its mount.record ties the level reference)")
+    ap.add_argument("--camera-owner-config", type=Path, default=REPO / "config/real/camera_owner.yaml",
+                    help="with --imu-device: camera_owner.yaml (absent: the owner's ring diagnostic only)")
     ap.add_argument("--site-record", type=Path, default=None, help="--client real: the site record (plan 2.8)")
     ap.add_argument("--bundle-root", type=Path, default=None, help="--client real: SLAM_BUNDLE_ROOT (plan 2.8)")
     ap.add_argument("--registry", type=Path, default=REPO / "config/slam_map_bundles.yaml",
@@ -1167,6 +1263,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.imu_device is not None and not (args.run and args.client == "real" and not args.precheck):
+        # printed only, before any branch can write --out or open a device (5b-2 plan step 4)
+        _write({"run": False, "refused": ["imu_device_only_on_the_operating_run"], "opened": []}, None)
+        return 2
     if args.run and args.client == "real" and args.precheck:
         if args.hil or args.replay is not None:  # printed only: a REAL invocation never writes --out early
             _write({"run": False, "refused": ["real_with_hil" if args.hil else "real_with_replay"], "opened": []}, None)

@@ -15,6 +15,13 @@ timing:
   delay_bound_s: null
   measured: false
   provisional_delay_bound_s: 0.03  # observe-run diagnostics only: the intervals recorded until the bound is measured
+  # an approval other than a measurement (design 2.3, 5b-2b): `basis: engineering` only by a lead's exception
+  # decision (decision_id, basis_doc) for one owner capture (applies_to: {profile_sha256}), with delay_bound_s set and
+  # measured false; null until then. The operating run's C7 also checks the opened owner's fingerprint against it
+  basis: null
+  decision_id: null
+  basis_doc: null
+  applies_to: null
 generation:
   # a new producer generation (never joined to the old one by the watch, design 5) on: no accel sample received for
   # receive_gap_s (the same device clock goes on); a new device clock -- the device lost, its time going back more

@@ -45,13 +45,16 @@ from pathlib import Path
 
 import yaml
 
-__all__ = ["IMU_YAML", "ImuSource", "ImuSourceConfig", "fits_watch", "load_imu_source_config", "replay"]
+__all__ = ["IMU_YAML", "ImuSource", "ImuSourceConfig", "ImuSourceLost", "ImuTimingApproval", "fits_watch",
+           "imu_timing_approval", "load_imu_source_config", "replay"]
 
 IMU_YAML = Path(__file__).resolve().parents[3] / "config" / "real" / "imu.yaml"
 WRAP_US = 1 << 32
 MISMATCH_SLACK_NS = 1_000_000  # the delay spread allowed between two samples: the bound + 1 ms + DRIFT x their
 DRIFT = 1e-4  # device time apart (100 ppm of device clock drift against the host's)
 MARKS_PER_CALL = 64  # boundaries applied by one generation() call
+DIAG_BIN_NS = 100_000  # the delay spread's histogram bin (0.1 ms): p99 is read from it in bounded memory
+LOCK_POLL_S = 0.002  # a read waiting on the queue lock looks at the owner's loss probe this often (5b-2b r2 P2)
 
 
 @dataclass(frozen=True)
@@ -106,6 +109,65 @@ def imu_source_config_from(raw) -> ImuSourceConfig:
     return cfg
 
 
+APPROVAL_KEYS = ("basis", "decision_id", "basis_doc", "applies_to")
+BASES = ("engineering",)
+
+
+@dataclass(frozen=True)
+class ImuTimingApproval:
+    """The delay bound's approval other than a measurement (design 2.3, 5b-2b): a lead's exception decision with its
+    document, for one owner capture (``profile_sha256``)."""
+    basis: str
+    decision_id: str
+    basis_doc: str
+    profile_sha256: str
+    delay_bound_s: float
+
+
+def _hex64(v) -> bool:
+    return isinstance(v, str) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
+
+
+def imu_timing_approval(raw) -> ImuTimingApproval | None:
+    """The parsed ``imu.yaml``'s ``timing`` approval, or None (``basis: null``, or an older file without the keys).
+    Kept out of ``ImuSourceConfig`` so a record's config header keys stay what they were (design 2.3). ``engineering``
+    needs ``decision_id``, ``basis_doc``, ``applies_to: {profile_sha256}`` and a bound, and never comes with
+    ``measured: true`` (Codex 5b-2 plan round 2 P2-4); with ``basis: null`` the other three are null."""
+    t = raw["timing"] if isinstance(raw, dict) and isinstance(raw.get("timing"), dict) else None
+    if t is None:
+        raise ValueError("imu timing approval: timing")
+    basis = t.get("basis")
+    if basis is None:
+        if any(t.get(k) is not None for k in APPROVAL_KEYS[1:]):
+            raise ValueError("imu timing approval: decision_id, basis_doc and applies_to need a basis")
+        return None
+    if basis not in BASES:
+        raise ValueError(f"imu timing approval: timing.basis must be one of {BASES} or null (a measurement is "
+                         "timing.measured)")
+    if t.get("measured") is True:
+        raise ValueError("imu timing approval: an engineering basis is never measured: true")
+    for k in ("decision_id", "basis_doc"):
+        if not isinstance(t.get(k), str) or not t[k].strip():
+            raise ValueError(f"imu timing approval: an engineering basis needs timing.{k}")
+    a = t.get("applies_to")
+    if not isinstance(a, dict) or set(a) != {"profile_sha256"} or not _hex64(a["profile_sha256"]):
+        raise ValueError("imu timing approval: timing.applies_to must be exactly {profile_sha256} as sha256 hex")
+    bound = _pos(t.get("delay_bound_s"), "timing.delay_bound_s", allow_none=True)
+    if bound is None:
+        raise ValueError("imu timing approval: an engineering basis needs timing.delay_bound_s")
+    return ImuTimingApproval(basis=basis, decision_id=t["decision_id"], basis_doc=t["basis_doc"],
+                             profile_sha256=a["profile_sha256"], delay_bound_s=bound)
+
+
+class ImuSourceLost(RuntimeError):
+    """An operating source's read after the owner's loss probe was set: the read gives no batch (the loop asks the
+    generation in the same tick, design 2.3 / 5b-2 plan round 9)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"imu_source_lost:{reason}")
+        self.reason = reason
+
+
 def fits_watch(cfg: ImuSourceConfig, gap_max_s: float, *, bound_s: float | None = None,
                accel_hz: float | None = None) -> bool:
     """An armed watch can hold on this source: a sample's end minus the previous one's start -- one accel period
@@ -147,10 +209,20 @@ def _device_step(last: int, dev: int, src: str, folded: bool) -> tuple[int, bool
 
 
 class ImuSource:
-    def __init__(self, cfg: ImuSourceConfig, *, operating: bool, record: bool = False, now_ns=time.monotonic_ns):
-        if operating and (not cfg.measured or cfg.delay_bound_s is None):
+    def __init__(self, cfg: ImuSourceConfig, *, operating: bool, record: bool = False, now_ns=time.monotonic_ns,
+                 approval: ImuTimingApproval | None = None, loss_probe=None):
+        """``approval``: a verified ``imu_timing_approval`` for this config's bound -- an operating source stands on
+        it or on a measured bound (design 2.3; whether it fits the opened owner is C7's). ``loss_probe``: the
+        owner's lock-free ``loss_probe()`` -- ``generation()`` and ``samples()`` read it before and after their
+        work, the loss then being this source's final boundary at once (5b-2 plan rounds 7-9)."""
+        if approval is not None and (cfg.delay_bound_s is None or approval.delay_bound_s != cfg.delay_bound_s):
+            raise ValueError("imu_source:approval_not_for_config")
+        if operating and (cfg.delay_bound_s is None or not (cfg.measured or approval is not None)):
             raise ValueError("imu_source:delay_unmeasured")  # design 5: diagnostic until the bound is measured
         self.cfg, self.operating, self._now = cfg, operating, now_ns
+        self.approval = approval
+        self._probe = loss_probe
+        self._probe_seen = False
         bound = cfg.delay_bound_s if cfg.delay_bound_s is not None else cfg.provisional_delay_bound_s
         self.bound_ns = int(round(bound * 1e9))
         self._gap_ns = int(round(cfg.receive_gap_s * 1e9))
@@ -172,6 +244,11 @@ class ImuSource:
         self._lost_open = False  # a loss reported and no sample received since: more reports are the same loss
         # loop side
         self._gen = 1
+        # the last generation() answer and, once the loop has seen the owner's probe set, the one past it: answers
+        # never go back and a seen loss is a new generation whatever the queue's counters say mid-update (5b-2b r2 P1)
+        self._answered: int | None = None
+        self._loss_floor: int | None = None
+        self._seen = self._gen  # the newest generation the loop was given: an answer or a sample's tag
         self.generation_why: str | None = None
         self._boundary_ns: int | None = None  # the latest boundary's time: a new sample's lo must not precede it
         # why the source gives nothing more: "clock_mismatch" (the bound broken, round 1 P1-3) or a change of device
@@ -194,6 +271,9 @@ class ImuSource:
                        "lost": 0, "generations": 0}
         self._record = record
         self._rows: list = []
+        # 5b-2b withdrawal input (design 2.3): each judged sample's delay spread against the earlier samples of its
+        # device clock -- the quantity the mismatch judgement holds to the bound -- as a max and a bounded histogram
+        self._diag_n, self._diag_max, self._diag_hist, self._diag_mismatch = 0, None, {}, None
 
     @property
     def bound_broken(self) -> bool:
@@ -260,6 +340,22 @@ class ImuSource:
         if head is not None:
             self._add_mark(head, at_head=True)
 
+    def _probed_locked(self) -> str | None:
+        """(under the lock) the owner's loss probe: once set, the loss is queued as ``lost()`` queues it (a loss
+        already reported is the same loss) and its reason returned."""
+        p = self._probe
+        why = None if p is None else p()
+        if why is None:
+            return None
+        if not self._probe_seen:
+            self._probe_seen = True
+            if not self._lost_open:
+                self.counts["lost"] += 1
+                self._lost_open = True
+                now = int(self._now())
+                self._add_mark(("m", now, "lost:" + str(why), now, 1, True, now), at_head=False)
+        return str(why)
+
     def lost(self, why: str, at_ns: int | None = None) -> None:
         """The device gone (from any thread): a final boundary after the samples received so far. Reported again
         before any sample is received, it is the same loss (counted only -- round 2 P2, round 3 P3). ``at_ns``: when
@@ -311,16 +407,56 @@ class ImuSource:
         now = int(self._now())
         self.last_generation_ns = now  # a record keeps it: a gap seen with no sample after it replays (round 5 P2)
         marks = []
-        with self._lock:
+        if not self._lock_or_probe():
+            return self._answer(None)
+        try:
+            self._probed_locked()
             self._mark_gap(now)
             while self._queue and self._queue[0][0] == "m" and len(marks) < MARKS_PER_CALL:
                 m = self._queue.popleft()
                 self._npend -= m[4]
                 marks.append(m)
             pending = self._npend
+        finally:
+            self._lock.release()
         for m in marks:
             self._apply_mark(m)
-        return self._gen + pending
+        if self._probe is not None:  # read again right before the answer: a loss raised while this read ran (5b-2b)
+            if not self._lock_or_probe():
+                return self._answer(None)
+            try:
+                self._probed_locked()
+                pending = self._npend
+            finally:
+                self._lock.release()
+        return self._answer(self._gen + pending)
+
+    def _lock_or_probe(self) -> bool:
+        """Take the queue lock (True) -- or, with the owner's probe set, give up on it while another thread holds it
+        (False), even when the probe is set only while this read already waits (Codex 5b-2b round 2 P2): the tick
+        that sees the loss never waits on the lock. Without a probe it simply waits."""
+        p = self._probe
+        if p is None:
+            self._lock.acquire()
+            return True
+        while True:
+            if p() is not None:
+                return self._lock.acquire(blocking=False)
+            if self._lock.acquire(timeout=LOCK_POLL_S):
+                return True
+
+    def _answer(self, counted: int | None) -> int:
+        """The generation handed out: ``counted`` (the samples' own plus the queued boundaries; None when the lock
+        was given up on a set probe), never below an earlier answer, and once the probe is seen set at least one past
+        the answer before it -- a loss read between ``lost()``'s flag and its boundary is still a new generation
+        (Codex 5b-2b round 2 P1). The boundary, once queued, counts to the same number."""
+        p = self._probe
+        if self._loss_floor is None and p is not None and p() is not None:
+            self._loss_floor = self._seen + 1
+        got = [v for v in (counted, self._loss_floor, self._answered) if v is not None]
+        self._answered = max(got)
+        self._seen = max(self._seen, self._answered)
+        return self._answered
 
     def samples(self, upto_ns: int, limit: int) -> list:
         """``(gen, lo, hi, accel)`` of the accel samples received up to ``upto_ns``, oldest first. At most ``limit``
@@ -329,8 +465,15 @@ class ImuSource:
         out = []
         taken = 0
         self.last_read_capped = False
+        self._raise_if_probed()
+        polls = self.operating and self._probe is not None
         while True:
-            with self._lock:
+            if polls:
+                if not self._lock_or_probe():
+                    self._raise_if_probed()  # the probe set while the lock is held elsewhere: no batch
+            else:
+                self._lock.acquire()
+            try:
                 if not self._queue or self._queue[0][1] > int(upto_ns):
                     break
                 if taken >= int(limit):
@@ -341,6 +484,8 @@ class ImuSource:
                     self._nq -= 1
                 else:
                     self._npend -= e[4]
+            finally:
+                self._lock.release()
             taken += 1
             if e[0] == "m":
                 self._apply_mark(e)
@@ -348,7 +493,26 @@ class ImuSource:
             item = self._take(*e[1:])
             if item is not None:
                 out.append(item)
+        self._raise_if_probed()  # right before the batch is given: a loss raised during the read drops it (5b-2b)
+        if out:
+            self._seen = max(self._seen, out[-1][0])
         return out
+
+    def _raise_if_probed(self) -> None:
+        """An operating source's read once the owner's probe is set: no batch, ``ImuSourceLost`` (the loop's
+        exception path asks ``generation()`` in the same tick, whatever the cap). An observation source records on
+        through the loss marker instead (5b-2 plan round 10 P3)."""
+        if not self.operating or self._probe is None:
+            return
+        why = self._probe()  # lock-free: a set probe raises whoever holds the queue lock (Codex 5b-2b r1 P2-1)
+        if why is None:
+            return
+        if self._lock.acquire(blocking=False):
+            try:
+                self._probed_locked()  # the loss queued now when the lock is free; else at the next generation()
+            finally:
+                self._lock.release()
+        raise ImuSourceLost(str(why))
 
     def _take(self, host, dev_us, ts_ms, dom, xyz):
         dev, dev_src = _device_us(dev_us, ts_ms, dom)
@@ -397,6 +561,8 @@ class ImuSource:
         off10 = 10 * (host - 1000 * ext)
         b, a = off10 - ext, off10 + ext
         tol10 = 10 * (self.bound_ns + MISMATCH_SLACK_NS)
+        if self._min_b is not None:
+            self._note_spread(max(b - self._min_b, self._max_a - a, 0), tol10)
         if self._min_b is not None and (b - self._min_b > tol10 or self._max_a - a > tol10):
             # the delays of this clock's samples spread wider than the bound allows: the bound is broken (or a
             # restart the step cannot see). Nothing is given from here on (design 3.1; round 1 P1-3)
@@ -410,6 +576,33 @@ class ImuSource:
             # round 2 P1-2): not counted toward the new generation
             return "before_boundary"
         return "ok"
+
+    def _note_spread(self, spread10: int, tol10: int) -> None:
+        """``spread10``: the spread in the judgement's own units (10 x ns), compared there; kept rounded up in ns."""
+        spread_ns = -(-spread10 // 10)
+        self._diag_n += 1
+        self._diag_max = spread_ns if self._diag_max is None else max(self._diag_max, spread_ns)
+        k = spread_ns // DIAG_BIN_NS
+        self._diag_hist[k] = self._diag_hist.get(k, 0) + 1
+        if spread10 > tol10 and self._diag_mismatch is None:
+            self._diag_mismatch = spread_ns  # the clock_mismatch's own sample: withdrawal evidence (plan step 6)
+
+    def delay_diag(self) -> dict:
+        """The withdrawal input (design 2.3, 5b-2 plan step 6): over the judged samples of this device clock, the
+        delay spread's max and p99 (bin upper edge) against half the bound, the mismatch's own spread if the bound
+        broke, and why the source stopped. ``exceeded`` None: no sample judged yet (undecidable). Loop side only."""
+        half = self.bound_ns // 2
+        p99 = None
+        if self._diag_n:
+            need, seen = 0.99 * self._diag_n, 0
+            for k in sorted(self._diag_hist):
+                seen += self._diag_hist[k]
+                if seen >= need:
+                    p99 = min((k + 1) * DIAG_BIN_NS, self._diag_max)
+                    break
+        exceeded = None if not self._diag_n else bool(self._diag_max > half or self._diag_mismatch is not None)
+        return {"n": self._diag_n, "bound_ns": self.bound_ns, "half_bound_ns": half, "max_ns": self._diag_max,
+                "p99_ns": p99, "exceeded": exceeded, "mismatch_ns": self._diag_mismatch, "stopped": self.stopped}
 
     def drain_rows(self) -> list:
         rows, self._rows = self._rows, []

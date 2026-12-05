@@ -390,6 +390,10 @@ class OwnerImuFace:
     def stop(self) -> None:
         self.owner._detach()  # noqa: SLF001
 
+    def loss_probe(self) -> str | None:
+        """The owner's lock-free loss probe (5b-2b: the operating ``ImuSource`` reads it)."""
+        return self.owner.loss_probe()
+
     def profile_info(self) -> dict:
         o = self.owner
         return {**o.src.profile_info(),

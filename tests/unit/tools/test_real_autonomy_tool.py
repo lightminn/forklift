@@ -619,3 +619,24 @@ def test_an_opening_whose_claim_release_timed_out_ends_with_release_timeout():
     tr = object()
     held = SimpleNamespace()
     assert tool._open_board(lambda d: tr, "/dev/x", rlt, held, {"reason": None}) is None and held.tr is tr
+
+
+# --- 5b-2b: --imu-device d435i only on the operating run -------------------------------------------------------------
+@pytest.mark.parametrize("argv, out", [
+    (["--dry-assemble"], True),
+    (["--run", "--hil", "--duration-s", "1"], True),
+    (["--run", "--client", "real", "--precheck", "--device", "/dev/null"], False),
+    (["--run", "--client", "hil", "--duration-s", "1"], True),
+])
+def test_the_imu_device_is_refused_outside_the_operating_run(tmp_path, capsys, argv, out):
+    extra = ["--out", str(tmp_path / "out.json")] if out else []
+    assert tool.main([*argv, *extra, "--imu-device", "d435i"]) == 2
+    rec = json.loads(capsys.readouterr().out)
+    assert rec["refused"] == ["imu_device_only_on_the_operating_run"] and rec["opened"] == []
+    assert not (tmp_path / "out.json").exists()  # never written: no device was opened
+
+
+def test_the_imu_device_names_one_device(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        tool.main(_real_args(tmp_path, "--imu-device", "d455"))
+    capsys.readouterr()
