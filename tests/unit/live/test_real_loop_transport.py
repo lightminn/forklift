@@ -234,3 +234,24 @@ def test_the_release_wait_ticks_are_wait_frames_and_keep_the_allowance():
     assert len(rows) >= 2
     assert all(w == "slam_release" for w, _, _ in rows)
     assert all(lim > ra.HOLD_MAX_M for _, lim, _ in rows[:-1])
+
+
+def test_the_tick_that_schedules_the_release_already_stands_on_a_wait_frame():
+    """PR-a 5 (Codex transport plan round 18 P2): the extract -> transport transition schedules the release late in
+    its tick; that very tick's output is the wait frame too (wheels 0 in what it writes, no earlier DRIVE continued)."""
+    r = hold_rig()
+    hits = []
+
+    def step(rec):
+        before = step.pending
+        step.pending = (r.core.slam or {}).get("pending_release")
+        if before is None and step.pending is not None:
+            sent = {seq: m for _, _, seq, m in r.transport.sent}
+            hits.append((r.loop._wait_reason, [sent.get(s) for s in rec.seqs]))
+        return bool(hits)
+    step.pending = None
+    run_until(r, step)
+    why, frames = hits[0]
+    assert why == "slam_release"
+    drives = [m for m in frames if isinstance(m, Drive)]
+    assert all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in drives)

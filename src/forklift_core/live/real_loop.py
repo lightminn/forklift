@@ -697,6 +697,15 @@ class RealLoop:
         self._emit({"t": "recovery_record", "event": "close_asked", "recovery_id": rid, "field_recovery": cid})
         return DEFERRED, {"defer_key": ("record_close",) + key}
 
+    def _release_scheduled(self) -> bool:
+        """The hold's release scheduled in this tick after the gate read it (the extract -> transport or withdraw ->
+        settle transition; Codex transport plan round 18 P2): the core's own reading (``release_gate``)."""
+        core = self.core
+        slam = core.slam
+        if slam is None or slam.get("pending_release") is None:
+            return False
+        return not (core.ms.phase == "settle" and core._raised_settle_on())  # noqa: SLF001 -- release_gate's rule
+
     def _withdrawn_close(self, now_ns: int, mission_id) -> None:
         """Transport plan PR-a 7: the operator's withdrawn answer was applied (``cargo.confirm_out``) in this mission --
         this claim's durable insert record of the same mission closes as ``withdrawn`` on the writer thread, bound to
@@ -3083,7 +3092,7 @@ class RealLoop:
             elif arrival_wait is not None:
                 requested_speed, curvature, dwell_hold = 0.0, 0.0, True
                 self._wait_reason = arrival_wait  # the wait frame: wheels 0 at once, the old queue dropped
-            elif gate_.releasing:
+            elif gate_.releasing or self._release_scheduled():
                 # transport plan PR-a 5 (Codex round 17 P2): the hold's deferred release stands on wait frames -- no
                 # continuation of an earlier moving DRIVE while the release waits (the extract's allowance holds)
                 requested_speed, curvature, dwell_hold = 0.0, 0.0, True
