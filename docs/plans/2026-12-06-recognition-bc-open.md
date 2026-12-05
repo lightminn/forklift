@@ -1,4 +1,4 @@
-# ⑩b-2/3 — open B, C and C_reverse missions on the real truck (2026-12-06, 19th edition)
+# ⑩b-2/3 — open B, C and C_reverse missions on the real truck (2026-12-06, 20th edition)
 
 ## Purpose
 
@@ -179,8 +179,8 @@ Codex P1-2.
     reach unset when support fails.
   - `short_of_lift_minimum` is judged at the settled pre-lift check. A predicted shortfall is the warning
     `support_short_predicted` (Codex round 6 P2-4).
-- **Fork trial:** `fork_trial_not_ready`. With today's `fork_trial: null` every real C refuses here until ⑨-2
-  measures it. That is a physical gate, so it stays.
+- **Fork trial:** a measured fork trial that says the blades do not fit refuses. A null trial uses the nominal fork
+  geometry with `fork_trial_nominal` and the 0.06 m/s insert cap (7a).
 - **Hold:** valid at the transition, at the first insert write and during the insert (`hold_expired_before_insert`).
 - **Region and identity:** `c_region_exceeded` ends the mission and sends the operator back to B; also
   `parent_invalid`, the camera token, `reloc_key`, the mount and `stop_ended`.
@@ -219,15 +219,32 @@ Codex P1-2.
   `profile.js`) and the recovery action ("B부터", "재위치추정 뒤 B"). It is shown on the live panel and kept in the
   mission record. There is no approval gate for advisory warnings.
 
-### 7a. Mount prerequisite
+### 7a. Unmeasured inputs: nominal values with a warning (lead 2026-12-06)
 
-- Real B/C recognition needs the measured camera mount. `mount_from_depth()` refuses the null transform and real
-  assembly then leaves recognition off (`real_recognition_feed.py` 58, `real_run.py` 919).
-- The camera-mount measurement (`tools/real_calibrate.py camera-mount`) is therefore an explicit prerequisite of real
-  B/C operation.
-- The console shows `mount_unmeasured` as the recognition's off reason, with the action "카메라 마운트 측정"
-  (Codex round 10 P1-1).
-- This is not a refusal added by this plan; the feed already stops there.
+This follows the user's 2026-12-05 decision for unmeasured LiDAR mount and chassis dimensions: use the nominal value,
+warn, and proceed.
+
+- **Camera mount.**
+  - With `mount.base_from_optical: null`, recognition no longer stays off. It uses the model's nominal mount: the
+    measured-chassis carriage mount `carriage_low_measured`, base_link (0.619, 0, 0.27) m with a 0.10 rad down tilt,
+    from the near-field mount study (`sim/isaac/perception_adapter.py` 78). It is valid at lift 0.
+  - The mount is copied into `config/real/depth.yaml` as `mount.nominal` with that provenance.
+  - Every observation, registration and mission record carries the warning `mount_unmeasured`, and the console shows
+    it with the action "카메라 마운트 측정".
+  - `mount_from_depth()` takes the nominal only when the measured one is null. A measured mount always wins.
+- **Fork trial.**
+  - With `fork_trial: null`, C is not refused. The lateral fit is computed from the nominal fork geometry
+    (`dls08_measured`: spacing 0.3725 m, blade width 0.055 m, thickness 0.025 m, centre height 0.04 m) against the
+    pallet's pocket walls.
+  - The run gets the warning `fork_trial_nominal`, and the insert speed is capped at 0.06 m/s, as with the
+    pocket-evidence shortfall decision.
+  - A measured `fork_trial` whose fit says the blades do not fit still refuses (physical judgement).
+  - **Open:** the pocket wall positions of the bundled pallet have no measured or estimated value
+    (`front_row_walls_cm` / face leg widths null; `tools/bundled_pallet_model.py` `ESTIMATES_CM` has none). Until the
+    lead decides how to get them (asked 2026-12-06), C stops right before the insert with `fork_fit_unknown`. B, C
+    observation, registration and the C approach run.
+- **Full transport.** Operating C stops at the lift for now. When the pipeline's PR-c turns on operating full
+  transport, B and C open with it through the same option. No separate gate for B/C.
 
 ### 8. Error inputs, frames and units
 
@@ -238,7 +255,8 @@ Codex P1-2.
   - relative yaw: the measured relative pose;
   - the blades and usable depth: `bundled_pallet_measurements.yaml`.
 
-  A missing or invalid value refuses the action it guards (`depth_unknown`, `fork_trial_not_ready`), never a default.
+  An unmeasured mount or fork trial uses the nominal value with its warning (7a). Any other missing or invalid
+  value refuses the action it guards (`depth_unknown`, `fork_fit_unknown`), never a silent default.
   The reverse travel's odometry error is included in the along term.
 - **Frames.**
   - Recognition gives the front face in `base_link`. The registration and planner use the pallet centre in the map
@@ -366,6 +384,8 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
         `slam_bound_unqualified`.
       - The operator's B confirmation shows the hull, the stand point and the swept area. That geometry is frozen
         with the confirmation (decision 4).
+      - `slam_bound_unqualified` is shown as a warning on that **existing** start-confirmation screen. It adds no
+        button, step or re-entry (lead 2026-12-06).
       - **Before confirmation.** The confirmation shows a conservative envelope computed without the planner: the
         `b_observe_rear` start tolerance to the stand point, grown by the B bounds.
       - **At adoption.** The adopted plan's stand and swept area must lie inside the confirmed geometry.
@@ -591,7 +611,7 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
     centimetre-scale braking still adopts.
   - A later DRIVE split across ticks with a sweep failure before its continuation: the mission reason is
     `b_sweep_bound`, not `link_stuck`; resync and DISARM still run.
-  - With the mount unmeasured, the console shows `mount_unmeasured`.
+  - With the mount unmeasured, recognition runs on the nominal mount and the console shows `mount_unmeasured`.
 - **Token.** It is lost while the range is re-judged in the hook, so the piece is refused.
 - **Operating rig: hold.** With `slam` bypassed, the hold is exceeded after the first-move check. No new moving DRIVE
   goes out and the remaining continuation is refused (Codex round 4 new P2).
@@ -647,7 +667,13 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   - Insert end on the relative pose.
   - Lift only after the settled minimum support.
   - The operating C ends `s10_lifted`.
-- **Fork trial input.** A fixture `fork_trial` in tests. The real config's `null` gives `fork_trial_not_ready`.
+- **Fork trial input.**
+  - Tests use a fixture `fork_trial`.
+  - A `null` trial gives the nominal fit with `fork_trial_nominal` and an insert speed ≤ 0.06 m/s.
+  - A measured non-fitting trial refuses.
+  - Missing pocket walls give `fork_fit_unknown` before the insert.
+- **Mount.** A null measured mount runs recognition on the nominal mount with `mount_unmeasured`; a measured mount
+  overrides it.
 - **Operating HIL.** A normal C insert and lift through the production ring with fixture physical inputs. Also a
   depth-gap token refusal, and a reverse cusp with unknown space behind it stopping on the drive permission.
 - **No B → C → transport HIL in this plan.** PR-a's HIL sources (`make_hil_sources`) give no recognition feed.
@@ -697,4 +723,5 @@ runs29 for each PR (shared simulator boundary).
 | Codex round 16 | Round 14/15 resolved; P2: seed the steering interval at ARM. | Extremes seeded from the STATEs around the ARM write and the arming zero's target; test. |
 | Codex round 17 | P2: the ARM-time angle can fall between reports. | Seed widened by slew rate × the largest STATE gap; mechanical limits after a continuity break; tests. |
 | Codex round 18 | The slew limit is on `steer_ref`, not on the physical angle; round 17 P2 remains. | Seed = mechanical steering limits (no qualified bound); the cost is small at the 0.06 m/s cap; test that a normal B still adopts. |
+| Lead 2026-12-06 | `slam_bound_unqualified` only as a warning on the existing screen; unmeasured mount and fork trial use nominal values with warnings (user decision 2026-12-05); full transport follows PR-c. | 7a rewritten: nominal mount, nominal fork fit with `fork_trial_nominal` and a 0.06 m/s insert cap, measured misfit still refuses; pocket walls open (asked); B/C open with PR-c. |
 | Independent review ③ (fresh Codex thread; agy Gemini quota exhausted, 58 h) | 15 unstated premises: zone supervision, error-input owners, blade corners and the stop envelope, `c_region` definition, containment beyond the candidate, reverse and C5, command-to-STATE proof, face frame after arrival, memory handoff vs the design, frames and units, range verdict at write, entry points, early support refusal, hold expiry vs the design, warning visibility. | Decisions 7–8 added; per-write range verdict; command-settle proof; explicit design amendments (4.4 forward-only, 4.5 durable-only, 5.3 substitute pose); `support_short_predicted` as a warning with the hard check at the settled pre-lift; blade-corner and `DrivePermission` checks; `c_region` definition; tests. |
