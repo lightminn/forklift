@@ -1350,8 +1350,13 @@ class RealLoop:
         declaration (6, 7b; f1: 7c-2b, lead #623 decision 2)."""
         if ("slam" in self._tick_bypass or "d5_pocket" in self._tick_bypass or "f1" in self._tick_bypass
                 or self._declared() or self.core.mission_kind == "B"):  # 10b-2: B at A's supervised cap
-            return min(self.max_speed_mps, self.declared_speed_mps)  # 5d: the D5 bypass keeps the insertion's low speed
+            return self._b_speed_cap()  # 5d: the D5 bypass keeps the insertion's low speed
         return self.max_speed_mps
+
+    def _b_speed_cap(self) -> float:
+        """B's own command cap (A's supervised one), whatever mission runs now: the confirmation and the preparation
+        size B's reach by it, as the command output caps B by it (Codex 10b-2 impl round 6 P2)."""
+        return min(self.max_speed_mps, self.declared_speed_mps)
 
     def _tracker(self):
         return None if self.core.slam is None else self.core.slam.get("tracker")
@@ -3107,7 +3112,7 @@ class RealLoop:
         from forklift_core.planning import b_approach as ba
 
         return ba.sweep_reach(self.core.geometry.unloaded_footprint,
-                              speed_mps=self._speed_cap() + self.B_PREVIEW_SPEED_SLACK_MPS, **self._b_stop_model())
+                              speed_mps=self._b_speed_cap() + self.B_PREVIEW_SPEED_SLACK_MPS, **self._b_stop_model())
 
     def _b_confirm_status(self):
         """real_status.b_confirm: the geometry a B confirmation would bind, for the newest registration when it is

@@ -564,7 +564,7 @@ def test_the_preview_area_is_grown_by_the_transmit_stopping_reach():
     r.plan = Detour(r.stand_x)
     assert say_submit(r, b_ready(r), ticks=8) == "b_plan_changed"
     reach = ba.sweep_reach(r.core.geometry.unloaded_footprint,
-                           speed_mps=r.loop._speed_cap() + r.loop.B_PREVIEW_SPEED_SLACK_MPS,  # noqa: SLF001
+                           speed_mps=r.loop._b_speed_cap() + r.loop.B_PREVIEW_SPEED_SLACK_MPS,  # noqa: SLF001
                            **r.loop._b_stop_model())  # noqa: SLF001
     assert reach > 0.0
     area = Rectangle(*r.loop.real_status(r.now)["b_confirm"]["area"])
@@ -832,4 +832,20 @@ def test_the_hull_reach_is_sized_for_a_valid_moving_reading():
     """Codex 10b-2 impl round 5 P2: the cap plus the slack (0.081 m/s seen at a 45 ms delay bound is under it)."""
     r = b_rig()
     assert r.loop._b_hull_reach() == pytest.approx(r.loop._b_preview_reach())  # noqa: SLF001
-    assert r.loop._speed_cap() + r.loop.B_PREVIEW_SPEED_SLACK_MPS >= 0.081  # noqa: SLF001
+    assert r.loop._b_speed_cap() + r.loop.B_PREVIEW_SPEED_SLACK_MPS >= 0.081  # noqa: SLF001
+
+
+def test_the_confirmation_sizes_bs_reach_by_bs_own_cap():
+    """Codex 10b-2 impl round 6 P2: before any B mission runs (the cap then the session's own), the confirmation's
+    reach is B's -- the cap B's commands are held to."""
+    from forklift_core.planning import b_approach as ba
+
+    r = b_rig()
+    loop = r.loop
+    loop.max_speed_mps = 0.15
+    assert loop.core.mission_kind != "B" and loop._speed_cap() == pytest.approx(0.15)  # noqa: SLF001
+    want = ba.sweep_reach(r.core.geometry.unloaded_footprint,
+                          speed_mps=min(0.15, loop.declared_speed_mps) + loop.B_PREVIEW_SPEED_SLACK_MPS,
+                          **loop._b_stop_model())  # noqa: SLF001
+    assert loop._b_preview_reach() == pytest.approx(want)  # noqa: SLF001
+    assert loop._b_hull_reach() == pytest.approx(want)  # noqa: SLF001
