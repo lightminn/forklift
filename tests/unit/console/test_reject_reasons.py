@@ -86,6 +86,10 @@ FLOWS = {
     (REC, "refused"): ("call", "register", [("src/forklift_core/live/real_loop.py",
                                              frozenset({"_register_recognised"}))]),
     (REC, "rw.recheck(cand, res, view.correction)"): ("direct", None, [(RW, frozenset({"recheck"}))]),
+    # bundle 3 (plan 2026-12-05 1): a B candidate's gates on its projected face, and its members' blockage
+    (REC, "rw.b_gate(cand, res, view.correction)"): ("direct", None, [(RW, frozenset({"b_gate"}))]),
+    (REC, "rw.b_gate(reg.candidate, reg.result, view.correction)"): ("direct", None, [(RW, frozenset({"b_gate"}))]),
+    (RW, "why"): ("call", "range_check_c", [(BD, frozenset({"range_check_c"}))]),
     ("src/forklift_core/live/real_loop.py", "done[1]"): (
         "direct", None, [("src/forklift_core/mission/core.py", frozenset({"field_recovery_done"}))]),
     # P4b-2b-3 (executor wiring design §2 item 10): 'recovery done' with a claim -- the core's acceptance, then the

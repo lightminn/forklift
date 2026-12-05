@@ -29,7 +29,7 @@ from forklift_core.perception import bundled_decision as bd
 
 D5_STILL_M = 0.01  # real_loop's still tolerances (the projection drift allowed, design 4.3-2)
 D5_STILL_RAD = math.radians(0.5)
-B_STATUSES = ("candidate", "several")
+B_STATUSES = ("candidate", "several", "low_confidence")
 
 
 # --- SE(2) -----------------------------------------------------------------------------------------------------------
@@ -103,6 +103,7 @@ class Frozen:
     deck_depth_m: float | None = None  # the pallet centre's projected drift (4.3-2); None = the spec's
     start_ref_odom: tuple | None = None  # the mission's start reference in odom (B: the observe tape; C: the handover)
     #                                       -- required: a missing one would skip its drift check (Codex round 3 P2-2)
+    frames_wanted: int | None = None     # B: a window cut short at the deadline -- the frames got of these wanted
 
     def __post_init__(self):
         # frozen means frozen: a later change to the caller's decision dict must not reach a queued job (Codex P3)
@@ -131,16 +132,28 @@ class Candidate:
     parent_serial: int | None
     votes: int
     openings_through: bool = False
+    # B (plan docs/plans/2026-12-05-recognition-attempt.md 1): frozen with the observation's own judgement; the range
+    # and face gates are judged again on the projected face (``b_gate``), never by a re-vote
+    confidence: str = "high"
+    flags: tuple = ()
+    rank: int = 0
+    shape: bool = True
+    blocked: int = 0
+    range_votes: tuple = ()
+    members: int = 0
+    reasons: tuple = ()
 
 
 @dataclass(frozen=True)
 class Result:
     frozen: Frozen
-    status: str                  # B: candidate | several | none | b_unresolved | b_distance_out; C: c_result | ...
+    status: str                  # B: candidate | several | low_confidence | none; C: c_result | ...
     candidates: tuple
     proposals_odom: tuple        # B: the frame reads in odom (the range stage's input); C: ()
     dropped: dict = field(default_factory=dict)
     warnings: dict = field(default_factory=dict)  # the read's own (its frames'), this observation's only
+    counts: dict = field(default_factory=dict)    # B: fit failures, evidence-only reads, oversize (the record)
+    frames: tuple = ()                            # B: (got, wanted)
 
 
 # --- the computation (off the tick) ----------------------------------------------------------------------------------
@@ -176,13 +189,16 @@ def _compute(fz: Frozen, *, read) -> Result:
     if fz.stage == "B":
         odom = tuple(bd.moved(r, base) for r in reads)
         dec = bd.range_stage([bd.moved(r, fz.correction) for r in odom], fz.range_map, fz.decision,
-                             deck_depth_m=fz.deck_depth_m)
+                             deck_depth_m=fz.deck_depth_m, frames_wanted=fz.frames_wanted)
         back = inverse(fz.correction)
         cands = tuple(
             Candidate(f"B{next(_ids)}", "B", fz.pallet_id, compose(back, (c.x, c.y, c.yaw)), fz.stop_id, fz.token,
-                      fz.reloc_key, fz.correction, fz.mount_record, None, c.votes, c.openings_through)
+                      fz.reloc_key, fz.correction, fz.mount_record, None, c.votes, c.openings_through,
+                      confidence=c.confidence, flags=tuple(f for f in c.flags if f not in B_GATES_PROJECTED),
+                      rank=c.rank, shape=c.shape, blocked=c.blocked, range_votes=c.range_votes, members=c.members,
+                      reasons=c.reasons)
             for c in (dec.clusters if dec.status in B_STATUSES else ()))
-        return Result(fz, dec.status, cands, odom, dict(dec.dropped))
+        return Result(fz, dec.status, cands, odom, dict(dec.dropped), counts=dict(dec.counts), frames=dec.frames)
     if fz.handoff is None:
         raise ValueError("C needs the handover record")
     window = (float(fz.decision["c_search_half_m"]), float(fz.decision["c_search_half_deg"]))
@@ -202,6 +218,48 @@ def rerun_range(res: Result, correction, range_map: bd.Range, decision: dict) ->
     """B's range stage on the stored odom reads under ``correction`` (design 3.3), by the pallet centre."""
     return bd.range_stage([bd.moved(r, correction) for r in res.proposals_odom], range_map, decision,
                           deck_depth_m=res.frozen.deck_depth_m)
+
+
+B_GATES_PROJECTED = ("outside_recognition_range", "face_direction")  # judged again on the projected face
+
+
+def b_gate(cand: Candidate, res: Result, correction) -> str | None:
+    """A B candidate's pick gates now (plan 2026-12-05 1): its frozen face projected with ``correction`` -- the same
+    pose the display and the registration use -- against the range and the approach direction, then the
+    registration blockage of its members. A lost gate holds that row only."""
+    fz = res.frozen
+    why = bd.range_check_c(compose(correction, cand.face_odom), fz.range_map, deck_depth_m=fz.deck_depth_m)
+    if why is not None:
+        return why
+    return "opening_blocked" if cand.blocked else None
+
+
+def b_ranked(res: Result, correction) -> dict:
+    """candidate_id -> (rank, suggested) under ``correction``: shape evidence, pallet-centre distance to the range
+    centre, votes, the observation's order; the first registrable row is suggested. The IDs never change; a new rank
+    is only shown (plan 2026-12-05 1)."""
+    fz = res.frozen
+    rows = []
+    for i, c in enumerate(res.candidates):
+        px, py, _ = bd.pallet_centre(compose(correction, c.face_odom), fz.deck_depth_m)
+        rows.append(((not c.shape, math.hypot(px - fz.range_map.x, py - fz.range_map.y), -c.votes, i), c))
+    out, suggested = {}, False
+    for r, (_, c) in enumerate(sorted(rows, key=lambda t: t[0])):
+        sug = not suggested and b_gate(c, res, correction) is None
+        suggested = suggested or sug
+        out[c.candidate_id] = (r, sug)
+    return out
+
+
+def drift_warnings(res: Result, correction) -> list:
+    """The projected drift of a B result under ``correction`` (design 4.3-2): a warning, not a refusal, since the
+    2026-12-05 rule (plan 1: drift alone and new ranks keep the candidate)."""
+    fz = res.frozen
+    points = [c.face_odom for c in res.candidates]
+    points += [bd.pallet_centre(c.face_odom, fz.deck_depth_m) for c in res.candidates]
+    points += [base_pose(fz.odom_rear, fz.rear_offset_m), tuple(fz.odom_rear), fz.start_ref_odom]
+    pos, yaw = projection_drift(points, fz.correction, correction)
+    return ["correction_moved"] if pos > D5_STILL_M + 1e-12 or yaw > D5_STILL_RAD + 1e-12 else []
 
 
 def _near(face_odom, cluster, correction) -> bool:
@@ -238,18 +296,19 @@ def _perfect_matching(near) -> bool:
 
 
 def recheck(cand: Candidate, res: Result, correction) -> str | None:
-    """The range re-check of one candidate under ``correction`` (B: re-vote, C: the chosen face only)."""
+    """The range re-check of one candidate under ``correction``. B: none here -- its identity is the frozen member set
+    and nothing is re-voted (plan 2026-12-05 1); its gates are ``b_gate``. C: the chosen face only."""
     fz = res.frozen
     if cand.stage == "B":
-        return None if same_conclusion(res, rerun_range(res, correction, fz.range_map, fz.decision),
-                                       correction) else "range_changed"
+        return None
     return None if bd.range_check_c(compose(correction, cand.face_odom), fz.range_map,
                                     deck_depth_m=fz.deck_depth_m) is None else "range_changed"
 
 
 def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correction) -> str | None:
-    """Inside ``ring.commit_if_valid`` (3.4): the window still open, the same relocalization and mount, the correction
-    within the projected drift, and the range conclusion unchanged under it."""
+    """Inside ``ring.commit_if_valid`` (3.4): the window still open, the same relocalization and mount; for C also the
+    correction within the projected drift and the face in the range. B's drift is a warning (``drift_warnings``) and
+    its conclusion is not re-run (plan 2026-12-05 1: a correction cannot change which entries cluster together)."""
     fz = res.frozen
     if not covers:
         return "stop_changed"
@@ -257,6 +316,8 @@ def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correcti
         return "relocalized"
     if mount_record != fz.mount_record:
         return "mount_changed"
+    if fz.stage == "B":
+        return None
     # the faces, the pallet centres they register as, the base and the rear-axle start reference (4.3-2)
     points = [c.face_odom for c in res.candidates]
     points += [bd.pallet_centre(c.face_odom, fz.deck_depth_m) for c in res.candidates]
@@ -264,10 +325,6 @@ def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correcti
     pos, yaw = projection_drift(points, fz.correction, correction)
     if pos > D5_STILL_M + 1e-12 or yaw > D5_STILL_RAD + 1e-12:
         return "correction_moved"
-    if fz.stage == "B":
-        # B's conclusion once under the correction, whatever it found -- 'none' too (Codex 10b-1 round 3 P2-2)
-        return None if same_conclusion(res, rerun_range(res, correction, fz.range_map, fz.decision),
-                                       correction) else "range_changed"
     for c in res.candidates:
         why = recheck(c, res, correction)
         if why is not None:
@@ -282,18 +339,28 @@ class Collector:
     judged on frames from before it was placed); the window itself is still checked open from its own start, and the
     deadline runs from the request (Codex 10a round 1 P2-6)."""
 
-    def __init__(self, *, stage: str, stop_id, t_start_ns: int, requested_ns: int, n: int, timeout_ns: int):
+    def __init__(self, *, stage: str, stop_id, t_start_ns: int, requested_ns: int, n: int, timeout_ns: int,
+                 grace_ns: int = 0):
         self.stage, self.stop_id = stage, stop_id
         self.t_start, self.n = int(t_start_ns), int(n)
         self.t_from = max(self.t_start, int(requested_ns))
         self.deadline = int(requested_ns) + int(timeout_ns)
+        # past the deadline the ring answers nothing while a frame received by then is still copying (Codex bundle-3
+        # impl round 1 P2): asked again each tick for at most this long (the ring's copies expire within one gap)
+        self.grace = int(grace_ns)
 
     def tick(self, *, now_ns: int, covers, frames_in):
+        """``frames_in(t0, t1, n, min_n=None)``. Past the deadline: one ring call over the fixed span from the request
+        to the deadline with ``min_n=1`` -- the longest run there (plan 2026-12-05 1); a full one is a normal result,
+        a shorter one is judged on the frames got (``frames_short``), none is ``frames_short`` as before."""
         now = int(now_ns)
         if not covers(self.stop_id, self.t_start, now):
             return ("failed", "stop_ended")
         if now > self.deadline:
-            return ("failed", "frames_short")
+            frames = list(frames_in(self.t_from, self.deadline, self.n, min_n=1))
+            if frames:
+                return ("frames", frames[: self.n])
+            return None if now <= self.deadline + self.grace else ("failed", "frames_short")
         frames = list(frames_in(self.t_from, now, self.n))
         if len(frames) >= self.n:
             return ("frames", frames[: self.n])
@@ -364,5 +431,5 @@ class Worker:
 
 
 __all__ = ["Candidate", "CandidateTable", "Collector", "D5_STILL_M", "D5_STILL_RAD", "Frozen", "Handoff", "Result",
-           "Worker", "base_pose", "commit_check", "compose", "compute", "inverse", "projection_drift", "recheck",
-           "rerun_range", "same_conclusion"]
+           "Worker", "b_gate", "b_ranked", "base_pose", "commit_check", "compose", "compute", "drift_warnings",
+           "inverse", "projection_drift", "recheck", "rerun_range", "same_conclusion"]
