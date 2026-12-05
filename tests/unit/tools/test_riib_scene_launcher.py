@@ -19,7 +19,8 @@ NEAR = ["--near-capture-expected", "on", "--near-capture-lower", "waive", "--nea
 def dry_run(tmp_path, scene="line_2", out=None, **env):
     scenes = tmp_path / "scenes"
     scenes.mkdir(exist_ok=True)
-    for name in ("line_2", "line_2_m", "aisle", "aisle_rack", "trailer", "aisle_rack_level", "conveyor_raised"):
+    for name in ("line_2", "line_2_m", "aisle", "aisle_rack", "trailer", "aisle_rack_level", "conveyor",
+                 "conveyor_raised"):
         (scenes / f"{name}.json").write_text(json.dumps({"views": {"quarter_eye": [1, 2, 3], "quarter_target": [4, 5, 6]}}))
     base = {"SNAP": str(ROOT), "SCENE_DIR": str(scenes), "SCENE": scene, "BASE_SCENE": "scene.usda",
             "FORKLIFT_URDF": str(ROOT / "sim/models/dls08_measured/forklift.urdf"), "VENV_PY": sys.executable,
@@ -141,6 +142,42 @@ def test_the_exit_prefix_exemption_in_truth_is_an_aisle_rack_allow_list(tmp_path
     args = args_of(out)
     assert contains(args, ["--exit-prefix-exempt", value]) and args.count("--exit-prefix-exempt") == 1
     assert f" EXIT_EXEMPT={value} " in (tmp_path / "out/riib_defaults.txt").read_text()
+
+
+@pytest.mark.parametrize("scene, env, value", [
+    ("conveyor", {}, "150"), ("conveyor_raised", {}, "150"), ("line_2", {}, "0"), ("aisle_rack", {}, "0"),
+    ("trailer", {}, "0"), ("aisle_rack_level", {"KEEPOUT": "0.15"}, "0"), ("conveyor", {"SPARSE_MIN_RETURNS": "0"}, "0"),
+    ("conveyor", {"SPARSE_MIN_RETURNS": "200"}, "200"), ("line_2", {"SPARSE_MIN_RETURNS": "100"}, "100"),
+    ("conveyor", {"MODE": "truth"}, "0"), ("conveyor_raised", {"MODE": "truth"}, "0")])
+def test_the_sparse_scan_gate_is_a_conveyor_allow_list_in_the_slam_mode(tmp_path, scene, env, value):
+    # lead decision 2026-12-05 (conveyor delivery approach, 8-29 valid returns of 1600): MODE=slam with the final NAME
+    # conveyor / conveyor_raised turns the bridge's sparse_min_returns to 150; every other scene and MODE=truth (no
+    # bridge) keep 0; the runner's arguments do not change
+    out = dry_run(tmp_path, scene=scene, **env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "--sparse-min-returns" not in " ".join(args_of(out))
+    assert f"SPARSE_MIN_RETURNS={value}\n" in (tmp_path / "out/riib_defaults.txt").read_text()
+
+
+@pytest.mark.parametrize("env", [{"SPARSE_MIN_RETURNS": "-1"}, {"SPARSE_MIN_RETURNS": "1.5"},
+                                 {"SPARSE_MIN_RETURNS": "abc"}, {"SPARSE_MIN_RETURNS": "150", "MODE": "truth"},
+                                 {"SPARSE_MIN_RETURNS": "18446744073709551616", "MODE": "truth"},
+                                 {"SPARSE_MIN_RETURNS": "9223372036854775808"}])
+def test_the_sparse_scan_gate_takes_a_count_and_needs_the_bridge(tmp_path, env):
+    out = dry_run(tmp_path, scene="conveyor", **env)
+    assert out.returncode == 2 and "SPARSE_MIN_RETURNS" in out.stdout + out.stderr
+
+
+def test_the_sparse_scan_gate_reaches_the_bridge_container():
+    # riib_scene.sbatch -> docker -e SLAM_SPARSE_MIN_RETURNS -> slam_bridge_container.sh -> the bridge parameter
+    launcher = LAUNCHER.read_text()
+    run = launcher[launcher.index("docker run -d --name \"$NAME_B\""):launcher.index("slam_bridge_container.sh /run/slam")]
+    assert '-e SLAM_SPARSE_MIN_RETURNS="$SPARSE_MIN_RETURNS"' in run
+    script = (ROOT / "tools/slam_bridge_container.sh").read_text()
+    assert '[ -n "${SLAM_SPARSE_MIN_RETURNS:-}" ] && SPARSE_ARGS=(-p sparse_min_returns:="$SLAM_SPARSE_MIN_RETURNS")' \
+        in script
+    bridge = script[script.index("python3 -m forklift_ros.isaac_slam_bridge"):script.index('> "$OUT/bridge.log"')]
+    assert '"${SPARSE_ARGS[@]}"' in bridge
 
 
 def test_the_return_start_backoff_is_boxed_in_the_slam_mode_unless_turned_off(tmp_path):

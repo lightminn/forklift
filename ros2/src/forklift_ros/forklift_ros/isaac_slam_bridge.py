@@ -312,6 +312,12 @@ class IsaacSlamBridge(Node):
         # slam_loc_replay_drive.py): after the start-up scans every scan received is a keyframe -- the driver sends the
         # recorded session's keyframes alone, so its odometry can change without changing which scans are matched.
         self.declare_parameter("keyframe_gate", "live")
+        # the sparse-scan gate (slam_link.KeyframeGate.min_valid_returns): 0 = off, today's behaviour; a launcher that
+        # turns it on names the count (conveyor delivery approach, 2026-12-05)
+        self.declare_parameter("sparse_min_returns", 0)
+        self.sparse_min_returns = int(self.get_parameter("sparse_min_returns").value)
+        if self.sparse_min_returns < 0:
+            raise ValueError("sparse_min_returns must be 0 (off) or a positive count")
         # Online-SLAM plan criterion 4 (H's map measurement): a localization bridge keeps /map after its start check
         # and stores every later map. Off by default and never set by a live session -- a replay job turns it on
         # (KEEP_MAP_SUBSCRIPTION, deploy/slurm/slam_cost_replay.sbatch); it costs the grid rebuild plan L3 avoids.
@@ -483,8 +489,9 @@ class IsaacSlamBridge(Node):
         loc = self.localization
         every = {"min_distance_m": 0.0, "min_heading_rad": 0.0, "min_interval_s": 0.0} if self.keyframe_gate == "every" \
             else {}
-        gate = (slam_link.KeyframeGate(startup_scans=7, startup_expect=(1, 5, 6, 7), **every) if loc is not None
-                else slam_link.KeyframeGate(**every))
+        sparse = {"min_valid_returns": self.sparse_min_returns}
+        gate = (slam_link.KeyframeGate(startup_scans=7, startup_expect=(1, 5, 6, 7), **every, **sparse)
+                if loc is not None else slam_link.KeyframeGate(**every, **sparse))
         map_from_odom = (0.0, 0.0, 0.0)
         version = 0
         with conn:
@@ -496,7 +503,9 @@ class IsaacSlamBridge(Node):
                 self.last_scan_id = scan.scan_id
                 key = int(round(scan.stamp_s * 1e9))
                 start = time.monotonic()
-                kind = gate.classify(scan.stamp_s, scan.odom_from_base)
+                count = (slam_link.valid_returns(scan.ranges_m, scan.range_min_m, scan.range_max_m)
+                         if self.sparse_min_returns else None)
+                kind = gate.classify(scan.stamp_s, scan.odom_from_base, valid_returns=count)
                 startup_index = gate.sent if kind != "local" and gate.sent <= gate.startup_scans else None
                 if kind != "local":
                     with self.cond:
@@ -567,6 +576,9 @@ class IsaacSlamBridge(Node):
                     "slam_pose": list(pose) if pose else None,
                     "wall_s": elapsed,
                     **({"reason": reason} if reason is not None else {}),
+                    # the sparse-scan gate on: the scan's valid returns, and whether it held a keyframe back
+                    **({"valid_returns": count} if count is not None else {}),
+                    **({"sparse_held": True} if gate.last_sparse_held else {}),
                 }
                 try:
                     conn.sendall(slam_link.encode_reply(reply))

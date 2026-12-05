@@ -189,8 +189,12 @@ def splice_plan_multi(sources: list, *, until_sim_s) -> list:
 
 
 def load_source(run: Path, *, allow_tail: int) -> tuple:
-    """(records, slam log, Source with end None) of one run's answered scans, checked against each other."""
-    records = load_list(run / "spool", "slam.records")
+    """(records, slam log, Source with end None) of one run's answered scans, checked against each other. A run with
+    no spool (a batch run) gives its records as ``slam_records.json`` (every scan, skipped ones too)."""
+    if (run / "spool").exists() or not (run / "slam_records.json").exists():
+        records = load_list(run / "spool", "slam.records")
+    else:
+        records = json.loads((run / "slam_records.json").read_text())
     log = load_slam_log(run)
     stamps = np.asarray(log["scan_stamps_s"], float)
     if len(np.asarray(log.get("silenced_scan_stamps_s", []))):
