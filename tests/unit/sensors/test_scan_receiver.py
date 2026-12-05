@@ -234,6 +234,9 @@ def test_a_stale_name_replaced_while_probed_is_not_removed(tmp_path, monkeypatch
             try:
                 real_connect(self, addr)
             except ConnectionRefusedError:
+                # the old inode kept allocated (a hard link): the replacement gets a new inode number -- a number
+                # reused at once (tmpfs/ext4 do) cannot be told from the name probed (claim's docstring)
+                os.link(addr, str(tmp_path / "old_inode"))
                 os.unlink(addr)
                 live.bind(addr)  # a new receiver came between the refusal and the removal
                 raise

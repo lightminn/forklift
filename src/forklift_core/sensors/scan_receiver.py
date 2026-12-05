@@ -159,7 +159,9 @@ def claim(path, *, rcvbuf: int = 1 << 20, cls=socket.socket) -> Receiver:
                 probe.connect(str(p))
             except ConnectionRefusedError:
                 # a socket nobody holds: a crash left it behind -- removed only if it is still the inode probed (a
-                # lock-unaware receiver may have bound the name anew in between; Codex ④a impl round 1 P2)
+                # lock-unaware receiver may have bound the name anew in between; Codex ④a impl round 1 P2). Best
+                # effort: a replacement given the same inode number at once (tmpfs/ext4 reuse freed numbers) is not
+                # told apart -- a lock-unaware receiver beside a locked one is unsupported (deploy/jetson/README.md)
                 if seen is None or _inode(p) != seen:
                     raise ReceiverBusy(p, None, "the name changed while it was probed") from None
                 p.unlink()
