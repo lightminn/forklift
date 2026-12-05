@@ -3535,11 +3535,11 @@ class RealLoop:
         speed = float(drive.speed_mps)
         cap_ = self._speed_cap()  # 5c-2 (6, 7b): 0.06 m/s while slam is bypassed or a start was declared
         if abs(speed) > cap_:  # the rear-axle command cap (design 2.5 4)
-            drive = self.kin.command(math.copysign(cap_, speed), float(drive.curvature_inv_m))
+            drive = self._redrive(math.copysign(cap_, speed), drive, steer)
             speed = float(drive.speed_mps)
         may = self.book.may_act(now_ns)
         if speed != 0.0 and may.get(-1 if speed > 0 else 1, 0.0) > 0.0:
-            drive = self.kin.command(0.0, float(drive.curvature_inv_m))  # the turn waits for the other way to settle
+            drive = self._redrive(0.0, drive, steer)  # the turn waits for the other way to settle
             speed = 0.0
         if speed == 0.0:
             self._mark_stop()  # 5d (7.1 6): a zero DRIVE is this tick's stop
@@ -3555,6 +3555,16 @@ class RealLoop:
                    tuple(float(v) for v in np.asarray(drive.steering_rad)), lift, movable, "drive", steer=steer)
         permit.drove(now_ns)
         rec.seqs.append(r.seq)
+
+    def _redrive(self, speed: float, drive, steer):
+        """The tick's DRIVE at another speed, on the steering it already slewed: re-finalized so the wheels, the sent
+        q and the record agree -- ``command()`` alone would draw a q past the command range back in while the
+        wheels stayed on the held curvature (Codex transport round 31 P2)."""
+        from forklift_core.plant.real_vehicle import DriveRefusal
+
+        held = np.asarray(steer, dtype=float)
+        d = self.kin.command(float(speed), float(drive.curvature_inv_m))
+        return self.kin.stopped(held) if isinstance(d, DriveRefusal) else self.kin.finalize(d, held)
 
     def _book(self, now_ns, seq, speed, kappa, steering, lift, movable, kind, *, steer=None) -> None:
         s = self.host.state
