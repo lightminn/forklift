@@ -1261,7 +1261,13 @@ class MissionCore:
             if self._real_vehicle():
                 # 4d-2b-2: the withdraw straight ran out by the tracker only -- the operator confirms the forks out
                 # its precondition: standing with the forks down (a request is dropped when either goes)
-                down_ = float(hooks.lift_position()) < 0.012 and self.safety_speed().standing(self.STANDING_MPS)
+                # standing as the SLAM-off standing reads it (4d-1): the measured stand when a SLAM hold runs -- the
+                # encoder bound alone never falls under STANDING_MPS once the STATE's age is past ~8 ms (HIL full
+                # transport 2026-12-06: the check never asked and the run stood in settle)
+                slam_ = self.slam
+                standing_ = (bool(slam_["stop_now"]) if slam_ is not None
+                             else self.safety_speed().standing(self.STANDING_MPS))
+                down_ = float(hooks.lift_position()) < 0.012 and standing_
                 verdict_ = self._operator_gate(t, "withdrawn", down_)
                 if verdict_ == "reject":
                     hooks.require(False, "Forks are not out (operator)")

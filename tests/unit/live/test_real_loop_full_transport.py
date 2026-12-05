@@ -391,6 +391,29 @@ def test_a_live_legs_plan_wait_keeps_the_obstacle_watch_each_tick():
     assert r.core.pending is not None and len(calls) == 3
 
 
+def test_the_withdrawn_check_opens_on_the_measured_stand_whatever_the_speed_bound(monkeypatch):
+    """HIL full transport (ws1, 2026-12-06): standing after the withdrawal, the encoder speed's bound never fell under
+    0.01 m/s -- its acceleration x (half interval + age) alone is 0.0166 m/s at 20 ms of age, and the HIL's measured
+    delay is 28 ms -- so the withdrawn check never asked and the run stood in settle until its deadline. The real
+    truck stands on its measured stand (``slam["stop_now"]``, as the SLAM-off standing); the transport completes."""
+    from dataclasses import replace
+
+    from forklift_core.live import real_loop as rl
+
+    orig = rl.encoder_speed
+
+    def encoder_speed(*a, **k):
+        reading = orig(*a, **k)
+        sp = reading.speed
+        if not sp.valid:
+            return reading
+        return replace(reading, speed=replace(sp, bound_mps=max(float(sp.bound_mps), 0.021)))
+    monkeypatch.setattr(rl, "encoder_speed", encoder_speed)
+    r = transport_rig()
+    run_until(r, lambda rec: r.core.commands.status in ("done", "failed", "cancelled", "recovery_required"))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
 def test_a_slow_adoption_tick_while_standing_is_the_emergency():
     """HIL full transport (ws1 job 24833): standing in a live leg's plan wait, the tick that took the answer ran past
     the STATE's 50 ms age at the hold's first byte. That stays ① (the stop side, Codex PR-a independent round 1: a
