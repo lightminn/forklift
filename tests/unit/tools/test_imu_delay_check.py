@@ -65,3 +65,14 @@ def test_the_cli_prints_the_verdict_and_exits_by_it(tmp_path, capsys):
 def test_a_final_row_with_a_malformed_verdict_is_undecidable(tmp_path):
     got = chk.check(write(tmp_path, [{**diag(True), "exceeded": "unknown"}, END]))
     assert (got["verdict"], got["why"]) == ("undecidable", "malformed_diag")
+
+
+@pytest.mark.parametrize("final_kw, periodic_kw", [
+    ({"n": "unknown"}, {}),        # Codex 5b-2b round 2 P3: a truthy non-count is no judged sample count
+    ({"n": True}, {}),
+    ({}, {"exceeded": 1}),        # 1 == True: a non-boolean verdict is malformed, not "not exceeded"
+    ({}, {"exceeded": 0}),
+])
+def test_non_boolean_verdicts_and_non_integer_counts_are_undecidable(tmp_path, final_kw, periodic_kw):
+    p = write(tmp_path, [diag(False, **periodic_kw), diag(True, **final_kw), END])
+    assert chk.check(p)["verdict"] == "undecidable"

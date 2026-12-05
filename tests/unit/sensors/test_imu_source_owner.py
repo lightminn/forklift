@@ -290,3 +290,65 @@ def test_a_mismatch_just_over_the_tolerance_keeps_its_spread():
     s.samples(clock.ns, 64)
     d = s.delay_diag()
     assert s.stopped == "clock_mismatch" and d["mismatch_ns"] is not None and d["exceeded"] is True
+
+
+# --- Codex 5b-2b review round 2 --------------------------------------------------------------------------------------
+def test_a_loss_caught_between_its_flag_and_its_boundary_still_changes_the_generation():
+    """P1: ``lost()`` sets its flag before it queues the boundary; a read in between (the queue lock held by
+    ``lost()``) must not answer the old generation -- the tick would keep the watch's baseline and drive on."""
+    s, clock, probe = operating()
+    feed(s, 100, 0, 3)
+    clock.ns = 120 * MS
+    s.samples(clock.ns, 64)
+    before = s.generation()
+    inside, go = threading.Event(), threading.Event()
+    add = s._add_mark  # noqa: SLF001
+
+    def paused(mark, *, at_head):
+        if str(mark[2]).startswith("lost:"):
+            inside.set()
+            go.wait(2)
+        add(mark, at_head=at_head)
+
+    s._add_mark = paused  # noqa: SLF001
+    probe.reason = "device_removed"
+    t = threading.Thread(target=s.lost, args=("device_removed",))
+    t.start()
+    assert inside.wait(2)
+    out = {}
+    with pytest.raises(ImuSourceLost):
+        s.samples(clock.ns, 64)
+    out["gen"] = s.generation()  # lost() still holds the lock between its flag and its boundary
+    go.set()
+    t.join(2)
+    assert out["gen"] > before
+    assert s.generation() >= out["gen"]  # never back again once the boundary is queued
+
+
+@pytest.mark.parametrize("read", ["generation", "samples"])
+def test_a_reader_already_waiting_for_the_lock_answers_a_loss_raised_while_it_waits(read):
+    """P2 (round 1 P2-1 left open): the probe clear when the read starts, set while it waits on the queue lock."""
+    s, clock, probe = operating()
+    feed(s, 100, 0, 3)
+    clock.ns = 120 * MS
+    s.samples(clock.ns, 64)
+    before = s.generation()
+    out = {}
+
+    def run():
+        try:
+            out["gen"] = s.generation() if read == "generation" else (s.samples(clock.ns, 64), s.generation())[1]
+        except ImuSourceLost as err:
+            out["lost"] = err.reason
+            out["gen"] = s.generation()
+
+    with s._lock:  # noqa: SLF001 -- held across the whole read: only the probe can end the wait
+        t = threading.Thread(target=run)
+        t.start()
+        t.join(0.1)
+        assert t.is_alive()  # waiting on the lock, the probe still clear
+        probe.reason = "device_removed"
+        t.join(2)
+        assert not t.is_alive() and out["gen"] > before, out
+        if read == "samples":
+            assert out["lost"] == "device_removed"

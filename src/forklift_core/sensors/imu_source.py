@@ -54,6 +54,7 @@ MISMATCH_SLACK_NS = 1_000_000  # the delay spread allowed between two samples: t
 DRIFT = 1e-4  # device time apart (100 ppm of device clock drift against the host's)
 MARKS_PER_CALL = 64  # boundaries applied by one generation() call
 DIAG_BIN_NS = 100_000  # the delay spread's histogram bin (0.1 ms): p99 is read from it in bounded memory
+LOCK_POLL_S = 0.002  # a read waiting on the queue lock looks at the owner's loss probe this often (5b-2b r2 P2)
 
 
 @dataclass(frozen=True)
@@ -243,6 +244,11 @@ class ImuSource:
         self._lost_open = False  # a loss reported and no sample received since: more reports are the same loss
         # loop side
         self._gen = 1
+        # the last generation() answer and, once the loop has seen the owner's probe set, the one past it: answers
+        # never go back and a seen loss is a new generation whatever the queue's counters say mid-update (5b-2b r2 P1)
+        self._answered: int | None = None
+        self._loss_floor: int | None = None
+        self._seen = self._gen  # the newest generation the loop was given: an answer or a sample's tag
         self.generation_why: str | None = None
         self._boundary_ns: int | None = None  # the latest boundary's time: a new sample's lo must not precede it
         # why the source gives nothing more: "clock_mismatch" (the bound broken, round 1 P1-3) or a change of device
@@ -401,9 +407,8 @@ class ImuSource:
         now = int(self._now())
         self.last_generation_ns = now  # a record keeps it: a gap seen with no sample after it replays (round 5 P2)
         marks = []
-        early = self._enter()
-        if early is not None:
-            return early
+        if not self._lock_or_probe():
+            return self._answer(None)
         try:
             self._probed_locked()
             self._mark_gap(now)
@@ -417,27 +422,41 @@ class ImuSource:
         for m in marks:
             self._apply_mark(m)
         if self._probe is not None:  # read again right before the answer: a loss raised while this read ran (5b-2b)
-            early = self._enter()
-            if early is not None:
-                return early
+            if not self._lock_or_probe():
+                return self._answer(None)
             try:
                 self._probed_locked()
                 pending = self._npend
             finally:
                 self._lock.release()
-        return self._gen + pending
+        return self._answer(self._gen + pending)
 
-    def _enter(self) -> int | None:
-        """Take the queue lock -- or, with the owner's probe set while a callback holds it, answer the final
-        generation at once (the loss's boundary counted as queued; the same number once the lock is free and the
-        boundary is queued), so the tick that sees the loss never waits on the lock (Codex 5b-2b round 1 P2-1)."""
+    def _lock_or_probe(self) -> bool:
+        """Take the queue lock (True) -- or, with the owner's probe set, give up on it while another thread holds it
+        (False), even when the probe is set only while this read already waits (Codex 5b-2b round 2 P2): the tick
+        that sees the loss never waits on the lock. Without a probe it simply waits."""
         p = self._probe
-        if p is not None and p() is not None:
-            if self._lock.acquire(blocking=False):
-                return None
-            return self._gen + self._npend + (0 if (self._probe_seen or self._lost_open) else 1)
-        self._lock.acquire()
-        return None
+        if p is None:
+            self._lock.acquire()
+            return True
+        while True:
+            if p() is not None:
+                return self._lock.acquire(blocking=False)
+            if self._lock.acquire(timeout=LOCK_POLL_S):
+                return True
+
+    def _answer(self, counted: int | None) -> int:
+        """The generation handed out: ``counted`` (the samples' own plus the queued boundaries; None when the lock
+        was given up on a set probe), never below an earlier answer, and once the probe is seen set at least one past
+        the answer before it -- a loss read between ``lost()``'s flag and its boundary is still a new generation
+        (Codex 5b-2b round 2 P1). The boundary, once queued, counts to the same number."""
+        p = self._probe
+        if self._loss_floor is None and p is not None and p() is not None:
+            self._loss_floor = self._seen + 1
+        got = [v for v in (counted, self._loss_floor, self._answered) if v is not None]
+        self._answered = max(got)
+        self._seen = max(self._seen, self._answered)
+        return self._answered
 
     def samples(self, upto_ns: int, limit: int) -> list:
         """``(gen, lo, hi, accel)`` of the accel samples received up to ``upto_ns``, oldest first. At most ``limit``
@@ -447,8 +466,14 @@ class ImuSource:
         taken = 0
         self.last_read_capped = False
         self._raise_if_probed()
+        polls = self.operating and self._probe is not None
         while True:
-            with self._lock:
+            if polls:
+                if not self._lock_or_probe():
+                    self._raise_if_probed()  # the probe set while the lock is held elsewhere: no batch
+            else:
+                self._lock.acquire()
+            try:
                 if not self._queue or self._queue[0][1] > int(upto_ns):
                     break
                 if taken >= int(limit):
@@ -459,6 +484,8 @@ class ImuSource:
                     self._nq -= 1
                 else:
                     self._npend -= e[4]
+            finally:
+                self._lock.release()
             taken += 1
             if e[0] == "m":
                 self._apply_mark(e)
@@ -467,6 +494,8 @@ class ImuSource:
             if item is not None:
                 out.append(item)
         self._raise_if_probed()  # right before the batch is given: a loss raised during the read drops it (5b-2b)
+        if out:
+            self._seen = max(self._seen, out[-1][0])
         return out
 
     def _raise_if_probed(self) -> None:

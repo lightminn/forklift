@@ -10,8 +10,11 @@ its face streaming level 200 Hz samples.
 - the camera held elsewhere -> ``camera_busy``, 0 bytes;
 - the owner lost while driving -> no further moving DRIVE, DISARM;
 - the sources refused after the owner started -> the owner closed, then its lock released;
-- C7 refusals end to end (Codex 5b-2b r1 P2-4): a remount, the opened device another, the level reference missing,
-  the mount unmeasured, a bound over the 50 ms budget behind a widened watch -> the reason recorded, 0 bytes;
+- C7 refusals end to end (Codex 5b-2b r1 P2-4, r2): a remount, the opened device another, the level reference
+  missing, the mount unmeasured, a bound over the 50 ms budget behind a widened watch, the opened profile's readback
+  another or not approvable -> the reason recorded, 0 bytes;
+- the loss also behind a burst (probe set mid-burst, the read capped, the queue lock busy): the watch's own stop and
+  its DISARM written before the closing;
 - the real ``invalidate-mount`` while the run holds the camera -> camera_busy, depth.yaml unchanged; run after prep and
   before the lock -> ``config_changed_since_prep:depth``.
 
@@ -35,7 +38,7 @@ pytest.importorskip("websockets")
 from test_real_run_operating import (BOUND, REAL, REPO, OperatingConsole, Site, _bypass, _confirm_pallet,  # noqa: E402
                                      _confirm_start, _events, _explain, _lease, _motion_bytes, _register,
                                      _written_moving, operating)
-from test_real_run_hil import mcu_model  # noqa: E402,F401
+from test_real_run_hil import first_stop, its_disarm, mcu_model  # noqa: E402,F401
 
 sys.path.insert(0, str(REPO / "tools"))
 import imu_delay_check  # noqa: E402
@@ -196,11 +199,14 @@ def test_sources_refused_after_the_owner_started_close_it_then_release(mcu_model
     assert [e["event"] for e in owner_events(tmp_path)] == ["locked", "started", "closed", "released"]
 
 
-def test_the_owner_lost_while_driving_stops_the_motion_and_disarms(mcu_model, tmp_path):
+@pytest.mark.parametrize("burst", [0, 200])
+def test_the_owner_lost_while_driving_stops_the_motion_and_disarms(mcu_model, tmp_path, burst):
+    """``burst``: 200 samples back to back with the probe set half way (the read capped at IMU_BATCH = 64, the queue
+    lock busy with the callback) before the loss (Codex 5b-2b r2 P2)."""
     site = owner_site(tmp_path / "site")
     lose = tmp_path / "lose"
     with operating(mcu_model, tmp_path, site, duration_s=150, extra_argv=owner_argv(site),
-                   fake_owner=fake(tmp_path, lose_file=str(lose))) as run:
+                   fake_owner=fake(tmp_path, lose_file=str(lose), lose_burst=burst)) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         try:
@@ -218,13 +224,18 @@ def test_the_owner_lost_while_driving_stops_the_motion_and_disarms(mcu_model, tm
             run.bridge.closing()
             run.finish(signal.SIGINT, timeout=60)
         rows = run.rows()
-        lost_ns = [e["ns"] for e in owner_events(tmp_path) if e["event"] == "lost"][0]
+        oev = owner_events(tmp_path)
+        lost_ns = min(e["ns"] for e in oev if e["event"] in ("lost", "probe_set"))  # the probe set: the loss begins
+        # the watch's own stop on the loss (``watch:`` at the tick start, ``first_byte:send:watch:`` at the gate),
+        # decided within 200 ms of the probe, and the DISARM that stop asked written before the closing's signal
+        d = first_stop(rows, r"watch_imu_gap", lost_ns)
+        assert d["ns"] - lost_ns < 200_000_000, (d, lost_ns)
+        closing = [x["ns"] for x in _events(rows, "stop_decision") if x["reason"] == "signal"]
+        its_disarm(rows, d, min(closing) if closing else float("inf"))
         speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"}
         late = [w for w in _events(rows, "frame_written") if w["kind"] == "DRIVE"
-                and speed.get(w["seq"]) not in (None, 0.0) and w["written_ns"] > lost_ns + 40_000_000]
-        assert late == [], late[:3]  # a tick of slack (25 Hz): nothing moving written once the loss is seen
-        gap = [p for p in _events(rows, "permit") if p.get("reason") == "watch_imu_gap" and p["ns"] >= lost_ns]
-        assert gap, _events(rows, "permit")[-6:]  # the watch saw the loss itself, not only the run's stop
+                and speed.get(w["seq"]) not in (None, 0.0) and w["written_ns"] > d["ns"]]
+        assert late == [], late[:3]  # nothing moving written once the stop is decided
 
 
 def _refused_c7_run(mcu_model, tmp_path, site, fake_cfg):
@@ -251,6 +262,8 @@ def _refused_c7_run(mcu_model, tmp_path, site, fake_cfg):
     ("level_missing", {"level": False}, {}, "imu_level_ref_not_for_device"),
     ("mount_unmeasured", {"measured": False}, {}, "imu_level_ref_not_for_device"),
     ("over_budget", {"bound": 0.046, "watch_gap": 0.06}, {}, "imu_profile_unfit"),
+    ("profile_readback_other", {}, {"profile": "cd" * 32}, "imu_delay_bound_not_for_profile"),
+    ("not_approvable", {}, {"approvable": False}, "imu_delay_bound_not_for_profile"),
 ])
 def test_a_c7_refusal_is_recorded_and_nothing_moves(mcu_model, tmp_path, case, site_kw, fake_kw, reason):
     site = owner_site(tmp_path / "site", **site_kw)

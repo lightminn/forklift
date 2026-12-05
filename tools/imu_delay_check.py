@@ -52,10 +52,15 @@ def check(path) -> dict:
         return {"verdict": "undecidable", "why": "no_final_diag", "final": None}
     if any(r.get("exceeded") is True for r in diags):
         return {"verdict": "exceeded", "why": None, "final": final}
-    if final.get("exceeded") is None or not final.get("n"):
+    # a verdict is a bool or None and a count an int, by type: 1 == True and "unknown" is truthy (Codex 5b-2b r2 P3)
+    n = final.get("n")
+    if any(not (r.get("exceeded") is None or isinstance(r.get("exceeded"), bool)) for r in diags) \
+            or not (n is None or (isinstance(n, int) and not isinstance(n, bool))):
+        return {"verdict": "undecidable", "why": "malformed_diag", "final": final}  # Codex 5b-2b rounds 1-2 P3
+    if final.get("exceeded") is None or not n:
         return {"verdict": "undecidable", "why": "no_judged_sample", "final": final}
-    if final.get("exceeded") is not False or any(r.get("exceeded") not in (True, False, None) for r in diags):
-        return {"verdict": "undecidable", "why": "malformed_diag", "final": final}  # Codex 5b-2b round 1 P3
+    if final.get("exceeded") is not False:
+        return {"verdict": "undecidable", "why": "malformed_diag", "final": final}
     return {"verdict": "not_exceeded", "why": None, "final": final}
 
 

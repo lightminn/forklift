@@ -65,6 +65,7 @@ class FakeOwner:
         self.serial, self.profile = cfg["serial"], cfg["profile"]
         self.approvable, self.hz = bool(cfg.get("approvable", True)), int(cfg.get("hz", 200))
         self.lose_file = cfg.get("lose_file")
+        self.lose_burst = int(cfg.get("lose_burst", 0))
         self.log = log
         self.guard = threading.Lock()
         self.consumer = None
@@ -86,11 +87,24 @@ class FakeOwner:
         if c is not None and c[1] is not None:
             c[1](reason)
 
+    def _burst(self):
+        """``lose_burst`` samples back to back before the loss, the probe set half way while the callback still
+        delivers: the loss lands behind more than one read's worth (IMU_BATCH) with the queue lock busy."""
+        c = self.consumer
+        for i in range(self.lose_burst):
+            if i == self.lose_burst // 2:
+                self.lost = "device_removed"
+                self.log.put("probe_set")
+            if c is not None:
+                dev_us = (time.monotonic_ns() // 1000) % (1 << 32)
+                c[0]("a", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 9.81))
+
     def _run(self):
         period = 1.0 / self.hz
         nxt = time.monotonic()
         while not self._halt.is_set():
             if self.lose_file and self.lost is None and os.path.exists(self.lose_file):
+                self._burst()
                 self._lose("device_removed")
             with self.guard:
                 c = self.consumer if self.lost is None else None
