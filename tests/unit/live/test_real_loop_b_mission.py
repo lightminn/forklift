@@ -597,3 +597,135 @@ def test_the_handoff_face_is_in_base_link_at_the_settled_pose():
     assert h["b_face_base"] == pytest.approx(list(want))
     wrong = rw.compose(rw.inverse(tuple(h["end_odom_rear"])), face)
     assert abs(h["b_face_base"][0] - wrong[0]) > 0.05
+
+
+def eagain_first_moving_frame(r):
+    """Up to the first moving frame's gate pass that met EAGAIN (no byte out; the pending baseline taken)."""
+    b_submitted(r)
+    run_until(r, lambda: r.loop.frozen is not None)
+    run_until(r, lambda: any(k_ == "ARM" for _, k_, _, _ in r.transport.sent)
+              and any(isinstance(m, Drive) for _, _, _, m in r.transport.sent))
+    r.transport.eagain = {"DRIVE"}
+    run_until(r, lambda: r.loop._fd_pending is not None)  # noqa: SLF001
+
+
+def test_an_excursion_while_the_first_frame_waits_on_eagain_keeps_its_replacement_back():
+    """Codex 10b-2 impl round 3 P1: every STATE before any byte went out is judged against the pending baseline at
+    the still tolerances, latched across the sequence replacement."""
+    from types import SimpleNamespace
+
+    r = b_rig()
+    events = []
+    r.loop.events = events.append
+    eagain_first_moving_frame(r)
+    pend = r.loop._fd_pending  # noqa: SLF001
+    r.loop._fd_on_state(SimpleNamespace(lift_m=pend["lift"] + 0.04), r.now)  # noqa: SLF001 -- one read: out ...
+    r.loop._fd_on_state(SimpleNamespace(lift_m=pend["lift"]), r.now)  # noqa: SLF001 -- ... and back
+    assert pend["violated"] == "lift_moved"
+    r.transport.eagain = set()
+    run_until(r, lambda: ended(r) or r.permit.state == ra.LATCHED)
+    assert gate_refused(events, "rec_write:stop_ended"), [e["verdict"] for e in events if e.get("t") == "gate"]
+    assert not moving_drives(r)
+
+
+def test_a_reused_sequence_with_an_old_write_does_not_start_the_watch():
+    """Codex 10b-2 impl round 3 P2: progress is a write newer than the entry the sequence had when this frame was
+    queued -- a wrapped sequence's old write is not this frame's byte."""
+    r = b_rig()
+    loop = r.loop
+    loop.transport.last_write_ns = {4242: 100}  # an older frame of the same sequence number
+    loop._fd_pending = {"mission_id": "m", "seq": 4242, "boot": 1, "arm_gen": 1, "expires_ns": 0,  # noqa: SLF001
+                        "speed_mps": 0.06, "violated": None, "lw_before": loop._last_write_of(4242),  # noqa: SLF001
+                        **loop._fd_snapshot()}  # noqa: SLF001
+    loop._written_now = []  # noqa: SLF001
+    loop._first_drive_started()  # noqa: SLF001
+    assert loop._first_drive is None  # noqa: SLF001
+    loop.transport.last_write_ns[4242] = 200  # this frame's own first write
+    loop._first_drive_started()  # noqa: SLF001
+    assert loop._first_drive["seq"] == 4242  # noqa: SLF001
+
+
+def test_adoption_checks_the_outline_with_the_stopping_reach():
+    """Codex 10b-2 impl round 3 P2: a plan inside the bare area but within the sweep's reach of its edge becomes a
+    preview at adoption (never a b_sweep_bound mid-run)."""
+    import numpy as np
+    from types import SimpleNamespace
+
+    r = b_rig()
+    fp = r.core.geometry.unloaded_footprint
+    poses = np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]])
+    length = fp.front_m + fp.rear_m + 0.5 + 0.04  # 20 mm of room at each end
+    area = [0.25 + (fp.front_m - fp.rear_m) / 2, 0.0, length, 2 * fp.half_width_m + 0.04, 0.0]
+    b = {"hull": [5.0, 0.0, 0.5, 0.5, 0.0], "area": area, "bounds": {"stop_error_m": 0.03}}
+    plan = SimpleNamespace(approach=SimpleNamespace(poses=poses))
+    assert r.core._b_adoption_refusal(plan, {"b": {**b, "stop_reach_m": 0.0}}) is None  # noqa: SLF001
+    assert r.core._b_adoption_refusal(plan, {"b": {**b, "stop_reach_m": 0.05}}) == "b_plan_changed"  # noqa: SLF001
+
+
+def test_the_confirmed_area_includes_the_stopping_reach():
+    r = b_rig()
+    reg = b_ready(r)
+    loop = r.loop
+    pal_ = r.core.targets.pallets[reg["pallet_id"]] if isinstance(reg, dict) and "pallet_id" in reg else None
+    got = loop._b_inputs_for(PID)  # noqa: SLF001
+    assert got["stop_reach_m"] == pytest.approx(loop._b_preview_reach()) and got["stop_reach_m"] > 0.0  # noqa: SLF001
+    loop._b_preview_reach = lambda: 0.0  # noqa: SLF001
+    bare = loop._b_inputs_for(PID)  # noqa: SLF001
+    assert got["area"][3] == pytest.approx(bare["area"][3] + 2 * got["stop_reach_m"])
+    assert got["key"] != bare["key"]
+    del pal_
+
+
+def test_the_camera_is_judged_at_the_latest_permitted_byte_time():
+    """Codex 10b-2 impl round 3 P2: the token's horizon is the latest permitted byte time (the verdict cutoff plus the
+    write allowance) -- a receive gap that runs out between the two refuses the write."""
+    from forklift_core.live.real_loop import EVIDENCE_READ_MAX_S, WRITE_ALLOWANCE_S
+
+    r = b_rig()
+    events = []
+    r.loop.events = events.append
+    b_submitted(r)
+    run_until(r, lambda: r.loop.frozen is not None)
+    allowance = int(WRITE_ALLOWANCE_S * 1e9)
+    gap_end = []  # the stream's gap runs out half an allowance after the verdict cutoff of the write being checked
+    reads = []
+    clock_ = r.loop.clock
+
+    def reading():
+        v = clock_()
+        reads.append(int(v))
+        return v
+
+    r.loop.clock = reading
+    check_ = r.loop._recognition_write_check  # noqa: SLF001
+
+    def checking(frame, limit_ns):
+        # the gate's ``ns`` is its clock read plus the evidence read bound (the rig's clock holds still in a tick);
+        # its verdict cutoff is ns - allowance, the latest byte time ns
+        gap_end.append(reads[-1] + int(EVIDENCE_READ_MAX_S * 1e9) - allowance // 2)
+        return check_(frame, limit_ns)
+
+    rec_ = r.loop.recognition
+    ok_ = rec_.token_ok
+
+    def bounded(token, now_ns, horizon_ns=None):
+        if r.loop._rec_checked and gap_end and horizon_ns is not None and horizon_ns > gap_end[-1]:  # noqa: SLF001
+            return False
+        return ok_(token, now_ns, horizon_ns)
+
+    r.loop._recognition_write_check = checking  # noqa: SLF001
+    rec_.token_ok = bounded
+    run_until(r, lambda: r.permit.state == ra.LATCHED or ended(r))
+    assert gate_refused(events, "rec_write:camera_changed"), [e["verdict"] for e in events if e.get("t") == "gate"]
+    assert not moving_drives(r)
+
+
+def test_the_handoff_names_the_run_and_the_result_keeps_the_b_record():
+    """Codex 10b-2 impl round 3 P3."""
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.loop.real_status(r.now)["recognition_handoff"] is not None)
+    h = r.loop.real_status(r.now)["recognition_handoff"]
+    assert h["run_id"] == r.loop.link.a.session_epoch
+    res = r.loop.session.results[-1]
+    assert res["b_approach"]["kind"] == "B" and "arrival" in res["b_approach"]

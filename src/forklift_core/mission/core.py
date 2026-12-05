@@ -9587,10 +9587,13 @@ class MissionCore:
         if ba.fork_clearance(poses[-1], fp, hull) < need:
             return "b_fork_clearance"
         h = ba.plan_hash(poses)
-        if ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["area"]))):
+        # the outline grown by the transmit sweep's stopping reach (Codex 10b-2 impl round 3 P2): a plan the sweep would
+        # refuse near an edge becomes a preview before the ARM, never a b_sweep_bound mid-run
+        reach = float(b.get("stop_reach_m", 0.0))
+        if ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["area"])), margin_m=reach):
             return None
         if h == b.get("preview_ok") and b.get("preview_area") is not None \
-                and ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["preview_area"]))):
+                and ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["preview_area"])), margin_m=reach):
             return None  # the confirmed preview itself, inside the area drawn with it
         wide = ba.widened_area(Rectangle(*(float(v) for v in b["area"])), poses, fp,
                                grow_m=float(b.get("stop_reach_m", 0.0)))

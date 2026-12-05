@@ -224,7 +224,8 @@ def test_the_u3c_precondition_rows_and_pallet_confirmation(tmp_path):
     assert out["bKeys"] == [False, False]  # a new geometry or preview unticks and voids a press
     assert "계획값" in out["bText"][0] and "공칭값" in out["bText"][0] and "abcdef01" in out["bText"][0]
     assert out["bText"][1:] == ["", ""]
-    assert out["mLine"] == ["미션 cancelled · T(b_geometry_changed)", "미션 running", "미션 idle", "미션 —"]
+    assert out["mLine"] == ["미션 cancelled · T(b_geometry_changed) (b_geometry_changed)", "미션 running", "미션 idle",
+                            "미션 —"]
     assert out["state"][0] == "확인됨 · P-S10 · 등록 #2 · 영역 중심 (1.00, 2.00) m · 1.80×0.80 m · 90.0°"
     assert out["state"][1:] == ["확인됨", ""]
     assert out["sig"] is False  # a press drawn for one registration is not taken for the next

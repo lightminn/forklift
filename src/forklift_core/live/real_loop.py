@@ -230,7 +230,7 @@ class RealSession:
             if cmds.end_logged_for != mission_id:
                 cmds.note_end(t, cmds.end_reason)
             clock = cmds.take_clock()
-            core.end_reset(t, release_allowed=release_allowed)
+            records = core.end_reset(t, release_allowed=release_allowed) or {}
         except Exception as exc:
             # 6a impl rounds 2-5: kept as collected with the failure; the caller's emergency latches, and no new
             # mission runs on a half-reset core until the executor restarts
@@ -246,6 +246,9 @@ class RealSession:
                  "pallet_id": None if mission is None else mission.pallet_id,
                  "destination_id": None if mission is None else mission.destination_id, "clock": clock,
                  **({} if bypassed is None else {"bypassed": list(bypassed)}), **_excluded(bypassed)}
+        b_rec = (records.get("state") or {}).get("b_approach") if isinstance(records, dict) else None
+        if b_rec is not None:
+            entry["b_approach"] = b_rec  # 10b-2 (round 3 P3): the B record in its mission's result
         self.results.append(entry)
         return entry
 
@@ -1739,7 +1742,7 @@ class RealLoop:
 
     # the preview's speed above the cap: the standing reading's error width (about 0.021 m/s at a 27.8 ms delay
     # bound, U3e-1b) with room -- the speed the preview's area is grown for (Codex 10b-2 impl round 2 P2-4)
-    B_PREVIEW_SPEED_SLACK_MPS = 0.03
+    B_PREVIEW_SPEED_SLACK_MPS = 0.06  # round 3 P2: a valid standing bound reaches 0.054 m/s (real-parts harness)
 
     def _b_stop_model(self) -> dict:
         """The B sweep's stopping model: the link's own latency and the drive deceleration, never shorter than the
@@ -1804,7 +1807,8 @@ class RealLoop:
             base = pend
             if pend["seq"] != booked.seq:
                 pend.update(seq=booked.seq, boot=booked.boot_id, arm_gen=booked.arm_gen,
-                            expires_ns=int(booked.expires_ns), speed_mps=abs(float(booked.speed_mps)))
+                            expires_ns=int(booked.expires_ns), speed_mps=abs(float(booked.speed_mps)),
+                            lw_before=self._last_write_of(booked.seq))
         why = self._recognition_identity(fz, limit_ns, base=base)
         if why is not None:
             self._rec_write_latch = (mid, why)
@@ -1814,7 +1818,10 @@ class RealLoop:
             # just checked); the watch itself starts at its first byte (``_first_drive_started``)
             self._fd_pending = {"mission_id": mid, "seq": booked.seq, "boot": booked.boot_id,
                                 "arm_gen": booked.arm_gen, "expires_ns": int(booked.expires_ns),
-                                "speed_mps": abs(float(booked.speed_mps)), **self._fd_snapshot()}
+                                "speed_mps": abs(float(booked.speed_mps)), "violated": None,
+                                # the transport's entry for this sequence before this frame (round 3 P2: a reused
+                                # sequence's old write is not this frame's progress)
+                                "lw_before": self._last_write_of(booked.seq), **self._fd_snapshot()}
         return None
 
     def _fd_snapshot(self) -> dict:
@@ -1833,6 +1840,8 @@ class RealLoop:
         """The truck off the frozen baseline (position, heading, lift) or its odometry broken since."""
         from forklift_core.live.recognition_worker import D5_STILL_M, D5_STILL_RAD
 
+        if base.get("violated") is not None:
+            return True  # an intervening STATE left it (latched; round 3 P1)
         if self.odom_gen != base["odom_gen"] or not self.odom_continuous:
             return True
         o, b = self.odom_pose, base["odom"]
@@ -1848,20 +1857,25 @@ class RealLoop:
         if pend is None or self._first_drive is not None:
             return
         seq = int(pend["seq"])
-        if not self._bytes_out(seq):
+        if not self._bytes_out(seq, pend.get("lw_before")):
             return
         fb = getattr(self.transport, "first_byte_ns", None) or {}
         self._fd_pending = None
         self._first_drive = {**pend, **self._fd_snapshot(), "first_byte_ns": int(fb.get(seq, self.clock())),
-                             "proven": False, "superseded": False, "violated": None, "proven_ns": None}
+                             "proven": False, "superseded": False, "violated": pend.get("violated"),
+                             "proven_ns": None}
 
-    def _bytes_out(self, seq: int) -> bool:
+    def _last_write_of(self, seq: int):
+        lw = getattr(self.transport, "last_write_ns", None)
+        return None if lw is None else lw.get(int(seq) & 0xFFFF)
+
+    def _bytes_out(self, seq: int, before=None) -> bool:
         """At least one byte of ``seq`` reached the device (Codex 10b-2 impl round 2 P2-1): the transport's
         ``last_write_ns`` (set only on a positive write -- ``first_byte_ns`` is taken before the write, an EAGAIN
         included), the frame being written, or one written whole this tick."""
         lw = getattr(self.transport, "last_write_ns", None)
-        if lw is not None and seq in lw:
-            return True
+        if lw is not None and seq in lw and lw[seq] != before:
+            return True  # a write of this frame (an entry newer than the one before it was queued)
         pf = getattr(self.transport, "partial_frame", None)
         if pf is not None and (int(pf.seq) & 0xFFFF) == seq:
             return True
@@ -1870,9 +1884,22 @@ class RealLoop:
     def _fd_on_state(self, state, rx_ns: int, broken: bool = False) -> None:
         """Every STATE before the proof: the lift kept within its still tolerance of the baseline -- a violation is
         latched, a later in-tolerance sample never clears it (Codex 10b-2 impl round 1 P1-4)."""
-        from forklift_core.live.recognition_worker import D5_STILL_M
+        from forklift_core.live.recognition_worker import D5_STILL_M, D5_STILL_RAD
 
         fd = self._first_drive
+        pend = self._fd_pending
+        if fd is None and pend is not None and pend.get("violated") is None:
+            # Codex 10b-2 impl round 3 P1: before any byte of the first frame went out, every STATE within the still
+            # tolerances of the pre-write baseline -- latched, kept across a sequence replacement
+            o, b = self.odom_pose, pend["odom"]
+            dyaw = abs((float(o[2]) - float(b[2]) + math.pi) % (2 * math.pi) - math.pi)
+            if pend["lift"] is not None and abs(float(state.lift_m) - pend["lift"]) > self._fd_lift_tol():
+                pend["violated"] = "lift_moved"
+            elif broken or self.odom_gen != pend["odom_gen"]:
+                pend["violated"] = "odometry_broken"
+            elif math.hypot(o[0] - b[0], o[1] - b[1]) > D5_STILL_M or dyaw > D5_STILL_RAD:
+                pend["violated"] = "pose_moved"
+            return
         if fd is None or fd["proven"] or fd["violated"] is not None:
             return
         if fd["lift"] is not None and abs(float(state.lift_m) - fd["lift"]) > self._fd_lift_tol():
@@ -2016,7 +2043,8 @@ class RealLoop:
         rec_.handoff = {**{k: v for k, v in d.items() if k not in ("mission_id", "arrival_odom_rear")},
                         "end_odom_rear": list(end),
                         "b_face_base": list(rw.compose(rw.inverse(base_), tuple(rec_.registration.candidate.face_odom))),
-                        "run_id": getattr(self.session, "run_id", None), "stand_since_ns": rec_.tracker.t_start(stop),
+                        # the run's identity: its session epoch (Codex 10b-2 impl round 3 P3)
+                        "run_id": int(self.link.a.session_epoch), "stand_since_ns": rec_.tracker.t_start(stop),
                         "reloc_key": list(view.reloc_key), "warnings": ["handoff_not_durable"]}
         self._b_done = None
         self._emit({"t": "b_handoff", **rec_.handoff})
@@ -3029,7 +3057,15 @@ class RealLoop:
             pallet_id, core.geometry,
             core.targets.shapes.get(getattr(pal_, "kind", None),
                                     (core.geometry.pallet_depth_m, core.geometry.pallet_width_m)),
-            (pal_.pose.x_m, pal_.pose.y_m, pal_.pose.yaw_rad), START_TOL_M)
+            (pal_.pose.x_m, pal_.pose.y_m, pal_.pose.yaw_rad), START_TOL_M, stop_reach_m=self._b_preview_reach())
+
+    def _b_preview_reach(self) -> float:
+        """The stopping reach B's confirmed area and previews are grown by: the sweep's model at the cap plus the
+        possible-motion slack (Codex 10b-2 impl round 3 P2)."""
+        from forklift_core.planning import b_approach as ba
+
+        return ba.sweep_reach(self.core.geometry.unloaded_footprint,
+                              speed_mps=self._speed_cap() + self.B_PREVIEW_SPEED_SLACK_MPS, **self._b_stop_model())
 
     def _b_confirm_status(self):
         """real_status.b_confirm: the geometry a B confirmation would bind, for the newest registration when it is
@@ -3358,13 +3394,8 @@ class RealLoop:
                     # round 1 P1-2: only the geometry the operator was shown and confirmed
                     cmds.terminate("cancelled", t, "b_geometry_changed")
                     return
-                from forklift_core.planning import b_approach as ba_
-
-                b_in_ = {**b_in_, "preview_ok": used_.get("b_preview"), "preview_area": used_.get("b_preview_area"),
-                         # a later preview's area is grown by this reach (round 2 P2-4)
-                         "stop_reach_m": ba_.sweep_reach(core.geometry.unloaded_footprint,
-                                                         speed_mps=self._speed_cap() + self.B_PREVIEW_SPEED_SLACK_MPS,
-                                                         **self._b_stop_model())}
+                # stop_reach_m came with the inputs (the confirmed area and any later preview are grown by it)
+                b_in_ = {**b_in_, "preview_ok": used_.get("b_preview"), "preview_area": used_.get("b_preview_area")}
             self.frozen = freeze_submit(core, kind=kind_, start_rear=start_ref_,
                                         register_serial=getattr(cmds.mission, "register_serial", None), b=b_in_)
             if kind_ == "B":
@@ -4378,7 +4409,8 @@ class RealLoop:
                     if verdict[0] is None:
                         # 10b-2 (plan decision 2): a B/C mission's ARM and first moving DRIVE (every piece), after
                         # the gate's own verdict passed; with or without a claim
-                        got_ = self._recognition_write_check(frame, judge.fin[1])
+                        # the latest permitted byte time: the verdict's cutoff plus the write allowance (round 3)
+                        got_ = self._recognition_write_check(frame, judge.fin[1] + int(WRITE_ALLOWANCE_S * 1e9))
                         if got_ is not None:
                             verdict = got_
                         elif self._rec_checked:

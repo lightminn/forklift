@@ -39,7 +39,11 @@ export function missionLine(st, explain) {
   const m = st?.mission;
   if (!m) return "미션 —";
   const ended = m.end_reason && !ACTIVE.includes(m.status);
-  return ended ? `미션 ${m.status ?? "—"} · ${explain(m.end_reason).text}` : `미션 ${m.status ?? "—"}`;
+  if (!ended) return `미션 ${m.status ?? "—"}`;
+  // the summary and the full code (round 3 P3: a real: stop's own cause, e.g. rec_write:camera_changed, stays visible)
+  const r = explain(m.end_reason);
+  return r.text === m.end_reason ? `미션 ${m.status ?? "—"} · ${r.text}`
+    : `미션 ${m.status ?? "—"} · ${r.text} (${m.end_reason})`;
 }
 
 // Why the operator may not toggle a bypass now (null: may): the lease, the permit off or latched, no mission.
