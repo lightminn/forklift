@@ -372,8 +372,7 @@ class SurveyRecorder:
             sink = open(path, "x", encoding="utf-8")  # noqa: SIM115 -- the writer thread owns it
         except BaseException:
             if sock is not None:
-                sock.close()
-                Path(scan_socket).unlink(missing_ok=True)
+                sock.close()  # its own name only: a newer receiver's name is never removed (④a Task 1)
             raise
         writer = RecordWriter(sink, max_rows=MAX_ROWS, fsync=True)
         writer.put_row({"t": "header", "schema": SCHEMA, **header,
@@ -496,11 +495,7 @@ class SurveyRecorder:
         if self._rx is not None:
             self._rx.join(1.0)
         if self._sock is not None:
-            self._sock.close()
-            try:
-                Path(self._sock_path).unlink()
-            except OSError:
-                pass
+            self._sock.close()  # removes its own name only, then releases the receiver's lock (④a Task 1)
         foot = {"ended": ended, "end_ns": now_ns, "scans": self.scans, "marks": self.marks,
                 "scan_rx_error": self.rx_error}
         if ended:

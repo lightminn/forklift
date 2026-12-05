@@ -100,6 +100,39 @@ def test_the_cli_refuses_a_held_device_and_writes_nothing(tmp_path, monkeypatch,
         os.close(master)
 
 
+def test_a_held_device_refusal_gives_the_scan_socket_back(tmp_path, monkeypatch, capsys):
+    """④a Task 1: the refusal returns after the scan socket was bound; the same process can bind it again."""
+    from forklift_core.sensors import scan_feed as sf
+
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    path = os.ttyname(slave)
+    other = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    lock_fd(other, path)
+    monkeypatch.setattr(ro, "writer_marker", lambda device, bench: None)
+    sock = tmp_path / "scan.sock"
+    try:
+        assert ro.main(["--device", path, "--out", str(tmp_path / "obs.jsonl"), "--seconds", "0.3",
+                        "--scan-socket", str(sock)]) == 2
+        sf.bind_socket(sock).close()
+    finally:
+        os.close(other)
+        os.close(slave)
+        os.close(master)
+
+
+def test_a_record_folder_that_cannot_be_made_gives_the_scan_socket_back(tmp_path, monkeypatch):
+    from forklift_core.sensors import scan_feed as sf
+
+    (tmp_path / "file").write_text("x")
+    monkeypatch.setattr(ro, "writer_marker", lambda device, bench: None)
+    sock = tmp_path / "scan.sock"
+    with pytest.raises(OSError):
+        ro.main(["--device", "/dev/null", "--out", str(tmp_path / "file" / "obs.jsonl"), "--seconds", "0.3",
+                 "--scan-socket", str(sock)])
+    sf.bind_socket(sock).close()
+
+
 def test_the_cli_refuses_an_existing_record(tmp_path, capsys, monkeypatch):
     out = tmp_path / "obs.jsonl"
     out.write_text("x\n")

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -841,9 +842,17 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
     link = ReconnectingLink(args.device, baud=args.baud, opener=opener, clock=time.monotonic_ns, exclusive=True,
                             link_factory=openings)
     scan_sock = bind_socket(args.scan_socket) if args.scan_socket else None
-    args.out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+    except BaseException:
+        if scan_sock is not None:
+            scan_sock.close()
+        raise
     stopped = False
-    with open(args.out, "x", encoding="utf-8") as f:
+    # the receiver given back on every way out of the record, refusals included (④a Task 1: its close() removes only
+    # its own name and releases its lock; garbage collection does not call it)
+    with contextlib.closing(scan_sock) if scan_sock is not None else contextlib.nullcontext(), \
+            open(args.out, "x", encoding="utf-8") as f:
         rec = Record(f)
         rec.put({"t": "header", "schema": SCHEMA, "tool": "real_observe.py", "device": args.device,
                  "device_id": device_identity(args.device), "synthetic": synthetic, "start_wall": time.time(),
