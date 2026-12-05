@@ -5,6 +5,7 @@ synchronous -- the only things replaced), plus the record and the scheduler."""
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import itertools
 import pickle
@@ -835,3 +836,39 @@ def test_the_pauses_left_at_the_runs_end_go_into_the_record_at_the_closing(monke
     run.clock = lambda: 0
     run.close(record=record, sleep=lambda s: None)
     assert [(r["kind"], r["ms"]) for r in rows if r.get("t") == "pause"] == [("gc", 41.5)]
+
+
+def test_the_runs_loop_keeps_a_bounded_tick_record(base_prep):
+    """HIL full transport (ws1 job pytest-62): the generation-2 collections grew 27 -> 45 ms over 500 s, the last
+    one past the STATE's age at a first byte. The loop kept every tick's record (3 objects a tick, 50 a second); the
+    run's loop keeps the newest RUN_RECORDS_KEPT."""
+    r = Run(base_prep)
+    assert isinstance(r.loop.records, collections.deque) and r.loop.records.maxlen == rr.RUN_RECORDS_KEPT == 3000
+
+
+def test_a_run_asked_to_freeze_collects_and_freezes_before_its_first_tick(monkeypatch):
+    """The start-up's objects out of every later collection's traversal (Codex transport round 42: once, after the
+    warm-up, before the first tick): gc.collect() then gc.freeze(), only when the tool asks (``freeze_gc``)."""
+    import gc
+
+    calls = []
+    monkeypatch.setattr(gc, "collect", lambda *a: calls.append("collect") or 0)
+    monkeypatch.setattr(gc, "freeze", lambda: calls.append("freeze"))
+    loop = FakeClockLoop([1, 1])
+    cycle_ = loop.cycle
+    loop.cycle = lambda now: (calls.append("tick"), cycle_(now))[1]
+    run = rr.RealRun.__new__(rr.RealRun)
+    run.loop, run.sources, run.end_reason, run.ticks = loop, SimpleNamespace(transport=SimpleNamespace(lost=None)), \
+        None, 0
+    run.clock = lambda: loop.now
+
+    def sleep(s):
+        loop.now += int(round(s * 1e9))
+    run.freeze_gc = True
+    run.run(0.03, sleep=sleep)
+    assert calls[:3] == ["collect", "freeze", "tick"]
+    calls.clear()
+    run.freeze_gc = False
+    loop.now = 0
+    run.run(0.03, sleep=sleep)
+    assert "freeze" not in calls

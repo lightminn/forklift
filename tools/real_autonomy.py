@@ -615,6 +615,7 @@ def _run_session(run, sources, duration_s, stop, record, held, end):
         now = time.monotonic_ns()
         run.start_session(now)
         record.put({"t": "session", "ns": now})
+        run.freeze_gc = True  # the start-up's objects frozen out of the collections, once before the first tick
         reason = run.run(float(duration_s), stop=stop, record=record)
     except Exception as err:  # noqa: BLE001 -- the closing below still runs while the link lives
         import traceback
@@ -1166,6 +1167,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                 put(ev)
 
             run.loop.events = events
+        run.freeze_gc = True  # as the operating session (``_run_session``): once before the first tick
         reason = run.run(float(args.duration_s), stop=stop, model_exit=held.pty.poll, record=record,
                          before_tick=None if inj is None else inj.tick)
     except Exception as err:  # noqa: BLE001 -- the closing below still runs while the link lives (rounds 1-2)

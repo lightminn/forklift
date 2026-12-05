@@ -12,6 +12,7 @@ the model and the console server."""
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import importlib.util
 import io
@@ -1741,6 +1742,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
 
             loop.preconditions_passed = ASSEMBLY_CHECKS
             loop.operator_load = prep.operator_load
+        # the newest ticks' records only (HIL pytest-62: every tick's record kept, the generation-2 collections grew
+        # 27 -> 45 ms over 500 s); the run's record file holds every tick
+        loop.records = collections.deque(loop.records, maxlen=RUN_RECORDS_KEPT)
         box["loop"] = loop
         arbiter.stop_evidence = lambda now: loop.physical_stop(now)
         if real_slam:
@@ -1917,6 +1921,7 @@ def tick_row(rec, now_ns: int) -> dict:
 
 
 # --- the run (design 10.3) -------------------------------------------------------------------------------------------
+RUN_RECORDS_KEPT = 3000  # the loop's in-memory tick records in a run: the newest 60 s (the record file keeps them all)
 RECORD_CLOSE_END_WAIT_S = 1.0  # P4b-2b-3b: the end path's wait for a close under way (design §2 item 10)
 RECORD_CLOSE_SEND_S = 0.5  # and the console server's chance to send the answers that came
 
@@ -1990,6 +1995,13 @@ class RealRun:
             self.imu_delay = ImuDelayPace()
         from forklift_core.plant import record_sync as rs_
 
+        if getattr(self, "freeze_gc", False):
+            # the start-up's objects out of every later collection's traversal, once before the first tick (Codex
+            # transport round 42; HIL pytest-62: each slow tick was a generation-2 collection, 24-45 ms)
+            import gc
+
+            gc.collect()
+            gc.freeze()
         probe = rs_.PROBE if record is not None else None
         if probe is not None:
             # what stopped the process, in the record (HIL ws1 job 24841: a 44.7 ms transport tick among p99 1.7 ms,

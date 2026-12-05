@@ -987,3 +987,19 @@ def test_a_hil_close_losing_its_owner_ends_the_run_as_the_revocation(tmp_path):
     finally:
         os.close(m)
         os.close(s)
+
+
+def test_the_session_runs_with_the_garbage_collector_frozen_after_its_start_up():
+    """HIL pytest-62: each slow tick was a generation-2 collection (24-45 ms); the run asks RealRun.run to collect and
+    freeze once before its first tick (``freeze_gc``)."""
+    seen = []
+
+    class Done(_Run):
+        def run(self, duration_s, stop, record):
+            seen.append(getattr(self, "freeze_gc", None))
+            return "deadline"
+
+    end = {"reason": None}
+    tool._run_session(Done(None), SimpleNamespace(counts={}), 1.0, None, _Rec(),  # noqa: SLF001
+                      SimpleNamespace(trace=None), end)
+    assert seen == [True]
