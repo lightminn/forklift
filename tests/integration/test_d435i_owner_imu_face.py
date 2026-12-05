@@ -200,10 +200,10 @@ def test_a_commit_is_refused_while_the_ring_queue_lock_is_held(tmp_path):
         loss.start()
         loss.join(0.5)
         assert told == ["device_removed"]  # the IMU notice waits on no ring lock
+        committed = []  # asked while the queue lock is still held: answered from the probe, without waiting
+        assert o.ring.commit_if_valid(token, clock.t, lambda: committed.append(1)) is False and committed == []
         assert o.ring.still_valid(token, clock.t) is False
     loss.join(5)
-    committed = []
-    assert o.ring.commit_if_valid(token, clock.t, lambda: committed.append(1)) is False and committed == []
     o.close()
 
 
@@ -215,14 +215,44 @@ def test_a_loss_while_the_ring_is_being_published_is_not_missed(monkeypatch):
 
     def ring_then_loss(*a, **kw):
         ring = real_ring(*a, **kw)
-        o._on_lost("device_removed")  # the ring exists but is not published yet: only the flag can carry it
+        # the loss thread set the flag and was preempted before anything else: only the flag carries it
+        o._lost_flag = "device_removed"
         return ring
 
     monkeypatch.setattr(own, "FrameRing", ring_then_loss)
     o.start()
-    assert o.ring.window(0, clock.t, 1, clock.t) is None
-    assert o.ring.still_valid((1, 1), clock.t) is False
+    assert o._lost is None and o.ring.final == "lost:device_removed"  # the build read the flag after publishing
     o.close()
+
+
+def test_the_holder_owns_the_device_it_locked_even_if_the_list_changes():
+    """Codex 5b-2a review round 1 P2: the device object locked is the one opened -- no second enumeration."""
+    rs, stereo, motion, rgb = rig()
+    other = type("Dev", (), {"get_info": lambda self, k: "SN2" if k == "camera_info.serial_number" else "x",
+                             "query_sensors": lambda self: []})()
+    calls = []
+
+    class Ctx(rs.context):
+        def query_devices(self):
+            calls.append(1)
+            return [rs.dev, other] if len(calls) == 1 else [other, rs.dev]
+
+    rs.context = Ctx
+    hold = own.hold_d435i(load_depth_config(), owner_cfg(), rs=rs, accel_hz=200, gyro_hz=200, accel_gap_s=0.05,
+                          now_ns=Clock(), host_id="m" * 32, image_id="img")
+    assert hold.owner.serial == "SN1" and hold.owner.src.dev is rs.dev
+    hold.close()
+
+
+def test_without_camera_owner_yaml_depth_receipts_are_still_counted():
+    rs, stereo, motion, rgb = rig()
+    hold = own.hold_d435i(load_depth_config(), None, rs=rs, accel_hz=200, gyro_hz=200, accel_gap_s=0.05,
+                          now_ns=Clock())
+    hold.start()
+    stereo.cb(Frame(0, np.zeros((4, 4), np.uint16)))
+    stereo.cb(Frame(1, np.zeros((4, 4), np.uint16)))
+    assert hold.owner.stream_counts()["depth"]["frames"] == 2
+    hold.close()
 
 
 def rs_removed(o):

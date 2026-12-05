@@ -636,3 +636,63 @@ def test_a_late_copy_takes_no_queue_place():
         r.push("depth", 1100 * MS, 101, 1100.0, HW, depth_payload(1), done_ns=1450 * MS)
     r.window(0, 10**13, 1, 1450 * MS)
     assert r.final is None and r.counts["late_copy"] == 1 and r.counts["lost"] == 0
+
+
+# --- 5b-2a: the owner's lock-free loss probe (Codex 5b-2a review round 1 P1) ----------------------------------------
+
+
+class Probe:
+    def __init__(self):
+        self.reason = None
+
+    def __call__(self):
+        return self.reason
+
+
+def test_a_set_probe_refuses_every_judgement_and_makes_the_ring_final():
+    p = Probe()
+    r = ring(loss_probe=p)
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 2, now)
+    p.reason = "device_removed"
+    done = []
+    assert r.commit_if_valid(w.token, now, lambda: done.append(1)) is False and done == []
+    assert r.still_valid(w.token, now) is False and r.window(0, now, 2, now) is None
+    assert r.final == "lost:device_removed"
+
+
+def test_a_loss_raised_while_a_commit_waits_for_the_queue_lock_refuses_it():
+    import threading
+
+    p = Probe()
+    r = ring(loss_probe=p)
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 2, now)
+    done, out = [], {}
+    with r._qlock:  # noqa: SLF001 -- a push holding the queue lock while the commit waits for it
+        t = threading.Thread(target=lambda: out.setdefault("ok", r.commit_if_valid(w.token, now,
+                                                                                    lambda: done.append(1))))
+        t.start()
+        t.join(0.2)  # the commit passed the first probe read and waits inside its settle
+        p.reason = "device_removed"
+    t.join(5)
+    assert out["ok"] is False and done == [] and r.final == "lost:device_removed"
+
+
+def test_a_set_probe_refuses_without_waiting_for_the_queue_lock():
+    import threading
+
+    p = Probe()
+    r = ring(loss_probe=p)
+    feed(r, 0, 3)
+    now = (1000 + 2 * 67) * MS
+    w = r.window(0, now, 2, now)
+    p.reason = "device_removed"
+    out = {}
+    with r._qlock:  # noqa: SLF001
+        t = threading.Thread(target=lambda: out.setdefault("ok", r.commit_if_valid(w.token, now, lambda: None)))
+        t.start()
+        t.join(2)
+        assert out == {"ok": False}  # answered while the queue lock is still held

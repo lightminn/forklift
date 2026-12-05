@@ -344,7 +344,7 @@ class FrameRing:
             if self._lost_probed():
                 return None
             self._settle(now_ns)
-            if self.final is not None or n <= 0 or ta_ns > tb_ns:
+            if self._lost_probed() or self.final is not None or n <= 0 or ta_ns > tb_ns:
                 return None
             inside = [f for f in self._streams["depth"].kept if f["t0_ns"] >= ta_ns and f["t1_ns"] <= tb_ns]
             run = self._recent_run(inside, n)
@@ -400,7 +400,7 @@ class FrameRing:
             if self._lost_probed():
                 return False
             pending = self._settle(now_ns)
-            return self.final is None and not pending and tuple(token) == self.token
+            return not self._lost_probed() and self.final is None and not pending and tuple(token) == self.token
 
     def commit_if_valid(self, token, now_ns: int, commit) -> bool:
         """Check the token and, only if it is still current, call ``commit()`` -- both under the ring's lock, which a
@@ -410,7 +410,8 @@ class FrameRing:
             if self._lost_probed():
                 return False
             pending = self._settle(now_ns)
-            if self.final is not None or pending or tuple(token) != self.token:
+            # read again right before the commit: a loss raised while the settle waited for the queue lock
+            if self._lost_probed() or self.final is not None or pending or tuple(token) != self.token:
                 return False
             commit()
             return True
@@ -419,7 +420,12 @@ class FrameRing:
         """The owner's loss probe is set (5b-2a): the judgement is refused at once, before any lock but the ring's own
         is waited for; the loss itself is made final by the owner's notice when it arrives."""
         p = self._probe
-        return p is not None and p() is not None
+        why = None if p is None else p()
+        if why is None:
+            return False
+        # final here, under the ring's lock (the owner's own notice finds it final and only counts)
+        self._boundary(f"lost:{why}", self._last_t1 if self._last_t1 is not None else 0, final=True)
+        return True
 
 
 __all__ = ["FrameRing", "FrameWindow", "SUPPORTED_DOMAIN"]

@@ -72,7 +72,8 @@ from forklift_core.sensors.depth_cfg import DEPTH_YAML, depth_config_from, load_
 from forklift_core.sensors.device_lock import CameraLockRefused  # noqa: E402
 from forklift_core.sensors.depth_record import DepthRecorder, side_folder  # noqa: E402
 from forklift_core.sensors.depth_source import DepthSource  # noqa: E402
-from forklift_core.sensors.imu_source import IMU_YAML, ImuSource, fits_watch, load_imu_source_config  # noqa: E402
+from forklift_core.sensors.imu_source import (IMU_YAML, ImuSource, fits_watch, imu_source_config_from,  # noqa: E402
+                                              load_imu_source_config)
 from forklift_core.sensors.lidar_cfg import LIDAR_YAML, load_lidar_config, to_layer_scan  # noqa: E402
 from forklift_core.sensors.scan_feed import RECV_BYTES, ScanFeed, bind_socket  # noqa: E402
 
@@ -614,6 +615,12 @@ def _hold_owner(imu_cfg, depth_cfg, cam, gap_max_s):
     return hold_d435i(depth_cfg, cam, accel_hz=imu_cfg.accel_hz, gyro_hz=imu_cfg.gyro_hz, accel_gap_s=gap_max_s)
 
 
+def _yaml_load(data: bytes):
+    import yaml
+
+    return yaml.safe_load(data.decode("utf-8"))
+
+
 def _let_go(hold) -> None:
     """A refusal before the owner started: the lock goes (nothing was written or streamed)."""
     if hold is not None:
@@ -767,7 +774,9 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
     try:
         synthetic = writer_marker(args.device, args.bench)
         lidar = load_lidar_config(args.lidar_config)
-        imu_cfg = load_imu_source_config(args.imu_config) if args.imu else None
+        # parsed and hashed from one read: the header's hash names the very values judged (Codex 5b-2a review 1 P2)
+        imu_bytes = Path(args.imu_config).read_bytes() if args.imu else None
+        imu_cfg = None if imu_bytes is None else imu_source_config_from(_yaml_load(imu_bytes))
         imu_gap_max_s = load_imu_config(SAFETY_YAML).gap_max_s if args.imu else None
         depth_cfg = load_depth_config(args.depth_config) if args.depth else None
         slam_parts = _slam_parts(args, lidar) if args.slam else None
@@ -802,19 +811,13 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
     imu_dev = None
     depth_dev = None
     hold = None
-    if owner_cfgs is not None:
-        try:
-            hold = owner_factory(imu_cfg, owner_cfgs["depth"], owner_cfgs["camera"], imu_gap_max_s)
-        except (CameraLockRefused, RuntimeError, ImportError, OSError) as exc:
-            print(json.dumps({"result": "refused", "why": f"camera: {exc}"}))  # nothing written to the device
-            return 2
-    elif depth_cfg is not None:
+    if depth_cfg is not None:
         try:
             depth_dev = device_factory(imu_cfg, depth_cfg)  # one device for both (plan 1); finds it only
         except (RuntimeError, ImportError, OSError) as exc:
             print(json.dumps({"result": "refused", "why": f"depth: {exc}"}))
             return 2
-    elif imu_cfg is not None:
+    elif imu_cfg is not None and owner_cfgs is None:  # the owner path locks its camera next to the link
         try:
             imu_dev = imu_factory(imu_cfg)  # finds the device only (no option written before the executor lock); no
             # device, no SDK: refused before anything is opened or written
@@ -838,7 +841,7 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
                  "imu": None if imu_cfg is None else {
                      # the whole source config and its file's hash: a replay judges the record's samples with the very
                      # values they were judged with (PR 7 7r plan 2 -- the gap and restart limits decide verdicts too)
-                     "config": dataclasses.asdict(imu_cfg), "config_sha256": _sha256(args.imu_config),
+                     "config": dataclasses.asdict(imu_cfg), "config_sha256": hashlib.sha256(imu_bytes).hexdigest(),
                      "path": str(args.imu_config), "measured": imu_cfg.measured, "delay_bound_s": imu_cfg.delay_bound_s,
                      "interval_bound_s": imu_cfg.delay_bound_s if imu_cfg.delay_bound_s is not None
                      else imu_cfg.provisional_delay_bound_s, "operating": False,
@@ -866,8 +869,25 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
                 print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), "result": "refused",
                                   "why": f"slam_bridge: {exc}"}))
                 return 2
-        obs = Observer(link, rec, openings=openings, scan_sock=scan_sock, lidar=lidar, imu=imu, slam=slam,
-                       depth=depth, depth_rec=depth_rec)
+        if owner_cfgs is not None:
+            # the camera locked last before the board link opens: from here every path lets it go (Codex 5b-2a review
+            # round 1 P2) -- a refusal now, the run's own cleanup once it runs
+            try:
+                hold = owner_factory(imu_cfg, owner_cfgs["depth"], owner_cfgs["camera"], imu_gap_max_s)
+            except (CameraLockRefused, RuntimeError, ImportError, OSError) as exc:
+                if slam is not None:
+                    slam.flush()
+                    slam.src.link.sock.close()
+                rec.put({"t": "end", "result": "refused", "why": f"camera: {exc}", "complete": False,
+                         "slam": None if slam is None else slam.summary()})  # nothing written to the device
+                print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), "result": "refused", "why": f"camera: {exc}"}))
+                return 2
+        try:
+            obs = Observer(link, rec, openings=openings, scan_sock=scan_sock, lidar=lidar, imu=imu, slam=slam,
+                           depth=depth, depth_rec=depth_rec)
+        except BaseException:
+            _let_go(hold)
+            raise
         try:
             link.open_first(obs.host, time.monotonic_ns())
         except DeviceBusy as busy:
@@ -879,6 +899,9 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
                      "slam": None if slam is None else slam.summary()})
             print(json.dumps({**(OUTPUT_MARKS if synthetic else {}), "result": "refused", "why": str(busy)}))
             return 2
+        except BaseException:
+            _let_go(hold)
+            raise
         result = "aborted"
         imu_started = False
         owner_face = None

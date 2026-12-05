@@ -62,8 +62,9 @@ def _abort(abort, stream: str, t1) -> None:
 class RealSenseDepthSource(RealSenseSource):
     def __init__(self, *, depth, motion: bool = True, gyro_hz: int = 200, accel_hz: int = 200,
                  global_time: bool = False, rs=None, lock=None, color: dict | None = None,
-                 entry_clock=None, entry_abort=None) -> None:
-        super().__init__(gyro_hz=gyro_hz, accel_hz=accel_hz, global_time=global_time, rs=rs, lock=lock)
+                 entry_clock=None, entry_abort=None, device=None) -> None:
+        super().__init__(gyro_hz=gyro_hz, accel_hz=accel_hz, global_time=global_time, rs=rs, lock=lock,
+                         device=device)
         if self.stereo is None:
             raise RuntimeError("the device has no stereo (depth) module")
         self.depth_cfg, self.use_motion = depth, bool(motion)

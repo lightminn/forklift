@@ -1032,7 +1032,7 @@ class FakeOwnerHold:
         self._halt.set()
         if self._thread is not None:
             self._thread.join()
-        if self.fail_close:
+        if self.fail_close and self.started:
             raise RuntimeError("stop timed out")
         self.closed = True
 
@@ -1129,11 +1129,47 @@ def test_a_busy_camera_is_refused_before_the_board_link_opens(model, tmp_path, m
     from forklift_core.sensors.device_lock import CameraBusy
 
     opened = []
-    monkeypatch.setattr(ro, "ReconnectingLink", lambda *a, **kw: opened.append(1))
+    real_open_first = ReconnectingLink.open_first
+    monkeypatch.setattr(ReconnectingLink, "open_first", lambda self, *a: opened.append(1) or real_open_first(self, *a))
     code, out = _owner_cli(model, tmp_path, monkeypatch, CameraBusy("SN1", 4242))
     res = json.loads(capsys.readouterr().out)
-    assert code == 2 and res["result"] == "refused" and "camera" in res["why"] and opened == []
-    assert not out.exists()
+    assert code == 2 and res["result"] == "refused" and "camera_busy" in res["why"] and opened == []
+    end = [json.loads(x) for x in out.read_text().splitlines()][-1]
+    assert end["t"] == "end" and end["result"] == "refused" and end["complete"] is False
+
+
+def test_a_failure_after_the_camera_lock_lets_it_go(model, tmp_path, monkeypatch, capsys):
+    """Codex 5b-2a review round 1 P2: nothing between the lock and the run's own cleanup keeps the camera held."""
+    hold = FakeOwnerHold()
+
+    def boom(*a, **kw):
+        raise RuntimeError("observer could not be built")
+
+    monkeypatch.setattr(ro, "Observer", boom)
+    with pytest.raises(RuntimeError, match="observer"):
+        _owner_cli(model, tmp_path, monkeypatch, hold)
+    assert hold.closed and not hold.started
+
+
+def test_the_imu_config_hash_is_of_the_bytes_parsed(model, tmp_path, monkeypatch, capsys):
+    """Codex 5b-2a review round 1 P2: parsed and hashed from one read, whatever happens to the file afterwards."""
+    import hashlib
+    import shutil
+
+    cfg = tmp_path / "imu.yaml"
+    shutil.copy(REPO / "config/real/imu.yaml", cfg)
+    first = cfg.read_bytes()
+    real_from = ro.imu_source_config_from
+
+    def parse_then_swap(raw):
+        out = real_from(raw)
+        cfg.write_text(first.decode() + "\n# changed after the parse\n")
+        return out
+
+    monkeypatch.setattr(ro, "imu_source_config_from", parse_then_swap)
+    code, out = _owner_cli(model, tmp_path, monkeypatch, FakeOwnerHold(), extra=("--imu-config", str(cfg)))
+    head = [json.loads(x) for x in out.read_text().splitlines()][0]["imu"]
+    assert head["config_sha256"] == hashlib.sha256(first).hexdigest()
 
 
 def test_without_camera_owner_yaml_the_owner_runs_diagnostic(model, tmp_path, monkeypatch, capsys):

@@ -39,7 +39,7 @@ class D435iOwner:
     def __init__(self, *, depth_cfg, accel_gap_s: float, depth_gap_s: float, gyro_hz: int = 200,
                  accel_hz: int = 200, rs=None, lock=None, now_ns=time.monotonic_ns, camera=None,
                  colour: bool = False, host_id: str | None = None, image_id: str | None = None,
-                 mount_record: str | None = None) -> None:
+                 mount_record: str | None = None, device=None) -> None:
         # 5b-1: ``camera`` (camera_owner.yaml's config) builds the frame ring after the start; ``colour`` opens its
         # colour profile beside depth. Without ``camera`` the owner is the 5a one (no ring, no colour)
         if colour and camera is None:
@@ -48,7 +48,8 @@ class D435iOwner:
         self.src = RealSenseDepthSource(depth=depth_cfg, motion=True, gyro_hz=gyro_hz, accel_hz=accel_hz, rs=rs,
                                         lock=lock, color=camera.color if colour else None,
                                         entry_clock=self._entry if camera is not None else None,
-                                        entry_abort=self._entry_abort if camera is not None else None)
+                                        entry_abort=self._entry_abort if camera is not None else None,
+                                        device=device)
         if mount_record is None:  # the window's mount record: depth.yaml mount.record (Codex 5b-1 round 1 P3)
             rec = depth_mount_record({"mount": getattr(depth_cfg, "mount", None) or {}})
             mount_record = None if rec is None else rec[1]
@@ -106,8 +107,9 @@ class D435iOwner:
     def _on_depth(self, n, ts_ms, dom, meta, units, intr, pixels, t1_ns=None) -> None:
         self.depth_scale = float(units)
         self._route("depth", ts_ms / 1000.0, pixels, str(dom))
+        # counted with or without a ring (no camera_owner.yaml: no entry time, the owner's clock instead)
+        self._count("depth", t1_ns if t1_ns is not None else self._now_or_none())
         if t1_ns is not None:
-            self._count("depth", t1_ns)
             self._to_ring("depth", t1_ns, n, ts_ms, dom, {"z16": pixels, "depth_scale": float(units),
                                                           "intrinsics": intr, "meta": meta})
 
@@ -142,7 +144,7 @@ class D435iOwner:
     def _count(self, stream: str, t1_ns: int) -> None:
         r = self._received[stream]  # one SDK thread per stream writes its own entry
         r["frames"] += 1
-        r["last_t1_ns"] = int(t1_ns)
+        r["last_t1_ns"] = None if t1_ns is None else int(t1_ns)
 
     def stream_counts(self) -> dict:
         """Per ring stream: frames received and the newest entry time (the ring's own counts merge the streams)."""
@@ -318,6 +320,9 @@ class D435iOwner:
         if ring_error is not None:
             raise ring_error
 
+    def _now_or_none(self):
+        return self._loss_time()
+
     def _loss_time(self):
         """The loss's time, or None if the clock fails: the ring ends either way (Codex 5b-1 round 6 P2)."""
         try:
@@ -413,12 +418,13 @@ def hold_d435i(depth_cfg, camera, *, accel_hz: int, gyro_hz: int, accel_gap_s: f
     devices = rs.context().query_devices()
     if len(devices) == 0:
         raise RuntimeError("camera_open_failed: no RealSense device found")
-    lock = DeviceLock(str(devices[0].get_info(rs.camera_info.serial_number))).acquire()
+    dev = devices[0]  # this device object is locked and opened: the list is not read again (Codex review 1 P2)
+    lock = DeviceLock(str(dev.get_info(rs.camera_info.serial_number))).acquire()
     try:
         owner = D435iOwner(depth_cfg=depth_cfg, accel_gap_s=accel_gap_s, depth_gap_s=depth_cfg.receive_gap_s,
                            gyro_hz=gyro_hz, accel_hz=accel_hz, rs=rs, lock=lock, now_ns=now_ns, camera=camera,
                            colour=bool(camera is not None and camera.color_enabled), host_id=host_id,
-                           image_id=image_id)
+                           image_id=image_id, device=dev)
     except BaseException:
         lock.release()
         raise

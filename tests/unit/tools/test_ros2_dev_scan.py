@@ -305,3 +305,19 @@ def test_the_scan_launcher_passes_its_image_id_too(tmp_path):
 def test_an_image_without_an_id_stops_the_launcher(tmp_path):
     res = run_launcher(tmp_path, "true", image=False)
     assert res.returncode == 2 and "no image" in res.stderr and "FORKLIFT_IMAGE_ID" not in res.stdout
+
+
+def test_the_scan_launcher_inspects_its_image_once(tmp_path):
+    """Codex 5b-2a review round 1 P3: the ID resolved for the scan image is the one run and passed on."""
+    dev = tmp_path / "ttyUSB9"
+    dev.write_text("")
+    run_launcher(tmp_path, "--help")  # writes the fake docker
+    count = tmp_path / "inspects"
+    fake = tmp_path / "bin" / "docker"
+    fake.write_text('#!/bin/sh\nif [ "$1" = image ] && [ "$2" = inspect ]; then echo x >> ' + str(count)
+                    + f'; echo {IMAGE_ID}; exit 0; fi\nprintf "%s\\n" "$@"\n')
+    full = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    res = subprocess.run(["bash", str(REPO / "tools/ros2_dev.sh"), "scan-a2m12", str(dev), str(tmp_path / "s")],
+                         env=full, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    assert count.read_text().count("x") == 1
