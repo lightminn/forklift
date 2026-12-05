@@ -98,6 +98,7 @@ class FrameRing:
         self._nq = 0
         self._dropped = 0
         self._entering: list = []  # depth callback entries (begin) not yet pushed or aborted: copies in flight
+        self._settled_entering: list = []  # those copies as the last query's queue snapshot saw them (still live)
         self._late = 0  # depth copies longer than the receive gap, decided at the push (under _qlock)
         self._killed: str | None = None  # a loss notice's reason, set before anything else (kill, under _qlock)
         self._after_kill = 0  # frames pushed after the kill (under _qlock)
@@ -334,6 +335,7 @@ class FrameRing:
         """Judge the queue and the gap at ``now_ns``. True while the gap from the last reception has passed and only a
         copy still in flight could show the stream unbroken: the cut waits for it, a commit does not
         (Codex 5b-1 round 3 P2-2)."""
+        self._settled_entering = []
         if self.final is not None:  # an ended ring answers without the clock (round 6 P3); late frames are counted
             self._drain()
             return False
@@ -345,6 +347,7 @@ class FrameRing:
         now = int(now_ns) if now_q is None else now_q
         last = self._last_t1
         live = [e for e in entering if now <= e + self.gap_ns]  # older: failed receptions
+        self._settled_entering = live  # read with the queue: a copy pushed after the snapshot still counts in flight
         with self._qlock:
             self._entering = [e for e in self._entering if now <= e + self.gap_ns]
         held = last is not None and any(e <= last + self.gap_ns for e in live)
@@ -364,7 +367,11 @@ class FrameRing:
         s = self._streams["depth"]
         return s.bound_ns if s.provisional else None
 
-    def window(self, ta_ns: int, tb_ns: int, n: int, now_ns: int, *, provisional_ok: bool = False) -> FrameWindow | None:
+    def window(self, ta_ns: int, tb_ns: int, n: int, now_ns: int, *, provisional_ok: bool = False,
+               min_n: int | None = None) -> FrameWindow | None:
+        """The most recent unbroken ``n`` frames inside [ta, tb]. ``min_n`` (the recognition's deadline, plan
+        docs/plans/2026-12-05-recognition-attempt.md 1): when no run of ``n`` is there, the longest run of at least
+        ``min_n`` (the latest among equals) -- in the same lock and queue drain as the full query."""
         if n > self.capacity:
             raise ValueError(f"frame_ring: n {n} above the capacity {self.capacity}")
         with self._lock:
@@ -376,8 +383,12 @@ class FrameRing:
             if self._streams["depth"].provisional and not provisional_ok:
                 return None  # as a diagnostic stream: only the recognition's still observation takes these
             inside = [f for f in self._streams["depth"].kept if f["t0_ns"] >= ta_ns and f["t1_ns"] <= tb_ns]
-            run = self._recent_run(inside, n)
+            run = self._recent_run(inside, n, min_n)
             if run is None:
+                return None
+            # a frame received by the span's end still copying at the queue snapshot: the caller asks again (Codex
+            # bundle-3 impl rounds 1-2 P2 -- judged on the same snapshot as the frames, never on a later one)
+            if len(run) < n and any(e <= tb_ns for e in self._settled_entering):
                 return None
             colors = [c for c in self._streams["color"].kept if c["t0_ns"] >= ta_ns and c["t1_ns"] <= tb_ns]
             paired = self._pair(run, colors)
@@ -388,14 +399,19 @@ class FrameRing:
                                profile_sha256=self.profile_sha256, mount_record=self.mount_record, frames=frames)
 
     @staticmethod
-    def _recent_run(frames: list, n: int):
+    def _recent_run(frames: list, n: int, min_n: int | None = None):
         run: list = []
+        best: list = []
         for f in reversed(frames):
             if run and f["frame_number"] != run[-1]["frame_number"] - 1:
                 run = []
             run.append(f)
             if len(run) == n:
                 return run[::-1]
+            if len(run) > len(best):  # scanning from the latest: an equal later run is kept
+                best = list(run)
+        if min_n is not None and len(best) >= max(int(min_n), 1):
+            return best[::-1]
         return None
 
     def _pair(self, run: list, colors: list) -> dict:

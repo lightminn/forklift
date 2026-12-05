@@ -35,7 +35,7 @@ class Ring:
         self.token, self.valid, self.since, self.on = ("cam", 1), True, 0, True
         self.windows = []
 
-    def window(self, t0, t1, n):
+    def window(self, t0, t1, n, min_n=None):
         if not self.on:
             return None
         k = max(math.ceil(t0 / PERIOD), math.ceil(self.since / PERIOD))
@@ -43,7 +43,7 @@ class Ring:
         while k * PERIOD + 10 * MS <= t1 and len(frames) < n:
             frames.append((k * PERIOD, k * PERIOD + 10 * MS))
             k += 1
-        if len(frames) < n:
+        if not frames or len(frames) < (n if min_n is None else min_n):
             return None
         self.windows.append((t0, t1, tuple(frames)))
         return rr.Window(tuple(frames), self.token, frames[0][0], frames[-1][1], "m1")
@@ -210,11 +210,14 @@ def test_a_token_gone_before_the_commit_is_camera_changed():
     assert st["observe"]["status"] == "camera_changed" and st["candidates"] == []
 
 
-def test_a_correction_moved_past_the_drift_while_computing_drops_the_result():
+def test_a_correction_moved_past_the_drift_while_computing_is_a_warning():
+    # plan 2026-12-05 1: drift alone keeps the result and its candidate, with the warning on both
     r = rig()
     r.reads.hook = lambda: set_correction(r, (0.0, 0.0, math.radians(0.6)))
     _, st = observe(r)
-    assert st["observe"]["status"] == "correction_moved" and st["candidates"] == []
+    assert st["observe"]["status"] == "candidate" and st["observe"]["result_warnings"] == ["correction_moved"]
+    (c,) = st["candidates"]
+    assert "correction_moved" in c["warnings"]
 
 
 # --- the B registration -------------------------------------------------------------------------------------------------
@@ -389,14 +392,19 @@ def test_the_preparation_refuses_a_recognition_registration_too():
 
 
 # --- the operating run: observe only -----------------------------------------------------------------------------------
-def test_the_operating_run_observes_but_never_registers():
+def test_the_operating_run_with_a_setup_registers_b_with_evidence_pending():
+    """Plan 2026-12-05 1: a run given a recognition Setup (its feed on) registers B, warned ``evidence_pending``; its
+    B/C submit stays refused until 10b-2/3."""
     r = rig(operating=True)
     _, st = observe(r)
-    assert st["observe_only"] and not st["approved"] and st["observe"]["status"] == "candidate"
+    assert not st["observe_only"] and st["approved"] and st["evidence_pending"] and st["observe"]["status"] == \
+        "candidate"
     (c,) = st["candidates"]
-    assert not c["registrable"]
-    assert ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])[0]["reason"] == \
-        "recognition_not_approved"
+    assert c["registrable"] and "evidence_pending" in c["warnings"]
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack" and "evidence_pending" in reply["warnings"], reply
+    reg = status(r)["registration"]
+    assert reg["valid"] and "evidence_pending" in reg["warnings"]
     # case A's own registration and approval stay as they are
     a, _ = ask(r, "pallet_register", pallet_id=PID, pose=list(PALLET))
     assert a["t"] == "ack" and isinstance(a["register_serial"], int)
@@ -640,8 +648,9 @@ def test_observing_another_pallet_keeps_an_a_confirmation():
     assert r.loop.operator_start.ok(r.lease)
 
 
-def test_a_result_without_candidates_is_judged_again_under_the_current_correction():
-    """Round 3 P2-2: a B 'none' whose conclusion the current correction changes is range_changed, not shown."""
+def test_a_candidate_outside_at_the_freeze_is_judged_on_its_projection_now():
+    """Plan 2026-12-05 1 (replacing round 3 P2-2's re-run): the outside face is a low-confidence candidate; its gate
+    is judged on the frozen face projected with the current correction -- 4 mm back puts it inside."""
     r = rig()
     rng, rev, rear = r.ranges.rows[PID]
     # the centre 0.151 m beyond the range's edge along x at the freeze: 'none' (outside); 4 mm back at the apply
@@ -649,7 +658,9 @@ def test_a_result_without_candidates_is_judged_again_under_the_current_correctio
     r.reads.hook = lambda: set_correction(r, (-0.004, 0.0, 0.0))
     set_correction(r, (0.0, 0.0, 0.0))
     _, st = observe(r)
-    assert st["observe"]["status"] == "range_changed", st["observe"]
+    assert st["observe"]["status"] == "low_confidence", st["observe"]
+    (c,) = st["candidates"]
+    assert c["registrable"] and "outside_recognition_range" not in c["flags"]
 
 
 def test_the_confirmation_shown_follows_the_registrations_validity():
