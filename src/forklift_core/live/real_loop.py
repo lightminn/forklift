@@ -1233,6 +1233,10 @@ class RealLoop:
             "recognition": None if self.recognition is None else self.recognition.status(
                 rec_view, observe_only=self.operating and not self.recognition.approved, reg_why=reg_why,
                 register_block="mission_active" if self.core.commands.status in self.MISSION_ACTIVE else None),
+            # 10b-2: the last B plan refused outside the confirmed area -- the operator's next confirmation may name it
+            "b_preview": None if core.b_preview is None else {"hash": core.b_preview["hash"],
+                                                              "pallet_id": core.b_preview["pallet_id"],
+                                                              "poses": list(core.b_preview["poses"])},
             "targets_revision": core.targets.revision,
             "last_refusal": self.last_refusal,
             "restart_required": self.session.collect_failed,  # 6a: a mission collection raised (restart the executor)
@@ -1690,6 +1694,57 @@ class RealLoop:
             return "A", None
         kind = self.recognition.kind_of(m_)
         return kind, (self.recognition.b_start_rear(m_.pallet_id) if kind == "B" else None)
+
+    def _b_sweep_refusal(self, booked) -> str | None:
+        """10b-2 (plan "B path-following stop"): the outline through the full stop at the larger of the possible
+        motion's bound and this frame's speed, over the whole mechanical steering range (the interval seeded at
+        ARM), against the range rectangle and the confirmed area; no pose: refused."""
+        from forklift_core.planning import b_approach as ba
+        from forklift_core.planning.geometry import Pose2D, Rectangle
+
+        b = self.frozen.b or {}
+        rear = self._rear_now
+        if rear is None or "hull" not in b or "area" not in b:
+            return "b_sweep_bound"
+        motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
+        v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
+        latency = float(self.host.cfg.cap_ms) / 1000.0 + float(self.host.cfg.state_max_age_s)
+        decel = float(self.core.settings.get("drive_acceleration_mps2", 0.3))
+        kappa = max(abs(float(k)) for k in self.kin.cfg.steering.curvature_range)
+        area = Rectangle(*(float(x) for x in b["area"]))
+        if b.get("preview_ok") is not None:
+            area = self._b_preview_area(area)
+        return ba.b_sweep_refusal(Pose2D(*(float(x) for x in rear)), self.core.geometry.unloaded_footprint,
+                                  Rectangle(*(float(x) for x in b["hull"])), area, speed_mps=v, latency_s=latency,
+                                  decel_mps2=decel, kappa_max_inv_m=kappa)
+
+    def _b_preview_area(self, area):
+        """The confirmed area of a mission adopted on a confirmed preview: the envelope widened to the adopted
+        path's outline (both were shown to the operator)."""
+        from forklift_core.planning import b_approach as ba
+        from forklift_core.planning.geometry import Rectangle
+
+        poses = self.core.paths.get("approach")
+        if poses is None:
+            return area
+        pts = np.vstack([ba._corners(p, self.core.geometry.unloaded_footprint)  # noqa: SLF001
+                         for p in np.asarray(poses.poses, float)] + [ba._rect_corners(area)])  # noqa: SLF001
+        c, s = math.cos(area.yaw_rad), math.sin(area.yaw_rad)
+        a = (pts[:, 0] - area.x_m) * c + (pts[:, 1] - area.y_m) * s
+        l_ = -(pts[:, 0] - area.x_m) * s + (pts[:, 1] - area.y_m) * c
+        ma, ml = (a.min() + a.max()) / 2, (l_.min() + l_.max()) / 2
+        return Rectangle(area.x_m + c * ma - s * ml, area.y_m + s * ma + c * ml, a.max() - a.min(),
+                         l_.max() - l_.min(), area.yaw_rad)
+
+    def _b_off_path(self, rear) -> bool:
+        from forklift_core.planning import b_approach as ba
+
+        bounds = (self.frozen.b or {}).get("bounds") or {}
+        path = self.core.paths.get("approach")
+        if path is None or rear is None or not bounds:
+            return True
+        ct, hd = ba.path_deviation(np.asarray(path.poses, float), tuple(float(v) for v in rear))
+        return ct > float(bounds["cross_track_max_m"]) or hd > math.radians(float(bounds["heading_max_deg"]))
 
     def _off_mission_start(self, rear) -> bool:
         """The start check of the mission's own reference: A's tape start as ``_off_start``; B's b_observe_rear
@@ -2652,7 +2707,11 @@ class RealLoop:
         stage = "A" if o is None or o.register_serial != int(msg["register_serial"]) else o.stage
         from forklift_core.live.real_recognition import SCOPE
 
-        return {**binding, "stage": stage, "scope": SCOPE[stage]}
+        out = {**binding, "stage": stage, "scope": SCOPE[stage]}
+        prev = self.core.b_preview
+        if stage == "B" and prev is not None and msg.get("b_preview") == prev["hash"] and prev["pallet_id"] == pid:
+            out["b_preview"] = prev["hash"]  # 10b-2: the operator confirmed the refused plan shown on screen
+        return out
 
     def _d5_moved(self, lift, broken: bool = False) -> bool:
         """This odometry pose and this lift against the baseline the D5 confirmation was used at, and the range of the
@@ -2929,10 +2988,13 @@ class RealLoop:
             b_in_ = None
             if kind_ == "B":
                 pal_ = core.targets.pallets.get(cmds.mission.pallet_id)
-                b_in_ = self.recognition.b_plan_inputs(cmds.mission.pallet_id, core.geometry,
-                                                       core.targets.shapes.get(getattr(pal_, "kind", None),
-                                                                               (core.geometry.pallet_depth_m,
-                                                                                core.geometry.pallet_width_m)))
+                pose_ = None if pal_ is None or pal_.pose is None else (pal_.pose.x_m, pal_.pose.y_m,
+                                                                        pal_.pose.yaw_rad)
+                b_in_ = "pallet_not_registered" if pose_ is None else self.recognition.b_plan_inputs(
+                    cmds.mission.pallet_id, core.geometry,
+                    core.targets.shapes.get(getattr(pal_, "kind", None),
+                                            (core.geometry.pallet_depth_m, core.geometry.pallet_width_m)),
+                    pose_, START_TOL_M)
                 if isinstance(b_in_, str):
                     cmds.terminate("cancelled", t, b_in_)
                     return
@@ -2963,13 +3025,16 @@ class RealLoop:
                     lift_ = float(self.samples[-1].state.lift_m) if self.samples else None
                     self._d5_base = (cmds.mission_id, tuple(float(v) for v in self.odom_pose), lift_)
                     self._d5_used_span = self._span_base  # the same notes go on, until the first ARM is written
+            if kind_ == "B" and self.operator_start is not None and self.operator_start.used is not None:
+                b_in_ = {**b_in_, "preview_ok": self.operator_start.used.get("b_preview")}
             self.frozen = freeze_submit(core, kind=kind_, start_rear=start_ref_,
                                         register_serial=getattr(cmds.mission, "register_serial", None), b=b_in_)
             if kind_ == "B":
                 self._emit({"t": "b_mission", "ns": int(now_ns), "mission_id": cmds.mission_id,
                             "pallet_id": cmds.mission.pallet_id, "register_serial": self.frozen.register_serial,
                             "start_rear": list(start_ref_), "b": dict(b_in_),
-                            "warnings": ["evidence_pending"] if self.recognition.evidence_pending else []})
+                            "warnings": (["evidence_pending"] if self.recognition.evidence_pending else [])
+                            + list(b_in_.get("warnings", []))})
         if cmds.status in ("accepted", "preparing") and not core.job_pending():
             if self.frozen is not None and self._planning_ready():
                 self._planning_gen = int(core.obstacle["version"]) if self.real_layer is not None else None
@@ -3098,6 +3163,15 @@ class RealLoop:
                 tracking, rear = recover_.tracking, recover_.rear
                 command_ = core.command(t, rear, None, tracking, self.speed.signed_mps, dwell_hold, False,
                                         safety_hold)
+                if (core.mission_kind == "B" and ms.phase == "approach" and self.frozen is not None
+                        and self.frozen.kind == "B" and self._b_off_path(rear)):
+                    # 10b-2: B's own path bounds (cross-track, heading to the local segment) -- the mission ends,
+                    # wheels 0 in this tick
+                    cmds.terminate("failed", t, "b_off_path")
+                    self._mark_stop()
+                    rec.branch, rec.reason = "b_off_path", "b_off_path"
+                    self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
+                    return
                 requested_speed, curvature, tracking, rear = (command_.requested_speed, command_.curvature,
                                                               command_.tracking, command_.rear)
                 dwell_hold, safety_hold = command_.dwell_hold, command_.safety_hold
@@ -3826,6 +3900,11 @@ class RealLoop:
                 if acq is None or ns - int(acq) > int(HOLD_SAMPLE_MAX_AGE_S * 1e9):
                     return "hold_sample_old", "drop"
             if (booked is not None and booked.kind == "drive" and float(booked.speed_mps) != 0.0
+                    and self.core.mission_kind == "B" and self.frozen is not None and self.frozen.kind == "B"):
+                why_b = self._b_sweep_refusal(booked)  # 10b-2: first piece and continuations alike
+                if why_b is not None:
+                    return why_b, "alarm"
+            if (booked is not None and booked.kind == "drive" and float(booked.speed_mps) != 0.0
                     and self._moved_for != self.core.commands.mission_id
                     and self._off_mission_start(self._rear_now)):
                 return "not_at_start", "alarm"  # 5c-2 (6, 6): at the first byte and a continuation alike
@@ -3981,7 +4060,7 @@ class RealLoop:
                 refused.append((frame.kind, frame.seq))
                 why, cls = verdict
                 if continuing:
-                    if why == OWNER_LOST or (hooked and cls == "alarm"):
+                    if why == OWNER_LOST or (hooked and cls == "alarm") or why == "b_sweep_bound":
                         # P4b §1-3 ⓑ first: the run's reason (Codex P4b-1 round 1 P2-3); a verify refusal likewise
                         # (P4b-2b, design §2), ahead of link_stuck
                         alarm.append(why)

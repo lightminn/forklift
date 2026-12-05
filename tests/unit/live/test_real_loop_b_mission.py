@@ -29,15 +29,31 @@ def confirm(r, reg):
     return ok
 
 
+LENS_TO_TIP = 0.33  # the measured chassis with the nominal mount (fork tip 0.95, lens 0.619 in base_link)
+
+
 def b_rig(**kw):
+    """The recognition rig with the bundled shape (0.30 x 0.42 m) and the lens 0.33 m behind the fork tip; the fake
+    worker answers B with a straight approach to the stand of the registered pose."""
     r = rig(**kw)
-    r.plan = Plan(approach_to=0.6)  # the fake worker's answer: its approach is what B installs
+    g = r.core.geometry
+    r.loop.recognition.s.camera_xy = (g.axle_to_fork_tip_m - 0.2 - LENS_TO_TIP, 0.0)
+    for kind in list(r.core.targets.shapes):
+        r.core.targets.shapes[kind] = (0.30, 0.42)
+    stand_off = g.axle_to_fork_tip_m + 0.15 + 0.8 - LENS_TO_TIP
+    r.stand_x = r.ranges.rows[PID][0].x - stand_off
+    r.plan = Plan(approach_to=r.stand_x)
     return r
 
 
-def b_submitted(r):
+def b_ready(r):
     reg = b_registered(r)
     confirm(r, reg)
+    return reg
+
+
+def b_submitted(r):
+    reg = b_ready(r)
     reply = submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])
     assert reply["t"] == "ack", reply
     return reg
@@ -155,5 +171,86 @@ def test_missing_b_clearance_refuses_the_preparation():
     r = b_rig()
     reg = b_registered(r)
     confirm(r, reg)
-    r.loop.recognition.s.b_clearance_m = None
+    r.loop.recognition.s.b_bounds = None
     assert say_submit(r, reg) == "clearance_unknown"
+
+
+# --- 10b-2 bounds in the loop -------------------------------------------------------------------------------------------
+def test_the_b_mission_record_says_the_localization_bound_is_unqualified():
+    r = b_rig()
+    events = []
+    r.loop.events = events.append
+    b_submitted(r)
+    r.tick(2)
+    (ev,) = [e for e in events if e.get("t") == "b_mission"]
+    assert "slam_bound_unqualified" in ev["warnings"]
+    assert ev["b"]["hull"] and ev["b"]["area"] and ev["b"]["bounds"]["cross_track_max_m"] == 0.10
+
+
+def test_a_stand_too_near_the_range_rectangle_is_b_fork_clearance():
+    r = b_rig()
+    r.plan = Plan(approach_to=r.stand_x + 0.15)  # the planned end 0.15 m past the stand: the tips at the rectangle
+    assert say_submit(r, b_ready(r), ticks=8) == "b_fork_clearance"
+    assert r.permit.state != ra.DRIVING
+
+
+class Detour(Plan):
+    """A plan whose first pose lies 1 m behind the start (on the same line): outside the confirmation's envelope,
+    yet one the rig's truck follows from where it stands."""
+
+    def __init__(self, approach_to):
+        super().__init__(approach_to=approach_to)
+        self.approach.poses[0, 0] = -1.0
+
+
+def test_a_plan_outside_the_confirmed_area_is_refused_then_runs_once_its_preview_is_confirmed():
+    r = b_rig()
+    r.plan = Detour(r.stand_x)
+    assert say_submit(r, b_ready(r), ticks=8) == "b_plan_changed"
+    prev = r.loop.real_status(r.now)["b_preview"]
+    assert prev and prev["pallet_id"] == PID and len(prev["hash"]) == 16
+    # the operator reviews the shown plan and confirms it by its hash; the resubmit adopts and ends done
+    reg = b_registered(r)
+    still = r.loop.real_status(r.now)["still_serial"]
+    ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
+                register_serial=reg["register_serial"], still_serial=still, b_preview=prev["hash"])
+    assert ok["t"] == "ack", ok
+    assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["t"] == "ack"
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+
+
+def test_a_preview_confirmed_for_another_plan_does_not_open_this_one():
+    r = b_rig()
+    r.plan = Detour(r.stand_x)
+    assert say_submit(r, b_ready(r), ticks=8) == "b_plan_changed"
+    reg = b_registered(r)
+    still = r.loop.real_status(r.now)["still_serial"]
+    ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
+        register_serial=reg["register_serial"], still_serial=still, b_preview="0" * 16)
+    assert say_submit(r, reg, ticks=8) == "b_plan_changed"
+
+
+def test_a_sweep_reaching_the_rectangle_stops_the_moving_frame():
+    r = b_rig()
+    r.plan = Plan(approach_to=r.stand_x)
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and r.loop.frozen is not None)
+    fz = r.loop.frozen
+    fp = r.core.geometry.unloaded_footprint
+    tip = r.loop._rear_now[0] + fp.front_m
+    hull = (tip + 0.005 + 0.25, 0.0, 0.5, 1.0, 0.0)  # its near face 5 mm ahead of the tips
+    r.loop.frozen = type(fz)(**{**fz.__dict__, "b": {**fz.b, "hull": hull}})
+    run_until(r, lambda: ended(r))
+    assert r.core.commands.end_reason != "approach_only_done"
+    assert any("b_sweep_bound" in str(getattr(rec, "reason", "")) for rec in r.loop.records), \
+        [getattr(rec, "reason", None) for rec in r.loop.records[-5:]]
+
+
+def test_leaving_bs_cross_track_bound_ends_the_mission_b_off_path():
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and "approach" in r.core.paths)
+    r.core.paths["approach"].poses[:, 1] += 0.15  # the truck now 0.15 m beside the path it follows
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "b_off_path")

@@ -25,6 +25,9 @@ DEC = {"n_b_frames": 3, "b_cluster_m": 0.05, "b_cluster_deg": 5.0, "b_vote_share
        "b_distance_max_m": 2.0}
 REAR = 0.2
 DEPTH = 0.30
+B_BOUNDS = {"tape_tolerance_m": 0.02, "slam_pose_error_m": 0.075, "slam_pose_error_rad": 0.016,
+            "slam_pose_error_qualified": False, "cross_track_max_m": 0.10, "heading_max_deg": 5.0,
+            "stop_error_m": 0.03}
 PID = "P-S10"
 
 
@@ -87,7 +90,7 @@ def setup_(ring=None, ranges=None, reads=None, mount=None):
     s = rr.Setup(ring=ring, ranges=ranges, spec=SimpleNamespace(deck_depth_m=DEPTH), spec_hash="sh",
                  config_hash="ch", decision=DEC, rear_offset_m=REAR, mount_now=lambda: mount["m"],
                  worker=rr.SyncWorker(read=reads), n_b=3, timeout_ns=2_000 * MS, ttl_ns=60_000 * MS,
-                 c_stop_distance_m=0.8, camera_xy=(0.6, 0.0), b_clearance_m=0.10)  # 10b-2: B's plan inputs
+                 c_stop_distance_m=0.8, camera_xy=(0.6, 0.0), b_bounds=dict(B_BOUNDS))  # 10b-2: B's plan inputs
     return s, ring, ranges, reads, mount
 
 

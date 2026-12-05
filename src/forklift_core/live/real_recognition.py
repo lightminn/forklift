@@ -28,6 +28,7 @@ row and the registration. Refusals and warnings travel as separate values everyw
 from __future__ import annotations
 
 import itertools
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -71,7 +72,7 @@ class Setup:
     # clearance the range rectangle grows by (tape, localization, cross-track and braking; None: clearance_unknown)
     c_stop_distance_m: float | None = None
     camera_xy: tuple | None = None
-    b_clearance_m: float | None = None
+    b_bounds: dict | None = None          # recognition_bundled.yaml b_bounds (None: clearance_unknown)
     # the feed's quality warnings (2026-12-05 feed plan), given this observation's frame warnings; shown as they are
     warnings: Callable[..., dict] | None = None
 
@@ -516,10 +517,13 @@ class Recognition:
         got = self.s.ranges.recognition_range(pallet_id)
         return None if got is None else tuple(float(v) for v in got[2])
 
-    def b_plan_inputs(self, pallet_id, geometry, footprint) -> dict | str:
-        """B's ``plan_approach`` inputs or the refusal: the lens's stop, the lens-to-fork-tip distance and the range
-        rectangle grown by the clearance (``footprint``: the pallet's (depth, width))."""
-        from forklift_core.planning.b_approach import range_rectangle
+    def b_plan_inputs(self, pallet_id, geometry, footprint, pose, start_tol_m: float) -> dict | str:
+        """B's ``plan_approach`` inputs or the refusal (plan 10b-2): the lens's stop, the lens-to-fork-tip distance,
+        the range rectangle grown along / across by the clearance (``footprint``: the pallet's (depth, width)), the
+        confirmation's envelope from ``b_observe_rear`` to the stand of the registered ``pose``, the bounds and the
+        warnings (``slam_bound_unqualified`` while the localization error is a planning value)."""
+        from forklift_core.planning import b_approach as ba
+        from forklift_core.planning.geometry import Pose2D
 
         s = self.s
         got = s.ranges.recognition_range(pallet_id)
@@ -527,16 +531,28 @@ class Recognition:
             return "b_range_unknown"
         if s.c_stop_distance_m is None or s.camera_xy is None:
             return "b_stop_unknown"
-        if s.b_clearance_m is None:
+        try:
+            along, lateral = ba.b_clearance(s.b_bounds, axle_to_fork_tip_m=geometry.axle_to_fork_tip_m)
+        except ValueError:
             return "clearance_unknown"
         rng = got[0]
         lens_to_tip = float(geometry.axle_to_fork_tip_m) - float(s.camera_xy[0]) - float(s.rear_offset_m)
         if not lens_to_tip < float(s.c_stop_distance_m):
             return "b_stop_inside_forks"
-        hull = range_rectangle((rng.x, rng.y, rng.yaw), rng.half_m, rng.half_deg, float(footprint[0]),
-                               float(footprint[1]), grow_m=float(s.b_clearance_m))
+        hull = ba.range_rectangle((rng.x, rng.y, rng.yaw), rng.half_m, rng.half_deg, float(footprint[0]),
+                                  float(footprint[1]), grow_m=along, grow_lateral_m=lateral)
+        stand_off = (float(geometry.axle_to_fork_tip_m) + float(footprint[0]) / 2
+                     + float(s.c_stop_distance_m) - lens_to_tip)
+        px, py, pyaw = (float(v) for v in pose)
+        stand = Pose2D(px - stand_off * math.cos(pyaw), py - stand_off * math.sin(pyaw), pyaw)
+        start = Pose2D(*(float(v) for v in got[2]))
+        area = ba.b_envelope(start, stand, geometry.unloaded_footprint, start_tol_m=float(start_tol_m),
+                             grow_m=lateral)
         return {"c_stop_distance_m": float(s.c_stop_distance_m), "lens_to_fork_tip_m": lens_to_tip,
-                "hull": (hull.x_m, hull.y_m, hull.length_m, hull.width_m, hull.yaw_rad)}
+                "hull": (hull.x_m, hull.y_m, hull.length_m, hull.width_m, hull.yaw_rad),
+                "area": (area.x_m, area.y_m, area.length_m, area.width_m, area.yaw_rad),
+                "stand": (stand.x_m, stand.y_m, stand.yaw_rad), "bounds": dict(s.b_bounds),
+                "warnings": [] if s.b_bounds.get("slam_pose_error_qualified") else ["slam_bound_unqualified"]}
 
     def recognition_current(self, pallet_id: str | None = None) -> bool:
         """Whether the newest registration (of ``pallet_id``, or any) is a recognition one."""

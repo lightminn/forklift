@@ -307,7 +307,10 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                   decision=decision, rear_offset_m=float(rear_offset_m), mount_now=lambda: mount.record,
                   params=recognition["params"], worker=worker, n_b=n_b, n_c=n_c,
                   copy_grace_ns=int(ring.gap_ns),  # a copy in flight expires within one receive gap
-                  warnings=lambda frames=None: feed.warnings(frames))
+                  warnings=lambda frames=None: feed.warnings(frames),
+                  # 10b-2: B's approach-only plan inputs
+                  c_stop_distance_m=float(recognition["c_stop_distance_m"]), camera_xy=camera_xy(mount),
+                  b_bounds=dict(recognition.get("b_bounds") or {}) or None)
     feed = Feed(setup, adapter)
     return feed
 

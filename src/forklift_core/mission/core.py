@@ -350,6 +350,7 @@ class MissionCore:
         # pose, "B" a recognition registration's approach-only mission (ends at the C stop, approach_stopped)
         self.mission_kind = "A"
         self.b_plan: dict | None = None  # B's adopted straight, warnings and lens distance (the record's)
+        self.b_preview: dict | None = None  # the last B plan refused outside the confirmed area (its hash, poses)
         self.baseline = None  # persistent console plan D2: the mission-owned state before a live session's first mission
         self.record_start_digest = False  # use case U21 on Isaac: digest the mission-owned state at each start
         self.start_digest = None  # this mission's start digest (taken by the live end into the mission's records)
@@ -9565,6 +9566,29 @@ class MissionCore:
                              targets_revision=targets_revision)
         return None
 
+    B_FORK_MARGIN_M = 0.05  # plan 10b-2: tip-to-hull below stop_error + this refuses the adoption
+
+    def _b_adoption_refusal(self, plan, inputs: dict) -> str | None:
+        """10b-2 at adoption: both blades clear of the range rectangle at the stand (``b_fork_clearance``), and the
+        whole path inside the confirmed envelope or the confirmed preview (``b_plan_changed``, the plan kept as the
+        operator's next preview)."""
+        from forklift_core.planning import b_approach as ba
+        from forklift_core.planning.geometry import Rectangle
+
+        b = inputs.get("b") or {}
+        poses = np.asarray(plan.approach.poses, float)
+        fp = self.geometry.unloaded_footprint
+        hull = Rectangle(*(float(v) for v in b["hull"]))
+        need = float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M
+        if ba.fork_clearance(poses[-1], fp, hull) < need:
+            return "b_fork_clearance"
+        h = ba.plan_hash(poses)
+        if ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["area"]))) or h == b.get("preview_ok"):
+            return None
+        self.b_preview = {"hash": h, "poses": [[float(v) for v in q] for q in poses[:: max(1, len(poses) // 50)]],
+                          "pallet_id": (self.commands.mission.pallet_id if self.commands.mission else None)}
+        return "b_plan_changed"
+
     def b_approach_request(self, t: float, rear, inputs: dict, pickup, targets_revision: int | None, b: dict) -> str | None:
         """10b-2: a B submit's approach-only plan (the worker's ``plan_approach``), asked as a known start's is
         (``known_pallet_refusal``, the frozen revision). ``b``: ``c_stop_distance_m``, ``lens_to_fork_tip_m`` and
@@ -9581,7 +9605,7 @@ class MissionCore:
         from forklift_core.planning.geometry import Rectangle
 
         target = PlanningPose(float(pickup[0]), float(pickup[1]), float(pickup[2]))
-        inputs = {**inputs, "known_pickup": [target.x_m, target.y_m, target.yaw_rad], "kind": "B"}
+        inputs = {**inputs, "known_pickup": [target.x_m, target.y_m, target.yaw_rad], "kind": "B", "b": dict(b)}
         grid_ = dict(hooks.grid_kwargs("mission", target))
         grid_.pop("docking_occupancy", None)
         grid_["pickup_obstacle"] = Rectangle(*(float(v) for v in b["hull"]))
@@ -9615,6 +9639,8 @@ class MissionCore:
             cmds.terminate("failed", t, f"prepare:known:{value['result'].status}")  # a planned failure is no plan
         elif p.ctx.get("kind") == "B" and getattr(value["result"], "approach", None) is None:
             cmds.terminate("failed", t, "prepare:known:no_approach")
+        elif p.ctx.get("kind") == "B" and (why_b := self._b_adoption_refusal(value["result"], p.ctx["inputs"])):
+            cmds.terminate("cancelled", t, why_b)  # 10b-2: no ARM -- the operator sees why (and a preview)
         elif loaded and not value["result"].success:
             for rec_ in value.get("return_backoffs", ()):  # R6: the refused attempts too
                 note_return_backoff(self.state, "mission_plan", rec_, False)

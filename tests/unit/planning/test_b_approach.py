@@ -138,3 +138,104 @@ def test_the_target_obstacle_is_the_given_hull():
                               grow_m=0.6)  # grown into the stand: the straight's end collides
     got = _plan(1.75, pickup_obstacle=hull)
     assert not got.plan.success and got.plan.status.startswith("approach:")
+
+
+# --- bounds: clearance, envelope, sweep (10b-2 "Range hull" / "B path-following stop") -----------------------------------
+BOUNDS = {"tape_tolerance_m": 0.02, "slam_pose_error_m": 0.075, "slam_pose_error_rad": 0.016,
+          "slam_pose_error_qualified": False, "cross_track_max_m": 0.10, "heading_max_deg": 5.0,
+          "stop_error_m": 0.03}
+
+
+def test_the_clearance_grows_along_by_position_errors_and_sideways_by_the_path_bounds_too():
+    along, lateral = ba.b_clearance(BOUNDS, axle_to_fork_tip_m=1.29)
+    assert along == pytest.approx(0.02 + 0.075)
+    swing = 1.29 * math.sin(math.radians(5.0) + 0.016)
+    assert lateral == pytest.approx(0.02 + 0.075 + 0.10 + swing)
+
+
+@pytest.mark.parametrize("key", sorted(BOUNDS))
+def test_a_missing_bound_is_clearance_unknown(key):
+    with pytest.raises(ValueError, match="clearance_unknown"):
+        ba.b_clearance({k: v for k, v in BOUNDS.items() if k != key}, axle_to_fork_tip_m=1.29)
+
+
+def test_the_rectangle_grows_along_and_sideways_apart():
+    a = ba.range_rectangle((0.0, 0.0, 0.0), 0.15, 15.0, 0.30, 0.42)
+    b = ba.range_rectangle((0.0, 0.0, 0.0), 0.15, 15.0, 0.30, 0.42, grow_m=0.05, grow_lateral_m=0.20)
+    assert b.length_m == pytest.approx(a.length_m + 0.10) and b.width_m == pytest.approx(a.width_m + 0.40)
+
+
+def test_fork_clearance_of_the_stand_against_the_rectangle():
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=0.6)
+    stand = Pose2D(PAL.x_m - geo.approach_offset_m, PAL.y_m, 0.0)
+    hull = ba.range_rectangle((PAL.x_m, PAL.y_m, 0.0), 0.0, 0.0, G.pallet_depth_m, G.pallet_width_m)
+    tip_gap = ba.fork_clearance(stand, geo.unloaded_footprint, hull)
+    assert tip_gap == pytest.approx(C_STOP - LENS_TO_TIP)  # the face at the nominal pose: the stop's own gap
+    far = Pose2D(stand.x_m + tip_gap - 0.01, stand.y_m, 0.0)
+    assert ba.fork_clearance(far, geo.unloaded_footprint, hull) == pytest.approx(0.01)
+    inside = Pose2D(stand.x_m + tip_gap + 0.05, stand.y_m, 0.0)
+    assert ba.fork_clearance(inside, geo.unloaded_footprint, hull) == 0.0
+
+
+def test_the_envelope_holds_a_straight_b_and_not_a_wide_detour():
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=0.8)
+    start = _start_at(1.75, geo)
+    stand = Pose2D(PAL.x_m - geo.approach_offset_m, PAL.y_m, 0.0)
+    area = ba.b_envelope(start, stand, geo.unloaded_footprint, start_tol_m=0.10, grow_m=0.2)
+    xs = np.linspace(start.x_m, stand.x_m, 20)
+    straight = np.column_stack((xs, np.zeros(20), np.zeros(20)))
+    assert ba.path_inside(straight, geo.unloaded_footprint, area)
+    detour = straight.copy()
+    detour[10, 1] = 0.9
+    assert not ba.path_inside(detour, geo.unloaded_footprint, area)
+
+
+def test_the_plan_hash_is_stable_and_names_the_poses():
+    p = np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]])
+    assert ba.plan_hash(p) == ba.plan_hash(p.copy()) and ba.plan_hash(p) != ba.plan_hash(p + 0.01)
+
+
+# the sweep: both blades through the full stop at the bound speed over the steering interval
+FP = G.unloaded_footprint
+
+
+def _sweep(rear, v, kappa=0.5, hull=None, area=None):
+    hull = hull or ba.range_rectangle((PAL.x_m, 0.0, 0.0), 0.0, 0.0, 0.6, 0.8)
+    area = area or ba.Rectangle(2.0, 0.0, 6.0, 3.0, 0.0)
+    return ba.b_sweep_refusal(rear, FP, hull, area, speed_mps=v, latency_s=0.2, decel_mps2=0.3,
+                              kappa_max_inv_m=kappa)
+
+
+def test_a_slow_stop_well_short_of_the_pallet_passes():
+    tip_x = PAL.x_m - 0.3 - 0.30  # 0.30 m short of the face
+    assert _sweep(Pose2D(tip_x - FP.front_m, 0.0, 0.0), 0.06) is None
+
+
+def test_a_fast_stop_that_reaches_the_pallet_is_b_sweep_bound():
+    tip_x = PAL.x_m - 0.3 - 0.30
+    assert _sweep(Pose2D(tip_x - FP.front_m, 0.0, 0.0), 0.8) == "b_sweep_bound"
+
+
+def test_the_full_steering_range_counts_a_corner_swing():
+    """At the same speed, a stop that clears straight ahead reaches the pallet once the steering interval's curvature
+    swings the far fork corner (the blade travels farther than the rear axle on a curve)."""
+    tip_x = PAL.x_m - 0.3 - 0.075
+    rear = Pose2D(tip_x - FP.front_m, 0.0, 0.0)
+    assert _sweep(rear, 0.1, kappa=0.0) is None
+    assert _sweep(rear, 0.1, kappa=1.2) == "b_sweep_bound"
+
+
+def test_a_stop_leaving_the_confirmed_area_is_b_sweep_bound():
+    rear = Pose2D(1.0, 0.0, 0.0)
+    tight = ba.Rectangle(rear.x_m + (FP.front_m - FP.rear_m) / 2, 0.0, FP.front_m + FP.rear_m + 0.02,
+                         2 * FP.half_width_m + 0.02, 0.0)
+    assert _sweep(rear, 0.0, area=tight) is None
+    assert _sweep(rear, 0.3, area=tight) == "b_sweep_bound"
+
+
+def test_path_deviation_is_against_the_local_segment():
+    poses = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+    ct, hd = ba.path_deviation(poses, Pose2D(1.5, 0.12, 0.1))
+    assert ct == pytest.approx(0.12) and hd == pytest.approx(0.1)
+    ct, hd = ba.path_deviation(poses, Pose2D(0.5, -0.03, -0.2))
+    assert ct == pytest.approx(0.03) and hd == pytest.approx(0.2)
