@@ -460,3 +460,25 @@ def test_a_steering_blip_long_settled_does_not_stop_a_slow_adoption_tick():
     r.tick_cost_ns = 0
     assert r.core.pending is None and rec.branch != "emergency", (rec.branch, rec.reason)
     assert r.permit.state in (ra.READY, ra.DRIVING)
+
+
+def test_a_hold_target_moved_one_count_just_before_a_slow_adoption_tick_stays_the_emergency():
+    """Codex transport round 38 P1: the steering one KTH count on in the tick before the adoption -- the holds now
+    target the new count, and the STATE first naming that target was measured before the MCU took it. Within the
+    newest STATEs the target changed, so the evidence starts again: ①."""
+    import math
+    from dataclasses import replace
+
+    MS = 1_000_000
+    r = transport_rig()
+    r.live_leg_hold_ticks = 50
+    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.core.pending is not None)
+    job = r.core.pending.job
+    run_until(r, lambda rec: r._leg_held.get(job, 0) >= 50)  # noqa: SLF001 -- the next tick sets the answer
+    state_ = r.mcu.state
+    r.mcu.state = lambda: (lambda st: replace(st, steering_rad=float(st.steering_rad) + 2 * math.pi / 4096))(state_())
+    r.tick()
+    assert job in r.jobs.answers and r.core.pending is not None
+    r.tick_cost_ns = 52 * MS
+    rec = r.tick()
+    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)

@@ -3507,8 +3507,10 @@ class RealLoop:
         if any(e[0] != tr[-1][0] for e in tr) \
                 or not all(0 < b[1] - a[1] <= AGED_STATE_GAP_US for a, b in zip(tr, tr[1:])):
             return False
-        if any(e[2] is None or abs(e[2][0] - q0) > AGED_STEER_TOL_RAD or abs(e[2][1] - l0) > AGED_LIFT_TOL_M
-               for e in tr):
+        # one target throughout, the very one confirmed (round 38 P1): a hold re-sent with the same measured target
+        # carries the evidence on; a changed target -- even by one count -- starts it again, since the STATE first
+        # naming it was measured before the MCU took it
+        if any(e[2] is None or e[2] != (q0, l0) for e in tr):
             return False
         qs, lifts = [e[3] for e in tr], [e[4] for e in tr]
         if not all(math.isfinite(v) for v in qs + lifts):
