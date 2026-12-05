@@ -50,14 +50,16 @@ def session(run: Runner):
         if c is not None:
             with contextlib.suppress(Exception):
                 c.close()
-        if run.proc.returncode is None:  # not reaped by the test itself
-            with contextlib.suppress(Exception):
-                run.proc.send_signal(signal.SIGTERM)
-                run.proc.wait(30)
-            if run.proc.poll() is None:
-                run.proc.kill()
-                run.proc.wait(10)
-        kill_model_of(run)  # independent of the runner's end: a model may outlive it
+        try:
+            if run.proc.returncode is None:  # not reaped by the test itself
+                try:
+                    run.finish(signal.SIGTERM, timeout=30)  # communicate: its output drained while it ends
+                except Exception:  # noqa: BLE001 -- a runner that will not end is killed
+                    with contextlib.suppress(Exception):
+                        run.proc.kill()
+                        run.proc.wait(10)
+        finally:
+            kill_model_of(run)  # independent of the runner's end: a model may outlive it
         for pipe in (run.proc.stdout, run.proc.stderr):
             with contextlib.suppress(Exception):
                 pipe.close()
@@ -95,10 +97,13 @@ def kill_model_of(run: Runner) -> bool:
     ended here (Codex round 26 P2: a log path alone also names a reader of that log)."""
     import os
 
-    try:
-        head = next(r for r in run.rows() if r.get("t") == "head")
+    try:  # the head row only: a later row cut by a killed runner must not hide it (Codex round 27 P2)
+        with open(run.out / "run.jsonl", encoding="utf-8") as f:
+            head = json.loads(f.readline())
+        if head.get("t") != "head":
+            return False
         pid, model = int(head["model_pid"]), Path(head["model"]).resolve()
-    except (OSError, ValueError, KeyError, StopIteration):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
     try:
         pidfd = _pidfd_open(pid)
