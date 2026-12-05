@@ -103,8 +103,10 @@ def test_a_window_with_progress_older_than_two_seconds_is_not_a_stall():
         t += 0.0201
     assert m.stop is not None and m.stop["reason"] == "no_progress"
     m2 = RealCuspMonitor()
-    t = 1.0
-    for k in range(100):  # 2.01 s moving 1.5 cm in all: never a stall
+    t, judged = 1.0, 0
+    for k in range(250):  # 5 s moving 1.5 cm per 2 s: judged on every tick past 2 s, never a stall (Codex round 24)
         r = tick(m2, t, trk, cmd(progress=0.58 + k * 0.00015))
-        assert not r.hold
+        assert not r.hold, t
+        judged += t - 1.0 >= 2.0
         t += 0.0201
+    assert judged > 100 and m2.stop is None

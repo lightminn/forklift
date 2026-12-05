@@ -14,6 +14,7 @@ CPU: 4 CPUs or more, as test_real_run_hil.py."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import signal
 import sys
@@ -34,6 +35,25 @@ from forklift_core.live import recovery_record as rec  # noqa: E402
 FULL_DURATION_S = 900  # the HIL run's own deadline: the full transport's legs at HIL speed fit well inside
 DRIVING = ("extract", "transport", "withdraw", "return_home")
 STANDING = ("lift", "lower", "settle", "home_settle")
+
+
+@contextlib.contextmanager
+def session(run: Runner):
+    """The console on the runner, and the runner always reclaimed whatever fails (Codex round 24 P2): the console's own
+    close may fail or time out, the runner is then signalled and, failing that, killed."""
+    c = None
+    try:
+        c = Console(run.port)
+        yield c
+    finally:
+        if c is not None:
+            with contextlib.suppress(Exception):
+                c.close()
+        if run.proc.returncode is None:  # not reaped by the test itself
+            try:
+                run.finish(signal.SIGTERM)
+            except Exception:  # noqa: BLE001 -- a runner that will not end is killed
+                run.kill()
 
 
 def closed_record(state: Path) -> None:
@@ -136,24 +156,18 @@ def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn
     out.mkdir()
     closed_record(state)
     run = Runner(mcu_model, out, duration_s=FULL_DURATION_S, extra_args=args_for(state))
-    c = Console(run.port)
     opened_seen, code = False, None
-    try:
-        with explained(run):
-            start_s10(c, answer=False)
-            # the insert record opens before the insertion (read while the run goes on)
-            t_end = time.monotonic() + 120
-            while time.monotonic() < t_end and not opened_seen:
-                opened_seen = record_status(state) == "open"
-                if c.status is not None and c.status.get("operator_request") is not None:
-                    break
-                time.sleep(0.05)
-            answered = answer_until_ended(c, run, FULL_DURATION_S - 60)
-            code = run.finish(timeout=60)  # no signal: the run ends itself on mission_done (PR-a 8)
-    finally:
-        c.close()
-        if code is None:  # any failure above: the runner still ends and its pipes close
-            run.finish(signal.SIGTERM)
+    with session(run) as c, explained(run):
+        start_s10(c, answer=False)
+        # the insert record opens before the insertion (read while the run goes on)
+        t_end = time.monotonic() + 120
+        while time.monotonic() < t_end and not opened_seen:
+            opened_seen = record_status(state) == "open"
+            if c.status is not None and c.status.get("operator_request") is not None:
+                break
+            time.sleep(0.05)
+        answered = answer_until_ended(c, run, FULL_DURATION_S - 60)
+        code = run.finish(timeout=60)  # no signal: the run ends itself on mission_done (PR-a 8)
     rows = run.rows()
     end = complete(rows, code)
     assert end["reason"] == "mission_done", end["reason"]
@@ -196,29 +210,20 @@ def test_a_run_stopped_with_its_insert_record_open_leaves_it_for_the_next_claim(
     out1 = tmp_path / "run1"
     out1.mkdir()
     run = Runner(mcu_model, out1, duration_s=FULL_DURATION_S, extra_args=args_for(state))
-    c = Console(run.port)
-    try:
-        with explained(run):
-            start_s10(c, answer=False)
-            t_end = time.monotonic() + 180
-            while time.monotonic() < t_end and record_status(state) != "open":
-                time.sleep(0.05)
-            assert record_status(state) == "open", "the insert record never opened"
-    finally:
-        c.close()
-        run.finish(signal.SIGTERM)
+    with session(run) as c, explained(run):
+        start_s10(c, answer=False)
+        t_end = time.monotonic() + 180
+        while time.monotonic() < t_end and record_status(state) != "open":
+            time.sleep(0.05)
+        assert record_status(state) == "open", "the insert record never opened"
     held = rec.read_record(paths)
     assert held.status == "open" and held.opened.get("unconfirmed") is not True, held
     # the next run claims the open record and moves nothing
     out2 = tmp_path / "run2"
     out2.mkdir()
     run2 = Runner(mcu_model, out2, duration_s=40, extra_args=args_for(state))
-    c2 = Console(run2.port)
-    try:
+    with session(run2) as c2:
         replies = attempt_submit(c2)
-    finally:
-        c2.close()
-        run2.finish(signal.SIGTERM)
     rows = run2.rows()
     claim = events(rows, "recovery_claim")
     assert len(claim) == 1 and claim[0]["status"] == "open", claim
@@ -234,12 +239,8 @@ def test_a_missing_or_broken_record_opens_unconfirmed_and_nothing_moves(mcu_mode
     if case == "broken":
         (state / rec.RECORD_NAME).write_text("{not json")
     run = Runner(mcu_model, out, duration_s=40, extra_args=args_for(state))
-    c = Console(run.port)
-    try:
+    with session(run) as c:
         replies = attempt_submit(c)
-    finally:
-        c.close()
-        run.finish(signal.SIGTERM)
     rows = run.rows()
     claim = events(rows, "recovery_claim")
     assert len(claim) == 1 and claim[0]["status"] == "open" and claim[0]["unconfirmed"] is True, claim
