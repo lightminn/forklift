@@ -1201,24 +1201,38 @@ def _hil_claim(transport, slave: int, state_dir: Path, run_id: str):
     directory, never the vehicle's state directory)."""
     from forklift_core.live import recovery_record as rec
 
-    state_dir = Path(state_dir)
+    state_dir = Path(state_dir).expanduser().absolute()  # the one path the check and the claim both use
     _refuse_vehicle_state(state_dir, rec)
     state_dir.mkdir(parents=True, exist_ok=True)
+    _refuse_vehicle_state(state_dir, rec)  # again on the directory as it now exists (an alias made meanwhile)
     paths = rec.RecordPaths(record=state_dir / rec.RECORD_NAME, lock=state_dir / rec.LOCK_NAME)
     return transport.claim(run_id, os.ttyname(slave), paths)
 
 
 def _refuse_vehicle_state(state_dir: Path, rec) -> None:
-    """Codex round 19 P1: the HIL claim never touches the vehicle's record -- its state directory (the env's and the
-    default), an alias of it, or a record / lock name that is a link, is refused (``ValueError``) before anything is
-    written."""
-    mine = state_dir.expanduser().resolve()
-    vehicles = {Path(p).expanduser().resolve() for p in (rec.default_paths().record.parent, rec.DEFAULT_STATE_DIR)}
-    if mine in vehicles:
-        raise ValueError(f"recovery_state_is_vehicle:{state_dir}")
+    """Codex transport rounds 19-20 P1: the HIL claim never touches the vehicle's record -- its state directory (the
+    env's and the default), an alias of it, or a record / lock that is a link or the same file object as the
+    vehicle's (a bind mount, a hard link: ``samefile``) is refused (``ValueError``) before anything is written."""
+    mine = Path(state_dir)
+    vehicles = [Path(p).expanduser().absolute() for p in (rec.default_paths().record.parent, rec.DEFAULT_STATE_DIR)]
+
+    def same(a: Path, b: Path) -> bool:
+        if a.resolve() == b.resolve():
+            return True
+        try:
+            return os.path.samefile(a, b)
+        except OSError:  # one of them does not exist: not the same object
+            return False
+
+    for v in vehicles:
+        if same(mine, v):
+            raise ValueError(f"recovery_state_is_vehicle:{state_dir}")
+        for name in (rec.RECORD_NAME, rec.LOCK_NAME):
+            if same(mine / name, v / name):
+                raise ValueError(f"recovery_state_is_vehicle:{mine / name}")
     for name in (rec.RECORD_NAME, rec.LOCK_NAME):
-        if (state_dir / name).is_symlink():
-            raise ValueError(f"recovery_state_is_vehicle:{state_dir / name} is a link")
+        if (mine / name).is_symlink():
+            raise ValueError(f"recovery_state_is_vehicle:{mine / name} is a link")
 
 
 def _cleanup(held, prep, record, end) -> bool:

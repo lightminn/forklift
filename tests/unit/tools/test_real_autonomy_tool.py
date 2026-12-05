@@ -715,7 +715,7 @@ def test_the_hil_claim_is_taken_in_the_runs_state_directory_and_released_before_
         os.close(s)
 
 
-@pytest.mark.parametrize("how", ["same", "symlinked_dir", "symlinked_record"])
+@pytest.mark.parametrize("how", ["same", "symlinked_dir", "symlinked_record", "hardlinked_record", "tilde"])
 def test_the_hil_claim_refuses_the_vehicles_state_directory(tmp_path, monkeypatch, how):
     """Codex round 19 P1: a HIL claim on the vehicle's record would replace its generation and claim and could close
     it on the model's DISARM -- the vehicle's directory, an alias of it or a link to its record is refused before
@@ -736,10 +736,17 @@ def test_the_hil_claim_refuses_the_vehicles_state_directory(tmp_path, monkeypatc
     elif how == "symlinked_dir":
         target = tmp_path / "alias"
         target.symlink_to(vehicle)
-    else:
+    elif how == "symlinked_record":
         target = tmp_path / "run_state"
         target.mkdir()
         (target / rec.RECORD_NAME).symlink_to(vehicle / rec.RECORD_NAME)
+    elif how == "hardlinked_record":  # an alias no resolve() sees (as a bind mount): the same file object
+        target = tmp_path / "run_state"
+        target.mkdir()
+        os.link(vehicle / rec.RECORD_NAME, target / rec.RECORD_NAME)
+    else:  # the check and the claim read the same expanded path (Codex round 20 P1)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        target = Path("~/vehicle")
     m, s = os.openpty()
     tty.setraw(s)
     try:
