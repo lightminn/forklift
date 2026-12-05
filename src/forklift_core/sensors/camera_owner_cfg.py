@@ -25,6 +25,7 @@ CAMERA_OWNER_YAML = Path(__file__).resolve().parents[3] / "config" / "real" / "c
 SCHEMA = "camera_owner/1"
 TOP_KEYS = frozenset({"schema", "color", "concurrent_applies_to", "color_pair_max_s", "ring_capacity", "queue_max"})
 COLOR_KEYS = frozenset({"width", "height", "fps", "format", "timing"})
+COLOR_OPTIONAL = frozenset({"enabled"})  # 5b-2a; absent (a 5b-1 file) means off
 TIMING_KEYS = frozenset({"delay_bound_s", "measured", "basis", "decision_id", "basis_doc", "applies_to"})
 BASES = ("measured", "engineering")
 FACT_KEYS = frozenset({"streams", "device", "options", "librealsense", "host", "image"})
@@ -39,6 +40,7 @@ class CameraOwnerConfig:
     color_pair_max_s: float
     ring_capacity: int
     queue_max: int
+    color_enabled: bool = False  # both owner entry points open colour from this (5b-2a)
 
 
 def _pos_int(v, name):
@@ -65,8 +67,12 @@ def camera_owner_from(raw) -> CameraOwnerConfig:
     if set(raw) != TOP_KEYS:
         raise ValueError(f"camera owner config: keys must be exactly {sorted(TOP_KEYS)}")
     c = raw["color"]
-    if not isinstance(c, dict) or set(c) != COLOR_KEYS:
-        raise ValueError(f"camera owner config: color keys must be exactly {sorted(COLOR_KEYS)}")
+    if not isinstance(c, dict) or not COLOR_KEYS <= set(c) <= COLOR_KEYS | COLOR_OPTIONAL:
+        raise ValueError(f"camera owner config: color keys must be exactly {sorted(COLOR_KEYS)} "
+                         f"(optionally {sorted(COLOR_OPTIONAL)})")
+    enabled = c.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("camera owner config: color.enabled must be true or false")
     color = {k: _pos_int(c[k], f"color.{k}") for k in ("width", "height", "fps")}
     if not isinstance(c["format"], str) or not c["format"]:
         raise ValueError("camera owner config: color.format")
@@ -99,7 +105,7 @@ def camera_owner_from(raw) -> CameraOwnerConfig:
     return CameraOwnerConfig(color=color, color_timing=dict(t, delay_bound_s=bound),
                              concurrent_applies_to=None if conc is None else dict(conc),
                              color_pair_max_s=float(pair), ring_capacity=_pos_int(raw["ring_capacity"], "ring_capacity"),
-                             queue_max=_pos_int(raw["queue_max"], "queue_max"))
+                             queue_max=_pos_int(raw["queue_max"], "queue_max"), color_enabled=enabled)
 
 
 def load_camera_owner(path: str | Path = CAMERA_OWNER_YAML) -> CameraOwnerConfig | None:

@@ -969,3 +969,185 @@ def test_the_depth_budget_is_undecided_without_two_bounded_states_and_fails_on_a
     assert two["ok"] is True
     late = ro.Observer.depth_budget(SimpleNamespace(**{**base, "_last_state_rx": 9_150_000_000}, state_bounded=5), cfg)
     assert late["ok"] is False and late["max_state_gap_s"] == pytest.approx(0.9)
+
+
+# --- 5b-2a: the IMU through the D435i owner (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.3) ---------------
+class FakeOwnerHold:
+    """``d435i_owner.hold_d435i``'s shape: ``start``/``close`` by the holder, the owner's IMU face attaches a consumer
+    that a thread feeds -- gyro and accel, 200 Hz -- while the owner runs."""
+
+    def __init__(self, *, fail_close=False, approvable=False):
+        import threading
+
+        self.fail_close, self.started, self.closed = fail_close, False, False
+        self.consumer = None
+        self._halt = threading.Event()
+        self._thread = None
+        hold = self
+
+        class Face:
+            def start(self, on_sample, on_lost=None):
+                hold.consumer = (on_sample, on_lost)
+
+            def stop(self):
+                hold.consumer = None
+
+            def profile_info(self):
+                return {"actual": {"gyro_hz": 200, "accel_hz": 200}, "rate_fallback": None,
+                        "owner": {"serial": "SN1", "profile_sha256": "ab" * 32, "approvable": approvable}}
+
+        class Owner:
+            serial, profile_sha256, mount_record, ring = "SN1", "ab" * 32, "0123456789ab", None
+            facts = {"device": {"serial": "SN1", "usb": "3.2"}, "image": "sha256:img"}
+
+            def __init__(self):
+                self.approvable = approvable
+
+            def imu_face(self):
+                return Face()
+
+            def stream_counts(self):
+                return {"depth": {"frames": 30, "last_t1_ns": 1}, "color": {"frames": 0, "last_t1_ns": None}}
+
+        self.owner = Owner()
+
+    def start(self):
+        import threading
+
+        self.started = True
+
+        def run():
+            while not self._halt.is_set():
+                c = self.consumer
+                if c is not None:
+                    dev = (time.monotonic_ns() // 1000) % (1 << 32)
+                    c[0]("g", dev, 0.0, "hardware_clock", (0.0, 0.0, 0.0))
+                    c[0]("a", dev, 0.0, "hardware_clock", (0.0, -9.81, 0.0))
+                time.sleep(0.005)
+
+        self._thread = threading.Thread(target=run, daemon=True)
+        self._thread.start()
+
+    def close(self):
+        self._halt.set()
+        if self._thread is not None:
+            self._thread.join()
+        if self.fail_close:
+            raise RuntimeError("stop timed out")
+        self.closed = True
+
+
+def _owner_cli(model, tmp_path, monkeypatch, hold, *, extra=(), seen=None):
+    monkeypatch.setattr(ro, "writer_marker", lambda device, bench: None)
+    monkeypatch.setattr(ro, "open_raw", lambda p, baud=None, **kw: os.dup(model))
+    out = tmp_path / "obs.jsonl"
+
+    def factory(imu_cfg, depth_cfg, cam, gap):
+        if seen is not None:
+            seen.update(imu_cfg=imu_cfg, depth_cfg=depth_cfg, cam=cam, gap=gap)
+        if isinstance(hold, Exception):
+            raise hold
+        return hold
+
+    code = ro.main(["--device", "/dev/model", "--out", str(out), "--seconds", "1.0", "--imu", "--owner", "d435i",
+                    *extra], owner_factory=factory)
+    return code, out
+
+
+def test_the_owner_needs_the_imu_and_refuses_the_depth_flag(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ro, "writer_marker", lambda device, bench: None)
+    out = tmp_path / "obs.jsonl"
+    assert ro.main(["--device", "/dev/null", "--out", str(out), "--seconds", "1", "--owner", "d435i"]) == 2
+    assert "--owner needs --imu" in json.loads(capsys.readouterr().out)["why"]
+    assert ro.main(["--device", "/dev/null", "--out", str(out), "--seconds", "1", "--imu", "--depth",
+                    "--owner", "d435i"]) == 2
+    assert "--depth" in json.loads(capsys.readouterr().out)["why"]
+    assert not out.exists()
+
+
+def test_the_imu_through_the_owner_is_recorded_with_the_capture_it_was_taken_on(model, tmp_path, monkeypatch,
+                                                                                 capsys):
+    hold, seen = FakeOwnerHold(), {}
+    code, out = _owner_cli(model, tmp_path, monkeypatch, hold, seen=seen)
+    res = json.loads(capsys.readouterr().out)
+    assert code == 0 and res["result"] == "ok" and res["complete"], res
+    assert hold.started and hold.closed and hold.consumer is None
+    from forklift_core.sensors.camera_owner_cfg import load_camera_owner
+    from forklift_core.sensors.depth_cfg import load_depth_config
+    from forklift_core.sensors.imu_source import load_imu_source_config
+
+    assert seen["cam"] == load_camera_owner() and seen["depth_cfg"] == load_depth_config()
+    assert seen["imu_cfg"] == load_imu_source_config() and seen["gap"] == 0.05
+    rows = [json.loads(x) for x in out.read_text().splitlines()]
+    head = rows[0]["imu"]["owner"]
+    assert head["device"] == "d435i" and head["colour"] is False
+    import hashlib
+
+    assert head["camera_owner_sha256"] == hashlib.sha256((REPO / "config/real/camera_owner.yaml").read_bytes()).hexdigest()
+    assert head["depth_config_sha256"] == hashlib.sha256((REPO / "config/real/depth.yaml").read_bytes()).hexdigest()
+    prof = [r for r in rows if r["t"] == "owner_profile"]
+    assert len(prof) == 1 and prof[0]["profile_sha256"] == "ab" * 32 and prof[0]["facts"]["image"] == "sha256:img"
+    assert prof[0]["serial"] == "SN1" and prof[0]["mount_record"] == "0123456789ab" and prof[0]["approvable"] is False
+    streams = [r for r in rows if r["t"] == "owner_streams"]
+    assert streams and streams[-1]["final"] is True and streams[-1]["streams"]["depth"]["frames"] == 30
+    assert len(streams[-1]["load"]["loadavg"]) == 3
+    assert len([r for r in rows if r["t"] == "imu" and r["verdict"] == "ok"]) > 50
+    _replay_reads(rows)
+    from forklift_core.live.replay_record import _ImuVerifier
+    from forklift_core.sensors.imu_source import ImuSourceConfig
+
+    ver = _ImuVerifier(ImuSourceConfig(**rows[0]["imu"]["config"]))
+    for r in rows:
+        if r["t"] in ("imu", "imu_gen"):
+            ver.row(r)
+    ver.finish(rows[-1]["imu"]["last_generation_ns"])
+    assert ver.mismatches == 0, ver.first_mismatch
+
+
+def test_the_owner_face_carries_the_loss_to_the_recorded_source(model, tmp_path, monkeypatch, capsys):
+    hold = FakeOwnerHold()
+    real_start = hold.start
+
+    def start_then_lose():
+        import threading
+
+        real_start()
+
+        def lose():  # after the face attached: the owner's loss notice through it
+            time.sleep(0.3)
+            hold.consumer[1]("device_removed")
+
+        threading.Thread(target=lose, daemon=True).start()
+
+    hold.start = start_then_lose
+    code, out = _owner_cli(model, tmp_path, monkeypatch, hold)
+    rows = [json.loads(x) for x in out.read_text().splitlines()]
+    assert any(r["t"] == "imu_gen" and str(r["why"]).startswith("lost:device_removed") for r in rows)
+
+
+def test_a_busy_camera_is_refused_before_the_board_link_opens(model, tmp_path, monkeypatch, capsys):
+    from forklift_core.sensors.device_lock import CameraBusy
+
+    opened = []
+    monkeypatch.setattr(ro, "ReconnectingLink", lambda *a, **kw: opened.append(1))
+    code, out = _owner_cli(model, tmp_path, monkeypatch, CameraBusy("SN1", 4242))
+    res = json.loads(capsys.readouterr().out)
+    assert code == 2 and res["result"] == "refused" and "camera" in res["why"] and opened == []
+    assert not out.exists()
+
+
+def test_without_camera_owner_yaml_the_owner_runs_diagnostic(model, tmp_path, monkeypatch, capsys):
+    hold, seen = FakeOwnerHold(), {}
+    code, out = _owner_cli(model, tmp_path, monkeypatch, hold, seen=seen,
+                           extra=("--camera-owner-config", str(tmp_path / "none.yaml")))
+    assert code == 0 and seen["cam"] is None
+    head = [json.loads(x) for x in out.read_text().splitlines()][0]["imu"]["owner"]
+    assert head["camera_owner_sha256"] is None and head["colour"] is False
+
+
+def test_a_failed_owner_close_leaves_the_record_incomplete(model, tmp_path, monkeypatch, capsys):
+    code, out = _owner_cli(model, tmp_path, monkeypatch, FakeOwnerHold(fail_close=True))
+    res = json.loads(capsys.readouterr().out)
+    assert code == 1 and res["result"] == "imu_stop_failed" and not res["complete"]
+    rows = [json.loads(x) for x in out.read_text().splitlines()]
+    assert any(r["t"] == "imu_error" and r["stage"] == "stop" for r in rows)

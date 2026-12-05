@@ -74,7 +74,7 @@ class _Stream:
 class FrameRing:
     def __init__(self, *, depth_bound_ns, color_bound_ns, receive_gap_ns: int, capacity: int, queue_max: int,
                  color_pair_max_ns: int, camera_generation: int, profile_sha256: str | None,
-                 mount_record: str | None, clock=None) -> None:
+                 mount_record: str | None, clock=None, loss_probe=None) -> None:
         if int(capacity) <= 0 or int(queue_max) <= 0 or int(receive_gap_ns) <= 0 or int(color_pair_max_ns) < 0:
             raise ValueError("frame_ring: capacity, queue_max and receive_gap_ns must be positive")
         self.capacity, self.queue_max = int(capacity), int(queue_max)
@@ -93,6 +93,9 @@ class FrameRing:
         self._killed: str | None = None  # a loss notice's reason, set before anything else (kill, under _qlock)
         self._after_kill = 0  # frames pushed after the kill (under _qlock)
         self._clock = clock  # the host monotonic clock t1 is on: the copy's end is read when the frame is queued
+        # 5b-2a: the owner's lock-free loss probe (one attribute read, never blocks): a set probe refuses every
+        # judgement before anything else is read, whoever holds the queue lock or the owner's guard
+        self._probe = loss_probe
         self.frame_gen = 1
         self.final: str | None = None
         self._boundary_ns: int | None = None
@@ -338,6 +341,8 @@ class FrameRing:
         if n > self.capacity:
             raise ValueError(f"frame_ring: n {n} above the capacity {self.capacity}")
         with self._lock:
+            if self._lost_probed():
+                return None
             self._settle(now_ns)
             if self.final is not None or n <= 0 or ta_ns > tb_ns:
                 return None
@@ -392,6 +397,8 @@ class FrameRing:
     def still_valid(self, token, now_ns: int) -> bool:
         """Diagnostics: the token's camera and frame generation still current, nothing final, no gap pending."""
         with self._lock:
+            if self._lost_probed():
+                return False
             pending = self._settle(now_ns)
             return self.final is None and not pending and tuple(token) == self.token
 
@@ -400,11 +407,19 @@ class FrameRing:
         loss notice takes too: a loss is judged either before the check or after the commit returned. Refused while a
         gap is pending on a copy in flight (the generation is not cut yet, but not shown unbroken either)."""
         with self._lock:
+            if self._lost_probed():
+                return False
             pending = self._settle(now_ns)
             if self.final is not None or pending or tuple(token) != self.token:
                 return False
             commit()
             return True
+
+    def _lost_probed(self) -> bool:
+        """The owner's loss probe is set (5b-2a): the judgement is refused at once, before any lock but the ring's own
+        is waited for; the loss itself is made final by the owner's notice when it arrives."""
+        p = self._probe
+        return p is not None and p() is not None
 
 
 __all__ = ["FrameRing", "FrameWindow", "SUPPORTED_DOMAIN"]

@@ -284,3 +284,24 @@ def test_a_marker_not_from_this_host_stops_the_launcher(tmp_path, marker):
     res = run_lock_launcher(tmp_path, run_root)
     assert res.returncode == 2 and "camera_lock_dir_unbound" in res.stderr
     assert "FORKLIFT_HOST_ID" not in res.stdout and (lock_dir / ".host").read_text() == marker
+
+
+# --- the image identity a D435i capture names (P3 design 2.1, 5b-2a; Codex 5b-2 plan round 1 P1-2) -----------------
+
+
+def test_the_launcher_runs_the_image_by_id_and_passes_that_id(tmp_path):
+    argv = run_launcher(tmp_path, "python3", "tools/real_observe.py").stdout.splitlines()
+    assert argv[argv.index("python3") - 1] == IMAGE_ID  # the image inspected runs, not its tag
+    assert f"FORKLIFT_IMAGE_ID={IMAGE_ID}" in argv
+
+
+def test_the_scan_launcher_passes_its_image_id_too(tmp_path):
+    dev = tmp_path / "ttyUSB9"
+    dev.write_text("")
+    argv = run_launcher(tmp_path, "scan-a2m12", str(dev), str(tmp_path / "s")).stdout.splitlines()
+    assert f"FORKLIFT_IMAGE_ID={IMAGE_ID}" in argv and argv[-4] == IMAGE_ID
+
+
+def test_an_image_without_an_id_stops_the_launcher(tmp_path):
+    res = run_launcher(tmp_path, "true", image=False)
+    assert res.returncode == 2 and "no image" in res.stderr and "FORKLIFT_IMAGE_ID" not in res.stdout

@@ -28,7 +28,7 @@ from depth_device import RealSenseDepthSource, add_note
 
 from forklift_core.sensors.camera_owner_cfg import color_bound_ns, depth_bound_ns, profile_sha256
 from forklift_core.sensors.depth_cfg import mount_record as depth_mount_record
-from forklift_core.sensors.device_lock import CameraLockRefused, in_container
+from forklift_core.sensors.device_lock import CameraLockRefused, DeviceLock, in_container
 from forklift_core.sensors.frame_ring import FrameRing
 from forklift_core.sensors.stationary import StationaryCollector, StationaryRefused
 
@@ -64,6 +64,12 @@ class D435iOwner:
         self._guard = threading.Lock()
         self._active: dict = {}
         self._lost: str | None = None
+        # 5b-2a: the lock-free loss probe (one attribute store / read) the ring's and the IMU source's judgements read
+        # before anything else, and the one attached IMU consumer (on_sample, on_lost) the holder's face set
+        self._lost_flag: str | None = None
+        self._consumer: tuple | None = None
+        self.facts: dict | None = None  # the capture facts the fingerprint was computed from (5b-2a)
+        self._received = {s: {"frames": 0, "last_t1_ns": None} for s in ("depth", "color")}
         self._running = False
         self.depth_scale: float | None = None
 
@@ -90,16 +96,24 @@ class D435iOwner:
     def _on_sample(self, stream, dev_us, ts_ms, dom, xyz) -> None:
         if stream == "a":
             self._route("accel", ts_ms / 1000.0, tuple(float(v) for v in xyz), str(dom))
+        if self._lost_flag is not None:
+            return
+        with self._guard:  # handed over under the guard the attach, the detach and the close take
+            c = self._consumer if self._running and self._lost is None and self._lost_flag is None else None
+            if c is not None:
+                c[0](stream, dev_us, ts_ms, dom, xyz)  # the consumer's callback: short, never re-enters the owner
 
     def _on_depth(self, n, ts_ms, dom, meta, units, intr, pixels, t1_ns=None) -> None:
         self.depth_scale = float(units)
         self._route("depth", ts_ms / 1000.0, pixels, str(dom))
         if t1_ns is not None:
+            self._count("depth", t1_ns)
             self._to_ring("depth", t1_ns, n, ts_ms, dom, {"z16": pixels, "depth_scale": float(units),
                                                           "intrinsics": intr, "meta": meta})
 
     def _on_color(self, n, ts_ms, dom, intr, extr, pixels, t1_ns=None) -> None:
         if t1_ns is not None:
+            self._count("color", t1_ns)
             self._to_ring("color", t1_ns, n, ts_ms, dom, {"pixels": pixels, "intrinsics": intr, "extrinsics": extr})
 
     def _entry(self, stream: str) -> int:
@@ -125,14 +139,65 @@ class D435iOwner:
             return
         ring.push(stream, t1_ns, n, ts_ms, str(dom), payload)  # the copy's end: read by the ring as it queues
 
+    def _count(self, stream: str, t1_ns: int) -> None:
+        r = self._received[stream]  # one SDK thread per stream writes its own entry
+        r["frames"] += 1
+        r["last_t1_ns"] = int(t1_ns)
+
+    def stream_counts(self) -> dict:
+        """Per ring stream: frames received and the newest entry time (the ring's own counts merge the streams)."""
+        return {s: dict(r) for s, r in self._received.items()}
+
+    def loss_probe(self) -> str | None:
+        """The loss's reason once one was reported, else None: one attribute read, never waits."""
+        return self._lost_flag
+
     def _on_lost(self, reason: str) -> None:
+        """The device's loss (Codex 5b-2 plan rounds 3-9). The probe is set first: the ring's and the IMU source's
+        judgements read it themselves, so nothing below has to win a race for safety. Then the attached consumer is
+        told (it takes only its own lock), the ring killed (its queue lock only), the take collectors failed under the
+        guard and the ring drained -- each step reached whatever the one before raised."""
+        self._lost_flag = self._lost_flag or reason
+        at = self._loss_time()
+        c = self._consumer
+        try:
+            if c is not None and c[1] is not None:
+                c[1](reason)
+        except Exception:  # noqa: BLE001 -- the consumer's failure never keeps the ring alive
+            pass
+        finally:
+            ring = self.ring
+            try:
+                if ring is not None:
+                    ring.kill(reason, at)
+            finally:
+                with self._guard:
+                    self._lost = self._lost or reason
+                    for col in self._active.values():
+                        col.lost(reason)
+                ring = self.ring
+                if ring is not None:
+                    ring.lost(reason, at)
+
+    def imu_face(self) -> OwnerImuFace:
+        """The face the IMU source takes (``start(on_sample, on_lost)``, ``stop()``, ``profile_info()``): it attaches a
+        consumer to the owner its holder started and detaches it; it never starts or closes the owner."""
+        return OwnerImuFace(self)
+
+    def _attach(self, on_sample, on_lost) -> None:
         with self._guard:
-            self._lost = self._lost or reason
-            for c in self._active.values():
-                c.lost(reason)
-        ring = self.ring
-        if ring is not None:
-            ring.lost(reason, self._loss_time())
+            if not self._running:
+                raise RuntimeError("the owner is not started (its holder starts it)")
+            if self._consumer is not None:
+                raise RuntimeError("an IMU consumer is already attached")
+            self._consumer = (on_sample, on_lost)
+            lost = self._lost_flag or self._lost
+        if lost is not None and on_lost is not None:
+            on_lost(lost)  # attached to a lost owner: final from the start
+
+    def _detach(self) -> None:
+        with self._guard:
+            self._consumer = None
 
     # --- life -----------------------------------------------------------------------------------------------------------
     def start(self) -> None:
@@ -200,9 +265,13 @@ class D435iOwner:
     def _build_ring(self) -> None:
         cam = self.camera
         facts = self.capture_facts()
+        self.facts = facts
         self.profile_sha256 = profile_sha256(facts)
-        # an unknown SDK, host or image is a capture nobody can have approved: the ring stays diagnostic
-        self.approvable = all(facts[k] is not None for k in ("librealsense", "host", "image"))
+        # an unknown SDK, host, image or device fact is a capture nobody can have approved: the ring stays diagnostic
+        # (a fingerprint over an unknown USB or backend matches whatever was plugged in; Codex 5b-2 plan round 2 P1)
+        self.approvable = all(facts[k] is not None for k in ("librealsense", "host", "image")) \
+            and all(_known(str(facts["device"].get(k) or "")) is not None
+                    for k in ("serial", "firmware", "usb", "backend"))
         ok = self.approvable
         ring = FrameRing(
             depth_bound_ns=depth_bound_ns(self.depth_cfg, cam, self.depth_capture(), self.profile_sha256)
@@ -211,12 +280,13 @@ class D435iOwner:
             receive_gap_ns=int(round(self.depth_cfg.receive_gap_s * 1e9)), capacity=cam.ring_capacity,
             queue_max=cam.queue_max, color_pair_max_ns=int(round(cam.color_pair_max_s * 1e9)),
             camera_generation=1, profile_sha256=self.profile_sha256, mount_record=self.mount_record,
-            clock=lambda: int(self._now()))
+            clock=lambda: int(self._now()), loss_probe=self.loss_probe)
         self.ring = ring
         # read after the ring is published: a callback entered before this cannot reach it (Codex 5b-1 round 2 P3)
         self.ring_start_ns = int(self._now())
-        if self._lost is not None:
-            self.ring.lost(self._lost, self._loss_time())
+        lost = self._lost_flag or self._lost  # read after publication: a loss meanwhile is seen by one side or both
+        if lost is not None:
+            self.ring.lost(lost, self._loss_time())
 
     def close(self) -> None:
         """Stop and close both streams; a failure is raised and the lock stays (something may still stream).
@@ -291,6 +361,68 @@ class D435iOwner:
         if lost is not None:  # decided before the result is read: refused even if the take had filled
             c.lost(lost)
         return c.result(), c.span
+
+
+class OwnerImuFace:
+    """The IMU device face of a started ``D435iOwner`` (5b-2a): ``start_real_imu`` and ``real_observe`` take it as
+    they take ``imu_record.RealSenseSource``. Attaching is all it does: the owner's holder starts and closes it."""
+
+    def __init__(self, owner: D435iOwner) -> None:
+        self.owner = owner
+
+    def start(self, on_sample, on_lost=None) -> None:
+        self.owner._attach(on_sample, on_lost)  # noqa: SLF001
+
+    def stop(self) -> None:
+        self.owner._detach()  # noqa: SLF001
+
+    def profile_info(self) -> dict:
+        o = self.owner
+        return {**o.src.profile_info(),
+                "owner": {"serial": o.serial, "profile_sha256": o.profile_sha256, "approvable": o.approvable}}
+
+
+class OwnerHold:
+    """The holder's side of one owner (5b-2a, design 2.1): the per-serial lock taken before the owner was built, the
+    owner, and the one rule for letting go -- the lock is released exactly when nothing can be streaming: never
+    started, or after a ``close()`` that returned. A close that raised keeps it (the process end frees it)."""
+
+    def __init__(self, owner: D435iOwner, lock) -> None:
+        self.owner, self.lock = owner, lock
+        self.started = False
+
+    def start(self) -> None:
+        self.started = True  # set first: a start interrupted inside the SDK is closed too
+        self.owner.start()
+
+    def close(self) -> None:
+        if self.started:
+            self.owner.close()  # raises on a failed stop / close: the lock stays
+        self.lock.release()
+
+
+def hold_d435i(depth_cfg, camera, *, accel_hz: int, gyro_hz: int, accel_gap_s: float, rs=None,
+               now_ns=time.monotonic_ns, host_id: str | None = None, image_id: str | None = None) -> OwnerHold:
+    """Lock the first device's serial, then build its owner with that lock (nothing written to the device until
+    ``start``). ``camera``: ``camera_owner.yaml``'s config, or None (no file: no ring, no colour -- diagnostic only);
+    colour opens when its ``color.enabled`` says so, the motion rates are ``imu.yaml``'s -- the same at every entry
+    point, so an observed capture and an operating one differ only where the device does. A busy serial raises
+    ``CameraBusy``; an owner that cannot be built releases the lock and raises."""
+    if rs is None:
+        import pyrealsense2 as rs
+    devices = rs.context().query_devices()
+    if len(devices) == 0:
+        raise RuntimeError("camera_open_failed: no RealSense device found")
+    lock = DeviceLock(str(devices[0].get_info(rs.camera_info.serial_number))).acquire()
+    try:
+        owner = D435iOwner(depth_cfg=depth_cfg, accel_gap_s=accel_gap_s, depth_gap_s=depth_cfg.receive_gap_s,
+                           gyro_hz=gyro_hz, accel_hz=accel_hz, rs=rs, lock=lock, now_ns=now_ns, camera=camera,
+                           colour=bool(camera is not None and camera.color_enabled), host_id=host_id,
+                           image_id=image_id)
+    except BaseException:
+        lock.release()
+        raise
+    return OwnerHold(owner, lock)
 
 
 def _machine_id() -> str | None:

@@ -172,6 +172,16 @@ if [[ -d "${lock_run_root}/${host_uid}" ]]; then
     )
 fi
 
+# The image that runs, by its ID, and the same ID handed in as FORKLIFT_IMAGE_ID: a D435i capture's fingerprint names
+# the image (docs/design/2026-12-03-p3-calibrate-d435i-owner.md 2.1), so the ID recorded must be the image executed --
+# a tag moved between the inspect and the run never runs under it (the scan path above already resolved its ID)
+if ! image_id="$(docker image inspect --format '{{.Id}}' "${image}" 2>/dev/null)" || [[ -z "${image_id}" ]]; then
+    echo "ros2_dev.sh: no image '${image}' here (build or docker load it first)" >&2
+    exit 2
+fi
+image="${image_id}"
+docker_args+=(--env "FORKLIFT_IMAGE_ID=${image_id}")
+
 if [[ -t 0 && -t 1 ]]; then
     docker_args+=(--tty)
 fi

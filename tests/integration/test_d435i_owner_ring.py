@@ -84,6 +84,7 @@ def rig(*, colour=True, rgb_readback=None, rgb_profiles=None):
               readback=rgb_readback)
     rs = fake_rs(stereo, motion)
     rs.dev.query_sensors = lambda: [stereo, motion, rgb]
+    rs.camera_info.physical_port = "camera_info.physical_port"  # a known port (backend "libusb"): approvable
     rs.stream.color = "stream.color"
     rs.format.rgb8 = "format.rgb8"
     return rs, stereo, motion, rgb
