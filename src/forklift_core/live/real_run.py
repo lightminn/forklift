@@ -760,6 +760,7 @@ class RunSources:
     closers: list = field(default_factory=list)  # called once when the run's workers close (sockets the sources hold)
     # the operating run (unlock U2a): whether the IMU qualified (C7, plan 2.7 -- None: not judged, a HIL run)
     imu_qualified: bool | None = None
+    imu_reason: str | None = None  # 5b-2b: why C7 left the owner's IMU unqualified (a run event), None when it stands
     replay: object = None  # replay_assembly.ReplayControl (7r): the run's EOF, drain and read-failure step
 
 
@@ -831,13 +832,15 @@ def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket:
         sources = _real_slam_operating(prep, host, transport, box, slam_socket, connect_timeout_s)
         closers += sources.closers
         scan = RealScanSource(scan_sock, prep.lidar, prep.start_ns, slam=sources.slam, clock=clock)
-        imu, qualified = None, False
-        if imu_device is not None:
+        imu, qualified, imu_reason = None, False, None
+        if imu_device is not None and getattr(prep, "owner_files", None) is not None:
+            qualified, imu, imu_reason = _owner_imu(prep, imu_device, closers, start_real_imu)
+        elif imu_device is not None:
             qualified, imu = _real_imu(prep, imu_device, closers, start_real_imu)
     except BaseException:
         _run_closers(closers)
         raise
-    sources.scans, sources.imu, sources.imu_qualified = scan, imu, qualified
+    sources.scans, sources.imu, sources.imu_qualified, sources.imu_reason = scan, imu, qualified, imu_reason
     sources.slam_feed = scan.offer_for
     sources.closers = closers
     sources.on_assembled.append(lambda loop: box.__setitem__("loop", loop))
@@ -921,6 +924,61 @@ def _real_imu(prep, device, closers, start_real_imu) -> tuple:
             pass
         return False, None
     return True, source
+
+
+def _owner_imu(prep, face, closers, start_real_imu) -> tuple:
+    """C7 for the D435i owner's IMU face (design 2.3, 5b-2 plan step 5): ``(qualified, source or None, reason)``,
+    judged on the bytes prep kept (``prep.owner_files``, compared with the disk under the camera lock). In order:
+    (a) a verified approval with a basis -- a measured bound alone does not qualify the owner face
+    (``imu_delay_bound_unapproved``); (b) the opened owner approvable and its fingerprint the approval's
+    (``imu_delay_bound_not_for_profile``); (c) the opened serial = ``depth.yaml mount.record``'s serial =
+    ``safety_watch.yaml imu.level_ref_for``'s serial, and the two mount records equal (``imu_level_ref_not_for_device``);
+    (d) the watch side as for every IMU (measured level provenance, the running watch the judged one:
+    ``imu_watch_unqualified``); (e) started, then ``fits_watch`` at the opened accel rate (``imu_profile_unfit``: stopped
+    again). The source reads the owner's loss probe."""
+    import yaml
+
+    from forklift_core.safety.real_watch import imu_level_ref_for
+    from forklift_core.sensors.depth_cfg import mount_record
+
+    files = prep.owner_files
+    cfgs = owner_configs(files)
+    approval = cfgs.approval
+    if approval is None:
+        return False, None, "imu_delay_bound_unapproved"
+    owner = (face.profile_info() or {}).get("owner") or {}
+    if owner.get("approvable") is not True or owner.get("profile_sha256") != approval.profile_sha256:
+        return False, None, "imu_delay_bound_not_for_profile"
+    try:
+        mount = mount_record(yaml.safe_load(files["depth"].decode("utf-8")))
+        level = imu_level_ref_for(cfgs.watch_data)
+    except (ValueError, TypeError, AttributeError):
+        mount = level = None
+    serial = owner.get("serial")
+    if mount is None or level is None or not (serial == mount[0] == level[0] and mount[1] == level[1]):
+        return False, None, "imu_level_ref_not_for_device"
+    hashes = getattr(prep, "hashes", None) or {}
+    gap = _watch_imu_on_hashed_bytes(prep.paths.watch, hashes.get("watch"),
+                                     getattr(getattr(prep.watches, "imu", None), "cfg", None))
+    if gap is None:
+        return False, None, "imu_watch_unqualified"
+    stopped = {"done": False}
+
+    def stop():
+        if not stopped["done"]:
+            face.stop()  # detaches the consumer; the owner itself is the holder's to close
+            stopped["done"] = True
+
+    closers.append(stop)
+    source, fits, _profile = start_real_imu(cfgs.imu, face, gap, approval=approval,
+                                            loss_probe=getattr(face, "loss_probe", None))
+    if not fits:
+        try:
+            stop()
+        except Exception:  # noqa: BLE001 -- left on the closers for the next try
+            pass
+        return False, None, "imu_profile_unfit"
+    return True, source, None
 
 
 def bridge_laser_xyz_yaw(lidar, rear_offset_m: float) -> tuple:

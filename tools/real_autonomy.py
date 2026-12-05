@@ -480,6 +480,8 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         held.sources = sources = rr.make_real_sources(prep, host, tr, scan_sock=sock, slam_socket=args.slam_bridge,
                                                       imu_device=held.owner_face,
                                                       connect_timeout_s=max(0.001, _remaining(deadline)))
+        if args.imu_device is not None:  # C7's answer for the owner's IMU, with its reason (5b-2 plan step 5)
+            record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified), "reason": sources.imu_reason})
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
         held.run = run = rr.assemble_run(prep, sources, events=record.put)
     except AssemblyRefused as err:

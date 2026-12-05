@@ -882,3 +882,98 @@ def test_a_slam_refusal_at_a_receive_gap_still_hands_the_boundary_over_first(fra
     assert events[:2] == [("lost", "lidar"), ("boundary", "lidar")]
     with pytest.raises(RuntimeError, match="start_check_generation_changed"):
         src.scans(later)
+
+
+# --- 5b-2b: C7 for the D435i owner's IMU face (5b-2 plan step 5) ----------------------------------------------------
+OWNER_PROFILE = "ab" * 32
+MOUNT = ("SN1", "0123456789ab")
+
+
+def _owner_prep(tmp_path, *, approval=True, measured=False, bound=0.03, level_measured=True, mount=MOUNT,
+                level=MOUNT):
+    """The operating prep with --imu-device: the owner's four files written under tmp_path, read once by prep."""
+    import shutil
+
+    import yaml
+
+    from forklift_core.live import real_run as rr
+    from forklift_core.safety.real_watch import load_imu_config
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    imu = yaml.safe_load((REPO / "config/real/imu.yaml").read_text())
+    imu["timing"].update(delay_bound_s=bound, measured=measured)
+    if approval:
+        imu["timing"].update(basis="engineering", decision_id="imu-delay-x", basis_doc="docs/x.md",
+                             applies_to={"profile_sha256": OWNER_PROFILE})
+    depth = yaml.safe_load((REPO / "config/real/depth.yaml").read_text())
+    depth["mount"]["record"] = {"serial": mount[0], "sha12": mount[1]} if mount else {"serial": None, "sha12": None}
+    watch = yaml.safe_load((REPO / "config/real/safety_watch.yaml").read_text())
+    watch["imu"]["provenance"]["measured"] = level_measured
+    watch["imu"]["level_ref_for"] = ({"serial": level[0], "mount_record": level[1]} if level
+                                     else {"serial": None, "mount_record": None})
+    for name, doc in (("imu.yaml", imu), ("depth.yaml", depth), ("safety_watch.yaml", watch)):
+        (tmp_path / name).write_text(yaml.safe_dump(doc))
+    shutil.copy(REPO / "config/real/camera_owner.yaml", tmp_path / "camera_owner.yaml")
+    paths = rr.RunPaths(s10a=REPO / "config/real/s10a.yaml", hil=False, watch=tmp_path / "safety_watch.yaml",
+                        imu_config=tmp_path / "imu.yaml", depth=tmp_path / "depth.yaml",
+                        camera_owner=tmp_path / "camera_owner.yaml", imu_owner=True)
+    prep = _prep(tmp_path, SimpleNamespace(cfg=load_imu_config(paths.watch)))
+    prep.paths = paths
+    prep.hashes = {"watch": rr._sha(paths.watch), "imu": rr._sha(paths.imu_config)}  # noqa: SLF001
+    prep.owner_files, more = rr.read_owner_files(paths, prep.hashes)
+    prep.hashes.update(more)
+    return prep
+
+
+def _face(log, *, serial="SN1", profile=OWNER_PROFILE, approvable=True, hz=200):
+    def probe():
+        return None
+
+    return SimpleNamespace(start=lambda cb, on_lost=None: log.append("start"), stop=lambda: log.append("stop"),
+                           loss_probe=probe,
+                           profile_info=lambda: {"actual": {"accel_hz": hz},
+                                                 "owner": {"serial": serial, "profile_sha256": profile,
+                                                           "approvable": approvable}})
+
+
+def _owner_sources(tmp_path, prep, face):
+    from forklift_core.live import real_run as rr
+
+    _tx, rx = pair()
+    src = rr.make_real_sources(prep, SimpleNamespace(state=None), SimpleNamespace(), scan_sock=rx,
+                               slam_socket=_bridge(tmp_path / "b"), imu_device=face)
+    for fn in reversed(src.closers):
+        _OPEN.append(SimpleNamespace(close=fn))
+    return src
+
+
+def test_the_owner_face_qualifies_on_an_approval_for_its_capture_and_level_reference(tmp_path):
+    log = []
+    face = _face(log)
+    src = _owner_sources(tmp_path, _owner_prep(tmp_path), face)
+    assert src.imu_qualified is True and src.imu is not None and src.imu_reason is None and log == ["start"]
+    assert src.imu.approval.decision_id == "imu-delay-x" and src.imu._probe is face.loss_probe  # noqa: SLF001
+
+
+@pytest.mark.parametrize("prep_kw, face_kw, reason", [
+    ({"approval": False}, {}, "imu_delay_bound_unapproved"),
+    ({"approval": False, "measured": True}, {}, "imu_delay_bound_unapproved"),  # measured alone: not the owner's
+    ({}, {"profile": "cd" * 32}, "imu_delay_bound_not_for_profile"),  # only an option readback differs
+    ({}, {"approvable": False}, "imu_delay_bound_not_for_profile"),  # a device fact unknown
+    ({}, {"serial": "SN2"}, "imu_level_ref_not_for_device"),
+    ({"level": ("SN1", "fedcba987654")}, {}, "imu_level_ref_not_for_device"),  # re-mounted, imu-level not redone
+    ({"mount": None}, {}, "imu_level_ref_not_for_device"),  # invalidate-mount, camera-mount not redone
+    ({"level": None}, {}, "imu_level_ref_not_for_device"),
+    ({"level_measured": False}, {}, "imu_watch_unqualified"),
+])
+def test_the_owner_face_is_refused_before_it_starts(tmp_path, prep_kw, face_kw, reason):
+    log = []
+    src = _owner_sources(tmp_path, _owner_prep(tmp_path, **prep_kw), _face(log, **face_kw))
+    assert src.imu_qualified is False and src.imu is None and src.imu_reason == reason and log == []
+
+
+def test_a_bound_outside_the_watch_budget_is_stopped_again(tmp_path):
+    log = []
+    src = _owner_sources(tmp_path, _owner_prep(tmp_path, bound=0.046), _face(log))  # 46 ms + 5 ms > 50 ms
+    assert src.imu_qualified is False and src.imu is None and src.imu_reason == "imu_profile_unfit"
+    assert log == ["start", "stop"]
