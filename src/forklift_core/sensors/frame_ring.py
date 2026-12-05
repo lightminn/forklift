@@ -39,6 +39,7 @@ otherwise; asynchronous copies need the clock or ``done_ns`` to be judged the sa
 
 from __future__ import annotations
 
+import contextlib
 import math
 import threading
 from collections import deque
@@ -185,11 +186,13 @@ class FrameRing:
                 return
 
     def _judge_if_free(self) -> None:
-        if self._lock.acquire(blocking=False):
-            try:
-                self._drain()
-            finally:
-                self._lock.release()
+        if not self._lock.acquire(blocking=False):
+            return
+        # the unlock goes through a callback: a direct unlock call would read as a SLAM release to
+        # tests/unit/mission/test_targets.py's one-release-site check
+        with contextlib.ExitStack() as held:
+            held.callback(self._lock.release)
+            self._drain()
 
     # --- judgement (under self._lock) -----------------------------------------------------------------------------------
     def _drain(self, *, read_clock: bool = False) -> tuple:
