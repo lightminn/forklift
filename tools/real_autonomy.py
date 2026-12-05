@@ -445,6 +445,20 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     record.put(rr.header_row(prep, synthetic=False, extra={"client": "real", "device": str(args.device),
                                                            "duration_s": float(args.duration_s),
                                                            "console_lan": bool(args.console_lan)}))
+    # step 3b: the scan socket, this run's own under the receiver's lifetime lock (④a Task 1), claimed before the
+    # board (Codex ④a impl round 1 P2): a live receiver's name is refused with nothing opened, a stale one replaced
+    # inside the lock, and only the inode bound here is removed at the end -- an ending run's cleanup never unlinks a
+    # newer run's receiver (impl round 1 P2-2)
+    from forklift_core.sensors.scan_receiver import ReceiverBusy
+
+    try:
+        _claim_scan_socket(args.scan_socket, held)
+    except ReceiverBusy as busy:
+        end["reason"] = _scan_busy_reason(busy)
+        return 2
+    except OSError as err:
+        end["reason"] = f"scan_socket:{type(err).__name__}:{err}"
+        return 2
     # step 4: the board, its lock taken on the opened fd, its identity read from that fd
     code = _open_board(factory, args.device, rlt, held, end)
     if code is not None:
@@ -478,16 +492,9 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         if stop.is_set() or _remaining(deadline) <= 0:
             end["reason"] = "signal" if stop.is_set() else "real_startup_slow:camera"
             return EXIT_FAILED
-    # step 6: the sources. The scan socket is this run's own under the receiver's lifetime lock (④a Task 1): a live
-    # receiver's name is refused, a stale one replaced inside the lock, and only the inode bound here is removed at the
-    # end -- an ending run's cleanup never unlinks a newer run's receiver (impl round 1 P2-2)
-    from forklift_core.sensors.scan_receiver import ReceiverBusy
-
+    # step 6: the sources, on a copy of the receiver claimed in step 3b
     try:
-        sock = _bind_own_socket(args.scan_socket, held)
-    except ReceiverBusy as busy:
-        end["reason"] = _scan_busy_reason(busy)
-        return 2
+        sock = _scan_copy(held)
     except OSError as err:
         end["reason"] = f"scan_socket:{type(err).__name__}:{err}"
         return 2
@@ -626,15 +633,19 @@ def _settle_closes(run, end, reason, held=None):
     return reason
 
 
-def _bind_own_socket(path, held):
-    """The operating run's scan receiver (plan 6.1 step 6; ④a Task 1): ``scan_receiver.claim`` at ``path`` -- the
-    lifetime lock first, a live receiver refused (``ReceiverBusy``), a stale name replaced inside the lock -- registered
-    on ``held`` before anything else can fail, so the cleanup owns the name, the receiving socket and the lock from the
-    claim on. The sources get a non-blocking copy: they may close it first (a failure in ``make_real_sources``) while
-    the receiver still holds the name until the cleanup removes it."""
+def _claim_scan_socket(path, held) -> None:
+    """The operating run's scan receiver (plan 6.1; ④a Task 1): ``scan_receiver.claim`` at ``path`` -- the lifetime
+    lock first, a live receiver refused (``ReceiverBusy``), a stale name replaced inside the lock -- registered on
+    ``held`` at once, so the cleanup owns the name, the receiving socket and the lock from the claim on. Taken before
+    the board opens (Codex ④a impl round 1 P2): a busy name ends the run with nothing opened."""
     from forklift_core.sensors.scan_receiver import claim
 
     held.scan_receiver, held.scan_path = claim(path), str(path)
+
+
+def _scan_copy(held):
+    """Step 6: the sources' non-blocking copy of the claimed receiver. They may close it first (a failure in
+    ``make_real_sources``) while the receiver still holds the name until the cleanup removes it."""
     return held.scan_receiver.sock.dup()
 
 

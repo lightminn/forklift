@@ -83,19 +83,23 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
         if [[ "${vid}" =~ ^[0-9a-f]{4}$ && "${pid}" =~ ^[0-9a-f]{4}$ ]]; then
             if [[ -n "${port}" && ( -z "${serial}" || "${device}" == */serial/by-path/* ) ]]; then
                 usb_id="${vid}:${pid}:path=${port}"
-            elif [[ -n "${serial}" ]]; then
+            elif [[ -n "${serial}" && "${device}" != */serial/by-path/* ]]; then
+                # a by-path name was chosen because the serial does not tell the adapters apart: no port, no fact
                 usb_id="${vid}:${pid}:${serial}"
             fi
         fi
     fi
+    # the node a by-id / by-path link names: docker's --device is host:container[:perms] and a by-path name holds
+    # colons (Codex ④a impl round 1 P1); udev above still reads the link the operator chose
+    dev_node="$(readlink -f -- "${device}")"
     host_name="$(hostname)"
     echo "scan run ${run_id}: image ${image_tag} id ${image_id}, usb ${usb_id:-unknown}, host ${host_name}" >&2
     docker_args+=(
-        --device "${device}:${device}"
-        --group-add "$(stat -L -c %g "${device}")"  # the device's own group, through a by-id link
+        --device "${dev_node}:${dev_node}"
+        --group-add "$(stat -c %g "${dev_node}")"  # the device's own group, not a by-id link's
         --mount "type=bind,src=${sock_dir},dst=/run/forklift-scan"
     )
-    driver="ros2 run sllidar_ros2 sllidar_node --ros-args -p serial_port:=${device} -p serial_baudrate:=256000"
+    driver="ros2 run sllidar_ros2 sllidar_node --ros-args -p serial_port:=${dev_node} -p serial_baudrate:=256000"
     driver+=" -p frame_id:=laser -p angle_compensate:=true -p scan_mode:=Sensitivity -r scan:=/sensors/lidar/scan_raw"
     driver+=" -r scan_sdk:=/sensors/lidar/scan_raw_sdk"  # forklift patch 0001 (PR 7a-2)
     driver+=" -r scan_sdk_info:=/sensors/lidar/scan_sdk_info -p forklift_run_id:=${run_id}"  # patch 0002 (7a-3)

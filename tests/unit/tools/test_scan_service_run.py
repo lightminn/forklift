@@ -74,12 +74,51 @@ def test_only_the_sdk_driver_stopping_is_a_warning_not_a_restart():
 
 def test_frames_failing_their_checks_and_no_receiver_are_shown_not_restarted():
     w = watch()
-    nobody = [{"path": "/run/forklift-scan/scan.sock", "sent": 0, "dropped": 9, "last_error": "ENOENT"}]
     v = None
     for k in range(1, 10):
+        nobody = [{"path": "/run/forklift-scan/scan.sock", "sent": 0, "dropped": 9 * k, "last_error": "ENOENT"}]
         v = w.judge(float(k), status(k, driver=10 * k, passed=1, senders=nobody), status(k, driver=10 * k, passed=1))
         assert v.exit is None
     assert "filtering:raw" in v.warnings and "no_receiver:raw" in v.warnings
+
+
+def test_no_receiver_is_recent_drops_without_sends_not_an_old_count():
+    """Codex ④a impl round 1 P3: drops counted once and no longer growing (nothing offered since) are not "no
+    receiver"; only drops growing while nothing is sent are."""
+    w = watch()
+    v = None
+    old = [{"path": "/run/forklift-scan/scan.sock", "sent": 0, "dropped": 9, "last_error": "ENOENT"}]
+    for k in range(1, 12):
+        v = w.judge(float(k), status(k, driver=10 * k, passed=k, senders=old), status(k, driver=10 * k, passed=k))
+    assert "no_receiver:raw" not in v.warnings
+
+
+def test_after_the_first_file_a_missing_or_unreadable_read_is_no_progress_not_a_new_first_window():
+    """Codex ④a impl round 1 P2: the first window is only until the first valid file. A read that finds nothing later
+    (a replace in flight, an unreadable file) is no progress: the stall counts from the last real increase."""
+    w = watch()
+    assert w.judge(1.0, status(1, driver=1), status(1, driver=1)).exit is None
+    assert w.judge(3.0, None, status(2, driver=2)).exit is None  # one read missed: no exit yet
+    assert w.judge(4.0, status(4, driver=4), status(3, driver=3)).exit is None
+    assert w.judge(9.5, None, status(9, driver=9)).exit == "stalled:raw"  # 5.5 s since raw last grew, not 30 s
+
+
+def test_a_value_that_falls_or_is_not_a_count_is_no_progress_and_never_raises():
+    w = watch()
+    assert w.judge(1.0, status(5, driver=5), status(5, driver=5)).exit is None
+    assert w.judge(3.0, status(3, driver=6), status(6, driver=6)).exit is None  # seq fell: an older writer
+    bad = {**status("x", driver="many"), "passed": None, "senders": [{"sent": "a", "dropped": [1]}]}
+    assert w.judge(4.0, bad, status(7, driver=7)).exit is None
+    assert w.judge(6.5, status(4, driver=8), status(8, driver=8)).exit == "stalled:raw"  # 5 had been the top
+
+
+def test_an_sdk_driver_that_never_starts_is_a_quality_warning_after_the_first_window():
+    """Codex ④a impl round 1 P2: zero SDK messages from the start is the same quality loss as a stop."""
+    w = watch()
+    v = w.judge(10.0, status(10, driver=10), status(10))
+    assert "sdk_quality" not in v.warnings
+    v = w.judge(31.0, status(31, driver=31), status(31))
+    assert v.exit is None and "sdk_quality" in v.warnings
 
 
 def test_a_run_id_is_32_hex_starting_a_to_f():
@@ -97,10 +136,11 @@ with open(log, "a") as f:
         "FORKLIFT_DOCKER_NAME", "FORKLIFT_SCAN_SOURCE", "FORKLIFT_SURVEY_SOCKET", "FORKLIFT_SCAN_RUN_ID")}}) + "\n")
 run = os.environ["FORKLIFT_SCAN_RUN_ID"]
 stop_raw_after = int(os.environ.get("FAKE_RAW_DRIVER_STOP", "1000000"))
+stop_sdk_after = int(os.environ.get("FAKE_SDK_DRIVER_STOP", "1000000"))
 k = 0
 while True:
     k += 1
-    for name, drv in (("scan.sock", min(k, stop_raw_after)), ("scan_sdk.sock", k)):
+    for name, drv in (("scan.sock", min(k, stop_raw_after)), ("scan_sdk.sock", min(k, stop_sdk_after))):
         p = os.path.join(folder, f"status_{name}.json")
         with open(p + ".tmp", "w") as f:
             f.write(json.dumps({"kind": "scan_status/1", "seq": k, "run_id": run, "driver_msgs": drv,
@@ -114,7 +154,7 @@ echo "docker $*" >> "$FAKE_LOG.docker"
 case "$1" in
   info) [ -e "$FAKE_DOCKER_UP" ] && exit 0 || exit 1 ;;
   image) [ -e "$FAKE_IMAGE_HERE" ] && exit 0 || exit 1 ;;
-  rm) exit 0 ;;
+  rm) [ -e "$FAKE_RM_FAIL" ] && exit 1 || exit 0 ;;
 esac
 exit 0
 '''
@@ -131,12 +171,14 @@ def rig(tmp_path):
     launcher.chmod(0o755)
     scan_dir = tmp_path / "scan"
     scan_dir.mkdir()
-    (scan_dir / "status_scan.sock.json").write_text(json.dumps(status(99, run="e" + "0" * 31)))  # an older start's
+    for name in ("scan.sock", "scan_sdk.sock"):  # an older start's, one run id in both (Codex ④a impl r1)
+        (scan_dir / f"status_{name}.json").write_text(json.dumps(status(99, run="e" + "0" * 31)))
     dev = tmp_path / "lidar"
     station = tmp_path / "station.yaml"
     station.write_text(f"lidar_device: {dev}\nscan_dir: {scan_dir}\n")
     env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "FAKE_LOG": str(tmp_path / "log"),
            "FAKE_DOCKER_UP": str(tmp_path / "docker_up"), "FAKE_IMAGE_HERE": str(tmp_path / "image_here"),
+           "FAKE_RM_FAIL": str(tmp_path / "rm_fails"),
            "FORKLIFT_ROS2_SCAN_IMAGE": "forklift/ros2-scan:test"}
     return {"tmp": tmp_path, "dev": dev, "scan_dir": scan_dir, "station": station, "launcher": launcher, "env": env}
 
@@ -218,3 +260,75 @@ def test_a_station_file_without_a_lidar_device_is_refused_by_name(rig):
     rig["station"].write_text(f"scan_dir: {rig['scan_dir']}\n")
     code, _out, err = run_wrapper(rig)
     assert code == 2 and "lidar_device" in err
+
+
+def _ready(rig):
+    for flag in ("docker_up", "image_here"):
+        (rig["tmp"] / flag).write_text("")
+    rig["dev"].write_text("")
+
+
+def _until(rig, pred, p, limit=8.0):
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        s = _service_state(rig)
+        if s is not None and pred(s):
+            return s
+        time.sleep(0.02)
+    p.terminate()
+    raise AssertionError(f"state never came: {_service_state(rig)}")
+
+
+def test_the_container_and_old_files_are_removed_again_once_docker_is_up_before_the_launch(rig):
+    """Codex ④a impl round 1 P2: the first ``rm -f`` may run before docker is up (it fails then); the second, once
+    docker answers and just before the launch, is the one that counts."""
+    def go(p):
+        s = _until(rig, lambda s: s["state"] == "waiting:docker", p)
+        assert s
+        (rig["scan_dir"] / "status_scan.sock.json").write_text(json.dumps(status(1, run="e" + "0" * 31)))  # late
+        _ready(rig)
+        _until(rig, lambda s: s["state"] == "running" and s.get("seen") == ["raw", "sdk"], p)
+        p.terminate()
+
+    code, _out, err = run_wrapper(rig, before=go)
+    assert code == 0, err
+    docker = (rig["tmp"] / "log.docker").read_text().splitlines()
+    inspect = max(i for i, x in enumerate(docker) if x.startswith("docker image inspect"))
+    assert docker[inspect + 1] == "docker rm -f forklift-scan"  # after docker and the image, before the launch
+
+
+def test_a_container_that_cannot_be_removed_is_recorded(rig):
+    _ready(rig)
+    (rig["tmp"] / "rm_fails").write_text("")
+    code, _out, err = run_wrapper(rig, extra_env={"FAKE_RAW_DRIVER_STOP": "3"})
+    final = _service_state(rig)
+    assert code == 1 and final["reason"] == "driver_stalled:raw" and final["container_left"] is True
+    assert "container" in err
+
+
+def test_warnings_turning_on_are_written_to_the_journal(rig):
+    _ready(rig)
+
+    def go(p):
+        _until(rig, lambda s: "sdk_quality" in (s.get("warnings") or []), p)
+        p.terminate()
+
+    code, _out, err = run_wrapper(rig, extra_env={"FAKE_SDK_DRIVER_STOP": "3"}, before=go)
+    assert code == 0 and "warning on: sdk_quality" in err
+
+
+def test_an_error_in_the_watch_still_ends_the_launcher_and_the_container(rig, monkeypatch, capsys):
+    """Codex ④a impl round 1 P2: whatever the loop raises, the child and the container are ended and the reason kept."""
+    _ready(rig)
+    for k, v in rig["env"].items():
+        monkeypatch.setenv(k, v)
+
+    def boom(self, now, raw, sdk):
+        raise RuntimeError("watch broke")
+
+    monkeypatch.setattr(ss.Watch, "judge", boom)
+    code = ss.main(["--station", str(rig["station"]), "--launcher", str(rig["launcher"]), "--poll-s", "0.05",
+                    "--wait-s", "0.05"])
+    final = _service_state(rig)
+    assert code == 1 and final["state"] == "exited" and final["reason"].startswith("exception:RuntimeError")
+    assert (rig["tmp"] / "log.docker").read_text().splitlines()[-1] == "docker rm -f forklift-scan"

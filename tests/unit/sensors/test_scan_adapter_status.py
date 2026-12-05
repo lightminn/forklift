@@ -88,3 +88,12 @@ def test_a_write_that_fails_is_counted_not_raised(tmp_path):
     ra = _adapter()
     st = ra.StatusFile(str(tmp_path / "gone" / "scan.sock"), run_id=RUN, source="raw")
     assert st.write(1_000 * MS, []) is False and st.write_errors == 1
+
+
+def test_the_status_timer_runs_on_the_steady_clock():
+    """Codex ④a impl round 1 P2: the node's default timer clock is ROS time, which a sim-time setting stops; the
+    status file is the wrapper's liveness signal, so its timer is on the steady clock (rclpy create_timer(clock=))."""
+    text = ADAPTER.read_text(encoding="utf-8")
+    assert "Clock(clock_type=ClockType.STEADY_TIME)" in text
+    line = next(x for x in text.splitlines() if "self.status.write(" in x and "create_timer" in x)
+    assert "clock=steady" in line

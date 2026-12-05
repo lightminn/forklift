@@ -374,11 +374,23 @@ class SurveyRecorder:
             if sock is not None:
                 sock.close()  # its own name only: a newer receiver's name is never removed (④a Task 1)
             raise
-        writer = RecordWriter(sink, max_rows=MAX_ROWS, fsync=True)
-        writer.put_row({"t": "header", "schema": SCHEMA, **header,
-                        "survey": {**survey, "scan_socket": None if scan_socket is None else str(scan_socket)}})
-        return cls(path, writer, state_row=state_row, sock=sock, sock_path=scan_socket, clock=clock,
-                   mark_ids=mark_ids)
+        writer = None
+        try:  # the writer or the scan thread failing to start gives the record and the receiver back (Codex ④a impl r1)
+            writer = RecordWriter(sink, max_rows=MAX_ROWS, fsync=True)
+            writer.put_row({"t": "header", "schema": SCHEMA, **header,
+                            "survey": {**survey, "scan_socket": None if scan_socket is None else str(scan_socket)}})
+            return cls(path, writer, state_row=state_row, sock=sock, sock_path=scan_socket, clock=clock,
+                       mark_ids=mark_ids)
+        except BaseException:
+            try:
+                if writer is not None:
+                    writer.close()
+                else:
+                    sink.close()
+            finally:
+                if sock is not None:
+                    sock.close()
+            raise
 
     # --- the loop's side: queue puts only ---------------------------------------------------------------------------
     def put_state(self, sample, *, read_ns, conn, delay_bound_s) -> None:

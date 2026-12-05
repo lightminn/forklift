@@ -133,6 +133,24 @@ def test_a_record_folder_that_cannot_be_made_gives_the_scan_socket_back(tmp_path
     sf.bind_socket(sock).close()
 
 
+def test_a_record_that_cannot_be_opened_in_a_made_folder_gives_the_scan_socket_back(tmp_path, monkeypatch):
+    """Codex ④a impl round 1 (missing test): the folder exists, the record's open fails -- the receiver still ends."""
+    from forklift_core.sensors import scan_receiver as sr
+
+    folder = tmp_path / "ro"
+    folder.mkdir()
+    folder.chmod(0o500)
+    monkeypatch.setattr(ro, "writer_marker", lambda device, bench: None)
+    sock = tmp_path / "scan.sock"
+    try:
+        with pytest.raises(PermissionError):
+            ro.main(["--device", "/dev/null", "--out", str(folder / "obs.jsonl"), "--seconds", "0.3",
+                     "--scan-socket", str(sock)])
+    finally:
+        folder.chmod(0o700)
+    assert not sock.exists() and sr.holder(sock) is None
+
+
 def test_the_cli_refuses_an_existing_record(tmp_path, capsys, monkeypatch):
     out = tmp_path / "obs.jsonl"
     out.write_text("x\n")
@@ -671,9 +689,7 @@ def test_an_imu_overflow_is_reported_before_a_quiet_scan_socket(model, tmp_path,
     cfg = tmp_path / "imu.yaml"
     cfg.write_text((REPO / "config/real/imu.yaml").read_text().replace("queue_max: 400", "queue_max: 10"))
     sock_path = tmp_path / "scan.sock"
-    sock = bind_socket(sock_path)
-    sock.close()
-    os.unlink(sock_path)
+    bind_socket(sock_path).close()  # the name removed by its own close (④a Task 1): a socket nobody sends to
     code, out = _imu_cli(model, tmp_path, monkeypatch, FakeImuDevice(burst_on_stop=50),
                          extra=("--imu-config", str(cfg), "--scan-socket", str(sock_path)))
     res = json.loads(capsys.readouterr().out)

@@ -161,7 +161,7 @@ def test_a_duplicate_closed_first_leaves_the_original_receiving(tmp_path):
         a.close()
 
 
-@pytest.mark.parametrize("stage", ["make", "setsockopt", "bind", "chmod"])
+@pytest.mark.parametrize("stage", ["make", "setsockopt", "bind", "chmod", "receiver"])
 def test_a_failure_at_any_stage_gives_back_the_socket_name_and_lock(tmp_path, monkeypatch, stage):
     path = tmp_path / "scan.sock"
 
@@ -186,14 +186,72 @@ def test_a_failure_at_any_stage_gives_back_the_socket_name_and_lock(tmp_path, mo
             raise PermissionError("chmod")
 
         monkeypatch.setattr(sr.os, "chmod", chmod)
+    if stage == "receiver":  # Codex ④a impl round 1 P2: the Receiver itself inside the give-back
+        def no_receiver(*a, **kw):
+            raise MemoryError("receiver")
+
+        monkeypatch.setattr(sr, "Receiver", no_receiver)
     before = _fds()
-    with pytest.raises(OSError):
+    with pytest.raises((OSError, MemoryError)):
         sr.claim(path, cls=Failing)
     monkeypatch.undo()
     assert _fds() == before
     assert not path.exists()
     assert sr.holder(path) is None
     sr.claim(path).close()
+
+
+def test_a_failure_after_the_bind_removes_only_the_name_it_bound(tmp_path, monkeypatch):
+    """Codex ④a impl round 1 P2: the give-back removes the name by the inode bound, before closing -- a name another
+    (lock-unaware) process put there meanwhile is kept."""
+    path = tmp_path / "scan.sock"
+    other = tmp_path / "other"
+
+    def chmod(p, *a, **kw):
+        os.replace(other, p)  # someone else's file took the name
+        raise PermissionError("chmod")
+
+    other.write_text("theirs")
+    monkeypatch.setattr(sr.os, "chmod", chmod)
+    with pytest.raises(PermissionError):
+        sr.claim(path)
+    monkeypatch.undo()
+    assert path.read_text() == "theirs" and sr.holder(path) is None
+
+
+def test_a_stale_name_replaced_while_probed_is_not_removed(tmp_path, monkeypatch):
+    """Codex ④a impl round 1 P2: the stale name is removed only when it is still the inode probed; a name that changed
+    in between (a lock-unaware receiver bound anew) is refused as busy and kept."""
+    path = tmp_path / "scan.sock"
+    dead = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    dead.bind(str(path))
+    dead.close()
+    live = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    real_connect = socket.socket.connect
+
+    def connect(self, addr):
+        if self is not live:
+            try:
+                real_connect(self, addr)
+            except ConnectionRefusedError:
+                os.unlink(addr)
+                live.bind(addr)  # a new receiver came between the refusal and the removal
+                raise
+        return real_connect(self, addr)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    try:
+        with pytest.raises(sr.ReceiverBusy):
+            sr.claim(path)
+        monkeypatch.undo()
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            probe.connect(str(path))  # still the live one
+        finally:
+            probe.close()
+        assert sr.holder(path) is None
+    finally:
+        live.close()
 
 
 def test_the_lock_is_not_inherited_by_an_executed_child(tmp_path):

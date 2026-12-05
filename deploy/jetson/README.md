@@ -18,12 +18,16 @@ on each name at a time; its lock is `<socket>.lock` beside it (`forklift_core.se
 the bind, held for the receiver's life, never removed). A receiver that is not running is not a fault: the adapter
 drops and counts.
 
-The wrapper waits for docker, the scan image and the LiDAR link (state `waiting:docker|image|device`), then watches
-the adapters' status files `status_scan.sock.json` / `status_scan_sdk.sock.json` and exits — systemd starts it again
-3 s later — when a file never comes (30 s), names another run, is not rewritten for 5 s, or the raw driver stops
-sending for 5 s (a USB loss; a re-enumerated device needs a new container). An SDK-only stop is a `sdk_quality`
-warning, and frames failing their checks (`filtering`) or no receiver (`no_receiver`) are shown, never restarted.
-`<scan_dir>/service_status.json` holds the state, the run id, the warnings and why it last exited.
+The wrapper waits for docker, the scan image and the LiDAR link (state `waiting:docker|image|device`), removes a
+container and status files an earlier start left (again once docker answers), then watches the adapters' status files
+`status_scan.sock.json` / `status_scan_sdk.sock.json` and exits — systemd starts it again 3 s later — when a file never
+comes (30 s), names another run, is not rewritten for 5 s, or the raw driver stops sending for 5 s (a USB loss; the
+next start maps the node the stable link names then). After the first file, a missed read is no progress, not a new
+30 s. An SDK-only stop (or an SDK driver that never starts) is a `sdk_quality` warning, and frames failing their checks
+(`filtering`) or drops still rising with nothing sent (`no_receiver`) are shown, never restarted; each warning turning
+on or off is a journal line. `<scan_dir>/service_status.json` holds the state, the run id, the warnings, why it last
+exited and whether the container was left (`container_left`). The device goes into the container as the node the link
+names (`readlink -f`: a by-path name holds colons docker's `--device` cannot take); udev still reads the link.
 
 ## Install (once per Jetson)
 

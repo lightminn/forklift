@@ -7,6 +7,9 @@ The lock file is never removed -- removing it would let one process lock the old
 holding "the" lock. A socket bound by a holder that knows no lock is still found by a connect probe and never taken
 over.
 
+The lock fd is close-on-exec, so an executed child never holds it. A ``fork()`` without ``exec`` shares the open file
+description: the flock then lasts until both processes have closed it -- fork only to exec.
+
 ``claim`` gives a ``Receiver``; ``scan_feed.bind_socket`` gives the same receiver as a ``HeldSocket`` (a socket whose
 ``close()`` ends the receiver), so its callers stay as they were. A ``close()`` overridden on a socket is not called
 by garbage collection: callers close it in ``finally``."""
@@ -124,6 +127,15 @@ class HeldSocket(socket.socket):
         return None
 
 
+def _inode(path: Path):
+    """(st_dev, st_ino) of the name itself, None when it cannot be read."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
 def claim(path, *, rcvbuf: int = 1 << 20, cls=socket.socket) -> Receiver:
     """The receiver at ``path``: the lock first (``ReceiverBusy`` when another holds it), then the name -- bound when
     free, a stale socket (connect refused) replaced, a live unlocked one refused (``ReceiverBusy``), anything that is not
@@ -141,11 +153,16 @@ def claim(path, *, rcvbuf: int = 1 << 20, cls=socket.socket) -> Receiver:
         if p.is_symlink() or (p.exists() and not stat.S_ISSOCK(p.stat().st_mode)):
             raise FileExistsError(f"{p} exists and is not a socket")  # never delete a file given by mistake
         if p.exists():
+            seen = _inode(p)
             probe = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
             try:
                 probe.connect(str(p))
             except ConnectionRefusedError:
-                p.unlink()  # a socket nobody holds: a crash left it behind
+                # a socket nobody holds: a crash left it behind -- removed only if it is still the inode probed (a
+                # lock-unaware receiver may have bound the name anew in between; Codex ④a impl round 1 P2)
+                if seen is None or _inode(p) != seen:
+                    raise ReceiverBusy(p, None, "the name changed while it was probed") from None
+                p.unlink()
             except FileNotFoundError:
                 pass
             else:
@@ -155,28 +172,33 @@ def claim(path, *, rcvbuf: int = 1 << 20, cls=socket.socket) -> Receiver:
         os.ftruncate(fd, 0)
         os.pwrite(fd, f"{os.getpid()} {_command()}\n".encode(), 0)
         s = cls(socket.AF_UNIX, socket.SOCK_DGRAM)
+        ino = None
         bound = False
         try:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, int(rcvbuf))
             s.bind(str(p))
             bound = True
             st = _lstat_retried(p)
+            ino = (st.st_dev, st.st_ino)
             os.chmod(p, 0o660)
             s.setblocking(False)
+            r = Receiver(p, s, fd, ino)
+            if isinstance(s, HeldSocket):
+                s._receiver = r  # noqa: SLF001
+            return r
         except BaseException:
+            # the name first, by the inode bound, while the socket still holds it; then the socket (Codex ④a impl
+            # round 1 P2). An inode never read is the name bound inside the lock: no lock-aware receiver owns it yet
             try:
-                socket.socket.close(s)
+                if bound and (ino is None or _inode(p) == ino):
+                    os.unlink(p)
+            except OSError:
+                pass
             finally:
-                if bound:
-                    try:
-                        os.unlink(p)  # bound inside the lock: no other lock-aware receiver can own it yet
-                    except OSError:
-                        pass
+                if isinstance(s, HeldSocket):
+                    s._receiver = None  # noqa: SLF001
+                socket.socket.close(s)
             raise
-        r = Receiver(p, s, fd, (st.st_dev, st.st_ino))
-        if isinstance(s, HeldSocket):
-            s._receiver = r  # noqa: SLF001
-        return r
     except BaseException:
         os.close(fd)
         raise

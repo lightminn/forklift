@@ -35,6 +35,8 @@ REPO = Path(__file__).resolve().parents[1]
 CONTAINER = "forklift-scan"
 SOCKETS = (("raw", "scan.sock"), ("sdk", "scan_sdk.sock"))
 STATION_YAML = Path.home() / ".config" / "forklift-station" / "station.yaml"
+CHILD_WAIT_S = 4.0  # the launcher's group after SIGTERM, before SIGKILL
+RM_TIMEOUT_S = 6.0  # docker rm -f: both inside the unit's TimeoutStopSec=15
 
 
 def new_run_id() -> str:
@@ -51,48 +53,75 @@ class Verdict:
     seen: list = field(default_factory=list)
 
 
+def _count(v) -> int | None:
+    """A counter from a status file: a non-negative int, else None (a malformed field is no progress, never a crash)."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
 class Watch:
-    """The status files judged at each poll (pure: the caller reads the files and gives the clock)."""
+    """The status files judged at each poll (pure: the caller reads the files and gives the clock).
+
+    The first window counts from the start only until a socket's first valid file; after it, a read that finds nothing
+    (a replace in flight, an unreadable file) or a counter that does not rise is no progress, and every stall counts
+    from that counter's last increase (Codex ④a impl round 1 P2)."""
 
     def __init__(self, run_id: str, *, started: float, first_s: float = 30.0, stall_s: float = 5.0) -> None:
         self.run_id, self.started, self.first_s, self.stall_s = run_id, started, first_s, stall_s
-        self._last = {}  # (name, key) -> (value, time it last grew)
+        self._top = {}  # (name, key) -> (highest value, time it last rose)
+        self._seen = set()
 
-    def _grew(self, name: str, key: str, value, now: float) -> float:
-        prev = self._last.get((name, key))
-        if prev is None or value != prev[0]:
-            self._last[(name, key)] = (value, now)
-            return now
-        return prev[1]
+    def _rose(self, name: str, key: str, value, now: float) -> tuple:
+        """(highest value so far, time it last rose); the first value seen is the baseline, risen now."""
+        prev = self._top.get((name, key))
+        v = _count(value)
+        if v is not None and (prev is None or v > prev[0]):
+            self._top[(name, key)] = (v, now)
+        return self._top.get((name, key), (None, None))
+
+    def _stale(self, since, now: float) -> bool:
+        return since is None or now - since > self.stall_s
 
     def judge(self, now: float, raw: dict | None, sdk: dict | None) -> Verdict:
         v = Verdict()
+        early = now - self.started <= self.first_s
         for name, st in (("raw", raw), ("sdk", sdk)):
-            if st is None:
-                if now - self.started > self.first_s:
-                    v.exit = v.exit or f"no_status:{name}"
-                continue
-            v.seen.append(name)
-            if st.get("run_id") != self.run_id:
+            if st is not None and st.get("run_id") != self.run_id:
                 v.exit = v.exit or f"run_id:{name}"
                 continue
-            if now - self._grew(name, "seq", st.get("seq"), now) > self.stall_s:
+            if st is None and name not in self._seen:
+                if not early:
+                    v.exit = v.exit or f"no_status:{name}"
+                continue
+            st = st or {}
+            if st:
+                self._seen.add(name)
+                v.seen.append(name)
+            _seq, seq_t = self._rose(name, "seq", st.get("seq"), now)
+            if self._stale(seq_t, now):
                 v.exit = v.exit or f"stalled:{name}"
-            drv = int(st.get("driver_msgs") or 0)
-            drv_since = self._grew(name, "driver_msgs", drv, now)
-            passed_since = self._grew(name, "passed", int(st.get("passed") or 0), now)
+            drv, drv_t = self._rose(name, "driver_msgs", st.get("driver_msgs"), now)
+            _p, passed_t = self._rose(name, "passed", st.get("passed"), now)
+            drv_fresh = bool(drv) and not self._stale(drv_t, now)
             if name == "raw":
-                if drv == 0:
-                    if now - self.started > self.first_s:
+                if not drv:
+                    if not early:
                         v.exit = v.exit or "no_driver_msgs:raw"
-                elif now - drv_since > self.stall_s:
+                elif not drv_fresh:
                     v.exit = v.exit or "driver_stalled:raw"
-            elif drv > 0 and now - drv_since > self.stall_s:
+            elif (not drv and not early) or (drv and not drv_fresh):
                 v.warnings.append("sdk_quality")
-            if now - passed_since > self.stall_s and now - drv_since <= self.stall_s:
+            if drv_fresh and self._stale(passed_t, now):
                 v.warnings.append(f"filtering:{name}")
-            if any(s.get("sent", 0) == 0 and s.get("dropped", 0) > 0 for s in st.get("senders") or []):
-                v.warnings.append(f"no_receiver:{name}")
+            for i, snd in enumerate(st.get("senders") or []):
+                if not isinstance(snd, dict):
+                    continue
+                key = str(snd.get("path", i))
+                _s, sent_t = self._rose(name, f"sent:{key}", snd.get("sent"), now)
+                dropped, dropped_t = self._rose(name, f"dropped:{key}", snd.get("dropped"), now)
+                # drops still rising while nothing was sent for the stall window (Codex ④a impl round 1 P3)
+                if dropped and not self._stale(dropped_t, now) and self._stale(sent_t, now):
+                    v.warnings.append(f"no_receiver:{name}")
+                    break
         return v
 
 
@@ -136,11 +165,15 @@ class Service:
             os.replace(tmp, self.scan_dir / "service_status.json")
         except OSError as err:
             print(f"scan service: status not written: {err}", file=sys.stderr)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
-    def _docker(self, *a, quiet=True) -> int:
+    def _docker(self, *a, quiet=True, timeout_s: float = 30.0) -> int:
         out = subprocess.DEVNULL if quiet else None
         try:
-            return subprocess.run(["docker", *a], stdout=out, stderr=out, check=False, timeout=30).returncode
+            return subprocess.run(["docker", *a], stdout=out, stderr=out, check=False, timeout=timeout_s).returncode
         except (OSError, subprocess.TimeoutExpired):
             return 1
 
@@ -162,18 +195,34 @@ class Service:
             time.sleep(self.args.wait_s)
         return False
 
+    def _clear(self) -> int:
+        """A container a SIGKILLed wrapper left behind and an older start's status files (never counted for this one)."""
+        rc = self._docker("rm", "-f", CONTAINER, timeout_s=RM_TIMEOUT_S)
+        for p in self.scan_dir.glob("status_*.json"):
+            p.unlink(missing_ok=True)
+        return rc
+
     def run(self) -> int:
         self.scan_dir.mkdir(parents=True, exist_ok=True)
-        self._docker("rm", "-f", CONTAINER)  # a container a SIGKILLed wrapper left behind
-        for p in self.scan_dir.glob("status_*.json"):  # an older start's files never count for this one
-            p.unlink(missing_ok=True)
+        self._clear()  # may fail while docker is not up yet; repeated just before the launch
+        reason, code = "signal", 0
+        try:
+            reason, code = self._start_and_watch()
+        except Exception as err:  # noqa: BLE001 -- the reason is kept; the launcher and the container still end
+            reason, code = f"exception:{type(err).__name__}:{err}", 1
+        finally:
+            code = self._end(reason, code)
+        return code
+
+    def _start_and_watch(self) -> tuple:
         if not self._wait("waiting:docker", lambda: self._docker("info") == 0):
-            return self._end("signal", 0)
+            return "signal", 0
         if not self._wait("waiting:image", lambda: (img := self._image()) is not None
                           and self._docker("image", "inspect", img) == 0):
-            return self._end("signal", 0)
+            return "signal", 0
         if not self._wait("waiting:device", lambda: os.path.exists(self.device)):
-            return self._end("signal", 0)
+            return "signal", 0
+        self._clear()  # docker answers now: this removal counts (Codex ④a impl round 1 P2)
         self.run_id = new_run_id()
         env = {**os.environ, "FORKLIFT_DOCKER_NAME": CONTAINER, "FORKLIFT_SCAN_SOURCE": "raw",
                "FORKLIFT_SURVEY_SOCKET": "scan_sdk.sock", "FORKLIFT_SCAN_RUN_ID": self.run_id}
@@ -181,32 +230,45 @@ class Service:
         self.child = subprocess.Popen([*launcher, "scan-a2m12", self.device, str(self.scan_dir)], env=env,
                                       start_new_session=True)
         watch = Watch(self.run_id, started=time.monotonic(), first_s=self.args.first_s, stall_s=self.args.stall_s)
+        shown: set = set()
         while not self.stop:
             code = self.child.poll()
             if code is not None:
-                return self._end(f"launcher_exited:{code}", 1)
+                return f"launcher_exited:{code}", 1
             v = watch.judge(time.monotonic(), *(_read(self.scan_dir / f"status_{s}.json") for _n, s in SOCKETS))
             if v.exit is not None:
-                return self._end(v.exit, 1)
+                return v.exit, 1
+            now = set(v.warnings)
+            for w in sorted(now - shown):
+                print(f"scan service: warning on: {w}", file=sys.stderr, flush=True)
+            for w in sorted(shown - now):
+                print(f"scan service: warning off: {w}", file=sys.stderr, flush=True)
+            shown = now
             self.state("running", warnings=v.warnings, seen=v.seen)
             time.sleep(self.args.poll_s)
-        return self._end("signal", 0)
+        return "signal", 0
 
     def _end(self, reason: str, code: int) -> int:
+        """The launcher's group and the container ended within the unit's stop budget (TimeoutStopSec=15: about 4 s
+        for the group, 6 s for ``docker rm -f``); a container left behind is recorded."""
         c = self.child
         if c is not None and c.poll() is None:
             try:
                 os.killpg(c.pid, signal.SIGTERM)
-                c.wait(5)
+                c.wait(CHILD_WAIT_S)
             except (OSError, subprocess.TimeoutExpired):
                 try:
                     os.killpg(c.pid, signal.SIGKILL)
                 except OSError:
                     pass
-                c.wait()
-        self._docker("rm", "-f", CONTAINER)
-        self.state("exited", reason=reason)
-        print(f"scan service: {reason}", file=sys.stderr)
+                try:
+                    c.wait(1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+        left = self._docker("rm", "-f", CONTAINER, timeout_s=RM_TIMEOUT_S) != 0
+        self.state("exited", reason=reason, container_left=left)
+        print(f"scan service: {reason}" + (" (container forklift-scan not removed)" if left else ""),
+              file=sys.stderr)
         return code
 
 

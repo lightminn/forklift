@@ -77,7 +77,7 @@ def test_a_device_given_by_link_passes_the_real_devices_group(tmp_path):
     link.symlink_to(dev)
     argv = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s")).stdout.splitlines()
     assert argv[argv.index("--group-add") + 1] == str(os.stat(link).st_gid)  # followed
-    assert "stat -L" in (REPO / "tools/ros2_dev.sh").read_text()
+    assert argv[argv.index("--device") + 1] == f"{dev}:{dev}"  # the node itself (Codex ④a impl round 1 P1)
 
 
 # --- 7a-3a: the run id, the source facts and the bench arguments ---
@@ -191,6 +191,50 @@ def test_a_by_path_device_is_named_by_its_port_even_with_a_serial(tmp_path):
     other = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s"), env={"FORKLIFT_SCAN_SOURCE": "sdk"},
                          udev_path="platform-3610000.usb-usb-0:2.2:1.0")
     assert "--usb-id 10c4:ea60:path=platform-3610000.usb-usb-0:2.2:1.0" in other.stdout.splitlines()[-1]
+
+
+def test_a_by_path_link_maps_the_node_it_names_not_the_link(tmp_path):
+    """Codex ④a impl round 1 P1: a by-path name holds colons, and docker's --device takes host:container[:perms], so
+    the link itself is refused. The node the link names goes into --device and the driver; udev still reads the link."""
+    dev = tmp_path / "ttyUSB3"
+    dev.write_text("")
+    link = tmp_path / "serial" / "by-path" / "platform-3610000.usb-usb-0:2.1:1.0-port0"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(dev)
+    res = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s"), env={"FORKLIFT_SCAN_SOURCE": "sdk"})
+    assert res.returncode == 0, res.stderr
+    argv = res.stdout.splitlines()
+    assert argv[argv.index("--device") + 1] == f"{dev}:{dev}"
+    assert f"serial_port:={dev} " in argv[-1] and str(link) not in argv[-1]
+    assert f"--usb-id 10c4:ea60:path={PORT}" in argv[-1]
+
+
+def test_a_re_enumerated_device_is_mapped_anew_on_the_next_start(tmp_path):
+    """Codex ④a impl round 1 (missing test): after a USB loss the kernel may give the adapter another node; the stable
+    link then names it, and the service's next start maps that node -- never the one a container held."""
+    link = tmp_path / "serial" / "by-id" / "usb-Silicon_Labs_CP2102N-if00-port0"
+    link.parent.mkdir(parents=True)
+    first, second = tmp_path / "ttyUSB0", tmp_path / "ttyUSB1"
+    for d in (first, second):
+        d.write_text("")
+    link.symlink_to(first)
+    argv = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s")).stdout.splitlines()
+    assert argv[argv.index("--device") + 1] == f"{first}:{first}"
+    link.unlink()
+    link.symlink_to(second)  # re-enumerated
+    argv = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s")).stdout.splitlines()
+    assert argv[argv.index("--device") + 1] == f"{second}:{second}" and f"serial_port:={second} " in argv[-1]
+
+
+def test_a_by_path_device_without_a_port_gives_no_usb_fact_not_the_serial(tmp_path):
+    """Codex ④a impl round 1 P2: by-path was chosen because the serial does not tell the adapters apart, so falling
+    back to it would name the wrong source."""
+    link = tmp_path / "serial" / "by-path" / "platform-usb-0:2.1:1.0-port0"
+    link.parent.mkdir(parents=True)
+    link.write_text("")
+    res = run_launcher(tmp_path, "scan-a2m12", str(link), str(tmp_path / "s"), env={"FORKLIFT_SCAN_SOURCE": "sdk"},
+                       udev_path=None)
+    assert res.returncode == 0 and "--usb-id" not in res.stdout and "usb unknown" in res.stderr
 
 
 @pytest.mark.parametrize("bad", ["platform usb", "a/b", "x;y"])

@@ -311,6 +311,7 @@ def main(argv=None) -> int:
     import argparse
 
     import rclpy
+    from rclpy.clock import Clock, ClockType
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
     from sensor_msgs.msg import LaserScan
@@ -349,7 +350,8 @@ def main(argv=None) -> int:
                                      durability=DurabilityPolicy.TRANSIENT_LOCAL)
                 self.create_subscription(String, INFO_TOPIC, lambda m: self.stream.on_info(m.data), latched)
             self.create_timer(5.0, self.report)
-            self.create_timer(1.0, lambda: self.status.write(time.monotonic_ns(), self.senders))
+            steady = Clock(clock_type=ClockType.STEADY_TIME)  # the wrapper's liveness signal: never sim time
+            self.create_timer(1.0, lambda: self.status.write(time.monotonic_ns(), self.senders), clock=steady)
 
         def on_scan(self, msg) -> None:
             recv, pair = clock_pair()

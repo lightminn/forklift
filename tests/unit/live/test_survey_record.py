@@ -656,3 +656,36 @@ def test_a_newer_receiver_bound_after_an_open_failure_keeps_its_name(tmp_path, s
     finally:
         for r in newer:
             r.close()
+
+
+@pytest.mark.parametrize("stage", ["writer", "receiver_thread"])
+def test_a_failure_after_the_record_opened_gives_back_the_survey_socket(tmp_path, site, monkeypatch, stage):
+    """Codex ④a impl round 1 P2: the writer or the scan thread failing to start leaves no receiver behind -- the name
+    removed, the lock released -- and the record file closed."""
+    import threading
+
+    from forklift_core.sensors import scan_receiver as sr
+
+    sock_path = tmp_path / "survey.sock"
+    sinks = []
+    real_writer = sv.RecordWriter
+
+    def writer(sink, **kw):
+        sinks.append(sink)
+        if stage == "writer":
+            raise RuntimeError("no writer thread")
+        return real_writer(sink, **kw)
+
+    class NoScanThread(threading.Thread):
+        def start(self):
+            if self.name == "survey-scans":
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    monkeypatch.setattr(sv, "RecordWriter", writer)
+    monkeypatch.setattr(sv.threading, "Thread", NoScanThread)
+    with pytest.raises(RuntimeError):
+        _open(tmp_path, site, scan_socket=sock_path)
+    monkeypatch.undo()
+    assert not sock_path.exists() and sr.holder(sock_path) is None
+    assert sinks and all(s.closed for s in sinks)
