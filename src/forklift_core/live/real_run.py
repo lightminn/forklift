@@ -314,6 +314,11 @@ class RunPaths:
     site_record: Path | None = None
     registry: Path = REPO / "config/slam_map_bundles.yaml"
     bundle_root: Path | None = None
+    # 5b-2b: the operating run's IMU through the D435i owner (``--imu-device d435i``): only then are the owner's files
+    # read at prep (depth.yaml, camera_owner.yaml -- optional -- with the watch and IMU files), bytes kept and hashed
+    depth: Path = REPO / "config/real/depth.yaml"
+    camera_owner: Path = REPO / "config/real/camera_owner.yaml"
+    imu_owner: bool = False
 
 
 @dataclass
@@ -351,6 +356,8 @@ class RunPrep:
     operator_load: dict | None = None
     # U3e-1 (plan 6.1): the operating preconditions' list as the assembly judged it (None: not judged -- HIL, replay)
     judgement: list | None = None
+    # 5b-2b: the owner's files as prep read them once (``read_owner_files``), None without ``paths.imu_owner``
+    owner_files: dict | None = None
 
 
 class _Handover:
@@ -401,6 +408,100 @@ def _hashed_files(paths) -> tuple:
     return (("s10a", paths.s10a), ("settings", paths.settings), ("vehicle", paths.vehicle), ("watch", paths.watch),
             ("layer", paths.layer), ("budget", paths.budget), ("lidar", paths.lidar_config),
             ("imu", paths.imu_config))
+
+
+OWNER_FILES = ("depth", "camera_owner", "watch", "imu")
+
+
+def _owner_paths(paths) -> dict:
+    return {"depth": paths.depth, "camera_owner": paths.camera_owner, "watch": paths.watch, "imu": paths.imu_config}
+
+
+def read_owner_files(paths, hashes: dict) -> tuple:
+    """5b-2b (5b-2 plan step 3): the owner's files read once -- ``(bytes by name, the new hashes)``. The watch and
+    IMU files must be the bytes prep already hashed (``files_changed_while_preparing``); ``camera_owner.yaml`` absent
+    stays absent (None: the owner runs without its ring, diagnostic only). Each is parsed here once, so a malformed
+    file is a structural refusal before any device (``owner_config:<name>:<why>``)."""
+    files, new = {}, {}
+    for name, path in _owner_paths(paths).items():
+        try:
+            files[name] = Path(path).read_bytes()
+        except FileNotFoundError:
+            if name != "camera_owner":
+                raise AssemblyRefused([f"owner_config:{name}:missing"]) from None
+            files[name] = None
+        except OSError as err:
+            raise AssemblyRefused([f"owner_config:{name}:{type(err).__name__}"]) from err
+    for name in ("watch", "imu"):
+        if hashlib.sha256(files[name]).hexdigest() != hashes.get(name):
+            raise AssemblyRefused([f"files_changed_while_preparing:{name}"])
+    for name in ("depth", "camera_owner"):
+        new[name] = None if files[name] is None else hashlib.sha256(files[name]).hexdigest()
+    try:
+        owner_configs(files)
+    except (ValueError, KeyError, TypeError) as err:
+        raise AssemblyRefused([f"owner_config:{_owner_part(err)}:{err}"]) from err
+    return files, new
+
+
+class _OwnerConfigError(ValueError):
+    def __init__(self, name: str, err: Exception) -> None:
+        super().__init__(f"{type(err).__name__}: {err}")
+        self.name = name
+
+
+def _owner_part(err) -> str:
+    return getattr(err, "name", "unknown")
+
+
+def owner_configs(files: dict) -> SimpleNamespace:
+    """The owner's configs parsed from the bytes prep kept: ``depth``, ``camera`` (None without the file), ``imu``
+    (``ImuSourceConfig``), ``approval`` (``imu_timing_approval``), ``watch_data`` and ``gap_max_s`` (the watch's IMU
+    gap limit -- the owner's accel receive gap)."""
+    import yaml
+
+    from forklift_core.safety.real_watch import imu_config_from
+    from forklift_core.sensors.camera_owner_cfg import camera_owner_from
+    from forklift_core.sensors.depth_cfg import depth_config_from
+    from forklift_core.sensors.imu_source import imu_source_config_from, imu_timing_approval
+
+    def parsed(name, fn):
+        try:
+            return fn(yaml.safe_load(files[name].decode("utf-8")))
+        except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError, yaml.YAMLError) as err:
+            raise _OwnerConfigError(name, err) from err
+
+    imu_raw = parsed("imu", lambda raw: raw)
+    watch_data = parsed("watch", lambda raw: raw)
+    try:
+        imu, approval = imu_source_config_from(imu_raw), imu_timing_approval(imu_raw)
+    except (ValueError, KeyError, TypeError) as err:
+        raise _OwnerConfigError("imu", err) from err
+    try:
+        gap = float(imu_config_from(watch_data).gap_max_s)
+    except (ValueError, KeyError, TypeError) as err:
+        raise _OwnerConfigError("watch", err) from err
+    return SimpleNamespace(depth=parsed("depth", depth_config_from),
+                           camera=None if files["camera_owner"] is None else parsed("camera_owner", camera_owner_from),
+                           imu=imu, approval=approval, watch_data=watch_data, gap_max_s=gap)
+
+
+def owner_config_changed(paths, hashes: dict) -> list:
+    """Under the camera lock (5b-2 plan step 4): the owner's four files read again and compared with the hashes prep
+    kept -- ``config_changed_since_prep:<name>`` for each that differs (a camera_owner.yaml absent at prep must still
+    be absent). ``invalidate-mount`` / ``camera-mount`` / ``imu-level`` write under the same lock, so a re-mount
+    between prep and the open is seen here."""
+    out = []
+    for name, path in _owner_paths(paths).items():
+        try:
+            sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        except FileNotFoundError:
+            sha = None
+        except OSError:
+            sha = "unreadable"
+        if sha != hashes.get(name):
+            out.append(f"config_changed_since_prep:{name}")
+    return out
 
 
 def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Event | None = None,
@@ -603,6 +704,10 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     if replay is not None:
         hashes.update(replay_record=replay.record.sha256,
                       **{f"{k}_config": v["sha256"] for k, v in replay.configs.items() if v is not None})
+    owner_files = None
+    if paths.imu_owner:
+        owner_files, owner_hashes = read_owner_files(paths, hashes)
+        hashes.update(owner_hashes)
     epoch = secrets.randbelow(0x7FFFFFFE) + 1 if epoch is None else int(epoch)
     prep = RunPrep(paths=paths, cfg=cfg, data=data, vehicle=vehicle, kin=kin, settings=settings, planner=planner,
                    cap=cap, geometry=geometry, rear_offset_m=rear_offset, body_front_m=axle_to_tip - carriage,
@@ -610,7 +715,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    budget_s=budget_s, overdue_end_s=overdue_end_s, channels=RealChannels(), epoch=epoch,
                    welcome=run_welcome(epoch), start_ns=int(clock()), hashes=hashes, check_plan=plan.status,
                    kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
-                   lidar=real_lidar, site=site)
+                   lidar=real_lidar, site=site, owner_files=owner_files)
     if jobs_factory is None:
         from forklift_core.planning.plan_worker import PlanWorker
 
