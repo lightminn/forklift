@@ -375,7 +375,7 @@ def _bundled_spec():
     try:
         raw = Path(DEFAULT_MEASUREMENTS).read_bytes()
         return build(yaml.safe_load(raw.decode("utf-8"))), hashlib.sha256(raw).hexdigest()
-    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError):
+    except Exception:  # noqa: BLE001 -- optional: an unreadable file turns recognition off, never the run (r3 P2-3)
         return None
 
 
@@ -385,7 +385,7 @@ def _hold_d435i_owner(cfgs):
     from d435i_owner import hold_d435i
 
     return hold_d435i(cfgs.depth, cfgs.camera, accel_hz=cfgs.imu.accel_hz, gyro_hz=cfgs.imu.gyro_hz,
-                      accel_gap_s=cfgs.gap_max_s)
+                      accel_gap_s=cfgs.gap_max_s, provisional_ring=True)
 
 
 def _hold_camera(rr, prep, held, end, owner_factory) -> int | None:
@@ -512,7 +512,8 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                       imu_device=held.owner_face,
                                                       connect_timeout_s=max(0.001, _remaining(deadline)),
                                                       owner=owner,
-                                                      recognition_spec=None if owner is None else _bundled_spec())
+                                                      recognition_spec=None if getattr(owner, "ring", None) is None
+                                                      else _bundled_spec())
         if args.imu_device is not None:  # C7's answer for the owner's IMU, with its reason (5b-2 plan step 5)
             record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified), "reason": sources.imu_reason})
         # the recognition feed (2026-12-05 feed plan): on, or off with its reason -- never a refusal of the run
@@ -732,11 +733,14 @@ def _real_cleanup(held, record, end) -> bool:
                 if held.run is not None:
                     end["workers_late"] = held.run.close_workers()
                 else:
+                    late = []
                     for fn in (() if held.sources is None else held.sources.closers):
                         try:
                             fn()
-                        except Exception:  # noqa: BLE001
-                            pass
+                        except Exception as err:  # noqa: BLE001 -- recorded (Codex feed round 3 P2-3)
+                            late.append(f"source_closer:{err}")
+                    if late:
+                        end["workers_late"] = late
                     if held.prep is not None and held.prep.jobs is not None:
                         held.prep.jobs.close()
             finally:

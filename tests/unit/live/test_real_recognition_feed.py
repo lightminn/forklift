@@ -307,7 +307,7 @@ def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed():
 
 
 # --- the real assembly's part (make_real_sources -> _real_recognition) ----------------------------------------------
-def _assembly_prep(mount_measured=True, serial="123"):
+def _assembly_prep(mount_measured=True, serial="123", base_z=BASE_Z):
     from types import SimpleNamespace
 
     import yaml
@@ -317,8 +317,7 @@ def _assembly_prep(mount_measured=True, serial="123"):
     if mount_measured:
         depth["mount"].update(base_from_optical=_level_mount(0.25).ravel().tolist(), rides_lift=False, measured=True,
                               record={"serial": serial, "sha12": MOUNT})
-    return SimpleNamespace(owner_files={"depth": yaml.safe_dump(depth).encode()},
-                           urdf=repo / "sim/models/dls08_measured/forklift.urdf",
+    return SimpleNamespace(owner_files={"depth": yaml.safe_dump(depth).encode()}, base_z_m=base_z,
                            cfg=SimpleNamespace(pallet_id="P-S10", check_pallet_pose=(3.0, 0.0, 0.0)), map_id="m",
                            rear_offset_m=0.2)
 
@@ -336,8 +335,9 @@ def test_the_assembly_builds_the_feed_on_the_owners_ring_and_closes_its_worker()
 
     closers, box = [], {}
     owner = SimpleNamespace(ring=_ring(), serial="123")
-    setup, why = rr._real_recognition(_assembly_prep(), owner, _spec_pair(), closers, lambda: 0, box)  # noqa: SLF001
-    assert why is None and setup is not None
+    made, why = rr._real_recognition(_assembly_prep(), owner, _spec_pair(), closers, lambda: 0, box)  # noqa: SLF001
+    assert why is None and made is not None
+    setup = made.setup
     assert setup.n_b == 10 and setup.mount_now() == MOUNT  # the shipped decision's counts
     assert setup.ranges.recognition_range("P-S10")[0].x == 3.0
     assert len(closers) == 1
@@ -346,6 +346,7 @@ def test_the_assembly_builds_the_feed_on_the_owners_ring_and_closes_its_worker()
 
 @pytest.mark.parametrize("owner, spec, prep, why", [
     (None, True, {}, "no_ring"),
+    ("ring", True, {"base_z": None}, "no_base_z"),
     ("ring", False, {}, "no_spec"),
     ("ring", True, {"mount_measured": False}, "mount_unmeasured"),
     ("ring", True, {"serial": "999"}, "mount_other_device"),
@@ -360,3 +361,73 @@ def test_recognition_off_says_why_and_starts_nothing(owner, spec, prep, why):
     got = rr._real_recognition(_assembly_prep(**prep), o, _spec_pair() if spec else None, closers,  # noqa: SLF001
                                lambda: 0, {})
     assert got == (None, why) and closers == []
+
+
+# --- Codex feed round 3 --------------------------------------------------------------------------------------------
+def test_another_token_inside_a_commit_is_not_current_and_does_not_wait():
+    r = _ring()
+    _feed(r, 3)
+    now = _now(2)
+    a = feed.RingAdapter(r, clock=lambda: now)
+    w = a.window(0, now, 3)
+    seen, done = {}, threading.Event()
+
+    def run():
+        a.commit_if_valid(w.token, now, lambda: seen.__setitem__("other", a.token_valid((99, 99), now)))
+        done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    assert done.wait(5.0) and seen == {"other": False}
+
+
+@pytest.mark.parametrize("matrix", [np.zeros((4, 4)), np.diag([1.0, 1.0, -1.0, 1.0]),
+                                    np.vstack([np.eye(4)[:3], [[0.0, 0.0, 0.1, 1.0]]])])
+def test_a_mount_that_is_not_a_rigid_transform_is_refused_not_projected(matrix):
+    with pytest.raises(feed.FeedRefused, match="mount_not_rigid"):
+        feed.mount_from_depth({"mount": {"base_from_optical": matrix.ravel().tolist(), "measured": True,
+                                         "record": {"serial": "1", "sha12": MOUNT}}}, base_z_m=BASE_Z)
+
+
+def test_six_decimal_rounding_of_a_rotation_still_reads():
+    m = _level_mount(0.25)
+    c, s_ = math.cos(0.1234567), math.sin(0.1234567)
+    m[:3, :3] = m[:3, :3] @ np.array(((1.0, 0.0, 0.0), (0.0, c, -s_), (0.0, s_, c)))
+    got = feed.mount_from_depth({"mount": {"base_from_optical": np.round(m, 6).ravel().tolist(), "measured": True,
+                                           "record": {"serial": "1", "sha12": MOUNT}}}, base_z_m=BASE_Z)
+    assert got.record == MOUNT
+
+
+def test_the_warnings_go_to_the_run_log_when_they_change():
+    r = _ring(depth_bound_ns=None, provisional_bound_ns=50 * MS)
+    _feed(r, 3)
+    now = _now(2)
+    rows = []
+    a = feed.RingAdapter(r, clock=lambda: now)
+    sink = {}
+    f = feed.Feed(None, a, sink)
+    f.events = rows.append
+    f.warnings()
+    f.warnings()
+    assert rows == [{"t": "recognition_warnings", "warnings": {"ring_bound_provisional": {"depth_bound_s": 0.05}}}]
+    sink["frames"] = {"distortion_px": 0.7}
+    f.warnings()
+    assert len(rows) == 2 and rows[-1]["warnings"]["distortion_px"] == 0.7
+
+
+def test_the_base_height_is_read_from_the_bytes_prep_judged():
+    from forklift_core.live import real_run as rr
+
+    urdf = Path(__file__).resolve().parents[3] / "sim/models/dls08_measured/forklift.urdf"
+    assert rr._base_z_or_none(urdf.read_bytes()) == pytest.approx(rr._base_z_or_none(urdf))  # noqa: SLF001
+    assert rr._base_z_or_none(b"not xml") is None  # noqa: SLF001
+
+
+def test_an_unreadable_measurement_file_turns_recognition_off_not_the_run(monkeypatch, tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    import real_autonomy as ra
+    from tools import bundled_spec
+
+    bad = tmp_path / "m.yaml"
+    bad.write_text("")
+    monkeypatch.setattr(bundled_spec, "DEFAULT_MEASUREMENTS", bad)
+    assert ra._bundled_spec() is None  # noqa: SLF001

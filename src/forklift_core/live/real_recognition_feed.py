@@ -67,6 +67,12 @@ def mount_from_depth(raw: dict, *, base_z_m: float, opened_serial: str | None = 
     m = np.asarray(mount["base_from_optical"], float).reshape(4, 4)
     if not np.all(np.isfinite(m)):
         raise FeedRefused("mount_not_finite")
+    r = m[:3, :3]
+    # a rigid transform, its rotation off by the file's six-decimal rounding at most (Codex feed round 3 P2-5: an
+    # all-zero matrix must not be projected onto a rotation and pass as a measured mount)
+    if not np.allclose(m[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6) or not np.allclose(r @ r.T, np.eye(3), atol=1e-5) \
+            or not np.linalg.det(r) > 0:
+        raise FeedRefused("mount_not_rigid")
     ref = mount.get("lift_at_measure_m")
     return Mount(transform=m, record=str(rec["sha12"]), rides_lift=bool(mount.get("rides_lift")),
                  base_z_m=float(base_z_m), serial=None if rec.get("serial") is None else str(rec["serial"]),
@@ -168,8 +174,11 @@ class RingAdapter:
         return Window(frames, tuple(w.token), int(frames[0]["t0_ns"]), int(frames[-1]["t1_ns"]), w.mount_record)
 
     def token_valid(self, token, now_ns: int) -> bool:
-        if getattr(self._local, "inside", None) == tuple(token):
-            return True  # checked under the ring's lock by the commit this call is inside of
+        inside = getattr(self._local, "inside", None)
+        if inside is not None:
+            # inside a commit on this thread: the ring's lock is held and its token was just checked -- another token
+            # is not current (asking the ring would wait on the lock this thread holds; Codex feed round 3 P2-1)
+            return inside == tuple(token)
         return bool(self.ring.still_valid(token, int(now_ns)))
 
     def commit_if_valid(self, token, now_ns: int, commit) -> bool:
@@ -239,13 +248,23 @@ def camera_xy(mount: Mount) -> tuple:
 
 
 class Feed:
-    """What the assembly made: the ``Setup``, the adapter and the read's warnings."""
+    """What the assembly made: the ``Setup``, the adapter and the read's warnings. ``events`` (the run log's sink,
+    set by the assembly) gets one ``recognition_warnings`` row whenever the set changes (Codex feed round 3 P2-6)."""
 
     def __init__(self, setup, adapter: RingAdapter, sink: dict) -> None:
         self.setup, self.adapter, self._sink = setup, adapter, sink
+        self.events = None
+        self._last: dict | None = None
+        self._lock = threading.Lock()
 
     def warnings(self) -> dict:
-        return {**self.adapter.warnings(), **self._sink.get("frames", {})}
+        now = {**self.adapter.warnings(), **self._sink.get("frames", {})}
+        with self._lock:
+            changed = now != self._last
+            self._last = now
+        if changed and self.events is not None:
+            self.events({"t": "recognition_warnings", "warnings": now})
+        return now
 
 
 def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
@@ -278,7 +297,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                              b_observe_distance_m=recognition["b_observe_distance_m"], camera_xy=camera_xy(mount),
                              rear_offset_m=rear_offset_m, map_id=map_id,
                              c_stop_distance_m=recognition["c_stop_distance_m"])
-    feed: Feed
+    feed: Feed | None = None
     setup = Setup(ring=adapter, ranges=ranges, spec=spec, spec_hash=spec_hash, config_hash=config_hash,
                   decision=decision, rear_offset_m=float(rear_offset_m), mount_now=lambda: mount.record,
                   params=recognition["params"], worker=worker, n_b=n_b, n_c=n_c,

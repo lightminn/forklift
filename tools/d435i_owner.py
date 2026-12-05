@@ -39,12 +39,14 @@ class D435iOwner:
     def __init__(self, *, depth_cfg, accel_gap_s: float, depth_gap_s: float, gyro_hz: int = 200,
                  accel_hz: int = 200, rs=None, lock=None, now_ns=time.monotonic_ns, camera=None,
                  colour: bool = False, host_id: str | None = None, image_id: str | None = None,
-                 mount_record: str | None = None, device=None) -> None:
+                 mount_record: str | None = None, device=None, provisional_ring: bool = False) -> None:
         # 5b-1: ``camera`` (camera_owner.yaml's config) builds the frame ring after the start; ``colour`` opens its
         # colour profile beside depth. Without ``camera`` the owner is the 5a one (no ring, no colour)
         if colour and camera is None:
             raise ValueError("the colour stream needs camera_owner.yaml's config")
         self.camera, self.depth_cfg = camera, depth_cfg
+        # the operating run's recognition only (feed plan 7; Codex feed round 3 P2-2): other owners keep the 5b-1 ring
+        self.provisional_ring = bool(provisional_ring)
         self.src = RealSenseDepthSource(depth=depth_cfg, motion=True, gyro_hz=gyro_hz, accel_hz=accel_hz, rs=rs,
                                         lock=lock, color=camera.color if colour else None,
                                         entry_clock=self._entry if camera is not None else None,
@@ -293,8 +295,9 @@ class D435iOwner:
             camera_generation=1, profile_sha256=self.profile_sha256, mount_record=self.mount_record,
             clock=lambda: int(self._now()), loss_probe=self.loss_probe,
             # no approved depth bound: the frames kept as provisional under depth.yaml's provisional bound, for the
-            # recognition's still observation only (feed plan 7); the IMU timing approval is not read here
-            provisional_depth_bound_ns=int(round(float(self.depth_cfg.provisional_delay_bound_s) * 1e9)))
+            # operating recognition's still observation only (feed plan 7); the IMU timing approval is not read here
+            provisional_depth_bound_ns=int(round(float(self.depth_cfg.provisional_delay_bound_s) * 1e9))
+            if self.provisional_ring else None)
         self.ring = ring
         # read after the ring is published: a callback entered before this cannot reach it (Codex 5b-1 round 2 P3)
         self.ring_start_ns = int(self._now())
@@ -423,7 +426,8 @@ class OwnerHold:
 
 
 def hold_d435i(depth_cfg, camera, *, accel_hz: int, gyro_hz: int, accel_gap_s: float, rs=None,
-               now_ns=time.monotonic_ns, host_id: str | None = None, image_id: str | None = None) -> OwnerHold:
+               now_ns=time.monotonic_ns, host_id: str | None = None, image_id: str | None = None,
+               provisional_ring: bool = False) -> OwnerHold:
     """Lock the first device's serial, then build its owner with that lock (nothing written to the device until
     ``start``). ``camera``: ``camera_owner.yaml``'s config, or None (no file: no ring, no colour -- diagnostic only);
     colour opens when its ``color.enabled`` says so, the motion rates are ``imu.yaml``'s -- the same at every entry
@@ -440,7 +444,7 @@ def hold_d435i(depth_cfg, camera, *, accel_hz: int, gyro_hz: int, accel_gap_s: f
         owner = D435iOwner(depth_cfg=depth_cfg, accel_gap_s=accel_gap_s, depth_gap_s=depth_cfg.receive_gap_s,
                            gyro_hz=gyro_hz, accel_hz=accel_hz, rs=rs, lock=lock, now_ns=now_ns, camera=camera,
                            colour=bool(camera is not None and camera.color_enabled), host_id=host_id,
-                           image_id=image_id, device=dev)
+                           image_id=image_id, device=dev, provisional_ring=provisional_ring)
     except BaseException:
         lock.release()
         raise

@@ -212,6 +212,8 @@ class Recognition:
         self._ctx = None
         if self.observe is not None:
             self.observe.update(status=status, reason=reason)
+            if self.s.warnings is not None:  # the feed's quality warnings as the observation ended (2026-12-05)
+                self.observe["warnings"] = dict(self.s.warnings())
 
     def _range_current(self, fz) -> bool:
         rng = self.s.ranges.recognition_range(fz.pallet_id)
