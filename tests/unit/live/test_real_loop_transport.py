@@ -425,7 +425,8 @@ def _creeping(r, field, start, step):
     return state_
 
 
-@pytest.mark.parametrize("field,start,step", [("steering_rad", 0.0, 0.001534), ("lift_m", -0.0009, 0.0003)])
+@pytest.mark.parametrize("field,start,step", [("steering_rad", 0.0, 0.001534), ("lift_m", -0.0009, 0.0003),
+                                              ("lift_m", 0.0, 0.0001534)])  # one real lift count a STATE (round 37)
 def test_a_slow_adoption_tick_while_an_axis_still_creeps_at_its_hold_stays_the_emergency(field, start, step):
     """Codex transport round 36 P1: the steering one KTH count a STATE, or the lift creeping from under its hold's
     target to over it -- the newest STATEs do not show the axis settled at the confirmed hold: ①."""

@@ -69,7 +69,9 @@ AGED_SETTLED_STATES = 4  # the newest STATEs judged (10 ms apart: 30 ms of the M
 AGED_STATE_GAP_US = 25_000  # consecutive: no MCU-time gap over this between them
 AGED_STEER_TOL_RAD = 0.0016  # one KTH count (2*pi/4096 rad): from the target and the spread alike
 AGED_LIFT_TOL_M = 0.001  # the lift from the target
-AGED_LIFT_SPREAD_M = 0.0005  # and its spread over the STATEs
+# and its spread over the STATEs: one lift count (about 0.153 mm on the real board) and no more -- a lift still creeping
+# a count each STATE (15 mm/s) spreads three over four STATEs (Codex transport round 37 P1)
+AGED_LIFT_SPREAD_M = 0.0002
 OWNER_LOST = "send:recovery_owner_lost"  # the recovery guard's not_owner as the gate's ① (P4b §1-3 ⓑ)
 
 
