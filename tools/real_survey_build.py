@@ -148,16 +148,20 @@ def settings_view(settings: Settings) -> dict:
 def check_records(paths, settings: Settings) -> tuple[list, list]:
     """``(problems, records)``: ``(record, record_incomplete)`` for a record its ``.ok`` does not name or whose footer
     is not clean (a failed sync, a dropped row: plan 2.1), ``(record, settings_<what>)`` for each setting its header
-    names differently from the build's; ``records`` the clean ones' ``{name, sha256}``."""
-    from forklift_core.live.survey_record import clean_record
+    names differently from the build's, ``(record, record_buttons)`` unless it has one ``survey_start`` and one
+    ``survey_end`` row, the start first, ``(1, <why>)`` for a supplement that is not its survey's pair
+    (``survey_record.pair_problem``, the registration's rule: Codex C3c-2b sketch round 2 P2-5); ``records`` the
+    clean ones' ``{name, sha256}``. Each record is read once: the hash, header and buttons judged are those bytes."""
+    from forklift_core.live.survey_record import button_ns, clean_record_buttons, pair_problem
 
-    problems, records = [], []
+    problems, records, seen = [], [], {}
     for n, path in enumerate(paths):
-        clean = clean_record(path)
+        clean = clean_record_buttons(path)
         if clean is None:
             problems.append((n, "record_incomplete"))
             continue
-        head, _footer, digest = clean
+        head, _footer, digest, buttons = clean
+        seen[n] = (head, buttons)
         records.append({"name": Path(path).name, "sha256": digest})
         got = {"lidar_file": (head.get("lidar") or {}).get("sha256"),
                "chassis_urdf": (head.get("chassis_urdf") or {}).get("sha256"),
@@ -165,6 +169,16 @@ def check_records(paths, settings: Settings) -> tuple[list, list]:
         want = {"lidar_file": settings.lidar_sha256, "chassis_urdf": settings.chassis_sha256,
                 "vehicle_calibration": settings.calibration_id}
         problems += [(n, f"settings_{k}") for k in want if got[k] != want[k]]
+        start, end = button_ns(buttons, "survey_start"), button_ns(buttons, "survey_end")
+        if start is None or end is None or not start < end:
+            # one start and one end button each, the start first: the replay and the registration read these rows
+            # (Codex C3c-2b-1 code round 2 P2-2: two survey_end rows passed the build and failed the registration)
+            problems.append((n, "record_buttons"))
+    if len(paths) > 1 and 0 in seen and 1 in seen:
+        why = pair_problem(seen[0][0], button_ns(seen[0][1], "survey_end"), seen[1][0],
+                           button_ns(seen[1][1], "survey_start"))
+        if why is not None:
+            problems.append((1, why))
     return problems, records
 
 
@@ -192,17 +206,35 @@ def _laser_is_the_settings(laser: str, settings: Settings) -> bool:
     return got == tuple(float(v) for v in settings.laser_xyz_yaw)
 
 
-def make_inputs(paths, settings: Settings, origin_rear=(0.0, 0.0, 0.0)):
+def make_inputs(paths, settings: Settings, origin_rear=(0.0, 0.0, 0.0), send_all=None):
     """The choice's inputs: the main record placed on the site start (the site frame's origin, ``start_rear`` [0, 0,
-    0] by the site record's own rule)."""
+    0] by the site record's own rule). ``send_all``: ``(record, stamp_ns)`` keys of supplement scans sent whatever the
+    gate says (``select.json``'s, plan 2.3-6)."""
     from forklift_core.live.survey_build import SurveyInputs
 
+    hook = None
+    if send_all is not None:
+        keys = {(int(n), int(t)) for n, t in send_all}
+
+        def hook(c):
+            return (c.n, c.stamp_ns) in keys
     return SurveyInputs(list(paths), vehicle=settings.vehicle, params=settings.params, lidar_cfg=settings.lidar_cfg,
-                        origin_rear=origin_rear, rear_offset_m=settings.rear_offset_m)
+                        origin_rear=origin_rear, rear_offset_m=settings.rear_offset_m, send_all=hook)
 
 
 def _has_supplement(inputs) -> bool:
     return len(inputs.records) > 1 or any(n > 0 for n, _ in inputs.problems)
+
+
+def fit_records_ok(fit_records, records) -> bool:
+    """A fit is made from the main record alone (the first pass maps it alone, plan 2.3-6) and places a build of that
+    record, or of that record and its supplement (Codex C3c-2b sketch round 2 P2-1): ``fit_records`` exactly one
+    ``survey.jsonl``, ``records`` that one or that one and one ``survey_sup1.jsonl``."""
+    if not (isinstance(fit_records, list) and len(fit_records) == 1 and isinstance(fit_records[0], dict)
+            and fit_records[0].get("name") == "survey.jsonl" and isinstance(records, list)):
+        return False
+    return records == fit_records or (len(records) == 2 and records[0] == fit_records[0]
+                                      and isinstance(records[1], dict) and records[1].get("name") == SUPPLEMENT)
 
 
 def read_fit(path: Path, *, records, settings: Settings, first_report: Path) -> tuple[dict | None, str | None]:
@@ -220,7 +252,7 @@ def read_fit(path: Path, *, records, settings: Settings, first_report: Path) -> 
         return None, "fit_unreadable"
     if fit.get("ok") is not True or fit.get("problems") != [] or len(origin) != 3:
         return None, "fit_not_ok"
-    if fit.get("records") != records or fit.get("settings") != settings_view(settings):
+    if not fit_records_ok(fit.get("records"), records) or fit.get("settings") != settings_view(settings):
         return None, "fit_not_this_survey"
     try:
         first_raw = Path(first_report).read_bytes()
@@ -234,7 +266,7 @@ def read_fit(path: Path, *, records, settings: Settings, first_report: Path) -> 
 
 
 def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | None = None, fit=None,
-          pass_id: str | None = None, masker=None, mask_sha256: str | None = None) -> dict:
+          pass_id: str | None = None, masker=None, mask_sha256: str | None = None, send_all: dict | None = None) -> dict:
     """Every scan of ``inputs.sends()`` through ``exchange`` (``SlamLinkClient.exchange``: one reply per scan, a
     ``failed`` one raised), in order, each reply a row of ``out/sends.jsonl``. Ends at the first failure. ``ok``: every
     scan answered, each expected one ``processed`` and each start-up drop ``skipped``, and no problem from the choice
@@ -245,7 +277,8 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
     odometry was placed on in a second mapping; ``pass_id`` the token the pass's containers name too. ``masker``
     (``real_survey_erase.load_masker``, the final mapping): each scan's beams ending in the mask go as NaN, every row
     names them (``nan_beams``) and ``drive.json`` the mask (C3c-2 D5). ``laser``: the first sent scan's range limits,
-    the Karto laser slam_toolbox made (the erase check's)."""
+    the Karto laser slam_toolbox made (the erase check's). ``send_all``: the ``select.json`` the inputs' chosen
+    supplement scans came from (``{sha256, keys}``), named in ``drive.json`` (Codex C3c-2b sketch round 3 item 6)."""
     from forklift_core.live.survey_build import END_PROBLEMS
     from forklift_core.localization.slam_link import SlamLinkFailure
 
@@ -316,7 +349,7 @@ def drive(inputs, exchange, out: Path, *, records=None, settings: Settings | Non
               "forced": forced, "records": list(records or []),
               "settings": settings_view(settings) if settings is not None else None, "fit": fit,
               "pass_id": pass_id, "sends_sha256": digest.hexdigest(), "laser": laser,
-              "mask": None if masker is None else {"sha256": mask_sha256, **masked}}
+              "mask": None if masker is None else {"sha256": mask_sha256, **masked}, "send_all": send_all}
     (out / "drive.json").write_text(json.dumps(result, indent=1))
     return result
 
@@ -622,7 +655,7 @@ def site_check_report(report: dict, survey: Path, fit_raw: bytes, settings: Sett
     if report.get("frame") != "site_fitted" or (report.get("fit") or {}).get("sha256") != fit_sha:
         problems.append(["not_this_fit"])
     bad, records = check_records(survey_paths(survey), settings)
-    if bad or records != report.get("records") or records != fit.get("records"):
+    if bad or records != report.get("records") or not fit_records_ok(fit.get("records"), records):
         problems.append(["records_changed"])
     if not (settings_view(settings) == report.get("settings") == fit.get("settings")):
         problems.append(["settings_changed"])
@@ -929,7 +962,7 @@ def _site_survey_report(*, survey: Path, staged: list, final_raw: bytes, fit_raw
         reasons.append("fit_not_ok")  # the start placed past the operating start tolerance (2.2-6)
     paths = staged
     bad, records = check_records(paths, settings)
-    if bad or records != final.get("records") or records != fit.get("records"):
+    if bad or records != final.get("records") or not fit_records_ok(fit.get("records"), records):
         reasons.append("records_changed")
     if not (settings_view(settings) == final.get("settings") == fit.get("settings")):
         reasons.append("settings_changed")
@@ -1370,6 +1403,146 @@ def mask_build(build: Path, *, settings: Settings, slam_params: Path, no_auto: b
                "chains": sorted(mask["chains"]), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
+SELECT_KIND = "survey_supplement_select/1"
+SELECT_RADIUS_M = 3.0  # plan 2.3-6: a supplement scan within 3 m of a suspect's centre is sent whatever the gate says
+
+
+def supplement_keys(cands, end_graph, end_odom, centres, radius_m: float = SELECT_RADIUS_M) -> list:
+    """``[record, stamp_ns]`` of the supplement candidates (record > 0) whose site pose for the choice --
+    ``G_end o O_end^-1 o base`` (the main end node's graph pose, its sent odometry, the candidate's sent odometry:
+    Codex C3c rounds, agreement 1) -- lies within ``radius_m`` of a suspect's centre. The sends keep their own
+    odometry (plan 2.3-6); this pose only chooses."""
+    T = survey_site.compose(tuple(end_graph), survey_site.invert(tuple(end_odom)))
+    out = []
+    for c in cands:
+        if c.n < 1:
+            continue
+        x, y, _ = survey_site.compose(T, tuple(c.base))
+        if any(np.hypot(x - cx, y - cy) <= radius_m for cx, cy in centres):
+            out.append([int(c.n), int(c.stamp_ns)])
+    return out
+
+
+def main_end_problem(drive: dict, rows: list, nodes: dict, settings: Settings,
+                     start_rear) -> tuple[str | None, dict | None]:
+    """The main pass's end node, the node a supplement is placed on (plan 2.3-6, Codex C3c-2b sketch rounds 2-3
+    P2-2), judged on the pass files its report bound (``rse.read_pass``: Codex C3c-2b-1 code round 1 P2-3): the
+    drive's one forced ``end`` of record 0, processed, no end problem; the main record's last processed row is that
+    scan with the ``end`` role; one read-back node at its stamp; and that node's graph pose (rear axle) on the site
+    record's start at the operating start tolerance (``survey_site.start_check``, the report's ``supplement_end_ok``).
+    ``(None, end)`` or ``("supplement_end_not_at_start", end or None)``."""
+    why = "supplement_end_not_at_start"
+    ends = [f for f in drive.get("forced") or [] if f.get("role") == "end" and f.get("record") == 0]
+    if drive.get("end_problems") or len(ends) != 1 or ends[0].get("status") != "processed":
+        return why, None
+    last = [r for r in rows if r.get("record") == 0 and r.get("status") == "processed"]
+    if not last or "end" not in (last[-1].get("roles") or []) or last[-1].get("scan_id") != ends[0].get("scan_id") \
+            or last[-1].get("stamp_s") != ends[0].get("stamp_s"):
+        return why, None
+    forced = _forced_nodes(nodes, rows)["nodes"]
+    end = forced.get("end")
+    if end is None or end.get("scan_id") != ends[0]["scan_id"]:
+        return why, None
+    rear = graph_points(forced, settings.rear_offset_m, keys=("end",))["end"]
+    check = survey_site.start_check(rear, tuple(float(v) for v in start_rear))
+    view = {k: end[k] for k in ("scan_id", "stamp_s", "graph_pose", "odom")}
+    view["check"] = check
+    return (None if check["ok"] else why), view
+
+
+def select_build(build: Path, *, settings: Settings, slam_params: Path, layout_path: Path) -> tuple[int, dict]:
+    """``select BUILD`` (plan 2.3-6, Codex C3c-2b sketch round 1 D1-4): after the main pass (the main record alone,
+    fitted and masked), the suspects of its own map (``survey_erase.suspects`` on its own grid, not exempt) and the
+    supplement scans within 3 m of one (``supplement_keys``) into ``BUILD/select.json``, with what they were read
+    from: the main pass's report hash, map and bundle files, the fit and the two records. The control and final passes
+    send those keys (``drive --send-all``). Exit 0 with the file's hash; 1 ``supplement_end_not_at_start`` (survey
+    again: nothing to place the supplement on); 2 an input refusal (nothing written); 3 the file not written durably."""
+    from forklift_core.live import site_record as sr
+
+    build = Path(build).resolve()
+    out = build / "select.json"
+    read: dict = {}  # path from the build folder -> sha256 of the bytes this step read (select.json's inputs)
+
+    def take(path: Path) -> bytes:
+        p = Path(path).resolve()  # a relative path is the same file (Codex C3c-2b-1 code round 2 P2-1)
+        if build not in p.parents:
+            raise rse.Refused("select_input_outside_build", f"{path}: select reads the build's own copies")
+        raw = p.read_bytes()
+        read[str(p.relative_to(build))] = hashlib.sha256(raw).hexdigest()
+        return raw
+
+    try:
+        if out.exists():
+            raise rse.Refused("select_exists", str(out))
+        paths = survey_paths(build / "survey")
+        if len(paths) != 2:
+            raise rse.Refused("select_no_supplement", str(build / "survey"))
+        bad, records = check_records(paths, settings)
+        if bad:
+            raise rse.Refused("records_changed", json.dumps([list(p) for p in bad]))
+        fit_raw = take(build / "fit.json")
+        fit = json.loads(fit_raw)
+        fit_sha = hashlib.sha256(fit_raw).hexdigest()
+        if not (fit.get("ok") is True and fit_records_ok(fit.get("records"), records)
+                and fit.get("settings") == settings_view(settings)):
+            raise rse.Refused("fit_not_this_survey", str(build / "fit.json"))
+        mask_sha = hashlib.sha256(take(build / "mask.json")).hexdigest()
+        main = rse.read_pass(build / "main")
+        rep = main.report
+        # the main map's suspects bound what the supplement may clear: its pass is this build's main record on this
+        # fit with this build's mask (Codex C3c-2b-1 code round 1 P2-1)
+        if not (rep.get("ok") is True and rep.get("bundle_written") is True and rep.get("frame") == "site_fitted"
+                and (rep.get("fit") or {}).get("sha256") == fit_sha and rep.get("records") == records[:1]
+                and rep.get("settings") == settings_view(settings) and rep.get("mask_sha256") == mask_sha
+                and (main.drive.get("mask") or {}).get("sha256") == mask_sha
+                and (main.drive.get("fit") or {}).get("sha256") == fit_sha and main.drive.get("records") == records[:1]):
+            raise rse.Refused("main_build_not_ok", str(build / "main"))
+        record = sr.load_site_record(build / "survey" / "site_record.yaml",
+                                     data=take(build / "survey" / "site_record.yaml"))
+        why, end = main_end_problem(main.drive, main.rows, main.nodes, settings, record.start_rear)
+        if why is not None:
+            return 1, {"ok": False, "reason": why, "end": end}
+        bnd = rse.read_bundle(build / "main" / "bundle", rep.get("map_id"))
+        res = rse.karto_params(slam_params, take(slam_params))["resolution"]
+        zone = tuple(float(v) for v in record.zone)
+        objects = list(sr.load_site_layout(layout_path, data=take(layout_path)).fixed_objects)
+        grid = bnd.karto_grid(res)
+        lat = survey_erase.Lattice.around(grid, zone)
+        found = survey_erase.suspects(survey_erase.on_lattice(bnd.values, grid, lat),
+                                      survey_erase.zone_cells(lat, zone), lat, objects)
+        suspects = [f for f in found if f["exempt"] is None]
+        # the candidates from the bytes check_records hashed, never the folder again (Codex C3c-2b-1 code round 1
+        # P2-2: a record swapped between the hash and the replay would choose keys from other scans)
+        raws = {}
+        for r, path in zip(records, paths, strict=True):
+            raws[r["name"]] = Path(path).read_bytes()
+            if hashlib.sha256(raws[r["name"]]).hexdigest() != r["sha256"]:
+                raise rse.Refused("records_changed", r["name"])
+        with rse.record_snapshot(raws) as snap:
+            inputs = make_inputs(snap, settings, origin_rear=fit["origin_rear"])
+            keys = supplement_keys(inputs.candidates(), end["graph_pose"], end["odom"],
+                                   [f["centre"] for f in suspects])
+    except rse.Refused as exc:
+        return 2, {"ok": False, "reason": exc.reason, "detail": str(exc)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
+        return 2, {"ok": False, "reason": "select_unreadable", "detail": f"{type(exc).__name__}: {exc}"}
+    data = {"kind": SELECT_KIND, "build": int(build.name[1:]), "records": records, "fit_sha256": fit_sha,
+            "mask_sha256": mask_sha,
+            "main": {"report_sha256": main.report_sha256, "map_id": bnd.map_id, "bundle": bnd.files,
+                     "pass_files": main.files},
+            "inputs": dict(sorted(read.items())), "end": end, "radius_m": SELECT_RADIUS_M, "suspects": suspects,
+            "keys": keys}
+    raw = json.dumps(data, indent=1).encode()
+    try:
+        _publish(out, raw)
+    except FileExistsError as exc:  # another select published first (Codex C3c-2b-1 code round 1 P2-5)
+        return 2, {"ok": False, "reason": "select_exists", "detail": str(exc)}
+    except OSError as exc:  # NotDurable included: not a verdict on the drive
+        return 3, {"ok": False, "reason": "select_not_written", "detail": f"{type(exc).__name__}: {exc}"}
+    return 0, {"ok": True, "select": str(out), "suspects": len(suspects), "keys": len(keys),
+               "sha256": hashlib.sha256(raw).hexdigest()}
+
+
 INPUT_REASONS = ("input_changed", "records_changed", "settings_changed", "site_record_changed",
                  "site_layout_changed", "settings_not_the_copies")
 
@@ -1549,7 +1722,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("laser", "check", "drive", "bundle", "fit", "site-check", "report", "l4", "all", "l4-script",
-                 "code-sha256", "mask", "mask-empty", "recount-check"):
+                 "code-sha256", "mask", "mask-empty", "recount-check", "select"):
         p = sub.add_parser(name)
         p.add_argument("--vehicle", type=Path, default=ROOT / "config" / "real" / "vehicle.yaml")
         p.add_argument("--lidar", type=Path, default=ROOT / "config" / "real" / "lidar.yaml")
@@ -1567,10 +1740,17 @@ def main(argv=None) -> int:
             p.add_argument("--mask", type=Path, default=None, help="with --fit: the build's mask.json (the final)")
             p.add_argument("--slam-params", type=Path, default=None, help="with --mask: the mapping parameters")
             p.add_argument("--mask-sha256", default=None, help="with --mask: the hash the mask step printed")
+            p.add_argument("--send-all", type=Path, default=None,
+                           help="with --fit: the build's select.json (both records: the supplement scans it chose)")
+            p.add_argument("--send-all-sha256", default=None, help="with --send-all: the hash the select step printed")
         if name == "mask":
             p.add_argument("build", type=Path, help="the build folder b<k> (its first pass, fit and survey copy)")
             p.add_argument("--slam-params", type=Path, required=True)
             p.add_argument("--no-auto-erase", action="store_true", help="hand rectangles only")
+        if name == "select":
+            p.add_argument("build", type=Path, help="the build folder b<k> after its main pass")
+            p.add_argument("--slam-params", type=Path, required=True)
+            p.add_argument("--site-layout", type=Path, required=True)
         if name == "mask-empty":
             p.add_argument("mask_file", type=Path)
             p.add_argument("--sha256", required=True, help="the hash the mask step printed")
@@ -1658,6 +1838,10 @@ def main(argv=None) -> int:
                                      slam_params=a.slam_params, make_inputs=make_inputs)
         print(json.dumps(out, indent=1))
         return 0
+    if a.cmd == "select":
+        rc, line = select_build(a.build, settings=settings, slam_params=a.slam_params, layout_path=a.site_layout)
+        print(json.dumps(line))
+        return rc
     if a.cmd == "mask":
         rc, line = mask_build(a.build, settings=settings, slam_params=a.slam_params, no_auto=a.no_auto_erase)
         print(json.dumps(line))
@@ -1766,9 +1950,33 @@ def main(argv=None) -> int:
                 bad = [*bad, (0, "mask_unreadable", f"{type(exc).__name__}: {exc}")]
             except rse.Refused as exc:
                 bad = [*bad, (0, exc.reason, str(exc))]
+        send_all = keys = None
+        if a.cmd == "drive" and a.send_all is not None and not bad:
+            why = None
+            try:
+                sel_raw = a.send_all.read_bytes()
+                sel = json.loads(sel_raw)
+                sel_sha = hashlib.sha256(sel_raw).hexdigest()
+                if fit is None or not a.send_all_sha256 or sel_sha != a.send_all_sha256:
+                    why = "the file is not the one the select step printed (or no --fit)"
+                elif not isinstance(sel, dict) or sel.get("kind") != SELECT_KIND or sel.get("records") != records \
+                        or len(records) != 2 or sel.get("fit_sha256") != fit["sha256"]:
+                    why = "made of other records or another fit"
+                elif not (isinstance(sel.get("keys"), list) and all(
+                        isinstance(k, list) and len(k) == 2 and all(type(v) is int for v in k) and k[0] >= 1
+                        for k in sel["keys"])):
+                    why = "its keys are not [record >= 1, stamp_ns] integer pairs"
+                else:
+                    keys = [(n, t) for n, t in sel["keys"]]
+                    send_all = {"sha256": sel_sha, "keys": len(keys)}
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                why = f"{type(exc).__name__}: {exc}"
+            if why is not None:
+                bad = [*bad, (0, "select_not_this_build", why)]
         if not bad and a.cmd == "drive":
             try:
-                inputs = make_inputs(paths, settings, origin_rear=fit["origin_rear"] if fit else (0.0, 0.0, 0.0))
+                inputs = make_inputs(paths, settings, origin_rear=fit["origin_rear"] if fit else (0.0, 0.0, 0.0),
+                                     send_all=keys)
             except Exception as exc:  # noqa: BLE001 -- reported, and the batch must not wait on the bridge
                 bad = [(0, "inputs_unreadable", f"{type(exc).__name__}: {exc}")]
         if bad or a.cmd == "check":
@@ -1791,7 +1999,7 @@ def main(argv=None) -> int:
         client = slam_link.SlamLinkClient(a.socket, timeout_s=120.0)
         try:
             result = drive(inputs, client.exchange, a.out, records=records, settings=settings, fit=fit,
-                           pass_id=a.pass_id, masker=masker, mask_sha256=mask_sha)
+                           pass_id=a.pass_id, masker=masker, mask_sha256=mask_sha, send_all=send_all)
         finally:
             client.close()  # the bridge ends on it and slam_toolbox writes its graph (SLAM_SERIALIZE)
         print(json.dumps({k: result[k] for k in ("ok", "complete", "sent", "replies", "failed", "problems",
