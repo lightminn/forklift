@@ -291,7 +291,10 @@ class D435iOwner:
             receive_gap_ns=int(round(self.depth_cfg.receive_gap_s * 1e9)), capacity=cam.ring_capacity,
             queue_max=cam.queue_max, color_pair_max_ns=int(round(cam.color_pair_max_s * 1e9)),
             camera_generation=1, profile_sha256=self.profile_sha256, mount_record=self.mount_record,
-            clock=lambda: int(self._now()), loss_probe=self.loss_probe)
+            clock=lambda: int(self._now()), loss_probe=self.loss_probe,
+            # no approved depth bound: the frames kept as provisional under depth.yaml's provisional bound, for the
+            # recognition's still observation only (feed plan 7); the IMU timing approval is not read here
+            provisional_depth_bound_ns=int(round(float(self.depth_cfg.provisional_delay_bound_s) * 1e9)))
         self.ring = ring
         # read after the ring is published: a callback entered before this cannot reach it (Codex 5b-1 round 2 P3)
         self.ring_start_ns = int(self._now())

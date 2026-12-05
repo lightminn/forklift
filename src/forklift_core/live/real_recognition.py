@@ -60,6 +60,7 @@ class Setup:
     n_c: int = 15
     timeout_ns: int = 5_000_000_000      # observe_timeout_s (provisional 5 s)
     ttl_ns: int = 60_000_000_000         # candidate_ttl_s (provisional 60 s)
+    warnings: Callable[[], dict] | None = None  # the feed's quality warnings (2026-12-05 feed plan), shown as they are
 
 
 class SyncWorker:
@@ -421,6 +422,7 @@ class Recognition:
                             "targets_revision": reg.targets_revision, "scope": SCOPE[reg.stage],
                             "valid": why is None, "why": why}
         return {"enabled": True, "approved": self.approved, "observe_only": bool(observe_only),
+                "warnings": {} if self.s.warnings is None else dict(self.s.warnings()),
                 "observe": None if self.observe is None else dict(self.observe), "candidates": cands,
                 "registration": registration}
 

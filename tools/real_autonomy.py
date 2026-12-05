@@ -361,6 +361,24 @@ def _open_board(factory, device, rlt, held, end) -> int | None:
     return None
 
 
+def _bundled_spec():
+    """(spec, sha256 of the measurement bytes) of the bundled toy pallet, or None when the file does not build
+    (recognition then stays off as ``no_spec``; the run goes on)."""
+    import hashlib
+
+    import yaml
+
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))  # tools.bundled_spec imports tools.bundled_pallet_model
+    from tools.bundled_spec import DEFAULT_MEASUREMENTS, build
+
+    try:
+        raw = Path(DEFAULT_MEASUREMENTS).read_bytes()
+        return build(yaml.safe_load(raw.decode("utf-8"))), hashlib.sha256(raw).hexdigest()
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError):
+        return None
+
+
 def _hold_d435i_owner(cfgs):
     """The D435i owner from the configs prep kept (5b-2b): its serial locked, the owner built with that lock; nothing
     written to the device until the holder starts it."""
@@ -489,11 +507,19 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         end["reason"] = f"scan_socket:{type(err).__name__}:{err}"
         return 2
     try:
+        owner = None if held.owner_hold is None else held.owner_hold.owner
         held.sources = sources = rr.make_real_sources(prep, host, tr, scan_sock=sock, slam_socket=args.slam_bridge,
                                                       imu_device=held.owner_face,
-                                                      connect_timeout_s=max(0.001, _remaining(deadline)))
+                                                      connect_timeout_s=max(0.001, _remaining(deadline)),
+                                                      owner=owner,
+                                                      recognition_spec=None if owner is None else _bundled_spec())
         if args.imu_device is not None:  # C7's answer for the owner's IMU, with its reason (5b-2 plan step 5)
             record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified), "reason": sources.imu_reason})
+        # the recognition feed (2026-12-05 feed plan): on, or off with its reason -- never a refusal of the run
+        record.put({"t": "recognition_feed", "on": sources.recognition is not None,
+                    "reason": sources.recognition_reason,
+                    "warnings": None if sources.recognition is None or sources.recognition.warnings is None
+                    else sources.recognition.warnings()})
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
         held.run = run = rr.assemble_run(prep, sources, events=record.put)
     except AssemblyRefused as err:
