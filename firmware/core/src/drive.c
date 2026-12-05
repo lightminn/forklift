@@ -1959,9 +1959,16 @@ static void handle_drive(drive *d, const link_msg *m)
     d->wheel_target[0] = clip(c->left_wheel_rad_s, -w, w, &limited);
     d->wheel_target[1] = clip(c->right_wheel_rad_s, -w, w, &limited);
     if (!d->steer_cut) { /* a cut axis's command is checked above and ignored (plan 1.3) */
-        /* inside the joint limits by the command margin: a target never sits on the limit (fault stays there) */
-        d->steer_target = clip(c->steering_rad, cfg->steer.min_joint + cfg->steer_command_margin,
-                               cfg->steer.max_joint - cfg->steer_command_margin, &limited);
+        /* inside the joint limits by the command margin, so a target never sits on the limit the fault judges --
+           except that an axis already in the margin band may be held where it is (the host's stop and wait frames
+           carry the measured angle and move nothing): never pulled in, never pushed further out */
+        float lo = cfg->steer.min_joint + cfg->steer_command_margin;
+        float hi = cfg->steer.max_joint - cfg->steer_command_margin;
+        if (d->steer.valid) {
+            lo = fmaxf(fminf(lo, d->steer.position), cfg->steer.min_joint);
+            hi = fminf(fmaxf(hi, d->steer.position), cfg->steer.max_joint);
+        }
+        d->steer_target = clip(c->steering_rad, lo, hi, &limited);
     }
     if (!(c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) && !d->lift_cut) {
         d->lift_target = clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited);

@@ -788,6 +788,19 @@ static void steer_command_margin(void)
     tick();
     CHECK(!(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE));
     CHECK(d.mode != DRIVE_MODE_FAULT);
+    /* a hold frame at the measured angle (the host's control stop and wait frames) moves nothing: an axis already in
+       the margin band may be held where it is, never pulled in, never pushed further out (Codex steer r1 P2-1) */
+    float here = d.steer.position;
+    CHECK(here > 0.45f);
+    send(drive_msg(83, 0, 0, here, 150, echo_now()));
+    CHECK(!d.limited);
+    CHECK_NEAR(d.steer_target, here, 1e-6);
+    send(drive_msg(84, 0, 0, 0.5f, 150, echo_now())); /* further out than it is: held where it is */
+    CHECK(d.limited);
+    CHECK_NEAR(d.steer_target, here, 1e-6);
+    send(drive_msg(85, 0, 0, 0.46f, 150, echo_now())); /* inward is free */
+    CHECK(!d.limited);
+    CHECK_NEAR(d.steer_target, 0.46, 1e-6);
     set_steer(0.52);
     tick();
     CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);

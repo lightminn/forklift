@@ -45,6 +45,9 @@ int main(void)
     CHECK((uint64_t)FW_LIFT_STEP_PER_MS * FW_LIFT_GAP_US <= (uint64_t)(2048u - FW_LIFT_ZERO_NEAR) * 1000u);
     CHECK((double)FW_LIFT_MAX_MOTOR_RPS * 4096.0 * FW_LIFT_GAP_US / 1e6 <= 2048.0 - FW_LIFT_ZERO_NEAR);
     CHECK(c->vehicle_calibration == FW_VEHICLE_CALIBRATION_ID_U32);
+    /* the steering command clip's margin is vehicle.yaml steering_control.command_margin_rad (the host's clip) */
+    CHECK(c->steer_command_margin == FW_STEER_COMMAND_MARGIN_RAD && c->steer_command_margin > 0.0f);
+    CHECK(c->steer.min_joint == FW_STEER_MIN_RAD && c->steer.max_joint == FW_STEER_MAX_RAD);
     /* IPROPI on the ADC pins is unprotected on schematic V1.0: outputs stay locked by default
        (plan 5 precondition, lead decision Q6); only the gated commissioning build opens them
        (motor output design 2). */
