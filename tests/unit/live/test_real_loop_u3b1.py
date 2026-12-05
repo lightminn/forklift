@@ -39,6 +39,18 @@ def test_a_straight_forward_plan_passes_and_extract_is_not_judged():
     assert SEG == ((0.0, 0.0), (2.0, 0.0)) and rca.path_refusal(plan, SEG) is None
 
 
+def test_the_full_transport_stages_are_not_judged_by_case_a():
+    """Transport plan PR-a 9 (no code change): only approach and insert are case A's driven stages -- a reversing or
+    off-corridor extract, transport, withdraw or return leg (planned live later) is no refusal, and a missing one is
+    none either (the 2026-12-05 decision: no new refusals; path_refusal itself stays as the user's held item)."""
+    off = _stage([(2.0, 0.0), (2.0, 1.0), (0.0, 1.5)], [-1, -1, 1])
+    plan = SimpleNamespace(approach=_stage([(0.0, 0.0), (1.0, 0.0)]), insert=_stage([(1.0, 0.0), (2.0, 0.0)]),
+                           extract=off, transport=off, withdraw=off, return_home=off)
+    assert rca.DRIVEN_STAGES == ("approach", "insert") and rca.path_refusal(plan, SEG) is None
+    bare = SimpleNamespace(approach=plan.approach, insert=plan.insert)
+    assert rca.path_refusal(bare, SEG) is None
+
+
 @pytest.mark.parametrize("approach, insert, why", [
     ([(0.0, 0.0), (1.0, 0.11)], [(1.0, 0.0), (2.0, 0.0)], "case_a:approach_outside_corridor"),  # an S within 15 deg
     ([(0.0, 0.0), (1.0, 0.0)], [(1.0, 0.0), (2.2, 0.0)], "case_a:insert_outside_corridor"),  # past the insert end
