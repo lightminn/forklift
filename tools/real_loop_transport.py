@@ -114,6 +114,59 @@ class LoopTtyTransport:
         self._host = None
         self.resyncs = 0
         self.read_done_ns: int | None = None
+        self._ownership = None  # the recovery claim (RealTtyTransport.open, or ``claim`` on a HIL pty; PR-a 6)
+
+    # --- the durable recovery record's claim (P4b-1; the HIL link's opt-in claim, transport plan PR-a 6) ----------
+    @property
+    def ownership(self):
+        """This link's claim on the durable recovery record, or None (no claim asked: inert). Read it per action."""
+        return self._ownership
+
+    def claim(self, run_id: str, path: str, recovery_paths):
+        """The HIL link's explicit claim (transport plan PR-a 6): the record in ``recovery_paths`` (a run's own state
+        directory, never the vehicle's) claimed on this fd's node; published as ``ownership``."""
+        from forklift_core.live import recovery_record as rec
+
+        if self._ownership is not None:
+            raise ValueError("this link already holds a claim")
+        self._ownership = rec.claim_ownership(run_id, rec.mcu_lock_of(self.fd, path), recovery_paths)
+        return self._ownership
+
+    def release_claim(self, timeout_s: float = 1.0) -> bool:
+        """Release the claim (twice at most) before the caller closes the fd; True when released or none held."""
+        own = self._ownership
+        if own is None:
+            return True
+        if not _release_twice(own, timeout_s):
+            return False
+        self._ownership = None
+        return True
+
+    def _motion_frame(self, f) -> bool:
+        return getattr(f, "kind", None) in ("ARM", "DRIVE")
+
+    motion_purpose = "autonomy"  # the recovery guard's actor for this executor's ARM / DRIVE (P4b-1 1-3; L3 adds more)
+
+    # P4b-2b (design 22nd edition §2): (frame) -> (verify, beside name or None) | None, set by the executor (the
+    # recognition missions, plan 10b): verify(guard) -> refusal reason | None runs per piece in the autonomy gate
+    send_verify = None
+
+    def _guard_args(self, f):
+        """(actor, kwargs) or (actor, kwargs, verify) for the loop's recovery guard, or None (outside it: DISARM,
+        STOP and everything else). A ``beside`` name rides in the kwargs so the guard reads that file under its lock."""
+        if not self._motion_frame(f):
+            return None
+        extra = None if self.send_verify is None else self.send_verify(f)
+        if extra is None:
+            return self.motion_purpose, {}
+        verify, beside = extra
+        if beside is not None:
+            from forklift_core.live.recovery_record import BESIDE_NAMES
+
+            if beside not in BESIDE_NAMES:  # refused here, inside the gate's chooser check (Codex round 2 P2)
+                raise ValueError(f"beside file {beside!r} is not one of {sorted(BESIDE_NAMES)}")
+        return self.motion_purpose, ({} if beside is None else {"beside": beside}), verify
+
 
     # --- the loop's contract -------------------------------------------------------------------------------------
     @property
@@ -384,11 +437,6 @@ class RealTtyTransport(LoopTtyTransport):
         self.abandoned = False  # a release that timed out twice: terminal -- no write, no close, no reopen (1-5)
         self._fd_closed = False
 
-    @property
-    def ownership(self):
-        """This link's claim on the durable recovery record, or None (no claim asked: inert). Read it per action."""
-        return self._ownership
-
     @classmethod
     def open(cls, path: str, *, opener=None, lock=None, product_reader=None, serial_reader=None, allow_pty=False,
              claim: str | None = None, recovery_paths=None, **kw):
@@ -513,31 +561,6 @@ class RealTtyTransport(LoopTtyTransport):
     @property
     def last_boot(self) -> int | None:
         return self._last_boot
-
-    def _motion_frame(self, f) -> bool:
-        return getattr(f, "kind", None) in ("ARM", "DRIVE")
-
-    motion_purpose = "autonomy"  # the recovery guard's actor for this executor's ARM / DRIVE (P4b-1 1-3; L3 adds more)
-
-    # P4b-2b (design 22nd edition §2): (frame) -> (verify, beside name or None) | None, set by the executor (the
-    # recognition missions, plan 10b): verify(guard) -> refusal reason | None runs per piece in the autonomy gate
-    send_verify = None
-
-    def _guard_args(self, f):
-        """(actor, kwargs) or (actor, kwargs, verify) for the loop's recovery guard, or None (outside it: DISARM,
-        STOP and everything else). A ``beside`` name rides in the kwargs so the guard reads that file under its lock."""
-        if not self._motion_frame(f):
-            return None
-        extra = None if self.send_verify is None else self.send_verify(f)
-        if extra is None:
-            return self.motion_purpose, {}
-        verify, beside = extra
-        if beside is not None:
-            from forklift_core.live.recovery_record import BESIDE_NAMES
-
-            if beside not in BESIDE_NAMES:  # refused here, inside the gate's chooser check (Codex round 2 P2)
-                raise ValueError(f"beside file {beside!r} is not one of {sorted(BESIDE_NAMES)}")
-        return self.motion_purpose, ({} if beside is None else {"beside": beside}), verify
 
     def _os_write(self, data: bytes, path: str, frame=None) -> int | None:
         """No byte -- frame, continuation or poison -- once the transport was discarded (round 1 P2-2): abandoned, the

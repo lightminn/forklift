@@ -657,3 +657,59 @@ def test_full_transport_is_refused_outside_the_hil_run(tmp_path, capsys, argv):
 def test_full_transport_parses_off_by_default():
     assert tool.build_parser().parse_args(["--dry-assemble"]).full_transport is False
     assert tool.build_parser().parse_args(["--run", "--hil", "--full-transport"]).full_transport is True
+
+
+def test_the_operating_board_opens_with_the_runs_recovery_claim(monkeypatch):
+    """Transport plan PR-a 6: the operating factory opens the board with this run's claim on the durable recovery
+    record (one run id per executor start, default state directory) -- without it ``ownership`` is None and the
+    loop's recovery tick, insert record and record close all stay inert."""
+    import real_loop_transport as rlt
+
+    calls = []
+    monkeypatch.setattr(rlt.RealTtyTransport, "open",
+                        classmethod(lambda cls, path, **kw: calls.append((path, kw)) or "TR"))
+    factory = tool._operating_factory(rlt, "run-7")
+    assert factory("/dev/serial/by-id/x") == "TR"
+    assert calls == [("/dev/serial/by-id/x", {"claim": "run-7"})]
+    a, b = tool.new_run_id(), tool.new_run_id()
+    assert isinstance(a, str) and a and a != b
+
+
+# --- transport plan PR-a 6: the HIL run's opt-in recovery claim ----------------------------------------------------
+@pytest.mark.parametrize("argv", [
+    ["--dry-assemble"],
+    ["--run", "--client", "real", "--device", "/dev/null"],
+])
+def test_recovery_state_is_refused_outside_the_hil_run(tmp_path, capsys, argv):
+    assert tool.main([*argv, "--recovery-state", str(tmp_path / "state")]) == 2
+    rec = json.loads(capsys.readouterr().out)
+    assert rec["refused"] == ["recovery_state_hil_only"] and rec["opened"] == []
+
+
+def test_the_hil_claim_is_taken_in_the_runs_state_directory_and_released_before_the_pty_closes(tmp_path):
+    import os
+    import tty
+
+    import real_loop_transport as rlt
+
+    from forklift_core.live import recovery_record as rec
+
+    assert tool.build_parser().parse_args(["--run", "--hil"]).recovery_state is None
+    m, s = os.openpty()
+    tty.setraw(s)
+    order = []
+    try:
+        tr = rlt.LoopTtyTransport(s)
+        own = tool._hil_claim(tr, s, tmp_path / "state", "run-h")
+        assert tr.ownership is own and (tmp_path / "state" / rec.RECORD_NAME).exists()
+        assert own.record.opened["unconfirmed"] is True  # a fresh state directory: the record opens unconfirmed
+        held = SimpleNamespace(claimed=tr, pty=SimpleNamespace(close=lambda: order.append(
+            ("pty_close", tr.ownership is None)) or 0), server=None, run=None, sources=None)
+        end = {}
+        record = SimpleNamespace(put=lambda row: None, close=lambda end: True)
+        tool._cleanup(held, SimpleNamespace(jobs=None), record, end)
+        assert order == [("pty_close", True)] and end["claim_released"] is True
+        assert not own.still_current()
+    finally:
+        os.close(m)
+        os.close(s)

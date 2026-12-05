@@ -315,3 +315,25 @@ def test_nothing_reaches_the_fd_after_discard(times_out):
     host = EmptyHost()
     t.transmit(host, 0, lambda f, write: write() or True)
     assert writes == []
+
+
+def test_the_hil_link_takes_a_claim_on_its_pty_guards_motion_and_releases_before_close(tmp_path):
+    """Transport plan PR-a 6: the HIL ``LoopTtyTransport`` takes an explicit claim (opt-in, a run's own state
+    directory) on its pty: ``ownership`` published, a missing record opened unconfirmed, ARM/DRIVE inside the loop's
+    recovery guard (``_guard_args``), and ``release_claim`` ends it before the fd is closed. Without a claim nothing
+    changes: ``ownership`` None."""
+    m, s = pair()
+    try:
+        t = rlt.LoopTtyTransport(s)
+        assert t.ownership is None
+        assert t._guard_args(SimpleNamespace(kind="DRIVE")) == ("autonomy", {})
+        assert t._guard_args(SimpleNamespace(kind="DISARM")) is None
+        own = t.claim("run-hil", os.ttyname(s), paths(tmp_path))
+        assert t.ownership is own and own.record.status == "open" and own.record.opened["unconfirmed"] is True
+        assert own.still_current()
+        assert t.release_claim() is True
+        assert not own.still_current() and t.ownership is None
+        assert not closed(s)  # the caller closes the fd after the release
+    finally:
+        os.close(m)
+        os.close(s)
