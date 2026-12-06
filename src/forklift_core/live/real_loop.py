@@ -3950,6 +3950,10 @@ class RealLoop:
             # the next tick's cusp watch: a stand the obstacle side holds is the layer's (Codex PR-a ind. round 1 P2-2;
             # after the permission's branches, round 3 P2-1)
             note_(bool(obstacle_hold or obstacle_zero_ or layer_stop is not None))
+        if obstacle_hold or obstacle_zero_ or layer_stop is not None:
+            # PR-b 4+0 (Codex PR-b round 22 P2): this tick's stand is the obstacle side's (its zero limit with or
+            # without a hold, or a layer stop) -- a stall the monitor decided in this tick's follow is withdrawn
+            self._withdraw_stall_this_tick()
         self._wait_reason = None
         if permit.state in (ra.READY, ra.DRIVING):
             if layer_stop is not None:

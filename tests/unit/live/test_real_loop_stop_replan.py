@@ -392,3 +392,28 @@ def test_an_end_stall_whose_drive_turns_into_a_wait_at_the_first_byte_is_withdra
     assert m.stop is None and m.records[-1].get("withdrawn") is True
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_an_end_stall_on_a_tick_the_obstacle_permission_zeroes_without_a_hold_is_withdrawn(monkeypatch):
+    """Codex PR-b round 22 P2: the permission's own zero (``occupied`` at the path-blocked bound, no motion hold) on
+    the stall's tick -- that stand is the obstacle side's, so the end stall is not confirmed; the arrival comes the
+    normal way."""
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    done = inject(r, monkeypatch, "end_stall", phase="return_home",
+                  when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04)
+    orig = r.core.permission
+    zeroed = []
+
+    def permission(*a, **kw):
+        p = orig(*a, **kw)
+        if done and not zeroed:
+            zeroed.append(True)
+            p.requested_speed, p.allowed, p.obstacle_hold = 0.0, 0.0, False  # the occupied zero, no hold
+        return p
+    monkeypatch.setattr(r.core, "permission", permission)
+    detect_tick(r, done)
+    assert zeroed
+    m = r.core.hooks.cusp_monitor()
+    assert m.stop is None and m.records[-1].get("withdrawn") is True
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
