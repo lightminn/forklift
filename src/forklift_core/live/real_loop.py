@@ -580,6 +580,7 @@ class RealLoop:
         # first ARM is written (Codex round 5 P2-2: the eyes' tolerance is from what they saw, not from the submit)
         self._d5_used_span: dict | None = None
         self._rear_now = None  # this tick's control rear pose (the transmit gate's start comparison)
+        self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece passed its region check
         # 10b-2 (plan decision 2): a B/C mission's first moving DRIVE until a STATE proves it applied, the per-write
         # refusal latched for its mission, and the B end kept until the DISARM and the hold release (the handoff)
         self._first_drive: dict | None = None
@@ -2674,6 +2675,97 @@ class RealLoop:
             return record["why"]
         return None
 
+    def _c_envelope(self, booked) -> dict:
+        """The stopping envelope of a C insert piece (plan "Refusal inputs", R3): B's transmit sweep model at the larger
+        of the piece's speed and the motion the truck may still have -- the travel to a stop (latency and deceleration)
+        and over it the yaw and the rear axle's sideways move at the curvature the wheels can have through it (the
+        larger of the measured steering's and the piece's command; the mechanical range's largest without them);
+        ``stop_m`` adds the permission's margin along (the reach)."""
+        model = self._b_stop_model()
+        motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
+        v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
+        travel = v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"]))
+        # the curvature the truck can have through that stop: its wheels between the measured steering and this
+        # piece's command (the MCU slews toward the command and holds it after the expiry) -- the larger of the two;
+        # without a measured steering or a command, the mechanical range's largest
+        kappa, basis = float(model["kappa_max_inv_m"]), "mechanical"
+        q_meas, q_cmd = self._measured_steering(), self._steer_of.get(int(booked.seq) & 0xFFFF)
+        k_meas = None if q_meas is None or not math.isfinite(q_meas) else self.kin.held_curvature((q_meas,))
+        k_cmd = None if q_cmd is None else self.kin.held_curvature(tuple(float(x) for x in q_cmd))
+        if k_meas is not None and k_cmd is not None:
+            kappa, basis = max(abs(float(k_meas)), abs(float(k_cmd))), "measured_and_command"
+        # the turn and the sideways move come from the travel itself; the permission's margin is a clearance kept, not
+        # distance driven, so it is added along (the reach) only
+        yaw = kappa * travel
+        lateral = (1.0 - math.cos(yaw)) / kappa if kappa > 0.0 else 0.0
+        return {"speed_mps": v, "travel_m": travel, "stop_m": travel + float(model["margin_m"]), "yaw_rad": yaw,
+                "lateral_m": lateral, "kappa_inv_m": kappa, "kappa_basis": basis}
+
+    def _c_insert_write_refusal(self, booked):
+        """10b-3b-2 (plan items 2, 3 and 8; R3, R4, R5): a C mission's check on every moving insert piece, the first
+        and its continuations alike, bound to the mission and the phase (not ``_recognition_write_check``'s first-frame
+        proof), judged once the insert record is durable. The mission's first insert piece also judges ``c_region``
+        again on the installed result of the current key -- the exemption's snapshot (a result still installing
+        waits) -- with its placed scans' ages. Every piece: the measured fit over the stopping envelope
+        (``insert_fit_bound`` / ``insert_yaw_bound``) and, with a measured usable depth, the reach at the stop
+        (``past_forward_limit``). The pocket height has no measured entry or blade top yet: the warning
+        ``pocket_height_estimated`` (R4). (reason, class) or None."""
+        from forklift_core.live import c_region as cr
+        from forklift_core.live import fork_trial as ft
+        from forklift_core.live.recognition_worker import compose
+
+        fz, rec_ = self.frozen, self.recognition
+        reg = None if rec_ is None else rec_.registration
+        mid = self.core.commands.mission_id
+        if reg is None or reg.register_serial != fz.register_serial or "c_region" not in reg.extra:
+            return "c_registration_lost", "alarm"
+        region = reg.extra["c_region"]
+        cm = self.core.state.setdefault("c_mission", {})
+        writes = cm.setdefault("insert_writes", {"judged": 0})
+        if self._c_first_write != mid:
+            if self.real_layer is not None:
+                if self.real_layer.installing(ignore_correction=False):
+                    return "wait:c_exemption_snapshot", "wait"
+                got = self.real_layer.installed_c_raw()
+                cfg, lidar_m = self.c_grid
+                spec = rec_.s.spec
+                tc = cr.transition_check(region, face_odom=reg.candidate.face_odom,
+                                         correction=self.real_layer.installed_correction(),
+                                         placed=None if got is None else got[1], config=cfg,
+                                         lidar_m=float(lidar_m), depth_m=float(spec.deck_depth_m),
+                                         width_m=float(spec.deck_width_m))
+                writes["first_region"] = tc
+                if tc["why"] is not None:
+                    return tc["why"], "alarm"
+            self._c_first_write = mid
+            if "pocket_height_estimated" not in cm.setdefault("warnings", []):
+                cm["warnings"].append("pocket_height_estimated")  # R4: no measured entry or blade top yet
+        env = self._c_envelope(booked)
+        applied = self.core._applied_now()  # noqa: SLF001
+        rear = compose(applied, self.odom_pose)
+        face = compose(applied, reg.candidate.face_odom)
+        fit = rec_.s.fork_fit
+        fit_ = cr.fit_check(fit, rear=rear, face=face, recog=region["recognition"],
+                            envelope=(env["lateral_m"], env["yaw_rad"]))
+        writes["judged"] = int(writes.get("judged", 0)) + 1
+        writes["last"] = {"envelope": env, "fit": fit_}
+        if fit_["why"] is not None:
+            return {"lateral": "insert_fit_bound", "yaw": "insert_yaw_bound"}[fit_["why"]], "alarm"
+        usable = None if fit is None or getattr(fit, "basis", "trial") != "trial" else fit.usable_depth_m
+        if usable is not None:
+            tip = float(fit_["along_m"]) + float(self.core.geometry.axle_to_fork_tip_m)  # tips past the face
+            yaw_deg = math.degrees(abs(float(fit_["yaw_rad"])) + abs(float(region["recognition"][2]))
+                                   + env["yaw_rad"])
+            blades = rec_.s.fork_blades
+            corner = 0.0 if blades is None else ft.outer_corner_m(blades)
+            lateral = abs(float(fit_.get("offset_at_face_m", fit_["offset_m"]))) + float(fit_["budget_m"])
+            reach = (tip + env["stop_m"] + abs(float(region["recognition"][1]))
+                     + (corner + lateral) * math.sin(math.radians(min(yaw_deg, 89.0))))
+            writes["last"]["reach_m"] = reach
+            if reach > float(usable) + 1e-12:
+                return "past_forward_limit", "alarm"
+        return None
+
     def c_confirmed_region(self):
         """10b-3b (R9, Codex 3b-1 impl P2-5): the region of the C confirmation the running C mission consumed -- its
         mission, stage C and the frozen registration's serial -- whatever the depth source; None otherwise."""
@@ -4655,6 +4747,12 @@ class RealLoop:
                 why_b = self._b_sweep_refusal(booked)  # 10b-2: first piece and continuations alike
                 if why_b is not None:
                     return why_b, "alarm"
+            if (booked is not None and booked.kind == "drive" and float(booked.speed_mps) != 0.0
+                    and self.core.mission_kind == "C" and self.core.ms.phase == "insert"
+                    and self.frozen is not None and self.frozen.kind == "C" and self._record_refusal() is None):
+                got_c = self._c_insert_write_refusal(booked)  # 10b-3b-2 items 2, 3 and 8: first piece and every one
+                if got_c is not None:
+                    return got_c
             if (booked is not None and booked.kind == "drive" and float(booked.speed_mps) != 0.0
                     and self._moved_for != self.core.commands.mission_id
                     and self._off_mission_start(self._rear_now)):

@@ -456,3 +456,63 @@ def test_a_hold_past_its_limit_at_the_stand_ends_cancelled_and_asks_for_a_reloca
     r.loop.c_transition_check = expired_at_the_stand
     _ended_before_insert(r, "hold_expired_before_insert")
     assert r.core.relocalize_generation() is not None
+
+
+
+# --- 10b-3b-2: every insert write -------------------------------------------------------------------------------------
+def _to_insert(r):
+    run_until(r, lambda: r.core.ms.phase == "insert" or ended(r), limit=8000)
+    assert r.core.ms.phase == "insert", r.core.commands.end_reason
+
+
+def _ended_in_insert(r, reason):
+    """An insert-phase end: recovery_required with the field recovery (cargo not free), the reason the write's."""
+    run_until(r, lambda: r.loop.session.results, limit=4000)
+    res = r.loop.session.results
+    assert len(res) == 1 and res[0]["outcome"] == "recovery_required" and reason in res[0]["reason"], res
+    assert r.core.field_recovery is not None and "lift" not in stages(r)
+
+
+def test_every_moving_insert_piece_is_judged_and_the_mission_still_lifts(c_open):
+    """Plan 3b-2 items 2, 3 and 8: the insert pieces are each judged (not only the first one), the envelope's
+    curvature from the measured steering and the piece's command; R4's height is a warning."""
+    r = c_rig(rig_kw={"real_layer": True})
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", r.core.commands.end_reason
+    writes = r.core.state["c_mission"]["insert_writes"]
+    assert writes["judged"] > 1 and writes["first_region"]["why"] is None
+    assert writes["last"]["envelope"]["kappa_basis"] == "measured_and_command"
+    assert "pocket_height_estimated" in r.core.state["c_mission"]["warnings"]
+
+
+def test_a_fit_lost_inside_the_insert_refuses_the_next_piece_and_ends_with_the_field_recovery(c_open):
+    r = c_rig()
+    c_submitted(r)
+    _to_insert(r)
+    rec_ = r.loop.recognition
+    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, m_eff_m=0.004)  # walls 4 mm off, after the transition
+    _ended_in_insert(r, "insert_fit_bound")
+
+
+def test_a_reach_past_a_measured_usable_depth_refuses_a_later_piece(c_open):
+    """R3: the first pieces pass; once the tips plus the stop reach past the measured usable depth, the piece is not
+    sent and the insert ends with the field recovery."""
+    r = c_rig()
+    c_submitted(r)
+    rec_ = r.loop.recognition
+    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, basis="trial", usable_depth_m=0.03)
+    _to_insert(r)
+    _ended_in_insert(r, "past_forward_limit")
+    assert r.loop.session.results[0]["c_mission"]["insert_writes"]["judged"] > 1  # not the first piece
+
+
+def test_the_first_insert_piece_judges_the_region_again_on_the_exemption_snapshot(c_open):
+    """Plan "The check": right before the first insert byte the region is judged again; a footprint now outside it
+    ends ``recovery_required / c_region_exceeded`` (no zero-byte shortcut back to free cargo)."""
+    r = c_rig(rig_kw={"real_layer": True})
+    c_submitted(r)
+    _to_insert(r)
+    fz_rec = r.loop.recognition.registration.extra["c_region"]
+    fz_rec["rect"] = list(fz_rec["pose_rect"])
+    _ended_in_insert(r, "c_region_exceeded")

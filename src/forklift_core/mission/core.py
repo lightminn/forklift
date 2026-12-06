@@ -9751,7 +9751,9 @@ class MissionCore:
         ending the preparation -- an approach straight that collides moved back by C_GAP_STEP_M (at most
         C_GAP_PUSHES times); an approach that fails with the nominal ``e_along`` in its gap asked with the measured
         terms alone; a plan whose approach and insert pass the hold's travel limit asked once with C's straight at
-        C_STRAIGHT_FLOOR_M. True when asked again."""
+        C_STRAIGHT_FLOOR_M, and that shorter straight failing asks C's own straight once more on the grids of now.
+        The approach rules stay in force after that restore (a push, the measured terms); any other failure of the
+        restored plan ends the preparation. True when asked again."""
         if p.ctx.get("kind") != "C" or not isinstance(value, dict):
             return False
         res = value.get("result")
