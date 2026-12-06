@@ -249,6 +249,9 @@ class RealSession:
         b_rec = (records.get("state") or {}).get("b_approach") if isinstance(records, dict) else None
         if b_rec is not None:
             entry["b_approach"] = b_rec  # 10b-2 (round 3 P3): the B record in its mission's result
+        c_rec = (records.get("state") or {}).get("c_mission") if isinstance(records, dict) else None
+        if c_rec is not None:
+            entry["c_mission"] = c_rec  # 10b-3b (Codex 3b-1 impl r2 P3): C's warnings and times in its result
         self.results.append(entry)
         return entry
 
@@ -2611,10 +2614,11 @@ class RealLoop:
             if target - along < float(depth) / 2.0:
                 warnings.append("support_short_predicted")
             usable = None if fit is None or getattr(fit, "basis", "trial") != "trial" else fit.usable_depth_m
+            reach = cr.physical_reach_m(target, recog=fz.get("recognition"), drift=fz.get("drift"),
+                                        tracker=tracker, blades=blades)
             record = {"target_m": target, "budget": {k: v for k, v in budget.items() if k != "tracker"},
-                      "usable_depth_m": usable, "support_predicted_m": target - along}
-            reach = budget.get("reach_m")
-            if usable is not None and reach is not None and float(reach) > float(usable) + 1e-12:
+                      "usable_depth_m": usable, "support_predicted_m": target - along, "reach_m": reach}
+            if usable is not None and reach > float(usable) + 1e-12:
                 return "past_forward_limit", warnings, record
             return None, warnings, record
 

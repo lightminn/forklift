@@ -496,3 +496,117 @@ def test_budget_small_errors_fit():
                       tracker={"lateral_m": 0.002, "yaw_rad": 0.002, "stop_m": 0.01}, axle_to_fork_tip_m=1.29,
                       target_m=0.18, blades=ft.NOMINAL_REAL_FORK["blades"])
     assert got["fits"] is True and got["warnings"] == []
+
+
+# --- 10b-3b-2: the transition check ----------------------------------------------------------------------------------
+FACE_ODOM = (1.5, 0.0, 0.0)
+
+
+def frozen_region(cfg, *, recog=(0.01, 0.02, math.radians(1.0)), rho=2.0, age=3.0):
+    """A registration's region record as ``RealLoop._c_region_of`` freezes it, at the identity correction."""
+    drift = (0.0, 0.0, 0.0)
+    err = cr.pose_error(recog, drift)
+    pr = cr.pose_rect(FACE_ODOM, DEPTH, WIDTH, lateral_m=err[0], along_m=err[1], yaw_rad=err[2])
+    margin = cr.raster_margin_m(cfg, rho_m=rho, range_m=rho + 0.3, lidar_m=0.3)["margin_m"]
+    allowance = (max(drift[0], cr.DRIFT_FLOOR_M), max(drift[1], cr.DRIFT_FLOOR_M), max(drift[2], cr.DRIFT_FLOOR_RAD))
+    return {"rect": list(cr.grow(pr, margin)), "pose_rect": list(pr), "recognition": list(recog),
+            "allowance": list(allowance), "correction": [0.0, 0.0, 0.0],
+            "sized_for": {"rho_m": rho, "age_s": age}}
+
+
+def check(fz, cfg, *, correction=(0.0, 0.0, 0.0), placed=((0.4, 0.0, 0.0, 0.5),)):
+    return cr.transition_check(fz, face_odom=FACE_ODOM, correction=correction, placed=placed, config=cfg,
+                               lidar_m=0.3, depth_m=DEPTH, width_m=WIDTH)
+
+
+def test_the_transition_check_passes_the_registration_unchanged():
+    cfg = grid_config()
+    fz = frozen_region(cfg)
+    got = check(fz, cfg)
+    assert got["why"] is None and cr.inside(fz["rect"], got["footprint"])
+
+
+def test_a_correction_moving_the_face_past_the_allowance_is_exceeded():
+    """The face moved 12 mm sideways by the correction since the registration (allowance 10 mm)."""
+    cfg = grid_config()
+    fz = frozen_region(cfg)
+    assert check(fz, cfg, correction=(0.0, 0.008, 0.0))["why"] is None
+    got = check(fz, cfg, correction=(0.0, 0.012, 0.0))
+    assert (got["why"], got["detail"]) == ("c_region_exceeded", "allowance")
+
+
+def test_a_scan_past_what_the_region_was_sized_for_is_exceeded():
+    cfg = grid_config()
+    fz = frozen_region(cfg, rho=1.5)
+    far = ((-0.5, 0.0, 0.0, 0.5),)  # about 2.3 m from the outline's far corner
+    got = check(fz, cfg, placed=far)
+    assert (got["why"], got["detail"]) == ("c_region_exceeded", "sized_for")
+    old = ((0.4, 0.0, 0.0, 3.5),)
+    assert check(fz, cfg, placed=old)["detail"] == "sized_for"
+
+
+def test_a_footprint_grown_past_the_frozen_rectangle_is_exceeded():
+    cfg = grid_config()
+    fz = frozen_region(cfg)
+    fz["rect"] = list(cr.grow(fz["pose_rect"], 0.01))  # a region drawn for a far smaller margin than the scans need
+    got = check(fz, cfg)
+    assert (got["why"], got["detail"]) == ("c_region_exceeded", "outside")
+
+
+def test_without_the_placed_scans_the_region_is_unknown_never_clear():
+    cfg = grid_config()
+    assert check(frozen_region(cfg), cfg, placed=None)["why"] == "c_region_unknown"
+
+
+def test_no_placed_scan_needs_no_raster_margin():
+    cfg = grid_config()
+    got = check(frozen_region(cfg), cfg, placed=())
+    assert got["why"] is None and got["margin_m"] == 0.0
+
+
+# --- 10b-3b-2: the measured fit at the transition and on every insert write ------------------------------------------
+FACE_MAP = (2.0, 0.5, 0.3)
+
+
+def stand(along, lateral, yaw):
+    """A rear-axle pose ``along`` / ``lateral`` in the face's axes and ``yaw`` off its heading."""
+    fx, fy, fyaw = FACE_MAP
+    c, s = math.cos(fyaw), math.sin(fyaw)
+    return (fx + c * along - s * lateral, fy + s * along + c * lateral, fyaw + yaw)
+
+
+def test_relative_pose_is_the_rear_in_the_face_axes():
+    a, lat, yaw = cr.relative_pose(stand(-1.4, 0.02, 0.01), FACE_MAP)
+    assert (a, lat, yaw) == (pytest.approx(-1.4), pytest.approx(0.02), pytest.approx(0.01))
+
+
+def test_a_centred_stand_fits_and_an_offset_past_m_eff_is_lateral():
+    fit = nominal_fit()
+    recog = (0.005, 0.01, math.radians(0.5))
+    assert cr.fit_check(fit, rear=stand(-1.4, 0.0, 0.0), face=FACE_MAP, recog=recog)["why"] is None
+    got = cr.fit_check(fit, rear=stand(-1.4, fit.m_eff_m + 0.01, 0.0), face=FACE_MAP, recog=recog)
+    assert got["why"] == "lateral" and got["offset_m"] == pytest.approx(fit.m_eff_m + 0.01)
+
+
+def test_a_yaw_whose_end_of_interval_swings_the_blades_out_is_yaw():
+    """Centred at the face plane but turned: the straight check passes, an end of the yaw interval does not."""
+    fit = nominal_fit()
+    recog = (0.0, 0.0, math.radians(1.0))
+    reach = 1.4
+    yaw = 0.21  # tan(0.21 + 1 deg) x the 0.2 m depth line passes the 45 mm m_eff; tan(0.21 - 1 deg) does not
+    rear = stand(-reach, -math.tan(yaw) * reach, yaw)  # the centre line meets the face plane on the pallet's
+    got = cr.fit_check(fit, rear=rear, face=FACE_MAP, recog=recog)
+    assert got["why"] == "yaw" and got["yaw_interval_rad"][1] == pytest.approx(yaw + math.radians(1.0))
+
+
+def test_the_envelope_widens_the_budget_and_the_interval():
+    fit = nominal_fit()
+    recog = (0.005, 0.0, 0.0)
+    off = fit.m_eff_m - 0.010
+    assert cr.fit_check(fit, rear=stand(-1.4, off, 0.0), face=FACE_MAP, recog=recog)["why"] is None
+    got = cr.fit_check(fit, rear=stand(-1.4, off, 0.0), face=FACE_MAP, recog=recog, envelope=(0.008, 0.0))
+    assert got["why"] == "lateral" and got["budget_m"] == pytest.approx(0.013)
+
+
+def test_no_fit_is_never_a_pass():
+    assert cr.fit_check(None, rear=stand(-1.4, 0.0, 0.0), face=FACE_MAP, recog=(0, 0, 0))["why"] == "lateral"

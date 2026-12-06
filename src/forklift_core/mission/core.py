@@ -9719,6 +9719,7 @@ class MissionCore:
         from forklift_core.planning.geometry import Rectangle
 
         c = inputs.get("c") or {}
+        c.pop("hold_fallback", None)  # the earlier plan kept for a failed shorter straight: adopted or not, gone
         poses = np.asarray(plan.approach.poses, float)
         outline = Rectangle(*(float(v) for v in c["pose_rect"]))
         need = float(c.get("stop_error_m") or 0.0)
@@ -9744,25 +9745,38 @@ class MissionCore:
             return False
         res = value.get("result")
         inputs = p.ctx["inputs"]
-        c = {k: v for k, v in inputs["c"].items() if k != "adoption"}
+        c = {k: v for k, v in inputs["c"].items() if k not in ("adoption", "hold_fallback")}
         retries = list(c.get("retries", []))
+        fallback = inputs["c"].get("hold_fallback")
+        if res is not None and not res.success and fallback is not None:
+            # Codex 3b-1 impl r2 P2-1: the shorter straight could not be planned -- the plan that succeeded with C's
+            # straight is adopted (its hold warns ``hold_budget``), checked again at adoption like any plan
+            value_, c_ = fallback
+            value.clear()
+            value.update(value_)
+            inputs["c"] = {**c_, "retries": retries + [{"rule": "straight_floor_failed", "status": str(res.status)}]}
+            return False
         if res is not None and not res.success:
             status = str(res.status)
+            pushes = int(c.get("gap_pushes", 0))
+            # the measured terms' gap keeps the pushes already made (r2 P3: never undoes a collision's push)
+            measured = None if c.get("approach_gap_measured_m") is None else (
+                float(c["approach_gap_measured_m"]) + pushes * self.C_GAP_STEP_M)
             if status.startswith("approach") and ("straight" in status or "collision" in status) \
-                    and int(c.get("gap_pushes", 0)) < self.C_GAP_PUSHES:
+                    and pushes < self.C_GAP_PUSHES:
                 c["approach_gap_m"] = float(c["approach_gap_m"]) + self.C_GAP_STEP_M
-                c["gap_pushes"] = int(c.get("gap_pushes", 0)) + 1
+                c["gap_pushes"] = pushes + 1
                 retries.append({"rule": "gap_pushed_back", "status": status, "gap_m": c["approach_gap_m"]})
-            elif status.startswith("approach") and not c.get("gap_measured_used") \
-                    and c.get("approach_gap_measured_m") is not None \
-                    and float(c["approach_gap_measured_m"]) < float(c["approach_gap_m"]) - 1e-9:
-                c["approach_gap_m"], c["gap_measured_used"] = float(c["approach_gap_measured_m"]), True
+            elif status.startswith("approach") and not c.get("gap_measured_used") and measured is not None \
+                    and measured < float(c["approach_gap_m"]) - 1e-9:
+                c["approach_gap_m"], c["gap_measured_used"] = measured, True
                 retries.append({"rule": "gap_measured_terms", "status": status, "gap_m": c["approach_gap_m"]})
             else:
                 return False
         elif res is not None and c.get("hold_limit_m") is not None and not c.get("straight_floored") \
                 and c_hold_travel_m(res) > float(c["hold_limit_m"]) \
                 and float(c["alignment_straight_m"]) > self.C_STRAIGHT_FLOOR_M + 1e-9:
+            c["hold_fallback"] = (dict(value), {**c, "retries": list(retries)})
             c["alignment_straight_m"], c["straight_floored"] = self.C_STRAIGHT_FLOOR_M, True
             retries.append({"rule": "straight_floored", "hold_travel_m": c_hold_travel_m(res)})
         else:

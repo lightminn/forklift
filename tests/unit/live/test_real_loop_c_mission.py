@@ -116,6 +116,7 @@ def test_a_c_mission_registers_its_region_check_opens_the_exemption_at_the_inser
     assert reply["t"] == "ack", reply
     run_until(r, lambda: r.loop.session.results)
     assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"], (r.core.commands.end_reason, stages(r))
+    assert "depth_estimated" in r.loop.session.results[0]["c_mission"]["warnings"]  # in its result (r2 P3)
     assert r.core.field_recovery is not None  # the pallet on the forks: the field recovery, as A
     assert stages(r)[-2:] == ["insert", "lift"]
     assert getattr(layer, "exempt", None) is None
@@ -211,13 +212,32 @@ def test_a_colliding_c_straight_is_moved_back_three_times_then_asked_with_the_me
         inputs = {**inputs, "c": asked[-1]}
         assert asked[-1]["approach_gap_m"] == pytest.approx(gap0 + (k + 1) * r.core.C_GAP_STEP_M)
     assert [x["rule"] for x in asked[-1]["retries"]] == ["gap_pushed_back"] * 3
-    inputs["c"] = {**inputs["c"], "approach_gap_measured_m": 0.10}
-    assert r.core._c_replan(_prep(inputs), _failed("approach:straight_collision"), 1.0)
-    inputs = {**inputs, "c": asked[-1]}
-    assert asked[-1]["approach_gap_m"] == pytest.approx(0.10) and asked[-1]["retries"][-1]["rule"] == \
-        "gap_measured_terms"
+    # the raster dominates here: the measured terms give no smaller gap, so nothing undoes the pushes (r2 P3)
     assert not r.core._c_replan(_prep(inputs), _failed("approach:straight_collision"), 1.0)  # rules used up
     assert not r.core._c_replan(_prep(inputs), _failed("transport:no_path"), 1.0)  # not an approach failure
+
+
+def test_a_nominal_e_along_that_decides_the_gap_is_dropped_once_and_the_raster_floor_stays(c_open, monkeypatch):
+    """Plan 3b-1 item 1 (Codex 3b-1 impl r2 P3): with the nominal ``e_along`` deciding the submitted gap, an approach
+    failure is asked once with the measured terms -- never below the raster's grid gap -- and a push already made is
+    kept on top of it."""
+    from forklift_core.live import c_region as cr
+
+    monkeypatch.setattr(cr, "E_ALONG_NOMINAL_M", 0.40)
+    r = c_rig()
+    asked, inputs = _c_core(r)
+    c = inputs["c"]
+    gap = c["gap"]
+    assert c["approach_gap_m"] == pytest.approx(gap["physical_m"]) and gap["physical_m"] > gap["grid_m"]
+    assert c["approach_gap_measured_m"] == pytest.approx(max(gap["measured_m"], gap["grid_m"]))
+    assert r.core._c_replan(_prep(inputs), _failed("approach:straight_collision"), 1.0)  # one push first
+    inputs = {**inputs, "c": asked[-1]}
+    assert r.core._c_replan(_prep(inputs), _failed("approach:no_path"), 1.0)
+    got = asked[-1]
+    assert got["approach_gap_m"] == pytest.approx(c["approach_gap_measured_m"] + r.core.C_GAP_STEP_M)
+    assert got["approach_gap_m"] >= gap["grid_m"] and got["retries"][-1]["rule"] == "gap_measured_terms"
+    inputs = {**inputs, "c": got}
+    assert not r.core._c_replan(_prep(inputs), _failed("approach:no_path"), 1.0)  # once
 
 
 def _plan(approach_m, insert_m, end_pose, directions=(1.0,)):
@@ -239,8 +259,26 @@ def test_a_plan_past_the_hold_limit_is_asked_once_with_the_shorter_straight(c_op
     assert not r.core._c_replan(_prep(inputs), {"result": long_}, 1.0)  # once
     c = {**inputs["c"], "judge": None}
     assert r.core._c_adoption_refusal(long_, {"c": c}) is None
-    assert "hold_budget" in c["adoption"]["warnings"]
-    assert not r.core._c_replan(_prep(inputs), {"result": _plan(0.2, 0.2, (-10.0, 0.0, 0.0))}, 1.0)
+    assert "hold_budget" in c["adoption"]["warnings"] and "hold_fallback" not in c
+    assert not r.core._c_replan(_prep(dict(inputs)), {"result": _plan(0.2, 0.2, (-10.0, 0.0, 0.0))}, 1.0)
+
+
+def test_a_shorter_straight_that_cannot_be_planned_falls_back_on_the_plan_that_succeeded(c_open):
+    """Codex 3b-1 impl r2 P2-1: the 0.30 m straight failing (here at the extract) adopts the 0.50 m plan that
+    succeeded, with its hold over the budget warned, instead of ending the preparation."""
+    r = c_rig()
+    asked, inputs = _c_core(r)
+    long_ = _plan(inputs["c"]["hold_limit_m"], 0.5, (-10.0, 0.0, 0.0))
+    assert r.core._c_replan(_prep(inputs), {"result": long_, "trace": ["first"]}, 1.0)
+    inputs = {**inputs, "c": asked[-1]}
+    value = _failed("extract:straight_collision")
+    assert not r.core._c_replan(_prep(inputs), value, 1.0)  # not asked again: the earlier plan goes on
+    assert value["result"] is long_ and value["trace"] == ["first"]
+    c = inputs["c"]
+    assert c["alignment_straight_m"] == pytest.approx(r.core.C_ALIGNMENT_STRAIGHT_M)
+    assert [x["rule"] for x in c["retries"]] == ["straight_floored", "straight_floor_failed"]
+    c["judge"] = None
+    assert r.core._c_adoption_refusal(long_, {"c": c}) is None and "hold_budget" in c["adoption"]["warnings"]
 
 
 def test_the_adoption_refuses_only_physical_and_measured_faults_and_warns_the_rest(c_open):
@@ -276,11 +314,18 @@ def test_the_judge_takes_the_spec_depth_as_an_estimate_and_refuses_only_past_a_m
     g = r.core._geometry_outside_c or r.core.geometry
     assert record["target_m"] == pytest.approx(min(0.30 * 0.6, g.carriage_limit_m - g.insertion_reserve_m))
     assert record["budget"]["approach_gap_m"] == pytest.approx(c["approach_gap_m"])  # the final gap's budget
-    reach = record["budget"]["reach_m"]
+    reach = record["reach_m"]
+    assert reach >= record["target_m"]
+    # the physical reach is the adoption's own: the approach gap does not move it (Codex 3b-1 impl r2 P2-2)
+    assert judge(None, {**c, "approach_gap_m": c["approach_gap_m"] + 0.01})[2]["reach_m"] == pytest.approx(reach)
     rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, basis="trial", usable_depth_m=reach - 0.01)
     assert r.loop._c_judge(fz, 0.0)(None, c)[0] == "past_forward_limit"
     rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, usable_depth_m=reach + 0.01)
     assert r.loop._c_judge(fz, 0.0)(None, c)[0] is None
+    # without blades the reach is still the target and the along errors: a target past the depth refuses
+    rec_.s.fork_blades = None
+    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, usable_depth_m=record["target_m"] - 0.01)
+    assert r.loop._c_judge(fz, 0.0)(None, c)[0] == "past_forward_limit"
     rec_.s.spec = SimpleNamespace(deck_depth_m=None, deck_width_m=0.42)
     assert r.loop._c_judge(fz, 0.0)(None, c)[0] == "depth_unknown"
 
