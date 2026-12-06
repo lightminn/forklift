@@ -74,7 +74,13 @@ from forklift_core.sensors.device_lock import CameraLockRefused  # noqa: E402
 from forklift_core.sensors.depth_record import DepthRecorder, side_folder  # noqa: E402
 from forklift_core.sensors.depth_source import DepthSource  # noqa: E402
 from forklift_core.sensors.imu_source import IMU_YAML, ImuSource, fits_watch, imu_source_config_from  # noqa: E402
-from forklift_core.sensors.lidar_cfg import LIDAR_YAML, load_lidar_config, to_layer_scan  # noqa: E402
+from forklift_core.sensors.lidar_cfg import (  # noqa: E402
+    LIDAR_YAML,
+    load_lidar_config,
+    policy_head,
+    run_no_return_policy,
+    to_layer_scan,
+)
 from forklift_core.sensors.scan_feed import RECV_BYTES, ScanFeed, bind_socket  # noqa: E402
 
 CYCLE_S = 0.02  # 50 Hz, as the executor's loop
@@ -676,6 +682,19 @@ def _timing_header(lidar) -> dict:
             "applies_to": dict(lidar.applies_to) or None}
 
 
+def observe_lidar_config(args):
+    """lidar.yaml with the no-return policy the operating run would build (bundle 5b: one rule, ``run_no_return_policy``,
+    from the vehicle file's chassis model and the layer file); the header binds it for a replay."""
+    import yaml
+
+    from forklift_core.plant.real_vehicle import chassis_model_path
+
+    lidar = load_lidar_config(args.lidar_config)
+    chassis = yaml.safe_load(chassis_model_path(args.vehicle).read_text(encoding="utf-8"))
+    layer = yaml.safe_load(Path(args.layer_config).read_text(encoding="utf-8"))
+    return run_no_return_policy(lidar, chassis=chassis, layer_cfg=layer)
+
+
 def _slam_parts(args, lidar) -> dict:
     """What the SLAM path needs, read before anything is opened (a bad file refuses the run): the bundle's grid and
     map id, the registered start (base_link), the vehicle's odometry and the laser in base_link."""
@@ -771,7 +790,10 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
     ap.add_argument("--s10a", type=Path, default=REPO / "config" / "real" / "s10a.yaml",
                     help="with --slam: the registered start (start_rear) and the speed the scan placement assumes")
     ap.add_argument("--vehicle", type=Path, default=REPO / "config" / "real" / "vehicle.yaml",
-                    help="with --slam: the vehicle file (odometry) and its chassis model (rear axle offset)")
+                    help="the vehicle file: its chassis model gives the no-return policy's nominal body; with --slam "
+                         "also the odometry and the rear axle offset")
+    ap.add_argument("--layer-config", type=Path, default=REPO / "config" / "real" / "obstacle_layer_real.yaml",
+                    help="the operating layer file: its minimum range sets the no-return policy's mount ring")
     args = ap.parse_args(argv)
     if not 0 < args.seconds <= MAX_SECONDS:
         print(json.dumps({"result": "refused", "why": f"--seconds must be in (0, {MAX_SECONDS:g}]"}))
@@ -786,7 +808,7 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
     owner_cfgs = None
     try:
         synthetic = writer_marker(args.device, args.bench)
-        lidar = load_lidar_config(args.lidar_config)
+        lidar = observe_lidar_config(args)
         # parsed and hashed from one read: the header's hash names the very values judged (Codex 5b-2a review 1 P2)
         imu_bytes = Path(args.imu_config).read_bytes() if args.imu else None
         imu_cfg = None if imu_bytes is None else imu_source_config_from(_yaml_load(imu_bytes))
@@ -858,7 +880,9 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
                  "device_id": device_identity(args.device), "synthetic": synthetic, "start_wall": time.time(),
                  "start_mono_ns": time.monotonic_ns(), "seconds": args.seconds, "scan_socket": args.scan_socket,
                  "lidar": {"path": str(args.lidar_config), "mount_measured": lidar.mount_measured,
-                           **_timing_header(lidar)},
+                           **_timing_header(lidar),
+                           # bundle 5b: the no-return policy the layer verdicts were judged by; a replay binds it
+                           "no_return": policy_head(lidar)},
                  "imu": None if imu_cfg is None else {
                      # the whole source config and its file's hash: a replay judges the record's samples with the very
                      # values they were judged with (PR 7 7r plan 2 -- the gap and restart limits decide verdicts too)

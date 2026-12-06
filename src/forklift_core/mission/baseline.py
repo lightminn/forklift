@@ -30,10 +30,14 @@ MISSION_KEYS = {
         "return_cusp_waits",  # each qualifying return cusp failure the rule acted on (the batch's "touched" runs)
         "cusp_heading_holds",
         "cusp_releases",  # real cusp continue: each release decision on the real truck
+        "stop_replans",  # transport plan PR-b 4+0: each stop replan asked on the real truck, per mission
         "perception", "near_capture", "near_capture_history", "near_capture_refused",
         "adoption_zone",  # plan 2026-10-28-adoption-zone-check: each adoption's check, the refusal
         "cusp_replans", "stall_replans", "docking_retries", "cusp_heading_watch", "cusp_stalls", "cusp_heading_hold",
         "async_plans", "async_plan_drops",
+        "endpoint_off_tolerance", "withdraw_from_stop",  # transport plan PR-b 1 (Codex PR-b round 3 P3)
+        "withdraw_checks", "placed_pallet",  # transport plan PR-b 1: the withdraw's two checks, the put-down pose
+        "withdraw_guard",  # PR-b 1 (Codex PR-b round 7): the taken check's holds up to the first moving DRIVE
         "delivery_docking", "insertion_error", "insertion_measured", "insertion_truth_yaw_rad",
         "withdraw_certificate", "withdraw_tracking", "lift_tilt_peak", "slam_error_insert_end", "return_home_error",
         "tracking_failure", "handoff", "recoveries",
@@ -120,6 +124,10 @@ CORE_FIELDS = ("release_replan_needed", "observe_failed_needed", "far_leg_recapt
                "goal_creep_watch",  # plan 2026-10-24-goal-creep-stall G2: the watch's window and latch
                # plan 2026-10-26-observe-start-backoff B8: the backoff in progress and the leg serials it was used on
                "observe_backoff", "observe_backoff_used",
+               # transport plan PR-b 1: the endpoint stop tick, the planned withdraw length, the settled
+               # confirmation's time and the pallet's put-down pose
+               "endpoint_stop_t", "withdraw_length_m", "settled_at", "placed_pallet", "withdraw_guard",
+               "_moving_carry",
                "mission_kind", "b_plan",  # 10b-2: the adopted mission's kind and B's plan values
                "c_plan")  # 10b-3b: C's frozen region and plan inputs
 

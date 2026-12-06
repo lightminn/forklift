@@ -1,0 +1,432 @@
+"""Transport plan PR-b 4+0 (docs/plans/2026-12-03-real-full-pipeline.md): on the real transport core a stop the real
+cusp monitor holds in transport or return_home -- a cusp heading miss held for judgement, a cusp stall, off the path,
+a stall anywhere else -- stands 5 s measured, is warned, and is replanned once from the measured pose to the stage's
+final goal (``stop_replan``, at most ``real_stop_replans`` per mission) instead of ending the mission. One plan wait
+from the first need, at most ``GRID_WAIT_S``; the work clock stands still from the stop to the new path; wheels 0 the
+whole time. A stall inside the final leg's end window is the endpoint branch's: warned and taken as the arrival."""
+
+import numpy as np
+from real_loop_rig import CuspPath, Rig
+
+from forklift_core.mcu_link.messages import Drive
+from forklift_core.mission.core import MissionCore
+from forklift_core.planning.pallet_mission import PlanResult
+
+ON = {"real_transport_core": True, "real_stop_replans": 2,
+      "cusp_heading_pending_phases": ("transport", "return_home"), "cusp_heading_pending_rad": 0.08,
+      "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",)}
+ENDED = ("done", "failed", "cancelled", "recovery_required")
+
+
+def run_until(r, cond, limit=40000):
+    for _ in range(limit):
+        rec = r.tick()
+        if cond(rec):
+            return rec
+    raise AssertionError(f"not reached: phase {r.core.ms.phase} status {r.core.commands.status} "
+                         f"end {r.core.commands.end_reason}")
+
+
+def transport_cusp(yaw_c=0.12, options=None):
+    """The transport backs from the pallet to a cusp at x 1.4 whose sample is yawed ``yaw_c`` (0.12 -> about
+    0.063 rad on arrival: held for judgement in transport, where no release applies), then forward to x 1.5."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options={**ON, **(options or {})})
+    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 1.4, 1.5, -1, yaw_c=yaw_c)}
+    r.events = []
+    r.loop.events = r.events.append
+    r.start()
+    r.submit()
+    return r
+
+
+def stop_of(r):
+    return r.core.hooks.cusp_monitor().stop
+
+
+def warnings(r, kind=None):
+    return [e for e in r.events if e.get("t") == "warning" and (kind is None or e.get("kind") == kind)]
+
+
+def drives_since(r, k):
+    return [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)]
+
+
+def test_a_transport_cusp_held_for_judgement_is_replanned_after_the_stand_and_the_mission_completes():
+    r = transport_cusp()
+    run_until(r, lambda rec: stop_of(r) is not None)
+    stop = stop_of(r)
+    assert stop["reason"] == "cusp_pending" and stop["phase"] == "transport"
+    k, t0 = len(r.transport.sent), r.loop._t(r.now)  # noqa: SLF001
+    tracker0 = r.core.trackers["transport"]
+    run_until(r, lambda rec: r.core.trackers["transport"] is not tracker0)
+    t_new = r.loop._t(r.now)  # noqa: SLF001
+    assert t_new - t0 >= 5.0  # the 5 s measured stand first
+    held = drives_since(r, k)
+    assert held and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in held)  # wheels 0 to the new path
+    assert len(r.stop_asked) == 1 and r.stop_asked[0][0] == "transport"
+    rows = r.core.state["stop_replans"]
+    assert len(rows) == 1 and rows[0]["status"] == "success" and rows[0]["reason"] == "cusp_pending"
+    assert r.core.stop_need is None and r.core.stop_replans_used == 1
+    w = warnings(r, "cusp_off_tolerance")
+    assert len(w) == 1 and w[0]["replan_asked"] is True and w[0]["reason"] == "cusp_pending"
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert not any(rec.branch == "emergency" for rec in r.loop.records)
+    result = r.loop.session.results[-1]  # Codex PR-b round 20 P3: the mission's result keeps its stop replans
+    assert [x["status"] for x in result["stop_replans"]] == ["success"]
+
+
+def test_without_budget_the_stop_ends_the_mission_as_before():
+    r = transport_cusp(options={"real_stop_replans": 0})
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "cusp_off_tolerance")
+    assert r.stop_asked == []
+    w = warnings(r, "cusp_off_tolerance")
+    assert len(w) == 1 and not w[0].get("replan_asked")
+
+
+def test_the_replan_waits_at_most_the_grid_wait_from_its_first_need():
+    """Codex PR-b round 14 P2-1 / round 15 P2-1: a worker that never answers -- the need's limit runs from its first
+    need whatever the state, then grid_wait_timeout:stop_replan."""
+    r = transport_cusp()
+    r.stop_hold_ticks = 10 ** 9
+    run_until(r, lambda rec: r.core.stop_need is not None)
+    t0 = r.loop._t(r.now)  # noqa: SLF001
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    # the other grid waits' end: the core's require on the real loop is the emergency DISARM (loaded: a recovery)
+    assert r.core.commands.status in ("failed", "recovery_required")
+    assert "grid_wait_timeout:stop_replan" in str(r.core.commands.end_reason)
+    assert MissionCore.GRID_WAIT_S <= r.loop._t(r.now) - t0 <= MissionCore.GRID_WAIT_S + 0.2  # noqa: SLF001
+
+
+def no_path(pend):
+    return PlanResult(False, "no_path", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0)
+
+
+def test_a_no_path_answer_is_asked_again_inside_the_same_wait_and_charged_once():
+    r = transport_cusp()
+    r.stop_answers = [no_path, no_path]
+    run_until(r, lambda rec: r.core.stop_need is not None)
+    waits0 = len(r.core.commands.waits)
+    run_until(r, lambda rec: len(r.stop_asked) == 3 or r.core.commands.status in ENDED)
+    assert len(r.stop_asked) == 3
+    assert len(r.core.commands.waits) == waits0  # one wait through the retries
+    assert r.core.stop_replans_used == 1
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_the_work_clock_stands_still_from_the_stop_so_the_stand_never_times_the_tracking_out(monkeypatch):
+    """Codex PR-b round 14 P2-2: 0.6 s of tracking time left when the stop came -- the 5 s stand and the replan wait
+    are outside the follower's limit."""
+    r = transport_cusp()
+    run_until(r, lambda rec: stop_of(r) is not None)
+    core = r.core
+    left = core.tracking_limit(r.loop._t(r.now)) - core.commands.work_elapsed(  # noqa: SLF001
+        core.ms.phase_started, r.loop._t(r.now))  # noqa: SLF001
+    limit_now = core.tracking_limit(r.loop._t(r.now)) - left + 0.6  # noqa: SLF001
+    tracker0 = core.trackers["transport"]
+    monkeypatch.setattr(core, "tracking_limit",
+                        lambda t: limit_now if core.trackers["transport"] is tracker0 else 1e9)
+    run_until(r, lambda rec: core.trackers["transport"] is not tracker0 or core.commands.status in ENDED)
+    assert core.commands.status == "running", core.commands.end_reason
+
+
+def test_the_hold_near_the_goal_is_released_standing_and_the_replan_is_asked_once_on_the_released_grid(monkeypatch):
+    """Codex PR-b round 14 P1 (its suggested test): the transport cusp lies inside the hold's last half metre; the
+    stop replan releases the hold itself (a 3 cm correction here), standing, no second release job, and asks exactly
+    one plan -- from the released pose, on the grid of the released correction; wheels 0 throughout."""
+    r = transport_cusp()
+    released = []
+
+    def release(odom_from_base=None):
+        r.tracker.mode = "tracking"
+        r.tracker.applied = ((0.03, 0.0, 0.0), 1)
+        released.append(r.now)
+        return 0.03, 0.0
+    seen = []
+    orig = r.core._request
+
+    def request(site, name, payload, t, rear, applied, ctx):
+        if site in ("stop_replan", "release"):
+            seen.append((site, tuple(r.core.obstacle["applied"]), applied))
+        return orig(site, name, payload, t, rear, applied, ctx)
+    run_until(r, lambda rec: r.core.stop_need is not None)
+    assert r.tracker.mode == "holding"  # the follower's hold near the goal
+    monkeypatch.setattr(r.tracker, "release", release)  # from here: the transport start's release is long done
+    monkeypatch.setattr(r.core, "_request", request)
+    k = len(r.transport.sent)
+    tracker0 = r.core.trackers["transport"]
+    run_until(r, lambda rec: r.core.trackers["transport"] is not tracker0)
+    assert len(released) == 1
+    assert seen == [("stop_replan", (0.03, 0.0, 0.0), (0.03, 0.0, 0.0))]
+    rel = [h for h in r.core.slam["holds"] if h.get("event") == "release"]
+    assert rel and rel[-1]["reason"] == "stop_replan"
+    held = drives_since(r, k)
+    assert held and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in held)
+
+
+def return_cusp(yaw_c):
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON)
+    r.live_legs = {"return_home": lambda rear: CuspPath(float(rear[0]), -0.6, 0.0, -1, yaw_c=yaw_c)}
+    r.events = []
+    r.loop.events = r.events.append
+    r.start()
+    r.submit()
+    return r
+
+
+def test_a_return_cusp_beyond_the_release_bound_is_replanned_instead_of_ending():
+    """With the pending angle at 0.08 the 0.079 rad return cusp is held, the (ga) release refuses it (over 0.070),
+    the stand runs to 5 s and the stop replan takes over."""
+    r = return_cusp(0.15)
+    run_until(r, lambda rec: r.core.hooks.cusp_monitor().stop is not None)
+    stop = r.core.hooks.cusp_monitor().stop
+    assert stop["reason"] == "cusp_pending" and stop["phase"] == "return_home" and stop["yaw_error_rad"] > 0.070
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert [p for p, _, _ in r.stop_asked] == ["return_home"]
+    w = warnings(r, "cusp_off_tolerance")
+    assert len(w) == 1 and w[0]["replan_asked"] is True
+
+
+def inject(r, monkeypatch, reason, phase="transport", when=None, motion_hold=None, slow_ns=None):
+    """The real monitor's own stop forced once in ``phase`` (``when(rig)`` true), as its branches would make it
+    (``motion_hold``: the permission's unconfirmed-output hold on that same tick)."""
+    m = r.core.hooks.cusp_monitor()
+    orig = m.tick
+    done = []
+
+    def tick(now_s, phase_, tracker, raw, tracking, **kw):
+        if not done and phase_ == phase and m.stop is None and (when is None or when(r)):
+            done.append(now_s)
+            if motion_hold is not None:
+                r.core.state["motion_hold"] = motion_hold
+            if slow_ns is not None:
+                r.tick_cost_ns = slow_ns  # this tick's send runs late (the loop's tick_slow wait)
+            m._key = (phase_, id(tracker), int(tracker.leg_index))  # noqa: SLF001
+            m._ticks += 1  # noqa: SLF001
+            return m._stop(reason, now_s, phase_, tracker, float(tracker.leg_remaining_m()), raw, tracking)  # noqa: SLF001
+        return orig(now_s, phase_, tracker, raw, tracking, **kw)
+    monkeypatch.setattr(m, "tick", tick)
+    return done
+
+
+def detect_tick(r, done, limit=40000):
+    """Tick until the injected stop's tick; the DRIVE index from before that tick (its frames are drives_since)."""
+    for _ in range(limit):
+        k = len(r.transport.sent)
+        r.tick()
+        if done:
+            return k
+    raise AssertionError("no stop")
+
+
+def straight(r):
+    r.events = []
+    r.loop.events = r.events.append
+    r.start()
+    r.submit()
+    return r
+
+
+def test_off_the_path_mid_leg_stops_at_once_and_is_replanned(monkeypatch):
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    done = inject(r, monkeypatch, "off_path", when=lambda r_: r_.core.trackers["transport"].remaining_to_goal_m() < 0.4)
+    k = detect_tick(r, done)
+    zero = drives_since(r, k)
+    assert zero and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in zero)  # written on the stop's tick
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    w = warnings(r, "cross_track_off")
+    assert len(w) == 1 and w[0]["replan_asked"] is True and [p for p, _, _ in r.stop_asked] == ["transport"]
+
+
+def test_a_stall_away_from_any_cusp_is_warned_as_a_mid_leg_stall_and_replanned(monkeypatch):
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    inject(r, monkeypatch, "stalled", phase="return_home",
+           when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 1.0)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    w = warnings(r, "mid_leg_stall")
+    assert len(w) == 1 and w[0]["replan_asked"] is True and [p for p, _, _ in r.stop_asked] == ["return_home"]
+
+
+def test_an_end_stall_is_the_endpoint_branchs_warning_and_arrival_never_a_replan(monkeypatch):
+    """Codex PR-b rounds 15-16: inside the final leg's end window the stall stops the wheels from its own tick, stands
+    1 s, is warned as endpoint_off_tolerance and taken as the arrival where it stands."""
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    done = inject(r, monkeypatch, "end_stall", phase="return_home",
+                  when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04)
+    k = detect_tick(r, done)
+    zero = drives_since(r, k)
+    assert zero and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in zero)  # written on the stop's tick
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert r.stop_asked == []
+    assert [w["phase"] for w in warnings(r, "endpoint_off_tolerance")] == ["return_home"]
+
+
+def test_the_third_stop_of_a_mission_ends_it_when_two_replans_are_spent(monkeypatch):
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    inject(r, monkeypatch, "stalled", when=lambda r_: r_.core.trackers["transport"].remaining_to_goal_m() < 0.45)
+    run_until(r, lambda rec: len(r.stop_asked) == 1 or r.core.commands.status in ENDED)
+    inject(r, monkeypatch, "stalled", phase="return_home",
+           when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 1.5)
+    run_until(r, lambda rec: len(r.stop_asked) == 2 or r.core.commands.status in ENDED)
+    inject(r, monkeypatch, "stalled", phase="return_home",
+           when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.6)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "mid_leg_stall")
+    assert len(r.stop_asked) == 2
+
+
+def test_the_replan_is_submitted_only_on_a_stand(monkeypatch):
+    """Codex PR-b round 16 P2-1: its grid ready while the truck does not stand -- the same need waits (no submit) and
+    is submitted on the first standing tick, inside the same limit."""
+    r = transport_cusp()
+    run_until(r, lambda rec: r.core.stop_need is not None)
+    standing = {"v": False}
+    monkeypatch.setattr(r.core, "_stop_standing", lambda: standing["v"])
+    submitted = []
+    orig = r.core._request
+    monkeypatch.setattr(r.core, "_request", lambda site, *a, **k: (submitted.append(site), orig(site, *a, **k))[1])
+    for _ in range(50):
+        r.tick()
+    assert submitted == [] and r.core.stop_need is not None and r.core.commands.status == "running"
+    standing["v"] = True
+    run_until(r, lambda rec: bool(submitted))
+    assert submitted == ["stop_replan"]
+
+
+def test_the_real_core_options_turn_the_transport_core_and_its_stop_replans_on():
+    from forklift_core.live import real_run
+
+    opts = real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0)
+    assert opts["real_transport_core"] is True and opts["real_stop_replans"] == 2
+    assert opts["cusp_heading_pending_phases"] == ("transport", "return_home")
+    assert opts["cusp_heading_pending_rad"] == 0.08 and opts["max_cusp_replans"] == 0
+    assert opts["real_cusp_release_rad"] == 0.070 and opts["cusp_heading_hold_phases"] == ()
+    assert real_run.REAL_REPLAN_PHASES == ("transport", "return_home")
+
+
+def test_a_no_path_retry_waits_for_a_grid_newer_than_the_one_the_worker_saw(monkeypatch):
+    """Codex PR-b round 19 P2-1: the floor is the grid the failed request was asked on, not the newest at the answer."""
+    r = transport_cusp()
+    clock = {"v": 1.0}
+    from forklift_core.live import real_assembly as asm
+
+    monkeypatch.setattr(asm.RealHooks, "grid_newest_s", lambda self: clock["v"])  # the hooks are behind the guard
+    r.stop_answers = [no_path]
+    r.stop_hold_ticks = 20
+    run_until(r, lambda rec: r.core.pending is not None and r.core.pending.site == "stop_replan")
+    clock["v"] = 2.0  # newer grids installed while the worker computes
+    run_until(r, lambda rec: len(r.stop_asked) == 1)
+    run_until(r, lambda rec: r.core.pending is None)  # the answer taken (the rig answers after the core's poll)
+    assert r.core.stop_need["newer_than"] == 1.0 and not r.core.stop_need["asked"]
+
+
+def test_drift_drops_of_a_stop_replan_keep_the_wait_but_count_towards_the_drop_limit(monkeypatch):
+    """Codex PR-b round 19 P2-2: every answer dropped as drift -- asked again in the same wait, and the shared drop
+    limit still ends it."""
+    r = transport_cusp()
+    orig = MissionCore._job_invalid
+    monkeypatch.setattr(MissionCore, "_job_invalid",
+                        lambda self, p, t, rear: "drift" if p.site == "stop_replan" else orig(self, p, t, rear))
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert "async_plan_discarded:stop_replan:drift" in str(r.core.commands.end_reason)
+    assert len(r.stop_asked) == MissionCore.ASYNC_MAX_DISCARDS + 1
+
+
+def test_a_stall_decided_on_a_tick_the_permission_holds_is_withdrawn(monkeypatch):
+    """Codex PR-b round 19 P2-3: a motion hold on the stall's own tick -- the output is the hold's wait, the stall is
+    not confirmed (no 5 s stand, no replan from it)."""
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    done = inject(r, monkeypatch, "stalled", when=lambda r_: r_.core.trackers["transport"].remaining_to_goal_m() < 0.4,
+                  motion_hold="obstacle_limit")
+    detect_tick(r, done)
+    m = r.core.hooks.cusp_monitor()
+    assert m.stop is None and m.records[-1].get("withdrawn") is True
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete") and r.stop_asked == []
+
+
+def test_an_end_stall_decided_on_a_slow_tick_is_withdrawn(monkeypatch):
+    """Codex PR-b round 20 P2: the stall's own tick sent late (tick_slow's wait frame) -- the end stall is not
+    confirmed; the arrival comes the normal way."""
+    from real_loop_rig import MS
+
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    done = inject(r, monkeypatch, "end_stall", phase="return_home",
+                  when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04, slow_ns=31 * MS)
+    detect_tick(r, done)
+    r.tick_cost_ns = 0
+    m = r.core.hooks.cusp_monitor()
+    assert m.stop is None and m.records[-1].get("withdrawn") is True
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_an_end_stall_whose_drive_turns_into_a_wait_at_the_first_byte_is_withdrawn(monkeypatch):
+    """Codex PR-b round 21 P2: the stall's own tick passes the send's checks, its DRIVE is queued and the clock then
+    runs past the slow-tick bound before the first byte -- the transmit swaps in the wait frame and the end stall is
+    not confirmed; the arrival comes the normal way."""
+    from real_loop_rig import MS
+
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    done = inject(r, monkeypatch, "end_stall", phase="return_home",
+                  when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04)
+    orig = r.loop._auto_drive  # noqa: SLF001
+    late = []
+
+    def auto_drive(*a, **kw):
+        if done and not late:
+            late.append(True)
+            r.tick_cost_ns = 31 * MS  # queued at the decision, judged at the first byte 31 ms later
+        return orig(*a, **kw)
+    monkeypatch.setattr(r.loop, "_auto_drive", auto_drive)
+    detect_tick(r, done)
+    r.tick_cost_ns = 0
+    assert late
+    m = r.core.hooks.cusp_monitor()
+    assert m.stop is None and m.records[-1].get("withdrawn") is True
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_an_end_stall_on_a_tick_the_obstacle_permission_zeroes_without_a_hold_is_withdrawn(monkeypatch):
+    """Codex PR-b round 22 P2: the permission's own zero (``occupied`` at the path-blocked bound, no motion hold) on
+    the stall's tick -- that stand is the obstacle side's, so the end stall is not confirmed; the arrival comes the
+    normal way."""
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    done = inject(r, monkeypatch, "end_stall", phase="return_home",
+                  when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04)
+    orig = r.core.permission
+    zeroed = []
+
+    def permission(*a, **kw):
+        p = orig(*a, **kw)
+        if done and not zeroed:
+            zeroed.append(True)
+            p.requested_speed, p.allowed, p.obstacle_hold = 0.0, 0.0, False  # the occupied zero, no hold
+        return p
+    monkeypatch.setattr(r.core, "permission", permission)
+    detect_tick(r, done)
+    assert zeroed
+    m = r.core.hooks.cusp_monitor()
+    assert m.stop is None and m.records[-1].get("withdrawn") is True
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_cusp_no_progress_decided_on_a_tick_the_permission_holds_is_withdrawn(monkeypatch):
+    """Codex PR-b round 23 P2: a cusp ``no_progress`` on a transport tick the motion hold turns into a wait is not
+    confirmed (no 5 s stand, no replan from it); the mission completes."""
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    done = inject(r, monkeypatch, "no_progress", when=lambda r_: r_.core.trackers["transport"].remaining_to_goal_m() < 0.4,
+                  motion_hold="obstacle_limit")
+    detect_tick(r, done)
+    m = r.core.hooks.cusp_monitor()
+    assert m.stop is None and m.records[-1].get("withdrawn") is True
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete") and r.stop_asked == []

@@ -76,7 +76,9 @@ PREFIXES = {
     "near_field_": MISSION, "observe:": MISSION, "observe_replan_failed": MISSION, "docking_": MISSION,
     "observe_start_backoff_": MISSION,  # plan 2026-10-26-observe-start-backoff: short / stopped
     "slam_release_": MISSION, "async_plan_failed": MISSION, "async_plan_discarded": MISSION,
-    "async_near_no_fresh_depth": MISSION, "planning_wait_moving": MISSION, "Pallet was not lifted": MISSION,
+    "async_near_no_fresh_depth": MISSION, "planning_wait_moving": MISSION,
+    "Pallet was not lifted": MISSION,
+    "grid_wait_timeout": MISSION,  # transport plan PR-b 3: the planning grid never came within its limit
     "Pallet did not settle onto destination floor": MISSION, "Fork did not lower": MISSION,
     "Lift did not reach its position": MISSION,  # the real truck's lift/lower motion stage (sim-to-real 4d-2b-1)
     "Forks are not out (operator)": MISSION,  # the real truck's settle confirmation refused (sim-to-real 4d-2b-2)

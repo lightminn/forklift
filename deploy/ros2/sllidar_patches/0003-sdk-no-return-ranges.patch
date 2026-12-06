@@ -1,0 +1,439 @@
+forklift patch 0003 (bundle 5b, docs/plans/2026-12-06-scan-intake-5b-no-return.md 1): scan_sdk's ranges tell a beam with
+no return from a slot with no sample. Applied after 0002 (deploy/ros2/Dockerfile.scan), against Slamtec/sllidar_ros2
+34300099. 'scan' is unchanged.
+
+- Upstream's compensated path skips zero-distance samples and publishes every slot no sample landed in (memset 0) as
+  +inf, so "no return" and "no sample" are one value; the host could only drop both.
+- scan_sdk (src/forklift_ranges.h): a finite distance where upstream puts it, duplicated over its degree's slots as
+  upstream does (the finite output and its density unchanged); a zero-distance sample +inf in the one slot of its
+  ORIGINAL angle -- read before ascendScanData, which overwrites a zero sample's angle with one interpolated from its
+  neighbours -- only when no finite value (a duplicate included) holds that slot, and only for a response whose zero
+  is a no-return (normal, HQ, capsuled, dense capsuled; the Ultra decoders turn their prediction codes into 0, so
+  there every zero is NaN); every other slot NaN. The non-compensated path's zeros are NaN; an all-invalid scan
+  (ascendScanData OPERATION_FAIL) is all NaN.
+- scan_sdk_info gains "ranges": "nr1" (the rule above) or "nan0" (every zero NaN) for the start's response type; the
+  host marks +inf as no-return only on an nr1 start's frames.
+- test/forklift_ranges_test.cpp (ctest, BUILD_TESTING; AddressSanitizer on x86_64): the formats, finite slots and
+  their duplicates kept, empty slots NaN, a zero at its original angle and never over a finite value, the input order,
+  the 0 / 360 degree edge, Ultra zeros NaN, the non-compensated path.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 23b53a8..e6686e4 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -68,6 +68,13 @@ if(BUILD_TESTING)
+     target_link_options(forklift_arrival_test PRIVATE -fsanitize=address)
+   endif()
+   add_test(NAME forklift_arrival_test COMMAND forklift_arrival_test)
++  # forklift patch 0003: scan_sdk's ranges (no-return +inf at its original angle, NaN where no sample)
++  add_executable(forklift_ranges_test test/forklift_ranges_test.cpp)
++  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
++    target_compile_options(forklift_ranges_test PRIVATE -fsanitize=address -fno-omit-frame-pointer)
++    target_link_options(forklift_ranges_test PRIVATE -fsanitize=address)
++  endif()
++  add_test(NAME forklift_ranges_test COMMAND forklift_ranges_test)
+ endif()
+ 
+ add_executable(sllidar_client src/sllidar_client.cpp)
+diff --git a/src/forklift_ranges.h b/src/forklift_ranges.h
+new file mode 100644
+index 0000000..43cde7f
+--- /dev/null
++++ b/src/forklift_ranges.h
+@@ -0,0 +1,89 @@
++// forklift patch 0003 (bundle 5b, docs/plans/2026-12-06-scan-intake-5b-no-return.md 1): the ranges scan_sdk publishes.
++//
++// Upstream writes 0 into every compensated slot no sample lands in and publishes 0 as +inf, so a beam with no return
++// and a slot with no sample look the same. On scan_sdk only (scan stays upstream's):
++// - a finite distance goes where upstream puts it, duplicated over the slots of one degree as upstream does (the
++//   finite output and its density are unchanged);
++// - a zero-distance sample (no return) goes to the one slot of its ORIGINAL angle -- read before ascendScanData,
++//   which overwrites a zero sample's angle with one interpolated from its neighbours -- and only when no finite value
++//   (a duplicate included) is in that slot: +inf, and only for a response format whose zero means "no return"
++//   (normal, HQ, capsuled, dense capsuled). The Ultra decoders turn their special prediction codes into 0, so there a
++//   zero says nothing and stays NaN;
++// - every other slot is NaN (no sample); the non-compensated path's zeros are NaN; an all-invalid scan
++//   (OPERATION_FAIL) is all NaN.
++// scan_sdk_info names the start's format: "nr1" (this rule) or "nan0" (every zero NaN).
++#pragma once
++
++#include <cmath>
++#include <cstddef>
++#include <limits>
++
++#include "sl_lidar_cmd.h"
++
++namespace forklift {
++
++// a response format whose zero distance is a beam with no return (the A2M12's modes are among these)
++inline bool ranges_nr1(unsigned ans_type)
++{
++    return ans_type == SL_LIDAR_ANS_TYPE_MEASUREMENT || ans_type == SL_LIDAR_ANS_TYPE_MEASUREMENT_HQ
++           || ans_type == SL_LIDAR_ANS_TYPE_MEASUREMENT_CAPSULED
++           || ans_type == SL_LIDAR_ANS_TYPE_MEASUREMENT_DENSE_CAPSULED;
++}
++
++inline const char* ranges_format(unsigned ans_type) { return ranges_nr1(ans_type) ? "nr1" : "nan0"; }
++
++inline float node_angle_deg(const sl_lidar_response_measurement_node_hq_t& node)
++{
++    return node.angle_z_q14 * 90.f / 16384.f;
++}
++
++inline float node_range_m(const sl_lidar_response_measurement_node_hq_t& node)
++{
++    return (float)node.dist_mm_q2 / 4.0f / 1000;
++}
++
++// upstream's slot for an angle (sllidar_node.cpp, the compensated path: offset 0 for angles in [0, 360), clamped)
++inline int compensated_slot(float angle_deg, int multiple, int slot_count)
++{
++    int index = (int)(angle_deg * multiple);
++    if (index < 0) index = 0;
++    if (index >= slot_count) index = slot_count - 1;
++    return index;
++}
++
++// The compensated ranges (``slot_count`` = 360 * multiple, in upstream's slot order -- the node reverses them as it
++// reverses the nodes). ``sorted``: the nodes after ascendScanData; ``raw``: the same scan before it (original angles).
++inline void compensated_ranges(const sl_lidar_response_measurement_node_hq_t* sorted,
++                               const sl_lidar_response_measurement_node_hq_t* raw, size_t count, int multiple,
++                               bool nr1, float* out)
++{
++    const int slot_count = 360 * multiple;
++    const float nan = std::numeric_limits<float>::quiet_NaN();
++    for (int k = 0; k < slot_count; ++k) out[k] = nan;
++    for (size_t i = 0; i < count; ++i) {
++        if (sorted[i].dist_mm_q2 == 0) continue;
++        const int index = (int)(node_angle_deg(sorted[i]) * multiple);
++        for (int j = 0; j < multiple; ++j) {
++            int slot = index + j;
++            if (slot >= slot_count) slot = slot_count - 1;
++            if (slot < 0) slot = 0;
++            out[slot] = node_range_m(sorted[i]);  // the later sample wins, as upstream's overwrite
++        }
++    }
++    if (!nr1) return;
++    for (size_t i = 0; i < count; ++i) {
++        if (raw[i].dist_mm_q2 != 0) continue;
++        const int slot = compensated_slot(node_angle_deg(raw[i]), multiple, slot_count);
++        if (!std::isfinite(out[slot])) out[slot] = std::numeric_limits<float>::infinity();
++    }
++}
++
++// The non-compensated path's ranges: a finite distance as is, a zero NaN (no slot to say "no return" in).
++inline void plain_ranges(const sl_lidar_response_measurement_node_hq_t* nodes, size_t count, float* out)
++{
++    for (size_t i = 0; i < count; ++i) {
++        out[i] = nodes[i].dist_mm_q2 == 0 ? std::numeric_limits<float>::quiet_NaN() : node_range_m(nodes[i]);
++    }
++}
++
++}  // namespace forklift
+diff --git a/src/sllidar_node.cpp b/src/sllidar_node.cpp
+index d416191..a3d9a01 100644
+--- a/src/sllidar_node.cpp
++++ b/src/sllidar_node.cpp
+@@ -32,6 +32,7 @@
+  *
+  */
+ 
++#include "forklift_ranges.h"  // forklift patch 0003
+ #include <rclcpp/rclcpp.hpp>
+ #include <sensor_msgs/msg/laser_scan.hpp>
+ #include <std_srvs/srv/empty.hpp>
+@@ -40,6 +41,7 @@
+ #include <ctime>
+ #include <random>
+ #include <regex>
++#include <vector>  // forklift patch 0003
+ #include "sl_lidar.h"
+ #include "math.h"
+ 
+@@ -117,12 +119,15 @@ class SLlidarNode : public rclcpp::Node
+             return;
+         }
+         start_id = random_hex16();
+-        char buf[256];
++        // forklift patch 0003: this start's range format on scan_sdk -- "nr1" (+inf = no return, NaN = no sample) for
++        // a response whose zero is a no-return, else "nan0" (every zero NaN)
++        ranges_nr1_mode = forklift::ranges_nr1((unsigned)mode.ans_type);
++        char buf[320];
+         std::snprintf(buf, sizeof(buf),
+                       "{\"format\": \"sdk_mono_v2\", \"run\": \"%s\", \"start\": \"%s\", \"ans_type\": %u, "
+-                      "\"sample_period_us\": %.9g, \"baudrate\": %d}",
++                      "\"sample_period_us\": %.9g, \"baudrate\": %d, \"ranges\": \"%s\"}",
+                       run_id.c_str(), start_id.c_str(), (unsigned)mode.ans_type, (double)mode.us_per_sample,
+-                      serial_baudrate);
++                      serial_baudrate, forklift::ranges_format((unsigned)mode.ans_type));
+         std_msgs::msg::String info;
+         info.data = buf;
+         scan_sdk_info_pub->publish(info);
+@@ -281,7 +286,8 @@ class SLlidarNode : public rclcpp::Node
+                   double scan_time, bool inverted,
+                   float angle_min, float angle_max,
+                   float max_distance,
+-                  std::string frame_id)
++                  std::string frame_id,
++                  const float* sdk_ranges)
+     {
+         publish_one(pub, nodes, node_count, start, scan_time, inverted, angle_min, angle_max, max_distance, frame_id);
+         // forklift patch 0001: the same scan on scan_sdk (stamp = first sample, scan_time = last - first sample);
+@@ -289,8 +295,9 @@ class SLlidarNode : public rclcpp::Node
+         // (a remap, another node) never passes for one
+         if (sdk_ok) {
+             // forklift patch 0002: the v2 format, with the run and this start (the adapter takes nothing else)
++            // forklift patch 0003: its ranges are forklift_ranges.h's (in the nodes' order: reversed with them)
+             publish_one(scan_sdk_pub, nodes, node_count, sdk_stamp, sdk_span, inverted, angle_min, angle_max,
+-                        max_distance, frame_id + "@sdk_mono_v2#" + run_id + "." + start_id);
++                        max_distance, frame_id + "@sdk_mono_v2#" + run_id + "." + start_id, sdk_ranges);
+         }
+     }
+ 
+@@ -300,7 +307,8 @@ class SLlidarNode : public rclcpp::Node
+                   double scan_time, bool inverted,
+                   float angle_min, float angle_max,
+                   float max_distance,
+-                  std::string frame_id)
++                  std::string frame_id,
++                  const float* ranges = nullptr)  // forklift patch 0003: given, published in place of the nodes'
+     {
+         static int scan_count = 0;
+         auto scan_msg = std::make_shared<sensor_msgs::msg::LaserScan>();
+@@ -330,7 +338,9 @@ class SLlidarNode : public rclcpp::Node
+         if (!reverse_data) {
+             for (size_t i = 0; i < node_count; i++) {
+                 float read_value = (float) nodes[i].dist_mm_q2/4.0f/1000;
+-                if (read_value == 0.0)
++                if (ranges)
++                    scan_msg->ranges[i] = ranges[i];
++                else if (read_value == 0.0)
+                     scan_msg->ranges[i] = std::numeric_limits<float>::infinity();
+                 else
+                     scan_msg->ranges[i] = read_value;
+@@ -339,7 +349,9 @@ class SLlidarNode : public rclcpp::Node
+         } else {
+             for (size_t i = 0; i < node_count; i++) {
+                 float read_value = (float)nodes[i].dist_mm_q2/4.0f/1000;
+-                if (read_value == 0.0)
++                if (ranges)
++                    scan_msg->ranges[node_count-1-i] = ranges[i];
++                else if (read_value == 0.0)
+                     scan_msg->ranges[node_count-1-i] = std::numeric_limits<float>::infinity();
+                 else
+                     scan_msg->ranges[node_count-1-i] = read_value;
+@@ -488,6 +500,9 @@ public:
+             }
+ 
+             if (op_result == SL_RESULT_OK) {
++                // forklift patch 0003: the scan before ascendScanData rewrites its zero samples' angles (scan_sdk only)
++                std::vector<sl_lidar_response_measurement_node_hq_t> raw_nodes;
++                if (sdk_ok) raw_nodes.assign(nodes, nodes + count);
+                 op_result = drv->ascendScanData(nodes, count);
+                 float angle_min = DEG2RAD(0.0f);
+                 float angle_max = DEG2RAD(360.0f);
+@@ -514,10 +529,17 @@ public:
+                             }
+                         }
+     
++                        std::vector<float> sdk_ranges;  // forklift patch 0003
++                        if (sdk_ok) {
++                            sdk_ranges.resize(angle_compensate_nodes_count);
++                            forklift::compensated_ranges(nodes, raw_nodes.data(), count,
++                                                         (int)angle_compensate_multiple, ranges_nr1_mode,
++                                                         sdk_ranges.data());
++                        }
+                         publish_scan(scan_pub, angle_compensate_nodes, angle_compensate_nodes_count,
+                                 start_scan_time, scan_duration, inverted,
+                                 angle_min, angle_max, max_distance,
+-                                frame_id);
++                                frame_id, sdk_ranges.empty() ? nullptr : sdk_ranges.data());
+ 
+                         if (angle_compensate_nodes) {
+                             delete[] angle_compensate_nodes;
+@@ -536,19 +558,23 @@ public:
+                         angle_min = DEG2RAD(getAngle(nodes[start_node]));
+                         angle_max = DEG2RAD(getAngle(nodes[end_node]));
+ 
++                        std::vector<float> sdk_ranges(end_node - start_node + 1);  // forklift patch 0003: zeros NaN
++                        forklift::plain_ranges(&nodes[start_node], sdk_ranges.size(), sdk_ranges.data());
+                         publish_scan(scan_pub, &nodes[start_node], end_node-start_node +1,
+                                 start_scan_time, scan_duration, inverted,
+                                 angle_min, angle_max, max_distance,
+-                                frame_id);
++                                frame_id, sdk_ranges.data());
+                     }
+                 } else if (op_result == SL_RESULT_OPERATION_FAIL) {
+                     // All the data is invalid, just publish them
+                     float angle_min = DEG2RAD(0.0f);
+                     float angle_max = DEG2RAD(359.0f);
++                    // forklift patch 0003: on scan_sdk, all NaN (no sample says anything)
++                    std::vector<float> sdk_ranges(count, std::numeric_limits<float>::quiet_NaN());
+                     publish_scan(scan_pub, nodes, count,
+                                 start_scan_time, scan_duration, inverted,
+                                 angle_min, angle_max, max_distance,
+-                                frame_id);
++                                frame_id, sdk_ranges.data());
+                 }
+             }
+ 
+@@ -581,6 +607,7 @@ public:
+     bool angle_compensate = true;
+     float max_distance = 8.0;
+     size_t angle_compensate_multiple = 1;//it stand of angle compensate at per 1 degree
++    bool ranges_nr1_mode = false;  // forklift patch 0003: this start's response marks no-return (scan_sdk_info ranges)
+     std::string scan_mode;
+     float scan_frequency;
+ 
+diff --git a/test/forklift_ranges_test.cpp b/test/forklift_ranges_test.cpp
+new file mode 100644
+index 0000000..78806f7
+--- /dev/null
++++ b/test/forklift_ranges_test.cpp
+@@ -0,0 +1,146 @@
++// forklift patch 0003 (bundle 5b): scan_sdk's ranges (src/forklift_ranges.h) -- a zero-distance sample is +inf in the
++// one slot of its original angle when no finite value is there and the format marks no-return; every slot without a
++// sample is NaN; the finite output is upstream's (duplicates included). Run with ctest in the image build.
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <vector>
++
++#include "../src/forklift_ranges.h"
++
++using Node = sl_lidar_response_measurement_node_hq_t;
++
++static int failures = 0;
++
++#define CHECK(cond)                                                                \
++    do {                                                                           \
++        if (!(cond)) {                                                             \
++            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);   \
++            ++failures;                                                            \
++        }                                                                          \
++    } while (0)
++
++static Node node(float angle_deg, float range_m)
++{
++    Node n;
++    std::memset(&n, 0, sizeof(n));
++    n.angle_z_q14 = (sl_u16)std::lround(angle_deg * 16384.f / 90.f);
++    n.dist_mm_q2 = (sl_u32)std::lround(range_m * 1000.f * 4.f);
++    n.quality = range_m > 0 ? 47 << 2 : 0;
++    return n;
++}
++
++// ``sorted`` and ``raw`` are one scan (ascendScanData sorts in place: the same count)
++static std::vector<float> run(const std::vector<Node>& sorted, const std::vector<Node>& raw, int multiple, bool nr1)
++{
++    if (sorted.size() != raw.size()) {
++        std::fprintf(stderr, "test bug: sorted and raw differ in count\n");
++        ++failures;
++        return {};
++    }
++    std::vector<float> out(360 * multiple);
++    forklift::compensated_ranges(sorted.data(), raw.data(), sorted.size(), multiple, nr1, out.data());
++    return out;
++}
++
++// the formats: the A2M12's (normal, HQ, capsuled, dense) mark no-return; the Ultra ones do not
++static void test_formats()
++{
++    CHECK(forklift::ranges_nr1(SL_LIDAR_ANS_TYPE_MEASUREMENT));
++    CHECK(forklift::ranges_nr1(SL_LIDAR_ANS_TYPE_MEASUREMENT_HQ));
++    CHECK(forklift::ranges_nr1(SL_LIDAR_ANS_TYPE_MEASUREMENT_CAPSULED));
++    CHECK(forklift::ranges_nr1(SL_LIDAR_ANS_TYPE_MEASUREMENT_DENSE_CAPSULED));
++    CHECK(!forklift::ranges_nr1(SL_LIDAR_ANS_TYPE_MEASUREMENT_CAPSULED_ULTRA));
++    CHECK(!forklift::ranges_nr1(SL_LIDAR_ANS_TYPE_MEASUREMENT_ULTRA_DENSE_CAPSULED));
++    CHECK(std::strcmp(forklift::ranges_format(SL_LIDAR_ANS_TYPE_MEASUREMENT_DENSE_CAPSULED), "nr1") == 0);
++    CHECK(std::strcmp(forklift::ranges_format(SL_LIDAR_ANS_TYPE_MEASUREMENT_CAPSULED_ULTRA), "nan0") == 0);
++}
++
++// a finite sample fills its degree's slots as upstream does; a slot without a sample is NaN, never +inf
++static void test_finite_kept_and_empty_slots_nan()
++{
++    std::vector<Node> s = {node(10.01f, 2.0f)};
++    auto out = run(s, s, 2, true);
++    CHECK(out[20] == 2.0f && out[21] == 2.0f);
++    CHECK(std::isnan(out[19]) && std::isnan(out[22]) && std::isnan(out[0]));
++}
++
++// a zero sample: +inf at its ORIGINAL angle (the sorted copy's angle is the SDK's interpolation and is ignored)
++static void test_zero_at_its_original_angle()
++{
++    std::vector<Node> raw = {node(50.26f, 0.0f), node(10.01f, 2.0f)};
++    std::vector<Node> sorted = {node(10.01f, 2.0f), node(30.01f, 0.0f)};  // ascendScanData moved the zero to 30 deg
++    auto out = run(sorted, raw, 2, true);
++    CHECK(std::isinf(out[100]) && out[100] > 0);  // 50.25 deg * 2
++    CHECK(std::isnan(out[60]));                  // nothing at the interpolated 30 deg
++    CHECK(std::isnan(out[101]));                 // one slot only: no duplication for a zero
++}
++
++// a zero never overrides a finite value, a duplicate of a neighbour's included
++static void test_zero_never_over_finite()
++{
++    std::vector<Node> raw = {node(10.01f, 2.0f), node(10.6f, 0.0f)};  // slot 21 holds 10 deg's duplicate
++    auto out = run(raw, raw, 2, true);
++    CHECK(out[21] == 2.0f);
++}
++
++// the input order does not matter (the raw scan is in the sensor's order, reversed here)
++static void test_order_reversed()
++{
++    std::vector<Node> fwd = {node(1.01f, 0.0f), node(2.01f, 3.0f), node(3.01f, 0.0f), node(4.01f, 1.0f)};
++    std::vector<Node> rev(fwd.rbegin(), fwd.rend());
++    std::vector<Node> sorted = fwd;
++    auto a = run(sorted, fwd, 1, true);
++    auto b = run(sorted, rev, 1, true);
++    for (size_t k = 0; k < a.size(); ++k) CHECK((std::isnan(a[k]) && std::isnan(b[k])) || a[k] == b[k]);
++    CHECK(std::isinf(a[1]) && std::isinf(a[3]) && a[2] == 3.0f && a[4] == 1.0f);
++}
++
++// the 0 / 360 degree edge: 0 deg is slot 0, an angle just under 360 the last slot, an angle at 360 clamped there
++static void test_wrap_edges()
++{
++    std::vector<Node> raw = {node(0.0f, 0.0f), node(359.99f, 0.0f)};
++    auto out = run(raw, raw, 2, true);
++    CHECK(std::isinf(out[0]) && std::isinf(out[719]));
++    Node at360 = node(0.0f, 0.0f);
++    at360.angle_z_q14 = (sl_u16)(360 * 16384 / 90 - 1);
++    std::vector<Node> edge = {at360};
++    auto out2 = run(edge, edge, 2, true);
++    CHECK(std::isinf(out2[719]));
++}
++
++// an Ultra format: its zeros say nothing -- NaN
++static void test_ultra_zero_nan()
++{
++    std::vector<Node> raw = {node(50.01f, 0.0f), node(10.01f, 2.0f)};
++    std::vector<Node> sorted = {node(10.01f, 2.0f), node(50.01f, 0.0f)};
++    auto out = run(sorted, raw, 2, false);
++    CHECK(std::isnan(out[100]) && out[20] == 2.0f);
++}
++
++// the non-compensated path: zeros NaN, finite as is
++static void test_plain()
++{
++    std::vector<Node> n = {node(1.0f, 0.0f), node(2.0f, 1.5f)};
++    float out[2];
++    forklift::plain_ranges(n.data(), n.size(), out);
++    CHECK(std::isnan(out[0]) && out[1] == 1.5f);
++}
++
++int main()
++{
++    test_formats();
++    test_finite_kept_and_empty_slots_nan();
++    test_zero_at_its_original_angle();
++    test_zero_never_over_finite();
++    test_order_reversed();
++    test_wrap_edges();
++    test_ultra_zero_nan();
++    test_plain();
++    if (failures) {
++        std::fprintf(stderr, "forklift_ranges_test: %d failure(s)\n", failures);
++        return 1;
++    }
++    std::printf("forklift_ranges_test: all passed\n");
++    return 0;
++}

@@ -230,6 +230,9 @@ def planning_settings(data: dict, kin) -> tuple:
     return settings, pm.make_transport_planner_config(curvature_limit_inv_m=cap), cap
 
 
+REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
+
+
 def core_options(settings: dict, rear_offset_m: float) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
@@ -241,9 +244,17 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
     # real layer has not (transport plan PR-a 3 -- the real cusp monitor judges the stall instead). real_cusp_release_*
     # (real cusp continue, lead 2026-12-06, bound with Codex): a return_home cusp missed by up to 0.070 rad (4 deg;
     # the cusp's 3 cm / 8 mm acceptance unchanged) is held, judged again on a measured stand and released to the next
-    # leg with a warning; approach and transport are left out (the delivery straight drops the permission's output cap)
+    # leg with a warning; approach and transport are left out (the delivery straight drops the permission's output cap).
+    # Transport plan PR-b (real_transport_core): the real truck's transport core -- the final goal's miss warned and
+    # taken where it stands, the withdraw checked by the worker, plans asked on the applied correction's grid, and a
+    # held stop in transport / return_home (a cusp miss held up to cusp_heading_pending_rad 0.08, a cusp stall, off the
+    # path, a stall elsewhere) replanned from the measured pose after its 5 s stand, real_stop_replans (2) per mission
+    # (rules, Codex PR-b rounds 14-18). The synchronous cusp replan stays closed (max_cusp_replans 0); the operating
+    # full transport stays refused until PR-c.
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
             "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
+            "real_transport_core": True, "real_stop_replans": 2,
+            "cusp_heading_pending_phases": ("transport", "return_home"), "cusp_heading_pending_rad": 0.08,
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,
             "observe_replans_per_leg": 0, "drive_geometry": None, "rear_axle_offset_m": float(rear_offset_m),
@@ -575,7 +586,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     import yaml
 
     from forklift_core.plant.real_vehicle import chassis_model_path
-    from forklift_core.sensors.lidar_cfg import lidar_config_from
+    from forklift_core.sensors.lidar_cfg import lidar_config_from, run_no_return_policy
 
     stop = stop or threading.Event()
     real_lidar = None
@@ -592,6 +603,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     if paths.full_transport and not paths.hil:
         raise AssemblyRefused([ra.FULL_TRANSPORT_REFUSAL])  # transport plan PR-a 1: PR-c opens it on the operating run
     chassis_p = None  # the operating run: the chassis path its vehicle bytes named, kept for the URDF and the end
+    chassis_raw = None  # the operating run: those chassis bytes (the no-return policy's nominal body, bundle 5b)
     if not operating_:
         try:
             cfg = ra.load_s10a(paths.s10a)
@@ -628,7 +640,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
             chassis_p = chassis_path_from(vehicle_real, yaml.safe_load(vehicle_raw.decode("utf-8")))
         except (ValueError, KeyError, TypeError, yaml.YAMLError) as err:
             raise AssemblyRefused([f"vehicle_unreadable:{type(err).__name__}:{err}"]) from err
-        vehicle, kin = read_vehicle(vehicle_real, raw=vehicle_raw, chassis_raw=bound(chassis_p, "chassis_params"))
+        chassis_raw = bound(chassis_p, "chassis_params")
+        vehicle, kin = read_vehicle(vehicle_real, raw=vehicle_raw, chassis_raw=chassis_raw)
         watch_raw = bound(paths.watch, "watch")
         try:
             with tempfile.TemporaryDirectory(prefix="forklift-prep-") as snap_:
@@ -721,6 +734,9 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
             if hashlib.sha256(lidar_bytes).hexdigest() != hashes_at_start.get("lidar"):
                 raise AssemblyRefused(["files_changed_while_preparing:lidar"])
             real_lidar = lidar_config_from(yaml.safe_load(lidar_bytes.decode("utf-8")))
+            # bundle 5b: the no-return policy by the one rule, from the chassis bytes and the layer file judged here
+            real_lidar = run_no_return_policy(real_lidar, chassis=yaml.safe_load(chassis_raw.decode("utf-8")),
+                                              layer_cfg=layer_cfg)
             layer_cfg = real_layer_cfg(layer_cfg, real_lidar)
         budget = bound_yaml(paths.budget, "budget")
         if site is not None:
@@ -1617,7 +1633,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         return (0.0 if q is None else q,)
 
     tick = SimpleNamespace(slam_rear=slam_rear, speed=lambda: box["loop"].speed, steering=steering, kinematics=kin,
-                           loaded=lambda: box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=RealCuspMonitor(),
+                           loaded=lambda: box["loop"].loaded(), cusp_holds=_NullHolds(),
+                           # PR-b 4+0: the replan phases with the transport core (core_options turns it on)
+                           cusp_monitor=RealCuspMonitor(replan_phases=REAL_REPLAN_PHASES),
                            standing=lambda: bool(box["loop"].core.slam.get("stop_now")),
                            now_s=lambda: (int(clock()) - prep.start_ns) / 1e9)
     # the real layer from the configuration files (10.9: the budget, the overdue end, the scan period, the state
@@ -1653,6 +1671,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           overdue_end_s=prep.overdue_end_s, scan_period_s=scan_period_s,
                           scan_max_age_s=float(lc["permission"]["sensor_timeout_s"]), worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
+        layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
         hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None else float(host.state.lift_m),
                               odom_base=odom_base, ready=lambda t, inputs: None,
                               started=_case_a_started(prep) if sources.client is Client.REAL else (lambda *a: None),
@@ -1668,6 +1687,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                   lambda *a: _register_check(box, sources.depth, a)),
                               operator=lambda r: box["loop"].operator_check(r), tick=tick, layer=layer,
                               occupancy=lambda: box["loop"].planning_occupancy(),
+                              grid_ready=lambda newer_than_s=None: box["loop"].planning_ready(newer_than_s),  # PR-b 3
+                              grid_newest=lambda: box["loop"].grid_newest_s(),  # PR-b 1
+                              warn=lambda t, kind, values, key=None: box["loop"].warn(t, kind, values, key),  # PR-b 1
                               c_grids=lambda c: box["loop"].c_planning_grids(c),  # 10b-3b
                               c_transition=lambda t: box["loop"].c_transition_check(t),  # 10b-3b-2
                               # 10b-3b (R9): a C mission's confirmed region on the operating client, any depth source
@@ -2244,6 +2266,47 @@ class RealRun:
         return late
 
 
+def scan_lidar(prep):
+    """The ``LidarConfig`` the run's scan source promotes by: the operating run's ``prep.lidar``, a replay's own
+    (``prep.replay.lidar_cfg``, Codex 5b impl r1 P2-4), else None (HIL)."""
+    lidar = getattr(prep, "lidar", None)
+    if lidar is None and getattr(prep, "replay", None) is not None:
+        lidar = getattr(prep.replay, "lidar_cfg", None)
+    return lidar
+
+
+def no_return_static(lidar) -> dict | None:
+    """Bundle 5b: the run's no-return policy as the status shows it -- the clear length, whether the mount is measured,
+    the guard's sectors and how many whole-degree directions the mount ring turns off; None without a policy."""
+    pol = None if lidar is None else getattr(lidar, "no_return", None)
+    if pol is None:
+        return None
+    deg = np.radians(np.arange(-180.0, 180.0, 1.0)) - float(pol.mount_xy_yaw[2])  # vehicle bearings, sensor frame
+    return {"clear_m": float(pol.clear_m), "mount_measured": bool(pol.mount_measured),
+            "sector_deg": float(pol.sector_deg), "sector_base_deg": float(pol.sector_base_deg),
+            "ring_off_deg": int(np.count_nonzero(~pol.ring_ok(deg)))}
+
+
+def no_return_warnings(prep) -> list:
+    """Bundle 5b plan 4: the start's warnings -- ``lidar_mount_unmeasured`` (the ring was judged on the nominal mount)
+    and ``no_return_ring_off`` (directions whose ring leaves the body: no clearing there)."""
+    view = no_return_static(scan_lidar(prep))
+    if view is None:
+        return []
+    out = []
+    if not view["mount_measured"]:
+        out.append({"what": "lidar_mount_unmeasured", "source": "lidar.yaml mount.measured false"})
+    if view["ring_off_deg"]:
+        out.append({"what": "no_return_ring_off", "directions_deg": view["ring_off_deg"]})
+    return out
+
+
+def run_warning_lines(prep) -> list:
+    """The start's screen lines: the site's (``site_warning_lines``), then the no-return policy's
+    (``no_return_warning:<what>``); the head row keeps the figures."""
+    return site_warning_lines(prep) + [f"no_return_warning:{w['what']}" for w in no_return_warnings(prep)]
+
+
 def _site_warnings(prep) -> list:
     """The site bundle's warnings (lead 2026-12-05: a survey map short of a quality check is used with a warning; the
     map session's ``SiteBundle.warnings``, each ``{"what", "source", figures...}``); none without a site or the field."""
@@ -2257,10 +2320,15 @@ def site_warning_lines(prep) -> list:
 
 
 def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(), extra=None) -> dict:
+    from forklift_core.sensors.lidar_cfg import policy_head
+
     return {"t": "head", "synthetic": bool(synthetic), "uninspected": list(uninspected), "start_ns": prep.start_ns,
             "site_warnings": _site_warnings(prep),
             "hashes": dict(prep.hashes), "map_id": prep.map_id, "model_args": [str(a) for a in model_args],
             "session_epoch": prep.epoch, "check_plan": prep.check_plan, "kernels": dict(prep.kernels),
+            # bundle 5b: the no-return policy this run's scan source cleared by (None: none -- HIL or clearing off)
+            "no_return": None if scan_lidar(prep) is None else policy_head(scan_lidar(prep)),
+            "no_return_warnings": no_return_warnings(prep),
             "state_rule": "host_receipt",
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,
             "scope": "S10-A commands, STATEs, odometry and stop transitions (no position accuracy, pocket contact, "
@@ -2272,4 +2340,5 @@ __all__ = ["EXIT_NOT_DONE", "EXIT_OK", "exit_verdict", "EXIT_RECORD", "EXIT_REFU
            "check_plan", "core_options", "header_row", "lidar_mount", "make_hil_sources", "make_run_sources",
            "map_occupancy", "measurement_view", "mission_geometry",
            "motion_allowed", "pallet_box", "planning_settings", "prepare_run", "read_hil_scene", "read_map",
-           "read_settings", "read_vehicle", "run_welcome", "scene_occupancy", "site_warning_lines", "tick_row"]
+           "read_settings", "read_vehicle", "run_welcome", "run_warning_lines", "scene_occupancy",
+           "site_warning_lines", "tick_row", "no_return_static", "no_return_warnings", "scan_lidar"]

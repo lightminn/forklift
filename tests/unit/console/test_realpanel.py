@@ -140,6 +140,14 @@ out.sparse = P.scanSparseRows({...base, scan: {sparse: {
   rear: {since_s: 4.0, reason: "empty_scan", fraction: 0.0, usable_fraction: 0.0, min_fraction: 0.0}}}});
 out.noSparse = [P.scanSparseRows(base), P.scanSparseRows(null), P.scanSparseRows({...base, scan: {sparse: {}}}),
                 P.scanSparseRows({...base, scan: {last_refusal: null}})];
+// bundle 5b: the no-return policy's start warnings, a sensor whose frames cannot mark a no-return, closed sectors
+const nrPolicy = {clear_m: 1.5, mount_measured: false, sector_deg: 20, sector_base_deg: -180, ring_off_deg: 40};
+out.noReturn = P.scanNoReturnRows({...base, scan: {no_return: {policy: nrPolicy, sensors: {
+  lidar: {mode: "nr1", closed: [0, 9]}, rear: {mode: "nan0", closed: []}}}}});
+out.noReturnQuiet = [P.scanNoReturnRows(base), P.scanNoReturnRows(null),
+  P.scanNoReturnRows({...base, scan: {no_return: {policy: {...nrPolicy, mount_measured: true, ring_off_deg: 0},
+                                                   sensors: {lidar: {mode: "nr1", closed: []}}}}}),
+  P.scanNoReturnRows({...base, scan: {no_return: null}})];
 const d5 = {...base, register_serial: 2, still_serial: 7, preconditions: pre};
 out.texts = P.palletConfirmTexts(d5);
 out.noTexts = [P.palletConfirmTexts(base), P.palletConfirmTexts(null)];
@@ -228,6 +236,14 @@ def test_the_u3c_precondition_rows_and_pallet_confirmation(tmp_path):
         ("sparse:rear", "warn", "경고: rear 스캔 비어 있음 · 장애물 판정에 못 씀 (계속되면 정지)"),
     ]
     assert out["noSparse"] == [[], [], [], []]
+    assert [(r["key"], r["cls"], r["text"]) for r in out["noReturn"]] == [
+        ("no_return:mount", "warn", "경고: LiDAR 장착 위치 미측정 · 무반사 빔을 공칭 장착 기준으로 1.5 m 까지 빈 곳으로 지움"),
+        ("no_return:ring", "warn", "경고: 무반사 지움 꺼진 방향 40° (센서 0.25 m 원이 차체 밖)"),
+        ("no_return:closed:lidar", "warn",
+         "경고: lidar 반환 없는 구역 2 개 (-180–-160°, 0–20°) · 그 방향 무반사는 모름으로 둠"),
+        ("no_return:mode:rear", "warn", "경고: rear 무반사 표시 없는 스캔 형식(nan0) · 빈 방향을 지우지 않음"),
+    ]
+    assert out["noReturnQuiet"] == [[], [], [], []]
     assert out["texts"] == ["포크가 포켓 밖에 있음", "포켓 둘이 비어 있음", "팔레트 윗면과 등록 사각형 안에 다른 물체 없음",
                             "승강 목표 0.204 m + 팔레트 높이까지 위 공간 비어 있음", "빈 포크·승강 내림",
                             "C11 에서 승인한 시험 팔레트 P-S10, 질량 4.56 kg 이하"]  # as approved, not rounded
