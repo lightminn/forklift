@@ -3184,6 +3184,7 @@ class RealLoop:
         self._written_all = []  # (kind, seq) of every frame written whole in this tick (C2a / C2b)
         self._stop_decided = False  # 5d (7.1 6): this tick decided a stop or a wait (no moving continuation then)
         self._ls_trigger = self._ls_leg_end = False  # C2b: this tick's zero limit / loaded arrival
+        self._speed_now = False  # C2b: this tick computed its own speed (Codex PR-c1 impl rounds 5-6 P2)
         self._wait_frames_tick = 0  # 6a: at most one wait frame per tick (design 2, round 10 P2-1)
         self.session.last_records, self.session.began = None, False  # 6a (design 5)
         self._tick_end_tried = False
@@ -3259,7 +3260,6 @@ class RealLoop:
         if core.slam is not None:
             core.slam["stop_now"] = False  # nothing this tick stands before the stand is judged again (receive may fail)
         self._odom_broken = False
-        self._speed_now = False  # C2b: this tick computed its own speed (Codex PR-c1 impl round 5 P2)
         core.state.pop("motion_hold", None)  # a hold is this tick's only (round 3 P2-2)
         self._apply_bypass(now_ns)  # 5c-1: the session's bypass for every judgement of this tick
         try:

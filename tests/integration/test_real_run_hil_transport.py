@@ -390,6 +390,7 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
     assert end["record_incomplete"] is None, f"inconclusive: host record {end['record_incomplete']}"
     model_complete(end)
     assert end.get("closing") == "confirmed", story  # the closing DISARM confirmed whichever way it ended
+    assert end.get("claim_released") is True, story  # the device handed back (teleop takes it next; round 6 P2)
     results = end.get("results") or []
     last = results[-1] if results else {}
     if (last.get("outcome"), last.get("reason")) == ("done", "complete"):

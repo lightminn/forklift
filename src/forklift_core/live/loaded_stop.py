@@ -99,11 +99,9 @@ class LoadedStopWatch:
                 self.active = None
             return []
         if odom_broken:
-            self.active = None
-            return [self._row(a, "undetermined", "odometry_break", None, t)]
+            return self._closed(a, "odometry_break", t)  # kept as that one stop (Codex PR-c1 impl round 6 P2)
         if link_lost:
-            self.active = None
-            return [self._row(a, "undetermined", "link_loss", None, t)]
+            return self._closed(a, "link_loss", t)
         if resumed:
             self.active = None
             return [self._row(a, "undetermined", "resumed", None, t)]

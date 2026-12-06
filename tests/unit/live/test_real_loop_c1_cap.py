@@ -273,3 +273,25 @@ def test_a_head_that_returns_before_the_speed_gives_the_loaded_stop_no_valid_spe
     r.tick()
     assert r.loop.speed.valid and not r.loop._speed_now  # noqa: SLF001 -- the last tick's speed stands, unused
     assert seen == [False], seen
+
+
+def test_a_tick_failing_before_its_head_gives_the_loaded_stop_no_valid_speed():
+    """Codex PR-c1 impl round 6 P2: the recovery step runs before the head -- an exception there leaves the tick
+    without its own speed too; the emergency tick's loaded stop is told it has none."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.loop.speed.valid)
+    seen = []
+    step = r.loop._loaded_stop.step  # noqa: SLF001
+
+    def spy(*a, **kw):
+        seen.append(kw["speed_valid"])
+        return step(*a, **kw)
+    r.loop._loaded_stop.step = spy  # noqa: SLF001
+
+    def fail(*a, **kw):
+        raise RuntimeError("recovery")
+    r.loop._recovery_tick = fail  # noqa: SLF001
+    r.tick()
+    assert seen and not any(seen), seen

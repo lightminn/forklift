@@ -148,3 +148,16 @@ def test_a_stop_undetermined_at_its_decision_is_not_measured_again_until_it_ends
     rows = step(w, 0.0, 0.12, 1.0, trigger=True, fresh=False)
     assert [r["reason"] for r in rows] == ["no_fresh_reading"]
     assert step(w, 0.02, 0.10, 1.002, trigger=True, fresh=False, link_lost=True) == []  # no second row
+
+
+def test_a_stop_broken_while_measured_is_not_measured_again_until_it_ends():
+    """Codex PR-c1 impl round 6 P2: a stop whose odometry or link breaks while it is measured gives its one
+    undetermined row and stays that stop -- the reading back mid-stop starts no new measurement of its rest."""
+    for kw, reason in (({"odom_broken": True}, "odometry_break"), ({"link_lost": True}, "link_loss")):
+        w = LoadedStopWatch()
+        assert step(w, 0.0, 0.12, 1.0, trigger=True) == []
+        rows = step(w, 0.02, 0.10, 1.022, trigger=True, **kw)
+        assert [(r["verdict"], r["reason"]) for r in rows] == [("undetermined", reason)], rows
+        assert step(w, 0.04, 0.08, 1.04, trigger=True) == []  # back, still moving: the same stop
+        assert step(w, 0.10, 0.0, 1.085, trigger=True) == []  # stands: ends quietly
+        assert w.active is None and w.close(0.2) == []
