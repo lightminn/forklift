@@ -624,7 +624,7 @@ def load_recognition_config(path, *, data: bytes | None = None) -> dict:
     else:
         with open(path) as fh:
             raw = yaml.safe_load(fh)
-    want = {"b_observe_distance_m", "c_stop_distance_m", "decision", "format_params"}
+    want = {"b_observe_distance_m", "c_stop_distance_m", "decision", "format_params", "b_bounds"}
     if not isinstance(raw, dict) or set(raw) != want:
         raise ValueError(f"{path}: keys must be {sorted(want)}")
     for k in ("b_observe_distance_m", "c_stop_distance_m"):
@@ -637,6 +637,17 @@ def load_recognition_config(path, *, data: bytes | None = None) -> dict:
     lo, hi = raw["decision"]["b_distance_min_m"], raw["decision"]["b_distance_max_m"]
     if not lo <= raw["b_observe_distance_m"] <= hi:
         raise ValueError(f"{path}: B observes inside its distance cells [{lo}, {hi}] m")
+    from forklift_core.planning.b_approach import BOUND_KEYS
+
+    bb = raw["b_bounds"]
+    if not isinstance(bb, dict) or set(bb) != set(BOUND_KEYS):
+        raise ValueError(f"{path}: b_bounds keys must be {list(BOUND_KEYS)}")
+    for k in BOUND_KEYS:
+        if k == "slam_pose_error_qualified":
+            if not isinstance(bb[k], bool):
+                raise ValueError(f"{path}: b_bounds.{k} must be true or false")
+        elif isinstance(bb[k], bool) or not isinstance(bb[k], (int, float)) or not bb[k] >= 0:
+            raise ValueError(f"{path}: b_bounds.{k} must be a non-negative number")
     fp = raw["format_params"]
     if not isinstance(fp, dict) or set(fp) != {"bundled"}:
         raise ValueError(f"{path}: format_params holds the bundled format only (EPAL 6 / T11 are not touched)")
@@ -646,7 +657,8 @@ def load_recognition_config(path, *, data: bytes | None = None) -> dict:
         raise ValueError(f"{path}: not BundledParams fields: {sorted(unknown)}")
     return {"b_observe_distance_m": float(raw["b_observe_distance_m"]),
             "c_stop_distance_m": float(raw["c_stop_distance_m"]),
-            "decision": dict(raw["decision"]), "params": BundledParams(**fp["bundled"])}
+            "decision": dict(raw["decision"]), "params": BundledParams(**fp["bundled"]),
+            "b_bounds": dict(bb)}
 
 
 __all__ = ["BundledCandidate", "BundledParams", "DECISION_KEYS", "LayeredFront", "bundled_candidates",

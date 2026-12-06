@@ -14,7 +14,17 @@ from forklift_core.mission.targets import Pose as TargetPose
 from forklift_core.perception import bundled_decision as bd
 
 from real_loop_rig import PALLET, Rig
-from test_real_loop_console import ask
+from test_real_loop_console import ask as console_ask
+
+
+def ask(r, kind, **kw):
+    """The console's ask; a pallet confirmation of a B registration names the geometry the status drew (Codex 10b-2
+    impl round 1 P1-2), as the console does."""
+    if kind == "operator_start" and "pallet_id" in kw and "b_key" not in kw and r.loop.recognition is not None:
+        bc = r.loop.real_status(r.now).get("b_confirm")
+        if bc and bc.get("pallet_id") == kw["pallet_id"] and isinstance(bc.get("key"), str):
+            kw["b_key"] = bc["key"]
+    return console_ask(r, kind, **kw)
 
 MS = 1_000_000
 PERIOD = 33 * MS
@@ -25,6 +35,9 @@ DEC = {"n_b_frames": 3, "b_cluster_m": 0.05, "b_cluster_deg": 5.0, "b_vote_share
        "b_distance_max_m": 2.0}
 REAR = 0.2
 DEPTH = 0.30
+B_BOUNDS = {"tape_tolerance_m": 0.02, "slam_pose_error_m": 0.075, "slam_pose_error_rad": 0.016,
+            "slam_pose_error_qualified": False, "cross_track_max_m": 0.10, "heading_max_deg": 5.0,
+            "stop_error_m": 0.03}
 PID = "P-S10"
 
 
@@ -86,13 +99,17 @@ def setup_(ring=None, ranges=None, reads=None, mount=None):
     mount = mount if mount is not None else {"m": "m1"}
     s = rr.Setup(ring=ring, ranges=ranges, spec=SimpleNamespace(deck_depth_m=DEPTH), spec_hash="sh",
                  config_hash="ch", decision=DEC, rear_offset_m=REAR, mount_now=lambda: mount["m"],
-                 worker=rr.SyncWorker(read=reads), n_b=3, timeout_ns=2_000 * MS, ttl_ns=60_000 * MS)
+                 worker=rr.SyncWorker(read=reads), n_b=3, timeout_ns=2_000 * MS, ttl_ns=60_000 * MS,
+                 c_stop_distance_m=0.8, camera_xy=(0.6, 0.0), b_bounds=dict(B_BOUNDS))  # 10b-2: B's plan inputs
     return s, ring, ranges, reads, mount
 
 
-def rig(*, operating=False, **kw):
+def rig(*, operating=False, started_of=None, rig_kw=None, **kw):
     s, ring, ranges, reads, mount = setup_(**kw)
     extra = {"no_depth": True} if operating else {}
+    if started_of is not None:
+        extra["started_of"] = started_of
+    extra.update(rig_kw or {})
     r = Rig(real_requests=True, operating=operating, recognition=s, **extra)
     r.start()
     r.console_out.clear()
@@ -335,60 +352,66 @@ def submit_(r, rev, **kw):
     return reply
 
 
-def test_a_b_registration_is_never_submitted_in_10b_1():
-    r = rig()
-    reg = b_registered(r)
-    assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["reason"] == \
-        "recognition_mission_not_ready"
-    assert submit_(r, reg["targets_revision"])["reason"] == "registration_changed"  # no serial: not this one
-    # another pallet changed so the list revision rose: still classified by the origin (plan 3.4 step 1)
-    r.core.targets.add_pallet("P2", r.core.targets.pallets[PID].kind, TargetPose(*PALLET))
-    assert submit_(r, r.core.targets.revision, register_serial=reg["register_serial"])["reason"] == \
-        "recognition_mission_not_ready"
-    # the registration gone invalid: still refused
-    r.loop.still_since_ns = None
-    r.tick(30)
-    assert submit_(r, r.core.targets.revision, register_serial=reg["register_serial"])["reason"] == \
-        "recognition_mission_not_ready"
-    # an A registration of the pallet opens the submit again (the rig's own non-operating run)
-    a, _ = ask(r, "pallet_register", pallet_id=PID, pose=list(PALLET))
-    assert a["register_serial"] == reg["register_serial"] + 1  # a new serial on a recognition run (re-review 3 P2-3)
-    r.tick(30)
-    assert r.loop.recognition.origin[PID].stage == "A" and r.loop.recognition.registration is None
-    assert submit_(r, a["targets_revision"]).get("reason") != "recognition_mission_not_ready"
-
-
-def test_a_b_submit_overtaken_by_an_a_registration_in_its_batch_is_refused():
-    """Plan 3.4 (independent review P2-2, re-review 3 P2-3): the B submit and then the A registration at the same
-    pose, in one batch -- the submit names B's serial and is never read as an A insertion submit."""
-    r = rig()
-    reg = b_registered(r)
-    pose = r.core.targets.pallets[PID].pose
-    r.say("mission_submit", pallet_id=PID, destination_id="D-S10", targets_revision=reg["targets_revision"],
-          register_serial=reg["register_serial"])
-    rid = r.say("pallet_register", pallet_id=PID, pose=[pose.x_m, pose.y_m, pose.yaw_rad])
-    r.tick()
-    got = {m.get("of"): m for m in r.console_out if m.get("t") in ("ack", "reject")}
-    assert [m for m in r.console_out if m.get("request_id") == rid][0]["t"] == "ack"
-    # judged at receipt (Codex 10b-1 round 1 P1-1): the origin was B and the serial B's -- never an A submit
-    assert got["mission_submit"]["reason"] == "recognition_mission_not_ready"
-    assert r.core.targets.revision == reg["targets_revision"]  # the same pose: the revision did not move
-
-
-def test_the_preparation_refuses_a_recognition_registration_too():
+def test_a_b_registration_is_submitted_by_its_serial_only():
+    """10b-2 (plan 1.1): B opens -- classified by the origin and the serial the console showed; C stays closed."""
     r = rig()
     reg = b_registered(r)
     rec = r.loop.recognition
-    rec.submit_refusal = lambda sub: None  # past the submit check, as a defect would let it through
+    sub = SimpleNamespace(pallet_id=PID, register_serial=reg["register_serial"])
+    assert rec.submit_refusal(sub) is None and rec.kind_of(sub) == "B"
+    assert submit_(r, reg["targets_revision"])["reason"] == "registration_changed"  # no serial: not this one
+    stale = SimpleNamespace(pallet_id=PID, register_serial=reg["register_serial"] + 7)
+    assert rec.submit_refusal(stale) == "registration_changed" and rec.kind_of(stale) == "stale"
+    rec.origin[PID].stage = "C"
+    assert rec.submit_refusal(sub) == "c_mission_not_open"
+    rec.origin[PID].stage = "B"
+    # an A registration of the pallet makes its submit an A one (a new serial on a recognition run)
+    a, _ = ask(r, "pallet_register", pallet_id=PID, pose=list(PALLET))
+    assert a["register_serial"] == reg["register_serial"] + 1
+    r.tick(30)
+    assert r.loop.recognition.origin[PID].stage == "A" and r.loop.recognition.registration is None
+    assert rec.kind_of(SimpleNamespace(pallet_id=PID, register_serial=None)) == "A"
+
+
+def test_a_b_submit_overtaken_by_an_a_registration_in_its_batch_never_runs_as_a():
+    """Plan 3.4 (independent review P2-2): the B submit and then the A registration at the same pose, in one batch --
+    the submit names B's serial and is never read as an A insertion submit (10b-2: it ends registration_changed)."""
+    r = rig()
+    reg = b_registered(r)
+    pose = r.core.targets.pallets[PID].pose
+    sid = r.say("mission_submit", pallet_id=PID, destination_id="D-S10", targets_revision=reg["targets_revision"],
+                register_serial=reg["register_serial"])
+    rid = r.say("pallet_register", pallet_id=PID, pose=[pose.x_m, pose.y_m, pose.yaw_rad])
+    reasons = []
+    for _ in range(4):
+        r.tick()
+        reasons += [m.get("reason") for m in r.console_out if m.get("request_id") == sid and m.get("t") == "reject"]
+        if r.core.commands.status in ("cancelled", "failed"):
+            reasons.append(r.core.commands.end_reason)
+            break
+    assert [m for m in r.console_out if m.get("request_id") == rid][0]["t"] == "ack"
+    assert reasons and reasons[0] in ("registration_changed", "not_ready:operator_start:unconfirmed",
+                                      "operator_start_unconfirmed"), reasons
+    assert r.loop.frozen is None and "plan_transport" not in [n for n, _ in r.jobs.submitted]
+    assert r.core.targets.revision == reg["targets_revision"]  # the same pose: the revision did not move
+
+
+def test_the_preparation_refuses_a_c_registration_too():
+    """The submit check passed by a defect: the preparation still never runs C before 10b-3b."""
+    r = rig()
+    reg = b_registered(r)
+    rec = r.loop.recognition
     still = r.loop.real_status(r.now)["still_serial"]
     ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
                 register_serial=reg["register_serial"], still_serial=still)
     assert ok["t"] == "ack", ok
+    rec.origin[PID].stage = "C"
+    rec.submit_refusal = lambda sub: None  # past the submit check, as a defect would let it through
     r.say("mission_submit", pallet_id=PID, destination_id="D-S10", targets_revision=reg["targets_revision"],
           register_serial=reg["register_serial"])
     r.tick()
     cmds = r.core.commands
-    assert cmds.status == "cancelled" and cmds.end_reason == "recognition_mission_not_ready" and r.loop.frozen is None
+    assert cmds.status == "cancelled" and cmds.end_reason == "c_mission_not_open" and r.loop.frozen is None
 
 
 # --- the operating run: observe only -----------------------------------------------------------------------------------

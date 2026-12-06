@@ -82,6 +82,8 @@ def test_the_adoption_check_uses_the_approved_placement_not_the_plan():
     prep.cfg.check_pallet_pose = None
     with pytest.raises(RealRequireFailed, match="placement_unset"):
         started(0.0, {}, None, None)
+    # 10b-2: a B approach-only plan (no insert) is the core's to judge; A keeps its corridor check
+    started(0.0, {"kind": "B"}, SimpleNamespace(approach=_stage([(0.0, 0.0), (1.0, 0.0)]), insert=None), None)
 
 
 # --- the submit on the fake truck ------------------------------------------------------------------------------------

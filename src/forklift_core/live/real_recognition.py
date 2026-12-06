@@ -28,6 +28,7 @@ row and the registration. Refusals and warnings travel as separate values everyw
 from __future__ import annotations
 
 import itertools
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -67,6 +68,11 @@ class Setup:
     timeout_ns: int = 5_000_000_000      # observe_timeout_s (provisional 5 s)
     copy_grace_ns: int = 0               # past the deadline, how long a frame still copying is waited for (the ring's gap)
     ttl_ns: int = 60_000_000_000         # candidate_ttl_s (provisional 60 s)
+    # 10b-2: B's approach-only plan -- the lens's stop distance from the face, the lens's base_link (x, y) and the
+    # clearance the range rectangle grows by (tape, localization, cross-track and braking; None: clearance_unknown)
+    c_stop_distance_m: float | None = None
+    camera_xy: tuple | None = None
+    b_bounds: dict | None = None          # recognition_bundled.yaml b_bounds (None: clearance_unknown)
     # the feed's quality warnings (2026-12-05 feed plan), given this observation's frame warnings; shown as they are
     warnings: Callable[..., dict] | None = None
 
@@ -147,6 +153,10 @@ class Recognition:
         self._results: dict[str, rw.Result] = {}
         self.origin: dict[str, Origin] = {}
         self.registration: Registration | None = None
+        # 10b-2 (plan decision 2, handoff): the B end's row, in memory (handoff_not_durable); every new registration
+        # and every invalidation bumps the generation and drops it
+        self.handoff: dict | None = None
+        self.handoff_gen = 0
         self._boundary: Any = _UNSEEN  # the console lease the table was made under (Codex 10b-1 round 1 P2-5)
 
     # --- the tick ------------------------------------------------------------------------------------------------
@@ -425,12 +435,12 @@ class Recognition:
         # registration blockage of its members (plan 2026-12-05 1)
         return rw.b_gate(cand, res, view.correction)
 
-    def currency(self, cand, res, view: View) -> str | None:
+    def currency(self, cand, res, view: View, *, stop: bool = True) -> str | None:
         """The stored candidate still current (plan 3.2 step 1; not ``commit_check``: a correction moved within the
         tolerance registers again under the current one): its window open, the same relocalization and mount, and
         the range conclusion unchanged under the current correction."""
         fz = res.frozen
-        if not self.tracker.covers(cand.stop_id, fz.t_first_ns, fz.t_last_ns):
+        if stop and not self.tracker.covers(cand.stop_id, fz.t_first_ns, fz.t_last_ns):
             return "stop_changed"
         if tuple(view.reloc_key) != tuple(cand.reloc_key):
             return "relocalized"
@@ -438,8 +448,39 @@ class Recognition:
             return "mount_changed"
         return rw.recheck(cand, res, view.correction)
 
-    def registration_why(self, view: View) -> str | None:
-        """Design 4.3's five conditions on the current recognition registration (None: valid)."""
+    def b_start_warnings(self) -> list:
+        """10b-2 (lead 2026-12-06): what the existing start confirmation shows for a B -- no button, no step:
+        ``slam_bound_unqualified`` while the localization bound is a planning value, ``mount_unmeasured`` while the
+        camera mount is the model's nominal one."""
+        out = []
+        bb = self.s.b_bounds or {}
+        if not bb.get("slam_pose_error_qualified"):
+            out.append("slam_bound_unqualified")
+        warn = getattr(self.s, "warnings", None)
+        try:
+            if callable(warn) and (warn() or {}).get("mount_unmeasured"):
+                out.append("mount_unmeasured")
+        except Exception:  # noqa: BLE001 -- a feed that cannot say: nothing added
+            pass
+        return out
+
+    def invalidate_handoff(self, why: str) -> None:
+        if self.handoff is not None and self._emit is not None:
+            self._emit({"t": "handoff_cleared", "why": str(why), "handoff_gen": self.handoff_gen})
+        self.handoff = None
+        self.handoff_gen += 1
+
+    def token_ok(self, token, now_ns: int, horizon_ns: int | None = None) -> bool:
+        """The camera token at the transmit gate: the bounded read where the ring has one, judged at the write
+        horizon (the latest instant the write may happen)."""
+        bounded = getattr(self.s.ring, "token_valid_bounded", None)
+        if bounded is not None:
+            return bool(bounded(token, now_ns, horizon_ns))
+        return bool(self.s.ring.token_valid(token, now_ns if horizon_ns is None else max(now_ns, horizon_ns)))
+
+    def registration_why(self, view: View, *, token: bool = True, stop: bool = True) -> str | None:
+        """Design 4.3's five conditions on the current recognition registration (None: valid). ``token=False``: the
+        geometry only (the transmit gate reads the camera token itself, last)."""
         reg = self.registration
         if reg is None:
             return "pallet_not_registered"
@@ -450,10 +491,10 @@ class Recognition:
             return "observed_again"  # round 2 P2-2
         if not self._range_current(fz):
             return "range_revision_changed"  # round 1 P2-4
-        why = self.currency(reg.candidate, reg.result, view)
+        why = self.currency(reg.candidate, reg.result, view, stop=stop)
         if why is not None:
             return why
-        if not self.s.ring.token_valid(reg.candidate.token, view.now_ns):
+        if token and not self.s.ring.token_valid(reg.candidate.token, view.now_ns):
             return "camera_changed"
         # round 2 P2-1: the registered centre itself (the candidate's face under the current correction) inside the
         # range, and its members' blockage (plan 2026-12-05 1). The drift is a warning (``registration_warnings``).
@@ -476,6 +517,7 @@ class Recognition:
     def note_origin(self, pallet_id: str, stage: str, register_serial: int, targets_revision: int,
                     candidate_id: str | None = None) -> None:
         self.origin[pallet_id] = Origin(stage, int(register_serial), int(targets_revision), candidate_id)
+        self.invalidate_handoff(f"registered:{stage}")  # 10b-2: any new registration ends the B handoff
         if stage == "A" and self.registration is not None and self.registration.pallet_id == pallet_id:
             self.registration = None  # an A pose replaces the recognition registration of that pallet
 
@@ -489,10 +531,85 @@ class Recognition:
         if o.stage in ("B", "C"):
             if serial is None or serial != o.register_serial:
                 return "registration_changed"
-            return "recognition_mission_not_ready"  # 10b-2 opens B as approach_only, 10b-3 C
+            # 10b-2 (plan 1.1): B opens as an approach-only mission with evidence_pending; C waits for 10b-3b
+            return "c_mission_not_open" if o.stage == "C" else None
         if serial is not None and serial != o.register_serial:
             return "registration_changed"
         return None
+
+    def kind_of(self, sub) -> str:
+        """10b-2: a submit's mission kind from its pallet's registration origin and the serial it names ("A" unless
+        both are a recognition registration's)."""
+        o = self.origin.get(getattr(sub, "pallet_id", None))
+        serial = getattr(sub, "register_serial", None)
+        if serial is not None and (o is None or serial != o.register_serial):
+            return "stale"  # it names a registration no longer current: never read as another kind's submit
+        if o is None or o.stage not in ("B", "C") or serial != o.register_serial:
+            return "A"
+        return o.stage
+
+    def b_start_rear(self, pallet_id) -> tuple | None:
+        """B's start reference in the map: the range's ``b_observe_rear`` (plan 10b-2, START_TOL)."""
+        got = self.s.ranges.recognition_range(pallet_id)
+        return None if got is None else tuple(float(v) for v in got[2])
+
+    def b_plan_inputs(self, pallet_id, geometry, footprint, pose, start_tol_m: float,
+                      stop_reach_m: float = 0.0, hull_reach_m: float = 0.0, fork_margin_m: float = 0.05) -> dict | str:
+        """B's ``plan_approach`` inputs or the refusal (plan 10b-2): the lens's stop, the lens-to-fork-tip distance,
+        the range rectangle grown along / across by the clearance (``footprint``: the pallet's (depth, width)), the
+        confirmation's envelope from ``b_observe_rear`` to the stand of the registered ``pose``, the bounds and the
+        warnings (``slam_bound_unqualified`` while the localization error is a planning value). The envelope is
+        grown by ``stop_reach_m`` too, the transmit sweep's stopping reach, so the area the operator confirms is the
+        one the sweep checks (Codex 10b-2 impl round 3 P2). The stand moves back along its heading until the fork
+        clearance covers ``hull_reach_m`` (the sweep's reach at the standing speed bound) and the stop error plus
+        ``fork_margin_m`` -- warned ``b_stand_moved_back``, never refused (Codex round 4 P2; user 2026-12-05)."""
+        from forklift_core.planning import b_approach as ba
+        from forklift_core.planning.geometry import Pose2D
+
+        s = self.s
+        got = s.ranges.recognition_range(pallet_id)
+        if got is None:
+            return "b_range_unknown"
+        if s.c_stop_distance_m is None or s.camera_xy is None:
+            return "b_stop_unknown"
+        try:
+            along, lateral = ba.b_clearance(s.b_bounds, axle_to_fork_tip_m=geometry.axle_to_fork_tip_m)
+        except ValueError:
+            return "clearance_unknown"
+        rng = got[0]
+        lens_to_tip = float(geometry.axle_to_fork_tip_m) - float(s.camera_xy[0]) - float(s.rear_offset_m)
+        if not lens_to_tip < float(s.c_stop_distance_m):
+            return "b_stop_inside_forks"
+        hull = ba.range_rectangle((rng.x, rng.y, rng.yaw), rng.half_m, rng.half_deg, float(footprint[0]),
+                                  float(footprint[1]), grow_m=along, grow_lateral_m=lateral)
+        stand_off = (float(geometry.axle_to_fork_tip_m) + float(footprint[0]) / 2
+                     + float(s.c_stop_distance_m) - lens_to_tip)
+        px, py, pyaw = (float(v) for v in pose)
+        stand = Pose2D(px - stand_off * math.cos(pyaw), py - stand_off * math.sin(pyaw), pyaw)
+        warnings = [] if s.b_bounds.get("slam_pose_error_qualified") else ["slam_bound_unqualified"]
+        need = max(float(s.b_bounds["stop_error_m"]) + float(fork_margin_m), float(hull_reach_m) + 0.005)
+        back = 0.0
+        for _ in range(8):  # the clearance grows about one for one along the heading; a few steps settle it
+            short = need - ba.fork_clearance(stand, geometry.unloaded_footprint, hull)
+            if short <= 0.0:
+                break
+            back += short
+            stand = Pose2D(stand.x_m - short * math.cos(pyaw), stand.y_m - short * math.sin(pyaw), pyaw)
+        if back > 0.0:
+            warnings.append("b_stand_moved_back")
+        start = Pose2D(*(float(v) for v in got[2]))
+        reach = max(0.0, float(stop_reach_m))
+        area = ba.b_envelope(start, stand, geometry.unloaded_footprint, start_tol_m=float(start_tol_m),
+                             grow_m=lateral + reach)
+        hull_t = (hull.x_m, hull.y_m, hull.length_m, hull.width_m, hull.yaw_rad)
+        area_t = (area.x_m, area.y_m, area.length_m, area.width_m, area.yaw_rad)
+        stand_t = (stand.x_m, stand.y_m, stand.yaw_rad)
+        # the planner's stop is the moved stand's (Codex 10b-2 impl round 5 P2): the lens that much farther out
+        return {"c_stop_distance_m": float(s.c_stop_distance_m) + back, "c_stop_nominal_m": float(s.c_stop_distance_m),
+                "lens_to_fork_tip_m": lens_to_tip,
+                "hull": hull_t, "area": area_t, "stand": stand_t, "key": ba.geometry_key(hull_t, area_t, stand_t),
+                "bounds": dict(s.b_bounds), "stop_reach_m": reach, "hull_reach_m": float(hull_reach_m),
+                "stand_moved_back_m": back, "warnings": warnings}
 
     def recognition_current(self, pallet_id: str | None = None) -> bool:
         """Whether the newest registration (of ``pallet_id``, or any) is a recognition one."""

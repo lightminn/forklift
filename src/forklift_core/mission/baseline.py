@@ -36,6 +36,7 @@ MISSION_KEYS = {
         "delivery_docking", "insertion_error", "insertion_measured", "insertion_truth_yaw_rad",
         "withdraw_certificate", "withdraw_tracking", "lift_tilt_peak", "slam_error_insert_end", "return_home_error",
         "tracking_failure", "handoff", "recoveries",
+        "b_approach",  # 10b-2: B's straight, warnings and arrival (Codex impl round 1 P3: never into the next one)
         "pocket_check", "forbidden_pocket_contacts", "pocket_geometry_checks", "repeat_capture", "phase",
         "lateral_clearance_min_m", "live_first_replans", "return_correction_drops",
         "loaded_lift_wait",  # plan D5 6c: a loaded start wait's record (Codex 6c impl round 1 P3)
@@ -116,7 +117,8 @@ CORE_FIELDS = ("release_replan_needed", "observe_failed_needed", "far_leg_recapt
                "loaded_wait",  # plan D5 6c: a loaded mission's start wait
                "goal_creep_watch",  # plan 2026-10-24-goal-creep-stall G2: the watch's window and latch
                # plan 2026-10-26-observe-start-backoff B8: the backoff in progress and the leg serials it was used on
-               "observe_backoff", "observe_backoff_used")
+               "observe_backoff", "observe_backoff_used",
+               "mission_kind", "b_plan")  # 10b-2: the adopted mission's kind and B's plan values
 
 
 def _plain(value, where: str):

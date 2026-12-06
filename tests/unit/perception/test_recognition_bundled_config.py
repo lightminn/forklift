@@ -28,6 +28,9 @@ def test_the_file_loads_and_matches_the_code_defaults():
     lambda r: r.update(c_stop_distance_m=1.8),
     lambda r: r.update(extra=1),
     lambda r: r.update(b_observe_distance_m=1.45),  # outside the B cells
+    lambda r: r["b_bounds"].pop("stop_error_m"),
+    lambda r: r["b_bounds"].update(cross_track_max_m=-0.1),
+    lambda r: r["b_bounds"].update(slam_pose_error_qualified="no"),
 ])
 def test_drift_is_refused(tmp_path, change):
     raw = yaml.safe_load(Path(PATH).read_text())

@@ -1419,6 +1419,8 @@ def _case_a_started(prep):
     from forklift_core.live import real_case_a as rca
 
     def started(t, inputs, plan, ready):
+        if (inputs or {}).get("kind") == "B":
+            return  # 10b-2: B's adoption is the core's own (range rectangle, fork clearance, confirmed area)
         cfg = prep.cfg
         if cfg.check_pallet_pose is None:
             raise asm.RealRequireFailed("case_a:placement_unset")

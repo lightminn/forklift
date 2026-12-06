@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
 from forklift_core.live import real_recognition_feed as feed
 from forklift_core.perception import bundled_decision as bd
@@ -199,6 +200,25 @@ def test_frame_counts_come_from_the_decision_and_must_fit_the_ring():
     assert feed.check_counts({"n_b_frames": 10, "n_c_frames": 15}, capacity=16) == (10, 15)
 
 
+def test_an_unmeasured_mount_with_the_nominal_one_recognises_through_it():
+    """10b-2 / plan 7a (lead 2026-12-06): the file's nominal mount stands in, marked nominal; a measured one wins."""
+    nom = {"xyz_m": [0.619, 0.0, 0.27], "tilt_down_rad": 0.10, "rides_lift": True, "source": "carriage_low_measured"}
+    m = feed.mount_from_depth({"mount": {"base_from_optical": None, "measured": False, "nominal": nom,
+                                         "record": {"serial": None, "sha12": None}}}, base_z_m=BASE_Z,
+                              opened_serial="any")
+    assert m.nominal and m.record == "nominal:carriage_low_measured" and m.rides_lift
+    assert np.allclose(m.transform[:3, 3], [0.619, 0.0, 0.27])
+    assert np.allclose(m.transform[:3, 2], [math.cos(0.10), 0.0, -math.sin(0.10)])  # looking forward, pitched down
+    r = m.transform[:3, :3]
+    assert np.allclose(r @ r.T, np.eye(3)) and np.linalg.det(r) > 0
+    real = yaml.safe_load(Path(__file__).resolve().parents[3].joinpath("config/real/depth.yaml").read_text())
+    assert feed.mount_from_depth(real, base_z_m=BASE_Z).nominal  # the repository's file: unmeasured, nominal
+    measured = feed.mount_from_depth({"mount": {"base_from_optical": _level_mount(0.25).ravel().tolist(),
+                                                "rides_lift": False, "measured": True, "nominal": nom,
+                                                "record": {"serial": "123", "sha12": MOUNT}}}, base_z_m=BASE_Z)
+    assert not measured.nominal and measured.record == MOUNT
+
+
 def test_an_unmeasured_mount_turns_recognition_off():
     with pytest.raises(feed.FeedRefused, match="mount_unmeasured"):
         feed.mount_from_depth({"mount": {"base_from_optical": None, "measured": False,
@@ -322,7 +342,7 @@ def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed(opera
 
 
 # --- the real assembly's part (make_real_sources -> _real_recognition) ----------------------------------------------
-def _assembly_prep(mount_measured=True, serial="123", base_z=BASE_Z):
+def _assembly_prep(mount_measured=True, serial="123", base_z=BASE_Z, nominal=True):
     from types import SimpleNamespace
 
     import yaml
@@ -332,6 +352,8 @@ def _assembly_prep(mount_measured=True, serial="123", base_z=BASE_Z):
     if mount_measured:
         depth["mount"].update(base_from_optical=_level_mount(0.25).ravel().tolist(), rides_lift=False, measured=True,
                               record={"serial": serial, "sha12": MOUNT})
+    if not nominal:
+        depth["mount"].pop("nominal", None)
     return SimpleNamespace(owner_files={"depth": yaml.safe_dump(depth).encode()}, base_z_m=base_z,
                            cfg=SimpleNamespace(pallet_id="P-S10", check_pallet_pose=(3.0, 0.0, 0.0)), map_id="m",
                            rear_offset_m=0.2)
@@ -341,6 +363,21 @@ def _spec_pair():
     from test_bundled_layered_front import _spec
 
     return _spec(), "sh"
+
+
+def test_an_unmeasured_mount_builds_the_feed_on_the_nominal_one_with_its_warning():
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run as rr
+
+    closers = []
+    owner = SimpleNamespace(ring=_ring(), serial="123")
+    made, why = rr._real_recognition(_assembly_prep(mount_measured=False), owner, _spec_pair(), closers,  # noqa: SLF001
+                                     lambda: 0, {})
+    assert why is None and made.setup.mount_now() == "nominal:carriage_low_measured"
+    assert made.warnings().get("mount_unmeasured") is True
+    assert made.setup.camera_xy == pytest.approx((0.619, 0.0))
+    closers[0]()
 
 
 def test_the_assembly_builds_the_feed_on_the_owners_ring_and_closes_its_worker():
@@ -363,7 +400,7 @@ def test_the_assembly_builds_the_feed_on_the_owners_ring_and_closes_its_worker()
     (None, True, {}, "no_ring"),
     ("ring", True, {"base_z": None}, "no_base_z"),
     ("ring", False, {}, "no_spec"),
-    ("ring", True, {"mount_measured": False}, "mount_unmeasured"),
+    ("ring", True, {"mount_measured": False, "nominal": False}, "mount_unmeasured"),
     ("ring", True, {"serial": "999"}, "mount_other_device"),
 ])
 def test_recognition_off_says_why_and_starts_nothing(owner, spec, prep, why):

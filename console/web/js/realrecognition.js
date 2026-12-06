@@ -44,6 +44,14 @@ export const WARN_TEXT = {
   oversize_in_range: "범위 안 큰 물체",
   correction_moved: "관측 뒤 위치 보정 변화",
   evidence_pending: "실차 검증 근거 대기",
+  // 10b-2
+  slam_bound_unqualified: "위치 오차 계획값",
+  mount_unmeasured: "카메라 장착 공칭값",
+  b_stand_moved_back: "정지 지점 뒤로 이동",
+  handoff_not_durable: "인계 메모리에만 있음",
+  b_too_close: "B 출발이 가까움",
+  b_reverse: "B 후진 포함",
+  fork_trial_nominal: "포크 공칭 기하",
 };
 
 export function warnText(w) {

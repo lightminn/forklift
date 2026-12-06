@@ -3,8 +3,9 @@
 // pressed, finish a field recovery, bypass checks, rearm. The decisions are realpanel.js's; this file draws and sends.
 
 import { answerKey, answerStillOpen, bypassButtons, checksKey, confirmRegion, confirmWaitText, manualOnlyNotice, palletConfirmTexts,
-  panelShown, poseOf, preconditionRows, regionText, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, statusIsMine,
-  statusSig, submitClosedWhy, submitRevision, toggleShown } from "./realpanel.js";
+  panelShown, poseOf, preconditionRows, regionText, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, bStartText, statusIsMine,
+  statusSig, submitClosedWhy, submitRevision, toggleShown, missionLine } from "./realpanel.js";
+import { reasonText } from "./results.js";
 import { candidateRegisterFields, candidateRows, isRecognitionRegistered, observeOnlyNotice, observeText,
   recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWarnings, registrationWhy, submitFields, warnText }
   from "./realrecognition.js";
@@ -356,7 +357,7 @@ export function renderRealPanel(m, clientId) {
   }
   const linkUp = !m.link || m.link.up !== false;
   const fresh = linkUp && m.session.realStatusLease !== null && m.session.realStatusLease === gens.lease_id;
-  const shown = st ? `허가 ${st.permit?.state ?? "—"} · 미션 ${st.mission?.status ?? "—"}` : "실차 상태 대기 중";
+  const shown = st ? `허가 ${st.permit?.state ?? "—"} · ${missionLine(st, reasonText)}` : "실차 상태 대기 중";
   // disconnected, or reconnected with no status of this lease yet: the last received values, said so (r12-r13 P3)
   $("rp-status").textContent = fresh ? shown : `${linkUp ? "새 상태 대기" : "연결 끊김"} · 마지막 수신 값: ${shown}`;
   el.classList.toggle("stale", !fresh);
@@ -374,7 +375,7 @@ export function renderRealPanel(m, clientId) {
   for (const id of ["rp-register", "rp-start", "rp-submit"]) $(id).disabled = why !== null;
   $("rp-why").textContent = why ?? "";
   $("rp-rearm").hidden = !(mine && (st.permit?.state === "LATCHED" || st.mode === "STOPPED"));
-  $("rp-start-state").textContent = startStateText(st);
+  $("rp-start-state").textContent = [startStateText(st), bStartText(st)].filter(Boolean).join(" · ");
   // U3c (plan 2.9): the precondition rows -- pass grey, blocked red, bypassed orange
   const rows = preconditionRows(st, panel.rejectText ?? ((r) => r));
   const pre = $("rp-pre");

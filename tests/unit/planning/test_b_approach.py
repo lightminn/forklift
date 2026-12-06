@@ -1,0 +1,274 @@
+"""Plan docs/plans/2026-12-06-recognition-bc-open.md, 10b-2 "Plan the approach only" and "Range hull": B's straight
+rule, the conservative range rectangle and the approach-only planner job."""
+
+import math
+
+import numpy as np
+import pytest
+
+from forklift_core.planning import b_approach as ba
+from forklift_core.planning.geometry import Bounds, Pose2D
+from forklift_core.planning.pallet_mission import PalletSite, SyntheticMissionGeometry, TransportScenario
+
+C_STOP = 0.8
+LENS_TO_TIP = 0.33
+G = SyntheticMissionGeometry()
+PAL = PalletSite(4.0, 0.0, 0.0)
+
+
+# --- straight rule -----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("d_now, straight", [(2.00, 0.80), (1.50, 0.60), (1.35, 0.45)])
+def test_the_straight_is_the_room_left_before_the_stop(d_now, straight):
+    got, warnings = ba.b_straight_m(d_now, C_STOP, G.alignment_straight_m)
+    assert got == pytest.approx(straight) and warnings == ()
+
+
+def test_too_close_plans_at_the_floor_with_a_warning():
+    got, warnings = ba.b_straight_m(1.15, C_STOP, G.alignment_straight_m)
+    assert got == pytest.approx(ba.B_MIN_STRAIGHT_M) == pytest.approx(0.30)
+    assert warnings == ("b_too_close",)
+
+
+def test_the_lens_face_distance_of_the_stand_pose_is_c_stop():
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=0.6)
+    stand = Pose2D(PAL.x_m - geo.approach_offset_m, PAL.y_m, 0.0)
+    assert ba.lens_face_distance(geo, stand, PAL, LENS_TO_TIP) == pytest.approx(C_STOP)
+    assert geo.alignment_straight_m == pytest.approx(0.6)
+    assert geo.approach_gap_m == pytest.approx(C_STOP - LENS_TO_TIP)
+
+
+def test_a_lens_past_the_stop_refuses_the_geometry():
+    with pytest.raises(ValueError, match="b_geometry"):
+        ba.b_geometry(G, c_stop_distance_m=0.3, lens_to_fork_tip_m=0.33, straight_m=0.6)
+
+
+# --- range rectangle -----------------------------------------------------------------------------------------------------
+def _footprint_corners(x, y, yaw, depth, width):
+    c, s = math.cos(yaw), math.sin(yaw)
+    return [(x + c * u - s * v, y + s * u + c * v) for u in (-depth / 2, depth / 2) for v in (-width / 2, width / 2)]
+
+
+def test_the_rectangle_covers_a_mid_yaw_corner_the_end_poses_miss():
+    """The counterexample: a corner at a yaw between the range ends lies outside the union of the end-pose
+    rectangles' bounding box in the range frame, but inside the conservative rectangle."""
+    depth, width, half_m, half_deg = 0.30, 0.42, 0.0, 45.0
+    rect = ba.range_rectangle((0.0, 0.0, 0.0), half_m, half_deg, depth, width)
+    ends = [p for yaw in (-math.radians(half_deg), math.radians(half_deg))
+            for p in _footprint_corners(0.0, 0.0, yaw, depth, width)]
+    end_along = max(abs(p[0]) for p in ends)
+    # the lateral reach peaks at atan(d/w) = 35.5 deg, inside +-45 deg; the along reach peaks at 54.5 deg, outside
+    lat_peak = max(abs(p[1]) for yaw in np.radians(np.arange(-45, 45.05, 0.1))
+                   for p in _footprint_corners(0.0, 0.0, yaw, depth, width))
+    end_lat = max(abs(p[1]) for p in ends)
+    assert lat_peak > end_lat + 1e-3  # a mid-yaw corner reaches farther sideways than either end
+    assert rect.width_m / 2 >= lat_peak - 1e-9 and rect.length_m / 2 >= end_along - 1e-9
+
+
+@pytest.mark.parametrize("cx, cy, yaw_deg", [(0.15, 0.15, 15.0), (-0.15, 0.1, -15.0), (0.0, -0.15, 7.0)])
+def test_every_footprint_in_the_range_is_inside_the_rectangle(cx, cy, yaw_deg):
+    centre = (2.0, 1.0, math.radians(20.0))
+    rect = ba.range_rectangle(centre, 0.15, 15.0, 0.30, 0.42)
+    c, s = math.cos(centre[2]), math.sin(centre[2])
+    x, y = centre[0] + c * cx - s * cy, centre[1] + s * cx + c * cy
+    for px, py in _footprint_corners(x, y, centre[2] + math.radians(yaw_deg), 0.30, 0.42):
+        a = c * (px - rect.x_m) + s * (py - rect.y_m)
+        b = -s * (px - rect.x_m) + c * (py - rect.y_m)
+        assert abs(a) <= rect.length_m / 2 + 1e-9 and abs(b) <= rect.width_m / 2 + 1e-9
+
+
+def test_the_clearance_grows_the_rectangle_on_every_side():
+    a = ba.range_rectangle((0.0, 0.0, 0.0), 0.15, 15.0, 0.30, 0.42)
+    b = ba.range_rectangle((0.0, 0.0, 0.0), 0.15, 15.0, 0.30, 0.42, grow_m=0.05)
+    assert b.length_m == pytest.approx(a.length_m + 0.10) and b.width_m == pytest.approx(a.width_m + 0.10)
+
+
+# --- planner job ----------------------------------------------------------------------------------------------------------
+def _scenario(start):
+    return TransportScenario(seed=0, start_rear=start, pickup=PAL, destination=PalletSite(0.5, 3.0, math.pi),
+                             props=(), bounds=Bounds(-1.0, 7.0, -3.0, 3.0))
+
+
+def _start_at(d_now, geo, lateral=0.0):
+    along = d_now + G.pallet_depth_m / 2 + geo.axle_to_fork_tip_m - LENS_TO_TIP
+    return Pose2D(PAL.x_m - along, PAL.y_m + lateral, 0.0)
+
+
+def _plan(d_now, lateral=0.0, **kw):
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=G.alignment_straight_m)
+    start = _start_at(d_now, geo, lateral)
+    return ba.plan_approach(_scenario(start), geometry=G, target_pickup=PAL, start_rear=start,
+                            c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, **kw)
+
+
+@pytest.mark.parametrize("d_now, straight", [(1.50, 0.60), (2.00, 0.80)])
+def test_plan_approach_plans_only_the_approach_forward(d_now, straight):
+    got = _plan(d_now)
+    plan = got.plan
+    assert plan.success, plan.status
+    assert plan.approach is not None and plan.insert is None and plan.transport is None
+    assert got.straight_m == pytest.approx(straight) and got.warnings == ()
+    assert np.all(np.asarray(plan.approach.directions) > 0)
+    end = plan.approach.poses[-1]
+    assert ba.lens_face_distance(got.geometry, Pose2D(*end), PAL, LENS_TO_TIP) == pytest.approx(C_STOP, abs=1e-6)
+
+
+def test_a_too_close_start_plans_at_the_floor():
+    """1.15 m: inside the 0.10 m margin (b_too_close) but the floor's prealign (1.10 m) is still ahead -- no reverse."""
+    got = _plan(1.15)
+    assert got.plan.success, got.plan.status
+    assert got.straight_m == pytest.approx(0.30) and got.warnings == ("b_too_close",)
+
+
+def test_a_start_inside_the_floor_reverses_and_warns_it():
+    """1.00 m: the floor's prealign lies behind the truck, so the plan reverses (b_reverse)."""
+    got = _plan(1.00)
+    assert got.plan.success, got.plan.status
+    assert got.straight_m == pytest.approx(0.30) and got.warnings == ("b_too_close", "b_reverse")
+    assert np.any(np.asarray(got.plan.approach.directions) < 0)
+
+
+def test_a_transport_the_planner_could_not_reach_does_not_refuse_b():
+    """plan_transport would fail on the destination behind a wall; B never plans it."""
+    got = _plan(1.75)
+    assert got.plan.success and got.plan.transport is None
+
+
+def test_the_target_obstacle_is_the_given_hull():
+    hull = ba.range_rectangle((PAL.x_m, PAL.y_m, PAL.yaw_rad), 0.15, 15.0, G.pallet_depth_m, G.pallet_width_m,
+                              grow_m=0.6)  # grown into the stand: the straight's end collides
+    got = _plan(1.75, pickup_obstacle=hull)
+    assert not got.plan.success and got.plan.status.startswith("approach:")
+
+
+# --- bounds: clearance, envelope, sweep (10b-2 "Range hull" / "B path-following stop") -----------------------------------
+BOUNDS = {"tape_tolerance_m": 0.02, "slam_pose_error_m": 0.075, "slam_pose_error_rad": 0.016,
+          "slam_pose_error_qualified": False, "cross_track_max_m": 0.10, "heading_max_deg": 5.0,
+          "stop_error_m": 0.03}
+
+
+def test_the_clearance_grows_along_by_position_errors_and_sideways_by_the_path_bounds_too():
+    along, lateral = ba.b_clearance(BOUNDS, axle_to_fork_tip_m=1.29)
+    assert along == pytest.approx(0.02 + 0.075)
+    swing = 1.29 * math.sin(math.radians(5.0) + 0.016)
+    assert lateral == pytest.approx(0.02 + 0.075 + 0.10 + swing)
+
+
+@pytest.mark.parametrize("key", sorted(BOUNDS))
+def test_a_missing_bound_is_clearance_unknown(key):
+    with pytest.raises(ValueError, match="clearance_unknown"):
+        ba.b_clearance({k: v for k, v in BOUNDS.items() if k != key}, axle_to_fork_tip_m=1.29)
+
+
+def test_the_rectangle_grows_along_and_sideways_apart():
+    a = ba.range_rectangle((0.0, 0.0, 0.0), 0.15, 15.0, 0.30, 0.42)
+    b = ba.range_rectangle((0.0, 0.0, 0.0), 0.15, 15.0, 0.30, 0.42, grow_m=0.05, grow_lateral_m=0.20)
+    assert b.length_m == pytest.approx(a.length_m + 0.10) and b.width_m == pytest.approx(a.width_m + 0.40)
+
+
+def test_fork_clearance_of_the_stand_against_the_rectangle():
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=0.6)
+    stand = Pose2D(PAL.x_m - geo.approach_offset_m, PAL.y_m, 0.0)
+    hull = ba.range_rectangle((PAL.x_m, PAL.y_m, 0.0), 0.0, 0.0, G.pallet_depth_m, G.pallet_width_m)
+    tip_gap = ba.fork_clearance(stand, geo.unloaded_footprint, hull)
+    assert tip_gap == pytest.approx(C_STOP - LENS_TO_TIP)  # the face at the nominal pose: the stop's own gap
+    far = Pose2D(stand.x_m + tip_gap - 0.01, stand.y_m, 0.0)
+    assert ba.fork_clearance(far, geo.unloaded_footprint, hull) == pytest.approx(0.01)
+    inside = Pose2D(stand.x_m + tip_gap + 0.05, stand.y_m, 0.0)
+    assert ba.fork_clearance(inside, geo.unloaded_footprint, hull) == 0.0
+
+
+def test_the_envelope_holds_a_straight_b_and_not_a_wide_detour():
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=0.8)
+    start = _start_at(1.75, geo)
+    stand = Pose2D(PAL.x_m - geo.approach_offset_m, PAL.y_m, 0.0)
+    area = ba.b_envelope(start, stand, geo.unloaded_footprint, start_tol_m=0.10, grow_m=0.2)
+    xs = np.linspace(start.x_m, stand.x_m, 20)
+    straight = np.column_stack((xs, np.zeros(20), np.zeros(20)))
+    assert ba.path_inside(straight, geo.unloaded_footprint, area)
+    detour = straight.copy()
+    detour[10, 1] = 0.9
+    assert not ba.path_inside(detour, geo.unloaded_footprint, area)
+
+
+def test_the_plan_hash_is_stable_and_names_the_poses():
+    p = np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]])
+    assert ba.b_path_hash(p) == ba.b_path_hash(p.copy()) and ba.b_path_hash(p) != ba.b_path_hash(p + 0.01)
+
+
+# the sweep: both blades through the full stop at the bound speed over the steering interval
+FP = G.unloaded_footprint
+
+
+def _sweep(rear, v, kappa=0.5, hull=None, area=None):
+    hull = hull or ba.range_rectangle((PAL.x_m, 0.0, 0.0), 0.0, 0.0, 0.6, 0.8)
+    area = area or ba.Rectangle(2.0, 0.0, 6.0, 3.0, 0.0)
+    return ba.b_sweep_refusal(rear, FP, hull, area, speed_mps=v, latency_s=0.2, decel_mps2=0.3,
+                              kappa_max_inv_m=kappa)
+
+
+def test_a_slow_stop_well_short_of_the_pallet_passes():
+    tip_x = PAL.x_m - 0.3 - 0.30  # 0.30 m short of the face
+    assert _sweep(Pose2D(tip_x - FP.front_m, 0.0, 0.0), 0.06) is None
+
+
+def test_a_fast_stop_that_reaches_the_pallet_is_b_sweep_bound():
+    tip_x = PAL.x_m - 0.3 - 0.30
+    assert _sweep(Pose2D(tip_x - FP.front_m, 0.0, 0.0), 0.8) == "b_sweep_bound"
+
+
+def test_the_full_steering_range_counts_a_corner_swing():
+    """At the same speed, a stop that clears straight ahead reaches the pallet once the steering interval's curvature
+    swings the far fork corner (the blade travels farther than the rear axle on a curve)."""
+    tip_x = PAL.x_m - 0.3 - 0.075
+    rear = Pose2D(tip_x - FP.front_m, 0.0, 0.0)
+    assert _sweep(rear, 0.1, kappa=0.0) is None
+    assert _sweep(rear, 0.1, kappa=1.2) == "b_sweep_bound"
+
+
+def test_a_stop_leaving_the_confirmed_area_is_b_sweep_bound():
+    rear = Pose2D(1.0, 0.0, 0.0)
+    tight = ba.Rectangle(rear.x_m + (FP.front_m - FP.rear_m) / 2, 0.0, FP.front_m + FP.rear_m + 0.02,
+                         2 * FP.half_width_m + 0.02, 0.0)
+    assert _sweep(rear, 0.0, area=tight) is None
+    assert _sweep(rear, 0.3, area=tight) == "b_sweep_bound"
+
+
+def test_path_deviation_is_against_the_local_segment():
+    poses = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+    ct, hd = ba.path_deviation(poses, Pose2D(1.5, 0.12, 0.1))
+    assert ct == pytest.approx(0.12) and hd == pytest.approx(0.1)
+    ct, hd = ba.path_deviation(poses, Pose2D(0.5, -0.03, -0.2))
+    assert ct == pytest.approx(0.03) and hd == pytest.approx(0.2)
+
+
+def test_the_widened_area_grows_by_the_stopping_reach():
+    """Codex 10b-2 impl round 2 P2-4."""
+    import numpy as np
+
+    from forklift_core.planning import b_approach as ba_
+    from forklift_core.planning.geometry import Rectangle as Rect_
+
+    fp = type("FP", (), {"front_m": 0.9, "rear_m": 0.3, "half_width_m": 0.3})()
+    area = Rect_(1.0, 0.0, 2.0, 1.0, 0.0)
+    poses = np.array([[0.0, 0.4, 0.0], [1.0, 0.4, 0.0]])
+    bare = ba_.widened_area(area, poses, fp)
+    wide = ba_.widened_area(area, poses, fp, grow_m=0.1)
+    assert wide.width_m == pytest.approx(bare.width_m + 0.1) or wide.width_m >= bare.width_m + 0.1 - 1e-9
+    assert ba_.path_inside(poses, fp, wide, margin_m=0.1 - 1e-9)
+    assert not ba_.path_inside(poses, fp, bare, margin_m=0.05)
+    reach = ba_.sweep_reach(fp, speed_mps=0.09, latency_s=0.1, decel_mps2=0.3, kappa_max_inv_m=2.0, margin_m=0.05)
+    s_ = 0.09 * 0.1 + 0.09 ** 2 / 0.6 + 0.05
+    assert reach == pytest.approx(s_ * (1.0 + float(np.hypot(0.9, 0.3)) * 2.0))
+
+
+def test_the_planner_ends_on_a_moved_back_stand():
+    """Codex 10b-2 impl round 5 P2: the loop moves the stand back by giving the planner a longer lens stop -- the plan's
+    end moves back by exactly that much along the pallet's heading."""
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=G.alignment_straight_m)
+    start = _start_at(2.0, geo)
+    kw = dict(geometry=G, target_pickup=PAL, start_rear=start, lens_to_fork_tip_m=LENS_TO_TIP)
+    plain = ba.plan_approach(_scenario(start), c_stop_distance_m=C_STOP, **kw)
+    moved = ba.plan_approach(_scenario(start), c_stop_distance_m=C_STOP + 0.05, **kw)
+    assert plain.plan.success and moved.plan.success
+    a, b = plain.plan.approach.poses[-1], moved.plan.approach.poses[-1]
+    assert float(a[0] - b[0]) == pytest.approx(0.05, abs=1e-6) and float(a[1] - b[1]) == pytest.approx(0.0, abs=1e-6)

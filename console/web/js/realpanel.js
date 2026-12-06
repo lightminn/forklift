@@ -34,6 +34,18 @@ export function statusIsMine(status, generations, clientId) {
     && generations.lease_id !== null && status.lease && status.lease.holder === clientId);
 }
 
+// The real panel's mission line: its status and, once ended, the reason in words (10b-2, Codex impl round 2 P3).
+export function missionLine(st, explain) {
+  const m = st?.mission;
+  if (!m) return "미션 —";
+  const ended = m.end_reason && !ACTIVE.includes(m.status);
+  if (!ended) return `미션 ${m.status ?? "—"}`;
+  // the summary and the full code (round 3 P3: a real: stop's own cause, e.g. rec_write:camera_changed, stays visible)
+  const r = explain(m.end_reason);
+  return r.text === m.end_reason ? `미션 ${m.status ?? "—"} · ${r.text}`
+    : `미션 ${m.status ?? "—"} · ${r.text} (${m.end_reason})`;
+}
+
 // Why the operator may not toggle a bypass now (null: may): the lease, the permit off or latched, no mission.
 export function closedWhy(status, hasLease) {
   if (!hasLease) return "조종 권한이 없습니다";
@@ -109,6 +121,7 @@ export function statusSig(status) {
     status.bypassed ?? [], status.targets_revision ?? null,
     status.relocalize_generation ?? null,  // 5c-2: a press is bound to the generation drawn (design 6, 9)
     status.register_serial ?? null,  // U3c: a pallet confirmation is bound to the registration drawn
+    status.b_confirm?.key ?? null, status.b_preview?.hash ?? null,  // 10b-2: and to the B geometry drawn
     recognitionSig(status)]);  // 10b-1 (plan 4): the observation, the candidate ids and the recognition registration
 }
 
@@ -216,8 +229,36 @@ export function startFields(registered, status, targets = null) {
   if (targets && Number.isInteger(targets.targets_revision) && targets.targets_revision > registered.revision) return null;
   // the still span the six lines were ticked in (Codex round 2 P1): none while not still -- nothing to confirm
   if (!Number.isInteger(status.still_serial)) return null;
-  return { pallet_id: registered.pallet, targets_revision: registered.revision, register_serial: registered.serial,
+  const out = { pallet_id: registered.pallet, targets_revision: registered.revision, register_serial: registered.serial,
     still_serial: status.still_serial };
+  // 10b-2 (Codex impl round 1 P1-2): a B confirmation names the geometry drawn on the map (b_confirm.key) and the
+  // refused plan drawn with its area (b_preview); a B registration without drawn geometry has nothing to confirm
+  const bc = status.b_confirm;
+  if (bc && bc.pallet_id === registered.pallet && bc.register_serial === registered.serial) {
+    if (typeof bc.key !== "string") return null;
+    out.b_key = bc.key;
+    const p = status.b_preview;
+    if (p && p.pallet_id === registered.pallet && typeof p.hash === "string") out.b_preview = p.hash;
+  }
+  return out;
+}
+
+// 10b-2: the B start's warnings and the shown no-ARM preview, on the existing start confirmation (no new step)
+export function bStartText(status) {
+  if (!status) return "";
+  const parts = [];
+  const w = Array.isArray(status.b_start_warnings) && status.b_confirm ? status.b_start_warnings : [];
+  if (status.b_confirm && typeof status.b_confirm.refusal === "string") parts.push(`B 확인 불가: ${status.b_confirm.refusal}`);
+  if (w.includes("slam_bound_unqualified")) parts.push("위치 오차 값이 현장 측정 전 계획값입니다");
+  if (w.includes("mount_unmeasured")) parts.push("카메라 장착이 측정 전이라 모델 공칭값으로 인식합니다");
+  // Codex 10b-2 impl round 4 P2: the stand moved back so the forks clear the placement range by the stopping reach
+  const back = status.b_confirm && Number(status.b_confirm.stand_moved_back_m);
+  if (back > 0) parts.push(`정지 지점을 ${Math.round(back * 1000)} mm 뒤로 옮겼습니다(정지 거리 여유)`);
+  const p = status.b_preview;
+  if (p && typeof p.hash === "string") {
+    parts.push(`확인 영역 밖 새 경로 ${p.hash.slice(0, 8)} (${Array.isArray(p.poses) ? p.poses.length : 0} 점) · 확인하면 이 경로로 다시 제출됩니다`);
+  }
+  return parts.join(" · ");
 }
 
 // U3c: the start check's state line -- what the vehicle bound (pallet, register serial, the bypass region), or the
@@ -264,7 +305,8 @@ export function checksKey(status, generations, registered, texts) {
   if (!status || !texts || !registered) return "";
   return JSON.stringify([status.session_epoch, generations ? generations.lease_id : null, registered.pallet,
     registered.pose, registered.revision, registered.serial, status.register_serial,
-    status.relocalize_generation ?? null, status.still_serial ?? null, texts]);  // a move unticks (round 2 P1)
+    status.relocalize_generation ?? null, status.still_serial ?? null, texts,  // a move unticks (round 2 P1)
+    status.b_confirm?.key ?? null, status.b_preview?.hash ?? null]);  // 10b-2: a new B geometry or preview unticks
 }
 
 // Why the six lines are not shown now (Codex round 4 P3): the registration kept, only the moment not right -- or

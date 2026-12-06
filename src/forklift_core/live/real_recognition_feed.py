@@ -53,15 +53,44 @@ class Mount:
     base_z_m: float
     serial: str | None = None
     lift_ref_m: float | None = None
+    nominal: bool = False  # 10b-2 / plan 7a: the model's nominal mount (warning mount_unmeasured)
+
+
+def nominal_base_from_optical(xyz, tilt_down_rad: float) -> np.ndarray:
+    """base_link <- optical (x right, y down, z forward) of a camera at ``xyz`` looking along base x, pitched down
+    by ``tilt_down_rad`` (the scene rig's convention)."""
+    c, s = math.cos(float(tilt_down_rad)), math.sin(float(tilt_down_rad))
+    m = np.eye(4)
+    m[:3, 0] = (0.0, -1.0, 0.0)
+    m[:3, 1] = (-s, 0.0, -c)
+    m[:3, 2] = (c, 0.0, -s)
+    m[:3, 3] = [float(v) for v in xyz]
+    return m
+
+
+def _nominal_mount(mount: dict, base_z_m: float) -> Mount | None:
+    nom = mount.get("nominal")
+    if not isinstance(nom, dict) or nom.get("xyz_m") is None or nom.get("tilt_down_rad") is None:
+        return None
+    xyz = [float(v) for v in nom["xyz_m"]]
+    if len(xyz) != 3 or not all(math.isfinite(v) for v in xyz) or not math.isfinite(float(nom["tilt_down_rad"])):
+        raise FeedRefused("mount_not_finite")
+    return Mount(transform=nominal_base_from_optical(xyz, nom["tilt_down_rad"]),
+                 record=f"nominal:{nom.get('source', 'model')}", rides_lift=bool(nom.get("rides_lift")),
+                 base_z_m=float(base_z_m), serial=None, lift_ref_m=None, nominal=True)
 
 
 def mount_from_depth(raw: dict, *, base_z_m: float, opened_serial: str | None = None) -> Mount:
     """The measured mount from ``depth.yaml`` (parsed), checked against the camera actually opened (Codex feed round 2
-    P2-2: a camera swapped under an unchanged file would be read through the old camera's mount)."""
+    P2-2: a camera swapped under an unchanged file would be read through the old camera's mount). Unmeasured: the
+    file's nominal mount (10b-2, plan 7a: recognition runs with mount_unmeasured), else refused."""
     mount = (raw or {}).get("mount") or {}
     rec = mount.get("record") or {}
     if mount.get("measured") is not True or mount.get("base_from_optical") is None or not rec.get("sha12"):
-        raise FeedRefused("mount_unmeasured")
+        nominal = _nominal_mount(mount, base_z_m)
+        if nominal is None:
+            raise FeedRefused("mount_unmeasured")
+        return nominal
     if opened_serial is not None and str(rec.get("serial")) != str(opened_serial):
         raise FeedRefused("mount_other_device")
     m = np.asarray(mount["base_from_optical"], float).reshape(4, 4)
@@ -186,6 +215,16 @@ class RingAdapter:
             return inside == tuple(token)
         return bool(self.ring.still_valid(token, int(now_ns)))
 
+    def token_valid_bounded(self, token, now_ns: int, horizon_ns: int | None = None) -> bool:
+        """The transmit gate's token read (plan 2026-12-06 decision 2): the ring's locks waited for briefly only, the
+        stream judged at the write horizon."""
+        if getattr(self._local, "inside", None) is not None:
+            return self.token_valid(token, now_ns)
+        bounded = getattr(self.ring, "still_valid_bounded", None)
+        if bounded is None:
+            return bool(self.ring.still_valid(token, int(now_ns)))
+        return bool(bounded(token, int(now_ns), None if horizon_ns is None else int(horizon_ns)))
+
     def commit_if_valid(self, token, now_ns: int, commit) -> bool:
         def inner():
             self._local.inside = tuple(token)
@@ -259,12 +298,15 @@ class Feed:
 
     def __init__(self, setup, adapter: RingAdapter) -> None:
         self.setup, self.adapter = setup, adapter
+        self.mount_nominal = False
         self.events = None
         self._last: dict | None = None
         self._lock = threading.Lock()
 
     def warnings(self, frames: dict | None = None) -> dict:
         now = {**self.adapter.warnings(), **(frames or {})}
+        if self.mount_nominal:
+            now["mount_unmeasured"] = True  # 10b-2 / plan 7a: recognised through the model's nominal mount
         with self._lock:
             changed = now != self._last
             self._last = now
@@ -307,8 +349,12 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                   decision=decision, rear_offset_m=float(rear_offset_m), mount_now=lambda: mount.record,
                   params=recognition["params"], worker=worker, n_b=n_b, n_c=n_c,
                   copy_grace_ns=int(ring.gap_ns),  # a copy in flight expires within one receive gap
-                  warnings=lambda frames=None: feed.warnings(frames))
+                  warnings=lambda frames=None: feed.warnings(frames),
+                  # 10b-2: B's approach-only plan inputs
+                  c_stop_distance_m=float(recognition["c_stop_distance_m"]), camera_xy=camera_xy(mount),
+                  b_bounds=dict(recognition.get("b_bounds") or {}) or None)
     feed = Feed(setup, adapter)
+    feed.mount_nominal = bool(getattr(mount, "nominal", False))
     return feed
 
 
