@@ -939,3 +939,25 @@ def test_the_grid_takes_a_mid_width_derived_from_measured_walls():
     assert B.widest_leg_m(spec) == pytest.approx(0.055)
     # left pocket from the grid: 0.21 - (0.21 - 0.19 + 0.0275) .. 0.21 - (0.21 - 0.0275) -> y [0.0275, 0.1625]
     assert B.build(m)["lateral"]["clearance_per_side_m"] == pytest.approx(0.040)
+
+
+# --- Codex walls round 4 ---------------------------------------------------------------------------------------------
+def test_a_support_shortfall_still_flags_a_stale_depth_line():
+    """P2: the along error past the prior marks the line for redrawing even when support is predicted short."""
+    errors = {"slam_lateral_m": 0.005, "tracking_lateral_m": 0.005, "heading_deg": 1.0, "stop_m": 0.03,
+              "slam_along_m": 0.0}
+    out = B.build(measured(fork_trial=None), errors=errors, place_yaw_deg=2.0, place_along_m=0.0,
+                  **{**OP, "along_prior_m": 0.02})
+    assert out["longitudinal"]["feasible"] is False
+    assert out["depth_line"]["stale"] is True and "depth_line_stale" in out["not_ready"]
+
+
+def test_the_grid_alone_binds_with_a_derived_mid_width_and_asymmetric_blades():
+    """Round 4 P3: blades 10 mm further out each; the walls (outer walls 1 cm further out) give 44.5 mm, the 5.5 cm
+    grid (the derived mid width) 30 mm."""
+    m = measured(fork_trial=None)
+    m["front_row_walls_cm"] = {"value": [3.3, 18.25, 23.75, 38.7], "source": "tape"}
+    blades = [(0.105, 0.055), (-0.105, 0.055)]
+    lat = B.build(m, blades=blades)["lateral"]
+    # walls alone: left pocket y [0.0275, 0.177], blade [0.0775, 0.1325] -> 44.5 mm; the grid's [0.0275, 0.1625] -> 30
+    assert lat["clearance_per_side_m"] == pytest.approx(0.030)

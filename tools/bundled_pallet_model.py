@@ -595,8 +595,9 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         depth_line.update(max_reach_m=round(prior_reach, 6), depth_line_raw_mm=round(raw_mm, 3),
                           depth_line_mm=float(math.ceil(raw_mm - 1e-9)),
                           unreachable=math.ceil(raw_mm - 1e-9) / 1000.0 > max_forward + 1e-9)
-        depth_line["stale"] = (None if along_total is None or yaw_meas is None
-                               else along_total > along_prior_m + 1e-9 or yaw_meas > yaw_prior_deg + 1e-9)
+        # the same along error as the operating reach, a predicted support shortfall included (Codex walls round 4)
+        depth_line["stale"] = (None if reach_along is None or yaw_meas is None
+                               else reach_along > along_prior_m + 1e-9 or yaw_meas > yaw_prior_deg + 1e-9)
 
     fit = None
     if trial is not None and entry_face == "42":
