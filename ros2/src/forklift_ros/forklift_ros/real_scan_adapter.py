@@ -42,6 +42,9 @@ SDK_FORMAT_V2 = "@sdk_mono_v2"  # patch 0002: sample times from the receive thre
 STAMP_V1, STAMP_V2 = "sdk_first_sample", "sdk_first_sample_rx"  # the host's stamp_kind for each format
 INFO_TOPIC = "/sensors/lidar/scan_sdk_info"  # patch 0002: the node's std_msgs/String (JSON), latched, one per start
 INFO_FORMAT = "sdk_mono_v2"
+# patch 0003 (bundle 5b): the start's range format on its scan_sdk_info -- "nr1": NaN an unsampled slot, +inf a beam with
+# no return; "nan0": every zero is NaN (a response type whose zeros are not the device's)
+RANGE_FORMATS = ("nr1", "nan0")
 _HEX = r"[0-9a-f]{8,32}"
 _V2_ID = re.compile(r"^(?P<frame>.*)" + re.escape(SDK_FORMAT_V2) + r"#(?P<run>" + _HEX + r")\.(?P<start>" + _HEX + r")$")
 RUN_ID = re.compile(r"^" + _HEX + r"$")
@@ -101,6 +104,10 @@ class SdkStream:
         self.retired: set = set()
         self.info: OrderedDict = OrderedDict()
         self.dropped: Counter = Counter()
+        # bundle 5b plan 2: the range format each start named first (None: no ``ranges`` key, an older image), and the
+        # starts whose format changed -- they keep their timing facts but never carry a format again
+        self._ranges: dict = {}
+        self._ranges_conflict: set = set()
 
     def on_info(self, text: str) -> str | None:
         """None when taken, else why it was not (counted ``info_<why>``)."""
@@ -123,11 +130,29 @@ class SdkStream:
         if why is not None:
             self.dropped[f"info_{why}"] += 1
             return why
-        self.info[d["start"]] = {"ans_type": d["ans_type"], "sample_period_us": float(d["sample_period_us"]),
-                                 "baudrate": d["baudrate"]}
-        self.info.move_to_end(d["start"])
+        start, ranges = d["start"], d.get("ranges")
+        entry = {"ans_type": d["ans_type"], "sample_period_us": float(d["sample_period_us"]), "baudrate": d["baudrate"]}
+        unknown = ranges is not None and not (isinstance(ranges, str) and ranges in RANGE_FORMATS)
+        if unknown:
+            # a format this adapter does not know, on its own run's live start (Codex 5b impl r1 P2-2): the start loses
+            # nr1 for good as on a change -- its timing facts are still taken
+            self._ranges_conflict.add(start)
+        elif start not in self._ranges_conflict and self._ranges.setdefault(start, ranges) != ranges:
+            self._ranges_conflict.add(start)  # one start, one range format: a change loses it for good (5b plan 2)
+        conflict = start in self._ranges_conflict
+        if ranges is not None and not conflict:
+            entry["ranges"] = ranges
+        self.info[start] = entry  # the timing facts are kept even on a conflict: no qualification latch from it
+        self.info.move_to_end(start)
         while len(self.info) > self.MAX_INFO:
-            self.info.popitem(last=False)
+            old, _ = self.info.popitem(last=False)
+            self._ranges.pop(old, None)
+        if unknown:
+            self.dropped["info_ranges_unknown"] += 1
+            return "ranges_unknown"
+        if conflict:
+            self.dropped["info_ranges_conflict"] += 1
+            return "ranges_conflict"
         return None
 
     def on_scan(self, stamp_ns: int, scan_time: float, recv_mono_ns: int, sys_minus_mono_ns: int, *,

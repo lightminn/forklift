@@ -28,9 +28,18 @@ timing:
   # for a serial-less adapter or a by-path device -- tools/ros2_dev.sh), host, ans_type,
   # sample_period_us, baudrate (the node's scan_sdk_info) -- the source the bound was taken on
   applies_to: null
+# bundle 5b (docs/plans/2026-12-06-scan-intake-5b-no-return.md, user decision 2026-12-06): a beam the patched driver
+# marks as no return (scan_sdk_info ranges "nr1") is cleared as free up to clear_m from the sensor, only in directions
+# where the mount ring (the layer's minimum range + ring_margin_m) lies inside the chassis model's nominal outline and
+# in a 20 degree sector some return of the same scan opens (lidar_cfg.run_no_return_policy). 0 turns clearing off.
+# Black or glass objects missed this way are covered by a person beside the truck with STOP; the working area must
+# hold no protrusion at mast height (the operating conditions, docs/design/2026-11-19-real-safety-wiring.md premise 3).
+no_return:
+  clear_m: 1.5
+  ring_margin_m: 0.05
 # the A2M12 driver image (7a-3 plan 5): the one place its tag is written. tools/scan_image.py computes it from the
 # patches and deploy/ros2/Dockerfile.scan; the build entry points stop when it differs, tools/ros2_dev.sh and the
 # hwday scripts run it. A timing bound names the image ID that ran (timing.applies_to.image_id), never this tag.
 scan_image:
-  amd64: forklift/ros2-scan:jazzy-seb850403
-  arm64: forklift/ros2-scan:jazzy-sccf9d154-arm64
+  amd64: forklift/ros2-scan:jazzy-s2b1013c3
+  arm64: forklift/ros2-scan:jazzy-s9e3a4ab1-arm64

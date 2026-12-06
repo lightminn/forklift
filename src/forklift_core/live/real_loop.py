@@ -1374,7 +1374,9 @@ class RealLoop:
             "imu_unqualified": self.imu_unqualified,
             "scan": {"last_refusal": self._scan_refusal_now(), "boundaries": self.scan_boundaries,
                      # bundle 5a: each sensor's open sparse or empty episode, for the console's warning line
-                     "sparse": self._scan_sparse_view()},
+                     "sparse": self._scan_sparse_view(),
+                     # bundle 5b: the run's no-return policy view and each sensor's newest format and closed sectors
+                     "no_return": self._no_return_view()},
             # U3c (plan 2.9): the operating run's precondition rows (None elsewhere)
             "preconditions": self._preconditions_view(a) if self.operating else None,
         }
@@ -1386,6 +1388,15 @@ class RealLoop:
             return {}
         keys = ("since_s", "reason", "fraction", "usable_fraction", "min_fraction")
         return {str(s): {k: ep[k] for k in keys} for s, ep in sparse.items()}
+
+    def _no_return_view(self) -> dict | None:
+        lay = self.real_layer
+        static = getattr(lay, "no_return_static", None) if lay is not None else None
+        state = getattr(lay, "no_return_state", None) if lay is not None else None
+        if static is None and not state:
+            return None
+        return {"policy": None if static is None else dict(static),
+                "sensors": {str(s): {"mode": v["mode"], "closed": list(v["closed"])} for s, v in (state or {}).items()}}
 
     def _preconditions_view(self, a) -> dict:
         """The console's precondition rows (plan 2.9): the assembly's passed items, then the run-time ones -- C7 IMU,

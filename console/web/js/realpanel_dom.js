@@ -3,7 +3,7 @@
 // pressed, finish a field recovery, bypass checks, rearm. The decisions are realpanel.js's; this file draws and sends.
 
 import { answerKey, answerStillOpen, bypassButtons, checksKey, confirmRegion, confirmWaitText, manualOnlyNotice, palletConfirmTexts,
-  panelShown, poseOf, preconditionRows, regionText, scanSparseRows, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, bStartText, statusIsMine,
+  panelShown, poseOf, preconditionRows, regionText, scanSparseRows, scanNoReturnRows, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, bStartText, statusIsMine,
   statusSig, submitClosedWhy, submitRevision, toggleShown, missionLine } from "./realpanel.js";
 import { reasonText } from "./results.js";
 import { candidateRegisterFields, candidateRows, isRecognitionRegistered, observeOnlyNotice, observeText,
@@ -378,7 +378,8 @@ export function renderRealPanel(m, clientId) {
   $("rp-start-state").textContent = [startStateText(st), bStartText(st)].filter(Boolean).join(" · ");
   // U3c (plan 2.9): the precondition rows -- pass grey, blocked red, bypassed orange
   // bundle 5a: an open sparse or empty scan episode follows as an orange warning row
-  const rows = [...preconditionRows(st, panel.rejectText ?? ((r) => r)), ...scanSparseRows(st)];
+  // bundle 5b: the no-return clearing's warnings (unmeasured mount, ring-off directions, format, closed sectors)
+  const rows = [...preconditionRows(st, panel.rejectText ?? ((r) => r)), ...scanSparseRows(st), ...scanNoReturnRows(st)];
   const pre = $("rp-pre");
   const rowSig = rows.map((r) => `${r.key}:${r.cls}:${r.text}`).join("|");
   if (pre.dataset.sig !== rowSig) {

@@ -431,6 +431,7 @@ def load_replay_record(path, *, lidar_cfg, imu_cfg=None, imu_required: bool, all
                     if scan is None:
                         continue
                     counts["scans_accepted"] += 1
+                    counts["scans_nr1"] += scan.no_return is not None  # bundle 5b: frames of a patch-0003 start
                     if scan.meta.get("synthetic"):
                         synthetic_frame = True
                     fb, lb = scan.meta.get("first_beam_mono_ns"), scan.meta.get("last_beam_mono_ns")

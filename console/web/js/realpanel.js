@@ -214,6 +214,38 @@ export function scanSparseRows(status) {
   });
 }
 
+// Bundle 5b (user 2026-12-06: no-return beams are cleared to 1.5 m): the policy's start warnings (an unmeasured mount,
+// directions whose 0.25 m ring leaves the body), and per sensor a frame format that cannot mark a no-return (no clearing)
+// or guard sectors closed by the newest scan (no finite return in them: their no-return beams stay unknown).
+export function scanNoReturnRows(status) {
+  const nr = status && status.scan && status.scan.no_return;
+  if (!nr || typeof nr !== "object") return [];
+  const out = [];
+  const pol = nr.policy;
+  if (pol && pol.mount_measured === false) {
+    out.push({ key: "no_return:mount", cls: "warn",
+               text: `경고: LiDAR 장착 위치 미측정 · 무반사 빔을 공칭 장착 기준으로 ${pol.clear_m} m 까지 빈 곳으로 지움` });
+  }
+  if (pol && Number(pol.ring_off_deg) > 0) {
+    out.push({ key: "no_return:ring", cls: "warn", text: `경고: 무반사 지움 꺼진 방향 ${pol.ring_off_deg}° (센서 0.25 m 원이 차체 밖)` });
+  }
+  const sensors = nr.sensors && typeof nr.sensors === "object" ? nr.sensors : {};
+  for (const sensor of Object.keys(sensors).sort()) {
+    const s = sensors[sensor] || {};
+    const closed = Array.isArray(s.closed) ? s.closed : [];
+    if (closed.length && pol) {
+      const span = (k) => `${pol.sector_base_deg + k * pol.sector_deg}–${pol.sector_base_deg + (k + 1) * pol.sector_deg}°`;
+      out.push({ key: `no_return:closed:${sensor}`, cls: "warn",
+                 text: `경고: ${sensor} 반환 없는 구역 ${closed.length} 개 (${closed.map(span).join(", ")}) · 그 방향 무반사는 모름으로 둠` });
+    }
+    if (s.mode && s.mode !== "nr1") {
+      out.push({ key: `no_return:mode:${sensor}`, cls: "warn",
+                 text: `경고: ${sensor} 무반사 표시 없는 스캔 형식(${s.mode}) · 빈 방향을 지우지 않음` });
+    }
+  }
+  return out;
+}
+
 // U3c (plan 2.6): the six lines the operator checks before the pallet confirmation, or null when this run needs no
 // per-pallet confirmation (register_serial is set only on the operating run without depth). The fourth shows the lift
 // target and the sixth the C11 test pallet and mass from the record the assembly judged ("—" where it gave none).

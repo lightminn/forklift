@@ -28,6 +28,14 @@ OFF = 1_700_000_000_000 * MS  # system - monotonic on the recording host
 RUN = "a1b2c3d4e5f60718"
 FACTS = {"image_id": "sha256:" + "a" * 64, "usb": "10c4:ea60:0001", "host": "jetson", "ans_type": 132,
          "sample_period_us": 31.25, "baudrate": 256000}
+# bundle 5b: 132 (0x84) is an Ultra capsule, for which patch 0003 names "nan0"; an "nr1" record's start answers in a
+# type the patch names "nr1" (0x82, capsuled -- Codex 5b impl r1 P2-2), and its test config's bound applies to that
+NR1_ANS_TYPE = 0x82
+
+
+def facts_for(no_return: str | None) -> dict:
+    """The record's source facts: FACTS, with an nr1 start's answer type."""
+    return {**FACTS, "ans_type": NR1_ANS_TYPE} if no_return == "nr1" else dict(FACTS)
 
 
 def _adapter():
@@ -37,12 +45,16 @@ def _adapter():
     return ra
 
 
-def lidar_config(*, mount_measured: bool = True, err_s: float = 0.002):
+def lidar_config(*, mount_measured: bool = True, err_s: float = 0.002, no_return: str | None = None):
     """TEST ONLY: ``lidar_test.yaml`` -- a LiDAR config whose bound applies to this record's frames (basis measured,
-    applies_to = FACTS)."""
+    applies_to = FACTS, or ``facts_for(no_return)`` for a record written with that range format)."""
     from forklift_core.sensors.lidar_cfg import load_lidar_config
 
-    return dataclasses.replace(load_lidar_config(LIDAR_YAML), mount_measured=mount_measured, first_beam_err_s=err_s)
+    cfg = load_lidar_config(LIDAR_YAML)
+    applies = dict(cfg.applies_to)
+    applies["ans_type"] = facts_for(no_return)["ans_type"]
+    return dataclasses.replace(cfg, mount_measured=mount_measured, first_beam_err_s=err_s,
+                               applies_to=tuple(sorted(applies.items())))
 
 
 def imu_config(**over):
@@ -72,12 +84,14 @@ def write_record(path, *, seconds: float = 45.0, t0_ns: int = 50_000 * MS, ancho
                  imu_cfg=None, synthetic: bool = True, result: str = "ok", start_after_s: float = 0.0,
                  restart_at_s: float | None = None, scans_until_s: float | None = None,
                  imu_lost_merged_at_s: float | None = None, slam: dict | None = None, depth: bool = False,
-                 depth_hz: float = 15.0) -> dict:
+                 depth_hz: float = 15.0, no_return: str | None = None, lidar_policy="absent") -> dict:
     """``events``: ``(at_s, kind)`` scan_event rows (``receive_gap``, ``receive_resumed``, ``socket_error``);
     ``late_scans``: scan indexes whose arrival is 300 ms after their last beam; ``restart_at_s``: the adapter's
     node starts a new scan (a new start id: a new producer generation) there; ``slam``: keys over the default
     ``slam_header``; ``depth``: the D435i depth stream too (7e-1: rows judged by ``DepthSource``, pixels in the
-    side folder by ``DepthRecorder``, small 64x48 frames whose pixels say their index)."""
+    side folder by ``DepthRecorder``, small 64x48 frames whose pixels say their index); ``no_return`` (bundle 5b): the
+    starts' range format on scan_sdk_info ("nr1" / "nan0") with 720-beam scans, a return at 2 m every fourth beam and
+    no return between; ``lidar_policy``: the header's ``lidar.no_return`` (a dict or None; "absent": no key)."""
     from forklift_core.sensors import scan_feed as sf
     from forklift_core.sensors.imu_source import ImuSource
 
@@ -89,7 +103,9 @@ def write_record(path, *, seconds: float = 45.0, t0_ns: int = 50_000 * MS, ancho
                  "device_id": None, "synthetic": {"test": "make_record"} if synthetic else None,
                  "start_wall": 0.0, "start_mono_ns": t0_ns, "seconds": seconds,
                  "lidar": {"path": "tests", "mount_measured": True, "first_beam_err_s": 0.002,
-                           "timing_basis": "measured"},
+                           "timing_basis": "measured",
+                           **({} if isinstance(lidar_policy, str) and lidar_policy == "absent"
+                              else {"no_return": lidar_policy})},
                  "imu": None if not imu else {
                      **({"config": dataclasses.asdict(cfg), "config_sha256": "0" * 64} if imu_config_in_header else {}),
                      "path": "tests", "measured": cfg.measured, "delay_bound_s": cfg.delay_bound_s}})
@@ -120,9 +136,15 @@ def write_record(path, *, seconds: float = 45.0, t0_ns: int = 50_000 * MS, ancho
     start_ids = ["fedcba9876543210", "0123456789abcdef"]
     for sid in start_ids:
         stream.on_info(json.dumps({"format": "sdk_mono_v2", "run": RUN, "start": sid,
-                                   **{k_: FACTS[k_] for k_ in ("ans_type", "sample_period_us", "baudrate")}}))
+                                   **{k_: facts_for(no_return)[k_]
+                                      for k_ in ("ans_type", "sample_period_us", "baudrate")},
+                                   **({} if no_return is None else {"ranges": no_return})}))
     period = int(1e9 / scan_hz)
-    n = 16
+    n = 16 if no_return is None else 720
+    ranges = np.full(n, 2.0)
+    if no_return is not None:
+        ranges = np.full(n, np.inf)
+        ranges[::4] = 2.0
     scan_rows = []
     j = 0
     first = t0_ns + int(start_after_s * 1e9)
@@ -133,7 +155,7 @@ def write_record(path, *, seconds: float = 45.0, t0_ns: int = 50_000 * MS, ancho
         if scan_rows:  # the node publishes in order: a scan held back holds the ones after it too
             recv = max(recv, scan_rows[-1][0])
         sid = start_ids[1] if (restart_at_s is not None and first >= t0_ns + int(restart_at_s * 1e9)) else start_ids[0]
-        msg = SimpleNamespace(ranges=list(np.full(n, 2.0)), intensities=[], angle_min=-np.pi,
+        msg = SimpleNamespace(ranges=list(ranges), intensities=[], angle_min=-np.pi,
                               angle_increment=2 * np.pi / n, time_increment=float(np.float32(span_s / (n - 1))),
                               scan_time=float(np.float32(span_s)), range_min=0.1, range_max=12.0,
                               header=SimpleNamespace(stamp=SimpleNamespace(sec=first // 10**9, nanosec=first % 10**9),

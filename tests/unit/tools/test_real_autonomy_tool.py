@@ -396,7 +396,7 @@ def test_a_busy_scan_socket_is_refused_before_the_board_is_opened(tmp_path):
     rr = SimpleNamespace(RunPaths=lambda **kw: kw, prepare_run=lambda paths, stop: SimpleNamespace(data={}),
                          run_time_setting=lambda data, key, default: default,
                          header_row=lambda prep, synthetic, extra: {"t": "header"},
-                         site_warning_lines=lambda prep: [])
+                         run_warning_lines=lambda prep: [])
     args = tool.build_parser().parse_args(["--run", "--client", "real", "--device", str(tmp_path / "tty"),
                                            "--scan-socket", str(path), "--out-dir", str(tmp_path / "rec"),
                                            "--duration-s", "1"])
@@ -429,7 +429,7 @@ def test_a_stop_during_the_scan_claim_never_opens_the_board(tmp_path, monkeypatc
     rr = SimpleNamespace(RunPaths=lambda **kw: kw, prepare_run=lambda paths, stop: SimpleNamespace(data={}),
                          run_time_setting=lambda data, key, default: default,
                          header_row=lambda prep, synthetic, extra: {"t": "header"},
-                         site_warning_lines=lambda prep: [])
+                         run_warning_lines=lambda prep: [])
     args = tool.build_parser().parse_args(["--run", "--client", "real", "--device", str(tmp_path / "tty"),
                                            "--scan-socket", str(path), "--out-dir", str(tmp_path / "rec"),
                                            "--duration-s", "1"])
