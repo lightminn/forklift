@@ -59,7 +59,12 @@ ITEMS = {
                                "board_lift_rate_max_mps")),
     # the stop model's latency takes lidar.yaml's scan_period_s too: its approval is bound to that file (U3e-1)
     "stop_model": ("C13", ("stop_files", "lidar_sha256")),
-    "jetson_load": ("C14", ("stop_files",)),
+    # 2026-12-07 (lead decision 2, docs/plans/2026-12-07-scan-standard-mode-c14-key.md 2-7): the load was measured
+    # with one scan image (its tag, and the ID that ran -- C5's applies_to.image_id: Codex plan r1 P2-1), one A2M12 mode,
+    # the range format that run's scan_sdk_info showed (the mode's: nr1, or nan0 for an Ultra answer) and one no-return
+    # policy -- an approval taken on nan0 frames (no clearing: less layer work) never stands for nr1 operation
+    "jetson_load": ("C14", ("stop_files", "scan_image_tag", "scan_image", "scan_mode", "scan_ranges",
+                            "no_return_policy_sha256")),
 }
 # the preconditions the assembly judges (plan 3): every one but the run-time C7 (IMU) and C8 (D5), which readiness and
 # the submit judge -- an assembled operating run passed these (the console's summary, plan 2.9)
@@ -113,6 +118,42 @@ class Facts:
     board: dict = field(default_factory=dict)  # usb_serial, usb_product, drive_refusal (None: none), first STATE seen
     layer_permission: dict = field(default_factory=dict)  # obstacle_layer_real.yaml permission: (the stop model, C13)
     budget: dict = field(default_factory=dict)  # obstacle_layer.yaml as parsed (the latency budget, C13)
+    # C14's scan binds (2026-12-07): lidar.yaml scan_image for this machine's architecture, lidar.yaml scan_mode, and
+    # the sha256 of the no-return policy head the operating run builds (None: unreadable -- never compared away)
+    scan_image_tag: str | None = None
+    scan_mode: str | None = None
+    no_return_policy_sha256: str | None = None
+
+
+def machine_arch() -> str | None:
+    """This machine's scan image architecture, as tools/ros2_dev.sh names it (amd64 / arm64; None: neither)."""
+    import platform
+
+    return {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower())
+
+
+def no_return_policy_sha256(lidar_raw: dict, chassis: dict, layer: dict) -> str:
+    """The sha256 of the no-return policy head (sorted JSON) the operating run builds from these bytes -- the one rule
+    ``run_no_return_policy`` (real_run.prepare_run), clearing off included (``policy_head``'s ``disabled``)."""
+    import json
+
+    from forklift_core.sensors.lidar_cfg import lidar_config_from, policy_head, run_no_return_policy
+
+    head = policy_head(run_no_return_policy(lidar_config_from(lidar_raw), chassis=chassis, layer_cfg=layer))
+    return hashlib.sha256(json.dumps(head, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+ULTRA_ANS = (0x84, 0x86)  # patch 0003 (bundle 5b): an Ultra capsule answer gives nan0, every other nr1
+
+
+def expected_ranges(f: "Facts") -> str | None:
+    """The range format a run in lidar.yaml's scan_mode gives (its scan_modes row's answer type): "nan0" for an Ultra
+    answer, else "nr1"; None without a valid mode."""
+    rows = f.lidar.get("scan_modes") if isinstance(f.lidar.get("scan_modes"), dict) else {}
+    row = rows.get(f.scan_mode) if f.scan_mode is not None else None
+    if not isinstance(row, dict) or not isinstance(row.get("ans_type"), int):
+        return None
+    return "nan0" if row["ans_type"] in ULTRA_ANS else "nr1"
 
 
 def _read(path) -> tuple:
@@ -209,10 +250,12 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
         params = chassis_path_from(vehicle_path, parsed["vehicle"])
     except (ValueError, TypeError):
         params = None
+    chassis = None
     try:
         chassis_raw = params.read_bytes()
         hashes["chassis_params"] = hashlib.sha256(chassis_raw).hexdigest()
-        calib = real_vehicle_from_mapping(parsed["vehicle"], yaml.safe_load(chassis_raw.decode("utf-8"))).calibration_id
+        chassis = yaml.safe_load(chassis_raw.decode("utf-8"))
+        calib = real_vehicle_from_mapping(parsed["vehicle"], chassis).calibration_id
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
         calib = None  # params None (no chassis named) lands here too
     try:
@@ -233,6 +276,15 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ET.ParseError):
         inserted = None
     layer = parsed["layer"] if isinstance(parsed["layer"], dict) else {}
+    lidar_raw = parsed["lidar"] if isinstance(parsed["lidar"], dict) else {}
+    images = lidar_raw.get("scan_image") if isinstance(lidar_raw.get("scan_image"), dict) else {}
+    tag = images.get(machine_arch())
+    mode = lidar_raw.get("scan_mode") if lidar_error is None else None
+    try:  # C14 (2026-12-07): from the same lidar, chassis and layer bytes as the run's policy
+        policy_sha = None if lidar_error is not None or chassis is None else no_return_policy_sha256(
+            lidar_raw, chassis, layer)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        policy_sha = None
     odo = layer.get("odometry_age")
     odo_path = (Path(repo) / odo) if odo else None
     stop = {name: hashes[name] for name in ("layer", "budget", "vehicle", "watch")}
@@ -247,7 +299,9 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
                  file_hashes=hashes, changed=changed, board=dict(board or {}),
                  layer_permission=dict((layer.get("permission") or {}) if isinstance(layer.get("permission"), dict)
                                        else {}),
-                 budget=parsed["budget"] if isinstance(parsed["budget"], dict) else {})
+                 budget=parsed["budget"] if isinstance(parsed["budget"], dict) else {},
+                 scan_image_tag=tag if isinstance(tag, str) and tag else None,
+                 scan_mode=mode if isinstance(mode, str) and mode else None, no_return_policy_sha256=policy_sha)
 
 
 # --- the judgement ---------------------------------------------------------------------------------------------------
@@ -307,6 +361,14 @@ def _bind_bad(f: Facts, k: str, v) -> bool:
         return v != f.lidar_sha256
     if k == "scan_image":
         return not v or v != (lidar_t.get("applies_to") or {}).get("image_id")
+    if k == "scan_image_tag":
+        return not v or f.scan_image_tag is None or v != f.scan_image_tag
+    if k == "scan_mode":
+        return not v or f.scan_mode is None or v != f.scan_mode
+    if k == "scan_ranges":
+        return not v or v != expected_ranges(f)
+    if k == "no_return_policy_sha256":
+        return not _is_hex(v, 64) or f.no_return_policy_sha256 is None or v != f.no_return_policy_sha256
     if k == "lift_target_m":
         return not _num_eq(v, f.settings.get("lift_target_m"))
     if k == "lift_rate_mps":

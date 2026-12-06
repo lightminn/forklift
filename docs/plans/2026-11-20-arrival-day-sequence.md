@@ -14,7 +14,7 @@
 | 누가 | 할 일 | 시간 |
 |---|---|---|
 | 사용자 | Jetson(Orin Nano Super, `scienceowl@jetson.local`)을 켜고 zetin Wi-Fi 에 붙인다 | 1 분 |
-| 콘솔 세션 | `HW_DAY=2026-11-19 bash tools/hwday/jetson_prep.sh`: 저장소·venv 를 현재 main 으로, D435i 소스 빌드가 그대로 import 되는지, 스캔 이미지(`data/hwday/ros2-scan-jazzy-arm64.tar.zst`) docker 적재, 부팅한 그대로의 전원 상태(`nvpmodel -q`, `jetson_clocks --show`) 기록 | 약 15 분(이미지 적재가 대부분) |
+| 콘솔 세션 | `HW_DAY=2026-11-19 bash tools/hwday/jetson_prep.sh`: 저장소·venv 를 현재 main 으로, D435i 소스 빌드가 그대로 import 되는지, 스캔 이미지(`config/real/lidar.yaml` `scan_image.arm64` 태그의 `data/hwday/<태그>.tar.zst`, `tools/scan_image.py tarball --arch arm64` 가 이름을 줌) docker 적재, 부팅한 그대로의 전원 상태(`nvpmodel -q`, `jetson_clocks --show`) 기록 | 약 15 분(이미지 적재가 대부분) |
 
 - **사용자에게 켜 달라고 할 시점**: 11-19 낮, 사용자가 학교에 있을 때 한 번. 총괄이 알리고, 콘솔 세션은 켜졌다는 말을 받으면 위 스크립트를 돌린다. Jetson 은 그대로 둬도 되고 끝나면 꺼도 된다.
 - 판정: 끝 줄이 `READY`. `jetson_clocks --show` 에서 CPU `MinFreq` 가 `MaxFreq` 와 같지 않으면, 재부팅 뒤 `jetson_clocks` 가 다시 필요하다는 뜻이다 → 11-20 S1 부하 전에 `bash tools/hwday/jetson_power.sh` 를 한 번 돌린다(30 초).

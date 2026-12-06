@@ -6,7 +6,11 @@ angles, unknown (NaN) share, the stamp-to-receipt distribution, refusals and the
 permission (that is 7b). ``--record`` keeps every received frame before its verdict, for replay.
 
 usage: scan_check.py --socket /tmp/forklift-scan/scan.sock [--seconds 30] [--probe right|left|front|back]
-                     [--record out.scan.jsonl] [--out summary.json]
+                     [--record out.scan.jsonl] [--out summary.json] [--mode-check [lidar.yaml]]
+
+``--mode-check`` (2026-12-07, docs/plans/2026-12-07-scan-standard-mode-c14-key.md 2-5) reads what the patched node's
+scan_sdk_info said (the sdk source only) against lidar.yaml scan_mode and prints the hardware day's verdict: on an Ultra
+answer with no-return clearing on, the one line that switches to Standard. A warning, never a failed exit.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ from forklift_core.sensors.scan_feed import ScanFeed, bind_socket
 PROBE_NEAR_M = 1.0  # the probe's box is put this close or closer
 PROBE_SUPPORT = 0.8  # this share of the scans with a near return must put it on the asked side
 PROBE_MIN_SCANS = 5
+ULTRA_ANS = (0x84, 0x86)  # patch 0003: an Ultra capsule answer gives nan0 (no no-return mark, no clearing)
+SWITCH_LINE = "python3 tools/scan_image.py set-scan-mode Standard"
 SECTORS = {"front": (-math.pi / 4, math.pi / 4), "left": (math.pi / 4, 3 * math.pi / 4),
            "right": (-3 * math.pi / 4, -math.pi / 4)}  # back: the rest (ROS: zero ahead, positive to the left)
 
@@ -99,6 +105,64 @@ def probe(scans, side: str) -> dict:
             "nearest_angle_deg": float(np.degrees(np.angle(np.mean(np.exp(1j * np.array(on_side))))))}
 
 
+def sdk_info_seen(scans) -> dict:
+    """What the scans' sdk_info said (the sdk source's frames carry it; the raw source's do not): the first one's
+    ans_type, sample_period_us, baudrate and ranges, and how many scans said something else."""
+    infos = [((s.meta.get("source") or {}).get("sdk_info") or {}) for s in scans if isinstance(s.meta, dict)]
+    infos = [i for i in infos if i]
+    if not infos:
+        return {"scans": 0}
+    keys = ("ans_type", "sample_period_us", "baudrate", "ranges")
+    first = {k: infos[0].get(k) for k in keys}
+    return {"scans": len(infos), **first, "differing": sum(1 for i in infos if {k: i.get(k) for k in keys} != first)}
+
+
+def mode_check(seen: dict, lidar: dict) -> dict:
+    """The hardware day's mode verdict (lead decision 2026-12-07): ``ok``; ``ultra_no_clearing`` (an Ultra answer
+    while clearing is on: switch to Standard with SWITCH_LINE, then run this again); ``mode_facts_mismatch`` (the
+    answer is not the one lidar.yaml's scan_mode row names); ``no_nr1`` (a plain answer with clearing on whose ranges
+    are not nr1 -- an image before patch 0003, or a start whose info changed: no clearing either); ``start_changed``
+    (the scans' sdk_info differed within the window); ``no_sdk_info`` (no scan said -- the raw source, or a driver
+    before patch 0002)."""
+    mode = lidar.get("scan_mode")
+    row = (lidar.get("scan_modes") or {}).get(mode) or {}
+    clearing = float((lidar.get("no_return") or {}).get("clear_m") or 0.0) > 0
+    out = {"scan_mode": mode, "expected": row, "seen": seen, "clearing_on": clearing}
+    ans = seen.get("ans_type")
+    if not seen.get("scans") or ans is None:
+        return {**out, "verdict": "no_sdk_info"}
+    if row and ans != row.get("ans_type"):  # first: under a Standard file an Ultra answer is no switch to make
+        return {**out, "verdict": "mode_facts_mismatch"}
+    if ans in ULTRA_ANS and clearing:
+        return {**out, "verdict": "ultra_no_clearing", "switch": SWITCH_LINE}
+    if seen.get("differing"):
+        return {**out, "verdict": "start_changed"}
+    if clearing and seen.get("ranges") != "nr1":
+        return {**out, "verdict": "no_nr1"}
+    return {**out, "verdict": "ok"}
+
+
+def mode_lines(check: dict) -> list:
+    """The screen lines of ``mode_check``."""
+    seen, v = check["seen"], check["verdict"]
+    if v == "no_sdk_info":
+        return ["scan mode: no scan_sdk_info seen (FORKLIFT_SCAN_SOURCE=sdk and the patched image are needed)"]
+    ans = seen.get("ans_type")
+    head = (f"scan mode: lidar.yaml {check['scan_mode']}, node ans_type {ans:#x}, sample period "
+            f"{seen.get('sample_period_us')} us, ranges {seen.get('ranges')}")
+    if v == "ultra_no_clearing":
+        return [head, "WARNING: an Ultra answer -- no-return clearing stays off (lead decision 2026-12-07: run Standard)",
+                f"switch with: {check['switch']}   (then run this check again)"]
+    if v == "mode_facts_mismatch":
+        return [head, f"WARNING: lidar.yaml {check['scan_mode']} expects ans_type "
+                      f"{check['expected'].get('ans_type', 0):#x}: the scan_modes row or the device differs"]
+    if v == "start_changed":
+        return [head, f"WARNING: {seen.get('differing')} scans carried another scan_sdk_info: run this check again"]
+    if v == "no_nr1":
+        return [head, "WARNING: ranges not nr1 -- no no-return clearing (the scan image without patch 0003?)"]
+    return [head, "scan mode ok" + (" (no-return clearing active)" if check["clearing_on"] else "")]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--socket", required=True)
@@ -106,6 +170,8 @@ def main(argv=None) -> int:
     ap.add_argument("--probe", choices=("right", "left", "front", "back"))
     ap.add_argument("--record")
     ap.add_argument("--out")
+    ap.add_argument("--mode-check", nargs="?", const=str(Path(__file__).resolve().parents[1] / "config" / "real"
+                                                         / "lidar.yaml"), default=None, metavar="LIDAR_YAML")
     args = ap.parse_args(argv)
     Path(args.socket).parent.mkdir(parents=True, exist_ok=True)
     sock = bind_socket(args.socket)
@@ -130,8 +196,17 @@ def main(argv=None) -> int:
         summary = {**OUTPUT_MARKS, "synthetic_frames": feed.synthetic_frames, **summary}
     if args.probe:
         summary["probe"] = probe(scans, args.probe)
+    lines = []
+    if args.mode_check:
+        import yaml
+
+        summary["mode_check"] = mode_check(sdk_info_seen(scans),
+                                           yaml.safe_load(Path(args.mode_check).read_text(encoding="utf-8")))
+        lines = mode_lines(summary["mode_check"])
     text = json.dumps(summary, indent=2)
     print(text)
+    for line in lines:
+        print(line, file=sys.stderr)
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
     return 0

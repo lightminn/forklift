@@ -63,7 +63,7 @@ class Site:
 
         applies = {k: f"v-{k}" for k in APPLIES_KEYS}
         # usb as tools/ros2_dev.sh names it (vendor:product:serial, lidar_cfg.USB_FACT -- 4a Task 2)
-        applies.update(image_id="img", usb="10c4:ea60:0001", ans_type=129, sample_period_us=250, baudrate=256000)
+        applies.update(image_id="img", usb="10c4:ea60:0001", ans_type=132, sample_period_us=63, baudrate=256000)
         lidar["timing"].update(first_beam_err_s=0.002, basis="engineering", decision_id="D-1", basis_doc="docs/bound.md",
                                applies_to=applies)
         lidar["mount"]["measured"] = True
@@ -106,7 +106,9 @@ class Site:
             "firmware_build": {"product": PRODUCT, "firmware_vehicle_calibration_id": f.vehicle_calibration_id,
                                "readback_sha256": "0" * 64, "board_lift_rate_max_mps": 0.10},
             "stop_model": {"stop_files": stop, "lidar_sha256": f.lidar_sha256},
-            "jetson_load": {"stop_files": stop},
+            "jetson_load": {"stop_files": stop, "scan_image_tag": f.scan_image_tag, "scan_mode": f.scan_mode,
+                            "scan_image": "img", "scan_ranges": rp.expected_ranges(f),
+                            "no_return_policy_sha256": f.no_return_policy_sha256},
         }
         items = {name: {**common, "binds": b} for name, b in binds.items()}
         target = float(f.settings["lift_target_m"])
@@ -185,6 +187,93 @@ def test_a_changed_lidar_file_voids_the_scan_items(site):
     lidar.write_text(lidar.read_text() + "\n# changed\n")
     out = rp.operating_preconditions(site.facts())
     assert "precondition:C5:scan_load:lidar_sha256" in out and "precondition:C5:scan_coverage:lidar_sha256" in out
+
+
+def _c14(site):
+    return [r for r in rp.operating_preconditions(site.facts()) if r.startswith("precondition:C14:")]
+
+
+def _edit_lidar(site, fn):
+    p = site.root / "config/real/lidar.yaml"
+    d = yaml.safe_load(p.read_text())
+    fn(d)
+    p.write_text(yaml.safe_dump(d, sort_keys=False))
+
+
+def test_c14_is_bound_to_the_scan_image_the_mode_and_the_no_return_policy(site):
+    """Lead decision 2 (2026-12-07): the load approval names what it was measured with -- the scan image tag of this
+    machine's architecture, the A2M12 mode, and the no-return policy the run builds (a hash of its head)."""
+    f = site.facts()
+    assert f.scan_mode == "Sensitivity" and f.scan_image_tag == yaml.safe_load(
+        (REAL / "lidar.yaml").read_text())["scan_image"][rp.machine_arch()]
+    assert len(f.no_return_policy_sha256) == 64 and _c14(site) == []
+
+
+def _standard(d):
+    d["scan_mode"] = "Standard"
+    d["timing"]["applies_to"].update(ans_type=0x81, sample_period_us=252)
+
+
+@pytest.mark.parametrize("change,reason", [
+    (_standard, "scan_mode"),  # an approval taken in Sensitivity (nan0) does not stand for Standard (nr1)
+    (lambda d: d["scan_image"].update({rp.machine_arch(): "forklift/ros2-scan:jazzy-s" + "0" * 8
+                                       + ("-arm64" if rp.machine_arch() == "arm64" else "")}), "scan_image_tag"),
+    (lambda d: d["no_return"].update(clear_m=0.0), "no_return_policy_sha256"),  # clearing off -> on is another load
+    (lambda d: d["no_return"].update(clear_m=1.2), "no_return_policy_sha256"),
+    (lambda d: d["mount"].update(xyz=[0.25, 0.0, 1.05]), "no_return_policy_sha256"),  # the ring moves with the mount
+])
+def test_a_change_of_the_scan_side_voids_c14(site, change, reason):
+    _edit_lidar(site, change)
+    assert f"precondition:C14:jetson_load:{reason}" in _c14(site)
+
+
+def test_a_changed_body_outline_voids_c14(site):
+    """The policy's body is the chassis model's nominal outline: a new outline is a new policy."""
+    f = site.facts()
+    lay = site.root / "config/real/obstacle_layer_real.yaml"
+    d = yaml.safe_load(lay.read_text())
+    d["range_min_m"] = 0.25  # the ring follows the layer's minimum range too
+    lay.write_text(yaml.safe_dump(d, sort_keys=False))
+    assert site.facts().no_return_policy_sha256 != f.no_return_policy_sha256
+    assert "precondition:C14:jetson_load:no_return_policy_sha256" in _c14(site)
+
+
+@pytest.mark.parametrize("bind,value,reason", [
+    ("scan_image", "another-image-id", "scan_image"),  # an override image ran (FORKLIFT_ROS2_SCAN_IMAGE): not C5's
+    ("scan_ranges", "nan0", "scan_ranges"),  # measured while the node could not mark no-return beams: no clearing load
+])
+def test_c14_names_the_image_that_ran_and_the_range_format_it_saw(site, bind, value, reason):
+    """Codex plan r1 P2-1: the record also says which image ID ran (C5's applies_to.image_id) and which range format
+    that run's scan_sdk_info showed -- it must be the mode's (Sensitivity's Ultra answer: nan0; Standard: nr1)."""
+    if bind == "scan_ranges":
+        _edit_lidar(site, _standard)  # Standard expects nr1
+        site.write_record(site.full_record())
+
+    def change(rec):
+        rec["items"]["jetson_load"]["binds"][bind] = value
+    assert f"precondition:C14:jetson_load:{reason}" in [r for r in site.change_record(change)
+                                                         if r.startswith("precondition:C14:")]
+
+
+def test_standard_expects_nr1_and_sensitivity_nan0(site):
+    assert rp.expected_ranges(site.facts()) == "nan0"  # the operating file runs Sensitivity (Ultra 0x84)
+    _edit_lidar(site, _standard)
+    assert rp.expected_ranges(site.facts()) == "nr1"
+
+
+@pytest.mark.parametrize("key", ["scan_image_tag", "scan_image", "scan_mode", "scan_ranges",
+                                 "no_return_policy_sha256"])
+def test_an_approval_without_the_scan_binds_is_refused(site, key):
+    """A record written before the binds existed is not read as measured with any scan side."""
+    def drop(rec):
+        del rec["items"]["jetson_load"]["binds"][key]
+    assert f"precondition:C14:jetson_load:binds_missing:{key}" in [
+        r for r in site.change_record(drop) if r.startswith("precondition:C14:")]
+
+
+def test_an_unreadable_scan_side_never_matches(site, monkeypatch):
+    monkeypatch.setattr(rp, "machine_arch", lambda: None)  # no image for this machine
+    assert "precondition:C14:jetson_load:scan_image_tag" in _c14(site)
 
 
 def test_lift_and_pallet_settings_are_bound(site):

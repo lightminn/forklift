@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 PINNED = "34300099fadfc772965962dec837bf436706188f"  # Slamtec/sllidar_ros2 2024-06-17 (design 1.1)
@@ -47,6 +48,9 @@ def test_scan_a2m12_passes_the_device_and_the_socket_folder_only(tmp_path):
     assert "sllidar_node" in cmd and "serial_baudrate:=256000" in cmd and f"serial_port:={dev}" in cmd
     assert "scan:=/sensors/lidar/scan_raw" in cmd
     assert "real_scan_adapter.py --socket /run/forklift-scan/scan.sock" in cmd
+    # the mode lidar.yaml names (2026-12-07 plan 2), said on the start line
+    mode = yaml.safe_load((REPO / "config/real/lidar.yaml").read_text())["scan_mode"]
+    assert f"scan_mode:={mode}" in cmd and f"scan mode {mode} (config/real/lidar.yaml scan_mode)" in res.stderr
     assert "--privileged" not in argv and "--network" in argv and argv[argv.index("--network") + 1] == "bridge"
 
 

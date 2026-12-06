@@ -101,7 +101,12 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
         --mount "type=bind,src=${sock_dir},dst=/run/forklift-scan"
     )
     driver="ros2 run sllidar_ros2 sllidar_node --ros-args -p serial_port:=${dev_node} -p serial_baudrate:=256000"
-    driver+=" -p frame_id:=laser -p angle_compensate:=true -p scan_mode:=Sensitivity -r scan:=/sensors/lidar/scan_raw"
+    # the scan mode lidar.yaml names (2026-12-07 plan 2: one place; the hardware-day switch is scan_image.py set-scan-mode)
+    if ! scan_mode="$(python3 "${repo_root}/tools/scan_image.py" scan-mode)"; then
+        exit 2
+    fi
+    echo "scan mode ${scan_mode} (config/real/lidar.yaml scan_mode)" >&2
+    driver+=" -p frame_id:=laser -p angle_compensate:=true -p scan_mode:=${scan_mode} -r scan:=/sensors/lidar/scan_raw"
     driver+=" -r scan_sdk:=/sensors/lidar/scan_raw_sdk"  # forklift patch 0001 (PR 7a-2)
     driver+=" -r scan_sdk_info:=/sensors/lidar/scan_sdk_info -p forklift_run_id:=${run_id}"  # patch 0002 (7a-3)
     # bench only (7a-2 timetable 1): hold each read scan this long before publishing it
