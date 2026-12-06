@@ -164,7 +164,7 @@ def test_the_bounded_read_judges_at_the_write_horizon_and_never_waits_on_a_held_
     assert r.still_valid_bounded(w.token, now, now + 299 * MS)
     assert not r.still_valid_bounded(w.token, now, now + 301 * MS)  # the gap would have run out by the write
     assert r.still_valid(w.token, now)  # a horizon judged nothing into the ring
-    for lock in (r._lock, r._qlock):  # noqa: SLF001
+    for lock in (r._lock, r._queue_lock):  # noqa: SLF001
         lock.acquire()
         try:
             assert not r.still_valid_bounded(w.token, now, timeout_s=0.001)
@@ -187,7 +187,7 @@ def test_the_bounded_read_has_one_deadline_for_both_queue_acquisitions():
     held, release = threading.Event(), threading.Event()
 
     def holder():
-        with r._qlock:  # noqa: SLF001
+        with r._queue_lock:  # noqa: SLF001
             held.set()
             release.wait(1.0)
 
@@ -386,7 +386,7 @@ def test_a_non_finite_device_time_is_final_and_does_not_hide_a_later_loss():
     r = ring()
     feed(r, 0, 2)
     t = (1000 + 2 * 67) * MS
-    with r._qlock:
+    with r._queue_lock:
         r._queue.append(("f", "depth", t, 102, float("nan"), HW, depth_payload(2)))
         r._queue.append(("l", "usb", t + 1))
         r._nq += 1
@@ -493,7 +493,7 @@ def test_a_push_landing_while_a_query_judges_makes_no_false_gap():
         real(*a)
         r.push("depth", 1280 * MS, 101, 1280.0, HW, depth_payload(1), done_ns=1310 * MS)
 
-    with r._qlock:
+    with r._queue_lock:
         r._queue.append(("f", "color", 1290 * MS, 500, 2290.0, HW, color_payload(0)))
         r._nq += 1
     r._frame = frame_then_push
@@ -775,7 +775,7 @@ def test_a_loss_raised_while_a_commit_waits_for_the_queue_lock_refuses_it():
     p, r, now, w = _probed_ring()
     p.arm(None)  # counted, never set by itself
     done, out = [], {}
-    with r._qlock:  # noqa: SLF001 -- a push holding the queue lock while the commit waits for it
+    with r._queue_lock:  # noqa: SLF001 -- a push holding the queue lock while the commit waits for it
         t = threading.Thread(target=lambda: out.setdefault("ok", r.commit_if_valid(w.token, now,
                                                                                     lambda: done.append(1))))
         t.start()
@@ -795,7 +795,7 @@ def test_a_set_probe_refuses_without_waiting_for_the_queue_lock():
     w = r.window(0, now, 2, now)
     p.reason = "device_removed"
     out = {}
-    with r._qlock:  # noqa: SLF001
+    with r._queue_lock:  # noqa: SLF001
         t = threading.Thread(target=lambda: out.setdefault("ok", r.commit_if_valid(w.token, now, lambda: None)))
         t.start()
         t.join(2)

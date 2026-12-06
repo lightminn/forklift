@@ -242,7 +242,7 @@ def widened_area(area, poses, footprint, grow_m: float = 0.0):
                      area.yaw_rad)
 
 
-def plan_hash(poses) -> str:
+def b_path_hash(poses) -> str:
     """A plan's identity for the operator's preview (mm / mrad rounding)."""
     q = np.round(np.asarray(poses, float) * 1000.0).astype(np.int64)
     return hashlib.sha256(q.tobytes()).hexdigest()[:16]
@@ -335,4 +335,4 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
 __all__ = ["BOUND_KEYS", "B_MIN_STRAIGHT_M", "BApproach", "Rectangle", "b_clearance", "b_envelope", "b_geometry",
            "b_straight_m", "b_sweep_refusal", "fork_clearance", "lens_face_distance", "path_deviation", "path_inside", "plan_approach",
-           "plan_hash", "polygon_distance", "range_rectangle"]
+           "b_path_hash", "polygon_distance", "range_rectangle"]

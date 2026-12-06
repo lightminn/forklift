@@ -9588,7 +9588,7 @@ class MissionCore:
             return "b_fork_clearance"
         if not ba.hull_clear_of_reach(poses, fp, hull, float(b.get("hull_reach_m", 0.0))):
             return "b_fork_clearance"  # a pose the transmit sweep would stop at (Codex 10b-2 impl round 4 P2)
-        h = ba.plan_hash(poses)
+        h = ba.b_path_hash(poses)
         # the outline grown by the transmit sweep's stopping reach (Codex 10b-2 impl round 3 P2): a plan the sweep would
         # refuse near an edge becomes a preview before the ARM, never a b_sweep_bound mid-run
         reach = float(b.get("stop_reach_m", 0.0))

@@ -192,7 +192,7 @@ def test_the_envelope_holds_a_straight_b_and_not_a_wide_detour():
 
 def test_the_plan_hash_is_stable_and_names_the_poses():
     p = np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]])
-    assert ba.plan_hash(p) == ba.plan_hash(p.copy()) and ba.plan_hash(p) != ba.plan_hash(p + 0.01)
+    assert ba.b_path_hash(p) == ba.b_path_hash(p.copy()) and ba.b_path_hash(p) != ba.b_path_hash(p + 0.01)
 
 
 # the sweep: both blades through the full stop at the bound speed over the steering interval
