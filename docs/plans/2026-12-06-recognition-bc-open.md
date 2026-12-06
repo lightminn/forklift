@@ -1,4 +1,4 @@
-# ⑩b-2/3 — open B, C and C_reverse missions on the real truck (2026-12-06, 20th edition)
+# ⑩b-2/3 — open B, C and C_reverse missions on the real truck (2026-12-06, 21st edition)
 
 ## Purpose
 
@@ -233,16 +233,33 @@ warn, and proceed.
     it with the action "카메라 마운트 측정".
   - `mount_from_depth()` takes the nominal only when the measured one is null. A measured mount always wins.
 - **Fork trial.**
-  - With `fork_trial: null`, C is not refused. The lateral fit is computed from the nominal fork geometry
-    (`dls08_measured`: spacing 0.3725 m, blade width 0.055 m, thickness 0.025 m, centre height 0.04 m) against the
-    pallet's pocket walls.
+  - With `fork_trial: null`, C is not refused. The lateral fit is `fork_trial.nominal_result`: the blades in use
+    (the fork configuration the mission declares) against the 42 face's four pocket walls, the deck centred on the
+    pallet's centre line; `m_eff` is the smallest blade-to-wall gap and `lateral_fits` is asked as with a trial, the
+    insertion's maximum reach standing in for the depth line.
   - The run gets the warning `fork_trial_nominal`, and the insert speed is capped at 0.06 m/s, as with the
     pocket-evidence shortfall decision.
-  - A measured `fork_trial` whose fit says the blades do not fit still refuses (physical judgement).
-  - **Open:** the pocket wall positions of the bundled pallet have no measured or estimated value
-    (`front_row_walls_cm` / face leg widths null; `tools/bundled_pallet_model.py` `ESTIMATES_CM` has none). Until the
-    lead decides how to get them (asked 2026-12-06), C stops right before the insert with `fork_fit_unknown`. B, C
-    observation, registration and the C approach run.
+  - **Pocket walls** (lead 2026-12-06, user decision (b)): until the team tapes item 11 (a), the walls are the estimate
+    computed by `tools/bundled_pallet_model.py` `estimated_walls_cm` (provenance `estimate`, basis and photo in
+    `ESTIMATE_BASIS`): the 2026-10-16 tape legs (19 cm apart, 4.5 cm at the top, the widest) centred on the deck width
+    in use, [4.25, 18.75, 23.25, 37.75] cm on the photo's 42 cm (a measured deck moves them with it). The fit uses the
+    corridor of the front row's walls, their mirror (the two 42 faces are not told apart) and the tape leg grid for
+    the rows behind in both orientations (`fork_trial.nominal_corridor_m`), all with the widest taped leg width; with
+    blades at +-0.095 m that is 45 mm a side. Only the fork trial covers the full depth of both faces, so a run without
+    it is always `fork_trial_nominal`. **Accepted risk (user principle 2026-12-05):** the grid assumes the moulded leg
+    rows are aligned; an inner row shifted on its own is not bounded before the trial, and the 0.06 m/s cap limits
+    the contact, not the clearance. An estimated
+    wall adds the warning `fork_fit_estimated` (same 0.06 m/s cap). Measured walls replace it without that warning.
+  - A gap at or below zero (`m_eff_negative`: the forks set for another pallet, e.g. the EPAL spacing 0.3725 m into
+    the outer legs) refuses whatever the walls' provenance -- a physical judgement on the taped legs. A measured
+    `fork_trial` whose fit says the blades do not fit still refuses too.
+  - **Fork configuration** (lead 2026-12-06): the real forks are adjusted by hand (centre spacing 55-380 mm, intake
+    record 7); `dls08_measured`'s 0.3725 m is the Isaac EPAL 6 setting, not the real truck's. Until row 6b is taped
+    the blades are `fork_trial.NOMINAL_REAL_FORK` (+-0.095 m, width 0.055 m, top 0.0525 m, the fork trial design's
+    configuration for the 42 face) with the warning `fork_config_unmeasured` (same 0.06 m/s cap). The hardware day
+    sets the forks to 19 cm and tapes row 6b (`docs/plans/2026-12-03-real-full-pipeline.md` 5.1 row 6b).
+  - The lowest pocket ceiling (item 11 (b)) cannot be read from the photos (ribs under the deck are hidden); the
+    vertical check keeps the estimated entry height (6.5 cm) until it is measured.
 - **Full transport.** Operating C stops at the lift for now. When the pipeline's PR-c turns on operating full
   transport, B and C open with it through the same option. No separate gate for B/C.
 
@@ -256,7 +273,8 @@ warn, and proceed.
   - the blades and usable depth: `bundled_pallet_measurements.yaml`.
 
   An unmeasured mount or fork trial uses the nominal value with its warning (7a). Any other missing or invalid
-  value refuses the action it guards (`depth_unknown`, `fork_fit_unknown`), never a silent default.
+  value refuses the action it guards (`depth_unknown`), never a silent default. The pocket walls use their
+  labelled estimate (`fork_fit_estimated`, 7a).
   The reverse travel's odometry error is included in the along term.
 - **Frames.**
   - Recognition gives the front face in `base_link`. The registration and planner use the pallet centre in the map
@@ -443,8 +461,39 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
 
   A move gives the warning `parent_moved`, clears the handoff and sends the operator back to B.
 - **C observation details.**
-  - The window is centred on `b_face_base` (`c_decide`, `Setup.n_c` frames).
+  - The window is centred on B's registered face, in the map at the freeze's correction like B's range stage. The
+    handoff freezes B's `face_odom` with its serial and generation at publication (`b_face_odom`), so every C
+    replacement uses the same anchor (Codex 10b-3a impl round 1 P2-4, plan check P2). `b_face_base` stays in the
+    record.
   - Statuses are `c_result | c_unresolved | c_ambiguous`.
+  - **Chosen cluster and members:** the votes are the window's confirmed faces, or without one the fallback pool
+    below; the members are every finite read (evidence-only included) within `c_cluster` of any vote of the chosen
+    cluster.
+  - **Identity (refuses, `c_ambiguous`):** every other finite non-evidence-only read, whatever its identity or
+    reasons, is a rival, kept one read at a time with its frame (no group median, so order and duplicates do not
+    matter). Of the rivals in the window or with their pallet centre in the placement range, two from different frames
+    within `c_cluster` of each other refuse; any other is the warning `c_competitor_seen`. The reads are frozen in odom
+    and projected again with the current correction at commit and register, the one verdict giving the refusal and
+    the warning (round 1 P1-2; plan check P1-1, P1-2; impl round 2 P1, P2-2). Same-face fits of one frame are one face;
+    two different faces of one frame in the window past `c_ambiguous_share` also refuse (impl round 2 P2-3). A result
+    whose handoff is gone at the commit ends `parent_invalid` (impl round 2 P2-1).
+  - **Fallback (warns):** without a confirmed face in the window the vote pool is every finite non-evidence-only read
+    in it without an observed physical contradiction (`material_fill`, `seen_through`, `exterior`, `floor_mismatch`,
+    `opening_blocked`), the fewest reasons first; `c_unconfirmed` with their reasons (provisional geometry, missing
+    evidence, `c_too_far`). A vote share under `c_vote_share` is `c_low_votes`, a spread past the limits
+    `c_spread_wide`, a window cut at the deadline `frames_short` (the frames got are the denominator; none is still
+    `frames_short`). Any of them makes the candidate `low` confidence; the spread is carried for 3a-ii's budget
+    (round 1 P2-1; plan check P1-3). Nothing left in the window is `c_unresolved`.
+  - **Blockage (refuses, physical):** a blocked member is `opening_blocked` at the row and at register, as B's
+    `b_gate` (round 1 P1-1; plan check P1-3).
+  - **Drift (warns):** C's projection drift is `correction_moved` as a warning in the result, the row and the ACK, as
+    B's; the chosen face's range re-check and the rivals' stay refusals (round 1 P2-2).
+  - **Handoff lifetime:** the handoff's `stand_since_ns` is the loop's MCU stand (no SLAM term). At publication a
+    handoff span starts at `end_odom_rear` and every STATE notes into it as the observation span does (`_span_note`,
+    `_span_out`: past `D5_STILL_M / 2` or `D5_STILL_RAD / 2`, a bad sample, the lift range). Before the recognition
+    tick, every C request and every register, the loop drops the handoff (`parent_moved`) once the stand differs or
+    the span went out, an out-and-back included. A SLAM freshness loss keeps it; the C observation itself still needs
+    a current stop, and so fresh SLAM. The request keeps its own 10 mm comparison (round 1 P2-3; plan check P2).
   - The range re-check is done on the chosen face only.
 - **C register.**
   - Stage C, with `parent_serial` = the handoff's B serial and scope `insert`.
@@ -671,7 +720,8 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   - Tests use a fixture `fork_trial`.
   - A `null` trial gives the nominal fit with `fork_trial_nominal` and an insert speed ≤ 0.06 m/s.
   - A measured non-fitting trial refuses.
-  - Missing pocket walls give `fork_fit_unknown` before the insert.
+  - Estimated pocket walls give `fork_fit_estimated` with the same cap; measured walls drop it; blades set for
+    another pallet (`m_eff_negative`) refuse.
 - **Mount.** A null measured mount runs recognition on the nominal mount with `mount_unmeasured`; a measured mount
   overrides it.
 - **Operating HIL.** A normal C insert and lift through the production ring with fixture physical inputs. Also a
@@ -725,3 +775,4 @@ runs29 for each PR (shared simulator boundary).
 | Codex round 18 | The slew limit is on `steer_ref`, not on the physical angle; round 17 P2 remains. | Seed = mechanical steering limits (no qualified bound); the cost is small at the 0.06 m/s cap; test that a normal B still adopts. |
 | Lead 2026-12-06 | `slam_bound_unqualified` only as a warning on the existing screen; unmeasured mount and fork trial use nominal values with warnings (user decision 2026-12-05); full transport follows PR-c. | 7a rewritten: nominal mount, nominal fork fit with `fork_trial_nominal` and a 0.06 m/s insert cap, measured misfit still refuses; pocket walls open (asked); B/C open with PR-c. |
 | Independent review ③ (fresh Codex thread; agy Gemini quota exhausted, 58 h) | 15 unstated premises: zone supervision, error-input owners, blade corners and the stop envelope, `c_region` definition, containment beyond the candidate, reverse and C5, command-to-STATE proof, face frame after arrival, memory handoff vs the design, frames and units, range verdict at write, entry points, early support refusal, hold expiry vs the design, warning visibility. | Decisions 7–8 added; per-write range verdict; command-settle proof; explicit design amendments (4.4 forward-only, 4.5 durable-only, 5.3 substitute pose); `support_short_predicted` as a warning with the hard check at the settled pre-lift; blade-corner and `DrivePermission` checks; `c_region` definition; tests. |
+| Lead 2026-12-06 (pocket walls) | User decision (b): photo/estimate walls first, replaced by the team's tape values; C inserts on the estimate with `fork_fit_estimated` and the 0.06 m/s cap. | 7a: estimated walls in `ESTIMATES_CM` with basis and photo, `nominal_result` / `fit_warnings`, `m_eff_negative` still refuses; ceiling (11 b) not readable from the photos. |

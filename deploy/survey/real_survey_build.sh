@@ -117,7 +117,14 @@ echo "first BUILD $PASS_RC $(date -Is)"
 case "$PASS_RC" in 0) ;; 2|3) stop "$PASS_RC" "first: $PASS_WHY" ;; *) echo "BUILD_EXIT 1 first"; exit 1 ;; esac
 "${TOOL[@]}" fit "$BUILD/first/build_report.json" --survey "$MAINS" --out "$BUILD/fit.json" "${SETTINGS[@]}"
 FRC=$?
-case "$FRC" in 0) ;; 2) stop 2 "fit_refused" ;; *) echo "BUILD_EXIT 1 fit"; exit 1 ;; esac
+# warn-not-refuse plan 2.3: a fit past the start tolerance (1, written, no problems) still places the build -- the
+# report carries fit_not_ok as a warning; 1 without the file is the fit command failing before it wrote (fit_error)
+case "$FRC" in
+  0) ;;
+  1) [ -f "$BUILD/fit.json" ] || stop 3 "fit_error"; echo "fit not ok: warning $(date -Is)" ;;
+  2) stop 2 "fit_refused" ;;
+  *) stop 3 "fit_error" ;;
+esac
 # plan 2.3-1..3: the mask from the first map (auto) and the hand edit `all` copied; touching the zone stops the build
 MASKSTEP=()
 [ "${NO_AUTO_ERASE:-}" = 1 ] && MASKSTEP+=(--no-auto-erase)
