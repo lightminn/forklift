@@ -315,6 +315,26 @@ class Feed:
         return now
 
 
+def nominal_fork_fit(spec):
+    """10b-3a-ii (plan 7a, lead 2026-12-06): the C insertion's lateral fit while no fork trial is taken -- the
+    blades ``fork_trial.NOMINAL_REAL_FORK`` against the 42 face's pocket walls estimated from the spec's legs
+    (``estimated_walls_m``: centres ``column_spacing_m`` apart, the widest leg width, centred on the deck), provenance
+    ``estimate`` until item 11 (a) is taped (9-2). Its reach is the deck depth, a stand-in: the budget draws the fit
+    at its own reach. (FitResult, blades); (None, None) when the spec gives no fit it can judge."""
+    from forklift_core.live import fork_trial as ft
+
+    blades = tuple(tuple(b) for b in ft.NOMINAL_REAL_FORK["blades"])
+    try:
+        leg = max(float(spec.column_width_top_m), float(spec.column_width_bottom_m))
+        walls = ft.estimated_walls_m(float(spec.deck_width_m), float(spec.column_spacing_m), leg)
+        fit = ft.nominal_result(walls, deck_width_m=float(spec.deck_width_m), blades=blades,
+                                reach_m=float(spec.deck_depth_m), walls_provenance="estimate",
+                                fork_provenance="nominal", row_grid=(float(spec.column_spacing_m), leg))
+    except (AttributeError, TypeError, ValueError):
+        return None, None
+    return fit, blades
+
+
 def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
                 check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, worker=None,
                 closers: list | None = None) -> Feed:
@@ -353,10 +373,11 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                   # 10b-2: B's approach-only plan inputs
                   c_stop_distance_m=float(recognition["c_stop_distance_m"]), camera_xy=camera_xy(mount),
                   b_bounds=dict(recognition.get("b_bounds") or {}) or None)
+    setup.fork_fit, setup.fork_blades = nominal_fork_fit(spec)  # 10b-3a-ii: the C insertion's nominal fit
     feed = Feed(setup, adapter)
     feed.mount_nominal = bool(getattr(mount, "nominal", False))
     return feed
 
 
 __all__ = ["Feed", "FeedRefused", "Mount", "PlacementRanges", "RingAdapter", "build_setup", "camera_xy",
-           "check_counts", "make_read", "mount_from_depth", "scene_from_frame"]
+           "check_counts", "make_read", "mount_from_depth", "nominal_fork_fit", "scene_from_frame"]

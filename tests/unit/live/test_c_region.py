@@ -1,0 +1,253 @@
+"""10b-3a-ii (docs/plans/2026-12-06-recognition-bc-open.md): the C registration's frozen ``c_region`` (the pallet outline
+under the face pose's uncertainty plus the rasterizer's own margin) and the nominal fork budget (``d7_budget``, a
+warning only)."""
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+import pytest
+
+from forklift_core.live import c_region as cr
+from forklift_core.live import fork_trial as ft
+from forklift_core.live.real_layer import exempt_region
+from forklift_core.live.c_region import raster_margin_m
+from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable, GridConfig, ObstacleGrid
+
+DEPTH, WIDTH = 0.30, 0.42
+WALLS = ft.estimated_walls_m(WIDTH, 0.19, 0.045)
+
+
+# --- walls and the nominal fit ---------------------------------------------------------------------------------------
+def test_estimated_walls_are_the_tools_in_metres():
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).resolve().parents[3] / "tools" / "bundled_pallet_model.py"
+    spec = importlib.util.spec_from_file_location("bpm_for_walls", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert [v / 100 for v in mod.estimated_walls_cm(42.0, 19.0, 4.5)] == pytest.approx(WALLS)
+    assert WALLS == pytest.approx([0.0425, 0.1875, 0.2325, 0.3775])
+
+
+def nominal_fit(reach=0.2):
+    return ft.nominal_result(WALLS, deck_width_m=WIDTH, blades=ft.NOMINAL_REAL_FORK["blades"], reach_m=reach,
+                             walls_provenance="estimate", fork_provenance="nominal", row_grid=(0.19, 0.045))
+
+
+def test_the_nominal_fork_has_45_mm_a_side_on_the_estimated_walls():
+    fit = nominal_fit()
+    assert fit.ready and fit.m_eff_m == pytest.approx(0.0450)
+    assert ft.fit_warnings(fit) == ["fork_trial_nominal", "fork_fit_estimated", "fork_config_unmeasured"]
+
+
+# --- the recognition and drift terms ---------------------------------------------------------------------------------
+def test_recognition_term_is_the_spread_or_the_decision_limit_whichever_is_wider():
+    dec = {"c_spread_lateral_m": 0.010, "c_spread_along_m": 0.015, "c_spread_deg": 1.5}
+    lat, along, yaw = cr.recognition_term((0.004, 0.030, 0.5), dec, axes_turn_rad=0.0)
+    assert (lat, along) == pytest.approx((0.010, 0.030)) and yaw == pytest.approx(math.radians(1.5))
+    # no spread known: the limits
+    assert cr.recognition_term(None, dec, axes_turn_rad=0.0)[:2] == pytest.approx((0.010, 0.015))
+
+
+def test_recognition_term_carried_into_the_face_axes_is_never_smaller():
+    dec = {"c_spread_lateral_m": 0.010, "c_spread_along_m": 0.015, "c_spread_deg": 1.5}
+    t = math.radians(10)
+    lat, along, _ = cr.recognition_term(None, dec, axes_turn_rad=t)
+    assert lat == pytest.approx(0.010 * math.cos(t) + 0.015 * math.sin(t))
+    assert along == pytest.approx(0.015 * math.cos(t) + 0.010 * math.sin(t))
+
+
+def test_drift_components_are_in_the_face_axes():
+    face = (2.0, 0.0, 0.0)
+    a = (0.0, 0.0, 0.0)
+    b = (0.003, 0.007, math.radians(0.2))  # map <- odom moved
+    lat, along, yaw = cr.drift_term(face, a, b)
+    fa = cr.compose(a, face)
+    fb = cr.compose(b, face)
+    assert yaw == pytest.approx(math.radians(0.2))
+    assert along == pytest.approx(abs(fb[0] - fa[0]))
+    assert lat == pytest.approx(abs(fb[1] - fa[1]))
+
+
+# --- the pose part of the region -------------------------------------------------------------------------------------
+def corners_of(face, depth=DEPTH, width=WIDTH):
+    x, y, yaw = face
+    c, s = math.cos(yaw), math.sin(yaw)
+    return [(x + c * u - s * v, y + s * u + c * v) for u in (0.0, depth) for v in (-width / 2, width / 2)]
+
+
+def inside(rect, p, tol=1e-9):
+    cx, cy, length, width, yaw = rect
+    c, s = math.cos(yaw), math.sin(yaw)
+    u = (p[0] - cx) * c + (p[1] - cy) * s
+    v = -(p[0] - cx) * s + (p[1] - cy) * c
+    return abs(u) <= length / 2 + tol and abs(v) <= width / 2 + tol
+
+
+@pytest.mark.parametrize("face", [(2.0, 1.0, 0.0), (1.0, -2.0, 0.7), (0.0, 0.0, -2.9)])
+def test_pose_rect_holds_every_corner_of_every_face_pose_within_the_error(face):
+    err = (0.012, 0.020, math.radians(3.0))  # lateral, along, yaw
+    rect = cr.pose_rect(face, DEPTH, WIDTH, lateral_m=err[0], along_m=err[1], yaw_rad=err[2])
+    rng = np.random.default_rng(3)
+    x, y, yaw = face
+    c, s = math.cos(yaw), math.sin(yaw)
+    for _ in range(400):
+        da, dl = rng.uniform(-err[1], err[1]), rng.uniform(-err[0], err[0])
+        dpsi = rng.uniform(-err[2], err[2])
+        f = (x + c * da - s * dl, y + s * da + c * dl, yaw + dpsi)
+        assert all(inside(rect, p) for p in corners_of(f))
+    # the face-pivoted yaw: 3 deg about the face moves the far corner past the half-diagonal bound (Codex plan P2)
+    far = corners_of((x, y, yaw + err[2]))
+    assert all(inside(rect, p) for p in far)
+    assert rect[4] == pytest.approx(yaw)
+
+
+def test_pose_rect_without_error_is_the_outline():
+    rect = cr.pose_rect((1.0, 2.0, 0.3), DEPTH, WIDTH, lateral_m=0.0, along_m=0.0, yaw_rad=0.0, pad_m=0.0)
+    cx, cy, _ = (1.0 + math.cos(0.3) * DEPTH / 2, 2.0 + math.sin(0.3) * DEPTH / 2, 0.3)
+    assert rect == pytest.approx((cx, cy, DEPTH, WIDTH, 0.3))
+
+
+def test_pose_error_floors_the_drift_at_the_design_allowance():
+    lat, along, yaw = cr.pose_error((0.010, 0.015, math.radians(1.5)), (0.0, 0.0, 0.0))
+    assert (lat, along) == pytest.approx((0.020, 0.025)) and yaw == pytest.approx(math.radians(2.0))
+    lat, along, yaw = cr.pose_error((0.010, 0.015, math.radians(1.5)), (0.030, 0.002, math.radians(0.8)))
+    assert (lat, along) == pytest.approx((0.040, 0.025)) and yaw == pytest.approx(math.radians(2.3))
+
+
+# --- the raster margin -----------------------------------------------------------------------------------------------
+def grid_config(res=0.05, model="const"):
+    table = AgeErrorTable((0.0, 1.0, 3.0), (0.005, 0.010, 0.020), (0.001, 0.002, 0.004))
+    return GridConfig(-4.0, 4.0, -4.0, 4.0, table, resolution_m=res, max_mark_m=6.0, max_clear_m=6.0,
+                      occupied_max_age_s=3.0, sensor_bound_m=0.010, range_bound_model=model)
+
+
+def test_raster_margin_is_the_hits_displacement_plus_the_farthest_marked_corner():
+    cfg = grid_config()
+    g = ObstacleGrid(cfg)
+    r0 = g.radius_m(3.0, 1.5, sensor=False) + float(cfg.sensor_bound_at(np.array(1.8)))
+    m = raster_margin_m(cfg, rho_m=1.5, range_m=1.8)
+    # evaluated at the measured hit, which is r farther out (Codex plan round 2 P2): never smaller than at the truth
+    r = g.radius_m(3.0, 1.5 + m["radius_m"], sensor=False) + float(cfg.sensor_bound_at(np.array(1.8 + m["radius_m"])))
+    assert m["radius_m"] >= r0 and m["radius_m"] == pytest.approx(r, abs=1e-9)
+    level = math.ceil(m["radius_m"] / (cfg.resolution_m / 4)) * (cfg.resolution_m / 4)
+    assert m["level_m"] == pytest.approx(level)
+    assert m["margin_m"] == pytest.approx(m["radius_m"] + m["far_m"])
+    assert m["far_m"] >= level + math.sqrt(2) * cfg.resolution_m - 1e-12
+
+
+@dataclass
+class Snap:  # what exempt_region reads of a snapshot
+    resolution_m: float
+    origin_x_m: float
+    origin_y_m: float
+    state: np.ndarray
+    free_stamp: np.ndarray
+    stamp_s: float
+
+
+def outline_points(face, n_depth=13, n_width=17):
+    x, y, fy = face
+    c, s = math.cos(fy), math.sin(fy)
+    pts = [(u, v) for u in np.linspace(0.0, DEPTH, n_depth) for v in (-WIDTH / 2, WIDTH / 2)]
+    pts += [(u, v) for v in np.linspace(-WIDTH / 2, WIDTH / 2, n_width) for u in (0.0, DEPTH)]
+    return [(x + c * u - s * v, y + s * u + c * v) for u, v in pts]
+
+
+def marked_by_production(cfg, rear, laser_in_rear, truths, rs, age):
+    """The grid's own ``_marks`` and ``_mark_disks`` for hits of ``truths`` seen from ``rear`` with the worst errors the
+    radius allows: the odometry placing the laser off by ``e + 2 rho sin(psi/2)`` across the beam and the range read
+    long by the bound at the measured range (both push the hit outward)."""
+    g = ObstacleGrid(cfg)
+    e, psi = cfg.error.at(age)
+    lx, ly, lyaw = cr.compose(rear, laser_in_rear)
+    state = np.zeros(cfg.shape, dtype=np.uint8)
+    for tx, ty in truths:
+        beam = math.atan2(ty - ly, tx - lx)
+        true_r = math.hypot(tx - lx, ty - ly)
+        meas = true_r
+        for _ in range(20):  # the bound at the measured range (it steps with range under a2_spec)
+            meas = true_r + float(cfg.sensor_bound_at(np.array(meas)))
+        rho = math.hypot(tx - rear[0], ty - rear[1]) + (meas - true_r)
+        odo = e + 2 * rho * math.sin(psi / 2)
+        side = rs.choice((-1.0, 1.0))
+        ox, oy = -math.sin(beam) * odo * side, math.cos(beam) * odo * side  # across the beam, the beam angle kept
+        geo = ((rear[0] + ox, rear[1] + oy, rear[2]), (lx + ox, ly + oy, lyaw), np.array([meas]),
+               np.array([math.cos(beam)]), np.array([math.sin(beam)]), np.array([True]), np.array([np.inf]))
+        marks = g._marks(None, age, geo)  # noqa: SLF001 -- the production disks
+        assert marks is not None
+        g._mark_disks(state, *marks)  # noqa: SLF001
+    return state
+
+
+@pytest.mark.parametrize("model,true_range", [("const", 2.2), ("a2_spec", 2.6), ("a2_spec", 2.88), ("a2_spec", 4.9)])
+@pytest.mark.parametrize("yaw", [0.0, 0.37, 0.785])
+def test_every_cell_the_grid_marks_for_the_outline_lies_inside_the_region(model, true_range, yaw):
+    """The production marker on hits of the true outline pushed outward by the worst range and odometry errors, at the
+    oldest kept age, across the A2 bound's range steps (Codex plan round 2 P2): every OCCUPIED cell is wholly inside
+    the region under ``exempt_region``'s four-corner rule."""
+    cfg = grid_config(model=model)
+    face = (0.013, -0.024, yaw)  # off the cell grid
+    rear = (-true_range * math.cos(yaw) - 0.2, -true_range * math.sin(yaw), yaw)  # looking at the face
+    laser_in_rear = (0.2, 0.0, 0.0)
+    truths = outline_points(face)
+    far = max(math.hypot(tx - rear[0], ty - rear[1]) for tx, ty in truths)
+    lx, ly, _ = cr.compose(rear, laser_in_rear)
+    far_range = max(math.hypot(tx - lx, ty - ly) for tx, ty in truths)
+    m = raster_margin_m(cfg, rho_m=far, range_m=far_range)
+    outline = cr.pose_rect(face, DEPTH, WIDTH, lateral_m=0.0, along_m=0.0, yaw_rad=0.0, pad_m=0.0)
+    region = cr.grow(outline, m["margin_m"])
+    state = marked_by_production(cfg, rear, laser_in_rear, truths, np.random.default_rng(7), cfg.occupied_max_age_s)
+    assert (state == OCCUPIED).any()
+    out = exempt_region(Snap(cfg.resolution_m, cfg.x_min_m, cfg.y_min_m, state, np.zeros(cfg.shape), 0.0), region)
+    assert not (out.state == OCCUPIED).any()
+
+
+def test_raster_margin_refuses_an_age_past_the_table():
+    cfg = grid_config()
+    with pytest.raises(ValueError):
+        raster_margin_m(cfg, rho_m=-1.0, range_m=1.0)
+
+
+# --- the nominal budget ----------------------------------------------------------------------------------------------
+TRACK = {"lateral_m": 0.008, "yaw_rad": 0.02, "stop_m": 0.03}
+
+
+def test_budget_carries_the_trackers_yaw_to_the_face_and_warns_past_m_eff():
+    fit = nominal_fit()
+    got = cr.c_budget(fit, recog=(0.010, 0.015, math.radians(1.5)), drift=(0.0, 0.0, 0.0), tracker=TRACK,
+                      axle_to_fork_tip_m=1.29, target_m=0.18, blades=ft.NOMINAL_REAL_FORK["blades"])
+    d_start = 1.29 + 0.10 + 0.015
+    assert got["terms_m"]["tracker_yaw_at_face_m"] == pytest.approx(d_start * math.tan(0.02))
+    assert got["budget_m"] == pytest.approx(0.010 + 0.0 + 0.008 + d_start * math.tan(0.02))
+    assert got["yaw_deg"] == pytest.approx(math.degrees(0.02) + 1.5)
+    reach = ft.max_reach_m(0.18, along_error_m=0.015 + 0.03, yaw_max_deg=got["yaw_deg"],
+                           blades=ft.NOMINAL_REAL_FORK["blades"], lateral_offset_m=got["budget_m"])
+    assert got["reach_m"] == pytest.approx(reach)
+    need = got["budget_m"] + math.tan(math.radians(got["yaw_deg"])) * reach
+    assert got["need_m"] == pytest.approx(need) and got["m_eff_m"] == pytest.approx(0.045)
+    assert got["fits"] is (need <= 0.045) and got["warnings"] == ([] if need <= 0.045 else ["d7_budget"])
+
+
+def test_budget_warns_when_the_drift_eats_the_room_and_never_refuses():
+    got = cr.c_budget(nominal_fit(), recog=(0.010, 0.015, 0.0), drift=(0.030, 0.0, 0.0), tracker=TRACK,
+                      axle_to_fork_tip_m=1.29, target_m=0.18, blades=ft.NOMINAL_REAL_FORK["blades"])
+    assert got["fits"] is False and got["warnings"] == ["d7_budget"]
+
+
+def test_budget_with_a_term_missing_warns_with_what_is_missing():
+    got = cr.c_budget(nominal_fit(), recog=(0.010, 0.015, 0.0), drift=None, tracker=TRACK, axle_to_fork_tip_m=1.29,
+                      target_m=0.18, blades=ft.NOMINAL_REAL_FORK["blades"])
+    assert got["fits"] is None and got["missing"] == ["drift"] and got["warnings"] == ["d7_budget"]
+    got = cr.c_budget(None, recog=(0.010, 0.015, 0.0), drift=(0, 0, 0), tracker=TRACK, axle_to_fork_tip_m=1.29,
+                      target_m=0.18, blades=ft.NOMINAL_REAL_FORK["blades"])
+    assert got["missing"] == ["fork_fit"] and got["warnings"] == ["d7_budget"]
+
+
+def test_budget_small_errors_fit():
+    got = cr.c_budget(nominal_fit(), recog=(0.002, 0.002, 0.0), drift=(0.0, 0.0, 0.0),
+                      tracker={"lateral_m": 0.002, "yaw_rad": 0.002, "stop_m": 0.01}, axle_to_fork_tip_m=1.29,
+                      target_m=0.18, blades=ft.NOMINAL_REAL_FORK["blades"])
+    assert got["fits"] is True and got["warnings"] == []

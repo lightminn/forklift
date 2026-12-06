@@ -302,6 +302,16 @@ NOMINAL_REAL_FORK = {
 }
 
 
+def estimated_walls_m(width_m: float, spacing_m: float, leg_m: float) -> list:
+    """The 42 face's pocket walls while item 11 (a) is not taped (lead 2026-12-06, user decision (b)): three legs,
+    centres ``spacing_m`` apart and ``leg_m`` wide (the widest taped width), centred on a deck ``width_m`` wide, as
+    [left pocket left, left pocket right, right pocket left, right pocket right] from the deck's left edge. The model
+    tool's ``estimated_walls_cm`` and the live setup (10b-3a-ii) both take it from here."""
+    c = float(width_m) / 2
+    spacing, leg = float(spacing_m), float(leg_m)
+    return [c - spacing + leg / 2, c - leg / 2, c + leg / 2, c + spacing - leg / 2]
+
+
 def nominal_corridor_m(walls_m, *, deck_width_m: float, row_grid) -> list:
     """The pocket corridor the blades can rely on without a trial, as four walls from the deck's left edge: the
     intersection of the front row's walls as given, the same walls mirrored (recognition does not tell the two 42
@@ -391,6 +401,6 @@ def lateral_fits(result: FitResult, *, offset_m: float, yaw_deg: float, budget_m
 
 
 __all__ = ["FitResult", "ForkTrial", "ForkTrialRefused", "WALL_PROVENANCES", "YAW_MAX_DEG", "checked_blades", "depth_line_mm",
-           "FORK_PROVENANCES", "NOMINAL_REAL_FORK", "fit_warnings", "fork_growth_m", "fork_sha12", "judge", "lateral_fits", "max_reach_m", "nominal_corridor_m", "nominal_result",
+           "FORK_PROVENANCES", "NOMINAL_REAL_FORK", "estimated_walls_m", "fit_warnings", "fork_growth_m", "fork_sha12", "judge", "lateral_fits", "max_reach_m", "nominal_corridor_m", "nominal_result",
            "offset_at_face_m", "outer_corner_m", "parse",
            "trial_centre_shift_m"]

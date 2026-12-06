@@ -501,12 +501,35 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   - Replacing a C is allowed when it is not submitted yet, or when its mission ended before its first moving frame
     was complete (design 4.5; Codex round 2 new P2-2). Both cases check the same parent, `handoff_gen` and unbroken
     stand.
-- **Nominal budget.** `fork_trial` with the per-component drift. A nominal `d7_budget` miss warns.
-- **`c_region`.** Fixed at registration: the pallet pose error plus a raster margin, bound to `register_serial`. It is
-  shown on the confirmation screen and frozen into the mission (decision 4).
-- **C preparation runs, C submit still refused.** The C preparation (planning only, no ARM) runs in the rig to test
-  the plan and grid. A C submit stays refused with `c_mission_not_open` until ⑩b-3b. No drive path exists between the
-  two PRs (Codex P1-6).
+- **Live fork fit (10b-3a-ii).** `build_setup` gives `Setup.fork_fit`: `fork_trial.nominal_result` of
+  `NOMINAL_REAL_FORK` against the walls `fork_trial.estimated_walls_m` computes from the live spec's legs (the model
+  tool's `estimated_walls_cm` calls the same function), provenance `estimate` until 9-2 brings measured walls. Its
+  `fit_warnings` ride the C registration. A fit whose blades miss the walls refuses the C register (`m_eff_negative`).
+- **Nominal budget (`c_region.c_budget`).** Recognition = the vote spread or the decision's spread limits, whichever is
+  wider, carried into the chosen face's axes; drift = the face's per-component projection change between the
+  observation's correction and the register's; tracker = the approach tracker's arrival tolerances (8 mm, 0.02 rad)
+  and B's stop error. At the front-face plane, budget = recognition lateral + drift lateral + tracker lateral +
+  `d_start` x tan(tracker yaw), `d_start` = axle to tip + approach gap + the along errors (Codex 3a-ii plan P2: the
+  rear axle's yaw carried to the face); the depth-line yaw = tracker + recognition + drift yaw; the reach is
+  `max_reach_m` with those; `lateral_fits` false or any term missing is the warning `d7_budget` with its terms, never
+  a refusal.
+- **`c_region` (frozen at the register, `real_loop._c_region_of`).**
+  - Pose part: the outline's corners for every face pose within the recognition term plus the drift floored at the
+    design's allowance (10 mm, 0.5°), the yaw pivoting on the face (Codex 3a-ii plan P2), enclosed in the registered
+    axes.
+  - Raster part: `c_region.raster_margin_m` (reading the grid's own `_reach_offsets`) -- the placement radius at the oldest kept age evaluated at the
+    *measured* hit (rho and range grown by the radius until it settles: the A2 bound steps with range), plus the
+    farthest corner of the cells `_mark_disks` marks; rho = the handoff rear to the outline's far corner + the
+    operating speed cap x `occupied_max_age_s`, range = rho + the LiDAR offset (Codex 3a-ii plan rounds 1-2 P2).
+  - Frozen with `register_serial`: the rectangle, the pose part, the pose error, the allowance, the correction,
+    the raster margin and what it was sized for (`sized_for`). For a C registration the loop's registration region
+    *is* `c_region` -- drawn, confirmed, bound (`operator_start.binding.region`) and acknowledged as one rectangle,
+    never `d5_region(pose)`. No layer grid, no deck width: `c_region_unknown`.
+  - Shown: `real_status.register_region` (`kind: c_region`) and `real_status.c_confirm` (region, budget, warnings).
+- **No C planner here; C submit still refused** (Codex 3a-ii plan check). The C planning branch (handoff start,
+  alignment straight, pushed-back approach end, blade corners, the C grid) is all 10b-3b's, so running the A planner
+  for C would test a path 3b replaces. A C submit is refused `c_mission_not_open` at the arbiter (`cancelled /
+  c_mission_not_open` for one already accepted) until ⑩b-3b. No drive path exists between the two PRs (Codex P1-6).
 
 ### ⑩b-3b — C mission with its physical gates (opens C and C_reverse)
 
@@ -540,9 +563,12 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
       newest scan (Codex round 7 P2-2). The
       region must contain every cell the rasterizer would mark, under the exemption's all-four-corners rule
       (`obstacle_grid.py` 780, `real_layer.py` 81; Codex round 6 P2-2).
-  - **The check.** At the approach end, still in `approach`, the current projected footprint plus raster margin must
-    lie inside the frozen `c_region`. This judges the footprint itself, not the exemption key match of
-    `real_layer.py` 470–486.
+  - **The check.** At the approach end, still in `approach`, two comparisons (Codex 3a-ii plan round 2 P2): the
+    registration-to-current correction moves the face by no more than the frozen `allowance` per component, and the
+    current projected footprint grown by its pose uncertainty and the raster margin the snapshot's contributing
+    scans need now (their rear poses and ages at rasterization, not the freshness check's newest scan) lies inside
+    the frozen `c_region`. A needed margin past `sized_for` is outside too. This judges the footprint itself, not the
+    exemption key match of `real_layer.py` 470–486.
   - Right before the first insert byte, the check is repeated together with the scan age and the exemption
     snapshot's generation.
   - **If the footprint is outside before the transition:** the mission ends `cancelled / c_region_exceeded` with cargo
@@ -683,8 +709,14 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   - The window is centred on `b_face_base`.
   - Register carries `parent_serial`, and C replacement works only before the first moving frame is complete.
   - A drift gives a `correction_moved` warning and that drift enters the budget.
-  - `c_region` is frozen and shown.
-  - The C preparation plans; the C submit is still `c_mission_not_open`.
+  - `c_region` is frozen and shown: the one rectangle in `register_region`, `c_confirm`, the binding and the ACK,
+    unchanged under a later correction, replaced with its own serial by a C replacement; a test where
+    `d5_region(pose)` differs.
+  - The raster margin holds every cell the production `_marks` / `_mark_disks` mark for outline hits pushed out by
+    the worst range and odometry errors, across the A2 bound's steps.
+  - The budget: the face-plane tracker term, a warning past `m_eff`, a missing term warned with its name.
+  - `m_eff_negative` and `c_region_unknown` refuse before the targets move; the C submit is still
+    `c_mission_not_open`.
 
 ### ⑩b-3b
 
@@ -776,3 +808,5 @@ runs29 for each PR (shared simulator boundary).
 | Lead 2026-12-06 | `slam_bound_unqualified` only as a warning on the existing screen; unmeasured mount and fork trial use nominal values with warnings (user decision 2026-12-05); full transport follows PR-c. | 7a rewritten: nominal mount, nominal fork fit with `fork_trial_nominal` and a 0.06 m/s insert cap, measured misfit still refuses; pocket walls open (asked); B/C open with PR-c. |
 | Independent review ③ (fresh Codex thread; agy Gemini quota exhausted, 58 h) | 15 unstated premises: zone supervision, error-input owners, blade corners and the stop envelope, `c_region` definition, containment beyond the candidate, reverse and C5, command-to-STATE proof, face frame after arrival, memory handoff vs the design, frames and units, range verdict at write, entry points, early support refusal, hold expiry vs the design, warning visibility. | Decisions 7–8 added; per-write range verdict; command-settle proof; explicit design amendments (4.4 forward-only, 4.5 durable-only, 5.3 substitute pose); `support_short_predicted` as a warning with the hard check at the settled pre-lift; blade-corner and `DrivePermission` checks; `c_region` definition; tests. |
 | Lead 2026-12-06 (pocket walls) | User decision (b): photo/estimate walls first, replaced by the team's tape values; C inserts on the estimate with `fork_fit_estimated` and the 0.06 m/s cap. | 7a: estimated walls in `ESTIMATES_CM` with basis and photo, `nominal_result` / `fit_warnings`, `m_eff_negative` still refuses; ceiling (11 b) not readable from the photos. |
+| Codex 3a-ii plan check | Defer the planner to 3b. P2: the budget lacks the rear-axle yaw carried to the face; the region's yaw pivots on the face and the spread is in B's window axes; reserve the correction allowance; the raster margin must include the hit's own displacement and use the production radius; one rectangle for C everywhere. | Planner deferred; `d_start` x tan(tracker yaw); face-pivot corner bound in the face's axes; 10 mm / 0.5° floor frozen; `raster_margin_m` from the grid code; `c_region` as the registration region. |
+| Codex 3a-ii plan round 2 | P2: the radius is taken at the measured hit (A2 step); the scan-pose bound needs an enforced speed, not the insertion cap; containment alone does not enforce the allowance. | Radius at rho + r, range + r until it settles, tested through `_marks` across the steps; rho with the operating cap and `sized_for` checked in 3b against the snapshot's own scans; 3b's check compares the correction against the frozen allowance separately. |

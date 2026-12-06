@@ -99,6 +99,10 @@ FLOWS = {
     (REC, "rw.b_gate(reg.candidate, reg.result, view.correction)"): ("direct", None, [(RW, frozenset({"b_gate"}))]),
     # 10b-3a (Codex impl round 1): C's blockage gate and its frozen rivals judged again
     (REC, "rw.c_gate(cand)"): ("direct", None, [(RW, frozenset({"c_gate"}))]),
+    # 10b-3a-ii: the C registration's fork fit, its frozen region and budget
+    (REC, "c_why"): ("call", "c_register_why", [(REC, frozenset({"c_register_why"}))]),
+    ("src/forklift_core/live/real_loop.py", "c_why"): (
+        "call", "_c_region_why", [("src/forklift_core/live/real_loop.py", frozenset({"_c_region_why"}))]),
     (REC, "rw.c_gate(reg.candidate)"): ("direct", None, [(RW, frozenset({"c_gate"}))]),
     (RW, "c_rivals_why(cand, res, correction)"): ("direct", None, [(RW, frozenset({"c_rivals_why"}))]),
     (RW, "why"): ("call", "range_check_c", [(BD, frozenset({"range_check_c"}))]),
