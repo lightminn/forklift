@@ -7,7 +7,7 @@ import { answerKey, answerStillOpen, bypassButtons, checksKey, confirmRegion, co
   statusSig, submitClosedWhy, submitRevision, toggleShown, missionLine } from "./realpanel.js";
 import { reasonText } from "./results.js";
 import { candidateRegisterFields, candidateRows, isRecognitionRegistered, observeOnlyNotice, observeText,
-  missionWarnings, recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWarnings,
+  missionWarnings, retryLine, retryRegistered, recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWarnings,
   registrationWhy, submitFields, warnText }
   from "./realrecognition.js";
 
@@ -320,6 +320,11 @@ export function renderRealPanel(m, clientId) {
   panel.mine = mine;
   panel.drawn = { epoch: gens.session_epoch, lease: gens.lease_id, sig: statusSig(st) };
   if (panel.registered && panel.registered.session_epoch !== gens.session_epoch) panel.registered = null;
+  const retried = retryRegistered(st, panel.registered, gens.session_epoch); // 10b-3b-3: the same C registered again
+  if (retried) {
+    panel.registered = retried;
+    m.session.request("targets_request", {}); // its pose comes with the targets, as after a register ack
+  }
   if (isRecognitionRegistered(panel.registered) && panel.registered.pose === null) {
     // plan 5.2: the registered pose from the targets of that revision; a newer list first: register again
     const p = registeredPose(panel.registered, m.session.targets);
@@ -404,8 +409,9 @@ export function renderRealPanel(m, clientId) {
     $("rp-rec-notice").textContent = notice;
     const rw = registrationWarnings(st); // the registration's warnings now (a correction moving after the ack)
     const mw = missionWarnings(st); // 10b-3b-2: the C mission's warnings while it runs
+    const rl = retryLine(st); // 10b-3b-3: the C hold retry's state
     $("rp-rec-observe").textContent = observeText(st) + (rw.length ? ` · 등록 경고: ${rw.join(", ")}` : "")
-      + (mw.length ? ` · C 임무 경고: ${mw.join(", ")}` : "");
+      + (mw.length ? ` · C 임무 경고: ${mw.join(", ")}` : "") + (rl ? ` · ${rl}` : "");
     $("rp-observe").disabled = why !== null;
     const crows = candidateRows(st, panel.rejectText ?? ((r) => r));
     const csig = JSON.stringify([crows, why, mine]);

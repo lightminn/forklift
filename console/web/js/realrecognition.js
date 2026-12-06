@@ -73,6 +73,7 @@ export const WARN_TEXT = {
   pocket_height_estimated: "포켓 높이 추정값",
   lift_sample_unusable: "승강 측정값 없음",
   steer_response_nominal: "조향 축 응답 명목값",
+  c_hold_retry: "위치 유지 만료 뒤 같은 C 재시도",
 };
 
 export function warnText(w) {
@@ -134,6 +135,44 @@ export function registrationWarnings(status) {
 // The running C mission's warnings, as texts (10b-3b-2; never blocking).
 export function missionWarnings(status) {
   return (status?.c_mission_warnings ?? []).map(warnText);
+}
+
+// 10b-3b-3: the C hold retry's line, from the vehicle's retry state now (never from the end's reason alone).
+const RETRY_STEP = {
+  pending: "정지를 확인하는 중",
+  standing: "지금 자리에서 재위치추정을 마치면 같은 C 를 다시 등록합니다",
+  bound: "같은 C 를 다시 등록했습니다 · C 확인 뒤 제출하세요",
+};
+const RETRY_END = {
+  exhausted: "재시도 횟수를 다 써서 B 부터 다시 하세요",
+  no_relocalization: "재위치추정이 열리지 않아 B 부터 다시 하세요",
+  parent_moved: "정지 자리에서 움직여 B 부터 다시 하세요",
+  odometry_broken: "주행거리계가 끊겨 B 부터 다시 하세요",
+  relocalized: "다른 재위치추정이 있어 B 부터 다시 하세요",
+  field_recovery: "현장 복구가 있어 B 부터 다시 하세요",
+};
+export function retryLine(status) {
+  const rt = status?.c_retry;
+  if (!rt) return "";
+  if (rt.record) {
+    return `C 재시도 ${rt.record.count}/${rt.max} · ${RETRY_STEP[rt.record.state] ?? rt.record.state}`;
+  }
+  if (rt.last) return `C 재시도 끝 · ${RETRY_END[rt.last.why] ?? `B 부터 다시 하세요(${rt.last.why})`}`;
+  return "";
+}
+
+// 10b-3b-3 (Codex plan r1 P2-6): the vehicle registered the same C again by itself (no register ack); panel.registered
+// takes it when the console holds no registration or an older one of that pallet in this session -- then the
+// existing C confirmation and submit name it. null: nothing to take.
+export function retryRegistered(status, registered, epoch) {
+  const rt = status?.c_retry?.record;
+  const reg = status?.recognition?.registration;
+  if (!rt || rt.state !== "bound" || !reg || reg.stage !== "C" || reg.register_serial !== rt.register_serial
+    || reg.pallet_id !== rt.pallet_id || status.session_epoch !== epoch) return null;
+  if (registered && registered.session_epoch === epoch && (registered.pallet !== reg.pallet_id
+    || !(registered.serial < reg.register_serial))) return null;
+  return { session_epoch: epoch, revision: reg.targets_revision, pallet: reg.pallet_id, serial: reg.register_serial,
+    stage: "C", scope: reg.scope, candidate_id: reg.candidate_id, pose: null };
 }
 
 // The candidate register request: the candidate's id only, never a pose (plan 3.2).
