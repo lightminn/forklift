@@ -337,6 +337,7 @@ class RealLoop:
         self._record_own = None  # the claim the restore was judged for
         self._insert_record = None  # this claim's insert record: mission_id, job, state (pending|durable|failed)
         self._frame_mission: dict = {}  # seq -> the mission a loop frame was queued for (Codex round 1 P2-3)
+        self._frame_motion: dict = {}  # seq -> (purpose, speed, lift) of a loop frame (PR-b 1 withdraw guard)
         self._closes: dict = {}  # P4b-2b-3: (claim, record id) -> the close under way (job, core id, accepted at)
         self.close_results: list = []  # P4b-2b-3b: every close's answer in order ({recovery_id, reason})
         # the operating REAL run (unlock U3a, named by the assembly -- not inferred from the client, which the 4c rigs
@@ -1953,13 +1954,22 @@ class RealLoop:
             raise RealRequireFailed("planning_grid_not_ready")
         return grid
 
-    def planning_ready(self) -> bool:
+    def planning_ready(self, newer_than_s=None) -> bool:
         """The planning grid of the frozen pallet and the applied correction generation is installed, and the layer is
         not installing a newer result (transport plan PR-b 3, Codex PR-b round 1 P2-4): the core asks its plans on it.
         The layer's last job can still carry the previous phase's path on a transition tick (Codex PR-b round 2): the
         planning occupancy does not read the path or the exemption (``real_layer._compute``: the raw snapshot at the
         job's correction generation with the frozen pallet suppressed), so it is the one this key names."""
-        return self._planning_ready() and (self.real_layer is None or not self.real_layer.installing())
+        if not (self._planning_ready() and (self.real_layer is None or not self.real_layer.installing())):
+            return False
+        if newer_than_s is None or self.real_layer is None:
+            return True
+        newest = self.real_layer.installed_newest_s()  # PR-b 1: a scan taken after it is in the installed grid
+        return newest is not None and float(newest) > float(newer_than_s)
+
+    def grid_newest_s(self):
+        """Transport plan PR-b 1: the installed layer result's newest scan's first beam (None: no layer or none)."""
+        return None if self.real_layer is None else self.real_layer.installed_newest_s()
 
     def _planning_ready(self) -> bool:
         if self.real_layer is None:
@@ -3077,6 +3087,11 @@ class RealLoop:
                 requested_speed, curvature, dwell_hold = 0.0, 0.0, True
         if out_before[0] and not core.cargo.pocket_entered and cmds.mission_id == out_before[1]:
             self._withdrawn_close(now_ns, out_before[1])
+        if (not plan_wait_ and core.jobs is not None and core.real_transport_core() and stepped_
+                and core.job_pending()):
+            # transport plan PR-b 1 (Codex PR-b round 4 P2-2): a plan the timers step asked this tick (the withdraw's
+            # check after the settled confirmation) waits from this tick, as one asked before it
+            plan_wait_ = True
         if core.take_s10_stop() is not None:
             rec.branch = "s10"
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
@@ -3596,6 +3611,7 @@ class RealLoop:
         # the authority it was decided under: a later lease or control generation never writes it (round 2 P1-2)
         self._binding[seq] = (None if a.lease is None else a.lease.lease_id, a.control_gen)
         self._frame_mission[seq] = self.core.commands.mission_id
+        self._frame_motion[seq] = (kind, float(speed), float(lift))  # PR-b 1: the withdraw guard's end (round 7)
         if steer is not None:
             self._steer_of[seq] = np.asarray(steer, dtype=float).copy()
         if movable and s is not None:
@@ -3607,6 +3623,7 @@ class RealLoop:
             self._steer_of.pop(old, None)
             self._hold_acq.pop(old, None)
             self._frame_mission.pop(old, None)
+            self._frame_motion.pop(old, None)
         self._emit({"t": "frame_queued", "seq": seq, "purpose": kind, "speed_mps": float(speed), "lift_m": float(lift),
                     "decided_ns": int(now_ns), "expires_ns": int(now_ns + int(DRIVE_LIFE_S * 1e9)),
                     "boot": None if s is None else s.boot_id, "arm_gen": None if s is None else s.arm_gen,
@@ -3955,6 +3972,11 @@ class RealLoop:
                 cw_ = self._cusp_wait
                 if cw_ is not None and cw_["sent_ns"] is None and (int(seq) & 0xFFFF) in cw_["seqs"]:
                     cw_["sent_ns"] = int(written_ns)  # PR-a 3: the stand counts from the first zero frame written
+                m_ = self._frame_motion.get(int(seq) & 0xFFFF)
+                if (self.core.withdraw_guard is not None and m_ is not None and m_[0] == "drive"
+                        and self.core.withdraw_guard_moves(m_[1], m_[2], self._measured_lift())):
+                    # PR-b 1 (Codex PR-b round 7 P1): the first DRIVE that moves the checked stage went out
+                    self.core.withdraw_guard_written(int(written_ns), int(seq) & 0xFFFF)
             permit.written(kind, seq, written_ns)
             if kind == "ARM":
                 self._d5_armed_for = self.core.commands.mission_id  # U3b-2: the eyes' span ends at the ARM written

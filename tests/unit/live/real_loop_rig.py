@@ -450,7 +450,9 @@ class Rig:
                               occupancy=(lambda: loop_box["loop"].planning_occupancy()) if real_layer else None,
                               # transport plan PR-b 3: the planning grid of the applied correction is installed
                               grid_ready=grid_ready if grid_ready is not None
-                              else ((lambda: loop_box["loop"].planning_ready()) if real_layer else None),
+                              else ((lambda newer_than_s=None: loop_box["loop"].planning_ready(newer_than_s))
+                                    if real_layer else None),
+                              grid_newest=(lambda: loop_box["loop"].grid_newest_s()) if real_layer else None,
                               # transport plan PR-b: accuracy shortfalls the core goes on past (the loop's warning)
                               warn=lambda t, kind, values, key=None: loop_box["loop"].warn(t, kind, values, key),
                               # U3b-2: the operating run without a depth source checks the D5 confirmation's region
@@ -680,6 +682,15 @@ class Rig:
             if self.core.commands.status == "preparing" and self.jobs.submitted and pend is not None \
                     and pend.job not in self.jobs.answers:
                 self.jobs.answers[pend.job] = (True, {"result": self.plan, "trace": []})
+            elif (pend is not None and pend.site == "withdraw" and pend.job not in self.jobs.answers
+                  and pend.answer is None):  # an answer kept until the stand is confirmed is not asked again
+                # transport plan PR-b 1: the worker's own withdraw job, or a blocked one the test asks for, held back
+                # ``withdraw_hold_ticks`` ticks (a worker that takes its time)
+                held = self._leg_held.get(("withdraw", pend.job), 0)
+                if held < self.withdraw_hold_ticks:
+                    self._leg_held[("withdraw", pend.job)] = held + 1
+                else:
+                    self.jobs.answers[pend.job] = (True, self.withdraw_answer(pend))
             elif pend is not None and pend.site == "live_leg" and pend.job not in self.jobs.answers:
                 # the full transport (transport plan PR-a): a live leg from where it was asked to the stage's end,
                 # answered after ``live_leg_hold_ticks`` ticks (a worker that takes its time)
@@ -690,6 +701,20 @@ class Rig:
                     self.jobs.answers[pend.job] = (True, {"result": self.live_leg(pend.phase, pend.rear),
                                                           "trace": []})
         return rec
+
+    withdraw_blocked = None  # tests: stage -> True to answer that withdraw check as blocked
+    withdraw_hold_ticks = 0  # tests: the ticks a withdraw check's answer is held back
+
+    def withdraw_answer(self, pend):
+        from forklift_core.planning import plan_worker
+        from forklift_core.planning.pallet_mission import PlanResult
+
+        payload = self.jobs.submitted[pend.job - 1][1]
+        if self.withdraw_blocked is not None and self.withdraw_blocked(pend.ctx["stage"]):
+            return {"result": PlanResult(False, "straight_collision", np.empty((0, 3)), np.empty(0, dtype=np.int8),
+                                         np.empty(0), 0.0, 0),
+                    "evidence": {"blocked_samples": 1, "samples": 2, "first_blocked": None, "first_blocked_m": 0.0}}
+        return plan_worker._run("withdraw", payload)
 
     live_legs: dict = {}  # tests: phase -> rear -> path, instead of the plan's straight stage path
     live_leg_hold_ticks = 0  # tests: the ticks a live leg's answer is held back

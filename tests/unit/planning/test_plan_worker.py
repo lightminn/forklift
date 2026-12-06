@@ -367,3 +367,50 @@ def test_a_dead_process_is_not_alive_until_its_replacement_is_ready(worker):
         time.sleep(0.002)
     assert seen and seen[-1] is True
     wait_for(worker, job)
+
+
+def test_a_withdraw_job_backs_straight_out_along_the_stop_heading_and_names_what_blocks_it():
+    """Transport plan PR-b 1: the withdraw from where the truck stands -- back along its own heading, the asked length,
+    checked as the mission plan's withdraw; blocked, the samples the footprint hits and the first of them (no cause:
+    the grid keeps no source of a return)."""
+    import math
+
+    from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
+
+    start = Pose2D(1.0, 2.0, 0.3)
+    payload = {"start": start, "length_m": 0.4, "obstacles": [], "footprint": Footprint(1.29, 0.17, 0.36),
+               "bounds": Bounds(-5.0, 5.0, -5.0, 6.0), "clearance_m": 0.02, "occupancy": None}
+    out = pw._run("withdraw", payload)
+    plan = out["result"]
+    assert plan.success and out["evidence"] == {}
+    assert np.allclose(plan.poses[0], (1.0, 2.0, 0.3)) and np.allclose(plan.poses[:, 2], 0.3)
+    end = plan.poses[-1]
+    assert math.isclose(math.hypot(end[0] - 1.0, end[1] - 2.0), 0.4, rel_tol=1e-9)
+    assert np.allclose((end[0] - 1.0, end[1] - 2.0), (-0.4 * math.cos(0.3), -0.4 * math.sin(0.3)))
+    assert set(plan.directions.tolist()) == {-1}
+    behind = Rectangle(1.0 - 0.6 * math.cos(0.3), 2.0 - 0.6 * math.sin(0.3), 0.1, 0.1, 0.3)  # in the back's sweep
+    out = pw._run("withdraw", {**payload, "obstacles": [behind]})
+    assert not out["result"].success and out["result"].status == "straight_collision"
+    ev = out["evidence"]
+    assert ev["blocked_samples"] >= 1 and ev["first_blocked"] is not None and ev["first_blocked_m"] > 0.0
+
+
+def test_a_withdraw_job_before_the_lower_also_checks_the_expected_pallet_outline():
+    """Transport plan PR-b 1 (1) (Codex PR-b round 4 P1): before the lower the pallet will sit at the stop composed with
+    the carried pallet's pose -- an obstacle inside that outline, ahead of the fork tips where the backing body never
+    goes, blocks the check (the pallet would be put down on it)."""
+    import math
+
+    from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
+
+    start = Pose2D(1.0, 2.0, 0.0)
+    pallet = {"pose": (2.2, 2.0, 0.0), "length_m": 0.6, "width_m": 0.8}  # 1.2 m ahead: its far edge 1.5 m
+    payload = {"start": start, "length_m": 0.4, "obstacles": [], "footprint": Footprint(1.29, 0.17, 0.36),
+               "bounds": Bounds(-5.0, 5.0, -5.0, 6.0), "clearance_m": 0.02, "occupancy": None}
+    under = Rectangle(2.45, 2.0, 0.05, 0.05, 0.0)  # 1.45 m ahead: past the 1.29 m fork tips, inside the outline
+    assert pw._run("withdraw", {**payload, "obstacles": [under]})["result"].success  # the body alone backs away
+    out = pw._run("withdraw", {**payload, "obstacles": [under], "pallet": pallet})
+    assert not out["result"].success and out["result"].status == "pallet_outline_collision"
+    assert out["evidence"]["pallet_outline_blocked"] is True
+    assert pw._run("withdraw", {**payload, "pallet": pallet})["result"].success
+    assert math.isfinite(pallet["pose"][0])

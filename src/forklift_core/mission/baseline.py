@@ -34,6 +34,8 @@ MISSION_KEYS = {
         "cusp_replans", "stall_replans", "docking_retries", "cusp_heading_watch", "cusp_stalls", "cusp_heading_hold",
         "async_plans", "async_plan_drops",
         "endpoint_off_tolerance", "withdraw_from_stop",  # transport plan PR-b 1 (Codex PR-b round 3 P3)
+        "withdraw_checks", "placed_pallet",  # transport plan PR-b 1: the withdraw's two checks, the put-down pose
+        "withdraw_guard",  # PR-b 1 (Codex PR-b round 7): the taken check's holds up to the first moving DRIVE
         "delivery_docking", "insertion_error", "insertion_measured", "insertion_truth_yaw_rad",
         "withdraw_certificate", "withdraw_tracking", "lift_tilt_peak", "slam_error_insert_end", "return_home_error",
         "tracking_failure", "handoff", "recoveries",
@@ -117,7 +119,11 @@ CORE_FIELDS = ("release_replan_needed", "observe_failed_needed", "far_leg_recapt
                "loaded_wait",  # plan D5 6c: a loaded mission's start wait
                "goal_creep_watch",  # plan 2026-10-24-goal-creep-stall G2: the watch's window and latch
                # plan 2026-10-26-observe-start-backoff B8: the backoff in progress and the leg serials it was used on
-               "observe_backoff", "observe_backoff_used")
+               "observe_backoff", "observe_backoff_used",
+               # transport plan PR-b 1: the endpoint stop tick, the planned withdraw length, the settled
+               # confirmation's time and the pallet's put-down pose
+               "endpoint_stop_t", "withdraw_length_m", "settled_at", "placed_pallet", "withdraw_guard",
+               "_moving_carry")
 
 
 def _plain(value, where: str):

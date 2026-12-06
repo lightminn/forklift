@@ -136,6 +136,9 @@ def test_a_heading_miss_is_taken_after_a_whole_second_standing(monkeypatch):
     run_until(r, lambda rec: warned(r, "endpoint_off_tolerance"))
     row = warned(r, "endpoint_off_tolerance")[0]
     assert row["time_s"] - (seen["tick"] - r.loop.start_ns) / 1e9 >= 1.0 - 1e-6
+    # Codex PR-b round 4 P3: a whole second from the first measured stand, taken on the first tick past it
+    assert row["stand_since_s"] is not None
+    assert 1.0 - 1e-9 <= row["time_s"] - row["stand_since_s"] < 1.0 + 0.02 + 1e-9
 
 
 def test_each_stage_missing_its_end_is_warned_once(monkeypatch):

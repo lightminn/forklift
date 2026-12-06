@@ -58,7 +58,6 @@ import hashlib
 import json
 import math
 import time
-import copy
 import dataclasses
 from dataclasses import asdict, dataclass, replace
 from types import SimpleNamespace
@@ -345,6 +344,12 @@ class MissionCore:
         # (``site``, ``submit(t, rear)``, ``undo()``) and the first need's time of the wait it belongs to
         self.grid_need = None
         self.endpoint_stop_t = None  # transport plan PR-b 1: the tick a final goal miss stopped the wheels on
+        self.withdraw_length_m = None  # PR-b 1: the planned withdraw's length (the checks keep it)
+        self.settled_at = None  # PR-b 1: the operator's settled confirmation, its check (2) asked from it
+        self.placed_pallet = None  # PR-b 1: where the pallet was put down (pose, correction, time)
+        # PR-b 1 (Codex PR-b round 7): a taken check held to the first DRIVE that moves its stage (``withdraw_guard``)
+        self.withdraw_guard: dict | None = None
+        self._moving_carry: float | None = None  # a re-ask inside a grid plan's wait keeps the motion watch's start
         self.grid_since: float | None = None
         self._asking = None  # the grid need being submitted now (its pending plan keeps it for a correction re-ask)
         self.observe_failed_needed: dict | None = None  # a discarded re-observation plan (live) to ask again
@@ -523,8 +528,6 @@ class MissionCore:
         state["transitions"].append({"from": ms.phase, "to": next_phase, "time_s": t})
         mission_ = self.commands.mission
         self.cargo.on_transition(ms.phase, next_phase, None if mission_ is None else mission_.pallet_id)
-        if next_phase == "withdraw" and self.real_transport_core():
-            self._withdraw_from_stop(t)  # PR-b 1: before the known-pallet certificate, which makes its own from the stop
         if obstacle is not None and obstacle["layer"].known_enabled:
             self.known_transition(ms.phase, next_phase, t)
         hooks.echo("TRANSITION " + hooks.record_json(state["transitions"][-1]))
@@ -721,6 +724,9 @@ class MissionCore:
                     rear = hooks.slam_rear(t)
                     hooks.set_rear(rear)  # the runner's closures (grid_kwargs, ...) read its rear (Codex slice-3 P2)
                     slam["control"][-1][1:4] = rear.tolist()
+            elif self.real_transport_core() and self.jobs is not None:
+                # transport plan PR-b 1 (1): the withdraw from where the truck stopped, checked before the lower
+                self._withdraw_ask(t, hooks.rear(), "before_lower")
             else:
                 transition("lower", t)
         elif ms.phase == "withdraw":
@@ -732,31 +738,258 @@ class MissionCore:
             transition("home_settle", t)
         return SimpleNamespace(stop=False, rear=rear)
 
-    def _withdraw_from_stop(self, t: float) -> None:
-        """Transport plan PR-b 1: the withdraw straight made again where the truck stands as the withdraw begins (after
-        the lower) -- back along its own heading, the planned length -- so a stop off the planned goal (an
-        endpoint_off_tolerance arrival, or inside the tolerance) never steers the forks inside the pallet toward the
-        planned line."""
+    def _withdraw_ask(self, t: float, rear, stage: str, newer_than=None) -> None:
+        """Transport plan PR-b 1: the withdraw straight from where the truck stands -- back along its own heading, the
+        planned length -- asked of the planning worker on the planning grid (the grid wait's rules: one wait from the
+        first need, ``GRID_WAIT_S``, a correction drop re-asked). ``stage``: ``before_lower`` (1, the forks still
+        under the load) or ``after_settled`` (2, on a grid holding a scan taken after the confirmation,
+        ``newer_than``)."""
+        paths, hooks = self.paths, self.hooks
+        length_ = float(self.withdraw_length_m if self.withdraw_length_m is not None else paths["withdraw"].length_m)
+        self.withdraw_length_m = length_
+
+        def submit_(t_, rear_):
+            payload = self._withdraw_payload(rear_, stage, length_)
+            newest_ = getattr(hooks, "grid_newest_s", None)
+            # the floor this very ask waited for: a retry's own (newer than the scans a blocked check was judged on)
+            asked_ = newer_than if self._asking is None else getattr(self._asking, "newer_than", newer_than)
+            self._request("withdraw", "withdraw", payload, t_, rear_, self._applied_now(),
+                          ctx={"stage": stage, "newer_than": asked_, "length_m": length_,
+                               "grid_newest_s": None if newest_ is None else newest_()})
+        self._ask("withdraw", submit_, lambda: None, t, rear, newer_than=newer_than)
+
+    def _withdraw_payload(self, rear_, stage: str, length_m: float) -> dict:
+        """The withdraw check's input from ``rear_`` on the planning grid as it is now: the straight back along the
+        heading (the unloaded footprint, the slot props) and, before the lower (1), the outline the pallet will be put
+        down in (Codex PR-b round 4 P1)."""
+        slam, options, hooks = self.slam, self.options, self.hooks
+        sc_ = options.scenario if slam is None else slam.get("transport_scenario", options.scenario)
+        world_ = hooks.grid_world(sc_)
+        payload = {"start": PlanningPose(float(rear_[0]), float(rear_[1]), float(rear_[2])),
+                   "length_m": float(length_m),
+                   "obstacles": [p_.rectangle for p_ in moved_slot_props(options.scenario.destination, world_)],
+                   "footprint": self.geometry.unloaded_footprint, "bounds": world_.bounds,
+                   "clearance_m": float(options.planner_config.clearance_m),
+                   "occupancy": hooks.grid_kwargs(None).get("occupancy")}
+        if stage == "before_lower":
+            payload["pallet"] = {"pose": [float(v) for v in self._pallet_at(rear_)[0]],
+                                 "length_m": float(self.geometry.pallet_depth_m),
+                                 "width_m": float(self.geometry.pallet_width_m)}
+        return payload
+
+    WITHDRAW_POSE_LATERAL_M = 0.01  # check (2): sideways shift against the put-down pallet allowed (axle and fork tips)
+    WITHDRAW_POSE_YAW_RAD = 0.02  # and its turn (Codex PR-b round 5 P1-2: the forks are in the pockets)
+
+    def _withdraw_recheck(self, p, value: dict, rear, start=None) -> dict:
+        """A passed check taken only if it still holds now (Codex PR-b rounds 5-6), judged at ``rear`` -- where the
+        truck stands at the adoption, not where it was asked: the same check on the grid of the adoption (a scan
+        installed since the submit may block the straight or the outline), and after the put-down the truck still
+        where it put the pallet down -- turned or shifted against it (odometry, each pose with its own correction), a
+        straight along its heading would drag the forks in the pockets: ``pose_changed``. A pass gives the straight
+        made from ``rear`` (the one installed); either way the newest scan of the grid it was judged on is kept
+        (``recheck_grid_newest_s``: a retry waits for a newer one). ``start``: the straight checked from there instead
+        (the withdraw guard: the installed one, the path the tracker follows -- Codex PR-b round 9 P2-1); the pose
+        change is judged at ``rear`` either way."""
+        from forklift_core.planning.pallet_mission import PlanResult, withdraw_from_stop
+
+        stage = p.ctx["stage"]
+        rear_ = tuple(float(v) for v in rear)
+        newest_ = getattr(self.hooks, "grid_newest_s", None)
+        seen_ = {"rechecked": True, "recheck_grid_newest_s": None if newest_ is None else newest_()}
+        placed_ = self.placed_pallet
+        if stage == "after_settled" and placed_ is not None:
+            then_ = compose(invert(tuple(placed_["applied"])), tuple(placed_["rear"]))
+            now_ = compose(invert(tuple(self._applied_now() or (0.0, 0.0, 0.0))), rear_)
+            dx_, dy_, dyaw_ = compose(invert(then_), now_)
+            # sideways at the rear axle and at the fork tips (Codex PR-b round 6: the two together grow along the forks)
+            tip_ = dy_ + float(self.geometry.axle_to_fork_tip_m) * math.sin(dyaw_)
+            if (max(abs(dy_), abs(tip_)) > self.WITHDRAW_POSE_LATERAL_M
+                    or abs(dyaw_) > self.WITHDRAW_POSE_YAW_RAD):
+                blocked_ = PlanResult(False, "pose_changed", np.empty((0, 3)), np.empty(0, dtype=np.int8),
+                                      np.empty(0), 0.0, 0)
+                return {"result": blocked_, "start": list(rear_),
+                        "evidence": {"cause": "pose_changed", **seen_, "shift_m": [float(dx_), float(dy_)],
+                                     "turn_rad": float(dyaw_), "tip_shift_m": float(tip_)}}
+        from_ = rear_ if start is None else tuple(float(v) for v in start)
+        payload_ = self._withdraw_payload(from_, stage, float(p.ctx["length_m"]))
+        plan_, evidence_ = withdraw_from_stop(payload_["start"], payload_["length_m"], payload_["obstacles"],
+                                              payload_["footprint"], payload_["bounds"], payload_["clearance_m"],
+                                              payload_["occupancy"], payload_.get("pallet"))
+        if not plan_.success:
+            return {"result": plan_, "start": list(rear_), "evidence": {**evidence_, **seen_}}
+        return {**value, "result": plan_, "start": list(rear_),
+                "evidence": {**dict(value.get("evidence") or {}), **seen_}}
+
+    def _withdraw_finish(self, p, value, t: float, rear):
+        """Transport plan PR-b 1: a checked withdraw is installed and the stage goes on (the lower after (1), the
+        withdraw after (2)); a blocked one is a warning -- ``withdraw_plan_blocked`` before the lower,
+        ``withdraw_blocked`` after it, the cause unattributed (the grid keeps no source of a return) -- and asked again
+        on a newer grid inside the grid wait's limit (the wait kept open by ``job_hold``), then grid_wait_timeout."""
+        plan, evidence = value["result"], dict(value.get("evidence") or {})
+        stage = p.ctx["stage"]
+        row = {"stage": stage, "time_s": float(t), "ok": bool(plan.success), "status": plan.status,
+               "start": [float(v) for v in value.get("start", p.rear)], "length_m": float(p.ctx["length_m"]),
+               "newer_than_s": p.ctx.get("newer_than"), "grid_newest_s": p.ctx.get("grid_newest_s"), **evidence}
+        self.state.setdefault("withdraw_checks", []).append(row)
+        if not plan.success:
+            kind_ = "withdraw_plan_blocked" if stage == "before_lower" else "withdraw_blocked"
+            warn_ = getattr(self.hooks, "warn", None)
+            if warn_ is not None:
+                warn_(t, kind_, {**row, "cause": evidence.get("cause", "unattributed")}, key=stage)
+            # the retry waits for a scan newer than any this check was judged on (the submit's grid, the
+            # adoption's recheck -- Codex PR-b round 6 P2-1) and than the stage's own floor
+            seen_ = [v for v in (p.ctx.get("grid_newest_s"), evidence.get("recheck_grid_newest_s"),
+                                 p.ctx.get("newer_than")) if v is not None]
+            after_ = max(seen_) if seen_ else None
+            need_ = p.grid
+            self.grid_need = SimpleNamespace(site=need_.site, submit=need_.submit, undo=need_.undo, newer_than=after_)
+            self._grid_try(t, rear)
+            return
+        self._install_withdraw(t, plan, stage)
+        self.transition("lower" if stage == "before_lower" else "withdraw", t)
+        # held until the first DRIVE that moves the stage is written (Codex PR-b round 7 P1-1/P1-2): the lift below
+        # where it stands now (1), or the wheels (2) -- the loop ends it there (``withdraw_guard_written``)
+        self.withdraw_guard = {"stage": stage, "phase": self.ms.phase, "checked_t": float(t),
+                               "since": float(getattr(p, "first_need_s", None) or t),
+                               "length_m": float(p.ctx["length_m"]), "lift_from": float(self.ms.lift_command),
+                               "held": False}
+        return "lowering" if stage == "before_lower" else None
+
+    def withdraw_guard_moves(self, speed_mps: float, lift_m: float, measured_lift_m=None) -> bool:
+        """Whether a written loop DRIVE moves the guarded stage (Codex PR-b round 8 P1-2): check (1)'s on the first
+        that lowers the lift below where it stood at the adoption, check (2)'s on the first that moves the wheels -- a
+        lift step still settling after the confirmation does not end it."""
+        g_ = self.withdraw_guard
+        if g_ is None:
+            return False
+        if g_["stage"] == "before_lower":
+            # below where the forks stand, measured, as well as where they stood commanded (round 10 P1-2: a command
+            # above the measured height does not lower them)
+            floor_ = float(g_["lift_from"]) if measured_lift_m is None else min(float(g_["lift_from"]),
+                                                                                  float(measured_lift_m))
+            return float(lift_m) < floor_ - 1e-9
+        return float(speed_mps) != 0.0
+
+    def withdraw_guard_written(self, written_ns: int, seq: int) -> None:
+        """The loop wrote the first DRIVE that moves the guarded stage: from here the stage runs on its own checks."""
+        g_, self.withdraw_guard = self.withdraw_guard, None
+        if g_ is not None:
+            self.state.setdefault("withdraw_guard", []).append(
+                {"stage": g_["stage"], "event": "written", "time_s": float(self.hooks.now_s()),
+                 "written_ns": int(written_ns), "seq": int(seq)})
+
+    def _withdraw_guard_tick(self, t: float, rear, paused: bool, truth_speed=0.0):
+        """PR-b 1 (Codex PR-b round 7 P1-1/P1-2), each tick from the one after the adoption until the first DRIVE that
+        moves the stage is written: the same check again, on this tick's grid and pose (a send deferred past the
+        adoption tick, a scan installed since, a pose that drifted while a wait held). A failed one stands at a wait
+        frame (the lift held where it is measured), warned once per hold, to the limit of the wait the check
+        belonged to (from its first need); a pass lets the stage go on. Kept through a pause, judged when running."""
+        from types import SimpleNamespace as NS
+
+        g_ = self.withdraw_guard
+        if paused:
+            return NS(hold=False)
+        if self.commands.status != "running" or self.ms.phase != g_["phase"]:
+            self.withdraw_guard = None
+            if g_["held"] and self._wait_open():
+                self.commands.end_wait(t)
+            return NS(hold=False)
+        if g_["checked_t"] == float(t):
+            return NS(hold=g_["held"])
+        g_["checked_t"] = float(t)
+        # the wait the check belonged to runs to the first moving DRIVE (Codex PR-b round 8 P2-1, round 9 P2-1): a
+        # hold released, or an output that never went out (a grid still installing), past its limit ends
+        self.hooks.require(t - float(g_["since"]) <= self.GRID_WAIT_S, "grid_wait_timeout:withdraw")
+        # the stand the adoption judged holds to the first moving DRIVE (round 8 P1-1): the stop detector and the
+        # measured speed, as the plan wait reads them
+        speed_ = truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))
+        slam_ = self.slam
+        if speed_ > 0.05:  # the plan wait's 1 s motion watch runs here too (Codex PR-b round 12 P2)
+            g_["moving_since"] = t if g_.get("moving_since") is None else g_["moving_since"]
+            self.hooks.require(t - float(g_["moving_since"]) <= 1.0, "planning_wait_moving")
+        else:
+            g_["moving_since"] = None
+        if (slam_ is not None and not slam_.get("stop_now")) or speed_ > 0.05:
+            from forklift_core.planning.pallet_mission import PlanResult
+
+            plan_ = PlanResult(False, "moving", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0)
+            evidence_ = {"cause": "moving", "speed_bound_mps": float(speed_)}
+        else:
+            # the installed straight is the one checked (round 9 P2-1: the path followed; replacing it each tick
+            # would change the layer's path key and keep its grid installing), the pose change at this tick's pose
+            p_ = NS(ctx={"stage": g_["stage"], "length_m": g_["length_m"]})
+            # (1) is judged at this tick's pose (round 10 P1-1: the put-down outline goes with the truck; nothing is
+            # followed before (2) installs its own straight)
+            start_ = self.paths["withdraw"].poses[0] if g_["stage"] == "after_settled" else None
+            value_ = self._withdraw_recheck(p_, {}, rear, start=start_)
+            plan_, evidence_ = value_["result"], dict(value_.get("evidence") or {})
+        if plan_.success:
+            if g_["held"]:
+                g_["held"] = False
+                if self._wait_open():
+                    self.commands.end_wait(t)
+                self.state.setdefault("withdraw_guard", []).append(
+                    {"stage": g_["stage"], "event": "cleared", "time_s": float(t),
+                     "start": [float(v) for v in rear]})
+            return NS(hold=False)
+        if not g_["held"]:
+            g_["held"] = True
+            if not self._wait_open():
+                self.commands.begin_wait(t)
+            row_ = {"stage": g_["stage"], "event": "blocked", "time_s": float(t), "ok": False,
+                    "status": plan_.status, "start": [float(v) for v in rear], "guard": True, **evidence_}
+            self.state.setdefault("withdraw_guard", []).append(row_)
+            kind_ = "withdraw_plan_blocked" if g_["stage"] == "before_lower" else "withdraw_blocked"
+            warn_ = getattr(self.hooks, "warn", None)
+            if warn_ is not None:
+                warn_(t, kind_, {**row_, "cause": evidence_.get("cause", "unattributed")}, key=f"{g_['stage']}:guard")
+        self.hooks.require(t - float(g_["since"]) <= self.GRID_WAIT_S, "grid_wait_timeout:withdraw")
+        return NS(hold=True)
+
+    def _pallet_at(self, rear) -> tuple:
+        """Where the carried pallet sits with the truck at ``rear``: the pose composed with the carried pallet's pose
+        relative to it (the known-pallet layer's estimate; else the nominal inserted offset straight ahead)."""
+        obstacle = self.obstacle
+        rel_ = None if obstacle is None else obstacle.get("pallet_rel")
+        source_ = "known_pallet_estimate" if rel_ is not None else "nominal_inserted_offset"
+        if rel_ is None:
+            rel_ = (float(self.geometry.inserted_offset_m), 0.0, 0.0)
+        return compose(tuple(float(v) for v in rear), tuple(float(v) for v in rel_)), source_
+
+    def _place_pallet(self, t: float) -> None:
+        """Transport plan PR-b 1: where the pallet was put down (``_pallet_at`` the truck's pose), kept in odometry
+        with the correction applied then (Codex PR-b round 4 P2-4: a pose found under a hold, re-expressed by each
+        plan's own correction, whatever the release's size). Only the return's planning world reads it
+        (``_placed_world``): the registered destination and the return scenario stay as they were (round 4 P2-5)."""
+        rear_ = tuple(float(v) for v in self.hooks.rear())
+        pose_, source_ = self._pallet_at(rear_)
+        applied_ = self._applied_now() or (0.0, 0.0, 0.0)
+        odom_ = compose(invert(tuple(applied_)), tuple(pose_))
+        self.placed_pallet = {"pose": [float(v) for v in pose_], "pose_odom": [float(v) for v in odom_],
+                              "applied": [float(v) for v in applied_], "time_s": float(t), "rear": list(rear_),
+                              "source": source_}
+        self.state["placed_pallet"] = dict(self.placed_pallet)
+
+    def _placed_world(self, scenario_):
+        """The return's planning scenario with the put-down pallet as its delivered pallet, in the correction applied
+        now (transport plan PR-b 1); the scenario itself when nothing was put down on the transport core."""
+        if not (self.real_transport_core() and self.placed_pallet is not None):
+            return scenario_
+        x_, y_, yaw_ = compose(tuple(self._applied_now() or (0.0, 0.0, 0.0)),
+                               tuple(self.placed_pallet["pose_odom"]))
+        site_ = scenario_.destination
+        return replace(scenario_, destination=replace(site_, x_m=float(x_), y_m=float(y_), yaw_rad=float(yaw_)))
+
+    def _install_withdraw(self, t: float, plan, stage: str) -> None:
+        """The checked withdraw straight as the withdraw's path and tracker (its tracker config kept)."""
         paths, trackers, state, hooks = self.paths, self.trackers, self.state, self.hooks
-        rear_ = np.asarray(hooks.rear(), dtype=float)
-        length_ = float(paths["withdraw"].length_m)
-        count_ = max(2, int(math.ceil(length_ / 0.02)) + 1)
-        s_ = np.linspace(0.0, length_, count_)
-        straight_ = np.column_stack((rear_[0] - s_ * math.cos(rear_[2]), rear_[1] - s_ * math.sin(rear_[2]),
-                                     np.full(count_, rear_[2])))
-        fields_ = {"poses": straight_, "directions": np.full(count_, -1, dtype=np.int8),
-                   "curvatures_inv_m": np.zeros(count_)}
-        if dataclasses.is_dataclass(paths["withdraw"]):
-            paths["withdraw"] = replace(paths["withdraw"], **fields_)
-        else:  # a path stand-in without dataclass fields (test rigs): a shallow copy, the planned path untouched
-            paths["withdraw"] = copy.copy(paths["withdraw"])
-            for key_, value_ in fields_.items():
-                setattr(paths["withdraw"], key_, value_)
-        state.setdefault("paths", {})["withdraw"] = hooks.path_record(paths["withdraw"])
-        trackers["withdraw"] = RearAxlePathTracker(straight_, paths["withdraw"].directions,
-                                                   paths["withdraw"].curvatures_inv_m, trackers["withdraw"].config)
+        paths["withdraw"] = plan
+        state.setdefault("paths", {})["withdraw"] = hooks.path_record(plan)
+        trackers["withdraw"] = RearAxlePathTracker(np.asarray(plan.poses, dtype=float), plan.directions,
+                                                   plan.curvatures_inv_m, trackers["withdraw"].config)
         state.setdefault("withdraw_from_stop", []).append(
-            {"time_s": float(t), "rear": [float(v) for v in rear_], "length_m": length_})
+            {"time_s": float(t), "stage": stage, "start": [float(v) for v in plan.poses[0]],
+             "length_m": float(plan.length_m)})
 
     def _s10_end(self, t: float) -> None:
         """S10 case A's end at the carry height (design 2026-11-19-known-pallet-start 3): the forks carry the pallet
@@ -1272,11 +1505,21 @@ class MissionCore:
                 hooks.require(hooks.pallet_z() > 0.06, "Pallet was not lifted")
                 transition("extract", t)
         if ms.phase == "lower" and self.commands.work_elapsed(ms.phase_started, t) > 4.5:
-            if self._real_vehicle():
+            real_core_ = self._real_vehicle() and self.real_transport_core() and self.jobs is not None
+            if real_core_ and self.settled_at is not None:
+                # transport plan PR-b 1 (2): the check dropped (a pause) is asked again -- not the confirmation
+                self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
+            elif self._real_vehicle():
                 verdict_ = self._operator_gate(t, "settled", self._operator_reached("settled"))
                 hooks.require(verdict_ != "timeout", "Lift did not reach its position")
                 if verdict_ == "reject":
                     hooks.require(False, "Pallet did not settle onto destination floor (operator)")
+                elif verdict_ == "confirm" and real_core_:
+                    # transport plan PR-b 1: where the pallet now stands, then (2) the withdraw checked again on a
+                    # grid holding a scan taken after this confirmation
+                    self._place_pallet(t)
+                    self.settled_at = float(t)
+                    self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
                 elif verdict_ == "confirm":
                     transition("withdraw", t)
             else:
@@ -1396,6 +1639,7 @@ class MissionCore:
                                                     retry_on=("invalid_start", "no_path"))
                     else:
                         sc_ = scenario if slam is None else slam.get("return_scenario", slam.get("transport_scenario", scenario))
+                        sc_ = self._placed_world(sc_)  # transport plan PR-b 1: around the put-down pallet
                         payload = self._leg_payload("return", grid_world(sc_), start_,
                                                     {**grid_kwargs("return", sc_.destination),
                                                      **return_turnaround_kwargs(frozen=True)},
@@ -3203,8 +3447,12 @@ class MissionCore:
         if stalled and goal_heading_miss and not real_end_:
             # (on the transport core the stand is a whole second from the first stop, Codex PR-b round 3 P2-1)
             ms.slam_stall_ticks = max(ms.slam_stall_ticks, ticks_for(1.0, dt) - 1)
-        ms.slam_stall_ticks = ms.slam_stall_ticks + 1 if stalled else 0
-        if (ms.slam_stall_ticks >= ticks_for(1.0, dt) and self.real_transport_core() and not d7_owned
+        # the transport core's stand: a whole second from the first measured stand (the loop's ``still_since``),
+        # not the stopped ticks counted (Codex PR-b round 4 P3); its counter stays at zero, so no counted branch below
+        # (the synchronous stall replan, the docking retry) takes the stand first
+        ms.slam_stall_ticks = ms.slam_stall_ticks + 1 if (stalled and not real_end_) else 0
+        stand_since_ = slam.get("still_since") if (real_end_ and stalled) else None
+        if (real_end_ and stalled and stand_since_ is not None and float(t) - float(stand_since_) >= 1.0 - 1e-9
                 and not tracking.at_cusp and not tracking.off_path):
             # transport plan PR-b 1: stood 1 s at the final goal outside its tolerance -- a warning and a record, and
             # the mission goes on from where the truck stands (the return arrives here, the transport lowers here); no
@@ -3212,7 +3460,7 @@ class MissionCore:
             ms.slam_stall_ticks = 0
             row_ = {"phase": ms.phase, "position_error_m": float(tracking.position_error_m),
                     "yaw_error_rad": float(tracking.yaw_error_rad), "failure": tracking.failure,
-                    "rear": [float(v) for v in rear]}
+                    "rear": [float(v) for v in rear], "stand_since_s": float(stand_since_)}
             state.setdefault("endpoint_off_tolerance", []).append({"time_s": float(t), **row_})
             warn_ = getattr(hooks, "warn", None)
             if warn_ is not None:
@@ -9235,7 +9483,7 @@ class MissionCore:
     ASYNC_FRESH_DEPTH_S = 2.0
     ASYNC_STAND_CONFIRM_S = 2.0  # how long a finished plan waits for the stop detector before it is dropped
     GRID_WAIT_S = 10.0  # transport plan PR-b 3: the planning grid's wait from the first need (as the release wait)
-    GRID_SITES = ("live_leg", "release")  # the real truck's plans asked on the applied correction's grid
+    GRID_SITES = ("live_leg", "release", "withdraw")  # the real truck's plans asked on the applied correction's grid
 
     def real_transport_core(self) -> bool:
         """Transport plan PR-b: the real truck's transport core behaviour (off: every call as before)."""
@@ -9245,14 +9493,19 @@ class MissionCore:
         waits = self.commands.waits
         return bool(waits) and waits[-1][1] is None
 
-    def _grid_ok(self) -> bool:
+    def _grid_ok(self, newer_than=None) -> bool:
         """The planning grid the worker would see is the applied correction's: the obstacle block's correction is the
-        one applied now and its grid is installed (transport plan PR-b 3)."""
+        one applied now and its grid is installed (transport plan PR-b 3) -- with ``newer_than``, a grid holding a scan
+        whose first beam is later than it (PR-b 1: a fresh observation, a retry on a newer grid)."""
         applied_ = self._applied_now() or (0.0, 0.0, 0.0)
-        return (tuple(float(v) for v in self.obstacle["applied"]) == tuple(applied_)
-                and bool(getattr(self.hooks, "grid_ready", lambda: True)()))
+        if tuple(float(v) for v in self.obstacle["applied"]) != tuple(applied_):
+            return False
+        ready_ = getattr(self.hooks, "grid_ready", None)
+        if ready_ is None:
+            return True
+        return bool(ready_() if newer_than is None else ready_(newer_than))
 
-    def _ask(self, site: str, submit, undo, t: float, rear) -> None:
+    def _ask(self, site: str, submit, undo, t: float, rear, newer_than=None) -> None:
         """A plan for ``site``: ``submit(t, rear)`` asks the worker, building its start and grid at that instant. Off
         the transport core it is asked now (every call as before). On it, it waits -- the plan wait open, one wait
         from the first need through drops and re-asks -- until the applied correction's grid is installed, at most
@@ -9264,14 +9517,19 @@ class MissionCore:
             self.grid_since = float(t)
         if not self._wait_open():
             self.commands.begin_wait(t)
-        self.grid_need = SimpleNamespace(site=site, submit=submit, undo=undo)
+        self.grid_need = SimpleNamespace(site=site, submit=submit, undo=undo, newer_than=newer_than)
         self._grid_try(t, rear)
+
+    @staticmethod
+    def _grid_wait_moving(t: float, truth_speed) -> bool:
+        """The plan wait's motion test (4d-1): the safety speed's bound, or the speed, over 0.05 m/s."""
+        return (truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))) > 0.05
 
     def _grid_try(self, t: float, rear) -> None:
         need = self.grid_need
         # the limit first (Codex PR-b round 1 P2-3): a grid ready only past it, or a re-ask after a late drop, ends too
         self.hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{need.site}")
-        if self._grid_ok():
+        if self._grid_ok(getattr(need, "newer_than", None)):
             self.grid_need = None
             self._asking = need
             try:
@@ -9283,6 +9541,7 @@ class MissionCore:
         """A pause, a cancel or the mission's end while a plan waits for its grid: the wait closes, the site's own
         undo asks it again when the mission runs."""
         need, self.grid_need, self.grid_since = self.grid_need, None, None
+        self._moving_carry = None
         if need is not None:
             if self._wait_open():
                 self.commands.end_wait(t)
@@ -9387,7 +9646,7 @@ class MissionCore:
             payload = self._leg_payload("transport", hooks.grid_world(options.scenario), start, grid_kw,
                                         retry_on=("invalid_start",) if options.grid_planning else ())
         else:
-            world_ = hooks.grid_world(need["return_scenario"])
+            world_ = hooks.grid_world(self._placed_world(need["return_scenario"]))  # PR-b 1: the put-down pallet
             payload = self._leg_payload("return", world_, start, grid_kw,
                                         retry_on=("invalid_start",) if options.grid_planning else (),
                                         extra_kw=self._return_backoff_kwargs(world_))
@@ -9544,8 +9803,17 @@ class MissionCore:
             if paused or self.commands.status != "running":
                 self._grid_drop(t)
                 return SimpleNamespace(hold=False)
+            # the plan wait's motion watch runs while the ask waits for its grid too (Codex PR-b round 11 P2): one
+            # start for the whole wait, carried into the job asked from it; a stand clears it
+            if self._grid_wait_moving(t, truth_speed):
+                self._moving_carry = t if self._moving_carry is None else self._moving_carry
+                hooks.require(t - self._moving_carry <= 1.0, "planning_wait_moving")
+            else:
+                self._moving_carry = None
             self._grid_try(t, rear)
             return SimpleNamespace(hold=True)
+        if p is None and self.withdraw_guard is not None:
+            return self._withdraw_guard_tick(t, rear, paused, truth_speed)
         if p is None:
             if self.fresh_depth_wait is not None:
                 since, stamp = self.fresh_depth_wait
@@ -9569,14 +9837,24 @@ class MissionCore:
             return SimpleNamespace(hold=False)
         moving_ = (truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))) > 0.05
         if moving_:  # 4d-1: a safety speed (the runner passes the true speed exactly in the simulation)
-            p.moving_since = t if p.moving_since is None else p.moving_since
+            # a re-ask inside the same wait keeps the watch's start (Codex PR-b round 10 P2)
+            carry_ = getattr(self, "_moving_carry", None)
+            p.moving_since = (carry_ if carry_ is not None else t) if p.moving_since is None else p.moving_since
             hooks.require(t - p.moving_since <= 1.0, "planning_wait_moving")
         else:
             p.moving_since = None
+            self._moving_carry = None
+        if self.real_transport_core() and p.site == "withdraw" and self.grid_since is not None:
+            # PR-b 1: the limit runs from the first need to the adoption, whatever the answer's state -- not come
+            # (Codex PR-b round 5 P2-1), kept for the stand confirmation (round 6 P2-2), or taken past it (round 4
+            # P2-3: not taken, the wait's own end, as a grid ready only past the limit)
+            hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, "grid_wait_timeout:withdraw")
         out = p.answer if p.answer is not None else self.jobs.poll(p.job)
         if out is None:
             return SimpleNamespace(hold=True)
         why = self._job_invalid(p, t, rear)
+        if why is None and moving_ and self.real_transport_core() and p.site == "withdraw":
+            why = "moving"  # PR-b 1 (Codex PR-b round 9 P1): the adoption's stand is the guard's -- the speed bound too
         if why == "moving" and (p.answered_s is None or t - p.answered_s <= self.ASYNC_STAND_CONFIRM_S):
             # The stop detector confirms a stand some ticks after the wheels stop (Isaac d8e_p: a plan asked as the
             # truck came to rest came back 0.18 s later, 0.3 s before the confirmation, and was dropped). The
@@ -9592,9 +9870,23 @@ class MissionCore:
         self.pending = None
         # transport plan PR-b 3: a correction drop of a grid plan keeps the wait (re-asked on the new grid inside it)
         keep_wait_ = self.real_transport_core() and why == "correction" and p.site in self.GRID_SITES
+        # PR-b 1 (Codex PR-b round 7 P2): a withdraw answer dropped as ``moving`` (the stand never confirmed) is asked
+        # again inside the same wait -- the first need's limit and the scan floor it waited for go on
+        keep_wait_ = keep_wait_ or (self.real_transport_core() and why in ("moving", "drift", "slam_mode")
+                                    and p.site == "withdraw")  # round 9 P2-2: drift and slam_mode alike
+        if p.site == "withdraw":
+            p.first_need_s = self.grid_since  # the guard's limit is the wait's (Codex PR-b round 7 P1)
+        if (self.real_transport_core() and p.site == "withdraw" and why is None and ok and isinstance(value, dict)
+                and getattr(value.get("result"), "success", False)):
+            value = self._withdraw_recheck(p, value, rear)  # Codex PR-b rounds 5-6: true here, on this grid
+            out = (ok, value)
+        if (self.real_transport_core() and p.site == "withdraw" and why is None and ok
+                and isinstance(value, dict) and not getattr(value.get("result"), "success", True)):
+            keep_wait_ = True  # PR-b 1: a blocked withdraw is asked again on a newer grid inside the same wait
         if not keep_wait_:
             self.commands.end_wait(t)
             self.grid_since = None
+            self._moving_carry = None
         record = state["async_plans"][-1]
         record.update(finished_s=float(t), wall_s=hooks.wall() - p.wall, ok=bool(ok), dropped=why,
                       taken=self._plan_context(rear, self._applied_now()))
@@ -9603,6 +9895,7 @@ class MissionCore:
             return SimpleNamespace(hold=True)
         if why is not None:
             if keep_wait_ and getattr(p, "grid", None) is not None:
+                self._moving_carry = p.moving_since  # the motion watch goes on with the re-ask (round 10 P2)
                 # transport plan PR-b 3 (Codex PR-b round 1 P2-2): asked again on the new correction's grid from this
                 # tick -- the plan wait stays visible, no tracker tick runs between the drop and the re-ask
                 record["dropped"] = why
@@ -9614,16 +9907,20 @@ class MissionCore:
         if not ok and p.site == "scene_replan":
             self.scene_replan.abort("async_plan_failed")  # its record closed (Codex impl round 1 P3)
         hooks.require(ok, f"async_plan_failed:{str(value).splitlines()[0] if value else ''}")
-        {"observe": self._observe_finish, "release": self._release_finish,
-         "live_leg": self._live_leg_finish, "dock": self._dock_finish,
-         "observe_failed": self._observe_failed_finish, "scene_replan": self._scene_finish}[p.site](p, value, t, rear)
-        return SimpleNamespace(hold=True)
+        taken_ = {"observe": self._observe_finish, "release": self._release_finish,
+                  "live_leg": self._live_leg_finish, "dock": self._dock_finish,
+                  "observe_failed": self._observe_failed_finish, "scene_replan": self._scene_finish,
+                  "withdraw": self._withdraw_finish}[p.site](p, value, t, rear)
+        # PR-b 1 (Codex PR-b round 6 P1-2): check (1) taken, the lower starts in this very tick -- on the grid the check
+        # was rechecked on (the installs run at the tick's head), no tick between the adoption and the lift's move
+        return SimpleNamespace(hold=taken_ != "lowering")
 
     def _drop(self, p, t: float, why: str, *, count: bool) -> None:
         if self.pending is p:
             self.pending = None
             self.commands.end_wait(t)
             self.grid_since = None  # the wait closed: a later need starts its own limit (Codex PR-b round 1 P2-5)
+            self._moving_carry = None
             self.jobs.discard(p.job)
             self.state["async_plans"][-1].update(finished_s=float(t), dropped=why)
         if (count and why == "correction" and p.site == "live_leg" and (p.ctx or {}).get("turnaround")):

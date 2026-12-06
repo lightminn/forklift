@@ -24,6 +24,7 @@ from forklift_core.perception.pallet_geometry import (
 from .geometry import (
     Bounds,
     Footprint,
+    FootprintCollisionChecker,
     Pose2D,
     Rectangle,
     collision_free_path,
@@ -671,6 +672,40 @@ def _straight_plan(start, goal, direction, obstacles, footprint, bounds, clearan
         distance,
         0,
     )
+
+
+def withdraw_from_stop(start, length_m, obstacles, footprint, bounds, clearance_m, occupancy=None, pallet=None):
+    """The withdraw straight from where the truck stands (transport plan PR-b 1): back along the stop's own heading,
+    ``length_m`` long, checked as the mission plan's withdraw (``_straight_plan``: the unloaded footprint, the slot
+    props, the planning grid -- the start pose too). Returns the plan and its evidence: on a collision the samples the
+    footprint hits, their count and the first of them (the grid keeps no source of a return, so no cause is told --
+    ``withdraw_plan_blocked`` records it as unattributed). ``pallet`` (before the lower, Codex PR-b round 4 P1):
+    ``{"pose", "length_m", "width_m"}`` where the pallet will be put down -- its outline must be free of the props and
+    the grid too (no clearance: it is the load's own outline), else ``pallet_outline_collision``."""
+    if pallet is not None:
+        half_ = float(pallet["length_m"]) / 2
+        outline_ = Footprint(half_, half_, float(pallet["width_m"]) / 2)
+        at_ = np.asarray(pallet["pose"], dtype=float)
+        checker_ = (FootprintCollisionChecker(obstacles, outline_, bounds) if occupancy is None
+                    else make_checker(obstacles, outline_, bounds, occupancy))
+        if not checker_.free(at_, 0.0):
+            return (PlanResult(False, "pallet_outline_collision", np.empty((0, 3)), np.empty(0, dtype=np.int8),
+                               np.empty(0), 0.0, 0),
+                    {"pallet_outline_blocked": True, "pallet_pose": [float(v) for v in at_]})
+    goal = Pose2D(start.x_m - length_m * cos(start.yaw_rad), start.y_m - length_m * sin(start.yaw_rad), start.yaw_rad)
+    plan = _straight_plan(start, goal, -1, obstacles, footprint, bounds, clearance_m, occupancy)
+    if plan.success:
+        return plan, {}
+    count = max(1, ceil(float(length_m) / 0.04))
+    fractions = np.linspace(0, 1, count + 1)
+    samples = np.column_stack((start.x_m + fractions * (goal.x_m - start.x_m),
+                               start.y_m + fractions * (goal.y_m - start.y_m), np.full(count + 1, start.yaw_rad)))
+    checker = (FootprintCollisionChecker(obstacles, footprint, bounds) if occupancy is None
+               else make_checker(obstacles, footprint, bounds, occupancy))
+    hit = [k for k, pose in enumerate(samples) if not checker.free(pose, clearance_m)]
+    return plan, {"blocked_samples": len(hit), "samples": len(samples),
+                  "first_blocked": None if not hit else [float(v) for v in samples[hit[0]]],
+                  "first_blocked_m": None if not hit else float(fractions[hit[0]] * float(length_m))}
 
 
 def _append_straight(first, second):

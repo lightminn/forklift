@@ -4,10 +4,10 @@ installed the plan waits (wheels 0, the plan wait open), at most ``GRID_WAIT_S``
 ``grid_wait_timeout``. One wait spans the grid wait, the submit and any correction drop and re-ask; a correction drop
 inside the limit does not count towards the drop limit."""
 
-from forklift_core.mission.core import MissionCore
-
 from real_loop_rig import Rig
 from test_real_loop_withdrawn_close import run_until
+
+from forklift_core.mission.core import MissionCore
 
 CORE = {"real_transport_core": True}
 
@@ -16,7 +16,7 @@ def gated(ready_after_s=None):
     """A rig whose planning grid is withheld from the transport's start for ``ready_after_s`` (None: never)."""
     box = {"since": None}
 
-    def grid_ready():
+    def grid_ready(newer_than_s=None):  # the hook contract: a floor for check (2)
         r = box["rig"]
         if r.core.ms.phase not in ("transport", "return_home"):
             return True
@@ -143,8 +143,9 @@ def test_a_correction_drop_is_asked_again_in_the_same_tick_so_the_plan_wait_neve
 
 def test_a_grid_ready_only_past_the_limit_still_ends_the_wait():
     """Codex PR-b round 1 P2-3: the limit is judged before the readiness -- a late grid does not submit."""
-    import pytest
     from types import SimpleNamespace
+
+    import pytest
 
     from forklift_core.live.real_assembly import RealRequireFailed
 
