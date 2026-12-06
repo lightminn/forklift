@@ -645,8 +645,10 @@ class Rig:
             c, s_ = math.cos(yaw), math.sin(yaw)
             rel = (c * (px - x) + s_ * (py - y), -s_ * (px - x) + c * (py - y), pyaw - yaw)
             self._carry = ("carried", rel)
-        elif self._carry is not None and self._carry[0] == "carried" and (
-                ph not in ("extract", "transport", "lower") or (ph == "lower" and self.core.settled_at is not None)):
+        elif self._carry is not None and self._carry[0] == "carried" and ph == "lower" \
+                and self.core.settled_at is not None:
+            self._carry = ("placed", self._carried_now(self._carry[1]))  # at the answer, the truck's pose then
+        elif self._carry is not None and self._carry[0] == "carried" and ph not in ("extract", "transport", "lower"):
             self._carry = ("placed", self._carried_now(self._carry[1], self._carry_last))  # where the lowering ended
         if self._carry is not None and self._carry[0] == "carried":
             self._carry_last = tuple(self.loop.odom_pose)

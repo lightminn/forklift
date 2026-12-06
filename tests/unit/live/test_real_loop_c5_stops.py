@@ -97,7 +97,7 @@ def test_a_carried_pallet_that_reflects_stands_the_extract_with_bounded_cause_ro
     assert r.core.ms.phase == "extract" and not moving(r.loop_drives(k))
     cz = rows(r, "cap_zero")
     assert 1 <= len(cz) and len(cz) - n0 <= 2, [(e["reason"], e["check"]) for e in cz]
-    assert all("written" in e and e["check"] in ("layer", "residual", "measured", "opposite", "opposite_arc",
+    assert all("written" in e and e["check"] in ("layer", "residual", "measured", "opposite",
                                                    "key_wait") for e in cz), cz
     r.carried_returns = False
     run_until(r, lambda rec: r.core.commands.status in ENDED, limit=30000)
@@ -174,6 +174,9 @@ def test_an_injected_scan_on_the_withdraw_stops_the_drive_on_the_tick_it_is_inst
     assert cap is not None and cap[1] == 0.0, cap
     drives = r.loop_drives(k)
     assert drives and not moving(drives), drives
+    # the cause on that same tick: the box's cells occupied (Codex PR-c1 impl round 3 P2)
+    row = [e for e in rows(r, "cap_zero") if e["time"] == cap[0]]
+    assert row and "occupied" in row[-1]["reason"], (row, rows(r, "cap_zero")[-3:])
 
 
 def test_a_real_transition_holds_until_its_own_result_is_installed():
@@ -201,11 +204,12 @@ def test_a_real_transition_holds_until_its_own_result_is_installed():
 
 
 def test_a_box_before_the_pallet_face_stands_the_approach_before_the_exemption_opens():
-    """Restored source-plan stop test, with its boundary: a separate box 10 cm in front of the pallet face, on the
-    approach line, stands the approach (the layer's own stop: the D5 exemption opens only at the insert); the box gone,
-    the transport completes. Inside the insert the D5 bypass region (the pallet grown by BYPASS_BAND_ALONG_M 0.60 and
-    BYPASS_BAND_ACROSS_M 0.20, real safety wiring design 7.2) is the operator's on-screen confirmation, not the
-    layer's: a box 1 cm in front of the face or beside the pallet inside it is not stopped by the layer."""
+    """Restored source-plan stop test, with its boundary (Codex PR-c1 impl round 3): before the D5 exemption is
+    installed, and outside it, the layer stops -- a separate box 10 cm in front of the pallet face, on the approach
+    line, stands the approach with no exemption installed; the box gone, the transport completes. While the exemption
+    is active, its rectangle (the pallet grown by BYPASS_BAND_ALONG_M 0.60 and BYPASS_BAND_ACROSS_M 0.20, real safety
+    wiring design 7.2; on the operating run the rectangle the operator confirmed on screen) is the operator's
+    confirmation, not the layer's: a box 1 cm in front of the face or beside the pallet inside it is not stopped."""
     from real_loop_rig import PALLET
 
     r = rig()
@@ -215,7 +219,40 @@ def test_a_box_before_the_pallet_face_stands_the_approach_before_the_exemption_o
     run_until(r, lambda rec: r.core.ms.phase == "approach" and abs(r.loop.speed.signed_mps) > 0.02, limit=30000)
     r.tick(1500)
     assert r.core.ms.phase == "approach"
+    assert r.layer.exempt is None  # the stand is the layer's: no D5 exemption installed yet
     assert box[0] - box[2] - (r.loop.odom_pose[0] + r.layer.body.front_m) >= 0.05
     r.extra_boxes = ()
+    run_until(r, lambda rec: r.core.commands.status in ENDED, limit=30000)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_scan_across_the_loading_transition_is_placed_unsuppressed_and_stands_the_transport_while_occupied():
+    """Stop test (the loading transition, Codex PR-c1 impl round 3 P2): the revolution across extract -> transport
+    (first beam before the change, last after) is refused by the gate (off:segment, as the real gate does for a span
+    across a change) and still placed whole -- its return of a box on the transport's way is occupied and the
+    transport stands while those cells stay occupied; later revolutions without the box clear them and the transport
+    completes. (A reflection of the carried pallet itself lies under the loaded body, which the permission does not
+    check, and the rig's transport moves away from it: no stop is expected for that one.)"""
+    r = rig()
+    r.layer.inside_free_gate = lambda first_s, last_s, margin_s: "off:segment"
+    run_until(r, lambda rec: r.core.ms.phase == "transport", limit=30000)
+    t_change = r.loop._t(r.now)  # noqa: SLF001
+    box = behind(r, 0.45)
+    r.extra_boxes = (box,)
+    nxt = r._next_scan_ns  # noqa: SLF001
+    run_until(r, lambda rec: r._next_scan_ns != nxt, limit=50)  # noqa: SLF001 -- one revolution across the change
+    r.extra_boxes = ()
+    t_scan = r.loop._t(r.now) - 0.1  # noqa: SLF001 -- its first beam
+    assert t_scan < t_change, (t_scan, t_change)
+    for _ in range(50):  # until the installed result holds it
+        k = len(r.transport.sent)
+        r.tick()
+        newest = r.layer.installed_newest_s()
+        if newest is not None and newest >= t_scan - 1e-9:
+            break
+    assert not moving(r.loop_drives(k))
+    assert any("occupied" in e["reason"] for e in rows(r, "cap_zero")[-3:]), rows(r, "cap_zero")[-3:]
+    verdicts = [e for e in rows(r, "inside_free") if abs(e["first_s"] - t_scan) < 1e-6]
+    assert verdicts and verdicts[-1]["verdict"] == "off:segment", rows(r, "inside_free")[-3:]
     run_until(r, lambda rec: r.core.commands.status in ENDED, limit=30000)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")

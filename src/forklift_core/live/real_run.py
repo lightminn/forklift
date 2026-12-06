@@ -876,7 +876,10 @@ class HilPallet:
         stay in the lower until check (2) answers; Codex PR-c1 impl round 2 P2)."""
         bx, by, hl, hw, byaw = self.box
         if self.state is not None and self.state[0] == "carried" and phase == "lower" and settled:
-            phase = "settled"  # put down: no longer carried
+            # put down at the truck's pose when the answer is first seen (Codex PR-c1 impl round 3 P2: not the pose of
+            # the scan before it)
+            px, py, pyaw = self._at(pose, self.state[1])
+            self.state = ("placed", (px, py, hl, hw, pyaw))
         if self.state is None and phase in self.CARRIED:
             x, y, yaw = pose
             c, s = math.cos(yaw), math.sin(yaw)
