@@ -453,7 +453,9 @@ class Rig:
                               occupancy=(lambda: loop_box["loop"].planning_occupancy()) if real_layer else None,
                               # U3b-2: the operating run without a depth source checks the D5 confirmation's region
                               confirmed_region=(lambda: loop_box["loop"].confirmed_region())
-                              if operating and no_depth else None)
+                              if operating and no_depth else None,
+                              # 10b-3b: a C mission's stage grids from the loop (the production wiring)
+                              c_grids=(lambda c: loop_box["loop"].c_planning_grids(c)) if real_layer else None)
         base_cfg = cfg or replace(ra.load_s10a(ROOT / "config/real/s10a.yaml"), map_id="hall-1", pallet_depth_m=0.6,
                                   pallet_width_m=0.4, check_pallet_pose=PALLET)
         settings = {"drive_acceleration_mps2": 0.3, "lift_rate_mps": 0.05, "lift_target_m": 0.08,

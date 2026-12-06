@@ -33,13 +33,14 @@ from forklift_core.planning.pallet_mission import PalletSite, TransportScenario
 ADOPTION_HOOKS = frozenset({
     "grid_kwargs", "grid_world", "live_mission_ready", "live_mission_start", "wall", "require", "lift_position",
     "path_record", "write_paths", "show_path", "echo", "record_json", "snapshot", "slam_odom_base",
+    "c_grid_kwargs",  # 10b-3b: a C mission's stage grids
 })
 
 
 # The first-frame stand and the S10 end at the lift read these (design 4); the follow / command / permission tick's
 # table is 4c's, with its loop.
 STAND_AND_END_HOOKS = frozenset({"known_pocket_frame", "build_pocket_check", "require", "operator_check",
-                                 "lift_position", "build_bypass_pocket_check"})
+                                 "lift_position", "build_bypass_pocket_check", "build_c_pocket_check"})
 
 # The control tick's hooks on S10-A's phases (docs/design/2026-11-19-real-loop.md 6; read every tick, by name or
 # called, in follow / docking_and_stall / cusp_and_observe_recovery / command / permission / assemble_command).
@@ -49,7 +50,7 @@ TICK_HOOKS = frozenset({
     "plan_return_leg", "plan_observation_leg", "safety_speed", "steering_position", "dump_tracking", "path_stats",
     "path_record", "wall", "lift_position", "save_npz", "known_pocket_frame", "build_pocket_check", "operator_check",
     "echo", "record_json", "snapshot", "write_paths", "show_path", "add_path_display", "now_s",
-    "build_bypass_pocket_check",
+    "build_bypass_pocket_check", "build_c_pocket_check",
 })
 
 # the pocket check's exemption bands (sim/isaac/pocket_check.py PocketConfig band_along_m / band_across_m): the D5
@@ -122,8 +123,9 @@ class RealHooks:
 
     def __init__(self, *, lift_m, odom_base, ready, started, record, geometry, occupancy=None,
                  pocket_frame=None, pocket_check=None, operator=None, tick=None, layer=None,
-                 confirmed_region=None) -> None:
+                 confirmed_region=None, c_grids=None) -> None:
         self._confirmed_region = confirmed_region  # () -> the region this mission's D5 confirmation named (U3b-2)
+        self._c_grids = c_grids  # 10b-3b: (c) -> a C mission's grid kwargs (the loop's ``c_planning_grids``)
         self._lift_m, self._odom_base, self._ready, self._started = lift_m, odom_base, ready, started
         self._record, self._occupancy, self._geometry = record, occupancy, geometry
         # PR 7 supplies the depth frame and the check (until then: no frame -- 4a's wait ends the mission); the
@@ -288,6 +290,25 @@ class RealHooks:
             cx, cy, clen, cwid, cyaw = (float(v) for v in confirmed)
             check = BypassPocketCheck((cx, cy), clen, cwid, cyaw)
         return check
+
+    def build_c_pocket_check(self, region):
+        """10b-3b: a C mission's check -- the bypass form on its frozen ``c_region`` itself (not A's band: C's
+        confirmation binds that rectangle, R9), built only. On the operating run the confirmed region must be that
+        very rectangle (``c_region_mismatch`` otherwise; none: ``d5_confirmation_missing``)."""
+        cx, cy, length, width, yaw = (float(v) for v in region)
+        if self._confirmed_region is not None:
+            confirmed = self._confirmed_region()
+            if confirmed is None:
+                raise RealRequireFailed("d5_confirmation_missing")
+            if len(confirmed) != 5 or any(abs(float(a) - b) > 1e-9
+                                          for a, b in zip(confirmed, (cx, cy, length, width, yaw))):
+                raise RealRequireFailed("c_region_mismatch")
+        return BypassPocketCheck((cx, cy), length, width, yaw)
+
+    def c_grid_kwargs(self, c) -> dict:
+        """10b-3b: a C mission's ``plan_transport`` grids (``occupancy`` and ``stage_occupancy``) from the loop; {}
+        without a layer."""
+        return {} if self._c_grids is None else dict(self._c_grids(c))
 
     def operator_check(self, request):
         return None if self._operator is None else self._operator(request)
@@ -462,10 +483,11 @@ class FrozenSubmit:
     start_rear: tuple | None = None
     register_serial: int | None = None
     b: dict | None = None
+    c: dict | None = None  # 10b-3b: C's frozen region and plan inputs
 
 
 def freeze_submit(core: MissionCore, *, kind: str = "A", start_rear=None, register_serial=None,
-                  b: dict | None = None) -> FrozenSubmit:
+                  b: dict | None = None, c: dict | None = None) -> FrozenSubmit:
     """At the approval (the commands' accepted mission): refused when the list moved since that submit's revision --
     the pose it was approved on is no longer the one registered."""
     cmds, tb = core.commands, core.targets
@@ -482,7 +504,8 @@ def freeze_submit(core: MissionCore, *, kind: str = "A", start_rear=None, regist
                         (float(p.x_m), float(p.y_m), float(p.yaw_rad)),
                         (float(d.x_m), float(d.y_m), float(d.yaw_rad)), int(mission.targets_revision),
                         kind=str(kind), start_rear=None if start_rear is None else tuple(float(v) for v in start_rear),
-                        register_serial=register_serial, b=None if b is None else dict(b))
+                        register_serial=register_serial, b=None if b is None else dict(b),
+                        c=None if c is None else dict(c))
 
 
 def known_request(core: MissionCore, t: float, rear, frozen: FrozenSubmit, *, base_scenario, wait_pose,
@@ -501,6 +524,8 @@ def known_request(core: MissionCore, t: float, rear, frozen: FrozenSubmit, *, ba
     inputs = {"scenario": scenario, "wait_pose": wait_pose, "pickup_bounds": pickup_bounds, "pickup_zone": pickup_zone}
     if frozen.kind == "B":  # 10b-2: the approach alone
         return core.b_approach_request(t, rear, inputs, frozen.pose, frozen.targets_revision, frozen.b)
+    if frozen.kind == "C":  # 10b-3b: A's whole mission on the C geometry and grids
+        return core.c_mission_request(t, rear, inputs, frozen.pose, frozen.targets_revision, frozen.c)
     return core.known_pallet_request(t, rear, inputs, frozen.pose, targets_revision=frozen.targets_revision)
 
 

@@ -1629,7 +1629,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                               pocket_check=None if sources.depth is None else (
                                   lambda *a: _register_check(box, sources.depth, a)),
                               operator=lambda r: box["loop"].operator_check(r), tick=tick, layer=layer,
-                              occupancy=lambda: box["loop"].planning_occupancy())
+                              occupancy=lambda: box["loop"].planning_occupancy(),
+                              c_grids=lambda c: box["loop"].c_planning_grids(c))  # 10b-3b
         core = asm.assemble(
             cfg=cfg, loaded_map_id=prep.map_id, geometry=prep.geometry, pallet_geometry=None, kinematics=kin,
             settings=prep.settings, planner_config=prep.planner, travel_config=prep.planner,

@@ -29,6 +29,12 @@ APPROACH_GAP_M = 0.10                    # the tips' nominal standoff before the
 # builds every non-observe tracker with position_tolerance_m 0.008 and the approach's yaw tolerance 0.02 rad, and the
 # insertion starts from the pose it counts as arrived (tools/bundled_pallet_model.py APPROACH_ARRIVE_M / _YAW_RAD)
 TRACKER_LATERAL_M = 0.008
+# 10b-3b (lead 2026-12-06): the odometry terms over the C route have no measurement yet -- stated nominal values the
+# mission carries with ``c_odom_terms_nominal``; never a refusal by themselves (a measured value replaces them)
+E_REL_NOMINAL_RAD = math.radians(1.0)    # odometry yaw over the C route
+DPSI_CMD_NOMINAL_RAD = 0.005             # yaw in a command's life
+E_LAT_NOMINAL_M = 0.010                  # odometry lateral error
+E_ALONG_NOMINAL_M = 0.010                # odometry along error
 TRACKER_YAW_RAD = 0.02
 YAW_STEPS = 41                           # the face yaw sampled over its error (a corner is not monotonic in yaw)
 PAD_M = 1e-4                             # what the sampling may miss, at a few degrees of yaw: far below this

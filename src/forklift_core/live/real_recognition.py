@@ -134,6 +134,8 @@ class Registration:
 
 
 ACCURACY_GATES = rw.B_GATES_PROJECTED + ("opening_blocked",)
+# 10b-3b-1: the C mission runs on the rig only (tests lift this); 10b-3b-2 opens C and C_reverse with their gates
+C_MISSION_OPEN = False
 _REGISTRABLE = {"B": rw.B_STATUSES, "C": ("c_result",)}
 
 
@@ -696,8 +698,9 @@ class Recognition:
         if o.stage in ("B", "C"):
             if serial is None or serial != o.register_serial:
                 return "registration_changed"
-            # 10b-2 (plan 1.1): B opens as an approach-only mission with evidence_pending; C waits for 10b-3b
-            return "c_mission_not_open" if o.stage == "C" else None
+            # 10b-2 (plan 1.1): B opens as an approach-only mission with evidence_pending; C behind C_MISSION_OPEN
+            # until 10b-3b-2 opens it
+            return "c_mission_not_open" if o.stage == "C" and not C_MISSION_OPEN else None
         if serial is not None and serial != o.register_serial:
             return "registration_changed"
         return None

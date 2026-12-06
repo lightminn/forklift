@@ -53,6 +53,8 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     "build_pocket_check": (_C, False), "known_pocket_frame": (_C, False),
     "perception_capture": (_C, False), "trace_ground": (_C, True),
     "build_bypass_pocket_check": (_C, True),  # 5d: the real truck's D5 bypass only (never in the simulation)
+    "build_c_pocket_check": (_C, True),  # 10b-3b: a C mission's check on its frozen c_region (the real truck only)
+    "c_grid_kwargs": (_C, True),  # 10b-3b: a C mission's stage grids from one layer result (the real truck only)
     "far_recognition": (_C, True), "far_recognition_cancel": (_C, True), "far_recognition_mission_end": (_C, True),
     "far_recognition_poll": (_C, False), "far_recognition_submit": (_C, True), "far_recognition_zone": (_C, True),
     # control: cusp and live

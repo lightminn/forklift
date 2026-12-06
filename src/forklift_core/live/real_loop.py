@@ -1810,7 +1810,18 @@ class RealLoop:
         if self.recognition is None or m_ is None or self.core.commands.status not in ("accepted", "preparing"):
             return "A", None
         kind = self.recognition.kind_of(m_)
+        if kind == "C":
+            return kind, self._c_start_rear()
         return kind, (self.recognition.b_start_rear(m_.pallet_id) if kind == "B" else None)
+
+    def _c_start_rear(self):
+        """10b-3b: C's start reference in the map -- the B end's handoff stand (its odometry rear under the applied
+        correction now); None without a handoff."""
+        h = None if self.recognition is None else self.recognition.handoff
+        if h is None:
+            return None
+        applied = self.core._applied_now()  # noqa: SLF001 -- the applied map <- odom correction
+        return tuple(float(v) for v in compose(tuple(applied), tuple(h["end_odom_rear"])))
 
     def _b_sweep_refusal(self, booked) -> str | None:
         """10b-2 (plan "B path-following stop"): the outline through the full stop at the larger of the possible
@@ -2209,6 +2220,8 @@ class RealLoop:
             return True
         d = math.hypot(float(rear[0]) - ref[0], float(rear[1]) - ref[1])
         yaw = abs(math.atan2(math.sin(float(rear[2]) - ref[2]), math.cos(float(rear[2]) - ref[2])))
+        if kind == "C":  # 10b-3b: C starts where the handoff stands (its still tolerances, not B's START_TOL)
+            return d > D5_STILL_M or yaw > D5_STILL_RAD
         return d > START_TOL_M or yaw > START_TOL_RAD
 
     def _off_start(self, rear) -> bool:
@@ -2473,9 +2486,15 @@ class RealLoop:
             # the registered pallet's half sizes: the worker grows them by the range bound of each stored scan's
             # own sensor position (Codex 5a impl round 6 P2-1)
             rect = (x, y, yaw, depth / 2, width / 2)
+            if self.frozen.kind == "C" and self.frozen.c is not None:
+                # 10b-3b: C's lifted target is its outline under the pose error (pose_rect), not the nominal size
+                cx, cy, ln_, wd_, cyaw = (float(v) for v in self.frozen.c["pose_rect"])
+                rect = (cx, cy, cyaw, ln_ / 2, wd_ / 2)
             lay.planning_pallet = (rect, self._planning_key())
         else:
             lay.planning_pallet = None
+        # 10b-3b: a C mission's jobs return the raw snapshot and its placed scans (one result for every C grid)
+        lay.c_raw = self.frozen is not None and self.frozen.kind == "C"
 
     def planning_occupancy(self):
         """The assembly's planning-grid hook (design 1.2): the installed planning grid of the frozen pallet and the
@@ -2490,7 +2509,59 @@ class RealLoop:
     def _planning_ready(self) -> bool:
         if self.real_layer is None:
             return True
+        if self.frozen is not None and self.frozen.kind == "C" and self.real_layer.installed_c_raw() is None:
+            return False  # 10b-3b: C's grids all come from one result carrying the raw snapshot
         return self.real_layer.planning_grid(self._planning_key()) is not None
+
+    def c_planning_grids(self, c) -> dict:
+        """10b-3b (plan "Grids"): a C mission's ``plan_transport`` grids, all from the one installed layer result:
+        the raw raster for the approach search and straight (the frozen ``c_region`` is the approach's obstacle),
+        ``exempt_region(raw, c_region)`` for the insert, and the planning snapshot (the lifted target's returns
+        suppressed by ``pose_rect``) for the extract and every later stage. ``c_grid_not_ready`` (no grid-less C plan)
+        when that result is not installed."""
+        from forklift_core.live.real_assembly import RealRequireFailed
+        from forklift_core.live.real_layer import exempt_region
+        from forklift_core.perception.obstacle_grid import snapshot_to_occupancy
+
+        if self.real_layer is None:
+            return {}
+        got = self.real_layer.installed_c_raw()
+        later = self.real_layer.planning_grid(self._planning_key())
+        if got is None or later is None:
+            raise RealRequireFailed("c_grid_not_ready")
+        raw = got[0]
+        raw_occ = snapshot_to_occupancy(raw)
+        insert = snapshot_to_occupancy(exempt_region(raw, tuple(float(v) for v in c["region"])))
+        return {"occupancy": raw_occ, "stage_occupancy": {"insert": insert, "extract": later, "later": later}}
+
+    def _c_inputs_for(self, pallet_id, register_serial):
+        """10b-3b: C's plan inputs from its registration (``Recognition.registration``, stage C, the submit's serial):
+        the frozen region and outline, the spec's deck, C's straight and the approach gap -- max(physical: max(0.10,
+        along pose error + nominal ``e_along`` + stop error), grid: along pose error + the region's raster margin + the
+        stop arc at B's cap) -- and the warnings (the region's, ``c_odom_terms_nominal``, ``evidence_pending``)."""
+        from forklift_core.live import c_region as cr
+
+        rec_ = self.recognition
+        reg = None if rec_ is None else rec_.registration
+        if (reg is None or reg.stage != "C" or reg.pallet_id != pallet_id or "c_region" not in reg.extra
+                or (register_serial is not None and int(reg.register_serial) != int(register_serial))):
+            return "c_registration_missing"
+        fz = reg.extra["c_region"]
+        stop_err = (rec_.s.b_bounds or {}).get("stop_error_m")
+        stop_err = 0.0 if stop_err is None else float(stop_err)
+        along = float(fz["pose_error"][1])
+        physical = max(cr.APPROACH_GAP_M, along + cr.E_ALONG_NOMINAL_M + stop_err)
+        model, v = self._b_stop_model(), self._b_speed_cap()
+        arc = v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"])) + float(model["margin_m"])
+        grid = along + float(fz["raster"]["margin_m"]) + arc
+        warnings = [w for w in fz.get("warnings", [])] + ["c_odom_terms_nominal"]
+        if rec_.evidence_pending:
+            warnings.append("evidence_pending")
+        return {"region": [float(v_) for v_ in fz["rect"]], "pose_rect": [float(v_) for v_ in fz["pose_rect"]],
+                "deck_depth_m": float(rec_.s.spec.deck_depth_m), "deck_width_m": float(rec_.s.spec.deck_width_m),
+                "approach_gap_m": max(physical, grid), "alignment_straight_m": self.core.C_ALIGNMENT_STRAIGHT_M,
+                "stop_error_m": stop_err, "register_serial": int(reg.register_serial),
+                "gap": {"physical_m": physical, "grid_m": grid, "stop_arc_m": arc}, "warnings": warnings}
 
     def _planning_key(self):
         """The frozen pallet -- its id and its registered pose (a re-registration of the same id elsewhere is another
@@ -3509,10 +3580,13 @@ class RealLoop:
                     return
         self._attempt_judge(now_ns, t)  # 5c-2 (6, 5): after this tick's replies and installs
         kind_, start_ref_ = self._mission_start()
-        if cmds.status == "accepted" and self.frozen is None and kind_ in ("C", "stale"):
-            # 10b-2: C opens in 10b-3b; a submit naming a registration replaced since (an A one in its batch) is
-            # never run as the new registration's kind (plan 3.4) -- judged before the start check, which has no
-            # reference for either
+        from forklift_core.live import real_recognition as rreco
+
+        if cmds.status == "accepted" and self.frozen is None and (
+                kind_ == "stale" or (kind_ == "C" and not rreco.C_MISSION_OPEN)):
+            # 10b-2: C opens in 10b-3b-2 (C_MISSION_OPEN); a submit naming a registration replaced since (an A one in
+            # its batch) is never run as the new registration's kind (plan 3.4) -- judged before the start check,
+            # which has no reference for either
             cmds.terminate("cancelled", t, "c_mission_not_open" if kind_ == "C" else "registration_changed")
             return
         if self._before_arm() and self._off_mission_start(rear):
@@ -3520,11 +3594,16 @@ class RealLoop:
             return
         # the preparation (design 2.2 5)
         if cmds.status == "accepted" and self.frozen is None:
-            b_in_ = None
+            b_in_ = c_in_ = None
             if kind_ == "B":
                 b_in_ = self._b_inputs_for(cmds.mission.pallet_id)
                 if isinstance(b_in_, str):
                     cmds.terminate("cancelled", t, f"b_inputs:{b_in_}")  # round 2 P3: a head with a text
+                    return
+            if kind_ == "C":
+                c_in_ = self._c_inputs_for(cmds.mission.pallet_id, getattr(cmds.mission, "register_serial", None))
+                if isinstance(c_in_, str):
+                    cmds.terminate("cancelled", t, f"c_inputs:{c_in_}")
                     return
             # 10b-2 (plan 1.4): a B or C submit takes the operator's bound confirmation whatever the bypass says
             if self.operator_start is not None and (not self._bypassed("operator_start") or kind_ in ("B", "C")):
@@ -3562,7 +3641,14 @@ class RealLoop:
                 # stop_reach_m came with the inputs (the confirmed area and any later preview are grown by it)
                 b_in_ = {**b_in_, "preview_ok": used_.get("b_preview"), "preview_area": used_.get("b_preview_area")}
             self.frozen = freeze_submit(core, kind=kind_, start_rear=start_ref_,
-                                        register_serial=getattr(cmds.mission, "register_serial", None), b=b_in_)
+                                        register_serial=getattr(cmds.mission, "register_serial", None), b=b_in_,
+                                        c=c_in_)
+            if kind_ == "C":
+                self._emit({"t": "c_mission", "ns": int(now_ns), "mission_id": cmds.mission_id,
+                            "pallet_id": cmds.mission.pallet_id, "register_serial": self.frozen.register_serial,
+                            "start_rear": None if start_ref_ is None else list(start_ref_),
+                            "c": {k: v for k, v in c_in_.items() if k != "warnings"},
+                            "warnings": list(c_in_["warnings"])})
             if kind_ == "B":
                 self._emit({"t": "b_mission", "ns": int(now_ns), "mission_id": cmds.mission_id,
                             "pallet_id": cmds.mission.pallet_id, "register_serial": self.frozen.register_serial,
