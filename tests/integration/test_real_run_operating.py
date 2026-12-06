@@ -695,7 +695,15 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     warns: dict = {}
     for w in _events(rows, "warning"):
         warns[w.get("kind")] = warns.get(w.get("kind"), 0) + 1
-    story = (f"phases {phases[-14:]}; answered {answered}; results {end.get('results')}; latch "
+    gate_rows = _events(rows, "inside_free")
+    verdicts: dict = {}
+    for g in gate_rows:
+        verdicts[g.get("verdict")] = verdicts.get(g.get("verdict"), 0) + 1
+    tail_verdicts: dict = {}
+    for g in gate_rows[-100:]:
+        tail_verdicts[g.get("verdict")] = tail_verdicts.get(g.get("verdict"), 0) + 1
+    story = (f"gate verdicts {verdicts}, last 100 {tail_verdicts}; "
+             f"phases {phases[-14:]}; answered {answered}; results {end.get('results')}; latch "
              f"{None if latched is None else (latched.get('reason'), latched.get('phase'))}; warnings {warns}; "
              f"last status mission {None if c.status is None else c.status.get('mission')} refusal "
              f"{None if c.status is None else c.status.get('last_refusal')}")
