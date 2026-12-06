@@ -39,6 +39,11 @@ class RealCuspMonitor:
         window restarts after it (Codex PR-a independent round 1 P2-2). A tracker failure is still a stall."""
         self._obstacle_owned = bool(owned)
 
+    @property
+    def obstacle_owned(self) -> bool:
+        """The last tick's obstacle-side stand (``note_obstacle``): a release is not asked or taken on it."""
+        return self._obstacle_owned
+
     # --- the core's contract ----------------------------------------------------------------------------------------
     def holds_observe(self) -> bool:
         return False

@@ -197,3 +197,102 @@ def test_an_ask_whose_stand_broke_before_the_core_took_it_is_withdrawn_and_measu
     run_until(r, lambda rec: r.core.state.get("cusp_releases"))
     assert r.loop._t(r.now) - t_ask >= 0.5  # noqa: SLF001 -- a fresh settle on the new stand
     assert r.core.state["cusp_releases"][0]["decision"] == "released"
+
+
+def test_an_obstacle_stop_during_the_ask_withholds_the_release_until_it_clears():
+    """Codex follow-up round 1 P2-1: a layer stop (here the watchdog's ``layer_overdue``) on the tick the core would
+    take the ask -- the obstacle side's stand, not the cusp's: the ask is withdrawn and no release is decided while it
+    holds; once it clears, the settle is measured again and the release goes on."""
+    r = return_cusp(0.12)
+    run_until(r, lambda rec: getattr(r.core, "real_cusp_ready", None) is not None)
+    layer = r.core.obstacle["layer"]
+    layer.watchdog = lambda now: "layer_overdue"
+    for _ in range(25):  # 0.5 s of a held layer stop
+        r.tick()
+        assert r.core.state.get("cusp_releases") is None, "released during an obstacle stop"
+        assert getattr(r.core, "real_cusp_ready", None) is None
+    t_clear = r.loop._t(r.now)  # noqa: SLF001 -- the obstacle stand's last tick
+    layer.watchdog = lambda now: None
+    run_until(r, lambda rec: r.core.state.get("cusp_releases"))
+    assert r.loop._t(r.now) - t_clear >= 0.5  # noqa: SLF001 -- the settle measured again after it
+    assert r.core.state["cusp_releases"][0]["decision"] == "released"
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_snapshot_installing_wait_during_the_ask_withholds_the_release_until_it_clears():
+    """Codex follow-up round 2 P2: the readiness wait (``wait:snapshot_installing``) holds the truck as a layer stop
+    does -- the ask is withdrawn, nothing is released while it holds, and the settle is measured again after it."""
+    r = return_cusp(0.12)
+    run_until(r, lambda rec: getattr(r.core, "real_cusp_ready", None) is not None)
+    ready = r.loop._ready  # noqa: SLF001
+    held = {"on": True}
+    r.loop._ready = lambda now_ns, what: ("wait:snapshot_installing" if held["on"] and what == "drive"  # noqa: SLF001
+                                          else ready(now_ns, what))
+    leg0 = int(r.core.trackers["return_home"].leg_index)
+    for _ in range(25):
+        r.tick()
+        assert r.core.state.get("cusp_releases") is None, "released during a readiness wait"
+        assert int(r.core.trackers["return_home"].leg_index) == leg0
+    t_clear = r.loop._t(r.now)  # noqa: SLF001
+    held["on"] = False
+    run_until(r, lambda rec: r.core.state.get("cusp_releases"))
+    assert r.loop._t(r.now) - t_clear >= 0.5  # noqa: SLF001
+    assert r.core.state["cusp_releases"][0]["decision"] == "released"
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_wait_first_seen_at_the_send_withdraws_the_ask_made_on_that_tick():
+    """Codex follow-up round 3 P2: the readiness wait appears only at the send, after the ask was made on the same
+    tick -- the ask is withdrawn and the settle counts again from that tick, not released on the next one."""
+    r = return_cusp(0.12)
+    stand, ready = r.loop._cusp_stand, r.loop._ready  # noqa: SLF001
+    inject = {"on": False, "done": False}
+
+    def stand_(now_ns, t):
+        out = stand(now_ns, t)
+        if not inject["done"] and getattr(r.core, "real_cusp_ready", None) is not None:
+            inject["on"] = inject["done"] = True  # the ask was made this tick: the send's readiness waits
+        return out
+    r.loop._cusp_stand = stand_  # noqa: SLF001
+    r.loop._ready = lambda now_ns, what: ("wait:layer_overdue" if inject["on"] and what == "drive"  # noqa: SLF001
+                                          else ready(now_ns, what))
+    rec = run_until(r, lambda rec: inject["done"])
+    assert rec.reason == "wait:layer_overdue"
+    t_wait = r.loop._t(r.now)  # noqa: SLF001
+    inject["on"] = False
+    assert getattr(r.core, "real_cusp_ready", None) is None
+    run_until(r, lambda rec: r.core.state.get("cusp_releases"))
+    assert r.loop._t(r.now) - t_wait >= 0.5  # noqa: SLF001
+    assert r.core.state["cusp_releases"][0]["decision"] == "released"
+
+
+def test_a_wait_first_seen_at_the_write_gate_withdraws_the_ask():
+    """Codex follow-up round 4 P2: the wait appears only at the write's gate (after the send's decision; the zero hold
+    still goes out) -- the open ask is withdrawn and the settle counts again from that tick."""
+    r = return_cusp(0.12)
+    stand, ready, wait_now = r.loop._cusp_stand, r.loop._ready, r.loop._wait_reason_now  # noqa: SLF001
+    st = {"armed": False, "decided": False, "on": False}
+
+    def stand_(now_ns, t):
+        out = stand(now_ns, t)
+        if not st["armed"] and getattr(r.core, "real_cusp_ready", None) is not None:
+            st["armed"] = True  # the ask was made this tick
+        return out
+
+    def wait_now_(now_ns, out):
+        why = wait_now(now_ns, out)
+        if st["armed"] and not st["decided"]:
+            st["decided"] = st["on"] = True  # from here (the write's gate) the readiness waits, this tick only
+        return why
+    r.loop._cusp_stand, r.loop._wait_reason_now = stand_, wait_now_  # noqa: SLF001
+    r.loop._ready = lambda now_ns, what: ("wait:layer_overdue" if st["on"] and what == "drive"  # noqa: SLF001
+                                          else ready(now_ns, what))
+    run_until(r, lambda rec: st["decided"])
+    t_wait = r.loop._t(r.now)  # noqa: SLF001
+    st["on"] = False
+    assert getattr(r.core, "real_cusp_ready", None) is None
+    run_until(r, lambda rec: r.core.state.get("cusp_releases"))
+    assert r.loop._t(r.now) - t_wait >= 0.5  # noqa: SLF001
+    assert r.core.state["cusp_releases"][0]["decision"] == "released"
