@@ -4139,7 +4139,9 @@ class RealLoop:
         if r.kind != "queued":
             self._emergency(now_ns, f"wait:{r.reason}")
             return
+        self._hold_why = None if rec is None else rec.reason  # bundle 5a: the hold's cause in its frame_queued row
         self._book(now_ns, r.seq, 0.0, 0.0, (q,), lift, False, "hold", steer=(q,))
+        self._hold_why = None
         self._hold_acq[int(r.seq) & 0xFFFF] = acq
         if self._cusp_wait is not None:
             self._cusp_wait["seqs"].add(int(r.seq) & 0xFFFF)  # PR-a 3: a zero frame of the cusp stand
@@ -4210,10 +4212,15 @@ class RealLoop:
             self._steer_of.pop(old, None)
             self._hold_acq.pop(old, None)
             self._frame_mission.pop(old, None)
-        self._emit({"t": "frame_queued", "seq": seq, "purpose": kind, "speed_mps": float(speed), "lift_m": float(lift),
-                    "decided_ns": int(now_ns), "expires_ns": int(now_ns + int(DRIVE_LIFE_S * 1e9)),
-                    "boot": None if s is None else s.boot_id, "arm_gen": None if s is None else s.arm_gen,
-                    "echo_mcu_time_us": None if s is None else int(s.mcu_time_us)})
+        queued = {"t": "frame_queued", "seq": seq, "purpose": kind, "speed_mps": float(speed), "lift_m": float(lift),
+                  "decided_ns": int(now_ns), "expires_ns": int(now_ns + int(DRIVE_LIFE_S * 1e9)),
+                  "boot": None if s is None else s.boot_id, "arm_gen": None if s is None else s.arm_gen,
+                  "echo_mcu_time_us": None if s is None else int(s.mcu_time_us)}
+        if kind == "hold":
+            # bundle 5a (Codex impl r3 P2): which wait held it (e.g. layer:layer_overdue), so a record tells the
+            # layer's own stop from a later one
+            queued["why"] = getattr(self, "_hold_why", None)
+        self._emit(queued)
         self.book.queued(Frame(int(seq) & 0xFFFF, None if s is None else s.boot_id, None if s is None else s.arm_gen,
                                now_ns + int(DRIVE_LIFE_S * 1e9), float(speed), float(kappa), tuple(steering),
                                float(lift), bool(movable), kind, queued_ns=int(now_ns)))

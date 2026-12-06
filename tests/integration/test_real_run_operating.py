@@ -253,9 +253,9 @@ class ScanProducer(threading.Thread):
         self.join(5)
         self.sock.close()
 
-    def _ranges(self):
+    def _ranges(self, empty_):
         r = np.full(self.n, self.range_m)
-        if self.mode == "empty":
+        if empty_:
             r[:] = np.nan
         elif self.sparse_next > 0:
             r[np.arange(self.n) % 5 != 0] = np.nan
@@ -266,11 +266,12 @@ class ScanProducer(threading.Thread):
         while not self._halt.is_set():
             if not self._cut.is_set() and os.path.exists(self.path):
                 long_ = self.long_next > 0
+                empty_ = self.mode == "empty"  # one read: the frame made and its record agree (Codex impl r3)
                 span = 0.2 if long_ else 0.098
                 now = time.monotonic_ns()
                 first = now - int(span * 1e9) - 2_000_000
                 msg = SimpleNamespace(
-                    ranges=self._ranges(), intensities=[], angle_min=-math.pi,
+                    ranges=self._ranges(empty_), intensities=[], angle_min=-math.pi,
                     angle_increment=2 * math.pi / self.n, time_increment=float(np.float32(span / (self.n - 1))),
                     scan_time=float(np.float32(span)), range_min=0.1, range_max=12.0,
                     header=SimpleNamespace(stamp=SimpleNamespace(sec=first // 10**9, nanosec=first % 10**9),
@@ -287,11 +288,11 @@ class ScanProducer(threading.Thread):
                         if long_:
                             self.long_next -= 1
                             self.long_sent += 1
-                        if self.mode != "empty":
+                        if not empty_:
                             self.last_valid_ns = now
                         elif self.first_empty_ns is None:
                             self.first_empty_ns = now
-                        if self.sparse_next > 0 and self.mode != "empty":
+                        if self.sparse_next > 0 and not empty_:
                             self.sparse_next -= 1
             self._halt.wait(self.period)
 
@@ -700,13 +701,15 @@ def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_mod
         rows = run.rows()
         w = [x for x in _events(rows, "warning") if x["kind"] == "scan_sparse"]
         assert w and w[0]["reason"] == "empty_scan" and w[0]["sensor"] == "lidar", _events(rows, "warning")
-        # Codex impl r1 P2-5, r2 P2: the stop is the layer's, due at the first empty revolution's deadline (its last
-        # beam, sent 2 ms before, + B 0.10 s, the shipped budget) + 0.10 s for the tick that reads it and a write
-        # already queued -- before SLAM's own freshness limit (~0.4 s after the last good scan) could stop it
-        due = run.scan.first_empty_ns + int((0.10 + 0.10) * 1e9)
-        assert due < run.scan.last_valid_ns + int(0.40 * 1e9), (due, run.scan.last_valid_ns)
-        late = [x for x in _moving_rows(rows) if x["written_ns"] > due]
-        assert late == [], (late[:3], due)
+        # Codex impl r1 P2-5, r2-r3 P2: the stop is the layer's own -- the first hold after the first empty
+        # revolution names the layer's deadline (wait:layer_overdue), not the snapshot's staleness or SLAM's, which
+        # come later; no moving DRIVE is queued after it
+        holds = [q for q in _events(rows, "frame_queued")
+                 if q.get("purpose") == "hold" and q["decided_ns"] >= run.scan.first_empty_ns]
+        assert holds and str(holds[0].get("why")).endswith("layer_overdue"), [q.get("why") for q in holds[:5]]
+        moved = [q for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"
+                 and q["speed_mps"] != 0.0 and q["decided_ns"] > holds[0]["decided_ns"]]
+        assert moved == [], moved[:3]
         end = run.end()["end"]
         assert end["layer_counts"].get("scans_empty", 0) >= 10, end["layer_counts"]
         assert code == 0, _explain(run)

@@ -66,6 +66,32 @@ def test_empty_scans_warn_and_never_refresh_the_drive_evidence():
     assert r.layer.watchdog(r.loop._t(r.now)) in ("layer_overdue", "layer_latency_exceeded")  # noqa: SLF001
 
 
+def test_empty_scans_while_driving_hold_the_truck_on_the_layers_deadline_and_the_hold_says_so():
+    """Codex impl r3 P2: driving, then empty revolutions -- the first hold after them names the layer's deadline
+    (its frame_queued row's ``why``) and no moving DRIVE is booked after it."""
+    from forklift_core.live import real_autonomy as ra
+
+    r = Rig(frames=True, real_layer=True)
+    r.start()
+    r.submit()
+    seen = []
+    r.loop.events = seen.append  # the record's rows (the loop's own _emit)
+    for _ in range(6000):
+        r.tick()
+        if r.permit.state == ra.DRIVING and any(e.get("t") == "frame_queued" and e.get("purpose") == "drive"
+                                                and e["speed_mps"] > 0.0 for e in seen):
+            break
+    else:
+        raise AssertionError(f"not driving: {r.permit.state}")
+    r.scan_edit = empty
+    mark = len(seen)
+    r.tick(40)
+    after = [e for e in seen[mark:] if e.get("t") == "frame_queued"]
+    holds = [i for i, e in enumerate(after) if e["purpose"] == "hold"]
+    assert holds and str(after[holds[0]].get("why")).endswith("layer_overdue"), [e.get("why") for e in after][:12]
+    assert not [e for e in after[holds[0]:] if e["purpose"] == "drive" and e["speed_mps"] != 0.0]
+
+
 def test_the_runs_end_closes_an_open_episode_even_when_the_device_is_gone():
     r = rig()
     r.scan_edit = sparse
