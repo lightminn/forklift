@@ -1,0 +1,89 @@
+"""The loaded stop record (transport plan PR-c1 C2b, docs/plans/2026-12-03-real-full-pipeline.md PR-c rows).
+
+A record, not a gate: Codex holds that the first real transport needs evidence that the loaded stop distance stays
+inside the layer's checked distance; the lead decided (2026-12-07, under the user's 2026-12-03 rule) to attempt it with
+this record instead. While loaded and moving, each zero cap, motion hold or STOP gives one ``loaded_stop`` row: the
+decision time, the frame actually sent (``wheel0`` / ``drive0`` / ``disarm``), the speed, the continuous odometry to
+standstill, the model's stop distance for that speed and ``within`` / ``over`` / ``undetermined``. A planned loaded
+leg end records its achieved deceleration (record only). Pure logic: the loop feeds it one step per tick.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+
+STILL_MPS = 0.005  # standstill: the measured speed below this
+MOVING_MPS = 0.01  # a stop is measured only from a truck moving faster than this
+TRACE_S = 2.0  # the speed trace kept for the leg-end deceleration
+
+
+def stop_model_m(v: float, model: dict | None) -> float | None:
+    """The operating permission's stop distance for ``v``: latency travel, braking and margin."""
+    if model is None:
+        return None
+    v = abs(float(v))
+    return v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"])) + float(model["margin_m"])
+
+
+class LoadedStopWatch:
+    """One stop measured at a time; further triggers inside it are part of the same stop."""
+
+    def __init__(self) -> None:
+        self.active: dict | None = None
+        self.trace: deque = deque()
+
+    def _row(self, a: dict, verdict: str, reason: str | None, distance: float | None, t_end: float) -> dict:
+        return {"t": "loaded_stop", "time": a["t0"], "end_time": float(t_end), "sent": a["sent"],
+                "speed_mps": a["v0"], "distance_m": distance, "model_m": a["model_m"], "verdict": verdict,
+                "reason": reason}
+
+    def step(self, t: float, *, speed: float, odom: float, loaded: bool, trigger: bool, sent: str, fresh: bool,
+             resumed: bool, link_lost: bool, model: dict | None) -> list[dict]:
+        t, v = float(t), abs(float(speed))
+        if loaded:
+            self.trace.append((t, v))
+            while self.trace and t - self.trace[0][0] > TRACE_S:
+                self.trace.popleft()
+        else:
+            self.trace.clear()
+        a = self.active
+        if a is None:
+            if not (loaded and trigger and v > MOVING_MPS):
+                return []
+            a = {"t0": t, "v0": v, "sent": str(sent), "odom0": float(odom), "model_m": stop_model_m(v, model)}
+            if not fresh:
+                return [self._row(a, "undetermined", "no_fresh_reading", None, t)]
+            self.active = a
+            return []
+        if link_lost:
+            self.active = None
+            return [self._row(a, "undetermined", "link_loss", None, t)]
+        if resumed:
+            self.active = None
+            return [self._row(a, "undetermined", "resumed", None, t)]
+        if v >= STILL_MPS:
+            return []
+        self.active = None
+        distance = abs(float(odom) - a["odom0"])
+        if a["model_m"] is None:
+            return [self._row(a, "undetermined", "no_model", distance, t)]
+        return [self._row(a, "within" if distance <= a["model_m"] else "over", None, distance, t)]
+
+    def close(self, t: float) -> list[dict]:
+        """The run closes with a stop still being measured: too few samples to judge."""
+        a, self.active = self.active, None
+        return [] if a is None else [self._row(a, "undetermined", "shutdown", None, t)]
+
+    def leg_end(self, t: float, speed: float) -> dict | None:
+        """A planned loaded leg end: the mean deceleration from the trace's last fastest point to now (record only)."""
+        if not self.trace:
+            return None
+        t_max, v_max = self.trace[0]
+        for ts, vs in self.trace:  # the last fastest point: the braking starts after it
+            if vs >= v_max:
+                t_max, v_max = ts, vs
+        dt = float(t) - t_max
+        if dt <= 0.0 or v_max <= MOVING_MPS:
+            return None
+        return {"t": "loaded_leg_end", "time": float(t), "speed_mps": v_max,
+                "decel_mps2": (v_max - abs(float(speed))) / dt}

@@ -1,0 +1,75 @@
+"""Transport plan PR-c1 C2b (docs/plans/2026-12-03-real-full-pipeline.md, PR-c rows): the loaded stop record -- a
+record, not a gate. Each zero cap, motion hold or STOP while loaded and moving gives one ``loaded_stop`` row with the
+achieved stop distance against the model's; ``undetermined`` when the evidence is not there."""
+
+from forklift_core.live.loaded_stop import LoadedStopWatch, stop_model_m
+
+MODEL = {"latency_s": 0.52, "decel_mps2": 0.5, "margin_m": 0.05}
+
+
+def step(w, t, speed, odom, **kw):
+    args = {"loaded": True, "trigger": False, "sent": "wheel0", "fresh": True, "resumed": False,
+            "link_lost": False, "model": MODEL}
+    args.update(kw)
+    return w.step(t, speed=speed, odom=odom, **args)
+
+
+def test_the_model_is_the_permissions_stop_distance():
+    assert abs(stop_model_m(0.12, MODEL) - (0.12 * 0.52 + 0.12 ** 2 / 1.0 + 0.05)) < 1e-12
+    assert stop_model_m(0.12, None) is None
+
+
+def test_a_stop_inside_the_model_is_within():
+    w = LoadedStopWatch()
+    assert step(w, 0.0, 0.12, 1.0, trigger=True) == []
+    assert step(w, 0.02, 0.08, 1.002) == []
+    rows = step(w, 0.04, 0.0, 1.03)
+    assert len(rows) == 1 and rows[0]["t"] == "loaded_stop" and rows[0]["verdict"] == "within", rows
+    assert abs(rows[0]["distance_m"] - 0.03) < 1e-9 and rows[0]["sent"] == "wheel0"
+    assert abs(rows[0]["model_m"] - stop_model_m(0.12, MODEL)) < 1e-12
+
+
+def test_a_stop_beyond_the_model_is_over():
+    w = LoadedStopWatch()
+    step(w, 0.0, 0.12, 1.0, trigger=True, sent="disarm")
+    rows = step(w, 0.5, 0.0, 1.0 + stop_model_m(0.12, MODEL) + 0.01)
+    assert rows[0]["verdict"] == "over" and rows[0]["sent"] == "disarm", rows
+
+
+def test_one_row_per_stop_and_none_while_standing_or_unloaded():
+    w = LoadedStopWatch()
+    assert step(w, 0.0, 0.0, 1.0, trigger=True) == []  # standing: no stop to measure
+    assert step(w, 0.1, 0.12, 1.0, trigger=True, loaded=False) == []  # unloaded
+    step(w, 0.2, 0.12, 1.0, trigger=True)
+    assert step(w, 0.22, 0.1, 1.01, trigger=True) == []  # a second trigger in the same stop
+    assert len(step(w, 0.3, 0.0, 1.02)) == 1
+    assert step(w, 0.32, 0.0, 1.02, trigger=True) == []
+
+
+def test_the_evidence_gaps_are_undetermined():
+    for kw, reason in (({"fresh": False}, "no_fresh_reading"),):
+        w = LoadedStopWatch()
+        rows = step(w, 0.0, 0.12, 1.0, trigger=True, **kw)
+        assert rows and rows[0]["verdict"] == "undetermined" and rows[0]["reason"] == reason, rows
+    for kw, reason in (({"link_lost": True}, "link_loss"), ({"resumed": True}, "resumed")):
+        w = LoadedStopWatch()
+        step(w, 0.0, 0.12, 1.0, trigger=True)
+        rows = step(w, 0.02, 0.1, 1.002, **kw)
+        assert rows and rows[0]["verdict"] == "undetermined" and rows[0]["reason"] == reason, rows
+    w = LoadedStopWatch()
+    step(w, 0.0, 0.12, 1.0, trigger=True)
+    rows = w.close(0.02)
+    assert rows and rows[0]["verdict"] == "undetermined" and rows[0]["reason"] == "shutdown", rows
+    w = LoadedStopWatch()
+    step(w, 0.0, 0.12, 1.0, trigger=True, model=None)
+    rows = step(w, 0.1, 0.0, 1.03, model=None)
+    assert rows[0]["verdict"] == "undetermined" and rows[0]["reason"] == "no_model", rows
+
+
+def test_a_loaded_leg_end_records_the_achieved_deceleration():
+    w = LoadedStopWatch()
+    for i, v in enumerate((0.12, 0.12, 0.10, 0.06, 0.02, 0.0)):
+        step(w, i * 0.1, v, 1.0 + i * 0.01)
+    row = w.leg_end(0.5, 0.0)
+    assert row["t"] == "loaded_leg_end" and abs(row["decel_mps2"] - 0.12 / 0.4) < 1e-9, row
+    assert LoadedStopWatch().leg_end(0.0, 0.0) is None

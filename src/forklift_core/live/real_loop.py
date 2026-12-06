@@ -22,6 +22,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from forklift_core.live.loaded_stop import LoadedStopWatch
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_case_a as rca
 from forklift_core.live.real_hold import HoldAllowance
@@ -561,6 +562,8 @@ class RealLoop:
         # the user's 2026-12-05 rule: accuracy shortfalls are a warning (a record row, the last few on the status)
         self.warnings: list = []
         self._warned: set = set()
+        self._loaded_stop = LoadedStopWatch()  # C2b: the loaded stop record (record only)
+        self._ls_trigger = self._ls_leg_end = False
         self._moved_for = None  # the mission whose first moving DRIVE has been written whole (design 6, 6)
         # U3b-2: (mission id, odometry pose, lift) when the D5 confirmation was used, and the mission whose first ARM
         # has been written; between the two the truck must not move (Codex round 2 P1)
@@ -3175,6 +3178,7 @@ class RealLoop:
         self._lift_before = None
         self._written_now = []  # the seqs written whole in this tick, in order
         self._stop_decided = False  # 5d (7.1 6): this tick decided a stop or a wait (no moving continuation then)
+        self._ls_trigger = self._ls_leg_end = False  # C2b: this tick's zero limit / loaded arrival
         self._wait_frames_tick = 0  # 6a: at most one wait frame per tick (design 2, round 10 P2-1)
         self.session.last_records, self.session.began = None, False  # 6a (design 5)
         self._tick_end_tried = False
@@ -3203,6 +3207,7 @@ class RealLoop:
         partial_ = getattr(self.transport, "partial_frame", None)
         if partial_ is not None:
             rec.notes.append(f"partial:{int(partial_.seq) & 0xFFFF}:{getattr(self.transport, 'partial_since_ns', None)}")
+        self._loaded_stop_tick(now_ns, t, rec)
         try:
             self._collect(now_ns, t, rec)
         except Exception as exc:  # noqa: BLE001 -- 6a impl round 1 P1-2: a failing collection is ① too, DISARM written
@@ -4265,6 +4270,7 @@ class RealLoop:
                     arrival_wait = "run_time_short:insert"
                 elif tracking.status == "arrived":
                     self._stop_clock_close(t)  # PR-b 4+0: an end stall's wait ends with the arrival
+                    self._ls_leg_end = self.loaded()  # C2b: a planned loaded leg end's deceleration
                     arrival_ = core.arrive(t, tracking)
                     if arrival_.rear is not None:
                         rear = arrival_.rear
@@ -4315,6 +4321,7 @@ class RealLoop:
             perm_at_ = (ms.phase, self._layer_key())  # PR-c1 C1: the key the limit was asked under
             requested_speed, obstacle_hold = perm_.requested_speed, perm_.obstacle_hold
             obstacle_zero_ = float(getattr(perm_, "allowed", 1.0)) == 0.0
+            self._ls_trigger = self._ls_trigger or obstacle_zero_  # C2b: a zero limit is a stop to record
         elif (plan_wait_ or paused_) and core.obstacle is not None and not paused_:
             watch_ = core.permission_watch(t, rear, kappa, self.loaded())
             obstacle_hold = watch_.obstacle_hold
@@ -4454,6 +4461,49 @@ class RealLoop:
     C1_PHASES = ("extract", "withdraw", "transport")  # PR-c1 C1: where a non-acting stretch takes the final cap
     _cap_zero_last = None  # C2a: the (check, direction, reason, key) of the zero cap last recorded
     _cap_zero_row = None  # C2a: this tick's row, emitted after the assembly with its final send
+
+    LS_TRIGGER_REASONS = ("cap_zero", "hold:", "layer:")  # C2b: the wait frames that are a stop to record
+
+    def _loaded_stop_tick(self, now_ns: int, t: float, rec: TickRecord) -> None:
+        """C2b (transport plan PR-c1): feed the loaded stop record one step -- the tick's zero limit, motion hold or
+        STOP while loaded and moving, the frame actually sent, the reading's freshness, a moving frame written again
+        (a resume before standstill) and a link loss. A record only: it never holds the tick."""
+        core = self.core
+        if not core.real_transport_core():
+            return
+        try:
+            reason = str(rec.reason or "")
+            disarm = rec.branch == "emergency" or self.permit.state in (ra.OFF, ra.LATCHED)
+            trigger = (self._ls_trigger or disarm
+                       or (rec.branch == "wait" and reason.startswith(self.LS_TRIGGER_REASONS)))
+            sent = "disarm" if disarm else "wheel0" if rec.branch == "wait" else "drive0"
+            moving_ = any(self._frame_motion.get(int(q) & 0xFFFF, ("", 0.0, 0.0))[1] != 0.0
+                          for q in self._written_now)
+            fresh = bool(self.host.health(now_ns).fresh)
+            perm_cfg = getattr(getattr(self.real_layer, "permission", None), "config", None)
+            model = None if perm_cfg is None else {
+                "latency_s": float(perm_cfg.stopping.latency_s), "decel_mps2": float(perm_cfg.stopping.decel_mps2),
+                "margin_m": float(perm_cfg.stopping.margin_m)}
+            if model is None:
+                b_ = self._b_stop_model()
+                model = {k: b_[k] for k in ("latency_s", "decel_mps2", "margin_m")}
+            rows = self._loaded_stop.step(
+                t, speed=float(self.speed.signed_mps), odom=float(self.odom_travel), loaded=self.loaded(),
+                trigger=trigger, sent=sent, fresh=fresh, resumed=moving_ and not trigger,
+                link_lost=(not fresh) or "link_stuck" in reason, model=model)
+            if self._ls_leg_end:
+                end_ = self._loaded_stop.leg_end(t, float(self.speed.signed_mps))
+                if end_ is not None:
+                    rows.append(end_)
+            for row in rows:
+                row["phase"], row["mission_id"] = core.ms.phase, core.commands.mission_id
+                self._emit(row)
+                if row.get("verdict") == "over":
+                    self.warn(t, "loaded_stop_over_model", {"distance_m": row["distance_m"],
+                                                            "model_m": row["model_m"],
+                                                            "speed_mps": row["speed_mps"]}, key=row["time"])
+        except Exception:  # noqa: BLE001 -- the record never holds the tick (design 10.3)
+            pass
 
     def _cap_zero_note(self, t: float, key) -> None:
         """C2a (transport plan PR-c1): one ``cap_zero`` row on entry to a zero cap and on each change of its winning
@@ -4602,6 +4652,9 @@ class RealLoop:
         self.last_start_ns = int(now_ns)
         self._rec = rec
         self._written_now = []
+        for row in self._loaded_stop.close(t):  # C2b: a stop still measured when the run closes is undetermined
+            row["phase"], row["mission_id"] = self.core.ms.phase, self.core.commands.mission_id
+            self._emit(row)
         try:
             self.transport.receive(self.host, now_ns, limit=MAX_STATES_PER_TICK)
         except Exception as exc:  # noqa: BLE001 -- a lost device is the transport's own record

@@ -209,3 +209,24 @@ def test_a_zero_cap_gives_one_cause_row_per_change_not_per_scan():
     blocked["on"] = False
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_loaded_stop_in_the_transport_gives_one_loaded_stop_row():
+    """C2b: a zero layer limit while loaded and moving in the transport gives one ``loaded_stop`` row with the stop
+    measured to standstill against the permission's model (a record: the run goes on); the loaded leg ends record their
+    deceleration."""
+    r, blocked = capped_rig("transport")
+    r.events = []
+    r.loop.events = r.events.append
+    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.loop.loaded()
+              and abs(r.loop.speed.signed_mps) > 0.05)
+    blocked["on"] = True
+    r.tick(60)
+    rows = [e for e in r.events if e.get("t") == "loaded_stop"]
+    assert len(rows) == 1, rows
+    assert rows[0]["verdict"] in ("within", "over") and rows[0]["distance_m"] is not None, rows
+    assert rows[0]["speed_mps"] > 0.05 and rows[0]["sent"] in ("wheel0", "drive0"), rows
+    blocked["on"] = False
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert [e for e in r.events if e.get("t") == "loaded_leg_end"], "no loaded leg end recorded"
