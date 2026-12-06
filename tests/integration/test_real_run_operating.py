@@ -652,7 +652,8 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     (bound to the model board), as the hardware day has before the operating full transport is expected to finish by
     itself: without it the body's own cells stay unknown and the return may stop on the obstacle handling (the
     teleop-assisted finish, held by the HIL test of the layer file's value)."""
-    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)))
+    identity = _board_lift_identity(mcu_model)
+    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(identity))
     state = tmp_path / "state"
     _closed_record(state)  # the vehicle's record closed: the opening claims it and the insert opens and closes its own
     with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport",),
@@ -702,14 +703,16 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     tail_verdicts: dict = {}
     for g in gate_rows[-100:]:
         tail_verdicts[g.get("verdict")] = tail_verdicts.get(g.get("verdict"), 0) + 1
-    story = (f"gate verdicts {verdicts}, last 100 {tail_verdicts}; "
+    unconf = [{k: w.get(k) for k in ("states", "reasons", "time_s")} for w in _events(rows, "warning")
+              if w.get("kind") == "layer_inside_free_unconfirmed"]
+    story = (f"gate verdicts {verdicts}, last 100 {tail_verdicts}; start issues {unconf}; probe {identity}; "
              f"phases {phases[-14:]}; answered {answered}; results {end.get('results')}; latch "
              f"{None if latched is None else (latched.get('reason'), latched.get('phase'))}; warnings {warns}; "
              f"last status mission {None if c.status is None else c.status.get('mission')} refusal "
              f"{None if c.status is None else c.status.get('last_refusal')}")
     cfg_ev = _events(rows, "inside_free_config")
     assert cfg_ev and cfg_ev[0]["per_scan_gate"] is True, cfg_ev  # the 4b gate assembled from the site's mapping
-    assert "layer_inside_free_unconfirmed" not in warns, (warns, story)  # both states usable on the board of now
+    assert "layer_inside_free_unconfirmed" not in warns, story  # both states usable on the board of now
     assert code == 0 and end["reason"] == "mission_done" and end["verdict"] == "done", story
     assert [e["reason"] for e in end["results"]][-1:] == ["complete"], end["results"]
     assert {"lifted", "settled", "withdrawn"} <= set(answered), answered
