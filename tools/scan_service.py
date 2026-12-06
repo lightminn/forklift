@@ -20,7 +20,6 @@ Exit codes: 0 stopped by a signal, 1 a watch reason or the launcher ended, 2 the
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import platform
@@ -163,7 +162,7 @@ class Service:
         self.stop = False
         self.child: subprocess.Popen | None = None
         self.run_id: str | None = None
-        self.launched: dict = {}  # this run's checkout and lidar.yaml (tools/hwday/scan_service_mode.sh reads them)
+        self.launched: dict = {}  # this run's checkout (tools/hwday/scan_service_mode.sh compares it)
 
     @staticmethod
     def _station(path: Path) -> dict:
@@ -248,12 +247,9 @@ class Service:
         if self.stop:  # a signal during the waits' last step: no launcher started (round 2 P2)
             return "signal", 0
         self.run_id = new_run_id()
-        lidar = REPO / "config" / "real" / "lidar.yaml"
-        try:  # read just before the launcher, which reads the same file for its scan_mode (Codex impl r2 P2-2)
-            sha = hashlib.sha256(lidar.read_bytes()).hexdigest()
-        except OSError:
-            sha = None
-        self.launched = {"repo": str(REPO), "lidar_sha256": sha}
+        # the checkout this start runs from; the mode and lidar.yaml hash it started with are the launcher's own
+        # scan_launch.json (one read -- Codex impl r3 P2-1)
+        self.launched = {"repo": str(REPO)}
         env = {**os.environ, "FORKLIFT_DOCKER_NAME": CONTAINER, "FORKLIFT_SCAN_SOURCE": "raw",
                "FORKLIFT_SURVEY_SOCKET": "scan_sdk.sock", "FORKLIFT_SCAN_RUN_ID": self.run_id}
         launcher = [self.args.launcher] if self.args.launcher else ["bash", str(REPO / "tools" / "ros2_dev.sh")]
@@ -281,6 +277,9 @@ class Service:
     def _end(self, reason: str, code: int) -> int:
         """The launcher's group and the container ended within the unit's stop budget (TimeoutStopSec=15: about 4 s
         for the group, 6 s for ``docker rm -f``); a container left behind is recorded."""
+        # a run that is ending says so before the clean-up, so its last "running" row is never read as alive
+        # (Codex impl r3 P2-2)
+        self.state("stopping", reason=reason)
         c = self.child
         if c is not None and c.poll() is None:
             try:

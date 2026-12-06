@@ -151,10 +151,11 @@ def _scan_mode_lines(text: str, path=LIDAR_YAML) -> list[int]:
     return found
 
 
-def scan_modes(path: Path = LIDAR_YAML) -> list[str]:
+def scan_modes(path: Path = LIDAR_YAML, text: str | None = None) -> list[str]:
     """The mode names of lidar.yaml's top-level ``scan_modes:`` block (one ``  <Name>: {...}`` line each), in order;
-    a row in another form (block style, other indentation) is refused rather than skipped."""
-    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    a row in another form (block style, other indentation) is refused rather than skipped. ``text``: the file's
+    content already read (one read for every reader)."""
+    lines = (Path(path).read_text(encoding="utf-8") if text is None else text).splitlines()
     _plain_top_keys(lines, path)
     rows = _block(lines, "scan_modes", path)
     names = []
@@ -170,7 +171,7 @@ def scan_modes(path: Path = LIDAR_YAML) -> list[str]:
     return names
 
 
-def _yaml_disagrees(path, mode: str, names: list[str], bound: bool | None) -> str | None:
+def _yaml_disagrees(path, mode: str, names: list[str], bound: bool | None, text: str | None = None) -> str | None:
     """Where PyYAML is importable, what it reads differently from the line readers (None when it agrees or is
     absent: the launcher's python3 may have no yaml, and the line readers stand alone there)."""
     try:
@@ -178,7 +179,7 @@ def _yaml_disagrees(path, mode: str, names: list[str], bound: bool | None) -> st
     except ImportError:
         return None
     try:
-        d = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        d = yaml.safe_load(Path(path).read_text(encoding="utf-8") if text is None else text) or {}
     except yaml.YAMLError as e:
         return f"YAML does not load: {e}".splitlines()[0]
     if d.get("scan_mode") != mode:
@@ -192,22 +193,30 @@ def _yaml_disagrees(path, mode: str, names: list[str], bound: bool | None) -> st
     return None
 
 
-def scan_mode(path: Path = LIDAR_YAML) -> str:
+def scan_mode(path: Path = LIDAR_YAML, text: str | None = None) -> str:
     """lidar.yaml's top-level ``scan_mode`` (the sllidar_node scan_mode the launcher passes) -- read without a YAML
     library; it must be one line and a mode of ``scan_modes`` (tests check it reads what yaml.safe_load reads)."""
-    text = Path(path).read_text(encoding="utf-8")
+    if text is None:
+        text = Path(path).read_text(encoding="utf-8")
     _plain_top_keys(text.splitlines(), path)
     lines = _scan_mode_lines(text, path)
     if len(lines) != 1:
         raise ValueError(f"{path}: {len(lines)} scan_mode lines, not one")
     value = _MODE_LINE.match(text.splitlines()[lines[0]]).group(1)
-    names = scan_modes(path)
+    names = scan_modes(path, text)
     if value not in names:
         raise ValueError(f"{path}: scan_mode {value} is not in scan_modes {names}")
-    why = _yaml_disagrees(path, value, names, None)
+    why = _yaml_disagrees(path, value, names, None, text)
     if why:
         raise ValueError(f"{path}: the line reader and YAML disagree: {why}")
     return value
+
+
+def scan_mode_with_sha(path: Path = LIDAR_YAML) -> tuple[str, str]:
+    """``scan_mode`` and the sha256 of the very bytes it was read from (one read): the launcher records both, so the
+    mode a run started in is bound to a file version (Codex implementation r3 P2-1)."""
+    data = Path(path).read_bytes()
+    return scan_mode(path, data.decode("utf-8")), hashlib.sha256(data).hexdigest()
 
 
 def timing_bound_written(path: Path = LIDAR_YAML) -> bool:
@@ -289,7 +298,10 @@ def main(argv=None) -> int:
     ap.add_argument("what", choices=("tag", "configured", "check", "tarball", "base", "scan-mode", "set-scan-mode"))
     ap.add_argument("mode", nargs="?", help="set-scan-mode: the mode (a scan_modes name in lidar.yaml)")
     ap.add_argument("--arch", choices=ARCHES)
+    ap.add_argument("--sha", action="store_true", help="scan-mode: also the sha256 of the bytes read (one line)")
     a = ap.parse_args(argv)
+    if a.sha and a.what != "scan-mode":
+        ap.error("--sha goes with scan-mode only")
     if a.what in ("scan-mode", "set-scan-mode"):
         if a.arch is not None or (a.what == "set-scan-mode") != (a.mode is not None):
             ap.error(f"{a.what} takes {'a mode' if a.what == 'set-scan-mode' else 'nothing'} and no --arch")
@@ -297,10 +309,10 @@ def main(argv=None) -> int:
         ap.error(f"{a.what} takes --arch and no mode")
     try:
         if a.what == "scan-mode":
-            print(scan_mode())
+            print(" ".join(scan_mode_with_sha(LIDAR_YAML)) if a.sha else scan_mode(LIDAR_YAML))
         elif a.what == "set-scan-mode":
-            changed = set_scan_mode(a.mode)
-            print(f"lidar.yaml scan_mode: {scan_mode()}" + ("" if changed else " (unchanged)"))
+            changed = set_scan_mode(a.mode, LIDAR_YAML)
+            print(f"lidar.yaml scan_mode: {scan_mode(LIDAR_YAML)}" + ("" if changed else " (unchanged)"))
         elif a.what == "tag":
             print(tag(a.arch))
         elif a.what == "configured":

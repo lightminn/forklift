@@ -89,9 +89,7 @@ def test_the_reader_refuses_a_missing_repeated_or_untabled_mode(tmp_path, edit):
 
 def test_the_cli_switch_is_one_line(tmp_path, monkeypatch, capsys):
     p = _copy(tmp_path)
-    monkeypatch.setattr(si, "LIDAR_YAML", p)
-    monkeypatch.setattr(si.set_scan_mode, "__defaults__", (p,))
-    monkeypatch.setattr(si.scan_mode, "__defaults__", (p,))
+    monkeypatch.setattr(si, "LIDAR_YAML", p)  # main passes the module's path to every reader
     assert si.main(["set-scan-mode", "Standard"]) == 0
     assert "scan_mode: Standard" in capsys.readouterr().out and si.scan_mode(p) == "Standard"
     assert si.main(["scan-mode"]) == 0 and capsys.readouterr().out.strip() == "Standard"
@@ -267,6 +265,16 @@ def test_the_switch_needs_pyyaml_but_the_launcher_read_does_not(tmp_path, monkey
     assert p.read_bytes() == before
 
 
+def test_the_mode_and_its_sha_come_from_one_read(tmp_path):
+    import hashlib
+
+    p = _copy(tmp_path)
+    assert si.scan_mode_with_sha(p) == ("Sensitivity", hashlib.sha256(p.read_bytes()).hexdigest())
+    r = subprocess.run([sys.executable, str(REPO / "tools/scan_image.py"), "scan-mode", "--sha"],
+                       capture_output=True, text=True, check=True)
+    assert r.stdout.split() == ["Sensitivity", hashlib.sha256(LIDAR.read_bytes()).hexdigest()]
+
+
 def test_the_switch_keeps_crlf_and_the_comment(tmp_path):
     p = _copy(tmp_path)
     p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
@@ -378,11 +386,12 @@ def test_the_service_mode_check_restarts_the_installed_service_and_reads_its_own
     text = (REPO / "tools/hwday/scan_service_mode.sh").read_text()
     assert "systemctl --user restart forklift-scan" in text
     assert "--print-scan-dir" in text and '"$scan_dir/scan_sdk.sock"' in text and "--mode-check" in text
-    assert '"$run" != "$old"' in text and '"$seen_run" != "$run"' in text
-    # Codex impl r2 P2-2: the same run alive at the end, this checkout, the service's own lidar.yaml hash, and the
-    # verdict printed only after those checks
-    assert '"$end_run" != "$run"' in text and '"$repo" != "$here"' in text and "lidar_sha256.txt" in text
-    assert text.rindex('cat "$out/mode.txt"') > text.index('"$end_run" != "$run"')
+    assert '"$run" != "$old"' in text and 'if seen != run:' in text
+    # Codex impl r2 P2-2 / r3: this checkout (compared in Python), a fresh running row of the same run after the
+    # window, the launcher's one-read lidar.yaml hash equal to the judged one, and the verdict printed only after
+    assert '[[ "$same" != yes ]]' in text and "os.path.realpath(repo)" in text
+    assert 'd["mono"] > since' in text and "scan_launch.json" in text and 'sha != check.get("lidar_sha256")' in text
+    assert text.rindex('cat "$out/mode.txt"') > text.index("scan_launch.json\" \"$out/summary.json\"")
     assert "LoadState" in text  # a bus failure is not reported as "not installed" (r2 P3)
     laptop = (REPO / "tools/hwday/jetson_scan_mode.sh").read_text()
     assert "jsync" in laptop and "tools/hwday/scan_service_mode.sh" in laptop
@@ -424,3 +433,18 @@ def test_scan_check_writes_its_json_before_any_verdict_line(tmp_path):
                            [str(REPO / "src"), str(REPO), str(REPO / "tools")])})
     assert r.returncode != 0
     assert "scan mode" not in r.stderr and r.stdout == ""
+
+
+def test_scan_check_records_the_sha_of_the_lidar_bytes_it_judged(tmp_path):
+    import hashlib
+
+    lidar = _copy(tmp_path)
+    out = tmp_path / "summary.json"
+    subprocess.run([sys.executable, str(REPO / "tools/scan_check.py"), "--socket", str(tmp_path / "s" / "scan.sock"),
+                    "--seconds", "0", "--out", str(out), "--mode-check", str(lidar)], capture_output=True, text=True,
+                   check=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(
+                       [str(REPO / "src"), str(REPO), str(REPO / "tools")])})
+    import json
+
+    check = json.loads(out.read_text())["mode_check"]
+    assert check["lidar_sha256"] == hashlib.sha256(lidar.read_bytes()).hexdigest() and check["verdict"] == "no_sdk_info"

@@ -50,7 +50,16 @@ def test_scan_a2m12_passes_the_device_and_the_socket_folder_only(tmp_path):
     assert "real_scan_adapter.py --socket /run/forklift-scan/scan.sock" in cmd
     # the mode lidar.yaml names (2026-12-07 plan 2), said on the start line
     mode = yaml.safe_load((REPO / "config/real/lidar.yaml").read_text())["scan_mode"]
-    assert f"scan_mode:={mode}" in cmd and f"scan mode {mode} (config/real/lidar.yaml scan_mode)" in res.stderr
+    assert f"scan_mode:={mode}" in cmd and f"scan mode {mode} (config/real/lidar.yaml scan_mode, sha256 " in res.stderr
+    # this start's mode and the bytes it came from, beside the sockets (Codex impl r3 P2-1)
+    import hashlib
+    import json
+    import re
+
+    launch = json.loads((sock / "scan_launch.json").read_text())
+    run = re.search(r"forklift_run_id:=(\S+)", cmd).group(1)
+    assert launch == {"run_id": run, "scan_mode": mode,
+                      "lidar_sha256": hashlib.sha256((REPO / "config/real/lidar.yaml").read_bytes()).hexdigest()}
     assert "--privileged" not in argv and "--network" in argv and argv[argv.index("--network") + 1] == "bridge"
 
 

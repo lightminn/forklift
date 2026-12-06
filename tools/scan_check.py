@@ -16,6 +16,7 @@ answer with no-return clearing on, the one line that switches to Standard. A war
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -224,8 +225,9 @@ def main(argv=None) -> int:
     if args.mode_check:
         import yaml
 
-        summary["mode_check"] = mode_check(sdk_info_seen(scans),
-                                           yaml.safe_load(Path(args.mode_check).read_text(encoding="utf-8")))
+        data = Path(args.mode_check).read_bytes()  # one read: judged on and hashed (Codex impl r3 P2-1)
+        summary["mode_check"] = {**mode_check(sdk_info_seen(scans), yaml.safe_load(data.decode("utf-8"))),
+                                 "lidar_sha256": hashlib.sha256(data).hexdigest()}
         lines = mode_lines(summary["mode_check"])
     text = json.dumps(summary, indent=2)
     if args.out:  # first: a failed write ends here, before any verdict line is printed (Codex impl r1 P2-4)
