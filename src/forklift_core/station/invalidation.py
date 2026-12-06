@@ -24,8 +24,12 @@ def _bound_to(binds: dict, kind: str, sha: str) -> bool:
 
 
 def invalidated_by(kind: str, *, old_sha: str, new_sha: str, s10: dict, old_calibration_id: str | None = None,
-                   new_calibration_id: str | None = None) -> list[str]:
-    """``kind``: ``lidar`` | ``vehicle`` | ``watch`` | ``depth``; ``s10``: the parsed s10_preconditions record."""
+                   new_calibration_id: str | None = None, old_policy_sha: str | None = None,
+                   new_policy_sha: str | None = None) -> list[str]:
+    """``kind``: ``lidar`` | ``vehicle`` | ``watch`` | ``depth``; ``s10``: the parsed s10_preconditions record. For a
+    lidar write, ``old_policy_sha`` / ``new_policy_sha`` are the no-return policy hashes of the bytes replaced and
+    written (``real_preconditions.no_return_policy_sha256_of``; None when unreadable): C14 binds the policy, not the
+    file (2026-12-07, Codex implementation r1 P2-5)."""
     if old_sha == new_sha:
         return []
     lines = []
@@ -34,6 +38,14 @@ def invalidated_by(kind: str, *, old_sha: str, new_sha: str, s10: dict, old_cali
         item = items.get(name)
         if isinstance(item, dict) and item.get("status") is not None and _bound_to(item.get("binds"), kind, old_sha):
             lines.append(f"{cond} {name}: bound to the old {kind} file -- measure again")
+    c14 = items.get("jetson_load")
+    if kind == "lidar" and isinstance(c14, dict) and c14.get("status") is not None:
+        bound = (c14.get("binds") or {}).get("no_return_policy_sha256") if isinstance(c14.get("binds"), dict) else None
+        if new_policy_sha is None or old_policy_sha is None:
+            lines.append("C14 jetson_load: the no-return policy before or after this write could not be computed -- "
+                         "the next start compares it")
+        elif old_policy_sha != new_policy_sha and bound == old_policy_sha:
+            lines.append("C14 jetson_load: bound to the old no-return policy (lidar mount) -- measure again")
     if kind == "lidar":
         lines.append(f"survey maps whose report names lidar.yaml {old_sha[:12]}: check_site refuses them "
                      "(lidar) -- survey again before operating on them")

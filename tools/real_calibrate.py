@@ -77,6 +77,7 @@ class Paths(NamedTuple):
     vehicle: Path
     s10: Path
     records: Path
+    layer: Path = REPO / "config" / "real" / "obstacle_layer_real.yaml"  # the operating run's (C14's policy input)
 
 
 def default_paths(records: Path | None = None) -> Paths:
@@ -377,7 +378,18 @@ def run_lidar_mount(paths: Paths, *, scans, xyz, tape_yaw_deg: float, wall_side:
     patch = patch_config(paths.lidar, {("mount", "xyz"): _r6(xyz), ("mount", "yaw_deg"): round(res.yaw_deg, 6),
                                        ("mount", "measured"): True}, validate=_check_lidar,
                          expect_sha256=old)
-    return _outcome(paths, "lidar", sha12, rec, patch)
+    return _outcome(paths, "lidar", sha12, rec, patch, extra=lidar_policy_extra(paths))
+
+
+def lidar_policy_extra(paths: Paths):
+    """The no-return policy hashes of a lidar write's replaced and written bytes (C14 binds the policy the mount
+    shapes -- Codex implementation r1 P2-5)."""
+    from forklift_core.live.real_preconditions import no_return_policy_sha256_of
+
+    def extra(patch) -> dict:
+        return {"old_policy_sha": no_return_policy_sha256_of(patch.before, paths.vehicle, paths.layer),
+                "new_policy_sha": no_return_policy_sha256_of(patch.after, paths.vehicle, paths.layer)}
+    return extra
 
 
 # --- wheel-radius ---------------------------------------------------------------------------------------------------
@@ -629,6 +641,9 @@ def _print_outcome(out: Outcome) -> int:
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--records", type=Path, default=None, help="measurement record folder (default records/calibration)")
+    ap.add_argument("--layer", type=Path, default=None,
+                    help="the obstacle layer the operating run uses (real_autonomy --layer; default "
+                         "config/real/obstacle_layer_real.yaml): lidar-mount compares C14's no-return policy with it")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("camera-mount", help="the depth mount from the empty floor in front of the truck")
     c.add_argument("--xy", type=float, nargs=2, required=True, metavar=("X", "Y"), help="tape, rear-axle frame (m)")
@@ -693,6 +708,8 @@ def main(argv=None, *, paths: Paths | None = None, rs=None) -> int:
     paths = paths or default_paths(a.records)
     if a.records is not None:
         paths = paths._replace(records=a.records)
+    if a.layer is not None:
+        paths = paths._replace(layer=a.layer)
     try:
         if a.cmd == "wheel-radius":
             trials = [TrialArg(r, int(s), int(e), float(d)) for r, s, e, d in a.trial]
