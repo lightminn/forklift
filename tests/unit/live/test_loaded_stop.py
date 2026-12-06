@@ -92,3 +92,15 @@ def test_an_odometry_break_during_the_stop_is_undetermined():
     w = LoadedStopWatch()
     rows = step(w, 0.0, 0.12, 1.0, trigger=True, odom_broken=True)
     assert rows and rows[0]["reason"] == "odometry_break", rows
+
+
+def test_the_frame_sent_is_what_was_written_whole_this_tick():
+    """Codex PR-c1 impl round 2 P2-3: an emergency tick with no frame written whole is no DISARM sent -- the stop is
+    measured only from a frame that went out."""
+    from forklift_core.live.loaded_stop import sent_of
+
+    assert sent_of([], wait=False) == "none"
+    assert sent_of(["disarm"], wait=False) == "disarm"
+    assert sent_of(["drive", "disarm"], wait=False) == "disarm"
+    assert sent_of(["drive"], wait=True) == "wheel0"
+    assert sent_of(["drive"], wait=False) == "drive0"

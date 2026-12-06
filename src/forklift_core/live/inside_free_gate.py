@@ -52,6 +52,7 @@ class LiftSample:
     status: int
     age_us: int
     mcu_time_us: int | None = None  # the de-duplication key with the boot (None: the receipt time)
+    slot: int | None = None  # the firmware's report slot (16-bit, one a STATE period; None: not known)
 
     def interval(self) -> tuple[float, float]:
         return self.rx_s - float(self.delay_s) - self.age_us * 1e-6, self.rx_s
@@ -74,6 +75,13 @@ class InsideFreeGate:
         self.samples: deque = deque(maxlen=SAMPLES_KEPT)
         self._seen: set = set()
         self.segments: deque = deque(maxlen=SEGMENTS_KEPT)  # (t, phase, loaded, job) at each change
+        self.confirmed_s: float | None = None  # the segments are decided up to here (the current tick's start)
+        self.broken = False  # a tick's segment could not be noted: nothing is confirmed again (off for the run)
+
+    def confirm(self, t: float) -> None:
+        """The loop at a tick's head, before its control: every command out so far was decided by a noted segment, so
+        beams up to ``t`` are judged on the segments as they stand (Codex PR-c1 impl round 2 P1-2)."""
+        self.confirmed_s = None if self.broken else float(t)
 
     def note_sample(self, s: LiftSample) -> None:
         key = (int(s.boot_id), s.rx_s if s.mcu_time_us is None else int(s.mcu_time_us))
@@ -107,6 +115,8 @@ class InsideFreeGate:
         if None in (self.counts_per_m, self.reading_error_m, self.speed_bound_mps):
             return "off:unmeasured"
         start, end = float(first_s) - float(margin_s), float(last_s) + float(margin_s)
+        if self.confirmed_s is None or end > self.confirmed_s:
+            return "off:segment"  # a beam the current, undecided tick may have commanded
         seg = self._segment(start, end)
         if seg is None or seg[1] not in APPROVED_PHASES or seg[3]:
             return "off:segment"
@@ -116,21 +126,32 @@ class InsideFreeGate:
         if approval.binding.get("lidar_sha256") != self.lidar_sha256:
             return "off:binding:lidar_sha256"
         ordered = sorted(self.samples, key=lambda x: x.rx_s)
+
+        def span(s):
+            return (s.rx_s, s.rx_s) if s.delay_s is None else s.interval()  # no bound: unusable below if in the window
+        # every STATE whose acquisition may meet the span, whatever its receipt order (each its own delay bound and
+        # count age -- Codex PR-c1 impl round 2 new P1), with the last one wholly before and the first wholly after,
+        # and every STATE received between them
         left = right = None
+        last = -1
         for i, s in enumerate(ordered):
-            if s.delay_s is None:
-                lo_, hi_ = s.rx_s, s.rx_s  # judged unusable below if it falls in the window
-            else:
-                lo_, hi_ = s.interval()
+            lo_, hi_ = span(s)
             if hi_ < start:
                 left = i
-            elif lo_ > end and right is None:
-                right = i
+            elif lo_ > end:
+                if right is None:
+                    right = i
+            else:
+                last = i
         if left is None or right is None:
             return "off:samples"
-        window = ordered[left:right + 1]
+        window = ordered[left:max(right, last) + 1]
         for a, b in itertools.pairwise(window):
-            # a missing STATE is a gap whatever the heights (Codex PR-c1 impl round 1 P2-1)
+            # a missing STATE is a gap whatever the heights (Codex PR-c1 impl round 1 P2-1): the firmware's report slot
+            # steps by one a period (a skipped period shows as a jump, round 2 P2-1), else the time between them
+            if a.boot_id == b.boot_id and a.slot is not None and b.slot is not None:
+                if (int(b.slot) - int(a.slot)) & 0xFFFF != 1:
+                    return "off:sample_gap"
             same_clock = a.mcu_time_us is not None and b.mcu_time_us is not None and a.boot_id == b.boot_id
             gap = (b.mcu_time_us - a.mcu_time_us) * 1e-6 if same_clock else b.rx_s - a.rx_s
             if gap > self.max_gap_s:

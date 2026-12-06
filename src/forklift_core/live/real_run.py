@@ -854,7 +854,7 @@ class RunSources:
 class HilPallet:
     """The synthetic HIL's moving pallet (transport plan PR-c1 C5): at its pose until the extract, carried with the
     forks (the pose it was picked at, relative to the rear axle) through the transport and the lowering, then left
-    where the lowering ended. ``returns`` False (default, PR-a 11's stand-in: the pallet out of the scan plane once
+    where it was when the ``settled`` answer came (or the lowering ended, whichever first). ``returns`` False (default, PR-a 11's stand-in: the pallet out of the scan plane once
     picked) gives no returns from the carried or placed pallet; True makes them reflect (the loaded self-reflection
     case, a stop expected)."""
 
@@ -871,8 +871,12 @@ class HilPallet:
         c, s = math.cos(yaw), math.sin(yaw)
         return (x + c * rel[0] - s * rel[1], y + s * rel[0] + c * rel[1], yaw + rel[2])
 
-    def boxes(self, phase: str, pose) -> list:
+    def boxes(self, phase: str, pose, settled: bool = False) -> list:
+        """``settled``: the operator's ``settled`` answer is in (the core keeps the place it was put down at then and may
+        stay in the lower until check (2) answers; Codex PR-c1 impl round 2 P2)."""
         bx, by, hl, hw, byaw = self.box
+        if self.state is not None and self.state[0] == "carried" and phase == "lower" and settled:
+            phase = "settled"  # put down: no longer carried
         if self.state is None and phase in self.CARRIED:
             x, y, yaw = pose
             c, s = math.cos(yaw), math.sin(yaw)
@@ -916,7 +920,8 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
             loop = box.get("loop")
             if loop is None:
                 return fixed + [pallet]
-            return fixed + box["pallet"].boxes(loop.core.ms.phase, loop.odom_pose)
+            return fixed + box["pallet"].boxes(loop.core.ms.phase, loop.odom_pose,
+                                               settled=getattr(loop.core, "settled_at", None) is not None)
     else:
         boxes = fixed + [pallet]
     scan = ss.SyntheticScan(transport, Client.HIL, prep.start_ns, odom_pose=lambda: box["loop"].odom_pose,
@@ -1731,6 +1736,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         lc, sources.client, lidar_sha256=prep.hashes.get("lidar"),
         counts_per_m=(float(lift_.counts_per_m) if lift_ is not None and lift_.measured("turns_per_m") else None),
         replay=prep.replay is not None, keep_file=bool(getattr(prep.paths, "layer_file_inside_free", False)))
+    _emit(events, {"t": "inside_free_config", "grid": bool(grid_cfg.inside_free_observed),
+                   "per_scan_gate": inside_gate is not None,
+                   "keep_file": bool(getattr(prep.paths, "layer_file_inside_free", False))})
     hull = prep.geometry.unloaded_footprint
     body = Footprint(prep.body_front_m, hull.rear_m, hull.half_width_m)
     worker = ThreadWorker() if layer_worker is None else layer_worker

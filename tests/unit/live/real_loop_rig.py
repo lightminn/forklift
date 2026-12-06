@@ -629,7 +629,7 @@ class Rig:
     lidar_mount = (0.0, 0.0, 0.0)  # (x, y, yaw) in the rear-axle frame; a real-layer rig takes the layer file's
     _next_scan_ns = None
     # transport plan PR-c1 C5: the moving pallet model -- carried with the forks from the extract (after ``lifted``)
-    # until the lower's ``settled``, then left where it was put down; ``carried_returns`` False (default, PR-a 11's
+    # until the lower's ``settled`` answer (Codex PR-c1 impl round 2 P2), then left where it was put down; ``carried_returns`` False (default, PR-a 11's
     # stand-in, the plan's premise (ii)): the carried and placed pallet give no returns; True: they do (the loaded
     # self-reflection case, a stop expected)
     carried_returns = False
@@ -645,7 +645,8 @@ class Rig:
             c, s_ = math.cos(yaw), math.sin(yaw)
             rel = (c * (px - x) + s_ * (py - y), -s_ * (px - x) + c * (py - y), pyaw - yaw)
             self._carry = ("carried", rel)
-        elif self._carry is not None and self._carry[0] == "carried" and ph not in ("extract", "transport", "lower"):
+        elif self._carry is not None and self._carry[0] == "carried" and (
+                ph not in ("extract", "transport", "lower") or (ph == "lower" and self.core.settled_at is not None)):
             self._carry = ("placed", self._carried_now(self._carry[1], self._carry_last))  # where the lowering ended
         if self._carry is not None and self._carry[0] == "carried":
             self._carry_last = tuple(self.loop.odom_pose)

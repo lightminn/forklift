@@ -760,3 +760,32 @@ def test_the_hil_flag_keeps_the_layer_files_value():
     grid, _ = configs()
     assert layer_grid_for(grid, Client.HIL, replay=False, keep_file=True) is grid
     assert grid.inside_free_observed is False
+
+
+def test_a_scan_across_the_loading_transition_frees_nothing_inside_and_the_next_one_does():
+    """PR-c1 C5 stop test (the loading transition): with the real gate, a scan whose beams span the extract ->
+    transport change (first beam before it, last after) is placed with no inside-body FREE; the next scan, wholly in
+    the transport one late tick after the change, at the carry height, is placed with it."""
+    from forklift_core.live.inside_free_gate import COUNT_VALID, Approval, InsideFreeGate, LiftSample
+
+    cpm = 16384.0
+    gate = InsideFreeGate(approvals={"loaded": Approval((0.19, 0.21), BIND4B)}, counts_per_m=cpm,
+                          reading_error_m=0.001, speed_bound_mps=0.02, lidar_sha256="aa", transition_margin_s=0.06)
+    for i in range(200):  # a STATE every 10 ms at 0.200 m
+        rx = 0.9 + 0.01 * i
+        gate.note_sample(LiftSample(rx_s=rx, delay_s=0.005, boot_id=11, vehicle_calibration=7,
+                                    count=1000 + round(0.2 * cpm), origin=1000, epoch=2, status=COUNT_VALID,
+                                    age_us=800, mcu_time_us=round(rx * 1e6)))
+    gate.note_segment(0.9, "extract", True, False)
+    gate.note_segment(1.05, "transport", True, False)
+    gate.confirm(1.5)  # the placing tick's head: every earlier tick's segment noted
+    lay = layer()
+    lay.inside_free_gate = gate.verdict
+    added = []
+    orig = lay.grid.add_scan
+    lay.grid.add_scan = lambda s: (added.append(s.inside_free), orig(s))[1]
+    lay.add_scan(wall(1.0), 1.0)  # beams 1.00-1.10: across the change at 1.05
+    lay.add_scan(wall(1.2), 1.2)  # beams 1.20-1.30: transport since 1.05 + 0.06
+    lay.place_pending(1.5)
+    assert added == [False, True]
+    assert [e["verdict"] for e in lay.take_inside_free_events()] == ["off:segment", "on"]

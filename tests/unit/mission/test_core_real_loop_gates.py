@@ -185,3 +185,23 @@ def test_the_insert_end_recheck_allows_only_a_small_settle_back_along_the_insert
         assert ms.phase == "lift", core.commands.end_reason
     else:
         assert ms.phase == "insert" and core.commands.end_reason == "insert_end:pose_out_of_range"
+
+
+def test_the_limit_basis_names_the_check_that_decided_the_zero():
+    """PR-c1 C2a (Codex PR-c1 impl rounds 1-2 P2-2): the real truck's direction check leaves which check decided its
+    answer and which way -- the layer, a residual output the asked way, the opposite way (its stop arc only when no
+    output is left that way)."""
+    core, ms, state, log = make("approach")
+    core.options.real_vehicle = True
+    state["command_speed"] = 0.0
+    state["outstanding_motion"] = {1: 0.15}
+    core._direction_limits(lambda d, cap: (0.05, "ok"), SafetySpeed(0.0, 0.0, (1,)), 1, 0.03)  # noqa: SLF001
+    assert state.pop("limit_basis") == ("residual", 1)
+    state["outstanding_motion"] = {}
+    core._direction_limits(lambda d, cap: (0.0, "blocked"), SafetySpeed(0.0, 0.0, (1,)), 1, 0.03)  # noqa: SLF001
+    assert state.pop("limit_basis") == ("layer", 1)
+    state["outstanding_motion"] = {-1: 0.1}  # an output left the other way: judged on the whole path, not its arc
+    allowed, why, hold, _, _ = core._direction_limits(
+        lambda d, cap, **kw: (0.0, "blocked") if d == -1 else (1.0, "ok"),  # noqa: SLF001
+        SafetySpeed(0.0, 0.0, (1,)), 1, 0.03)
+    assert hold and state.pop("limit_basis") == ("opposite", -1)

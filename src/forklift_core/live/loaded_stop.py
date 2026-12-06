@@ -17,6 +17,16 @@ MOVING_MPS = 0.01  # a stop is measured only from a truck moving faster than thi
 TRACE_S = 2.0  # the speed trace kept for the leg-end deceleration
 
 
+def sent_of(written: list, *, wait: bool) -> str:
+    """The stop frame this tick actually wrote whole (Codex PR-c1 impl round 2 P2-3): a DISARM among them, else none
+    written, else the wait frame's zero wheels or a zero DRIVE."""
+    if "disarm" in written:
+        return "disarm"
+    if not written:
+        return "none"
+    return "wheel0" if wait else "drive0"
+
+
 def stop_model_m(v: float, model: dict | None) -> float | None:
     """The operating permission's stop distance for ``v``: latency travel, braking and margin."""
     if model is None:

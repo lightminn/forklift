@@ -18,17 +18,21 @@ BIND = {"vehicle_calibration": 7, "boot_id": 11, "lift_origin_count": 1000, "lif
 
 
 def gate(**kw):
+    """The tests' gate, its segments confirmed up to t = 10 s unless a test confirms less."""
     args = {"approvals": {"loaded": Approval((0.190, 0.210), BIND), "unloaded": Approval((0.070, 0.090), BIND)},
             "counts_per_m": CPM, "reading_error_m": 0.001, "speed_bound_mps": 0.02, "lidar_sha256": "aa"}
+    confirmed = kw.pop("confirmed", 10.0)
     args.update(kw)
-    return InsideFreeGate(**args)
+    g = InsideFreeGate(**args)
+    g.confirm(confirmed)
+    return g
 
 
-def sample(rx, h, *, delay=0.005, age_us=800, status=COUNT_VALID, **bind):
+def sample(rx, h, *, delay=0.005, age_us=800, status=COUNT_VALID, slot=None, **bind):
     b = {**BIND, **bind}
     return LiftSample(rx_s=rx, delay_s=delay, boot_id=b["boot_id"], vehicle_calibration=b["vehicle_calibration"],
                       count=b["lift_origin_count"] + round(h * CPM), origin=b["lift_origin_count"],
-                      epoch=b["lift_epoch"], status=status, age_us=age_us)
+                      epoch=b["lift_epoch"], status=status, age_us=age_us, slot=slot)
 
 
 def fill(g, heights, t0=0.0, dt=0.01, **kw):
@@ -176,3 +180,43 @@ def test_a_state_gap_inside_the_range_is_still_off():
     fill(g, [0.200] * 11)  # up to 0.10
     fill(g, [0.200] * 10, t0=0.18)  # 80 ms with no STATE
     assert g.verdict(0.11, 0.16).startswith("off:sample_gap")
+
+
+def test_a_scan_past_the_last_confirmed_tick_is_off():
+    """Codex PR-c1 impl round 2 P1-2: a scan placed at a tick's head, before that tick's control decided its phase
+    and cargo -- only beams up to the tick start (no command of the undecided tick out yet) are confirmed; a span
+    widened past it is off, whatever the later record says."""
+    g = gate(confirmed=0.149)
+    segment(g, 0.0)
+    fill(g, [0.200] * 30)
+    assert g.verdict(0.10, 0.15).startswith("off:segment")
+    g.confirm(0.15)
+    assert g.verdict(0.10, 0.15) == "on"
+
+
+def test_a_skipped_state_slot_is_a_gap_even_inside_the_time_bound():
+    """Codex PR-c1 impl round 2 P2-1: at a 10 ms STATE period one missing STATE leaves 20 ms between receipts (inside
+    the 30 ms bound) -- the firmware's report slot jumps by two: a gap."""
+    g = gate()
+    segment(g, 0.0)
+    for i in range(30):
+        if i == 12:
+            continue
+        g.note_sample(sample(i * 0.01, 0.200, slot=100 + i))
+    assert g.verdict(0.10, 0.15).startswith("off:sample_gap")
+    g = gate()
+    segment(g, 0.0)
+    for i in range(30):
+        g.note_sample(sample(i * 0.01, 0.200, slot=(65530 + i) & 0xFFFF))  # the slot wraps at 16 bits
+    assert g.verdict(0.10, 0.15) == "on"
+
+
+def test_every_state_whose_interval_meets_the_span_is_checked_whatever_its_receipt_order():
+    """Codex PR-c1 impl round 2 new P1: intervals do not grow with the receipt order (each STATE its own delay bound
+    and count age) -- an invalid STATE received after the first right bracket but acquired inside the span is off."""
+    g = gate()
+    segment(g, 0.0)
+    fill(g, [0.200] * 16)  # 0.00 .. 0.15: the right bracket is received at 0.15 (acquired 0.1442 .. 0.15? no: in span)
+    g.note_sample(sample(0.16, 0.200))  # acquired 0.1542 .. 0.16: past the span's end 0.149 -- the first bracket
+    g.note_sample(sample(0.19, 0.200, delay=0.05, status=0))  # acquired 0.1392 .. 0.19: meets the span, invalid
+    assert g.verdict(0.101, 0.149).startswith("off:sample")

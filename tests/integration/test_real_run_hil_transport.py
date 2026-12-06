@@ -350,3 +350,32 @@ def test_a_missing_or_broken_record_opens_unconfirmed_and_nothing_moves(mcu_mode
     after = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
     assert after.status == "open" and after.opened["previous"] == case, after
     assert end_of(rows)["claim_released"] is True
+
+
+def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tmp_path):
+    """PR-c1 C5 (Cx2-P2-2): ``--layer-file-inside-free`` keeps the synthetic HIL run on the layer file's value -- the
+    assembled grid frees nothing inside the body (the file has no 4b mapping, so no per-scan gate either) -- and one
+    full transport runs on it to its end."""
+    out, state = tmp_path / "run", tmp_path / "state"
+    out.mkdir()
+    closed_record(state)
+    run = Runner(mcu_model, out, duration_s=FULL_DURATION_S,
+                 extra_args=[*args_for(state), "--layer-file-inside-free"])
+    code = None
+    with session(run) as c, explained(run):
+        start_s10(c, answer=False)
+        answered = answer_until_ended(c, run, FULL_DURATION_S - 60)
+        try:
+            code = run.finish(timeout=60)
+        except subprocess.TimeoutExpired:
+            code = run.finish(signal.SIGTERM, timeout=30)
+    rows = run.rows()
+    cfg = events(rows, "inside_free_config")
+    assert cfg == [{"t": "inside_free_config", "grid": False, "per_scan_gate": False, "keep_file": True}], cfg
+    try:
+        end = complete(rows, code)
+        assert end["reason"] == "mission_done", end["reason"]
+        assert [(e["outcome"], e["reason"]) for e in end["results"]][-1:] == [("done", "complete")], end["results"]
+        assert {"lifted", "settled", "withdrawn"} <= set(answered), answered
+    except AssertionError as exc:
+        raise AssertionError(f"{exc}\n-- the transport: {transport_story(rows)}") from exc

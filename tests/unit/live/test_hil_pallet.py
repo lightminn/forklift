@@ -34,3 +34,14 @@ def test_a_reflecting_pallet_moves_with_the_truck_and_stays_where_it_was_put_dow
     p.boxes("lower", (5.0, 1.0, 0.0))
     assert p.boxes("withdraw", (4.0, 1.0, 0.0)) == [pytest.approx((6.0, 1.0, 0.6, 0.4, 0.0))]  # put down at lower's end
     assert p.boxes("return_home", (0.0, 0.0, 0.0)) == [pytest.approx((6.0, 1.0, 0.6, 0.4, 0.0))]
+
+
+def test_the_pallet_is_put_down_at_the_settled_confirmation_not_when_the_lower_ends():
+    """Codex PR-c1 impl round 2 P2: the core keeps the place the pallet was put down at the ``settled`` answer and may
+    stay in the lower until check (2) answers -- the pallet stays there while the truck's pose moves on."""
+    p = HilPallet(BOX, returns=True)
+    p.boxes("extract", (1.0, 0.0, 0.0))
+    p.boxes("lower", (5.0, 1.0, 0.0))
+    assert p.boxes("lower", (5.0, 1.0, 0.0), settled=True) == [pytest.approx((6.0, 1.0, 0.6, 0.4, 0.0))]
+    assert p.boxes("lower", (4.9, 1.0, 0.0), settled=True) == [pytest.approx((6.0, 1.0, 0.6, 0.4, 0.0))]
+    assert p.boxes("withdraw", (4.0, 1.0, 0.0)) == [pytest.approx((6.0, 1.0, 0.6, 0.4, 0.0))]

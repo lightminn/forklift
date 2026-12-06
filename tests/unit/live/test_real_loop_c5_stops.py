@@ -147,3 +147,75 @@ def test_a_reflection_right_after_settled_fails_check_two_and_waits_withdraw_blo
     r.extra_boxes = ()
     run_until(r, lambda rec: r.core.commands.status in ENDED, limit=30000)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_an_injected_scan_on_the_withdraw_stops_the_drive_on_the_tick_it_is_installed():
+    """Stop test (b), injected deterministically after the guard verdict [Cx-P2-1]: with the first reverse DRIVE
+    written, later scans are held and one scan (its own first-beam time) carries a box behind the truck; on the tick
+    whose layer snapshot first holds that scan, the permission is zero and every DRIVE written is zero."""
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "withdraw" and abs(r.loop.speed.signed_mps) > 0.02, limit=30000)
+    r.scan_on = False
+    r.extra_boxes = (behind(r, 0.4),)
+    r._next_scan_ns = r.now + r.step_ns  # noqa: SLF001 -- exactly one revolution on the next tick
+    r.scan_on = True
+    r.tick()
+    r.scan_on = False
+    t_scan = r.loop._t(r.now) - 0.1  # noqa: SLF001 -- its first beam (the installed result's newest scan time)
+    for _ in range(100):
+        k = len(r.transport.sent)
+        r.tick()
+        newest = r.layer.installed_newest_s()
+        if newest is not None and newest >= t_scan - 1e-9:
+            break
+    else:
+        raise AssertionError("the injected scan was never installed")
+    cap = r.core.obstacle.get("permission_cap")
+    assert cap is not None and cap[1] == 0.0, cap
+    drives = r.loop_drives(k)
+    assert drives and not moving(drives), drives
+
+
+def test_a_real_transition_holds_until_its_own_result_is_installed():
+    """Codex PR-c1 impl round 2 P2: the tracker's own change (extract -> transport: phase, path and context) with the
+    old result still installed -- the worker's answer for the new context held back, every tick waits and every DRIVE
+    written stays zero while it is; released, the new key's result installs and the transport goes on to complete."""
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "transport", limit=30000)
+    r.layer.worker.held = True
+    k = len(r.transport.sent)
+    waits = []
+    for _ in range(25):
+        r.tick()
+        waits.append(r.loop._wait_reason)  # noqa: SLF001
+    assert r.core.ms.phase == "transport"
+    # the real change stands first on the SLAM release and then on the layer's own installing / overdue wait; the C1
+    # context check is the same tick's backstop (the forced-context test above)
+    assert None not in waits, waits
+    assert not moving(r.loop_drives(k))
+    r.layer.worker.held = False
+    r.layer.worker.step()
+    run_until(r, lambda rec: moving(r.loop_drives(len(r.transport.sent) - 1)), limit=200)
+    run_until(r, lambda rec: r.core.commands.status in ENDED, limit=30000)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_box_before_the_pallet_face_stands_the_approach_before_the_exemption_opens():
+    """Restored source-plan stop test, with its boundary: a separate box 10 cm in front of the pallet face, on the
+    approach line, stands the approach (the layer's own stop: the D5 exemption opens only at the insert); the box gone,
+    the transport completes. Inside the insert the D5 bypass region (the pallet grown by BYPASS_BAND_ALONG_M 0.60 and
+    BYPASS_BAND_ACROSS_M 0.20, real safety wiring design 7.2) is the operator's on-screen confirmation, not the
+    layer's: a box 1 cm in front of the face or beside the pallet inside it is not stopped by the layer."""
+    from real_loop_rig import PALLET
+
+    r = rig()
+    px, py, _ = PALLET
+    box = (px - 0.3 - 0.10 - 0.03, py, 0.03, 0.03)
+    r.extra_boxes = (box,)
+    run_until(r, lambda rec: r.core.ms.phase == "approach" and abs(r.loop.speed.signed_mps) > 0.02, limit=30000)
+    r.tick(1500)
+    assert r.core.ms.phase == "approach"
+    assert box[0] - box[2] - (r.loop.odom_pose[0] + r.layer.body.front_m) >= 0.05
+    r.extra_boxes = ()
+    run_until(r, lambda rec: r.core.commands.status in ENDED, limit=30000)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")

@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from forklift_core.live.loaded_stop import LoadedStopWatch
+from forklift_core.live.loaded_stop import LoadedStopWatch, sent_of
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_case_a as rca
 from forklift_core.live.real_hold import HoldAllowance
@@ -499,6 +499,7 @@ class RealLoop:
         self._last_seen = None  # the newest STATE's (boot, MCU time)
         self._lift_before = None  # the lift target before this tick's ramp
         self._written_now: list = []
+        self._written_all: list = []
         self._in_transmit = False
         self._motion_mcu_until: int | None = None  # the latest MCU time a movable frame may act to (its boot's clock)
         self._watch_trip: str | None = None  # the safety watch's trip on a STATE of this tick
@@ -3180,26 +3181,35 @@ class RealLoop:
         self._rec = rec
         self._lift_before = None
         self._written_now = []  # the seqs written whole in this tick, in order
+        self._written_all = []  # (kind, seq) of every frame written whole in this tick (C2a / C2b)
         self._stop_decided = False  # 5d (7.1 6): this tick decided a stop or a wait (no moving continuation then)
         self._ls_trigger = self._ls_leg_end = False  # C2b: this tick's zero limit / loaded arrival
         self._wait_frames_tick = 0  # 6a: at most one wait frame per tick (design 2, round 10 P2-1)
         self.session.last_records, self.session.began = None, False  # 6a (design 5)
         self._tick_end_tried = False
         self._cause, self._tick_ns = None, int(now_ns)
+        if self.inside_free is not None:
+            # PR-c1 C5 (Codex PR-c1 impl round 2 P1-2): every command out so far was decided by a noted segment --
+            # beams up to this tick's start are judged on them (this tick's own decision is not taken yet)
+            self.inside_free.confirm(t)
         try:
             self._recovery_tick(now_ns, t)
             self._head(now_ns, t, interval, rec)
             if rec.branch != "emergency":
                 self._control_and_output(now_ns, t, rec)
-            if self.inside_free is not None:
-                # PR-c1 C5: this tick's travel segment (phase, cargo, a pending job) on the loop's clock
-                core_ = self.core
-                self.inside_free.note_segment(t, core_.ms.phase, self.loaded(),
-                                              bool(core_.jobs is not None and core_.job_pending()))
         except Exception as exc:  # noqa: BLE001 -- any failure before the output is the emergency branch
             rec.branch, rec.reason = "emergency", f"exception:{type(exc).__name__}:{exc}"
             self._emergency(now_ns, rec.reason)
             self._settle_exception(now_ns, t, rec.reason)
+        if self.inside_free is not None:
+            # PR-c1 C5: this tick's travel segment (phase, cargo, a pending job) on the loop's clock -- before its
+            # send, whatever the control did (an emergency tick too: the next tick confirms on it)
+            core_ = self.core
+            try:
+                self.inside_free.note_segment(t, core_.ms.phase, self.loaded(),
+                                              bool(core_.jobs is not None and core_.job_pending()))
+            except Exception:  # noqa: BLE001 -- the gate never holds the tick; a tick left unnoted ends its use
+                self.inside_free.broken = True
         try:
             self._send(now_ns, rec)  # S10's control stop goes out before the collection (design 4)
         except Exception as exc:  # noqa: BLE001 -- a failing final submit is ① too: DISARM queued and written
@@ -4491,13 +4501,16 @@ class RealLoop:
             rx_s=self._t(rx_ns), delay_s=delay, boot_id=int(state.boot_id),
             vehicle_calibration=int(state.vehicle_calibration), count=int(state.lift_count),
             origin=int(state.lift_origin_count), epoch=int(state.lift_epoch), status=int(state.lift_status),
-            age_us=int(state.lift_count_age_us), mcu_time_us=int(state.mcu_time_us)))
+            age_us=int(state.lift_count_age_us), mcu_time_us=int(state.mcu_time_us),
+            slot=int(getattr(state, "state_slot", 0))))
 
     LS_TRIGGER_REASONS = ("cap_zero", "hold:", "layer:")  # C2b: the wait frames that are a stop to record
 
     def _written_kinds(self) -> list:
-        """The frames written whole this tick, by the kind they were booked as (``other`` unbooked: DISARM, ARM)."""
-        return [self._frame_motion.get(int(q) & 0xFFFF, ("other", 0.0, 0.0))[0] for q in self._written_now]
+        """The frames written whole this tick, in order: a DRIVE by the kind it was booked as, any other frame by its
+        own kind (``disarm``, ``arm``, ``stop``; Codex PR-c1 impl round 2 P2-2)."""
+        return [self._frame_motion.get(int(q) & 0xFFFF, ("other", 0.0, 0.0))[0] if k == "DRIVE" else str(k).lower()
+                for k, q in self._written_all]
 
     def _loaded_stop_tick(self, now_ns: int, t: float, rec: TickRecord, written=None) -> None:
         """C2b (transport plan PR-c1): feed the loaded stop record one step -- the tick's zero limit, motion hold or
@@ -4511,9 +4524,8 @@ class RealLoop:
             disarm = rec.branch == "emergency" or self.permit.state in (ra.OFF, ra.LATCHED)
             trigger = (self._ls_trigger or disarm
                        or (rec.branch == "wait" and reason.startswith(self.LS_TRIGGER_REASONS)))
-            # the frame actually written (Codex PR-c1 impl round 1 P2-3): none written is no stop sent from here
-            sent = ("disarm" if disarm else "none" if not self._written_now
-                    else "wheel0" if rec.branch == "wait" else "drive0")
+            # the frame actually written whole (Codex PR-c1 impl rounds 1-2 P2-3): none written is no stop sent
+            sent = sent_of(self._written_kinds() if written is None else written, wait=rec.branch == "wait")
             moving_ = any(self._frame_motion.get(int(q) & 0xFFFF, ("", 0.0, 0.0))[1] != 0.0
                           for q in self._written_now)
             fresh = bool(self.host.health(now_ns).fresh)
@@ -4692,6 +4704,7 @@ class RealLoop:
         self.last_start_ns = int(now_ns)
         self._rec = rec
         self._written_now = []
+        self._written_all = []
         for row in self._loaded_stop.close(t):  # C2b: a stop still measured when the run closes is undetermined
             row["phase"], row["mission_id"] = self.core.ms.phase, self.core.commands.mission_id
             self._emit(row)
@@ -5396,6 +5409,7 @@ class RealLoop:
         self._cancel_arm = None
         moving_before, self._zero_judged, zero_out = self._insert_moving, False, False
         for kind, seq, written_ns in self.transport.transmit(self.host, now_ns, gate):
+            self._written_all.append((str(kind), int(seq) & 0xFFFF))  # every frame written whole (C2a / C2b)
             if kind == "DRIVE":
                 self._written_now.append(int(seq) & 0xFFFF)  # the record's DRIVEs (a DISARM is not one)
                 cw_ = self._cusp_wait
