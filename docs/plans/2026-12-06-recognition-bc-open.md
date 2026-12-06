@@ -757,6 +757,20 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   8. The C insert write check is bound to the mission and phase and runs on every insert piece (not
      `_recognition_write_check`'s early return after the first approach DRIVE); a test with a zero request, 0.04 m/s
      measured and an unfinished DRIVE piece puts new occupancy in and sees the piece not finished (Codex round 1 P1).
+  As built (3b-2 commits 8e466828..d274c7bc, pending Codex impl review):
+  - The stopping envelope of an insert piece: travel = v·latency + v²/2a; the permission's 0.05 m margin enters the
+    along reach only (it is distance left in the permission, not extra steering), and the curvature is
+    max(|κ of the measured steering|, |κ of the piece's command|), the mechanical maximum only when neither is known.
+    Counting the margin as travel at the mechanical curvature refused the first insert byte from a centred stand.
+  - `fit_check` takes the face offset at the measured yaw and the depth-line yaw at the interval ends.
+  - Item 7 is on the loop rig, not the `real_autonomy.py --hil` subprocess: the HIL sources have no depth frames and C
+    needs the B handoff observation and registration first, so a subprocess fixture would need a test-only injection
+    path in product code. The rig carries the loop's own submit, preparation and send paths with a recognition
+    `Setup` fixture: operating C ends `recovery_required / s10_lifted` on the `lifted` answer; `full_transport`
+    takes the same C to `extract`.
+  - The console shows `c_mission_warnings` (adoption, transition, insert end) on the recognition line, never blocking.
+  - Open: a send-path hold expiry (`real:send:slam:hold_too_long`) is not yet classified `hold_expired_before_insert`
+    for C (3b-3, R7).
 - **3b-3 (hold-expiry retry, lead 2026-12-06).** The retry record and its start gates above; the registration
   re-bound to the new relocalization key when the odometry generation is unchanged.
 - **Gates for all three.** The mission core is touched: runs29 replay gate and the operating HIL on each PR's final tree,
