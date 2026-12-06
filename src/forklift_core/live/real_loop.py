@@ -4932,6 +4932,7 @@ class RealLoop:
             escalate_now(OWNER_LOST if owner_lost else alarm[0])
         elif waits and can_escalate and permit.state in (ra.READY, ra.DRIVING):
             # ③ in place of the normal candidate: the wait frame (a new generation drops the old queue), once
+            self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 21 P2): this tick's output became the wait
             rec = getattr(self, "_rec", None)
             if rec is not None:
                 rec.branch, rec.reason = "wait", waits[0]

@@ -365,3 +365,30 @@ def test_an_end_stall_decided_on_a_slow_tick_is_withdrawn(monkeypatch):
     assert m.stop is None and m.records[-1].get("withdrawn") is True
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_an_end_stall_whose_drive_turns_into_a_wait_at_the_first_byte_is_withdrawn(monkeypatch):
+    """Codex PR-b round 21 P2: the stall's own tick passes the send's checks, its DRIVE is queued and the clock then
+    runs past the slow-tick bound before the first byte -- the transmit swaps in the wait frame and the end stall is
+    not confirmed; the arrival comes the normal way."""
+    from real_loop_rig import MS
+
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    done = inject(r, monkeypatch, "end_stall", phase="return_home",
+                  when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04)
+    orig = r.loop._auto_drive  # noqa: SLF001
+    late = []
+
+    def auto_drive(*a, **kw):
+        if done and not late:
+            late.append(True)
+            r.tick_cost_ns = 31 * MS  # queued at the decision, judged at the first byte 31 ms later
+        return orig(*a, **kw)
+    monkeypatch.setattr(r.loop, "_auto_drive", auto_drive)
+    detect_tick(r, done)
+    r.tick_cost_ns = 0
+    assert late
+    m = r.core.hooks.cusp_monitor()
+    assert m.stop is None and m.records[-1].get("withdrawn") is True
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
