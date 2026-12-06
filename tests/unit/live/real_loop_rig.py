@@ -338,7 +338,7 @@ class Rig:
     def __init__(self, *, cfg=None, plan=None, frames=None, check=None, operator=None, direction_evidence=True,
                  initial_seq=None, watch=None, real_layer=False, imu=False, real_requests=False, reloc=False,
                  check_builder=True, operating=False, imu_unqualified=False, no_depth=False, scan_period_s=0.10,
-                 recognition=None, full_transport=False, started_of=None, core_options=None):
+                 recognition=None, full_transport=False, started_of=None, core_options=None, grid_ready=None):
         self.direction_evidence = direction_evidence
         self.now = 10_000 * MS
         # the executor's host; its first seq set so the run after the session check crosses the u16 wrap
@@ -391,7 +391,7 @@ class Rig:
 
         tick = SimpleNamespace(
             slam_rear=slam_rear, speed=speed, steering=steering,
-            kinematics=KIN, loaded=lambda: loop_box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(),
+            kinematics=KIN, loaded=lambda: loop_box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(core_options),
             standing=lambda: bool(loop_box["loop"].core.slam.get("stop_now")),
             now_s=lambda: (self.now - 10_000 * MS) / 1e9)
         built = {}
@@ -454,6 +454,13 @@ class Rig:
                               operator=((lambda r: loop_box["loop"].operator_check(r)) if real_requests
                                         else self._operator), tick=tick, layer=self.layer,
                               occupancy=(lambda: loop_box["loop"].planning_occupancy()) if real_layer else None,
+                              # transport plan PR-b 3: the planning grid of the applied correction is installed
+                              grid_ready=grid_ready if grid_ready is not None
+                              else ((lambda newer_than_s=None: loop_box["loop"].planning_ready(newer_than_s))
+                                    if real_layer else None),
+                              grid_newest=(lambda: loop_box["loop"].grid_newest_s()) if real_layer else None,
+                              # transport plan PR-b: accuracy shortfalls the core goes on past (the loop's warning)
+                              warn=lambda t, kind, values, key=None: loop_box["loop"].warn(t, kind, values, key),
                               # U3b-2: the operating run without a depth source checks the D5 confirmation's region
                               confirmed_region=(lambda: loop_box["loop"].confirmed_region())
                               if operating and no_depth else None,
@@ -472,6 +479,7 @@ class Rig:
         planner = pm.make_transport_planner_config(curvature_limit_inv_m=CAP)
         self.jobs = FakeJobs()
         self._leg_held = {}  # live-leg job -> ticks held so far
+        self.stop_answers, self.stop_asked = [], []  # per rig (PR-b 4+0)
         core = asm.assemble(
             cfg=base_cfg, loaded_map_id="hall-1", geometry=geometry, pallet_geometry=None, kinematics=KIN,
             settings=settings, planner_config=planner, travel_config=planner,
@@ -691,6 +699,26 @@ class Rig:
             if self.core.commands.status == "preparing" and self.jobs.submitted and pend is not None \
                     and pend.job not in self.jobs.answers:
                 self.jobs.answers[pend.job] = (True, {"result": self.plan, "trace": []})
+            elif (pend is not None and pend.site == "withdraw" and pend.job not in self.jobs.answers
+                  and pend.answer is None):  # an answer kept until the stand is confirmed is not asked again
+                # transport plan PR-b 1: the worker's own withdraw job, or a blocked one the test asks for, held back
+                # ``withdraw_hold_ticks`` ticks (a worker that takes its time)
+                held = self._leg_held.get(("withdraw", pend.job), 0)
+                if held < self.withdraw_hold_ticks:
+                    self._leg_held[("withdraw", pend.job)] = held + 1
+                else:
+                    self.jobs.answers[pend.job] = (True, self.withdraw_answer(pend))
+            elif pend is not None and pend.site == "stop_replan" and pend.job not in self.jobs.answers:
+                # transport plan PR-b 4+0: the stop replan from the measured pose to the stage's end, held back
+                # ``stop_hold_ticks`` ticks; ``stop_answers`` (tests) answers in turn first (a PlanResult or a path)
+                held = self._leg_held.get(("stop", pend.job), 0)
+                if held < self.stop_hold_ticks:
+                    self._leg_held[("stop", pend.job)] = held + 1
+                else:
+                    answer = (self.stop_answers.pop(0)(pend) if self.stop_answers
+                              else self.live_leg(pend.phase, pend.rear, stop=True))
+                    self.stop_asked.append((pend.phase, pend.rear, pend.applied))
+                    self.jobs.answers[pend.job] = (True, {"result": answer, "trace": []})
             elif pend is not None and pend.site == "live_leg" and pend.job not in self.jobs.answers:
                 # the full transport (transport plan PR-a): a live leg from where it was asked to the stage's end,
                 # answered after ``live_leg_hold_ticks`` ticks (a worker that takes its time)
@@ -702,14 +730,35 @@ class Rig:
                                                           "trace": []})
         return rec
 
+    withdraw_blocked = None  # tests: stage -> True to answer that withdraw check as blocked
+    withdraw_hold_ticks = 0  # tests: the ticks a withdraw check's answer is held back
+
+    def withdraw_answer(self, pend):
+        from forklift_core.planning import plan_worker
+        from forklift_core.planning.pallet_mission import PlanResult
+
+        payload = self.jobs.submitted[pend.job - 1][1]
+        if self.withdraw_blocked is not None and self.withdraw_blocked(pend.ctx["stage"]):
+            return {"result": PlanResult(False, "straight_collision", np.empty((0, 3)), np.empty(0, dtype=np.int8),
+                                         np.empty(0), 0.0, 0),
+                    "evidence": {"blocked_samples": 1, "samples": 2, "first_blocked": None, "first_blocked_m": 0.0}}
+        return plan_worker._run("withdraw", payload)
+
     live_legs: dict = {}  # tests: phase -> rear -> path, instead of the plan's straight stage path
     live_leg_hold_ticks = 0  # tests: the ticks a live leg's answer is held back
+    stop_hold_ticks = 0  # tests: the ticks a stop replan's answer is held back (PR-b 4+0)
+    stop_answers: list = []  # tests: pend -> result, used in turn before the straight stage path
+    stop_asked: list = []  # (phase, rear, applied) of each stop replan answered
 
-    def live_leg(self, phase, rear):
-        """The worker's live leg (the full transport): the plan's stage path, from the asking pose's x."""
-        if phase in self.live_legs:
+    def live_leg(self, phase, rear, stop=False):
+        """The worker's live leg (the full transport): the plan's stage path, from the asking pose's x (a stop replan:
+        always the straight stage path from there)."""
+        if phase in self.live_legs and not stop:
             return self.live_legs[phase](rear)
         leg = getattr(self.plan, phase)
+        if stop:  # the measured pose may lie either side of the stage's end: the gear that goes there
+            x1 = float(leg.poses[-1, 0])
+            return Path_(float(rear[0]), x1, 1 if x1 > float(rear[0]) else -1)
         return Path_(float(rear[0]), float(leg.poses[-1, 0]), int(leg.directions[-1]))
 
     def say(self, kind_, /, **fields):
@@ -774,10 +823,12 @@ class _NullHolds:
         pass
 
 
-def _cusp_monitor():
+def _cusp_monitor(core_options=None):
     from forklift_core.live.real_cusp import RealCuspMonitor
 
-    return RealCuspMonitor()  # the real assembly's (transport plan PR-a 3)
+    # the real assembly's (transport plan PR-a 3); PR-b 4+0: its replan phases with the transport core, as real_run
+    on = bool((core_options or {}).get("real_transport_core"))
+    return RealCuspMonitor(replan_phases=("transport", "return_home") if on else ())
 
 
 class _OkCheck:

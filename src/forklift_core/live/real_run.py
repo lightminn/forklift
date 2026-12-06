@@ -230,6 +230,9 @@ def planning_settings(data: dict, kin) -> tuple:
     return settings, pm.make_transport_planner_config(curvature_limit_inv_m=cap), cap
 
 
+REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
+
+
 def core_options(settings: dict, rear_offset_m: float) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
@@ -241,9 +244,17 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
     # real layer has not (transport plan PR-a 3 -- the real cusp monitor judges the stall instead). real_cusp_release_*
     # (real cusp continue, lead 2026-12-06, bound with Codex): a return_home cusp missed by up to 0.070 rad (4 deg;
     # the cusp's 3 cm / 8 mm acceptance unchanged) is held, judged again on a measured stand and released to the next
-    # leg with a warning; approach and transport are left out (the delivery straight drops the permission's output cap)
+    # leg with a warning; approach and transport are left out (the delivery straight drops the permission's output cap).
+    # Transport plan PR-b (real_transport_core): the real truck's transport core -- the final goal's miss warned and
+    # taken where it stands, the withdraw checked by the worker, plans asked on the applied correction's grid, and a
+    # held stop in transport / return_home (a cusp miss held up to cusp_heading_pending_rad 0.08, a cusp stall, off the
+    # path, a stall elsewhere) replanned from the measured pose after its 5 s stand, real_stop_replans (2) per mission
+    # (rules, Codex PR-b rounds 14-18). The synchronous cusp replan stays closed (max_cusp_replans 0); the operating
+    # full transport stays refused until PR-c.
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
             "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
+            "real_transport_core": True, "real_stop_replans": 2,
+            "cusp_heading_pending_phases": ("transport", "return_home"), "cusp_heading_pending_rad": 0.08,
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,
             "observe_replans_per_leg": 0, "drive_geometry": None, "rear_axle_offset_m": float(rear_offset_m),
@@ -1617,7 +1628,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         return (0.0 if q is None else q,)
 
     tick = SimpleNamespace(slam_rear=slam_rear, speed=lambda: box["loop"].speed, steering=steering, kinematics=kin,
-                           loaded=lambda: box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=RealCuspMonitor(),
+                           loaded=lambda: box["loop"].loaded(), cusp_holds=_NullHolds(),
+                           # PR-b 4+0: the replan phases with the transport core (core_options turns it on)
+                           cusp_monitor=RealCuspMonitor(replan_phases=REAL_REPLAN_PHASES),
                            standing=lambda: bool(box["loop"].core.slam.get("stop_now")),
                            now_s=lambda: (int(clock()) - prep.start_ns) / 1e9)
     # the real layer from the configuration files (10.9: the budget, the overdue end, the scan period, the state
@@ -1668,6 +1681,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                   lambda *a: _register_check(box, sources.depth, a)),
                               operator=lambda r: box["loop"].operator_check(r), tick=tick, layer=layer,
                               occupancy=lambda: box["loop"].planning_occupancy(),
+                              grid_ready=lambda newer_than_s=None: box["loop"].planning_ready(newer_than_s),  # PR-b 3
+                              grid_newest=lambda: box["loop"].grid_newest_s(),  # PR-b 1
+                              warn=lambda t, kind, values, key=None: box["loop"].warn(t, kind, values, key),  # PR-b 1
                               c_grids=lambda c: box["loop"].c_planning_grids(c),  # 10b-3b
                               c_transition=lambda t: box["loop"].c_transition_check(t),  # 10b-3b-2
                               # 10b-3b (R9): a C mission's confirmed region on the operating client, any depth source

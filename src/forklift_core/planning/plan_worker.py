@@ -13,6 +13,8 @@ Jobs (each a module-level planner and a copy of its arguments):
   status is one of ``retry_on`` -- the caller's own fallback, run here so both share one deadline.
 - ``dock``: ``scan_docking.dock(*args, **kwargs)`` and its wall time (real-time plan D9b).
 - ``next_pick``: ``next_pick.recommend(payload["snapshot"])`` and its wall time (CT-2 D2).
+- ``withdraw``: ``pallet_mission.withdraw_from_stop`` -- the withdraw straight from the stop and its blocking evidence
+  (transport plan PR-b 1).
 - ``observe_ladder``: a live mission's first leg (persistent console plan D2, agreed with the main session
   2026-10-18): the setup's candidate ladder -- every waypoint with ``extended=False``, then, only if none plans,
   every one with ``extended=True`` -- stopping at the first success or, between candidates, at the payload's
@@ -123,6 +125,11 @@ def _run(name: str, payload: dict):
         started = time.monotonic()
         result = recommend(payload["snapshot"])
         return {"result": result, "wall_s": time.monotonic() - started}
+    if name == "withdraw":  # transport plan PR-b 1: the withdraw from where the truck stands, checked
+        result, evidence = pm.withdraw_from_stop(payload["start"], payload["length_m"], payload["obstacles"],
+                                                 payload["footprint"], payload["bounds"], payload["clearance_m"],
+                                                 payload.get("occupancy"), payload.get("pallet"))
+        return {"result": result, "evidence": evidence}
     if name == "echo":  # the tests' job
         if payload.get("sleep_s"):
             time.sleep(payload["sleep_s"])
