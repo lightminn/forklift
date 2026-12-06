@@ -250,7 +250,10 @@ def test_the_run_policy_takes_the_lidar_file_the_chassis_and_the_layers_minimum_
     assert (p.clear_m, p.ring_m, p.range_min_m) == pytest.approx((1.5, 0.25, 0.2))
     assert p.body == pytest.approx(BODY) and p.mount_xy_yaw == pytest.approx((0.22, 0.0, 0.0))
     assert p.ring_ok(angles()).all()  # the nominal mount: every direction (lead 2026-12-06)
-    assert lc.policy_head(out) == p.describe() and lc.policy_head(replace(out, no_return=None)) is None
+    head = lc.policy_head(out)
+    assert {k: head[k] for k in p.describe()} == p.describe()
+    assert head["self_mask_rad"] == [list(m) for m in lidar.mask_rad] and head["band_limit_m"] == lidar.limit_m
+    assert lc.policy_head(replace(out, no_return=None)) == {"rule": lc.NO_RETURN_RULE, "disabled": True}
 
 
 def test_a_replay_binds_the_records_policy():
@@ -264,3 +267,24 @@ def test_a_replay_binds_the_records_policy():
     other = lc.policy_head(replace(c, no_return=policy(clear_m=1.2)))
     assert lc.no_return_binding_refusal(other, c, nr1_frames=1) == "no_return_policy_mismatch"
     assert lc.no_return_binding_refusal(head, replace(c, no_return=None), nr1_frames=0) == "no_return_policy_mismatch"
+
+
+def test_the_binding_holds_the_self_mask_and_the_band_limit_the_promotion_reads():
+    """Codex 5b impl r1 P2-1: another self mask turns promotion off in its directions, a lower height-band limit
+    shortens the clear length -- a replay config that differs in either is refused."""
+    import json
+
+    c = cfg()
+    head = json.loads(json.dumps(lc.policy_head(c)))  # as a record's header reads back
+    assert lc.no_return_binding_refusal(head, c, nr1_frames=1) is None
+    masked = replace(c, mask_rad=((math.radians(170), math.radians(190)),))
+    assert lc.no_return_binding_refusal(head, masked, nr1_frames=1) == "no_return_policy_mismatch"
+    assert lc.no_return_binding_refusal(head, replace(c, limit_m=0.7), nr1_frames=1) == "no_return_policy_mismatch"
+
+
+def test_a_record_made_with_clearing_off_replays_with_clearing_off():
+    """Codex 5b impl r1 P2-1: clear_m 0 is a policy (``disabled``) bound in the header, not a missing one."""
+    off = replace(cfg(), no_return=None)
+    head = lc.policy_head(off)
+    assert lc.no_return_binding_refusal(head, off, nr1_frames=5) is None
+    assert lc.no_return_binding_refusal(head, cfg(), nr1_frames=5) == "no_return_policy_mismatch"

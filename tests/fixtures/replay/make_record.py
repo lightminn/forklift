@@ -28,6 +28,14 @@ OFF = 1_700_000_000_000 * MS  # system - monotonic on the recording host
 RUN = "a1b2c3d4e5f60718"
 FACTS = {"image_id": "sha256:" + "a" * 64, "usb": "10c4:ea60:0001", "host": "jetson", "ans_type": 132,
          "sample_period_us": 31.25, "baudrate": 256000}
+# bundle 5b: 132 (0x84) is an Ultra capsule, for which patch 0003 names "nan0"; an "nr1" record's start answers in a
+# type the patch names "nr1" (0x82, capsuled -- Codex 5b impl r1 P2-2), and its test config's bound applies to that
+NR1_ANS_TYPE = 0x82
+
+
+def facts_for(no_return: str | None) -> dict:
+    """The record's source facts: FACTS, with an nr1 start's answer type."""
+    return {**FACTS, "ans_type": NR1_ANS_TYPE} if no_return == "nr1" else dict(FACTS)
 
 
 def _adapter():
@@ -37,12 +45,16 @@ def _adapter():
     return ra
 
 
-def lidar_config(*, mount_measured: bool = True, err_s: float = 0.002):
+def lidar_config(*, mount_measured: bool = True, err_s: float = 0.002, no_return: str | None = None):
     """TEST ONLY: ``lidar_test.yaml`` -- a LiDAR config whose bound applies to this record's frames (basis measured,
-    applies_to = FACTS)."""
+    applies_to = FACTS, or ``facts_for(no_return)`` for a record written with that range format)."""
     from forklift_core.sensors.lidar_cfg import load_lidar_config
 
-    return dataclasses.replace(load_lidar_config(LIDAR_YAML), mount_measured=mount_measured, first_beam_err_s=err_s)
+    cfg = load_lidar_config(LIDAR_YAML)
+    applies = dict(cfg.applies_to)
+    applies["ans_type"] = facts_for(no_return)["ans_type"]
+    return dataclasses.replace(cfg, mount_measured=mount_measured, first_beam_err_s=err_s,
+                               applies_to=tuple(sorted(applies.items())))
 
 
 def imu_config(**over):
@@ -124,7 +136,8 @@ def write_record(path, *, seconds: float = 45.0, t0_ns: int = 50_000 * MS, ancho
     start_ids = ["fedcba9876543210", "0123456789abcdef"]
     for sid in start_ids:
         stream.on_info(json.dumps({"format": "sdk_mono_v2", "run": RUN, "start": sid,
-                                   **{k_: FACTS[k_] for k_ in ("ans_type", "sample_period_us", "baudrate")},
+                                   **{k_: facts_for(no_return)[k_]
+                                      for k_ in ("ans_type", "sample_period_us", "baudrate")},
                                    **({} if no_return is None else {"ranges": no_return})}))
     period = int(1e9 / scan_hz)
     n = 16 if no_return is None else 720

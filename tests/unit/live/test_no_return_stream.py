@@ -26,9 +26,11 @@ CHASSIS = yaml.safe_load((REPO / "sim/models/dls08_measured/parameters.yaml").re
 LAYER = yaml.safe_load((REPO / "config/real/obstacle_layer_real.yaml").read_text())
 
 
-def policy_cfg():
-    """The record's test lidar config with the run's policy (lidar.yaml's 1.5 m / 0.05 m) built by the one rule."""
-    cfg = dataclasses.replace(mr.lidar_config(), no_return_clear_m=1.5, no_return_ring_margin_m=0.05)
+def policy_cfg(no_return="nr1"):
+    """The record's test lidar config (its bound on that range format's source facts) with the run's policy
+    (lidar.yaml's 1.5 m / 0.05 m) built by the one rule."""
+    cfg = dataclasses.replace(mr.lidar_config(no_return=no_return), no_return_clear_m=1.5,
+                              no_return_ring_margin_m=0.05)
     return lc.run_no_return_policy(cfg, chassis=CHASSIS, layer_cfg=LAYER)
 
 
@@ -73,7 +75,7 @@ def records(tmp_path_factory):
 
 def test_an_nr1_starts_no_return_beams_are_promoted_on_the_operating_source(records):
     got = layer_scans(records["nr1"], policy_cfg())
-    assert got
+    assert got and mr.NR1_ANS_TYPE not in (0x84, 0x86)  # the record's start answers in a type 0003 names nr1
     for s in got:
         assert s.no_return_mode == "nr1" and s.no_return is not None
         nr = s.no_return
@@ -82,13 +84,13 @@ def test_an_nr1_starts_no_return_beams_are_promoted_on_the_operating_source(reco
 
 
 def test_a_nan0_starts_frames_are_not_promoted_and_say_so(records):
-    got = layer_scans(records["nan0"], policy_cfg())
+    got = layer_scans(records["nan0"], policy_cfg("nan0"))
     assert got and all(s.no_return is None and s.no_return_mode == "nan0" for s in got)
     assert all(not s.valid[1::4].any() for s in got)  # +inf stays unknown
 
 
 def test_without_a_policy_nothing_is_promoted(records):
-    got = layer_scans(records["nr1"], mr.lidar_config())
+    got = layer_scans(records["nr1"], mr.lidar_config(no_return="nr1"))
     assert got and all(s.no_return is None and s.no_return_mode is None for s in got)
 
 
@@ -106,11 +108,11 @@ def test_a_replay_takes_an_nr1_record_made_under_its_own_policy(records):
 
 def test_a_replay_refuses_nr1_frames_without_a_policy_or_with_another(records):
     assert _binding(records["nr1_bare"], policy_cfg())[1] == "no_return_policy_missing"
-    other = lc.run_no_return_policy(dataclasses.replace(mr.lidar_config(), no_return_clear_m=1.2,
+    other = lc.run_no_return_policy(dataclasses.replace(mr.lidar_config(no_return="nr1"), no_return_clear_m=1.2,
                                                         no_return_ring_margin_m=0.05), chassis=CHASSIS, layer_cfg=LAYER)
     assert _binding(records["nr1"], other)[1] == "no_return_policy_mismatch"
 
 
 def test_an_old_record_replays_with_nothing_promoted(records):
-    n, why = _binding(records["old"], policy_cfg())
+    n, why = _binding(records["old"], policy_cfg(None))
     assert n == 0 and why is None

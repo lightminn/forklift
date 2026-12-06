@@ -112,6 +112,20 @@ def test_a_layer_without_promoted_beams_computes_no_baseline(monkeypatch):
     assert calls == [None]
 
 
+def test_two_scans_with_one_first_beam_time_keep_their_own_masks():
+    """Codex 5b impl r1 P1: the mask belongs to its own placed scan, not to its (first beam, sensor) -- a later scan
+    with the same first beam time and other promoted beams does not take the earlier one's mask away from it."""
+    rear = np.abs(ANGLES) > math.radians(120)
+    r = np.full(len(ANGLES), 3.0)
+    r[rear] = np.inf
+    limit = np.where(rear, 1.5, np.inf)
+    # its other beams are no readings, so only the promoted rear beams speak (none of them crosses the front cell)
+    back = RealScan("lidar", 1.1, 1.1 + PERIOD, ANGLES, r, rear.copy(), np.zeros(len(ANGLES), bool), limit,
+                    origin="real", no_return=rear)
+    snap = run(ring(1.0, front=1.0), ring(1.1, front=np.inf, no_return=True), back, t_end=1.3).snapshot
+    assert at(snap, 1.0) == OCCUPIED
+
+
 def test_the_promoted_masks_leave_with_their_scans():
     lay = run(ring(1.0, front=np.inf, no_return=True), t_end=1.15)
     assert len(lay._promoted) == 1  # noqa: SLF001
@@ -170,3 +184,21 @@ def test_the_start_warnings_name_an_unmeasured_mount_and_ring_off_directions():
     assert [w["what"] for w in warns] == ["no_return_ring_off"] and warns[0]["directions_deg"] > 0
     assert rr.no_return_warnings(SimpleNamespace(lidar=None)) == []
     assert rr.no_return_static(base) is None  # no policy built: nothing to show
+
+
+def test_a_replay_reports_the_policy_its_scan_source_promotes_by():
+    """Codex 5b impl r1 P2-4: a replay has no ``prep.lidar``; its header, warnings and status read the replay's own
+    lidar config, the one its ``ReplayScan`` promotes by."""
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run as rr
+    from forklift_core.sensors import lidar_cfg as lc
+
+    base = lc.LidarConfig(mount=(0.22, 0.0, 1.05, 0.0), mount_measured=False, mask_rad=(), limit_m=5.7,
+                          scan_period_s=0.12, first_beam_err_s=None, no_return_clear_m=1.5,
+                          no_return_ring_margin_m=0.05)
+    cfg = lc.with_no_return_policy(base, body=(-0.17, 0.84, 0.315), range_min_m=0.2)
+    replay = SimpleNamespace(lidar=None, replay=SimpleNamespace(lidar_cfg=cfg))
+    assert rr.scan_lidar(replay) is cfg
+    assert [w["what"] for w in rr.no_return_warnings(replay)] == ["lidar_mount_unmeasured"]
+    assert rr.scan_lidar(SimpleNamespace(lidar=None, replay=None)) is None  # HIL: no scan source config

@@ -121,8 +121,7 @@ class SdkStream:
                 and all(isinstance(d.get(k), int) and not isinstance(d.get(k), bool) and d[k] > 0
                         for k in ("ans_type", "baudrate"))
                 and isinstance(d.get("sample_period_us"), (int, float)) and not isinstance(d["sample_period_us"], bool)
-                and 0 < float(d["sample_period_us"]) < 1e6
-                and d.get("ranges", RANGE_FORMATS[0]) in RANGE_FORMATS):
+                and 0 < float(d["sample_period_us"]) < 1e6):
             why = "malformed"
         elif d["run"] != self.run_id:
             why = "other_run"
@@ -133,7 +132,12 @@ class SdkStream:
             return why
         start, ranges = d["start"], d.get("ranges")
         entry = {"ans_type": d["ans_type"], "sample_period_us": float(d["sample_period_us"]), "baudrate": d["baudrate"]}
-        if start not in self._ranges_conflict and self._ranges.setdefault(start, ranges) != ranges:
+        unknown = ranges is not None and not (isinstance(ranges, str) and ranges in RANGE_FORMATS)
+        if unknown:
+            # a format this adapter does not know, on its own run's live start (Codex 5b impl r1 P2-2): the start loses
+            # nr1 for good as on a change -- its timing facts are still taken
+            self._ranges_conflict.add(start)
+        elif start not in self._ranges_conflict and self._ranges.setdefault(start, ranges) != ranges:
             self._ranges_conflict.add(start)  # one start, one range format: a change loses it for good (5b plan 2)
         conflict = start in self._ranges_conflict
         if ranges is not None and not conflict:
@@ -143,6 +147,9 @@ class SdkStream:
         while len(self.info) > self.MAX_INFO:
             old, _ = self.info.popitem(last=False)
             self._ranges.pop(old, None)
+        if unknown:
+            self.dropped["info_ranges_unknown"] += 1
+            return "ranges_unknown"
         if conflict:
             self.dropped["info_ranges_conflict"] += 1
             return "ranges_conflict"

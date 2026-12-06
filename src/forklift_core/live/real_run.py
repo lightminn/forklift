@@ -1641,7 +1641,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           overdue_end_s=prep.overdue_end_s, scan_period_s=scan_period_s,
                           scan_max_age_s=float(lc["permission"]["sensor_timeout_s"]), worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
-        layer.no_return_static = no_return_static(prep.lidar)  # bundle 5b: the status's policy view
+        layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
         hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None else float(host.state.lift_m),
                               odom_base=odom_base, ready=lambda t, inputs: None,
                               started=_case_a_started(prep) if sources.client is Client.REAL else (lambda *a: None),
@@ -2228,6 +2228,15 @@ class RealRun:
         return late
 
 
+def scan_lidar(prep):
+    """The ``LidarConfig`` the run's scan source promotes by: the operating run's ``prep.lidar``, a replay's own
+    (``prep.replay.lidar_cfg``, Codex 5b impl r1 P2-4), else None (HIL)."""
+    lidar = getattr(prep, "lidar", None)
+    if lidar is None and getattr(prep, "replay", None) is not None:
+        lidar = getattr(prep.replay, "lidar_cfg", None)
+    return lidar
+
+
 def no_return_static(lidar) -> dict | None:
     """Bundle 5b: the run's no-return policy as the status shows it -- the clear length, whether the mount is measured,
     the guard's sectors and how many whole-degree directions the mount ring turns off; None without a policy."""
@@ -2243,7 +2252,7 @@ def no_return_static(lidar) -> dict | None:
 def no_return_warnings(prep) -> list:
     """Bundle 5b plan 4: the start's warnings -- ``lidar_mount_unmeasured`` (the ring was judged on the nominal mount)
     and ``no_return_ring_off`` (directions whose ring leaves the body: no clearing there)."""
-    view = no_return_static(getattr(prep, "lidar", None))
+    view = no_return_static(scan_lidar(prep))
     if view is None:
         return []
     out = []
@@ -2279,8 +2288,8 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "site_warnings": _site_warnings(prep),
             "hashes": dict(prep.hashes), "map_id": prep.map_id, "model_args": [str(a) for a in model_args],
             "session_epoch": prep.epoch, "check_plan": prep.check_plan, "kernels": dict(prep.kernels),
-            # bundle 5b: the no-return policy this run cleared by (None: none -- HIL, replay or clearing off)
-            "no_return": None if prep.lidar is None else policy_head(prep.lidar),
+            # bundle 5b: the no-return policy this run's scan source cleared by (None: none -- HIL or clearing off)
+            "no_return": None if scan_lidar(prep) is None else policy_head(scan_lidar(prep)),
             "no_return_warnings": no_return_warnings(prep),
             "state_rule": "host_receipt",
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,
@@ -2294,4 +2303,4 @@ __all__ = ["EXIT_NOT_DONE", "EXIT_OK", "exit_verdict", "EXIT_RECORD", "EXIT_REFU
            "map_occupancy", "measurement_view", "mission_geometry",
            "motion_allowed", "pallet_box", "planning_settings", "prepare_run", "read_hil_scene", "read_map",
            "read_settings", "read_vehicle", "run_welcome", "run_warning_lines", "scene_occupancy",
-           "site_warning_lines", "tick_row", "no_return_static", "no_return_warnings"]
+           "site_warning_lines", "tick_row", "no_return_static", "no_return_warnings", "scan_lidar"]

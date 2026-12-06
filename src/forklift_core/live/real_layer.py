@@ -265,7 +265,7 @@ class RealLayer:
         self.correction_bypassed = False  # the operator's snapshot bypass (5c-1): installing()'s default
         self._dirty = False
         # bundle 5b: (first beam, sensor) of a placed scan -> its promoted no-return beams, kept while the grid keeps it
-        self._promoted: dict = {}
+        self._promoted: dict = {}  # id(placed ObstacleScan) -> (that scan, its promoted mask)
         # bundle 5b: sensor -> the newest taken scan's range format and closed guard sectors (the console's row); the
         # assembly sets ``no_return_static`` to the run's policy view (``real_run.no_return_static``) or leaves None
         self.no_return_state: dict = {}
@@ -359,7 +359,10 @@ class RealLayer:
         job["newest_scan_s"] = max(self.last_scan_s.values(), default=None)
         job["newest_scan_last_s"] = max(self.last_beam_s.values(), default=None)
         job["grid"] = copy.deepcopy(self.grid)  # the worker owns its copy: the control thread never shares state
-        job["promoted"] = dict(self._promoted)  # the masks are never changed after placement
+        # one entry per scan the copy holds, in its order (Codex 5b impl r1 P1: a mask belongs to its own placed scan,
+        # not to its first beam time); the masks are never changed after placement
+        masks = [self._promoted.get(id(s), (None, None))[1] for s in self.grid.scans] if self._promoted else []
+        job["promoted"] = masks if any(m is not None for m in masks) else None
         job["planning_pallet"] = self.planning_pallet
         footprint, own = self.footprints(r["loaded"], r["direction"])
         job["footprint"], job["own"] = footprint, own
@@ -500,22 +503,24 @@ class RealLayer:
         valid = _beam_valid(scan)
         laser_in_rear, may_clear, _provenance = self.sensors[scan.sensor]
         ranges = np.where(valid, np.asarray(scan.ranges_m, dtype=float), np.nan)
-        self.grid.add_scan(ObstacleScan(
+        placed = ObstacleScan(
             float(scan.first_s), scan.sensor, tuple(float(v) for v in pose), tuple(float(v) for v in laser_in_rear),
             np.asarray(scan.angles_rad, dtype=float), ranges,
             np.asarray(scan.self_hit, dtype=bool) | ~valid, bool(may_clear),
             (self.body.front_m, self.body.rear_m, self.body.half_width_m),
-            None if scan.limit_m is None else np.asarray(scan.limit_m, dtype=float)))
+            None if scan.limit_m is None else np.asarray(scan.limit_m, dtype=float))
+        self.grid.add_scan(placed)
         self.last_scan_s[scan.sensor] = float(scan.first_s)  # FREE age from the first beam (conservative)
         self.last_beam_s[scan.sensor] = float(scan.last_s if scan.deadline_last_s is None else scan.deadline_last_s)
         self._placed_id = sid
         self.grid.prune(float(scan.first_s))  # the original keeps what a snapshot may still use (Codex 5a impl P2-5)
         nr = getattr(scan, "no_return", None)
         if nr is not None and np.shape(nr) == valid.shape and np.any(nr):
-            self._promoted[(float(scan.first_s), scan.sensor)] = np.asarray(nr, dtype=bool).copy()
+            # keyed by the placed scan itself (held here, so its id stays its own while the grid holds it)
+            self._promoted[id(placed)] = (placed, np.asarray(nr, dtype=bool).copy())
         if self._promoted:
-            held = {(s.stamp_s, s.sensor) for s in self.grid.scans}
-            self._promoted = {k: m for k, m in self._promoted.items() if k in held}
+            held = {id(s) for s in self.grid.scans}
+            self._promoted = {k: v for k, v in self._promoted.items() if k in held}
 
     # --- install (control thread, tick head) ---------------------------------------------------------------------
     def install_ready(self, now_s: float, odom_travel=None) -> int:
@@ -694,14 +699,16 @@ class RealLayer:
         return inst["planning"][1]
 
 
-def _baseline_grid(grid: ObstacleGrid, promoted: dict) -> ObstacleGrid:
+def _baseline_grid(grid: ObstacleGrid, promoted: list) -> ObstacleGrid:
     """The grid copy with every promoted no-return beam off: no range and the truck's own, so it neither marks nor
-    clears -- each such scan as the layer placed it before bundle 5b."""
+    clears -- each such scan as the layer placed it before bundle 5b. ``promoted``: one mask (or None) per scan of
+    the copy, in its order."""
+    if len(promoted) != len(grid.scans):
+        raise ValueError("one promoted mask entry per scan of the grid copy")
     base = ObstacleGrid(grid.config)
     base.version = grid.version
     scans = deque()
-    for s in grid.scans:
-        m = promoted.get((s.stamp_s, s.sensor))
+    for s, m in zip(grid.scans, promoted):
         if m is not None and m.shape == np.shape(s.ranges_m):
             s = replace(s, ranges_m=np.where(m, np.nan, np.asarray(s.ranges_m, dtype=float)),
                         self_hit=np.asarray(s.self_hit, dtype=bool) | m)
@@ -716,7 +723,7 @@ def _compute(job: dict) -> dict:
     without them is computed first: its final OCCUPIED is kept in the driving snapshot, and the planning snapshot is
     built from it alone."""
     grid, now_s = job["grid"], job["now_s"]
-    promoted = job.get("promoted") or {}
+    promoted = job.get("promoted")
     plan_grid = grid
     if promoted:
         plan_grid = _baseline_grid(grid, promoted)

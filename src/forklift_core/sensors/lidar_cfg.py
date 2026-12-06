@@ -278,15 +278,22 @@ def run_no_return_policy(cfg: LidarConfig, *, chassis: dict, layer_cfg: dict) ->
     return with_no_return_policy(cfg, body=nominal_body_outline(chassis), range_min_m=float(layer_cfg["range_min_m"]))
 
 
-def policy_head(cfg: LidarConfig) -> dict | None:
-    """What a record's header binds: the policy's values and rule, or None (no clearing)."""
-    return None if cfg.no_return is None else cfg.no_return.describe()
+def policy_head(cfg: LidarConfig) -> dict:
+    """What a record's header binds: the policy's values and rule, with the lidar file's two inputs the promotion also
+    reads -- the self mask (sensor-frame intervals, rad) and the height-band limit the clear length is capped by (Codex
+    5b impl r1 P2-1); a run with clearing off binds that too (``disabled``), so a key that is absent (an older record)
+    is never read as clearing turned off."""
+    if cfg.no_return is None:
+        return {"rule": NO_RETURN_RULE, "disabled": True}
+    return {**cfg.no_return.describe(), "self_mask_rad": [[float(lo), float(hi)] for lo, hi in cfg.mask_rad],
+            "band_limit_m": float(cfg.limit_m)}
 
 
 def no_return_binding_refusal(head, cfg: LidarConfig, *, nr1_frames: int) -> str | None:
-    """A replay against the policy its record was made with (plan 5): the record's header policy must equal this
-    tree's (``no_return_policy_mismatch``); a record with nr1 frames and no policy is refused
-    (``no_return_policy_missing``); an old record -- no policy, no nr1 frame -- replays with nothing promoted."""
+    """A replay against the policy its record was made with (plan 5): the record's header policy -- clearing off
+    included -- must equal this tree's (``no_return_policy_mismatch``); a record with nr1 frames and no header policy
+    is refused (``no_return_policy_missing``); an old record -- no policy, no nr1 frame -- replays with nothing
+    promoted."""
     if head is None:
         return "no_return_policy_missing" if nr1_frames > 0 else None
     return None if head == policy_head(cfg) else "no_return_policy_mismatch"

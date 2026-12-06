@@ -47,10 +47,29 @@ def test_a_nan0_info_is_carried():
     assert sdk_info_of(st, 10**9)["ranges"] == "nan0"
 
 
-def test_an_unknown_ranges_value_is_dropped_and_counted():
+def test_an_unknown_ranges_value_keeps_the_timing_facts_and_no_format():
     st = stream()
-    assert st.on_info(info(ranges="nr9")) == "malformed"
-    assert st.dropped["info_malformed"] == 1
+    assert st.on_info(info(ranges="nr9")) == "ranges_unknown"
+    assert st.dropped["info_ranges_unknown"] == 1
+    assert sdk_info_of(st, 10**9) == SDK_INFO
+    assert st.on_info(info(ranges="nr1")) == "ranges_conflict"  # the start never takes a format afterwards
+
+
+def test_an_unknown_ranges_value_after_nr1_loses_nr1_for_the_start():
+    """Codex 5b impl r1 P2-2: an unknown format on the same live start is not a malformed message the start's
+    earlier nr1 outlives."""
+    st = stream()
+    assert st.on_info(info(ranges="nr1")) is None
+    assert st.on_info(info(ranges="nr9")) == "ranges_unknown"
+    assert "ranges" not in sdk_info_of(st, 10**9)
+    assert st.on_info(info(ranges=7)) == "ranges_unknown"  # not a string either
+
+
+def test_an_unknown_ranges_value_of_another_run_changes_nothing():
+    st = stream()
+    assert st.on_info(info(ranges="nr1")) is None
+    assert st.on_info(info(ranges="nr9", run="f" * 16)) == "other_run"
+    assert sdk_info_of(st, 10**9)["ranges"] == "nr1"
 
 
 def test_a_ranges_conflict_loses_nr1_for_the_rest_of_the_start_and_keeps_the_timing_facts():
