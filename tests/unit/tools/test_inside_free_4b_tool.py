@@ -374,3 +374,26 @@ def test_a_shots_picture_hash_is_of_the_bytes_it_drew_whatever_another_shot_publ
     pic = json.loads(lo.read_text())["picture"]
     assert pic["sha256"] == drawn[0], (pic, drawn)
     assert drawn[0][:16] in Path(pic["path"]).name  # its own path, by the content's hash
+
+
+# --- Codex PR-c2 impl round 7 -----------------------------------------------------------------------------------------
+def test_the_picture_shows_every_beam_out_to_the_range_the_operating_layer_uses(tmp_path, monkeypatch, capsys):
+    # P1: the layer marks and clears to 5 m; a return 4 m ahead past the mast must be in the picture the operator
+    # approves from -- the full view reaches the layer's range around the sensor, the body view stays beside it
+    lo, _ = shots(tmp_path, monkeypatch, capsys)
+    rec = json.loads(lo.read_text())
+    layer = yaml.safe_load((Path(tool.LAYER)).read_text())["grid"]
+    want = max(float(layer["max_mark_m"]), float(layer["max_clear_m"]))
+    assert rec["view_m"] == want
+    (x_lo, x_hi), (y_lo, y_hi) = tool.full_view_limits(rec)
+    x0, y0 = rec["mount"][0], rec["mount"][1]
+    assert x_hi >= x0 + want and x_lo <= x0 - want and y_hi >= y0 + want and y_lo <= y0 - want
+
+
+def test_a_shot_prints_the_picture_it_published(tmp_path, monkeypatch, capsys):
+    # P3: the exact picture path to look at and pass to --seen-clean (older pictures stay in the folder)
+    lo, _ = shots(tmp_path, monkeypatch, capsys)
+    obs = Path(json.loads(lo.read_text())["observe_record"]["path"])
+    assert tool.main(["shot", "--record", str(obs), "--state", "unloaded", "--end", "low", "--out", str(lo)]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["picture"] == seen(lo) and Path(printed["picture"]).is_file()

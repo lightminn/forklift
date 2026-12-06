@@ -163,8 +163,10 @@ def endpoint(record_path, state: str, end: str, lidar_path, vehicle_path, layer_
     rec = shot_record(scans, lift_samples(rows), state=state, end=end, counts_per_m=cpm, lidar_sha256=lidar_sha,
                       mount=list(cfg.mount), body=_body(layer), board_calibration=board,
                       evidence=layer_evidence(layer))
+    g = layer.get("grid") or {}
     rec.update(observe_record={"path": str(Path(record_path).resolve()), "sha256": hashlib.sha256(raw).hexdigest()},
-               lidar_sha256=lidar_sha, lidar_path=str(lidar_path))
+               lidar_sha256=lidar_sha, lidar_path=str(lidar_path),
+               view_m=max(float(g["max_mark_m"]), float(g["max_clear_m"])))  # the layer's beam range (round 7 P1)
     return rec, scans
 
 
@@ -180,8 +182,19 @@ def layer_lock(layer_path):
         os.close(fd)  # closing releases the lock
 
 
+def full_view_limits(rec: dict) -> tuple:
+    """The full view's axes: the layer's beam range (``view_m``) around the sensor, with a margin, and the body."""
+    x0, y0 = float(rec["mount"][0]), float(rec["mount"][1])
+    front, rear, half = (float(v) for v in rec["body"])
+    reach = float(rec["view_m"]) + 0.3
+    return ((min(x0 - reach, -rear - 0.3), max(x0 + reach, front + 0.3)),
+            (min(y0 - reach, -half - 0.3), max(y0 + reach, half + 0.3)))
+
+
 def _picture(rec: dict, scan, path: Path) -> None:
-    """The scan in the rear-axle frame with the body outline: masked beams grey, returns red."""
+    """The scan in the rear-axle frame with the body outline: masked beams grey, returns red, every unmasked beam's used
+    length (to its return, or to the layer's range when it returned nothing) as a faint line. Two views: the whole
+    range the operating layer uses (a return 4 m ahead past the mast is in it, Codex round 7 P1) and the body."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -190,20 +203,32 @@ def _picture(rec: dict, scan, path: Path) -> None:
 
     x0, y0, _z, yaw = rec["mount"]
     front, rear, half = rec["body"]
+    view = float(rec["view_m"])
     a = np.asarray(scan.angles_rad, float) + yaw
     r = np.asarray(scan.ranges_m, float)
     fin = np.isfinite(r)
     masked = np.asarray(scan.self_hit, bool)
-    fig, ax = plt.subplots(figsize=(7, 7))
-    for sel, colour, label in ((fin & masked, "0.6", "masked"), (fin & ~masked, "red", "return")):
-        ax.scatter(x0 + r[sel] * np.cos(a[sel]), y0 + r[sel] * np.sin(a[sel]), s=4, c=colour, label=label)
-    ax.plot([-rear, front, front, -rear, -rear], [-half, -half, half, half, -half], "b-", label="body outline")
-    ax.plot([x0], [y0], "k+", ms=12)
-    ax.set_aspect("equal")
-    ax.set_xlim(-2.5, 3.5)
-    ax.set_ylim(-3, 3)
-    ax.legend(loc="upper right")
-    ax.set_title(f"{rec['state']} {rec['end']}: height {rec['height_m'][0]:.4f}-{rec['height_m'][1]:.4f} m, "
+    used = np.where(fin, np.minimum(r, view), np.where(r == np.inf, view, 0.0))
+    fig, axes = plt.subplots(1, 2, figsize=(14, 7))
+    for k, ax in enumerate(axes):
+        for i in np.flatnonzero(~masked & (used > 0)):
+            ax.plot([x0, x0 + used[i] * np.cos(a[i])], [y0, y0 + used[i] * np.sin(a[i])], "-", c="0.85", lw=0.4,
+                    zorder=0)
+        for sel, colour, label in ((fin & masked, "0.6", "masked"), (fin & ~masked, "red", "return")):
+            ax.scatter(x0 + r[sel] * np.cos(a[sel]), y0 + r[sel] * np.sin(a[sel]), s=4, c=colour, label=label)
+        ax.plot([-rear, front, front, -rear, -rear], [-half, -half, half, half, -half], "b-", label="body outline")
+        ax.plot([x0], [y0], "k+", ms=12)
+        ax.set_aspect("equal")
+        if k == 0:
+            (xl, xh), (yl, yh) = full_view_limits(rec)
+            ax.set_title(f"the layer's whole range ({view:.1f} m)")
+        else:
+            xl, xh, yl, yh = -rear - 0.5, front + 0.5, -half - 0.5, half + 0.5
+            ax.set_title("the body")
+        ax.set_xlim(xl, xh)
+        ax.set_ylim(yl, yh)
+        ax.legend(loc="upper right")
+    fig.suptitle(f"{rec['state']} {rec['end']}: height {rec['height_m'][0]:.4f}-{rec['height_m'][1]:.4f} m, "
                  f"{rec['scan']['returns_inside_body']} returns inside the body")
     fig.savefig(path, dpi=100)
     plt.close(fig)
@@ -237,7 +262,8 @@ def cmd_shot(args) -> int:
     # record's; a record that pairs nothing names none, so a picture left beside it approves nothing
     _atomic_write(out, json.dumps(rec, indent=1) + "\n")
     print(json.dumps({"result": "usable" if rec["usable"] else "not_usable", "reason": rec["reason"],
-                      "height_m": rec.get("height_m"), "out": str(out)}))
+                      "height_m": rec.get("height_m"), "out": str(out),
+                      "picture": (rec.get("picture") or {}).get("path")}))  # the one to look at (round 7 P3)
     return 0 if rec["usable"] else 2
 
 
@@ -380,7 +406,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--scan-socket", required=True)
     c.add_argument("--state", required=True, choices=STATES)
     c.add_argument("--end", required=True, choices=ENDS)
-    c.add_argument("--dir", required=True, help="the 4b folder: <state>_<end>.jsonl / .json / .png")
+    c.add_argument("--dir", required=True, help="the 4b folder: <state>_<end>.jsonl / .json and the picture <state>_<end>.<hash>.png (printed)")
     c.add_argument("--seconds", type=float, default=10.0)
     c.add_argument("--lidar-config", default=str(LIDAR))
     c.add_argument("--vehicle", default=str(VEHICLE))
