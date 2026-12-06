@@ -123,9 +123,11 @@ class RealHooks:
 
     def __init__(self, *, lift_m, odom_base, ready, started, record, geometry, occupancy=None,
                  pocket_frame=None, pocket_check=None, operator=None, tick=None, layer=None,
-                 confirmed_region=None, c_grids=None) -> None:
+                 confirmed_region=None, c_grids=None, c_confirmed_region=None) -> None:
         self._confirmed_region = confirmed_region  # () -> the region this mission's D5 confirmation named (U3b-2)
         self._c_grids = c_grids  # 10b-3b: (c) -> a C mission's grid kwargs (the loop's ``c_planning_grids``)
+        # 10b-3b (R9): () -> the C confirmation's region for the running C mission, whatever the depth source
+        self._c_confirmed_region = c_confirmed_region
         self._lift_m, self._odom_base, self._ready, self._started = lift_m, odom_base, ready, started
         self._record, self._occupancy, self._geometry = record, occupancy, geometry
         # PR 7 supplies the depth frame and the check (until then: no frame -- 4a's wait ends the mission); the
@@ -296,8 +298,9 @@ class RealHooks:
         confirmation binds that rectangle, R9), built only. On the operating run the confirmed region must be that
         very rectangle (``c_region_mismatch`` otherwise; none: ``d5_confirmation_missing``)."""
         cx, cy, length, width, yaw = (float(v) for v in region)
-        if self._confirmed_region is not None:
-            confirmed = self._confirmed_region()
+        source = self._c_confirmed_region if self._c_confirmed_region is not None else self._confirmed_region
+        if source is not None:
+            confirmed = source()
             if confirmed is None:
                 raise RealRequireFailed("d5_confirmation_missing")
             if len(confirmed) != 5 or any(abs(float(a) - b) > 1e-9

@@ -243,6 +243,17 @@ def far_corner_m(rect, point) -> float:
                for u in (-length / 2, length / 2) for v in (-width / 2, width / 2))
 
 
+def region_front_offset_m(rect, centre_pose, depth_m: float) -> float:
+    """How far the region's near edge (the side the truck comes from, along the rectangle's axis) stands in front of
+    the registered face -- the face being ``depth_m``/2 behind the pallet centre ``centre_pose`` (x, y, yaw) along its
+    yaw; 10b-3b's grid gap is measured from the face (Codex 3b-1 impl P2-1)."""
+    cx, cy, length, _, yaw = (float(v) for v in rect)
+    x, y, pyaw = (float(v) for v in centre_pose)
+    fx, fy = x - float(depth_m) / 2 * math.cos(pyaw), y - float(depth_m) / 2 * math.sin(pyaw)
+    u_face = (fx - cx) * math.cos(yaw) + (fy - cy) * math.sin(yaw)
+    return max(0.0, u_face + length / 2)
+
+
 def c_budget(fit, *, recog, drift, tracker: dict, axle_to_fork_tip_m: float, target_m: float, blades,
              approach_gap_m: float = APPROACH_GAP_M) -> dict:
     """The nominal fork budget at the insertion start (design 5.3 in a live form): at the front-face plane,
@@ -278,6 +289,6 @@ def c_budget(fit, *, recog, drift, tracker: dict, axle_to_fork_tip_m: float, tar
 
 
 __all__ = ["APPROACH_GAP_M", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "ROUNDOFF_M", "SEARCH_TOL_M", "TRACKER_LATERAL_M",
-           "TRACKER_YAW_RAD", "c_budget", "compose", "drift_term", "far_corner_m", "grow", "level_top", "pose_error",
+           "TRACKER_YAW_RAD", "c_budget", "region_front_offset_m", "compose", "drift_term", "far_corner_m", "grow", "level_top", "pose_error",
            "pose_rect",
            "raster_margin_m", "recognition_term"]

@@ -37,6 +37,7 @@ MISSION_KEYS = {
         "withdraw_certificate", "withdraw_tracking", "lift_tilt_peak", "slam_error_insert_end", "return_home_error",
         "tracking_failure", "handoff", "recoveries",
         "b_approach",  # 10b-2: B's straight, warnings and arrival (Codex impl round 1 P3: never into the next one)
+        "c_mission",  # 10b-3b: C's region, warnings and times (Codex 3b-1 impl P3: never into the next one)
         "pocket_check", "forbidden_pocket_contacts", "pocket_geometry_checks", "repeat_capture", "phase",
         "lateral_clearance_min_m", "live_first_replans", "return_correction_drops",
         "loaded_lift_wait",  # plan D5 6c: a loaded start wait's record (Codex 6c impl round 1 P3)

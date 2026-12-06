@@ -4,12 +4,17 @@ with the frozen ``c_region`` as the approach's obstacle, the bypass-form check o
 first-frame stand without the layer exemption, the exemption opened at the transition and cleared at the end, and
 the operating stop at the lift (``recovery_required / s10_lifted``, the switch A uses)."""
 
+import dataclasses
 import math
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from forklift_core.live import real_recognition as rreco
+from forklift_core.live.real_assembly import RealHooks, RealRequireFailed
 from forklift_core.planning.geometry import Rectangle
+from forklift_core.planning.pallet_mission import plan_transport
 
 from real_loop_rig import Plan
 from test_real_loop_b_mission import ended, run_until, stages
@@ -88,6 +93,7 @@ def test_a_c_mission_registers_its_region_check_opens_the_exemption_at_the_inser
     exemption (the approach straight runs on the full grid); the exemption is that region from the transition on and
     cleared at the end; the operating stop at the lift ends ``recovery_required / s10_lifted``."""
     r = c_rig()
+    assembly = r.core.geometry
     c_submitted(r)
     region = tuple(r.loop.recognition.registration.extra["c_region"]["rect"])
     layer = r.core.obstacle["layer"]
@@ -97,11 +103,15 @@ def test_a_c_mission_registers_its_region_check_opens_the_exemption_at_the_inser
     assert tuple(check.region_control()) == pytest.approx(region)
     assert r.core.state["pocket_check"]["first_frame"]["source"] == "c_region"
     assert r.core.ms.phase == "approach" and getattr(layer, "exempt", None) is None  # not before the transition
+    g = r.core.geometry  # one geometry for the whole C mission (Codex 3b-1 impl P2-2)
+    assert (g.pallet_depth_m, g.alignment_straight_m) == (pytest.approx(0.30), pytest.approx(0.50))
+    assert g.approach_gap_m == pytest.approx(r.loop.frozen.c["approach_gap_m"])
     run_until(r, lambda: r.core.ms.phase == "insert" or ended(r))
     assert getattr(layer, "exempt", None) == pytest.approx(region)
     run_until(r, lambda: r.core.operator_open() is not None or ended(r))
     op = r.core.operator_open()
     assert op is not None and op["kind"] == "lifted", r.core.commands.end_reason
+    cm = dict(r.core.state["c_mission"])  # the mission's own record (the end resets it, Codex 3b-1 impl P3)
     reply, _ = console_ask(r, "operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
     assert reply["t"] == "ack", reply
     run_until(r, lambda: r.loop.session.results)
@@ -109,7 +119,8 @@ def test_a_c_mission_registers_its_region_check_opens_the_exemption_at_the_inser
     assert r.core.field_recovery is not None  # the pallet on the forks: the field recovery, as A
     assert stages(r)[-2:] == ["insert", "lift"]
     assert getattr(layer, "exempt", None) is None
-    cm = r.core.state["c_mission"]
+    assert "c_mission" not in r.core.state  # never into the next mission
+    assert r.core.geometry is assembly  # the assembly's geometry back for the next mission
     assert cm["check_registered_s"] < cm["exempt_opened_s"]
 
 
@@ -130,6 +141,163 @@ def test_on_the_real_layer_the_c_plan_takes_its_stage_grids_from_one_result(c_op
     rect = r.loop.real_layer.planning_pallet[0]
     pr = r.loop.frozen.c["pose_rect"]
     assert rect == pytest.approx((pr[0], pr[1], pr[4], pr[2] / 2, pr[3] / 2))
+    assert r.loop.real_layer.loaded == r.core.geometry.loaded_footprint  # C's deck, not the assembly's
+
+
+def test_a_neighbour_inside_the_region_but_off_the_outline_is_cleared_for_the_insert_alone(c_open):
+    """Codex 3b-1 impl P3-3: an object inside ``c_region`` and outside ``pose_rect`` is in the approach's raw grid,
+    cleared in the insert's (the region exempted) and back in the extract's (only the outline is suppressed)."""
+    r = c_rig(rig_kw={"real_layer": True})
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" or ended(r), limit=600)
+    c = r.loop.frozen.c
+    cx, cy, length, width, yaw = c["region"]
+    off = width / 2 - 0.03
+    assert off - 0.01 > c["pose_rect"][3] / 2 + 0.05  # outside the outline by more than a cell
+    nx, ny = cx - off * math.sin(yaw), cy + off * math.cos(yaw)
+    r.extra_boxes = ((nx, ny, 0.02, 0.02),)
+    for _ in range(80):
+        r.tick()
+    g = r.loop.c_planning_grids(c)
+
+    def occupied(grid):
+        i, j = grid.cell_of(nx, ny)
+        return bool(grid.occupied[i, j])
+
+    stage = g["stage_occupancy"]
+    assert (occupied(g["occupancy"]), occupied(stage["insert"]), occupied(stage["extract"])) == (True, False, True)
+
+
+@pytest.mark.parametrize("real_layer", [False, True])
+def test_the_real_planner_plans_the_submitted_c_mission(c_open, real_layer):
+    """Codex 3b-1 impl P2-1: the worker's own ``plan_transport`` on the very arguments the C submit asked with
+    succeeds -- the gap puts the tips the planner's clearance and the stop arc in front of the region's front edge."""
+    r = c_rig(rig_kw={"real_layer": True}) if real_layer else c_rig()
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" or ended(r), limit=600)
+    p = [p for name, p in r.jobs.submitted if name == "plan_transport"][-1]
+    res = plan_transport(*p["args"], **p["kwargs"])
+    assert res.success, res.status
+    gap = r.loop.frozen.c["gap"]
+    assert gap["grid_m"] == pytest.approx(gap["front_m"] + gap["clearance_m"] + gap["stop_arc_m"])
+    assert gap["clearance_m"] == pytest.approx(r.core.options.planner_config.clearance_m)
+
+
+def _c_core(r):
+    """A C submit's core and its frozen C inputs, the mission request recorded instead of asked."""
+    c_submitted(r)
+    asked = []
+    r.core.c_mission_request = lambda t, rear, inputs, pickup, rev, c: asked.append(c)
+    inputs = {"c": dict(r.loop.frozen.c), "known_pickup": [0.0, 0.0, 0.0]}
+    return asked, inputs
+
+
+def _prep(inputs):
+    return SimpleNamespace(ctx={"kind": "C", "inputs": inputs, "targets_revision": 1}, rear=(0.0, 0.0, 0.0))
+
+
+def _failed(status):
+    return {"result": SimpleNamespace(success=False, status=status)}
+
+
+def test_a_colliding_c_straight_is_moved_back_three_times_then_asked_with_the_measured_terms(c_open):
+    """Plan "Grids" (Codex 3b-1 impl P2-1/P2-3): ``approach:straight_collision`` moves the gap back C_GAP_STEP_M at
+    most C_GAP_PUSHES times; another approach failure is asked once with the measured terms' gap; then it ends."""
+    r = c_rig()
+    asked, inputs = _c_core(r)
+    gap0 = inputs["c"]["approach_gap_m"]
+    for k in range(r.core.C_GAP_PUSHES):
+        assert r.core._c_replan(_prep(inputs), _failed("approach:straight_collision"), 1.0)
+        inputs = {**inputs, "c": asked[-1]}
+        assert asked[-1]["approach_gap_m"] == pytest.approx(gap0 + (k + 1) * r.core.C_GAP_STEP_M)
+    assert [x["rule"] for x in asked[-1]["retries"]] == ["gap_pushed_back"] * 3
+    inputs["c"] = {**inputs["c"], "approach_gap_measured_m": 0.10}
+    assert r.core._c_replan(_prep(inputs), _failed("approach:straight_collision"), 1.0)
+    inputs = {**inputs, "c": asked[-1]}
+    assert asked[-1]["approach_gap_m"] == pytest.approx(0.10) and asked[-1]["retries"][-1]["rule"] == \
+        "gap_measured_terms"
+    assert not r.core._c_replan(_prep(inputs), _failed("approach:straight_collision"), 1.0)  # rules used up
+    assert not r.core._c_replan(_prep(inputs), _failed("transport:no_path"), 1.0)  # not an approach failure
+
+
+def _plan(approach_m, insert_m, end_pose, directions=(1.0,)):
+    approach = SimpleNamespace(length_m=approach_m, poses=np.array([end_pose]), directions=np.array(directions))
+    return SimpleNamespace(success=True, status="success", approach=approach,
+                           insert=SimpleNamespace(length_m=insert_m))
+
+
+def test_a_plan_past_the_hold_limit_is_asked_once_with_the_shorter_straight(c_open):
+    """Design 11판 5.3: approach + insert over the hold's travel limit asks once with C's straight at
+    C_STRAIGHT_FLOOR_M; still over it, the adoption warns ``hold_budget`` instead of refusing."""
+    r = c_rig()
+    asked, inputs = _c_core(r)
+    limit = inputs["c"]["hold_limit_m"]
+    long_ = _plan(limit, 0.5, (-10.0, 0.0, 0.0))
+    assert r.core._c_replan(_prep(inputs), {"result": long_}, 1.0)
+    assert asked[-1]["alignment_straight_m"] == pytest.approx(r.core.C_STRAIGHT_FLOOR_M)
+    inputs = {**inputs, "c": asked[-1]}
+    assert not r.core._c_replan(_prep(inputs), {"result": long_}, 1.0)  # once
+    c = {**inputs["c"], "judge": None}
+    assert r.core._c_adoption_refusal(long_, {"c": c}) is None
+    assert "hold_budget" in c["adoption"]["warnings"]
+    assert not r.core._c_replan(_prep(inputs), {"result": _plan(0.2, 0.2, (-10.0, 0.0, 0.0))}, 1.0)
+
+
+def test_the_adoption_refuses_only_physical_and_measured_faults_and_warns_the_rest(c_open):
+    """R1-R5: a blade over the outline at the approach end refuses ``c_fork_clearance``; the judge's refusal stands;
+    a reverse in the approach is the ``case_reverse_unapproved`` warning."""
+    r = c_rig()
+    _, inputs = _c_core(r)
+    c = {**inputs["c"], "judge": None}
+    pr = c["pose_rect"]
+    tip = r.core.geometry.axle_to_fork_tip_m
+    on_it = (pr[0] - tip * math.cos(pr[4]), pr[1] - tip * math.sin(pr[4]), pr[4])  # the tips at the outline centre
+    assert r.core._c_adoption_refusal(_plan(1.0, 0.3, on_it), {"c": c}) == "c_fork_clearance"
+    clear = (-10.0, 0.0, 0.0)
+    assert r.core._c_adoption_refusal(_plan(1.0, 0.3, clear, (1.0, -1.0)), {"c": c}) is None
+    assert "case_reverse_unapproved" in c["adoption"]["warnings"]
+    c["judge"] = lambda plan, c_: ("past_forward_limit", ["depth_estimated"], {"target_m": 0.18})
+    assert r.core._c_adoption_refusal(_plan(1.0, 0.3, clear), {"c": c}) == "past_forward_limit"
+    assert c["adoption"]["target_m"] == 0.18 and "depth_estimated" in c["adoption"]["warnings"]
+
+
+def test_the_judge_takes_the_spec_depth_as_an_estimate_and_refuses_only_past_a_measured_usable_depth(c_open):
+    """Lead 2026-12-06: the spec's deck gives the depth rule's target with ``depth_estimated``; no depth at all is
+    ``depth_unknown``; the nominal budget at the final gap is a warning; a measured trial's usable depth shorter than
+    the reach refuses ``past_forward_limit``."""
+    r = c_rig()
+    c_submitted(r)
+    rec_ = r.loop.recognition
+    fz = rec_.registration.extra["c_region"]
+    c = dict(r.loop.frozen.c)
+    judge = r.loop._c_judge(fz, 0.0)
+    why, warnings, record = judge(None, c)
+    assert why is None and "depth_estimated" in warnings
+    g = r.core._geometry_outside_c or r.core.geometry
+    assert record["target_m"] == pytest.approx(min(0.30 * 0.6, g.carriage_limit_m - g.insertion_reserve_m))
+    assert record["budget"]["approach_gap_m"] == pytest.approx(c["approach_gap_m"])  # the final gap's budget
+    reach = record["budget"]["reach_m"]
+    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, basis="trial", usable_depth_m=reach - 0.01)
+    assert r.loop._c_judge(fz, 0.0)(None, c)[0] == "past_forward_limit"
+    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, usable_depth_m=reach + 0.01)
+    assert r.loop._c_judge(fz, 0.0)(None, c)[0] is None
+    rec_.s.spec = SimpleNamespace(deck_depth_m=None, deck_width_m=0.42)
+    assert r.loop._c_judge(fz, 0.0)(None, c)[0] == "depth_unknown"
+
+
+def test_the_c_check_binds_the_confirmed_c_region_whatever_the_depth_source():
+    """R9 (Codex 3b-1 impl P2-5): the C hook's own confirmed region wins over A's; a different rectangle refuses
+    ``c_region_mismatch`` and none ``d5_confirmation_missing``."""
+    region = (2.0, 0.5, 0.4, 0.6, 0.1)
+    hooks = SimpleNamespace(_c_confirmed_region=lambda: region, _confirmed_region=lambda: (0, 0, 0, 0, 0))
+    check = RealHooks.build_c_pocket_check(hooks, region)
+    assert tuple(check.region_control()) == pytest.approx(region)
+    hooks._c_confirmed_region = lambda: (2.0, 0.5, 0.4, 0.6, 0.2)
+    with pytest.raises(RealRequireFailed, match="c_region_mismatch"):
+        RealHooks.build_c_pocket_check(hooks, region)
+    hooks._c_confirmed_region = lambda: None
+    with pytest.raises(RealRequireFailed, match="d5_confirmation_missing"):
+        RealHooks.build_c_pocket_check(hooks, region)
 
 
 def test_the_insert_ends_at_the_path_end_and_lifts_from_that_stand(c_open):
@@ -168,9 +336,7 @@ def test_new_occupancy_in_the_region_after_the_check_and_before_the_insert_stops
     cx, cy, length, _, yaw = r.loop.frozen.c["region"]
     near_x = cx - length / 2 * math.cos(yaw) + 0.03  # just inside the region's near edge, on the approach axis
     r.extra_boxes = ((near_x, cy, 0.02, 0.05),)
-    for _ in range(1500):
-        r.tick()
-        if r.core.ms.phase != "approach" or ended(r):
-            break
+    run_until(r, lambda: r.core.ms.phase != "approach" or ended(r), limit=3000)
     assert r.core.ms.phase == "approach" and r.core.obstacle["layer"].exempt is None, (
         r.core.ms.phase, r.core.commands.end_reason)
+    assert "pocket_stop in approach: occupied" in r.core.commands.end_reason  # stopped by the box, held 5 s

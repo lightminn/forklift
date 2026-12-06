@@ -1066,6 +1066,7 @@ class RealLoop:
                              approach_gap_m=float(getattr(g, "approach_gap_m", cr.APPROACH_GAP_M)))
         warnings = ([] if fit is None else ft.fit_warnings(fit)) + list(budget["warnings"])
         return {"rect": [float(v) for v in rect], "pose_rect": [float(v) for v in c["pose_rect"]],
+                "recognition": [float(v) for v in c["recognition"]], "drift": [float(v) for v in c["drift"]],
                 "pose_error": [float(v) for v in c["pose_error"]], "allowance": [float(v) for v in c["allowance"]],
                 "correction": [float(v) for v in c["correction"]], "raster": raster,
                 "sized_for": {"rho_m": rho, "range_m": rho + float(lidar_m), "speed_mps": speed, "age_s": age},
@@ -2467,6 +2468,7 @@ class RealLoop:
         core, lay = self.core, self.real_layer
         mission_gen, path_id, loaded = self._layer_context()
         lay.context = (mission_gen, path_id)
+        self._layer_pallet(lay)  # 10b-3b (Codex 3b-1 impl P3-2): before any request of this context
         tracker = core.trackers.get(core.ms.phase) if getattr(core, "trackers", None) else None
         path, direction = None, 0
         if tracker is not None and hasattr(tracker, "leg_ahead"):
@@ -2480,6 +2482,11 @@ class RealLoop:
         else:
             # the next scan's check from here, along what is left
             lay.track(tuple(float(v) for v in rear), path, direction)
+
+    def _layer_pallet(self, lay) -> None:
+        """The frozen pallet's planning rectangle, a C mission's raw-snapshot request and the loaded outline of the
+        mission's geometry (C's deck for C: Codex 3b-1 impl P2-2) -- set before the layer is asked."""
+        lay.loaded = self.core.geometry.loaded_footprint
         if self.frozen is not None:
             depth, width = self.pallet_size
             x, y, yaw = self.frozen.pose
@@ -2551,17 +2558,77 @@ class RealLoop:
         stop_err = 0.0 if stop_err is None else float(stop_err)
         along = float(fz["pose_error"][1])
         physical = max(cr.APPROACH_GAP_M, along + cr.E_ALONG_NOMINAL_M + stop_err)
+        measured = max(cr.APPROACH_GAP_M, along + stop_err)  # the same without the nominal odometry term
         model, v = self._b_stop_model(), self._b_speed_cap()
         arc = v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"])) + float(model["margin_m"])
-        grid = along + float(fz["raster"]["margin_m"]) + arc
-        warnings = [w for w in fz.get("warnings", [])] + ["c_odom_terms_nominal"]
+        # the grid gap (Codex 3b-1 impl P2-1): the tips stand the planner's approach clearance and the stop arc in
+        # front of the frozen region's own front edge, measured from the registered face along its axis
+        clearance = float(getattr(self.core.options.planner_config, "clearance_m", 0.0))
+        front = cr.region_front_offset_m(fz["rect"], reg.pose, float(rec_.s.spec.deck_depth_m))
+        grid = front + clearance + arc
+        warnings = [w for w in fz.get("warnings", []) if w != "d7_budget"] + ["c_odom_terms_nominal"]
         if rec_.evidence_pending:
             warnings.append("evidence_pending")
         return {"region": [float(v_) for v_ in fz["rect"]], "pose_rect": [float(v_) for v_ in fz["pose_rect"]],
                 "deck_depth_m": float(rec_.s.spec.deck_depth_m), "deck_width_m": float(rec_.s.spec.deck_width_m),
-                "approach_gap_m": max(physical, grid), "alignment_straight_m": self.core.C_ALIGNMENT_STRAIGHT_M,
+                "approach_gap_m": max(physical, grid), "approach_gap_measured_m": max(measured, grid),
+                "alignment_straight_m": self.core.C_ALIGNMENT_STRAIGHT_M,
                 "stop_error_m": stop_err, "register_serial": int(reg.register_serial),
-                "gap": {"physical_m": physical, "grid_m": grid, "stop_arc_m": arc}, "warnings": warnings}
+                "hold_limit_m": float(self.hold_limit_now()),
+                "gap": {"physical_m": physical, "measured_m": measured, "grid_m": grid, "front_m": front,
+                        "clearance_m": clearance, "stop_arc_m": arc},
+                "judge": self._c_judge(fz, stop_err), "warnings": warnings}
+
+    def _c_judge(self, fz: dict, stop_err: float):
+        """10b-3b adoption judgement on the loop's inputs (Codex 3b-1 impl P2-4), called by the core with the adopted
+        plan and C inputs: (refusal, warnings, record). The insertion target is the depth rule on the spec's deck
+        (a nominal depth: ``depth_estimated``; none: ``depth_unknown``, the only depth refusal without a measurement).
+        The reach is the nominal budget's at the final gap (``d7_budget`` when it does not fit); against a measured
+        trial's usable depth it refuses ``past_forward_limit``. The predicted minimum support (the target less the
+        along errors) below the lift floor (the deck depth / 2) warns ``support_short_predicted``."""
+        from forklift_core.live import c_region as cr
+        from forklift_core.perception.pallet_geometry import target_insertion_depth_m
+
+        rec_ = self.recognition
+        fit, blades = rec_.s.fork_fit, rec_.s.fork_blades
+        g = self.core._geometry_outside_c or self.core.geometry  # noqa: SLF001 -- the truck's own carriage values
+
+        def judge(plan, c):
+            depth = getattr(rec_.s.spec, "deck_depth_m", None)
+            if depth is None:
+                return "depth_unknown", [], {}
+            try:
+                target = target_insertion_depth_m(float(depth), g.carriage_limit_m, g.insertion_reserve_m)
+            except (TypeError, ValueError):
+                return "depth_unknown", [], {}
+            warnings = ["depth_estimated"]  # the spec's deck, not a measured one (lead 2026-12-06)
+            tracker = {"lateral_m": cr.TRACKER_LATERAL_M, "yaw_rad": cr.TRACKER_YAW_RAD, "stop_m": stop_err}
+            budget = cr.c_budget(fit, recog=fz.get("recognition"), drift=fz.get("drift"), tracker=tracker,
+                                 axle_to_fork_tip_m=g.axle_to_fork_tip_m, target_m=target, blades=blades,
+                                 approach_gap_m=float(c["approach_gap_m"]))
+            warnings += list(budget["warnings"])
+            along = sum(float(fz[k][1]) for k in ("recognition", "drift") if fz.get(k) is not None) + stop_err
+            if target - along < float(depth) / 2.0:
+                warnings.append("support_short_predicted")
+            usable = None if fit is None or getattr(fit, "basis", "trial") != "trial" else fit.usable_depth_m
+            record = {"target_m": target, "budget": {k: v for k, v in budget.items() if k != "tracker"},
+                      "usable_depth_m": usable, "support_predicted_m": target - along}
+            reach = budget.get("reach_m")
+            if usable is not None and reach is not None and float(reach) > float(usable) + 1e-12:
+                return "past_forward_limit", warnings, record
+            return None, warnings, record
+
+        return judge
+
+    def c_confirmed_region(self):
+        """10b-3b (R9, Codex 3b-1 impl P2-5): the region of the C confirmation the running C mission consumed -- its
+        mission, stage C and the frozen registration's serial -- whatever the depth source; None otherwise."""
+        used = None if self.operator_start is None else self.operator_start.used
+        fz = self.frozen
+        if (used is None or fz is None or fz.kind != "C" or used.get("mission_id") != self.core.commands.mission_id
+                or used.get("stage") != "C" or used.get("register_serial") != fz.register_serial):
+            return None
+        return used.get("region")
 
     def _planning_key(self):
         """The frozen pallet -- its id and its registered pose (a re-registration of the same id elsewhere is another
@@ -3647,7 +3714,7 @@ class RealLoop:
                 self._emit({"t": "c_mission", "ns": int(now_ns), "mission_id": cmds.mission_id,
                             "pallet_id": cmds.mission.pallet_id, "register_serial": self.frozen.register_serial,
                             "start_rear": None if start_ref_ is None else list(start_ref_),
-                            "c": {k: v for k, v in c_in_.items() if k != "warnings"},
+                            "c": {k: v for k, v in c_in_.items() if k not in ("warnings", "judge")},
                             "warnings": list(c_in_["warnings"])})
             if kind_ == "B":
                 self._emit({"t": "b_mission", "ns": int(now_ns), "mission_id": cmds.mission_id,
