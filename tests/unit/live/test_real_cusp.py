@@ -350,3 +350,22 @@ def test_a_wait_seen_before_follow_cuts_the_cusp_window_of_a_replan_phase():
     for k in range(99):
         m.note_request(0.03, 0.0)
         assert not tick(m, 5.0 + 0.02 * k, trk, cmd(progress=0.58)).hold
+
+
+def test_a_wait_found_after_follow_with_no_new_stall_still_restarts_the_windows():
+    """Codex PR-b round 24 P2: the loop turning a tick into a wait after follow (``withdraw_new_stall``) restarts an
+    open window even when that tick decided no stall -- the next free tick does not stall at once; a stop held from
+    an earlier tick stays."""
+    m, trk = RealCuspMonitor(replan_phases=REPLAN), Trk(remaining=0.04)
+    for k in range(99):  # 1.96 s of no progress near the cusp: not yet a stall
+        m.note_request(0.03, 0.0)
+        assert not tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.58)).hold
+    m.withdraw_new_stall()  # this tick became a wait (a late tick_slow)
+    for k in range(99):
+        m.note_request(0.03, 0.0)
+        assert not tick(m, 3.0 + 0.02 * k, trk, cmd(progress=0.58)).hold
+    m2 = RealCuspMonitor(replan_phases=REPLAN)
+    held = drive(m2, 1.0, Trk(remaining=0.3), lambda k: 0.3, n=99)
+    assert held is None
+    m2.withdraw_new_stall()
+    assert drive(m2, 3.0, Trk(remaining=0.3), lambda k: 0.3, n=99) is None  # the mid window restarted too

@@ -88,7 +88,9 @@ class RealCuspMonitor:
         """PR-b 4+0 (Codex PR-b round 18 P2-4): the loop turned this tick's output into a wait it found after
         ``follow`` (the first-byte gate) -- a ``stalled`` / ``end_stall`` stop decided on this very tick is not
         confirmed (its record marked ``withdrawn``) and the window starts over; so is a cusp ``no_progress`` of a
-        replan phase (Codex PR-b round 23 P2). A stop of an earlier monitor tick or of another reason stays."""
+        replan phase (Codex PR-b round 23 P2). A stop of an earlier monitor tick or of another reason stays. With or
+        without a stall, the open windows restart (the cusp one in a replan phase): the wait's tick is no motion
+        (Codex PR-b round 24 P2)."""
         stop = self.stop
         reasons = ("stalled", "end_stall") + (("no_progress",) if stop is not None
                                               and stop["phase"] in self.replan_phases else ())
@@ -96,7 +98,9 @@ class RealCuspMonitor:
             self.stop = None
             if self.records and self.records[-1].get("t") == stop["t"]:
                 self.records[-1]["withdrawn"] = True
-            self._clear_mid()
+            self._progress.clear()
+        self._clear_mid()
+        if self._replan_key():
             self._progress.clear()
 
     # --- the core's contract ----------------------------------------------------------------------------------------
