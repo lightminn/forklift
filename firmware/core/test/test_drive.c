@@ -875,6 +875,16 @@ static void steer_ref_never_leads_away_from_a_new_target(void)
     send(drive_msg(89, 0, 0, pos - 0.02f, 150, echo_now()));
     CHECK_NEAR(d.steer_ref, pos - step, 1e-6);
     in.abs_fresh[0] = true;
+    /* per accepted frame: a stop frame then a target ahead in the same tick -- the first takes the reference to the
+       measurement, the last slews on from there (Codex ref r1 P3) */
+    send(drive_msg(90, 0, 0, 0.3f, 150, echo_now()));
+    ticks(100);
+    CHECK(d.steer_ref > pos + 0.05f);
+    link_msg two[2] = {drive_msg(91, 0, 0, pos, 150, echo_now()), drive_msg(92, 0, 0, 0.3f, 150, echo_now())};
+    tick_msgs(two, 2);
+    CHECK_EQ_U(d.last_drive_seq, 92);
+    CHECK_NEAR(d.steer_ref, pos + step, 1e-6);
+    send(drive_msg(93, 0, 0, pos - 0.02f, 150, echo_now()));
     /* a rejected frame (an old seq) changes nothing: the reference settled on its target first */
     ticks(30);
     CHECK_NEAR(d.steer_ref, d.steer_target, 1e-6);

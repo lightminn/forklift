@@ -1975,9 +1975,11 @@ static void handle_drive(drive *d, const link_msg *m)
         /* The reference slews at steer_rate_max and runs ahead of a lagging axis; a new target that is not further
            along that lead (a stop or wait frame at an angle the axis already passed, a reversal, a nearer target)
            takes it back toward the measurement now -- to the target when it lies between them, else to the
-           measurement -- so the accepted frame never keeps driving the axis away from its target (HIL full
-           transport, wait_axis_moved:steer). It only ever moves toward the measurement: a target further along
-           keeps the reference and its rate limit. The last good position while the axis is valid. */
+           measurement -- so the reference leaves no position error away from the new target (HIL full transport,
+           wait_axis_moved:steer; with the P-only steering of the board and the HIL model the tick's duty follows,
+           the axis's own inertia does not). It only ever moves toward the measurement: a target further along
+           keeps the reference and its rate limit. Applied per accepted frame (several in one tick each take it in
+           turn). The last good position while the axis is valid. */
         if (d->steer.valid) {
             float p = d->steer.position;
             d->steer_ref = fminf(fmaxf(d->steer_target, fminf(p, d->steer_ref)), fmaxf(p, d->steer_ref));
