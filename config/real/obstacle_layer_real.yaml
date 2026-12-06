@@ -25,6 +25,11 @@ grid:
   window_m: 6.0
   close_gap_m: 0.25
   free_min_width_m: 0.5
+  # a cell wholly inside the body at a scan's pose FREE on the beams alone, never over OCCUPIED (else a check after
+  # the truck moved a few cm finds the band its old outline withheld unknown and holds -- HIL 2026-12-06). Off for the
+  # operating run until real scans at the real mount and lift show the self mask and height limit remove every beam
+  # that only seems to pass a mast/fork/load part (plan 2026-12-03 4, pre-activation check); the HIL run turns it on.
+  inside_free_observed: false
   planning_memory: false    # no planner on the bridge
 permission:
   latency_s: 0.30           # memo 4: conservative until the S5 stop is measured (sim 0.15)

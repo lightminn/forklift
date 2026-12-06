@@ -6,6 +6,7 @@ import math
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import yaml
 
 from forklift_core.live.real_layer import LayerKey, ManualWorker, RealLayer, RealScan, real_layer_configs
@@ -61,6 +62,39 @@ def test_the_configs_take_b_and_the_scan_timing_error():
     dt = 2 * PERIOD + 0.03
     assert math.isclose(grid.error.position_m[0], TABLE.position_m[0] + 0.225 * dt)
     assert math.isclose(grid.error.yaw_rad[0], TABLE.yaw_rad[0] + 0.225 * 0.5 * dt)
+
+
+def test_the_inside_rule_is_off_in_the_real_file_and_read_strictly():
+    # HIL 2026-12-06 hold:unknown (Codex boundary rounds 1-4): the real layer file keeps the grid's observed-inside
+    # rule off until the hardware day's real-scan check; the key takes a real boolean only (a quoted "false" would read
+    # True through bool()) and the grid's positional fields keep their order
+    assert LAYER["grid"]["inside_free_observed"] is False
+    assert configs()[0].inside_free_observed is False
+    args = dict(error_table=TABLE, budget_s=B, scan_period_s=PERIOD, state_delay_s=0.03, v_scan_mps=0.225,
+                kappa_max_inv_m=0.5, hall=HALL)
+    on = {**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": True}}
+    assert real_layer_configs(on, **args)[0].inside_free_observed is True
+    for bad in ("false", "true", 1, None):
+        with pytest.raises(ValueError, match="inside_free_observed"):
+            real_layer_configs({**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": bad}}, **args)
+    from forklift_core.perception.obstacle_grid import GridConfig
+    names = [f.name for f in __import__("dataclasses").fields(GridConfig)]
+    assert names[-1] == "inside_free_observed" and names[-2] == "range_bound_model"
+
+
+def test_the_hil_run_turns_the_inside_rule_on_and_the_real_run_keeps_the_file():
+    # the synthetic HIL run's scans have no self mask to confirm, so it runs the rule; the operating REAL run and a
+    # replay take the file's value (off until the real-scan check on the hardware day)
+    from forklift_core.live.real_run import layer_grid_for
+    from forklift_core.mcu_link.build_policy import Client
+
+    grid, _ = configs()
+    assert layer_grid_for(grid, Client.HIL, replay=False).inside_free_observed is True
+    assert layer_grid_for(grid, Client.REAL, replay=False) is grid
+    # a replay of recorded real scans runs on a HIL client and keeps the file's value, off or on
+    assert layer_grid_for(grid, Client.HIL, replay=True) is grid
+    on = __import__("dataclasses").replace(grid, inside_free_observed=True)
+    assert layer_grid_for(on, Client.HIL, replay=True) is on
 
 
 def test_refresh_is_a_request_and_a_result_installs_only_on_the_current_key():
