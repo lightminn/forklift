@@ -784,18 +784,39 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   it when the evidence has one. Test: the first piece passes, a later piece at higher measured speed reaches past the
   usable depth and is not sent.
 - **R4 -- the vertical fit.** `nominal_fork_fit` is planar. The floor pick commands the lift to 0 in approach and
-  insert (`core.lift_and_timers`). C adds, at the transition and on every insert write: (a) while the lift sample is
-  off the commanded lift by more than the lift's still band, the wheels wait at zero (a measured fault, a wait, not a
-  refusal; the hold budget's own expiry ends it); (b) the commanded fork top (lift + the blades' top) against the
-  pocket entry height: a measured entry refuses `insert_fork_height`, the estimated 6.5 cm warns
-  `pocket_height_estimated`. A does not get (a) in this PR (reported to the lead as a proposal).
-- **R5 -- no C end in the window before the P4 record.** The insert record opens at the tick head after the
-  transition and no insert motion goes out before it is durable (`_record_refusal`). C's post-transition gates
-  (second `c_region` check, the fit, reach and vertical checks) are judged only once `_record_refusal` passes, so a
-  C refusal after the transition always has a durable record to pair. The transition tick writes nothing and judges
-  nothing that ends the mission. An end raised elsewhere in that window (an expiry inside `slam_rear()`) is A's
-  existing behaviour and is not changed here. Test: the second check failing with the record still pending -- the
-  write waits for the record, then the end pairs it.
+  insert (`core.lift_and_timers`). C judges, at the transition and on every insert write, the **measured** fork top
+  -- never the commanded lift (Codex re-review P1: command 0, measured +2 mm): the newest lift sample no older than
+  the host's `state_max_age_s` (as `_hold_sample()` reads it, by its acquisition time) plus the blades' top.
+  **Refusal only on measured inputs** (re-review 4 P2): `insert_fork_height` needs a measured pocket entry height
+  **and** a measured blade top (row 6b taped; `NOMINAL_REAL_FORK`'s 52.5 mm is nominal) and the measured sample;
+  a fork top above the entry then refuses (direct evidence), and one within an assumed lift-reading bound below it
+  (3 mm, the port's still band -- not a verified position error, re-review 3 P1) warns `fork_height_margin_assumed`.
+  With the entry (6.5 cm) or the blade top nominal the comparison only warns `pocket_height_estimated`. **No usable
+  lift sample** (re-review 4 P2: the link may stay fresh on arrival time while `_hold_sample()` refuses the sample):
+  with the warn-only comparison (today's real case) the write goes on with the warning `lift_sample_unusable`; with
+  a measured entry and top a frame not yet started is not sent (`wait:lift_sample`, wheels 0) and, past 2 s of
+  work time, the mission ends by its phase (re-review 5 P2): before the transition `cancelled /
+  lift_sample_unusable` (cargo free, no P4 record), after it `recovery_required / lift_sample_unusable` with the
+  durable record (R5's path). A frame with bytes already out never waits: its later piece refused takes the
+  existing immediate path (`link_stuck`, the link reset), as any refused piece. Tests with the link fresh: warn-only
+  goes on; measured, before and after the transition; a sample unusable only at a later piece of a started frame. Never an old bound reused. There is no lift wait (re-review P2: the wait frame holds the
+  measured lift, so a wait would not clear itself).
+- **R5 -- C's own ends come after the P4 record; the window itself is A's contract, unchanged.** The insert record
+  opens at the tick head after the transition and no insert motion goes out before it is durable
+  (`_record_refusal`). C's post-transition gates (second `c_region` check, the fit, reach and vertical checks) are
+  judged only once `_record_refusal` passes, so a C refusal after the transition always has a durable record to
+  pair; the transition tick writes nothing and judges nothing that ends the mission. What remains is the window A's
+  insert already has: `transition("insert")` constrains the cargo before the record is durable, so a common
+  emergency end there, or a failed record open (`recovery_record_failed`), ends `recovery_required` with no record,
+  and `recovery done` refuses `record_unpaired` (P4b-2's fail-closed rule: never closed blind; the way out is P4's
+  for A). C takes that contract as it is -- zero insert bytes, cargo `constrained`, a field recovery without a
+  record -- and this PR does not change the order of A's transition and record (A and C must not differ; a change
+  is P4's, for both). The fail-closed guarantee holds for the session's `recovery done` only: a record open that
+  failed before its rename leaves the previous `closed` record on disk, and a restart restores a field recovery only
+  from an `open` one (`recovery_record.py` 346, 722; `real_loop.py` 632) -- the restart boundary of A's P4 window,
+  stated here and left to P4 for A and C together (re-review 3). Tests: the second check failing with the record
+  still pending -- the write waits, then the end pairs the record; a failed record open on C --
+  `recovery_required`, `record_unpaired` on `recovery done`, as A.
 - **R6 -- C's insert depth starts at the real gap.** `cargo.on_insert_start` starts the depth at the constant
   -`APPROACH_GAP_M` (0.10 m). C's gap is the gap rule's (up to 0.16 m and more), so the support depth would be
   over-recorded by the difference. For C the start depth is the fork tips' along distance to `face_odom` at the
@@ -807,11 +828,25 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   proven stand and its span, the relocalization key it was rebound to (once), the count. Its own guard drops it on
   an odometry generation change, a field recovery, a move out of its span, or a second relocalization. After any
   field recovery (`recovery_required`, target released by `field_recovery_apply`) there is no C retry: the operator
-  goes back to B.
+  goes back to B. Where it plugs in (re-review P2): `registration_why()` and `currency()` accept, for that serial
+  only, a live retry record in place of the handoff and the original candidate's stand span and relocalization key;
+  the target pose is re-projected from `face_odom` with the new correction and registered again (a new targets
+  revision, the same serial's `c_region` frozen), and the retry's C confirmation binds that serial, the new revision
+  and the retry record's stand; the four start gates read the retry record's stand. A hold exceedance raised inside
+  `slam_rear()` while the approach stands (before the transition) is caught on the C path: wheels to zero at once,
+  the stand proved, the end classified `cancelled / hold_expired_before_insert` (cargo free). The same expiry found
+  on the send paths -- readiness `slam:hold_too_long` (`real_autonomy.py` 685) and the recognition write check
+  `rec_write:hold_expired` (`real_loop.py` 1873) -- keeps their immediate stop and, for a C mission before the
+  transition, records the same `hold_expired_before_insert` reason (re-review 3 P2), so where it is found does not
+  decide whether the C may be retried. Order (re-review 4 P2): on those emergency paths the DISARM and the end are
+  immediate as today (`latch()` sends the DISARM, then ends); the **retry eligibility** (the retry record) is issued
+  only after `_still()` proves the stand afterwards, never at the end itself -- the normal arrival path of R2 proves
+  the stand before its end. A test for each of the three places checks the reason, the immediate DISARM and that no
+  retry record exists until the stand is proved.
 - **R8 -- the C data come from the result for the current insert path.** `c_raw` is set with the C mission's layer
   context (its mission generation) before the mission's first request; the gates read `installed_c_raw()` and the
-  driving check only when `installing()` is False (the installed key equals the current key: mission, path,
-  exemption serial, correction, load). An installed result without `c_raw` there is `c_region_unknown` (wait, then
+  driving check only when `installing(ignore_correction=False)` is False (the installed key equals the current key:
+  mission, path, exemption serial, correction, load -- the correction bypass never relaxes it). An installed result without `c_raw` there is `c_region_unknown` (wait, then
   the stand path), never read as clear. Test: an approach-era job finishing after the transition is not installed
   for the insert (old exemption serial and path) and the wheels stay at zero.
 - **R9 -- C goes through the operating hooks, A's confirmation unchanged.** `build_bypass_pocket_check` with
@@ -1050,3 +1085,8 @@ runs29 for each PR (shared simulator boundary).
 | Codex 3b plan round 4 | P2: the nominal `FitResult` (`e_along`, deck-depth proxy) still refuses through `not_ready` / `lateral_fits`; P3: two grid return contracts. | Two fit judgements: the nominal one warns only; the physical one (measured trial depth line, or the action's physical reach bound) alone refuses; boundary test; the layer job returns the raw `GridSnapshot` and each stage converts after its exemption. |
 | Codex 3b plan round 5 | New P1/P2: none; P3: state reach and depth line as separate inputs. | Reach = the action's physical bound against the usable depth; a trial's depth line = the yaw term of `lateral_fits`. |
 | Codex independent new thread (unwritten premises) | P1: newcomer in the exempted region; residual DRIVE after `arrived`; along reach only at the first write; no vertical fit; a C end before the P4 record. P2: support depth from the constant gap; what the retry restores; `c_raw` not bound to the install key; HIL skips the operating hooks. | R1 accepted as A's bypass risk (stated); R2 stand proved before the check; R3 reach on every write; R4 lift wait + entry height (measured refuses, estimated warns); R5 C gates after the durable record; R6 start depth from `face_odom`; R7 retry record as parent, none after field recovery; R8 read only on a full key match; R9 C builder branch, operating-hook rig. |
+| Codex independent thread, re-review | R1-R3, R6, R8, R9 closed; P1 R4 judged on the commanded lift; P2 R4 wait does not clear itself; P1 R5 a common end or a failed record open before the record; P2 R7 retry not wired into the confirmation path, `slam_rear()` hold raise. | R4 measured fork top + lift bound, no wait; R5 states A's P4 window as C's contract unchanged (a change is P4's for A and C), tests the failed open on C; R7 retry record plugged into `registration_why`/`currency`, re-registration and confirmation, the `slam_rear()` raise classified; R8 `ignore_correction=False`. |
+| Codex independent thread, re-review 3 | R5 scope (A's P4 window, P4's for A and C) accepted, R8 closed; P1 R4 the 3 mm is not a verified lift error; P2 R4 no sample since the last write; P2 R7 the send paths' hold reasons lose the retry. | R4 refusal on the measured sample + top against a measured entry, the 3 mm band an assumption that warns, the newest sample within `state_max_age_s` else no send; R5 restart boundary stated; R7 readiness and write-check hold expiry classified `hold_expired_before_insert` before the transition, a test per place. |
+| Codex independent thread, re-review 4 | New P1: none. P2: R4 refusal could rest on the nominal blade top; R4 no usable lift sample while the link stays fresh; R7 the emergency paths end before the stand proof. | R4 refusal needs measured entry and blade top, else warn; no sample: warn-only case goes on with `lift_sample_unusable`, measured case waits then ends after 2 s; R7 end immediate, retry record issued only after `_still()`, tested per place. |
+| Codex independent thread, re-review 5 | New P1: none. P2: the lift-sample timeout before the transition; a started frame cannot wait. | Ends by phase (`cancelled` before, `recovery_required` with the record after); the 2 s wait only for an unstarted frame, a started one takes the immediate path; tests for each. |
+| Codex independent thread, re-review 6 | New P1/P2: none. | -- |
