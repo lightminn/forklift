@@ -40,7 +40,8 @@ ADOPTION_HOOKS = frozenset({
 # The first-frame stand and the S10 end at the lift read these (design 4); the follow / command / permission tick's
 # table is 4c's, with its loop.
 STAND_AND_END_HOOKS = frozenset({"known_pocket_frame", "build_pocket_check", "require", "operator_check",
-                                 "lift_position", "build_bypass_pocket_check", "build_c_pocket_check"})
+                                 "lift_position", "build_bypass_pocket_check", "build_c_pocket_check",
+                                 "lift_sample", "warn"})  # bundle 4 item 3: the raise's stand and its warning
 
 # The control tick's hooks on S10-A's phases (docs/design/2026-11-19-real-loop.md 6; read every tick, by name or
 # called, in follow / docking_and_stall / cusp_and_observe_recovery / command / permission / assemble_command).
@@ -51,6 +52,7 @@ TICK_HOOKS = frozenset({
     "path_record", "wall", "lift_position", "save_npz", "known_pocket_frame", "build_pocket_check", "operator_check",
     "echo", "record_json", "snapshot", "write_paths", "show_path", "add_path_display", "now_s",
     "build_bypass_pocket_check", "build_c_pocket_check", "c_transition_check", "grid_ready", "warn", "grid_newest_s",
+    "lift_sample",  # refusal bundle 4 item 3
 })
 
 # the pocket check's exemption bands (sim/isaac/pocket_check.py PocketConfig band_along_m / band_across_m): the D5
@@ -124,7 +126,8 @@ class RealHooks:
     def __init__(self, *, lift_m, odom_base, ready, started, record, geometry, occupancy=None,
                  pocket_frame=None, pocket_check=None, operator=None, tick=None, layer=None,
                  confirmed_region=None, c_grids=None, c_confirmed_region=None, c_transition=None, grid_ready=None,
-                 warn=None, grid_newest=None) -> None:
+                 warn=None, grid_newest=None, lift_sample=None) -> None:
+        self._lift_sample = lift_sample  # () -> (lift m, STATE received ns, fresh now): refusal bundle 4 item 3
         self._warn = warn  # (t, kind, values, key) -> the real loop's warning row (PR-b 1)
         self._grid_ready = grid_ready  # ([newer_than_s]) -> the applied correction's planning grid is installed (PR-b 3)
         self._grid_newest = grid_newest  # () -> the installed grid's newest scan's first beam (PR-b 1)
@@ -236,6 +239,15 @@ class RealHooks:
 
     def lift_position(self):
         return float(self._lift_m())
+
+    def lift_sample(self):
+        """Refusal bundle 4 item 3: the measured lift with its STATE's receipt and freshness now -- (m, ns, fresh);
+        without a source, the height alone (no receipt, usable when finite)."""
+        if self._lift_sample is None:
+            v = float(self._lift_m())
+            return v, None, v == v
+        v, rx, fresh = self._lift_sample()
+        return float(v), rx, bool(fresh)
 
     def slam_odom_base(self):
         return self._odom_base()

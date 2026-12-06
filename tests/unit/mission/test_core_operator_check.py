@@ -67,7 +67,7 @@ def test_lift_waits_for_the_lift_then_for_the_operator_and_never_reads_truth():
 
 
 def test_a_lift_that_never_reaches_ends_the_mission_after_the_reach_limit():
-    core, hooks, _ = make(lift=0.05)
+    core, hooks, _ = make(lift=0.005)  # in the floor band (bundle 4: a stand above it is the residual mode)
     core.lift_and_timers(5.0, 0.01)
     core.lift_and_timers(14.9, 0.01)
     with pytest.raises(Failed, match="Lift did not reach its position"):
@@ -83,7 +83,7 @@ def test_the_reach_limit_ends_the_mission_not_the_session():
 
 
 def test_the_reach_timer_is_the_current_missions_and_work_time_only():
-    core, hooks, _ = make(lift=0.05)
+    core, hooks, _ = make(lift=0.005)
     core.lift_and_timers(5.0, 0.01)  # m1 starts waiting for the lift
     core.commands.mission_id, core.commands.mission_gen = "m2", core.commands.mission_gen + 1
     core.lift_and_timers(100.0, 0.01)  # m2's first look: its own timer, not m1's
@@ -245,7 +245,7 @@ def test_s10_keeps_the_reject_and_the_reach_limit():
     hooks.answer = (1, "reject")
     with pytest.raises(Failed, match="Pallet was not lifted"):
         core.lift_and_timers(5.1, 0.01)
-    core, hooks, moved = make(lift=0.05)
+    core, hooks, moved = make(lift=0.005)
     core.options.s10_stop_at_lift = True
     core.commands.status = "running"
     core.lift_and_timers(5.0, 0.01)

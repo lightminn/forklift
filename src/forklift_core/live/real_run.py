@@ -1673,6 +1673,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           odom_now=lambda: box["loop"].odom_travel)
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
         hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None else float(host.state.lift_m),
+                              # refusal bundle 4 item 3: the raise's stand is judged on distinct, fresh STATEs
+                              lift_sample=lambda: (float("nan") if host.state is None else float(host.state.lift_m),
+                                                   host.state_rx_ns, host.health(int(clock())).fresh),
                               odom_base=odom_base, ready=lambda t, inputs: None,
                               started=_case_a_started(prep) if sources.client is Client.REAL else (lambda *a: None),
                               # U3b-2: the operating run's bypass region must be the one its D5 confirmation named

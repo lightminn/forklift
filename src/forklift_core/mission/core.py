@@ -392,6 +392,7 @@ class MissionCore:
         self._last_pose_hold = None  # 4d-2b-2: (pallet, hold by its release count) a carried pallet's last pose is in
         self._operator = {"serial": 0, "request": None, "answer": None, "motion_since": None,  # 4d-2b-1
                           "motion_key": None}
+        self.lift_accepted_m = None  # refusal bundle 4 item 3: a residual raise the operator confirmed (its height)
         self._recovery_install_gen = None  # plan D4: the commands generation the retrace was installed under
         self.recent_odom: list = []  # plan D4b: the last 3 m of odometry rear poses (live), every 0.02 m
         self.recent_steps: list = []  # whether the step arriving at each of them went forward
@@ -1050,6 +1051,12 @@ class MissionCore:
         stop, self.s10_stop = self.s10_stop, None
         return stop
 
+    def _real_c_endpoint(self) -> bool:
+        """Refusal bundle 4 item 2: a real C mission's approach or insert -- their final ends take the transport
+        core's endpoint branch (wheels 0, a 1 s stand, ``endpoint_off_tolerance``, the arrival where it stands)."""
+        return (self._real_vehicle() and self.mission_kind == "C" and self.ms.phase in ("approach", "insert")
+                and self.slam is not None)
+
     def _real_insert_end(self, t: float) -> str | None:
         """The real truck's insert end (docs/design/2026-11-19-real-loop.md 2.4): "wait" until the loop's still span
         (the old wheel command settled and a fresh stop since); then the pose re-checked against the insert goal (the
@@ -1550,9 +1557,15 @@ class MissionCore:
             return False  # S10 ended (or no mission runs): no new confirmation request (Codex 4a P3)
         if ms.phase == "lift" and self.commands.work_elapsed(ms.phase_started, t) > 4.5:
             if self._real_vehicle():
-                # 4d-2b-1: the lift at its target, then the operator says the pallet came up (no truth height)
-                verdict_ = self._operator_gate(t, "lifted", self._operator_reached("lifted"))
+                # 4d-2b-1: the lift at its target, then the operator says the pallet came up (no truth height);
+                # refusal bundle 4 item 3: or standing still off the floor band away from it (the residual mode)
+                mode_ = self._lift_mode(t)
+                if mode_ is not None and mode_[0] == "residual":
+                    self._lift_residual_note(t, mode_)
+                verdict_ = self._operator_gate(t, "lifted", self._operator_reached("lifted", t))
                 hooks.require(verdict_ != "timeout", "Lift did not reach its position")
+                if verdict_ == "confirm":
+                    self._lift_accept(t, mode_)
                 if verdict_ == "reject":
                     hooks.require(False, "Pallet was not lifted (operator)")
                 elif verdict_ == "confirm" and getattr(self.options, "s10_stop_at_lift", False):
@@ -3469,6 +3482,11 @@ class MissionCore:
         # transport plan PR-b 1: with real_transport_core the withdraw's end is a final goal like the legs' (its miss is
         # warned and taken where the truck stands below, never a stall replan inside the pallet)
         endpoint_phases_ = ("transport", "return_home") + (("withdraw",) if self.real_transport_core() else ())
+        # refusal bundle 4 item 2: a real C's approach and insert ends too -- the arrival where it stands goes to C's own
+        # physical gates (the transition's measured fit, the insert end's settle and stand)
+        c_end_ = self._real_c_endpoint()
+        if c_end_:
+            endpoint_phases_ = endpoint_phases_ + (ms.phase,)
         goal_heading_miss = (
             slam is not None
             and not dock_stop
@@ -3524,7 +3542,7 @@ class MissionCore:
                 )
             )
         )
-        real_end_ = self.real_transport_core() and not d7_owned and ms.phase in endpoint_phases_
+        real_end_ = (self.real_transport_core() or c_end_) and not d7_owned and ms.phase in endpoint_phases_
         if real_end_ and (stalled or goal_heading_miss or end_stall_):
             # transport plan PR-b 1 (Codex PR-b round 3 P1-2): the miss's wheels 0 from the tick it is seen, as a step
             # (the e-stop's), not the braking ramp's last steps. Not the real loop's wait frame: it holds the steering
@@ -7550,17 +7568,101 @@ class MissionCore:
 
     LIFT_REACH_M = 0.005  # 4d-2b-1: the lift is at its target within this (and a confirmation holds only while so)
     LIFT_REACH_LIMIT_S = 10.0  # 4d-2b-1: the motion stage's limit once the timed ramp is over
+    # refusal bundle 4 item 3: a raise standing still within LIFT_STILL_M over LIFT_STILL_S, above the floor band and
+    # away from its target, is the residual mode (a warning and the operator check at that height)
+    LIFT_STILL_M = 0.002
+    LIFT_STILL_S = 1.0
+    LIFT_FLOOR_BAND_M = 0.012
 
-    def _operator_key(self, kind: str) -> tuple:
+    def _operator_key(self, kind: str, t: float | None = None) -> tuple:
         ms, cmds = self.ms, self.commands
-        return (kind, cmds.mission_id, cmds.mission_gen, ms.phase, float(ms.phase_started))
+        key = (kind, cmds.mission_id, cmds.mission_gen, ms.phase, float(ms.phase_started))
+        if kind == "lifted" and t is not None:
+            return key + (self._lift_mode(t),)  # bundle 4 item 3: the mode and the accepted height
+        return key
 
-    def _operator_reached(self, kind: str) -> bool:
+    def _lift_read(self):
+        """The measured lift (value, received ns or None, usable): the assembly's ``lift_sample()`` when it gives one
+        (its STATE's receipt and freshness), else the height alone (usable when finite)."""
+        sample = getattr(self.hooks, "lift_sample", None)
+        if sample is None:
+            v = float(self.hooks.lift_position())
+            return v, None, math.isfinite(v)
+        v, rx, fresh = sample()
+        v = float(v)
+        return v, rx, bool(fresh) and math.isfinite(v)
+
+    def _lift_mode(self, t: float):
+        """Refusal bundle 4 item 3, the raise on the real truck, judged once per tick: ``("target",)`` within
+        LIFT_REACH_M of the target, ``("residual", accepted mm)`` standing still (every distinct reading of the last
+        LIFT_STILL_S within LIFT_STILL_M) above the floor band away from the target, else None (moving, at the floor,
+        or a stale reading). The accepted height is the stand's first; a stand more than LIFT_REACH_M from it is a new
+        one."""
+        op, ms, cmds = self._operator, self.ms, self.commands
+        memo = op.get("lift_memo")
+        if memo is not None and memo[0] == float(t):
+            return memo[1]
+        v, rx, usable = self._lift_read()
+        target = float(self.settings["lift_target_m"])
+        key = (cmds.mission_id, cmds.mission_gen, ms.phase, float(ms.phase_started))
+        st = op.get("lift_stand")
+        if st is None or st["key"] != key:
+            st = op["lift_stand"] = {"key": key, "samples": [], "accepted": None, "noted": set()}
+        mode = None
+        if not usable:
+            st["samples"] = []
+        else:
+            s_ = st["samples"]
+            if rx is None or not s_ or s_[-1][2] != rx:
+                s_.append((float(t), v, rx))
+            if max(x[1] for x in s_) - min(x[1] for x in s_) > self.LIFT_STILL_M:
+                s_ = st["samples"] = [s_[-1]]
+            while len(s_) >= 2 and s_[1][0] <= float(t) - self.LIFT_STILL_S + 1e-9:
+                s_.pop(0)
+            if abs(v - target) <= self.LIFT_REACH_M:
+                mode = ("target",)
+            elif v > self.LIFT_FLOOR_BAND_M and s_[0][0] <= float(t) - self.LIFT_STILL_S + 1e-9:
+                acc = st["accepted"]
+                if acc is None or abs(v - acc) > self.LIFT_REACH_M:
+                    acc = st["accepted"] = v
+                mode = ("residual", int(round(acc * 1000.0)))
+        op["lift_memo"] = (float(t), mode)
+        return mode
+
+    def _lift_residual_note(self, t: float, mode) -> None:
+        """Once per accepted height: the warning row (screen and record) and the mission state's row."""
+        st = self._operator["lift_stand"]
+        if mode[1] in st["noted"]:
+            return
+        st["noted"].add(mode[1])
+        target = float(self.settings["lift_target_m"])
+        acc = float(st["accepted"])
+        row = {"measured_m": acc, "target_m": target, "residual_m": acc - target,
+               "note": "an accepted height more than 10 mm from the carry height turns the inside-free gate off"}
+        self.state.setdefault("lift_target_residual", []).append({"time_s": float(t), **row})
+        warn_ = getattr(self.hooks, "warn", None)
+        if warn_ is not None:
+            warn_(t, "lift_target_residual", row, key=("lift", mode[1]))
+
+    def _lift_accept(self, t: float, mode) -> None:
+        """The operator confirmed the raise: in the residual mode its accepted height is kept (the mission's
+        ``lift_accepted`` and ``lift_accepted_m`` for a later loaded wait); at the target, none."""
+        if mode is None or mode[0] != "residual":
+            self.lift_accepted_m = None
+            return
+        acc = float(self._operator["lift_stand"]["accepted"])
+        self.lift_accepted_m = acc
+        self.state["lift_accepted"] = {"time_s": float(t), "measured_m": acc,
+                                       "target_m": float(self.settings["lift_target_m"])}
+
+    def _operator_reached(self, kind: str, t: float | None = None) -> bool:
         """The precondition of the real truck's operator check ``kind`` (4d-2b-1): ``lifted`` the lift at its target,
         ``settled`` the forks down, ``withdrawn`` the forks down and standing -- standing as the SLAM-off standing reads
         it (4d-1): the measured stand when a SLAM hold runs; the encoder bound alone never falls under STANDING_MPS
         once the STATE's age is past ~8 ms (HIL full transport 2026-12-06: the check never asked, the run stood in
         settle)."""
+        if kind == "lifted" and t is not None:
+            return self._lift_mode(t) is not None  # bundle 4 item 3: the target or a residual stand, fresh
         lift_ = float(self.hooks.lift_position())
         if kind == "lifted":
             return abs(lift_ - float(self.settings["lift_target_m"])) <= self.LIFT_REACH_M
@@ -7577,8 +7679,12 @@ class MissionCore:
         a pause, a plan wait; Codex PR-a independent round 5 P2): broken, the request goes with its answer, as the gate
         drops it, and the next gate asks again. True when one was dropped."""
         req_ = self._operator["request"]
-        if req_ is None or req_["key"] != self._operator_key(req_["kind"]) or self._operator_reached(req_["kind"]):
+        if req_ is None:
             return False
+        if req_["key"] == self._operator_key(req_["kind"], t) and self._operator_reached(req_["kind"], t):
+            return False
+        # broken, or (bundle 4 item 3) its key moved on -- the raise's mode or accepted height -- it goes with its
+        # answer; the gate asks again under the new key
         self._operator_record(t, req_, "dropped:precondition")
         self._operator["request"], self._operator["answer"] = None, None
         return True
@@ -7591,7 +7697,7 @@ class MissionCore:
         The hook answers ``(serial, verdict)``: only the current request's serial (an int, not a bool) and only
         confirm or reject count; anything else is a wait."""
         op = self._operator
-        key = self._operator_key(kind)
+        key = self._operator_key(kind, t)
         if not reached:
             if op["request"] is not None:
                 self._operator_record(t, op["request"], "dropped:precondition")
@@ -7600,6 +7706,8 @@ class MissionCore:
                 op["motion_since"], op["motion_key"] = t, key  # (Codex 4d-2b-1 P2-1: never another key's timer)
             return "timeout" if self.commands.work_elapsed(op["motion_since"], t) > self.LIFT_REACH_LIMIT_S else "motion"
         op["motion_since"] = op["motion_key"] = None
+        if op["request"] is not None and op["request"]["key"] != key and kind == "lifted":
+            self._operator_record(t, op["request"], "dropped:precondition")  # bundle 4 item 3: the mode moved on
         if op["request"] is None or op["request"]["key"] != key:
             self._operator_issue(t, key)
         if op["answer"] is None:
@@ -11361,6 +11469,8 @@ class MissionCore:
         self._open_field_recovery(t)  # 4d-2b-2 (real truck): before the mission-owned state goes too
         # 4d-2b-1: an ended mission's confirmation request, answer and reach timer go with it; the serial goes on
         self._operator.update(request=None, answer=None, motion_since=None, motion_key=None)
+        self._operator.pop("lift_stand", None)  # refusal bundle 4 item 3: the raise's stand goes with the mission
+        self._operator.pop("lift_memo", None)
         if slam is not None:
             # The mission's release reservation goes with it (Codex D6 P2-3: its 10 s limit failed every tick after);
             # a hold left with the forks free is released for the end (D1 step 4), now or once standing.
