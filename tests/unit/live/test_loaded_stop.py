@@ -128,3 +128,23 @@ def test_an_invalid_speed_is_no_standstill():
     w = LoadedStopWatch()
     step(w, 0.0, 0.0, 1.0)  # standing
     assert step(w, 0.02, 0.0, 1.0, trigger=True, speed_valid=False) == []
+
+
+def test_a_stop_undetermined_at_its_decision_is_not_measured_again_until_it_ends():
+    """Codex PR-c1 impl round 5 P2: invalid decision ticks in a row give the stop's one undetermined row; when the
+    reading comes back mid-stop the same stop is not measured afresh (it would see only the rest of the travel, 6.3 of
+    8.5 cm, and say within). It ends on a valid standstill or a resume; the next trigger is a new stop."""
+    w = LoadedStopWatch()
+    step(w, 0.0, 0.12, 1.0)
+    rows = step(w, 0.02, 0.0, 1.002, trigger=True, speed_valid=False)
+    assert [r["reason"] for r in rows] == ["no_valid_speed"], rows
+    assert step(w, 0.04, 0.0, 1.022, trigger=True, speed_valid=False) == []
+    assert step(w, 0.06, 0.10, 1.04, trigger=True) == []  # valid and moving again: still the same stop
+    assert step(w, 0.10, 0.0, 1.085, trigger=True) == []  # stands: ends quietly
+    assert w.active is None and w.close(0.12) == []
+    assert step(w, 0.2, 0.12, 1.2, trigger=True) == []  # a new stop, measured
+    assert [r["verdict"] for r in step(w, 0.3, 0.0, 1.23)] == ["within"]
+    w = LoadedStopWatch()
+    rows = step(w, 0.0, 0.12, 1.0, trigger=True, fresh=False)
+    assert [r["reason"] for r in rows] == ["no_fresh_reading"]
+    assert step(w, 0.02, 0.10, 1.002, trigger=True, fresh=False, link_lost=True) == []  # no second row

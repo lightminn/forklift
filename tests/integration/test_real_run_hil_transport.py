@@ -384,6 +384,8 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
     story = f"{transport_story(rows)}; runner exit {code}"
     print(f"-- the transport on the layer file's value: {story}")
     assert {"lifted", "settled", "withdrawn"} <= set(answered), (answered, story)  # delivered and withdrawn
+    final = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
+    assert final.status == "closed" and final.closed["how"] == "withdrawn", (final, story)  # closed on disk, either way
     end = end_of(rows)
     assert end["record_incomplete"] is None, f"inconclusive: host record {end['record_incomplete']}"
     model_complete(end)
@@ -400,7 +402,17 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
         assert last.get("outcome") == "cancelled", story
         reason = str(last.get("reason"))
         assert reason.endswith(("obstacle_no_progress in return_home", "Tracking timeout in return_home")), story
+        # held to the end (Codex PR-c1 impl round 5 P2): most of the return's last 4 s (200 ticks) are permission holds,
+        # one of them among its last 10 ticks -- a stall by the obstacle handling, not another tracking failure
         ret = [r for r in events(rows, "tick") if r.get("phase") == "return_home"]
-        held = [r for r in ret[-200:] if str(r.get("reason")).startswith(("hold:occupied", "hold:unknown"))]
-        assert held, story
+        ends_ = [i for i, r in enumerate(ret) if r.get("branch") == "emergency"]
+        assert ends_, story
+        last_ = ret[:ends_[0]][-200:]  # up to the ending tick (the ticks after it are the closing's)
+
+        def obstacle_hold(r):
+            # the permission's holds: a cell occupied or unknown, or its allowed speed under the measured bound (job
+            # 25561's obstacle_no_progress: its last 200 ticks all hold:measured_over_allowed, the truck standing)
+            return str(r.get("reason")).startswith(("hold:occupied", "hold:unknown", "hold:measured_over_allowed"))
+        assert len(last_) == 200 and sum(map(obstacle_hold, last_)) >= 100, story
+        assert any(map(obstacle_hold, last_[-10:])), story
         assert code == 1, story

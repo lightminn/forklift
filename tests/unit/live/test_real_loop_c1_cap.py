@@ -247,3 +247,29 @@ def test_a_loaded_stop_in_the_transport_gives_one_loaded_stop_row():
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
     assert [e for e in r.events if e.get("t") == "loaded_leg_end"], "no loaded leg end recorded"
+
+
+def test_a_head_that_returns_before_the_speed_gives_the_loaded_stop_no_valid_speed():
+    """Codex PR-c1 impl round 5 P2: a tick whose receive fails returns before it computes the speed -- the last
+    tick's (valid) speed is not this tick's evidence: the loaded stop is told it has none."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.loop.speed.valid)
+    assert r.loop._speed_now  # noqa: SLF001
+    seen = []
+    step = r.loop._loaded_stop.step  # noqa: SLF001
+
+    def spy(*a, **kw):
+        seen.append(kw["speed_valid"])
+        return step(*a, **kw)
+    r.loop._loaded_stop.step = spy  # noqa: SLF001
+    receive = r.transport.receive
+
+    def fail(*a, **kw):
+        r.transport.receive = receive
+        raise OSError("rx")
+    r.transport.receive = fail
+    r.tick()
+    assert r.loop.speed.valid and not r.loop._speed_now  # noqa: SLF001 -- the last tick's speed stands, unused
+    assert seen == [False], seen

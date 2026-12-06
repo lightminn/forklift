@@ -179,6 +179,11 @@ class FreshMcu(FakeMcu):
     lift, lift_target, LIFT_RATE = 0.0, 0.0, 0.05
     reject = None  # a RejectReason every STATE carries (injection)
     fresh_off = False  # COMMAND_FRESH never set (injection)
+    # PR-c1 C5 (Codex impl round 5 P2): a trusted multi-turn lift count -- COUNT_VALID, the count at COUNTS_PER_M from
+    # its origin, a fresh sample age and the report slot stepping by one per 10 ms STATE -- so the real inside-body gate
+    # can say ``on``; off by default (the fake MCU's other tests keep the untrusted defaults)
+    count_valid = False
+    COUNTS_PER_M, LIFT_ORIGIN, LIFT_EPOCH, CALIBRATION = 1000.0, 5000, 1, 7
 
     def receive(self, msg, seq):
         from forklift_core.mcu_link.messages import Drive, Mode
@@ -206,6 +211,13 @@ class FreshMcu(FakeMcu):
             st = _r(st, flags=st.flags | StateFlag.COMMAND_FRESH)
         if self.reject is not None:
             st = _r(st, reject_reason=self.reject)
+        if self.count_valid:
+            from forklift_core.mcu_link.messages import LiftStatus
+
+            st = _r(st, lift_status=int(LiftStatus.COUNT_VALID), lift_origin_count=self.LIFT_ORIGIN,
+                    lift_count=self.LIFT_ORIGIN + round(self.lift * self.COUNTS_PER_M), lift_epoch=self.LIFT_EPOCH,
+                    vehicle_calibration=self.CALIBRATION, lift_count_age_us=800,
+                    state_slot=(int(self.t_us) // 10_000) & 0xFFFF)
         return st
 
 

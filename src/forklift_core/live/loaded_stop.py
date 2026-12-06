@@ -80,17 +80,23 @@ class LoadedStopWatch:
                     return []
                 a = {"t0": t, "v0": recent[1], "sent": str(sent), "odom0": float(odom),
                      "model_m": stop_model_m(recent[1], model)}
-                return [self._row(a, "undetermined", "no_valid_speed", None, t)]
+                return self._closed(a, "no_valid_speed", t)
             if v <= MOVING_MPS:
                 return []
             a = {"t0": t, "v0": v, "sent": str(sent), "odom0": float(odom), "model_m": stop_model_m(v, model)}
             if not fresh:
-                return [self._row(a, "undetermined", "no_fresh_reading", None, t)]
+                return self._closed(a, "no_fresh_reading", t)
             if sent == "none":
-                return [self._row(a, "undetermined", "no_frame_sent", None, t)]
+                return self._closed(a, "no_frame_sent", t)
             if odom_broken:
-                return [self._row(a, "undetermined", "odometry_break", None, t)]
+                return self._closed(a, "odometry_break", t)
             self.active = a
+            return []
+        if a.get("closed"):
+            # a stop already recorded as undetermined stays that one stop until the truck stands (a valid reading) or
+            # moves on again -- never measured afresh from a later tick (Codex PR-c1 impl round 5 P2)
+            if resumed or (speed_valid and v < STILL_MPS):
+                self.active = None
             return []
         if odom_broken:
             self.active = None
@@ -109,10 +115,16 @@ class LoadedStopWatch:
             return [self._row(a, "undetermined", "no_model", distance, t)]
         return [self._row(a, "within" if distance <= a["model_m"] else "over", None, distance, t)]
 
+    def _closed(self, a: dict, reason: str, t: float) -> list[dict]:
+        """The stop's one row, undetermined at its decision; the stop stays open (``closed``) so it is not measured
+        again from a later tick."""
+        self.active = {**a, "closed": True}
+        return [self._row(a, "undetermined", reason, None, t)]
+
     def close(self, t: float) -> list[dict]:
         """The run closes with a stop still being measured: too few samples to judge."""
         a, self.active = self.active, None
-        return [] if a is None else [self._row(a, "undetermined", "shutdown", None, t)]
+        return [] if a is None or a.get("closed") else [self._row(a, "undetermined", "shutdown", None, t)]
 
     def leg_end(self, t: float, speed: float) -> dict | None:
         """A planned loaded leg end: the mean deceleration from the trace's last fastest point to now (record only)."""

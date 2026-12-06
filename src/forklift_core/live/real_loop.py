@@ -3259,6 +3259,7 @@ class RealLoop:
         if core.slam is not None:
             core.slam["stop_now"] = False  # nothing this tick stands before the stand is judged again (receive may fail)
         self._odom_broken = False
+        self._speed_now = False  # C2b: this tick computed its own speed (Codex PR-c1 impl round 5 P2)
         core.state.pop("motion_hold", None)  # a hold is this tick's only (round 3 P2-2)
         self._apply_bypass(now_ns)  # 5c-1: the session's bypass for every judgement of this tick
         try:
@@ -3331,6 +3332,7 @@ class RealLoop:
         samples_ = [smp if smp.host_ns <= now_ns else Sample(int(now_ns), smp.state) for smp in self.samples]
         reading = encoder_speed(samples_, now_ns, self.params, self.steering_ok, self._speed_delay_s())
         self.speed = reading.speed
+        self._speed_now = True
         still = self._still(now_ns)
         if self.recognition is not None:
             self._rec_boundary()  # round 1 P2-5
@@ -4487,6 +4489,7 @@ class RealLoop:
         return None
 
     C1_PHASES = ("extract", "withdraw", "transport")  # PR-c1 C1: where a non-acting stretch takes the final cap
+    _speed_now = False  # C2b: the speed was computed this tick (a head that returned early leaves the last one)
     _cap_zero_last = None  # C2a: the (check, direction, reason, key) of the zero cap last recorded
     _cap_zero_row = None  # C2a: this tick's row, emitted after the assembly with its final send
 
@@ -4547,7 +4550,7 @@ class RealLoop:
                 t, speed=float(self.speed.signed_mps), odom=float(self.odom_travel), loaded=self.loaded(),
                 trigger=trigger, sent=sent, fresh=fresh, resumed=moving_ and not trigger,
                 link_lost=(not fresh) or "link_stuck" in reason, model=model,
-                odom_broken=bool(getattr(self, "_odom_broken", False)), speed_valid=bool(self.speed.valid))
+                odom_broken=bool(getattr(self, "_odom_broken", False)), speed_valid=bool(self._speed_now and self.speed.valid))
             if self._ls_leg_end:
                 end_ = self._loaded_stop.leg_end(t, float(self.speed.signed_mps))
                 if end_ is not None:
