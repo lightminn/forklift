@@ -757,6 +757,73 @@ static void control_directions_and_limits(void)
     CHECK_NEAR(d.steer_ref - before, cfg.steer_rate_max * 0.001, 1e-6);
 }
 
+static void steer_command_margin(void)
+{
+    /* The steering command clip stays steer_command_margin inside the joint limits, so a target never sits on the
+       limit one KTH count past which STEER_OUT_OF_RANGE latches; the fault boundary stays the joint range. */
+    drive_config c = make_config();
+    CHECK(drive_config_valid(&c)); /* 0: the old clip at the joint limits */
+    c.steer_command_margin = 0.0031f;
+    CHECK(drive_config_valid(&c));
+    c.steer_command_margin = -0.001f;
+    CHECK(!drive_config_valid(&c));
+    c.steer_command_margin = NAN;
+    CHECK(!drive_config_valid(&c));
+    c.steer_command_margin = 0.5f; /* nothing left between the two clipped ends */
+    CHECK(!drive_config_valid(&c));
+
+    boot(0);
+    cfg.steer_command_margin = 0.05f;
+    arm_and_zero();
+    send(drive_msg(80, 0, 0, 0.9f, 150, echo_now()));
+    CHECK(d.limited);
+    CHECK_NEAR(d.steer_target, 0.45, 1e-6);
+    send(drive_msg(81, 0, 0, -0.5f, 150, echo_now())); /* at the joint limit itself */
+    CHECK(d.limited);
+    CHECK_NEAR(d.steer_target, -0.45, 1e-6);
+    send(drive_msg(82, 0, 0, 0.44f, 150, echo_now()));
+    CHECK(!d.limited);
+    CHECK_NEAR(d.steer_target, 0.44, 1e-6);
+    set_steer(0.49); /* past the command limit, inside the joint range: not a fault */
+    tick();
+    CHECK(!(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE));
+    CHECK(d.mode != DRIVE_MODE_FAULT);
+    /* a hold frame at the measured angle (the host's control stop and wait frames) moves nothing: an axis already in
+       the margin band may be held where it is, never pulled in, never pushed further out (Codex steer r1 P2-1) */
+    float here = d.steer.position;
+    CHECK(here > 0.45f);
+    send(drive_msg(83, 0, 0, here, 150, echo_now()));
+    CHECK(!d.limited);
+    CHECK_NEAR(d.steer_target, here, 1e-6);
+    send(drive_msg(84, 0, 0, 0.5f, 150, echo_now())); /* further out than it is: held where it is */
+    CHECK(d.limited);
+    CHECK_NEAR(d.steer_target, here, 1e-6);
+    send(drive_msg(85, 0, 0, 0.46f, 150, echo_now())); /* inward is free */
+    CHECK(!d.limited);
+    CHECK_NEAR(d.steer_target, 0.46, 1e-6);
+    /* only a still frame (both wheels 0) holds in the band: a driving frame keeps the fixed margin, so the target
+       it stores is never the measured angle the next sample could read one count inside of (Codex steer r2 P2) */
+    send(drive_msg(86, 1.0f, 1.0f, here, 150, echo_now()));
+    CHECK(d.limited);
+    CHECK_NEAR(d.steer_target, 0.45, 1e-6);
+    /* a still frame on a tick whose sample failed (the axis still valid) holds the last good position: a single
+       failed read does not turn the stop frame into an inward steering command (Codex steer r3 P2) */
+    in.abs_fresh[0] = false;
+    tick();
+    CHECK(d.steer.valid && d.steer.bad_streak > 0);
+    send(drive_msg(87, 0, 0, here, 150, echo_now()));
+    CHECK(!d.limited);
+    CHECK_NEAR(d.steer_target, here, 1e-6);
+    in.abs_fresh[0] = true; /* before the third failed read invalidates the axis */
+    send(drive_msg(88, 1.0f, 0, here, 150, echo_now())); /* one wheel moving: a driving frame */
+    CHECK(d.limited);
+    CHECK_NEAR(d.steer_target, 0.45, 1e-6);
+    set_steer(0.52);
+    tick();
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    cfg.steer_command_margin = 0.0f;
+}
+
 static void state_report(void)
 {
     boot(0);
@@ -5729,6 +5796,7 @@ int main(void)
     overruns();
     config_validation();
     control_directions_and_limits();
+    steer_command_margin();
     state_report();
     kth_counters_in_state();
     lift_turns_in_state();

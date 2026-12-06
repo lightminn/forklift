@@ -109,6 +109,10 @@ def render_header(cfg: RealVehicleConfig, repo_root: Path = REPO_ROOT) -> str:
     lines.append(f"/* Steering mechanism angle range ({cfg.steering.kind} map), the MCU's min/max_joint */")
     lines.append(f"#define FW_STEER_MIN_RAD {_float(cfg.steering.angle_range[0])}")
     lines.append(f"#define FW_STEER_MAX_RAD {_float(cfg.steering.angle_range[1])}")
+    lines.append("/* steering_control.command_margin_rad: DRIVE steering targets stay this far inside MIN/MAX (the host's")
+    lines.append("   command clip, the same key); the STEER_OUT_OF_RANGE fault still judges MIN/MAX. Not in the calibration")
+    lines.append("   id, like the other steering_control values: one source keeps host and board equal */")
+    lines.append(f"#define FW_STEER_COMMAND_MARGIN_RAD {_float(cfg.steering_control['command_margin_rad'])}")
     lines += _lift_lines(cfg, repo_root)
     lines += ["", "#endif", ""]
     return "\n".join(lines)
