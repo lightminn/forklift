@@ -76,6 +76,10 @@ class Setup:
     b_bounds: dict | None = None          # recognition_bundled.yaml b_bounds (None: clearance_unknown)
     # the feed's quality warnings (2026-12-05 feed plan), given this observation's frame warnings; shown as they are
     warnings: Callable[..., dict] | None = None
+    # 10b-3a-ii: the C insertion's lateral fit while no fork trial is taken (``fork_trial.nominal_result`` on the
+    # estimated or measured pocket walls) and the blades it was drawn for; None: the budget's ``d7_budget`` (missing)
+    fork_fit: Any = None
+    fork_blades: tuple | None = None
 
 
 class SyncWorker:
@@ -160,6 +164,9 @@ class Recognition:
         # and every invalidation bumps the generation and drops it
         self.handoff: dict | None = None
         self.handoff_gen = 0
+        # 10b-3a-ii (Codex impl round 1 P2): the loop's own C region check (``RealLoop._c_region_why``), so a C row is
+        # shown registrable only when the loop would freeze its region; None: the recognition side's checks alone
+        self.c_preflight: Callable | None = None
         self._boundary: Any = _UNSEEN  # the console lease the table was made under (Codex 10b-1 round 1 P2-5)
 
     # --- the tick ------------------------------------------------------------------------------------------------
@@ -292,6 +299,8 @@ class Recognition:
             ranks = rw.b_ranked(res, corr) if res.frozen.stage == "B" else {}
             for c in res.candidates:
                 gate = rw.b_gate(c, res, corr) if c.stage == "B" else rw.c_gate(c)
+                if gate is None and committed and c.stage == "C":
+                    gate = self.c_why(c, res, view)  # the registration's own C preflight (impl round 1 P2)
                 rank, sug = ranks.get(c.candidate_id, (c.rank, False))
                 clusters.append({"candidate_id": c.candidate_id if committed else None,
                                  "face_map": [float(v) for v in rw.compose(corr, c.face_odom)],
@@ -457,14 +466,26 @@ class Recognition:
         if stale is not None:
             return stale, {}
         pose = bd.pallet_centre(rw.compose(view.correction, cand.face_odom), fz.deck_depth_m)
-        refused, fields = register(cand.pallet_id, pose, cand.stage, cand.candidate_id)
+        if cand.stage == "C":
+            c_why = self.c_register_why(view)
+            if c_why is not None:
+                return c_why, {}
+            refused, fields = register(cand.pallet_id, pose, cand.stage, cand.candidate_id,
+                                       c=self.c_register_inputs(cand, res, view))
+        else:
+            refused, fields = register(cand.pallet_id, pose, cand.stage, cand.candidate_id)
         if refused is not None:
             return refused, {}
         warnings = self.candidate_warnings(cand, res, view)
+        extra: dict = {}
+        if cand.stage == "C":
+            # 10b-3a-ii: the region and the nominal budget frozen with this serial; their warnings ride the registration
+            extra = {"handoff_gen": self.handoff_gen, "c_region": fields["c_region"],
+                     "c_warnings": list(fields["c_warnings"])}
+            warnings += [w for w in fields["c_warnings"] if w not in warnings]
         self.registration = Registration(cand.pallet_id, cand.stage, cand, res, int(fields["register_serial"]),
                                          int(fields["targets_revision"]), tuple(view.correction), tuple(pose),
-                                         int(fz.range_revision),
-                                         {"handoff_gen": self.handoff_gen} if cand.stage == "C" else {})
+                                         int(fz.range_revision), extra)
         if self._emit is not None:
             ranks = rw.b_ranked(res, view.correction) if cand.stage == "B" else {}
             pos, yaw = rw.projection_drift([cand.face_odom], fz.correction, view.correction)
@@ -476,10 +497,62 @@ class Recognition:
                         "range_votes": dict(cand.range_votes),
                         "confidence": cand.confidence, "flags": list(cand.flags), "warnings": warnings,
                         "drift": {"pos_m": float(pos), "yaw_rad": float(yaw)},
-                        "parent_serial": cand.parent_serial})
-        extra = {} if cand.stage != "C" else {"parent_serial": int(cand.parent_serial)}
+                        "parent_serial": cand.parent_serial,
+                        **({"c_region": fields["c_region"]} if cand.stage == "C" else {})})
+        more = {} if cand.stage != "C" else {"parent_serial": int(cand.parent_serial)}
+        fields = {k: v for k, v in fields.items() if k != "c_warnings"}
         return None, {**fields, "stage": cand.stage, "scope": SCOPE[cand.stage], "candidate_id": cand.candidate_id,
-                      "confidence": cand.confidence, "flags": list(cand.flags), "warnings": warnings, **extra}
+                      "confidence": cand.confidence, "flags": list(cand.flags), "warnings": warnings, **more}
+
+    def c_register_why(self, view: View) -> str | None:
+        """10b-3a-ii: why a C registration cannot freeze its region and budget (None: it can). A fit whose blades miss
+        the walls (``m_eff_negative``) refuses: a physical judgement (plan 7a)."""
+        fit = self.s.fork_fit
+        if fit is not None and not fit.ready:
+            return "m_eff_negative" if "m_eff_negative" in fit.not_ready else "fork_fit_not_ready"
+        if self.handoff is None or view.correction is None:
+            return "parent_invalid"
+        if getattr(self.s.spec, "deck_width_m", None) is None:
+            return "c_region_unknown"  # the outline the region is drawn around
+        return None
+
+    def c_why(self, cand, res, view: View) -> str | None:
+        """10b-3a-ii (Codex impl round 1 P2): the C registration's preflight as the row, the observation record and the
+        registration all judge it -- ``c_register_why`` and the loop's region check on the same inputs. The
+        registration runs the loop's check again before the targets move."""
+        first = self.c_register_why(view)
+        if first is not None or self.c_preflight is None:
+            return first
+        try:
+            inputs = self.c_register_inputs(cand, res, view)
+        except ValueError:
+            return "c_region_unknown"
+        return self.c_preflight(inputs)
+
+    def c_register_inputs(self, cand, res, view: View) -> dict:
+        """10b-3a-ii: what a C registration freezes besides its pose, from the recognition side (after
+        ``c_register_why``) -- the face in the map, the recognition and drift terms in the face's axes, the pose error
+        the region is drawn for (the drift floored at the design's allowance), the outline under it, the handoff's
+        rear in the map and the fork fit."""
+        from forklift_core.live import c_region as cr
+
+        fz = res.frozen
+        fit = self.s.fork_fit
+        width = self.s.spec.deck_width_m
+        face_map = rw.compose(view.correction, cand.face_odom)
+        d = cand.face_odom[2] - rw.b_face_odom(fz)[2]
+        recog = cr.recognition_term(cand.spread, fz.decision, axes_turn_rad=math.atan2(math.sin(d), math.cos(d)))
+        drift = cr.drift_term(cand.face_odom, fz.correction, view.correction)
+        err = cr.pose_error(recog, drift)
+        rect = cr.pose_rect(face_map, fz.deck_depth_m, float(width), lateral_m=err[0],
+                            along_m=err[1], yaw_rad=err[2])
+        return {"face_map": tuple(face_map), "recognition": recog, "drift": drift, "pose_error": err,
+                "allowance": (max(drift[0], cr.DRIFT_FLOOR_M), max(drift[1], cr.DRIFT_FLOOR_M),
+                              max(drift[2], cr.DRIFT_FLOOR_RAD)),
+                "pose_rect": rect, "correction": tuple(view.correction), "deck_depth_m": float(fz.deck_depth_m),
+                "handoff_rear_map": tuple(rw.compose(view.correction, tuple(self.handoff["end_odom_rear"]))),
+                "fit": fit, "blades": self.s.fork_blades,
+                "stop_error_m": None if not self.s.b_bounds else self.s.b_bounds.get("stop_error_m")}
 
     def candidate_warnings(self, cand, res, view: View) -> list:
         """The row's and the registration's warnings (plan 1): its accuracy flags, the drift now, ``evidence_pending``
@@ -515,8 +588,11 @@ class Recognition:
         if stale is not None:
             return stale
         # the pick gates on the very pallet centre to be registered (the frozen face projected now) and the
-        # registration blockage of its members (plan 2026-12-05 1); C: a blocked read of its face (10b-3a)
-        return rw.b_gate(cand, res, view.correction) if cand.stage == "B" else rw.c_gate(cand)
+        # registration blockage of its members (plan 2026-12-05 1); C: a blocked read of its face (10b-3a), then the
+        # registration's own region and fit preflight (10b-3a-ii, Codex impl round 1 P2)
+        if cand.stage == "B":
+            return rw.b_gate(cand, res, view.correction)
+        return rw.c_gate(cand) or self.c_why(cand, res, view)
 
     def currency(self, cand, res, view: View, *, stop: bool = True) -> str | None:
         """The stored candidate still current (plan 3.2 step 1; not ``commit_check``: a correction moved within the
@@ -592,6 +668,7 @@ class Recognition:
         if reg is None:
             return []
         out = self.candidate_warnings(reg.candidate, reg.result, view)
+        out += [w for w in reg.extra.get("c_warnings", ()) if w not in out]  # 10b-3a-ii: frozen at the register
         if view.correction is not None:
             fz = reg.result.frozen
             points = [reg.candidate.face_odom, rw.compose(rw.inverse(reg.correction), reg.pose), fz.start_ref_odom]

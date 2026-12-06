@@ -436,7 +436,8 @@ export function renderRealPanel(m, clientId) {
   if (checks.dataset.key !== ckey) {
     const head = document.createElement("div");
     head.className = "hint";
-    head.textContent = region ? regionText(region) : confirmWaitText(panel.registered, st, m.session.targets);
+    head.textContent = region ? regionText(region, st.register_region?.kind ?? null)
+      : confirmWaitText(panel.registered, st, m.session.targets);
     checks.replaceChildren(head, ...(region ? texts : []).map((text, i) => {
       const label = document.createElement("label");
       const box = document.createElement("input");
