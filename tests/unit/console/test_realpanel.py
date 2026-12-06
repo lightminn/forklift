@@ -216,7 +216,7 @@ def test_the_u3c_precondition_rows_and_pallet_confirmation(tmp_path):
     ]
     assert out["noRows"] == [[], [], []]
     assert [(r["key"], r["cls"], r["text"]) for r in out["sparse"]] == [
-        ("sparse:lidar", "warn", "경고: lidar 스캔 성김 · 유효 빔 18 % (최저 12 %) · 계속 주행, SLAM 에는 안 넣음"),
+        ("sparse:lidar", "warn", "경고: lidar 스캔 성김 · 유효 빔 18 % (최저 12 %) · 장애물 판정에는 쓰고 SLAM 에는 안 넣음"),
         ("sparse:rear", "warn", "경고: rear 스캔 비어 있음 · 장애물 판정에 못 씀 (계속되면 정지)"),
     ]
     assert out["noSparse"] == [[], [], [], []]

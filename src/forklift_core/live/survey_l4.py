@@ -179,9 +179,10 @@ class L4Inputs:
     """What the pre-check and the run share: the record's ``track``, its ``scene`` (``Still``) and ``end_ns``
     (``survey_end``), the input window's datagrams, the LiDAR config and the layer's checked sensors."""
 
-    def __init__(self, track, scene, end_ns, data, lidar_cfg, sensors) -> None:
+    def __init__(self, track, scene, end_ns, data, lidar_cfg, sensors, evidence=None) -> None:
         self.track, self.scene, self.end_ns, self.data = track, scene, end_ns, data
         self.lidar_cfg, self.sensors = lidar_cfg, sensors
+        self.evidence = evidence  # real_layer.evidence_config of the operating layer file: its empty-scan rule
 
 
 def l4_inputs(record, *, vehicle, params, lidar_cfg, layer_cfg) -> L4Inputs:
@@ -195,7 +196,10 @@ def l4_inputs(record, *, vehicle, params, lidar_cfg, layer_cfg) -> L4Inputs:
     scene = scene_still(track)
     end = None if track.end_ns is None else int(track.end_ns)
     data = [] if scene is None or end is None else window_datagrams(record, lo_ns=scene.lo_ns, end_ns=end)
-    return L4Inputs(track, scene, end, data, lidar_cfg, _checked_sensors(_layer_sensors(layer_cfg)))
+    from forklift_core.live.real_layer import evidence_config
+
+    return L4Inputs(track, scene, end, data, lidar_cfg, _checked_sensors(_layer_sensors(layer_cfg)),
+                    evidence_config(layer_cfg))
 
 
 def _block(verdict: str, reason: str | None, inputs: L4Inputs | None = None, **kw) -> dict:
@@ -206,20 +210,18 @@ def _block(verdict: str, reason: str | None, inputs: L4Inputs | None = None, **k
     return out
 
 
-def _deliver(source, gate, got, sensors, counts) -> None:
+def _deliver(source, gate, got, sensors, counts, evidence) -> None:
     """``real_run.deliver_scans``'s intake: each scan the source handed over through the layer's structural check, and
-    only one SLAM would take on to SLAM (the same scan). Bundle 5a: a scan with no valid beam that is not the truck's
-    own is the layer's ``empty_scan``; a sparse one (``valid_fraction`` below the minimum) the operating layer takes
-    as obstacle evidence but never offers SLAM, so here it is counted (``too_few_valid_beams``) and not offered --
-    the start check's input as before. (The layer's empty test also reads the grid's range and height-band rules,
-    which bear on obstacle evidence only, not on the returns SLAM matches.)"""
-    import numpy as np
-
-    from forklift_core.live.real_layer import VALID_FRACTION_MIN, _beam_valid, intake_refusal, valid_fraction
+    only one SLAM would take on to SLAM (the same scan). Bundle 5a: a scan the grid takes no evidence from
+    (``beam_evidence`` on the operating layer file's ``evidence`` config, the layer's own rule) is the layer's
+    ``empty_scan``; a sparse one (``valid_fraction`` below the minimum) the operating layer takes as obstacle evidence
+    but never offers SLAM, so here it is counted (``too_few_valid_beams``) and not offered -- the start check's input
+    as before."""
+    from forklift_core.live.real_layer import VALID_FRACTION_MIN, beam_evidence, intake_refusal, valid_fraction
 
     for scan in got:
         why = intake_refusal(scan, sensors)
-        if why is None and not (_beam_valid(scan) & ~np.asarray(scan.self_hit, dtype=bool)).any():
+        if why is None and not beam_evidence(scan, evidence, sensors[scan.sensor][1]).any():
             why = "empty_scan"
         if why is None and valid_fraction(scan) < VALID_FRACTION_MIN:
             why = "too_few_valid_beams"
@@ -255,7 +257,7 @@ def precheck(inputs: L4Inputs, *, tick_ns: int = TICK_NS) -> dict | None:
         got = source.scans(now[0])
         if source.fatal is not None:
             return _block("fail", source.fatal, inputs, stage="precheck", counts={"source": dict(source.counts)})
-        _deliver(source, gate, got, inputs.sensors, layer)
+        _deliver(source, gate, got, inputs.sensors, layer, inputs.evidence)
         if now[0] >= inputs.end_ns:
             break
         now[0] = min(now[0] + int(tick_ns), inputs.end_ns)
@@ -346,7 +348,7 @@ def run(inputs: L4Inputs, sock, *, map_id: str, start_rear, rear_offset_m: float
                 source.scan_source_events(rec)
                 got = source.scans(rec)
                 if source.fatal is None:
-                    _deliver(source, gate, got, inputs.sensors, layer)
+                    _deliver(source, gate, got, inputs.sensors, layer, inputs.evidence)
             if source.fatal is None:
                 slam.replies(int(host()))
         except SlamSourceFatal as exc:

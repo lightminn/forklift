@@ -209,7 +209,7 @@ export function scanSparseRows(status) {
     const s = sparse[sensor] || {};
     const text = s.reason === "empty_scan"
       ? `경고: ${sensor} 스캔 비어 있음 · 장애물 판정에 못 씀 (계속되면 정지)`
-      : `경고: ${sensor} 스캔 성김 · 유효 빔 ${pct(s.fraction)} (최저 ${pct(s.min_fraction)}) · 계속 주행, SLAM 에는 안 넣음`;
+      : `경고: ${sensor} 스캔 성김 · 유효 빔 ${pct(s.fraction)} (최저 ${pct(s.min_fraction)}) · 장애물 판정에는 쓰고 SLAM 에는 안 넣음`;
     return { key: `sparse:${sensor}`, cls: "warn", text };
   });
 }

@@ -1142,7 +1142,8 @@ def hil_laser_xyz_yaw(layer_cfg: dict, rear_offset_m: float, sensor: str = "lida
     mount refuses the run as the operating one does (bundle 5a, Codex plan r3-r5)."""
     from forklift_core.localization.slam_real_scan import base_from_laser
 
-    s = next(s for s in layer_cfg.get("sensors") or () if str(s.get("name")) == sensor)
+    # the entry the cast and the layer take (_layer_sensors: the last of a repeated name -- Codex impl r1 P3)
+    s = [s for s in layer_cfg.get("sensors") or () if str(s.get("name")) == sensor][-1]
     x, y, z = (float(v) for v in s["xyz"])
     return base_from_laser((x, y, z, math.radians(float(s.get("yaw_deg", 0.0)))), rear_offset_m)
 
@@ -1229,8 +1230,9 @@ def _real_slam_on(sock, prep, host, transport, scan, imu, box, boot) -> RunSourc
         # 7r plan 3: the HIL transport's own check, judged at every entry point (a HIL run's source only)
         hil_gate=lambda: (getattr(transport, "hil_plant", False) is True, getattr(transport, "hil_boot", None),
                           getattr(transport, "hil_losses", 0)),
-        # bundle 5a: the mount the synthetic scan casts from, compared by the bridge (its digest on every ready)
-        base_from_laser=hil_laser_xyz_yaw(prep.layer_cfg, prep.rear_offset_m))
+        # bundle 5a: the mount the synthetic scan casts from, compared by the bridge (its digest on every ready); a
+        # replay (scan None here, its record's mount judged by replay_start) keeps its own path (Codex impl r1 P2-2)
+        base_from_laser=None if scan is None else hil_laser_xyz_yaw(prep.layer_cfg, prep.rear_offset_m))
     slam.client = Client.HIL
     sources = RunSources(client=Client.HIL, host=host, transport=transport, scans=scan, slam=slam, imu=imu,
                          slam_feed=lambda layer_scan: slam.offer(from_layer(layer_scan, prep.start_ns)))

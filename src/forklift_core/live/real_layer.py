@@ -44,7 +44,7 @@ from forklift_core.perception.obstacle_grid import (
 from forklift_core.planning.geometry import Footprint
 
 __all__ = ["VALID_FRACTION_MIN", "LayerKey", "ManualWorker", "RealLayer", "RealScan", "ThreadWorker",
-           "beam_evidence", "real_layer_configs", "exempt_region", "intake_refusal", "valid_fraction"]
+           "beam_evidence", "evidence_config", "real_layer_configs", "exempt_region", "intake_refusal", "valid_fraction"]
 
 # below this valid fraction a scan is sparse: the layer takes it and warns once per episode (bundle 5a, user
 # 2026-12-06); SLAM is not offered it (real_run.deliver_scans, the offline L4 alike), so the start check and the
@@ -397,8 +397,8 @@ class RealLayer:
                 open_ = self.sparse[sensor] = {"since_s": now_s, "reason": reason, "fraction": fraction,
                                                "usable_fraction": usable, "min_fraction": fraction, "scans": 0,
                                                "episode": n}
-                self._sparse_events.append(("scan_sparse", sensor, n, {
-                    "reason": reason, "fraction": fraction, "usable_fraction": usable}))
+                self._sparse_events.append(("scan_sparse", sensor, n, {  # at_s: when it happened (impl r1 P3)
+                    "reason": reason, "fraction": fraction, "usable_fraction": usable, "at_s": float(now_s)}))
             open_.update(reason=reason, fraction=fraction, usable_fraction=usable,
                          min_fraction=min(open_["min_fraction"], fraction))
             open_["scans"] += 1
@@ -408,7 +408,8 @@ class RealLayer:
     def _end_sparse(self, sensor: str, now_s: float) -> None:
         ep = self.sparse.pop(sensor)
         self._sparse_events.append(("scan_sparse_end", sensor, ep["episode"], {
-            "min_fraction": ep["min_fraction"], "scans": ep["scans"], "duration_s": float(now_s) - ep["since_s"]}))
+            "min_fraction": ep["min_fraction"], "scans": ep["scans"], "duration_s": float(now_s) - ep["since_s"],
+            "at_s": float(now_s)}))
 
     def slam_eligible(self, scan: RealScan) -> bool:
         """Whether a scan this layer took also goes to SLAM: not a sparse one (bundle 5a -- SLAM's input as before)."""
@@ -690,6 +691,18 @@ def valid_fraction(scan: RealScan) -> float:
     is sparse."""
     valid = _beam_valid(scan)
     return float(np.mean(valid)) if valid.size else 0.0
+
+
+def evidence_config(layer: dict) -> GridConfig:
+    """A grid config carrying what ``beam_evidence`` reads (range_min_m, max_mark_m, max_clear_m, resolution_m and the
+    range error bound) from the layer file, the hall, ages and error table neutral and unread by it: the survey's L4
+    judges an empty scan by the operating layer's own rule (Codex 5a impl r1 P2-3)."""
+    from types import SimpleNamespace
+
+    zero = AgeErrorTable((0.0,), (0.0,), (0.0,))
+    return real_layer_configs(layer, error_table=zero, budget_s=0.0, scan_period_s=0.1, state_delay_s=0.0,
+                              v_scan_mps=0.0, kappa_max_inv_m=0.0,
+                              hall=SimpleNamespace(x_min_m=0.0, x_max_m=1.0, y_min_m=0.0, y_max_m=1.0))[0]
 
 
 def beam_evidence(scan: RealScan, grid_config: GridConfig, may_clear: bool) -> np.ndarray:

@@ -733,13 +733,20 @@ def test_a_frame_defect_on_a_new_producers_first_frame_is_still_a_boundary(frame
     monkeypatch.setattr(src.feed, "judge", judge)
     monkeypatch.setattr(lidar_cfg, "to_layer_scan", lambda scan, *a, **kw: (
         (None, "scan_too_long") if scan.scan_id == first_new else real_layer(scan, *a, **kw)))
-    burst = frames[i:i + 3]
+    burst = frames[i:i + 2]  # the read ends on the defective frame: no good frame of the new producer after it
     stamps = iter(r for r, _ in burst)
     monkeypatch.setattr(src, "clock", lambda: next(stamps, burst[-1][0]))
     for _recv, data in burst:
         tx.send(data)
+    told = len(slam.log)
     assert src.scan_source_events(burst[-1][0]) == [("boundary", "lidar")]
     assert src.last_boundary == "generation_changed" and src.last_refusal == "frame:scan_too_long"
+    out = src.scans(burst[-1][0])
+    # Codex 5a impl r1 P2-1: SLAM is told the new generation now (what it holds of the old one is void), the
+    # defective frame itself is neither delivered nor offered
+    gens = [e[1] for e in slam.log[told:] if e[0] == "gen"]
+    assert gens and gens[-1][1] == src._producer  # noqa: SLF001
+    assert out == [] and not [e for e in slam.log[told:] if e[0] == "offer"]
 
 
 def _warm(src, tx, clock, frames):

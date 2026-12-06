@@ -250,6 +250,9 @@ class RealScanSource:
                 # it refreshes no evidence and a run of them ends in the layer's own deadline (layer_overdue)
                 self.counts[f"layer_{lwhy}"] += 1
                 self.last_refusal = f"frame:{lwhy}"
+                # its generation told all the same (Codex 5a impl r1 P2-1): after a producer change the boundary is
+                # queued above, and SLAM must leave the old generation now, not at the next good frame
+                self._tell(key)
                 continue
             if layer is None:
                 # the frame lost its qualification: the evidence boundary even within one producer generation

@@ -225,9 +225,9 @@ class Site:
 class ScanProducer(threading.Thread):
     """The scan container's stand-in: the adapter's own v2 frames (``SdkStream`` + ``make_frame``) of an empty
     corridor at 10 Hz on the run's datagram socket, a new scan id and first-sample time each revolution. ``cut()``
-    stops sending (the run sees a receive gap). Bundle 5a: ``mode`` "sparse" sends four beams in five as no return
-    (NaN), "empty" every beam; ``long_next`` frames go out spanning 0.2 s (longer than lidar.yaml's 0.12 s period, a
-    defect of that frame alone)."""
+    stops sending (the run sees a receive gap). Bundle 5a: the next ``sparse_next`` frames carry four beams in five as
+    no return (NaN); ``mode`` "empty" makes every beam NaN; the next ``long_next`` frames span 0.2 s (longer than
+    lidar.yaml's 0.12 s period, a defect of that frame alone). ``last_valid_ns``: the newest frame sent not empty."""
 
     def __init__(self, path, *, n=800, range_m=8.0, hz=10.0):
         super().__init__(daemon=True)
@@ -239,7 +239,7 @@ class ScanProducer(threading.Thread):
                                         **{k: mr.FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")}}))
         self._halt, self._cut = threading.Event(), threading.Event()
         self.sent, self.cut_ns = 0, None
-        self.mode, self.long_next, self.long_sent = "normal", 0, 0
+        self.mode, self.long_next, self.long_sent, self.sparse_next, self.last_valid_ns = "normal", 0, 0, 0, None
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
     def cut(self):
@@ -255,7 +255,7 @@ class ScanProducer(threading.Thread):
         r = np.full(self.n, self.range_m)
         if self.mode == "empty":
             r[:] = np.nan
-        elif self.mode == "sparse":
+        elif self.sparse_next > 0:
             r[np.arange(self.n) % 5 != 0] = np.nan
         return list(r)
 
@@ -285,6 +285,10 @@ class ScanProducer(threading.Thread):
                         if long_:
                             self.long_next -= 1
                             self.long_sent += 1
+                        if self.mode != "empty":
+                            self.last_valid_ns = now
+                        if self.sparse_next > 0 and self.mode != "empty":
+                            self.sparse_next -= 1
             self._halt.wait(self.period)
 
 
@@ -634,8 +638,8 @@ def _driving(run, c):
 
 def test_sparse_scans_and_a_too_long_frame_warn_and_the_truck_drives_on(mcu_model, tmp_path):
     """Bundle 5a (user 2026-12-06): while driving, one frame spanning longer than the period is dropped alone (no
-    boundary, no latch) and a second of scans with four beams in five missing is taken by the layer with one warning at
-    its start and one at its end, kept from SLAM; the truck goes on moving."""
+    boundary, no latch), and three scans with four beams in five missing are taken by the layer with one warning at
+    their start and one at their end, kept from SLAM; the truck goes on moving."""
     site = Site(tmp_path / "site")
     with operating(mcu_model, tmp_path, site, duration_s=150) as run:
         assert run.wait_console() is not None, _explain(run)
@@ -644,12 +648,11 @@ def test_sparse_scans_and_a_too_long_frame_warn_and_the_truck_drives_on(mcu_mode
             _driving(run, c)
             t0 = time.monotonic_ns()
             run.scan.long_next = 1
-            run.scan.mode = "sparse"
-            c.wait(lambda s: (s.get("scan") or {}).get("sparse", {}).get("lidar") is not None, 10)
-            time.sleep(0.5)
-            run.scan.mode = "normal"
-            c.wait(lambda s: (s.get("scan") or {}).get("sparse") == {}, 10)
             time.sleep(1.0)
+            # three sparse revolutions (0.3 s): SLAM, offered none of them, stays inside its freshness limit (Codex
+            # impl r1 P2-5) -- what is checked is the layer's intake and the warnings, not SLAM's own stop
+            run.scan.sparse_next = 3
+            time.sleep(1.5)
             t1 = time.monotonic_ns()
         finally:
             with contextlib.suppress(Exception):
@@ -667,7 +670,8 @@ def test_sparse_scans_and_a_too_long_frame_warn_and_the_truck_drives_on(mcu_mode
         assert [w for w in _moving_rows(rows) if t0 <= w["written_ns"] <= t1]  # moving through it
         end = run.end()["end"]
         assert end["scan_counts"].get("layer_scan_too_long") == 1, end["scan_counts"]
-        assert end["layer_counts"].get("scans_sparse", 0) >= 3, end["layer_counts"]
+        assert end["layer_counts"].get("scans_sparse") == 3 and run.scan.sparse_next == 0, end["layer_counts"]
+        assert end["counts"].get("slam_skipped_sparse") == 3, end["counts"]  # none of the three offered SLAM
         assert code == 0, _explain(run)
 
 
@@ -682,8 +686,7 @@ def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_mod
         try:
             _driving(run, c)
             run.scan.mode = "empty"
-            t0 = time.monotonic_ns()
-            time.sleep(4.0)
+            time.sleep(3.0)
         finally:
             with contextlib.suppress(Exception):
                 c.close()
@@ -692,9 +695,12 @@ def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_mod
         rows = run.rows()
         w = [x for x in _events(rows, "warning") if x["kind"] == "scan_sparse"]
         assert w and w[0]["reason"] == "empty_scan" and w[0]["sensor"] == "lidar", _events(rows, "warning")
-        # scan period 0.12 s + budget + overdue end 1.0 s (shipped) -- 2.0 s is past all of it
-        late = [x for x in _moving_rows(rows) if x["written_ns"] > t0 + 2_000_000_000]
-        assert late == [], late[:3]
+        # Codex impl r1 P2-5: the stop is due at the scan deadline, not at the overdue end -- the first empty
+        # revolution follows the last good one by 0.1 s and its deadline is its last beam + B (0.10 s, the shipped
+        # budget); 0.3 s more for the tick that reads it and the write already queued
+        due = run.scan.last_valid_ns + int((0.10 + 0.10 + 0.30) * 1e9)
+        late = [x for x in _moving_rows(rows) if x["written_ns"] > due]
+        assert late == [], (late[:3], due)
         end = run.end()["end"]
         assert end["layer_counts"].get("scans_empty", 0) >= 10, end["layer_counts"]
         assert code == 0, _explain(run)

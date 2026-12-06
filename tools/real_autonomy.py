@@ -646,6 +646,10 @@ def _run_session(run, sources, duration_s, stop, record, held, end):
             loop = run.loop
             end.update(results=list(loop.session.results), permit=loop.permit.state,
                        permit_reason=loop.permit.reason, counts=dict(sources.counts),
+                       # bundle 5a (Codex impl r1 P2-4): the scan source's single-frame drops, the layer's sparse
+                       # and empty scans, in the operating record too
+                       scan_counts=dict(getattr(sources.scans, "counts", {}) or {}),
+                       layer_counts=dict(getattr(run.layer, "counts", {}) or {}),
                        mission_counts=mission_counts(loop.session.results), ticks=run.ticks)
         except Exception as err:  # noqa: BLE001
             end.setdefault("end_fields_error", f"summary:{type(err).__name__}:{err}")
