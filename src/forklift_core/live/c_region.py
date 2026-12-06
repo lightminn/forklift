@@ -35,6 +35,7 @@ PAD_M = 1e-4                             # what the sampling may miss, at a few 
 SEARCH_POINTS = 2001                     # the raster radius search: points per interval refined
 SEARCH_TOL_M = 1e-9                      # ... down to this width (the radius is exact to it)
 SEARCH_BUDGET = 64                       # intervals refined at most; past it an interval counts at its upper end
+SUCCESSORS = 64                          # floats above a level top checked one by one before the radius snaps to it
 
 
 def _wrap(a: float) -> float:
@@ -136,10 +137,20 @@ def _largest_consistent_radius(radii, top: float, quantum: float) -> float:
         b = level_top(math.ceil(hi / quantum) - 1, quantum)  # the top of the level just under ``hi``
         # every x in (lo, hi) at or below b has a radius <= radii(b) <= b; one above b would need radii to gain at
         # least its own distance from b, which a rise over (b, hi) smaller than (hi - b) rules out (the grid's
-        # bounds are piecewise linear with sub-unit slope between steps of millimetres)
-        if lo <= b < hi and at(b) <= b and at(hi) - at(b) < hi - b:
-            return b
-        return hi
+        # bounds are piecewise linear with sub-unit slope between steps of millimetres) -- in real arithmetic. In
+        # the floats ``radii`` is evaluated in (the production order), a tie at b can leave the next floats
+        # consistent too (Codex 3a-ii impl round 6 P2): the first ``SUCCESSORS`` above b are checked one by one, so
+        # the snap never drops a consistent read on the higher level
+        if not (lo <= b < hi and at(b) <= b and at(hi) - at(b) < hi - b):
+            return hi
+        x = b
+        for _ in range(SUCCESSORS):
+            x = math.nextafter(x, math.inf)
+            if x >= hi:
+                break
+            if x <= at(x):
+                return hi
+        return b
 
     def search(lo: float, hi: float):
         xs = np.linspace(lo, hi, SEARCH_POINTS)
@@ -189,13 +200,13 @@ def raster_margin_m(config, *, rho_m: float, range_m: float, lidar_m: float) -> 
 
     cap = float(config.max_mark_m)  # a read past it marks nothing: the bound is never taken beyond it
     rho_cap = cap + lid  # nor is a marked hit farther than that from the rear axle
-    s2 = 2 * math.sin(psi / 2)
-
     def radii(x):
-        return e + s2 * np.minimum(rho + x, rho_cap) + np.asarray(config.sensor_bound_at(np.minimum(rng + x, cap)),
-                                                                   dtype=float)
+        # ``_marks``' own arithmetic and order: r_odo (= e at rho 0) + the range bound + 2 rho sin(psi / 2)
+        bound_ = np.asarray(config.sensor_bound_at(np.minimum(rng + x, cap)), dtype=float)
+        return e + bound_ + 2 * np.minimum(rho + x, rho_cap) * np.sin(psi / 2)
 
-    top = e + s2 * rho_cap + float(config.sensor_bound_at(np.array(cap)))  # no radius above it: no consistent x
+    # no radius above it, so no consistent x (a femtometre for the evaluation order)
+    top = e + float(config.sensor_bound_at(np.array(cap))) + 2 * rho_cap * math.sin(psi / 2) + 1e-15
     res = config.resolution_m
     r = _largest_consistent_radius(radii, top, res / 4)
     level = math.ceil(r / (res / 4)) * (res / 4)

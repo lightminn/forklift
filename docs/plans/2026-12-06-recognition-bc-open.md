@@ -523,8 +523,9 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
     `x <= r(min(rho + x, max_mark_m + LiDAR offset), min(range + x, max_mark_m))`: a longer read past an A2 step has
     a step larger radius, `max_mark_m` caps the measured range and rear distance but not a nearer point's
     displacement, and the radius is found to 1e-9 m and resolved against the top of the quarter-cell level it may
-    straddle, as the grid's own quantizer rounds it, so its level is not rounded up; Codex 3a-ii impl rounds 1-5
-    P2), plus the farthest corner of the cells
+    straddle, as the grid's own quantizer rounds it, so its level is not rounded up -- in `_marks`' own float
+    arithmetic, the floats just above the level top checked before snapping to it; Codex 3a-ii impl rounds 1-6 P2),
+    plus the farthest corner of the cells
     `_mark_disks` marks; rho = the handoff rear to the outline's far corner + the
     operating speed cap x `occupied_max_age_s`, range = rho + the LiDAR offset (Codex 3a-ii plan rounds 1-2 P2).
   - Frozen with `register_serial`: the rectangle, the pose part, the pose error, the allowance, the correction,
@@ -824,3 +825,4 @@ runs29 for each PR (shared simulator boundary).
 | Codex 3a-ii impl round 3 | P2: a heading bound near 60° makes the search (and the offset table) kilometres wide; the 1 mm search can round a quarter-cell level up and clear the next cell. | The measured rear distance capped at `max_mark_m` + the largest LiDAR offset (`lidar_m`), which bounds the search; the largest consistent radius found by interval refinement to 1e-9 m; tests: 59.9° finite, 62.4 mm stays at the 62.5 mm level and the next cell stays OCCUPIED. |
 | Codex 3a-ii impl round 4 | P2: a maximum exactly on a level boundary comes back 1e-9 m over and rounds a level up. P3: the age-table test hit the negative-distance check. | The last unresolved interval settles on the boundary under it when the radius there is not above it and rises less than the distance over the rest; 62.5 mm exact tie tested at several grid alignments; the age test uses an age past the table. |
 | Codex 3a-ii impl round 5 | P2: the snapped boundary `3 x 0.0125` is 0.037500000000000006, which the quantizer puts on the next level. | `level_top(n, q)`: the largest float `ceil(r / q)` keeps on level n; 37.5 mm (just under and the exact top) tested at six alignments, failing on the old snap. |
+| Codex 3a-ii impl round 6 | P2: the endpoint check does not prove the floats above the level top inconsistent; one ULP above 150 mm stays consistent and marks 162.5 mm. | `radii` in `_marks`' order (`e + bound + 2 rho sin(psi/2)`); the 64 floats above the top checked one by one before snapping; a searched case (150 mm, rho 0.93 m) where the top and its successor are both consistent keeps level 13, level 12 without the check. |

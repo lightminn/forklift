@@ -395,6 +395,26 @@ def test_cells_marked_by_nearer_points_read_at_the_marking_range_lie_inside_the_
     assert not (out.state == OCCUPIED).any()
 
 
+def test_a_read_one_float_above_a_level_top_that_is_still_consistent_keeps_the_higher_level():
+    """Codex 3a-ii impl round 6 P2: in ``_marks``' own float arithmetic the level top b = 150 mm and the next float are
+    both consistent (x <= radii(x)); the next float rounds to 162.5 mm in ``_mark_disks``, so the radius must not
+    snap to 150 mm."""
+    q = 0.05 / 4
+    rho, bound = 0.9299999999999999, 0.022044994375334814  # found by search: radii(b) == b, radii(b+) >= b+
+    cfg = grid_config(wide=True, sensor_bound_m=bound)
+    e, psi = cfg.error.at(cfg.occupied_max_age_s)
+
+    def production(x):  # ObstacleGrid._marks: r_odo + bound + 2 * rho * np.sin(psi / 2)
+        return e + bound + 2 * (rho + x) * np.sin(psi / 2)
+
+    b = cr.level_top(12, q)
+    succ = math.nextafter(b, math.inf)
+    assert production(b) <= b and b <= production(b) and succ <= production(succ)
+    assert math.ceil(succ / q) == 13
+    m = raster_margin_m(cfg, rho_m=rho, range_m=rho + 0.02, lidar_m=0.02)
+    assert math.ceil(m["radius_m"] / q) >= 13 and m["level_m"] >= 13 * q - 1e-12
+
+
 def test_raster_margin_refuses_an_age_past_the_table():
     import dataclasses
 
