@@ -96,10 +96,17 @@ class BDecision:
 @dataclass(frozen=True)
 class CDecision:
     status: str          # c_result | c_unresolved | c_ambiguous
-    face: tuple | None   # (x, y, yaw) in the B face's frame of reference (the body frame at the handover)
+    face: tuple | None   # (x, y, yaw) in the frame of the reads and the B face
     votes: int = 0
     ambiguous: int = 0
     spread: tuple | None = None  # (lateral, along, yaw deg) of the winning cluster
+    # Codex 10b-3a impl round 1: the shortfalls as warnings, the blockage near the chosen face, the frames got
+    flags: tuple = ()
+    confidence: str = "high"
+    blocked: int = 0
+    frames: tuple = ()   # (got, wanted)
+    reasons: dict = field(default_factory=dict)  # the unconfirmed votes' reasons (the fallback pool)
+    rivals: tuple = ()   # Rival groups (frame of the reads): projected again at commit and register
 
 
 def _wrap(a: float) -> float:
@@ -404,35 +411,113 @@ def range_stage(reads, rng: Range, decision: dict, *, deck_depth_m: float, frame
     return BDecision("low_confidence", rank_clusters(clusters, rng, deck_depth_m), dropped, counts, (n, wanted))
 
 
-def c_decide(reads, b_face, window, decision: dict) -> CDecision:
-    """C over its frames (reads in the frame of ``b_face``): window, one vote per frame, ambiguity, majority, spread."""
+HARD_REASONS = ("material_fill", "seen_through", "exterior", "floor_mismatch", "opening_blocked")
+
+
+@dataclass(frozen=True)
+class Rival:
+    """A rival group of C's frames: its median face and the frames it was seen in (once per frame)."""
+    face: tuple
+    frames: int
+
+
+def rival_status(rivals, window: Range, rng: Range | None, deck_depth_m: float | None) -> str | None:
+    """``c_ambiguous`` for a rival group in the window or with its pallet centre in the placement range seen in two or
+    more frames, ``c_competitor_seen`` for one seen once, else None (plan 10b-3a; Codex 10b-3a plan check P1-1). The
+    groups are frozen; the caller projects them with the correction of its own moment (plan check P1-2)."""
+    seen = False
+    for rv in rivals:
+        inside = _face_check(rv.face, window) is None or (
+            rng is not None and deck_depth_m is not None
+            and range_check_c(rv.face, rng, deck_depth_m=deck_depth_m) is None)
+        if not inside:
+            continue
+        if rv.frames >= 2:
+            return "c_ambiguous"
+        seen = True
+    return "c_competitor_seen" if seen else None
+
+
+def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None, deck_depth_m: float | None = None,
+             frames_wanted: int | None = None) -> CDecision:
+    """C over its frames (reads, ``b_face`` and ``rng`` in one frame): window, one vote per frame, identity, spread.
+
+    Plan docs/plans/2026-12-06-recognition-bc-open.md 10b-3a (Codex 10b-3a impl round 1 and plan check). The votes are
+    the window's confirmed faces, or without one every finite read there without an observed physical contradiction
+    (``HARD_REASONS``). The members are every finite read near a vote of the chosen cluster; a blocked one is the
+    physical gate (``blocked``). Every other non-evidence-only read is a rival (``rival_status``). Shortfalls warn on
+    the unique link -- ``c_unconfirmed``, ``c_low_votes``, ``c_spread_wide``, ``frames_short`` -- all low confidence."""
     half_m, half_deg = (float(v) for v in window)
     win = Range(float(b_face[0]), float(b_face[1]), float(b_face[2]), half_m, half_deg)
-    n = _frames(reads, decision, "n_c_frames")
+    if frames_wanted is None:
+        n = _frames(reads, decision, "n_c_frames")
+        wanted = n
+    else:
+        n, wanted = len(reads), int(frames_wanted)
+        if not 0 < n <= wanted:
+            raise ValueError(f"{n} frames of {wanted} wanted")
+    frames = (n, wanted)
+    cm, cdeg = float(decision["c_cluster_m"]), float(decision["c_cluster_deg"])
+
+    def finite(e):
+        return all(math.isfinite(v) for v in (e.x, e.y, e.yaw))
+
+    def in_win(e):
+        return _face_check((e.x, e.y, e.yaw), win) is None
+
+    every = [(k, e) for k, r in enumerate(reads) for e in r.entries if finite(e)]
+    confirmed = any(e.identity == "confirmed_shape" and not e.evidence_only and in_win(e) for _, e in every)
+
+    def votable(e):
+        if e.evidence_only or not in_win(e):
+            return False
+        return e.identity == "confirmed_shape" if confirmed else not set(e.reasons) & set(HARD_REASONS)
+
     votes, ambiguous = [], 0
     for k, r in enumerate(reads):
-        inside = [e for e in r.entries if e.identity == "confirmed_shape"
-                  and _face_check((e.x, e.y, e.yaw), win) is None]
+        inside = sorted((e for e in r.entries if finite(e) and votable(e)), key=lambda e: len(e.reasons))
         if len(inside) >= 2:
             ambiguous += 1
         elif inside:
             votes.append((k, inside[0]))
     if ambiguous / n > float(decision["c_ambiguous_share"]) + SHARE_TOL:
-        return CDecision("c_ambiguous", None, 0, ambiguous)
-    groups = _cluster(votes, float(decision["c_cluster_m"]), float(decision["c_cluster_deg"]))
+        return CDecision("c_ambiguous", None, 0, ambiguous, frames=frames)
+    groups = _cluster(votes, cm, cdeg)
     if not groups:
-        return CDecision("c_unresolved", None, 0, ambiguous)
+        return CDecision("c_unresolved", None, 0, ambiguous, frames=frames)
     best = max(groups, key=len)
-    if len(best) / n < float(decision["c_vote_share"]) - SHARE_TOL:
-        return CDecision("c_unresolved", None, len(best), ambiguous)
+    members = [(k, e) for k, e in every if any(_near_entry(e, v, cm, cdeg) for _, v in best)]
+    member_ids = {id(e) for _, e in members}
+    rivals = []
+    for g in _group_all([(k, e) for k, e in every if not e.evidence_only and id(e) not in member_ids], cm, cdeg):
+        rivals.append(Rival(_median(g, win), len({k for k, _ in g})))
+    rivals = tuple(rivals)
+    rv = rival_status(rivals, win, rng, deck_depth_m)
+    if rv == "c_ambiguous":
+        return CDecision("c_ambiguous", None, len(best), ambiguous, frames=frames, rivals=rivals)
+    face = _median(best, win)
+    flags = ["c_competitor_seen"] if rv else []
     along = [_local(win, e.x, e.y)[0] for _, e in best]
     lateral = [_local(win, e.x, e.y)[1] for _, e in best]
     yaws = [math.degrees(_wrap(e.yaw - win.yaw)) for _, e in best]
     spread = (max(lateral) - min(lateral), max(along) - min(along), max(yaws) - min(yaws))
+    reasons: dict = {}
+    if not confirmed:
+        flags.append("c_unconfirmed")
+        for _, e in best:
+            for why in e.reasons:
+                reasons[why] = reasons.get(why, 0) + 1
+    if len(best) / n < float(decision["c_vote_share"]) - SHARE_TOL:
+        flags.append("c_low_votes")
     if (spread[0] > float(decision["c_spread_lateral_m"]) + 1e-12 or spread[1] > float(decision["c_spread_along_m"])
             + 1e-12 or spread[2] > float(decision["c_spread_deg"]) + 1e-9):
-        return CDecision("c_unresolved", None, len(best), ambiguous, spread)
-    return CDecision("c_result", _median(best, win), len(best), ambiguous, spread)
+        flags.append("c_spread_wide")
+    if n < wanted:
+        flags.append("frames_short")
+    blocked = sum(1 for _, e in members if e.blocked)
+    low = any(f != "c_competitor_seen" for f in flags)
+    return CDecision("c_result", face, len(best), ambiguous, spread, tuple(flags), "low" if low else "high",
+                     blocked, frames, reasons, rivals)
 
 
 def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledParams = BundledParams(),
@@ -504,5 +589,6 @@ def judge_c(frames, spec: BundledPalletSpec, b_face_base, window, decision: dict
     return c_decide(reads, b_face_base, window, decision)
 
 
-__all__ = ["BDecision", "CDecision", "Cluster", "Entry", "FrameRead", "Oversize", "Range", "c_decide", "judge_b",
+__all__ = ["BDecision", "CDecision", "Cluster", "Entry", "FrameRead", "HARD_REASONS", "Oversize", "Range", "Rival",
+           "c_decide", "judge_b", "rival_status",
            "judge_c", "moved", "pallet_centre", "range_check_c", "range_stage", "read_frame"]

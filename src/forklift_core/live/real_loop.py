@@ -578,6 +578,9 @@ class RealLoop:
         self._rec_checked = False  # the last gate piece ran the recognition identity check (final_check again)
         self._rec_write_latch: tuple | None = None
         self._b_done: dict | None = None
+        # 10b-3a (Codex impl round 1 P2-3): the published handoff's own span, noted on every STATE as the observation
+        # span is (``_span_note``): the MCU stand and the odometry since B's settled end, no SLAM term
+        self._handoff_span: dict | None = None
         self.reloc_events: list = []
         self._disarms_taken = 0
         # PR 7 design 6.1, 2: the session's manual-only latch (a declaration completed on a `not_localized` seed) --
@@ -1066,6 +1069,7 @@ class RealLoop:
                 if self.recognition is None:
                     return "recognition_off", {}  # 10b plan 3.2: the B/C form needs a run with recognition on
                 self._rec_boundary()  # round 2 P2-3
+                self._handoff_guard(now_ns)  # 10b-3a: a moved handoff is dropped before a C registers on it
                 return self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)
             rev_ = register_pallet(core, msg["pallet_id"], msg["pose"])
             if not self._d5_confirm_required() and self.recognition is None:
@@ -1096,6 +1100,7 @@ class RealLoop:
                 return "unknown_pallet", {}
             self._rec_boundary()
             bound = None if self.operator_start is None else self.operator_start.binding
+            self._handoff_guard(now_ns)
             observe_why, fields = self.recognition.request(msg, now_ns, view=self._rec_view(now_ns),
                                                            odom_gen=self.odom_gen)
             if (observe_why is None and bound is not None and bound.get("pallet_id") == msg["pallet_id"]
@@ -2035,6 +2040,29 @@ class RealLoop:
                         # the relocalization it was made under (Codex 10b-2 impl round 2 P2-5)
                         "reloc_key": list(self._rec_view(int(self.clock())).reloc_key)}
 
+    def _handoff_guard(self, now_ns: int) -> None:
+        """A published handoff lives only while its odometry, relocalization, the absence of a field recovery
+        (Codex 10b-2 impl round 1 P2-3), its MCU stand and its own span last (10b-3a: ``parent_moved`` once the stand
+        differs or the span went out, an out-and-back included; a SLAM freshness loss alone keeps it). Run before
+        the recognition tick, every request and every register."""
+        rec_ = self.recognition
+        h = None if rec_ is None else rec_.handoff
+        if h is None:
+            return
+        why_ = None
+        if self.odom_gen != h["odom_gen"] or not self.odom_continuous:
+            why_ = "odometry_broken"
+        elif list(self._rec_view(now_ns).reloc_key) != list(h["reloc_key"]):
+            why_ = "relocalized"
+        elif getattr(self.core, "field_recovery", None) is not None:
+            why_ = "field_recovery"
+        elif self.stand_since_ns != h.get("stand_since_ns") or self._handoff_span is None \
+                or self._handoff_span["bad"] or self._span_out(self._handoff_span):
+            why_ = "parent_moved"
+        if why_ is not None:
+            rec_.invalidate_handoff(why_)
+            self._handoff_span = None
+
     def _b_handoff_tick(self, now_ns: int) -> None:
         """The first tick with the DISARM confirmed, the hold released and the stand open builds the in-memory row
         (handoff_not_durable); a broken odometry or a new registration drops the pending B end."""
@@ -2043,19 +2071,7 @@ class RealLoop:
         d, rec_ = self._b_done, self.recognition
         if rec_ is None:
             return
-        h = rec_.handoff
-        if h is not None:
-            # Codex 10b-2 impl round 1 P2-3: a published row lives only while its odometry, relocalization and the
-            # absence of a field recovery last
-            why_ = None
-            if self.odom_gen != h["odom_gen"] or not self.odom_continuous:
-                why_ = "odometry_broken"
-            elif list(self._rec_view(now_ns).reloc_key) != list(h["reloc_key"]):
-                why_ = "relocalized"
-            elif getattr(self.core, "field_recovery", None) is not None:
-                why_ = "field_recovery"
-            if why_ is not None:
-                rec_.invalidate_handoff(why_)
+        self._handoff_guard(now_ns)
         if d is None:
             return
         if self.odom_gen != d["odom_gen"] or not self.odom_continuous or rec_.handoff_gen != d["handoff_gen"] \
@@ -2083,10 +2099,15 @@ class RealLoop:
         rec_.handoff = {**{k: v for k, v in d.items() if k not in ("mission_id", "arrival_odom_rear")},
                         "end_odom_rear": list(end),
                         "b_face_base": list(rw.compose(rw.inverse(base_), tuple(rec_.registration.candidate.face_odom))),
+                        # B's face in odom frozen with its serial: every C's window anchor (Codex 10b-3a plan check P2)
+                        "b_face_odom": [float(v) for v in rec_.registration.candidate.face_odom],
                         # the executor's run id, as in the run record, and the session epoch apart (round 4 P3)
                         "run_id": self.run_id, "session_epoch": int(self.link.a.session_epoch),
-                        "stand_since_ns": rec_.tracker.t_start(stop),
+                        # the loop's MCU stand, no SLAM term (Codex 10b-3a impl round 1 P2-3)
+                        "stand_since_ns": self.stand_since_ns,
                         "reloc_key": list(view.reloc_key), "warnings": ["handoff_not_durable"]}
+        lift = float(self.samples[-1].state.lift_m) if self.samples else None
+        self._handoff_span = {"pose": end, "lo": lift, "hi": lift, "bad": lift is None or not math.isfinite(lift)}
         self._b_done = None
         self._emit({"t": "b_handoff", **rec_.handoff})
 
@@ -2642,7 +2663,7 @@ class RealLoop:
         whether the odometry left them (D5-confirmation run, or recognition on: 10b plan 7)."""
         if not (self._d5_confirm_required() or self.recognition is not None):
             return
-        for b in (self._span_base, self._d5_used_span):
+        for b in (self._span_base, self._d5_used_span, self._handoff_span):
             if b is None:
                 continue
             if broken or not math.isfinite(lift) or b["lo"] is None:
@@ -2811,6 +2832,7 @@ class RealLoop:
         still = self._still(now_ns)
         if self.recognition is not None:
             self._rec_boundary()  # round 1 P2-5
+            self._handoff_guard(now_ns)  # before the commit: a C result never lands on a moved handoff
             self.recognition.tick(self._rec_view(now_ns), self._still_serial if still else None)
             self._b_handoff_tick(now_ns)  # 10b-2: the B end's in-memory handoff once DISARM and hold allow
         if not still and self.operator_start is not None:

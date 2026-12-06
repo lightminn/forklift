@@ -197,14 +197,16 @@ class Recognition:
             return
         rng, revision, b_observe_rear = ctx["range"]
         h = ctx.get("handoff")
-        if h is not None and len(got[1]) < self.s.n_c:
-            self._end("frames_short")  # C judges its spread on the whole window (10b-3a)
-            return
-        short = h is None and len(got[1]) < self.s.n_b  # B's deadline run (plan 1): the frames got are the denominator
+        # the deadline's run (plan 1): the frames got are the denominator, ``frames_short`` a warning; C as B since
+        # Codex 10b-3a impl round 1 P2-1 (no frame at all ends ``frames_short`` at the collector)
+        want = self.s.n_b if h is None else self.s.n_c
+        short = len(got[1]) < want
         try:
             c_kw = {} if h is None else {
                 "handoff": rw.Handoff(tuple(float(v) for v in h["b_face_base"]), bool(h["b_openings_through"]),
-                                      int(h["b_register_serial"])),
+                                      int(h["b_register_serial"]),
+                                      # B's face frozen in odom at publication: every C's anchor (plan check P2)
+                                      b_face_odom=tuple(float(v) for v in h["b_face_odom"])),
                 # C's start reference is the handover: the truck where B left it (plan 10b-3a)
                 "start_ref_odom": tuple(float(v) for v in h["end_odom_rear"])}
             fz = rw.Frozen(
@@ -217,7 +219,7 @@ class Recognition:
                 # plan 2.2: B's start reference is the observe tape carried into odom by the freeze's correction
                 **({"start_ref_odom": rw.compose(rw.inverse(view.correction), b_observe_rear)} if h is None
                    else c_kw),
-                frames_wanted=self.s.n_b if short else None)
+                frames_wanted=want if short else None)
         except (ValueError, TypeError) as exc:
             self._end("worker_failed", reason=f"error:{type(exc).__name__}")
             return
@@ -241,7 +243,7 @@ class Recognition:
                 why = "range_revision_changed"  # Codex 10b-1 round 1 P2-4: the range moved while it computed
             out["why"] = why
             if why is None:
-                warn = rw.drift_warnings(res, view.correction) if fz.stage == "B" else []
+                warn = rw.drift_warnings(res, view.correction)  # C's as B's (Codex 10b-3a impl round 1 P2-2)
                 out["warnings"] = warn
                 for c in res.candidates:
                     self.table.add(c, now_ns=view.now_ns)
@@ -286,7 +288,7 @@ class Recognition:
             corr = view.correction if committed else res.frozen.correction
             ranks = rw.b_ranked(res, corr) if res.frozen.stage == "B" else {}
             for c in res.candidates:
-                gate = rw.b_gate(c, res, corr) if c.stage == "B" else None
+                gate = rw.b_gate(c, res, corr) if c.stage == "B" else rw.c_gate(c)
                 rank, sug = ranks.get(c.candidate_id, (c.rank, False))
                 clusters.append({"candidate_id": c.candidate_id if committed else None,
                                  "face_map": [float(v) for v in rw.compose(corr, c.face_odom)],
@@ -385,8 +387,10 @@ class Recognition:
             return "no_handoff"
         if h["pallet_id"] != pallet_id:
             return "handoff_pallet_mismatch"
+        # the MCU stand and the handoff's own span are the loop's guard (``_handoff_guard``, run before this): an
+        # observation stop restarted by a SLAM freshness loss alone keeps the handoff (Codex 10b-3a impl round 1 P2-3)
         moved = view is None or odom_gen is None or int(odom_gen) != int(h["odom_gen"]) \
-            or list(view.reloc_key) != list(h["reloc_key"]) or self.tracker.t_start(stop) != h["stand_since_ns"]
+            or list(view.reloc_key) != list(h["reloc_key"])
         if not moved:
             ex, ey, eyaw = (float(v) for v in h["end_odom_rear"])
             x, y, yaw = view.odom_rear
@@ -472,7 +476,7 @@ class Recognition:
         """The row's and the registration's warnings (plan 1): its accuracy flags, the drift now, ``evidence_pending``
         -- never a refusal."""
         out = [f for f in cand.flags if f not in ACCURACY_GATES]
-        if view.correction is not None and cand.stage == "B":
+        if view.correction is not None:
             out += [w for w in rw.drift_warnings(res, view.correction) if w not in out]
         if cand.stage == "C" and "handoff_not_durable" not in out:
             out.append("handoff_not_durable")
@@ -499,8 +503,8 @@ class Recognition:
         if stale is not None:
             return stale
         # the pick gates on the very pallet centre to be registered (the frozen face projected now) and the
-        # registration blockage of its members (plan 2026-12-05 1)
-        return rw.b_gate(cand, res, view.correction)
+        # registration blockage of its members (plan 2026-12-05 1); C: a blocked read of its face (10b-3a)
+        return rw.b_gate(cand, res, view.correction) if cand.stage == "B" else rw.c_gate(cand)
 
     def currency(self, cand, res, view: View, *, stop: bool = True) -> str | None:
         """The stored candidate still current (plan 3.2 step 1; not ``commit_check``: a correction moved within the
@@ -567,6 +571,8 @@ class Recognition:
             return "camera_changed"
         # round 2 P2-1: the registered centre itself (the candidate's face under the current correction) inside the
         # range, and its members' blockage (plan 2026-12-05 1). The drift is a warning (``registration_warnings``).
+        if reg.stage == "C":
+            return rw.c_gate(reg.candidate)
         return rw.b_gate(reg.candidate, reg.result, view.correction)
 
     def registration_warnings(self, view: View) -> list:

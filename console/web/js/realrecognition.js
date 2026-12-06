@@ -14,7 +14,7 @@ export const OBSERVE_TEXT = {
   b_distance_out: "관측 거리가 승인 구간 밖입니다",
   c_result: "후보 하나를 찾았습니다",
   c_unresolved: "팔레트를 찾지 못했습니다",
-  c_ambiguous: "후보가 모호합니다 · 다시 관측하세요",
+  c_ambiguous: "다른 팔레트로 보이는 물체가 함께 있습니다 · 다시 관측하세요",
   stop_ended: "관측 중 차가 움직였습니다",
   frames_short: "제한 시간 안에 프레임이 모이지 않았습니다",
   stop_changed: "관측 중 정지 구간이 바뀌었습니다",
@@ -52,6 +52,11 @@ export const WARN_TEXT = {
   b_too_close: "B 출발이 가까움",
   b_reverse: "B 후진 포함",
   fork_trial_nominal: "포크 공칭 기하",
+  // 10b-3a: C's shortfalls (Codex impl round 1)
+  c_unconfirmed: "C 형상 미확정",
+  c_low_votes: "C 표 부족",
+  c_spread_wide: "C 관측 퍼짐 큼",
+  c_competitor_seen: "다른 물체 한 번 보임",
 };
 
 export function warnText(w) {

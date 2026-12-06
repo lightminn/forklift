@@ -100,9 +100,11 @@ def test_c_two_in_the_window_in_a_third_of_the_frames_is_ambiguous():
     assert bd.c_decide(reads, B_FACE, WIN, DEC).status == "c_ambiguous"
 
 
-def test_c_spread_beyond_the_limits_is_unresolved():
+def test_c_spread_beyond_the_limits_is_a_warning():
+    """Codex 10b-3a impl round 1 P2-1 (user principle 2026-12-05): the spread warns and is carried, not refused."""
     reads = [_f(_e(0.80, 0.0)), _f(_e(0.80, 0.012)), _f(_e(0.80, 0.024)), _f(_e(0.80, 0.0)), _f(_e(0.80, 0.0)), _f()]
-    assert bd.c_decide(reads, B_FACE, WIN, DEC).status == "c_unresolved"
+    got = bd.c_decide(reads, B_FACE, WIN, DEC)
+    assert got.status == "c_result" and "c_spread_wide" in got.flags
 
 
 def test_c_range_check_is_the_chosen_face_only():
@@ -213,11 +215,14 @@ def test_c_vote_boundaries_are_exact_thirds():
     dec = dict(DEC, n_c_frames=15)
     ten = [_f(_e(0.80))] * 10 + [_f()] * 5
     assert bd.c_decide(ten, B_FACE, WIN, dec).status == "c_result"          # exactly 2/3
+    nine = [_f(_e(0.80))] * 9 + [_f()] * 6
+    got = bd.c_decide(nine, B_FACE, WIN, dec)                               # under 2/3: a warning since 10b-3a
+    assert got.status == "c_result" and "c_low_votes" in got.flags
+    # a second face in the window seen in two or more frames is a competing identity whatever the share (Codex
+    # 10b-3a plan check P1-1); the old one-third share no longer lets five such frames through
     two = _f(_e(0.80, -0.06), _e(0.80, 0.06))
     five = [two] * 5 + [_f(_e(0.80, -0.06))] * 10
-    assert bd.c_decide(five, B_FACE, WIN, dec).status == "c_result"        # exactly 1/3 ambiguous is not over
-    six = [two] * 6 + [_f(_e(0.80, -0.06))] * 9
-    assert bd.c_decide(six, B_FACE, WIN, dec).status == "c_ambiguous"
+    assert bd.c_decide(five, B_FACE, WIN, dec).status == "c_ambiguous"
 
 
 def test_a_rendered_wall_behind_the_pallet_leaves_b_its_candidate():
@@ -236,3 +241,118 @@ def test_a_rendered_wall_behind_the_pallet_leaves_b_its_candidate():
     assert all(o.cells for r in reads for o in r.oversize)  # ... with its observed cells
     got = _stage(reads, RNG, dict(DEC, n_b_frames=2))
     assert got.status == "candidate", got
+
+
+# --- C after Codex 10b-3a impl round 1: identity refuses, shortfalls warn, blockage refuses ---------------------------
+C_RNG = bd.Range(0.95, 0.0, 0.0, 0.15, 15.0)  # the placement range: B's face at 0.80 has its pallet centre at 0.95
+
+
+def _u(x, *reasons, y=0.0, blocked=False, evidence_only=False):
+    return bd.Entry(x, y, 0.0, "unconfirmed", tuple(reasons), True, x, blocked=blocked, evidence_only=evidence_only)
+
+
+def _c(reads, dec=DEC, **kw):
+    return bd.c_decide(reads, B_FACE, WIN, dec, rng=C_RNG, deck_depth_m=DEPTH, **kw)
+
+
+def test_c_a_blocked_read_of_the_chosen_face_counts_into_blocked():
+    """P1-1: two clean reads and one blocked read of the same face; the blocked one is no vote but is evidence."""
+    blocked = bd.Entry(0.80, 0.0, 0.0, "unconfirmed", ("opening_blocked",), True, 0.80, blocked=True)
+    reads = [_f(_e(0.80))] * 4 + [_f(blocked), _f()]
+    got = _c(reads)
+    assert got.status == "c_result" and got.blocked == 1
+    # an evidence-only blocked read counts too
+    ev = bd.Entry(0.801, 0.0, 0.0, "unconfirmed", ("fit:x",), False, 0.80, blocked=True, evidence_only=True)
+    assert _c([_f(_e(0.80))] * 4 + [_f(ev), _f()]).blocked == 1
+    # a blocked read far from the chosen face does not
+    far = bd.Entry(0.80, 0.08, 0.0, "unconfirmed", ("opening_blocked",), True, 0.80, blocked=True)
+    assert _c([_f(_e(0.80))] * 4 + [_f(far), _f()]).blocked == 0
+
+
+def test_c_a_persistent_competitor_in_the_placement_range_outside_the_window_is_ambiguous():
+    """P1-2: a second face 140 mm from the window centre, its pallet centre inside the range, in every frame."""
+    reads = [_f(_e(0.80), _e(0.80, 0.14))] * 6
+    assert _c(reads).status == "c_ambiguous"
+    # the same competitor in a sixth of the frames (under c_ambiguous_share) is a warning
+    few = [_f(_e(0.80), _e(0.80, 0.14))] + [_f(_e(0.80))] * 5
+    got = _c(few)
+    assert got.status == "c_result" and "c_competitor_seen" in got.flags
+    # a face whose pallet centre is outside the range is no competitor
+    out = [_f(_e(0.80), _e(0.80, 0.30))] * 6
+    assert _c(out).status == "c_result" and "c_competitor_seen" not in _c(out).flags
+
+
+def test_c_a_second_cluster_inside_the_window_past_the_share_is_ambiguous():
+    reads = [_f(_e(0.80, -0.06))] * 3 + [_f(_e(0.80, 0.06))] * 3
+    assert _c(reads).status == "c_ambiguous"
+
+
+def test_c_shortfalls_are_warnings_on_a_unique_link():
+    """P2-1: a 12 mm lateral spread, a vote share under 2/3, an unconfirmed pool -- each a low-confidence c_result."""
+    wide = [_f(_e(0.80, 0.0)), _f(_e(0.80, 0.012)), _f(_e(0.80, 0.0)), _f(_e(0.80, 0.0)), _f(_e(0.80, 0.0)), _f()]
+    got = _c(wide)
+    assert got.status == "c_result" and got.confidence == "low" and "c_spread_wide" in got.flags
+    assert got.spread[0] == pytest.approx(0.012)
+    low = [_f(_e(0.80))] * 3 + [_f()] * 3
+    got = _c(low)
+    assert got.status == "c_result" and "c_low_votes" in got.flags and got.votes == 3
+    unconf = [_f(_u(0.80, "spec_provisional"))] * 6
+    got = _c(unconf)
+    assert got.status == "c_result" and "c_unconfirmed" in got.flags and got.confidence == "low"
+    assert got.reasons == {"spec_provisional": 6}
+    # nothing in the window is still unresolved
+    assert _c([_f(_e(0.95))] * 6).status == "c_unresolved"
+
+
+def test_c_a_window_cut_at_the_deadline_counts_the_frames_got():
+    reads = [_f(_e(0.80))] * 4
+    got = _c(reads, frames_wanted=6)
+    assert got.status == "c_result" and "frames_short" in got.flags and got.frames == (4, 6)
+    assert got.confidence == "low"
+
+
+def test_c_a_clean_window_is_high_confidence_without_flags():
+    got = _c([_f(_e(0.80))] * 6)
+    assert got.status == "c_result" and got.confidence == "high" and got.flags == () and got.frames == (6, 6)
+
+
+# --- Codex 10b-3a plan check -----------------------------------------------------------------------------------------
+def test_c_a_provisional_rival_beside_a_confirmed_face_is_ambiguous():
+    """P1-1: rivals are judged whatever their identity; one whose only shortfall is spec_provisional, in two frames."""
+    reads = [_f(_e(0.80), _u(0.80, "spec_provisional", y=0.14))] * 2 + [_f(_e(0.80))] * 4
+    assert _c(reads).status == "c_ambiguous"
+
+
+def test_c_a_rival_group_spanning_the_window_edge_counts_once_per_frame():
+    """P1-1: a rival at 95 mm (inside) and 105 mm (outside) of the window centre is one group of two frames."""
+    reads = [_f(_e(0.80), _e(0.80, 0.095))] + [_f(_e(0.80), _e(0.80, 0.105))] + [_f(_e(0.80))] * 4
+    got = _c(reads)
+    assert got.status == "c_ambiguous"
+    assert any(rv.frames == 2 for rv in got.rivals)
+
+
+def test_c_rivals_are_frozen_for_a_later_correction():
+    """P1-2: a rival 160 mm from the range centre is outside at the freeze; moved 20 mm toward it, it is inside."""
+    reads = [_f(_e(0.80), _e(0.80, 0.16))] * 2 + [_f(_e(0.80))] * 4
+    got = _c(reads)
+    assert got.status == "c_result" and len(got.rivals) == 1 and got.rivals[0].frames == 2
+    win = bd.Range(*B_FACE, *WIN)
+    assert bd.rival_status(got.rivals, win, C_RNG, DEPTH) is None
+    moved_rng = bd.Range(0.95, 0.02, 0.0, 0.15, 15.0)
+    assert bd.rival_status(got.rivals, win, moved_rng, DEPTH) == "c_ambiguous"
+
+
+def test_c_a_read_with_a_physical_contradiction_never_votes():
+    """P1-3: a floor mismatch is observed, not missing: no fallback vote, nothing registrable."""
+    assert _c([_f(_u(0.80, "floor_mismatch"))] * 6).status == "c_unresolved"
+    assert _c([_f(_u(0.80, "spec_provisional", "c_too_far"))] * 6).status == "c_result"
+
+
+def test_c_a_blocked_read_near_a_member_counts_though_far_from_the_median():
+    """P1-3: votes at 0 and 25 mm (median 12.5 mm... one vote at 25 mm) and a blocked read at 50 mm: 25 mm from that
+    member, 37.5 mm or more from the median face."""
+    reads = [_f(_e(0.80, 0.0))] * 3 + [_f(_e(0.80, 0.025))] + [_f(_u(0.80, "opening_blocked", y=0.05, blocked=True))]
+    reads += [_f()]
+    got = _c(reads)
+    assert got.status == "c_result" and got.blocked == 1
+    assert abs(got.face[1] - 0.05) > 0.03

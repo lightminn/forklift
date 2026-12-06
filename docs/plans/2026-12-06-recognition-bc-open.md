@@ -461,8 +461,38 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
 
   A move gives the warning `parent_moved`, clears the handoff and sends the operator back to B.
 - **C observation details.**
-  - The window is centred on `b_face_base` (`c_decide`, `Setup.n_c` frames).
+  - The window is centred on B's registered face, in the map at the freeze's correction like B's range stage. The
+    handoff freezes B's `face_odom` with its serial and generation at publication (`b_face_odom`), so every C
+    replacement uses the same anchor (Codex 10b-3a impl round 1 P2-4, plan check P2). `b_face_base` stays in the
+    record.
   - Statuses are `c_result | c_unresolved | c_ambiguous`.
+  - **Chosen cluster and members:** the votes are the window's confirmed faces, or without one the fallback pool
+    below; the members are every finite read (evidence-only included) within `c_cluster` of any vote of the chosen
+    cluster.
+  - **Identity (refuses, `c_ambiguous`):** every other finite non-evidence-only read, whatever its identity or
+    reasons, is a rival; rivals are grouped across the window boundary and counted once per frame. A rival group in
+    the window, or with its pallet centre in the placement range, seen in two or more frames refuses; seen in one frame
+    it is the warning `c_competitor_seen`. The rival groups are frozen in odom with their frame counts and projected
+    again with the current correction at commit and register, so a correction that brings one into the range refuses
+    there (round 1 P1-2; plan check P1-1, P1-2). Two faces of one frame in the window past `c_ambiguous_share` also
+    refuse, as before.
+  - **Fallback (warns):** without a confirmed face in the window the vote pool is every finite non-evidence-only read
+    in it without an observed physical contradiction (`material_fill`, `seen_through`, `exterior`, `floor_mismatch`,
+    `opening_blocked`), the fewest reasons first; `c_unconfirmed` with their reasons (provisional geometry, missing
+    evidence, `c_too_far`). A vote share under `c_vote_share` is `c_low_votes`, a spread past the limits
+    `c_spread_wide`, a window cut at the deadline `frames_short` (the frames got are the denominator; none is still
+    `frames_short`). Any of them makes the candidate `low` confidence; the spread is carried for 3a-ii's budget
+    (round 1 P2-1; plan check P1-3). Nothing left in the window is `c_unresolved`.
+  - **Blockage (refuses, physical):** a blocked member is `opening_blocked` at the row and at register, as B's
+    `b_gate` (round 1 P1-1; plan check P1-3).
+  - **Drift (warns):** C's projection drift is `correction_moved` as a warning in the result, the row and the ACK, as
+    B's; the chosen face's range re-check and the rivals' stay refusals (round 1 P2-2).
+  - **Handoff lifetime:** the handoff's `stand_since_ns` is the loop's MCU stand (no SLAM term). At publication a
+    handoff span starts at `end_odom_rear` and every STATE notes into it as the observation span does (`_span_note`,
+    `_span_out`: past `D5_STILL_M / 2` or `D5_STILL_RAD / 2`, a bad sample, the lift range). Before the recognition
+    tick, every C request and every register, the loop drops the handoff (`parent_moved`) once the stand differs or
+    the span went out, an out-and-back included. A SLAM freshness loss keeps it; the C observation itself still needs
+    a current stop, and so fresh SLAM. The request keeps its own 10 mm comparison (round 1 P2-3; plan check P2).
   - The range re-check is done on the chosen face only.
 - **C register.**
   - Stage C, with `parent_serial` = the handoff's B serial and scope `insert`.

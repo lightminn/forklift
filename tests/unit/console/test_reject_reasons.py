@@ -97,6 +97,10 @@ FLOWS = {
     # bundle 3 (plan 2026-12-05 1): a B candidate's gates on its projected face, and its members' blockage
     (REC, "rw.b_gate(cand, res, view.correction)"): ("direct", None, [(RW, frozenset({"b_gate"}))]),
     (REC, "rw.b_gate(reg.candidate, reg.result, view.correction)"): ("direct", None, [(RW, frozenset({"b_gate"}))]),
+    # 10b-3a (Codex impl round 1): C's blockage gate and its frozen rivals judged again
+    (REC, "rw.c_gate(cand)"): ("direct", None, [(RW, frozenset({"c_gate"}))]),
+    (REC, "rw.c_gate(reg.candidate)"): ("direct", None, [(RW, frozenset({"c_gate"}))]),
+    (RW, "c_rivals_why(cand, res, correction)"): ("direct", None, [(RW, frozenset({"c_rivals_why"}))]),
     (RW, "why"): ("call", "range_check_c", [(BD, frozenset({"range_check_c"}))]),
     ("src/forklift_core/live/real_loop.py", "done[1]"): (
         "direct", None, [("src/forklift_core/mission/core.py", frozenset({"field_recovery_done"}))]),
