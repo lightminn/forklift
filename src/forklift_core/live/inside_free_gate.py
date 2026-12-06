@@ -14,6 +14,7 @@ missing or different -> ``off:<reason>``: the scan's inside cells stay as before
 
 from __future__ import annotations
 
+import itertools
 from collections import deque
 from dataclasses import dataclass
 
@@ -128,7 +129,7 @@ class InsideFreeGate:
         if left is None or right is None:
             return "off:samples"
         window = ordered[left:right + 1]
-        for a, b in zip(window, window[1:]):
+        for a, b in itertools.pairwise(window):
             # a missing STATE is a gap whatever the heights (Codex PR-c1 impl round 1 P2-1)
             same_clock = a.mcu_time_us is not None and b.mcu_time_us is not None and a.boot_id == b.boot_id
             gap = (b.mcu_time_us - a.mcu_time_us) * 1e-6 if same_clock else b.rx_s - a.rx_s
