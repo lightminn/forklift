@@ -455,15 +455,21 @@ export function finalText(final) {
   return parts.join(" · ");
 }
 
-// plan row 4b (lead 2026-12-07, Codex PR-c2 impl round 5 P2): the teleop-assisted finish is the return's only, when
-// it ended on the obstacle handling and the run's end shows the device released and this insert record closed; a
-// Tracking timeout in the return only when its last ticks were obstacle holds (the run record shows them); otherwise
-// the field recovery. Any other end offers nothing here.
+// plan row 4b (lead 2026-12-07, Codex PR-c2 impl round 5-6 P2): the teleop-assisted finish is the return's only, on
+// a day no cargo state was usable at the start (row 4b), when it ended on the obstacle handling, the run record is
+// complete and the run's end shows the device released and this insert record closed; a Tracking timeout in the
+// return only when its last ticks were obstacle holds (the run record shows them); otherwise the field recovery. Any
+// other end offers nothing here.
 function returnHandoffText(final) {
   const why = String(final.last_result?.outcome === "cancelled" ? final.last_result.reason ?? "" : "");
   const obstacle = why.endsWith("obstacle_no_progress in return_home");
   const timeout = why.endsWith("Tracking timeout in return_home");
   if (!obstacle && !timeout) return "";
+  if (final.record_complete === false) return "실행 기록이 불완전해 원격조종 인계 판단을 보류합니다 · 현장 복구 절차로 마칩니다";
+  const unapproved = Array.isArray(final.inside_free_unapproved) ? final.inside_free_unapproved : [];
+  if (!(unapproved.includes("loaded") && unapproved.includes("unloaded"))) {
+    return "차체 안 비우기 승인이 있는 운행의 귀환 정지 · 원격조종 보조 대상이 아니므로 현장 복구 절차로 마칩니다";
+  }
   const ready = final.claim_released === true && final.insert_record?.state === "closed";
   if (!ready) return "귀환이 섰지만 장치 해제·삽입 기록 닫힘이 확인되지 않아 현장 복구 절차로 마칩니다";
   if (obstacle) return "귀환이 장애물 처리로 섰습니다 · 원격조종으로 귀환을 마치고 원격조종 보조 완주로 기록합니다";

@@ -666,6 +666,9 @@ def _run_session(run, sources, duration_s, stop, record, held, end, duration=Non
                 end.setdefault("end_fields_error", f"duration_capped:{type(err).__name__}:{err}")
         try:  # PR-c2 4b: the full transport without row 4b's approval starts with that warning
             run.loop.start_warnings(run.loop._t(now))  # noqa: SLF001
+            issues = getattr(run.loop, "inside_free_start_issues", None)
+            if isinstance(issues, dict):  # the end names the states row 4b could not free (round 6 P2)
+                end["inside_free_unapproved"] = sorted(issues)
         except Exception as err:  # noqa: BLE001 -- a warning never stops the session
             end.setdefault("end_fields_error", f"start_warnings:{type(err).__name__}:{err}")
         run.freeze_gc = True  # the start-up's objects frozen out of the collections, once before the first tick

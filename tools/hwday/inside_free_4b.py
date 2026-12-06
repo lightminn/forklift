@@ -10,13 +10,15 @@ full-pipeline.md 5.1 row 4b). Before the precondition records, with the truck st
   3. after both ends of a state, look at both pictures: every beam that only seems to pass a mast, fork or load part
      must be gone (self mask, height limit). Then, with h the work sheet's travel height for that state:
        python tools/hwday/inside_free_4b.py approve --state unloaded --travel-height-m <h> \\
-         --low <dir>/unloaded_low.json --high <dir>/unloaded_high.json --seen-clean \\
+         --low <dir>/unloaded_low.json --high <dir>/unloaded_high.json --seen-clean <low png> <high png> \\
          --lift-speed-bound-mps <3b> --reading-error-m <3b>
 
 ``approve`` judges each endpoint record again from its observation record (same bytes, the checks of now, the given
 lidar.yaml / vehicle / layer files; a stored record that differs is refused, so an older tool's file never approves)
 and writes the state into ``config/real/obstacle_layer_real.yaml`` (the other state kept, one approval at a time)
-only when both shots are usable, within 3 mm of h - 10 mm / h + 10 mm, seen clean, show no return inside the body
+only when both shots are usable, within 3 mm of h - 10 mm / h + 10 mm, seen clean (``--seen-clean`` names the two
+picture files looked at; each must be the picture its record names, so a shot taken again after the look approves
+nothing), show no return inside the body
 outline and carry the same identifiers and LiDAR hash; the range is what the readings prove with row 3b's terms. The
 layer file's hash changes, so the precondition records come after. Exit 0 written, 2 refused (printed with why).
 """
@@ -213,7 +215,6 @@ def cmd_shot(args) -> int:
     except Refused as err:
         return _refuse(err.why, **err.extra)
     out = Path(args.out)
-    older = _named_picture(out)
     if rec["usable"]:
         # the picture first, whole, then the record naming it (Codex PR-c2 impl round 3 P1-2): the picture an operator
         # looks at is the one drawn for the scan this record pairs, or approve refuses. Drawn to this shot's own
@@ -232,21 +233,12 @@ def cmd_shot(args) -> int:
                 os.unlink(tmp_png)
             raise
         rec["picture"] = {"path": str(png.resolve()), "sha256": sha, "frame_sha256": rec["scan"]["frame_sha256"]}
+    # pictures are never deleted here (Codex round 6 P2): named by their content, a late cleanup could remove the newest
+    # record's; a record that pairs nothing names none, so a picture left beside it approves nothing
     _atomic_write(out, json.dumps(rec, indent=1) + "\n")
-    if older is not None and older != Path(rec.get("picture", {}).get("path", "")):
-        older.unlink(missing_ok=True)  # the replaced record's picture never stands beside this one
     print(json.dumps({"result": "usable" if rec["usable"] else "not_usable", "reason": rec["reason"],
                       "height_m": rec.get("height_m"), "out": str(out)}))
     return 0 if rec["usable"] else 2
-
-
-def _named_picture(out: Path):
-    """The picture the endpoint record at ``out`` names now (None: no record, none named, or not beside it)."""
-    try:
-        path = Path(json.loads(out.read_text(encoding="utf-8"))["picture"]["path"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    return path if path.parent == out.resolve().parent else None
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -313,7 +305,16 @@ def cmd_approve(args) -> int:
             high = judged_again(args.high, args.state, "high", args)
         except Refused as err:
             return _refuse(err.why, **err.extra)
-        approval, why = approve(args.state, low, high, seen_clean=args.seen_clean,
+        # the pictures looked at are the ones these records name (Codex round 6 P1): a shot taken again after the look
+        # has a picture nobody has seen
+        for end, rec_, looked in (("low", low, args.seen_clean[0]), ("high", high, args.seen_clean[1])):
+            try:
+                sha = hashlib.sha256(Path(looked).read_bytes()).hexdigest()
+            except OSError:
+                sha = None
+            if sha is None or sha != (rec_.get("picture") or {}).get("sha256"):
+                return _refuse("seen_picture_differs", end=end, seen=str(looked))
+        approval, why = approve(args.state, low, high, seen_clean=True,
                                 travel_height_m=args.travel_height_m, reading_error_m=args.reading_error_m,
                                 speed_bound_mps=args.lift_speed_bound_mps)
         if why is not None:
@@ -389,8 +390,9 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--travel-height-m", required=True, type=float, help="the work sheet's travel height h for it")
     a.add_argument("--low", required=True)
     a.add_argument("--high", required=True)
-    a.add_argument("--seen-clean", action="store_true",
-                   help="both pictures looked at: no beam left that only seems to pass a mast, fork or load part")
+    a.add_argument("--seen-clean", nargs=2, metavar=("LOW_PNG", "HIGH_PNG"),
+                   help="the two picture files looked at: no beam left that only seems to pass a mast, fork or load "
+                        "part (each must be the picture its record names)")
     a.add_argument("--lift-speed-bound-mps", required=True, type=_num_or_null, help="row 3b's bound, or null")
     a.add_argument("--reading-error-m", required=True, type=_num_or_null, help="row 3b's reading error, or null")
     a.add_argument("--layer-config", default=str(LAYER))

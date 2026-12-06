@@ -101,6 +101,8 @@ def test_the_full_transport_starts_with_the_unapproved_states_named():
     (w,) = _warnings(r, "layer_inside_free_unconfirmed")
     assert w["states"] == ["loaded", "unloaded"] and w["reasons"] == {"loaded": "no_approval",
                                                                        "unloaded": "no_approval"}
+    # the run's end names them (Codex PR-c2 impl round 6 P2: the return's teleop finish is the no-approval day's)
+    assert r.loop.inside_free_start_issues == {"loaded": "no_approval", "unloaded": "no_approval"}
     s10 = rig()
     s10.loop.inside_free_start_check = True
     s10.loop.start_warnings(1.0)
@@ -130,6 +132,7 @@ def test_approvals_the_board_of_now_cannot_use_are_warned_at_the_start():
     ok.loop.inside_free_start_check = True
     ok.loop.start_warnings(1.0)
     assert _warnings(ok, "layer_inside_free_unconfirmed") == []
+    assert ok.loop.inside_free_start_issues == {}
 
 
 def test_a_collected_result_goes_out_on_that_ticks_status():

@@ -122,7 +122,8 @@ def final_verdict(body_code: int, record_ok: bool, end: dict) -> dict:
     last = results[-1] if results and isinstance(results[-1], dict) else None
     return {"exit": code, "verdict": verdict, "reason": end.get("reason"), "record_complete": bool(record_ok),
             "claim_released": end.get("claim_released"), "insert_record": end.get("insert_record"),
-            "last_result": None if last is None else {"outcome": last.get("outcome"), "reason": last.get("reason")}}
+            "last_result": None if last is None else {"outcome": last.get("outcome"), "reason": last.get("reason")},
+            "inside_free_unapproved": end.get("inside_free_unapproved")}
 
 
 class SourceFatal(RuntimeError):

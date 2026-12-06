@@ -596,6 +596,11 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
 FULL_S = 600  # the run's own budget is computed (D3); the deadline only bounds a run that never completes
 
 
+# the lift's KTH at a non-zero raw angle at its zero (the firmware's zero offset moves with it): at raw 0 every frame
+# reads 0x0000 and the multi-turn count is never trusted, so row 4b's gate would have no usable STATE
+LIFT_COUNTED = ("--kth-start-raw", "0,1000")
+
+
 def _board_lift_identity(model) -> dict:
     """The model board's own STATE identifiers a row 4b approval binds (calibration id, boot, count origin, epoch),
     read from one trusted lift count of a short run of the same model with the same arguments (the plant starts the
@@ -604,7 +609,7 @@ def _board_lift_identity(model) -> dict:
 
     from forklift_core.mcu_link.messages import LiftStatus  # noqa: PLC0415
 
-    b = Bench(Path(model))
+    b = Bench(Path(model), "--hil-plant", "0", *LIFT_COUNTED)
     try:
         assert b.run_until(lambda: b.state() is not None
                            and b.state().lift_status & int(LiftStatus.COUNT_VALID), timeout_s=5.0), b.state()
@@ -651,7 +656,7 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     state = tmp_path / "state"
     _closed_record(state)  # the vehicle's record closed: the opening claims it and the insert opens and closes its own
     with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport",),
-                   recovery_state=state) as run:
+                   recovery_state=state, model_args=LIFT_COUNTED) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         answered, seen = [], set()

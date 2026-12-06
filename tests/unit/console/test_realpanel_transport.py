@@ -44,12 +44,16 @@ out.handoff = [P.finalText({t: "real_final", exit: 1, verdict: "not_done", reaso
                             insert_record: {state: "closed", how: "withdrawn"}}),
                P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "signal", claim_released: false,
                             insert_record: {state: "durable"}})];
-const ended = (reason, released, state) => P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "signal",
-  claim_released: released, insert_record: {state}, last_result: {outcome: "cancelled", reason}});
+const ended = (reason, released, state, more = {}) => P.finalText({t: "real_final", exit: 1, verdict: "not_done",
+  reason: "signal", record_complete: true, claim_released: released, insert_record: {state},
+  last_result: {outcome: "cancelled", reason}, inside_free_unapproved: ["loaded", "unloaded"], ...more});
 const ONP = "real:exception:RealRequireFailed:obstacle_no_progress in return_home";
 out.teleop = [ended(ONP, true, "closed"), ended(ONP, true, "durable"), ended(ONP, false, "closed"),
               ended("Tracking timeout in return_home", true, "closed"), ended("Tracking timeout in approach", true, "closed"),
-              ended("real:exception:RealRequireFailed:obstacle_no_progress in approach", true, "closed")];
+              ended("real:exception:RealRequireFailed:obstacle_no_progress in approach", true, "closed"),
+              ended(ONP, true, "closed", {inside_free_unapproved: ["loaded"]}),
+              ended(ONP, true, "closed", {inside_free_unapproved: []}),
+              ended(ONP, true, "closed", {record_complete: false, exit: 3, verdict: "record_incomplete"})];
 console.log(JSON.stringify(out));
 """
 
@@ -84,12 +88,17 @@ def test_the_transport_texts(tmp_path):
     # Codex PR-c2 impl round 5 P2: teleop is offered only from the final verdict, when the return ended on the obstacle
     # handling and the run's end shows the device released and this insert record closed; a Tracking timeout in the
     # return is teleop only if its last ticks were obstacle holds (the record says), any other end is not teleop's
-    onp, onp_open, onp_kept, timeout, other_timeout, onp_approach = out["teleop"]
+    onp, onp_open, onp_kept, timeout, other_timeout, onp_approach, one_ok, both_ok, no_record = out["teleop"]
     assert "원격조종" in onp and "현장 복구" not in onp
     assert "현장 복구" in onp_open and "원격조종으로" not in onp_open
     assert "현장 복구" in onp_kept and "원격조종으로" not in onp_kept
     assert "장애물 hold" in timeout and "현장 복구" in timeout
     assert "원격조종" not in other_timeout and "원격조종" not in onp_approach
+    # round 6 P2: the rule is the day with no cargo state usable (plan row 4b); an approved run's blocked return and a
+    # run whose record is incomplete are the field recovery's
+    for text in (one_ok, both_ok, no_record):
+        assert "원격조종으로" not in text and "현장 복구" in text, text
+    assert "기록" in no_record and "보류" in no_record
     released, kept = out["handoff"]
     assert "장치 해제됨" in released and "삽입 기록 닫힘" in released
     assert "장치 해제 안 됨" in kept and "삽입 기록 열림" in kept

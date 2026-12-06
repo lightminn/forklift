@@ -1441,6 +1441,7 @@ class RealLoop:
         gate = self.inside_free
         issues = ({c: "no_approval" for c in ("loaded", "unloaded")} if gate is None
                   else gate.start_issues(getattr(self.host, "state", None)))
+        self.inside_free_start_issues = dict(issues)  # the run's end names them (round 6 P2: the teleop rule's day)
         if issues:
             self.warn(t, "layer_inside_free_unconfirmed", {"states": sorted(issues), "reasons": dict(issues)})
 
@@ -4787,6 +4788,7 @@ class RealLoop:
     _cap_zero_last = None  # C2a: the (check, direction, reason, key) of the zero cap last recorded
     _cap_zero_now = None  # PR-c2: (check, direction, reason) of the zero cap judged this tick, else None
     inside_free_start_check = False  # PR-c2 4b: the operating client warns at the start what row 4b cannot free
+    inside_free_start_issues: dict | None = None  # PR-c2 4b: what that start check found (None: not judged)
     _status_results = 0  # PR-c2: the session results the last real_status carried
     _cap_zero_row = None  # C2a: this tick's row, emitted after the assembly with its final send
     standstill = None  # PR-c2 C-hw: the StandstillScans the run feeds raw scans to (None: no record)

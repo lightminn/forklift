@@ -124,7 +124,14 @@ def layer_copy(tmp_path):
     return layer
 
 
+def seen(record) -> str:
+    """The picture an endpoint record names -- the file the operator looked at (an older tool's record names none)."""
+    return (json.loads(Path(record).read_text()).get("picture") or {}).get("path", str(Path(record).with_suffix(".png")))
+
+
 def approve_argv(lo, hi, layer, state="unloaded", *extra):
+    # "--seen-clean" alone stands for the operator having looked at the two pictures these records name (round 6 P1)
+    extra = [x for e in extra for x in (["--seen-clean", seen(lo), seen(hi)] if e == "--seen-clean" else [e])]
     return ["approve", "--state", state, "--travel-height-m", "0.100", "--low", str(lo), "--high", str(hi),
             "--lift-speed-bound-mps", "0.03", "--reading-error-m", "0.002", "--layer-config", str(layer), *extra]
 
@@ -284,14 +291,41 @@ def test_the_picture_looked_at_must_be_the_one_drawn_for_the_scan_approved(tmp_p
     assert json.loads(capsys.readouterr().out)["refused"] == "picture_differs"
 
 
-def test_a_shot_that_pairs_nothing_leaves_no_older_picture_behind(tmp_path, monkeypatch, capsys):
+def test_a_shot_that_pairs_nothing_names_no_picture(tmp_path, monkeypatch, capsys):
+    # round 6 P2: pictures are named by their content and never deleted by a publish (a late cleanup could remove the
+    # newest record's); a record that pairs nothing names none, so an older picture beside it approves nothing
     lo, _ = shots(tmp_path, monkeypatch, capsys)
     png = Path(json.loads(lo.read_text())["picture"]["path"])
-    assert png.is_file()
     obs = Path(json.loads(lo.read_text())["observe_record"]["path"])
     monkeypatch.setattr(tool, "_vehicle", lambda path: (None, 77))  # this time nothing pairs
     assert tool.main(["shot", "--record", str(obs), "--state", "unloaded", "--end", "low", "--out", str(lo)]) == 2
-    assert not png.exists()
+    assert "picture" not in json.loads(lo.read_text()) and png.is_file()
+
+
+def test_the_approval_needs_the_very_pictures_the_operator_looked_at(tmp_path, monkeypatch, capsys):
+    # round 6 P1: the operator saw picture A; the low end shot again on the same --out (picture B, its record
+    # replaced) -- an approval naming A approves nothing, B has not been looked at
+    lo, hi = shots(tmp_path, monkeypatch, capsys)
+    looked_at = seen(lo)
+    obs = Path(json.loads(lo.read_text())["observe_record"]["path"])
+    real_picture = tool._picture
+
+    def other_picture(rec, scan, path):
+        real_picture(rec, scan, path)
+        with open(path, "ab") as f:
+            f.write(b"another drawing")  # the redraw's bytes differ from the one looked at
+
+    monkeypatch.setattr(tool, "_picture", other_picture)
+    assert tool.main(["shot", "--record", str(obs), "--state", "unloaded", "--end", "low", "--out", str(lo)]) == 0
+    capsys.readouterr()
+    assert seen(lo) != looked_at
+    layer = layer_copy(tmp_path)
+    before = layer.read_text()
+    argv = approve_argv(lo, hi, layer, "unloaded", "--seen-clean")
+    argv[argv.index("--seen-clean") + 1] = looked_at
+    assert tool.main(argv) == 2
+    assert json.loads(capsys.readouterr().out)["refused"] == "seen_picture_differs"
+    assert layer.read_text() == before
 
 
 def test_the_observation_record_is_judged_from_the_very_bytes_its_hash_was_checked_on(tmp_path, monkeypatch, capsys):
