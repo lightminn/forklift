@@ -128,6 +128,9 @@ KNOWN = {
         "Lift did not reach its position", "Pallet was not lifted (operator)",
         "Pallet did not settle onto destination floor (operator)",
         "Forks are not out (operator)",  # 4d-2b-2: the real truck's settle confirmation
+        "grid_wait_timeout:",  # transport plan PR-b 3: the planning grid of the applied correction never came
+        "grid_wait_timeout:withdraw",  # PR-b 1: the withdraw's plan wait on the real truck
+        "grid_wait_timeout:stop_replan",  # PR-b 4+0: a stop replan's plan never came within the grid wait
     },
 }
 

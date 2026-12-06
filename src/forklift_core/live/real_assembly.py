@@ -50,7 +50,7 @@ TICK_HOOKS = frozenset({
     "plan_return_leg", "plan_observation_leg", "safety_speed", "steering_position", "dump_tracking", "path_stats",
     "path_record", "wall", "lift_position", "save_npz", "known_pocket_frame", "build_pocket_check", "operator_check",
     "echo", "record_json", "snapshot", "write_paths", "show_path", "add_path_display", "now_s",
-    "build_bypass_pocket_check", "build_c_pocket_check", "c_transition_check",
+    "build_bypass_pocket_check", "build_c_pocket_check", "c_transition_check", "grid_ready", "warn", "grid_newest_s",
 })
 
 # the pocket check's exemption bands (sim/isaac/pocket_check.py PocketConfig band_along_m / band_across_m): the D5
@@ -123,7 +123,11 @@ class RealHooks:
 
     def __init__(self, *, lift_m, odom_base, ready, started, record, geometry, occupancy=None,
                  pocket_frame=None, pocket_check=None, operator=None, tick=None, layer=None,
-                 confirmed_region=None, c_grids=None, c_confirmed_region=None, c_transition=None) -> None:
+                 confirmed_region=None, c_grids=None, c_confirmed_region=None, c_transition=None, grid_ready=None,
+                 warn=None, grid_newest=None) -> None:
+        self._warn = warn  # (t, kind, values, key) -> the real loop's warning row (PR-b 1)
+        self._grid_ready = grid_ready  # ([newer_than_s]) -> the applied correction's planning grid is installed (PR-b 3)
+        self._grid_newest = grid_newest  # () -> the installed grid's newest scan's first beam (PR-b 1)
         self._confirmed_region = confirmed_region  # () -> the region this mission's D5 confirmation named (U3b-2)
         self._c_grids = c_grids  # 10b-3b: (c) -> a C mission's grid kwargs (the loop's ``c_planning_grids``)
         # 10b-3b (R9): () -> the C confirmation's region for the running C mission, whatever the depth source
@@ -235,6 +239,24 @@ class RealHooks:
 
     def slam_odom_base(self):
         return self._odom_base()
+
+    def warn(self, t: float, kind: str, values: dict, key=None) -> None:
+        """Transport plan PR-b: an accuracy shortfall the core goes on past, shown and recorded (the loop's warning,
+        once per mission, kind and ``key``)."""
+        if self._warn is not None:
+            self._warn(t, kind, values, key)
+
+    def grid_ready(self, newer_than_s=None) -> bool:
+        """Transport plan PR-b 3: the planning grid of the correction applied now is installed (a plan asked now sees
+        it); with ``newer_than_s`` (PR-b 1) it also holds a scan whose first beam is later. No source (no grid at
+        all): True."""
+        if self._grid_ready is None:
+            return True
+        return bool(self._grid_ready() if newer_than_s is None else self._grid_ready(newer_than_s))
+
+    def grid_newest_s(self):
+        """Transport plan PR-b 1: the first beam of the newest scan in the installed grid (None: no source)."""
+        return None if self._grid_newest is None else self._grid_newest()
 
     def grid_world(self, scenario):
         return replace(scenario, props=())  # a grid plan sees no prior props (the plan audit table)

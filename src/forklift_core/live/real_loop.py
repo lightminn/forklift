@@ -249,6 +249,9 @@ class RealSession:
         releases_ = (records.get("state") or {}).get("cusp_releases") if isinstance(records, dict) else None
         if releases_:
             entry["cusp_releases"] = list(releases_)  # real cusp continue: the mission's release decisions
+        stops_ = (records.get("state") or {}).get("stop_replans") if isinstance(records, dict) else None
+        if stops_:
+            entry["stop_replans"] = list(stops_)  # PR-b 4+0: the mission's stop replans (asked, taken, timed out)
         b_rec = (records.get("state") or {}).get("b_approach") if isinstance(records, dict) else None
         if b_rec is not None:
             entry["b_approach"] = b_rec  # 10b-2 (round 3 P3): the B record in its mission's result
@@ -350,6 +353,7 @@ class RealLoop:
         self._record_own = None  # the claim the restore was judged for
         self._insert_record = None  # this claim's insert record: mission_id, job, state (pending|durable|failed)
         self._frame_mission: dict = {}  # seq -> the mission a loop frame was queued for (Codex round 1 P2-3)
+        self._frame_motion: dict = {}  # seq -> (purpose, speed, lift) of a loop frame (PR-b 1 withdraw guard)
         self._closes: dict = {}  # P4b-2b-3: (claim, record id) -> the close under way (job, core id, accepted at)
         self.close_results: list = []  # P4b-2b-3b: every close's answer in order ({recovery_id, reason})
         # the operating REAL run (unlock U3a, named by the assembly -- not inferred from the client, which the 4c rigs
@@ -552,6 +556,8 @@ class RealLoop:
         # transport plan PR-a 3: the cusp stall being stood out (its first zero frame written, the stand after it)
         self._cusp_wait: dict | None = None
         self._cusp_obstacle = False  # this tick's obstacle-side stand, read by the cusp release (follow-up r1 P2-1)
+        self._stop_clock: list | None = None  # PR-b 4+0: the plan wait a monitor stop opened (the work clock stands)
+        self._followed_ns: int | None = None  # PR-b 4+0: the tick whose follow ran (a stall withdrawn only on it)
         # the user's 2026-12-05 rule: accuracy shortfalls are a warning (a record row, the last few on the status)
         self.warnings: list = []
         self._warned: set = set()
@@ -2552,6 +2558,23 @@ class RealLoop:
             raise RealRequireFailed("planning_grid_not_ready")
         return grid
 
+    def planning_ready(self, newer_than_s=None) -> bool:
+        """The planning grid of the frozen pallet and the applied correction generation is installed, and the layer is
+        not installing a newer result (transport plan PR-b 3, Codex PR-b round 1 P2-4): the core asks its plans on it.
+        The layer's last job can still carry the previous phase's path on a transition tick (Codex PR-b round 2): the
+        planning occupancy does not read the path or the exemption (``real_layer._compute``: the raw snapshot at the
+        job's correction generation with the frozen pallet suppressed), so it is the one this key names."""
+        if not (self._planning_ready() and (self.real_layer is None or not self.real_layer.installing())):
+            return False
+        if newer_than_s is None or self.real_layer is None:
+            return True
+        newest = self.real_layer.installed_newest_s()  # PR-b 1: a scan taken after it is in the installed grid
+        return newest is not None and float(newest) > float(newer_than_s)
+
+    def grid_newest_s(self):
+        """Transport plan PR-b 1: the installed layer result's newest scan's first beam (None: no layer or none)."""
+        return None if self.real_layer is None else self.real_layer.installed_newest_s()
+
     def _planning_ready(self) -> bool:
         if self.real_layer is None:
             return True
@@ -3852,6 +3875,7 @@ class RealLoop:
                         "stop_yaw_error_rad": row["stop_yaw_error_rad"]}, key=w["key"])
         if stop is None:
             self._cusp_wait = None
+            self._stop_clock_close(t)  # PR-b 4+0: a (ga) release, a new tracker, a withdrawn stall
             # the release's own tick stays a wait frame (measured steering and lift held): the next leg's first
             # command is the next tick's, after its installing wait (Codex round 3 P2)
             return "cusp_stop" if released_now else None
@@ -3860,23 +3884,62 @@ class RealLoop:
             w = self._cusp_wait = {"key": key, "seqs": set(), "sent_ns": None, "since_ns": None, "stop": dict(stop)}
             self._emit({"t": "cusp_stall", "ns": int(now_ns), **{k: v for k, v in stop.items() if k != "t"},
                         "time_s": float(stop["t"])})
+            self._stop_clock_open(t)
+        if stop["reason"] == "end_stall":
+            # PR-b 4+0: the final leg's end window -- the core's endpoint branch stops the wheels this tick, stands 1 s,
+            # warns and arrives where it stands (Codex PR-b round 16 P1-1)
+            return None
+        if w.get("replanning"):
+            return "cusp_stop"  # PR-b 4+0: the stop replan asked; the plan wait holds the truck until the new path
         stand = self.stand_since_ns
         if w["sent_ns"] is None or stand is None:
             w["since_ns"] = None
         elif w["since_ns"] is None:
             w["since_ns"] = max(int(w["sent_ns"]), int(stand))
         if (stop["reason"] == "cusp_pending" and not w.get("asked") and w["since_ns"] is not None
+                and not w.get("replanning")
                 and not self._cusp_obstacle
                 and now_ns - max(w["since_ns"], w.get("obstacle_ns") or 0) >= self.CUSP_RELEASE_STAND_S * 1e9
                 and getattr(self.core.options, "real_cusp_release_rad", None) is not None):
             w["asked"], w["ask_stand_ns"] = True, self.stand_since_ns
             self.core.real_cusp_ready = {"stop": dict(stop), "tracker": id(self.core.trackers.get(stop["phase"]))}
         if w["since_ns"] is not None and now_ns - w["since_ns"] >= self.CUSP_STAND_S * 1e9:
-            self.warn(t, "cusp_off_tolerance", {k: stop[k] for k in (
-                "phase", "leg", "reason", "failure", "remaining_m", "position_error_m", "yaw_error_rad")}, key=key)
-            self.core.commands.terminate("failed", t, "cusp_off_tolerance")
-            self._mark_stop()
+            # PR-b 4+0: the stop's warning, then a replan from the measured pose when the core takes it on (budget,
+            # stage, option); otherwise the mission ends with it as before
+            kind_ = {"off_path": "cross_track_off", "stalled": "mid_leg_stall"}.get(stop["reason"], "cusp_off_tolerance")
+            values_ = {k: stop[k] for k in (
+                "phase", "leg", "reason", "failure", "remaining_m", "position_error_m", "yaw_error_rad")}
+            stop_replan_ = getattr(self.core, "stop_replan", None)
+            if stop_replan_ is not None and stop_replan_(t, stop["reason"], stop):
+                w["replanning"] = True
+                self.warn(t, kind_, {**values_, "replan_asked": True}, key=key)
+            else:
+                self.warn(t, kind_, values_, key=key)
+                self.core.commands.terminate("failed", t, kind_)
+                self._mark_stop()
         return "cusp_stop"
+
+    def _stop_clock_open(self, t: float) -> None:
+        """PR-b 4+0 (Codex PR-b round 14 P2-2, round 16 P2-3): a monitor stop stops the work clock from its first tick
+        -- one plan wait, carried across a key change (end_stall -> off_path), reused by the stop replan's ask and
+        closed by its adoption, a release, the stop's end or the arrival. Not when another wait is open already."""
+        if not self.core.real_transport_core():
+            return
+        cmds = self.core.commands
+        c = self._stop_clock
+        if c is not None and c[1] is None and cmds.waits and cmds.waits[-1] is c:
+            return
+        self._stop_clock = None
+        if cmds.waits and cmds.waits[-1][1] is None:
+            return
+        cmds.begin_wait(t)
+        self._stop_clock = cmds.waits[-1]
+
+    def _stop_clock_close(self, t: float) -> None:
+        c, cmds = self._stop_clock, self.core.commands
+        if c is not None and c[1] is None and cmds.waits and cmds.waits[-1] is c:
+            cmds.end_wait(t)
+        self._stop_clock = None
 
     def _cusp_ask_still_valid(self, now_ns: int) -> None:
         """Before the core takes a release ask: the measured stand it was made on still holds (the same stand, not
@@ -3894,9 +3957,20 @@ class RealLoop:
             if w is not None:
                 w["asked"], w["since_ns"] = False, None
 
+    def _withdraw_stall_this_tick(self) -> None:
+        """PR-b 4+0 (Codex PR-b rounds 18-19): this tick's output turned into a wait found after ``follow`` (readiness,
+        the first-byte gate, a motion hold) -- a stall the monitor decided in this very tick's follow is withdrawn."""
+        mon_ = self.core.hooks.cusp_monitor() if hasattr(self.core.hooks, "cusp_monitor") else None
+        if (mon_ is not None and hasattr(mon_, "withdraw_new_stall") and self._followed_ns is not None
+                and self._followed_ns == getattr(self, "_tick_ns", None)):
+            mon_.withdraw_new_stall()
+
     def _cusp_withhold(self, now_ns: int) -> None:
         """A wait the send's readiness found (after the tick's own checks): an open release ask is withdrawn and the
-        settle counts again from this tick, as for a wait seen before ``follow`` (Codex follow-up round 3 P2)."""
+        settle counts again from this tick, as for a wait seen before ``follow`` (Codex follow-up round 3 P2). PR-b 4+0
+        (Codex PR-b round 18 P2-4): a stall the monitor decided in this very tick's follow is withdrawn (this tick's
+        output is the wait's zero; the window starts over)."""
+        self._withdraw_stall_this_tick()
         w = self._cusp_wait
         if w is None:
             return
@@ -4150,6 +4224,12 @@ class RealLoop:
             self._cusp_obstacle = bool(layer_stop is not None or (ready_wait or "").startswith("wait:")
                                        or getattr(monitor_, "obstacle_owned", False))
             self._cusp_ask_still_valid(now_ns)
+            if monitor_ is not None and hasattr(monitor_, "note_request"):
+                # PR-b 4+0 (Codex PR-b rounds 16-17): the stall window's input -- the confirmed applied speed (zero
+                # while this tick's obstacle side or a readiness wait holds) and the raw odometry travel
+                applied_ = float((core.slam or {}).get("applied_speed", 0.0) or 0.0) if core.slam is not None else 0.0
+                monitor_.note_request(applied_, self.odom_travel, held=self._cusp_obstacle)
+            self._followed_ns = int(now_ns)
             follow_ = core.follow(t, rear, self.speed.signed_mps, TICK_S)
             if getattr(follow_, "scene_raised", False):
                 rec.branch, rec.reason = "emergency", "unsupported:scene_raised"
@@ -4195,6 +4275,7 @@ class RealLoop:
                     # U3b-1 (plan 2.2): too little run time for the insert -- its entry is withheld, a wait frame
                     arrival_wait = "run_time_short:insert"
                 elif tracking.status == "arrived":
+                    self._stop_clock_close(t)  # PR-b 4+0: an end stall's wait ends with the arrival
                     arrival_ = core.arrive(t, tracking)
                     if arrival_.rear is not None:
                         rear = arrival_.rear
@@ -4205,6 +4286,10 @@ class RealLoop:
                         self._mark_stop()
                         self._b_done_note(t)
                         requested_speed, curvature, dwell_hold = 0.0, 0.0, True
+        else:
+            mon_ = core.hooks.cusp_monitor() if hasattr(core.hooks, "cusp_monitor") else None
+            if mon_ is not None and hasattr(mon_, "note_request"):
+                mon_.note_request(0.0, self.odom_travel, held=True)  # PR-b 4+0: a tick without follow cuts the windows
         if core.jobs is not None and not plan_wait_ and core.job_pending():
             plan_wait_ = True
         self._lift_before = float(ms.lift_command)  # undone if the output turns into a wait at the first byte
@@ -4223,6 +4308,11 @@ class RealLoop:
                 requested_speed, curvature, dwell_hold = 0.0, 0.0, True
         if out_before[0] and not core.cargo.pocket_entered and cmds.mission_id == out_before[1]:
             self._withdrawn_close(now_ns, out_before[1])
+        if (not plan_wait_ and core.jobs is not None and core.real_transport_core() and stepped_
+                and core.job_pending()):
+            # transport plan PR-b 1 (Codex PR-b round 4 P2-2): a plan the timers step asked this tick (the withdraw's
+            # check after the settled confirmation) waits from this tick, as one asked before it
+            plan_wait_ = True
         if core.take_s10_stop() is not None:
             rec.branch = "s10"
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
@@ -4245,12 +4335,18 @@ class RealLoop:
             requested_speed, curvature, dwell_hold = 0.0, 0.0, True
         elif core.live_leg(t, rear, self.loaded()):
             requested_speed = 0.0
+            if core.jobs is not None and core.real_transport_core() and core.job_pending():
+                plan_wait_ = True  # PR-b 3 (Codex PR-b round 1 P2-2): the plan asked this tick waits from this tick
         note_ = getattr(core.hooks.cusp_monitor(), "note_obstacle", None) if hasattr(core.hooks, "cusp_monitor") \
             else None
         if note_ is not None:
             # the next tick's cusp watch: a stand the obstacle side holds is the layer's (Codex PR-a ind. round 1 P2-2;
             # after the permission's branches, round 3 P2-1)
             note_(bool(obstacle_hold or obstacle_zero_ or layer_stop is not None))
+        if obstacle_hold or obstacle_zero_ or layer_stop is not None:
+            # PR-b 4+0 (Codex PR-b round 22 P2): this tick's stand is the obstacle side's (its zero limit with or
+            # without a hold, or a layer stop) -- a stall the monitor decided in this tick's follow is withdrawn
+            self._withdraw_stall_this_tick()
         self._wait_reason = None
         if permit.state in (ra.READY, ra.DRIVING):
             if layer_stop is not None:
@@ -4593,6 +4689,8 @@ class RealLoop:
         elif permit.state in (ra.READY, ra.DRIVING) and getattr(self, "_candidate", None) is not None:
             command_, steer, out, sink = self._candidate
             wait = self._wait_reason_now(send_ns, out)
+            if wait is None and elapsed > SLOW_TICK_S:
+                self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 20 P2): the late send's own wait
             if wait is not None or elapsed > SLOW_TICK_S:
                 rec.branch, rec.reason = "wait", wait or "tick_slow"
                 self._wait_frame(now_ns, rec)
@@ -4659,6 +4757,7 @@ class RealLoop:
             self._cusp_withhold(now_ns)  # a readiness wait holds the truck: no cusp release on it
             return why
         if hold is not None:
+            self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 19 P2-3): the obstacle side's zero
             return f"hold:{hold}"  # an unconfirmed output beyond what is allowed: wheels 0 now, its queue dropped
         return getattr(self, "_wait_reason", None)
 
@@ -4759,6 +4858,7 @@ class RealLoop:
         # the authority it was decided under: a later lease or control generation never writes it (round 2 P1-2)
         self._binding[seq] = (None if a.lease is None else a.lease.lease_id, a.control_gen)
         self._frame_mission[seq] = self.core.commands.mission_id
+        self._frame_motion[seq] = (kind, float(speed), float(lift))  # PR-b 1: the withdraw guard's end (round 7)
         if steer is not None:
             self._steer_of[seq] = np.asarray(steer, dtype=float).copy()
         if movable and s is not None:
@@ -4770,6 +4870,7 @@ class RealLoop:
             self._steer_of.pop(old, None)
             self._hold_acq.pop(old, None)
             self._frame_mission.pop(old, None)
+            self._frame_motion.pop(old, None)
         queued = {"t": "frame_queued", "seq": seq, "purpose": kind, "speed_mps": float(speed), "lift_m": float(lift),
                   "decided_ns": int(now_ns), "expires_ns": int(now_ns + int(DRIVE_LIFE_S * 1e9)),
                   "boot": None if s is None else s.boot_id, "arm_gen": None if s is None else s.arm_gen,
@@ -5151,6 +5252,11 @@ class RealLoop:
                 cw_ = self._cusp_wait
                 if cw_ is not None and cw_["sent_ns"] is None and (int(seq) & 0xFFFF) in cw_["seqs"]:
                     cw_["sent_ns"] = int(written_ns)  # PR-a 3: the stand counts from the first zero frame written
+                m_ = self._frame_motion.get(int(seq) & 0xFFFF)
+                if (self.core.withdraw_guard is not None and m_ is not None and m_[0] == "drive"
+                        and self.core.withdraw_guard_moves(m_[1], m_[2], self._measured_lift())):
+                    # PR-b 1 (Codex PR-b round 7 P1): the first DRIVE that moves the checked stage went out
+                    self.core.withdraw_guard_written(int(written_ns), int(seq) & 0xFFFF)
             permit.written(kind, seq, written_ns)
             if kind == "ARM":
                 self._d5_armed_for = self.core.commands.mission_id  # U3b-2: the eyes' span ends at the ARM written
@@ -5232,6 +5338,7 @@ class RealLoop:
             escalate_now(OWNER_LOST if owner_lost else alarm[0])
         elif waits and can_escalate and permit.state in (ra.READY, ra.DRIVING):
             # ③ in place of the normal candidate: the wait frame (a new generation drops the old queue), once
+            self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 21 P2): this tick's output became the wait
             rec = getattr(self, "_rec", None)
             if rec is not None:
                 rec.branch, rec.reason = "wait", waits[0]
