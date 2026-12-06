@@ -352,8 +352,10 @@ def submit_(r, rev, **kw):
     return reply
 
 
-def test_a_b_registration_is_submitted_by_its_serial_only():
-    """10b-2 (plan 1.1): B opens -- classified by the origin and the serial the console showed; C stays closed."""
+def test_a_b_registration_is_submitted_by_its_serial_only(monkeypatch):
+    """10b-2 (plan 1.1): B opens -- classified by the origin and the serial the console showed; C with the switch
+    shut stays closed (10b-3b-2 opened it)."""
+    monkeypatch.setattr(rr, "C_MISSION_OPEN", False)
     r = rig()
     reg = b_registered(r)
     rec = r.loop.recognition
@@ -396,8 +398,9 @@ def test_a_b_submit_overtaken_by_an_a_registration_in_its_batch_never_runs_as_a(
     assert r.core.targets.revision == reg["targets_revision"]  # the same pose: the revision did not move
 
 
-def test_the_preparation_refuses_a_c_registration_too():
-    """The submit check passed by a defect: the preparation still never runs C before 10b-3b."""
+def test_the_preparation_refuses_a_c_registration_too(monkeypatch):
+    """The submit check passed by a defect: with the switch shut the preparation still never runs C."""
+    monkeypatch.setattr(rr, "C_MISSION_OPEN", False)
     r = rig()
     reg = b_registered(r)
     rec = r.loop.recognition

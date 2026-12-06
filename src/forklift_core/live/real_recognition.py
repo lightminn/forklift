@@ -134,8 +134,9 @@ class Registration:
 
 
 ACCURACY_GATES = rw.B_GATES_PROJECTED + ("opening_blocked",)
-# 10b-3b-1: the C mission runs on the rig only (tests lift this); 10b-3b-2 opens C and C_reverse with their gates
-C_MISSION_OPEN = False
+# 10b-3b-2: C and C_reverse open with their gates (a reverse in C's approach is the ``case_reverse_unapproved``
+# warning); kept as the operating switch that closes them again (``c_mission_not_open``) should a run need it
+C_MISSION_OPEN = True
 _REGISTRABLE = {"B": rw.B_STATUSES, "C": ("c_result",)}
 
 

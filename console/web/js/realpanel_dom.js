@@ -7,7 +7,8 @@ import { answerKey, answerStillOpen, bypassButtons, checksKey, confirmRegion, co
   statusSig, submitClosedWhy, submitRevision, toggleShown, missionLine } from "./realpanel.js";
 import { reasonText } from "./results.js";
 import { candidateRegisterFields, candidateRows, isRecognitionRegistered, observeOnlyNotice, observeText,
-  recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWarnings, registrationWhy, submitFields, warnText }
+  missionWarnings, recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWarnings,
+  registrationWhy, submitFields, warnText }
   from "./realrecognition.js";
 
 const $ = (id) => document.getElementById(id);
@@ -400,7 +401,9 @@ export function renderRealPanel(m, clientId) {
     $("rp-rec-notice").hidden = notice === "";
     $("rp-rec-notice").textContent = notice;
     const rw = registrationWarnings(st); // the registration's warnings now (a correction moving after the ack)
-    $("rp-rec-observe").textContent = observeText(st) + (rw.length ? ` · 등록 경고: ${rw.join(", ")}` : "");
+    const mw = missionWarnings(st); // 10b-3b-2: the C mission's warnings while it runs
+    $("rp-rec-observe").textContent = observeText(st) + (rw.length ? ` · 등록 경고: ${rw.join(", ")}` : "")
+      + (mw.length ? ` · C 임무 경고: ${mw.join(", ")}` : "");
     $("rp-observe").disabled = why !== null;
     const crows = candidateRows(st, panel.rejectText ?? ((r) => r));
     const csig = JSON.stringify([crows, why, mine]);

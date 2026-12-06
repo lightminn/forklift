@@ -25,6 +25,7 @@ from test_real_loop_recognition import PID, REAR, ask, rig, submit_
 
 @pytest.fixture
 def c_open(monkeypatch):
+    """C open whatever the module's switch (10b-3b-2 opened it; the tests do not depend on that line)."""
     monkeypatch.setattr(rreco, "C_MISSION_OPEN", True)
 
 
@@ -60,7 +61,9 @@ def c_submitted(r):
     return reply
 
 
-def test_closed_switch_refuses_the_c_submit():
+def test_the_shut_switch_refuses_the_c_submit(monkeypatch):
+    """10b-3b-2 opened C; ``C_MISSION_OPEN`` stays the operating switch that closes it again."""
+    monkeypatch.setattr(rreco, "C_MISSION_OPEN", False)
     r = c_rig()
     _, sub = c_submit(r)
     assert (sub["t"], sub["reason"]) == ("reject", "c_mission_not_open")
@@ -561,6 +564,8 @@ def test_a_short_support_before_the_lift_warns_and_the_lift_goes_on(c_open):
     assert r.core.ms.phase == "lift", r.core.commands.end_reason
     cm = r.core.state["c_mission"]
     assert cm["support"]["depth_m"] < cm["support"]["floor_m"] and "short_of_lift_minimum" in cm["warnings"]
+    # the console shows them (10b-3b-2: never blocking)
+    assert "short_of_lift_minimum" in r.loop.real_status(r.now)["c_mission_warnings"]
 
 
 

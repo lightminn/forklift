@@ -75,6 +75,8 @@ const many = {...rec, candidates: [
 out.many = R.candidateRows({...st, recognition: many}, (r) => `T:${r}`);
 out.lowText = R.observeText({...st, recognition: {...rec, observe: {...rec.observe, status: "low_confidence",
   frames: [9, 10], result_warnings: ["correction_moved"]}}});
+out.missionWarn = [R.missionWarnings({...st, c_mission_warnings: ["depth_estimated", "short_of_lift_minimum"]}),
+  R.missionWarnings(st)];
 out.regWarn = [R.registrationWarnings({...st, recognition: {...rec, registration: {...rec.registration,
   warnings: ["frames_short", "evidence_pending"]}}}), R.registrationWarnings(st)];
 out.sigReg = P.statusSig({...st, recognition: many}) !== P.statusSig({...st, recognition: {...many,
@@ -175,3 +177,8 @@ def test_an_invalid_registration_blocks_the_confirmation_and_the_submit(out):
     """Codex 10b-1 round 1 P2-3: the vehicle's valid flag is read; P2-6: a result line never promises registration."""
     assert out["regWhy"] == [None, "camera_changed", None]
     assert "등록할 수" not in out["candText"]
+
+
+def test_the_c_mission_warnings_are_texts(out):
+    """10b-3b-2: the C mission's warnings shown as texts; none when the status carries none."""
+    assert out["missionWarn"] == [["팔레트 깊이 명목값", "얕게 넣고 들기"], []]

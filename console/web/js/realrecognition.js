@@ -62,6 +62,15 @@ export const WARN_TEXT = {
   d7_budget: "명목 오차 예산 초과",
   fork_fit_estimated: "포켓 벽 추정값",
   fork_config_unmeasured: "포크 날 공칭 간격",
+  // 10b-3b-2: the C mission's warnings (adoption, transition, insert) -- the run goes on
+  depth_estimated: "팔레트 깊이 명목값",
+  hold_budget: "위치 유지 한도 넘는 경로",
+  case_reverse_unapproved: "C 접근에 후진 포함",
+  support_short_predicted: "받침 길이 부족 예상",
+  c_odom_terms_nominal: "C 주행 오차 명목값",
+  insert_end_off_target: "삽입 끝 목표 어긋남",
+  short_of_lift_minimum: "얕게 넣고 들기",
+  pocket_height_estimated: "포켓 높이 추정값",
 };
 
 export function warnText(w) {
@@ -118,6 +127,11 @@ export function candidateRows(status, whyText = (r) => r) {
 export function registrationWarnings(status) {
   const r = recognitionOf(status)?.registration;
   return r ? (r.warnings ?? []).map(warnText) : [];
+}
+
+// The running C mission's warnings, as texts (10b-3b-2; never blocking).
+export function missionWarnings(status) {
+  return (status?.c_mission_warnings ?? []).map(warnText);
 }
 
 // The candidate register request: the candidate's id only, never a pose (plan 3.2).

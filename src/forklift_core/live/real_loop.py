@@ -1344,6 +1344,9 @@ class RealLoop:
             "b_confirm": (b_conf_ := self._b_confirm_status()),
             # 10b-3a-ii: the newest C registration's frozen region (= register_region.region) and nominal budget
             "c_confirm": self._c_confirm_status(),
+            # 10b-3b-2: the C mission's warnings (adoption, transition, insert end) -- shown, never blocking
+            "c_mission_warnings": list((self.core.state.get("c_mission") or {}).get("warnings", []))
+            if self.core.mission_kind == "C" else [],
             # 10b-2 (lead 2026-12-06): the B start's warnings, shown on the existing start confirmation
             "b_start_warnings": [] if self.recognition is None else self.recognition.b_start_warnings(),
             # 10b-2: the last B plan refused outside the confirmed area -- the operator's next confirmation may name it
