@@ -198,6 +198,22 @@ export function preconditionRows(status, rejectText = (r) => r) {
   return out;
 }
 
+// Bundle 5a (user 2026-12-06: a sparse scan is warned, not dropped): one warning row per sensor with an open sparse
+// or empty episode (real_status scan.sparse). A sparse scan still clears and marks the grid but is not offered to SLAM;
+// an empty one is no obstacle evidence, so a run of them ends in the layer's own stop. Runs on HIL too.
+const pct = (v) => `${Math.round(Number(v) * 100)} %`;
+export function scanSparseRows(status) {
+  const sparse = status && status.scan && status.scan.sparse;
+  if (!sparse || typeof sparse !== "object") return [];
+  return Object.keys(sparse).sort().map((sensor) => {
+    const s = sparse[sensor] || {};
+    const text = s.reason === "empty_scan"
+      ? `경고: ${sensor} 스캔 비어 있음 · 장애물 판정에 못 씀 (계속되면 정지)`
+      : `경고: ${sensor} 스캔 성김 · 유효 빔 ${pct(s.fraction)} (최저 ${pct(s.min_fraction)}) · 장애물 판정에는 쓰고 SLAM 에는 안 넣음`;
+    return { key: `sparse:${sensor}`, cls: "warn", text };
+  });
+}
+
 // U3c (plan 2.6): the six lines the operator checks before the pallet confirmation, or null when this run needs no
 // per-pallet confirmation (register_serial is set only on the operating run without depth). The fourth shows the lift
 // target and the sixth the C11 test pallet and mass from the record the assembly judged ("—" where it gave none).

@@ -106,7 +106,8 @@ def test_a_buffered_scan_is_never_called_fresh(buffered_ms):
     for j in range(sf.ESTABLISH_COUNT):
         raw.judge(frame(j, stamp_kind="call_start"), 0)
     s_raw, why = raw.judge(frame(k, recv=recv, stamp=fetch + OFF, stamp_kind="call_start"), 0)
-    assert why is None and lc.to_layer_scan(s_raw, cfg, 0) == (None, "no_acquisition_time")
+    # not a patch-0002 frame: its format is judged before its missing time (bundle 5a, Codex plan r1)
+    assert why is None and lc.to_layer_scan(s_raw, cfg, 0) == (None, "not_arrival_stamped")
     st = stream()
     sdk = settled_sdk(v2=st)
     s_sdk, why = sdk.judge(sdk_frame(k, first=t0, span_s=span, recv=recv, v2=st), 0)

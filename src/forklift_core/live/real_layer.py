@@ -44,9 +44,12 @@ from forklift_core.perception.obstacle_grid import (
 from forklift_core.planning.geometry import Footprint
 
 __all__ = ["VALID_FRACTION_MIN", "LayerKey", "ManualWorker", "RealLayer", "RealScan", "ThreadWorker",
-           "real_layer_configs", "exempt_region", "intake_refusal"]
+           "beam_evidence", "evidence_config", "real_layer_configs", "exempt_region", "intake_refusal", "valid_fraction"]
 
-VALID_FRACTION_MIN = 0.5  # the layer's intake: a scan with fewer valid beams is refused (the offline L4 reads it too)
+# below this valid fraction a scan is sparse: the layer takes it and warns once per episode (bundle 5a, user
+# 2026-12-06); SLAM is not offered it (real_run.deliver_scans, the offline L4 alike), so the start check and the
+# localization keep their input as before
+VALID_FRACTION_MIN = 0.5
 
 
 @dataclass(frozen=True)
@@ -248,7 +251,13 @@ class RealLayer:
         self._timing_bypassed = False
         self.correction_bypassed = False  # the operator's snapshot bypass (5c-1): installing()'s default
         self._dirty = False
-        self.counts = {"scans": 0, "scans_dropped": 0, "stale_results": 0, "installs": 0}
+        self.counts = {"scans": 0, "scans_dropped": 0, "stale_results": 0, "installs": 0, "scans_sparse": 0,
+                       "scans_empty": 0}
+        # bundle 5a: sensor -> the open sparse episode (since_s, reason, fraction, usable_fraction, min_fraction, scans,
+        # episode); its start and its end are told once each (``take_sparse_events``) and the loop warns on them
+        self.sparse: dict = {}
+        self._sparse_episodes: dict = {}
+        self._sparse_events: list = []
         self._request = None  # the newest refresh request (dict)
         self._installed = None  # {"key", "newest_scan_s", "scan_id", "first_used_s", "planning"}
         self._scan_id = 0
@@ -357,13 +366,64 @@ class RealLayer:
         self._deadlines[sid] = (last_lo + self.budget_s, False)
         self._expected_s = last_lo + self.scan_period_s + self.budget_s
         self._initial = (tuple(float(v) for v in initial_correction), int(initial_version))
-        why = intake_refusal(scan, self.sensors, self.valid_fraction_min)
+        why = intake_refusal(scan, self.sensors)
         if why is not None:
             self._drop(sid)
             return why
+        evidence = beam_evidence(scan, self.grid_config, self.sensors[scan.sensor][1])
+        fraction = valid_fraction(scan)
+        self._note_sparse(scan.sensor, float(now_s), fraction, float(np.mean(evidence)), not evidence.any())
+        if not evidence.any():
+            # no beam marks or clears anything (Codex 5a r2 P1): never placed, so neither the drive evidence nor the
+            # installed result moves on -- its deadline stays unmet and the last good scan's still stops the truck
+            self.counts["scans_empty"] += 1
+            self._drop(sid)
+            return "empty_scan"
+        if fraction < self.valid_fraction_min:
+            self.counts["scans_sparse"] += 1
         self._unplaced.append((sid, scan, float(now_s)))
         self.place_pending(now_s)
         return None
+
+    def _note_sparse(self, sensor: str, now_s: float, fraction: float, usable: float, empty: bool) -> None:
+        """A sparse (valid fraction below the minimum) or empty scan opens its sensor's episode, told once; the next
+        scan that is neither ends it, told once with the lowest fraction seen (bundle 5a)."""
+        open_ = self.sparse.get(sensor)
+        if empty or fraction < self.valid_fraction_min:
+            reason = "empty_scan" if empty else "sparse"
+            if open_ is None:
+                n = self._sparse_episodes.get(sensor, 0) + 1
+                self._sparse_episodes[sensor] = n
+                open_ = self.sparse[sensor] = {"since_s": now_s, "reason": reason, "fraction": fraction,
+                                               "usable_fraction": usable, "min_fraction": fraction, "scans": 0,
+                                               "episode": n}
+                self._sparse_events.append(("scan_sparse", sensor, n, {  # at_s: when it happened (impl r1 P3)
+                    "reason": reason, "fraction": fraction, "usable_fraction": usable, "at_s": float(now_s)}))
+            open_.update(reason=reason, fraction=fraction, usable_fraction=usable,
+                         min_fraction=min(open_["min_fraction"], fraction))
+            open_["scans"] += 1
+        elif open_ is not None:
+            self._end_sparse(sensor, now_s)
+
+    def _end_sparse(self, sensor: str, now_s: float) -> None:
+        ep = self.sparse.pop(sensor)
+        self._sparse_events.append(("scan_sparse_end", sensor, ep["episode"], {
+            "min_fraction": ep["min_fraction"], "scans": ep["scans"], "duration_s": float(now_s) - ep["since_s"],
+            "at_s": float(now_s)}))
+
+    def slam_eligible(self, scan: RealScan) -> bool:
+        """Whether a scan this layer took also goes to SLAM: not a sparse one (bundle 5a -- SLAM's input as before)."""
+        return valid_fraction(scan) >= self.valid_fraction_min
+
+    def close_sparse(self, now_s: float) -> None:
+        """The run's end: every open sparse episode is ended once."""
+        for sensor in list(self.sparse):
+            self._end_sparse(sensor, now_s)
+
+    def take_sparse_events(self) -> list:
+        """(kind, sensor, episode, values) in order since the last call: ``scan_sparse`` / ``scan_sparse_end``."""
+        out, self._sparse_events = self._sparse_events, []
+        return out
 
     def _drop(self, sid: int) -> None:
         self.counts["scans_dropped"] += 1
@@ -610,18 +670,63 @@ def _compute(job: dict) -> dict:
     return {"snapshot": snapshot, "path_ahead": path, "planning": planning, "check": check}
 
 
-def intake_refusal(scan: RealScan, sensors: dict, valid_fraction_min: float) -> str | None:
-    """Why the layer refuses a scan at once (``RealLayer.add_scan``), or None. ``sensors``: the layer's checked
-    sensors (name -> (mount, may_clear, provenance)). Shared with the offline L4 start check (real survey plan 2.7-4):
-    a scan the layer refuses goes to neither the layer nor SLAM (``real_run.deliver_scans``)."""
-    valid = _beam_valid(scan)
+def intake_refusal(scan: RealScan, sensors: dict) -> str | None:
+    """Why the layer refuses a scan's structure at once (``RealLayer.add_scan``), or None. ``sensors``: the layer's
+    checked sensors (name -> (mount, may_clear, provenance)). Shared with the offline L4 start check (real survey plan
+    2.7-4): a scan the layer refuses goes to neither the layer nor SLAM (``real_run.deliver_scans``). A sparse scan is
+    no refusal (bundle 5a: ``valid_fraction``); an empty one is the layer's own (``beam_evidence``)."""
     if scan.sensor not in sensors:
         return "unknown_sensor"
-    if sensors[scan.sensor][1] and (scan.limit_m is None or len(scan.limit_m) != len(valid)):
+    shape = np.shape(scan.angles_rad)
+    arrays = [scan.ranges_m, scan.valid, scan.self_hit] + ([] if scan.limit_m is None else [scan.limit_m])
+    if len(shape) != 1 or shape[0] == 0 or any(np.shape(a) != shape for a in arrays):
+        return "beam_shape"  # one 1-D array per beam, all alike (Codex 5a r2 P3): never folded into a fraction
+    if sensors[scan.sensor][1] and scan.limit_m is None:
         return "no_beam_limit"  # a sensor that may clear needs its per-beam height limit (design 1.1)
-    if valid.size == 0 or float(np.mean(valid)) < valid_fraction_min:
-        return "too_few_valid_beams"
     return None
+
+
+def valid_fraction(scan: RealScan) -> float:
+    """The share of the scan's beams that are valid readings (``_beam_valid``); below ``VALID_FRACTION_MIN`` the scan
+    is sparse."""
+    valid = _beam_valid(scan)
+    return float(np.mean(valid)) if valid.size else 0.0
+
+
+def evidence_config(layer: dict) -> GridConfig:
+    """A grid config carrying what ``beam_evidence`` reads (range_min_m, max_mark_m, max_clear_m, resolution_m and the
+    range error bound) from the layer file, the hall, ages and error table neutral and unread by it: the survey's L4
+    judges an empty scan by the operating layer's own rule (Codex 5a impl r1 P2-3)."""
+    from types import SimpleNamespace
+
+    zero = AgeErrorTable((0.0,), (0.0,), (0.0,))
+    return real_layer_configs(layer, error_table=zero, budget_s=0.0, scan_period_s=0.1, state_delay_s=0.0,
+                              v_scan_mps=0.0, kappa_max_inv_m=0.0,
+                              hall=SimpleNamespace(x_min_m=0.0, x_max_m=1.0, y_min_m=0.0, y_max_m=1.0))[0]
+
+
+def beam_evidence(scan: RealScan, grid_config: GridConfig, may_clear: bool) -> np.ndarray:
+    """Per beam: whether the shared grid takes any evidence from it (Codex 5a r4-r7) -- a valid beam, not the truck's
+    own, that is a near return (-inf, or finite below ``range_min_m``: the grid marks it whatever its limit), a hit the
+    grid may mark (``_marks``), or a ray the grid clears along (``_clear_group``'s length before the body and the
+    erosion, positive). The grid's own expressions, read here without changing the grid."""
+    cfg = grid_config
+    r = np.asarray(scan.ranges_m, dtype=float)
+    ok = _beam_valid(scan) & ~np.asarray(scan.self_hit, dtype=bool)
+    limit = np.full(r.shape, np.inf) if scan.limit_m is None else np.asarray(scan.limit_m, dtype=float)
+    finite = np.isfinite(r)
+    with np.errstate(invalid="ignore"):
+        near = (r == -np.inf) | (finite & (r < cfg.range_min_m))
+        mark = finite & (r >= cfg.range_min_m) & (r <= cfg.max_mark_m) & (r <= limit)
+        if may_clear:
+            base = np.where(r == np.inf, cfg.max_clear_m, np.where(finite, np.minimum(r, cfg.max_mark_m), 0.0))
+            clear_to = np.minimum(np.minimum(base, cfg.max_clear_m), limit)
+            bound = cfg.sensor_bound_at(np.where(finite, r, 0.0))
+            clear_to = np.where(finite & (r <= cfg.max_mark_m), clear_to - bound - cfg.resolution_m, clear_to)
+            clears = clear_to > 0.0
+        else:
+            clears = np.zeros(r.shape, dtype=bool)
+    return ok & (near | mark | clears)
 
 
 def _beam_valid(scan: RealScan) -> np.ndarray:
