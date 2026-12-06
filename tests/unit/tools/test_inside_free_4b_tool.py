@@ -19,7 +19,7 @@ from forklift_core.sensors import scan_feed as sf
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests" / "unit" / "sensors"))
 sys.path.insert(0, str(REPO / "tests" / "unit" / "live"))
-from test_inside_free_shot import CPM, rec_at  # noqa: E402
+from test_inside_free_shot import CPM, EVIDENCE, rec_at  # noqa: E402
 from test_scan_feed import MS, frame  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("inside_free_4b", REPO / "tools" / "hwday" / "inside_free_4b.py")
@@ -310,8 +310,8 @@ def test_the_approval_needs_the_very_pictures_the_operator_looked_at(tmp_path, m
     obs = Path(json.loads(lo.read_text())["observe_record"]["path"])
     real_picture = tool._picture
 
-    def other_picture(rec, scan, path):
-        real_picture(rec, scan, path)
+    def other_picture(rec, scan, path, evidence):
+        real_picture(rec, scan, path, evidence)
         with open(path, "ab") as f:
             f.write(b"another drawing")  # the redraw's bytes differ from the one looked at
 
@@ -358,8 +358,8 @@ def test_a_shots_picture_hash_is_of_the_bytes_it_drew_whatever_another_shot_publ
     drawn = []
     real_picture, real_replace = tool._picture, os.replace
 
-    def picture(rec, scan, path):
-        real_picture(rec, scan, path)
+    def picture(rec, scan, path, evidence):
+        real_picture(rec, scan, path, evidence)
         drawn.append(hashlib.sha256(Path(path).read_bytes()).hexdigest())
 
     def replace(src, dst):
@@ -397,3 +397,45 @@ def test_a_shot_prints_the_picture_it_published(tmp_path, monkeypatch, capsys):
     assert tool.main(["shot", "--record", str(obs), "--state", "unloaded", "--end", "low", "--out", str(lo)]) == 0
     printed = json.loads(capsys.readouterr().out)
     assert printed["picture"] == seen(lo) and Path(printed["picture"]).is_file()
+
+
+# --- Codex PR-c2 impl round 8 -----------------------------------------------------------------------------------------
+def _four_beams():
+    import math
+
+    import numpy as np
+
+    from forklift_core.live.real_layer import RealScan
+
+    # ahead a return at 4 m; left a +inf the source marked invalid (the layer drops it); behind a valid no-return
+    # cleared only to its 1.5 m limit; right the mast's own return (masked)
+    return RealScan(sensor="lidar", first_s=0.0, last_s=0.1, angles_rad=np.array([0.0, math.pi / 2, math.pi, -math.pi / 2]),
+                    ranges_m=np.array([4.0, np.inf, np.inf, 0.5]), valid=np.array([True, False, True, True]),
+                    self_hit=np.array([False, False, False, True]), limit_m=np.array([5.7, 5.7, 1.5, 5.7]))
+
+
+def _pic_rec():
+    return {"mount": [0.22, 0.0, 1.05, 0.0], "body": [0.9, 0.3, 0.3], "view_m": 5.0, "state": "unloaded", "end": "low",
+            "height_m": [0.09, 0.09], "scan": {"returns_inside_body": 0}}
+
+
+def test_the_picture_draws_what_the_operating_layer_uses_from_each_beam(tmp_path):
+    # P2: the marks and clear lengths are the layer's own (valid, not masked, each beam's limit): a dropped +inf draws
+    # nothing, a valid no-return draws only to its limit, the 4 m return ahead is a mark
+    import numpy as np
+
+    lay = tool.picture_layers(_pic_rec(), _four_beams(), EVIDENCE)
+    assert np.allclose(lay["returns"], [[4.22, 0.0]])
+    assert np.allclose(lay["masked"], [[0.22, -0.5]])
+    ends = {round(x1, 2): (x1, y1) for (_x0, _y0, x1, y1) in lay["clears"]}
+    assert len(lay["clears"]) == 2 and -1.28 in ends  # behind: 1.5 m only; the left +inf: none
+    ahead = max(lay["clears"], key=lambda c: c[2])
+    assert 3.5 < ahead[2] < 4.22  # ahead: up to the return less its range bound and a cell (the grid's own rule)
+
+
+def test_the_drawn_picture_puts_the_far_return_in_its_full_view(tmp_path):
+    # P3: the rendering itself -- its full panel's axes hold the 4 m return, its marks and lines are the layer's
+    drawn = tool._picture(_pic_rec(), _four_beams(), tmp_path / "p.png", EVIDENCE)
+    (x_lo, x_hi), (y_lo, y_hi) = drawn["full_limits"]
+    assert x_lo <= 4.22 <= x_hi and drawn["returns"] == 1 and drawn["clears"] == 2
+    assert (tmp_path / "p.png").stat().st_size > 0

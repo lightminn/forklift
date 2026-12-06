@@ -135,7 +135,7 @@ def _refuse(why: str, **extra) -> int:
 
 def endpoint(record_path, state: str, end: str, lidar_path, vehicle_path, layer_path, *, raw: bytes | None = None
              ) -> tuple:
-    """``(endpoint record, scans)`` of one observation record, judged with the given files; Refused when the record
+    """``(endpoint record, scans, layer evidence)`` of one observation record, judged with the given files; Refused when the record
     approves nothing whatever its scans (synthetic, no or another LiDAR hash, a synthetic frame). ``raw``: the record's
     bytes already read (and hash-checked) by the caller -- judged as they are, never read again (Codex PR-c2 impl
     round 3 P2-2)."""
@@ -160,14 +160,14 @@ def endpoint(record_path, state: str, end: str, lidar_path, vehicle_path, layer_
         raise Refused("scan_synthetic") from err
     cpm, board = _vehicle(vehicle_path)
     layer = real_layer_cfg(yaml.safe_load(Path(layer_path).read_text(encoding="utf-8")), cfg)  # the run's reading
+    evidence = layer_evidence(layer)
     rec = shot_record(scans, lift_samples(rows), state=state, end=end, counts_per_m=cpm, lidar_sha256=lidar_sha,
-                      mount=list(cfg.mount), body=_body(layer), board_calibration=board,
-                      evidence=layer_evidence(layer))
+                      mount=list(cfg.mount), body=_body(layer), board_calibration=board, evidence=evidence)
     g = layer.get("grid") or {}
     rec.update(observe_record={"path": str(Path(record_path).resolve()), "sha256": hashlib.sha256(raw).hexdigest()},
                lidar_sha256=lidar_sha, lidar_path=str(lidar_path),
                view_m=max(float(g["max_mark_m"]), float(g["max_clear_m"])))  # the layer's beam range (round 7 P1)
-    return rec, scans
+    return rec, scans, evidence
 
 
 @contextlib.contextmanager
@@ -191,36 +191,55 @@ def full_view_limits(rec: dict) -> tuple:
             (min(y0 - reach, -half - 0.3), max(y0 + reach, half + 0.3)))
 
 
-def _picture(rec: dict, scan, path: Path) -> None:
-    """The scan in the rear-axle frame with the body outline: masked beams grey, returns red, every unmasked beam's used
-    length (to its return, or to the layer's range when it returned nothing) as a faint line. Two views: the whole
-    range the operating layer uses (a return 4 m ahead past the mast is in it, Codex round 7 P1) and the body."""
+def picture_layers(rec: dict, scan, evidence) -> dict:
+    """What the picture draws, by the operating layer's own rule (``real_layer.beam_use``, Codex round 8 P2): the
+    returns the grid marks, the truck's own (masked) returns, and each clear line to the length the grid clears along
+    it (a beam the layer drops draws nothing; a no-return only to its limit). Rear-axle frame."""
+    import numpy as np
+
+    from forklift_core.live.real_layer import beam_use
+
+    sensors, grid_config = evidence
+    x0, y0, _z, yaw = (float(v) for v in rec["mount"])
+    ok, _near, mark, clear_to = beam_use(scan, grid_config, sensors[scan.sensor][1])
+    a = np.asarray(scan.angles_rad, float) + yaw
+    r = np.asarray(scan.ranges_m, float)
+    fin = np.isfinite(r)
+
+    def pts(sel):
+        return np.column_stack([x0 + r[sel] * np.cos(a[sel]), y0 + r[sel] * np.sin(a[sel])])
+
+    clears = [(x0, y0, x0 + c * np.cos(t), y0 + c * np.sin(t)) for c, t in zip(clear_to[ok], a[ok], strict=True)
+              if c > 0.0]
+    return {"returns": pts(ok & mark), "masked": pts(fin & np.asarray(scan.self_hit, bool)), "clears": clears}
+
+
+def _picture(rec: dict, scan, path: Path, evidence) -> dict:
+    """The scan in the rear-axle frame with the body outline, as the operating layer uses it (``picture_layers``):
+    marked returns red, the truck's own grey, clear lines faint. Two views: the whole range the operating layer uses (a
+    return 4 m ahead past the mast is in it, Codex round 7 P1) and the body. Returns what it drew."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    import numpy as np
 
-    x0, y0, _z, yaw = rec["mount"]
+    x0, y0, _z, _yaw = rec["mount"]
     front, rear, half = rec["body"]
     view = float(rec["view_m"])
-    a = np.asarray(scan.angles_rad, float) + yaw
-    r = np.asarray(scan.ranges_m, float)
-    fin = np.isfinite(r)
-    masked = np.asarray(scan.self_hit, bool)
-    used = np.where(fin, np.minimum(r, view), np.where(r == np.inf, view, 0.0))
+    lay = picture_layers(rec, scan, evidence)
+    full = full_view_limits(rec)
     fig, axes = plt.subplots(1, 2, figsize=(14, 7))
     for k, ax in enumerate(axes):
-        for i in np.flatnonzero(~masked & (used > 0)):
-            ax.plot([x0, x0 + used[i] * np.cos(a[i])], [y0, y0 + used[i] * np.sin(a[i])], "-", c="0.85", lw=0.4,
-                    zorder=0)
-        for sel, colour, label in ((fin & masked, "0.6", "masked"), (fin & ~masked, "red", "return")):
-            ax.scatter(x0 + r[sel] * np.cos(a[sel]), y0 + r[sel] * np.sin(a[sel]), s=4, c=colour, label=label)
+        for cx0, cy0, cx1, cy1 in lay["clears"]:
+            ax.plot([cx0, cx1], [cy0, cy1], "-", c="0.85", lw=0.4, zorder=0)
+        for key, colour, label in (("masked", "0.6", "masked"), ("returns", "red", "return")):
+            if len(lay[key]):
+                ax.scatter(lay[key][:, 0], lay[key][:, 1], s=4, c=colour, label=label)
         ax.plot([-rear, front, front, -rear, -rear], [-half, -half, half, half, -half], "b-", label="body outline")
         ax.plot([x0], [y0], "k+", ms=12)
         ax.set_aspect("equal")
         if k == 0:
-            (xl, xh), (yl, yh) = full_view_limits(rec)
+            (xl, xh), (yl, yh) = full
             ax.set_title(f"the layer's whole range ({view:.1f} m)")
         else:
             xl, xh, yl, yh = -rear - 0.5, front + 0.5, -half - 0.5, half + 0.5
@@ -232,11 +251,13 @@ def _picture(rec: dict, scan, path: Path) -> None:
                  f"{rec['scan']['returns_inside_body']} returns inside the body")
     fig.savefig(path, dpi=100)
     plt.close(fig)
+    return {"full_limits": full, "returns": len(lay["returns"]), "clears": len(lay["clears"])}
 
 
 def cmd_shot(args) -> int:
     try:
-        rec, scans = endpoint(args.record, args.state, args.end, args.lidar_config, args.vehicle, args.layer_config)
+        rec, scans, evidence = endpoint(args.record, args.state, args.end, args.lidar_config, args.vehicle,
+                                        args.layer_config)
     except Refused as err:
         return _refuse(err.why, **err.extra)
     out = Path(args.out)
@@ -249,7 +270,7 @@ def cmd_shot(args) -> int:
         fd, tmp_png = tempfile.mkstemp(dir=out.parent, prefix=out.stem + ".", suffix=".drawing.png")
         os.close(fd)
         try:
-            _picture(rec, chosen.scan, tmp_png)
+            _picture(rec, chosen.scan, tmp_png, evidence)
             sha = hashlib.sha256(Path(tmp_png).read_bytes()).hexdigest()
             png = out.with_name(f"{out.stem}.{sha[:16]}.png")
             os.replace(tmp_png, png)
@@ -299,7 +320,7 @@ def judged_again(stored_path, state: str, end: str, args) -> dict:
     raw = path.read_bytes()  # one read: hash-checked and judged as these bytes (round 3 P2-2)
     if hashlib.sha256(raw).hexdigest() != obs["sha256"]:
         raise Refused("observe_record_changed", shot=str(stored_path), record=str(path))
-    rec, _ = endpoint(path, state, end, args.lidar_config, args.vehicle, args.layer_config, raw=raw)
+    rec, _, _ = endpoint(path, state, end, args.lidar_config, args.vehicle, args.layer_config, raw=raw)
     rec = json.loads(json.dumps(rec))  # as written
     keys = sorted(k for k in set(rec) | set(stored)
                   if k not in ("observe_record", "picture") and rec.get(k) != stored.get(k))
