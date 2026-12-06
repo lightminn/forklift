@@ -38,6 +38,12 @@ def test_header_carries_the_rounded_counts_limits_and_calibration_id():
     assert float(define(text, "FW_STEER_MAX_RAD").rstrip("f")) == pytest.approx(cfg.steering.angle_range[1], abs=1e-9)
     assert float(define(text, "FW_STEER_MIN_RAD").rstrip("f")) == pytest.approx(cfg.steering.angle_range[0], abs=1e-9)
     assert define(text, "FW_VEHICLE_CALIBRATION_ID") == f'"{cfg.calibration_id}"'
+    # the firmware's steering command clip [MIN + MARGIN, MAX - MARGIN] is the host's: one source, the same ends
+    # (a firmware margin above the host's would leave the host waiting on a target the board never reaches)
+    margin = float(define(text, "FW_STEER_COMMAND_MARGIN_RAD").rstrip("f"))
+    assert margin == pytest.approx(cfg.steering_control["command_margin_rad"], abs=1e-12) and margin > 0
+    lo, hi = cfg.steering.angle_range
+    assert cfg.command_curvature_range == (cfg.steering.curvature(lo + margin), cfg.steering.curvature(hi - margin))
     assert define(text, "FW_VEHICLE_CALIBRATION_ID_U32") == f"0x{cfg.calibration_id[:8]}u"
     assert "user_estimate_2026_11_11" in text and "measured: false" in text
     assert gen.render_header(cfg) == text  # deterministic
