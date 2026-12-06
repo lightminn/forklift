@@ -32,6 +32,30 @@
 3. 기준선을 따라 천천히 앞으로 가며 T 마다 멈추고 **[M1 도착]·[M2 도착]·[M3 도착]** 을 누른다. 멈춘 뒤에 누르면 된다. 단추 앞뒤 5 초 안의 정지를 도구가 찾는다. 틀린 표시나 이미 누른 표시는 거부되니 화면 문구를 보고 다시 누른다.
 4. 구역을 천천히(0.15 m/s 이하) 한 바퀴 돌고 시작 T 근처로 돌아와 멈춘 뒤 **[조사 끝]** 을 누른다.
 
+## Jetson 에서 빌드 (하드웨어 날 전에 노트북에서 준비)
+
+계획 [`2026-12-07-jetson-survey-runtime.md`](2026-12-07-jetson-survey-runtime.md). 노트북에서 한 번:
+
+1. `bash tools/scan_image_save_arm64.sh` — 스캔 이미지와 그 바탕 이미지를 한 타르볼에 담는다(이미 빌드했으면 빌드 없이).
+2. `bash tools/slam_graph_dump_prebuild.sh` — qemu 로 arm64 덤퍼를 만들고 사용법 출력·종료 2 까지 확인한다(몇 분).
+3. `HW_DAY=<날짜> bash tools/hwday/jetson_prep.sh` — 저장소·venv 동기화, 이미지 로드(스캔 태그 + 바탕 ID 가 맞아야 준비 완료).
+4. 덤퍼 복사: `data/hwday/slam_graph_dump/<key>/` 를 Jetson 의 `${XDG_CACHE_HOME:-~/.cache}/forklift/slam_graph_dump/<key>/` 로.
+
+Jetson 에서, 운영 런처와 같은 사용자로 새로 로그인해:
+
+```bash
+cd ~/forklift
+export VENV_PY=~/forklift/.venv/bin/python DOCKER_HOST=unix:///var/run/docker.sock
+docker info > /dev/null && test -d /run/user/$(id -u)
+# 가장 긴 소켓 경로가 107 바이트 안인지(조사 폴더·b<k> 는 실제 값으로)
+printf %s "$(realpath <조사 폴더>)/b1/control/sock/slam.sock" | wc -c
+nice -n 10 "$VENV_PY" tools/real_survey_build.py all <조사 폴더> --site-layout <현장 기록 YAML>
+```
+
+- 이미지는 운영 런처와 같은 것(arm64 표의 태그)이 기본이다. 운영에서 `FORKLIFT_SLAM_IMAGE` 를 따로 줬다면 `IMAGE=` 도 같게 준다.
+- 컨테이너는 CPU 2 개 상한(`CPU_LIMIT`, 빈 값이면 없음), 빌드 전체는 `nice 10`. 빌드는 한 번에 하나만 돌린다.
+- 첫 빌드는 차를 세워 둔 채 콘솔을 띄워 놓고 돌려, 틱 지연·남은 RAM·스왑·빌드 시간을 적는다. 콘솔이 밀리면 이후 빌드는 콘솔을 쓰지 않을 때만 돌린다.
+
 ## 결과를 보고 할 일
 
 결과 줄의 `registrable` 을 먼저 본다(`docs/plans/2026-12-05-survey-map-warn-not-refuse.md`). `true` 면 등록할 수 있고, `warnings` 는 지도와 함께 등록·운영 기록에 남는다. `false` 면 `fix`·`hint` 가 고치는 길이다.

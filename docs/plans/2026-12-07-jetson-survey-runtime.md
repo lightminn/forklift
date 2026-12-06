@@ -9,13 +9,13 @@ without taking it over.
 
 - slam_toolbox: ws1's amd64 base `forklift/ros2-dev:jazzy` (sha256:e7c29c2a...) has `ros-jazzy-slam-toolbox
   2.8.5-1noble.20260905.070219`; the arm64 base `forklift/ros2-dev:jazzy-arm64-738215dc` (sha256:43925688...) and the
-  arm64 scan image `forklift/ros2-scan:jazzy-s9e3a4ab1-arm64` have `2.8.5-1noble.20260916.104732`. Same upstream
+  arm64 scan image (the tag `config/real/lidar.yaml` names) have `2.8.5-1noble.20260916.104732`. Same upstream
   release, different apt builds; the build reports carry the image id and `slam_toolbox_version.txt`, so the two are
   never mixed silently. No new image build is needed for the version.
 - The operating launcher (`live/real_slam_launch.default_image`) picks the base by architecture from
   `deploy/ros2/scan_image_base.txt` (arm64 -> `forklift/ros2-dev:jazzy-arm64-738215dc`). The survey runner still
   defaults to `IMAGE=forklift/ros2-dev:jazzy` (amd64).
-- The hardware-day tarball `data/hwday/ros2-scan-jazzy-s9e3a4ab1-arm64.tar.zst` is `docker save` of the scan tag only
+- The hardware-day tarball (`data/hwday/<scan tarball name>`) is `docker save` of the scan tag only
   (`tools/scan_image_build_arm64.sh:44`): after `docker load` on the Jetson the base tag the launcher and the survey
   need does not exist (the layers do).
 - `slam_graph_dump` is compiled inside the image on first use (`tools/slam_bundle_container.sh`, g++ against

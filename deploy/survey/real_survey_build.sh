@@ -2,7 +2,10 @@
 # The real survey build's container steps (docs/plans/2026-12-03-real-survey-map.md 2.2 steps 4-8, 2.7-2/4), run by
 # `tools/real_survey_build.py all` on one reserved build folder; it reads only the build's copies of the settings.
 #   real_survey_build.sh BUILD SURVEY FINAL_BUNDLE
-#   environment: VEHICLE LIDAR LAYER PARAMS LAYOUT (the copies under BUILD/inputs/), VENV_PY, [IMAGE] [GRAPH_DUMP_CACHE]
+#   environment: VEHICLE LIDAR LAYER PARAMS LAYOUT (the copies under BUILD/inputs/), VENV_PY, [IMAGE] (default: the
+#   operating launcher's image for this machine, `real_survey_build.py image`), [CPU_LIMIT] (a docker --cpus quota on
+#   every container beside the cpuset; default 2 on aarch64 -- the Jetson, beside the console -- none elsewhere; an
+#   empty value: none), [GRAPH_DUMP_CACHE]
 #   (default ~/.cache/forklift/slam_graph_dump; ws1's sbatch passes the shared cache), [NO_AUTO_ERASE=1] (hand
 #   rectangles only; BUILD/mask_edit.json, copied by `all`, holds them)
 # Steps: the first mapping on the taped start (BUILD/first), the fit of its marks (BUILD/fit.json), the mask
@@ -31,11 +34,17 @@ SUP=0
 if [ -e "$SURVEY/survey_sup1.jsonl" ]; then SUP=1; MAINS=$BUILD/survey_main; fi
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 VENV_PY=${VENV_PY:-python3}
-IMAGE=${IMAGE:-forklift/ros2-dev:jazzy}
 SETTINGS=(--vehicle "$VEHICLE" --lidar "$LIDAR")
 TOOL=("$VENV_PY" "$ROOT/tools/real_survey_build.py")
+# the image the operating launcher uses on this machine (deploy/ros2/scan_image_base.txt): one image id for the build,
+# its L4 container and the live run (an empty answer stops below as no_image)
+IMAGE=${IMAGE:-$("${TOOL[@]}" image)}
 JOB=${SLURM_JOB_ID:-local$$}
 CPUS=$(taskset -cp $$ | awk -F': ' '{print $2}')
+# the containers' CPU: the cores this job may use (the Slurm allocation on ws1), and a quota on the Jetson so the
+# console keeps the rest (Jetson plan 2.4; priority is the caller's `nice` on the whole `all`, inherited here)
+case "${ARCH:-$(uname -m)}" in aarch64|arm64) CPU_LIMIT=${CPU_LIMIT-2} ;; *) CPU_LIMIT=${CPU_LIMIT-} ;; esac
+LIMIT=(); [ -n "$CPU_LIMIT" ] && LIMIT=(--cpus "$CPU_LIMIT")
 # this run's own container names: another build in the same job never shares them, so the trap removes only ours
 RUN=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 NAME=real_survey_${JOB}_${RUN}
@@ -52,7 +61,7 @@ echo "laser_xyz_yaw=$LASER"
 IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$IMAGE") || stop 3 "no_image $IMAGE"
 printf '%s\n' "$IMAGE_ID" > "$BUILD/image_id"
 # the read-back's dumper, built once per (source, image)
-KEY=$(cat "$ROOT/tools/slam_graph_dump.cpp" <(printf '%s' "$IMAGE_ID") | sha256sum | cut -c1-16)
+KEY=$(bash "$ROOT/tools/slam_graph_dump_build.sh" key "$ROOT/tools/slam_graph_dump.cpp" "$IMAGE_ID") || stop 3 "graph_dump_key"
 DUMPDIR=${GRAPH_DUMP_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/forklift/slam_graph_dump}/$KEY
 { mkdir -p "$DUMPDIR" && [ -w "$DUMPDIR" ]; } || stop 3 "graph_dump_cache_not_writable $DUMPDIR"
 
@@ -69,7 +78,7 @@ map_pass() {
   # the pass's token: its bridge container, its drive and its read-back each write it, the bundle needs all three
   local PASS_ID
   PASS_ID=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-  docker run -d --name "$NAME" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
+  docker run -d --name "$NAME" --network none --cpuset-cpus "$CPUS" "${LIMIT[@]}" --memory 3g --group-add 2000 \
     -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_SERIALIZE=/out/bundle/map \
     -e SLAM_PARAMS=/params/slam.yaml -e SLAM_KEYFRAME_GATE=every -e SLAM_PASS_ID="$PASS_ID" \
     -v "$ROOT:/workspace:ro" -v "$PARAMS:/params/slam.yaml:ro" -v "$D/bridge:/out" -v "$D/sock:/run/slam" \
@@ -97,7 +106,7 @@ map_pass() {
   cp "$PARAMS" "$LOC"
   sed -i "s/^    mode: .*/    mode: localization\n    map_file_name: \/bundle\/map\n    map_start_pose: [0.0, 0.0, 0.0]/" "$LOC"
   if [ -f "$D/bridge/bundle/map.posegraph" ]; then
-    docker run --rm --name "$RB" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
+    docker run --rm --name "$RB" --network none --cpuset-cpus "$CPUS" "${LIMIT[@]}" --memory 3g --group-add 2000 \
       -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_GRAPH_DUMP=/dumper/slam_graph_dump \
       -e SLAM_PASS_ID="$PASS_ID" \
       -v "$ROOT:/workspace:ro" -v "$DUMPDIR:/dumper" \
@@ -212,7 +221,7 @@ L4SCRIPT=$("${TOOL[@]}" l4-script && printf x) || stop 3 "l4_script_unreadable"
 L4SCRIPT=${L4SCRIPT%x}
 # the judged code's hash before the bridge loads it; the l4 command compares it with its own at its start and end
 L4CODE=$("${TOOL[@]}" code-sha256) || stop 3 "code_unreadable"
-docker run -d --name "$L4N" --label "forklift.l4_token=$L4TOKEN" --entrypoint "" --network none --cpuset-cpus "$CPUS" --memory 3g --group-add 2000 \
+docker run -d --name "$L4N" --label "forklift.l4_token=$L4TOKEN" --entrypoint "" --network none --cpuset-cpus "$CPUS" "${LIMIT[@]}" --memory 3g --group-add 2000 \
   -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e LASER="[${LASER//,/, }]" \
   -v "$ROOT:/workspace:ro" -v "$FINAL:/bundle:ro" -v "$PARAMS:/params/slam.yaml:ro" \
   -v "$BUILD/l4_sock:/run/slam" -v "$BUILD/l4_bridge:/out" \

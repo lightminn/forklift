@@ -41,5 +41,5 @@ docker run --rm --platform linux/arm64 --entrypoint cat "$tag" /opt/sllidar_ws/f
 grep -q "all checks passed" "$out/ctest.txt"
 grep -q "forklift_ranges_test: all passed" "$out/ctest.txt"
 [[ "$(grep -c '100% tests passed, 0 tests failed out of 1' "$out/ctest.txt")" == 2 ]]
-docker save "$tag" | nice -n 19 zstd -T"$cpus" -q -o "$tarball"
+SCAN_BUILD_CPUS="$cpus" bash tools/scan_image_save_arm64.sh  # the scan tag and its base (Jetson plan 2.2)
 echo "$tag $(cat "$out/image.txt") arm64 $tarball $(date -Is)" | tee "$out/built.txt"
