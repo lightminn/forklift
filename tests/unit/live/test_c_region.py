@@ -130,12 +130,17 @@ def test_pose_error_floors_the_drift_at_the_design_allowance():
 
 
 # --- the raster margin -----------------------------------------------------------------------------------------------
-def grid_config(res=0.05, model="const", *, tiny=False):
-    # tiny: odometry errors small enough that the radius found from the truth stays short of an A2 step
-    table = (AgeErrorTable((0.0, 1.0, 3.0), (0.0002, 0.0003, 0.0005), (0.00001, 0.00001, 0.00002)) if tiny
-             else AgeErrorTable((0.0, 1.0, 3.0), (0.005, 0.010, 0.020), (0.001, 0.002, 0.004)))
-    return GridConfig(-4.0, 4.0, -4.0, 4.0, table, resolution_m=res, max_mark_m=6.0, max_clear_m=6.0,
-                      occupied_max_age_s=3.0, sensor_bound_m=0.010, range_bound_model=model)
+def grid_config(res=0.05, model="const", *, tiny=False, wide=False, max_mark_m=6.0, sensor_bound_m=0.010):
+    # tiny: odometry errors small enough that the radius found from the truth stays short of an A2 step;
+    # wide: a large heading error, so a hit's distance from the rear axle weighs in its radius
+    if tiny:
+        table = AgeErrorTable((0.0, 1.0, 3.0), (0.0002, 0.0003, 0.0005), (0.00001, 0.00001, 0.00002))
+    elif wide:
+        table = AgeErrorTable((0.0, 1.0, 3.0), (0.005, 0.010, 0.020), (0.02, 0.05, 0.10))
+    else:
+        table = AgeErrorTable((0.0, 1.0, 3.0), (0.005, 0.010, 0.020), (0.001, 0.002, 0.004))
+    return GridConfig(-4.0, 4.0, -4.0, 4.0, table, resolution_m=res, max_mark_m=max_mark_m, max_clear_m=6.0,
+                      occupied_max_age_s=3.0, sensor_bound_m=sensor_bound_m, range_bound_model=model)
 
 
 def test_raster_margin_is_the_hits_displacement_plus_the_farthest_marked_corner():
@@ -179,12 +184,26 @@ def test_raster_margin_takes_the_farthest_measured_hit_the_bound_allows():
     assert m["level_m"] == pytest.approx(level) and m["margin_m"] == pytest.approx(m["radius_m"] + m["far_m"])
 
 
-def test_raster_margin_past_the_marking_range_stops_at_the_last_marked_hit():
-    cfg = grid_config(model="a2_spec")  # max_mark_m 6.0: a hit read beyond it marks nothing
+def test_the_marking_range_caps_the_range_bound_not_the_hits_displacement():
+    """Codex 3a-ii impl round 2 P2: a hit read at ``max_mark_m`` may be a nearer point read long, its displacement and
+    its distance from the rear axle not capped by ``max_mark_m - range``. Only the measured range given to
+    ``sensor_bound_at`` is: the radius is the largest of every consistent read with the bound taken at
+    ``min(range + x, max_mark_m)``."""
+    cfg = grid_config(model="a2_spec", wide=True, max_mark_m=2.0)
     e, psi = cfg.error.at(cfg.occupied_max_age_s)
-    m = raster_margin_m(cfg, rho_m=5.9, range_m=5.95)
-    top = e + 2 * (5.9 + 0.05) * math.sin(psi / 2) + float(cfg.sensor_bound_at(np.array(6.0)))
-    assert m["radius_m"] <= top + 1e-3
+    rho, rng = 2.2, 2.22  # the outline's far corner past the marking range
+
+    def radius(x):
+        return e + 2 * (rho + x) * math.sin(psi / 2) + float(cfg.sensor_bound_at(np.array(min(rng + x, 2.0))))
+
+    xs = np.arange(0.0, 2.0, 1e-4)
+    worst = max(radius(x) for x in xs if x <= radius(x))
+    assert worst > radius(0.0) + 0.01  # the read's own displacement grows the rho term
+    m = raster_margin_m(cfg, rho_m=rho, range_m=rng)
+    assert worst - 1e-12 <= m["radius_m"] <= worst + 2e-3
+    # never more than the bound at the marking range allows
+    top = (e + 2 * rho * math.sin(psi / 2) + float(cfg.sensor_bound_at(np.array(2.0)))) / (1 - 2 * math.sin(psi / 2))
+    assert m["radius_m"] <= top + 2e-3
 
 
 @dataclass
@@ -208,10 +227,10 @@ def outline_points(face, n_depth=13, n_width=17):
 def longest_read(cfg, true_r, step=1e-4):
     """The longest range a hit at ``true_r`` may be read at that the grid's bound at the read range still covers
     (Codex 3a-ii impl round 1 P2: not the fixed point reached from the truth, which stops on the short side of an A2
-    step)."""
+    step), and still marked (``max_mark_m``; impl round 2 P2). None: every read of it is past the marking range."""
     xs = np.arange(0.0, 0.5, step)
-    ok = xs[xs <= cfg.sensor_bound_at(true_r + xs)]
-    return true_r + float(ok.max())
+    ok = xs[(xs <= cfg.sensor_bound_at(true_r + xs)) & (true_r + xs <= cfg.max_mark_m)]
+    return None if ok.size == 0 else true_r + float(ok.max())
 
 
 def marked_by_production(cfg, rear, laser_in_rear, truths, rs, age, *, longest=False):
@@ -231,6 +250,8 @@ def marked_by_production(cfg, rear, laser_in_rear, truths, rs, age, *, longest=F
             meas = true_r + float(cfg.sensor_bound_at(np.array(meas)))
         if longest:
             meas = longest_read(cfg, true_r)
+            if meas is None:
+                continue
         rho = math.hypot(tx - rear[0], ty - rear[1]) + (meas - true_r)
         odo = e + 2 * rho * math.sin(psi / 2)
         side = rs.choice((-1.0, 1.0))
@@ -238,7 +259,9 @@ def marked_by_production(cfg, rear, laser_in_rear, truths, rs, age, *, longest=F
         geo = ((rear[0] + ox, rear[1] + oy, rear[2]), (lx + ox, ly + oy, lyaw), np.array([meas]),
                np.array([math.cos(beam)]), np.array([math.sin(beam)]), np.array([True]), np.array([np.inf]))
         marks = g._marks(None, age, geo)  # noqa: SLF001 -- the production disks
-        assert marks is not None
+        if marks is None:
+            assert meas > cfg.max_mark_m  # only a read past the marking range marks nothing
+            continue
         g._mark_disks(state, *marks)  # noqa: SLF001
     return state
 
@@ -265,6 +288,32 @@ def test_every_cell_the_grid_marks_for_the_outline_lies_inside_the_region(model,
     region = cr.grow(outline, m["margin_m"])
     state = marked_by_production(cfg, rear, laser_in_rear, truths, np.random.default_rng(7), cfg.occupied_max_age_s,
                                  longest=longest)
+    assert (state == OCCUPIED).any()
+    out = exempt_region(Snap(cfg.resolution_m, cfg.x_min_m, cfg.y_min_m, state, np.zeros(cfg.shape), 0.0), region)
+    assert not (out.state == OCCUPIED).any()
+
+
+@pytest.mark.parametrize("model,bound", [("const", 0.06), ("a2_spec", None)])
+@pytest.mark.parametrize("yaw", [0.0, 0.37])
+def test_cells_marked_by_nearer_points_read_at_the_marking_range_lie_inside_the_region(model, bound, yaw):
+    """Codex 3a-ii impl round 2 P2: the marking range set between the outline's near face and its far corner, the
+    LiDAR 20 mm ahead of the axle; the nearer points read as long as the grid's bound allows up to it."""
+    face = (0.013, -0.024, yaw)
+    true_range = 1.96
+    rear = (-true_range * math.cos(yaw) - 0.02, -true_range * math.sin(yaw), yaw)
+    laser_in_rear = (0.02, 0.0, 0.0)
+    truths = outline_points(face)
+    lx, ly, _ = cr.compose(rear, laser_in_rear)
+    far = max(math.hypot(tx - rear[0], ty - rear[1]) for tx, ty in truths)
+    far_range = max(math.hypot(tx - lx, ty - ly) for tx, ty in truths)
+    kw = {} if bound is None else {"sensor_bound_m": bound}
+    cfg = grid_config(model=model, wide=True, max_mark_m=2.0, **kw)
+    assert far_range > cfg.max_mark_m
+    m = raster_margin_m(cfg, rho_m=far, range_m=far_range)
+    region = cr.grow(cr.pose_rect(face, DEPTH, WIDTH, lateral_m=0.0, along_m=0.0, yaw_rad=0.0, pad_m=0.0),
+                     m["margin_m"])
+    state = marked_by_production(cfg, rear, laser_in_rear, truths, np.random.default_rng(11), cfg.occupied_max_age_s,
+                                 longest=True)
     assert (state == OCCUPIED).any()
     out = exempt_region(Snap(cfg.resolution_m, cfg.x_min_m, cfg.y_min_m, state, np.zeros(cfg.shape), 0.0), region)
     assert not (out.state == OCCUPIED).any()
