@@ -46,8 +46,9 @@ scan_mode: Sensitivity
 # what each mode's scan_sdk_info should show -- from a public A2M12 measurement (firmware 1.32, model 0x2C, hw 6) and
 # the A2M12 datasheet (Enhanced mode 16 kHz, 0.225 deg at 10 Hz; it names no Standard rate), not from our device: the
 # first scan_sdk_info is the source. timing.applies_to.ans_type must be the scan_mode's (a bound taken in one mode is
-# never written for another). Standard at 10 Hz: ~397 beams, 0.907 deg -- one beam per 0.05 m grid cell out to 3.16 m
-# (the permission's 3.0 m lookahead lies inside), 7.9 cm apart at the 5 m mark limit; Sensitivity: 0.05 m out to 12.7 m.
+# never written for another). Standard at 10 Hz: ~397 independent samples, 0.907 deg apart -- one per 0.05 m grid cell
+# out to 3.16 m, 7.9 cm apart at the 5 m mark limit; Sensitivity: 0.05 m out to 12.7 m. The permission's 3.0 m
+# lookahead is path length along the rear axle, so its checked area can reach past 3.16 m from the sensor (C5 checks).
 scan_modes:
   Sensitivity: {ans_type: 0x84, sample_period_us: 63}   # Ultra capsule: ranges nan0 (no clearing)
   Standard: {ans_type: 0x81, sample_period_us: 252}     # plain nodes: ranges nr1

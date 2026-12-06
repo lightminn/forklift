@@ -72,3 +72,20 @@ def test_the_map_line_names_the_old_binding():
     lines = invalidated_by("vehicle", old_sha=OLD, new_sha=NEW, s10=_record(), old_calibration_id="cal1",
                            new_calibration_id="cal2")
     assert any("survey map" in line and "cal1" in line for line in lines)
+
+
+
+def test_a_lidar_write_that_changes_the_no_return_policy_voids_c14():
+    """Codex implementation r1 P2-5: C14 binds the policy hash, not lidar_sha256 -- a mount write that changes the
+    policy names C14; one that leaves the policy as it was does not."""
+    pol_old, pol_new = "d" * 64, "e" * 64
+    rec = _record(jetson_load=_item(no_return_policy_sha256=pol_old, scan_mode="Standard"))
+    lines = invalidated_by("lidar", old_sha=OLD, new_sha=NEW, s10=rec, old_policy_sha=pol_old, new_policy_sha=pol_new)
+    assert any(line.startswith("C14 jetson_load: bound to the old no-return policy") for line in lines)
+    same = invalidated_by("lidar", old_sha=OLD, new_sha=NEW, s10=rec, old_policy_sha=pol_old, new_policy_sha=pol_old)
+    assert not any("C14" in line for line in same)
+    unread = invalidated_by("lidar", old_sha=OLD, new_sha=NEW, s10=rec, old_policy_sha=pol_old, new_policy_sha=None)
+    assert any("could not be computed" in line for line in unread)
+    empty = invalidated_by("lidar", old_sha=OLD, new_sha=NEW, s10=_record(), old_policy_sha=pol_old,
+                           new_policy_sha=pol_new)
+    assert not any("C14" in line for line in empty)  # no approval yet: nothing to void

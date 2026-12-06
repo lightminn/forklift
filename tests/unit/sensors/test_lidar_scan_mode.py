@@ -2,6 +2,8 @@
 place -- read by the launcher through tools/scan_image.py, switched on the hardware day by one line
 (``scan_image.py set-scan-mode Standard``), validated by the LiDAR loader against its scan_modes row."""
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -171,14 +173,88 @@ def test_the_switch_is_refused_while_a_bound_is_written(tmp_path):
     assert si.timing_bound_written(q)  # an applies_to mapping alone is a bound too
 
 
+
+@pytest.mark.parametrize("old,new", [
+    # a flow-mapping timing block the host loader reads: the bound must not be missed
+    ("timing:\n", "timing: {basis: engineering, applies_to: {ans_type: 0x84}}\ntiming_old:\n"),
+    # the whole timing block at four spaces (valid YAML, the bound in it)
+    ("FOUR", None),
+])
+def test_a_timing_form_the_reader_cannot_follow_is_refused_not_read_as_unbound(tmp_path, old, new):
+    """Codex implementation r1 P2-1: `timing: {...}` and other indentation were read as "no bound" and the switch
+    went through, leaving a Sensitivity bound the loader then refuses. A form the reader cannot follow is refused and
+    the file stays as it was."""
+    p = _copy(tmp_path)
+    text = p.read_text()
+    if old == "FOUR":
+        head, rest = text.split("\ntiming:\n", 1)
+        lines = rest.split("\n")
+        end = next(i for i, line in enumerate(lines) if line and not line[:1].isspace() and not line.startswith("#"))
+        block = ["  " + line if line.startswith("  ") else line for line in lines[:end]]
+        block = [line.replace("    basis: null", "    basis: engineering") for line in block]
+        text = head + "\ntiming:\n" + "\n".join(block + lines[end:])
+        assert yaml.safe_load(text)["timing"]["basis"] == "engineering"
+    else:
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    p.write_text(text)
+    before = p.read_bytes()
+    with pytest.raises(ValueError):
+        si.timing_bound_written(p)
+    with pytest.raises(ValueError):
+        si.set_scan_mode("Standard", p)
+    assert p.read_bytes() == before
+
+
+def test_an_empty_applies_to_followed_by_a_key_is_null_as_yaml_reads_it(tmp_path):
+    p = _copy(tmp_path)
+    p.write_text(p.read_text().replace("  applies_to: null", "  applies_to:"))
+    assert yaml.safe_load(p.read_text())["timing"]["applies_to"] is None
+    assert not si.timing_bound_written(p)
+    p.write_text(p.read_text().replace("  basis: null\n", "  basis: 'null'\n"))  # a quoted null is a string
+    assert si.timing_bound_written(p)
+
+
+def test_block_style_scan_modes_and_a_glued_comment_are_refused(tmp_path):
+    """yaml.safe_dump writes scan_modes in block style, which the launcher's reader does not follow: refused rather
+    than read as fewer modes. `Sensitivity#tail` is one YAML value, not Sensitivity and a comment."""
+    raw = _raw()
+    p = tmp_path / "dumped.yaml"
+    p.write_text(yaml.safe_dump(raw, sort_keys=False))
+    with pytest.raises(ValueError, match="scan_modes row"):
+        si.scan_modes(p)
+    q = _copy(tmp_path)
+    text = q.read_text()
+    assert text.count("scan_mode: Sensitivity\n") == 1
+    q.write_text(text.replace("scan_mode: Sensitivity\n", "scan_mode: Sensitivity#tail\n"))
+    assert yaml.safe_load(q.read_text())["scan_mode"] == "Sensitivity#tail"
+    with pytest.raises(ValueError, match="scan_mode line"):
+        si.scan_mode(q)
+    before = q.read_bytes()
+    with pytest.raises(ValueError):
+        si.set_scan_mode("Standard", q)
+    assert q.read_bytes() == before
+
+
+def test_the_switch_keeps_crlf_and_the_comment(tmp_path):
+    p = _copy(tmp_path)
+    p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
+    p.write_bytes(p.read_bytes().replace(b"scan_mode: Sensitivity\r\n", b"scan_mode: Sensitivity   # here\r\n"))
+    assert si.set_scan_mode("Standard", p) is True
+    assert b"scan_mode: Standard  # here\r\n" in p.read_bytes()
+    assert b"\n" not in p.read_bytes().replace(b"\r\n", b"")
+    assert si.scan_mode(p) == "Standard"
+
+
 # --- the hardware day's verdict (tools/scan_check.py --mode-check) ------------------------------------------------------
 
 import scan_check as sc  # noqa: E402
 
 
 class _Scan:
-    def __init__(self, info):
-        self.meta = {"source": {"sdk_info": info}} if info is not None else {}
+    def __init__(self, info, start="S1"):
+        src = {"run": "R1", "start": start, **({"sdk_info": info} if info is not None else {})}
+        self.meta = {"source": src} if start is not None else {}
 
 
 def _seen(*infos):
@@ -205,7 +281,7 @@ def test_an_ultra_answer_with_clearing_on_says_the_switch_line():
 
 def test_standard_with_nr1_is_ok():
     check = sc.mode_check(_seen(PLAIN), _lidar("Standard"))
-    assert check["verdict"] == "ok" and "clearing active" in sc.mode_lines(check)[-1]
+    assert check["verdict"] == "ok" and "ranges nr1" in sc.mode_lines(check)[-1]
 
 
 @pytest.mark.parametrize("info,mode,verdict", [
@@ -217,8 +293,33 @@ def test_a_standard_run_that_cannot_clear_is_told(info, mode, verdict):
     assert sc.mode_check(_seen(info), _lidar(mode))["verdict"] == verdict
 
 
-def test_a_changed_start_inside_the_window_is_told():
+def test_differing_info_inside_the_window_is_told():
     assert sc.mode_check(_seen(PLAIN, {**PLAIN, "ranges": "nan0"}), _lidar("Standard"))["verdict"] == "start_changed"
+
+
+def test_a_real_restart_with_the_same_info_is_told():
+    """Codex implementation r1 P2-3: a second driver start with identical info was read as ok."""
+    seen = sc.sdk_info_seen([_Scan(PLAIN, "S1"), _Scan(PLAIN, "S2")])
+    assert seen["starts"] == 2 and seen["differing"] == 0
+    assert sc.mode_check(seen, _lidar("Standard"))["verdict"] == "start_changed"
+
+
+def test_a_later_start_without_info_is_not_covered_by_the_first():
+    seen = sc.sdk_info_seen([_Scan(PLAIN, "S1"), _Scan(None, "S2"), _Scan(None, "S2")])
+    assert seen["starts_without_info"] == 1
+    assert sc.mode_check(seen, _lidar("Standard"))["verdict"] == "start_changed"
+
+
+def test_a_start_that_stops_carrying_info_was_retired():
+    """The adapter retires a start whose format changed: its later frames carry no sdk_info."""
+    seen = sc.sdk_info_seen([_Scan(PLAIN), _Scan(None), _Scan(None)])
+    assert seen["starts"] == 1 and seen["starts_lost_info"] == 1
+    assert sc.mode_check(seen, _lidar("Standard"))["verdict"] == "start_changed"
+
+
+def test_warm_up_frames_before_the_first_info_are_not_a_loss():
+    seen = sc.sdk_info_seen([_Scan(None), _Scan(PLAIN), _Scan(PLAIN)])
+    assert sc.mode_check(seen, _lidar("Standard"))["verdict"] == "ok"
 
 
 def test_no_sdk_info_is_its_own_verdict():
@@ -237,3 +338,51 @@ def test_the_mode_script_keeps_the_judged_runs_on_the_raw_source():
     assert "FORKLIFT_SCAN_SOURCE=sdk" in text and "--mode-check" in text
     for f in ("a2m12_lib.sh", "a2m12_run.sh", "a2m12_probe.sh", "a2m12_permit.sh"):
         assert "FORKLIFT_SCAN_SOURCE" not in (REPO / "tools/hwday" / f).read_text(), f
+
+
+def test_the_service_mode_check_restarts_the_installed_service_and_reads_its_own_stream():
+    """Codex implementation r1 P2-4: a fresh temporary driver does not show the mode a service started before the
+    switch runs. The bench-side check restarts forklift-scan.service, waits for a new run id, reads scan_sdk.sock in
+    the service's scan_dir and refuses scans from another run."""
+    text = (REPO / "tools/hwday/scan_service_mode.sh").read_text()
+    assert "systemctl --user restart forklift-scan" in text
+    assert "--print-scan-dir" in text and '"$scan_dir/scan_sdk.sock"' in text and "--mode-check" in text
+    assert '"$run" != "$old"' in text and '"$seen_run" != "$run"' in text
+    laptop = (REPO / "tools/hwday/jetson_scan_mode.sh").read_text()
+    assert "jsync" in laptop and "tools/hwday/scan_service_mode.sh" in laptop
+    for f in ("scan_service_mode.sh", "jetson_scan_mode.sh", "a2m12_mode.sh"):
+        assert os.access(REPO / "tools/hwday" / f, os.X_OK), f
+    hw = (REPO / "docs/plans/2026-11-17-hw-day.md").read_text()
+    assert "bash tools/hwday/jetson_scan_mode.sh" in hw
+
+
+def test_a_mode_check_failure_is_its_own_warning_not_a_verdict():
+    mode = (REPO / "tools/hwday/a2m12_mode.sh").read_text()
+    assert "|| true" not in mode and "the mode check did not run" in mode
+    jet = (REPO / "tools/hwday/jetson_a2m12.sh").read_text()
+    assert "a2m12_mode.sh jetson\" > \"$HW_OUT/a2m12_mode.txt\" 2>&1 || mrc=$?" in jet
+    assert "the Jetson mode check exited $mrc" in jet
+
+
+def test_the_service_prints_its_scan_dir(tmp_path):
+    st = tmp_path / "station.yaml"
+    st.write_text(f"lidar_device: /dev/null\nscan_dir: {tmp_path / 'socks'}\n")
+    r = subprocess.run([sys.executable, str(REPO / "tools/scan_service.py"), "--station", str(st), "--print-scan-dir"],
+                       capture_output=True, text=True, check=True)
+    assert r.stdout.strip() == str(tmp_path / "socks")
+    st.write_text("lidar_device: /dev/null\n")
+    r = subprocess.run([sys.executable, str(REPO / "tools/scan_service.py"), "--station", str(st), "--print-scan-dir"],
+                       capture_output=True, text=True, check=True, env={**os.environ, "XDG_RUNTIME_DIR": str(tmp_path)})
+    assert r.stdout.strip() == str(tmp_path / "forklift")
+
+
+def test_scan_check_writes_its_json_before_any_verdict_line(tmp_path):
+    """A failed --out write ends the check before a verdict line can be printed (and shown again by a wrapper)."""
+    out_dir = tmp_path / "is_a_dir"
+    out_dir.mkdir()
+    r = subprocess.run([sys.executable, str(REPO / "tools/scan_check.py"), "--socket", str(tmp_path / "s" / "scan.sock"),
+                        "--seconds", "0", "--out", str(out_dir), "--mode-check"],
+                       capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(
+                           [str(REPO / "src"), str(REPO), str(REPO / "tools")])})
+    assert r.returncode != 0
+    assert "scan mode" not in r.stderr and r.stdout == ""

@@ -24,7 +24,7 @@
   - Standard 의 표본 간격은 r × 0.01583 rad 이다. 3.16 m 안에서는 격자 한 칸보다 촘촘하고, 표시 상한 5 m 에서는 7.9 cm(1.6 칸)다. Sensitivity 는 12.7 m 까지 한 칸 안이다.
   - 허가 lookahead 3.0 m 는 뒤차축을 따라 잰 경로 길이다. 그래서 포크 끝을 포함한 검사 영역은 센서에서 3.16 m 를 넘을 수 있다.
   - `close_gap_m` 은 이미 OCCUPIED 로 표시된 칸 사이만 메운다. 빠진 표적이나 FREE 폭은 되살리지 않는다.
-  - 무반사 규칙의 `edge1`·`pad1` 은 발행 슬롯 단위다. Standard 에서는 표본 하나가 두 슬롯을 채우므로 실제 여유는 한 표본 간격 남짓이다. 20° 구역 안에는 독립 표본이 약 22 개 있다.
+  - 무반사 규칙의 `edge1`·`pad1` 은 각각 `1° + 발행 슬롯 간격` 이다(`lidar_cfg` 의 `edge_deg`·`mask_pad_deg` + 한 슬롯). Standard 720 슬롯이면 약 1.50°, Sensitivity 1,800 슬롯이면 약 1.20° 다. 20° 구역 안에는 Standard 의 독립 표본이 약 22 개 있다.
   - 그래서 Standard 에서는 먼 곳의 가는 물체가 한 스캔에서 빠질 수 있다. 50 %·SLAM 상수를 미리 바꿀 근거는 없다.
   - 대신 C5 `scan_coverage` 확인에 다음을 넣는다(4 절): 실측 회전율, 전·후진 경계 방향의 빈 통로, 좁은 표적. L4 자격과 실제 시작 검사도 같은 Standard 스트림으로 확인한다.
 - **타이밍 상한**:
@@ -50,11 +50,13 @@
    - `LidarConfig.scan_mode`·`scan_mode_facts` 를 추가한다. 키가 없는 파일(시험 픽스처)은 모드 None 으로 읽는다.
 5. 첫 확인(Codex r1 P2-3):
    - 새 `tools/hwday/a2m12_mode.sh` 가 **자기 드라이버를 sdk 원천으로** 10 초 띄운다. 거기서 `scan_check.py --mode-check` 가 `scan_sdk_info` 를 lidar.yaml 과 대조해 판정을 낸다.
-   - 판정은 `ok`, `ultra_no_clearing`(전환 한 줄 출력), `mode_facts_mismatch`, `start_changed`, `no_nr1`, `no_sdk_info` 이다. 아무것도 받지 못한 경우는 따로 exit 3 이다.
+   - 판정은 `ok`, `ultra_no_clearing`(전환 한 줄 출력), `mode_facts_mismatch`, `start_changed`, `no_nr1`, `no_sdk_info` 이다. 아무것도 받지 못한 경우는 따로 exit 3, 검사 자체가 실패하면(판정 없음) exit 4 다.
+   - `start_changed` 는 창 안의 드라이버 시작(`source` 의 run·start)이 둘 이상이거나, 정보가 없거나 끊긴 시작이 있거나, 정보가 서로 다를 때다. 어느 시작의 응답인지 모르므로 다른 판정보다 먼저 낸다(Codex 구현 r1 P2-3).
    - 실행에 쓴 lidar.yaml 의 sha256 을 기록한다.
    - 판정 대상인 a2m12_run·probe·permit 은 raw 원천 그대로 둔다. 7b 허가는 sdk 프레임을 쓰지 않는다.
    - `jetson_a2m12.sh` 는 Jetson 실측 뒤 같은 확인을 Jetson 에서 한 번 더 돌린다(P2-4). 동기화된 lidar.yaml 과 새로 띄운 드라이버로 확인한다.
-   - 판정은 경고·안내일 뿐이고 스크립트를 멈추지 않는다.
+   - 판정은 경고·안내일 뿐이고 스크립트를 멈추지 않는다. 확인 자체의 실패는 별도 경고로 낸다.
+   - 7a-3 벤치 직전, Jetson 에 `forklift-scan.service` 를 설치한 뒤 `tools/hwday/jetson_scan_mode.sh`(hw-day 10a)가 서비스를 재시작하고 새 run 의 `scan_sdk.sock` 에서 같은 확인을 한다. 다른 run 의 스캔이면 경고한다. 임시 드라이버로는 전환 전에 떠 있던 서비스의 모드를 알 수 없기 때문이다(Codex 구현 r1 P2-4).
 6. (넣지 않음) 층의 `no_return_unsupported` 사건에 ans_type 을 싣는 것. 층 스캔 객체(장애물 격자)를 건드리게 되므로 빼고, 하드웨어 날 판정은 5 가 맡는다.
 7. C14: `ITEMS["jetson_load"]` binds 에 다음을 더한다.
    - `scan_image_tag`: lidar.yaml `scan_image` 의 그 기계 아키텍처 값. 운영과 gather 는 같은 Jetson 에서 돌므로 arm64 다.
@@ -80,6 +82,7 @@
 - 상한 값과 applies_to 실값은 기입하지 않는다(벤치 몫).
 - SLAM 시작 판정 코드, 5a 50 %, 5b 규칙 상수는 바꾸지 않는다.
 - 러너·미션 코어·장애물 격자는 바꾸지 않는다. 재생 게이트 대상이 아니다(Codex 동의).
+- **C14 층 마감 실측 도구는 이 PR 에 없다(열린 항목, 총괄에 보고).** Codex 구현 r1 P2-2: 31 행이 요구하는 같은 부하 실행의 첫 사용 지연·마감 위반 수, 무반사 승격과 계획용 스냅숏의 동시 실행 여부를 남기는 경로가 없다. `real_observe` 는 `RealLayer` 작업자를 돌리지 않고, 운영 러너는 C14 통과 뒤에만 조립되며 틱 기록에 그 항목이 없다. `scan_ranges` 도 승인자가 적는 값을 설정의 기대값과 대조할 뿐이다. 기록하려면 러너·층의 틱 기록을 바꿔야 해서 재생 게이트 대상이다. 그래서 C14 측정 절차(하드웨어 날 Jetson) 전에 별도 작업으로 배정받는다.
 
 ## 4. 하드웨어 날 확인 (C5 `scan_coverage` 에 더함 — Standard 로 전환했을 때)
 
@@ -116,3 +119,9 @@
 | | | P2-5 상한이 적힌 뒤 전환하면 진단까지 막힘 | 2: 전환 거부 + 안내 |
 | | | P2-6 0.907° 로 커버리지를 보장 못 함(슬롯 복제, edge/pad, 3 m 는 경로 길이) | 1·4 절 고침, C5 확인 항목 추가, 상수 변경 없음 |
 | | | P3 ranges 까지 확인·빌드 상한 범위 | `no_nr1`·`start_changed`, 9 에 적용 범위 명시 |
+| Codex 구현 r1 | 적대적 검토 | P1 없음. P2-1 줄 파서가 YAML 이 읽는 다른 표기(`timing: {...}`, 4칸 들여쓰기, 블록형 `scan_modes`, `Sensitivity#tail`)를 상한 없음·다른 값으로 읽음 | `scan_image.py`: 한 표기만 따르고 나머지는 거부, 상한 부재를 못 읽으면 쓰지 않음, PyYAML 이 있으면 교차 대조 |
+| | | P2-2 C14 층 마감을 남길 경로가 없음 | 3 절 열린 항목, 총괄에 보고(러너·층 틱 기록 변경 → 재생 게이트, 별도 작업) |
+| | | P2-3 같은 정보의 재시작·뒤쪽 시작의 정보 없음을 `ok` 로 봄 | `sdk_info_seen` 이 (run, start)별로 묶고 시작 수·정보 없는 시작·정보가 끊긴 시작을 셈, `start_changed` 를 먼저 판정, 화면 문구를 `ranges nr1` 로 좁힘 |
+| | | P2-4 임시 드라이버로는 설치된 서비스의 모드를 모름, 검사 실패가 가려짐 | `scan_service_mode.sh`(Jetson: 서비스 재시작 → 새 run → 그 `scan_sdk.sock`, 다른 run 이면 경고) + `jetson_scan_mode.sh`(hw-day 10a, 벤치 직전), JSON 을 먼저 쓰고 판정 줄은 그 뒤, 검사 실패는 따로 경고(exit 4) |
+| | | P2-5 장착 보정이 C14 무효화를 안내하지 않음 | `no_return_policy_sha256_of` 로 보정 전후 정책 해시 비교, C14 가 옛 정책에 묶여 있으면 한 줄 |
+| | | P3 `expected_ranges` 가 패치 허용 목록과 다름, 커버리지 문구 두 곳 | `NR1_ANS` 대조(그 밖은 nan0), lidar.yaml 주석·1 절 edge/pad 문구 고침 |

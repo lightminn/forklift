@@ -143,17 +143,38 @@ def no_return_policy_sha256(lidar_raw: dict, chassis: dict, layer: dict) -> str:
     return hashlib.sha256(json.dumps(head, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-ULTRA_ANS = (0x84, 0x86)  # patch 0003 (bundle 5b): an Ultra capsule answer gives nan0, every other nr1
+def no_return_policy_sha256_of(lidar_bytes: bytes, vehicle_path, layer_path) -> str | None:
+    """``no_return_policy_sha256`` of these lidar bytes with the chassis ``vehicle_path`` names and the layer file, read
+    as ``gather`` reads them (None when one of them does not load) -- a calibration's before/after comparison for C14
+    (Codex implementation r1 P2-5: a lidar-mount write changes the policy the C14 approval is bound to)."""
+    from forklift_core.plant.real_vehicle import chassis_path_from
+
+    try:
+        vehicle_path = Path(vehicle_path).resolve()
+        vehicle = yaml.safe_load(vehicle_path.read_bytes().decode("utf-8"))
+        chassis = yaml.safe_load(chassis_path_from(vehicle_path, vehicle).read_bytes().decode("utf-8"))
+        layer = yaml.safe_load(Path(layer_path).read_bytes().decode("utf-8"))
+        lidar = yaml.safe_load(lidar_bytes.decode("utf-8"))
+        return no_return_policy_sha256(lidar if isinstance(lidar, dict) else {}, chassis,
+                                       layer if isinstance(layer, dict) else {})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
+        return None
+
+
+# patch 0003 (bundle 5b, forklift::ranges_nr1): the answer types it marks nr1 -- every other one (the Ultra capsules
+# 0x84, 0x86 among them) gives nan0 (Codex implementation r1 P3: the whitelist mirrored, not "all but Ultra";
+# tools/scan_check.py names the Ultra pair for its switch line)
+NR1_ANS = (0x81, 0x82, 0x83, 0x85)
 
 
 def expected_ranges(f: "Facts") -> str | None:
-    """The range format a run in lidar.yaml's scan_mode gives (its scan_modes row's answer type): "nan0" for an Ultra
-    answer, else "nr1"; None without a valid mode."""
+    """The range format a run in lidar.yaml's scan_mode gives (its scan_modes row's answer type): "nr1" for an answer
+    patch 0003's whitelist names (``NR1_ANS``), else "nan0"; None without a valid mode."""
     rows = f.lidar.get("scan_modes") if isinstance(f.lidar.get("scan_modes"), dict) else {}
     row = rows.get(f.scan_mode) if f.scan_mode is not None else None
     if not isinstance(row, dict) or not isinstance(row.get("ans_type"), int):
         return None
-    return "nan0" if row["ans_type"] in ULTRA_ANS else "nr1"
+    return "nr1" if row["ans_type"] in NR1_ANS else "nan0"
 
 
 def _read(path) -> tuple:

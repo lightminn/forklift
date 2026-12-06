@@ -148,12 +148,16 @@ def _read(path: Path) -> dict | None:
     return d if isinstance(d, dict) and d.get("kind") == "scan_status/1" else None
 
 
+def scan_dir_of(station: dict) -> Path:
+    """The socket folder: station.yaml ``scan_dir``, else $XDG_RUNTIME_DIR/forklift."""
+    return Path(station.get("scan_dir") or Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "forklift")
+
+
 class Service:
     def __init__(self, args) -> None:
         self.args = args
         self.station = self._station(Path(args.station))
-        self.scan_dir = Path(self.station.get("scan_dir") or Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
-                             / "forklift")
+        self.scan_dir = scan_dir_of(self.station)
         self.device = str(self.station["lidar_device"])
         self.stop = False
         self.child: subprocess.Popen | None = None
@@ -296,7 +300,12 @@ def main(argv=None) -> int:
     ap.add_argument("--stall-s", type=float, default=5.0)
     ap.add_argument("--poll-s", type=float, default=0.5)
     ap.add_argument("--wait-s", type=float, default=1.0)
+    ap.add_argument("--print-scan-dir", action="store_true",
+                    help="print the socket folder this station's service uses and exit (tools/hwday/scan_service_mode.sh)")
     args = ap.parse_args(argv)
+    if args.print_scan_dir:
+        print(scan_dir_of(Service._station(Path(args.station))))
+        return 0
     try:
         svc = Service(args)
     except SystemExit as err:

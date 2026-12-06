@@ -35,8 +35,12 @@ _BASE = re.compile(r"^(amd64|arm64) (\S+) (sha256:[0-9a-f]{64})$")
 REPOSITORY = "forklift/ros2-scan"
 ARCHES = ("amd64", "arm64")
 _TAG = re.compile(r"^forklift/ros2-scan:jazzy-s[0-9a-f]{8}(-arm64)?$")
-_MODE_LINE = re.compile(r"^scan_mode:[ \t]*([A-Za-z]+)[ \t]*(#.*)?$")
-_MODE_ROW = re.compile(r"^  ([A-Za-z]+):\s*\{.*\}\s*(#.*)?$")
+# the line readers below follow one written form and refuse every other (Codex implementation r1 P2-1): a comment
+# needs whitespace before its '#' (YAML reads `Sensitivity#tail` as one value), a block is a top-level `key:` line
+# with nothing after it but a comment, its rows indented two spaces, and a scan_modes row is one flow mapping line
+_MODE_LINE = re.compile(r"^scan_mode:[ \t]*([A-Za-z]+)(?:[ \t]+(#.*))?[ \t]*$")
+_MODE_ROW = re.compile(r"^  ([A-Za-z]+):[ \t]*\{[^{}#]*\}(?:[ \t]+#.*)?[ \t]*$")
+_VALUE = re.compile(r"^[ \t]*(.*?)(?:[ \t]+#.*)?[ \t]*$")
 
 
 def inputs(root: Path = REPO) -> list[Path]:
@@ -100,59 +104,123 @@ def configured(arch: str, path: Path = LIDAR_YAML) -> str:
     return value
 
 
-def _scan_mode_lines(text: str) -> list[int]:
-    return [i for i, line in enumerate(text.splitlines()) if _MODE_LINE.match(line)]
+def _block(lines: list[str], key: str, path) -> list[str] | None:
+    """The non-comment rows of the top-level ``key:`` block (None when there is no such key), refusing a second
+    ``key`` line or a value on the key's own line (a flow mapping such as ``timing: {...}``)."""
+    heads = [i for i, line in enumerate(lines) if re.match(rf"^{key}[ \t]*:", line)]
+    if not heads:
+        return None
+    if len(heads) != 1 or not re.match(rf"^{key}:(?:[ \t]+#.*)?[ \t]*$", lines[heads[0]]):
+        raise ValueError(f"{path}: {key} is not one `{key}:` line with its rows below -- the form these readers follow")
+    rows = []
+    for line in lines[heads[0] + 1:]:
+        if line.strip() == "" or line.lstrip().startswith("#"):
+            continue
+        if not line[:1].isspace():
+            break
+        rows.append(line)
+    return rows
+
+
+def _scan_mode_lines(text: str, path=LIDAR_YAML) -> list[int]:
+    lines = text.splitlines()
+    found = [i for i, line in enumerate(lines) if re.match(r"^scan_mode[ \t]*:", line)]
+    for i in found:
+        if not _MODE_LINE.match(lines[i]):
+            raise ValueError(f"{path}: scan_mode line {lines[i]!r} is not `scan_mode: <Name>` (a comment after "
+                             f"whitespace)")
+    return found
 
 
 def scan_modes(path: Path = LIDAR_YAML) -> list[str]:
-    """The mode names of lidar.yaml's top-level ``scan_modes:`` block (``  <Name>: {...}`` lines), in order."""
-    names, inside = [], False
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if re.match(r"^scan_modes:\s*(#.*)?$", line):
-            inside = True
-            continue
-        if inside:
-            if line.strip() == "" or line.lstrip().startswith("#"):
-                continue
-            m = _MODE_ROW.match(line)
-            if not m:
-                break
-            names.append(m.group(1))
+    """The mode names of lidar.yaml's top-level ``scan_modes:`` block (one ``  <Name>: {...}`` line each), in order;
+    a row in another form (block style, other indentation) is refused rather than skipped."""
+    rows = _block(Path(path).read_text(encoding="utf-8").splitlines(), "scan_modes", path)
+    names = []
+    for line in rows or ():
+        m = _MODE_ROW.match(line)
+        if not m:
+            raise ValueError(f"{path}: scan_modes row {line!r} is not `  <Name>: {{ans_type: .., sample_period_us: ..}}`")
+        names.append(m.group(1))
     if not names:
         raise ValueError(f"{path}: no scan_modes block")
+    if len(set(names)) != len(names):
+        raise ValueError(f"{path}: scan_modes repeats a mode: {names}")
     return names
+
+
+def _yaml_disagrees(path, mode: str, names: list[str], bound: bool | None) -> str | None:
+    """Where PyYAML is importable, what it reads differently from the line readers (None when it agrees or is
+    absent: the launcher's python3 may have no yaml, and the line readers stand alone there)."""
+    try:
+        import yaml
+    except ImportError:
+        return None
+    try:
+        d = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as e:
+        return f"YAML does not load: {e}".splitlines()[0]
+    if d.get("scan_mode") != mode:
+        return f"scan_mode {d.get('scan_mode')!r} (YAML) vs {mode!r}"
+    if not isinstance(d.get("scan_modes"), dict) or list(d["scan_modes"]) != names:
+        return f"scan_modes {d.get('scan_modes')!r} (YAML) vs {names}"
+    if bound is not None:
+        t = d.get("timing") or {}
+        if not isinstance(t, dict) or (t.get("basis") is not None or t.get("applies_to") is not None) != bound:
+            return f"timing basis/applies_to (YAML) vs bound written {bound}"
+    return None
 
 
 def scan_mode(path: Path = LIDAR_YAML) -> str:
     """lidar.yaml's top-level ``scan_mode`` (the sllidar_node scan_mode the launcher passes) -- read without a YAML
     library; it must be one line and a mode of ``scan_modes`` (tests check it reads what yaml.safe_load reads)."""
     text = Path(path).read_text(encoding="utf-8")
-    lines = _scan_mode_lines(text)
+    lines = _scan_mode_lines(text, path)
     if len(lines) != 1:
         raise ValueError(f"{path}: {len(lines)} scan_mode lines, not one")
     value = _MODE_LINE.match(text.splitlines()[lines[0]]).group(1)
-    if value not in scan_modes(path):
-        raise ValueError(f"{path}: scan_mode {value} is not in scan_modes {scan_modes(path)}")
+    names = scan_modes(path)
+    if value not in names:
+        raise ValueError(f"{path}: scan_mode {value} is not in scan_modes {names}")
+    why = _yaml_disagrees(path, value, names, None)
+    if why:
+        raise ValueError(f"{path}: the line reader and YAML disagree: {why}")
     return value
 
 
 def timing_bound_written(path: Path = LIDAR_YAML) -> bool:
-    """Whether lidar.yaml's ``timing:`` block holds a bound: a ``basis`` or an ``applies_to`` that is not null (an
-    empty value is a mapping on the lines below)."""
-    inside = False
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if re.match(r"^timing:\s*(#.*)?$", line):
-            inside = True
-            continue
-        if inside:
-            if line.strip() == "" or line.lstrip().startswith("#"):
-                continue
-            if not line.startswith("  "):
-                break
-            m = re.match(r"^  (basis|applies_to):[ \t]*([^#]*?)[ \t]*(#.*)?$", line)
-            if m and m.group(2) not in ("null", "~"):
-                return True
-    return False
+    """Whether lidar.yaml's ``timing:`` block holds a bound: a ``basis`` or an ``applies_to`` that is not null. Its
+    keys sit two spaces in; deeper lines belong to the key above them, which must then have no value on its own line
+    (an empty value with deeper lines below is a mapping, with none it is null). Any other form -- a flow mapping,
+    keys at another indentation -- is refused: when a bound's absence cannot be read, the answer is not False."""
+    rows = _block(Path(path).read_text(encoding="utf-8").splitlines(), "timing", path)
+    if not rows:
+        return False
+    found, key, empty, deeper = False, None, False, False
+
+    def close():
+        return key in ("basis", "applies_to") and empty and deeper
+
+    for line in rows:
+        indent = len(line) - len(line.lstrip(" \t"))
+        if "\t" in line[:indent]:
+            raise ValueError(f"{path}: timing row {line!r} is indented with a tab")
+        if indent == 2:
+            found = found or close()
+            m = re.match(r"^  ([A-Za-z_][A-Za-z0-9_]*):(.*)$", line)
+            if not m:
+                raise ValueError(f"{path}: timing row {line!r} is not `  <key>: <value>`")
+            key, value = m.group(1), _VALUE.match(m.group(2)).group(1)
+            if value.startswith("#"):
+                value = ""
+            empty, deeper = value == "", False
+            if key in ("basis", "applies_to") and value not in ("", "null", "~", "Null", "NULL"):
+                found = True
+        elif indent > 2 and key is not None and empty:
+            deeper = True
+        else:
+            raise ValueError(f"{path}: timing row {line!r} is not under a key at two spaces with an empty value")
+    return found or close()
 
 
 def set_scan_mode(mode: str, path: Path = LIDAR_YAML) -> bool:
@@ -163,12 +231,16 @@ def set_scan_mode(mode: str, path: Path = LIDAR_YAML) -> bool:
     if mode not in scan_modes(path):
         raise ValueError(f"{mode} is not in scan_modes {scan_modes(path)}")
     current = scan_mode(path)  # one line, a known mode now
-    if mode != current and timing_bound_written(path):
+    bound = timing_bound_written(path)
+    why = _yaml_disagrees(path, current, scan_modes(path), bound)
+    if why:
+        raise ValueError(f"{path}: the line readers and YAML disagree, nothing written: {why}")
+    if mode != current and bound:
         raise ValueError(f"a timing bound is written for {current}: set timing first_beam_err_s, basis, decision_id, "
                          f"basis_doc and applies_to back to null, switch, then bench {mode} for its own bound")
     raw = Path(path).read_bytes().decode("utf-8")
     lines = raw.splitlines(keepends=True)
-    i = _scan_mode_lines(raw)[0]
+    i = _scan_mode_lines(raw, path)[0]
     m = _MODE_LINE.match(lines[i].rstrip("\r\n"))
     end = lines[i][len(lines[i].rstrip("\r\n")):]
     new = f"scan_mode: {mode}" + (f"  {m.group(2)}" if m.group(2) else "") + end

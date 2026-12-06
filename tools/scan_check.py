@@ -107,23 +107,41 @@ def probe(scans, side: str) -> dict:
 
 def sdk_info_seen(scans) -> dict:
     """What the scans' sdk_info said (the sdk source's frames carry it; the raw source's do not): the first one's
-    ans_type, sample_period_us, baudrate and ranges, and how many scans said something else."""
-    infos = [((s.meta.get("source") or {}).get("sdk_info") or {}) for s in scans if isinstance(s.meta, dict)]
-    infos = [i for i in infos if i]
-    if not infos:
-        return {"scans": 0}
+    ans_type, sample_period_us, baudrate and ranges, how many scans said something else, and per driver start
+    (``source`` run, start -- Codex implementation r1 P2-3) how many starts the window held and how many of them
+    never carried an sdk_info or stopped carrying it (the adapter retires a start whose format changed: its later
+    frames carry none). Frames of a start before its first sdk_info are its warm-up, not a loss."""
     keys = ("ans_type", "sample_period_us", "baudrate", "ranges")
+    infos, starts = [], {}
+    for s in scans:
+        src = (s.meta.get("source") or {}) if isinstance(s.meta, dict) else {}
+        info = src.get("sdk_info") or {}
+        if src:
+            st = starts.setdefault((src.get("run"), src.get("start")), {"info": False, "lost": False})
+            if info:
+                st["info"] = True
+            elif st["info"]:
+                st["lost"] = True
+        if info:
+            infos.append(info)
+    if not infos:
+        return {"scans": 0, "starts": len(starts)}
     first = {k: infos[0].get(k) for k in keys}
-    return {"scans": len(infos), **first, "differing": sum(1 for i in infos if {k: i.get(k) for k in keys} != first)}
+    first_run = next((((s.meta.get("source") or {}).get("run")) for s in scans if isinstance(s.meta, dict)
+                      and ((s.meta.get("source") or {}).get("sdk_info"))), None)
+    return {"scans": len(infos), **first, "run": first_run, "differing": sum(1 for i in infos if {k: i.get(k) for k in keys} != first),
+            "starts": len(starts), "starts_without_info": sum(1 for v in starts.values() if not v["info"]),
+            "starts_lost_info": sum(1 for v in starts.values() if v["lost"])}
 
 
 def mode_check(seen: dict, lidar: dict) -> dict:
     """The hardware day's mode verdict (lead decision 2026-12-07): ``ok``; ``ultra_no_clearing`` (an Ultra answer
     while clearing is on: switch to Standard with SWITCH_LINE, then run this again); ``mode_facts_mismatch`` (the
     answer is not the one lidar.yaml's scan_mode row names); ``no_nr1`` (a plain answer with clearing on whose ranges
-    are not nr1 -- an image before patch 0003, or a start whose info changed: no clearing either); ``start_changed``
-    (the scans' sdk_info differed within the window); ``no_sdk_info`` (no scan said -- the raw source, or a driver
-    before patch 0002)."""
+    are not nr1 -- an image before patch 0003: no clearing either); ``start_changed`` (the window held more than one
+    driver start, a start without sdk_info or one that stopped carrying it, or differing sdk_info -- checked before
+    the rest: which start's answer counts is unknown, run the check again); ``no_sdk_info`` (no scan said -- the raw
+    source, or a driver before patch 0002)."""
     mode = lidar.get("scan_mode")
     row = (lidar.get("scan_modes") or {}).get(mode) or {}
     clearing = float((lidar.get("no_return") or {}).get("clear_m") or 0.0) > 0
@@ -131,12 +149,13 @@ def mode_check(seen: dict, lidar: dict) -> dict:
     ans = seen.get("ans_type")
     if not seen.get("scans") or ans is None:
         return {**out, "verdict": "no_sdk_info"}
-    if row and ans != row.get("ans_type"):  # first: under a Standard file an Ultra answer is no switch to make
+    if (seen.get("differing") or seen.get("starts", 1) > 1 or seen.get("starts_without_info")
+            or seen.get("starts_lost_info")):
+        return {**out, "verdict": "start_changed"}
+    if row and ans != row.get("ans_type"):  # under a Standard file an Ultra answer is no switch to make
         return {**out, "verdict": "mode_facts_mismatch"}
     if ans in ULTRA_ANS and clearing:
         return {**out, "verdict": "ultra_no_clearing", "switch": SWITCH_LINE}
-    if seen.get("differing"):
-        return {**out, "verdict": "start_changed"}
     if clearing and seen.get("ranges") != "nr1":
         return {**out, "verdict": "no_nr1"}
     return {**out, "verdict": "ok"}
@@ -157,10 +176,15 @@ def mode_lines(check: dict) -> list:
         return [head, f"WARNING: lidar.yaml {check['scan_mode']} expects ans_type "
                       f"{check['expected'].get('ans_type', 0):#x}: the scan_modes row or the device differs"]
     if v == "start_changed":
-        return [head, f"WARNING: {seen.get('differing')} scans carried another scan_sdk_info: run this check again"]
+        return [head, f"WARNING: the driver restarted or changed format in the window ({seen.get('starts')} starts, "
+                      f"{seen.get('differing')} scans with another scan_sdk_info, "
+                      f"{seen.get('starts_without_info', 0) + seen.get('starts_lost_info', 0)} starts without one): "
+                      "run this check again"]
     if v == "no_nr1":
         return [head, "WARNING: ranges not nr1 -- no no-return clearing (the scan image without patch 0003?)"]
-    return [head, "scan mode ok" + (" (no-return clearing active)" if check["clearing_on"] else "")]
+    # what this check sees is the node's range format, not clearing itself (the layer's gates decide that)
+    return [head, "scan mode ok" + (" (ranges nr1: no-return beams are marked for clearing)" if check["clearing_on"]
+                                    else "")]
 
 
 def main(argv=None) -> int:
@@ -204,11 +228,11 @@ def main(argv=None) -> int:
                                            yaml.safe_load(Path(args.mode_check).read_text(encoding="utf-8")))
         lines = mode_lines(summary["mode_check"])
     text = json.dumps(summary, indent=2)
+    if args.out:  # first: a failed write ends here, before any verdict line is printed (Codex impl r1 P2-4)
+        Path(args.out).write_text(text + "\n", encoding="utf-8")
     print(text)
     for line in lines:
         print(line, file=sys.stderr)
-    if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
     return 0
 
 

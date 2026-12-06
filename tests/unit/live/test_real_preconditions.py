@@ -261,6 +261,33 @@ def test_standard_expects_nr1_and_sensitivity_nan0(site):
     assert rp.expected_ranges(site.facts()) == "nr1"
 
 
+def test_an_answer_outside_the_patch_whitelist_expects_nan0(site):
+    """Codex implementation r1 P3: patch 0003 marks only 0x81/0x82/0x83/0x85 nr1; any other answer is nan0."""
+    assert rp.NR1_ANS == (0x81, 0x82, 0x83, 0x85)
+
+    def odd(d):
+        d["scan_modes"]["Sensitivity"]["ans_type"] = 0x87
+        d["timing"]["applies_to"]["ans_type"] = 0x87
+    _edit_lidar(site, odd)
+    assert rp.expected_ranges(site.facts()) == "nan0"
+
+
+def test_the_calibration_policy_hash_is_the_one_gather_binds():
+    """Codex implementation r1 P2-5: the before/after comparison a lidar-mount write makes reads the policy as gather
+    does; a mount change moves it."""
+    f = rp.gather(lidar_path=REAL / "lidar.yaml", imu_path=REAL / "imu.yaml", settings_path=REAL / "autonomy.yaml",
+                  s10a_path=REAL / "s10a.yaml", layer_path=REAL / "obstacle_layer_real.yaml",
+                  budget_path=REAL / "obstacle_layer.yaml", vehicle_path=REAL / "vehicle.yaml",
+                  watch_path=REAL / "safety_watch.yaml")
+    data = (REAL / "lidar.yaml").read_bytes()
+    sha = rp.no_return_policy_sha256_of(data, REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml")
+    assert sha is not None and sha == f.no_return_policy_sha256
+    assert data.count(b"  xyz: [0.22, 0.0, 1.05]") == 1
+    moved = data.replace(b"  xyz: [0.22, 0.0, 1.05]", b"  xyz: [0.30, 0.05, 1.05]")
+    assert rp.no_return_policy_sha256_of(moved, REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml") != sha
+    assert rp.no_return_policy_sha256_of(b"[", REAL / "vehicle.yaml", REAL / "obstacle_layer_real.yaml") is None
+
+
 @pytest.mark.parametrize("key", ["scan_image_tag", "scan_image", "scan_mode", "scan_ranges",
                                  "no_return_policy_sha256"])
 def test_an_approval_without_the_scan_binds_is_refused(site, key):
