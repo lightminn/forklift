@@ -83,6 +83,8 @@ class PermissionLayer:
         self.calls.append((direction, cap_mps, path_end_slack_m))
         ev = t if evidence_s is None else evidence_s
         kw = {"path_end_slack_m": path_end_slack_m, "path_end_ahead_m": path_end_ahead_m} if path_end_slack_m else {}
+        # the stop-arc questions reach the real permission too (Codex PR-c round 5 P2)
+        kw.update(against_path_arc_only=against_path_arc_only, stop_arc_only=stop_arc_only)
         return self.permission.allowed_speed(ev, {"low": T}, current_pose=current_pose,
                                              curvature_inv_m=curvature_inv_m, direction=direction, footprint=FOOT,
                                              own_footprint=BODY, speed_cap_mps=cap_mps, **kw)
@@ -339,3 +341,115 @@ def test_a_b_approach_without_a_pocket_check_creeps_on_where_a_bare_approach_hol
     c, _, _ = core_at_end(standing_speed(), phase="approach", pocket=None, kind="A")
     out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.04, False, None)
     assert out.requested_speed == 0.0 and out.obstacle_hold
+
+
+# PR-c1 C1 (e) (transport plan PR-c, Codex PR-c rounds 2-3): with the real transport core, the cruise and return legs
+# ask the requested direction at its measured bound too -- a possible motion faster than the layer allows that way
+# holds, whatever the request -- with the D5 stages' two questions (outputs at no slack, outputs and reading together
+# at the end slack) at the current leg's end.
+def transport_core(speed, *occupied, phase="transport", left=LEFT, on=True):
+    c, layer, perm = core_at_end(speed, *occupied, phase=phase, left=left, pocket=None)
+    c.options.real_transport_core = on
+    return c, layer, perm
+
+
+@pytest.mark.parametrize("phase", ["transport", "return_home"])
+def test_a_motion_faster_than_the_layer_allows_the_asked_way_holds(phase):
+    """Residual 0 <= request 0.04 <= allowed (~0.052, 30 mm before the end; ~0.065 with the 8 mm slack) < the
+    measured bound 0.08: the stop does not cover what the truck may already be doing -- the wheels hold."""
+    speed = SafetySpeed(0.05, 0.08, (1,))
+    c, _, _ = transport_core(speed, phase=phase, left=0.03, on=False)
+    out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.04, False, None)
+    assert out.requested_speed > 0.0 and not out.obstacle_hold  # before PR-c1: a positive DRIVE
+    assert 0.04 < out.allowed < 0.08, out
+    c, _, _ = transport_core(speed, phase=phase, left=0.03)
+    out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.04, False, None)
+    assert out.requested_speed == 0.0 and out.obstacle_hold and out.allowed == 0.0, out
+    assert out.why == "measured_over_allowed", out
+
+
+@pytest.mark.parametrize("phase", ["transport", "return_home"])
+def test_a_standing_truck_short_of_its_arrival_tolerance_starts_again(phase):
+    """A standing truck 40 mm before the leg end (outside the legs' 30 mm arrival tolerance): its reading's width
+    (~0.0209) is well inside what the layer allows there -- the possible-motion question does not stall it; it is asked
+    at the leg end's slack."""
+    c, layer, _ = transport_core(standing_speed(), phase=phase, left=0.04)
+    out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.04, False, None)
+    assert not out.obstacle_hold and out.requested_speed > 0.0, out
+    assert any(sl == MissionCore.POCKET_END_SLACK_M for _, _, sl in layer.calls)
+
+
+@pytest.mark.parametrize("phase", ["transport", "return_home"])
+def test_a_reading_and_an_unexpired_output_together_beyond_the_slack_hold(phase):
+    """Codex PR-c round 3 P1-1: 1 mm before the end, a bound 0.0156 alone passes the slack limit and an unexpired
+    0.018 alone passes the no-slack creep -- together (asked at the slack) they do not stop in time: held."""
+    c, _, _ = transport_core(SafetySpeed(0.01, 0.0156, (1,)), phase=phase, left=0.001)
+    c.state["outstanding_motion"] = {1: 0.018}
+    out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    assert out.requested_speed == 0.0 and out.obstacle_hold, out
+
+
+@pytest.mark.parametrize("phase", ["transport", "return_home"])
+def test_an_obstacle_just_beyond_a_leg_end_holds(phase):
+    """The slack is the path end's only: an obstacle just past the end still stops the standing truck's width."""
+    c, layer, perm = transport_core(standing_speed(), (1.36, 0.0), phase=phase, left=0.04)  # past the front (1.29)
+    assert perm.path_check.reached_end and perm.path_check.blocked is None  # the installed path: verified, clear end
+    assert perm.path_check.first_unknown_m is None
+    arc_, why_ = layer.limit(T, current_pose=(0.0, 0.0, 0.0), curvature_inv_m=0.0, direction=1, loaded=False,
+                             cap_mps=0.03, stop_arc_only=True)
+    assert arc_ < 0.03 and why_ == "occupied", (arc_, why_)  # its stop arc: blocked
+    layer.calls.clear()
+    out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.04, False, None)
+    assert out.requested_speed == 0.0 and out.obstacle_hold, out
+
+
+def test_the_slack_is_only_for_the_installed_paths_direction():
+    """Codex PR-c round 5 P2: a request against the current leg's direction is asked without the end slack."""
+    c, layer, _ = transport_core(SafetySpeed(0.0, 0.03, (1,)), left=0.04)
+    c.trackers["transport"] = LegTo((0.04, 0.0, 0.0), direction=-1)
+    c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.04, False, None)
+    assert not any(sl for _, _, sl in layer.calls), layer.calls
+    c, layer, _ = transport_core(SafetySpeed(0.0, 0.03, (1,)), left=0.04)
+    c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.04, False, None)
+    assert any(sl == MissionCore.POCKET_END_SLACK_M for _, _, sl in layer.calls), layer.calls
+
+
+class NearGoal(LegTo):
+    """A leg on its last straight (the transport's delivery straight: the permission not acting)."""
+
+    def remaining_to_goal_m(self):
+        return 0.05
+
+
+def c1_core(speed, *occupied, phase, sign, left=0.0085):
+    """The truck at the origin facing +x, the layer's path ``left`` long in direction ``sign`` (a reverse leg runs
+    toward -x), the leg ending there -- a C1 stretch (extract, withdraw, the delivery straight)."""
+    perm = DrivePermission(CONFIG)
+    path = np.array([[0.0, 0.0, 0.0], [sign * left, 0.0, 0.0]])
+    perm.update(grid(*occupied), path, FOOT, BODY, current_pose=(0.0, 0.0, 0.0), direction=sign)
+    perm.path_direction = sign  # as the real layer sets it with the path (real_layer 508)
+    c, _ = permission_core(speed, phase=phase, pocket_check=None)
+    c.options.real_transport_core = True
+    c.trackers[phase] = NearGoal((sign * left, 0.0, 0.0), direction=sign)
+    layer = PermissionLayer(perm)
+    c.obstacle["layer"] = layer
+    return c, layer, perm
+
+
+@pytest.mark.parametrize("phase,sign", [("transport", 1), ("extract", -1), ("withdraw", -1), ("extract", 1)])
+def test_a_two_direction_standing_reading_restarts_short_of_a_c1_end(phase, sign):
+    """Codex PR-c round 5 P1-1: in a C1 stretch a standing two-direction reading (bound ~0.0209) 8.5 mm before the
+    end -- the way against the path is the reading's alone, asked at its own stop arc: no hold."""
+    c, _, _ = c1_core(standing_speed(), phase=phase, sign=sign)
+    assert not c.permission_acting()[0] or phase == "extract"
+    out = c.permission(T, (0.0, 0.0, 0.0), 0.0, sign * 0.02, False, None)
+    assert not out.obstacle_hold, out
+
+
+@pytest.mark.parametrize("phase,sign", [("transport", 1), ("extract", -1)])
+def test_an_obstacle_in_the_opposite_stop_arc_still_holds_in_a_c1_stretch(phase, sign):
+    """The opposite way's own stop arc blocked (just past the body's other end): held."""
+    behind = (-0.20, 0.0) if sign > 0 else (1.33, 0.0)
+    c, _, _ = c1_core(standing_speed(), behind, phase=phase, sign=sign)
+    out = c.permission(T, (0.0, 0.0, 0.0), 0.0, sign * 0.02, False, None)
+    assert out.obstacle_hold and out.requested_speed == 0.0, out
