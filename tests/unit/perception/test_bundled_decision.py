@@ -381,3 +381,13 @@ def test_c_fits_that_chain_through_a_middle_one_are_two_faces_in_any_order():
     for order in ((0.0, 0.02, 0.04), (0.02, 0.0, 0.04), (0.04, 0.02, 0.0)):
         reads = [_f(*(_e(0.80, y) for y in order))] * 6
         assert _c(reads).status == "c_ambiguous", order
+
+
+# --- Codex 10b-3a impl round 5 ---------------------------------------------------------------------------------------
+def test_c_a_tie_of_equal_and_opposite_yaws_is_the_same_vote_in_either_order():
+    """P2: two equally scored fits at the same place, 1.4 deg either side of B's face: the same one votes."""
+    lo, hi = _e(0.80, 0.0, -1.4), _e(0.80, 0.0, 1.4)
+    a = _c([_f(lo, hi)] * 6)
+    b = _c([_f(hi, lo)] * 6)
+    assert a.status == b.status == "c_result" and a.face == pytest.approx(b.face)
+    assert a.face[2] == pytest.approx(math.radians(-1.4))

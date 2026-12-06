@@ -441,11 +441,12 @@ def rival_status(rivals, window: Range, rng: Range | None, deck_depth_m: float |
 
 
 def _tie_key(e: Entry, win: Range):
-    """A same-face vote's order: the fewest reasons, then the nearest to B's face in its own frame (distance, yaw,
-    lateral, along) -- the same under any correction that moves the reads and B's face together."""
+    """A same-face vote's order: the fewest reasons, then the nearest to B's face in its own frame (distance, |yaw|,
+    lateral, along, signed yaw) -- the same under any correction that moves the reads and B's face together, and
+    total for distinct poses (Codex 10b-3a impl round 5 P2: equal and opposite yaws)."""
     a, b = _local(win, e.x, e.y)
     d = _wrap(e.yaw - win.yaw)
-    return len(e.reasons), round(math.hypot(a, b), 9), round(abs(d), 9), round(b, 9), round(a, 9)
+    return len(e.reasons), round(math.hypot(a, b), 9), round(abs(d), 9), round(b, 9), round(a, 9), round(d, 9)
 
 
 def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None, deck_depth_m: float | None = None,
