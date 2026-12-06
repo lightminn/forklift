@@ -1618,3 +1618,46 @@ def test_leg_obstacles_are_what_each_leg_search_checks():
     assert rects[-1] == zone and bounds == box
     with pytest.raises(ValueError):
         pallet_mission.leg_obstacles("approach", scenario, geometry)
+
+
+def _stage_grids_scenario():
+    return TransportScenario(0, Pose2D(-1.5, 0.0, 0.0), PalletSite(2.5, 0.0, 0.0), PalletSite(2.0, -2.5, 0.0), (),
+                             Bounds(-4.0, 5.0, -4.0, 4.0))
+
+
+def _grid(fill: bool):
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    return OccupancyGrid(-4.0, -4.0, 0.05, np.full((180, 160), fill, dtype=bool))
+
+
+@pytest.mark.parametrize(("stage", "failed"), [("approach", "approach_search"),
+                                               ("approach_straight", "approach_straight"),
+                                               ("insert", "insert"), ("extract", "extract"),
+                                               ("later", "transport_search_tight")])
+def test_stage_occupancy_gives_each_stage_its_own_grid(stage, failed):
+    """10b-3b (plan, Codex 3b plan round 2 P2-2): ``stage_occupancy`` replaces the grid of one stage group only --
+    a fully occupied grid there fails exactly that stage, every earlier one planning on the shared grid."""
+    scenario, clear = _stage_grids_scenario(), _grid(False)
+    trace: list = []
+    plan = plan_transport(scenario, occupancy=clear, return_to=scenario.start_rear, trace=trace,
+                          stage_occupancy={stage: _grid(True)})
+    assert not plan.success, plan.status
+    assert trace[-1]["stage"] == failed, (trace[-1], plan.status)
+
+
+def test_stage_occupancy_none_or_the_shared_grid_changes_nothing():
+    scenario, clear = _stage_grids_scenario(), _grid(False)
+    base = plan_transport(scenario, occupancy=clear, return_to=scenario.start_rear)
+    assert base.success, base.status
+    same = plan_transport(scenario, occupancy=clear, return_to=scenario.start_rear, stage_occupancy=None)
+    every = plan_transport(scenario, occupancy=clear, return_to=scenario.start_rear,
+                           stage_occupancy={k: clear for k in pallet_mission.STAGE_GRID_KEYS})
+    for other in (same, every):
+        for name in ("approach", "insert", "extract", "transport", "withdraw", "return_home"):
+            np.testing.assert_array_equal(np.asarray(getattr(base, name).poses), np.asarray(getattr(other, name).poses))
+
+
+def test_stage_occupancy_rejects_an_unknown_stage():
+    with pytest.raises(ValueError, match="stage_occupancy"):
+        plan_transport(_stage_grids_scenario(), occupancy=_grid(False), stage_occupancy={"lift": _grid(False)})
