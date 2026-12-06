@@ -242,20 +242,21 @@ def test_level_top_is_the_largest_float_the_quantizer_keeps_on_the_level():
     assert 3 * Q > cr.level_top(3, Q)  # 0.037500000000000006 already rounds to level 4
 
 
-@pytest.mark.parametrize("target,n", [(0.0624, 5), (0.0625, 5), (0.0375 - 1e-11, 3), ("top3", 3)])
+@pytest.mark.parametrize("target,n", [(0.0624, 5), (0.0625 - 1e-11, 5), (0.0375 - 1e-11, 3)])
 def test_the_radius_is_exact_so_its_quarter_cell_is_not_rounded_up(target, n):
-    """Codex 3a-ii impl rounds 3-5 P2: a radius just under (62.4 mm) or exactly on (62.5 mm) a quarter-cell level stays
-    on it (62.5 mm). A 1 mm search returned 63 mm and a 1e-9 m bound 62.500000007 mm, both level 75 mm; snapping to
-    ``3 * 0.0125`` gave 0.037500000000000006, level 50 mm. Each is a rectangle about 13 mm wider a side that cleared
-    the next cell, which the exact one keeps OCCUPIED."""
-    target = cr.level_top(3, Q) if target == "top3" else target
+    """Codex 3a-ii impl rounds 3-5 P2: a radius just under a quarter-cell level (62.4 mm, 1e-11 m under 62.5 mm or
+    37.5 mm) stays on it. A 1 mm search returned 63 mm and a 1e-9 m bound 62.500000007 mm, both level 75 mm; snapping
+    to ``3 * 0.0125`` gave 0.037500000000000006, level 50 mm. Each is a rectangle about 13 mm wider a side that
+    cleared the next cell, which the exact one keeps OCCUPIED. (A tie within ``ROUNDOFF_M`` of the top counts on the
+    level above: ``test_a_tie_within_the_roundoff_counts_on_the_level_above``.)"""
     bound, exact = bound_for_fixed_point(target)
     cfg = grid_config(sensor_bound_m=bound)
     assert exact == pytest.approx(target, abs=1e-12)
     m = raster_margin_m(cfg, rho_m=2.0, range_m=2.2, lidar_m=0.2)
     assert m["radius_m"] == pytest.approx(exact, abs=1e-8) and m["level_m"] == pytest.approx(n * Q)
     assert math.ceil(m["radius_m"] / Q) == n
-    # whatever the search grid's alignment with the boundary (its top end moves the points)
+    # whatever the search grid's alignment with the boundary (its top end moves the points; the helper alone, no
+    # roundoff allowance, at the exact tops too)
     e, psi = cfg.error.at(3.0)
     s2 = 2 * math.sin(psi / 2)
 
@@ -393,6 +394,33 @@ def test_cells_marked_by_nearer_points_read_at_the_marking_range_lie_inside_the_
     assert (state == OCCUPIED).any()
     out = exempt_region(Snap(cfg.resolution_m, cfg.x_min_m, cfg.y_min_m, state, np.zeros(cfg.shape), 0.0), region)
     assert not (out.state == OCCUPIED).any()
+
+
+@pytest.mark.parametrize("n", [3, 5])
+def test_a_tie_within_the_roundoff_counts_on_the_level_above(n):
+    """The stated rule (Codex 3a-ii impl round 7): ``_marks`` computes a hit's rear distance from map coordinates, so a
+    radius within ``ROUNDOFF_M`` of a level top is not known to stay under it; the region takes the level above."""
+    bound, exact = bound_for_fixed_point(cr.level_top(n, Q))
+    m = raster_margin_m(grid_config(sensor_bound_m=bound), rho_m=2.0, range_m=2.2, lidar_m=0.2)
+    assert math.ceil(m["radius_m"] / Q) == n + 1
+
+
+def test_a_return_at_the_marking_cap_from_a_translated_pose_is_held():
+    """Codex 3a-ii impl round 7 P2: a 2.0 m return (the cap), the LiDAR 20 mm ahead of the axle, the truck at
+    (-55.5, 81.25, -2.2): ``_marks``' map-coordinate rear distance is 2.0200000000000005 m, over the 2.02 m cap, and its
+    radius rounds to level 6 where the clamped one stays on level 5. The margin covers it."""
+    rx, ry, yaw = -55.5, 81.25, -2.2
+    bound = 0.03442000538666559  # found by search: the clamped radius on level 5, _marks' on level 6
+    cfg = grid_config(sensor_bound_m=bound, max_mark_m=2.0)
+    c, s = math.cos(yaw), math.sin(yaw)
+    lx, ly = rx + c * 0.02, ry + s * 0.02
+    geo = ((rx, ry, yaw), (lx, ly, yaw), np.array([2.0]), np.array([c]), np.array([s]), np.array([True]),
+           np.array([np.inf]))
+    marks = ObstacleGrid(cfg)._marks(None, cfg.occupied_max_age_s, geo)  # noqa: SLF001
+    produced = float(marks[2][0])
+    assert math.hypot(marks[0][0] - rx, marks[1][0] - ry) > 2.02 and math.ceil(produced / Q) == 6
+    m = raster_margin_m(cfg, rho_m=2.02, range_m=2.0, lidar_m=0.02)
+    assert m["radius_m"] >= produced and math.ceil(m["radius_m"] / Q) >= 6
 
 
 def test_a_read_one_float_above_a_level_top_that_is_still_consistent_keeps_the_higher_level():

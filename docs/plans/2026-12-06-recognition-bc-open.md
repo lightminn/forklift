@@ -524,8 +524,9 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
     a step larger radius, `max_mark_m` caps the measured range and rear distance but not a nearer point's
     displacement, and the radius is found to 1e-9 m and resolved against the top of the quarter-cell level it may
     straddle, as the grid's own quantizer rounds it, so its level is not rounded up -- in `_marks`' own float
-    arithmetic, the floats just above the level top checked before snapping to it; Codex 3a-ii impl rounds 1-6 P2),
-    plus the farthest corner of the cells
+    arithmetic, the floats just above the level top checked before snapping to it, and the rear distance given
+    1e-9 m for `_marks` computing it from map coordinates, so a tie within that counts on the level above; Codex
+    3a-ii impl rounds 1-7 P2), plus the farthest corner of the cells
     `_mark_disks` marks; rho = the handoff rear to the outline's far corner + the
     operating speed cap x `occupied_max_age_s`, range = rho + the LiDAR offset (Codex 3a-ii plan rounds 1-2 P2).
   - Frozen with `register_serial`: the rectangle, the pose part, the pose error, the allowance, the correction,
@@ -826,3 +827,4 @@ runs29 for each PR (shared simulator boundary).
 | Codex 3a-ii impl round 4 | P2: a maximum exactly on a level boundary comes back 1e-9 m over and rounds a level up. P3: the age-table test hit the negative-distance check. | The last unresolved interval settles on the boundary under it when the radius there is not above it and rises less than the distance over the rest; 62.5 mm exact tie tested at several grid alignments; the age test uses an age past the table. |
 | Codex 3a-ii impl round 5 | P2: the snapped boundary `3 x 0.0125` is 0.037500000000000006, which the quantizer puts on the next level. | `level_top(n, q)`: the largest float `ceil(r / q)` keeps on level n; 37.5 mm (just under and the exact top) tested at six alignments, failing on the old snap. |
 | Codex 3a-ii impl round 6 | P2: the endpoint check does not prove the floats above the level top inconsistent; one ULP above 150 mm stays consistent and marks 162.5 mm. | `radii` in `_marks`' order (`e + bound + 2 rho sin(psi/2)`); the 64 floats above the top checked one by one before snapping; a searched case (150 mm, rho 0.93 m) where the top and its successor are both consistent keeps level 13, level 12 without the check. |
+| Codex 3a-ii impl round 7 | P2: `_marks` computes the rear distance from map coordinates (2.0200000000000005 m for a 2.0 m return 20 mm ahead), over the helper's 2.02 m cap, and its radius rounds a level up. | `ROUNDOFF_M` = 1e-9 m added to the rear distance (map coordinates of 100 m give ~1e-13 m); stated rule: a radius tied with a level top within it counts on the level above (the round 4-5 exact-tie cases now take the level above; the just-under cases stay); a translated-pose regression through `_marks`, level 5 without the allowance. |

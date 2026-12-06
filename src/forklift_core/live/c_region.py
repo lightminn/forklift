@@ -36,6 +36,9 @@ SEARCH_POINTS = 2001                     # the raster radius search: points per 
 SEARCH_TOL_M = 1e-9                      # ... down to this width (the radius is exact to it)
 SEARCH_BUDGET = 64                       # intervals refined at most; past it an interval counts at its upper end
 SUCCESSORS = 64                          # floats above a level top checked one by one before the radius snaps to it
+# what ``_marks`` may add to a hit's rear distance by computing it from map coordinates (a few ulps of a coordinate:
+# 1e-13 m at 100 m); the bound takes 1e-9 m, so a radius tied with a level top within it counts on the level above
+ROUNDOFF_M = 1e-9
 
 
 def _wrap(a: float) -> float:
@@ -201,12 +204,15 @@ def raster_margin_m(config, *, rho_m: float, range_m: float, lidar_m: float) -> 
     cap = float(config.max_mark_m)  # a read past it marks nothing: the bound is never taken beyond it
     rho_cap = cap + lid  # nor is a marked hit farther than that from the rear axle
     def radii(x):
-        # ``_marks``' own arithmetic and order: r_odo (= e at rho 0) + the range bound + 2 rho sin(psi / 2)
+        # ``_marks``' own arithmetic and order: r_odo (= e at rho 0) + the range bound + 2 rho sin(psi / 2), its rho
+        # computed from map coordinates and so up to ``ROUNDOFF_M`` over the cap (Codex 3a-ii impl round 7 P2); the
+        # measured range is the scan's own number, compared with the cap as it is
         bound_ = np.asarray(config.sensor_bound_at(np.minimum(rng + x, cap)), dtype=float)
-        return e + bound_ + 2 * np.minimum(rho + x, rho_cap) * np.sin(psi / 2)
+        return e + bound_ + 2 * (np.minimum(rho + x, rho_cap) + ROUNDOFF_M) * np.sin(psi / 2)
 
     # no radius above it, so no consistent x (a femtometre for the evaluation order)
-    top = e + float(config.sensor_bound_at(np.array(cap))) + 2 * rho_cap * math.sin(psi / 2) + 1e-15
+    top = (e + float(config.sensor_bound_at(np.array(cap))) + 2 * (rho_cap + ROUNDOFF_M) * math.sin(psi / 2)
+           + 1e-15)
     res = config.resolution_m
     r = _largest_consistent_radius(radii, top, res / 4)
     level = math.ceil(r / (res / 4)) * (res / 4)
@@ -265,7 +271,7 @@ def c_budget(fit, *, recog, drift, tracker: dict, axle_to_fork_tip_m: float, tar
             "warnings": [] if fits else ["d7_budget"]}
 
 
-__all__ = ["APPROACH_GAP_M", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "SEARCH_TOL_M", "TRACKER_LATERAL_M",
+__all__ = ["APPROACH_GAP_M", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "ROUNDOFF_M", "SEARCH_TOL_M", "TRACKER_LATERAL_M",
            "TRACKER_YAW_RAD", "c_budget", "compose", "drift_term", "far_corner_m", "grow", "level_top", "pose_error",
            "pose_rect",
            "raster_margin_m", "recognition_term"]
