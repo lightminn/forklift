@@ -238,8 +238,12 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
     model's."""
     accel = float(settings["drive_acceleration_mps2"])
     # cusp_heading_hold_phases (): no phase holds a cusp heading miss for the Isaac watch, whose candidate checks the
-    # real layer has not (transport plan PR-a 3 -- the real cusp monitor judges the stall instead)
+    # real layer has not (transport plan PR-a 3 -- the real cusp monitor judges the stall instead). real_cusp_release_*
+    # (real cusp continue, lead 2026-12-06, bound with Codex): a return_home cusp missed by up to 0.070 rad (4 deg;
+    # the cusp's 3 cm / 8 mm acceptance unchanged) is held, judged again on a measured stand and released to the next
+    # leg with a warning; approach and transport are left out (the delivery straight drops the permission's output cap)
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
+            "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,
             "observe_replans_per_leg": 0, "drive_geometry": None, "rear_axle_offset_m": float(rear_offset_m),
@@ -1522,6 +1526,16 @@ def real_layer_cfg(layer_cfg: dict, lidar) -> dict:
     return out
 
 
+def layer_grid_for(grid_cfg, client, *, replay: bool):
+    """The layer's grid for this run: the synthetic HIL run (no self mask to confirm) frees the cells under the body on
+    the beams alone (GridConfig.inside_free_observed, HIL 2026-12-06 hold:unknown); the operating run and a replay of
+    recorded real scans (a HIL client too) keep the layer file's value until the hardware day's real-scan check
+    (Codex boundary round 5 P2)."""
+    if client is Client.HIL and not replay and not grid_cfg.inside_free_observed:
+        return replace(grid_cfg, inside_free_observed=True)
+    return grid_cfg
+
+
 def _layer_sensors(layer_cfg: dict) -> dict:
     out = {}
     for s in layer_cfg.get("sensors") or ():
@@ -1631,6 +1645,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                             scan_period_s=scan_period_s, state_delay_s=state_delay_s,
                                             v_scan_mps=1.5 * float(cfg.max_speed_mps), kappa_max_inv_m=kappa,
                                             hall=hall)
+    grid_cfg = layer_grid_for(grid_cfg, sources.client, replay=prep.replay is not None)
     hull = prep.geometry.unloaded_footprint
     body = Footprint(prep.body_front_m, hull.rear_m, hull.half_width_m)
     worker = ThreadWorker() if layer_worker is None else layer_worker

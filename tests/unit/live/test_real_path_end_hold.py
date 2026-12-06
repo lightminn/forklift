@@ -78,7 +78,8 @@ class PermissionLayer:
         return self.permission.snapshot
 
     def limit(self, t, *, current_pose, curvature_inv_m, direction, loaded, cap_mps, evidence_s=None,
-              path_end_slack_m=0.0, path_end_ahead_m=None):
+              path_end_slack_m=0.0, path_end_ahead_m=None, against_path_arc_only=False,
+              stop_arc_only=False):
         self.calls.append((direction, cap_mps, path_end_slack_m))
         ev = t if evidence_s is None else evidence_s
         kw = {"path_end_slack_m": path_end_slack_m, "path_end_ahead_m": path_end_ahead_m} if path_end_slack_m else {}

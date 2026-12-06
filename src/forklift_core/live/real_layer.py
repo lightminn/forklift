@@ -119,6 +119,14 @@ def exempt_region(snapshot, region):
     return replace(snapshot, state=state, free_stamp=stamp)
 
 
+def _strict_bool(section: dict, key: str, default: bool) -> bool:
+    """A YAML key that must be a real boolean: a quoted "false" is a str and would read True through bool()."""
+    value = section.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"grid.{key} must be true or false, not {value!r}")
+    return value
+
+
 def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: float, scan_period_s: float,
                        state_delay_s: float, v_scan_mps: float, kappa_max_inv_m: float, hall) -> tuple:
     """(GridConfig, PermissionConfig) for the real layer (design 1.1-1.2): the age table takes the scan timing
@@ -140,6 +148,7 @@ def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: flo
         free_use_age_s=use_age, sensor_bound_m=float(layer["noise_cut_m"]), free_r_cap_m=float(g["free_r_cap_m"]),
         free_rho_m=float(g["free_rho_m"]), close_gap_m=float(g.get("close_gap_m", 0.0)),
         free_min_width_m=float(g.get("free_min_width_m", 0.0)), taper_m=float(g.get("taper_m", 0.0)),
+        inside_free_observed=_strict_bool(g, "inside_free_observed", False),
         # the configured range error model (Codex 5a impl round 5 P2-2: a2_spec widens the far returns' bound)
         range_bound_model=str((layer.get("range_noise") or {}).get("model", "const")),
     )
@@ -541,6 +550,8 @@ class RealLayer:
             # the path check ran in the worker (Codex 5a impl P2-5): installed as DrivePermission.update would
             perm = self.permission
             perm.snapshot, perm.path_check, perm._driven_since_m = self.snapshot, result["check"], 0.0  # noqa: SLF001
+            # the direction the check was walked in: a possible motion the other way is held to its stop arc only
+            perm.path_direction = 1 if int(job["direction"]) > 0 else (-1 if int(job["direction"]) < 0 else 0)
             start = job.get("odom_travel")
             if start is not None and odom_travel is not None:
                 perm.advance(float(odom_travel) - start)  # the path driven, not the straight line (P2-3)
@@ -598,11 +609,14 @@ class RealLayer:
 
     def limit(self, now_s: float, *, current_pose, curvature_inv_m: float, direction: int, loaded: bool,
               cap_mps: float, ignore_correction: bool | None = None, evidence_s: float | None = None,
-              path_end_slack_m: float = 0.0, path_end_ahead_m: float | None = None):
+              path_end_slack_m: float = 0.0, path_end_ahead_m: float | None = None,
+              against_path_arc_only: bool = False, stop_arc_only: bool = False):
         """``evidence_s`` (5d, design 7.1 6): the instant the evidence must still hold at -- the scans' and the FREE
         evidence's ages are judged there (the latest write of this tick's DRIVE); the installs and the watchdog's
         deadlines, which change state, at ``now_s``. None: ``now_s`` (as before). ``path_end_slack_m``,
-        ``path_end_ahead_m``: ``DrivePermission.allowed_speed``'s (U3e-1b), after every check here."""
+        ``path_end_ahead_m``, ``against_path_arc_only``, ``stop_arc_only``: ``DrivePermission.allowed_speed``'s
+        (U3e-1b; the possible motion against the path's direction and the stop arc alone, HIL 2026-12-06), after every
+        check here."""
         ev = float(now_s) if evidence_s is None else float(evidence_s)
         if self.installing(ignore_correction):
             return 0.0, "snapshot_installing"
@@ -618,6 +632,10 @@ class RealLayer:
             kw["path_end_slack_m"] = float(path_end_slack_m)
             if path_end_ahead_m is not None:
                 kw["path_end_ahead_m"] = float(path_end_ahead_m)
+        if against_path_arc_only:
+            kw["against_path_arc_only"] = True
+        if stop_arc_only:
+            kw["stop_arc_only"] = True
         return self.permission.allowed_speed(ev, self.last_scan_s, current_pose=current_pose,
                                              curvature_inv_m=curvature_inv_m, direction=direction,
                                              footprint=footprint, own_footprint=own, speed_cap_mps=cap_mps, **kw)
