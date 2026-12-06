@@ -1192,6 +1192,9 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                axis_watch_times=[list(d) for d in loop.axis_watch_times], results=list(loop.session.results),
                permit=loop.permit.state, permit_reason=loop.permit.reason, counts=dict(sources.counts),
                slam_counts=dict(getattr(sources.slam, "counts", {}) or {}),
+               # bundle 5a: the scan source's and the layer's own counts (single-frame drops, sparse and empty scans)
+               scan_counts=dict(getattr(sources.scans, "counts", {}) or {}),
+               layer_counts=dict(getattr(run.layer, "counts", {}) or {}),
                reloc_dropped=dict(loop.reloc_dropped),
                # PR 7 design 6.1, 7 (7c-2b): the seeds, the F1 block and its events, and the missions counted for the
                # F1 and validation figures (f1-bypassed ones left out)

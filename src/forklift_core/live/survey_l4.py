@@ -207,12 +207,22 @@ def _block(verdict: str, reason: str | None, inputs: L4Inputs | None = None, **k
 
 
 def _deliver(source, gate, got, sensors, counts) -> None:
-    """``real_run.deliver_scans``'s intake: each scan the source handed over through the layer's intake check, and
-    only an accepted one on to SLAM (the same scan)."""
-    from forklift_core.live.real_layer import VALID_FRACTION_MIN, intake_refusal
+    """``real_run.deliver_scans``'s intake: each scan the source handed over through the layer's structural check, and
+    only one SLAM would take on to SLAM (the same scan). Bundle 5a: a scan with no valid beam that is not the truck's
+    own is the layer's ``empty_scan``; a sparse one (``valid_fraction`` below the minimum) the operating layer takes
+    as obstacle evidence but never offers SLAM, so here it is counted (``too_few_valid_beams``) and not offered --
+    the start check's input as before. (The layer's empty test also reads the grid's range and height-band rules,
+    which bear on obstacle evidence only, not on the returns SLAM matches.)"""
+    import numpy as np
+
+    from forklift_core.live.real_layer import VALID_FRACTION_MIN, _beam_valid, intake_refusal, valid_fraction
 
     for scan in got:
-        why = intake_refusal(scan, sensors, VALID_FRACTION_MIN)
+        why = intake_refusal(scan, sensors)
+        if why is None and not (_beam_valid(scan) & ~np.asarray(scan.self_hit, dtype=bool)).any():
+            why = "empty_scan"
+        if why is None and valid_fraction(scan) < VALID_FRACTION_MIN:
+            why = "too_few_valid_beams"
         if why is not None:
             counts[why] += 1
             continue

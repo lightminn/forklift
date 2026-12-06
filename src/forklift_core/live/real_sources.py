@@ -181,7 +181,7 @@ class RealScanSource:
             self.counts["tell_failed_at_end"] += 1
 
     def _advance(self, now: int) -> None:
-        from forklift_core.sensors.lidar_cfg import to_layer_scan
+        from forklift_core.sensors.lidar_cfg import FRAME_DEFECTS, to_layer_scan
 
         if self._advanced_at == now or self.fatal is not None:
             return
@@ -244,6 +244,13 @@ class RealScanSource:
             self._last_key = key
             self._producer = scan.producer_gen
             layer, lwhy = to_layer_scan(scan, self.cfg, self.start_ns, sensor=self.sensor)
+            if layer is None and lwhy in FRAME_DEFECTS:
+                # bundle 5a (Codex plan r1-r3): a defect of this one frame of a stream still bound to its source and
+                # clock -- that frame alone is dropped: no boundary, no feed generation, nothing delivered or told, so
+                # it refreshes no evidence and a run of them ends in the layer's own deadline (layer_overdue)
+                self.counts[f"layer_{lwhy}"] += 1
+                self.last_refusal = f"frame:{lwhy}"
+                continue
             if layer is None:
                 # the frame lost its qualification: the evidence boundary even within one producer generation
                 # (Codex U3 split round 2 P1) -- a new feed generation, so SLAM cuts what it holds of the earlier
