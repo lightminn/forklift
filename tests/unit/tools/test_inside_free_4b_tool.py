@@ -436,6 +436,50 @@ def test_the_picture_draws_what_the_operating_layer_uses_from_each_beam(tmp_path
 def test_the_drawn_picture_puts_the_far_return_in_its_full_view(tmp_path):
     # P3: the rendering itself -- its full panel's axes hold the 4 m return, its marks and lines are the layer's
     drawn = tool._picture(_pic_rec(), _four_beams(), tmp_path / "p.png", EVIDENCE)
-    (x_lo, x_hi), (y_lo, y_hi) = drawn["full_limits"]
+    x_lo, x_hi = drawn["full_xlim"]
     assert x_lo <= 4.22 <= x_hi and drawn["returns"] == 1 and drawn["clears"] == 2
     assert (tmp_path / "p.png").stat().st_size > 0
+
+
+# --- Codex PR-c2 impl round 9 -----------------------------------------------------------------------------------------
+def test_a_near_return_is_drawn_as_the_occupied_stretch_the_grid_marks(tmp_path):
+    # P2: a valid 0.15 m return is nearer than range_min -- the grid marks the beam from the sensor to range_min
+    import math
+
+    import numpy as np
+
+    from forklift_core.live.real_layer import RealScan
+
+    scan = RealScan(sensor="lidar", first_s=0.0, last_s=0.1, angles_rad=np.array([0.0, math.pi]),
+                    ranges_m=np.array([0.15, 3.0]), valid=np.array([True, True]), self_hit=np.array([False, False]),
+                    limit_m=np.array([5.7, 5.7]))
+    lay = tool.picture_layers(_pic_rec(), scan, EVIDENCE)
+    rmin = float(EVIDENCE[1].range_min_m)
+    assert 0.15 < rmin and len(lay["near"]) == 1
+    x0, y0, x1, y1 = lay["near"][0]
+    assert (x0, y0) == (0.22, 0.0) and math.isclose(x1, 0.22 + rmin) and math.isclose(y1, 0.0, abs_tol=1e-9)
+    drawn = tool._picture(_pic_rec(), scan, tmp_path / "n.png", EVIDENCE)
+    assert drawn["near"] == 1
+
+
+def test_the_full_panel_really_shows_the_far_return(tmp_path):
+    # P3: read back from the panel itself -- its applied x range and the red points it plotted
+    drawn = tool._picture(_pic_rec(), _four_beams(), tmp_path / "p.png", EVIDENCE)
+    x_lo, x_hi = drawn["full_xlim"]
+    pts = drawn["full_return_points"]
+    assert any(abs(x - 4.22) < 1e-9 and abs(y) < 1e-9 for x, y in pts), pts
+    assert x_lo <= 4.22 <= x_hi
+
+
+def test_an_endpoint_record_drawn_by_an_older_picture_rule_approves_nothing(tmp_path, monkeypatch, capsys):
+    # P2: the record names the picture rule; one drawn before the rule of now (no rule, or another) is refused --
+    # shot it again from its kept observation record to draw the picture of now
+    lo, hi = shots(tmp_path, monkeypatch, capsys)
+    rec = json.loads(lo.read_text())
+    assert rec["picture_rule"] == tool.PICTURE_RULE
+    del rec["picture_rule"]
+    lo.write_text(json.dumps(rec))
+    layer = layer_copy(tmp_path)
+    assert tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean")) == 2
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["refused"] == "shot_record_differs" and "picture_rule" in printed["keys"], printed

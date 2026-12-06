@@ -58,6 +58,10 @@ from forklift_core.sensors.scan_feed import ScanFeed  # noqa: E402
 LIDAR = REPO / "config" / "real" / "lidar.yaml"
 VEHICLE = REPO / "config" / "real" / "vehicle.yaml"
 LAYER = REPO / "config" / "real" / "obstacle_layer_real.yaml"
+# the picture's drawing rule, named in each endpoint record: a record drawn by another rule approves nothing -- shot it
+# again from its kept observation record (Codex PR-c2 impl round 9 P2). 3: the layer's marks, near stretches and clear
+# lengths over its whole range beside a body view
+PICTURE_RULE = 3
 
 
 def lidar_config(lidar_path, vehicle_path, layer_path):
@@ -166,7 +170,8 @@ def endpoint(record_path, state: str, end: str, lidar_path, vehicle_path, layer_
     g = layer.get("grid") or {}
     rec.update(observe_record={"path": str(Path(record_path).resolve()), "sha256": hashlib.sha256(raw).hexdigest()},
                lidar_sha256=lidar_sha, lidar_path=str(lidar_path),
-               view_m=max(float(g["max_mark_m"]), float(g["max_clear_m"])))  # the layer's beam range (round 7 P1)
+               view_m=max(float(g["max_mark_m"]), float(g["max_clear_m"])),  # the layer's beam range (round 7 P1)
+               picture_rule=PICTURE_RULE)
     return rec, scans, evidence
 
 
@@ -201,7 +206,7 @@ def picture_layers(rec: dict, scan, evidence) -> dict:
 
     sensors, grid_config = evidence
     x0, y0, _z, yaw = (float(v) for v in rec["mount"])
-    ok, _near, mark, clear_to = beam_use(scan, grid_config, sensors[scan.sensor][1])
+    ok, near, mark, clear_to = beam_use(scan, grid_config, sensors[scan.sensor][1])
     a = np.asarray(scan.angles_rad, float) + yaw
     r = np.asarray(scan.ranges_m, float)
     fin = np.isfinite(r)
@@ -211,12 +216,16 @@ def picture_layers(rec: dict, scan, evidence) -> dict:
 
     clears = [(x0, y0, x0 + c * np.cos(t), y0 + c * np.sin(t)) for c, t in zip(clear_to[ok], a[ok], strict=True)
               if c > 0.0]
-    return {"returns": pts(ok & mark), "masked": pts(fin & np.asarray(scan.self_hit, bool)), "clears": clears}
+    # a return nearer than range_min (or -inf): the grid marks the beam from the sensor to range_min (round 9 P2)
+    rmin = float(grid_config.range_min_m)
+    nears = [(x0, y0, x0 + rmin * np.cos(t), y0 + rmin * np.sin(t)) for t in a[ok & near]]
+    return {"returns": pts(ok & mark), "masked": pts(fin & np.asarray(scan.self_hit, bool)), "clears": clears,
+            "near": nears}
 
 
 def _picture(rec: dict, scan, path: Path, evidence) -> dict:
     """The scan in the rear-axle frame with the body outline, as the operating layer uses it (``picture_layers``):
-    marked returns red, the truck's own grey, clear lines faint. Two views: the whole range the operating layer uses (a
+    marked returns red, near stretches thick red, the truck's own grey, clear lines faint. Two views: the whole range the operating layer uses (a
     return 4 m ahead past the mast is in it, Codex round 7 P1) and the body. Returns what it drew."""
     import matplotlib
 
@@ -229,12 +238,17 @@ def _picture(rec: dict, scan, path: Path, evidence) -> dict:
     lay = picture_layers(rec, scan, evidence)
     full = full_view_limits(rec)
     fig, axes = plt.subplots(1, 2, figsize=(14, 7))
+    full_returns = None
     for k, ax in enumerate(axes):
         for cx0, cy0, cx1, cy1 in lay["clears"]:
             ax.plot([cx0, cx1], [cy0, cy1], "-", c="0.85", lw=0.4, zorder=0)
+        for nx0, ny0, nx1, ny1 in lay["near"]:
+            ax.plot([nx0, nx1], [ny0, ny1], "-", c="red", lw=2.0, zorder=2)
         for key, colour, label in (("masked", "0.6", "masked"), ("returns", "red", "return")):
             if len(lay[key]):
-                ax.scatter(lay[key][:, 0], lay[key][:, 1], s=4, c=colour, label=label)
+                sc = ax.scatter(lay[key][:, 0], lay[key][:, 1], s=4, c=colour, label=label)
+                if k == 0 and key == "returns":
+                    full_returns = sc
         ax.plot([-rear, front, front, -rear, -rear], [-half, -half, half, half, -half], "b-", label="body outline")
         ax.plot([x0], [y0], "k+", ms=12)
         ax.set_aspect("equal")
@@ -250,8 +264,13 @@ def _picture(rec: dict, scan, path: Path, evidence) -> dict:
     fig.suptitle(f"{rec['state']} {rec['end']}: height {rec['height_m'][0]:.4f}-{rec['height_m'][1]:.4f} m, "
                  f"{rec['scan']['returns_inside_body']} returns inside the body")
     fig.savefig(path, dpi=100)
+    # what the full panel shows, read back from it (round 9 P3): its applied x range and the red points it plotted
+    drawn = {"full_xlim": tuple(axes[0].get_xlim()), "returns": len(lay["returns"]), "clears": len(lay["clears"]),
+             "near": len(lay["near"]),
+             "full_return_points": ([] if full_returns is None
+                                    else [tuple(map(float, pt)) for pt in full_returns.get_offsets()])}
     plt.close(fig)
-    return {"full_limits": full, "returns": len(lay["returns"]), "clears": len(lay["clears"])}
+    return drawn
 
 
 def cmd_shot(args) -> int:
