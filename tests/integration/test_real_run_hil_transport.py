@@ -197,6 +197,8 @@ def answer_until_ended(c: Console, run: Runner, timeout_s: float) -> list:
                 if run.proc.poll() is not None:
                     return answered  # the run ended while asking
                 raise
+            if r["t"] == "reject" and r.get("reason") == "stale_operator_request":
+                continue  # the runner dropped that request between the status and the answer: wait for the next one
             assert r["t"] == "ack", r
             answered.append(op["kind"])
         time.sleep(0.05)
