@@ -30,7 +30,10 @@ side_faces: {value: null, source: null}             # item 10 (lead, 2026-12-03)
 front_row_walls_cm: {value: null, source: null}     # item 11 (a): the 42 face's four pocket walls at the face, from
                                                     # the deck's left outer edge, increasing: [left pocket left, left
                                                     # pocket right, right pocket left, right pocket right] (the middle
-                                                    # leg's width = the 3rd - the 2nd when not measured itself)
+                                                    # leg's width = the 3rd - the 2nd when not measured itself).
+                                                    # Null: the tool uses its labelled estimate [4.25, 18.75, 23.25,
+                                                    # 37.75] (tape legs centred on the photo outline) and C inserts
+                                                    # with fork_fit_estimated at 0.06 m/s
 pocket_ceiling_cm: {value: null, source: null}      # item 11 (b): [the lowest ceiling over the pockets anywhere along
                                                     # the depth (deck underside or a rib), its depth from the face]
 fork_trial: {value: null, source: null}             # item 12, row 10b: the real forks pushed into both 42 faces to the

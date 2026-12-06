@@ -16,7 +16,14 @@ it reads itself and the one odometry model it builds:
   the S10-A bytes the row was registered with (``s10a_sha256``, plan 2.7-2).
 
 Every refusal is ``precondition:site_bundle:<what>``, never bypassable: the way out is a new survey and registration
-(plan 2.8; the survey follows the calibration, plan 4)."""
+(plan 2.8; the survey follows the calibration, plan 4).
+
+A survey whose quality checks failed is still used, with warnings (docs/plans/2026-12-05-survey-map-warn-not-refuse.md):
+``survey_judgement`` is the one rule the build, the registry, the registration tool and this module share. A quality
+verdict bound to this build that failed is a warning (``SURVEY_WARN``); no map, a changed input, a verdict not bound to
+this build, a broken block or a check not run is a refusal with the way to fix it (``FIX_OF``). C6 adds its own
+warnings (the start off the tape, the lidar / chassis / vehicle calibration changed since the survey) to
+``SiteBundle.warnings``, which the run's head row and the console read (the pipeline's side)."""
 
 from __future__ import annotations
 
@@ -41,6 +48,34 @@ PREFIX = "precondition:site_bundle"
 REAL_ENCODER_MODEL = "real_wheel_odometry/1"
 SITE_REPORT_KIND = "site_survey/1"
 
+# --- the shared judgement of a site survey report (warn-not-refuse plan 1.1) -----------------------------------------
+JUDGEMENT = 2  # the report form whose blocks this judgement reads; an older report is taken under the older rule only
+# The way to fix each refusal (plan 1.1 table): a refusal not listed (the report's form, an unknown reason) is rebuild.
+FIX_OF = {
+    "no_scans": "resurvey",
+    "settings_changed": "restore_settings", "settings_not_the_copies": "restore_settings",
+    "records_settings_mismatch": "restore_settings",
+    "site_record_changed": "restore_record",
+    "final_build_not_ok": "rebuild", "records_changed": "rebuild", "input_changed": "rebuild",
+    "site_layout_changed": "rebuild", "l4_inputs_mismatch": "rebuild", "check_map_mismatch": "rebuild",
+    "check_layout_mismatch": "rebuild", "erase_unbound": "rebuild", "site_check_unbound": "rebuild",
+    "erase_not_run": "rebuild",
+    "settings_changed_while_registering": "reregister",  # the registration tool's own
+}
+SURVEY_REFUSE = frozenset(FIX_OF) - {"settings_changed_while_registering"}  # the build's reasons that refuse
+SURVEY_WARN = frozenset({"fit_not_ok", "site_check_not_ok", "l4_not_passed", "erase_not_passed"})
+FIX_ORDER = ("resurvey", "restore_settings", "restore_record", "rebuild", "reregister")  # one line names the first
+FIX_HINT = {
+    "resurvey": "주행을 다시 한다",
+    "restore_settings": "조사 때의 lidar·vehicle 설정으로 되돌린 뒤 [다시 만들기]. 새 설정을 쓰려면 다시 주행",
+    "restore_record": "현장 기록(site_record.yaml) 원본을 되돌린 뒤 [다시 만들기]. 원본이 없으면 다시 주행",
+    "rebuild": "[다시 만들기](재주행 없음, 약 2 분)",
+    "reregister": "조사 때 설정(보고서의 lidar·chassis 해시, 보정 ID)을 확인·복원한 뒤 등록을 다시",
+}
+L4_COMBOS = frozenset({("precheck", "fail"), ("precheck", "unjudged"), ("run", "pass"), ("run", "fail"),
+                       ("run", "unjudged")})
+_NEW_ONLY = frozenset({"registrable", "refusals", "warnings"})  # fields only a judgement-2 report writes
+
 
 class SiteRefused(ValueError):
     def __init__(self, what: str) -> None:
@@ -54,6 +89,8 @@ class SiteBundle:
     bundle: Path
     report: dict
     hashes: dict = field(default_factory=dict)  # site_record, registry, site_report: the bytes judged
+    # survey -> registry -> c6 warnings (plan 2.2), one per (what, which); the list grows in check_site
+    warnings: list = field(default_factory=list)
 
 
 def _registry_module():
@@ -83,6 +120,242 @@ def _read(path, what: str) -> bytes:
 
 def _hex64(v) -> bool:
     return isinstance(v, str) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
+
+
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def _sub(block, key) -> dict:
+    v = block.get(key) if isinstance(block, dict) else None
+    return v if isinstance(v, dict) else {}
+
+
+def fix_of(what: str) -> str:
+    return FIX_OF.get(what, "rebuild")
+
+
+def refusal_first(refusals: list):
+    """The refusal one line shows: the first by ``FIX_ORDER`` (a resurvey is never hidden behind a rebuild)."""
+    if not refusals:
+        return None
+    return min(refusals, key=lambda r: FIX_ORDER.index(r["fix"]) if r["fix"] in FIX_ORDER else len(FIX_ORDER))
+
+
+def _warning_key(w):
+    """``(what, which)`` of a well-formed warning (``what`` a string, ``which`` a string or absent), else None."""
+    if not isinstance(w, dict) or not isinstance(w.get("what"), str):
+        return None
+    which = w.get("which")
+    return (w["what"], which) if which is None or isinstance(which, str) else None
+
+
+def merge_warnings(target: list, new) -> list:
+    """Append each well-formed warning of ``new`` whose (what, which) ``target`` does not hold yet (the first source
+    stays); a malformed one (a row edited by hand) is dropped, never a crash (Codex code round 1 P2)."""
+    have = {_warning_key(w) for w in target}
+    for w in new:
+        key = _warning_key(w)
+        if key is not None and key not in have:
+            target.append(dict(w))
+            have.add(key)
+    return target
+
+
+def _nonneg(v) -> bool:
+    return _num(v) is not None and v >= 0
+
+
+def _pos(v) -> bool:
+    return _num(v) is not None and v > 0
+
+
+def _fit_form(fit: dict) -> bool:
+    """The fit block as the build writes it: ``ok`` a bool, a finite transform, its limits set."""
+    t, lim = fit.get("transform"), _sub(fit, "limits")
+    return (isinstance(fit.get("ok"), bool) and isinstance(t, list) and len(t) == 3
+            and all(_num(v) is not None for v in t) and _pos(lim.get("position_m")) and _pos(lim.get("yaw_rad")))
+
+
+def _check_form(chk: dict) -> bool:
+    """A site check made on its fit (no problems): the leave-one-out and direct checks and the start check, each with
+    its verdict and figures, and the limits (Codex code round 1 P1-1: a block missing one is no verdict to warn with)."""
+    loo, direct, start = _sub(chk, "loo"), _sub(chk, "direct"), _sub(chk, "start")
+    lim, slim = _sub(chk, "limits"), _sub(start, "limits")
+    return (all(isinstance(b.get("ok"), bool) and _nonneg(b.get("position_max_m")) and _nonneg(b.get("yaw_max_rad"))
+                for b in (loo, direct))
+            and isinstance(start.get("ok"), bool) and _nonneg(start.get("position_m")) and _nonneg(start.get("yaw_rad"))
+            and _nonneg(chk.get("position_max_m")) and _nonneg(chk.get("yaw_max_rad"))
+            # the summary the row keeps is the worst of the two checks, as the build writes it (Codex code round 2 P2)
+            and chk["position_max_m"] == max(loo["position_max_m"], direct["position_max_m"])
+            and chk["yaw_max_rad"] == max(loo["yaw_max_rad"], direct["yaw_max_rad"])
+            and all(_pos(d.get(k)) for d in (lim, slim) for k in ("position_m", "yaw_rad")))
+
+
+def _check_failed(chk: dict) -> bool:
+    """Any verdict false, or a figure over its limit whatever the verdict says (the figures are what the row keeps)."""
+    loo, direct, start = _sub(chk, "loo"), _sub(chk, "direct"), _sub(chk, "start")
+    lim, slim = _sub(chk, "limits"), _sub(start, "limits")
+    return (not all(b["ok"] for b in (loo, direct, start))
+            or chk["position_max_m"] > lim["position_m"] or chk["yaw_max_rad"] > lim["yaw_rad"]
+            or start["position_m"] > slim["position_m"] or start["yaw_rad"] > slim["yaw_rad"])
+
+
+def _erase_cells(erase: dict) -> dict:
+    """How many cells (or suspects) each erase finding names: a summary for the line; the cells stay in the report."""
+    def n(v):
+        return len(v) if isinstance(v, list) else None
+
+    def uncovered(key):
+        return n(_sub(erase, key).get("uncovered")) if isinstance(erase.get(key), dict) else None
+
+    al = [v for v in (uncovered("alignment"), uncovered("alignment_main")) if v is not None]
+    sus = erase.get("suspects")
+    metrics = _sub(erase, "metrics")
+    return {"zone_occupancy_lost": n(erase.get("zone_occupancy_lost")),
+            "alignment_uncovered": sum(al) if al else None,
+            "suspects": (sum(1 for f in sus if isinstance(f, dict) and f.get("exempt") is None)
+                         if isinstance(sus, list) else None),
+            "supplement_cleared_other": n(erase.get("supplement_cleared_other")),
+            "mask_residual": metrics.get("mask_residual") if type(metrics.get("mask_residual")) is int else None}
+
+
+def _fit_warning(fit: dict) -> dict:
+    t = fit.get("transform")
+    t = [_num(v) for v in t] if isinstance(t, list) and len(t) == 3 else [None] * 3
+    lim = _sub(fit, "limits")
+    return {"what": "fit_not_ok", "source": "survey",
+            "placement_m": None if None in t[:2] else math.hypot(t[0], t[1]),
+            "placement_rad": None if t[2] is None else abs(t[2]),
+            "limits": {"placement_m": _num(lim.get("position_m")), "placement_rad": _num(lim.get("yaw_rad"))}}
+
+
+def _check_warning(chk: dict) -> dict:
+    start, lim, slim = _sub(chk, "start"), _sub(chk, "limits"), _sub(_sub(chk, "start"), "limits")
+    return {"what": "site_check_not_ok", "source": "survey",
+            "position_max_m": _num(chk.get("position_max_m")), "yaw_max_rad": _num(chk.get("yaw_max_rad")),
+            "start_m": _num(start.get("position_m")), "start_rad": _num(start.get("yaw_rad")),
+            "limits": {"position_m": _num(lim.get("position_m")), "yaw_rad": _num(lim.get("yaw_rad")),
+                       "start_m": _num(slim.get("position_m")), "start_rad": _num(slim.get("yaw_rad"))}}
+
+
+def _legacy(report: dict, map_id) -> list:
+    """An older report (no ``judgement``): the whole older rule, or a refusal (plan 1.1, Codex round 3 P1-2)."""
+    out = []
+    l4, erase, check = (_sub(report, k) for k in ("l4", "erase", "site_check"))
+    if report.get("ok") is not True:
+        out.append("legacy:not_ok")
+    if l4.get("verdict") != "pass":
+        out.append("legacy:l4_not_passed")
+    if erase.get("verdict") != "pass":
+        out.append("legacy:erase_not_passed")
+    if not (_hex64(map_id) and all(part.get("map_id") == map_id for part in (l4, erase, check))):
+        out.append("legacy:check_map_mismatch")
+    return out
+
+
+def survey_judgement(report, map_id) -> tuple[list, list]:
+    """``(refusals, warnings)`` of a site survey report expected to be of the map ``map_id`` (plan 1.1-1.2): each
+    refusal ``{"what", "fix"}``, each warning ``{"what", "source": "survey", ...figures}``. The report's own ``ok``,
+    ``registrable``, ``refusals`` and ``warnings`` are not read: the top ``reasons`` and the blocks speak."""
+    from forklift_core.live.survey_erase import ERASE_REASONS, erase_block_problem
+
+    refusals: list = []
+
+    def refuse(what):
+        if all(r["what"] != what for r in refusals):
+            refusals.append({"what": what, "fix": fix_of(what)})
+
+    if not isinstance(report, dict) or report.get("kind") != SITE_REPORT_KIND:
+        return [{"what": "report_kind", "fix": "rebuild"}], []
+    if not _hex64(map_id) or report.get("map_id") != map_id:
+        refuse("map_id")
+    if "judgement" not in report:
+        if _NEW_ONLY & report.keys():
+            refuse("judgement_missing")
+        else:
+            for what in _legacy(report, map_id):
+                refuse(what)
+        return refusals, []
+    j = report["judgement"]
+    if type(j) is not int or j != JUDGEMENT:
+        return [{"what": "judgement_unsupported", "fix": "rebuild"}], []
+    warnings: list = []
+    reasons = report.get("reasons")
+    if not (isinstance(reasons, list) and all(isinstance(r, str) for r in reasons)):
+        refuse("report_unreadable")
+        reasons = []
+    for r in dict.fromkeys(reasons):
+        if r in SURVEY_REFUSE:
+            refuse(r)
+        elif r not in SURVEY_WARN:
+            refuse(f"report_reason_unknown:{r}")
+    listed = set(reasons) & SURVEY_WARN
+    built = report.get("map_id")
+
+    def same_map(block):
+        return _hex64(built) and block.get("map_id") == built
+
+    fit = report.get("fit")
+    if not isinstance(fit, dict) or not _fit_form(fit):
+        refuse("report_unreadable")
+        fit = fit if isinstance(fit, dict) else {}
+    else:
+        w = _fit_warning(fit)
+        if (fit["ok"] is not True or "fit_not_ok" in listed or w["placement_m"] > w["limits"]["placement_m"]
+                or w["placement_rad"] > w["limits"]["placement_rad"]):
+            warnings.append(w)
+    chk = report.get("site_check")
+    if not isinstance(chk, dict):
+        refuse("site_check_unbound")
+    else:
+        bound = (_hex64(chk.get("fit_sha256")) and _hex64(fit.get("sha256")) and chk["fit_sha256"] == fit["sha256"]
+                 and chk.get("problems") == [] and isinstance(chk.get("problems"), list))
+        if not bound:
+            refuse("site_check_unbound")
+        if not same_map(chk):
+            refuse("check_map_mismatch")
+        if bound and not _check_form(chk):
+            refuse("report_unreadable")
+        elif bound and same_map(chk) and ("site_check_not_ok" in listed or _check_failed(chk)):
+            warnings.append(_check_warning(chk))
+    l4 = report.get("l4")
+    stage, l4v = (l4.get("stage"), l4.get("verdict")) if isinstance(l4, dict) else (None, None)
+    if not (isinstance(stage, str) and isinstance(l4v, str) and (stage, l4v) in L4_COMBOS):
+        refuse("report_unreadable")
+    elif not same_map(l4):
+        refuse("check_map_mismatch")
+    elif l4["verdict"] != "pass" or "l4_not_passed" in listed:
+        warnings.append({"what": "l4_unjudged" if l4["verdict"] == "unjudged" else "l4_failed", "source": "survey",
+                         "reason": l4.get("reason") if isinstance(l4.get("reason"), str) else None,
+                         "stage": l4["stage"]})
+    erase = report.get("erase")
+    verdict = erase.get("verdict") if isinstance(erase, dict) else None
+    if not isinstance(erase, dict):
+        refuse("report_unreadable")
+    elif verdict == "not_run":
+        refuse("erase_not_run")
+    elif verdict == "unbound":
+        named = erase.get("unknown_reasons")
+        refuse("erase_unbound")
+        for r in named if isinstance(named, list) else []:  # the build names the reasons it does not know
+            if isinstance(r, str):
+                refuse(f"report_reason_unknown:{r}")
+    else:
+        unknown = [r for r in erase.get("reasons") or [] if isinstance(r, str) and r not in ERASE_REASONS] \
+            if isinstance(erase.get("reasons"), list) else []
+        for r in unknown:  # plan 1.1: a new erase reason is refused by name, never read as a warning
+            refuse(f"report_reason_unknown:{r}")
+        if not unknown and erase_block_problem(erase):
+            refuse("erase_unbound")
+        elif not unknown and not same_map(erase):
+            refuse("check_map_mismatch")
+        elif not unknown and erase.get("fixed_objects_sha256") != report.get("fixed_objects_sha256"):
+            refuse("check_layout_mismatch")  # judged people against other fixed objects (Codex code round 1 P1-2)
+        elif not unknown and (verdict == "fail" or "erase_not_passed" in listed):
+            warnings.append({"what": "erase_not_passed", "source": "survey", "reasons": list(erase["reasons"]),
+                             "cells": _erase_cells(erase)})
+    return refusals, warnings
 
 
 def resolve_site(*, site_record, registry, bundle_root, encoder_model: str) -> SiteBundle:
@@ -132,11 +405,19 @@ def resolve_site(*, site_record, registry, bundle_root, encoder_model: str) -> S
         report = json.loads(rbytes.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as err:
         raise SiteRefused("report_unreadable") from err
-    if not isinstance(report, dict) or report.get("kind") != SITE_REPORT_KIND or report.get("ok") is not True:
-        raise SiteRefused("report_not_accepted")
+    # the report against itself here (its checks on its own map); which map this run expects is check_site's ``map_id``
+    refusals, warnings = survey_judgement(report, report.get("map_id") if isinstance(report, dict) else None)
+    refusals = [r for r in refusals if r["what"] != "map_id"]
+    if refusals:  # one stable reason, then the way to fix it (real_run passes the reason string alone)
+        first = refusal_first(refusals)
+        raise SiteRefused(f"report_not_accepted:{first['what']}:fix={first['fix']}")
+    rw = row.get("warnings")
+    registry_warnings = [w for w in rw if isinstance(w, dict) and w.get("source") == "registry"] \
+        if isinstance(rw, list) else []
     return SiteBundle(row=row, bundle=bundle, report=report,
                       hashes={"site_record": rec_sha, "registry": hashlib.sha256(raw).hexdigest(),
-                              "site_report": rep["sha256"]})
+                              "site_report": rep["sha256"]},
+                      warnings=merge_warnings(list(warnings), registry_warnings))
 
 
 def _pose3(v) -> bool:
@@ -181,8 +462,9 @@ def read_site_map(site: SiteBundle, expected_map_id):
 
 def check_site(site: SiteBundle, *, encoder_model: str, lidar_sha256, chassis_sha256, calibration_id, map_id,
                start_rear, rear_offset_m: float, tol_m: float, tol_rad: float, bounds, s10a_sha256) -> list:
-    """Every ``precondition:site_bundle:<what>`` the report and the row show against this run (empty: they agree).
-    ``s10a_sha256``: the S10-A bytes this run parsed, which must be the ones the registration checked and bound into
+    """Every ``precondition:site_bundle:<what>`` the report and the row show against this run (empty: they agree);
+    what only widens the error (the start off the tape, a settings file changed since the survey) and the survey's own
+    warnings go to ``site.warnings`` instead (warn-not-refuse plan 1.2; calling twice adds nothing). ``s10a_sha256``: the S10-A bytes this run parsed, which must be the ones the registration checked and bound into
     the row (real survey plan 2.7-2, Codex C3 round 3 P2: a row without the hash was not written by the registration
     tool and is refused too)."""
     r, row = site.report, site.row
@@ -199,16 +481,21 @@ def check_site(site: SiteBundle, *, encoder_model: str, lidar_sha256, chassis_sh
     if r.get("encoder_model") != encoder_model or row.get("encoder_model") != encoder_model:
         bad("encoder_model")
     cfg = r.get("config_sha256") if isinstance(r.get("config_sha256"), dict) else {}
-    if lidar_sha256 is None or cfg.get("lidar") != lidar_sha256:
-        bad("lidar")
-    if chassis_sha256 is None or cfg.get("chassis") != chassis_sha256:
-        bad("chassis")
-    if calibration_id is None or r.get("vehicle_calibration_id") != calibration_id:
-        bad("vehicle_calibration")
+    warns = []
+    for which, survey, now in (("lidar", cfg.get("lidar"), lidar_sha256), ("chassis", cfg.get("chassis"), chassis_sha256),
+                               ("vehicle_calibration", r.get("vehicle_calibration_id"), calibration_id)):
+        if now is None:
+            bad(which)  # this run could not read its own file: nothing to compare, not a change
+        elif survey != now:  # the map opens; only its error grows (plan 1.2)
+            short = (lambda v: v[:12] if _hex64(v) else v) if which != "vehicle_calibration" else (lambda v: v)
+            warns.append({"what": "config_changed", "source": "c6", "which": which,
+                          "survey": short(survey) if isinstance(survey, str) else None, "now": short(now)})
     if not map_id or r.get("map_id") != map_id or row.get("map_id") != map_id:
         bad("map_id")
-    for what in _registry_module().site_verdicts(r, map_id):  # add-site's own check (real survey plan 2.7-5)
-        bad(what)
+    refusals, survey_warns = survey_judgement(r, map_id)
+    for ref in refusals:
+        if ref["what"] != "map_id":  # named once above
+            bad(f"report_not_accepted:{ref['what']}:fix={ref['fix']}")
     start = r.get("start_pose")
     ok_start = _pose3(start)
     if not ok_start:
@@ -222,10 +509,12 @@ def check_site(site: SiteBundle, *, encoder_model: str, lidar_sha256, chassis_sh
         tape = [float(v) for v in start_rear]
         d = math.hypot(rear[0] - tape[0], rear[1] - tape[1])
         dyaw = abs(math.remainder(rear[2] - tape[2], math.tau))
-        if d > tol_m or dyaw > tol_rad:
-            bad("start")
+        if d > tol_m or dyaw > tol_rad:  # relocalization or the mission's start check may still stop it
+            warns.append({"what": "start", "source": "c6", "start_m": d, "start_rad": dyaw, "tol_m": float(tol_m),
+                          "tol_rad": float(tol_rad)})
     if not _same_zone(r.get("zone"), bounds):
         bad("bounds_mismatch")
+    merge_warnings(site.warnings, survey_warns + warns)
     return out
 
 
@@ -240,5 +529,6 @@ def _same_zone(zone, bounds) -> bool:
         abs(x - y) <= 1e-9 for x, y in zip(a, b, strict=True))
 
 
-__all__ = ["PREFIX", "REAL_ENCODER_MODEL", "SITE_REPORT_KIND", "SiteBundle", "SiteRefused", "check_site",
-           "read_site_map", "resolve_site"]
+__all__ = ["FIX_HINT", "FIX_OF", "FIX_ORDER", "JUDGEMENT", "PREFIX", "REAL_ENCODER_MODEL", "SITE_REPORT_KIND",
+           "SURVEY_REFUSE", "SURVEY_WARN", "SiteBundle", "SiteRefused", "check_site", "fix_of", "merge_warnings",
+           "read_site_map", "refusal_first", "resolve_site", "survey_judgement"]

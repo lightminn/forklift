@@ -75,6 +75,9 @@ class Handoff:
     b_face_base: tuple
     b_openings_through: bool
     parent_serial: int
+    # B's registered face in odom: the C window's centre, carried into the map with the freeze's correction like B's
+    # range stage (Codex 10b-3a impl round 1 P2-4); without it, ``b_face_base`` on the frozen base
+    b_face_odom: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -142,6 +145,8 @@ class Candidate:
     range_votes: tuple = ()
     members: int = 0
     reasons: tuple = ()
+    spread: tuple | None = None  # C: (lateral, along, yaw deg) of its votes, for the fork error budget (10b-3a)
+    rivals: tuple = ()  # C: bd.Rival reads frozen in odom, projected again at commit and register (10b-3a)
 
 
 @dataclass(frozen=True)
@@ -202,16 +207,25 @@ def _compute(fz: Frozen, *, read) -> Result:
     if fz.handoff is None:
         raise ValueError("C needs the handover record")
     window = (float(fz.decision["c_search_half_m"]), float(fz.decision["c_search_half_deg"]))
-    dec = bd.c_decide(reads, fz.handoff.b_face_base, window, fz.decision)
+    # in the map at the freeze's correction, as B's range stage: the window on B's registered face, the competitors
+    # against the placement range (Codex 10b-3a impl round 1 P1-2, P2-4)
+    h = fz.handoff
+    reads_map = [bd.moved(bd.moved(r, base), fz.correction) for r in reads]
+    dec = bd.c_decide(reads_map, compose(fz.correction, b_face_odom(fz)), window, fz.decision, rng=fz.range_map,
+                      deck_depth_m=fz.deck_depth_m, frames_wanted=fz.frames_wanted)
+    frames = dec.frames
     if dec.status != "c_result":
-        return Result(fz, dec.status, (), ())
-    face_odom = compose(base, dec.face)
-    why = bd.range_check_c(compose(fz.correction, face_odom), fz.range_map, deck_depth_m=fz.deck_depth_m)
+        return Result(fz, dec.status, (), (), frames=frames)
+    face_odom = compose(inverse(fz.correction), dec.face)
+    why = bd.range_check_c(dec.face, fz.range_map, deck_depth_m=fz.deck_depth_m)
     if why is not None:
-        return Result(fz, why, (), ())
+        return Result(fz, why, (), (), frames=frames)
     cand = Candidate(f"C{next(_ids)}", "C", fz.pallet_id, face_odom, fz.stop_id, fz.token, fz.reloc_key,
-                     fz.correction, fz.mount_record, fz.handoff.parent_serial, dec.votes, True)
-    return Result(fz, "c_result", (cand,), ())
+                     fz.correction, fz.mount_record, h.parent_serial, dec.votes, True, confidence=dec.confidence,
+                     flags=tuple(dec.flags), blocked=dec.blocked, reasons=tuple(sorted(dec.reasons.items())),
+                     spread=dec.spread,
+                     rivals=tuple(bd.Rival(compose(inverse(fz.correction), rv.face), rv.frame) for rv in dec.rivals))
+    return Result(fz, "c_result", (cand,), (), frames=frames)
 
 
 def rerun_range(res: Result, correction, range_map: bd.Range, decision: dict) -> bd.BDecision:
@@ -231,6 +245,42 @@ def b_gate(cand: Candidate, res: Result, correction) -> str | None:
     why = bd.range_check_c(compose(correction, cand.face_odom), fz.range_map, deck_depth_m=fz.deck_depth_m)
     if why is not None:
         return why
+    return "opening_blocked" if cand.blocked else None
+
+
+def b_face_odom(fz: Frozen) -> tuple:
+    """The C window's anchor: B's registered face in odom as the handoff froze it, or ``b_face_base`` on the frozen
+    base when the handoff carries none."""
+    h = fz.handoff
+    if h.b_face_odom is not None:
+        return tuple(h.b_face_odom)
+    return compose(base_pose(fz.odom_rear, fz.rear_offset_m), h.b_face_base)
+
+
+def c_rival_status(cand: Candidate, res: Result, correction) -> str | None:
+    """The frozen rival reads projected with ``correction`` (Codex 10b-3a plan check P1-2): ``c_ambiguous``,
+    ``c_competitor_seen`` or None -- the one verdict for the refusal and the warning (impl round 2 P2-2)."""
+    fz = res.frozen
+    win = bd.Range(*compose(correction, b_face_odom(fz)), float(fz.decision["c_search_half_m"]),
+                   float(fz.decision["c_search_half_deg"]))
+    rivals = [bd.Rival(compose(correction, rv.face), rv.frame) for rv in cand.rivals]
+    return bd.rival_status(rivals, win, fz.range_map, fz.deck_depth_m, cluster_m=float(fz.decision["c_cluster_m"]),
+                           cluster_deg=float(fz.decision["c_cluster_deg"]))
+
+
+def c_rivals_why(cand: Candidate, res: Result, correction) -> str | None:
+    """The refusal of ``c_rival_status``."""
+    return "c_ambiguous" if c_rival_status(cand, res, correction) == "c_ambiguous" else None
+
+
+def c_warnings(res: Result, correction) -> list:
+    """A C result's projected rival warning (``c_competitor_seen``), beside ``drift_warnings``."""
+    return (["c_competitor_seen"] if any(c.stage == "C" and c_rival_status(c, res, correction) == "c_competitor_seen"
+                                         for c in res.candidates) else [])
+
+
+def c_gate(cand: Candidate) -> str | None:
+    """A C candidate's physical gate: a blocked read of its face (Codex 10b-3a impl round 1 P1-1)."""
     return "opening_blocked" if cand.blocked else None
 
 
@@ -301,8 +351,9 @@ def recheck(cand: Candidate, res: Result, correction) -> str | None:
     fz = res.frozen
     if cand.stage == "B":
         return None
-    return None if bd.range_check_c(compose(correction, cand.face_odom), fz.range_map,
-                                    deck_depth_m=fz.deck_depth_m) is None else "range_changed"
+    if bd.range_check_c(compose(correction, cand.face_odom), fz.range_map, deck_depth_m=fz.deck_depth_m) is not None:
+        return "range_changed"
+    return c_rivals_why(cand, res, correction)
 
 
 def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correction) -> str | None:
@@ -318,13 +369,8 @@ def commit_check(res: Result, *, covers: bool, reloc_key, mount_record, correcti
         return "mount_changed"
     if fz.stage == "B":
         return None
-    # the faces, the pallet centres they register as, the base and the rear-axle start reference (4.3-2)
-    points = [c.face_odom for c in res.candidates]
-    points += [bd.pallet_centre(c.face_odom, fz.deck_depth_m) for c in res.candidates]
-    points += [base_pose(fz.odom_rear, fz.rear_offset_m), tuple(fz.odom_rear), fz.start_ref_odom]
-    pos, yaw = projection_drift(points, fz.correction, correction)
-    if pos > D5_STILL_M + 1e-12 or yaw > D5_STILL_RAD + 1e-12:
-        return "correction_moved"
+    # C's drift is a warning as B's (``drift_warnings``; Codex 10b-3a impl round 1 P2-2); its chosen face's range
+    # re-check stays
     for c in res.candidates:
         why = recheck(c, res, correction)
         if why is not None:
@@ -431,5 +477,7 @@ class Worker:
 
 
 __all__ = ["Candidate", "CandidateTable", "Collector", "D5_STILL_M", "D5_STILL_RAD", "Frozen", "Handoff", "Result",
-           "Worker", "b_gate", "b_ranked", "base_pose", "commit_check", "compose", "compute", "drift_warnings",
+           "Worker", "b_face_odom", "b_gate", "b_ranked", "base_pose", "c_gate", "c_rival_status", "c_rivals_why",
+           "c_warnings", "commit_check", "compose",
+           "compute", "drift_warnings",
            "inverse", "projection_drift", "recheck", "rerun_range", "same_conclusion"]

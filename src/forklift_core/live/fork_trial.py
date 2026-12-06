@@ -74,6 +74,9 @@ class FitResult:
     fork_sha12: str
     not_ready: list
     fork_growth_m: float = 0.0  # taken off m_eff: the largest edge growth of the forks in use against the trial's
+    basis: str = "trial"        # "trial" (judge) | "nominal" (nominal_result: the forks against the pocket walls)
+    walls_provenance: str | None = None  # nominal only: "measured" | "estimate"
+    fork_provenance: str | None = None   # nominal only: "measured" (row 6b) | "nominal" (NOMINAL_REAL_FORK)
 
     @property
     def ready(self) -> bool:
@@ -284,6 +287,87 @@ def judge(trial: ForkTrial, *, blades, top_m: float | None, lift_height_m: float
     return FitResult(trial.pallet_id, m, d_c, m_eff, usable, trial.depth_line_m, sha, not_ready, growth)
 
 
+WALL_PROVENANCES = ("measured", "estimate")
+FORK_PROVENANCES = ("measured", "nominal")
+# The real truck's fork configuration until row 6b is taped (lead 2026-12-06): blades ((y, width) left first, base_link)
+# and the blade top. The team sets the forks to it on the hardware day.
+NOMINAL_REAL_FORK = {
+    "blades": ((0.095, 0.055), (-0.095, 0.055)),
+    "top_m": 0.0525,
+    "source": ("the fork trial design's example configuration (docs/design/2026-12-04-p8a2b-fork-trial-input.md), for "
+               "the bundled pallet's 42 face (leg centres 19 cm apart); blade width 55 mm and top 52.5 mm from the "
+               "measured chassis (dls08_measured); the real forks are adjusted by hand, centre spacing 55-380 mm "
+               "(docs/validation/2026-09-23-chassis-intake.md 7) -- dls08_measured's 0.3725 m is the Isaac EPAL 6 "
+               "setting, not the real truck's"),
+}
+
+
+def nominal_corridor_m(walls_m, *, deck_width_m: float, row_grid) -> list:
+    """The pocket corridor the blades can rely on without a trial, as four walls from the deck's left edge: the
+    intersection of the front row's walls as given, the same walls mirrored (recognition does not tell the two 42
+    faces apart, so a measured face may be the far one -- Codex walls round 1 P1-2) and the leg grid of the rows behind
+    (``row_grid`` = (leg centre spacing, widest taped leg width), centred on the front row's middle leg, in both
+    orientations -- round 2 P1). The grid assumes the rows are aligned; a row shifted against it is the fork trial's to
+    find (the run without a trial is ``fork_trial_nominal``)."""
+    w, width = list(walls_m), float(deck_width_m)
+    mirror = [width - v for v in reversed(w)]
+    spacing, leg = (float(v) for v in row_grid)
+
+    def grid(c):
+        return [c - spacing + leg / 2, c - leg / 2, c + leg / 2, c + spacing - leg / 2]
+
+    c = (w[1] + w[2]) / 2
+    sets = (w, mirror, grid(c), grid(width - c))
+    return [max(x[0] for x in sets), min(x[1] for x in sets), max(x[2] for x in sets), min(x[3] for x in sets)]
+
+
+def nominal_result(walls_m, *, deck_width_m: float, blades, reach_m: float, walls_provenance: str,
+                   fork_provenance: str, row_grid) -> FitResult:
+    """The fit while no trial is taken (lead 2026-12-06; user decision 2026-12-05): the blades in use against the 42
+    face's pocket corridor (``nominal_corridor_m`` of ``walls_m``: [left pocket left, left pocket right, right pocket
+    left, right pocket right] from the deck's left outer edge seen facing the face, increasing), the deck centred on
+    the pallet's centre line. ``m_eff`` is the smallest of the four blade-to-wall gaps with the truck on that line, so
+    ``lateral_fits`` takes the offset off the pallet's centre line; ``reach_m`` (the insertion's maximum reach) stands
+    in for the depth line in its yaw term. A gap at or below zero is ``m_eff_negative`` -- the forks are set for
+    another pallet, a physical judgement on the measured legs that refuses whatever the walls' provenance.
+    ``fork_provenance``: "measured" (row 6b) or "nominal" (``NOMINAL_REAL_FORK``, warned). Without a trial the run is
+    always ``fork_trial_nominal`` (0.06 m/s): only the trial covers the full depth of both faces. Inputs it cannot
+    judge raise."""
+    if fork_provenance not in FORK_PROVENANCES:
+        raise ValueError(f"fork_provenance must be one of {FORK_PROVENANCES}, got {fork_provenance!r}")
+    if walls_provenance not in WALL_PROVENANCES:
+        raise ValueError(f"walls_provenance must be one of {WALL_PROVENANCES}, got {walls_provenance!r}")
+    width = _num(deck_width_m, positive=True)
+    reach = _num(reach_m, positive=True)
+    try:
+        walls = [_num(v, nonneg=True) for v in walls_m]
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"walls_m: expected four finite positions, got {walls_m!r}") from e
+    if len(walls) != 4 or not all(a < b for a, b in zip(walls, walls[1:], strict=False)) or walls[3] > width:
+        raise ValueError(f"walls_m: four increasing positions inside the {width} m deck, got {walls_m!r}")
+    try:
+        grid = (_num(row_grid[0], positive=True), _num(row_grid[1], positive=True))
+    except (TypeError, ValueError, IndexError) as e:
+        raise ValueError(f"row_grid: expected (leg spacing, leg width) in metres, got {row_grid!r}") from e
+    (yl, wl), (yr, wr) = checked_blades(blades)
+    y = [width / 2 - w for w in nominal_corridor_m(walls, deck_width_m=width, row_grid=grid)]  # +y left
+    gaps = ((yl - wl / 2) - y[1], y[0] - (yl + wl / 2), (yr - wr / 2) - y[3], y[2] - (yr + wr / 2))
+    m = min(gaps)
+    not_ready = [] if m > 0 else ["m_eff_negative"]
+    return FitResult("nominal", m, 0.0, m, None, reach, fork_sha12([(yl, wl), (yr, wr)], 0.0), not_ready,
+                     basis="nominal", walls_provenance=walls_provenance, fork_provenance=fork_provenance)
+
+
+def fit_warnings(result: FitResult) -> list:
+    """The warnings a fit carries into the run's record (the insert then capped at 0.06 m/s): ``fork_trial_nominal``
+    without a trial, ``fork_fit_estimated`` when the pocket walls are estimates, ``fork_config_unmeasured`` when the
+    blades are ``NOMINAL_REAL_FORK``."""
+    if result.basis != "nominal":
+        return []
+    return (["fork_trial_nominal"] + (["fork_fit_estimated"] if result.walls_provenance == "estimate" else [])
+            + (["fork_config_unmeasured"] if result.fork_provenance == "nominal" else []))
+
+
 def offset_at_face_m(offset_m: float, *, yaw_deg: float, reference_to_face_m: float) -> float:
     """A lateral offset known at a reference point (the rear axle) carried forward to the pallet's front-face plane:
     ``offset + tan(yaw) x distance`` (signed: yaw counter-clockwise, y left)."""
@@ -306,6 +390,7 @@ def lateral_fits(result: FitResult, *, offset_m: float, yaw_deg: float, budget_m
     return abs(offset) + math.tan(yaw) * result.depth_line_m + budget <= result.m_eff_m + 1e-12
 
 
-__all__ = ["FitResult", "ForkTrial", "ForkTrialRefused", "YAW_MAX_DEG", "checked_blades", "depth_line_mm", "fork_growth_m", "fork_sha12",
-           "judge", "lateral_fits", "max_reach_m", "offset_at_face_m", "outer_corner_m", "parse",
+__all__ = ["FitResult", "ForkTrial", "ForkTrialRefused", "WALL_PROVENANCES", "YAW_MAX_DEG", "checked_blades", "depth_line_mm",
+           "FORK_PROVENANCES", "NOMINAL_REAL_FORK", "fit_warnings", "fork_growth_m", "fork_sha12", "judge", "lateral_fits", "max_reach_m", "nominal_corridor_m", "nominal_result",
+           "offset_at_face_m", "outer_corner_m", "parse",
            "trial_centre_shift_m"]
