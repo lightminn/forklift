@@ -72,12 +72,14 @@ def write_record(path, *, seconds: float = 45.0, t0_ns: int = 50_000 * MS, ancho
                  imu_cfg=None, synthetic: bool = True, result: str = "ok", start_after_s: float = 0.0,
                  restart_at_s: float | None = None, scans_until_s: float | None = None,
                  imu_lost_merged_at_s: float | None = None, slam: dict | None = None, depth: bool = False,
-                 depth_hz: float = 15.0) -> dict:
+                 depth_hz: float = 15.0, no_return: str | None = None, lidar_policy="absent") -> dict:
     """``events``: ``(at_s, kind)`` scan_event rows (``receive_gap``, ``receive_resumed``, ``socket_error``);
     ``late_scans``: scan indexes whose arrival is 300 ms after their last beam; ``restart_at_s``: the adapter's
     node starts a new scan (a new start id: a new producer generation) there; ``slam``: keys over the default
     ``slam_header``; ``depth``: the D435i depth stream too (7e-1: rows judged by ``DepthSource``, pixels in the
-    side folder by ``DepthRecorder``, small 64x48 frames whose pixels say their index)."""
+    side folder by ``DepthRecorder``, small 64x48 frames whose pixels say their index); ``no_return`` (bundle 5b): the
+    starts' range format on scan_sdk_info ("nr1" / "nan0") with 720-beam scans, a return at 2 m every fourth beam and
+    no return between; ``lidar_policy``: the header's ``lidar.no_return`` (a dict or None; "absent": no key)."""
     from forklift_core.sensors import scan_feed as sf
     from forklift_core.sensors.imu_source import ImuSource
 
@@ -89,7 +91,9 @@ def write_record(path, *, seconds: float = 45.0, t0_ns: int = 50_000 * MS, ancho
                  "device_id": None, "synthetic": {"test": "make_record"} if synthetic else None,
                  "start_wall": 0.0, "start_mono_ns": t0_ns, "seconds": seconds,
                  "lidar": {"path": "tests", "mount_measured": True, "first_beam_err_s": 0.002,
-                           "timing_basis": "measured"},
+                           "timing_basis": "measured",
+                           **({} if isinstance(lidar_policy, str) and lidar_policy == "absent"
+                              else {"no_return": lidar_policy})},
                  "imu": None if not imu else {
                      **({"config": dataclasses.asdict(cfg), "config_sha256": "0" * 64} if imu_config_in_header else {}),
                      "path": "tests", "measured": cfg.measured, "delay_bound_s": cfg.delay_bound_s}})
@@ -120,9 +124,14 @@ def write_record(path, *, seconds: float = 45.0, t0_ns: int = 50_000 * MS, ancho
     start_ids = ["fedcba9876543210", "0123456789abcdef"]
     for sid in start_ids:
         stream.on_info(json.dumps({"format": "sdk_mono_v2", "run": RUN, "start": sid,
-                                   **{k_: FACTS[k_] for k_ in ("ans_type", "sample_period_us", "baudrate")}}))
+                                   **{k_: FACTS[k_] for k_ in ("ans_type", "sample_period_us", "baudrate")},
+                                   **({} if no_return is None else {"ranges": no_return})}))
     period = int(1e9 / scan_hz)
-    n = 16
+    n = 16 if no_return is None else 720
+    ranges = np.full(n, 2.0)
+    if no_return is not None:
+        ranges = np.full(n, np.inf)
+        ranges[::4] = 2.0
     scan_rows = []
     j = 0
     first = t0_ns + int(start_after_s * 1e9)
@@ -133,7 +142,7 @@ def write_record(path, *, seconds: float = 45.0, t0_ns: int = 50_000 * MS, ancho
         if scan_rows:  # the node publishes in order: a scan held back holds the ones after it too
             recv = max(recv, scan_rows[-1][0])
         sid = start_ids[1] if (restart_at_s is not None and first >= t0_ns + int(restart_at_s * 1e9)) else start_ids[0]
-        msg = SimpleNamespace(ranges=list(np.full(n, 2.0)), intensities=[], angle_min=-np.pi,
+        msg = SimpleNamespace(ranges=list(ranges), intensities=[], angle_min=-np.pi,
                               angle_increment=2 * np.pi / n, time_increment=float(np.float32(span_s / (n - 1))),
                               scan_time=float(np.float32(span_s)), range_min=0.1, range_max=12.0,
                               header=SimpleNamespace(stamp=SimpleNamespace(sec=first // 10**9, nanosec=first % 10**9),
