@@ -259,26 +259,28 @@ def test_a_plan_past_the_hold_limit_is_asked_once_with_the_shorter_straight(c_op
     assert not r.core._c_replan(_prep(inputs), {"result": long_}, 1.0)  # once
     c = {**inputs["c"], "judge": None}
     assert r.core._c_adoption_refusal(long_, {"c": c}) is None
-    assert "hold_budget" in c["adoption"]["warnings"] and "hold_fallback" not in c
+    assert "hold_budget" in c["adoption"]["warnings"]
     assert not r.core._c_replan(_prep(dict(inputs)), {"result": _plan(0.2, 0.2, (-10.0, 0.0, 0.0))}, 1.0)
 
 
-def test_a_shorter_straight_that_cannot_be_planned_falls_back_on_the_plan_that_succeeded(c_open):
-    """Codex 3b-1 impl r2 P2-1: the 0.30 m straight failing (here at the extract) adopts the 0.50 m plan that
-    succeeded, with its hold over the budget warned, instead of ending the preparation."""
+def test_a_shorter_straight_that_cannot_be_planned_asks_c_s_straight_again_on_the_grids_of_now(c_open):
+    """Codex 3b-1 impl r2 P2-1 / r3 P2: the 0.30 m straight failing (here at the extract) asks the 0.50 m straight
+    once more -- planned on the grids of now, never the earlier answer -- and its hold over the budget is warned at
+    adoption; a second failure ends the preparation as any plan's."""
     r = c_rig()
     asked, inputs = _c_core(r)
     long_ = _plan(inputs["c"]["hold_limit_m"], 0.5, (-10.0, 0.0, 0.0))
-    assert r.core._c_replan(_prep(inputs), {"result": long_, "trace": ["first"]}, 1.0)
+    assert r.core._c_replan(_prep(inputs), {"result": long_}, 1.0)
     inputs = {**inputs, "c": asked[-1]}
-    value = _failed("extract:straight_collision")
-    assert not r.core._c_replan(_prep(inputs), value, 1.0)  # not asked again: the earlier plan goes on
-    assert value["result"] is long_ and value["trace"] == ["first"]
-    c = inputs["c"]
+    assert r.core._c_replan(_prep(inputs), _failed("extract:straight_collision"), 1.0)  # asked again
+    c = asked[-1]
     assert c["alignment_straight_m"] == pytest.approx(r.core.C_ALIGNMENT_STRAIGHT_M)
     assert [x["rule"] for x in c["retries"]] == ["straight_floored", "straight_floor_failed"]
-    c["judge"] = None
+    inputs = {**inputs, "c": c}
+    assert not r.core._c_replan(_prep(inputs), {"result": long_}, 1.0)  # planned: no third ask
+    c = {**c, "judge": None}
     assert r.core._c_adoption_refusal(long_, {"c": c}) is None and "hold_budget" in c["adoption"]["warnings"]
+    assert not r.core._c_replan(_prep(inputs), _failed("extract:straight_collision"), 1.0)  # failed again: ends
 
 
 def test_the_adoption_refuses_only_physical_and_measured_faults_and_warns_the_rest(c_open):

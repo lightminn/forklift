@@ -608,5 +608,12 @@ def test_the_envelope_widens_the_budget_and_the_interval():
     assert got["why"] == "lateral" and got["budget_m"] == pytest.approx(0.013)
 
 
+def test_the_faces_along_error_is_carried_sideways_by_the_measured_yaw():
+    """Codex 3b-1 impl r3 note: the face plane off by the recognition's along error moves where the centre line meets
+    it by tan|yaw| x that error -- part of the lateral budget."""
+    got = cr.fit_check(nominal_fit(), rear=stand(-1.4, 0.0, 0.03), face=FACE_MAP, recog=(0.005, 0.020, 0.0))
+    assert got["budget_m"] == pytest.approx(0.005 + math.tan(0.03) * 0.020)
+
+
 def test_no_fit_is_never_a_pass():
     assert cr.fit_check(None, rear=stand(-1.4, 0.0, 0.0), face=FACE_MAP, recog=(0, 0, 0))["why"] == "lateral"

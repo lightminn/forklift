@@ -330,7 +330,9 @@ def fit_check(fit, *, rear, face, recog, envelope=(0.0, 0.0)) -> dict:
     reach = -along  # the face plane ahead of the rear axle
     lat_env, yaw_env = (abs(float(v)) for v in envelope)
     half = abs(float(recog[2])) + yaw_env
-    budget = abs(float(recog[0])) + lat_env
+    # the face's along error moves the plane the centre line crosses: tan|yaw| x that error sideways (Codex r3)
+    budget = abs(float(recog[0])) + lat_env + abs(math.tan(min(abs(yaw), math.radians(ft.YAW_MAX_DEG)))) \
+        * abs(float(recog[1]))
     ends = [yaw - half, yaw + half]
     out = {"why": None, "along_m": along, "offset_m": lateral, "yaw_rad": yaw, "yaw_interval_rad": ends,
            "budget_m": budget}

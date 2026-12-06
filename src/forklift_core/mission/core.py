@@ -9731,7 +9731,6 @@ class MissionCore:
         from forklift_core.planning.geometry import Rectangle
 
         c = inputs.get("c") or {}
-        c.pop("hold_fallback", None)  # the earlier plan kept for a failed shorter straight: adopted or not, gone
         poses = np.asarray(plan.approach.poses, float)
         outline = Rectangle(*(float(v) for v in c["pose_rect"]))
         need = float(c.get("stop_error_m") or 0.0)
@@ -9757,18 +9756,15 @@ class MissionCore:
             return False
         res = value.get("result")
         inputs = p.ctx["inputs"]
-        c = {k: v for k, v in inputs["c"].items() if k not in ("adoption", "hold_fallback")}
+        c = {k: v for k, v in inputs["c"].items() if k != "adoption"}
         retries = list(c.get("retries", []))
-        fallback = inputs["c"].get("hold_fallback")
-        if res is not None and not res.success and fallback is not None:
-            # Codex 3b-1 impl r2 P2-1: the shorter straight could not be planned -- the plan that succeeded with C's
-            # straight is adopted (its hold warns ``hold_budget``), checked again at adoption like any plan
-            value_, c_ = fallback
-            value.clear()
-            value.update(value_)
-            inputs["c"] = {**c_, "retries": retries + [{"rule": "straight_floor_failed", "status": str(res.status)}]}
-            return False
-        if res is not None and not res.success:
+        if res is not None and not res.success and c.get("straight_floored") and not c.get("straight_restored"):
+            # Codex 3b-1 impl r2 P2-1 / r3 P2: the shorter straight could not be planned -- C's own straight is asked
+            # again on the grids of now (never the earlier answer: the grid may have changed since); planned, its
+            # hold over the budget is the ``hold_budget`` warning
+            c["alignment_straight_m"], c["straight_restored"] = float(c["straight_original_m"]), True
+            retries.append({"rule": "straight_floor_failed", "status": str(res.status)})
+        elif res is not None and not res.success:
             status = str(res.status)
             pushes = int(c.get("gap_pushes", 0))
             # the measured terms' gap keeps the pushes already made (r2 P3: never undoes a collision's push)
@@ -9788,7 +9784,7 @@ class MissionCore:
         elif res is not None and c.get("hold_limit_m") is not None and not c.get("straight_floored") \
                 and c_hold_travel_m(res) > float(c["hold_limit_m"]) \
                 and float(c["alignment_straight_m"]) > self.C_STRAIGHT_FLOOR_M + 1e-9:
-            c["hold_fallback"] = (dict(value), {**c, "retries": list(retries)})
+            c["straight_original_m"] = float(c["alignment_straight_m"])
             c["alignment_straight_m"], c["straight_floored"] = self.C_STRAIGHT_FLOOR_M, True
             retries.append({"rule": "straight_floored", "hold_travel_m": c_hold_travel_m(res)})
         else:
