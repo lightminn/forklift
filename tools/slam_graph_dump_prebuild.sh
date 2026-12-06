@@ -28,7 +28,7 @@ nice -n 19 docker run --rm --platform linux/arm64 --network none -u "$(id -u):$(
   -v "$repo_root:/workspace:ro" -v "$work:/out" "$image_id" \
   bash /workspace/tools/slam_graph_dump_build.sh build /out/slam_graph_dump /out/dump_build.log
 rc=0
-usage="$(docker run --rm --platform linux/arm64 --network none -v "$work:/out:ro" "$image_id" \
+usage="$(docker run --rm --platform linux/arm64 --network none -u "$(id -u):$(id -g)" -v "$work:/out:ro" "$image_id" \
   /out/slam_graph_dump 2>&1)" || rc=$?
 [[ "$rc" == 2 && "$usage" == *"usage: slam_graph_dump"* ]] \
   || { echo "the built binary did not print its usage with exit 2 (exit $rc): $usage" >&2; exit 1; }

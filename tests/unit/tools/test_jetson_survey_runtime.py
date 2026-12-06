@@ -114,6 +114,7 @@ def test_the_runner_and_the_read_back_use_the_shared_helper():
     # built and checked in its own folder, published after the usage check
     assert pre.index('[[ "$rc" == 2') < pre.index('mv -f "$work/slam_graph_dump" "$out/slam_graph_dump"')
     assert '-v "$work:/out"' in pre and '-v "$out:/out"' not in pre
+    assert pre.count('-u "$(id -u):$(id -g)"') == 2  # the check runs as the user that built it (mktemp -d is 700)
 
 
 def _fake_bin(tmp_path: Path, name: str, body: str) -> Path:
@@ -180,7 +181,7 @@ def _loader(tmp_path, state: dict, tarball_lines: list[str] | None, load_fails=F
     if load_fails:
         (st / "load_fails").write_text("")
     _fake_bin(tmp_path, "docker", FAKE_DOCKER)
-    fail = "cat > /dev/null; exit 1\n" if unzip_fails else ""
+    fail = 'cat "${2:-/dev/stdin}" > /dev/null; exit 1\n' if unzip_fails else ""
     binp = _fake_bin(tmp_path, "zstd", '[ "$1" = -dc ] || exit 9\n' + fail
                      + 'if [ -n "${2:-}" ]; then cat "$2"; else cat; fi\n')
     tar = tmp_path / "scan.tar.zst"
@@ -192,7 +193,7 @@ def _loader(tmp_path, state: dict, tarball_lines: list[str] | None, load_fails=F
               f'jload_scan_image forklift/ros2-scan:t "{tar}" forklift/ros2-dev:b sha256:B')
     return subprocess.run(["bash", "-c", script], env={**os.environ, "PATH": f"{binp}:{os.environ['PATH']}",
                                                        "FAKE_STATE": str(st)},
-                          capture_output=True, text=True), st
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL), st
 
 
 def _id(st: Path, name: str) -> str | None:
