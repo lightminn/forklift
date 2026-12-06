@@ -108,3 +108,56 @@ def test_the_frame_sent_is_what_was_written_whole_this_tick():
     assert sent_of([("ARM", None)], wait=False) == "none"  # round 3: an ARM is no stop frame
     assert sent_of([("drive", 0.05)], wait=False) == "none"  # a moving DRIVE is no stop frame
     assert sent_of([("drive", None)], wait=False) == "none"  # nor one whose speed is not booked
+
+
+def test_an_invalid_speed_is_no_standstill():
+    """Codex PR-c1 impl round 4 P2: a speed with no delay bound reads 0.0 with ``valid`` False -- during a stop it
+    concludes nothing (the stop is judged on the next valid reading); on the decision tick, a truck seen moving just
+    before is a stop that cannot be measured (undetermined)."""
+    w = LoadedStopWatch()
+    assert step(w, 0.0, 0.12, 1.0, trigger=True) == []
+    assert step(w, 0.02, 0.0, 1.01, speed_valid=False) == []  # not a standstill at 1 cm
+    assert step(w, 0.04, 0.06, 1.03) == []
+    rows = step(w, 0.10, 0.0, 1.06)
+    assert len(rows) == 1 and rows[0]["verdict"] == "within" and abs(rows[0]["distance_m"] - 0.06) < 1e-9, rows
+    w = LoadedStopWatch()
+    step(w, 0.0, 0.12, 1.0)  # moving, no trigger
+    rows = step(w, 0.02, 0.0, 1.002, trigger=True, speed_valid=False)
+    assert [(r["verdict"], r["reason"]) for r in rows] == [("undetermined", "no_valid_speed")], rows
+    assert rows[0]["speed_mps"] == 0.12
+    w = LoadedStopWatch()
+    step(w, 0.0, 0.0, 1.0)  # standing
+    assert step(w, 0.02, 0.0, 1.0, trigger=True, speed_valid=False) == []
+
+
+def test_a_stop_undetermined_at_its_decision_is_not_measured_again_until_it_ends():
+    """Codex PR-c1 impl round 5 P2: invalid decision ticks in a row give the stop's one undetermined row; when the
+    reading comes back mid-stop the same stop is not measured afresh (it would see only the rest of the travel, 6.3 of
+    8.5 cm, and say within). It ends on a valid standstill or a resume; the next trigger is a new stop."""
+    w = LoadedStopWatch()
+    step(w, 0.0, 0.12, 1.0)
+    rows = step(w, 0.02, 0.0, 1.002, trigger=True, speed_valid=False)
+    assert [r["reason"] for r in rows] == ["no_valid_speed"], rows
+    assert step(w, 0.04, 0.0, 1.022, trigger=True, speed_valid=False) == []
+    assert step(w, 0.06, 0.10, 1.04, trigger=True) == []  # valid and moving again: still the same stop
+    assert step(w, 0.10, 0.0, 1.085, trigger=True) == []  # stands: ends quietly
+    assert w.active is None and w.close(0.12) == []
+    assert step(w, 0.2, 0.12, 1.2, trigger=True) == []  # a new stop, measured
+    assert [r["verdict"] for r in step(w, 0.3, 0.0, 1.23)] == ["within"]
+    w = LoadedStopWatch()
+    rows = step(w, 0.0, 0.12, 1.0, trigger=True, fresh=False)
+    assert [r["reason"] for r in rows] == ["no_fresh_reading"]
+    assert step(w, 0.02, 0.10, 1.002, trigger=True, fresh=False, link_lost=True) == []  # no second row
+
+
+def test_a_stop_broken_while_measured_is_not_measured_again_until_it_ends():
+    """Codex PR-c1 impl round 6 P2: a stop whose odometry or link breaks while it is measured gives its one
+    undetermined row and stays that stop -- the reading back mid-stop starts no new measurement of its rest."""
+    for kw, reason in (({"odom_broken": True}, "odometry_break"), ({"link_lost": True}, "link_loss")):
+        w = LoadedStopWatch()
+        assert step(w, 0.0, 0.12, 1.0, trigger=True) == []
+        rows = step(w, 0.02, 0.10, 1.022, trigger=True, **kw)
+        assert [(r["verdict"], r["reason"]) for r in rows] == [("undetermined", reason)], rows
+        assert step(w, 0.04, 0.08, 1.04, trigger=True) == []  # back, still moving: the same stop
+        assert step(w, 0.10, 0.0, 1.085, trigger=True) == []  # stands: ends quietly
+        assert w.active is None and w.close(0.2) == []

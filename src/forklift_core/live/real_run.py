@@ -859,7 +859,8 @@ class RunSources:
 class HilPallet:
     """The synthetic HIL's moving pallet (transport plan PR-c1 C5): at its pose until the extract, carried with the
     forks (the pose it was picked at, relative to the rear axle) through the transport and the lowering, then left
-    where it was when the ``settled`` answer came (or the lowering ended, whichever first). ``returns`` False (default, PR-a 11's stand-in: the pallet out of the scan plane once
+    where the truck stood at the tick whose control took the ``settled`` answer (``note``; else where the lowering
+    ended). ``returns`` False (default, PR-a 11's stand-in: the pallet out of the scan plane once
     picked) gives no returns from the carried or placed pallet; True makes them reflect (the loaded self-reflection
     case, a stop expected)."""
 
@@ -876,15 +877,18 @@ class HilPallet:
         c, s = math.cos(yaw), math.sin(yaw)
         return (x + c * rel[0] - s * rel[1], y + s * rel[0] + c * rel[1], yaw + rel[2])
 
-    def boxes(self, phase: str, pose, settled: bool = False) -> list:
-        """``settled``: the operator's ``settled`` answer is in (the core keeps the place it was put down at then and may
-        stay in the lower until check (2) answers; Codex PR-c1 impl round 2 P2)."""
-        bx, by, hl, hw, byaw = self.box
+    def note(self, phase: str, pose, settled: bool) -> None:
+        """One control tick's pose, outside the revolutions (Codex PR-c1 impl rounds 2-4 P2): the core keeps the place
+        the pallet was put down at the ``settled`` answer and may stay in the lower until check (2) answers, so the first
+        tick whose control saw the answer puts the carried pallet down at the pose that control used -- not at the pose
+        of the revolution before or after it."""
         if self.state is not None and self.state[0] == "carried" and phase == "lower" and settled:
-            # put down at the truck's pose when the answer is first seen (Codex PR-c1 impl round 3 P2: not the pose of
-            # the scan before it)
+            _bx, _by, hl, hw, _byaw = self.box
             px, py, pyaw = self._at(pose, self.state[1])
             self.state = ("placed", (px, py, hl, hw, pyaw))
+
+    def boxes(self, phase: str, pose) -> list:
+        bx, by, hl, hw, byaw = self.box
         if self.state is None and phase in self.CARRIED:
             x, y, yaw = pose
             c, s = math.cos(yaw), math.sin(yaw)
@@ -928,8 +932,17 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
             loop = box.get("loop")
             if loop is None:
                 return fixed + [pallet]
-            return fixed + box["pallet"].boxes(loop.core.ms.phase, loop.odom_pose,
-                                               settled=getattr(loop.core, "settled_at", None) is not None)
+            return fixed + box["pallet"].boxes(loop.core.ms.phase, loop.odom_pose)
+
+        seen: dict = {}
+
+        def note(_entry) -> None:
+            # each STATE's odometry step: the pose before this step is the one the previous tick's control used, so
+            # the first STATE after the settled answer hands the pallet the answering tick's pose
+            loop = box["loop"]
+            if "pose" in seen:
+                box["pallet"].note(loop.core.ms.phase, seen["pose"], getattr(loop.core, "settled_at", None) is not None)
+            seen["pose"] = tuple(loop.odom_pose)
     else:
         boxes = fixed + [pallet]
     scan = ss.SyntheticScan(transport, Client.HIL, prep.start_ns, odom_pose=lambda: box["loop"].odom_pose,
@@ -944,6 +957,8 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
     else:
         sources = _real_slam_sources(prep, host, transport, scan, imu, box, slam_socket)
     sources.on_assembled.append(lambda loop: box.__setitem__("loop", loop))
+    if "pallet" in box:
+        sources.on_assembled.append(lambda loop: loop.odom_listeners.append(note))
     return sources
 
 

@@ -211,6 +211,23 @@ def test_a_zero_cap_gives_one_cause_row_per_change_not_per_scan():
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
 
 
+def test_a_reinstall_is_suppressed_only_under_the_same_layer_key():
+    """Codex PR-c1 impl round 4 P2: standing at zero, a re-install of the same zero (``snapshot_installing``, one per
+    scan) under the same layer key adds no row; under a new key it is that key's own row (the plan's key-change rule)."""
+    r = Rig(frames=True)
+    loop = r.loop
+
+    def note(key):
+        loop._cap_zero_row = None  # noqa: SLF001
+        loop._cap_zero_note(1.0, key)  # noqa: SLF001
+        return loop._cap_zero_row  # noqa: SLF001
+    assert note(("layer", 1, "occupied", "k1"))["reason"] == "occupied"
+    assert note(("layer", 1, "snapshot_installing", "k1")) is None
+    row = note(("layer", 1, "snapshot_installing", "k2"))
+    assert row is not None and row["reason"] == "snapshot_installing" and row["key"] == repr("k2"), row
+    assert note(("layer", 1, "snapshot_installing", "k2")) is None
+
+
 def test_a_loaded_stop_in_the_transport_gives_one_loaded_stop_row():
     """C2b: a zero layer limit while loaded and moving in the transport gives one ``loaded_stop`` row with the stop
     measured to standstill against the permission's model (a record: the run goes on); the loaded leg ends record their
@@ -230,3 +247,51 @@ def test_a_loaded_stop_in_the_transport_gives_one_loaded_stop_row():
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
     assert [e for e in r.events if e.get("t") == "loaded_leg_end"], "no loaded leg end recorded"
+
+
+def test_a_head_that_returns_before_the_speed_gives_the_loaded_stop_no_valid_speed():
+    """Codex PR-c1 impl round 5 P2: a tick whose receive fails returns before it computes the speed -- the last
+    tick's (valid) speed is not this tick's evidence: the loaded stop is told it has none."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.loop.speed.valid)
+    assert r.loop._speed_now  # noqa: SLF001
+    seen = []
+    step = r.loop._loaded_stop.step  # noqa: SLF001
+
+    def spy(*a, **kw):
+        seen.append(kw["speed_valid"])
+        return step(*a, **kw)
+    r.loop._loaded_stop.step = spy  # noqa: SLF001
+    receive = r.transport.receive
+
+    def fail(*a, **kw):
+        r.transport.receive = receive
+        raise OSError("rx")
+    r.transport.receive = fail
+    r.tick()
+    assert r.loop.speed.valid and not r.loop._speed_now  # noqa: SLF001 -- the last tick's speed stands, unused
+    assert seen == [False], seen
+
+
+def test_a_tick_failing_before_its_head_gives_the_loaded_stop_no_valid_speed():
+    """Codex PR-c1 impl round 6 P2: the recovery step runs before the head -- an exception there leaves the tick
+    without its own speed too; the emergency tick's loaded stop is told it has none."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.core.ms.phase == "transport" and r.loop.speed.valid)
+    seen = []
+    step = r.loop._loaded_stop.step  # noqa: SLF001
+
+    def spy(*a, **kw):
+        seen.append(kw["speed_valid"])
+        return step(*a, **kw)
+    r.loop._loaded_stop.step = spy  # noqa: SLF001
+
+    def fail(*a, **kw):
+        raise RuntimeError("recovery")
+    r.loop._recovery_tick = fail  # noqa: SLF001
+    r.tick()
+    assert seen and not any(seen), seen

@@ -37,11 +37,25 @@ def test_a_reflecting_pallet_moves_with_the_truck_and_stays_where_it_was_put_dow
 
 
 def test_the_pallet_is_put_down_at_the_settled_confirmation_not_when_the_lower_ends():
-    """Codex PR-c1 impl round 2 P2: the core keeps the place the pallet was put down at the ``settled`` answer and may
-    stay in the lower until check (2) answers -- the pallet stays there while the truck's pose moves on."""
+    """Codex PR-c1 impl rounds 2-4 P2: the core keeps the place the pallet was put down at the ``settled`` answer and may
+    stay in the lower until check (2) answers. The revolutions come every 100 ms, the answer on a control tick between
+    them: the scan before it at 5.00, the answering tick at 5.02, the next scan at 5.04 -- the pallet stands where the
+    answering tick put it (6.02), not at either scan's pose."""
     p = HilPallet(BOX, returns=True)
     p.boxes("extract", (1.0, 0.0, 0.0))
     p.boxes("lower", (5.0, 1.0, 0.0))  # the scan before the answer
-    assert p.boxes("lower", (5.02, 1.0, 0.0), settled=True) == [pytest.approx((6.02, 1.0, 0.6, 0.4, 0.0))]
-    assert p.boxes("lower", (4.9, 1.0, 0.0), settled=True) == [pytest.approx((6.02, 1.0, 0.6, 0.4, 0.0))]
+    p.note("lower", (5.0, 1.0, 0.0), False)
+    p.note("lower", (5.02, 1.0, 0.0), True)  # the tick whose control took the answer
+    p.note("lower", (5.04, 1.0, 0.0), True)
+    assert p.boxes("lower", (5.04, 1.0, 0.0)) == [pytest.approx((6.02, 1.0, 0.6, 0.4, 0.0))]
+    assert p.boxes("lower", (4.9, 1.0, 0.0)) == [pytest.approx((6.02, 1.0, 0.6, 0.4, 0.0))]
     assert p.boxes("withdraw", (4.0, 1.0, 0.0)) == [pytest.approx((6.02, 1.0, 0.6, 0.4, 0.0))]
+
+
+def test_a_settled_answer_outside_the_lower_or_before_the_pick_moves_nothing():
+    p = HilPallet(BOX, returns=True)
+    p.note("lower", (5.0, 1.0, 0.0), True)  # not carried yet
+    assert p.boxes("approach", (0.0, 0.0, 0.0)) == [BOX]
+    p.boxes("extract", (1.0, 0.0, 0.0))
+    p.note("transport", (3.0, 0.0, 0.0), True)  # carried, not lowering
+    assert p.boxes("transport", (3.0, 0.0, 0.0)) == [pytest.approx((4.0, 0.0, 0.6, 0.4, 0.0))]

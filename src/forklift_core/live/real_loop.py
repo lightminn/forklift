@@ -3389,6 +3389,7 @@ class RealLoop:
         self._written_all = []  # (kind, seq) of every frame written whole in this tick (C2a / C2b)
         self._stop_decided = False  # 5d (7.1 6): this tick decided a stop or a wait (no moving continuation then)
         self._ls_trigger = self._ls_leg_end = False  # C2b: this tick's zero limit / loaded arrival
+        self._speed_now = False  # C2b: this tick computed its own speed (Codex PR-c1 impl rounds 5-6 P2)
         self._wait_frames_tick = 0  # 6a: at most one wait frame per tick (design 2, round 10 P2-1)
         self.session.last_records, self.session.began = None, False  # 6a (design 5)
         self._tick_end_tried = False
@@ -3538,6 +3539,7 @@ class RealLoop:
         samples_ = [smp if smp.host_ns <= now_ns else Sample(int(now_ns), smp.state) for smp in self.samples]
         reading = encoder_speed(samples_, now_ns, self.params, self.steering_ok, self._speed_delay_s())
         self.speed = reading.speed
+        self._speed_now = True
         still = self._still(now_ns)
         if self.recognition is not None:
             self._rec_boundary()  # round 1 P2-5
@@ -4728,6 +4730,7 @@ class RealLoop:
         return None
 
     C1_PHASES = ("extract", "withdraw", "transport")  # PR-c1 C1: where a non-acting stretch takes the final cap
+    _speed_now = False  # C2b: the speed was computed this tick (a head that returned early leaves the last one)
     _cap_zero_last = None  # C2a: the (check, direction, reason, key) of the zero cap last recorded
     _cap_zero_row = None  # C2a: this tick's row, emitted after the assembly with its final send
 
@@ -4788,7 +4791,7 @@ class RealLoop:
                 t, speed=float(self.speed.signed_mps), odom=float(self.odom_travel), loaded=self.loaded(),
                 trigger=trigger, sent=sent, fresh=fresh, resumed=moving_ and not trigger,
                 link_lost=(not fresh) or "link_stuck" in reason, model=model,
-                odom_broken=bool(getattr(self, "_odom_broken", False)))
+                odom_broken=bool(getattr(self, "_odom_broken", False)), speed_valid=bool(self._speed_now and self.speed.valid))
             if self._ls_leg_end:
                 end_ = self._loaded_stop.leg_end(t, float(self.speed.signed_mps))
                 if end_ is not None:
@@ -4808,8 +4811,10 @@ class RealLoop:
         check, direction, reason or layer key -- never for newer scan times alone (bounded: one row per change)."""
         if key == self._cap_zero_last:
             return
-        if self._cap_zero_last is not None and key[2] == "snapshot_installing":
-            return  # a re-install of the same zero (one per scan) is no new cause (bounded rows)
+        if self._cap_zero_last is not None and key[2] == "snapshot_installing" and key[3] == self._cap_zero_last[3]:
+            # a re-install under the same layer key (one per scan) is no new cause (bounded rows); under a new key it
+            # is that key's own row (Codex PR-c1 impl round 4 P2)
+            return
         self._cap_zero_last = key
         layer = (self.core.obstacle or {}).get("layer")
         newest_ = getattr(layer, "installed_newest_s", None)

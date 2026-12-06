@@ -51,6 +51,39 @@ def rows(r, kind):
     return [e for e in r.events if e.get("t") == kind]
 
 
+def real_gate(r):
+    """The loop's real inside-body gate on the fake MCU's trusted lift count (``count_valid``): both cargo states
+    approved over any height and bound to the rig's calibration, boot, count origin, epoch and LiDAR settings, so a
+    revolution inside one approved segment can be ``on`` and only the gate's own rules turn it off (Codex PR-c1 impl
+    rounds 4-5 P2)."""
+    from forklift_core.live.inside_free_gate import Approval, InsideFreeGate
+    from forklift_core.live.real_loop import LATE_TICK_S
+
+    m = r.mcu
+    m.count_valid = True
+    bind = {"vehicle_calibration": m.CALIBRATION, "boot_id": int(m.state().boot_id),
+            "lift_origin_count": m.LIFT_ORIGIN, "lift_epoch": m.LIFT_EPOCH, "lidar_sha256": "rig"}
+    gate = InsideFreeGate(approvals={k: Approval((-1.0, 1.0), bind) for k in ("loaded", "unloaded")},
+                          counts_per_m=m.COUNTS_PER_M, reading_error_m=0.001, speed_bound_mps=0.02,
+                          lidar_sha256="rig", transition_margin_s=LATE_TICK_S)
+    r.loop.inside_free = gate
+    r.layer.inside_free_gate = gate.verdict
+    return gate
+
+
+def install_tick(r, t_scan, limit=100):
+    """Tick until the installed result's newest scan is exactly ``t_scan`` (no later scan is taken meanwhile: the
+    caller has the revolutions off); returns the tick's record and the DRIVEs written on it."""
+    for _ in range(limit):
+        k = len(r.transport.sent)
+        rec = r.tick()
+        newest = r.layer.installed_newest_s()
+        if newest is not None and abs(newest - t_scan) < 1e-9:
+            return rec, r.loop_drives(k)
+        assert newest is None or newest < t_scan, (newest, t_scan)
+    raise AssertionError("the scan was never installed")
+
+
 def test_the_full_transport_completes_on_the_real_layer_with_the_moving_pallet():
     r = rig()
     run_until(r, lambda rec: r.core.commands.status in ENDED, limit=30000)
@@ -162,17 +195,9 @@ def test_an_injected_scan_on_the_withdraw_stops_the_drive_on_the_tick_it_is_inst
     r.tick()
     r.scan_on = False
     t_scan = r.loop._t(r.now) - 0.1  # noqa: SLF001 -- its first beam (the installed result's newest scan time)
-    for _ in range(100):
-        k = len(r.transport.sent)
-        r.tick()
-        newest = r.layer.installed_newest_s()
-        if newest is not None and newest >= t_scan - 1e-9:
-            break
-    else:
-        raise AssertionError("the injected scan was never installed")
+    rec, drives = install_tick(r, t_scan)
     cap = r.core.obstacle.get("permission_cap")
-    assert cap is not None and cap[1] == 0.0, cap
-    drives = r.loop_drives(k)
+    assert cap is not None and cap[1] == 0.0 and cap[0] == rec.t, (cap, rec.t)
     assert drives and not moving(drives), drives
     # the cause on that same tick: the box's cells occupied (Codex PR-c1 impl round 3 P2)
     row = [e for e in rows(r, "cap_zero") if e["time"] == cap[0]]
@@ -227,32 +252,37 @@ def test_a_box_before_the_pallet_face_stands_the_approach_before_the_exemption_o
 
 
 def test_a_scan_across_the_loading_transition_is_placed_unsuppressed_and_stands_the_transport_while_occupied():
-    """Stop test (the loading transition, Codex PR-c1 impl round 3 P2): the revolution across extract -> transport
-    (first beam before the change, last after) is refused by the gate (off:segment, as the real gate does for a span
-    across a change) and still placed whole -- its return of a box on the transport's way is occupied and the
-    transport stands while those cells stay occupied; later revolutions without the box clear them and the transport
-    completes. (A reflection of the carried pallet itself lies under the loaded body, which the permission does not
-    check, and the rig's transport moves away from it: no stop is expected for that one.)"""
+    """Stop test (the loading transition, Codex PR-c1 impl rounds 3-5 P2): the revolution across extract -> transport
+    (first beam before the change, last after) is refused by the real gate (off:segment: a span across a change) and
+    still placed whole -- on the tick whose installed result first holds it, the permission's zero is that tick's
+    (``cap[0] == rec.t``) for its occupied cells (the cap_zero row of that tick names them) and no DRIVE written moves;
+    later revolutions without the box clear them, a revolution wholly inside the transport is ``on`` (the same gate
+    frees an approvable scan), and the transport completes. (A reflection of the carried pallet itself lies under the
+    loaded body, which the permission does not check, and the rig's transport moves away from it: no stop is expected
+    for that.)"""
     r = rig()
-    r.layer.inside_free_gate = lambda first_s, last_s, margin_s: "off:segment"
+    real_gate(r)
     run_until(r, lambda rec: r.core.ms.phase == "transport", limit=30000)
     t_change = r.loop._t(r.now)  # noqa: SLF001
     box = behind(r, 0.45)
     r.extra_boxes = (box,)
     nxt = r._next_scan_ns  # noqa: SLF001
     run_until(r, lambda rec: r._next_scan_ns != nxt, limit=50)  # noqa: SLF001 -- one revolution across the change
+    r.scan_on = False  # no later revolution until this one is installed
     r.extra_boxes = ()
     t_scan = r.loop._t(r.now) - 0.1  # noqa: SLF001 -- its first beam
     assert t_scan < t_change, (t_scan, t_change)
-    for _ in range(50):  # until the installed result holds it
-        k = len(r.transport.sent)
-        r.tick()
-        newest = r.layer.installed_newest_s()
-        if newest is not None and newest >= t_scan - 1e-9:
-            break
-    assert not moving(r.loop_drives(k))
-    assert any("occupied" in e["reason"] for e in rows(r, "cap_zero")[-3:]), rows(r, "cap_zero")[-3:]
+    rec, drives = install_tick(r, t_scan)
     verdicts = [e for e in rows(r, "inside_free") if abs(e["first_s"] - t_scan) < 1e-6]
     assert verdicts and verdicts[-1]["verdict"] == "off:segment", rows(r, "inside_free")[-3:]
+    cap = r.core.obstacle.get("permission_cap")
+    assert cap is not None and cap[1] == 0.0 and cap[0] == rec.t, (cap, rec.t)
+    assert drives and not moving(drives), drives
+    row = [e for e in rows(r, "cap_zero") if e["time"] == cap[0]]
+    assert row and "occupied" in row[-1]["reason"], (row, rows(r, "cap_zero")[-3:])
+    r._next_scan_ns = None  # noqa: SLF001
+    r.scan_on = True
+    run_until(r, lambda rec: any(e["verdict"] == "on" and e["first_s"] > t_change for e in rows(r, "inside_free")),
+              limit=3000)
     run_until(r, lambda rec: r.core.commands.status in ENDED, limit=30000)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
