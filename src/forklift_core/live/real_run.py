@@ -1995,9 +1995,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         loop.records = collections.deque(loop.records, maxlen=RUN_RECORDS_KEPT)
         box["loop"] = loop
         loop.inside_free = inside_gate  # PR-c1 C5: the loop feeds it the STATEs and the travel segments
-        if sources.client is Client.REAL:  # PR-c2 4b: the states the start warns about (none on the synthetic HIL)
-            loop.inside_free_unapproved = sorted({"unloaded", "loaded"} - set(
-                getattr(inside_gate, "approvals", None) or {}))
+        # PR-c2 4b: the operating client's start warns what row 4b cannot free now (the synthetic HIL frees anyway)
+        loop.inside_free_start_check = sources.client is Client.REAL
         arbiter.stop_evidence = lambda now: loop.physical_stop(now)
         if real_slam:
             # 6.1, 6: the session's start generation, before the first tick -- nothing is submitted before the

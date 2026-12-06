@@ -33,6 +33,8 @@ out.warn = P.runWarningRows(st({warnings: [
     {kind: "layer_inside_free_unconfirmed", states: ["loaded", "unloaded"]}],
   cap_zero: {check: "layer", direction: -1, reason: "occupied"}, record_close_pending: [7]}));
 out.noWarn = P.runWarningRows(st());
+out.unusable = P.runWarningRows(st({warnings: [{kind: "layer_inside_free_unconfirmed", states: ["loaded", "unloaded"],
+                                                reasons: {loaded: "binding:boot_id", unloaded: "no_approval"}}]}));
 out.scope = [P.scopeText(st({precondition_scope: {C5: "start_to_insert_corridor", C11: "test_pallet_mass_lift",
                                                   C13: "unloaded_braking"}})), P.scopeText(st())];
 out.final = [P.finalText({t: "real_final", exit: 0, verdict: "done", reason: "mission_done"}),
@@ -60,6 +62,8 @@ def test_the_transport_texts(tmp_path):
     assert all(r["cls"] == "note" and r["text"] for r in out["warn"])
     assert "3600" in out["warn"][0]["text"] and "120" in out["warn"][1]["text"]
     assert out["noWarn"] == []
+    (unusable,) = out["unusable"]  # an approval the board of now cannot use says why (Codex PR-c2 impl round 2 P2)
+    assert "loaded" in unusable["text"] and "boot_id" in unusable["text"] and "no_approval" not in unusable["text"]
     scope, no_scope = out["scope"]
     assert "C5" in scope and "C11" in scope and "C13" in scope and no_scope == ""
     ok, rec, not_done, nothing = out["final"]

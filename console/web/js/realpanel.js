@@ -412,7 +412,10 @@ const WARN_TEXT = {
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다`,
   withdraw_blocked: () => "포크 빼기 경로가 막혔습니다 · 원격조종으로 마칠 수 있습니다",
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
-  layer_inside_free_unconfirmed: (w) => `차체 안 비우기 미승인 (${(w.states ?? []).join(", ")}) · 귀환이 막히면 원격조종으로 마칩니다`,
+  layer_inside_free_unconfirmed: (w) => `차체 안 비우기 미승인 (${(w.states ?? []).map((s) => {
+    const why = w.reasons?.[s];  // an approval the board of now cannot use names its key (binding:boot_id, ...)
+    return why && why !== "no_approval" ? `${s}: ${why}` : s;
+  }).join(", ")}) · 귀환이 막히면 원격조종으로 마칩니다`,
 };
 export function runWarningRows(status) {
   if (!status) return [];

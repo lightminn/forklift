@@ -96,13 +96,40 @@ def test_a_zero_cap_shows_only_while_the_tick_judges_it():
 def test_the_full_transport_starts_with_the_unapproved_states_named():
     # spec PR-c2 4b: before row 4b's approval, the full transport starts with layer_inside_free_unconfirmed only
     r = rig(full_transport=True)
-    r.loop.inside_free_unapproved = ["loaded", "unloaded"]
+    r.loop.inside_free_start_check = True  # the operating client's run (real_run sets it)
     r.loop.start_warnings(1.0)
     (w,) = _warnings(r, "layer_inside_free_unconfirmed")
-    assert w["states"] == ["loaded", "unloaded"]
+    assert w["states"] == ["loaded", "unloaded"] and w["reasons"] == {"loaded": "no_approval",
+                                                                       "unloaded": "no_approval"}
     s10 = rig()
+    s10.loop.inside_free_start_check = True
     s10.loop.start_warnings(1.0)
     assert _warnings(s10, "layer_inside_free_unconfirmed") == []
+
+
+def test_approvals_the_board_of_now_cannot_use_are_warned_at_the_start():
+    # Codex PR-c2 impl round 2 P2: both states approved, then the MCU rebooted -- the gate is off for both on boot_id
+    from forklift_core.live.inside_free_gate import Approval, InsideFreeGate
+
+    r = rig(full_transport=True)
+    st = r.loop.host.state
+    bind = {"vehicle_calibration": int(st.vehicle_calibration), "boot_id": int(st.boot_id) + 1,
+            "lift_origin_count": int(st.lift_origin_count), "lift_epoch": int(st.lift_epoch), "lidar_sha256": "aa"}
+    r.loop.inside_free = InsideFreeGate(approvals={s: Approval((0.09, 0.11), bind) for s in ("loaded", "unloaded")},
+                                        counts_per_m=1e5, reading_error_m=0.002, speed_bound_mps=0.03,
+                                        lidar_sha256="aa")
+    r.loop.inside_free_start_check = True
+    r.loop.start_warnings(1.0)
+    (w,) = _warnings(r, "layer_inside_free_unconfirmed")
+    assert w["reasons"] == {"loaded": "binding:boot_id", "unloaded": "binding:boot_id"}
+    bind["boot_id"] -= 1
+    ok = rig(full_transport=True)
+    ok.loop.inside_free = InsideFreeGate(approvals={s: Approval((0.09, 0.11), bind) for s in ("loaded", "unloaded")},
+                                         counts_per_m=1e5, reading_error_m=0.002, speed_bound_mps=0.03,
+                                         lidar_sha256="aa")
+    ok.loop.inside_free_start_check = True
+    ok.loop.start_warnings(1.0)
+    assert _warnings(ok, "layer_inside_free_unconfirmed") == []
 
 
 def test_a_collected_result_goes_out_on_that_ticks_status():

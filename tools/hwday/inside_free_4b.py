@@ -13,9 +13,11 @@ full-pipeline.md 5.1 row 4b). Before the precondition records, with the truck st
          --low <dir>/unloaded_low.json --high <dir>/unloaded_high.json --seen-clean \\
          --lift-speed-bound-mps <3b> --reading-error-m <3b>
 
-``approve`` writes the state into ``config/real/obstacle_layer_real.yaml`` (the other state kept) only when both shots
-are usable, within 3 mm of h - 10 mm / h + 10 mm, seen clean, show no return inside the body outline and carry the
-same identifiers and LiDAR hash; the
+``approve`` judges each endpoint record again from its observation record (same bytes, the checks of now, the given
+lidar.yaml / vehicle / layer files; a stored record that differs is refused, so an older tool's file never approves)
+and writes the state into ``config/real/obstacle_layer_real.yaml`` (the other state kept, one approval at a time)
+only when both shots are usable, within 3 mm of h - 10 mm / h + 10 mm, seen clean, show no return inside the body
+outline and carry the same identifiers and LiDAR hash; the range is what the readings prove with row 3b's terms. The
 layer file's hash changes, so the precondition records come after. Exit 0 written, 2 refused (printed with why).
 """
 
@@ -23,12 +25,15 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import fcntl
 import hashlib
 import json
 import math
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -40,6 +45,7 @@ from forklift_core.live.inside_free_shot import (  # noqa: E402
     STATES,
     ShotScan,
     approve,
+    layer_evidence,
     layer_mapping,
     shot_record,
     write_layer_text,
@@ -108,17 +114,65 @@ def _vehicle(vehicle_path):
     return cpm, int(v.calibration_id[:8], 16)  # FW_VEHICLE_CALIBRATION_ID_U32 (tools/real_vehicle_header.py)
 
 
-def _body(layer_path):
-    import yaml
-
-    b = (yaml.safe_load(Path(layer_path).read_text(encoding="utf-8")) or {}).get("bridge") or {}
+def _body(layer: dict):
+    b = layer.get("bridge") or {}
     fp = b["footprint"]
     return (float(b["body_front_m"]), float(fp["rear_m"]), float(fp["half_width_m"]))
+
+
+class Refused(Exception):
+    def __init__(self, why: str, **extra) -> None:
+        super().__init__(why)
+        self.why, self.extra = why, extra
 
 
 def _refuse(why: str, **extra) -> int:
     print(json.dumps({"result": "refused", "refused": why, **extra}))
     return 2
+
+
+def endpoint(record_path, state: str, end: str, lidar_path, vehicle_path, layer_path) -> tuple:
+    """``(endpoint record, scans)`` of one observation record, judged with the given files; Refused when the record
+    approves nothing whatever its scans (synthetic, no or another LiDAR hash, a synthetic frame)."""
+    import yaml
+
+    from forklift_core.live.real_run import real_layer_cfg
+
+    raw = Path(record_path).read_bytes()
+    rows = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
+    head = rows[0] if rows and rows[0].get("t") == "header" else {}
+    if head.get("synthetic"):
+        raise Refused("synthetic_record")
+    want = (head.get("lidar") or {}).get("sha256")
+    if not want:
+        raise Refused("record_without_lidar_sha256")
+    cfg, lidar_sha = lidar_config(lidar_path, vehicle_path, layer_path)
+    if lidar_sha != want:
+        raise Refused("lidar_file_differs_from_record", record=want, file=lidar_sha)
+    try:
+        scans = shot_scans(rows, cfg)
+    except SyntheticFrame as err:
+        raise Refused("scan_synthetic") from err
+    cpm, board = _vehicle(vehicle_path)
+    layer = real_layer_cfg(yaml.safe_load(Path(layer_path).read_text(encoding="utf-8")), cfg)  # the run's reading
+    rec = shot_record(scans, lift_samples(rows), state=state, end=end, counts_per_m=cpm, lidar_sha256=lidar_sha,
+                      mount=list(cfg.mount), body=_body(layer), board_calibration=board,
+                      evidence=layer_evidence(layer))
+    rec.update(observe_record={"path": str(Path(record_path).resolve()), "sha256": hashlib.sha256(raw).hexdigest()},
+               lidar_sha256=lidar_sha, lidar_path=str(lidar_path))
+    return rec, scans
+
+
+@contextlib.contextmanager
+def layer_lock(layer_path):
+    """One approval of a layer file at a time: read, check and replace under an exclusive lock on its folder (the
+    file itself is replaced, so a lock on it would not hold across the replacement)."""
+    fd = os.open(Path(layer_path).resolve().parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing releases the lock
 
 
 def _picture(rec: dict, scan, path: Path) -> None:
@@ -151,27 +205,10 @@ def _picture(rec: dict, scan, path: Path) -> None:
 
 
 def cmd_shot(args) -> int:
-    raw = Path(args.record).read_bytes()
-    rows = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
-    head = rows[0] if rows and rows[0].get("t") == "header" else {}
-    if head.get("synthetic"):
-        return _refuse("synthetic_record")
-    want = (head.get("lidar") or {}).get("sha256")
-    if not want:
-        return _refuse("record_without_lidar_sha256")
-    cfg, lidar_sha = lidar_config(args.lidar_config, args.vehicle, args.layer_config)
-    if lidar_sha != want:
-        return _refuse("lidar_file_differs_from_record", record=want, file=lidar_sha)
     try:
-        scans = shot_scans(rows, cfg)
-    except SyntheticFrame:
-        return _refuse("scan_synthetic")
-    cpm, board = _vehicle(args.vehicle)
-    rec = shot_record(scans, lift_samples(rows), state=args.state, end=args.end, counts_per_m=cpm,
-                      lidar_sha256=lidar_sha, mount=list(cfg.mount), body=_body(args.layer_config),
-                      board_calibration=board)
-    rec.update(observe_record={"path": str(args.record), "sha256": hashlib.sha256(raw).hexdigest()},
-               lidar_sha256=lidar_sha, lidar_path=str(args.lidar_config))
+        rec, scans = endpoint(args.record, args.state, args.end, args.lidar_config, args.vehicle, args.layer_config)
+    except Refused as err:
+        return _refuse(err.why, **err.extra)
     out = Path(args.out)
     out.write_text(json.dumps(rec, indent=1) + "\n", encoding="utf-8")
     if rec["usable"]:
@@ -186,17 +223,52 @@ def _num_or_null(text: str):
     return None if text == "null" else float(text)
 
 
+def judged_again(stored_path, state: str, end: str, args) -> dict:
+    """The endpoint record ``stored_path`` names, judged again from its observation record with the checks of now
+    (Codex PR-c2 impl round 2 P1-3): Refused when that record is missing or changed, or when the stored file differs
+    from what it gives -- an older tool's file, or one edited by hand, never approves."""
+    stored = json.loads(Path(stored_path).read_text(encoding="utf-8"))
+    obs = stored.get("observe_record") if isinstance(stored, dict) else None
+    if not isinstance(obs, dict) or not obs.get("path") or not obs.get("sha256"):
+        raise Refused("observe_record_missing", shot=str(stored_path))
+    path = Path(obs["path"])
+    if not path.is_file():
+        path = Path(stored_path).resolve().parent / path.name  # the 4b folder moved as a whole
+    if not path.is_file():
+        raise Refused("observe_record_missing", shot=str(stored_path), record=obs["path"])
+    if hashlib.sha256(path.read_bytes()).hexdigest() != obs["sha256"]:
+        raise Refused("observe_record_changed", shot=str(stored_path), record=str(path))
+    rec, _ = endpoint(path, state, end, args.lidar_config, args.vehicle, args.layer_config)
+    rec = json.loads(json.dumps(rec))  # as written
+    keys = sorted(k for k in set(rec) | set(stored) if k != "observe_record" and rec.get(k) != stored.get(k))
+    if keys:
+        raise Refused("shot_record_differs", shot=str(stored_path), keys=keys)
+    return rec
+
+
 def cmd_approve(args) -> int:
-    low = json.loads(Path(args.low).read_text(encoding="utf-8"))
-    high = json.loads(Path(args.high).read_text(encoding="utf-8"))
-    approval, why = approve(args.state, low, high, seen_clean=args.seen_clean, travel_height_m=args.travel_height_m)
-    if why is not None:
-        return _refuse(why)
     import yaml
 
     from forklift_core.live.real_layer import inside_free_gate_from
 
     path = Path(args.layer_config)
+    with layer_lock(path):
+        if not args.seen_clean:  # the operator's look comes first: nothing judged again without it
+            return _refuse("not_seen_clean")
+        try:
+            low = judged_again(args.low, args.state, "low", args)
+            high = judged_again(args.high, args.state, "high", args)
+        except Refused as err:
+            return _refuse(err.why, **err.extra)
+        approval, why = approve(args.state, low, high, seen_clean=args.seen_clean,
+                                travel_height_m=args.travel_height_m, reading_error_m=args.reading_error_m,
+                                speed_bound_mps=args.lift_speed_bound_mps)
+        if why is not None:
+            return _refuse(why)
+        return _write_layer(path, args, approval, yaml, inside_free_gate_from)
+
+
+def _write_layer(path: Path, args, approval: dict, yaml, inside_free_gate_from) -> int:
     text = path.read_text(encoding="utf-8")
     current = ((yaml.safe_load(text) or {}).get("grid") or {}).get("inside_free_observed")
     mapping = layer_mapping(current, args.state, approval, lift_speed_bound_mps=args.lift_speed_bound_mps,
@@ -209,9 +281,15 @@ def cmd_approve(args) -> int:
         inside_free_gate_from(parsed, counts_per_m=1.0, lidar_sha256=approval["binding"]["lidar_sha256"])
     except (ValueError, KeyError, TypeError, yaml.YAMLError) as err:  # never a file the operating reader refuses
         return _refuse("layer_file_not_written", error=str(err))
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(new_text, encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(new_text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
     print(json.dumps({"result": "written", "state": args.state, "approval": approval, "layer": str(path)}))
     return 0
 
@@ -264,6 +342,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--lift-speed-bound-mps", required=True, type=_num_or_null, help="row 3b's bound, or null")
     a.add_argument("--reading-error-m", required=True, type=_num_or_null, help="row 3b's reading error, or null")
     a.add_argument("--layer-config", default=str(LAYER))
+    a.add_argument("--lidar-config", default=str(LIDAR), help="as the shots (each is judged again)")
+    a.add_argument("--vehicle", default=str(VEHICLE), help="as the shots (each is judged again)")
     return p
 
 

@@ -315,7 +315,7 @@ class Operating:
     """The model on the test's pty, the scan producer, the fake bridge and the run's child."""
 
     def __init__(self, model, tmp_path: Path, site: Site, *, duration_s=120, model_args=(),
-                 product=PRODUCT, extra_argv=(), fake_owner=None, slam_path=None):
+                 product=PRODUCT, extra_argv=(), fake_owner=None, slam_path=None, record_close_fails=False):
         self.tmp, self.site = tmp_path, site
         self.out = tmp_path / "run"
         self.writes_log = tmp_path / "writes.jsonl"
@@ -337,6 +337,7 @@ class Operating:
                                                      slam_path or self.bridge.path, *extra_argv),
                                    "product": product, "serial": SERIAL,
                                    "writes_log": str(self.writes_log), "fake_owner": fake_owner,
+                                   "record_close_fails": record_close_fails,
                                    "fd": slave}))
         self.proc = subprocess.Popen([sys.executable, str(REPO / "tests/integration/real_operating_child.py"),
                                       str(cfg)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

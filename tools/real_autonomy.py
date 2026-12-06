@@ -118,13 +118,12 @@ REAL_FIRST_STATE_S = 2.0
 
 
 def _resolve_or_refuse(args) -> str | None:
-    """The mode for any entry (``main`` or a direct caller of ``run_real`` / ``run_hil`` / ``run_real_precheck``): set
-    on ``args`` once resolved, else the refusal -- judged before anything is made (Codex PR-c2 impl round 1 P1-1)."""
-    if getattr(args, "transport_mode", None) is not None:
-        return None
+    """The mode for any entry (``main`` or a direct caller of ``run_real`` / ``run_hil`` / ``run_real_precheck``),
+    always judged on the flags as they are now -- a mode resolved earlier on the same namespace is overwritten, never
+    trusted, and the flags are never rewritten (Codex PR-c2 impl round 2 P1-1); ``args.transport_mode`` is only the
+    record of that judgement. The refusal, else None -- judged before anything is made (round 1 P1-1)."""
     mode, why = transport_mode(args)
-    if why is None:
-        args.transport_mode, args.full_transport = mode, mode == "full"
+    args.transport_mode = mode
     return why
 
 
@@ -1505,13 +1504,11 @@ def transport_mode(args) -> tuple:
 
 
 def resolved_mode(args) -> str:
-    """The mode ``main`` resolved, or -- for a caller handing parsed arguments straight to ``run_real`` / ``run_hil``
-    (the operating end-to-end child) -- the same resolution; a refused pair raises (``main`` prints it first)."""
-    mode = getattr(args, "transport_mode", None)
-    if mode is None:
-        mode, why = transport_mode(args)
-        if why is not None:
-            raise ValueError(why)
+    """The mode of the flags as they are now (never a value stored on ``args`` earlier; Codex PR-c2 impl round 2
+    P1-1); a refused pair raises (every entry prints it first)."""
+    mode, why = transport_mode(args)
+    if why is not None:
+        raise ValueError(why)
     return mode
 
 
@@ -1559,7 +1556,7 @@ def main(argv=None) -> int:
     if args.device is not None or args.hil:
         return run_refused(args.device or "hil", args.out)
     return dry_assemble(args.s10a or REPO / "config/real/s10a.yaml", args.settings, args.vehicle, args.map_bundle,
-                        args.out, args.watch, args.transport_mode)
+                        args.out, args.watch, resolved_mode(args))
 
 
 if __name__ == "__main__":

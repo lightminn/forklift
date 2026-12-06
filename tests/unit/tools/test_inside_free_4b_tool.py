@@ -9,6 +9,7 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 from forklift_core.live.real_layer import inside_free_gate_from
@@ -17,7 +18,7 @@ from forklift_core.sensors import scan_feed as sf
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests" / "unit" / "sensors"))
 sys.path.insert(0, str(REPO / "tests" / "unit" / "live"))
-from test_inside_free_shot import CPM, SHA, rec_at  # noqa: E402
+from test_inside_free_shot import CPM, rec_at  # noqa: E402
 from test_scan_feed import MS, frame  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("inside_free_4b", REPO / "tools" / "hwday" / "inside_free_4b.py")
@@ -93,24 +94,55 @@ def _write(p, rec):
     return p
 
 
-def test_approve_writes_the_state_into_a_layer_file_the_operating_reader_takes(tmp_path, capsys):
-    lo = _write(tmp_path / "lo.json", rec_at(int(0.090 * CPM), end="low"))
-    hi = _write(tmp_path / "hi.json", rec_at(int(0.110 * CPM), end="high"))
+def shots(tmp_path, monkeypatch, capsys, state="unloaded", counts=(0.090, 0.110)):
+    """Two real ``shot`` runs over observation records whose STATEs read ``counts`` (metres); the scan conversion and
+    the vehicle file's scale stood in (the shipped file has no measured turns_per_m yet)."""
+    from test_inside_free_shot import good, states
+
+    monkeypatch.setattr(tool, "shot_scans", lambda rows, cfg: [good()])
+    monkeypatch.setattr(tool, "_vehicle", lambda path: (CPM, 77))
+    out = []
+    for end, h in zip(("low", "high"), counts, strict=True):
+        rows = [{"t": "state", "host_ns": int(round(s.rx_s * 1e9)), "delay_bound_s": s.delay_s, "boot_id": s.boot_id,
+                 "vehicle_calibration": s.vehicle_calibration, "lift_count": int(h * CPM), "lift_origin_count": 0,
+                 "lift_epoch": s.epoch, "lift_status": s.status, "lift_count_age_us": s.age_us,
+                 "mcu_time_us": s.mcu_time_us, "state_slot": s.slot} for s in states(9.8, 10.4)]
+        folder = tmp_path / end
+        folder.mkdir()
+        rec = record(folder, rows=rows)
+        dest = folder / f"{state}_{end}.json"
+        assert tool.main(["shot", "--record", str(rec), "--state", state, "--end", end, "--out", str(dest)]) == 0
+        capsys.readouterr()
+        out.append(dest)
+    return out
+
+
+def layer_copy(tmp_path):
     layer = tmp_path / "layer.yaml"
     layer.write_text((REPO / "config" / "real" / "obstacle_layer_real.yaml").read_text(encoding="utf-8"))
-    argv = ["approve", "--state", "unloaded", "--travel-height-m", "0.100", "--low", str(lo), "--high", str(hi),
-            "--lift-speed-bound-mps", "0.03",
-            "--reading-error-m", "null", "--layer-config", str(layer)]
-    assert tool.main(argv) == 2  # not seen clean: nothing written
+    return layer
+
+
+def approve_argv(lo, hi, layer, state="unloaded", *extra):
+    return ["approve", "--state", state, "--travel-height-m", "0.100", "--low", str(lo), "--high", str(hi),
+            "--lift-speed-bound-mps", "0.03", "--reading-error-m", "0.002", "--layer-config", str(layer), *extra]
+
+
+def test_approve_writes_the_state_into_a_layer_file_the_operating_reader_takes(tmp_path, monkeypatch, capsys):
+    lo, hi = shots(tmp_path, monkeypatch, capsys)
+    layer = layer_copy(tmp_path)
+    assert tool.main(approve_argv(lo, hi, layer)) == 2  # not seen clean: nothing written
     assert json.loads(capsys.readouterr().out)["refused"] == "not_seen_clean"
     assert yaml.safe_load(layer.read_text())["grid"]["inside_free_observed"] is False
-    assert tool.main([*argv, "--seen-clean"]) == 0
+    assert tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean")) == 0
     printed = json.loads(capsys.readouterr().out)
     m = yaml.safe_load(layer.read_text())["grid"]["inside_free_observed"]
     assert printed["approval"]["lift_m"] == m["unloaded"]["lift_m"]
-    assert m["reading_error_m"] is None and m["lift_speed_bound_mps"] == 0.03
-    gate = inside_free_gate_from({"grid": {"inside_free_observed": m}}, counts_per_m=CPM, lidar_sha256=SHA)
-    assert set(gate.approvals) == {"unloaded"}
+    band = 0.002 + 0.03 * 0.0245  # the shots' own band (round 2 P1-4)
+    assert m["unloaded"]["lift_m"] == [pytest.approx(0.090 + band, abs=2e-5), pytest.approx(0.110 - band, abs=2e-5)]
+    assert m["reading_error_m"] == 0.002 and m["lift_speed_bound_mps"] == 0.03
+    gate = inside_free_gate_from({"grid": {"inside_free_observed": m}}, counts_per_m=CPM, lidar_sha256=LIDAR_SHA)
+    assert set(gate.approvals) == {"unloaded"} and m["unloaded"]["binding"]["lidar_sha256"] == LIDAR_SHA
 
 
 # --- Codex PR-c2 impl round 1 -----------------------------------------------------------------------------------------
@@ -130,15 +162,13 @@ def test_the_board_calibration_is_the_given_vehicle_files():
     assert board == int(load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml").calibration_id[:8], 16)
 
 
-def test_approve_never_writes_a_layer_file_it_cannot_read_back(tmp_path, capsys):
-    lo = _write(tmp_path / "lo.json", rec_at(int(0.090 * CPM), end="low"))
-    hi = _write(tmp_path / "hi.json", rec_at(int(0.110 * CPM), end="high"))
-    layer = tmp_path / "layer.yaml"
-    text = "grid:\n  inside_free_observed:\n    reading_error_m: 0.002\n  planning_memory: false\n"
+def test_approve_never_writes_a_layer_file_it_cannot_read_back(tmp_path, monkeypatch, capsys):
+    lo, hi = shots(tmp_path, monkeypatch, capsys)
+    layer = layer_copy(tmp_path)
+    text = layer.read_text().replace("  inside_free_observed: false",
+                                     "  inside_free_observed:\n    reading_error_m: 0.002")
     layer.write_text(text)
-    code = tool.main(["approve", "--state", "unloaded", "--travel-height-m", "0.100", "--low", str(lo), "--high",
-                      str(hi), "--seen-clean", "--lift-speed-bound-mps", "null", "--reading-error-m", "null",
-                      "--layer-config", str(layer)])
+    code = tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean"))
     assert code == 2 and json.loads(capsys.readouterr().out)["refused"] == "layer_file_not_written"
     assert layer.read_text() == text
 
@@ -161,3 +191,63 @@ def test_capture_runs_the_observation_then_the_shot_on_its_record(tmp_path, monk
     assert cmd[cmd.index("--out") + 1].endswith("4b/loaded_high.jsonl")
     rec = json.loads((tmp_path / "4b" / "loaded_high.json").read_text())
     assert code == 2 and rec["state"] == "loaded" and rec["end"] == "high"  # no scans in the fake record
+
+
+# --- Codex PR-c2 impl round 2 -----------------------------------------------------------------------------------------
+def test_an_endpoint_record_without_its_observation_record_approves_nothing(tmp_path, monkeypatch, capsys):
+    # P1-3: an endpoint file of an older tool (here: no observe_record) never stands for evidence the checks of now
+    # have not judged
+    _, hi = shots(tmp_path, monkeypatch, capsys)
+    lo = _write(tmp_path / "old.json", rec_at(int(0.090 * CPM), end="low"))
+    layer = layer_copy(tmp_path)
+    assert tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean")) == 2
+    assert json.loads(capsys.readouterr().out)["refused"] == "observe_record_missing"
+
+
+def test_an_endpoint_record_the_checks_of_now_would_not_write_approves_nothing(tmp_path, monkeypatch, capsys):
+    # Codex's case: heights written with another scale (45 / 55 mm read as 90 / 110 mm) -- approve judges the
+    # observation record again and the stored heights are not what it reads
+    lo, hi = shots(tmp_path, monkeypatch, capsys)
+    for path in (lo, hi):
+        rec = json.loads(path.read_text())
+        rec["height_m"] = [2 * v for v in rec["height_m"]]
+        path.write_text(json.dumps(rec))
+    layer = layer_copy(tmp_path)
+    assert tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean")) == 2
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["refused"] == "shot_record_differs" and "height_m" in printed["keys"]
+
+
+def test_an_observation_record_changed_since_its_shot_approves_nothing(tmp_path, monkeypatch, capsys):
+    lo, hi = shots(tmp_path, monkeypatch, capsys)
+    obs = Path(json.loads(lo.read_text())["observe_record"]["path"])
+    obs.write_text(obs.read_text() + "\n")
+    layer = layer_copy(tmp_path)
+    assert tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean")) == 2
+    assert json.loads(capsys.readouterr().out)["refused"] == "observe_record_changed"
+
+
+def test_an_approval_waits_for_another_and_keeps_its_state(tmp_path, monkeypatch, capsys):
+    # P2: the loaded and unloaded approvals of one layer file never lose each other's update
+    import threading
+    import time
+
+    lo, hi = shots(tmp_path, monkeypatch, capsys)
+    layer = layer_copy(tmp_path)
+    codes = []
+    with tool.layer_lock(layer):
+        th = threading.Thread(target=lambda: codes.append(tool.main(approve_argv(lo, hi, layer, "unloaded",
+                                                                                 "--seen-clean"))))
+        th.start()
+        time.sleep(0.3)
+        assert th.is_alive() and not codes  # waiting for the lock
+        loaded = {"lift_speed_bound_mps": 0.03, "reading_error_m": 0.002,
+                  "loaded": {"lift_m": [0.19, 0.21], "binding": json.loads(lo.read_text())["binding"]}}
+        from forklift_core.live.inside_free_shot import write_layer_text
+
+        layer.write_text(write_layer_text(layer.read_text(), loaded))  # the other approval, finished meanwhile
+    th.join(10)
+    assert codes == [0]
+    m = yaml.safe_load(layer.read_text())["grid"]["inside_free_observed"]
+    assert set(m) >= {"loaded", "unloaded"}
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]

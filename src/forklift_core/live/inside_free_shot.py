@@ -7,9 +7,12 @@ source) taken with the truck still at one end of a cargo state's travel height (
 the launcher's ``raw`` source has none) whose beam span the trusted STATEs bracket without a gap
 (``inside_free_gate.sample_window``, the run-time gate's own rule), and writes the scan's hash and span, those STATEs
 with their receipt times and delay bounds, the count-based heights they read and the identifiers the approval binds
-to. ``approve`` writes a state's ``{lift_m, binding}`` only from its two endpoint records: both usable, both seen clean
-by the operator and with no return inside the body outline, the same identifiers and LiDAR hash, the low end below
-the high end. The range is the heights actually read: the low shot's highest and the high shot's lowest.
+to. A scan the operating layer would not place (``intake_refusal``, or no beam ``beam_evidence`` takes anything from,
+with the layer file's own grid settings) pairs with nothing. ``approve`` writes a state's ``{lift_m, binding}`` only
+from its two endpoint records: both usable, both seen clean by the operator and with no return inside the body
+outline, the same identifiers and LiDAR hash, each near its end of the travel height. The range is what the readings
+prove: the low shot's highest reading plus its band, the high shot's lowest minus its band (``height_bands``, the
+run-time gate's own), and nothing when that leaves no range.
 """
 
 from __future__ import annotations
@@ -22,7 +25,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from forklift_core.live.inside_free_gate import BINDING_KEYS, sample_window, span_margin
+from forklift_core.live.inside_free_gate import (
+    BINDING_KEYS,
+    LiftSample,
+    height_bands,
+    sample_window,
+    span_margin,
+)
 
 STATES = ("unloaded", "loaded")
 ENDS = ("low", "high")
@@ -66,17 +75,34 @@ def _sample_row(s) -> dict:
             "mcu_time_us": s.mcu_time_us, "slot": s.slot}
 
 
-def has_beam_evidence(scan) -> bool:
-    """A beam that marks or clears something (valid, not masked): a scan without one is never placed by the operating
-    layer (``scans_empty``), so it is no evidence here either (Codex PR-c2 impl round 1 P1-2)."""
-    return bool(np.any(np.asarray(scan.valid, bool) & ~np.asarray(scan.self_hit, bool)))
+def layer_evidence(layer_cfg: dict) -> tuple:
+    """``(sensors, grid_config)``: the operating layer's checked sensors and the grid settings ``beam_evidence`` reads,
+    from the layer file as the run reads it (``real_run.real_layer_cfg``: the LiDAR mount from lidar.yaml)."""
+    from forklift_core.live.real_layer import _checked_sensors, evidence_config
+    from forklift_core.live.real_run import _layer_sensors
+
+    return _checked_sensors(_layer_sensors(layer_cfg)), evidence_config(layer_cfg)
 
 
-def _judge(sc: ShotScan, samples, board_calibration):
+def layer_refusal(scan, evidence) -> str | None:
+    """Why the operating layer would not place the scan, or None: its structural refusal, or ``empty_scan`` when no
+    beam marks or clears anything (``scans_empty``) -- the layer's own functions on its own settings (Codex PR-c2 impl
+    round 2 P1-2)."""
+    from forklift_core.live.real_layer import beam_evidence, intake_refusal
+
+    sensors, grid_config = evidence
+    why = intake_refusal(scan, sensors)
+    if why is not None:
+        return why
+    return None if beam_evidence(scan, grid_config, sensors[scan.sensor][1]).any() else "empty_scan"
+
+
+def _judge(sc: ShotScan, samples, board_calibration, evidence):
     if sc.scan is None:
         return None, sc.why or "no_layer_scan"
-    if not has_beam_evidence(sc.scan):
-        return None, "empty_scan"
+    why = layer_refusal(sc.scan, evidence)
+    if why is not None:
+        return None, why
     m = span_margin(sc.scan)
     window, why = sample_window(samples, float(sc.scan.first_s) - m, float(sc.scan.last_s) + m, MAX_GAP_S)
     if why is not None:
@@ -91,11 +117,12 @@ def _judge(sc: ShotScan, samples, board_calibration):
 
 
 def shot_record(scans, samples, *, state: str, end: str, counts_per_m: float | None, lidar_sha256: str, mount,
-                body, board_calibration: int) -> dict:
+                body, board_calibration: int, evidence) -> dict:
     """The endpoint record of one shot (see the module text); ``usable`` False with the newest scan's ``reason`` when
     no scan pairs. ``refused`` counts the reasons of the newer scans passed over. ``board_calibration``: the short
     calibration id (``calibration_id[:8]``) of the vehicle file whose ``counts_per_m`` converts the heights -- the
-    STATEs must carry the same, else the heights are another calibration's."""
+    STATEs must carry the same, else the heights are another calibration's. ``evidence``: ``layer_evidence`` of the
+    operating layer file."""
     if state not in STATES or end not in ENDS:
         raise ValueError(f"state must be one of {STATES} and end one of {ENDS}")
     rec = {"t": "inside_free_4b_shot", "state": state, "end": end, "usable": False, "reason": None,
@@ -106,7 +133,7 @@ def shot_record(scans, samples, *, state: str, end: str, counts_per_m: float | N
     refused: Counter = Counter()
     first_reason = None
     for sc in sorted(scans, key=lambda x: x.recv_ns, reverse=True):
-        window, why = _judge(sc, samples, board_calibration)
+        window, why = _judge(sc, samples, board_calibration, evidence)
         if why is not None:
             refused[why] += 1
             first_reason = first_reason or why
@@ -126,10 +153,20 @@ def shot_record(scans, samples, *, state: str, end: str, counts_per_m: float | N
     return rec
 
 
-def approve(state: str, low: dict, high: dict, *, seen_clean: bool, travel_height_m: float):
+def _window(rec: dict) -> list:
+    """A shot record's STATEs back as the gate's samples."""
+    return [LiftSample(rx_s=float(s["rx_s"]), delay_s=None if s["delay_s"] is None else float(s["delay_s"]),
+                       boot_id=int(s["boot_id"]), vehicle_calibration=int(s["vehicle_calibration"]),
+                       count=int(s["count"]), origin=int(s["origin"]), epoch=int(s["epoch"]), status=int(s["status"]),
+                       age_us=int(s["age_us"]), mcu_time_us=s["mcu_time_us"], slot=s["slot"]) for s in rec["states"]]
+
+
+def approve(state: str, low: dict, high: dict, *, seen_clean: bool, travel_height_m: float,
+            reading_error_m: float | None, speed_bound_mps: float | None):
     """``({"lift_m": [lo, hi], "binding": {...}}, None)`` or ``(None, why)``. Each shot's heights must lie within
     ``END_TOL_M`` of its end around ``travel_height_m`` (the work sheet's h): two ordered shots far from h prove
-    nothing about the heights the run travels at."""
+    nothing about the heights the run travels at. ``reading_error_m`` / ``speed_bound_mps``: row 3b's terms, the same
+    the layer file's mapping gives the run-time gate; without both nothing is proven."""
     if not seen_clean:
         return None, "not_seen_clean"
     for rec, end in ((low, "low"), (high, "high")):
@@ -146,9 +183,12 @@ def approve(state: str, low: dict, high: dict, *, seen_clean: bool, travel_heigh
         target = h + end * END_OFFSET_M
         if not all(abs(float(v) - target) <= END_TOL_M for v in rec["height_m"]):
             return None, why
-    lo, hi = float(low["height_m"][1]), float(high["height_m"][0])
+    if reading_error_m is None or speed_bound_mps is None:
+        return None, "error_terms_unmeasured"
+    lo = max(h + b for h, b in height_bands(_window(low), low["counts_per_m"], reading_error_m, speed_bound_mps))
+    hi = min(h - b for h, b in height_bands(_window(high), high["counts_per_m"], reading_error_m, speed_bound_mps))
     if not lo < hi:
-        return None, "heights_not_ordered"
+        return None, "no_proven_range"
     return {"lift_m": [lo, hi], "binding": dict(low["binding"])}, None
 
 

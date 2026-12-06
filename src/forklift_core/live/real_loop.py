@@ -1432,11 +1432,17 @@ class RealLoop:
         }
 
     def start_warnings(self, t: float) -> None:
-        """PR-c2 (plan row 4b): a full transport started before row 4b approved a cargo state goes on with the existing
-        obstacle handling over the body -- one ``layer_inside_free_unconfirmed`` warning naming those states."""
-        missing = self.inside_free_unapproved
-        if missing and self.transport_mode() == "full":
-            self.warn(t, "layer_inside_free_unconfirmed", {"states": sorted(missing)})
+        """PR-c2 (plan row 4b): a full transport whose row-4b approval cannot free a cargo state's scans on the board of
+        now -- none written, or one bound to another boot, origin, epoch, calibration or LiDAR file, or its terms
+        unmeasured (``InsideFreeGate.start_issues``, Codex PR-c2 impl round 2 P2) -- goes on with the existing obstacle
+        handling over the body: one ``layer_inside_free_unconfirmed`` warning naming those states and why."""
+        if not self.inside_free_start_check or self.transport_mode() != "full":
+            return
+        gate = self.inside_free
+        issues = ({c: "no_approval" for c in ("loaded", "unloaded")} if gate is None
+                  else gate.start_issues(getattr(self.host, "state", None)))
+        if issues:
+            self.warn(t, "layer_inside_free_unconfirmed", {"states": sorted(issues), "reasons": dict(issues)})
 
     def transport_mode(self) -> str:
         """PR-c2 C6: ``s10`` (the stop at the carry height) or ``full`` (the full transport), from the core's option."""
@@ -4780,7 +4786,7 @@ class RealLoop:
     _speed_now = False  # C2b: the speed was computed this tick (a head that returned early leaves the last one)
     _cap_zero_last = None  # C2a: the (check, direction, reason, key) of the zero cap last recorded
     _cap_zero_now = None  # PR-c2: (check, direction, reason) of the zero cap judged this tick, else None
-    inside_free_unapproved = None  # PR-c2 4b: the cargo states without a row-4b approval (operating full)
+    inside_free_start_check = False  # PR-c2 4b: the operating client warns at the start what row 4b cannot free
     _status_results = 0  # PR-c2: the session results the last real_status carried
     _cap_zero_row = None  # C2a: this tick's row, emitted after the assembly with its final send
     standstill = None  # PR-c2 C-hw: the StandstillScans the run feeds raw scans to (None: no record)

@@ -106,6 +106,19 @@ def sample_window(samples, start: float, end: float, max_gap_s: float):
     return window, None
 
 
+def height_bands(window, counts_per_m: float, reading_error_m: float, speed_bound_mps: float) -> list:
+    """``[(height, band)]`` per STATE of a ``sample_window``: the count-based height and how far the physical height
+    may lie from it -- the reading error plus the speed bound over the reading's acquisition to the next STATE's
+    receipt; the last one the reading error alone. One rule for the run-time gate and row 4b's approval (Codex PR-c2
+    impl round 2 P1-4)."""
+    e, v = float(reading_error_m), float(speed_bound_mps)
+    out = []
+    for i, s in enumerate(window):
+        band = e if i == len(window) - 1 else e + v * (window[i + 1].interval()[1] - s.interval()[0])
+        out.append(((s.count - s.origin) / float(counts_per_m), band))
+    return out
+
+
 class InsideFreeGate:
     def __init__(self, *, approvals: dict, counts_per_m: float | None, reading_error_m: float | None,
                  speed_bound_mps: float | None, lidar_sha256: str | None, transition_margin_s: float = 0.0,
@@ -155,6 +168,30 @@ class InsideFreeGate:
             return None
         return at
 
+    def start_issues(self, state) -> dict:
+        """``{cargo state: reason}`` for every cargo state whose scans the gate cannot free on the board of now --
+        ``no_approval``, ``unmeasured`` (scale, reading error or speed bound), ``binding:<key>`` (the LiDAR hash, or
+        the calibration id, boot, count origin or epoch of ``state``, the run's current STATE), ``no_state`` -- what
+        the start can already tell; the per-scan verdict still decides every scan (Codex PR-c2 impl round 2 P2)."""
+        out = {}
+        for cargo in ("loaded", "unloaded"):
+            a = self.approvals.get(cargo)
+            if a is None:
+                out[cargo] = "no_approval"
+            elif None in (self.counts_per_m, self.reading_error_m, self.speed_bound_mps):
+                out[cargo] = "unmeasured"
+            elif a.binding.get("lidar_sha256") != self.lidar_sha256:
+                out[cargo] = "binding:lidar_sha256"
+            elif state is None:
+                out[cargo] = "no_state"
+            else:
+                for k, attr in (("vehicle_calibration", "vehicle_calibration"), ("boot_id", "boot_id"),
+                                ("lift_origin_count", "lift_origin_count"), ("lift_epoch", "lift_epoch")):
+                    if a.binding.get(k) != int(getattr(state, attr)):
+                        out[cargo] = f"binding:{k}"
+                        break
+        return out
+
     def verdict(self, first_s: float, last_s: float, margin_s: float = 0.0) -> str:
         if None in (self.counts_per_m, self.reading_error_m, self.speed_bound_mps):
             return "off:unmeasured"
@@ -180,12 +217,7 @@ class InsideFreeGate:
                 if approval.binding.get(k) != v:
                     return f"off:binding:{k}"
         lo, hi = (float(x) for x in approval.lift_m)
-        e, v = float(self.reading_error_m), float(self.speed_bound_mps)
-        heights = [(s.count - s.origin) / float(self.counts_per_m) for s in window]
-        for i in range(len(window) - 1):
-            band = e + v * (window[i + 1].interval()[1] - window[i].interval()[0])
-            if heights[i] - band < lo or heights[i] + band > hi:
+        for h, band in height_bands(window, self.counts_per_m, self.reading_error_m, self.speed_bound_mps):
+            if h - band < lo or h + band > hi:
                 return "off:height"
-        if heights[-1] - e < lo or heights[-1] + e > hi:
-            return "off:height"
         return "on"

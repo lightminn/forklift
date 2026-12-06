@@ -589,6 +589,12 @@ class _Loop:
     session = SimpleNamespace(results=[])
     permit = SimpleNamespace(state="revoked", reason="closing")
 
+    def _t(self, ns):
+        return ns * 1e-9
+
+    def start_warnings(self, t):  # PR-c2 4b: the session's start warning (none here)
+        pass
+
 
 class _Run:
     def __init__(self, fail):

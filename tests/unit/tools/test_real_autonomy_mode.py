@@ -252,3 +252,17 @@ def test_an_early_insert_end_in_the_assemblys_own_options_refuses_the_full_trans
     rec = json.loads(out.read_text())
     assert ("full_transport_needs_extract_handoff" in json.dumps(rec)) is refused, rec
     assert (code != 0) is refused
+
+
+# --- Codex PR-c2 impl round 2 P1-1 ----------------------------------------------------------------------------------
+def test_reused_arguments_are_judged_on_their_flags_of_now_not_a_mode_resolved_before(tmp_path, capsys):
+    args = tool.build_parser().parse_args(["--run", "--client", "real", "--out-dir", str(tmp_path / "rec")])
+    assert tool._resolve_or_refuse(args) is None and tool.resolved_mode(args) == "full"  # noqa: SLF001
+    args.stop_at_lift = True  # the same namespace handed on with S10 asked for
+    assert tool._resolve_or_refuse(args) is None and tool.resolved_mode(args) == "s10"  # noqa: SLF001
+    args.full_transport = True  # and now both: refused, whatever was resolved before
+    assert tool.run_real(args, transport_factory=lambda d: None) == 2
+    assert "stop_at_lift_and_full_transport" in json.loads(capsys.readouterr().out)["refused"]
+    with pytest.raises(ValueError, match="stop_at_lift_and_full_transport"):
+        tool.resolved_mode(args)
+    assert not (tmp_path / "rec").exists()

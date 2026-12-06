@@ -66,6 +66,16 @@ def main() -> int:
                                     serial_reader=lambda _fd: cfg["serial"])
 
     args = tool.build_parser().parse_args(cfg["argv"])
+    if cfg.get("record_close_fails"):  # PR-c2: the run record's end not written whole (exit 3 on both sides)
+        from forklift_core.live import real_run as rrun
+
+        closing = rrun.RunRecord.close
+
+        def close_fails(self, end, *a, **k):
+            closing(self, end, *a, **k)
+            return False
+
+        rrun.RunRecord.close = close_fails
     owner_factory = None
     if cfg.get("fake_owner") is not None:  # 5b-2b: the D435i owner faked (tests/integration/fake_d435i_owner.py)
         sys.path.insert(0, str(REPO / "tests" / "integration"))
