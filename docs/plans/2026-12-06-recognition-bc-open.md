@@ -470,12 +470,13 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
     below; the members are every finite read (evidence-only included) within `c_cluster` of any vote of the chosen
     cluster.
   - **Identity (refuses, `c_ambiguous`):** every other finite non-evidence-only read, whatever its identity or
-    reasons, is a rival; rivals are grouped across the window boundary and counted once per frame. A rival group in
-    the window, or with its pallet centre in the placement range, seen in two or more frames refuses; seen in one frame
-    it is the warning `c_competitor_seen`. The rival groups are frozen in odom with their frame counts and projected
-    again with the current correction at commit and register, so a correction that brings one into the range refuses
-    there (round 1 P1-2; plan check P1-1, P1-2). Two faces of one frame in the window past `c_ambiguous_share` also
-    refuse, as before.
+    reasons, is a rival, kept one read at a time with its frame (no group median, so order and duplicates do not
+    matter). Of the rivals in the window or with their pallet centre in the placement range, two from different frames
+    within `c_cluster` of each other refuse; any other is the warning `c_competitor_seen`. The reads are frozen in odom
+    and projected again with the current correction at commit and register, the one verdict giving the refusal and
+    the warning (round 1 P1-2; plan check P1-1, P1-2; impl round 2 P1, P2-2). Same-face fits of one frame are one face;
+    two different faces of one frame in the window past `c_ambiguous_share` also refuse (impl round 2 P2-3). A result
+    whose handoff is gone at the commit ends `parent_invalid` (impl round 2 P2-1).
   - **Fallback (warns):** without a confirmed face in the window the vote pool is every finite non-evidence-only read
     in it without an observed physical contradiction (`material_fill`, `seen_through`, `exterior`, `floor_mismatch`,
     `opening_blocked`), the fewest reasons first; `c_unconfirmed` with their reasons (provisional geometry, missing

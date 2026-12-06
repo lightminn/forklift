@@ -241,9 +241,12 @@ class Recognition:
                                   correction=view.correction)
             if why is None and not self._range_current(fz):
                 why = "range_revision_changed"  # Codex 10b-1 round 1 P2-4: the range moved while it computed
+            if why is None and fz.stage == "C" and not self._handoff_still(fz, (self._ctx or {}).get("handoff_gen")):
+                why = "parent_invalid"  # the handoff it was observed under is gone (Codex 10b-3a impl round 2 P2-1)
             out["why"] = why
             if why is None:
                 warn = rw.drift_warnings(res, view.correction)  # C's as B's (Codex 10b-3a impl round 1 P2-2)
+                warn += [w for w in rw.c_warnings(res, view.correction) if w not in warn]
                 out["warnings"] = warn
                 for c in res.candidates:
                     self.table.add(c, now_ns=view.now_ns)
@@ -403,6 +406,12 @@ class Recognition:
             return "b_openings_not_through"
         return None
 
+    def _handoff_still(self, fz, handoff_gen) -> bool:
+        """The handoff a C observation was frozen under still published: its generation, pallet and B serial."""
+        h = self.handoff
+        return (h is not None and handoff_gen == self.handoff_gen and h["pallet_id"] == fz.pallet_id
+                and fz.handoff is not None and int(h["b_register_serial"]) == int(fz.handoff.parent_serial))
+
     def _handoff_why(self, cand) -> str | None:
         """A C candidate's handoff still the one it was observed under, with B's serial as its parent (plan 10b-3a:
         checked again at register)."""
@@ -478,6 +487,7 @@ class Recognition:
         out = [f for f in cand.flags if f not in ACCURACY_GATES]
         if view.correction is not None:
             out += [w for w in rw.drift_warnings(res, view.correction) if w not in out]
+            out += [w for w in rw.c_warnings(res, view.correction) if w not in out]
         if cand.stage == "C" and "handoff_not_durable" not in out:
             out.append("handoff_not_durable")
         if self.evidence_pending:

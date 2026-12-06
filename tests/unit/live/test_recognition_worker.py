@@ -313,11 +313,14 @@ def test_c_rivals_are_frozen_in_odom_and_judged_again_at_a_later_correction():
     res = rw.compute(fz, read=_reads([_e(0.80), _e(0.80, 0.16)], [_e(0.80), _e(0.80, 0.16)], [_e(0.80)]))
     assert res.status == "c_result"
     (cand,) = res.candidates
-    assert len(cand.rivals) == 1 and cand.rivals[0].frames == 2
+    assert sorted(rv.frame for rv in cand.rivals) == [0, 1]
     assert rw.recheck(cand, res, (0.0, 0.0, 0.0)) is None
     assert rw.recheck(cand, res, (0.0, -0.02, 0.0)) == "c_ambiguous"
     assert rw.commit_check(res, covers=True, reloc_key=(1, 0), mount_record="m1", correction=(0.0, -0.02, 0.0)) \
         == "c_ambiguous"
+    # one frame of it is the warning at that correction, the same verdict (impl round 2 P2-2)
+    once = rw.compute(fz, read=_reads([_e(0.80), _e(0.80, 0.16)], [_e(0.80)], [_e(0.80)]))
+    assert rw.c_warnings(once, (0.0, 0.0, 0.0)) == [] and rw.c_warnings(once, (0.0, -0.02, 0.0)) == ["c_competitor_seen"]
 
 
 def test_c_candidate_carries_its_shortfalls_and_blockage():

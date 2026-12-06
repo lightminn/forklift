@@ -328,18 +328,19 @@ def test_c_a_rival_group_spanning_the_window_edge_counts_once_per_frame():
     reads = [_f(_e(0.80), _e(0.80, 0.095))] + [_f(_e(0.80), _e(0.80, 0.105))] + [_f(_e(0.80))] * 4
     got = _c(reads)
     assert got.status == "c_ambiguous"
-    assert any(rv.frames == 2 for rv in got.rivals)
+    assert sorted(rv.frame for rv in got.rivals) == [0, 1]
 
 
 def test_c_rivals_are_frozen_for_a_later_correction():
     """P1-2: a rival 160 mm from the range centre is outside at the freeze; moved 20 mm toward it, it is inside."""
     reads = [_f(_e(0.80), _e(0.80, 0.16))] * 2 + [_f(_e(0.80))] * 4
     got = _c(reads)
-    assert got.status == "c_result" and len(got.rivals) == 1 and got.rivals[0].frames == 2
+    assert got.status == "c_result" and sorted(rv.frame for rv in got.rivals) == [0, 1]
     win = bd.Range(*B_FACE, *WIN)
-    assert bd.rival_status(got.rivals, win, C_RNG, DEPTH) is None
+    kw = dict(cluster_m=DEC["c_cluster_m"], cluster_deg=DEC["c_cluster_deg"])
+    assert bd.rival_status(got.rivals, win, C_RNG, DEPTH, **kw) is None
     moved_rng = bd.Range(0.95, 0.02, 0.0, 0.15, 15.0)
-    assert bd.rival_status(got.rivals, win, moved_rng, DEPTH) == "c_ambiguous"
+    assert bd.rival_status(got.rivals, win, moved_rng, DEPTH, **kw) == "c_ambiguous"
 
 
 def test_c_a_read_with_a_physical_contradiction_never_votes():
@@ -356,3 +357,19 @@ def test_c_a_blocked_read_near_a_member_counts_though_far_from_the_median():
     got = _c(reads)
     assert got.status == "c_result" and got.blocked == 1
     assert abs(got.face[1] - 0.05) > 0.03
+
+
+# --- Codex 10b-3a impl round 2 ---------------------------------------------------------------------------------------
+def test_c_an_out_of_range_rival_read_first_does_not_hide_two_in_range():
+    """P1: rival reads at 174, 145 and 141 mm in successive frames (range +-150 mm): the 145 and 141 mm ones are two
+    frames in the range whatever comes first."""
+    for order in ((0.174, 0.145, 0.141), (0.141, 0.145, 0.174), (0.145, 0.174, 0.141)):
+        reads = [_f(_e(0.80), _e(0.80, y)) for y in order] + [_f(_e(0.80))] * 3
+        assert _c(reads).status == "c_ambiguous", order
+
+
+def test_c_duplicate_fits_of_one_face_in_a_frame_are_one_face():
+    """P2-3: two unconfirmed fits 1 mm apart in every frame are the same face -- the fallback still votes."""
+    reads = [_f(_u(0.80, "spec_provisional"), _u(0.801, "spec_provisional", "c_too_far"))] * 6
+    got = _c(reads)
+    assert got.status == "c_result" and got.ambiguous == 0 and got.reasons == {"spec_provisional": 6}

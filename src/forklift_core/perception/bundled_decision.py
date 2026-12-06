@@ -106,7 +106,7 @@ class CDecision:
     blocked: int = 0
     frames: tuple = ()   # (got, wanted)
     reasons: dict = field(default_factory=dict)  # the unconfirmed votes' reasons (the fallback pool)
-    rivals: tuple = ()   # Rival groups (frame of the reads): projected again at commit and register
+    rivals: tuple = ()   # Rival reads (frame of the reads): projected again at commit and register
 
 
 def _wrap(a: float) -> float:
@@ -416,26 +416,28 @@ HARD_REASONS = ("material_fill", "seen_through", "exterior", "floor_mismatch", "
 
 @dataclass(frozen=True)
 class Rival:
-    """A rival group of C's frames: its median face and the frames it was seen in (once per frame)."""
+    """One rival read of C's frames: its face and the frame it was seen in. Kept one by one, never as a group median,
+    so the verdict does not depend on the order or the number of reads (Codex 10b-3a impl round 2 P1)."""
     face: tuple
-    frames: int
+    frame: int
 
 
-def rival_status(rivals, window: Range, rng: Range | None, deck_depth_m: float | None) -> str | None:
-    """``c_ambiguous`` for a rival group in the window or with its pallet centre in the placement range seen in two or
-    more frames, ``c_competitor_seen`` for one seen once, else None (plan 10b-3a; Codex 10b-3a plan check P1-1). The
-    groups are frozen; the caller projects them with the correction of its own moment (plan check P1-2)."""
-    seen = False
-    for rv in rivals:
-        inside = _face_check(rv.face, window) is None or (
-            rng is not None and deck_depth_m is not None
-            and range_check_c(rv.face, rng, deck_depth_m=deck_depth_m) is None)
-        if not inside:
-            continue
-        if rv.frames >= 2:
-            return "c_ambiguous"
-        seen = True
-    return "c_competitor_seen" if seen else None
+def rival_status(rivals, window: Range, rng: Range | None, deck_depth_m: float | None, *, cluster_m: float,
+                 cluster_deg: float) -> str | None:
+    """The rival reads in the window or with their pallet centre in the placement range: two of them from different
+    frames within ``cluster_m`` / ``cluster_deg`` of each other refuse (``c_ambiguous``), any other is the warning
+    ``c_competitor_seen``, none is None (plan 10b-3a; Codex 10b-3a plan check P1-1). The reads are frozen; the caller
+    projects them with the correction of its own moment (plan check P1-2). Pairwise, so independent of order."""
+    eligible = [rv for rv in rivals
+                if _face_check(rv.face, window) is None or (
+                    rng is not None and deck_depth_m is not None
+                    and range_check_c(rv.face, rng, deck_depth_m=deck_depth_m) is None)]
+    for i, a in enumerate(eligible):
+        ea = Entry(*a.face, "", (), True, 0.0)
+        for b in eligible[i + 1:]:
+            if b.frame != a.frame and _near_entry(ea, Entry(*b.face, "", (), True, 0.0), cluster_m, cluster_deg):
+                return "c_ambiguous"
+    return "c_competitor_seen" if eligible else None
 
 
 def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None, deck_depth_m: float | None = None,
@@ -475,11 +477,13 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
 
     votes, ambiguous = [], 0
     for k, r in enumerate(reads):
-        inside = sorted((e for e in r.entries if finite(e) and votable(e)), key=lambda e: len(e.reasons))
-        if len(inside) >= 2:
+        inside = [(k, e) for e in r.entries if finite(e) and votable(e)]
+        # same-face proposals of one frame are one face (Codex 10b-3a impl round 2 P2-3): the fewest reasons votes
+        faces = _group_all(sorted(inside, key=lambda v: len(v[1].reasons)), cm, cdeg)
+        if len(faces) >= 2:
             ambiguous += 1
-        elif inside:
-            votes.append((k, inside[0]))
+        elif faces:
+            votes.append(faces[0][0])
     if ambiguous / n > float(decision["c_ambiguous_share"]) + SHARE_TOL:
         return CDecision("c_ambiguous", None, 0, ambiguous, frames=frames)
     groups = _cluster(votes, cm, cdeg)
@@ -488,11 +492,8 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     best = max(groups, key=len)
     members = [(k, e) for k, e in every if any(_near_entry(e, v, cm, cdeg) for _, v in best)]
     member_ids = {id(e) for _, e in members}
-    rivals = []
-    for g in _group_all([(k, e) for k, e in every if not e.evidence_only and id(e) not in member_ids], cm, cdeg):
-        rivals.append(Rival(_median(g, win), len({k for k, _ in g})))
-    rivals = tuple(rivals)
-    rv = rival_status(rivals, win, rng, deck_depth_m)
+    rivals = tuple(Rival((e.x, e.y, e.yaw), k) for k, e in every if not e.evidence_only and id(e) not in member_ids)
+    rv = rival_status(rivals, win, rng, deck_depth_m, cluster_m=cm, cluster_deg=cdeg)
     if rv == "c_ambiguous":
         return CDecision("c_ambiguous", None, len(best), ambiguous, frames=frames, rivals=rivals)
     face = _median(best, win)

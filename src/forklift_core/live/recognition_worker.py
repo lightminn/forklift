@@ -146,7 +146,7 @@ class Candidate:
     members: int = 0
     reasons: tuple = ()
     spread: tuple | None = None  # C: (lateral, along, yaw deg) of its votes, for the fork error budget (10b-3a)
-    rivals: tuple = ()  # C: bd.Rival groups frozen in odom, projected again at commit and register (10b-3a)
+    rivals: tuple = ()  # C: bd.Rival reads frozen in odom, projected again at commit and register (10b-3a)
 
 
 @dataclass(frozen=True)
@@ -224,7 +224,7 @@ def _compute(fz: Frozen, *, read) -> Result:
                      fz.correction, fz.mount_record, h.parent_serial, dec.votes, True, confidence=dec.confidence,
                      flags=tuple(dec.flags), blocked=dec.blocked, reasons=tuple(sorted(dec.reasons.items())),
                      spread=dec.spread,
-                     rivals=tuple(bd.Rival(compose(inverse(fz.correction), rv.face), rv.frames) for rv in dec.rivals))
+                     rivals=tuple(bd.Rival(compose(inverse(fz.correction), rv.face), rv.frame) for rv in dec.rivals))
     return Result(fz, "c_result", (cand,), (), frames=frames)
 
 
@@ -257,14 +257,26 @@ def b_face_odom(fz: Frozen) -> tuple:
     return compose(base_pose(fz.odom_rear, fz.rear_offset_m), h.b_face_base)
 
 
-def c_rivals_why(cand: Candidate, res: Result, correction) -> str | None:
-    """The frozen rival groups projected with ``correction``: one in the window or the placement range seen twice or
-    more refuses (``c_ambiguous``; Codex 10b-3a plan check P1-2)."""
+def c_rival_status(cand: Candidate, res: Result, correction) -> str | None:
+    """The frozen rival reads projected with ``correction`` (Codex 10b-3a plan check P1-2): ``c_ambiguous``,
+    ``c_competitor_seen`` or None -- the one verdict for the refusal and the warning (impl round 2 P2-2)."""
     fz = res.frozen
     win = bd.Range(*compose(correction, b_face_odom(fz)), float(fz.decision["c_search_half_m"]),
                    float(fz.decision["c_search_half_deg"]))
-    rivals = [bd.Rival(compose(correction, rv.face), rv.frames) for rv in cand.rivals]
-    return "c_ambiguous" if bd.rival_status(rivals, win, fz.range_map, fz.deck_depth_m) == "c_ambiguous" else None
+    rivals = [bd.Rival(compose(correction, rv.face), rv.frame) for rv in cand.rivals]
+    return bd.rival_status(rivals, win, fz.range_map, fz.deck_depth_m, cluster_m=float(fz.decision["c_cluster_m"]),
+                           cluster_deg=float(fz.decision["c_cluster_deg"]))
+
+
+def c_rivals_why(cand: Candidate, res: Result, correction) -> str | None:
+    """The refusal of ``c_rival_status``."""
+    return "c_ambiguous" if c_rival_status(cand, res, correction) == "c_ambiguous" else None
+
+
+def c_warnings(res: Result, correction) -> list:
+    """A C result's projected rival warning (``c_competitor_seen``), beside ``drift_warnings``."""
+    return (["c_competitor_seen"] if any(c.stage == "C" and c_rival_status(c, res, correction) == "c_competitor_seen"
+                                         for c in res.candidates) else [])
 
 
 def c_gate(cand: Candidate) -> str | None:
@@ -465,6 +477,7 @@ class Worker:
 
 
 __all__ = ["Candidate", "CandidateTable", "Collector", "D5_STILL_M", "D5_STILL_RAD", "Frozen", "Handoff", "Result",
-           "Worker", "b_face_odom", "b_gate", "b_ranked", "base_pose", "c_gate", "c_rivals_why", "commit_check", "compose",
+           "Worker", "b_face_odom", "b_gate", "b_ranked", "base_pose", "c_gate", "c_rival_status", "c_rivals_why",
+           "c_warnings", "commit_check", "compose",
            "compute", "drift_warnings",
            "inverse", "projection_drift", "recheck", "rerun_range", "same_conclusion"]

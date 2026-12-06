@@ -126,11 +126,18 @@ def test_the_handoff_span_drops_it_on_the_tick_it_goes_out():
         r.loop._handoff_span["pose"] = (x - dx, y, h)  # noqa: SLF001  -- the truck dx ahead of the span's start
         r.tick(1)
         assert (r.loop.recognition.handoff is not None) is kept, dx
+    # out and back through what every STATE calls (``_span_note``; impl round 2 P3): 6 mm out, then back
     r = rig()
     c_ready(r)
-    r.loop._handoff_span["bad"] = True  # noqa: SLF001  -- out and back: noted on an earlier STATE
+    loop = r.loop
+    pose_, lift = loop.odom_pose, float(loop.samples[-1].state.lift_m)
+    loop.odom_pose = (pose_[0] + 0.006, pose_[1], pose_[2])
+    loop._span_note(lift, False)  # noqa: SLF001
+    loop.odom_pose = pose_
+    loop._span_note(lift, False)  # noqa: SLF001
+    assert loop.recognition.handoff is not None  # the guard has not run yet
     r.tick(1)
-    assert r.loop.recognition.handoff is None
+    assert loop.recognition.handoff is None
 
 
 def test_another_relocalization_or_odometry_gives_no_c():
@@ -288,3 +295,36 @@ def test_a_persistent_rival_in_the_range_refuses_c():
     _, st = observe_c(r)
     assert st["observe"]["status"] == "c_ambiguous"
     assert not [x for x in st["candidates"] if x["stage"] == "C"]
+
+
+# --- Codex 10b-3a impl round 2 ---------------------------------------------------------------------------------------
+def test_a_c_result_whose_handoff_went_while_it_computed_is_not_committed():
+    """P2-1: the handoff dropped between the freeze and the commit -- the result ends parent_invalid, no row."""
+    r = rig()
+    c_ready(r)
+    rec = r.loop.recognition
+    rec.worker = rr.SyncWorker(read=lambda *a: (rec.invalidate_handoff("test"), r.reads(*a))[1])
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID)
+    assert reply["t"] == "ack", reply
+    r.tick(8)
+    st = status(r)
+    assert st["observe"]["status"] == "parent_invalid"
+    assert not [x for x in st["candidates"] if x["stage"] == "C"]
+
+
+def test_a_rival_brought_into_the_range_by_a_correction_warns_on_the_row_and_the_ack():
+    """P2-2: a one-frame rival 160 mm aside enters the range after a 20 mm correction: c_competitor_seen."""
+    from forklift_core.perception import bundled_decision as bd
+
+    r = rig()
+    c_ready(r)
+    rival = bd.Entry(1.75, 0.16, 0.0, "unconfirmed", ("spec_provisional",), True, 1.75)
+    _reads_with(r, lambda k: (rival,) if k == 0 else ())
+    c = c_candidate(r)
+    assert "c_competitor_seen" not in c["warnings"]
+    set_correction(r, (0.0, -0.02, 0.0))
+    r.tick(1)
+    row = next(x for x in status(r)["candidates"] if x["candidate_id"] == c["candidate_id"])
+    assert "c_competitor_seen" in row["warnings"]
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack" and "c_competitor_seen" in reply["warnings"], reply
