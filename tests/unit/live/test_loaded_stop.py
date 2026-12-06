@@ -100,7 +100,11 @@ def test_the_frame_sent_is_what_was_written_whole_this_tick():
     from forklift_core.live.loaded_stop import sent_of
 
     assert sent_of([], wait=False) == "none"
-    assert sent_of(["disarm"], wait=False) == "disarm"
-    assert sent_of(["drive", "disarm"], wait=False) == "disarm"
-    assert sent_of(["drive"], wait=True) == "wheel0"
-    assert sent_of(["drive"], wait=False) == "drive0"
+    assert sent_of([("DISARM", None)], wait=False) == "disarm"
+    assert sent_of([("drive", 0.1), ("DISARM", None)], wait=False) == "disarm"
+    assert sent_of([("STOP", None)], wait=False) == "stop"
+    assert sent_of([("hold", 0.0)], wait=True) == "wheel0"
+    assert sent_of([("stop", 0.0)], wait=False) == "drive0"  # a zero DRIVE booked as ``stop``
+    assert sent_of([("ARM", None)], wait=False) == "none"  # round 3: an ARM is no stop frame
+    assert sent_of([("drive", 0.05)], wait=False) == "none"  # a moving DRIVE is no stop frame
+    assert sent_of([("drive", None)], wait=False) == "none"  # nor one whose speed is not booked

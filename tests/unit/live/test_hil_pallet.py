@@ -41,7 +41,7 @@ def test_the_pallet_is_put_down_at_the_settled_confirmation_not_when_the_lower_e
     stay in the lower until check (2) answers -- the pallet stays there while the truck's pose moves on."""
     p = HilPallet(BOX, returns=True)
     p.boxes("extract", (1.0, 0.0, 0.0))
-    p.boxes("lower", (5.0, 1.0, 0.0))
-    assert p.boxes("lower", (5.0, 1.0, 0.0), settled=True) == [pytest.approx((6.0, 1.0, 0.6, 0.4, 0.0))]
-    assert p.boxes("lower", (4.9, 1.0, 0.0), settled=True) == [pytest.approx((6.0, 1.0, 0.6, 0.4, 0.0))]
-    assert p.boxes("withdraw", (4.0, 1.0, 0.0)) == [pytest.approx((6.0, 1.0, 0.6, 0.4, 0.0))]
+    p.boxes("lower", (5.0, 1.0, 0.0))  # the scan before the answer
+    assert p.boxes("lower", (5.02, 1.0, 0.0), settled=True) == [pytest.approx((6.02, 1.0, 0.6, 0.4, 0.0))]
+    assert p.boxes("lower", (4.9, 1.0, 0.0), settled=True) == [pytest.approx((6.02, 1.0, 0.6, 0.4, 0.0))]
+    assert p.boxes("withdraw", (4.0, 1.0, 0.0)) == [pytest.approx((6.02, 1.0, 0.6, 0.4, 0.0))]

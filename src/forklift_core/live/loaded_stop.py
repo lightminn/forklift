@@ -3,7 +3,7 @@
 A record, not a gate: Codex holds that the first real transport needs evidence that the loaded stop distance stays
 inside the layer's checked distance; the lead decided (2026-12-07, under the user's 2026-12-03 rule) to attempt it with
 this record instead. While loaded and moving, each zero cap, motion hold or STOP gives one ``loaded_stop`` row: the
-decision time, the frame actually sent (``wheel0`` / ``drive0`` / ``disarm``), the speed, the continuous odometry to
+decision time, the frame actually sent (``wheel0`` / ``drive0`` / ``stop`` / ``disarm``), the speed, the continuous odometry to
 standstill, the model's stop distance for that speed and ``within`` / ``over`` / ``undetermined``. A planned loaded
 leg end records its achieved deceleration (record only). Pure logic: the loop feeds it one step per tick.
 """
@@ -18,11 +18,17 @@ TRACE_S = 2.0  # the speed trace kept for the leg-end deceleration
 
 
 def sent_of(written: list, *, wait: bool) -> str:
-    """The stop frame this tick actually wrote whole (Codex PR-c1 impl round 2 P2-3): a DISARM among them, else none
-    written, else the wait frame's zero wheels or a zero DRIVE."""
-    if "disarm" in written:
+    """The stop frame this tick actually wrote whole (Codex PR-c1 impl rounds 2-3 P2-3), from ``(kind, speed)`` per
+    frame (a DRIVE: its booked kind in lower case and booked speed; another frame: ``DISARM`` / ``ARM`` / ``STOP`` and
+    None): a DISARM among them; else a STOP frame; else a DRIVE whose booked speed is zero and none moving (the wait
+    frame's zero wheels or a zero DRIVE); else ``none`` (nothing written, an ARM alone, an unbooked or moving DRIVE)."""
+    kinds = [k for k, _v in written]
+    if "DISARM" in kinds:
         return "disarm"
-    if not written:
+    if "STOP" in kinds:
+        return "stop"
+    drives = [v for k, v in written if k not in ("ARM", "STOP", "DISARM")]
+    if not drives or any(v is None or v != 0.0 for v in drives):
         return "none"
     return "wheel0" if wait else "drive0"
 
@@ -49,7 +55,7 @@ class LoadedStopWatch:
 
     def step(self, t: float, *, speed: float, odom: float, loaded: bool, trigger: bool, sent: str, fresh: bool,
              resumed: bool, link_lost: bool, model: dict | None, odom_broken: bool = False) -> list[dict]:
-        """One tick. ``sent``: the frame this tick actually wrote (``wheel0`` / ``drive0`` / ``disarm``; ``none``
+        """One tick. ``sent``: the frame this tick actually wrote (``sent_of``: ``wheel0`` / ``drive0`` / ``stop`` / ``disarm``; ``none``
         when nothing was written); ``odom_broken``: the odometry's continuity broke this tick (its travel is not in
         ``odom``)."""
         t, v = float(t), abs(float(speed))

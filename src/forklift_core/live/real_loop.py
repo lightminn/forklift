@@ -3236,15 +3236,6 @@ class RealLoop:
         partial_ = getattr(self.transport, "partial_frame", None)
         if partial_ is not None:
             rec.notes.append(f"partial:{int(partial_.seq) & 0xFFFF}:{getattr(self.transport, 'partial_since_ns', None)}")
-        written_ = self._written_kinds()
-        if self._cap_zero_row is not None:
-            # C2a (Codex PR-c1 impl round 1 P2-2): after the transmit -- the send's verdict and the frames actually
-            # written this tick (none, a wait frame, a DISARM after a refused half frame, ...)
-            row_, self._cap_zero_row = self._cap_zero_row, None
-            row_["sent"] = f"{rec.branch}:{rec.reason}" if rec.reason else str(rec.branch or "none")
-            row_["written"] = written_
-            self._emit(row_)
-        self._loaded_stop_tick(now_ns, t, rec, written_)
         try:
             self._collect(now_ns, t, rec)
         except Exception as exc:  # noqa: BLE001 -- 6a impl round 1 P1-2: a failing collection is ① too, DISARM written
@@ -3255,6 +3246,15 @@ class RealLoop:
             except Exception as exc2:  # noqa: BLE001 -- the DISARM stays queued; the permit retries it next tick
                 rec.reason = f"{rec.reason};transmit:{type(exc2).__name__}"
             self._settle_exception(now_ns, t, rec.reason)  # impl round 2 P2-1: the tick's requests answered once
+        written_ = self._written_frames()
+        if self._cap_zero_row is not None:
+            # C2a (Codex PR-c1 impl rounds 1-3 P2-2): after the transmit and the collection -- the send's verdict and
+            # every frame written whole this tick (none, a wait frame, a DISARM a failing collection wrote, ...)
+            row_, self._cap_zero_row = self._cap_zero_row, None
+            row_["sent"] = f"{rec.branch}:{rec.reason}" if rec.reason else str(rec.branch or "none")
+            row_["written"] = [k for k, _v in written_]
+            self._emit(row_)
+        self._loaded_stop_tick(now_ns, t, rec, written_)
         rec.phase, rec.permit = core.ms.phase, permit.state
         self.records.append(rec)
         self.record(rec)
@@ -4517,11 +4517,18 @@ class RealLoop:
 
     LS_TRIGGER_REASONS = ("cap_zero", "hold:", "layer:")  # C2b: the wait frames that are a stop to record
 
-    def _written_kinds(self) -> list:
-        """The frames written whole this tick, in order: a DRIVE by the kind it was booked as, any other frame by its
-        own kind (``disarm``, ``arm``, ``stop``; Codex PR-c1 impl round 2 P2-2)."""
-        return [self._frame_motion.get(int(q) & 0xFFFF, ("other", 0.0, 0.0))[0] if k == "DRIVE" else str(k).lower()
-                for k, q in self._written_all]
+    def _written_frames(self) -> list:
+        """The frames written whole this tick, in order, as (kind, speed): a DRIVE by the kind it was booked as and its
+        booked speed (None unbooked; the booked kinds are lower case: ``hold``, ``stop``, ...), any other frame by its
+        own frame kind in upper case (``DISARM``, ``ARM``, ``STOP``) and None (Codex PR-c1 impl rounds 2-3 P2-2/P2-3)."""
+        out = []
+        for k, q in self._written_all:
+            if k == "DRIVE":
+                m_ = self._frame_motion.get(int(q) & 0xFFFF)
+                out.append(("drive", None) if m_ is None else (str(m_[0]), float(m_[1])))
+            else:
+                out.append((str(k).upper(), None))
+        return out
 
     def _loaded_stop_tick(self, now_ns: int, t: float, rec: TickRecord, written=None) -> None:
         """C2b (transport plan PR-c1): feed the loaded stop record one step -- the tick's zero limit, motion hold or
@@ -4536,7 +4543,7 @@ class RealLoop:
             trigger = (self._ls_trigger or disarm
                        or (rec.branch == "wait" and reason.startswith(self.LS_TRIGGER_REASONS)))
             # the frame actually written whole (Codex PR-c1 impl rounds 1-2 P2-3): none written is no stop sent
-            sent = sent_of(self._written_kinds() if written is None else written, wait=rec.branch == "wait")
+            sent = sent_of(self._written_frames() if written is None else written, wait=rec.branch == "wait")
             moving_ = any(self._frame_motion.get(int(q) & 0xFFFF, ("", 0.0, 0.0))[1] != 0.0
                           for q in self._written_now)
             fresh = bool(self.host.health(now_ns).fresh)

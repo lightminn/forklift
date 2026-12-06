@@ -7881,10 +7881,9 @@ class MissionCore:
                                                reading_arc=acting_)
             if not covered:
                 allowed, why, hold = 0.0, (w_ if w_ != "ok" else "direction_unsure"), True
-                # the stop-arc-only check is what ran only with no loop output that way (``_motion_covered``'s
-                # ``arc_``); an output left that way is judged on the whole path (Codex PR-c1 impl round 2 P2-2)
-                arc_only_ = bool(acting_) and self._output_motion().get(d_, 0.0) <= 0.0
-                basis_ = ("opposite_arc" if arc_only_ else "opposite", d_)
+                # the opposite way's check (Codex PR-c1 impl rounds 2-3 P2-2: whether only its stop arc or the path
+                # too decided is the permission's own, not told here -- one name for both)
+                basis_ = ("opposite", d_)
         if hold and isinstance(getattr(self, "state", None), dict):
             self.state["motion_hold"] = why  # the real loop's wait frame: wheels 0 and the old queue dropped (P1-4)
         if isinstance(getattr(self, "state", None), dict):
