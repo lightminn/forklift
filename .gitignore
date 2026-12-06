@@ -44,3 +44,5 @@ venv/
 
 # Videos pulled from the workstation for local review; artifacts, not sources.
 /videos-from-ws1/
+# patch_config / the register tool's settings file locks
+*.yaml.lock

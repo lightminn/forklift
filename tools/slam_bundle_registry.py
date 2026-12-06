@@ -68,9 +68,9 @@ The site survey report (JSON, written by the survey build, never by this tool)::
      "l4": {"verdict": "pass" | "fail" | "unjudged", "map_id": "<the map it read>", ...},
      "erase": {"verdict": "pass" | "fail" | "not_run", "map_id": "<the map it read>", ...}}
 
-``add-site`` (``site_verdicts``) and the operating C6 both require ``ok``, ``l4.verdict == "pass"``,
-``erase.verdict == "pass"`` and each of the three checks' ``map_id`` to be the registered bundle's (real survey plan
-2.7-5).
+``add-site`` and the operating C6 both read the report with the shared judgement (``real_site.survey_judgement``,
+docs/plans/2026-12-05-survey-map-warn-not-refuse.md): a quality verdict bound to this build that failed is a warning
+the row carries (``warnings``); no map, a changed input, a check not bound to this build or not run refuses.
 """
 
 from __future__ import annotations
@@ -207,23 +207,6 @@ def _same4(a, b) -> bool:
         abs(x - y) <= 1e-9 for x, y in zip(a, b, strict=True))
 
 
-def site_verdicts(report: dict, map_id) -> list[str]:
-    """The verdicts add-site and the operating C6 (``real_site.check_site``) both demand of a site survey report
-    (real survey plan 2.7-5), as reasons; empty when they hold. L4 and the erase check must have passed, explicitly
-    -- a report without the fields (an older ``ok`` one) is refused -- and the site check, the erase check and L4 must
-    each have read the very map being registered (``map_id``): a check of an earlier map is no evidence for this one
-    (Codex C3 round 2 P1: the masked re-map changes the graph and the grid)."""
-    out = []
-    l4, erase, check = (report.get(k) if isinstance(report.get(k), dict) else {} for k in ("l4", "erase", "site_check"))
-    if l4.get("verdict") != "pass":
-        out.append("l4_not_passed")
-    if erase.get("verdict") != "pass":
-        out.append("erase_not_passed")
-    if not (_hex64(map_id) and all(part.get("map_id") == map_id for part in (l4, erase, check))):
-        out.append("check_map_mismatch")
-    return out
-
-
 def site_entry(manifest: dict, report: dict, *, name: str, folder: str, report_name: str, report_sha256: str,
                site_record_sha256: str, s10a_map_id, s10a_start_rear, rear_offset_m: float, tol_m: float,
                tol_rad: float, s10a_bounds, site_zone, fixed_objects_sha256: str) -> dict:
@@ -231,11 +214,14 @@ def site_entry(manifest: dict, report: dict, *, name: str, folder: str, report_n
     hash of the site record file itself; ``s10a_start_rear`` the S10-A taped start (rear axle), compared with the
     report's base_link start taken to the rear axle by ``rear_offset_m``. ``s10a_bounds`` and ``site_zone`` (the site
     record's) must be the report's ``zone``, and ``fixed_objects_sha256`` (the site layout's now) the report's. The
-    report's files are checked apart (``check_site_sources``)."""
+    report's files are checked apart (``check_site_sources``). The row's ``warnings`` (warn-not-refuse plan 2.4):
+    the report's quality failures (``survey``) and the start off the tape (``registry``); a report the shared judgement
+    refuses is a ValueError naming the reason and the way to fix it."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from forklift_core.live import real_site as rs  # noqa: PLC0415
+
     if report.get("kind") != SITE_REPORT_KIND:
         raise ValueError(f"{name}: the report is not a {SITE_REPORT_KIND} report (kind {report.get('kind')!r})")
-    if report.get("ok") is not True:
-        raise ValueError(f"{name}: the site survey was not accepted (report ok {report.get('ok')!r})")
     if report.get("site_record_sha256") != site_record_sha256:
         raise ValueError(f"{name}: the site record {site_record_sha256[:12]} is not the report's "
                          f"{str(report.get('site_record_sha256'))[:12]}")
@@ -245,10 +231,11 @@ def site_entry(manifest: dict, report: dict, *, name: str, folder: str, report_n
     if s10a_map_id != manifest["map_id"]:
         raise ValueError(f"{name}: the S10-A settings name map {str(s10a_map_id)[:12]}, not the bundle's "
                          f"{manifest['map_id'][:12]}")
-    verdicts = site_verdicts(report, manifest["map_id"])
-    if verdicts:
-        raise ValueError(f"{name}: {', '.join(verdicts)} -- the report's L4 / erase / site checks do not pass on this "
-                         "map (real survey plan 2.7-5)")
+    refusals, warnings = rs.survey_judgement(report, manifest["map_id"])
+    if refusals:
+        first = rs.refusal_first(refusals)
+        raise ValueError(f"{name}: report_not_accepted:{first['what']}:fix={first['fix']} -- "
+                         f"{', '.join(r['what'] for r in refusals)} ({rs.FIX_HINT[first['fix']]})")
     model = report.get("encoder_model")
     bundle_model = ((manifest.get("run") or {}).get("arguments") or {}).get("encoder_model")
     if not (isinstance(model, str) and model.strip()) or (bundle_model is not None and bundle_model != model):
@@ -267,9 +254,9 @@ def site_entry(manifest: dict, report: dict, *, name: str, folder: str, report_n
     rear = (x - rear_offset_m * math.cos(yaw), y - rear_offset_m * math.sin(yaw), yaw)  # start_reloc.rear_from_base
     d = math.hypot(rear[0] - tape[0], rear[1] - tape[1])
     dyaw = abs(math.remainder(rear[2] - tape[2], math.tau))
-    if d > tol_m or dyaw > tol_rad:
-        raise ValueError(f"{name}: the surveyed start is {d:.3f} m / {math.degrees(dyaw):.1f} deg from the S10-A "
-                         f"taped start at the rear axle (tolerance {tol_m} m / {math.degrees(tol_rad):.1f} deg)")
+    if d > tol_m or dyaw > tol_rad:  # the map opens; relocalization and the mission's start check judge the truck
+        rs.merge_warnings(warnings, [{"what": "start", "source": "registry", "start_m": d, "start_rad": dyaw,
+                                      "tol_m": float(tol_m), "tol_rad": float(tol_rad)}])
     zone = report.get("zone")
     if not _same4(zone, site_zone):
         raise ValueError(f"{name}: the report's zone {zone} is not the site record's {list(site_zone)}")
@@ -288,15 +275,14 @@ def site_entry(manifest: dict, report: dict, *, name: str, folder: str, report_n
     obs = (chk.get("position_max_m"), chk.get("yaw_max_rad"))
     if not all(_finite(v) and v >= 0 for v in obs):
         raise ValueError(f"{name}: the site check's observed figures are missing")
-    if obs[0] > lim["position_m"] or obs[1] > lim["yaw_rad"]:
-        raise ValueError(f"{name}: the site check observed {obs[0]:.3f} m / {obs[1]:.4f} rad, over its limits "
-                         f"{lim['position_m']} m / {lim['yaw_rad']} rad")
+    # figures over the limits: the report's site_check_not_ok warning carries them (warn-not-refuse plan 2.4)
     return {"name": name, "site": str(report.get("site") or name), "site_record_sha256": site_record_sha256,
             "survey_report": {"path": report_name, "sha256": report_sha256}, "encoder_model": model,
             "folder": folder, "map_id": manifest["map_id"], "start_pose": [float(v) for v in start],
             "v2": {"position_max_m": float(obs[0]), "yaw_max_rad": float(obs[1])},
             "site_check_limits": {"position_m": float(lim["position_m"]), "yaw_rad": float(lim["yaw_rad"])},
-            "zone": [float(v) for v in zone], "start_relocalizable": False, "start_reloc_evidence": None}
+            "zone": [float(v) for v in zone], "start_relocalizable": False, "start_reloc_evidence": None,
+            "warnings": warnings}
 
 
 OBSERVE_SCHEMA = "observe_record/1"  # tools/real_observe.py's record header

@@ -16,7 +16,9 @@ A registration:
    (``site_registry.pending`` names its journal: the registry's row carries the journal's ``registration_id`` -> the
    pointer is written and the journal committed, else it is aborted; the journal's folder is synced before the
    marker goes);
-1. checks the report's shared verdicts (``slam_bundle_registry.site_verdicts``) and builds the S10-A from the template
+1. reads the report with the shared judgement (``real_site.survey_judgement``: a refusal is exit 6 with its ``fix``
+   and ``hint``; quality failures are warnings the row, the journal and the line carry) and builds the S10-A from the
+   template
    ``config/real/s10a.yaml``, the site record (start), the report (map, zone) and the layout's first pallet and drop
    slot;
 2. reserves j (``register_b<k>_r<j>.json`` made with ``O_CREAT|O_EXCL``) and writes ``s10a_b<k>_r<j>.yaml``;
@@ -32,8 +34,9 @@ under the lock after recovery, the row and the pointer still name it; else it is
 registers a committed journal's S10-A bytes again in a new j (its S10-A, report, site record and bundle unchanged; the
 layout given is the site's current one, for the fixed objects).
 
-The last stdout line is ``{ok, state, reason, s10a, site_record, registry, map_id, registration_id, bundle, journal,
-recovered}``; exit 0 registered, 2 input refused, 3 environment (IO), 6 registration refused (this request replaced
+The last stdout line is ``{ok, state, reason, fix, hint, warnings, s10a, site_record, registry, map_id,
+registration_id, bundle, journal, recovered}`` (``warnings``: the report's, the row's start and C6's, at this
+registration; docs/plans/2026-12-05-survey-map-warn-not-refuse.md 2.5); exit 0 registered, 2 input refused, 3 environment (IO), 6 registration refused (this request replaced
 nothing), 7 registered but the pointer or journal not finished (run the same command again). A signal stops it with the
 shell's 128+n (Python: -n); the next run recovers.
 """
@@ -42,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -57,6 +61,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools"))
 import slam_bundle_registry as reg  # noqa: E402
 
+from forklift_core.live import real_site as rs  # noqa: E402
 from forklift_core.live import site_pointer as sp  # noqa: E402
 from forklift_core.live import site_record as sr  # noqa: E402
 from forklift_core.live.real_assembly import AssemblyRefused  # noqa: E402
@@ -70,9 +75,20 @@ RETRIES = 3  # steps 3-4: the registry changed under the candidate this many tim
 
 
 class Stop(Exception):
-    def __init__(self, code: int, reason: str, state: str | None = None) -> None:
+    def __init__(self, code: int, reason: str, state: str | None = None, fix: str | None = None) -> None:
         super().__init__(reason)
-        self.code, self.reason, self.state = code, reason, state
+        self.code, self.reason, self.state, self.fix = code, reason, state, fix
+
+
+def _warnings_of(row: dict, prep) -> list:
+    """The registration's warnings: the row's (survey, registry), then the prepared run's C6 ones (plan 2.5). A
+    settings file changed between the candidate check and ``prepare_run`` (C6's ``config_changed``) is no warning
+    here: ``settings_changed_while_registering`` (Codex plan round 3 P2-6)."""
+    got = rs.merge_warnings([], [w for w in row.get("warnings") or [] if isinstance(w, dict)])
+    c6 = list(getattr(getattr(prep, "site", None), "warnings", None) or [])
+    if any(w.get("what") == "config_changed" for w in c6):
+        raise Stop(6, "settings_changed_while_registering", fix="reregister")
+    return rs.merge_warnings(got, c6)
 
 
 class _NoJobs:
@@ -208,11 +224,56 @@ def _abort(jpath: Path, jr: dict, pending: Path | None) -> str:
     return "aborted"
 
 
-def _refuse(jpath: Path, jr: dict, code: int, reason: str):
+def _refuse(jpath: Path, jr: dict, code: int, reason: str, fix: str | None = None):
     jr.update(state="refused", reason=reason)
     with contextlib.suppress(OSError):
         reg.durable_write(jpath, jbytes(jr))
-    raise Stop(code, reason, state="refused")
+    raise Stop(code, reason, state="refused", fix=fix)
+
+
+def _link_chain(path) -> set:
+    """Every directory entry a writer may lock the file by, each as its real directory plus its own name (whatever
+    spelling a writer was given, ``<name>.lock`` opens in that directory): the path as given, each link it goes
+    through (a writer replaces the link it was given) and the file at the end. A relative link is read from its own
+    real directory, so ``..`` under a linked directory goes where the kernel goes (Codex code rounds 3-6 P1)."""
+    def entry(p):
+        return os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+
+    names, cur = set(), os.path.join(os.getcwd(), os.fspath(path))
+    for _ in range(40):  # the kernel's own limit on links followed
+        names.add(entry(cur))
+        if not os.path.islink(cur):
+            break
+        target = os.readlink(cur)
+        cur = target if os.path.isabs(target) else os.path.join(os.path.realpath(os.path.dirname(cur)), target)
+    names.add(os.path.realpath(path))
+    return names
+
+
+@contextlib.contextmanager
+def _settings_held(a):
+    """The lidar and vehicle settings held against ``patch_config`` (the calibration tool's writer takes the same
+    ``<file>.lock``) from the last settings check to the end of the commit (Codex code round 2 P1: a calibration
+    replacing a file between the check and the registry write). Shared: two registrations do not block each other.
+    The chassis URDF is written only by the model generator on a development checkout (plan 5)."""
+    with contextlib.ExitStack() as stack:
+        for path in sorted(_link_chain(a.lidar) | _link_chain(a.vehicle)):  # whichever name a writer was given
+            f = stack.enter_context(open(f"{path}.lock", "a+"))  # noqa: PTH123
+            fcntl.flock(f, fcntl.LOCK_SH)
+        yield
+
+
+def _settings_moved(a, body: dict, s10a: Path) -> bool:
+    """The lidar settings, the chassis URDF or the vehicle calibration now are not the report's: read again in the lock
+    just before the commit, after the candidate check and ``prepare_run`` (Codex code round 1 P1-4). A file that cannot
+    be read counts as moved."""
+    try:
+        start = reg._s10a_start(s10a, a.vehicle)
+        now = (reg.sha256(a.lidar), start["chassis_sha256"], start["calibration_id"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):  # round 2 P2: a broken file
+        return True
+    cfg = body.get("config_sha256") if isinstance(body.get("config_sha256"), dict) else {}
+    return now != (cfg.get("lidar"), cfg.get("chassis"), body.get("vehicle_calibration_id"))
 
 
 def _commit(res: dict, *, root: Path, registry: Path, jpath: Path, jr: dict, row: dict, cand: bytes) -> int:
@@ -377,16 +438,15 @@ def register(a, res: dict) -> int:
         raise Stop(2, f"input:{type(err).__name__}:{err}") from err
     _registry_book(registry)  # a registry that is not the operating one is refused before anything is written
 
-    # step 1: the shared verdicts
-    if not isinstance(body, dict) or body.get("kind") != reg.SITE_REPORT_KIND or body.get("ok") is not True:
-        raise Stop(6, "report_not_accepted")
+    # step 1: the shared judgement (the report against its own map; the bundle's is the candidate's check)
+    map_id = body.get("map_id") if isinstance(body, dict) else None
+    refusals, warnings = rs.survey_judgement(body, map_id)
+    if refusals:
+        first = rs.refusal_first(refusals)
+        raise Stop(6, f"report_not_accepted:{first['what']}", fix=first["fix"])
     if body.get("encoder_model") != REAL_ENCODER_MODEL:
         raise Stop(6, f"encoder_model:{body.get('encoder_model')!r}")
-    map_id = body.get("map_id")
-    verdicts = reg.site_verdicts(body, map_id)
-    if verdicts:
-        raise Stop(6, ",".join(verdicts))
-    res["map_id"] = map_id
+    res.update(map_id=map_id, warnings=warnings)
 
     if restores is not None:
         s10a_old = Path(oldj["s10a"]["path"])
@@ -412,7 +472,8 @@ def register(a, res: dict) -> int:
     if prior is not None:
         jpath, jr = prior
         s10a_path = Path(jr["s10a"]["path"])
-        _candidate(a, bundle=bundle, report=report, record=record_path, layout_bytes=layout_bytes, s10a=s10a_path)
+        row = _candidate(a, bundle=bundle, report=report, record=record_path, layout_bytes=layout_bytes,
+                         s10a=s10a_path)
         prep = None
         try:
             prep = prepare_run(_run_paths(a, s10a=s10a_path, record=record_path, registry=registry, root=root),
@@ -420,6 +481,8 @@ def register(a, res: dict) -> int:
             outcome = None
         except AssemblyRefused as err:
             outcome = ";".join(err.reasons)
+        if prep is not None:  # this check's warnings, the journal's own left as written (plan 2.5)
+            res["warnings"] = _warnings_of(row, prep)
         with reg.locked(registry):
             recover(root, registry, res)
             if _still_active(root, registry, jpath, jr, prep):
@@ -427,6 +490,8 @@ def register(a, res: dict) -> int:
                            state="committed")
                 if outcome is not None:
                     raise Stop(6, f"prepare_run:{outcome}", state="committed")
+                if _settings_moved(a, body, s10a_path):  # round 2 P2: changed after this check's prepare_run
+                    raise Stop(6, "settings_changed_while_registering", state="committed", fix="reregister")
                 return 0
         # replaced meanwhile: a new registration
 
@@ -467,8 +532,8 @@ def register(a, res: dict) -> int:
         copy = root / f".site_registry.cand-{rid}.yaml"
         try:
             copy.write_bytes(cand)
-            prepare_run(_run_paths(a, s10a=s10a_path, record=record_path, registry=copy, root=root),
-                        jobs_factory=_NoJobs)
+            prep = prepare_run(_run_paths(a, s10a=s10a_path, record=record_path, registry=copy, root=root),
+                               jobs_factory=_NoJobs)
         except AssemblyRefused as err:
             _refuse(jpath, jr, 6, f"prepare_run:{';'.join(err.reasons)}")
         except OSError as err:
@@ -476,6 +541,10 @@ def register(a, res: dict) -> int:
         finally:
             with contextlib.suppress(OSError):
                 _unlink(copy)
+        try:
+            jr["warnings"] = res["warnings"] = _warnings_of(row, prep)  # the committed row's and run's (plan 2.5)
+        except Stop as err:
+            _refuse(jpath, jr, err.code, err.reason, fix=err.fix)
         _sync_inputs(bundle, report, survey, record_path, root)
         # step 4
         with reg.locked(registry):
@@ -485,7 +554,16 @@ def register(a, res: dict) -> int:
             except FileNotFoundError:
                 now = None
             if now == src:
-                return _commit(res, root=root, registry=registry, jpath=jpath, jr=jr, row=row, cand=cand)
+                held = contextlib.ExitStack()
+                try:
+                    held.enter_context(_settings_held(a))
+                except OSError as err:
+                    held.close()
+                    _refuse(jpath, jr, 3, f"settings_lock:{err}")
+                with held:  # the settings checked are the settings committed with
+                    if _settings_moved(a, body, s10a_path):
+                        _refuse(jpath, jr, 6, "settings_changed_while_registering", fix="reregister")
+                    return _commit(res, root=root, registry=registry, jpath=jpath, jr=jr, row=row, cand=cand)
     _refuse(jpath, jr, 6, "registry_contended")
     return 6  # not reached
 
@@ -505,8 +583,9 @@ def main(argv=None) -> int:
     ap.add_argument("--registry", type=Path, required=True, help="$SLAM_BUNDLE_ROOT/site_registry.yaml")
     ap.add_argument("--vehicle", type=Path, required=True)
     ap.add_argument("--lidar", type=Path, required=True)
-    res = {"ok": False, "state": None, "reason": None, "s10a": None, "site_record": None, "registry": None,
-           "map_id": None, "registration_id": None, "bundle": None, "journal": None, "recovered": []}
+    res = {"ok": False, "state": None, "reason": None, "fix": None, "hint": None, "warnings": [], "s10a": None,
+           "site_record": None, "registry": None, "map_id": None, "registration_id": None, "bundle": None,
+           "journal": None, "recovered": []}
     try:
         a = ap.parse_args(argv)
         if (a.restore is None) == (a.survey is None) or (a.restore is None and a.build is None) \
@@ -517,6 +596,8 @@ def main(argv=None) -> int:
         code, res["reason"] = err.code, err.reason
         if err.state is not None:
             res["state"] = err.state
+        if err.fix is not None:
+            res.update(fix=err.fix, hint=rs.FIX_HINT[err.fix])
     except Exception as err:  # noqa: BLE001 -- the last line is always the result
         traceback.print_exc(file=sys.stderr)
         code, res["reason"] = 3, f"internal:{type(err).__name__}:{err}"

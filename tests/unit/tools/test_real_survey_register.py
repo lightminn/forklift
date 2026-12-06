@@ -252,14 +252,177 @@ def test_a_layout_without_a_pallet_or_a_drop_slot_is_refused(tmp_path, adapter_f
     assert code == 6 and out["reason"] == why and not journal(p, 1, 1).exists()
 
 
-def test_a_report_whose_verdicts_do_not_pass_is_refused_before_a_journal(tmp_path, adapter_frames, capsys):
-    a, p = _setup(tmp_path, adapter_frames)
-    rpath = p["survey"] / "site_survey_b1.json"
+def _edit_report(p, change, k=1):
+    rpath = p["survey"] / f"site_survey_b{k}.json"
     body = json.loads(rpath.read_text())
-    body["erase"] = {"verdict": "not_run", "map_id": p["map_id"]}
+    change(body)
     rpath.write_text(json.dumps(body))
+
+
+def test_a_report_the_judgement_refuses_is_refused_before_a_journal_with_its_fix(tmp_path, adapter_frames, capsys):
+    """Warn-not-refuse plan 2.5: exit 6 names the reason, the way to fix it and the hint (lead 12-05)."""
+    a, p = _setup(tmp_path, adapter_frames)
+    _edit_report(p, lambda b: b.update(erase={"verdict": "not_run", "map_id": None}))
     code, out = run(a, capsys)
-    assert code == 6 and "erase_not_passed" in out["reason"] and not journal(p, 1, 1).exists()
+    assert code == 6 and out["reason"] == "report_not_accepted:erase_not_run" and not journal(p, 1, 1).exists()
+    assert out["fix"] == "rebuild" and out["hint"] == rsr.rs.FIX_HINT["rebuild"]
+    _edit_report(p, lambda b: b.update(reasons=["records_changed", "no_scans"]))
+    code, out = run(a, capsys)
+    assert code == 6 and out["reason"] == "report_not_accepted:no_scans" and out["fix"] == "resurvey"
+
+
+def test_a_report_with_failed_checks_registers_with_its_warnings(tmp_path, adapter_frames, capsys):
+    """Warn-not-refuse plan 2.5: L4 failed and the erase check failed on this build -- registered; the row, the
+    journal, the line and the operating run's preparation carry the warnings; a rerun returns them again."""
+    a, p = _setup(tmp_path, adapter_frames)
+
+    def failed(b):
+        b["reasons"] = ["l4_not_passed", "erase_not_passed"]
+        b["l4"] = {**b["l4"], "verdict": "fail", "reason": "not_localized"}
+        b["erase"] = {**b["erase"], "verdict": "fail", "reasons": ["person_suspected"]}
+    _edit_report(p, failed)
+    code, out = run(a, capsys)
+    assert code == 0 and out["state"] == "committed", out
+    want = [("l4_failed", "survey"), ("erase_not_passed", "survey")]
+    assert [(w["what"], w["source"]) for w in out["warnings"]] == want
+    assert [(w["what"], w["source"]) for w in live_row(p)["warnings"]] == want
+    assert [(w["what"], w["source"]) for w in jread(out["journal"])["warnings"]] == want
+    assert [(w["what"], w["source"]) for w in prepared(p).site.warnings] == want
+    code, again = run(a, capsys)
+    assert code == 0 and again["journal"] == out["journal"] and again["warnings"] == out["warnings"]
+
+
+def test_a_start_off_the_tape_registers_with_the_registrys_start_warning(tmp_path, adapter_frames, capsys):
+    a, p = _setup(tmp_path, adapter_frames)
+    x, y, yaw = p["start"]
+    _edit_report(p, lambda b: b.update(start_pose=[x + 0.12, y, yaw]))
+    code, out = run(a, capsys)
+    assert code == 0, out
+    assert [(w["what"], w["source"]) for w in out["warnings"]] == [("start", "registry")]  # not again from C6
+
+
+def test_settings_changed_while_registering_refuses_with_reregister(tmp_path, adapter_frames, capsys, monkeypatch):
+    """Codex plan round 3 P2-6: a settings file changed between the candidate check and prepare_run is no
+    ``config_changed`` warning at registration -- it refuses, the registry and the pointer left as they were."""
+    a, p = _setup(tmp_path, adapter_frames)
+    real = rsr.prepare_run
+
+    def changed(*args, **kw):
+        prep = real(*args, **kw)
+        prep.site.warnings.append({"what": "config_changed", "source": "c6", "which": "lidar", "survey": "0" * 12,
+                                   "now": "1" * 12})
+        return prep
+    monkeypatch.setattr(rsr, "prepare_run", changed)
+    code, out = run(a, capsys)
+    assert code == 6 and out["reason"] == "settings_changed_while_registering" and out["fix"] == "reregister"
+    assert out["state"] == "refused" and not p["registry"].exists() and not (p["root"] / sp.POINTER).exists()
+    assert jread(journal(p, 1, 1))["state"] == "refused"
+
+
+def test_a_settings_file_changed_after_prepare_run_refuses_before_the_commit(tmp_path, adapter_frames, capsys,
+                                                                             monkeypatch):
+    """Codex code round 1 P1-4: the lidar file changed after the candidate check and prepare_run passed, before the
+    commit -- read again in the lock, it refuses; the registry and the pointer left as they were."""
+    a, p = _setup(tmp_path, adapter_frames)
+    lidar = tmp_path / "lidar_copy.yaml"
+    lidar.write_bytes(Path(p["lidar"]).read_bytes())
+    a[a.index("--lidar") + 1] = str(lidar)
+    real = rsr._sync_inputs
+
+    def sync_then_edit(*args, **kw):
+        real(*args, **kw)
+        lidar.write_bytes(lidar.read_bytes() + b"\n# edited during the registration\n")
+    monkeypatch.setattr(rsr, "_sync_inputs", sync_then_edit)
+    code, out = run(a, capsys)
+    assert code == 6 and out["reason"] == "settings_changed_while_registering" and out["fix"] == "reregister", out
+    assert not p["registry"].exists() and not (p["root"] / sp.POINTER).exists()
+    assert jread(journal(p, 1, 1))["state"] == "refused"
+
+
+def test_the_settings_are_held_against_the_calibration_writer_through_the_commit(tmp_path, adapter_frames, capsys,
+                                                                                 monkeypatch):
+    """Codex code round 2 P1: patch_config's lock (``<file>.lock``) cannot be taken while the commit writes."""
+    import fcntl
+
+    a, p = _setup(tmp_path, adapter_frames)
+    lidar = tmp_path / "lidar_copy.yaml"
+    lidar.write_bytes(Path(p["lidar"]).read_bytes())
+    a[a.index("--lidar") + 1] = str(lidar)
+    real, seen = rsr._commit, []
+
+    def commit(*args, **kw):
+        with open(f"{lidar}.lock", "a+") as f:  # noqa: PTH123
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append("taken")
+            except BlockingIOError:
+                seen.append("held")
+        return real(*args, **kw)
+    monkeypatch.setattr(rsr, "_commit", commit)
+    code, out = run(a, capsys)
+    assert code == 0 and seen == ["held"], (out, seen)
+
+
+def test_a_broken_settings_file_at_the_last_check_counts_as_moved(tmp_path):
+    import argparse
+
+    vehicle = tmp_path / "vehicle.yaml"
+    vehicle.write_text("chassis_model: [unclosed\n")
+    s10a = Path(rsr.__file__).resolve().parents[1] / "config/real/s10a.yaml"  # a valid S10-A: the vehicle is read
+    a = argparse.Namespace(lidar=LIDAR_TEST, vehicle=vehicle)
+    with pytest.raises(yaml.YAMLError):  # the branch under test: the vehicle file is parsed and refused
+        rsr.reg._s10a_start(s10a, vehicle)
+    assert rsr._settings_moved(a, {"config_sha256": {}}, s10a) is True
+
+
+def test_a_rerun_refuses_when_the_settings_moved_after_its_prepare_run(tmp_path, adapter_frames, capsys, monkeypatch):
+    """Codex code round 2 P2: the rerun of a finished registration reads the settings again in the lock."""
+    a, p = _setup(tmp_path, adapter_frames)
+    lidar = tmp_path / "lidar_copy.yaml"
+    lidar.write_bytes(Path(p["lidar"]).read_bytes())
+    a[a.index("--lidar") + 1] = str(lidar)
+    code, _first = run(a, capsys)
+    assert code == 0
+    real = rsr.prepare_run
+
+    def prepare_then_edit(*args, **kw):
+        prep = real(*args, **kw)
+        lidar.write_bytes(lidar.read_bytes() + b"\n# edited during the rerun\n")
+        return prep
+    monkeypatch.setattr(rsr, "prepare_run", prepare_then_edit)
+    code, out = run(a, capsys)
+    assert code == 6 and out["reason"] == "settings_changed_while_registering" and out["fix"] == "reregister", out
+    assert out["state"] == "committed"
+
+
+def test_an_older_reports_registration_reruns_and_restores_as_it_was(tmp_path, adapter_frames, capsys):
+    """Independent review P2-12: a judgement-1 report (no ``judgement``), its row and journal without ``warnings``
+    stay usable byte for byte -- the rerun returns it and a restore registers it again."""
+    a, p = _setup(tmp_path, adapter_frames)
+
+    def older(b):
+        for key in ("judgement", "reasons", "fit"):
+            b.pop(key)
+        b.update(l4={"verdict": "pass", "map_id": p["map_id"]}, erase={"verdict": "pass", "map_id": p["map_id"]},
+                 site_check={"points": 3, "position_max_m": 0.05, "yaw_max_rad": 0.02,
+                             "limits": {"position_m": 0.10, "yaw_rad": 0.05}, "map_id": p["map_id"]})
+    _edit_report(p, older)
+    code, first = run(a, capsys)
+    assert code == 0 and first["warnings"] == [], first
+    # the row and journal as an older tool wrote them: no warnings field
+    book = yaml.safe_load(p["registry"].read_text())
+    for row in book["bundles"]:
+        row.pop("warnings", None)
+    p["registry"].write_text(yaml.safe_dump(book, sort_keys=False))
+    j = jread(first["journal"])
+    j.pop("warnings", None)
+    Path(first["journal"]).write_text(json.dumps(j, indent=1))
+    code, again = run(a, capsys)
+    assert code == 0 and again["journal"] == first["journal"], again
+    p["build"](2)
+    assert run(argv(p, 2), capsys)[0] == 0
+    code, back = run(restore_argv(p, first["journal"]), capsys)
+    assert code == 0 and back["map_id"] == p["map_id"] and back["warnings"] == [], back
 
 
 def test_a_refused_candidate_leaves_the_registry_and_the_pointer(tmp_path, adapter_frames, capsys, monkeypatch):
@@ -644,3 +807,38 @@ def test_bad_arguments_still_end_with_the_result_line(capsys, bad):
     code = rsr.main(["x", *bad, "--site-layout", "l", "--registry", "r", "--vehicle", "v", "--lidar", "l"])
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert code == 2 and out["ok"] is False and out["reason"].startswith("arguments:")
+
+
+def test_a_symlinked_settings_file_is_held_by_its_link_and_its_target_name(tmp_path):
+    """Codex code round 4 P1: the register tool given a link, the calibration tool given its target (or the other way
+    round), both writers wait."""
+    import argparse
+    import fcntl
+
+    target, middle = tmp_path / "profile" / "lidar.yaml", tmp_path / "lidar.yaml"
+    link, vehicle = tmp_path / "active_lidar.yaml", tmp_path / "vehicle.yaml"
+    target.parent.mkdir()
+    target.write_text("a: 1\n")
+    vehicle.write_text("b: 1\n")
+    middle.symlink_to(Path("profile") / "lidar.yaml")  # relative, as a link in the repository would be
+    link.symlink_to(middle)  # two links: round 5 P1, a writer given the middle one replaces it
+    with rsr._settings_held(argparse.Namespace(lidar=link, vehicle=vehicle)):
+        for name in (target, middle, link, vehicle):
+            with open(f"{name}.lock", "a+") as f, pytest.raises(BlockingIOError):  # noqa: PTH123
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+
+def test_a_relative_link_under_a_linked_directory_is_held_where_the_kernel_resolves_it(tmp_path):
+    """Codex code round 6 P1: ``run -> deploy/real/profiles`` and ``active.yaml -> ../lidar.yaml``: the middle entry is
+    ``deploy/real/lidar.yaml`` (itself a link), not ``run/../lidar.yaml`` folded by hand."""
+    real = tmp_path / "deploy" / "real"
+    (real / "profiles").mkdir(parents=True)
+    (real / "store").mkdir()
+    (real / "store" / "lidar.yaml").write_text("a: 1\n")
+    (real / "lidar.yaml").symlink_to(Path("store") / "lidar.yaml")
+    (real / "profiles" / "active.yaml").symlink_to(Path("..") / "lidar.yaml")
+    (tmp_path / "run").symlink_to(real / "profiles")
+    names = rsr._link_chain(tmp_path / "run" / "active.yaml")
+    assert str(real / "lidar.yaml") in names and str(real / "store" / "lidar.yaml") in names
+    assert str(real / "profiles" / "active.yaml") in names and str(tmp_path / "lidar.yaml") not in names
