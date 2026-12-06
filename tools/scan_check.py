@@ -138,19 +138,22 @@ def sdk_info_seen(scans) -> dict:
 INFO_STALE_S = 1.0  # ten rotations at 10 Hz: an sdk stream quiet this long before the window ends has stopped
 
 
-def last_info_age_s(scans, arrivals, end: float) -> float | None:
-    """How long before ``end`` the last scan carrying sdk_info of the first such scan's run arrived (None: none did)
-    -- an sdk stream that stopped mid-window while raw went on is no proof of the mode (Codex impl r4 P2-2)."""
+def last_info_age_s(scans, end_ns: int) -> float | None:
+    """How long before ``end_ns`` (the window's end, this host's monotonic clock) the adapter received the last scan
+    carrying sdk_info of the first such scan's run (None: none did) -- an sdk stream that stopped mid-window while raw
+    went on is no proof of the mode (Codex impl r4 P2-2). The adapter's own receipt (``recv_mono_ns``, the same
+    CLOCK_MONOTONIC in the container), not when this process read its queue: a backlog read late is not fresh (r5)."""
     run, last = None, None
-    for s, t in zip(scans, arrivals):
+    for s in scans:
+        t = getattr(s, "recv_mono_ns", None)
         src = (s.meta.get("source") or {}) if isinstance(s.meta, dict) else {}
         if not src.get("sdk_info"):
             continue
         if run is None:
             run = src.get("run")
-        if src.get("run") == run:
-            last = t
-    return None if last is None else max(0.0, end - last)
+        if src.get("run") == run and isinstance(t, int):
+            last = t if last is None else max(last, t)
+    return None if last is None else max(0.0, (end_ns - last) / 1e9)
 
 
 def mode_check(seen: dict, lidar: dict) -> dict:
@@ -224,19 +227,16 @@ def main(argv=None) -> int:
     Path(args.socket).parent.mkdir(parents=True, exist_ok=True)
     sock = bind_socket(args.socket)
     record = None
-    scans, arrivals = [], []  # arrivals: this host's monotonic time each scan was taken in (mode check freshness)
+    scans = []
     try:  # from the bind on: an early failure gives the receiver back (its close() is not called by GC)
         record = open(args.record, "w", encoding="utf-8") if args.record else None  # noqa: SIM115
         feed = ScanFeed(sock=sock, record=record)
         end = time.monotonic() + args.seconds
         while time.monotonic() < end:
-            got = feed.poll()
-            scans += got
-            arrivals += [time.monotonic()] * len(got)
+            scans += feed.poll()
             time.sleep(0.005)
-        got = feed.poll()
-        scans += got
-        arrivals += [time.monotonic()] * len(got)
+        window_end_ns = time.monotonic_ns()  # fixed before the last poll, the summary and the YAML read (r5 P2)
+        scans += feed.poll()
     finally:
         sock.close()  # its own name only, then the lock (④a Task 1)
         if record is not None:
@@ -253,7 +253,7 @@ def main(argv=None) -> int:
         import yaml
 
         data = Path(args.mode_check).read_bytes()  # one read: judged on and hashed (Codex impl r3 P2-1)
-        seen = {**sdk_info_seen(scans), "last_info_age_s": last_info_age_s(scans, arrivals, time.monotonic())}
+        seen = {**sdk_info_seen(scans), "last_info_age_s": last_info_age_s(scans, window_end_ns)}
         summary["mode_check"] = {**mode_check(seen, yaml.safe_load(data.decode("utf-8"))),
                                  "lidar_sha256": hashlib.sha256(data).hexdigest()}
         lines = mode_lines(summary["mode_check"])

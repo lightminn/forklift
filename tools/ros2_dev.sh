@@ -114,7 +114,7 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
     if ! { printf '{"run_id": "%s", "scan_mode": "%s", "lidar_sha256": "%s"}\n' "${run_id}" "${scan_mode}" \
             "${lidar_sha}" > "${sock_dir}/._scan_launch.json.$$" \
             && mv -f "${sock_dir}/._scan_launch.json.$$" "${sock_dir}/_scan_launch.json"; }; then
-        rm -f "${sock_dir}/._scan_launch.json.$$"
+        rm -f "${sock_dir}/._scan_launch.json.$$" || true
         echo "warning: ${sock_dir}/_scan_launch.json not written (the service mode check will give no verdict)" >&2
     fi
     driver+=" -p frame_id:=laser -p angle_compensate:=true -p scan_mode:=${scan_mode} -r scan:=/sensors/lidar/scan_raw"

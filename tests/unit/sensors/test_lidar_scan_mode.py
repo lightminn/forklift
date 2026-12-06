@@ -291,9 +291,10 @@ import scan_check as sc  # noqa: E402
 
 
 class _Scan:
-    def __init__(self, info, start="S1"):
+    def __init__(self, info, start="S1", recv_s=0.0):
         src = {"run": "R1", "start": start, **({"sdk_info": info} if info is not None else {})}
         self.meta = {"source": src} if start is not None else {}
+        self.recv_mono_ns = int(recv_s * 1e9)
 
 
 def _seen(*infos):
@@ -364,16 +365,18 @@ def test_warm_up_frames_before_the_first_info_are_not_a_loss():
 def test_an_sdk_stream_that_stopped_before_the_window_end_is_no_proof():
     """Codex implementation r4 P2-2: good nr1 frames early, then the sdk adapter stops while raw goes on (the service
     keeps writing running rows): stale sdk is its own verdict, never ok."""
-    scans = [_Scan(PLAIN), _Scan(PLAIN), _Scan(None, start=None)]  # the last one a raw frame
-    assert sc.last_info_age_s(scans, [0.0, 1.0, 9.9], 10.0) == pytest.approx(9.0)
+    scans = [_Scan(PLAIN, recv_s=0.0), _Scan(PLAIN, recv_s=1.0), _Scan(None, start=None, recv_s=9.9)]  # last: raw
+    assert sc.last_info_age_s(scans, int(10e9)) == pytest.approx(9.0)
     seen = {**sc.sdk_info_seen(scans), "last_info_age_s": 9.0}
     check = sc.mode_check(seen, _lidar("Standard"))
     assert check["verdict"] == "sdk_stalled" and "stopped" in sc.mode_lines(check)[-1]
     fresh = {**sc.sdk_info_seen(scans), "last_info_age_s": 0.1}
     assert sc.mode_check(fresh, _lidar("Standard"))["verdict"] == "ok"
-    other_run = [_Scan(PLAIN)]
+    other_run = [_Scan(PLAIN, recv_s=9.9)]
     other_run[0].meta["source"]["run"] = "R2"
-    assert sc.last_info_age_s([_Scan(PLAIN), *other_run], [0.0, 9.9], 10.0) == pytest.approx(10.0)  # only run R1's
+    assert sc.last_info_age_s([_Scan(PLAIN), *other_run], int(10e9)) == pytest.approx(10.0)  # only run R1's
+    # r5 P2: a backlog read at the window's end is judged by the adapter's receipt, not by when it was read
+    assert sc.last_info_age_s([_Scan(PLAIN, recv_s=0.99)], int(10e9)) == pytest.approx(9.01)
 
 
 def test_no_sdk_info_is_its_own_verdict():

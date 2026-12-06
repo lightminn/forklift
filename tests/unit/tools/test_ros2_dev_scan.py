@@ -489,3 +489,18 @@ def test_an_unwritable_launch_record_is_a_warning_not_a_stop(tmp_path):
     assert res.returncode == 0, res.stderr
     assert "_scan_launch.json not written" in res.stderr and "sllidar_node" in res.stdout.splitlines()[-1]
     assert not any(p.name.startswith("._scan_launch.json.") for p in sock.iterdir())
+
+
+
+def test_a_failed_clean_up_of_the_launch_record_is_still_only_a_warning(tmp_path):
+    """Codex implementation r5 P3: mv and the temporary file's rm both failing still starts the driver."""
+    dev = tmp_path / "ttyUSB9"
+    dev.write_text("")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    for tool in ("mv", "rm"):
+        (fake / tool).write_text("#!/bin/sh\nexit 1\n")
+        (fake / tool).chmod(0o755)
+    res = run_launcher(tmp_path, "scan-a2m12", str(dev), str(tmp_path / "sock"))
+    assert res.returncode == 0, res.stderr
+    assert "_scan_launch.json not written" in res.stderr and "sllidar_node" in res.stdout.splitlines()[-1]
