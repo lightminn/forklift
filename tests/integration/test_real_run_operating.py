@@ -633,7 +633,7 @@ def _moving_rows(rows):
     return [w for w in _events(rows, "frame_written") if w["kind"] == "DRIVE" and speed.get(w["seq"]) not in (None, 0.0)]
 
 
-def _driving(run, c):
+def _driving_accepted(run, c):
     reg = _ready_to_submit(c)
     assert _confirm_pallet(c, reg)["t"] == "ack"
     assert c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
@@ -650,7 +650,7 @@ def test_sparse_scans_and_a_too_long_frame_warn_and_the_truck_drives_on(mcu_mode
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         try:
-            _driving(run, c)
+            _driving_accepted(run, c)
             t0 = time.monotonic_ns()
             run.scan.long_next = 1
             time.sleep(1.0)
@@ -690,7 +690,7 @@ def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_mod
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         try:
-            _driving(run, c)
+            _driving_accepted(run, c)
             run.scan.mode = "empty"
             time.sleep(3.0)
         finally:
