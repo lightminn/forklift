@@ -240,7 +240,10 @@ def test_an_a_or_b_registration_still_ends_the_handoff():
     assert r.loop.recognition.handoff is None
 
 
-def test_the_c_submit_stays_closed_until_10b_3b():
+def test_the_c_submit_stays_closed_with_the_switch_shut(monkeypatch):
+    from forklift_core.live import real_recognition as rreco
+
+    monkeypatch.setattr(rreco, "C_MISSION_OPEN", False)  # 10b-3b-2 opened C; the switch still closes it
     r = rig()
     c_ready(r)
     c = c_candidate(r)
@@ -527,9 +530,12 @@ def test_a_c_replacement_freezes_its_own_region_with_its_own_serial():
     assert st["register_region"]["region"] == second["region"] != first["region"]
 
 
-def test_the_c_submit_stays_closed():
+def test_the_c_submit_by_its_serial_is_closed_with_the_switch_shut(monkeypatch):
     from types import SimpleNamespace
 
+    from forklift_core.live import real_recognition as rreco
+
+    monkeypatch.setattr(rreco, "C_MISSION_OPEN", False)
     r = rig()
     _, _, reply = c_registered(r)
     sub = SimpleNamespace(pallet_id=PID, register_serial=reply["register_serial"])

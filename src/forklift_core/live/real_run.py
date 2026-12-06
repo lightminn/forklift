@@ -1455,8 +1455,10 @@ def _case_a_started(prep):
     from forklift_core.live import real_case_a as rca
 
     def started(t, inputs, plan, ready):
-        if (inputs or {}).get("kind") == "B":
-            return  # 10b-2: B's adoption is the core's own (range rectangle, fork clearance, confirmed area)
+        if (inputs or {}).get("kind") in ("B", "C"):
+            # 10b-2: B's adoption is the core's own (range rectangle, fork clearance, confirmed area); 10b-3b-2: so is
+            # C's (c_fork_clearance, the judge) -- the taped corridor is A's
+            return
         cfg = prep.cfg
         if cfg.check_pallet_pose is None:
             raise asm.RealRequireFailed("case_a:placement_unset")
@@ -1681,7 +1683,12 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                               occupancy=lambda: box["loop"].planning_occupancy(),
                               grid_ready=lambda newer_than_s=None: box["loop"].planning_ready(newer_than_s),  # PR-b 3
                               grid_newest=lambda: box["loop"].grid_newest_s(),  # PR-b 1
-                              warn=lambda t, kind, values, key=None: box["loop"].warn(t, kind, values, key))  # PR-b 1
+                              warn=lambda t, kind, values, key=None: box["loop"].warn(t, kind, values, key),  # PR-b 1
+                              c_grids=lambda c: box["loop"].c_planning_grids(c),  # 10b-3b
+                              c_transition=lambda t: box["loop"].c_transition_check(t),  # 10b-3b-2
+                              # 10b-3b (R9): a C mission's confirmed region on the operating client, any depth source
+                              c_confirmed_region=(lambda: box["loop"].c_confirmed_region())
+                              if sources.client is Client.REAL else None)
         core = asm.assemble(
             cfg=cfg, loaded_map_id=prep.map_id, geometry=prep.geometry, pallet_geometry=None, kinematics=kin,
             settings=prep.settings, planner_config=prep.planner, travel_config=prep.planner,

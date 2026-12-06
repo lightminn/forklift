@@ -62,6 +62,17 @@ export const WARN_TEXT = {
   d7_budget: "명목 오차 예산 초과",
   fork_fit_estimated: "포켓 벽 추정값",
   fork_config_unmeasured: "포크 날 공칭 간격",
+  // 10b-3b-2: the C mission's warnings (adoption, transition, insert) -- the run goes on
+  depth_estimated: "팔레트 깊이 명목값",
+  hold_budget: "위치 유지 한도 넘는 경로",
+  case_reverse_unapproved: "C 접근에 후진 포함",
+  support_short_predicted: "받침 길이 부족 예상",
+  c_odom_terms_nominal: "C 주행 오차 명목값",
+  insert_end_off_target: "삽입 끝 목표 어긋남",
+  short_of_lift_minimum: "얕게 넣고 들기",
+  pocket_height_estimated: "포켓 높이 추정값",
+  lift_sample_unusable: "승강 측정값 없음",
+  steer_response_nominal: "조향 축 응답 명목값",
 };
 
 export function warnText(w) {
@@ -120,6 +131,11 @@ export function registrationWarnings(status) {
   return r ? (r.warnings ?? []).map(warnText) : [];
 }
 
+// The running C mission's warnings, as texts (10b-3b-2; never blocking).
+export function missionWarnings(status) {
+  return (status?.c_mission_warnings ?? []).map(warnText);
+}
+
 // The candidate register request: the candidate's id only, never a pose (plan 3.2).
 export function candidateRegisterFields(palletId, candidateId) {
   return { pallet_id: palletId, candidate_id: candidateId };
@@ -173,7 +189,11 @@ export function thirdLine(stage, palletId) {
     return `팔레트 ${palletId} 가 화면의 후보 자리에 있고, 그 앞 통로에 다른 물체가 없으며, `
       + "B 관측부터 삽입이 끝날 때까지 팔레트·통로를 아무도 건드리지 않는다";
   }
-  if (stage === "C") return `팔레트 ${palletId} 가 화면의 C 후보 자리에 있고, ${base}, B 관측 뒤 팔레트·통로를 아무도 건드리지 않았음`;
+  // Codex 3b-2 r1 P3 (R1): inside the region the LiDAR does not stop the insert -- the operator watches it
+  if (stage === "C") {
+    return `팔레트 ${palletId} 가 화면의 C 후보 자리에 있고, ${base}, B 관측 뒤 팔레트·통로를 아무도 건드리지 않았음`
+      + " (삽입 중 등록 사각형 안은 LiDAR 가 장애물로 보지 않으니 현장에서 지켜봄)";
+  }
   return base;
 }
 

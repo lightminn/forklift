@@ -39,6 +39,7 @@ from forklift_core.perception.obstacle_grid import (
     GridConfig,
     ObstacleGrid,
     ObstacleScan,
+    compose,
     snapshot_to_occupancy,
 )
 from forklift_core.planning.geometry import Footprint
@@ -251,6 +252,9 @@ class RealLayer:
         self.exempt_serial = 0
         self.context = (None, ())  # (mission generation, path id) -- the loop sets it each tick
         self.planning_pallet = None  # (pallet rectangle, key) the planning grid suppresses
+        # 10b-3b: a C mission's jobs also return the raw snapshot (before the exemption) and the rear pose in the map
+        # and age of every scan placed in it -- the C grids and the c_region check's scan bound (the loop sets it)
+        self.c_raw = False
         self.last_scan_s: dict = {}  # sensor -> the placed scan's first beam (the FREE age)
         self.last_beam_s: dict = {}  # sensor -> the placed scan's last beam (the first-use deadline)
         self.defer_submit = False  # the loop: placements only mark, ``flush`` submits after this tick's track()
@@ -350,6 +354,7 @@ class RealLayer:
         job["newest_scan_last_s"] = max(self.last_beam_s.values(), default=None)
         job["grid"] = copy.deepcopy(self.grid)  # the worker owns its copy: the control thread never shares state
         job["planning_pallet"] = self.planning_pallet
+        job["c_raw"] = bool(self.c_raw)
         footprint, own = self.footprints(r["loaded"], r["direction"])
         job["footprint"], job["own"] = footprint, own
         job["permission_config"] = self.permission.config
@@ -507,7 +512,7 @@ class RealLayer:
             # first used at this tick (installed at the tick head, read by this tick's control)
             self._installed = {"key": job["key"], "newest_scan_s": job["newest_scan_s"], "scan_id": job["scan_id"],
                                "first_used_s": float(now_s), "planning": result.get("planning"),
-                               "correction": job["correction"]}
+                               "correction": job["correction"], "c_raw": result.get("c_raw")}
             # first use within B of the newest scan's last beam (design 9, Codex 5a impl P1-2) -- judged once per
             # scan: a re-projection of a scan first used in time is not late (round 2 P2-2)
             if job["scan_id"] > self._first_used_id:
@@ -529,6 +534,11 @@ class RealLayer:
     # --- answers -----------------------------------------------------------------------------------------------
     def installed_key(self):
         return None if self._installed is None else self._installed["key"]
+
+    def installed_c_raw(self):
+        """10b-3b: the installed result's (raw ``GridSnapshot``, ((x, y, yaw, age), ...) of the scans placed in it)
+        when its job asked for them (``c_raw``), else None."""
+        return None if self._installed is None else self._installed.get("c_raw")
 
     def installed_correction(self):
         """The correction the installed result was computed with (None: nothing installed)."""
@@ -685,7 +695,22 @@ def _compute(job: dict) -> dict:
         path = np.asarray([job["current_pose"]], dtype=float)
     check = DrivePermission(job["permission_config"]).check_path(
         snapshot, path, job["footprint"], job["own"], current_pose=job["current_pose"], direction=job["direction"])
-    return {"snapshot": snapshot, "path_ahead": path, "planning": planning, "check": check}
+    c_raw = (raw, placed_scans(grid, now_s, job["correction"])) if job.get("c_raw") else None
+    return {"snapshot": snapshot, "path_ahead": path, "planning": planning, "check": check, "c_raw": c_raw}
+
+
+def placed_scans(grid, now_s: float, correction) -> tuple:
+    """((x, y, yaw, age), ...): the rear pose in the map (``correction`` o the scan's odometry pose, as the grid
+    projects it) and the age of every scan ``grid.snapshot(now_s, correction)`` places -- the same selection (kept
+    after the prune, not measured after the instant)."""
+    out = []
+    for scan in grid.scans:
+        age = float(now_s) - float(scan.stamp_s)
+        if age < -1e-9 or age > grid.config.occupied_max_age_s:
+            continue
+        x, y, yaw = compose(correction, scan.odom_rear)
+        out.append((float(x), float(y), float(yaw), age))
+    return tuple(out)
 
 
 def intake_refusal(scan: RealScan, sensors: dict) -> str | None:
