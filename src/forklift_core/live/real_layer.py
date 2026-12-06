@@ -106,6 +106,14 @@ def exempt_region(snapshot, region):
     return replace(snapshot, state=state, free_stamp=stamp)
 
 
+def _strict_bool(section: dict, key: str, default: bool) -> bool:
+    """A YAML key that must be a real boolean: a quoted "false" is a str and would read True through bool()."""
+    value = section.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"grid.{key} must be true or false, not {value!r}")
+    return value
+
+
 def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: float, scan_period_s: float,
                        state_delay_s: float, v_scan_mps: float, kappa_max_inv_m: float, hall) -> tuple:
     """(GridConfig, PermissionConfig) for the real layer (design 1.1-1.2): the age table takes the scan timing
@@ -127,6 +135,7 @@ def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: flo
         free_use_age_s=use_age, sensor_bound_m=float(layer["noise_cut_m"]), free_r_cap_m=float(g["free_r_cap_m"]),
         free_rho_m=float(g["free_rho_m"]), close_gap_m=float(g.get("close_gap_m", 0.0)),
         free_min_width_m=float(g.get("free_min_width_m", 0.0)), taper_m=float(g.get("taper_m", 0.0)),
+        inside_free_observed=_strict_bool(g, "inside_free_observed", False),
         # the configured range error model (Codex 5a impl round 5 P2-2: a2_spec widens the far returns' bound)
         range_bound_model=str((layer.get("range_noise") or {}).get("model", "const")),
     )
