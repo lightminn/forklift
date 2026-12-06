@@ -27,7 +27,14 @@ from test_real_run_hil import Console, Runner, complete, end_of, events, explain
 SILENT_AT_MS, SILENT_MS = 9000, 400  # a same-boot STATE gap past the odometry's 0.2 s: a relocalization generation
 
 
+# bundle 5a: the synthetic HIL's hello carries the layer file's nominal LiDAR mount in base_link (rear axle
+# (0.22, 0, 1.05) with the dls08_measured rear axle 0.34 m behind base_link); the fake bridge compares it as the real
+# one does, so every run here checks the four parts (Codex plan r4-r5)
+HIL_LASER = (-0.12, 0.0, 1.05, 0.0)
+
+
 def _bridge(tmp_path, **kw):
+    kw.setdefault("laser", HIL_LASER)
     b = FakeBridge(tmp_path / "slam.sock", **kw)
     b.start()
     return b
@@ -154,6 +161,7 @@ def test_s10_a_runs_to_the_lift_on_the_real_slam_source(mcu_model, tmp_path):
         kinds = [g[1] for g in bridge.got]
         assert kinds[0] == "Hello" and kinds.count("RealScan") > 7 and "Seed" not in kinds
         assert ("ready", 1) in [(k, i) for _, k, i in bridge.sent]
+        assert bridge.digest is not None  # the hello carried the nominal mount and the bridge compared it
         assert "slam_late" not in end["slam_counts"] or end["slam_counts"]["slam_late"] < kinds.count("RealScan")
 
 
@@ -368,3 +376,27 @@ def test_a_bridge_fault_ends_the_run_as_a_source_fault(mcu_model, tmp_path):
         end = end_of(rows)
         assert "slam" in str(end.get("reason")) and "fault" in str(end.get("reason")), end.get("reason")
         assert code != 0 and end["closing"] == "confirmed", (code, end.get("closing"))
+
+
+@pytest.mark.parametrize("axis", [0, 2])  # x only, z only: a bridge launched with another mount (Codex plan r4 P2)
+def test_a_bridge_with_another_laser_mount_refuses_the_hil_run(mcu_model, tmp_path, axis):
+    laser = list(HIL_LASER)
+    laser[axis] += 0.10
+    bridge = _bridge(tmp_path, laser=tuple(laser))
+    run = _runner(mcu_model, tmp_path, bridge, 60)
+    with explained(run):
+        c = Console(run.port)
+        try:
+            end_wait = time.monotonic() + 30
+            while not any(k == "fault" for _, k, _i in bridge.sent) and time.monotonic() < end_wait:
+                time.sleep(0.1)
+            time.sleep(1.0)
+        finally:
+            c.close()
+            bridge.closing()
+            code = run.finish(signal.SIGTERM, timeout=60)
+            bridge.stop()
+        assert any(k == "fault" for _, k, _i in bridge.sent) and bridge.digest is None
+        end = end_of(run.rows())
+        assert "slam" in str(end.get("reason")) and "laser_mismatch" in str(end.get("reason")), end.get("reason")
+        assert code != 0

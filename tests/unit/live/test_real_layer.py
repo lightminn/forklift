@@ -121,18 +121,18 @@ def test_the_first_scan_asks_for_the_first_snapshot_itself():
     assert lay.install_ready(1.15) == 1 and lay.snapshot is not None
 
 
-def test_a_scan_not_placed_or_with_too_few_valid_beams_is_dropped():
+def test_a_scan_not_placed_is_dropped_and_a_sparse_one_is_taken():
     lay = layer(placer=lambda a, b: None)
     assert lay.add_scan(wall(1.0), 1.0) is None  # waiting for the odometry to reach past its last beam
     lay.install_ready(1.05)
     assert lay.counts["scans_dropped"] == 0
     lay.install_ready(1.2)  # waited over place_wait_s: dropped
     assert lay.counts["scans_dropped"] == 1 and not lay.grid.scans
-    lay = layer()
+    lay = layer()  # a sparse scan is taken (bundle 5a, user 2026-12-06: warned and recorded, not dropped)
     valid = np.zeros(len(ANGLES), bool)
-    valid[:100] = True
-    assert lay.add_scan(wall(1.0, valid=valid), 1.0) == "too_few_valid_beams"
-    assert lay.counts["scans_dropped"] == 1 and not lay.grid.scans
+    valid[np.abs(ANGLES) < math.radians(20)] = True
+    assert lay.add_scan(wall(1.0, valid=valid), 1.0) is None
+    assert lay.counts["scans_dropped"] == 0 and lay.counts["scans_sparse"] == 1 and lay.grid.scans
 
 
 def test_invalid_beams_neither_mark_nor_clear():
@@ -303,7 +303,7 @@ def test_nan_and_zero_ranges_are_not_valid_beams_whatever_the_flag():
     lay = layer()
     scan = wall(1.0)
     scan.ranges_m = np.full(len(ANGLES), np.nan)
-    assert lay.add_scan(scan, 1.0) == "too_few_valid_beams"
+    assert lay.add_scan(scan, 1.0) == "empty_scan"  # no beam leaves any evidence (bundle 5a)
     lay = layer()
     scan = wall(1.0)
     scan.ranges_m = scan.ranges_m.copy()
@@ -515,8 +515,159 @@ def test_the_intake_check_is_the_layers_own_refusal():
     no_limit.limit_m = None
     other = wall(1.0)
     other.sensor = "front"
-    cases = [(wall(1.0), None), (wall(1.0, valid=few), "too_few_valid_beams"), (no_limit, "no_beam_limit"),
-             (other, "unknown_sensor")]
+    bad_shape = wall(1.0)
+    bad_shape.ranges_m = bad_shape.ranges_m.reshape(-1, 1)
+    cases = [(wall(1.0), None), (wall(1.0, valid=few), None), (no_limit, "no_beam_limit"),
+             (other, "unknown_sensor"), (bad_shape, "beam_shape")]
     for scan, why in cases:
-        assert intake_refusal(scan, lay.sensors, lay.valid_fraction_min) == why
+        assert intake_refusal(scan, lay.sensors) == why  # structure only: a sparse scan is taken (bundle 5a)
         assert layer().add_scan(scan, 1.0) == why
+
+
+# --- bundle 5a (user 2026-12-06; Codex plan r1-r7): sparse scans warned and taken, empty scans never placed ---------
+def _sparse(first_s, deg=20):
+    valid = np.zeros(len(ANGLES), bool)
+    valid[np.abs(ANGLES) < math.radians(deg)] = True
+    return wall(first_s, valid=valid)
+
+
+def test_a_sparse_episode_is_told_once_at_its_start_and_once_at_its_end():
+    from forklift_core.live.real_layer import valid_fraction
+
+    lay = layer()
+    lay.add_scan(_sparse(1.0), 1.0)
+    lay.add_scan(_sparse(1.1, deg=30), 1.1)
+    ev = lay.take_sparse_events()
+    assert [e[0] for e in ev] == ["scan_sparse"]
+    kind, sensor, episode, values = ev[0]
+    assert sensor == "lidar" and episode == 1 and values["reason"] == "sparse"
+    assert math.isclose(values["fraction"], valid_fraction(_sparse(1.0)))
+    assert lay.sparse["lidar"]["min_fraction"] == values["fraction"]
+    lay.add_scan(wall(1.2), 1.2)
+    ev = lay.take_sparse_events()
+    assert [e[0] for e in ev] == ["scan_sparse_end"] and ev[0][2] == 1
+    assert ev[0][3]["scans"] == 2 and math.isclose(ev[0][3]["min_fraction"], valid_fraction(_sparse(1.0)))
+    assert "lidar" not in lay.sparse
+    lay.add_scan(_sparse(1.3), 1.3)  # a second episode is its own (its own warning key)
+    assert [(e[0], e[2]) for e in lay.take_sparse_events()] == [("scan_sparse", 2)]
+    lay.close_sparse(1.4)  # the run's end closes the open episode once
+    assert [e[0] for e in lay.take_sparse_events()] == ["scan_sparse_end"]
+    lay.close_sparse(1.5)
+    assert lay.take_sparse_events() == []
+
+
+def test_an_empty_scan_is_never_placed_and_its_deadline_stays_unmet():
+    """Codex 5a r2 P1: a scan that leaves no evidence does not refresh the drive evidence -- the last good scan's
+    deadline (a revolution + B) still stops the truck."""
+    lay = layer()
+    lay.add_scan(wall(1.0), 1.0)
+    lay.worker.step()
+    lay.install_ready(1.12)
+    assert lay.watchdog(1.12) is None
+    empty = wall(1.1)
+    empty.ranges_m = np.full(len(ANGLES), np.nan)
+    assert lay.add_scan(empty, 1.2) == "empty_scan"
+    assert lay.counts["scans_empty"] == 1 and lay.counts["scans_dropped"] == 1
+    assert lay.last_scan_s["lidar"] == 1.0 and len(lay.grid.scans) == 1
+    ev = lay.take_sparse_events()
+    assert ev[0][0] == "scan_sparse" and ev[0][3]["reason"] == "empty_scan"
+    assert lay.watchdog(1.21 + B) == "layer_overdue"  # the empty scan's own deadline passed unmet
+    lay.add_scan(wall(1.3), 1.3)  # a good scan's result installed releases it (the rule as before)
+    lay.worker.step()
+    lay.install_ready(1.35)
+    assert lay.watchdog(1.36) is None
+
+
+def test_a_scan_wholly_self_hit_is_empty():
+    lay = layer()
+    scan = wall(1.0)
+    scan.self_hit = np.ones(len(ANGLES), bool)
+    assert lay.add_scan(scan, 1.0) == "empty_scan"
+    ev = lay.take_sparse_events()
+    assert ev[0][3]["reason"] == "empty_scan" and ev[0][3]["usable_fraction"] == 0.0
+    assert ev[0][3]["fraction"] == 1.0  # every beam valid, every one the truck's own
+
+
+def test_beams_whose_limit_leaves_no_evidence_make_an_empty_scan_but_near_returns_do_not():
+    """Codex 5a r4-r5: a zero or tiny positive height-band limit stops both the mark and the clearing of an ordinary
+    return; a return nearer than the grid's range_min (or -inf) still marks."""
+    for lim in (0.0, 0.04):
+        lay = layer()
+        scan = wall(1.0, valid=np.abs(ANGLES) < math.radians(40))  # the wall's returns 3 m ahead only
+        scan.limit_m = np.full(len(ANGLES), lim)
+        assert lay.add_scan(scan, 1.0) == "empty_scan", lim
+    lay = layer()
+    scan = wall(1.0)
+    r = np.full(len(ANGLES), np.nan)
+    ahead = np.abs(ANGLES) < math.radians(3)
+    r[ahead] = 0.10  # nearer than the grid's range_min (0.20)
+    scan.ranges_m, scan.valid, scan.limit_m = r, ahead.copy(), np.zeros(len(ANGLES))
+    assert lay.add_scan(scan, 1.0) is None
+    lay.worker.step()
+    lay.install_ready(1.12)
+    assert (lay.snapshot.state == OCCUPIED).any()
+
+
+def test_a_beam_array_of_another_shape_is_a_structural_refusal():
+    lay = layer()
+    scan = wall(1.0)
+    scan.limit_m = np.full(len(ANGLES) - 1, np.inf)
+    assert lay.add_scan(scan, 1.0) == "beam_shape"
+    scan = wall(1.0)
+    scan.angles_rad, scan.ranges_m, scan.valid = np.zeros(0), np.zeros(0), np.zeros(0, bool)
+    scan.self_hit, scan.limit_m = np.zeros(0, bool), np.zeros(0)
+    assert layer().add_scan(scan, 1.0) == "beam_shape"
+
+
+def test_beam_evidence_agrees_with_the_grids_own_marks_and_ray_lengths():
+    """Codex 5a r6-r7: the helper is compared where the grid decides -- its mark candidates and each beam's ray length
+    before the body and the erosion -- on single-beam scans (boundary values and random ones)."""
+    from forklift_core.live.real_layer import beam_evidence
+    from forklift_core.perception import obstacle_grid as og
+
+    grid_cfg, _ = configs()
+    rng = np.random.default_rng(7)
+    cases = [(r, lim) for r in (0.10, 0.19, 0.20, 0.30, 1.0, 4.9, 6.0, np.inf, -np.inf)
+             for lim in (0.0, 0.04, 0.05, 0.10, 1.0, np.inf)]
+    cases += [(float(rng.uniform(0.05, 6.0)), float(rng.choice([rng.uniform(0.0, 0.3), rng.uniform(0.3, 6.0)])))
+              for _ in range(200)]
+    for r, lim in cases:
+        grid = og.ObstacleGrid(grid_cfg)
+        rays = []
+        orig = grid._ray_mask  # noqa: SLF001
+
+        def ray_mask(laser, cos_a, sin_a, clear_to, _orig=orig):
+            rays.append(float(np.max(clear_to)))
+            return _orig(laser, cos_a, sin_a, clear_to)
+
+        grid._ray_mask = ray_mask  # noqa: SLF001
+        scan = og.ObstacleScan(1.0, "lidar", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), np.array([0.0]), np.array([r]),
+                               np.array([False]), True, None, np.array([lim]))
+        grid.add_scan(scan)
+        grid_ev = grid._marks(scan, 0.0, grid._geometry(scan, (0.0, 0.0, 0.0))) is not None  # noqa: SLF001
+        grid.snapshot(1.0, (0.0, 0.0, 0.0), 0)
+        grid_ev = grid_ev or any(v > 0.0 for v in rays)
+        lscan = RealScan("lidar", 1.0, 1.1, np.array([0.0]), np.array([r]), np.array([True]), np.array([False]),
+                         np.array([lim]))
+        assert bool(beam_evidence(lscan, grid_cfg, True)[0]) == grid_ev, (r, lim)
+
+
+def test_beam_evidence_leaves_the_grid_unchanged_where_it_finds_none():
+    """Codex 5a r7: the final grid only in fixed cases -- no body, no earlier scan, one long ray outside any body."""
+    from forklift_core.perception import obstacle_grid as og
+
+    # no odometry error, so the free shrink is small enough to leave FREE at all (the test table's radius at the use
+    # age passes free_r_cap); a full revolution of beams
+    grid_cfg, _ = configs(error_table=AgeErrorTable((0.1, 1.0, 3.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+                          v_scan_mps=0.0)
+
+    def state_after(r, lim):
+        grid = og.ObstacleGrid(grid_cfg)
+        n = len(ANGLES)
+        grid.add_scan(og.ObstacleScan(1.0, "lidar", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), ANGLES, np.full(n, r),
+                                      np.zeros(n, bool), True, None, np.full(n, lim)))
+        return grid.snapshot(1.0, (0.0, 0.0, 0.0), 0).state
+
+    blank = og.ObstacleGrid(grid_cfg).snapshot(1.0, (0.0, 0.0, 0.0), 0).state
+    assert np.array_equal(state_after(1.0, 0.04), blank)
+    assert (state_after(np.inf, 1.0) == og.FREE).any()

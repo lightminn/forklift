@@ -61,7 +61,7 @@ def test_a_slam_off_truth_read_raises_on_the_real_truck():
 def recording_limit(blocked=None):
     calls = []
 
-    def limit(d, cap):
+    def limit(d, cap, **_kw):  # the real possible-motion check adds against_path_arc_only
         calls.append((d, cap))
         return (0.0, "occupied") if d == blocked else (min(cap, 0.4), "ok")
 
@@ -139,7 +139,8 @@ class _Layer:
                                           config=SimpleNamespace(stopping=SimpleNamespace(decel_mps2=2.0)))
 
     def limit(self, t, *, current_pose, curvature_inv_m, direction, loaded, cap_mps, evidence_s=None,
-              path_end_slack_m=0.0, path_end_ahead_m=None):  # U3e-1b: the D5 end slack; same answer here
+              path_end_slack_m=0.0, path_end_ahead_m=None, stop_arc_only=False,
+              against_path_arc_only=False):  # U3e-1b: the D5 end slack; same answer here
         self.calls.append(direction)
         return (0.0, "occupied") if direction == self.blocked_direction else (min(cap_mps, 0.5), "ok")
 
@@ -176,7 +177,7 @@ def test_an_invalid_safety_speed_holds_the_wheels(act):
 def test_a_forward_request_does_not_hide_an_unsure_rearward_motion():
     c, layer = permission_core(SafetySpeed(0.0, 0.05, (1, -1)), blocked=-1)
     out = c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.4, False, None)
-    assert layer.calls == [1, -1]
+    assert layer.calls == [1, 1, -1]  # the request, its own arc over its possible motion (Codex round 2 P1), the rear
     assert out.allowed == 0.0 and out.why == "occupied" and out.requested_speed == 0.0
 
 
@@ -359,3 +360,80 @@ def test_the_real_obstacle_dump_keeps_the_measured_speed_apart_from_truth():
     assert dump["truth_speed"].shape == (0,) and dump["truth_speed_unjudgeable"] is True
     assert dump["safety_speed_mps"] == 0.1 and dump["safety_speed_bound_mps"] == 0.12
     assert dump["truth_rear"].shape == (0,) and dump["truth_rear_unjudgeable"] is True
+
+
+class _EndLayer(_Layer):
+    """A forward leg crept to its end: the path's end creep (0.02) limits every direction unless the possible-motion
+    check asks the other way held to its own arc (clear here)."""
+
+    def __init__(self, forward_arc=0.5):
+        super().__init__()
+        self.arc_only = []
+        self.forward_arc = forward_arc  # the forward stop arc's own limit
+
+    def limit(self, t, *, current_pose, curvature_inv_m, direction, loaded, cap_mps, evidence_s=None,
+              path_end_slack_m=0.0, path_end_ahead_m=None, against_path_arc_only=False, stop_arc_only=False):
+        self.calls.append(direction)
+        self.arc_only.append((direction, against_path_arc_only))
+        if stop_arc_only:
+            return min(cap_mps, self.forward_arc if direction > 0 else 0.5), "ok" if direction < 0 or \
+                self.forward_arc >= cap_mps else "occupied"
+        if direction < 0 and against_path_arc_only:
+            return min(cap_mps, 0.5), "ok"
+        return min(cap_mps, 0.02), "ok"
+
+
+def test_a_possible_reverse_at_a_forward_ends_creep_is_held_to_its_arc_not_the_end():
+    """HIL full transport (2026-12-06): creeping forward to a leg's end with the encoder unsure of the direction, the
+    possible reverse was asked against the forward path's end creep -- below its possible speed with reason ``ok``,
+    ``direction_unsure`` held the truck for 30 s. The possible-motion check asks the other way held to its arc."""
+    c, _ = permission_core(SafetySpeed(0.0, 0.05, (1, -1)))
+    layer = _EndLayer()
+    c.obstacle["layer"] = layer
+    out = c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    assert out.why != "direction_unsure" and not out.obstacle_hold
+    assert (-1, True) in layer.arc_only and (1, False) in layer.arc_only  # the asked way keeps the path's limits
+
+
+def test_on_the_delivery_straight_the_possible_reverse_keeps_the_paths_limits():
+    """Codex review (direction_unsure fix) P1: on the delivery straight the permission does not act on the request, so
+    the possible-motion hold is the only stop there -- the arc-only answer is not used; the hold stays as before."""
+    c, _ = permission_core(SafetySpeed(0.0, 0.05, (1, -1)))
+    layer = _EndLayer()
+    c.obstacle["layer"] = layer
+    c.trackers["transport"].remaining = 0.3  # inside the delivery straight (0.5)
+    out = c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    assert c.state.get("motion_hold") == "direction_unsure"
+    assert (-1, True) not in layer.arc_only
+
+
+def test_an_output_still_acting_the_other_way_keeps_the_paths_limits():
+    """Codex review (direction_unsure fix) P2: a command or an unconfirmed output still acting the other way is the
+    loop's own motion, not the reading's uncertainty -- it keeps the hold as before."""
+    c, _ = permission_core(SafetySpeed(0.0, 0.05, (1, -1)))
+    layer = _EndLayer()
+    c.obstacle["layer"] = layer
+    c.state["command_speed"] = -0.03
+    out = c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    assert c.state.get("motion_hold") == "direction_unsure"
+    assert (-1, True) not in layer.arc_only
+
+
+def test_the_asked_ways_own_arc_must_cover_its_possible_motion_before_the_other_way_is_eased():
+    """Codex review (direction_unsure fix) round 2 P1: a forward stop arc that does not cover the forward possible
+    motion (0.05 against an arc allowing 0.019) keeps the hold -- the reverse is not eased, whatever its arc."""
+    c, _ = permission_core(SafetySpeed(0.0, 0.05, (1, -1)))
+    layer = _EndLayer(forward_arc=0.019)
+    c.obstacle["layer"] = layer
+    c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    assert c.state.get("motion_hold") == "direction_unsure"
+    assert (-1, True) not in layer.arc_only
+
+
+def test_a_request_of_zero_eases_nothing():
+    """Codex review round 2: with nothing asked (the watch, a zero request) the possible motions keep their limits."""
+    c, _ = permission_core(SafetySpeed(0.0, 0.05, (1, -1)))
+    layer = _EndLayer()
+    c.obstacle["layer"] = layer
+    c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.0, False, None)
+    assert all(not eased for _, eased in layer.arc_only)

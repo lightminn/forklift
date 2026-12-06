@@ -3,7 +3,7 @@
 # Every value is provisional until measured (S7): mount.measured: false and timing.basis: null keep it out of
 # operating use.
 mount:
-  xyz: [0.0, 0.0, 0.0]     # rear-axle frame, metres -- placeholder
+  xyz: [0.22, 0.0, 1.05]   # rear-axle frame, metres -- the model's nominal (Isaac base_link (-0.12, 0, 1.05)), unmeasured
   yaw_deg: 0.0
   measured: false
 self_mask_deg: []          # sensor-frame angle intervals [a, b] (degrees, -180..180) the truck's own body hides

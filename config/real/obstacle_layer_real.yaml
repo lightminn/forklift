@@ -12,7 +12,9 @@ noise_cut_m: 0.06
 range_noise:
   model: a2_spec          # Slamtec A2 spec rows read as +-2 sigma (P3a); the A2M12 is not measured yet
 sensors:
-  - {name: lidar, xyz: [0.0, 0.0, 0.0], yaw_deg: 0}  # placeholder: the mount comes from --lidar-mount (S7 measures it)
+  # the model's nominal mount (Isaac base_link (-0.12, 0, 1.05) with the rear axle at base_link x -0.34), unmeasured:
+  # the HIL casts from it and an operating run takes lidar.yaml's (bundle 5a; S7 measures it)
+  - {name: lidar, xyz: [0.22, 0.0, 1.05], yaw_deg: 0}
 grid:
   resolution_m: 0.05
   max_mark_m: 5.0

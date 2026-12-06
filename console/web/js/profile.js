@@ -313,6 +313,10 @@ export const REJECT = {
   b_openings_not_through: "B 관측에서 포켓이 뚫려 보이지 않았습니다 · B 부터 다시 하세요",
   parent_invalid: "이 C 후보의 B 인계가 더는 유효하지 않습니다 · B 부터 다시 하세요",
   c_ambiguous: "C 관측에 다른 팔레트로 보이는 물체가 함께 있습니다 · 다시 관측하세요",
+  // 10b-3a-ii: the C registration's fork fit and its frozen region
+  m_eff_negative: "포크 날 간격이 이 팔레트 포켓에 맞지 않습니다 · 날 간격을 19 cm 로 맞추세요",
+  fork_fit_not_ready: "포크 끼워 보기 결과가 준비되지 않아 C 를 등록할 수 없습니다",
+  c_region_unknown: "C 영역을 계산할 수 없습니다 (장애물 격자나 팔레트 폭이 없음)",
   b_inputs_unknown: "B 확인에 필요한 값이 없습니다(화면의 B 확인 불가 사유를 보세요)",
   b_geometry_changed: "화면에 그려진 B 영역이 지금과 다릅니다 · 새로 그려진 영역을 보고 다시 확인하세요",
   b_preview_changed: "화면의 새 경로 미리보기가 지금과 다릅니다 · 새 미리보기를 보고 다시 확인하세요",
