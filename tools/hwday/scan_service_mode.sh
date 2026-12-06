@@ -6,7 +6,7 @@
 # prints the verdict only when
 #   - the service runs from this checkout,
 #   - the scans came from that run and the service wrote a fresh "running" row for it after the window,
-#   - the lidar.yaml bytes the launcher took the mode from (scan_launch.json, one read) are the bytes the check judged.
+#   - the lidar.yaml bytes the launcher took the mode from (_scan_launch.json, one read) are the bytes the check judged.
 # The hash recorded is that one. A fresh temporary driver (a2m12_mode.sh) does not show this: a service started
 # before the switch keeps the old mode until restarted.
 # Exit 0 with the verdict lines, 3 when the service is not installed / systemd does not answer / no new run came up,
@@ -65,7 +65,7 @@ if (( rc != 0 )); then
 fi
 # after the window: the scans' run, a "running" row of that run written after now (a run that ended writes
 # "stopping" first -- r3 P2-2), and the launcher's lidar.yaml hash equal to the one judged (r3 P2-1)
-if ! "$PY" - "$status" "$scan_dir/scan_launch.json" "$out/summary.json" "$run" "$out/lidar_sha256.txt" <<'EOF'
+if ! "$PY" - "$status" "$scan_dir/_scan_launch.json" "$out/summary.json" "$run" "$out/lidar_sha256.txt" <<'EOF'
 import json, re, sys, time
 status, launch, summary, run, sha_out = sys.argv[1:6]
 since = time.monotonic()
@@ -89,10 +89,10 @@ if fresh is None or fresh.get("state") != "running":
 try:
     started = json.load(open(launch))
 except (OSError, ValueError):
-    sys.exit("WARNING: no verdict -- no scan_launch.json of the launcher (tools/ros2_dev.sh in the service's checkout is older?)")
+    sys.exit("WARNING: no verdict -- no _scan_launch.json of the launcher (tools/ros2_dev.sh in the service's checkout is older?)")
 sha = started.get("lidar_sha256")
 if started.get("run_id") != run or not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)):
-    sys.exit(f"WARNING: no verdict -- scan_launch.json is of run {started.get('run_id')}, not {run}")
+    sys.exit(f"WARNING: no verdict -- _scan_launch.json is of run {started.get('run_id')}, not {run}")
 if sha != check.get("lidar_sha256"):
     sys.exit(f"WARNING: no verdict -- the launcher took its mode from lidar.yaml {sha[:12]}, the check judged "
              f"{str(check.get('lidar_sha256'))[:12]}: lidar.yaml changed in between, run this again")

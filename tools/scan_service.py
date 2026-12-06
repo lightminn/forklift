@@ -248,7 +248,7 @@ class Service:
             return "signal", 0
         self.run_id = new_run_id()
         # the checkout this start runs from; the mode and lidar.yaml hash it started with are the launcher's own
-        # scan_launch.json (one read -- Codex impl r3 P2-1)
+        # _scan_launch.json (one read -- Codex impl r3 P2-1)
         self.launched = {"repo": str(REPO)}
         env = {**os.environ, "FORKLIFT_DOCKER_NAME": CONTAINER, "FORKLIFT_SCAN_SOURCE": "raw",
                "FORKLIFT_SURVEY_SOCKET": "scan_sdk.sock", "FORKLIFT_SCAN_RUN_ID": self.run_id}

@@ -135,6 +135,24 @@ def sdk_info_seen(scans) -> dict:
             "starts_lost_info": sum(1 for v in starts.values() if v["lost"])}
 
 
+INFO_STALE_S = 1.0  # ten rotations at 10 Hz: an sdk stream quiet this long before the window ends has stopped
+
+
+def last_info_age_s(scans, arrivals, end: float) -> float | None:
+    """How long before ``end`` the last scan carrying sdk_info of the first such scan's run arrived (None: none did)
+    -- an sdk stream that stopped mid-window while raw went on is no proof of the mode (Codex impl r4 P2-2)."""
+    run, last = None, None
+    for s, t in zip(scans, arrivals):
+        src = (s.meta.get("source") or {}) if isinstance(s.meta, dict) else {}
+        if not src.get("sdk_info"):
+            continue
+        if run is None:
+            run = src.get("run")
+        if src.get("run") == run:
+            last = t
+    return None if last is None else max(0.0, end - last)
+
+
 def mode_check(seen: dict, lidar: dict) -> dict:
     """The hardware day's mode verdict (lead decision 2026-12-07): ``ok``; ``ultra_no_clearing`` (an Ultra answer
     while clearing is on: switch to Standard with SWITCH_LINE, then run this again); ``mode_facts_mismatch`` (the
@@ -150,6 +168,8 @@ def mode_check(seen: dict, lidar: dict) -> dict:
     ans = seen.get("ans_type")
     if not seen.get("scans") or ans is None:
         return {**out, "verdict": "no_sdk_info"}
+    if seen.get("last_info_age_s") is not None and seen["last_info_age_s"] > INFO_STALE_S:
+        return {**out, "verdict": "sdk_stalled"}
     if (seen.get("differing") or seen.get("starts", 1) > 1 or seen.get("starts_without_info")
             or seen.get("starts_lost_info")):
         return {**out, "verdict": "start_changed"}
@@ -176,6 +196,9 @@ def mode_lines(check: dict) -> list:
     if v == "mode_facts_mismatch":
         return [head, f"WARNING: lidar.yaml {check['scan_mode']} expects ans_type "
                       f"{check['expected'].get('ans_type', 0):#x}: the scan_modes row or the device differs"]
+    if v == "sdk_stalled":
+        return [head, f"WARNING: the sdk stream stopped {seen.get('last_info_age_s'):.1f} s before the window ended: "
+                      "run this check again"]
     if v == "start_changed":
         return [head, f"WARNING: the driver restarted or changed format in the window ({seen.get('starts')} starts, "
                       f"{seen.get('differing')} scans with another scan_sdk_info, "
@@ -201,15 +224,19 @@ def main(argv=None) -> int:
     Path(args.socket).parent.mkdir(parents=True, exist_ok=True)
     sock = bind_socket(args.socket)
     record = None
-    scans = []
+    scans, arrivals = [], []  # arrivals: this host's monotonic time each scan was taken in (mode check freshness)
     try:  # from the bind on: an early failure gives the receiver back (its close() is not called by GC)
         record = open(args.record, "w", encoding="utf-8") if args.record else None  # noqa: SIM115
         feed = ScanFeed(sock=sock, record=record)
         end = time.monotonic() + args.seconds
         while time.monotonic() < end:
-            scans += feed.poll()
+            got = feed.poll()
+            scans += got
+            arrivals += [time.monotonic()] * len(got)
             time.sleep(0.005)
-        scans += feed.poll()
+        got = feed.poll()
+        scans += got
+        arrivals += [time.monotonic()] * len(got)
     finally:
         sock.close()  # its own name only, then the lock (④a Task 1)
         if record is not None:
@@ -226,7 +253,8 @@ def main(argv=None) -> int:
         import yaml
 
         data = Path(args.mode_check).read_bytes()  # one read: judged on and hashed (Codex impl r3 P2-1)
-        summary["mode_check"] = {**mode_check(sdk_info_seen(scans), yaml.safe_load(data.decode("utf-8"))),
+        seen = {**sdk_info_seen(scans), "last_info_age_s": last_info_age_s(scans, arrivals, time.monotonic())}
+        summary["mode_check"] = {**mode_check(seen, yaml.safe_load(data.decode("utf-8"))),
                                  "lidar_sha256": hashlib.sha256(data).hexdigest()}
         lines = mode_lines(summary["mode_check"])
     text = json.dumps(summary, indent=2)

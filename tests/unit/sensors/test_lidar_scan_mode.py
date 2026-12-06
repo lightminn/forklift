@@ -361,6 +361,21 @@ def test_warm_up_frames_before_the_first_info_are_not_a_loss():
     assert sc.mode_check(seen, _lidar("Standard"))["verdict"] == "ok"
 
 
+def test_an_sdk_stream_that_stopped_before_the_window_end_is_no_proof():
+    """Codex implementation r4 P2-2: good nr1 frames early, then the sdk adapter stops while raw goes on (the service
+    keeps writing running rows): stale sdk is its own verdict, never ok."""
+    scans = [_Scan(PLAIN), _Scan(PLAIN), _Scan(None, start=None)]  # the last one a raw frame
+    assert sc.last_info_age_s(scans, [0.0, 1.0, 9.9], 10.0) == pytest.approx(9.0)
+    seen = {**sc.sdk_info_seen(scans), "last_info_age_s": 9.0}
+    check = sc.mode_check(seen, _lidar("Standard"))
+    assert check["verdict"] == "sdk_stalled" and "stopped" in sc.mode_lines(check)[-1]
+    fresh = {**sc.sdk_info_seen(scans), "last_info_age_s": 0.1}
+    assert sc.mode_check(fresh, _lidar("Standard"))["verdict"] == "ok"
+    other_run = [_Scan(PLAIN)]
+    other_run[0].meta["source"]["run"] = "R2"
+    assert sc.last_info_age_s([_Scan(PLAIN), *other_run], [0.0, 9.9], 10.0) == pytest.approx(10.0)  # only run R1's
+
+
 def test_no_sdk_info_is_its_own_verdict():
     """The raw source (or a driver before patch 0002) says nothing: not read as a mode problem."""
     check = sc.mode_check(_seen(None, None), _lidar())
@@ -390,8 +405,9 @@ def test_the_service_mode_check_restarts_the_installed_service_and_reads_its_own
     # Codex impl r2 P2-2 / r3: this checkout (compared in Python), a fresh running row of the same run after the
     # window, the launcher's one-read lidar.yaml hash equal to the judged one, and the verdict printed only after
     assert '[[ "$same" != yes ]]' in text and "os.path.realpath(repo)" in text
-    assert 'd["mono"] > since' in text and "scan_launch.json" in text and 'sha != check.get("lidar_sha256")' in text
-    assert text.rindex('cat "$out/mode.txt"') > text.index("scan_launch.json\" \"$out/summary.json\"")
+    assert 'd["mono"] > since' in text and '"$scan_dir/_scan_launch.json"' in text
+    assert 'sha != check.get("lidar_sha256")' in text
+    assert text.rindex('cat "$out/mode.txt"') > text.index("_scan_launch.json\" \"$out/summary.json\"")
     assert "LoadState" in text  # a bus failure is not reported as "not installed" (r2 P3)
     laptop = (REPO / "tools/hwday/jetson_scan_mode.sh").read_text()
     assert "jsync" in laptop and "tools/hwday/scan_service_mode.sh" in laptop

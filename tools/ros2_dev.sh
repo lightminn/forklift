@@ -108,9 +108,15 @@ if [[ "${1:-}" == "scan-a2m12" ]]; then
     read -r scan_mode lidar_sha <<<"${mode_line}"
     [[ "${scan_mode}" =~ ^[A-Za-z]+$ && "${lidar_sha}" =~ ^[0-9a-f]{64}$ ]] || { echo "bad scan-mode line" >&2; exit 2; }
     echo "scan mode ${scan_mode} (config/real/lidar.yaml scan_mode, sha256 ${lidar_sha})" >&2
-    # this start's mode and the lidar.yaml bytes it came from (Codex impl r3 P2-1: scan_service_mode.sh binds them)
-    printf '{"run_id": "%s", "scan_mode": "%s", "lidar_sha256": "%s"}\n' "${run_id}" "${scan_mode}" "${lidar_sha}" \
-        > "${sock_dir}/.scan_launch.json.$$" && mv -f "${sock_dir}/.scan_launch.json.$$" "${sock_dir}/scan_launch.json"
+    # this start's mode and the lidar.yaml bytes it came from (Codex impl r3 P2-1: scan_service_mode.sh binds them),
+    # under a name no socket can take (socket names start with a letter or digit -- r4 P2-1). A record that cannot be
+    # written is a warning: the driver starts all the same, and the service's mode check then has no verdict (r4 P3)
+    if ! { printf '{"run_id": "%s", "scan_mode": "%s", "lidar_sha256": "%s"}\n' "${run_id}" "${scan_mode}" \
+            "${lidar_sha}" > "${sock_dir}/._scan_launch.json.$$" \
+            && mv -f "${sock_dir}/._scan_launch.json.$$" "${sock_dir}/_scan_launch.json"; }; then
+        rm -f "${sock_dir}/._scan_launch.json.$$"
+        echo "warning: ${sock_dir}/_scan_launch.json not written (the service mode check will give no verdict)" >&2
+    fi
     driver+=" -p frame_id:=laser -p angle_compensate:=true -p scan_mode:=${scan_mode} -r scan:=/sensors/lidar/scan_raw"
     driver+=" -r scan_sdk:=/sensors/lidar/scan_raw_sdk"  # forklift patch 0001 (PR 7a-2)
     driver+=" -r scan_sdk_info:=/sensors/lidar/scan_sdk_info -p forklift_run_id:=${run_id}"  # patch 0002 (7a-3)

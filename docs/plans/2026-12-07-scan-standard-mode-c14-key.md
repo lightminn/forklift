@@ -50,7 +50,7 @@
    - `LidarConfig.scan_mode`·`scan_mode_facts` 를 추가한다. 키가 없는 파일(시험 픽스처)은 모드 None 으로 읽는다.
 5. 첫 확인(Codex r1 P2-3):
    - 새 `tools/hwday/a2m12_mode.sh` 가 **자기 드라이버를 sdk 원천으로** 10 초 띄운다. 거기서 `scan_check.py --mode-check` 가 `scan_sdk_info` 를 lidar.yaml 과 대조해 판정을 낸다.
-   - 판정은 `ok`, `ultra_no_clearing`(전환 한 줄 출력), `mode_facts_mismatch`, `start_changed`, `no_nr1`, `no_sdk_info` 이다. 아무것도 받지 못한 경우는 따로 exit 3, 검사 자체가 실패하면(판정 없음) exit 4 다.
+   - 판정은 `ok`, `ultra_no_clearing`(전환 한 줄 출력), `mode_facts_mismatch`, `start_changed`, `sdk_stalled`(sdk 스트림이 창 끝 1 s 전에 끊김), `no_nr1`, `no_sdk_info` 이다. 아무것도 받지 못한 경우는 따로 exit 3, 검사 자체가 실패하면(판정 없음) exit 4 다.
    - `start_changed` 는 창 안의 드라이버 시작(`source` 의 run·start)이 둘 이상이거나, 정보가 없거나 끊긴 시작이 있거나, 정보가 서로 다를 때다. 어느 시작의 응답인지 모르므로 다른 판정보다 먼저 낸다(Codex 구현 r1 P2-3).
    - 실행에 쓴 lidar.yaml 의 sha256 을 기록한다.
    - 판정 대상인 a2m12_run·probe·permit 은 raw 원천 그대로 둔다. 7b 허가는 sdk 프레임을 쓰지 않는다.
@@ -134,3 +134,6 @@
 | Codex 구현 r3 | 적대적 검토 | P1 없음. P2-1 기록한 해시가 런처·검사가 읽은 바이트와 묶이지 않음(서비스·런처·검사가 따로 읽음) | `scan_image.py scan-mode --sha`(한 번 읽은 바이트의 모드와 해시), 런처가 소켓 폴더에 `scan_launch.json`(run·모드·해시), `scan_check` 가 판정한 바이트의 해시를 요약에 남김, 검사는 둘이 같아야 판정. 서비스 상태에서 해시는 뺌(체크아웃만) |
 | | | P2-2 끝에 다시 읽은 `running` 행이 드라이버 생존의 증거가 아님 | 서비스가 정리 전에 `stopping` 을 쓰고, 검사는 창이 끝난 뒤에 쓴 같은 run 의 `running` 행(`mono` 가 그 뒤)을 요구. 마지막 프레임 → 런처 종료 → 느린 정리 순서를 시험 |
 | | | P3 공백 있는 경로가 `read` 로 갈라짐 | 체크아웃 비교를 Python 안에서 |
+| Codex 구현 r4 | 적대적 검토 | P1 없음. P2-1 `scan_launch.json` 이 조사 소켓 이름과 겹칠 수 있음 | 이름을 `_scan_launch.json`(소켓 이름 규칙상 쓸 수 없는 이름)으로, 옛 이름의 파일은 건드리지 않음을 시험 |
+| | | P2-2 창 뒤의 `running` 은 SDK 스트림 생존의 증거가 아님(raw 만 살아도 씀) | `scan_check` 가 같은 run 의 마지막 sdk 정보 프레임이 창 끝 1 s 안에 왔는지 보고, 아니면 `sdk_stalled` 판정 |
+| | | P3 기록 쓰기 실패와 이름 변경 실패의 처리가 다름 | 둘 다 경고(드라이버는 시작, 모드 확인은 판정 없음) |
