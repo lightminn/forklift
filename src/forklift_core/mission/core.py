@@ -2883,6 +2883,8 @@ class MissionCore:
             dump_tracking("timeout", ms.last_tracking)
         require(self.commands.work_elapsed(ms.phase_started, t) < limit, f"Tracking timeout in {ms.phase}")
         tracking = trackers[ms.phase].update(rear, signed_speed, dt)
+        if getattr(self, "real_cusp_ready", None) is not None:
+            tracking = self._real_cusp_decide(t, tracking)  # real cusp continue: the loop's measured stand
         raw_tracking_ = tracking  # the tracker's own result, before any rule below rewrites it
         # Fix A / A' records (cusp_heading_hold): every tracker tick, on the tracker's own
         # result before any rule below rewrites it or replaces the tracker (Codex A' design
@@ -4770,9 +4772,13 @@ class MissionCore:
             # (docs/plans/2026-10-02-planner-tracker-robustness.md, P2).
             cusp_brake_window_m=0.008,
             # The return holds a cusp heading miss of 0.05-0.08 rad for
-            # judgement (EPAL 6 fork spacing plan, A').
+            # judgement (EPAL 6 fork spacing plan, A'); on the real truck a
+            # real_cusp_release_phases leg holds one up to real_cusp_release_rad
+            # for the loop's release (real cusp continue; None: off).
             cusp_heading_pending_rad=CUSP_HEADING_HOLD_RAD
             if name in CUSP_HEADING_HOLD_PHASES
+            else getattr(self.options, "real_cusp_release_rad", None)
+            if name in (getattr(self.options, "real_cusp_release_phases", ()) or ())
             else None,
             # Optional path speed caps; absent from the settings = off.
             max_lateral_acceleration_mps2=settings.get(
@@ -7869,6 +7875,42 @@ class MissionCore:
             "passes": passes_.blocked, "first_unknown_m": passes_.first_unknown_m,
             "evidence_age_s": age_ if math.isfinite(age_) else None, "silent": silent_,
         }
+
+    REAL_CUSP_RELEASE_POSITION_M = 0.03  # the cusp's own acceptance, read as a straight line (Codex round 2)
+
+    def _real_cusp_decide(self, t: float, tracking):
+        """Real cusp continue (lead 2026-12-06; docs/plans/2026-12-03-real-full-pipeline.md): the loop asked for a
+        decision on a ``cusp_pending`` stop it saw stand (``real_cusp_ready``: the stop and its tracker). Judged on this
+        tick's tracking, never the stop's (Codex round 1 P1): the same tracker and leg still held, a
+        ``real_cusp_release_phases`` phase, not failed, position <= 3 cm and heading <= ``real_cusp_release_rad`` ->
+        ``release_cusp`` (the next leg starts from the measured pose); otherwise ``fail_pending`` (the stop ends by its
+        own rule). The row goes to ``state["cusp_releases"]`` with the stop's and the decision's errors. The tick
+        itself stays at zero (``braking``): the next leg's first command is the next tick's update, after the loop's
+        installing wait for the new leg (Codex round 1 P2). A stale ask (another tracker, leg or phase, no longer
+        held) decides nothing."""
+        ready, self.real_cusp_ready = self.real_cusp_ready, None
+        ms, options = self.ms, self.options
+        stop, tracker = ready["stop"], self.trackers.get(ms.phase)
+        bound = getattr(options, "real_cusp_release_rad", None)
+        if not (bound is not None and ms.phase in (getattr(options, "real_cusp_release_phases", ()) or ())
+                and ms.phase == stop["phase"] and tracker is not None and id(tracker) == ready["tracker"]
+                and int(tracker.leg_index) == int(stop["leg"]) and tracking.cusp_pending):
+            return tracking
+        ok_ = (tracking.status != "failed" and tracking.position_error_m <= self.REAL_CUSP_RELEASE_POSITION_M
+               and abs(tracking.yaw_error_rad) <= float(bound))
+        released = bool(ok_ and tracker.release_cusp(True))
+        if not released:
+            tracker.fail_pending()
+        self.state.setdefault("cusp_releases", []).append({
+            "t": float(t), "phase": ms.phase, "leg": int(stop["leg"]), "stop_t": float(stop["t"]),
+            "decision": "released" if released else "refused", "bound_rad": float(bound),
+            "bound_m": self.REAL_CUSP_RELEASE_POSITION_M,
+            "stop_position_error_m": float(stop["position_error_m"]), "stop_yaw_error_rad": float(stop["yaw_error_rad"]),
+            "decided_position_error_m": float(tracking.position_error_m),
+            "decided_yaw_error_rad": float(tracking.yaw_error_rad), "remaining_m": float(stop["remaining_m"])})
+        if released:
+            return replace(tracking, status="braking", speed_mps=0.0, cusp_pending=False)
+        return replace(tracking, status="failed", speed_mps=0.0, cusp_pending=False, failure="endpoint_heading")
 
     def _return_cusp_replan(self, t: float, rear, tracking, signed_speed: float, dt: float, step: int):
         """docs/plans/2026-10-31-return-cusp-replan.md D1: a heading failure at a return_home cusp, after the cusp
