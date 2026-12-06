@@ -757,12 +757,20 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   8. The C insert write check is bound to the mission and phase and runs on every insert piece (not
      `_recognition_write_check`'s early return after the first approach DRIVE); a test with a zero request, 0.04 m/s
      measured and an unfinished DRIVE piece puts new occupancy in and sees the piece not finished (Codex round 1 P1).
-  As built (3b-2 commits 8e466828..d274c7bc, pending Codex impl review):
+  As built (3b-2 commits 8e466828..33a01b38; Codex impl review converged in round 3, one disagreement decided by
+  the user, below):
   - The stopping envelope of an insert piece: travel = v·latency + v²/2a; the permission's 0.05 m margin enters the
-    along reach only (it is distance left in the permission, not extra steering), and the curvature is
-    max(|κ of the measured steering|, |κ of the piece's command|), the mechanical maximum only when neither is known.
-    Counting the margin as travel at the mechanical curvature refused the first insert byte from a centred stand.
-  - `fit_check` takes the face offset at the measured yaw and the depth-line yaw at the interval ends.
+    along reach only (it is distance left in the permission, not extra steering). The curvature is the larger end of
+    the steering span: the measured angle and the target of every booked frame not yet expired (this piece's
+    included), widened by `STEER_RESPONSE_NOMINAL_RAD` = 0.02 rad (the unmeasured axis response) with the warning
+    `steer_response_nominal`, inside the mechanical range; the mechanical maximum only without a measured angle. The
+    insert stays under the 0.06 m/s cap.
+  - `fit_check` takes the face offset at the measured yaw; the along error is turned sideways at the largest relative
+    yaw the stop pose can have, and the envelope's turn swings the crossing over the reach plus the along error.
+  - The first insert piece's region approval holds once a byte of it is out (a zero-byte write is judged again).
+  - R3 also at the transition (`past_forward_limit`, cancelled). R4 is noted at the transition and every piece with
+    the newest lift sample on its acquisition age (`lift_sample_unusable`); it never refuses until a measured pocket
+    entry and blade top exist (⑨-2).
   - Item 7 is on the loop rig, not the `real_autonomy.py --hil` subprocess: the HIL sources have no depth frames and C
     needs the B handoff observation and registration first, so a subprocess fixture would need a test-only injection
     path in product code. The rig carries the loop's own submit, preparation and send paths with a recognition
@@ -1104,3 +1112,6 @@ runs29 for each PR (shared simulator boundary).
 | Codex independent thread, re-review 4 | New P1: none. P2: R4 refusal could rest on the nominal blade top; R4 no usable lift sample while the link stays fresh; R7 the emergency paths end before the stand proof. | R4 refusal needs measured entry and blade top, else warn; no sample: warn-only case goes on with `lift_sample_unusable`, measured case waits then ends after 2 s; R7 end immediate, retry record issued only after `_still()`, tested per place. |
 | Codex independent thread, re-review 5 | New P1: none. P2: the lift-sample timeout before the transition; a started frame cannot wait. | Ends by phase (`cancelled` before, `recovery_required` with the record after); the 2 s wait only for an unstarted frame, a started one takes the immediate path; tests for each. |
 | Codex independent thread, re-review 6 | New P1/P2: none. | -- |
+| Codex 3b-2 impl round 1 | P1: the envelope's curvature from the measured steering and the command misses a still valid earlier DRIVE, the axis moving after the STATE and its overshoot; `fit_check` turns the along error sideways at the current yaw only (44.70 vs 45.25 mm). P2: the first piece's region approval set before a byte went out; R3/R4 missing at the transition; item 7 rig without the real layer. P3: R1's field watch unstated. Agreed: (a) margin along only, item 7 on the rig. | Steering span over every target in force ± a nominal response error; budget at the stop pose's yaw and the plane's far side; approval bound to `_bytes_out`; R3 at the transition, R4 noted with `lift_sample_unusable`; item 7 and R5 tests on the real layer; C confirmation line and `bypassed` carry `d5_pocket`. |
+| Codex 3b-2 impl round 2 | P1: a nominal 0.02 rad does not bound the real axis, and the host's command rate does not bound it either; a contact check needs a verified (S4) bound. P2: R4 on the receipt age; R9 with a depth source and item 8 on an unfinished piece untested. | Host rate cut removed; R4 on the acquisition age; rig wires `c_confirmed_region` as `real_run`; unfinished-piece continuation test with a control. |
+| Codex 3b-2 impl round 3 | New P1/P2: none; the steering P1 stays as a disagreement for the lead. | **Disagreement, decided by the user (2026-12-06, through the lead): (가) the nominal ±0.02 rad with `steer_response_nominal`, replaced by the measured axis response after S4; the 0.06 m/s insert cap stays.** Implementation's case: lead rule 7a (an unmeasured input takes a stated nominal and warns, as `depth_unknown` → nominal depth), and the mechanical maximum refuses the first insert piece from a centred stand (0.016 rad over 44 mm, 26 mm of swing at 1.59 m), so C could not insert before S4. Codex's case: an axis response outside ±0.02 rad leaves the envelope, so a piece that can touch the pocket may pass; opening it before S4 is accepting that residual contact risk at low speed under field watch. |
