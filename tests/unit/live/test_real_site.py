@@ -287,6 +287,29 @@ def test_quality_failures_open_the_map_with_survey_warnings(tmp_path):
     assert all(w["source"] == "survey" for w in warnings)
 
 
+def test_a_survey_only_warning_reaches_the_head_row_and_the_screen_line(tmp_path):
+    """Combined with transport PR-a (#765): the run's head row keeps the warnings with their figures and the screen
+    gets ``site_warning:<what>[:<which>]`` -- also when the only warning is the survey's."""
+    paths, p = make_site(tmp_path)
+
+    def l4_failed(r):
+        r["reasons"] = ["l4_not_passed"]
+        r["l4"].update(verdict="fail", reason="not_localized")
+    _rewrite(paths, p, l4_failed)
+    prep = prepare(paths)
+    head = rr.header_row(prep, synthetic=False)
+    assert head["site_warnings"] == [{"what": "l4_failed", "source": "survey", "reason": "not_localized",
+                                      "stage": "run"}]
+    assert rr.site_warning_lines(prep) == ["site_warning:l4_failed"]
+
+
+def test_a_c6_settings_warning_names_its_file_on_the_screen_line(tmp_path):
+    paths, _ = make_site(tmp_path, report_over={"config_sha256": {"lidar": "0" * 64, "chassis": None}})
+    prep = prepare(paths)
+    assert rr.site_warning_lines(prep) == ["site_warning:config_changed:lidar", "site_warning:config_changed:chassis"]
+    assert [w["which"] for w in rr.header_row(prep, synthetic=False)["site_warnings"]] == ["lidar", "chassis"]
+
+
 def test_the_rows_registry_warnings_come_before_c6s_own(tmp_path):
     """Plan 2.2: survey -> registry -> c6, one per (what, which); the registry's start stays."""
     paths, p = make_site(tmp_path)
