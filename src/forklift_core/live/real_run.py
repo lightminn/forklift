@@ -1944,7 +1944,11 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         def scan_feed(now_ns):
             scan_events(now_ns)
             loop_ = box["loop"]
-            deliver_scans(scans.scans(now_ns), layer, now_s=lambda: loop_._t(now_ns),  # noqa: SLF001
+            got = list(scans.scans(now_ns))
+            if loop_.standstill is not None:
+                for sc in got:  # PR-c2 C-hw: the raw scans, before the layer (the standstill record's ring)
+                    loop_.standstill.offer(sc)
+            deliver_scans(got, layer, now_s=lambda: loop_._t(now_ns),  # noqa: SLF001
                           initial=lambda: (tuple(core.obstacle["applied"]), int(core.obstacle["version"])),
                           slam_feed=sources.slam_feed, counts=counts, mark=mark)
             fatal = getattr(scans, "fatal", None)
@@ -1971,6 +1975,11 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         if made_feed is not None:
             made_feed.events = events  # the feed's warnings, a run row whenever they change (Codex feed round 3 P2-6)
         loop.scan_refusal = lambda: getattr(scans, "last_refusal", None)
+        # PR-c2 C-hw (Cx4-P2-2): one scan recorded at each lifted / settled confirmation, with the files in effect
+        from forklift_core.live.standstill_scan import StandstillScans
+
+        loop.standstill = StandstillScans({"layer_sha256": prep.hashes.get("layer"),
+                                           "lidar_sha256": prep.hashes.get("lidar")})
         if operating:
             # U3b-1 (plan 2.2, 2.4): the approved placement and the run-time margins (the run sets its deadline)
             loop.check_pallet_pose = None if cfg.check_pallet_pose is None else tuple(cfg.check_pallet_pose)

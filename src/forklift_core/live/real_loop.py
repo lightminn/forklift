@@ -3470,6 +3470,7 @@ class RealLoop:
             row_["written"] = [k for k, _v in written_]
             self._emit(row_)
         self._loaded_stop_tick(now_ns, t, rec, written_)
+        self._standstill_tick()
         rec.phase, rec.permit = core.ms.phase, permit.state
         self.records.append(rec)
         self.record(rec)
@@ -4764,6 +4765,30 @@ class RealLoop:
     _speed_now = False  # C2b: the speed was computed this tick (a head that returned early leaves the last one)
     _cap_zero_last = None  # C2a: the (check, direction, reason, key) of the zero cap last recorded
     _cap_zero_row = None  # C2a: this tick's row, emitted after the assembly with its final send
+    standstill = None  # PR-c2 C-hw: the StandstillScans the run feeds raw scans to (None: no record)
+    _ops_seen = 0  # PR-c2 C-hw: the core's operator_checks entries already looked at
+    STANDSTILL_KINDS = ("lifted", "settled")
+
+    def _standstill_tick(self) -> None:
+        """PR-c2 C-hw (Cx4-P2-2): a ``lifted`` or ``settled`` confirmation the core took this tick -> one
+        ``standstill_scan`` row, judged on this tick's still span (computed at the head, before any motion the
+        confirmation releases). A record only: nothing here holds the tick or the transport."""
+        if self.standstill is None:
+            return
+        try:
+            checks = self.core.state.get("operator_checks") or []
+            if len(checks) < self._ops_seen:
+                self._ops_seen = 0  # a new core state (the end reset)
+            new, self._ops_seen = checks[self._ops_seen:], len(checks)
+            for c in new:
+                if c.get("event") != "confirm" or c.get("kind") not in self.STANDSTILL_KINDS:
+                    continue
+                since = None if self.still_since_ns is None else self._t(self.still_since_ns)
+                lift = [(self._t(x.host_ns), float(x.state.lift_m)) for x in self.samples]
+                self._emit(self.standstill.confirm(c["kind"], c["serial"], t_s=float(c["time_s"]),
+                                                   still_since_s=since, lift_samples=lift))
+        except Exception as exc:  # noqa: BLE001 -- the record never holds the tick (design 10.3)
+            self._emit({"t": "standstill_scan", "reason": f"exception:{type(exc).__name__}:{exc}"})
 
     def _inside_free_sample(self, state, rx_ns: int) -> None:
         """PR-c1 C5: one received STATE's lift evidence for the inside-body gate -- its receipt and delay bound on the
