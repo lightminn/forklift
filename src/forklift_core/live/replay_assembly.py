@@ -33,6 +33,8 @@ import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+import yaml
+
 from forklift_core.live.real_assembly import AssemblyRefused
 
 REPO = Path(__file__).resolve().parents[3]
@@ -77,15 +79,25 @@ class ReplayPlan:
                                   "synthetic": bool(r.synthetic), "configs": self.configs}, **self.marks}
 
 
+def _chassis_params(vehicle_path) -> dict:
+    """The chassis model's parameters the vehicle file names (the no-return policy's nominal body, bundle 5b)."""
+    from forklift_core.plant.real_vehicle import chassis_model_path
+
+    return yaml.safe_load(chassis_model_path(vehicle_path).read_text(encoding="utf-8"))
+
+
 def replay_inputs(paths, watches) -> ReplayPlan:
     """The configs and the record of ``paths.replay`` (``RunPaths``), or ``AssemblyRefused``."""
     from forklift_core.live.replay_record import ReplayRefused, load_replay_record
     from forklift_core.sensors.imu_source import load_imu_source_config
-    from forklift_core.sensors.lidar_cfg import load_lidar_config
+    from forklift_core.sensors.lidar_cfg import load_lidar_config, no_return_binding_refusal, run_no_return_policy
 
     refused = []
     try:
         lidar = load_lidar_config(paths.lidar_config)
+        # bundle 5b: this tree's no-return policy by the operating run's one rule (its chassis and layer file)
+        lidar = run_no_return_policy(lidar, chassis=_chassis_params(paths.vehicle),
+                                     layer_cfg=yaml.safe_load(Path(paths.layer).read_text(encoding="utf-8")))
     except Exception as err:  # noqa: BLE001 -- any unreadable config is structural
         raise AssemblyRefused([f"config_unreadable:lidar:{type(err).__name__}:{err}"]) from err
     if not lidar.mount_measured:
@@ -111,6 +123,11 @@ def replay_inputs(paths, watches) -> ReplayPlan:
                                     allow_synthetic=bool(paths.allow_synthetic))
     except ReplayRefused as err:
         raise AssemblyRefused([f"replay:{err}"]) from err
+    # bundle 5b plan 5: the record's no-return policy is this tree's, or its nr1 frames are not replayed
+    why = no_return_binding_refusal((record.header.get("lidar") or {}).get("no_return"), lidar,
+                                    nr1_frames=int(record.counts.get("scans_nr1", 0)))
+    if why is not None:
+        raise AssemblyRefused([f"replay:{why}"])
     if record.imu and not imu.measured:
         # the record's IMU rows go through an operating source whatever the watches (plan 2): it needs the bound
         raise AssemblyRefused([needs_imu])

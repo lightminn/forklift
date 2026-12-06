@@ -586,7 +586,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     import yaml
 
     from forklift_core.plant.real_vehicle import chassis_model_path
-    from forklift_core.sensors.lidar_cfg import lidar_config_from
+    from forklift_core.sensors.lidar_cfg import lidar_config_from, run_no_return_policy
 
     stop = stop or threading.Event()
     real_lidar = None
@@ -603,6 +603,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     if paths.full_transport and not paths.hil:
         raise AssemblyRefused([ra.FULL_TRANSPORT_REFUSAL])  # transport plan PR-a 1: PR-c opens it on the operating run
     chassis_p = None  # the operating run: the chassis path its vehicle bytes named, kept for the URDF and the end
+    chassis_raw = None  # the operating run: those chassis bytes (the no-return policy's nominal body, bundle 5b)
     if not operating_:
         try:
             cfg = ra.load_s10a(paths.s10a)
@@ -639,7 +640,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
             chassis_p = chassis_path_from(vehicle_real, yaml.safe_load(vehicle_raw.decode("utf-8")))
         except (ValueError, KeyError, TypeError, yaml.YAMLError) as err:
             raise AssemblyRefused([f"vehicle_unreadable:{type(err).__name__}:{err}"]) from err
-        vehicle, kin = read_vehicle(vehicle_real, raw=vehicle_raw, chassis_raw=bound(chassis_p, "chassis_params"))
+        chassis_raw = bound(chassis_p, "chassis_params")
+        vehicle, kin = read_vehicle(vehicle_real, raw=vehicle_raw, chassis_raw=chassis_raw)
         watch_raw = bound(paths.watch, "watch")
         try:
             with tempfile.TemporaryDirectory(prefix="forklift-prep-") as snap_:
@@ -732,6 +734,9 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
             if hashlib.sha256(lidar_bytes).hexdigest() != hashes_at_start.get("lidar"):
                 raise AssemblyRefused(["files_changed_while_preparing:lidar"])
             real_lidar = lidar_config_from(yaml.safe_load(lidar_bytes.decode("utf-8")))
+            # bundle 5b: the no-return policy by the one rule, from the chassis bytes and the layer file judged here
+            real_lidar = run_no_return_policy(real_lidar, chassis=yaml.safe_load(chassis_raw.decode("utf-8")),
+                                              layer_cfg=layer_cfg)
             layer_cfg = real_layer_cfg(layer_cfg, real_lidar)
         budget = bound_yaml(paths.budget, "budget")
         if site is not None:
@@ -1666,6 +1671,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           overdue_end_s=prep.overdue_end_s, scan_period_s=scan_period_s,
                           scan_max_age_s=float(lc["permission"]["sensor_timeout_s"]), worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
+        layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
         hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None else float(host.state.lift_m),
                               odom_base=odom_base, ready=lambda t, inputs: None,
                               started=_case_a_started(prep) if sources.client is Client.REAL else (lambda *a: None),
@@ -2260,6 +2266,47 @@ class RealRun:
         return late
 
 
+def scan_lidar(prep):
+    """The ``LidarConfig`` the run's scan source promotes by: the operating run's ``prep.lidar``, a replay's own
+    (``prep.replay.lidar_cfg``, Codex 5b impl r1 P2-4), else None (HIL)."""
+    lidar = getattr(prep, "lidar", None)
+    if lidar is None and getattr(prep, "replay", None) is not None:
+        lidar = getattr(prep.replay, "lidar_cfg", None)
+    return lidar
+
+
+def no_return_static(lidar) -> dict | None:
+    """Bundle 5b: the run's no-return policy as the status shows it -- the clear length, whether the mount is measured,
+    the guard's sectors and how many whole-degree directions the mount ring turns off; None without a policy."""
+    pol = None if lidar is None else getattr(lidar, "no_return", None)
+    if pol is None:
+        return None
+    deg = np.radians(np.arange(-180.0, 180.0, 1.0)) - float(pol.mount_xy_yaw[2])  # vehicle bearings, sensor frame
+    return {"clear_m": float(pol.clear_m), "mount_measured": bool(pol.mount_measured),
+            "sector_deg": float(pol.sector_deg), "sector_base_deg": float(pol.sector_base_deg),
+            "ring_off_deg": int(np.count_nonzero(~pol.ring_ok(deg)))}
+
+
+def no_return_warnings(prep) -> list:
+    """Bundle 5b plan 4: the start's warnings -- ``lidar_mount_unmeasured`` (the ring was judged on the nominal mount)
+    and ``no_return_ring_off`` (directions whose ring leaves the body: no clearing there)."""
+    view = no_return_static(scan_lidar(prep))
+    if view is None:
+        return []
+    out = []
+    if not view["mount_measured"]:
+        out.append({"what": "lidar_mount_unmeasured", "source": "lidar.yaml mount.measured false"})
+    if view["ring_off_deg"]:
+        out.append({"what": "no_return_ring_off", "directions_deg": view["ring_off_deg"]})
+    return out
+
+
+def run_warning_lines(prep) -> list:
+    """The start's screen lines: the site's (``site_warning_lines``), then the no-return policy's
+    (``no_return_warning:<what>``); the head row keeps the figures."""
+    return site_warning_lines(prep) + [f"no_return_warning:{w['what']}" for w in no_return_warnings(prep)]
+
+
 def _site_warnings(prep) -> list:
     """The site bundle's warnings (lead 2026-12-05: a survey map short of a quality check is used with a warning; the
     map session's ``SiteBundle.warnings``, each ``{"what", "source", figures...}``); none without a site or the field."""
@@ -2273,10 +2320,15 @@ def site_warning_lines(prep) -> list:
 
 
 def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(), extra=None) -> dict:
+    from forklift_core.sensors.lidar_cfg import policy_head
+
     return {"t": "head", "synthetic": bool(synthetic), "uninspected": list(uninspected), "start_ns": prep.start_ns,
             "site_warnings": _site_warnings(prep),
             "hashes": dict(prep.hashes), "map_id": prep.map_id, "model_args": [str(a) for a in model_args],
             "session_epoch": prep.epoch, "check_plan": prep.check_plan, "kernels": dict(prep.kernels),
+            # bundle 5b: the no-return policy this run's scan source cleared by (None: none -- HIL or clearing off)
+            "no_return": None if scan_lidar(prep) is None else policy_head(scan_lidar(prep)),
+            "no_return_warnings": no_return_warnings(prep),
             "state_rule": "host_receipt",
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,
             "scope": "S10-A commands, STATEs, odometry and stop transitions (no position accuracy, pocket contact, "
@@ -2288,4 +2340,5 @@ __all__ = ["EXIT_NOT_DONE", "EXIT_OK", "exit_verdict", "EXIT_RECORD", "EXIT_REFU
            "check_plan", "core_options", "header_row", "lidar_mount", "make_hil_sources", "make_run_sources",
            "map_occupancy", "measurement_view", "mission_geometry",
            "motion_allowed", "pallet_box", "planning_settings", "prepare_run", "read_hil_scene", "read_map",
-           "read_settings", "read_vehicle", "run_welcome", "scene_occupancy", "site_warning_lines", "tick_row"]
+           "read_settings", "read_vehicle", "run_welcome", "run_warning_lines", "scene_occupancy",
+           "site_warning_lines", "tick_row", "no_return_static", "no_return_warnings", "scan_lidar"]
