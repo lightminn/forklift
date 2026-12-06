@@ -1411,7 +1411,9 @@ def _all(tmp_path, folder, fit, final, *, l4=True, rc=None, erase=None, **kw):
         f"'code_sha256': {rsb.code_sha256()!r}, 'client_pycache_prefix': str((build / 'l4_pycache').resolve()), "
         "'socket': str((build / 'l4_sock' / 'slam.sock').resolve()), "
         f"'laser_xyz_yaw': {[float(v) for v in st.laser_xyz_yaw]!r}, 'lidar_sha256': {st.lidar_sha256!r}, "
-        f"'chassis_sha256': {st.chassis_sha256!r}, 'calibration_id': {st.calibration_id!r}}}))\n"
+        f"'chassis_sha256': {st.chassis_sha256!r}, 'calibration_id': {st.calibration_id!r}, "
+        # bundle 5b: the no-return policy the L4 judged with (the test lidar file clears nothing: disabled)
+        f"'no_return': {rsb.l4_no_return_head(st, REPO / 'config/real/obstacle_layer_real.yaml')!r}}}))\n"
         "(build / 'l4_container.json').write_text(json.dumps([{'Image': 'sha256:fake', "
         "'Config': {'Labels': {'forklift.l4_token': 'tok'}, 'Cmd': ['bash', '-c', "
         f"{rsb.L4_BRIDGE_SCRIPT!r}]}}, 'Mounts': ["
