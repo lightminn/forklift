@@ -36,6 +36,8 @@ RECV_BYTES = 1 << 16
 SDK_STAMPS = ("sdk_first_sample", "sdk_first_sample_rx")
 _SOURCE_STR = ("run", "start", "image_id", "usb", "host")
 _SDK_INFO = ("ans_type", "sample_period_us", "baudrate")
+# bundle 5b (patch 0003): the start's range format, optional in sdk_info -- "nr1": +inf is a beam with no return
+RANGE_FORMATS = ("nr1", "nan0")
 
 
 class FrameError(ValueError):
@@ -57,6 +59,9 @@ class RealScan:
     # established again after a jump; a consumer drops what came from another generation
     producer_gen: int | None = None
     feed_gen: int = 0
+    # bundle 5b: the beams the driver gave as +inf on a frame whose start says "nr1" (patch 0003: a beam with no
+    # return, never an unsampled slot); None on any other frame -- +inf stays unknown there. ``ranges`` keeps NaN
+    no_return: np.ndarray | None = None
 
 
 def encode_frame(head: dict, ranges, intensities=None) -> bytes:
@@ -144,7 +149,8 @@ def _source_ok(src) -> bool:
     info = src.get("sdk_info")
     if info is None:
         return "sdk_info" not in src
-    return (isinstance(info, dict) and set(info) == set(_SDK_INFO)
+    return (isinstance(info, dict) and set(_SDK_INFO) <= set(info) <= set(_SDK_INFO) | {"ranges"}
+            and info.get("ranges", RANGE_FORMATS[0]) in RANGE_FORMATS
             and _int(info["ans_type"], 1) and _int(info["baudrate"], 1) and _num(info["sample_period_us"])
             and info["sample_period_us"] > 0)
 
@@ -333,8 +339,10 @@ class ScanFeed:
             meta["source"] = src  # what ran, per frame: lidar_cfg.frame_bound compares it with timing.applies_to
         if self._frame_synthetic:
             meta["synthetic"] = True  # the frame's own mark, carried to the layer scan's origin (design 4)
+        info = (meta.get("source") or {}).get("sdk_info") or {}
+        no_return = np.isposinf(np.asarray(ranges, dtype=float)) if info.get("ranges") == "nr1" else None
         return RealScan(int(h["scan_id"]), stamp_mono, int(h["recv_mono_ns"]), latency, angles, r, inten, meta,
-                        producer_gen=gen, feed_gen=self.generation), None
+                        producer_gen=gen, feed_gen=self.generation, no_return=no_return), None
 
     # ------------------------------------------------------------------ the socket
     def poll(self) -> list[RealScan]:

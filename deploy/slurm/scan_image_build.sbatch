@@ -53,9 +53,14 @@ docker run --rm --entrypoint bash "$TAG" -c '
   echo "node calls the arrival grab"
   grep -q onDecodeDataAt $ws/src/sllidar_ros2/sdk/src/sl_async_transceiver.cpp
   echo "the decoder hands the arrival on"
-  grep -q "all checks passed" $ws/forklift_ctest.txt
-  grep -q "100% tests passed" $ws/forklift_ctest.txt
+  grep -q "forklift_arrival_test: all checks passed" $ws/forklift_ctest.txt
   echo "sdk arrival test passed in the build"
+  grep -q "forklift_ranges_test: all passed" $ws/forklift_ctest.txt
+  echo "sdk ranges test passed in the build"
+  test "$(grep -c "100% tests passed, 0 tests failed out of 1" $ws/forklift_ctest.txt)" -eq 2
+  echo "two ctest runs, one test each, both passed"
+  grep -q ranges_nr1 $ws/src/sllidar_ros2/src/sllidar_node.cpp
+  echo "node names the range format (patch 0003)"
   echo "--- ctest"
   cat $ws/forklift_ctest.txt
 ' > "$OUT/check.txt" 2>&1

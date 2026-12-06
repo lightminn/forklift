@@ -5,6 +5,7 @@ graph. The bridge and slam_toolbox are fakes here; the real stack runs on ws1 (d
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import math
@@ -844,7 +845,8 @@ def _l4_pass(folder, build, settings, map_id, image="sha256:img", **over):
              "calibration_id": settings.calibration_id, "bundle": str((build.parent / "bundle").resolve()),
              "bridge_token": "t" * 32, "socket": str((build / "l4_sock" / "slam.sock").resolve()),
              "code_sha256": rsb.code_sha256(), "client_pycache_prefix": str((build / "l4_pycache").resolve()),
-             "start_rear": [float(v) for v in sr.load_site_record(folder / "site_record.yaml").start_rear]}
+             "start_rear": [float(v) for v in sr.load_site_record(folder / "site_record.yaml").start_rear],
+             "no_return": rsb.l4_no_return_head(settings, build / "inputs" / kinds["layer"])}
     if over.pop("bridge", over.get("stage", "run") != "precheck") is False:  # the runner's pre-check: no bridge yet
         block.update(bridge_token=None, socket=None, client_pycache_prefix=str((build / "l4_pre_pycache").resolve()))
     return {**block, **over}
@@ -1054,6 +1056,7 @@ def test_a_build_whose_checks_all_passed_on_its_map_is_a_registrable_report(tmp_
                                           ("l4_other_layer", "l4_inputs_mismatch"),
                                           ("l4_other_image", "l4_inputs_mismatch"),
                                           ("l4_other_lidar", "l4_inputs_mismatch"),
+                                          ("l4_other_no_return", "l4_inputs_mismatch"),
                                           ("l4_other_code", "l4_inputs_mismatch"),
                                           ("l4_shared_pycache", "l4_inputs_mismatch"),
                                           ("layout_changed", "input_changed"),
@@ -1121,6 +1124,13 @@ def test_a_report_is_not_ok_unless_every_check_passed_on_this_map(tmp_path, sett
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, stage="precheck")
     elif case == "l4_other_map":
         kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, "n" * 16)
+    elif case == "l4_other_no_return":  # Codex 5b impl r1 P2-3: judged on another outline, same URDF and calibration
+        # (the test lidar file clears nothing: the build's head is ``disabled``; the block reports a policy)
+        other = dataclasses.replace(settings, lidar_cfg=dataclasses.replace(
+            settings.lidar_cfg, no_return_clear_m=1.5, no_return_ring_margin_m=0.05))
+        kw["l4"] = _l4_pass(folder, tmp_path / "b1", settings, m, no_return=rsb.l4_no_return_head(
+            other, tmp_path / "b1" / "inputs" / json.loads((tmp_path / "b1" / "inputs.json").read_text())["kinds"][
+                "layer"]))
     elif case.startswith("l4_other_"):  # Codex C3a round 3 P1: a pass of another record or other inputs, same map
         key = {"record": "record_sha256", "layer": "layer_sha256", "image": "image",
                "lidar": "lidar_sha256", "code": "code_sha256"}[case[len("l4_other_"):]]
@@ -1401,7 +1411,9 @@ def _all(tmp_path, folder, fit, final, *, l4=True, rc=None, erase=None, **kw):
         f"'code_sha256': {rsb.code_sha256()!r}, 'client_pycache_prefix': str((build / 'l4_pycache').resolve()), "
         "'socket': str((build / 'l4_sock' / 'slam.sock').resolve()), "
         f"'laser_xyz_yaw': {[float(v) for v in st.laser_xyz_yaw]!r}, 'lidar_sha256': {st.lidar_sha256!r}, "
-        f"'chassis_sha256': {st.chassis_sha256!r}, 'calibration_id': {st.calibration_id!r}}}))\n"
+        f"'chassis_sha256': {st.chassis_sha256!r}, 'calibration_id': {st.calibration_id!r}, "
+        # bundle 5b: the no-return policy the L4 judged with (the test lidar file clears nothing: disabled)
+        f"'no_return': {rsb.l4_no_return_head(st, REPO / 'config/real/obstacle_layer_real.yaml')!r}}}))\n"
         "(build / 'l4_container.json').write_text(json.dumps([{'Image': 'sha256:fake', "
         "'Config': {'Labels': {'forklift.l4_token': 'tok'}, 'Cmd': ['bash', '-c', "
         f"{rsb.L4_BRIDGE_SCRIPT!r}]}}, 'Mounts': ["
@@ -3220,3 +3232,19 @@ def test_the_report_command_with_a_broken_input_manifest_prints_its_line(tmp_pat
                    "--vehicle", str(VEHICLE), "--lidar", str(LIDAR)])
     line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert rc == 2 and line["reason"].startswith("input_unreadable: TypeError") and line["fix"] == "rebuild", line
+
+
+def test_the_l4_policy_head_follows_the_chassis_outline(settings):
+    """Codex 5b impl r1 P2-3: the outline the mount ring is judged against comes from the chassis model's parameters,
+    which the URDF hash does not hold -- another outline is another head, so the L4 binding tells them apart."""
+    import copy
+
+    layer = REPO / "config/real/obstacle_layer_real.yaml"
+    on = dataclasses.replace(settings, lidar_cfg=dataclasses.replace(
+        settings.lidar_cfg, no_return_clear_m=1.5, no_return_ring_margin_m=0.05))
+    chassis = copy.deepcopy(on.chassis)
+    chassis["catalogue"]["overall_width_m"] = float(chassis["catalogue"]["overall_width_m"]) + 0.2
+    wider = dataclasses.replace(on, chassis=chassis)
+    a, b = rsb.l4_no_return_head(on, layer), rsb.l4_no_return_head(wider, layer)
+    assert a is not None and b is not None and "body" in a and a != b
+    assert rsb.l4_no_return_head(settings, layer) == {"rule": a["rule"], "disabled": True}

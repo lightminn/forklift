@@ -217,13 +217,13 @@ def _deliver(source, gate, got, sensors, counts, evidence) -> None:
     ``empty_scan``; a sparse one (``valid_fraction`` below the minimum) the operating layer takes as obstacle evidence
     but never offers SLAM, so here it is counted (``too_few_valid_beams``) and not offered -- the start check's input
     as before."""
-    from forklift_core.live.real_layer import VALID_FRACTION_MIN, beam_evidence, intake_refusal, valid_fraction
+    from forklift_core.live.real_layer import beam_evidence, intake_refusal, slam_eligible
 
     for scan in got:
         why = intake_refusal(scan, sensors)
         if why is None and not beam_evidence(scan, evidence, sensors[scan.sensor][1]).any():
             why = "empty_scan"
-        if why is None and valid_fraction(scan) < VALID_FRACTION_MIN:
+        if why is None and not slam_eligible(scan):  # 5b: the operating layer's one rule
             why = "too_few_valid_beams"
         if why is not None:
             counts[why] += 1
