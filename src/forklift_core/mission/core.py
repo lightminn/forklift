@@ -7424,7 +7424,8 @@ class MissionCore:
                 continue  # the asked direction: the permission's own limit
             if acting_ is None:
                 # no layer, no leg or nothing asked (the watch, a zero request): no arc-only answer (Codex round 2)
-                acting_ = (direction is not None and self.obstacle is not None and self.ms.phase in self.trackers
+                acting_ = (direction is not None and getattr(self, "obstacle", None) is not None
+                           and self.ms.phase in self.trackers
                            and bool(self.permission_acting()[0]))
                 asked_v_ = motion.get(direction, 0.0) if direction is not None else 0.0
                 if acting_ and asked_v_ > 0.0:
@@ -7507,7 +7508,7 @@ class MissionCore:
         when it is against the installed path, not to that path's end (HIL 2026-12-06: the possible reverse of a truck
         creeping to a forward end stood on the end creep for 30 s)."""
         v_ = motion.get(d_, 0.0)
-        o_ = self._output_motion().get(d_, 0.0)
+        o_ = self._output_motion().get(d_, 0.0) if (reading_arc or end_kw) else 0.0  # unread when neither asks
         arc_ = {"against_path_arc_only": True} if reading_arc and o_ <= 0.0 else {}
         if not end_kw:
             a_, w_ = limit_fn(d_, v_, **arc_)
@@ -11589,4 +11590,3 @@ class MissionCore:
         }
         state["near_tracking"].setdefault("starts", []).append(state["near_tracking"]["start"])
         near["events"].append({"time_s": now_s, "event": "tracker_built", "episode": episode})
-
