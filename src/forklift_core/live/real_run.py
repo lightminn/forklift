@@ -1523,6 +1523,28 @@ def run_time_setting(data: dict, key: str, default: float) -> float:
     return float(v)
 
 
+START_CONFIRM_S = 60.0  # PR-c2 D3: the operator's start confirmation (and, with B -> C, the B choice)
+SESSION_MAX_S = 3600.0
+
+
+def session_duration(prep, *, recognition_on: bool, requested_s: float | None) -> dict:
+    """PR-c2 D3 / C10: the session's duration. An explicit ``--duration-s`` is the operator's choice (its range is the
+    CLI's refusal). Omitted: the run budget (``run_time_budget_s``, one mission) + the start confirmation; with the
+    recognition feed on at start, one approach-only budget (``mission_time_budget_s``) and the operator's B choice
+    more (B -> C). The session clock starts after start-up, so ``real_startup_max_s`` is not added. Over an hour the
+    session starts with an hour and ``capped`` (the ``duration_capped`` warning)."""
+    if requested_s is not None:
+        return {"requested_s": float(requested_s), "computed_s": None, "applied_s": float(requested_s),
+                "capped": False}
+    from forklift_core.live import real_case_a as rca
+
+    computed = run_time_budget_s(prep) + START_CONFIRM_S
+    if recognition_on:
+        computed += run_time_setting(prep.data, "mission_time_budget_s", rca.MISSION_TIME_BUDGET_S) + START_CONFIRM_S
+    return {"requested_s": None, "computed_s": computed, "applied_s": min(computed, SESSION_MAX_S),
+            "capped": computed > SESSION_MAX_S}
+
+
 def _case_a_started(prep):
     """The operating run's adoption check (plan 2.4, U3b-1): the adopted plan's approach and insert go forward only
     and stay within the approved corridor -- S10-A's taped start to the insert end on the approved placement -- else

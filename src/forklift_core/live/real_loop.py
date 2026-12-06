@@ -3950,10 +3950,23 @@ class RealLoop:
 
     def _operating_submit_refusal(self, queued, now_ns: int) -> str | None:
         """The operating run's judgement of this batch's submit (plan 2.2, 2.4): enough run time left, the truck at
-        the taped start whatever the start_pose bypass, and the submitted pallet on the approved placement."""
+        the taped start whatever the start_pose bypass, and the submitted pallet on the approved placement. PR-c2 D4:
+        on the full transport a short remainder is a warning with its numbers on a submit that passes the rest, and
+        the run goes on; the insert's minimum-time waits and the absolute deadline before each write still hold."""
         judged = int(self.clock())  # the instant it is judged at, not the tick's start (Codex U3b-1 round 1 P2-3)
-        if rca.remaining_s(self.run_deadline_ns, judged) < self.mission_time_budget_s:
+        left = rca.remaining_s(self.run_deadline_ns, judged)
+        short = left < self.mission_time_budget_s
+        if short and getattr(self.core.options, "s10_stop_at_lift", True):
             return "run_time_short"
+        why = self._operating_submit_place_refusal(queued, judged)
+        if why is None and short:
+            self.warn(self._t(judged), "run_time_short", {"remaining_s": round(float(left), 3),
+                                                          "budget_s": float(self.mission_time_budget_s)},
+                      key=("submit", int(self.core.targets.revision), judged))
+        return why
+
+    def _operating_submit_place_refusal(self, queued, judged: int) -> str | None:
+        """The submit's start and placement checks (``_operating_submit_refusal``), at the judgement's instant."""
         try:
             # this tick's odometry under the applied correction (the tick's own control pose comes later)
             rear = tuple(float(v) for v in self.core.hooks.slam_rear(self._t(judged)))

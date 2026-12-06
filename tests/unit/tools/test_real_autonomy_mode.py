@@ -8,6 +8,7 @@ valid ``--run --hil`` calls only."""
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -83,3 +84,56 @@ def test_the_dry_assembly_assembles_and_prints_the_resolved_mode(tmp_path, flags
     rec = json.loads(out.read_text())
     assert code == 0, rec
     assert rec["transport_mode"] == mode and rec["options"]["s10_stop_at_lift"] is stop
+
+
+# --- PR-c2 D3 / C10: the session row carries the duration; a capped one warns -------------------------------------
+class _Rec:
+    def __init__(self):
+        self.rows = []
+
+    def put(self, row):
+        self.rows.append(row)
+
+
+class _Loop:
+    def __init__(self):
+        self.warned = []
+        self.session = SimpleNamespace(results=[])
+        self.permit = SimpleNamespace(state="revoked", reason="closing")
+        self.closing_started_ns = self.closing_confirmed_ns = None
+        self.closing_disarms = []
+
+    def _t(self, ns):
+        return ns / 1e9
+
+    def warn(self, t, kind, values, key=None):
+        self.warned.append((kind, values))
+
+
+class _Run:
+    def __init__(self):
+        self.loop, self.ticks, self.ran = _Loop(), 0, None
+
+    def start_session(self, now):
+        pass
+
+    def run(self, duration_s, stop, record):
+        self.ran = duration_s
+        return "deadline"
+
+    def close(self, record):
+        return "confirmed"
+
+
+@pytest.mark.parametrize("capped", [False, True])
+def test_the_session_runs_the_applied_duration_and_a_capped_one_warns(capped):
+    d = {"requested_s": None, "computed_s": 4000.0 if capped else 500.0, "applied_s": 3600.0 if capped else 500.0,
+         "capped": capped}
+    run, rec, end = _Run(), _Rec(), {"reason": None}
+    tool._run_session(run, SimpleNamespace(counts={}), d["applied_s"], None, rec,  # noqa: SLF001
+                      SimpleNamespace(trace=None), end, duration=d)
+    assert run.ran == d["applied_s"]
+    (row,) = [r for r in rec.rows if r.get("t") == "session"]
+    assert row["duration"] == d
+    want = [("duration_capped", {"computed_s": 4000.0, "applied_s": 3600.0})] if capped else []
+    assert run.loop.warned == want

@@ -903,3 +903,35 @@ def test_a_run_asked_to_freeze_collects_and_freezes_before_its_first_tick(monkey
     loop.now = 0
     run.run(0.03, sleep=sleep)
     assert "freeze" not in calls
+
+
+# --- PR-c2 D3 / C10: the session's deadline when --duration-s is omitted --------------------------------------------
+def _full(prep):
+    return dataclasses.replace(prep, paths=dataclasses.replace(prep.paths, full_transport=True))
+
+
+def test_an_omitted_duration_is_the_run_budget_plus_the_start_confirmation(base_prep):
+    full = _full(base_prep)
+    d = rr.session_duration(full, recognition_on=False, requested_s=None)
+    assert d == {"requested_s": None, "computed_s": rr.run_time_budget_s(full) + 60.0,
+                 "applied_s": rr.run_time_budget_s(full) + 60.0, "capped": False}
+
+
+def test_the_recognition_feed_adds_one_approach_only_budget_and_the_b_choice(base_prep):
+    full = _full(base_prep)
+    approach = rr.run_time_setting(full.data, "mission_time_budget_s", 300.0)
+    off = rr.session_duration(full, recognition_on=False, requested_s=None)
+    on = rr.session_duration(full, recognition_on=True, requested_s=None)
+    assert on["computed_s"] == pytest.approx(off["computed_s"] + approach + 60.0)
+
+
+def test_a_computed_duration_over_an_hour_starts_at_an_hour_and_says_so(base_prep):
+    data = {**base_prep.data, "mission_time_budget_s": 3500.0}
+    big = dataclasses.replace(base_prep, data=data)
+    d = rr.session_duration(big, recognition_on=True, requested_s=None)
+    assert d["computed_s"] > 3600.0 and d["applied_s"] == 3600.0 and d["capped"] is True
+
+
+def test_an_explicit_duration_is_the_operators_choice(base_prep):
+    d = rr.session_duration(_full(base_prep), recognition_on=True, requested_s=90.0)
+    assert d == {"requested_s": 90.0, "computed_s": None, "applied_s": 90.0, "capped": False}

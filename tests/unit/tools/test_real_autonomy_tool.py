@@ -312,8 +312,12 @@ def test_the_operating_run_refuses_missing_arguments_a_pty_and_an_existing_folde
     assert tool.main(["--run", "--client", "real"]) == 2
     rec = json.loads(capsys.readouterr().out)
     for why in ("real_needs_device", "real_needs_scan_socket", "real_needs_slam_bridge", "real_needs_site_record",
-                "real_needs_bundle_root", "real_needs_out_dir", "duration_s"):
+                "real_needs_bundle_root", "real_needs_out_dir"):
         assert why in rec["refused"]
+    assert "duration_s" not in rec["refused"]  # PR-c2 C10: omitted is the computed session duration
+    for bad in ("0", "3601"):
+        assert tool.main(["--run", "--client", "real", "--duration-s", bad]) == 2
+        assert "duration_s" in json.loads(capsys.readouterr().out)["refused"]  # an explicit one keeps its range
     m, s = os.openpty()
     try:
         args = _real_args(tmp_path)
