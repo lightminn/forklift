@@ -591,11 +591,50 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
 FULL_S = 600  # the run's own budget is computed (D3); the deadline only bounds a run that never completes
 
 
+def _board_lift_identity(model) -> dict:
+    """The model board's own STATE identifiers a row 4b approval binds (calibration id, boot, count origin, epoch),
+    read from one trusted lift count of a short run of the same model with the same arguments (the plant starts the
+    same each time, so the origin -- the first trusted raw count -- is the one the operating run will see)."""
+    from test_mcu_host_pty import Bench  # noqa: PLC0415
+
+    from forklift_core.mcu_link.messages import LiftStatus  # noqa: PLC0415
+
+    b = Bench(Path(model))
+    try:
+        assert b.run_until(lambda: b.state() is not None
+                           and b.state().lift_status & int(LiftStatus.COUNT_VALID), timeout_s=5.0), b.state()
+        s = b.state()
+        return {"vehicle_calibration": int(s.vehicle_calibration), "boot_id": int(s.boot_id),
+                "lift_origin_count": int(s.lift_origin_count), "lift_epoch": int(s.lift_epoch)}
+    finally:
+        b.close()
+
+
+def _approved_inside_free(identity: dict):
+    """A site whose layer file carries row 4b's per-state mapping, bound to the board's identifiers and this site's
+    LiDAR settings hash -- what the hardware day writes once both cargo states are approved (the operating loader
+    refuses a plain ``true``). The range spans the model's whole lift travel; the error terms are test values."""
+    def over(cfg: Path) -> None:
+        import hashlib  # noqa: PLC0415
+
+        layer = yaml.safe_load((cfg / "obstacle_layer_real.yaml").read_text())
+        binding = {**identity, "lidar_sha256": hashlib.sha256((cfg / "lidar.yaml").read_bytes()).hexdigest()}
+        layer["grid"]["inside_free_observed"] = {
+            "lift_speed_bound_mps": 0.12, "reading_error_m": 0.002,
+            "unloaded": {"lift_m": [-0.05, 0.40], "binding": binding},
+            "loaded": {"lift_m": [-0.05, 0.40], "binding": binding}}
+        (cfg / "obstacle_layer_real.yaml").write_text(yaml.safe_dump(layer, sort_keys=False))
+    return over
+
+
 def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_shown_then_exit_0(mcu_model, tmp_path):
     """No signal: the operator answers lifted / settled / withdrawn, the mission completes, the run collects it and
     ends on ``mission_done``; the console is shown the result, then the one ``real_final`` (exit 0, the insert
-    record closed, the device released), and the process exits 0."""
-    site = Site(tmp_path / "site")
+    record closed, the device released), and the process exits 0. The site has both cargo states approved by row 4b
+    (bound to the model board), as the hardware day has before the operating full transport is expected to finish by
+    itself: without it the body's own cells stay unknown and the return may stop on the obstacle handling (the
+    teleop-assisted finish, held by the HIL test of the layer file's value)."""
+    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)))
     with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport",)) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
@@ -627,7 +666,22 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
                 run.finish(signal.SIGINT, timeout=60)
     rows = run.rows()
     end = _events(rows, "end")[-1]
-    assert code == 0 and end["reason"] == "mission_done" and end["verdict"] == "done", (end, _explain(run))
+    phases = []
+    for r in _events(rows, "tick"):
+        if not phases or phases[-1] != r.get("phase"):
+            phases.append(r.get("phase"))
+    latched = next((p for p in _events(rows, "permit") if p.get("event") == "latched"), None)
+    warns: dict = {}
+    for w in _events(rows, "warning"):
+        warns[w.get("kind")] = warns.get(w.get("kind"), 0) + 1
+    story = (f"phases {phases[-14:]}; answered {answered}; results {end.get('results')}; latch "
+             f"{None if latched is None else (latched.get('reason'), latched.get('phase'))}; warnings {warns}; "
+             f"last status mission {None if c.status is None else c.status.get('mission')} refusal "
+             f"{None if c.status is None else c.status.get('last_refusal')}")
+    cfg_ev = _events(rows, "inside_free_config")
+    assert cfg_ev and cfg_ev[0]["per_scan_gate"] is True, cfg_ev  # the 4b gate assembled from the site's mapping
+    assert "layer_inside_free_unconfirmed" not in warns, (warns, story)  # both states usable on the board of now
+    assert code == 0 and end["reason"] == "mission_done" and end["verdict"] == "done", story
     assert [e["reason"] for e in end["results"]][-1:] == ["complete"], end["results"]
     assert {"lifted", "settled", "withdrawn"} <= set(answered), answered
     assert end["insert_record"]["state"] == "closed" and end["claim_released"] is True, end
