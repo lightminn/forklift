@@ -74,7 +74,24 @@ CHASSIS_URDF = REPO / "sim/models/dls08_measured/forklift.urdf"
 # Photo readings (docs/validation/2026-09-23-chassis-intake.md 176, plan 2026-10-27 5.1): used only for an item the
 # file leaves null, and always labelled "estimate".
 ESTIMATES_CM = {"entry_height_cm": 6.5, "overall_height_cm": 8.5, "deck_thickness_cm": 2.0,
-                "deck_outline_cm": [42.0, 30.0]}
+                "deck_outline_cm": [42.0, 30.0],
+                # item 11 (a), lead 2026-12-06 (user decision (b)): the tape legs centred on the 42 cm outline
+                "front_row_walls_cm": [4.25, 18.75, 23.25, 37.75]}
+INTAKE_PHOTO = "docs/validation/assets/2026-09-23-chassis-intake/01_chassis_and_pallet.jpg"
+_OUTLINE_BASIS = ("photo-scale reading of the 2026-09-23 chassis intake (docs/validation/2026-09-23-chassis-intake.md "
+                  "7, 'approx.')")
+# Where each estimate comes from; an estimate gives way to the measured value when the team fills the item.
+ESTIMATE_BASIS = {
+    "entry_height_m": {"basis": _OUTLINE_BASIS, "photos": [INTAKE_PHOTO]},
+    "overall_height_m": {"basis": _OUTLINE_BASIS, "photos": [INTAKE_PHOTO]},
+    "deck_thickness_m": {"basis": _OUTLINE_BASIS, "photos": [INTAKE_PHOTO]},
+    "deck_outline_m": {"basis": _OUTLINE_BASIS, "photos": [INTAKE_PHOTO]},
+    "front_row_walls_m": {
+        "basis": ("the 42 face's legs as taped on 2026-10-16 (centres 19 cm apart, 4.5 cm wide at the top, the widest "
+                  "-- the conservative side for the blades) centred on the photo outline's 42 cm width; the photo "
+                  "shows the three legs under the deck symmetric but does not resolve centimetres"),
+        "photos": [INTAKE_PHOTO]},
+}
 FACES = ("face_42", "face_30")
 FACE_KEYS = ("leg_width_top_cm", "leg_width_bottom_cm", "leg_width_mid_cm", "leg_spacing_cm", "leg_setback_cm")
 TOP_KEYS = (*FACES, "entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm", "skirt",
@@ -288,8 +305,9 @@ def make_spec(raw: dict) -> dict:
         # the middle leg between the two pockets: right pocket's left wall - left pocket's right wall
         spec["face_42"]["leg_width_mid_m"] = {"value": round((walls[2] - walls[1]) / 100.0, 6),
                                               "provenance": "measured", "from": "front_row_walls"}
-    for k in ("entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm"):
+    for k in ("entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm", "front_row_walls_cm"):
         spec[k.replace("_cm", "_m")] = _metres(m, k)
+    spec["estimate_basis"] = {k: v for k, v in ESTIMATE_BASIS.items() if spec[k]["provenance"] == "estimate"}
     spec["mass_kg"] = ({"value": m["mass_kg"]["value"], "provenance": "measured"} if m["mass_kg"]["value"]
                        is not None else {"value": None, "provenance": "unmeasured"})
     spec["skirt"] = {"value": m["skirt"]["value"],
@@ -362,7 +380,8 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         raise ValueError("entry_face must be '42' or '30'")
     m = validate(raw)
     spec = make_spec(raw)
-    measured_complete = all(v["provenance"] == "measured" for k, v in spec.items() if not k.startswith("face_")) and all(
+    measured_complete = all(v["provenance"] == "measured" for k, v in spec.items()
+                            if not k.startswith("face_") and k != "estimate_basis") and all(
         v["provenance"] == "measured" for f in FACES for v in spec[f].values())
 
     outline = spec["deck_outline_m"]
@@ -622,7 +641,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
                  if spec[k]["provenance"] != "measured"]
     for k in ("front_row_walls_cm", "pocket_ceiling_cm"):
         if m[k]["value"] is None:
-            not_ready.append(f"{k} unmeasured")
+            not_ready.append(f"{k} {'estimate' if k in ESTIMATES_CM else 'unmeasured'}")
     if entry_face == "30":
         not_ready.append("face_30_untried")
     elif trial is None:

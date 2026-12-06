@@ -449,7 +449,7 @@ def test_budget_that_leaves_nothing_is_infeasible_not_negative_tolerance():
 def test_ready_needs_the_entry_shape_walls_ceiling_a_holding_trial_and_a_budget():
     est = B.build(template(), errors=ERR, place_yaw_deg=2.0, **OP)
     assert est["ready"] is False
-    for item in ("entry_height_m estimate", "front_row_walls_cm unmeasured", "pocket_ceiling_cm unmeasured",
+    for item in ("entry_height_m estimate", "front_row_walls_cm estimate", "pocket_ceiling_cm unmeasured",
                  "fork_trial missing"):
         assert item in est["not_ready"], item
     assumed = B.build(measured(), errors=ERR, place_yaw_deg=2.0, **{**OP, "blades": None, "blade_top_m": None})
@@ -824,3 +824,54 @@ def test_the_arrival_yaw_tolerance_is_the_mission_cores_approach_tracker_toleran
     with open(core.__file__, encoding="utf-8") as f:
         src = " ".join(f.read().split())
     assert f'else 0.03 if name == "return_home" else {B.APPROACH_ARRIVE_YAW_RAD}' in src
+
+
+# --- pocket walls estimate (lead 2026-12-06, user decision (b)) -------------------------------------------------------
+INTAKE_PHOTO = "docs/validation/assets/2026-09-23-chassis-intake/01_chassis_and_pallet.jpg"
+
+
+def test_the_front_row_walls_stand_in_as_an_estimate_with_its_basis_and_photo():
+    """Until the team tapes item 11 (a), the walls are the 2026-10-16 tape legs (19 cm apart, 4.5 cm at the top, the
+    widest) centred on the photo outline's 42 cm: [4.25, 18.75, 23.25, 37.75] cm from the deck's left edge."""
+    spec = B.make_spec(template())
+    assert spec["front_row_walls_m"] == {"value": pytest.approx([0.0425, 0.1875, 0.2325, 0.3775]),
+                                         "provenance": "estimate"}
+    basis = spec["estimate_basis"]["front_row_walls_m"]
+    assert INTAKE_PHOTO in basis["photos"] and (B.REPO / INTAKE_PHOTO).is_file()
+    assert "2026-10-16" in basis["basis"] and "centred" in basis["basis"]
+    # the estimate does not make up a measured mid leg
+    assert spec["face_42"]["leg_width_mid_m"]["provenance"] == "unmeasured"
+
+
+def test_the_estimated_walls_agree_with_the_tape_legs_and_the_outline():
+    walls = B.ESTIMATES_CM["front_row_walls_cm"]
+    width = B.ESTIMATES_CM["deck_outline_cm"][0]
+    m = template()
+    spacing, top = m["face_42"]["leg_spacing_cm"]["value"], m["face_42"]["leg_width_top_cm"]["value"]
+    centres = [width / 2 - spacing, width / 2, width / 2 + spacing]
+    assert walls == pytest.approx([centres[0] + top / 2, centres[1] - top / 2, centres[1] + top / 2,
+                                   centres[2] - top / 2])
+
+
+def test_measured_walls_replace_the_estimate_and_drop_its_basis():
+    spec = B.make_spec(measured())
+    assert spec["front_row_walls_m"] == {"value": pytest.approx([0.043, 0.187, 0.233, 0.377]),
+                                         "provenance": "measured"}
+    assert "front_row_walls_m" not in spec["estimate_basis"]
+
+
+def test_every_estimate_names_its_basis_and_photos():
+    spec = B.make_spec(template())
+    estimated = {k for k, v in spec.items() if isinstance(v, dict) and v.get("provenance") == "estimate"}
+    assert estimated == set(spec["estimate_basis"])
+    for k in estimated:
+        assert spec["estimate_basis"][k]["photos"], k
+        for p in spec["estimate_basis"][k]["photos"]:
+            assert (B.REPO / p).is_file(), p
+
+
+def test_estimated_walls_are_reported_not_ready_as_an_estimate_and_the_ceiling_stays_unmeasured():
+    est = B.build(template(), errors=ERR, place_yaw_deg=2.0, **OP)
+    assert "front_row_walls_cm estimate" in est["not_ready"]
+    assert "front_row_walls_cm unmeasured" not in est["not_ready"]
+    assert "pocket_ceiling_cm unmeasured" in est["not_ready"]

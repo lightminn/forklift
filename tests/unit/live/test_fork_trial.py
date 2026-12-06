@@ -302,3 +302,53 @@ def test_the_reach_adds_the_lateral_offset_turned_into_depth_by_the_yaw():
     assert off - base == pytest.approx(0.020 * math.sin(math.radians(3.0)))
     with pytest.raises(TypeError):
         ft.max_reach_m(0.180, along_error_m=0.023, yaw_max_deg=3.0, blades=BLADES)  # noqa -- required
+
+
+# --- the nominal fit while no trial is taken (lead 2026-12-06) --------------------------------------------------------
+# the bundled pallet's estimated 42 face walls (cm from the deck's left edge) on a 0.42 m deck, blades at +-0.095 m
+WALLS = [0.0425, 0.1875, 0.2325, 0.3775]
+BLADES_19 = [(0.095, 0.055), (-0.095, 0.055)]
+
+
+def test_the_nominal_fit_is_each_blades_smallest_gap_to_its_pocket_walls():
+    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=BLADES_19, reach_m=0.18, walls_provenance="estimate")
+    # left pocket y 0.1675..0.0225, blade 0.0675..0.1225: 45 mm both sides; the right pocket mirrors it
+    assert r.m_eff_m == pytest.approx(0.045) and r.m_m == pytest.approx(0.045) and r.d_c_m == 0.0
+    assert r.ready and r.basis == "nominal" and r.depth_line_m == pytest.approx(0.18)
+    assert ft.fit_warnings(r) == ["fork_trial_nominal", "fork_fit_estimated"]
+    assert ft.lateral_fits(r, offset_m=0.02, yaw_deg=2.0, budget_m=0.01)
+    assert not ft.lateral_fits(r, offset_m=0.04, yaw_deg=2.0, budget_m=0.01)
+
+
+def test_measured_walls_drop_the_estimate_warning_but_keep_the_nominal_one():
+    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=BLADES_19, reach_m=0.18, walls_provenance="measured")
+    assert ft.fit_warnings(r) == ["fork_trial_nominal"]
+
+
+def test_an_off_centre_blade_takes_its_tighter_side():
+    blades = [(0.105, 0.055), (-0.095, 0.055)]  # the left blade 10 mm out: 35 mm to the outer wall
+    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=blades, reach_m=0.18, walls_provenance="estimate")
+    assert r.m_eff_m == pytest.approx(0.035)
+
+
+def test_blades_set_for_another_pallet_do_not_fit_and_are_refused():
+    """A physical judgement on the measured legs: the EPAL spacing (0.3725 m) puts both blades into the outer legs."""
+    blades = [(0.18625, 0.055), (-0.18625, 0.055)]
+    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=blades, reach_m=0.18, walls_provenance="estimate")
+    assert not r.ready and "m_eff_negative" in r.not_ready
+    assert not ft.lateral_fits(r, offset_m=0.0, yaw_deg=0.0, budget_m=0.0)
+
+
+@pytest.mark.parametrize("bad", [dict(walls_m=[0.0425, 0.1875, 0.2325]), dict(walls_m=[0.0425, 0.2325, 0.1875, 0.3775]),
+                                 dict(walls_m=[0.0425, 0.1875, 0.2325, 0.45]), dict(deck_width_m=0.0),
+                                 dict(reach_m=float("nan")), dict(walls_provenance="guess")])
+def test_the_nominal_fit_refuses_inputs_it_cannot_judge(bad):
+    kw = dict(walls_m=WALLS, deck_width_m=0.42, blades=BLADES_19, reach_m=0.18, walls_provenance="estimate")
+    kw.update(bad)
+    with pytest.raises(ValueError):
+        ft.nominal_result(**kw)
+
+
+def test_a_judged_trial_carries_no_nominal_warning():
+    assert ft.FitResult("P1", 0.04, 0.0, 0.04, 0.2, 0.22, "x", []).basis == "trial"
+    assert ft.fit_warnings(ft.FitResult("P1", 0.04, 0.0, 0.04, 0.2, 0.22, "x", [])) == []

@@ -1,4 +1,4 @@
-# ⑩b-2/3 — open B, C and C_reverse missions on the real truck (2026-12-06, 20th edition)
+# ⑩b-2/3 — open B, C and C_reverse missions on the real truck (2026-12-06, 21st edition)
 
 ## Purpose
 
@@ -233,16 +233,22 @@ warn, and proceed.
     it with the action "카메라 마운트 측정".
   - `mount_from_depth()` takes the nominal only when the measured one is null. A measured mount always wins.
 - **Fork trial.**
-  - With `fork_trial: null`, C is not refused. The lateral fit is computed from the nominal fork geometry
-    (`dls08_measured`: spacing 0.3725 m, blade width 0.055 m, thickness 0.025 m, centre height 0.04 m) against the
-    pallet's pocket walls.
+  - With `fork_trial: null`, C is not refused. The lateral fit is `fork_trial.nominal_result`: the blades in use
+    (the fork configuration the mission declares) against the 42 face's four pocket walls, the deck centred on the
+    pallet's centre line; `m_eff` is the smallest blade-to-wall gap and `lateral_fits` is asked as with a trial, the
+    insertion's maximum reach standing in for the depth line.
   - The run gets the warning `fork_trial_nominal`, and the insert speed is capped at 0.06 m/s, as with the
     pocket-evidence shortfall decision.
-  - A measured `fork_trial` whose fit says the blades do not fit still refuses (physical judgement).
-  - **Open:** the pocket wall positions of the bundled pallet have no measured or estimated value
-    (`front_row_walls_cm` / face leg widths null; `tools/bundled_pallet_model.py` `ESTIMATES_CM` has none). Until the
-    lead decides how to get them (asked 2026-12-06), C stops right before the insert with `fork_fit_unknown`. B, C
-    observation, registration and the C approach run.
+  - **Pocket walls** (lead 2026-12-06, user decision (b)): until the team tapes item 11 (a), the walls are the estimate
+    in `tools/bundled_pallet_model.py` `ESTIMATES_CM` (`front_row_walls_cm` [4.25, 18.75, 23.25, 37.75] cm, provenance
+    `estimate`, basis and photo in `ESTIMATE_BASIS`): the 2026-10-16 tape legs (19 cm apart, 4.5 cm at the top, the
+    widest) centred on the intake photo's 42 cm outline. With blades at +-0.095 m that is 45 mm a side. An estimated
+    wall adds the warning `fork_fit_estimated` (same 0.06 m/s cap). Measured walls replace it without that warning.
+  - A gap at or below zero (`m_eff_negative`: the forks set for another pallet, e.g. the EPAL spacing 0.3725 m into
+    the outer legs) refuses whatever the walls' provenance -- a physical judgement on the taped legs. A measured
+    `fork_trial` whose fit says the blades do not fit still refuses too.
+  - The lowest pocket ceiling (item 11 (b)) cannot be read from the photos (ribs under the deck are hidden); the
+    vertical check keeps the estimated entry height (6.5 cm) until it is measured.
 - **Full transport.** Operating C stops at the lift for now. When the pipeline's PR-c turns on operating full
   transport, B and C open with it through the same option. No separate gate for B/C.
 
@@ -256,7 +262,8 @@ warn, and proceed.
   - the blades and usable depth: `bundled_pallet_measurements.yaml`.
 
   An unmeasured mount or fork trial uses the nominal value with its warning (7a). Any other missing or invalid
-  value refuses the action it guards (`depth_unknown`, `fork_fit_unknown`), never a silent default.
+  value refuses the action it guards (`depth_unknown`), never a silent default. The pocket walls use their
+  labelled estimate (`fork_fit_estimated`, 7a).
   The reverse travel's odometry error is included in the along term.
 - **Frames.**
   - Recognition gives the front face in `base_link`. The registration and planner use the pallet centre in the map
@@ -671,7 +678,8 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   - Tests use a fixture `fork_trial`.
   - A `null` trial gives the nominal fit with `fork_trial_nominal` and an insert speed ≤ 0.06 m/s.
   - A measured non-fitting trial refuses.
-  - Missing pocket walls give `fork_fit_unknown` before the insert.
+  - Estimated pocket walls give `fork_fit_estimated` with the same cap; measured walls drop it; blades set for
+    another pallet (`m_eff_negative`) refuse.
 - **Mount.** A null measured mount runs recognition on the nominal mount with `mount_unmeasured`; a measured mount
   overrides it.
 - **Operating HIL.** A normal C insert and lift through the production ring with fixture physical inputs. Also a
@@ -725,3 +733,4 @@ runs29 for each PR (shared simulator boundary).
 | Codex round 18 | The slew limit is on `steer_ref`, not on the physical angle; round 17 P2 remains. | Seed = mechanical steering limits (no qualified bound); the cost is small at the 0.06 m/s cap; test that a normal B still adopts. |
 | Lead 2026-12-06 | `slam_bound_unqualified` only as a warning on the existing screen; unmeasured mount and fork trial use nominal values with warnings (user decision 2026-12-05); full transport follows PR-c. | 7a rewritten: nominal mount, nominal fork fit with `fork_trial_nominal` and a 0.06 m/s insert cap, measured misfit still refuses; pocket walls open (asked); B/C open with PR-c. |
 | Independent review ③ (fresh Codex thread; agy Gemini quota exhausted, 58 h) | 15 unstated premises: zone supervision, error-input owners, blade corners and the stop envelope, `c_region` definition, containment beyond the candidate, reverse and C5, command-to-STATE proof, face frame after arrival, memory handoff vs the design, frames and units, range verdict at write, entry points, early support refusal, hold expiry vs the design, warning visibility. | Decisions 7–8 added; per-write range verdict; command-settle proof; explicit design amendments (4.4 forward-only, 4.5 durable-only, 5.3 substitute pose); `support_short_predicted` as a warning with the hard check at the settled pre-lift; blade-corner and `DrivePermission` checks; `c_region` definition; tests. |
+| Lead 2026-12-06 (pocket walls) | User decision (b): photo/estimate walls first, replaced by the team's tape values; C inserts on the estimate with `fork_fit_estimated` and the 0.06 m/s cap. | 7a: estimated walls in `ESTIMATES_CM` with basis and photo, `nominal_result` / `fit_warnings`, `m_eff_negative` still refuses; ceiling (11 b) not readable from the photos. |
