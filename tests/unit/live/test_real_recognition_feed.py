@@ -306,6 +306,9 @@ def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed(opera
                             config_hash="ch", pallet_id=PID, check_pallet_pose=(0.0, 0.0, 0.0), map_id="m",
                             rear_offset_m=REAR, clock=lambda: box["r"].now,
                             worker=rec.SyncWorker(read=feed.make_read(mount)))
+    # 10b-3a-ii (Codex impl round 1 P3): the setup the feed builds carries the nominal fit it computes
+    want_fit, want_blades = feed.nominal_fork_fit(spec)
+    assert made.setup.fork_fit == want_fit and made.setup.fork_blades == want_blades and want_fit is not None
     r = Rig(real_requests=True, recognition=made.setup, operating=operating, **({"no_depth": True} if operating else {}))
     box["r"] = r
     r.start()
@@ -481,3 +484,30 @@ def test_an_unreadable_measurement_file_turns_recognition_off_not_the_run(monkey
     bad.write_text("")
     monkeypatch.setattr(bundled_spec, "DEFAULT_MEASUREMENTS", bad)
     assert ra._bundled_spec() is None  # noqa: SLF001
+
+
+# --- 10b-3a-ii: the C insertion's nominal fork fit -------------------------------------------------------------------
+def test_the_setup_carries_the_nominal_fork_fit_on_the_estimated_walls():
+    """Plan 7a (lead 2026-12-06): NOMINAL_REAL_FORK against the walls estimated from the spec's legs (centres apart by
+    the column spacing, the widest leg width, centred on the deck), provenance estimate; the walls are the model
+    tool's own computation."""
+    from test_bundled_layered_front import _spec
+
+    from forklift_core.live import fork_trial as ft
+
+    spec = _spec()
+    fit, blades = feed.nominal_fork_fit(spec)
+    leg = max(spec.column_width_top_m, spec.column_width_bottom_m)
+    walls = ft.estimated_walls_m(spec.deck_width_m, spec.column_spacing_m, leg)
+    want = ft.nominal_result(walls, deck_width_m=spec.deck_width_m, blades=blades, reach_m=spec.deck_depth_m,
+                             walls_provenance="estimate", fork_provenance="nominal",
+                             row_grid=(spec.column_spacing_m, leg))
+    assert blades == tuple(tuple(b) for b in ft.NOMINAL_REAL_FORK["blades"])
+    assert fit == want and fit.basis == "nominal" and fit.walls_provenance == "estimate"
+    assert ft.fit_warnings(fit) == ["fork_trial_nominal", "fork_fit_estimated", "fork_config_unmeasured"]
+
+
+def test_a_spec_without_legs_gives_no_fit():
+    from types import SimpleNamespace
+
+    assert feed.nominal_fork_fit(SimpleNamespace(deck_depth_m=0.3)) == (None, None)

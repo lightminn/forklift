@@ -417,6 +417,11 @@ class RealLoop:
         # 5a (docs/design/2026-11-19-real-safety-wiring.md 1-3): the real obstacle layer, the delay bound for the
         # STATEs' measurement intervals, the raw odometry history the layer places scans on
         self.real_layer = real_layer
+        # 10b-3a-ii: the grid the C region's raster margin is drawn for -- (GridConfig, the largest LiDAR offset from
+        # the rear axle) of the real layer; None: a C registration refuses c_region_unknown
+        self.c_grid = None if real_layer is None or getattr(real_layer, "grid_config", None) is None else (
+            real_layer.grid_config, max((math.hypot(float(m[0][0]), float(m[0][1]))
+                                         for m in getattr(real_layer, "sensors", {}).values()), default=0.0))
         if real_layer is not None:
             real_layer.defer_submit = True  # placements at the tick head, the computation after this tick's track()
         self.delay_bound = delay_bound
@@ -558,6 +563,7 @@ class RealLoop:
 
             self.recognition = Recognition(recognition, session=f"run-{int(start_ns)}", approved=True,
                                            emit=self._emit, evidence_pending=bool(operating))
+            self.recognition.c_preflight = self._c_region_why  # 10b-3a-ii: a C row shows the region check too
             # Codex 10b-1 round 1 P1-1: a submit is classified by the origin it was sent under, before it is queued
             link.a.submit_admit = self._submit_admit
         # U3c (Codex round 2 P1): every still span (standing, continuous odometry, fresh SLAM) gets a number; the
@@ -966,34 +972,104 @@ class RealLoop:
             return "lease_changed"
         return None
 
-    def _issue_registration(self, pallet_id: str, rev_: int, pose: tuple) -> dict:
+    def _issue_registration(self, pallet_id: str, rev_: int, pose: tuple, *, c_region=None) -> dict:
         """A registration the targets took: its serial and (with a D5 geometry) its bypass region. U3b-2 (Codex rounds
         1-2 P2): a pallet registered again -- even at the same pose and revision, as when a pallet is swapped --
-        needs the eyes again, and a confirmation sent from the screen before it is stale."""
-        region = None if self.d5_region is None else [float(v) for v in self.d5_region(tuple(pose))]
+        needs the eyes again, and a confirmation sent from the screen before it is stale. 10b-3a-ii: a C registration's
+        region is its frozen ``c_region`` -- the one rectangle drawn, confirmed, bound and acknowledged (Codex plan
+        P2), never ``d5_region(pose)``."""
+        if c_region is not None:
+            region = [float(v) for v in c_region]
+        else:
+            region = None if self.d5_region is None else [float(v) for v in self.d5_region(tuple(pose))]
         self._register_serial += 1
         if self.operator_start is not None:
             self.operator_start.void("registered")
         self._register_region = {"pallet_id": pallet_id, "register_serial": self._register_serial,
-                                 "targets_revision": rev_, "region": region}
+                                 "targets_revision": rev_, "region": region,
+                                 "kind": "c_region" if c_region is not None else "d5_region"}
         fields = {"targets_revision": rev_, "register_serial": self._register_serial}
         if region is not None:
             fields["region"] = region
         return fields
 
-    def _register_recognised(self, pallet_id: str, pose: tuple, stage: str, candidate_id: str) -> tuple:
+    def _register_recognised(self, pallet_id: str, pose: tuple, stage: str, candidate_id: str, *, c=None) -> tuple:
         """A B/C registration inside the ring's lock (plan 3.2 steps 3-4): the serial only when the targets took the
-        pose, and the origin noted with it."""
+        pose, and the origin noted with it. 10b-3a-ii: a C one freezes its region and nominal budget first (``c``:
+        ``Recognition.c_register_inputs``), before the targets move."""
         from forklift_core.live.real_assembly import register_pallet
 
+        c_frozen = None
+        if stage == "C":
+            c_why = self._c_region_why(c)
+            if c_why is not None:
+                return c_why, {}
+            c_frozen = self._c_region_of(c)
         rev_ = register_pallet(self.core, pallet_id, pose)
         got = self.core.targets.pallets[pallet_id].pose
         if got is None or math.hypot(got.x_m - pose[0], got.y_m - pose[1]) > 1e-9 \
                 or abs(math.remainder(got.yaw_rad - pose[2], math.tau)) > 1e-9:
             return "pallet_not_registered", {}
-        fields = self._issue_registration(pallet_id, rev_, pose)
+        fields = self._issue_registration(pallet_id, rev_, pose,
+                                          c_region=None if c_frozen is None else c_frozen["rect"])
         self.recognition.note_origin(pallet_id, stage, fields["register_serial"], rev_, candidate_id)
+        if c_frozen is not None:
+            fields["c_region"] = {**c_frozen, "register_serial": int(fields["register_serial"])}
+            fields["c_warnings"] = list(c_frozen["warnings"])
         return None, {**fields}
+
+    def _c_region_why(self, c) -> str | None:
+        """Why the C region cannot be drawn (None: it can): no inputs, no layer grid, a margin the grid cannot give."""
+        if not isinstance(c, dict) or self.c_grid is None:
+            return "c_region_unknown"
+        try:
+            self._c_raster(c)
+        except ValueError:
+            return "c_region_unknown"
+        return None
+
+    def _c_raster(self, c) -> tuple:
+        """(raster margin, rho) for ``c``'s outline: the scans' rear within the handoff's distance of the outline's far
+        corner plus what the operating speed cap covers in ``occupied_max_age_s``."""
+        from forklift_core.live import c_region as cr
+
+        cfg, lidar_m = self.c_grid
+        rho = (cr.far_corner_m(c["pose_rect"], c["handoff_rear_map"][:2])
+               + float(self.max_speed_mps) * float(cfg.occupied_max_age_s))
+        return cr.raster_margin_m(cfg, rho_m=rho, range_m=rho + float(lidar_m), lidar_m=float(lidar_m)), rho
+
+    def _c_region_of(self, c) -> dict:
+        """10b-3a-ii (design 5.3; Codex plan rounds 1-2): the C registration's frozen region and nominal budget.
+
+        The region is the outline under the face pose's error (``c["pose_rect"]``) grown by the rasterizer's margin
+        for the scans that can still mark the pallet at 10b-3b's checks: their rear within the handoff's distance of
+        the outline's far corner plus what the operating speed cap covers in ``occupied_max_age_s`` (the approach end
+        is nearer than the handoff; 3b judges the current scans against ``sized_for`` and stops past it). The budget
+        is ``c_region.c_budget`` with the tracker's arrival tolerances and B's stop error -- a warning only."""
+        from forklift_core.live import c_region as cr
+        from forklift_core.live import fork_trial as ft
+        from forklift_core.perception.pallet_geometry import target_insertion_depth_m
+
+        cfg, lidar_m = self.c_grid
+        speed, age = float(self.max_speed_mps), float(cfg.occupied_max_age_s)
+        raster, rho = self._c_raster(c)
+        rect = cr.grow(c["pose_rect"], raster["margin_m"])
+        g = self.core.geometry
+        fit = c["fit"]
+        try:
+            target = target_insertion_depth_m(float(c["deck_depth_m"]), g.carriage_limit_m, g.insertion_reserve_m)
+        except (TypeError, ValueError):
+            target = None
+        tracker = {"lateral_m": cr.TRACKER_LATERAL_M, "yaw_rad": cr.TRACKER_YAW_RAD, "stop_m": c.get("stop_error_m")}
+        budget = cr.c_budget(fit, recog=c["recognition"], drift=c["drift"], tracker=tracker,
+                             axle_to_fork_tip_m=g.axle_to_fork_tip_m, target_m=target, blades=c.get("blades"),
+                             approach_gap_m=float(getattr(g, "approach_gap_m", cr.APPROACH_GAP_M)))
+        warnings = ([] if fit is None else ft.fit_warnings(fit)) + list(budget["warnings"])
+        return {"rect": [float(v) for v in rect], "pose_rect": [float(v) for v in c["pose_rect"]],
+                "pose_error": [float(v) for v in c["pose_error"]], "allowance": [float(v) for v in c["allowance"]],
+                "correction": [float(v) for v in c["correction"]], "raster": raster,
+                "sized_for": {"rho_m": rho, "range_m": rho + float(lidar_m), "speed_mps": speed, "age_s": age},
+                "budget": budget, "warnings": warnings}
 
     def _rec_view(self, now_ns: int):
         """The recognition path's view of this instant: the applied correction, the odometry pose (rear axle) and
@@ -1261,6 +1337,8 @@ class RealLoop:
             else dict(self.recognition.handoff),
             # Codex 10b-2 impl round 1 P1-2: the geometry a B confirmation binds (drawn; named by its key)
             "b_confirm": (b_conf_ := self._b_confirm_status()),
+            # 10b-3a-ii: the newest C registration's frozen region (= register_region.region) and nominal budget
+            "c_confirm": self._c_confirm_status(),
             # 10b-2 (lead 2026-12-06): the B start's warnings, shown on the existing start confirmation
             "b_start_warnings": [] if self.recognition is None else self.recognition.b_start_warnings(),
             # 10b-2: the last B plan refused outside the confirmed area -- the operator's next confirmation may name it
@@ -3136,6 +3214,22 @@ class RealLoop:
 
         return ba.sweep_reach(self.core.geometry.unloaded_footprint,
                               speed_mps=self._b_speed_cap() + self.B_PREVIEW_SPEED_SLACK_MPS, **self._b_stop_model())
+
+    def _c_confirm_status(self):
+        """real_status.c_confirm: the newest registration's frozen C region and its nominal budget and warnings, for
+        the confirmation's text (the rectangle itself is ``register_region.region``)."""
+        reg, rec_ = self._register_region, self.recognition
+        if rec_ is None or reg is None or rec_.registration is None:
+            return None
+        r = rec_.registration
+        o = rec_.origin.get(reg["pallet_id"])
+        if (o is None or o.stage != "C" or o.register_serial != reg["register_serial"] or r.stage != "C"
+                or r.register_serial != reg["register_serial"] or "c_region" not in r.extra):
+            return None
+        cr_ = r.extra["c_region"]
+        return {"pallet_id": reg["pallet_id"], "register_serial": reg["register_serial"], "region": list(cr_["rect"]),
+                "budget": dict(cr_["budget"]), "warnings": list(cr_["warnings"]),
+                "margin_m": float(cr_["raster"]["margin_m"])}
 
     def _b_confirm_status(self):
         """real_status.b_confirm: the geometry a B confirmation would bind, for the newest registration when it is

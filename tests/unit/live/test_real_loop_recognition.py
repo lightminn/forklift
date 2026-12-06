@@ -97,7 +97,7 @@ class Reads:
 def setup_(ring=None, ranges=None, reads=None, mount=None):
     ring, ranges, reads = ring or Ring(), ranges or Ranges(), reads or Reads()
     mount = mount if mount is not None else {"m": "m1"}
-    s = rr.Setup(ring=ring, ranges=ranges, spec=SimpleNamespace(deck_depth_m=DEPTH), spec_hash="sh",
+    s = rr.Setup(ring=ring, ranges=ranges, spec=SimpleNamespace(deck_depth_m=DEPTH, deck_width_m=0.42), spec_hash="sh",
                  config_hash="ch", decision=DEC, rear_offset_m=REAR, mount_now=lambda: mount["m"],
                  worker=rr.SyncWorker(read=reads), n_b=3, timeout_ns=2_000 * MS, ttl_ns=60_000 * MS,
                  c_stop_distance_m=0.8, camera_xy=(0.6, 0.0), b_bounds=dict(B_BOUNDS))  # 10b-2: B's plan inputs
