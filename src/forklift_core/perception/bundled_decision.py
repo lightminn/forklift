@@ -440,6 +440,14 @@ def rival_status(rivals, window: Range, rng: Range | None, deck_depth_m: float |
     return "c_competitor_seen" if eligible else None
 
 
+def _tie_key(e: Entry, win: Range):
+    """A same-face vote's order: the fewest reasons, then the nearest to B's face in its own frame (distance, yaw,
+    lateral, along) -- the same under any correction that moves the reads and B's face together."""
+    a, b = _local(win, e.x, e.y)
+    d = _wrap(e.yaw - win.yaw)
+    return len(e.reasons), round(math.hypot(a, b), 9), round(abs(d), 9), round(b, 9), round(a, 9)
+
+
 def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None, deck_depth_m: float | None = None,
              frames_wanted: int | None = None) -> CDecision:
     """C over its frames (reads, ``b_face`` and ``rng`` in one frame): window, one vote per frame, identity, spread.
@@ -479,11 +487,12 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     for k, r in enumerate(reads):
         inside = [e for e in r.entries if finite(e) and votable(e)]
         # same-face fits of one frame are one face only when every pair agrees within c_cluster (Codex 10b-3a impl
-        # round 2 P2-3, round 3 P2: no chaining through a middle fit); the vote is the fewest reasons, ties by pose
+        # round 2 P2-3, round 3 P2: no chaining through a middle fit); the vote is the fewest reasons, ties broken in
+        # B's face frame -- nearest to B's face -- so the map correction cannot change the choice (round 4 P2)
         if any(not _near_entry(a, b, cm, cdeg) for i, a in enumerate(inside) for b in inside[i + 1:]):
             ambiguous += 1
         elif inside:
-            votes.append((k, min(inside, key=lambda e: (len(e.reasons), e.x, e.y, e.yaw))))
+            votes.append((k, min(inside, key=lambda e: _tie_key(e, win))))
     if ambiguous / n > float(decision["c_ambiguous_share"]) + SHARE_TOL:
         return CDecision("c_ambiguous", None, 0, ambiguous, frames=frames)
     groups = _cluster(votes, cm, cdeg)

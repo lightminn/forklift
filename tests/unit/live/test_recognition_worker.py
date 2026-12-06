@@ -330,3 +330,17 @@ def test_c_candidate_carries_its_shortfalls_and_blockage():
     (cand,) = res.candidates
     assert cand.blocked == 1 and rw.c_gate(cand) == "opening_blocked"
     assert "c_spread_wide" in cand.flags and cand.confidence == "low" and cand.spread[0] == pytest.approx(0.012)
+
+
+# --- Codex 10b-3a impl round 4 ---------------------------------------------------------------------------------------
+def test_a_same_face_tie_picks_the_same_odom_fit_under_any_correction():
+    """P2: two equally scored fits 29 mm apart in every frame; the freeze correction +-1 mrad does not change which
+    one votes (the tie is broken in B's face frame: the one nearer B's face)."""
+    picks = []
+    for yaw in (-0.001, 0.001):
+        fz = rw.Frozen(**{**_c_fz().__dict__, "correction": (0.0, 0.0, yaw)})
+        frame = [_e(0.80, 0.004), _e(0.80, -0.025)]
+        res = rw.compute(fz, read=_reads(frame, frame, frame))
+        assert res.status == "c_result"
+        picks.append(res.candidates[0].face_odom)
+    assert picks[0] == pytest.approx(picks[1]) and picks[0][1] == pytest.approx(0.004)
