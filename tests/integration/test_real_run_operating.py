@@ -51,6 +51,7 @@ sys.path.insert(0, str(REPO / "tests" / "unit" / "live"))
 import make_record as mr  # noqa: E402
 
 from forklift_core.live import real_preconditions as rp  # noqa: E402
+from forklift_core.live import recovery_record as rec  # noqa: E402
 from forklift_core.live import real_run as rr  # noqa: E402
 from forklift_core.live.real_site import REAL_ENCODER_MODEL  # noqa: E402
 from forklift_core.localization import slam_map as sm  # noqa: E402
@@ -315,7 +316,8 @@ class Operating:
     """The model on the test's pty, the scan producer, the fake bridge and the run's child."""
 
     def __init__(self, model, tmp_path: Path, site: Site, *, duration_s=120, model_args=(),
-                 product=PRODUCT, extra_argv=(), fake_owner=None, slam_path=None, record_close_fails=False):
+                 product=PRODUCT, extra_argv=(), fake_owner=None, slam_path=None, record_close_fails=False,
+                 recovery_state=None):
         self.tmp, self.site = tmp_path, site
         self.out = tmp_path / "run"
         self.writes_log = tmp_path / "writes.jsonl"
@@ -338,10 +340,13 @@ class Operating:
                                    "product": product, "serial": SERIAL,
                                    "writes_log": str(self.writes_log), "fake_owner": fake_owner,
                                    "record_close_fails": record_close_fails,
+                                   "recovery_state": None if recovery_state is None else str(recovery_state),
                                    "fd": slave}))
         self.proc = subprocess.Popen([sys.executable, str(REPO / "tests/integration/real_operating_child.py"),
                                       str(cfg)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                     env={**os.environ, "PYTHONPATH": str(REPO / "src")}, start_new_session=True,
+                                     env={**os.environ, "PYTHONPATH": str(REPO / "src"),
+                                          **({} if recovery_state is None else {"FORKLIFT_STATE_DIR": str(recovery_state)})},
+                                     start_new_session=True,
                                      pass_fds=(slave,))
         # the child holds the slave now; the test's own copy closed at once -- one open file description shared by
         # both, so the lock the child takes on it is released only when every copy is closed (the run's own release
@@ -610,6 +615,14 @@ def _board_lift_identity(model) -> dict:
         b.close()
 
 
+def _closed_record(state: Path) -> None:
+    """The vehicle's recovery record closed by an earlier run (as the HIL transport tests' ``closed_record``)."""
+    state.mkdir(parents=True, exist_ok=True)
+    (state / rec.RECORD_NAME).write_text(json.dumps({
+        "schema": 1, "status": "closed", "generation": "run-0", "recovery_id": None, "opened": None, "grant": None,
+        "closed": {"time_unix": 1.0, "how": "field_recovery", "by": "run-0"}}))
+
+
 def _approved_inside_free(identity: dict):
     """A site whose layer file carries row 4b's per-state mapping, bound to the board's identifiers and this site's
     LiDAR settings hash -- what the hardware day writes once both cargo states are approved (the operating loader
@@ -635,7 +648,10 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     itself: without it the body's own cells stay unknown and the return may stop on the obstacle handling (the
     teleop-assisted finish, held by the HIL test of the layer file's value)."""
     site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)))
-    with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport",)) as run:
+    state = tmp_path / "state"
+    _closed_record(state)  # the vehicle's record closed: the opening claims it and the insert opens and closes its own
+    with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport",),
+                   recovery_state=state) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         answered, seen = [], set()
@@ -685,6 +701,8 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     assert [e["reason"] for e in end["results"]][-1:] == ["complete"], end["results"]
     assert {"lifted", "settled", "withdrawn"} <= set(answered), answered
     assert end["insert_record"]["state"] == "closed" and end["claim_released"] is True, end
+    on_disk = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
+    assert on_disk.status == "closed" and on_disk.closed["how"] == "withdrawn", on_disk
     assert c.final is not None and c.final["exit"] == 0 and c.final["verdict"] == "done", c.final
     assert c.final["claim_released"] is True and c.final["insert_record"]["state"] == "closed", c.final
     kinds = [k for k, _ in c.seen]
