@@ -780,7 +780,70 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   - Open: a send-path hold expiry (`real:send:slam:hold_too_long`) is not yet classified `hold_expired_before_insert`
     for C (3b-3, R7).
 - **3b-3 (hold-expiry retry, lead 2026-12-06).** The retry record and its start gates above; the registration
-  re-bound to the new relocalization key when the odometry generation is unchanged.
+  re-bound to the new relocalization key when the odometry generation is unchanged. As built (Codex plan review
+  round 1 taken in):
+  1. **Classify the end by a mark.** Four checks put the same mark on the running C while its cargo is free:
+     - the transition check;
+     - the recognition write gate (`rec_write:hold_expired`);
+     - the readiness (`...slam:hold_too_long`);
+     - the SLAM pose read (`LocalizationStale ... while holding`, raised inside `slam_rear()`).
+
+     A `cancelled` end of that mission carries `hold_expired_before_insert` only when the latch reason it ends on
+     is the hold itself, with any prefix (`first_byte:`). Another stop taken after the hold was read (a console
+     DISARM, an IMU trip) ends as that stop. A half-written piece refused on the readiness hold latches that reason
+     ahead of `link_stuck`.
+
+     The latch reason stays in the cause, and the DISARM and the end stay immediate. The end's release asks for the
+     relocalization by this mission's mark, not by the end string. An immediate cancel keeps the last end's string.
+  2. **A pending record at the end.** `Recognition.c_retry` holds a pending record when all of these hold:
+     - the frozen submit is C;
+     - the cargo is free, no pocket was entered and there is no field recovery;
+     - the registration serial matches.
+
+     The record carries the root and current serial, the count (at most `C_HOLD_RETRIES` = 2, per root), the
+     odometry generation and the exact relocalization generation the end opened (`reloc_open_gen`). Past the cap
+     there is no record, and the console's line says `exhausted`.
+
+     The record is issued (`standing`, with its stand pose and a still span) once the DISARM is confirmed and the MCU
+     measures a stand. This is not `_still()`, since a hold expiry has no fresh SLAM.
+  3. **Relocalize where it stands; bind; re-register.**
+     - `relocalize_confirm` closes that generation (and only that one) without the tape-start gap. The new SLAM
+       reply, the layer and the stand are judged as for any confirmation, and a wrong fix is caught by the frozen
+       `c_region` at the retry's transition.
+     - A tape declaration still closes it, but drops the record (`declared`): the operator goes back to B.
+     - When `reloc_open_gen` closes, the record binds it (`bound`), and the same C is registered from its
+       `face_odom` under the correction now, with a new targets revision and serial; the root serial keeps the
+       lineage and the count.
+     - The confirmed and exempted `rect` is the root's, and so is the region's `correction`, the reference of the
+       transition's allowance. The planner's `pose_rect` is drawn again under the new correction.
+     - Only the fork fit's `m_eff_negative` refuses. The existing C confirmation is given again on the new serial.
+  4. **Guard.** From the end on, the record drops on:
+     - an odometry break;
+     - a field recovery;
+     - another generation in place of the end's, or a second one after binding;
+     - once issued, a STATE off its still span (every STATE, as the B handoff's) or the pose off its stand. This
+       last check runs until the retry's first moving DRIVE.
+
+     Any mission's end takes the record with it, and a new A/B/C registration ends it.
+  5. **Validity.** `registration_why` accepts a C registration carrying `c_retry` only while the live record is
+     bound to its serial. `currency` then skips the observation stop and compares the record's bound key.
+  6. **Start gates.** `_c_start_rear()` is the record's stand under the applied correction for a live retry.
+     After the submit, `_mission_start()` projects the C's odometry stand (handoff or record) with the correction of
+     each gate, so a correction moved under a standing truck does not read as `not_at_start`.
+  7. **Console.**
+     - `real_status.c_retry` holds the live record, or why the last one ended, and the cap.
+     - The recognition line says the step or "B 부터 다시" from that state, not from the end's reason.
+     - The console takes the bound retry's registration into `panel.registered` (no register ack comes) when it
+       holds none or an older one of that pallet in the session; the existing confirmation and submit name it.
+  8. **Tests** (`tests/unit/live/test_real_loop_c_retry.py`):
+     - The transition expiry, then the stand, the relocalization in place, the re-registration and the retry
+       inserting.
+     - A submit before the relocalization is refused.
+     - The write gate, the readiness and the pose read each end the same way, with the record waiting for the stand.
+     - Each drop: a move, a STATE off the span, an odometry break, a superseded generation, a second relocalization.
+     - Past the cap.
+     - An expiry inside the insert (field recovery, no record).
+     - The rectangle kept with the outline redrawn.
 - **Gates for all three.** The mission core is touched: runs29 replay gate and the operating HIL on each PR's final tree,
   ws1 full pytest once.
 
@@ -1115,3 +1178,6 @@ runs29 for each PR (shared simulator boundary).
 | Codex 3b-2 impl round 1 | P1: the envelope's curvature from the measured steering and the command misses a still valid earlier DRIVE, the axis moving after the STATE and its overshoot; `fit_check` turns the along error sideways at the current yaw only (44.70 vs 45.25 mm). P2: the first piece's region approval set before a byte went out; R3/R4 missing at the transition; item 7 rig without the real layer. P3: R1's field watch unstated. Agreed: (a) margin along only, item 7 on the rig. | Steering span over every target in force ± a nominal response error; budget at the stop pose's yaw and the plane's far side; approval bound to `_bytes_out`; R3 at the transition, R4 noted with `lift_sample_unusable`; item 7 and R5 tests on the real layer; C confirmation line and `bypassed` carry `d5_pocket`. |
 | Codex 3b-2 impl round 2 | P1: a nominal 0.02 rad does not bound the real axis, and the host's command rate does not bound it either; a contact check needs a verified (S4) bound. P2: R4 on the receipt age; R9 with a depth source and item 8 on an unfinished piece untested. | Host rate cut removed; R4 on the acquisition age; rig wires `c_confirmed_region` as `real_run`; unfinished-piece continuation test with a control. |
 | Codex 3b-2 impl round 3 | New P1/P2: none; the steering P1 stays as a disagreement for the lead. | **Disagreement, decided by the user (2026-12-06, through the lead): (가) the nominal ±0.02 rad with `steer_response_nominal`, replaced by the measured axis response after S4; the 0.06 m/s insert cap stays.** Implementation's case: lead rule 7a (an unmeasured input takes a stated nominal and warns, as `depth_unknown` → nominal depth), and the mechanical maximum refuses the first insert piece from a centred stand (0.016 rad over 44 mm, 26 mm of swing at 1.59 m), so C could not insert before S4. Codex's case: an axis response outside ±0.02 rad leaves the envelope, so a piece that can touch the pocket may pass; opening it before S4 is accepting that residual contact risk at low speed under field watch. |
+| Codex 3b-3 plan round 1 | No P1. P2: the relocalization does not close mid-field (tape-start gap; operating ignores the bypass); the classification misses the `slam_rear()` raise, the `first_byte:` prefix and a later `link_stuck`, and the release reads the hold again; "differs from the end's generation" is not one relocalization, and the pending state needs the guards too; the stand check per STATE until the first DRIVE; the copied `pose_rect` is the old map's; the console never learns the automatic registration. P3: R7's "same serial" (a new serial is the contract); the retry text from the state, not the reason. | One mark from the four checks classifies the end, the release relocalizes by the reason; the end's exact generation closes in place (no tape gap) and binds; the pending record is guarded from the end; a still span per STATE until the first moving DRIVE; `pose_rect` drawn again, `rect` kept; `real_status.c_retry` and the console's take-over; new serial with the root serial as lineage; the line from the retry state. |
+| Codex 3b-3 impl round 2 | No P1. P2: a tape declaration closing the generation re-registers on the tape seed; an immediate cancel of the retry keeps the last end string and makes another retry; a hold mark outlives the stop actually adopted (a console DISARM); the frozen map start after the submit refuses a standing C when the correction moves; the region's `correction` copied as the new one zeroes the allowance's drift. P3: the readiness test called the mark directly; no 1 -> 2 -> exhausted chain. | Bound only on that generation's confirmation, a declaration drops it; the end needs this mission's mark and a hold latch reason (readiness hold ahead of `link_stuck`); `_mission_start()` projects C's odometry stand per gate; the region's `correction` kept; tests for each, the readiness through the real evidence, and the chain. |
+| Codex 3b-3 impl round 3 | **New P1/P2: none** (all five round-2 P2s closed, reproduced on the rig: the A end reason on a readiness hold of a half frame becomes `real:first_byte:send:slam:hold_too_long`, still a latch). P3: an immediate cancel leaves the last end's reason on the result (pre-existing, `commands.py` `_cancel`; the retry no longer reads it); the 2 cm test did not prove the retry's own first DRIVE. | The test now expires the first C on the approach and asserts the retry mission's first moving DRIVE (a mutant with the frozen map start fails it). The immediate cancel's stale reason is left to the core as a pre-existing display issue, recorded here. |
