@@ -3576,15 +3576,20 @@ class RealLoop:
             if w is not None:
                 w["asked"], w["since_ns"] = False, None
 
+    def _withdraw_stall_this_tick(self) -> None:
+        """PR-b 4+0 (Codex PR-b rounds 18-19): this tick's output turned into a wait found after ``follow`` (readiness,
+        the first-byte gate, a motion hold) -- a stall the monitor decided in this very tick's follow is withdrawn."""
+        mon_ = self.core.hooks.cusp_monitor() if hasattr(self.core.hooks, "cusp_monitor") else None
+        if (mon_ is not None and hasattr(mon_, "withdraw_new_stall") and self._followed_ns is not None
+                and self._followed_ns == getattr(self, "_tick_ns", None)):
+            mon_.withdraw_new_stall()
+
     def _cusp_withhold(self, now_ns: int) -> None:
         """A wait the send's readiness found (after the tick's own checks): an open release ask is withdrawn and the
         settle counts again from this tick, as for a wait seen before ``follow`` (Codex follow-up round 3 P2). PR-b 4+0
         (Codex PR-b round 18 P2-4): a stall the monitor decided in this very tick's follow is withdrawn (this tick's
         output is the wait's zero; the window starts over)."""
-        mon_ = self.core.hooks.cusp_monitor() if hasattr(self.core.hooks, "cusp_monitor") else None
-        if (mon_ is not None and hasattr(mon_, "withdraw_new_stall") and self._followed_ns is not None
-                and self._followed_ns == getattr(self, "_tick_ns", None)):
-            mon_.withdraw_new_stall()
+        self._withdraw_stall_this_tick()
         w = self._cusp_wait
         if w is None:
             return
@@ -4347,6 +4352,7 @@ class RealLoop:
             self._cusp_withhold(now_ns)  # a readiness wait holds the truck: no cusp release on it
             return why
         if hold is not None:
+            self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 19 P2-3): the obstacle side's zero
             return f"hold:{hold}"  # an unconfirmed output beyond what is allowed: wheels 0 now, its queue dropped
         return getattr(self, "_wait_reason", None)
 

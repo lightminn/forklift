@@ -9919,7 +9919,10 @@ class MissionCore:
         if not sn["charged"]:
             sn["charged"] = True
             self.stop_replans_used += 1
-        self._request("stop_replan", "leg", payload, t, rear, self._applied_now(), ctx={"need": sn})
+        newest_ = getattr(hooks, "grid_newest_s", None)
+        # the grid the worker sees: a no-path answer's retry waits for one newer than it (Codex PR-b round 19 P2-1)
+        self._request("stop_replan", "leg", payload, t, rear, self._applied_now(),
+                      ctx={"need": sn, "grid_newest_s": None if newest_ is None else newest_()})
 
     def _stop_replan_finish(self, p, value, t: float, rear) -> None:
         """A stop replan's answer taken: a path replaces the stage's whole remaining path and its tracker (as the first
@@ -9932,8 +9935,7 @@ class MissionCore:
         row.setdefault("answers", []).append({"asked_s": float(p.t), "taken_s": float(t), "status": live.status})
         if not live.success:
             if self.stop_need is sn:
-                newest_ = getattr(hooks, "grid_newest_s", None)
-                sn.update(asked=False, retry_after_s=float(t) + 1.0, newer_than=None if newest_ is None else newest_())
+                sn.update(asked=False, retry_after_s=float(t) + 1.0, newer_than=p.ctx.get("grid_newest_s"))
             return
         phase = sn["phase"]
         paths[phase] = live
@@ -10143,6 +10145,11 @@ class MissionCore:
             self._prepare_answer(p, why, ok, value, t)
             return SimpleNamespace(hold=True)
         if why is not None:
+            if keep_wait_ and p.site == "stop_replan" and why in ("moving", "drift", "slam_mode"):
+                # PR-b 4+0 (Codex PR-b round 19 P2-2): kept in the same wait and limit, but counted as any such drop
+                drops_ = state.setdefault("async_plan_drops", {})
+                drops_[p.site] = drops_.get(p.site, 0) + 1
+                hooks.require(drops_[p.site] <= self.ASYNC_MAX_DISCARDS, f"async_plan_discarded:{p.site}:{why}")
             if keep_wait_ and getattr(p, "grid", None) is not None:
                 self._moving_carry = p.moving_since  # the motion watch goes on with the re-ask (round 10 P2)
                 # transport plan PR-b 3 (Codex PR-b round 1 P2-2): asked again on the new correction's grid from this
