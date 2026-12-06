@@ -62,6 +62,12 @@ class LiftSample:
                 and not self.status & COUNT_TENTATIVE)
 
 
+def span_margin(scan) -> float:
+    """The widening of a scan's beam span the gate judges: the last beam's range (``deadline_last_s .. last_s``) on
+    both ends -- one rule for the run-time layer and row 4b's shot records (Codex PR-c2 impl round 1 P2-4)."""
+    d = getattr(scan, "deadline_last_s", None)
+    return 0.0 if d is None else max(0.0, float(scan.last_s) - float(d))
+
 def sample_window(samples, start: float, end: float, max_gap_s: float):
     """``(window, None)`` -- every STATE whose acquisition interval may meet ``[start, end]``, whatever its receipt
     order, with the last one wholly before, the first wholly after and every STATE received between them, none

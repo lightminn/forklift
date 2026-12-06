@@ -22,11 +22,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from forklift_core.live.inside_free_gate import BINDING_KEYS, sample_window
+from forklift_core.live.inside_free_gate import BINDING_KEYS, sample_window, span_margin
 
 STATES = ("unloaded", "loaded")
 ENDS = ("low", "high")
 MAX_GAP_S = 0.03  # the run-time gate's default STATE spacing (InsideFreeGate.max_gap_s)
+END_TOL_M = 0.003  # a shot's heights within this of its end (h - 10 mm / h + 10 mm; Codex PR-c2 impl round 1 P1-3)
+END_OFFSET_M = 0.010
 _ID_KEYS = (("vehicle_calibration", "vehicle_calibration"), ("boot_id", "boot_id"),
             ("lift_origin_count", "origin"), ("lift_epoch", "epoch"))
 
@@ -64,34 +66,47 @@ def _sample_row(s) -> dict:
             "mcu_time_us": s.mcu_time_us, "slot": s.slot}
 
 
-def _judge(sc: ShotScan, samples, counts_per_m):
+def has_beam_evidence(scan) -> bool:
+    """A beam that marks or clears something (valid, not masked): a scan without one is never placed by the operating
+    layer (``scans_empty``), so it is no evidence here either (Codex PR-c2 impl round 1 P1-2)."""
+    return bool(np.any(np.asarray(scan.valid, bool) & ~np.asarray(scan.self_hit, bool)))
+
+
+def _judge(sc: ShotScan, samples, board_calibration):
     if sc.scan is None:
         return None, sc.why or "no_layer_scan"
-    window, why = sample_window(samples, float(sc.scan.first_s), float(sc.scan.last_s), MAX_GAP_S)
+    if not has_beam_evidence(sc.scan):
+        return None, "empty_scan"
+    m = span_margin(sc.scan)
+    window, why = sample_window(samples, float(sc.scan.first_s) - m, float(sc.scan.last_s) + m, MAX_GAP_S)
     if why is not None:
         return None, why
     if not all(s.usable() for s in window):
         return None, "sample"
     if len({tuple(getattr(s, attr) for _k, attr in _ID_KEYS) for s in window}) != 1:
         return None, "identifiers_changed"
+    if int(window[0].vehicle_calibration) != int(board_calibration):
+        return None, "vehicle_file_differs_from_board"
     return window, None
 
 
 def shot_record(scans, samples, *, state: str, end: str, counts_per_m: float | None, lidar_sha256: str, mount,
-                body) -> dict:
+                body, board_calibration: int) -> dict:
     """The endpoint record of one shot (see the module text); ``usable`` False with the newest scan's ``reason`` when
-    no scan pairs. ``refused`` counts the reasons of the newer scans passed over."""
+    no scan pairs. ``refused`` counts the reasons of the newer scans passed over. ``board_calibration``: the short
+    calibration id (``calibration_id[:8]``) of the vehicle file whose ``counts_per_m`` converts the heights -- the
+    STATEs must carry the same, else the heights are another calibration's."""
     if state not in STATES or end not in ENDS:
         raise ValueError(f"state must be one of {STATES} and end one of {ENDS}")
     rec = {"t": "inside_free_4b_shot", "state": state, "end": end, "usable": False, "reason": None,
-           "counts_per_m": counts_per_m, "body": list(body), "mount": list(mount), "refused": {}}
+           "counts_per_m": counts_per_m, "board_calibration": int(board_calibration), "body": list(body), "mount": list(mount), "refused": {}}
     if counts_per_m is None:
         rec["reason"] = "counts_per_m_unmeasured"
         return rec
     refused: Counter = Counter()
     first_reason = None
     for sc in sorted(scans, key=lambda x: x.recv_ns, reverse=True):
-        window, why = _judge(sc, samples, counts_per_m)
+        window, why = _judge(sc, samples, board_calibration)
         if why is not None:
             refused[why] += 1
             first_reason = first_reason or why
@@ -111,8 +126,10 @@ def shot_record(scans, samples, *, state: str, end: str, counts_per_m: float | N
     return rec
 
 
-def approve(state: str, low: dict, high: dict, *, seen_clean: bool):
-    """``({"lift_m": [lo, hi], "binding": {...}}, None)`` or ``(None, why)``."""
+def approve(state: str, low: dict, high: dict, *, seen_clean: bool, travel_height_m: float):
+    """``({"lift_m": [lo, hi], "binding": {...}}, None)`` or ``(None, why)``. Each shot's heights must lie within
+    ``END_TOL_M`` of its end around ``travel_height_m`` (the work sheet's h): two ordered shots far from h prove
+    nothing about the heights the run travels at."""
     if not seen_clean:
         return None, "not_seen_clean"
     for rec, end in ((low, "low"), (high, "high")):
@@ -124,6 +141,11 @@ def approve(state: str, low: dict, high: dict, *, seen_clean: bool):
         return None, "returns_inside_body"
     if low["binding"] != high["binding"] or set(low["binding"]) != set(BINDING_KEYS):
         return None, "binding_differs"
+    h = float(travel_height_m)
+    for rec, end, why in ((low, -1, "low_end_off_target"), (high, 1, "high_end_off_target")):
+        target = h + end * END_OFFSET_M
+        if not all(abs(float(v) - target) <= END_TOL_M for v in rec["height_m"]):
+            return None, why
     lo, hi = float(low["height_m"][1]), float(high["height_m"][0])
     if not lo < hi:
         return None, "heights_not_ordered"
@@ -151,5 +173,9 @@ def write_layer_text(text: str, mapping: dict) -> str:
     if len(found) != 1:
         raise ValueError(f"expected one inside_free_observed line, found {len(found)}")
     m = found[0]
+    rest = text[m.end():].lstrip("\n").split("\n", 1)[0]
+    value = m.group(0).split(":", 1)[1].split("#", 1)[0].strip()
+    if not value or (rest.strip() and len(rest) - len(rest.lstrip(" ")) > len(m.group("indent"))):
+        raise ValueError("inside_free_observed spans several lines: edit it to one line first")
     line = f"{m.group('indent')}inside_free_observed: {json.dumps(mapping, sort_keys=True)}"
     return text[:m.start()] + line + text[m.end():]

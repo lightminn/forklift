@@ -287,8 +287,8 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
     # taken where it stands, the withdraw checked by the worker, plans asked on the applied correction's grid, and a
     # held stop in transport / return_home (a cusp miss held up to cusp_heading_pending_rad 0.08, a cusp stall, off the
     # path, a stall elsewhere) replanned from the measured pose after its 5 s stand, real_stop_replans (2) per mission
-    # (rules, Codex PR-b rounds 14-18). The synchronous cusp replan stays closed (max_cusp_replans 0); the operating
-    # full transport stays refused until PR-c.
+    # (rules, Codex PR-b rounds 14-18). The synchronous cusp replan stays closed (max_cusp_replans 0). PR-c2: the
+    # operating default is the full transport (--stop-at-lift for S10).
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
             "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
             "real_transport_core": True, "real_stop_replans": 2,
@@ -1995,6 +1995,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         loop.records = collections.deque(loop.records, maxlen=RUN_RECORDS_KEPT)
         box["loop"] = loop
         loop.inside_free = inside_gate  # PR-c1 C5: the loop feeds it the STATEs and the travel segments
+        if sources.client is Client.REAL:  # PR-c2 4b: the states the start warns about (none on the synthetic HIL)
+            loop.inside_free_unapproved = sorted({"unloaded", "loaded"} - set(
+                getattr(inside_gate, "approvals", None) or {}))
         arbiter.stop_evidence = lambda now: loop.physical_stop(now)
         if real_slam:
             # 6.1, 6: the session's start generation, before the first tick -- nothing is submitted before the

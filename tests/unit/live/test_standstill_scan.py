@@ -82,3 +82,20 @@ def test_the_full_transport_records_a_standstill_scan_at_lifted_and_at_settled()
     for x in rows:
         assert "reason" not in x, x  # a scan inside the still span was found
         assert x["still_since_s"] <= x["first_s"] < x["last_s"] <= x["time_s"]
+
+
+def test_s10_records_its_lifted_confirmation_before_the_end_resets_the_core():
+    # Codex PR-c2 impl round 1 P2-7: S10 ends on the tick its lifted confirmation is taken; the collection then resets
+    # the core's operator_checks, so the row is taken before the collection
+    from real_loop_rig import Rig
+    from test_real_loop_full_transport import run_until
+
+    r = Rig(frames=True, operator="confirm_all")
+    r.start()
+    r.loop.standstill = StandstillScans(SETTINGS)
+    r.events = []
+    r.loop.events = r.events.append
+    r.submit()
+    run_until(r, lambda rec: bool(r.loop.session.results))  # S10 ends at s10_lifted
+    rows = [e for e in r.events if e.get("t") == "standstill_scan"]
+    assert [x["kind"] for x in rows] == ["lifted"], rows

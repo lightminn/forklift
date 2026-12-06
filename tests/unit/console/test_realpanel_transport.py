@@ -29,7 +29,8 @@ out.req = [P.requestText(req("lifted", "full")), P.requestText(req("lifted", "s1
 out.warn = P.runWarningRows(st({warnings: [
     {kind: "duration_capped", computed_s: 4000, applied_s: 3600},
     {kind: "run_time_short", remaining_s: 120.5, budget_s: 300},
-    {kind: "withdraw_blocked"}, {kind: "loaded_stop_over_model"}],
+    {kind: "withdraw_blocked"}, {kind: "loaded_stop_over_model"},
+    {kind: "layer_inside_free_unconfirmed", states: ["loaded", "unloaded"]}],
   cap_zero: {check: "layer", direction: -1, reason: "occupied"}, record_close_pending: [7]}));
 out.noWarn = P.runWarningRows(st());
 out.scope = [P.scopeText(st({precondition_scope: {C5: "start_to_insert_corridor", C11: "test_pallet_mass_lift",
@@ -53,8 +54,9 @@ def test_the_transport_texts(tmp_path):
     assert "바닥" in settled and "포크" in withdrawn
     assert other == "other" and no_req == ""
     kinds = [r["key"] for r in out["warn"]]
-    assert kinds == ["duration_capped", "run_time_short", "withdraw_blocked", "loaded_stop_over_model", "cap_zero",
-                     "record_close"]
+    assert kinds == ["duration_capped", "run_time_short", "withdraw_blocked", "loaded_stop_over_model",
+                     "layer_inside_free_unconfirmed", "cap_zero", "record_close"]
+    assert "loaded, unloaded" in out["warn"][4]["text"] and "원격조종" in out["warn"][4]["text"]
     assert all(r["cls"] == "note" and r["text"] for r in out["warn"])
     assert "3600" in out["warn"][0]["text"] and "120" in out["warn"][1]["text"]
     assert out["noWarn"] == []

@@ -38,7 +38,12 @@ from forklift_core.control.drive_permission import (
     PermissionConfig,
     StoppingModel,
 )
-from forklift_core.live.inside_free_gate import BINDING_KEYS, Approval, InsideFreeGate
+from forklift_core.live.inside_free_gate import (
+    BINDING_KEYS,
+    Approval,
+    InsideFreeGate,
+    span_margin,
+)
 from forklift_core.perception.obstacle_grid import (
     FREE,
     OCCUPIED,
@@ -579,7 +584,7 @@ class RealLayer:
         if self.inside_free_gate is not None:
             # PR-c1 C5: the scan's whole beam span -- the last beam's range (deadline_last_s .. last_s) widens the
             # first beam's start by the same width -- judged by the gate; anything but "on" keeps the inside unfreed
-            margin = 0.0 if scan.deadline_last_s is None else max(0.0, float(scan.last_s) - float(scan.deadline_last_s))
+            margin = span_margin(scan)
             try:
                 verdict = str(self.inside_free_gate(float(scan.first_s), float(scan.last_s), margin))
             except Exception as exc:  # noqa: BLE001 -- a failing gate is an off verdict, never a FREE

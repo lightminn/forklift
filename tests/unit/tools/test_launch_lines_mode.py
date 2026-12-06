@@ -15,9 +15,21 @@ LAUNCH = re.compile(r"real_autonomy(\.py)?\b.*--run\b.*--client[ =]real|real_aut
 
 
 def launch_lines(text: str) -> list:
-    """The operating run's launch lines (``--run --client real``, not ``--precheck``), a backslash continuation joined."""
+    """The operating run's launch lines (``--run --client real``, not ``--precheck``), a backslash continuation joined
+    and a trailing ``# comment`` cut (a flag inside a comment is not given -- Codex PR-c2 impl round 1 P2-10)."""
     joined = re.sub(r"\\\n\s*", " ", text)
-    return [line for line in joined.splitlines() if LAUNCH.search(line) and "--precheck" not in line]
+    lines = [re.sub(r"(^|\s)#.*$", "", line) for line in joined.splitlines()]
+    return [line for line in lines if LAUNCH.search(line) and "--precheck" not in line]
+
+
+def scanned_files() -> list:
+    """The tracked files under SCANNED; without git (the ws1 test copy holds the tracked files only), every file."""
+    try:
+        out = subprocess.run(["git", "ls-files", *SCANNED], cwd=ROOT, capture_output=True, text=True, check=True)
+        return out.stdout.split()
+    except (OSError, subprocess.CalledProcessError):
+        return sorted(str(p.relative_to(ROOT)) for d in SCANNED if (ROOT / d).is_dir()
+                      for p in (ROOT / d).rglob("*") if p.is_file())
 
 
 def test_the_launch_line_pattern_finds_an_operating_run_and_its_mode():
@@ -27,13 +39,14 @@ def test_the_launch_line_pattern_finds_an_operating_run_and_its_mode():
     assert len(launch_lines(s10)) == 1 and "--stop-at-lift" in launch_lines(s10)[0]
     assert launch_lines(bare) == [bare.strip()]
     assert launch_lines(pre) == []
+    commented = "python tools/real_autonomy.py --run --client real --device D  # --stop-at-lift\n"
+    (line,) = launch_lines(commented)
+    assert "--stop-at-lift" not in line  # the flag in the comment is not given
 
 
 def test_every_operating_launch_line_names_its_mode():
-    files = subprocess.run(["git", "ls-files", *SCANNED], cwd=ROOT, capture_output=True, text=True,
-                           check=True).stdout.split()
     bare = []
-    for name in files:
+    for name in scanned_files():
         if not name.endswith(SUFFIXES) or name == "tools/real_autonomy.py":
             continue
         try:

@@ -73,3 +73,46 @@ def test_real_status_carries_the_live_warnings_and_the_zero_cap_now():
     assert st["cap_zero"] is None
     r.loop._cap_zero_note(2.0, ("layer", 1, "occupied", ("k", 1)))  # noqa: SLF001
     assert r.loop.real_status(r.now)["cap_zero"] == {"check": "layer", "direction": 1, "reason": "occupied"}
+
+
+def test_a_zero_cap_shows_only_while_the_tick_judges_it():
+    # Codex PR-c2 impl round 1 P2-8: a tick that returns before the obstacle step (a link or sensor error) leaves the
+    # last recorded zero cap behind -- the console shows the one judged this tick, never a stale one
+    r = rig(full_transport=True)
+    r.loop._cap_zero_note(2.0, ("layer", 1, "occupied", ("k", 1)))  # noqa: SLF001
+    assert r.loop.real_status(r.now)["cap_zero"]["reason"] == "occupied"
+    head = r.loop._head  # noqa: SLF001
+
+    def emergency_head(now_ns, t, interval, rec):  # the head's emergency branch: the control step is skipped
+        head(now_ns, t, interval, rec)
+        rec.branch, rec.reason = "emergency", "test:link"
+
+    r.loop._head = emergency_head  # noqa: SLF001
+    r.tick(1)
+    assert r.loop._cap_zero_last is not None  # noqa: SLF001 -- the record's dedup key stays as it was
+    assert r.loop.real_status(r.now)["cap_zero"] is None
+
+
+def test_the_full_transport_starts_with_the_unapproved_states_named():
+    # spec PR-c2 4b: before row 4b's approval, the full transport starts with layer_inside_free_unconfirmed only
+    r = rig(full_transport=True)
+    r.loop.inside_free_unapproved = ["loaded", "unloaded"]
+    r.loop.start_warnings(1.0)
+    (w,) = _warnings(r, "layer_inside_free_unconfirmed")
+    assert w["states"] == ["loaded", "unloaded"]
+    s10 = rig()
+    s10.loop.start_warnings(1.0)
+    assert _warnings(s10, "layer_inside_free_unconfirmed") == []
+
+
+def test_a_collected_result_goes_out_on_that_ticks_status():
+    # Codex PR-c2 impl round 1 P2-6: the next tick may close the session; the console must see the result first
+    r = rig()
+    r.loop.link.state_due = lambda now: False  # the status period never comes on its own
+    r.console_out.clear()
+    r.loop.session.results.append({"status": "done", "reason": "complete"})  # as a collection appends it
+    r.tick(1)
+    assert [m for m in r.console_out if m.get("t") == "real_status"], r.console_out
+    r.console_out.clear()
+    r.tick(1)
+    assert [m for m in r.console_out if m.get("t") == "real_status"] == []  # once per new result

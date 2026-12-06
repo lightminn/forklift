@@ -39,17 +39,17 @@ def states(t0, t1, step=0.02, **kw):
     return [sample(t0 + k * step, slot=k, **kw) for k in range(n)]
 
 
-def layer_scan(first, last, ranges=None, self_hit=None, n=8):
+def layer_scan(first, last, ranges=None, self_hit=None, n=8, deadline_last_s=None):
     a = np.linspace(-math.pi, math.pi, n, endpoint=False)
     r = np.full(n, 3.0) if ranges is None else np.asarray(ranges, float)
     sh = np.zeros(n, bool) if self_hit is None else np.asarray(self_hit, bool)
     return RealScan(sensor="lidar", first_s=first, last_s=last, angles_rad=a, ranges_m=r, valid=np.isfinite(r),
-                    self_hit=sh, limit_m=np.full(n, 5.7))
+                    self_hit=sh, limit_m=np.full(n, 5.7), deadline_last_s=deadline_last_s)
 
 
 def shot(scans, samples, state="unloaded", end="low"):
     return shot_record(scans, samples, state=state, end=end, counts_per_m=CPM, lidar_sha256=SHA, mount=MOUNT,
-                       body=BODY)
+                       body=BODY, board_calibration=77)
 
 
 def good(t=10.0, **kw):
@@ -113,7 +113,7 @@ def test_the_newest_scan_that_pairs_is_taken():
 
 def test_an_unmeasured_count_scale_approves_nothing():
     rec = shot_record([good()], states(9.8, 10.4), state="loaded", end="high", counts_per_m=None, lidar_sha256=SHA,
-                      mount=MOUNT, body=BODY)
+                      mount=MOUNT, body=BODY, board_calibration=77)
     assert rec["usable"] is False and rec["reason"] == "counts_per_m_unmeasured"
 
 
@@ -144,7 +144,7 @@ def rec_at(count_lo, count_hi=None, *, end, state="unloaded", boot=5, returns=0,
 def test_two_clean_usable_shots_with_the_same_binding_approve_the_heights_read():
     lo = rec_at(int(0.090 * CPM), int(0.0905 * CPM), end="low")
     hi = rec_at(int(0.1105 * CPM), int(0.110 * CPM), end="high")
-    approval, why = approve("unloaded", lo, hi, seen_clean=True)
+    approval, why = approve("unloaded", lo, hi, seen_clean=True, travel_height_m=0.100)
     assert why is None, why
     assert approval["lift_m"] == pytest.approx([0.0905, 0.110], abs=1e-5)  # low's highest, high's lowest
     assert approval["binding"] == lo["binding"] == hi["binding"]
@@ -157,7 +157,8 @@ def test_two_clean_usable_shots_with_the_same_binding_approve_the_heights_read()
     ({"hi_usable": False}, "shot_not_usable"),
     ({"hi_state": "loaded"}, "shot_state_or_end"),
     ({"swap": True}, "shot_state_or_end"),
-    ({"hi_count": int(0.08 * CPM)}, "heights_not_ordered"),
+    ({"hi_count": int(0.08 * CPM)}, "high_end_off_target"),
+    ({"hi_count": int(0.300 * CPM)}, "high_end_off_target"),  # ordered, but nowhere near h + 10 mm (round 1 P1-3)
 ])
 def test_anything_short_of_that_approves_nothing(change, reason):
     lo = rec_at(int(0.090 * CPM), end="low")
@@ -166,20 +167,20 @@ def test_anything_short_of_that_approves_nothing(change, reason):
                 state=change.get("hi_state", "unloaded"))
     if change.get("swap"):
         lo, hi = hi, lo
-    approval, why = approve("unloaded", lo, hi, seen_clean=change.get("seen_clean", True))
+    approval, why = approve("unloaded", lo, hi, seen_clean=change.get("seen_clean", True), travel_height_m=0.100)
     assert approval is None and why == reason
 
 
 def test_a_lidar_hash_differing_between_the_shots_approves_nothing():
     lo, hi = rec_at(int(0.090 * CPM), end="low"), rec_at(int(0.110 * CPM), end="high")
     hi["binding"]["lidar_sha256"] = "d" * 64
-    assert approve("unloaded", lo, hi, seen_clean=True) == (None, "binding_differs")
+    assert approve("unloaded", lo, hi, seen_clean=True, travel_height_m=0.100) == (None, "binding_differs")
 
 
 # --- into the layer file: the mapping the operating client reads ----------------------------------------------------
 def test_the_mapping_round_trips_through_the_operating_reader_and_keeps_the_other_state():
     lo, hi = rec_at(int(0.090 * CPM), end="low"), rec_at(int(0.110 * CPM), end="high")
-    approval, _ = approve("unloaded", lo, hi, seen_clean=True)
+    approval, _ = approve("unloaded", lo, hi, seen_clean=True, travel_height_m=0.100)
     m = layer_mapping(False, "unloaded", approval, lift_speed_bound_mps=0.03, reading_error_m=0.002)
     gate = inside_free_gate_from({"grid": {"inside_free_observed": m}}, counts_per_m=CPM, lidar_sha256=SHA)
     assert gate is not None and set(gate.approvals) == {"unloaded"}
@@ -203,3 +204,38 @@ def test_the_layer_text_changes_only_the_one_line_and_keeps_the_comments():
     assert out.count("\n") == text.count("\n")
     with pytest.raises(ValueError):
         write_layer_text(text + "  inside_free_observed: true\n", m)  # two such lines: never guess
+
+
+# --- Codex PR-c2 impl round 1 -----------------------------------------------------------------------------------------
+def test_a_scan_with_no_beam_evidence_approves_nothing():
+    sc = layer_scan(10.0, 10.1, ranges=np.full(8, np.inf))  # the operating layer drops it (scans_empty)
+    rec = shot([ShotScan(int(10.12e9), 3, "f" * 64, sc, None)], states(9.8, 10.4))
+    assert rec["usable"] is False and rec["reason"] == "empty_scan"
+
+
+def test_the_span_is_widened_as_the_run_time_gate_widens_it():
+    # the last beam's range (deadline_last_s .. last_s) widens both ends, as real_layer passes it to the gate (P2-4)
+    sc = layer_scan(10.0, 10.1, deadline_last_s=10.05)
+    s = states(9.8, 10.4)
+    s[8] = sample(s[8].rx_s, slot=s[8].slot, delay=None)  # rx 9.96: outside [10.0, 10.1], inside [9.95, 10.15]
+    rec = shot([ShotScan(int(10.12e9), 3, "f" * 64, sc, None)], s)
+    assert rec["usable"] is False and rec["reason"] == "sample", rec
+
+
+def test_a_vehicle_file_other_than_the_boards_calibration_approves_nothing():
+    # the height is converted with the given vehicle file's counts per metre: it must be the board's (P1-3)
+    rec = shot_record([good()], states(9.8, 10.4), state="unloaded", end="low", counts_per_m=CPM, lidar_sha256=SHA,
+                      mount=MOUNT, body=BODY, board_calibration=78)
+    assert rec["usable"] is False and rec["reason"] == "vehicle_file_differs_from_board"
+
+
+def test_a_low_end_away_from_h_minus_10_approves_nothing():
+    lo, hi = rec_at(int(0.050 * CPM), end="low"), rec_at(int(0.110 * CPM), end="high")
+    assert approve("unloaded", lo, hi, seen_clean=True, travel_height_m=0.100) == (None, "low_end_off_target")
+
+
+def test_a_mapping_spread_over_several_lines_is_never_half_replaced():
+    text = ("grid:\n  inside_free_observed:\n    reading_error_m: 0.002\n    lift_speed_bound_mps: null\n"
+            "  planning_memory: false\n")
+    with pytest.raises(ValueError):
+        write_layer_text(text, {"lift_speed_bound_mps": None, "reading_error_m": 0.002})

@@ -70,8 +70,9 @@ def test_the_shot_is_written_and_says_why_it_approves_nothing(tmp_path, capsys):
 
 
 def test_raw_source_frames_carry_their_refusal_from_the_operating_conversion():
-    cfg = tool.lidar_config(LIDAR, REPO / "config" / "real" / "vehicle.yaml",
-                            REPO / "config" / "real" / "obstacle_layer_real.yaml")
+    cfg, sha = tool.lidar_config(LIDAR, REPO / "config" / "real" / "vehicle.yaml",
+                                 REPO / "config" / "real" / "obstacle_layer_real.yaml")
+    assert sha == LIDAR_SHA  # the hash of the very bytes parsed
     rows = [{"t": "scan", "host_recv_ns": 10_000 * MS + k * 100 * MS,
              "frame": __import__("base64").b64encode(frame(k)).decode("ascii")} for k in range(sf.ESTABLISH_COUNT + 2)]
     scans = tool.shot_scans(rows, cfg)
@@ -97,7 +98,8 @@ def test_approve_writes_the_state_into_a_layer_file_the_operating_reader_takes(t
     hi = _write(tmp_path / "hi.json", rec_at(int(0.110 * CPM), end="high"))
     layer = tmp_path / "layer.yaml"
     layer.write_text((REPO / "config" / "real" / "obstacle_layer_real.yaml").read_text(encoding="utf-8"))
-    argv = ["approve", "--state", "unloaded", "--low", str(lo), "--high", str(hi), "--lift-speed-bound-mps", "0.03",
+    argv = ["approve", "--state", "unloaded", "--travel-height-m", "0.100", "--low", str(lo), "--high", str(hi),
+            "--lift-speed-bound-mps", "0.03",
             "--reading-error-m", "null", "--layer-config", str(layer)]
     assert tool.main(argv) == 2  # not seen clean: nothing written
     assert json.loads(capsys.readouterr().out)["refused"] == "not_seen_clean"
@@ -109,3 +111,53 @@ def test_approve_writes_the_state_into_a_layer_file_the_operating_reader_takes(t
     assert m["reading_error_m"] is None and m["lift_speed_bound_mps"] == 0.03
     gate = inside_free_gate_from({"grid": {"inside_free_observed": m}}, counts_per_m=CPM, lidar_sha256=SHA)
     assert set(gate.approvals) == {"unloaded"}
+
+
+# --- Codex PR-c2 impl round 1 -----------------------------------------------------------------------------------------
+def test_a_synthetic_frame_refuses_the_shot(tmp_path, capsys):
+    import base64
+
+    rows = [{"t": "scan", "host_recv_ns": 10_000 * MS + k * 100 * MS,
+             "frame": base64.b64encode(frame(k, synthetic=True)).decode("ascii")} for k in range(3)]
+    code, printed, out = run_shot(tmp_path, record(tmp_path, rows=rows), capsys)
+    assert code == 2 and printed["refused"] == "scan_synthetic" and not out.exists()
+
+
+def test_the_board_calibration_is_the_given_vehicle_files():
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+
+    cpm, board = tool._vehicle(REPO / "config" / "real" / "vehicle.yaml")  # noqa: SLF001
+    assert board == int(load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml").calibration_id[:8], 16)
+
+
+def test_approve_never_writes_a_layer_file_it_cannot_read_back(tmp_path, capsys):
+    lo = _write(tmp_path / "lo.json", rec_at(int(0.090 * CPM), end="low"))
+    hi = _write(tmp_path / "hi.json", rec_at(int(0.110 * CPM), end="high"))
+    layer = tmp_path / "layer.yaml"
+    text = "grid:\n  inside_free_observed:\n    reading_error_m: 0.002\n  planning_memory: false\n"
+    layer.write_text(text)
+    code = tool.main(["approve", "--state", "unloaded", "--travel-height-m", "0.100", "--low", str(lo), "--high",
+                      str(hi), "--seen-clean", "--lift-speed-bound-mps", "null", "--reading-error-m", "null",
+                      "--layer-config", str(layer)])
+    assert code == 2 and json.loads(capsys.readouterr().out)["refused"] == "layer_file_not_written"
+    assert layer.read_text() == text
+
+
+def test_capture_runs_the_observation_then_the_shot_on_its_record(tmp_path, monkeypatch, capsys):
+    calls = []
+
+    def fake_run(cmd, check):
+        calls.append(cmd)
+        out = Path(cmd[cmd.index("--out") + 1])
+        out.write_text(json.dumps({"t": "header", "synthetic": False,
+                                   "lidar": {"path": str(LIDAR), "sha256": LIDAR_SHA}}) + "\n")
+        return type("Done", (), {"returncode": 0})()
+
+    monkeypatch.setattr(tool.subprocess, "run", fake_run)
+    code = tool.main(["capture", "--device", "/dev/forklift-mcu", "--scan-socket", "/tmp/s.sock", "--state", "loaded",
+                      "--end", "high", "--dir", str(tmp_path / "4b")])
+    (cmd,) = calls
+    assert cmd[1].endswith("tools/real_observe.py") and "--scan-socket" in cmd and "--bench" not in cmd
+    assert cmd[cmd.index("--out") + 1].endswith("4b/loaded_high.jsonl")
+    rec = json.loads((tmp_path / "4b" / "loaded_high.json").read_text())
+    assert code == 2 and rec["state"] == "loaded" and rec["end"] == "high"  # no scans in the fake record

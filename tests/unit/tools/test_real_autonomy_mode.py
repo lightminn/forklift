@@ -204,3 +204,51 @@ def test_run_real_returns_the_final_verdict_the_console_was_shown(monkeypatch, t
     monkeypatch.setattr(tool, "_real_cleanup", cleanup)
     args = tool.build_parser().parse_args(["--run", "--client", "real", "--out-dir", str(tmp_path / "rec")])
     assert tool.run_real(args, transport_factory=lambda d: None) == 3
+
+
+# --- Codex PR-c2 impl round 1 P1-1: a direct caller gets the same mode refusals before anything is made ------------
+@pytest.mark.parametrize("extra,reason", [
+    (["--replay", "r.jsonl"], "real_with_replay"),
+    (["--hil"], "real_with_hil"),
+    (["--stop-at-lift", "--full-transport"], "stop_at_lift_and_full_transport"),
+])
+def test_a_direct_run_real_refuses_before_its_folder_is_made(tmp_path, capsys, extra, reason):
+    out = tmp_path / "rec"
+    args = tool.build_parser().parse_args(["--run", "--client", "real", "--out-dir", str(out), *extra])
+    assert tool.run_real(args, transport_factory=lambda d: None) == 2
+    assert reason in json.loads(capsys.readouterr().out)["refused"]
+    assert not out.exists()
+
+
+def test_a_direct_run_hil_refuses_both_flags_and_takes_the_hil_s10a(tmp_path, capsys):
+    args = tool.build_parser().parse_args(["--run", "--hil", "--stop-at-lift", "--full-transport",
+                                          "--out-dir", str(tmp_path / "rec")])
+    assert tool.run_hil(args) == 2
+    assert "stop_at_lift_and_full_transport" in json.loads(capsys.readouterr().out)["refused"]
+    ok = tool.build_parser().parse_args(["--run", "--hil"])
+    assert tool._resolve_or_refuse(ok) is None and ok.transport_mode == "full"  # noqa: SLF001
+
+
+def test_a_direct_precheck_refuses_both_flags_and_prints_the_mode(capsys):
+    args = tool.build_parser().parse_args(["--run", "--client", "real", "--precheck", "--device", "/dev/null",
+                                          "--stop-at-lift", "--full-transport"])
+    assert tool.run_real_precheck(args) == 2
+    assert json.loads(capsys.readouterr().out)["refused"] == ["stop_at_lift_and_full_transport"]
+
+
+@pytest.mark.parametrize("flags,refused", [([], True), (["--stop-at-lift"], False)])
+def test_an_early_insert_end_in_the_assemblys_own_options_refuses_the_full_transport(tmp_path, monkeypatch, flags,
+                                                                                       refused):
+    """Codex PR-c2 impl round 1 P2-10 (Ay-11): the refusal is checked on the options the assembly itself builds
+    (``core_options``, shared by the dry and the run assembly), not on hand-made ones."""
+    from forklift_core.live import real_run as rr
+
+    real = rr.core_options
+    monkeypatch.setattr(rr, "core_options", lambda *a, **k: {**real(*a, **k), "insert_end_here": True})
+    folder, map_id = bundle(tmp_path)
+    out = tmp_path / "rec.json"
+    code = tool.main(["--dry-assemble", "--s10a", str(filled(tmp_path, map_id)), "--map-bundle", str(folder),
+                      "--out", str(out), *flags])
+    rec = json.loads(out.read_text())
+    assert ("full_transport_needs_extract_handoff" in json.dumps(rec)) is refused, rec
+    assert (code != 0) is refused

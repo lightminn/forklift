@@ -554,14 +554,24 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
             r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
             assert r["t"] == "ack", r
             c.wait(lambda s: s["permit"]["state"] == "LATCHED", 60)
+            # PR-c2 "two results, in order" (Codex impl round 1 P2-10): the console still open over the end
+            run.bridge.closing()
+            code = run.finish(signal.SIGINT, timeout=60)
         finally:
             with contextlib.suppress(Exception):
                 c.close()
-            run.bridge.closing()
-            code = run.finish(signal.SIGINT, timeout=60)
+            if run.proc.poll() is None:
+                run.bridge.closing()
+                code = run.finish(signal.SIGINT, timeout=60)
         rows = run.rows()
         end = _events(rows, "end")[-1]
         assert code == 0, _explain(run)
+        # the console was shown the mission's result, then the session's final verdict -- the CLI's own exit
+        assert c.final is not None and c.final["exit"] == code and c.final["verdict"] == end["verdict"], c.final
+        kinds = [k for k, _ in c.seen]
+        assert kinds[-1] == "final" and kinds.count("final") == 1, kinds[-5:]
+        shown = [m for k, m in c.seen if k == "status" and m.get("end_reason") == "s10_lifted"]
+        assert shown, c.seen[-5:]  # the result reached the console before the final verdict
         assert end["closing"] == "confirmed" and end["record_incomplete"] is None, end
         assert [e["reason"] for e in end["results"]] == ["s10_lifted"], end
         perm = _events(rows, "permit")

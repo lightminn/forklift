@@ -117,6 +117,17 @@ def run_refused(device: str | None, out: Path | None) -> int:
 REAL_FIRST_STATE_S = 2.0
 
 
+def _resolve_or_refuse(args) -> str | None:
+    """The mode for any entry (``main`` or a direct caller of ``run_real`` / ``run_hil`` / ``run_real_precheck``): set
+    on ``args`` once resolved, else the refusal -- judged before anything is made (Codex PR-c2 impl round 1 P1-1)."""
+    if getattr(args, "transport_mode", None) is not None:
+        return None
+    mode, why = transport_mode(args)
+    if why is None:
+        args.transport_mode, args.full_transport = mode, mode == "full"
+    return why
+
+
 def run_real_precheck(args) -> int:
     """U1's real path (plan 2.1, 2.4): open, read the identity and the first STATE, judge, print, close. The transport
     is never granted and nothing is written to the board."""
@@ -131,8 +142,12 @@ def run_real_precheck(args) -> int:
     from forklift_core.live.synthetic import SyntheticRefused, device_identity  # noqa: F401 -- the pty refusal below
     from forklift_core.mcu_link.build_policy import Client
 
+    why = _resolve_or_refuse(args)
+    if why is not None:
+        _write({"run": False, "refused": [why], "opened": []}, None)
+        return 2
     record = {"run": False, "client": "real", "device": args.device, "opened": [],
-              "transport_mode": getattr(args, "transport_mode", None)}
+              "transport_mode": args.transport_mode}
     if args.out is not None and not _plain_output(args.out, args.device):
         # the record never goes to a device (the board itself or an alias of it): nothing is written anywhere
         _write({**record, "refused": ["out_not_a_regular_file"]}, None)
@@ -309,6 +324,12 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
     from forklift_core.live import real_run as rr
     from forklift_core.live.real_assembly import AssemblyRefused
 
+    refused = [why] if (why := _resolve_or_refuse(args)) is not None else []
+    refused += [f"real_with_{n}" for n, on in (("hil", bool(getattr(args, "hil", False))),
+                                                 ("replay", getattr(args, "replay", None) is not None)) if on]
+    if refused:  # a direct caller skips main's checks: these never reach a folder or a device (round 1 P1-1)
+        _write({"run": False, "refused": refused, "opened": []}, None)
+        return 2
     run_id = new_run_id()
     factory = transport_factory or _operating_factory(rlt, run_id)
     stop = threading.Event()
@@ -642,6 +663,10 @@ def _run_session(run, sources, duration_s, stop, record, held, end, duration=Non
                               {"computed_s": duration["computed_s"], "applied_s": duration["applied_s"]})
             except Exception as err:  # noqa: BLE001 -- the session row above holds the figures
                 end.setdefault("end_fields_error", f"duration_capped:{type(err).__name__}:{err}")
+        try:  # PR-c2 4b: the full transport without row 4b's approval starts with that warning
+            run.loop.start_warnings(run.loop._t(now))  # noqa: SLF001
+        except Exception as err:  # noqa: BLE001 -- a warning never stops the session
+            end.setdefault("end_fields_error", f"start_warnings:{type(err).__name__}:{err}")
         run.freeze_gc = True  # the start-up's objects frozen out of the collections, once before the first tick
         reason = run.run(float(duration_s), stop=stop, record=record)
     except Exception as err:  # noqa: BLE001 -- the closing below still runs while the link lives
@@ -1052,7 +1077,9 @@ def run_hil(args) -> int:
     sys.path.insert(0, str(REPO / "tools"))
     import real_loop_transport as rlt
 
-    refused = []
+    refused = [why] if (why := _resolve_or_refuse(args)) is not None else []
+    if args.s10a is None:
+        args.s10a = REPO / "config/real/s10a_hil.yaml"  # as main (a direct caller, round 1 P1-1)
     if args.device is not None:
         refused.append("device_with_hil")
     if args.hil_model is None:
@@ -1490,12 +1517,11 @@ def resolved_mode(args) -> str:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    mode, why = transport_mode(args)
+    why = _resolve_or_refuse(args)
     if why is not None:
         # printed only, before any branch can write --out or open a device (PR-c2 C6)
         _write({"run": False, "refused": [why], "opened": []}, None)
         return 2
-    args.transport_mode, args.full_transport = mode, mode == "full"
     if args.recovery_state is not None and not (args.run and args.hil and args.client != "real"):
         _write({"run": False, "refused": ["recovery_state_hil_only"], "opened": []}, None)
         return 2

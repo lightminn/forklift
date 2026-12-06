@@ -104,6 +104,7 @@ class Console:
 
     def __init__(self, port):
         self.port, self.status, self.replies, self.lease, self.token, self.epoch = port, None, {}, None, None, None
+        self.final, self.seen = None, []  # PR-c2: the session's real_final, and the status / final order received
         self._seq, self._rid = 0, 0
         self.loop = asyncio.new_event_loop()
         self._ready = threading.Event()
@@ -129,6 +130,10 @@ class Console:
                                                    "echo": {"state_seq": m.get("state_seq"), "token": m.get("token")}}))
                 elif m.get("t") == "real_status":
                     self.status = m
+                    self.seen.append(("status", dict(m.get("mission") or {})))
+                elif m.get("t") == "real_final":
+                    self.final = m
+                    self.seen.append(("final", m))
                 elif m.get("request_id") is not None:
                     self.replies[m["request_id"]] = m
         except Exception:  # noqa: BLE001 -- the runner closed the connection

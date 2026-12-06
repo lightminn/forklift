@@ -2,20 +2,20 @@
 """Row 4b: the inside-body FREE approval from four still shots (transport plan PR-c C-hw; docs/plans/2026-12-03-real-
 full-pipeline.md 5.1 row 4b). Before the precondition records, with the truck still:
 
-  1. start the A2M12 adapter on the SDK source (``FORKLIFT_SCAN_SOURCE=sdk tools/ros2_dev.sh scan-a2m12 <device>``) and, per
-     shot, record about 10 s on the observation link (DISARM only):
-       python tools/real_observe.py --device /dev/forklift-mcu --scan-socket /tmp/forklift-scan/scan.sock \\
-         --seconds 10 --out <dir>/unloaded_low.jsonl
-  2. turn it into an endpoint record (and a picture of the scan to look at):
-       python tools/hwday/inside_free_4b.py shot --record <dir>/unloaded_low.jsonl --state unloaded --end low \\
-         --out <dir>/unloaded_low.json
+  1. start the A2M12 adapter once on the SDK source: ``FORKLIFT_SCAN_SOURCE=sdk tools/ros2_dev.sh scan-a2m12 <device>``
+  2. per shot, one command -- a 10 s observation run on the DISARM-only link, then its endpoint record and a picture:
+       python tools/hwday/inside_free_4b.py capture --device /dev/forklift-mcu \\
+         --scan-socket /tmp/forklift-scan/scan.sock --state unloaded --end low --dir <dir>
+     (``shot --record <dir>/unloaded_low.jsonl ...`` redoes the second half from a kept record)
   3. after both ends of a state, look at both pictures: every beam that only seems to pass a mast, fork or load part
-     must be gone (self mask, height limit). Then:
-       python tools/hwday/inside_free_4b.py approve --state unloaded --low <dir>/unloaded_low.json \\
-         --high <dir>/unloaded_high.json --seen-clean --lift-speed-bound-mps <3b> --reading-error-m <3b>
+     must be gone (self mask, height limit). Then, with h the work sheet's travel height for that state:
+       python tools/hwday/inside_free_4b.py approve --state unloaded --travel-height-m <h> \\
+         --low <dir>/unloaded_low.json --high <dir>/unloaded_high.json --seen-clean \\
+         --lift-speed-bound-mps <3b> --reading-error-m <3b>
 
 ``approve`` writes the state into ``config/real/obstacle_layer_real.yaml`` (the other state kept) only when both shots
-are usable, seen clean, show no return inside the body outline and carry the same identifiers and LiDAR hash; the
+are usable, within 3 mm of h - 10 mm / h + 10 mm, seen clean, show no return inside the body outline and carry the
+same identifiers and LiDAR hash; the
 layer file's hash changes, so the precondition records come after. Exit 0 written, 2 refused (printed with why).
 """
 
@@ -25,6 +25,9 @@ import argparse
 import base64
 import hashlib
 import json
+import math
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -50,23 +53,31 @@ LAYER = REPO / "config" / "real" / "obstacle_layer_real.yaml"
 
 
 def lidar_config(lidar_path, vehicle_path, layer_path):
-    """The config the observation run judged with (``real_observe.observe_lidar_config_and_sha``) and its hash."""
+    """``(config, sha256)``: the config the observation run judged with (``real_observe.observe_lidar_config_and_sha``)
+    and the hash of the very bytes it parsed."""
     import real_observe
 
     ns = argparse.Namespace(lidar_config=str(lidar_path), vehicle=str(vehicle_path), layer_config=str(layer_path))
-    return real_observe.observe_lidar_config_and_sha(ns)[0]
+    return real_observe.observe_lidar_config_and_sha(ns)
+
+
+class SyntheticFrame(Exception):
+    """A simulator-marked scan frame: an operating run ends on one (``scan_synthetic``), so no shot takes it."""
 
 
 def shot_scans(rows, cfg) -> list:
     """Every recorded scan frame through one ScanFeed in record order (its verdicts as the run made them) and the
-    operating ``to_layer_scan`` on the host's monotonic clock (seconds)."""
+    operating ``to_layer_scan`` on the host's monotonic clock (seconds). A synthetic frame raises SyntheticFrame."""
     feed, out = ScanFeed(), []
     for row in rows:
         if row.get("t") != "scan":
             continue
         data = base64.b64decode(row["frame"])
         recv = int(row["host_recv_ns"])
+        before = feed.synthetic_frames
         scan, why = feed.judge(data, recv)
+        if feed.synthetic_frames != before or (scan is not None and scan.meta.get("synthetic")):
+            raise SyntheticFrame(row.get("host_recv_ns"))
         layer = None
         if scan is not None:
             layer, why = to_layer_scan(scan, cfg, 0)
@@ -77,7 +88,10 @@ def shot_scans(rows, cfg) -> list:
 
 def lift_samples(rows) -> list:
     """The recorded STATEs as the run-time gate's samples (receipt time and delay bound on the host's clock)."""
-    return [LiftSample(rx_s=int(r["host_ns"]) / 1e9, delay_s=r.get("delay_bound_s"), boot_id=int(r["boot_id"]),
+    def delay(v):  # as the run: no bound, or not a finite one, is none (real_loop._inside_free_sample)
+        return None if v is None or not math.isfinite(float(v)) else float(v)
+
+    return [LiftSample(rx_s=int(r["host_ns"]) / 1e9, delay_s=delay(r.get("delay_bound_s")), boot_id=int(r["boot_id"]),
                        vehicle_calibration=int(r["vehicle_calibration"]), count=int(r["lift_count"]),
                        origin=int(r["lift_origin_count"]), epoch=int(r["lift_epoch"]), status=int(r["lift_status"]),
                        age_us=int(r["lift_count_age_us"]), mcu_time_us=int(r["mcu_time_us"]),
@@ -85,11 +99,13 @@ def lift_samples(rows) -> list:
             for r in rows if r.get("t") == "state"]
 
 
-def _counts_per_m(vehicle_path):
+def _vehicle(vehicle_path):
+    """``(counts_per_m or None, the short calibration id STATE carries for this file)``."""
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
-    lift = load_real_vehicle(vehicle_path).lift
-    return float(lift.counts_per_m) if lift.measured("turns_per_m") else None
+    v = load_real_vehicle(vehicle_path)
+    cpm = float(v.lift.counts_per_m) if v.lift.measured("turns_per_m") else None
+    return cpm, int(v.calibration_id[:8], 16)  # FW_VEHICLE_CALIBRATION_ID_U32 (tools/real_vehicle_header.py)
 
 
 def _body(layer_path):
@@ -143,14 +159,17 @@ def cmd_shot(args) -> int:
     want = (head.get("lidar") or {}).get("sha256")
     if not want:
         return _refuse("record_without_lidar_sha256")
-    lidar_sha = hashlib.sha256(Path(args.lidar_config).read_bytes()).hexdigest()
+    cfg, lidar_sha = lidar_config(args.lidar_config, args.vehicle, args.layer_config)
     if lidar_sha != want:
         return _refuse("lidar_file_differs_from_record", record=want, file=lidar_sha)
-    cfg = lidar_config(args.lidar_config, args.vehicle, args.layer_config)
-    scans = shot_scans(rows, cfg)
-    rec = shot_record(scans, lift_samples(rows), state=args.state, end=args.end,
-                      counts_per_m=_counts_per_m(args.vehicle), lidar_sha256=lidar_sha,
-                      mount=list(cfg.mount), body=_body(args.layer_config))
+    try:
+        scans = shot_scans(rows, cfg)
+    except SyntheticFrame:
+        return _refuse("scan_synthetic")
+    cpm, board = _vehicle(args.vehicle)
+    rec = shot_record(scans, lift_samples(rows), state=args.state, end=args.end, counts_per_m=cpm,
+                      lidar_sha256=lidar_sha, mount=list(cfg.mount), body=_body(args.layer_config),
+                      board_calibration=board)
     rec.update(observe_record={"path": str(args.record), "sha256": hashlib.sha256(raw).hexdigest()},
                lidar_sha256=lidar_sha, lidar_path=str(args.lidar_config))
     out = Path(args.out)
@@ -170,19 +189,48 @@ def _num_or_null(text: str):
 def cmd_approve(args) -> int:
     low = json.loads(Path(args.low).read_text(encoding="utf-8"))
     high = json.loads(Path(args.high).read_text(encoding="utf-8"))
-    approval, why = approve(args.state, low, high, seen_clean=args.seen_clean)
+    approval, why = approve(args.state, low, high, seen_clean=args.seen_clean, travel_height_m=args.travel_height_m)
     if why is not None:
         return _refuse(why)
     import yaml
+
+    from forklift_core.live.real_layer import inside_free_gate_from
 
     path = Path(args.layer_config)
     text = path.read_text(encoding="utf-8")
     current = ((yaml.safe_load(text) or {}).get("grid") or {}).get("inside_free_observed")
     mapping = layer_mapping(current, args.state, approval, lift_speed_bound_mps=args.lift_speed_bound_mps,
                             reading_error_m=args.reading_error_m)
-    path.write_text(write_layer_text(text, mapping), encoding="utf-8")
+    try:
+        new_text = write_layer_text(text, mapping)
+        parsed = yaml.safe_load(new_text)
+        if parsed["grid"]["inside_free_observed"] != mapping:
+            raise ValueError("the written mapping does not read back")
+        inside_free_gate_from(parsed, counts_per_m=1.0, lidar_sha256=approval["binding"]["lidar_sha256"])
+    except (ValueError, KeyError, TypeError, yaml.YAMLError) as err:  # never a file the operating reader refuses
+        return _refuse("layer_file_not_written", error=str(err))
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(new_text, encoding="utf-8")
+    os.replace(tmp, path)
     print(json.dumps({"result": "written", "state": args.state, "approval": approval, "layer": str(path)}))
     return 0
+
+
+def cmd_capture(args) -> int:
+    """One shot, one command: the observation run (DISARM only, the scan socket the SDK-source adapter sends to), then
+    ``shot`` on its record. The record is kept beside the endpoint record."""
+    folder = Path(args.dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = folder / f"{args.state}_{args.end}"
+    record = stem.with_suffix(".jsonl")
+    obs = [sys.executable, str(REPO / "tools" / "real_observe.py"), "--device", args.device, "--out", str(record),
+           "--seconds", str(args.seconds), "--scan-socket", args.scan_socket, "--lidar-config", str(args.lidar_config),
+           "--vehicle", str(args.vehicle), "--layer-config", str(args.layer_config)]
+    done = subprocess.run(obs, check=False)
+    if done.returncode != 0:
+        return _refuse("observe_failed", exit=done.returncode, record=str(record))
+    args.record, args.out = str(record), str(stem.with_suffix(".json"))
+    return cmd_shot(args)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -196,8 +244,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--lidar-config", default=str(LIDAR))
     s.add_argument("--vehicle", default=str(VEHICLE))
     s.add_argument("--layer-config", default=str(LAYER))
+    c = sub.add_parser("capture", help="one observation run + its endpoint record (one command per shot)")
+    c.add_argument("--device", required=True)
+    c.add_argument("--scan-socket", required=True)
+    c.add_argument("--state", required=True, choices=STATES)
+    c.add_argument("--end", required=True, choices=ENDS)
+    c.add_argument("--dir", required=True, help="the 4b folder: <state>_<end>.jsonl / .json / .png")
+    c.add_argument("--seconds", type=float, default=10.0)
+    c.add_argument("--lidar-config", default=str(LIDAR))
+    c.add_argument("--vehicle", default=str(VEHICLE))
+    c.add_argument("--layer-config", default=str(LAYER))
     a = sub.add_parser("approve", help="a state's two endpoint records -> the layer file's mapping")
     a.add_argument("--state", required=True, choices=STATES)
+    a.add_argument("--travel-height-m", required=True, type=float, help="the work sheet's travel height h for it")
     a.add_argument("--low", required=True)
     a.add_argument("--high", required=True)
     a.add_argument("--seen-clean", action="store_true",
@@ -210,7 +269,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    return cmd_shot(args) if args.cmd == "shot" else cmd_approve(args)
+    return {"shot": cmd_shot, "capture": cmd_capture, "approve": cmd_approve}[args.cmd](args)
 
 
 if __name__ == "__main__":

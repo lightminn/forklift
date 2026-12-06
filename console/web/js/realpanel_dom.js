@@ -309,6 +309,14 @@ export function renderRealPanel(m, clientId) {
   const el = $("real-panel");
   if (!el) return;
   const st = m.session.realStatus;
+  const finalOnly = !panelShown(st) && finalText(m.session.realFinal);
+  if (finalOnly) {
+    // a session that ended before its first status still shows its final verdict (Codex PR-c2 impl round 1 P2-6)
+    if (m.realPanel) m.realPanel.confirmRegion = null;
+    el.hidden = false;
+    $("rp-status").textContent = finalOnly;
+    return;
+  }
   el.hidden = !panelShown(st);
   if (el.hidden) {
     if (m.realPanel) m.realPanel.confirmRegion = null; // a new session without a status: no old region on the map
