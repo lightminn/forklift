@@ -58,6 +58,8 @@ librealsense의 Jetson 설치 문서는 참고 절차를 제공하지만 Orin Na
 
 ⚠️ **각 분해능은 회전 속도에 따라 달라진다.** 표의 0.225°는 표본율 16 K 를 기본 10 Hz 로 나눈 값(회전당 1,600점)이다. 같은 센서라도 5 Hz 에서는 0.1125°, 15 Hz 에서는 0.3375° 가 된다. 두 값을 독립된 사양처럼 읽지 않는다.
 
+**스캔 모드별 응답(2026-12-07 확인, 우리 장치 실측 아님).** 공개된 A2M12 실측(펌웨어 1.32, model 0x2C, hw 6 — [takumi-abe/M5Stack_RPLiDAR](https://github.com/takumi-abe/M5Stack_RPLiDAR#a2m12-scan-modes-observed))에서 Standard 는 `0x81`·252 µs(3,968 표본/s), Express `0x82`·126 µs, Boost·Sensitivity `0x84`(Ultra capsule)·63 µs, Stability `0x84`·100 µs 였다. 데이터시트(2022-04 판)는 Enhanced 모드 16 kHz·0.225° 만 적는다. 고정 커밋 `sllidar_node` 의 `angle_compensate` 는 회전당 360 × ⌊표본/회전 ÷ 360 + 1⌋ 슬롯을 내고(10 Hz 에서 Sensitivity 1,800, Standard 720), 한 표본이 그 배수만큼 이웃 슬롯을 채운다 — 슬롯 수는 독립 표본 수가 아니다. 운용 모드는 `config/real/lidar.yaml` `scan_mode` 한 곳이고, Ultra 응답이면 패치 0003 이 무반사를 표시하지 못해(nan0) 하드웨어 날 첫 확인에서 Standard 로 바꾼다([계획](plans/2026-12-07-scan-standard-mode-c14-key.md)).
+
 `config/isaac_slam_lidar.yaml` 주석에는 아직 "A2M12 is the likely subvariant, not a purchase" 가 남아 있다. 그 파일은 근접 추적 실측 주행항(`near_field_drive_terms*.json` 의 `argument lidar`)과 재위치 판정 지문(`tools/reloc_judge.py`)에 내용 해시로 묶여 있어, 주석만 고쳐도 기존 계약이 어긋난다. 그 파일을 다른 이유로 고칠 때 함께 고친다. 보유 사실은 이 문서가 정본이다.
 
 **시뮬레이션 설정과 비교하지 않는다.** `sim/gazebo/scene_config.yaml` 의 LiDAR(회전당 360점·5 Hz)는 2026-09-10 에 승인·동결된 **단발 기준 실험**의 값이다. 설계 문서가 "범용 2D scan 을 쓰며 RPLIDAR SKU 충실도를 주장하지 않는다"고 명시했고, `build_sensor_world.py` 는 이 값이 조금이라도 다르면 거부하며 생성물 SHA-256 이 시험에 고정돼 있다. 즉 실기 사양에 맞출 대상이 아니다. 현재 장면 촬영 경로인 `build_scene_world.py` 에는 LiDAR 자체가 없다(RGB-D 만). 실제 스캔 설정은 장비 입고 후 `sllidar_ros2` 로 정하고 별도 검증 기록에 남긴다.

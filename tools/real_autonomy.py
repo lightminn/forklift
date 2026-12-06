@@ -1040,7 +1040,8 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         layer=args.layer, budget=args.budget,  # as the operating run (Codex flaky-tests round 1 P2)
                         map_bundle=args.map_bundle, hil=True, replay=args.replay, lidar_config=args.lidar_config,
                         imu_config=args.imu_config, allow_synthetic=bool(args.allow_synthetic),
-                        full_transport=bool(getattr(args, "full_transport", False)))
+                        full_transport=bool(getattr(args, "full_transport", False)),
+                        layer_file_inside_free=bool(getattr(args, "layer_file_inside_free", False)))
     try:
         prep = rr.prepare_run(paths, stop=stop)
     except AssemblyRefused as err:
@@ -1354,6 +1355,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--full-transport", action="store_true",
                     help="--run --hil: the full transport mission (S10's stop at the carry height off; transport plan "
                          "PR-a -- refused elsewhere until PR-c)")
+    ap.add_argument("--layer-file-inside-free", action="store_true",
+                    help="--run --hil: keep the layer file's inside-body value (the synthetic HIL otherwise frees the "
+                         "body's cells on the beams alone; transport plan PR-c1 C5)")
     ap.add_argument("--recovery-state", default=None,
                     help="--run --hil: take the durable recovery record's claim on the pty, the record in this "
                          "directory (a run's own, never the vehicle's; transport plan PR-a 6)")

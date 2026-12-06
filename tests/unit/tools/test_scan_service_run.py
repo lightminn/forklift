@@ -224,6 +224,9 @@ def test_the_wrapper_waits_for_docker_the_image_and_the_device_then_restarts_on_
     assert code == 1, err
     final = _service_state(rig)
     assert final["state"] == "exited" and final["reason"] == "driver_stalled:raw"
+    # the checkout this start ran from (tools/hwday/scan_service_mode.sh, Codex impl r2 P2-2); its mode and lidar.yaml
+    # hash are the launcher's scan_launch.json (r3 P2-1), not a second read here
+    assert final["repo"] == str(REPO) and "lidar_sha256" not in final
     docker = (rig["tmp"] / "log.docker").read_text().splitlines()
     assert docker[0] == "docker rm -f forklift-scan"  # a container a killed wrapper left goes first
     assert docker[-1] == "docker rm -f forklift-scan"  # and on the way out
@@ -429,3 +432,20 @@ def test_adapters_publishing_an_old_run_id_after_the_launch_are_a_restart(rig):
     _ready(rig)
     code, _out, err = run_wrapper(rig, extra_env={"FAKE_RUN_ID": "e" + "0" * 31})
     assert code == 1 and _service_state(rig)["reason"] == "run_id:raw", err
+
+
+
+def test_an_ending_run_says_stopping_before_its_clean_up(tmp_path):
+    """Codex implementation r3 P2-2: last good frame -> launcher exits -> a slow clean-up. The run's last row before
+    the clean-up is "stopping", so a reader never takes the earlier "running" row as a live driver."""
+    svc = object.__new__(ss.Service)
+    svc.child, svc.run_id, svc.launched, svc.scan_dir = None, "a" * 32, {"repo": "/r"}, tmp_path
+    rows = []
+    svc.state = lambda state, **kw: rows.append(state)
+
+    def slow_rm(*args, **kw):
+        rows.append("docker rm")
+        return 0
+    svc._docker = slow_rm
+    svc._end("launcher_exited:1", 1)
+    assert rows == ["stopping", "docker rm", "exited"]

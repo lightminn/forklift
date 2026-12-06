@@ -31,6 +31,8 @@ items:
   firmware_build: null     # C12: product string, the header's calibration id, readback sha256, board lift limit
   stop_model: null         # C13: the S5 stop model the layer uses (obstacle_layer_real.yaml latency/decel)
   jetson_load: null        # C14: one host, 50 Hz tick, STATE 50 ms, the 25 ms gate (>= 500 gate samples, provisional)
+                           #   binds: stop_files, scan_image_tag, scan_image (the ID that ran), scan_mode, scan_ranges
+                           #   (nr1 / nan0 as that run's scan_sdk_info said), no_return_policy_sha256 (2026-12-07)
 # until: S8 (obstacle_layer.yaml's provenance and the evidence document): the judgement does not compare "until" or
 # the value -- the lead removes or re-approves this exception at S8 or on any change of overdue_end
 config_exceptions:

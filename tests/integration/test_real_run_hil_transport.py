@@ -29,7 +29,7 @@ pytest.importorskip("websockets")
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 from test_real_run_hil import (  # noqa: E402,F401 -- mcu_model is the module's fixture
-    Console, Runner, complete, end_of, events, explained, frame_purpose, mcu_model, start_s10)
+    Console, Runner, complete, end_of, events, explained, frame_purpose, mcu_model, model_complete, start_s10)
 
 from forklift_core.live import recovery_record as rec  # noqa: E402
 
@@ -350,3 +350,70 @@ def test_a_missing_or_broken_record_opens_unconfirmed_and_nothing_moves(mcu_mode
     after = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
     assert after.status == "open" and after.opened["previous"] == case, after
     assert end_of(rows)["claim_released"] is True
+
+
+def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tmp_path):
+    """PR-c1 C5 (Cx2-P2-2): ``--layer-file-inside-free`` keeps the synthetic HIL run on the layer file's value -- the
+    assembled grid frees nothing inside the body (the file has no 4b mapping, so no per-scan gate either) -- and one
+    full transport runs on it and is recorded (plan: "runs one full transport and records it").
+
+    Recorded outcome (ws1 job 25551, 2026-12-07): the pallet is delivered (lower, withdraw, settle) and the return
+    stops at a cusp, ``obstacle_no_progress in return_home`` at 388 s -- the cells the body covered stay unknown
+    without the inside-body FREE (the 2026-12-06 ``hold:unknown``), which is what the real truck meets before row 4b
+    approves a range. ws1 job 25553 released the same cusp by a stop_replan and completed (463 s). The test holds
+    what the lead's rule for that day allows (2026-12-07: a return stopped by ``obstacle_no_progress`` is finished by
+    teleop, in the ``withdraw_blocked`` frame): the delivery with its ``withdrawn`` answer taken, a closed and complete
+    record in either case, and then the completion or that return-phase obstacle end only (Codex PR-c1 impl round 4
+    P2)."""
+    out, state = tmp_path / "run", tmp_path / "state"
+    out.mkdir()
+    closed_record(state)
+    run = Runner(mcu_model, out, duration_s=FULL_DURATION_S,
+                 extra_args=[*args_for(state), "--layer-file-inside-free"])
+    code = None
+    with session(run) as c, explained(run):
+        start_s10(c, answer=False)
+        answered = answer_until_ended(c, run, FULL_DURATION_S - 60)
+        try:
+            code = run.finish(timeout=60)
+        except subprocess.TimeoutExpired:
+            code = run.finish(signal.SIGTERM, timeout=30)
+    rows = run.rows()
+    cfg = events(rows, "inside_free_config")
+    assert cfg == [{"t": "inside_free_config", "grid": False, "per_scan_gate": False, "keep_file": True}], cfg
+    story = f"{transport_story(rows)}; runner exit {code}"
+    print(f"-- the transport on the layer file's value: {story}")
+    assert {"lifted", "settled", "withdrawn"} <= set(answered), (answered, story)  # delivered and withdrawn
+    final = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
+    assert final.status == "closed" and final.closed["how"] == "withdrawn", (final, story)  # closed on disk, either way
+    end = end_of(rows)
+    assert end["record_incomplete"] is None, f"inconclusive: host record {end['record_incomplete']}"
+    model_complete(end)
+    assert end.get("closing") == "confirmed", story  # the closing DISARM confirmed whichever way it ended
+    assert end.get("claim_released") is True, story  # the device handed back (teleop takes it next; round 6 P2)
+    results = end.get("results") or []
+    last = results[-1] if results else {}
+    if (last.get("outcome"), last.get("reason")) == ("done", "complete"):
+        assert code == 0 and end["reason"] == "mission_done", story
+    else:
+        # the only other end the lead's rule covers: the return stopped by the obstacle handling (then teleop) --
+        # ``obstacle_no_progress`` (job 25551), or the tracking timeout after the obstacle holds stalled it (job 25557:
+        # its last ticks alternate a creep and ``hold:occupied`` until the timeout); either needs the holds in the
+        # return's last ticks, so another tracking failure is not taken for it
+        assert last.get("outcome") == "cancelled", story
+        reason = str(last.get("reason"))
+        assert reason.endswith(("obstacle_no_progress in return_home", "Tracking timeout in return_home")), story
+        # held to the end (Codex PR-c1 impl round 5 P2): most of the return's last 4 s (200 ticks) are permission holds,
+        # one of them among its last 10 ticks -- a stall by the obstacle handling, not another tracking failure
+        ret = [r for r in events(rows, "tick") if r.get("phase") == "return_home"]
+        ends_ = [i for i, r in enumerate(ret) if r.get("branch") == "emergency"]
+        assert ends_, story
+        last_ = ret[:ends_[0]][-200:]  # up to the ending tick (the ticks after it are the closing's)
+
+        def obstacle_hold(r):
+            # the permission's holds: a cell occupied or unknown, or its allowed speed under the measured bound (job
+            # 25561's obstacle_no_progress: its last 200 ticks all hold:measured_over_allowed, the truck standing)
+            return str(r.get("reason")).startswith(("hold:occupied", "hold:unknown", "hold:measured_over_allowed"))
+        assert len(last_) == 200 and sum(map(obstacle_hold, last_)) >= 100, story
+        assert any(map(obstacle_hold, last_[-10:])), story
+        assert code == 1, story

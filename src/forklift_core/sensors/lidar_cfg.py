@@ -127,6 +127,11 @@ class LidarConfig:
     no_return_clear_m: float = 0.0
     no_return_ring_margin_m: float = 0.0
     no_return: NoReturnPolicy | None = None
+    # 2026-12-07 (docs/plans/2026-12-07-scan-standard-mode-c14-key.md): lidar.yaml scan_mode -- the sllidar_node mode
+    # the launcher runs -- and what that mode's scan_sdk_info should show (scan_modes: ans_type, sample_period_us;
+    # public figures, not our device's). None: a file without the key (test fixtures; the launcher refuses it)
+    scan_mode: str | None = None
+    scan_mode_facts: tuple = ()  # ((key, value), ...) sorted, like applies_to
 
     @property
     def bound_usable(self) -> bool:
@@ -208,6 +213,31 @@ def _timing_basis(t: dict, err) -> dict:
             "timing_doc": doc if isinstance(doc, str) else None, "applies_to": tuple(sorted(applies.items()))}
 
 
+def _scan_mode(raw: dict, timing: dict) -> dict:
+    """lidar.yaml ``scan_mode`` and its ``scan_modes`` row (2026-12-07 plan 2-4): the mode must be a row, each row an
+    answer type and a sample period; a bound's ``applies_to.ans_type`` must be the mode's (a bound taken in one mode is
+    never written for another -- frame_bound would only find every frame ``source_mismatch``)."""
+    if "scan_mode" not in raw:
+        if "scan_modes" in raw:
+            raise ValueError("lidar config: scan_modes without scan_mode")
+        return {}
+    mode, rows = raw["scan_mode"], raw.get("scan_modes")
+    if not isinstance(rows, dict) or not rows:
+        raise ValueError("lidar config: scan_mode needs a scan_modes table")
+    for name, row in rows.items():
+        if not (isinstance(name, str) and isinstance(row, dict) and set(row) == {"ans_type", "sample_period_us"}
+                and _fact_ok("ans_type", row["ans_type"]) and _fact_ok("sample_period_us", row["sample_period_us"])):
+            raise ValueError(f"lidar config: scan_modes.{name} must give ans_type and sample_period_us")
+    if not isinstance(mode, str) or mode not in rows:
+        raise ValueError(f"lidar config: scan_mode must be one of {sorted(rows)}")
+    applies = timing.get("applies_to")
+    if isinstance(applies, dict) and "ans_type" in applies and applies["ans_type"] != rows[mode]["ans_type"]:
+        raise ValueError(f"lidar config: timing.applies_to.ans_type {applies['ans_type']:#x} is not scan_mode "
+                         f"{mode}'s {rows[mode]['ans_type']:#x}" if isinstance(applies["ans_type"], int)
+                         else "lidar config: timing.applies_to.ans_type is not the scan_mode's")
+    return {"scan_mode": mode, "scan_mode_facts": tuple(sorted(rows[mode].items()))}
+
+
 def load_lidar_config(path: str | Path = LIDAR_YAML) -> LidarConfig:
     return lidar_config_from(yaml.safe_load(Path(path).read_text(encoding="utf-8")))
 
@@ -248,6 +278,7 @@ def lidar_config_from(raw) -> LidarConfig:
         scan_period_s=period,
         first_beam_err_s=err,
         **_timing_basis(t, err),
+        **_scan_mode(raw, t),
     )
 
 
