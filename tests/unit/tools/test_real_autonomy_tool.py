@@ -62,7 +62,9 @@ def test_a_filled_configuration_assembles_and_plans_its_reference_on_the_map(tmp
     folder, map_id = bundle(tmp_path)
     code, rec = run("--s10a", str(filled(tmp_path, map_id)), "--map-bundle", str(folder), out=tmp_path / "a.json")
     assert code == 0 and rec["assembled"] is True and rec["check_plan"] == "success", rec
-    assert rec["options"]["dt"] == 1 / 50 and rec["options"]["s10_stop_at_lift"] is True
+    # PR-c2 C6: the full transport is the default
+    assert rec["options"]["dt"] == 1 / 50 and rec["options"]["s10_stop_at_lift"] is False
+    assert rec["transport_mode"] == "full"
     caps = rec["curvature_caps"]
     assert caps["planner"] == caps["travel"] == caps["tracker"] == caps["preview"]
     assert rec["ready"].startswith("not_ready") and set(rec["hashes"]) == {"s10a", "settings", "vehicle"}
@@ -729,21 +731,12 @@ def test_the_imu_device_names_one_device(tmp_path, capsys):
     capsys.readouterr()
 
 
-# --- transport plan PR-a 1: --full-transport on the HIL run only (PR-c opens it on the operating run) ---------------
-@pytest.mark.parametrize("argv", [
-    ["--dry-assemble"],
-    ["--run", "--client", "real", "--precheck", "--device", "/dev/null"],
-    ["--run", "--client", "real", "--device", "/dev/null"],
-])
-def test_full_transport_is_refused_outside_the_hil_run(tmp_path, capsys, argv):
-    assert tool.main([*argv, "--full-transport"]) == 2
-    rec = json.loads(capsys.readouterr().out)
-    assert rec["refused"] == ["real_full_transport_before_pr_c"] and rec["opened"] == []
-
-
-def test_full_transport_parses_off_by_default():
-    assert tool.build_parser().parse_args(["--dry-assemble"]).full_transport is False
+# --- transport plan PR-a 1 / PR-c2 C6: the flags parse off; the resolved mode is in test_real_autonomy_mode.py --------
+def test_full_transport_and_stop_at_lift_parse_off_by_default():
+    a = tool.build_parser().parse_args(["--dry-assemble"])
+    assert a.full_transport is False and a.stop_at_lift is False
     assert tool.build_parser().parse_args(["--run", "--hil", "--full-transport"]).full_transport is True
+    assert tool.build_parser().parse_args(["--run", "--hil", "--stop-at-lift"]).stop_at_lift is True
 
 
 def test_the_operating_board_opens_with_the_runs_recovery_claim(monkeypatch):

@@ -657,15 +657,16 @@ def test_an_unparsable_vehicle_file_is_still_a_structured_refusal(tmp_path):
         rr.prepare_run(rr.RunPaths(s10a=HIL_YAML, vehicle=bad), jobs_factory=InlineJobs)
 
 
-def test_full_transport_is_a_hil_choice_and_reaches_the_core_options(base_prep):
-    """Transport plan PR-a 1: ``RunPaths.full_transport`` turns S10's stop at the carry height off on the HIL run;
-    the operating run refuses it (PR-c opens it there); off by default."""
+def test_full_transport_reaches_the_core_options_and_a_replay_refuses_it(base_prep, tmp_path):
+    """Transport plan PR-a 1 / PR-c2 C6: ``RunPaths.full_transport`` turns S10's stop at the carry height off (the CLI
+    resolves it; ``RunPaths`` itself keeps S10 unless told); a replay carries no unloading or return and refuses it."""
     assert Run(base_prep).loop.core.options.s10_stop_at_lift is True
     full = dataclasses.replace(base_prep, paths=dataclasses.replace(base_prep.paths, full_transport=True))
     assert Run(full).loop.core.options.s10_stop_at_lift is False
     with pytest.raises(AssemblyRefused) as err:
-        rr.prepare_run(rr.RunPaths(s10a=HIL_YAML, hil=False, full_transport=True), jobs_factory=InlineJobs)
-    assert err.value.reasons == [ra.FULL_TRANSPORT_REFUSAL]
+        rr.prepare_run(rr.RunPaths(s10a=HIL_YAML, replay=tmp_path / "r.jsonl", full_transport=True),
+                       jobs_factory=InlineJobs)
+    assert err.value.reasons == ["full_transport_not_in_replay"]
 
 
 def test_the_reference_plan_legs_set_the_full_transport_run_time_margin(base_prep):

@@ -365,7 +365,8 @@ class RunPaths:
     depth: Path = REPO / "config/real/depth.yaml"
     camera_owner: Path = REPO / "config/real/camera_owner.yaml"
     imu_owner: bool = False
-    # transport plan PR-a 1: the full transport mission (S10's stop at the carry height off) -- HIL only until PR-c
+    # transport plan PR-a 1 / PR-c2 C6: the full transport mission (S10's stop at the carry height off); the CLI
+    # resolves it (the default on the operating and synthetic HIL runs, never on a replay)
     full_transport: bool = False
     # PR-c1 C5 (Cx2-P2-2): the synthetic HIL run keeps the layer file's inside-body value (HIL only)
     layer_file_inside_free: bool = False
@@ -602,8 +603,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     except (OSError, ValueError, TypeError, yaml.YAMLError):
         pass  # the vehicle loader below refuses it with its own reason (vehicle_unreadable)
     operating_ = paths.replay is None and not paths.hil
-    if paths.full_transport and not paths.hil:
-        raise AssemblyRefused([ra.FULL_TRANSPORT_REFUSAL])  # transport plan PR-a 1: PR-c opens it on the operating run
+    if paths.full_transport and paths.replay is not None:
+        raise AssemblyRefused(["full_transport_not_in_replay"])  # PR-c2 C6: a replay carries no unloading or return
     if paths.layer_file_inside_free and not paths.hil:
         raise AssemblyRefused(["layer_file_inside_free_hil_only"])  # PR-c1 C5: a HIL test flag
     chassis_p = None  # the operating run: the chassis path its vehicle bytes named, kept for the URDF and the end
@@ -1804,7 +1805,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             speeds=prep.data["speeds"], mission_stages=prep.data["mission_stages"],
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
             jobs=prep.jobs, hooks=hooks, extra_options=core_options(prep.settings, prep.rear_offset_m),
-            stop_at_lift=not prep.paths.full_transport, full_transport_allowed=prep.paths.hil)
+            stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
         token_prefix = secrets.token_hex(4)

@@ -45,7 +45,7 @@ def _sha(path: Path) -> str:
 
 
 def dry_assemble(s10a_path: Path, settings_path: Path, vehicle_path: Path, map_bundle: Path | None,
-                 out: Path | None, watch_path: Path | None = None):
+                 out: Path | None, watch_path: Path | None = None, transport_mode: str = "full"):
     import yaml
 
     from forklift_core.live import real_assembly as asm
@@ -54,7 +54,7 @@ def dry_assemble(s10a_path: Path, settings_path: Path, vehicle_path: Path, map_b
     from forklift_core.plant.real_vehicle import chassis_model_path
 
     record = {"s10a": str(s10a_path), "settings": str(settings_path), "vehicle": str(vehicle_path),
-              "map_bundle": None if map_bundle is None else str(map_bundle)}
+              "map_bundle": None if map_bundle is None else str(map_bundle), "transport_mode": transport_mode}
     try:
         record["hashes"] = {name: _sha(path) for name, path in (("s10a", s10a_path), ("settings", settings_path),
                                                                  ("vehicle", vehicle_path))}
@@ -93,7 +93,8 @@ def dry_assemble(s10a_path: Path, settings_path: Path, vehicle_path: Path, map_b
             mission_stages=data["mission_stages"], curvatures={"preview": cap},
             layer=SimpleNamespace(known_enabled=False), applied=(0.0, 0.0, 0.0),
             slam_tracker=SimpleNamespace(mode="none", applied=None), jobs=None, hooks=hooks,
-            extra_options=rr.core_options(settings, rear_offset))
+            extra_options=rr.core_options(settings, rear_offset), stop_at_lift=transport_mode == "s10",
+            full_transport_allowed=True)
     except asm.AssemblyRefused as err:
         record.update(assembled=False, refused=err.reasons)
         _write(record, out)
@@ -130,7 +131,8 @@ def run_real_precheck(args) -> int:
     from forklift_core.live.synthetic import SyntheticRefused, device_identity  # noqa: F401 -- the pty refusal below
     from forklift_core.mcu_link.build_policy import Client
 
-    record = {"run": False, "client": "real", "device": args.device, "opened": []}
+    record = {"run": False, "client": "real", "device": args.device, "opened": [],
+              "transport_mode": getattr(args, "transport_mode", None)}
     if args.out is not None and not _plain_output(args.out, args.device):
         # the record never goes to a device (the board itself or an alias of it): nothing is written anywhere
         _write({**record, "refused": ["out_not_a_regular_file"]}, None)
@@ -459,7 +461,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                         lidar_config=args.lidar_config, imu_config=args.imu_config, preconditions=args.preconditions,
                         site_record=args.site_record, registry=args.registry, bundle_root=args.bundle_root,
                         imu_owner=args.imu_device is not None, depth=args.depth_config,
-                        camera_owner=args.camera_owner_config)
+                        camera_owner=args.camera_owner_config, full_transport=resolved_mode(args) == "full")
     try:
         held.prep = prep = rr.prepare_run(paths, stop=stop)
     except AssemblyRefused as err:
@@ -479,6 +481,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     record.put(rr.header_row(prep, synthetic=False, extra={"client": "real", "device": str(args.device),
                                                            "run_id": getattr(held, "run_id", None),
                                                            "duration_s": float(args.duration_s),
+                                                           "transport_mode": resolved_mode(args),
                                                            "console_lan": bool(args.console_lan)}))
     for line in rr.run_warning_lines(prep):  # a warned survey map: one screen line each, the head row keeps figures
         print(line, file=sys.stderr, flush=True)
@@ -1040,7 +1043,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         layer=args.layer, budget=args.budget,  # as the operating run (Codex flaky-tests round 1 P2)
                         map_bundle=args.map_bundle, hil=True, replay=args.replay, lidar_config=args.lidar_config,
                         imu_config=args.imu_config, allow_synthetic=bool(args.allow_synthetic),
-                        full_transport=bool(getattr(args, "full_transport", False)),
+                        full_transport=resolved_mode(args) == "full",
                         layer_file_inside_free=bool(getattr(args, "layer_file_inside_free", False)))
     try:
         prep = rr.prepare_run(paths, stop=stop)
@@ -1103,6 +1106,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                              extra={"model": str(args.hil_model), "model_sha256": _sha(Path(args.hil_model)),
                                     "model_pid": held.pty.proc.pid,
                                     "duration_s": float(args.duration_s), "injections": injections,
+                                    "transport_mode": resolved_mode(args),
                                     # 7r plan 4: what was replayed and the output marks
                                     **({} if prep.replay is None else prep.replay.head())}))
     for line in rr.run_warning_lines(prep):
@@ -1217,7 +1221,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     ir = getattr(loop, "_insert_record", None)
     end["insert_record"] = None if ir is None else {k: ir.get(k) for k in ("recovery_id", "mission_id", "state")}
     code, verdict = rr.exit_verdict(closing, reason, loop.session.results, ok_reasons,
-                                    full_transport=bool(getattr(args, "full_transport", False)), insert_record=ir,
+                                    full_transport=resolved_mode(args) == "full", insert_record=ir,
                                     closes_under_way=loop.closes_under_way())
     if verdict != reason:
         end["reason"] = verdict
@@ -1353,8 +1357,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="--replay: a synthetic record may be replayed (the output is marked not_for_judgement)")
     ap.add_argument("--duration-s", type=float, default=None, help="--hil: required, 0 < s <= 3600")
     ap.add_argument("--full-transport", action="store_true",
-                    help="--run --hil: the full transport mission (S10's stop at the carry height off; transport plan "
-                         "PR-a -- refused elsewhere until PR-c)")
+                    help="the full transport mission -- the default (PR-c2 C6); refused with --stop-at-lift and on a "
+                         "--replay")
+    ap.add_argument("--stop-at-lift", action="store_true",
+                    help="S10: the mission stops at the carry height (the replay's mode; PR-c2 C6)")
     ap.add_argument("--layer-file-inside-free", action="store_true",
                     help="--run --hil: keep the layer file's inside-body value (the synthetic HIL otherwise frees the "
                          "body's cells on the beams alone; transport plan PR-c1 C5)")
@@ -1404,14 +1410,40 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def transport_mode(args) -> tuple:
+    """PR-c2 C6: the one transport mode every branch reads, ``(mode, refusal)``. The operating and synthetic HIL runs
+    default to the full transport (``"full"``); ``--stop-at-lift`` is S10's stop at the carry height (``"s10"``); a
+    ``--run --hil --replay`` keeps S10 -- its inputs carry no unloading or return -- and refuses ``--full-transport``.
+    ``--full-transport`` is still accepted (it is the default); both flags together are refused."""
+    stop, full = bool(getattr(args, "stop_at_lift", False)), bool(getattr(args, "full_transport", False))
+    if stop and full:
+        return None, "stop_at_lift_and_full_transport"
+    replay = (getattr(args, "replay", None) is not None and bool(getattr(args, "run", False))
+              and bool(getattr(args, "hil", False)))
+    if replay and full:
+        return None, "full_transport_not_in_replay"
+    return ("s10" if replay or stop else "full"), None
+
+
+def resolved_mode(args) -> str:
+    """The mode ``main`` resolved, or -- for a caller handing parsed arguments straight to ``run_real`` / ``run_hil``
+    (the operating end-to-end child) -- the same resolution; a refused pair raises (``main`` prints it first)."""
+    mode = getattr(args, "transport_mode", None)
+    if mode is None:
+        mode, why = transport_mode(args)
+        if why is not None:
+            raise ValueError(why)
+    return mode
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    if args.full_transport and not (args.run and args.hil and args.client != "real"):
-        # printed only, before any branch can write --out or open a device (transport plan PR-a 1)
-        from forklift_core.live.real_autonomy import FULL_TRANSPORT_REFUSAL
-
-        _write({"run": False, "refused": [FULL_TRANSPORT_REFUSAL], "opened": []}, None)
+    mode, why = transport_mode(args)
+    if why is not None:
+        # printed only, before any branch can write --out or open a device (PR-c2 C6)
+        _write({"run": False, "refused": [why], "opened": []}, None)
         return 2
+    args.transport_mode, args.full_transport = mode, mode == "full"
     if args.recovery_state is not None and not (args.run and args.hil and args.client != "real"):
         _write({"run": False, "refused": ["recovery_state_hil_only"], "opened": []}, None)
         return 2
@@ -1449,7 +1481,7 @@ def main(argv=None) -> int:
     if args.device is not None or args.hil:
         return run_refused(args.device or "hil", args.out)
     return dry_assemble(args.s10a or REPO / "config/real/s10a.yaml", args.settings, args.vehicle, args.map_bundle,
-                        args.out, args.watch)
+                        args.out, args.watch, args.transport_mode)
 
 
 if __name__ == "__main__":

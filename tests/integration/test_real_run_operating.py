@@ -221,7 +221,8 @@ class Site:
                 "--layer", str(c / "obstacle_layer_real.yaml"), "--budget", str(c / "obstacle_layer.yaml"),
                 "--lidar-config", str(c / "lidar.yaml"), "--imu-config", str(c / "imu.yaml"),
                 "--preconditions", str(self.record), "--duration-s", str(duration_s), "--out-dir", str(out_dir),
-                *extra]
+                # PR-c2 C6: these runs are S10's unless a mode flag is given (the full transport is the default)
+                *(() if {"--full-transport", "--stop-at-lift"} & set(extra) else ("--stop-at-lift",)), *extra]
 
 
 class ScanProducer(threading.Thread):
