@@ -183,6 +183,14 @@ out.region = [P.confirmRegion(reg, d5r), P.confirmRegion({...reg, serial: 1}, d5
               P.confirmRegion(reg, {...d5r, relocalize_generation: 3}),  // a relocalization open
               P.confirmRegion(reg, {...d5r, still_serial: null})];      // not standing
 out.regionText = P.regionText([1, 2, 1.8, 0.8, 0]);
+out.cRegionText = P.regionText([1, 2, 1.8, 0.8, 0], "c_region");
+const cc = {pallet_id: "P-S10", register_serial: 2, region: [1, 2, 1.2, 1.3, 0],
+            budget: {need_m: 0.0612, m_eff_m: 0.045, fits: false},
+            warnings: ["fork_trial_nominal", "fork_fit_estimated", "fork_config_unmeasured", "d7_budget"]};
+out.cText = [P.bStartText({...d5, c_confirm: cc, b_start_warnings: []}),
+             P.bStartText({...d5, c_confirm: {...cc, budget: {missing: ["fork_fit"]}, warnings: ["d7_budget"]},
+                           b_start_warnings: []}),
+             P.bStartText({...d5, c_confirm: {...cc, warnings: ["fork_trial_nominal"]}, b_start_warnings: []})];
 const g = {session_epoch: 3, lease_id: "L1"};
 const k0 = P.checksKey(d5r, g, reg, out.texts);
 out.keys = [k0 === P.checksKey(d5r, g, reg, out.texts),
@@ -245,6 +253,10 @@ def test_the_u3c_precondition_rows_and_pallet_confirmation(tmp_path):
                                        "still_serial": 7}]
     assert out["region"] == [[1, 2, 1.8, 0.8, 0]] + [None] * 9  # only this console's current registration
     assert out["regionText"].endswith("중심 (1.00, 2.00) m · 1.80×0.80 m · 0.0°")
+    assert "팔레트 + 띠" in out["regionText"] and "자세 오차 + 격자 여유" in out["cRegionText"]
+    assert "필요 61 mm > 날 여유 45 mm" in out["cText"][0] and "추정값" in out["cText"][0]
+    assert "공칭값(19 cm)" in out["cText"][0]
+    assert "계산하지 못했습니다(fork_fit)" in out["cText"][1] and out["cText"][2] == ""
     assert out["keys"] == [True, False, False, False, False, ""]
     assert out["wait"][0] == "" and out["wait"][1].startswith("재위치가 끝나면") and out["wait"][2].startswith("차가 서면")
     assert out["wait"][3].startswith("팔레트를 (다시) 등록") and out["wait"][4] == ""  # no confirmation on this run  # the ticks are bound to the lease, pose and generation

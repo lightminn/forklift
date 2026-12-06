@@ -3,6 +3,8 @@ validity at the request (same relocalization and odometry, the stand unbroken, t
 seen through), the C window around B's face, the C registration (stage C, B's serial as parent, scope insert) with the
 handoff checked again inside the lock, and a C replaced from the same handoff. The C submit stays closed."""
 
+import pytest
+
 from forklift_core.live import real_recognition as rr
 from forklift_core.live import recognition_worker as rw
 
@@ -32,10 +34,27 @@ def handoff_(r, reg, **over):
 N_C = 4  # the rig's C window: not B's 3, so a test can tell which count reached the worker (round 1 P3)
 
 
-def c_ready(r):
+def c_grid():
+    """A real-layer-like grid for the C region's raster margin (10b-3a-ii): 50 mm cells, 3 s kept, 10 mm range bound."""
+    from forklift_core.perception.obstacle_grid import AgeErrorTable, GridConfig
+
+    table = AgeErrorTable((0.0, 1.0, 3.0), (0.005, 0.010, 0.020), (0.001, 0.002, 0.004))
+    return GridConfig(-10.0, 10.0, -10.0, 10.0, table, resolution_m=0.05, occupied_max_age_s=3.0, sensor_bound_m=0.010)
+
+
+def c_ready(r, *, fit=True, grid=True):
     reg = b_registered(r)
     s = r.loop.recognition.s
     s.n_c, s.decision = N_C, {**s.decision, "n_c_frames": N_C}
+    if grid:  # grid=False: the one the loop took from its real layer
+        r.loop.c_grid = (c_grid(), 0.25)  # 10b-3a-ii: the real layer's grid and LiDAR offset
+    if fit:
+        from forklift_core.live import fork_trial as ft
+
+        s.fork_blades = ft.NOMINAL_REAL_FORK["blades"]
+        s.fork_fit = ft.nominal_result(ft.estimated_walls_m(0.42, 0.19, 0.045), deck_width_m=0.42,
+                                       blades=s.fork_blades, reach_m=0.2, walls_provenance="estimate",
+                                       fork_provenance="nominal", row_grid=(0.19, 0.045))
     handoff_(r, reg)
     return reg
 
@@ -239,6 +258,7 @@ def test_after_a_real_b_mission_c_observes_from_its_handoff_and_registers():
     run_until(r, lambda: r.loop.real_status(r.now)["recognition_handoff"] is not None)
     h = r.loop.recognition.handoff
     r.loop.recognition.s.n_c = 3
+    r.loop.c_grid = (c_grid(), 0.25)  # 10b-3a-ii: the real layer's grid for the C region
     r.reads.ahead, r.reads.side, r.reads.yaw = h["b_face_base"]  # the camera sees the face where B left it
     c = c_candidate(r)
     reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
@@ -346,3 +366,171 @@ def test_the_rival_warning_follows_the_projected_verdict():
     r.tick(1)
     row = next(x for x in status(r)["candidates"] if x["candidate_id"] == c["candidate_id"])
     assert "c_competitor_seen" not in row["warnings"]
+
+
+# --- 10b-3a-ii: the frozen C region and the nominal budget -----------------------------------------------------------
+def c_registered(r, **kw):
+    reg = c_ready(r, **kw)
+    c = c_candidate(r)
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    return reg, c, reply
+
+
+def test_a_c_registration_freezes_its_region_as_the_one_confirmation_rectangle():
+    """The rectangle registered, shown (register_region, c_confirm) and recorded is the C region -- the outline under
+    the pose error grown by the rasterizer's margin -- never d5_region(pose) (Codex plan P2)."""
+    from forklift_core.live import c_region as cr
+
+    r = rig()
+    got: list = []
+    r.loop.events = got.append
+    _, _, reply = c_registered(r)
+    assert reply["t"] == "ack", reply
+    rec = r.loop.recognition
+    frozen = rec.registration.extra["c_region"]
+    st = r.loop.real_status(r.now)
+    assert st["register_region"]["kind"] == "c_region" and st["register_region"]["region"] == frozen["rect"]
+    assert reply["region"] == frozen["rect"] and reply["c_region"]["register_serial"] == reply["register_serial"]
+    cc = st["c_confirm"]
+    assert cc["region"] == frozen["rect"] and cc["register_serial"] == reply["register_serial"]
+    # the region holds the registered outline grown by the pose error and the raster margin
+    pose_rect = frozen["pose_rect"]
+    assert frozen["rect"] == pytest.approx(list(cr.grow(pose_rect, frozen["raster"]["margin_m"])))
+    assert pose_rect[2] > 0.30 and pose_rect[3] > 0.42  # the outline grown by the face pose's error
+    assert frozen["allowance"][0] >= cr.DRIFT_FLOOR_M and frozen["allowance"][2] >= cr.DRIFT_FLOOR_RAD
+    ev = [e for e in got if e.get("t") == "recognition_registered" and e.get("stage") == "C"][-1]
+    assert ev["c_region"]["rect"] == frozen["rect"]
+
+
+def test_the_c_warnings_ride_the_registration_and_never_refuse():
+    r = rig()
+    _, _, reply = c_registered(r)
+    assert reply["t"] == "ack", reply
+    for w in ("fork_trial_nominal", "fork_fit_estimated", "fork_config_unmeasured"):
+        assert w in reply["warnings"], reply["warnings"]
+    budget = r.loop.real_status(r.now)["c_confirm"]["budget"]
+    assert budget["m_eff_m"] == pytest.approx(0.045)
+    assert ("d7_budget" in reply["warnings"]) is (budget["fits"] is False)
+    assert set(reply["warnings"]) <= set(r.loop.real_status(r.now)["recognition"]["registration"]["warnings"])
+
+
+def test_without_a_fit_the_budget_warns_d7_budget_and_the_c_still_registers():
+    r = rig()
+    _, _, reply = c_registered(r, fit=False)
+    assert reply["t"] == "ack" and "d7_budget" in reply["warnings"], reply
+    assert "fork_fit" in r.loop.real_status(r.now)["c_confirm"]["budget"]["missing"]
+
+
+def c_observed_rows(got):
+    """The C clusters of the newest ``recognition_observed`` record."""
+    ev = [e for e in got if e.get("t") == "recognition_observed" and e.get("stage") == "C"][-1]
+    return ev["clusters"]
+
+
+def test_blades_that_miss_the_walls_refuse_the_c_registration():
+    """The row, the observation record and the registration give the same refusal (Codex 3a-ii impl round 1 P2)."""
+    from forklift_core.live import fork_trial as ft
+
+    r = rig()
+    got: list = []
+    r.loop.events = got.append
+    c_ready(r)
+    s = r.loop.recognition.s
+    s.fork_blades = ((0.18625, 0.055), (-0.18625, 0.055))  # EPAL's 0.3725 m into the outer legs
+    s.fork_fit = ft.nominal_result(ft.estimated_walls_m(0.42, 0.19, 0.045), deck_width_m=0.42, blades=s.fork_blades,
+                                   reach_m=0.2, walls_provenance="estimate", fork_provenance="nominal",
+                                   row_grid=(0.19, 0.045))
+    c = c_candidate(r)
+    assert not c["registrable"] and c["why"] == "m_eff_negative" and not c["suggested"], c
+    (row,) = c_observed_rows(got)
+    assert not row["registrable"] and row["why"] == "m_eff_negative", row
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["reason"] == "m_eff_negative", reply
+    assert r.loop.recognition.origin[PID].stage == "B"  # the targets did not move
+
+
+def test_without_the_layer_grid_the_c_registration_refuses_c_region_unknown():
+    r = rig()
+    got: list = []
+    r.loop.events = got.append
+    c_ready(r)
+    r.loop.c_grid = None
+    c = c_candidate(r)
+    assert not c["registrable"] and c["why"] == "c_region_unknown", c
+    (row,) = c_observed_rows(got)
+    assert not row["registrable"] and row["why"] == "c_region_unknown", row
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["reason"] == "c_region_unknown", reply
+    assert r.loop.recognition.origin[PID].stage == "B"
+
+
+def test_a_registrable_c_row_turns_refused_when_the_grid_goes():
+    """The row is judged now, not at the observation: the same preflight as the registration's."""
+    r = rig()
+    c_ready(r)
+    c = c_candidate(r)
+    assert c["registrable"] and c["why"] is None, c
+    r.loop.c_grid = None
+    (c2,) = [x for x in status(r)["candidates"] if x["stage"] == "C"]
+    assert not c2["registrable"] and c2["why"] == "c_region_unknown"
+
+
+def test_the_c_region_is_drawn_for_the_grid_the_real_layer_gives():
+    """Codex 3a-ii impl round 1 P3: the loop's own grid (the real layer's GridConfig and its LiDAR offsets), not one
+    a test injects."""
+    r = rig(rig_kw={"real_layer": True})
+    lay = r.loop.real_layer
+    assert r.loop.c_grid is not None and r.loop.c_grid[0] is lay.grid_config
+    c_ready(r, grid=False)
+    c = c_candidate(r)
+    assert c["registrable"], c
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack", reply
+    frozen = r.loop.recognition.registration.extra["c_region"]
+    assert frozen["sized_for"]["age_s"] == pytest.approx(lay.grid_config.occupied_max_age_s)
+    assert frozen["raster"]["margin_m"] > 0.0 and reply["region"] == frozen["rect"]
+
+
+def test_the_region_stays_frozen_under_a_later_correction():
+    r = rig()
+    _, _, reply = c_registered(r)
+    frozen = list(r.loop.real_status(r.now)["register_region"]["region"])
+    set_correction(r, (0.004, -0.003, 0.002))
+    r.tick(2)
+    st = r.loop.real_status(r.now)
+    assert st["register_region"]["region"] == frozen and st["c_confirm"]["region"] == frozen
+
+
+def test_the_c_confirmation_binds_and_acknowledges_the_c_region_not_the_d5_region():
+    r = rig()
+    r.loop.d5_region = lambda pose: (pose[0], pose[1], 1.0, 1.0, pose[2])  # a different rectangle for the pose
+    _, _, reply = c_registered(r)
+    assert reply["t"] == "ack", reply
+    frozen = r.loop.recognition.registration.extra["c_region"]["rect"]
+    assert reply["region"] == frozen and frozen[2] != 1.0
+    still = r.loop.real_status(r.now)["still_serial"]
+    ok, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=reply["targets_revision"],
+                register_serial=reply["register_serial"], still_serial=still)
+    assert ok["t"] == "ack" and ok["stage"] == "C" and ok["scope"] == "insert", ok
+    assert ok["region"] == frozen and r.loop.operator_start.binding["region"] == frozen
+
+
+def test_a_c_replacement_freezes_its_own_region_with_its_own_serial():
+    r = rig()
+    _, _, first = c_registered(r)
+    r.reads.side = 0.01  # the face read 10 mm aside
+    c2 = c_candidate(r)
+    second, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c2["candidate_id"])
+    assert second["t"] == "ack" and second["register_serial"] > first["register_serial"], second
+    st = r.loop.real_status(r.now)
+    assert st["c_confirm"]["register_serial"] == second["register_serial"]
+    assert st["register_region"]["region"] == second["region"] != first["region"]
+
+
+def test_the_c_submit_stays_closed():
+    from types import SimpleNamespace
+
+    r = rig()
+    _, _, reply = c_registered(r)
+    sub = SimpleNamespace(pallet_id=PID, register_serial=reply["register_serial"])
+    assert r.loop.recognition.submit_refusal(sub) == "c_mission_not_open"
