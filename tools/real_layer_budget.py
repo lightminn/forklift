@@ -2,7 +2,9 @@
 (the S10-A field and its 1 m margin) with A2M12-sized scans, with and without promoted no-return beams -- the flicker
 guard's baseline snapshot and ``keep_occupied`` merge against the single snapshot before 5b -- and the control
 thread's job copy (``_submit``'s grid deepcopy). The budget B (0.10 s) runs from a scan's last beam to the first tick
-that uses its result, so the worker's time is a part of it, not all of it.
+that uses its result, so the worker's time is a part of it, not all of it: the scan's batching, the worker queue and
+the install wait are not in these figures. Each pair runs on the same synthetic scans (the same no-return beams: no
+readings before 5b, promoted after), so the difference is the promotion path's own cost on this load.
 
     python tools/real_layer_budget.py --beams 1800 --repeat 30
 """
@@ -45,7 +47,7 @@ def scene_ranges(angles, pose, bounds, posts):
     return r
 
 
-def build(beams, no_return_share, scans, seed, pallet=False):
+def build(beams, no_return_share, scans, seed, pallet=False, promote=True):
     layer_cfg = yaml.safe_load((REPO / "config/real/obstacle_layer_real.yaml").read_text())
     age = json.loads((REPO / layer_cfg["odometry_age"]).read_text())
     table = AgeErrorTable(tuple(age["ages_s"]), tuple(age["cumulative_position_m"]), tuple(age["cumulative_yaw_rad"]))
@@ -74,9 +76,12 @@ def build(beams, no_return_share, scans, seed, pallet=False):
             nr = rng.random(beams) < no_return_share  # scattered no-returns (a dark or open surround)
             r = np.where(nr, np.inf, r)
         limit = np.full(beams, np.inf)
-        if nr is not None:
+        valid = np.ones(beams, bool)
+        if nr is not None and promote:
             limit[nr] = 1.5
-        scan = RealScan("lidar", t, t + period, angles, r, np.ones(beams, bool), np.zeros(beams, bool), limit,
+        elif nr is not None:  # the same beams as before 5b took them: no reading (Codex 5b impl r2 P2-1)
+            valid, nr = ~nr, None
+        scan = RealScan("lidar", t, t + period, angles, r, valid, np.zeros(beams, bool), limit,
                         origin="real", no_return=nr)
         lay.add_scan(scan, t + period + 0.01)
         t += period
@@ -116,9 +121,10 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args(argv)
     rows = {}
-    for name, share, pallet in (("before_5b", 0.0, False), ("promoted", a.no_return_share, False),
-                                ("before_5b_planning", 0.0, True), ("promoted_planning", a.no_return_share, True)):
-        lay, job = build(a.beams, share, a.scans, a.seed, pallet)
+    # the same scans (the same seed: the same no-return beams) each way -- before 5b those beams are no readings
+    for name, pallet, promote in (("before_5b", False, False), ("promoted", False, True),
+                                  ("before_5b_planning", True, False), ("promoted_planning", True, True)):
+        lay, job = build(a.beams, a.no_return_share, a.scans, a.seed, pallet, promote)
         masks = job.get("promoted") or []
         rows[name] = {"grid_scans": len(job["grid"].scans), "promoted_scans": sum(m is not None for m in masks),
                       "cells": list(_compute(fresh(job))["snapshot"].state.shape),
