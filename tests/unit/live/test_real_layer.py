@@ -671,3 +671,121 @@ def test_beam_evidence_leaves_the_grid_unchanged_where_it_finds_none():
     blank = og.ObstacleGrid(grid_cfg).snapshot(1.0, (0.0, 0.0, 0.0), 0).state
     assert np.array_equal(state_after(1.0, 0.04), blank)
     assert (state_after(np.inf, 1.0) == og.FREE).any()
+
+
+BIND4B = {"vehicle_calibration": 7, "boot_id": 11, "lift_origin_count": 1000, "lift_epoch": 2, "lidar_sha256": "aa"}
+APPROVED = {"lift_speed_bound_mps": 0.02, "reading_error_m": 0.001,
+            "loaded": {"lift_m": [0.19, 0.21], "binding": BIND4B}}
+
+
+def test_the_layer_file_names_the_checked_ranges_per_cargo_state():
+    """PR-c1 C5: ``inside_free_observed`` takes the 4b mapping (per cargo state: the checked physical range and the
+    identifiers it was checked under, plus the reading error and the measured axis speed bound) -- the run-wide grid
+    flag stays off and the gate is built from it; a malformed mapping is refused."""
+    from forklift_core.live.real_layer import inside_free_gate_from
+
+    args = dict(error_table=TABLE, budget_s=B, scan_period_s=PERIOD, state_delay_s=0.03, v_scan_mps=0.225,
+                kappa_max_inv_m=0.5, hall=HALL)
+    lay = {**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": APPROVED}}
+    assert real_layer_configs(lay, **args)[0].inside_free_observed is False
+    g = inside_free_gate_from(lay, counts_per_m=16384.0, lidar_sha256="aa")
+    assert g is not None and set(g.approvals) == {"loaded"} and g.approvals["loaded"].lift_m == (0.19, 0.21)
+    assert g.speed_bound_mps == 0.02 and g.reading_error_m == 0.001
+    assert inside_free_gate_from(LAYER, counts_per_m=16384.0, lidar_sha256="aa") is None  # plain false: no gate
+    unmeasured = {**APPROVED, "lift_speed_bound_mps": None}
+    g = inside_free_gate_from({**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": unmeasured}},
+                              counts_per_m=16384.0, lidar_sha256="aa")
+    assert g.speed_bound_mps is None  # unmeasured: every verdict is off
+    for bad in ({**APPROVED, "loaded": {"lift_m": [0.21, 0.19], "binding": BIND4B}},
+                {**APPROVED, "loaded": {"lift_m": [0.19, 0.21], "binding": {"boot_id": 11}}},
+                {**APPROVED, "carried": APPROVED["loaded"]},
+                {"loaded": APPROVED["loaded"]}):
+        with pytest.raises(ValueError, match="inside_free_observed"):
+            inside_free_gate_from({**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": bad}},
+                                  counts_per_m=16384.0, lidar_sha256="aa")
+
+
+def test_each_placed_scan_takes_the_gates_verdict_and_records_it():
+    """PR-c1 C5: with a gate, each placed scan carries its own verdict into the grid (``inside_free``) over its whole
+    beam span (the last beam's range widening the start too), and the verdict is kept for the record."""
+    lay = layer()
+    asked = []
+
+    def gate(first_s, last_s, margin_s):
+        asked.append((first_s, last_s, margin_s))
+        return "on" if first_s < 1.05 else "off:height"
+    lay.inside_free_gate = gate
+    added = []
+    orig = lay.grid.add_scan
+    lay.grid.add_scan = lambda s: (added.append(s.inside_free), orig(s))[1]
+    s = wall(1.0)
+    lay.add_scan(RealScan(s.sensor, s.first_s, s.last_s, s.angles_rad, s.ranges_m, s.valid, s.self_hit, s.limit_m,
+                          deadline_last_s=s.last_s - 0.004), 1.0)
+    lay.add_scan(wall(1.1), 1.1)
+    lay.place_pending(1.3)
+    assert added == [True, False]
+    assert math.isclose(asked[0][2], 0.004) and asked[1][2] == 0.0
+    ev = lay.take_inside_free_events()
+    assert [e["verdict"] for e in ev] == ["on", "off:height"] and ev[0]["first_s"] == 1.0
+    assert lay.take_inside_free_events() == []
+
+
+def test_the_operating_client_refuses_a_plain_true_and_builds_the_gate_from_the_mapping():
+    """PR-c1 C5: a plain ``true`` is the synthetic HIL's form only -- the operating client refuses it; the 4b mapping
+    builds the gate (counts per metre only from a measured ``turns_per_m``)."""
+    from forklift_core.live.real_run import AssemblyRefused, inside_free_for_run
+    from forklift_core.mcu_link.build_policy import Client
+
+    on = {**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": True}}
+    with pytest.raises(AssemblyRefused, match="inside_free_observed_true_operating"):
+        inside_free_for_run(on, Client.REAL, counts_per_m=None, lidar_sha256="aa")
+    assert inside_free_for_run(on, Client.HIL, counts_per_m=None, lidar_sha256="aa") is None
+    assert inside_free_for_run(LAYER, Client.REAL, counts_per_m=None, lidar_sha256="aa") is None
+    m = {**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": APPROVED}}
+    g = inside_free_for_run(m, Client.REAL, counts_per_m=16384.0, lidar_sha256="aa")
+    assert g is not None and g.counts_per_m == 16384.0 and g.lidar_sha256 == "aa"
+    from forklift_core.live.real_loop import LATE_TICK_S
+    assert g.transition_margin_s == LATE_TICK_S
+    # the synthetic HIL keeps its own rule unless the flag or a replay asks for the file's (Codex impl round 1 P2-4)
+    assert inside_free_for_run(m, Client.HIL, counts_per_m=16384.0, lidar_sha256="aa") is None
+    assert inside_free_for_run(m, Client.HIL, counts_per_m=16384.0, lidar_sha256="aa", keep_file=True) is not None
+    assert inside_free_for_run(m, Client.HIL, counts_per_m=16384.0, lidar_sha256="aa", replay=True) is not None
+
+
+def test_the_hil_flag_keeps_the_layer_files_value():
+    """PR-c1 C5 (Cx2-P2-2): ``--layer-file-inside-free`` keeps the synthetic HIL run on the layer file's value."""
+    from forklift_core.live.real_run import layer_grid_for
+    from forklift_core.mcu_link.build_policy import Client
+
+    grid, _ = configs()
+    assert layer_grid_for(grid, Client.HIL, replay=False, keep_file=True) is grid
+    assert grid.inside_free_observed is False
+
+
+def test_a_scan_across_the_loading_transition_frees_nothing_inside_and_the_next_one_does():
+    """PR-c1 C5 stop test (the loading transition): with the real gate, a scan whose beams span the extract ->
+    transport change (first beam before it, last after) is placed with no inside-body FREE; the next scan, wholly in
+    the transport one late tick after the change, at the carry height, is placed with it."""
+    from forklift_core.live.inside_free_gate import COUNT_VALID, Approval, InsideFreeGate, LiftSample
+
+    cpm = 16384.0
+    gate = InsideFreeGate(approvals={"loaded": Approval((0.19, 0.21), BIND4B)}, counts_per_m=cpm,
+                          reading_error_m=0.001, speed_bound_mps=0.02, lidar_sha256="aa", transition_margin_s=0.06)
+    for i in range(200):  # a STATE every 10 ms at 0.200 m
+        rx = 0.9 + 0.01 * i
+        gate.note_sample(LiftSample(rx_s=rx, delay_s=0.005, boot_id=11, vehicle_calibration=7,
+                                    count=1000 + round(0.2 * cpm), origin=1000, epoch=2, status=COUNT_VALID,
+                                    age_us=800, mcu_time_us=round(rx * 1e6)))
+    gate.note_segment(0.9, "extract", True, False)
+    gate.note_segment(1.05, "transport", True, False)
+    gate.confirm(1.5)  # the placing tick's head: every earlier tick's segment noted
+    lay = layer()
+    lay.inside_free_gate = gate.verdict
+    added = []
+    orig = lay.grid.add_scan
+    lay.grid.add_scan = lambda s: (added.append(s.inside_free), orig(s))[1]
+    lay.add_scan(wall(1.0), 1.0)  # beams 1.00-1.10: across the change at 1.05
+    lay.add_scan(wall(1.2), 1.2)  # beams 1.20-1.30: transport since 1.05 + 0.06
+    lay.place_pending(1.5)
+    assert added == [False, True]
+    assert [e["verdict"] for e in lay.take_inside_free_events()] == ["off:segment", "on"]

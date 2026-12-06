@@ -715,7 +715,8 @@ def test_the_full_transport_hil_scan_leaves_the_pallet_out_from_the_extract(base
     sources = rr.make_hil_sources(prep, host, HilFake(FreshMcu(flags=HIL_FLAGS)))
     x, y, _ = prep.cfg.check_pallet_pose
     loop = SimpleNamespace(loaded=lambda: loop.is_loaded, is_loaded=False, odom_pose=(0.0, 0.0, 0.0),
-                           core=SimpleNamespace(ms=SimpleNamespace(phase="approach")))
+                           core=SimpleNamespace(ms=SimpleNamespace(phase="approach")),
+                           odom_listeners=[])  # PR-c1 C5: the moving pallet's settled hook (none fires here)
     for fn in sources.on_assembled:
         fn(loop)
     face = float(x) - prep.cfg.pallet_depth_m / 2 - rr.lidar_mount(prep)[0]

@@ -211,3 +211,35 @@ def test_the_closing_outside_the_body_is_unchanged():
     on_ = states[True][0]
     np.testing.assert_array_equal(on_[~inside], off[~inside])
     assert (off == og.OCCUPIED).sum() > 0
+
+
+def scan_flag(t, pose, ranges, flag):
+    s = scan(t, pose, ranges)
+    return og.ObstacleScan(s.stamp_s, s.sensor, s.odom_rear, s.laser_in_rear, s.angles_rad, s.ranges_m, s.self_hit,
+                           s.may_clear, s.own_footprint, s.limit_m, inside_free=flag)
+
+
+@pytest.mark.parametrize("cfg_on", [False, True])
+def test_a_per_scan_verdict_overrides_the_run_wide_flag(cfg_on):
+    """Transport plan PR-c1 C5: a scan's own verdict (``inside_free``) decides its inside cells, whatever the run-wide
+    flag -- an approved scan frees them, an unapproved one never does; None keeps the run-wide rule."""
+    pose = (0.0, 0.0, 0.3)
+    inside = None
+    for flag, want in ((True, True), (False, False), (None, cfg_on)):
+        g = grid(cfg_on)
+        for k in range(3):
+            g.add_scan(scan_flag(0.05 * k, pose, np.full(N, np.inf), flag))
+        s = snap(g, 0.12)
+        inside = inside_cells(g, pose)
+        frac = (s.state[inside] == og.FREE).mean()
+        assert (frac > 0.9) if want else (frac == 0.0), (flag, cfg_on, frac)
+
+
+def test_a_group_with_one_unapproved_scan_frees_nothing_inside():
+    """Same-instant scans clear together: the group frees the inside only when every scan in it is approved."""
+    pose = (0.0, 0.0, 0.3)
+    g = grid(False)
+    g.add_scan(scan_flag(0.0, pose, np.full(N, np.inf), True))
+    g.add_scan(scan_flag(0.0, pose, np.full(N, np.inf), False))
+    s = snap(g, 0.05)
+    assert not (s.state[inside_cells(g, pose)] == og.FREE).any()

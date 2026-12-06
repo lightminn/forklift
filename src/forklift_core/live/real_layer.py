@@ -38,6 +38,7 @@ from forklift_core.control.drive_permission import (
     PermissionConfig,
     StoppingModel,
 )
+from forklift_core.live.inside_free_gate import BINDING_KEYS, Approval, InsideFreeGate
 from forklift_core.perception.obstacle_grid import (
     FREE,
     OCCUPIED,
@@ -128,6 +129,54 @@ def _strict_bool(section: dict, key: str, default: bool) -> bool:
     return value
 
 
+def _inside_free_flag(section: dict) -> bool:
+    """``grid.inside_free_observed``: a real boolean (the synthetic HIL's run-wide form) or the 4b mapping (PR-c1 C5),
+    whose run-wide grid flag is off -- the per-scan gate decides."""
+    if isinstance(section.get("inside_free_observed"), dict):
+        return False
+    return _strict_bool(section, "inside_free_observed", False)
+
+
+def _opt_real(m: dict, key: str) -> float | None:
+    v = m.get(key, "missing")
+    if v is None:
+        return None  # stated as unmeasured: every verdict is off
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or float(v) < 0.0:
+        raise ValueError(f"grid.inside_free_observed.{key} must be a non-negative number or null, not {v!r}")
+    return float(v)
+
+
+def inside_free_gate_from(layer: dict, *, counts_per_m: float | None, lidar_sha256: str | None):
+    """The per-scan inside-body gate from the layer file's 4b mapping (transport plan PR-c1 C5), or None (a boolean:
+    no gate). The mapping: ``lift_speed_bound_mps`` (row 3b's measured two-way axis speed bound, null when not
+    measured), ``reading_error_m``, and per cargo state (``unloaded`` / ``loaded``) ``lift_m: [lo, hi]`` (row 4b's
+    checked physical range in the count-based height) with ``binding`` (the calibration id, boot, count origin, epoch
+    and LiDAR settings hash it was checked under). ``counts_per_m``: None when ``turns_per_m`` is not measured."""
+    m = (layer.get("grid") or {}).get("inside_free_observed")
+    if not isinstance(m, dict):
+        return None
+    known = {"lift_speed_bound_mps", "reading_error_m", "unloaded", "loaded"}
+    extra = set(m) - known
+    if extra or "lift_speed_bound_mps" not in m or "reading_error_m" not in m:
+        raise ValueError(f"grid.inside_free_observed: keys {sorted(m)} (expected {sorted(known)})")
+    approvals = {}
+    for state in ("unloaded", "loaded"):
+        if state not in m:
+            continue
+        a = m[state]
+        lift = a.get("lift_m") if isinstance(a, dict) else None
+        binding = a.get("binding") if isinstance(a, dict) else None
+        if (not isinstance(lift, list) or len(lift) != 2 or not all(isinstance(x, (int, float)) for x in lift)
+                or not float(lift[0]) < float(lift[1])):
+            raise ValueError(f"grid.inside_free_observed.{state}.lift_m must be [lo, hi] with lo < hi")
+        if not isinstance(binding, dict) or set(binding) != set(BINDING_KEYS):
+            raise ValueError(f"grid.inside_free_observed.{state}.binding must name exactly {list(BINDING_KEYS)}")
+        approvals[state] = Approval((float(lift[0]), float(lift[1])), dict(binding))
+    return InsideFreeGate(approvals=approvals, counts_per_m=counts_per_m,
+                          reading_error_m=_opt_real(m, "reading_error_m"),
+                          speed_bound_mps=_opt_real(m, "lift_speed_bound_mps"), lidar_sha256=lidar_sha256)
+
+
 def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: float, scan_period_s: float,
                        state_delay_s: float, v_scan_mps: float, kappa_max_inv_m: float, hall) -> tuple:
     """(GridConfig, PermissionConfig) for the real layer (design 1.1-1.2): the age table takes the scan timing
@@ -149,7 +198,7 @@ def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: flo
         free_use_age_s=use_age, sensor_bound_m=float(layer["noise_cut_m"]), free_r_cap_m=float(g["free_r_cap_m"]),
         free_rho_m=float(g["free_rho_m"]), close_gap_m=float(g.get("close_gap_m", 0.0)),
         free_min_width_m=float(g.get("free_min_width_m", 0.0)), taper_m=float(g.get("taper_m", 0.0)),
-        inside_free_observed=_strict_bool(g, "inside_free_observed", False),
+        inside_free_observed=_inside_free_flag(g),
         # the configured range error model (Codex 5a impl round 5 P2-2: a2_spec widens the far returns' bound)
         range_bound_model=str((layer.get("range_noise") or {}).get("model", "const")),
     )
@@ -290,6 +339,10 @@ class RealLayer:
         self.sparse: dict = {}
         self._sparse_episodes: dict = {}
         self._sparse_events: list = []
+        # PR-c1 C5: the per-scan inside-body gate ``(first_s, last_s, margin_s) -> "on" | "off:<reason>"`` (None: the
+        # run-wide grid flag) and its verdicts for the record
+        self.inside_free_gate = None
+        self._inside_free_events: list = []
         self._request = None  # the newest refresh request (dict)
         self._installed = None  # {"key", "newest_scan_s", "scan_id", "first_used_s", "planning"}
         self._scan_id = 0
@@ -482,6 +535,11 @@ class RealLayer:
         out, self._sparse_events = self._sparse_events, []
         return out
 
+    def take_inside_free_events(self) -> list:
+        """PR-c1 C5: the placed scans' inside-body verdicts since the last call (``inside_free`` rows)."""
+        out, self._inside_free_events = self._inside_free_events, []
+        return out
+
     def _drop(self, sid: int) -> None:
         self.counts["scans_dropped"] += 1
         if sid in self._deadlines:  # a newer installed result may have held its deadline already (round 5 P2-1)
@@ -517,12 +575,25 @@ class RealLayer:
         valid = _beam_valid(scan)
         laser_in_rear, may_clear, _provenance = self.sensors[scan.sensor]
         ranges = np.where(valid, np.asarray(scan.ranges_m, dtype=float), np.nan)
+        inside_free = None
+        if self.inside_free_gate is not None:
+            # PR-c1 C5: the scan's whole beam span -- the last beam's range (deadline_last_s .. last_s) widens the
+            # first beam's start by the same width -- judged by the gate; anything but "on" keeps the inside unfreed
+            margin = 0.0 if scan.deadline_last_s is None else max(0.0, float(scan.last_s) - float(scan.deadline_last_s))
+            try:
+                verdict = str(self.inside_free_gate(float(scan.first_s), float(scan.last_s), margin))
+            except Exception as exc:  # noqa: BLE001 -- a failing gate is an off verdict, never a FREE
+                verdict = f"off:gate_error:{type(exc).__name__}"
+            inside_free = verdict == "on"
+            self._inside_free_events.append({"t": "inside_free", "sensor": scan.sensor, "first_s": float(scan.first_s),
+                                             "last_s": float(scan.last_s), "verdict": verdict})
+            del self._inside_free_events[:-256]
         placed = ObstacleScan(
             float(scan.first_s), scan.sensor, tuple(float(v) for v in pose), tuple(float(v) for v in laser_in_rear),
             np.asarray(scan.angles_rad, dtype=float), ranges,
             np.asarray(scan.self_hit, dtype=bool) | ~valid, bool(may_clear),
             (self.body.front_m, self.body.rear_m, self.body.half_width_m),
-            None if scan.limit_m is None else np.asarray(scan.limit_m, dtype=float))
+            None if scan.limit_m is None else np.asarray(scan.limit_m, dtype=float), inside_free=inside_free)
         self.grid.add_scan(placed)
         self.last_scan_s[scan.sensor] = float(scan.first_s)  # FREE age from the first beam (conservative)
         self.last_beam_s[scan.sensor] = float(scan.last_s if scan.deadline_last_s is None else scan.deadline_last_s)

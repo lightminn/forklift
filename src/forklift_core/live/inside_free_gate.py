@@ -1,0 +1,175 @@
+"""Inside-body FREE per scan (transport plan PR-c1 C5, docs/plans/2026-12-03-real-full-pipeline.md PR-c rows).
+
+A cell wholly inside the truck's outline becomes FREE on the beams alone only for a scan whose whole beam span lies in
+one segment of an approved travel phase (``observe``, ``approach``, ``transport``, ``return_home``; no phase or cargo
+change, no pending job) and whose lift's possible physical height over that span lies inside the range row 4b checked
+for that cargo state. The height is the trusted multi-turn count's ``(count - origin) / counts_per_m`` (never the
+single-turn ``lift_m``, which a CRC-passing 0x0000 can move while the count keeps its trusted sample), only with
+``COUNT_VALID`` set, ``TENTATIVE`` clear and the sample age not saturated. Each sample's acquisition interval is
+``[rx - delay bound - age, rx]`` (the age counts from the read start, so the right end is ``rx`` itself); between two
+samples the height may move by the measured two-way axis speed bound, and every reading carries the reading error. The
+approval is bound to the calibration id, boot, count origin, epoch and LiDAR settings it was checked under. Anything
+missing or different -> ``off:<reason>``: the scan's inside cells stay as before (the existing obstacle handling).
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections import deque
+from dataclasses import dataclass
+
+from forklift_core.mcu_link.messages import LiftStatus
+
+COUNT_VALID = int(LiftStatus.COUNT_VALID)  # the protocol's own bits (link.h LINK_LIFT_COUNT_*), never copied
+COUNT_TENTATIVE = int(LiftStatus.COUNT_TENTATIVE)
+AGE_SATURATED = 0xFFFF
+APPROVED_PHASES = ("observe", "approach", "transport", "return_home")
+BINDING_KEYS = ("vehicle_calibration", "boot_id", "lift_origin_count", "lift_epoch", "lidar_sha256")
+SAMPLES_KEPT = 4096
+SEGMENTS_KEPT = 256
+
+
+@dataclass(frozen=True)
+class Approval:
+    """Row 4b's checked physical range for one cargo state and the identifiers it was checked under."""
+
+    lift_m: tuple[float, float]
+    binding: dict
+
+
+@dataclass(frozen=True)
+class LiftSample:
+    """One received STATE's lift evidence: its receipt time and delay bound (seconds on the loop's clock), the
+    trusted count with its origin, epoch, status and age, and the identifiers the approval is bound to."""
+
+    rx_s: float
+    delay_s: float | None
+    boot_id: int
+    vehicle_calibration: int
+    count: int
+    origin: int
+    epoch: int
+    status: int
+    age_us: int
+    mcu_time_us: int | None = None  # the de-duplication key with the boot (None: the receipt time)
+    slot: int | None = None  # the firmware's report slot (16-bit, one a STATE period; None: not known)
+
+    def interval(self) -> tuple[float, float]:
+        return self.rx_s - float(self.delay_s) - self.age_us * 1e-6, self.rx_s
+
+    def usable(self) -> bool:
+        return (self.delay_s is not None and self.age_us != AGE_SATURATED and bool(self.status & COUNT_VALID)
+                and not self.status & COUNT_TENTATIVE)
+
+
+class InsideFreeGate:
+    def __init__(self, *, approvals: dict, counts_per_m: float | None, reading_error_m: float | None,
+                 speed_bound_mps: float | None, lidar_sha256: str | None, transition_margin_s: float = 0.0,
+                 max_gap_s: float = 0.03) -> None:
+        """``transition_margin_s``: a segment noted at its tick's start counts from one tick later (its commands go
+        out during the tick); ``max_gap_s``: the longest STATE spacing (MCU time, else receipt) still continuous."""
+        self.transition_margin_s, self.max_gap_s = float(transition_margin_s), float(max_gap_s)
+        self.approvals = dict(approvals)
+        self.counts_per_m, self.reading_error_m, self.speed_bound_mps = counts_per_m, reading_error_m, speed_bound_mps
+        self.lidar_sha256 = lidar_sha256
+        self.samples: deque = deque(maxlen=SAMPLES_KEPT)
+        self._seen: set = set()
+        self.segments: deque = deque(maxlen=SEGMENTS_KEPT)  # (t, phase, loaded, job) at each change
+        self.confirmed_s: float | None = None  # the segments are decided up to here (the current tick's start)
+        self.broken = False  # a tick's segment could not be noted: nothing is confirmed again (off for the run)
+
+    def confirm(self, t: float) -> None:
+        """The loop at a tick's head, before its control: every command out so far was decided by a noted segment, so
+        beams up to ``t`` are judged on the segments as they stand (Codex PR-c1 impl round 2 P1-2)."""
+        self.confirmed_s = None if self.broken else float(t)
+
+    def note_sample(self, s: LiftSample) -> None:
+        key = (int(s.boot_id), s.rx_s if s.mcu_time_us is None else int(s.mcu_time_us))
+        if key in self._seen:
+            return  # the same STATE read again keeps its first interval
+        self._seen.add(key)
+        if len(self._seen) > 2 * SAMPLES_KEPT:
+            self._seen = {(int(x.boot_id), x.rx_s if x.mcu_time_us is None else int(x.mcu_time_us))
+                          for x in self.samples}
+        self.samples.append(s)
+
+    def note_segment(self, t: float, phase: str, loaded: bool, job: bool) -> None:
+        seg = (str(phase), bool(loaded), bool(job))
+        if not self.segments or self.segments[-1][1:] != seg:
+            self.segments.append((float(t), *seg))
+
+    def _segment(self, start: float, end: float):
+        """The one segment confirmed over ``[start, end]``: noted at least a margin before the start, no change before
+        the end (a change at ``t`` leaves beams before ``t`` under the old commands)."""
+        at = None
+        for seg in self.segments:
+            if seg[0] <= start:
+                at = seg
+            elif seg[0] < end:
+                return None  # a change inside the span
+        if at is None or at[0] + self.transition_margin_s > start:
+            return None
+        return at
+
+    def verdict(self, first_s: float, last_s: float, margin_s: float = 0.0) -> str:
+        if None in (self.counts_per_m, self.reading_error_m, self.speed_bound_mps):
+            return "off:unmeasured"
+        start, end = float(first_s) - float(margin_s), float(last_s) + float(margin_s)
+        if self.confirmed_s is None or end > self.confirmed_s:
+            return "off:segment"  # a beam the current, undecided tick may have commanded
+        seg = self._segment(start, end)
+        if seg is None or seg[1] not in APPROVED_PHASES or seg[3]:
+            return "off:segment"
+        approval = self.approvals.get("loaded" if seg[2] else "unloaded")
+        if approval is None:
+            return "off:no_approval"
+        if approval.binding.get("lidar_sha256") != self.lidar_sha256:
+            return "off:binding:lidar_sha256"
+        ordered = sorted(self.samples, key=lambda x: x.rx_s)
+
+        def span(s):
+            return (s.rx_s, s.rx_s) if s.delay_s is None else s.interval()  # no bound: unusable below if in the window
+        # every STATE whose acquisition may meet the span, whatever its receipt order (each its own delay bound and
+        # count age -- Codex PR-c1 impl round 2 new P1), with the last one wholly before and the first wholly after,
+        # and every STATE received between them
+        left = right = None
+        last = -1
+        for i, s in enumerate(ordered):
+            lo_, hi_ = span(s)
+            if hi_ < start:
+                left = i
+            elif lo_ > end:
+                if right is None:
+                    right = i
+            else:
+                last = i
+        if left is None or right is None:
+            return "off:samples"
+        window = ordered[left:max(right, last) + 1]
+        for a, b in itertools.pairwise(window):
+            # a missing STATE is a gap whatever the heights (Codex PR-c1 impl round 1 P2-1): the firmware's report slot
+            # steps by one a period (a skipped period shows as a jump, round 2 P2-1), else the time between them
+            if a.boot_id == b.boot_id and a.slot is not None and b.slot is not None:
+                if (int(b.slot) - int(a.slot)) & 0xFFFF != 1:
+                    return "off:sample_gap"
+            same_clock = a.mcu_time_us is not None and b.mcu_time_us is not None and a.boot_id == b.boot_id
+            gap = (b.mcu_time_us - a.mcu_time_us) * 1e-6 if same_clock else b.rx_s - a.rx_s
+            if gap > self.max_gap_s:
+                return "off:sample_gap"
+        for s in window:
+            if not s.usable():
+                return "off:sample"
+            for k, v in (("vehicle_calibration", s.vehicle_calibration), ("boot_id", s.boot_id),
+                         ("lift_origin_count", s.origin), ("lift_epoch", s.epoch)):
+                if approval.binding.get(k) != v:
+                    return f"off:binding:{k}"
+        lo, hi = (float(x) for x in approval.lift_m)
+        e, v = float(self.reading_error_m), float(self.speed_bound_mps)
+        heights = [(s.count - s.origin) / float(self.counts_per_m) for s in window]
+        for i in range(len(window) - 1):
+            band = e + v * (window[i + 1].interval()[1] - window[i].interval()[0])
+            if heights[i] - band < lo or heights[i] + band > hi:
+                return "off:height"
+        if heights[-1] - e < lo or heights[-1] + e > hi:
+            return "off:height"
+        return "on"

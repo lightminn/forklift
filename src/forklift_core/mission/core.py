@@ -2486,8 +2486,20 @@ class MissionCore:
                                                     # check yet ends on the same tracker tolerance
                                                     or (self.mission_kind == "B" and ms.phase == "approach")))
                       else {})
+        # transport plan PR-c1 C1 (e): with the real transport core the cruise and return legs ask the requested
+        # direction at its whole possible motion too (Codex PR-c rounds 2-3), at the current leg's end slack
+        measured_kw_ = None
+        if self._real_vehicle() and self.real_transport_core() and ms.phase in self.MEASURED_ASK_PHASES:
+            tracker_ = trackers.get(ms.phase)
+            leg_dir_ = tracker_.leg_ahead()[1] if tracker_ is not None else None
+            # the slack only at the installed path's own end, asked its way (Codex PR-c round 5 P2): another way, none
+            measured_kw_ = (self._end_slack(tracker_, rear)
+                            if direction is not None and leg_dir_ is not None
+                            and (1 if leg_dir_ >= 0 else -1) == direction else {})
         allowed, why, motion_hold_, directions_, unsure_ = self._direction_limits(
-            layer_fn_, speed_, direction, max(abs(requested_speed), speed_.bound_mps), end_slack_)
+            layer_fn_, speed_, direction, max(abs(requested_speed), speed_.bound_mps), end_slack_,
+            measured_kw=measured_kw_)
+        limit_basis_ = state.pop("limit_basis", None) if isinstance(state, dict) else None
         if direction is None:
             direction = directions_[0]  # what the rest of the tick records (unsure: the first checked)
         # the layer latency budget (plan 2026-11-11): a watchdog stop over overdue_end_s in a row ends the mission; a
@@ -2749,7 +2761,9 @@ class MissionCore:
                 occ_["entries"].add(mid_)
                 self._occupied_dump("entry", t, rear, truth_rear, **common_)
         return SimpleNamespace(allowed=allowed, why=why, acting=acting, pocket_phase=pocket_phase,
-                               obstacle_hold=obstacle_hold, requested_speed=requested_speed)
+                               obstacle_hold=obstacle_hold, requested_speed=requested_speed,
+                               direction=direction, motion_hold=bool(motion_hold_), unsure=bool(unsure_),
+                               limit_basis=limit_basis_)
 
     def permit_stop_tick(self, t: float, rear, allowed: float, why: str, acting: bool, *, gate_only: bool = False) -> None:
         """P6 (docs/plans/2026-10-23-planner-permission-clearance.md 3 P6): a scene layout's travel leg the acting
@@ -7796,7 +7810,11 @@ class MissionCore:
         in the simulation, so its caps stay as before."""
         return float(self.state.get("command_speed", 0.0)) if self._real_vehicle() else 0.0
 
-    def _direction_limits(self, limit_fn, speed: SafetySpeed, direction, cap_mps: float, end_kw: dict | None = None):
+    # transport plan PR-c1 C1 (e): the acting stretches whose requested direction is also asked at its possible motion
+    MEASURED_ASK_PHASES = ("transport", "return_home", "extract", "withdraw")
+
+    def _direction_limits(self, limit_fn, speed: SafetySpeed, direction, cap_mps: float, end_kw: dict | None = None,
+                          measured_kw: dict | None = None):
         """The layer's limit ``limit_fn(direction, cap)`` over the motion directions a safety check covers (4d-1).
         Returns ``(allowed, why, hold, driving, unsure)``.
 
@@ -7824,11 +7842,22 @@ class MissionCore:
             driving = list(motion) or [speed.directions[0]]
             cap = max([cap_mps, *motion.values()])
         allowed, why = min((limit_fn(d_, cap) for d_ in driving), key=lambda r: r[0])
+        basis_ = ("layer", driving[0] if len(driving) == 1 else None)  # PR-c1 C2a: what decided a zero, and which way
         hold = False
         if direction is not None and residual.get(direction, 0.0) > allowed:
             # what the loop's outputs may still do the asked way is beyond what the layer allows that way (a slowing
             # request does not slow an unconfirmed faster output): the wheels hold (Codex 4c impl P1-9)
             allowed, why, hold = 0.0, (why if why != "ok" else "residual_over_allowed"), True
+            basis_ = ("residual", direction)
+        if measured_kw is not None and direction is not None and not hold:
+            # PR-c1 C1 (e) (Codex PR-c rounds 2-3): the asked way's whole possible motion -- the measured bound with the
+            # loop's outputs, not the request -- must stop within what the layer allows that way: ``_motion_covered``'s
+            # two questions (outputs and command at no slack; outputs and reading together at the leg end's slack),
+            # never the reading alone at the slack. A cap below the possible motion alone does not stop it
+            covered_, w_ = self._motion_covered(limit_fn, direction, motion, measured_kw)
+            if not covered_:
+                allowed, why, hold = 0.0, (w_ if w_ != "ok" else "measured_over_allowed"), True
+                basis_ = ("measured", direction)
         # a possible motion against the installed path, from the reading alone, held to its own stop arc (HIL
         # 2026-12-06) -- only where the permission acts on the request (Codex review P1: on a docking straight this
         # hold is the only stop); computed once, only when another direction is checked
@@ -7838,9 +7867,11 @@ class MissionCore:
                 continue  # the asked direction: the permission's own limit
             if acting_ is None:
                 # no layer, no leg or nothing asked (the watch, a zero request): no arc-only answer (Codex round 2)
+                # PR-c1 C1 (Codex PR-c round 5 P1-1): also where the possible motion is asked (``measured_kw``), acting or
+                # not -- a two-direction standing reading's opposite way must not stall the truck short of the end
                 acting_ = (direction is not None and getattr(self, "obstacle", None) is not None
                            and self.ms.phase in self.trackers
-                           and bool(self.permission_acting()[0]))
+                           and (measured_kw is not None or bool(self.permission_acting()[0])))
                 asked_v_ = motion.get(direction, 0.0) if direction is not None else 0.0
                 if acting_ and asked_v_ > 0.0:
                     # the asked way's own stop arc covers what the truck may already do that way (Codex round 2 P1:
@@ -7850,8 +7881,13 @@ class MissionCore:
                                                reading_arc=acting_)
             if not covered:
                 allowed, why, hold = 0.0, (w_ if w_ != "ok" else "direction_unsure"), True
+                # the opposite way's check (Codex PR-c1 impl rounds 2-3 P2-2: whether only its stop arc or the path
+                # too decided is the permission's own, not told here -- one name for both)
+                basis_ = ("opposite", d_)
         if hold and isinstance(getattr(self, "state", None), dict):
             self.state["motion_hold"] = why  # the real loop's wait frame: wheels 0 and the old queue dropped (P1-4)
+        if isinstance(getattr(self, "state", None), dict):
+            self.state["limit_basis"] = basis_  # the real truck only (the simulation returned above)
         return allowed, why, hold, driving, len(possible) > 1
 
     def _possible_motion(self, speed: SafetySpeed) -> tuple[dict, dict]:
