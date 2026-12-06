@@ -483,3 +483,35 @@ def test_an_endpoint_record_drawn_by_an_older_picture_rule_approves_nothing(tmp_
     assert tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean")) == 2
     printed = json.loads(capsys.readouterr().out)
     assert printed["refused"] == "shot_record_differs" and "picture_rule" in printed["keys"], printed
+
+
+# --- Codex PR-c2 impl round 10 ----------------------------------------------------------------------------------------
+def test_a_layer_change_that_changes_the_drawing_makes_the_older_picture_approve_nothing(tmp_path, monkeypatch, capsys):
+    # P1: max_mark_m 5 -> 3 changes which returns are marks (the 4 m return no longer one) with the rule and view_m
+    # unchanged -- the record's drawing hash differs, so the picture drawn before approves nothing
+    lo, hi = shots(tmp_path, monkeypatch, capsys)
+    assert json.loads(lo.read_text())["drawing_sha256"]
+    layer = layer_copy(tmp_path)
+    cfg = yaml.safe_load(layer.read_text())
+    cfg["grid"]["max_mark_m"] = 1.0  # the max_clear_m stays: view_m unchanged
+    layer.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    assert tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean")) == 2
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["refused"] == "shot_record_differs" and "drawing_sha256" in printed["keys"], printed
+
+
+def test_the_near_stretch_is_read_back_from_both_panels(tmp_path):
+    # P3: the thick red lines each panel holds, not the array drawn from
+    import math
+
+    import numpy as np
+
+    from forklift_core.live.real_layer import RealScan
+
+    scan = RealScan(sensor="lidar", first_s=0.0, last_s=0.1, angles_rad=np.array([0.0]), ranges_m=np.array([0.15]),
+                    valid=np.array([True]), self_hit=np.array([False]), limit_m=np.array([5.7]))
+    drawn = tool._picture(_pic_rec(), scan, tmp_path / "n.png", EVIDENCE)
+    rmin = float(EVIDENCE[1].range_min_m)
+    assert len(drawn["near_lines"]) == 2  # one per panel
+    for (x0, y0), (x1, y1) in drawn["near_lines"]:
+        assert (x0, y0) == (0.22, 0.0) and math.isclose(x1, 0.22 + rmin) and math.isclose(y1, 0.0, abs_tol=1e-9)

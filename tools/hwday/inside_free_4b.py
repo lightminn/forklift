@@ -172,6 +172,9 @@ def endpoint(record_path, state: str, end: str, lidar_path, vehicle_path, layer_
                lidar_sha256=lidar_sha, lidar_path=str(lidar_path),
                view_m=max(float(g["max_mark_m"]), float(g["max_clear_m"])),  # the layer's beam range (round 7 P1)
                picture_rule=PICTURE_RULE)
+    if rec.get("usable"):  # what the picture shows, by the layer of now (round 10 P1): a layer change that changes the
+        chosen = next(s for s in scans if s.recv_ns == rec["scan"]["recv_ns"])  # drawing refuses the older picture
+        rec["drawing_sha256"] = drawing_sha256(rec, chosen.scan, evidence)
     return rec, scans, evidence
 
 
@@ -223,6 +226,20 @@ def picture_layers(rec: dict, scan, evidence) -> dict:
             "near": nears}
 
 
+def drawing_sha256(rec: dict, scan, evidence) -> str:
+    """The hash of what the picture draws (``picture_layers`` to 1e-6 m, the view, body and mount): the same scan
+    drawn under a layer that marks, clears or ranges otherwise hashes otherwise (Codex PR-c2 impl round 10 P1)."""
+    lay = picture_layers(rec, scan, evidence)
+
+    def q(v):
+        return [round(float(x), 6) for x in v]
+
+    body = {"returns": [q(p) for p in lay["returns"]], "masked": [q(p) for p in lay["masked"]],
+            "clears": [q(c) for c in lay["clears"]], "near": [q(c) for c in lay["near"]],
+            "view_m": round(float(rec["view_m"]), 6), "body": q(rec["body"]), "mount": q(rec["mount"])}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
 def _picture(rec: dict, scan, path: Path, evidence) -> dict:
     """The scan in the rear-axle frame with the body outline, as the operating layer uses it (``picture_layers``):
     marked returns red, near stretches thick red, the truck's own grey, clear lines faint. Two views: the whole range the operating layer uses (a
@@ -238,12 +255,13 @@ def _picture(rec: dict, scan, path: Path, evidence) -> dict:
     lay = picture_layers(rec, scan, evidence)
     full = full_view_limits(rec)
     fig, axes = plt.subplots(1, 2, figsize=(14, 7))
-    full_returns = None
+    full_returns, near_lines = None, []
     for k, ax in enumerate(axes):
         for cx0, cy0, cx1, cy1 in lay["clears"]:
             ax.plot([cx0, cx1], [cy0, cy1], "-", c="0.85", lw=0.4, zorder=0)
         for nx0, ny0, nx1, ny1 in lay["near"]:
-            ax.plot([nx0, nx1], [ny0, ny1], "-", c="red", lw=2.0, zorder=2)
+            (ln,) = ax.plot([nx0, nx1], [ny0, ny1], "-", c="red", lw=2.0, zorder=2)
+            near_lines.append(ln)
         for key, colour, label in (("masked", "0.6", "masked"), ("returns", "red", "return")):
             if len(lay[key]):
                 sc = ax.scatter(lay[key][:, 0], lay[key][:, 1], s=4, c=colour, label=label)
@@ -267,6 +285,8 @@ def _picture(rec: dict, scan, path: Path, evidence) -> dict:
     # what the full panel shows, read back from it (round 9 P3): its applied x range and the red points it plotted
     drawn = {"full_xlim": tuple(axes[0].get_xlim()), "returns": len(lay["returns"]), "clears": len(lay["clears"]),
              "near": len(lay["near"]),
+             "near_lines": [tuple(tuple(map(float, pt)) for pt in ln.get_xydata()) for ln in near_lines
+                            if ln.axes is not None],
              "full_return_points": ([] if full_returns is None
                                     else [tuple(map(float, pt)) for pt in full_returns.get_offsets()])}
     plt.close(fig)
