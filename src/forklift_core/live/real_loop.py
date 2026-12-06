@@ -325,6 +325,10 @@ def _imu_item(item):
     return gen, lo, hi, accel
 
 
+# 10b-3b-2 (Codex 3b-2 r1 P1): the steering axis's response error past its targets -- unmeasured until S4, so a nominal
+# value with the warning ``steer_response_nominal`` (the size of the presteer tolerance, vehicle.yaml)
+STEER_RESPONSE_NOMINAL_RAD = 0.02
+
 class RealLoop:
     def __init__(self, *, core, session: RealSession, permit, port, host, link, channels, transport, params,
                  odometry, kinematics, max_speed_mps: float, start_ns: int, slam_source, evidence: ra.Evidence,
@@ -580,7 +584,8 @@ class RealLoop:
         # first ARM is written (Codex round 5 P2-2: the eyes' tolerance is from what they saw, not from the submit)
         self._d5_used_span: dict | None = None
         self._rear_now = None  # this tick's control rear pose (the transmit gate's start comparison)
-        self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece passed its region check
+        self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece's byte went out after its check
+        self._c_first_pend = None  # that piece judged, its byte not yet out: {mission_id, seq, lw_before}
         # 10b-2 (plan decision 2): a B/C mission's first moving DRIVE until a STATE proves it applied, the per-write
         # refusal latched for its mission, and the B end kept until the DISARM and the hold release (the handoff)
         self._first_drive: dict | None = None
@@ -2678,6 +2683,13 @@ class RealLoop:
         if fit_["why"] is not None:
             record["why"] = {"lateral": "insert_start_misaligned", "yaw": "insert_yaw_bound"}[fit_["why"]]
             return record["why"]
+        # R3 at the proven stand (Codex 3b-2 r1 P2): already past a measured usable depth ends here, cargo free
+        reach = self._c_reach(fit_, region, stop_m=0.0, yaw_rad=0.0)
+        record["reach_m"] = reach
+        if reach is not None and reach > float(rec_.s.fork_fit.usable_depth_m) + 1e-12:
+            record["why"] = "past_forward_limit"
+            return record["why"]
+        self._c_height_note(self.core.state.setdefault("c_mission", {}))  # R4 at the transition
         # R6: the tips' along distance to the face at this proven stand (negative before it): the insert's start depth
         record["tip_depth_m"] = float(fit_["along_m"]) + float(self.core.geometry.axle_to_fork_tip_m)
         return None
@@ -2685,40 +2697,55 @@ class RealLoop:
     def _c_envelope(self, booked) -> dict:
         """The stopping envelope of a C insert piece (plan "Refusal inputs", R3): B's transmit sweep model at the larger
         of the piece's speed and the motion the truck may still have -- the travel to a stop (latency and deceleration)
-        and over it the yaw and the rear axle's sideways move at the curvature the wheels can have through it (the
-        larger of the measured steering's and the piece's command; the mechanical range's largest without them);
-        ``stop_m`` adds the permission's margin along (the reach)."""
+        and over it the yaw and the rear axle's sideways move at the largest curvature the axis can reach before the
+        stop (Codex 3b-2 r1 P1): the steering between the measured angle and every target still in force (each booked
+        frame not yet expired, this piece's included), widened by the axis response error -- unmeasured until S4, so
+        the nominal ``STEER_RESPONSE_NOMINAL_RAD`` with the warning ``steer_response_nominal`` -- and no farther from
+        the measured angle than the steering rate allows over the STATE's age, the latency and the time to stop;
+        without a measured angle, the mechanical range's largest. ``stop_m`` adds the permission's margin along (the
+        reach)."""
         model = self._b_stop_model()
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
         v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
         travel = v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"]))
-        # the curvature the truck can have through that stop: its wheels between the measured steering and this
-        # piece's command (the MCU slews toward the command and holds it after the expiry) -- the larger of the two;
-        # without a measured steering or a command, the mechanical range's largest
-        kappa, basis = float(model["kappa_max_inv_m"]), "mechanical"
+        kappa, basis, q_span = float(model["kappa_max_inv_m"]), "mechanical", None
         q_meas, q_cmd = self._measured_steering(), self._steer_of.get(int(booked.seq) & 0xFFFF)
         k_meas = None if q_meas is None or not math.isfinite(q_meas) else self.kin.held_curvature((q_meas,))
         k_cmd = None if q_cmd is None else self.kin.held_curvature(tuple(float(x) for x in q_cmd))
-        if k_meas is not None and k_cmd is not None:
-            kappa, basis = max(abs(float(k_meas)), abs(float(k_cmd))), "measured_and_command"
+        if k_meas is not None:
+            now_ns = int(self.clock())
+            targets = [float(q_meas)] + ([] if q_cmd is None else [float(q_cmd[0])])
+            for f in [*self.book.frames, self.book.confirmed]:
+                if f is not None and f.steering and int(f.expires_ns) > now_ns:
+                    targets.append(float(f.steering[0]))
+            age = 0.0 if not self.samples else max(0.0, (now_ns - int(self.samples[-1].host_ns)) / 1e9)
+            horizon = age + float(model["latency_s"]) + v / float(model["decel_mps2"])
+            rate = float(self.kin.steering_rate_rad_s) * horizon
+            lo_, hi_ = self.kin.cfg.steering.angle_range
+            lo = max(min(targets) - STEER_RESPONSE_NOMINAL_RAD, float(q_meas) - rate, float(lo_))
+            hi = min(max(targets) + STEER_RESPONSE_NOMINAL_RAD, float(q_meas) + rate, float(hi_))
+            ks = [self.kin.held_curvature((q,)) for q in (lo, hi)]
+            if all(k is not None for k in ks):
+                kappa, basis, q_span = min(kappa, max(abs(float(k)) for k in ks)), "steer_bound", [lo, hi]
         # the turn and the sideways move come from the travel itself; the permission's margin is a clearance kept, not
         # distance driven, so it is added along (the reach) only
         yaw = kappa * travel
         lateral = (1.0 - math.cos(yaw)) / kappa if kappa > 0.0 else 0.0
         return {"speed_mps": v, "travel_m": travel, "stop_m": travel + float(model["margin_m"]), "yaw_rad": yaw,
-                "lateral_m": lateral, "kappa_inv_m": kappa, "kappa_basis": basis}
+                "lateral_m": lateral, "kappa_inv_m": kappa, "kappa_basis": basis, "steer_span_rad": q_span,
+                "kappa_measured_inv_m": None if k_meas is None else float(k_meas),
+                "kappa_command_inv_m": None if k_cmd is None else float(k_cmd)}
 
     def _c_insert_write_refusal(self, booked):
         """10b-3b-2 (plan items 2, 3 and 8; R3, R4, R5): a C mission's check on every moving insert piece, the first
         and its continuations alike, bound to the mission and the phase (not ``_recognition_write_check``'s first-frame
-        proof), judged once the insert record is durable. The mission's first insert piece also judges ``c_region``
-        again on the installed result of the current key -- the exemption's snapshot (a result still installing
-        waits) -- with its placed scans' ages. Every piece: the measured fit over the stopping envelope
+        proof), judged once the insert record is durable. The mission's first insert piece, until a byte of it is out,
+        judges ``c_region`` again on the installed result of the current key -- the exemption's snapshot (a result
+        still installing waits) -- with its placed scans' ages. Every piece: the measured fit over the stopping envelope
         (``insert_fit_bound`` / ``insert_yaw_bound``) and, with a measured usable depth, the reach at the stop
         (``past_forward_limit``). The pocket height has no measured entry or blade top yet: the warning
         ``pocket_height_estimated`` (R4). (reason, class) or None."""
         from forklift_core.live import c_region as cr
-        from forklift_core.live import fork_trial as ft
         from forklift_core.live.recognition_worker import compose
 
         fz, rec_ = self.frozen, self.recognition
@@ -2729,6 +2756,10 @@ class RealLoop:
         region = reg.extra["c_region"]
         cm = self.core.state.setdefault("c_mission", {})
         writes = cm.setdefault("insert_writes", {"judged": 0})
+        pend = self._c_first_pend
+        if self._c_first_write != mid and pend is not None and pend["mission_id"] == mid \
+                and self._bytes_out(int(pend["seq"]), pend["lw_before"]):
+            self._c_first_write = mid  # a byte of the judged first piece went out (Codex 3b-2 r1 P2: not at the pass)
         if self._c_first_write != mid:
             if self.real_layer is not None:
                 if self.real_layer.installing(ignore_correction=False):
@@ -2744,10 +2775,14 @@ class RealLoop:
                 writes["first_region"] = tc
                 if tc["why"] is not None:
                     return tc["why"], "alarm"
-            self._c_first_write = mid
-            if "pocket_height_estimated" not in cm.setdefault("warnings", []):
-                cm["warnings"].append("pocket_height_estimated")  # R4: no measured entry or blade top yet
+            # judged again on every pass until a byte of it is out (a zero-byte write is judged once more)
+            seq_ = int(booked.seq) & 0xFFFF
+            if pend is None or pend["mission_id"] != mid or int(pend["seq"]) != seq_:
+                self._c_first_pend = {"mission_id": mid, "seq": seq_, "lw_before": self._last_write_of(seq_)}
+        self._c_height_note(cm)
         env = self._c_envelope(booked)
+        if env["kappa_basis"] == "steer_bound" and "steer_response_nominal" not in cm.setdefault("warnings", []):
+            cm["warnings"].append("steer_response_nominal")
         applied = self.core._applied_now()  # noqa: SLF001
         rear = compose(applied, self.odom_pose)
         face = compose(applied, reg.candidate.face_odom)
@@ -2758,20 +2793,46 @@ class RealLoop:
         writes["last"] = {"envelope": env, "fit": fit_}
         if fit_["why"] is not None:
             return {"lateral": "insert_fit_bound", "yaw": "insert_yaw_bound"}[fit_["why"]], "alarm"
-        usable = None if fit is None or getattr(fit, "basis", "trial") != "trial" else fit.usable_depth_m
-        if usable is not None:
-            tip = float(fit_["along_m"]) + float(self.core.geometry.axle_to_fork_tip_m)  # tips past the face
-            yaw_deg = math.degrees(abs(float(fit_["yaw_rad"])) + abs(float(region["recognition"][2]))
-                                   + env["yaw_rad"])
-            blades = rec_.s.fork_blades
-            corner = 0.0 if blades is None else ft.outer_corner_m(blades)
-            lateral = abs(float(fit_.get("offset_at_face_m", fit_["offset_m"]))) + float(fit_["budget_m"])
-            reach = (tip + env["stop_m"] + abs(float(region["recognition"][1]))
-                     + (corner + lateral) * math.sin(math.radians(min(yaw_deg, 89.0))))
+        reach = self._c_reach(fit_, region, stop_m=env["stop_m"], yaw_rad=env["yaw_rad"])
+        if reach is not None:
             writes["last"]["reach_m"] = reach
-            if reach > float(usable) + 1e-12:
+            if reach > float(fit.usable_depth_m) + 1e-12:
                 return "past_forward_limit", "alarm"
         return None
+
+    def _c_reach(self, fit_: dict, region: dict, *, stop_m: float, yaw_rad: float) -> float | None:
+        """R3: the blades' deepest point past the face at the stop -- the tips' measured along distance, the stop
+        travel, the recognition's along error and the outer corner swung by the yaw -- against a measured trial's
+        usable depth only; None without one (a nominal fit has no usable depth)."""
+        from forklift_core.live import fork_trial as ft
+
+        fit, rec_ = self.recognition.s.fork_fit, self.recognition
+        if fit is None or getattr(fit, "basis", "trial") != "trial" or fit.usable_depth_m is None:
+            return None
+        tip = float(fit_["along_m"]) + float(self.core.geometry.axle_to_fork_tip_m)  # tips past the face
+        yaw_deg = math.degrees(abs(float(fit_["yaw_rad"])) + abs(float(region["recognition"][2])) + float(yaw_rad))
+        blades = rec_.s.fork_blades
+        corner = 0.0 if blades is None else ft.outer_corner_m(blades)
+        lateral = abs(float(fit_.get("offset_at_face_m", fit_["offset_m"]))) + float(fit_["budget_m"])
+        return (tip + float(stop_m) + abs(float(region["recognition"][1]))
+                + (corner + lateral) * math.sin(math.radians(min(yaw_deg, 89.0))))
+
+    def _c_height_note(self, cm: dict) -> None:
+        """R4 (Codex 3b-2 r1 P2): the pocket height where the fit is judged -- the transition and every insert piece.
+        No measured pocket entry or blade top exists yet (⑨-2 measurements), so it never refuses: the warning
+        ``pocket_height_estimated``, the newest lift sample recorded (``height``), and ``lift_sample_unusable`` when
+        there is none or it is older than ``state_max_age_s``. A refusal needs a measured entry and blade top."""
+        now_ns = int(self.clock())
+        smp = self.samples[-1] if self.samples else None
+        age = None if smp is None else (now_ns - int(smp.host_ns)) / 1e9
+        lift = None if smp is None or smp.state.lift_m is None else float(smp.state.lift_m)
+        usable = lift is not None and math.isfinite(lift) and age is not None \
+            and age <= float(self.host.cfg.state_max_age_s) + 1e-9
+        cm["height"] = {"lift_m": lift, "age_s": age, "usable": bool(usable)}
+        warn = cm.setdefault("warnings", [])
+        for w in ("pocket_height_estimated", None if usable else "lift_sample_unusable"):
+            if w is not None and w not in warn:
+                warn.append(w)
 
     def c_confirmed_region(self):
         """10b-3b (R9, Codex 3b-1 impl P2-5): the region of the C confirmation the running C mission consumed -- its
@@ -4372,6 +4433,9 @@ class RealLoop:
             # PR 7 design 6.1, 2: the bypasses applied during this mission, in its result whether the collection
             # holds or fails (Codex 7c-1b-1 round 1 P2-4) -- an aggregate of F1 / SLAM evidence leaves out the runs
             # that had any (a session's end state cannot tell one turned off mid-session)
+            if self.core.mission_kind == "C":
+                # Codex 3b-2 r1 P3 (R1): C is always the D5 bypass form over its region, whatever the session toggle
+                self._mission_bypass.add("d5_pocket")
             used, self._mission_bypass = sorted(self._mission_bypass | self._shown_bypass()), set()
             self.session.end_mission(t, lift_m=self._measured_lift(), release_allowed=release, bypassed=used)
             # S10's end leaves the authority through its own control stop (STOP_PENDING); any other end latches

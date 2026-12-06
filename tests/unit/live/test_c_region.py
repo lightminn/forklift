@@ -617,3 +617,19 @@ def test_the_faces_along_error_is_carried_sideways_by_the_measured_yaw():
 
 def test_no_fit_is_never_a_pass():
     assert cr.fit_check(None, rear=stand(-1.4, 0.0, 0.0), face=FACE_MAP, recog=(0, 0, 0))["why"] == "lateral"
+
+
+
+def test_the_fit_budget_covers_the_crossing_from_the_stop_pose_with_the_plane_moved_by_the_along_error():
+    """Codex 3b-2 r1 P1: a stop of 24 mm on an arc of 0.7 /m in front of a face whose along error is 55 mm -- the
+    budget beyond the recognition's lateral covers where the centre line from the stop pose crosses the plane at
+    its farthest (the old one, tan|yaw now| x along error, did not)."""
+    s, k, e_along, reach = 0.024, 0.7, 0.055, 1.30
+    psi = k * s
+    env = ((1.0 - math.cos(psi)) / k, psi)
+    got = cr.fit_check(None, rear=(0.0, 0.0, 0.0), face=(reach, 0.0, 0.0), recog=(0.0, e_along, 0.0), envelope=env)
+    xr, yr = math.sin(psi) / k, (1.0 - math.cos(psi)) / k  # the stop pose on the arc
+    crossing = yr + math.tan(psi) * (reach + e_along - xr)  # the plane at its farthest
+    assert got["budget_m"] >= crossing
+    old = env[0] + math.tan(psi) * reach
+    assert old < crossing  # the counterexample the old budget missed

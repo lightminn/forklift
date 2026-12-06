@@ -486,7 +486,7 @@ def test_every_moving_insert_piece_is_judged_and_the_mission_still_lifts(c_open)
     assert r.core.ms.phase == "lift", r.core.commands.end_reason
     writes = r.core.state["c_mission"]["insert_writes"]
     assert writes["judged"] > 1 and writes["first_region"]["why"] is None
-    assert writes["last"]["envelope"]["kappa_basis"] == "measured_and_command"
+    assert writes["last"]["envelope"]["kappa_basis"] == "steer_bound"
     assert "pocket_height_estimated" in r.core.state["c_mission"]["warnings"]
 
 
@@ -597,20 +597,22 @@ def answered_until(r, cond, limit=30000):
 
 def test_on_the_operating_run_a_c_mission_ends_at_the_lift_as_a_s10_run(c_open):
     """Plan 3b-2 item 7: the operating C through the loop's own submit, preparation and send paths with the recognition
-    fixture ends ``recovery_required / s10_lifted`` on the ``lifted`` answer -- the switch A uses."""
-    r = c_rig(operating=True)
+    fixture ends ``recovery_required / s10_lifted`` on the ``lifted`` answer -- the switch A uses; on the real layer
+    (the C confirmation's region, the transition's installed result and the exemption snapshot)."""
+    r = c_rig(operating=True, rig_kw={"real_layer": True})
     c_submitted(r)
     seen = answered_until(r, lambda: ended(r) or bool(r.loop.session.results))
     assert [k for k, _ in seen] == ["lifted"], seen
     assert (r.core.commands.status, r.core.commands.end_reason) == ("recovery_required", "s10_lifted")
     assert stages(r) == ["approach", "insert", "lift"]
     assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"]
+    assert "d5_pocket" in r.loop.session.results[0]["bypassed"]  # R1: C's bypass recorded (Codex 3b-2 r1 P3)
 
 
 def test_with_the_full_transport_the_same_c_goes_on_past_the_lift(c_open):
     """Plan 3b-2 item 7 (lead 2026-12-06, the switch agreed with the pipeline): no kind branch -- the same C with
     ``s10_stop_at_lift`` off (the HIL ``--full-transport``) goes on to the extract after the ``lifted`` answer."""
-    r = c_rig(operating=True, rig_kw={"full_transport": True})
+    r = c_rig(operating=True, rig_kw={"full_transport": True, "real_layer": True})
     c_submitted(r)
     answered_until(r, lambda: ended(r) or r.core.ms.phase == "extract")
     assert r.core.ms.phase == "extract" and r.core.commands.status == "running", r.core.commands.end_reason
@@ -626,3 +628,64 @@ def test_the_operating_adoption_corridor_is_a_s_not_c_s():
     rr._case_a_started(prep)(0.0, {"kind": "C"}, None, None)  # noqa: SLF001 -- no placement_unset for C
     with pytest.raises(RealRequireFailed, match="placement_unset"):
         rr._case_a_started(prep)(0.0, {}, None, None)  # noqa: SLF001
+
+
+
+# --- Codex 3b-2 r1: the first byte, R3 at the transition, R4, the record wait ----------------------------------------
+def test_a_zero_byte_first_piece_is_judged_again_and_a_region_now_exceeded_stops_it(c_open):
+    """Codex 3b-2 r1 P2: the first piece's region approval holds only once a byte of it is out -- a zero-byte write
+    (EAGAIN) leaves it to be judged again, and a region exceeded by then refuses it."""
+    r = c_rig(rig_kw={"real_layer": True})
+    c_submitted(r)
+    _to_insert(r)
+    r.transport.eagain = {"DRIVE"}
+    run_until(r, lambda: r.loop._c_first_pend is not None or ended(r), limit=400)  # noqa: SLF001
+    assert r.loop._c_first_write is None  # noqa: SLF001 -- judged, no byte out
+    fz_rec = r.loop.recognition.registration.extra["c_region"]
+    fz_rec["rect"] = list(fz_rec["pose_rect"])
+    r.transport.eagain = set()
+    _ended_in_insert(r, "c_region_exceeded")
+
+
+def test_a_stand_already_past_a_measured_usable_depth_ends_cancelled_before_the_transition(c_open):
+    """Codex 3b-2 r1 P2 (R3 at the transition): the reach at the proven stand past a measured trial's usable depth
+    ends ``cancelled / past_forward_limit`` with cargo free."""
+    r = c_rig()
+    c_submitted(r)
+    rec_ = r.loop.recognition
+    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, basis="trial", usable_depth_m=-1.0)
+    _ended_before_insert(r, "past_forward_limit")
+
+
+def test_the_pocket_height_is_noted_at_the_transition_and_an_unusable_lift_sample_warns(c_open):
+    """Codex 3b-2 r1 P2 (R4): no measured entry or blade top -- the height never refuses; it is noted where the fit
+    is judged (the transition included) with the newest lift sample, and no usable sample warns."""
+    r = c_rig()
+    c_submitted(r)
+    _to_insert(r)
+    cm = r.core.state["c_mission"]
+    assert "pocket_height_estimated" in cm["warnings"] and cm["height"]["usable"] is True
+    r.loop.samples.clear()
+    r.loop._c_height_note(cm)  # noqa: SLF001
+    assert cm["height"]["lift_m"] is None and "lift_sample_unusable" in cm["warnings"]
+
+
+def test_the_c_insert_waits_for_its_durable_record_before_any_check_or_motion(c_open):
+    """R5: with a claim, no C insert piece is judged or sent before the mission's record is durable."""
+    from test_real_loop_recovery_core import FakeOwnership, ManualWriter, moving_in
+
+    r = c_rig()
+    w = ManualWriter()
+    own = FakeOwnership()
+    r.transport.ownership = own
+    r.transport._guard_args = lambda f: ("autonomy", {"_kind": f.kind}) if f.kind in ("ARM", "DRIVE") else None
+    r.loop.recovery_writer = w
+    c_submitted(r)
+    _to_insert(r)
+    k = len(r.transport.sent)
+    r.tick(5)
+    assert r.loop.records[-1].reason == "wait:recovery_record" and not moving_in(r, k)
+    assert r.core.state["c_mission"].get("insert_writes", {}).get("judged", 0) == 0
+    w.run_all()
+    run_until(r, lambda: len(moving_in(r, k)) > 0 or ended(r), limit=400)
+    assert r.core.state["c_mission"]["insert_writes"]["judged"] > 0

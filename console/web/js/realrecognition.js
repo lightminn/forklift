@@ -71,6 +71,8 @@ export const WARN_TEXT = {
   insert_end_off_target: "삽입 끝 목표 어긋남",
   short_of_lift_minimum: "얕게 넣고 들기",
   pocket_height_estimated: "포켓 높이 추정값",
+  lift_sample_unusable: "승강 측정값 없음",
+  steer_response_nominal: "조향 축 응답 명목값",
 };
 
 export function warnText(w) {
@@ -187,7 +189,11 @@ export function thirdLine(stage, palletId) {
     return `팔레트 ${palletId} 가 화면의 후보 자리에 있고, 그 앞 통로에 다른 물체가 없으며, `
       + "B 관측부터 삽입이 끝날 때까지 팔레트·통로를 아무도 건드리지 않는다";
   }
-  if (stage === "C") return `팔레트 ${palletId} 가 화면의 C 후보 자리에 있고, ${base}, B 관측 뒤 팔레트·통로를 아무도 건드리지 않았음`;
+  // Codex 3b-2 r1 P3 (R1): inside the region the LiDAR does not stop the insert -- the operator watches it
+  if (stage === "C") {
+    return `팔레트 ${palletId} 가 화면의 C 후보 자리에 있고, ${base}, B 관측 뒤 팔레트·통로를 아무도 건드리지 않았음`
+      + " (삽입 중 등록 사각형 안은 LiDAR 가 장애물로 보지 않으니 현장에서 지켜봄)";
+  }
   return base;
 }
 

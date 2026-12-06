@@ -330,11 +330,14 @@ def fit_check(fit, *, rear, face, recog, envelope=(0.0, 0.0)) -> dict:
     reach = -along  # the face plane ahead of the rear axle
     lat_env, yaw_env = (abs(float(v)) for v in envelope)
     half = abs(float(recog[2])) + yaw_env
-    # the face's along error moves the plane the centre line crosses: tan|yaw| x that error sideways (Codex r3)
-    budget = abs(float(recog[0])) + lat_env + abs(math.tan(min(abs(yaw), math.radians(ft.YAW_MAX_DEG)))) \
-        * abs(float(recog[1]))
-    # a turn the envelope still allows swings the crossing point over the distance to the face plane
-    budget += math.tan(min(yaw_env, math.radians(ft.YAW_MAX_DEG))) * max(0.0, reach)
+    cap = math.radians(ft.YAW_MAX_DEG)
+    e_along = abs(float(recog[1]))
+    # the face's along error moves the plane the centre line crosses: tan of the largest relative yaw the stop pose
+    # can have (measured + recognition + envelope) x that error sideways (Codex r3; 3b-2 r1 P1: at the stop pose)
+    budget = abs(float(recog[0])) + lat_env + math.tan(min(abs(yaw) + half, cap)) * e_along
+    # a turn the envelope still allows swings the crossing point over the distance to the face plane -- the plane
+    # up to the along error farther
+    budget += math.tan(min(yaw_env, cap)) * (max(0.0, reach) + e_along)
     ends = [yaw - half, yaw + half]
     out = {"why": None, "along_m": along, "offset_m": lateral, "yaw_rad": yaw, "yaw_interval_rad": ends,
            "budget_m": budget}

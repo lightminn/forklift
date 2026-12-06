@@ -128,7 +128,8 @@ def test_the_third_line_by_stage(out):
     a, b, c = out["third"]
     assert a == "팔레트 윗면과 등록 사각형 안에 다른 물체 없음"
     assert b.startswith("팔레트 P1 가 화면의 후보 자리에 있고") and "B 관측부터 삽입이 끝날 때까지" in b
-    assert c.startswith("팔레트 P1 가 화면의 C 후보 자리에 있고, ") and a in c and c.endswith("아무도 건드리지 않았음")
+    assert c.startswith("팔레트 P1 가 화면의 C 후보 자리에 있고, ") and a in c and "아무도 건드리지 않았음" in c
+    assert c.endswith("(삽입 중 등록 사각형 안은 LiDAR 가 장애물로 보지 않으니 현장에서 지켜봄)")  # R1 (Codex 3b-2 r1 P3)
     texts = out["texts"]
     assert texts[0] == a and texts[1] == b and texts[2] == c and texts[3] == texts[4] == 6
 
