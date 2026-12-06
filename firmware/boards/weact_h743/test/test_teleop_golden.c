@@ -5,7 +5,10 @@
    The golden file was recorded once on the merge-base build (main) and is committed; a later build must
    write the same bytes. Record: FW_GOLDEN_RECORD=1 ./test_teleop_golden (writes FW_GOLDEN_FILE). Compare
    (default): the link input comes from the file, not from today's encoder, so a codec change cannot move
-   the script along with the firmware. */
+   the script along with the firmware.
+   Re-recorded 2026-12-06 for the steering reference rule (a DRIVE target not further along the reference's lead
+   takes the reference back toward the measurement): only arm_drive_disarm's frames from the turn back to straight
+   (tick 4040) to its end changed; every other script is byte-identical. */
 #include <stdlib.h>
 #include <string.h>
 
