@@ -31,6 +31,8 @@ DYNAMIC = {
     "c_region_unknown, insert_start_misaligned, insert_yaw_bound, past_forward_limit, c_registration_lost (10b-3b-2)",
     ("src/forklift_core/mission/core.py", "str(why_c)"): "the same verdict as text (10b-3b-2)",
     ("src/forklift_core/live/real_loop.py", "fd_end_"): "_first_drive_end: stop_ended or first_drive_unproven (10b-2)",
+    ("src/forklift_core/live/real_loop.py", "kind_"): "_cusp_stand's stop with no replan left: cusp_off_tolerance, "
+    "cross_track_off or mid_leg_stall (PR-b 4+0)",
 }
 
 

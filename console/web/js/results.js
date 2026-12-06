@@ -29,6 +29,11 @@ export const REASONS = {
   // the real loop's other mission ends (10b-2, Codex impl round 2 P3: scanned from real_loop.py too)
   "real:": "실차 쪽에서 임무를 멈췄습니다(사유는 뒤에 붙은 값)",
   "cusp_off_tolerance": "방향 전환 지점에서 허용보다 벗어나 오래 서 있어 끝냈습니다",
+  // PR-b 4+0: a stop the real truck could not replan from (the replans of the mission spent)
+  "cross_track_off": "경로에서 옆으로 벗어나 멈췄고 남은 재계획이 없어 끝냈습니다",
+  "mid_leg_stall": "주행 중 명령만큼 움직이지 못해 멈췄고 남은 재계획이 없어 끝냈습니다",
+  // transport plan PR-b 1/3/4: the planning grid the plan waited for never came in time
+  "grid_wait_timeout": "계획에 쓸 새 장애물 지도가 제한 시간 안에 오지 않아 끝냈습니다",
   "registration_changed": "팔레트 등록이 바뀌어 시작하지 않았습니다 · 새 등록으로 다시 제출하세요",
   "c_mission_not_open": "C 작업은 아직 열리지 않았습니다 · B 접근까지만 됩니다",
   "not_at_start": "출발 위치에서 벗어나 시작하지 않았습니다",
