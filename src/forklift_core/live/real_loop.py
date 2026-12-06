@@ -1096,7 +1096,8 @@ class RealLoop:
                 return "unknown_pallet", {}
             self._rec_boundary()
             bound = None if self.operator_start is None else self.operator_start.binding
-            observe_why, fields = self.recognition.request(msg, now_ns)
+            observe_why, fields = self.recognition.request(msg, now_ns, view=self._rec_view(now_ns),
+                                                           odom_gen=self.odom_gen)
             if (observe_why is None and bound is not None and bound.get("pallet_id") == msg["pallet_id"]
                     and bound.get("stage") in ("B", "C")):
                 # Codex 10b-1 round 2 P2-2: the confirmation of the recognition registration this observation voids

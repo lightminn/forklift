@@ -306,6 +306,12 @@ export const REJECT = {
   recognition_mission_not_ready: "인식으로 등록한 팔레트의 작업은 아직 열리지 않았습니다",
   // 10b-2: the B approach-only mission
   c_mission_not_open: "C 작업은 아직 열리지 않았습니다 · B 접근까지만 됩니다",
+  // 10b-3a: C observe and register on the B end's handoff
+  no_handoff: "B 접근이 끝난 자리가 없습니다 · B 접근을 먼저 마치세요",
+  handoff_pallet_mismatch: "B 접근을 마친 팔레트가 아닙니다",
+  parent_moved: "B 접근을 마친 뒤 차가 움직였습니다 · B 부터 다시 하세요",
+  b_openings_not_through: "B 관측에서 포켓이 뚫려 보이지 않았습니다 · B 부터 다시 하세요",
+  parent_invalid: "이 C 후보의 B 인계가 더는 유효하지 않습니다 · B 부터 다시 하세요",
   b_inputs_unknown: "B 확인에 필요한 값이 없습니다(화면의 B 확인 불가 사유를 보세요)",
   b_geometry_changed: "화면에 그려진 B 영역이 지금과 다릅니다 · 새로 그려진 영역을 보고 다시 확인하세요",
   b_preview_changed: "화면의 새 경로 미리보기가 지금과 다릅니다 · 새 미리보기를 보고 다시 확인하세요",
