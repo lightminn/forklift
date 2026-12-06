@@ -324,7 +324,7 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
         end = {"t": "end", "reason": None, "opened": []}
         held = SimpleNamespace(run_id=run_id, tr=None, fd_closed=False, server=None, run=None, sources=None,
                                scan_path=None, scan_receiver=None, prep=None, trace=None, owner_hold=None,
-                               owner_face=None, duration=None)
+                               owner_face=None, duration=None, body_code=None, final=None)
         code = EXIT_FAILED
         try:
             code = _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
@@ -336,17 +336,16 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
             end["reason"] = end["reason"] or f"exception:{type(err).__name__}:{err}"
             code = EXIT_FAILED
         finally:
+            held.body_code = code
             ok = _real_cleanup(held, record, end)
             if held.trace:
                 try:
                     sys.stderr.write(held.trace)
                 except Exception:  # noqa: BLE001 -- a closed stderr changes nothing once the device is released
                     pass
-        if not ok:
-            return rr.EXIT_RECORD
-        if getattr(held, "release_timeout", False) or "camera_close_failed" in end:
-            return EXIT_FAILED  # a camera that would not close keeps its lock: never a clean run (Codex 5b-2b r1 P3)
-        return code
+        # PR-c2: the one final verdict the console was shown (record incomplete -> 3; a kept claim or camera -> 1)
+        final = getattr(held, "final", None) or rr.final_verdict(code, ok, end)
+        return final["exit"]
     finally:
         for s, h in old.items():
             signal.signal(s, h)
@@ -613,8 +612,18 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                    duration=held.duration)
     # step 11: the permission revoked and the fd released at once (the lock with it), the blocking cleanup after
     _release_device(held, "closing")
-    complete = "end_fields_error" not in end  # a record missing its own fields is not a clean run (impl round 6 P3)
-    return 0 if closing == "confirmed" and reason in ("deadline", "signal") and complete else EXIT_FAILED
+    # PR-c2 exit contract: the body's verdict -- the end cause kept, the verdict beside it; the full transport needs
+    # mission_done with this claim's insert record closed (after the close wait above)
+    try:
+        loop = run.loop
+        ir = getattr(loop, "_insert_record", None)
+        end["insert_record"] = None if ir is None else {k: ir.get(k) for k in ("recovery_id", "mission_id", "state")}
+        return rr.operating_verdict(end, closing, reason, list(loop.session.results), mode=resolved_mode(args),
+                                    insert_record=ir, closes_under_way=loop.closes_under_way())
+    except Exception as err:  # noqa: BLE001 -- no verdict is no clean run
+        end.setdefault("end_fields_error", f"verdict:{type(err).__name__}:{err}")
+        end["verdict"] = "end_fields_error"
+        return EXIT_FAILED
 
 
 def _run_session(run, sources, duration_s, stop, record, held, end, duration=None):
@@ -764,10 +773,18 @@ def _release_device(held, why: str) -> None:
         held.release_timeout = True
 
 
+FINAL_DRAIN_S = 0.5  # PR-c2: the final verdict's bounded drain to the console
+
+
 def _real_cleanup(held, record, end) -> bool:
     """Step 11's order: the device first (revoke, one close), the scan socket's name (still held, so it cannot be
-    taken over first), then the console, the sources and workers and the record -- a step that fails does not skip
-    the next. True when the record is complete."""
+    taken over first), the sources and workers, the camera and the record -- a step that fails does not skip the next.
+    PR-c2 "two results, in order": the console stays up until the record's verdict (``record.close(end)``, which
+    decides exit 3), then gets the session's final verdict (``final_verdict``, the CLI's exit too) with a bounded
+    drain, and only then stops. True when the record is complete."""
+    from forklift_core.live import real_run as rr
+
+    ok = False
     try:
         _release_device(held, "run_end")
     finally:
@@ -775,35 +792,56 @@ def _real_cleanup(held, record, end) -> bool:
         if left is not None:
             end["scan_socket_left"] = {"path": held.scan_path, "why": left}
         try:
-            if held.server is not None:
-                end["server_stopped"] = held.server.stop()
+            if held.run is not None:
+                end["workers_late"] = held.run.close_workers()
+            else:
+                late = []
+                for fn in (() if held.sources is None else held.sources.closers):
+                    try:
+                        fn()
+                    except Exception as err:  # noqa: BLE001 -- recorded (Codex feed round 3 P2-3)
+                        late.append(f"source_closer:{err}")
+                if late:
+                    end["workers_late"] = late
+                if held.prep is not None and held.prep.jobs is not None:
+                    held.prep.jobs.close()
         finally:
             try:
-                if held.run is not None:
-                    end["workers_late"] = held.run.close_workers()
-                else:
-                    late = []
-                    for fn in (() if held.sources is None else held.sources.closers):
-                        try:
-                            fn()
-                        except Exception as err:  # noqa: BLE001 -- recorded (Codex feed round 3 P2-3)
-                            late.append(f"source_closer:{err}")
-                    if late:
-                        end["workers_late"] = late
-                    if held.prep is not None and held.prep.jobs is not None:
-                        held.prep.jobs.close()
+                _close_camera(held, end)  # after the sources: the IMU face is detached by their closer first
             finally:
                 try:
-                    _close_camera(held, end)  # after the sources: the IMU face is detached by their closer first
-                finally:
                     lost = None if held.tr is None else held.tr.lost
-                if lost is not None:
-                    end["device_lost"] = dict(lost)
-                if getattr(held, "release_timeout", False):
-                    end["release_timeout"] = True  # the claim could not be released: the fd was kept (P4b-1 1-5)
-                ok = record.close(end)
-                _write({"run": True, "end": end, "record_complete": ok}, None)
+                    if lost is not None:
+                        end["device_lost"] = dict(lost)
+                    if getattr(held, "release_timeout", False):
+                        end["release_timeout"] = True  # the claim could not be released: the fd was kept (P4b-1 1-5)
+                    ok = record.close(end)
+                    held.final = rr.final_verdict(getattr(held, "body_code", EXIT_FAILED), ok, end)
+                    _publish_final(held)
+                finally:
+                    stopped = None
+                    if held.server is not None:
+                        try:
+                            stopped = held.server.stop()
+                        except Exception as err:  # noqa: BLE001 -- printed with the end
+                            stopped = f"{type(err).__name__}:{err}"
+                    _write({"run": True, "end": end, "record_complete": ok, "final": getattr(held, "final", None),
+                            "server_stopped": stopped}, None)
     return ok
+
+
+def _publish_final(held) -> None:
+    """The session's final verdict to the console, then at most ``FINAL_DRAIN_S`` for it to go out."""
+    server, prep = held.server, held.prep
+    if server is None or prep is None or getattr(held, "final", None) is None:
+        return
+    try:
+        prep.channels.put(None, {"t": "real_final", **held.final})
+        deadline = time.monotonic() + FINAL_DRAIN_S
+        while time.monotonic() < deadline and not server.control_drained(timeout_s=0.05):
+            time.sleep(0.01)
+    except Exception:  # noqa: BLE001 -- the CLI's exit and the printed end still carry it
+        pass
 
 
 def _remove_scan_path(held) -> str | None:

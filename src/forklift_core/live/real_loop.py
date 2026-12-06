@@ -270,10 +270,12 @@ def _excluded(bypassed) -> dict:
 
 
 def mission_done(results) -> bool:
-    """The full transport's success (transport plan PR-a 8): the session's last mission ended ``done`` and its
-    collection held (a ``collect_failed`` entry is no success)."""
+    """The full transport's success (transport plan PR-a 8): the session's last mission ended ``done`` with
+    ``complete`` and its collection held (a ``collect_failed`` entry is no success). PR-c2 C6: B's
+    ``approach_only_done`` is no end -- the session stays open for C."""
     rows = list(results)
-    return bool(rows) and rows[-1].get("outcome") == "done" and not rows[-1].get("collect_failed")
+    return (bool(rows) and rows[-1].get("outcome") == "done" and rows[-1].get("reason") == "complete"
+            and not rows[-1].get("collect_failed"))
 
 
 def mission_counts(results) -> dict:

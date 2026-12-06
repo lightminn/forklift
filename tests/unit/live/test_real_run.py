@@ -935,3 +935,69 @@ def test_a_computed_duration_over_an_hour_starts_at_an_hour_and_says_so(base_pre
 def test_an_explicit_duration_is_the_operators_choice(base_prep):
     d = rr.session_duration(_full(base_prep), recognition_on=True, requested_s=90.0)
     assert d == {"requested_s": 90.0, "computed_s": None, "applied_s": 90.0, "capped": False}
+
+
+# --- PR-c2 exit contract: the operating run's verdict and the one final verdict for the CLI and the console ---------
+DONE = [{"outcome": "done", "reason": "complete"}]
+CLOSED = {"recovery_id": "r1", "state": "closed"}
+
+
+def test_the_operating_full_transport_exits_0_only_on_mission_done_with_its_record_closed():
+    ok = ("mission_done",)
+    v = rr.exit_verdict
+    assert v("confirmed", "mission_done", DONE, ok, full_transport=True, insert_record=CLOSED, operating=True) == (
+        rr.EXIT_OK, "mission_done")
+    # the end cause is kept by the caller; the verdict says why it is no success
+    for reason in ("deadline", "signal", "idle"):
+        assert v("confirmed", reason, [], ok, full_transport=True, insert_record=None, operating=True) == (
+            1, reason)
+        assert v("confirmed", reason, [{"outcome": "done", "reason": "approach_only_done"}], ok,
+                 full_transport=True, insert_record=None, operating=True)[0] == 1
+    # an A/C complete without an insert record is no success on the operating client (the HIL helper's leniency)
+    assert v("confirmed", "mission_done", DONE, ok, full_transport=True, insert_record=None, operating=True) == (
+        1, "insert_record_missing")
+    assert v("confirmed", "mission_done", DONE, ok, full_transport=True, insert_record=None) == (rr.EXIT_OK,
+                                                                                                "mission_done")
+    open_ = {"recovery_id": "r1", "state": "durable"}
+    assert v("confirmed", "mission_done", DONE, ok, full_transport=True, insert_record=open_, operating=True) == (
+        1, "insert_record_open")
+    assert v("confirmed", "mission_done", DONE, ok, full_transport=True, insert_record=open_,
+             closes_under_way=("r1",), operating=True) == (1, "record_close_unresolved")
+    assert v("unconfirmed", "mission_done", DONE, ok, full_transport=True, insert_record=CLOSED, operating=True)[0] == 1
+
+
+def test_the_operating_verdict_names_not_done_and_keeps_the_end_cause():
+    end = {"reason": "deadline"}
+    code = rr.operating_verdict(end, "confirmed", "deadline", [], mode="full", insert_record=None,
+                                closes_under_way=())
+    assert code == 1 and end == {"reason": "deadline", "verdict": "not_done"}
+    end = {"reason": "mission_done"}
+    assert rr.operating_verdict(end, "confirmed", "mission_done", DONE, mode="full", insert_record=CLOSED,
+                                closes_under_way=()) == 0
+    assert end["verdict"] == "done"
+    # S10 as before: a confirmed closing at the deadline or a signal
+    for reason, want in (("deadline", 0), ("signal", 0), ("revoked:x", 1)):
+        end = {"reason": reason}
+        assert rr.operating_verdict(end, "confirmed", reason, [], mode="s10", insert_record=None,
+                                    closes_under_way=()) == want
+    end = {"reason": "deadline", "end_fields_error": "x"}
+    assert rr.operating_verdict(end, "confirmed", "deadline", [], mode="s10", insert_record=None,
+                                closes_under_way=()) == 1
+
+
+@pytest.mark.parametrize("record_ok,extra,want", [
+    (True, {}, (0, "done")),
+    (False, {}, (rr.EXIT_RECORD, "record_incomplete")),
+    (True, {"camera_close_failed": "OSError: x"}, (1, "camera_close_failed")),
+    (True, {"release_timeout": True}, (1, "release_timeout")),
+    (False, {"release_timeout": True}, (rr.EXIT_RECORD, "record_incomplete")),
+])
+def test_one_final_verdict_for_the_cli_and_the_console(record_ok, extra, want):
+    end = {"reason": "mission_done", "verdict": "done", **extra}
+    assert rr.final_verdict(0, record_ok, end) == {"exit": want[0], "verdict": want[1], "reason": "mission_done",
+                                                    "record_complete": record_ok}
+
+
+def test_a_body_failure_stays_the_final_verdict():
+    end = {"reason": "deadline", "verdict": "not_done"}
+    assert rr.final_verdict(1, True, end)["exit"] == 1 and rr.final_verdict(1, True, end)["verdict"] == "not_done"

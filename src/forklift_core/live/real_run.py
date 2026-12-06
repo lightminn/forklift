@@ -61,23 +61,61 @@ EXIT_NOT_DONE = 1  # the CLI's EXIT_FAILED
 
 
 def exit_verdict(closing, reason, results, ok_reasons, *, full_transport: bool, insert_record=None,
-                 closes_under_way=()) -> tuple:
+                 closes_under_way=(), operating: bool = False) -> tuple:
     """The run's exit code and end reason (transport plan PR-a 8): a confirmed closing and a clean reason as before;
-    the full transport also needs its session's last mission done (``mission_done``), else ``deadline_before_done``,
-    and this claim's insert record closed (``insert_record``: the loop's, after the end's close wait), else
-    ``insert_record_open`` -- the next claim would restore it as a field recovery (Codex PR-a independent round 1) --
-    or ``record_close_unresolved`` while its close is still under way (``closes_under_way``: the record ids, round 3)."""
+    the full transport also needs its session's last mission done (``mission_done``), else ``deadline_before_done``
+    (``not_done`` on the operating client), and this claim's insert record closed (``insert_record``: the loop's,
+    after the end's close wait), else ``insert_record_open`` -- the next claim would restore it as a field recovery
+    (Codex PR-a independent round 1) -- or ``record_close_unresolved`` while its close is still under way
+    (``closes_under_way``: the record ids, round 3). PR-c2 exit contract: on the operating client a complete without
+    an insert record is no success (``insert_record_missing``; the HIL helper keeps its leniency)."""
     from forklift_core.live.real_loop import mission_done
 
     if closing != "confirmed" or reason not in ok_reasons:
         return EXIT_NOT_DONE, reason
     if full_transport and not mission_done(results):
-        return EXIT_NOT_DONE, "deadline_before_done"
+        return EXIT_NOT_DONE, "not_done" if operating else "deadline_before_done"
+    if full_transport and operating and insert_record is None:
+        return EXIT_NOT_DONE, "insert_record_missing"
     if full_transport and insert_record is not None and insert_record.get("state") != "closed":
         if insert_record.get("recovery_id") in set(closes_under_way):
             return EXIT_NOT_DONE, "record_close_unresolved"
         return EXIT_NOT_DONE, "insert_record_open"
     return EXIT_OK, reason
+
+
+def operating_verdict(end: dict, closing, reason, results, *, mode: str, insert_record, closes_under_way) -> int:
+    """PR-c2 exit contract, the operating run's body verdict: ``end["verdict"]`` set (``done``, ``not_done`` or why a
+    done run is no success), the end cause in ``end["reason"]`` never rewritten. Full transport: 0 only on
+    ``mission_done`` with this claim's insert record closed. S10 as before: a confirmed closing at the deadline or a
+    signal. A record missing its own fields (``end_fields_error``) is no clean run either way."""
+    if mode == "full":
+        code, why = exit_verdict(closing, reason, results, ("mission_done",), full_transport=True,
+                                 insert_record=insert_record, closes_under_way=closes_under_way, operating=True)
+        verdict = "done" if code == EXIT_OK else ("not_done" if why == reason else why)
+    else:
+        code = EXIT_OK if closing == "confirmed" and reason in ("deadline", "signal") else EXIT_NOT_DONE
+        verdict = "done" if code == EXIT_OK else "not_done"
+    if code == EXIT_OK and "end_fields_error" in end:
+        code, verdict = EXIT_NOT_DONE, "end_fields_error"  # impl round 6 P3
+    end["verdict"] = verdict
+    return code
+
+
+def final_verdict(body_code: int, record_ok: bool, end: dict) -> dict:
+    """PR-c2 "two results, in order": the session's one final verdict, the same for the CLI's exit and the console --
+    an incomplete run record is exit 3, a claim release that timed out or a camera that would not close is exit 1
+    (its lock kept), else the body's verdict."""
+    if not record_ok:
+        code, verdict = EXIT_RECORD, "record_incomplete"
+    elif end.get("release_timeout"):
+        code, verdict = EXIT_NOT_DONE, "release_timeout"
+    elif "camera_close_failed" in end:
+        code, verdict = EXIT_NOT_DONE, "camera_close_failed"
+    else:
+        code = int(body_code)
+        verdict = end.get("verdict") or ("done" if code == EXIT_OK else "not_done")
+    return {"exit": code, "verdict": verdict, "reason": end.get("reason"), "record_complete": bool(record_ok)}
 
 
 class SourceFatal(RuntimeError):

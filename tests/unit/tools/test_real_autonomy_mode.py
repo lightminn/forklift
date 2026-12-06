@@ -137,3 +137,70 @@ def test_the_session_runs_the_applied_duration_and_a_capped_one_warns(capped):
     assert row["duration"] == d
     want = [("duration_capped", {"computed_s": 4000.0, "applied_s": 3600.0})] if capped else []
     assert run.loop.warned == want
+
+
+# --- PR-c2 "two results, in order": the console gets the record's verdict, then the final one, then stops ----------
+class _Server:
+    def __init__(self, order):
+        self.order = order
+
+    def control_drained(self, timeout_s=0.05):
+        self.order.append("drained")
+        return True
+
+    def stop(self):
+        self.order.append("server_stop")
+        return True
+
+
+class _Channels:
+    def __init__(self, order):
+        self.order, self.put_rows = order, []
+
+    def put(self, conn, row):
+        self.order.append("final")
+        self.put_rows.append(row)
+
+
+class _Record:
+    def __init__(self, order, ok):
+        self.order, self.ok = order, ok
+
+    def close(self, end):
+        self.order.append("record_close")
+        return self.ok
+
+
+def _cleanup_held(order, **kw):
+    return SimpleNamespace(tr=None, fd_closed=True, scan_receiver=None, scan_path=None, run=None, sources=None,
+                           prep=SimpleNamespace(jobs=None, channels=_Channels(order)), server=_Server(order),
+                           owner_hold=None, owner_face=None, body_code=0, final=None, **kw)
+
+
+@pytest.mark.parametrize("record_ok,extra,want", [
+    (True, {}, 0), (False, {}, 3), (True, {"camera_close_failed": "OSError: x"}, 1)])
+def test_the_console_and_the_cli_show_the_same_final_verdict_after_the_record(monkeypatch, record_ok, extra, want):
+    order = []
+    held = _cleanup_held(order)
+    end = {"reason": "mission_done", "verdict": "done", **extra}
+    monkeypatch.setattr(tool, "_close_camera", lambda held_, end_: None)
+    ok = tool._real_cleanup(held, _Record(order, record_ok), end)  # noqa: SLF001
+    assert ok is record_ok
+    assert order[:2] == ["record_close", "final"] and order[-1] == "server_stop", order
+    (shown,) = held.prep.channels.put_rows
+    assert shown["t"] == "real_final" and shown["exit"] == want and held.final["exit"] == want
+
+
+def test_run_real_returns_the_final_verdict_the_console_was_shown(monkeypatch, tmp_path):
+    def body(args, rlt, rr, refused, record, held_, end_, stop, factory, owner_factory):
+        end_["verdict"] = "done"
+        return 0
+
+    def cleanup(held_, record, end_):
+        held_.final = {"exit": 3, "verdict": "record_incomplete"}
+        return False
+
+    monkeypatch.setattr(tool, "_real_body", body)
+    monkeypatch.setattr(tool, "_real_cleanup", cleanup)
+    args = tool.build_parser().parse_args(["--run", "--client", "real", "--out-dir", str(tmp_path / "rec")])
+    assert tool.run_real(args, transport_factory=lambda d: None) == 3
