@@ -57,11 +57,14 @@ def test_boxed_is_on_plus_the_boxed_key():
 
 def test_the_returns_from_the_withdrawal_end_get_the_backoff_and_nothing_else_does():
     # F2'' plan D1 (Codex implementation review 2 P3): the release replan (sync and worker) and the first live return
-    # (sync and worker) take the core's return backoff kwargs -- the boxed key rides in them -- and no other call does
+    # (sync and worker) take the core's return backoff kwargs -- the boxed key rides in them -- and no other call does;
+    # transport plan PR-b 4+0: so does the real truck's stop replan of a return (worker), from the measured pose
     core = (ROOT / "src/forklift_core/mission/core.py").read_text()
     calls = [line.strip() for line in core.splitlines() if "self._return_backoff_kwargs(" in line and "def " not in line]
-    assert len(calls) == 4
-    assert sum("extra_kw=self._return_backoff_kwargs(" in c for c in calls) == 2  # the two worker requests
+    assert len(calls) == 5
+    assert sum("extra_kw=self._return_backoff_kwargs(" in c for c in calls) == 3  # the three worker requests
+    stop_ = core[core.index("def _stop_replan_submit"):]
+    assert "extra_kw=self._return_backoff_kwargs(" in stop_[:stop_.index("    def ", 10)]
     release = core[core.index('backoff_kw_ = self._return_backoff_kwargs(grid_world(return_scenario))'):]
     release = release[:release.index("def ")]
     assert release.count("**backoff_kw_") == 2  # the release replan and its tight retry
