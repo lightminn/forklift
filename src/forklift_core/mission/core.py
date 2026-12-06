@@ -343,6 +343,9 @@ class MissionCore:
         # transport plan PR-b 3 (real_transport_core): a plan waiting for the planning grid of the applied correction
         # (``site``, ``submit(t, rear)``, ``undo()``) and the first need's time of the wait it belongs to
         self.grid_need = None
+        # transport plan PR-b 4+0: the stop replan asked from the measured pose (``stop_replan``) and the mission's count
+        self.stop_need: dict | None = None
+        self.stop_replans_used = 0
         self.endpoint_stop_t = None  # transport plan PR-b 1: the tick a final goal miss stopped the wheels on
         self.withdraw_length_m = None  # PR-b 1: the planned withdraw's length (the checks keep it)
         self.settled_at = None  # PR-b 1: the operator's settled confirmation, its check (2) asked from it
@@ -3436,6 +3439,13 @@ class MissionCore:
         )
         if creep_band:
             tracking = replace(tracking, status="braking", speed_mps=0.0)
+        # transport plan PR-b 4+0 (Codex PR-b rounds 15-16): a stall the real cusp monitor found inside the final leg's
+        # end window (``end_stall``) is this endpoint branch's -- wheels 0 from its first tick, the 1 s measured stand,
+        # the warning and the arrival where it stands; never a replan
+        mon_stop_ = (getattr(hooks.cusp_monitor(), "stop", None)
+                     if self.real_transport_core() and hasattr(hooks, "cusp_monitor") else None)
+        end_stall_ = (slam is not None and not d7_owned and ms.phase in ("transport", "return_home")
+                      and mon_stop_ is not None and mon_stop_.get("reason") == "end_stall")
         stalled = (
             slam is not None
             and ms.phase in endpoint_phases_
@@ -3445,6 +3455,7 @@ class MissionCore:
             and (
                 goal_heading_miss
                 or creep_band
+                or end_stall_
                 or (
                     tracking.status == "tracking"
                     and trackers[ms.phase].remaining_to_goal_m() <= 1e-6
@@ -3459,7 +3470,7 @@ class MissionCore:
             )
         )
         real_end_ = self.real_transport_core() and not d7_owned and ms.phase in endpoint_phases_
-        if real_end_ and (stalled or goal_heading_miss):
+        if real_end_ and (stalled or goal_heading_miss or end_stall_):
             # transport plan PR-b 1 (Codex PR-b round 3 P1-2): the miss's wheels 0 from the tick it is seen, as a step
             # (the e-stop's), not the braking ramp's last steps. Not the real loop's wait frame: it holds the steering
             # where it is and its axis watch latches the run while the steering still settles on the last command.
@@ -3473,7 +3484,7 @@ class MissionCore:
         ms.slam_stall_ticks = ms.slam_stall_ticks + 1 if (stalled and not real_end_) else 0
         stand_since_ = slam.get("still_since") if (real_end_ and stalled) else None
         if (real_end_ and stalled and stand_since_ is not None and float(t) - float(stand_since_) >= 1.0 - 1e-9
-                and not tracking.at_cusp and not tracking.off_path):
+                and not tracking.at_cusp and not tracking.off_path and tracking.failure != "cross_track"):
             # transport plan PR-b 1: stood 1 s at the final goal outside its tolerance -- a warning and a record, and
             # the mission goes on from where the truck stands (the return arrives here, the transport lowers here); no
             # synchronous stall replan (the user's 2026-12-05 rule: an accuracy shortfall is shown, not refused)
@@ -7282,6 +7293,24 @@ class MissionCore:
                 rear = slam_rear(t)  # the released estimate, this very tick
                 hooks.set_rear(rear)  # the runner's closures read its rear (Codex slice-3 P2)
                 slam["control"][-1][1:4] = rear.tolist()
+        sn_ = self.stop_need
+        if (sn_ is not None and slam is not None and not releasing and sn_["released"] is None
+                and slam["tracker"].mode == "holding" and slam.get("pending_release") is None
+                and self.release_replan_needed is None and self.pending is None and self.grid_need is None
+                and self._stop_need_owned(t)):
+            # transport plan PR-b 4+0 (Codex PR-b round 14 P1, rounds 15-17): the stop replan's own release of the hold
+            # near the goal -- standing (the stop detector and the speed bound), owned, inside its limit; never a
+            # pending release, so slam_release() runs no second replan for it. The released pose goes out this tick.
+            self._stop_need_deadline(t)
+            if self._stop_standing():
+                jump_m, jump_rad = self.release_slam(hooks.slam_odom_base())
+                event_ = {"phase": self.ms.phase, "time_s": t, "event": "release", "reason": "stop_replan",
+                          "jump_m": jump_m, "jump_rad": jump_rad}
+                slam["holds"].append(event_)
+                sn_["released"] = event_
+                rear = slam_rear(t)
+                hooks.set_rear(rear)
+                slam["control"][-1][1:4] = rear.tolist()
         warming = slam is not None and not slam_may_drive(slam)
         return SimpleNamespace(releasing=releasing, warming=warming, rear=rear)
 
@@ -9565,7 +9594,7 @@ class MissionCore:
     ASYNC_FRESH_DEPTH_S = 2.0
     ASYNC_STAND_CONFIRM_S = 2.0  # how long a finished plan waits for the stop detector before it is dropped
     GRID_WAIT_S = 10.0  # transport plan PR-b 3: the planning grid's wait from the first need (as the release wait)
-    GRID_SITES = ("live_leg", "release", "withdraw")  # the real truck's plans asked on the applied correction's grid
+    GRID_SITES = ("live_leg", "release", "withdraw", "stop_replan")  # the real truck's plans asked on the applied correction's grid
 
     def real_transport_core(self) -> bool:
         """Transport plan PR-b: the real truck's transport core behaviour (off: every call as before)."""
@@ -9612,6 +9641,8 @@ class MissionCore:
         # the limit first (Codex PR-b round 1 P2-3): a grid ready only past it, or a re-ask after a late drop, ends too
         self.hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{need.site}")
         if self._grid_ok(getattr(need, "newer_than", None)):
+            if need.site == "stop_replan" and not self._stop_standing():
+                return  # PR-b 4+0 (Codex PR-b round 16 P2-1): submitted only on a stand, the same need waits
             self.grid_need = None
             self._asking = need
             try:
@@ -9788,6 +9819,135 @@ class MissionCore:
         ms.phase_started = p.t  # with the wait out of the work clock, as the tick that asked would have set it
         self._refresh_for_new_leg(t, rear)
 
+    # --- transport plan PR-b 4+0: the stop replan from the measured pose -------------------------------------------
+    STOP_REPLAN_PHASES = ("transport", "return_home")
+
+    def stop_replan(self, t: float, reason: str, stop: dict) -> bool:
+        """The loop's held stop (a cusp miss or stall, off the path, a stall elsewhere) after its 5 s measured stand:
+        True when a replan from the measured pose to the stage's final goal is taken on (the real transport core, a
+        planning worker, transport or return_home, ``real_stop_replans`` per mission not spent, none open). The plan is
+        asked by job_hold on the next ticks (the hold near the goal released first, standing) on the applied
+        correction's grid, in one plan wait at most ``GRID_WAIT_S`` from now; False: the caller ends as before."""
+        ms, options = self.ms, self.options
+        if not (self.real_transport_core() and getattr(options, "grid_planning", False) and self.jobs is not None
+                and ms.phase in self.STOP_REPLAN_PHASES and ms.phase in self.trackers and self.stop_need is None
+                and self.stop_replans_used < int(getattr(options, "real_stop_replans", 0) or 0)):
+            return False
+        row = {"time_s": float(t), "phase": ms.phase, "reason": reason, "leg": stop.get("leg"),
+               "position_error_m": stop.get("position_error_m"), "yaw_error_rad": stop.get("yaw_error_rad"),
+               "status": "asked"}
+        self.state.setdefault("stop_replans", []).append(row)
+        self.stop_need = {"phase": ms.phase, "reason": reason, "mission_id": self.commands.mission_id,
+                          "tracker_id": id(self.trackers[ms.phase]), "first_s": float(t), "charged": False,
+                          "asked": False, "retry_after_s": float(t), "newer_than": None, "released": None, "row": row}
+        return True
+
+    def _stop_standing(self) -> bool:
+        """The stop replan's stand: the stop detector holds and the safety speed's bound is at most 0.05 m/s."""
+        slam = self.slam
+        return (slam is None or bool(slam["stop_now"])) and not self._grid_wait_moving(0.0, self.safety_speed())
+
+    def _stop_need_owned(self, t: float) -> bool:
+        """The open stop need still belongs to the mission running now, its stage and its tracker; otherwise it is
+        dropped first (a cancel, the mission's end, a replan that replaced the tracker) -- before any limit is judged
+        (Codex PR-b round 17 P2-2). Ownership is the mission id, not its generation (round 18 P2-2)."""
+        sn = self.stop_need
+        cmds = self.commands
+        why = None
+        if cmds.status != "running" or cmds.mission_id != sn["mission_id"]:
+            why = "mission"
+        elif self.ms.phase != sn["phase"] or id(self.trackers.get(sn["phase"])) != sn["tracker_id"]:
+            why = "superseded"
+        if why is None:
+            return True
+        sn["row"]["status"] = why
+        self.stop_need = None
+        if self.pending is not None and self.pending.site == "stop_replan":
+            self._drop(self.pending, t, why, count=False)
+        if self.grid_need is not None and self.grid_need.site == "stop_replan":
+            self._grid_drop(t)
+        return False
+
+    def _stop_need_deadline(self, t: float) -> None:
+        sn = self.stop_need
+        if t - sn["first_s"] > self.GRID_WAIT_S:
+            sn["row"]["status"] = "timeout"
+        self.hooks.require(t - sn["first_s"] <= self.GRID_WAIT_S, "grid_wait_timeout:stop_replan")
+
+    def _stop_need_tick(self, t: float, rear, truth_speed) -> SimpleNamespace:
+        """job_hold with no plan out and no grid need: the stop need's own wait -- its 1 s motion watch, and the ask
+        once the hold is released, any SLAM release goes first and the retry time has come."""
+        sn, slam = self.stop_need, self.slam
+        if self._grid_wait_moving(t, truth_speed):
+            self._moving_carry = t if self._moving_carry is None else self._moving_carry
+            self.hooks.require(t - self._moving_carry <= 1.0, "planning_wait_moving")
+        else:
+            self._moving_carry = None
+        held_ = slam is not None and slam["tracker"].mode == "holding"
+        first_ = slam is not None and (slam.get("pending_release") is not None or self.release_replan_needed is not None)
+        if not sn["asked"] and t >= sn["retry_after_s"] and not held_ and not first_:
+            sn["asked"] = True
+            self.grid_since = sn["first_s"]  # one limit: the first need's (the grid wait's own anchor too)
+
+            def undo_(sn_=sn):
+                if self.stop_need is sn_:
+                    sn_["asked"] = False
+            self._ask("stop_replan", lambda t_, rear_, sn_=sn: self._stop_replan_submit(t_, rear_, sn_), undo_, t,
+                      rear, newer_than=sn["newer_than"])
+        elif not self._wait_open():
+            self.commands.begin_wait(t)
+        return SimpleNamespace(hold=True)
+
+    def _stop_replan_submit(self, t: float, rear, sn: dict) -> None:
+        """The worker's plan from ``rear`` (the asking instant, after the release) to the stage's final goal on the
+        grid of that instant: the transport planner, or the return planner around the put-down pallet without the
+        first return's turnaround (Codex PR-b round 14 P3). The first submit charges the mission's count."""
+        hooks, slam, options = self.hooks, self.slam, self.options
+        start = PlanningPose(float(rear[0]), float(rear[1]), float(rear[2]))
+        if sn["phase"] == "transport":
+            sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
+            payload = self._leg_payload("transport", hooks.grid_world(sc_), start, hooks.grid_kwargs(None),
+                                        retry_on=("invalid_start", "no_path"))
+        else:
+            sc_ = options.scenario if slam is None else slam.get("return_scenario",
+                                                                 slam.get("transport_scenario", options.scenario))
+            sc_ = self._placed_world(sc_)
+            payload = self._leg_payload("return", hooks.grid_world(sc_), start,
+                                        hooks.grid_kwargs("return", sc_.destination),
+                                        retry_on=("invalid_start", "no_path"),
+                                        extra_kw=self._return_backoff_kwargs(hooks.grid_world(sc_)))
+        if not sn["charged"]:
+            sn["charged"] = True
+            self.stop_replans_used += 1
+        self._request("stop_replan", "leg", payload, t, rear, self._applied_now(), ctx={"need": sn})
+
+    def _stop_replan_finish(self, p, value, t: float, rear) -> None:
+        """A stop replan's answer taken: a path replaces the stage's whole remaining path and its tracker (as the first
+        live leg's install); none -- asked again from a newer grid after 1 s, in the same wait and limit."""
+        ms, state, paths, trackers, hooks, slam = (self.ms, self.state, self.paths, self.trackers, self.hooks,
+                                                   self.slam)
+        sn = p.ctx["need"]
+        live = value["result"]
+        row = sn["row"]
+        row.setdefault("answers", []).append({"asked_s": float(p.t), "taken_s": float(t), "status": live.status})
+        if not live.success:
+            if self.stop_need is sn:
+                newest_ = getattr(hooks, "grid_newest_s", None)
+                sn.update(asked=False, retry_after_s=float(t) + 1.0, newer_than=None if newest_ is None else newest_())
+            return
+        phase = sn["phase"]
+        paths[phase] = live
+        state["paths"][phase] = hooks.path_record(live)
+        hooks.write_paths()
+        trackers[phase] = RearAxlePathTracker(live.poses, live.directions, live.curvatures_inv_m,
+                                              trackers[phase].config)
+        if phase == "transport" and slam is not None:
+            self.arm_docking()
+        ms.phase_started = p.t
+        self._refresh_for_new_leg(t, rear)
+        row.update(status="success", taken_s=float(t), length_m=float(getattr(live, "length_m", 0.0)))
+        self.stop_need = None
+
     def _dock_finish(self, p, value, t: float, rear) -> None:
         """D9b: the match taken -- the rest of the docking from it, then this tick's pose as the asking call sites
         read it after the docking (a retry may have released the correction)."""
@@ -9876,6 +10036,8 @@ class MissionCore:
         plan is checked and taken (or dropped) here, once; a dropped release replan is asked again when the
         mission runs; the first fresh depth frame after an asynchronous near build is watched."""
         hooks, state = self.hooks, self.state
+        if self.stop_need is not None and self._stop_need_owned(t):
+            self._stop_need_deadline(t)  # PR-b 4+0: from the first need, whatever the state (Codex PR-b round 15 P2-1)
         p = self.pending
         if p is not None and paused:
             # A pause or a cancel: the plan belongs to the mission as it was; drop it, ask again when running.
@@ -9916,6 +10078,8 @@ class MissionCore:
                 ctx, self.observe_failed_needed = self.observe_failed_needed, None
                 self._observe_failed_request(t, rear, ctx)
                 return SimpleNamespace(hold=True)
+            if self.stop_need is not None and not paused and self.commands.status == "running":
+                return self._stop_need_tick(t, rear, truth_speed)
             return SimpleNamespace(hold=False)
         moving_ = (truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))) > 0.05
         if moving_:  # 4d-1: a safety speed (the runner passes the true speed exactly in the simulation)
@@ -9935,7 +10099,7 @@ class MissionCore:
         if out is None:
             return SimpleNamespace(hold=True)
         why = self._job_invalid(p, t, rear)
-        if why is None and moving_ and self.real_transport_core() and p.site == "withdraw":
+        if why is None and moving_ and self.real_transport_core() and p.site in ("withdraw", "stop_replan"):
             why = "moving"  # PR-b 1 (Codex PR-b round 9 P1): the adoption's stand is the guard's -- the speed bound too
         if why == "moving" and (p.answered_s is None or t - p.answered_s <= self.ASYNC_STAND_CONFIRM_S):
             # The stop detector confirms a stand some ticks after the wheels stop (Isaac d8e_p: a plan asked as the
@@ -9955,7 +10119,7 @@ class MissionCore:
         # PR-b 1 (Codex PR-b round 7 P2): a withdraw answer dropped as ``moving`` (the stand never confirmed) is asked
         # again inside the same wait -- the first need's limit and the scan floor it waited for go on
         keep_wait_ = keep_wait_ or (self.real_transport_core() and why in ("moving", "drift", "slam_mode")
-                                    and p.site == "withdraw")  # round 9 P2-2: drift and slam_mode alike
+                                    and p.site in ("withdraw", "stop_replan"))  # round 9 P2-2: drift and slam_mode alike
         if p.site == "withdraw":
             p.first_need_s = self.grid_since  # the guard's limit is the wait's (Codex PR-b round 7 P1)
         if (self.real_transport_core() and p.site == "withdraw" and why is None and ok and isinstance(value, dict)
@@ -9965,6 +10129,9 @@ class MissionCore:
         if (self.real_transport_core() and p.site == "withdraw" and why is None and ok
                 and isinstance(value, dict) and not getattr(value.get("result"), "success", True)):
             keep_wait_ = True  # PR-b 1: a blocked withdraw is asked again on a newer grid inside the same wait
+        if (self.real_transport_core() and p.site == "stop_replan" and why is None and ok
+                and isinstance(value, dict) and not getattr(value.get("result"), "success", True)):
+            keep_wait_ = True  # PR-b 4+0: a stop replan without a path is asked again on a newer grid, same wait
         if not keep_wait_:
             self.commands.end_wait(t)
             self.grid_since = None
@@ -9992,7 +10159,7 @@ class MissionCore:
         taken_ = {"observe": self._observe_finish, "release": self._release_finish,
                   "live_leg": self._live_leg_finish, "dock": self._dock_finish,
                   "observe_failed": self._observe_failed_finish, "scene_replan": self._scene_finish,
-                  "withdraw": self._withdraw_finish}[p.site](p, value, t, rear)
+                  "withdraw": self._withdraw_finish, "stop_replan": self._stop_replan_finish}[p.site](p, value, t, rear)
         # PR-b 1 (Codex PR-b round 6 P1-2): check (1) taken, the lower starts in this very tick -- on the grid the check
         # was rechecked on (the installs run at the tick's head), no tick between the adoption and the lift's move
         return SimpleNamespace(hold=taken_ != "lowering")
@@ -10030,6 +10197,8 @@ class MissionCore:
             self.obstacle.setdefault("live_replanned", {})[p.phase] = False
         elif p.site == "observe_failed":
             self.observe_failed_needed = p.ctx  # asked again from where the truck stands when the mission runs
+        elif p.site == "stop_replan" and (p.ctx or {}).get("need") is self.stop_need and self.stop_need is not None:
+            self.stop_need["asked"] = False  # PR-b 4+0: asked again inside its own limit, not charged again
         # observe: nothing to undo -- the truck stands at the observation pose and captures again
 
     # --- a live mission's preparation (docs/plans/2026-10-18-persistent-live-console.md D2) ------------------------
@@ -11344,6 +11513,7 @@ class MissionCore:
                 self.commands.end_wait(t)
         self.grid_since = None
         self.release_replan_needed = None
+        self.stop_need, self.stop_replans_used = None, 0  # PR-b 4+0: per mission
         self.observe_failed_needed = None
         self.fresh_depth_wait = None
         self.capture_abandon()

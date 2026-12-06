@@ -391,7 +391,7 @@ class Rig:
 
         tick = SimpleNamespace(
             slam_rear=slam_rear, speed=speed, steering=steering,
-            kinematics=KIN, loaded=lambda: loop_box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(),
+            kinematics=KIN, loaded=lambda: loop_box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(core_options),
             standing=lambda: bool(loop_box["loop"].core.slam.get("stop_now")),
             now_s=lambda: (self.now - 10_000 * MS) / 1e9)
         built = {}
@@ -474,6 +474,7 @@ class Rig:
         planner = pm.make_transport_planner_config(curvature_limit_inv_m=CAP)
         self.jobs = FakeJobs()
         self._leg_held = {}  # live-leg job -> ticks held so far
+        self.stop_answers, self.stop_asked = [], []  # per rig (PR-b 4+0)
         core = asm.assemble(
             cfg=base_cfg, loaded_map_id="hall-1", geometry=geometry, pallet_geometry=None, kinematics=KIN,
             settings=settings, planner_config=planner, travel_config=planner,
@@ -702,6 +703,17 @@ class Rig:
                     self._leg_held[("withdraw", pend.job)] = held + 1
                 else:
                     self.jobs.answers[pend.job] = (True, self.withdraw_answer(pend))
+            elif pend is not None and pend.site == "stop_replan" and pend.job not in self.jobs.answers:
+                # transport plan PR-b 4+0: the stop replan from the measured pose to the stage's end, held back
+                # ``stop_hold_ticks`` ticks; ``stop_answers`` (tests) answers in turn first (a PlanResult or a path)
+                held = self._leg_held.get(("stop", pend.job), 0)
+                if held < self.stop_hold_ticks:
+                    self._leg_held[("stop", pend.job)] = held + 1
+                else:
+                    answer = (self.stop_answers.pop(0)(pend) if self.stop_answers
+                              else self.live_leg(pend.phase, pend.rear, stop=True))
+                    self.stop_asked.append((pend.phase, pend.rear, pend.applied))
+                    self.jobs.answers[pend.job] = (True, {"result": answer, "trace": []})
             elif pend is not None and pend.site == "live_leg" and pend.job not in self.jobs.answers:
                 # the full transport (transport plan PR-a): a live leg from where it was asked to the stage's end,
                 # answered after ``live_leg_hold_ticks`` ticks (a worker that takes its time)
@@ -729,12 +741,19 @@ class Rig:
 
     live_legs: dict = {}  # tests: phase -> rear -> path, instead of the plan's straight stage path
     live_leg_hold_ticks = 0  # tests: the ticks a live leg's answer is held back
+    stop_hold_ticks = 0  # tests: the ticks a stop replan's answer is held back (PR-b 4+0)
+    stop_answers: list = []  # tests: pend -> result, used in turn before the straight stage path
+    stop_asked: list = []  # (phase, rear, applied) of each stop replan answered
 
-    def live_leg(self, phase, rear):
-        """The worker's live leg (the full transport): the plan's stage path, from the asking pose's x."""
-        if phase in self.live_legs:
+    def live_leg(self, phase, rear, stop=False):
+        """The worker's live leg (the full transport): the plan's stage path, from the asking pose's x (a stop replan:
+        always the straight stage path from there)."""
+        if phase in self.live_legs and not stop:
             return self.live_legs[phase](rear)
         leg = getattr(self.plan, phase)
+        if stop:  # the measured pose may lie either side of the stage's end: the gear that goes there
+            x1 = float(leg.poses[-1, 0])
+            return Path_(float(rear[0]), x1, 1 if x1 > float(rear[0]) else -1)
         return Path_(float(rear[0]), float(leg.poses[-1, 0]), int(leg.directions[-1]))
 
     def say(self, kind_, /, **fields):
@@ -799,10 +818,12 @@ class _NullHolds:
         pass
 
 
-def _cusp_monitor():
+def _cusp_monitor(core_options=None):
     from forklift_core.live.real_cusp import RealCuspMonitor
 
-    return RealCuspMonitor()  # the real assembly's (transport plan PR-a 3)
+    # the real assembly's (transport plan PR-a 3); PR-b 4+0: its replan phases with the transport core, as real_run
+    on = bool((core_options or {}).get("real_transport_core"))
+    return RealCuspMonitor(replan_phases=("transport", "return_home") if on else ())
 
 
 class _OkCheck:
