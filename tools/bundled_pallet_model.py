@@ -18,8 +18,9 @@ Reads the team's measurement file (``config/real/bundled_pallet_measurements.yam
 - ``lateral``: the blades' common lateral clearance. With the fork trial (``fork_trial``, sheet item 12, row 10b --
   the real forks pushed into both 42 cm faces to a depth line, then sideways until they touch) it is ``m_eff``
   (``forklift_core.live.fork_trial.judge``: the smallest of the eight moves less 2 mm, less the trial's reference
-  shift), bound to the fork configuration and lift height it was taken at; without it the face gap (leg spacing -
-  widest leg) stands in, labelled ``face_only``. Also whether the recognition's ``fork_fit`` (66 mm required) would
+  shift), bound to the fork configuration and lift height it was taken at; without it, on the 42 face, the walls'
+  corridor C inserts on (``fork_trial.nominal_result``: the front row's walls, measured or estimated, their mirror and
+  the tape leg grid), labelled ``walls``; on the 30 face the face gap (leg spacing - widest leg), ``face_only``. Also whether the recognition's ``fork_fit`` (66 mm required) would
   refuse it -- reported, never changed. ``front_row_walls_cm`` (item 11 (a)) gives the middle leg's width when it is
   not measured itself.
 - ``depth_line``: the depth line to draw on the blades for the trial -- the blades' maximum reach (target + the
@@ -74,9 +75,7 @@ CHASSIS_URDF = REPO / "sim/models/dls08_measured/forklift.urdf"
 # Photo readings (docs/validation/2026-09-23-chassis-intake.md 176, plan 2026-10-27 5.1): used only for an item the
 # file leaves null, and always labelled "estimate".
 ESTIMATES_CM = {"entry_height_cm": 6.5, "overall_height_cm": 8.5, "deck_thickness_cm": 2.0,
-                "deck_outline_cm": [42.0, 30.0],
-                # item 11 (a), lead 2026-12-06 (user decision (b)): the tape legs centred on the 42 cm outline
-                "front_row_walls_cm": [4.25, 18.75, 23.25, 37.75]}
+                "deck_outline_cm": [42.0, 30.0]}
 INTAKE_PHOTO = "docs/validation/assets/2026-09-23-chassis-intake/01_chassis_and_pallet.jpg"
 _OUTLINE_BASIS = ("photo-scale reading of the 2026-09-23 chassis intake (docs/validation/2026-09-23-chassis-intake.md "
                   "7, 'approx.')")
@@ -87,11 +86,21 @@ ESTIMATE_BASIS = {
     "deck_thickness_m": {"basis": _OUTLINE_BASIS, "photos": [INTAKE_PHOTO]},
     "deck_outline_m": {"basis": _OUTLINE_BASIS, "photos": [INTAKE_PHOTO]},
     "front_row_walls_m": {
-        "basis": ("the 42 face's legs as taped on 2026-10-16 (centres 19 cm apart, 4.5 cm wide at the top, the widest "
-                  "-- the conservative side for the blades) centred on the photo outline's 42 cm width; the photo "
-                  "shows the three legs under the deck symmetric but does not resolve centimetres"),
+        "basis": ("computed, not read: the 42 face's legs as taped on 2026-10-16 (leg_spacing_cm, leg_width_top_cm -- "
+                  "the widest, the conservative side for the blades) centred on the deck width in use (deck_outline_cm,"
+                  " measured or the photo estimate); the intake photo shows the three legs under the deck symmetric "
+                  "but does not resolve centimetres (lead 2026-12-06, user decision (b))"),
         "photos": [INTAKE_PHOTO]},
 }
+
+
+def estimated_walls_cm(width_cm: float, spacing_cm: float, top_cm: float) -> list:
+    """Item 11 (a)'s stand-in: the 42 face's three legs (centres ``spacing_cm`` apart, ``top_cm`` wide) centred on a
+    deck ``width_cm`` wide, as [left pocket left, left pocket right, right pocket left, right pocket right] from the
+    deck's left edge. Recomputed from the width in use, so a measured deck never leaves walls on the old outline
+    (Codex walls round 1 P1-1)."""
+    c = width_cm / 2
+    return [c - spacing_cm + top_cm / 2, c - top_cm / 2, c + top_cm / 2, c + spacing_cm - top_cm / 2]
 FACES = ("face_42", "face_30")
 FACE_KEYS = ("leg_width_top_cm", "leg_width_bottom_cm", "leg_width_mid_cm", "leg_spacing_cm", "leg_setback_cm")
 TOP_KEYS = (*FACES, "entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm", "skirt",
@@ -307,12 +316,25 @@ def make_spec(raw: dict) -> dict:
                                               "provenance": "measured", "from": "front_row_walls"}
     for k in ("entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm", "front_row_walls_cm"):
         spec[k.replace("_cm", "_m")] = _metres(m, k)
+    if walls is None:
+        est = estimated_walls_cm(spec["deck_outline_m"]["value"][0] * 100.0, m["face_42"]["leg_spacing_cm"]["value"],
+                                 m["face_42"]["leg_width_top_cm"]["value"])
+        spec["front_row_walls_m"] = {"value": [round(v / 100.0, 6) for v in est], "provenance": "estimate"}
     spec["estimate_basis"] = {k: v for k, v in ESTIMATE_BASIS.items() if spec[k]["provenance"] == "estimate"}
     spec["mass_kg"] = ({"value": m["mass_kg"]["value"], "provenance": "measured"} if m["mass_kg"]["value"]
                        is not None else {"value": None, "provenance": "unmeasured"})
     spec["skirt"] = {"value": m["skirt"]["value"],
                      "provenance": "measured" if m["skirt"]["value"] is not None else "unmeasured"}
     return spec
+
+
+def walls_fit(spec: dict, m: dict, blades, fork_provenance: str, *, reach_m: float):
+    """``fork_trial.nominal_result`` on the spec's 42 face walls (measured or estimated) and the tape leg grid."""
+    walls = spec["front_row_walls_m"]
+    return ft.nominal_result(walls["value"], deck_width_m=spec["deck_outline_m"]["value"][0], blades=blades,
+                             reach_m=reach_m, walls_provenance=walls["provenance"], fork_provenance=fork_provenance,
+                             row_grid=(m["face_42"]["leg_spacing_cm"]["value"] / 100.0,
+                                       m["face_42"]["leg_width_top_cm"]["value"] / 100.0))
 
 
 def _angle(name: str, value) -> float:
@@ -567,6 +589,14 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         clearance = fit.m_eff_m  # raw: the budget is computed on it, only the report is rounded
         lateral = {"source": "fork_trial", "clearance_per_side_m": r6(clearance), "fork_trial": trial_report,
                    "face_gap": face_gap}
+    elif entry_face == "42":
+        # the no-trial fit the C insertion asks (fork_trial.nominal_result) on the same walls (Codex walls round 1 P2)
+        nominal = walls_fit(spec, m, blades, "measured" if blades_prov == "measured" else "nominal",
+                            reach_m=max(insertion, 1e-6))
+        clearance = nominal.m_eff_m
+        lateral = {"source": "walls", "clearance_per_side_m": r6(clearance),
+                   "walls_provenance": spec["front_row_walls_m"]["provenance"],
+                   "warnings": ft.fit_warnings(nominal), "face_gap": face_gap, "fork_trial": trial_report}
     else:
         clearance = face_gap["clearance_per_side_m"]
         lateral = {"source": "face_only", **face_gap, "fork_trial": trial_report}
@@ -641,7 +671,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
                  if spec[k]["provenance"] != "measured"]
     for k in ("front_row_walls_cm", "pocket_ceiling_cm"):
         if m[k]["value"] is None:
-            not_ready.append(f"{k} {'estimate' if k in ESTIMATES_CM else 'unmeasured'}")
+            not_ready.append(f"{k} {'estimate' if k == 'front_row_walls_cm' else 'unmeasured'}")
     if entry_face == "30":
         not_ready.append("face_30_untried")
     elif trial is None:
@@ -678,7 +708,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
 def spec_document(result: dict) -> dict:
     """The shape file (``config/pallet_spec_bundled.yaml`` on the hardware day): the spec with its provenance."""
     note = ("bundled toy pallet; every value carries its provenance (measured / estimate / unmeasured). An estimate "
-            "is a photo reading and is not a measured specification.")
+            "is not a measured specification; estimate_basis says where each one comes from.")
     return {"kind": "bundled_toy", "note": note, **result["spec"]}
 
 

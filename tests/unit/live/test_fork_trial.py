@@ -308,10 +308,11 @@ def test_the_reach_adds_the_lateral_offset_turned_into_depth_by_the_yaw():
 # the bundled pallet's estimated 42 face walls (cm from the deck's left edge) on a 0.42 m deck, blades at +-0.095 m
 WALLS = [0.0425, 0.1875, 0.2325, 0.3775]
 BLADES_19 = [(0.095, 0.055), (-0.095, 0.055)]
+GRID = (0.19, 0.045)  # the tape legs: centres 19 cm apart, 4.5 cm wide at the top
 
 
 def test_the_nominal_fit_is_each_blades_smallest_gap_to_its_pocket_walls():
-    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=BLADES_19, reach_m=0.18, walls_provenance="estimate", fork_provenance="measured")
+    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=BLADES_19, reach_m=0.18, walls_provenance="estimate", fork_provenance="measured", row_grid=GRID)
     # left pocket y 0.1675..0.0225, blade 0.0675..0.1225: 45 mm both sides; the right pocket mirrors it
     assert r.m_eff_m == pytest.approx(0.045) and r.m_m == pytest.approx(0.045) and r.d_c_m == 0.0
     assert r.ready and r.basis == "nominal" and r.depth_line_m == pytest.approx(0.18)
@@ -321,29 +322,30 @@ def test_the_nominal_fit_is_each_blades_smallest_gap_to_its_pocket_walls():
 
 
 def test_measured_walls_drop_the_estimate_warning_but_keep_the_nominal_one():
-    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=BLADES_19, reach_m=0.18, walls_provenance="measured", fork_provenance="measured")
+    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=BLADES_19, reach_m=0.18, walls_provenance="measured", fork_provenance="measured", row_grid=GRID)
     assert ft.fit_warnings(r) == ["fork_trial_nominal"]
 
 
 def test_an_off_centre_blade_takes_its_tighter_side():
     blades = [(0.105, 0.055), (-0.095, 0.055)]  # the left blade 10 mm out: 35 mm to the outer wall
-    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=blades, reach_m=0.18, walls_provenance="estimate", fork_provenance="measured")
+    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=blades, reach_m=0.18, walls_provenance="estimate", fork_provenance="measured", row_grid=GRID)
     assert r.m_eff_m == pytest.approx(0.035)
 
 
 def test_blades_set_for_another_pallet_do_not_fit_and_are_refused():
     """A physical judgement on the measured legs: the EPAL spacing (0.3725 m) puts both blades into the outer legs."""
     blades = [(0.18625, 0.055), (-0.18625, 0.055)]
-    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=blades, reach_m=0.18, walls_provenance="estimate", fork_provenance="measured")
+    r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=blades, reach_m=0.18, walls_provenance="estimate", fork_provenance="measured", row_grid=GRID)
     assert not r.ready and "m_eff_negative" in r.not_ready
     assert not ft.lateral_fits(r, offset_m=0.0, yaw_deg=0.0, budget_m=0.0)
 
 
 @pytest.mark.parametrize("bad", [dict(walls_m=[0.0425, 0.1875, 0.2325]), dict(walls_m=[0.0425, 0.2325, 0.1875, 0.3775]),
                                  dict(walls_m=[0.0425, 0.1875, 0.2325, 0.45]), dict(deck_width_m=0.0),
-                                 dict(reach_m=float("nan")), dict(walls_provenance="guess")])
+                                 dict(reach_m=float("nan")), dict(walls_provenance="guess"),
+                                 dict(row_grid=None), dict(row_grid=(0.19, -0.01))])
 def test_the_nominal_fit_refuses_inputs_it_cannot_judge(bad):
-    kw = dict(walls_m=WALLS, deck_width_m=0.42, blades=BLADES_19, reach_m=0.18, walls_provenance="estimate", fork_provenance="measured")
+    kw = dict(walls_m=WALLS, deck_width_m=0.42, blades=BLADES_19, reach_m=0.18, walls_provenance="estimate", fork_provenance="measured", row_grid=GRID)
     kw.update(bad)
     with pytest.raises(ValueError):
         ft.nominal_result(**kw)
@@ -364,12 +366,36 @@ def test_the_real_forks_nominal_configuration_is_the_bundled_42_face_one_with_it
 
 def test_unmeasured_forks_add_their_warning_to_the_nominal_fit():
     r = ft.nominal_result(WALLS, deck_width_m=0.42, blades=ft.NOMINAL_REAL_FORK["blades"], reach_m=0.18,
-                          walls_provenance="estimate", fork_provenance="nominal")
+                          walls_provenance="estimate", fork_provenance="nominal", row_grid=GRID)
     assert r.m_eff_m == pytest.approx(0.045)
     assert ft.fit_warnings(r) == ["fork_trial_nominal", "fork_fit_estimated", "fork_config_unmeasured"]
     measured = ft.nominal_result(WALLS, deck_width_m=0.42, blades=BLADES_19, reach_m=0.18,
-                                 walls_provenance="measured", fork_provenance="measured")
+                                 walls_provenance="measured", fork_provenance="measured", row_grid=GRID)
     assert ft.fit_warnings(measured) == ["fork_trial_nominal"]
     with pytest.raises(ValueError):
         ft.nominal_result(WALLS, deck_width_m=0.42, blades=BLADES_19, reach_m=0.18, walls_provenance="measured",
-                          fork_provenance="guess")
+                          fork_provenance="guess", row_grid=GRID)
+
+
+# --- Codex walls round 1 P1-2: the far face and the rows behind ------------------------------------------------------
+def test_walls_measured_on_one_face_also_bound_the_mirrored_face():
+    """Recognition does not tell the two 42 faces apart: walls shifted 10 mm left on the face measured are 10 mm right
+    on the other, and the corridor keeps both."""
+    shifted = [0.0325, 0.1775, 0.2225, 0.3675]
+    blades = [(0.105, 0.055), (-0.085, 0.055)]
+    r = ft.nominal_result(shifted, deck_width_m=0.42, blades=blades, reach_m=0.18, walls_provenance="measured",
+                          fork_provenance="measured", row_grid=GRID)
+    corridor = ft.nominal_corridor_m(shifted, deck_width_m=0.42, row_grid=GRID)
+    mirror = [0.42 - v for v in reversed(shifted)]
+    assert corridor[0] >= max(shifted[0], mirror[0]) and corridor[1] <= min(shifted[1], mirror[1])
+    # face as measured: left blade 35 mm from the... mirrored face takes 15 mm off
+    alone = min((0.105 - 0.0275) - (0.21 - shifted[1]), (0.21 - shifted[0]) - (0.105 + 0.0275),
+                (-0.085 - 0.0275) - (0.21 - shifted[3]), (0.21 - shifted[2]) - (-0.085 + 0.0275))
+    assert r.m_eff_m < alone - 1e-9
+
+
+def test_the_rows_behind_follow_the_tape_leg_grid_around_the_front_rows_middle_leg():
+    """Walls measured wider than the tape legs at the face do not widen the rows the blades reach behind it."""
+    wide = [0.0400, 0.1900, 0.2300, 0.3800]  # a 4 cm middle leg and outer walls 2.5 mm further out
+    corridor = ft.nominal_corridor_m(wide, deck_width_m=0.42, row_grid=GRID)
+    assert corridor == pytest.approx([0.0425, 0.1875, 0.2325, 0.3775])

@@ -92,10 +92,10 @@ def test_entry_on_the_30_face_uses_the_42_depth():
 
 
 def test_per_side_clearance_takes_the_widest_measured_leg():
-    # 42 face: gap 190 - 46 (mid width 4.6 from the walls is the widest) = 144 mm; (144 - 55) / 2 = 44.5 mm (face only,
-    # no trial)
+    # 42 face: gap 190 - 46 (mid width 4.6 from the walls is the widest) = 144 mm; (144 - 55) / 2 = 44.5 mm (no trial:
+    # the walls' corridor gives the same 44.5 mm, the face gap kept beside it)
     out = B.build(measured(fork_trial=None))
-    assert out["lateral"]["opening_gap_m"] == pytest.approx(0.144)
+    assert out["lateral"]["face_gap"]["opening_gap_m"] == pytest.approx(0.144)
     assert out["lateral"]["clearance_per_side_m"] == pytest.approx(0.0445)
     # template: widest is the 4.5 cm top width -> (145 - 55) / 2 = 45 mm
     assert B.build(template())["lateral"]["clearance_per_side_m"] == pytest.approx(0.045)
@@ -129,7 +129,7 @@ def test_budget_without_a_trial_takes_the_face_gap_over_the_insertion():
     # face gap 44.5 - 20 - the tips' 190 mm (180 + the 10 mm stop error) to the face x tan(1 + 2 deg) (round 6 P1,
     # round 7 P2-1) - 190 mm x tan(1 + 2 deg) (the lever: the insertion and its error)
     assert budget["place_lateral_tol_m"] == pytest.approx(0.0445 - 0.020 - 2 * 0.19 * math.tan(math.radians(3.0)))
-    assert budget["clearance_source"] == "face_only" and budget["lever_m"] == pytest.approx(0.19)
+    assert budget["clearance_source"] == "walls" and budget["lever_m"] == pytest.approx(0.19)
     assert budget["place_yaw_tol_deg"] == 2.0
     assert budget["current"] == {"place_tol_m": 0.10, "place_tol_deg": 5.0, "corridor_half_m": 0.10}
     assert budget["feasible"] is True
@@ -247,9 +247,9 @@ def test_measured_blades_use_the_smaller_clearance_of_the_two():
     lat = B.build(measured(fork_trial=None), blades=[(0.097, 0.055), (-0.094, 0.058)])["lateral"]
     # left blade [0.0695, 0.1245] -> 0.0465 inboard / 0.0425 outboard
     # right blade [-0.123, -0.065] -> 0.044 outboard / 0.042 inboard
-    assert lat["per_blade_m"] == [pytest.approx([0.0465, 0.0425]), pytest.approx([0.044, 0.042])]
+    assert lat["face_gap"]["per_blade_m"] == [pytest.approx([0.0465, 0.0425]), pytest.approx([0.044, 0.042])]
     assert lat["clearance_per_side_m"] == pytest.approx(0.042)
-    assert lat["blades_provenance"] == "measured" and lat["source"] == "face_only"
+    assert lat["blades_provenance"] == "measured" and lat["source"] == "walls"
 
 
 def test_the_30_face_takes_one_or_three_setbacks():
@@ -376,9 +376,13 @@ def test_the_fork_trial_sets_the_clearance():
     assert fit["pallet_id"] == "P1" and len(fit["fork_sha12"]) == 12 and fit["not_ready"] == []
 
 
-def test_without_a_trial_the_face_gap_stands_in_and_says_so():
+def test_without_a_trial_the_walls_stand_in_and_say_so():
     lat = B.build(measured(fork_trial=None), **OP)["lateral"]
-    assert lat["source"] == "face_only" and lat["fork_trial"] is None
+    assert lat["source"] == "walls" and lat["fork_trial"] is None
+    assert lat["walls_provenance"] == "measured" and lat["warnings"] == ["fork_trial_nominal"]
+    est = B.build(template(), **OP)["lateral"]
+    assert est["walls_provenance"] == "estimate" and est["warnings"] == ["fork_trial_nominal", "fork_fit_estimated"]
+    assert B.build(template(), entry_face="30", **OP)["lateral"]["source"] == "face_only"
 
 
 def test_a_malformed_fork_trial_is_refused():
@@ -532,7 +536,7 @@ def test_a_trial_stuck_before_its_moves_reads_and_is_not_ready():
     t = trial_value()
     t["faces"]["A"] = {"fit": "stuck", "moves_mm": None, "retreat_mm": None}
     out = B.build(measured(fork_trial=t), errors=ERR, place_yaw_deg=2.0, **OP)
-    assert "fork_trial stuck:A" in out["not_ready"] and out["lateral"]["source"] == "face_only"
+    assert "fork_trial stuck:A" in out["not_ready"] and out["lateral"]["source"] == "walls"
     assert out["lateral"]["fork_trial"]["m_eff_m"] is None
 
 
@@ -838,19 +842,19 @@ def test_the_front_row_walls_stand_in_as_an_estimate_with_its_basis_and_photo():
                                          "provenance": "estimate"}
     basis = spec["estimate_basis"]["front_row_walls_m"]
     assert INTAKE_PHOTO in basis["photos"] and (B.REPO / INTAKE_PHOTO).is_file()
-    assert "2026-10-16" in basis["basis"] and "centred" in basis["basis"]
+    assert "2026-10-16" in basis["basis"] and "centred" in basis["basis"] and "not read" in basis["basis"]
     # the estimate does not make up a measured mid leg
     assert spec["face_42"]["leg_width_mid_m"]["provenance"] == "unmeasured"
 
 
-def test_the_estimated_walls_agree_with_the_tape_legs_and_the_outline():
-    walls = B.ESTIMATES_CM["front_row_walls_cm"]
-    width = B.ESTIMATES_CM["deck_outline_cm"][0]
+def test_the_estimated_walls_follow_the_deck_width_in_use():
+    """Codex walls round 1 P1-1: a measured deck (42.5 cm) moves the estimated walls with it, the legs staying
+    centred, so the blades' gaps do not shift."""
     m = template()
-    spacing, top = m["face_42"]["leg_spacing_cm"]["value"], m["face_42"]["leg_width_top_cm"]["value"]
-    centres = [width / 2 - spacing, width / 2, width / 2 + spacing]
-    assert walls == pytest.approx([centres[0] + top / 2, centres[1] - top / 2, centres[1] + top / 2,
-                                   centres[2] - top / 2])
+    m["deck_outline_cm"] = {"value": [42.5, 30.0], "source": "tape"}
+    spec = B.make_spec(m)
+    assert spec["front_row_walls_m"] == {"value": pytest.approx([0.045, 0.19, 0.235, 0.38]), "provenance": "estimate"}
+    assert B.build(m)["lateral"]["clearance_per_side_m"] == pytest.approx(0.045)
 
 
 def test_measured_walls_replace_the_estimate_and_drop_its_basis():

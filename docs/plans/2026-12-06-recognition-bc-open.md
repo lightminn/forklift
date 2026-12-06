@@ -240,9 +240,12 @@ warn, and proceed.
   - The run gets the warning `fork_trial_nominal`, and the insert speed is capped at 0.06 m/s, as with the
     pocket-evidence shortfall decision.
   - **Pocket walls** (lead 2026-12-06, user decision (b)): until the team tapes item 11 (a), the walls are the estimate
-    in `tools/bundled_pallet_model.py` `ESTIMATES_CM` (`front_row_walls_cm` [4.25, 18.75, 23.25, 37.75] cm, provenance
-    `estimate`, basis and photo in `ESTIMATE_BASIS`): the 2026-10-16 tape legs (19 cm apart, 4.5 cm at the top, the
-    widest) centred on the intake photo's 42 cm outline. With blades at +-0.095 m that is 45 mm a side. An estimated
+    computed by `tools/bundled_pallet_model.py` `estimated_walls_cm` (provenance `estimate`, basis and photo in
+    `ESTIMATE_BASIS`): the 2026-10-16 tape legs (19 cm apart, 4.5 cm at the top, the widest) centred on the deck width
+    in use, [4.25, 18.75, 23.25, 37.75] cm on the photo's 42 cm (a measured deck moves them with it). The fit uses the
+    corridor of the front row's walls, their mirror (the two 42 faces are not told apart) and the tape leg grid for
+    the rows behind (`fork_trial.nominal_corridor_m`); with blades at +-0.095 m that is 45 mm a side. Only the fork
+    trial covers the full depth of both faces, so a run without it is always `fork_trial_nominal`. An estimated
     wall adds the warning `fork_fit_estimated` (same 0.06 m/s cap). Measured walls replace it without that warning.
   - A gap at or below zero (`m_eff_negative`: the forks set for another pallet, e.g. the EPAL spacing 0.3725 m into
     the outer legs) refuses whatever the walls' provenance -- a physical judgement on the taped legs. A measured
