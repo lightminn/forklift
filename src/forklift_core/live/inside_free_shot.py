@@ -1,0 +1,155 @@
+"""Row 4b's endpoint records and approval (transport plan PR-c C-hw, Cx12-P2, Cx13-P2; docs/plans/2026-12-03-real-full-
+pipeline.md 5.1 row 4b).
+
+A shot is one observation record (``tools/real_observe.py --scan-socket``, DISARM-only, the A2M12 adapter on the SDK
+source) taken with the truck still at one end of a cargo state's travel height (``h - 10`` or ``h + 10`` mm).
+``shot_record`` takes the newest scan the operating ``to_layer_scan`` accepted (the SDK's first and last beam times;
+the launcher's ``raw`` source has none) whose beam span the trusted STATEs bracket without a gap
+(``inside_free_gate.sample_window``, the run-time gate's own rule), and writes the scan's hash and span, those STATEs
+with their receipt times and delay bounds, the count-based heights they read and the identifiers the approval binds
+to. ``approve`` writes a state's ``{lift_m, binding}`` only from its two endpoint records: both usable, both seen clean
+by the operator and with no return inside the body outline, the same identifiers and LiDAR hash, the low end below
+the high end. The range is the heights actually read: the low shot's highest and the high shot's lowest.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass
+
+import numpy as np
+
+from forklift_core.live.inside_free_gate import BINDING_KEYS, sample_window
+
+STATES = ("unloaded", "loaded")
+ENDS = ("low", "high")
+MAX_GAP_S = 0.03  # the run-time gate's default STATE spacing (InsideFreeGate.max_gap_s)
+_ID_KEYS = (("vehicle_calibration", "vehicle_calibration"), ("boot_id", "boot_id"),
+            ("lift_origin_count", "origin"), ("lift_epoch", "epoch"))
+
+
+@dataclass(frozen=True)
+class ShotScan:
+    """One recorded scan frame: its receipt time, id and frame hash, and the layer scan ``to_layer_scan`` made of it
+    (seconds on the host's monotonic clock) or why it made none."""
+
+    recv_ns: int
+    scan_id: int | None
+    frame_sha256: str
+    scan: object | None
+    why: str | None
+
+
+def returns_inside_body(scan, mount, body) -> int:
+    """Valid, unmasked returns within the height band whose point lies inside the body outline ``(front, rear,
+    half_width)`` around the rear axle -- a part the self mask and height limit did not remove. ``mount``: lidar.yaml's
+    ``(x, y, z, yaw)``."""
+    front, rear, half = (float(v) for v in body)
+    x0, y0, yaw = float(mount[0]), float(mount[1]), float(mount[3])
+    r = np.asarray(scan.ranges_m, dtype=float)
+    a = np.asarray(scan.angles_rad, dtype=float) + yaw
+    lim = np.broadcast_to(np.asarray(scan.limit_m, dtype=float), r.shape) if scan.limit_m is not None else np.inf
+    use = np.asarray(scan.valid, bool) & ~np.asarray(scan.self_hit, bool) & np.isfinite(r) & (r > 0) & (r <= lim)
+    x, y = x0 + r * np.cos(a), y0 + r * np.sin(a)
+    inside = use & (x >= -rear) & (x <= front) & (np.abs(y) <= half)
+    return int(np.count_nonzero(inside))
+
+
+def _sample_row(s) -> dict:
+    return {"rx_s": s.rx_s, "delay_s": s.delay_s, "boot_id": s.boot_id, "vehicle_calibration": s.vehicle_calibration,
+            "count": s.count, "origin": s.origin, "epoch": s.epoch, "status": s.status, "age_us": s.age_us,
+            "mcu_time_us": s.mcu_time_us, "slot": s.slot}
+
+
+def _judge(sc: ShotScan, samples, counts_per_m):
+    if sc.scan is None:
+        return None, sc.why or "no_layer_scan"
+    window, why = sample_window(samples, float(sc.scan.first_s), float(sc.scan.last_s), MAX_GAP_S)
+    if why is not None:
+        return None, why
+    if not all(s.usable() for s in window):
+        return None, "sample"
+    if len({tuple(getattr(s, attr) for _k, attr in _ID_KEYS) for s in window}) != 1:
+        return None, "identifiers_changed"
+    return window, None
+
+
+def shot_record(scans, samples, *, state: str, end: str, counts_per_m: float | None, lidar_sha256: str, mount,
+                body) -> dict:
+    """The endpoint record of one shot (see the module text); ``usable`` False with the newest scan's ``reason`` when
+    no scan pairs. ``refused`` counts the reasons of the newer scans passed over."""
+    if state not in STATES or end not in ENDS:
+        raise ValueError(f"state must be one of {STATES} and end one of {ENDS}")
+    rec = {"t": "inside_free_4b_shot", "state": state, "end": end, "usable": False, "reason": None,
+           "counts_per_m": counts_per_m, "body": list(body), "mount": list(mount), "refused": {}}
+    if counts_per_m is None:
+        rec["reason"] = "counts_per_m_unmeasured"
+        return rec
+    refused: Counter = Counter()
+    first_reason = None
+    for sc in sorted(scans, key=lambda x: x.recv_ns, reverse=True):
+        window, why = _judge(sc, samples, counts_per_m)
+        if why is not None:
+            refused[why] += 1
+            first_reason = first_reason or why
+            continue
+        heights = [(s.count - s.origin) / float(counts_per_m) for s in window]
+        w0 = window[0]
+        rec.update(usable=True, scan={"recv_ns": sc.recv_ns, "scan_id": sc.scan_id, "frame_sha256": sc.frame_sha256,
+                                      "first_s": float(sc.scan.first_s), "last_s": float(sc.scan.last_s),
+                                      "beams": len(sc.scan.ranges_m),
+                                      "returns_inside_body": returns_inside_body(sc.scan, mount, body)},
+                   states=[_sample_row(s) for s in window], height_m=[min(heights), max(heights)],
+                   binding={**{k: int(getattr(w0, attr)) for k, attr in _ID_KEYS}, "lidar_sha256": lidar_sha256})
+        break
+    else:
+        rec["reason"] = first_reason or "no_scan"
+    rec["refused"] = dict(refused)
+    return rec
+
+
+def approve(state: str, low: dict, high: dict, *, seen_clean: bool):
+    """``({"lift_m": [lo, hi], "binding": {...}}, None)`` or ``(None, why)``."""
+    if not seen_clean:
+        return None, "not_seen_clean"
+    for rec, end in ((low, "low"), (high, "high")):
+        if rec.get("state") != state or rec.get("end") != end:
+            return None, "shot_state_or_end"
+    if not (low.get("usable") is True and high.get("usable") is True):
+        return None, "shot_not_usable"
+    if low["scan"]["returns_inside_body"] or high["scan"]["returns_inside_body"]:
+        return None, "returns_inside_body"
+    if low["binding"] != high["binding"] or set(low["binding"]) != set(BINDING_KEYS):
+        return None, "binding_differs"
+    lo, hi = float(low["height_m"][1]), float(high["height_m"][0])
+    if not lo < hi:
+        return None, "heights_not_ordered"
+    return {"lift_m": [lo, hi], "binding": dict(low["binding"])}, None
+
+
+def layer_mapping(current, state: str, approval: dict, *, lift_speed_bound_mps, reading_error_m) -> dict:
+    """``grid.inside_free_observed`` with ``state``'s approval set (the other state's kept from ``current`` when it is
+    already the 4b mapping; a plain boolean starts a new one)."""
+    for name, v in (("lift_speed_bound_mps", lift_speed_bound_mps), ("reading_error_m", reading_error_m)):
+        if v is not None and not (isinstance(v, (int, float)) and math.isfinite(v) and v >= 0):
+            raise ValueError(f"{name} must be a non-negative number or null")
+    out = {k: v for k, v in current.items() if k in STATES} if isinstance(current, dict) else {}
+    out[state] = {"lift_m": [float(x) for x in approval["lift_m"]], "binding": dict(approval["binding"])}
+    return {"lift_speed_bound_mps": lift_speed_bound_mps, "reading_error_m": reading_error_m, **out}
+
+
+_LINE = re.compile(r"^(?P<indent>[ ]+)inside_free_observed:[^\n]*$", re.MULTILINE)
+
+
+def write_layer_text(text: str, mapping: dict) -> str:
+    """The layer file's text with its one ``inside_free_observed:`` line replaced by the mapping (JSON flow form, a
+    YAML subset); every other line and comment kept. Not exactly one such line -> ValueError."""
+    found = list(_LINE.finditer(text))
+    if len(found) != 1:
+        raise ValueError(f"expected one inside_free_observed line, found {len(found)}")
+    m = found[0]
+    line = f"{m.group('indent')}inside_free_observed: {json.dumps(mapping, sort_keys=True)}"
+    return text[:m.start()] + line + text[m.end():]
