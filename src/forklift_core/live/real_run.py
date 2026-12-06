@@ -238,8 +238,12 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
     model's."""
     accel = float(settings["drive_acceleration_mps2"])
     # cusp_heading_hold_phases (): no phase holds a cusp heading miss for the Isaac watch, whose candidate checks the
-    # real layer has not (transport plan PR-a 3 -- the real cusp monitor judges the stall instead)
+    # real layer has not (transport plan PR-a 3 -- the real cusp monitor judges the stall instead). real_cusp_release_*
+    # (real cusp continue, lead 2026-12-06, bound with Codex): a return_home cusp missed by up to 0.070 rad (4 deg;
+    # the cusp's 3 cm / 8 mm acceptance unchanged) is held, judged again on a measured stand and released to the next
+    # leg with a warning; approach and transport are left out (the delivery straight drops the permission's output cap)
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
+            "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,
             "observe_replans_per_leg": 0, "drive_geometry": None, "rear_axle_offset_m": float(rear_offset_m),
