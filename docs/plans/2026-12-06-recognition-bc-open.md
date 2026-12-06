@@ -520,9 +520,10 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
     axes.
   - Raster part: `c_region.raster_margin_m` (reading the grid's own `_reach_offsets`) -- the largest placement
     radius at the oldest kept age of any *measured* hit the grid's bound is consistent with (displaced `x` while
-    `x <= r(rho + x, min(range + x, max_mark_m))`, searched every 1 mm: a longer read past an A2 step has a step
-    larger radius, and only the range the bound is taken at is capped by `max_mark_m`, not a nearer point's
-    displacement; Codex 3a-ii impl rounds 1-2 P2), plus the farthest corner of the cells `_mark_disks` marks; rho = the handoff rear to the outline's far corner + the
+    `x <= r(min(rho + x, max_mark_m + LiDAR offset), min(range + x, max_mark_m))`: a longer read past an A2 step has
+    a step larger radius, `max_mark_m` caps the measured range and rear distance but not a nearer point's
+    displacement, and the radius is found to 1e-9 m so its quarter-cell level is not rounded up; Codex 3a-ii impl
+    rounds 1-3 P2), plus the farthest corner of the cells `_mark_disks` marks; rho = the handoff rear to the outline's far corner + the
     operating speed cap x `occupied_max_age_s`, range = rho + the LiDAR offset (Codex 3a-ii plan rounds 1-2 P2).
   - Frozen with `register_serial`: the rectangle, the pose part, the pose error, the allowance, the correction,
     the raster margin and what it was sized for (`sized_for`). For a C registration the loop's registration region
@@ -818,3 +819,4 @@ runs29 for each PR (shared simulator boundary).
 | Codex 3a-ii plan round 2 | P2: the radius is taken at the measured hit (A2 step); the scan-pose bound needs an enforced speed, not the insertion cap; containment alone does not enforce the allowance. | Radius at rho + r, range + r until it settles, tested through `_marks` across the steps; rho with the operating cap and `sized_for` checked in 3b against the snapshot's own scans; 3b's check compares the correction against the frozen allowance separately. |
 | Codex 3a-ii impl round 1 | P2: C rows shown registrable that the server refuses; drift in the observation's axes, the region in the registration's; the fixed point from the truth stops short of an A2 step. P3: tests bypass the setup wiring. | `Recognition.c_why` (+ the loop's `_c_region_why` as `c_preflight`) on the row, the record and the register; signed drift on the registered axes (80 mm / 10° → 13.9 mm test); the largest consistent read searched up to `max_mark_m` (2.83 m / 2.92 m test, `_marks` with the longest read); `build_setup`'s fit asserted, one C registration on the real layer's grid. |
 | Codex 3a-ii impl round 2 | P2: capping the displacement search at `max_mark_m - range` misses a nearer point read at the marking range. | The cap moved to the range the bound is taken at; the search runs to `r_top / (1 - 2 sin(psi/2))`; a direct test past the cap and a `_marks` test with the cap between the near face and the far corner. |
+| Codex 3a-ii impl round 3 | P2: a heading bound near 60° makes the search (and the offset table) kilometres wide; the 1 mm search can round a quarter-cell level up and clear the next cell. | The measured rear distance capped at `max_mark_m` + the largest LiDAR offset (`lidar_m`), which bounds the search; the largest consistent radius found by interval refinement to 1e-9 m; tests: 59.9° finite, 62.4 mm stays at the 62.5 mm level and the next cell stays OCCUPIED. |

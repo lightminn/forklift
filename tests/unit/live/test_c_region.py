@@ -12,7 +12,7 @@ from forklift_core.live import c_region as cr
 from forklift_core.live import fork_trial as ft
 from forklift_core.live.real_layer import exempt_region
 from forklift_core.live.c_region import raster_margin_m
-from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable, GridConfig, ObstacleGrid
+from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable, GridConfig, ObstacleGrid, _reach_offsets
 
 DEPTH, WIDTH = 0.30, 0.42
 WALLS = ft.estimated_walls_m(WIDTH, 0.19, 0.045)
@@ -147,11 +147,11 @@ def test_raster_margin_is_the_hits_displacement_plus_the_farthest_marked_corner(
     cfg = grid_config()
     g = ObstacleGrid(cfg)
     r0 = g.radius_m(3.0, 1.5, sensor=False) + float(cfg.sensor_bound_at(np.array(1.8)))
-    m = raster_margin_m(cfg, rho_m=1.5, range_m=1.8)
+    m = raster_margin_m(cfg, rho_m=1.5, range_m=1.8, lidar_m=0.3)
     # evaluated at the measured hit, which is r farther out (Codex plan round 2 P2): never smaller than at the truth
     r = g.radius_m(3.0, 1.5 + m["radius_m"], sensor=False) + float(cfg.sensor_bound_at(np.array(1.8 + m["radius_m"])))
-    # the search's step bounds the gap above the last consistent read (impl round 1 P2)
-    assert m["radius_m"] >= r0 and r - 1e-9 <= m["radius_m"] <= r + cr.RANGE_STEP_M
+    # const: the fixed point itself, to the search's tolerance (impl round 3 P2)
+    assert m["radius_m"] >= r0 and m["radius_m"] == pytest.approx(r, abs=1e-8)
     level = math.ceil(m["radius_m"] / (cfg.resolution_m / 4)) * (cfg.resolution_m / 4)
     assert m["level_m"] == pytest.approx(level)
     assert m["margin_m"] == pytest.approx(m["radius_m"] + m["far_m"])
@@ -174,12 +174,12 @@ def test_raster_margin_takes_the_farthest_measured_hit_the_bound_allows():
     for _ in range(20):
         r = radius(r)
     assert r < 0.05 < radius(0.09)  # the fixed point from the truth stays on the short side of the step
-    m = raster_margin_m(cfg, rho_m=rho, range_m=rng)
+    m = raster_margin_m(cfg, rho_m=rho, range_m=rng, lidar_m=0.2)
     assert m["radius_m"] >= radius(0.09)
     xs = np.arange(0.0, 1.0, 1e-4)
     worst = max(radius(x) for x in xs if x <= radius(x))
     assert m["radius_m"] >= worst - 1e-12
-    assert m["radius_m"] <= worst + 2e-3  # not loose by more than the search step
+    assert m["radius_m"] <= worst + 1e-4  # this scan's own step
     level = math.ceil(m["radius_m"] / (cfg.resolution_m / 4)) * (cfg.resolution_m / 4)
     assert m["level_m"] == pytest.approx(level) and m["margin_m"] == pytest.approx(m["radius_m"] + m["far_m"])
 
@@ -191,19 +191,57 @@ def test_the_marking_range_caps_the_range_bound_not_the_hits_displacement():
     ``min(range + x, max_mark_m)``."""
     cfg = grid_config(model="a2_spec", wide=True, max_mark_m=2.0)
     e, psi = cfg.error.at(cfg.occupied_max_age_s)
-    rho, rng = 2.2, 2.22  # the outline's far corner past the marking range
+    rho, rng, lid = 1.9, 1.99, 0.09  # the outline's far corner just inside the marking range
 
     def radius(x):
-        return e + 2 * (rho + x) * math.sin(psi / 2) + float(cfg.sensor_bound_at(np.array(min(rng + x, 2.0))))
+        return (e + 2 * min(rho + x, 2.0 + lid) * math.sin(psi / 2)
+                + float(cfg.sensor_bound_at(np.array(min(rng + x, 2.0)))))
 
     xs = np.arange(0.0, 2.0, 1e-4)
     worst = max(radius(x) for x in xs if x <= radius(x))
-    assert worst > radius(0.0) + 0.01  # the read's own displacement grows the rho term
-    m = raster_margin_m(cfg, rho_m=rho, range_m=rng)
-    assert worst - 1e-12 <= m["radius_m"] <= worst + 2e-3
-    # never more than the bound at the marking range allows
-    top = (e + 2 * rho * math.sin(psi / 2) + float(cfg.sensor_bound_at(np.array(2.0)))) / (1 - 2 * math.sin(psi / 2))
-    assert m["radius_m"] <= top + 2e-3
+    assert worst > radius(0.0) + 0.01  # the read's own displacement grows the rho term past max_mark_m - range
+    m = raster_margin_m(cfg, rho_m=rho, range_m=rng, lidar_m=lid)
+    assert worst - 1e-12 <= m["radius_m"] <= worst + 1e-4
+
+
+def test_a_heading_bound_near_90_degrees_gives_a_finite_radius():
+    """Codex 3a-ii impl round 3 P2: a marked hit lies within ``max_mark_m`` of its laser and the laser within the
+    largest LiDAR offset of the axle, so the radius is bounded there whatever the heading bound (59.9 deg here) --
+    no search or offset table past it."""
+    table = AgeErrorTable((0.0, 3.0), (0.005, 0.020), (math.radians(59.9), math.radians(59.9)))
+    cfg = GridConfig(-4.0, 4.0, -4.0, 4.0, table, resolution_m=0.05, max_mark_m=2.0, max_clear_m=2.0,
+                     occupied_max_age_s=3.0, sensor_bound_m=0.010)
+    m = raster_margin_m(cfg, rho_m=2.2, range_m=2.22, lidar_m=0.02)
+    top = 0.020 + 2 * math.sin(math.radians(59.9) / 2) * 2.02 + 0.010
+    assert m["radius_m"] <= top + 1e-9 and m["margin_m"] < 5.0
+
+
+def test_the_radius_is_exact_so_its_quarter_cell_is_not_rounded_up():
+    """Codex 3a-ii impl round 3 P2: a radius just under a quarter-cell level stays on it. Const 34.15 mm bound: the
+    fixed point is 62.4 mm (level 62.5 mm); a 1 mm search returned 63 mm (level 75 mm), a rectangle about 13 mm wider
+    a side that cleared the next cell, which the exact one keeps OCCUPIED."""
+    cfg = grid_config(sensor_bound_m=0.03415)
+    e, psi = cfg.error.at(3.0)
+    s2 = 2 * math.sin(psi / 2)
+    exact = (e + s2 * 2.0 + 0.03415) / (1 - s2)
+    assert 0.0623 < exact < 0.0625
+    m = raster_margin_m(cfg, rho_m=2.0, range_m=2.2, lidar_m=0.2)
+    assert m["radius_m"] == pytest.approx(exact, abs=1e-8) and m["level_m"] == pytest.approx(0.0625)
+    # an outline whose grown edge stops 5 mm short of the far edge of the cell [1.00, 1.05] x [0.00, 0.05]
+    length, width = 0.30, 0.42
+    cx = 1.045 - m["margin_m"] - length / 2
+    region = cr.grow((cx, 0.025, length, width, 0.0), m["margin_m"])
+    state = np.zeros(cfg.shape, dtype=np.uint8)
+    i, j = round((1.0 - cfg.x_min_m) / cfg.resolution_m), round((0.0 - cfg.y_min_m) / cfg.resolution_m)
+    state[i, j] = OCCUPIED
+    snap = Snap(cfg.resolution_m, cfg.x_min_m, cfg.y_min_m, state, np.zeros(cfg.shape), 0.0)
+    assert exempt_region(snap, region).state[i, j] == OCCUPIED
+    # the 1 mm search's 63 mm at its 75 mm level reaches past it
+    offsets = _reach_offsets(0.075 / cfg.resolution_m)
+    far_old = float(np.max(np.hypot((np.abs(offsets[:, 0]) + 1) * cfg.resolution_m,
+                                    (np.abs(offsets[:, 1]) + 1) * cfg.resolution_m)))
+    wider = cr.grow((cx, 0.025, length, width, 0.0), 0.063 + far_old)
+    assert exempt_region(snap, wider).state[i, j] != OCCUPIED
 
 
 @dataclass
@@ -283,7 +321,7 @@ def test_every_cell_the_grid_marks_for_the_outline_lies_inside_the_region(model,
     far = max(math.hypot(tx - rear[0], ty - rear[1]) for tx, ty in truths)
     lx, ly, _ = cr.compose(rear, laser_in_rear)
     far_range = max(math.hypot(tx - lx, ty - ly) for tx, ty in truths)
-    m = raster_margin_m(cfg, rho_m=far, range_m=far_range)
+    m = raster_margin_m(cfg, rho_m=far, range_m=far_range, lidar_m=0.2)
     outline = cr.pose_rect(face, DEPTH, WIDTH, lateral_m=0.0, along_m=0.0, yaw_rad=0.0, pad_m=0.0)
     region = cr.grow(outline, m["margin_m"])
     state = marked_by_production(cfg, rear, laser_in_rear, truths, np.random.default_rng(7), cfg.occupied_max_age_s,
@@ -309,7 +347,7 @@ def test_cells_marked_by_nearer_points_read_at_the_marking_range_lie_inside_the_
     kw = {} if bound is None else {"sensor_bound_m": bound}
     cfg = grid_config(model=model, wide=True, max_mark_m=2.0, **kw)
     assert far_range > cfg.max_mark_m
-    m = raster_margin_m(cfg, rho_m=far, range_m=far_range)
+    m = raster_margin_m(cfg, rho_m=far, range_m=far_range, lidar_m=0.02)
     region = cr.grow(cr.pose_rect(face, DEPTH, WIDTH, lateral_m=0.0, along_m=0.0, yaw_rad=0.0, pad_m=0.0),
                      m["margin_m"])
     state = marked_by_production(cfg, rear, laser_in_rear, truths, np.random.default_rng(11), cfg.occupied_max_age_s,
@@ -322,7 +360,7 @@ def test_cells_marked_by_nearer_points_read_at_the_marking_range_lie_inside_the_
 def test_raster_margin_refuses_an_age_past_the_table():
     cfg = grid_config()
     with pytest.raises(ValueError):
-        raster_margin_m(cfg, rho_m=-1.0, range_m=1.0)
+        raster_margin_m(cfg, rho_m=-1.0, range_m=1.0, lidar_m=0.0)
 
 
 # --- the nominal budget ----------------------------------------------------------------------------------------------

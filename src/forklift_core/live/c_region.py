@@ -32,7 +32,9 @@ TRACKER_LATERAL_M = 0.008
 TRACKER_YAW_RAD = 0.02
 YAW_STEPS = 41                           # the face yaw sampled over its error (a corner is not monotonic in yaw)
 PAD_M = 1e-4                             # what the sampling may miss, at a few degrees of yaw: far below this
-RANGE_STEP_M = 1e-3                      # the measured ranges searched for the raster radius (the bound's own error)
+SEARCH_POINTS = 2001                     # the raster radius search: points per interval refined
+SEARCH_TOL_M = 1e-9                      # ... down to this width (the radius is exact to it)
+SEARCH_BUDGET = 64                       # intervals refined at most; past it an interval counts at its upper end
 
 
 def _wrap(a: float) -> float:
@@ -104,41 +106,71 @@ def pose_rect(face, depth_m: float, width_m: float, *, lateral_m: float, along_m
     return (x + c * uc - s * vc, y + s * uc + c * vc, u1 - u0, v1 - v0, yaw)
 
 
-def raster_margin_m(config, *, rho_m: float, range_m: float) -> dict:
+def _largest_consistent_radius(radii, top: float) -> float:
+    """The largest ``radii(x)`` over ``0 <= x <= top`` with ``x <= radii(x)``, ``radii`` vectorised and monotone
+    non-decreasing in ``x`` (it jumps at the A2 bound's steps), bounded above to ``SEARCH_TOL_M`` (Codex 3a-ii impl
+    round 3 P2: a 1 mm search could round a quarter cell up). Scanned from the right: a consistent point is the last
+    one, so its radius is the largest; between two points a consistent x needs ``radii(right) > left`` and has a
+    radius below ``right`` when ``right`` is not consistent -- such an interval is refined, and one narrower than the
+    tolerance (or past the refinement budget) counts at ``right``."""
+    budget = [SEARCH_BUDGET]
+
+    def search(lo: float, hi: float):
+        xs = np.linspace(lo, hi, SEARCH_POINTS)
+        rs = np.asarray(radii(xs), dtype=float)
+        ok = xs <= rs
+        for j in range(len(xs) - 1, -1, -1):
+            if j < len(xs) - 1 and not ok[j + 1] and rs[j + 1] > xs[j]:
+                if xs[j + 1] - xs[j] <= SEARCH_TOL_M or budget[0] <= 0:
+                    return float(xs[j + 1])
+                budget[0] -= 1
+                got = search(float(xs[j]), float(xs[j + 1]))
+                if got is not None:
+                    return got
+            if ok[j]:
+                return float(rs[j])
+        return None
+
+    got = search(0.0, float(top))
+    if got is None:
+        raise ValueError("no consistent raster radius")  # x = 0 always is: radii(0) >= 0
+    return got
+
+
+def raster_margin_m(config, *, rho_m: float, range_m: float, lidar_m: float) -> dict:
     """How far beyond an object's true outline the obstacle grid (``config``: its ``GridConfig``) can mark OCCUPIED,
     for a hit ``rho_m`` from the rear axle and ``range_m`` from the laser (both of the true point) at the oldest age a
     hit is kept (``occupied_max_age_s``). The placement radius ``r`` is ``ObstacleGrid._marks``' own (the odometry
     bound plus ``2 rho sin(psi/2)`` plus ``sensor_bound_at`` once), evaluated at the *measured* hit, and the grid takes
-    the truth to lie within it: a hit displaced ``x`` is consistent while ``x <= r(rho + x, min(range + x,
-    max_mark_m))``. ``r`` is the largest radius of any consistent read (Codex 3a-ii plan round 2 P2, impl round 1 P2: a
-    fixed point reached from the truth stops on the short side of an A2 step, while a longer read the bound still
-    covers has a step larger radius). Only the measured range the bound is taken at is capped by ``max_mark_m`` (no
-    read past it marks): a nearer point read at it keeps its own displacement and distance from the rear axle (impl
-    round 2 P2). With the bound capped ``r`` grows by ``2 sin(psi/2) < 1`` per metre of ``x``, so the consistent reads
-    end below ``r_top / (1 - 2 sin(psi/2))``; they are searched every ``RANGE_STEP_M`` up to there, the gap above the
-    last consistent step bounded by the next step itself. ``_mark_disks`` rounds ``r`` up to a quarter
+    the truth to lie within it: a hit displaced ``x`` is consistent while ``x <= r(min(rho + x, max_mark_m + lidar_m),
+    min(range + x, max_mark_m))``. ``r`` is the largest radius of any consistent read (Codex 3a-ii plan round 2 P2,
+    impl round 1 P2: a fixed point reached from the truth stops on the short side of an A2 step, while a longer read
+    the bound still covers has a step larger radius), found to ``SEARCH_TOL_M`` (impl round 3 P2). No read past
+    ``max_mark_m`` marks, so the measured range is capped there and the measured hit's distance from the rear axle at
+    ``max_mark_m`` plus the largest LiDAR offset ``lidar_m`` -- a nearer point read long keeps its own displacement
+    (impl round 2 P2), and the radius stays finite whatever the heading bound (impl round 3 P2). ``_mark_disks`` rounds ``r`` up to a quarter
     cell and marks every cell ``_reach_offsets`` names -- the farthest corner of those cells from a hit anywhere in its
     own cell is ``far_m``. The margin is ``r + far_m``: a rectangle grown by it holds every cell the grid marks for
     that object, under the exemption's all-four-corners rule (design 5.3; Codex plan check P2). The grid's code is
     read, not copied. Inputs it cannot judge raise."""
-    rho, rng = float(rho_m), float(range_m)
-    if not (math.isfinite(rho) and rho >= 0.0 and math.isfinite(rng) and rng >= 0.0):
-        raise ValueError(f"rho_m and range_m must be finite and >= 0, got {rho_m!r}, {range_m!r}")
+    rho, rng, lid = float(rho_m), float(range_m), float(lidar_m)
+    if not all(math.isfinite(v) and v >= 0.0 for v in (rho, rng, lid)):
+        raise ValueError(f"rho_m, range_m and lidar_m must be finite and >= 0, got {rho_m!r}, {range_m!r}, {lidar_m!r}")
     bound = config.error.at(config.occupied_max_age_s)
     if bound is None:
         raise ValueError("occupied_max_age_s is past the age table")
     e, psi = bound
 
     cap = float(config.max_mark_m)  # a read past it marks nothing: the bound is never taken beyond it
-    slope = 2 * math.sin(psi / 2)
-    if not slope < 1.0:
-        raise ValueError("the heading bound leaves no finite raster radius")
-    top = (e + slope * rho + float(config.sensor_bound_at(np.array(cap)))) / (1.0 - slope)
-    xs = np.append(np.arange(0.0, top, RANGE_STEP_M), top)
-    rs = e + slope * (rho + xs) + np.asarray(config.sensor_bound_at(np.minimum(rng + xs, cap)), dtype=float)
-    k = int(np.flatnonzero(xs <= rs + 1e-12)[-1])  # x = 0 is always consistent
-    # the radius is monotone in x: a consistent read between xs[k] and xs[k+1] has a radius under xs[k+1]
-    r = float(rs[k]) if k == len(xs) - 1 else max(float(rs[k]), float(xs[k + 1]))
+    rho_cap = cap + lid  # nor is a marked hit farther than that from the rear axle
+    s2 = 2 * math.sin(psi / 2)
+
+    def radii(x):
+        return e + s2 * np.minimum(rho + x, rho_cap) + np.asarray(config.sensor_bound_at(np.minimum(rng + x, cap)),
+                                                                   dtype=float)
+
+    top = e + s2 * rho_cap + float(config.sensor_bound_at(np.array(cap)))  # no radius above it: no consistent x
+    r = _largest_consistent_radius(radii, top)
     res = config.resolution_m
     level = math.ceil(r / (res / 4)) * (res / 4)
     offsets = _reach_offsets(level / res)
@@ -196,6 +228,6 @@ def c_budget(fit, *, recog, drift, tracker: dict, axle_to_fork_tip_m: float, tar
             "warnings": [] if fits else ["d7_budget"]}
 
 
-__all__ = ["APPROACH_GAP_M", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "RANGE_STEP_M", "TRACKER_LATERAL_M",
+__all__ = ["APPROACH_GAP_M", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "SEARCH_TOL_M", "TRACKER_LATERAL_M",
            "TRACKER_YAW_RAD", "c_budget", "compose", "drift_term", "far_corner_m", "grow", "pose_error", "pose_rect",
            "raster_margin_m", "recognition_term"]

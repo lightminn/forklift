@@ -1036,7 +1036,7 @@ class RealLoop:
         cfg, lidar_m = self.c_grid
         rho = (cr.far_corner_m(c["pose_rect"], c["handoff_rear_map"][:2])
                + float(self.max_speed_mps) * float(cfg.occupied_max_age_s))
-        return cr.raster_margin_m(cfg, rho_m=rho, range_m=rho + float(lidar_m)), rho
+        return cr.raster_margin_m(cfg, rho_m=rho, range_m=rho + float(lidar_m), lidar_m=float(lidar_m)), rho
 
     def _c_region_of(self, c) -> dict:
         """10b-3a-ii (design 5.3; Codex plan rounds 1-2): the C registration's frozen region and nominal budget.
