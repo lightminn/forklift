@@ -403,9 +403,11 @@ def test_the_rows_behind_follow_the_tape_leg_grid_around_the_front_rows_middle_l
 
 # --- Codex walls round 2 ---------------------------------------------------------------------------------------------
 def test_the_corridor_takes_the_rows_behind_in_both_orientations():
-    """P1: a leg row 5 mm off centre on the face measured is 5 mm the other way seen from the far face."""
-    off = [0.0475, 0.1925, 0.2375, 0.3825]  # the front row 5 mm right of centre
+    """P1 (round 3 P3: a case the walls' mirror alone does not cover): a front row 5 mm off centre with 42.5 mm legs at
+    mid height; the 45 mm grid seen from the far face is centred at 0.205 m and is tighter than both wall sets."""
+    off = [0.04625, 0.19375, 0.23625, 0.38375]
     corridor = ft.nominal_corridor_m(off, deck_width_m=0.42, row_grid=GRID)
-    grid_far = [0.42 - 0.215 - 0.19 + 0.0225, 0.42 - 0.215 - 0.0225, 0.42 - 0.215 + 0.0225, 0.42 - 0.215 + 0.19 - 0.0225]
-    assert corridor[0] >= grid_far[0] - 1e-12 and corridor[1] <= grid_far[1] + 1e-12
-    assert corridor[2] >= grid_far[2] - 1e-12 and corridor[3] <= grid_far[3] + 1e-12
+    mirror = [0.42 - v for v in reversed(off)]
+    grid_far = [0.205 - 0.19 + 0.0225, 0.205 - 0.0225, 0.205 + 0.0225, 0.205 + 0.19 - 0.0225]
+    assert grid_far[1] < min(off[1], mirror[1]) - 1e-9  # the case: only the far grid binds this wall
+    assert corridor[1] == pytest.approx(grid_far[1]) and corridor[2] >= grid_far[2] - 1e-12

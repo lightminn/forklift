@@ -911,3 +911,31 @@ def test_the_42_faces_assumed_blades_are_the_real_trucks_nominal_ones():
     lat = B.build(m)["lateral"]
     assert lat["blades_m"] == [[0.095, 0.055], [-0.095, 0.055]] and lat["blades_provenance"] == "assumed"
     assert "fork_config_unmeasured" in lat["warnings"]
+
+
+# --- Codex walls round 3 ---------------------------------------------------------------------------------------------
+def test_the_reach_and_the_lever_hold_when_support_is_predicted_short():
+    """P2-1: a support shortfall (30 mm stop error) still gives the maximum reach as the budget's lever."""
+    errors = {"slam_lateral_m": 0.005, "tracking_lateral_m": 0.005, "heading_deg": 1.0, "stop_m": 0.03,
+              "slam_along_m": 0.0}
+    out = B.build(measured(fork_trial=None), errors=errors, place_yaw_deg=2.0, place_along_m=0.0)
+    assert out["longitudinal"]["feasible"] is False
+    assert out["budget"]["lever_m"] > 0.18 + 0.03
+
+
+def test_a_wall_reading_the_corridor_cannot_take_does_not_block_a_usable_trial():
+    """P2-2: walls past the deck edge raise only where the nominal fit is needed."""
+    m = measured()
+    m["front_row_walls_cm"] = {"value": [4.3, 18.7, 23.3, 42.1], "source": "tape"}
+    assert B.build(m, **OP)["lateral"]["source"] == "fork_trial"
+
+
+def test_the_grid_takes_a_mid_width_derived_from_measured_walls():
+    """P2-3: walls with a 5.5 cm middle leg (item 6 blank) size the rows behind with 5.5 cm too."""
+    m = measured(fork_trial=None)
+    m["front_row_walls_cm"] = {"value": [4.3, 18.25, 23.75, 37.7], "source": "tape"}
+    spec = B.make_spec(m)
+    assert spec["face_42"]["leg_width_mid_m"]["value"] == pytest.approx(0.055)
+    assert B.widest_leg_m(spec) == pytest.approx(0.055)
+    # left pocket from the grid: 0.21 - (0.21 - 0.19 + 0.0275) .. 0.21 - (0.21 - 0.0275) -> y [0.0275, 0.1625]
+    assert B.build(m)["lateral"]["clearance_per_side_m"] == pytest.approx(0.040)

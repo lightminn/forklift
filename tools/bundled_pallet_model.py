@@ -335,12 +335,19 @@ def widest_leg_cm(m: dict) -> float:
                if m["face_42"][k]["value"] is not None)
 
 
+def widest_leg_m(spec: dict) -> float:
+    """The spec's widest 42 face leg width, a mid width derived from measured walls included (Codex walls round 3
+    P2-3)."""
+    return max(spec["face_42"][k]["value"] for k in ("leg_width_top_m", "leg_width_bottom_m", "leg_width_mid_m")
+               if spec["face_42"][k]["value"] is not None)
+
+
 def walls_fit(spec: dict, m: dict, blades, fork_provenance: str, *, reach_m: float):
     """``fork_trial.nominal_result`` on the spec's 42 face walls (measured or estimated) and the tape leg grid."""
     walls = spec["front_row_walls_m"]
     return ft.nominal_result(walls["value"], deck_width_m=spec["deck_outline_m"]["value"][0], blades=blades,
                              reach_m=reach_m, walls_provenance=walls["provenance"], fork_provenance=fork_provenance,
-                             row_grid=(m["face_42"]["leg_spacing_cm"]["value"] / 100.0, widest_leg_cm(m) / 100.0))
+                             row_grid=(m["face_42"]["leg_spacing_cm"]["value"] / 100.0, widest_leg_m(spec)))
 
 
 def _angle(name: str, value) -> float:
@@ -488,11 +495,14 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         trial, blades=None, top_m=None, lift_height_m=None, lift_tol_m=None, max_reach_m=None, required_line_m=None,
         forward_limit_m=None)
     # without a usable trial the 42 face's bound is the corridor fit C inserts on (Codex walls round 2 P2-1)
-    nominal = (walls_fit(spec, m, blades, "measured" if blades_prov == "measured" else "nominal",
-                         reach_m=max(insertion, 1e-6)) if entry_face == "42" else None)
+    nominal = None
     if pre_fit is not None and pre_fit.m_eff_m is not None:
         lat_bound = max(pre_fit.m_eff_m, 0.0)
-    elif nominal is not None:
+    elif entry_face == "42":
+        # only when the trial gives no clearance: a wall reading the corridor cannot take never blocks a usable trial
+        # (Codex walls round 3 P2-2)
+        nominal = walls_fit(spec, m, blades, "measured" if blades_prov == "measured" else "nominal",
+                            reach_m=max(insertion, 1e-6))
         lat_bound = max(nominal.m_eff_m, 0.0)
     else:
         lat_bound = max(face_gap["clearance_per_side_m"], 0.0)
@@ -541,8 +551,11 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
             if place_along_m is None:
                 longitudinal["place_along_tol_m"] = round(max(margin, 0.0), 6)
             along_total = err + (max(margin, 0.0) if place_along_m is None else 0.0)
-    op_reach = (None if along_total is None
-                else ft.max_reach_m(insertion, along_error_m=along_total, yaw_max_deg=yaw_meas, blades=blades,
+    # whenever its inputs are known, a predicted support shortfall included: the lateral check's lever does not
+    # depend on the support verdict (Codex walls round 3 P2-1)
+    reach_along = along_total if along_total is not None else err
+    op_reach = (None if reach_along is None
+                else ft.max_reach_m(insertion, along_error_m=reach_along, yaw_max_deg=yaw_meas, blades=blades,
                                     lateral_offset_m=lat_bound))
 
     entry_h = spec["entry_height_m"]
@@ -607,6 +620,9 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
                    "face_gap": face_gap}
     elif entry_face == "42":
         # the no-trial fit the C insertion asks (fork_trial.nominal_result) on the same walls (Codex walls round 1 P2)
+        if nominal is None:
+            nominal = walls_fit(spec, m, blades, "measured" if blades_prov == "measured" else "nominal",
+                                reach_m=max(insertion, 1e-6))
         clearance = nominal.m_eff_m
         lateral = {"source": "walls", "clearance_per_side_m": r6(clearance),
                    "walls_provenance": spec["front_row_walls_m"]["provenance"],
