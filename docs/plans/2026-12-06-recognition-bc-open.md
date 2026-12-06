@@ -616,6 +616,63 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
     applies.
 - **Opening C.** C and C_reverse submits open, with `evidence_pending`.
 
+#### 3b slices and rules (lead instruction 2026-12-06)
+
+- **Switch (agreed with the pipeline 2026-12-06).** No new switch and no kind branch. C follows
+  `MissionOptions.s10_stop_at_lift` exactly as A does: operating runs end `recovery_required / s10_lifted`; the HIL
+  `--full-transport` (`RunPaths.full_transport`) runs on past the lift. PR-c removes `real_run.py`'s
+  `real_full_transport_before_pr_c` refusal for an explicit `--full-transport` on the operating client, and A, B and C
+  get it together; this PR leaves `real_run.py` / `real_autonomy.py` alone. C's insert end is A's chain: the insert
+  tracker's path end, `_real_insert_end`'s settle and stand, `insertion_measured`, `lift`, and the lift taken from that
+  standing pose. A physical-limit early insert end (P5b-2 `insert_end_here`) and its `extract` handoff are PR-c 7's,
+  for A and C together.
+- **Refuse or warn (user principle 2026-12-05; lead: physical gates stay).** Refusals are the physical ones only:
+  - `m_eff_negative` / `fork_trial_not_ready` (as in 3a-ii);
+  - `c_fork_clearance`: a blade corner at the planned approach end within the grown footprint plus margin (contact);
+  - `past_forward_limit` (the independent `max_reach_m` past the usable depth: the carriage meets the pallet) and
+    `depth_unknown` (no usable depth to bound the reach);
+  - measured `lateral_fits` at the transition (`insert_start_misaligned`), at the first insert write and on every
+    insert write (`insert_fit_bound`), and `insert_yaw_bound`;
+  - `c_region_exceeded` (before the transition: `cancelled`, cargo free; after it: `recovery_required`);
+  - `short_of_lift_minimum` at the settled pre-lift check (the lift withheld: the pallet would tip);
+  - `hold_expired_before_insert` (no valid localization at the transition or the first insert write).
+  Everything nominal or predicted is a warning and the mission goes on: `d7_budget`, `hold_budget`,
+  `case_reverse_unapproved`, `support_short_predicted`, `path_end_latency_bound`, and `c_odom_terms_nominal` (below).
+- **Unmeasured odometry terms.** `e_rel` (odometry yaw over the C route), `Δψ_cmd` (yaw in a command's life), `e_lat`
+  and `e_along` (odometry lateral and along error) have no measurement yet. Each takes a stated nominal value
+  (`e_rel` 1.0°, `Δψ_cmd` 0.005 rad, `e_lat` 10 mm, `e_along` 10 mm; module constants beside `c_region.py`'s tracker
+  terms) and the mission carries `c_odom_terms_nominal`; a measured value replaces it when the approval evidence has
+  one. They are never a refusal by themselves.
+- **3b-1 (core and planner; the C submit stays refused, rig tests only).**
+  1. `mission_kind` "C" (and C_reverse) in `start_known_pallet_mission`; a `c_mission_request` asking
+     `plan_transport` with the C geometry: the registered spec's deck depth and width, `alignment_straight_m` 0.50 m
+     (0.30 m floor when the hold would pass, then `hold_budget`), `approach_gap_m` = max(0.10, recognition along +
+     drift along + `e_along` + stop error).
+  2. Grids: the approach search **and the approach straight** on the shared grid with the grown footprint as
+     `pickup_obstacle` (new `plan_transport` argument `approach_straight_occupancy`, default None = today's
+     behaviour); insert and extract on the shared grid with the frozen `c_region` cells cleared (`exempt_region`'s
+     all-four-corners rule) in place of `docking_occupancy`.
+  3. Adoption (`_c_adoption_refusal`): `c_fork_clearance`, the independent `FitResult` reach (`past_forward_limit`,
+     `depth_unknown`), and the warnings `hold_budget`, `case_reverse_unapproved`, `support_short_predicted`,
+     `c_odom_terms_nominal`, `d7_budget` (arrival yaw room missing: default 0.02 rad).
+  4. Runtime: the permission acts on the whole C approach (no docking straight, as B); the path-end slack branch
+     covers C's approach and insert; in insert the permission acts with the layer exemption set to the frozen
+     `c_region` at the transition and cleared on leaving insert and on every end; no D5 first frame or pocket check
+     (`pocket_check_missing_at_insert` does not apply to C); `_real_insert_end`'s C branch judges the pose relative
+     to `face_odom` with the same settle and stand.
+- **3b-2 (loop gates and opening).**
+  1. The transition check at the approach end (still `approach`): `c_region` (allowance per component and the
+     footprint plus the contributing scans' raster margin inside the frozen rectangle, `sized_for` respected), the
+     measured `lateral_fits` at both ends of the yaw interval, a valid hold.
+  2. The first insert write: the same plus the scan age and the exemption snapshot's generation.
+  3. Every insert write: `lateral_fits` and `|ψ_rel|` within the depth bound's body yaw.
+  4. The settled pre-lift check: the minimum support (`short_of_lift_minimum`).
+  5. The C and C_reverse submits open (`freeze_submit` kind C with the handoff start, `known_request`'s C branch),
+     with `evidence_pending` and the console's C warnings.
+  6. HIL: an operating C ends `s10_lifted`; the HIL `--full-transport` C goes on past the lift.
+- **Gates for both.** The mission core is touched: runs29 replay gate and the operating HIL on each PR's final tree,
+  ws1 full pytest once.
+
 ## 3. Tests (written first, per PR)
 
 ### ⑩b-2: B from the operating entry to a rearmable handoff
@@ -757,8 +814,14 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
 - **Hold.** With `slam` bypassed, an injected hold exceedance still sends no moving frame (C approach and insert).
 - **End and lift.**
   - Insert end on the relative pose.
+  - The insert ends only at the insert tracker's path end through `_real_insert_end`'s settle and stand, and the lift
+    is taken from that standing pose (agreed with the pipeline for PR-c's extract handoff check).
   - Lift only after the settled minimum support.
-  - The operating C ends `s10_lifted`.
+  - The operating C ends `s10_lifted`; the HIL `--full-transport` C goes on past the lift (no kind branch: the same
+    `s10_stop_at_lift` as A).
+- **Warnings that do not stop.** Unmeasured odometry terms give `c_odom_terms_nominal` with the nominal values and
+  the mission runs; a reverse gives `case_reverse_unapproved`; a predicted hold overrun after the 0.30 m floor gives
+  `hold_budget`; none of them refuses.
 - **Fork trial input.**
   - Tests use a fixture `fork_trial`.
   - A `null` trial gives the nominal fit with `fork_trial_nominal` and an insert speed ≤ 0.06 m/s.
