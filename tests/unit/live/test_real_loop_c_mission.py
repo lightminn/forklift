@@ -580,11 +580,41 @@ def test_on_the_operating_run_a_c_submit_is_judged_at_the_handoff_stand_not_the_
     assert (sub["t"], sub.get("reason")) == ("reject", "c:not_at_start"), sub
 
 
-def test_on_the_operating_run_a_c_mission_reaches_the_lift(c_open):
+def answered_until(r, cond, limit=30000):
+    """Ticks with every operator request answered ``confirm`` through the console, as the operator does."""
+    seen = []
+    for _ in range(limit):
+        r.tick()
+        op = r.core.operator_open()
+        if op is not None and (op["kind"], op["serial"]) not in seen:
+            seen.append((op["kind"], op["serial"]))
+            reply, _ = console_ask(r, "operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+            assert reply["t"] == "ack", reply
+        if cond():
+            return seen
+    raise AssertionError(f"not reached: phase {r.core.ms.phase} end {r.core.commands.end_reason} {stages(r)}")
+
+
+def test_on_the_operating_run_a_c_mission_ends_at_the_lift_as_a_s10_run(c_open):
+    """Plan 3b-2 item 7: the operating C through the loop's own submit, preparation and send paths with the recognition
+    fixture ends ``recovery_required / s10_lifted`` on the ``lifted`` answer -- the switch A uses."""
     r = c_rig(operating=True)
     c_submitted(r)
-    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
-    assert r.core.ms.phase == "lift", (r.core.commands.end_reason, stages(r))
+    seen = answered_until(r, lambda: ended(r) or bool(r.loop.session.results))
+    assert [k for k, _ in seen] == ["lifted"], seen
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("recovery_required", "s10_lifted")
+    assert stages(r) == ["approach", "insert", "lift"]
+    assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"]
+
+
+def test_with_the_full_transport_the_same_c_goes_on_past_the_lift(c_open):
+    """Plan 3b-2 item 7 (lead 2026-12-06, the switch agreed with the pipeline): no kind branch -- the same C with
+    ``s10_stop_at_lift`` off (the HIL ``--full-transport``) goes on to the extract after the ``lifted`` answer."""
+    r = c_rig(operating=True, rig_kw={"full_transport": True})
+    c_submitted(r)
+    answered_until(r, lambda: ended(r) or r.core.ms.phase == "extract")
+    assert r.core.ms.phase == "extract" and r.core.commands.status == "running", r.core.commands.end_reason
+    assert stages(r) == ["approach", "insert", "lift", "extract"] and r.core.mission_kind == "C"
 
 
 def test_the_operating_adoption_corridor_is_a_s_not_c_s():
