@@ -477,13 +477,13 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
 
     votes, ambiguous = [], 0
     for k, r in enumerate(reads):
-        inside = [(k, e) for e in r.entries if finite(e) and votable(e)]
-        # same-face proposals of one frame are one face (Codex 10b-3a impl round 2 P2-3): the fewest reasons votes
-        faces = _group_all(sorted(inside, key=lambda v: len(v[1].reasons)), cm, cdeg)
-        if len(faces) >= 2:
+        inside = [e for e in r.entries if finite(e) and votable(e)]
+        # same-face fits of one frame are one face only when every pair agrees within c_cluster (Codex 10b-3a impl
+        # round 2 P2-3, round 3 P2: no chaining through a middle fit); the vote is the fewest reasons, ties by pose
+        if any(not _near_entry(a, b, cm, cdeg) for i, a in enumerate(inside) for b in inside[i + 1:]):
             ambiguous += 1
-        elif faces:
-            votes.append(faces[0][0])
+        elif inside:
+            votes.append((k, min(inside, key=lambda e: (len(e.reasons), e.x, e.y, e.yaw))))
     if ambiguous / n > float(decision["c_ambiguous_share"]) + SHARE_TOL:
         return CDecision("c_ambiguous", None, 0, ambiguous, frames=frames)
     groups = _cluster(votes, cm, cdeg)

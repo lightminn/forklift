@@ -328,3 +328,21 @@ def test_a_rival_brought_into_the_range_by_a_correction_warns_on_the_row_and_the
     assert "c_competitor_seen" in row["warnings"]
     reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
     assert reply["t"] == "ack" and "c_competitor_seen" in reply["warnings"], reply
+
+
+# --- Codex 10b-3a impl round 3 ---------------------------------------------------------------------------------------
+def test_the_rival_warning_follows_the_projected_verdict():
+    """P3: a one-frame rival 140 mm aside is c_competitor_seen at the freeze; a correction taking it out of the range
+    and the window drops the warning from the row (the observation's flag stays in the record)."""
+    from forklift_core.perception import bundled_decision as bd
+
+    r = rig()
+    c_ready(r)
+    rival = bd.Entry(1.75, 0.14, 0.0, "unconfirmed", ("spec_provisional",), True, 1.75)
+    _reads_with(r, lambda k: (rival,) if k == 0 else ())
+    c = c_candidate(r)
+    assert "c_competitor_seen" in c["warnings"] and "c_competitor_seen" in c["flags"]
+    set_correction(r, (0.0, 0.02, 0.0))
+    r.tick(1)
+    row = next(x for x in status(r)["candidates"] if x["candidate_id"] == c["candidate_id"])
+    assert "c_competitor_seen" not in row["warnings"]

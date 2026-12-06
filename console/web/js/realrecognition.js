@@ -15,6 +15,7 @@ export const OBSERVE_TEXT = {
   c_result: "후보 하나를 찾았습니다",
   c_unresolved: "팔레트를 찾지 못했습니다",
   c_ambiguous: "다른 팔레트로 보이는 물체가 함께 있습니다 · 다시 관측하세요",
+  parent_invalid: "판정 중 B 인계가 끝났습니다 · B 부터 다시 하세요",
   stop_ended: "관측 중 차가 움직였습니다",
   frames_short: "제한 시간 안에 프레임이 모이지 않았습니다",
   stop_changed: "관측 중 정지 구간이 바뀌었습니다",

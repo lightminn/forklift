@@ -484,7 +484,9 @@ class Recognition:
     def candidate_warnings(self, cand, res, view: View) -> list:
         """The row's and the registration's warnings (plan 1): its accuracy flags, the drift now, ``evidence_pending``
         -- never a refusal."""
-        out = [f for f in cand.flags if f not in ACCURACY_GATES]
+        # C's rival warning is the projected verdict now, not the observation's flag (that stays in the record;
+        # Codex 10b-3a impl round 3 P3)
+        out = [f for f in cand.flags if f not in ACCURACY_GATES and f != "c_competitor_seen"]
         if view.correction is not None:
             out += [w for w in rw.drift_warnings(res, view.correction) if w not in out]
             out += [w for w in rw.c_warnings(res, view.correction) if w not in out]

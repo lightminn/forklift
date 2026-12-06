@@ -373,3 +373,11 @@ def test_c_duplicate_fits_of_one_face_in_a_frame_are_one_face():
     reads = [_f(_u(0.80, "spec_provisional"), _u(0.801, "spec_provisional", "c_too_far"))] * 6
     got = _c(reads)
     assert got.status == "c_result" and got.ambiguous == 0 and got.reasons == {"spec_provisional": 6}
+
+
+# --- Codex 10b-3a impl round 3 ---------------------------------------------------------------------------------------
+def test_c_fits_that_chain_through_a_middle_one_are_two_faces_in_any_order():
+    """P2: fits at 0, 20 and 40 mm in every frame: 0 and 40 disagree past 30 mm whichever fit comes first."""
+    for order in ((0.0, 0.02, 0.04), (0.02, 0.0, 0.04), (0.04, 0.02, 0.0)):
+        reads = [_f(*(_e(0.80, y) for y in order))] * 6
+        assert _c(reads).status == "c_ambiguous", order
