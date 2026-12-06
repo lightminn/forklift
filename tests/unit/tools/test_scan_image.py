@@ -116,6 +116,21 @@ def test_the_build_entry_points_and_launchers_read_the_tag_from_lidar_yaml():
         text = (REPO / f).read_text(encoding="utf-8")
         assert "scan_image.py\" configured --arch arm64" in text and "jazzy-arm64.tar.zst" not in text, f
         assert "/home/light" not in text, f  # no fallback to an old tarball elsewhere (plan 5)
+    for f in ("tools/hwday/jetson_prep.sh", "tools/hwday/jetson_a2m12.sh"):
+        text = (REPO / f).read_text(encoding="utf-8")
+        assert "scan_image.py\" tarball --arch arm64" in text, f  # the tarball named from the same tag
+
+
+def test_no_hwday_script_or_procedure_names_an_untagged_scan_tarball():
+    """Lead 2026-12-07: the hardware day must load the image lidar.yaml names (patch 0003 in it), never the
+    pre-7a-3 ros2-scan-jazzy-arm64.tar.zst still on the laptop -- no hwday script and no current procedure names a scan
+    tarball or tag other than through tools/scan_image.py."""
+    old = re.compile(r"ros2-scan-jazzy-arm64\.tar\.zst|forklift/ros2-scan:jazzy-arm64(?![-0-9a-f])")
+    files = sorted((REPO / "tools" / "hwday").glob("*")) + [
+        REPO / "docs/plans/2026-11-20-arrival-day-sequence.md",  # (2026-11-17-hw-day.md 86: the 11-16 record)
+        REPO / "tools/scan_image_build_arm64.sh", REPO / "tools/ros2_dev.sh"]
+    hits = [str(f.relative_to(REPO)) for f in files if f.is_file() and old.search(f.read_text(encoding="utf-8"))]
+    assert hits == []
 
 
 def test_the_dockerfile_applies_both_patches_and_runs_the_sdk_test():

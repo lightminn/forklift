@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 PINNED = "34300099fadfc772965962dec837bf436706188f"  # Slamtec/sllidar_ros2 2024-06-17 (design 1.1)
@@ -47,6 +48,18 @@ def test_scan_a2m12_passes_the_device_and_the_socket_folder_only(tmp_path):
     assert "sllidar_node" in cmd and "serial_baudrate:=256000" in cmd and f"serial_port:={dev}" in cmd
     assert "scan:=/sensors/lidar/scan_raw" in cmd
     assert "real_scan_adapter.py --socket /run/forklift-scan/scan.sock" in cmd
+    # the mode lidar.yaml names (2026-12-07 plan 2), said on the start line
+    mode = yaml.safe_load((REPO / "config/real/lidar.yaml").read_text())["scan_mode"]
+    assert f"scan_mode:={mode}" in cmd and f"scan mode {mode} (config/real/lidar.yaml scan_mode, sha256 " in res.stderr
+    # this start's mode and the bytes it came from, beside the sockets (Codex impl r3 P2-1)
+    import hashlib
+    import json
+    import re
+
+    launch = json.loads((sock / "_scan_launch.json").read_text())
+    run = re.search(r"forklift_run_id:=(\S+)", cmd).group(1)
+    assert launch == {"run_id": run, "scan_mode": mode,
+                      "lidar_sha256": hashlib.sha256((REPO / "config/real/lidar.yaml").read_bytes()).hexdigest()}
     assert "--privileged" not in argv and "--network" in argv and argv[argv.index("--network") + 1] == "bridge"
 
 
@@ -445,3 +458,49 @@ def test_a_service_run_id_that_is_not_one_is_refused(tmp_path, bad):
     res = run_launcher(tmp_path, "scan-a2m12", str(_dev(tmp_path)), str(tmp_path / "s"),
                        env={"FORKLIFT_SCAN_RUN_ID": bad})
     assert res.returncode == 2 and "FORKLIFT_SCAN_RUN_ID" in res.stderr
+
+
+
+def test_the_launch_record_never_takes_a_socket_name(tmp_path):
+    """Codex implementation r4 P2-1: the record's name is one FORKLIFT_SURVEY_SOCKET refuses (a socket name starts
+    with a letter or digit), so a bound receiver's path is never replaced and a receiver never finds a file there."""
+    dev = tmp_path / "ttyUSB9"
+    dev.write_text("")
+    sock = tmp_path / "sock"
+    res = run_launcher(tmp_path, "scan-a2m12", str(dev), str(sock), env={"FORKLIFT_SURVEY_SOCKET": "_scan_launch.json"})
+    assert res.returncode != 0 and "FORKLIFT_SURVEY_SOCKET must be a plain file name" in res.stderr
+    sock.mkdir(exist_ok=True)
+    (sock / "scan_launch.json").write_text("a receiver's path")  # the old record name is left alone
+    res = run_launcher(tmp_path, "scan-a2m12", str(dev), str(sock))
+    assert res.returncode == 0 and (sock / "scan_launch.json").read_text() == "a receiver's path"
+
+
+def test_an_unwritable_launch_record_is_a_warning_not_a_stop(tmp_path):
+    """Codex implementation r4 P3: one policy for both failures -- the driver starts, the record is missing."""
+    dev = tmp_path / "ttyUSB9"
+    dev.write_text("")
+    sock = tmp_path / "sock"
+    sock.mkdir()
+    sock.chmod(0o555)  # the record cannot be written there
+    try:
+        res = run_launcher(tmp_path, "scan-a2m12", str(dev), str(sock))
+    finally:
+        sock.chmod(0o755)
+    assert res.returncode == 0, res.stderr
+    assert "_scan_launch.json not written" in res.stderr and "sllidar_node" in res.stdout.splitlines()[-1]
+    assert not any(p.name.startswith("._scan_launch.json.") for p in sock.iterdir())
+
+
+
+def test_a_failed_clean_up_of_the_launch_record_is_still_only_a_warning(tmp_path):
+    """Codex implementation r5 P3: mv and the temporary file's rm both failing still starts the driver."""
+    dev = tmp_path / "ttyUSB9"
+    dev.write_text("")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    for tool in ("mv", "rm"):
+        (fake / tool).write_text("#!/bin/sh\nexit 1\n")
+        (fake / tool).chmod(0o755)
+    res = run_launcher(tmp_path, "scan-a2m12", str(dev), str(tmp_path / "sock"))
+    assert res.returncode == 0, res.stderr
+    assert "_scan_launch.json not written" in res.stderr and "sllidar_node" in res.stdout.splitlines()[-1]

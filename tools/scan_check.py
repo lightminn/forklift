@@ -6,12 +6,17 @@ angles, unknown (NaN) share, the stamp-to-receipt distribution, refusals and the
 permission (that is 7b). ``--record`` keeps every received frame before its verdict, for replay.
 
 usage: scan_check.py --socket /tmp/forklift-scan/scan.sock [--seconds 30] [--probe right|left|front|back]
-                     [--record out.scan.jsonl] [--out summary.json]
+                     [--record out.scan.jsonl] [--out summary.json] [--mode-check [lidar.yaml]]
+
+``--mode-check`` (2026-12-07, docs/plans/2026-12-07-scan-standard-mode-c14-key.md 2-5) reads what the patched node's
+scan_sdk_info said (the sdk source only) against lidar.yaml scan_mode and prints the hardware day's verdict: on an Ultra
+answer with no-return clearing on, the one line that switches to Standard. A warning, never a failed exit.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -26,6 +31,8 @@ from forklift_core.sensors.scan_feed import ScanFeed, bind_socket
 PROBE_NEAR_M = 1.0  # the probe's box is put this close or closer
 PROBE_SUPPORT = 0.8  # this share of the scans with a near return must put it on the asked side
 PROBE_MIN_SCANS = 5
+ULTRA_ANS = (0x84, 0x86)  # patch 0003: an Ultra capsule answer gives nan0 (no no-return mark, no clearing)
+SWITCH_LINE = "python3 tools/scan_image.py set-scan-mode Standard"
 SECTORS = {"front": (-math.pi / 4, math.pi / 4), "left": (math.pi / 4, 3 * math.pi / 4),
            "right": (-3 * math.pi / 4, -math.pi / 4)}  # back: the rest (ROS: zero ahead, positive to the left)
 
@@ -99,6 +106,114 @@ def probe(scans, side: str) -> dict:
             "nearest_angle_deg": float(np.degrees(np.angle(np.mean(np.exp(1j * np.array(on_side))))))}
 
 
+def sdk_info_seen(scans) -> dict:
+    """What the scans' sdk_info said (the sdk source's frames carry it; the raw source's do not): the first one's
+    ans_type, sample_period_us, baudrate and ranges, how many scans said something else, and per driver start
+    (``source`` run, start -- Codex implementation r1 P2-3) how many starts the window held and how many of them
+    never carried an sdk_info or stopped carrying it (the adapter retires a start whose format changed: its later
+    frames carry none). Frames of a start before its first sdk_info are its warm-up, not a loss."""
+    keys = ("ans_type", "sample_period_us", "baudrate", "ranges")
+    infos, starts = [], {}
+    for s in scans:
+        src = (s.meta.get("source") or {}) if isinstance(s.meta, dict) else {}
+        info = src.get("sdk_info") or {}
+        if src:
+            st = starts.setdefault((src.get("run"), src.get("start")), {"info": False, "lost": False})
+            if info:
+                st["info"] = True
+            elif st["info"]:
+                st["lost"] = True
+        if info:
+            infos.append(info)
+    if not infos:
+        return {"scans": 0, "starts": len(starts)}
+    first = {k: infos[0].get(k) for k in keys}
+    first_run = next((((s.meta.get("source") or {}).get("run")) for s in scans if isinstance(s.meta, dict)
+                      and ((s.meta.get("source") or {}).get("sdk_info"))), None)
+    return {"scans": len(infos), **first, "run": first_run, "differing": sum(1 for i in infos if {k: i.get(k) for k in keys} != first),
+            "starts": len(starts), "starts_without_info": sum(1 for v in starts.values() if not v["info"]),
+            "starts_lost_info": sum(1 for v in starts.values() if v["lost"])}
+
+
+INFO_STALE_S = 1.0  # ten rotations at 10 Hz: an sdk stream quiet this long before the window ends has stopped
+
+
+def last_info_age_s(scans, end_ns: int) -> float | None:
+    """How long before ``end_ns`` (the window's end, this host's monotonic clock) the adapter received the last scan
+    carrying sdk_info of the first such scan's run (None: none did) -- an sdk stream that stopped mid-window while raw
+    went on is no proof of the mode (Codex impl r4 P2-2). The adapter's own receipt (``recv_mono_ns``, the same
+    CLOCK_MONOTONIC in the container), not when this process read its queue: a backlog read late is not fresh (r5)."""
+    run, last = None, None
+    for s in scans:
+        t = getattr(s, "recv_mono_ns", None)
+        src = (s.meta.get("source") or {}) if isinstance(s.meta, dict) else {}
+        if not src.get("sdk_info"):
+            continue
+        if run is None:
+            run = src.get("run")
+        if src.get("run") == run and isinstance(t, int):
+            last = t if last is None else max(last, t)
+    return None if last is None else max(0.0, (end_ns - last) / 1e9)
+
+
+def mode_check(seen: dict, lidar: dict) -> dict:
+    """The hardware day's mode verdict (lead decision 2026-12-07): ``ok``; ``ultra_no_clearing`` (an Ultra answer
+    while clearing is on: switch to Standard with SWITCH_LINE, then run this again); ``mode_facts_mismatch`` (the
+    answer is not the one lidar.yaml's scan_mode row names); ``no_nr1`` (a plain answer with clearing on whose ranges
+    are not nr1 -- an image before patch 0003: no clearing either); ``start_changed`` (the window held more than one
+    driver start, a start without sdk_info or one that stopped carrying it, or differing sdk_info -- checked before
+    the rest: which start's answer counts is unknown, run the check again); ``no_sdk_info`` (no scan said -- the raw
+    source, or a driver before patch 0002)."""
+    mode = lidar.get("scan_mode")
+    row = (lidar.get("scan_modes") or {}).get(mode) or {}
+    clearing = float((lidar.get("no_return") or {}).get("clear_m") or 0.0) > 0
+    out = {"scan_mode": mode, "expected": row, "seen": seen, "clearing_on": clearing}
+    ans = seen.get("ans_type")
+    if not seen.get("scans") or ans is None:
+        return {**out, "verdict": "no_sdk_info"}
+    if seen.get("last_info_age_s") is not None and seen["last_info_age_s"] > INFO_STALE_S:
+        return {**out, "verdict": "sdk_stalled"}
+    if (seen.get("differing") or seen.get("starts", 1) > 1 or seen.get("starts_without_info")
+            or seen.get("starts_lost_info")):
+        return {**out, "verdict": "start_changed"}
+    if row and ans != row.get("ans_type"):  # under a Standard file an Ultra answer is no switch to make
+        return {**out, "verdict": "mode_facts_mismatch"}
+    if ans in ULTRA_ANS and clearing:
+        return {**out, "verdict": "ultra_no_clearing", "switch": SWITCH_LINE}
+    if clearing and seen.get("ranges") != "nr1":
+        return {**out, "verdict": "no_nr1"}
+    return {**out, "verdict": "ok"}
+
+
+def mode_lines(check: dict) -> list:
+    """The screen lines of ``mode_check``."""
+    seen, v = check["seen"], check["verdict"]
+    if v == "no_sdk_info":
+        return ["scan mode: no scan_sdk_info seen (FORKLIFT_SCAN_SOURCE=sdk and the patched image are needed)"]
+    ans = seen.get("ans_type")
+    head = (f"scan mode: lidar.yaml {check['scan_mode']}, node ans_type {ans:#x}, sample period "
+            f"{seen.get('sample_period_us')} us, ranges {seen.get('ranges')}")
+    if v == "ultra_no_clearing":
+        return [head, "WARNING: an Ultra answer -- no-return clearing stays off (lead decision 2026-12-07: run Standard)",
+                f"switch with: {check['switch']}   (then run this check again)"]
+    if v == "mode_facts_mismatch":
+        return [head, f"WARNING: lidar.yaml {check['scan_mode']} expects ans_type "
+                      f"{check['expected'].get('ans_type', 0):#x}: the scan_modes row or the device differs"]
+    if v == "sdk_stalled":
+        return [head, f"WARNING: the sdk stream stopped {seen.get('last_info_age_s'):.1f} s before the window ended: "
+                      "run this check again"]
+    if v == "start_changed":
+        return [head, f"WARNING: the driver restarted or changed format in the window ({seen.get('starts')} starts, "
+                      f"{seen.get('differing')} scans with another scan_sdk_info, "
+                      f"{seen.get('starts_without_info', 0) + seen.get('starts_lost_info', 0)} starts without one): "
+                      "run this check again"]
+    if v == "no_nr1":
+        return [head, "WARNING: ranges not nr1 -- no no-return clearing (the scan image without patch 0003?)"]
+    # what this check sees is the node's range format, not clearing itself (the layer's gates decide that)
+    return [head, "scan mode ok" + (" (ranges nr1: no-return beams are marked for clearing)" if check["clearing_on"]
+                                    else "")]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--socket", required=True)
@@ -106,6 +221,8 @@ def main(argv=None) -> int:
     ap.add_argument("--probe", choices=("right", "left", "front", "back"))
     ap.add_argument("--record")
     ap.add_argument("--out")
+    ap.add_argument("--mode-check", nargs="?", const=str(Path(__file__).resolve().parents[1] / "config" / "real"
+                                                         / "lidar.yaml"), default=None, metavar="LIDAR_YAML")
     args = ap.parse_args(argv)
     Path(args.socket).parent.mkdir(parents=True, exist_ok=True)
     sock = bind_socket(args.socket)
@@ -118,6 +235,7 @@ def main(argv=None) -> int:
         while time.monotonic() < end:
             scans += feed.poll()
             time.sleep(0.005)
+        window_end_ns = time.monotonic_ns()  # fixed before the last poll, the summary and the YAML read (r5 P2)
         scans += feed.poll()
     finally:
         sock.close()  # its own name only, then the lock (④a Task 1)
@@ -130,10 +248,21 @@ def main(argv=None) -> int:
         summary = {**OUTPUT_MARKS, "synthetic_frames": feed.synthetic_frames, **summary}
     if args.probe:
         summary["probe"] = probe(scans, args.probe)
+    lines = []
+    if args.mode_check:
+        import yaml
+
+        data = Path(args.mode_check).read_bytes()  # one read: judged on and hashed (Codex impl r3 P2-1)
+        seen = {**sdk_info_seen(scans), "last_info_age_s": last_info_age_s(scans, window_end_ns)}
+        summary["mode_check"] = {**mode_check(seen, yaml.safe_load(data.decode("utf-8"))),
+                                 "lidar_sha256": hashlib.sha256(data).hexdigest()}
+        lines = mode_lines(summary["mode_check"])
     text = json.dumps(summary, indent=2)
-    print(text)
-    if args.out:
+    if args.out:  # first: a failed write ends here, before any verdict line is printed (Codex impl r1 P2-4)
         Path(args.out).write_text(text + "\n", encoding="utf-8")
+    print(text)
+    for line in lines:
+        print(line, file=sys.stderr)
     return 0
 
 

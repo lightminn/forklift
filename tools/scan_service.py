@@ -148,16 +148,21 @@ def _read(path: Path) -> dict | None:
     return d if isinstance(d, dict) and d.get("kind") == "scan_status/1" else None
 
 
+def scan_dir_of(station: dict) -> Path:
+    """The socket folder: station.yaml ``scan_dir``, else $XDG_RUNTIME_DIR/forklift."""
+    return Path(station.get("scan_dir") or Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "forklift")
+
+
 class Service:
     def __init__(self, args) -> None:
         self.args = args
         self.station = self._station(Path(args.station))
-        self.scan_dir = Path(self.station.get("scan_dir") or Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
-                             / "forklift")
+        self.scan_dir = scan_dir_of(self.station)
         self.device = str(self.station["lidar_device"])
         self.stop = False
         self.child: subprocess.Popen | None = None
         self.run_id: str | None = None
+        self.launched: dict = {}  # this run's checkout (tools/hwday/scan_service_mode.sh compares it)
 
     @staticmethod
     def _station(path: Path) -> dict:
@@ -172,7 +177,8 @@ class Service:
         return d
 
     def state(self, state: str, **kw) -> None:
-        row = {"kind": "scan_service/1", "state": state, "run_id": self.run_id, "mono": time.monotonic(),
+        row = {"kind": "scan_service/1", "state": state, "run_id": self.run_id, **self.launched,
+               "mono": time.monotonic(),
                "pid": os.getpid(), **kw}
         tmp = self.scan_dir / f".service_status.json.{os.getpid()}.tmp"
         try:
@@ -241,6 +247,9 @@ class Service:
         if self.stop:  # a signal during the waits' last step: no launcher started (round 2 P2)
             return "signal", 0
         self.run_id = new_run_id()
+        # the checkout this start runs from; the mode and lidar.yaml hash it started with are the launcher's own
+        # _scan_launch.json (one read -- Codex impl r3 P2-1)
+        self.launched = {"repo": str(REPO)}
         env = {**os.environ, "FORKLIFT_DOCKER_NAME": CONTAINER, "FORKLIFT_SCAN_SOURCE": "raw",
                "FORKLIFT_SURVEY_SOCKET": "scan_sdk.sock", "FORKLIFT_SCAN_RUN_ID": self.run_id}
         launcher = [self.args.launcher] if self.args.launcher else ["bash", str(REPO / "tools" / "ros2_dev.sh")]
@@ -268,6 +277,9 @@ class Service:
     def _end(self, reason: str, code: int) -> int:
         """The launcher's group and the container ended within the unit's stop budget (TimeoutStopSec=15: about 4 s
         for the group, 6 s for ``docker rm -f``); a container left behind is recorded."""
+        # a run that is ending says so before the clean-up, so its last "running" row is never read as alive
+        # (Codex impl r3 P2-2)
+        self.state("stopping", reason=reason)
         c = self.child
         if c is not None and c.poll() is None:
             try:
@@ -296,7 +308,12 @@ def main(argv=None) -> int:
     ap.add_argument("--stall-s", type=float, default=5.0)
     ap.add_argument("--poll-s", type=float, default=0.5)
     ap.add_argument("--wait-s", type=float, default=1.0)
+    ap.add_argument("--print-scan-dir", action="store_true",
+                    help="print the socket folder this station's service uses and exit (tools/hwday/scan_service_mode.sh)")
     args = ap.parse_args(argv)
+    if args.print_scan_dir:
+        print(scan_dir_of(Service._station(Path(args.station))))
+        return 0
     try:
         svc = Service(args)
     except SystemExit as err:

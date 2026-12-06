@@ -198,7 +198,9 @@ class Site:
             "firmware_build": {"product": PRODUCT, "firmware_vehicle_calibration_id": f.vehicle_calibration_id,
                                "readback_sha256": "0" * 64, "board_lift_rate_max_mps": 0.10},
             "stop_model": {"stop_files": stop, "lidar_sha256": f.lidar_sha256},
-            "jetson_load": {"stop_files": stop},
+            "jetson_load": {"stop_files": stop, "scan_image_tag": f.scan_image_tag, "scan_mode": f.scan_mode,
+                            "scan_image": mr.FACTS["image_id"], "scan_ranges": rp.expected_ranges(f),
+                            "no_return_policy_sha256": f.no_return_policy_sha256},
         }
         items = {name: {**common, "binds": b} for name, b in binds.items()}
         target = float(f.settings["lift_target_m"])

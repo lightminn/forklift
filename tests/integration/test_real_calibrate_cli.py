@@ -139,6 +139,42 @@ def test_lidar_mount_from_a_survey_records_scans(tmp_path):
     assert _load(paths.lidar)["mount"]["yaw_deg"] == pytest_approx(5.0)
 
 
+def test_a_lidar_mount_write_names_c14_when_the_policy_moves(tmp_path, capsys):
+    """Codex implementation r1 P2-5: C14 binds the no-return policy; the mount write shapes it."""
+    from forklift_core.live.real_preconditions import no_return_policy_sha256_of
+
+    sys.path.insert(0, str(REPO / "tests" / "unit" / "sensors"))
+    paths = _paths(tmp_path)
+    before = no_return_policy_sha256_of(paths.lidar.read_bytes(), paths.vehicle, paths.layer)
+    assert before is not None
+    s10 = _load(paths.s10)
+    s10["items"]["jetson_load"] = {"status": "pass", "evidence": "docs/x.md", "date": "2026-12-07",
+                                   "binds": {"no_return_policy_sha256": before}}
+    paths.s10.write_text(yaml.safe_dump(s10, sort_keys=False))
+    rec = tmp_path / "survey.jsonl"
+    rows = [{"t": "header"}]
+    for k in range(sf.ESTABLISH_COUNT + 4):
+        data, recv = _wall_frame(k)
+        rows.append({"t": "survey_scan", "host_recv_ns": recv, "frame": base64.b64encode(data).decode()})
+    rec.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    argv = ["lidar-mount", "--scans-from", str(rec), "--xyz", "0.2", "0", "0.25", "--yaw-deg", "4",
+            "--wall-side", "front", "--wall-dist-m", "1.0", "1.0", "--corner-span-m", "0.4", "--wall-sector", "-35", "25"]
+    assert rc.main(argv, paths=paths) == 0
+    after = no_return_policy_sha256_of(paths.lidar.read_bytes(), paths.vehicle, paths.layer)
+    assert after != before
+    assert "C14 jetson_load: bound to the old no-return policy" in capsys.readouterr().out
+
+
+def test_the_calibration_takes_the_operating_layer(tmp_path):
+    """Codex implementation r2 P2-4: an approval taken with another --layer is compared with that layer."""
+    other = tmp_path / "layer.yaml"
+    other.write_text((REPO / "config/real/obstacle_layer_real.yaml").read_text())
+    a = rc._parser().parse_args(["--layer", str(other), "invalidate-mount"])
+    assert a.layer == other
+    assert rc._parser().parse_args(["invalidate-mount"]).layer is None
+    assert rc.default_paths().layer == REPO / "config/real/obstacle_layer_real.yaml"
+
+
 def pytest_approx(v):
     import pytest
 

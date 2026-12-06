@@ -20,9 +20,16 @@ fi
 jsync
 rc=0
 jssh "cd ~/forklift && bash tools/hwday/a2m12_run.sh jetson $minutes" > "$HW_OUT/a2m12_run.txt" 2>&1 || rc=$?
+# 2026-12-07 (scan mode plan 2-5, Codex r1 P2-4): the mode the Jetson's synced lidar.yaml names, read back from the
+# node there (10 s, sdk source, a fresh driver start) -- a warning and a hint only, never this script's exit; its own
+# failure is a separate warning below. The installed service's mode is jetson_scan_mode.sh's, before the bench.
+mrc=0
+jssh "cd ~/forklift && bash tools/hwday/a2m12_mode.sh jetson" > "$HW_OUT/a2m12_mode.txt" 2>&1 || mrc=$?
 mkdir -p "$HW_REPO/data/a2m12_check"
 if ! jssh 'cd ~/forklift/data/a2m12_check && tar -cf - 2026-11-17_jetson' | tar -xf - -C "$HW_REPO/data/a2m12_check"; then
   echo "FAIL  copying the results back failed" >&2; rc=1
 fi
 tail -15 "$HW_OUT/a2m12_run.txt"
+grep -E '^(scan mode|WARNING|switch with)' "$HW_OUT/a2m12_mode.txt" || echo "scan mode: no verdict (see $HW_OUT/a2m12_mode.txt)"
+(( mrc == 0 )) || echo "WARNING: the Jetson mode check exited $mrc (3 no scan, 4 no verdict): see $HW_OUT/a2m12_mode.txt"
 exit "$rc"

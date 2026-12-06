@@ -18,7 +18,7 @@
 | 4–6 | C5 `first_beam_err_s`·`basis`·`applies_to` | 측정 → 결정 → 설정 | 기존 7a-3 벤치 진단 15 분. SDK 모형으로 공학 상한을 내고, 한쪽 11 ms 안이면 총괄이 결정한다. 공학 상한은 두 진단 결과와 SDK 모형·`latency_timer`·전송 시간 가정으로 낸다. `first_beam_err_s` 수치·`basis: engineering`·`decision_id`·저장소 안의 `basis_doc` 를 쓰고, `applies_to` 여섯 키(image_id=Docker ID, usb, host, ans_type, sample_period_us, baudrate)에 그 실행의 실제 값을 쓴다 | Jetson 에 arm64 패치 스캔 이미지 반입(빌드 경로는 있음, 반입은 미확인) |
 | 7 | C5 `mount_unmeasured` | 측정 | S7: 뒤축 기준 `mount.xyz`·`yaw_deg` 를 줄자로 재고 `self_mask_deg` 를 쓴 뒤 `measured: true` | 최종 차체에 LiDAR 고정. **S6 보다 먼저** |
 | 8 | C5 `scan_load` | 측정 | 31 과 같은 부하 벤치에서 실 스캔 재측정. 진단값이 상한의 절반을 넘으면 4 가 무효다(31 의 HIL 표본과 따로 적음). binds: `lidar_sha256`·`scan_image` | 4–7 |
-| 9 | C5 `scan_coverage` | 측정 | S10 통로(`corridor_half_width_m: 0.10`)를 빔 높이와 가림 마스크가 덮는지 본다. binds: lidar 해시·`start_rear`·`check_pallet_pose`·`map_id`·`inserted_offset_m` | 4–7·차량 보정 확정 → 조사 → `map_id`·`start_rear` 기입 → 등록(C6) → 9 |
+| 9 | C5 `scan_coverage` | 측정 | S10 통로(`corridor_half_width_m: 0.10`)를 빔 높이와 가림 마스크가 덮는지 본다. Standard 로 전환했으면(2026-12-07 계획 4 절) 실측 회전율, 전·후진 경계 방향의 빈 통로와 무반사 지움, 1.5–3.5 m 좁은 표적이 매 스캔 표시되는지, 같은 스트림의 L4 자격·시작 검사도 본다. binds: lidar 해시·`start_rear`·`check_pallet_pose`·`map_id`·`inserted_offset_m` | 4–7·차량 보정 확정 → 조사 → `map_id`·`start_rear` 기입 → 등록(C6) → 9 |
 | 10 | C2 `s5_safety` | 측정, `pass` 만 | 최종 이미지에서 S5 를 한다. Jetson 정지·주 전원 차단·포크 거동은 기존 단계, 링크 단절(**최대 유효시간 DRIVE 직후** 단절 포함)·DISARM 축약 재확인은 날 B 10 분. binds: 보드·제품 문자열·`stop_files` | 날 A. **정지 설정 파일 확정본 위에서**(아래 무효 사슬) |
 | 11 | C2 `iwdg_evidence` | 측정, `pass` 만 | 두 시험을 합친 근거다. 잠금 `fw-stall` 로 제어 주기 정지 → IWDG 리셋을 보고, `fw-open` 받침대에서 외부 리셋 → 출력 차단을 오실로스코프로 본다. **53.8 ms + 1 ms + 실측 리셋→차단 ≤ 100 ms** 여야 `pass`. binds: 최종 커밋·보드 | 최종 커밋 확정, 최종 굽기 **전** |
 | 12 | C3 `fault_detection` | 측정 | 최종 이미지에서 엔코더 고장 주입 1 회와 입력 나이 초과 정지를 본다(날 A 5 분). binds: 보드·제품 문자열 | 1–3 |
@@ -38,7 +38,7 @@
 | 27 | C13 watch `current` | 측정 | S3 전류 측정으로 문턱을 정한다 | S3 |
 | 28 | C13 watch `wheel` | 측정 | S8 바퀴 추종 오차로 허용치를 정한다 | S8 |
 | 29–30 | C13 layer `latency_s`·`decel_mps2` | 측정 | S5: 정지 반응 시간, 바닥 정지 거리 → 감속도 | 초기 S5(바닥) |
-| 31 | C14 `jetson_load` | 측정 | 7r: 원천·브리지·실행기를 같은 Jetson 에서 돌려 50 Hz 틱·STATE 50 ms·관문 25 ms 를 본다. 표본은 **잠정** ≥ 500(분모는 관문에 닿은 정상 DRIVE 후보). 공회전과 HIL 은 나눠 적는다. 코드는 status·근거·날짜·`stop_files` 만 본다 | 자격 있는 실 관측 기록, 7b IMU 지연 상한(기본 `imu: required`), 7, 4, 지도·시작점, 정지 설정 확정. 결과는 실제로 도달한 분기까지만 |
+| 31 | C14 `jetson_load` | 측정 | 7r: 원천·브리지·실행기를 같은 Jetson 에서 돌려 50 Hz 틱·STATE 50 ms·관문 25 ms 를 본다. 표본은 **잠정** ≥ 500(분모는 관문에 닿은 정상 DRIVE 후보). 공회전과 HIL 은 나눠 적는다. 같은 부하 실행에 5b 층 마감(무반사 승격과 계획용 스냅숏이 함께 돈 구간의 마지막 빔→첫 사용 지연, 마감 위반 수)을 남긴다. 코드는 status·근거·날짜와 binds `stop_files`·`scan_image_tag`·`scan_image`(실행 이미지 ID)·`scan_mode`·`scan_ranges`(그 실행의 `scan_sdk_info` 형식, 모드의 것)·`no_return_policy_sha256` 을 본다(2026-12-07 총괄 결정 2) | 자격 있는 실 관측 기록, 7b IMU 지연 상한(기본 `imu: required`), 7, 4, 지도·시작점, 정지 설정 확정. 결과는 실제로 도달한 분기까지만 |
 
 **순서.** 세 덩어리로 간다.
 1. **보정 단계**: S2(18·19·21 끝점) → S3(22·27) → 조향·승강 센서와 전류 입력이 정상 무장 조건 충족(승강 센서 연결 포함) → S4 면제 정상 이미지(23) → S7 LiDAR 장착(7) → S5 시험 구역·허용 정지 거리 결정 → 초기 S5(받침대·첫 바닥 정지, 29·30·25) → 실 스캔으로 텔레옵 허가 확인 → S6 바닥 텔레옵 → S8(20·21 완성·28).
