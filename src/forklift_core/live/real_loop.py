@@ -3622,6 +3622,17 @@ class RealLoop:
             d = math.hypot(rear[0] - ref[0], rear[1] - ref[1])
             yaw = abs(math.atan2(math.sin(rear[2] - ref[2]), math.cos(rear[2] - ref[2])))
             return "b:not_at_start" if d > START_TOL_M or yaw > START_TOL_RAD else None
+        if self.recognition is not None and subs_ and self.recognition.kind_of(subs_[0]) == "C":
+            # 10b-3b-2 (plan "Start guards"): C at the B end's handoff stand within D5_STILL; the tape start, the
+            # placement and the D5 depth source are A's (C's own confirmation binds its region)
+            from forklift_core.live.recognition_worker import D5_STILL_M, D5_STILL_RAD
+
+            ref = self._c_start_rear()
+            if ref is None or rear is None:
+                return "c:start_unknown"
+            d = math.hypot(rear[0] - ref[0], rear[1] - ref[1])
+            yaw = abs(math.atan2(math.sin(rear[2] - ref[2]), math.cos(rear[2] - ref[2])))
+            return "c:not_at_start" if d > D5_STILL_M or yaw > D5_STILL_RAD else None
         if self.start_rear is None or rear is None:
             return "case_a:start_unknown"
         if self._off_start(rear):

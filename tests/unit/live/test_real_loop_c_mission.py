@@ -561,3 +561,33 @@ def test_a_short_support_before_the_lift_warns_and_the_lift_goes_on(c_open):
     assert r.core.ms.phase == "lift", r.core.commands.end_reason
     cm = r.core.state["c_mission"]
     assert cm["support"]["depth_m"] < cm["support"]["floor_m"] and "short_of_lift_minimum" in cm["warnings"]
+
+
+
+# --- 10b-3b-2: the operating run's start guards ----------------------------------------------------------------------
+def test_on_the_operating_run_a_c_submit_is_judged_at_the_handoff_stand_not_the_tape_start(c_open):
+    """Plan "Start guards": C's submit is taken at the B end's handoff within D5_STILL (the tape start and the
+    placement are A's); 3 cm off that stand refuses ``c:not_at_start``."""
+    r = c_rig(operating=True)
+    ref = r.loop._c_start_rear
+    r.loop._c_start_rear = lambda: None if ref() is None else (ref()[0] + 0.03, ref()[1], ref()[2])
+    _, sub = c_submit(r)
+    assert (sub["t"], sub.get("reason")) == ("reject", "c:not_at_start"), sub
+
+
+def test_on_the_operating_run_a_c_mission_reaches_the_lift(c_open):
+    r = c_rig(operating=True)
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", (r.core.commands.end_reason, stages(r))
+
+
+def test_the_operating_adoption_corridor_is_a_s_not_c_s():
+    """Plan "Start guards": ``_case_a_started`` judges A's taped corridor; a C plan is the core's to judge."""
+    from forklift_core.live import real_run as rr
+
+    prep = SimpleNamespace(cfg=SimpleNamespace(start_rear=(0.0, 0.0, 0.0), check_pallet_pose=None),
+                           geometry=SimpleNamespace(inserted_offset_m=1.0))
+    rr._case_a_started(prep)(0.0, {"kind": "C"}, None, None)  # noqa: SLF001 -- no placement_unset for C
+    with pytest.raises(RealRequireFailed, match="placement_unset"):
+        rr._case_a_started(prep)(0.0, {}, None, None)  # noqa: SLF001
