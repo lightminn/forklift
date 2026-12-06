@@ -762,6 +762,65 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
 - **Gates for all three.** The mission core is touched: runs29 replay gate and the operating HIL on each PR's final tree,
   ws1 full pytest once.
 
+#### Unwritten premises (Codex independent new-thread review, 2026-12-06)
+
+- **R1 -- the region is unwatched during the insert (accepted, as A's bypass).** From the opening of the exemption to
+  the insert end, `exempt_region(c_region)` frees every cell of the region whatever entered it, and the bypass check's
+  `limit` always passes, so a newcomer inside `c_region` after the transition is not seen by the LiDAR. This is the
+  same exposure A's D5 bypass already carries over its confirmed rectangle (U3b-2): the operator's confirmation and
+  site watch are the protection, the 0.06 m/s bypass cap limits a contact. Until the transition the full grid watches
+  the region (the stop-arc test). Stated as an operating risk in the record and the console, not a refusal.
+- **R2 -- the stand is proved before the region check and the opening.** The tracker's `arrived` does not stop an
+  applied DRIVE before its MCU expiry. A C arrival therefore holds the wheels at zero until `_still()` (the earlier
+  commands settled, a stand measured on samples after every movable frame's MCU deadline); only then the `c_region`
+  check, the hold check and `transition("insert")` run. A `cancelled` end before the transition (cargo free) is
+  taken from that proven stand. Test: a DRIVE still inside its validity at `arrived` -- no check, no transition until
+  the stand is proved.
+- **R3 -- the along reach is checked on every insert write.** With a measured usable depth, `past_forward_limit` is
+  judged at the transition, the first write and on every insert piece (partial writes included) over the same
+  stopping envelope as `lateral_fits`. The envelope is B's transmit sweep model (`_b_stop_model`: the link latency
+  and validity cap, the smaller of the configured and the operating permission's deceleration, its margin) -- the
+  model the operating permission itself trusts; it is not a measured braking distance, and a measured one replaces
+  it when the evidence has one. Test: the first piece passes, a later piece at higher measured speed reaches past the
+  usable depth and is not sent.
+- **R4 -- the vertical fit.** `nominal_fork_fit` is planar. The floor pick commands the lift to 0 in approach and
+  insert (`core.lift_and_timers`). C adds, at the transition and on every insert write: (a) while the lift sample is
+  off the commanded lift by more than the lift's still band, the wheels wait at zero (a measured fault, a wait, not a
+  refusal; the hold budget's own expiry ends it); (b) the commanded fork top (lift + the blades' top) against the
+  pocket entry height: a measured entry refuses `insert_fork_height`, the estimated 6.5 cm warns
+  `pocket_height_estimated`. A does not get (a) in this PR (reported to the lead as a proposal).
+- **R5 -- no C end in the window before the P4 record.** The insert record opens at the tick head after the
+  transition and no insert motion goes out before it is durable (`_record_refusal`). C's post-transition gates
+  (second `c_region` check, the fit, reach and vertical checks) are judged only once `_record_refusal` passes, so a
+  C refusal after the transition always has a durable record to pair. The transition tick writes nothing and judges
+  nothing that ends the mission. An end raised elsewhere in that window (an expiry inside `slam_rear()`) is A's
+  existing behaviour and is not changed here. Test: the second check failing with the record still pending -- the
+  write waits for the record, then the end pairs it.
+- **R6 -- C's insert depth starts at the real gap.** `cargo.on_insert_start` starts the depth at the constant
+  -`APPROACH_GAP_M` (0.10 m). C's gap is the gap rule's (up to 0.16 m and more), so the support depth would be
+  over-recorded by the difference. For C the start depth is the fork tips' along distance to `face_odom` at the
+  transition pose (negative before the face), and the settled support record before the first lift uses the same
+  relative pose. Test: a 0.16 m gap, a straight insert -- the recorded depth matches the relative pose, not +60 mm.
+- **R7 -- what the 3b-3 retry may restore.** The retry exists only for `hold_expired_before_insert` (cargo free, no
+  field recovery, no P4 record). It does not reuse the B handoff (gone once the truck left its stand,
+  `_handoff_guard` `parent_moved`): the retry record is the new parent -- registration serial, `face_odom`, the new
+  proven stand and its span, the relocalization key it was rebound to (once), the count. Its own guard drops it on
+  an odometry generation change, a field recovery, a move out of its span, or a second relocalization. After any
+  field recovery (`recovery_required`, target released by `field_recovery_apply`) there is no C retry: the operator
+  goes back to B.
+- **R8 -- the C data come from the result for the current insert path.** `c_raw` is set with the C mission's layer
+  context (its mission generation) before the mission's first request; the gates read `installed_c_raw()` and the
+  driving check only when `installing()` is False (the installed key equals the current key: mission, path,
+  exemption serial, correction, load). An installed result without `c_raw` there is `c_region_unknown` (wait, then
+  the stand path), never read as clear. Test: an approach-era job finishing after the transition is not installed
+  for the insert (old exemption serial and path) and the wheels stay at zero.
+- **R9 -- C goes through the operating hooks, A's confirmation unchanged.** `build_bypass_pocket_check` with
+  `confirmed_region` compares A's band with the confirmed rectangle (`d5_region_mismatch`); C's confirmed region is
+  `c_region` itself, so C takes its own branch (the binding's mission ID and `register_serial` must match the
+  mission's; the region applied is the frozen `c_region`), and A's branch is untouched. The 3b-2 tests run C on the
+  rig with the operating hooks (`confirmed_region`, `_case_a_started` skipped for C only) up to the first insert
+  write, and an A run in the same rig keeps its band check and its exemption timing (first frame).
+
 ## 3. Tests (written first, per PR)
 
 ### ⑩b-2: B from the operating entry to a rearmable handoff
@@ -990,3 +1049,4 @@ runs29 for each PR (shared simulator boundary).
 | Codex 3b plan round 3 | P1: `_possible_motion()` and the current yaw do not bound the send window (the candidate DRIVE and steering); P2: the tick pose history is no `sized_for` bound and occupancy loses what `exempt_region` needs; the C bypass is rewritten every tick and misses the 0.06 m/s cap; a nominal `e_rel` narrows the arrival into a tracker end; P3: stale 3b-1 items. | Stopping envelope of residual + candidate output as B's transmit sweep, in `lateral_fits`, `insert_yaw_bound` and the reach; the C layer job returns the raw `GridSnapshot` and its placed scans' pose/age bound; C bypass from the consumed C confirmation and mission ID, fed to the check, `_speed_cap` and the record; arrival narrowed only by a measured `e_rel`, a nominal-only planning failure re-planned on measured terms; 3b-1 items point at the per-stage grids and the final gap rule. |
 | Codex 3b plan round 4 | P2: the nominal `FitResult` (`e_along`, deck-depth proxy) still refuses through `not_ready` / `lateral_fits`; P3: two grid return contracts. | Two fit judgements: the nominal one warns only; the physical one (measured trial depth line, or the action's physical reach bound) alone refuses; boundary test; the layer job returns the raw `GridSnapshot` and each stage converts after its exemption. |
 | Codex 3b plan round 5 | New P1/P2: none; P3: state reach and depth line as separate inputs. | Reach = the action's physical bound against the usable depth; a trial's depth line = the yaw term of `lateral_fits`. |
+| Codex independent new thread (unwritten premises) | P1: newcomer in the exempted region; residual DRIVE after `arrived`; along reach only at the first write; no vertical fit; a C end before the P4 record. P2: support depth from the constant gap; what the retry restores; `c_raw` not bound to the install key; HIL skips the operating hooks. | R1 accepted as A's bypass risk (stated); R2 stand proved before the check; R3 reach on every write; R4 lift wait + entry height (measured refuses, estimated warns); R5 C gates after the durable record; R6 start depth from `face_odom`; R7 retry record as parent, none after field recovery; R8 read only on a full key match; R9 C builder branch, operating-hook rig. |
