@@ -236,6 +236,37 @@ def test_block_style_scan_modes_and_a_glued_comment_are_refused(tmp_path):
     assert q.read_bytes() == before
 
 
+@pytest.mark.parametrize("old,new", [
+    ("timing:\n", '"timing":\n'),  # YAML reads the quoted key as timing; the line reader would see no block
+    ("scan_modes:\n", 'scan_mode_again: 1\n"scan_mode": Standard\nscan_modes:\n'),  # a second, quoted scan_mode
+    ("scan_modes:\n", "scan_modes:\nscan_modes:\n"),  # a repeated key
+])
+def test_a_top_level_key_the_reader_does_not_follow_is_refused(tmp_path, old, new):
+    """Codex implementation r2 P2-1: without PyYAML, `"timing":` hid the bound and a quoted second scan_mode split
+    the launcher from the host. Every top-level line is a plain, unrepeated `key:`."""
+    p = _copy(tmp_path)
+    text = p.read_text()
+    assert text.count(old) >= 1
+    p.write_text(text.replace(old, new, 1))
+    before = p.read_bytes()
+    for fn in (si.scan_mode, si.scan_modes, si.timing_bound_written):
+        with pytest.raises(ValueError):
+            fn(p)
+    with pytest.raises(ValueError):
+        si.set_scan_mode("Standard", p)
+    assert p.read_bytes() == before
+
+
+def test_the_switch_needs_pyyaml_but_the_launcher_read_does_not(tmp_path, monkeypatch):
+    p = _copy(tmp_path)
+    monkeypatch.setitem(sys.modules, "yaml", None)  # import yaml -> ImportError
+    assert si.scan_mode(p) == "Sensitivity"  # the launcher's python3 may have no yaml
+    before = p.read_bytes()
+    with pytest.raises(ValueError, match="PyYAML is needed"):
+        si.set_scan_mode("Standard", p)
+    assert p.read_bytes() == before
+
+
 def test_the_switch_keeps_crlf_and_the_comment(tmp_path):
     p = _copy(tmp_path)
     p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
@@ -348,12 +379,19 @@ def test_the_service_mode_check_restarts_the_installed_service_and_reads_its_own
     assert "systemctl --user restart forklift-scan" in text
     assert "--print-scan-dir" in text and '"$scan_dir/scan_sdk.sock"' in text and "--mode-check" in text
     assert '"$run" != "$old"' in text and '"$seen_run" != "$run"' in text
+    # Codex impl r2 P2-2: the same run alive at the end, this checkout, the service's own lidar.yaml hash, and the
+    # verdict printed only after those checks
+    assert '"$end_run" != "$run"' in text and '"$repo" != "$here"' in text and "lidar_sha256.txt" in text
+    assert text.rindex('cat "$out/mode.txt"') > text.index('"$end_run" != "$run"')
+    assert "LoadState" in text  # a bus failure is not reported as "not installed" (r2 P3)
     laptop = (REPO / "tools/hwday/jetson_scan_mode.sh").read_text()
     assert "jsync" in laptop and "tools/hwday/scan_service_mode.sh" in laptop
     for f in ("scan_service_mode.sh", "jetson_scan_mode.sh", "a2m12_mode.sh"):
         assert os.access(REPO / "tools/hwday" / f, os.X_OK), f
     hw = (REPO / "docs/plans/2026-11-17-hw-day.md").read_text()
     assert "bash tools/hwday/jetson_scan_mode.sh" in hw
+    # Codex impl r2 P2-3: the bench driver has the device alone, the service comes back without the diagnostics
+    assert "systemctl --user stop forklift-scan" in hw and "systemctl --user start forklift-scan" in hw
 
 
 def test_a_mode_check_failure_is_its_own_warning_not_a_verdict():

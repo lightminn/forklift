@@ -641,6 +641,9 @@ def _print_outcome(out: Outcome) -> int:
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--records", type=Path, default=None, help="measurement record folder (default records/calibration)")
+    ap.add_argument("--layer", type=Path, default=None,
+                    help="the obstacle layer the operating run uses (real_autonomy --layer; default "
+                         "config/real/obstacle_layer_real.yaml): lidar-mount compares C14's no-return policy with it")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("camera-mount", help="the depth mount from the empty floor in front of the truck")
     c.add_argument("--xy", type=float, nargs=2, required=True, metavar=("X", "Y"), help="tape, rear-axle frame (m)")
@@ -705,6 +708,8 @@ def main(argv=None, *, paths: Paths | None = None, rs=None) -> int:
     paths = paths or default_paths(a.records)
     if a.records is not None:
         paths = paths._replace(records=a.records)
+    if a.layer is not None:
+        paths = paths._replace(layer=a.layer)
     try:
         if a.cmd == "wheel-radius":
             trials = [TrialArg(r, int(s), int(e), float(d)) for r, s, e, d in a.trial]

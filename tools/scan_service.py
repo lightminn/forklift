@@ -20,6 +20,7 @@ Exit codes: 0 stopped by a signal, 1 a watch reason or the launcher ended, 2 the
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -162,6 +163,7 @@ class Service:
         self.stop = False
         self.child: subprocess.Popen | None = None
         self.run_id: str | None = None
+        self.launched: dict = {}  # this run's checkout and lidar.yaml (tools/hwday/scan_service_mode.sh reads them)
 
     @staticmethod
     def _station(path: Path) -> dict:
@@ -176,7 +178,8 @@ class Service:
         return d
 
     def state(self, state: str, **kw) -> None:
-        row = {"kind": "scan_service/1", "state": state, "run_id": self.run_id, "mono": time.monotonic(),
+        row = {"kind": "scan_service/1", "state": state, "run_id": self.run_id, **self.launched,
+               "mono": time.monotonic(),
                "pid": os.getpid(), **kw}
         tmp = self.scan_dir / f".service_status.json.{os.getpid()}.tmp"
         try:
@@ -245,6 +248,12 @@ class Service:
         if self.stop:  # a signal during the waits' last step: no launcher started (round 2 P2)
             return "signal", 0
         self.run_id = new_run_id()
+        lidar = REPO / "config" / "real" / "lidar.yaml"
+        try:  # read just before the launcher, which reads the same file for its scan_mode (Codex impl r2 P2-2)
+            sha = hashlib.sha256(lidar.read_bytes()).hexdigest()
+        except OSError:
+            sha = None
+        self.launched = {"repo": str(REPO), "lidar_sha256": sha}
         env = {**os.environ, "FORKLIFT_DOCKER_NAME": CONTAINER, "FORKLIFT_SCAN_SOURCE": "raw",
                "FORKLIFT_SURVEY_SOCKET": "scan_sdk.sock", "FORKLIFT_SCAN_RUN_ID": self.run_id}
         launcher = [self.args.launcher] if self.args.launcher else ["bash", str(REPO / "tools" / "ros2_dev.sh")]

@@ -41,9 +41,9 @@ def invalidated_by(kind: str, *, old_sha: str, new_sha: str, s10: dict, old_cali
     c14 = items.get("jetson_load")
     if kind == "lidar" and isinstance(c14, dict) and c14.get("status") is not None:
         bound = (c14.get("binds") or {}).get("no_return_policy_sha256") if isinstance(c14.get("binds"), dict) else None
-        if new_policy_sha is None:
-            lines.append("C14 jetson_load: the no-return policy of the new lidar.yaml could not be computed -- the next "
-                         "start compares it")
+        if new_policy_sha is None or old_policy_sha is None:
+            lines.append("C14 jetson_load: the no-return policy before or after this write could not be computed -- "
+                         "the next start compares it")
         elif old_policy_sha != new_policy_sha and bound == old_policy_sha:
             lines.append("C14 jetson_load: bound to the old no-return policy (lidar mount) -- measure again")
     if kind == "lidar":

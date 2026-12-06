@@ -86,6 +86,10 @@ def test_a_lidar_write_that_changes_the_no_return_policy_voids_c14():
     assert not any("C14" in line for line in same)
     unread = invalidated_by("lidar", old_sha=OLD, new_sha=NEW, s10=rec, old_policy_sha=pol_old, new_policy_sha=None)
     assert any("could not be computed" in line for line in unread)
+    old_unread = invalidated_by("lidar", old_sha=OLD, new_sha=NEW, s10=_record(jetson_load=_item(scan_mode="S")),
+                                old_policy_sha=None, new_policy_sha=pol_new)
+    assert not any("bound to the old" in line for line in old_unread)  # None == None is no binding (r2 P3)
+    assert any("could not be computed" in line for line in old_unread)
     empty = invalidated_by("lidar", old_sha=OLD, new_sha=NEW, s10=_record(), old_policy_sha=pol_old,
                            new_policy_sha=pol_new)
     assert not any("C14" in line for line in empty)  # no approval yet: nothing to void

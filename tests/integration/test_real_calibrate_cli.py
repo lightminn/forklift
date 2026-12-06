@@ -165,6 +165,16 @@ def test_a_lidar_mount_write_names_c14_when_the_policy_moves(tmp_path, capsys):
     assert "C14 jetson_load: bound to the old no-return policy" in capsys.readouterr().out
 
 
+def test_the_calibration_takes_the_operating_layer(tmp_path):
+    """Codex implementation r2 P2-4: an approval taken with another --layer is compared with that layer."""
+    other = tmp_path / "layer.yaml"
+    other.write_text((REPO / "config/real/obstacle_layer_real.yaml").read_text())
+    a = rc._parser().parse_args(["--layer", str(other), "invalidate-mount"])
+    assert a.layer == other
+    assert rc._parser().parse_args(["invalidate-mount"]).layer is None
+    assert rc.default_paths().layer == REPO / "config/real/obstacle_layer_real.yaml"
+
+
 def pytest_approx(v):
     import pytest
 

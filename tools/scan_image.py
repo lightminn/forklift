@@ -104,6 +104,25 @@ def configured(arch: str, path: Path = LIDAR_YAML) -> str:
     return value
 
 
+_TOP_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):(?:[ \t]|$)")
+
+
+def _plain_top_keys(lines: list[str], path) -> None:
+    """Every top-level line is a plain ``key:`` (no quoted, complex or anchored key, no document marker) and no key
+    repeats -- the forms YAML reads that the line readers would not see (``"timing":``, a second ``"scan_mode":``;
+    Codex implementation r2 P2-1)."""
+    seen = set()
+    for line in lines:
+        if line.strip() == "" or line[:1].isspace() or line.startswith("#"):
+            continue
+        m = _TOP_KEY.match(line)
+        if not m:
+            raise ValueError(f"{path}: top-level line {line!r} is not a plain `key:` -- the form these readers follow")
+        if m.group(1) in seen:
+            raise ValueError(f"{path}: top-level key {m.group(1)} repeats")
+        seen.add(m.group(1))
+
+
 def _block(lines: list[str], key: str, path) -> list[str] | None:
     """The non-comment rows of the top-level ``key:`` block (None when there is no such key), refusing a second
     ``key`` line or a value on the key's own line (a flow mapping such as ``timing: {...}``)."""
@@ -135,7 +154,9 @@ def _scan_mode_lines(text: str, path=LIDAR_YAML) -> list[int]:
 def scan_modes(path: Path = LIDAR_YAML) -> list[str]:
     """The mode names of lidar.yaml's top-level ``scan_modes:`` block (one ``  <Name>: {...}`` line each), in order;
     a row in another form (block style, other indentation) is refused rather than skipped."""
-    rows = _block(Path(path).read_text(encoding="utf-8").splitlines(), "scan_modes", path)
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    _plain_top_keys(lines, path)
+    rows = _block(lines, "scan_modes", path)
     names = []
     for line in rows or ():
         m = _MODE_ROW.match(line)
@@ -175,6 +196,7 @@ def scan_mode(path: Path = LIDAR_YAML) -> str:
     """lidar.yaml's top-level ``scan_mode`` (the sllidar_node scan_mode the launcher passes) -- read without a YAML
     library; it must be one line and a mode of ``scan_modes`` (tests check it reads what yaml.safe_load reads)."""
     text = Path(path).read_text(encoding="utf-8")
+    _plain_top_keys(text.splitlines(), path)
     lines = _scan_mode_lines(text, path)
     if len(lines) != 1:
         raise ValueError(f"{path}: {len(lines)} scan_mode lines, not one")
@@ -193,7 +215,9 @@ def timing_bound_written(path: Path = LIDAR_YAML) -> bool:
     keys sit two spaces in; deeper lines belong to the key above them, which must then have no value on its own line
     (an empty value with deeper lines below is a mapping, with none it is null). Any other form -- a flow mapping,
     keys at another indentation -- is refused: when a bound's absence cannot be read, the answer is not False."""
-    rows = _block(Path(path).read_text(encoding="utf-8").splitlines(), "timing", path)
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    _plain_top_keys(lines, path)
+    rows = _block(lines, "timing", path)
     if not rows:
         return False
     found, key, empty, deeper = False, None, False, False
@@ -228,6 +252,10 @@ def set_scan_mode(mode: str, path: Path = LIDAR_YAML) -> bool:
     byte; True when the file changed. Refused while a timing bound is written for another mode (Codex plan r1 P2-5):
     a bound is taken on one answer type, and the loader refuses it under another -- clear the timing block (bound,
     basis, decision, document, applies_to back to null) and bench the new mode first."""
+    try:
+        import yaml  # noqa: F401 -- a write is checked against YAML's reading too, never by the line readers alone
+    except ImportError:
+        raise ValueError("PyYAML is needed to switch the mode (the hardware day runs this on the laptop)") from None
     if mode not in scan_modes(path):
         raise ValueError(f"{mode} is not in scan_modes {scan_modes(path)}")
     current = scan_mode(path)  # one line, a known mode now

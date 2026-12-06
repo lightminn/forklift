@@ -224,6 +224,11 @@ def test_the_wrapper_waits_for_docker_the_image_and_the_device_then_restarts_on_
     assert code == 1, err
     final = _service_state(rig)
     assert final["state"] == "exited" and final["reason"] == "driver_stalled:raw"
+    # the checkout and lidar.yaml this start ran with (tools/hwday/scan_service_mode.sh, Codex impl r2 P2-2)
+    import hashlib
+
+    assert final["repo"] == str(REPO)
+    assert final["lidar_sha256"] == hashlib.sha256((REPO / "config/real/lidar.yaml").read_bytes()).hexdigest()
     docker = (rig["tmp"] / "log.docker").read_text().splitlines()
     assert docker[0] == "docker rm -f forklift-scan"  # a container a killed wrapper left goes first
     assert docker[-1] == "docker rm -f forklift-scan"  # and on the way out
