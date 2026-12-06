@@ -629,15 +629,26 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
 - **Refuse or warn (user principle 2026-12-05; lead: physical gates stay).** Refusals are the physical ones only:
   - `m_eff_negative` / `fork_trial_not_ready` (as in 3a-ii);
   - `c_fork_clearance`: a blade corner at the planned approach end within the grown footprint plus margin (contact);
-  - `past_forward_limit` (the independent `max_reach_m` past the usable depth: the carriage meets the pallet) and
-    `depth_unknown` (no usable depth to bound the reach);
+  - `past_forward_limit` (the independent `max_reach_m` past the usable depth: the carriage meets the pallet);
+  - `depth_unknown` only when not even a nominal depth exists (lead 2026-12-06): a missing measured depth takes the
+    pallet's nominal depth (the spec's, e.g. the bundled pallet's estimated 30 cm outline, through the rule
+    min(depth x 0.6, carriage limit - 16 mm)) with the warning `depth_estimated` and the 0.06 m/s insert cap;
   - measured `lateral_fits` at the transition (`insert_start_misaligned`), at the first insert write and on every
     insert write (`insert_fit_bound`), and `insert_yaw_bound`;
   - `c_region_exceeded` (before the transition: `cancelled`, cargo free; after it: `recovery_required`);
-  - `short_of_lift_minimum` at the settled pre-lift check (the lift withheld: the pallet would tip);
-  - `hold_expired_before_insert` (no valid localization at the transition or the first insert write).
-  Everything nominal or predicted is a warning and the mission goes on: `d7_budget`, `hold_budget`,
-  `case_reverse_unapproved`, `support_short_predicted`, `path_end_latency_bound`, and `c_odom_terms_nominal` (below).
+  Lead 2026-12-06: `short_of_lift_minimum` is a **warning** at the settled pre-lift check and the lift goes on, as
+  the pipeline's P5b 19판 already decided for A (a shallow lift warns; no tilt detection is a stated operating risk) --
+  A and C must not differ. Everything nominal or predicted is a warning and the mission goes on: `d7_budget`,
+  `hold_budget`, `case_reverse_unapproved`, `support_short_predicted`, `short_of_lift_minimum`, `depth_estimated`,
+  `path_end_latency_bound`, and `c_odom_terms_nominal` (below).
+- **Hold expired before the insert (lead 2026-12-06): stop, relocalize, retry the same C.** At the transition or the
+  first insert write without a valid hold, no insert byte is written: the mission ends `cancelled /
+  hold_expired_before_insert` with cargo free and a relocalization required. After the relocalization, when the
+  odometry generation is unchanged, the same C registration is re-bound to the new relocalization key (its anchor is
+  `face_odom`; its map pose re-projected with the new correction; `c_region` stays frozen) and the operator may submit
+  the same C again, at most `C_HOLD_RETRIES` = 2 times per registration; the transition's `c_region` check judges the
+  re-projected footprint as for any C. Past the cap, or with the odometry generation changed, the registration is
+  invalid and the operator goes back to B.
 - **Unmeasured odometry terms.** `e_rel` (odometry yaw over the C route), `Δψ_cmd` (yaw in a command's life), `e_lat`
   and `e_along` (odometry lateral and along error) have no measurement yet. Each takes a stated nominal value
   (`e_rel` 1.0°, `Δψ_cmd` 0.005 rad, `e_lat` 10 mm, `e_along` 10 mm; module constants beside `c_region.py`'s tracker
@@ -653,7 +664,7 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
      behaviour); insert and extract on the shared grid with the frozen `c_region` cells cleared (`exempt_region`'s
      all-four-corners rule) in place of `docking_occupancy`.
   3. Adoption (`_c_adoption_refusal`): `c_fork_clearance`, the independent `FitResult` reach (`past_forward_limit`,
-     `depth_unknown`), and the warnings `hold_budget`, `case_reverse_unapproved`, `support_short_predicted`,
+     `depth_unknown` only without a nominal depth), and the warnings `depth_estimated`, `hold_budget`, `case_reverse_unapproved`, `support_short_predicted`,
      `c_odom_terms_nominal`, `d7_budget` (arrival yaw room missing: default 0.02 rad).
   4. Runtime: the permission acts on the whole C approach (no docking straight, as B); the path-end slack branch
      covers C's approach and insert; in insert the permission acts with the layer exemption set to the frozen
@@ -666,10 +677,12 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
      measured `lateral_fits` at both ends of the yaw interval, a valid hold.
   2. The first insert write: the same plus the scan age and the exemption snapshot's generation.
   3. Every insert write: `lateral_fits` and `|ψ_rel|` within the depth bound's body yaw.
-  4. The settled pre-lift check: the minimum support (`short_of_lift_minimum`).
-  5. The C and C_reverse submits open (`freeze_submit` kind C with the handoff start, `known_request`'s C branch),
+  4. The settled pre-lift check: the minimum support (`short_of_lift_minimum` warns; the lift goes on as A's).
+  5. The hold-expiry retry: the registration re-bound after a relocalization with an unchanged odometry generation,
+     the retry count.
+  6. The C and C_reverse submits open (`freeze_submit` kind C with the handoff start, `known_request`'s C branch),
      with `evidence_pending` and the console's C warnings.
-  6. HIL: an operating C ends `s10_lifted`; the HIL `--full-transport` C goes on past the lift.
+  7. HIL: an operating C ends `s10_lifted`; the HIL `--full-transport` C goes on past the lift.
 - **Gates for both.** The mission core is touched: runs29 replay gate and the operating HIL on each PR's final tree,
   ws1 full pytest once.
 
@@ -792,9 +805,13 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   - Target 180 mm, along error 34 mm, usable depth 225 mm: maximum 214 mm passes.
     - Adoption warns `support_short_predicted`.
     - The insertion runs to the settled check.
-    - Minimum support 146 < 150, so `short_of_lift_minimum` and no lift command.
+    - Minimum support 146 < 150: the warning `short_of_lift_minimum` and the lift goes on (as A, P5b 19판).
   - Independent reach 214 mm, line 229 mm: no `depth_line_short`.
-  - `depth_unknown`.
+  - No measured depth: the nominal depth with `depth_estimated` and the 0.06 m/s cap; no nominal depth either:
+    `depth_unknown`.
+  - Hold expired at the first insert write: no insert byte, `cancelled / hold_expired_before_insert`, relocalization,
+    the same C submitted again (unchanged odometry generation) and inserting; a third expiry, or a changed odometry
+    generation, sends the operator back to B.
   - A 1° body yaw at a 220 mm line refuses.
   - Yaw 0.02 → 0.04 rad during the insert stops with `insert_yaw_bound`.
 - **Gates.**
