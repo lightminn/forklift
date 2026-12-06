@@ -108,7 +108,7 @@ def shots(tmp_path, monkeypatch, capsys, state="unloaded", counts=(0.090, 0.110)
                  "lift_epoch": s.epoch, "lift_status": s.status, "lift_count_age_us": s.age_us,
                  "mcu_time_us": s.mcu_time_us, "state_slot": s.slot} for s in states(9.8, 10.4)]
         folder = tmp_path / end
-        folder.mkdir()
+        folder.mkdir(parents=True)
         rec = record(folder, rows=rows)
         dest = folder / f"{state}_{end}.json"
         assert tool.main(["shot", "--record", str(rec), "--state", state, "--end", end, "--out", str(dest)]) == 0
@@ -251,3 +251,65 @@ def test_an_approval_waits_for_another_and_keeps_its_state(tmp_path, monkeypatch
     m = yaml.safe_load(layer.read_text())["grid"]["inside_free_observed"]
     assert set(m) >= {"loaded", "unloaded"}
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
+# --- Codex PR-c2 impl round 3 -----------------------------------------------------------------------------------------
+def test_an_approval_never_changes_the_error_terms_another_states_range_was_proven_with(tmp_path, monkeypatch, capsys):
+    # P1-1: the terms are the layer file's, common to both states; unloaded proven with e 3 mm stays proven with it
+    lo, hi = shots(tmp_path, monkeypatch, capsys)
+    layer = layer_copy(tmp_path)
+    argv = approve_argv(lo, hi, layer, "unloaded", "--seen-clean")
+    argv[argv.index("--reading-error-m") + 1] = "0.003"
+    assert tool.main(argv) == 0
+    capsys.readouterr()
+    before = layer.read_text()
+    lo2, hi2 = shots(tmp_path / "loaded", monkeypatch, capsys, state="loaded")
+    assert tool.main(approve_argv(lo2, hi2, layer, "loaded", "--seen-clean")) == 2  # e 2 mm asked
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["refused"] == "error_terms_differ_from_approved_state", printed
+    assert layer.read_text() == before
+
+
+def test_the_picture_looked_at_must_be_the_one_drawn_for_the_scan_approved(tmp_path, monkeypatch, capsys):
+    # P1-2: the endpoint record names its picture's hash and scan; a picture replaced (an older shot's, a failed
+    # redraw) approves nothing
+    lo, hi = shots(tmp_path, monkeypatch, capsys)
+    rec = json.loads(lo.read_text())
+    png = Path(rec["picture"]["path"])
+    assert png.is_file() and rec["picture"]["frame_sha256"] == rec["scan"]["frame_sha256"]
+    png.write_bytes(png.read_bytes() + b"\0")
+    layer = layer_copy(tmp_path)
+    assert tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean")) == 2
+    assert json.loads(capsys.readouterr().out)["refused"] == "picture_differs"
+
+
+def test_a_shot_that_pairs_nothing_leaves_no_older_picture_behind(tmp_path, monkeypatch, capsys):
+    lo, _ = shots(tmp_path, monkeypatch, capsys)
+    png = lo.with_suffix(".png")
+    assert png.is_file()
+    obs = Path(json.loads(lo.read_text())["observe_record"]["path"])
+    monkeypatch.setattr(tool, "_vehicle", lambda path: (None, 77))  # this time nothing pairs
+    assert tool.main(["shot", "--record", str(obs), "--state", "unloaded", "--end", "low", "--out", str(lo)]) == 2
+    assert not png.exists()
+
+
+def test_the_observation_record_is_judged_from_the_very_bytes_its_hash_was_checked_on(tmp_path, monkeypatch, capsys):
+    # P2-2: one read -- bytes changed after the hash check never reach the judgement
+    lo, hi = shots(tmp_path, monkeypatch, capsys)
+    obs = Path(json.loads(lo.read_text())["observe_record"]["path"])
+    good = obs.read_bytes()
+    real_read = Path.read_bytes
+
+    def swapped(self):
+        data = real_read(self)
+        if self == obs:
+            obs.write_bytes(good + b'{"t": "scan"}\n')  # changed right after this read
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", swapped)
+    seen = []
+    endpoint_ = tool.endpoint
+    monkeypatch.setattr(tool, "endpoint", lambda *a, **k: seen.append(k.get("raw")) or endpoint_(*a, **k))
+    layer = layer_copy(tmp_path)
+    assert tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean")) == 0, capsys.readouterr().out
+    assert seen and all(r is not None for r in seen) and seen[0] == good

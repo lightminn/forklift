@@ -40,6 +40,10 @@ out.scope = [P.scopeText(st({precondition_scope: {C5: "start_to_insert_corridor"
 out.final = [P.finalText({t: "real_final", exit: 0, verdict: "done", reason: "mission_done"}),
              P.finalText({t: "real_final", exit: 3, verdict: "record_incomplete", reason: "mission_done"}),
              P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "deadline"}), P.finalText(null)];
+out.handoff = [P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "signal", claim_released: true,
+                            insert_record: {state: "closed", how: "withdrawn"}}),
+               P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "signal", claim_released: false,
+                            insert_record: {state: "durable"}})];
 console.log(JSON.stringify(out));
 """
 
@@ -66,5 +70,13 @@ def test_the_transport_texts(tmp_path):
     assert "loaded" in unusable["text"] and "boot_id" in unusable["text"] and "no_approval" not in unusable["text"]
     scope, no_scope = out["scope"]
     assert "C5" in scope and "C11" in scope and "C13" in scope and no_scope == ""
+    # Codex PR-c2 impl round 3 P1-3: a blocked withdraw is the field recovery's, never teleop's; the return's teleop
+    # finish waits for the run's end showing the device released and this insert record closed
+    blocked = out["warn"][2]["text"]
+    assert "현장 복구" in blocked and "원격조종" not in blocked
+    assert "장치 해제" in out["warn"][4]["text"] and "삽입 기록" in out["warn"][4]["text"]
+    released, kept = out["handoff"]
+    assert "장치 해제됨" in released and "삽입 기록 닫힘" in released
+    assert "장치 해제 안 됨" in kept and "삽입 기록 열림" in kept
     ok, rec, not_done, nothing = out["final"]
     assert "0" in ok and "기록" in rec and "3" in rec and "deadline" in not_done and nothing == ""

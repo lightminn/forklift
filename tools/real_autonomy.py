@@ -120,8 +120,10 @@ REAL_FIRST_STATE_S = 2.0
 def _resolve_or_refuse(args) -> str | None:
     """The mode for any entry (``main`` or a direct caller of ``run_real`` / ``run_hil`` / ``run_real_precheck``),
     always judged on the flags as they are now -- a mode resolved earlier on the same namespace is overwritten, never
-    trusted, and the flags are never rewritten (Codex PR-c2 impl round 2 P1-1); ``args.transport_mode`` is only the
-    record of that judgement. The refusal, else None -- judged before anything is made (round 1 P1-1)."""
+    trusted, and the flags are never rewritten (Codex PR-c2 impl round 2 P1-1). ``args.transport_mode`` holds that
+    judgement for the rest of this run: the assembly, the record and the end verdict read it through
+    ``resolved_mode``, whatever the flags do afterwards (round 3 P2-1). The refusal, else None -- judged before
+    anything is made (round 1 P1-1)."""
     mode, why = transport_mode(args)
     args.transport_mode = mode
     return why
@@ -812,6 +814,8 @@ def _real_cleanup(held, record, end) -> bool:
     try:
         _release_device(held, "run_end")
     finally:
+        if held.tr is not None:  # the teleop handoff checks this on the run's own end (Codex PR-c2 impl round 3 P1-3)
+            end["claim_released"] = bool(held.fd_closed) and not getattr(held, "release_timeout", False)
         left = _remove_scan_path(held)  # while the socket is still held: no receiver can take the name over first
         if left is not None:
             end["scan_socket_left"] = {"path": held.scan_path, "why": left}
@@ -1504,8 +1508,11 @@ def transport_mode(args) -> tuple:
 
 
 def resolved_mode(args) -> str:
-    """The mode of the flags as they are now (never a value stored on ``args`` earlier; Codex PR-c2 impl round 2
-    P1-1); a refused pair raises (every entry prints it first)."""
+    """The mode this run's entry judged (``_resolve_or_refuse``, Codex PR-c2 impl round 3 P2-1); a namespace no entry
+    judged gets the flags' own mode -- a refused pair raises (every entry prints it first)."""
+    mode = getattr(args, "transport_mode", None)
+    if mode is not None:
+        return mode
     mode, why = transport_mode(args)
     if why is not None:
         raise ValueError(why)

@@ -131,14 +131,17 @@ def _refuse(why: str, **extra) -> int:
     return 2
 
 
-def endpoint(record_path, state: str, end: str, lidar_path, vehicle_path, layer_path) -> tuple:
+def endpoint(record_path, state: str, end: str, lidar_path, vehicle_path, layer_path, *, raw: bytes | None = None
+             ) -> tuple:
     """``(endpoint record, scans)`` of one observation record, judged with the given files; Refused when the record
-    approves nothing whatever its scans (synthetic, no or another LiDAR hash, a synthetic frame)."""
+    approves nothing whatever its scans (synthetic, no or another LiDAR hash, a synthetic frame). ``raw``: the record's
+    bytes already read (and hash-checked) by the caller -- judged as they are, never read again (Codex PR-c2 impl
+    round 3 P2-2)."""
     import yaml
 
     from forklift_core.live.real_run import real_layer_cfg
 
-    raw = Path(record_path).read_bytes()
+    raw = Path(record_path).read_bytes() if raw is None else raw
     rows = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
     head = rows[0] if rows and rows[0].get("t") == "header" else {}
     if head.get("synthetic"):
@@ -210,13 +213,34 @@ def cmd_shot(args) -> int:
     except Refused as err:
         return _refuse(err.why, **err.extra)
     out = Path(args.out)
-    out.write_text(json.dumps(rec, indent=1) + "\n", encoding="utf-8")
+    png = out.with_suffix(".png")
     if rec["usable"]:
+        # the picture first, whole, then the record naming it (Codex PR-c2 impl round 3 P1-2): the picture an operator
+        # looks at is the one drawn for the scan this record pairs, or approve refuses
         chosen = next(s for s in scans if s.recv_ns == rec["scan"]["recv_ns"])
-        _picture(rec, chosen.scan, out.with_suffix(".png"))
+        tmp_png = png.with_name(png.name + ".drawing.png")
+        _picture(rec, chosen.scan, tmp_png)
+        os.replace(tmp_png, png)
+        rec["picture"] = {"path": str(png.resolve()), "sha256": hashlib.sha256(png.read_bytes()).hexdigest(),
+                          "frame_sha256": rec["scan"]["frame_sha256"]}
+    else:
+        png.unlink(missing_ok=True)  # an older shot's picture never stands beside a record that pairs nothing
+    _atomic_write(out, json.dumps(rec, indent=1) + "\n")
     print(json.dumps({"result": "usable" if rec["usable"] else "not_usable", "reason": rec["reason"],
                       "height_m": rec.get("height_m"), "out": str(out)}))
     return 0 if rec["usable"] else 2
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
 
 
 def _num_or_null(text: str):
@@ -236,13 +260,24 @@ def judged_again(stored_path, state: str, end: str, args) -> dict:
         path = Path(stored_path).resolve().parent / path.name  # the 4b folder moved as a whole
     if not path.is_file():
         raise Refused("observe_record_missing", shot=str(stored_path), record=obs["path"])
-    if hashlib.sha256(path.read_bytes()).hexdigest() != obs["sha256"]:
+    raw = path.read_bytes()  # one read: hash-checked and judged as these bytes (round 3 P2-2)
+    if hashlib.sha256(raw).hexdigest() != obs["sha256"]:
         raise Refused("observe_record_changed", shot=str(stored_path), record=str(path))
-    rec, _ = endpoint(path, state, end, args.lidar_config, args.vehicle, args.layer_config)
+    rec, _ = endpoint(path, state, end, args.lidar_config, args.vehicle, args.layer_config, raw=raw)
     rec = json.loads(json.dumps(rec))  # as written
-    keys = sorted(k for k in set(rec) | set(stored) if k != "observe_record" and rec.get(k) != stored.get(k))
+    keys = sorted(k for k in set(rec) | set(stored)
+                  if k not in ("observe_record", "picture") and rec.get(k) != stored.get(k))
     if keys:
         raise Refused("shot_record_differs", shot=str(stored_path), keys=keys)
+    if rec.get("usable"):  # the picture the operator saw is the one drawn for this very scan (round 3 P1-2)
+        pic = stored.get("picture") if isinstance(stored.get("picture"), dict) else {}
+        png = Path(pic.get("path") or "")
+        if not png.is_file():
+            png = Path(stored_path).resolve().with_suffix(".png")
+        if (pic.get("frame_sha256") != rec["scan"]["frame_sha256"] or not png.is_file()
+                or hashlib.sha256(png.read_bytes()).hexdigest() != pic.get("sha256")):
+            raise Refused("picture_differs", shot=str(stored_path), picture=str(png))
+        rec["picture"] = pic
     return rec
 
 
@@ -271,6 +306,13 @@ def cmd_approve(args) -> int:
 def _write_layer(path: Path, args, approval: dict, yaml, inside_free_gate_from) -> int:
     text = path.read_text(encoding="utf-8")
     current = ((yaml.safe_load(text) or {}).get("grid") or {}).get("inside_free_observed")
+    others = [s for s in STATES if s != args.state and isinstance(current, dict) and s in current]
+    terms = {"lift_speed_bound_mps": args.lift_speed_bound_mps, "reading_error_m": args.reading_error_m}
+    if others and any(current.get(k) != v for k, v in terms.items()):
+        # the terms are the file's, common to both states: another state's range was proven with the ones written
+        # (Codex PR-c2 impl round 3 P1-1) -- approve again with those, or both states anew
+        return _refuse("error_terms_differ_from_approved_state", approved=others,
+                       written={k: current.get(k) for k in terms}, asked=terms)
     mapping = layer_mapping(current, args.state, approval, lift_speed_bound_mps=args.lift_speed_bound_mps,
                             reading_error_m=args.reading_error_m)
     try:
@@ -281,15 +323,7 @@ def _write_layer(path: Path, args, approval: dict, yaml, inside_free_gate_from) 
         inside_free_gate_from(parsed, counts_per_m=1.0, lidar_sha256=approval["binding"]["lidar_sha256"])
     except (ValueError, KeyError, TypeError, yaml.YAMLError) as err:  # never a file the operating reader refuses
         return _refuse("layer_file_not_written", error=str(err))
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(new_text)
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(tmp)
-        raise
+    _atomic_write(path, new_text)
     print(json.dumps({"result": "written", "state": args.state, "approval": approval, "layer": str(path)}))
     return 0
 

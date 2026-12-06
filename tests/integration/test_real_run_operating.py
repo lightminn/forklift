@@ -587,6 +587,57 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
         assert _motion_bytes(run.writes()) > 0
 
 
+# --- PR-c2: the operating full transport ends by itself (Codex PR-c2 impl round 3 P2-3) ----------------------------
+FULL_S = 600  # the run's own budget is computed (D3); the deadline only bounds a run that never completes
+
+
+def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_shown_then_exit_0(mcu_model, tmp_path):
+    """No signal: the operator answers lifted / settled / withdrawn, the mission completes, the run collects it and
+    ends on ``mission_done``; the console is shown the result, then the one ``real_final`` (exit 0, the insert
+    record closed, the device released), and the process exits 0."""
+    site = Site(tmp_path / "site")
+    with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport",)) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        answered, seen = [], set()
+        try:
+            reg = _ready_to_submit(c)
+            r = _confirm_pallet(c, reg)
+            assert r["t"] == "ack" and r.get("region"), r
+            r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
+                      targets_revision=reg["targets_revision"])
+            assert r["t"] == "ack", r
+            end_at = time.monotonic() + FULL_S
+            while run.proc.poll() is None and time.monotonic() < end_at:
+                s = c.status
+                op = None if s is None else s.get("operator_request")
+                if op is not None and op["serial"] not in seen:
+                    seen.add(op["serial"])
+                    with contextlib.suppress(AssertionError):  # the run may end while answering
+                        a = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+                        if a["t"] == "ack":
+                            answered.append(op["kind"])
+                time.sleep(0.05)
+            code = run.finish(timeout=90)  # never a signal: the run ended on its own or the test fails here
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+            if run.proc.poll() is None:
+                run.bridge.closing()
+                run.finish(signal.SIGINT, timeout=60)
+    rows = run.rows()
+    end = _events(rows, "end")[-1]
+    assert code == 0 and end["reason"] == "mission_done" and end["verdict"] == "done", (end, _explain(run))
+    assert [e["reason"] for e in end["results"]][-1:] == ["complete"], end["results"]
+    assert {"lifted", "settled", "withdrawn"} <= set(answered), answered
+    assert end["insert_record"]["state"] == "closed" and end["claim_released"] is True, end
+    assert c.final is not None and c.final["exit"] == 0 and c.final["verdict"] == "done", c.final
+    assert c.final["claim_released"] is True and c.final["insert_record"]["state"] == "closed", c.final
+    kinds = [k for k, _ in c.seen]
+    assert kinds[-1] == "final" and kinds.count("final") == 1, kinds[-5:]
+    assert [m for k, m in c.seen if k == "status" and m.get("end_reason") == "complete"], c.seen[-5:]
+
+
 # --- case 4: refused before departure ----------------------------------------------------------------------------
 def test_a_submit_without_the_pallet_confirmation_never_moves_the_board(mcu_model, tmp_path):
     """Plan 6.1 case 4: everything else ready, no pallet confirmation -> the submit's exact refusal, and not one ARM

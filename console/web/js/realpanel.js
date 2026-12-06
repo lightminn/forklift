@@ -410,12 +410,12 @@ export function requestText(status) {
 const WARN_TEXT = {
   duration_capped: (w) => `실행 시간이 1 시간으로 잘렸습니다 (계산 ${Math.round(w.computed_s)} s → ${Math.round(w.applied_s)} s)`,
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다`,
-  withdraw_blocked: () => "포크 빼기 경로가 막혔습니다 · 원격조종으로 마칠 수 있습니다",
+  withdraw_blocked: () => "포크 빼기 경로가 막혔습니다 · 포크가 물린 채라 현장 복구 절차로 마칩니다",
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
   layer_inside_free_unconfirmed: (w) => `차체 안 비우기 미승인 (${(w.states ?? []).map((s) => {
     const why = w.reasons?.[s];  // an approval the board of now cannot use names its key (binding:boot_id, ...)
     return why && why !== "no_approval" ? `${s}: ${why}` : s;
-  }).join(", ")}) · 귀환이 막히면 원격조종으로 마칩니다`,
+  }).join(", ")}) · 귀환이 막히면 실행을 끝내고 장치 해제·삽입 기록 닫힘을 확인한 뒤 원격조종으로 마칩니다`,
 };
 export function runWarningRows(status) {
   if (!status) return [];
@@ -445,5 +445,10 @@ const VERDICT_TEXT = { done: "완료", not_done: "미완료", record_incomplete:
 export function finalText(final) {
   if (!final || final.t !== "real_final") return "";
   const v = VERDICT_TEXT[final.verdict] ?? final.verdict;
-  return `세션 종료 · ${v} · 종료 코드 ${final.exit} · ${final.reason ?? "—"}`;
+  const parts = [`세션 종료 · ${v} · 종료 코드 ${final.exit} · ${final.reason ?? "—"}`];
+  // what a teleop finish after a blocked return checks first (Codex PR-c2 impl round 3 P1-3)
+  if (final.claim_released != null) parts.push(final.claim_released ? "장치 해제됨" : "장치 해제 안 됨");
+  const ir = final.insert_record;
+  if (ir) parts.push(ir.state === "closed" ? "삽입 기록 닫힘" : `삽입 기록 열림 (${ir.state})`);
+  return parts.join(" · ");
 }

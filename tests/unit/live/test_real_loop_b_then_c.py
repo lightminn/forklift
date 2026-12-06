@@ -86,11 +86,11 @@ def test_one_operating_session_runs_b_then_c_at_its_handoff_to_complete(c_open, 
     assert mission_done(results)
     held = rrec.read_record(paths)
     assert held.status == "closed" and held.closed["how"] == "withdrawn" and held.closed["by"] == "run-1"
-    end = {"reason": "mission_done"}
-    code = rrun.operating_verdict(end, "confirmed", "mission_done", results, mode="full",
-                                  insert_record=r.loop._insert_record,  # noqa: SLF001 -- what real_run passes
+    ir = r.loop._insert_record  # noqa: SLF001 -- what tools/real_autonomy passes and writes into the end row
+    end = {"reason": "mission_done", "insert_record": {k: ir.get(k) for k in ("recovery_id", "mission_id", "state")}}
+    code = rrun.operating_verdict(end, "confirmed", "mission_done", results, mode="full", insert_record=ir,
                                   closes_under_way=r.loop.closes_under_way())
     assert (code, end["verdict"]) == (rrun.EXIT_OK, "done")
-    assert rrun.final_verdict(code, True, end) == {"exit": 0, "verdict": "done", "reason": "mission_done",
-                                                   "record_complete": True}
+    final = rrun.final_verdict(code, True, end)
+    assert (final["exit"], final["verdict"], final["insert_record"]["state"]) == (0, "done", "closed")
     own.release()

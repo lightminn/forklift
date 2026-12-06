@@ -266,3 +266,29 @@ def test_reused_arguments_are_judged_on_their_flags_of_now_not_a_mode_resolved_b
     with pytest.raises(ValueError, match="stop_at_lift_and_full_transport"):
         tool.resolved_mode(args)
     assert not (tmp_path / "rec").exists()
+
+
+# --- Codex PR-c2 impl round 3 P2-1 ----------------------------------------------------------------------------------
+def test_the_mode_an_entry_judged_holds_for_its_whole_run_whatever_the_flags_do_after():
+    args = tool.build_parser().parse_args(["--run", "--client", "real"])
+    assert tool._resolve_or_refuse(args) is None  # noqa: SLF001 -- the entry: full
+    args.stop_at_lift = True  # a factory or a hook changing the namespace inside the run
+    assert tool.resolved_mode(args) == "full"  # the assembly, the record and the end verdict read the entry's mode
+    assert tool._resolve_or_refuse(args) is None and tool.resolved_mode(args) == "s10"  # noqa: SLF001 -- a new entry
+
+
+# --- Codex PR-c2 impl round 3 P1-3: what the teleop handoff checks, from the run itself --------------------------------
+@pytest.mark.parametrize("released", [True, False])
+def test_the_final_verdict_names_the_device_release_and_this_insert_records_state(monkeypatch, released):
+    order = []
+    tr = SimpleNamespace(discard_fd=lambda why: released, lost=None)
+    held = _cleanup_held(order)
+    held.tr, held.fd_closed = tr, False
+    end = {"reason": "signal", "verdict": "not_done",
+           "insert_record": {"recovery_id": "r1", "mission_id": 3, "state": "closed"}}
+    monkeypatch.setattr(tool, "_close_camera", lambda held_, end_: None)
+    tool._real_cleanup(held, _Record(order, True), end)  # noqa: SLF001
+    assert end["claim_released"] is released
+    (shown,) = held.prep.channels.put_rows
+    assert shown["claim_released"] is released and shown["insert_record"]["state"] == "closed"
+    assert held.final["claim_released"] is released

@@ -115,7 +115,10 @@ def final_verdict(body_code: int, record_ok: bool, end: dict) -> dict:
     else:
         code = int(body_code)
         verdict = end.get("verdict") or ("done" if code == EXIT_OK else "not_done")
-    return {"exit": code, "verdict": verdict, "reason": end.get("reason"), "record_complete": bool(record_ok)}
+    # what the teleop handoff after a blocked return checks (Codex PR-c2 impl round 3 P1-3): the device released by
+    # this run and the state of this claim's insert record (``closed`` once its withdrawn close landed)
+    return {"exit": code, "verdict": verdict, "reason": end.get("reason"), "record_complete": bool(record_ok),
+            "claim_released": end.get("claim_released"), "insert_record": end.get("insert_record")}
 
 
 class SourceFatal(RuntimeError):
