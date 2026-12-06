@@ -430,6 +430,8 @@ class RealLayer:
             # the path check ran in the worker (Codex 5a impl P2-5): installed as DrivePermission.update would
             perm = self.permission
             perm.snapshot, perm.path_check, perm._driven_since_m = self.snapshot, result["check"], 0.0  # noqa: SLF001
+            # the direction the check was walked in: a possible motion the other way is held to its stop arc only
+            perm.path_direction = 1 if int(job["direction"]) > 0 else (-1 if int(job["direction"]) < 0 else 0)
             start = job.get("odom_travel")
             if start is not None and odom_travel is not None:
                 perm.advance(float(odom_travel) - start)  # the path driven, not the straight line (P2-3)
@@ -487,11 +489,14 @@ class RealLayer:
 
     def limit(self, now_s: float, *, current_pose, curvature_inv_m: float, direction: int, loaded: bool,
               cap_mps: float, ignore_correction: bool | None = None, evidence_s: float | None = None,
-              path_end_slack_m: float = 0.0, path_end_ahead_m: float | None = None):
+              path_end_slack_m: float = 0.0, path_end_ahead_m: float | None = None,
+              against_path_arc_only: bool = False, stop_arc_only: bool = False):
         """``evidence_s`` (5d, design 7.1 6): the instant the evidence must still hold at -- the scans' and the FREE
         evidence's ages are judged there (the latest write of this tick's DRIVE); the installs and the watchdog's
         deadlines, which change state, at ``now_s``. None: ``now_s`` (as before). ``path_end_slack_m``,
-        ``path_end_ahead_m``: ``DrivePermission.allowed_speed``'s (U3e-1b), after every check here."""
+        ``path_end_ahead_m``, ``against_path_arc_only``, ``stop_arc_only``: ``DrivePermission.allowed_speed``'s
+        (U3e-1b; the possible motion against the path's direction and the stop arc alone, HIL 2026-12-06), after every
+        check here."""
         ev = float(now_s) if evidence_s is None else float(evidence_s)
         if self.installing(ignore_correction):
             return 0.0, "snapshot_installing"
@@ -507,6 +512,10 @@ class RealLayer:
             kw["path_end_slack_m"] = float(path_end_slack_m)
             if path_end_ahead_m is not None:
                 kw["path_end_ahead_m"] = float(path_end_ahead_m)
+        if against_path_arc_only:
+            kw["against_path_arc_only"] = True
+        if stop_arc_only:
+            kw["stop_arc_only"] = True
         return self.permission.allowed_speed(ev, self.last_scan_s, current_pose=current_pose,
                                              curvature_inv_m=curvature_inv_m, direction=direction,
                                              footprint=footprint, own_footprint=own, speed_cap_mps=cap_mps, **kw)
