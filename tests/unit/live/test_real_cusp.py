@@ -315,3 +315,38 @@ def test_a_stall_found_on_a_tick_the_loop_turns_into_a_wait_is_withdrawn():
     tick(m3, 1.0, Trk(remaining=0.2), off())
     m3.withdraw_new_stall()
     assert m3.stop is not None
+
+
+def test_a_cusp_no_progress_of_a_replan_phase_found_on_a_wait_tick_is_withdrawn_and_its_window_restarts():
+    """Codex PR-b round 23 P2: near a cusp in a replan phase, a ``no_progress`` decided on a tick the loop turns into
+    an independent wait is withdrawn like a mid-leg stall, and its 2 s window starts over; outside the replan phases
+    the stop stays (the old behaviour)."""
+    m, trk = RealCuspMonitor(replan_phases=REPLAN), Trk(remaining=0.04)
+    for k in range(101):
+        m.note_request(0.03, 0.0)
+        if tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.58)).hold:
+            break
+    assert m.stop["reason"] == "no_progress"
+    m.withdraw_new_stall()
+    assert m.stop is None and m.records[-1].get("withdrawn") is True
+    for k in range(1, 100):  # a fresh 2 s before the next stall
+        m.note_request(0.03, 0.0)
+        assert not tick(m, 3.0 + 0.02 * k, trk, cmd(progress=0.58)).hold
+    m2 = RealCuspMonitor(replan_phases=REPLAN)
+    for k in range(101):
+        if tick(m2, 1.0 + 0.02 * k, trk, cmd(progress=0.58), phase="approach").hold:
+            break
+    m2.withdraw_new_stall()
+    assert m2.stop is not None and m2.stop["reason"] == "no_progress"
+
+
+def test_a_wait_seen_before_follow_cuts_the_cusp_window_of_a_replan_phase():
+    """Codex PR-b round 23 P2: ``note_request(..., held=True)`` (a readiness wait or the obstacle side known before
+    follow) restarts the cusp window too in a replan phase -- 4 s of such ticks then under 2 s free is no stall."""
+    m, trk = RealCuspMonitor(replan_phases=REPLAN), Trk(remaining=0.04)
+    for k in range(200):
+        m.note_request(0.0, 0.0, held=True)
+        assert not tick(m, 1.0 + 0.02 * k, trk, cmd(progress=0.58)).hold
+    for k in range(99):
+        m.note_request(0.03, 0.0)
+        assert not tick(m, 5.0 + 0.02 * k, trk, cmd(progress=0.58)).hold

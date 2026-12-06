@@ -417,3 +417,16 @@ def test_an_end_stall_on_a_tick_the_obstacle_permission_zeroes_without_a_hold_is
     assert m.stop is None and m.records[-1].get("withdrawn") is True
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_cusp_no_progress_decided_on_a_tick_the_permission_holds_is_withdrawn(monkeypatch):
+    """Codex PR-b round 23 P2: a cusp ``no_progress`` on a transport tick the motion hold turns into a wait is not
+    confirmed (no 5 s stand, no replan from it); the mission completes."""
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    done = inject(r, monkeypatch, "no_progress", when=lambda r_: r_.core.trackers["transport"].remaining_to_goal_m() < 0.4,
+                  motion_hold="obstacle_limit")
+    detect_tick(r, done)
+    m = r.core.hooks.cusp_monitor()
+    assert m.stop is None and m.records[-1].get("withdrawn") is True
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete") and r.stop_asked == []

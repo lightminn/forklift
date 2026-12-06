@@ -3835,7 +3835,7 @@ class RealLoop:
                 # PR-b 4+0 (Codex PR-b rounds 16-17): the stall window's input -- the confirmed applied speed (zero
                 # while this tick's obstacle side or a readiness wait holds) and the raw odometry travel
                 applied_ = float((core.slam or {}).get("applied_speed", 0.0) or 0.0) if core.slam is not None else 0.0
-                monitor_.note_request(0.0 if self._cusp_obstacle else applied_, self.odom_travel)
+                monitor_.note_request(applied_, self.odom_travel, held=self._cusp_obstacle)
             self._followed_ns = int(now_ns)
             follow_ = core.follow(t, rear, self.speed.signed_mps, TICK_S)
             if getattr(follow_, "scene_raised", False):
@@ -3896,7 +3896,7 @@ class RealLoop:
         else:
             mon_ = core.hooks.cusp_monitor() if hasattr(core.hooks, "cusp_monitor") else None
             if mon_ is not None and hasattr(mon_, "note_request"):
-                mon_.note_request(0.0, self.odom_travel)  # PR-b 4+0: a tick without follow cuts the stall window
+                mon_.note_request(0.0, self.odom_travel, held=True)  # PR-b 4+0: a tick without follow cuts the windows
         if core.jobs is not None and not plan_wait_ and core.job_pending():
             plan_wait_ = True
         self._lift_before = float(ms.lift_command)  # undone if the output turns into a wait at the first byte

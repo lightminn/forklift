@@ -54,13 +54,20 @@ class RealCuspMonitor:
         self._stop_tick = None
         self.replan_phases = tuple(replan_phases)
 
-    def note_request(self, speed_mps: float, odom_travel_m: float) -> None:
+    def note_request(self, speed_mps: float, odom_travel_m: float, held: bool = False) -> None:
         """PR-b 4+0: once per loop tick before ``follow`` -- the confirmed applied drive speed (OutputBook's
-        ``slam["applied_speed"]``) and the raw odometry path length. A zero speed restarts the stall window at once."""
-        self._written = abs(float(speed_mps))
+        ``slam["applied_speed"]``) and the raw odometry path length. A zero speed restarts the stall window at once.
+        ``held``: this tick is an independent wait the loop already knows (a readiness wait, the obstacle side) -- in a
+        replan phase it restarts the cusp window too (Codex PR-b round 23 P2)."""
+        self._written = 0.0 if held else abs(float(speed_mps))
         self._odom = float(odom_travel_m)
         if self._written <= 0.0:
             self._clear_mid()
+        if held and self._replan_key():
+            self._progress.clear()
+
+    def _replan_key(self) -> bool:
+        return self._key is not None and self._key[0] in self.replan_phases
 
     def _clear_mid(self) -> None:
         self._mid.clear()
@@ -80,14 +87,17 @@ class RealCuspMonitor:
     def withdraw_new_stall(self) -> None:
         """PR-b 4+0 (Codex PR-b round 18 P2-4): the loop turned this tick's output into a wait it found after
         ``follow`` (the first-byte gate) -- a ``stalled`` / ``end_stall`` stop decided on this very tick is not
-        confirmed (its record marked ``withdrawn``) and the window starts over; a stop of an earlier monitor tick or of
-        another reason stays."""
+        confirmed (its record marked ``withdrawn``) and the window starts over; so is a cusp ``no_progress`` of a
+        replan phase (Codex PR-b round 23 P2). A stop of an earlier monitor tick or of another reason stays."""
         stop = self.stop
-        if stop is not None and stop["reason"] in ("stalled", "end_stall") and self._stop_tick == self._ticks:
+        reasons = ("stalled", "end_stall") + (("no_progress",) if stop is not None
+                                              and stop["phase"] in self.replan_phases else ())
+        if stop is not None and stop["reason"] in reasons and self._stop_tick == self._ticks:
             self.stop = None
             if self.records and self.records[-1].get("t") == stop["t"]:
                 self.records[-1]["withdrawn"] = True
             self._clear_mid()
+            self._progress.clear()
 
     # --- the core's contract ----------------------------------------------------------------------------------------
     def holds_observe(self) -> bool:
