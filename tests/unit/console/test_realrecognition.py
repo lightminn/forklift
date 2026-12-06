@@ -150,7 +150,8 @@ def test_every_observe_state_has_a_text(out):
     from forklift_core.live import recognition_worker as rw  # noqa: F401 -- the worker's result statuses
     results = {"candidate", "several", "low_confidence", "opening_blocked", "none", "b_unresolved", "b_distance_out", "c_result", "c_unresolved",
                "c_ambiguous", "stop_changed", "relocalized", "mount_changed", "correction_moved", "range_changed",
-               "outside_recognition_range", "face_direction", "range_revision_changed"}
+               "outside_recognition_range", "face_direction", "range_revision_changed",
+               "parent_invalid"}  # 10b-3a: a C commit whose handoff went (Codex impl round 3 P3)
     assert made | results <= set(out["observeKeys"])
 
 

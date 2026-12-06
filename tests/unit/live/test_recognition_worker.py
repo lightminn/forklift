@@ -188,8 +188,9 @@ def test_the_drift_includes_the_pallet_centre_and_the_rear_axle():
     turn = (0.0, 0.0, math.radians(0.499))
     pos, _ = rw.projection_drift([res.candidates[0].face_odom], (0.0, 0.0, 0.0), turn)
     assert pos < rw.D5_STILL_M
-    assert rw.commit_check(res, covers=True, reloc_key=(1, 0), mount_record="m1", correction=turn) == \
-        "correction_moved"
+    # C's drift is a warning as B's (Codex 10b-3a impl round 1 P2-2): the commit passes, the result warns
+    assert rw.commit_check(res, covers=True, reloc_key=(1, 0), mount_record="m1", correction=turn) is None
+    assert rw.drift_warnings(res, turn) == ["correction_moved"]
 
 
 def test_the_collector_deadline_runs_from_the_request():
@@ -246,9 +247,10 @@ def test_the_start_reference_is_in_the_drift_check():
     res = rw.compute(fz, read=_reads([_e(0.80)], [_e(0.80)], [_e(0.80)]))
     turn = (0.0, 0.0, math.radians(0.45))  # the face (1.14 m) moves 9.0 mm
     ok = dict(covers=True, reloc_key=(1, 0), mount_record="m1", correction=turn)
-    assert rw.commit_check(res, **ok) is None
+    assert rw.commit_check(res, **ok) is None and rw.drift_warnings(res, turn) == []
     far = rw.Frozen(**{**fz.__dict__, "start_ref_odom": (1.30, 0.0, 0.0)})  # 1.30 m out: 10.2 mm
-    assert rw.commit_check(rw.Result(**{**res.__dict__, "frozen": far}), **ok) == "correction_moved"
+    far_res = rw.Result(**{**res.__dict__, "frozen": far})
+    assert rw.commit_check(far_res, **ok) is None and rw.drift_warnings(far_res, turn) == ["correction_moved"]
 
 
 # --- Codex 10a round 3 ----------------------------------------------------------------------------------------------
@@ -286,3 +288,59 @@ def test_seven_identical_clusters_are_the_same_conclusion():
 def test_a_nan_point_or_correction_counts_as_drift():
     assert rw.projection_drift([(math.nan, 0.0, 0.0)], (0.0, 0.0, 0.0), (0.001, 0.0, 0.0))[0] == math.inf
     assert rw.projection_drift([(1.0, 0.0, 0.0)], (0.0, 0.0, 0.0), (0.0, 0.0, math.nan))[1] == math.inf
+
+
+# --- Codex 10b-3a impl round 1 / plan check ---------------------------------------------------------------------------
+def _c_fz(**kw):
+    hand = rw.Handoff(b_face_base=(0.80, 0.0, 0.0), b_openings_through=True, parent_serial=7, **kw)
+    return _frozen("C", odom_rear=(0.0, 0.0, 0.0), handoff=hand, rng=bd.Range(0.34 + 0.80 + 0.15, 0.0, 0.0, 0.15, 15.0))
+
+
+def test_the_c_window_is_bs_face_frozen_in_odom_not_the_current_base():
+    """P2-4: B's face frozen in odom 9 mm behind where the frozen base would put it; a face 95 mm past that base
+    point is 104 mm from B's face -- outside the 100 mm window."""
+    fz = _c_fz(b_face_odom=(0.34 + 0.80 - 0.009, 0.0, 0.0))
+    res = rw.compute(fz, read=_reads([_e(0.895)], [_e(0.895)], [_e(0.895)]))
+    assert res.status == "c_unresolved"
+    near = rw.compute(_c_fz(), read=_reads([_e(0.895)], [_e(0.895)], [_e(0.895)]))
+    assert near.status == "c_result"  # the same reads against the frozen base's own point
+
+
+def test_c_rivals_are_frozen_in_odom_and_judged_again_at_a_later_correction():
+    """Plan check P1-2: a rival 160 mm to the side is outside the range at the freeze; a 20 mm correction brings its
+    pallet centre inside -- the stored candidate is c_ambiguous at commit and register."""
+    fz = _c_fz()
+    res = rw.compute(fz, read=_reads([_e(0.80), _e(0.80, 0.16)], [_e(0.80), _e(0.80, 0.16)], [_e(0.80)]))
+    assert res.status == "c_result"
+    (cand,) = res.candidates
+    assert sorted(rv.frame for rv in cand.rivals) == [0, 1]
+    assert rw.recheck(cand, res, (0.0, 0.0, 0.0)) is None
+    assert rw.recheck(cand, res, (0.0, -0.02, 0.0)) == "c_ambiguous"
+    assert rw.commit_check(res, covers=True, reloc_key=(1, 0), mount_record="m1", correction=(0.0, -0.02, 0.0)) \
+        == "c_ambiguous"
+    # one frame of it is the warning at that correction, the same verdict (impl round 2 P2-2)
+    once = rw.compute(fz, read=_reads([_e(0.80), _e(0.80, 0.16)], [_e(0.80)], [_e(0.80)]))
+    assert rw.c_warnings(once, (0.0, 0.0, 0.0)) == [] and rw.c_warnings(once, (0.0, -0.02, 0.0)) == ["c_competitor_seen"]
+
+
+def test_c_candidate_carries_its_shortfalls_and_blockage():
+    fz = _c_fz()
+    blocked = bd.Entry(0.80, 0.0, 0.0, "unconfirmed", ("opening_blocked",), True, 0.80, blocked=True)
+    res = rw.compute(fz, read=_reads([_e(0.80)], [_e(0.80), blocked], [_e(0.80, 0.012)]))
+    (cand,) = res.candidates
+    assert cand.blocked == 1 and rw.c_gate(cand) == "opening_blocked"
+    assert "c_spread_wide" in cand.flags and cand.confidence == "low" and cand.spread[0] == pytest.approx(0.012)
+
+
+# --- Codex 10b-3a impl round 4 ---------------------------------------------------------------------------------------
+def test_a_same_face_tie_picks_the_same_odom_fit_under_any_correction():
+    """P2: two equally scored fits 29 mm apart in every frame; the freeze correction +-1 mrad does not change which
+    one votes (the tie is broken in B's face frame: the one nearer B's face)."""
+    picks = []
+    for yaw in (-0.001, 0.001):
+        fz = rw.Frozen(**{**_c_fz().__dict__, "correction": (0.0, 0.0, yaw)})
+        frame = [_e(0.80, 0.004), _e(0.80, -0.025)]
+        res = rw.compute(fz, read=_reads(frame, frame, frame))
+        assert res.status == "c_result"
+        picks.append(res.candidates[0].face_odom)
+    assert picks[0] == pytest.approx(picks[1]) and picks[0][1] == pytest.approx(0.004)

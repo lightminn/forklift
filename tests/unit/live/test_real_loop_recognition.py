@@ -185,7 +185,7 @@ def test_recognize_needs_a_range_and_a_still_truck():
 
 def test_recognize_refuses_c_an_unknown_pallet_and_a_second_one_while_busy():
     r = rig()
-    assert ask(r, "recognize", stage="C", pallet_id=PID)[0]["reason"] == "recognition_stage_not_ready"
+    assert ask(r, "recognize", stage="C", pallet_id=PID)[0]["reason"] == "no_handoff"  # 10b-3a: C needs B's end
     assert ask(r, "recognize", stage="B", pallet_id="nope")[0]["reason"] == "unknown_pallet"
     r.ring.on = False  # no window yet: the first one keeps collecting
     assert ask(r, "recognize", stage="B", pallet_id=PID)[0]["t"] == "ack"
@@ -281,7 +281,7 @@ def test_candidate_refusals():
     assert ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])[0]["reason"] == "mount_changed"
 
 
-def test_a_c_candidate_is_not_registered_yet():
+def test_a_c_candidate_without_its_handoff_is_parent_invalid():
     r = rig()
     c = candidate(r)
     rec = r.loop.recognition
@@ -290,7 +290,7 @@ def test_a_c_candidate_is_not_registered_yet():
                       b.mount_record, 1, 3, True)
     rec.table.add(cc, now_ns=r.now)
     rec._results["C9"] = rec._results[c["candidate_id"]]
-    assert ask(r, "pallet_register", pallet_id=PID, candidate_id="C9")[0]["reason"] == "recognition_stage_not_ready"
+    assert ask(r, "pallet_register", pallet_id=PID, candidate_id="C9")[0]["reason"] == "parent_invalid"
 
 
 def test_the_registered_centre_itself_is_range_checked(monkeypatch):
