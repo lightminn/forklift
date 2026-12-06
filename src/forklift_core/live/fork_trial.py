@@ -306,14 +306,18 @@ def nominal_corridor_m(walls_m, *, deck_width_m: float, row_grid) -> list:
     """The pocket corridor the blades can rely on without a trial, as four walls from the deck's left edge: the
     intersection of the front row's walls as given, the same walls mirrored (recognition does not tell the two 42
     faces apart, so a measured face may be the far one -- Codex walls round 1 P1-2) and the leg grid of the rows behind
-    (``row_grid`` = (leg centre spacing, widest leg width), the tape legs, centred on the front row's middle leg). The
-    grid stands for the rows the blades reach; a row shifted against it is the fork trial's to find."""
+    (``row_grid`` = (leg centre spacing, widest taped leg width), centred on the front row's middle leg, in both
+    orientations -- round 2 P1). The grid assumes the rows are aligned; a row shifted against it is the fork trial's to
+    find (the run without a trial is ``fork_trial_nominal``)."""
     w, width = list(walls_m), float(deck_width_m)
     mirror = [width - v for v in reversed(w)]
-    spacing, top = (float(v) for v in row_grid)
+    spacing, leg = (float(v) for v in row_grid)
+
+    def grid(c):
+        return [c - spacing + leg / 2, c - leg / 2, c + leg / 2, c + spacing - leg / 2]
+
     c = (w[1] + w[2]) / 2
-    grid = [c - spacing + top / 2, c - top / 2, c + top / 2, c + spacing - top / 2]
-    sets = (w, mirror, grid)
+    sets = (w, mirror, grid(c), grid(width - c))
     return [max(x[0] for x in sets), min(x[1] for x in sets), max(x[2] for x in sets), min(x[3] for x in sets)]
 
 

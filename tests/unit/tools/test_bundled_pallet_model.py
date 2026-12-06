@@ -126,10 +126,13 @@ def test_budget_without_a_trial_takes_the_face_gap_over_the_insertion():
     out = B.build(measured(fork_trial=None), errors=errors, place_yaw_deg=2.0, place_along_m=0.0)
     budget = out["budget"]
     assert out["longitudinal"]["feasible"] is True
-    # face gap 44.5 - 20 - the tips' 190 mm (180 + the 10 mm stop error) to the face x tan(1 + 2 deg) (round 6 P1,
-    # round 7 P2-1) - 190 mm x tan(1 + 2 deg) (the lever: the insertion and its error)
-    assert budget["place_lateral_tol_m"] == pytest.approx(0.0445 - 0.020 - 2 * 0.19 * math.tan(math.radians(3.0)))
-    assert budget["clearance_source"] == "walls" and budget["lever_m"] == pytest.approx(0.19)
+    # walls 44.5 - 20 - the tips' 190 mm (180 + the 10 mm stop error) to the face x tan(1 + 2 deg) (round 6 P1,
+    # round 7 P2-1) - the maximum reach x tan(1 + 2 deg): the lever C's no-trial fit takes (Codex walls round 2 P2-2),
+    # 190 mm + (the outer blade corner 122.5 mm + the 44.5 mm bound) x sin 3 deg
+    reach = 0.19 + (0.1225 + 0.0445) * math.sin(math.radians(3.0))
+    tan3 = math.tan(math.radians(3.0))
+    assert budget["place_lateral_tol_m"] == pytest.approx(0.0445 - 0.020 - 0.19 * tan3 - reach * tan3)
+    assert budget["clearance_source"] == "walls" and budget["lever_m"] == pytest.approx(reach)
     assert budget["place_yaw_tol_deg"] == 2.0
     assert budget["current"] == {"place_tol_m": 0.10, "place_tol_deg": 5.0, "corridor_half_m": 0.10}
     assert budget["feasible"] is True
@@ -879,3 +882,32 @@ def test_estimated_walls_are_reported_not_ready_as_an_estimate_and_the_ceiling_s
     assert "front_row_walls_cm estimate" in est["not_ready"]
     assert "front_row_walls_cm unmeasured" not in est["not_ready"]
     assert "pocket_ceiling_cm unmeasured" in est["not_ready"]
+
+
+# --- Codex walls round 2 ---------------------------------------------------------------------------------------------
+def test_a_wider_taped_mid_width_narrows_the_estimated_walls_and_the_corridor():
+    """P1: a 5.5 cm mid-height width (item 6) is the widest: the estimated walls and the grid both take it."""
+    m = template()
+    m["face_42"]["leg_width_mid_cm"] = {"value": 5.5, "source": "tape"}
+    spec = B.make_spec(m)
+    assert spec["front_row_walls_m"]["value"] == pytest.approx([0.0475, 0.1825, 0.2375, 0.3725])
+    # blades +-0.095, 55 mm: left [0.0675, 0.1225] against the pocket y [0.0275, 0.1625] -> 40 mm a side
+    assert B.build(m)["lateral"]["clearance_per_side_m"] == pytest.approx(0.040)
+
+
+def test_the_reachs_lateral_bound_is_the_corridor_without_a_trial():
+    """P2-1: the bound the reach and the depth line take is the same corridor clearance the report gives."""
+    m = measured(fork_trial=None)
+    m["front_row_walls_cm"] = {"value": [3.3, 17.7, 22.3, 36.7], "source": "tape"}  # 10 mm left: 35 mm with mirror
+    out = B.build(m, **OP)
+    clear = out["lateral"]["clearance_per_side_m"]
+    assert out["depth_line"]["lateral_bound_m"] == pytest.approx(clear)
+
+
+def test_the_42_faces_assumed_blades_are_the_real_trucks_nominal_ones():
+    """P3: a taped leg spacing other than 19 cm does not move the assumed blades."""
+    m = template()
+    m["face_42"]["leg_spacing_cm"] = {"value": 19.5, "source": "tape"}
+    lat = B.build(m)["lateral"]
+    assert lat["blades_m"] == [[0.095, 0.055], [-0.095, 0.055]] and lat["blades_provenance"] == "assumed"
+    assert "fork_config_unmeasured" in lat["warnings"]

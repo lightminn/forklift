@@ -399,3 +399,13 @@ def test_the_rows_behind_follow_the_tape_leg_grid_around_the_front_rows_middle_l
     wide = [0.0400, 0.1900, 0.2300, 0.3800]  # a 4 cm middle leg and outer walls 2.5 mm further out
     corridor = ft.nominal_corridor_m(wide, deck_width_m=0.42, row_grid=GRID)
     assert corridor == pytest.approx([0.0425, 0.1875, 0.2325, 0.3775])
+
+
+# --- Codex walls round 2 ---------------------------------------------------------------------------------------------
+def test_the_corridor_takes_the_rows_behind_in_both_orientations():
+    """P1: a leg row 5 mm off centre on the face measured is 5 mm the other way seen from the far face."""
+    off = [0.0475, 0.1925, 0.2375, 0.3825]  # the front row 5 mm right of centre
+    corridor = ft.nominal_corridor_m(off, deck_width_m=0.42, row_grid=GRID)
+    grid_far = [0.42 - 0.215 - 0.19 + 0.0225, 0.42 - 0.215 - 0.0225, 0.42 - 0.215 + 0.0225, 0.42 - 0.215 + 0.19 - 0.0225]
+    assert corridor[0] >= grid_far[0] - 1e-12 and corridor[1] <= grid_far[1] + 1e-12
+    assert corridor[2] >= grid_far[2] - 1e-12 and corridor[3] <= grid_far[3] + 1e-12
