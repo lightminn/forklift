@@ -305,6 +305,12 @@ def ticks_for(seconds: float, dt: float) -> int:
     return int(round(float(seconds) / float(dt)))
 
 
+def c_hold_travel_m(plan) -> float:
+    """10b-3b: the travel a C mission makes under the SLAM hold before the lift -- its approach and insert."""
+    return float(sum(float(getattr(getattr(plan, name, None), "length_m", 0.0) or 0.0)
+                     for name in ("approach", "insert")))
+
+
 class MissionCore:
     def __init__(self, ms: MissionState, *, state: dict, obstacle: dict | None, slam: dict | None, pocket: dict,
                  paths: dict, trackers: dict, geometry, settings: dict, pallet_geometry, hooks: SimpleNamespace,
@@ -350,6 +356,8 @@ class MissionCore:
         # pose, "B" a recognition registration's approach-only mission (ends at the C stop, approach_stopped)
         self.mission_kind = "A"
         self.b_plan: dict | None = None  # B's adopted straight, warnings and lens distance (the record's)
+        self.c_plan: dict | None = None  # 10b-3b: C's frozen region (c_region), outline and plan inputs
+        self._geometry_outside_c = None  # 10b-3b: the assembly's geometry while a C mission's runs
         self.b_preview: dict | None = None  # the last B plan refused outside the confirmed area (its hash, poses)
         self.baseline = None  # persistent console plan D2: the mission-owned state before a live session's first mission
         self.record_start_digest = False  # use case U21 on Isaac: digest the mission-owned state at each start
@@ -679,6 +687,25 @@ class MissionCore:
                     transition("raise_pick", t)  # plan 2.3: stand at the approach end and lift to the pick surface
                     return SimpleNamespace(stop=False, rear=rear)
                 self._insert_clearance_or_fail(t, float(hooks.lift_position()))
+            if self.mission_kind == "C" and self._real_vehicle():
+                # 10b-3b-2 (R2, plan 3b-2 items 1 and 5): the stand proved first (the tracker's arrival does not stop
+                # an applied DRIVE before its MCU expiry), then the loop's check -- the hold, c_region, the measured
+                # fit -- with cargo still free: a refusal here ends ``cancelled`` from that stand
+                if self.slam is not None and not self.slam.get("stop_now"):
+                    return SimpleNamespace(stop=False, rear=rear, wait="c_transition_stand")
+                why_c = hooks.c_transition_check(t)
+                if why_c is not None and str(why_c).startswith("wait:"):
+                    return SimpleNamespace(stop=False, rear=rear, wait=str(why_c)[5:])
+                if why_c is not None:
+                    self.commands.terminate("cancelled", t, str(why_c))
+                    return SimpleNamespace(stop=False, rear=rear)
+                tip_ = (state.get("c_mission") or {}).get("transition", {}).get("tip_depth_m")
+                self.cargo.insert_start_depth = None if tip_ is None else float(tip_)  # R6
+            if self.mission_kind == "C" and self.obstacle is not None:
+                # 10b-3b: the exemption opens with the insert; its new serial makes every installed layer result
+                # stale, so the wheels stay at 0 until the snapshot with this region is installed
+                self.obstacle["layer"].exempt = tuple(float(v) for v in self.c_plan["region"])
+                state.setdefault("c_mission", {})["exempt_opened_s"] = float(t)
             transition("insert", t)
         elif ms.phase == "insert":
             if self._real_vehicle():
@@ -773,7 +800,24 @@ class MissionCore:
         across = -dx * math.sin(float(goal[2])) + dy * math.cos(float(goal[2]))
         short_ = max(0.0, along - REAL_INSERT_SETTLE_M) if along > 0.0 else along
         if math.hypot(short_, across) > cfg.position_tolerance_m or abs(yaw_err) > cfg.yaw_tolerance_rad:
-            return "pose_out_of_range"
+            if self.mission_kind != "C":
+                return "pose_out_of_range"
+            # 10b-3b: C keeps the settle and stand; a pose off the path end is a warning with its error recorded
+            # (its physical gates are the loop's), and the lift goes on
+            cm_ = self.state.setdefault("c_mission", {})
+            cm_["insert_end_off_target"] = {"time_s": float(t), "along_m": float(along), "across_m": float(across),
+                                            "yaw_rad": float(yaw_err)}
+            if "insert_end_off_target" not in cm_.setdefault("warnings", []):
+                cm_["warnings"].append("insert_end_off_target")
+        if self.mission_kind == "C" and self.c_plan is not None:
+            # 10b-3b-2 item 4: the support at the settled stand against the lift's floor (the deck depth / 2) -- a
+            # warning and the lift goes on, as A's (lead 2026-12-06; no tilt detection is a stated operating risk)
+            support_ = float(self.cargo.depth(tuple(float(v) for v in rear)))
+            floor_ = float(self.c_plan["deck_depth_m"]) / 2.0
+            cm_ = self.state.setdefault("c_mission", {})
+            cm_["support"] = {"time_s": float(t), "depth_m": support_, "floor_m": floor_}
+            if support_ < floor_ and "short_of_lift_minimum" not in cm_.setdefault("warnings", []):
+                cm_["warnings"].append("short_of_lift_minimum")
         check = pocket.get("check")
         if getattr(self.options, "pocket_check", False):
             if check is None:
@@ -2041,6 +2085,17 @@ class MissionCore:
         hooks.require(self.commands.work_elapsed(since_, t) < self.KNOWN_FRAME_WAIT_S,
                       "pocket_stop in approach: pocket_first_frame")  # checked before a late frame is taken
         if self.slam["stop_now"]:
+            if self.mission_kind == "C":
+                # 10b-3b: C's check is the bypass form on its frozen c_region (the region the C confirmation bound),
+                # registered here WITHOUT the layer exemption -- the approach, straight included, runs on the full
+                # grid; the exemption opens at the transition (``arrive``)
+                region_ = tuple(float(v) for v in self.c_plan["region"])
+                pocket["check"] = hooks.build_c_pocket_check(region_)
+                self.state.setdefault("pocket_check", {})["first_frame"] = {"source": "c_region", "taken_s": float(t)}
+                self.state.setdefault("c_mission", {})["check_registered_s"] = float(t)
+                pocket.pop("first_frame_since", None)
+                pocket.pop("first_frame_still_since", None)
+                return 0.0, "pocket_first_frame"
             if self._real_vehicle() and getattr(self, "d5_bypassed", False):
                 # 5d (real safety wiring design 7.2): the operator's D5 bypass, once standing (impl round 1 P1: the
                 # first-frame stand is kept) -- no depth frame: the bypass check, built
@@ -6857,7 +6912,8 @@ class MissionCore:
         elif pocket.get("planning_pickup") is not None:
             site_ = pocket["planning_pickup"]
             tb.update_pose(pid, TargetPose(float(site_.x_m), float(site_.y_m), float(site_.yaw_rad)),
-                           basis="operator_input" if self.operator_target() else "recognised",
+                           basis=("operator_input" if self.state.get("planning_target_source") == "operator_input"
+                                  else "recognised"),
                            uncertainty_m=RECOGNISED_MARGIN_M)  # the observation (or the operator) placed it (D10)
 
     def safety_state(self, t: float | None) -> dict:
@@ -9569,7 +9625,7 @@ class MissionCore:
     PREPARE_ATTEMPTS = 2  # a preparation whose inputs changed is asked again once
 
     def prepare_request(self, t: float, rear, inputs: dict, payload: dict, job: str = "observe_ladder", *,
-                        targets_revision: int | None = None) -> None:
+                        targets_revision: int | None = None, kind: str | None = None) -> None:
         """Ask the worker for a submitted mission's first leg (``observe_ladder``) from where the truck stands -- or,
         a loaded submit (plan D5 6c), its whole delivery (``loaded_delivery``). ``inputs`` (the mission's scenario,
         waiting pose, candidates, bounds, prior zone) are fixed here and used as they are at the adoption; nothing of
@@ -9583,7 +9639,7 @@ class MissionCore:
                       {"inputs": inputs,
                        "targets_revision": self.targets.revision if targets_revision is None else targets_revision,
                        "loaded": job == "loaded_delivery", "known": job in ("plan_transport", "plan_approach"),
-                       "kind": "B" if job == "plan_approach" else None})
+                       "kind": kind if kind is not None else ("B" if job == "plan_approach" else None)})
 
     def known_pallet_refusal(self) -> str | None:
         """Why a known-pallet start may not be asked (design 2026-11-19-known-pallet-start 1): near tracking or the
@@ -9698,6 +9754,121 @@ class MissionCore:
                              targets_revision=targets_revision)
         return None
 
+    C_ALIGNMENT_STRAIGHT_M = 0.50  # 10b-3b (design 11판 5.3): C's final straight (0.30 m floor, 3b-2's hold rule)
+
+    def c_mission_request(self, t: float, rear, inputs: dict, pickup, targets_revision: int | None,
+                          c: dict) -> str | None:
+        """10b-3b: a C submit's whole mission plan (the worker's ``plan_transport``), asked as A's known start is
+        (``known_pallet_refusal``, the frozen revision) on the C geometry -- the registered spec's deck depth and
+        width, C's final straight and approach gap -- with the frozen ``c_region`` as the approach's target obstacle
+        and the stage grids of ``hooks.c_grid_kwargs(c)`` (the raw raster for the approach, the region cleared for
+        the insert, the lifted target's returns only from the extract on). ``c``: ``region``, ``pose_rect``,
+        ``deck_depth_m``, ``deck_width_m``, ``approach_gap_m``, ``alignment_straight_m``, ``stop_error_m``,
+        ``register_serial``, ``warnings``."""
+        hooks, options, cmds = self.hooks, self.options, self.commands
+        why = self.known_pallet_refusal()
+        if why is None and targets_revision is not None and self.targets.revision != targets_revision:
+            why = "targets_changed"
+        if why is not None:
+            if cmds.status in ("accepted", "preparing"):
+                cmds.terminate("failed", t, f"prepare:known:{why}")
+            return why
+        from forklift_core.planning.geometry import Rectangle
+
+        target = PlanningPose(float(pickup[0]), float(pickup[1]), float(pickup[2]))
+        inputs = {**inputs, "known_pickup": [target.x_m, target.y_m, target.yaw_rad], "kind": "C", "c": dict(c)}
+        geometry_ = self.c_geometry(c)
+        grid_ = dict(hooks.c_grid_kwargs(c))
+        grid_["pickup_obstacle"] = Rectangle(*(float(v) for v in c["region"]))
+        kwargs_ = dict(geometry=geometry_, target_pickup=target,
+                       start_rear=PlanningPose(float(rear[0]), float(rear[1]), float(rear[2])),
+                       return_to=inputs["wait_pose"], pickup_bounds=inputs["pickup_bounds"],
+                       travel_config=options.travel_config, trace=[], **grid_,
+                       **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs())
+        self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
+                                               "kwargs": kwargs_}, job="plan_transport",
+                             targets_revision=targets_revision, kind="C")
+        return None
+
+    C_GAP_STEP_M = 0.03  # a C approach end short of the region is moved back by this ...
+    C_GAP_PUSHES = 3  # ... at most this many times (plan "Grids": moved back and re-planned)
+    C_STRAIGHT_FLOOR_M = 0.30  # design 11판 5.3: C's straight shortened toward this when the hold would pass
+
+    def _c_adoption_refusal(self, plan, inputs: dict) -> str | None:
+        """10b-3b at adoption. Refusals are physical only: both blades at the planned approach end clear of the
+        registered outline under its pose error by at least the stop error (``c_fork_clearance``), and the loop's
+        judgement (``c["judge"]``: ``depth_unknown`` without even a nominal depth, ``past_forward_limit`` against a
+        measured usable depth). Warnings go to ``c["adoption"]``: the judge's (``depth_estimated``, ``d7_budget`` at
+        the final gap, ``support_short_predicted``), ``case_reverse_unapproved`` (a reverse in the approach) and
+        ``hold_budget`` (the approach and insert longer than the hold's travel limit)."""
+        from forklift_core.planning import b_approach as ba
+        from forklift_core.planning.geometry import Rectangle
+
+        c = inputs.get("c") or {}
+        poses = np.asarray(plan.approach.poses, float)
+        outline = Rectangle(*(float(v) for v in c["pose_rect"]))
+        need = float(c.get("stop_error_m") or 0.0)
+        if ba.fork_clearance(poses[-1], self.geometry.unloaded_footprint, outline) < need:
+            return "c_fork_clearance"
+        why, warnings, record = (None, [], {}) if c.get("judge") is None else c["judge"](plan, c)
+        warnings = list(warnings)
+        if np.any(np.asarray(getattr(plan.approach, "directions", ()), float) < 0):
+            warnings.append("case_reverse_unapproved")
+        travel = c_hold_travel_m(plan)
+        if c.get("hold_limit_m") is not None and travel > float(c["hold_limit_m"]):
+            warnings.append("hold_budget")
+        c["adoption"] = {"warnings": list(dict.fromkeys(warnings)), "hold_travel_m": travel, **dict(record)}
+        return why
+
+    def _c_replan(self, p, value, t: float) -> bool:
+        """10b-3b (plan 3b-1 item 1, Codex 3b-1 impl P2-1/P2-3): a C plan asked again, once per rule, instead of
+        ending the preparation -- an approach straight that collides moved back by C_GAP_STEP_M (at most
+        C_GAP_PUSHES times); an approach that fails with the nominal ``e_along`` in its gap asked with the measured
+        terms alone; a plan whose approach and insert pass the hold's travel limit asked once with C's straight at
+        C_STRAIGHT_FLOOR_M, and that shorter straight failing asks C's own straight once more on the grids of now.
+        The approach rules stay in force after that restore (a push, the measured terms); any other failure of the
+        restored plan ends the preparation. True when asked again."""
+        if p.ctx.get("kind") != "C" or not isinstance(value, dict):
+            return False
+        res = value.get("result")
+        inputs = p.ctx["inputs"]
+        c = {k: v for k, v in inputs["c"].items() if k != "adoption"}
+        retries = list(c.get("retries", []))
+        if res is not None and not res.success and c.get("straight_floored") and not c.get("straight_restored"):
+            # Codex 3b-1 impl r2 P2-1 / r3 P2: the shorter straight could not be planned -- C's own straight is asked
+            # again on the grids of now (never the earlier answer: the grid may have changed since); planned, its
+            # hold over the budget is the ``hold_budget`` warning
+            c["alignment_straight_m"], c["straight_restored"] = float(c["straight_original_m"]), True
+            retries.append({"rule": "straight_floor_failed", "status": str(res.status)})
+        elif res is not None and not res.success:
+            status = str(res.status)
+            pushes = int(c.get("gap_pushes", 0))
+            # the measured terms' gap keeps the pushes already made (r2 P3: never undoes a collision's push)
+            measured = None if c.get("approach_gap_measured_m") is None else (
+                float(c["approach_gap_measured_m"]) + pushes * self.C_GAP_STEP_M)
+            if status.startswith("approach") and ("straight" in status or "collision" in status) \
+                    and pushes < self.C_GAP_PUSHES:
+                c["approach_gap_m"] = float(c["approach_gap_m"]) + self.C_GAP_STEP_M
+                c["gap_pushes"] = pushes + 1
+                retries.append({"rule": "gap_pushed_back", "status": status, "gap_m": c["approach_gap_m"]})
+            elif status.startswith("approach") and not c.get("gap_measured_used") and measured is not None \
+                    and measured < float(c["approach_gap_m"]) - 1e-9:
+                c["approach_gap_m"], c["gap_measured_used"] = measured, True
+                retries.append({"rule": "gap_measured_terms", "status": status, "gap_m": c["approach_gap_m"]})
+            else:
+                return False
+        elif res is not None and c.get("hold_limit_m") is not None and not c.get("straight_floored") \
+                and c_hold_travel_m(res) > float(c["hold_limit_m"]) \
+                and float(c["alignment_straight_m"]) > self.C_STRAIGHT_FLOOR_M + 1e-9:
+            c["straight_original_m"] = float(c["alignment_straight_m"])
+            c["alignment_straight_m"], c["straight_floored"] = self.C_STRAIGHT_FLOOR_M, True
+            retries.append({"rule": "straight_floored", "hold_travel_m": c_hold_travel_m(res)})
+        else:
+            return False
+        c["retries"] = retries
+        self.c_mission_request(t, p.rear, inputs, inputs["known_pickup"], p.ctx.get("targets_revision"), c)
+        return True
+
     def _prepare_answer(self, p, why: str | None, ok: bool, value, t: float) -> None:
         """A preparation's answer: dropped and asked again once when what it rests on changed (not counted as a
         plan drop), failed when it planned nothing, else adopted."""
@@ -9715,12 +9886,16 @@ class MissionCore:
             return  # the runner asks again on the next tick (preparing, nothing pending)
         if not ok:
             cmds.terminate("failed", t, f"prepare:error:{str(value).splitlines()[0] if value else ''}")
+        elif p.ctx.get("kind") == "C" and self._c_replan(p, value, t):
+            return  # 10b-3b: asked again on the C rules (moved back, measured terms, shorter straight)
         elif p.ctx.get("known") and not value["result"].success:
             cmds.terminate("failed", t, f"prepare:known:{value['result'].status}")  # a planned failure is no plan
         elif p.ctx.get("kind") == "B" and getattr(value["result"], "approach", None) is None:
             cmds.terminate("failed", t, "prepare:known:no_approach")
         elif p.ctx.get("kind") == "B" and (why_b := self._b_adoption_refusal(value["result"], p.ctx["inputs"])):
             cmds.terminate("cancelled", t, why_b)  # 10b-2: no ARM -- the operator sees why (and a preview)
+        elif p.ctx.get("kind") == "C" and (why_c := self._c_adoption_refusal(value["result"], p.ctx["inputs"])):
+            cmds.terminate("cancelled", t, why_c)  # 10b-3b: a physical refusal, cargo free, no ARM
         elif loaded and not value["result"].success:
             for rec_ in value.get("return_backoffs", ()):  # R6: the refused attempts too
                 note_return_backoff(self.state, "mission_plan", rec_, False)
@@ -9738,7 +9913,8 @@ class MissionCore:
             if p.ctx.get("known"):
                 self.start_known_pallet_mission(t, value["result"], p.ctx["inputs"], ready,
                                                 trace=value.get("trace") or [], planning_start=p.wall,
-                                                b=value.get("b") if p.ctx.get("kind") == "B" else None)
+                                                b=value.get("b") if p.ctx.get("kind") == "B" else None,
+                                                c=p.ctx["inputs"].get("c") if p.ctx.get("kind") == "C" else None)
             elif loaded:
                 self.start_loaded_mission(t, value["result"], p.ctx["inputs"], ready)
                 recs_ = list(value.get("return_backoffs", ()))
@@ -10570,6 +10746,8 @@ class MissionCore:
         began = time.perf_counter()
         records = self.baseline.restore(self) if self.baseline is not None else {}
         self.restore_wall_s = time.perf_counter() - began  # plan U29: holds the records' handover (top-level copies)
+        # 10b-3b: a C mission's geometry ends with it -- the next known request plans on the assembly's
+        self._mission_geometry(None)
         self.scene_replan.reset()  # a mission's budget (never a tracker's or a pause's)
         self.scene_mail, self.scene_raised, self.scene_escape, self.scene_correction = None, False, None, {}
         self.permit_stop_since = None  # P6: a new mission starts its own watch
@@ -10670,11 +10848,30 @@ class MissionCore:
             slam["control"][-1][1:4] = [float(v) for v in after]
         self.end_release_due = None
 
+    def _mission_geometry(self, c: dict | None) -> None:
+        """10b-3b (Codex 3b-1 impl P2-2): a C mission plans and runs on one geometry -- the registered spec's deck,
+        C's straight and gap (the first-frame lead, the permission's docking straight, the loaded outline, the live
+        legs); any other mission gets the assembly's back."""
+        if c is None:
+            if self._geometry_outside_c is not None:
+                self.geometry, self._geometry_outside_c = self._geometry_outside_c, None
+            return
+        if self._geometry_outside_c is None:
+            self._geometry_outside_c = self.geometry
+        self.geometry = self.c_geometry(c)
+
+    def c_geometry(self, c: dict):
+        """The C mission's geometry: the assembly's truck with the spec's deck and C's straight and gap."""
+        base = self._geometry_outside_c if self._geometry_outside_c is not None else self.geometry
+        return replace(base, pallet_depth_m=float(c["deck_depth_m"]), pallet_width_m=float(c["deck_width_m"]),
+                       approach_gap_m=float(c["approach_gap_m"]), alignment_straight_m=float(c["alignment_straight_m"]))
+
     def start_mission(self, t: float, plan, inputs: dict, ladder: dict, ready=None) -> None:
         """The adoption (D2 start processing): the mission-owned state back to the session's baseline (D0), the
         mission's inputs into the options, the observation leg and its records, the runner's own start
         (``hooks.live_mission_start``: its locals, trackers, prior zone, docking reference), then running."""
         ms, state, options = self.ms, self.state, self.options
+        self._mission_geometry(None)
         # The last mission's end restored the baseline (end_reset); what came since -- this mission's preparation --
         # stays with this mission; the rest (the follower's counters, the near and SLAM run keys) starts clean.
         for owner, kept in self.baseline.restore(self).items():
@@ -10716,6 +10913,7 @@ class MissionCore:
         stays as it is (the session's). The docking is armed on the planned leg, and the truck stands in its start
         wait (``loaded_start_wait``) until the lift, the first live leg and the docking are ready."""
         ms, state, options, paths, trackers = self.ms, self.state, self.options, self.paths, self.trackers
+        self._mission_geometry(None)
         for owner, kept in self.baseline.restore(self).items():
             getattr(self, owner).update(kept)
         options.scenario = inputs["scenario"]
@@ -10753,11 +10951,14 @@ class MissionCore:
             self.start_digest = start_digest(self)
 
     def operator_target(self) -> bool:
-        """This mission's pallet pose is the operator's map-fixed entry (design 2026-11-19-known-pallet-start 1)."""
-        return self.state.get("planning_target_source") == "operator_input"
+        """This mission's pallet pose is a map-fixed registration taken as it is -- the operator's entry (design
+        2026-11-19-known-pallet-start 1) or a C registration (10b-3b: A's known-pallet path on the registered C
+        pose)."""
+        return self.state.get("planning_target_source") in ("operator_input", "recognition_c")
 
     def start_known_pallet_mission(self, t: float, plan, inputs: dict, ready=None, *, trace=(),
-                                   planning_start: float | None = None, b: dict | None = None) -> None:
+                                   planning_start: float | None = None, b: dict | None = None,
+                                   c: dict | None = None) -> None:
         """A known-pallet start's adoption (design 2026-11-19-known-pallet-start 1, the pair of ``start_mission``): the
         baseline back, the mission's inputs into the options (no observation waypoints, no adoption zone), the
         operator's pallet pose recorded as operator_input, the mission plan installed as an observation's would be
@@ -10767,10 +10968,22 @@ class MissionCore:
         for owner, kept in self.baseline.restore(self).items():
             getattr(self, owner).update(kept)
         # 10b-2: the kind and B's plan values after the baseline restore (the restore puts "A" back)
-        self.mission_kind = "B" if inputs.get("kind") == "B" else "A"
+        self.mission_kind = inputs.get("kind") if inputs.get("kind") in ("B", "C") else "A"
         self.b_plan = None if self.mission_kind != "B" else {**(b or {}), "kind": "B"}
         if self.b_plan is not None:
             state["b_approach"] = dict(self.b_plan)
+        # 10b-3b: C is A's known-pallet mission on the registered C pose; its frozen region is the D5 check's
+        self.c_plan = None if self.mission_kind != "C" else {**(c or inputs.get("c") or {}), "kind": "C"}
+        self._mission_geometry(self.c_plan)
+        if self.c_plan is not None:
+            adopted_ = dict(self.c_plan.get("adoption") or {})
+            state["c_mission"] = {"region": [float(v) for v in self.c_plan["region"]],
+                                  "register_serial": self.c_plan.get("register_serial"),
+                                  "approach_gap_m": self.c_plan.get("approach_gap_m"),
+                                  "alignment_straight_m": self.c_plan.get("alignment_straight_m"),
+                                  "retries": list(self.c_plan.get("retries", [])), "adoption": adopted_,
+                                  "warnings": list(dict.fromkeys(list(self.c_plan.get("warnings", []))
+                                                                 + list(adopted_.get("warnings", []))))}
         options.scenario = inputs["scenario"]
         options.return_to_pose = options.home_rear = inputs["wait_pose"]
         options.observation_waypoints[:] = []
@@ -10784,9 +10997,10 @@ class MissionCore:
             # what grid_kwargs("mission", target) sets after an observation (the plans see this pallet); the same
             # object as the planned pickup, as there
             self.obstacle["pickup_estimate"] = pocket["planning_pickup"]
-        state["planning_target_source"] = "operator_input"
+        state["planning_target_source"] = "recognition_c" if self.mission_kind == "C" else "operator_input"
         state["perception"] = {"perception_pickup_estimate_m": {"x_m": x_, "y_m": y_, "yaw_rad": yaw_},
-                               "source": "operator_input, not recognition"}
+                               "source": ("recognition_c, the registered C face" if self.mission_kind == "C"
+                                          else "operator_input, not recognition")}
         self.paths.clear()
         getattr(self.trackers, "close", lambda: None)()  # the last mission's leg switches into the record first
         self.trackers.clear()

@@ -322,6 +322,8 @@ export const REJECT = {
   b_preview_changed: "화면의 새 경로 미리보기가 지금과 다릅니다 · 새 미리보기를 보고 다시 확인하세요",
   "b:start_unknown": "B 출발 위치를 모릅니다",
   "b:not_at_start": "B 관측 위치에 서 있지 않습니다 · 관측한 자리로 돌아가세요",
+  "c:start_unknown": "C 출발 위치(B 끝 인계 자리)를 모릅니다",
+  "c:not_at_start": "B 끝 인계 자리에 서 있지 않습니다 · 그 자리로 돌아가거나 B 부터 다시 하세요",
   b_range_unknown: "이 팔레트의 배치 범위가 없습니다",
   b_stop_unknown: "B 정지 거리 설정이 없습니다",
   b_stop_inside_forks: "B 정지 거리가 포크 끝보다 가깝습니다",
